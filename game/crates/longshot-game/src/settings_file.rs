@@ -159,6 +159,25 @@ pub fn name_of(label: &str) -> String {
     api::settings::choice_name(label)
 }
 
+/// Choice names an older Longshot wrote that are another choice's now: `(setting, old name, its name now)`. The Quality
+/// preset's memory tiers (Minimum (4GB) to Ultra (16GB+)) became the PC ladder, Potato to Ultra, each old tier at its own
+/// again, and the hidden memory budget with them; a name its list still has (the budget's `low`, `high`, `ultra`) is
+/// read by its name.
+pub const LEGACY_CHOICES: [(&str, &str, &str); 7] = [
+    ("quality_preset", "minimum-4gb", "very-low"),
+    ("quality_preset", "low-6gb", "low"),
+    ("quality_preset", "balanced-8gb", "switch-2-default"),
+    ("quality_preset", "high-12gb", "high"),
+    ("quality_preset", "ultra-16gb", "ultra"),
+    ("memory_budget", "minimum", "very-low"),
+    ("memory_budget", "balanced", "switch-2"),
+];
+
+/// The setting `key`'s choice `name` as its list names it now ([`LEGACY_CHOICES`]).
+fn name_now<'a>(key: &str, name: &'a str) -> &'a str {
+    LEGACY_CHOICES.iter().find(|(k, old, _)| *k == key && *old == name).map_or(name, |(_, _, now)| now)
+}
+
 /// A choice setting's names, `None` when it keeps a number (`SettingDecl::choice_names`).
 #[must_use]
 pub fn choice_names(d: &SettingDecl) -> Option<Vec<String>> {
@@ -246,11 +265,15 @@ pub fn decode(d: &SettingDecl, v: &Value) -> Result<String, String> {
             Ok(format!("{w}x{h}"))
         }
         Value::String(s) => match choice_names(d) {
-            Some(names) => names
-                .iter()
-                .position(|n| *n == name_of(s))
-                .map(|i| (d.native.first + i64::try_from(i).unwrap_or(0)).to_string())
-                .ok_or_else(|| format!("\"{s}\" is not one of its choices ({})", names.join(", "))),
+            Some(names) => {
+                let name = name_of(s);
+                let name = name_now(&d.key, &name);
+                names
+                    .iter()
+                    .position(|n| n == name)
+                    .map(|i| (d.native.first + i64::try_from(i).unwrap_or(0)).to_string())
+                    .ok_or_else(|| format!("\"{s}\" is not one of its choices ({})", names.join(", ")))
+            }
             None if toggle => match s.to_ascii_lowercase().as_str() {
                 "on" | "yes" | "1" => Ok("1".to_owned()),
                 "off" | "no" | "0" => Ok("0".to_owned()),
@@ -328,7 +351,7 @@ fn language_code(text: String) -> Option<String> {
 pub fn preset_fill(doc: &OptionsDoc) -> BTreeMap<String, String> {
     let int = |k: &str| doc.value_text(k).map_or(-1, options_store::atoi);
     let p = int("quality_preset");
-    if !(1..=5).contains(&p) {
+    if !(1..=engine_rules::TIERS).contains(&p) {
         return BTreeMap::new();
     }
     engine_rules::preset_lines(p, int("dlss").max(0), |_| false, AutoChoice::default())

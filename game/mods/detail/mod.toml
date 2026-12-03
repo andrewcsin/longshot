@@ -1,0 +1,166 @@
+#:schema https://longshot.magicbean.dev/schemas/mod.schema.json
+id = "system/detail"
+name = "Graphics detail"
+version = "1.0.0"
+description = "Level of detail, tree and bush distance, ambient occlusion, bloom, depth of field, water reflections, reflection updates, volumetric fog and particles, lighter or heavier than the game's, for the Quality preset's tiers."
+author = "Longshot"
+license = "GPL-3.0-or-later"
+api = "0.1"
+permissions = ["hooks.unsafe"]
+sites = [
+  "lod.modelStartCoefDocked", "lod.modelStartCoefHandheld", "foliage.lodDistances", "foliage.undergrowthDistances",
+  "ssao.enable", "ssao.saoSamples", "bloom.enable", "bloom.resolutionScale", "bloom.exIteration", "dof.enable",
+  "dof.cocQualityNear", "dof.cocQualityFar", "reflection.planarScaleX", "reflection.planarScaleY",
+  "reflection.planarBlurNum", "reflection.planarBlurNumLoop", "cubemap.faceBudget", "volumeFog.resScale",
+  "vfx.emissionScale", "vfx.distanceEmissionScale", "vfx.limiterEmitLimit",
+]
+system = { enabled = "always" }
+
+[[settings]]
+id = "lod_distance"
+type = "choice"
+label = "Level of detail"
+help = "How far from the camera models keep their full detail before the game swaps in simpler ones. Further costs GPU time in busy places. Applies at once."
+options = ["75%", "88%", "Game's", "125%", "150%", "200%"]
+default = 2
+place = { tab = "graphics", section = "detail", after = "shadow_steady_fit", order = 15 }
+store = "options"
+hints = [
+  "Simpler versions sooner: the lightest.",
+  "Simpler versions a little sooner.",
+  "The game's own.",
+  "Full detail a quarter further out.",
+  "Full detail half again as far.",
+  "Full detail twice as far.",
+]
+
+[[settings]]
+id = "foliage_distance"
+type = "choice"
+label = "Tree and bush distance"
+help = "How far trees, bushes and their shadows keep their near detail before they turn into simpler far versions. Further costs GPU time in forests. Applies at once."
+options = ["60%", "75%", "Game's", "125%", "150%"]
+default = 2
+place = { tab = "graphics", section = "detail", after = "lod_distance" }
+store = "options"
+hints = [
+  "Simpler versions sooner: the lightest.",
+  "Simpler versions a little sooner.",
+  "The game's own.",
+  "Full detail a quarter further out.",
+  "Full detail half again as far.",
+]
+
+[[settings]]
+id = "ambient_occlusion"
+type = "choice"
+label = "Ambient occlusion"
+help = "The soft shading in corners, creases and under things. Fewer samples cost less GPU time and look grainier, more look smoother. Applies at once."
+options = ["Off", "Low", "Medium", "Game's", "High", "Highest"]
+default = 3
+place = { tab = "graphics", section = "detail", after = "foliage_distance" }
+store = "options"
+hints = [
+  "None: the lightest. Corners and creases lose their shading.",
+  "Half the game's samples.",
+  "Three quarters of the game's samples.",
+  "The game's own.",
+  "One and a half times the game's samples, at most 16.",
+  "16 samples, the most the game's shading takes.",
+]
+
+[[settings]]
+id = "bloom_quality"
+type = "choice"
+label = "Bloom"
+help = "The glow around bright lights and the sky. Lower draws it smaller, for less GPU time. Applies at once."
+options = ["Off", "Low", "Medium", "Game's"]
+default = 3
+place = { tab = "graphics", section = "detail", after = "ambient_occlusion" }
+store = "options"
+hints = [
+  "No glow around bright lights: the lightest.",
+  "Half the game's size, without its extra blur.",
+  "Three quarters of the game's size.",
+  "The game's own.",
+]
+
+[[settings]]
+id = "depth_of_field"
+type = "choice"
+label = "Depth of field"
+help = "The blur of what is out of focus, mostly in cutscenes. Applies at once."
+options = ["Off", "Low", "Game's", "High"]
+default = 2
+place = { tab = "graphics", section = "detail", after = "bloom_quality" }
+store = "options"
+hints = [
+  "Nothing blurred out of focus: the lightest.",
+  "The lens blur with the fewest samples.",
+  "The game's own.",
+  "The lens blur with the most samples, the game's highest.",
+]
+
+[[settings]]
+id = "water_reflections"
+type = "choice"
+label = "Water reflections"
+help = "The size of the mirror-like reflections on water. Lower costs less GPU time and looks softer. Applies at once."
+options = ["Low", "Medium", "Game's"]
+default = 2
+place = { tab = "graphics", section = "detail", after = "depth_of_field" }
+store = "options"
+hints = [
+  "Half the game's size, without its blur.",
+  "Three quarters of the game's size.",
+  "The game's own.",
+]
+
+[[settings]]
+id = "reflection_probes"
+type = "choice"
+label = "Reflection updates"
+help = "How often the reflections of the surroundings in shiny surfaces and water are redrawn. Less often costs less GPU time and lets them lag behind the camera and the time of day. Applies at once."
+options = ["Every 4th frame", "Every 3rd frame", "Every 2nd frame", "Game's", "2 faces a frame", "3 faces a frame"]
+default = 3
+place = { tab = "graphics", section = "detail", after = "water_reflections" }
+store = "options"
+hints = [
+  "A full refresh every 32 frames: the lightest.",
+  "A full refresh every 24 frames.",
+  "A full refresh every 16 frames.",
+  "The game's own: a full refresh every 8 frames.",
+  "A full refresh every 5 frames.",
+  "A full refresh every 4 frames: the heaviest.",
+]
+
+[[settings]]
+id = "volumetric_fog"
+type = "choice"
+label = "Volumetric fog"
+help = "The detail of the fog and light shafts that fill the air. Lower costs less GPU time and looks coarser; never finer than the game's. Applies at once."
+options = ["Low", "Medium", "Game's"]
+default = 2
+place = { tab = "graphics", section = "detail", after = "reflection_probes" }
+store = "options"
+hints = [
+  "Half the console's detail, as in handheld mode.",
+  "Three quarters of the console's detail.",
+  "The game's own.",
+]
+
+[[settings]]
+id = "particle_density"
+type = "choice"
+label = "Particles"
+help = "How many particles the effects spawn (sparks, dust, smoke, splashes) and how many effects run at once. Fewer cost less CPU and GPU time in fights. Applies at once."
+options = ["25%", "40%", "60%", "Game's"]
+default = 3
+place = { tab = "graphics", section = "detail", after = "volumetric_fog" }
+store = "options"
+hints = [
+  "A quarter of the particles, half as many effects at once: the lightest.",
+  "Two fifths of the particles, fewer effects at once.",
+  "Three fifths of the particles, three quarters as many effects at once.",
+  "The game's own.",
+]

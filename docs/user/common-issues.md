@@ -244,7 +244,7 @@ driver's limit itself.
 ### Low FPS, or it slows down after a while
 
 1. **Match the preset to your card.** In the menu's **Graphics** tab, pick the **Quality preset** for your graphics
-   memory: Minimum (4GB), Low (6GB), Balanced (8GB) and so on. If the log says
+   memory: Very Low for 4 GB, Low for 6 GB, Switch 2 (Default) for 8 GB and so on. If the log says
    `vk: over the driver's video-memory allowance`, choose a lower one: its smaller render resolution needs less video
    memory.
 2. **Walk through the same spot twice** once the shaders are prepared. Note whether the slowdown clears the second time,

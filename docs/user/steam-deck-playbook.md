@@ -103,7 +103,7 @@ knows a clock the player set is the player's, not its own to override.
 
 ## The game already knows it's on a Deck
 
-On a Deck the game sets itself up: the **Auto (this PC)** quality preset picks the Minimum picture and the game's own
+On a Deck the game sets itself up: the **Auto (this PC)** quality preset picks the Very Low picture and the game's own
 upscaler; Output resolution starts at the screen's own size, 1280x800 on a Deck; the frame-rate cap stays at 60; and
 two settings measured on Decks ship on there: the game holds the Deck's GPU at its peak clock while it runs and gives
 the clock back when it closes (measured +8 to 20% frame rate on the LCD, more on the OLED, no settings, nothing to

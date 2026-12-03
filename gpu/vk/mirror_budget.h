@@ -15,7 +15,7 @@ inline bool small_card(uint64_t vram) { return vram && vram <= (4ull << 30) + (5
 inline bool six_gb_card(uint64_t vram) { return !small_card(vram) && vram && vram <= (6ull << 30) + (512ull << 20); }
 
 /// The mirrors: a quarter of the card, at most 2 GB under 15 GB and 3 GB from there; on a card of 6.5 GB or less a third, at most
-/// 1700 MB; and on a card of 4.5 GB or less an eighth, at most 256 MB (the Minimum (4GB) preset's). The one rule
+/// 1700 MB; and on a card of 4.5 GB or less an eighth, at most 256 MB (the Very Low preset's, once Minimum (4GB)). The one rule
 /// for every card: no menu row or Quality preset sets them, and vk_memory.cpp works nothing out beside it. (The 6 GB cards'
 /// 1700 MB holds open-area peaks without falling back to PCIe reads. A third on a 4 GB card would be 1365 MB beside its 2.2 GB
 /// of textures: 3.5 of its 4 GB before a render target, a buffer or a pipeline; the small cards keep 256 MB.)
@@ -27,7 +27,7 @@ inline bool six_gb_card(uint64_t vram) { return !small_card(vram) && vram && vra
 /// runs short (RX_VK_MIRROR_TIGHT is opt-in): the texture cache is (on the 6 GB laptop: 95% of what the driver allows, about
 /// the same textures held, 39 fps against 18). 2 GB is enough under 15 GB of VRAM: at 2048 no pool goes over PCIe on an 8 GB
 /// card, and a quarter, 3 GB, beside 7.5 GB of textures leaves 10 and 11 GB cards too little (auto_settings.h). 3 GB from
-/// 15 GB. A small card keeps 256 MB (an eighth of a smaller one, the Minimum preset's)
+/// 15 GB. A small card keeps 256 MB (an eighth of a smaller one, the Very Low preset's)
 inline uint64_t auto_bytes(uint64_t vram) {
     if (!vram) return 3072ull << 20;
     if (small_card(vram)) return std::min<uint64_t>(vram / 8, 256ull << 20);

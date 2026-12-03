@@ -24,8 +24,13 @@ tier = menu[menu.index("int menu_memory_tier() {"):]
 if "s.memory_budget" not in tier[:tier.index("\n}\n")]:
     fail.append("menu_memory_tier does not read memory_budget from the snapshot")
 rules = (ROOT / "game/crates/longshot-game/src/engine_rules.rs").read_text(encoding="utf-8")
-if 'out.push(("memory_budget", p.clamp(0, 5)));' not in rules:
+if 'out.push(("memory_budget", p.clamp(0, TIERS)));' not in rules:
     fail.append("a Quality preset does not set memory_budget to its tier")
+# (the tiers, 1 Potato ... 7 Ultra: the game's TIERS, and the renderer's status reports them whole)
+if "pub const TIERS: i64 = 7;" not in rules:
+    fail.append("engine_rules.rs TIERS is not 7 (Potato ... Ultra)")
+if "out->memory_tier = (uint8_t)std::clamp(menu_memory_tier(), 0, 7);" not in menu:
+    fail.append("vk_menu.cpp: LsRendererStatus.memory_tier is not clamped to the 7 tiers")
 for f in fail:
     print("FAIL: " + f)
 if not fail:

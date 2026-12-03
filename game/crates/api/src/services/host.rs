@@ -318,7 +318,7 @@ pub struct PassReport {
 /// The renderer's state now, as `gfx.renderer()` reads it (`LsRendererStatus.render_state` and `memory_tier`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RendererFacts {
-    /// The memory and quality tier the Quality preset or Auto picked, 1 Minimum to 5 Ultra (`None`: not known yet).
+    /// The memory and quality tier the Quality preset or Auto picked, 1 Potato to 7 Ultra (`None`: not known yet).
     pub tier: Option<u8>,
     /// It presents HDR10 (the Insert menu's HDR on, and the display takes it).
     pub hdr: bool,

@@ -19,7 +19,6 @@ default = 4
 label = "Anisotropic filtering"
 help = "Keeps textures sharp on surfaces seen at a slant, such as the ground ahead: higher is sharper in the distance, for a little GPU time. Game's is the console's own (1x or 2x)."
 store = "options"
-presetExempt = true
 abi = ["renderer"]
 place = { tab = "graphics", section = "detail" }
 
@@ -421,18 +420,20 @@ place = { tab = "graphics", after = "custom_output_size" }
 [[settings]]
 id = "quality_preset"
 type = "choice"
-options = ["Custom", "Minimum (4GB)", "Low (6GB)", "Balanced (8GB)", "High (12GB)", "Ultra (16GB+)", "Auto (this PC)"]
+options = ["Custom", "Potato", "Very Low", "Low", "Switch 2 (Default)", "High", "Very High", "Ultra", "Auto (this PC)"]
 hints = [
   "Each row as you set it. Changing most rows yourself comes back to Custom.",
-  "Resolution 50% (with DLSS its nearest mode), Lanczos, Sharpness 30%, the Handheld Profile.",
-  "Resolution 75% (with DLSS its nearest mode), Lanczos, Sharpness 30%.",
-  "Resolution 100% (with DLSS its nearest mode), Catmull-Rom, Sharpness 30%.",
-  "Resolution 100% (with DLSS its nearest mode), Lanczos, Sharpness 40%.",
-  "Resolution 100% (with DLSS its nearest mode), Lanczos, Sharpness 50%.",
+  "For the weakest PCs: Resolution 33% (the game's own upscaler: 50%), no window scaling filter or sharpening, the Handheld Profile, the game's own texture filtering and Shadow resolution Low.",
+  "Resolution 50% (with DLSS its nearest mode), Lanczos, Sharpness 30%, the Handheld Profile, Anisotropic filtering 2x and Shadow resolution Low.",
+  "Resolution 67% (with DLSS its nearest mode), Lanczos, Sharpness 30% and Anisotropic filtering 4x.",
+  "The console's picture: Resolution 100% (with DLSS its nearest mode), Catmull-Rom, Sharpness 30%, Anisotropic filtering 8x, the game's shadow size and grass.",
+  "Resolution 100% (with DLSS its nearest mode), Lanczos, Sharpness 40%, Anisotropic filtering 16x and Shadow resolution High.",
+  "Resolution 100% (with DLSS its nearest mode), Lanczos, Sharpness 50%, Anisotropic filtering 16x, Shadow resolution Highest and Grass distance 2x.",
+  "Resolution 100% (with DLSS its nearest mode), Lanczos, Sharpness 50%, Anisotropic filtering 16x, Shadow resolution Highest and Grass distance 3x.",
   "Chosen for this PC from its graphics card, video memory and screen, and chosen again when they change. The log's \"Auto (this PC)\" line says why.",
 ]
 label = "Quality preset"
-help = "Sets the scaling rows and Shadow resolution for a GPU with that much memory. The Upscaler and Frame generation stay yours."
+help = "Sets the scaling rows, Anisotropic filtering, Shadow resolution, Grass distance and the detail rows (level of detail, trees and bushes, ambient occlusion, bloom, depth of field, water reflections, volumetric fog, particles), from Potato for the weakest PCs to Ultra; Switch 2 (Default) is the console's picture. The Upscaler and Frame generation stay yours."
 store = "options"
 abi = ["renderer"]
 place = { tab = "graphics" }
@@ -440,7 +441,7 @@ place = { tab = "graphics" }
 [[settings]]
 id = "memory_budget"
 type = "choice"
-options = ["Auto", "Minimum", "Low", "Balanced", "High", "Ultra"]
+options = ["Auto", "Potato", "Very Low", "Low", "Switch 2", "High", "Very High", "Ultra"]
 label = "Memory budget"
 help = "The Quality preset whose mip trimming the renderer keeps (the preset Custom came from, Auto (this PC)'s tier): set by the Quality preset and Auto (this PC)."
 store = "options"

@@ -1,6 +1,6 @@
 """Compile and run the VRAM mirrors' budget rule (gpu/vk/mirror_budget.h; no game/GPU required), and check that vk_memory.cpp's
-mirror_budget still uses it alone: one rule by the card, with no Quality preset or menu row over it (an 8 GB card's Balanced
-preset held 1024 MB, where the pools went over PCIe).
+mirror_budget still uses it alone: one rule by the card, with no Quality preset or menu row over it (an 8 GB card's old Balanced
+(8GB) preset held 1024 MB, where the pools went over PCIe).
 
 python -I -B tests/test_mirror_budget.py [--cxx g++]
 """

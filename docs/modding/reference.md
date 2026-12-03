@@ -3016,7 +3016,7 @@ Runs a chain of the mod's shaders over the finished picture from the next frame 
 renderer() -> RendererState
 ```
 
-The renderer's state now: its memory and quality tier (what the Quality preset or Auto picked, 1 Minimum to 5 Ultra; null before it is known), whether it presents HDR (the Insert menu's HDR on), whether that is the game's own HDR picture (Native HDR: an output effect without `hdr` is bypassed then), and whether the Insert menu is open. Read when called; nothing tells when it changes, so a mod that follows it reads it in its `frame` listener.
+The renderer's state now: its memory and quality tier (what the Quality preset or Auto picked, 1 Potato to 7 Ultra; null before it is known), whether it presents HDR (the Insert menu's HDR on), whether that is the game's own HDR picture (Native HDR: an output effect without `hdr` is bypassed then), and whether the Insert menu is open. Read when called; nothing tells when it changes, so a mod that follows it reads it in its `frame` listener.
 
 | | |
 |---|---|
@@ -7371,7 +7371,7 @@ A record. The renderer's state, as `gfx.renderer()` reads it. Since 0.1.
 
 | Field | Type | Meaning | Feature |
 |---|---|---|---|
-| `tier` | `int`? | The memory and quality tier the Quality preset or Auto picked: 1 Minimum, 2 Low, 3 Medium, 4 High, 5 Ultra; null before it is known. |  |
+| `tier` | `int`? | The memory and quality tier the Quality preset or Auto picked: 1 Potato, 2 Very Low, 3 Low, 4 Switch 2 (Default), 5 High, 6 Very High, 7 Ultra; null before it is known. |  |
 | `hdr` | `bool` | It presents HDR10 (the Insert menu's HDR on, on a display that takes it). |  |
 | `nativeHdr` | `bool` | It presents the game's own HDR10 picture (the HDR row's Native): an output effect without `hdr` is bypassed. |  |
 | `menuOpen` | `bool` | The Insert menu is open. |  |

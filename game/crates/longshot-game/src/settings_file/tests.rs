@@ -26,7 +26,7 @@ fn only_what_differs_from_the_defaults_is_written_under_its_mod() {
     assert!(!text.contains("vsync"), "at its default: no line\n{text}");
     assert!(!text.contains("options_version"), "{text}");
     assert_eq!(t[LINES]["pad_a"].as_str(), Some("1,2"));
-    assert_eq!(t["system/graphics"]["memory_budget"].as_str(), Some("balanced"), "a hidden setting, under its mod");
+    assert_eq!(t["system/graphics"]["memory_budget"].as_str(), Some("low"), "a hidden setting, under its mod");
     assert_eq!(t["someone/mod"]["from_a_mod"].as_str(), Some("hello"));
     assert!(text.starts_with('#'), "its header");
 }
@@ -94,6 +94,39 @@ fn the_quality_presets_rows_are_a_layer_under_the_file() {
     assert_eq!(back.doc.value_text("sharpness"), Some("30"), "the preset's, read back");
     let custom = write(&lines("quality_preset=2\nsharpness=45\n"), &s, &BTreeMap::new());
     assert!(custom.contains("sharpness = 45"), "the player's own over the preset's\n{custom}");
+}
+
+#[test]
+fn an_older_files_memory_tier_presets_read_as_their_tiers_on_the_ladder() {
+    // (Minimum (4GB) to Ultra (16GB+), as a Longshot before the ladder wrote them: each at its own tier again)
+    let s = schema();
+    let read_one = |table: &str| read(table, &s).expect("TOML");
+    for (old, now) in [
+        ("minimum-4gb", "2"),
+        ("low-6gb", "3"),
+        ("balanced-8gb", "4"),
+        ("high-12gb", "5"),
+        ("ultra-16gb", "7"),
+        ("auto-this-pc", "8"),
+        ("custom", "0"),
+    ] {
+        let r = read_one(&format!("[\"system/graphics\"]\nquality_preset = \"{old}\"\n"));
+        assert!(r.dropped.is_empty(), "{old}: {:?}", r.dropped);
+        assert_eq!(r.doc.value_text("quality_preset"), Some(now), "{old}");
+    }
+    for (old, now) in [("minimum", "2"), ("low", "3"), ("balanced", "4"), ("high", "5"), ("ultra", "7")] {
+        let r = read_one(&format!("[\"system/graphics\"]\nmemory_budget = \"{old}\"\n"));
+        assert_eq!(r.doc.value_text("memory_budget"), Some(now), "the budget's {old}");
+    }
+    // (the new names, written and read back; every name a legacy one moves to is one of its setting's)
+    let text = write(&lines("quality_preset=4\n"), &s, &BTreeMap::new());
+    assert!(text.contains("quality_preset = \"switch-2-default\""), "{text}");
+    assert_eq!(read(&text, &s).expect("read").doc.value_text("quality_preset"), Some("4"));
+    for (key, _, now) in LEGACY_CHOICES {
+        let (_, owner) = s.find("system/graphics", key).unwrap_or_else(|| panic!("{key}"));
+        let names = owner.decl.as_ref().and_then(choice_names).unwrap_or_default();
+        assert!(names.iter().any(|n| n == now), "{key}: {now} in {names:?}");
+    }
 }
 
 #[test]

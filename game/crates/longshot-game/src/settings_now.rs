@@ -119,6 +119,7 @@ impl DocOptions {
         options_store::migrate(&doc, &mut values, aspect);
         options_store::write_values(&mut doc, &decls, &values);
         options_store::migrate_controls(&mut doc);
+        options_store::migrate_lines(&mut doc);
         let moved = had && version != OPTIONS_VERSION;
         if moved {
             doc.set("options_version", &OPTIONS_VERSION.to_string());
@@ -569,13 +570,15 @@ impl DocOptions {
         {
             changed |= self.put("gpu_device_id", &card);
         }
-        // (a low-spec first start: Minimum's rows at once, the plain scale; the preset left as it is)
+        // (a low-spec first start: Very Low's rows at once, the plain scale; the preset left as it is)
         if self.first_start && caps.low_spec != 0 {
             for (k, v) in engine_rules::low_spec_lines(int("dlss"), |n| caps.has(n)) {
                 changed |= self.put(k, &v.to_string());
             }
-            let (k, v) = engine_rules::SHADOW_RESOLUTION;
-            crate::menu::set(k, v);
+            // (Very Low's other rows: the shadows' Auto, its detail)
+            for (k, v) in engine_rules::mod_lines(2) {
+                crate::menu::set(k, v);
+            }
         }
         let fingerprint = caps.auto_fingerprint;
         let auto_for = self.line("auto_for").and_then(|t| u64::from_str_radix(t.trim(), 16).ok()).unwrap_or(0);
@@ -594,7 +597,10 @@ impl DocOptions {
                 auto.upscaler,
                 auto.resolution
             ));
-        } else if preset == engine_rules::AUTO_PRESET && int("memory_budget") == 0 && (1..=5).contains(&auto.tier) {
+        } else if preset == engine_rules::AUTO_PRESET
+            && int("memory_budget") == 0
+            && (1..=engine_rules::TIERS).contains(&auto.tier)
+        {
             // (a file from the VRAM budget row, set under Auto: its tier's mip trimming again)
             changed |= self.put("memory_budget", &auto.tier.to_string());
         }
@@ -799,9 +805,13 @@ impl DocOptions {
                 let held = self.decl(k).and_then(|d| held_text(d, &text)).unwrap_or(text);
                 self.put(k, &held);
             }
+            // (the other mods' rows the tier sets, through the menu so each mod hears it: the Shadow resolution's Auto,
+            // the tier's Grass distance)
             if tier {
-                let (k, v) = engine_rules::SHADOW_RESOLUTION;
-                crate::menu::set(k, v);
+                let at = if preset == engine_rules::AUTO_PRESET { auto.tier } else { preset };
+                for (k, v) in engine_rules::mod_lines(at) {
+                    crate::menu::set(k, v);
+                }
             }
             return;
         }
@@ -821,9 +831,17 @@ impl DocOptions {
             }
             return;
         }
-        // (a row a preset sets, changed: Custom, the preset it came from kept in memory_budget)
+        // (a row a preset sets, changed: Custom, the preset it came from kept in memory_budget. Another mod's row moved
+        // to what the preset sets is the preset's own change, made through the menu after it: kept)
         if self.decl(key).is_some_and(|d| d.store == Store::Options && !d.preset_exempt) && int("quality_preset") != 0 {
-            self.put("quality_preset", "0");
+            let auto = host_sys::settings_link::capabilities().map_or_else(AutoChoice::default, |c| AutoChoice {
+                tier: i64::from(c.auto_tier),
+                upscaler: i64::from(c.auto_upscaler),
+                resolution: i64::from(c.auto_resolution),
+            });
+            if engine_rules::mod_line_value(int("quality_preset"), key, auto) != Some(int(key)) {
+                self.put("quality_preset", "0");
+            }
         }
     }
 
@@ -1436,18 +1454,18 @@ mod tests {
         let d = doc("", &[]);
         assert!(d.first_start, "no file: a first start");
         d.take_facts();
-        assert!(has_line(&d, "quality_preset=6"), "Auto (this PC): {}", d.text());
+        assert!(has_line(&d, "quality_preset=8"), "Auto (this PC): {}", d.text());
         assert!(has_line(&d, "auto_for=10de2204000000a1"), "chosen for this PC: {}", d.text());
         assert!(has_line(&d, "memory_budget=3"), "its tier's mip trimming: {}", d.text());
         use api::services::host::SettingsAtStart as _;
         assert!(AtStart.auto_count() >= 1, "counted: its restart rows are the player's Later");
         assert!(fake_applied().is_some(), "a snapshot handed to the renderer");
-        assert_eq!(d.snapshot().quality_preset, 6, "the renderer given Auto's rows");
+        assert_eq!(d.snapshot().quality_preset, 8, "the renderer given Auto's rows");
         // (a later start on the same PC: nothing chosen again; on another card: chosen again)
         let same = doc(&d.text(), &[]);
         assert!(!same.first_start);
         same.set_line("resolution", "2");
-        same.put("quality_preset", "6");
+        same.put("quality_preset", "8");
         same.take_facts();
         assert!(has_line(&same, "resolution=2"), "the same PC: its rows left: {}", same.text());
         fake_set(Some(LsCapabilities { auto_fingerprint: 0x1002_73bf_0000_0001, ..caps.clone() }), None);
@@ -1458,7 +1476,7 @@ mod tests {
         fake_set(Some(LsCapabilities { auto_preset_off: 1, ..caps }), None);
         let off = doc("", &[]);
         off.take_facts();
-        assert!(!has_line(&off, "quality_preset=6"), "{}", off.text());
+        assert!(!has_line(&off, "quality_preset=8"), "{}", off.text());
         fake_set(None, None);
     }
 
@@ -1499,7 +1517,7 @@ mod tests {
             |load, serial| LsRendererStatus { auto_load: load, auto_load_serial: serial, ..Default::default() };
         fake_set(Some(caps.clone()), Some(status(1, 1)));
         // (on Auto, chosen for this PC, the game's own network at 100%: frames missed, the GPU the cause)
-        let d = doc("quality_preset=6\nauto_for=00000000000000ab\ndlss=0\nresolution=1\n", &[]);
+        let d = doc("quality_preset=8\nauto_for=00000000000000ab\ndlss=0\nresolution=1\n", &[]);
         d.take_facts();
         assert!(has_line(&d, "resolution=2") && has_line(&d, "auto_steps=1,1"), "one step lighter: {}", d.text());
         d.take_facts();
@@ -1902,7 +1920,7 @@ mod tests {
         text.push_str(
             "audio_output_device_id={0.0.1.00000000}.{abc}\naudio_output_device_name=Speakers\nfullscreen_monitor_id=DISPLAY2\n\
              fullscreen_monitor_name=LG\nmicrophone_device=USB Mic\ngpu_device_id=10de:2204\n\
-             auto_for=00ab00cd00ef0012\nauto_tuned=00ab00cd00ef0012\nauto_steps=2,1\noptions_version=9\n\
+             auto_for=00ab00cd00ef0012\nauto_tuned=00ab00cd00ef0012\nauto_steps=2,1\noptions_version=10\n\
              pad_a=1,2\ntoggle_a=0\nkey_a=65,0\ntoggle_sprint=1\nsprint_auto_bind=3\nfrom_a_mod=hello\n",
         );
         for key in ["autosave:", "amd_anti-lag_2", "output_res", "menu_size", "frame_rate_cap"] {
@@ -1923,7 +1941,7 @@ mod tests {
             &[],
         );
         for line in [
-            "options_version=9",
+            "options_version=10",
             "menu_shortcut=2",
             "ultrawide=1",
             "descriptor_reuse=1",
@@ -1988,12 +2006,22 @@ mod tests {
     #[test]
     fn a_preset_chosen_in_the_game_sets_its_rows_and_a_row_changed_makes_it_custom() {
         let d = doc("quality_preset=0\nresolution=3\nupscaling=0\nsharpness=0\n", &[]);
+        // (Very Low: 50 %, Lanczos, Sharpness 30 %, handheld, 2x filtering, its mip trimming)
         d.set_line("quality_preset", "2");
-        for line in
-            ["resolution=2", "upscaling=2", "sharpness=30", "frame_pacing=1", "handheld_profile=0", "memory_budget=2"]
-        {
+        for line in [
+            "resolution=4",
+            "upscaling=2",
+            "sharpness=30",
+            "frame_pacing=1",
+            "handheld_profile=1",
+            "anisotropic_filtering=1",
+            "memory_budget=2",
+        ] {
             assert!(has_line(&d, line), "{line} in {}", d.text());
         }
+        d.set_line("anisotropic_filtering", "4");
+        assert!(has_line(&d, "quality_preset=0"), "Anisotropic filtering is a preset's row now: Custom");
+        d.set_line("quality_preset", "2");
         d.set_line("sharpness", "50");
         assert!(has_line(&d, "quality_preset=0"), "Custom");
         assert!(has_line(&d, "memory_budget=2"), "the preset it came from kept");

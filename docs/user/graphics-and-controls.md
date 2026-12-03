@@ -41,9 +41,9 @@ previous resolution. Other mode changes apply after a restart.
 
 | Your PC | Quality preset | Upscaler and render resolution | Frame rate cap | Frame generation |
 |---|---|---|---|---|
-| **Steam Deck, handheld, integrated GPU or a 4 to 6 GB card** | Auto (this PC) picks Minimum (4GB); Low (6GB) on a 6 GB card | Game's own, as the preset sets it, or AMD FSR 3.1 at Performance | 60 | Off |
-| **Most PCs (8 GB card)** | Auto (this PC) | What Auto chooses: NVIDIA DLSS on an RTX card, AMD FSR 4 on an AMD RDNA 4 card (RX 9000) where the build has it, otherwise the game's own | 60 | Off |
-| **A fast PC with a high-refresh monitor** | High (12GB) or Ultra (16GB+) | DLSS or FSR 4 at Quality, or 100% (DLAA or FSR 4 Native AA) for the sharpest picture | 60 | 2x or Auto, up to your monitor's refresh rate |
+| **Steam Deck, handheld, integrated GPU or a 4 to 6 GB card** | Auto (this PC) picks Very Low (Potato on an integrated GPU with 4 threads or fewer); Low on a 6 GB card | Game's own, as the preset sets it, or AMD FSR 3.1 at Performance | 60 | Off |
+| **Most PCs (8 GB card)** | Auto (this PC), which picks Switch 2 (Default), the console's picture | What Auto chooses: NVIDIA DLSS on an RTX card, AMD FSR 4 on an AMD RDNA 4 card (RX 9000) where the build has it, otherwise the game's own | 60 | Off |
+| **A fast PC with a high-refresh monitor** | High, Very High or Ultra (Auto (this PC) picks High on a 12 GB card, Very High on 16 GB, Ultra from 24 GB) | DLSS or FSR 4 at Quality, or 100% (DLAA or FSR 4 Native AA) for the sharpest picture | 60 | 2x or Auto, up to your monitor's refresh rate |
 
 - **Keep the frame rate cap at 60.** Caps from 90 to 240 and Uncapped are experimental: some bosses and cutscenes
   still count frames and can misbehave. For smoother motion, use frame generation instead.
@@ -75,7 +75,7 @@ elements retain their usual placement, including the width limit on very wide sc
 
 | Tab | Option | Choices | Default |
 |---|---|---|---|
-| Graphics | Quality preset | Custom, Minimum (4GB), Low (6GB), Balanced (8GB), High (12GB), Ultra (16GB+), Auto (this PC) | Auto (this PC) on a first start; Custom in an options file from before it |
+| Graphics | Quality preset | Custom, Potato, Very Low, Low, Switch 2 (Default), High, Very High, Ultra, Auto (this PC) | Auto (this PC) on a first start; Custom in an options file from before it |
 | | Aspect ratio | The shapes your screen's resolutions have, narrowest first (5:4, 4:3, 16:10, 16:9, 21:9, 32:9, ...), your monitor's own marked "(monitor's)" (after a restart) | Your monitor's |
 | | Output resolution | The Aspect ratio's sizes: your screen's resolutions and the common ones (1440p, 4K, 5K at 16:9; 1920x1200, 2560x1600 at 16:10; 3440x1440 at 21:9; ...), and 2048x1152 (the game's own reduced size, 80% of its 2560x1440, marked "(reduced)") at 16:9; your screen's own size is marked "(native)" (most changes apply after a restart) | 2560x1440, the game's own picture, or your screen's size where it is smaller (a Steam Deck's 1280x800, a 1080p monitor), at its own shape (a 2560x1080 ultrawide starts at 2560x1080, a 2256x1504 laptop at 2256x1504); Auto (this PC) leaves it as it is |
 | | Custom output size | A size of your own, typed as `<width>x<height>` (most changes apply after a restart) | None |
@@ -131,10 +131,19 @@ elements retain their usual placement, including the width limit on very wide sc
 | | ReShade preset | Applies a built-in or imported preset to the gameplay scene before the HUD. Includes twenty Clarity looks for the game, depth effects and an HDR preset. See [ReShade FX presets](reshade-presets.md). | Off |
 | | User preset file | A ReShade INI from the profile's `reshade/presets` folder (with User selected). | No preset |
 | | Rescan ReShade presets | Refreshes the user preset list and reloads the selected file (with User selected). | — |
-| | Anisotropic filtering | Game's, 2x, 4x, 8x, 16x | 16x |
-| | Grass distance | Game's, 2x, 3x, 4x: how far the short grass blades reach | Game's |
-| | Shadow resolution | Auto (for the card's memory), Game's (1600), High (2200), Highest (3072 at 16:9, the game's own highest; on a picture wider than 16:9 larger, 4512 at 21:9 and 5120 at 32:9): the sun's shadow maps, applies at once; Highest also keeps the nearest shadows from shimmering as much | Auto |
+| | Anisotropic filtering | Game's, 2x, 4x, 8x, 16x | 16x; a quality preset sets it |
+| | Grass distance | Game's, 2x, 3x, 4x: how far the short grass blades reach | Game's; a quality preset sets it |
+| | Shadow resolution | Auto (follows the Quality preset; on Custom, the preset Auto (this PC) picks for the card), Low (1024), Game's (1600), High (2200), Highest (3072 at 16:9, the game's own highest; on a picture wider than 16:9 larger, 4512 at 21:9 and 5120 at 32:9): the sun's shadow maps, applies at once; Highest also keeps the nearest shadows from shimmering as much | Auto; a quality preset sets it to Auto |
 | | Steady sun shadows | Off, With Highest, Always: keeps the nearest sun shadows from shimmering as you turn, by fitting them on whole texels independent of the camera; below Highest the steady square is coarser standing still, so the default keeps it to Highest | With Highest |
+| | Level of detail | 75%, 88%, Game's, 125%, 150%, 200%: how far models keep their full detail | Game's; a quality preset sets it |
+| | Tree and bush distance | 60%, 75%, Game's, 125%, 150%: how far trees, bushes and their shadows keep their near detail | Game's; a quality preset sets it |
+| | Ambient occlusion | Off, Low, Medium, Game's, High, Highest: the soft shading in corners and under things | Game's; a quality preset sets it |
+| | Bloom | Off, Low, Medium, Game's: the glow around bright lights | Game's; a quality preset sets it |
+| | Depth of field | Off, Low, Game's, High: the blur of what is out of focus, mostly in cutscenes | Game's; a quality preset sets it |
+| | Water reflections | Low, Medium, Game's: the size of the reflections on water | Game's; a quality preset sets it |
+| | Reflection updates | Every 4th frame, Every 3rd frame, Every 2nd frame, Game's, 2 faces a frame, 3 faces a frame: how often the reflections of the surroundings in shiny surfaces and water are redrawn (a full refresh every 32, 24, 16, 8, 5 or 4 frames) | Game's; a quality preset sets it |
+| | Volumetric fog | Low, Medium, Game's: the detail of the fog and light shafts in the air | Game's; a quality preset sets it |
+| | Particles | 25%, 40%, 60%, Game's: how many particles the effects spawn, and how many effects at once | Game's; a quality preset sets it |
 | | Tree shadow smoothing | 0 to 95%, in steps of 5: evens the tree and grass shadows out over frames, so thin streaks near leaves settle (for this run only; with it on the GPU hung once near Hyrule Castle) | 0% (off) |
 | | Tree shadow bound | 0 to 4: keeps the smoothed tree shadows within a (2r+1) x (2r+1) square of this frame's; 0 not bounded (for this run only) | 0 |
 | | Character shadow bias | A depth bias `<units>,<slope>` on the characters' own shadow maps, so Link and the ferns do not shadow themselves black in the shade; units 0 or less: the game's own (for this run only) | `250000,0` |
@@ -285,10 +294,28 @@ helper asks you to.
   It shifts colour differences while preserving brightness. The three modes are fixed presets and their
   usefulness varies by player and scene.
 
-- **Quality preset** sets Render resolution, Window scaling filter, Sharpness, Frame pacing, Game speed, Profile and
-  Shadow resolution for a card with that much memory. It leaves the Upscaler and Frame generation as you chose them:
-  with DLSS, FSR 3.1 or FSR 4, the preset's resolution becomes their nearest mode. Changing most other rows yourself
-  sets it to Custom.
+- **Quality preset** goes from Potato, for the weakest PCs, to Ultra. **Switch 2 (Default)** is the console's own
+  picture; the presets below it are lighter, the ones above it go past the console. A preset sets Render resolution,
+  Window scaling filter, Sharpness, Frame pacing, Game speed, Profile, Anisotropic filtering, Shadow resolution, Grass
+  distance and the detail rows (Level of detail, Tree and bush distance, Ambient occlusion, Bloom, Depth of field, Water
+  reflections, Volumetric fog and Particles: their tiers are under Graphics detail below). It leaves the Upscaler and
+  Frame generation as you chose them: with DLSS, FSR 3.1 or FSR 4, the
+  preset's resolution becomes their nearest mode. Changing most other rows yourself sets it to Custom.
+
+  | Preset | Render resolution | Window scaling filter | Sharpness | Profile | Anisotropic filtering | Shadow resolution | Grass distance |
+  |---|---|---|---|---|---|---|---|
+  | Potato | 33% (the game's own upscaler: 50%) | Off | 0% | Handheld | Game's | Low | Game's |
+  | Very Low | 50% | Lanczos | 30% | Handheld | 2x | Low | Game's |
+  | Low | 67% | Lanczos | 30% | Handheld | 4x | Game's | Game's |
+  | Switch 2 (Default) | 100% | Catmull-Rom | 30% | Docked | 8x | Game's | Game's |
+  | High | 100% | Lanczos | 40% | Docked | 16x | High | Game's |
+  | Very High | 100% | Lanczos | 50% | Docked | 16x | Highest | 2x |
+  | Ultra | 100% | Lanczos | 50% | Docked | 16x | Highest | 3x |
+
+  A preset puts Shadow resolution on Auto, which follows it as the table shows. Potato and Very Low also keep the
+  largest textures smaller on a card with little video memory, and so does Low on a 6 GB card. An options file from
+  before these presets keeps its choice: Minimum (4GB) becomes Very Low, Low (6GB) Low, Balanced (8GB) Switch 2
+  (Default), High (12GB) High and Ultra (16GB+) Ultra.
 - **Simulated turf** defaults to the **Game's** renderer, which uses the original turf shaders and buffers.
   Select **Longshot** to show the **Turf preset**, **Density**, **Reach**, and **Fade start** controls. Both renderers can
   be selected during play. The first switch may pause briefly as the turf shaders are prepared.
@@ -302,11 +329,15 @@ helper asks you to.
   controls the short decorative blades separately.
   Profiles without a saved renderer start on Game's and keep any saved slider values.
   The earlier per-area `sim_turf_settings.ini` stays in place for older builds.
-- **Auto (this PC)** chooses for the PC it runs on: the memory tier from the card's video memory (Minimum on an
-  integrated GPU, a Steam Deck or a card without mesh shaders), DLSS on an NVIDIA RTX card or FSR 4 on an AMD RDNA 4 card (RX 9000)
-  where the build has them. In the first minute of play it lowers the Render resolution a step while frames are missed
-  with the GPU busy, or raises it while the cap holds with the GPU under half busy: at most two steps. It chooses again
-  when the card or the screen changes; `longshot_log.txt`'s `Auto (this PC)` lines say what it chose and why.
+- **Auto (this PC)** chooses for the PC it runs on. Its preset comes from the card: Potato on an integrated GPU with 4
+  threads or fewer; Very Low on another integrated GPU, a Steam Deck or another handheld, or a card without mesh
+  shaders; otherwise by video memory: Very Low on a 4 GB card, Low on 6 GB, Switch 2 (Default) on 8 to 11 GB, High on
+  12 GB, Very High on 16 GB and Ultra from 24 GB. With less than 12 GB of RAM it picks Low at most. From Low up it
+  picks DLSS on an NVIDIA RTX card or FSR 4 on an AMD RDNA 4 card (RX 9000) where the build has them: Performance at
+  Low, Balanced at Switch 2 (Default), Quality from High. In the first minute of play it lowers the Render resolution a
+  step while frames are missed with the GPU busy, or raises it while the cap holds with the GPU under half busy: at most
+  two steps. It chooses again when the card or the screen changes; `longshot_log.txt`'s `Auto (this PC)` lines say
+  what it chose and why.
 - **The scaling rows**, in the picture's order: **Output resolution** is the size of the whole frame, HUD included. The
   **Upscaler** fills it from the 3D, whose share is the **Render resolution**. **Off** is no upscaler at all, not even
   the game's own: the fastest choice, with jagged edges. **Sharpness** sharpens the 3D right after the Upscaler, before the
@@ -364,12 +395,44 @@ helper asks you to.
 - **CRT filter** adds scanlines and a phosphor mask to the finished SDR picture, HUD included; **CRT lines** is its
   virtual line count. Native HDR leaves it out.
 - **Anisotropic filtering** keeps the ground sharp at a slant; 16x costs little on most cards, and Game's is the
-  console's own. **Shadow resolution** sets the sun's shadow maps: Auto picks by the card's memory (the game's 1600 up
-  to 6 GB, High at 8 GB, Highest from 12 GB). Highest is 3072 pixels a side at 16:9, the game's own
+  console's own. **Shadow resolution** sets the sun's shadow maps: Auto follows the Quality preset (Low on Potato and
+  Very Low, the game's 1600 on Low and Switch 2 (Default), High on High, Highest on Very High and Ultra; on Custom, the
+  preset Auto (this PC) picks for the card). Low is 1024 pixels a side, below the console's: the lightest, with blockier
+  shadows. Highest is 3072 pixels a side at 16:9, the game's own
   highest. On a picture wider than 16:9 the view covers more ground at the sides, so Highest grows with it (4512 at 21:9,
   5120 at 32:9) to keep the shadows as sharp as at 16:9. On Highest the nearest shadows shimmer less while the camera turns or
   Link walks: the map near Link stays put in the world instead of following the view. The steady fit is a little coarser
   than the game's own fit standing still, so below Highest the game's fit is kept ([developer switches](../dev/reference/switches.md)).
+- **The detail rows** (Graphics → Detail, after Steady sun shadows) make the picture lighter or heavier than the game's
+  own; each one's **Game's**, the default, is the console's picture, and every change applies at once.
+  **Level of detail** sets how far from the camera models keep their full detail before the game swaps in simpler
+  ones. **Tree and bush distance** does the same for trees, bushes and their shadows. **Ambient occlusion** is the soft
+  shading in corners and under things: Off removes it, Low and Medium take fewer samples (grainier), High and Highest
+  more (smoother). **Bloom** is the glow around bright lights: Off removes it, Low and Medium draw it smaller.
+  **Depth of field** is the blur of what is out of focus, mostly in cutscenes: Off removes it, Low and High use the
+  fewest and the most samples. **Water reflections** at Low and Medium draw the reflections on water smaller and
+  softer. **Reflection updates** sets how often the reflections of the surroundings in shiny surfaces and water are
+  redrawn: the game redraws one of the six sides of its reflection cube a frame, a full refresh every 8 frames; Every
+  4th, 3rd and 2nd frame redraw less often (lighter, the reflections lag behind the camera and the time of day), 2 and
+  3 faces a frame more often. **Volumetric fog** at Low and Medium makes the fog and light shafts coarser, never finer
+  than the game's.
+  **Particles** makes the effects spawn fewer sparks, dust and smoke, and run fewer effects at once, which helps the
+  CPU in fights. A Quality preset sets them by its tier:
+
+  | Preset | Level of detail | Trees and bushes | Ambient occlusion | Bloom | Depth of field | Water reflections | Reflection updates | Volumetric fog | Particles |
+  |---|---|---|---|---|---|---|---|---|---|
+  | Potato | 75% | 60% | Off | Low | Off | Low | Every 4th frame | Low | 25% |
+  | Very Low | 88% | 75% | Low | Low | Off | Low | Every 3rd frame | Low | 40% |
+  | Low | Game's | Game's | Medium | Medium | Low | Medium | Every 2nd frame | Medium | 60% |
+  | Switch 2 (Default) | Game's | Game's | Game's | Game's | Game's | Game's | Game's | Game's | Game's |
+  | High | 125% | 125% | Game's | Game's | Game's | Game's | Game's | Game's | Game's |
+  | Very High | 150% | 125% | High | Game's | High | Game's | 2 faces a frame | Game's | Game's |
+  | Ultra | 200% | 150% | Highest | Game's | High | Game's | 3 faces a frame | Game's | Game's |
+
+  Saved as `lod_distance`, `foliage_distance`, `ambient_occlusion`, `bloom_quality`, `depth_of_field`,
+  `water_reflections`, `reflection_probes`, `volumetric_fog` and `particle_density`;
+  `LONGSHOT_SET=system/detail:<key>=<choice number>`
+  sets one for a run.
 - **Grass distance** sets how far the short grass blades reach: the starting forest's tufts and the moss on its stones. The game
   picks patches within 22 m of Link (30 m in the water region) and thins blades by distance from the camera, from 12 m to about
   20 m. 2x, 3x and 4x extend their radius and fades by that factor. Game's, the default, keeps the console's reach. The

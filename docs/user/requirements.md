@@ -15,7 +15,7 @@ performance depends on the resolution and settings you choose.
 | **Processor** | A 6-core CPU with **AVX2** for stable and nightly releases, such as an AMD Ryzen 5 2600 or Intel Core i5-8400 (older CPUs: see below). | AMD Ryzen 7 7800X3D or Intel Core i5-13600K. |
 | **Graphics card** | **Vulkan 1.3.** NVIDIA GeForce GTX 1060 6 GB or GTX 1650, or AMD Radeon RX 5500 XT. | **Vulkan 1.3 with mesh shaders.** NVIDIA GeForce RTX 4070 or AMD Radeon RX 7800 XT. [Common problems](common-issues.md) has each maker's known issues. |
 | **Mesh shaders** | Not required: without them, Longshot draws through a slower compute fallback. | **Strongly recommended:** NVIDIA RTX 20 series and newer, or AMD RX 6000 series and newer. |
-| **Video memory (VRAM)** | **4 GB**, with the in-game Minimum (4GB) quality preset. | **12 GB or more.** |
+| **Video memory (VRAM)** | **4 GB**, with the in-game Very Low quality preset (Potato for the weakest PCs). | **12 GB or more.** |
 | **System memory (RAM)** | **16 GB.** See the memory note below. | **32 GB or more.** |
 | **Storage** | **About 5 GB free** for the build (the builder keeps about 2 GB of it for quick updates; [how it adds up](../dev/reference/build.md#disk-space)), besides your game copy. A hard drive works, but builds are much slower. | **An SSD with about 5 GB free.** |
 

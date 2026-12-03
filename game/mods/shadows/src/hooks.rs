@@ -1,11 +1,13 @@
 //! Shadow resolution and steady sun shadows near Link (the hook sites
 //! `shadow.cascadeSize`, `shadow.fitBasis` and `shadow.fitBox`).
 //!
-//! **Shadow resolution**: the sun's cascades at the game's own larger sizes. At the quality level the game runs at,
-//! its table holds 1600 (the size it uses) and 2200 (the largest of that level's entries); 3072 is its highest
-//! level's. Only the sun's shadow object is changed, and the size is raised, never lowered, so a frame where the game
-//! asks for more keeps the game's. Nothing is written to the game's memory: Game's gives the game's size again from
-//! the next frame.
+//! **Shadow resolution**: the sun's cascades at the game's own larger sizes, or a smaller one. At the quality level the
+//! game runs at, its table holds 1600 (the size it uses) and 2200 (the largest of that level's entries); 3072 is its
+//! highest level's. Only the sun's shadow object is changed. High and Highest raise the size, never lower it, so a
+//! frame where the game asks for more keeps the game's; Low lowers it to at most 1024, so a frame where the game asks
+//! for less keeps the game's. The size is the game's own per-frame value: the cascades' viewports, their sampling
+//! constants and the fit all read it again each frame (f_80555a90, f_80425950, f_80732900), and none of them indexes a
+//! table by it. Nothing is written to the game's memory: Game's gives the game's size again from the next frame.
 //!
 //! **Steady sun shadows**: every frame the game refits each cascade to the view: a light basis whose sideways axis
 //! follows the camera's direction, then the tightest box around the cascade's slice of the view, in that basis.
@@ -46,6 +48,8 @@ pub enum ShadowRes {
     /// The game's size.
     #[default]
     Game,
+    /// At most 1024, below the console's 1600: the lightest.
+    Low,
     /// The largest of the running level's entries, 2200.
     High,
     /// The game's highest level's, 3072.
@@ -53,7 +57,7 @@ pub enum ShadowRes {
 }
 
 impl ShadowRes {
-    /// The row's choice (0 Game, 1 High, 2 Highest): anything else is the game's.
+    /// A render-target recipe's level (0 Game, 1 High, 2 Highest): anything else is the game's.
     #[must_use]
     pub fn from_choice(v: i32) -> Self {
         match v {
@@ -63,11 +67,12 @@ impl ShadowRes {
         }
     }
 
-    /// The size the sun's cascades are raised to, `None` for the game's.
+    /// The size the sun's cascades are raised (or for Low lowered) to, `None` for the game's.
     #[must_use]
     pub fn size(self) -> Option<u32> {
         match self {
             ShadowRes::Game => None,
+            ShadowRes::Low => Some(layout::SIZE_LOW),
             ShadowRes::High => Some(layout::SIZE_HIGH),
             ShadowRes::Highest => Some(layout::SIZE_HIGHEST),
         }
@@ -79,6 +84,8 @@ impl ShadowRes {
 pub enum CascadeSize {
     /// Raised to at least this, never lowered: a frame where the game asks for more keeps the game's.
     Raise(u32),
+    /// Lowered to at most this, never raised: a frame where the game asks for less keeps the game's.
+    Cap(u32),
     /// This, whatever the game asks (`HOS_SHADOW_RES=<texels>`).
     Set(u32),
 }
@@ -93,6 +100,9 @@ impl CascadeSize {
             return Some(CascadeSize::Set(n));
         }
         let size = res.size()?;
+        if res == ShadowRes::Low {
+            return Some(CascadeSize::Cap(size));
+        }
         let wide = res == ShadowRes::Highest && switch != ResSwitch::Off && granted > size;
         Some(CascadeSize::Raise(if wide { granted } else { size }))
     }
@@ -109,7 +119,8 @@ pub fn cascade_size(g: &mut GuestCtx<'_>, size: Option<CascadeSize>) {
     match size {
         CascadeSize::Set(n) => g.set_x(layout::SIZE_REG, u64::from(n)),
         CascadeSize::Raise(n) if g.w(layout::SIZE_REG) < n => g.set_x(layout::SIZE_REG, u64::from(n)),
-        CascadeSize::Raise(_) => {}
+        CascadeSize::Cap(n) if g.w(layout::SIZE_REG) > n => g.set_x(layout::SIZE_REG, u64::from(n)),
+        CascadeSize::Raise(_) | CascadeSize::Cap(_) => {}
     }
 }
 
@@ -515,6 +526,31 @@ mod tests {
         g.set_x(19, 0x9000_0008);
         g.set_x(23, 1600);
         cascade_size(&mut g, CascadeSize::of(ShadowRes::Highest, ResSwitch::Forced(4104), 0));
+        assert_eq!(g.w(23), 1600, "another object");
+    }
+
+    #[test]
+    fn low_lowers_the_size_never_raises_it() {
+        fake::reset();
+        fake::map(0x9000_0000, 0x10);
+        fake::write_u64(0x9000_0000, layout::SUN_SHADOW_VTABLE);
+        let mut raw = guest::Ctx::zeroed();
+        raw.x[19] = 0x9000_0000;
+        let mut g = GuestCtx::new(&mut raw);
+        let low = CascadeSize::of(ShadowRes::Low, ResSwitch::Menu, 5120);
+        assert_eq!(low, Some(CascadeSize::Cap(1024)), "the pool's room is Highest's alone");
+        for (asked, want) in [(1600, 1024), (3072, 1024), (1024, 1024), (768, 768)] {
+            g.set_x(23, asked);
+            cascade_size(&mut g, low);
+            assert_eq!(g.w(23), want, "{asked}");
+        }
+        assert_eq!(layout::SIZE_LOW % 8, 0, "a multiple of 8, as the game rounds it: its height is the same");
+        g.set_x(23, 1600);
+        cascade_size(&mut g, CascadeSize::of(ShadowRes::Low, ResSwitch::Forced(4104), 0));
+        assert_eq!(g.w(23), 4104, "HOS_SHADOW_RES=<texels> over the row");
+        g.set_x(19, 0x9000_0008);
+        g.set_x(23, 1600);
+        cascade_size(&mut g, low);
         assert_eq!(g.w(23), 1600, "another object");
     }
 

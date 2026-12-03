@@ -1838,7 +1838,7 @@ int menu_capabilities(LsCapabilities* out) {
     out->vendor = dev.props.vendorID;
     out->refresh_mhz = (uint32_t)std::max(0, display_refresh_mhz());
     out->framegen_most = 8;   // (Frame generation's 8x: DLSS FG's own most is the row's line, framegen_capped)
-    out->auto_tier = (uint8_t)std::clamp(auto_choice.tier, 0, 5);
+    out->auto_tier = (uint8_t)std::clamp(auto_choice.tier, 0, 7);
     out->auto_upscaler = (uint8_t)std::clamp(auto_choice.upscaler, 0, (int)ur::kUpscalers - 1);   // (the game's Auto, #2434)
     out->auto_resolution = (uint8_t)std::clamp(auto_choice.resolution, 0, ur::kValues - 1);
     std::lock_guard lk(menu_mu);
@@ -1930,7 +1930,7 @@ int menu_renderer_status(LsRendererStatus* out) {
     out->upscaler = family == HOS_UPSCALER_DLSS ? LS_RUNNING_DLSS
                     : family == HOS_UPSCALER_FSR ? LS_RUNNING_FSR
                     : family == HOS_UPSCALER_XESS ? LS_RUNNING_XESS : LS_RUNNING_NONE;
-    out->memory_tier = (uint8_t)std::clamp(menu_memory_tier(), 0, 5);
+    out->memory_tier = (uint8_t)std::clamp(menu_memory_tier(), 0, 7);
     out->render_thread = (uint8_t)((menu_render_thread() ? 1 : 0) | (menu_recorder_thread() ? 2 : 0));
     // (hdr_native, the rest: vk_replay.cpp renderer_status)
     out->vibration = (uint8_t)std::clamp(menu_vibration_status_option(), 0, 255);

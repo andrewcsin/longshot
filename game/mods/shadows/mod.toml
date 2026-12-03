@@ -15,12 +15,13 @@ id = "shadow_resolution"
 type = "choice"
 label = "Shadow resolution"
 help = "The size of the sun's shadow maps: higher keeps the shadows of thin things near you, such as chains, fences and leaves, smooth instead of stair-stepped, for more video memory and a little GPU time. Highest also makes them shimmer less while the camera moves. Applies at once."
-options = ["Auto", "Game's", "High", "Highest"]
+options = ["Auto", "Low", "Game's", "High", "Highest"]
 default = 0
 place = { tab = "graphics", section = "detail", after = "grass_distance", order = 0 }
 store = "options"
 hints = [
-  "Chosen from the graphics card's memory: the game's size on 4 and 6 GB, High on 8 GB, Highest on 12 GB or more.",
+  "Follows the Quality preset: Low on Potato and Very Low, the game's size on Low and Switch 2 (Default), High on High, Highest on Very High and Ultra. On Custom, chosen from the graphics card's memory.",
+  "1024 pixels a side, below the console's: the lightest, with blockier shadows. About 13 MB of video memory.",
   "1600 pixels a side, the console's. About 31 MB of video memory.",
   "2200 pixels a side. About 58 MB of video memory.",
   "3072 pixels a side at 16:9, the game's own highest, and larger on a wider picture (4512 at 21:9, 5120 at 32:9), so the shadows stay as sharp; the shadows near you shimmer less while the camera moves. About 113 MB of video memory at 16:9, 315 MB at 32:9.",

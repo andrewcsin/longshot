@@ -22,15 +22,15 @@ int main() {
     const uint64_t MB = 1ull << 20, GB = 1ull << 30, RAM = 32 * GB;
     // a dedicated card: the size its preset gave it, by the card (7/12, or all but 5 GB), at most 11 GB, 2.2 GB on a small card,
     // at most 75% of what the driver allows
-    CHECK(dedicated_bytes(3500 * MB, 4 * GB, RAM) == 2200 * MB);    // (a 4 GB card: Minimum's 2.2 GB)
+    CHECK(dedicated_bytes(3500 * MB, 4 * GB, RAM) == 2200 * MB);    // (a 4 GB card: Very Low's 2.2 GB)
     CHECK(dedicated_bytes(2000 * MB, 4 * GB, RAM) == 1500 * MB);    // (other programs fill it: 75% of what is allowed)
     CHECK(dedicated_bytes(5500 * MB, 6 * GB, RAM) == 3584 * MB);    // (a 6 GB card: about Low's 3.6 GB)
-    // (an 8 GB card: about Balanced's 4.8 GB, on Windows' allowance and on a driver that allows nearly all of it)
+    // (an 8 GB card: about Switch 2's 4.8 GB, on Windows' allowance and on a driver that allows nearly all of it)
     CHECK(dedicated_bytes(7300 * MB, 8 * GB, RAM) > 4778 * MB && dedicated_bytes(7300 * MB, 8 * GB, RAM) < 4779 * MB);
     CHECK(dedicated_bytes(8000 * MB, 8 * GB, RAM) == dedicated_bytes(7300 * MB, 8 * GB, RAM));
     CHECK(dedicated_bytes(4000 * MB, 8 * GB, RAM) == 3000 * MB);    // (another program holds half of it)
     CHECK(dedicated_bytes(11200 * MB, 12 * GB, RAM) == 7168 * MB);  // (a 12 GB card: about High's 7.5 GB)
-    CHECK(dedicated_bytes(15000 * MB, 16 * GB, RAM) == 11000 * MB); // (a 16 GB card: Ultra's 11 GB)
+    CHECK(dedicated_bytes(15000 * MB, 16 * GB, RAM) == 11000 * MB); // (a 16 GB card: Very High's 11 GB)
     CHECK(dedicated_bytes(23000 * MB, 24 * GB, RAM) == 11000 * MB); // (at most 11 GB)
     // (no budget from the driver: by the card alone)
     CHECK(dedicated_bytes(0, 8 * GB, RAM) == dedicated_bytes(7300 * MB, 8 * GB, RAM));
@@ -41,7 +41,7 @@ int main() {
     CHECK(dedicated_bytes(5500 * MB, 6 * GB, 8 * GB) == 3584 * MB);
     CHECK(dedicated_bytes(7300 * MB, 8 * GB, 0) == dedicated_bytes(7300 * MB, 8 * GB, RAM));   // (the RAM not known)
     // an integrated GPU: its share as before (45% up to 8.5 GB, else 70%, at most 6 GB, or 8 GB with ASTC on the CPU),
-    // Minimum's 2.2 GB on a small heap
+    // Very Low's 2.2 GB on a small heap
     CHECK(integrated_bytes(8000 * MB, 8 * GB) == 3600 * MB);
     CHECK(integrated_bytes(10000 * MB, 16 * GB) == 6144 * MB);
     CHECK(call_integrated_bytes(12214 * MB, 6 * GB, false) == 6144 * MB);

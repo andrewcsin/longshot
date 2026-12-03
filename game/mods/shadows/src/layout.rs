@@ -14,6 +14,8 @@ pub const SHADOW_REG: usize = 19;
 pub const SIZE_REG: usize = 23;
 /// The sun's shadow object's vtable.
 pub const SUN_SHADOW_VTABLE: u64 = 0x84ba_a0a8;
+/// Low's size: below the game's 1600 (a multiple of 8, as the game rounds it).
+pub const SIZE_LOW: u32 = 1024;
 /// The largest of the game's running quality level's entries (the size it uses is 1600).
 pub const SIZE_HIGH: u32 = 2200;
 /// The game's highest level's size.

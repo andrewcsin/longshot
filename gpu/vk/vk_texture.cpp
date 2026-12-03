@@ -3930,21 +3930,22 @@ bool low_vram_texture_mips() {
     // Windows paged the game out (3-6 fps). With 16 GB of RAM or less it counts as small whatever the driver allows
     static const bool shared = dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU && system_ram_bytes() &&
                                system_ram_bytes() <= (16ull << 30);
-    // (Minimum's settings, memory tier 1: Minimum, Auto (this PC) at Minimum's tier, or Custom after either, which keeps them.
-    // Custom with no preset behind it goes by Auto's tier for
-    // this PC: a Steam Deck on an options file from before memory_budget drew the terrain's 1365x1365x90 arrays at full size, and
-    // the arrivals that decode them again took twice as long, 1.0 against 2.2-2.4 s at the save's load)
-    return !disabled && (small || shared) && (opts.preset == 1 || menu_memory_tier() == 1);
+    // (Potato's or Very Low's settings, memory tier 1 or 2: either preset, Auto (this PC) at either tier, or Custom after either,
+    // which keeps them. Custom with no preset behind it goes by Auto's tier for this PC: a Steam Deck on an options file from
+    // before memory_budget drew the terrain's 1365x1365x90 arrays at full size, and the arrivals that decode them again took
+    // twice as long, 1.0 against 2.2-2.4 s at the save's load)
+    const int tier = menu_memory_tier();
+    return !disabled && (small || shared) && ((opts.preset >= 1 && opts.preset <= 2) || (tier >= 1 && tier <= 2));
 }
-/// (longshot) A 6 GB card (mirror_budget.h six_gb_card) at Low's settings or Minimum's leaves out the same top levels. Low is
-/// what Auto (this PC) picks for it; Balanced and up keep them. A rule of its own beside low_vram_texture_mips, which also
-/// picks the small BC3 scratch: that stays as it was on these cards
+/// (longshot) A 6 GB card (mirror_budget.h six_gb_card) at Low's settings, Very Low's or Potato's leaves out the same top
+/// levels. Low is what Auto (this PC) picks for it; Switch 2 (Default) and up keep them. A rule of its own beside
+/// low_vram_texture_mips, which also picks the small BC3 scratch: that stays as it was on these cards
 bool six_gb_texture_mips() {
     static const bool disabled = settings_start().low_vram_mips == 1;   // (low_vram_mips Off, RX_VK_LOW_VRAM_MIPS=0)
     static const bool six_gb = dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU &&
                                mirror_rule::six_gb_card(device_vram_bytes());
     const int tier = menu_memory_tier();
-    return !disabled && six_gb && (opts.preset == 1 || tier == 1 || tier == 2);
+    return !disabled && six_gb && ((opts.preset >= 1 && opts.preset <= 3) || (tier >= 1 && tier <= 3));
 }
 
 static std::unique_ptr<Texture> probe_texture_metadata() {
@@ -4019,7 +4020,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
             x.sparse = np > 0;
         }
         // (RX_VK_TEX_SKIP_MB: from how many MB as RGBA8 a decoded ASTC texture wider than max_dim loses its top levels;
-        // 8 under the low-VRAM rule and on a 6 GB card at Low or Minimum, otherwise 64. A 3072-square image is about 48 MB decoded:
+        // 8 under the low-VRAM rule and on a 6 GB card at Low or below, otherwise 64. A 3072-square image is about 48 MB decoded:
         // below 64, and too wide for the BC3 scratch. Explicit overrides keep main's existing parsing.)
         static const char* skip_env = getenv("RX_VK_TEX_SKIP_MB");
         const uint64_t skip_from = (uint64_t)(skip_env ? atoi(skip_env) : small_mips ? 8 : 64) << 20;

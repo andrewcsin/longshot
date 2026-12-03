@@ -3332,6 +3332,7 @@ dependencies = [
  "serde_json",
  "sysmod-camera-centering",
  "sysmod-cheats",
+ "sysmod-detail",
  "sysmod-grass",
  "sysmod-hdr",
  "sysmod-prompts",
@@ -6526,6 +6527,17 @@ dependencies = [
  "host-sys",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sysmod-detail"
+version = "0.1.0"
+dependencies = [
+ "api",
+ "game-core",
+ "game-sites",
+ "guest",
+ "host-sys",
 ]
 
 [[package]]

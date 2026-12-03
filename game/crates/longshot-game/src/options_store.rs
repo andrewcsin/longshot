@@ -9,7 +9,8 @@
 //!   `key_` lines, a hand-written comment) is kept as it is. A file read and written back unchanged is the same bytes.
 //! - **Values as the renderer read them.** A number is read as C's `atoi` reads it (leading blanks, a sign, the digits
 //!   up to the first other byte; none is 0), then held to the setting's range, as `vk_menu.cpp` `menu_init` did.
-//! - **The old files' moves** ([`migrate`]): what the renderer's `options_version` 2 to 7 changed in an older file.
+//! - **The old files' moves** ([`migrate`], [`migrate_lines`]): what the renderer's `options_version` 2 to 7, and the
+//!   game's 9 and 10, changed in an older file.
 //!
 //! The game owns the file : `crate::settings_now` reads it at the start, keeps it as one document and
 //! writes it back; the renderer reads its lines from there and hands its own back.
@@ -20,7 +21,12 @@ use api::settings::{Codec, SettingDecl, SettingKind, Store};
 use host_sys::settings_abi::LsSettings;
 
 /// The `options_version` the renderer writes (`vk_menu.cpp` `save`): a file of a lower one is moved by [`migrate`].
-pub const OPTIONS_VERSION: i64 = 9;
+pub const OPTIONS_VERSION: i64 = 10;
+
+/// Version 10's Quality preset for a file's older one (its index): the memory tiers on the PC ladder, each at its own
+/// tier again (Minimum (4GB) Very Low, Low (6GB) Low, Balanced (8GB) Switch 2 (Default), High (12GB) High, Ultra (16GB+)
+/// Ultra), Custom and Auto (this PC) as they were. The memory budget's tiers move the same (its 6 was none).
+pub const LADDER: [i64; 7] = [0, 2, 3, 4, 5, 7, 8];
 
 /// One line of the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -409,10 +415,20 @@ pub fn migrate(doc: &OptionsDoc, values: &mut BTreeMap<String, Saved>, aspect: O
         values.insert("frame_generation_multiplier".to_owned(), Saved::Int(fg.clamp(2, 8)));
         set(values, "frame_generation", 2);
     }
-    // (a file from before memory_budget: the mip trimming of its preset, Minimum to Ultra; Auto's is its tier's, the
+    // (10: the Quality preset's memory tiers on the PC ladder, and the memory budget's with them, LADDER. A file with no
+    // options_version is from before version 2, before the preset)
+    if version.is_some_and(|v| v < 10) {
+        for (key, top) in [("quality_preset", 6), ("memory_budget", 5)] {
+            let old = int(values, key).filter(|p| (0..=top).contains(p)).and_then(|p| usize::try_from(p).ok());
+            if let Some(now) = old.and_then(|p| LADDER.get(p)) {
+                set(values, key, *now);
+            }
+        }
+    }
+    // (a file from before memory_budget: the mip trimming of its preset, Potato to Ultra; Auto's is its tier's, the
     // game's once the card is known)
     if !has("memory_budget")
-        && let Some(p) = int(values, "quality_preset").filter(|p| (1..=5).contains(p))
+        && let Some(p) = int(values, "quality_preset").filter(|p| (1..=crate::engine_rules::TIERS).contains(p))
     {
         set(values, "memory_budget", p);
     }
@@ -461,6 +477,18 @@ pub fn migrate_controls(doc: &mut OptionsDoc) {
     }
     if version < 8 && keys(doc, "key_plus") == Some((VK_TAB, VK_RETURN)) {
         doc.set("key_plus", &format!("{VK_TAB},0"));
+    }
+}
+
+/// What version 10 changed in an older file's lines of the mods whose settings the game does not read here (the
+/// shadows mod's), in the document: Shadow resolution's Low came in after Auto, so its Game's, High and Highest are one
+/// on.
+pub fn migrate_lines(doc: &mut OptionsDoc) {
+    if doc.value_text("options_version").map(atoi).is_none_or(|v| v >= 10) {
+        return;
+    }
+    if let Some(n) = doc.value_text("shadow_resolution").map(atoi).filter(|n| (1..=3).contains(n)) {
+        doc.set("shadow_resolution", &(n + 1).to_string());
     }
 }
 
@@ -730,6 +758,36 @@ mod tests {
         assert_eq!(moved("options_version=8\nframe_generation=1\n"), (Saved::Int(1), Saved::Int(2)), "Auto: kept");
         let now = "options_version=9\nframe_generation=2\nframe_generation_multiplier=4\n";
         assert_eq!(moved(now), (Saved::Int(2), Saved::Int(4)), "a current file: as it is");
+    }
+
+    #[test]
+    fn an_older_files_memory_tier_presets_move_onto_the_ladder() {
+        let moved = |text: &str| {
+            let doc = OptionsDoc::parse(text);
+            let mut v = read_values(&doc, &area_decls());
+            migrate(&doc, &mut v, None);
+            (v["quality_preset"].clone(), v["memory_budget"].clone())
+        };
+        // (Minimum (4GB) to Ultra (16GB+), Auto (this PC): Very Low to Ultra, Auto; the budget with them)
+        for (old, preset, budget) in [(0, 0, 0), (1, 2, 2), (2, 3, 3), (3, 4, 4), (4, 5, 5), (5, 7, 7)] {
+            let text = format!("options_version=9\nquality_preset={old}\nmemory_budget={old}\n");
+            assert_eq!(moved(&text), (Saved::Int(preset), Saved::Int(budget)), "{old}");
+        }
+        assert_eq!(moved("options_version=9\nquality_preset=6\nmemory_budget=3\n"), (Saved::Int(8), Saved::Int(4)));
+        // (a file from before memory_budget: its preset's tier, on the ladder)
+        assert_eq!(moved("options_version=8\nquality_preset=3\n"), (Saved::Int(4), Saved::Int(4)));
+        // (a current file, and a new install's empty one: as they are)
+        assert_eq!(moved("options_version=10\nquality_preset=1\nmemory_budget=1\n"), (Saved::Int(1), Saved::Int(1)));
+        assert_eq!(moved(""), (Saved::Int(0), Saved::Int(0)));
+        // (the shadows mod's Shadow resolution: Low came in after Auto)
+        for (old, now) in [("0", "0"), ("1", "2"), ("2", "3"), ("3", "4")] {
+            let mut doc = OptionsDoc::parse(&format!("options_version=9\nshadow_resolution={old}\n"));
+            migrate_lines(&mut doc);
+            assert_eq!(doc.value_text("shadow_resolution"), Some(now), "{old}");
+        }
+        let mut now = OptionsDoc::parse("options_version=10\nshadow_resolution=1\n");
+        migrate_lines(&mut now);
+        assert_eq!(now.value_text("shadow_resolution"), Some("1"), "a current file's Low");
     }
 
     #[test]

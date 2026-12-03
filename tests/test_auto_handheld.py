@@ -3,8 +3,8 @@ with stubs (no game, no GPU), then given to gpu/vk/auto_settings.h's choose().
 
 Steam sets SteamDeck=1 for the games it starts whenever it runs as on a Deck (-steamdeck), which Steam's Gaming Mode sessions on
 other PCs do too (gamescope-session, Bazzite's HTPC images: their `sd0` launch option turns it off). A desktop there with a
-discrete card is no handheld: Auto must choose by its card, not Minimum. The Steam Deck itself (LCD 0405, OLED 0932) stays
-Minimum, by its GPU's name.
+discrete card is no handheld: Auto must choose by its card, not Very Low. The Steam Deck itself (LCD 0405, OLED 0932) stays
+Very Low, by its GPU's name.
 
 python -I -B tests/test_auto_handheld.py [--cxx g++]
 """
@@ -64,7 +64,7 @@ static ::auto_settings::Hardware detect(const Props& p) {
 }
 static int fails;
 static void check(const char* what, int type, const char* name, const char* steamdeck, int handheld, int tier, unsigned vram) {
-    // (handheld -1: either; an integrated GPU is Minimum whichever)
+    // (handheld -1: either; an integrated GPU is Very Low whichever, its threads not known here)
     Props p{type, {}, 0x1002};
     std::snprintf(p.deviceName, sizeof p.deviceName, "%s", name);
     if (steamdeck) setenv("SteamDeck", steamdeck, 1); else unsetenv("SteamDeck");
@@ -80,12 +80,12 @@ static void check(const char* what, int type, const char* name, const char* stea
 }
 int main() {
     const int I = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, D = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
-    check("Steam Deck OLED", I, "AMD Custom GPU 0932 (RADV VANGOGH)", "1", 1, 1, 8192);
-    check("Steam Deck LCD outside Steam", I, "AMD Custom GPU 0405 (RADV VANGOGH)", nullptr, 1, 1, 8192);
-    check("another integrated GPU under Steam's Gaming Mode", I, "AMD Radeon 780M (RADV PHOENIX)", "1", -1, 1, 8192);
-    check("RX 7900 XTX under Steam's Gaming Mode (SteamDeck=1)", D, "AMD Radeon RX 7900 XTX (RADV NAVI31)", "1", 0, 5, 24560);
-    check("RX 7900 XTX on the desktop", D, "AMD Radeon RX 7900 XTX (RADV NAVI31)", nullptr, 0, 5, 24560);
-    check("RX 6600 under Steam's Gaming Mode (SteamDeck=1)", D, "AMD Radeon RX 6600 (RADV NAVI23)", "1", 0, 3, 8176);
+    check("Steam Deck OLED", I, "AMD Custom GPU 0932 (RADV VANGOGH)", "1", 1, 2, 8192);
+    check("Steam Deck LCD outside Steam", I, "AMD Custom GPU 0405 (RADV VANGOGH)", nullptr, 1, 2, 8192);
+    check("another integrated GPU under Steam's Gaming Mode", I, "AMD Radeon 780M (RADV PHOENIX)", "1", -1, 2, 8192);
+    check("RX 7900 XTX under Steam's Gaming Mode (SteamDeck=1)", D, "AMD Radeon RX 7900 XTX (RADV NAVI31)", "1", 0, 7, 24560);
+    check("RX 7900 XTX on the desktop", D, "AMD Radeon RX 7900 XTX (RADV NAVI31)", nullptr, 0, 7, 24560);
+    check("RX 6600 under Steam's Gaming Mode (SteamDeck=1)", D, "AMD Radeon RX 6600 (RADV NAVI23)", "1", 0, 4, 8176);
     return fails ? 1 : 0;
 }
 """

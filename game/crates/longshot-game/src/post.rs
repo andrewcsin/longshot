@@ -424,10 +424,10 @@ fn reshade_split_value(split: Option<f32>) -> i32 {
 }
 
 /// The renderer's state from its answers: `HOS_RENDER_HDR` 1, `HOS_RENDER_NATIVE_HDR` 2, `HOS_RENDER_MENU_OPEN` 4; a
-/// tier of 1 to 5.
+/// tier of 1 Potato to 7 Ultra ([`crate::engine_rules::TIERS`]).
 fn facts(state: i32, tier: i32) -> RendererFacts {
     RendererFacts {
-        tier: u8::try_from(tier).ok().filter(|t| (1..=5).contains(t)),
+        tier: u8::try_from(tier).ok().filter(|t| (1..=crate::engine_rules::TIERS).contains(&i64::from(*t))),
         hdr: state & 1 != 0,
         native_hdr: state & 2 != 0,
         menu_open: state & 4 != 0,
@@ -571,6 +571,7 @@ mod tests {
         assert_eq!(facts(0, 0), RendererFacts::default());
         let f = facts(1 | 2 | 4, 3);
         assert_eq!(f, RendererFacts { tier: Some(3), hdr: true, native_hdr: true, menu_open: true });
+        assert_eq!(facts(1, 7).tier, Some(7), "Ultra");
         assert_eq!(facts(1, 9).tier, None, "a tier past Ultra is not one");
     }
 

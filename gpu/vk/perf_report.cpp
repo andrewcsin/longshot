@@ -123,8 +123,8 @@ const char* upscaler_name(int v) {
     return v >= 0 && v < upscaler_rows::kUpscalers ? t[v] : "other";
 }
 const char* preset_name(int v) {
-    static const char* const t[] = {"Custom", "Minimum", "Low", "Balanced", "High", "Ultra"};
-    return v >= 0 && v < 6 ? t[v] : "Auto";
+    static const char* const t[] = {"Custom", "Potato", "Very Low", "Low", "Switch 2", "High", "Very High", "Ultra"};
+    return v >= 0 && v < (int)(sizeof t / sizeof t[0]) ? t[v] : "Auto";
 }
 
 /// The machine, once: the GPU and its driver from Vulkan, the rest from the Bug report's system line (vk_bug_report.cpp

@@ -32,6 +32,7 @@ thiserror.workspace = true
 # tests/registry.rs holds this list to the folders)
 sysmod-camera-centering.workspace = true
 sysmod-cheats.workspace = true
+sysmod-detail.workspace = true
 sysmod-hdr.workspace = true
 sysmod-grass.workspace = true
 sysmod-scene.workspace = true

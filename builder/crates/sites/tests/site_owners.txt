@@ -7,7 +7,7 @@
 # the occlusion rasterizer's occ.* sites (HOS_NATIVE_OCC_RASTER, #2903) after cloth.bonesEnd, 2026-11-30;
 # the pool flags' pool.* sites (HOS_POOL_FLAGS_SITES, #2902) after foliage.impostorFlags, 2026-11-30; navi.turnHeading after steer.rateUpper, 2026-11-28;
 # the sound job's module sites (#2983) after sound.jobStep, 2026-12-02; event.skip (Debug > Skip cinematics, #3029) after
-# opening.skipQuery, 2026-12-03.
+# opening.skipQuery, 2026-12-03; the graphics detail mod's sites (system/detail) after shadow.fitSplits, 2026-12-03.
 
 text.letterStep	system/text
 opening.request	core
@@ -166,6 +166,27 @@ shadow.cascadeSize	system/shadows
 shadow.fitBasis	system/shadows
 shadow.fitBox	system/shadows
 shadow.fitSplits	system/shadows
+lod.modelStartCoefDocked	system/detail
+lod.modelStartCoefHandheld	system/detail
+foliage.lodDistances	system/detail
+foliage.undergrowthDistances	system/detail
+ssao.enable	system/detail
+ssao.saoSamples	system/detail
+bloom.enable	system/detail
+bloom.resolutionScale	system/detail
+bloom.exIteration	system/detail
+dof.enable	system/detail
+dof.cocQualityNear	system/detail
+dof.cocQualityFar	system/detail
+reflection.planarScaleX	system/detail
+reflection.planarScaleY	system/detail
+reflection.planarBlurNum	system/detail
+reflection.planarBlurNumLoop	system/detail
+cubemap.faceBudget	system/detail
+volumeFog.resScale	system/detail
+vfx.emissionScale	system/detail
+vfx.distanceEmissionScale	system/detail
+vfx.limiterEmitLimit	system/detail
 jitter.viewRows	core
 jitter.viewRowX	core
 jitter.viewRowY	core

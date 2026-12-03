@@ -82,7 +82,7 @@ typedef struct LsCapabilities {
     uint32_t vram_mb;
     uint32_t refresh_mhz;     /* the display's refresh, for Frame generation's Auto */
     uint8_t framegen_most;    /* the most made frames a frame (Frame generation's 8x at most) */
-    uint8_t auto_tier;        /* the Quality preset Auto (this PC)'s tier for the card: 1 Minimum ... 5 Ultra, 0 not known */
+    uint8_t auto_tier;        /* the Quality preset Auto (this PC)'s tier for the card: 1 Potato ... 7 Ultra, 0 not known */
     uint8_t auto_upscaler;    /* that tier's Upscaler row value (upscaler_rows.h): the game's Quality preset Auto applies it */
     uint8_t auto_resolution;  /* its Render resolution row value, 0 for the tier's own */
     uint16_t n_sizes;         /* the Output resolution's sizes after the game's own, smallest first */
@@ -145,7 +145,7 @@ typedef struct LsRendererStatus {
     uint32_t size;            /* sizeof(LsRendererStatus) */
     uint32_t layout;          /* LS_CAPS_LAYOUT */
     uint8_t upscaler;         /* LS_RUNNING_* (the About page's trademark line goes by it) */
-    uint8_t memory_tier;      /* the tier the settings go by, 1 Minimum ... 5 Ultra, 0 not known (menu_memory_tier) */
+    uint8_t memory_tier;      /* the tier the settings go by, 1 Potato ... 7 Ultra, 0 not known (menu_memory_tier) */
     uint8_t measured_tier;    /* Auto (this PC) measured in play, 0 not yet (menu_auto_tune) */
     uint8_t render_thread;    /* Threaded rendering as this run resolved it: bit 0 the render thread, bit 1 the recorder's */
     uint8_t hdr_native;       /* the game presents in native HDR now: an HDR display, HDR set to Native (host/nn_vi.c) */

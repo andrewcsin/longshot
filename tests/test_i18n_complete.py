@@ -54,9 +54,9 @@ NAMES = {
 }
 # Texts some languages write the same as English (their strings file leaves them out): the languages that may.
 SAME_WORD = {
+    "Bloom": {"de", "it", "nl", "pl", "pt-BR"},
     "Handheld": {"de", "nl"},
     "Microphone": {"fr"},
-    "Minimum (4GB)": {"de", "nl"},
     "Minus": {"de", "pl"},
     "Mono": {"de", "es-419", "es", "fr", "it", "nl", "pl", "pt-BR"},
     "Native": {"fr", "nl"},
@@ -72,7 +72,7 @@ SAME_WORD = {
     "Transformer (K)": {"de", "es-419", "es", "fr", "it", "ja", "nl", "pl", "pt-BR", "zh-Hans", "zh-Hant"},
     "Transformer 2 (L)": {"de", "es-419", "es", "fr", "it", "ja", "nl", "pl", "pt-BR", "zh-Hans", "zh-Hant"},
     "Transformer 2 (M)": {"de", "es-419", "es", "fr", "it", "ja", "nl", "pl", "pt-BR", "zh-Hans", "zh-Hant"},
-    "Ultra (16GB+)": {"de", "es-419", "es", "it", "nl", "pl", "pt-BR"},
+    "Ultra": {"de", "es-419", "es", "fr", "it", "nl", "pl", "pt-BR"},
     "Volume": {"fr", "it", "nl", "pt-BR"},
     "Xbox / PC": {"de", "es-419", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt-BR", "zh-Hans", "zh-Hant"},
 }

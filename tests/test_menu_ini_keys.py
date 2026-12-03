@@ -21,11 +21,13 @@ ROOT = Path(__file__).resolve().parents[1]
 # (the keys of 2026-11-18, main c507b98c, as players' files hold them: odd ones included, "autosave:" and "amd_anti-lag_2")
 FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "amd_anti-lag_2": "&opts.antilag",
+    "ambient_occlusion": "game:DETAIL",   # (new with the graphics detail system mod, 2026-12-03, as its other rows)
     "anisotropic_filtering": "&opts.anisotropy",
     "area_name_banner": "game:AREA_NAMES",   # (new with the area names system mod's banner)
     "astc_as_rgba8": "&opts.astc_rgba8",
     "audio_output": "&opts.audio_output",
     "autosave:": "&opts.transition_autosave",
+    "bloom_quality": "game:DETAIL",
     "button_prompts": "&opts.prompts",
     "camera_speed": "&opts.camera_speed",
     "colour_vision": "&opts.colour_vision",
@@ -40,6 +42,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "crt_lines": "&opts.crt_lines",
     "damage_taken": "&opts.damage_taken",
     "debug_tools": "&opts.debug_tools",
+    "depth_of_field": "game:DETAIL",
     "drift_correction": "&opts.input_replay_sync",
     "descriptor_reuse": "&opts.descriptor_reuse",
     "keyboard": "&opts.keyboard",   # (issue #1563: the Controls Keyboard row, Auto/On/Off)
@@ -88,6 +91,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "fast_forward_speed": "&opts.fast_forward_speed",   # (#2800: system/gameplay's Fast-forward speed, an area mod's setting)
     "fast_forward_trigger": "&opts.fast_forward_trigger",   # (#2800: system/gameplay's Fast-forward trigger, an area mod's setting)
     "field_of_view": "&opts.fov",
+    "foliage_distance": "game:DETAIL",
     "fps_counter": "&opts.show_fps",
     "fps_counter_position": "&opts.fps_corner",
     "fps_counter_size": "&opts.fps_size",
@@ -159,6 +163,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "invert_mouse_horizontal": "&opts.mouse_invert_x",
     "invert_mouse_vertical": "&opts.mouse_invert",
     "layout_preset": "&opts.pad_layout",
+    "lod_distance": "game:DETAIL",
     "menu_language": "&opts.menu_lang",
     "menu_shortcut": "&opts.menu_shortcut",
     "menu_size": "&opts.menu_size",
@@ -192,12 +197,14 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "nvidia_reflex": "&opts.reflex",
     "output_device": "&output_pick",
     "output_res": "&opts.output_res",
+    "particle_density": "game:DETAIL",
     "pause_in_background": "&opts.pause_background",   # (2026-11-28)
     "pipelines_built_line": "&opts.fps_dev_show[7]",
     "present_queue": "&opts.present_queue",
     "quality_preset": "&opts.preset",
     "queue_submits_line": "&opts.fps_dev_show[9]",
     "render_passes_line": "&opts.fps_dev_show[4]",
+    "reflection_probes": "game:DETAIL",
     "reshade_preset": "&opts.reshade",
     "reshade_user_pick": "&user_pick",
     "resolution": "&opts.resolution",
@@ -225,10 +232,12 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "version_and_hardware_at_every_level": "&opts.fps_version_always",
     "vibration": "&opts.vibration",
     "volume": "&opts.volume",
+    "volumetric_fog": "game:DETAIL",
     "vram_line": "&opts.fps_dev_show[0]",
     "vsync": "&opts.vsync",
     "walk_mode": "&opts.walk_mode",
     "walk_speed": "&opts.walk_speed",
+    "water_reflections": "game:DETAIL",
     "write-backs_line": "&opts.fps_dev_show[10]",
     # (the device policy's switches, hidden settings of the developer mod since area 2 (2026-11-30): what the switch was)
     "buffer_mirrors": "&env:RX_VK_MIRROR",

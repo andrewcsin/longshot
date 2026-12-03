@@ -173,7 +173,7 @@ inline uint64_t texture_budget(uint64_t allowed, uint64_t vram, uint64_t ram, bo
     return integrated_texture_budget(texture_rule::integrated_bytes(allowed, vram, astc_on_cpu), ram, astc_on_cpu);
 }
 
-/// Whether the card counts as small for the textures' top levels (vk_texture.cpp low_vram_texture_mips, with Minimum's
+/// Whether the card counts as small for the textures' top levels (vk_texture.cpp low_vram_texture_mips, with Potato's or Very Low's
 /// settings at the site): allowed 4.5 GiB or less, or an integrated GPU beside 16 GiB of RAM or less (an i3-1115G4's UHD
 /// Graphics was allowed 7.4 GB of 16 while Windows paged the game out)
 inline bool small_vram_textures(uint64_t allowed, bool integrated, uint64_t ram) {
@@ -654,7 +654,7 @@ struct DevicePolicy {
     bool bc_small_runs = false;
 
     // ---- sizes ----
-    // The hardware half of the smaller top levels (policy_rule::small_vram_textures); the site adds Minimum's settings.
+    // The hardware half of the smaller top levels (policy_rule::small_vram_textures); the site adds Potato's or Very Low's settings.
     // RX_VK_LOW_VRAM_MIPS=0. Site (vk_texture.cpp low_vram_texture_mips), step 3
     bool small_vram_textures = false;
     // Every large ASTC texture kept as BC3: allowed under 8.5 GB, or an integrated GPU (astc_bc_policy.h).
@@ -701,8 +701,9 @@ struct DevicePolicy {
     // DLSS's model K row draws with the CNN preset E on a card under 7 GB (upscaler_rows.h cnn_for_vram). RX_VK_DLSS_PRESET.
     // Site (vk_dlss.cpp, vk_menu.cpp), step 2
     bool dlss_cnn = false;
-    // The Quality preset Auto (this PC)'s tier, 1 Minimum to 5 Ultra (auto_settings.h tier_of): by the heap, Minimum on an
-    // integrated GPU, a handheld or a card without mesh shaders, Low at most under 12 GB of RAM. Site (auto_profile), step 2
+    // The Quality preset Auto (this PC)'s tier, 1 Potato to 7 Ultra (auto_settings.h tier_of): by the heap, Potato on an integrated
+    // GPU beside 4 threads or fewer, Very Low on another integrated GPU, a handheld or a card without mesh shaders, Low at most
+    // under 12 GB of RAM. Site (auto_profile), step 2
     int auto_tier = 0;
     // An integrated GPU beside 4 threads or fewer: Auto's Render resolution is 33% (auto_settings.h choose). Site, step 2
     bool auto_render_third = false;
@@ -843,7 +844,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     {
         ::auto_settings::Hardware hw;
         hw.integrated = integrated, hw.handheld = f.handheld(), hw.mesh_native = f.mesh_shader;
-        hw.vram_mb = (uint32_t)(heap >> 20), hw.ram_mb = (uint32_t)(f.ram >> 20);
+        hw.vram_mb = (uint32_t)(heap >> 20), hw.ram_mb = (uint32_t)(f.ram >> 20), hw.threads = (int)f.cpus_all;
         p.auto_tier = ::auto_settings::tier_of(hw);
     }
     p.auto_render_third = integrated && f.cpus_all > 0 && f.cpus_all <= 4;

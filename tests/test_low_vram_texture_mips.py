@@ -71,7 +71,7 @@ static void choose(int preset, int budget) {
     const char* e = std::getenv("RX_VK_LOW_VRAM_MIPS");
     mkwvk::test_settings().low_vram_mips = e && !std::strcmp(e, "0") ? 1 : 0;
 }
-constexpr int kAutoPreset = 6;   // (gpu/vk/vk_menu.h: the Quality preset Auto (this PC), its tier's budgets in budget)
+constexpr int kAutoPreset = 8;   // (gpu/vk/vk_menu.h: the Quality preset Auto (this PC), its tier's budgets in budget)
 struct { int tier = 0; } auto_choice;   // (vk_menu.cpp: Auto (this PC)'s choice for this PC, made at the start)
 @TIER@
 uint64_t allowed, ram;
@@ -115,12 +115,16 @@ int main(int argc, char** argv) {
     Texture target{4096,4096,1,13}; trim(target,&t,false); check_image(target,0,4096,13);
     Texture depth{12288,12288,1,1}; trim(depth,&t,false,true,2); check_image(depth,0,12288,1);
     if (std::atoi(argv[10])) {
-        // The budget is cached, but choosing Minimum in the menu must still
+        // The budget is cached, but choosing Potato or Very Low in the menu must still
         // change defaults for textures made afterwards, and switching back too.
         choose(1, 1);
-        Texture minimum{3072,3072,1,12}; trim(minimum,&t); check_image(minimum,2,768,10);
-        choose(2, 2);
+        Texture potato{3072,3072,1,12}; trim(potato,&t); check_image(potato,2,768,10);
+        choose(3, 3);
         Texture low{3072,3072,1,12}; trim(low,&t); check_image(low,0,3072,12);
+        choose(2, 2);
+        Texture very_low{3072,3072,1,12}; trim(very_low,&t); check_image(very_low,2,768,10);
+        choose(4, 4);
+        Texture switch2{3072,3072,1,12}; trim(switch2,&t); check_image(switch2,0,3072,12);
     }
     std::printf("PASS %s\n",argv[11]);
 }
@@ -130,92 +134,110 @@ int main(int argc, char** argv) {
     # Literal outcomes: (skip, width, levels) for a 3072-square image and a
     # 1365-square, 90-layer image. No expected result calls the production policy.
     original = (0, 3072, 12, 0, 1365, 11)
-    minimum = (2, 768, 10, 1, 682, 10)
+    trimmed = (2, 768, 10, 1, 682, 10)
+    # (presets: 1 Potato, 2 Very Low, 3 Low, 4 Switch 2 (Default), 5 High, 6 Very High, 7 Ultra, 8 Auto (this PC). Potato and
+    # Very Low trim on a small card; Low and up do not)
     cases = [
-        ("minimum-small-budget", 1, 3674, 1, {}, minimum, 0),
-        ("budget-at-4.5-GiB", 1, 4608, 1, {}, minimum, 0),
-        ("budget-above-4.5-GiB", 1, 4609, 1, {}, original, 0),
-        ("large-budget", 1, 7500, 1, {}, original, 0),
-        ("zero-budget", 1, 0, 1, {}, original, 0),
-        ("failed-budget-query", 1, 3674, 0, {}, original, 0),
+        ("potato-small-budget", 1, 3674, 1, {}, trimmed, 0),
+        ("very-low-small-budget", 2, 3674, 1, {}, trimmed, 0),
+        ("low-small-budget", 3, 3674, 1, {}, original, 0),
+        ("budget-at-4.5-GiB", 2, 4608, 1, {}, trimmed, 0),
+        ("budget-above-4.5-GiB", 2, 4609, 1, {}, original, 0),
+        ("large-budget", 2, 7500, 1, {}, original, 0),
+        ("zero-budget", 2, 0, 1, {}, original, 0),
+        ("failed-budget-query", 2, 3674, 0, {}, original, 0),
         ("custom-preset", 0, 3674, 1, {}, original, 0),
-        ("custom-with-minimums-budgets", (0, 1), 3674, 1, {}, minimum, 0),
-        ("custom-with-lows-budgets", (0, 2), 3674, 1, {}, original, 0),
-        ("auto-at-minimum-tier", (6, 1), 3674, 1, {}, minimum, 0),
-        ("auto-at-minimum-tier-large-budget", (6, 1), 7500, 1, {}, original, 0),
-        ("auto-at-balanced-tier", (6, 3), 3674, 1, {}, original, 0),
-        ("auto-with-the-players-vram-budget", (6, 0), 3674, 1, {}, original, 0),
-        ("low-preset-and-menu-changes", 2, 3674, 1, {}, original, 1),
-        ("dimension-override", 1, 3674, 1, {"RX_VK_TEX_MAX_DIM": "2048"},
+        ("custom-with-potatos-budgets", (0, 1), 3674, 1, {}, trimmed, 0),
+        ("custom-with-very-lows-budgets", (0, 2), 3674, 1, {}, trimmed, 0),
+        ("custom-with-lows-budgets", (0, 3), 3674, 1, {}, original, 0),
+        ("auto-at-potato-tier", (8, 1), 3674, 1, {}, trimmed, 0),
+        ("auto-at-very-low-tier", (8, 2), 3674, 1, {}, trimmed, 0),
+        ("auto-at-very-low-tier-large-budget", (8, 2), 7500, 1, {}, original, 0),
+        ("auto-at-low-tier", (8, 3), 3674, 1, {}, original, 0),
+        ("auto-at-switch-2-tier", (8, 4), 3674, 1, {}, original, 0),
+        ("auto-with-the-players-vram-budget", (8, 0), 3674, 1, {}, original, 0),
+        ("low-preset-and-menu-changes", 3, 3674, 1, {}, original, 1),
+        ("dimension-override", 2, 3674, 1, {"RX_VK_TEX_MAX_DIM": "2048"},
          (1, 1536, 11, 0, 1365, 11), 0),
-        ("threshold-override", 1, 3674, 1, {"RX_VK_TEX_SKIP_MB": "64"},
+        ("threshold-override", 2, 3674, 1, {"RX_VK_TEX_SKIP_MB": "64"},
          (0, 3072, 12, 1, 682, 10), 0),
-        ("aggressive-overrides", 1, 3674, 1,
+        ("aggressive-overrides", 2, 3674, 1,
          {"RX_VK_TEX_MAX_DIM": "512", "RX_VK_TEX_SKIP_MB": "2"}, (3, 384, 9, 2, 341, 9), 0),
-        ("overrides-on-large-budget", 1, 7500, 1,
+        ("overrides-on-large-budget", 2, 7500, 1,
          {"RX_VK_TEX_MAX_DIM": "512", "RX_VK_TEX_SKIP_MB": "2"}, (3, 384, 9, 2, 341, 9), 0),
-        ("threshold-without-dimension-override", 2, 3674, 1,
+        ("threshold-without-dimension-override", 3, 3674, 1,
          {"RX_VK_TEX_SKIP_MB": "2"}, (1, 1536, 11, 0, 1365, 11), 0),
     ]
-    # 6 GB cards: Low and Minimum leave the levels out, whatever the driver allows past 4.5 GiB; Balanced and up do not
+    # 6 GB cards: Potato, Very Low and Low leave the levels out, whatever the driver allows past 4.5 GiB; Switch 2 and up do not
     six = {"FIXTURE_VRAM_MB": "6144"}
     cases += [
-        ("six-gb-minimum", 1, 5400, 1, six, minimum, 0),
-        ("six-gb-low", 2, 5400, 1, six, minimum, 0),
-        ("six-gb-auto-at-low-tier", (6, 2), 5400, 1, six, minimum, 0),
-        ("six-gb-balanced", 3, 5400, 1, six, original, 0),
-        ("six-gb-switch-off", 2, 5400, 1, dict(six, RX_VK_LOW_VRAM_MIPS="0"), original, 0),
-        ("eight-gb-low", 2, 7400, 1, {"FIXTURE_VRAM_MB": "8192"}, original, 0),
+        ("six-gb-potato", 1, 5400, 1, six, trimmed, 0),
+        ("six-gb-very-low", 2, 5400, 1, six, trimmed, 0),
+        ("six-gb-low", 3, 5400, 1, six, trimmed, 0),
+        ("six-gb-auto-at-low-tier", (8, 3), 5400, 1, six, trimmed, 0),
+        ("six-gb-custom-after-low", (0, 3), 5400, 1, six, trimmed, 0),
+        ("six-gb-switch-2", 4, 5400, 1, six, original, 0),
+        ("six-gb-auto-at-switch-2-tier", (8, 4), 5400, 1, six, original, 0),
+        ("six-gb-switch-off", 3, 5400, 1, dict(six, RX_VK_LOW_VRAM_MIPS="0"), original, 0),
+        ("eight-gb-low", 3, 7400, 1, {"FIXTURE_VRAM_MB": "8192"}, original, 0),
     ]
     # Integrated GPUs: (name, preset, driver budget, query, overrides, expected, switch, integrated, RAM in MB). An i3-1115G4's
     # UHD Graphics with 16 GB of RAM reported 16122 MB and was allowed 7402 MB.
     shared = [
-        ("integrated-16gb-large-budget", 1, 7402, 1, {}, minimum, 0, 1, 16122),
-        ("integrated-16gb-failed-budget-query", 1, 0, 0, {}, minimum, 0, 1, 16122),
-        ("integrated-16gb-auto-at-minimum-tier", (6, 1), 7402, 1, {}, minimum, 0, 1, 16122),
-        ("integrated-8gb-large-budget", 1, 4900, 1, {}, minimum, 0, 1, 7900),
-        ("integrated-16gb-low-preset", 2, 7402, 1, {}, original, 0, 1, 16122),
-        ("integrated-16gb-custom-from-minimum", (0, 1), 7402, 1, {}, minimum, 0, 1, 16122),
+        ("integrated-16gb-large-budget", 2, 7402, 1, {}, trimmed, 0, 1, 16122),
+        ("integrated-16gb-failed-budget-query", 2, 0, 0, {}, trimmed, 0, 1, 16122),
+        ("integrated-16gb-auto-at-potato-tier", (8, 1), 7402, 1, {}, trimmed, 0, 1, 16122),
+        ("integrated-16gb-auto-at-very-low-tier", (8, 2), 7402, 1, {}, trimmed, 0, 1, 16122),
+        ("integrated-8gb-large-budget", 2, 4900, 1, {}, trimmed, 0, 1, 7900),
+        ("integrated-16gb-low-preset", 3, 7402, 1, {}, original, 0, 1, 16122),
+        ("integrated-16gb-custom-from-potato", (0, 1), 7402, 1, {}, trimmed, 0, 1, 16122),
+        ("integrated-16gb-low-spec-first-start", (0, 2), 7402, 1, {}, trimmed, 0, 1, 16122),
         ("integrated-16gb-custom-no-budget", (0, 0), 7402, 1, {}, original, 0, 1, 16122),
-        ("integrated-16gb-disabled", 1, 7402, 1, {"RX_VK_LOW_VRAM_MIPS": "0"}, original, 0, 1, 16122),
-        ("integrated-32gb-large-budget", 1, 15000, 1, {}, original, 0, 1, 32500),
-        ("integrated-unknown-ram", 1, 7402, 1, {}, original, 0, 1, 0),
-        ("discrete-16gb-large-budget", 1, 7402, 1, {}, original, 0, 0, 16122),
+        ("integrated-16gb-disabled", 2, 7402, 1, {"RX_VK_LOW_VRAM_MIPS": "0"}, original, 0, 1, 16122),
+        ("integrated-32gb-large-budget", 2, 15000, 1, {}, original, 0, 1, 32500),
+        ("integrated-unknown-ram", 2, 7402, 1, {}, original, 0, 1, 0),
+        ("discrete-16gb-large-budget", 2, 7402, 1, {}, original, 0, 0, 16122),
     ]
     # Auto (this PC)'s tier for this PC, which Custom with no memory_budget goes by: (name, preset, overrides, expected,
     # (driver budget, integrated, RAM in MB, Auto's tier)). A Steam Deck OLED: 14798 MB of RAM, the driver allowed 5872 MB,
-    # Auto's tier Minimum (an integrated GPU is always Minimum: auto_settings.h tier_of). Every preset saves its own number as
-    # memory_budget, so only Custom chosen on the row, or a file from before memory_budget, has 0.
-    deck = (5872, 1, 14798, 1)
+    # Auto's tier Very Low (a handheld or an integrated GPU is Very Low, Potato beside 4 threads or fewer: auto_settings.h
+    # tier_of). Every preset saves its own number as memory_budget, so only Custom chosen on the row, or a file from before
+    # memory_budget, has 0.
+    deck = (5872, 1, 14798, 2)
     tiers = [
-        ("deck-custom-no-budget", (0, 0), {}, minimum, deck),
-        ("deck-custom-after-minimum", (0, 1), {}, minimum, deck),
-        ("deck-custom-after-low", (0, 2), {}, original, deck),
-        ("deck-custom-after-balanced", (0, 3), {}, original, deck),
-        ("deck-custom-after-high", (0, 4), {}, original, deck),
-        ("deck-custom-after-ultra", (0, 5), {}, original, deck),
-        ("deck-minimum", 1, {}, minimum, deck),
-        ("deck-low", 2, {}, original, deck),
-        ("deck-balanced", 3, {}, original, deck),
-        ("deck-high", 4, {}, original, deck),
-        ("deck-ultra", 5, {}, original, deck),
-        ("deck-auto", (6, 1), {}, minimum, deck),
-        ("deck-balanced-file-with-budget-0", (3, 0), {}, original, deck),
+        ("deck-custom-no-budget", (0, 0), {}, trimmed, deck),
+        ("deck-custom-after-potato", (0, 1), {}, trimmed, deck),
+        ("deck-custom-after-very-low", (0, 2), {}, trimmed, deck),
+        ("deck-custom-after-low", (0, 3), {}, original, deck),
+        ("deck-custom-after-switch-2", (0, 4), {}, original, deck),
+        ("deck-custom-after-high", (0, 5), {}, original, deck),
+        ("deck-custom-after-very-high", (0, 6), {}, original, deck),
+        ("deck-custom-after-ultra", (0, 7), {}, original, deck),
+        ("deck-potato", 1, {}, trimmed, deck),
+        ("deck-very-low", 2, {}, trimmed, deck),
+        ("deck-low", 3, {}, original, deck),
+        ("deck-switch-2", 4, {}, original, deck),
+        ("deck-high", 5, {}, original, deck),
+        ("deck-very-high", 6, {}, original, deck),
+        ("deck-ultra", 7, {}, original, deck),
+        ("deck-auto", (8, 2), {}, trimmed, deck),
+        ("deck-switch-2-file-with-budget-0", (4, 0), {}, original, deck),
         ("deck-custom-no-budget-switch-off", (0, 0), {"RX_VK_LOW_VRAM_MIPS": "0"}, original, deck),
         ("deck-custom-no-budget-auto-not-known", (0, 0), {}, original, (5872, 1, 14798, 0)),
-        ("integrated-32gb-custom-no-budget", (0, 0), {}, original, (15000, 1, 32500, 1)),
-        ("discrete-8gb-custom-no-budget", (0, 0), {}, original, (7500, 0, 32500, 3)),
-        ("discrete-8gb-16gb-ram-custom-no-budget", (0, 0), {}, original, (7500, 0, 16122, 3)),
-        ("discrete-4gb-custom-no-budget", (0, 0), {}, minimum, (3674, 0, 16122, 1)),
-        ("discrete-4gb-custom-after-low", (0, 2), {}, original, (3674, 0, 16122, 1)),
+        ("weak-laptop-custom-no-budget-auto-at-potato", (0, 0), {}, trimmed, (7402, 1, 16122, 1)),
+        ("integrated-32gb-custom-no-budget", (0, 0), {}, original, (15000, 1, 32500, 2)),
+        ("discrete-8gb-custom-no-budget", (0, 0), {}, original, (7500, 0, 32500, 4)),
+        ("discrete-8gb-16gb-ram-custom-no-budget", (0, 0), {}, original, (7500, 0, 16122, 4)),
+        ("discrete-4gb-custom-no-budget", (0, 0), {}, trimmed, (3674, 0, 16122, 2)),
+        ("discrete-4gb-custom-after-low", (0, 3), {}, original, (3674, 0, 16122, 2)),
     ]
     # (low_vram_mips Off is the switch's 0 alone: switchValues ["", "0"]; another word is no value of the setting's)
     for value in ("0",):
-        cases.append(("disabled-" + repr(value), 1, 3674, 1,
+        cases.append(("disabled-" + repr(value), 2, 3674, 1,
                       {"RX_VK_LOW_VRAM_MIPS": value}, original, 0))
     for value in ("1", "true", "on", "off", ""):
-        cases.append(("enabled-" + value, 1, 3674, 1,
-                      {"RX_VK_LOW_VRAM_MIPS": value}, minimum, 0))
+        cases.append(("enabled-" + value, 2, 3674, 1,
+                      {"RX_VK_LOW_VRAM_MIPS": value}, trimmed, 0))
     with tempfile.TemporaryDirectory(prefix="low-vram-mips-") as tmp:
         cpp = Path(tmp) / "fixture.cpp"
         exe = Path(tmp) / ("fixture.exe" if os.name == "nt" else "fixture")

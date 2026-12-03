@@ -1,0 +1,314 @@
+# The hook sites the graphics detail built-in mod (system/detail) owns, in the core's format (game/sites/sites.toml,
+# docs/dev/reference/hooks.md): each site's definition and where it is in each supported game build (its builds.<build
+# id> entry). Read with the core's by the one reader (game/crates/site-table); each site's flag and slot is made from its
+# row (game-sites' build.rs). A build with no place for one of these sites leaves the whole mod out, and the game holds
+# it back with why. Every handler on them reads its row's choice and writes nothing at Game's (src/lib.rs).
+format = 1
+
+# Level of detail (mods/detail): the scene's model LOD start coefficient, docked and handheld.
+[[site]]
+name = "lod.modelStartCoefDocked"
+doc = "The scene's model LOD start coefficient for docked (LodStartDistCoefForConsole) is in s0, before its store at scene+0xd90"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["x20:ptr:scene", "s0:f32:coef"]
+# e0f3ccfa: f_831f3200 picks the docked or handheld coefficient by the operation mode and stores it at scene+0xd90; its
+# readers only multiply by it (the LOD level is capped), and it is read again from the param at each call.
+signature_offset = 0x2f8
+signature = "7100051f 54000001/ff00001f f946aa88 f940a900 94000000/fc000000 bd400000 1e2e1001 bd0d9280"
+# (cmp w8, #1; b.ne; ldr x8, [x20, #0xd50]; ldr x0, [x8, #0x150]; bl getter; ldr s0, [x0]; fmov s1, #1.0; str s0, [x20, #0xd90])
+guards = [{ offset = 0x31c, signature = "1400002f" }]   # (b +0x3d8: the docked path's jump to the join)
+builds.e0f3ccfa = { fn = "f_831f3200", offset = 0x30c }  # (after ldr s0, [x0])
+
+[[site]]
+name = "lod.modelStartCoefHandheld"
+doc = "The scene's model LOD start coefficient for handheld (LodStartDistCoefForHandheld) is in s0, before its store at scene+0xd90"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["x20:ptr:scene", "s0:f32:coef"]
+signature_offset = 0x3b8
+signature = "bd404f00 52a88688 b9151288 90000008/9f00001f bd0d9280"   # (ldr s0, [x24, #0x4c]; mov w8, #720.0; str w8, [x20, #0x1510]; adrp; str s0, [x20, #0xd90])
+guards = [{ offset = 0x344, signature = "39417808" }]   # (ldrb w8, [x0, #0x5e]: the handheld field's flag)
+builds.e0f3ccfa = { fn = "f_831f3200", offset = 0x3b8 }
+
+# Tree and bush distance (mods/detail): the foliage view's LOD distances, before they reach its constants.
+[[site]]
+name = "foliage.lodDistances"
+doc = "The foliage view's tree/ornament LOD distances are in registers (s8 ornament, s9 shoot-leaf, s11 low tree, s12 tree shadow, s13/s0 LOD0-1/1-2 ranges), before their clamp and store into the view's constants"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["s8:f32:ornament", "s9:f32:shootLeaf", "s11:f32:lowTree", "s12:f32:lowTreeShadow", "s13:f32:range01", "s0:f32:range12"]
+# e0f3ccfa: f_80587c80, per view per frame: the normal, handheld, timeline and debug paths join here; all six are scaled
+# by one factor, which keeps the order the clamp after it expects.
+signature_offset = 0x1670
+signature = "37c80008/fff8001f 52816418 37d00008/fff8001f 529ae148 72a78468 1e270101 1e212921 1e212160"
+# (tbnz w8, #25, *; mov w24, #0xb20; tbnz w8, #26, *; mov w8, #0xd70a; movk w8, #0x3c23, lsl #16; fmov s1, w8; fadd s1, s9, s1; fcmp s11, s1)
+guards = [
+    { offset = 0x15a8, signature = "bd404668" },   # (ldr s8, [x19, #0x44]  Dist_Ornament)
+    { offset = 0x15c4, signature = "bd404269" },   # (ldr s9, [x19, #0x40]  Dist_LowTreeShootLeaf)
+    { offset = 0x15e0, signature = "bd403a6b" },   # (ldr s11, [x19, #0x38] Dist_LowTree)
+    { offset = 0x15fc, signature = "bd403e6c" },   # (ldr s12, [x19, #0x3c] Dist_LowTreeShadow)
+    { offset = 0x1618, signature = "bd40526d" },   # (ldr s13, [x19, #0x50] Range_LowTree01)
+    { offset = 0x1634, signature = "bd405660" },   # (ldr s0, [x19, #0x54]  Range_LowTree12)
+    { offset = 0x3924, signature = "17fff756" },   # (b +0x167c: debug path into the join)
+    { offset = 0x3944, signature = "17fff74e" },   # (b +0x167c)
+    { offset = 0x3954, signature = "17fff74a" },   # (b +0x167c)
+    { offset = 0x1694, signature = "bd02efe0" },   # (str s0, [sp, #0x2ec]: range12 stored)
+    { offset = 0x16a0, signature = "bd02dbe8" },   # (str s8, [sp, #0x2d8]: ornament stored)
+]
+builds.e0f3ccfa = { fn = "f_80587c80", offset = 0x167c }
+
+[[site]]
+name = "foliage.undergrowthDistances"
+doc = "The foliage view's undergrowth (bush) distances are in s8 (Dist_Undergrowth0) and s0 (Dist_Undergrowth1), before their store"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["s8:f32:near", "s0:f32:far"]
+# e0f3ccfa: the parent-chain paths rejoin at the load of s0; a reader divides by near^2 - far^2, so the factor is kept at
+# 0.25 or more.
+signature_offset = 0xf68
+signature = "bd404a68 aa1403e0 39417408 aa0003f3 37000008/fff8001f f9400a68 b5000008/ff00001f bd404e60"
+# (ldr s8, [x19, #0x48]; mov x0, x20; ldrb w8, [x0, #0x5d]; mov x19, x0; tbnz w8, #0, *; ldr x8, [x19, #0x10]; cbnz x8, *; ldr s0, [x19, #0x4c])
+guards = [{ offset = 0xf98, signature = "bd0163e0" }]   # (str s0, [sp, #0x160])
+builds.e0f3ccfa = { fn = "f_80587c80", offset = 0xf84 }  # (after ldr s0, [x19, #0x4c])
+
+# Ambient occlusion (mods/detail): the SSAO pass's enable and the SAO path's sample count.
+[[site]]
+name = "ssao.enable"
+engine = "hos_site_ssao_enable"
+doc = "The SSAO pass driver has read the SSAO object's is_enable byte (+0x4e8) into w9, before branching on it; x8 the SSAO object"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["x8:ptr:ssao", "w9:u32:enabled"]
+# e0f3ccfa: f_80947090 is the frame's SSAO pass: w9 = 0 skips the draw; the frame's end binds the white texture as the AO
+# every frame, whatever the byte (so off is applied from the second frame after the mod's start).
+signature_offset = 0x15c
+signature = "f9410c08 3953a109 35000009/ff00001f a9414ff4"   # (ldr x8, [x0, #0x218]; ldrb w9, [x8, #0x4e8]; cbnz w9, *; ldp x20, x19, [sp, #0x10])
+builds.e0f3ccfa = { fn = "f_80947090", offset = 0x160 }
+
+[[site]]
+name = "ssao.saoSamples"
+engine = "hos_site_ssao_sao_samples"
+doc = "The SAO path has loaded alchemy_sample_pair_num (+0x6a8) into w8, before its 1..16 table range check; x22 the SSAO object"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["x22:ptr:ssao", "w8:u32:samples"]
+# e0f3ccfa: f_80947380, only on ssao_type == 2 (+0x508): w8 picks the spiral-turn constant (table, 1..16) and is uploaded
+# as float(count) and 1/count. Kept 1..16.
+signature_offset = 0xfd4
+signature = "b946aac8 51000509 71003d3f 54000008/ff00001f"   # (ldr w8, [x22, #0x6a8]; sub w9, w8, #1; cmp w9, #0xf; b.hi *)
+builds.e0f3ccfa = { fn = "f_80947380", offset = 0xfd4 }
+
+# Bloom (mods/detail): its draw's enable, resolution scale and extra blur passes.
+[[site]]
+name = "bloom.enable"
+engine = "hos_site_bloom_enable"
+doc = "The bloom draw has loaded its object's enable byte (w8; x0 the bloom object), before it tests it against 1"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:bloom", "w8:u8:enable"]
+# e0f3ccfa: w8 = 0: the draw returns at once, the engine's own disabled path (the game turns bloom off itself at times).
+signature_offset = 0x30
+signature = "d11d83ff 39602008 7100051f 54000001/ff00001f"   # (sub sp, sp, #0x760; ldrb w8, [x0, #0x808]; cmp w8, #1; b.ne *)
+builds.e0f3ccfa = { fn = "f_8026a9e0", offset = 0x34 }
+
+[[site]]
+name = "bloom.resolutionScale"
+doc = "The bloom draw has made its resolution scale (s10 = work+0x5b8 * work+0x5bc, 0.25), before the chain's base size"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["s10:f32:scale"]
+# e0f3ccfa: the chain's levels are shifts of the base size made from s10; under 16 pixels the engine takes its own small
+# path. Only lowered (never above 1.0x: the target heap's headroom is not known).
+signature_offset = 0x128
+signature = "52800034 910603f5 91010261 52800502 1e21080a 52800517"   # (mov w20, #1; add x21, sp, #0x180; add x1, x19, #0x40; mov w2, #0x28; fmul s10, s0, s1; mov w23, #0x28)
+builds.e0f3ccfa = { fn = "f_8026a9e0", offset = 0x138 }
+
+[[site]]
+name = "bloom.exIteration"
+engine = "hos_site_bloom_ex_iteration"
+doc = "The bloom's extra-blur pass count has been loaded (w21; x20 the per-view param), before the count < 1 test"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["x20:ptr:param", "w21:i32:iterations"]
+# e0f3ccfa: only lowered (each pass allocates and releases its own temporaries).
+signature_offset = 0x3958
+signature = "b9447295 9109e3e0 b9460128 f9430529"   # (ldr w21, [x20, #0x470]; add x0, sp, #0x278; ldr w8, [x9, #0x600]; ldr x9, [x9, #0x608])
+builds.e0f3ccfa = { fn = "f_8026a9e0", offset = 0x3958 }
+
+# Depth of field (mods/detail): its draw's enable and the lens DoF's quality, read twice (near and far).
+[[site]]
+name = "dof.enable"
+engine = "hos_site_dof_enable"
+doc = "The depth of field draw has loaded its object's enable byte (w8; x0 the DoF object), before it tests it against 1"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:dof", "w8:u8:enable"]
+signature_offset = 0x24
+signature = "52821c08 38686808 7100051f 54000001/ff00001f"   # (mov w8, #0x10e0; ldrb w8, [x0, x8]; cmp w8, #1; b.ne *)
+builds.e0f3ccfa = { fn = "f_8027f550", offset = 0x28 }
+
+[[site]]
+name = "dof.cocQualityNear"
+engine = "hos_site_dof_coc_quality"
+doc = "The lens DoF has loaded mQuality (w8; x20 the lens block) to pick the near blur's taps"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["x20:ptr:lens", "w8:u32:quality"]
+# e0f3ccfa: f_83515de0 indexes 3-entry tap tables by it (3 is the lens's own counts): kept 0..2.
+signature_offset = 0x460
+signature = "b9405288 9000000a/9f00001f 910a714a 91016289"   # (ldr w8, [x20, #0x50]; adrp x10, *; add x10, x10, #0x29c; add x9, x20, #0x58)
+builds.e0f3ccfa = { fn = "f_83515de0", offset = 0x460 }
+
+[[site]]
+name = "dof.cocQualityFar"
+engine = "hos_site_dof_coc_quality"
+doc = "The lens DoF has loaded mQuality again (w8; x20 the lens block) to pick the far blur's taps"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["x20:ptr:lens", "w8:u32:quality"]
+signature_offset = 0x4a4
+signature = "b9405288 9000000a/9f00001f 910aa14a 91017289"   # (ldr w8, [x20, #0x50]; adrp x10, *; add x10, x10, #0x2a8; add x9, x20, #0x5c)
+builds.e0f3ccfa = { fn = "f_83515de0", offset = 0x4a4 }
+
+# Water reflections (mods/detail): the planar reflection's size and its blur pass count, read twice.
+[[site]]
+name = "reflection.planarScaleX"
+doc = "The planar reflection has loaded its width scale (s2; x20 the reflection object), before the width"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["s2:f32:scale"]
+# e0f3ccfa: f_8360b600 makes the target's size from it (rounded down to a multiple of 8 by a flag); only lowered.
+signature_offset = 0x1bc
+signature = "1e223800 bd433282 1e220800 1e390008"   # (fsub s0, s0, s2; ldr s2, [x20, #0x330]; fmul s0, s0, s2; fcvtzu w8, s0)
+builds.e0f3ccfa = { fn = "f_8360b600", offset = 0x1c0 }
+
+[[site]]
+name = "reflection.planarScaleY"
+doc = "The planar reflection has loaded its height scale (s1; x20 the reflection object), before the height"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["s1:f32:scale"]
+signature_offset = 0x1cc
+signature = "1e233820 bd433681 121d710b 1a8b0119"   # (fsub s0, s1, s3; ldr s1, [x20, #0x334]; and w11, w8, #~7; csel w25, w8, w11, eq)
+builds.e0f3ccfa = { fn = "f_8360b600", offset = 0x1d0 }
+
+[[site]]
+name = "reflection.planarBlurNum"
+engine = "hos_site_planar_blur_num"
+doc = "The planar reflection has loaded its blur pass count (w8; x20 the object), before the count <= 0 test"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["x20:ptr:reflection", "w8:i32:passes"]
+# e0f3ccfa: the first read decides the skip, the loop's bound reads it again (reflection.planarBlurNumLoop): both get
+# the same value.
+signature_offset = 0x7f4
+signature = "b942aa88 7100011f 5400000d/ff00001f b94033e8"   # (ldr w8, [x20, #0x2a8]; cmp w8, #0; b.le *; ldr w8, [sp, #0x30])
+builds.e0f3ccfa = { fn = "f_8360b600", offset = 0x7f4 }
+
+[[site]]
+name = "reflection.planarBlurNumLoop"
+engine = "hos_site_planar_blur_num"
+doc = "The planar reflection's blur loop has re-loaded its pass count (w8; x20 the object), before the bound test"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["x20:ptr:reflection", "w8:i32:passes"]
+signature_offset = 0x9bc
+signature = "1100079c b942aa88 6b08039f 5400000a/ff00001f"   # (add w28, w28, #1; ldr w8, [x20, #0x2a8]; cmp w28, w8; b.ge *)
+builds.e0f3ccfa = { fn = "f_8360b600", offset = 0x9c0 }
+
+# Reflection updates (mods/detail): the cube map scheduler's faces per unit and per frame.
+[[site]]
+name = "cubemap.faceBudget"
+doc = "The cube map scheduler has loaded the faces-per-unit cap (mgr+0xb: 1 time-sliced, 7 whole cube) into w9 and the frame's face budget (mgr+0x268) into w10, before it picks the unit's face end; x19 the cube map manager, x21 the unit, w22 the faces given to earlier units this frame"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:cubeMgr", "x21:ptr:unit", "w9:u32:facesPerUnit", "w10:u32:faceBudget", "w22:u32:facesAssigned"]
+# e0f3ccfa: f_8035d6a0, from the scene calc, once per unit per frame (and once more for a unit restarted at +0x138's
+# branch back to +0x90). n = min(w9, w10 - w22); the unit's face end, min(start + n, 7), is stored at +0x1b9 and the
+# renderer draws those faces. w9 = 0 gives the unit no face this frame (with no face at all the frame skips the
+# per-face culling at +0x148). w10 is never raised: a frame's faces index 6 face slots; with w9 above 1, w10 is 6 or
+# less.
+signature_offset = 0x8c
+signature = "39c6e2a8 b9426a6a 39402e69 4b16014a 6b0a013f 1a8ab129 0b080129 71001d3f"
+# (ldrsb w8, [x21, #0x1b8]; ldr w10, [x19, #0x268]; ldrb w9, [x19, #0xb]; sub w10, w10, w22; cmp w9, w10; csel w9, w9, w10, lt; add w9, w9, w8; cmp w9, #7)
+guards = [
+    { offset = 0xb8, signature = "6b08015f 3906e6aa" },   # (cmp w10, w8; strb w10, [x21, #0x1b9]: the face end the renderer reads)
+    { offset = 0x138, signature = "b5fffac9" },           # (cbnz x9, +0x90: the restart path re-enters before the site)
+    { offset = 0x140, signature = "39003276 72001edf" },  # (strb w22, [x19, #0xc]; tst w22, #0xff: no face, no per-face setup)
+]
+builds.e0f3ccfa = { fn = "f_8035d6a0", offset = 0x94 }   # (after ldrb w9, [x19, #0xb])
+
+# Volumetric fog (mods/detail): this frame's resolution scale, after the renderer stored it.
+[[site]]
+name = "volumeFog.resScale"
+engine = "hos_site_volume_fog_res_scale"
+doc = "The volume fog has stored this frame's resolution scale (Console or Handheld vec3) at +0x1168..+0x1170; x19 the fog renderer"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:volumeFog"]
+# e0f3ccfa: f_80491580 each frame picks the Console (+0x1180) or Handheld (+0x118c) scale by the operation mode and
+# stores it at +0x1168; the change test uses the unscaled copy, the constant buffer is written from +0x1168 later. The
+# host lowers the three floats in memory, never above the game's (the volumes are allocated 128x72x96 at init).
+signature_offset = 0xa04
+signature = "52823188 9a880128 8b080268 f9400109 f908b669 b9400909 bd516a61 b9117269"   # (mov w8, #0x118c; csel x8, x9, x8, eq; add x8, x19, x8; ldr x9, [x8]; str x9, [x19, #0x1168]; ldr w9, [x8, #8]; ldr s1, [x19, #0x1168]; str w9, [x19, #0x1170])
+builds.e0f3ccfa = { fn = "f_80491580", offset = 0xa20 }
+
+# Particles (mods/detail): the two emission paths' counts and the effect limiter's cap.
+[[site]]
+name = "vfx.emissionScale"
+doc = "A time-based emitter has read its set's emission rate scale into s9, before the count per interval (s15 * s9)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["s9:f32:out"]
+# e0f3ccfa: f_8128b800, per emitter per frame: s9 only multiplies the resource's rate (fraction kept); over-emission is
+# dropped by the slot allocator, never written past the pool. Only lowered.
+signature_offset = 0x98
+signature = "94000000/fc000000 1e204009 bd405ac0 2f00e40b"   # (bl *; fmov s9, s0; ldr s0, [x22, #0x58]; movi d11, #0)
+guards = [{ offset = 0xd4, signature = "1e2909e2" }]          # (fmul s2, s15, s9: the one use of s9)
+builds.e0f3ccfa = { fn = "f_8128b800", offset = 0x9c }
+
+[[site]]
+name = "vfx.distanceEmissionScale"
+doc = "A distance-based emitter has divided the distance moved by its emission distance (s1 = emissions this frame), before adding it to its count"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["s1:f32:out"]
+signature_offset = 0x10c
+signature = "bd400122 1e221821 1e212800 1e2e1001"   # (ldr s2, [x9]; fdiv s1, s1, s2; fadd s0, s0, s1; fmov s1, #1.0)
+builds.e0f3ccfa = { fn = "f_8128a600", offset = 0x110 }
+
+[[site]]
+name = "vfx.limiterEmitLimit"
+doc = "An effect limiter group has recounted its live effects and loaded its emit limit (w9) and count (w8), before comparing"
+at = "after"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:group", "w9:u32:emitLimit", "w8:u32:count"]
+# e0f3ccfa: f_807ce050, at each effect's creation; the group's arrays are sized at boot from its limits, so the limit is
+# only lowered here, never below 1.
+signature_offset = 0x24
+signature = "294ba269 f9400bf3 6b09011f 1a9f27e0"   # (ldp w9, w8, [x19, #0x5c]; ldr x19, [sp, #0x10]; cmp w8, w9; cset w0, lo)
+builds.e0f3ccfa = { fn = "f_807ce050", offset = 0x24 }

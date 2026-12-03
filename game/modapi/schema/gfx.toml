@@ -103,7 +103,7 @@ name = "renderer"
 since = "0.1"
 permission = "none"
 contexts = ["mod"]
-doc = """The renderer's state now: its memory and quality tier (what the Quality preset or Auto picked, 1 Minimum to 5 \
+doc = """The renderer's state now: its memory and quality tier (what the Quality preset or Auto picked, 1 Potato to 7 \
 Ultra; null before it is known), whether it presents HDR (the Insert menu's HDR on), whether that is the game's own HDR \
 picture (Native HDR: an output effect without `hdr` is bypassed then), and whether the Insert menu is open. Read when \
 called; nothing tells when it changes, so a mod that follows it reads it in its `frame` listener."""

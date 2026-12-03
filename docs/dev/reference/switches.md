@@ -550,7 +550,7 @@ above): the device line (`vk: <GPU>, Vulkan ...; mesh shaders ...`) says `used`,
 | `RX_VK_VRAM_MB=<MB>` | The texture budget, in place of the hardware rule |
 | `RX_VK_TEST_VRAM_MB=<MiB>` | Treat the card as having at most this much VRAM, the driver's allowance included, to play a smaller card's whole policy (4096 makes a small card: the textures' smaller top levels, half-float HDR nits) |
 | `RX_VK_TEST_ALLOWED_MB=<MiB>` | Cap the VRAM allowance the renderer sees, to exercise eviction |
-| `RX_VK_LOW_SPEC=1` | A first run (no settings file yet) starts on Minimum (4GB) with frame generation and the upscaling filter off, keeps no staging blocks and uses no capture copy helpers |
+| `RX_VK_LOW_SPEC=1` | A first run (no settings file yet) starts on Very Low with frame generation and the upscaling filter off, keeps no staging blocks and uses no capture copy helpers |
 | `RX_VK_WB_MAX_KB=<KB>` | Size from which a GPU-written binding is written back only where the CPU reads or writes it (1024; `0`: every written binding written back whole) |
 | `RX_VK_WB_PROBATION=<n>` | Submissions that write such a binding back whole before it may be left out (8) |
 | `RX_VK_ASTC_BC7=1` | Re-encode big ASTC textures as BC7 instead of BC3: the same memory, better gradients and alpha. the ASTC as RGBA8 row wins over it |
@@ -572,13 +572,13 @@ and is logged (`in a binding whose write-back was left out`). At start the log s
 
 **The low-VRAM rule** (`low_vram_texture_mips` in `vk_texture.cpp`) lowers `RX_VK_TEX_MAX_DIM` and `RX_VK_TEX_SKIP_MB`
 to 1024 and 8 on a 6 GB card (a discrete GPU with more than 4.5 and at most 6.5 GiB of its own memory) whose settings
-are Low's or Minimum's (Low is what Auto (this PC) picks there; Balanced and up keep the full textures), and also when
-both of these hold:
+are Low's, Very Low's or Potato's (Low is what Auto (this PC) picks there; Switch 2 (Default) and up keep the full
+textures), and also when both of these hold:
 
 - the driver's budget, sampled once at the first texture, is nonzero and at most 4.5 GiB, or the GPU is integrated and
   the PC has 16 GB of RAM or less;
-- the settings are Minimum's: the Minimum (4GB) preset, Auto (this PC) at Minimum, Custom after either, or Custom with
-  no preset behind it where Auto would pick Minimum. The preset is checked for each new texture.
+- the settings are Potato's or Very Low's: either preset, Auto (this PC) at either, Custom after either, or Custom with
+  no preset behind it where Auto would pick either. The preset is checked for each new texture.
 
 Each of the two switches overrides only its own limit; both apply to decoded ASTC textures only. The switches are read
 once: change them before a start.

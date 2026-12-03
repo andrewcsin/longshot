@@ -8,9 +8,11 @@ shadows from the next frame: nothing is left written.
 
 ## Settings and keys
 
-- `shadow_resolution` (choice: Auto, Game's, High (2200), Highest; Auto; Graphics tab, Detail). Highest is the game's 3072
-  at 16:9 and narrower and grows with a wider picture (4512 at 21:9, 5120 at 32:9) when the render targets' pool has room for it
-  (host/nn_applet.c, host/shadow_res.h); with none it is the game's 3072.
+- `shadow_resolution` (choice: Auto, Low (1024), Game's, High (2200), Highest; Auto; Graphics tab, Detail). Auto follows
+  the Quality preset's tier: Low on Potato and Very Low, Game's on Low and Switch 2 (Default), High on High, Highest on Very
+  High and Ultra. Low lowers the size to at most 1024 (a frame where the game asks for less keeps the game's). Highest is
+  the game's 3072 at 16:9 and narrower and grows with a wider picture (4512 at 21:9, 5120 at 32:9) when the render targets'
+  pool has room for it (host/nn_applet.c, host/shadow_res.h); with none it is the game's 3072.
 - `shadow_steady_fit` (choice: Off, With Highest, Always; With Highest): where the steady fit of the nearest cascade
   runs.
 

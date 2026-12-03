@@ -1707,7 +1707,7 @@ name = "RendererState"
 since = "0.1"
 doc = "The renderer's state, as `gfx.renderer()` reads it."
 fields = [
-  { name = "tier", type = "int?", doc = "The memory and quality tier the Quality preset or Auto picked: 1 Minimum, 2 Low, 3 Medium, 4 High, 5 Ultra; null before it is known." },
+  { name = "tier", type = "int?", doc = "The memory and quality tier the Quality preset or Auto picked: 1 Potato, 2 Very Low, 3 Low, 4 Switch 2 (Default), 5 High, 6 Very High, 7 Ultra; null before it is known." },
   { name = "hdr", type = "bool", doc = "It presents HDR10 (the Insert menu's HDR on, on a display that takes it)." },
   { name = "nativeHdr", type = "bool", doc = "It presents the game's own HDR10 picture (the HDR row's Native): an output effect without `hdr` is bypassed." },
   { name = "menuOpen", type = "bool", doc = "The Insert menu is open." },

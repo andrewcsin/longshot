@@ -56,12 +56,13 @@ struct Options {
     int fullscreen = 0;   // borderless, at the monitor's size: F11 is the same setting
     int gpu_device = 0;   // graphics card index: 0 Auto, 1..N device 0..N-1 (gpu/vk/vk_main.cpp; RX_VK_DEVICE)
     int prompts = 0;      // the button icons: 0 Auto (the controller), 1 Switch, 2 Xbox, 3 PS4, 4 PS5, 5 Steam Deck (host/prompts.c)
-    int preset = 0;       // quality preset: 0 Custom, 1 Minimum (4GB), 2 Low (6GB), 3 Balanced (8GB), 4 High (12GB), 5 Ultra (16GB+),
-                          // 6 Auto (this PC), kAutoPreset (its tier: budget)
-    int budget = 0;       // the preset the settings came from, kept when another row turns the preset to Custom: Minimum's (1)
-                          // trims the textures' mips on a small card (vk_texture.cpp low_vram_texture_mips). Saved as memory_budget;
-                          // 0: none, and Custom goes by Auto (this PC)'s tier (menu_memory_tier). No preset or row sets the
-                          // VRAM budgets: one rule by the card (texture_budget.h, mirror_budget.h)
+    int preset = 0;       // quality preset: 0 Custom, 1 Potato, 2 Very Low, 3 Low, 4 Switch 2 (Default), 5 High, 6 Very High,
+                          // 7 Ultra, 8 Auto (this PC), kAutoPreset (its tier: budget)
+    int budget = 0;       // the preset the settings came from, kept when another row turns the preset to Custom: Potato's and
+                          // Very Low's (1, 2) trim the textures' mips on a small card, and up to Low's (3) on a 6 GB one
+                          // (vk_texture.cpp low_vram_texture_mips, six_gb_texture_mips). Saved as memory_budget; 0: none, and
+                          // Custom goes by Auto (this PC)'s tier (menu_memory_tier). No preset or row sets the VRAM budgets: one
+                          // rule by the card (texture_budget.h, mirror_budget.h)
     int mic = 1;          // (longshot) the ocarina's microphone: 0 Off, 1 the system's default, 2.. a device as host->mic_name lists it (host/nn_audio_in.c)
     int reshade = 0;      // (longshot) the ReShade preset: 0 Off, 1 User (its file in reshade/selected.txt), 2.. those installed now (reshade/fx_packs.h)
 };
@@ -72,7 +73,7 @@ extern Options opts;
 bool menu_game_setting(const char* key, int* out);   // (its value now as an int; false: no such setting, or no game side)
 void menu_game_set(const char* key, int value);
 // (the options file's game lines: each line read handed over; the game's keys and their text written back from it)
-constexpr int kAutoPreset = 6;   // (the Quality preset Auto (this PC): menu_auto_for_gpu, auto_settings.h)
+constexpr int kAutoPreset = 8;   // (the Quality preset Auto (this PC): menu_auto_for_gpu, auto_settings.h)
 
 void menu_init();             // (the options from the file, once)
 void menu_auto_for_gpu(const VkPhysicalDeviceProperties& props, ::auto_settings::Hardware hw);   // (the card chosen: Auto's profile)
@@ -140,7 +141,7 @@ int menu_renderer_status(LsRendererStatus* out);
 int menu_renderer_action(const LsRendererAction* action);
 /// (version 74) A mod's screen effects: their count, out filled up to cap. Any thread
 int menu_renderer_effects(const char* mod_id, LsEffectStatus* out, int cap);
-/// The memory tier the settings go by (1 Minimum ... 5 Ultra): the preset Custom came from (memory_budget), else the preset's,
+/// The memory tier the settings go by (1 Potato ... 7 Ultra): the preset Custom came from (memory_budget), else the preset's,
 /// else, for Custom with none (Custom chosen on the preset row, or an options file from before memory_budget), Auto (this PC)'s
 /// tier for this PC; 0 before the card is known
 int menu_memory_tier();

@@ -408,8 +408,10 @@ const PLACED: Record<string, readonly string[]> = {
     "reshade_preset", "reshade_user_pick", "reshade_rescan",
   ],
   graphics_detail: [
-    "anisotropic_filtering", "grass_distance", "shadow_resolution", "shadow_steady_fit", "tree_shadow_smoothing",
-    "tree_shadow_radius", "character_shadow_bias", "sun_shadow_bias", "> sim_turf_settings", "> fog_settings",
+    "anisotropic_filtering", "grass_distance", "shadow_resolution", "shadow_steady_fit", "lod_distance", "foliage_distance",
+    "ambient_occlusion", "bloom_quality", "depth_of_field", "water_reflections", "reflection_probes", "volumetric_fog",
+    "particle_density", "tree_shadow_smoothing", "tree_shadow_radius", "character_shadow_bias", "sun_shadow_bias",
+    "> sim_turf_settings", "> fog_settings",
   ],
   graphics_accessibility: [
     "colour_vision",

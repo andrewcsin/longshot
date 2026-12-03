@@ -38,7 +38,7 @@ struct Hardware {
 // at boot, before the card is known, so a size chosen here only applied at the next start, and a new install's first close of
 // the menu asked to restart for it
 struct Choice {
-    int tier = 0;               // (the preset whose scaling holds: 1 Minimum ... 5 Ultra; VRAM budgets: texture_budget.h)
+    int tier = 0;               // (the preset whose scaling holds: 1 Potato ... 7 Ultra; VRAM budgets: texture_budget.h)
     int upscaler = 0;
     int resolution = 0;         // (0: the tier's own, as the preset sets it)
     char why[480] = {};
@@ -50,21 +50,23 @@ enum { RES_QUALITY = 3, RES_PERFORMANCE = 4, RES_BALANCED = 5, RES_ULTRA_PERFORM
 
 // The Render resolution each preset sets (longshot-game engine_rules PRESETS; tests/test_auto_settings.py checks they agree):
 // the tier's own, with the game's own upscaler
-constexpr int kTierResolution[] = {0, 4, 2, 1, 1, 1};
+constexpr int kTierResolution[] = {0, 6, 4, 3, 1, 1, 1, 1};
 
-// The memory tier: the presets' own steps (Minimum 4 GB, Low 6, Balanced 8, High 12, Ultra 16+). High from 11.5 GB: chosen when
-// High's 7.5 GB of textures and 2 GB of mirrors left a 10 or 11 GB card (RTX 3080, RX 6700, RTX 2080 Ti) too little for its
-// targets and the upscaler, and 12 GB cards report 12,000-12,288 MB. An integrated GPU, a handheld or a card without mesh shaders starts at
-// Minimum whatever its memory says: the memory it reports is shared with the system, or the fallback costs the frame more than
-// the memory saves. The tier sets the scaling rows only: the VRAM budgets are the card's own (texture_budget.h, mirror_budget.h),
-// the sizes these presets gave the cards they were for
+// The memory tier: the presets' own steps (Very Low 4 GB, Low 6, Switch 2 8, High 12, Very High 16, Ultra 24+). High from
+// 11.5 GB: chosen when High's 7.5 GB of textures and 2 GB of mirrors left a 10 or 11 GB card (RTX 3080, RX 6700, RTX 2080 Ti)
+// too little for its targets and the upscaler, and 12 GB cards report 12,000-12,288 MB. An integrated GPU, a handheld or a card
+// without mesh shaders starts at Very Low whatever its memory says: the memory it reports is shared with the system, or the
+// fallback costs the frame more than the memory saves; an integrated GPU beside 4 threads or fewer at Potato. The tier sets the
+// scaling rows only: the VRAM budgets are the card's own (texture_budget.h, mirror_budget.h), the sizes these presets gave the
+// cards they were for
 inline int tier_of(const Hardware& h) {
-    if (h.integrated || h.handheld || !h.mesh_native) return 1;
+    if (h.integrated && h.threads > 0 && h.threads <= 4) return 1;
+    if (h.integrated || h.handheld || !h.mesh_native) return 2;
     const uint32_t mb = h.vram_mb;
-    int t = mb <= 4608 ? 1 : mb <= 6656 ? 2 : mb <= 11776 ? 3 : mb <= 13312 ? 4 : 5;
+    int t = mb <= 4608 ? 2 : mb <= 6656 ? 3 : mb <= 11776 ? 4 : mb <= 13312 ? 5 : mb <= 20480 ? 6 : 7;
     // (under 12 GB of RAM the game's memory and the copies the driver keeps of its textures leave little: a lower tier's
     // lighter rows, and texture_budget.h's smaller texture budget for such a PC)
-    if (h.ram_mb && h.ram_mb < 12288 && t > 2) t = 2;
+    if (h.ram_mb && h.ram_mb < 12288 && t > 3) t = 3;
     return t;
 }
 
@@ -77,25 +79,26 @@ inline Choice choose(const Hardware& h) {
     Choice c;
     c.tier = tier_of(h);
     char b[160];
-    if (h.integrated) add(c, "integrated GPU: Minimum");
-    else if (h.handheld) add(c, "handheld: Minimum");
-    else if (!h.mesh_native) add(c, "no mesh shaders (the compute fallback): Minimum");
+    if (h.integrated && c.tier == 1) add(c, "integrated GPU, 4 threads or fewer: Potato");
+    else if (h.integrated) add(c, "integrated GPU: Very Low");
+    else if (h.handheld) add(c, "handheld: Very Low");
+    else if (!h.mesh_native) add(c, "no mesh shaders (the compute fallback): Very Low");
     else {
         std::snprintf(b, sizeof b, "%u MB of video memory: tier %d", (unsigned)h.vram_mb, c.tier);
         add(c, b);
-        if (h.ram_mb && h.ram_mb < 12288 && c.tier == 2 && h.vram_mb > 6656) add(c, "under 12 GB of RAM: held at Low");
+        if (h.ram_mb && h.ram_mb < 12288 && c.tier == 3 && h.vram_mb > 6656) add(c, "under 12 GB of RAM: held at Low");
         if (h.mesh_as_compute) add(c, "mesh shaders run as compute this run (the card has them: its tier all the same)");
     }
     // The upscaler: the one the card has hardware for, else the game's own (on every card, and what the presets were tuned
-    // on). At Minimum the game's own at its lowest share is the lightest
-    if (c.tier >= 2 && h.rtx && h.dlss_built) {
+    // on). At Potato and Very Low the game's own at its lowest share is the lightest
+    if (c.tier >= 3 && h.rtx && h.dlss_built) {
         c.upscaler = DLSS;
-        c.resolution = c.tier == 2 ? RES_PERFORMANCE : c.tier == 3 ? RES_BALANCED : RES_QUALITY;
-        add(c, c.tier == 2 ? "NVIDIA RTX: DLSS Performance" : c.tier == 3 ? "NVIDIA RTX: DLSS Balanced" : "NVIDIA RTX: DLSS Quality");
-    } else if (c.tier >= 2 && h.rdna4 && h.fsr4_built) {
+        c.resolution = c.tier == 3 ? RES_PERFORMANCE : c.tier == 4 ? RES_BALANCED : RES_QUALITY;
+        add(c, c.tier == 3 ? "NVIDIA RTX: DLSS Performance" : c.tier == 4 ? "NVIDIA RTX: DLSS Balanced" : "NVIDIA RTX: DLSS Quality");
+    } else if (c.tier >= 3 && h.rdna4 && h.fsr4_built) {
         c.upscaler = FSR4;
-        c.resolution = c.tier == 2 ? RES_PERFORMANCE : c.tier == 3 ? RES_BALANCED : RES_QUALITY;
-        add(c, c.tier == 2 ? "AMD RDNA 4: FSR 4 Performance" : c.tier == 3 ? "AMD RDNA 4: FSR 4 Balanced" : "AMD RDNA 4: FSR 4 Quality");
+        c.resolution = c.tier == 3 ? RES_PERFORMANCE : c.tier == 4 ? RES_BALANCED : RES_QUALITY;
+        add(c, c.tier == 3 ? "AMD RDNA 4: FSR 4 Performance" : c.tier == 4 ? "AMD RDNA 4: FSR 4 Balanced" : "AMD RDNA 4: FSR 4 Quality");
     } else {
         // (Intel XeSS is never chosen here: it runs only with Intel's own DLL beside the game, whose version the player picked,
         // it has not been measured against the game's own network on Intel's GPUs, and the network was what the presets were
@@ -105,8 +108,8 @@ inline Choice choose(const Hardware& h) {
                : h.vendor == INTEL && h.xess_ready ? "the game's own upscaler (Intel XeSS is there: choose it in the Upscaler row)"
                                                    : "the game's own upscaler");
     }
-    // (an integrated GPU beside 4 threads or fewer: Minimum's 50% was 60-220 ms of GPU time a frame in Kokiri Forest on an
-    // i3-1115G4's UHD Graphics (2 cores, 4 threads, 16 GB), 3-5 fps. A third of each side is a ninth of the pixels)
+    // (an integrated GPU beside 4 threads or fewer, Potato: the old Minimum's 50% was 60-220 ms of GPU time a frame in Kokiri
+    // Forest on an i3-1115G4's UHD Graphics (2 cores, 4 threads, 16 GB), 3-5 fps. A third of each side is a ninth of the pixels)
     if (h.integrated && h.threads > 0 && h.threads <= 4) {
         c.resolution = RES_ULTRA_PERFORMANCE;
         add(c, "4 threads or fewer: the game's own at 33%");

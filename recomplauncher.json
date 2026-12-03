@@ -157,7 +157,7 @@
     {
       "id": "preset",
       "label": "Quality preset",
-      "help": "Sets resolution, upscaling, frame generation and the video memory limits for a card with that much memory. Changing most other rows yourself sets it back to Custom.",
+      "help": "Sets resolution, window scaling, texture filtering, shadow size and grass reach, from Potato for the weakest PCs to Ultra; Switch 2 (Default) is the console's picture. Changing most other rows yourself sets it back to Custom.",
       "choices": [
         {
           "label": "Custom",
@@ -166,39 +166,51 @@
           }
         },
         {
-          "label": "Minimum (4 GB)",
+          "label": "Potato",
           "set": {
             "quality_preset": "1"
           }
         },
         {
-          "label": "Low (6 GB)",
+          "label": "Very Low",
           "set": {
             "quality_preset": "2"
           }
         },
         {
-          "label": "Balanced (8 GB)",
+          "label": "Low",
           "set": {
             "quality_preset": "3"
           }
         },
         {
-          "label": "High (12 GB)",
+          "label": "Switch 2 (Default)",
           "set": {
             "quality_preset": "4"
           }
         },
         {
-          "label": "Ultra (16 GB+)",
+          "label": "High",
           "set": {
             "quality_preset": "5"
           }
         },
         {
-          "label": "Auto (this PC)",
+          "label": "Very High",
           "set": {
             "quality_preset": "6"
+          }
+        },
+        {
+          "label": "Ultra",
+          "set": {
+            "quality_preset": "7"
+          }
+        },
+        {
+          "label": "Auto (this PC)",
+          "set": {
+            "quality_preset": "8"
           }
         }
       ],

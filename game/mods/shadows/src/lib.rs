@@ -7,8 +7,8 @@
 //! fits and sizes its shadows as it shipped from the next frame (nothing is left written: the size is a register, the
 //! basis rows and the box are the game's own values of that frame).
 //!
-//! **Shadow resolution** (`shadow_resolution`, the old `HOS_OPT_SHADOW_RES` 56): Auto, Game's, High (2200) or Highest
-//! (3072). The handlers read the resolved size from an atomic the main thread stores at each change.
+//! **Shadow resolution** (`shadow_resolution`, the old `HOS_OPT_SHADOW_RES` 56): Auto, Low (1024), Game's, High (2200)
+//! or Highest (3072). The handlers read the resolved size from an atomic the main thread stores at each change.
 //!
 //! **Steady sun shadows** (`shadow_steady_fit`, new): where the steady fit of the nearest cascade runs: Off, With
 //! Highest (the default) or Always.
@@ -74,22 +74,25 @@ pub const SITES: [&str; 4] = ["shadow.cascadeSize", "shadow.fitSplits", "shadow.
 /// The lines kept for the log between two frames (the fit notes a few a minute; the rest are dropped).
 pub const NOTES_KEPT: usize = 32;
 
-/// The memory tier the renderer chose (its quality preset's, or Auto's for this PC): 1 Minimum (4 GB), 2 Low (6 GB),
-/// 3 Balanced (8 GB), 4 High (12 GB) and up.
+/// The memory tier the renderer chose (its quality preset's, or Auto's for this PC): 1 Potato, 2 Very Low, 3 Low,
+/// 4 Switch 2 (Default), 5 High, 6 Very High, 7 Ultra.
 pub type Tier = u8;
 
-/// Shadow resolution's Auto for a memory tier (`menu_shadow_res`'s): the game's on Minimum and Low, where 113 MB is a
-/// lot, High on Balanced, Highest from High up; High for a tier not known.
+/// Shadow resolution's Auto for a memory tier (the Quality preset's ladder): Low on Potato and Very Low, the game's on
+/// Low and Switch 2 (Default), the console's picture, High on High, Highest on Very High and Ultra; High for a tier not
+/// known.
 #[must_use]
 pub fn auto_resolution(tier: Option<Tier>) -> ShadowRes {
     match tier {
-        Some(1 | 2) => ShadowRes::Game,
-        Some(t) if t >= 4 => ShadowRes::Highest,
+        Some(1 | 2) => ShadowRes::Low,
+        Some(3 | 4) => ShadowRes::Game,
+        Some(t) if t >= 6 => ShadowRes::Highest,
         _ => ShadowRes::High,
     }
 }
 
-/// The size the row's choice draws at (0 Auto, 1 Game's, 2 High, 3 Highest; anything else Auto, as the menu read it).
+/// The size the row's choice draws at (0 Auto, 1 Low, 2 Game's, 3 High, 4 Highest; anything else Auto, as the menu
+/// read it).
 #[must_use]
 pub fn resolution(choice: i64, tier: Option<Tier>) -> ShadowRes {
     resolution_with(choice, tier, None)
@@ -100,9 +103,10 @@ pub fn resolution(choice: i64, tier: Option<Tier>) -> ShadowRes {
 #[must_use]
 pub fn resolution_with(choice: i64, tier: Option<Tier>, recipe: Option<usize>) -> ShadowRes {
     match (choice, recipe) {
-        (1, _) => ShadowRes::Game,
-        (2, _) => ShadowRes::High,
-        (3, _) => ShadowRes::Highest,
+        (1, _) => ShadowRes::Low,
+        (2, _) => ShadowRes::Game,
+        (3, _) => ShadowRes::High,
+        (4, _) => ShadowRes::Highest,
         (_, Some(level)) => ShadowRes::from_choice(i32::try_from(level).unwrap_or(0)),
         _ => auto_resolution(tier),
     }
@@ -138,11 +142,12 @@ fn res_code(r: ShadowRes) -> u8 {
         ShadowRes::Game => 0,
         ShadowRes::High => 1,
         ShadowRes::Highest => 2,
+        ShadowRes::Low => 3,
     }
 }
 
 fn res_of(code: u8) -> ShadowRes {
-    ShadowRes::from_choice(i32::from(code))
+    if code == 3 { ShadowRes::Low } else { ShadowRes::from_choice(i32::from(code)) }
 }
 
 fn mode_code(m: FitMode) -> u8 {
@@ -450,27 +455,35 @@ mod tests {
     use api::settings::Store;
 
     #[test]
-    fn auto_follows_the_memory_tier_as_the_menu_did() {
-        assert_eq!(resolution(0, Some(1)), ShadowRes::Game);
-        assert_eq!(resolution(0, Some(2)), ShadowRes::Game);
-        assert_eq!(resolution(0, Some(3)), ShadowRes::High);
-        assert_eq!(resolution(0, Some(4)), ShadowRes::Highest);
-        assert_eq!(resolution(0, Some(6)), ShadowRes::Highest);
+    fn auto_follows_the_quality_presets_tier() {
+        // (Potato and Very Low: Low; Low and Switch 2 (Default): the game's; High: High; Very High and Ultra: Highest)
+        let auto: Vec<ShadowRes> = (1..=7).map(|t| resolution(0, Some(t))).collect();
+        use ShadowRes::{Game, High, Highest, Low};
+        assert_eq!(auto, [Low, Low, Game, Game, High, Highest, Highest]);
         assert_eq!(resolution(0, None), ShadowRes::High, "a tier not known: the middle");
-        assert_eq!(resolution(1, Some(6)), ShadowRes::Game, "the row's own choice over the tier");
-        assert_eq!(resolution(2, None), ShadowRes::High);
-        assert_eq!(resolution(3, Some(1)), ShadowRes::Highest);
-        assert_eq!(resolution(9, Some(4)), ShadowRes::Highest, "past the last: Auto");
+        assert_eq!(resolution(1, Some(7)), ShadowRes::Low, "the row's own choice over the tier");
+        assert_eq!(resolution(2, Some(7)), ShadowRes::Game);
+        assert_eq!(resolution(3, None), ShadowRes::High);
+        assert_eq!(resolution(4, Some(1)), ShadowRes::Highest);
+        assert_eq!(resolution(9, Some(5)), ShadowRes::High, "past the last: Auto");
+        // (the row's choices in its manifest's order)
+        let s = manifest().settings;
+        let api::settings::SettingKind::Choice { choices, .. } = &s[0].kind else { panic!("a choice") };
+        assert_eq!(
+            choices.iter().map(AsRef::as_ref).collect::<Vec<&str>>(),
+            ["Auto", "Low", "Game's", "High", "Highest"]
+        );
     }
 
     #[test]
     fn a_render_target_recipe_stands_in_for_auto_and_the_players_choice_wins() {
         assert_eq!(resolution_with(0, Some(1), Some(2)), ShadowRes::Highest, "a recipe's 3072 over the tier's Auto");
-        assert_eq!(resolution_with(0, Some(6), Some(0)), ShadowRes::Game, "a recipe's 1600, even on a large card");
+        assert_eq!(resolution_with(0, Some(7), Some(0)), ShadowRes::Game, "a recipe's 1600, even on a large card");
         assert_eq!(resolution_with(9, None, Some(1)), ShadowRes::High);
-        assert_eq!(resolution_with(1, Some(6), Some(2)), ShadowRes::Game, "the player's choice wins");
-        assert_eq!(resolution_with(3, None, Some(0)), ShadowRes::Highest);
-        assert_eq!(resolution_with(0, Some(3), None), ShadowRes::High, "no recipe: Auto");
+        assert_eq!(resolution_with(2, Some(7), Some(2)), ShadowRes::Game, "the player's choice wins");
+        assert_eq!(resolution_with(1, None, Some(2)), ShadowRes::Low);
+        assert_eq!(resolution_with(4, None, Some(0)), ShadowRes::Highest);
+        assert_eq!(resolution_with(0, Some(5), None), ShadowRes::High, "no recipe: Auto");
         assert_eq!(recipe_level(), None, "no recipe read in a test");
     }
 
@@ -488,7 +501,7 @@ mod tests {
     fn the_shared_values_round_trip() {
         let s = Shared::new();
         assert_eq!((s.res(), s.mode()), (ShadowRes::Game, FitMode::Off));
-        for r in [ShadowRes::Game, ShadowRes::High, ShadowRes::Highest] {
+        for r in [ShadowRes::Game, ShadowRes::Low, ShadowRes::High, ShadowRes::Highest] {
             for m in [FitMode::Off, FitMode::Highest, FitMode::Always] {
                 s.set(r, m);
                 assert_eq!((s.res(), s.mode()), (r, m));

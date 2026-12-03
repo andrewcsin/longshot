@@ -3,12 +3,20 @@
 //! - `rp-stand-in renderer-role`: the role, dispatched as the builder's `main` dispatches it
 //!   (build_core::render_proc::role_main), loading the tests' `longshot_render.so`;
 //! - `rp-stand-in game <what>`: the game. It writes what it was given to `RP_STANDIN_OUT` (`split=1` with the split's
-//!   handles, each mapped and written), then `exit`s, `wait`s (up to 30 s, for the builder to end it) or `crash`es.
+//!   handles, each mapped and written), then `exit`s, `wait`s (up to 30 s, for the builder to end it) or `crash`es;
+//! - `rp-stand-in builder <lib> <out>`: the builder, starting itself as the game (`wait`) with the split asked for,
+//!   `<lib>` its longshot_render.so; once both children run it writes `game=<pid> renderer=<pid>` to `<out>` and waits
+//!   (the test kills it: both children must end with it).
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == build_core::render_proc::ROLE_ARG) {
         std::process::exit(build_core::render_proc::role_main());
+    }
+    #[cfg(target_os = "linux")]
+    if args.first().is_some_and(|a| a == "builder") {
+        builder(&args[1], &args[2]);
+        return;
     }
     #[cfg(target_os = "linux")]
     game(args.get(1).map_or("exit", String::as_str));
@@ -61,4 +69,27 @@ fn game(what: &str) {
         },
         _ => {}
     }
+}
+
+#[cfg(target_os = "linux")]
+fn builder(lib: &str, out: &str) {
+    let me = std::env::current_exe().expect("its own program");
+    build_core::render_proc::set_role_exe(me.clone());
+    build_core::render_proc::set_lib(lib.into());
+    let mut c = std::process::Command::new(&me);
+    c.args(["game", "wait"])
+        .env(build_core::render_proc::SWITCH, "1")
+        .env("HOS_SANDBOX", "0")
+        .env("RP_TEST_IMPORT", "host")
+        .current_dir(std::path::Path::new(out).parent().unwrap_or(std::path::Path::new(".")));
+    let out = out.to_owned();
+    let _ = build_core::run_game_with(
+        &mut c,
+        &mut |game| {
+            let r = build_core::render_proc::Split::running();
+            let _ = std::fs::write(&out, format!("game={game} renderer={r}\n"));
+        },
+        None,
+        None,
+    );
 }

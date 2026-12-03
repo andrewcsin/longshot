@@ -26,6 +26,8 @@ fn lib() -> Option<&'static Path> {
             .args(["-std=gnu11", "-O1", "-g", "-fPIC", "-shared", "-fvisibility=hidden", "-DRP_TEST_HOOKS", "-o"])
             .arg(&so)
             .arg(root.join("gpu/proc/rp_main.c"))
+            .arg(root.join("host/hos_crash_record.c"))
+            .arg(root.join("host/hos_report_run.c"))
             .arg("-ldl")
             .status();
         match built {
@@ -129,6 +131,8 @@ fn the_renderer_s_crash_ends_the_game() {
     assert_eq!(r.status.signal(), Some(libc::SIGTERM), "{:?}", r.status);
     let end = r.end.expect("the renderer's end");
     assert!(end.first && end.status.and_then(|s| s.signal()) == Some(libc::SIGSEGV), "{end:?}");
+    // (its own handler filled its own block, which the builder read while it stopped)
+    assert!(end.crash.as_ref().is_some_and(|c| c.seen.is_some()), "the renderer's crash block: {:?}", end.crash);
 }
 
 #[test]
@@ -174,4 +178,47 @@ fn the_import_self_test_on_this_gpu() {
     assert!(r.fallback.is_none(), "refused: {:?}", r.fallback);
     // (the confined stand-in game cannot write its report here: the renderer's clean end says it all)
     assert!(r.end.is_some_and(|e| !e.first && e.status.is_some_and(|s| s.success())));
+}
+
+/// The builder's death ends both children (PR_SET_PDEATHSIG: the game's from the thread that waits for it, the
+/// renderer's from its own waiter): a stand-in builder killed with SIGKILL while both run.
+#[test]
+fn the_builder_s_death_ends_both_children() {
+    let Some(lib) = lib() else { return };
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("render_process/builder-pids.txt");
+    let _ = std::fs::remove_file(&out);
+    let mut b = Command::new(env!("CARGO_BIN_EXE_rp-stand-in"))
+        .arg("builder")
+        .arg(lib)
+        .arg(&out)
+        .spawn()
+        .expect("the stand-in builder");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let text = loop {
+        if let Ok(t) = std::fs::read_to_string(&out)
+            && t.ends_with('\n')
+        {
+            break t;
+        }
+        assert!(std::time::Instant::now() < deadline, "the stand-in builder never started both");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let pid = |k: &str| -> u32 {
+        text.split_whitespace().find_map(|w| w.strip_prefix(k)?.strip_prefix('=')?.parse().ok()).unwrap_or(0)
+    };
+    let (game, renderer) = (pid("game"), pid("renderer"));
+    assert!(game > 0 && renderer > 0, "{text}");
+    let alive = |p: u32| {
+        std::fs::read_to_string(format!("/proc/{p}/stat"))
+            .is_ok_and(|s| s.rsplit_once(") ").is_some_and(|(_, rest)| !rest.starts_with('Z')))
+    };
+    assert!(alive(game) && alive(renderer));
+    b.kill().unwrap();
+    let _ = b.wait();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while (alive(game) || alive(renderer)) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!alive(game), "the game outlived the builder");
+    assert!(!alive(renderer), "the renderer outlived the builder");
 }

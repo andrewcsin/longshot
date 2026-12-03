@@ -38,6 +38,9 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #include "../../host/sandbox_plan.h"
+#include "../../host/hos_crash_record.h"
+#include <signal.h>
+#include <ucontext.h>
 #if defined(__x86_64__)
 #define SBX_ARCH_NATIVE SBX_ARCH_X86_64
 #elif defined(__aarch64__)
@@ -171,6 +174,48 @@ static void apply_seccomp(void) {
     say("sandbox: the network closed (seccomp, every thread): the game's deny list");
 }
 
+/* ---- the crash record: the builder's block (LONGSHOT_CRASH_BLOCK, host/hos_crash_record.c), filled by a crashing
+   thread, read by the builder from outside while this process stops ---- */
+
+static void on_crash(int sig, siginfo_t *si, void *ctx) {
+    HosCrashContext c = {0};
+    c.reason = HOS_CRASH_REASON_SIGNAL;
+    c.thread = "render";
+    c.signal_number = sig;
+    c.signal_code = si ? si->si_code : 0;
+    c.fault_address = si ? (uintptr_t)si->si_addr : 0;
+#if defined(__x86_64__)
+    const ucontext_t *u = ctx;
+    if (u) c.pc = (uintptr_t)u->uc_mcontext.gregs[REG_RIP], c.sp = (uintptr_t)u->uc_mcontext.gregs[REG_RSP],
+           c.fp = (uintptr_t)u->uc_mcontext.gregs[REG_RBP];
+#elif defined(__aarch64__)
+    const ucontext_t *u = ctx;
+    if (u) c.pc = (uintptr_t)u->uc_mcontext.pc, c.sp = (uintptr_t)u->uc_mcontext.sp,
+           c.fp = (uintptr_t)u->uc_mcontext.regs[29];
+#else
+    (void)ctx;
+#endif
+    hos_crash_record_write(&c);   /* (stops this process until the builder has read it) */
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+static void crash_handlers(const char *version) {
+    hos_crash_record_start(version);
+    static char alt[64 << 10];
+    stack_t st = {alt, 0, sizeof alt};
+    sigaltstack(&st, NULL);
+    const int sigs[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT};
+    for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_sigaction = on_crash;
+        sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESETHAND;
+        sigemptyset(&sa.sa_mask);
+        sigaction(sigs[i], &sa, NULL);
+    }
+}
+
 /* ---- the import self-test ---- */
 
 #define ST_SIZE (64u << 10)
@@ -215,17 +260,30 @@ static int st_open(st_vk *v, char *dev_name, size_t dev_cap, char *why, size_t w
     VkPhysicalDevice list[16];
     if (n > 16) n = 16;
     IPROC(v, vkEnumeratePhysicalDevices)(v->inst, &n, list);
-    /* (the device the renderer will take: the first discrete one, else the first; RX_VK_DEVICE is the renderer's own
-       choice and is not read here yet) */
+    /* (the device the renderer takes, as gpu/vk/vk_main.cpp pick_device: RX_VK_DEVICE=<n> (its index in the log) when it
+       is a Vulkan 1.3 device, else the best scored: discrete, then integrated, then any, the newest driver among equals.
+       The menu's GPU device row is in the options file, which this process does not read yet) */
     VkPhysicalDeviceProperties props;
-    v->phys = list[0];
-    for (uint32_t i = 0; i < n; i++) {
-        IPROC(v, vkGetPhysicalDeviceProperties)(list[i], &props);
-        if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
-            v->phys = list[i];
-            break;
+    const char *chosen = getenv("RX_VK_DEVICE");
+    const int target = chosen && *chosen ? atoi(chosen) : -1;
+    int best = -1, best_score = -1;
+    uint32_t best_driver = 0;
+    for (int pass = 0; pass < 2 && best < 0; pass++)
+        for (uint32_t i = 0; i < n; i++) {
+            IPROC(v, vkGetPhysicalDeviceProperties)(list[i], &props);
+            if (props.apiVersion < VK_API_VERSION_1_3) continue;
+            if (pass == 0 && target >= 0) {
+                if ((int)i == target) best = (int)i;
+                continue;
+            }
+            const int score = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU     ? 2
+                              : props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 1
+                                                                                           : 0;
+            if (score > best_score || (score == best_score && props.driverVersion > best_driver))
+                best = (int)i, best_score = score, best_driver = props.driverVersion;
         }
-    }
+    if (best < 0) return snprintf(why, why_cap, "no Vulkan 1.3 device"), -1;
+    v->phys = list[best];
     IPROC(v, vkGetPhysicalDeviceProperties)(v->phys, &props);
     snprintf(dev_name, dev_cap, "%s", props.deviceName);
     IPROC(v, vkGetPhysicalDeviceMemoryProperties)(v->phys, &v->mem);
@@ -497,6 +555,7 @@ RP_EXPORT int longshot_render_main(const rp_role_handles *h) {
     start.clock_base = cb ? strtoull(cb, NULL, 10) : 0;
     free(cb);
     say("the renderer process %ld (%s)", (long)getpid(), start.version ? start.version : "?");
+    crash_handlers(start.version ? start.version : "");
     test_act("start");
     char dev[256] = "", why[1024] = "";
     int kind = test_import(dev, sizeof dev);
@@ -505,6 +564,7 @@ RP_EXPORT int longshot_render_main(const rp_role_handles *h) {
     if (kind == RP_IMPORT_NONE) {
         say("the import self-test failed: %s", why);
         send_msg("refuse", "why=the GPU cannot read the shared guest memory: %s\n", why);
+        hos_crash_clean_end();
         return 3;
     }
     const char *name = kind == RP_IMPORT_HOST ? "host" : "dmabuf";
@@ -516,6 +576,7 @@ RP_EXPORT int longshot_render_main(const rp_role_handles *h) {
         const int n = recv_msg(m, sizeof m, &fd, -1);
         if (n <= 0 || is_kind(m, "quit") || is_kind(m, "gone")) {
             if (fd >= 0) close(fd);
+            hos_crash_clean_end();
             return 0;
         }
         if (is_kind(m, "game")) {
@@ -525,6 +586,7 @@ RP_EXPORT int longshot_render_main(const rp_role_handles *h) {
             test_act("game");
             const int code = rp_render_serve(&ctx);
             if (fd >= 0) close(fd);
+            if (!code) hos_crash_clean_end();
             return code;
         }
         if (fd >= 0) close(fd);

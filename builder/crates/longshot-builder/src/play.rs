@@ -592,7 +592,7 @@ impl Host for Player<'_> {
                 r.fatal.as_deref().map(|f| format!(": {f}")).unwrap_or_default()
             ));
             let paths = crate::after::paths(&crate::after::folder_of(program), profile);
-            crate::after::after_game(&paths, r.pid, r.started, rs, false, r.crash.clone().unwrap_or_default());
+            crate::after::after_renderer(&paths, r.pid, r.started, rs, r.crash.clone().unwrap_or_default());
         }
         if let Some((pid, watch)) = run {
             let paths = crate::after::paths(&crate::after::folder_of(program), profile);

@@ -50,6 +50,9 @@ pub struct Run {
     pub oom: bool,
     /// Its crash block as it ended, and the crash the builder read while it waited (build_core::crash_block).
     pub end: build_core::crash_block::End,
+    /// The renderer's process (`LONGSHOT_RENDER_PROCESS`, build_core::render_proc), not the game's: its record says
+    /// `process: renderer`, and the window says the renderer crashed.
+    pub renderer: bool,
 }
 
 fn address(paths: &Paths) -> Option<String> {
@@ -124,8 +127,9 @@ fn write_record(paths: &Paths, run: &Run, who: &Who) -> Option<String> {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default(),
     };
+    let mark = |text: String| if run.renderer { record::mark_renderer(&text) } else { text };
     if let Some(seen) = &run.end.seen {
-        return store::write_record(paths, "crash", &record::crash(seen, &facts, who, &host), run.pid);
+        return store::write_record(paths, "crash", &mark(record::crash(seen, &facts, who, &host)), run.pid);
     }
     let h = &run.end.head;
     if h.ended || (!h.mapped && run.exit.code == Some(0)) {
@@ -133,7 +137,7 @@ fn write_record(paths: &Paths, run: &Run, who: &Who) -> Option<String> {
     }
     let lines = paths.log.as_deref().map(store::log_facts_lines).unwrap_or_default();
     let text = record::unclean(h, &facts, store::now(), &lines, run.oom, who, &host);
-    store::write_record(paths, "unclean", &text, run.pid)
+    store::write_record(paths, "unclean", &mark(text), run.pid)
 }
 
 /// At the builder's start: the newest record of the last day nobody showed (its run had no builder, or no window

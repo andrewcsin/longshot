@@ -205,3 +205,47 @@ fn a_game_module_s_imports_are_the_executable_s_exports() {
     assert_eq!(missing_exports(&d.join("runtime"), &imports).unwrap(), Vec::<String>::new());
     assert!(module_imports(&d.join("main.c")).is_err(), "not an ELF");
 }
+
+/// The renderer process's library (build_compile::link_render_process) built as the build builds it, with the
+/// system's C compiler: its exports are `longshot_render_main` alone and every import resolves; a copy that exports
+/// more, or imports a symbol nothing names, is refused.
+#[test]
+#[cfg(target_os = "linux")]
+fn the_render_process_library_s_symbols() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("render_process_lib");
+    std::fs::create_dir_all(&dir).unwrap();
+    let build = |out: &str, extra: &[&str]| {
+        let so = dir.join(out);
+        let ok = std::process::Command::new("cc")
+            .args(["-std=gnu11", "-O2", "-D_GNU_SOURCE", "-fPIC", "-shared", "-fvisibility=hidden", "-o"])
+            .arg(&so)
+            .args(["gpu/proc/rp_main.c", "host/hos_crash_record.c", "host/hos_report_run.c"].map(|s| root.join(s)))
+            .args(extra)
+            .arg("-ldl")
+            .status()
+            .is_ok_and(|s| s.success());
+        ok.then(|| std::fs::read(so).unwrap())
+    };
+    let Some(good) = build("good.so", &[]) else {
+        eprintln!("no C compiler or Vulkan headers: skipped");
+        return;
+    };
+    assert_eq!(build_compile::render_process_symbols(&good), None);
+    let extra = dir.join("extra.c");
+    std::fs::write(&extra, "__attribute__((visibility(\"default\"))) int more(void) { return 1; }\n").unwrap();
+    let bad = build("bad.so", &[extra.to_str().unwrap()]).unwrap();
+    assert!(build_compile::render_process_symbols(&bad).is_some_and(|w| w.contains("more")));
+    let loose = dir.join("loose.c");
+    std::fs::write(
+        &loose,
+        "extern int nowhere(void); __attribute__((visibility(\"hidden\"))) int f(void) { return nowhere(); }\n",
+    )
+    .unwrap();
+    let bad = build("loose.so", &[loose.to_str().unwrap()]).unwrap();
+    assert!(
+        build_compile::render_process_symbols(&bad).is_some_and(|w| w.contains("nowhere")),
+        "{:?}",
+        build_compile::render_process_symbols(&bad)
+    );
+}

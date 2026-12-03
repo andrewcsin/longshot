@@ -123,7 +123,7 @@ fn a_crash_is_shown_reported_and_sent_once() {
     let paths = Paths::of_game(&game);
     let s = crash::after_run(
         &paths,
-        &Run { pid, started, exit: Exit { code: Some(139) }, oom: false, end: crashed(started) },
+        &Run { pid, started, exit: Exit { code: Some(139) }, oom: false, end: crashed(started), renderer: false },
     )
     .expect("a crash");
     let name = s.record_name.clone().expect("the builder's record");
@@ -167,9 +167,11 @@ fn send_1_sends_with_no_window() {
     std::fs::write(game.join("longshot_version.txt"), "crash_reports=https://d.example/c\n").unwrap();
     std::fs::write(game.join("longshot_crash.ini"), "send=1\n").unwrap();
     let paths = Paths::of_game(&game);
-    let s =
-        crash::after_run(&paths, &Run { pid: 7, started, exit: Exit::default(), oom: false, end: crashed(started) })
-            .unwrap();
+    let s = crash::after_run(
+        &paths,
+        &Run { pid: 7, started, exit: Exit::default(), oom: false, end: crashed(started), renderer: false },
+    )
+    .unwrap();
     let name = s.record_name.clone().unwrap();
     let posted = Rc::new(RefCell::new(Vec::new()));
     let mut ui = Script { press: vec![], seen: Rc::new(RefCell::new(Vec::new())) };
@@ -188,7 +190,7 @@ fn send_1_sends_with_no_window() {
     std::fs::write(game.join("longshot_crash.ini"), "send=1\n").unwrap();
     let s = crash::after_run(
         &Paths::of_game(&game),
-        &Run { pid: 7, started, exit: Exit::default(), oom: false, end: crashed(started) },
+        &Run { pid: 7, started, exit: Exit::default(), oom: false, end: crashed(started), renderer: false },
     )
     .unwrap();
     let mut ui = Script { press: vec![None], seen: Rc::new(RefCell::new(Vec::new())) };
@@ -202,8 +204,11 @@ fn a_run_with_no_clean_end_is_an_unclean_end_and_a_quit_is_none() {
     let started = store::now() - 60;
     log(&game, &[]);
     let paths = Paths::of_game(&game);
-    let s = crash::after_run(&paths, &Run { pid: 99, started, exit: Exit { code: None }, oom: true, end: left(false) })
-        .expect("an unclean end");
+    let s = crash::after_run(
+        &paths,
+        &Run { pid: 99, started, exit: Exit { code: None }, oom: true, end: left(false), renderer: false },
+    )
+    .expect("an unclean end");
     assert_eq!((s.verdict, s.cause), (Verdict::Unclean, crash::Cause::Memory));
     let text = s.record.as_deref().unwrap();
     assert!(
@@ -214,7 +219,7 @@ fn a_run_with_no_clean_end_is_an_unclean_end_and_a_quit_is_none() {
     // (killed before the game set its block up: still an unclean end, said so)
     let s = crash::after_run(
         &paths,
-        &Run { pid: 100, started, exit: Exit { code: None }, oom: false, end: End::default() },
+        &Run { pid: 100, started, exit: Exit { code: None }, oom: false, end: End::default(), renderer: false },
     )
     .expect("an unclean end");
     assert!(s.record.as_deref().unwrap().contains("crash_handler: not observed (the game ended before it was set up)"));
@@ -224,8 +229,11 @@ fn a_run_with_no_clean_end_is_an_unclean_end_and_a_quit_is_none() {
     log(&game, &[]);
     let paths = Paths::of_game(&game);
     assert!(
-        crash::after_run(&paths, &Run { pid: 98, started, exit: Exit { code: Some(1) }, oom: false, end: left(true) })
-            .is_none(),
+        crash::after_run(
+            &paths,
+            &Run { pid: 98, started, exit: Exit { code: Some(1) }, oom: false, end: left(true), renderer: false }
+        )
+        .is_none(),
         "a quit is no crash"
     );
     let ledger = std::fs::read_to_string(paths.ledger()).unwrap();
@@ -238,12 +246,18 @@ fn a_normal_exit_says_nothing() {
     let started = store::now() - 60;
     let paths = Paths::of_game(&game);
     assert!(
-        crash::after_run(&paths, &Run { pid: 11, started, exit: Exit { code: Some(0) }, oom: false, end: left(false) })
-            .is_none()
+        crash::after_run(
+            &paths,
+            &Run { pid: 11, started, exit: Exit { code: Some(0) }, oom: false, end: left(false), renderer: false }
+        )
+        .is_none()
     );
     assert!(
-        crash::after_run(&paths, &Run { pid: 12, started, exit: Exit { code: Some(1) }, oom: false, end: clean() })
-            .is_none(),
+        crash::after_run(
+            &paths,
+            &Run { pid: 12, started, exit: Exit { code: Some(1) }, oom: false, end: clean(), renderer: false }
+        )
+        .is_none(),
         "a clean end with a code is no crash"
     );
     assert!(store::run_record(&paths, 12, started).is_none(), "and no record of it");
@@ -253,8 +267,11 @@ fn a_normal_exit_says_nothing() {
         format!("[hos host] longshot v3.1.0\n[hos host] run_id: {RUN}\ncannot open /g/image.bin\n"),
     )
     .unwrap();
-    let s = crash::after_run(&paths, &Run { pid: 13, started, exit: Exit { code: Some(1) }, oom: false, end: clean() })
-        .unwrap();
+    let s = crash::after_run(
+        &paths,
+        &Run { pid: 13, started, exit: Exit { code: Some(1) }, oom: false, end: clean(), renderer: false },
+    )
+    .unwrap();
     assert_eq!((s.verdict, s.cause), (Verdict::Start, crash::Cause::Files));
 }
 
@@ -289,9 +306,11 @@ fn report_manually_saves_and_says_so() {
     .unwrap();
     std::fs::write(game.join("longshot_defaults.ini"), "ultrawide=0\n").unwrap();
     let paths = Paths::of_game(&game);
-    let s =
-        crash::after_run(&paths, &Run { pid: 8, started, exit: Exit::default(), oom: false, end: crashed(started) })
-            .unwrap();
+    let s = crash::after_run(
+        &paths,
+        &Run { pid: 8, started, exit: Exit::default(), oom: false, end: crashed(started), renderer: false },
+    )
+    .unwrap();
     let seen = Rc::new(RefCell::new(Vec::new()));
     let mut ui = Script { press: vec![Some("Report manually"), Some("Done")], seen: seen.clone() };
     assert_eq!(flow::show(&s, &mut ui, &mut desk(Rc::new(RefCell::new(Vec::new())), 0)), Choice::Reported);
@@ -327,7 +346,7 @@ fn the_builders_record_names_its_dump_and_old_records_go() {
     let paths = Paths::of_game(&game);
     let s = crash::after_run(
         &paths,
-        &Run { pid: 97, started, exit: Exit { code: None }, oom: false, end: crashed(started) },
+        &Run { pid: 97, started, exit: Exit { code: None }, oom: false, end: crashed(started), renderer: false },
     )
     .unwrap();
     let name = s.record_name.unwrap();
@@ -337,4 +356,22 @@ fn the_builders_record_names_its_dump_and_old_records_go() {
     let kept: Vec<String> = store::names(&pending).into_iter().filter(|n| names::record_name(n).is_some()).collect();
     assert_eq!(kept.len(), store::PENDING_KEEP, "the newest 15 kept");
     assert!(kept.contains(&name));
+}
+
+#[test]
+fn a_renderer_s_crash_is_marked_and_said() {
+    let game = folder("renderer");
+    let started = store::now() - 60;
+    log(&game, &["render: the renderer process 9 (0.1.0)"]);
+    let paths = Paths::of_game(&game);
+    let s = crash::after_run(
+        &paths,
+        &Run { pid: 9, started, exit: Exit { code: Some(139) }, oom: false, end: crashed(started), renderer: true },
+    )
+    .expect("a crash");
+    let text = s.record.as_deref().unwrap();
+    assert!(text.lines().nth(1) == Some("process: renderer"), "{text}");
+    assert!(crash::facts::Record::parse(text).renderer);
+    assert_eq!(s.cause, crash::Cause::Renderer);
+    assert!(crash::facts::message(s.verdict, s.stage, s.cause, false).contains("renderer"));
 }

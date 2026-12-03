@@ -31,9 +31,10 @@ const SMALL = 17;
 const BAR = 14;
 
 const s = styles({
-  page: { flexDirection: "column", size: { width: "100%", height: "100%" }, background: "$surface", fontSize: TEXT },
-  head: { flexDirection: "row", alignItems: "center", gap: 22, flexShrink: 0, padding: { left: 22, right: 22, top: 10, bottom: 10 },
-    background: "$surfaceRaised" },
+  // (the page against the title bar and the window's edges, its header stuck under the title: no window padding)
+  win: { padding: 0 },
+  page: { flexDirection: "column", size: { width: "100%", height: "100%" }, background: "$card", fontSize: TEXT },
+  head: { flexDirection: "row", alignItems: "center", gap: 22, flexShrink: 0, padding: { left: 22, right: 22, top: 10, bottom: 10 } },
   stat: { flexDirection: "row", alignItems: "center", gap: 8 },
   statIcon: { size: { width: 28, height: 28 }, borderRadius: 14, justifyContent: "center", alignItems: "center",
     background: "$surfaceSunken" },
@@ -42,18 +43,18 @@ const s = styles({
   statNum: { fontSize: 23, fontWeight: "bold" },
   statOf: { fontSize: 18, color: "$muted" },
   grow: { flexGrow: 1 },
-  seg: { flexDirection: "row", gap: 3, padding: 3, background: "$surfaceSunken", borderRadius: "$radius" },
+  // (Show's choices as the menu's tabs: the chosen one on the tab's fill, the others in sand)
+  seg: { flexDirection: "row", gap: 4 },
   // (every item and row keeps a 2 px border, clear when it is not chosen: choosing one moves nothing in it)
-  segItem: { flexShrink: 0, padding: { left: 12, right: 12, top: 3, bottom: 3 }, borderRadius: "$radius", border: 2,
-    borderColor: "#00000000", focus: { borderColor: "$focus" } },
-  segOn: { borderColor: "$accent" },
-  segText: { fontSize: 19, color: "$muted" },
-  segTextOn: { fontSize: 19, color: "$accent", fontWeight: "bold" },
-  rewards: { flexDirection: "row", flexWrap: "wrap", gap: 8, flexShrink: 0, padding: { left: 22, right: 22, top: 6, bottom: 6 },
-    background: "$surfaceRaised" },
+  segItem: { flexShrink: 0, padding: { left: 14, right: 14, top: 4, bottom: 4 }, borderRadius: "$radius.tab", border: 2,
+    borderColor: "#00000000", hover: { background: "$tabHover" }, focus: { borderColor: "$focus" } },
+  segOn: { background: "$tab" },
+  segText: { fontSize: 19, color: "$sand" },
+  segTextOn: { fontSize: 19, color: "$ink", fontWeight: "bold" },
+  rewards: { flexDirection: "row", flexWrap: "wrap", gap: 8, flexShrink: 0, padding: { left: 22, right: 22, top: 6, bottom: 6 } },
   big: { flexDirection: "row", alignItems: "center", gap: 14, flexShrink: 0, margin: { left: 22, right: 22, top: 10 } },
-  track: { flexGrow: 1, size: { height: 10 }, borderRadius: 5, background: "$surfaceSunken" },
-  trackThin: { size: { height: 4 }, borderRadius: 2, background: "$surfaceSunken" },
+  track: { flexGrow: 1, size: { height: 10 }, borderRadius: 5, background: "$border" },
+  trackThin: { size: { height: 4 }, borderRadius: 2, background: "$border" },
   // (the fills lie on each other from the left, with the track's corners: done over done and feasible, so the
   // feasible one goes on under the done one's rounded end and no gap shows between them)
   fill: { position: "absolute", inset: { left: 0, top: 0 } },
@@ -65,16 +66,16 @@ const s = styles({
   left: { flexDirection: "column", size: { width: 470 }, flexShrink: 0, padding: { left: 12, right: 12, top: 10, bottom: 10 },
     gap: 4 },
   divider: { size: { width: 1 }, flexShrink: 0, alignSelf: "stretch", background: "$border" },
-  story: { flexDirection: "column", gap: 2, padding: { left: 14, right: 14, top: 10, bottom: 10 }, background: "$surfaceSunken",
+  story: { flexDirection: "column", gap: 2, padding: { left: 14, right: 14, top: 10, bottom: 10 }, background: "$surfaceSunken", border: 2, borderColor: "$border",
     borderRadius: "$radius", flexShrink: 0, margin: { bottom: 6, right: BAR } },
-  eyebrow: { fontSize: 16, color: "$accent", fontWeight: "bold", letterSpacing: 1 },
+  eyebrow: { fontSize: 16, color: "$accent", fontWeight: "bold", letterSpacing: 1.5 },
   storyLine: { flexDirection: "row", alignItems: "center", gap: 10 },
   // (a row ends BAR px before its list's right end, where the scroll bar the pointer shows is drawn, as the Insert menu's
   //  rows leave it: the List lays its rows at its whole width; the story box and the detail end where the rows do)
   list: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minSize: { height: 0 } },
   zone: { flexDirection: "column", justifyContent: "center", gap: 4, size: { height: ZONE_ROW }, margin: { right: BAR }, padding: { left: 8, right: 8 },
     borderRadius: "$radius", border: 2, borderColor: "#00000000" },
-  zoneOn: { background: "$surfaceRaised", borderColor: "$accent" },
+  zoneOn: { background: "$hover", borderColor: "$focus" },
   zoneTop: { flexDirection: "row", alignItems: "center", gap: 10 },
   zoneMark: { size: { width: 30 }, flexShrink: 0, flexDirection: "row", justifyContent: "center", alignItems: "center", fontSize: 20, color: "$accent" },
   zoneName: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, fontSize: TEXT, fontWeight: "bold" },
@@ -82,19 +83,21 @@ const s = styles({
   zoneTrack: { margin: { left: 40 } },
   right: { flexDirection: "column", flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, padding: { left: 18, right: 18, top: 10, bottom: 12 }, gap: 6 },
   title: { flexDirection: "row", alignItems: "flexEnd", gap: 14, flexShrink: 0 },
-  titleText: { fontSize: 30, fontWeight: "bold" },
+  titleText: { fontSize: 30, fontWeight: "bold", color: "$inkBright" },
   titleNote: { fontSize: 18, color: "$muted" },
   // (a kind's heading: its name and count over a thin rule, the lines' width)
   group: { flexDirection: "column", justifyContent: "flexEnd", gap: 4, size: { height: ROW }, margin: { right: BAR }, maxSize: { width: 980 },
     padding: { left: 10, right: 10, bottom: 4 } },
   groupTop: { flexDirection: "row", alignItems: "flexEnd" },
   rule: { size: { height: 1 }, flexShrink: 0, alignSelf: "stretch", background: "$border" },
-  groupText: { fontSize: 16, color: "$muted", fontWeight: "bold", letterSpacing: 1, flexGrow: 1 },
+  // (as the menu's section titles: small, bold, in the accent colour)
+  groupText: { fontSize: 17, color: "$accent", fontWeight: "bold", letterSpacing: 1.5, flexGrow: 1 },
   line: { flexDirection: "row", alignItems: "center", gap: 10, size: { height: ROW }, margin: { right: BAR }, maxSize: { width: 980 }, padding: { left: 8, right: 8 },
     borderRadius: "$radius", border: 2, borderColor: "#00000000" },
   // (every other row, areas and lines alike, a shade lighter)
   lineAlt: { background: "#ffffff12" },
-  lineOn: { background: "$surfaceRaised", borderColor: "$accent" },
+  // (the row chosen as the menu lights its rows: the focus's edge and the faint mustard fill)
+  lineOn: { background: "$hover", borderColor: "$focus" },
   // (a line's state, its tick, diamond or padlock, centred in the same width)
   state: { size: { width: 26 }, flexShrink: 0, flexDirection: "row", justifyContent: "center", alignItems: "center" },
   stateGlyph: { fontSize: 20, fontWeight: "bold" },
@@ -105,14 +108,15 @@ const s = styles({
     background: "$surfaceSunken", fontSize: SMALL },
   // (the line chosen, under a rule across the column)
   detailRule: { margin: { top: 4, right: BAR } },
-  detail: { flexDirection: "row", gap: 16, flexShrink: 0, margin: { top: 2, right: BAR }, padding: { left: 16, right: 16, top: 12, bottom: 12 }, background: "$surfaceSunken",
+  detail: { flexDirection: "row", gap: 16, flexShrink: 0, margin: { top: 2, right: BAR }, padding: { left: 16, right: 16, top: 12, bottom: 12 }, background: "$surfaceSunken", border: 2, borderColor: "$border",
     borderRadius: "$radius" },
-  detailIcon: { size: { width: 64, height: 64 }, flexShrink: 0, borderRadius: 10, background: "$surfaceRaised", justifyContent: "center", alignItems: "center" },
+  detailIcon: { size: { width: 64, height: 64 }, flexShrink: 0, borderRadius: 10, background: "$surface", justifyContent: "center", alignItems: "center" },
   detailGlyph: { fontSize: 34 },
   detailText: { flexDirection: "column", gap: 4, flexGrow: 1, flexShrink: 1, minSize: { width: 0 } },
   detailName: { fontSize: 23, fontWeight: "bold" },
   detailHow: { fontSize: 19, color: "$muted" },
-  help: { flexDirection: "row", alignItems: "center", gap: 26, flexShrink: 0, padding: { left: 22, right: 22, top: 9, bottom: 9 }, background: "$surfaceRaised" },
+  help: { flexDirection: "row", alignItems: "center", gap: 26, flexShrink: 0, padding: { left: 22, right: 22, top: 9, bottom: 9 },
+    border: { top: 1 }, borderColor: "$border" },
   helpItem: { flexDirection: "row", alignItems: "center", gap: 8 },
   helpText: { fontSize: 18, color: "$muted" },
   muted: { color: "$muted" },
@@ -199,7 +203,7 @@ function Progress({ onClose }: { onClose: () => void }): UiNode {
     void loaded.then((x) => setC(x));
   }, []);
   return (
-    <Window title={t("Done and left")} width={1520} height={880} closeOn="progress_open" onClose={onClose}>
+    <Window title={t("Done and left")} width={1520} height={880} style={s.win} closeOn="progress_open" onClose={onClose}>
       <Box style={s.page}>
         {c ? <Atlas c={c} />
           : <Text style={brokenWhy() ? s.danger : s.muted}>{brokenWhy() ? t("The catalogue cannot be read: {why}", { why: brokenWhy() }) : "…"}</Text>}
@@ -333,7 +337,7 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
                   return (
                     <Box style={s.group}>
                       <Box style={s.groupTop}>
-                        <Text style={s.groupText}>{t(KIND_NAMES[r.group] ?? r.group).toUpperCase()}</Text>
+                        <Text style={s.groupText}>{t(KIND_NAMES[r.group] ?? r.group)}</Text>
                         <Text style={s.zoneCount}>{`${r.done}/${r.total}`}</Text>
                       </Box>
                       <Box style={s.rule} />

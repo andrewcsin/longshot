@@ -1001,14 +1001,15 @@ pub fn inventory_edit(g: &mut GuestCtx<'_>, item: usize, op: u32) {
     if let Some(song) = travel::song_flag(name) {
         let Some(have) = have.filter(|_| op == INVENTORY_TOGGLE) else { return };
         let mgr = GameData::current();
-        if mgr.is_none_or(|m| m.set_bool(song, have == 0).is_err()) {
+        // the game's own setter alone, which queues the value in play and the save's copy for its next update: with the
+        // value in play written here first, the game would drop the queued change and the save's copy with it
+        if mgr.is_none_or(|m| m.set_bool_queued(g, song, have == 0).is_err()) {
             log::info(&format!("cheats: song {name}: learned flag unavailable"));
             return;
         }
         log::info(&format!(
-            "cheats: song {name} {} (had {have}, now {})",
+            "cheats: song {name} {} (had {have}, from the game's next update)",
             if have != 0 { "relocked" } else { "unlocked" },
-            n(travel::item_count(g, name))
         ));
         return;
     }

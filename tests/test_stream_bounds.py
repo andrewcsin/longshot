@@ -4,6 +4,9 @@ viewports or vertex buffers, and a handle count over 32 copied past the payload.
 out of the renderer, compiles them with tests/stream_bounds_test.cpp and runs it. A step of the renderer's own
 validation of the op stream (the renderer process plan's phase 0).
 
+Also compiles tests/stream_check_test.cpp with gpu/vk/stream_check.h (a recording's length and every op's size checked
+before any walk) and reads that the renderer's one submit entry, submit_q, checks the handles before anything else.
+
 python -I -B tests/test_stream_bounds.py [--cxx clang++]
 """
 import argparse
@@ -28,6 +31,12 @@ def main():
                        between(replay, "case NOP_BIND_VBUF: {", "case NOP_BIND_BUFS:"),
                        between(replay, "case NOP_BIND_TEX: case NOP_BIND_SAMP: case NOP_BIND_IMG: {", "case NOP_STENCIL:")])
     cut = block(replay, "bool handles_unchanged(")
+    submit = block(replay, "void submit_q(const uint64_t* handles, int n, uint64_t queue) {")
+    first = submit.split("{", 1)[1].strip().splitlines()[:2]
+    if not any("stream_checked(handles, n," in line for line in first):
+        raise SystemExit("FAIL: submit_q does not check the submitted recordings first (stream_checked)")
+    if "submit_q(handles, n, 0)" not in block(replay, "void submit(const uint64_t* handles, int n) {"):
+        raise SystemExit("FAIL: submit no longer goes through submit_q, so its recordings are not checked")
     compiler = shutil.which(args.cxx)
     if not compiler:
         raise SystemExit("C++ compiler not found: " + args.cxx)
@@ -39,16 +48,19 @@ def main():
         (tmp / "stream_bounds_cases.inc").write_text(cases + "\n", encoding="utf-8")
         (tmp / "stream_bounds_cut.inc").write_text(cut + "\n", encoding="utf-8")
         exe = tmp / "stream_bounds.exe"
-        for cmd, timeout in (([compiler, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Wno-array-bounds",
+        exe2 = tmp / "stream_check.exe"
+        for cmd, timeout in (([compiler, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I" + str(ROOT),
+                               str(ROOT / "tests/stream_check_test.cpp"), "-o", str(exe2)], 300), ([str(exe2)], 60),
+                             ([compiler, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Wno-array-bounds",
                                "-Wno-stringop-overflow", "-I" + str(ROOT), "-I" + str(tmp),
                                str(ROOT / "tests/stream_bounds_test.cpp"), "-o", str(exe)], 300), ([str(exe)], 60)):
             r = subprocess.run(cmd, env=env, creationflags=flags, capture_output=True, text=True, encoding="utf-8",
                                errors="replace", timeout=timeout)
             print((r.stdout + r.stderr).strip())
             if r.returncode:
-                raise SystemExit("FAIL: %s exited %d" % ("the check" if cmd[0] == str(exe) else "the compile",
+                raise SystemExit("FAIL: %s exited %d" % ("the check" if cmd[0] in (str(exe), str(exe2)) else "the compile",
                                                          r.returncode))
-    print("PASS: the replay's indexed binds stay inside the state's arrays and the record")
+    print("PASS: the replay's indexed binds stay inside the state's arrays and the record; recordings checked before a walk")
 
 
 if __name__ == "__main__":

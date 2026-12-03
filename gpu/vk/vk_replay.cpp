@@ -42,6 +42,7 @@
 #endif
 #include "vk_antilag.h"
 #include "vk_draw.h"
+#include "stream_check.h"   // (the op stream's own checks: a recording is walked only once they pass)
 #include "mesh_conv.h"   // (RX_VK_MESH_CONV=2: the indirect mesh draws after a barrier of the game's, scanned there)
 #include "vk_dump.h"
 #include "vk_paths.h"   // (log_path: the frame trace in the game folder's logs/)
@@ -9416,7 +9417,24 @@ TurfActorSnapshot capture_turf_actor() {
         snapshot.valid = host->turf_actor_position(snapshot.position) != 0;
     return snapshot;
 }
+/// (the op stream's own checks, stream_check.h) The submit's handles with every recording the replay may not walk as 0, which
+/// every walk skips; handles itself when all pass, nearly always (no copy)
+const uint64_t* stream_checked(const uint64_t* handles, int n, std::vector<uint64_t>& keep) {
+    for (int i = 0; i < n; i++) {
+        if (!handles[i]) continue;
+        const StreamBad bad = stream_check_recording(reinterpret_cast<const uint8_t*>(handles[i]));
+        if (bad == kStreamOk) continue;
+        if (keep.empty()) keep.assign(handles, handles + n);
+        keep[i] = 0;
+        static std::atomic<int> said{0};
+        if (said.fetch_add(1, std::memory_order_relaxed) < 8)
+            logf("vk: a submitted recording refused, not replayed (%d: its copy's length or an op's size)", int(bad));
+    }
+    return keep.empty() ? handles : keep.data();
+}
 void submit_q(const uint64_t* handles, int n, uint64_t queue) {
+    std::vector<uint64_t> checked;   // (stream_checked's copy, when a recording is refused)
+    handles = stream_checked(handles, n, checked);
 #ifdef TRACY_ENABLE
     HT_SCOPE("rx submit_q (game thread)");
 #endif

@@ -103,6 +103,11 @@ minimum and maximum size the input images and decide whether the existing featur
 receives the frame's actual render size. Creating at the maximum makes models L and M cost more even when the render size
 is smaller. DLAA creates at the output size. A render size that no mode takes is refused and logged once per size.
 
+Quality's range holds Balanced's and Performance's sizes, so a fixed Render resolution asks for its own mode first
+(`mode_wanted` in [`dlss_checks.h`](../../../gpu/vk/dlss_checks.h): 33% Ultra Performance, 50% Performance, 58% Balanced,
+67% and up Quality). A change to another mode makes the feature again once the row has held it for 30 frames. At Auto
+(dynamic resolution) the feature is kept while its range holds the size.
+
 ### DLSS models
 
 The DLSS model row (`dlss_model=`; `upscaler_rows.h` `model_preset`) asks NGX for one preset in every mode. A change

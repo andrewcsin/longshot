@@ -4561,6 +4561,10 @@ void sparse_buffer_unused(VkBuffer buffer, uint64_t n, const VkMemoryRequirement
 }
 int64_t st_sparse_mixed = 0, st_sparse_past = 0, st_sparse_in_place = 0, st_sparse_grown = 0, st_sparse_released = 0, st_sparse_binds = 0, st_sparse_refused = 0;
 double st_sparse_bind_ms = 0;
+// (longshot) the binds' split and ranges (bind ranges after the joins and the #1622 cut), the blocks a new mirror bound at once
+// (sparse_fill), and those grown again after a release
+int64_t st_sparse_ranges = 0, st_sparse_ranges_most = 0, st_sparse_filled = 0, st_sparse_regrown = 0;
+double st_sparse_lock_ms = 0, st_sparse_flush_ms = 0, st_sparse_call_ms = 0, st_sparse_bind_longest = 0;
 // (the binds' own timeline: a bind signals the next value, every submission of recordings waits for the latest one on the GPU
 // (memory_sparse_wait), and memory an unbind let go is freed once the GPU's count has passed it. Each bind waited for on the
 // CPU waited for the whole queue, ~3 ms; ~170-390 of them in a run made the load's longest frame 1.0-1.2 s against 0.6-0.9)
@@ -4627,13 +4631,17 @@ bool sparse_bind_infos(std::vector<VkSparseBufferMemoryBindInfo> infos, uint64_t
         }
     }
     infos = std::move(cut);
+    st_sparse_ranges += (int64_t)ranges.size();
+    st_sparse_ranges_most = std::max<int64_t>(st_sparse_ranges_most, (int64_t)ranges.size());
     VkResult res;
     uint64_t next = 0;
+    std::chrono::steady_clock::time_point t_locked, t_flushed;
     {   // (as the sparse textures' and the dma-buf pools' binds, on the queue under its lock. The blocks bound are reached by no
         // work submitted before: a block with no memory was left to guest memory in the page table and in bindings, one given
         // back and wanted again takes back the memory it still has, one unbound is past its GPU work; and every submission of
         // recordings after this waits for it)
         std::lock_guard qk(dev.present_mu);
+        t_locked = std::chrono::steady_clock::now();
         if (!sparse_tl) {   // (made under dev.present_mu, which memory_sparse_wait reads it under on the replay's submit paths)
             VkSemaphoreTypeCreateInfo ti{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
             ti.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
@@ -4644,6 +4652,7 @@ bool sparse_bind_infos(std::vector<VkSparseBufferMemoryBindInfo> infos, uint64_t
             sparse_tl = made;
         }
         queue_flush_locked();
+        t_flushed = std::chrono::steady_clock::now();
         next = sparse_tl_value.load(std::memory_order_relaxed) + 1;
         VkTimelineSemaphoreSubmitInfo tsi{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
         tsi.signalSemaphoreValueCount = 1;
@@ -4659,7 +4668,16 @@ bool sparse_bind_infos(std::vector<VkSparseBufferMemoryBindInfo> infos, uint64_t
     }
     if (signaled) *signaled = res == VK_SUCCESS ? next : 0;
     st_sparse_binds++;
-    st_sparse_bind_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    {   // (the call's time split: the queue's lock (the recorder settled first), the held batch's flush, and the bind itself)
+        using ms = std::chrono::duration<double, std::milli>;
+        const auto t_end = std::chrono::steady_clock::now();
+        const double all = ms(t_end - t0).count();
+        st_sparse_bind_ms += all;
+        st_sparse_lock_ms += ms(t_locked - t0).count();
+        st_sparse_flush_ms += ms(t_flushed - t_locked).count();
+        st_sparse_call_ms += ms(t_end - t_flushed).count();
+        st_sparse_bind_longest = std::max(st_sparse_bind_longest, all);
+    }
     if (res != VK_SUCCESS) {
         static int logged;
         if (logged++ < 8) logf("vk: sparse mirrors: %zu buffers' blocks not bound (VkResult %d)", infos.size(), (int)res);
@@ -4702,6 +4720,7 @@ bool sparse_fill(Pool& p, VkBuffer buffer, const VkMemoryRequirements& req, cons
         binds.push_back({at, std::min(b, req.size - at), m, off, 0});
     }
     if (ok) ok = sparse_bind(buffer, binds);
+    if (ok) st_sparse_filled += (int64_t)binds.size();
     if (!ok) {
         for (VmaAllocation a : blocks) free_sparse_block(a);
         return false;
@@ -6705,6 +6724,11 @@ void memory_begin_submission() {
                  n, (unsigned long long)(held >> 20), (unsigned long long)(whole >> 20),
                  (unsigned long long)((whole - std::min(whole, held)) >> 20), (long long)st_sparse_grown, (long long)st_sparse_released,
                  (long long)st_sparse_in_place, (long long)st_sparse_mixed, (long long)st_sparse_past, (long long)st_sparse_binds, st_sparse_bind_ms, (long long)st_sparse_refused);
+            logf("vk: sparse binds: %lld calls, %.1f ms (the queue's lock %.1f, the held batch's flush %.1f, the bind %.1f; the longest "
+                 "%.1f); %lld ranges (the most in a call %lld); blocks bound by new mirrors %lld, grown again after a release %lld",
+                 (long long)st_sparse_binds, st_sparse_bind_ms, st_sparse_lock_ms, st_sparse_flush_ms, st_sparse_call_ms,
+                 st_sparse_bind_longest, (long long)st_sparse_ranges, (long long)st_sparse_ranges_most, (long long)st_sparse_filled,
+                 (long long)st_sparse_regrown);
             if (sparse_spare_cap())
                 logf("vk: sparse mirrors' buffers: %lld taken from the spares, %lld made new; %lld kept as spares, %lld destroyed; %zu "
                      "spares now, %llu MB of address space (RX_VK_SPARSE_SPARE_MB=%llu)",
@@ -7001,6 +7025,7 @@ void sparse_grow_all(const std::vector<Pool*>& pools) {
             const uint64_t at = (uint64_t)i * b;
             g.binds.push_back({at, std::min(b, p.sparse_size - at), m, off, 0});
             g.blocks.push_back(i);
+            if (p.release_gen[i]) st_sparse_regrown++;   // (released before: its memory freed, bound again now)
             taking += b;
         }
         if (!g.blocks.empty() || !p.refill.empty()) gots.push_back(std::move(g));

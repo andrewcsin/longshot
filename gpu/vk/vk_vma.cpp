@@ -755,8 +755,31 @@ bool create_device_buffer(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buf
     buffer_count(allocation, true);
     return true;
 }
+/// (longshot) The sparse mirrors' block: RX_VK_SPARSE_BLOCK_KB (64) rounded up to a multiple of the driver's alignment for
+/// sparse buffers (0: the driver's own). RADV gives 4 KB, and the mirrors held ~240,000 blocks of their 938 MB on a Steam
+/// Machine, each its own allocation and bind range: on GFX11 RADV maps each range twice (the null-PRT emulation), the kernel's
+/// removal of a mapping walks its memory block's mapping list (amdgpu_vm_bo_commit_remove), and a 4 KB mapping takes 4 KB page
+/// table fragments; an area change bound and unbound ~100,000 blocks in 10 s, frames of 400-720 ms. A 64 KB block in 64 KB
+/// aligned memory is 16 times fewer of each and maps as 64 KB fragments. Never over 8 MB (the #1622 cut of an unbind)
+static uint64_t sparse_block_for(uint64_t driver_alignment) {
+    static const uint64_t asked = [] {
+        const char* e = getenv("RX_VK_SPARSE_BLOCK_KB");
+        const long long kb = e && *e ? std::max(0ll, atoll(e)) : 64;
+        return std::min<uint64_t>((uint64_t)kb << 10, 8ull << 20);
+    }();
+    const uint64_t a = std::max<uint64_t>(driver_alignment, 1);
+    const uint64_t b = (std::max(asked, a) + a - 1) / a * a;
+    static bool logged;
+    if (!logged) {
+        logged = true;
+        logf("vk: sparse mirrors' block: %llu KB (the driver's alignment %llu KB; RX_VK_SPARSE_BLOCK_KB)", (unsigned long long)(b >> 10),
+             (unsigned long long)(a >> 10));
+    }
+    return b;
+}
 /// (longshot, RX_VK_MIRROR_SPARSE) A buffer with sparse residency and no memory: its blocks are bound one by one
-/// (vk_memory.cpp, sparse_mirror.h). req: its size, block (alignment) and memory types
+/// (vk_memory.cpp, sparse_mirror.h). req: its size, block (the alignment field: sparse_block_for's, a multiple of the
+/// driver's) and memory types
 bool create_sparse_buffer(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buffer, VkMemoryRequirements& req) {
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT;
@@ -768,10 +791,11 @@ bool create_sparse_buffer(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buf
         return false;
     }
     vkGetBufferMemoryRequirements(dev.device, buffer, &req);
+    req.alignment = sparse_block_for(req.alignment);
     return true;
 }
 /// One block of device memory for a sparse buffer (req's alignment and memory types), from VMA's blocks: counted in its
-/// budget as the rest of the device's memory is
+/// budget as the rest of the device's memory is. Its size and alignment are the block's: the memory offset a multiple of it
 bool alloc_sparse_block(const VkMemoryRequirements& req, VmaAllocation& allocation, VkDeviceMemory& memory, uint64_t& offset) {
     VkMemoryRequirements r = req;
     r.size = req.alignment;

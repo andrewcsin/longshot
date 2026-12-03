@@ -141,6 +141,18 @@ int main(void) {
     char *map = mmap(NULL, (size_t)page * 2, PROT_READ, MAP_SHARED, file, 0);
     CHECK(map != MAP_FAILED);
     self_mem = open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
+    /* (a kernel without madvise, CONFIG_ADVISE_SYSCALLS=n: the thread can only copy there, and these cases cannot set up
+       their pages; and where neither process_vm_readv nor /proc/self/mem reads, the copy rightly touches nothing, so its
+       passes are left out) */
+    if (madvise(map, (size_t)page * 2, MADV_DONTNEED) && errno == ENOSYS) {
+        fprintf(stderr, "code_warm_pass: no madvise in this kernel: not tested\n");
+        return 0;
+    }
+    unsigned char scratch = 1, got = 0;
+    struct iovec got_local = {&got, 1}, got_remote = {&scratch, 1};
+    const int copy_reads = process_vm_readv(getpid(), &got_local, 1, &got_remote, 1, 0) == 1 ||
+                           (self_mem >= 0 && pread(self_mem, &got, 1, (off_t)(uintptr_t)&scratch) == 1);
+    if (!copy_reads) fprintf(stderr, "code_warm_pass: neither process_vm_readv nor /proc/self/mem reads: copy left out\n");
     int pagemap = open("/proc/self/pagemap", O_RDONLY);
     CHECK(pagemap >= 0);
     unsigned char vec[2];
@@ -152,7 +164,7 @@ int main(void) {
     if (!hole) fprintf(stderr, "code_warm_pass: the kernel caches the unwritten page too (a large folio)\n");
     CHECK(present(pagemap, map, page) == 0 && present(pagemap, map + page, page) == 0);
     /* by runs (where this kernel has MADV_POPULATE_READ), then by the copy: the cached page touched, the other not read in */
-    for (int populate = populate_supported(); populate >= 0; populate--) {
+    for (int populate = populate_supported(); populate >= !copy_reads; populate--) {
         CHECK(pwrite(file, "x", 1, 0) == 1);   /* (cached again, if reclaimed since the look) */
         CHECK(!madvise(map, (size_t)page * 2, MADV_DONTNEED));
         CHECK(present(pagemap, map, page) == 0 && present(pagemap, map + page, page) == 0);
@@ -198,7 +210,7 @@ int main(void) {
     CHECK(!mincore(map, (size_t)page * kPages, runs_vec));
     if ((runs_vec[5] & 1) || (runs_vec[26] & 1))
         fprintf(stderr, "code_warm_pass: the kernel caches the unwritten pages too (large folios): runs from mincore\n");
-    for (int populate = populate_supported(); populate >= 0; populate--) {
+    for (int populate = populate_supported(); populate >= !copy_reads; populate--) {
         int line = 0;
         for (int attempt = 0; attempt < 3 && (line = runs_case(map, file, written, kPages, page, populate, pagemap));
              attempt++) {}

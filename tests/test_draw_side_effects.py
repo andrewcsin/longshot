@@ -58,19 +58,22 @@ struct Program {
     std::atomic<bool> ready{false};
     bool failed = false, fallback = false, fallback_task = false, compute = false;
     int layout = 1, fallback_topology = 0;
+    uint64_t key = 0;
     Stages stages{&ready, {}};
 };
 struct PipeEntry {
     std::atomic<bool> ready{false};
     std::atomic<VkPipeline> pipeline{0};
     std::atomic<unsigned char> how{0}, quick{0};
+    uint16_t stream_mask = 0;
+    bool zero_used = false, vb_mask_set = false;
 };
 // (the census's first-use report, gpu/vk/vk_programs.h: off here)
 struct { bool on = false; void skipped() {} void pipeline(bool, bool) {} void pipeline_made(unsigned char) {} } use;
 struct { long long pipes_new = 0; } use_counters;
 struct Targets { bool persistent = true; };
 struct NvnState {};
-struct DrawArgs { bool indirect = true; int groups[3]{1, 1, 1}; int first_task = 0; void* occ_pool = nullptr; };
+struct DrawArgs { bool indirect = true, mesh = false; int groups[3]{1, 1, 1}; int first_task = 0; void* occ_pool = nullptr; };
 #define VK_NULL_HANDLE nullptr
 enum OccNotBegun { kOccTaskBatches };   // (vk_draw.cpp's occlusion query guard: the task batches leave it unbegun)
 struct OccGuard { OccGuard(int, const DrawArgs&) {} void drop(OccNotBegun) {} };
@@ -142,6 +145,23 @@ void ensure_layout(Program&) {}
 // These cases use non-fallback programs, whose topology stays unchanged.
 int pipeline_topology(const Program&, int drawn) { return drawn; }
 PipeEntry* graphics_pipeline(const Program&, NvnState&, const Targets&, int, const unsigned char*) { return &pipe_entry; }
+// (RX_VK_PIPE_VB_FAST, pipe_vb_memo.h: on, as by default, with a memo that never hits: every draw asks graphics_pipeline)
+struct { bool eds3_blend = false, eds3_polygon = false, eds3_clamp = false, eds3_a2c = false; } dev;
+int pipe_vb_fast_mode = 1;
+unsigned long long pipe_vb_fast_checks, pipe_vb_fast_pipe_hits, pipe_vb_fast_pipe_misses, pipe_vb_fast_mismatches;
+void pipe_vb_fast_maybe_log_summary() {}
+#define FINE_N(counter, n) ((void)0)
+enum { FC_PIPE_FAST };
+namespace pipe_vb_memo {
+struct State {};
+struct PipeMemoKey {};
+template <class Entry, class... Rest> Entry* memo_lookup(State&, Rest&&...) { return nullptr; }
+void compute_vertex_stream_mask(const Program&, const NvnState&, uint16_t* mask, bool* zero) { *mask = 1, *zero = false; }
+void memo_store(State&, const PipeMemoKey&, PipeEntry*) {}
+}
+pipe_vb_memo::State& pipe_memo_tls() { static pipe_vb_memo::State st; return st; }
+uint64_t state_vinput_gen(const NvnState&) { return 0; }
+int target_write_mask(const Program&, const NvnState&, int) { return 0xf; }
 @WRITES_MEMORY@
 void decision(const Program* cp, const Targets& at) {
     NvnState s; DrawArgs d; int cmd = 0, topo = 0; unsigned char types[8]{};

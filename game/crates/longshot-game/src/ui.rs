@@ -197,7 +197,8 @@ pub unsafe extern "C" fn game_ui_present(
         h.hint_bar = m.hint_bar();
         // (compact: the bar pushes the page up with its card, the frame's, instead of ending it)
         h.lift = compact;
-        h.density = m.density();
+        // (the Menu size: the page's rows at its share of Medium, as the frame around them)
+        h.density = m.density() * game_ui::menu_layout::size_share(unit, m.h);
     }
     // (the Insert menu's frame while the menu hosts its page: its help from the last tick's asks)
     let open = inp.host.as_ref().is_some_and(|h| h.surface == 1 && unit > 0.0);

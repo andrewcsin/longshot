@@ -28,6 +28,15 @@ pub fn dp(unit: f32) -> f32 {
     unit.max(0.1) / 1.35
 }
 
+/// The Menu size's share of Medium for a window `h` pixels high: the unit over Medium's unit there (vk_ui_theme.h
+/// `unit`: h / 720 x 0.9), 1 at Medium. The hosted page's rows are drawn at this share of the UI's scale (which follows
+/// the window alone), as the frame around them is drawn at the unit; 1 with no unit known.
+#[must_use]
+pub fn size_share(unit: f32, h: f32) -> f32 {
+    let medium = h / 720.0 * 0.9;
+    if unit > 0.0 && medium > 0.0 { unit / medium } else { 1.0 }
+}
+
 /// The controller bar's height when it shows, pixels (vk_ui_theme.h `prompt_bar_top`).
 #[must_use]
 pub fn bar_h(unit: f32) -> f32 {

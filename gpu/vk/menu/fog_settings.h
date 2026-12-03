@@ -30,7 +30,7 @@ enum Field : size_t {
     enabled, near_density, far_density, noise, mie, rayleigh, absorption, emission, field_count
 };
 
-constexpr int density_loaded = -1;
+constexpr int density_loaded = -10;
 constexpr int optical_loaded = -1;
 constexpr int absorption_loaded = -11;
 struct FieldSpec {

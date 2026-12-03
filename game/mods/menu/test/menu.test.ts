@@ -716,14 +716,16 @@ export default {
     assert.deepEqual(visible(true), PLACED.fog_settings);
   },
 
-  "layout: Custom fog shows numeric sliders and advances by the displayed step": async (game: Game, assert: Assert) => {
+  "layout: Custom fog sliders step from Game's through zero to numeric overrides": async (game: Game, assert: Assert) => {
     // The fake host's systemSettings lists menu placement. Give its sliders their numeric declaration data.
     const decls = menuDecls(game).map((d) => {
       if (d.page !== "fog_settings" || d.kind !== "slider") return d;
       const density = d.key.endsWith("_density");
       const noise = d.key.endsWith("_noise");
-      return { ...d, lo: 0, hi: density ? 2000 : noise ? 300 : d.key.endsWith("_absorption") ? 30 : 50,
-        step: density ? 10 : 1, default: 0, unit: density ? "x" : noise ? "%" : undefined };
+      const absorption = d.key.endsWith("_absorption");
+      const lo = density ? -10 : absorption ? -11 : -1;
+      return { ...d, lo, hi: density ? 2000 : noise ? 300 : absorption ? 30 : 50,
+        step: density ? 10 : 1, default: lo, unit: density ? "x" : noise ? "%" : undefined };
     });
     const sliders = decls.filter((d) => d.page === "fog_settings" && d.kind === "slider");
     assert.equal(sliders.length, 12);
@@ -735,17 +737,20 @@ export default {
     for (const d of sliders) {
       const { kind, value } = input(game, d.key);
       assert.equal(kind, "Slider", `${d.key} renders a slider`);
-      assert.equal(value, 0, `${d.key} starts at zero`);
+      assert.equal(value, -d.step, `${d.key} starts one step to the left of zero`);
     }
-    for (const value of ["x0.0", "0.0%", "0.0"])
-      assert.ok(texts(game).includes(value), `the menu displays ${value}`);
+    assert.ok(texts(game).filter((value) => value === "Game's").length >= sliders.length);
 
-    for (const [key, value] of [["fog_ground_near_density", 10], ["fog_ground_noise", 1],
-      ["fog_ground_emission", 1]] as const) {
+    for (const [key, step, zero] of [["fog_ground_near_density", 10, "x0.0"], ["fog_ground_noise", 1, "0.0%"],
+      ["fog_ground_absorption", 1, "0.0"]] as const) {
       await focusOn(game, key);
       game.ui.nav("right");
       await drawn(game);
-      assert.equal(input(game, key).value, value, `one step on ${key} sets ${value}`);
+      assert.equal(input(game, key).value, 0, `one step on ${key} reaches zero`);
+      assert.ok(texts(game).includes(zero), `the menu displays ${zero}`);
+      game.ui.nav("right");
+      await drawn(game);
+      assert.equal(input(game, key).value, step, `a second step on ${key} sets ${step}`);
     }
   },
 

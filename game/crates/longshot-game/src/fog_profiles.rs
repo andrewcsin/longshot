@@ -26,6 +26,10 @@ const fn field(key: &'static str, default: &'static str, min: i64, max: i64, ste
 impl Field {
     /// Old density sliders saved hundredths. Keep that encoding and round to the new tenth-multiplier stops.
     pub(crate) fn normalized(self, value: i64) -> String {
+        // Old density defaults used -1. Absorption also allowed negative overrides above its -11 default.
+        if value < 0 {
+            return if self.min == -11 && value > self.min { "0" } else { self.default }.to_owned();
+        }
         let held = value.clamp(self.min, self.max);
         let offset = held - self.min;
         (self.min + ((offset + self.step / 2) / self.step) * self.step).to_string()
@@ -35,23 +39,23 @@ impl Field {
 // The order is also the field order of the pre-mod-API fog settings file.
 pub(crate) const GROUND: [Field; 8] = [
     field("fog_ground_enabled", "-1", -1, 1, 1),
-    field("fog_ground_near_density", "0", 0, 2000, 10),
-    field("fog_ground_far_density", "0", 0, 2000, 10),
-    field("fog_ground_noise", "0", 0, 300, 1),
-    field("fog_ground_scattering", "0", 0, 50, 1),
+    field("fog_ground_near_density", "-10", -10, 2000, 10),
+    field("fog_ground_far_density", "-10", -10, 2000, 10),
+    field("fog_ground_noise", "-1", -1, 300, 1),
+    field("fog_ground_scattering", "-1", -1, 50, 1),
     field("fog_ground_rayleigh", "-1", -1, 50, 1),
-    field("fog_ground_absorption", "0", 0, 30, 1),
-    field("fog_ground_emission", "0", 0, 50, 1),
+    field("fog_ground_absorption", "-11", -11, 30, 1),
+    field("fog_ground_emission", "-1", -1, 50, 1),
 ];
 pub(crate) const SKY: [Field; 8] = [
     field("fog_sky_enabled", "-1", -1, 1, 1),
-    field("fog_sky_near_density", "0", 0, 2000, 10),
-    field("fog_sky_far_density", "0", 0, 2000, 10),
-    field("fog_sky_noise", "0", 0, 300, 1),
-    field("fog_sky_scattering", "0", 0, 50, 1),
+    field("fog_sky_near_density", "-10", -10, 2000, 10),
+    field("fog_sky_far_density", "-10", -10, 2000, 10),
+    field("fog_sky_noise", "-1", -1, 300, 1),
+    field("fog_sky_scattering", "-1", -1, 50, 1),
     field("fog_sky_rayleigh", "-1", -1, 50, 1),
-    field("fog_sky_absorption", "0", 0, 30, 1),
-    field("fog_sky_emission", "0", 0, 50, 1),
+    field("fog_sky_absorption", "-11", -11, 30, 1),
+    field("fog_sky_emission", "-1", -1, 50, 1),
 ];
 
 pub(crate) fn fields() -> impl Iterator<Item = Field> {

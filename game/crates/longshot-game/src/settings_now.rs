@@ -1500,13 +1500,13 @@ mod tests {
         assert!(d.put(fog_profiles::GLOBAL, "0"));
         assert!(!d.put(key, "900"), "no area to edit at the title screen");
         *lock(&d.fog_area) = "Forest".into();
-        assert_eq!(d.snapshot().fog_ground_near_density, 0);
+        assert_eq!(d.snapshot().fog_ground_near_density, -10);
         assert!(d.put(key, "375"));
         assert_eq!(d.line(key).as_deref(), Some("380"));
         assert_eq!(d.snapshot().fog_ground_near_density, 380);
 
         *lock(&d.fog_area) = "Field".into();
-        assert_eq!(d.snapshot().fog_ground_near_density, 0);
+        assert_eq!(d.snapshot().fog_ground_near_density, -10);
         assert!(d.put(key, "500"));
         assert!(d.put(fog_profiles::GLOBAL, "1"));
         assert_eq!(d.snapshot().fog_ground_near_density, 250);
@@ -1516,7 +1516,7 @@ mod tests {
         *lock(&reloaded.fog_area) = "Forest".into();
         assert_eq!(reloaded.snapshot().fog_ground_near_density, 380);
         assert!(reloaded.reset_fog_layer("fog_reset_ground"));
-        assert_eq!(reloaded.snapshot().fog_ground_near_density, 0);
+        assert_eq!(reloaded.snapshot().fog_ground_near_density, -10);
         *lock(&reloaded.fog_area) = "Field".into();
         assert_eq!(reloaded.snapshot().fog_ground_near_density, 500);
         assert_eq!(reloaded.file_line(key).as_deref(), Some("250"));
@@ -1542,9 +1542,9 @@ mod tests {
         assert_eq!(d.file_line("fog_ground_near_density").as_deref(), Some("250"));
         *lock(&d.fog_area) = "Forest".into();
         assert_eq!(d.line("fog_ground_near_density").as_deref(), Some("380"));
-        assert_eq!(d.line("fog_ground_noise").as_deref(), Some("0"));
+        assert_eq!(d.line("fog_ground_noise").as_deref(), Some("-1"));
         assert_eq!(d.line("fog_ground_scattering").as_deref(), Some("50"));
-        assert_eq!(d.line("fog_ground_absorption").as_deref(), Some("0"));
+        assert_eq!(d.line("fog_ground_absorption").as_deref(), Some("-11"));
         assert!(d.put("fog_ground_near_density", "0"));
         d.dirty.store(true, Ordering::Release);
         assert!(d.flush());

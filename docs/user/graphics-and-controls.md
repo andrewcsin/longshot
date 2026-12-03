@@ -384,7 +384,8 @@ helper asks you to.
   makes that layer uniform, 100% retains the game's amount and 300% triples it. **Scattering strength** controls the combined atmospheric haze and light shafts
   from 0.0 to 5.0 in 0.1 steps while retaining each palette's colour balance. **Emission attenuation** uses a
   0.0-to-5.0 scale in 0.1 steps; higher values reduce the layer's own glow. **Absorption** goes from 0.0 to 3.0 in 0.1 steps;
-  higher values remove more light, and extreme values can black out the scene. The layer reset returns its sliders to zero.
+  higher values remove more light, and extreme values can black out the scene. Each slider's **Game's** stop sits
+  just left of zero and uses the palette's original value. The layer reset returns its controls to **Game's**.
   Set **Layer enabled** to
   **Off** for complete removal of one layer. The master switch takes precedence and can remove gameplay fog such as the
   Lost Woods' black exits. Placed mist effects and local fog volumes are separate from these Ground and Sky controls.

@@ -17,7 +17,7 @@ export const st = styles({
   /** A binding's Choice or Keybind: gives way to its label. */
   bindInput: { flexShrink: 1, minSize: { width: 0 } },
   fogSlider: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 } },
-  fogValue: { minSize: { width: 68 }, color: "$ink" },
+  fogValue: { minSize: { width: 112 }, flexShrink: 0, color: "$ink" },
   /** A line of a page's own (a meter), from where the rows' labels start. */
   line: { padding: { left: 14, right: 14 } },
   muted: { color: "$muted" },

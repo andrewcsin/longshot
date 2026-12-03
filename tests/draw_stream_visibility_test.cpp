@@ -64,7 +64,7 @@ struct BufferRef { VkBuffer buffer{}; uint64_t offset=0,size=0,address=0; };
 void draw_flush_recording(int slot);
 /* STREAM */
 VkCommandBuffer rec_cmd{};
-uint64_t rec_value=0,targets_serial=0;
+uint64_t rec_value=0,targets_serial=0,bare_targets_serial=0;
 VkBuffer zero_buffer{}; VmaAllocation zero_alloc{};
 VkDescriptorPool make_pool(uint32_t = 0) { return handle<VkDescriptorPool>(); }
 uint32_t pool_shift_first() { return 1; }   // (vk_draw.cpp: a slot's pool starts at half the size)

@@ -507,6 +507,9 @@ static bool g_wanted = true, g_off = false, g_fg = false;
 static bool temporal_wanted() { return g_wanted; }
 static bool temporal_off() { return g_off; }
 static bool temporal_fg_inputs() { return g_fg; }
+static bool world_depth_wanted() { return false; }   // (the mods' World roots and world layer, screen effects: none here)
+static bool world_layer_any() { return false; }
+static bool fx_depth_wanted() { return false; }
 static bool temporal_scene_size(uint32_t w, uint32_t h) { return w >= 640 && h >= 360; }
 static bool temporal_scene_format(VkFormat f) { return f == VK_FORMAT_B10G11R11_UFLOAT_PACK32; }
 static bool pre_bloom_wanted(int) { return false; }
@@ -539,7 +542,7 @@ struct Camera {
 struct Pre { void reset() {} };
 struct State {
     SpyMutex mu;
-    Camera cam;
+    Camera cam, world_cam;
     std::atomic<uint64_t> fast_cam_frame{~0ull};
     std::atomic<uint64_t> fast_cam_area{0};
     struct { Texture* t; uint32_t w, h; uint64_t g, f; } reshade_depth{};

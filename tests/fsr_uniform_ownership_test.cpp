@@ -77,7 +77,7 @@ std::atomic<uint64_t> stream_extra{0},stream_grown{0},stream_peak{0},pools_extra
 
 /* STREAM */
 VkCommandBuffer rec_cmd{};
-uint64_t rec_value=0,targets_serial=0;
+uint64_t rec_value=0,targets_serial=0,bare_targets_serial=0;
 VkBuffer zero_buffer{}; VmaAllocation zero_alloc{};
 VkDescriptorPool make_pool(uint32_t=0) { return handle<VkDescriptorPool>(); }
 uint32_t pool_shift_first() { return 1; }   // (RX_VK_DESC_POOL_GROW: a slot's first pool half size)

@@ -122,7 +122,7 @@ struct BufferRef { VkBuffer buffer{}; uint64_t offset = 0, size = 0, address = 0
 /* POOL */
 /* STREAM */
 thread_local VkCommandBuffer rec_cmd{};
-thread_local uint64_t rec_value = 0, targets_serial = 0;
+thread_local uint64_t rec_value = 0, targets_serial = 0, bare_targets_serial = 0;
 // Global defaults are outside this per-recording allocation contract.
 VkBuffer zero_buffer = reinterpret_cast<VkBuffer>(uintptr_t(99)); VmaAllocation zero_alloc{};
 struct Pass {}; Pass& pass() { static thread_local Pass p; return p; }

@@ -27,6 +27,8 @@ const ZONE_ROW = 44;
 const ROW = 40;
 const TEXT = 21;
 const SMALL = 17;
+/** The room at a list's right for its scroll bar (the kit draws it 12 px wide at the box's end) */
+const BAR = 14;
 
 const s = styles({
   page: { flexDirection: "column", size: { width: "100%", height: "100%" }, background: "$surface", fontSize: TEXT },
@@ -64,11 +66,13 @@ const s = styles({
     gap: 4 },
   divider: { size: { width: 1 }, flexShrink: 0, alignSelf: "stretch", background: "$border" },
   story: { flexDirection: "column", gap: 2, padding: { left: 14, right: 14, top: 10, bottom: 10 }, background: "$surfaceSunken",
-    borderRadius: "$radius", flexShrink: 0, margin: { bottom: 6 } },
+    borderRadius: "$radius", flexShrink: 0, margin: { bottom: 6, right: BAR } },
   eyebrow: { fontSize: 16, color: "$accent", fontWeight: "bold", letterSpacing: 1 },
   storyLine: { flexDirection: "row", alignItems: "center", gap: 10 },
+  // (a row ends BAR px before its list's right end, where the scroll bar the pointer shows is drawn, as the Insert menu's
+  //  rows leave it: the List lays its rows at its whole width; the story box and the detail end where the rows do)
   list: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minSize: { height: 0 } },
-  zone: { flexDirection: "column", justifyContent: "center", gap: 4, size: { height: ZONE_ROW }, padding: { left: 8, right: 8 },
+  zone: { flexDirection: "column", justifyContent: "center", gap: 4, size: { height: ZONE_ROW }, margin: { right: BAR }, padding: { left: 8, right: 8 },
     borderRadius: "$radius", border: 2, borderColor: "#00000000" },
   zoneOn: { background: "$surfaceRaised", borderColor: "$accent" },
   zoneTop: { flexDirection: "row", alignItems: "center", gap: 10 },
@@ -81,12 +85,12 @@ const s = styles({
   titleText: { fontSize: 30, fontWeight: "bold" },
   titleNote: { fontSize: 18, color: "$muted" },
   // (a kind's heading: its name and count over a thin rule, the lines' width)
-  group: { flexDirection: "column", justifyContent: "flexEnd", gap: 4, size: { height: ROW }, maxSize: { width: 980 },
+  group: { flexDirection: "column", justifyContent: "flexEnd", gap: 4, size: { height: ROW }, margin: { right: BAR }, maxSize: { width: 980 },
     padding: { left: 10, right: 10, bottom: 4 } },
   groupTop: { flexDirection: "row", alignItems: "flexEnd" },
   rule: { size: { height: 1 }, flexShrink: 0, alignSelf: "stretch", background: "$border" },
   groupText: { fontSize: 16, color: "$muted", fontWeight: "bold", letterSpacing: 1, flexGrow: 1 },
-  line: { flexDirection: "row", alignItems: "center", gap: 10, size: { height: ROW }, maxSize: { width: 980 }, padding: { left: 8, right: 8 },
+  line: { flexDirection: "row", alignItems: "center", gap: 10, size: { height: ROW }, margin: { right: BAR }, maxSize: { width: 980 }, padding: { left: 8, right: 8 },
     borderRadius: "$radius", border: 2, borderColor: "#00000000" },
   // (every other row, areas and lines alike, a shade lighter)
   lineAlt: { background: "#ffffff12" },
@@ -100,8 +104,8 @@ const s = styles({
   chip: { flexShrink: 0, maxSize: { width: 380 }, padding: { left: 12, right: 12, top: 2, bottom: 2 }, borderRadius: "$radius.pill",
     background: "$surfaceSunken", fontSize: SMALL },
   // (the line chosen, under a rule across the column)
-  detailRule: { margin: { top: 4 } },
-  detail: { flexDirection: "row", gap: 16, flexShrink: 0, margin: { top: 2 }, padding: { left: 16, right: 16, top: 12, bottom: 12 }, background: "$surfaceSunken",
+  detailRule: { margin: { top: 4, right: BAR } },
+  detail: { flexDirection: "row", gap: 16, flexShrink: 0, margin: { top: 2, right: BAR }, padding: { left: 16, right: 16, top: 12, bottom: 12 }, background: "$surfaceSunken",
     borderRadius: "$radius" },
   detailIcon: { size: { width: 64, height: 64 }, flexShrink: 0, borderRadius: 10, background: "$surfaceRaised", justifyContent: "center", alignItems: "center" },
   detailGlyph: { fontSize: 34 },

@@ -204,6 +204,16 @@ export default {
     const before = game.ui.text();
     assert.ok(before.includes("Valley of the Gerudo"), "the game's name: " + before.slice(0, 600));
     assert.ok(before.includes("Cliff Chest"), before.slice(0, 600));
+    // (the kit draws a list's scroll bar 12 px wide at its right end: the rows end before it, as the Insert menu's do)
+    for (const focusKey of ["zones", "lines"]) {
+      const list = game.ui.find({ focusKey }), box = game.ui.layout(list);
+      const ends = game.ui.findAll({ kind: "Box" }, { within: list }).map((n) => {
+        const r = game.ui.layout(n);
+        return r.x + r.width;
+      });
+      assert.ok(ends.length > 0 && Math.max(...ends) <= box.x + box.width - 12,
+        `${focusKey}: rows end at ${Math.max(...ends)}, the scroll bar starts at ${box.x + box.width - 12}`);
+    }
     // (the window reads the game every READ_EVERY, 15 frames: items.checked has it drop the chest before that)
     game.setFlag(CLIFF_CHEST, 1, { kind: "bool" });
     game.checkPlace("dc0cbd0ac9f0b18a", { map: "GerudoValley" });

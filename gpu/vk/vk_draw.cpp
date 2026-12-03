@@ -8704,14 +8704,11 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     }
     for (auto& row : bank_cache())
         for (BankCache& c : row) {
-            if (desc_writer_inline_mode != 0) {
-                c.prog = nullptr, c.stage = -1, c.index = 0, c.size = 0;
-                c.at = UINT64_MAX, c.buf = VK_NULL_HANDLE, c.bind_gen = ~0ull;
-                std::memset(c.grid, 0, sizeof c.grid);
-                c.bytes.clear();
-            } else {
-                c = BankCache{}, c.at = UINT64_MAX;
-            }
+            // (RX_VK_DESC_WRITER_INLINE: the copy's capacity kept for the next recording's uploads, every other field anew)
+            std::vector<uint8_t> bytes = desc_writer_inline_mode != 0 ? std::move(c.bytes) : std::vector<uint8_t>{};
+            bytes.clear();
+            c = BankCache{}, c.at = UINT64_MAX;
+            c.bytes = std::move(bytes);
         }
     if (!zero_buffer) {
         void* mapped = nullptr;

@@ -107,7 +107,11 @@ static VkDescriptorImageInfo descriptor(bool table, bool compare, VkFormat forma
     const auto vt = VK_IMAGE_VIEW_TYPE_2D;
     const VkImageView dummy_view = compare ? comparison_dummy : color_dummy;
     Output out;
-    auto* tm_sampled = &draw_sampled();
+    // (build_descriptors' emitters, here straight into the output)
+    auto emit_img = [&](const VkDescriptorImageInfo& info) { out.imgs.push_back(info); };
+    auto emit_sampled = [&](Texture* tex) { draw_sampled().push_back(tex); };
+    auto emit_depth = [&](Texture* tex, size_t descriptor) { out.depth_samples.push_back({tex, descriptor}); };
+    auto cur_img_count = [&]() { return out.imgs.size(); };
     const bool tm_defer = false;
     [[maybe_unused]] bool upload_defer_ok = false;
     bool have_prev = false;

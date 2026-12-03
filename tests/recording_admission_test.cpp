@@ -147,6 +147,8 @@ void draw_overhead_lean_begin_recording() {}
 void push_words_bulk_begin_recording() {}
 void mesh_conv_begin_recording() {}   // (vk_draw.cpp: RX_VK_MESH_CONV read for the recording, its last batch let go)
 void tex_desc_memo_begin_recording() {}
+void desc_writer_inline_begin_recording() {}   // (vk_draw.cpp: RX_VK_DESC_WRITER_INLINE read for the recording)
+thread_local int desc_writer_inline_mode = 1;   // (the shipped default: the bank's bytes staged on the stack)
 bool cmd_fast_on() { return false; }
 VKAPI_ATTR void VKAPI_CALL vkUpdateDescriptorSetWithTemplate(VkDevice, VkDescriptorSet, VkDescriptorUpdateTemplate, const void*) {}
 struct DescTemplate { VkDescriptorUpdateTemplate set_tpl{}; size_t data_bytes = 0; };

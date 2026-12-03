@@ -71,7 +71,7 @@ def source_checks():
     begin_rec = block(draw, "void draw_begin_recording(")
     if "desc_writer_inline_begin_recording();" not in begin_rec:
         fail("draw_begin_recording does not call desc_writer_inline_begin_recording()")
-    if "c.bytes.clear();" not in begin_rec:
+    if "c.bytes = std::move(bytes);" not in begin_rec:
         fail("draw_begin_recording does not preserve BankCache::bytes capacity when RX_VK_DESC_WRITER_INLINE is active")
 
     rec_fn = block(draw, "void desc_writer_inline_begin_recording() {")

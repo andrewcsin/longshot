@@ -77,7 +77,7 @@ struct CmdBound { void reset() {} };   // (vk_draw.cpp's: what the command buffe
 CmdBound& bound() { static CmdBound b; return b; }
 void descriptors_disturbed() {}
 std::unordered_map<int,int>& handle_hits() { static std::unordered_map<int,int> h;return h; }
-struct BankCache { uint64_t at=0; };
+struct BankCache { uint64_t at=0; std::vector<uint8_t> bytes; };
 std::array<std::array<BankCache,2>,2>& bank_cache() { static std::array<std::array<BankCache,2>,2> b;return b; }
 void make_dummies() {}
 void make_depth_dummies() {}
@@ -90,6 +90,8 @@ void span_heat_plain_begin_recording() {}
 void draw_overhead_lean_begin_recording() {}
 void push_words_bulk_begin_recording() {}
 void mesh_conv_begin_recording() {}   // (vk_draw.cpp: no indirect mesh draws converted here)
+void desc_writer_inline_begin_recording() {}   // (vk_draw.cpp: RX_VK_DESC_WRITER_INLINE read for the recording)
+thread_local int desc_writer_inline_mode = 1;
 /* FLUSH */
 /* BEGIN */
 struct Recording { int slot;VkCommandBuffer cmd,upload,init; VkFence fence;uint64_t value=1,batch=0,part=0;bool submitted=false; size_t upload_idx=0; part_adaptive_fast::UploadSlotState upload_state{true, true}; int adaptive_mode = 2; bool upload_eager = false; };

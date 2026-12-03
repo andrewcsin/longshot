@@ -36,7 +36,7 @@ static int images = 0, fail_image = -1, views = 0, cleared = 0, depth_clears = 0
 static bool fail_depth_images = false, fail_depth_1d_view = false;
 static int depth_images = 0, depth_1d_images = 0;
 static VkFormat last_depth_view = VK_FORMAT_UNDEFINED;
-static bool support_depth = false, support_d32 = true;
+static bool support_depth = false, support_d32 = true, support_cube_depth = true;
 bool create_image(const VkImageCreateInfo& info, VkImage& image, VmaAllocation& mem) {
     if (images++ == fail_image) return false;
     if (info.format != VK_FORMAT_R8G8B8A8_UNORM) {
@@ -60,7 +60,8 @@ void vkGetPhysicalDeviceFormatProperties2(VkPhysicalDevice, VkFormat format, VkF
                                           VK_FORMAT_FEATURE_2_TRANSFER_DST_BIT;
 }
 VkResult vkGetPhysicalDeviceImageFormatProperties(VkPhysicalDevice, VkFormat, VkImageType,
-                          VkImageTiling, VkImageUsageFlags, VkImageCreateFlags, VkImageFormatProperties* out) {
+                          VkImageTiling, VkImageUsageFlags, VkImageCreateFlags flags, VkImageFormatProperties* out) {
+    if (!support_cube_depth && (flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT)) return VK_ERROR_FORMAT_NOT_SUPPORTED;
     out->maxArrayLayers = 6;
     return VK_SUCCESS;
 }
@@ -151,6 +152,19 @@ int main(int argc, char** argv) {
                 "1D comparison views use the 1D image");
         require(depth_1d_images == 1 && depth_clears == 2 && last_depth_view == (support_d32 ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_D16_UNORM),
                 "clear a supported depth format, falling back to D16");
+    } else if (!std::strcmp(c, "depth-no-cube")) {
+        support_depth = true;
+        support_cube_depth = false;
+        dev.features.imageCubeArray = VK_TRUE;
+        make_depth_dummies();
+        const auto plane = dummies.depth_view[VK_IMAGE_VIEW_TYPE_2D];
+        require(plane && dummies.depth_view[VK_IMAGE_VIEW_TYPE_2D_ARRAY],
+                "ordinary 2D comparison views work when cube depth is unsupported");
+        require(!dummies.depth_view[VK_IMAGE_VIEW_TYPE_CUBE] && !dummies.depth_view[VK_IMAGE_VIEW_TYPE_CUBE_ARRAY],
+                "unavailable cube depth views stay absent");
+        make_depth_dummies();
+        require(depth_images == 2 && depth_clears == 2 && dummies.depth_view[VK_IMAGE_VIEW_TYPE_2D] == plane,
+                "keep the successful 1D and ordinary 2D fallback resources");
     } else if (!std::strcmp(c, "depth-retry")) {
         support_depth = true;
         fail_depth_images = true;
@@ -241,7 +255,7 @@ def main():
         cpp.write_text(fixture, encoding='utf-8')
         subprocess.run([a.cxx, '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-missing-field-initializers',
                         '-Wno-unused-parameter', '-I' + str(a.headers), str(cpp), '-o', str(exe)], check=True)
-        for case in ['depth', 'depth-d16', 'depth-retry', 'comparison', 'made', 'no-cube-array', 'null-descriptor', 'image-fails']:
+        for case in ['depth', 'depth-d16', 'depth-no-cube', 'depth-retry', 'comparison', 'made', 'no-cube-array', 'null-descriptor', 'image-fails']:
             subprocess.run([str(exe), case], check=True, timeout=15)
 
 

@@ -7489,10 +7489,9 @@ struct DepthDummyFamily {
     bool unsupported = false;
 };
 
-void make_depth_family(DepthDummyFamily& state, VkImageType type,
+void make_depth_family(DepthDummyFamily& state, VkImageType type, bool cube,
                        std::initializer_list<VkImageViewType> kinds) {
     if (state.unsupported) return;
-    const bool cube = type == VK_IMAGE_TYPE_2D;
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ci.flags = cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
     ci.imageType = type;
@@ -7575,10 +7574,13 @@ void make_depth_family(DepthDummyFamily& state, VkImageType type,
 void make_depth_dummies() {
     if (dev.null_descriptor || !rec_cmd) return;
     // The replay thread owns recording starts and descriptor construction. Recorder packets carry the resulting handles.
-    static DepthDummyFamily line, plane;
-    make_depth_family(line, VK_IMAGE_TYPE_1D, {VK_IMAGE_VIEW_TYPE_1D, VK_IMAGE_VIEW_TYPE_1D_ARRAY});
-    make_depth_family(plane, VK_IMAGE_TYPE_2D, {VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_VIEW_TYPE_2D_ARRAY,
-                                               VK_IMAGE_VIEW_TYPE_CUBE, VK_IMAGE_VIEW_TYPE_CUBE_ARRAY});
+    static DepthDummyFamily line, cube, plane;
+    make_depth_family(line, VK_IMAGE_TYPE_1D, false, {VK_IMAGE_VIEW_TYPE_1D, VK_IMAGE_VIEW_TYPE_1D_ARRAY});
+    make_depth_family(cube, VK_IMAGE_TYPE_2D, true, {VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_VIEW_TYPE_2D_ARRAY,
+                                                    VK_IMAGE_VIEW_TYPE_CUBE, VK_IMAGE_VIEW_TYPE_CUBE_ARRAY});
+    // A device can support ordinary 2D depth images while rejecting the cube-compatible six-layer image.
+    if (cube.unsupported)
+        make_depth_family(plane, VK_IMAGE_TYPE_2D, false, {VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_VIEW_TYPE_2D_ARRAY});
 }
 
 /// Without robustness2's nullDescriptor a descriptor's image view must not be VK_NULL_HANDLE

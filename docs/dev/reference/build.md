@@ -934,6 +934,8 @@ winning over its variable. Every other variable here is a developer's or a test'
 | `LONGSHOT_SL_SDK=<dir>` | A developer's NVIDIA Streamline SDK (`scripts/fetch.py streamline`), for a Windows build with `--upscaler dlss`, in place of the headers in `third_party/streamline` ([the upscalers' runtimes](#the-upscalers-runtimes)): the renderer with DLSS Frame Generation through Streamline (`-DLONGSHOT_SL` for `vk_dlssg.cpp` and `vk_dlssg_layer.cpp` alone); its runtime goes beside `longshot-game.exe` by `scripts/fetch.py streamline --game`, not by the builder. Without `include/sl.h` there, or a build without DLSS: built without it ([upscalers](upscalers.md#dlss-fg-through-streamline)) |
 | `LONGSHOT_VERSION=<name>` | The release's name. Default: a `VERSION` or `version.txt` file at the root, else `git describe` of the version tags |
 
+**Hand-written x86-64 kernels:** every `.S` in `host/asm` goes into the game, every one in `gpu/vk/asm` into the renderer, and `gpu/asm`'s into both, an object each (`asm_units` in `builder/crates/build-compile/src/plan.rs`), preprocessed with the build's CPU level (`RX_MARCH`), which picks each kernel's AVX2 or SSE2 body. A kernel is written once, in Intel syntax against the System V registers, with `gpu/asm/lsasm.h`'s macros, which make the Win64 convention and its SEH unwind data on Windows and the DWARF CFI on Linux. Its check runs it against the C it stands for at both levels and, on Windows, in both conventions (`tests/asm_kit.py`); `tests/test_asm_abi.py` checks the macros themselves.
+
 **The tools**
 
 <a id="the-build-tools"></a>The build tools are the builder's own: `tools.lock`'s compiler, sysroot and libraries, in

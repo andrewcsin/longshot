@@ -516,6 +516,40 @@ pub(crate) fn host_sources(host: &Path, posix: &Path, linux: bool, dav1d: bool) 
     srcs
 }
 
+/// Hand-written x86-64 kernels (`*.S`, written with `gpu/asm/lsasm.h`) under `folder`, preprocessed with the build's
+/// CPU flags so each kernel picks its AVX2 or SSE2 body. `host/asm` goes into the game, `gpu/vk/asm` into the
+/// renderer, and `gpu/asm` into both, an object each.
+fn asm_units(module: Module, folder: &Path, prefix: &str, tc: &Toolchain, l: &Layout) -> Vec<Unit> {
+    if tc.target.iter().any(|f| f.contains("aarch64") || f.contains("arm64")) {
+        return Vec::new();
+    }
+    let mut flags = [tc.target.clone(), tc.cpu.clone()].concat();
+    if !tc.windows && module == Module::Renderer {
+        flags.push("-fPIC".into());
+    }
+    flags.extend(s(&["-x", "assembler-with-cpp"]));
+    sorted_files(folder, |f| f.ends_with(".S"))
+        .into_iter()
+        .map(|src| {
+            let name = file_name(&src);
+            let stem = src.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            Unit {
+                name,
+                module,
+                kind: Kind::Tree,
+                compiler: tc.cc.clone(),
+                source: src,
+                object: l.obj.join(format!("{prefix}{stem}.o")),
+                flags: flags.clone(),
+                extra: Vec::new(),
+                depfile: true,
+                third_party: false,
+                listed: None,
+            }
+        })
+        .collect()
+}
+
 fn plan_host(
     i: &Inputs,
     p: &mut Plan,
@@ -603,6 +637,8 @@ fn plan_host(
             listed: None,
         });
     }
+    p.units.extend(asm_units(Module::Game, &host.join("asm"), "host_asm_", tc, l));
+    p.units.extend(asm_units(Module::Game, &l.r("gpu/asm"), "host_lsasm_", tc, l));
     Ok(())
 }
 
@@ -879,6 +915,8 @@ fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String]) -> Result<()>
         f.extend(s(&["-O2", "-g0", "-Wno-everything", "-DPGO_ENV=\"RX_VK_PGO_FILE\""]));
         p.units.push(vu("pgo_rt.c".into(), Kind::Tree, cc, l.r("host/pgo_rt.c"), "vk_pgo_rt.o".into(), f, false));
     }
+    p.units.extend(asm_units(Module::Renderer, &vk.join("asm"), "vk_asm_", tc, l));
+    p.units.extend(asm_units(Module::Renderer, &gpu.join("asm"), "vk_lsasm_", tc, l));
     Ok(())
 }
 
@@ -1141,6 +1179,62 @@ mod tests {
         }
         let refused = module_plan(Some("1"), true).err().map(|e| e.to_string()).unwrap_or_default();
         assert!(refused.contains("Linux only"), "{refused}");
+    }
+
+    #[test]
+    fn hand_written_asm_kernels_go_to_their_modules() {
+        let d = crate::testdir("asm-units");
+        let root = d.join("root");
+        for f in ["host/asm/ranges.S", "host/asm/ranges.h", "gpu/asm/copy.S", "gpu/asm/lsasm.h", "gpu/vk/asm/tex.S"] {
+            let p = root.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "").unwrap();
+        }
+        let l = Layout {
+            root: root.clone(),
+            work: d.join("work"),
+            gen_dir: d.join("gen"),
+            out: d.join("build"),
+            obj: d.join("build/obj"),
+            made: d.join("build/made"),
+            rt: d.join("gen/rt"),
+        };
+        let tc = Toolchain {
+            windows: true,
+            mingw: None,
+            cc: PathBuf::from("clang"),
+            cxx: PathBuf::from("clang++"),
+            cxx_mode: Vec::new(),
+            target: s(&["--target=x86_64-w64-mingw32"]),
+            native_target: s(&["--target=x86_64-w64-mingw32"]),
+            native_link: Vec::new(),
+            cpu: s(&["-march=x86-64-v3"]),
+            third_party_cpu: s(&["-march=x86-64-v3"]),
+            native_cpu: None,
+            nm: None,
+        };
+        let host = asm_units(Module::Game, &root.join("host/asm"), "host_asm_", &tc, &l);
+        let host_shared = asm_units(Module::Game, &root.join("gpu/asm"), "host_lsasm_", &tc, &l);
+        let vk = asm_units(Module::Renderer, &root.join("gpu/vk/asm"), "vk_asm_", &tc, &l);
+        let vk_shared = asm_units(Module::Renderer, &root.join("gpu/asm"), "vk_lsasm_", &tc, &l);
+        assert_eq!(host.len(), 1);
+        assert_eq!(host_shared.len(), 1);
+        assert_eq!(vk.len(), 1);
+        assert_eq!(vk_shared.len(), 1);
+        assert_eq!(host[0].object.file_name().unwrap(), "host_asm_ranges.o");
+        assert_eq!(host_shared[0].object.file_name().unwrap(), "host_lsasm_copy.o");
+        assert_eq!(vk[0].object.file_name().unwrap(), "vk_asm_tex.o");
+        assert_eq!(vk_shared[0].object.file_name().unwrap(), "vk_lsasm_copy.o");
+        for u in host.iter().chain(&host_shared).chain(&vk).chain(&vk_shared) {
+            assert!(u.depfile && u.kind == Kind::Tree && !u.third_party);
+            assert!(u.flags.windows(2).any(|w| w == ["-x", "assembler-with-cpp"]));
+            assert!(u.flags.iter().any(|f| f == "-march=x86-64-v3"));
+        }
+        // (the checkout's own: host/asm/ranges.S is planned)
+        let real_host = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../host/asm");
+        let real = asm_units(Module::Game, &real_host, "host_asm_", &tc, &l);
+        assert!(real.iter().any(|u| u.name == "ranges.S"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
 

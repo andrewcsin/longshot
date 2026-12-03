@@ -132,6 +132,33 @@ impl InventoryRow {
         })
     }
 
+    /// What Link holds of the row's items once [`actions`](Self::actions) for `want` from `counts` are made: each
+    /// item and its count.
+    #[must_use]
+    pub fn after(&self, data: &DebugData, counts: &[Option<i32>], want: i64) -> Vec<(usize, i32)> {
+        let held = |i: usize| counts.get(i).copied().flatten().unwrap_or(0);
+        match self.items.as_slice() {
+            &[one] if data.items.get(one).is_some_and(|it| it.amount) => {
+                let want = i32::try_from(want.clamp(0, i64::from(AMOUNT_MOST))).unwrap_or(0);
+                vec![(one, want)]
+            }
+            &[one] => vec![(one, if want > 0 { held(one).max(1) } else { 0 })],
+            tiers => tiers
+                .iter()
+                .enumerate()
+                .map(|(t, &i)| {
+                    let tier = i64::try_from(t + 1).unwrap_or(i64::MAX);
+                    let count = match tier.cmp(&want) {
+                        std::cmp::Ordering::Less => held(i),
+                        std::cmp::Ordering::Equal => held(i).max(1),
+                        std::cmp::Ordering::Greater => 0,
+                    };
+                    (i, count)
+                })
+                .collect(),
+        }
+    }
+
     /// The game's edits that make the row's value `want`, in the order they are made. A tiered row takes away every tier
     /// above the one wanted (every tier for none) and gives the wanted one when Link has it not; the tiers below stay as
     /// they are.

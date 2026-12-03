@@ -2092,10 +2092,27 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             }
             break;
         }
-        case NOP_COPY_B2T: copy_b2t(cmd, s, payload<nvn_p_copy_bt>(a, avail), true); break;
-        case NOP_COPY_T2B: copy_b2t(cmd, s, payload<nvn_p_copy_bt>(a, avail), false); break;
-        case NOP_COPY_T2T: copy_t2t(cmd, s, payload<nvn_p_copy_tt>(a, avail)); break;
-        case NOP_CLEAR_TEX: clear_tex(cmd, s, payload<nvn_p_clear_tex>(a, avail)); break;
+        // (the textures a record names: copies in the render arena, or none: rec_tex_ok, stream_check.h)
+        case NOP_COPY_B2T: {
+            const auto c = payload<nvn_p_copy_bt>(a, avail);
+            if (rec_tex_ok(c.tex)) copy_b2t(cmd, s, c, true);
+            break;
+        }
+        case NOP_COPY_T2B: {
+            const auto c = payload<nvn_p_copy_bt>(a, avail);
+            if (rec_tex_ok(c.tex)) copy_b2t(cmd, s, c, false);
+            break;
+        }
+        case NOP_COPY_T2T: {
+            const auto c = payload<nvn_p_copy_tt>(a, avail);
+            if (rec_tex_ok(c.src) && rec_tex_ok(c.dst)) copy_t2t(cmd, s, c);
+            break;
+        }
+        case NOP_CLEAR_TEX: {
+            const auto c = payload<nvn_p_clear_tex>(a, avail);
+            if (rec_tex_ok(c.tex)) clear_tex(cmd, s, c);
+            break;
+        }
         case NOP_UPDATE_UB: {
             const auto u = payload<nvn_p_update_ub>(a, avail);
             if (dump_on() && u.size && u.size <= avail - sizeof u) {   // (in a dump: each update, its first words)
@@ -2116,7 +2133,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             break;
         }
         // ---- state ----
-        case NOP_SET_RT: s.rt = payload<nvn_p_set_rt>(a, avail), s.rt_serial++; break;
+        case NOP_SET_RT: s.rt = payload<nvn_p_set_rt>(a, avail), rec_check_rt(s.rt), s.rt_serial++; break;
         case NOP_VIEWPORTS: {
             const auto v = payload<nvn_p_viewports>(a, avail);
             // (the recording is the game's: a negative first or a count past the payload's 16 is refused, never indexed)
@@ -2135,7 +2152,10 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             break;
         }
         case NOP_BIND_PROGRAM: {
-            const auto b = payload<nvn_p_bind_program>(a, avail);
+            auto b = payload<nvn_p_bind_program>(a, avail);
+            static const uint8_t* const guest = host->guest_base();
+            static const uint64_t guest_bytes = host->guest_size();
+            b.prog = rec_guest_obj(b.prog, guest, guest_bytes);   // (the game's program object: in the guest window, or none)
             // (the same program bound again: its descriptors already stand)
             const bool same = b.prog && s.has_prog ? std::memcmp(&s.prog, b.prog, sizeof s.prog) == 0 : !b.prog && !s.has_prog;
             if (!same) s.bind_gen++;

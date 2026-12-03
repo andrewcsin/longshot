@@ -265,15 +265,17 @@ fn layer_manifest(dll: &str) -> String {
 
 /// The layer's manifest written for a game folder with Streamline, before the game starts: the game folder is written
 /// nowhere by the confined game, and never is (a manifest names a DLL the loader loads, so a folder the game may write
-/// would let a mod name its own for a later, unconfined start). Not through a link: the folder must be one of its own.
+/// would let a mod name its own for a later, unconfined start). The program folder may be reached through a link, but
+/// the layer folder under its resolved location must be one of its own.
 /// Best effort: without it the game starts without the layer, and says so.
 fn prepare_layer(program_dir: &str, resolve: impl Fn(&str, bool) -> Result<String, &'static str>) -> Option<PathBuf> {
     let program = path_norm(program_dir)?;
     let dll = format!("{program}\\longshot_vk.dll");
-    let dir = format!("{program}\\{LAYER_DIR}");
-    if !exists(&dll) {
+    let real_program = path_norm(&resolve(&program, true).ok()?)?;
+    if !is_dir(Some(&real_program)) || !exists(&format!("{real_program}\\longshot_vk.dll")) {
         return None;
     }
+    let dir = format!("{real_program}\\{LAYER_DIR}");
     make_dirs(&dir);
     if !is_dir(Some(&dir)) || !resolve(&dir, false).is_ok_and(|r| super::same(&r, &dir)) {
         return None;
@@ -497,7 +499,10 @@ mod tests {
         assert!(!root.join(LAYER_DIR).exists(), "and nothing made");
         std::fs::write(root.join("longshot_vk.dll"), "x").unwrap();
         assert_eq!(prepare_layer(game, |_, _| Err("a link")), None);
-        assert_eq!(prepare_layer(game, |_, _| Ok(r"D:\elsewhere".into())), None);
+        assert_eq!(
+            prepare_layer(game, |p, follow| if follow { Ok(p.to_owned()) } else { Ok(r"D:\elsewhere".into()) }),
+            None
+        );
         assert!(!root.join(LAYER_DIR).join(LAYER_FILE).exists(), "nothing written through a link");
         let file = prepare_layer(game, own).unwrap();
         let read = || std::fs::read_to_string(&file).unwrap();
@@ -510,6 +515,33 @@ mod tests {
         std::fs::write(&file, "{\"layer\": {\"library_path\": \"C:\\\\evil.dll\"}}").unwrap();
         assert_eq!(prepare_layer(game, own), Some(file.clone()));
         assert!(!read().contains("evil"), "another's put right");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_layer_is_prepared_under_the_resolved_game_folder() {
+        let root = std::env::temp_dir().join(format!("l-sbx-layer-junction-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("longshot_vk.dll"), "x").unwrap();
+        let real = path_norm(root.to_str().unwrap()).unwrap();
+        let junction = format!("{real}-junction");
+        let resolve = |p: &str, follow: bool| match (p == junction, follow) {
+            (true, true) => Ok(real.clone()),
+            (_, false) => Ok(p.to_owned()),
+            _ => Err("unexpected path"),
+        };
+        let file = prepare_layer(&junction, resolve).unwrap();
+        assert_eq!(file, root.join(LAYER_DIR).join(LAYER_FILE));
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(v["layer"]["library_path"], format!("{junction}\\longshot_vk.dll"));
+        assert_eq!(
+            prepare_layer(&junction, |p, follow| {
+                if follow { Ok(real.clone()) } else if p.ends_with(LAYER_DIR) { Err("a link") } else { Ok(p.to_owned()) }
+            }),
+            None,
+            "a link in place of the layer folder is refused"
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 

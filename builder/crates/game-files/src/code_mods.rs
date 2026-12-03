@@ -26,7 +26,10 @@ pub const DEFAULT_BUILD: &str = "default";
 #[must_use]
 pub fn mods_stamp(profile: &Path, store: Option<&Path>) -> Option<String> {
     let layout = profile_mods::Layout::new(profile);
-    let stamp = profile_mods::stamp(&layout, &found(Some(profile), store), &[]);
+    let choices = Choices::read(Some(profile));
+    let mods = ordered(Some(profile), store, &choices);
+    let from: Vec<(String, String)> = mods.iter().map(|m| (m.id.clone(), m.from.clone())).collect();
+    let stamp = profile_mods::stamp(&layout, &found_of(mods, &choices), &from, &[]);
     // (a folder's name: the list's hash, short; the build record keeps the whole stamp)
     (!stamp.mods.is_empty()).then(|| stamp.hash.get(..16).unwrap_or(&stamp.hash).to_owned())
 }
@@ -64,8 +67,8 @@ pub fn observe_only(m: &ManifestMod) -> bool {
 pub struct Choices {
     /// (id, on), in the list's order.
     pub order: Vec<(String, bool)>,
-    /// (id, accepted hash).
-    pub accepted: Vec<(String, String)>,
+    /// (id, from, accepted hash): an entry counts only for the copy whose `from` it names (`code_mods::FROM`).
+    pub accepted: Vec<(String, String, String)>,
     /// Why no mod's code can be taken (a `profile.json` or trust file that cannot be read), empty when it can.
     pub broken: String,
 }
@@ -97,10 +100,17 @@ impl Choices {
         self.order.iter().position(|(i, _)| i == id).map_or((self.order.len(), true), |k| (k, self.order[k].1))
     }
 
-    /// Whether `hash` is the one the player accepted for `id`.
+    /// What the trust file accepts for the copy of `id` whose `from` is `from` (the first entry of the id, when it
+    /// is of that copy).
     #[must_use]
-    pub fn is_accepted(&self, id: &str, hash: &str) -> bool {
-        self.accepted.iter().any(|(i, h)| i == id && h == hash)
+    pub fn accepted(&self, id: &str, from: &str) -> Option<&str> {
+        self.accepted.iter().find(|(i, _, _)| i == id).filter(|(_, f, _)| f == from).map(|(_, _, h)| h.as_str())
+    }
+
+    /// Whether `hash` is the one the player accepted for the copy of `id` whose `from` is `from`.
+    #[must_use]
+    pub fn is_accepted(&self, id: &str, from: &str, hash: &str) -> bool {
+        self.accepted(id, from) == Some(hash)
     }
 }
 
@@ -138,10 +148,13 @@ pub fn found(profile: Option<&Path>, store: Option<&Path>) -> Vec<mods_stamp::Fo
 }
 
 fn found_with(profile: Option<&Path>, store: Option<&Path>, choices: &Choices) -> Vec<mods_stamp::Found> {
-    ordered(profile, store, choices)
-        .into_iter()
+    found_of(ordered(profile, store, choices), choices)
+}
+
+fn found_of(mods: Vec<ManifestMod>, choices: &Choices) -> Vec<mods_stamp::Found> {
+    mods.into_iter()
         .map(|m| {
-            let accepted = choices.accepted.iter().find(|(id, _)| *id == m.id).map(|(_, h)| h.clone());
+            let accepted = choices.accepted(&m.id, &m.from).map(str::to_owned);
             mods_stamp::Found {
                 observe_only: observe_only(&m),
                 code_hash: (!m.files.is_empty()).then(|| code_hash(&m.files)),
@@ -191,7 +204,8 @@ pub fn exefs_mods(profile: Option<&Path>, log: &mut dyn FnMut(String)) -> Vec<pa
         }
         let on = choices.place(&m.id).1;
         let hash = (!m.files.is_empty()).then(|| code_hash(&m.files));
-        let taken = choices.broken.is_empty() && hash.as_deref().is_some_and(|h| choices.is_accepted(&m.id, h));
+        let taken =
+            choices.broken.is_empty() && hash.as_deref().is_some_and(|h| choices.is_accepted(&m.id, &m.from, h));
         if !taken {
             log(format!(
                 "exefs: {}: its exefs patches are not applied: {}",
@@ -259,10 +273,15 @@ mod tests {
         }
         std::fs::create_dir_all(d.join("mods/emu/exefs")).unwrap();
         std::fs::write(d.join("profile.json"), br#"{"v":1,"mods":[{"id":"x/two","on":false}]}"#).unwrap();
-        std::fs::write(d.join("trust.json"), br#"{"mods":[{"id":"x/two","accepted":"sha256:1"}]}"#).unwrap();
+        std::fs::write(
+            d.join("trust.json"),
+            br#"{"mods":[{"id":"x/two","from":"f","accepted":"sha256:1"},{"id":"x/one","accepted":"sha256:1"}]}"#,
+        )
+        .unwrap();
         let choices = Choices::read(Some(&d));
         assert_eq!(choices.place("x/two"), (0, false));
-        assert!(choices.is_accepted("x/two", "sha256:1") && !choices.is_accepted("x/one", "sha256:1"));
+        assert!(choices.is_accepted("x/two", "f", "sha256:1") && !choices.is_accepted("x/one", "f", "sha256:1"));
+        assert!(!choices.is_accepted("x/two", "g", "sha256:1"), "another copy of the id: not accepted");
         let ids: Vec<String> = ordered(Some(&d), None, &choices).into_iter().map(|m| m.id).collect();
         assert_eq!(
             ids,
@@ -301,8 +320,17 @@ mod tests {
         std::fs::create_dir_all(d.join("mods")).unwrap();
         std::fs::write(d.join("mods/p.lsmod"), zip).unwrap();
         let hash = format!("sha256:{}", build_core::key::to_hex(&Sha256::digest(b"format = 1\n")));
+        let from = ordered(Some(&d), None, &Choices::default())[0].from.clone();
+        assert!(from.starts_with("content:sha256:"), "a package is bound to its content");
         std::fs::write(d.join("trust.json"), format!(r#"{{"mods":[{{"id":"a/packed","accepted":"{hash}"}}]}}"#))
             .unwrap();
+        assert!(stamp(Some(&d), None, "").mods.is_empty(), "an entry with no from counts for nothing");
+        assert!(mods_stamp(&d, None).is_none());
+        std::fs::write(
+            d.join("trust.json"),
+            format!(r#"{{"mods":[{{"id":"a/packed","from":"{from}","accepted":"{hash}"}}]}}"#),
+        )
+        .unwrap();
         let s = stamp(Some(&d), None, "");
         assert_eq!(s.mods.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["a/packed"], "{s:?}");
         assert!(mods_stamp(&d, None).is_some(), "an accepted package: a build of its own");
@@ -331,13 +359,19 @@ mod tests {
         assert!(log.iter().any(|l| l.contains("a/bare") && l.contains("does not ask for the permission exefs")));
         assert!(log.iter().any(|l| l.contains("a/code") && l.contains("has not accepted")));
         let hash = code_hash(&[("exefs/E0.ips".to_owned(), b"PATCHEOF".to_vec())]);
-        put("trust.json", format!("{{\"mods\":[{{\"id\":\"a/code\",\"accepted\":\"{hash}\"}}]}}").as_bytes());
+        let from = code_mods::from_content(&code_mods::InTree { tree: &code_mods::Fs, dir: &d.join("mods/code") });
+        let trust = format!("{{\"mods\":[{{\"id\":\"a/code\",\"from\":\"{from}\",\"accepted\":\"{hash}\"}}]}}");
+        put("trust.json", trust.as_bytes());
         assert_eq!(take(&mut Vec::new()), [(String::from("a/code"), true)], "accepted");
+        // (its mod.toml edited: another copy, asked again)
+        put("mods/code/mod.toml", b"id = \"a/code\"\npermissions = [\"exefs\"]\n# more\n");
+        assert_eq!(take(&mut Vec::new())[0], (String::from("a/code"), false), "its mod.toml changed: held again");
+        put("mods/code/mod.toml", b"id = \"a/code\"\npermissions = [\"exefs\"]\n");
         // (its code changed since: held again)
         put("mods/code/exefs/E0.ips", b"PATCH\0\0\0EOF");
         assert_eq!(take(&mut Vec::new())[0], (String::from("a/code"), false), "its code changed: held again");
         // (a profile.json that cannot be read takes no mod's code)
-        put("trust.json", format!("{{\"mods\":[{{\"id\":\"a/code\",\"accepted\":\"{hash}\"}}]}}").as_bytes());
+        put("trust.json", trust.as_bytes());
         put("mods/code/exefs/E0.ips", b"PATCHEOF");
         put("profile.json", b"{");
         assert_eq!(take(&mut Vec::new()), [(String::from("a/code"), false)], "a broken list: held");

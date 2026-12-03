@@ -151,8 +151,8 @@ fn request_trust_accepted_is_what_the_loader_reads() {
     assert!(events.contains(&Event::ProfileChanged { code_changed: true }));
     let t = profile::Trust::read(s.path()).unwrap();
     let want = api::loader::code_hash(&[("sites.toml".into(), b"[site]\n".to_vec())]);
-    assert_eq!(t.accepted("me/code"), Some(want));
-    assert_eq!(t.granted("me/code"), ["memory.read"]);
+    assert_eq!(t.accepted("me/code", &profile::from_in(s.path(), "me/code")), Some(want));
+    assert_eq!(t.granted("me/code", &profile::from_in(s.path(), "me/code")), ["memory.read"]);
     let p = profile::Profile::read(s.path()).unwrap();
     assert_eq!(p.entry("me/code").unwrap().granted(), ["storage"], "the safe tier's grants are the game's");
     // (trusted as it is now: answered without asking)
@@ -237,6 +237,35 @@ fn with_optional(name: &str) -> Scratch {
     s
 }
 
+/// B6: a yes is bound to the copy it was given to. A mod's scripts edited (or the folder replaced by another mod of
+/// its id) is another copy: its unsafe grant counts for nothing, it waits again, and the player is asked again.
+#[test]
+fn a_grant_counts_only_for_the_copy_it_was_given_to() {
+    let s = profile("ops-from");
+    let mut b = builder("ops-from", &s);
+    b.accept = true;
+    let (r, _) = game(&b, "request_trust", json!({"id": "me/code"}));
+    assert_eq!(r.unwrap(), json!({"accepted": true}));
+    let first = profile::from_in(s.path(), "me/code");
+    assert_eq!(profile::Trust::read(s.path()).unwrap().granted("me/code", &first), ["memory.read"]);
+    // (a script added: the code (sites.toml) is the same, the copy is not)
+    s.write("mods/code/src/main.ts", "export {};\n");
+    let now = profile::from_in(s.path(), "me/code");
+    assert_ne!(now, first);
+    let t = profile::Trust::read(s.path()).unwrap();
+    assert!(t.granted("me/code", &now).is_empty() && t.accepted("me/code", &now).is_none(), "another copy's");
+    b.accept = false;
+    let (r, _) = game(&b, "request_trust", json!({"id": "me/code"}));
+    assert_eq!(r.unwrap(), json!({"accepted": false}), "asked again, and declined");
+    assert_eq!(b.asked.borrow().len(), 2);
+    // (a yes for the new copy starts the entry again: nothing of the old one's left)
+    b.accept = true;
+    let (r, _) = game(&b, "request_trust", json!({"id": "me/code"}));
+    assert_eq!(r.unwrap(), json!({"accepted": true}));
+    let text = std::fs::read_to_string(s.path().join(TRUST_FILE)).unwrap();
+    assert!(text.contains(&now) && !text.contains(&first), "{text}");
+}
+
 #[test]
 fn request_trust_grants_a_mods_permissions_with_no_code() {
     let s = with_optional("ops-grant");
@@ -250,8 +279,12 @@ fn request_trust_grants_a_mods_permissions_with_no_code() {
     let p = profile::Profile::read(s.path()).unwrap();
     assert_eq!(p.entry("me/opt").unwrap().granted(), ["storage"], "the safe one in the profile");
     let t = profile::Trust::read(s.path()).unwrap();
-    assert_eq!(t.granted("me/opt"), ["memory.write"], "the unsafe one in the trust file");
-    assert_eq!(t.accepted("me/opt"), None, "no code to accept");
+    assert_eq!(
+        t.granted("me/opt", &profile::from_in(s.path(), "me/opt")),
+        ["memory.write"],
+        "the unsafe one in the trust file"
+    );
+    assert_eq!(t.accepted("me/opt", &profile::from_in(s.path(), "me/opt")), None, "no code to accept");
     assert!(events.iter().any(|e| matches!(e, Event::ProfileChanged { .. })));
 }
 
@@ -272,8 +305,8 @@ fn request_trust_grants_with_code_and_a_decline_writes_nothing() {
     let (r, _) = game(&b, "request_trust", json!({"id": "me/code", "permissions": ["memory.write"]}));
     assert_eq!(r.unwrap(), json!({"accepted": true}));
     let t = profile::Trust::read(s.path()).unwrap();
-    assert!(t.accepted("me/code").is_some(), "its code");
-    assert_eq!(t.granted("me/code"), ["memory.read", "memory.write"]);
+    assert!(t.accepted("me/code", &profile::from_in(s.path(), "me/code")).is_some(), "its code");
+    assert_eq!(t.granted("me/code", &profile::from_in(s.path(), "me/code")), ["memory.read", "memory.write"]);
 }
 
 #[test]
@@ -310,8 +343,8 @@ fn trust_code(b: &FakeBuilder, s: &Scratch) {
         profile::inspect(&f).unwrap().code_hash().unwrap()
     });
     let mut t = profile::Trust::read(dir).unwrap();
-    t.set("me/code", "accepted", &hash).unwrap();
-    t.set("me/code", "granted", r#"["memory.read"]"#).unwrap();
+    t.set("me/code", &profile::from_in(s.path(), "me/code"), "accepted", &hash).unwrap();
+    t.set("me/code", &profile::from_in(s.path(), "me/code"), "granted", r#"["memory.read"]"#).unwrap();
     t.write().unwrap();
 }
 

@@ -12,9 +12,11 @@
 //!   is the game folder, which the game cannot write, so it cannot rename `logs/` or `bug-reports/`; a folder in them it
 //!   swaps after that last check is its own to show (Windows: a folder's name holds no '.', so a swapped-in file is one
 //!   no program is bound to). One a second (`busy` sooner), a refused path or link counting too (`refused`).
-//! - `trust` `{"id": "<mod>", "key": "accepted" | "granted", "value": "<text>"}`: a change of the profile's
+//! - `trust` `{"id": "<mod>", "key": "accepted" | "granted" | "net", "value": "<text>"}`: a change of the profile's
 //!   `trust.json` kept only when it narrows what the file holds, a grant taken back (`api::loader::trust::record`,
-//!   the game's own rule), written in place under the profile's edit lock. Code accepted and an unsafe grant added are
+//!   the game's own rule), written in place under the profile's edit lock. The change is bound to the copy of the mod
+//!   the builder finds in the profile itself (its entry's `"from"`, `modtool::trust_from`), never one the game names:
+//!   no copy, `refused`. Code accepted and an unsafe grant added are
 //!   `refused`: the game may have been taken over. At most [`TRUST_MAX`] kept a run (`busy` after).
 //! - `perf_send` `{"path": "<a summary>"}`: a performance summary posted to the stamp's `perf_reports=` address (never
 //!   one the game names), with the system's curl (`crash::post`). The path is the builder's to check: a `.json` file of
@@ -253,8 +255,14 @@ fn issue_prefix(game: &Path) -> Option<String> {
 }
 
 impl GameOps {
-    /// `trust`: see the module's text. `profile` is the profile folder the game plays.
-    pub fn trust(&self, profile: &Path, args: &Value) -> Result<Value, OpError> {
+    /// `trust`: see the module's text. `profile` is the profile folder the game plays; `from_of` the builder's own
+    /// reading of a mod's copy there (its `"from"`, `None` none).
+    pub fn trust(
+        &self,
+        profile: &Path,
+        args: &Value,
+        from_of: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Value, OpError> {
         use api::loader::trust;
         let field = |k: &str| args.get(k).and_then(Value::as_str);
         let (Some(id), Some(key), Some(value)) = (field("id"), field("key"), field("value")) else {
@@ -283,7 +291,7 @@ impl GameOps {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(OpError::new("failed", format!("the trust file cannot be read ({e})"))),
         };
-        match trust::record(text.as_deref(), &trust::request(id, key, value)) {
+        match trust::record(text.as_deref(), &trust::request(id, key, value), from_of) {
             Ok((_, _, out)) => {
                 // (in place: the file stays the one the game's start named)
                 launcher_profile::write_in_place(&path, out.as_bytes())
@@ -909,17 +917,25 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("build-driver-trust-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let had = api::loader::trust::edit(None, "mooki/x", "granted", "[\"memory.read\",\"memory.write\"]").unwrap();
+        let from = format!("content:sha256:{}", "1".repeat(64));
+        let had =
+            api::loader::trust::edit(None, "mooki/x", &from, "granted", "[\"memory.read\",\"memory.write\"]").unwrap();
         std::fs::write(dir.join("trust.json"), &had).unwrap();
         let b = GameOps::default();
+        let of = |_: &str| Some(from.clone());
         let ask = |v: &str| json!({"id": "mooki/x", "key": "granted", "value": v});
-        b.trust(&dir, &ask("[\"memory.read\"]")).expect("a narrowing is kept");
+        // (B6: the copy the builder finds is another, or none: the old copy's entry is not this one's to narrow)
+        let other = |_: &str| Some(format!("content:sha256:{}", "2".repeat(64)));
+        assert_eq!(b.trust(&dir, &ask("[\"memory.read\"]"), &other).unwrap_err().code, "refused");
+        assert_eq!(b.trust(&dir, &ask("[]"), &|_| None).unwrap_err().code, "refused", "no copy in the profile");
+        assert_eq!(std::fs::read_to_string(dir.join("trust.json")).unwrap(), had, "left as it was");
+        b.trust(&dir, &ask("[\"memory.read\"]"), &of).expect("a narrowing is kept");
         let now = std::fs::read_to_string(dir.join("trust.json")).unwrap();
-        assert!(now.contains("memory.read") && !now.contains("memory.write"), "{now}");
-        assert_eq!(b.trust(&dir, &ask("[\"hooks.unsafe\"]")).unwrap_err().code, "refused");
+        assert!(now.contains("memory.read") && !now.contains("memory.write") && now.contains(&from), "{now}");
+        assert_eq!(b.trust(&dir, &ask("[\"hooks.unsafe\"]"), &of).unwrap_err().code, "refused");
         let code = json!({"id": "mooki/x", "key": "accepted", "value": format!("sha256:{}", "a".repeat(64))});
-        assert_eq!(b.trust(&dir, &code).unwrap_err().code, "refused", "code is never accepted");
-        assert_eq!(b.trust(&dir, &json!({"id": "mooki/x"})).unwrap_err().code, "bad_args");
+        assert_eq!(b.trust(&dir, &code, &of).unwrap_err().code, "refused", "code is never accepted");
+        assert_eq!(b.trust(&dir, &json!({"id": "mooki/x"}), &of).unwrap_err().code, "bad_args");
         assert!(!dir.join(launcher_profile::EDIT_LOCK).exists(), "the lock is let go");
         let _ = std::fs::remove_dir_all(&dir);
     }

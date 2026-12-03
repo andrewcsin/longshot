@@ -83,33 +83,51 @@ fn the_stamp_is_the_profiles_mods_and_trust() {
     let d = scratch("stamp");
     let l = Layout::new(&d);
     let found = [manifest("a/one", "sha256:1"), manifest("a/two", "sha256:2")];
+    let from = [("a/one".to_owned(), "content:one".to_owned()), ("a/two".to_owned(), "content:two".to_owned())];
     let put_trust = |accepted: &[(&str, &str)]| {
-        let mods: Vec<String> =
-            accepted.iter().map(|(i, h)| format!("{{\"id\": \"{i}\", \"accepted\": \"{h}\"}}")).collect();
+        let mods: Vec<String> = accepted
+            .iter()
+            .map(|(i, h)| {
+                let f = from.iter().find(|(id, _)| id == i).map_or("", |(_, f)| f.as_str());
+                format!("{{\"id\": \"{i}\", \"from\": \"{f}\", \"accepted\": \"{h}\"}}")
+            })
+            .collect();
         std::fs::write(trust(&l), format!("{{\"mods\": [{}]}}", mods.join(", "))).unwrap();
     };
     let ids = |s: &mods_stamp::Stamp| s.mods.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
     // (no trust file: nothing accepted, whatever the caller said)
-    assert!(stamp(&l, &found, &[]).mods.is_empty());
+    assert!(stamp(&l, &found, &from, &[]).mods.is_empty());
     put_trust(&[("a/one", "sha256:1"), ("a/two", "sha256:2")]);
     let mut p = Profile::new();
     p.set_mods(&[ModEntry::new("a/two", true), ModEntry::new("a/one", true)]);
     p.write(&l.file()).unwrap();
-    let both = stamp(&l, &found, &[]);
+    let both = stamp(&l, &found, &from, &[]);
     assert_eq!(ids(&both), ["a/two", "a/one"], "the profile's order");
     // (the same as mods-stamp's own of the same facts)
     let list = vec![("a/two".to_owned(), true), ("a/one".to_owned(), true)];
     assert_eq!(both, mods_stamp::stamp(&found, mods_stamp::Choices { list: &list, switches: &[], broken: false }));
     // (a code no longer accepted as it is: out, and the trust's hash changes)
     put_trust(&[("a/one", "sha256:1"), ("a/two", "sha256:old")]);
-    let one = stamp(&l, &found, &[]);
+    let one = stamp(&l, &found, &from, &[]);
     assert_eq!(ids(&one), ["a/one"]);
     assert_ne!(one.trust, both.trust);
     assert_eq!(mods_stamp::compare(&both, &one), [mods_stamp::Change::Removed("a/two".into())]);
     // (a profile.json or trust file that cannot be read: no manifest mod's code)
     std::fs::write(trust(&l), "not json").unwrap();
-    assert!(stamp(&l, &found, &[]).mods.is_empty());
+    assert!(stamp(&l, &found, &from, &[]).mods.is_empty());
     put_trust(&[("a/one", "sha256:1")]);
     std::fs::write(l.file(), "{\"v\": 1, \"mods\": 3}").unwrap();
-    assert!(stamp(&l, &found, &[]).mods.is_empty());
+    assert!(stamp(&l, &found, &from, &[]).mods.is_empty());
+    // (an entry of another copy of the id, or of none: it counts for nothing)
+    std::fs::write(l.file(), "{\"v\": 1, \"mods\": []}").unwrap();
+    put_trust(&[("a/one", "sha256:1")]);
+    assert!(stamp(&l, &found, &from, &[]).mods.iter().any(|m| m.id == "a/one"), "this copy's yes");
+    std::fs::write(
+        trust(&l),
+        "{\"mods\": [{\"id\": \"a/one\", \"from\": \"content:other\", \"accepted\": \"sha256:1\"}]}",
+    )
+    .unwrap();
+    assert!(stamp(&l, &found, &from, &[]).mods.iter().all(|m| m.id != "a/one"), "another copy's yes");
+    std::fs::write(trust(&l), "{\"mods\": [{\"id\": \"a/one\", \"accepted\": \"sha256:1\"}]}").unwrap();
+    assert!(stamp(&l, &found, &from, &[]).mods.iter().all(|m| m.id != "a/one"), "a yes bound to no copy");
 }

@@ -1187,7 +1187,8 @@ mod tests {
         std::fs::write(m.join("exefs/E0.ips"), b"PATCHEOF").unwrap();
         assert_eq!(mods_stamp(&prof), None, "its code not accepted: not taken");
         let hash = game_files::code_mods::code_hash(&[("exefs/E0.ips".to_owned(), b"PATCHEOF".to_vec())]);
-        let trust = format!(r#"{{"mods": [{{"id": "x/code", "accepted": "{hash}"}}]}}"#);
+        let from = ::code_mods::from_content(&::code_mods::InTree { tree: &::code_mods::Fs, dir: &m });
+        let trust = format!(r#"{{"mods": [{{"id": "x/code", "from": "{from}", "accepted": "{hash}"}}]}}"#);
         std::fs::write(prof.join("trust.json"), trust).unwrap();
         let on = mods_stamp(&prof).expect("an accepted manifest mod's patch: a build of its own");
         assert_eq!(on.len(), 16);

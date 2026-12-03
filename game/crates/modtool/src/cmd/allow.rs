@@ -88,7 +88,7 @@ mod tests {
         let (r, text) = b.run(&["allow", "me/code", "--grant", "storage"]);
         assert!(r.is_ok(), "{text}");
         let t = crate::profile::Trust::read(s.path()).expect("trust");
-        assert_eq!(t.granted("me/code"), ["memory.read"]);
+        assert_eq!(t.granted("me/code", &crate::profile::from_in(s.path(), "me/code")), ["memory.read"]);
         let p = crate::profile::Profile::read(s.path()).expect("profile");
         assert_eq!(p.entry("me/code").expect("entry").granted(), ["storage"]);
         let (r, _) = b.run(&["allow", "me/nope"]);
@@ -112,8 +112,8 @@ mod tests {
         assert!(r.is_ok(), "{text}");
         assert!(b.asked.borrow().is_empty(), "no window");
         let t = crate::profile::Trust::read(s.path()).expect("trust");
-        assert!(t.accepted("me/code").is_some());
-        assert_eq!(t.granted("me/code"), ["memory.read"]);
+        assert!(t.accepted("me/code", &crate::profile::from_in(s.path(), "me/code")).is_some());
+        assert_eq!(t.granted("me/code", &crate::profile::from_in(s.path(), "me/code")), ["memory.read"]);
         let p = crate::profile::Profile::read(s.path()).expect("profile");
         assert_eq!(p.entry("me/code").expect("entry").granted(), ["storage"]);
     }

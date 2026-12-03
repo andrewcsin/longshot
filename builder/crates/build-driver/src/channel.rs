@@ -628,7 +628,9 @@ pub fn serve_with(
                 shared.send(&r.line(Some(id)));
             }
             "trust" => {
-                let r = Reply::of(shared.ops.trust(&shared.cfg.profile, &args));
+                // (bound to the copy the builder finds itself, never one the game names)
+                let from_of = |id: &str| mod_from(&shared, id);
+                let r = Reply::of(shared.ops.trust(&shared.cfg.profile, &args, &from_of));
                 shared.send(&r.line(Some(id)));
             }
             "mods_watch" => {
@@ -976,10 +978,37 @@ fn set_mods_reply(shared: &Shared, args: &Value) -> Reply {
     Reply::Ok(json!({}))
 }
 
+/// A tool's context for the builder's own reading of the profile's mods (`modtool`), with nothing to play or confirm.
+fn mods_reading<R>(c: &crate::channel::Config, f: impl FnOnce(&modtool::BuilderCx<'_>) -> R) -> R {
+    let play = |_: modtool::PlayRequest| ExitCode::FAILURE;
+    let no = |_: &modtool::Confirmation| false;
+    let cx = modtool::BuilderCx {
+        profile_dir: Some(c.profile.clone()),
+        game_input: None,
+        version_dir: Some(c.version.clone()).filter(|v| v.is_dir()),
+        cache_dir: c.cache.clone(),
+        output: modtool::OutputMode::Text,
+        play: &play,
+        confirm: &no,
+    };
+    f(&cx)
+}
+
+/// The `"from"` of the profile's copy of `id` as the builder reads it itself (`modtool::trust_from`, the builder's own
+/// copy of the list), `None` when the profile has none: what its changes of the trust file are bound to.
+fn mod_from(s: &Arc<Shared>, id: &str) -> Option<String> {
+    let list = s.mods_list.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    mods_reading(&s.cfg, |cx| modtool::trust_from(cx, list, id))
+}
+
 /// The network permissions (`net:*`, `net.lan`, `net:<origin>`) `id`'s manifest requires that the trust file's
-/// `"net"` does not confirm yet.
-pub(crate) fn net_unconfirmed(manifest: &api::manifest::ModManifest, trust_text: Option<&[u8]>) -> Vec<String> {
-    let have = api::loader::trust::net_confirmed(trust_text, &manifest.id);
+/// `"net"` for its copy `from` does not confirm yet.
+pub(crate) fn net_unconfirmed(
+    manifest: &api::manifest::ModManifest,
+    from: &str,
+    trust_text: Option<&[u8]>,
+) -> Vec<String> {
+    let have = api::loader::trust::net_confirmed(trust_text, &manifest.id, from);
     let mut out: Vec<String> = Vec::new();
     for p in &manifest.permissions {
         let t = p.to_string();
@@ -990,16 +1019,17 @@ pub(crate) fn net_unconfirmed(manifest: &api::manifest::ModManifest, trust_text:
     out
 }
 
-/// The trust file's `"net"` for `id` with `more` added (the player's yes in the builder's window), as its new text.
-pub(crate) fn net_confirm_text(trust_text: Option<&[u8]>, id: &str, more: &[String]) -> Option<String> {
-    let mut all = api::loader::trust::net_confirmed(trust_text, id);
+/// The trust file's `"net"` for `id`'s copy `from` with `more` added (the player's yes in the builder's window), as
+/// its new text (another copy's entry of the id started again).
+pub(crate) fn net_confirm_text(trust_text: Option<&[u8]>, id: &str, from: &str, more: &[String]) -> Option<String> {
+    let mut all = api::loader::trust::net_confirmed(trust_text, id, from);
     for m in more {
         if !all.contains(m) {
             all.push(m.clone());
         }
     }
     let value = serde_json::to_string(&all).ok()?;
-    api::loader::trust::edit(trust_text, id, "net", &value).ok()
+    api::loader::trust::edit(trust_text, id, from, "net", &value).ok()
 }
 
 /// After the game's `set_mods`: each mod it switched on (off or not named in the builder's copy before) is queued for
@@ -1039,23 +1069,13 @@ fn net_ask_one(s: &Arc<Shared>, id: &str) -> crate::net_ask::Answer {
     use crate::net_ask::Answer;
     let c = &s.cfg;
     let trust = api::loader::trust::path(&c.profile);
-    let play = |_: modtool::PlayRequest| ExitCode::FAILURE;
-    let no = |_: &modtool::Confirmation| false;
-    let cx = modtool::BuilderCx {
-        profile_dir: Some(c.profile.clone()),
-        game_input: None,
-        version_dir: Some(c.version.clone()).filter(|v| v.is_dir()),
-        cache_dir: c.cache.clone(),
-        output: modtool::OutputMode::Text,
-        play: &play,
-        confirm: &no,
-    };
     let list = s.mods_list.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-    let Some(m) = modtool::loading_mods(&cx, Vec::new(), list).into_iter().find(|(i, _)| i == id).and_then(|(_, m)| m)
-    else {
+    let loading = mods_reading(c, |cx| modtool::loading_mods(cx, Vec::new(), list));
+    // (the yes is bound to the copy the builder read itself: its "from")
+    let Some((m, from)) = loading.into_iter().find(|l| l.id == id).and_then(|l| Some((l.manifest?, l.from?))) else {
         return Answer::Nothing;
     };
-    let need = net_unconfirmed(&m, std::fs::read(&trust).ok().as_deref());
+    let need = net_unconfirmed(&m, &from, std::fs::read(&trust).ok().as_deref());
     if need.is_empty() {
         return Answer::Nothing;
     }
@@ -1076,7 +1096,7 @@ fn net_ask_one(s: &Arc<Shared>, id: &str) -> crate::net_ask::Answer {
     }
     let _lock = launcher_profile::EditGuard::take(&c.profile, EDIT_WAIT);
     let text = std::fs::read(&trust).ok();
-    if let Some(out) = net_confirm_text(text.as_deref(), id, &need)
+    if let Some(out) = net_confirm_text(text.as_deref(), id, &from, &need)
         && launcher_profile::write_in_place(&trust, out.as_bytes()).is_ok()
         && let Some(b) = s.net_bounds.get()
     {

@@ -82,7 +82,8 @@ type, and no host code runs from a mod.
   there are kept, in their places, and the file is never put aside. Files of 1 MB or more are refused. No `mods.json`
   (nor `longshot_mods.txt`, the list of builds before it) is read, and the builder reads the profile it was given.
 - **The trust file.** The profile's `trust.json` is the only one ([the sandbox](sandbox.md#the-trust-file)): the code
-  a player accepted and the unsafe tier's grants. A run without a profile has none.
+  a player accepted and the unsafe tier's grants, each entry counting only for the copy of the mod its `"from"` names
+  ([the trust file](sandbox.md#the-trust-file)). A run without a profile has none.
 - **Lookup.** Paths are matched with `/` and lower case. Two files in one mod that differ only by case: which wins is
   not defined.
 - **Links.** Inside a mod, links to folders (including a linked `romfs`) are not followed; links to files are. Finding

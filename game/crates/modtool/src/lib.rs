@@ -32,7 +32,7 @@ pub mod media;
 mod moddir;
 pub mod modhook;
 mod mods_state;
-pub use mods_state::loading_mods;
+pub use mods_state::{LoadingMod, loading_mods, trust_from};
 mod native;
 pub mod net;
 pub mod ops;

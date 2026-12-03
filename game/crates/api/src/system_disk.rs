@@ -167,6 +167,10 @@ impl Disk for SystemDisk {
         }
     }
 
+    fn pin_source(&self, path: &Path) -> Option<String> {
+        if self.at(path).is_some() { None } else { self.inner.pin_source(path) }
+    }
+
     // (the embedded files are the program's: nothing under the root is written, moved or removed)
     fn write_atomic(&self, path: &Path, data: &[u8]) -> bool {
         self.at(path).is_none() && self.inner.write_atomic(path, data)

@@ -43,6 +43,9 @@ What that means, plainly:
 - **A yes to the unsafe tier lasts the run.** The grants are kept in the profile's `trust.json`, which the confined game may read
   and never write: the game cannot grant itself the unsafe tier for a later start. A grant you take back is kept (the
   builder writes it); one you give lasts until the game closes, and you are asked again at the next start.
+- **A yes is for the copy you said it to.** A mod from a mod source is the source's and its id's; a mod you added by
+  hand is its `mod.toml`, its scripts and its `sites.toml` as they were. Another mod installed with the same id, the
+  same mod from another source, or a change to those files is asked about again.
 
 A mod with **its own hook sites** (a `sites.toml` in its folder) changes the game's code, like an ExeFS patch:
 

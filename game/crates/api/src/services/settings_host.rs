@@ -173,8 +173,11 @@ fn generation_of(rows: &[MenuRow]) -> u64 {
         l.hash(&mut h);
         h.finish()
     });
-    // (a whole number JavaScript holds exactly: below 2^53)
-    (caps.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ h ^ lang.rotate_left(17)) & ((1 << 53) - 1) | 1
+    // (hashed together, then cut to a whole number JavaScript holds exactly, below 2^53: the cut alone would drop a
+    // change in the high bits, where the renderer's generation holds the later capabilities, DLSS 5's among them)
+    let mut all = std::collections::hash_map::DefaultHasher::new();
+    (caps, h, lang).hash(&mut all);
+    all.finish() & ((1 << 53) - 1) | 1
 }
 
 /// The renderer's capabilities' generation plus 1 (0: none yet), asked of the renderer at most every

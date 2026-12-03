@@ -814,6 +814,9 @@ pub unsafe extern "C" fn game_builder_message_box(
     }
 }
 
+/// How long `clip_cursor` waits for the builder's answer, on the window's thread.
+const CLIP_WAIT: Duration = Duration::from_secs(1);
+
 /// The builder's `clip_cursor` (build_driver::channel, build_core::cursor_clip): the cursor held in the game's window
 /// in front (`on` not 0), or the builder's clip let go, for a confined game whose own `ClipCursor` Windows refuses
 /// (an AppContainer has no `WINSTA_WRITEATTRIBUTES`): 1 held, 0 not (let go, or refused: the log says why), -1 when
@@ -825,7 +828,9 @@ pub extern "C" fn game_builder_clip_cursor(on: core::ffi::c_int) -> core::ffi::c
     if !l.serves("clip_cursor") {
         return -1;
     }
-    match l.call("clip_cursor", json!({ "on": on != 0 })) {
+    // (a second at most: the window's thread waits, and a late answer changes nothing the game keeps: it lets go
+    // whenever it asked, and the builder lets go only its own clip)
+    match l.call_for("clip_cursor", json!({ "on": on != 0 }), CLIP_WAIT) {
         Ok(r) => core::ffi::c_int::from(r.get("held").and_then(Value::as_bool).unwrap_or(false)),
         Err(r) => {
             host_sys::log::info(&format!("cursor: not held by the builder ({}: {})", r.code, r.text));

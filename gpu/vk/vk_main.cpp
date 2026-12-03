@@ -2367,6 +2367,12 @@ const MkwVkRenderer* mkwvk_init(const MkwVkHost* h) {
     }
 }
 /// mkwvk_init's work, behind its catch
+#if defined(__linux__)
+// (the module's own copies of host/hos_file_linux.c and host/posix/win32_posix.c: their ways to the builder)
+extern "C" int (*hos_file_renderer_broker)(int op, uint32_t flags, uint32_t mode, const char* path, const char* path2,
+                                           int* err, int* fd);
+extern "C" int (*hos_posix_message_box)(const char* title, const char* text);
+#endif
 static const MkwVkRenderer* init_body(const MkwVkHost* h) {
     using namespace mkwvk;
     if (!h) return nullptr;
@@ -2377,6 +2383,14 @@ static const MkwVkRenderer* init_body(const MkwVkHost* h) {
     }
     host_storage = *h;
     host = &host_storage;
+    // (version 90: the game's path and the builder's brokers from the table, never looked up in the executable by name)
+    if (host->game_path) {
+        if (const char* p = host->game_path()) host_game_module = p;
+    }
+#if defined(__linux__)
+    hos_file_renderer_broker = host->builder_file_fd;
+    hos_posix_message_box = host->builder_message_box;
+#endif
     i18n::played_language = host->game_language;   // (the language the game plays in, as the host chose it)
     std::set_new_handler(new_refused);   // (a refused C++ allocation waits, then says out of memory)
     // (a C++ exception out of the renderer: said with its type and what(), then out of memory or the FATAL line: cxx_escape.h)

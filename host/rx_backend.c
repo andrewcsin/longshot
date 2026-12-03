@@ -14,6 +14,7 @@
 #include <string.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "hos_paths.h"   /* (hos_game_path_a: MkwVkHost.game_path) */
 
 #include "../gpu/vk/vk_api.h"
 #include "../gpu/vk/dlss_math.h"
@@ -591,7 +592,38 @@ static uintptr_t host_vulkan_loader_proc(void) {
 }
 #endif
 
+/* (version 90) the guest window's memfd (hos_main.c's, Linux; -1 anonymous memory or Windows) and the game's executable
+   path (host/hos_paths.h's rule, UTF-8, made once) for the renderer, which looked both up in the executable by name before */
+#if !defined(_WIN32) && !defined(A64_MEM_ZERO)
+int hos_posix_guest_memfd(void);
+static int host_guest_memfd(void) { return hos_posix_guest_memfd(); }
+#else
+static int host_guest_memfd(void) { return -1; }
+#endif
+static const char *host_game_path(void) {
+    static char path[HOS_PATH_CAP];
+    static volatile LONG made;
+    if (!InterlockedCompareExchange(&made, 0, 0)) {
+        static SRWLOCK lk = SRWLOCK_INIT;
+        AcquireSRWLockExclusive(&lk);
+        if (!made) {
+            const DWORD n = hos_game_path_a(path, sizeof path);
+            if (!n || n >= sizeof path) path[0] = 0;
+            InterlockedExchange(&made, 1);
+        }
+        ReleaseSRWLockExclusive(&lk);
+    }
+    return path;
+}
+
 const char *hos_game_language_chosen(void);   /* (host/nn_applet.c, host/game_host.h) */
+/* (the renderer's file broker: the game side's client on Linux, game/game.h; none on Windows, where the renderer's file
+   layer is the executable's own. One initializer line: tests/vk_host_members.py reads the table as text) */
+#ifdef __linux__
+#define HOST_BUILDER_FILE_FD game_builder_file_fd
+#else
+#define HOST_BUILDER_FILE_FD NULL
+#endif
 static const MkwVkHost vk_host = {
     .version = MKWVK_API_VERSION,
     .log = host_log,
@@ -700,6 +732,10 @@ static const MkwVkHost vk_host = {
     .game_settings = game_settings,   /* (version 89: the settings, read before mkwvk_init reads any of them) */
     .game_settings_at_start = game_settings_at_start,
     .sprint_layout = hos_sprint_layout,
+    .guest_memfd = host_guest_memfd,
+    .game_path = host_game_path,
+    .builder_file_fd = HOST_BUILDER_FILE_FD,
+    .builder_message_box = game_builder_message_box,
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

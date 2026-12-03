@@ -29,7 +29,17 @@ STAND_INS = r'''
 static const LsSettings* taken_now = nullptr;
 static const LsSettings* taken_start = nullptr;
 static int seen = -1;   // (what load_global found: 1 the settings, 0 none)
+#include <cstdint>
+#include <string>
+#if defined(__linux__)
+// (version 90: the module's ways to the builder, which init_body sets from the table)
+extern "C" int (*hos_file_renderer_broker)(int, uint32_t, uint32_t, const char*, const char*, int*, int*);
+extern "C" int (*hos_posix_message_box)(const char*, const char*);
+int (*hos_file_renderer_broker)(int, uint32_t, uint32_t, const char*, const char*, int*, int*) = nullptr;
+int (*hos_posix_message_box)(const char*, const char*) = nullptr;
+#endif
 namespace mkwvk {
+std::string host_game_module;   // (vk_paths.h's: the game's path, version 90)
 const MkwVkHost* host;
 static MkwVkHost host_storage;
 namespace i18n { const char* (*played_language)(void); }

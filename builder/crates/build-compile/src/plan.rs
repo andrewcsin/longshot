@@ -844,17 +844,20 @@ fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String]) -> Result<()>
     }
     let posix = l.r("host/posix");
     if linux {
-        // (the module's own copy of the Win32 calls on POSIX)
+        // (the module's own copy of the Win32 calls on POSIX: HOS_POSIX_RENDERER, it reaches the executable only through
+        // MkwVkHost, never by a symbol's name)
         let mut f = [tc.target.clone(), tc.cpu.clone()].concat();
         f.extend(s(&["-fPIC", "-O2", "-g0", "-Wno-everything", "-D_GNU_SOURCE"]));
         f.push(inc(&posix));
+        let mut fw = f.clone();
+        fw.push("-DHOS_POSIX_RENDERER".into());
         p.units.push(vu(
             "win32_posix.c".into(),
             Kind::Tree,
             cc,
             posix.join("win32_posix.c"),
             "vk_posix_win32_posix.o".into(),
-            f.clone(),
+            fw,
             false,
         ));
         // (and of the confined game's file layer, its functions the module's own: the link wraps its file calls)

@@ -465,6 +465,15 @@ typedef struct MkwVkHost {
     /* (version 90) the Sprint row's controls laid out for it on (1) or off (0), the whole update one call under the
        host's input lock (host/nn_hid.c hos_sprint_layout): Shift and the left stick's press where they are the defaults' */
     void (*sprint_layout)(int on);
+    /* (version 90) what the renderer found by name in the executable before (dlsym, weak symbols), now in the table: the
+       guest window's memfd (-1 none: anonymous memory, Windows), the game's executable path, UTF-8, as host/hos_paths.h
+       hos_game_path_a gives it ("" not known: the renderer's own GetModuleFileName then), the builder's file broker for the
+       renderer's copy of host/hos_file_linux.c (game/game.h game_builder_file_fd; null: Windows, or no game side) and the
+       builder's message box for its copy of host/posix/win32_posix.c (game_builder_message_box; null none) */
+    int (*guest_memfd)(void);
+    const char *(*game_path)(void);
+    int (*builder_file_fd)(int op, uint32_t flags, uint32_t mode, const char *path, const char *path2, int *err, int *fd);
+    int (*builder_message_box)(const char *title, const char *text);
 } MkwVkHost;
 
 /* One completed temporal-upscale sample; all zero while inactive. */

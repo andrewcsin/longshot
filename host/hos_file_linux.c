@@ -37,10 +37,13 @@
 #include <pthread.h>
 #include "../game/game.h"
 
-/* (the renderer's module, its own copy: the executable's client, found when the module loads (HOS_FILE_RENDERER,
-   build-compile's plan.rs). The executable's link needs it: a strong reference there) */
+/* (the renderer's module, its own copy (HOS_FILE_RENDERER, build-compile's plan.rs): the executable's client through
+   MkwVkHost.builder_file_fd, which mkwvk_init sets (gpu/vk/vk_main.cpp; version 90), never the executable's symbol by
+   name; null before then or without a game side. The executable's link needs it: a strong reference there) */
 #ifdef HOS_FILE_RENDERER
-#pragma weak game_builder_file_fd
+int (*hos_file_renderer_broker)(int op, uint32_t flags, uint32_t mode, const char *path, const char *path2, int *err,
+                                int *fd);
+#define game_builder_file_fd hos_file_renderer_broker
 #endif
 
 /* (the system's own call. The renderer's copy: __real_<name>, which its link's --wrap points at the system's. The
@@ -226,7 +229,7 @@ static int ask(int op, uint32_t flags, uint32_t mode, int dirfd, const char *pat
                int *fd) {
     *fd = -1;
 #ifdef HOS_FILE_RENDERER
-    if (!&game_builder_file_fd) return -1;   /* (the module loaded by something that is not the game) */
+    if (!hos_file_renderer_broker) return -1;   /* (the module loaded by something that is not the game) */
 #endif
     char *a = malloc(PATH_MAX * 2);
     char *b = a ? a + PATH_MAX : NULL;

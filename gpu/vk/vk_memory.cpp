@@ -367,9 +367,8 @@ bool import_dma_buf(uint64_t lo, uint64_t hi, Pool& p) {
     static uint64_t piece = 0;
     if (dmabuf_memfd == -2) {
         dmabuf_memfd = -1;
-        typedef int (*MemfdFn)(void);
-        const MemfdFn fn = env_on("RX_VK_NO_DMABUF") ? nullptr : (MemfdFn)dlsym(RTLD_DEFAULT, "hos_posix_guest_memfd");
-        const int fd = fn ? fn() : -1;
+        const bool asked = !env_on("RX_VK_NO_DMABUF") && host->guest_memfd;   // (MkwVkHost.guest_memfd, version 90)
+        const int fd = asked ? host->guest_memfd() : -1;
         // (NVIDIA's driver offers a dma-buf of the window two memory types, host visible and coherent (dma_buf_memory's choice)
         // and one with no flags, and refuses the first: VK_ERROR_OUT_OF_DEVICE_MEMORY for every pool, the sparse ones unbound,
         // and its kernel module logs "NVRM: memMap_IMPL: CPU mapping not supported for addressSpace: 0x1" at each start. Every
@@ -389,7 +388,7 @@ bool import_dma_buf(uint64_t lo, uint64_t hi, Pool& p) {
             piece = dmabuf_limit;
             if (const int32_t mb = settings_start().dmabuf_piece_mb; mb > 0) piece = std::min<uint64_t>(piece, (uint64_t)mb << 20);
         }
-        logf("vk: guest memory as dma-bufs: %s", dmabuf_memfd >= 0 ? "yes" : !fn ? "no (no memfd window, or RX_VK_NO_DMABUF)"
+        logf("vk: guest memory as dma-bufs: %s", dmabuf_memfd >= 0 ? "yes" : !asked ? "no (no memfd window, or RX_VK_NO_DMABUF)"
                  : fd < 0 ? "no (the window is anonymous memory)" : !dev.dma_buf_import ? "no (VK_EXT_external_memory_dma_buf)"
                  : nvidia ? "no (NVIDIA's driver refuses them: host pointers)" : "no (/dev/udmabuf cannot be opened)");
         if (dmabuf_memfd >= 0)

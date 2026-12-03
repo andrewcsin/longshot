@@ -508,8 +508,34 @@ def cmd_vk(a):
         bad = [l for l in nm.stdout.splitlines() if not l.lstrip().startswith("w ")]
         if bad:
             die("longshot_vk.so has undefined mkwvk symbols:\n" + "\n".join(bad))
+        # (and none of the executable's: the renderer reaches the host through MkwVkHost alone, MKWVK_API_VERSION 90)
+        nm = subprocess.run(["nm", "-D", "--undefined-only", so], capture_output=True, text=True)
+        host = host_symbols(nm.stdout)
+        if host:
+            die("longshot_vk.so reaches the executable by name, not through MkwVkHost:\n" + "\n".join(host))
     say("renderer: %s (symbols checked)" % so)
     return 0
+
+
+# (undefined names a Linux renderer may have that are not the executable's: the toolchain's weak hooks and the module's own
+# thread-local wrappers; every library symbol carries its version, name@LIB)
+TOOLCHAIN_UNDEFINED = ("_ITM_", "__gmon_start__", "_ZTH", "_ZGTt", "__cxa_", "_Jv_RegisterClasses", "__register_frame_info",
+                       "__deregister_frame_info")
+
+
+def host_symbols(nm_text):
+    """The undefined symbols in `nm -D --undefined-only`'s text that only the executable can give: no library version, not
+    the toolchain's own (weak ones too: a weak reference finds the executable's as well)"""
+    out = []
+    for line in nm_text.splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        name = parts[-1]
+        if "@" in name or name.startswith(TOOLCHAIN_UNDEFINED):
+            continue
+        out.append(name)
+    return out
 
 
 def dll_exports(text):

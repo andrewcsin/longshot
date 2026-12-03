@@ -23,6 +23,7 @@
 #include "scene_format.h"   /* (the scene's light in RGBA16F with PsychoV35) */
 #include "../gpu/render/rx_nvn.h"
 #include "../gpu/render/render_arena.h"   /* (recordings, texture copies and page tables: what records point at) */
+#include "../gpu/render/render_arena_lookup.h"   /* (the page tables read without a lock) */
 #include "../gpu/vk/vk_api.h"
 #include "../game/game.h"   /* (game_prompts_pool, game_prompts_pool_gone: the Button prompts system mod's events) */
 #include "game_settings.h"   /* (HOS_SETTING_START: system/host-settings' nvn_rec_shift, shadow_bucket) */
@@ -114,51 +115,8 @@ static void vmap_write_begin(void) {   /* (vmap_lock held exclusively) */
     __atomic_thread_fence(__ATOMIC_RELEASE);   /* (odd before any entry or page changes) */
 }
 static void vmap_write_end(void) { __atomic_store_n(&RENDER_ARENA->gen, RENDER_ARENA->gen + 1, __ATOMIC_RELEASE); }
-static uint64_t vmap_read_begin(void) {
-    for (;;) {
-        const uint64_t g = __atomic_load_n(&RENDER_ARENA->gen, __ATOMIC_ACQUIRE);
-        if (!(g & 1)) return g;
-        YieldProcessor();
-    }
-}
-static int vmap_read_changed(uint64_t g) {
-    __atomic_thread_fence(__ATOMIC_ACQUIRE);
-    return __atomic_load_n(&RENDER_ARENA->gen, __ATOMIC_RELAXED) != g;
-}
-#define VLOAD(x) __atomic_load_n(&(x), __ATOMIC_RELAXED)
-/* whether n bytes at off from the arena's base lie in what it handed out */
-static int vmap_in_arena(uint64_t off, uint64_t n) {
-    const uint64_t top = __atomic_load_n(&RENDER_ARENA->top, __ATOMIC_ACQUIRE);
-    return off >= RENDER_ARENA_HEAD && off <= top && n <= top - off;
-}
-/* (inside a read) the live map holding gpu, read once into *m, its arrays checked to lie in the arena; 0: none */
-static int vmap_entry(uint64_t gpu, render_arena_vmap *m) {
-    static _Thread_local uint64_t last;   /* (the entry found last, + 1: most lookups ask the same pool again) */
-    const render_arena_vmap *t = VMAP_TABLE;
-    uint64_t n = __atomic_load_n(&RENDER_ARENA->count, __ATOMIC_ACQUIRE), i = last - 1;
-    if (n > RENDER_ARENA_VMAPS) n = RENDER_ARENA_VMAPS;
-    if (!(i < n && gpu - VLOAD(t[i].gpu) < VLOAD(t[i].size))) {
-        uint64_t lo = 0, hi = n;   /* (the first entry past gpu) */
-        while (lo < hi) {
-            const uint64_t mid = lo + (hi - lo) / 2;
-            if (VLOAD(t[mid].gpu) <= gpu) lo = mid + 1;
-            else hi = mid;
-        }
-        if (!lo) return 0;
-        last = i = lo, i--;
-    }
-    m->gpu = VLOAD(t[i].gpu), m->size = VLOAD(t[i].size), m->page_off = VLOAD(t[i].page_off);
-    m->run_off = VLOAD(t[i].run_off), m->live = VLOAD(t[i].live);
-    const uint64_t pages = m->size / VPAGE;
-    return m->live && gpu - m->gpu < m->size && !(m->size % VPAGE) && pages && pages < VBASE / VPAGE && vmap_in_arena(m->page_off, pages * 8) &&
-           vmap_in_arena(m->run_off, pages * 4);
-}
-#define VMAP_PAGE(m, i) VLOAD(((const uint64_t *)(uintptr_t)(RENDER_ARENA_BASE + (m)->page_off))[i])
-#define VMAP_RUN(m, i) VLOAD(((const uint32_t *)(uintptr_t)(RENDER_ARENA_BASE + (m)->run_off))[i])
-/* a guest page a map names, 0 unless the whole 64 KiB page lies in the guest window */
-static uint64_t vmap_guest_page(uint64_t p) {
-    return p >= HOS_SYSTEM_BASE && p < HOS_SPACE_END && VPAGE <= HOS_SPACE_END - p && !(p % VPAGE) ? p : 0;
-}
+/* (the readers: gpu/render/render_arena_lookup.h, which the renderer's own process compiles too) */
+_Static_assert(VPAGE == RA_VPAGE && VBASE == RA_VBASE, "one virtual page size and base for both readers");
 
 /* (writers, vmap_lock held) the live map that starts at gpu */
 static int vmap_index(uint64_t gpu, uint64_t *at) {
@@ -240,9 +198,9 @@ static int pool_vmap(const nvn_pool *o, vmap_ref *r) {
     render_arena_vmap m;
     int found;
     for (;;) {
-        const uint64_t g = vmap_read_begin();
-        found = vmap_entry(o->gpu, &m);
-        if (!vmap_read_changed(g)) break;
+        const uint64_t g = ra_read_begin();
+        found = ra_vmap_entry(o->gpu, &m);
+        if (!ra_read_changed(g)) break;
     }
     if (!found || m.gpu != o->gpu) return 0;
     r->gpu = m.gpu, r->size = m.size;
@@ -250,48 +208,12 @@ static int pool_vmap(const nvn_pool *o, vmap_ref *r) {
     r->run = (uint32_t *)(uintptr_t)(RENDER_ARENA_BASE + m.run_off);
     return 1;
 }
-uint64_t nvn_gpu_guest(uint64_t gpu) {
-    /* (mkw-recomp: nothing is mapped below the system region at 16 MB: a small address is an unbound buffer, which
-       TOTK's fully committed 4 GB window read as zeros and MKW's sparse window faults on) */
-    if (gpu < VBASE) return gpu >= HOS_SYSTEM_BASE && gpu < HOS_SPACE_END ? gpu : 0;
-    for (;;) {
-        const uint64_t g = vmap_read_begin();
-        render_arena_vmap m = {0, 0, 0, 0, 0};
-        uint64_t p = 0;
-        if (vmap_entry(gpu, &m)) p = VMAP_PAGE(&m, (gpu - m.gpu) / VPAGE);
-        if (vmap_read_changed(g)) continue;
-        p = vmap_guest_page(p);
-        return p ? p + (gpu - m.gpu) % VPAGE : 0;
-    }
-}
+uint64_t nvn_gpu_guest(uint64_t gpu) { return ra_gpu_guest(gpu, HOS_SYSTEM_BASE, HOS_SPACE_END); }
 uint8_t *nvn_gpu_host(uint64_t gpu) {
     const uint64_t g = nvn_gpu_guest(gpu);
     return g ? (uint8_t *)GP(g) : NULL;
 }
-uint64_t nvn_gpu_contiguous(uint64_t gpu, uint64_t n) {
-    if (gpu < VBASE) {   /* (longshot: up to the guest window's end, not past it) */
-        if (gpu < HOS_SYSTEM_BASE || gpu >= HOS_SPACE_END) return 0;
-        return n < HOS_SPACE_END - gpu ? n : HOS_SPACE_END - gpu;
-    }
-    for (;;) {
-        const uint64_t g = vmap_read_begin();
-        render_arena_vmap m = {0, 0, 0, 0, 0};
-        uint64_t p = 0, run = 0, i = 0;
-        if (vmap_entry(gpu, &m)) {
-            i = (gpu - m.gpu) / VPAGE;
-            p = VMAP_PAGE(&m, i), run = VMAP_RUN(&m, i);
-        }
-        if (vmap_read_changed(g)) continue;
-        p = vmap_guest_page(p);
-        if (!p || !run) return 0;
-        const uint64_t room = (m.size / VPAGE - i) < run ? m.size / VPAGE - i : run;   /* (pages, inside the map) */
-        const uint64_t in = (gpu - m.gpu) % VPAGE, window = HOS_SPACE_END - p;   /* (bytes to the window's end) */
-        uint64_t have = room * VPAGE;
-        if (have > window) have = window;
-        have -= in;
-        return have < n ? have : n;
-    }
-}
+uint64_t nvn_gpu_contiguous(uint64_t gpu, uint64_t n) { return ra_gpu_contiguous(gpu, n, HOS_SYSTEM_BASE, HOS_SPACE_END); }
 int nvn_gpu_read(uint64_t gpu, void *dst, uint64_t n) {
     uint8_t *d = (uint8_t *)dst;
     while (n) {

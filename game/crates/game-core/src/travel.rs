@@ -456,6 +456,18 @@ pub fn dropped(
     current != wanted
 }
 
+/// An age switch whose map change the game answered 0: Link's age waits until the game takes it, so that no save made
+/// meanwhile holds the new age of a change the game drops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AgeWait {
+    /// Link's new age: the child.
+    child: bool,
+    /// The map it goes to is the one Link was in (both ages share it): being there says nothing of the change.
+    same_map: bool,
+    /// A map was reserved already when it was asked for: one reserved says nothing of the change.
+    reserved_before: bool,
+}
+
 // ---- the game's state, read ----
 
 /// The game's event manager, `None` before it is made.
@@ -509,6 +521,8 @@ struct Teleport {
     /// The map of the last request sent, which the follow-up checks (a later call that is refused does not cancel its
     /// retry).
     pending: Option<&'static str>,
+    /// The last request is an age switch's the game answered 0, and has not taken yet.
+    age_wait: Option<AgeWait>,
 }
 
 /// What Link's update keeps for travel: the teleport's state, the guest memory of its strings, and the refreshes'
@@ -541,7 +555,15 @@ impl Traveller {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            last: Teleport { requested_at: 0, check_at: 0, destination: 0, answer: 0, resent: false, pending: None },
+            last: Teleport {
+                requested_at: 0,
+                check_at: 0,
+                destination: 0,
+                answer: 0,
+                resent: false,
+                pending: None,
+                age_wait: None,
+            },
             strings: 0,
             inventory_next: 0,
             probed: false,
@@ -558,6 +580,17 @@ impl Traveller {
     /// (`actor` is his, the event's starter). What the request's answer is, is only logged and kept for the
     /// follow-up: [`Sent::accepted`].
     pub fn teleport(&mut self, g: &mut GuestCtx<'_>, actor: u64, index: usize) -> Result<Sent, Refusal> {
+        self.teleport_as(g, actor, index, None)
+    }
+
+    /// [`teleport`](Self::teleport), to the map of the age `child` says, or of Link's own when `None`.
+    fn teleport_as(
+        &mut self,
+        g: &mut GuestCtx<'_>,
+        actor: u64,
+        index: usize,
+        child: Option<bool>,
+    ) -> Result<Sent, Refusal> {
         let d = DESTINATIONS.get(index).ok_or(Refusal::NoSuchDestination)?;
         let now = host_sys::time::now_ns();
         if self.last.requested_at != 0 && now - self.last.requested_at < TELEPORT_GAP_NS {
@@ -578,7 +611,7 @@ impl Traveller {
             log::info("cheats: teleport ignored while a map loads");
             return Err(Refusal::Loading);
         }
-        let child = child_now(mgr).unwrap_or_else(|| {
+        let child = child.or_else(|| child_now(mgr)).unwrap_or_else(|| {
             log::info("cheats: Sequence_IsChildhood not found, using child maps");
             true
         });
@@ -659,6 +692,7 @@ impl Traveller {
         self.last.destination = index;
         self.last.pending = ok.then_some(to.map);
         self.last.answer = answer;
+        self.last.age_wait = None;
         log::info(&format!(
             "cheats: teleport {age} to {} at {} (boot {}, event {event}, starter {}): request {}, result {answer:#x}",
             to.map,
@@ -670,35 +704,75 @@ impl Traveller {
         if ok { Ok(Sent { map: to.map, accepted: answer != 0 }) } else { Err(Refusal::NotBuilt) }
     }
 
-    /// The age switch (`game_toggle_age`): flips `Sequence_IsChildhood` (what the Temple of Time's event sets) and
-    /// reloads Link's map through the teleport, or the Market when his map is no destination's, so the other age's
-    /// map and Link load. Undone when the map change is not sent.
+    /// The age switch (`game_toggle_age`): reloads Link's map for the other age through the teleport, or the Market
+    /// when his map is no destination's, and flips `Sequence_IsChildhood` (what the Temple of Time's event sets) through
+    /// the game's own Bool setter, so the save keeps the age too. The flag's live byte is not written here: the game
+    /// drops a queued change whose value is the live one already, and the save's copy with it (Link was then the adult
+    /// in play and the child at the next load). The age changes only when the game takes the
+    /// map change: at once when it answers other than 0, else when the follow-up sees it under way. A map change refused
+    /// or dropped changes no age, in play or in a save.
     pub fn toggle_age(&mut self, g: &mut GuestCtx<'_>, actor: u64) -> Result<Sent, Refusal> {
         let mgr = GameData::current();
-        let Some(child) = child_now(mgr) else {
+        let Some((m, child)) = mgr.zip(child_now(mgr)) else {
             log::info("cheats: age toggle: Sequence_IsChildhood not found");
             return Err(Refusal::AgeUnknown);
         };
+        if Location::flags_setBool.func().is_none() {
+            log::info("cheats: age toggle: the game's Bool setter was not found");
+            return Err(Refusal::AgeNotWritten);
+        }
         let current = text_of(mgr, layout::SEQ_CURRENT_BANC);
         let target = age_switch_target(&current, child);
-        let Some(m) = mgr.filter(|m| m.set_bool(layout::SEQ_IS_CHILDHOOD, !child).is_ok()) else {
-            log::info("cheats: age toggle: could not write Sequence_IsChildhood");
-            return Err(Refusal::AgeNotWritten);
-        };
+        let reserved_before = !text_of(mgr, layout::SEQ_RESERVED_NEXT_BANC).is_empty();
         log::info(&format!(
             "cheats: age toggle: {} -> {}, reloading via destination {target} (current map \"{current}\")",
             if child { "child" } else { "adult" },
             if child { "adult" } else { "child" },
         ));
-        self.teleport(g, actor, target).inspect_err(|_| {
-            let _ = m.set_bool(layout::SEQ_IS_CHILDHOOD, child);
-            log::info("cheats: age toggle undone, the map change was not requested");
-        })
+        let sent = self.teleport_as(g, actor, target, Some(!child)).inspect_err(|_| {
+            log::info("cheats: age toggle not made, the map change was not requested");
+        })?;
+        if sent.accepted {
+            return if Self::set_age(g, m, !child) { Ok(sent) } else { Err(Refusal::AgeNotWritten) };
+        }
+        self.last.age_wait = Some(AgeWait { child: !child, same_map: current == sent.map, reserved_before });
+        Ok(sent)
+    }
+
+    /// Link's age queued through the game's Bool setter (an age switch's, its map change taken). Whether it could be.
+    fn set_age(g: &mut GuestCtx<'_>, m: GameData, child: bool) -> bool {
+        let set = m.set_bool_queued(g, layout::SEQ_IS_CHILDHOOD, child).is_ok();
+        if !set {
+            log::info("cheats: age toggle: could not write Sequence_IsChildhood, the map change is under way");
+        }
+        set
+    }
+
+    /// An age switch whose map change the game answered 0: Link's age is changed once the change is seen under way (its
+    /// map reserved). Each update, so before the map has loaded. A wait older than the 8 s guard ends, its request not
+    /// sent again: the player paused meanwhile, and may have loaded another save.
+    fn age_taken(&mut self, g: &mut GuestCtx<'_>) {
+        let Some(wait) = self.last.age_wait else { return };
+        if host_sys::time::now_ns() - self.last.requested_at >= TELEPORT_GAP_NS {
+            self.last.age_wait = None;
+            self.last.check_at = 0;
+            Self::age_kept(Some(wait));
+            return;
+        }
+        let Some(m) = GameData::current() else { return };
+        let reserved = !wait.reserved_before
+            && self.last.pending.is_some_and(|p| p == text_of(Some(m), layout::SEQ_RESERVED_NEXT_BANC));
+        if reserved {
+            self.last.age_wait = None;
+            let _ = Self::set_age(g, m, wait.child);
+        }
     }
 
     /// The teleport's follow-up (`game_teleport_followup`), 1.5 s after a request: one the game dropped is sent once
-    /// more, the 8 s guard aside, so the control bridge's wait for the map sees it arrive.
+    /// more, the 8 s guard aside, so the control bridge's wait for the map sees it arrive. An age switch's that is not
+    /// sent again, or is dropped again, leaves Link the age he is.
     pub fn followup(&mut self, g: &mut GuestCtx<'_>, actor: u64) {
+        self.age_taken(g);
         if self.last.check_at == 0 || host_sys::time::now_ns() < self.last.check_at {
             return;
         }
@@ -721,11 +795,44 @@ impl Traveller {
             ));
             self.last.requested_at = 0;
             let destination = self.last.destination;
-            let sent = self.teleport(g, actor, destination);
+            let wait = self.last.age_wait.take();
+            let sent = self.teleport_as(g, actor, destination, wait.map(|w| w.child));
             self.last.resent = true; // (teleport set it for a new request: this one is the same)
-            if let Err(why) = sent {
-                log::info(&format!("cheats: teleport to {pending}: not sent again: {why}"));
+            match sent {
+                Ok(sent) if sent.accepted => {
+                    if let (Some(wait), Some(m)) = (wait, mgr) {
+                        let _ = Self::set_age(g, m, wait.child);
+                    }
+                }
+                Ok(_) => self.last.age_wait = wait,
+                Err(why) => {
+                    log::info(&format!("cheats: teleport to {pending}: not sent again: {why}"));
+                    Self::age_kept(wait);
+                }
             }
+        } else if let Some(wait) = self.last.age_wait.take() {
+            if !wait.same_map && self.last.pending == Some(current.as_str()) {
+                // (Link is at the other age's map: it was taken between two updates)
+                if let Some(m) = mgr {
+                    let _ = Self::set_age(g, m, wait.child);
+                }
+            } else if playing || loading || !next.is_empty() {
+                // (an event plays, a map loads or one is reserved: perhaps it, so looked at once more)
+                self.last.age_wait = Some(wait);
+                self.last.check_at = host_sys::time::now_ns() + TELEPORT_CHECK_NS;
+            } else {
+                Self::age_kept(Some(wait));
+            }
+        }
+    }
+
+    /// An age switch's map change the game dropped: said, as Link's age stays.
+    fn age_kept(wait: Option<AgeWait>) {
+        if let Some(wait) = wait {
+            log::info(&format!(
+                "cheats: age toggle: the map change was dropped by the game: Link stays the {}",
+                if wait.child { "adult" } else { "child" },
+            ));
         }
     }
 

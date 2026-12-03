@@ -5,8 +5,10 @@
 //! the C driver). No contraction of products into sums (the kernels' pragmas say so too: `-ffp-contract=fast` would
 //! override them). x86-64 at the level the rest of the game is built for ([`target_cpu`]: x86-64-v3 for a release,
 //! this CPU's for a build from source, builder/crates/build-compile/src/toolchain.rs), the kernels' SSE4.1, FMA and AVX2
-//! forms where it has them. The compiler is the one the builder hands cargo for the game's
-//! target (`CXX_<target>`, `build-compile`'s `cc_env`), else cc's default.
+//! forms where it has them. On AArch64 (an Arm PC's Linux game) their x86 intrinsics are NEON's, with Intel's
+//! semantics: kernels/neon's xmmintrin.h, emmintrin.h, smmintrin.h and immintrin.h, found before the compiler's own,
+//! lead to kernels/cloth_sse_neon.hpp, so the kernels compile unchanged in their baseline x86-64 forms. The compiler is
+//! the one the builder hands cargo for the game's target (`CXX_<target>`, `build-compile`'s `cc_env`), else cc's default.
 
 const KERNELS: [&str; 13] = [
     "cloth_aabb",
@@ -37,8 +39,14 @@ fn main() {
         .warnings(false)
         // (GCC, where it is the C++ compiler: its note on the kernels' always_inline helpers)
         .flag_if_supported("-Wno-attributes");
-    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
-        b.flag(format!("-march={}", target_cpu()));
+    match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("x86_64") => {
+            b.flag(format!("-march={}", target_cpu()));
+        }
+        Ok("aarch64") => {
+            b.include("kernels/neon");
+        }
+        _ => {}
     }
     for k in KERNELS {
         b.file(format!("kernels/{k}.cpp"));

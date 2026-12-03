@@ -29,7 +29,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compiler_command import parse_compiler  # noqa: E402
-from cloth_kit import KDIR, supports_x86_64_v2  # noqa: E402
+from cloth_kit import KDIR, supports_x86_64_v2, neon_flags  # noqa: E402
 from sitecheck import site  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
@@ -391,7 +391,7 @@ def kernels(cxx, tmp, trials):
         exe = tmp / ("k_%d%s" % (len(digests), ".exe" if os.name == "nt" else ""))
         srcs = [str(KDIR / "cloth_capsule.cpp"), str(tmp / "kfix.cpp")]
         subprocess.run(cxx + ["-std=c++17", "-fno-exceptions", "-fno-rtti", "-O2", "-Wall", "-Wextra", "-Werror",
-                        "-I", str(KDIR), "-I", str(tmp)] + flags + srcs + ["-o", str(exe)], check=True)
+                        "-I", str(KDIR), "-I", str(tmp)] + neon_flags() + flags + srcs + ["-o", str(exe)], check=True)
         r = subprocess.run([str(exe), str(trials)], capture_output=True, text=True)
         if r.returncode:
             raise SystemExit("FAIL (%s):\n%s%s" % (name, r.stdout, r.stderr))

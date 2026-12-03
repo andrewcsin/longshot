@@ -50,7 +50,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compiler_command import parse_compiler  # noqa: E402
-from cloth_kit import KDIR, supports_x86_64_v2  # noqa: E402
+from cloth_kit import KDIR, supports_x86_64_v2, neon_flags  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -656,7 +656,7 @@ def main():
             exe = tmp / ("k_%d%s" % (len(digests), ".exe" if os.name == "nt" else ""))
             srcs = [str(KDIR / (k + ".cpp")) for k in KERNELS] + [str(tmp / "fixture.cpp")]
             subprocess.run(cxx + ["-std=c++17", "-fno-exceptions", "-fno-rtti", "-O2", "-Wall", "-Wextra", "-Werror",
-                            "-I", str(KDIR)] + flags + srcs + ["-o", str(exe)], check=True)
+                            "-I", str(KDIR)] + neon_flags() + flags + srcs + ["-o", str(exe)], check=True)
             if not digests:
                 out = subprocess.run([str(exe), "rsqrte"], capture_output=True, text=True, check=True).stdout.split("\n")
                 rows = [line.split() for line in out if line.strip()]

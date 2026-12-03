@@ -2,13 +2,23 @@
 
 KDIR: game/crates/cloth/kernels, the kernels' C++ (kernels/cloth_*.cpp, their headers and the shared cloth_common.hpp and
 cloth_wlane.hpp), which game/crates/cloth's build.rs compiles into the game's Rust. supports_x86_64_v2(cxx, folder):
-probes CPUID in a baseline executable (a compiler that takes -march does not say the CPU runs it).
+probes CPUID in a baseline executable (a compiler that takes -march does not say the CPU runs it). neon_flags(): the
+include folder build.rs gives the kernels on AArch64 (kernels/neon: their x86 intrinsics on NEON, cloth_sse_neon.hpp).
 """
 import os
+import platform
 import subprocess
 from pathlib import Path
 
 KDIR = Path(__file__).resolve().parents[1] / "game" / "crates" / "cloth" / "kernels"
+
+
+def neon_flags():
+    """The include folder build.rs gives the cloth kernels on AArch64 (kernels/neon: their x86 intrinsics on NEON,
+    kernels/cloth_sse_neon.hpp, found before the compiler's own headers); nothing elsewhere"""
+    if platform.machine().lower() in ("aarch64", "arm64"):
+        return ["-I", str(KDIR / "neon")]
+    return []
 
 
 def supports_x86_64_v2(cxx, tmp):

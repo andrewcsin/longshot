@@ -67,16 +67,34 @@ pub const COMPUTED: &[(&str, &[&str])] = &[
     // (Visual FPS target's Display Hz (N) choice text from capabilities refresh_mhz)
     ("framegen.displayHzChoice", &[]),
     // (live display-aware framegen UX hint for Frame generation and Visual FPS target)
-    ("framegen.uxHint", &["frame_generation", "frame_generation_multiplier", "frame_generation_target", "frame_rate_cap"]),
+    (
+        "framegen.uxHint",
+        &["frame_generation", "frame_generation_multiplier", "frame_generation_target", "frame_rate_cap", "frame_rate_cap_custom"],
+    ),
     // (live display- and handheld-aware framegen UX hint for Game frame rate cap)
     (
         "framegen.capHint",
-        &["frame_generation", "frame_generation_multiplier", "frame_generation_target", "frame_rate_cap", "status.rowBits"],
+        &[
+            "frame_generation",
+            "frame_generation_multiplier",
+            "frame_generation_target",
+            "frame_rate_cap",
+            "frame_rate_cap_custom",
+            "status.rowBits",
+        ],
     ),
     // (two-line cadence bar + live framegen UX hint for Frame generation multiplier)
     (
         "framegen.multiplierHint",
-        &["value", "status.fgMaker", "frame_generation", "frame_generation_multiplier", "frame_generation_target", "frame_rate_cap"],
+        &[
+            "value",
+            "status.fgMaker",
+            "frame_generation",
+            "frame_generation_multiplier",
+            "frame_generation_target",
+            "frame_rate_cap",
+            "frame_rate_cap_custom",
+        ],
     ),
 ];
 
@@ -326,9 +344,9 @@ pub fn refresh_hz_from_mhz(refresh_mhz: u32) -> i64 {
     if refresh_mhz == 0 { 0 } else { i64::from(refresh_mhz.saturating_add(500) / 1000) }
 }
 
-/// Map `frame_rate_cap` option value (`-2..=6`) to FPS (`0` = Uncapped).
+/// Map `frame_rate_cap` option value (`-2..=14`) to FPS (`0` = Uncapped, `7` = Custom `30..=240`, `8..=14` = display/FG divisor presets).
 #[must_use]
-pub fn fps_cap_value(cap_opt: i64) -> i64 {
+pub fn fps_cap_value(cap_opt: i64, custom_fps: i64) -> i64 {
     match cap_opt {
         -2 => 45,
         -1 => 30,
@@ -338,6 +356,14 @@ pub fn fps_cap_value(cap_opt: i64) -> i64 {
         3 => 144,
         4 => 165,
         5 => 240,
+        7 => custom_fps.clamp(30, 240),
+        8 => 40,
+        9 => 48,
+        10 => 50,
+        11 => 72,
+        12 => 80,
+        13 => 100,
+        14 => 180,
         _ => 0,
     }
 }
@@ -345,19 +371,16 @@ pub fn fps_cap_value(cap_opt: i64) -> i64 {
 /// Visual FPS target stop indices (`0..=4`) in FPS (`0` = Display Hz), matching `gpu/vk/framegen_auto.h`.
 const TARGET_STOPS: [i64; 5] = [0, 60, 72, 90, 120];
 
-/// Game frame rate caps selectable in the menu (`-2..=5` in `fps_cap_value`).
-const SELECTABLE_CAPS: [i64; 8] = [30, 45, 60, 90, 120, 144, 165, 240];
-
-/// Clean selectable integer-divisor game FPS caps for `target`: all `d = target / k` for `k in [4, 3, 2]` where
-/// `target % k == 0` and `d` is in [`SELECTABLE_CAPS`], formatted ascending (`"30"` for `60`; `"30, 45"` for `90`;
-/// `"30, 60"` for `120`; `None` for `72` and `144`).
+/// Clean integer-divisor game FPS caps for `target`: all `d = target / k` for `k in [4, 3, 2]` where
+/// `target % k == 0` and `d` is within Custom's `30..=240` range, formatted ascending (`"30"` for `60`; `"36"` for
+/// `72`; `"30, 45"` for `90`; `"30, 40, 60"` for `120`; `"36, 48, 72"` for `144`).
 fn clean_target_divisors(target: i64) -> Option<String> {
     if target <= 0 {
         return None;
     }
     let divs: Vec<String> = [4, 3, 2]
         .into_iter()
-        .filter(|&k| target % k == 0 && SELECTABLE_CAPS.contains(&(target / k)))
+        .filter(|&k| target % k == 0 && (30..=240).contains(&(target / k)))
         .map(|k| (target / k).to_string())
         .collect();
     (!divs.is_empty()).then(|| divs.join(", "))
@@ -474,7 +497,9 @@ fn framegen_ux_hint(
 impl Ctx<'_> {
     fn framegen_hint(&self, allow_handheld: bool, mult_override: Option<i64>) -> Option<J> {
         let display_hz = self.caps.map_or(0, |c| refresh_hz_from_mhz(c.refresh_mhz));
-        let cap_fps = fps_cap_value((self.setting)("frame_rate_cap").unwrap_or(0));
+        let cap_opt = (self.setting)("frame_rate_cap").unwrap_or(0);
+        let custom_fps = (self.setting)("frame_rate_cap_custom").unwrap_or(45);
+        let cap_fps = fps_cap_value(cap_opt, custom_fps);
         let fg_mode = (self.setting)("frame_generation").unwrap_or(0);
         let fg_mult = mult_override.unwrap_or_else(|| (self.setting)("frame_generation_multiplier").unwrap_or(2));
         let target_idx = (self.setting)("frame_generation_target").unwrap_or(0);
@@ -512,10 +537,21 @@ mod tests {
     fn framegen_ux_hints_cover_all_six_states() {
         assert_eq!(display_hz_choice(0), None);
         assert_eq!(display_hz_choice(119_980), Some(with("%s (%d)", vec![text_json("Display Hz"), json!(120)])));
-        assert_eq!(fps_cap_value(-2), 45);
-        assert_eq!(fps_cap_value(-1), 30);
-        assert_eq!(fps_cap_value(0), 60);
-        assert_eq!(fps_cap_value(6), 0);
+        assert_eq!(fps_cap_value(-2, 45), 45);
+        assert_eq!(fps_cap_value(-1, 45), 30);
+        assert_eq!(fps_cap_value(0, 45), 60);
+        assert_eq!(fps_cap_value(6, 45), 0);
+        assert_eq!(fps_cap_value(7, 40), 40);
+        assert_eq!(fps_cap_value(7, 72), 72);
+        assert_eq!(fps_cap_value(7, 20), 30);
+        assert_eq!(fps_cap_value(7, 300), 240);
+        assert_eq!(fps_cap_value(8, 45), 40);
+        assert_eq!(fps_cap_value(9, 45), 48);
+        assert_eq!(fps_cap_value(10, 45), 50);
+        assert_eq!(fps_cap_value(11, 45), 72);
+        assert_eq!(fps_cap_value(12, 45), 80);
+        assert_eq!(fps_cap_value(13, 45), 100);
+        assert_eq!(fps_cap_value(14, 45), 180);
 
         // Auto: clean integer ratio (60 -> 120 = 2x, 40 -> 120 = 3x)
         assert_eq!(
@@ -539,15 +575,15 @@ mod tests {
                 vec![json!(40), json!(120), json!(3), json!(3), json!(40)],
             ))
         );
-        // Auto: fractional with no selectable integer divisor (60 -> 144; 36/48/72 are not menu presets)
+        // Auto: fractional with clean integer divisors (60 -> 144: divisors "36, 48, 72")
         assert_eq!(
             framegen_ux_hint(144, 60, 1, 2, 0, false, false),
             Some(with(
-                "! %d -> %d FPS: uneven pacing, so motion can look less smooth. Pick an even Visual FPS target or Fixed 2x.",
-                vec![json!(60), json!(144)],
+                "! %d -> %d FPS: uneven pacing, so motion can look less smooth. For %d FPS, try a %s FPS game cap, or change Visual FPS target.",
+                vec![json!(60), json!(144), json!(144), json!("36, 48, 72")],
             ))
         );
-        // Auto: fractional at 90 Hz (60 -> 90: selectable divisors "30, 45") emits "! " warning
+        // Auto: fractional at 90 Hz (60 -> 90: divisors "30, 45") emits "! " warning
         assert_eq!(
             framegen_ux_hint(90, 60, 1, 2, 0, false, false),
             Some(with(
@@ -555,22 +591,29 @@ mod tests {
                 vec![json!(60), json!(90), json!(90), json!("30, 45")],
             ))
         );
-        // Auto: visual 72 has no selectable cap divisor (36 is not a menu preset), so falls back to general hint
-        for cap in [30, 45, 60] {
+        // Auto: visual 72 at cap 30, 46, 48 all warn recommending 36 FPS; cap 36 is clean (2x)
+        for cap in [30, 46, 48] {
             assert_eq!(
                 framegen_ux_hint(120, cap, 1, 2, 2, false, false),
                 Some(with(
-                    "! %d -> %d FPS: uneven pacing, so motion can look less smooth. Pick an even Visual FPS target or Fixed 2x.",
-                    vec![json!(cap), json!(72)],
+                    "! %d -> %d FPS: uneven pacing, so motion can look less smooth. For %d FPS, try a %s FPS game cap, or change Visual FPS target.",
+                    vec![json!(cap), json!(72), json!(72), json!("36")],
                 ))
             );
         }
-        // Auto: visual 120 at cap 45 warns recommending only selectable divisors "30, 60"
         assert_eq!(
-            framegen_ux_hint(120, 45, 1, 2, 4, false, false),
+            framegen_ux_hint(120, 36, 1, 2, 2, false, false),
+            Some(with(
+                "> %d -> %d FPS (%dx): even pacing. Fixed %dx gives lower input delay if your PC holds %d FPS.",
+                vec![json!(36), json!(72), json!(2), json!(2), json!(36)],
+            ))
+        );
+        // Auto: visual 120 at cap 48 warns recommending "30, 40, 60"
+        assert_eq!(
+            framegen_ux_hint(120, 48, 1, 2, 4, false, false),
             Some(with(
                 "! %d -> %d FPS: uneven pacing, so motion can look less smooth. For %d FPS, try a %s FPS game cap, or change Visual FPS target.",
-                vec![json!(45), json!(120), json!(120), json!("30, 60")],
+                vec![json!(48), json!(120), json!(120), json!("30, 40, 60")],
             ))
         );
         // Auto: fractional with no integer divisor >= 30 (30 -> 40 Hz) still emits "! " warning
@@ -582,10 +625,10 @@ mod tests {
             ))
         );
         assert_eq!(clean_target_divisors(60).as_deref(), Some("30"));
-        assert_eq!(clean_target_divisors(72), None);
+        assert_eq!(clean_target_divisors(72).as_deref(), Some("36"));
         assert_eq!(clean_target_divisors(90).as_deref(), Some("30, 45"));
-        assert_eq!(clean_target_divisors(120).as_deref(), Some("30, 60"));
-        assert_eq!(clean_target_divisors(144), None);
+        assert_eq!(clean_target_divisors(120).as_deref(), Some("30, 40, 60"));
+        assert_eq!(clean_target_divisors(144).as_deref(), Some("36, 48, 72"));
         assert_eq!(clean_target_divisors(40), None);
         assert_eq!(clean_target_divisors(50), None);
         // Auto: cap meets target (60 -> 60)

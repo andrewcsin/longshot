@@ -286,7 +286,7 @@ std::atomic<int> stats_asked{0};   // (the most detail asked since the last seco
 /// The frame rate cap in effect: HOS_FPS_MAX's over the Game frame rate cap row's
 int fps_cap_now() {
     static const int env_max = getenv("HOS_FPS_MAX") ? std::max(1, atoi(getenv("HOS_FPS_MAX"))) : 0;
-    return fps_stats::cap_rate(settings_now().frame_rate_cap, env_max);
+    return fps_stats::cap_rate(settings_now().frame_rate_cap, env_max, settings_now().frame_rate_cap_custom);
 }
 double fps_target_ms() {
     const int cap = fps_cap_now();

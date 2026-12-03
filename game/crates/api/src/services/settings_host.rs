@@ -1928,7 +1928,23 @@ mod tests {
             warn,
             Some(json!({
                 "key": "! %d -> %d FPS: uneven pacing, so motion can look less smooth. For %d FPS, try a %s FPS game cap, or change Visual FPS target.",
-                "vars": [45, 120, 120, "30, 60"]
+                "vars": [45, 120, 120, "30, 40, 60"]
+            }))
+        );
+
+        // Choice index 9 ("Custom", first = -2 -> INI 7) reads frame_rate_cap_custom (40 FPS -> 40 -> 120 FPS 3x).
+        services.settings.borrow().menu().set("system/graphics", "frame_rate_cap", SettingValue::Int(9));
+        services.settings.borrow().menu().set("system/graphics", "frame_rate_cap_custom", SettingValue::Int(40));
+        services.settings.borrow_mut().fire(&main, &mut services.storage.borrow_mut(), &[]);
+        let (cap_custom, hint_40) = services.with_facts(1, J::Null, false, Some(&status), Some(&caps120), |ctx| {
+            (ctx.get("frame_rate_cap"), ctx.text("framegen.capHint"))
+        });
+        assert_eq!(cap_custom, Some(crate::settings::when::Val::Int(7)));
+        assert_eq!(
+            hint_40,
+            Some(json!({
+                "key": "> %d -> %d FPS (%dx): even pacing. Fixed %dx gives lower input delay if your PC holds %d FPS.",
+                "vars": [40, 120, 3, 3, 40]
             }))
         );
     }

@@ -576,11 +576,11 @@ fn framegen_rows_wire_live_ux_and_display_hz_hints() {
     assert_eq!(a.hint(&d, "frame_generation_target", 0), Some(expected_60_to_120.clone()));
     assert_eq!(a.hint(&d, "frame_rate_cap", 0), Some(expected_60_to_120));
 
-    // Uneven ratio (45 FPS = choice 0 + first -2 = -2 -> 120 Hz) warns with selectable divisors "30, 60".
+    // Uneven ratio (45 FPS = choice 0 + first -2 = -2 -> 120 Hz) warns with divisors "30, 40, 60".
     a.settings.insert("frame_rate_cap", -2);
     let expected_warn = with(
         "! %d -> %d FPS: uneven pacing, so motion can look less smooth. For %d FPS, try a %s FPS game cap, or change Visual FPS target.",
-        vec![json!(45), json!(120), json!(120), json!("30, 60")],
+        vec![json!(45), json!(120), json!(120), json!("30, 40, 60")],
     );
     assert_eq!(a.hint(&d, "frame_generation", 1), Some(expected_warn.clone()));
     assert_eq!(a.hint(&d, "frame_rate_cap", -2), Some(expected_warn));

@@ -31,6 +31,9 @@ bool temporal_env_chosen();
 // RGBA16F is a scene only while the scene buffer is RGBA16F (vk_menu.h scene_rgba16f), with a supported engine.
 bool temporal_scene_format(VkFormat format);
 bool temporal_colour_pair(VkFormat input, VkFormat output);
+/// (longshot) The same for the Sharpness row (vk_sharpen.h), which needs no engine: the RGBA16F scene with the game's own
+/// upscaler too
+bool temporal_sharpen_pair(VkFormat input, VkFormat output);
 bool temporal_wanted();       // (temporal_mode() != GAME)
 /// (longshot) No engine (temporal_mode() is GAME: the game's own upscaler or the Upscaler's Off) and AMD FSR 3.1's frame
 /// interpolation asked for (vk_fsr3fi.h frames_wanted): the chain still takes the scene's camera and skinned draws, and makes

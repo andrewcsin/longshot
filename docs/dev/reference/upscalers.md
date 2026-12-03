@@ -230,7 +230,8 @@ HUD-less copy. FSR's own sharpening stays off, so the scene is sharpened once. A
 - The scene's depth lowers it: nothing on the sky (the depth's far end, where nothing was drawn), less from 30 m to 200 m,
   less on an outline against something far behind. The depth's jitter is taken out, and each rule is by five of its texels.
   A frame with no scene depth, or a picture upscaled from another size, is sharpened evenly; `RX_VK_SHARPEN_DEPTH=0` always.
-- Not sharpened: the RGBA16F scene (PsychoV35) with the game's own upscaler, whose picture nothing here takes.
+- The RGBA16F scene (PsychoV35) with the game's own upscaler is sharpened too, though nothing else here takes that picture:
+  its camera is kept for the Sharpness row alone (`temporal_sharpen_pair`).
 - `vk: sharpness:` in the log says what it runs at; `m sharpen` is its span in `RX_VK_PASS_TIMING`.
 
 ## Temporal history

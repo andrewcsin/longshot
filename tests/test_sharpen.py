@@ -135,6 +135,10 @@ def main():
             if r.returncode:
                 raise SystemExit("sharpen.comp does not compile: " + r.stdout + r.stderr)
 
+    source = comp.read_text(encoding="utf-8")
+    if "return abs(signed_light(at));" not in source or "mix(o, -o, lessThan(signed_light(g), vec3(0.0)))" not in source:
+        raise SystemExit("light below zero (the game's own network, in RGBA16F) is cut to black, or loses its sign")
+
     fin = block((VK / "vk_draw.cpp").read_text(encoding="utf-8"), "static void finish_upscale_picture(")
     at = [fin.find(x) for x in ("world_layer_run(", "sharpen_run(", "fx_run(", "reshade::record(", "framegen_hud_before(")]
     if -1 in at or at != sorted(at):
@@ -146,6 +150,9 @@ def main():
     draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
     if "temporal_note_picture(dst, 0)" not in block(draw, "bool upscale_stub("):
         raise SystemExit("upscale_stub notes no picture: no depth with the game's own upscaler where its networks are left out")
+    note = block((VK / "vk_temporal.cpp").read_text(encoding="utf-8"), "void temporal_note_scene_draw(")
+    if "Camera& k = sharpen_only ? s.world_cam : s.cam;" not in note or "if (sharpen_only) return;" not in note:
+        raise SystemExit("a scene only the Sharpness row takes gives its camera to an upscaler, an effect or ReShade")
     if "in->width != sc.width || in->height != sc.height" not in (VK / "vk_sharpen.cpp").read_text(encoding="utf-8"):
         raise SystemExit("the scene's depth is used for a picture upscaled from another")
     print("PASS: the 3D scene is sharpened before the HUD, and only there")

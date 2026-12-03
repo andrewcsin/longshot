@@ -87,7 +87,7 @@ def check_wiring(c):
     c.true("renderer: UI's World roots of occlude \"depth\" go to the world layer as labels (vk_ui.cpp)",
            "world_labels_publish(scene_out.data()" in ui and "world_labels_publish(nullptr, 0, 0)" in ui)
     draw = (vk / "vk_draw.cpp").read_text(encoding="utf-8")
-    written = block(draw, "static void finish_upscale_picture(VkCommandBuffer cmd, Texture* picture, uint32_t level, const Texture* in, bool mods = true) {")
+    written = block(draw, "static void finish_upscale_picture(")
     c.true("renderer: the world layer is drawn on the upscale's picture before the effects after it, then frame "
            "generation's copy", written.index("world_layer_run(cmd, picture)") < written.index("fx_run(cmd, MKWVK_FX_AFTER_UPSCALE")
            < written.index("framegen_hud_before"), written)

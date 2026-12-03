@@ -55,7 +55,10 @@ float distance_at(ivec2 at) {
     const float v = pc.model.y / den;
     return abs(den) < 1e-7 || !(v > 0.0) ? pc.far : min(v, pc.far);
 }
-vec3 light(ivec2 at) { return max(texelFetch(src, clamp(at, ivec2(0), pc.size - 1), 0).rgb, vec3(0.0)); }
+// The picture's light, without its sign: the game's own upscale network overshoots below zero at edges, which RGBA16F keeps
+// and the game shows about as bright as the same light above it. Taken as 0, those edges were black
+vec3 signed_light(ivec2 at) { return texelFetch(src, clamp(at, ivec2(0), pc.size - 1), 0).rgb; }
+vec3 light(ivec2 at) { return abs(signed_light(at)); }
 float top_of(vec3 l) { return max(l.r, max(l.g, l.b)); }
 // The light 1 stands for around a pixel
 float range_of(vec3 c, vec3 n, vec3 s, vec3 w, vec3 e) {
@@ -91,5 +94,6 @@ void main() {
 #endif
         if (any(isnan(o)) || any(isinf(o))) o = c;
     }
-    imageStore(dst, g, vec4(o, 1.0));
+    // (and its own sign back: what is not sharpened stays as it was)
+    imageStore(dst, g, vec4(mix(o, -o, lessThan(signed_light(g), vec3(0.0))), 1.0));
 }

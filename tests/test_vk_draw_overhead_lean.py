@@ -1,18 +1,20 @@
 """RX_VK_DRAW_OVERHEAD_LEAN (gpu/vk/draw_overhead_lean.h): lean draw/descriptor/pass guards and parity checks.
 
-Compiles gpu/vk/draw_overhead_lean.h + gpu/vk/draw_key.h verbatim against Vulkan headers, verifies:
+Compiles gpu/vk/draw_overhead_lean.h + gpu/vk/draw_key.h verbatim against Vulkan headers, with vk_draw.cpp's
+bind_descriptors_lean(), bind_descriptors_ubo_delta() and lean_words_same_store() cut out of the source (srccut) and run
+against a fake vkCmdPushDescriptorSetKHR that records each push's writes. Verifies:
 - parse_mode("0"/"off"/"false"/"no"/"check"/"2"/unset)
-- LeanScopeGuard conditional construction/destruction (0 calls when off, exact RAII when on)
-- all draw() fast-skip predicates (prof_hot_needed, stats_tick_needed, mesh_indirect_convert_needed,
-  scene_draw_ubo_ready, temporal_note_scene_needed, fsr3_note_scene_needed, skin_check_needed,
-  hidden_depth_draw_needed)
-- has_null_sampler vs legacy_has_null_sampler
+- all draw() fast-skip predicates (stats_tick_needed, mesh_indirect_convert_needed, scene_draw_ubo_ready,
+  temporal_note_scene_needed, fsr3_note_scene_needed, skin_check_needed, hidden_depth_draw_needed)
+- image_unbindable / legacy_unbindable_image: bind_descriptors' refusal (no sampler; no view without null descriptors)
 - words_same_store_lean vs draw_key.h::words_same_store across 2,000 randomized descriptor writes + bounds checks
-- changed_stack[64] + >64 overflow heap fallback parity
+- the production changed-write selection: bind_descriptors_lean pushes exactly the changed writes (changed_stack[64]
+  and the >64 heap list), then nothing once they are kept; bind_descriptors_ubo_delta pushes the changed dirty writes;
+  =check (mode 2) selects the same writes with no mismatch
 - pass_targets_eq across n=0..8, depth, and dimensions
-- 100,000-check =check summary logging
-- source wiring across switches.def, test_hos_ab.py, vk_draw.cpp, upscale_route.{h,cpp}
-- 14 MUST_FAIL broken variants of draw_overhead_lean.h
+- source wiring across switches.def, test_hos_ab.py, vk_draw.cpp (draw() keeps the sampled PROF_HOT phases the
+  periodic replay-time line reports), upscale_route.{h,cpp}
+- MUST_FAIL broken variants of draw_overhead_lean.h and of the cut vk_draw.cpp functions (a changed write left out)
 
 python -I -X utf8 -B tests/test_vk_draw_overhead_lean.py [--cxx clang++] [--headers <Vulkan headers>]
 """
@@ -20,7 +22,6 @@ import argparse
 import glob
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -33,41 +34,39 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# (label, where: "h" draw_overhead_lean.h or "cpp" the functions cut from vk_draw.cpp, anchor, replacement)
 MUST_FAIL = [
-    ("parse_mode_check_as_on",
+    ("parse_mode_check_as_on", "h",
      'if (std::strcmp(e, "check") == 0 || std::strcmp(e, "2") == 0) return 2;',
      'if (false) return 2;'),
-    ("parse_mode_off_as_on",
+    ("parse_mode_off_as_on", "h",
      'if (std::strcmp(e, "0") == 0 || eq_ci(e, "off") || eq_ci(e, "false") || eq_ci(e, "no")) return 0;',
-     'if (std::strcmp(e, "0") == 0) return 0;'),
-    ("lean_scope_guard_always_calls",
-     'if (on) [[unlikely]] {\n            ::new (static_cast<void*>(storage)) ScopeT(static_cast<Args&&>(args)...);\n        }',
-     '::new (static_cast<void*>(storage)) ScopeT(static_cast<Args&&>(args)...); active = true;'),
-    ("prof_hot_ignore_perf_measure",
-     'return static_prof_on || prof_full_val != 0 || perf_measure_val;',
-     'return static_prof_on || prof_full_val != 0;'),
-    ("stats_tick_ignore_gp_table",
+     '(void)eq_ci;\n    if (std::strcmp(e, "0") == 0) return 0;'),
+    ("stats_tick_ignore_gp_table", "h",
      'return gp_table_loads != 0 && ((++tick_div & 4095u) == 0);',
-     'return false;'),
-    ("mesh_convert_ignore_indirect",
+     'return (void)gp_table_loads, (void)tick_div, false;'),
+    ("mesh_convert_ignore_indirect", "h",
      'return mesh && indirect != 0;',
-     'return mesh;'),
-    ("ubo_ready_wrong_size",
+     'return (void)indirect, mesh;'),
+    ("ubo_ready_wrong_size", "h",
      'return ubo0_addr != 0 && ubo0_size >= 0x230u;',
      'return ubo0_addr != 0 && ubo0_size >= 0x200u;'),
-    ("temporal_ignore_reshade",
+    ("temporal_ignore_reshade", "h",
      'return env_active || opts_dlss != 0 || opts_framegen != 0 || reshade_depth_req;',
-     'return env_active || opts_dlss != 0 || opts_framegen != 0;'),
-    ("fsr3_ignore_framegen",
+     'return (void)reshade_depth_req, env_active || opts_dlss != 0 || opts_framegen != 0;'),
+    ("fsr3_ignore_framegen", "h",
      'return env_fsr3_active || opts_dlss == fsr3_row_val || opts_framegen != 0;',
-     'return env_fsr3_active || opts_dlss == fsr3_row_val;'),
-    ("skin_check_ignore_framegen",
+     'return (void)opts_framegen, env_fsr3_active || opts_dlss == fsr3_row_val;'),
+    ("skin_check_ignore_framegen", "h",
      'return env_skin_active || (opts_dlss != 0 && opts_dlss != off_row_val) || opts_framegen != 0;',
-     'return env_skin_active || (opts_dlss != 0 && opts_dlss != off_row_val);'),
-    ("hidden_depth_ignore_tracker",
+     'return (void)opts_framegen, env_skin_active || (opts_dlss != 0 && opts_dlss != off_row_val);'),
+    ("hidden_depth_ignore_tracker", "h",
      'return hidden_mode != 0 && (has_skinned_depth || tracker_active);',
-     'return hidden_mode != 0 && has_skinned_depth;'),
-    ("words_same_store_ignore_offset",
+     'return (void)tracker_active, hidden_mode != 0 && has_skinned_depth;'),
+    ("image_unbindable_ignores_view", "h",
+     'return !img.sampler || (!null_descriptor && !img.imageView);',
+     'return (void)null_descriptor, !img.sampler;'),
+    ("words_same_store_ignore_offset", "h",
      '            const uint64_t v1 = b[k].offset;\n'
      '            const uint64_t v2 = b[k].range;\n'
      '            if (p[0] != v0) { p[0] = v0; same = false; }\n'
@@ -76,12 +75,27 @@ MUST_FAIL = [
      '            const uint64_t v2 = b[k].range;\n'
      '            if (p[0] != v0) { p[0] = v0; same = false; }\n'
      '            (void)v1;'),
-    ("words_same_store_ignore_bounds",
+    ("words_same_store_ignore_bounds", "h",
      'if (static_cast<size_t>(end - o) != 1u + static_cast<size_t>(count) * 3u) return -1;',
      '(void)end;'),
-    ("pass_targets_eq_ignore_color0",
+    ("pass_targets_eq_ignore_color0", "h",
      'if (at_n == 1) return pass_color[0] == at_color[0];',
      'if (at_n == 1) return true;'),
+    # (bind_descriptors_lean: the last changed write of a set that fits changed_stack[64] is left out of the push)
+    ("bind_lean_drops_last_stack_write", "cpp",
+     'if (use_stack) changed_stack[changed_n++] = wr.writes[i];',
+     'if (use_stack && i + 1 < nw) changed_stack[changed_n++] = wr.writes[i];'),
+    # (bind_descriptors_lean: the first changed write of a set past 64 writes is left out of the heap list)
+    ("bind_lean_drops_heap_write", "cpp",
+     'else changed_heap.push_back(wr.writes[i]);',
+     'else if (i) changed_heap.push_back(wr.writes[i]);'),
+    ("bind_lean_publishes_unbindable", "cpp",
+     '} else if (wr.unbindable_image) {',
+     '} else if (false) {'),
+    # (bind_descriptors_ubo_delta: the last dirty write is left out of the push although it changed)
+    ("ubo_delta_drops_last_dirty_write", "cpp",
+     'if (!same) changed_stack[changed_n++] = wr.writes[wi];',
+     'if (!same && wi != dirty_writes.back()) changed_stack[changed_n++] = wr.writes[wi];'),
 ]
 
 
@@ -115,6 +129,8 @@ def find_vulkan_headers(explicit):
 
 
 HARNESS = r"""
+#define VK_NO_PROTOTYPES   // (vkCmdPushDescriptorSetKHR is the fake below)
+#include <array>
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -135,19 +151,64 @@ template <typename T>
 T fake_handle(uint64_t v) {
     return reinterpret_cast<T>(static_cast<uintptr_t>(v));
 }
+} // namespace
 
-struct FakeProfScope {
-    static inline int ctors = 0;
-    static inline int dtors = 0;
-    static inline int last_phase = -1;
-    int phase;
-    explicit FakeProfScope(int p) : phase(p) {
-        ++ctors;
-        last_phase = p;
-    }
-    ~FakeProfScope() { ++dtors; }
+// (what vk_draw.cpp's bind_descriptors_lean / bind_descriptors_ubo_delta read, faked; their bodies are vk_draw.cpp's own)
+namespace mkwvk {
+struct Program {
+    bool push = true;
+    bool fallback = false;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
 };
+struct DescWriter {
+    std::vector<VkWriteDescriptorSet> writes;
+    bool unbindable_image = false;
+};
+struct Dev {
+    bool null_descriptor = true;
+} dev;
+@PUSHED@;
+DescWriter g_dw;
+std::array<Pushed, 2> g_pushed;
+DescWriter& dw() { return g_dw; }
+std::array<Pushed, 2>& pushed() { return g_pushed; }
+int draw_overhead_lean_mode = 1;
+bool g_fine = false;
+enum { FC_PUSH_FULL, FC_PUSH_WRITES, FC_PUSH_DESCS, FC_PUSH_DELTA, FC_PUSH_NONE, FC_COUNT };
+int64_t fine_n[FC_COUNT];
+#define FINE_SCOPE(ph) ((void)0)
+#define FINE_N(c, n) ((void)0)
+bool env_on(const char*) { return false; }
+bool ub_snapshot_wanted() { return false; }
+int ub_snap_dedup_mode() { return 0; }
+int g_lean_mismatches = 0;
+void draw_lean_note_check(const char*, bool ok, bool = false, uint64_t = 0, uint64_t = 0) {
+    if (!ok) ++g_lean_mismatches;
+}
+struct Push {
+    VkCommandBuffer cmd;
+    VkPipelineLayout layout;
+    std::vector<VkWriteDescriptorSet> writes;
+};
+std::vector<Push> g_pushes;
+int g_legacy_binds = 0;
+void vkCmdPushDescriptorSetKHR(VkCommandBuffer cmd, VkPipelineBindPoint, VkPipelineLayout layout, uint32_t, uint32_t n,
+                               const VkWriteDescriptorSet* w) {
+    g_pushes.push_back({cmd, layout, std::vector<VkWriteDescriptorSet>(w, w + n)});
+}
+bool bind_descriptors(VkCommandBuffer, VkPipelineBindPoint, const Program&) {
+    ++g_legacy_binds;
+    return true;
+}
 
+@LEAN_WORDS@
+
+@BIND_LEAN@
+
+@BIND_UBO_DELTA@
+} // namespace mkwvk
+
+namespace {
 static void test_parse_and_guards() {
     using namespace mkwvk::draw_overhead_lean;
     CHECK(parse_mode(nullptr) == 1);
@@ -164,29 +225,6 @@ static void test_parse_and_guards() {
     CHECK(parse_mode("NO") == 0);
     CHECK(parse_mode("check") == 2);
     CHECK(parse_mode("2") == 2);
-
-    FakeProfScope::ctors = 0;
-    FakeProfScope::dtors = 0;
-    {
-        LeanScopeGuard<FakeProfScope> off_guard(false, 42);
-        CHECK(FakeProfScope::ctors == 0 && FakeProfScope::dtors == 0);
-    }
-    CHECK(FakeProfScope::ctors == 0 && FakeProfScope::dtors == 0);
-    {
-        LeanScopeGuard<FakeProfScope> on_guard(true, 7);
-        CHECK(FakeProfScope::ctors == 1 && FakeProfScope::dtors == 0 && FakeProfScope::last_phase == 7);
-    }
-    CHECK(FakeProfScope::ctors == 1 && FakeProfScope::dtors == 1);
-
-    for (int sp = 0; sp < 2; ++sp) {
-        for (int pf = 0; pf < 2; ++pf) {
-            for (int pm = 0; pm < 2; ++pm) {
-                const bool expect = (sp != 0) || (pf != 0) || (pm != 0);
-                CHECK(prof_hot_needed(sp != 0, pf, pm != 0) == expect);
-            }
-        }
-    }
-
     uint32_t div = 0;
     for (int i = 0; i < 8192; ++i) {
         CHECK(stats_tick_needed(true, 0, div));
@@ -238,15 +276,20 @@ static void test_parse_and_guards() {
     }
 }
 
-static void test_has_null_sampler() {
+static void test_unbindable_image() {
     using namespace mkwvk::draw_overhead_lean;
-    CHECK(!legacy_has_null_sampler(nullptr, 0));
+    CHECK(!legacy_unbindable_image(nullptr, 0, false));
 
-    VkDescriptorImageInfo imgs[3] = {
+    VkDescriptorImageInfo imgs[4] = {
         {fake_handle<VkSampler>(1), fake_handle<VkImageView>(10), VK_IMAGE_LAYOUT_GENERAL},
         {fake_handle<VkSampler>(2), fake_handle<VkImageView>(11), VK_IMAGE_LAYOUT_GENERAL},
         {VK_NULL_HANDLE, fake_handle<VkImageView>(12), VK_IMAGE_LAYOUT_GENERAL},
+        {fake_handle<VkSampler>(3), VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL},
     };
+    CHECK(!image_unbindable(imgs[0], false) && !image_unbindable(imgs[0], true));
+    CHECK(image_unbindable(imgs[2], false) && image_unbindable(imgs[2], true));
+    // (#3032: no view is a null descriptor where the device has them, and refused where it has not)
+    CHECK(image_unbindable(imgs[3], false) && !image_unbindable(imgs[3], true));
     VkDescriptorBufferInfo bufs[1] = {{fake_handle<VkBuffer>(9), 0, 64}};
 
     VkWriteDescriptorSet writes[3]{};
@@ -257,12 +300,16 @@ static void test_has_null_sampler() {
     writes[1].descriptorCount = 2;
     writes[1].pImageInfo = imgs;
     writes[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    writes[2].descriptorCount = 1;
-    writes[2].pImageInfo = &imgs[2]; // Storage image has null sampler, must NOT trigger.
-    CHECK(!legacy_has_null_sampler(writes, 3));
+    writes[2].descriptorCount = 2;
+    writes[2].pImageInfo = &imgs[2]; // Storage images have no sampler: never refused here.
+    CHECK(!legacy_unbindable_image(writes, 3, false));
 
-    writes[1].descriptorCount = 3; // Now imgs[2] is a combined image sampler with null sampler.
-    CHECK(legacy_has_null_sampler(writes, 3));
+    writes[1].descriptorCount = 3; // Now imgs[2] is a combined image sampler with no sampler.
+    CHECK(legacy_unbindable_image(writes, 3, true));
+    writes[1].pImageInfo = &imgs[3]; // A combined image sampler with no view.
+    writes[1].descriptorCount = 1;
+    CHECK(legacy_unbindable_image(writes, 3, false));
+    CHECK(!legacy_unbindable_image(writes, 3, true));
 }
 
 static void test_words_same_store_lean() {
@@ -329,54 +376,142 @@ static void test_words_same_store_lean() {
     }
 }
 
-static void test_changed_stack_and_pass_eq() {
-    using namespace mkwvk;
-    using namespace mkwvk::draw_overhead_lean;
-
-    // Parity test for changed_stack[64] and >64 fallback.
-    for (size_t nw : {size_t(1), size_t(12), size_t(64), size_t(72)}) {
-        std::vector<VkDescriptorBufferInfo> bufs(nw);
-        std::vector<VkWriteDescriptorSet> writes(nw);
-        std::vector<uint64_t> words_leg, words_lean;
-        std::vector<uint32_t> at;
+// (a program's writes: nw storage and uniform buffers, binding i on buffer i + 1, in the thread's DescWriter)
+struct WriteSet {
+    std::vector<VkDescriptorBufferInfo> bufs;
+    explicit WriteSet(size_t nw) : bufs(nw) {
+        std::vector<VkWriteDescriptorSet>& writes = mkwvk::dw().writes;
+        writes.assign(nw, VkWriteDescriptorSet{});
         for (size_t i = 0; i < nw; ++i) {
             bufs[i] = {fake_handle<VkBuffer>(i + 1), i * 16ULL, 64};
-            writes[i].descriptorType = (i & 1) ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            writes[i].dstBinding = static_cast<uint32_t>(i);
-            writes[i].descriptorCount = 1;
-            writes[i].pBufferInfo = &bufs[i];
-            at.push_back(static_cast<uint32_t>(words_leg.size()));
-            words_append(writes[i], words_leg);
+            VkWriteDescriptorSet& w = writes[i];
+            w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w.descriptorType = (i & 1) ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            w.dstBinding = static_cast<uint32_t>(i);
+            w.descriptorCount = 1;
+            w.pBufferInfo = &bufs[i];
         }
-        words_lean = words_leg;
-        // Mutate every 3rd entry.
-        for (size_t i = 0; i < nw; i += 3) bufs[i].offset += 32;
-
-        std::vector<VkWriteDescriptorSet> changed_leg;
-        VkWriteDescriptorSet changed_stack[64];
-        std::vector<VkWriteDescriptorSet> changed_heap;
-        uint32_t changed_n = 0;
-        const bool use_stack = nw <= 64;
-        for (size_t i = 0; i < nw; ++i) {
-            const uint64_t* end_leg = words_leg.data() + (i + 1 < at.size() ? at[i + 1] : words_leg.size());
-            const uint64_t* end_lean = words_lean.data() + (i + 1 < at.size() ? at[i + 1] : words_lean.size());
-            const int s_leg = words_same_store(writes[i], words_leg.data() + at[i], end_leg);
-            const int s_lean = words_same_store_lean(writes[i], words_lean.data() + at[i], end_lean);
-            CHECK(s_leg == s_lean);
-            if (!s_leg) changed_leg.push_back(writes[i]);
-            if (!s_lean) {
-                if (use_stack) changed_stack[changed_n++] = writes[i];
-                else changed_heap.push_back(writes[i]);
-            }
-        }
-        const uint32_t push_n = use_stack ? changed_n : static_cast<uint32_t>(changed_heap.size());
-        const VkWriteDescriptorSet* push_ptr = use_stack ? changed_stack : changed_heap.data();
-        CHECK(push_n == changed_leg.size());
-        for (uint32_t i = 0; i < push_n; ++i) {
-            CHECK(push_ptr[i].dstBinding == changed_leg[i].dstBinding);
-            CHECK(push_ptr[i].pBufferInfo == changed_leg[i].pBufferInfo);
-        }
+        mkwvk::dw().unbindable_image = false;
     }
+};
+
+// (the push recorded at index at carries exactly the writes of these bindings, in order, as the DescWriter holds them)
+static bool pushed_exactly(size_t at, const WriteSet& ws, const std::vector<uint32_t>& want) {
+    if (mkwvk::g_pushes.size() <= at) return false;
+    const std::vector<VkWriteDescriptorSet>& got = mkwvk::g_pushes[at].writes;
+    if (got.size() != want.size()) return false;
+    for (size_t j = 0; j < want.size(); ++j)
+        if (got[j].dstBinding != want[j] || got[j].pBufferInfo != &ws.bufs[want[j]]) return false;
+    return true;
+}
+
+static void test_bind_descriptors_lean() {
+    using namespace mkwvk;
+    const VkCommandBuffer cmd = fake_handle<VkCommandBuffer>(0x10);
+    const VkPipelineBindPoint gfx = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    for (int mode : {1, 2}) {   // (=check selects with words_same_store's answer, and compares the two)
+        draw_overhead_lean_mode = mode;
+        g_lean_mismatches = 0;
+        for (size_t nw : {size_t(1), size_t(12), size_t(64), size_t(72)}) {   // (72: past changed_stack[64], the heap list)
+            pushed()[0] = Pushed{};
+            g_pushes.clear();
+            Program p;
+            p.layout = fake_handle<VkPipelineLayout>(0x20);
+            WriteSet ws(nw);
+            std::vector<uint32_t> all;
+            for (size_t i = 0; i < nw; ++i) all.push_back(static_cast<uint32_t>(i));
+            CHECK(bind_descriptors_lean(cmd, gfx, p));   // (nothing pushed on this command buffer yet: the whole set)
+            CHECK(g_pushes.size() == 1 && pushed_exactly(0, ws, all));
+            CHECK(bind_descriptors_lean(cmd, gfx, p));   // (the same descriptors: no push)
+            CHECK(g_pushes.size() == 1);
+
+            std::vector<uint32_t> want;   // (every third write and the last one change: the first and the last kept slot)
+            for (size_t i = 0; i < nw; ++i) {
+                if (i % 3 == 0) ws.bufs[i].offset += 256, want.push_back(static_cast<uint32_t>(i));
+                else if (i + 1 == nw) ws.bufs[i].range += 64, want.push_back(static_cast<uint32_t>(i));
+            }
+            CHECK(bind_descriptors_lean(cmd, gfx, p));
+            CHECK(g_pushes.size() == 2 && pushed_exactly(1, ws, want));
+            CHECK(bind_descriptors_lean(cmd, gfx, p));   // (what was pushed is kept: nothing again)
+            CHECK(g_pushes.size() == 2);
+
+            ws.bufs[nw / 2].buffer = fake_handle<VkBuffer>(0x777);   // (one handle changed: that write alone)
+            CHECK(bind_descriptors_lean(cmd, gfx, p));
+            CHECK(g_pushes.size() == 3 && pushed_exactly(2, ws, {static_cast<uint32_t>(nw / 2)}));
+
+            p.layout = fake_handle<VkPipelineLayout>(0x21);   // (another layout: the whole set)
+            CHECK(bind_descriptors_lean(cmd, gfx, p));
+            CHECK(g_pushes.size() == 4 && pushed_exactly(3, ws, all) && g_pushes[3].layout == p.layout);
+        }
+        CHECK(g_lean_mismatches == 0);
+    }
+    draw_overhead_lean_mode = 1;
+
+    // (an image bind_descriptors refuses: nothing pushed, and the pushed state left alone)
+    pushed()[0] = Pushed{};
+    g_pushes.clear();
+    Program p;
+    p.layout = fake_handle<VkPipelineLayout>(0x20);
+    {
+        WriteSet ws(4);
+        dw().unbindable_image = true;
+        CHECK(!bind_descriptors_lean(cmd, gfx, p));
+        CHECK(g_pushes.empty() && pushed()[0].cmd == VK_NULL_HANDLE);
+    }
+    {   // (=check: the legacy scan decides, and a flag that missed it is a mismatch)
+        WriteSet ws(2);
+        VkDescriptorImageInfo img{fake_handle<VkSampler>(5), VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL};
+        dw().writes[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        dw().writes[1].pBufferInfo = nullptr;
+        dw().writes[1].pImageInfo = &img;
+        draw_overhead_lean_mode = 2;
+        g_lean_mismatches = 0;
+        dev.null_descriptor = false;
+        CHECK(!bind_descriptors_lean(cmd, gfx, p));
+        CHECK(g_lean_mismatches == 1 && g_pushes.empty());
+        dev.null_descriptor = true;
+        draw_overhead_lean_mode = 1;
+    }
+    {   // (a program bound through a set, not pushed: the legacy path)
+        WriteSet ws(3);
+        p.push = false;
+        g_legacy_binds = 0;
+        CHECK(bind_descriptors_lean(cmd, gfx, p));
+        CHECK(g_legacy_binds == 1 && g_pushes.empty());
+        p.push = true;
+    }
+}
+
+static void test_bind_descriptors_ubo_delta() {
+    using namespace mkwvk;
+    const VkCommandBuffer cmd = fake_handle<VkCommandBuffer>(0x10);
+    const VkPipelineBindPoint gfx = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    for (int mode : {1, 2}) {
+        draw_overhead_lean_mode = mode;
+        g_lean_mismatches = 0;
+        pushed()[0] = Pushed{};
+        g_pushes.clear();
+        Program p;
+        p.layout = fake_handle<VkPipelineLayout>(0x20);
+        WriteSet ws(12);
+        std::vector<uint32_t> all;
+        for (uint32_t i = 0; i < 12; ++i) all.push_back(i);
+        CHECK(bind_descriptors_ubo_delta(cmd, gfx, p, {}));   // (nothing pushed yet: the whole set, bind_descriptors_lean's)
+        CHECK(g_pushes.size() == 1 && pushed_exactly(0, ws, all));
+        ws.bufs[3].offset += 256;
+        ws.bufs[7].range += 64;
+        const std::vector<uint32_t> dirty{1, 3, 7};   // (1 named dirty but unchanged: left out)
+        CHECK(bind_descriptors_ubo_delta(cmd, gfx, p, dirty));
+        CHECK(g_pushes.size() == 2 && pushed_exactly(1, ws, {3, 7}));
+        CHECK(bind_descriptors_ubo_delta(cmd, gfx, p, dirty));   // (kept: nothing again)
+        CHECK(g_pushes.size() == 2);
+        CHECK(g_lean_mismatches == 0);
+    }
+    draw_overhead_lean_mode = 1;
+}
+
+static void test_pass_eq() {
+    using namespace mkwvk::draw_overhead_lean;
 
     // Pass target equality checks.
     VkImageView pc[8]{}, ac[8]{};
@@ -420,15 +555,18 @@ static void test_100k_check_summary() {
 
 int main() {
     test_parse_and_guards();
-    test_has_null_sampler();
+    test_unbindable_image();
     test_words_same_store_lean();
-    test_changed_stack_and_pass_eq();
+    test_bind_descriptors_lean();
+    test_bind_descriptors_ubo_delta();
+    test_pass_eq();
     test_100k_check_summary();
     if (g_fail) {
         std::printf("FAILED (%d errors)\n", g_fail);
         return 1;
     }
-    std::printf("PASS: draw_overhead_lean guards, null-sampler, words_same_store_lean, changed_stack, pass_targets_eq, and 100k summary\n");
+    std::printf("PASS: draw_overhead_lean guards, unbindable images, words_same_store_lean, bind_descriptors_lean and "
+                "bind_descriptors_ubo_delta pushes, pass_targets_eq, and 100k summary\n");
     return 0;
 }
 """
@@ -457,7 +595,6 @@ def check_source_wiring():
 
     draw_fn = block(vk_draw, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
     for needle in (
-        "PROF_HOT_LEAN(prof_on, PROF_DRAW)",
         "draw_overhead_lean::stats_tick_needed",
         "draw_overhead_lean::mesh_indirect_convert_needed",
         "draw_overhead_lean::scene_draw_ubo_ready",
@@ -471,11 +608,25 @@ def check_source_wiring():
     ):
         if needle not in draw_fn:
             fail("draw() is missing " + needle)
+    # (the regular "a frame's replay time" line, the slow-frame log, the frame trace and the performance summary read these
+    # phases (vk_replay.cpp, perf_report.cpp): draw() keeps them sampled whatever the switch, never behind a gate)
+    for phase in ("PROF_DRAW", "PROF_PROGRAM", "PROF_PIPE", "PROF_DESC", "PROF_CMDS"):
+        if f"PROF_HOT({phase});" not in draw_fn:
+            fail(f"draw() no longer times {phase} with PROF_HOT: the periodic replay-time line reports it")
+    if "PROF_HOT_LEAN" in vk_draw:
+        fail("vk_draw.cpp gates PROF_HOT (PROF_HOT_LEAN): the periodic replay-time line would report phases not measured")
 
     bind_lean = block(vk_draw, "bool bind_descriptors_lean(")
-    for needle in ("wr.has_null_sampler", "lean_words_same_store", "changed_stack[64]", "legacy_has_null_sampler"):
+    for needle in ("wr.unbindable_image", "lean_words_same_store", "changed_stack[64]", "legacy_unbindable_image"):
         if needle not in bind_lean:
             fail("bind_descriptors_lean() is missing " + needle)
+    # (the lean flag and the legacy scan refuse what bind_descriptors refuses: the same predicate, #3032's view rule too)
+    legacy_bind = block(vk_draw, "bool bind_descriptors(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program& p) {")
+    if "if (!w.pImageInfo[k].sampler || (!dev.null_descriptor && !w.pImageInfo[k].imageView)) return false;" not in legacy_bind:
+        fail("bind_descriptors() refuses images differently: update draw_overhead_lean::image_unbindable to match")
+    build = block(vk_draw, "void build_descriptors(const NvnState& s, const Program& p) {")
+    if build.count("draw_overhead_lean::image_unbindable(") < 3:
+        fail("build_descriptors() must mark DescWriter::unbindable_image at each combined image sampler it adds")
 
     route_h = (ROOT / "gpu" / "vk" / "upscale_route.h").read_text(encoding="utf-8")
     route_cpp = (ROOT / "gpu" / "vk" / "upscale_route.cpp").read_text(encoding="utf-8")
@@ -491,10 +642,29 @@ def check_source_wiring():
             fail(f"{rel} must not include draw_overhead_lean.h or upscale_route.h")
 
 
-def compile_and_run(cxx, headers, hdr_dir, tmp_dir, name):
+def cut_bind_functions():
+    """vk_draw.cpp's own Pushed, lean_words_same_store, bind_descriptors_lean and bind_descriptors_ubo_delta, as the
+    harness's @...@ pieces"""
+    vk_draw = (ROOT / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
+    return {
+        "@PUSHED@": block(vk_draw, "struct Pushed {"),
+        "@LEAN_WORDS@": block(vk_draw, "inline int lean_words_same_store("),
+        "@BIND_LEAN@": block(vk_draw, "bool bind_descriptors_lean("),
+        "@BIND_UBO_DELTA@": block(vk_draw, "bool bind_descriptors_ubo_delta("),
+    }
+
+
+def harness_with(pieces):
+    text = HARNESS
+    for key, piece in pieces.items():
+        text = text.replace(key, piece)
+    return text
+
+
+def compile_and_run(cxx, headers, hdr_dir, tmp_dir, name, harness):
     cpp = Path(tmp_dir) / f"{name}.cpp"
     exe = Path(tmp_dir) / (f"{name}.exe" if os.name == "nt" else name)
-    cpp.write_text(HARNESS, encoding="utf-8")
+    cpp.write_text(harness, encoding="utf-8")
     cmd = [
         cxx,
         "-std=c++20",
@@ -515,33 +685,44 @@ def compile_and_run(cxx, headers, hdr_dir, tmp_dir, name):
     ]
     c_res = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     if c_res.returncode != 0:
-        return False, f"compile failed ({cxx}):\n{c_res.stdout}\n{c_res.stderr}"
+        return "compile", f"compile failed ({cxx}):\n{c_res.stdout}\n{c_res.stderr}"
     r_res = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
     if r_res.returncode != 0:
-        return False, f"run failed ({cxx}):\n{r_res.stdout}\n{r_res.stderr}"
-    return True, r_res.stdout.strip()
+        return "run", f"run failed ({cxx}):\n{r_res.stdout}\n{r_res.stderr}"
+    return "pass", r_res.stdout.strip()
 
 
 def run_for_compiler(cxx, headers):
     lean_src = (ROOT / "gpu" / "vk" / "draw_overhead_lean.h").read_text(encoding="utf-8")
+    pieces = cut_bind_functions()
     with tempfile.TemporaryDirectory(prefix="vk-draw-overhead-lean-") as tmp:
         good_dir = Path(tmp) / "good"
         good_dir.mkdir()
         (good_dir / "draw_overhead_lean.h").write_text(lean_src, encoding="utf-8")
-        ok, msg = compile_and_run(cxx, headers, good_dir, tmp, "good")
-        if not ok:
+        status, msg = compile_and_run(cxx, headers, good_dir, tmp, "good", harness_with(pieces))
+        if status != "pass":
             fail(msg)
         print(f"[{cxx}] {msg}")
 
-        for idx, (label, old, new) in enumerate(MUST_FAIL):
-            if lean_src.count(old) != 1:
-                fail(f"MUST_FAIL '{label}' anchor not found uniquely in gpu/vk/draw_overhead_lean.h")
+        for idx, (label, where, old, new) in enumerate(MUST_FAIL):
             mdir = Path(tmp) / f"mut_{idx}"
             mdir.mkdir()
-            (mdir / "draw_overhead_lean.h").write_text(lean_src.replace(old, new, 1), encoding="utf-8")
-            m_ok, _ = compile_and_run(cxx, headers, mdir, tmp, f"mut_{idx}")
-            if m_ok:
+            hdr, mut_pieces = lean_src, dict(pieces)
+            if where == "h":
+                if lean_src.count(old) != 1:
+                    fail(f"MUST_FAIL '{label}' anchor not found uniquely in gpu/vk/draw_overhead_lean.h")
+                hdr = lean_src.replace(old, new, 1)
+            else:
+                holding = [key for key, piece in pieces.items() if old in piece]
+                if len(holding) != 1 or pieces[holding[0]].count(old) != 1:
+                    fail(f"MUST_FAIL '{label}' anchor not found uniquely in the functions cut from gpu/vk/vk_draw.cpp")
+                mut_pieces[holding[0]] = pieces[holding[0]].replace(old, new, 1)
+            (mdir / "draw_overhead_lean.h").write_text(hdr, encoding="utf-8")
+            m_status, m_msg = compile_and_run(cxx, headers, mdir, tmp, f"mut_{idx}", harness_with(mut_pieces))
+            if m_status == "pass":
                 fail(f"MUST_FAIL '{label}' unexpectedly passed under {cxx}")
+            if m_status == "compile":   # (a variant that does not build proves nothing about the checks: it must run and fail)
+                fail(f"MUST_FAIL '{label}' does not compile, so no check caught it:\n{m_msg}")
         print(f"[{cxx}] all {len(MUST_FAIL)} MUST_FAIL variants caught")
 
 

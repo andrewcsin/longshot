@@ -124,7 +124,6 @@ extern std::atomic<uint32_t> g_table_check_unchecked;
 #include "tex_desc_memo.h"   // (RX_VK_TEX_DESC_MEMO: per-thread 2-way memo for sampled texture descriptors)
 #include "pipe_fast.h"       // (RX_VK_PIPE_FAST: EDS3-aware 256x2 L1 pipeline cache & direct key computation)
 #include "ubo_ssbo_fast.h"   // (RX_VK_UBO_SSBO_FAST: g_ub_active bypass and 64x2-way L1 ReadSpanTable)
-#include "vk_fps.h"          // (fps_traced, perf_measure for PROF_HOT gating)
 #include "vk_dlssg.h"        // (dlssg_loaded for temporal scene gating)
 #include "xess_rules.h"      // (xess_rules::env_mode for temporal scene gating)
 #include "draw_overhead_lean.h"   // (RX_VK_DRAW_OVERHEAD_LEAN: inline draw/descriptor/pass lean guards)
@@ -5278,7 +5277,7 @@ struct DescWriter {
     const Program* prog = nullptr;   // (the program they were built for: a dispatch builds its own over a draw's)
     uint64_t build_id = 0;
     bool ubo_delta_safe = false;
-    bool has_null_sampler = false;
+    bool unbindable_image = false;   // (an image bind_descriptors refuses: draw_overhead_lean::image_unbindable)
     DescWriter() {
         writes.reserve(32);
         bufs.reserve(48);
@@ -5295,7 +5294,7 @@ struct DescWriter {
         prog = nullptr;
         build_id = 0;
         ubo_delta_safe = false;
-        has_null_sampler = false;
+        unbindable_image = false;
     }
 };
 TLS_OBJECT(dw, DescWriter)
@@ -6114,6 +6113,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                         if (hr.sampled_tex) tm_sampled->push_back(hr.sampled_tex);
                         if (hr.depth_tex) out.depth_samples.push_back({hr.depth_tex, out.imgs.size()});
                         if (hr.nonzero_dummy) st_dummy_textures++;
+                        if (draw_overhead_lean::image_unbindable(hr.img, dev.null_descriptor)) out.unbindable_image = true;
                         out.imgs.push_back(hr.img);
                         continue;
                     }
@@ -6130,9 +6130,10 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     if (depth_img) out.depth_samples.push_back({tex, out.imgs.size()});
                     const VkImageView view = raw_view ? raw_view : (st_dummy_textures += handle != 0, dummy_view);
                     const VkSampler samp = sampler_for((int)(handle >> 20), d.is_depth, tex && tex->levels <= 1);
-                    if (!samp) out.has_null_sampler = true;
-                    out.imgs.push_back(
-                        {samp, view, depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL});
+                    const VkDescriptorImageInfo img{samp, view,
+                        depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
+                    if (draw_overhead_lean::image_unbindable(img, dev.null_descriptor)) out.unbindable_image = true;
+                    out.imgs.push_back(img);
                     const uint64_t r_now = registrations_generation();
                     const uint64_t d_now = texture_destroy_generation();
                     const uint64_t s_now = sampler_registrations_generation();
@@ -6248,9 +6249,9 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 if (!view) view = dummy_view, st_dummy_textures += handle != 0;
                 // (an image of one level: no anisotropy of the row's, sampler_make)
                 const VkSampler samp = sampler_for((int)(handle >> 20), d.is_depth, tex && tex->levels <= 1);
-                if (!samp) out.has_null_sampler = true;
                 const VkDescriptorImageInfo actual_img{samp, view,
                     depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
+                if (draw_overhead_lean::image_unbindable(actual_img, dev.null_descriptor)) out.unbindable_image = true;
                 out.imgs.push_back(actual_img);
                 if (tm_mode == 2 && !is_table) {
                     tex_desc_checks++;
@@ -6724,11 +6725,12 @@ bool bind_descriptors_lean(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Pr
     DescWriter& wr = dw();
     if (wr.writes.empty()) return true;
     if (draw_overhead_lean_mode == 2) {
-        const bool leg_null = draw_overhead_lean::legacy_has_null_sampler(wr.writes.data(), wr.writes.size());
-        draw_lean_note_check("has_null_sampler", wr.has_null_sampler == leg_null, !wr.has_null_sampler,
-                             (uint64_t)wr.has_null_sampler, (uint64_t)leg_null);
-        if (leg_null) return false;
-    } else if (wr.has_null_sampler) {
+        const bool leg_refused =
+            draw_overhead_lean::legacy_unbindable_image(wr.writes.data(), wr.writes.size(), dev.null_descriptor);
+        draw_lean_note_check("unbindable_image", wr.unbindable_image == leg_refused, !wr.unbindable_image,
+                             (uint64_t)wr.unbindable_image, (uint64_t)leg_refused);
+        if (leg_refused) return false;
+    } else if (wr.unbindable_image) {
         return false;
     }
     if (!p.push) return bind_descriptors(cmd, bp, p);
@@ -10958,25 +10960,16 @@ static bool fallback_list_held(uint64_t list) {
     return false;
 }
 
-#define PROF_HOT_LEAN(on, phase) ::mkwvk::draw_overhead_lean::LeanScopeGuard<::mkwvk::ProfScopeHot> lean_prof_##phase((on), ::mkwvk::phase)
-
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("draw");
 #endif
     const int lean_mode = draw_overhead_lean_mode;
-    static const bool kProfStatic = fps_traced || g_fine;
-    const bool prof_needed = draw_overhead_lean::prof_hot_needed(
-        kProfStatic, prof_full.load(std::memory_order_relaxed), perf_measure.load(std::memory_order_relaxed));
-    if (lean_mode == 2) [[unlikely]] {
-        const bool leg_prof = fps_traced || g_fine || prof_full.load(std::memory_order_relaxed) != 0 ||
-                              perf_measure.load(std::memory_order_relaxed);
-        draw_lean_note_check("prof_hot_needed", prof_needed == leg_prof, !prof_needed, prof_needed, leg_prof);
-    }
-    const bool prof_on = lean_mode != 1 || prof_needed;
+    // (PROF_HOT stays on whatever the switch: the regular "a frame's replay time" line, the slow-frame log, the frame trace
+    // and the performance summary all read PROF_DRAW/DESC/PIPE/PROGRAM/CMDS, and the per-draw phases are sampled already)
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
     CmdBound& cb = bound();   // (once, as the pass: what the command buffer has bound)
-    PROF_HOT_LEAN(prof_on, PROF_DRAW);
+    PROF_HOT(PROF_DRAW);
     FINE_N(FC_DRAWS, 1);
     static const bool kHasStatsDir = stats_dir() != nullptr;
     if (lean_mode == 1) {
@@ -11076,7 +11069,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     const Program* cp;
     ProgramUse use(s.prog, s.has_prog, false);   // (the program's first draw, for the census: vk_programs.h)
     {
-        PROF_HOT_LEAN(prof_on, PROF_PROGRAM);
+        PROF_HOT(PROF_PROGRAM);
 #ifdef TRACY_ENABLE
         HT_SCOPE_DRAW("program_for");   // (here, not in vk_shader.cpp: that file is part of the shader caches' stamp)
 #endif
@@ -11277,7 +11270,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     topo = pipeline_topology(p, topo);   // (the mesh fallback's: its mesh program's points, lines or triangles)
     PipeEntry* pe;
     {
-        PROF_HOT_LEAN(prof_on, PROF_PIPE);
+        PROF_HOT(PROF_PIPE);
         if (!p.layout) {
             PROF_EXACT();
             ensure_layout(p);
@@ -11463,14 +11456,14 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     if (same_desc && slotgen && cb.desc.reg != reg_gen) st_desc_slotgen_saves++;   // (the global check would have rebuilt)
     std::vector<uint32_t>& dirty_ubo_writes = dw().dirty_ubo_writes;
     if (ubo_delta) {
-        PROF_HOT_LEAN(prof_on, PROF_DESC);
+        PROF_HOT(PROF_DESC);
         dirty_ubo_writes.clear();
         const UbReadsScope ub_reads;
         ub_prog_key = p.key;
         update_ubo_descriptors(s, p, dirty_ubo_writes);
         ub_prog_key = 0;
     } else if (!same_desc) {
-        PROF_HOT_LEAN(prof_on, PROF_DESC);
+        PROF_HOT(PROF_DESC);
         FINE_N(FC_BUILDS, 1);
         trace_tex_hit = nullptr, trace_tex_mask = 0;
         ub_prog_key = p.key;   // (the Grass distance row and the mods' constant hooks: uniform_range)
@@ -11492,7 +11485,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }
     }
     if (dump_on()) log_dump_draw(s, p, d);
-    PROF_HOT_LEAN(prof_on, PROF_CMDS);
+    PROF_HOT(PROF_CMDS);
     texture_watch_prog(p.key);
     if (!same_desc && (!ubo_delta || !cmd_fast_on())) gfx_sampled() = draw_sampled();
     if (!same_desc) {
@@ -11508,16 +11501,12 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     // all of its again, as after the network's stand-in (temporal_stand_in). Kept, a draw of the scene's size (the tone
     // map, where DLAA ran before it) would take the actor motion's upright viewport for the game's upside-down one
     // (dynamic_state) and draw the 3D upside down
-    bool pre_recorded = false;
-    if (lean_mode == 1) {
-        if (skin_on) [[unlikely]] pre_recorded = temporal_pre_bloom(cmd, p.key, gfx_sampled(), at.color, at.n);
-    } else {
-        pre_recorded = temporal_pre_bloom(cmd, p.key, gfx_sampled(), at.color, at.n);
-        if (lean_mode == 2 && !skin_on) [[unlikely]] {
-            const bool after = draw_overhead_lean::skin_check_needed(
-                kEnvTemporalOrFg, opts.dlss, opts.framegen, upscaler_rows::OFF);
-            draw_lean_note_check("temporal_pre_bloom", !pre_recorded || after, true, 0, pre_recorded);
-        }
+    // (RX_VK_DRAW_OVERHEAD_LEAN=1: asked only while a temporal engine or frame generation can run, skin_check_needed)
+    const bool pre_recorded = (lean_mode != 1 || skin_on) && temporal_pre_bloom(cmd, p.key, gfx_sampled(), at.color, at.n);
+    if (lean_mode == 2 && !skin_on) [[unlikely]] {
+        const bool after = draw_overhead_lean::skin_check_needed(
+            kEnvTemporalOrFg, opts.dlss, opts.framegen, upscaler_rows::OFF);
+        draw_lean_note_check("temporal_pre_bloom", !pre_recorded || after, true, 0, pre_recorded);
     }
     if (pre_recorded) cb.reset();
     static const bool barrier_every = env_on("RX_VK_BARRIER_EVERY_DRAW");   // (an experiment: a pass each)

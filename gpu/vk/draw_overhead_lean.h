@@ -6,7 +6,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <new>
 
 #include <vulkan/vulkan.h>
 
@@ -28,39 +27,11 @@ inline int parse_mode(const char* e) noexcept {
     return 1;
 }
 
-/// Stack-only conditional RAII wrapper for ProfScopeHot so disabled profiling avoids TLS and clock reads.
-template <typename ScopeT>
-struct LeanScopeGuard {
-    alignas(ScopeT) unsigned char storage[sizeof(ScopeT)];
-    bool active;
-
-    template <typename... Args>
-    [[gnu::always_inline]] explicit LeanScopeGuard(bool on, Args&&... args) noexcept : active(on) {
-        if (on) [[unlikely]] {
-            ::new (static_cast<void*>(storage)) ScopeT(static_cast<Args&&>(args)...);
-        }
-    }
-
-    [[gnu::always_inline]] ~LeanScopeGuard() noexcept {
-        if (active) [[unlikely]] {
-            std::launder(reinterpret_cast<ScopeT*>(storage))->~ScopeT();
-        }
-    }
-
-    LeanScopeGuard(const LeanScopeGuard&) = delete;
-    LeanScopeGuard& operator=(const LeanScopeGuard&) = delete;
-};
-
 struct CheckStats {
     uint64_t checks = 0;
     uint64_t fast_skips = 0;
     uint64_t mismatches = 0;
 };
-
-[[gnu::always_inline]] inline bool prof_hot_needed(bool static_prof_on, int prof_full_val,
-                                                   bool perf_measure_val) noexcept {
-    return static_prof_on || prof_full_val != 0 || perf_measure_val;
-}
 
 [[gnu::always_inline]] inline bool stats_tick_needed(bool has_stats_dir, int gp_table_loads,
                                                      uint32_t& tick_div) noexcept {
@@ -96,13 +67,19 @@ struct CheckStats {
     return hidden_mode != 0 && (has_skinned_depth || tracker_active);
 }
 
-/// Legacy linear scan across descriptor writes for any null sampler in COMBINED_IMAGE_SAMPLER bindings.
-inline bool legacy_has_null_sampler(const VkWriteDescriptorSet* writes, size_t count) noexcept {
+/// bind_descriptors' refusal of one combined image sampler: no sampler, or no view on a device without null descriptors
+/// (#3032: a depth-comparison view with no fallback). build_descriptors keeps it per image as DescWriter::unbindable_image.
+[[gnu::always_inline]] inline bool image_unbindable(const VkDescriptorImageInfo& img, bool null_descriptor) noexcept {
+    return !img.sampler || (!null_descriptor && !img.imageView);
+}
+
+/// Legacy linear scan across descriptor writes for any combined image sampler bind_descriptors refuses.
+inline bool legacy_unbindable_image(const VkWriteDescriptorSet* writes, size_t count, bool null_descriptor) noexcept {
     for (size_t i = 0; i < count; ++i) {
         const VkWriteDescriptorSet& w = writes[i];
         if (w.descriptorType != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) continue;
         for (uint32_t k = 0; k < w.descriptorCount; ++k) {
-            if (!w.pImageInfo[k].sampler) return true;
+            if (image_unbindable(w.pImageInfo[k], null_descriptor)) return true;
         }
     }
     return false;

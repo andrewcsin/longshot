@@ -19,8 +19,8 @@
 //! only while one of the skipped requests is the latest. The arm drops at the request of any other event, and once
 //! Link updates with no event playing.
 
-use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use game_sites::SiteCx;
 use guest::GuestCtx;
@@ -138,7 +138,9 @@ pub(crate) fn on_event_skip(cx: &mut SiteCx<'_, '_>) -> i32 {
                 let mut len = 0;
                 for i in 0..79 {
                     let Some(b) = mem::read::<u8>(name_ptr, i as u64) else { break };
-                    if b == 0 { break; }
+                    if b == 0 {
+                        break;
+                    }
                     buf[i] = b;
                     len = i + 1;
                 }
@@ -343,7 +345,10 @@ mod tests {
         assert_eq!(event_skip_step(&mut st, false, true, 0x500, "Dm_HrlCastle_0000", 1_000_000_000), (false, false));
         assert_eq!(event_skip_step(&mut st, true, false, 0x500, "Dm_HrlCastle_0000", 2_000_000_000), (false, false));
         // Non-cinematic events (Dm_SY_BancChange*, Npc_*) are ignored even after >750 ms.
-        assert_eq!(event_skip_step(&mut st, true, true, 0x500, "Dm_SY_BancChangeArrive_01", 3_000_000_000), (false, false));
+        assert_eq!(
+            event_skip_step(&mut st, true, true, 0x500, "Dm_SY_BancChangeArrive_01", 3_000_000_000),
+            (false, false)
+        );
         assert_eq!(event_skip_step(&mut st, true, true, 0x500, "Npc_Hylia_001", 4_000_000_000), (false, false));
         // 60 FPS simulation: waits 750 ms before skipping.
         let mut t = 5_000_000_000i64;

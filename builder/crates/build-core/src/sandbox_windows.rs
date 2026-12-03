@@ -303,7 +303,7 @@ pub fn wanted(cmd: &std::process::Command) -> bool {
 #[cfg(windows)]
 pub(crate) use os::dump;
 #[cfg(windows)]
-pub use os::{UnconfinedPipes, pipe_pair, pipes_unconfined, read_message, revoke_all, run};
+pub use os::{MessageEnd, UnconfinedPipes, message_pair, pipe_pair, pipes_unconfined, revoke_all, run};
 
 /// The game's `reconnect` of a pads or files connection that dropped (the channel's op, build_driver::channel): the new
 /// end's handle value in the game.
@@ -322,10 +322,10 @@ mod os {
     use std::io::{Read, Write};
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
-    use windows_sys::Wdk::Storage::FileSystem::{FILE_PIPE_PEEK_BUFFER, FSCTL_PIPE_PEEK, NtFsControlFile};
     use windows_sys::Win32::Foundation::{
-        ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_NOT_SUPPORTED, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HANDLE,
-        HANDLE_FLAG_INHERIT, HLOCAL, INVALID_HANDLE_VALUE, LocalFree, STATUS_BUFFER_OVERFLOW, SetHandleInformation,
+        ERROR_ALREADY_EXISTS, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_NOT_SUPPORTED,
+        ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HANDLE, HANDLE_FLAG_INHERIT, HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
+        SetHandleInformation,
     };
     use windows_sys::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetSecurityInfo,
@@ -341,17 +341,17 @@ mod os {
     };
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        GetVolumeInformationW, GetVolumePathNameW, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION,
-        SECURITY_SQOS_PRESENT,
+        GetVolumeInformationW, GetVolumePathNameW, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile,
+        SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
     };
-    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+    use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_READMODE_MESSAGE,
-        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PIPE_WAIT, PeekNamedPipe, SetNamedPipeHandleState,
+        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PIPE_WAIT, SetNamedPipeHandleState,
     };
     use windows_sys::Win32::System::Threading::{
-        CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
-        EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcessId, GetExitCodeProcess, INFINITE,
+        CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessW,
+        DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcessId, GetExitCodeProcess, INFINITE,
         InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
         PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION,
         ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, WaitForSingleObject,
@@ -851,6 +851,16 @@ mod os {
     /// A message-mode pipe pair, the first end the server's, both read a message at a time: a name no one knows, one
     /// instance, a DACL of its owner's alone, connected here at once (and checked to be: the client is this process).
     pub fn pipe_pair() -> std::io::Result<(OwnedHandle, OwnedHandle)> {
+        pair(0)
+    }
+
+    /// A [`pipe_pair`] whose first end is read and written at once, from two threads.
+    pub fn message_pair() -> std::io::Result<(MessageEnd, OwnedHandle)> {
+        pair(FILE_FLAG_OVERLAPPED).map(|(server, client)| (MessageEnd(server), client))
+    }
+
+    /// [`pipe_pair`], the server's end opened with `flags` too.
+    fn pair(flags: u32) -> std::io::Result<(OwnedHandle, OwnedHandle)> {
         use std::hash::{BuildHasher, Hasher};
         static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let mut h = std::collections::hash_map::RandomState::new().build_hasher();
@@ -882,7 +892,7 @@ mod os {
         let server = unsafe {
             CreateNamedPipeW(
                 name.as_ptr(),
-                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | flags,
                 PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 1,
                 PIPE_BYTES,
@@ -934,55 +944,63 @@ mod os {
         Ok((server, client))
     }
 
-    /// The next message of the builder's end of a [`pipe_pair`], into `buf`: its bytes, 0 at the end. Looked for every
-    /// 4 ms (as the game's end does), not waited for in the read: Windows runs one handle's reads and writes one after
-    /// the other, so a read that waits for the game holds back what other threads write to it.
-    pub fn read_message(pipe: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
-        use std::io::Read;
-        loop {
-            let (mut whole, mut left) = (0u32, 0u32);
-            // SAFETY: the pipe's end, open; the two counts are written.
-            let ok = unsafe {
-                PeekNamedPipe(
-                    pipe.as_raw_handle() as HANDLE,
-                    std::ptr::null_mut(),
-                    0,
-                    std::ptr::null_mut(),
-                    &mut whole,
-                    &mut left,
-                )
-            };
-            if ok == 0 {
+    /// The builder's end of a [`message_pair`]: a message at a time, each way on its own. (Windows runs the reads and
+    /// writes of a plain handle one after the other, so a read that waits for the game held back what other threads
+    /// wrote to it.)
+    pub struct MessageEnd(OwnedHandle);
+
+    impl MessageEnd {
+        /// The same end, for another thread.
+        pub fn try_clone(&self) -> std::io::Result<MessageEnd> {
+            self.0.try_clone().map(MessageEnd)
+        }
+
+        /// The next message, waited for, into `buf`: its bytes; 0 at the end, and for a message of no bytes (the game's
+        /// frames have a header each, but what it writes is not trusted).
+        pub fn read(&self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+            // SAFETY: the buffer is written by this read alone, which has ended when `io` returns.
+            let r = self.io(|h, ov| unsafe { ReadFile(h, buf.as_mut_ptr(), len, std::ptr::null_mut(), ov) });
+            match r {
+                Err(e) if e.raw_os_error() == Some(ERROR_BROKEN_PIPE as i32) => Ok(0),
+                r => r,
+            }
+        }
+
+        /// `message`, whole.
+        pub fn write(&self, message: &[u8]) -> std::io::Result<()> {
+            let len = u32::try_from(message.len()).map_err(std::io::Error::other)?;
+            // SAFETY: the bytes are read by this write alone, which has ended when `io` returns.
+            let n = self.io(|h, ov| unsafe { WriteFile(h, message.as_ptr(), len, std::ptr::null_mut(), ov) })?;
+            if n == message.len() { Ok(()) } else { Err(std::io::ErrorKind::WriteZero.into()) }
+        }
+
+        /// What `start` starts, waited for to its end: the bytes it moved.
+        fn io(&self, start: impl FnOnce(HANDLE, *mut OVERLAPPED) -> i32) -> std::io::Result<usize> {
+            let h = self.0.as_raw_handle() as HANDLE;
+            // SAFETY: a manual-reset event of our own.
+            let ev = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+            if ev.is_null() {
                 return Err(std::io::Error::last_os_error());
             }
-            if whole > 0 || left > 0 || empty_message(pipe) {
-                return pipe.read(buf);
+            // SAFETY: a new handle, owned here to the I/O's end.
+            let _ev = unsafe { OwnedHandle::from_raw_handle(ev as RawHandle) };
+            // SAFETY: OVERLAPPED is plain data, all zeros its start state.
+            let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+            ov.hEvent = ev;
+            if start(h, &mut ov) == 0 {
+                let e = std::io::Error::last_os_error();
+                if e.raw_os_error() != Some(ERROR_IO_PENDING as i32) {
+                    return Err(e);
+                }
             }
-            std::thread::sleep(std::time::Duration::from_millis(4));
+            let mut n = 0u32;
+            // SAFETY: the handle and the block are this I/O's; wait = TRUE: it has ended when this returns.
+            if unsafe { GetOverlappedResult(h, &ov, &mut n, 1) } == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(n as usize)
         }
-    }
-
-    /// Whether a message waits at `pipe` that PeekNamedPipe shows no bytes of: one of no bytes, read as the end. (The
-    /// game's frames have a header each, but what it writes is not trusted.)
-    fn empty_message(pipe: &std::fs::File) -> bool {
-        // SAFETY: plain counts, zero a valid state of each.
-        let (mut peek, mut io): (FILE_PIPE_PEEK_BUFFER, IO_STATUS_BLOCK) = unsafe { std::mem::zeroed() };
-        // SAFETY: the pipe's end, open, its calls synchronous; the buffer and the status block live across the call.
-        let status = unsafe {
-            NtFsControlFile(
-                pipe.as_raw_handle() as HANDLE,
-                std::ptr::null_mut(),
-                None,
-                std::ptr::null(),
-                &mut io,
-                FSCTL_PIPE_PEEK,
-                std::ptr::null(),
-                0,
-                (&raw mut peek).cast(),
-                size_of::<FILE_PIPE_PEEK_BUFFER>() as u32,
-            )
-        };
-        (status >= 0 || status == STATUS_BUFFER_OVERFLOW) && peek.NumberOfMessages > 0
     }
 
     #[cfg(test)]
@@ -990,17 +1008,17 @@ mod os {
         use std::io::{Read, Write};
         use std::time::Duration;
 
-        fn pair() -> (std::fs::File, std::fs::File) {
-            let (server, client) = super::pipe_pair().unwrap();
-            (std::fs::File::from(server), std::fs::File::from(client))
+        fn pair() -> (super::MessageEnd, std::fs::File) {
+            let (server, client) = super::message_pair().unwrap();
+            (server, std::fs::File::from(client))
         }
 
         #[test]
         fn the_game_s_end_is_read_a_message_at_a_time() {
             // (a frame is a message: two that wait together are still two, or the game takes the link for broken)
-            let (mut server, mut client) = pair();
-            server.write_all(b"first").unwrap();
-            server.write_all(b"2nd").unwrap();
+            let (server, mut client) = pair();
+            server.write(b"first").unwrap();
+            server.write(b"2nd").unwrap();
             let mut buf = [0u8; 64];
             let n = client.read(&mut buf).unwrap();
             assert_eq!(&buf[..n], b"first");
@@ -1013,16 +1031,16 @@ mod os {
             // (one end is one file object: Windows runs its reads and writes one after the other, so a read that
             // waits for the game holds back every answer to it)
             let (server, mut client) = pair();
-            let (mut reader, mut writer) = (server.try_clone().unwrap(), server);
+            let (reader, writer) = (server.try_clone().unwrap(), server);
             let reading = std::thread::spawn(move || {
                 let mut buf = [0u8; 64];
-                let n = super::read_message(&mut reader, &mut buf).unwrap();
+                let n = reader.read(&mut buf).unwrap();
                 buf[..n].to_vec()
             });
             std::thread::sleep(Duration::from_millis(200));
             let (done, wait) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                writer.write_all(b"answer").unwrap();
+                writer.write(b"answer").unwrap();
                 done.send(()).unwrap();
             });
             let sent = wait.recv_timeout(Duration::from_secs(5));
@@ -1036,8 +1054,8 @@ mod os {
 
         #[test]
         fn a_message_read_ends_with_the_game_s_end() {
-            let (mut server, client) = pair();
-            let reading = std::thread::spawn(move || super::read_message(&mut server, &mut [0u8; 64]).ok());
+            let (server, client) = pair();
+            let reading = std::thread::spawn(move || server.read(&mut [0u8; 64]).ok());
             std::thread::sleep(Duration::from_millis(100));
             drop(client);
             assert_eq!(reading.join().unwrap().unwrap_or(0), 0);
@@ -1048,9 +1066,9 @@ mod os {
             // (the game's frames have a header each, but what it writes is not trusted: a message of no bytes must
             // not hold the thread here, nor one that stays behind when the game is gone)
             for gone in [false, true] {
-                let (mut server, mut client) = pair();
+                let (server, mut client) = pair();
                 let (done, wait) = std::sync::mpsc::channel();
-                std::thread::spawn(move || done.send(super::read_message(&mut server, &mut [0u8; 64]).unwrap_or(0)));
+                std::thread::spawn(move || done.send(server.read(&mut [0u8; 64]).unwrap_or(0)));
                 assert_eq!(client.write(b"").unwrap(), 0);
                 let _kept = (!gone).then_some(client);
                 assert_eq!(wait.recv_timeout(Duration::from_secs(5)), Ok(0), "held (the game gone: {gone})");

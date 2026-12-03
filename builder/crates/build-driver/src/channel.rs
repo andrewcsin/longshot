@@ -890,16 +890,22 @@ fn net_channel(shared: &Arc<Shared>, id: u64) -> Result<(), OpError> {
         (std::fs::File::from(pair.0), std::fs::File::from(pair.1))
     };
     #[cfg(windows)]
-    let (ours, theirs) = match build_core::sandbox_windows::pipe_pair() {
-        Ok((a, b)) => (std::fs::File::from(a), std::fs::File::from(b)),
+    let (ours, theirs) = match build_core::sandbox_windows::message_pair() {
+        Ok((a, b)) => (a, std::fs::File::from(b)),
         Err(e) => return Err(failed(e.to_string())),
     };
     let writer = Mutex::new(ours.try_clone().map_err(|e| failed(e.to_string()))?);
     let put: net_broker::PutFrame = Arc::new(move |f: &[u8]| {
-        use std::io::Write;
-        writer.lock().unwrap_or_else(|p| p.into_inner()).write_all(f).is_ok()
+        #[cfg_attr(windows, allow(unused_mut))]
+        let mut w = writer.lock().unwrap_or_else(|p| p.into_inner());
+        #[cfg(unix)]
+        let r = std::io::Write::write_all(&mut *w, f);
+        #[cfg(windows)]
+        let r = w.write(f);
+        r.is_ok()
     });
     let serving = shared.net_serving.clone();
+    #[cfg_attr(windows, allow(unused_mut))]
     let mut reader = ours;
     std::thread::Builder::new()
         .name("net-channel".into())
@@ -907,7 +913,7 @@ fn net_channel(shared: &Arc<Shared>, id: u64) -> Result<(), OpError> {
             #[cfg(unix)]
             let read = |b: &mut [u8]| std::io::Read::read(&mut reader, b);
             #[cfg(windows)]
-            let read = |b: &mut [u8]| build_core::sandbox_windows::read_message(&mut reader, b);
+            let read = |b: &mut [u8]| reader.read(b);
             crate::net::serve(cfg, read, put);
             serving.store(false, Ordering::SeqCst);
         })

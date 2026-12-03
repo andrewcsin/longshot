@@ -12,12 +12,13 @@
 
    The cost (that run): a pass 4 ms every 2 s at nice 19, 0.2 % of one core, keeping ~450 MB of the 840 MB mapped; the
    pages kept are code the game ran, which it would fault in again. Where all of the text stays cached (the Steam Deck,
-   ext4, 750 MB kept) a pass that copied each page took 311-348 ms in play, 13-16 % of a core; it now touches runs of
-   cached pages with one madvise each (touch_runs): 47-58 ms (HOS_CODE_WARM_COPY=1: the copy, as before). A page let go
-   between the look and the touch is read back by this thread, with the kernel's readahead around it. (Where the player
-   can neither write the program file nor owns it, mincore counts every page cached and both ways read the whole text in:
-   so before the runs too.) On a PC with memory to spare nothing changes: those pages stay
-   cached either way. HOS_CODE_WARM=0: no thread, as before. */
+   ext4, 750 MB kept, as after a build wrote it) a pass that copied each page took 311-348 ms in play, 13-16 % of a
+   core; it now touches runs of cached pages with one madvise each (touch_runs): 47-58 ms (where only the code the game
+   ran stays, ~236 MB: 105 ms against 28-30). HOS_CODE_WARM_COPY=1: the copy, as before. A page let go between the look
+   and the touch is read back by this thread, with the kernel's readahead around it. (Where the player can neither
+   write the program file nor owns it, mincore counts every page cached and both ways read the whole text in: so before
+   the runs too.) On a PC with memory to spare nothing changes: those pages stay cached either way. HOS_CODE_WARM=0: no
+   thread, as before. */
 #if defined(__linux__)
 #define _GNU_SOURCE
 #include "code_warm.h"
@@ -114,13 +115,13 @@ static uint64_t copy_pages(uint64_t at, const unsigned char *vec, uint64_t pages
 
 /* (longshot) The same pages touched a run at a time: madvise(MADV_POPULATE_READ) over each run of pages mincore found
    cached walks them in the kernel as a read of each would (GUP with FOLL_TOUCH: each page marked accessed, as the copy
-   does), with one call per run of up to 64 KB (run_pages), not one copy per page. On the Steam Deck (15 W) a pass over the game's
-   750 MB of text took 47-58 ms in play this way and 311-348 ms by the copy (13-16 % of a core); after either, smaps counts
-   every page Referenced. The call holds the mmap lock for reading over its run, so a run is at most 64 KB: a game thread's
-   mmap or munmap waits for no more than that (16 pages of 4 KB: 48 ms a pass against 42 ms uncapped, out of play; one
-   page where pages are 64 KB). Any failure
-   (an unmap or mprotect between mincore and the call: ENOMEM, EINVAL; EFAULT, EINTR) copies that run a page at a time,
-   which counts and skips page by page as before; the kernel's support is asked once (populate_supported) */
+   does), with one call per run of up to 64 KB (run_pages), not one copy per page. On the Steam Deck (15 W) a pass over
+   the game's 750 MB of text took 47-58 ms in play this way and 311-348 ms by the copy (13-16 % of a core); after
+   either, smaps counts every page Referenced. The call holds the mmap lock for reading over its run, so a run is at
+   most 64 KB: a game thread's mmap or munmap waits for no more than that (16 pages of 4 KB: 48 ms a pass against 42 ms
+   uncapped, out of play; one page where pages are 64 KB). Any failure (an unmap or mprotect between mincore and the
+   call: ENOMEM, EINVAL; EFAULT, EINTR) copies that run a page at a time, which counts and skips page by page as
+   before; the kernel's support is asked once (populate_supported) */
 static uint64_t populate_calls, populate_failed;   /* (the calls made and those that failed: the log line, the tests) */
 static uint64_t run_pages(long page) {
     const uint64_t n = (64u << 10) / (uint64_t)page;
@@ -217,7 +218,8 @@ static void *warm_thread(void *arg) {   /* (arg: non-null for HOS_CODE_WARM_COPY
             said_at = t0;
             char how[160];
             if (populate)
-                snprintf(how, sizeof how, "by runs: %llu calls a pass, %llu failed since the last line (those runs copied page by page)",
+                snprintf(how, sizeof how,
+                         "by runs: %llu calls a pass, %llu failed since the last line (those runs copied page by page)",
                          (unsigned long long)(populate_calls / (uint64_t)(passes ? passes : 1)),
                          (unsigned long long)populate_failed);
             else

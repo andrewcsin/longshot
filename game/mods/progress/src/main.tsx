@@ -110,8 +110,8 @@ const s = styles({
   obj: { size: { width: 34, height: 34 }, flexShrink: 0, borderRadius: 6, background: "$surfaceSunken", justifyContent: "center", alignItems: "center" },
   objIcon: { fontSize: 20 },
   lineName: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, fontSize: TEXT },
-  chip: { flexShrink: 0, maxSize: { width: 380 }, padding: { left: 12, right: 12, top: 2, bottom: 2 }, borderRadius: "$radius.pill",
-    background: "$surfaceSunken", fontSize: SMALL },
+  chip: { flexShrink: 0, maxSize: { width: 560 }, padding: { left: 12, right: 12, top: 2, bottom: 2 }, borderRadius: "$radius.pill",
+    background: "$surfaceRaised", fontSize: SMALL },
   // (the line chosen, under a rule across the column)
   detailRule: { margin: { top: 4, right: BAR } },
   detail: { flexDirection: "row", gap: 16, flexShrink: 0, margin: { top: 2, right: BAR }, padding: { left: 16, right: 16, top: 12, bottom: 12 }, background: "$surfaceSunken", border: 2, borderColor: "$border",

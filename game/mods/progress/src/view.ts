@@ -547,6 +547,39 @@ const cost = (d: string): string => /(\d+ (?:rubis|rupees))/.exec(d)?.[1] ?? "";
 /** The detail to its first ':', ';' or '(' */
 const firstClause = (d: string): string => d.split(/[:;(]/)[0].trimEnd();
 
+/** What an adult has already, the story's way to the Master Sword (the three stones, the Ocarina of Time and its song):
+ *  what a line's needs need not say beside its age */
+const ADULT_HAS = new RegExp("^(ocarina|fairy ocarina|ocarina of time|ocarina des fées|ocarina du temps|song of time|" +
+  "chant du temps|zelda's lullaby|berceuse de zelda|saria's song|chant de saria|kokiri sword|épée kokiri|deku shield|" +
+  "bouclier mojo|goron bracelet|bracelet goron|kokiri emerald|émeraude kokiri|goron's ruby|rubis goron|" +
+  "zora's sapphire|saphir zora)$");
+
+/** A line's needs as the value cell says them: the first way, without what is in brackets (the detail below says it
+ *  in full) and, when it asks for an adult, without what an adult has already ("Ocarina · as an adult": "As an adult") */
+export function brief(needs: string): string {
+  const way = firstWay(needs.replace(/\s*\([^)]*\)/g, "")).trim();
+  const at = way.lastIndexOf(" · "), age = at < 0 ? "" : way.slice(at);
+  if (!/^ · (adulte|adult|as an adult)$/.test(age))
+    return capital(fit(way));
+  const items = way.slice(0, at).split(", ").filter((x) => !ADULT_HAS.test(x.trim().toLowerCase()));
+  return capital(fit(items.length ? ageless(items.join(", ") + age) : age.slice(3)));
+}
+
+/** What the value cell holds on one line (560 px at 17 px): past it, the first items and how many more */
+const BRIEF_MAX = 60;
+function fit(needs: string): string {
+  if (needs.length <= BRIEF_MAX)
+    return needs;
+  const at = needs.lastIndexOf(" · "), age = at < 0 ? "" : needs.slice(at);
+  const items = (at < 0 ? needs : needs.slice(0, at)).split(", ");
+  for (let n = items.length - 1; n > 0; n--) {
+    const short = `${items.slice(0, n).join(", ")} +${items.length - n}${age}`;
+    if (short.length <= BRIEF_MAX)
+      return short;
+  }
+  return needs;
+}
+
 /** The value cell's one thing to know, by what the line is: done; not feasible yet, what it needs (its first way) or
  *  that it comes later in the story; a chest's, a side quest's, a minigame's or the story's reward; for the rest, what
  *  it takes (what to bring, the night, the price), else the start of how to do it */
@@ -555,10 +588,10 @@ export function cell(l: Line, s: State, lang: 0 | 1, words: { done: string; late
     return { tone: "done", text: words.done };
   const [, needs, detail] = parts(l, lang);
   if (!s.feasible)
-    return { tone: "missing", text: needs ? capital(firstWay(needs)) : words.later };
+    return { tone: "missing", text: needs ? brief(needs) : words.later };
   const when = moment(detail), price = cost(detail), r = reward(l, lang);
   if (r && (rank(KINDS, l.kind) <= rank(KINDS, "minigame") || l.kind === "chest"))
     return { tone: "plain", text: capital(join([r, when])) };
-  const how = join([needs, when, price]);
+  const how = join([needs ? brief(needs) : "", when, price]);
   return { tone: "plain", text: capital(how || firstClause(detail)) };
 }

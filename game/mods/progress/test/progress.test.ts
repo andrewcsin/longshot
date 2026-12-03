@@ -4,7 +4,7 @@
 
 import type { FakeGame, Tests } from "longshot/testing";
 import log from "longshot/log";
-import { ageless, areaOf, catalogueSteps, cell, check, groups, hash, kindCount, marks, nearestArea, parts, placementIds, readCatalogue, stateOf, zones } from "../src/view";
+import { ageless, areaOf, catalogueSteps, brief, cell, check, groups, hash, kindCount, marks, nearestArea, parts, placementIds, readCatalogue, stateOf, zones } from "../src/view";
 import type { Show, Values } from "../src/view";
 
 const TITLE = "Done and left";
@@ -96,6 +96,20 @@ export default {
     assert.ok(stateOf(c.lines[0], v).feasible);
     v.flags.set("Chest", 1);
     assert.equal(cell(c.lines[0], stateOf(c.lines[0], v), 1, { done: "Done", later: "Later" }).tone, "done");
+  },
+
+  "a value cell says a line's needs short: its first way, nothing in brackets, nothing an adult has already": async (_game, assert) => {
+    assert.equal(brief("Ocarina · as an adult (to learn the Song of Storms)"), "As an adult");
+    assert.equal(brief("ocarina · adulte (pour apprendre le chant des tempêtes)"), "Adulte");
+    assert.equal(brief("Song of Time, Iron Boots, Zora Tunic, Gerudo Pass · adult"), "Iron Boots, Zora Tunic, Gerudo Pass",
+      "the boots tell the age");
+    assert.equal(brief("Zelda's Lullaby (on the boat), bombs, Lenses of Truth · as an adult"), "Bombs, Lenses of Truth · as an adult");
+    assert.equal(brief("Goron Bracelet (or Gauntlets) · as an adult"), "As an adult");
+    assert.equal(brief("bombs (or Bombchus, or Megaton Hammer), Zelda's Lullaby"), "Bombs, Zelda's Lullaby",
+      "a child needs the lullaby said");
+    assert.equal(brief("Boomerang (as a child) or Hookshot (as an adult)"), "Boomerang");
+    assert.equal(brief("Zelda's Lullaby, Saria's Song, Epona's Song, Sun's Song, Song of Time, Song of Storms"),
+      "Zelda's Lullaby, Saria's Song, Epona's Song, Sun's Song +2", "one line, and how many more");
   },
 
   "inside Hyrule Field, Link's area is the one of the line nearest him, else the lake or the ranch the save last named": async (_game, assert) => {

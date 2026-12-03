@@ -9,6 +9,9 @@ lines(path) gives every line as the plain format has it ("# t0_ns", "# at" and o
 samples with frames, (ms, thread, stack) as text; timed(path) the samples on the host's clock.
 """
 
+# The renderer's threads' names start with one of these: ours, and the upstream port's in captures made before 2026-12-03
+RENDERER = ("ls_vk", "mkw_vk")
+
 
 def lines(path):
     stacks = {}

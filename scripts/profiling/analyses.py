@@ -97,7 +97,7 @@ def threads(path, names, top=25):
         print("  %5.1f%%  %s" % (100.0 * c / seen[th], th))
 
     def is_game(th):
-        return not th.startswith("ls_vk")
+        return not th.startswith(samples.RENDERER)
 
     idle = [t for t in ticks.values() if not any(r for th, (r, _) in t.items() if is_game(th))]
     print("-- no game thread running: %.1f%% of instants" % (100.0 * len(idle) / max(1, n)))
@@ -151,7 +151,7 @@ def renderer(path, names, top=40):
     incl, self_ = collections.Counter(), collections.Counter()
     nrun = 0
     for _, th, st in samples.records(path):
-        if not th.startswith("ls_vk"):
+        if not th.startswith(samples.RENDERER):
             continue
         frames = st.split(";")
         seen[th] += 1

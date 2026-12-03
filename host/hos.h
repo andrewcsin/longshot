@@ -88,6 +88,10 @@ extern char hos_main_build_id[HOS_BUILD_ID_MAX];     /* (main's NSO build id, he
    there */
 int hos_game_is_upstream(void);
 #define HOS_GAME_TITLE "Longshot"
+/* The renderer's threads are named "ls_vk <what>" (gpu/vk); the all-thread samplers (hos_glue.c, posix/prof.c) take
+   them beside the guest threads. tests/test_renderer_thread_names.py holds it to the names gpu/vk gives */
+#define HOS_RENDERER_THREAD "ls_vk"
+#define HOS_IS_RENDERER_THREAD(name) (!strncmp((name), HOS_RENDERER_THREAD, sizeof HOS_RENDERER_THREAD - 1))
 uint64_t hos_used_memory(uint64_t base);   /* (hos_mem.c) base + heap + the game's mapped pages: the used memory it is told */
 int hos_commit(uint64_t addr, uint64_t size);          /* (hos_glue.c) guest pages made usable by host APIs: 1, or 0 if refused */
 /* (hos_glue.c) host memory the game cannot go on without: never NULL (but for 0 bytes). At the commit limit a failed

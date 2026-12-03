@@ -30,6 +30,8 @@ ALLOWED_FILES = {
 ALLOWED_SPANS = re.compile("|".join((
     _I + r"-recomp",                  # the upstream project's name, in the credits and the lineage
     _I + r"_vk_pipelines",            # the pipeline cache's old files, on players' disks (layout.rs moves them)
+    r'"' + _I + r'_vk"',              # the renderer threads' old prefix, in profiling captures made before the rename
+    r"GONE\(HOS_" + _I.upper() + r"_INTERVAL\b",   # the switch gone: kept so a run that still sets it is told
 )))
 
 

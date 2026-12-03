@@ -900,7 +900,7 @@ static DWORD WINAPI sample_all_thread(void *p) {
                     char desc[64] = "";
                     if (SUCCEEDED(GetThreadDescription(h, &d)) && d) WideCharToMultiByte(CP_UTF8, 0, d, -1, desc, sizeof desc, NULL, NULL);
                     if (d) LocalFree(d);
-                    if (!strncmp(desc, "ls_vk", 6)) snprintf(name, sizeof name, "%s", desc);
+                    if (HOS_IS_RENDERER_THREAD(desc)) snprintf(name, sizeof name, "%s", desc);
                 }
                 if (!name[0]) { CloseHandle(h); continue; }
                 for (char *q = name; *q; q++) if (*q == ' ' || *q == '|') *q = '_';

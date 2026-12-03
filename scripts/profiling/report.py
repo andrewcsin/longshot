@@ -65,7 +65,8 @@ def f1(x):
 
 def group(thread):
     """worker pools as one row: a name's trailing number left out"""
-    return re.sub(r"[_ ]?\d+$", "N", thread) if re.search(r"\d+$", thread) and not thread.startswith("ls_vk") else thread
+    return re.sub(r"[_ ]?\d+$", "N", thread) if re.search(r"\d+$", thread) and not thread.startswith(samples.RENDERER) \
+        else thread
 
 
 def run(a):
@@ -130,7 +131,7 @@ def run(a):
         if not inside(at_ns):
             return
         inst += 1
-        game_running = any(r for th, (r, *_x) in sw if not th.startswith("ls_vk"))
+        game_running = any(r for th, (r, *_x) in sw if not th.startswith(samples.RENDERER))
         idle += not game_running
         hit = []
         j = bisect.bisect_right(wstarts, at_ns) - 1

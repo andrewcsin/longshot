@@ -728,6 +728,7 @@ GONE(HOS_FRAME_CARRY, "2026-11-23", "nothing: a step that is not a whole frame a
 GONE(HOS_HUD_FULL_RATIO, "2026-11-23", "nothing: the widescreen system mod draws the 16:9 HUD smaller below 3:2")
 GONE(HOS_HUD_MAX_RATIO, "2026-11-23", "nothing: the widescreen system mod stops the HUD's side moves past 12:5")
 GONE(HOS_IMAGE_MAP, "2026-11-23", "nothing: image.bin is read into the guest window (a file mapping there could break AMD's dma-buf and userptr imports)")
+GONE(HOS_MKW_INTERVAL, "2026-12-03", "nothing: HOS_UPSTREAM_INTERVAL is its name now (it holds the upstream game's pacer only)")
 GONE(HOS_MODS, "2026-11-24", "nothing: the mods are the profile's mods/ (LONGSHOT_PROFILE), and a development run's LONGSHOT_DEV_MODS")
 GONE(HOS_MODS_LIST, "2026-11-24", "nothing: the list of mods is the profile's profile.json (LONGSHOT_PROFILE), and its trust file its trust.json; no mods.json is read")
 GONE(HOS_MOD_TESTS_ONLY, "2026-11-24", "nothing: the test mode gives the mods it tests as LONGSHOT_DEV_MODS")

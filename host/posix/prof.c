@@ -481,7 +481,7 @@ static DWORD WINAPI sample_all_thread(void *p) {
             const int n = tasks(all, 512);
             nt = 0;
             for (int i = 0; i < n && nt < MAXT; i++) {
-                if (all[i].tid == self || (!all[i].guest && strncmp(all[i].name, "ls_vk", 6))) continue;
+                if (all[i].tid == self || (!all[i].guest && !HOS_IS_RENDERER_THREAD(all[i].name))) continue;
                 th[nt] = all[i].tid;
                 snprintf(tn[nt], sizeof tn[nt], "%s", all[i].name);
                 for (char *q = tn[nt]; *q; q++) if (*q == ' ' || *q == '|') *q = '_';

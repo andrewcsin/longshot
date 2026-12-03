@@ -476,7 +476,7 @@ extern volatile uint64_t hos_res_module;
 /* `present.eventPoll and present.eventPollLoop`, the game's present poll answered at once with the render thread, else
    the call made. */
 int hos_site_present_event_poll(Ctx *c);
-/* `frame.limiterWait`, OoT's frame limiter's wait for the frame before: up to its upscale with HOS_FRAME_SKIP_TAIL, else the
+/* `frame.limiterWait`, the game's frame limiter's wait for the frame before: up to its upscale with HOS_FRAME_SKIP_TAIL, else the
    call made. */
 int hos_site_frame_limiter_wait(Ctx *c);
 /* `present.pollSleep`, the next sleep counted as the present poll's. */

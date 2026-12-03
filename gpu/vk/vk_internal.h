@@ -503,13 +503,13 @@ int vk_part_wait(uint64_t part, uint64_t timeout_ns);
 /// (longshot) As vk_part_wait, but a part with no entry of its own (it wrote nothing back at its end) is waited for through the
 /// first part submitted after it: the recordings run in order on the GPU, so that one's end is past it
 int vk_part_or_next_wait(uint64_t part, uint64_t timeout_ns);
-/// (longshot) HOS_FRAME_SKIP_TAIL=1 on a card with VRAM mirrors: OoT's frame limiter waits for the frame before only up to its
+/// (longshot) HOS_FRAME_SKIP_TAIL=1 on a card with VRAM mirrors: the game's frame limiter waits for the frame before only up to its
 /// gameplay upscale (vk_replay.cpp skip_tail_wait), and a capture's late pages for their writer's part (vk_memory.cpp)
 bool skip_tail_on();
 /// (vk_draw.cpp, a gameplay upscale's dispatch) Its program, as the game binds it: the replay ends a part right before the next
 /// dispatch of it (vk_replay.cpp)
 void skip_tail_note_upscale(uint64_t serial, uint64_t code);
-/// (vk_replay.cpp, MkwVkRenderer::nvn_skip_tail_wait) OoT's frame limiter's wait for the frame of fence f up to its upscale: 1
+/// (vk_replay.cpp, MkwVkRenderer::nvn_skip_tail_wait) the game's frame limiter's wait for the frame of fence f up to its upscale: 1
 /// done, 0 not yet or out of time, -1 not for this frame (the old wait)
 int skip_tail_wait(uint64_t f, uint64_t timeout_ns);
 uint64_t memory_generation();

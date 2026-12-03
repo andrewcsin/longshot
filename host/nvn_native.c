@@ -1287,14 +1287,12 @@ int hos_site_present_event_poll(Ctx *A64_NOESC c) {
     hos_game_icall(c, c->x[8]);
     return 0;
 }
-/* (longshot) frame.limiterWait (replace of OoT's frame limiter's `blr x8` to nvnSyncWait, once a frame, x0 the frame before's
-   sync): with HOS_FRAME_SKIP_TAIL=1 that frame counts as done once the GPU has finished it up to its gameplay upscale; the
-   renderer says where that does not hold (gpu/vk/vk_replay.cpp skip_tail_wait: -1), and then, and with the switch off, the
-   call is made as the game made it. */
+/* (longshot) frame.limiterWait (replace of the game's frame limiter's `blr x8` to nvnSyncWait, once a frame, x0 the frame before's
+   sync): with the Skip Upscaler Wait row on (HOS_FRAME_SKIP_TAIL) that frame counts as done once the GPU has finished it up
+   to its gameplay upscale; the renderer says where that does not hold, the row off included (gpu/vk/vk_replay.cpp
+   skip_tail_wait: -1), and then the call is made as the game made it. */
 int hos_site_frame_limiter_wait(Ctx *A64_NOESC c) {
-    static int on = -1;
-    if (on < 0) on = env_on("HOS_FRAME_SKIP_TAIL");
-    const nvn_sync *s = on && c->x[0] ? (const nvn_sync *)P(0) : NULL;
+    const nvn_sync *s = c->x[0] ? (const nvn_sync *)P(0) : NULL;
     if (s && s->fenced) {
         if (s->fenced == 1 && s->fence > rx_nvn_fence()) held_flush();   /* (as nvnSyncWait: a wait flushes what it waits for) */
         if (!rx_nvn_wait(s->fence, 0)) {

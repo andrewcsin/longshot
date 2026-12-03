@@ -2537,7 +2537,7 @@ bool early_end_asked = false;   // (early_split asked for the part's end: counte
 
 /// The recording's part ends here and the submission goes on in a new one (maybe_split says when)
 // (longshot, HOS_FRAME_SKIP_TAIL) Each frame's submission value -> the part that ended right before its gameplay upscale: what
-// OoT's frame limiter waits for of that frame (skip_tail_wait). The newest 64
+// the game's frame limiter waits for of that frame (skip_tail_wait). The newest 64
 std::mutex skip_tail_mu;
 std::deque<std::pair<uint64_t, uint64_t>> skip_tail_parts;
 std::atomic<int64_t> st_skip_tail_splits{0};
@@ -9204,7 +9204,7 @@ void fill_replay_table(MkwVkRenderer& t) {
 }
 
 
-// ---- (longshot) HOS_FRAME_SKIP_TAIL: OoT's frame limiter without the frame's tail ----
+// ---- (longshot) HOS_FRAME_SKIP_TAIL: the game's frame limiter without the frame's tail ----
 // The game waits once a frame (the site frame.limiterWait, host/nvn_native.c) for the GPU to finish the frame before. With an
 // upscaler that frame's fence comes after the upscale and the HUD drawn on it: at 4K DLSS Quality the game waited ~3.7 ms a
 // frame there while the GPU had room. What that wait gives the game is the frame's effects on its memory. Before the upscale
@@ -9225,19 +9225,21 @@ void fill_replay_table(MkwVkRenderer& t) {
 // (memory_in_place_part), and the wait out of time (the old wait then has the call's own). The game is never more than one frame
 // ahead: the part waited for is the fence's own frame's, and the GPU's queue is in order, so the frame before it is whole
 bool skip_tail_on() {
-    static const bool on = [] {
-        const bool asked = env_on("HOS_FRAME_SKIP_TAIL"), mirrors = memory_mirrors_on(), ub = dev.policy.split_ub_flush;
+    static const char* const no = [] {   // (why this device cannot, once; nullptr: it can)
+        const bool mirrors = memory_mirrors_on(), ub = dev.policy.split_ub_flush;
         // (the part before the upscale ends before a dispatch: where a part may end only before a plain draw, Intel's, it is off)
         const bool draws_only = part_ends_before_draw();
-        const bool v = asked && mirrors && ub && !draws_only;
-        if (asked)
-            logf("vk: the frame limiter waits for the frame before up to its upscale (HOS_FRAME_SKIP_TAIL): %s",
-                 v ? "on" : !mirrors ? "off, no VRAM mirrors"
-                   : !ub ? "off, a part's uniform updates are not written at its end (split_ub_flush)"
-                         : "off, a part ends only before a plain draw here (split_before_draw)");
-        return v;
+        const bool v = mirrors && ub && !draws_only;
+        return v ? nullptr : !mirrors ? "no VRAM mirrors"
+                           : !ub ? "a part's uniform updates are not written at its end (split_ub_flush)"
+                                 : "a part ends only before a plain draw here (split_before_draw)";
     }();
-    return on;
+    const bool want = opts.skip_upscaler_wait != 0;   // (the Skip Upscaler Wait row, at once; HOS_FRAME_SKIP_TAIL sets it)
+    static std::atomic<int> said{-1};
+    if (said.load(std::memory_order_relaxed) != (int)want && said.exchange((int)want) != (int)want)
+        logf("vk: Skip Upscaler Wait (HOS_FRAME_SKIP_TAIL): %s%s", !want ? "off" : no ? "off, " : "on: the frame limiter waits for the frame before up to its upscale",
+             want && no ? no : "");
+    return want && !no;
 }
 void skip_tail_note_upscale(uint64_t serial, uint64_t code) {
     skip_tail_serial.store(serial, std::memory_order_relaxed);

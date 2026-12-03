@@ -5,7 +5,7 @@
 //! hands to the renderer and the host.
 
 /// The fields' hash (`LS_SETTINGS_LAYOUT`): a snapshot of another layout is refused.
-pub const LAYOUT: u64 = 0x79b1712ffa460ccc;
+pub const LAYOUT: u64 = 0x9a22c7bab6d6e7f6;
 /// The bytes of a device's id field, its NUL included.
 pub const ID_BYTES: usize = 512;
 
@@ -113,6 +113,7 @@ pub struct LsSettings {
     pub dlss_model: i32,
     pub fsr4_model: i32,
     pub dlss_pre_bloom: i32,
+    pub skip_upscaler_wait: i32,
     pub drs_min_scale: i32,
     pub resolution: i32,
     pub sharpness: i32,
@@ -288,7 +289,7 @@ pub struct LsSettings {
 }
 
 /// Each setting the snapshot holds: (its key, its codec, its readers, restart).
-pub const SETTINGS: [(&str, &str, &[&str], bool); 262] = [
+pub const SETTINGS: [(&str, &str, &[&str], bool); 263] = [
     ("output_device", "device", &["host"], false),
     ("audio_output", "int", &["host"], true),
     ("microphone", "mic", &["host"], false),
@@ -379,6 +380,7 @@ pub const SETTINGS: [(&str, &str, &[&str], bool); 262] = [
     ("dlss_model", "int", &["renderer"], false),
     ("fsr4_model", "int", &["renderer"], false),
     ("dlss_pre_bloom", "int", &["renderer"], false),
+    ("skip_upscaler_wait", "int", &["renderer"], false),
     ("drs_min_scale", "int", &["renderer"], false),
     ("resolution", "int", &["renderer"], false),
     ("sharpness", "int", &["renderer"], false),
@@ -657,6 +659,7 @@ impl LsSettings {
             dlss_model: 0,
             fsr4_model: 0,
             dlss_pre_bloom: 0,
+            skip_upscaler_wait: 0,
             drs_min_scale: 0,
             resolution: 0,
             sharpness: 0,
@@ -925,6 +928,7 @@ impl LsSettings {
             "dlss_model" => self.dlss_model = v,
             "fsr4_model" => self.fsr4_model = v,
             "dlss_pre_bloom" => self.dlss_pre_bloom = v,
+            "skip_upscaler_wait" => self.skip_upscaler_wait = v,
             "drs_min_scale" => self.drs_min_scale = v,
             "resolution" => self.resolution = v,
             "sharpness" => self.sharpness = v,
@@ -1195,6 +1199,7 @@ impl LsSettings {
             "dlss_model" => self.dlss_model,
             "fsr4_model" => self.fsr4_model,
             "dlss_pre_bloom" => self.dlss_pre_bloom,
+            "skip_upscaler_wait" => self.skip_upscaler_wait,
             "drs_min_scale" => self.drs_min_scale,
             "resolution" => self.resolution,
             "sharpness" => self.sharpness,

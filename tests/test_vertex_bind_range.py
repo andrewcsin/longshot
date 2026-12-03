@@ -5,6 +5,8 @@ the unused ones with the zero buffer again: 1.1 % of the replay thread on a Stea
 gives the bindings that differ from what this command buffer has, and only those are bound.
 
 Runs vertex_bind_range (gpu/vk/draw_key.h, which vk_draw.cpp includes); checks draw() binds its range and still remembers all 16.
+RX_VK_PIPE_VB_FAST's path (gpu/vk/pipe_vb_memo.h, bind_vertex_streams_fast) is the one other bind: it binds the runs of the
+streams the pipeline reads whose binding differs from what this command buffer has (tests/test_vk_pipe_vb_fast.py runs it).
 
 python -I -B tests/test_vertex_bind_range.py [--cxx g++] [--headers <Vulkan headers>]
 """
@@ -40,7 +42,17 @@ def main():
     for needle in (ask, bind):
         if needle not in draw:
             raise SystemExit("draw() no longer has: " + needle)
-    if source.count("vkCmdBindVertexBuffers2(") != 1 or "vkCmdBindVertexBuffers2(cmd, 0, 16," in source:
+    # (RX_VK_PIPE_VB_FAST: the other bind, through the callback draw() hands bind_vertex_streams_fast)
+    fast_bind = "vkCmdBindVertexBuffers2(c, first, n, b, o, z, st);"
+    fast_call = draw[draw.index("pipe_vb_memo::bind_vertex_streams_fast("):draw.index("goto vb_after_bind;")]
+    if fast_bind not in fast_call:
+        raise SystemExit("draw()'s RX_VK_PIPE_VB_FAST path no longer binds through: " + fast_bind)
+    memo = (ROOT / "gpu" / "vk" / "pipe_vb_memo.h").read_text(encoding="utf-8")
+    fast_fn = block(memo, "inline bool bind_vertex_streams_fast(")
+    for needle in ("cb.vb.b[b] == vb_b && cb.vb.o[b] == vb_o", "std::countr_one(", "cmd_bind_fn(cmd, first, count,"):
+        if needle not in fast_fn:
+            raise SystemExit("bind_vertex_streams_fast no longer binds only the runs that changed: " + needle)
+    if source.count("vkCmdBindVertexBuffers2(") != 2 or "vkCmdBindVertexBuffers2(cmd, 0, 16," in source:
         raise SystemExit("the vertex streams are bound from somewhere that does not ask for the range")
     if not draw.index(ask) < draw.index(bind) < draw.index("std::memcpy(cb.vb.b, vbufs, sizeof vbufs)"):
         raise SystemExit("draw() binds before it asks for the range, or remembers the streams before it binds them")

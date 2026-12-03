@@ -468,6 +468,10 @@ pub struct Loader {
     reshade_from: Vec<(String, PathBuf)>,
     /// Their set or their files changed since ([`Loader::take_reshade_changed`]).
     reshade_changed: bool,
+    /// The texture packs on now (id, folder), as [`Loader::texture_packs`] last read them.
+    textures_from: Vec<(String, PathBuf)>,
+    /// Their set or their images changed since ([`Loader::take_textures_changed`]).
+    textures_changed: bool,
     tab: TabHandle,
     tab_dirty: bool,
     edits_done: u64,
@@ -678,6 +682,8 @@ impl Loader {
             switch_dirty: false,
             reshade_from: Vec::new(),
             reshade_changed: false,
+            textures_from: Vec::new(),
+            textures_changed: false,
             tab: TabHandle::default(),
             tab_dirty: true,
             edits_done: 0,
@@ -1329,13 +1335,11 @@ impl Loader {
     /// folder (a package's unpacked once, when it holds a `textures/` folder or a `recipe.json`): for
     /// [`crate::textures::start`].
     pub fn texture_packs(&mut self) -> Vec<crate::textures::Pack> {
+        self.textures_from = self.texture_sources();
         let mut out = Vec::new();
         for i in 0..self.rows.len() {
             let id = self.rows[i].id.clone();
-            if !self.loads(&id)
-                || !matches!(self.rows[i].kind, RowKind::Manifest { .. })
-                || !self.manifest(&id).is_some_and(|m| m.lists(Permission::GfxTextures))
-            {
+            if !self.gives_textures(&self.rows[i]) {
                 continue;
             }
             let Some(c) = self.rows[i].chosen else { continue };
@@ -1362,6 +1366,25 @@ impl Loader {
             out.push(crate::textures::Pack { id, root });
         }
         out
+    }
+
+    /// Whether the row is a texture pack or a recipe that is on now.
+    fn gives_textures(&self, r: &Row) -> bool {
+        matches!(r.kind, RowKind::Manifest { .. })
+            && !r.gone
+            && !r.turning_off
+            && self.row_loads(r)
+            && self.row_manifest(r).is_some_and(|m| m.lists(Permission::GfxTextures))
+    }
+
+    fn texture_sources(&self) -> Vec<(String, PathBuf)> {
+        self.rows.iter().filter(|r| self.gives_textures(r)).map(|r| (r.id.clone(), r.path.clone())).collect()
+    }
+
+    /// Whether the texture packs are to be read again since [`Loader::texture_packs`]: a pack was switched, added or
+    /// removed, or a watched `textures/` folder changed. Asked once a change.
+    pub fn take_textures_changed(&mut self) -> bool {
+        std::mem::take(&mut self.textures_changed)
     }
 
     /// The folder a loading row's files are served from (its `romfs` and `patches` folders are in it), `None` when it
@@ -2100,26 +2123,46 @@ impl Loader {
         self.decide_live();
     }
 
-    /// A mod of looks alone: ReShade presets (a manifest with `gfx.shader` and a `reshade/` folder), Menu themes (a
-    /// manifest with `themes`) or both, and nothing a start reads or makes. It is switched while the game runs, as its
-    /// presets and themes are read again.
+    /// A mod of looks alone: ReShade presets (`gfx.shader` and a `reshade/` folder), a texture pack (`gfx.textures` and
+    /// a `textures/` folder), Menu themes (a manifest with `themes`), any of them, with nothing a start reads or makes
+    /// and no `recipe.json` (its render target sizes are made at the start). Such a mod's switch takes effect at once:
+    /// no code runs, nothing of the game's files changes. A texture pack's only while the mods folder is watched.
     fn looks_only(&self, r: &Row, m: &ModManifest) -> bool {
-        let shader_only = |p: &ManifestPermission| *p == Permission::GfxShader;
-        // (themes need no permission; one that asks for gfx.shader brings presets)
-        let looks =
-            if m.lists(Permission::GfxShader) { r.reshade && !m.permissions.is_empty() } else { !m.themes.is_empty() };
-        looks
-            && !r.fixed
+        let picture = |p: &ManifestPermission| *p == Permission::GfxShader || *p == Permission::GfxTextures;
+        let textures = m.lists(Permission::GfxTextures);
+        !r.fixed
             && !r.files
             && m.runtime.is_none()
             && m.entry.is_none()
             && m.content.is_none()
-            && m.permissions.iter().chain(&m.optional_permissions).all(shader_only)
+            && m.permissions.iter().chain(&m.optional_permissions).all(picture)
             && m.settings.is_empty()
             && m.save_flags.is_empty()
             && m.saves == manifest::Saves::Shared
             && m.game_languages.is_empty()
-            && !["romfs", "patches", "textures"].iter().any(|d| self.has_folder(r, d))
+            && !["romfs", "patches"].iter().any(|d| self.has_folder(r, d))
+            && if textures {
+                self.watches() && self.has_folder(r, "textures") && !self.has_recipe(r)
+            } else {
+                // (themes need no permission; one that asks for gfx.shader brings presets)
+                let looks = if m.lists(Permission::GfxShader) {
+                    r.reshade && !m.permissions.is_empty()
+                } else {
+                    !m.themes.is_empty()
+                };
+                looks && !self.has_folder(r, "textures")
+            }
+    }
+
+    /// Whether the row's mod holds a `recipe.json`, in its folder or its package.
+    fn has_recipe(&self, r: &Row) -> bool {
+        let found = r.chosen.map(|c| &self.found[c]).or_else(|| self.found.iter().find(|f| f.id == r.id));
+        let Some(f) = found else { return false };
+        let name = content::textures::recipe::FILE;
+        if !f.package {
+            return self.cfg.disk.kind(&f.path.join(name)).is_some();
+        }
+        self.cfg.packages.open(&f.path).is_ok_and(|p| p.names().iter().any(|n| n == name))
     }
 
     /// Whether the row's mod holds the folder `name`, in its folder or its package.
@@ -2373,6 +2416,9 @@ impl Loader {
         if self.tab_dirty && self.themes_switched() {
             services.settings.get_mut().themes_changed();
         }
+        if self.tab_dirty && self.texture_sources() != self.textures_from {
+            self.textures_changed = true;
+        }
         if self.tab_dirty || self.tab.wants_refresh() {
             game_sites::cost_step!("loader.publish", self.publish(services));
         }
@@ -2601,6 +2647,16 @@ impl Loader {
             }
         }
         for r in &self.rows {
+            let found = self.found.iter().find(|f| f.id == r.id);
+            if !r.system
+                && found.is_some_and(|f| !f.package)
+                && !self.pinned(&r.path)
+                && self.row_manifest(r).is_some_and(|m| m.lists(Permission::GfxTextures))
+            {
+                self.watch.textures(&r.path);
+            }
+        }
+        for r in &self.rows {
             if r.system || !self.loads(&r.id) {
                 continue;
             }
@@ -2765,6 +2821,9 @@ impl Loader {
         // (a mod's folder removed is a rescan: its presets go too)
         if due.reshade || due.rescan {
             self.reshade_changed = true;
+        }
+        if due.textures {
+            self.textures_changed = true;
         }
         if due.rescan {
             self.read_trust();
@@ -3291,12 +3350,20 @@ impl Loader {
     fn files_note(&self, r: &Row) -> &'static str {
         let manifest = self.manifest(&r.id);
         if let Some(m) = manifest.as_deref().filter(|m| r.live && self.looks_only(r, m)) {
-            match (r.reshade, !m.themes.is_empty()) {
-                (true, true) => {
+            match (m.lists(Permission::GfxTextures), r.reshade, !m.themes.is_empty()) {
+                (true, true, _) => {
+                    "On: its textures replace the game's, and its presets are in the ReShade preset row (Graphics, \
+                     Post-processing)."
+                }
+                (true, false, true) => {
+                    "On: its textures replace the game's, and its themes are in the Menu theme row (Gameplay, Interface)."
+                }
+                (true, false, false) => "On: its textures replace the game's.",
+                (false, true, true) => {
                     "On: its presets are in the ReShade preset row (Graphics, Post-processing), its themes in the Menu \
                      theme row (Gameplay, Interface)."
                 }
-                (false, true) => "On: its themes are in the Menu theme row (Gameplay, Interface).",
+                (false, false, true) => "On: its themes are in the Menu theme row (Gameplay, Interface).",
                 _ => "On: its presets are in the ReShade preset row (Graphics, Post-processing).",
             }
         } else if manifest.is_some_and(|m| m.content.is_some()) {

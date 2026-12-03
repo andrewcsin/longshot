@@ -1163,6 +1163,18 @@ fn looks_mod(disk: &MemDisk, id: &str) {
     disk.put(format!("/p/mods/{id}/reshade/shaders/a.fx"), "x");
 }
 
+fn pack_mod(disk: &MemDisk, id: &str) {
+    let manifest = format!(
+        "id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\napi = \"0.3\"\npermissions = [\"gfx.textures\"]\n"
+    );
+    disk.put(format!("/p/mods/{id}/mod.toml"), manifest);
+    disk.put(format!("/p/mods/{id}/textures/Grass.png"), "x");
+}
+
+fn packs(l: &mut Loader) -> Vec<String> {
+    l.texture_packs().into_iter().map(|p| p.id).collect()
+}
+
 fn gives(l: &mut Loader) -> Vec<String> {
     l.reshade_packs(&[]).into_iter().map(|p| p.mod_id).collect()
 }
@@ -2892,6 +2904,73 @@ fn a_presets_mod_added_while_the_game_runs_is_switched_at_once_and_leaves_with_i
     assert!(row(&l, "a/looks").enabled);
     assert_eq!(gives(&mut l), ["a/looks"]);
     assert_eq!(l.changed(), 0);
+}
+
+#[test]
+fn a_texture_pack_is_added_switched_edited_and_removed_while_the_game_runs() {
+    let disk = Arc::new(MemDisk::new());
+    profile(&disk, &[]);
+    disk.put("/p/mods/readme.txt", "x");
+    let (main, mut services, mut l, mut s) = running_looks(&disk);
+    l.watch().start_for_tests("/p/mods", "/p/profile.json", &[]);
+    assert!(packs(&mut l).is_empty());
+    assert!(!l.take_textures_changed());
+    pack_mod(&disk, "a/grass");
+    changed_now(&mut l, &main, &mut services, &mut s);
+    let r = row(&l, "a/grass");
+    assert!(r.live && !r.enabled, "off, as a start would have it");
+    assert_eq!(l.changed(), 0, "no restart offered");
+    assert!(packs(&mut l).is_empty());
+    switch(&mut l, &main, &mut services, &mut s, "a/grass", true);
+    assert!(l.take_textures_changed());
+    assert_eq!(packs(&mut l), ["a/grass"]);
+    assert!(!l.take_textures_changed(), "asked once a change");
+    assert!(note(&l, "a/grass").contains("its textures replace the game's"), "{}", note(&l, "a/grass"));
+    assert_eq!(l.changed(), 0);
+    // (an image edited: the packs read again)
+    disk.put("/p/mods/a/grass/textures/Grass.png", "yy");
+    l.watch().notice_for_tests(0, "a/grass/textures/Grass.png");
+    let _ = l.watch().settle_for_tests(crate::watch::QUIET_NS);
+    l.frame(&main, &mut services, &mut s);
+    assert!(l.take_textures_changed());
+    assert_eq!(l.changed(), 0);
+    switch(&mut l, &main, &mut services, &mut s, "a/grass", false);
+    assert!(l.take_textures_changed());
+    assert!(packs(&mut l).is_empty());
+    switch(&mut l, &main, &mut services, &mut s, "a/grass", true);
+    assert!(l.take_textures_changed());
+    assert_eq!(packs(&mut l), ["a/grass"]);
+    remove_tree(&disk, Path::new("/p/mods/a/grass"));
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert!(l.rows().is_empty());
+    assert!(l.take_textures_changed());
+    assert!(packs(&mut l).is_empty());
+    assert_eq!(l.changed(), 0);
+}
+
+/// A recipe sizes render targets, which a start makes; and with the mods folder not watched a pack waits as before.
+#[test]
+fn a_recipe_waits_for_the_next_start_and_so_does_a_pack_that_is_not_watched() {
+    let disk = Arc::new(MemDisk::new());
+    profile(&disk, &[]);
+    disk.put("/p/mods/readme.txt", "x");
+    let (main, mut services, mut l, mut s) = running_looks(&disk);
+    pack_mod(&disk, "a/recipe");
+    disk.put("/p/mods/a/recipe/recipe.json", "{}");
+    changed_now(&mut l, &main, &mut services, &mut s);
+    let r = row(&l, "a/recipe");
+    assert_eq!(r.state, State::Held, "{}", r.why);
+    assert!(!r.live && note(&l, "a/recipe").contains("recipe"), "{}", note(&l, "a/recipe"));
+    assert_ne!(l.changed(), 0);
+
+    let disk = Arc::new(MemDisk::new());
+    pack_mod(&disk, "a/grass");
+    profile(&disk, &[("a/grass", true)]);
+    let mut cfg = config(&disk, &[]);
+    cfg.switch = |name| (name == "HOS_MODS_WATCH").then(|| "0".to_owned());
+    let mut l = Loader::new(cfg);
+    l.scan();
+    assert!(!row(&l, "a/grass").live, "not watched: switched at the next start");
 }
 
 #[test]

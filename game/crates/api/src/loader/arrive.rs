@@ -2,8 +2,8 @@
 //! profile's `mods/`, and a source mod `profile.json` pins. The watch's notices and the builder's `profile_changed`
 //! bring it here.
 //!
-//! A mod of scripts, ReShade presets or Menu themes joins the running game: its row is switched at once, and neither it
-//! nor its leaving asks for a restart. One that brings anything a start makes ([`Loader::blocker`]) gets its row too, held until
+//! A mod of scripts, ReShade presets, textures or Menu themes joins the running game: its row is switched at once, and
+//! neither it nor its leaving asks for a restart. One that brings anything a start makes ([`Loader::blocker`]) gets its row too, held until
 //! the next start, with the restart offered. A removed mod of the first kind is stopped and its row dropped; one that
 //! plays and cannot leave stays until the next start. A new version of a mod that is here (a changed `mod.toml`, a pin
 //! moved) still waits for the next start.
@@ -46,10 +46,14 @@ impl Loader {
             Some("it adds a game language")
         } else if r.files || m.content.is_some() || has("romfs") || has("patches") {
             Some("it changes the game's files")
+        } else if self.looks_only(r, &m) {
+            None
+        } else if m.lists(Permission::GfxTextures) && self.has_recipe(r) {
+            Some("its recipe sizes what the game's start makes")
         } else if m.lists(Permission::GfxTextures) || has("textures") {
             Some("it replaces textures")
-        } else if !m.has_script() && !self.looks_only(r, &m) {
-            Some("it has no script, ReShade presets or Menu themes")
+        } else if !m.has_script() {
+            Some("it has no script, ReShade presets, textures or Menu themes")
         } else {
             None
         }
@@ -408,8 +412,11 @@ impl Loader {
                 if !package && !self.pinned(&path) {
                     // (files or textures that arrive in its folder later are a look at it again)
                     self.watch.bare(&path);
-                    if manifest.is_some_and(|m| m.lists(Permission::GfxShader)) {
+                    if manifest.as_ref().is_some_and(|m| m.lists(Permission::GfxShader)) {
                         self.watch.reshade(&path);
+                    }
+                    if manifest.is_some_and(|m| m.lists(Permission::GfxTextures)) {
+                        self.watch.textures(&path);
                     }
                 }
             }

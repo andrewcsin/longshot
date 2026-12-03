@@ -493,6 +493,9 @@ pub fn frame(main: &MainThread, frame: u64) {
         game_sites::cost_step!("resolved", resolved(&rt.loader, &rt.services));
         game_sites::cost_step!("loader", rt.loader.frame(main, &mut rt.services, &mut rt.scripts));
         crate::reshade_presets::frame(&mut rt.loader);
+        if rt.loader.take_textures_changed() {
+            crate::textures::reload(rt.loader.texture_packs());
+        }
         crate::mod_tests::frame(main, rt);
         // (what inspect() reads, made only while a mod that may read it runs)
         if rt.services.inspect_wanted() {

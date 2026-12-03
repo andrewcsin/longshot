@@ -1,6 +1,18 @@
 /* Exercise the actual Linux pass without the game. */
 #define _GNU_SOURCE
+#include <sys/mman.h>
+#ifndef MADV_POPULATE_READ
+#define MADV_POPULATE_READ 22
+#endif
+/* (the pass's own madvise calls, seen as the kernel sees them: the most bytes one MADV_POPULATE_READ asked for) */
+static size_t populate_asked_most;
+static int seen_madvise(void *address, size_t length, int advice) {
+    if (advice == MADV_POPULATE_READ && length > populate_asked_most) populate_asked_most = length;
+    return madvise(address, length, advice);
+}
+#define madvise seen_madvise
 #include "../host/code_warm.c"
+#undef madvise
 #include <fcntl.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
@@ -31,10 +43,12 @@ static void *unload(void *arg) {
     return NULL;
 }
 
-/* Under a sandbox that refuses process_vm_readv (as the game's does), a run whose call fails is copied through
-   /proc/self/mem: a child process installs such a filter, unmaps a page of a 5-page run after mincore, and must still
-   count the other 4. Exit 0: it held; 77: no filter could be installed here, or /proc/self/mem cannot be opened
-   (skipped); else failed. */
+/* Under a sandbox that refuses process_vm_readv (as the game's does), the copy reads through /proc/self/mem: a child
+   process installs such a filter, then (1) unmaps a page of a 5-page run after mincore, and touch_runs must still count
+   the other 4; (2) over 5 cached pages with the middle one PROT_NONE, warm_range (by runs, where the kernel has them,
+   and by the copy) must count what /proc/self/mem can read: the run's call fails on the PROT_NONE page and the copy
+   takes the run, so warm_range must hand the copy its descriptor. Exit 0: it held; 77: no filter could be installed
+   here, or /proc/self/mem cannot be opened (skipped); else failed. */
 static int sandboxed_copy(long page) {
     pid_t child = fork();
     if (child < 0) return 1;
@@ -59,12 +73,53 @@ static int sandboxed_copy(long page) {
         int memfd = open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
         if (memfd < 0) _exit(77);   /* (a container that refuses /proc/self/mem: nothing to test) */
         populate_failed = 0;
-        _exit(touch_runs((uintptr_t)map, vec, 5, page, memfd) == 4 && populate_failed >= 1 ? 0 : 6);
+        if (touch_runs((uintptr_t)map, vec, 5, page, memfd) != 4 || populate_failed < 1) _exit(6);
+        char *guarded = mmap(NULL, (size_t)page * 5, PROT_READ, MAP_SHARED, file, 0);
+        if (guarded == MAP_FAILED || mprotect(guarded + 2 * (size_t)page, (size_t)page, PROT_NONE)) _exit(7);
+        /* (what the copy can read of the PROT_NONE page: /proc/self/mem may read through the protection, or not) */
+        const uint64_t readable = 4 + (pread(memfd, &byte, 1, (off_t)(uintptr_t)(guarded + 2 * (size_t)page)) == 1);
+        for (int populate = populate_supported(); populate >= 0; populate--)
+            if (warm_range((uintptr_t)guarded, (uintptr_t)guarded + (uint64_t)page * 5, page, vec, memfd, populate) !=
+                readable)
+                _exit(8 + populate);
+        _exit(0);
     }
     int status = 0;
     if (waitpid(child, &status, 0) != child) return 1;
     if (WIFSIGNALED(status) && WTERMSIG(status) == SIGSYS) return 77;   /* (an outer filter that kills on seccomp) */
     return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}
+
+/* The runs over n pages of map, against what mincore says is cached just before: the pages kept, the calls (runs cut at
+   64 KB), the most bytes one call asked for (64 KB where a run is longer), no failed call, each cached page touched and
+   no other. 0: it held; else the line that did not. (A page the kernel lets go between the look and the pass, as under
+   swap pressure, fails it once: the caller looks again; a wrong pass fails every time) */
+static int runs_case(char *map, int n, long page, int populate, int pagemap) {
+#define RCHECK(c) do { if (!(c)) return __LINE__; } while (0)
+    const uint64_t most = (64u << 10) / (uint64_t)page ? (64u << 10) / (uint64_t)page : 1;   /* (64 KB a call) */
+    unsigned char cached[64], vec[64];
+    RCHECK(n <= 64 && !madvise(map, (size_t)page * n, MADV_DONTNEED) && !mincore(map, (size_t)page * n, cached));
+    uint64_t resident = 0, calls = 0, longest = 0;
+    for (int i = 0; i < n;) {
+        if (!(cached[i] & 1)) {
+            i++;
+            continue;
+        }
+        int e = i;
+        while (e < n && (cached[e] & 1)) e++;
+        const uint64_t len = (uint64_t)(e - i);
+        resident += len, calls += (len + most - 1) / most, longest = len > longest ? len : longest;
+        i = e;
+    }
+    RCHECK(longest > most);   /* (a run over the cap, whatever the folios) */
+    populate_calls = populate_failed = 0, populate_asked_most = 0;
+    RCHECK(warm_range((uintptr_t)map, (uintptr_t)map + (uint64_t)page * n, page, vec, -1, populate) == resident);
+    RCHECK(populate_calls == (populate ? calls : 0u));
+    RCHECK(populate_asked_most == (populate ? most * (size_t)page : 0u));   /* (no call over 64 KB; the longest cut at it) */
+    RCHECK(populate_failed == 0);   /* (each call took its run: a kernel that refused them all would pass by the copy) */
+    for (int i = 0; i < n; i++) RCHECK(present(pagemap, map + (size_t)i * page, page) == (cached[i] & 1));
+    return 0;
+#undef RCHECK
 }
 
 int main(void) {
@@ -120,33 +175,14 @@ int main(void) {
     CHECK(!unsetenv("HOS_CODE_WARM_COPY") && populate_chosen() == populate_supported());
     if (populate_supported()) fprintf(stderr, "code_warm_pass: the runs tested (Linux %s)\n", u.release);
     else fprintf(stderr, "code_warm_pass: the runs not tested: Linux %s has them off\n", u.release);
-    const uint64_t most = (64u << 10) / (uint64_t)page ? (64u << 10) / (uint64_t)page : 1;   /* (64 KB a call) */
-    unsigned char cached[kPages];
-    CHECK(!madvise(map, (size_t)page * kPages, MADV_DONTNEED) && !mincore(map, (size_t)page * kPages, cached));
-    uint64_t resident = 0, calls = 0, longest = 0;
-    for (int i = 0; i < kPages;) {
-        if (!(cached[i] & 1)) {
-            i++;
-            continue;
-        }
-        int e = i;
-        while (e < kPages && (cached[e] & 1)) e++;
-        const uint64_t len = (uint64_t)(e - i);
-        resident += len, calls += (len + most - 1) / most, longest = len > longest ? len : longest;
-        i = e;
-    }
-    if ((cached[5] & 1) || (cached[26] & 1))
+    CHECK(!mincore(map, (size_t)page * kPages, runs_vec));
+    if ((runs_vec[5] & 1) || (runs_vec[26] & 1))
         fprintf(stderr, "code_warm_pass: the kernel caches the unwritten pages too (large folios): runs from mincore\n");
-    CHECK(resident >= kPages - 2 && longest > most);   /* (a run over the cap, whatever the folios) */
     for (int populate = populate_supported(); populate >= 0; populate--) {
-        CHECK(!madvise(map, (size_t)page * kPages, MADV_DONTNEED));
-        populate_calls = populate_failed = populate_most = 0;
-        CHECK(warm_range((uintptr_t)map, (uintptr_t)map + (uint64_t)page * kPages, page, runs_vec, -1, populate) ==
-              resident);
-        CHECK(populate_calls == (populate ? calls : 0u));
-        CHECK(populate_most == (populate ? most : 0u));   /* (no call over 64 KB, and the longest run cut at it) */
-        CHECK(populate_failed == 0);   /* (each call took its run: a kernel that refused them all would pass by the copy) */
-        for (int i = 0; i < kPages; i++) CHECK(present(pagemap, map + (size_t)i * page, page) == (cached[i] & 1));
+        int line = 0;
+        for (int attempt = 0; attempt < 3 && (line = runs_case(map, kPages, page, populate, pagemap)); attempt++) {}
+        if (line) fprintf(stderr, "%s:%d: runs_case (populate %d), 3 times\n", __FILE__, line, populate);
+        CHECK(!line);
     }
     /* a page of a run made unreadable (EINVAL) or unmapped (ENOMEM) between mincore and the touch: the call fails, the
        run is copied, the pages around it still touched and counted. (With 64 KB pages a call is one page, so the failed

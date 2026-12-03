@@ -121,8 +121,7 @@ static uint64_t copy_pages(uint64_t at, const unsigned char *vec, uint64_t pages
    page where pages are 64 KB). Any failure
    (an unmap or mprotect between mincore and the call: ENOMEM, EINVAL; EFAULT, EINTR) copies that run a page at a time,
    which counts and skips page by page as before; the kernel's support is asked once (populate_supported) */
-static uint64_t populate_calls, populate_failed, populate_most;   /* (the calls made, those that failed and the most pages
-                                                                       one call held: the log line, the tests) */
+static uint64_t populate_calls, populate_failed;   /* (the calls made and those that failed: the log line, the tests) */
 static uint64_t run_pages(long page) {
     const uint64_t n = (64u << 10) / (uint64_t)page;
     return n ? n : 1;
@@ -139,7 +138,6 @@ static uint64_t touch_runs(uint64_t at, const unsigned char *vec, uint64_t pages
         while (e < pages && (vec[e] & 1) && e - k < most) e++;
         const uint64_t start = at + k * (uint64_t)page;
         populate_calls++;
-        if (e - k > populate_most) populate_most = e - k;
         if (!madvise((void *)(uintptr_t)start, (e - k) * (uint64_t)page, MADV_POPULATE_READ)) kept += e - k;
         else populate_failed++, kept += copy_pages(start, vec + k, e - k, page, memfd);
         k = e;

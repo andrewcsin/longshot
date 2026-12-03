@@ -5,7 +5,7 @@
 //! hands to the renderer and the host.
 
 /// The fields' hash (`LS_SETTINGS_LAYOUT`): a snapshot of another layout is refused.
-pub const LAYOUT: u64 = 0xc881e74f6a3bc9e1;
+pub const LAYOUT: u64 = 0xb9d7993a5ca61bf9;
 /// The bytes of a device's id field, its NUL included.
 pub const ID_BYTES: usize = 512;
 
@@ -94,6 +94,7 @@ pub struct LsSettings {
     pub frame_generation_by: i32,
     pub dlss_fg_through: i32,
     pub frame_rate_cap: i32,
+    pub frame_rate_cap_custom: i32,
     pub nvidia_reflex: i32,
     pub amd_anti_lag_2: i32,
     pub gpu_device: i32,
@@ -111,6 +112,7 @@ pub struct LsSettings {
     pub dlss_model: i32,
     pub fsr4_model: i32,
     pub dlss_pre_bloom: i32,
+    pub drs_min_scale: i32,
     pub resolution: i32,
     pub sharpness: i32,
     pub dlss5: i32,
@@ -285,7 +287,7 @@ pub struct LsSettings {
 }
 
 /// Each setting the snapshot holds: (its key, its codec, its readers, restart).
-pub const SETTINGS: [(&str, &str, &[&str], bool); 259] = [
+pub const SETTINGS: [(&str, &str, &[&str], bool); 261] = [
     ("output_device", "device", &["host"], false),
     ("audio_output", "int", &["host"], true),
     ("microphone", "mic", &["host"], false),
@@ -359,6 +361,7 @@ pub const SETTINGS: [(&str, &str, &[&str], bool); 259] = [
     ("frame_generation_by", "int", &["renderer"], false),
     ("dlss_fg_through", "int", &["renderer"], false),
     ("frame_rate_cap", "int", &["renderer", "host"], false),
+    ("frame_rate_cap_custom", "int", &["renderer", "host"], false),
     ("nvidia_reflex", "int", &["renderer"], false),
     ("amd_anti-lag_2", "int", &["renderer"], false),
     ("gpu_device", "gpu", &["renderer"], true),
@@ -374,6 +377,7 @@ pub const SETTINGS: [(&str, &str, &[&str], bool); 259] = [
     ("dlss_model", "int", &["renderer"], false),
     ("fsr4_model", "int", &["renderer"], false),
     ("dlss_pre_bloom", "int", &["renderer"], false),
+    ("drs_min_scale", "int", &["renderer"], false),
     ("resolution", "int", &["renderer"], false),
     ("sharpness", "int", &["renderer"], false),
     ("dlss5", "int", &["renderer"], false),
@@ -632,6 +636,7 @@ impl LsSettings {
             frame_generation_by: 0,
             dlss_fg_through: 0,
             frame_rate_cap: 0,
+            frame_rate_cap_custom: 0,
             nvidia_reflex: 0,
             amd_anti_lag_2: 0,
             gpu_device: 0,
@@ -649,6 +654,7 @@ impl LsSettings {
             dlss_model: 0,
             fsr4_model: 0,
             dlss_pre_bloom: 0,
+            drs_min_scale: 0,
             resolution: 0,
             sharpness: 0,
             dlss5: 0,
@@ -900,6 +906,7 @@ impl LsSettings {
             "frame_generation_by" => self.frame_generation_by = v,
             "dlss_fg_through" => self.dlss_fg_through = v,
             "frame_rate_cap" => self.frame_rate_cap = v,
+            "frame_rate_cap_custom" => self.frame_rate_cap_custom = v,
             "nvidia_reflex" => self.nvidia_reflex = v,
             "amd_anti-lag_2" => self.amd_anti_lag_2 = v,
             "gpu_device" => self.gpu_device = v,
@@ -914,6 +921,7 @@ impl LsSettings {
             "dlss_model" => self.dlss_model = v,
             "fsr4_model" => self.fsr4_model = v,
             "dlss_pre_bloom" => self.dlss_pre_bloom = v,
+            "drs_min_scale" => self.drs_min_scale = v,
             "resolution" => self.resolution = v,
             "sharpness" => self.sharpness = v,
             "dlss5" => self.dlss5 = v,
@@ -1167,6 +1175,7 @@ impl LsSettings {
             "frame_generation_by" => self.frame_generation_by,
             "dlss_fg_through" => self.dlss_fg_through,
             "frame_rate_cap" => self.frame_rate_cap,
+            "frame_rate_cap_custom" => self.frame_rate_cap_custom,
             "nvidia_reflex" => self.nvidia_reflex,
             "amd_anti-lag_2" => self.amd_anti_lag_2,
             "gpu_device" => self.gpu_device,
@@ -1181,6 +1190,7 @@ impl LsSettings {
             "dlss_model" => self.dlss_model,
             "fsr4_model" => self.fsr4_model,
             "dlss_pre_bloom" => self.dlss_pre_bloom,
+            "drs_min_scale" => self.drs_min_scale,
             "resolution" => self.resolution,
             "sharpness" => self.sharpness,
             "dlss5" => self.dlss5,

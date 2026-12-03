@@ -406,9 +406,8 @@ const PLACED: Record<string, readonly string[]> = {
     "menu_size", "compact_menu",
     "menu_theme",
     "game_speed", "game_language", "menu_language", "> discord_settings", "pause_in_background", "field_of_view",
-    "text_speed", "text_size", "skip_title_screen", "area_name_banner", "progress_corner",
-    "progress_marks", "progress_marks_distance", "skip_opening", "bug_report", "restart",
-    "quit",
+    "text_speed", "text_size", "skip_title_screen", "area_name_banner", "skip_opening", "bug_report", "restart",
+    "quit", "# progress", "progress_corner", "progress_marks", "progress_marks_distance",
   ],
   controls: [
     "# general", "> controls_page", "camera_speed", "disable_camera_centering", "sprint", "# controller",
@@ -647,8 +646,8 @@ export default {
       "late"], "the page's top, its sections' ends in order (the headings are the layout's), a row after a row");
     assert.equal(out.find((d) => d.key === "crt_lines")?.section, "screen", "an anchored row in its anchor's section");
     assert.equal(out.find((d) => d.key === "late")?.section, "gpu", "a section the page has not: the page's end");
-    assert.deepEqual(keys("gameplay"), ["discord_settings", "area_name_banner", "fps_counter_size"],
-      "an anchor not on the page: none (Discord status's link, after Menu language, at the top's end)");
+    assert.deepEqual(keys("gameplay"), ["discord_settings", "area_name_banner", "fps_counter_size", "progress"],
+      "an anchor not on the page: none (Discord status's link, after Menu language, at the top's end, before the Progress heading)");
     assert.ok(!out.some((d) => d.key === "lost"), "a page the menu has not: not shown");
     assert.deepEqual(out.filter((d) => d.kind === "tab").map((d) => d.key), TABS.map((t) => t.key), "the tabs first");
   },

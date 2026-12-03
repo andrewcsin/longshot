@@ -906,13 +906,14 @@
  "An item of the inventory's More Upgrades: the Deku Stick and Deku Nut bags. Amount below shows and sets the item chosen last, here or in another section. Load a save first.": "Un oggetto degli Altri potenziamenti dell'inventario: le borse dei bastoni Deku e delle noci Deku. Quantità qui sotto mostra e imposta l'ultimo oggetto scelto, qui o in un'altra sezione. Carica prima un salvataggio.",
  "How many Link has of the inventory item chosen last. For an item he has or not: 0 takes it away, 1 or more gives it.": "Quanti ne ha Link dell'ultimo oggetto dell'inventario scelto. Per un oggetto che ha o no: 0 lo toglie, 1 o più lo dà.",
  "Applied": "Applicate",
- "Progress: side panel": "Progressi: pannello laterale",
  "A panel at the right of the screen while you play: what you can get now in the area you are in, and the story's next step.": "Un pannello a destra dello schermo mentre giochi: cosa puoi ottenere ora nella zona in cui ti trovi e il prossimo passo della storia.",
  "On entering an area": "Entrando in una zona",
- "Progress: labels over chests and Skulltulas": "Progressi: etichette su forzieri e Skulltula",
  "A label floating over each chest, Piece of Heart and Gold Skulltula you can get now, near you; paler when a wall is in front of it.": "Un'etichetta sospesa sopra ogni forziere, frammento di cuore e Skulltula d'oro che puoi ottenere ora, vicino a te; più chiara quando c'è un muro davanti.",
- "Progress: label distance": "Progressi: distanza delle etichette",
  "How far from the camera the labels over chests and Skulltulas show.": "Fino a che distanza dalla telecamera compaiono le etichette su forzieri e Skulltula.",
  "Open the Progress window": "Apri la finestra dei progressi",
- "Opens what the save being played has done and what is left, area by area; Esc, B or its close box closes it.": "Mostra cosa ha fatto la partita in corso e cosa resta, zona per zona; Esc, B o il pulsante di chiusura la chiude."
+ "Opens what the save being played has done and what is left, area by area; Esc, B or its close box closes it.": "Mostra cosa ha fatto la partita in corso e cosa resta, zona per zona; Esc, B o il pulsante di chiusura la chiude.",
+ "Progress": "Progressi",
+ "Side panel": "Pannello laterale",
+ "Labels over chests and Skulltulas": "Etichette su forzieri e Skulltula",
+ "Label distance": "Distanza delle etichette"
 }

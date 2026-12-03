@@ -53,6 +53,8 @@ export const TABS: readonly Panel[] = [
   { key: "gameplay", label: "Gameplay", entries: [
     { link: "discord_settings", opens: "discord_settings", label: "Discord status", after: "menu_language",
       help: "Opens the Discord status page: the status's text, its picture and the picture's text, the Discord application it shows as, and whether other mods may set it. The Discord status mod's switch is its line on the Mods tab." },
+    // (the Progress window's settings, under their own heading at the tab's end, as Controls groups its own)
+    { heading: "progress", label: "Progress" },
   ] },
   // (a section for each input a row changes: General what every way of playing shares, its first line the page of
   //  every binding; the keyboard's and the mouse's rows are one section, the menu's keys with them)

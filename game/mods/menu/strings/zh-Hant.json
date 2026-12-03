@@ -914,13 +914,14 @@
  "An item of the inventory's More Upgrades: the Deku Stick and Deku Nut bags. Amount below shows and sets the item chosen last, here or in another section. Load a save first.": "道具欄「更多升級」中的一項：德庫棒和德庫果的袋子。下方的「數量」會顯示並設定最後選擇的道具，無論在此處還是其他分區。請先讀取存檔。",
  "How many Link has of the inventory item chosen last. For an item he has or not: 0 takes it away, 1 or more gives it.": "林克擁有多少最後選擇的道具欄道具。對只有「有或沒有」的道具：0 收走，1 或以上給予。",
  "Applied": "已應用",
- "Progress: side panel": "進度：側邊面板",
  "A panel at the right of the screen while you play: what you can get now in the area you are in, and the story's next step.": "遊戲時顯示在畫面右側的面板：目前區域現在可以取得的東西，以及故事的下一步。",
  "On entering an area": "進入區域時",
- "Progress: labels over chests and Skulltulas": "進度：寶箱和黃金蜘蛛的標籤",
  "A label floating over each chest, Piece of Heart and Gold Skulltula you can get now, near you; paler when a wall is in front of it.": "懸浮在附近每個現在可以取得的寶箱、心之碎片和黃金蜘蛛上方的標籤；被牆擋住時顏色變淡。",
- "Progress: label distance": "進度：標籤顯示距離",
  "How far from the camera the labels over chests and Skulltulas show.": "寶箱和黃金蜘蛛的標籤在離鏡頭多遠以內顯示。",
  "Open the Progress window": "開啟進度視窗",
- "Opens what the save being played has done and what is left, area by area; Esc, B or its close box closes it.": "依區域顯示目前存檔已完成和剩餘的內容；按 Esc、B 或關閉按鈕關閉。"
+ "Opens what the save being played has done and what is left, area by area; Esc, B or its close box closes it.": "依區域顯示目前存檔已完成和剩餘的內容；按 Esc、B 或關閉按鈕關閉。",
+ "Progress": "進度",
+ "Side panel": "側邊面板",
+ "Labels over chests and Skulltulas": "寶箱和黃金蜘蛛的標籤",
+ "Label distance": "標籤顯示距離"
 }

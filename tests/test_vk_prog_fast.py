@@ -151,7 +151,8 @@ namespace mkwvk {
 // Controllable runtime boundary state for parity and routing checks.
 static uint64_t g_reg_gen = 1;
 static uint64_t g_ub_gen = 1;
-static bool g_tonemap_on = false;
+static program_hooks::Table g_hooks_table{};
+static const program_hooks::Table* g_hooks = nullptr;
 static uint32_t g_slot_versions[4096]{};
 static uint8_t g_slot_answers[4096]{};
 static uint32_t g_handle_prog_ret = 0;
@@ -182,7 +183,7 @@ static const PointerEntry* pointer_table(const NvnState&, int) {
 
 uint64_t registrations_generation() { return g_reg_gen; }
 uint64_t ub_generation() { return g_ub_gen; }
-bool scene_tonemap_on() { return g_tonemap_on; }
+const program_hooks::Table* program_hooks_now() { return g_hooks; }
 uint32_t texture_slot_version(int id) {
     return (id >= 0 && id < 4096) ? g_slot_versions[id] : 0;
 }
@@ -575,6 +576,22 @@ static void test_prog_fast_and_ab() {
     CHECK(state_prog_sig(s) == prog_stage_sig(s.prog));
     g_prog_sigs.on_switch_queue(&s);
     CHECK(state_prog_sig(s) == prog_stage_sig(s.prog));
+
+    // The mods' CURVE hooks change (curves_hash): every prog_fast way and the picks are dropped, so the next draw picks again
+    prog_fast_enabled = true;
+    bind_i(2);
+    g_next_pick = progs[2].get();
+    CHECK(program_for(s, ProgramKind::Graphics, ct) == progs[2].get());
+    const int picks_before_curves = g_program_pick_calls;
+    CHECK(program_for(s, ProgramKind::Graphics, ct) == progs[2].get());
+    CHECK(g_program_pick_calls == picks_before_curves);   // (a prog_fast hit)
+    g_hooks_table.curves_hash = 0x1234;
+    g_hooks = &g_hooks_table;
+    CHECK(program_for(s, ProgramKind::Graphics, ct) == progs[2].get());
+    CHECK(g_program_pick_calls == picks_before_curves + 1);
+    CHECK(program_for(s, ProgramKind::Graphics, ct) == progs[2].get());
+    CHECK(g_program_pick_calls == picks_before_curves + 1);   // (kept again under the new curves)
+    g_hooks = nullptr;
 }
 
 int main(int argc, char** argv) {

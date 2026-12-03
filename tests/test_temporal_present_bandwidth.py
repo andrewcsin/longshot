@@ -183,6 +183,12 @@ struct Inputs {
 uint32_t generate(VkCommandBuffer, const Inputs&, const float*, uint32_t count) { return count; }
 VkImage made_image(uint32_t) { return (VkImage)(uintptr_t)0x77; }
 }
+// (NVIDIA DLSS Frame Generation's HUD copies: asked for by nothing here)
+bool framegen_hud_wanted() { return fsr3fi::frames_wanted(); }
+bool dlss_fg_takes_hud() { return false; }
+bool dlss_fg_uir() { return false; }
+bool hud_ui(VkCommandBuffer, int, uint32_t, uint32_t, bool) { return false; }
+bool hudless_pq(VkCommandBuffer, int, int, uint32_t, uint32_t) { return false; }
 '''
 
 HUD_MAIN = r'''

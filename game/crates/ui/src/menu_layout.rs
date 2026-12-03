@@ -182,6 +182,17 @@ mod tests {
     }
 
     #[test]
+    fn the_menu_sizes_share_of_medium_is_the_same_on_every_screen() {
+        for h in [720.0, 800.0, 1080.0, 1440.0, 2160.0] {
+            let share = |k: f32| size_share(h / 720.0 * k, h);
+            assert!((share(0.78) - 0.78 / 0.9).abs() < 1e-5, "Small at {h} lines");
+            assert!((share(0.9) - 1.0).abs() < 1e-5, "Medium at {h} lines");
+            assert!((share(1.2) - 1.2 / 0.9).abs() < 1e-5, "Large at {h} lines");
+        }
+        assert!((size_share(0.0, 1080.0) - 1.0).abs() < f32::EPSILON, "no unit known: Medium");
+    }
+
+    #[test]
     fn nothing_overlaps_on_any_screen_and_menu_size() {
         for m in screens() {
             let at = format!("{m:?}");

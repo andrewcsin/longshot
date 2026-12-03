@@ -15,6 +15,7 @@ python -I -B tests/test_game_module.py [--cc clang]
 """
 import argparse
 import os
+import platform
 import subprocess
 import sys
 import tempfile
@@ -24,6 +25,8 @@ RUN_ALL_ARGS = ["--cc", "{clang}"]
 RUN_ALL_SKIP = {"windows": "the module load is checked on Linux, by dlopen"}
 
 ROOT = Path(__file__).resolve().parents[1]
+# (-mcx16, x86-64's CMPXCHG16B for the 128-bit atomics, as the build gives the units: clang refuses it elsewhere)
+X86 = ["-mcx16"] if platform.machine().lower() in ("amd64", "x86_64") else []
 
 
 def main():
@@ -40,11 +43,11 @@ def main():
         fakes = {"good": [], "abi": ["-DFAKE_ABI=99"], "base": ["-DFAKE_BASE=0x200000000000ULL"],
                  "incomplete": ["-DFAKE_INCOMPLETE"], "noentry": ["-DFAKE_NO_ENTRY"]}
         for name, defs in fakes.items():
-            subprocess.run([a.cc, "-std=c11", "-O1", "-fPIC", "-shared", "-Wall", "-Werror", "-mcx16", *defs, "-I",
+            subprocess.run([a.cc, "-std=c11", "-O1", "-fPIC", "-shared", "-Wall", "-Werror", *X86, *defs, "-I",
                             str(ROOT / "builder" / "rt"), str(ROOT / "tests" / "game_module_fake.c"), "-o",
                             str(tmp / ("%s.so" % name))], check=True)
         exe = tmp / "game_module_test"
-        subprocess.run([a.cc, "-std=gnu11", "-O1", "-g", "-mcx16", "-D_GNU_SOURCE", "-DA64_RUNTIME", *inc,
+        subprocess.run([a.cc, "-std=gnu11", "-O1", "-g", *X86, "-D_GNU_SOURCE", "-DA64_RUNTIME", *inc,
                         str(ROOT / "tests" / "game_module_test.c"), str(ROOT / "host" / "game_module.c"), "-ldl", "-o",
                         str(exe)], check=True)
         cases = [("good.so", "ok"), ("missing.so", "did not load"), ("noentry.so", "is not a game module"),

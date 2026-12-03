@@ -193,7 +193,8 @@ impl Out {
 pub(crate) enum Path {
     /// One corner at a time (any CPU).
     Scalar,
-    /// Eight lanes (AVX2 + FMA).
+    /// Eight lanes (AVX2 + FMA). Never detected off x86-64 (an Arm PC's game): asked for, it runs the scalar code.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     Avx2,
 }
 

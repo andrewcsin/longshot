@@ -74,6 +74,7 @@ import argparse
 import collections
 import ctypes
 import os
+import platform
 import random
 import re
 import struct
@@ -468,7 +469,9 @@ def build(a, tmp, word_list, seq_words, flags=(), name="words", pc=CODE):
             given = int(line.split("fp nan mid: ")[1].split()[0])
     so, obj = os.path.join(tmp, name + ".so"), os.path.join(tmp, name + ".o")
     rt = os.path.join(ROOT, "tests", "lifter_semantics_rt.c")
-    subprocess.run([a.cxx, "-c", "-fPIC", "-mcx16", "-Wno-override-module"] + compile_flags(a) + ["-x", "ir", ll,
+    # (-mcx16, x86-64's CMPXCHG16B for the 128-bit atomics, as the build gives the units: clang refuses it elsewhere)
+    x86 = ["-mcx16"] if platform.machine().lower() in ("amd64", "x86_64") else []
+    subprocess.run([a.cxx, "-c", "-fPIC", *x86, "-Wno-override-module"] + compile_flags(a) + ["-x", "ir", ll,
                     "-o", obj], check=True)
     with open(obj, "rb") as f:
         outlined = len(set(re.findall(rb"f_[0-9a-f]+\.cold\.[0-9]+", f.read())))
@@ -478,7 +481,7 @@ def build(a, tmp, word_list, seq_words, flags=(), name="words", pc=CODE):
         raise SystemExit("test_lifter_semantics: --hot-flags, but no region moved out: the check would prove nothing")
     if not a.hot_flags and outlined:
         raise SystemExit("test_lifter_semantics: cold functions outlined without --hot-flags")
-    subprocess.run([a.cxx, "-shared", "-fPIC", "-O1", "-mcx16", obj, "-x", "c", rt, "-o", so], check=True)
+    subprocess.run([a.cxx, "-shared", "-fPIC", "-O1", *x86, obj, "-x", "c", rt, "-o", so], check=True)
     return ctypes.CDLL(so), given
 
 

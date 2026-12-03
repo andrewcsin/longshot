@@ -33,6 +33,8 @@ pub struct Carried {
 pub enum Target {
     /// Linux, x86-64 (glibc).
     Linux,
+    /// Linux, AArch64 (glibc): a game built on an Arm PC.
+    LinuxArm64,
     /// Windows through llvm-mingw, the toolchain the host's C uses.
     WindowsGnu,
     /// Windows through MSVC's link (a developer's build without llvm-mingw).
@@ -43,6 +45,7 @@ impl Target {
     /// The target of a game built with `tc`: llvm-mingw's Windows, MSVC's, or Linux.
     pub fn of(tc: &crate::toolchain::Toolchain) -> Target {
         match (tc.windows, tc.mingw.is_some()) {
+            (false, _) if tc.arch == crate::toolchain::Arch::Aarch64 => Target::LinuxArm64,
             (false, _) => Target::Linux,
             (true, true) => Target::WindowsGnu,
             (true, false) => Target::WindowsMsvc,
@@ -53,6 +56,7 @@ impl Target {
     pub fn triple(self) -> &'static str {
         match self {
             Target::Linux => "x86_64-unknown-linux-gnu",
+            Target::LinuxArm64 => "aarch64-unknown-linux-gnu",
             Target::WindowsGnu => "x86_64-pc-windows-gnullvm",
             Target::WindowsMsvc => "x86_64-pc-windows-msvc",
         }
@@ -62,6 +66,7 @@ impl Target {
     pub fn platform(self) -> &'static str {
         match self {
             Target::Linux => "linux-x64",
+            Target::LinuxArm64 => "linux-arm64",
             Target::WindowsGnu => "windows-x64",
             Target::WindowsMsvc => "windows-x64-msvc",
         }
@@ -88,7 +93,7 @@ impl Target {
     /// What Rust's standard library needs of the system, past what the host already links.
     pub fn system_libs(self) -> &'static [&'static str] {
         match self {
-            Target::Linux => &[],
+            Target::Linux | Target::LinuxArm64 => &[],
             Target::WindowsGnu | Target::WindowsMsvc => &["-lntdll", "-luserenv", "-lws2_32", "-lbcrypt"],
         }
     }
@@ -312,9 +317,8 @@ pub fn cc_env(
     if let Some(dir) = shaderc_dir(target, s) {
         env.push(("SHADERC_LIB_DIR".into(), dir));
     }
-    if let Some(cpu) = target_cpu(&tc.cpu) {
+    if let Some(flag) = target_cpu(&tc.cpu).map(rust_cpu_flag).filter(|f| !f.is_empty()) {
         let name = format!("CARGO_TARGET_{}_RUSTFLAGS", target.triple().replace('-', "_").to_ascii_uppercase());
-        let flag = format!("-Ctarget-cpu={cpu}");
         match env.iter_mut().find(|(k, _)| *k == name) {
             Some((_, v)) => {
                 v.push(" ");
@@ -334,6 +338,22 @@ fn shaderc_dir(target: Target, s: &crate::options::Settings) -> Option<OsString>
         return Some(OsString::new());
     }
     s.shaderc.as_ref().map(|d| d.join("lib").into_os_string())
+}
+
+/// rustc's flag for the C's `-march` value `cpu`: `-Ctarget-cpu=` with it, but for an AArch64 architecture with
+/// extensions (`armv8-a+crc+lse...`, the toolchain's arm_march from /proc/cpuinfo), which is no CPU rustc knows: given
+/// as one, LLVM took a CPU with no features, not even the FP and SIMD registers, and the game's Rust read floats wrong
+/// (a mod's manifest refused at start) where rustc did not crash. There the architecture's own baseline and the
+/// extensions as `-Ctarget-feature` (by rustc's names: fp16fml is `fhm`).
+pub fn rust_cpu_flag(cpu: &str) -> String {
+    let mut parts = cpu.split('+');
+    match parts.next() {
+        Some(arch) if arch.starts_with("armv") => {
+            let feats: Vec<String> = parts.map(|e| format!("+{}", if e == "fp16fml" { "fhm" } else { e })).collect();
+            if feats.is_empty() { String::new() } else { format!("-Ctarget-feature={}", feats.join(",")) }
+        }
+        _ => format!("-Ctarget-cpu={cpu}"),
+    }
 }
 
 /// The `-Ctarget-cpu` of the C's CPU flags (their last `-march=`): `x86-64-v3`, `native` or `RX_MARCH`'s level.
@@ -465,6 +485,7 @@ mod tests {
     fn linux_toolchain(target: Vec<String>) -> crate::toolchain::Toolchain {
         crate::toolchain::Toolchain {
             windows: false,
+            arch: crate::toolchain::Arch::X86_64,
             mingw: None,
             cc: PathBuf::from("/pinned/llvm/bin/clang"),
             cxx: PathBuf::from("/pinned/llvm/bin/clang"),
@@ -487,6 +508,12 @@ mod tests {
         let cpu = vec!["-march=x86-64-v3".to_string(), "-ffp-contract=off".to_string()];
         assert_eq!(target_cpu(&cpu), Some("x86-64-v3"));
         assert_eq!(target_cpu(&["-march=native".into(), "-DLONGSHOT_NATIVE_CPU=x".into()]), Some("native"));
+        // (AArch64's -march with extensions is no CPU rustc knows: its extensions as target features)
+        assert_eq!(rust_cpu_flag("x86-64-v3"), "-Ctarget-cpu=x86-64-v3");
+        assert_eq!(rust_cpu_flag("native"), "-Ctarget-cpu=native");
+        assert_eq!(rust_cpu_flag("apple-m1"), "-Ctarget-cpu=apple-m1");
+        assert_eq!(rust_cpu_flag("armv8-a+crc+lse+fp16fml+sha3"), "-Ctarget-feature=+crc,+lse,+fhm,+sha3");
+        assert_eq!(rust_cpu_flag("armv8-a"), "");
         assert_eq!(target_cpu(&[]), None);
         let mut linux = linux_toolchain(Vec::new());
         linux.cpu = cpu.clone();

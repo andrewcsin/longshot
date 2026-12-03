@@ -23,8 +23,9 @@ impl Form for Posix {
     }
 }
 
-/// `open`'s flags, Linux's values (asm-generic, x86-64's: arm's differ in `O_DIRECTORY`, `O_NOFOLLOW`, `O_DIRECT` and
-/// `O_LARGEFILE`, and a test holds them to the libc of the system built for).
+/// `open`'s flags, Linux's values (asm-generic, x86-64's; AArch64's differ in `O_DIRECTORY`, `O_NOFOLLOW`, `O_DIRECT` and
+/// `O_LARGEFILE`, which take its own on an Arm PC: the game sends its libc's. A test holds them to the libc of the system
+/// built for).
 pub mod o {
     /// The access mode's bits.
     pub const ACCMODE: u32 = 0o3;
@@ -49,13 +50,29 @@ pub mod o {
     /// Signal-driven I/O.
     pub const ASYNC: u32 = 0o20000;
     /// No page cache.
+    #[cfg(not(target_arch = "aarch64"))]
     pub const DIRECT: u32 = 0o40000;
     /// Large offsets (always, on 64 bits).
+    #[cfg(not(target_arch = "aarch64"))]
     pub const LARGEFILE: u32 = 0o100000;
     /// A folder alone.
+    #[cfg(not(target_arch = "aarch64"))]
     pub const DIRECTORY: u32 = 0o200000;
     /// The last part never a link followed.
+    #[cfg(not(target_arch = "aarch64"))]
     pub const NOFOLLOW: u32 = 0o400000;
+    /// A folder alone (AArch64's).
+    #[cfg(target_arch = "aarch64")]
+    pub const DIRECTORY: u32 = 0o40000;
+    /// The last part never a link followed (AArch64's).
+    #[cfg(target_arch = "aarch64")]
+    pub const NOFOLLOW: u32 = 0o100000;
+    /// No page cache (AArch64's).
+    #[cfg(target_arch = "aarch64")]
+    pub const DIRECT: u32 = 0o200000;
+    /// Large offsets (AArch64's; always, on 64 bits).
+    #[cfg(target_arch = "aarch64")]
+    pub const LARGEFILE: u32 = 0o400000;
     /// No access time written.
     pub const NOATIME: u32 = 0o1000000;
     /// Closed at an exec.
@@ -277,7 +294,7 @@ mod tests {
             assert_eq!(ours, theirs as u32, "{ours:#o}");
         }
         assert_eq!(RENAME_NOREPLACE, libc::RENAME_NOREPLACE);
-        // (O_LARGEFILE: the kernel's 0o100000; 64-bit libcs call it 0, the kernel sets it on every open itself)
+        // (O_LARGEFILE: the kernel's o::LARGEFILE; 64-bit libcs call it 0, the kernel sets it on every open itself)
         const { assert!(libc::O_LARGEFILE == 0 || libc::O_LARGEFILE as u32 == o::LARGEFILE) };
     }
 

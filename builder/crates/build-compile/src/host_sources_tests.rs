@@ -100,6 +100,7 @@ fn the_game_s_cpp_is_compiled_as_cpp_and_only_from_game() {
     for windows in [false, true] {
         let tc = Toolchain {
             windows,
+            arch: crate::toolchain::Arch::X86_64,
             mingw: None,
             cc: PathBuf::from("cc"),
             cxx: PathBuf::from("cxx"),

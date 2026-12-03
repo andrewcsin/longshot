@@ -13,6 +13,7 @@ python -I -B tests/test_game_module_imports.py [--cc clang]
 """
 import argparse
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -23,6 +24,8 @@ RUN_ALL_ARGS = ["--cc", "{clang}"]
 RUN_ALL_SKIP = {"windows": "the game module is linked on Linux only for now"}
 
 ROOT = Path(__file__).resolve().parents[1]
+# (-mcx16, x86-64's CMPXCHG16B for the 128-bit atomics, as the build gives the units: clang refuses it elsewhere)
+X86 = ["-mcx16"] if platform.machine().lower() in ("amd64", "x86_64") else []
 
 # build-compile's MODULE_C_FLAGS and link::MODULE_VERSION_SCRIPT, as the build has them
 MODULE_C_FLAGS = ["-fPIC", "-fvisibility=hidden", "-DA64_GAME_MODULE"]
@@ -88,11 +91,11 @@ def main():
             (gen / name).write_text(text, encoding="utf-8")
         rt = ROOT / "builder" / "rt"
         # (the lift's C as plan.rs compiles it: against gen/rt alone, -O1; rt/a64_fp.c stays in the runtime)
-        lift = ["-I", str(rt), "-Wno-everything", "-fno-strict-aliasing", "-mcx16", "-O1", "-g0", "-ffunction-sections",
+        lift = ["-I", str(rt), "-Wno-everything", "-fno-strict-aliasing", *X86, "-O1", "-g0", "-ffunction-sections",
                 *MODULE_C_FLAGS]
         # (host/nn_libc.c in the module: the host's flags without -DA64_RUNTIME, and the module's)
         host = ["-I", str(ROOT / "host" / "posix"), "-D_GNU_SOURCE", "-I", str(ROOT / "host"), "-I", str(rt),
-                "-I", str(ROOT / "third_party" / "opus" / "include"), "-Wno-everything", "-O2", "-g0", "-mcx16",
+                "-I", str(ROOT / "third_party" / "opus" / "include"), "-Wno-everything", "-O2", "-g0", *X86,
                 *MODULE_C_FLAGS]
         units = [(rt / "a64_rt.c", lift), (rt / "a64_module.c", lift), (ROOT / "host" / "nn_libc.c", host)]
         units += [(gen / n, lift) for n in GEN]

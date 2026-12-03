@@ -230,10 +230,18 @@ mod prepare_tests {
             std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
             f
         };
+        // (the Linux game's triple on this PC: x86-64's, or AArch64's on an Arm PC)
+        let triple = if toolchain::Arch::of(false) == toolchain::Arch::Aarch64 {
+            rust::Target::LinuxArm64.triple()
+        } else {
+            rust::Target::Linux.triple()
+        };
         let lib = work.join("rust").join(rust::LIBRARY);
         let cargo = script(
             "cargo",
-            "[ \"$1\" = -V ] && exit 0\nd=\"$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/game\"\nmkdir -p \"$d\" && : > \"$d/liblongshot_rs.a\"\n",
+            &format!(
+                "[ \"$1\" = -V ] && exit 0\nd=\"$CARGO_TARGET_DIR/{triple}/game\"\nmkdir -p \"$d\" && : > \"$d/liblongshot_rs.a\"\n"
+            ),
         );
         let asked = d.join("asked.txt");
         // (-dumpmachine, the link's probe, says nothing; a link writes its command, one argument a line, and its output)
@@ -250,6 +258,7 @@ mod prepare_tests {
         o.settings = Settings::from_lookup(|n| (n == "LONGSHOT_CARGO").then(|| cargo_path.clone()));
         let tc = toolchain::Toolchain {
             windows: false,
+            arch: toolchain::Arch::of(false),
             mingw: None,
             cc,
             cxx: "clang++".into(),
@@ -283,6 +292,7 @@ mod prepare_tests {
     fn the_preparation_s_driver_links_the_game_s_rust() {
         let tc = toolchain::Toolchain {
             windows: false,
+            arch: toolchain::Arch::X86_64,
             mingw: None,
             cc: "clang".into(),
             cxx: "clang++".into(),
@@ -341,6 +351,7 @@ mod prepare_tests {
         link::response_file(&rsp, &[d.join("main.o")]).unwrap();
         let tc = toolchain::Toolchain {
             windows: false,
+            arch: toolchain::Arch::X86_64,
             mingw: None,
             cc: clang.clone(),
             cxx: "clang++".into(),

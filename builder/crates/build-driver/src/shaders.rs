@@ -1140,7 +1140,16 @@ fn linux_drivers(get: &impl Fn(&str) -> Option<String>) -> String {
     let data_home = get("HOME").map(PathBuf::from).filter(|p| p.is_absolute()).map(|p| p.join(".local/share"));
     let dirs = ["/etc", "/usr/local/share", "/usr/share"].into_iter().map(PathBuf::from).chain(data_home);
     let search: Vec<PathBuf> =
-        ["/usr/lib", "/usr/lib64", "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/local/lib"]
+        // (Debian's multiarch folders for both processors a Linux game is built for)
+        [
+            "/usr/lib",
+            "/usr/lib64",
+            "/usr/lib/x86_64-linux-gnu",
+            "/lib/x86_64-linux-gnu",
+            "/usr/lib/aarch64-linux-gnu",
+            "/lib/aarch64-linux-gnu",
+            "/usr/local/lib",
+        ]
             .iter()
             .map(PathBuf::from)
             .collect();

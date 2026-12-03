@@ -41,7 +41,6 @@ volatile int mouse_captured;   /* (the camera's mouse: the idle rule leaves it t
 static int calls, shown_now = 1;
 static void hos_sdl_cursor(int shown) { calls++, shown_now = shown; }
 static void hos_sdl_mouse_position(float *x, float *y) { *x = 500; *y = 400; }
-static volatile long mouse_captured;   /* (display_sdl.c's: the mouse camera holds the pointer; not here) */
 static void hos_sdl_cursor_shape(int shape) { (void)shape; }   /* (hos_sdl.c's: UI's cursor shapes) */
 @CURSOR@
 /* (the capture: what it asks of SDL and of the camera's motion does nothing here) */
@@ -100,7 +99,12 @@ int main(void) {
     hos_posix_window[0] = 1; CHECK(shown());        /* and back: shown, the delay again */
     now_ns += 1000000000LL; CHECK(shown());
     now_ns += 2000000000LL; CHECK(!shown());
+    hos_posix_window[0] = 0; gm_focus_changed(0);
+    hos_posix_window[0] = 1; gm_focus_changed(1); CHECK(shown()); /* both events between cursor applications */
+    now_ns += 3000000000LL; CHECK(!shown());
     gm_mouse_used(); pad(); CHECK(!shown());
+    hos_posix_window[0] = 0; gm_focus_changed(0);
+    hos_posix_window[0] = 1; gm_focus_changed(1); CHECK(!shown()); /* pad-hidden stays hidden */
     hos_posix_window[0] = 0; CHECK(shown());
     hos_posix_window[0] = 1; CHECK(!shown());       /* hidden by the pads, away and back: still hidden */
     gm_mouse_used(); mouse_capture(1); CHECK(mouse_captured);
@@ -141,6 +145,8 @@ class CursorHiddenLinuxTests(unittest.TestCase):
         self.assertIn("gm_mouse_used();", case("HOS_SDL_EV_MOUSE_DOWN"))
         self.assertNotIn("gm_mouse", case("HOS_SDL_EV_MOUSE_WHEEL"))   # (the wheel works hidden and does not show it, as on Windows)
         self.assertIn("gm_rebase = 1;", case("HOS_SDL_EV_RESIZED"))
+        self.assertIn("gm_focus_changed(0);", case("HOS_SDL_EV_FOCUS_LOST"))
+        self.assertIn("gm_focus_changed(1);", case("HOS_SDL_EV_FOCUS_GAINED"))
         loop = block(DISPLAY, "void hos_display_loop(void) {", where="host/posix/display_sdl.c")
         self.assertLess(loop.index("gm_mouse_init();"), loop.index("hos_sdl_wait_event(&e, 4)"))
         self.assertIn("keys_update();\n        cursor_apply();\n    }", loop)

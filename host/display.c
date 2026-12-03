@@ -107,12 +107,15 @@ static int gm_cursor_shown(void) {
    and the menus' state is current (gm_cursor_shown is asked on the game's thread too). Coming back in front starts the
    delay again, and shows a cursor only the delay had hidden: not one the pads or keys hid, nor a game menu's (hidden till
    the mouse is used there). The free cursor only: the capture's own Hide, and its camera motion, are no idle use */
-static int gm_focused;   /* (the window's focus at the last ask) */
-static void gm_idle_tick(HWND w) {
-    const int focused = GetForegroundWindow() == w;
+static int gm_focused;
+static void gm_focus_changed(int focused) {
     if (focused && !gm_focused && !game_menu_open && hos_player_input_ns() <= InterlockedCompareExchange64(&gm_mouse_ns, 0, 0))
         gm_mouse_used();
     gm_focused = focused;
+}
+static void gm_idle_tick(HWND w) {
+    const int focused = GetForegroundWindow() == w;
+    gm_focus_changed(focused);
     if (focused && gm_shown && !menu_open && !game_menu_open && !mouse_captured &&
         (LONG64)hos_now_ns() - InterlockedCompareExchange64(&gm_mouse_ns, 0, 0) >= GM_IDLE_HIDE_NS)
         InterlockedExchange(&gm_shown, 0);
@@ -429,6 +432,7 @@ static void cursor_shape_now(HWND w) {
    back, if the window still has the focus */
 static void menus_mouse(HWND w, int insert_open, int game_open) {
     const int was = menu_open || game_menu_open, now = insert_open || game_open, game_was = game_menu_open;
+    const int insert_opened = insert_open && !menu_open;
     if ((insert_open && !menu_open) || (game_open && !game_was)) hos_input_clear_toggles();
     menu_open = insert_open, game_menu_open = game_open;
     InterlockedExchange(&game_menu_mouse, game_open && !insert_open);
@@ -450,6 +454,7 @@ static void menus_mouse(HWND w, int insert_open, int game_open) {
     }
     /* (a game menu opened: its cursor hidden till the mouse is used, at once; the release above showed it) */
     if (game_open && !game_was && !insert_open) gm_cursor_off(w);
+    if (insert_opened) cursor_shape_now(w);
     hos_pointer_reset(&pointer);
     hos_pointer_reset(&game_pointer);
     pointer_update(w, 0, 0);
@@ -870,10 +875,14 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         hos_background_focus_changed();
         break;
     case WM_SETFOCUS:
+        gm_focus_changed(1);
+        cursor_shape_now(w);
         hos_background_focus_changed();
         pointer_update(w, 0, 0);
         break;
     case WM_KILLFOCUS:
+        gm_focus_changed(0);
+        /* fall through */
     case WM_CANCELMODE:
         hos_input_clear_toggles();
         esc_had_capture = 0;

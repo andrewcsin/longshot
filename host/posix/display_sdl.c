@@ -150,10 +150,13 @@ static int gm_cursor_shown(void) {
 /* the idle delay, asked before the cursor is applied. Coming back in front starts it again, and shows a cursor only the
    delay had hidden (not one the pads or keys hid). The free cursor only: the capture's relative mode hides it, and its
    motion is the camera's */
-static void gm_idle_tick(void) {
-    const int focused = hos_posix_window[0];
+static void gm_focus_changed(int focused) {
     if (focused && !gm_focused && hos_player_input_ns() <= gm_mouse_ns) gm_mouse_used();
     gm_focused = focused;
+}
+static void gm_idle_tick(void) {
+    const int focused = hos_posix_window[0];
+    gm_focus_changed(focused);
     if (focused && gm_shown && !menu_open && !mouse_captured && hos_now_ns() - gm_mouse_ns >= GM_IDLE_HIDE_NS) gm_shown = 0;
 }
 /* a move to (x, y): from the last point a move counted at, any other point while shown, more than 4 units away while hidden */
@@ -701,9 +704,11 @@ void hos_display_loop(void) {
                     break;
                 case HOS_SDL_EV_FOCUS_GAINED:
                     __atomic_store_n(&hos_posix_window[0], 1, __ATOMIC_RELEASE);   /* (read on the game's thread) */
+                    gm_focus_changed(1);
                     hos_background_focus_changed();   /* (Pause in background: a held game goes on at once) */
                     break;
                 case HOS_SDL_EV_FOCUS_LOST:
+                    gm_focus_changed(0);
                     hos_input_clear_toggles();
                     __atomic_store_n(&hos_posix_window[0], 0, __ATOMIC_RELEASE);
                     hos_background_focus_changed();

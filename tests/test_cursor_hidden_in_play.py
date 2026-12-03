@@ -80,7 +80,13 @@ volatile LONG mouse_captured;
 /* (the capture and the Insert menu's click: what they ask of Windows and of the pointer does nothing here) */
 volatile LONG mouse_dx, mouse_dy;
 int esc_had_capture, pointer_tracking, cursor_hidden, pointer, game_pointer;
+int captured_before_menu;
+volatile LONG game_menu_mouse;
 #define hos_pointer_reset(p) ((void)(p))
+void hos_input_clear_toggles(void) {}
+int GetCursorPos(POINT *p) { p->x = p->y = 0; return 1; }
+static int shapes;
+static void cursor_shape_now(HWND w) { (void)w; shapes++; }
 int rx_option(int id, int otherwise) { (void)id; return otherwise; }
 int TrackMouseEvent(TRACKMOUSEEVENT *t) { (void)t; return 1; }
 int GetClientRect(HWND w, RECT *r) { (void)w; r->left = r->top = 0, r->right = 1280, r->bottom = 720; return 1; }
@@ -129,6 +135,8 @@ int main(void) {
        focus keeps it */
     gm_mouse_used(); CHECK(shown());
     now_ns += 3000000000LL; offs = 0; CHECK(!shown() && offs == 1);   /* the mouse still past the delay: hidden, at once */
+    shapes = 0; menus_mouse(hwnd, 1, 0); CHECK(shapes == 1);           /* open by key, without a move: apply the menu cursor */
+    menus_mouse(hwnd, 0, 0); CHECK(!shown());                         /* the idle-hidden state remains after closing */
     move(900, 400); CHECK(shown());                                    /* a move brings it back */
     gm_mouse_used(); now_ns += 1000000000LL; CHECK(shown());           /* under the delay: shown */
     menu_open = 1; now_ns += 3000000000LL; CHECK(shown());             /* the Insert menu's clicks need it */
@@ -148,7 +156,10 @@ int main(void) {
     focus = 0; timer(hwnd); focus = 1; CHECK(shown());   /* hidden by the delay, away and back: shown, the delay again */
     now_ns += 1000000000LL; CHECK(shown());
     now_ns += 2000000000LL; CHECK(!shown());
+    focus = 0; gm_focus_changed(0); focus = 1; gm_focus_changed(1); CHECK(shown()); /* both events between ticks */
+    now_ns += 3000000000LL; CHECK(!shown());
     gm_mouse_used(); pad(); CHECK(!shown());
+    focus = 0; gm_focus_changed(0); focus = 1; gm_focus_changed(1); CHECK(!shown()); /* pad-hidden stays hidden */
     focus = 0; timer(hwnd); focus = 1; CHECK(!shown());   /* hidden by the pads, away and back: still hidden */
     gm_mouse_used(); game_menu_open = 1; gm_shown = 0;    /* a game menu opened: hidden till the mouse is used there */
     focus = 0; timer(hwnd); focus = 1; CHECK(!shown());   /* away and back keeps it so */
@@ -175,7 +186,8 @@ class CursorHiddenInPlayTests(unittest.TestCase):
         state = state[:state.rindex("/*")]   # (without the next function's comment)
         cursor = "\n".join([state, function("static int gm_move_counts("), function("static void gm_mouse_moved(HWND w)"),
                             function("static void mouse_capture(HWND w, int on) {"),
-                            function("static void menu_press(HWND w, LPARAM lp, LONG bit) {")])
+                            function("static void menu_press(HWND w, LPARAM lp, LONG bit) {"),
+                            function("static void menus_mouse(HWND w, int insert_open, int game_open) {")])
         # (the timer's lines after the game's menus are closed: the idle delay asked, and the cursor turned off at once)
         timer_body = case("WM_TIMER")
         closed = "menus_mouse(w, menu_open, 0);\n"
@@ -193,6 +205,10 @@ class CursorHiddenInPlayTests(unittest.TestCase):
         self.assertIn("gm_idle_tick(w);\n        if ((mouse_captured", body)   # (the idle delay asked first, as the timer does)
         self.assertIn("(mouse_captured || (!menu_open && !gm_cursor_shown()))", body)
         self.assertNotIn("game_menu_open", body)
+
+    def test_focus_events_feed_the_idle_rule(self):
+        self.assertIn("gm_focus_changed(1);", case("WM_SETFOCUS"))
+        self.assertIn("gm_focus_changed(0);", case("WM_KILLFOCUS"))
 
     def test_a_move_counts_in_play_and_under_the_insert_menu(self):
         body = case("WM_MOUSEMOVE")

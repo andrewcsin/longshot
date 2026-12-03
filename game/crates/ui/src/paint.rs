@@ -821,12 +821,13 @@ impl P<'_, '_> {
                 let boxes = if self.cx.popout == 0 { 1.0 } else { 2.0 };
                 let tb = rect(bar[0] + pad, bar[1], bar[2] - side * boxes - pad, bar[3]);
                 self.label(&title, tb, 27.0, 700.0, col(ColorToken::InkBright), TextAlign::Start, clip);
-                let close = rect(bar[2] - side, bar[1], bar[2], bar[3]);
-                self.label("\u{00D7}", close, 32.0, 400.0, col(ColorToken::Muted), TextAlign::Center, clip);
+                // (its close box, and left of it its pop-out box or pop-in box: two icons of one size and weight, each a
+                //  third of the bar high, in the middle of its square)
+                let m = side / 3.0;
+                let close = rect(bar[2] - side + m, bar[1] + m, bar[2] - m, bar[3] - m);
+                crate::icons::paint(crate::icons::CLOSE, close, col(ColorToken::Muted), clip, &mut self.out.list);
                 if self.cx.popout != 0 {
-                    // (its pop-out box, or pop-in box, left of the close box: the icon a third of the bar high)
                     let icon = if self.cx.popout == 2 { crate::icons::POP_IN } else { crate::icons::POP_OUT };
-                    let m = side / 3.0;
                     let r = rect(bar[2] - side * 2.0 + m, bar[1] + m, bar[2] - side - m, bar[3] - m);
                     crate::icons::paint(icon, r, col(ColorToken::Muted), clip, &mut self.out.list);
                 }

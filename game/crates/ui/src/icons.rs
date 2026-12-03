@@ -50,6 +50,8 @@ pub const NAMES: [&str; 35] = [
 pub const POP_OUT: usize = NAMES.len();
 /// Its pop-in box (likewise).
 pub const POP_IN: usize = NAMES.len() + 1;
+/// Its close box (likewise): the pop-out box's size and weight, so the two side by side match.
+pub const CLOSE: usize = NAMES.len() + 2;
 
 /// The side of the box the shapes are in.
 const BOX: f32 = 24.0;
@@ -295,6 +297,10 @@ fn shapes(index: usize, s: &mut Sink<'_>) -> bool {
             };
             s.stroke(&[tip[0][0], tip[0][1], tip[1][0], tip[1][1], tip[2][0], tip[2][1]], false, 2.0);
         }
+        CLOSE => {
+            s.line(5.0, 5.0, 19.0, 19.0, 2.0);
+            s.line(19.0, 5.0, 5.0, 19.0, 2.0);
+        }
         _ => return false,
     }
     true
@@ -325,7 +331,7 @@ mod tests {
         assert_eq!(icon("heart"), Some(0));
         assert_eq!(icon("square"), Some(29));
         assert_eq!(icon("nope"), None);
-        let own = [(POP_OUT, &"pop-out"), (POP_IN, &"pop-in")];
+        let own = [(POP_OUT, &"pop-out"), (POP_IN, &"pop-in"), (CLOSE, &"close")];
         for (i, name) in NAMES.iter().enumerate().chain(own) {
             let mut out = DrawList::new();
             paint(i, [10.0, 10.0, 58.0, 58.0], [1.0; 4], 0, &mut out);
@@ -335,7 +341,7 @@ mod tests {
             }
         }
         let mut none = DrawList::new();
-        paint(POP_IN + 1, [0.0, 0.0, 24.0, 24.0], [1.0; 4], 0, &mut none);
+        paint(CLOSE + 1, [0.0, 0.0, 24.0, 24.0], [1.0; 4], 0, &mut none);
         assert!(none.is_empty());
     }
 }

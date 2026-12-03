@@ -4,11 +4,24 @@
 
 import { Text, Window, mount, useState } from "longshot/ui";
 import {
-  Badge, Button, Card, Checkbox, Choice, Column, Divider, Fact, Field, Grid, HelpLine, Keybind, Link, Note, Page,
-  PageBody, Pages, Progress, Row, Section, SettingRow, Slider, Spacer, Stack, SubPage, Tabs, TextInput,
+  Badge, Button, Card, Checkbox, Checklist, Choice, Column, Divider, Fact, Field, Grid, HelpLine, Keybind, Link, Note,
+  Page, PageBody, Pages, PickList, Progress, Row, Section, SettingRow, Slider, Spacer, Stack, SubPage, Tabs, TextInput,
 } from "longshot/ui/kit";
 
 const QUALITY = ["Low", "Medium", "High", "Ultra"];
+const HOURS = [6, 12, 18, 0].map((h) => ({ value: h, label: `${String(h).padStart(2, "0")}:00` }));
+
+/** A checklist: a thing had or not, a count, a level. */
+function Pack() {
+  const [pack, setPack] = useState({ tent: 1, torches: 3, boots: 1 });
+  return (
+    <Checklist sections={[{ title: "Checklist", id: "pack", items: [
+      { key: "tent", label: "Tent", kind: "check", value: pack.tent !== 0 },
+      { key: "torches", label: "Torches", kind: "count", value: pack.torches, max: 10 },
+      { key: "boots", label: "Boots", kind: "level", value: pack.boots, levels: ["None", "Leather", "Iron"] },
+    ] }]} onChange={(key, v) => setPack((p) => ({ ...p, [key]: v }))} />
+  );
+}
 
 function Controls() {
   const [on, setOn] = useState(true);
@@ -93,6 +106,7 @@ function Shows() {
 function Gallery() {
   const [tab, setTab] = useState(0);
   const [at, setAt] = useState("top");
+  const [hour, setHour] = useState(12);
   return (
     <Window title="UI gallery">
       <Page>
@@ -102,6 +116,17 @@ function Gallery() {
           <Pages at={at} page={(key, _shown, end) => key === "top" ? (
             <PageBody page="pages">
               <Link label="A sub-page" value="Link" focusKey="link" onPress={() => setAt("sub")} />
+              <Link label="A picker page" value={HOURS.find((o) => o.value === hour)?.label} focusKey="picker"
+                onPress={() => setAt("pick")} />
+              <Pack />
+              {end}
+            </PageBody>
+          ) : key === "pick" ? (
+            <PageBody page="pick">
+              <SubPage back="Back" title="A picker page" onBack={() => setAt("top")}>
+                <PickList options={HOURS} headings={[{ label: "Day", first: 6 }, { label: "Night", first: 18 }]}
+                  value={hour} focusKey="hour" onPick={(h) => { setHour(h); setAt("top"); }} />
+              </SubPage>
               {end}
             </PageBody>
           ) : (

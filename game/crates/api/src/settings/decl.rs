@@ -280,6 +280,9 @@ pub struct NativeUse {
     /// A button's list (`"picks"`): a choice setting of the mod, drawn as a page of one button an option; a press there
     /// sets the choice to it, then presses the button.
     pub picks: Option<String>,
+    /// The headings of a choice's options on a picking button's page (`"headings"`): each a title and the first option
+    /// under it, in order.
+    pub headings: Vec<(String, i64)>,
     /// A choice held at its ends, as a slider (`"stopsAtEnds"`).
     pub stops_at_ends: bool,
     /// A slider that goes round past its ends (`"wraps"`).

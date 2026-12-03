@@ -113,6 +113,9 @@ fn setting_of(d: &J) -> Result<J, String> {
             x[k] = json!(t);
         }
     }
+    if let Some(v) = d.get("headings") {
+        x["headings"] = v.clone();
+    }
     // (a list this PC's capabilities continue its choices with, and how it is written: as the area mods' own)
     for k in ["choicesFrom", "codec"] {
         if let Some(v) = d.get(k).and_then(J::as_str) {
@@ -230,6 +233,7 @@ pub fn system_settings(root: &std::path::Path, unplaced: bool) -> Result<J, Stri
                 ("verb", "verb"),
                 ("confirm", "confirm"),
                 ("picks", "picks"),
+                ("headings", "headings"),
             ] {
                 if let Some(v) = s.get(from) {
                     d[to] = v.clone();

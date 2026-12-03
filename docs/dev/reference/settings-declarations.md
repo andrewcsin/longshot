@@ -75,7 +75,8 @@ recording page's buttons (`api::services::recordings`).
 | `shownOrder` | a choice's values in the order its list shows them (Render resolution's Auto, then lowest to highest); empty, as declared. Display only: the values, the saved settings, `hintWhen`'s `value`s and the renderer's steps keep their numbers, and Left and Right step through the order shown |
 | `opens` | the page a link opens |
 | `verb`, `confirm` | what a press does, and the question asked first (Reset to defaults) |
-| `picks` | (a button) a choice setting of the mod: the button's row opens a page of one button an option, and a press there sets the choice to it, then presses (Teleport). The choice has no row of its own |
+| `picks` | (a button) a choice setting of the mod: the button's row opens a page of one button an option, and a press there sets the choice to it, then presses (Teleport, Time of day). The choice has no row of its own |
+| `headings` | (such a choice) the headings of that page: `{ label, first }` each, a title before the option at `first` (Teleport's Overworld and Dungeons). The menu draws the page with the kit's `PickList` |
 | `mod` | the mod that declares it |
 | `flags` | `restart`, `presetExempt`, `stopsAtEnds`, `wraps`, `commitOnRelease` (set when the drag ends), `hints`, `game` (not an area mod's) |
 
@@ -170,6 +171,13 @@ whose values are words (Native, Auto) is a `Choice`, and a choice with a `verb` 
 binding is a line of `Choice`s, `Keybind`s, a `Checkbox` and a Reset button. A row with a `confirm` asks first; the
 dialogs' titles and buttons are the mod's (`view.ts` `DIALOG_WORDS`, `SWAP_WORDS`). The Mods tab's body is a `Slot`
 named `mods`.
+
+A link or a button's row may show what its page holds: the value of a row (`value` in `layout.ts`; `PICK_VALUES` for a
+picking button, whose page then has that value checked: Time of day shows the hour), or how many of a page's rows are on
+(`count`: the inventory's categories). Neither shows while a row it reads is locked. A page marked `checklist` (the
+inventory's) draws its rows with the kit's `Checklist`: a toggle a thing had or not, a slider a count, a choice a level.
+Those rows are the cheats mod's (`game/mods/cheats`, keys `inv_*`), which keeps each at what the game says Link holds
+and makes the game's edits for the player's changes.
 
 Its tests (`Longshot.exe mod test game/mods/menu`, run by `cargo test -p modtool` too) hold each page's layout to
 `PLACED`, check every system mod's setting is a row once (or on `NOT_ROWS` with why), and cover the texts, the

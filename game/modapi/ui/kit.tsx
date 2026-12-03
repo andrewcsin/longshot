@@ -220,6 +220,9 @@ const s = styles({
   fieldCompact: { flexDirection: "column", flexShrink: 0, margin: { left: "auto", right: "$space.3" } },
   // (a Field with no label: its control across the whole row, from where the labels start to where the controls end)
   fieldWhole: { flexDirection: "column", flexGrow: 1, minSize: { width: 0 } },
+  // (a PickList's button: its name at the start, the check of the value chosen at its end)
+  pickName: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, textWrapMode: "noWrap" },
+  pickMark: { color: "$good", fontSize: "$icon", flexShrink: 0 },
 });
 
 /** A style ref given after the kit's own, as an array the host takes: the kit's first, the mod's winning */
@@ -741,4 +744,117 @@ export function SettingRow(p: { id: string; style?: StyleRef }): UiNode {
     default:
       return typed((t) => t, spec.secret === true);
   }
+}
+
+/** One value of a few, each a button of its own across the page: `options`, under `headings` (each a title before the
+ *  option whose value is its `first`), the one whose value is `value` checked and focused as the list opens; A or a click
+ *  calls onPick. `focusKey`: each button's is `<focusKey>:<value>`; `help`: shown for each. A picker page is a SubPage
+ *  holding one */
+export function PickList(p: {
+  options: readonly { readonly value: number; readonly label: string }[];
+  headings?: readonly { readonly label: string; readonly first: number }[]; value?: number;
+  onPick?: (value: number) => void; focusKey?: string; help?: string; disabled?: boolean;
+}): UiNode {
+  const heads = new Map((p.headings ?? []).map((h) => [h.first, h.label]));
+  const out: UiNode[] = [];
+  let title: string | null = null;
+  let rows: UiNode[] = [];
+  const flush = () => {
+    if (title === null)
+      out.push(...rows);
+    else
+      out.push(<Section key={`@pick:${title}`} title={title} collapsible={false}>{rows}</Section>);
+    rows = [];
+  };
+  for (const o of p.options) {
+    const head = heads.get(o.value);
+    if (head !== undefined) {
+      flush();
+      title = head;
+    }
+    const chosen = o.value === p.value;
+    rows.push(
+      <Field key={o.value}>
+        <Button variant="secondary" label={o.label} help={p.help} disabled={p.disabled} autoFocus={chosen || undefined}
+          focusKey={p.focusKey === undefined ? undefined : `${p.focusKey}:${o.value}`} onPress={() => p.onPick?.(o.value)}>
+          <Text style={s.pickName}>{o.label}</Text>
+          {chosen ? <Icon name="check" style={s.pickMark} /> : null}
+        </Button>
+      </Field>,
+    );
+  }
+  flush();
+  return <>{out}</>;
+}
+
+/** One row of a Checklist, by its `key` (its focus key too): a thing had or not (`check`), a count along a Slider
+ *  (`count`, set as a drag ends), or one of its `levels` (`level`, by index) */
+type ChecklistItem =
+  & { readonly key: string; readonly label: string; readonly help?: string; readonly disabled?: boolean;
+    readonly autoFocus?: boolean }
+  & (
+    | { readonly kind: "check"; readonly value: boolean }
+    | { readonly kind: "count"; readonly value: number; readonly min?: number; readonly max: number;
+      readonly step?: number }
+    | { readonly kind: "level"; readonly value: number; readonly levels: readonly string[] }
+  );
+
+interface ChecklistRowProps {
+  readonly item: ChecklistItem;
+  readonly onChange: (key: string, value: number) => void;
+}
+
+/** The same row to draw: each part of the item equal, a `levels` list by its texts */
+function sameRow(a: Readonly<ChecklistRowProps>, b: Readonly<ChecklistRowProps>): boolean {
+  const x = a.item as unknown as Record<string, unknown>;
+  const y = b.item as unknown as Record<string, unknown>;
+  const keys = Object.keys(y);
+  return a.onChange === b.onChange && keys.length === Object.keys(x).length && keys.every((k) => {
+    const v = x[k], w = y[k];
+    return Array.isArray(v) && Array.isArray(w)
+      ? v.length === w.length && v.every((t, i) => t === w[i]) : Object.is(v, w);
+  });
+}
+
+const ChecklistRow = memo(function ChecklistRow({ item, onChange }: ChecklistRowProps): UiNode {
+  const common = { label: item.label, focusKey: item.key, help: item.help, disabled: item.disabled,
+    autoFocus: item.autoFocus };
+  if (item.kind === "check")
+    return <Checkbox {...common} value={item.value} onChange={(on) => onChange(item.key, on ? 1 : 0)} />;
+  return (
+    <Field label={item.label}>
+      {item.kind === "count" ? (
+        <Slider {...common} value={item.value} min={item.min ?? 0} max={item.max} step={item.step ?? 1} unit=""
+          commitOnRelease onChange={(v) => onChange(item.key, Math.round(v))} />
+      ) : (
+        <Choice {...common} options={item.levels} value={item.value} onChange={(i) => onChange(item.key, i)} />
+      )}
+    </Field>
+  );
+}, sameRow);
+
+/** What a player has, a row each, under headings: `sections`, each its `title` (none: its rows alone; `id`: what its
+ *  shut state is kept by) and its items. onChange(key, value) as the player changes a row: a check's 1 or 0, a count, a
+ *  level's index. Only a row whose item changed is drawn again */
+export function Checklist(p: {
+  sections: readonly { readonly title?: string; readonly id?: string; readonly items: readonly ChecklistItem[] }[];
+  onChange?: (key: string, value: number) => void;
+}): UiNode {
+  const change = useRef(p.onChange);
+  change.current = p.onChange;
+  const [onChange] = useState(() => (key: string, value: number) => change.current?.(key, value));
+  const out: UiNode[] = [];
+  for (const sec of p.sections) {
+    if (!sec.items.length)
+      continue;
+    const rows = sec.items.map((item) => <ChecklistRow key={item.key} item={item} onChange={onChange} />);
+    if (sec.title === undefined)
+      out.push(...rows);
+    else {
+      out.push(
+        <Section key={`@check:${sec.id ?? sec.title}`} id={sec.id} title={sec.title}>{rows}</Section>,
+      );
+    }
+  }
+  return <>{out}</>;
 }

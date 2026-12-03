@@ -193,7 +193,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Tap tag | Holds the chosen tag to the game's reader | |
 | | Remove tag | Takes it off the reader | |
 | | Scan tag on controller | Reads a tag you own with a Switch 2 Pro Controller (USB) and saves it in your NFC folder | |
-| Debug | Enable cheats | The only row of Debug's **Cheats** page while it is off: Off, On (while on, the cheats below it: Damage taken, Heart protection, No-clip flight, Mark position, Return to mark, Time of day and Set time, Pouch item, Change by and Change quantity, Free camera, Teleport (a page with a button for each place), Switch age, an item of each inventory section (Equipment, Items, Masks, Upgrades, Quest) and its Amount, Movement speed) | Off |
+| Debug | Enable cheats | The only row of Debug's **Cheats** page while it is off: Off, On (while on, the cheats below it: Inventory, then **Link** (Heart protection, Damage taken, Movement speed, Switch age), **Movement** (No-clip flight, Free camera, Mark position, Return to mark) and **World** (Time of day, Teleport)) | Off |
 | | FPS counter | Off, FPS, Frame time, Graph, Breakdown, Dev | Off |
 | | FPS counter position | Top right, Top left, Bottom right, Bottom left | Top right |
 | | FPS counter size | Auto, Small, Medium, Large | Auto |
@@ -226,9 +226,17 @@ next tab.
 The **Debug** tab is for testing. Its first line opens the **Cheats** page. There, **Enable cheats** (or `LONGSHOT_SET=system/cheats:debug_tools=1` in `longshot_env.txt`) shows the cheats:
 flight, a free camera, teleport, the inventory and the others. The cheats that mods bring are on their pages of the
 Mods tab, whatever this row says. Its **Developer** rows are workarounds to try when a
-helper asks you to. Each ammunition's amount fits in its bag, as in the game: adding ammunition Link has no bag for
-gives the smallest bag first, filled. The Inventory's Upgrades and More Upgrades hold the bags. Empty Bottle counts the
-empty bottles Link carries, and Left takes one away; a bottle with something in it stays.
+helper asks you to.
+
+- **Inventory** opens a page for each of Equipment, Items, Masks, Upgrades and Quest, each row showing what Link has
+  now. A thing he has or not (a sword, a song, a medallion) is a checkbox: check it to give it, clear it to take it
+  away. Things he counts (bombs, arrows, empty bottles) are sliders, and things that come in tiers (the quiver, the
+  wallet, the bags, the gauntlets, the magic meter, the Hookshot, the instrument) are one row each with the tier to pick.
+  Load a save first. Each ammunition's amount fits in its bag, as in the game: adding ammunition Link has no bag for
+  gives the smallest bag first, filled. Lowering Empty Bottle takes empty bottles away; a bottle with something in it
+  stays.
+- **Time of day** shows the world's hour now; open it and pick an hour to set the clock to it.
+- **Teleport** opens the places, under Overworld and Dungeons.
 
 ## About some settings
 

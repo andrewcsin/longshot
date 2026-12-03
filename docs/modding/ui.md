@@ -271,6 +271,9 @@ Field's control one width, 55% of the row and at least 280, its label the rest o
 across the row, from the labels' start to the controls' end), `Link` (a link to another page or a row's own action: a
 well across the row, its label, an optional muted `value` and a chevron; `inline` for a row
 the mod lays out itself), `Page` and `PageBody` (a page whole, and its rows scrolling in the room left; `page`: its name, its place kept by it), `Pages` (pages shown one at a time, each whole from its first frame), `SubPage` (a page a link opened: a small Back button before its title, then its rows), `Note` (a line of plain text: `tone` muted or danger, `small`) and `Fact` (a label and its value), both from where the rows' labels start, and
+`PickList` (one value of a few, each a button of its own under headings, the current one checked and focused:
+a picker page), `Checklist` (what a player has, a row each under headings: a checkbox, a count's slider or a level's
+`Choice`; [below](#picker-pages-and-checklists)),
 `SettingRow` (one of the mod's [declared settings](settings.md) as its standard row, bound to its value) and
 `HelpLine` (the `label` and `help` of the control the player is at in its window, as the Insert menu's help card shows
 them for a hosted page: a Box's `onHelp` hears them as they change). The Insert
@@ -282,6 +285,44 @@ Each control is one focus stop the keys and the pad reach with Up and Down. A se
 under the control (a choice's verb in the Insert menu is a link row: a well across the row, a chevron at its
 end), never beside a `Slider` or a `Choice`: there Left and Right change the value, so a button beside one is reached
 only by the pointer. `game.ui.reachable()` (Testing it, below) checks a page for such a control.
+
+## Picker pages and checklists
+
+Two pages a menu of many things needs, as the Insert menu's Cheats pages use them. A **picker page** is a `SubPage`
+holding a `PickList`: opened from a `Link` whose `value` shows the choice now, it lists the values, under headings when
+the list is long, with the current one checked and focused. A **checklist** is a `Checklist`: a thing had or not is a
+checkbox, a countable one a slider (set as a drag ends; Left and Right step it), one that comes in levels a `Choice`.
+Both work with the mouse, the keys and the controller.
+
+```tsx
+import { useState } from "longshot/ui";
+import { Checklist, Link, PickList, SubPage } from "longshot/ui/kit";
+
+const HOURS = [6, 12, 18, 0].map((h) => ({ value: h, label: `${String(h).padStart(2, "0")}:00` }));
+
+function Camp({ open, setOpen }: { open: boolean; setOpen: (open: boolean) => void }) {
+  const [hour, setHour] = useState(12);
+  const [pack, setPack] = useState({ tent: true, torches: 3, boots: 1 });
+  if (open) {
+    return (
+      <SubPage back="Back" title="Meet at" onBack={() => setOpen(false)}>
+        <PickList options={HOURS} headings={[{ label: "Day", first: 6 }, { label: "Night", first: 18 }]} value={hour}
+          onPick={(h) => { setHour(h); setOpen(false); }} />
+      </SubPage>
+    );
+  }
+  return (
+    <>
+      <Link label="Meet at" value={HOURS.find((o) => o.value === hour)?.label} onPress={() => setOpen(true)} />
+      <Checklist sections={[{ title: "Pack", items: [
+        { key: "tent", label: "Tent", kind: "check", value: pack.tent },
+        { key: "torches", label: "Torches", kind: "count", value: pack.torches, max: 10 },
+        { key: "boots", label: "Boots", kind: "level", value: pack.boots, levels: ["None", "Leather", "Iron"] },
+      ] }]} onChange={(key, v) => setPack((p) => ({ ...p, [key]: key === "tent" ? v === 1 : v }))} />
+    </>
+  );
+}
+```
 
 ## A settings page
 

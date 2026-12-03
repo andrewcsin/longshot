@@ -4,7 +4,7 @@
 // read the same rules (docs/dev/reference/settings-declarations.md).
 
 import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
-import { OWN, PAGES, TABS } from "./layout.ts";
+import { OWN, PAGES, PICK_VALUES, TABS } from "./layout.ts";
 import type { Panel } from "./layout.ts";
 
 /** The `mod` of a declaration the menu makes itself (a tab, a page, a heading, a link, one of its own lines). */
@@ -13,6 +13,38 @@ export const MENU_OWN = "@menu";
 /** The links that show only while a row is shown and on (layout.ts `shownWith`), by the link's key. */
 const SHOWN_WITH: ReadonlyMap<string, string> = new Map([...TABS, ...PAGES].flatMap((p) =>
   p.entries.flatMap((e) => ("link" in e && e.shownWith ? [[e.link, e.shownWith] as const] : []))));
+
+/** The links' entries of the layout, by key. */
+const LINKS = new Map([...TABS, ...PAGES].flatMap((p) => p.entries.flatMap((e) => ("link" in e ? [[e.link, e] as const] : []))));
+
+/** The row whose value a line shows: a link's (layout.ts `value`) or a picking button's (PICK_VALUES); undefined none. */
+export function valueKeyOf(d: SettingsHostDecl): string | undefined {
+  if (d.kind === "link")
+    return LINKS.get(d.key)?.value;
+  return d.kind === "button" && d.picks ? PICK_VALUES[d.key] : undefined;
+}
+
+/** The page whose rows a link counts (layout.ts `count`); undefined none. */
+export const countPageOf = (d: SettingsHostDecl): string | undefined =>
+  (d.kind === "link" ? LINKS.get(d.key)?.count : undefined);
+
+/** Whether a page's rows are drawn as a Checklist (layout.ts `checklist`). */
+export const isChecklist = (page: string): boolean => PAGES.some((p) => p.key === page && p.checklist === true);
+
+/** "3 / 11": how many of the rows are on (a toggle on, a count or a level past 0), of those shown; "" while any is not
+ *  read, locked, or none is shown. */
+export function ownedOf(states: readonly (SettingsHostRow | null)[]): string {
+  let on = 0, of = 0;
+  for (const s of states) {
+    if (!s || s.locked !== "")
+      return "";
+    if (s.shown) {
+      of++;
+      on += s.value !== 0 ? 1 : 0;
+    }
+  }
+  return of ? `${on} / ${of}` : "";
+}
 
 /** The rows a link shows with (SHOWN_WITH's): a page's layout changes with their value, not only with what is shown. */
 export const SHOWN_WITH_ROWS: ReadonlySet<string> = new Set(SHOWN_WITH.values());
@@ -26,7 +58,7 @@ const NONE: readonly never[] = Object.freeze([]);
 function own(kind: "tab" | "page" | "heading" | "link" | "line", key: string, page: string, section: string,
   label: string, opens = "", help = "", at?: { after?: string; before?: string; order?: number }): SettingsHostDecl {
   return { key, page, section, kind, label, help, lo: 0, hi: 0, step: 1, default: 0, choices: NONE, opens,
-    verb: "", confirm: "", picks: "", unit: null, displayScale: null, mod: MENU_OWN, after: at?.after ?? null,
+    verb: "", confirm: "", picks: "", headings: NONE, unit: null, displayScale: null, mod: MENU_OWN, after: at?.after ?? null,
     before: at?.before ?? null, order: at?.order ?? 0, notPickable: NONE, shownOrder: NONE, flags: OWN_FLAGS };
 }
 

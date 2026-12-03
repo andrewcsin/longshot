@@ -21,12 +21,12 @@ import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
 import { showing, useDecls, useMenu, useRows, useStatus, useStatusOf } from "longshot/settings-host/store";
 import { t } from "longshot/i18n";
 import log from "longshot/log";
-import { MODS_SLOT, MODS_TAB, SHOWN_WITH_ROWS, START, laidOut, pageKeys, pickOf, tabShown } from "./view.ts";
+import { MODS_SLOT, MODS_TAB, SHOWN_WITH_ROWS, START, isChecklist, pageKeys, pickOf, tabShown } from "./view.ts";
 import type { View } from "./view.ts";
 import { TABS } from "./layout.ts";
-import { st } from "./shared.ts";
+import { lay, st } from "./shared.ts";
 import type { Act, Go } from "./shared.ts";
-import { POWER_KEYS, PageRows, PickRows, press } from "./rows.tsx";
+import { ChecklistRows, POWER_KEYS, PageRows, PickRows, press } from "./rows.tsx";
 import { Asked, gameQuestion } from "./questions.tsx";
 import { ABOUT, AboutPage } from "./about.tsx";
 
@@ -45,9 +45,6 @@ const BIND_PAGES: Readonly<Record<string, "keys" | "pad">> = { controls_keys: "k
 
 /** The page whose declarations a page shows (the Keyboard and Controller pages: the Controls page's). */
 const readOf = (page: string) => (BIND_PAGES[page] ? "controls_page" : pickOf(page)?.page ?? page);
-
-/** A page's declarations laid out with the menu's tabs and pages (kept by the store with them, once a generation). */
-const lay = (decls: SettingsHostDecl[], page: string) => laidOut(decls, (english) => t(english), page);
 
 /** What of the rows the page's layout depends on, one character a key: whether it is read and shown, and for a row a
  *  link shows with, whether it is on. A row's value changing elsewhere leaves it the same, so the page is not laid out
@@ -104,6 +101,7 @@ function SettingsPageOf({ page, tab, label, shown, open, go, end }: { page: stri
   const pick = pickOf(page);
   const rows = page === ABOUT ? <About />
     : pick ? <PickRows decls={decls} button={pick.button} go={go} />
+    : isChecklist(page) ? <ChecklistRows decls={decls} page={page} />
     : <PageRows decls={decls} layout={layout} page={read} go={go} bind={BIND_PAGES[page]} />;
   return (
     <PageBody page={page}>

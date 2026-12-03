@@ -3,7 +3,9 @@
 import { styles } from "longshot/ui";
 import * as host from "longshot/settings-host";
 import type { SettingsHostDecl } from "longshot/settings-host";
+import { t } from "longshot/i18n";
 import log from "longshot/log";
+import { laidOut } from "./view.ts";
 import type { Asking } from "./view.ts";
 
 export const st = styles({
@@ -19,6 +21,11 @@ export const st = styles({
   danger: { color: "$danger" },
   meter: { size: { width: 540, height: 12 } },
 });
+
+/** A page's declarations laid out with the menu's tabs and pages, in the menu's language (kept by the store with them,
+ *  once a generation: one function for every reader of a page, so they share it). */
+export const lay = (decls: SettingsHostDecl[], page: string): SettingsHostDecl[] =>
+  laidOut(decls, (english) => t(english), page);
 
 /** A change refused: said once a kind in the log (the row then shows the game's answer). */
 const told = new Set<string>();

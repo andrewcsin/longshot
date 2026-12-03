@@ -19,7 +19,11 @@ export type Entry =
   | { readonly heading: string; readonly label: string }
   | Placed & { readonly link: string; readonly opens: string; readonly label: string; readonly help?: string;
       /** A row's key: the link shows only while that row is shown and on (DLSS 5 settings, while DLSS 5 is). */
-      readonly shownWith?: string }
+      readonly shownWith?: string;
+      /** A row's key: the link shows that row's value (while it is not locked). */
+      readonly value?: string;
+      /** A page of the layout: the link shows how many of its rows are on, of how many ("3 / 11"). */
+      readonly count?: string }
   | Placed & { readonly own: "microphone_level" | "no_recordings" };
 
 /** A tab of the strip, or a page a link opens: its id, its title (a key in English), its own lines. */
@@ -27,6 +31,8 @@ export interface Panel {
   readonly key: string;
   readonly label: string;
   readonly entries: readonly Entry[];
+  /** Its rows drawn as the kit's Checklist: what Link has, a row each (the inventory's pages). */
+  readonly checklist?: boolean;
 }
 
 /** The tabs, in the strip's order (the Mods tab's body is system/mods-tab's slot). */
@@ -99,10 +105,45 @@ export const PAGES: readonly Panel[] = [
       help: "Which two gamepad buttons press each of the Switch's buttons, and each control's Toggle." },
     { heading: "bindings", label: "Controls" },
   ] },
-  { key: "cheats", label: "Cheats", entries: [] },
+  // (the cheats grouped by what they act on, the inventory on pages of its own, one a category)
+  { key: "cheats", label: "Cheats", entries: [
+    { link: "inventory", opens: "inventory", label: "Inventory", after: "debug_tools", shownWith: "debug_tools",
+      help: "What Link has: his equipment, items, masks, upgrades and quest things, each to give, take or count." },
+    { heading: "link", label: "Link" },
+    { heading: "movement", label: "Movement" },
+    { heading: "world", label: "World" },
+  ] },
+  { key: "inventory", label: "Inventory", entries: [
+    { link: "inv_equipment", opens: "inv_equipment", label: "Equipment", count: "inv_equipment" },
+    { link: "inv_items", opens: "inv_items", label: "Items", count: "inv_items" },
+    { link: "inv_masks", opens: "inv_masks", label: "Masks", count: "inv_masks" },
+    { link: "inv_upgrades", opens: "inv_upgrades", label: "Upgrades", count: "inv_upgrades" },
+    { link: "inv_quest", opens: "inv_quest", label: "Quest", count: "inv_quest" },
+  ] },
+  { key: "inv_equipment", label: "Equipment", checklist: true, entries: [
+    { heading: "swords", label: "Swords" },
+    { heading: "shields", label: "Shields" },
+    { heading: "outfit", label: "Tunics and boots" },
+  ] },
+  { key: "inv_items", label: "Items", checklist: true, entries: [
+    { heading: "ammunition", label: "Ammunition" },
+    { heading: "tools", label: "Weapons and tools" },
+    { heading: "magic", label: "Magic" },
+  ] },
+  { key: "inv_masks", label: "Masks", checklist: true, entries: [] },
+  { key: "inv_upgrades", label: "Upgrades", checklist: true, entries: [] },
+  { key: "inv_quest", label: "Quest", checklist: true, entries: [
+    { heading: "stones_medallions", label: "Stones and medallions" },
+    { heading: "songs", label: "Songs" },
+    { heading: "other", label: "Other" },
+  ] },
   { key: "controls_keys", label: "Keyboard", entries: [] },
   { key: "controls_pad", label: "Controller", entries: [] },
 ];
+
+/** The picking buttons whose row shows the value of the choice they pick from, by the button's key: its page checks
+ *  that value. */
+export const PICK_VALUES: Readonly<Record<string, string>> = { set_time: "clock_hour" };
 
 /** The menu's own lines' labels and help (keys in English). */
 export const OWN = {

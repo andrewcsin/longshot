@@ -492,6 +492,9 @@ pub fn service_decl_json(r: &MenuRow, caps: Option<&LsCapabilities>) -> J {
         "label": text_json(&r.label), "help": text_json(&r.help), "lo": lo, "hi": hi, "step": step, "default": default,
         "choices": choices, "opens": "", "verb": text_of(&r.native.verb), "confirm": text_json(confirm), "unit": unit,
         "picks": r.native.picks.as_deref().unwrap_or(""),
+        "headings": r.native.headings.iter()
+            .map(|(label, first)| json!({ "label": text_json(label), "first": first.saturating_add(r.native.first) }))
+            .collect::<Vec<_>>(),
         "displayScale": r.format.scale,
         "mod": r.mod_id, "after": r.section.after, "before": r.section.before, "order": r.section.order,
         "notPickable": not_pickable(r, caps),
@@ -574,6 +577,10 @@ fn service_decl_said(
         "key": r.key, "page": r.section.tab, "section": r.section.heading, "kind": kind_name_of(&r.kind),
         "label": label, "help": help, "lo": lo, "hi": hi, "step": step, "default": default,
         "choices": choices, "opens": "", "verb": verb, "confirm": confirm, "unit": unit,
+        "picks": r.native.picks.as_deref().unwrap_or(""),
+        "headings": r.native.headings.iter()
+            .map(|(label, first)| json!({ "label": say_lit(label), "first": first.saturating_add(r.native.first) }))
+            .collect::<Vec<_>>(),
         "displayScale": r.format.scale,
         "mod": r.mod_id, "after": r.section.after, "before": r.section.before, "order": r.section.order,
         "notPickable": not_pickable(r, caps),
@@ -1500,7 +1507,8 @@ impl SettingsHostApi for Services {
         let cache_key = (cx.mod_id.clone(), keys.clone(), pages.clone());
         {
             let sv = self.settings_host.borrow();
-            if cacheable && sv.decls_gen == generation
+            if cacheable
+                && sv.decls_gen == generation
                 && let Some(cached) = sv.decls_cache.get(&cache_key)
             {
                 return Ok(cached.clone());

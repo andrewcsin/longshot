@@ -428,12 +428,42 @@ const PLACED: Record<string, readonly string[]> = {
     "intel_quick_compute_builds", "overlay", "# input_recording", "record_input", "> play_recording",
     "drift_correction",
   ],
-  // (the cheats, on Debug's Cheats page)
+  // (the cheats, on Debug's Cheats page, grouped; the inventory's pages after it)
   cheats: [
-    "debug_tools", "heart_protection", "damage_taken", "no-clip_flight", "return_to_mark",
-    "clock_hour", "set_time", "pouch_item", "pouch_change", "change_quantity", "free_camera", "teleport_to",
-    "teleport", "switch_age", "inventory_equipment", "inventory_items", "inventory_masks", "inventory_upgrades",
-    "inventory_quest", "inventory_more_upgrades", "inventory_amount", "movement_speed", "mark_position",
+    "debug_tools", "> inventory", "# link", "heart_protection", "damage_taken", "movement_speed", "switch_age",
+    "# movement", "no-clip_flight", "free_camera", "mark_position", "return_to_mark", "# world", "set_time",
+    "clock_hour", "teleport", "teleport_to",
+  ],
+  inventory: [
+    "> inv_equipment", "> inv_items", "> inv_masks", "> inv_upgrades", "> inv_quest",
+  ],
+  inv_equipment: [
+    "# swords", "inv_kokiri_sword", "inv_master_sword", "inv_giants_knife", "inv_biggorons_sword", "# shields",
+    "inv_deku_shield", "inv_hylian_shield", "inv_mirror_shield", "# outfit", "inv_goron_tunic",
+    "inv_zora_tunic", "inv_iron_boots", "inv_hover_boots",
+  ],
+  inv_items: [
+    "# ammunition", "inv_deku_sticks", "inv_deku_nuts", "inv_bombs", "inv_bombchus", "inv_deku_seeds",
+    "inv_arrows", "inv_magic_beans", "# tools", "inv_slingshot", "inv_bow", "inv_hookshot", "inv_boomerang",
+    "inv_hammer", "inv_lens_of_truth", "inv_ocarina", "inv_empty_bottles", "inv_letter", "# magic",
+    "inv_fire_arrow", "inv_ice_arrow", "inv_light_arrow", "inv_dins_fire", "inv_farores_wind",
+    "inv_nayrus_love",
+  ],
+  inv_masks: [
+    "inv_mask_keaton", "inv_mask_skull", "inv_mask_spooky", "inv_mask_bunny", "inv_mask_goron", "inv_mask_zora",
+    "inv_mask_gerudo", "inv_mask_truth",
+  ],
+  inv_upgrades: [
+    "inv_gauntlets", "inv_scale", "inv_wallet", "inv_quiver", "inv_bullet_bag", "inv_bomb_bag", "inv_stick_bag",
+    "inv_nut_bag", "inv_magic_meter", "inv_double_defense",
+  ],
+  inv_quest: [
+    "# stones_medallions", "inv_stone_forest", "inv_stone_fire", "inv_stone_water", "inv_medal_forest",
+    "inv_medal_fire", "inv_medal_water", "inv_medal_shadow", "inv_medal_spirit", "inv_medal_light", "# songs",
+    "inv_song_lullaby", "inv_song_eponasong", "inv_song_sariasong", "inv_song_sunsong",
+    "inv_song_timesong", "inv_song_stormsong", "inv_song_forestminuet", "inv_song_firebolero",
+    "inv_song_waterserenade", "inv_song_shadownocturne", "inv_song_spiritrequiem", "inv_song_lightprelude",
+    "# other", "inv_stone_of_agony", "inv_gerudos_card", "inv_skulltula_tokens",
   ],
   motion: [
     "motion_controls", "motion_sensitivity_x", "motion_sensitivity_y", "invert_motion_x", "invert_motion_y",
@@ -601,7 +631,9 @@ export default {
     //  section of only such rows would show its title over nothing on a GPU without them)
     const decls = new Map(menuDecls(game).map((d) => [d.key, d]));
     const always = (k: string) => { const d = decls.get(k); return !!d && !d.needs && !d.shownIf && !d.choiceNeeds; };
-    for (const p of PANELS) {
+    // (the Cheats page's and the inventory's rows all show with Enable cheats: a section of theirs with none shown is
+    //  left out, as any is)
+    for (const p of PANELS.filter((x) => x.key !== "cheats" && !x.key.startsWith("inv_"))) {
       const entries = panelOf(p.key).entries;
       entries.forEach((e, i) => {
         if (typeof e === "string" || !("heading" in e))
@@ -985,6 +1017,47 @@ export default {
     assert.deepEqual(game.menu.asked, ["set teleport_to 2", "press teleport"], "the place set, then Teleport pressed");
     await press(game, "@back");
     assert.ok(drawnKeys(game).includes("teleport"), "Back: the Cheats page and its row again");
+  },
+
+  "Inventory: the Cheats page's row opens its categories, a category's rows a checklist that sets them": async (
+    game: Game, assert: Assert) => {
+    await started(game, menuDecls(game));
+    game.menu.setRow("debug_tools", { value: 1 });
+    await showTabOf(game, "debug");
+    await press(game, "cheats");
+    await press(game, "inventory");
+    assert.deepEqual(drawnKeys(game), ["@back", "inv_equipment", "inv_items", "inv_masks", "inv_upgrades",
+      "inv_quest"], "a link a category");
+    assert.ok(shows(game, "0 / 11"), `each with how many Link has, of how many: ${JSON.stringify(texts(game))}`);
+    await press(game, "inv_equipment");
+    assert.equal(input(game, "inv_kokiri_sword").kind, "Pressable", "a thing had or not: a checkbox");
+    // (asked lists the test's own setRow too: what the mod asked is what comes after)
+    const before = (game.menu.asked as string[]).length;
+    await press(game, "inv_kokiri_sword");
+    assert.deepEqual((game.menu.asked as string[]).slice(before), ["set inv_kokiri_sword 1"], "checked: given");
+    await press(game, "@back");
+    assert.ok(shows(game, "1 / 11"), "counted again");
+    await press(game, "inv_upgrades");
+    assert.equal(input(game, "inv_quiver").kind, "Choice", "a tiered thing: its level");
+    await press(game, "@back");
+    await press(game, "inv_items");
+    assert.equal(input(game, "inv_bombs").kind, "Slider", "a countable thing: its count");
+  },
+
+  "Time of day: its row shows the hour of the choice it picks from, its page that hour checked": async (game: Game,
+    assert: Assert) => {
+    await started(game, menuDecls(game));
+    game.menu.setRow("clock_hour", { value: 2 });
+    await showTabOf(game, "debug");
+    await press(game, "cheats");
+    assert.ok(game.ui.text(input(game, "set_time")).includes("02:00"),
+      `the hour on the row: ${game.ui.text(input(game, "set_time"))}`);
+    await press(game, "set_time");
+    assert.equal(focusedKey(game), "set_time:2", "the hour now focused as the list opens");
+    const before = (game.menu.asked as string[]).length;
+    await press(game, "set_time:3");
+    assert.deepEqual((game.menu.asked as string[]).slice(before), ["set clock_hour 3", "press set_time"],
+      "the hour set, then the button pressed");
   },
 
   "the Play recording page says none yet while there is none, and its press records one": async (game: Game,

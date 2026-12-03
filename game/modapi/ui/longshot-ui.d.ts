@@ -627,6 +627,27 @@ declare module "longshot/ui/kit" {
     multiline?: boolean; onChange?: (text: string) => void; onSubmit?: (text: string) => void }): UiNode;
   /** Tabs: their titles, their panels as children (the selected one shown); without selected it keeps its own. */
   export const Tabs: typeof TabsBase;
+  /** One value of a few, each a button of its own across the page, under headings (each before the option whose value is
+   *  its `first`): the one whose value is `value` checked and focused as the list opens; A or a click calls onPick.
+   *  focusKey: each button's is `<focusKey>:<value>`. */
+  export function PickList(props: { options: readonly { readonly value: number; readonly label: string }[];
+    headings?: readonly { readonly label: string; readonly first: number }[]; value?: number;
+    onPick?: (value: number) => void; focusKey?: string; help?: string; disabled?: boolean }): UiNode;
+  /** One row of a Checklist, by its key (its focus key too): a thing had or not, a count along a Slider (set as a drag
+   *  ends), or one of its levels by index. */
+  export type ChecklistItem =
+    & { readonly key: string; readonly label: string; readonly help?: string; readonly disabled?: boolean;
+      readonly autoFocus?: boolean }
+    & (
+      | { readonly kind: "check"; readonly value: boolean }
+      | { readonly kind: "count"; readonly value: number; readonly min?: number; readonly max: number;
+        readonly step?: number }
+      | { readonly kind: "level"; readonly value: number; readonly levels: readonly string[] }
+    );
+  /** What a player has, a row each, under headings. onChange(key, value): a check's 1 or 0, a count, a level's index. */
+  export function Checklist(props: {
+    sections: readonly { readonly title?: string; readonly id?: string; readonly items: readonly ChecklistItem[] }[];
+    onChange?: (key: string, value: number) => void }): UiNode;
   /** The help of the control the player is at in its window (the focused one, or the one under the pointer): its
    *  label and its help, muted, as the Insert menu's help card shows them for a hosted page; `placeholder` while none
    *  has help. */

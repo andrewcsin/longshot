@@ -1,17 +1,20 @@
 // A page's rows, each drawn as the game declares it (longshot/settings-host), from the store's rows
 // (longshot/settings-host/store): a line reads its own row (useRow) and is drawn again only when that row changes.
 
-import { Text, memo } from "longshot/ui";
+import { Text, memo, useMemo } from "longshot/ui";
 import type { StyleRef, UiNode } from "longshot/ui";
-import { Button, Checkbox, Choice, Column, Field, Keybind, Link, Note, Progress, Row, Section, Slider, TextInput } from "longshot/ui/kit";
+import { Button, Checkbox, Checklist, Choice, Column, Field, Keybind, Link, Note, PickList, Progress, Row, Section, Slider,
+  TextInput } from "longshot/ui/kit";
+import type { ChecklistItem } from "longshot/ui/kit";
 import * as host from "longshot/settings-host";
 import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
-import { keptRow, useRow, useStatus, useStatusOf } from "longshot/settings-host/store";
+import { keptRow, useDecls, useRow, useRows, useStatus, useStatusOf } from "longshot/settings-host/store";
 import { t } from "longshot/i18n";
-import { BIND, CHOICES, FIXED_RESOLUTION_DEFAULT, RECORDING_ROWS, UPSCALER, askingOf, bindValue, helpOf,
-  isFullScaleUpscaler, micTexts, nativeUpscalerOf, pageLines, pickPage, resolutionChoices, resolutionStopValues, rowState,
-  shownOrder, snapRenderResolution, swapOf, upscalerEngine, upscalerEngines, upscalerLabels, valuesOf } from "./view.ts";
-import { set, settle, st, textsOf, withNote } from "./shared.ts";
+import { BIND, CHOICES, FIXED_RESOLUTION_DEFAULT, RECORDING_ROWS, UPSCALER, askingOf, bindValue, countPageOf, helpOf,
+  isFullScaleUpscaler, micTexts, nativeUpscalerOf, ownedOf, pageKeys, pageLines, pickPage, resolutionChoices,
+  resolutionStopValues, rowState, shownOrder, snapRenderResolution, swapOf, upscalerEngine, upscalerEngines,
+  upscalerLabels, valueKeyOf, valuesOf } from "./view.ts";
+import { lay, set, settle, st, textsOf, withNote } from "./shared.ts";
 import type { Go } from "./shared.ts";
 
 /** A binding's Toggle cell's help, by its key (English, the strings' keys): Sprint's says what its toggle does. */
@@ -190,6 +193,36 @@ function BindingRow({ d, s, go, bind }: RowProps) {
   );
 }
 
+/** A link row showing a row's value after its name (view.ts valueKeyOf), while neither is locked. */
+function ValueLink({ d, disabled, help, valueKey, onPress }: { d: SettingsHostDecl; disabled: boolean; help: string;
+  valueKey: string; onPress: () => void }) {
+  const s = useRow(valueKey);
+  const value = !disabled && s && s.shown && s.locked === "" ? s.text : "";
+  return <Link label={d.label} focusKey={d.key} help={help || undefined} disabled={disabled} value={value || undefined}
+    onPress={onPress} />;
+}
+
+/** A link row showing how many of a page's rows are on ("3 / 11"): the page's rows read as it is shown. */
+function CountLink({ d, help, page, onPress }: { d: SettingsHostDecl; help: string; page: string; onPress: () => void }) {
+  const decls = useDecls(page, lay, pageKeys, false);
+  const keys = useMemo(() => (decls ? pageKeys(decls, page) : []), [decls]);
+  const value = useRows(keys, ownedOf);
+  return <Link label={d.label} focusKey={d.key} help={help || undefined} value={value || undefined} onPress={onPress} />;
+}
+
+/** A row opening a page (a link, a picking button): with what it shows of the page's, if anything. */
+function PageLink({ d, s, help, opens, go }: { d: SettingsHostDecl; s: SettingsHostRow; help: string; opens: string;
+  go: Go }) {
+  const onPress = () => go({ kind: "open", id: opens, label: d.label });
+  const counted = countPageOf(d);
+  if (counted)
+    return <CountLink d={d} help={help} page={counted} onPress={onPress} />;
+  const valueKey = valueKeyOf(d);
+  if (valueKey)
+    return <ValueLink d={d} disabled={s.locked !== ""} help={help} valueKey={valueKey} onPress={onPress} />;
+  return <Link label={d.label} focusKey={d.key} help={help || undefined} disabled={s.locked !== ""} onPress={onPress} />;
+}
+
 function SettingLineOf(props: RowProps): UiNode {
   const { d, s, go } = props;
   const help = helpOf(d, s);
@@ -237,16 +270,11 @@ function SettingLineOf(props: RowProps): UiNode {
       );
     }
     case "link":
-      return (
-        <Link label={d.label} focusKey={d.key} help={help || undefined} disabled={s.locked !== ""}
-          onPress={() => go({ kind: "open", id: d.opens, label: d.label })} />
-      );
+      return <PageLink d={d} s={s} help={help} opens={d.opens} go={go} />;
     case "button":
       // (a button that picks from a list: its own page, one button a choice)
-      if (d.picks) {
-        return <Link label={d.label} focusKey={d.key} help={help || undefined} disabled={s.locked !== ""}
-          onPress={() => go({ kind: "open", id: pickPage(d.page, d.key), label: d.label })} />;
-      }
+      if (d.picks)
+        return <PageLink d={d} s={s} help={help} opens={pickPage(d.page, d.key)} go={go} />;
       // (a button with its action's word (Test microphone: Start test): a row as every other, its name the label, the
       //  button in the controls' place; one with none, across the row as a link is)
       if (s.text || d.verb) {
@@ -298,29 +326,56 @@ function SettingLineOf(props: RowProps): UiNode {
   }
 }
 
-/** A picking button's page (its `picks`): one button a choice of the list, a press setting the list to it and then
- *  pressing the button. */
+/** A picking button's page (its `picks`): the kit's PickList of the choice's values under its headings, a press setting
+ *  the choice to the value and then pressing the button. A button whose row shows the choice's value (PICK_VALUES) has
+ *  it checked. */
 export function PickRows({ decls, button, go }: { decls: readonly SettingsHostDecl[]; button: string; go: Go }) {
   const d = decls.find((x) => x.key === button);
   const list = decls.find((x) => x.key === d?.picks);
   const s = useRow(button);
+  const picked = useRow(list?.key ?? button);
   const state = d ? rowState(d, s) : null;
   if (!d || !list || !state)
     return null;
   const values = valuesOf(list, CHOICES) ?? [];
   const names = shownOrder(list, values, textsOf(list, values));
-  const help = helpOf(d, state) || undefined;
+  const options = shownOrder(list, values).map((v, i) => ({ value: v, label: names[i]! }));
   return (
-    <>
-      {shownOrder(list, values).map((v, i) => (
-        <Field key={v}>
-          <Button variant="secondary" label={names[i]!} focusKey={`${button}:${v}`} help={help}
-            disabled={state.locked !== ""} onPress={() => { set(list, v); press(d, go); }}>
-            <Text>{names[i]}</Text>
-          </Button>
-        </Field>
-      ))}
-    </>
+    <PickList options={options} headings={list.headings} focusKey={button} help={helpOf(d, state) || undefined}
+      disabled={state.locked !== ""} value={valueKeyOf(d) === list.key && state.locked === "" ? picked?.value : undefined}
+      onPick={(v) => { set(list, v); press(d, go); }} />
+  );
+}
+
+/** A checklist page's rows (layout.ts `checklist`) as the kit's Checklist, under the page's headings: a toggle a thing
+ *  had or not, a slider a count, a choice a level. Drawn again when any row of the page changes; only a changed row's
+ *  line then. */
+export function ChecklistRows({ decls, page }: { decls: readonly SettingsHostDecl[]; page: string }) {
+  const keys = useMemo(() => pageKeys(decls, page), [decls, page]);
+  useRows(keys, (rows) => rows);
+  const sections: { title?: string; id?: string; items: ChecklistItem[] }[] = [{ items: [] }];
+  const byKey = new Map<string, SettingsHostDecl>();
+  for (const l of pageLines(decls, page, keptRow)) {
+    if ("heading" in l) {
+      sections.push({ title: l.heading.label, id: `${page}:${l.heading.label}`, items: [] });
+      continue;
+    }
+    const { row: d, state: s } = l;
+    const common = { key: d.key, label: d.label, help: helpOf(d, s) || undefined, disabled: s.fixed || s.locked !== "" };
+    const items = sections.at(-1)!.items;
+    byKey.set(d.key, d);
+    if (d.kind === "toggle")
+      items.push({ ...common, kind: "check", value: s.value !== 0 });
+    else if (d.kind === "slider")
+      items.push({ ...common, kind: "count", value: s.value, min: d.lo, max: d.hi, step: Math.max(d.step, 1) });
+    else if (d.kind === "choice") {
+      const values = valuesOf(d, CHOICES, s.value) ?? [];
+      items.push({ ...common, kind: "level", value: Math.max(values.indexOf(s.value), 0), levels: textsOf(d, values) });
+    }
+  }
+  return (
+    <Checklist sections={sections}
+      onChange={(key, v) => { const d = byKey.get(key); if (d) set(d, d.kind === "choice" ? d.lo + v : v); }} />
   );
 }
 

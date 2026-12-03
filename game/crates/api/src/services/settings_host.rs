@@ -2080,4 +2080,85 @@ mod tests {
             "Sprint's, by default"
         );
     }
+
+    /// `settingsHost.texts` for a `textWhen` slider (like `pad_speaker_sync`, 51 stops) or a `choicesFrom` choice
+    /// must resolve capabilities at most once per call rather than once or twice per value (each `menu_capabilities`
+    /// FFI call probes upscalers and hashes lists on the main thread, exceeding the 5 ms script budget on 51 stops).
+    #[test]
+    fn texts_reads_capabilities_once_across_all_values() {
+        use crate::manifest::{Reader, Version, parse_toml};
+        use crate::settings::decl::{SettingDecl, decl_of};
+
+        host_sys::fake::reset();
+        let main = game_sites::MainThread::for_tests();
+        let audio_path = format!("{}/../../mods/audio/mod.toml", env!("CARGO_MANIFEST_DIR"));
+        let audio_man = parse_toml(&std::fs::read(audio_path).expect("audio mod.toml"), Reader::System).expect("parse");
+        let audio_decls: Vec<SettingDecl> = audio_man.settings.iter().map(decl_of).collect();
+        let gfx_path = format!("{}/../../mods/graphics/mod.toml", env!("CARGO_MANIFEST_DIR"));
+        let gfx_man = parse_toml(&std::fs::read(gfx_path).expect("graphics mod.toml"), Reader::System).expect("parse");
+        let gfx_decls: Vec<SettingDecl> = gfx_man.settings.iter().map(decl_of).collect();
+
+        let services = Services::for_tests(Arc::new(crate::disk::MemDisk::new()));
+        services.settings.borrow_mut().declare_native("system/audio", Version::new(1, 0, 0), &audio_decls);
+        services.settings.borrow_mut().declare_native("system/graphics", Version::new(1, 0, 0), &gfx_decls);
+        services.settings.borrow_mut().fire(&main, &mut services.storage.borrow_mut(), &[]);
+
+        let mut caps = LsCapabilities::default();
+        caps.n_sizes = 3;
+        caps.sizes[0] = link::LsSize { w: 1280, h: 720, picture_w: 1280, picture_h: 720, ..link::LsSize::default() };
+        caps.sizes[1] =
+            link::LsSize { w: 1920, h: 1080, picture_w: 1920, picture_h: 1080, native: 1, ..link::LsSize::default() };
+        caps.sizes[2] = link::LsSize { w: 2560, h: 1440, picture_w: 2560, picture_h: 1440, ..link::LsSize::default() };
+        link::fake_set(Some(caps), Some(link::LsRendererStatus::default()));
+
+        struct NoHost;
+        impl crate::call::CallHost for NoHost {
+            fn promise(&mut self) -> Promise {
+                unreachable!()
+            }
+            fn call_now(&mut self, _: crate::CallbackId) -> ApiResult<Value> {
+                unreachable!()
+            }
+            fn keep(&mut self, _: crate::CallbackId) {}
+            fn release(&mut self, _: crate::CallbackId) {}
+            fn charge(&mut self, _: usize) -> Option<crate::call::HeapCharge> {
+                None
+            }
+            fn fault(&mut self, _: &str, _: &str) {}
+        }
+
+        let menu_id = ModId::new("system/menu");
+        let mut h = NoHost;
+        let mut cx = CallCx::on_main(&main, &menu_id, &mut h);
+
+        // 51-value textWhen slider (pad_speaker_sync: -250..=250 step 10).
+        let sync_values: Vec<i64> = (-25..=25).map(|i| i * 10).collect();
+        let sync_json = Json::from_value(&json!(sync_values)).expect("values json");
+        link::fake_capabilities_reset_asked();
+        let out = SettingsHostApi::texts(&services, &mut cx, "pad_speaker_sync", &sync_json)
+            .expect("texts")
+            .to_value()
+            .expect("value");
+        let asked_sync = link::fake_capabilities_asked();
+        let list = out.as_array().expect("array");
+        assert_eq!(list.len(), 51);
+        assert_eq!(list[0], "TV waits 250 ms");
+        assert_eq!(list[25], "0 ms");
+        assert_eq!(list[50], "Controller waits 250 ms");
+        assert!(asked_sync <= 1, "expected <= 1 capabilities() call for 51 textWhen values, got {asked_sync}");
+
+        // choicesFrom choice (output_res: own choice + 3 sizes).
+        let res_json = Json::from_value(&json!([0, 1, 2, 3])).expect("res values");
+        link::fake_capabilities_reset_asked();
+        let out = SettingsHostApi::texts(&services, &mut cx, "output_res", &res_json)
+            .expect("texts")
+            .to_value()
+            .expect("value");
+        let asked_res = link::fake_capabilities_asked();
+        let list = out.as_array().expect("array");
+        assert_eq!(list[1], "1280x720");
+        assert_eq!(list[2], "1920x1080 (native)");
+        assert_eq!(list[3], "2560x1440");
+        assert!(asked_res <= 1, "expected <= 1 capabilities() call for 4 choicesFrom values, got {asked_res}");
+    }
 }

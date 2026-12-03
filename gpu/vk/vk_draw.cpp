@@ -13301,13 +13301,27 @@ void precompile_at_create(void (*progress)(size_t done, size_t total)) {
             const auto list = pass->notes_of.find(p.key);
             if (!p.compute && list != pass->notes_of.end()) {
                 if (!in) in = fopen(pass->notes_path.c_str(), "rb");
+                size_t built = 0, left = 0;
                 for (const NoteRef& r : list->second) {
-                    if (r.variant != p.variant || !pipe_note_at(in, r.at, note.get()) || !note_key_holds(p, *note)) continue;
+                    if (r.variant != p.variant) continue;
+                    if (!pipe_note_at(in, r.at, note.get())) {
+                        left++;
+                        continue;
+                    }
+                    if (!note_key_holds(p, *note)) continue;
                     bool cold = false;
                     // (from the caches alone, as a load at a create call: what none has is made when it is first drawn)
-                    if (const VkPipeline pl = pipeline_from_caches(p, *note, &cold)) pass->kept_pipes += pipeline_keep_ready(r.key, pl);
-                    else pass->kept_cold++;
+                    if (const VkPipeline pl = pipeline_from_caches(p, *note, &cold)) pass->kept_pipes += pipeline_keep_ready(r.key, pl), built++;
+                    else pass->kept_cold++, left++;
                 }
+                // (longshot) Every noted pipeline of the variant made here: its vertex and fragment modules have done their
+                // work, as those of a program loaded at its create call (vk_programs.cpp load_work), and
+                // program_cache_drop_modules may let them go after this pass (pipeline_cache_play: Linux with 20 GB of RAM or
+                // less; nothing reads the note elsewhere), remade from the file if play builds another state of it. They were
+                // kept for the session at every start: 2,291 mesh fallback programs on a Steam Machine, 269 MB of SPIR-V in the
+                // driver's heap (4,372 modules let go there, their compute stages'; the 4,582 others stayed). One with a note
+                // that did not read or a pipeline in no cache keeps them for that pipeline's first draw
+                if (built && !left) program_cache_note_built(p);
             }
             pass->done++;
         }

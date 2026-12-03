@@ -2515,7 +2515,11 @@ mod tests {
         assert!(home.join(".cache/mako_pipeline_cache.bin").is_file(), "the individual cache is created");
         assert!(i.addon_write_files.contains(&home.join(".cache/mako_pipeline_cache.bin")));
         // MangoHud's output folder must not reach a protected directory through a link.
-        std::fs::write(layers.join("mango.json"), r#"{"layer":{"name":"VK_LAYER_MANGOHUD_overlay","disable_environment":{"DISABLE_MANGOHUD":"1"}}}"#).unwrap();
+        std::fs::write(
+            layers.join("mango.json"),
+            r#"{"layer":{"name":"VK_LAYER_MANGOHUD_overlay","disable_environment":{"DISABLE_MANGOHUD":"1"}}}"#,
+        )
+        .unwrap();
         let config = home.join("mango.conf");
         env.insert("MANGOHUD_CONFIGFILE".into(), config.clone().into());
         for target in [&home, &game] {

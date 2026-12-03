@@ -705,8 +705,11 @@ mod tests {
         }
         std::fs::write(home.join(".cache/mako_pipeline_cache.bin"), b"x").unwrap();
         std::fs::write(home.join("Lossless.dll"), b"x").unwrap();
-        std::fs::write(home.join(".config/mako-render/conf.toml"), format!("[global]\ndll = '{}' # scaling library\n", home.join("Lossless.dll").display()))
-            .unwrap();
+        std::fs::write(
+            home.join(".config/mako-render/conf.toml"),
+            format!("[global]\ndll = '{}' # scaling library\n", home.join("Lossless.dll").display()),
+        )
+        .unwrap();
         let env = env_of(&[("HOME", h), ("ENABLE_MAKO", "1")]);
         let bases = Bases::linux(&env);
         let manifest = home.join("VkLayer_MAKO_render.json");
@@ -746,7 +749,9 @@ mod tests {
     /// Settings files' values: quotes and comments; a relative or `..` path never asked.
     #[test]
     fn settings_values_and_paths() {
-        let v = settings_values("# c\n[global]\ndll = \"/a/b.dll\" # scaling library\noutput_folder=/logs\ncas = 'rel/cas.fx'\n");
+        let v = settings_values(
+            "# c\n[global]\ndll = \"/a/b.dll\" # scaling library\noutput_folder=/logs\ncas = 'rel/cas.fx'\n",
+        );
         assert_eq!(
             v,
             [

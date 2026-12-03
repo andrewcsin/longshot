@@ -27,6 +27,7 @@ FORMAT = (4, "2f5b0c6609d8ee6605ceab2b7bdb73564b2f2440a3ace00257d105ffd4d4732d")
 
 # (headers of gpu/vk, outside the stamped folders, that a stamped file includes: why a change there changes no record)
 UNSTAMPED = {
+    "../render/render_arena.h": "where the render arena lies: which registrations descriptor_ok accepts, not what is emitted",
     "flat_map.h": "a container: what is looked up in it, not what is emitted",
     "menu/sim_turf.h": "declarations; whether the turf pass runs is the setting's, carried by the program it is run for",
     "mesh_mode.h": "what translation takes of it goes into translator_stamp by value: dev's mesh facts, the record layout",

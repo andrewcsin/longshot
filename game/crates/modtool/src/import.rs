@@ -202,6 +202,26 @@ mod tests {
     }
 
     #[test]
+    fn a_name_with_punctuation_gets_an_id_a_manifest_takes() {
+        let long = format!("{} b", "a".repeat(63));
+        let cut = "a".repeat(63);
+        for (name, want) in [
+            ("Fierce Deity Armor + Reskins", "fierce-deity-armor-reskins"),
+            ("Armor (Red) - HD", "armor-red-hd"),
+            ("_Grass_", "grass"),
+            ("Grass_v1.2", "grass_v1.2"),
+            (long.as_str(), cut.as_str()),
+            ("+++", "mod"),
+        ] {
+            let s = Scratch::new("import-punctuation");
+            s.write(&format!("{name}/romfs/a.bin"), "a");
+            let (c, m) = converted(&s, name);
+            assert_eq!(c.id, format!("local/{want}"), "{name}");
+            assert_eq!(m.name, name);
+        }
+    }
+
+    #[test]
     fn an_exefs_patch_mod() {
         let s = Scratch::new("import-exefs");
         s.write("60fps/exefs/0123456789abcdef.ips", "PATCHEOF");

@@ -401,6 +401,9 @@ WIRED = {
     # (read at each recording's start: on, a read span's hit adds its pool's heat with a relaxed load and store; off, the
     # locked add)
     "RX_VK_SPAN_HEAT_PLAIN": "gpu/vk/vk_draw.cpp",
+    # (read at each recording's start: when off, build_descriptors uses legacy std::vector push_back and BankCache resets
+    # free bytes; when on, pre-sized DescWriter + pointer-bump inline staging + TLS overflow scratch + kept BankCache run)
+    "RX_VK_DESC_WRITER_INLINE": "gpu/vk/vk_draw.cpp",
 }
 
 

@@ -498,6 +498,15 @@ typedef struct MkwVkHost {
     void (*popout_show)(uint64_t key, const void *bgra, uint32_t w, uint32_t h, uint32_t stride);
     /* (version 95) Take a fog palette load address, 0 when empty, UINT64_MAX when the queue overflowed. */
     uint64_t (*game_fog_palette_next)(void);
+    /* (version 96) what the renderer found by name in the executable before (dlsym, weak symbols), now in the table: the
+       guest window's memfd (-1 none: anonymous memory, Windows), the game's executable path, UTF-8, as host/hos_paths.h
+       hos_game_path_a gives it ("" not known: the renderer's own GetModuleFileName then), the builder's file broker for the
+       renderer's copy of host/hos_file_linux.c (game/game.h game_builder_file_fd; null: Windows, or no game side) and the
+       builder's message box for its copy of host/posix/win32_posix.c (game_builder_message_box; null none) */
+    int (*guest_memfd)(void);
+    const char *(*game_path)(void);
+    int (*builder_file_fd)(int op, uint32_t flags, uint32_t mode, const char *path, const char *path2, int *err, int *fd);
+    int (*builder_message_box)(const char *title, const char *text);
 } MkwVkHost;
 
 /* One completed temporal-upscale sample; all zero while inactive. */

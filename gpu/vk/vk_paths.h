@@ -27,7 +27,15 @@ namespace mkwvk {
 /// MAX_PATH's UTF-16 units, and the manifest's longPathAware lets a path be longer still): never MAX_PATH, which cut the
 /// host's longer game folder paths short here
 constexpr DWORD kPathCap = 4096;
+/// The game's executable path as the host gave it (MkwVkHost.game_path, version 90: host/hos_paths.h hos_game_path_a's,
+/// UTF-8, the bin/ rule applied), set by mkwvk_init; empty without one (a tool): the module's own GetModuleFileName then
+inline std::string host_game_module;
 inline DWORD game_module_path(char* buf, DWORD size) {
+    if (!host_game_module.empty()) {
+        const size_t n = host_game_module.size();
+        if (n < size) std::memcpy(buf, host_game_module.c_str(), n + 1);
+        return n < size ? (DWORD)n : size;
+    }
     DWORD n = GetModuleFileNameA(nullptr, buf, size);
     if (!n || n >= size) return n;
     char* name = buf + n;
@@ -102,6 +110,7 @@ std::string options_path();
 /// The game folder as a path, game_module_path's rule. On Windows from GetModuleFileNameW: a folder with characters outside
 /// the ANSI code page, or longer than kPathCap, is still the right one (open it with std::filesystem or the streams)
 inline std::filesystem::path game_dir_path() {
+    if (!host_game_module.empty()) return std::filesystem::u8path(host_game_module).parent_path();
 #ifdef _WIN32
     std::wstring exe(32768, L'\0');
     const DWORD n = GetModuleFileNameW(nullptr, exe.data(), (DWORD)exe.size());

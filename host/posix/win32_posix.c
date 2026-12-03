@@ -1451,9 +1451,15 @@ DWORD GetWindowThreadProcessId(HWND w, DWORD *pid) {
     if (pid) *pid = w ? (DWORD)getpid() : 0;
     return w ? GetCurrentThreadId() : 0;
 }
-/* (longshot) game/crates/longshot-game/src/builder_link.rs: the builder shows it (1 shown, 0 not, -1 no builder); weak, as
-   the Vulkan back end has this file without the game side */
+/* (longshot) game/crates/longshot-game/src/builder_link.rs: the builder shows it (1 shown, 0 not, -1 no builder). The Vulkan
+   back end's copy (HOS_POSIX_RENDERER) has it through MkwVkHost.builder_message_box, which mkwvk_init sets (version 90),
+   never the executable's symbol by name; weak elsewhere, for a link without the game side */
+#ifdef HOS_POSIX_RENDERER
+__attribute__((visibility("hidden"))) int (*hos_posix_message_box)(const char *title, const char *text);
+#define game_builder_message_box hos_posix_message_box
+#else
 int game_builder_message_box(const char *title, const char *text) __attribute__((weak));
+#endif
 int MessageBoxA(HWND w, LPCSTR text, LPCSTR caption, UINT type) {
     (void)w, (void)type;
     fprintf(stderr, "%s: %s\n", caption ? caption : "Longshot", text ? text : "");
@@ -1469,11 +1475,19 @@ int MessageBoxA(HWND w, LPCSTR text, LPCSTR caption, UINT type) {
 }
 
 /* ---- waveOut on SDL's audio (host/hos_sdl.c): a callback takes the written blocks in order and marks them done ---- */
-/* (the executable's: this file is in the Vulkan back end too, which plays no sound and has no hos_sdl.c) */
+/* (the executable's: this file is in the Vulkan back end too (HOS_POSIX_RENDERER), which plays no sound and has no hos_sdl.c:
+   none there, never the executable's by name) */
+#ifdef HOS_POSIX_RENDERER
+static void *(*const hos_sdl_audio_open)(unsigned device, int freq, int channels, int s16, int frames,
+                                         void (*pull)(void *user, uint8_t *out, int len), void *user) = NULL;
+static void (*const hos_sdl_audio_close)(void *audio) = NULL;
+static int (*const hos_sdl_audio_alive)(void *audio) = NULL;
+#else
 void *hos_sdl_audio_open(unsigned device, int freq, int channels, int s16, int frames, void (*pull)(void *user, uint8_t *out, int len), void *user)
     __attribute__((weak));
 void hos_sdl_audio_close(void *audio) __attribute__((weak));
 int hos_sdl_audio_alive(void *audio) __attribute__((weak));
+#endif
 typedef struct {
     pthread_mutex_t mu;
     WAVEHDR *q[64];

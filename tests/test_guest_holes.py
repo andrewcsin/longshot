@@ -107,11 +107,12 @@ static void logf(const char* fmt, ...) {
 static uint8_t* window;
 static uint8_t* elsewhere;   /* (the same memfd mapped a second time: a pointer outside the window) */
 static uint64_t window_size;
-static int lookup_fd = -1;   /* (what hos_posix_guest_memfd gives) */
+static int lookup_fd = -1;   /* (what MkwVkHost.guest_memfd gives) */
 struct Host {
     uint8_t* (*guest_base)(void);
     uint64_t (*guest_size)(void);
     uint8_t* (*gpu_ptr)(uint64_t gpu, uint64_t* avail);
+    int (*guest_memfd)(void);
 };
 static uint8_t* host_base() { return window; }
 static uint64_t host_size() { return window_size; }
@@ -119,9 +120,9 @@ static uint8_t* host_gpu_ptr(uint64_t gpu, uint64_t* avail) {
     *avail = window_size - gpu;
     return (elsewhere ? elsewhere : window) + gpu;
 }
-static Host host_v{host_base, host_size, host_gpu_ptr};
+static int host_memfd() { return lookup_fd; }
+static Host host_v{host_base, host_size, host_gpu_ptr, host_memfd};
 static Host* host = &host_v;
-extern "C" __attribute__((visibility("default"))) int hos_posix_guest_memfd(void) { return lookup_fd; }
 
 FUNCTION
 

@@ -40,10 +40,14 @@ pub struct GameRead {
 pub struct Patches {
     /// The patch files, as the image stage reads them back (game-files' `patches::to_json`).
     pub files: Vec<u8>,
-    /// The list the game folder keeps (`exefs_patches.txt`: game/mods.c says which mods wait for a build).
+    /// The list the game folder keeps (`exefs_patches.txt`: the game's loader, api::loader::exefs, says which mods wait for a build).
     pub list: String,
     /// How many files apply (code or data); 0: the image is the game's own.
     pub applied: usize,
+    /// The switch table the game folder keeps (`exefs_switch.txt`, `game_files::switches`); empty: no switch.
+    pub switches: String,
+    /// The mods' code module files (`game_files::modules`), each built in or left out.
+    pub modules: Vec<game_files::modules::ModuleFile>,
 }
 
 /// How the romfs was placed for the game.
@@ -129,7 +133,7 @@ pub struct AssetPlaces<'a> {
 /// The finish's game-derived files. Each writes into the game folder, reading the game's files through the romfs as
 /// the game reads them (its index, or its linked folder), and keeps what it made while its inputs stay the same.
 pub trait Assets: Sync {
-    /// The texts that name the console, reworded for a PC in every language (`out/texts`, game/texts.c).
+    /// The texts that name the console, reworded for a PC in every language (`out/texts`, served by content::texts).
     fn texts(&self, at: &AssetPlaces<'_>, r: &Reporter) -> Result<()>;
     /// The button prompts of other controllers, the game's icon font redrawn (`out/prompts`, host/prompts.c).
     fn prompts(&self, at: &AssetPlaces<'_>, r: &Reporter) -> Result<()>;
@@ -138,8 +142,11 @@ pub trait Assets: Sync {
     /// The pipeline lists shipped with the tools (`out/cache/longshot_pipelines.bin`,
     /// `out/longshot_pipeline_states_shipped.bin`): hashes and states, no game code.
     fn pipelines(&self, at: &AssetPlaces<'_>, r: &Reporter) -> Result<()>;
-    /// The window's icon (`out/longshot.png`, Linux): the game's own (kept by the read stage), else Longshot's.
+    /// The SDL window's icon (`out/longshot.png`): Longshot's compact mark, with a legacy fallback.
     fn window_icon(&self, at: &AssetPlaces<'_>, r: &Reporter) -> Result<()>;
+    /// The game's own banner for the launcher's Steam tile (`out/longshot_hero.png`): one pinned frame of the
+    /// player's own movie with Longshot's mark drawn on it, made when this PC has a decoder for it.
+    fn game_banner(&self, at: &AssetPlaces<'_>, r: &Reporter) -> Result<()>;
 }
 
 fn pending(what: &str, missing: &str) -> Error {
@@ -166,6 +173,9 @@ impl Assets for PendingAssets {
     fn window_icon(&self, _: &AssetPlaces<'_>, _: &Reporter) -> Result<()> {
         Err(pending("make the window's icon", "the assets stage"))
     }
+    fn game_banner(&self, _: &AssetPlaces<'_>, _: &Reporter) -> Result<()> {
+        Err(pending("draw the game's own banner", "the assets stage"))
+    }
 }
 
 /// What a lift is asked: the driver's view of `lift::whole::LiftOptions`.
@@ -185,6 +195,11 @@ pub struct LiftAsk {
     pub jobs: usize,
     /// The lifts' store.
     pub store: Option<PathBuf>,
+    /// The mods' own hook sites the build took ([`crate::modsites`]): placed after the game's, listed in gen/.
+    pub mod_sites: Vec<sites::modsites::ModTable>,
+    /// The mods' switches (the read stage's `exefs_switch.txt`): the functions their code changes lifted for each state
+    /// of them.
+    pub switches: lift::whole::switches::Switches,
 }
 
 /// What a lift did, as the driver needs it.
@@ -301,9 +316,14 @@ fn lift_options_from(ask: &LiftAsk, env: &dyn Fn(&str) -> Option<String>) -> Res
     o.jobs = ask.jobs.max(1);
     o.store = ask.store.clone();
     o.profiling = ask.profiling.clone();
+    o.mod_sites = ask.mod_sites.clone();
+    o.switches = ask.switches.clone();
     // (the units' texts, 5.7 GB on the game, are made as the compile needs them and not kept; LONGSHOT_KEEP_IR=1 keeps
     // them in gen/ to read or compare)
     o.keep_text = env("LONGSHOT_KEEP_IR").is_some_and(|v| v == "1");
+    // (a development build's write-watch, LONGSHOT_WATCH_STORES=1: every guest store tests the watched range
+    // (docs/dev/reference/reverse-engineering.md). Off, the IR and every key as without it)
+    o.codegen.watch_stores = env("LONGSHOT_WATCH_STORES").is_some_and(|v| v == "1");
     // (the skip list is not even read with the switch off, the default)
     let on = env("LONGSHOT_FP_NAN_MID");
     let skip = if fp_nan_mid_on(on.as_deref()) { env("LONGSHOT_FP_NAN_MID_SKIP") } else { None };
@@ -527,6 +547,8 @@ mod tests {
             profiling: lift::whole::Profiling::Off,
             jobs: 1,
             store: None,
+            mod_sites: Vec::new(),
+            switches: lift::whole::switches::Switches::default(),
         };
         let with = |on: &'static str, skip: &'static str| {
             move |name: &str| match name {
@@ -582,6 +604,8 @@ mod tests {
             profiling: lift::whole::Profiling::Off,
             jobs: 1,
             store: None,
+            mod_sites: Vec::new(),
+            switches: lift::whole::switches::Switches::default(),
         };
         let only = |on: Option<&'static str>, skip: Option<&'static str>| {
             move |name: &str| match name {
@@ -594,6 +618,9 @@ mod tests {
         assert_eq!(unset.fp_nan_mid, None, "unset: off");
         assert_eq!(unset.fp_nan_mid, lift_options_from(&ask, &only(Some("0"), None)).unwrap().fp_nan_mid);
         assert_eq!(lift_options_from(&ask, &only(Some("1"), None)).unwrap().fp_nan_mid, Some(BTreeSet::new()), "1: on");
+        assert!(!unset.codegen.watch_stores, "the write-watch is off unless asked for");
+        let watch = |name: &str| (name == "LONGSHOT_WATCH_STORES").then(|| "1".to_string());
+        assert!(lift_options_from(&ask, &watch).unwrap().codegen.watch_stores, "LONGSHOT_WATCH_STORES=1: on");
         assert_eq!(
             lift_options_from(&ask, &only(Some("1"), Some("f_81c7f880"))).unwrap().fp_nan_mid,
             Some(BTreeSet::from([0x81c7_f880])),

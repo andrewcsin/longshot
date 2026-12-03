@@ -75,6 +75,7 @@ class Build(unittest.TestCase):
         with mock.patch.object(lb, "RUST_DIR", os.path.join(folder, "checkout", "builder")), \
                 mock.patch.object(lb.renhdrum, "toolchain", lambda cache, std: os.path.join(folder, "rust", "bin")), \
                 mock.patch.object(lb, "offline_cargo_home", lambda cache, work: os.path.join(work, "cargo-home")), \
+                mock.patch.object(lb, "shaderc_lib", lambda target, cache: os.path.join(cache, "shaderc", target)), \
                 mock.patch.object(lb, "problems", lambda data, target, this_pc=False: []), \
                 mock.patch.object(lb.subprocess, "run", run), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -83,6 +84,7 @@ class Build(unittest.TestCase):
                           "--out", os.path.join(folder, "out", lb.NAMES[target])])
         self.assertEqual(rc, 0)
         (cmd, env), = calls
+        self.assertEqual(env["SHADERC_LIB_DIR"], os.path.join(folder, "cache", "shaderc", target))
         return rustc_flags(env), os.path.join(folder, "checkout", "builder"), work, sysroot
 
     def check(self, target, folder):
@@ -90,12 +92,15 @@ class Build(unittest.TestCase):
         self.assertIn("--remap-path-prefix=%s=rust" % rust, flags)
         self.assertIn("--remap-path-prefix=%s=crates" % os.path.join(work, "crates"), flags)
         if target == "windows":
-            for want in (["-C", "target-feature=+crt-static"], ["-C", "link-arg=-Wl,--no-insert-timestamp"]):
+            for want in (["-C", "target-feature=+crt-static"], ["-C", "link-arg=-Wl,--no-insert-timestamp"],
+                         ["-C", "link-arg=-l:libc++.a"], ["-C", "link-arg=-l:libc++abi.a"]):
                 self.assertIn(want, pairs(flags))
         else:
             for want in (["-C", "link-arg=-Wl,--build-id=none"], ["-C", "link-arg=--sysroot=%s" % sysroot],
-                         ["-C", "link-arg=-fuse-ld=lld"]):
+                         ["-C", "link-arg=-fuse-ld=lld"], ["-C", "link-arg=-l:libstdc++.a"]):
                 self.assertIn(want, pairs(flags))
+        # (each flag whole: a string added to the list one character at a time is not rustc's)
+        self.assertEqual([f for f in flags if len(f) < 2], [], "flags of one character")
         return flags
 
     def test_the_flags(self):
@@ -115,6 +120,20 @@ class Build(unittest.TestCase):
             flags = self.check("windows", os.path.join(self.dir, "pc"))
         self.assertNotIn("pc", flags)
         self.assertNotIn("--cfg=pc", flags)
+
+
+
+class OfflineCargoHome(unittest.TestCase):
+    """offline_cargo_home: crates.io replaced by the one directory of vendored crates, so cargo downloads nothing"""
+
+    def test_the_source_is_the_directory(self):
+        with tempfile.TemporaryDirectory() as work, \
+                mock.patch.object(lb.renhdrum, "vendor_crates", lambda cache, into, lock: os.makedirs(into)):
+            home = lb.offline_cargo_home(os.path.join(work, "cache"), work)
+            with open(os.path.join(home, "config.toml"), encoding="utf-8") as f:
+                text = f.read()
+        self.assertEqual(text, '[source.crates-io]\nreplace-with = "pinned"\n\n[source.pinned]\ndirectory = "%s"\n'
+                         % os.path.join(work, "crates").replace("\\", "/"))
 
 
 if __name__ == "__main__":

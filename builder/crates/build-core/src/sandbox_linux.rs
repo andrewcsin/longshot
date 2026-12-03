@@ -2656,6 +2656,38 @@ mod tests {
         assert_eq!(start.lock().unwrap().landlock, 0, "and hello says it is not confined");
     }
 
+    /// GNOME's title bar is libdecor's, and its GTK plugin aborts a game that may start no program: a sandboxed
+    /// game is given a plugin folder without it, which it can read, and `HOS_SANDBOX=0` is left alone.
+    #[test]
+    fn a_sandboxed_game_is_given_no_gtk_title_bar_plugin() {
+        let _one = pads_runs();
+        let root = std::env::temp_dir().join(format!("l-sbx-decor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        let run = |script: &str, mode: &str| {
+            let mut c = std::process::Command::new("/bin/sh");
+            c.args(["-c", script])
+                .current_dir(&root)
+                .env("HOME", root.join("home"))
+                .env("HOS_SANDBOX", mode)
+                .env_remove("XDG_DATA_HOME")
+                .env_remove("LONGSHOT_PROFILE")
+                .env_remove("LIBDECOR_PLUGIN_DIR");
+            crate::run_game_with(&mut c, &mut |_| {}, None, None).unwrap().code()
+        };
+        let sandboxed = run(
+            "[ -n \"$LIBDECOR_PLUGIN_DIR\" ] || exit 3; names=$(ls \"$LIBDECOR_PLUGIN_DIR\") || exit 4; \
+             case \"$names\" in *gtk*) exit 5;; esac; \
+             [ ! -e /usr/lib/libdecor/plugins-1/libdecor-cairo.so ] || head -c1 \"$LIBDECOR_PLUGIN_DIR/libdecor-cairo.so\" >/dev/null || exit 6; \
+             exit 0",
+            "1",
+        );
+        let off = run("[ -z \"$LIBDECOR_PLUGIN_DIR\" ]", "0");
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(sandboxed, Some(0), "3: no folder given; 4: the game cannot read it; 5: GTK's plugin in it; 6: Cairo's not in it");
+        assert_eq!(off, Some(0), "unsandboxed, libdecor keeps its own folder");
+    }
+
     #[test]
     fn the_pads_slot_is_every_start_s_but_the_preparation_s() {
         let mut prep = std::process::Command::new("/bin/true");

@@ -1938,7 +1938,7 @@ int menu_renderer_status(LsRendererStatus* out) {
     snprintf(out->menu_lang, sizeof out->menu_lang, "%s", i18n::lang_code());
     out->close_asked = close_asked.load(std::memory_order_acquire) ? 1 : 0;
     out->pipeline_list = (uint8_t)menu_pipeline_list_state();
-    {   // (the rows' lines the game words: Frame generation's and its maker's, HDR's, the NFC scan's)
+    {   // (the rows' lines the game words: Frame generation's and its maker's, HDR's)
         unsigned most = 0;
         out->fg_maker = (uint8_t)framegen_maker();
         out->fg_unavailable = (uint8_t)((dlss_fg_unavailable() & 0x7f) | (dlss_fg_forced() ? 0x80 : 0));
@@ -1946,9 +1946,7 @@ int menu_renderer_status(LsRendererStatus* out) {
         out->fg_most = (uint8_t)std::min(most, 255u);
         out->dlss_why = (uint8_t)dlss_why();
         out->hdr_sdr_why = (uint8_t)dev.hdr_sdr_why;
-        out->nfc_scan = (uint8_t)std::clamp(host && host->nfc_scan ? host->nfc_scan(0) : 0, 0, 255);
-        caps_name(out->nfc_scan_name, sizeof out->nfc_scan_name,
-                  out->nfc_scan == 2 && host && host->nfc_scan_name ? host->nfc_scan_name() : "");
+        // (nfc_scan and nfc_scan_name: the host's own, filled by host/rx_backend.c rx_renderer_status, never asked back here)
         out->row_bits = (output_missing ? LS_ROW_OUTPUT_MISSING : 0u) | (monitor_missing ? LS_ROW_MONITOR_MISSING : 0u) |
                         (mic_missing ? LS_ROW_MIC_MISSING : 0u) | (output_forced() ? LS_ROW_OUTPUT_FORCED : 0u) |
                         (filter_needed() ? 0u : LS_ROW_FILTER_UNNEEDED) |

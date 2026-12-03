@@ -402,9 +402,10 @@ static void host_slept_ns(int64_t out[2]) {
     out[1] = hos_slept_ns[1] + __atomic_load_n(&hos_acquire_slept_ns, __ATOMIC_RELAXED);
 }
 
-/* (longshot) MkwVkHost.ab_value (version 36): host/hos.h's hos_ab_value, an inline function, as one the renderer can call. Its
-   cost outside an A/B is one load, as for the host's own readers */
-static int host_ab_value(const char *name, int normal) { return hos_ab_value(name, normal); }
+/* (longshot) MkwVkHost.ab_value (version 36): the switch's value under the A/B by the name's text (version 90:
+   hos_ab_value_text, not hos_ab_value's table of addresses, which a name copied into one buffer for each call would
+   fool). Its cost outside an A/B is one load, as for the host's own readers */
+static int host_ab_value(const char *name, int normal) { return hos_ab_value_text(name, normal); }
 
 /* (longshot) typed text for the Insert menu's text fields (MkwVkHost.take_text): the window's thread puts each character and
    editing key in (host/display.c WM_CHAR and WM_KEYDOWN, host/posix/display_sdl.c SDL's text input and key events), the menu
@@ -931,8 +932,21 @@ int rx_settings_apply(const LsSettings *now, const LsSettings *at_start) {
 int rx_capabilities(LsCapabilities *out) {
     return vk && vk->version >= 71 && vk->capabilities ? vk->capabilities(out) : 0;
 }
+/* (the NFC Scan row's state is the host's: filled here, not by the renderer calling nfc_scan back from inside the call,
+   version 90) */
 int rx_renderer_status(LsRendererStatus *out) {
-    return vk && vk->version >= 71 && vk->renderer_status ? vk->renderer_status(out) : 0;
+    if (!(vk && vk->version >= 71 && vk->renderer_status ? vk->renderer_status(out) : 0)) return 0;
+    const int scan = hos_nfc_scan(0);
+    out->nfc_scan = (uint8_t)(scan < 0 ? 0 : scan > 255 ? 255 : scan);
+    const char *name = out->nfc_scan == 2 ? hos_nfc_scan_name() : "";
+    size_t n = name ? strlen(name) : 0;
+    if (n > sizeof out->nfc_scan_name - 1) {   /* (cut at a UTF-8 character's start, as the renderer's caps_name did) */
+        n = sizeof out->nfc_scan_name - 1;
+        while (n > 0 && ((unsigned char)name[n] & 0xC0) == 0x80) n--;
+    }
+    if (n) memcpy(out->nfc_scan_name, name, n);
+    out->nfc_scan_name[n] = 0;
+    return 1;
 }
 int rx_renderer_action(const LsRendererAction *action) {
     return vk && vk->version >= 74 && vk->renderer_action ? vk->renderer_action(action) : 0;

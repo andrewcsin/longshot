@@ -350,8 +350,8 @@ typedef struct MkwVkHost {
     size_t (*mod_keys)(char *out, size_t cap);
     void (*mods_state)(uint32_t *prompt, uint64_t *changed);
     /* (version 36, longshot) a renderer switch's value under that A/B (host/hos_ab.c hos_ab_value): normal outside the A/B, on
-       side 0 and for any other name; the A/B's value on side 1 when name is its switch. name is a string literal (the host
-       keeps the names it has seen by their address). gpu/vk/vk_draw.cpp asks for RX_VK_MESH_CONV at each recording's start,
+       side 0 and for any other name; the A/B's value on side 1 when name is its switch. name is any NUL-ended string, read
+       at the call alone (version 90: the host compares its text, never its address). gpu/vk/vk_draw.cpp asks for RX_VK_MESH_CONV at each recording's start,
        so HOS_AB=RX_VK_MESH_CONV=<v> measures the indirect mesh draws' conversion one way against the other */
     int (*ab_value)(const char *name, int normal);
     /* Version 41: request a live output preview. */

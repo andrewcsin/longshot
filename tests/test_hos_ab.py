@@ -257,8 +257,18 @@ static void values(void) {
         else strcpy(names[i], "HOS_COLLECT_WIDE");
     for (int round = 0; round < 50; round++)
         for (int i = 0; i < 40; i++) CHECK(hos_ab_value(names[(i * 7 + round) % 40], 1) == ((i * 7 + round) % 40 % 20 ? 1 : 7));
+    /* (the renderer's, MkwVkHost.ab_value: by the text alone. One buffer holding one name, then another, then the first:
+       each answer the text's, as a name copied into the same place for each call across processes) */
+    static char reused[32];
+    for (int round = 0; round < 3; round++) {
+        strcpy(reused, "HOS_COLLECT_WIDE");
+        CHECK(hos_ab_value_text(reused, 0) == 7);
+        strcpy(reused, "HOS_OTHER");
+        CHECK(hos_ab_value_text(reused, 3) == 3);
+    }
+    CHECK(hos_ab_value_text(NULL, 4) == 4);
     at(27);
-    CHECK(hos_ab_value("HOS_COLLECT_WIDE", 0) == 0);
+    CHECK(hos_ab_value("HOS_COLLECT_WIDE", 0) == 0 && hos_ab_value_text("HOS_COLLECT_WIDE", 0) == 0);
 }
 
 static void wired(const char *mode) {
@@ -420,8 +430,8 @@ def wiring_checks():
     if wrong:
         fail("host/rx_backend.c: vk_host does not set ab_frame to hos_ab_frame (version 34), the Mods tab's functions to "
              "the game side's, and ab_value to host_ab_value (version 36): %r" % wrong)
-    if "static int host_ab_value(const char *name, int normal) { return hos_ab_value(name, normal); }" not in backend:
-        fail("host/rx_backend.c: host_ab_value is not hos_ab_value")
+    if "static int host_ab_value(const char *name, int normal) { return hos_ab_value_text(name, normal); }" not in backend:
+        fail("host/rx_backend.c: host_ab_value is not hos_ab_value_text (the renderer's names by their text)")
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
     if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 36 or \
             not re.search(r"int \(\*ab_frame\)\(int64_t from_ns, int64_t to_ns\);\n    /\* \(version 63, longshot\) .*?\*/\n"

@@ -20,6 +20,12 @@
 //! Link's life: the game copies his life component into `PlayerStatus.Life` before his update, where his component's
 //! write is made, so for [`LIFE_HOLD_FRAMES`] frames after a write of his life the flag is set to his component's value
 //! when that is the value written and the flag is not (the game's own copy came first).
+//!
+//! Link's magic: `PlayerStatus.MP` is a mirror. The game keeps his magic in a record among his components, keyed by the
+//! flags' hashes (`PlayerStatus.MP`, `PlayerStatus.MPMax`, one more word, then the value: [`magic_key_at`]), and sets
+//! the flag to it whenever they differ, so a write of the flag alone is undone on the next frame. A write of the flag
+//! also writes that record ([`magic_home`], found by its key, as its place among his components is not fixed), and the
+//! flag follows it; an undo does the same. With Link not there, only the flag is written, and the log says so.
 
 use std::collections::VecDeque;
 
@@ -41,6 +47,12 @@ pub const WRITE_TRACE: usize = 64;
 pub const LIFE_HOLD_FRAMES: u32 = 4;
 const LIFE_HOLD_TOLD: u32 = 3;
 const LIFE_FLAG: &str = "PlayerStatus.Life";
+const MAGIC_FLAG: &str = "PlayerStatus.MP";
+const MAGIC_MAX_FLAG: &str = "PlayerStatus.MPMax";
+/// Bytes of each of Link's components searched for his magic's record.
+const MAGIC_SEARCH: usize = 0x2000;
+/// Bytes of Link's components list read for the components to search.
+const COMPONENTS_LIST: usize = 0x400;
 
 /// The flags no mod writes (game.flags.toml's `[[deny]]`), compared by hash.
 pub const DENY: [&str; 5] = [
@@ -115,6 +127,8 @@ pub(crate) struct Writes {
     trace: VecDeque<WriteAttempt>,
     taken: std::collections::BTreeMap<ModId, u64>,
     life: LifeHold,
+    /// Whether a write of Link's magic record was logged this session (later ones are not; a miss always is).
+    magic_told: bool,
 }
 
 #[derive(Default)]
@@ -418,6 +432,7 @@ impl Services {
             return;
         }
         let life_hash = flag_hash(LIFE_FLAG);
+        let magic_hash = flag_hash(MAGIC_FLAG);
         for mut p in queue {
             let id = p.attempt.mod_id.clone();
             if !self.runs(&id) {
@@ -457,6 +472,23 @@ impl Services {
                     after: p.attempt.value,
                 },
             );
+            if p.hash == magic_hash {
+                // (Link's magic: his record too, which the flag mirrors)
+                let home = magic_home_write(p.attempt.value);
+                let w = self.writes.get_mut();
+                if home.is_none() {
+                    host_sys::log::info(&format!(
+                        "mod runtime: {id}: Link's magic written {} to its flag only: his record was not found (the game may put it back)",
+                        p.attempt.value
+                    ));
+                } else if !w.magic_told {
+                    w.magic_told = true;
+                    host_sys::log::info(&format!(
+                        "mod runtime: {id}: Link's magic written {} to his record too",
+                        p.attempt.value
+                    ));
+                }
+            }
             if p.hash == life_hash {
                 // (Link's life: his life component too)
                 self.actor_player_life(&id, p.attempt.value);
@@ -491,7 +523,12 @@ impl UndoGame for GameUndo<'_> {
         flag_now(hash, kind)
     }
     fn flag_write(&mut self, hash: u32, kind: FlagKind, value: i64) -> bool {
-        flag_write(hash, kind, value)
+        let ok = flag_write(hash, kind, value);
+        if ok && hash == flag_hash(MAGIC_FLAG) {
+            // (Link's magic: his record too, or the game puts the undone value back)
+            magic_home_write(value);
+        }
+        ok
     }
     fn items_ready(&mut self) -> bool {
         game_core::items::ready()
@@ -521,9 +558,72 @@ impl UndoGame for GameUndo<'_> {
     }
 }
 
+/// Where in `bytes` Link's magic record has its value: 0xc past a 4-aligned key of the little-endian hashes `mp`,
+/// `mp_max` (the record: `MP`, `MPMax`, one more word, the value). `None` without the key, or with no room for the value.
+fn magic_key_at(bytes: &[u8], mp: u32, mp_max: u32) -> Option<usize> {
+    let key = [mp.to_le_bytes(), mp_max.to_le_bytes()].concat();
+    (0..=bytes.len().checked_sub(0x10)?).step_by(4).find(|&o| bytes[o..o + 8] == key[..]).map(|o| o + 0xc)
+}
+
+/// Where Link's magic is kept: each component his components list points to is searched ([`MAGIC_SEARCH`] bytes) for
+/// the record's key. Found again at each write, as his components are made again with him. `None` while he is not
+/// there or no component holds it.
+fn magic_home() -> Option<u64> {
+    let actor = game_core::player::actor()?;
+    let components = game_core::layout::actors::COMPONENTS.read_ptr(actor).filter(|&c| c != 0)?;
+    let mut list = vec![0; COMPONENTS_LIST];
+    if !game_core::mem::read_bytes(components, 0, &mut list) {
+        return None;
+    }
+    let (mp, mp_max) = (flag_hash(MAGIC_FLAG), flag_hash(MAGIC_MAX_FLAG));
+    let mut seen = std::collections::BTreeSet::new();
+    let mut buf = vec![0; MAGIC_SEARCH];
+    for word in list.as_chunks::<8>().0 {
+        let at = u64::from_le_bytes(*word);
+        if at == 0 || at % 8 != 0 || !seen.insert(at) || !game_core::mem::read_bytes(at, 0, &mut buf) {
+            continue;
+        }
+        if let Some(o) = magic_key_at(&buf, mp, mp_max) {
+            return Some(at + o as u64);
+        }
+    }
+    None
+}
+
+/// Writes Link's magic to his record ([`magic_home`]) as the game keeps it, an i32: where, or `None` when it was not
+/// found or the value is no i32.
+fn magic_home_write(value: i64) -> Option<u64> {
+    let v = i32::try_from(value).ok()?;
+    let at = magic_home()?;
+    game_core::mem::write_bytes(at, 0, &v.to_le_bytes()).then_some(at)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_magic_record_is_found_by_its_key() {
+        let (mp, max) = (flag_hash(MAGIC_FLAG), flag_hash(MAGIC_MAX_FLAG));
+        let with = |at: usize, len: usize, words: &[u32]| {
+            let mut b = vec![0u8; len];
+            for (i, w) in words.iter().enumerate() {
+                b[at + 4 * i..at + 4 * i + 4].copy_from_slice(&w.to_le_bytes());
+            }
+            b
+        };
+        assert_eq!(magic_key_at(&with(0x40, 0x100, &[mp, max, 0, 480]), mp, max), Some(0x4c));
+        assert_eq!(
+            magic_key_at(&with(0xf0, 0x100, &[mp, max, 0, 480]), mp, max),
+            Some(0xfc),
+            "the last room for a value"
+        );
+        assert_eq!(magic_key_at(&with(0x40, 0x100, &[mp]), mp, max), None, "MP alone");
+        assert_eq!(magic_key_at(&with(0x40, 0x100, &[max, mp]), mp, max), None, "the key swapped");
+        assert_eq!(magic_key_at(&with(0x42, 0x100, &[mp, max]), mp, max), None, "off the word grid");
+        assert_eq!(magic_key_at(&with(0x40, 0x48, &[mp, max]), mp, max), None, "no room for the value");
+        assert_eq!(magic_key_at(&[], mp, max), None);
+    }
 
     #[test]
     fn the_hand_tables_are_the_generated_ones() {

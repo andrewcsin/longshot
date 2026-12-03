@@ -247,6 +247,14 @@ fn never_of(env: &Env) -> Vec<String> {
     .collect()
 }
 
+/// NVIDIA's models folder under `program_data`, when it is a folder of its own: any program may write beside it, so one
+/// that a link (or a link above it) makes another folder is not taken, as a served root otherwise may be.
+/// `resolve(path, follow)`: the real path, links refused unless `follow`.
+fn nvidia_models(program_data: &str, resolve: impl Fn(&str, bool) -> Result<String, &'static str>) -> Option<String> {
+    let d = super::path_norm(&format!("{program_data}\\NVIDIA\\NGX\\models"))?;
+    (is_dir(Some(&d)) && resolve(&d, false).is_ok_and(|r| super::same(&r, &d))).then_some(d)
+}
+
 /// The plan for the game `cmd` starts, its settings file `settings` (the builder's choice, crate::channel::Start's,
 /// made ready once by crate::settings_folder; `None` none): what it is given and how, the folders and files the game
 /// would make at its start made first. `Err` why the game cannot be confined.
@@ -344,6 +352,10 @@ pub(crate) fn plan_for(cmd: &std::process::Command, settings: Option<&Path>) -> 
     let dlss = whole(env.get("RX_VK_DLSS_DIR"), &cwd);
     let record = super::record_path_in(local.as_deref());
     let game_ngx = is_dir(Some(&format!("{game}\\ngx")));
+    // (from the builder's own environment, never a file of switches: a folder outside the game's is not theirs to name)
+    let streamline = program_files.iter().any(|f| f.to_ascii_lowercase().ends_with("\\sl.interposer.dll"));
+    let nvidia_models =
+        std::env::var("ProgramData").ok().filter(|_| streamline).and_then(|d| nvidia_models(&d, super::os::real_path));
     let input = Input {
         game_dir: Some(game.clone()),
         organized,
@@ -368,6 +380,7 @@ pub(crate) fn plan_for(cmd: &std::process::Command, settings: Option<&Path>) -> 
         switch_dirs,
         dlss_dirs: [ngx, dlss].into_iter().flatten().filter(|d| is_dir(Some(d))).collect(),
         game_ngx,
+        nvidia_models,
         never: never_of(&env),
         record_dir: record.as_ref().map(|(_, d)| d.clone()),
     };
@@ -422,4 +435,26 @@ fn finish(input: &Input, grants: &Grants, user: Option<String>, record: Option<S
     plan.temp = clean(user.map(|u| format!("{u}\\temp")));
     plan.record = clean(record);
     plan
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// NVIDIA's models folder is taken as a folder of its own alone: not when it is not there, not when links are in its
+    /// path (the resolver refuses them, unfollowed), not when its real path is another.
+    #[test]
+    fn nvidia_s_models_folder_is_a_folder_of_its_own() {
+        let root = std::env::temp_dir().join(format!("l-sbx-models-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let data = root.to_str().unwrap();
+        let own = |p: &str, _: bool| Ok(p.to_owned());
+        assert_eq!(nvidia_models(data, own), None, "not there");
+        let models = root.join("NVIDIA").join("NGX").join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        assert_eq!(nvidia_models(data, own), super::super::path_norm(models.to_str().unwrap()));
+        assert_eq!(nvidia_models(data, |p, follow| if follow { Ok(p.to_owned()) } else { Err("a link") }), None);
+        assert_eq!(nvidia_models(data, |_, _| Ok(r"D:\elsewhere".into())), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

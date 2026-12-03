@@ -78,7 +78,7 @@ constexpr int kAutoPreset = 6;   // (the Quality preset Auto (this PC): menu_aut
 void menu_init();             // (the options from the file, once)
 void menu_auto_for_gpu(const VkPhysicalDeviceProperties& props, ::auto_settings::Hardware hw);   // (the card chosen: Auto's profile)
 void menu_auto_tune(double gpu_ms, double draws, double fps);   // (the replay's 120-present windows: Auto (this PC) measured in play)
-bool menu_drs_enabled();   // (RX_VK_DRS=0 or HOS_RES_SCALE set: false, lets vk_replay skip the 1 s DRS window)
+bool menu_drs_enabled();   // (RX_VK_DRS unset or HOS_RES_SCALE set: false, lets vk_replay skip the 1 s DRS window)
 void menu_drs_tick(double gpu_ms, double draws, double native_fps);   // (~1 s native-present windows: host DRS for Render resolution = Auto)
 void drs_reset();   // (reset host DRS controller and republish atomic snapshot when upscaler/resolution/preset changes)
 /// (longshot) The V-Sync row as this run applies it: Auto is Off while a headset runs. 0 Auto, 1 On, 2 Off
@@ -126,7 +126,7 @@ int menu_fps_cap();
 bool resolution_auto();       // (the game's dynamic resolution: Resolution Auto)
 int resolution_scale();       // (the fixed path's scale in 1/10000: the Resolution row's, as a twelfth of the output)
 bool effective_resolution_auto();   // (runtime resolution Auto after host DRS)
-int effective_resolution_scale();   // (runtime scale in 1/10000 after host DRS, RX_VK_DRS=0 restores resolution_scale())
+int effective_resolution_scale();   // (runtime scale in 1/10000 after host DRS, without RX_VK_DRS=1 it is resolution_scale())
 /// (from the host: HOS_OPT_VIBRATION_STATUS, _RESHADE_SPLIT and _BACKGROUND_PAUSED)
 void menu_option_set(int id, int value);
 /// (version 71, #2434) The game's settings as it holds them: each row set as the snapshot says (one that takes a restart from

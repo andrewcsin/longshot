@@ -4924,7 +4924,7 @@ uint64_t made_ring[32];
 int64_t made_ring_present = 0;
 void log_frame_stats() {
     log_slow_frame();
-    if (menu_drs_enabled()) {   // (longshot) Continuous framegen-aware host DRS: ~1 s native-present windows (RX_VK_DRS=0 skips completely)
+    if (menu_drs_enabled()) {   // (longshot) Continuous framegen-aware host DRS: ~1 s native-present windows (only with RX_VK_DRS=1)
         static int64_t drs_n = 0, drs_gpu = 0, drs_draws = 0;
         static auto drs_t = std::chrono::steady_clock::now();
         static bool drs_init = false;

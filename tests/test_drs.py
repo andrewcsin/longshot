@@ -679,7 +679,7 @@ def check_wiring():
     need("gpu/vk/switches.def", switches, "SW(RX_VK_DRS,")
 
     menu = (ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
-    need("gpu/vk/vk_menu.cpp", menu, 'env_on_or("RX_VK_DRS", 1)')
+    need("gpu/vk/vk_menu.cpp", menu, 'env_on_or("RX_VK_DRS", 0)')
     need("gpu/vk/vk_menu.cpp", menu, "std::atomic<uint32_t> drs_snapshot")
     need("gpu/vk/vk_menu.cpp", menu, "std::atomic<bool> drs_probe_dirty")
     need("gpu/vk/vk_menu.cpp", menu, "void drs_publish_snapshot()")

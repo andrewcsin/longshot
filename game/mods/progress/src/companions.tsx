@@ -29,15 +29,18 @@ const s = styles({
   corner: { flexDirection: "column", gap: 6, padding: { left: 16, right: 16, top: 12, bottom: 12 }, size: { width: 420 },
     background: "#120f0bec", borderRadius: "$radius", enter: { opacity: 0, translate: { x: 24 }, duration: 0.25 },
     exit: { opacity: 0, duration: 0.4 } },
-  head: { flexDirection: "row", alignItems: "center", gap: 10 },
+  head: { flexDirection: "row", alignItems: "baseline", gap: 10 },
   area: { fontSize: 24, fontWeight: "bold", flexGrow: 1, flexShrink: 1, minSize: { width: 0 } },
-  count: { fontSize: 18, fontWeight: "bold", color: "$warn" },
+  count: { fontSize: 18, fontWeight: "bold", color: "$warn", flexShrink: 0 },
   line: { flexDirection: "row", alignItems: "center", gap: 10 },
-  mark: { color: "$warn", fontSize: 18, size: { width: 18 } },
+  // every line's text starts at the same x: the icon has a column of its own, the story's line too
+  mark: { size: { width: 22 }, flexShrink: 0, flexDirection: "row", justifyContent: "center", alignItems: "center" },
+  markIcon: { fontSize: 17, color: "$warn" },
+  storyIcon: { fontSize: 17, color: "$muted" },
   name: { fontSize: 19, flexGrow: 1, flexShrink: 1, minSize: { width: 0 } },
   need: { fontSize: 16, color: "$muted", flexShrink: 0, maxSize: { width: 150 } },
   rule: { size: { height: 1 }, background: "$border", margin: { top: 2 } },
-  next: { fontSize: 17, color: "$muted" },
+  next: { fontSize: 17, color: "$muted", flexGrow: 1, flexShrink: 1, minSize: { width: 0 } },
   nextName: { color: "$accent" },
   pin: { flexDirection: "column", alignItems: "center", gap: 2 },
   pinDot: { size: { width: 44, height: 44 }, borderRadius: 22, background: "#120f0bd0", border: 3, borderColor: "$warn",
@@ -65,13 +68,18 @@ function Corner({ c, states, area }: { c: Catalogue; states: State[]; area: stri
       </Box>
       {here.slice(0, CORNER_LINES).map((i) => (
         <Box key={i} style={s.line}>
-          <Text style={s.mark}>{"◆"}</Text>
+          <Box style={s.mark}><Icon name={KIND_ICONS[c.lines[i].kind] ?? "dot"} style={s.markIcon} /></Box>
           <Text style={s.name} maxLines={1}>{text(c.lines[i].name, l)}</Text>
           <Text style={s.need} maxLines={1}>{conditions(parts(c.lines[i], l)[1])}</Text>
         </Box>
       ))}
       {next >= 0 ? <Box style={s.rule} /> : null}
-      {next >= 0 ? <Text style={s.next} maxLines={1}>{t("Story: {step}", { step: text(c.lines[next].name, l) })}</Text> : null}
+      {next >= 0 ? (
+        <Box style={s.line}>
+          <Box style={s.mark}><Icon name={KIND_ICONS.story} style={s.storyIcon} /></Box>
+          <Text style={s.next} maxLines={1}>{t("Story: {step}", { step: text(c.lines[next].name, l) })}</Text>
+        </Box>
+      ) : null}
     </Box>
   );
 }

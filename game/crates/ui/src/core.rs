@@ -306,6 +306,8 @@ pub struct Core {
     window_focus: Option<Key>,
     focus: Option<Key>,
     ring: bool,
+    /// The settings menu's input mode, kept while it is closed.
+    settings_ring: bool,
     hover: Option<Key>,
     /// The tab title under the pointer, when `hover` is a Tabs.
     hover_tab: Option<usize>,
@@ -341,8 +343,8 @@ pub struct Core {
     screen: [f32; 2],
     serial: u64,
     hud_hidden: bool,
-    /// A page was hosted in this tick (the host opened it by a key or a button): the pointer's place this tick is no
-    /// move of the player's (the host may show it elsewhere as the menu opens), so the keys' look stays.
+    /// A page was hosted in this tick: the pointer's place is no move of the player's (the host may show it
+    /// elsewhere as the menu opens), so the input mode stays.
     hosted_now: bool,
     /// The controller's glyphs this tick's prompts show and are laid out for (`Input::glyphs`).
     glyphs: u32,
@@ -523,8 +525,9 @@ impl Core {
             z: Vec::new(),
             window_focus: None,
             focus: None,
-            // (the keys' mode until the pointer moves: the menu opens by a key or a button, its hints showing)
+            // (the keys' mode on the menu's first open, its hints showing until the pointer moves)
             ring: true,
+            settings_ring: true,
             hover: None,
             hover_tab: None,
             pointer_at: [0.0; 2],
@@ -1388,6 +1391,9 @@ impl Core {
                 Some(moved) => self.input(&moved),
                 None => self.input(input),
             }
+            if hosted.is_some() && input.host.as_ref().is_some_and(|h| h.surface == 1) {
+                self.settings_ring = self.ring;
+            }
         }
         self.caret_t += input.dt.max(0.0);
         let blink_was = self.caret_on_at(self.caret_t - input.dt.max(0.0));
@@ -1506,11 +1512,11 @@ impl Core {
         // (the bar shows only with something to say: the keys' or the pad's mode, a control focused)
         self.bar_to = if hosted && self.ring && self.focus.is_some() { full } else { 0.0 };
         let to = self.bar_to;
-        // (a page just hosted: its room ends at the bar from its first frame, as the host shows the bar from its first,
-        //  the keys' mode: host_page)
+        // (a settings page just hosted: its first frame uses the room for its remembered input mode)
         if hosted && self.hosted.is_none() && input.host.as_ref().is_some_and(|h| h.surface == 1) {
-            self.bar_to = full;
-            self.bar_in = full;
+            let room = if self.settings_ring { full } else { 0.0 };
+            self.bar_to = room;
+            self.bar_in = room;
             return false;
         }
         // (its density changes this tick: the room is the new layout's at once, so the page is laid out once and its
@@ -1588,11 +1594,11 @@ impl Core {
             {
                 self.post_if(h, want::OPEN, Ev::Open, Payload::None);
             }
-            // (a page the host opens, by a key or a button (Insert, Home): the keys' mode, its hints showing, until
-            //  the pointer moves)
+            // (opening the settings menu restores the mode it last used; debug pages start in the keys' mode)
             self.hosted_now = hosted.is_some();
             if hosted.is_some() {
-                self.set_ring(true);
+                let ring = input.host.as_ref().is_none_or(|h| h.surface != 1) || self.settings_ring;
+                self.set_ring(ring);
             }
             if let Some(h) = hosted {
                 self.want_focus.retain(|w| w.0 != h);

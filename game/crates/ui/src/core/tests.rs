@@ -2444,6 +2444,13 @@ fn a_page_opened_by_a_key_or_a_button_shows_its_focus_though_the_pointer_jumped_
     // (a move of the player's after: the pointer's look, as before)
     u.tick(&menu([1000.0, 600.0]));
     assert!(u.core.pointer_mode());
+
+    // Gameplay keys while the menu is closed do not change the menu's input mode.
+    u.tick(&Input { keys: vec![0x57], ..Input::default() });
+    u.tick(&menu([960.0, 540.0]));
+    assert!(u.core.pointer_mode(), "reopening the menu keeps its mouse dropdowns");
+    u.tick(&Input { nav: navb::DOWN, ..menu([960.0, 540.0]) });
+    assert!(!u.core.pointer_mode(), "menu navigation still switches to the keys' look");
 }
 
 /// The window's key as the host has it (`PopoutAsk::key`, `Popout::key`).

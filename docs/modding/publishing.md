@@ -15,7 +15,8 @@ store](https://git.magicbean.dev/MagicBeanDev/Longshot/src/branch/main/docs/dev/
 | **A single mod in git** | a git repository with `mod.toml` at its root, or at a folder (`--path DIR`, or `?path=sub/dir` in the URL) | its tags: a tag named as a version (`v1.2.0`, `1.2.0`) is that version, any other tag the version its `mod.toml` has there (the newest 32 tags); with "follow the branch" (`--follow-branch`) the default branch's newest commit too, as a pre-release |
 | **A single `.lsmod`** | an HTTPS URL to a package | one release, a new one when the file at the URL changes |
 
-A git URL is `https://...`, a forge's repository page, `ssh://...` or `git@host:path`; it is fetched shallow. A
+A git URL is `https://...`, a forge's repository page, `ssh://...` or `git@host:path`; it is fetched shallow, with the
+PC's `git` program (without one, use the index's HTTPS URL). A
 single-mod source is shown as "not from a repo": it has no signature, and what it offers is only what its files say.
 The builder computes each of its releases' content hash when it lists them, so what is installed later is checked
 against what was listed.
@@ -120,7 +121,7 @@ the same review and permission prompts as any source's.
 
 The player may remove it like any source (`source remove`, the launcher's Remove); the builder remembers that it was
 added (`<cache>/mods/defaults.json`), so it does not come back. `source add
-https://git.magicbean.dev/MagicBeanDev/LongshotMods.git --yes` adds it again, with its built-in key. A builder older
+https://git.magicbean.dev/MagicBeanDev/LongshotMods/raw/branch/main/longshot-repo.json --yes` adds it again, with its built-in key. A builder older
 than the default repo does not add it; one that shares a cache with a newer builder lists it as an ordinary repo whose
 key was accepted.
 
@@ -139,3 +140,49 @@ A mod ships no `node_modules/` and installs never contact npm. A mod that uses n
 version, licence and content hash. A mod's details (`Longshot.exe mod details <id>`, the launcher's page) list them,
 with the mod's own licence, so a player sees what code it carries.
 
+## Set up your own repository
+
+A repository of your own, step by step: this is how
+[MagicBeanDev/LongshotMods](https://git.magicbean.dev/MagicBeanDev/LongshotMods) was made. `Longshot.exe` below is the
+builder (`Longshot.exe` on Windows, the builder's binary of the same name elsewhere; [the tools](tools.md)).
+
+1. **The folder.** One folder, kept in git: each mod's source in `mods/<name>/`, and at the root the index
+   `longshot-repo.json`, its signature `longshot-repo.json.sig` and the packages (`<owner>.<name>_<version>.lsmod`),
+   which `mod publish` writes. Add a README and the licence. Put `*.pem` and `*.key` in `.gitignore`.
+2. **A key.** `Longshot.exe mod publish --new-key <file>` writes a new private key to `<file>` (readable only by you;
+   it never writes over a file) and prints the public key. Keep the file out of the repository, secret and backed up:
+   the players' builders accept only this key for your repository.
+3. **Publish a mod.** Give its `mod.toml` an `id` of your own owner (`you/name`; `longshot/` and `system/` are
+   reserved, and `local/` is for mods kept on one PC), a `license` and a `sourceCode` pointing at its folder. Then,
+   at the root:
+
+   ```sh
+   Longshot.exe mod publish mods/<name> --repo . --key <file> --name "<the repository's name>" \
+     --url <where the packages are served>/
+   ```
+
+   It checks and packs the mod, adds the release to `longshot-repo.json` (made the first time, named `--name`),
+   copies the package beside it and signs the index. `--url` is the folder the packages are downloaded from: for a
+   git repository on a forge, its raw files' address (on Forgejo or Gitea
+   `https://<forge>/<owner>/<repo>/raw/branch/main/`).
+4. **Host it.** Commit the source, the package, `longshot-repo.json` and `longshot-repo.json.sig` together and push
+   them: a git repository is a repository as it is. Or copy the index, its `.sig` and the packages to any HTTPS
+   static site, side by side.
+5. **The URL players add.** Give them the index's own HTTPS URL: on a static site
+   `https://<site>/<folder>/longshot-repo.json`, on Forgejo or Gitea
+   `https://<forge>/<owner>/<repo>/raw/branch/main/longshot-repo.json`. A git address
+   (`https://<forge>/<owner>/<repo>.git`) works too, but only on a PC that has `git` installed, which most Windows PCs
+   do not. Players add it in the launcher's
+   **Repositories** (paste it, **Add**) or with `Longshot.exe mod source add <url>`, then `--yes` once the name, key
+   and mods it shows are right. The game's Mods tab cannot add a source: once added in the launcher, its mods show
+   there too. Tell players your public key, so they can check it when they add.
+6. **An update.** Raise the mod's `version` in `mod.toml` (three numbers, `1.2.0`, higher than the last), run the same
+   `mod publish`, then commit and push (or upload) again. A version can never be published twice; a bad release is
+   marked `"withdrawn": true` in the index rather than removed, then the index signed again by publishing the fix.
+   Players get the update when their sources are refreshed.
+7. **A lost or changed key.** Without the private key you cannot sign the index again, and a new key makes every
+   player's refresh fail (`key_changed`) until they accept it on purpose: `Longshot.exe mod source add <url>
+   --accept-key <new public key> --yes`. Tell them first, and how to check the new key.
+
+**Never put game files in it**: nothing from the game, its keys, or anything made from them (dumps, extracted
+assets, generated `*.skeleton.gltf`). Mods ship only their own source and assets.

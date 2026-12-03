@@ -77,7 +77,8 @@ How to do one thing, each starting with an example:
 - [The tools](tools.md): every `Longshot.exe mod` command (`init`, `types`, `check`, `format`, `test`, `run`, `vendor`,
   `pack`, `anim`, `publish`, `data`: your own game's names, and the sources and store commands), and what the builder's
   tools do not do yet.
-- [Publishing](publishing.md): releasing a mod with `mod publish`, repos and sources, and how a player trusts them.
+- [Publishing](publishing.md): releasing a mod with `mod publish`, repos and sources, how a player trusts them, and
+  [setting up your own repository](publishing.md#set-up-your-own-repository) step by step.
 - [The manifest](manifest.md): every field of `mod.toml`, versions, dependencies, and why a mod is off.
 - [Packages](packages.md): `.lsmod` files, and every rule the archive reader checks.
 - [System mods](system-mods.md): the mods that ship with Longshot, the mod inspector (F8), the Discord status (wholly a

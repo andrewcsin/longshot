@@ -38,6 +38,7 @@ void hos_tracy_start(void) {
 #include "ws_floor.h"        /* (the game's memory kept in RAM: HOS_WS_FLOOR_MB) */
 #include "../gpu/vk/vk_api.h"
 #include "longshot_profile.h"
+#include "steam_shader_env.h"
 #include <errno.h>
 #include <math.h>
 #include <stdio.h>
@@ -501,6 +502,50 @@ static int game_module_first(int argc, char **argv) {
 }
 
 #ifdef _WIN32
+static void win_unset_env(const char *name) {
+    SetEnvironmentVariableA(name, NULL);
+    char buf[128];
+    if (snprintf(buf, sizeof buf, "%s=", name) < (int)sizeof buf) _putenv(buf);
+}
+/* (longshot, Windows) Drop Steam's Fossilize layer activation and Steam-injected NVIDIA GLCache
+   overrides before Vulkan loads, so a Steam library launch reuses the prepared NVIDIA GLCache
+   instead of compiling ~42k pipelines from scratch into steamapp_shader_cache0 / .foz.
+   Each NVIDIA variable is classified individually so player-chosen settings stay intact. */
+static void win_steam_driver_env_choose(void) {
+    const SteamShaderEnvPlan plan = steam_shader_env_classify(
+        getenv("SteamAppId"),
+        getenv("SteamGameId"),
+        getenv("ENABLE_VK_LAYER_VALVE_steam_fossilize_1"),
+        getenv("__GL_SHADER_DISK_CACHE_PATH"),
+        getenv("__GL_SHADER_DISK_CACHE_APP_NAME"),
+        getenv("__GL_SHADER_DISK_CACHE_READ_ONLY_APP_NAME"),
+        getenv("__GL_SHADER_DISK_CACHE_READ_ONLY_APP_NAME_2"));
+    const int dropped_nv = steam_shader_env_has_nv_drops(&plan);
+    if (!plan.drop_fossilize && !dropped_nv) return;
+    if (plan.drop_fossilize) {
+        SetEnvironmentVariableA("DISABLE_VK_LAYER_VALVE_steam_fossilize_1", "1");
+        _putenv("DISABLE_VK_LAYER_VALVE_steam_fossilize_1=1");
+        win_unset_env("ENABLE_VK_LAYER_VALVE_steam_fossilize_1");
+    }
+    if (plan.drop_nv_path) win_unset_env("__GL_SHADER_DISK_CACHE_PATH");
+    if (plan.drop_nv_app_name) win_unset_env("__GL_SHADER_DISK_CACHE_APP_NAME");
+    if (plan.drop_nv_ro_app_name) win_unset_env("__GL_SHADER_DISK_CACHE_READ_ONLY_APP_NAME");
+    if (plan.drop_nv_ro_app_name_2) win_unset_env("__GL_SHADER_DISK_CACHE_READ_ONLY_APP_NAME_2");
+    if (plan.drop_fossilize && dropped_nv) {
+        snprintf(driver_env_said, sizeof driver_env_said,
+                 "vk: Steam Fossilize layer disabled and Steam NVIDIA shader cache overrides dropped so NVIDIA reuses the prepared GLCache");
+    } else if (plan.drop_fossilize) {
+        snprintf(driver_env_said, sizeof driver_env_said,
+                 "vk: Steam Fossilize layer disabled (DISABLE_VK_LAYER_VALVE_steam_fossilize_1=1)");
+    } else {
+        snprintf(driver_env_said, sizeof driver_env_said,
+                 "vk: Steam NVIDIA shader cache overrides dropped so NVIDIA reuses the prepared GLCache");
+    }
+    fprintf(stderr, "%s\n", driver_env_said);
+}
+#endif
+
+#ifdef _WIN32
 int main(int argc, char **argv) {
 #else
 static int game_main(int argc, char **argv) {
@@ -522,6 +567,7 @@ static int game_main(int argc, char **argv) {
     hos_start_mark("channel");
     hos_game_layout();   /* (the game folder's cache/ and logs/, before anything writes there: longshot-game's layout.rs) */
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: the environment the builder gave, its file's lines in it) */
+    win_steam_driver_env_choose();
     /* (longshot) the game's test mode's switches (--mod-tests <folder>, or HOS_MOD_TESTS) and --mod-dev, before the
        options file, the sandbox and the mods are looked at (game/game.h game_start_args): -1 goes on, else the run did not
        start and this is its exit code. Inside the sandbox's container it runs after hos_sandbox_start below: the test mode

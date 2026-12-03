@@ -1832,7 +1832,7 @@ void log_stage_bind(uint32_t op, int stage) {
 }
 
 void maybe_split(VkCommandBuffer& cmd);
-void skip_tail_split(VkCommandBuffer& cmd);   // (below split_part: HOS_FRAME_SKIP_TAIL)
+void skip_tail_before_dispatch(VkCommandBuffer& cmd, const NvnState& s);   // (below split_part: HOS_FRAME_SKIP_TAIL)
 std::atomic<uint64_t> skip_tail_serial{0}, skip_tail_code{0};   // (the gameplay upscale's program: skip_tail_note_upscale)
 std::atomic<uint64_t> skip_tail_presented{0};   // (the value of the newest present replayed: a frame's end, skip_tail_wait)
 // (longshot) A part's end that waits for the next plain draw (maybe_split, split_part): see part_ends_before_draw
@@ -1921,12 +1921,6 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
         if (part_end_wanted && (h.op == NOP_DRAW || h.op == NOP_DRAW_IDX || h.op == NOP_DRAW_INDIRECT) &&
             s.render_enabled && !s.raster_discard)
             split_part(cmd);
-        // (HOS_FRAME_SKIP_TAIL: a part ends right before the gameplay upscale's dispatch, its program as the last one had it)
-        if ((h.op == NOP_DISPATCH || h.op == NOP_DISPATCH_INDIRECT) && s.render_enabled && s.has_prog && skip_tail_on()) {
-            const uint64_t serial = skip_tail_serial.load(std::memory_order_relaxed);
-            if (serial && s.prog.serial == serial && s.prog.sd[0].data == skip_tail_code.load(std::memory_order_relaxed))
-                skip_tail_split(cmd);
-        }
         switch (h.op) {
         case NOP_END: return;
         case NOP_BEGIN: case NOP_JUMP: case NOP_CALL: break;
@@ -2411,12 +2405,18 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
         }
         case NOP_DISPATCH: {
             const auto d = payload<nvn_p_dispatch>(a, avail);
-            if (s.render_enabled) dispatch(cmd, s, (uint32_t)d.x, (uint32_t)d.y, (uint32_t)d.z, 0, turf_actor);
+            if (s.render_enabled) {
+                skip_tail_before_dispatch(cmd, s);
+                dispatch(cmd, s, (uint32_t)d.x, (uint32_t)d.y, (uint32_t)d.z, 0, turf_actor);
+            }
             break;
         }
         case NOP_DISPATCH_INDIRECT: {
             const auto d = payload<nvn_p_dispatch_indirect>(a, avail);
-            if (s.render_enabled) dispatch(cmd, s, 1, 1, 1, d.addr, turf_actor);
+            if (s.render_enabled) {
+                skip_tail_before_dispatch(cmd, s);
+                dispatch(cmd, s, 1, 1, 1, d.addr, turf_actor);
+            }
             break;
         }
         default: break;
@@ -2541,7 +2541,13 @@ bool early_end_asked = false;   // (early_split asked for the part's end: counte
 std::mutex skip_tail_mu;
 std::deque<std::pair<uint64_t, uint64_t>> skip_tail_parts;
 std::atomic<int64_t> st_skip_tail_splits{0};
-void skip_tail_split(VkCommandBuffer& cmd) {
+/// (HOS_FRAME_SKIP_TAIL) a part ends right before the gameplay upscale's dispatch (its program as the last frame's upscale had
+/// it: skip_tail_note_upscale), so the frame limiter can wait for the frame up to it. Off where a part may end only before a
+/// plain draw (skip_tail_on: part_ends_before_draw)
+void skip_tail_before_dispatch(VkCommandBuffer& cmd, const NvnState& s) {
+    if (!s.has_prog || !skip_tail_on()) return;
+    const uint64_t serial = skip_tail_serial.load(std::memory_order_relaxed);
+    if (!serial || s.prog.serial != serial || s.prog.sd[0].data != skip_tail_code.load(std::memory_order_relaxed)) return;
     if (!rec_cur || rec_parts + 1 >= kMaxParts || dump_on()) return;
     const uint64_t part = rec_cur->part, value = rec_cur_value;
     split_part(cmd);
@@ -9199,7 +9205,7 @@ void fill_replay_table(MkwVkRenderer& t) {
 
 
 // ---- (longshot) HOS_FRAME_SKIP_TAIL: OoT's frame limiter without the frame's tail ----
-// The game waits once a frame (nvnSyncWait from 0x8042cde0, host/nvn_native.c) for the GPU to finish the frame before. With an
+// The game waits once a frame (the site frame.limiterWait, host/nvn_native.c) for the GPU to finish the frame before. With an
 // upscaler that frame's fence comes after the upscale and the HUD drawn on it: at 4K DLSS Quality the game waited ~3.7 ms a
 // frame there while the GPU had room. What that wait gives the game is the frame's effects on its memory. Before the upscale
 // they are the frame's: the parts up to it write their write-backs at their ends. After it the GPU draws the picture; what it

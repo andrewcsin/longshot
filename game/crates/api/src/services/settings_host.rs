@@ -1602,6 +1602,10 @@ fn restart_now(save_options: &dyn Fn(), act: &dyn Fn(link::Action<'_>)) {
     act(link::Action::Press("restart"));
 }
 
+/// Tests using the stand-in renderer's process-wide capabilities and status take turns.
+#[cfg(test)]
+pub(crate) static FAKE_RENDERER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1692,6 +1696,7 @@ mod tests {
     /// inputs each, a text row's the player's as typed.
     #[test]
     fn the_texts_read_are_the_mods_words() {
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         host_sys::fake::reset();
         let s = Services::for_tests(Arc::new(crate::disk::MemDisk::new()));
         let id = ModId::new("system/menu");
@@ -1716,6 +1721,7 @@ mod tests {
     /// A pushed row is worded for each mod that watches it in its own strings (`rowsChanged` as `rows` gives it).
     #[test]
     fn two_mods_each_get_their_own_words() {
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         host_sys::fake::reset();
         let s = Services::for_tests(Arc::new(crate::disk::MemDisk::new()));
         let (menu, other) = (ModId::new("system/menu"), ModId::new("system/overlay"));
@@ -1766,6 +1772,7 @@ mod tests {
 
     #[test]
     fn a_row_declared_again_with_another_format_or_default_moves_the_generation_on() {
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let first = choice("upscale_sharpness", &["Off", "On"], None, 0);
         let (mut unit, mut scale, mut default) = (first.clone(), first.clone(), first.clone());
         unit.format = crate::settings::Format::PERCENT;
@@ -1805,9 +1812,6 @@ mod tests {
         let none = service_decl_json(&r, None);
         assert_eq!(none["hi"], 0, "no capabilities yet: its own choice alone");
     }
-
-    /// The tests that set the stand-in renderer's capabilities and status, which the process has one of, take turns.
-    static FAKE_RENDERER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn the_menus_language_moves_the_generation_on() {

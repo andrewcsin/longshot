@@ -17,6 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 from srccut import block  # noqa: E402
 
+RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+
 PROGRAM = r"""
 #include <cstdio>
 #include <filesystem>
@@ -25,9 +27,10 @@ PROGRAM = r"""
 #include <vector>
 namespace fs = std::filesystem;
 static std::map<std::wstring, std::wstring> env;
-static const wchar_t* _wgetenv(const wchar_t* n) { return env.count(n) ? env[n].c_str() : nullptr; }
-static fs::path env_path(const wchar_t* n) { const wchar_t* e = _wgetenv(n); return e && *e ? fs::path(e) : fs::path(); }
+static const wchar_t* test_wgetenv(const wchar_t* n) { return env.count(n) ? env[n].c_str() : nullptr; }
+static fs::path env_path(const wchar_t* n) { const wchar_t* e = test_wgetenv(n); return e && *e ? fs::path(e) : fs::path(); }
 #define _WIN32 1
+#define _wgetenv test_wgetenv
 @NGX@
 @STREAMLINE@
 static int failed;

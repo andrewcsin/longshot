@@ -118,7 +118,8 @@ the libraries it loads do, and no layer of the game's reaches their calls.
   program's own files, each alone (`Input::program_files`: the executable and the shared objects `ld.so` and `dlopen`
   map, never their folder); the user's Vulkan layers and drivers (`~/.local/share/vulkan`, `~/.config/vulkan`) and the
   folders of their libraries, MangoHud's and vkBasalt's settings, `LD_LIBRARY_PATH` and `LD_PRELOAD`, X11's and
-  PulseAudio's cookies, PipeWire's and ALSA's settings, `~/.drirc`, DLSS's `~/.local/share/longshot/ngx`; and
+  PulseAudio's cookies, PipeWire's and ALSA's settings, `~/.drirc`, DLSS's `~/.local/share/longshot/ngx`
+  and the game folder's `ngx/` (where a build places the runtime); and
   `Input::lib_read`: `RX_VK_DLSS_DIR` when it holds DLSS's runtime, the Vulkan files the `VK_*` variables name and
   Steam's runtime folders; written: Steam's Fossilize dumps (`Input::lib_write`), the private `TMPDIR`
   (`/tmp/longshot-<uid>`), `/dev/shm` under Steam, and the drivers' shader caches: Mesa's and NVIDIA's of the game's own

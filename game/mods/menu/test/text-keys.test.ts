@@ -28,12 +28,7 @@ const AREAS = new Set(["audio", "controls", "developer", "gameplay", "graphics",
 
 /** Keys no strings file has, and why: each looked at when it is added. */
 const UNTRANSLATED: Record<string, string> = {
-  "Headset": "the OpenXR headset row (#2595): English until it is translated",
-  "Opens the Simulated turf page: the grass drawn around Link, its renderer, preset, density, reach and where it fades.":
-    "the Simulated turf link's help (#2772): English until it is translated, as the page's rows",
-  "DLSS 5": "DLSS 5 (experimental, #2503): English until it is translated",
-  "[EXPERIMENTAL] Opens the DLSS 5 page: the DLSS 5 preset, model resolution, detail and colour strength, style, the model's strengths, the skin mask, the highlight guard and, on an RTX 50 card with both files, the DLSS 5 model.":
-    "the DLSS 5 link's help (experimental, #2503): English until it is translated, as its label",
+  "DLSS 5": "a name",
   [OWN.no_recordings.help]: "the empty Play recording page's help: English until it is translated",
   "A": "a button",
   "B": "a button",
@@ -63,32 +58,8 @@ const UNTRANSLATED: Record<string, string> = {
   "Intel shader compiles": "a developer row",
   "Present queue": "a developer row",
   "Threaded rendering": "a developer row",
-  "Simulated turf": "the turf page's",
-  "Turf renderer": "the turf page's (#2772): English until it is translated",
-  "Turf preset": "the turf page's (#2772): English until it is translated",
-  "Density": "the turf page's (#2772): English until it is translated",
-  "Reach": "the turf page's (#2772): English until it is translated",
-  "Fade start": "the turf page's (#2772): English until it is translated",
-  "Autosave": "no translation yet",
-  "Command palette key": "no translation yet",
-  "Controller menu button": "no translation yet",
-  "Menu theme": "no translation yet",
-  "Microphone level": "no translation yet",
-  "Mods": "no translation yet",
-  "NFC tag": "no translation yet",
-  "Ocarina note (A)": "no translation yet",
-  "Ocarina note (L)": "no translation yet",
-  "Ocarina note (R)": "no translation yet",
-  "Ocarina note (X)": "no translation yet",
-  "Ocarina note (Y)": "no translation yet",
-  "Remove tag": "no translation yet",
-  "Scan tag on controller": "no translation yet",
-  "Set up for a weak laptop": "no translation yet",
-  "Sprint": "no translation yet",
-  "Tap tag": "no translation yet",
-  "Toggle HUD": "no translation yet",
-  "Upscaler": "no translation yet",
-  "Walk": "no translation yet",
+  "Autosave": "the debug tab's",
+  "Set up for a weak laptop": "the debug tab's",
 };
 /** Keys some files leave out: the same word in those languages. */
 const SAME_IN_SOME: Record<string, string[]> = {

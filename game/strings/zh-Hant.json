@@ -48,5 +48,8 @@
  "Restart the menu": "重新啟動選單",
  "%ux%u (native)": "%ux%u (原生)",
  "Compact": "精簡",
- "Full size": "完整大小"
+ "Full size": "完整大小",
+ "Type it: Enter sets it, Esc puts it back.": "請輸入：Enter 確定，Esc 還原。",
+ "Set": "確定",
+ "Put back": "還原"
 }

@@ -48,5 +48,8 @@
  "Restart the menu": "Menu opnieuw starten",
  "%ux%u (native)": "%ux%u (native)",
  "Compact": "Compact",
- "Full size": "Volledig formaat"
+ "Full size": "Volledig formaat",
+ "Type it: Enter sets it, Esc puts it back.": "Typ het: Enter zet het, Esc zet het terug.",
+ "Set": "Zetten",
+ "Put back": "Terugzetten"
 }

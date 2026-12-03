@@ -497,43 +497,11 @@ fn dlss5s_rows_hide_lock_and_show_their_preset_from_the_data() {
 /// a key of the menu's strings, so a sentence moved into the data letter for letter keeps its translations.
 const UNTRANSLATED: &[&str] = &[
     "%dx%d", // (the Render resolution's 3D size: digits in every language)
-    "%s between each two of the game's.",
     "DLSS FG (Streamline)",
     "NGX", // (the DLSS FG through row's value under RX_VK_DLSSG=0: NVIDIA's name, as its option)
     "CNN (E)",
     "Preset %c (RX_VK_DLSS_PRESET)",
-    "On: DLAA smooths the 3D before the game's bloom and tone map, so the glow is made from a smooth picture.",
-    "Off: DLAA smooths the finished picture, after the game's bloom and tone map.",
-    "The game lowers it when the GPU is busy, and XeSS follows.",
-    "Between Ultra Quality Plus and Ultra Quality, under XeSS's Ultra Quality mode.",
-    "XeSS's Ultra Quality mode, 1.5x.",
-    "XeSS's Balanced mode, 2x: faster, and softer.",
-    "Between XeSS's Quality and Balanced, under its Balanced mode.",
-    "XeSS's Ultra Performance mode, 3x: its fastest, and its softest.",
-    "XeSS's Ultra Quality Plus mode, 1.3x: sharper than Ultra Quality, a little slower.",
-    "XeSS's Native AA: the 3D at the picture's full size. The sharpest, and the heaviest.",
-    "Change a row below to make your Custom set.",
-    "Sent to the model only with Model strengths at Applied.",
     "%d.%02d",
-    "Max",
-    "%d ms",
-    "Its voice coils play the game's fine vibration over Bluetooth.",
-    "All four of its motors play, the triggers' too.",
-    "RenHDrum makes its HD rumble.",
-    "Its Bluetooth connection can't be written to here, so its motors play; on a USB cable, its voice coils play the game's fine vibration.",
-    "Its grips play the game's fine vibration. Experimental: made from one person's measurements of the controller.",
-    "Grips (RenHDrum)",
-    "Applied",
-    "Hold the tag to the controller: on the logo in the middle of a Switch 2 Pro Controller, for up to ten seconds.",
-    "Saved as \"%s\": it is in the NFC tag row's list now. The launcher's NFC page renames it.",
-    "No tag was found in ten seconds. Hold it flat on the controller's logo and scan again.",
-    "That tag was read, but it is not a figure's tag: nothing was saved.",
-    "No Switch 2 Pro Controller over USB: plug it in, with Steam and any bridge program closed.",
-    "The tag could not be read, or its file could not be written. Scan again.",
-    "The picture stays SDR: the graphics driver offers no HDR output (no VK_EXT_swapchain_colorspace).",
-    "The picture stays SDR: HDR is off for this display in Windows' display settings.",
-    "The picture stays SDR: Windows has HDR on, but the graphics driver offers the game no HDR output. Reinstall the driver with a clean install, then restart the PC (longshot.magicbean.dev/help).",
-    "The picture stays SDR: the display offers no HDR output. Is HDR on in the display settings?",
 ];
 
 #[test]

@@ -156,6 +156,12 @@ function CheatLines({ cx, folder }: { cx: Cx; folder: string }) {
   );
 }
 
+/** What the player is told a permission lets a mod do (the schema's `told`, a key of strings/), in the menu's language;
+ *  its name when it has none. */
+function toldOf(p: { readonly told: string; readonly name: string }): string {
+  return p.told ? t(p.told) : p.name;
+}
+
 /** A permission's names (settings.read's other mods' settings), one a line under it. */
 function Names({ names }: { names: readonly string[] }) {
   if (!names.length)
@@ -423,10 +429,10 @@ function PermissionsPage({ cx, r }: { cx: Cx; r: ModsHostMod }) {
     const mark = riskMark(p.risk);
     const how = p.switchable ? (cx.writable ? t("Enter grants it or takes it back.") : "")
       : p.optional ? t("The mod asks for it while it runs.") : t("The mod needs it: it is granted as the mod is turned on.");
-    const help = join(p.told || p.name, mark ? `${mark}${riskWords(p.risk)}.` : "", how, t("Its name for mods: {id}", { id: p.name }));
+    const help = join(toldOf(p), mark ? `${mark}${riskWords(p.risk)}.` : "", how, t("Its name for mods: {id}", { id: p.name }));
     return (
       <Column key={p.name} gap={0}>
-        <Checkbox label={p.told || p.name} {...focusOf(cx, `@perm:${k}`, help)} value={p.granted}
+        <Checkbox label={toldOf(p)} {...focusOf(cx, `@perm:${k}`, help)} value={p.granted}
           disabled={!p.switchable || !cx.writable}
           onChange={(on) => edit("permission", { id: r.id, name: p.name, on })} />
         {mark ? <Text style={look.risk}>{mark}</Text> : null}
@@ -571,8 +577,8 @@ function Prompt({ tab }: { tab: ModsHostTab }) {
         <Note>{t(says, { name: `${p.modName} (${p.modId})` })}</Note>
         {p.asked.map((a) => (
           <Column key={a.name} gap="$space.1">
-            <Row style={look.line}><Text style={look.grow}>{a.told || a.name}</Text><Text style={a.risk === "low" ? look.muted : look.danger}>
-              {a.risk}</Text></Row>
+            <Row style={look.line}><Text style={look.grow}>{toldOf(a)}</Text><Text style={a.risk === "low" ? look.muted : look.danger}>
+              {t(a.risk)}</Text></Row>
             <Names names={a.names} />
           </Column>
         ))}

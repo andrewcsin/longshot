@@ -48,5 +48,8 @@
  "Restart the menu": "Перезапустить меню",
  "%ux%u (native)": "%ux%u (нативное)",
  "Compact": "Компактно",
- "Full size": "Полный размер"
+ "Full size": "Полный размер",
+ "Type it: Enter sets it, Esc puts it back.": "Введите: Enter задаёт, Esc возвращает как было.",
+ "Set": "Задать",
+ "Put back": "Вернуть"
 }

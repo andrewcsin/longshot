@@ -48,5 +48,8 @@
  "Restart the menu": "メニューを再起動",
  "%ux%u (native)": "%ux%u (ネイティブ)",
  "Compact": "コンパクト",
- "Full size": "通常サイズ"
+ "Full size": "通常サイズ",
+ "Type it: Enter sets it, Esc puts it back.": "入力してください: Enterで確定、Escで元に戻します。",
+ "Set": "確定",
+ "Put back": "元に戻す"
 }

@@ -48,5 +48,8 @@
  "Restart the menu": "Reiniciar el menú",
  "%ux%u (native)": "%ux%u (nativa)",
  "Compact": "Compacto",
- "Full size": "Tamaño completo"
+ "Full size": "Tamaño completo",
+ "Type it: Enter sets it, Esc puts it back.": "Escríbelo: Intro lo fija, Esc lo deja como estaba.",
+ "Set": "Fijar",
+ "Put back": "Dejar como estaba"
 }

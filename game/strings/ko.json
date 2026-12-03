@@ -48,5 +48,8 @@
  "Restart the menu": "메뉴 다시 시작",
  "%ux%u (native)": "%ux%u (네이티브)",
  "Compact": "컴팩트",
- "Full size": "전체 크기"
+ "Full size": "전체 크기",
+ "Type it: Enter sets it, Esc puts it back.": "입력하세요: Enter로 정하고, Esc로 되돌립니다.",
+ "Set": "정하기",
+ "Put back": "되돌리기"
 }

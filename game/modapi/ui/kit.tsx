@@ -162,7 +162,8 @@ const s = styles({
   },
   // (a compact control's (a checkbox's, a small button's): as wide as it is, at the row's end, the label taking all
   //  the rest)
-  fieldCompact: { flexDirection: "column", flexShrink: 0, margin: { left: "auto" } },
+  // (smaller than the row: the room after it the row's start has, inside the focus's highlight)
+  fieldCompact: { flexDirection: "column", flexShrink: 0, margin: { left: "auto", right: "$space.3" } },
   // (a Field with no label: its control across the whole row, from where the labels start to where the controls end)
   fieldWhole: { flexDirection: "column", flexGrow: 1, minSize: { width: 0 } },
 });

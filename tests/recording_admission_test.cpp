@@ -125,7 +125,7 @@ thread_local VkCommandBuffer rec_cmd{};
 thread_local uint64_t rec_value = 0, targets_serial = 0;
 // Global defaults are outside this per-recording allocation contract.
 VkBuffer zero_buffer = reinterpret_cast<VkBuffer>(uintptr_t(99)); VmaAllocation zero_alloc{};
-struct Pass {}; Pass& pass() { static thread_local Pass p; return p; }
+struct Pass { void reset() {} }; Pass& pass() { static thread_local Pass p; return p; }   // (reset: RX_VK_REPLAY_FAST's)
 thread_local bool work_since_barrier = false;
 struct CmdBound { void reset() {} };   // (vk_draw.cpp's: what the command buffer has bound, forgotten by a new recording)
 CmdBound& bound() { static CmdBound b; return b; }

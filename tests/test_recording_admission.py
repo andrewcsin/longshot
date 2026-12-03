@@ -43,7 +43,12 @@ def main():
         pool = 'std::atomic<uint64_t> pools_grown{0};\n' + block(draw, 'uint32_t pool_shift_first() {') + '\n' + pool
     fixture = fixture.replace('/* POOL */', pool)
     fixture = fixture.replace('/* BEGIN */', block(draw, 'void draw_begin_recording(')).replace('/* DESCRIPTORS */', draw[start:end])
-    fixture = fixture.replace('/* BANK_CACHE */', block(draw, 'struct BankCache {') + ';')
+    # (RX_VK_REPLAY_FAST, where the source has it: the recording's resets by epoch, and the bank cache's check copy)
+    replay_fast_h = a.source / 'gpu' / 'vk' / 'replay_fast.h'
+    replay_fast = ('namespace replay_fast = mkwvk::replay_fast;\nthread_local uint64_t bank_cache_epoch = 1;\n'
+                   'std::array<std::array<BankCache, kNvnStages>, 2>& bank_cache_check() { static thread_local '
+                   'std::array<std::array<BankCache, kNvnStages>, 2> b; return b; }\n') if replay_fast_h.is_file() else ''
+    fixture = fixture.replace('/* BANK_CACHE */', block(draw, 'struct BankCache {') + ';\n' + replay_fast)
     fixture = fixture.replace('/* BANK_BRANCH */', block(block(draw, 'VkDescriptorBufferInfo uniform_range('), 'if (index == 0 || index == 2)'))
     cases = ['healthy', 'no-recording', 'initial-buffer', 'initial-map', 'initial-commit', 'pool-retry', 'parallel',
              'growth-buffer', 'growth-map', 'growth-commit', 'overflow', 'rounding', 'alignment-zero',
@@ -55,7 +60,8 @@ def main():
         cpp, exe = Path(tmp) / 'fixture.cpp', Path(tmp) / 'fixture.exe'
         cpp.write_text(SETTINGS_CXX + fixture, encoding='utf-8')
         flags = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all'] if a.sanitize else []
-        subprocess.run([a.cxx, '-std=c++20', '-include', ENV_ON_H, '-include', str(ROOT / 'gpu' / 'vk' / 'flat_map.h'), '-O1', '-pthread', '-Wall', '-Wextra', '-Werror', '-Wno-missing-field-initializers', *flags,
+        include = ['-include', str(replay_fast_h)] if replay_fast else []
+        subprocess.run([a.cxx, '-std=c++20', '-include', ENV_ON_H, '-include', str(ROOT / 'gpu' / 'vk' / 'flat_map.h'), *include, '-O1', '-pthread', '-Wall', '-Wextra', '-Werror', '-Wno-missing-field-initializers', *flags,
                         '-I' + str(a.headers), str(cpp), '-o', str(exe)], check=True)
         env = {k: v for k, v in os.environ.items() if not k.startswith('RX_VK_')}
         for case in cases:

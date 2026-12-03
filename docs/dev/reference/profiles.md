@@ -20,7 +20,7 @@ In these docs "profile" means this alone. A mod that keeps saves of its own play
   profile.json          which profile it is (below), and its mods
   trust.json            the code the player accepted and the unsafe permissions granted (the trust file)
   mods/                 its manual mods, a folder or package each (source mods are in the builder's mod store)
-  settings/             the game's settings, a folder of their own: settings.toml (below)
+  settings/             the game's settings, a folder of their own: settings.toml (below); a launcher's launcher.ini
   longshot_env.txt      optional game switches shared across builds
   saves/                the saves alone: save/<uid>/slot_NN/, save-work/; a mod's own save folders,
                         save/.profiles/<name>/; and what mods keep for each save, modstore/save/<uid>/slot_NN/
@@ -208,6 +208,11 @@ memory_budget = 3
   `settings.toml.unreadable` and every setting starts at its default.
 - **Written whole.** Beside itself, then moved over: a write cut short never leaves half a file, and one that fails
   keeps the old file as it was.
+- **A launcher's lines.** `settings/launcher.ini` (`launcher_profile::SETTINGS_LAUNCHER`), `key=value` lines in the
+  older files' form that RecompLauncher writes before each start, since it cannot write this file's quoted tables, is
+  read at each start: each line of a setting whose value differs from the one read there last time (kept as `[lines]`'
+  `launcher_read`) is set over this file, and saved into it. The game never writes it
+  ([RecompLauncher](releases.md#recomplauncher-settings)).
 
 `longshot --list-settings` lists every setting, its values and its default. The layers, highest first: the game's
 `--set <mod id>:<key>=<value>` and `--settings <file.toml>` (a file of this form), then `LONGSHOT_SET` (the same

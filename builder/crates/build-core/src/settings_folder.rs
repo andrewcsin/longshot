@@ -5,8 +5,9 @@
 //!
 //! - A profile's (`LONGSHOT_PROFILE`): `<profile>/settings/settings.toml`, the folder made; an older Longshot's
 //!   `settings.ini` at the profile's top copied into `settings/` once, when neither `settings.toml` nor
-//!   `settings/settings.ini` is there; the old one is kept where it was, for the launchers that still read it and an
-//!   older build started again (#2822 review, B17: which file a launcher writes is still to be decided).
+//!   `settings/settings.ini` is there; the old one is kept where it was, for an older build started again.
+//!   RecompLauncher writes its rows into `settings/launcher.ini` (launcher_profile::SETTINGS_LAUNCHER), which the game
+//!   reads over the file at each start.
 //! - None (a developer's game folder, a test): the game folder's `settings/settings.toml` (`config/` organized), the
 //!   folder made; a `settings.toml` or `settings.ini` beside the game, from before the folder, moved in once.
 //!

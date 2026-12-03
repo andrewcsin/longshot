@@ -9,7 +9,8 @@
 //!                        upscalers, the save slot it starts on ([`Profile`]); every key it does not know kept
 //!   settings/            the game's settings, its own folder: settings.toml, one table per mod, only what differs
 //!                        from the defaults (game/crates/longshot-game/src/settings_file.rs); an older Longshot's
-//!                        settings.ini there is read into it once by the game
+//!                        settings.ini there is read into it once by the game; RecompLauncher's launcher.ini there
+//!                        read over it at each start ([`SETTINGS_LAUNCHER`])
 //!   saves/               the saves alone: save/<uid>/slot_NN/, save-work/
 //!   mods/                its mods, manifest mods alone (a folder with mod.toml each; one in an emulator's layout is
 //!                        imported first: `Longshot.exe mod import`)
@@ -46,6 +47,10 @@ pub const SETTINGS: &str = "settings.toml";
 /// An older Longshot's settings file, `longshot_options.ini`'s `key=value` lines, in [`SETTINGS_DIR`] (at the profile's
 /// top before that): the game reads it once into [`SETTINGS`] when that is not there, and leaves it as it is.
 pub const SETTINGS_OLD: &str = "settings.ini";
+/// A launcher's settings, in [`SETTINGS_DIR`]: `key=value` lines that RecompLauncher writes before each start
+/// (recomplauncher.json `config`: it cannot write [`SETTINGS`]' quoted tables). The game reads, at each start, the
+/// lines changed since it last read them over [`SETTINGS`] (game/crates/longshot-game settings_file::LAUNCHER_FILE).
+pub const SETTINGS_LAUNCHER: &str = "launcher.ini";
 /// The saves' folder: `save/` and `save-work/` alone (host/longshot_profile.h's `longshot_profile_saves`).
 pub const SAVES: &str = "saves";
 /// The mods' folder: manifest mods alone (docs/dev/reference/mods.md).

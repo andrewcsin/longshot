@@ -199,8 +199,63 @@ impl DocOptions {
     /// old one left as it is; neither: every setting at its default (a first start). Only a file that is not there is
     /// none: one not UTF-8 is kept beside itself as an unreadable one is ([`Self::from_file`]), and one that cannot be
     /// read at all (refused, a folder, an I/O error) starts every setting at its default and is never written this run.
+    /// Then a launcher's file beside it read over it ([`Self::read_launcher`]).
     #[must_use]
     pub fn open(
+        path: Option<PathBuf>,
+        decls: Vec<SettingDecl>,
+        aspect: Option<f32>,
+        overrides: &[(String, String)],
+    ) -> Self {
+        let doc = Self::open_file(path, decls, aspect, overrides);
+        doc.read_launcher();
+        doc
+    }
+
+    /// A launcher's settings ([`settings_file::LAUNCHER_FILE`], beside the file) set over the file's: each line of a
+    /// setting whose value differs from the one recorded when the launcher's file was last read
+    /// ([`settings_file::LAUNCHER_READ`]), so a launcher that writes every row before each start changes only what the
+    /// player changed there, and a choice made in the game since stays. Values held to their settings; a line that is
+    /// no setting's is left out.
+    fn read_launcher(&self) {
+        let Some(file) = self.path.as_ref().and_then(|p| Some(p.parent()?.join(settings_file::LAUNCHER_FILE))) else {
+            return;
+        };
+        let Ok(text) = std::fs::read_to_string(&file) else { return };
+        let launcher = OptionsDoc::parse(&text);
+        let mut doc = self.doc();
+        let before: BTreeMap<String, String> = doc
+            .value_text(settings_file::LAUNCHER_READ)
+            .unwrap_or_default()
+            .split(';')
+            .filter_map(|kv| kv.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned())))
+            .collect();
+        let (mut read, mut set) = (Vec::new(), Vec::new());
+        for key in launcher.keys() {
+            let (Some(d), Some(t)) = (self.decl(key), launcher.value_text(key)) else { continue };
+            let Some(text) = held_text(d, t.trim()) else { continue };
+            if before.get(key) != Some(&text) {
+                doc.set(key, &text);
+                set.push(key.to_owned());
+            }
+            read.push(format!("{key}={text}"));
+        }
+        let record = read.join(";");
+        if doc.value_text(settings_file::LAUNCHER_READ).unwrap_or_default() != record {
+            doc.set(settings_file::LAUNCHER_READ, &record);
+            self.dirty.store(true, Ordering::Release);
+        }
+        if !set.is_empty() {
+            host_sys::log::info(&format!(
+                "game: the launcher's settings ({}) set this start: {}",
+                file.display(),
+                set.join(", ")
+            ));
+        }
+    }
+
+    /// `open`'s file alone.
+    fn open_file(
         path: Option<PathBuf>,
         decls: Vec<SettingDecl>,
         aspect: Option<f32>,
@@ -1428,6 +1483,33 @@ mod tests {
         let kept = std::fs::read(dir.join("settings.toml.unreadable")).expect("the unreadable file kept beside itself");
         assert_eq!(kept, bytes, "kept byte for byte");
         assert_ne!(d.file_line("vsync").as_deref(), Some("2"), "the old file is not read over a file that is there");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// RecompLauncher's `launcher.ini` (recomplauncher.json): a row changed there is set over the file at the next start;
+    /// one it writes again unchanged leaves a choice made in the game since as it is; lines of no setting are left out.
+    #[test]
+    fn a_launcher_s_settings_are_read_over_the_file_when_they_change() {
+        let dir = scratch("launcher");
+        let file = dir.join("settings.toml");
+        let launcher = dir.join(settings_file::LAUNCHER_FILE);
+        std::fs::write(&launcher, "fullscreen=1\nvsync=1\nno_such_setting=3\n").expect("written");
+        let d = DocOptions::open(Some(file.clone()), options_store::area_decls(), None, &[]);
+        assert_eq!(d.file_line("fullscreen").as_deref(), Some("1"));
+        assert_eq!(d.file_line("no_such_setting"), None, "no setting's line: left out");
+        assert!(d.flush());
+        // (the game changes one; the launcher writes the same lines again: the game's choice stays)
+        d.set_line("fullscreen", "0");
+        assert!(d.flush());
+        drop(d);
+        let d = DocOptions::open(Some(file.clone()), options_store::area_decls(), None, &[]);
+        assert_ne!(d.file_line("fullscreen").as_deref(), Some("1"), "unchanged in the launcher: the game's choice");
+        drop(d);
+        // (the player changes the row in the launcher: it is set)
+        std::fs::write(&launcher, "fullscreen=1\nvsync=0\n").expect("written");
+        let d = DocOptions::open(Some(file.clone()), options_store::area_decls(), None, &[]);
+        assert_eq!(d.file_line("vsync").as_deref(), Some("0"), "changed in the launcher: set");
+        assert_ne!(d.file_line("fullscreen").as_deref(), Some("1"), "still the game's");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

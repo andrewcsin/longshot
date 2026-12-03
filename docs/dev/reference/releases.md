@@ -490,13 +490,14 @@ Linux, and `start` and `prepare` both run it. The install folder is a version fo
 | `{install}/builds/default/` | the game folder the build makes: the game (`longshot-game`, `longshot-game.exe`), its record, `logs/` |
 | `{install}/cache/` | the builder's cache (tools, work folders, stores), the version folder's own |
 | `{config}/Longshot/profile.json` | the player's profile: the copy (`game`) and the upscalers, beside the Mod API's keys |
-| `{config}/Longshot/settings/settings.ini` | the game's settings (from `LONGSHOT_PROFILE`): RecompLauncher's `config` |
+| `{config}/Longshot/settings/settings.toml` | the game's settings (from `LONGSHOT_PROFILE`), written by the game alone |
+| `{config}/Longshot/settings/launcher.ini` | RecompLauncher's `config`: its settings rows' lines, which the game reads over `settings.toml` ([below](#recomplauncher-settings)) |
 | `{config}/Longshot/saves/` | the game's saves (from `LONGSHOT_PROFILE`): `save/`, `save-work/` |
 
 - **Play** (`start`: `Longshot.exe --profile {config}/Longshot`): longshot-builder plays (`src/play.rs`,
   `build_driver::play`): the fast check, a rebuild only when it says so (the log in
   `builds/default/logs/longshot_update.log`), then `builds/default/longshot-game` with every other argument and
-  `LONGSHOT_PROFILE` in its environment (the game's saves are the profile's `saves/`, its settings its `settings/settings.ini`). It waits for the game and its exit status is the game's; a game that asked to be built again over its channel and exited 0 is a rebuild and a new start. A profile with no copy and none chosen exits 120; a build or a
+  `LONGSHOT_PROFILE` in its environment (the game's saves are the profile's `saves/`, its settings its `settings/settings.toml`). It waits for the game and its exit status is the game's; a game that asked to be built again over its channel and exited 0 is a rebuild and a new start. A profile with no copy and none chosen exits 120; a build or a
   start that failed exits 121; a second start of a profile whose game runs (or is being built) exits 123 with
   `--output text` (the profile's lock, [one copy per profile](build.md#one-copy-per-profile)). A rebuild that failed of a folder that has its game says why and then starts the game it
   had (the swap puts in all of a build or none, so that game is whole). Both are said in a message box (Windows; zenity
@@ -524,8 +525,22 @@ Linux, and `start` and `prepare` both run it. The install folder is a version fo
   The work folder and the stores are in the version folder's `cache/` (the program carries its pack: [where things
   are](build.md#where-things-are)). A build of a folder it built before keeps what did
   not change. The ticks add `--upscaler dlss` with `--accept-licenses nvidia`, and `--upscaler xess`
-  with `--accept-licenses intel` on Windows: longshot-builder fetches those files itself. The build is finished when
+  with `--accept-licenses intel` on Windows: longshot-builder fetches those files itself. Compile shaders is the
+  build's, not a setting: prepare's line says `--compile-shaders most`, and the Compile all shaders tick (off at
+  first) adds `--compile-shaders all` after it, the last one taken. The build is finished when
   the folder has its record, `builds/default/longshot_build.json` (`done`).
+- <a id="recomplauncher-settings"></a>**Settings.** RecompLauncher edits ini and TOML files line by line and takes a
+  key's table as the text before its first `/`, written bare; `settings.toml`'s tables are mod ids
+  (`["system/graphics"]`, [the settings file](profiles.md#the-settings-file)), which it cannot address. So its rows
+  write `key=value` lines in the older files' form (a choice's index, a toggle's 0 or 1, a size as `WxH`; the keys are
+  the settings' ids) into `settings/launcher.ini`, which the game alone reads: at each start, each line whose value
+  differs from the one it read there last time is set over `settings.toml` (`settings_now.rs` `read_launcher`, the
+  last read kept as `[lines]`' `launcher_read`), so a row changed in RecompLauncher applies at the next start, and a
+  choice made in the game stays until the player changes that row in RecompLauncher (which writes every row before
+  each start). A line of no setting is left out. `build --profile` makes `settings/` so the file can be written
+  before the first start. An older release RecompLauncher installs has its own `recomplauncher.json`, which writes
+  that release's `{config}/Longshot/settings.ini`; this release reads that file once, when the profile has no
+  `settings.toml` yet ([the settings file](profiles.md#the-settings-file)).
 - **Saves** are the save folders only: the profile's `saves/save`, and the save folders and mouse sensitivity of the
   per-user place, where the game kept its saves before and keeps the mouse's sensitivity still (`{local}/longshot`,
   `{config}/Longshot`), never the whole data folder: on Linux, `~/.local/share/longshot` also holds the NFC tags, NVIDIA's files and the save backups.

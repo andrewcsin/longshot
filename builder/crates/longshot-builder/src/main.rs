@@ -2181,7 +2181,13 @@ mod tests {
         let a = parse(&line, false).ok().unwrap_or_else(|| panic!("{line:?} is not taken"));
         assert_eq!((a.command.as_str(), a.profile.as_deref()), ("build", Some("/c/Longshot")));
         assert_eq!(format(&a), Format::Lines);
-        assert_eq!(a.upscalers.map(|u| u.len()), Some(m["prepare"]["options"].as_array().unwrap().len()));
+        let options = m["prepare"]["options"].as_array().unwrap();
+        let upscalers = options.iter().filter(|o| o["args"][0] == "--upscaler").count();
+        assert_eq!(a.upscalers.map(|u| u.len()), Some(upscalers));
+        // (Compile shaders: Most in prepare's own line, All when its option, after it, is ticked: the last one taken)
+        assert_eq!(a.compile_shaders, Some(CompileShaders::All));
+        let own = parse(&fill(&m["prepare"]["args"]), false).ok().expect("prepare's own line is taken");
+        assert_eq!(own.compile_shaders, Some(CompileShaders::Most));
         let programs: Vec<&str> =
             m["prepare"]["program"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect();
         assert_eq!(programs, play::NAMES, "the names the release's zip holds it by");

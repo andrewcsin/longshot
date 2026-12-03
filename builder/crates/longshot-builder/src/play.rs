@@ -338,6 +338,10 @@ pub fn profile_for(dir: &Path, set: &Settings, pick: &dyn Fn() -> Option<PathBuf
         std::fs::create_dir_all(dir).map_err(|e| failed(build_core::Error::io(dir, e)))?;
         p.write(dir).map_err(failed)?;
     }
+    // (its settings' folder made, so a launcher can write its settings there before the game's first start:
+    // RecompLauncher's launcher.ini, launcher_profile::SETTINGS_LAUNCHER, in launcher_profile::SETTINGS_DIR; a folder
+    // that cannot be made is the first start's to make)
+    let _ = std::fs::create_dir_all(dir.join("settings"));
     Ok(p)
 }
 

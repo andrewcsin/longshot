@@ -41,6 +41,14 @@ pub const FILE: &str = "settings.toml";
 /// The files a Longshot before it kept the same lines in, beside it (the profile's `settings.ini`; without a profile
 /// the game folder's `longshot_options.ini`): read once, when there is no `settings.toml` yet, and left as they are.
 pub const OLD_FILES: [&str; 2] = ["settings.ini", "longshot_options.ini"];
+/// A launcher's settings, beside the file (launcher_profile::SETTINGS_LAUNCHER): `key=value` lines in the old files'
+/// form, which RecompLauncher writes before each start (recomplauncher.json `config`), since it cannot write this
+/// file's quoted tables. Read at each start (`DocOptions::open`): a line whose value changed since the start that last
+/// read it is set over the file's, so the launcher's rows work and a choice made in the game stays until the player
+/// changes that row in the launcher. Never written by the game.
+pub const LAUNCHER_FILE: &str = "launcher.ini";
+/// The `[lines]` line that records the launcher file's lines as last read (`key=value` each, `;` between them).
+pub const LAUNCHER_READ: &str = "launcher_read";
 /// The table of the lines no mod declares.
 pub const LINES: &str = "lines";
 /// Lines never written: `options_version` (the old file's form; the game's lines always say the current one) and the

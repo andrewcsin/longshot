@@ -2244,3 +2244,37 @@ fn a_listening_keybind_takes_modifiers_and_mouse_buttons_and_delete_clears_it() 
     u.tick(&Input { keys: vec![vk::DELETE], ..Input::default() });
     assert_eq!(changes(&mut u), [Payload::Text(String::new())], "Delete clears it");
 }
+
+#[test]
+fn each_button_prompt_is_as_wide_as_the_cap_it_shows_for_the_keys_and_the_pads_glyphs() {
+    // (the menu's hint bar's caps: 16 px bold, 30 px high, at least square, 6 px either side)
+    let mut u = Ui::new();
+    u.commit(json!([["style", 1, {"flexDirection": "row", "alignItems": "center", "gap": 8}],
+        ["style", 2, {"fontSize": 16, "fontWeight": "bold", "background": "$sand", "size": {"height": 30},
+            "minSize": {"width": 30}, "padding": {"left": 6, "right": 6}, "flexShrink": 0}],
+        ["create", 1, "Box", {"style": 1}],
+        ["create", 2, "ButtonPrompt", {"style": 2, "action": "compact"}],
+        ["create", 3, "ButtonPrompt", {"style": 2, "action": "confirm"}],
+        ["create", 4, "ButtonPrompt", {"style": 2, "action": "compact", "keyName": "Right Ctrl"}],
+        ["create", 5, "ButtonPrompt", {"style": 2, "action": "tabs"}],
+        ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["insert", 1, 4, 0], ["insert", 1, 5, 0],
+        ["mount", 1, "hud", null]]));
+    let w = |u: &Ui, id: u32| u.core.layout_of(1, id).unwrap()[2];
+    u.tick(&Input::default());
+    // (the keyboard's: "Right Shift" wider than "Enter", "Right Ctrl" a little less wide)
+    let (shift, enter, ctrl) = (w(&u, 2), w(&u, 3), w(&u, 4));
+    assert!(shift > enter + 16.0 && shift > ctrl && ctrl > enter, "{shift} {enter} {ctrl}");
+    assert!(shift < 130.0, "Right Shift's cap holds its text and little more: {shift}");
+    for glyphs in [1, 2] {
+        u.tick(&Input { glyphs, ..Input::default() });
+        // (the pad's: Y (or the triangle) and A (or the cross) square caps, whatever key the keyboard's names)
+        for id in [2, 3, 4] {
+            // (square, or a pixel or two over for a wide letter)
+            assert!((30.0..=33.0).contains(&w(&u, id)), "glyphs {glyphs}: node {id} is {} wide, not a cap", w(&u, id));
+        }
+        assert!(w(&u, 5) > 30.0 && w(&u, 5) < 70.0, "LB RB: {}", w(&u, 5));
+    }
+    // (back to the keyboard's: as wide as before)
+    u.tick(&Input::default());
+    assert_eq!(w(&u, 2), shift);
+}

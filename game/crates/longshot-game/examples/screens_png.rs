@@ -1,6 +1,7 @@
 //! The engine's screens drawn on the CPU (game-ui's reference renderer) into PNGs, to look at without a game:
 //! `cargo run -p longshot-game --example screens_png -- <dir>` writes startup.png, startup_nobar.png, startup_end.png,
-//! menu_frame.png, menu_frame_typing.png and menu_frame_starting.png at 1920x1080.
+//! menu_frame.png, menu_frame_compact.png, menu_frame_pad.png (the pad's glyphs), menu_frame_pad_de.png,
+//! menu_frame_typing.png and menu_frame_starting.png at 1920x1080.
 
 #![allow(clippy::cast_precision_loss, reason = "a window's size")]
 
@@ -19,7 +20,7 @@ fn put(to: &mut [u8], t: &str) {
     to[..t.len()].copy_from_slice(t.as_bytes());
 }
 
-fn shoot(msgs: Vec<Msg>, path: &std::path::Path) {
+fn shoot(msgs: Vec<Msg>, glyphs: u32, path: &std::path::Path) {
     let mut core = Core::new();
     for m in msgs {
         core.apply(m);
@@ -28,7 +29,7 @@ fn shoot(msgs: Vec<Msg>, path: &std::path::Path) {
     let mut tex = game_ui::reference::Textures::default();
     let mut frame = None;
     for _ in 0..4 {
-        if let Some(f) = core.tick(&Input { dt: 1.0 / 60.0, ..Input::default() }, W, H) {
+        if let Some(f) = core.tick(&Input { dt: 1.0 / 60.0, glyphs, ..Input::default() }, W, H) {
             tex.take(&f);
             frame = Some(f);
         }
@@ -61,13 +62,15 @@ fn main() {
         for t in [t0, t0 + Duration::from_secs(1)] {
             screen.tick_at(Some(&view), t, &mut |m| msgs.push(m));
         }
-        shoot(msgs, &dir.join(name));
+        shoot(msgs, 0, &dir.join(name));
     }
-    for (name, typing, hosted, compact) in [
-        ("menu_frame.png", false, true, false),
-        ("menu_frame_compact.png", false, true, true),
-        ("menu_frame_typing.png", true, true, false),
-        ("menu_frame_starting.png", false, false, false),
+    for (name, typing, hosted, compact, glyphs, lang) in [
+        ("menu_frame.png", false, true, false, 0, "en"),
+        ("menu_frame_compact.png", false, true, true, 0, "en"),
+        ("menu_frame_pad.png", false, true, false, 1, "en"),
+        ("menu_frame_pad_de.png", false, true, true, 1, "de"),
+        ("menu_frame_typing.png", true, true, false, 0, "en"),
+        ("menu_frame_starting.png", false, false, false, 0, "en"),
     ] {
         let mut msgs = Vec::new();
         let f = FrameIn {
@@ -81,7 +84,7 @@ fn main() {
             typing,
             version: "Nightly 46 \u{b7} 434712bb".into(),
             run_name: "#2434 l12".into(),
-            lang: "en".into(),
+            lang: lang.into(),
             keys: true,
             compact,
             theme: 0,
@@ -90,6 +93,6 @@ fn main() {
             hints: Vec::new(),
         };
         MenuFrame::default().tick(Some(f), &mut |m| msgs.push(m));
-        shoot(msgs, &dir.join(name));
+        shoot(msgs, glyphs, &dir.join(name));
     }
 }

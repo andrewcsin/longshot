@@ -328,6 +328,8 @@ pub struct Core {
     screen: [f32; 2],
     serial: u64,
     hud_hidden: bool,
+    /// The controller's glyphs this tick's prompts show and are laid out for (`Input::glyphs`).
+    glyphs: u32,
     last: Input,
     caret_t: f32,
     out: Output,
@@ -509,6 +511,7 @@ impl Core {
             screen: [1920.0, 1080.0],
             serial: 0,
             hud_hidden: false,
+            glyphs: 0,
             last: Input::default(),
             caret_t: 0.0,
             out: Output::default(),
@@ -1195,6 +1198,13 @@ impl Core {
             let (scale, screen) = screen_for(w, h);
             self.scale = scale;
             self.screen = screen;
+            for d in self.mods.values_mut() {
+                d.all_dirty = true;
+            }
+        }
+        if input.glyphs != self.glyphs {
+            // (each ButtonPrompt is as wide as its cap's text, which the glyphs choose)
+            self.glyphs = input.glyphs;
             for d in self.mods.values_mut() {
                 d.all_dirty = true;
             }
@@ -2239,6 +2249,7 @@ impl Core {
             slot: &slot,
             bar_tabs,
             sizing: &sizing,
+            glyphs: self.glyphs,
         };
         let rt = &mut self.roots.entry(k).or_default().tree;
         let lay = layout::layout_root(doc, k.1, avail, &mut cx, rt);
@@ -2377,7 +2388,7 @@ impl Core {
             banner: self.hosted_action.filter(|_| self.hosted.is_some_and(|h| h.0 == k)),
             editor,
             caret_on,
-            glyphs: self.last.glyphs,
+            glyphs: self.glyphs,
             title,
             bar,
             looks: &self.anims,

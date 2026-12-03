@@ -105,6 +105,8 @@ pub struct LayoutCx<'a> {
     pub bar_tabs: Option<u32>,
     /// A node's size while a transition of it runs, virtual px (each axis: none, its style's).
     pub sizing: &'a dyn Fn(u32) -> Option<[Option<f32>; 2]>,
+    /// The controller's glyphs the ButtonPrompts show (`paint::prompt_text`).
+    pub glyphs: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -309,14 +311,14 @@ impl Build<'_, '_, '_, '_> {
                 measure = Some(Measure::Fixed(INPUT_W, h));
             }
             Kind::ButtonPrompt => {
-                // (as wide as its cap's text at the keyboard's, the longest: "PgUp PgDn"; a glyph's cap at least
-                // square-ish. Bold caps at 0.8 em, about 0.55 em a character)
-                let t = crate::paint::prompt_text(p.action, p.key_name.as_deref(), 0);
-                #[allow(clippy::cast_precision_loss, reason = "a few characters")]
-                let chars = t.chars().count() as f32;
-                // (one character: a square cap)
-                let w = if chars <= 1.0 { 1.5 } else { (0.8 + 0.5 * chars).max(1.6) };
-                measure = Some(Measure::Fixed(mine.font_size * w, mine.font_size * 1.5));
+                // (as wide as the cap's text it shows now (the keys' or the pad's glyphs, a key's name), bold at its size
+                //  as a filled cap draws it, and half an em of room; a glyph's cap at least an em, square with the
+                //  style's padding and min size. 1.5 em high)
+                let t = crate::paint::prompt_text(p.action, p.key_name.as_deref(), self.cx.glyphs);
+                let ts = TextStyle { size: mine.font_size, weight: 700.0, wrap: false, ..TextStyle::default() };
+                let tw = text::layout(self.cx.fonts, t, &ts, 1.0).size().0;
+                let w = (tw + 0.5 * mine.font_size).max(mine.font_size);
+                measure = Some(Measure::Fixed(w, mine.font_size * 1.5));
             }
             Kind::Canvas => measure = Some(Measure::Fixed(0.0, 0.0)),
             Kind::Slot => {

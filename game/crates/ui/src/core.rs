@@ -4066,8 +4066,17 @@ impl Core {
                 let laid = self.roots.get(&(*s, *r)).map(|r| &r.layout).filter(|l| !l.nodes.is_empty());
                 let closed =
                     self.widgets.closed.get(&(*s, *r)).copied().unwrap_or(false) || self.expired.contains(&(*s, *r));
-                out.push(serde_json::json!({ "mod": s, "modId": &*d.id, "root": r, "surface": surface,
-                    "closed": closed, "node": node(d, *r, 1, laid) }));
+                // (a HUD root alone: whether it goes with the game's HUD)
+                let with_game = match d.nodes.get(r).and_then(|n| n.mount) {
+                    Some(Surface::Hud { alone, .. }) => Some(!alone),
+                    _ => None,
+                };
+                let mut root = serde_json::json!({ "mod": s, "modId": &*d.id, "root": r, "surface": surface,
+                    "closed": closed, "node": node(d, *r, 1, laid) });
+                if let Some(with) = with_game {
+                    root["hideWithGame"] = with.into();
+                }
+                out.push(root);
             }
         }
         out.into()

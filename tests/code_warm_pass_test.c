@@ -100,6 +100,7 @@ static int sandboxed_copy(long page) {
    64 KB), the most bytes one call asked for (64 KB where a run is longer), no failed call, each cached page touched and
    no other. 0: it held; else the line that did not. (A page the kernel lets go between the look and the pass, as under
    swap pressure, fails it once: the caller looks again; a wrong pass fails every time) */
+static int self_mem = -1;   /* (/proc/self/mem, as the thread opens it: the copy's way where process_vm_readv is refused) */
 static int runs_case(char *map, int file, const unsigned char *written, int n, long page, int populate, int pagemap) {
 #define RCHECK(c) do { if (!(c)) return __LINE__; } while (0)
     const uint64_t most = (64u << 10) / (uint64_t)page ? (64u << 10) / (uint64_t)page : 1;   /* (64 KB a call) */
@@ -122,7 +123,7 @@ static int runs_case(char *map, int file, const unsigned char *written, int n, l
     }
     RCHECK(longest > most);   /* (a run over the cap, whatever the folios) */
     populate_calls = populate_failed = 0, populate_asked_most = 0;
-    RCHECK(warm_range((uintptr_t)map, (uintptr_t)map + (uint64_t)page * n, page, vec, -1, populate) == resident);
+    RCHECK(warm_range((uintptr_t)map, (uintptr_t)map + (uint64_t)page * n, page, vec, self_mem, populate) == resident);
     RCHECK(populate_calls == (populate ? calls : 0u));
     RCHECK(populate_asked_most == (populate ? most * (size_t)page : 0u));   /* (no call over 64 KB; the longest cut at it) */
     RCHECK(populate_failed == 0);   /* (each call took its run: a kernel that refused them all would pass by the copy) */
@@ -139,6 +140,7 @@ int main(void) {
     CHECK(pwrite(file, "x", 1, 0) == 1); /* first page cached; second is not */
     char *map = mmap(NULL, (size_t)page * 2, PROT_READ, MAP_SHARED, file, 0);
     CHECK(map != MAP_FAILED);
+    self_mem = open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
     int pagemap = open("/proc/self/pagemap", O_RDONLY);
     CHECK(pagemap >= 0);
     unsigned char vec[2];
@@ -154,7 +156,7 @@ int main(void) {
         CHECK(pwrite(file, "x", 1, 0) == 1);   /* (cached again, if reclaimed since the look) */
         CHECK(!madvise(map, (size_t)page * 2, MADV_DONTNEED));
         CHECK(present(pagemap, map, page) == 0 && present(pagemap, map + page, page) == 0);
-        CHECK(warm_range((uintptr_t)map, (uintptr_t)map + (uint64_t)page * 2, page, vec, -1, populate) == 2u - hole);
+        CHECK(warm_range((uintptr_t)map, (uintptr_t)map + (uint64_t)page * 2, page, vec, self_mem, populate) == 2u - hole);
         CHECK(present(pagemap, map, page) == 1 && present(pagemap, map + page, page) == !hole);
         CHECK(!mincore(map, (size_t)page * 2, vec) && (vec[1] & 1) == !hole);
     }
@@ -206,7 +208,13 @@ int main(void) {
     /* a page of a run made unreadable (EINVAL) or unmapped (ENOMEM) between mincore and the touch: the call fails, the
        run is copied, the pages around it still touched and counted. (With 64 KB pages a call is one page, so the failed
        call holds only the bad page and the copy has nothing to add: these prove the copy with smaller pages) */
-    if (populate_supported()) {
+    /* (these cases count what the copy reads through process_vm_readv: where it is refused here, as in some sandboxes, they
+       are left to the sandboxed child below, which reads through /proc/self/mem) */
+    unsigned char probe_byte = 0;
+    struct iovec probe_local = {&probe_byte, 1}, probe_remote = {map, 1};
+    const int pvr_ok = process_vm_readv(getpid(), &probe_local, 1, &probe_remote, 1, 0) == 1;
+    if (!pvr_ok) fprintf(stderr, "code_warm_pass: process_vm_readv refused here: the failed runs' cases left out\n");
+    if (populate_supported() && pvr_ok) {
         CHECK(!madvise(map, (size_t)page * kPages, MADV_DONTNEED));
         CHECK(!mincore(map, (size_t)page * kPages, runs_vec));
         CHECK(!mprotect(map + 2 * (size_t)page, (size_t)page, PROT_NONE));

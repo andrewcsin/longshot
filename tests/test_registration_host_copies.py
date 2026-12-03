@@ -1,29 +1,25 @@
-"""A texture or sampler registration kept from before the renderer started is copied from the host's copy of it.
+"""A texture or sampler registration is copied only from the guest window or the render arena.
 
 host/rx_backend.c keeps the registrations the game makes before the window's thread starts the renderer and hands them
-over as pointers to its own copies; gpu/vk/vk_bank.cpp's descriptor_ok says which memory a registration is copied from.
-It used to ask the host whether the pointer was a GPU address first. With the native NVN layer every address from 16 MB
-to 512 GB is one (host/nvn_native.c nvn_gpu_guest), so a copy on a Windows heap there was read from untouched guest
-memory instead: all zero (issue 1117: sampler 258 filtered nearest, texture slot 0x102 had no image).
+over as pointers to its own copies, which it keeps in the render arena (gpu/render/render_arena.h); every other
+registration points into the guest window. gpu/vk/vk_bank.cpp's descriptor_ok accepts those two places only (the renderer
+process plan's section 9, row 8): it used to accept any committed readable memory, the host's heap included, which a
+renderer in its own process cannot read and a hijacked game could aim it at. (Before that it asked the host whether the
+pointer was a GPU address, and a heap copy between 16 MB and 512 GB was read from guest memory: issue 1117.)
 
-Runs descriptor_ok, cut from the source, against nvn_gpu_guest, cut from the source, with the guest window's real
-bounds."""
+Runs descriptor_ok, cut from the source, with the guest window's real bounds and an arena mapped at its real address.
+Linux."""
 import argparse
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from srccut import between  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 
-CASES = ["guest", "copy-in-guest-address-range", "copy-at-virtual-pool-address", "copy-above-the-window", "nothing-there",
-         "not-readable", "short"]
+CASES = ["guest", "arena", "heap", "nothing-there"]
 
 
 def block(source, marker):
@@ -56,7 +52,6 @@ def main():
     base = re.findall(r"^#define A64_HOST_BASE (0x[0-9a-fA-F]+)ULL", config, re.M)
     assert len(base) == 1, base
     constants = "\n".join([define(hos, "HOS_SYSTEM_BASE"), define(hos, "HOS_SPACE_END"), define(hos, "HOS_GUEST_SPACE"),
-                           define(native, "VBASE"), define(native, "VPAGE"),
                            "#define A64_HOST_BASE %sULL" % base[0]])
     # (the registrations' entries all go through descriptor_ok: one that copied from its pointer unchecked would not)
     replay = read("gpu/vk/vk_replay.cpp")
@@ -64,11 +59,7 @@ def main():
                            (replay, "void register_texture_queued(int id"), (replay, "void register_sampler_queued(int id")]:
         assert "descriptor_ok(" in block(source, marker), marker
     fixture = (ROOT / "tests/registration_host_copies_test.cpp").read_text(encoding="utf-8")
-    # (nvn_gpu_guest reads the virtual pools' table in the render arena: its readers, cut too)
-    readers = "#define VMAP_TABLE (RENDER_ARENA->vmap)\n" + between(native, "static uint64_t vmap_read_begin(void) {",
-                                                                      "/* (writers, vmap_lock held) the live map")
     for marker, text in [("/* CONSTANTS */", constants),
-                         ("/* NVN_GPU_GUEST */", readers + block(native, "uint64_t nvn_gpu_guest(uint64_t gpu) {")),
                          ("/* DESCRIPTOR_OK */", block(bank, "const void* descriptor_ok(const void* p, size_t n) {"))]:
         assert fixture.count(marker) == 1, marker
         fixture = fixture.replace(marker, text)

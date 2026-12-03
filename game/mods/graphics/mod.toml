@@ -81,6 +81,7 @@ place = { tab = "graphics", after = "fullscreen_monitor", order = 90 }
 id = "frame_generation"
 hintWhen = [
   { when = "value == 1 && fg.running == 1 && bit(status.fgBits, 32)", text = "NVIDIA DLSS Frame Generation at the highest fixed multiplier the display shows at the game's frame rate cap, each frame at its own time." },
+  { when = "value > 0", from = "framegen.uxHint" },
 ]
 textWhen = [
   { when = "value == 1 && fg.running == 1 && status.fgMaker == 2", text = "Auto (DLSS FG)" },
@@ -105,14 +106,7 @@ place = { tab = "graphics", section = "framegen" }
 [[settings]]
 id = "frame_generation_multiplier"
 hintWhen = [
-  { when = "value == 2 && status.fgMaker == 3", text = "One made frame between each two of the game's, by AMD FSR 3.1 from the scene's depth and motion." },
-  { when = "max(min(value, 8), 2) == 2", text = "%s between each two of the game's.", vars = [{ text = "One made frame" }] },
-  { when = "max(min(value, 8), 2) == 3", text = "%s between each two of the game's.", vars = [{ text = "Two made frames" }] },
-  { when = "max(min(value, 8), 2) == 4", text = "%s between each two of the game's.", vars = [{ text = "Three made frames" }] },
-  { when = "max(min(value, 8), 2) == 5", text = "%s between each two of the game's.", vars = [{ text = "Four made frames" }] },
-  { when = "max(min(value, 8), 2) == 6", text = "%s between each two of the game's.", vars = [{ text = "Five made frames" }] },
-  { when = "max(min(value, 8), 2) == 7", text = "%s between each two of the game's.", vars = [{ text = "Six made frames" }] },
-  { when = "max(min(value, 8), 2) == 8", text = "%s between each two of the game's.", vars = [{ text = "Seven made frames" }] },
+  { from = "framegen.multiplierHint" },
 ]
 type = "slider"
 min = 2
@@ -133,6 +127,12 @@ place = { tab = "graphics", section = "framegen" }
 
 [[settings]]
 id = "frame_generation_target"
+textWhen = [
+  { when = "value == 0", from = "framegen.displayHzChoice" },
+]
+hintWhen = [
+  { from = "framegen.uxHint" },
+]
 type = "choice"
 options = ["Display Hz", "60", "72", "90", "120"]
 hints = [
@@ -147,6 +147,7 @@ label = "Visual FPS target"
 help = "Caps the frame rate Auto frame generation aims for. Display Hz targets the display's refresh rate; a lower target keeps GPU load and input delay down on high-refresh displays. Changes at once."
 store = "options"
 presetExempt = true
+choiceTop = "displayHzTarget"
 shownIf = "frame_generation"
 shownIn = [1]
 abi = ["renderer"]
@@ -251,6 +252,9 @@ place = { tab = "graphics", section = "framegen" }
 
 [[settings]]
 id = "frame_rate_cap"
+hintWhen = [
+  { from = "framegen.capHint" },
+]
 type = "choice"
 options = ["45", "30", "60 (the console's)", "90", "120", "144", "165", "240", "Uncapped"]
 default = 2

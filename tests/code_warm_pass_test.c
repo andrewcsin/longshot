@@ -39,8 +39,15 @@ int main(void) {
     CHECK(!mincore(map, (size_t)page * 2, vec));
     CHECK((vec[0] & 1) && !(vec[1] & 1));
     CHECK(present(pagemap, map, page) == 0 && present(pagemap, map + page, page) == 0);
-    CHECK(warm_range((uintptr_t)map, (uintptr_t)map + (uint64_t)page * 2, page, vec, -1) == 1);
-    CHECK(present(pagemap, map, page) == 1 && present(pagemap, map + page, page) == 0);
+    for (int populate = 1; populate >= 0; populate--) {   /* by runs, then by the copy */
+        CHECK(!madvise(map, (size_t)page * 2, MADV_DONTNEED));
+        CHECK(present(pagemap, map, page) == 0 && present(pagemap, map + page, page) == 0);
+        int p = populate;
+        CHECK(warm_range((uintptr_t)map, (uintptr_t)map + (uint64_t)page * 2, page, vec, -1, &p) == 1);
+        CHECK(p == populate);   /* (the kernel took the runs: this test needs Linux 5.14) */
+        CHECK(present(pagemap, map, page) == 1 && present(pagemap, map + page, page) == 0);
+        CHECK(!mincore(map, (size_t)page * 2, vec) && !(vec[1] & 1));   /* the page not cached was not read in */
+    }
     close(pagemap);
     munmap(map, (size_t)page * 2);
     close(file);
@@ -50,7 +57,10 @@ int main(void) {
     *(volatile char *)m.address = 1;
     pthread_t thread;
     CHECK(!pthread_create(&thread, NULL, unload, &m));
-    for (int i = 0; i < 10000; i++) warm_range((uintptr_t)m.address, (uintptr_t)m.address + m.size, page, vec, -1);
+    for (int i = 0; i < 10000; i++) {
+        int p = i & 1;   /* (both ways: an unmap between mincore and the touch faults neither) */
+        warm_range((uintptr_t)m.address, (uintptr_t)m.address + m.size, page, vec, -1, &p);
+    }
     CHECK(!pthread_join(thread, NULL));
     munmap(m.address, m.size);
     return 0;

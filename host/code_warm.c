@@ -11,7 +11,9 @@
    is in the middle of guest code), so the fix is that the code stays.
 
    The cost (that run): a pass 4 ms every 2 s at nice 19, 0.2 % of one core, keeping ~450 MB of the 840 MB mapped; the
-   pages kept are code the game ran, which it would fault in again. A page let go between the look and the read is read
+   pages kept are code the game ran, which it would fault in again. Where all of the text stays cached (the Steam Deck,
+   ext4, 700+ MB kept) a pass that copied each page took 250-330 ms in play, 13-16 % of a core; it now touches each run of
+   cached pages with one madvise (touch_runs), a third of that (HOS_CODE_WARM_COPY=1: the copy, as before). A page let go between the look and the read is read
    back by this thread, the only disk read it makes. On a PC with memory to spare nothing changes: those pages stay
    cached either way. HOS_CODE_WARM=0: no thread, as before. */
 #if defined(__linux__)
@@ -70,39 +72,80 @@ static int read_ranges(Range *r, int cap) {
     return n;
 }
 
+#ifndef MADV_POPULATE_READ
+#define MADV_POPULATE_READ 22   /* (Linux 5.14; older headers lack the name) */
+#endif
+
 /* Copy through the kernel: an unmap between mincore and the read must not fault the process. Batch resident pages;
-   a partial copy stops at the first inaccessible page, which is skipped before trying the rest. */
-static uint64_t warm_range(uint64_t lo, uint64_t hi, long page, unsigned char *vec, int memfd) {
-    enum { kChunk = 2 << 20, kBatch = 256 };
+   a partial copy stops at the first inaccessible page, which is skipped before trying the rest. One page each. */
+static uint64_t copy_pages(uint64_t at, const unsigned char *vec, uint64_t pages, long page, int memfd) {
+    enum { kBatch = 256 };
     struct iovec remote[kBatch], local[kBatch];
     unsigned char bytes[kBatch];
+    uint64_t kept = 0;
+    for (uint64_t first = 0; first < pages;) {
+        int n = 0;
+        while (first < pages && n < kBatch) {
+            uint64_t k = first++;
+            if (!(vec[k] & 1)) continue;
+            remote[n].iov_base = (void *)(uintptr_t)(at + k * (uint64_t)page);
+            remote[n].iov_len = 1;
+            local[n].iov_base = &bytes[n];
+            local[n].iov_len = 1;
+            n++;
+        }
+        for (int done = 0; done < n;) {
+            ssize_t count = process_vm_readv(getpid(), local + done, n - done, remote + done, n - done, 0);
+            if (count < 0 && (errno == ENOSYS || errno == EPERM) && memfd >= 0) {
+                for (; done < n; done++)
+                    if (pread(memfd, &bytes[done], 1, (off_t)(uintptr_t)remote[done].iov_base) == 1) kept++;
+                break;
+            }
+            if (count <= 0) done++;
+            else kept += (uint64_t)count, done += (int)count;
+        }
+    }
+    return kept;
+}
+
+/* (longshot) The same pages touched a run at a time: madvise(MADV_POPULATE_READ) over each run of pages mincore found
+   cached walks them in the kernel as a read of each would (GUP with FOLL_TOUCH: each page marked accessed, as the copy
+   does), with one call per run, not one copy per page. On the Steam Deck (15 W) a pass over the game's 926 MB of text took
+   47 ms this way and 156 ms by the copy (in play, with the game's threads beside it, the copy's pass was 250-330 ms every
+   2 s: 13-16 % of a core); after either, smaps counts every page Referenced. An unmap between mincore and the call makes it
+   fail (ENOMEM), not fault the process; a page let go between the two is read back, as by the copy. EINVAL (a kernel before
+   5.14, or a mapping it refuses): that run copied and the copy kept from then on (*populate = 0) */
+static uint64_t touch_runs(uint64_t at, const unsigned char *vec, uint64_t pages, long page, int memfd, int *populate) {
+    uint64_t kept = 0;
+    for (uint64_t k = 0; k < pages;) {
+        if (!(vec[k] & 1)) {
+            k++;
+            continue;
+        }
+        uint64_t e = k;
+        while (e < pages && (vec[e] & 1)) e++;
+        const uint64_t start = at + k * (uint64_t)page;
+        if (*populate && !madvise((void *)(uintptr_t)start, (e - k) * (uint64_t)page, MADV_POPULATE_READ)) {
+            kept += e - k;
+        } else if (!*populate || errno == EINVAL) {
+            *populate = 0;
+            kept += copy_pages(start, vec + k, e - k, page, memfd);
+        }
+        k = e;
+    }
+    return kept;
+}
+
+/* The resident pages of [lo, hi) touched, 2 MB at a time (mincore just before the touch): by runs (touch_runs) while
+   *populate holds, else by the copy */
+static uint64_t warm_range(uint64_t lo, uint64_t hi, long page, unsigned char *vec, int memfd, int *populate) {
+    enum { kChunk = 2 << 20 };
     uint64_t kept = 0;
     for (uint64_t at = lo; at < hi; at += kChunk) {
         const uint64_t len = hi - at < kChunk ? hi - at : kChunk;
         if (mincore((void *)(uintptr_t)at, len, vec)) continue;
         const uint64_t pages = (len + (uint64_t)page - 1) / (uint64_t)page;
-        for (uint64_t first = 0; first < pages;) {
-            int n = 0;
-            while (first < pages && n < kBatch) {
-                uint64_t k = first++;
-                if (!(vec[k] & 1)) continue;
-                remote[n].iov_base = (void *)(uintptr_t)(at + k * (uint64_t)page);
-                remote[n].iov_len = 1;
-                local[n].iov_base = &bytes[n];
-                local[n].iov_len = 1;
-                n++;
-            }
-            for (int done = 0; done < n;) {
-                ssize_t count = process_vm_readv(getpid(), local + done, n - done, remote + done, n - done, 0);
-                if (count < 0 && (errno == ENOSYS || errno == EPERM) && memfd >= 0) {
-                    for (; done < n; done++)
-                        if (pread(memfd, &bytes[done], 1, (off_t)(uintptr_t)remote[done].iov_base) == 1) kept++;
-                    break;
-                }
-                if (count <= 0) done++;
-                else kept += (uint64_t)count, done += (int)count;
-            }
-        }
+        kept += *populate ? touch_runs(at, vec, pages, page, memfd, populate) : copy_pages(at, vec, pages, page, memfd);
     }
     return kept;
 }
@@ -126,6 +169,8 @@ static void *warm_thread(void *arg) {
     unsigned char *vec = (unsigned char *)malloc((kChunk + (size_t)page - 1) / (size_t)page);
     if (!vec) return NULL;
     int memfd = open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
+    /* (HOS_CODE_WARM_COPY=1: every page copied, as before the runs; else by runs until the kernel refuses them) */
+    int populate = !env_on_or("HOS_CODE_WARM_COPY", 0);
     Range r[kMaxRanges];
     int n = 0;
     int64_t ranges_at = 0, said_at = 0, pass_ns = 0, passes = 0;
@@ -135,14 +180,15 @@ static void *warm_thread(void *arg) {
         uint64_t kept = 0, mapped = 0;
         for (int i = 0; i < n; i++) {
             mapped += r[i].hi - r[i].lo;
-            kept += warm_range(r[i].lo, r[i].hi, page, vec, memfd);
+            kept += warm_range(r[i].lo, r[i].hi, page, vec, memfd, &populate);
         }
         pass_ns += now_ns() - t0, passes++;
         if (t0 - said_at > 60000000000LL) {
             said_at = t0;
             hos_log("code: %llu MB of the game's code kept in memory, of %llu MB in %d mappings; a pass %.1f ms "
-                    "every 2 s (HOS_CODE_WARM=0: none)", (unsigned long long)(kept * (uint64_t)page >> 20),
-                    (unsigned long long)(mapped >> 20), n, passes ? pass_ns / 1e6 / (double)passes : 0.0);
+                    "every 2 s, %s (HOS_CODE_WARM=0: none)", (unsigned long long)(kept * (uint64_t)page >> 20),
+                    (unsigned long long)(mapped >> 20), n, passes ? pass_ns / 1e6 / (double)passes : 0.0,
+                    populate ? "by runs" : "a page at a time");
             pass_ns = passes = 0;
         }
         struct timespec ts = {2, 0};

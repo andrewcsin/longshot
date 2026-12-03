@@ -126,7 +126,8 @@ struct Host {
     static const uint8_t* gpu_ptr(uint64_t, uint64_t* avail) {
         return *avail = 4096, no_pointer ? nullptr : reinterpret_cast<const uint8_t*>(guest.data());
     }
-    static void mark_written(const void*, uint64_t) { marked = true, remarked++; }
+    static void mark_written(const uint32_t*, int64_t n) { marked = n > 0, remarked += (int)n; }
+    static const uint8_t* guest_base() { return reinterpret_cast<const uint8_t*>(guest.data()) - (kLo & ~4095ull); }
     static void free_pages(uint32_t*) {}
 };
 Host the_host;

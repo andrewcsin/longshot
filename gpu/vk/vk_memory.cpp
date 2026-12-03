@@ -958,7 +958,9 @@ void memory_collect_written() {
     int64_t n = 0;
     uint32_t ec_gen = 0;
     static thread_local std::vector<uint32_t> stamped;   // (the pages no capture takes: the write-back diff's shadows are told)
+    static thread_local std::vector<uint32_t> remark;    // (captured pages marked again, in one call: host->mark_written)
     stamped.clear();
+    remark.clear();
     {   // (from taking the marks to marking the captured pages again: no capture scans in between, collect_mu)
         std::lock_guard lk(collect_mu);
         ec_gen = early_check_collect_begin();   // (RX_VK_LOG_EARLY_CHECK: the CPU's writes, from here on)
@@ -968,18 +970,20 @@ void memory_collect_written() {
             // (the captured ranges once a call: a lock, a pool-list refresh and three searches for every dirty page
             // cost the replay thousands of lock cycles a submit, the cost that retired gpu_pages' lock below)
             RangeWalk in_capture{capture_ranges_merged()};
+            const uint8_t* const base = host->guest_base();
             for (int64_t i = 0; i < n; i++) {
                 const uint64_t guest = (uint64_t)pages[i] << kPageShift;
                 // (written after its submit's capture: the next capture takes it, as it is then)
                 if (in_capture.in(guest)) {
                     uint64_t avail = 0;
-                    if (const uint8_t* q = host->gpu_ptr(guest, &avail)) host->mark_written(q, 4096);
+                    if (const uint8_t* q = host->gpu_ptr(guest, &avail)) remark.push_back((uint32_t)((uint64_t)(q - base) >> kPageShift));
                     else stamped.push_back(pages[i]);   // (not marked: no capture will take it)
                     continue;
                 }
                 stamp_page(pages[i], g);
                 stamped.push_back(pages[i]);
             }
+            if (!remark.empty()) host->mark_written(remark.data(), (int64_t)remark.size());   // (still under collect_mu)
         }
     }
     if (ec_gen) early_check_cpu_pages(pages, n, true, ec_gen);   // (outside collect_mu: it takes ec_mu)

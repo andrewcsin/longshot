@@ -104,21 +104,23 @@ uint8_t* host_gpu_ptr(uint64_t gpu, uint64_t* avail) {
     *avail = sizeof guest_mem - gpu;
     return guest_mem + gpu;
 }
-void host_mark_written(const void* p, uint64_t n) {
+void host_mark_written(const uint32_t* pages, int64_t n) {
     if (enter == kAtRemark) hold_window();    // (the captured page's mark not set again yet)
-    const uint64_t a = (uint64_t)((const uint8_t*)p - guest_mem);
-    for (uint64_t q = a >> kPageShift; q <= (a + n - 1) >> kPageShift && q < kTestPages; q++)
-        __atomic_store_n(&marks[q], 1, __ATOMIC_RELEASE);
+    for (int64_t i = 0; i < n; i++)
+        if (pages[i] < kTestPages) __atomic_store_n(&marks[pages[i]], 1, __ATOMIC_RELEASE);
 }
+uint8_t* host_guest_base() { return guest_mem; }
 void host_free_pages(uint32_t* pages) { std::free(pages); }
 struct Host {
     uint8_t* (*gpu_ptr)(uint64_t gpu, uint64_t* avail);
     int64_t (*collect_written)(uint32_t** pages);
     void (*free_pages)(uint32_t* pages);
-    void (*mark_written)(const void* p, uint64_t n);
+    void (*mark_written)(const uint32_t* pages, int64_t n);
     int64_t (*collect_written_in)(const uint64_t (*ranges)[2], int n, uint32_t** pages);
+    uint8_t* (*guest_base)();
 };
-const Host host_fns{host_gpu_ptr, host_collect_written, host_free_pages, host_mark_written, host_collect_written_in};
+const Host host_fns{host_gpu_ptr, host_collect_written, host_free_pages, host_mark_written, host_collect_written_in,
+                    host_guest_base};
 const Host* host = &host_fns;
 // (stand-ins for the rest of vk_memory.cpp the two functions use)
 uint32_t gen_now = 1;

@@ -183,7 +183,9 @@ typedef struct MkwVkHost {
        free_pages) */
     int64_t (*collect_written)(uint32_t **pages);
     void (*free_pages)(uint32_t *pages);
-    void (*mark_written)(const void *p, uint64_t n);
+    /* (version 90) the soft write watch's marks set again on n guest pages (page numbers as collect_written gives them:
+       (guest address - guest_base) >> 12), one call for a batch: the renderer's own writes the next collection reports */
+    void (*mark_written)(const uint32_t *pages, int64_t n);
     /* clocks: the guest tick (31.25 MHz from the start), host ns */
     uint64_t (*ticks)(void);
     int64_t (*now_ns)(void);

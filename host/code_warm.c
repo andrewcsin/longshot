@@ -80,7 +80,8 @@ static int read_ranges(Range *r, int cap) {
 #endif
 
 /* Copy through the kernel: an unmap between mincore and the read must not fault the process. Batch resident pages;
-   a partial copy stops at the first inaccessible page, which is skipped before trying the rest. One page each. */
+   a partial copy stops at the first inaccessible page, which is skipped before trying the rest. One page each. Where
+   process_vm_readv is refused (ENOSYS, or EPERM under the game's sandbox), each byte is read from /proc/self/mem. */
 static uint64_t copy_pages(uint64_t at, const unsigned char *vec, uint64_t pages, long page, int memfd) {
     enum { kBatch = 256 };
     struct iovec remote[kBatch], local[kBatch];
@@ -113,15 +114,20 @@ static uint64_t copy_pages(uint64_t at, const unsigned char *vec, uint64_t pages
 
 /* (longshot) The same pages touched a run at a time: madvise(MADV_POPULATE_READ) over each run of pages mincore found
    cached walks them in the kernel as a read of each would (GUP with FOLL_TOUCH: each page marked accessed, as the copy
-   does), with one call per run of up to kRun pages, not one copy per page. On the Steam Deck (15 W) a pass over the game's
+   does), with one call per run of up to 64 KB (run_pages), not one copy per page. On the Steam Deck (15 W) a pass over the game's
    750 MB of text took 47-58 ms in play this way and 311-348 ms by the copy (13-16 % of a core); after either, smaps counts
    every page Referenced. The call holds the mmap lock for reading over its run, so a run is at most 64 KB: a game thread's
-   mmap or munmap waits for no more than that (16 pages: 48 ms a pass against 42 ms uncapped, out of play). Any failure
+   mmap or munmap waits for no more than that (16 pages of 4 KB: 48 ms a pass against 42 ms uncapped, out of play; one
+   page where pages are 64 KB). Any failure
    (an unmap or mprotect between mincore and the call: ENOMEM, EINVAL; EFAULT, EINTR) copies that run a page at a time,
    which counts and skips page by page as before; the kernel's support is asked once (populate_supported) */
-enum { kRun = 16 };
-static uint64_t populate_calls;   /* (the calls made, for tests/code_warm_pass_test.c) */
+static uint64_t populate_calls, populate_failed;   /* (the calls made and those that failed: the log line, the tests) */
+static uint64_t run_pages(long page) {
+    const uint64_t n = (64u << 10) / (uint64_t)page;
+    return n ? n : 1;
+}
 static uint64_t touch_runs(uint64_t at, const unsigned char *vec, uint64_t pages, long page, int memfd) {
+    const uint64_t most = run_pages(page);
     uint64_t kept = 0;
     for (uint64_t k = 0; k < pages;) {
         if (!(vec[k] & 1)) {
@@ -129,11 +135,11 @@ static uint64_t touch_runs(uint64_t at, const unsigned char *vec, uint64_t pages
             continue;
         }
         uint64_t e = k;
-        while (e < pages && (vec[e] & 1) && e - k < kRun) e++;
+        while (e < pages && (vec[e] & 1) && e - k < most) e++;
         const uint64_t start = at + k * (uint64_t)page;
         populate_calls++;
         if (!madvise((void *)(uintptr_t)start, (e - k) * (uint64_t)page, MADV_POPULATE_READ)) kept += e - k;
-        else kept += copy_pages(start, vec + k, e - k, page, memfd);
+        else populate_failed++, kept += copy_pages(start, vec + k, e - k, page, memfd);
         k = e;
     }
     return kept;
@@ -199,13 +205,18 @@ static void *warm_thread(void *arg) {
         pass_ns += now_ns() - t0, passes++;
         if (t0 - said_at > 60000000000LL) {
             said_at = t0;
+            char how[160];
+            if (populate)
+                snprintf(how, sizeof how, "by runs: %llu calls a pass, %llu of them failed and copied since the last line",
+                         (unsigned long long)(populate_calls / (uint64_t)(passes ? passes : 1)),
+                         (unsigned long long)populate_failed);
+            else
+                snprintf(how, sizeof how, "a page at a time");
             hos_log("code: %llu MB of the game's code kept in memory, of %llu MB in %d mappings; a pass %.1f ms "
-                    "every 2 s, %s, %llu calls a pass (HOS_CODE_WARM=0: none)", (unsigned long long)(kept * (uint64_t)page >> 20),
-                    (unsigned long long)(mapped >> 20), n, passes ? pass_ns / 1e6 / (double)passes : 0.0,
-                    populate ? "by runs" : "a page at a time",
-                    (unsigned long long)(populate_calls / (uint64_t)(passes ? passes : 1)));
+                    "every 2 s, %s (HOS_CODE_WARM=0: none)", (unsigned long long)(kept * (uint64_t)page >> 20),
+                    (unsigned long long)(mapped >> 20), n, passes ? pass_ns / 1e6 / (double)passes : 0.0, how);
             pass_ns = passes = 0;
-            populate_calls = 0;
+            populate_calls = populate_failed = 0;
         }
         struct timespec ts = {2, 0};
         nanosleep(&ts, NULL);

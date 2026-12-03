@@ -50,8 +50,9 @@ int main(void) {
     munmap(map, (size_t)page * 2);
     close(file);
 
-    /* 32 pages, all cached but 5 and 26: runs of 5, 20 (over kRun, so split) and 5 pages, each page touched, none of the
-       two read in, by either way. (32 pages: one 2 MB chunk even with 64 KB pages, so no run is split at a chunk's end) */
+    /* 32 pages, all cached but 5 and 26: runs of 5, 20 and 5 pages, cut into calls of at most 64 KB (4 calls with 4 KB
+       pages: the 20 split, 30 with 64 KB pages), each page touched, none of the two read in, by either way. (32 pages:
+       one 2 MB chunk even with 64 KB pages, so no run is split at a chunk's end) */
     enum { kPages = 32 };
     file = memfd_create("code-warm-runs", 0);
     CHECK(file >= 0 && !ftruncate(file, page * kPages));
@@ -62,10 +63,13 @@ int main(void) {
     unsigned char runs_vec[kPages];
     for (int populate = populate_supported(); populate >= 0; populate--) {
         CHECK(!madvise(map, (size_t)page * kPages, MADV_DONTNEED));
-        populate_calls = 0;
+        populate_calls = populate_failed = 0;
         CHECK(warm_range((uintptr_t)map, (uintptr_t)map + (uint64_t)page * kPages, page, runs_vec, -1, populate) ==
               kPages - 2);
-        CHECK(populate_calls == (populate ? 4u : 0u));   /* runs 0-4, 6-21 (kRun), 22-25, 27-31 */
+        const uint64_t most = run_pages(page);
+        const uint64_t calls = (5 + most - 1) / most + (20 + most - 1) / most + (5 + most - 1) / most;
+        CHECK(populate_calls == (populate ? calls : 0u));
+        CHECK(populate_failed == 0);   /* (each call took its run: a kernel that refused them all would pass by the copy) */
         for (int i = 0; i < kPages; i++) CHECK(present(pagemap, map + (size_t)i * page, page) == (i != 5 && i != 26));
     }
     /* a page of a run made unreadable (EINVAL) or unmapped (ENOMEM) between mincore and the touch: the call fails, the
@@ -74,12 +78,16 @@ int main(void) {
         CHECK(!madvise(map, (size_t)page * kPages, MADV_DONTNEED));
         CHECK(!mincore(map, (size_t)page * kPages, runs_vec));
         CHECK(!mprotect(map + 2 * (size_t)page, (size_t)page, PROT_NONE));
+        populate_failed = 0;
         CHECK(touch_runs((uintptr_t)map, runs_vec, 5, page, -1) == 4);
+        CHECK(populate_failed == 1);
         CHECK(present(pagemap, map, page) == 1 && present(pagemap, map + 4 * (size_t)page, page) == 1);
         CHECK(!madvise(map + 8 * (size_t)page, (size_t)page * 8, MADV_DONTNEED));
         CHECK(!mincore(map + 8 * (size_t)page, (size_t)page * 8, runs_vec));
         CHECK(!munmap(map + 10 * (size_t)page, (size_t)page));
+        populate_failed = 0;
         CHECK(touch_runs((uintptr_t)(map + 8 * (size_t)page), runs_vec, 5, page, -1) == 4);
+        CHECK(populate_failed == 1);
         CHECK(present(pagemap, map + 8 * (size_t)page, page) == 1 && present(pagemap, map + 12 * (size_t)page, page) == 1);
     }
     close(pagemap);

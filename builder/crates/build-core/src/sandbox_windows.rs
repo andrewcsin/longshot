@@ -59,16 +59,23 @@ pub fn program_data_value(folder: Option<&str>) -> Option<String> {
 /// `SBXW_NOTE_MAX`).
 const NOTE_MAX: usize = 6144;
 
-/// The builder's lines as the game's hello carries them: the first that fit in [`NOTE_MAX`].
+/// The builder's lines as the game's hello carries them: all that fit in [`NOTE_MAX`]; when they do not, the first that
+/// fit with a last line saying how many were left out (a grant missing from a cut log is not one the builder did not make).
 #[cfg_attr(not(windows), allow(dead_code))]
 fn note_lines(said: &[String]) -> Vec<String> {
+    if said.iter().map(|l| l.len() + 1).sum::<usize>() <= NOTE_MAX {
+        return said.to_vec();
+    }
+    let cut = |left: usize| format!("sandbox: {left} more lines not logged (the builder's lines are cut at {NOTE_MAX} bytes)");
     let mut note = Vec::new();
     let mut n = 0;
-    for line in said {
-        n += line.len() + 1;
-        if n > NOTE_MAX {
+    for (i, line) in said.iter().enumerate() {
+        // (room kept for the last line, as long as it is at most)
+        if n + line.len() + 1 + cut(said.len()).len() + 1 > NOTE_MAX {
+            note.push(cut(said.len() - i));
             break;
         }
+        n += line.len() + 1;
         note.push(line.clone());
     }
     note

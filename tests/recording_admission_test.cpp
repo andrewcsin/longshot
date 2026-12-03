@@ -147,6 +147,7 @@ void draw_overhead_lean_begin_recording() {}
 void push_words_bulk_begin_recording() {}
 void mesh_conv_begin_recording() {}   // (vk_draw.cpp: RX_VK_MESH_CONV read for the recording, its last batch let go)
 void tex_desc_memo_begin_recording() {}
+void tex_table_fast_begin_recording() {}
 bool cmd_fast_on() { return false; }
 VKAPI_ATTR void VKAPI_CALL vkUpdateDescriptorSetWithTemplate(VkDevice, VkDescriptorSet, VkDescriptorUpdateTemplate, const void*) {}
 struct DescTemplate { VkDescriptorUpdateTemplate set_tpl{}; size_t data_bytes = 0; };

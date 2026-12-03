@@ -21,9 +21,7 @@ use crate::ops::{Change, Kind, Surface, want};
 use crate::paint::{self, Hit, PaintCx, Painted};
 use crate::style::{Direction, Theme, state};
 use crate::text::{EditOutcome, Editor, Fonts};
-use crate::widgets::{
-    Drag, Key, POPUP_ROW, Place, Popup, Widgets, choice_value, key_name, popup_row_at, slider_value,
-};
+use crate::widgets::{Drag, Key, POPUP_ROW, Place, Popup, Widgets, choice_value, key_name, popup_row_at, slider_value};
 
 /// Whether the control under the pointer takes the focus as the pointer moves onto it (as many game menus do), or
 /// only shows its hover while the focus stays where the keys or the controller left it (as a web page does: a click
@@ -2617,7 +2615,11 @@ impl Core {
                     let hits = &r.painted.hits;
                     let takes =
                         |h: &&Hit| h.kind.focusable() && !h.props.disabled && h.kind != Kind::Tabs && !h.props.banner;
-                    hits.iter().find(|h| takes(h) && !h.is_heading()).or_else(|| hits.iter().find(takes)).map(|h| h.id)
+                    hits.iter()
+                        .find(|h| takes(h) && !h.is_heading())
+                        .or_else(|| hits.iter().find(|h| takes(h) && !h.is_search()))
+                        .or_else(|| hits.iter().find(takes))
+                        .map(|h| h.id)
                 });
                 if let Some(id) = first {
                     self.set_focus(Some((k.0, id)));
@@ -2651,14 +2653,17 @@ impl Core {
                     .find(|h| auto_of(h))
                     .or_else(|| {
                         // (a List takes the focus as the D-pad's walk does: its rows are its own. A tab bar's titles only
-                        //  when there is nothing else: Up from its panel's first control reaches them)
+                        //  when there is nothing else: Up from its panel's first control reaches them. A search over the
+                        //  rows only when there is not that either: while the rows are not drawn yet, the titles hold
+                        //  the ask)
                         let takes = |h: &&Hit| {
                             (h.kind.focusable() && !h.props.disabled && !h.props.banner) || h.kind == Kind::List
                         };
                         let mine = |h: &&Hit| takes(h) && h.kind != Kind::Tabs;
                         hits.iter()
                             .find(|h| mine(h) && !h.is_heading())
-                            .or_else(|| hits.iter().find(mine))
+                            .or_else(|| hits.iter().find(|h| mine(h) && !h.is_search()))
+                            .or_else(|| hits.iter().find(|h| takes(h) && h.kind == Kind::Tabs))
                             .or_else(|| hits.iter().find(takes))
                     })
                     .map(|h| (h.id, h.kind == Kind::Tabs))

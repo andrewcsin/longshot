@@ -46,10 +46,17 @@ impl Hit {
         is_section_title(&self.props)
     }
 
-    /// Over a page's rows, not one of them: a Section's title, a page's Back ("@back").
+    /// Over a page's rows, not one of them: a Section's title, a page's Back ("@back"), a search over them (a focus
+    /// key starting "@search": the kit's SearchField). A page's focus does not start on one.
     #[must_use]
     pub fn is_heading(&self) -> bool {
-        self.is_section_title() || self.props.focus_key.as_deref() == Some("@back")
+        self.is_section_title() || self.props.focus_key.as_deref() == Some("@back") || self.is_search()
+    }
+
+    /// A search over a page's rows (a focus key starting "@search").
+    #[must_use]
+    pub fn is_search(&self) -> bool {
+        self.props.focus_key.as_deref().is_some_and(|k| k.starts_with("@search"))
     }
 }
 

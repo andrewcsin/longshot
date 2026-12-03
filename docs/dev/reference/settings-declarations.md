@@ -188,6 +188,13 @@ Its tests (`Longshot.exe mod test game/mods/menu`, run by `cargo test -p modtool
 `PLACED`, check every system mod's setting is a row once (or on `NOT_ROWS` with why), and cover the texts, the
 question, the bindings and the menu's CPU cost (`menu cost:` in the log).
 
+**Search.** Above the tabs' pages is the kit's `SearchField` (focus key `@search`: a page's focus does not start on
+it). While it holds text, the chosen tab shows the results in its page's stead (`src/search.tsx`): every row and link
+shown now on a page a shown link leads to (`view.ts` `searchIndex`, over the declarations of `SEARCHED`, read through
+the store a page a frame), ranked by the kit's `searchItems` over its label, its key's words and its help. A result
+goes to its tab and page and gives its row the focus (`autoFocus`; a shut section opens). Teleport's places and the
+other values of a picker are not listed.
+
 ## The Mods tab system mod
 
 `system/mods-tab` (`game/mods/mods-tab`) draws the Mods tab in the menu's `mods` slot, from `longshot/mods-host`:

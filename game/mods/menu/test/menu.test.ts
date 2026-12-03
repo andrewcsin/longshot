@@ -72,9 +72,10 @@ const page = (game: Game): Node[] => game.ui.nodes("settings");
 
 /** The focus keys of the menu's inputs as drawn, in the tree's order. */
 function drawnKeys(game: Game): string[] {
-  // (not the banner's power menu: the tab bar's, its own test; nor the sections' titles)
+  // (not the banner's power menu: the tab bar's, its own test; nor the sections' titles, nor the search over the page)
   return page(game).map((n) => n.props?.focusKey)
-    .filter((k): k is string => typeof k === "string" && k !== "@power" && !k.startsWith("@section:"));
+    .filter((k): k is string => typeof k === "string" && k !== "@power" && !k.startsWith("@section:")
+      && !k.startsWith("@search"));
 }
 
 /** The page's texts, in order. */
@@ -928,14 +929,23 @@ export default {
     const rows = game.ui.findAll({ kind: "Pressable" }).slice(0, 10);
     await measure("hover", (f) => game.ui.hover(rows[f % rows.length]), 20);
     // (typing into a text row: the engine's editor; the script hears only its submit)
-    const field = game.ui.findAll({ kind: "TextInput" })[0];
-    if (field) {
-      game.ui.click(field);
-      await game.frames(1);
-      await measure("typing", () => game.ui.type("a"), 20);
-      game.ui.nav("back");
-      await game.frames(1);
-    }
+    game.ui.click(input(game, "cost_name"));
+    await game.frames(1);
+    await measure("typing", () => game.ui.type("a"), 20);
+    game.ui.nav("back");
+    await game.frames(1);
+    // (typing into the search, the results listed as it narrows: the script's, and held to the same)
+    game.ui.click(input(game, "@search"));
+    await game.frames(1);
+    const words = "shadow";
+    // (a letter a frame, then the pages read and made searchable one at a time while the results show; then a letter
+    //  more, every page searched)
+    await measure("search", (f) => { if (f < words.length) game.ui.type(words[f]!); }, 240);
+    assert.ok(drawnKeys(game).some((k) => k.startsWith("@result:")) && !shows(game, "Searching…"),
+      `the search listed its results: ${drawnKeys(game)}`);
+    await measure("narrowing", (f) => { if (f === 1) game.ui.type("s"); }, 10);
+    game.ui.nav("back");
+    await game.frames(1);
     const cpuScale = game.cpuScale;
     log.info(`menu frame cost (median/most ms): ${cost.join(", ")}; x${cpuScale.toFixed(2)} (cpuScale)`);
     assert.ok(worst < 2 * cpuScale, `every frame's script under ${(2 * cpuScale).toFixed(2)} ms: ${cost.join(", ")}`);
@@ -989,7 +999,9 @@ export default {
     game.menu.setRow("dlss5", { value: 1 });
     await reread(game);
     assert.ok(inOrder(graphics(), ["dlss5", "dlss5_settings", "vsync"]), `On: its link right after it: ${graphics()}`);
-    assert.equal(game.ui.text(input(game, "dlss5_settings")), "DLSS 5 settings", "a link, its page's title");
+    const link = game.ui.text(input(game, "dlss5_settings"));
+    assert.ok(link.startsWith("DLSS 5 settings") && /(Default|Custom)$/.test(link),
+      `a link, its page's title and its preset: ${link}`);
     game.menu.setRow("dlss5_preset", { value: 0, locked: "Change a row below to make your Custom set." });
     await press(game, "dlss5_settings");
     assert.ok(shows(game, "DLSS 5 settings"), "the page's title");
@@ -1099,6 +1111,49 @@ export default {
     assert.ok(drawnKeys(game).includes("sim_turf_actor_renderer"), "a page under a page");
     await press(game, "@back");
     assert.ok(drawnKeys(game).includes("anisotropic_filtering"), "Back: the Detail page");
+  },
+
+  "search: finds a setting on any page by its name, and takes you to it": async (game: Game, assert: Assert) => {
+    await started(game, menuDecls(game));
+    assert.notEqual(focusedKey(game), "@search", "the menu's focus starts on a row, not the search");
+    const type = async (text: string) => {
+      game.ui.change(input(game, "@search"), text);
+      // (the pages are read and made searchable one at a time, a few frames each)
+      for (let i = 0; i < 300 && (shows(game, "Searching…") || i < 3); i++)
+        await game.frames(1);
+      await drawn(game);
+    };
+    const results = () => drawnKeys(game).filter((k) => k.startsWith("@result:")).map((k) => k.slice(8));
+    await type("paper white");
+    assert.equal(results()[0], "hdr_paper_white", `its name first, on a page of the Graphics tab: ${results()}`);
+    await press(game, "@result:hdr_paper_white");
+    assert.deepEqual(results(), [], "the results gone");
+    assert.equal(focusedKey(game), "hdr_paper_white", "on its row, focused");
+    assert.ok(drawnKeys(game).includes("@back"), "on the HDR page");
+    // (a page under another tab, found from here by a word of its key)
+    await type("frame pacing");
+    assert.ok(results().includes("frame_pacing"), `under Debug's Developer page: ${results()}`);
+    await press(game, "@result:frame_pacing");
+    assert.equal(game.ui.find({ kind: "Tabs" }).props.selected, TABS.findIndex((x) => x.key === "debug"));
+    assert.equal(focusedKey(game), "frame_pacing");
+    await type("zzzz");
+    assert.ok(shows(game, "No setting matches."));
+    game.ui.nav("back");
+    await drawn(game);
+    assert.equal(input(game, "@search").value, "", "Back: the search over");
+    assert.ok(drawnKeys(game).includes("frame_pacing"), "and the page as it was");
+  },
+
+  "search: the keyboard's button shows keys that type into it": async (game: Game, assert: Assert) => {
+    await started(game, menuDecls(game));
+    await press(game, "@search:keys");
+    for (const c of ["v", "s", "y"])
+      await press(game, `@search:key:${c}`);
+    assert.equal(input(game, "@search").value, "vsy");
+    await press(game, "@search:key:@delete");
+    assert.equal(input(game, "@search").value, "vs");
+    await drawn(game);
+    assert.ok(drawnKeys(game).includes("@result:vsync"), `V-Sync found: ${drawnKeys(game)}`);
   },
 
   "the Play recording page says none yet while there is none, and its press records one": async (game: Game,

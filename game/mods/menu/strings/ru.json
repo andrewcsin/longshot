@@ -925,5 +925,13 @@
  "Detail: texture filtering, grass, shadows and the simulated turf.": "Детализация: фильтрация текстур, трава, тени и симулируемый газон.",
  "Accessibility: colour vision correction.": "Специальные возможности: коррекция цветового зрения.",
  "GPU and memory: the graphics card and the headset.": "GPU и память: видеокарта и шлем.",
- "Workarounds to try when a helper asks you to.": "Обходные решения — пробуйте, когда об этом просит помогающий вам."
+ "Workarounds to try when a helper asks you to.": "Обходные решения — пробуйте, когда об этом просит помогающий вам.",
+ "Search settings": "Поиск настроек",
+ "Finds a setting on any tab by its name or its help. Press Enter to type, or the keyboard button beside it with a controller.": "Находит настройку на любой вкладке по названию или описанию. Нажмите Enter для ввода, а на геймпаде — кнопку клавиатуры рядом.",
+ "On-screen keyboard": "Экранная клавиатура",
+ "Delete": "Стереть",
+ "Search results": "Результаты поиска",
+ "Searching…": "Поиск…",
+ "No setting matches.": "Подходящих настроек нет.",
+ "%d more: type more to narrow them.": "Ещё %d: введите больше, чтобы сузить список."
 }

@@ -5,11 +5,25 @@
 import { Text, Window, mount, useState } from "longshot/ui";
 import {
   Badge, Button, Card, Checkbox, Checklist, Choice, Column, Divider, Fact, Field, Grid, HelpLine, Keybind, Link, Note,
-  Page, PageBody, Pages, PickList, Progress, Row, Section, SettingRow, Slider, Spacer, Stack, SubPage, Tabs, TextInput,
+  Page, PageBody, Pages, PickList, Progress, Row, SearchField, Section, SettingRow, Slider, Spacer, Stack, SubPage, Tabs,
+  TextInput, searchItems,
 } from "longshot/ui/kit";
 
 const QUALITY = ["Low", "Medium", "High", "Ultra"];
 const HOURS = [6, 12, 18, 0].map((h) => ({ value: h, label: `${String(h).padStart(2, "0")}:00` }));
+
+/** A search over a few names, with its on-screen keyboard. */
+function Search() {
+  const [query, setQuery] = useState("");
+  const names = QUALITY.map((label) => ({ label }));
+  return (
+    <>
+      <SearchField value={query} onChange={setQuery} label="Search" placeholder="Search the qualities"
+        keyboardLabel="On-screen keyboard" spaceLabel="Space" deleteLabel="Delete" />
+      {searchItems(query, names).map((r) => <Note key={r.label}>{r.label}</Note>)}
+    </>
+  );
+}
 
 /** A checklist: a thing had or not, a count, a level. */
 function Pack() {
@@ -119,6 +133,7 @@ function Gallery() {
               <Link label="A picker page" value={HOURS.find((o) => o.value === hour)?.label} focusKey="picker"
                 onPress={() => setAt("pick")} />
               <Pack />
+              <Search />
               {end}
             </PageBody>
           ) : key === "pick" ? (

@@ -912,5 +912,13 @@
  "Detail: texture filtering, grass, shadows and the simulated turf.": "Szczegóły: filtrowanie tekstur, trawa, cienie i symulowana murawa.",
  "Accessibility: colour vision correction.": "Dostępność: korekcja widzenia barw.",
  "GPU and memory: the graphics card and the headset.": "GPU i pamięć: karta graficzna i gogle.",
- "Workarounds to try when a helper asks you to.": "Obejścia do wypróbowania, gdy poprosi o to osoba pomagająca."
+ "Workarounds to try when a helper asks you to.": "Obejścia do wypróbowania, gdy poprosi o to osoba pomagająca.",
+ "Search settings": "Szukaj ustawień",
+ "Finds a setting on any tab by its name or its help. Press Enter to type, or the keyboard button beside it with a controller.": "Znajduje ustawienie na dowolnej karcie po nazwie lub opisie. Naciśnij Enter, aby pisać, a na kontrolerze użyj przycisku klawiatury obok.",
+ "On-screen keyboard": "Klawiatura ekranowa",
+ "Delete": "Usuń",
+ "Search results": "Wyniki wyszukiwania",
+ "Searching…": "Szukanie…",
+ "No setting matches.": "Brak pasujących ustawień.",
+ "%d more: type more to narrow them.": "Jeszcze %d: pisz dalej, aby zawęzić."
 }

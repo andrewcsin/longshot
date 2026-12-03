@@ -346,6 +346,111 @@ export function pickOf(id: string): { readonly page: string; readonly button: st
   return kind === "pick" && page && button ? { page, button } : null;
 }
 
+/** The Keyboard and Controller pages: the Controls page's bindings, each page its inputs. */
+export const BIND_PAGES: Readonly<Record<string, "keys" | "pad">> = { controls_keys: "keys", controls_pad: "pad" };
+
+/** The tabs' and pages' declarations a search reads: each tab's and page's own, once (the Keyboard and Controller
+ *  pages' are the Controls page's; a page of a tab's section is its tab's). */
+export const SEARCHED: readonly string[] = [...new Set([...TABS, ...PAGES]
+  .filter((p) => p.key !== "mods" && !BIND_PAGES[p.key]).map((p) => p.from?.tab ?? p.key))];
+
+/** A setting a search can find, and the tab's or page's it is on (searchIndex says where that is). */
+export interface Found {
+  /** Its key (a result's, once). */
+  readonly id: string;
+  readonly label: string;
+  readonly help: string;
+  /** Its key's words and, for a link, its page's: English, found in any menu language. */
+  readonly keywords: string;
+  /** The tab or page of the layout it is on, and its heading there ("" none). */
+  readonly panel: string;
+  readonly heading: string;
+  /** The focus key of its input there. */
+  readonly focus: string;
+}
+
+/** Where a result is. */
+export interface Place {
+  /** Its tab's place in the strip, and the page it is on (null: the tab's own). */
+  readonly tab: number;
+  readonly page: View["page"];
+  /** Its tab, pages and heading, in the menu's language ("Graphics › HDR"). */
+  readonly path: string;
+}
+
+/** What a search takes of one page it reads (SEARCHED): its rows and links, and where its links lead. */
+export interface SearchPart {
+  readonly entries: readonly Found[];
+  readonly links: readonly { readonly opens: string; readonly panel: string; readonly label: string }[];
+}
+
+/** The rows and links of the page `source` (SEARCHED), from its declarations laid out: those shown (as the pages show
+ *  them: `stateOf`), on its own tab or page and on those of its sections. `skip` are rows on no page. A page at a
+ *  time, so a search's index is made over several frames. */
+export function searchPart(source: string, decls: readonly SettingsHostDecl[],
+  stateOf: (key: string) => SettingsHostRow | null, skip: readonly string[]): SearchPart {
+  const entries: Found[] = [];
+  const links: { opens: string; panel: string; label: string }[] = [];
+  for (const panel of [...TABS, ...PAGES]) {
+    if (sourceOf(panel.key) !== source)
+      continue;
+    let heading = "";
+    for (const line of pageLines(decls, panel.key, stateOf)) {
+      if ("heading" in line) {
+        heading = line.heading.label;
+        continue;
+      }
+      const row = line.row;
+      if (row.kind === "link")
+        links.push({ opens: row.opens, panel: panel.key, label: row.label });
+      if (row.kind === "line" || skip.includes(row.key))
+        continue;
+      // (a binding is on the Keyboard page, listed from the Controls page's)
+      const binds = row.kind === "binding" || row.key === "bindings_reset";
+      entries.push({ id: row.key, label: row.label, help: row.help,
+        keywords: `${row.key} ${row.opens}`.replace(/[_:-]+/g, " "), panel: binds ? "controls_keys" : panel.key,
+        heading: binds ? "" : heading, focus: row.kind === "binding" ? `${row.key}:key${BIND.keys[0]}` : row.key });
+    }
+  }
+  return { entries, links };
+}
+
+/** Every row and link a search can find in the pages read (`parts`), those on a page a shown link leads to, and where
+ *  each is. `tr` puts the tabs' titles in the menu's language. */
+export function searchIndex(parts: readonly SearchPart[], tr: (english: string) => string):
+  { readonly items: readonly Found[]; readonly placeOf: (f: Found) => Place } {
+  const parent = new Map<string, { readonly panel: string; readonly label: string }>();
+  for (const part of parts)
+    for (const link of part.links)
+      if (!parent.has(link.opens))
+        parent.set(link.opens, link);
+  // (a page's tab and the pages down to it, null for one no shown link leads to: worked out once a page)
+  type Way = { readonly tab: number; readonly pages: readonly { id: string; label: string }[] } | null;
+  const ways = new Map<string, Way>();
+  const wayTo = (panel: string): Way => {
+    let way = ways.get(panel);
+    if (way !== undefined)
+      return way;
+    const tab = TABS.findIndex((x) => x.key === panel);
+    const up = parent.get(panel);
+    ways.set(panel, null);   // (links in a ring lead nowhere)
+    const above = tab < 0 && up ? wayTo(up.panel) : null;
+    way = tab >= 0 ? { tab, pages: [] }
+      : above ? { tab: above.tab, pages: [...above.pages, { id: panel, label: up!.label }] } : null;
+    ways.set(panel, way);
+    return way;
+  };
+  return {
+    items: parts.flatMap((part) => part.entries.filter((e) => wayTo(e.panel) !== null)),
+    placeOf: (f) => {
+      const at = wayTo(f.panel)!;
+      return { tab: at.tab,
+        page: at.pages.reduce<View["page"]>((under, p) => ({ id: p.id, label: p.label, parent: under }), null),
+        path: [tr(TABS[at.tab]!.label), ...at.pages.map((p) => p.label), ...(f.heading ? [f.heading] : [])].join(" › ") };
+    },
+  };
+}
+
 /** What is shown: a tab of the strip, a page a link opened (from that tab), a question in the page's stead. */
 export interface View {
   readonly tab: number;
@@ -354,6 +459,11 @@ export interface View {
   readonly asking: Asking | null;
   /** How many times the tab was chosen again while shown (the Mods tab's slot's epoch: its filler back to its top). */
   readonly again?: number;
+  /** The search typed ("" or none: no search), and whether Enter was pressed on it. */
+  readonly query?: string;
+  readonly submitted?: boolean;
+  /** The focus key of the control a search's result led to, which takes the focus as its page shows it. */
+  readonly target?: string;
 }
 
 export const START: View = { tab: 0, page: null, asking: null };

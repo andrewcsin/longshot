@@ -272,7 +272,7 @@ across the row, from the labels' start to the controls' end), `Link` (a link to 
 well across the row, its label, an optional muted `value` and a chevron; `inline` for a row
 the mod lays out itself), `Page` and `PageBody` (a page whole, and its rows scrolling in the room left; `page`: its name, its place kept by it), `Pages` (pages shown one at a time, each whole from its first frame), `SubPage` (a page a link opened: a small Back button before its title, then its rows), `Note` (a line of plain text: `tone` muted or danger, `small`) and `Fact` (a label and its value), both from where the rows' labels start, and
 `PickList` (one value of a few, each a button of its own under headings, the current one checked and focused:
-a picker page), `Checklist` (what a player has, a row each under headings: a checkbox, a count's slider or a level's
+a picker page), `SearchField`, `ScreenKeyboard` and `searchItems` ([a search](#a-search)), `Checklist` (what a player has, a row each under headings: a checkbox, a count's slider or a level's
 `Choice`; [below](#picker-pages-and-checklists)),
 `SettingRow` (one of the mod's [declared settings](settings.md) as its standard row, bound to its value) and
 `HelpLine` (the `label` and `help` of the control the player is at in its window, as the Insert menu's help card shows
@@ -319,6 +319,35 @@ function Camp({ open, setOpen }: { open: boolean; setOpen: (open: boolean) => vo
         { key: "torches", label: "Torches", kind: "count", value: pack.torches, max: 10 },
         { key: "boots", label: "Boots", kind: "level", value: pack.boots, levels: ["None", "Leather", "Iron"] },
       ] }]} onChange={(key, v) => setPack((p) => ({ ...p, [key]: key === "tent" ? v === 1 : v }))} />
+    </>
+  );
+}
+```
+
+## A search
+
+A long menu wants a search. `SearchField` is its text field, with a button (**ABC**) that shows a `ScreenKeyboard`
+under it, so a controller types too; `searchItems(query, items)` gives the items it finds, the best first: by `label`,
+then with `keywords` (put English names there, so they are found in any language), then with `help`, case and accents
+aside. A field whose `focusKey` starts `@search` (the default) is not where a page's focus starts: Up from the first
+row reaches it. Show the results as rows, and give the one the player picks `autoFocus` where it is; a `Section` with
+`reveal` opens if shut.
+
+```tsx
+import { useState } from "longshot/ui";
+import { Link, Note, SearchField, searchItems } from "longshot/ui/kit";
+
+const PLACES = [{ label: "Kakariko Village", keywords: "kak" }, { label: "Zora's Domain", help: "Behind the waterfall." }];
+
+function Places({ onPick }: { onPick: (place: string) => void }) {
+  const [query, setQuery] = useState("");
+  const found = query === "" ? PLACES : searchItems(query, PLACES);
+  return (
+    <>
+      <SearchField value={query} onChange={setQuery} label="Search places" placeholder="Search places"
+        keyboardLabel="On-screen keyboard" spaceLabel="Space" deleteLabel="Delete" />
+      {found.map((p) => <Link key={p.label} label={p.label} onPress={() => onPick(p.label)} />)}
+      {found.length ? null : <Note tone="muted">Nothing matches.</Note>}
     </>
   );
 }
@@ -406,6 +435,9 @@ What each part gives, and where it lives:
   right end (the Insert menu's power menu: `<ChoiceBase banner name="power" options={["Restart", "Quit"]} value={-1}
   onChange={...} />`). It is the tab bar's last stop: E past the last tab or Right on it reaches it, Q or Left goes
   back; Confirm or a click opens its options as a dropdown under it, right-aligned; value -1 chooses none.
+- **Headings and searches** (engine): a page's focus starts at its first row, not on what is over its rows: a
+  `Section`'s title, a sub-page's Back, or a control whose `focusKey` starts `@search`. Up from the first row reaches
+  them.
 - **Page Up and Page Down** (engine): the previous and the next `Section`: its title comes to the top of the view (as far
   as the page scrolls) and has the focus, so the arrows go on from it. A shut section counts, and stays shut; the rows
   before the first title are one too. A page with no sections scrolls by a view. **Home and End** are the previous and

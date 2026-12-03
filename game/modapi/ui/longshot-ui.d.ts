@@ -564,7 +564,7 @@ declare module "longshot/ui/kit" {
    *  shut for the session, by `id` or title. shut: shut at first, until the player opens it (this session). value: a
    *  muted text on its title row, seen while it is shut (what it holds, what needs the player). */
   export function Section(props: FlexProps & { title: string; rule?: boolean; collapsible?: boolean; id?: string;
-    shut?: boolean; value?: string; valueStyle?: StyleRef }): UiNode;
+    shut?: boolean; value?: string; valueStyle?: StyleRef; reveal?: boolean }): UiNode;
   /** A page: the room its surface gives it, whole, its children down (a Tabs filling it, or a PageBody). */
   export function Page(props: { style?: StyleRef; hints?: readonly Hint[]; children?: UiNode }): UiNode;
   /** A page's rows, down, scrolling in the room left (the focus kept in view with a row to spare, momentum for the
@@ -627,6 +627,20 @@ declare module "longshot/ui/kit" {
     multiline?: boolean; onChange?: (text: string) => void; onSubmit?: (text: string) => void }): UiNode;
   /** Tabs: their titles, their panels as children (the selected one shown); without selected it keeps its own. */
   export const Tabs: typeof TabsBase;
+  /** Keys on the screen: `layouts`, each rows of characters (a key goes to the next when there are more);
+   *  onKey(character), a space too, and onDelete. focusKey: each key's is `<focusKey>:<character>`. */
+  export function ScreenKeyboard(props: { layouts: readonly (readonly string[])[]; onKey: (character: string) => void;
+    onDelete: () => void; spaceLabel: string; deleteLabel: string; focusKey?: string; style?: StyleRef }): UiNode;
+  /** A search's text field (Enter calls onSubmit) with a button that shows a ScreenKeyboard under it. A page's focus
+   *  does not start on it: Up from the first row reaches it. focusKey (default "@search") starts "@search". */
+  export function SearchField(props: { value: string; onChange: (value: string) => void;
+    onSubmit?: (value: string) => void; label: string; placeholder?: string; help?: string; keyboardLabel: string;
+    spaceLabel: string; deleteLabel: string; layouts?: readonly (readonly string[])[]; focusKey?: string;
+    style?: StyleRef }): UiNode;
+  /** The items `query` finds, the best first: by the label, then with `keywords`, then with `help`; case and accents
+   *  aside, every word of the query. An empty query finds nothing. */
+  export function searchItems<T extends { readonly label: string; readonly keywords?: string; readonly help?: string }>(
+    query: string, items: readonly T[]): T[];
   /** One value of a few, each a button of its own across the page, under headings (each before the option whose value is
    *  its `first`): the one whose value is `value` checked and focused as the list opens; A or a click calls onPick.
    *  focusKey: each button's is `<focusKey>:<value>`. */

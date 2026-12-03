@@ -223,6 +223,19 @@ const s = styles({
   // (a PickList's button: its name at the start, the check of the value chosen at its end)
   pickName: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, textWrapMode: "noWrap" },
   pickMark: { color: "$good", fontSize: "$icon", flexShrink: 0 },
+  // (a SearchField: its field the room left beside the keyboard's button; the on-screen keyboard under them)
+  search: { flexDirection: "column", gap: "$space.2", flexShrink: 0 },
+  searchRow: { flexDirection: "row", alignItems: "center", gap: "$space.2" },
+  searchText: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 } },
+  keys: { flexDirection: "column", gap: "$space.1", flexShrink: 0 },
+  keyRow: { flexDirection: "row", justifyContent: "center", gap: "$space.1" },
+  keyCap: {
+    alignItems: "center", justifyContent: "center", flexGrow: 1, flexShrink: 1, flexBasis: 0,
+    minSize: { width: 0, height: 44 }, maxSize: { width: 72 }, borderRadius: "$radius.small", border: 2,
+    borderColor: "$border", background: "$surfaceSunken", color: "$ink", hover: { background: "$hover" },
+    focus: { background: "$hover" }, press: { background: "$accent", color: "$accentInk" },
+  },
+  keyWide: { flexGrow: 3, maxSize: { width: 216 } },
 });
 
 /** A style ref given after the kit's own, as an array the host takes: the kit's first, the mod's winning */
@@ -330,7 +343,7 @@ function Whole(p: { on: () => void }): UiNode {
 /** A heading's rows: its title small in the accent colour, starting where the rows' labels do, then them (`rule`: a
  *  line under the title) */
 export function Section(p: FlexProps & { title: string; rule?: boolean; collapsible?: boolean; id?: string;
-  shut?: boolean; value?: string; valueStyle?: StyleRef }): UiNode {
+  shut?: boolean; value?: string; valueStyle?: StyleRef; reveal?: boolean }): UiNode {
   if (p.collapsible !== false)
     return <ShutSection {...p} />;
   return (
@@ -345,7 +358,7 @@ export function Section(p: FlexProps & { title: string; rule?: boolean; collapsi
 /** A Section the player shuts and opens. Shut, its rows are not there: they cost nothing until it is opened, then they
  *  are drawn whole before they are eased in */
 function ShutSection(p: FlexProps & { title: string; rule?: boolean; id?: string; shut?: boolean; value?: string;
-  valueStyle?: StyleRef }): UiNode {
+  valueStyle?: StyleRef; reveal?: boolean }): UiNode {
   const key = p.id ?? p.title;
   const [shut, setShut] = useState(shutSections.get(key) ?? p.shut === true);
   const [opened] = useState(!shut);                  // (open as it was made: its rows at their own height at once)
@@ -358,6 +371,11 @@ function ShutSection(p: FlexProps & { title: string; rule?: boolean; id?: string
     if (shut)
       setRows(true);
   };
+  // (a row in it wanted, as a search's result: opened)
+  useEffect(() => {
+    if (p.reveal && shut)
+      toggle();
+  }, [p.reveal]);
   // (eased by its rows' height, the chevron by its turn (the engine's transitions); shut, its rows are inert: cut away
   //  whole, and neither the focus nor the pointer takes them)
   const height = shut || !whole ? 0 : tall ?? (opened ? null : 0);
@@ -852,9 +870,126 @@ export function Checklist(p: {
       out.push(...rows);
     else {
       out.push(
-        <Section key={`@check:${sec.id ?? sec.title}`} id={sec.id} title={sec.title}>{rows}</Section>,
+        <Section key={`@check:${sec.id ?? sec.title}`} id={sec.id} title={sec.title}
+          reveal={sec.items.some((item) => item.autoFocus === true)}>{rows}</Section>,
       );
     }
   }
   return <>{out}</>;
+}
+
+/** Keys on the screen, for typing with a controller or the pointer: `layouts`, each a list of rows of characters, the
+ *  first shown and a key going to the next when there are more; onKey(character) as one is pressed (a space too),
+ *  onDelete for the last one's removal. `focusKey`: each key's is `<focusKey>:<character>` */
+export function ScreenKeyboard(p: {
+  layouts: readonly (readonly string[])[]; onKey: (character: string) => void; onDelete: () => void;
+  spaceLabel: string; deleteLabel: string; focusKey?: string; style?: StyleRef;
+}): UiNode {
+  const [at, setAt] = useState(0);
+  const rows = p.layouts[at % Math.max(p.layouts.length, 1)] ?? [];
+  const next = p.layouts.length > 1 ? p.layouts[(at + 1) % p.layouts.length] : undefined;
+  // (what the next layout types, by its second row's first letters: "qwe", "йцу")
+  const switchTo = next ? [...(next[1] ?? next[0] ?? "")].slice(0, 3).join("") : "";
+  const base = p.focusKey ?? "@keys";
+  const key = (id: string, label: string, onPress: () => void, wide = false) => (
+    <Pressable key={id} style={wide ? [s.keyCap, s.keyWide] : s.keyCap} label={label} focusKey={`${base}:${id}`}
+      onPress={onPress}>
+      <Text maxLines={1}>{label}</Text>
+    </Pressable>
+  );
+  return (
+    <Box style={withStyle(s.keys, p.style)}>
+      {rows.map((row, i) => (
+        <Box key={`${at}:${i}`} style={s.keyRow}>{[...row].map((c) => key(c, c, () => p.onKey(c)))}</Box>
+      ))}
+      <Box style={s.keyRow}>
+        {next ? key("@layout", switchTo, () => setAt(at + 1), true) : null}
+        {key("@space", p.spaceLabel, () => p.onKey(" "), true)}
+        {key("@delete", p.deleteLabel, p.onDelete, true)}
+      </Box>
+    </Box>
+  );
+}
+
+const LATIN: readonly (readonly string[])[] = [["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"]];
+
+/** A search over a list or a menu: a text field, typed into with the keyboard (Enter calls onSubmit), and beside it a
+ *  button that shows a ScreenKeyboard under them, to type with a controller or the pointer. A page's focus does not
+ *  start on it: Up from the first row reaches it. `focusKey` (default "@search") starts "@search", which says so */
+export function SearchField(p: {
+  value: string; onChange: (value: string) => void; onSubmit?: (value: string) => void; label: string;
+  placeholder?: string; help?: string; keyboardLabel: string; spaceLabel: string; deleteLabel: string;
+  layouts?: readonly (readonly string[])[]; focusKey?: string; style?: StyleRef;
+}): UiNode {
+  const [keys, setKeys] = useState(false);
+  const base = p.focusKey ?? "@search";
+  return (
+    <Box style={withStyle(s.search, p.style)}>
+      <Box style={s.searchRow}>
+        <Box style={s.searchText}>
+          <TextInput label={p.label} help={p.help} focusKey={base} value={p.value} placeholder={p.placeholder}
+            maxLength={64} onChange={p.onChange} onSubmit={p.onSubmit} />
+        </Box>
+        <Button label={p.keyboardLabel} help={p.keyboardLabel} focusKey={`${base}:keys`} onPress={() => setKeys(!keys)}>
+          ABC
+        </Button>
+      </Box>
+      {keys ? (
+        <ScreenKeyboard layouts={p.layouts ?? LATIN} focusKey={`${base}:key`} spaceLabel={p.spaceLabel}
+          deleteLabel={p.deleteLabel} onKey={(c) => p.onChange(p.value + c)}
+          onDelete={() => p.onChange([...p.value].slice(0, -1).join(""))} />
+      ) : null}
+    </Box>
+  );
+}
+
+/** Letters that fold to others and that no decomposition reaches */
+const PLAIN: Readonly<Record<string, string>> = { "ł": "l", "ø": "o", "đ": "d", "ß": "ss", "æ": "ae", "œ": "oe" };
+
+/** A text as a search compares it: in lower case, its accents off */
+function folded(text: string): string {
+  const low = text.toLowerCase();
+  // (plain ASCII, most of what is searched: nothing to take off)
+  return /[^\x00-\x7f]/.test(low)
+    ? low.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[łøđßæœ]/g, (c) => PLAIN[c] ?? c) : low;
+}
+
+/** An item as a search compares it, kept with the item: folded once, not at each letter typed (again when its texts
+ *  changed) */
+interface Folded {
+  readonly of: readonly [string, string | undefined, string | undefined];
+  readonly label: string;
+  readonly named: string;
+  readonly all: string;
+}
+const foldedItems = new WeakMap<object, Folded>();
+function foldedItem(item: { readonly label: string; readonly keywords?: string; readonly help?: string }): Folded {
+  let f = foldedItems.get(item);
+  if (!f || f.of[0] !== item.label || f.of[1] !== item.keywords || f.of[2] !== item.help) {
+    const label = folded(item.label);
+    const named = `${label} ${folded(item.keywords ?? "")}`;
+    f = { of: [item.label, item.keywords, item.help], label, named, all: `${named} ${folded(item.help ?? "")}` };
+    foldedItems.set(item, f);
+  }
+  return f;
+}
+
+/** The items `query` finds, the best first: those whose label starts with it, then whose label has every word of it,
+ *  then label and `keywords` together, then with `help` too; case and accents aside. An empty query finds nothing;
+ *  items as good keep their order */
+export function searchItems<T extends { readonly label: string; readonly keywords?: string; readonly help?: string }>(
+  query: string, items: readonly T[]): T[] {
+  const whole = folded(query).trim();
+  const words = whole.split(/\s+/).filter((w) => w !== "");
+  if (!words.length)
+    return [];
+  const ranks: T[][] = [[], [], [], []];
+  for (const item of items) {
+    const { label, named, all } = foldedItem(item);
+    const has = (text: string) => words.every((w) => text.includes(w));
+    const rank = label.startsWith(whole) ? 0 : has(label) ? 1 : has(named) ? 2 : has(all) ? 3 : -1;
+    if (rank >= 0)
+      ranks[rank]!.push(item);
+  }
+  return ranks.flat();
 }

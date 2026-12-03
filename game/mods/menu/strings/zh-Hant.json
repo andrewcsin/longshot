@@ -921,5 +921,13 @@
  "Detail: texture filtering, grass, shadows and the simulated turf.": "細節：材質過濾、草、陰影和模擬草皮。",
  "Accessibility: colour vision correction.": "輔助使用：色覺校正。",
  "GPU and memory: the graphics card and the headset.": "GPU 與記憶體：顯示卡和頭戴裝置。",
- "Workarounds to try when a helper asks you to.": "當協助你的人要求時可嘗試的變通做法。"
+ "Workarounds to try when a helper asks you to.": "當協助你的人要求時可嘗試的變通做法。",
+ "Search settings": "搜尋設定",
+ "Finds a setting on any tab by its name or its help. Press Enter to type, or the keyboard button beside it with a controller.": "依名稱或說明尋找任一分頁中的設定。按 Enter 輸入；使用手把時按旁邊的鍵盤按鈕。",
+ "On-screen keyboard": "螢幕鍵盤",
+ "Delete": "刪除",
+ "Search results": "搜尋結果",
+ "Searching…": "搜尋中…",
+ "No setting matches.": "沒有符合的設定。",
+ "%d more: type more to narrow them.": "還有 %d 項：繼續輸入以縮小範圍。"
 }

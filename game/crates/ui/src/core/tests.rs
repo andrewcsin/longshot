@@ -2044,6 +2044,36 @@ fn a_pages_focus_starts_at_its_first_row_not_its_sections_title() {
 }
 
 #[test]
+fn a_pages_focus_starts_at_its_first_row_not_a_search_over_it() {
+    let mut u = Ui::new();
+    u.commit(json!([["style", 1, {"flexDirection": "column"}], ["style", 2, {"size": {"width": 200, "height": 60}}],
+        ["create", 1, "Box", {"style": 1}],
+        ["create", 2, "TextInput", {"style": 2, "value": "", "focusKey": "@search"}],
+        ["create", 3, "Pressable", {"style": 2, "onPress": true}], ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["mount", 1, "settings", null]]));
+    u.tick(&menu_input(false, 0));
+    u.tick(&menu_input(false, 0));
+    assert_eq!(u.core.focused().1, Some((1, 3)));
+    u.tick(&menu_input(false, navb::UP));
+    assert_eq!(u.core.focused().1, Some((1, 2)), "Up reaches the search");
+}
+
+#[test]
+fn a_search_drawn_before_the_rows_does_not_take_the_pages_first_focus() {
+    // (the Insert menu's first paint: the search and the tab bar, its rows read a frame later)
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Box", null], ["create", 2, "TextInput", {"value": "", "focusKey": "@search"}],
+        ["create", 3, "Tabs", {"titles": ["A", "B"], "selected": 0}], ["insert", 1, 2, 0], ["insert", 1, 3, 0],
+        ["mount", 1, "settings", null]]));
+    u.tick(&menu_input(false, 0));
+    u.tick(&menu_input(false, 0));
+    assert_ne!(u.core.focused().1, Some((1, 2)), "not the search");
+    u.commit(json!([["create", 4, "Pressable", {"onPress": true}], ["insert", 3, 4, 0]]));
+    u.tick(&menu_input(false, 0));
+    u.tick(&menu_input(false, 0));
+    assert_eq!(u.core.focused().1, Some((1, 4)), "the first row, once drawn");
+}
+
+#[test]
 fn a_header_tabs_button_is_lower_than_the_bar_and_as_the_launchers() {
     let theme = crate::style::Theme::default();
     for (bar, s) in [(76.0, 1.0), (57.0, 0.625), (50.0, 0.667), (102.0, 1.333)] {

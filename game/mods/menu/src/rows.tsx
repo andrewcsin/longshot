@@ -34,6 +34,8 @@ interface RowProps {
   readonly bind?: "keys" | "pad";
   /** Whether the Upscaler (`dlss`) row is declared on the menu, enabling upscaler-aware fixed Render resolution stops. */
   readonly hasDlss?: boolean;
+  /** A search led to it: its input takes the focus (true, else not given). */
+  readonly focus?: true;
 }
 
 /** A press of the row: asked first when it has a question. */
@@ -44,10 +46,10 @@ export function press(d: SettingsHostDecl, go: Go) {
     settle(d.key, host.press(d.key));
 }
 
-function ResolutionRow({ d, s, style }: RowProps) {
+function ResolutionRow({ d, s, style, focus }: RowProps) {
   const dlssRow = useRow("dlss");
   if (!dlssRow)
-    return <ChoiceRow d={d} s={s} style={style} go={() => {}} />;
+    return <ChoiceRow d={d} s={s} style={style} focus={focus} go={() => {}} />;
   const upscaler = dlssRow.value;
   const fullScale = isFullScaleUpscaler(upscaler);
   const dlssLocked = dlssRow.fixed || dlssRow.locked !== "";
@@ -61,7 +63,7 @@ function ResolutionRow({ d, s, style }: RowProps) {
   const fixedReset = snapRenderResolution(upscaler, d.default !== 0 ? d.default : FIXED_RESOLUTION_DEFAULT);
   return (
     <Field label={d.label} style={style}>
-      <Choice label={d.label} focusKey={d.key} help={help} disabled={disabled}
+      <Choice label={d.label} focusKey={d.key} autoFocus={focus} help={help} disabled={disabled}
         options={options} value={index}
         onReset={() => {
           if (fullScale && dlssLocked)
@@ -86,14 +88,14 @@ function ResolutionRow({ d, s, style }: RowProps) {
 /** The Upscaler row: the engines alone (upscalerEngines), the engine shown while its native AA runs (DLAA shows NVIDIA
  *  DLSS: its 100% is on the Render resolution row). Choosing the engine that runs keeps its native AA; another engine
  *  is set as it is (its own, scaled from a smaller 3D), or its native AA where that alone runs here. */
-function UpscalerRow({ d, s, style }: RowProps) {
+function UpscalerRow({ d, s, style, focus }: RowProps) {
   const values = upscalerEngines(d, s.value);
   const engine = upscalerEngine(s.value);
   const help = helpOf(d, s);
   const disabled = s.fixed || s.locked !== "";
   return (
     <Field label={d.label} style={style}>
-      <Choice label={d.label} focusKey={d.key} help={help} disabled={disabled}
+      <Choice label={d.label} focusKey={d.key} autoFocus={focus} help={help} disabled={disabled}
         options={upscalerLabels(d, values, textsOf(d, values), t)} value={Math.max(values.indexOf(engine), 0)}
         onReset={() => set(d, d.default)}
         onChange={(i) => {
@@ -107,7 +109,7 @@ function UpscalerRow({ d, s, style }: RowProps) {
   );
 }
 
-function ChoiceRow({ d, s, style }: RowProps) {
+function ChoiceRow({ d, s, style, focus }: RowProps) {
   const values = valuesOf(d, CHOICES, s.value);
   const help = helpOf(d, s);
   const disabled = s.fixed || s.locked !== "";
@@ -115,7 +117,8 @@ function ChoiceRow({ d, s, style }: RowProps) {
     // (more values than a Choice holds: a plain slider)
     return (
       <Field label={d.label} style={style}>
-        <Slider label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.value} min={d.lo} max={d.hi}
+        <Slider label={d.label} focusKey={d.key} autoFocus={focus} help={help} disabled={disabled} value={s.value}
+          min={d.lo} max={d.hi}
           step={Math.max(d.step, 1)}
           onChange={(v) => set(d, Math.round(v))} />
       </Field>
@@ -126,7 +129,7 @@ function ChoiceRow({ d, s, style }: RowProps) {
   const texts = textsOf(d, values).map((text, i) => withNote(d, s, values[i]!, text));   // (Render resolution's sizes)
   return (
     <Field label={d.label} style={style}>
-      <Choice label={d.label} focusKey={d.key} help={help} disabled={disabled}
+      <Choice label={d.label} focusKey={d.key} autoFocus={focus} help={help} disabled={disabled}
         options={shownOrder(d, values, texts)} value={index} onReset={() => set(d, d.default)}
         onChange={(i) => { const v = shown[i]; if (v !== undefined) set(d, v); }} />
     </Field>
@@ -138,7 +141,7 @@ function ChoiceRow({ d, s, style }: RowProps) {
  *  listening puts its default back) or its gamepad's two inputs (choices
  *  of the renderer's inputs), and Reset (its defaults back, asked first), off while they are its defaults; a binding
  *  with a toggle has it as a checkbox row under it. An input another control uses is asked first (Rebind or Cancel). */
-function BindingRow({ d, s, go, bind }: RowProps) {
+function BindingRow({ d, s, go, bind, focus }: RowProps) {
   const b = host.binding(d.key);
   if (!b)
     return null;
@@ -156,11 +159,13 @@ function BindingRow({ d, s, go, bind }: RowProps) {
   const inputs = bind === "pad"
     ? (b.pad ? BIND.pad.map((slot, k) => (
       <Choice key={`pad${slot}`} style={st.bindInput} label={d.label} focusKey={`${d.key}:pad${slot}`}
+        autoFocus={k === 0 ? focus : undefined}
         disabled={disabled} options={names} value={Math.max(names.indexOf(b.pad?.[k] ?? ""), 0)} onReset={reset}
         onChange={(i) => { const x = b.inputs[i]; if (x) set(slot, x.code); }} />
     )) : null)
     : BIND.keys.map((slot, k) => (
       <Keybind key={`key${slot}`} style={st.bindInput} label={d.label} focusKey={`${d.key}:key${slot}`}
+        autoFocus={k === 0 ? focus : undefined}
         disabled={disabled} value={b.keys[k] ?? ""} onReset={reset}
         onChange={(name) => set(slot, name === "" ? null : name)} />
     ));
@@ -194,42 +199,46 @@ function BindingRow({ d, s, go, bind }: RowProps) {
 }
 
 /** A link row showing a row's value after its name (view.ts valueKeyOf), while neither is locked. */
-function ValueLink({ d, disabled, help, valueKey, onPress }: { d: SettingsHostDecl; disabled: boolean; help: string;
-  valueKey: string; onPress: () => void }) {
+function ValueLink({ d, disabled, help, valueKey, onPress, focus }: { d: SettingsHostDecl; disabled: boolean;
+  help: string; valueKey: string; onPress: () => void; focus?: true }) {
   const s = useRow(valueKey);
   const value = !disabled && s && s.shown && s.locked === "" ? s.text : "";
-  return <Link label={d.label} focusKey={d.key} help={help || undefined} disabled={disabled} value={value || undefined}
-    onPress={onPress} />;
+  return <Link label={d.label} focusKey={d.key} autoFocus={focus} help={help || undefined} disabled={disabled}
+    value={value || undefined} onPress={onPress} />;
 }
 
 /** A link row showing how many of a page's rows are on ("3 / 11"): the page's rows read as it is shown. */
-function CountLink({ d, help, page, onPress }: { d: SettingsHostDecl; help: string; page: string; onPress: () => void }) {
+function CountLink({ d, help, page, onPress, focus }: { d: SettingsHostDecl; help: string; page: string;
+  onPress: () => void; focus?: true }) {
   const decls = useDecls(page, lay, pageKeys, false);
   const keys = useMemo(() => (decls ? pageKeys(decls, page) : []), [decls]);
   const value = useRows(keys, ownedOf);
-  return <Link label={d.label} focusKey={d.key} help={help || undefined} value={value || undefined} onPress={onPress} />;
+  return <Link label={d.label} focusKey={d.key} autoFocus={focus} help={help || undefined} value={value || undefined}
+    onPress={onPress} />;
 }
 
 /** A row opening a page (a link, a picking button): with what it shows of the page's, if anything. */
-function PageLink({ d, s, help, opens, go }: { d: SettingsHostDecl; s: SettingsHostRow; help: string; opens: string;
-  go: Go }) {
+function PageLink({ d, s, help, opens, go, focus }: { d: SettingsHostDecl; s: SettingsHostRow; help: string;
+  opens: string; go: Go; focus?: true }) {
   const onPress = () => go({ kind: "open", id: opens, label: d.label });
   const counted = countPageOf(d);
   if (counted)
-    return <CountLink d={d} help={help} page={counted} onPress={onPress} />;
+    return <CountLink d={d} help={help} page={counted} onPress={onPress} focus={focus} />;
   const valueKey = valueKeyOf(d);
   if (valueKey)
-    return <ValueLink d={d} disabled={s.locked !== ""} help={help} valueKey={valueKey} onPress={onPress} />;
-  return <Link label={d.label} focusKey={d.key} help={help || undefined} disabled={s.locked !== ""} onPress={onPress} />;
+    return <ValueLink d={d} disabled={s.locked !== ""} help={help} valueKey={valueKey} onPress={onPress} focus={focus} />;
+  return <Link label={d.label} focusKey={d.key} autoFocus={focus} help={help || undefined} disabled={s.locked !== ""}
+    onPress={onPress} />;
 }
 
 function SettingLineOf(props: RowProps): UiNode {
-  const { d, s, go } = props;
+  const { d, s, go, focus } = props;
   const help = helpOf(d, s);
   const disabled = s.fixed || s.locked !== "";
   switch (d.kind) {
     case "toggle":
-      return <Checkbox label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.value !== 0}
+      return <Checkbox label={d.label} focusKey={d.key} autoFocus={focus} help={help} disabled={disabled}
+        value={s.value !== 0}
         onReset={() => set(d, d.default)}
         onChange={(on) => {
           if (on && d.confirm)
@@ -260,7 +269,7 @@ function SettingLineOf(props: RowProps): UiNode {
         return <ChoiceRow {...props} />;
       return (
         <Field label={d.label}>
-          <Slider label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.value}
+          <Slider label={d.label} focusKey={d.key} autoFocus={focus} help={help} disabled={disabled} value={s.value}
             min={d.lo} max={d.hi} step={Math.max(d.step, 1)} unit={unit ? unit : undefined}
             displayScale={d.displayScale ?? undefined} options={values ? textsOf(d, values) : undefined}
             commitOnRelease={d.flags.commitOnRelease || undefined}
@@ -270,17 +279,17 @@ function SettingLineOf(props: RowProps): UiNode {
       );
     }
     case "link":
-      return <PageLink d={d} s={s} help={help} opens={d.opens} go={go} />;
+      return <PageLink d={d} s={s} help={help} opens={d.opens} go={go} focus={focus} />;
     case "button":
       // (a button that picks from a list: its own page, one button a choice)
       if (d.picks)
-        return <PageLink d={d} s={s} help={help} opens={pickPage(d.page, d.key)} go={go} />;
+        return <PageLink d={d} s={s} help={help} opens={pickPage(d.page, d.key)} go={go} focus={focus} />;
       // (a button with its action's word (Test microphone: Start test): a row as every other, its name the label, the
       //  button in the controls' place; one with none, across the row as a link is)
       if (s.text || d.verb) {
         return (
           <Field label={d.label}>
-            <Button variant="secondary" label={d.label} focusKey={d.key} help={help || undefined}
+            <Button variant="secondary" label={d.label} focusKey={d.key} autoFocus={focus} help={help || undefined}
               disabled={s.locked !== ""} onPress={() => press(d, go)}>
               {s.text || d.verb}
             </Button>
@@ -289,7 +298,7 @@ function SettingLineOf(props: RowProps): UiNode {
       }
       return (
         <Field>
-          <Button variant="secondary" label={d.label} focusKey={d.key} help={help || undefined}
+          <Button variant="secondary" label={d.label} focusKey={d.key} autoFocus={focus} help={help || undefined}
             disabled={s.locked !== ""} onPress={() => press(d, go)}>
             <Text>{d.label}</Text>
           </Button>
@@ -298,7 +307,8 @@ function SettingLineOf(props: RowProps): UiNode {
     case "text":
       return (
         <Field label={d.label}>
-          <TextInput label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.text} placeholder={t("None")}
+          <TextInput label={d.label} focusKey={d.key} autoFocus={focus} help={help} disabled={disabled} value={s.text}
+            placeholder={t("None")}
             onSubmit={(t) => settle(d.key, host.putText(d.key, t))} />
         </Field>
       );
@@ -307,7 +317,7 @@ function SettingLineOf(props: RowProps): UiNode {
       //  there clears it; Delete on it not listening puts its default back)
       return (
         <Field label={d.label}>
-          <Keybind label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.text}
+          <Keybind label={d.label} focusKey={d.key} autoFocus={focus} help={help} disabled={disabled} value={s.text}
             onReset={() => set(d, d.default)}
             onChange={(name) => settle(d.key, host.putText(d.key, name))} />
         </Field>
@@ -350,7 +360,8 @@ export function PickRows({ decls, button, go }: { decls: readonly SettingsHostDe
 /** A checklist page's rows (layout.ts `checklist`) as the kit's Checklist, under the page's headings: a toggle a thing
  *  had or not, a slider a count, a choice a level. Drawn again when any row of the page changes; only a changed row's
  *  line then. */
-export function ChecklistRows({ decls, page }: { decls: readonly SettingsHostDecl[]; page: string }) {
+export function ChecklistRows({ decls, page, target }: { decls: readonly SettingsHostDecl[]; page: string;
+  target?: string }) {
   const keys = useMemo(() => pageKeys(decls, page), [decls, page]);
   useRows(keys, (rows) => rows);
   const sections: { title?: string; id?: string; items: ChecklistItem[] }[] = [{ items: [] }];
@@ -361,7 +372,8 @@ export function ChecklistRows({ decls, page }: { decls: readonly SettingsHostDec
       continue;
     }
     const { row: d, state: s } = l;
-    const common = { key: d.key, label: d.label, help: helpOf(d, s) || undefined, disabled: s.fixed || s.locked !== "" };
+    const common = { key: d.key, label: d.label, help: helpOf(d, s) || undefined, disabled: s.fixed || s.locked !== "",
+      autoFocus: target === d.key || undefined };
     const items = sections.at(-1)!.items;
     byKey.set(d.key, d);
     if (d.kind === "toggle")
@@ -415,24 +427,29 @@ function NoRecordings({ d }: { d: SettingsHostDecl }) {
 }
 
 /** A row's line: its row (useRow), drawn again only when that row changed or its declaration did. */
-function RowLineOf({ d, go, bind, hasDlss }: { d: SettingsHostDecl; go: Go; bind?: "keys" | "pad"; hasDlss?: boolean }): UiNode {
+function RowLineOf({ d, go, bind, hasDlss, focus }: { d: SettingsHostDecl; go: Go; bind?: "keys" | "pad";
+  hasDlss?: boolean; focus?: true }): UiNode {
   const s = rowState(d, useRow(d.key));
-  return s ? <SettingLine d={d} s={s} go={go} bind={bind} hasDlss={hasDlss} /> : null;
+  return s ? <SettingLine d={d} s={s} go={go} bind={bind} hasDlss={hasDlss} focus={focus} /> : null;
 }
 const RowLine = memo(RowLineOf);
 
 /** A page's rows, its headings made sections; a section with no row shown is left out. Laid out again only when
  *  `layout` (what of the rows is shown: the menu's useRows) or the microphone test changed; each line reads its own
  *  row. */
-function PageRowsOf({ decls, page, go, bind }: { decls: readonly SettingsHostDecl[]; layout: string; page: string; go: Go;
-  bind?: "keys" | "pad" }) {
+function PageRowsOf({ decls, page, go, bind, target }: { decls: readonly SettingsHostDecl[]; layout: string;
+  page: string; go: Go; bind?: "keys" | "pad"; target?: string }) {
   const out: UiNode[] = [];
   let section: UiNode[] | null = null;
   let title = "";
+  let wanted = false;   // (the section holds the row a search led to: opened if shut)
   const flush = () => {
-    if (section?.length)
-      out.push(<Section key={`@section:${title}`} id={`${page}:${title}`} title={title}>{section}</Section>);
+    if (section?.length) {
+      out.push(
+        <Section key={`@section:${title}`} id={`${page}:${title}`} title={title} reveal={wanted}>{section}</Section>);
+    }
     section = null;
+    wanted = false;
   };
   // (the Play recording page's empty line: only while nothing else on it is shown; its rows are that page's, read with it)
   const recordings = () => RECORDING_ROWS.some((k) => keptRow(k)?.shown);
@@ -456,9 +473,12 @@ function PageRowsOf({ decls, page, go, bind }: { decls: readonly SettingsHostDec
     const binds = l.row.kind === "binding" || key === BINDINGS_RESET;
     if (binds !== (bind !== undefined))
       continue;
+    // (a binding's focus key is its first input's)
+    const focus = target === key || target?.startsWith(`${key}:`) ? true : undefined;
+    wanted ||= focus === true && section !== null;
     const line = key === "microphone_level" ? <MicLine key={key} d={l.row} />
       : key === "no_recordings" ? <NoRecordings key={key} d={l.row} />
-      : <RowLine key={key} d={l.row} go={go} bind={bind} hasDlss={hasDlss} />;
+      : <RowLine key={key} d={l.row} go={go} bind={bind} hasDlss={hasDlss} focus={focus} />;
     (section ?? out).push(line);
   }
   flush();

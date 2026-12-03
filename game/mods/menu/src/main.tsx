@@ -15,13 +15,13 @@ import {
   Box, ChoiceBase, Scroll, Slot, memo, mount, styles, useEffect, useMemo, useReducer, useRef, useState,
 } from "longshot/ui";
 import type { UiNode } from "longshot/ui";
-import { Link, Page, PageBody, Pages, SubPage, Tabs } from "longshot/ui/kit";
+import { Link, Page, PageBody, Pages, SearchField, SubPage, Tabs } from "longshot/ui/kit";
 import * as host from "longshot/settings-host";
 import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
 import { showing, useDecls, useMenu, useRows, useStatus, useStatusOf } from "longshot/settings-host/store";
 import { t } from "longshot/i18n";
 import log from "longshot/log";
-import { MODS_SLOT, MODS_TAB, SHOWN_WITH_ROWS, START, isChecklist, pageKeys, pickOf, sourceOf, tabShown } from "./view.ts";
+import { BIND_PAGES, MODS_SLOT, MODS_TAB, SHOWN_WITH_ROWS, START, isChecklist, pageKeys, pickOf, sourceOf, tabShown } from "./view.ts";
 import type { View } from "./view.ts";
 import { TABS } from "./layout.ts";
 import { lay, st } from "./shared.ts";
@@ -29,19 +29,19 @@ import type { Act, Go } from "./shared.ts";
 import { ChecklistRows, POWER_KEYS, PageRows, PickRows, press } from "./rows.tsx";
 import { Asked, gameQuestion } from "./questions.tsx";
 import { ABOUT, AboutPage } from "./about.tsx";
+import { SearchResults, keyboardLayouts } from "./search.tsx";
 
 function step(v: View, a: Act): View {
   switch (a.kind) {
     case "tab": return { tab: a.tab, page: null, asking: null, again: (v.again ?? 0) + (a.tab === v.tab ? 1 : 0) };
-    case "open": return { ...v, page: { id: a.id, label: a.label, parent: v.page }, asking: null };
-    case "back": return { ...v, page: v.page?.parent ?? null };
+    case "open": return { ...v, page: { id: a.id, label: a.label, parent: v.page }, asking: null, target: undefined };
+    case "back": return { ...v, page: v.page?.parent ?? null, target: undefined };
     case "ask": return { ...v, asking: a.asking };
     case "answered": return { ...v, asking: null };
+    case "search": return { ...v, query: a.query, submitted: a.submitted, target: undefined, asking: null };
+    case "goto": return { tab: a.tab, page: a.page, asking: null, again: v.again, target: a.target };
   }
 }
-
-/** The Keyboard and Controller pages: the Controls page's bindings, each page its inputs. */
-const BIND_PAGES: Readonly<Record<string, "keys" | "pad">> = { controls_keys: "keys", controls_pad: "pad" };
 
 /** The page whose declarations a page shows (the Keyboard and Controller pages: the Controls page's). */
 const readOf = (page: string) => (BIND_PAGES[page] ? "controls_page" : sourceOf(pickOf(page)?.page ?? page));
@@ -59,7 +59,12 @@ function layoutOf(keys: readonly string[]) {
   };
 }
 
-const own = styles({ gone: { display: "none" }, banner: { position: "absolute", size: { width: 0, height: 0 } } });
+const own = styles({
+  gone: { display: "none" },
+  banner: { position: "absolute", size: { width: 0, height: 0 } },
+  /** The search over the tabs' pages, from where the rows' wells start to where they end. */
+  search: { flexShrink: 0, padding: { left: "$space.4", right: "$space.4", top: "$space.3" } },
+});
 
 /** The banner's power menu: Restart and Quit (the Gameplay tab's rows were), each as its row presses it, its question
  *  asked first; its declaration read when picked. */
@@ -81,8 +86,8 @@ function PowerMenu({ go }: { go: Go }) {
 /** A tab's page, or one a link opened (`title`): its declarations read and laid out once a generation while the menu is
  *  open (the page drawn before stays, whole, until they are), then its rows; `end` once it has them. `shown`: it is the
  *  page on screen, which the renderer is told (its rows kept: one row's read when it was told another). */
-function SettingsPageOf({ page, tab, label, shown, open, go, end }: { page: string; tab: boolean; label: string;
-  shown: boolean; open: boolean; go: Go; end: UiNode }): UiNode {
+function SettingsPageOf({ page, tab, label, shown, open, go, end, target }: { page: string; tab: boolean;
+  label: string; shown: boolean; open: boolean; go: Go; end: UiNode; target?: string }): UiNode {
   const read = readOf(page);
   const got = useDecls(open ? read : null, lay, pageKeys, shown);
   const kept = useRef<readonly SettingsHostDecl[] | null>(null);
@@ -101,8 +106,9 @@ function SettingsPageOf({ page, tab, label, shown, open, go, end }: { page: stri
   const pick = pickOf(page);
   const rows = page === ABOUT ? <About />
     : pick ? <PickRows decls={decls} button={pick.button} go={go} />
-    : isChecklist(page) ? <ChecklistRows decls={decls} page={page} />
-    : <PageRows decls={decls} layout={layout} page={BIND_PAGES[page] ? read : page} go={go} bind={BIND_PAGES[page]} />;
+    : isChecklist(page) ? <ChecklistRows decls={decls} page={page} target={target} />
+    : <PageRows decls={decls} layout={layout} page={BIND_PAGES[page] ? read : page} go={go} bind={BIND_PAGES[page]}
+        target={target} />;
   return (
     <PageBody page={page}>
       {tab ? rows : (
@@ -135,8 +141,8 @@ function ModsPage({ shown, open, again, end }: { shown: boolean; open: boolean; 
 
 /** A tab's panel: its page, or the one a link of it opened (`sub`). The tab's own page stays drawn under a sub-page, so
  *  Back shows it at once. */
-function PanelOf({ tab, sub, shown, open, again, go, onWhole }: { tab: string; sub: View["page"]; shown: boolean;
-  open: boolean; again: number; go: Go; onWhole: (tab: string) => void }) {
+function PanelOf({ tab, sub, shown, open, again, go, onWhole, target }: { tab: string; sub: View["page"];
+  shown: boolean; open: boolean; again: number; go: Go; onWhole: (tab: string) => void; target?: string }) {
   // (the page before stays while the next is drawn: its label too)
   const labels = useRef(new Map<string, string>());
   if (sub)
@@ -144,13 +150,29 @@ function PanelOf({ tab, sub, shown, open, again, go, onWhole }: { tab: string; s
   const at = sub?.id ?? tab;
   return (
     <Pages at={at} keep={[tab]} onWhole={(key) => { if (key === tab) onWhole(tab); }}
-      page={(key, _, end) => key === MODS_TAB
+      page={(key, visible, end) => key === MODS_TAB
         ? <ModsPage shown={shown} open={open} again={again} end={end} />
+        // (a search's row takes the focus once its page is on screen)
         : <SettingsPage page={key} tab={key === tab} label={labels.current.get(key) ?? ""} shown={shown && key === at}
-            open={open} go={go} end={end} />} />
+            open={open} go={go} end={end} target={visible && shown && key === at ? target : undefined} />} />
   );
 }
 const Panel = memo(PanelOf);
+
+/** The search over the tabs' pages: drawn again only when what is typed changes (the menu's root is at each status). */
+function SearchRowOf({ query, go }: { query: string; go: Go }) {
+  const name = t("Search settings");
+  return (
+    <Box style={own.search}>
+      <SearchField value={query} label={name} placeholder={name}
+        help={t("Finds a setting on any tab by its name or its help. Press Enter to type, or the keyboard button beside it with a controller.")}
+        keyboardLabel={t("On-screen keyboard")} spaceLabel={t("Space")} deleteLabel={t("Delete")}
+        layouts={keyboardLayouts(name)} onChange={(text) => go({ kind: "search", query: text })}
+        onSubmit={(text) => go({ kind: "search", query: text, submitted: true })} />
+    </Box>
+  );
+}
+const SearchRow = memo(SearchRowOf);
 
 function Menu() {
   const [view, go] = useReducer(step, START);
@@ -168,19 +190,33 @@ function Menu() {
     last.current = chosen;
   const next = menuOpen && whole.includes(chosen) ? TABS.find((tab) => !whole.includes(tab.key))?.key : undefined;
   const q = gameQuestion(status) ?? (view.asking ? <Asked a={view.asking} go={go} /> : null);
+  const query = view.query ?? "";
+  const searching = !status.prompt && query.trim() !== "";
+  // (the menu closed: the search and where it led are over)
+  useEffect(() => {
+    if (!menuOpen && (view.query || view.target))
+      go({ kind: "search", query: "" });
+  }, [menuOpen]);
   // (a page a link opened is drawn in its tab's panel, the tab bar still shown: choosing that tab again (a click, or
   //  Confirm on its title) takes it back to the tab's top, as a browser's tab or a phone's tab bar does)
   return (
     <Page hints={view.page && BIND_PAGES[view.page.id] ? [{ action: "key", keyName: "Del", label: t("Reset") }] : undefined}>
       <Box style={q ? own.gone : st.fill}>
+        {status.prompt ? null : <SearchRow query={query} go={go} />}
         <Tabs titles={TABS.map((tab) => t(tab.label))} selected={TABS.findIndex((tab) => tab.key === last.current)}
           style={st.fill} onChange={(i) => go({ kind: "tab", tab: i })}>
           {TABS.map(({ key }) => (
             <Box key={key} style={st.fill}>
-              {key === chosen || key === next || whole.includes(key) ? (
-                <Panel tab={key} sub={key === chosen && key === picked ? view.page : null} shown={key === chosen && !q} open={menuOpen}
-                  again={view.again ?? 0} go={go} onWhole={onWhole} />
-              ) : null}
+              {/* (the results in the tab's stead, its page kept drawn under them) */}
+              {searching && key === chosen
+                ? <SearchResults query={query} submitted={view.submitted === true} go={go} /> : null}
+              <Box style={searching && key === chosen ? own.gone : st.fill}>
+                {key === chosen || key === next || whole.includes(key) ? (
+                  <Panel tab={key} sub={key === chosen && key === picked ? view.page : null}
+                    shown={key === chosen && !q && !searching} open={menuOpen} again={view.again ?? 0} go={go}
+                    onWhole={onWhole} target={key === chosen && whole.includes(key) ? view.target : undefined} />
+                ) : null}
+              </Box>
             </Box>
           ))}
         </Tabs>

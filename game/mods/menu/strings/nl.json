@@ -905,5 +905,13 @@
  "Detail: texture filtering, grass, shadows and the simulated turf.": "Detail: textuurfiltering, gras, schaduwen en gesimuleerd gras.",
  "Accessibility: colour vision correction.": "Toegankelijkheid: correctie van kleurenzien.",
  "GPU and memory: the graphics card and the headset.": "GPU en geheugen: de grafische kaart en de headset.",
- "Workarounds to try when a helper asks you to.": "Noodoplossingen om te proberen als een helper erom vraagt."
+ "Workarounds to try when a helper asks you to.": "Noodoplossingen om te proberen als een helper erom vraagt.",
+ "Search settings": "Instellingen zoeken",
+ "Finds a setting on any tab by its name or its help. Press Enter to type, or the keyboard button beside it with a controller.": "Vindt een instelling op elk tabblad op naam of uitleg. Druk op Enter om te typen, of met een controller op de toetsenbordknop ernaast.",
+ "On-screen keyboard": "Schermtoetsenbord",
+ "Delete": "Wissen",
+ "Search results": "Zoekresultaten",
+ "Searching…": "Zoeken…",
+ "No setting matches.": "Geen instelling gevonden.",
+ "%d more: type more to narrow them.": "Nog %d: typ meer om te verfijnen."
 }

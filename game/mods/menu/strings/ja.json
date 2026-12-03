@@ -921,5 +921,13 @@
  "Detail: texture filtering, grass, shadows and the simulated turf.": "ディテール：テクスチャフィルタリング、草、影、シミュレーション芝。",
  "Accessibility: colour vision correction.": "アクセシビリティ：色覚補正。",
  "GPU and memory: the graphics card and the headset.": "GPUとメモリ：グラフィックカードとヘッドセット。",
- "Workarounds to try when a helper asks you to.": "サポートしてくれる人に頼まれたときに試す回避策。"
+ "Workarounds to try when a helper asks you to.": "サポートしてくれる人に頼まれたときに試す回避策。",
+ "Search settings": "設定を検索",
+ "Finds a setting on any tab by its name or its help. Press Enter to type, or the keyboard button beside it with a controller.": "名前や説明から、どのタブの設定も探せます。Enterで入力、コントローラーでは隣のキーボードボタンを使います。",
+ "On-screen keyboard": "スクリーンキーボード",
+ "Delete": "削除",
+ "Search results": "検索結果",
+ "Searching…": "検索中…",
+ "No setting matches.": "一致する設定がありません。",
+ "%d more: type more to narrow them.": "ほか%d件：入力を続けて絞り込んでください。"
 }

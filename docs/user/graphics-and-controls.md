@@ -226,6 +226,11 @@ The **Graphics** tab keeps the quality preset, resolution and upscaling, frame g
 the page is set to where one value says it. **Gameplay**'s menu size, compact menu, theme and languages are under
 **Interface**.
 
+To find a setting, use **Search settings** above the rows (<kbd>Up</kbd> from a page's first row, or a click). Press
+<kbd>Enter</kbd> to type, or with a controller press the **ABC** button beside it for keys on the screen. Settings on
+every tab are listed by name as you type, in the menu's language, also by their help text and their English key; pick
+one to go to it. <kbd>Esc</kbd> or B ends the search. A setting that is hidden just now is not listed.
+
 For a live preview while adjusting Custom HUD placement, use the compact menu: the menu's card a quarter of the screen
 wide and half as high, smaller text, and more of the game through it. Right Shift, or the key you bound in **Controls → Compact menu key** (or Y on a controller; △ on
 PlayStation's) switches to it and back (as you let the key go, with no other key pressed meanwhile), and so does **Gameplay → Compact

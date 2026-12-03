@@ -10,12 +10,12 @@
 // Open, the game is read every READ_EVERY seconds and the lists are worked out again only when a value changed.
 
 import { Box, ButtonPrompt, Icon, List, Pressable, Text, Window, mount, styles, useEffect, useMemo, useState } from "longshot/ui";
-import type { Mounted, UiNode } from "longshot/ui";
+import type { IconName, Mounted, UiNode } from "longshot/ui";
 import { lang, t } from "longshot/i18n";
 import { action } from "longshot/input";
 import { every } from "longshot/time";
 import { global as store } from "longshot/storage";
-import { brokenWhy, catalogueNow, hereNow, loaded, statesNow } from "./shared";
+import { brokenWhy, catalogueNow, gameName, hereNow, loaded, onCheck, statesNow } from "./shared";
 import { KIND_ICONS, KIND_NAMES, REWARDS, REWARD_NAMES, SHOWS, STORY, cell, current, groups, kindCount, nextStep, parts,
   text, zones } from "./view";
 import type { Catalogue, Show, State } from "./view";
@@ -124,11 +124,15 @@ const s = styles({
 function useGame(c: Catalogue): { states: State[] | null; here: string } {
   const [now, setNow] = useState(() => ({ states: statesNow(c), here: hereNow() }));
   useEffect(() => {
-    const sub = every(READ_EVERY, () => {
+    const read = (): void => {
       const states = statesNow(c), here = hereNow();
       setNow((was) => (was.states === states && was.here === here ? was : { states, here }));
-    });
-    return () => sub.off();
+    };
+    const sub = every(READ_EVERY, read), check = onCheck(read);
+    return () => {
+      sub.off();
+      check.off();
+    };
   }, []);
   return now;
 }
@@ -149,7 +153,7 @@ function loadKept(): Kept {
 // (the heart and the star nudged to the circle's middle by eye: the heart's lobes put its weight high, the star's points low)
 const NUDGE: Record<string, number> = { heart: 1, star: -0.5 };
 
-function Stat({ icon, tone, done, total, of }: { icon: string; tone: unknown; done: number; total: number; of?: string }): UiNode {
+function Stat({ icon, tone, done, total, of }: { icon: IconName; tone: unknown; done: number; total: number; of?: string }): UiNode {
   return (
     <Box style={s.stat}>
       <Box style={s.statIcon}>
@@ -239,7 +243,8 @@ function Atlas({ c }: { c: Catalogue }): UiNode {
   const gs = kindCount(c, states, "skulltula"), hearts = kindCount(c, states, "heart");
   const next = nextStep(c, states);
   const chapter = text(c.chapters[current(c, states)] ?? ["", ""], l);
-  const placeName = (key: string): string => key === STORY ? t("Story") : text(c.places.get(key) ?? [key, key], l);
+  const placeName = (key: string): string => key === STORY ? t("Story")
+    : gameName(c, key) ?? text(c.places.get(key) ?? [key, key], l);
   // (the line shown in full: the one chosen, or on a kind's heading the first line under it)
   const pickRow = rows.findIndex((r, i) => i >= at && "line" in r);
   const pick = pickRow < 0 ? -1 : (rows[pickRow] as { line: number }).line;

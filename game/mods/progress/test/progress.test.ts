@@ -194,6 +194,23 @@ export default {
     assert.ok(game.ui.text().includes("Cliff Chest"), "All shows it again, done");
   },
 
+  "a place checked shows at once, and an area takes the game's own name when it has one": async (game, assert) => {
+    game.contentData({ texts: { USen: { "LocationMsg/Location.msbt": { GerudoValley: "Valley of the Gerudo" } } } });
+    game.enterMap("GerudoValley");
+    game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
+    game.setSetting("progress_corner", 0);
+    await game.frames(120);
+    await pressKey(game);
+    const before = game.ui.text();
+    assert.ok(before.includes("Valley of the Gerudo"), "the game's name: " + before.slice(0, 600));
+    assert.ok(before.includes("Cliff Chest"), before.slice(0, 600));
+    // (the window reads the game every READ_EVERY, 15 frames: items.checked has it drop the chest before that)
+    game.setFlag(CLIFF_CHEST, 1, { kind: "bool" });
+    game.checkPlace("dc0cbd0ac9f0b18a", { map: "GerudoValley" });
+    await game.frames(3);
+    assert.ok(!game.ui.text().includes("Cliff Chest"), "checked, it leaves what is feasible on the next frames");
+  },
+
   // (a callback past 5 ms ends its every() for good: in play, the panel and the marks stopped for the session)
   "in play, the corner panel always shown and the marks on, a second's work stays far under a callback's 5 ms": async (game, assert) => {
     game.enterMap("GerudoValley");

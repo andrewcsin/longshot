@@ -15,7 +15,7 @@ import { read } from "longshot/content";
 import settings from "longshot/settings";
 import { after, every } from "longshot/time";
 import { lang, t } from "longshot/i18n";
-import { hereNow, loaded, statesNow } from "./shared";
+import { gameName, hereNow, loaded, onCheck, statesNow } from "./shared";
 import { KIND_ICONS, STORY, marks, nextStep, parts, placementIds, text } from "./view";
 import type { Catalogue, State } from "./view";
 
@@ -48,7 +48,8 @@ const s = styles({
 });
 
 const lng = (): 0 | 1 => (lang().startsWith("fr") ? 0 : 1);
-const place = (c: Catalogue, key: string): string => key === STORY ? t("Story") : text(c.places.get(key) ?? [key, key], lng());
+const place = (c: Catalogue, key: string): string => key === STORY ? t("Story")
+  : gameName(c, key) ?? text(c.places.get(key) ?? [key, key], lng());
 
 // ---- the corner panel ----
 
@@ -236,5 +237,8 @@ void loaded.then((c) => {
     if (Date.now() - lastTick > LOOP_LOST_MS)
       startLoop(c);
   });
+  // (a chest opened or a token taken: the panel and the marks drop it at once, on the next frame with its own time)
+  onCheck(() => after(0, () => tick(c)));
+  gameName(c, STORY);   // (the areas' names asked for now, so they are there when the panel first shows)
   startLoop(c);
 });

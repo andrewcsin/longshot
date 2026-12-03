@@ -2,8 +2,12 @@
 // game's frame, then its lines at most READ_MS a frame: the whole of it takes more than a callback's 5 ms of CPU), and a
 // read of the game's values (two calls: flags.getMany, flags.placements).
 
+import { ArgumentError, has } from "longshot";
 import { flags, frame, state } from "longshot/game";
 import files from "longshot/files";
+import { checked } from "longshot/items";
+import { read } from "longshot/content";
+import { lang } from "longshot/i18n";
 import { areaOf, catalogueSteps, stateOf } from "./view";
 import type { Catalogue, State, Values } from "./view";
 
@@ -77,4 +81,65 @@ export function statesNow(c: Catalogue): State[] | null {
 export function hereNow(): string {
   const g = state();
   return areaOf(g.map ?? null, g.savedPlace ?? null);
+}
+
+// ---- a place checked: read again at once ----
+
+const onCheckFns = new Set<() => void>();
+
+/** `fn` runs as soon as the player opens a chest or takes a Piece of Heart, a Gold Skulltula's token or anything whose
+ *  done state the save keeps (items.checked), so the window and the companions show it then, not at their next read */
+export function onCheck(fn: () => void): { off(): void } {
+  onCheckFns.add(fn);
+  return { off: () => void onCheckFns.delete(fn) };
+}
+
+void loaded.then((c) => {
+  if (!c || !has("items.checked"))
+    return;
+  checked.on((e) => {
+    // (a pot, grass or an enemy the game sets back by itself is no line of the catalogue's)
+    if (e.resets)
+      return;
+    for (const fn of onCheckFns)
+      fn();
+  });
+});
+
+// ---- the areas' names, the game's own ----
+
+/** The areas' names as the game names them on its map screen, in the menu's language (content.read): read once a
+ *  language, the catalogue's own until each arrives or when the game has none */
+let names = new Map<string, string>();
+let namesLang = "";
+
+function readName(key: string, language: string): Promise<string | null> {
+  // (an area is a map's name to its first "_", which mapName takes; Lake Hylia and Lon Lon Ranch are no maps of their
+  // own, inside Hyrule Field: their label in the place names' file, as the save's caption names them)
+  // (a call refuses at once what it cannot take, a language the game has no archive of among them: no name then)
+  const safely = (f: () => Promise<string | null>): Promise<string | null> => {
+    try {
+      return f();
+    } catch (e) {
+      return e instanceof ArgumentError ? Promise.resolve(null) : Promise.reject(e);
+    }
+  };
+  const label = (): Promise<string | null> => safely(() => read.text("LocationMsg/Location.msbt", key, { language }));
+  return safely(() => read.mapName(key, { language })).then((n) => n ?? label(), () => label());
+}
+
+/** The game's name of area `key` in the menu's language, or undefined while it is read or when the game has none */
+export function gameName(c: Catalogue, key: string): string | undefined {
+  const language = lang();
+  if (language !== namesLang) {
+    namesLang = language;
+    names = new Map();
+    const got = names;
+    for (const k of c.places.keys())
+      readName(k, language).then((n) => {
+        if (n)
+          got.set(k, n);
+      }, () => {});
+  }
+  return names.get(key);
 }

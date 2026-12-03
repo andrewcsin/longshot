@@ -8,6 +8,8 @@
 // with what is done); the first two stop at the current chapter. Each line's value cell says the one thing to know
 // about it, by what it is (cell()).
 
+import type { IconName } from "longshot/ui";
+
 /** A test of the save: how the catalogue tells a line is done, or what it needs */
 export type Test =
   | { k: "bool"; flag: string; dflt: number }
@@ -270,7 +272,7 @@ export const KIND_NAMES: Record<string, string> = {
 };
 
 /** Each kind's built-in icon (longshot/ui's Icon names) */
-export const KIND_ICONS: Record<string, string> = {
+export const KIND_ICONS: Record<string, IconName> = {
   story: "flag", quest: "flag", minigame: "clock", trade: "rupee", chest: "key", heart: "heart", fairy: "plus",
   bean: "dot", poe: "eye", skulltula: "star",
 };

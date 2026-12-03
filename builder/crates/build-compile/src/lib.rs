@@ -301,6 +301,65 @@ mod prepare_tests {
         let at = |a: &str| cmd.iter().position(|x| x == a).unwrap_or_else(|| panic!("{a} in {cmd:?}"));
         assert!(at("@/w/objs.rsp") < at(&rust[0]), "the objects that call into the Rust come before its archive");
         assert!(at(&rust[0]) < at("-lpthread"), "the Rust's own needs after it");
+        assert!(at(&rust[0]) < at("-lstdc++"), "the C++ runtime the Rust's shader compiler needs, after it");
+    }
+
+    /// A real link with the PC's clang and lld: a C object calling into an archive of C++ (as the host calls into the
+    /// game's Rust, which carries shaderc) links with the driver's command. Without the C++ runtime it said
+    /// "undefined symbol: std::nothrow ... basic_istringstream", and the shaders were prepared only after the compile.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_preparation_s_driver_links_the_c_plus_plus_in_the_game_s_rust() {
+        let (Some(clang), Some(_)) = (toolchain::which("clang"), toolchain::which("ld.lld")) else {
+            assert_eq!(std::env::var("LONGSHOT_NO_CLANG").as_deref(), Ok("1"), "no clang and ld.lld to link with");
+            return;
+        };
+        let d = crate::testdir("prepare-cxx");
+        std::fs::write(
+            d.join("cxx.cc"),
+            "#include <new>\n#include <sstream>\n#include <string>\n\
+             extern \"C\" int parse(const char *s) { int *p = new (std::nothrow) int(0); \
+             std::istringstream in{std::string(s)}; in >> *p; int v = *p; delete p; return v; }\n",
+        )
+        .unwrap();
+        std::fs::write(d.join("main.c"), "int parse(const char *);\nint main(void) { return parse(\"7\") - 7; }\n")
+            .unwrap();
+        let run = |args: &[&str]| {
+            let st = std::process::Command::new(&clang).current_dir(&d).args(args).status().unwrap();
+            assert!(st.success(), "clang {args:?}");
+        };
+        run(&["-x", "c++", "-c", "-O1", "cxx.cc", "-o", "cxx.o"]);
+        run(&["-c", "-O1", "main.c", "-o", "main.o"]);
+        let st = std::process::Command::new("llvm-ar")
+            .current_dir(&d)
+            .args(["rcs", "librs.a", "cxx.o"])
+            .status()
+            .or_else(|_| std::process::Command::new("ar").current_dir(&d).args(["rcs", "librs.a", "cxx.o"]).status())
+            .unwrap();
+        assert!(st.success(), "ar");
+        let rsp = d.join("objs.rsp");
+        link::response_file(&rsp, &[d.join("main.o")]).unwrap();
+        let tc = toolchain::Toolchain {
+            windows: false,
+            mingw: None,
+            cc: clang.clone(),
+            cxx: "clang++".into(),
+            cxx_mode: vec![],
+            target: vec![],
+            native_target: vec![],
+            native_link: vec![],
+            cpu: vec![],
+            third_party_cpu: vec![],
+            native_cpu: None,
+            nm: None,
+        };
+        let exe = d.join("driver");
+        let rust = [d.join("librs.a").display().to_string()];
+        let cmd = prepare_link_command(&tc, &plan::Plan::default(), &exe, &rsp, &rust, 2);
+        let out = std::process::Command::new(&cmd[0]).args(&cmd[1..]).output().unwrap();
+        assert!(out.status.success(), "the driver links: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(std::process::Command::new(&exe).status().unwrap().success(), "and runs");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -1085,9 +1144,7 @@ fn links(
                     ["-Wl,--export-dynamic-symbol=___tracy_*", "-static-libstdc++", "-static-libgcc"].map(String::from),
                 );
             } else {
-                // (the game's Rust carries C++, the mods' shader compiler's (shaderc, glslang): its runtime linked in,
-                // as the Windows game links llvm-mingw's libc++ below; an archive nothing calls into adds nothing)
-                cmd.extend(["-Wl,--push-state,-Bstatic", "-lstdc++", "-Wl,--pop-state"].map(String::from));
+                cmd.extend(linux_cxx_runtime());
             }
             cmd.extend(p.ffmpeg_linux_libs.iter().cloned());
             cmd.extend(host_libs.iter().cloned());
@@ -1628,9 +1685,17 @@ fn prepare_link_command(
     ]);
     cmd.extend(p.ffmpeg_linux_libs.iter().cloned());
     cmd.extend(rust.iter().cloned());
+    cmd.extend(linux_cxx_runtime());
     cmd.extend(["-lpthread", "-ldl", "-lm"].map(String::from));
     cmd.extend(tc.linker(&[format!("--threads={jobs}")]));
     cmd
+}
+
+/// The C++ runtime a Linux link of the game's Rust needs, after it: that Rust carries C++, the mods' shader compiler's
+/// (shaderc, glslang), and the C driver links none of its own. Linked in, as the Windows game links llvm-mingw's
+/// libc++; an archive nothing calls into adds nothing. The game's link and the shader preparation's driver's both.
+fn linux_cxx_runtime() -> [String; 3] {
+    ["-Wl,--push-state,-Bstatic", "-lstdc++", "-Wl,--pop-state"].map(String::from)
 }
 
 #[cfg(test)]

@@ -472,8 +472,15 @@ static const MkwVkHost *rhost;
 static MkwVkRenderer rvk;
 static uint64_t r_fence, r_replayed, r_waits;
 
-static uint64_t f_fence(void) { return r_fence; }
-static uint64_t f_replayed(void) { return r_replayed; }
+static int r_fake_started;   /* (the renderer's counters are asked only once its start said yes: NVIDIA's faulted before) */
+static uint64_t f_fence(void) {
+    if (!r_fake_started) fail("nvn_fence asked before the renderer's start");
+    return r_fence;
+}
+static uint64_t f_replayed(void) {
+    if (!r_fake_started) fail("nvn_replayed asked before the renderer's start");
+    return r_replayed;
+}
 static int f_wait(uint64_t fence, uint64_t timeout) {
     (void)timeout;
     r_waits++;
@@ -568,6 +575,7 @@ static int f_start(void *hwnd) {
     pthread_t t;
     pthread_create(&t, NULL, r_thread, NULL);
     pthread_join(t, NULL);
+    r_fake_started = 1;
     return 1;
 }
 static void f_submit_q(const uint64_t *handles, int n, uint64_t queue) {

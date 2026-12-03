@@ -40,7 +40,7 @@ int rp_render_serve(const rp_render_ctx *ctx) {
     void *m = load_vk(ctx, path, sizeof path);
     if (!m) {
         const char *why = dlerror();
-        fprintf(stderr, "rp: %s did not load (%s): nothing to serve\n", path, why ? why : "no folder");
+        fprintf(stderr, "render: %s did not load (%s): nothing to serve\n", path, why ? why : "no folder");
         if (ctx->fatal) ctx->fatal("the renderer library did not load", 3);
         return 3;
     }
@@ -57,7 +57,8 @@ int rp_render_serve(const rp_render_ctx *ctx) {
     st.spool_dir = ctx->start && ctx->start->cache_dir && *ctx->start->cache_dir ? ctx->start->cache_dir
                    : ctx->start && ctx->start->log_dir ? ctx->start->log_dir : NULL;
     if (!st.init) {
-        fprintf(stderr, "rp: %s has no mkwvk_init\n", path);
+        fprintf(stderr, "render: %s has no mkwvk_init\n", path);
+        if (ctx->fatal) ctx->fatal("the renderer library has no mkwvk_init", 3);
         return 3;
     }
     return rp_render_run(ctx->h->control, (size_t)ctx->h->control_size, ctx->game, &st);

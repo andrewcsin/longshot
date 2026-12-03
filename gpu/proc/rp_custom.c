@@ -37,7 +37,11 @@ void rpx_failed(const char *what, int status) {
     for (int i = 0; i < n_said && i < 64; i++)
         if (said[i] == what) return;
     if (n_said < 64) said[n_said++] = what;
-    rpx_say("rp: %s failed: %s", what, rp_error_name(status));
+    if (status == RP_E_GONE)
+        rpx_say("rp: %s: the renderer's process is gone: the run ends (the builder ends it; the crash window names the "
+                "renderer)", what, "");
+    else
+        rpx_say("rp: %s failed: %s", what, rp_error_name(status));
 }
 
 static uint64_t atomic_max(uint64_t *p, uint64_t v) {
@@ -343,7 +347,7 @@ const MkwVkRenderer *rp_game_open(void *arena, size_t size, const MkwVkHost *hos
     rp_endpoint *ep;
     const int r = rp_endpoint_open(&cfg, &ep);
     if (r) {
-        rpx_say("rp: the control arena refused (%s%s): the renderer runs in this process", rp_error_name(r), "");
+        rpx_say("rp: the control arena refused (%s%s)", rp_error_name(r), "");
         return NULL;
     }
     rp_g_ep = ep;
@@ -765,10 +769,22 @@ int rpd_nvn_write_texels(void *user, rp_rd *in, rp_wr *out, int run) { (void)use
    call this process serves, before its answer is posted (rpx_serve). A value the game reads is then at least what its
    own calls made, as in one process; the publisher only adds what moved since. replayed may lag (by up to its tick),
    which only makes the game wait or keep a recording a little longer: nvn_wait asks when the published value is short */
+static volatile int r_started;   /* the renderer's start answered yes: its counters may be asked from then on */
 static void publish(void) {
-    if (!r_state || !r_inited || !rp_r_vk) return;
+    /* (not before the start: in one process nothing asks nvn_replayed before it, and NVIDIA's driver faults when it is) */
+    if (!r_state || !r_inited || !rp_r_vk || !__atomic_load_n(&r_started, __ATOMIC_ACQUIRE)) return;
     if (rp_r_vk->nvn_fence) atomic_max(&r_state->fence, rp_r_vk->nvn_fence());
     if (rp_r_vk->nvn_replayed) atomic_max(&r_state->replayed, rp_r_vk->nvn_replayed());
+}
+
+/* the real renderer's table, its start wrapped to say when the counters may be published */
+static MkwVkRenderer r_vk_copy;
+static int (*r_real_start)(void *hwnd);
+static int start_then_publish(void *hwnd) {
+    const int ok = r_real_start ? r_real_start(hwnd) : 0;
+    if (ok) __atomic_store_n(&r_started, 1, __ATOMIC_RELEASE);
+    else rpx_say("the renderer did not start%s%s", "", "");
+    return ok;
 }
 
 static int dec_init(void *user, rp_rd *in, rp_wr *out, int run) {
@@ -789,6 +805,14 @@ static int dec_init(void *user, rp_rd *in, rp_wr *out, int run) {
     rp_gen_render_host(&r_host);
     const MkwVkRenderer *vk = r_start->init ? r_start->init(&r_host) : NULL;
     if (vk && vk->version != MKWVK_API_VERSION) vk = NULL;
+    if (vk) {
+        r_vk_copy = *vk;
+        r_real_start = vk->start;
+        r_vk_copy.start = start_then_publish;
+        vk = &r_vk_copy;
+    } else {
+        rpx_say("mkwvk_init gave no renderer (its log lines say why)%s%s", "", "");
+    }
     rp_r_vk = vk;
     __atomic_store_n(&r_inited, 1, __ATOMIC_RELEASE);
     if (vk) __atomic_store_n(&r_state->serving, 1, __ATOMIC_RELEASE);
@@ -854,8 +878,11 @@ static void *publisher(void *a) {
 }
 #endif
 
+static void log_render(const char *line) { fprintf(stderr, "render: %s\n", line); }
+
 int rp_render_run(void *arena, size_t size, intptr_t peer, const rp_render_start *st) {
     r_start = st;
+    rpx_log_fn = log_render;   /* (its stderr: the builder tees it into the run's log) */
     rp_config cfg;
     memset(&cfg, 0, sizeof cfg);
     cfg.arena = arena, cfg.size = size, cfg.side = RP_SIDE_RENDER;
@@ -865,7 +892,7 @@ int rp_render_run(void *arena, size_t size, intptr_t peer, const rp_render_start
     rp_endpoint *ep;
     const int r = rp_endpoint_open(&cfg, &ep);
     if (r) {
-        rpx_say("rp: the control arena refused (%s%s)", rp_error_name(r), "");
+        rpx_say("the control arena refused (%s%s)", rp_error_name(r), "");
         return 3;
     }
     rp_r_ep = ep;
@@ -892,6 +919,7 @@ int rp_render_run(void *arena, size_t size, intptr_t peer, const rp_render_start
     if (has_pub) pthread_join(pub, NULL);
 #endif
     rpx_after_serve = NULL;
+    rpx_say("%s: serving ends", rp_peer_gone(ep) ? "the game is gone" : "the builder said the run ends", "");
     /* (the endpoint stays open: the renderer's threads may still be inside a callback, and the process ends next) */
     return 0;
 }

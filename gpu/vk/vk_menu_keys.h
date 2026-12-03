@@ -43,6 +43,32 @@ inline int compact(bool nintendo, int confirm, int back) {
     return y != confirm && y != back ? y : paste(confirm, back);
 }
 
+/// Whether the menu has a job of its own for the Windows virtual key `vk` (a click, Backspace, Tab, Enter, Esc, Space, Page
+/// Up and Down, End, Home, the arrows, Insert, Delete, Q, E, W, A, S, D, F1): the Compact menu key bound to one keeps that
+/// job and makes nothing compact, so the menu is never left without a way to move, choose or close.
+inline bool menu_uses(int vk) {
+    switch (vk) {
+    case 0x01: case 0x08: case 0x09: case 0x0D: case 0x1B: case 0x20: case 0x21: case 0x22: case 0x23: case 0x24:
+    case 0x25: case 0x26: case 0x27: case 0x28: case 0x2D: case 0x2E: case 'Q': case 'E': case 'W': case 'A': case 'S':
+    case 'D': case 0x70:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/// Whether `vk` is the compact key `key` or one of its sides (Shift bound: either Shift; Right Shift bound: it alone), so
+/// holding it is not another key pressed with it
+inline bool same_key(int vk, int key) {
+    if (vk == key) return true;
+    switch (key) {
+    case 0x10: return vk == 0xA0 || vk == 0xA1;
+    case 0x11: return vk == 0xA2 || vk == 0xA3;
+    case 0x12: return vk == 0xA4 || vk == 0xA5;
+    default: return false;
+    }
+}
+
 /// The compact menu's key: it acts when let go, and only if it went down with the menu's page shown (`can`, all the while)
 /// and no other key was pressed while it was held (Right Shift+Tab is Shift+Tab)
 struct HeldAlone {

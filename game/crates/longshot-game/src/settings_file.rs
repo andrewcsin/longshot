@@ -494,6 +494,7 @@ pub fn list(schema: &Schema) -> String {
         let default_text = match values.get(d.key.as_ref()) {
             Some(options_store::Saved::Int(n)) => encode(d, &n.to_string()).to_string(),
             Some(options_store::Saved::Size(w, h)) => format!("\"{w}x{h}\""),
+            Some(options_store::Saved::Key(vk)) => format!("\"{}\"", key_names::name(*vk).unwrap_or_default()),
             _ => String::from("-"),
         };
         let kinds = match (&d.kind, choice_names(d)) {

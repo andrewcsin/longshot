@@ -642,7 +642,6 @@
  "Whether the controller plays the game while another window has the focus.": "其他視窗為作用中時，控制器是否仍可操作遊戲。",
  "Which face button is which. Binding one yourself on the Controls page makes it Custom.": "各正面按鍵的對應方式。在「按鍵設定」頁面自行綁定後會變為「自訂」。",
  "Which graphics card the game runs on. Applies after a restart.": "遊戲所使用的顯示卡。重新啟動後生效。",
- "Which key makes the menu compact, and full again. On a controller, Y does.": "切換精簡選單和完整選單的鍵。手把上為 Y。",
  "Which keys open and close this menu. F1 always does; F1 only leaves Insert free for an overlay. With Esc, Esc opens it too, as a PC game's pause menu (open, Esc still goes back a page or closes it).": "開啟和關閉此選單的按鍵。F1一律可用；選擇「僅F1」可將Insert留給疊加層使用。選擇包含Esc的選項時，Esc也可像PC遊戲的暫停選單一樣開啟此選單（開啟時，Esc仍用於返回上一頁或關閉選單）。",
  "Which lines the FPS counter's Dev level shows, and whether the version and hardware show at every level.": "FPS計數器的Dev等級顯示哪些行，以及是否在每個等級都顯示版本和硬體。",
  "Which of NVIDIA's DLSS networks draws the picture.": "由NVIDIA DLSS的哪個模型繪製畫面。",

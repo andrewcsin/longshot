@@ -35,7 +35,7 @@ fn int(v: &J, k: &str, otherwise: i32) -> i32 {
 
 /// A test's declaration (`{ page, section?, after?, before?, order?, kind, key, label, help?, lo?, hi?, step?, default?,
 /// choices?, verb?, confirm? }`) as a setting of `mod.toml`'s: a toggle, a choice of its choices (else one a value from
-/// 0 to `hi`, 3 unless given), a slider, a button, a text, a binding.
+/// 0 to `hi`, 3 unless given), a slider, a button, a text, a keybind (`default` its key's name), a binding.
 fn setting_of(d: &J) -> Result<J, String> {
     let key = text(d, "key");
     let kind = text(d, "kind");
@@ -87,6 +87,14 @@ fn setting_of(d: &J) -> Result<J, String> {
         }
         "button" => x["type"] = json!("button"),
         "text" => x["type"] = json!("text"),
+        "keybind" => {
+            // (a key the engine reads, kept in the options file: the Compact menu key's)
+            x["type"] = json!("keybind");
+            x["store"] = json!("options");
+            if let Some(k) = d.get("default").and_then(J::as_str) {
+                x["default"] = json!(k);
+            }
+        }
         "binding" => {
             x["type"] = json!("binding");
             x["pad"] = json!(true);
@@ -94,7 +102,7 @@ fn setting_of(d: &J) -> Result<J, String> {
             x["store"] = json!("options");
         }
         other => {
-            return Err(format!("declare: {key}: no kind {other:?} (toggle, choice, slider, button, text, binding)"));
+            return Err(format!("declare: {key}: no kind {other:?} (toggle, choice, slider, button, text, keybind, binding)"));
         }
     }
     for k in ["verb", "confirm"] {

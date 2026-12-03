@@ -99,10 +99,10 @@ place = { tab = "controls", section = "controller", order = 110 }
 
 [[settings]]
 id = "compact_menu_key"
-type = "choice"
-options = ["Right Shift", "Right Ctrl"]
+type = "keybind"
+default = "RShift"
 label = "Compact menu key"
-help = "Which key makes the menu compact, and full again. On a controller, Y does."
+help = "The key that makes the menu compact, and full again, as it is let go with nothing else pressed. Delete clears it: no key does. A key the menu already uses (Enter, Esc, Backspace, Tab, Space, Delete, the arrows, W, A, S, D, Q, E, Home, End, Page Up, Page Down, the left mouse button) keeps its own job there and makes nothing compact. On a controller, Y does."
 store = "options"
 presetExempt = true
 abi = ["renderer", "host"]

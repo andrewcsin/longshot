@@ -645,7 +645,6 @@
  "Whether the controller plays the game while another window has the focus.": "다른 창에 포커스가 있을 때도 컨트롤러로 게임을 조작할지 정합니다.",
  "Which face button is which. Binding one yourself on the Controls page makes it Custom.": "각 페이스 버튼의 배치입니다. 조작 페이지에서 직접 지정하면 사용자 지정이 됩니다.",
  "Which graphics card the game runs on. Applies after a restart.": "게임을 실행할 그래픽 카드입니다. 재시작 후 적용됩니다.",
- "Which key makes the menu compact, and full again. On a controller, Y does.": "메뉴를 컴팩트하게 하거나 다시 전체 크기로 되돌리는 키입니다. 컨트롤러에서는 Y입니다.",
  "Which keys open and close this menu. F1 always does; F1 only leaves Insert free for an overlay. With Esc, Esc opens it too, as a PC game's pause menu (open, Esc still goes back a page or closes it).": "이 메뉴를 열고 닫는 키입니다. F1은 항상 작동하며, F1만으로 하면 Insert를 오버레이용으로 비워 둡니다. Esc가 포함된 설정에서는 PC 게임의 일시 정지 메뉴처럼 Esc로도 열립니다(열려 있을 때 Esc는 여전히 이전 페이지로 돌아가거나 메뉴를 닫습니다).",
  "Which lines the FPS counter's Dev level shows, and whether the version and hardware show at every level.": "FPS 카운터의 Dev 단계에서 어떤 줄을 표시할지, 그리고 모든 단계에서 버전과 하드웨어를 표시할지 정합니다.",
  "Which of NVIDIA's DLSS networks draws the picture.": "화면을 그릴 NVIDIA DLSS 네트워크를 고릅니다.",

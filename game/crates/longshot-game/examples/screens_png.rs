@@ -88,7 +88,8 @@ fn main() {
             keys: true,
             compact,
             theme: 0,
-            compact_ctrl: false,
+            compact_key: Some("Right Shift".into()),
+            pad: glyphs != 0,
             dropdown: false,
             hints: Vec::new(),
         };

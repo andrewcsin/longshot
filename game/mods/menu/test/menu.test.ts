@@ -24,7 +24,7 @@ const MENU = "system/menu";
 // (each row's input kind as the menu draws it, when every row has the fake renderer's state: a slider is a Slider, with
 //  its own value texts when they are not its numbers; a toggle, a button and a link are the kit's Pressables)
 const INPUT: Record<string, string> = { toggle: "Pressable", choice: "Choice", slider: "Slider", button: "Pressable",
-  link: "Pressable", text: "TextInput" };
+  link: "Pressable", text: "TextInput", keybind: "Keybind" };
 
 /** A line of a tab or page as laid out: a row by its key, or the layout's own entry (a heading, a link, a line). */
 type Line = string | Entry;
@@ -475,7 +475,8 @@ const tagOf = (e: Line): string => typeof e === "string" ? e : "heading" in e ? 
 /** The system mods' settings that are no row of the menu, and why: each looked at when it is added. (A hidden setting,
  *  `hidden = true`, is none: the menu is never handed it, and its manifest refuses it a place.) */
 const NOT_ROWS: Record<string, string> = {};
-/** The kinds the menu has no input for: a keybind is rebound on the Mods tab's Keybinds page, every mod's together. */
+/** The kinds the menu has no input for when they have no place: a mod's keybind is rebound on the Mods tab's Keybinds
+ *  page, every mod's together (a placed one, the Compact menu key, is a row of its own). */
 const NOT_ROW_KINDS = new Set(["keybind"]);
 
 export default {
@@ -530,7 +531,7 @@ export default {
     const on = new Map(PANELS.map((p) => [p.key, new Set(panelOf(p.key).entries.flatMap((e) =>
       typeof e === "string" ? [e] : "link" in e ? [e.link] : "own" in e ? [e.own] : []))]));
     for (const d of decls) {
-      if (d.key in NOT_ROWS || NOT_ROW_KINDS.has(d.kind))
+      if (d.key in NOT_ROWS)
         continue;
       const panel = PANELS.find((p) => p.key === d.page);
       if (!panel || d.page === "mods") {
@@ -2202,5 +2203,24 @@ export default {
       missed(`the ${l.opens} page`);
       await press(game, "@back");
     }
+  },
+
+  "the Compact menu key is a Keybind: the key pressed is bound, Delete clears it, and its default comes back": async (
+    game: Game, assert: Assert) => {
+    await started(game, [{ page: "controls", section: "keyboard_mouse", kind: "keybind", key: "compact_menu_key",
+      label: "Compact menu key", default: "RShift" }]);
+    await showTabOf(game, "controls");
+    const key = () => input(game, "compact_menu_key");
+    assert.equal(key().kind, "Keybind", "a key listened for, not a list of two");
+    assert.equal(key().value, "RShift", "its default");
+    game.ui.change(key(), "F3");
+    await reread(game);
+    assert.equal(key().value, "F3", "any key a binding takes");
+    game.ui.change(key(), "");
+    await reread(game);
+    assert.equal(key().value, "", "Delete while it listens: none");
+    game.ui.reset(key());
+    await reread(game);
+    assert.equal(key().value, "RShift", "Delete on it: its default again");
   },
 };

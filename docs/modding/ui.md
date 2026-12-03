@@ -345,7 +345,7 @@ What each part gives, and where it lives:
   `hints` on any node (`Page` takes it too): `[{ action: "confirm", label: "Change" }, { action: "key", keyName: "R",
   label: "Reset all" }]`, the focused control's nearest `hints` winning. They show first, with the right glyphs or
   key caps for the input's mode; the bar's own hints of other actions follow. `game.ui.hints()` reads them in a test. A floating `Window` has no card, help card or bar.
-  Right Shift (or Right Ctrl, the player's Compact menu key) or a pad's Y makes the menu **compact** (a setting, the Gameplay tab's Compact menu; it stays so the next time): the page in a card a
+  The player's Compact menu key (Right Shift unless they bind another) or a pad's Y makes the menu **compact** (a setting, the Gameplay tab's Compact menu; it stays so the next time): the page in a card a
   quarter of the screen wide and half as high at the bottom left, everything in it at a density of 0.625. A page needs nothing for it: on a
   16:9 screen at the Small and Medium Menu sizes its layout is the full size's, scaled (at Large it is narrower) (`game.ui.nav("compact")` toggles it in a test, `game.ui.menu()` says
   where the cards are, and `game.ui.host(mod, "settings", { width, height })` hosts the page in a window of that size).

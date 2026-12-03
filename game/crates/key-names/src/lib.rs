@@ -50,12 +50,12 @@ pub const NAMED: [Named; 44] = [
     k(0x6D, "Num-", Some("Num -")),
     k(0x6E, "Num.", Some("Num .")),
     k(0x6F, "Num/", Some("Num /")),
-    k(0xA0, "LShift", None),
-    k(0xA1, "RShift", None),
-    k(0xA2, "LCtrl", None),
-    k(0xA3, "RCtrl", None),
-    k(0xA4, "LAlt", None),
-    k(0xA5, "RAlt", None),
+    k(0xA0, "LShift", Some("Left Shift")),
+    k(0xA1, "RShift", Some("Right Shift")),
+    k(0xA2, "LCtrl", Some("Left Ctrl")),
+    k(0xA3, "RCtrl", Some("Right Ctrl")),
+    k(0xA4, "LAlt", Some("Left Alt")),
+    k(0xA5, "RAlt", Some("Right Alt")),
     k(0xBA, ";", Some(";")),
     k(0xBB, "=", Some("=")),
     k(0xBC, ",", Some(",")),
@@ -165,6 +165,7 @@ mod tests {
         }
         assert_eq!(shown(0x02).as_deref(), Some("Right click"));
         assert_eq!(shown(0x63).as_deref(), Some("Num 3"));
-        assert_eq!(shown(0xA0), None);
+        assert_eq!(shown(0xA1).as_deref(), Some("Right Shift"));
+        assert_eq!(shown(0x07), None);
     }
 }

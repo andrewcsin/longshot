@@ -757,6 +757,7 @@ fn held_text(d: &SettingDecl, text: &str) -> Option<String> {
     match options_store::read_values(&one, std::slice::from_ref(d)).remove(d.key.as_ref())? {
         Saved::Int(n) | Saved::Device(n, _) => Some(n.to_string()),
         Saved::Size(w, h) => Some(format!("{w}x{h}")),
+        Saved::Key(vk) => Some(key_names::name(vk).unwrap_or_default()),
     }
 }
 
@@ -1551,6 +1552,7 @@ mod tests {
                 Saved::Int(n) => text.push_str(&format!("{}={n}\n", d.key)),
                 Saved::Device(n, _) if d.native.codec.has_line() => text.push_str(&format!("{}={n}\n", d.key)),
                 Saved::Device(..) => continue,
+                Saved::Key(vk) => text.push_str(&format!("{}={}\n", d.key, key_names::name(*vk).unwrap_or_default())),
             }
             held += 1;
         }

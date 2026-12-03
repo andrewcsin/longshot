@@ -633,7 +633,6 @@
  "Whether the controller plays the game while another window has the focus.": "Czy kontroler steruje grą, gdy aktywne jest inne okno.",
  "Which face button is which. Binding one yourself on the Controls page makes it Custom.": "Który przycisk akcji jest którym. Własne przypisanie na stronie Sterowanie zmienia to na Własne.",
  "Which graphics card the game runs on. Applies after a restart.": "Na której karcie graficznej działa gra. Obowiązuje po restarcie.",
- "Which key makes the menu compact, and full again. On a controller, Y does.": "Który klawisz zmienia menu na kompaktowe i z powrotem na pełne. Na kontrolerze jest to Y.",
  "Which keys open and close this menu. F1 always does; F1 only leaves Insert free for an overlay. With Esc, Esc opens it too, as a PC game's pause menu (open, Esc still goes back a page or closes it).": "Które klawisze otwierają i zamykają to menu. F1 działa zawsze; Tylko F1 zostawia Insert wolny dla nakładki. Z Esc menu otwiera także Esc, jak menu pauzy w grze na PC (gdy menu jest otwarte, Esc nadal cofa o stronę lub je zamyka).",
  "Which lines the FPS counter's Dev level shows, and whether the version and hardware show at every level.": "Które wiersze pokazuje poziom Dev licznika FPS i czy wersja i sprzęt są widoczne na każdym poziomie.",
  "Which of NVIDIA's DLSS networks draws the picture.": "Która z sieci DLSS firmy NVIDIA rysuje obraz.",

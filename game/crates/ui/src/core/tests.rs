@@ -2278,3 +2278,39 @@ fn each_button_prompt_is_as_wide_as_the_cap_it_shows_for_the_keys_and_the_pads_g
     u.tick(&Input::default());
     assert_eq!(w(&u, 2), shift);
 }
+
+#[test]
+fn a_page_opened_by_a_key_or_a_button_shows_its_focus_though_the_pointer_jumped_as_it_opened() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Box", null], ["create", 2, "Pressable", {"onPress": true}],
+        ["insert", 1, 2, 0], ["mount", 1, "settings", null]]));
+    let host = Some(Host {
+        rect: [100.0, 100.0, 900.0, 700.0],
+        mod_id: "test".into(),
+        surface: 1,
+        bar: None,
+        fallback: None,
+        unhosted: None,
+        hint_bar: 0.0,
+        lift: false,
+        action: None,
+        density: 1.0,
+    });
+    let menu = |pointer| Input {
+        flags: flag::MENU_OPEN | flag::HOSTED | flag::POINTER_IN,
+        pointer,
+        host: host.clone(),
+        ..Input::default()
+    };
+    // (in play, the pointer where the game left it; the menu opens by the pad's Home and the host shows the pointer
+    //  elsewhere (moved into the menu's column, or back from hiding): no move of the player's)
+    u.tick(&Input { flags: flag::POINTER_IN, pointer: [40.0, 30.0], ..Input::default() });
+    u.tick(&menu([960.0, 540.0]));
+    assert!(!u.core.pointer_mode(), "opened by a key or a button: the keys' look, its focus ring");
+    u.tick(&menu([960.0, 540.0]));
+    assert_eq!(u.core.focused(), (Some((1, 1)), Some((1, 2))));
+    assert!(!u.core.pointer_mode(), "the focused control shows its focus from the first present");
+    // (a move of the player's after: the pointer's look, as before)
+    u.tick(&menu([1000.0, 600.0]));
+    assert!(u.core.pointer_mode());
+}

@@ -596,6 +596,11 @@ void ui_tick() {
     // (whether the menu is open, read once: it may close on another thread meanwhile, and a tick that saw it open and then
     //  closed asked for its page and cleared the ask it points into, or told UI the menu was open with no page hosted)
     const bool menu_open = menu_is_open();
+    // (the menu opened by the controller's button (Home, a back button), still held: the controller's look, its glyphs
+    //  and its focus, from its first present, not from the first D-pad press)
+    static bool was_open = false;
+    if (menu_open && !was_open && host->pad_raw && host->pad_raw() != 0) pad_last = true;
+    was_open = menu_open;
     // (the menu open over a page of the UI's it hosts: the menu's input is the page's)
     // (or, the menu closed, the debug page open in play: in the middle of the picture, its input the page's)
     std::string debug_now;

@@ -80,7 +80,7 @@ fn rtl_mirrors_a_row_and_its_inline_padding() {
 fn window(u: &mut Ui) {
     u.commit(json!([["create", 1, "Window", {"title": "W", "onClose": true}],
         ["create", 2, "Pressable", {"onPress": true, "onFocus": true}], ["create", 3, "Pressable", {"onPress": true}],
-        ["create", 4, "Slider", {"min": 0, "max": 10, "step": 1, "value": 5, "onChange": true}],
+        ["style", 91, {"size": {"width": 540, "height": 60}}], ["create", 4, "Slider", {"style": 91, "min": 0, "max": 10, "step": 1, "value": 5, "onChange": true}],
         ["style", 1, {"size": {"height": 60}}], ["set", 2, {"style": 1}], ["set", 3, {"style": 1}],
         ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["insert", 1, 4, 0], ["mount", 1, "window", {"focus": true}]]));
 }
@@ -269,7 +269,7 @@ fn the_focused_controls_name_is_its_label_else_its_tabs_shown_title_else_its_foc
 fn a_fields_selection_is_copied_once_and_the_focused_controls_label_and_help_are_said() {
     let mut u = Ui::new();
     u.commit(json!([["create", 1, "Window", {"title": "W"}],
-        ["create", 2, "TextInput", {"value": "hello world", "label": "Name", "help": "Who it is", "onChange": true}],
+        ["style", 91, {"size": {"width": 540, "height": 60}}], ["create", 2, "TextInput", {"style": 91, "value": "hello world", "label": "Name", "help": "Who it is", "onChange": true}],
         ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]));
     u.tick(&Input::default());
     let o = u.core.output();
@@ -1394,11 +1394,11 @@ fn the_pointer_hovers_a_control_and_leaves_it_and_the_focus_stays() {
 /// A dropdown shows up to POPUP_ROWS options at once where they fit, flipping up when there is more room above.
 #[test]
 fn a_dropdown_shows_up_to_eleven_rows_where_they_fit() {
-    let (r, row) = crate::widgets::popup_rect([100.0, 100.0, 500.0, 160.0], 30, [1920.0, 1080.0], 1.0);
+    let (r, row) = crate::widgets::popup_rect([100.0, 100.0, 500.0, 160.0], 30, [0.0, 0.0, 1920.0, 1080.0], 1.0);
     assert!((r[3] - r[1] - 11.0 * row).abs() < 0.5, "eleven rows under it: {r:?}");
-    let (r, _) = crate::widgets::popup_rect([100.0, 900.0, 500.0, 960.0], 30, [1920.0, 1080.0], 1.0);
+    let (r, _) = crate::widgets::popup_rect([100.0, 900.0, 500.0, 960.0], 30, [0.0, 0.0, 1920.0, 1080.0], 1.0);
     assert!(r[3] <= 900.0 && (r[3] - r[1] - 11.0 * row).abs() < 0.5, "near the bottom: above it, eleven rows: {r:?}");
-    let (r, _) = crate::widgets::popup_rect([100.0, 100.0, 500.0, 160.0], 4, [1920.0, 1080.0], 1.0);
+    let (r, _) = crate::widgets::popup_rect([100.0, 100.0, 500.0, 160.0], 4, [0.0, 0.0, 1920.0, 1080.0], 1.0);
     assert!((r[3] - r[1] - 4.0 * row).abs() < 0.5, "a short list: as long as it is");
 }
 
@@ -1408,7 +1408,8 @@ fn a_long_dropdowns_list_has_the_shared_scrollbar_dragged_one_to_one() {
     let mut u = Ui::new();
     let options: Vec<String> = (0..30).map(|i| format!("Option {i}")).collect();
     u.commit(json!([["create", 1, "Window", {"title": "W"}],
-        ["create", 2, "Choice", {"options": options, "value": 0, "onChange": true}],
+        ["style", 90, {"size": {"width": 540, "height": 60}}],
+        ["create", 2, "Choice", {"style": 90, "options": options, "value": 0, "onChange": true}],
         ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]));
     u.tick(&Input::default());
     let r = u.core.hit((1, 2)).unwrap().rect;
@@ -1447,7 +1448,8 @@ fn a_long_dropdowns_list_has_the_shared_scrollbar_dragged_one_to_one() {
 fn a_click_opens_a_choice_as_a_dropdown_and_a_click_on_an_option_chooses_it() {
     let mut u = Ui::new();
     u.commit(json!([["create", 1, "Window", {"title": "W"}],
-        ["create", 2, "Choice", {"options": ["Low", "Medium", "High", "Ultra"], "value": 1, "onChange": true}],
+        ["style", 90, {"size": {"width": 540, "height": 60}}],
+        ["create", 2, "Choice", {"style": 90, "options": ["Low", "Medium", "High", "Ultra"], "value": 1, "onChange": true}],
         ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]));
     u.tick(&Input::default());
     let r = u.core.hit((1, 2)).unwrap().rect;
@@ -1494,7 +1496,8 @@ fn a_click_opens_a_choice_as_a_dropdown_and_a_click_on_an_option_chooses_it() {
 fn a_click_at_the_hosted_pages_top_is_its_rows_and_opens_its_dropdown() {
     let mut u = Ui::new();
     u.commit(json!([["create", 1, "Box", null],
-        ["create", 2, "Choice", {"options": ["A", "B", "C"], "value": 0, "onChange": true}],
+        ["style", 90, {"size": {"width": 540, "height": 60}}],
+        ["create", 2, "Choice", {"style": 90, "options": ["A", "B", "C"], "value": 0, "onChange": true}],
         ["insert", 1, 2, 0], ["mount", 1, "settings", null]]));
     let host = Some(Host {
         rect: [100.0, 100.0, 900.0, 700.0],
@@ -1584,7 +1587,8 @@ fn switching_tabs_moves_no_tab_title_whether_they_fit_tight_or_scroll() {
 /// A Choice with the focus, in a window: (its Choice is node 2, value 1 of 8).
 fn choice(u: &mut Ui) {
     u.commit(json!([["create", 1, "Window", {"title": "W"}],
-        ["create", 2, "Choice", {"options": ["A", "B", "C", "D", "E", "F", "G", "H"], "value": 1, "onChange": true}],
+        ["style", 90, {"size": {"width": 540, "height": 60}}],
+        ["create", 2, "Choice", {"style": 90, "options": ["A", "B", "C", "D", "E", "F", "G", "H"], "value": 1, "onChange": true}],
         ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]));
     u.tick(&Input::default());
     u.tick(&Input::default());
@@ -1765,7 +1769,7 @@ fn is_compact(u: &mut Ui) -> bool {
 fn the_compact_key_toggles_the_hosted_menu_but_not_while_typing_or_binding() {
     let mut u = Ui::new();
     u.commit(json!([["style", 1, {"flexDirection": "column"}], ["create", 1, "Box", {"style": 1}],
-        ["create", 2, "TextInput", {"onChange": true}], ["create", 3, "Keybind", {"onChange": true}], ["insert", 1, 2, 0], ["insert", 1, 3, 0],
+        ["style", 91, {"size": {"width": 540, "height": 60}}], ["create", 2, "TextInput", {"style": 91, "onChange": true}], ["create", 3, "Keybind", {"style": 91, "onChange": true}], ["insert", 1, 2, 0], ["insert", 1, 3, 0],
         ["mount", 1, "settings", null]]));
     u.tick(&Input { nav: navb::COMPACT, ..Input::default() });
     assert!(!is_compact(&mut u), "no menu: nothing");
@@ -1836,7 +1840,7 @@ fn a_hosted_pages_density_scales_it_eased_with_one_layout() {
 #[test]
 fn compact_is_not_toggled_while_the_pointer_holds_a_slider() {
     let mut u = Ui::new();
-    u.commit(json!([["create", 1, "Box", null], ["style", 1, {"size": {"width": 400}}],
+    u.commit(json!([["create", 1, "Box", null], ["style", 1, {"size": {"width": 400, "height": 60}}],
         ["create", 2, "Slider", {"style": 1, "min": 0, "max": 10, "value": 5, "onChange": true}], ["insert", 1, 2, 0],
         ["mount", 1, "settings", null]]));
     u.tick(&menu_input(false, 0));
@@ -2258,7 +2262,7 @@ fn a_drift_with_no_since_starts_when_the_node_first_drifts() {
 #[test]
 fn a_listening_keybind_takes_modifiers_and_mouse_buttons_and_delete_clears_it() {
     let mut u = Ui::new();
-    u.commit(json!([["create", 1, "Window", {"title": "W"}], ["create", 2, "Keybind", {"onChange": true}],
+    u.commit(json!([["create", 1, "Window", {"title": "W"}], ["style", 91, {"size": {"width": 540, "height": 60}}], ["create", 2, "Keybind", {"style": 91, "onChange": true}],
         ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]));
     u.tick(&Input::default());
     let listen = |u: &mut Ui| {
@@ -2350,4 +2354,168 @@ fn a_page_opened_by_a_key_or_a_button_shows_its_focus_though_the_pointer_jumped_
     // (a move of the player's after: the pointer's look, as before)
     u.tick(&menu([1000.0, 600.0]));
     assert!(u.core.pointer_mode());
+}
+
+#[test]
+fn a_keys_block_is_the_keys_and_the_pads_mode_and_a_switch_lays_out_every_root_that_has_one() {
+    let mut u = Ui::new();
+    u.commit(json!([["style", 1, {"size": {"width": 540, "height": 60}}],
+        ["style", 2, {"size": {"width": 10, "height": 10}, "keys": {"size": {"width": 20, "height": 10}}}],
+        ["create", 1, "Window", {"title": "W"}],
+        ["create", 2, "Choice", {"style": 1, "options": ["A", "B"], "value": 0, "onChange": true}],
+        ["create", 3, "Box", {"style": 2, "onLayout": true}], ["create", 4, "Box", {}],
+        ["insert", 1, 2, 0], ["insert", 4, 3, 0], ["mount", 1, "window", {"focus": true}], ["mount", 4, "hud", null]]));
+    let size = |u: &mut Ui| {
+        u.core.take_events().iter().rev().find_map(|e| match e.payload {
+            Payload::Size(w, _) if e.kind == Ev::Layout => Some(w),
+            _ => None,
+        })
+    };
+    u.tick(&Input { pointer: [5.0, 5.0], flags: flag::POINTER_IN, ..Input::default() });
+    u.tick(&Input { pointer: [50.0, 50.0], flags: flag::POINTER_IN, ..Input::default() });
+    let _ = size(&mut u);
+    u.tick(&Input { nav: navb::DOWN, ..Input::default() });
+    assert_eq!(size(&mut u), Some(20.0), "the keys' look");
+    u.tick(&Input { pointer: [400.0, 400.0], flags: flag::POINTER_IN, ..Input::default() });
+    assert_eq!(size(&mut u), Some(10.0), "the pointer's look");
+}
+
+#[test]
+fn a_choices_children_take_its_states() {
+    let mut u = Ui::new();
+    u.commit(json!([["style", 1, {"size": {"width": 540, "height": 60}}],
+        ["style", 2, {"size": {"width": 10, "height": 10}, "disabled": {"size": {"width": 30, "height": 10}}}],
+        ["create", 1, "Window", {"title": "W"}],
+        ["create", 2, "Choice", {"style": 1, "options": ["A"], "value": 0, "disabled": true}],
+        ["create", 3, "Box", {"style": 2, "onLayout": true}],
+        ["insert", 1, 2, 0], ["insert", 2, 3, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    assert!(u.core.take_events().iter().any(|e| e.kind == Ev::Layout && e.payload == Payload::Size(30.0, 10.0)));
+}
+
+#[test]
+fn a_sliders_parts_are_its_look_its_fill_its_values_share_and_a_drag_maps_onto_its_track() {
+    let mut u = Ui::new();
+    u.commit(json!([["style", 1, {"size": {"width": 540, "height": 60}, "flexDirection": "row", "padding": {"left": 70}}],
+        ["style", 2, {"size": {"width": 400, "height": 12}, "flexDirection": "row"}], ["style", 3, {"size": {"height": 12}}],
+        ["create", 1, "Window", {"title": "W"}],
+        ["create", 2, "Slider", {"style": 1, "min": 0, "max": 100, "value": 25, "onChange": true}],
+        ["create", 3, "Box", {"style": 2, "part": "track"}], ["create", 4, "Box", {"style": 3, "part": "fill", "onLayout": true}],
+        ["insert", 1, 2, 0], ["insert", 2, 3, 0], ["insert", 3, 4, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    let widths = |u: &mut Ui| {
+        u.core
+            .take_events()
+            .iter()
+            .filter_map(|e| match e.payload {
+                Payload::Size(w, _) if e.kind == Ev::Layout && e.node == 4 => Some(w),
+                _ => None,
+            })
+            .next_back()
+    };
+    assert_eq!(widths(&mut u), Some(100.0), "the fill: a quarter of its track");
+    // (a click three quarters along the track, wherever the Slider's own box is: its value from the track)
+    let m = u.core.middle_of((1, 2)).unwrap();
+    let track_left = m[0] - 270.0 + 70.0;
+    let at = [track_left + 300.0, m[1]];
+    u.tick(&Input { pointer: at, flags: flag::POINTER_IN, ..Input::default() });
+    u.tick(&Input {
+        pointer: at,
+        pressed: button::LEFT,
+        buttons: button::LEFT,
+        flags: flag::POINTER_IN,
+        ..Input::default()
+    });
+    let e = u.core.take_events();
+    let v = e.iter().find_map(|e| match e.payload {
+        Payload::Number(v) if e.kind == Ev::Change => Some(v),
+        _ => None,
+    });
+    assert!(v.is_some_and(|v| (v - 75.0).abs() < 1.5), "{v:?}");
+}
+
+#[test]
+fn a_box_that_asks_hears_the_help_of_the_control_the_player_is_at_in_its_root() {
+    let mut u = Ui::new();
+    u.commit(json!([["style", 1, {"size": {"width": 300, "height": 60}}],
+        ["create", 1, "Window", {"title": "W"}],
+        ["create", 2, "Pressable", {"style": 1, "label": "First", "help": "Does one thing.", "onPress": true}],
+        ["create", 3, "Pressable", {"style": 1, "label": "Second", "onPress": true}],
+        ["create", 4, "Box", {"onHelp": true}],
+        ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["insert", 1, 4, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    let helps = |u: &mut Ui| {
+        u.core
+            .take_events()
+            .into_iter()
+            .filter(|e| e.kind == Ev::Help && e.node == 4)
+            .map(|e| e.payload)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(helps(&mut u), vec![Payload::Help("First".into(), "Does one thing.".into())], "the first control's");
+    u.tick(&Input { nav: navb::DOWN, ..Input::default() });
+    assert_eq!(helps(&mut u), vec![Payload::Help("Second".into(), String::new())], "the next's, with no help");
+    u.tick(&Input { nav: navb::DOWN, ..Input::default() });
+    assert!(helps(&mut u).is_empty(), "no change, nothing told");
+    // (with the pointer: the control under it, the focus left where it was)
+    let first = u.core.middle_of((1, 2)).unwrap();
+    let over = Input { pointer: first, flags: flag::POINTER_IN, ..Input::default() };
+    u.tick(&Input { pointer: [first[0] + 40.0, first[1]], flags: flag::POINTER_IN, ..Input::default() });
+    u.tick(&over);
+    assert_eq!(helps(&mut u).last(), Some(&Payload::Help("First".into(), "Does one thing.".into())), "the pointer's");
+}
+
+#[test]
+fn a_hosted_pages_dropdown_stays_in_its_card_above_the_hint_bar_with_the_pointer_and_the_keys() {
+    // (a page's card full (the top 100 to 1000) and compact (the bottom half, 540 to 1000), its hint bar 80 high; a
+    //  Choice at the card's bottom, its list of 6 too long to fit under it)
+    for (card, compact) in [([100.0, 100.0, 900.0, 1000.0], false), ([20.0, 540.0, 500.0, 1000.0], true)] {
+        for keys in [false, true] {
+            let mut u = Ui::new();
+            u.commit(json!([["style", 1, {"flexDirection": "column", "size": {"height": "100%"},
+                    "justifyContent": "end"}],
+                ["create", 1, "Box", {"style": 1}],
+                ["style", 90, {"size": {"width": 400, "height": 60}}],
+                ["create", 2, "Choice", {"style": 90, "options": ["A", "B", "C", "D", "E", "F"], "value": 0,
+                    "onChange": true}],
+                ["insert", 1, 2, 0], ["mount", 1, "settings", null]]));
+            let host = Some(Host {
+                rect: card,
+                mod_id: "test".into(),
+                surface: 1,
+                bar: None,
+                fallback: None,
+                unhosted: None,
+                hint_bar: 80.0,
+                lift: false,
+                action: None,
+                density: 1.0,
+            });
+            let at = |p: [f32; 2], nav: u32, pressed, released| Input {
+                flags: flag::MENU_OPEN | flag::HOSTED | if keys { 0 } else { flag::POINTER_IN },
+                pointer: p,
+                nav,
+                pressed,
+                released,
+                host: host.clone(),
+                ..Input::default()
+            };
+            for _ in 0..30 {
+                u.tick(&at([0.0, 0.0], 0, 0, 0));
+            }
+            let r = u.core.hit((1, 2)).unwrap().rect;
+            if keys {
+                u.tick(&at([0.0, 0.0], navb::CONFIRM, 0, 0));
+            } else {
+                let m = [(r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5];
+                u.tick(&at(m, 0, 0, 0));
+                u.tick(&at(m, 0, button::LEFT, 0));
+                u.tick(&at(m, 0, 0, button::LEFT));
+            }
+            let (_, list, _) = u.core.dropdown().expect("open");
+            let what = format!("compact {compact}, keys {keys}: {list:?}, its control {r:?}");
+            assert!(list[3] <= r[1], "over its control, where there is room: {what}");
+            assert!(list[1] >= card[1] && list[3] <= card[3] - 80.0, "inside its card, above the bar: {what}");
+        }
+    }
 }

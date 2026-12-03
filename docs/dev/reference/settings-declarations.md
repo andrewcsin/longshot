@@ -164,9 +164,9 @@ ready so one at a time after the one shown, and stay drawn, the menu closed too,
 rows in one `rows` call through `longshot/settings-host/store` (`useDecls`) and keeps them for the generation: the game
 pushes a row it read when it changes (`rowsChanged`) and the status with `changed`, so an open menu nothing changes
 costs nothing a frame. Each line draws its own row (`useRow`), so only a changed row's line is drawn again. It draws `Tabs` of the tabs, a
-`Section` for each heading, and for each row a `Toggle`, `Choice`, `Slider`, `Button`, `TextInput` or `Text`; a slider
+`Section` for each heading, and for each row a `Checkbox`, `Choice`, `Slider`, `Button`, `TextInput` or `Text`; a slider
 whose values are words (Native, Auto) is a `Choice`, and a choice with a `verb` a `Choice` and a `Button` on one line; a
-binding is a line of `Choice`s, `Keybind`s, a `Toggle` and a Reset button. A row with a `confirm` asks first; the
+binding is a line of `Choice`s, `Keybind`s, a `Checkbox` and a Reset button. A row with a `confirm` asks first; the
 dialogs' titles and buttons are the mod's (`view.ts` `DIALOG_WORDS`, `SWAP_WORDS`). The Mods tab's body is a `Slot`
 named `mods`.
 
@@ -184,7 +184,7 @@ question, the bindings and the menu's CPU cost (`menu cost:` in the log).
   permissions, Stopped, Failed, Not loaded, Cannot run, "On, unsafe"; those the player acts on in `$warn`), the
   cheats of no mod, Commands and HUD layout, and in a safe start a line saying so.
 - **A mod's page**: its switch, its code's warning and Accept, its permissions, settings and cheats, its own settings
-  page in place (`ModPage`), its screen effects (each a `Toggle` of the player's switch, from `renderer_effects`), Open
+  page in place (`ModPage`), its screen effects (each a `Checkbox` of the player's switch, from `renderer_effects`), Open
   debug page, About, Start again and Move.
 - **Keybinds**, **Commands**, **HUD layout**, and **the permission prompt** over every page while one waits.
 

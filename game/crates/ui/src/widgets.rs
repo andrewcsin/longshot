@@ -120,24 +120,25 @@ pub const POPUP_ROW: f32 = 48.0;
 /// down, at most these).
 pub const POPUP_ROWS: usize = 11;
 
-/// Where a dropdown of `n` options for a control at `at` (target px) goes on a screen `screen` (target px wide and
-/// high), `s` target px per virtual px: its box (under the control, or over it when there is more room above and too
-/// little below), kept inside the screen, and its row height (target px).
+/// Where a dropdown of `n` options for a control at `at` (target px) goes in the room it may take, `room` (target px:
+/// left, top, right, bottom; the screen, or the hosted page's above the host's hint bar), `s` target px per virtual
+/// px: its box under the control when its list fits there, else over it when it fits there, else on the side with
+/// more room, scrolling; kept inside the room; and its row height (target px).
 #[must_use]
-pub fn popup_rect(at: [f32; 4], n: usize, screen: [f32; 2], s: f32) -> ([f32; 4], f32) {
+pub fn popup_rect(at: [f32; 4], n: usize, room: [f32; 4], s: f32) -> ([f32; 4], f32) {
     let row = POPUP_ROW * s;
     let margin = 8.0 * s;
     #[allow(clippy::cast_precision_loss)]
     let want = n.clamp(1, POPUP_ROWS) as f32 * row;
     let gap = POPUP_GAP * s;
-    let below = screen[1] - margin - (at[3] + gap);
-    let above = at[1] - gap - margin;
-    let up = below < want.min(3.0 * row) && above > below;
-    let room = if up { above } else { below }.max(row);
-    let h = want.min(room);
+    let below = room[3] - margin - (at[3] + gap);
+    let above = at[1] - gap - (room[1] + margin);
+    let up = below < want && above > below;
+    let space = if up { above } else { below }.max(row);
+    let h = want.min(space);
     let y0 = if up { at[1] - gap - h } else { at[3] + gap };
-    let w = (at[2] - at[0]).min(screen[0] - 2.0 * margin);
-    let x0 = at[0].clamp(margin, (screen[0] - margin - w).max(margin));
+    let w = (at[2] - at[0]).min(room[2] - room[0] - 2.0 * margin);
+    let x0 = at[0].clamp(room[0] + margin, (room[2] - margin - w).max(room[0] + margin));
     ([x0, y0, x0 + w, y0 + h], row)
 }
 
@@ -287,8 +288,8 @@ mod tests {
     }
 
     #[test]
-    fn a_dropdown_opens_under_its_control_or_over_it_near_the_bottom() {
-        let screen = [1920.0, 1080.0];
+    fn a_dropdown_opens_where_it_has_room_and_scrolls_when_neither_side_fits() {
+        let screen = [0.0, 0.0, 1920.0, 1080.0];
         let (r, row) = popup_rect([100.0, 100.0, 640.0, 160.0], 3, screen, 1.0);
         assert_eq!(row, POPUP_ROW);
         assert!(r[1] >= 160.0 && (r[3] - r[1] - 3.0 * row).abs() < 1e-3, "under it, three rows: {r:?}");
@@ -300,6 +301,18 @@ mod tests {
         // (kept inside the screen's edge)
         let (r, _) = popup_rect([1700.0, 100.0, 2240.0, 160.0], 3, screen, 1.0);
         assert!(r[2] <= 1920.0);
+        // (the compact menu's page: the room above its hint bar, 540 to 1000; a Choice in its lower half opens up when
+        //  its list fits above and not below, never under the bar)
+        let page = [0.0, 540.0, 960.0, 1000.0];
+        let (r, _) = popup_rect([20.0, 860.0, 560.0, 920.0], 4, page, 1.0);
+        assert!(r[3] <= 860.0 && r[1] >= 540.0 && (r[3] - r[1] - 4.0 * POPUP_ROW).abs() < 1e-3, "up, whole: {r:?}");
+        // (near its top: down)
+        let (r, _) = popup_rect([20.0, 560.0, 560.0, 620.0], 4, page, 1.0);
+        assert!(r[1] >= 620.0 && r[3] <= 1000.0, "down: {r:?}");
+        // (too long for either side: the side with more room, scrolled, inside the page)
+        let (r, _) = popup_rect([20.0, 700.0, 560.0, 760.0], 20, page, 1.0);
+        assert!(r[1] >= 540.0 && r[3] <= 1000.0 && r[3] - r[1] < 20.0 * POPUP_ROW, "inside, scrolling: {r:?}");
+        assert!(r[1] >= 760.0, "below, where there is more room: {r:?}");
         assert_eq!(popup_row_at([0.0, 0.0, 100.0, 96.0], 48.0, 0.0, 5, [10.0, 50.0]), Some(1));
         assert_eq!(popup_row_at([0.0, 0.0, 100.0, 96.0], 48.0, 48.0, 5, [10.0, 50.0]), Some(2));
         assert_eq!(popup_row_at([0.0, 0.0, 100.0, 96.0], 48.0, 0.0, 5, [10.0, 120.0]), None);

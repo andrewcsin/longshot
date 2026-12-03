@@ -1,9 +1,9 @@
 // A page's rows, each drawn as the game declares it (longshot/settings-host), from the store's rows
 // (longshot/settings-host/store): a line reads its own row (useRow) and is drawn again only when that row changes.
 
-import { Choice, Keybind, Slider, Text, TextInput, memo } from "longshot/ui";
+import { Text, memo } from "longshot/ui";
 import type { StyleRef, UiNode } from "longshot/ui";
-import { Button, Checkbox, Column, Field, Link, Note, Progress, Row, Section, Toggle } from "longshot/ui/kit";
+import { Button, Checkbox, Choice, Column, Field, Keybind, Link, Note, Progress, Row, Section, Slider, TextInput } from "longshot/ui/kit";
 import * as host from "longshot/settings-host";
 import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
 import { keptRow, useRow, useStatus, useStatusOf } from "longshot/settings-host/store";
@@ -196,7 +196,7 @@ function SettingLineOf(props: RowProps): UiNode {
   const disabled = s.fixed || s.locked !== "";
   switch (d.kind) {
     case "toggle":
-      return <Toggle label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.value !== 0}
+      return <Checkbox label={d.label} focusKey={d.key} help={help} disabled={disabled} value={s.value !== 0}
         onReset={() => set(d, d.default)}
         onChange={(on) => {
           if (on && d.confirm)

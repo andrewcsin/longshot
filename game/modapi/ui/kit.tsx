@@ -7,10 +7,19 @@
 // a mod restyles a control by giving its own style after the kit's (style={[mine]} is added after the kit's own).
 
 import {
-  Box, Choice, Icon, Keybind, Pressable, Scroll, Slider, Text, TextInput, settingSpec, styles, useEffect, useRef, useSetting,
-  useState,
+  Box, ChoiceBase, Icon, KeybindBase, Pressable, Scroll, SliderBase, TabsBase, Text, TextInputBase, settingSpec, styles,
+  memo, useEffect, useRef, useSetting, useState,
 } from "longshot/ui";
-import type { Hint, StyleRef, UiNode } from "longshot/ui";
+import type { Hint, InputProps, StyleRef, UiNode } from "longshot/ui";
+
+/** Every input's well: sunken, a fine edge, the room it is given across; dimmed while disabled, as a Button is */
+const WELL = {
+  flexDirection: "row", alignItems: "center", size: { width: "100%" }, minSize: { width: 0, height: "$row" },
+  background: "$surfaceSunken", border: 2, borderColor: "$border", borderRadius: "$radius", color: "$ink",
+  hover: { borderColor: "$focus" },
+  focus: { borderColor: "$focus" },
+  disabled: { opacity: 0.45 },
+} as const;
 
 const s = styles({
   row: { flexDirection: "row", alignItems: "center", gap: "$space.3" },
@@ -24,7 +33,7 @@ const s = styles({
   },
   card: {
     flexDirection: "column", gap: "$space.3", padding: "$space.4", background: "$surfaceRaised", borderRadius: "$radius",
-    boxShadow: { x: 0, y: 4, blur: 12, spread: 0, color: "#00000060" },
+    boxShadow: { x: 0, y: 4, blur: 12, spread: 0, color: "$shadow" },
   },
   // (a card over the live game, as the Insert menu's: partly clear, the launcher's corners; compact: clearer)
   cardOver: {
@@ -42,7 +51,7 @@ const s = styles({
   // (a collapsible section's title row: its title, its chevron floated to the row's end, both in the row's middle; lit
   //  as every row with the keys and the pad, its fill alone under the pointer)
   sectionHead: {
-    flexDirection: "row", alignItems: "center", justifyContent: "spaceBetween", border: 2, borderColor: "#00000000",
+    flexDirection: "row", alignItems: "center", justifyContent: "spaceBetween", border: 2, borderColor: "transparent",
     borderRadius: "$radius", minSize: { height: 40 }, padding: { right: 12 },
     hover: { background: "$hover" },
     focus: { background: "$hover" },
@@ -50,7 +59,7 @@ const s = styles({
   sectionTitleIn: { padding: { left: 12, bottom: 0 }, flexGrow: 1 },
   // (what a section holds, said on its title row: seen while it is shut)
   sectionValue: { color: "$muted", fontSize: "$text.small", flexShrink: 1, minSize: { width: 0 }, margin: { right: "$space.3" } },
-  sectionChevron: { color: "$muted", fontSize: 22, flexShrink: 0, transition: { rotate: { duration: 0.18, easing: "ease-out" } } },
+  sectionChevron: { color: "$muted", fontSize: "$icon", flexShrink: 0, transition: { rotate: { duration: 0.18, easing: "ease-out" } } },
   sectionChevronShut: { rotate: -90 },
   // (its rows: down, at their own height inside the part that eases open and shut)
   sectionRows: { flexDirection: "column", gap: "$space.2", flexShrink: 0 },
@@ -100,7 +109,7 @@ const s = styles({
   fact: { flexDirection: "row", alignItems: "start", gap: "$space.4", padding: { left: 14, right: 14 } },
   factLabel: { size: { width: "34%" }, flexShrink: 0, color: "$muted" },
   factValue: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 } },
-  chevron: { color: "$muted", fontSize: 24, flexShrink: 0 },
+  chevron: { color: "$muted", fontSize: "$icon", flexShrink: 0 },
   badge: {
     flexDirection: "row", alignItems: "center", borderRadius: "$radius.pill", background: "$surfaceSunken",
     padding: { left: "$space.2", right: "$space.2", top: "$space.1", bottom: "$space.1" },
@@ -140,16 +149,60 @@ const s = styles({
     border: 2, borderColor: "$border", background: "$surfaceSunken",
     hover: { borderColor: "$muted", background: "$selected" },
     selected: { borderColor: "$good", background: "$good" },
-    disabled: { opacity: 0.5 },
+    disabled: { opacity: 0.45 },
   },
   // (always there, shown when on: a change of the value restyles it, nothing created or removed)
-  checkMark: { color: "$accentInk", fontSize: 24, opacity: 0, selected: { opacity: 1 } },
+  checkMark: { color: "$accentInk", fontSize: "$icon", opacity: 0, selected: { opacity: 1 } },
+  // (a Choice: the inputs' well (the engine lights its edge with the focus's or the pointer's highlight). The pointer's
+  //  look is a dropdown: its value from the start, one chevron (down) at the end; the keys' and the pad's (`keys`): an
+  //  arrow at each end in a square as tall as the well, the value centred between them. Each square sits over the
+  //  well's 2 px edge, so it is the well's height across)
+  //  It takes the room it is given: all of its row's, shared with the controls beside it
+  well: WELL,
+  choiceEnd: {
+    alignSelf: "stretch", alignItems: "center", justifyContent: "center", flexShrink: 0, size: { width: "$row" },
+    margin: { right: -2 },
+  },
+  choiceBack: { display: "none", margin: { left: -2, right: 0 }, keys: { display: "flex" } },
+  choiceMark: { color: "$sand", fontSize: "$icon" },
+  choiceNext: { display: "none", keys: { display: "flex" } },
+  choiceOpen: { keys: { display: "none" } },
+  choiceValue: {
+    flexGrow: 1, flexShrink: 1, minSize: { width: 0 }, textWrapMode: "noWrap", padding: { left: 14 },
+    keys: { padding: { left: 0 }, textAlign: "center" },
+  },
+  // (a Slider: its track from 24 px in to where its value's text starts, the text at its end; the fill its value's
+  //  share of the track (the engine sizes it, as dragged), the thumb a disc on its end, over it on either side)
+  slider: { ...WELL, gap: "$space.5", padding: { left: 22, right: 22 } },
+  sliderTrack: {
+    flexGrow: 7, flexBasis: 0, flexDirection: "row", alignItems: "center", size: { height: 12 }, background: "$border",
+    borderRadius: 6,
+  },
+  sliderFill: {
+    flexDirection: "row", alignItems: "center", justifyContent: "end", flexShrink: 0, size: { height: "100%" },
+    background: "$accent", borderRadius: 6,
+  },
+  sliderThumbAt: { alignItems: "center", justifyContent: "center", flexShrink: 0, size: { width: 0, height: 0 } },
+  sliderThumb: { flexShrink: 0, size: { width: 26, height: 26 }, borderRadius: 13, background: "$accent" },
+  sliderValue: { flexGrow: 3, flexBasis: 0, minSize: { width: 0 }, textAlign: "end", textWrapMode: "noWrap" },
+  // (a HelpLine: from where the rows' labels start, its label over its help)
+  helpLine: { flexDirection: "column", gap: "$space.1", padding: { left: 14, right: 14 }, minSize: { height: "$row" } },
+  helpLabel: { color: "$inkBright", fontWeight: "bold" },
+  helpMuted: { color: "$muted", fontSize: "$text.small" },
+  // (a multiline TextInput: three rows tall)
+  wellTall: { ...WELL, minSize: { width: 0, height: 180 } },
+  // (a Keybind: its key's name bold in the middle; while it waits for a key (selected), "Press a key" in the accent)
+  keybind: { ...WELL, justifyContent: "center" },
+  keyName: { fontWeight: "bold", textWrapMode: "noWrap", selected: { display: "none" } },
+  keyWait: {
+    display: "none", fontWeight: "bold", color: "$accent", textWrapMode: "noWrap", selected: { display: "flex" },
+  },
   // (a row: its label and its control; in the keys' and the pad's mode the focus lights it whole (focusRow))
   field: {
     flexDirection: "row", alignItems: "center", gap: "$space.4", minSize: { height: "$row" },
     // (no room after the control: it ends at the row's edge as it meets its top and bottom, so the focus's highlight
     //  on the row hugs it there; the label's room is at the start)
-    padding: { left: "$space.3" }, border: 2, borderColor: "#00000000", borderRadius: "$radius",
+    padding: { left: "$space.3" }, border: 2, borderColor: "transparent", borderRadius: "$radius",
   },
   // (a row that is itself the control (a labelled checkbox): the pointer shows by its fill, no edge (focusRow on it))
   fieldPress: { hover: { background: "$hover" } },
@@ -507,8 +560,99 @@ export function Checkbox(p: {
   );
 }
 
-/** The same as Checkbox (its old name: the kit's on and off is a checkbox now) */
-export const Toggle = Checkbox;
+/** One of `options`, by its index `value` (-1: none); onChange(index) as the player picks. With the keys and the pad
+ *  Left and Right step through them (round at the ends) and A opens the list; with the pointer it is a dropdown. Its
+ *  look is the kit's, over longshot/ui's ChoiceBase (its behaviour and its list over everything) */
+export function Choice(p: InputProps & { options: readonly string[]; value: number;
+  onChange?: (index: number) => void }): UiNode {
+  return (
+    <ChoiceBase {...p} style={withStyle(s.well, p.style)}><ChoiceFace text={p.options[p.value] ?? ""} /></ChoiceBase>
+  );
+}
+
+// (the controls' insides, drawn again only when what they show changes: a page of rows drawn again costs their Bases)
+const ChoiceFace = memo(function ChoiceFace(p: { text: string }): UiNode {
+  return (
+    <>
+      <Box style={[s.choiceEnd, s.choiceBack]}><Icon name="chevron-left" style={s.choiceMark} /></Box>
+      <Text style={s.choiceValue} maxLines={1}>{p.text}</Text>
+      <Box style={s.choiceEnd}>
+        <Icon name="chevron-right" style={[s.choiceMark, s.choiceNext]} />
+        <Icon name="chevron-down" style={[s.choiceMark, s.choiceOpen]} />
+      </Box>
+    </>
+  );
+});
+
+const SliderFace = memo(function SliderFace(p: { text: boolean }): UiNode {
+  return (
+    <>
+      <Box style={s.sliderTrack} part="track">
+        <Box style={s.sliderFill} part="fill">
+          <Box style={s.sliderThumbAt}><Box style={s.sliderThumb} /></Box>
+        </Box>
+      </Box>
+      {p.text ? <Text style={s.sliderValue} part="value" maxLines={1}>{""}</Text> : null}
+    </>
+  );
+});
+
+const KeybindFace = memo(function KeybindFace(p: { name: string }): UiNode {
+  return (
+    <>
+      <Text style={s.keyName} maxLines={1}>{p.name}</Text>
+      <Text style={s.keyWait} maxLines={1}>Press a key</Text>
+    </>
+  );
+});
+
+/** A number along a track, its value at its end: its own text of the step (`options`), or the number (times
+ *  `displayScale`) and its `unit`. Left and Right step it; the pointer drags its thumb or clicks along the track
+ *  (`commitOnRelease`: onChange once, as the drag ends). Its look is the kit's, over longshot/ui's SliderBase */
+export function Slider(p: InputProps & { value: number; min: number; max: number; step?: number; unit?: string;
+  displayScale?: number; options?: readonly string[]; commitOnRelease?: boolean; onChange?: (value: number) => void }):
+  UiNode {
+  const text = (p.options !== undefined && p.options.length > 0) || p.unit !== undefined;
+  return (
+    <SliderBase {...p} style={withStyle(s.slider, p.style)}><SliderFace text={text} /></SliderBase>
+  );
+}
+
+/** A key (or with `pad`, a controller's button) the player binds: its name; A or a click waits for the next key
+ *  ("Press a key"), Delete clears it. Its look is the kit's, over longshot/ui's KeybindBase */
+export function Keybind(p: InputProps & { value: string; pad?: boolean; onChange?: (key: string) => void }): UiNode {
+  return (
+    <KeybindBase {...p} style={withStyle(s.keybind, p.style)}><KeybindFace name={p.value === "" ? "-" : p.value} /></KeybindBase>
+  );
+}
+
+/** A text field: typed in the engine (the input method's too), onChange as it is typed, onSubmit on Enter; `multiline`
+ *  three rows high. Its well is the kit's; its text, caret and selection the engine's (TextInputBase) */
+export function TextInput(p: InputProps & { value: string; placeholder?: string; maxLength?: number;
+  multiline?: boolean; onChange?: (text: string) => void; onSubmit?: (text: string) => void }): UiNode {
+  return <TextInputBase {...p} style={withStyle(p.multiline ? s.wellTall : s.well, p.style)} />;
+}
+
+/** Tabs (longshot/ui's TabsBase: its look is still the engine's) */
+export const Tabs = TabsBase;
+
+/** The help of the control the player is at in its window (the focused one, or the one under the pointer): its label
+ *  bold, its help muted under it, as the Insert menu's help card shows them for a hosted page (that card is the host's,
+ *  drawn beside the page it hosts); `placeholder` while none has help */
+export function HelpLine(p: { placeholder?: string; style?: StyleRef }): UiNode {
+  const [at, setAt] = useState({ label: "", help: "" });
+  const none = at.help === "";
+  return (
+    <Box style={withStyle(s.helpLine, p.style)} onHelp={setAt}>
+      {none ? <Text style={s.helpMuted}>{p.placeholder ?? ""}</Text> : (
+        <>
+          <Text style={s.helpLabel} maxLines={1}>{at.label}</Text>
+          <Text style={s.helpMuted}>{at.help}</Text>
+        </>
+      )}
+    </Box>
+  );
+}
 
 /** A labelled row: the label at the start, the control at the end, the menu's row height. With no label, its control
  *  spans the row: from where the other rows' labels start to where their controls end */
@@ -527,7 +671,7 @@ export function Field(p: { label?: string; style?: StyleRef; compact?: boolean; 
 type Kept = boolean | number | string | { key: string | null; pad: string | null } | null;
 
 /** One of the mod's declared settings (its manifest's "settings", by id) as its standard row, bound to its value as
- *  useSetting binds it: a toggle a Toggle, a choice a Choice, a slider a Slider, a keybind a Keybind; a number, a text
+ *  useSetting binds it: a toggle a Checkbox, a choice a Choice, a slider a Slider, a keybind a Keybind; a number, a text
  *  and a colour a TextInput whose Enter sets it */
 export function SettingRow(p: { id: string; style?: StyleRef }): UiNode {
   const spec = settingSpec(p.id);
@@ -556,7 +700,7 @@ export function SettingRow(p: { id: string; style?: StyleRef }): UiNode {
   );
   switch (spec.type) {
     case "toggle":
-      return <Toggle label={spec.label} help={help} value={value === true} onChange={(v) => set(v)} style={p.style} />;
+      return <Checkbox label={spec.label} help={help} value={value === true} onChange={(v) => set(v)} style={p.style} />;
     case "choice":
       return (
         <Field label={spec.label} style={p.style}>

@@ -436,6 +436,13 @@ impl FakeUi {
                 let (n, last) = with(|g| g.batches.get(id).cloned()).unwrap_or((0, J::Null));
                 Ok(json!({ "count": n, "last": last }))
             }
+            "theme" => {
+                // (the player's Menu theme: 0 Modern dark, 1 Classic, 2 Modern blue; drawn so from the next present)
+                let n = a.as_i64().and_then(|n| i32::try_from(n).ok()).filter(|n| (0..3).contains(n));
+                let n = n.ok_or("game.ui.theme(n): 0 Modern dark, 1 Classic or 2 Modern blue")?;
+                with(|g| g.core.apply(Msg::Theme(n)));
+                Ok(J::Null)
+            }
             "snapshot" => {
                 let png = with(|g| g.picture.as_ref().map(Picture::png).unwrap_or_default());
                 // (its bytes, which fake.js makes a Uint8Array: what the guide and the tests read)

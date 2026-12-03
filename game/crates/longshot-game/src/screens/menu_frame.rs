@@ -472,7 +472,7 @@ fn build(f: &FrameIn) -> Built {
             p,
             "ButtonPrompt",
             &format!(
-                "\"fontSize\":{:.1},\"fontWeight\":\"bold\",\"color\":\"#000000\",\"background\":\"$sand\",\"borderRadius\":\"$radius\",\"size\":{{\"height\":{h:.1}}},\"minSize\":{{\"width\":{h:.1}}},\"padding\":{{\"left\":{:.1},\"right\":{:.1}}},\"alignItems\":\"center\",\"justifyContent\":\"center\"",
+                "\"fontSize\":{:.1},\"fontWeight\":\"bold\",\"color\":\"$sandInk\",\"background\":\"$sand\",\"borderRadius\":\"$radius\",\"size\":{{\"height\":{h:.1}}},\"minSize\":{{\"width\":{h:.1}}},\"padding\":{{\"left\":{:.1},\"right\":{:.1}}},\"alignItems\":\"center\",\"justifyContent\":\"center\"",
                 v(16.0 * d),
                 v(6.0 * d),
                 v(6.0 * d),

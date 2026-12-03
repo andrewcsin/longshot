@@ -378,6 +378,8 @@ pub struct Core {
     again: bool,
     /// The control under the pointer, its row's included (its help is shown: [`Output::help`]).
     help_over: Option<Key>,
+    /// The control whose help was last told to the `onHelp` Boxes of its root.
+    helped: Option<Key>,
     /// The Scrolls and Lists that follow their end the player scrolled away from it.
     unfollowed: std::collections::HashSet<Key>,
     /// Each Scroll's `selected` child last scrolled into view.
@@ -540,6 +542,7 @@ impl Core {
             page_in: HashMap::new(),
             again: false,
             help_over: None,
+            helped: None,
             unfollowed: std::collections::HashSet::new(),
             revealed: HashMap::new(),
             work: Work::default(),
@@ -610,6 +613,38 @@ impl Core {
         if self.props_want(k, w) {
             self.post(k.0, k.1, kind, payload);
         }
+    }
+
+    /// The keys' and the pad's mode (`ring`) or the pointer's: every root repainted, the focus's root and those whose
+    /// styles have a `keys` block laid out again (their look is the mode's).
+    fn set_ring(&mut self, ring: bool) {
+        if ring == self.ring {
+            return;
+        }
+        self.ring = ring;
+        for r in self.roots.values_mut() {
+            r.repaint = true;
+        }
+        if let Some(f) = self.focus {
+            self.dirty_root_of(f); // (its style's focus block)
+        }
+        let keyed: Vec<Key> = self
+            .roots
+            .keys()
+            .filter(|k| self.mods.get(&k.0).is_some_and(|m| m.styles.uses(state::KEYS)))
+            .copied()
+            .collect();
+        for k in keyed {
+            self.dirty_root_of(k);
+        }
+    }
+
+    /// The Keybind waiting for a key (none: none): its look and the one before's laid out again.
+    fn set_listening(&mut self, k: Option<Key>) {
+        for was in [self.widgets.listening, k].into_iter().flatten() {
+            self.dirty_root_of(was);
+        }
+        self.widgets.listening = k;
     }
 
     fn dirty_root_of(&mut self, k: Key) {
@@ -1438,11 +1473,8 @@ impl Core {
             // (a page the host opens, by a key or a button (Insert, Home): the keys' mode, its hints showing, until
             //  the pointer moves)
             self.hosted_now = hosted.is_some();
-            if hosted.is_some() && !self.ring {
-                self.ring = true;
-                for r in self.roots.values_mut() {
-                    r.repaint = true;
-                }
+            if hosted.is_some() {
+                self.set_ring(true);
             }
             if let Some(h) = hosted {
                 self.want_focus.retain(|w| w.0 != h);
@@ -2118,7 +2150,43 @@ impl Core {
         }
     }
 
+    /// The control whose help shows (the focused one, or with the pointer the one under it) told to the Boxes of its
+    /// root, and of the root before, that asked (`onHelp`), when it changes.
+    fn tell_help(&mut self) {
+        let now = self.help_over.filter(|_| !self.ring).or_else(|| self.window_focus.and(self.focus));
+        if now == self.helped {
+            return;
+        }
+        let was = std::mem::replace(&mut self.helped, now);
+        let texts = now.and_then(|k| self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1))).map(|n| {
+            (n.props.label.as_deref().unwrap_or("").to_owned(), n.props.help.as_deref().unwrap_or("").to_owned())
+        });
+        let mut told = Vec::new();
+        for k in [was, now].into_iter().flatten() {
+            let Some(d) = self.mods.get(&k.0) else { continue };
+            let root = d.root_of(k.1);
+            // (the root's: what shows now when it is the root now's control is in, else nothing)
+            let (label, help) = if now.is_some_and(|w| w.0 == k.0 && d.root_of(w.1) == root) {
+                texts.clone().unwrap_or_default()
+            } else {
+                Default::default()
+            };
+            for (id, n) in &d.nodes {
+                if n.props.want & want::HELP != 0
+                    && d.root_of(*id) == root
+                    && !told.contains(&(k.0, *id))
+                    && self.events.len() < crate::caps::EVENTS
+                {
+                    told.push((k.0, *id));
+                    let payload = Payload::Help(label.clone(), help.clone());
+                    self.events.push(Event { mod_serial: k.0, node: *id, kind: Ev::Help, payload });
+                }
+            }
+        }
+    }
+
     fn finish_output(&mut self, input: &Input) {
+        self.tell_help();
         let mut f = 0;
         let over = self.window_at(input.pointer).is_some();
         if over && input.has(flag::POINTER_IN) {
@@ -2227,10 +2295,11 @@ impl Core {
         let editing = self.editor.as_ref().map(|e| e.0);
         let focus = self.focus.filter(|f| self.window_focus.is_some() && (self.ring || editing == Some(*f)));
         let press = self.press;
+        let keys = if self.ring { state::KEYS } else { 0 };
         let widgets = &self.widgets;
         let state = move |id: u32| {
             let key = (serial, id);
-            let mut s = 0;
+            let mut s = keys;
             if hover == Some(key) {
                 s |= state::HOVER;
             }
@@ -2240,8 +2309,13 @@ impl Core {
             if press == Some(key) {
                 s |= state::PRESS;
             }
+            // (a Keybind waiting for its key is selected: its look says so)
+            if widgets.listening == Some(key) {
+                s |= state::SELECTED;
+            }
             s
         };
+        let pending = |id: u32| widgets.pending.get(&(serial, id)).copied();
         let tab = |id: u32, p: &crate::ops::NodeProps| widgets.tab_of((serial, id), p);
         let sizes = &self.slot_size;
         let slot = |id: u32| sizes.get(&(serial, id)).copied();
@@ -2258,6 +2332,7 @@ impl Core {
             bar_tabs,
             sizing: &sizing,
             glyphs: self.glyphs,
+            pending: &pending,
         };
         let rt = &mut self.roots.entry(k).or_default().tree;
         let lay = layout::layout_root(doc, k.1, avail, &mut cx, rt);
@@ -2367,6 +2442,7 @@ impl Core {
             n > 1
         });
         let caret_on = self.caret_on();
+        let popup_room = self.widgets.popup.map(|pp| self.popup_room(pp.key));
         let editor = match &mut self.editor {
             Some((ek, e, _)) if ek.0 == k.0 => Some((ek.1, e)),
             _ => None,
@@ -2405,8 +2481,7 @@ impl Core {
             popup: self.widgets.popup.filter(|pp| pp.key.0 == k.0).map(|pp| paint::PopupPaint {
                 id: pp.key.1,
                 scroll: pp.scroll,
-                #[allow(clippy::cast_precision_loss)]
-                screen: [self.size[0] as f32, self.size[1] as f32],
+                room: popup_room.unwrap_or_default(),
                 cursor: pp.cursor,
             }),
         };
@@ -2904,7 +2979,7 @@ impl Core {
             self.window_focus = None;
         }
         self.editor = None;
-        self.widgets.listening = None;
+        self.set_listening(None);
         self.serial += 1;
     }
 
@@ -2998,15 +3073,7 @@ impl Core {
         } else {
             self.ring
         };
-        if ring != self.ring {
-            self.ring = ring;
-            for r in self.roots.values_mut() {
-                r.repaint = true;
-            }
-            if let Some(f) = self.focus {
-                self.dirty_root_of(f); // (its style's focus block)
-            }
-        }
+        self.set_ring(ring);
         self.pointer_at = p;
         // (a Keybind that listened before this tick takes a mouse button pressed now as its key, and the click does
         //  nothing else; the click that started it is never its key: it began in an earlier tick's pointer)
@@ -3014,7 +3081,7 @@ impl Core {
             && let Some(name) =
                 key_names::MOUSE.iter().find(|(b, _)| inp.pressed & b != 0).and_then(|(_, code)| key_name(*code))
         {
-            self.widgets.listening = None;
+            self.set_listening(None);
             self.post_if(k, want::CHANGE, Ev::Change, Payload::Text(name));
             self.dirty_root_of(k);
             return;
@@ -3103,10 +3170,28 @@ impl Core {
     fn popup_at(&self) -> Option<([f32; 4], f32)> {
         let pk = self.widgets.popup?;
         let h = self.hit(pk.key)?;
-        #[allow(clippy::cast_precision_loss)]
-        let screen = [self.size[0] as f32, self.size[1] as f32];
         let s = self.scale_of(pk.key);
-        Some(popup_rect(crate::widgets::popup_anchor(h.rect, &h.props, s), h.props.options.len(), screen, s))
+        Some(popup_rect(
+            crate::widgets::popup_anchor(h.rect, &h.props, s),
+            h.props.options.len(),
+            self.popup_room(pk.key),
+            s,
+        ))
+    }
+
+    /// The room a dropdown of control `k` may take, target px (left, top, right, bottom): the screen; in the hosted page,
+    /// the page's own (the Insert menu's card, full or compact, its bottom at the host's hint bar while it shows), so a
+    /// list never runs under the bar or out of its card.
+    fn popup_room(&self, k: Key) -> [f32; 4] {
+        #[allow(clippy::cast_precision_loss)]
+        let screen = [0.0, 0.0, self.size[0] as f32, self.size[1] as f32];
+        let Some(((hs, hr), [x, y, w, h])) = self.hosted else { return screen };
+        let ours = hs == k.0 && self.mods.get(&k.0).is_some_and(|d| d.root_of(k.1) == hr);
+        if !ours {
+            return screen;
+        }
+        let s = self.scale;
+        [x * s, y * s, (x + w) * s, (y + h) * s]
     }
 
     /// The open dropdown takes the input it is for: a click on an option chooses it and closes it, a click elsewhere
@@ -3331,7 +3416,9 @@ impl Core {
                     // (the thumb's centre under the pointer, less where on the thumb it was grabbed: the track's span
                     //  as the paint's, the value's text and the thumb's room left out; held while the pointer is off it)
                     let value = self.widgets.pending.get(&k).copied().unwrap_or(n.value);
-                    let t = paint::slider_track(h.rect, paint::slider_text(&n, value).is_some(), false);
+                    let t = h
+                        .track
+                        .unwrap_or_else(|| paint::slider_track(h.rect, paint::slider_text(&n, value).is_some(), false));
                     let share = paint::slider_share(t, p[0] - self.slider_grab, false);
                     let v = slider_value(&n, n.value, 0, Some(share));
                     // (the thumb drawn at the drag's value at once, not a frame later when the mod has it)
@@ -3447,7 +3534,9 @@ impl Core {
         match h.kind {
             Kind::Slider => {
                 // (a press on the thumb keeps where on it it was grabbed; elsewhere the thumb jumps under the pointer)
-                let t = paint::slider_track(h.rect, paint::slider_text(&h.props, h.props.value).is_some(), false);
+                let t = h.track.unwrap_or_else(|| {
+                    paint::slider_track(h.rect, paint::slider_text(&h.props, h.props.value).is_some(), false)
+                });
                 let span = if h.props.max > h.props.min { h.props.max - h.props.min } else { 1.0 };
                 #[allow(clippy::cast_possible_truncation)]
                 let share = ((h.props.value - h.props.min) / span).clamp(0.0, 1.0) as f32;
@@ -3481,7 +3570,7 @@ impl Core {
                     e.click(fonts, (p[0] - h.rect[0]) / s - 12.0, (p[1] - h.rect[1]) / s, inp.has(flag::SHIFT));
                 }
             }
-            Kind::Keybind => self.widgets.listening = Some(k),
+            Kind::Keybind => self.set_listening(Some(k)),
             Kind::Choice => {
                 // (the pointer's Choice is a dropdown: its options listed under it, the one it has in view)
                 self.open_popup(k, h);
@@ -3564,14 +3653,14 @@ impl Core {
     /// [`out::LISTENS`]); Back stops it, Delete clears it (its value `""`: no key).
     fn listen_key(&mut self, k: Key, inp: &Input) {
         if inp.nav & navb::BACK != 0 {
-            self.widgets.listening = None;
+            self.set_listening(None);
             self.dirty_root_of(k);
             return;
         }
         let first =
             inp.keys.iter().copied().filter(|v| *v != vk::ESCAPE).find(|v| *v == vk::DELETE || key_name(*v).is_some());
         if let Some(name) = first.and_then(|v| if v == vk::DELETE { Some(String::new()) } else { key_name(v) }) {
-            self.widgets.listening = None;
+            self.set_listening(None);
             self.post_if(k, want::CHANGE, Ev::Change, Payload::Text(name));
             self.dirty_root_of(k);
         }
@@ -3893,7 +3982,7 @@ impl Core {
                 }
                 Kind::TextInput => self.begin_edit(k),
                 Kind::Keybind => {
-                    self.widgets.listening = Some(k);
+                    self.set_listening(Some(k));
                     self.dirty_root_of(k);
                 }
                 // (the keys' and the pad's Choice opens as the pointer's: a dropdown, its cursor on its value)

@@ -22,10 +22,6 @@ use crate::text::{self, Fonts, TextLayout, TextStyle};
 pub const TITLE_BAR: f32 = 54.0;
 /// A Tabs' strip of titles.
 pub const TAB_STRIP: f32 = 52.0;
-/// An input's row.
-pub const ROW: f32 = 60.0;
-/// An input's width with no room given (the menu's column).
-pub const INPUT_W: f32 = 540.0;
 /// A window's width when it gives none.
 pub const WINDOW_W: f32 = 720.0;
 /// A window's padding when its style gives none.
@@ -107,6 +103,8 @@ pub struct LayoutCx<'a> {
     pub sizing: &'a dyn Fn(u32) -> Option<[Option<f32>; 2]>,
     /// The controller's glyphs the ButtonPrompts show (`paint::prompt_text`).
     pub glyphs: u32,
+    /// A Slider's value while it is dragged and not yet the mod's (`commitOnRelease`, or a frame ahead of the mod).
+    pub pending: &'a dyn Fn(u32) -> Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -224,6 +222,8 @@ struct Build<'d, 'c, 'x, 'r> {
     /// The root fills the width it is laid out in when its style gives it none (a slot's filler, the hosted page):
     /// taffy shrinks a flex root to its content, so a control with no content of its own would be 0 wide.
     fill_width: bool,
+    /// The Slider the nodes being built are in: its value's share of its range, and its value's text.
+    slider: Option<(f32, Option<Arc<str>>)>,
 }
 
 struct Item {
@@ -252,9 +252,10 @@ impl Build<'_, '_, '_, '_> {
         let theme = self.cx.theme;
         let disabled = if n.props.disabled { style::state::DISABLED } else { 0 };
         let selected = if n.props.selected { style::state::SELECTED } else { 0 };
-        // (a node inside a Pressable is in its states too: its state blocks apply through it)
+        // (a node inside a Pressable or a Choice is in its states too: its state blocks apply through it)
         let state = (self.cx.state)(id) | disabled | selected | up;
-        let down = if n.kind == Kind::Pressable { state } else { up };
+        let down =
+            if matches!(n.kind, Kind::Pressable | Kind::Choice | Kind::Slider | Kind::Keybind) { state } else { up };
         let empty: Arc<[u32]> = Arc::from([]);
         let ids = n.props.style.clone().unwrap_or(empty);
         let computed = self.doc.styles.resolve(&ids, state, theme);
@@ -278,16 +279,21 @@ impl Build<'_, '_, '_, '_> {
         match n.kind {
             Kind::Text => {
                 let ts = text_style(&mine, p);
+                // (a Slider's value part: the text the Slider gives its value, as dragged)
+                let own = (p.part == Some(crate::ops::Part::Value))
+                    .then(|| self.slider.as_ref().and_then(|s| s.1.clone()))
+                    .flatten();
+                let shown = own.as_ref().unwrap_or(&n.text);
                 let key = (self.doc.serial, id);
                 let scale = self.cx.scale;
                 let fresh = self
                     .cx
                     .texts
                     .get(&key)
-                    .is_none_or(|e| e.text != n.text || e.style != ts || (e.scale - scale).abs() > f32::EPSILON);
+                    .is_none_or(|e| e.text != *shown || e.style != ts || (e.scale - scale).abs() > f32::EPSILON);
                 if fresh {
-                    let layout = text::layout(self.cx.fonts, &n.text, &ts, scale);
-                    self.cx.texts.insert(key, TextEntry { text: Arc::clone(&n.text), style: ts, scale, layout });
+                    let layout = text::layout(self.cx.fonts, shown, &ts, scale);
+                    self.cx.texts.insert(key, TextEntry { text: Arc::clone(shown), style: ts, scale, layout });
                     if let Some(nid) = self.rt.ids.get(&id) {
                         let _ = self.rt.tree.mark_dirty(*nid); // (its measure's answer changed)
                     }
@@ -306,9 +312,9 @@ impl Build<'_, '_, '_, '_> {
                 measure = Some(Measure::Fixed(w, h));
             }
             Kind::Icon => measure = Some(Measure::Fixed(mine.font_size, mine.font_size)),
-            Kind::Slider | Kind::Choice | Kind::Keybind | Kind::TextInput => {
-                let h = if p.multiline { 3.0 * ROW } else { ROW };
-                measure = Some(Measure::Fixed(INPUT_W, h));
+            Kind::TextInput => {
+                // (as tall as a line of its text: its box is its style's (the kit's well, a row tall; three, multiline))
+                measure = Some(Measure::Fixed(0.0, mine.font_size * 1.3));
             }
             Kind::ButtonPrompt => {
                 // (as wide as the cap's text it shows now (the keys' or the pad's glyphs, a key's name), bold at its size
@@ -380,6 +386,12 @@ impl Build<'_, '_, '_, '_> {
                 s.size.height = Dimension::length(h);
             }
         }
+        // (a Slider's fill part: its value's share of its parent wide)
+        if p.part == Some(crate::ops::Part::Fill)
+            && let Some((share, _)) = &self.slider
+        {
+            s.size.width = Dimension::percent(*share);
+        }
         self.seen.insert(id);
         let me = if let Some(&nid) = self.rt.ids.get(&id) {
             if self.rt.tree.style(nid).ok() != Some(&s) {
@@ -411,6 +423,14 @@ impl Build<'_, '_, '_, '_> {
         });
         // (what is not shown costs nothing: no node under it is resolved, shaped or laid out)
         let hidden = placed == Placed::Hidden || computed.layout.display == Display::None;
+        let outer = self.slider.clone();
+        if n.kind == Kind::Slider {
+            let value = (self.cx.pending)(id).unwrap_or(p.value);
+            let span = if p.max > p.min { p.max - p.min } else { 1.0 };
+            #[allow(clippy::cast_possible_truncation)]
+            let share = ((value - p.min) / span).clamp(0.0, 1.0) as f32;
+            self.slider = Some((share, crate::paint::slider_text(p, value).map(Arc::from)));
+        }
         if n.kind.has_children() && depth < crate::caps::DEPTH && !hidden {
             let shown = if n.kind == Kind::Tabs { Some((self.cx.tab)(id, p)) } else { None };
             let mut kids = Vec::with_capacity(n.children.len());
@@ -430,6 +450,7 @@ impl Build<'_, '_, '_, '_> {
                 let Some(cn) = self.node(*c, at, &mine, down, depth + 1, place) else { continue };
                 kids.push(cn);
             }
+            self.slider = outer;
             let was = self.rt.tree.children(me).unwrap_or_default();
             if was != kids {
                 let me = self.lose_children(id, at, me, &was, &kids);
@@ -501,6 +522,7 @@ pub fn layout_root(
         order: Vec::new(),
         dropped: Vec::new(),
         fill_width: avail[0].is_some(),
+        slider: None,
     };
     let Some(top) = b.node(root, usize::MAX, &inh, 0, 1, Placed::Own) else {
         return RootLayout::default();

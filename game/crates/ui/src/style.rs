@@ -4,7 +4,7 @@
 //! A resolved style ([`Computed`]) is taffy's `Style`, parley's text properties and a small [`Visual`] of what is
 //! painted: a definition's keys are those fields' own names (camelCase), so there is no layout or text model of our
 //! own between a mod's style and the libraries that use it. The resolver merges three things only: the base
-//! properties, the state variants that apply (hover, focus, press, selected, disabled, in that order) and the theme's
+//! properties, the state variants that apply (hover, focus, press, selected, disabled, keys, in that order) and the theme's
 //! tokens, and caches the result by (the node's style ids, its state bits). Direction is taffy's own (`direction`,
 //! inherited as CSS's is): RTL runs a row from the right; the sides of `padding`, `margin`, `inset` and `border` are
 //! taffy's physical ones.
@@ -33,8 +33,11 @@ pub mod state {
     pub const SELECTED: u8 = 8;
     /// It is disabled.
     pub const DISABLED: u8 = 16;
+    /// The player is using the keys or the controller, not the pointer: a mode of the whole UI (a Choice shows its
+    /// arrows, the focus its ring).
+    pub const KEYS: u8 = 32;
     /// The blocks' names, by bit order.
-    pub const NAMES: [&str; 5] = ["hover", "focus", "press", "selected", "disabled"];
+    pub const NAMES: [&str; 6] = ["hover", "focus", "press", "selected", "disabled", "keys"];
 }
 
 /// A colour token of the theme.
@@ -88,10 +91,14 @@ pub enum ColorToken {
     Tab,
     /// A tab's under the pointer.
     TabHover,
+    /// A raised box's soft shadow (a card's, a list's).
+    Shadow,
+    /// Text on sand (a key cap's).
+    SandInk,
 }
 
 impl ColorToken {
-    const ALL: [(&'static str, ColorToken); 24] = [
+    const ALL: [(&'static str, ColorToken); 26] = [
         ("ink", ColorToken::Ink),
         ("inkBright", ColorToken::InkBright),
         ("muted", ColorToken::Muted),
@@ -116,6 +123,8 @@ impl ColorToken {
         ("sand", ColorToken::Sand),
         ("tab", ColorToken::Tab),
         ("tabHover", ColorToken::TabHover),
+        ("shadow", ColorToken::Shadow),
+        ("sandInk", ColorToken::SandInk),
     ];
 
     /// By its name without the `$`.
@@ -156,6 +165,8 @@ pub enum SizeToken {
     Tab,
     /// An input's row.
     Row,
+    /// A control's icon (a chevron, a check).
+    Icon,
 }
 
 impl SizeToken {
@@ -174,6 +185,7 @@ impl SizeToken {
             "radius.tab" => SizeToken::RadiusTab,
             "tab" => SizeToken::Tab,
             "row" => SizeToken::Row,
+            "icon" => SizeToken::Icon,
             _ => {
                 let n = s.strip_prefix("space.")?;
                 let n: u8 = n.parse().ok()?;
@@ -211,6 +223,9 @@ pub fn rgba8(r: u8, g: u8, b: u8, a: u8) -> [f32; 4] {
 
 /// A colour's text: `"#rrggbb"`, `"#rrggbbaa"` or `"$token"`.
 pub fn parse_color(s: &str) -> Result<Color, String> {
+    if s == "transparent" {
+        return Ok(Color::Rgba([0.0; 4]));
+    }
     if let Some(t) = s.strip_prefix('$') {
         return ColorToken::by_name(t)
             .map(Color::Token)
@@ -219,7 +234,9 @@ pub fn parse_color(s: &str) -> Result<Color, String> {
     let hex =
         s.strip_prefix('#').filter(|h| (h.len() == 6 || h.len() == 8) && h.bytes().all(|b| b.is_ascii_hexdigit()));
     let Some(hex) = hex else {
-        return Err(format!("\"{s}\" is no colour: \"#rrggbb\", \"#rrggbbaa\" or a token such as \"$accent\""));
+        return Err(format!(
+            "\"{s}\" is no colour: \"#rrggbb\", \"#rrggbbaa\", \"transparent\" or a token such as \"$accent\""
+        ));
     };
     let byte = |i: usize| hex.get(i..i + 2).and_then(|p| u8::from_str_radix(p, 16).ok()).unwrap_or(0);
     let a = if hex.len() == 8 { byte(6) } else { 255 };
@@ -401,7 +418,7 @@ pub struct StyleDef {
     /// Always.
     pub base: Vec<Prop>,
     /// While the node is in that state ([`state::NAMES`]'s order).
-    pub states: [Option<Vec<Prop>>; 5],
+    pub states: [Option<Vec<Prop>>; 6],
 }
 
 // ---- reading a definition ----
@@ -811,8 +828,8 @@ fn property(k: &str, v: &Value) -> R<Prop> {
     })
 }
 
-/// A definition's base properties, and each state's block (hover, focus, press, selected, disabled).
-type Blocks = (Vec<Prop>, [Option<Vec<Prop>>; 5]);
+/// A definition's base properties, and each state's block (hover, focus, press, selected, disabled, keys).
+type Blocks = (Vec<Prop>, [Option<Vec<Prop>>; 6]);
 
 fn block(v: &Value, what: &str, states: bool) -> R<Blocks> {
     let Some(o) = v.as_object() else {
@@ -822,7 +839,7 @@ fn block(v: &Value, what: &str, states: bool) -> R<Blocks> {
         return Err(format!("{what} has more than {} properties", caps::STYLE_PROPS));
     }
     let mut base = Vec::with_capacity(o.len());
-    let mut st: [Option<Vec<Prop>>; 5] = Default::default();
+    let mut st: [Option<Vec<Prop>>; 6] = Default::default();
     for (k, x) in o {
         if x.is_null() && !["boxShadow", "radialGradient", "aspectRatio"].contains(&k.as_str()) {
             continue; // (null: the property not given)
@@ -852,7 +869,7 @@ pub fn parse_def(v: &Value) -> R<StyleDef> {
 pub struct Theme {
     /// One more each time it changes.
     pub generation: u64,
-    colors: [[f32; 4]; 24],
+    colors: [[f32; 4]; 26],
     corners: Corners,
 }
 
@@ -908,6 +925,8 @@ impl Theme {
                 rgba8(216, 188, 140, 255), // sand
                 rgba8(33, 23, 16, 255),    // tab: the launcher's page
                 rgba8(22, 16, 11, 255),    // tabHover: its well
+                rgba8(0, 0, 0, 96),        // shadow
+                rgba8(0, 0, 0, 255),       // sandInk
             ],
             corners: MODERN,
         }
@@ -944,6 +963,8 @@ impl Theme {
                 rgba8(190, 197, 210, 255), // sand
                 rgba8(38, 42, 54, 255),    // tab
                 rgba8(24, 27, 35, 255),    // tabHover
+                rgba8(0, 0, 0, 96),        // shadow
+                rgba8(0, 0, 0, 255),       // sandInk
             ],
             corners: MODERN,
         }
@@ -979,6 +1000,8 @@ impl Theme {
                 rgba8(214, 204, 184, 255), // sand
                 rgba8(60, 47, 32, 255),    // tab
                 rgba8(36, 28, 19, 255),    // tabHover
+                rgba8(0, 0, 0, 96),        // shadow
+                rgba8(0, 0, 0, 255),       // sandInk
             ],
             corners: CLASSIC,
         }
@@ -1021,6 +1044,7 @@ impl Theme {
             SizeToken::RadiusTab => self.corners.tab,
             SizeToken::Tab => 57.0,
             SizeToken::Row => 60.0,
+            SizeToken::Icon => 24.0,
         }
     }
 }
@@ -1413,6 +1437,12 @@ impl Resolver {
         self.defs.is_empty()
     }
 
+    /// Whether any style has a block for state `bit` (one of [`state`]'s).
+    #[must_use]
+    pub fn uses(&self, bit: u8) -> bool {
+        self.defs.values().any(|d| d.states.iter().enumerate().any(|(b, s)| s.is_some() && bit & (1 << b) != 0))
+    }
+
     /// Whether `ids` say `display: "none"`, whatever the state (the last of them that says).
     #[must_use]
     pub fn gone(&self, ids: &[u32]) -> bool {
@@ -1450,7 +1480,7 @@ impl Resolver {
                 }
             }
         }
-        for b in 0..5 {
+        for b in 0..state::NAMES.len() {
             if state & (1 << b) == 0 {
                 continue;
             }
@@ -1487,6 +1517,8 @@ mod tests {
         assert_eq!(parse_color("$accent"), Ok(Color::Token(ColorToken::Accent)));
         assert!(parse_color("$nope").is_err());
         assert!(parse_color("red").is_err());
+        assert_eq!(parse_color("transparent"), Ok(Color::Rgba([0.0; 4])));
+        assert_eq!(parse_color("$shadow"), Ok(Color::Token(ColorToken::Shadow)));
     }
 
     #[test]

@@ -15,9 +15,10 @@
 // Back up a page focuses the line that opened it. Read-only (a Safe start): the tab says why and changes nothing.
 // TSX, compiled by the game as it loads it.
 
-import { Box, Choice, Keybind, ModPage, Slider, Text, TextInput, memo, mount, styles, useHost, useRef, useState } from "longshot/ui";
+import { Box, ModPage, Text, memo, mount, styles, useHost, useRef, useState } from "longshot/ui";
 import type { UiNode } from "longshot/ui";
-import { Button, Checkbox, Column, Fact, Field, Link, Note, Pages, Row, Section, SubPage, Toggle } from "longshot/ui/kit";
+import { Button, Checkbox, Choice, Column, Fact, Field, Keybind, Link, Note, Pages, Row, Section, Slider, SubPage,
+ TextInput } from "longshot/ui/kit";
 import * as host from "longshot/mods-host";
 import type { ModsHostArg, ModsHostMod, ModsHostPermission, ModsHostSetting, ModsHostTab } from "longshot/mods-host";
 import log from "longshot/log";
@@ -147,7 +148,7 @@ function CheatLines({ cx, folder }: { cx: Cx; folder: string }) {
   return (
     <>
       {lines.map((c) => c.kind === "data"
-        ? <Toggle key={`cheat${c.index}`} label={c.name} {...focusOf(cx, `@cheat:${c.index}`, c.note)} value={c.on}
+        ? <Checkbox key={`cheat${c.index}`} label={c.name} {...focusOf(cx, `@cheat:${c.index}`, c.note)} value={c.on}
             disabled={!cx.writable} onChange={(on) => edit("cheat", { index: c.index, on })} />
         : <Note key={`cheat${c.index}`} tone={c.kind === "heading" ? "plain" : "muted"}>
             {c.kind === "heading" ? c.name : `${c.name}${c.note ? `: ${c.note}` : ""}`}
@@ -293,7 +294,7 @@ function SettingInput({ cx, modId, s }: { cx: Cx; modId: string; s: ModsHostSett
     onReset: () => set(null) };
   switch (s.type) {
     case "toggle":
-      return <Toggle {...props} value={s.value === true} onChange={set} />;
+      return <Checkbox {...props} value={s.value === true} onChange={set} />;
     case "choice":
       return (
         <Field label={s.label}>
@@ -350,7 +351,7 @@ function ModView({ cx, r }: { cx: Cx; r: ModsHostMod }) {
   return (
     <Column>
       <Head cx={cx} title={modName(r)}>
-        <Toggle label={statusText(r)} {...focusOf(cx, "@switch", help)} value={r.enabled}
+        <Checkbox label={statusText(r)} {...focusOf(cx, "@switch", help)} value={r.enabled}
           disabled={(r.required && r.enabled) || !cx.writable} onChange={(on) => switchMod(r, on)} />
         {r.asks && r.warning ? <Note tone="danger">{r.warning}</Note> : null}
         {r.asks && r.warning && !r.acceptElsewhere ? (
@@ -385,7 +386,7 @@ function ModView({ cx, r }: { cx: Cx; r: ModsHostMod }) {
       {p && p.effects.length ? (
         <Section title={t("Screen effects")}>
           {p.effects.map((f) => (
-            <Toggle key={`fx${f.index}`} label={t("Effect {n} ({where})", { n: f.index + 1, where: t(EFFECT_POINT[f.point]) })}
+            <Checkbox key={`fx${f.index}`} label={t("Effect {n} ({where})", { n: f.index + 1, where: t(EFFECT_POINT[f.point]) })}
               {...focusOf(cx, `@effect:${f.index}`, join(f.why, f.gpuMs > 0 ? t("{ms} ms of the GPU a frame.", { ms: f.gpuMs.toFixed(2) }) : "",
                 f.on ? "" : t("The mod has it off.")))}
               value={f.playerOn} disabled={!cx.writable}
@@ -504,7 +505,7 @@ function ArgInput({ a, value, set }: { a: ModsHostArg; value: unknown; set: (v: 
   const props = { label: a.label, focusKey: `@arg:${a.name}` };
   switch (a.kind) {
     case "toggle":
-      return <Toggle {...props} value={value === true} onChange={set} />;
+      return <Checkbox {...props} value={value === true} onChange={set} />;
     case "choice": {
       const i = Math.max(a.options.indexOf(String(value)), 0);
       return (

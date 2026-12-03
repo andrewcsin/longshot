@@ -11,9 +11,11 @@
 // the menu goes back itself; "@close:" controls close the menu. About: about.tsx.
 // TSX, compiled by the game as it loads it.
 
-import { Box, Choice, Scroll, Slot, Tabs, memo, mount, styles, useEffect, useMemo, useReducer, useRef, useState } from "longshot/ui";
+import {
+  Box, ChoiceBase, Scroll, Slot, memo, mount, styles, useEffect, useMemo, useReducer, useRef, useState,
+} from "longshot/ui";
 import type { UiNode } from "longshot/ui";
-import { Link, Page, PageBody, Pages, SubPage } from "longshot/ui/kit";
+import { Link, Page, PageBody, Pages, SubPage, Tabs } from "longshot/ui/kit";
 import * as host from "longshot/settings-host";
 import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
 import { showing, useDecls, useMenu, useRows, useStatus, useStatusOf } from "longshot/settings-host/store";
@@ -74,7 +76,7 @@ function PowerMenu({ go }: { go: Go }) {
       press(d, go);
   };
   return (
-    <Choice banner name="power" style={own.banner} focusKey="@power" label={`${t("Restart")} / ${t("Quit")}`}
+    <ChoiceBase banner name="power" style={own.banner} focusKey="@power" label={`${t("Restart")} / ${t("Quit")}`}
       options={[t("Restart"), t("Quit")]} value={-1} onChange={pick} />
   );
 }

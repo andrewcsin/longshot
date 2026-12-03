@@ -755,16 +755,20 @@ bool create_device_buffer(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buf
     buffer_count(allocation, true);
     return true;
 }
-/// (longshot) The sparse mirrors' block: RX_VK_SPARSE_BLOCK_KB (64) rounded up to a multiple of the driver's alignment for
-/// sparse buffers (0: the driver's own). RADV gives 4 KB, and the mirrors held ~240,000 blocks of their 938 MB on a Steam
+/// (longshot) The sparse mirrors' block: RX_VK_SPARSE_BLOCK_KB rounded up to a multiple of the driver's alignment for sparse
+/// buffers (0: the driver's own). Unset: 256 KB on RADV (radv), where it was measured, and the driver's own elsewhere, as
+/// before. RADV gives 4 KB, and the mirrors held ~240,000 blocks of their 938 MB on a Steam
 /// Machine, each its own allocation and bind range: on GFX11 RADV maps each range twice (the null-PRT emulation), the kernel's
 /// removal of a mapping walks its memory block's mapping list (amdgpu_vm_bo_commit_remove), and a 4 KB mapping takes 4 KB page
 /// table fragments; an area change bound and unbound ~100,000 blocks in 10 s, frames of 400-720 ms. A 64 KB block in 64 KB
-/// aligned memory is 16 times fewer of each and maps as 64 KB fragments. Never over 8 MB (the #1622 cut of an unbind)
-static uint64_t sparse_block_for(uint64_t driver_alignment) {
-    static const uint64_t asked = [] {
+/// aligned memory is 16 times fewer of each and maps as 64 KB fragments. 256 KB is four times fewer again: on the same Machine
+/// sessions with 64 KB spent 320 ms a minute in the binds (1.71 ms a call, 2,138 ranges a minute), frames of 100 ms or more
+/// 0.39 times a minute; with 256 KB 38 ms a minute (0.41 ms a call, 560 ranges), 0.07 times a minute, the mirrors' memory
+/// about the same (1,108 MB against 1,081, medians). Never over 8 MB (the #1622 cut of an unbind)
+static uint64_t sparse_block_for(uint64_t driver_alignment, bool radv) {
+    static const uint64_t asked = [radv] {
         const char* e = getenv("RX_VK_SPARSE_BLOCK_KB");
-        const long long kb = e && *e ? std::max(0ll, atoll(e)) : 64;
+        const long long kb = e && *e ? std::max(0ll, atoll(e)) : radv ? 256 : 0;
         return std::min<uint64_t>((uint64_t)kb << 10, 8ull << 20);
     }();
     const uint64_t a = std::max<uint64_t>(driver_alignment, 1);
@@ -791,7 +795,7 @@ bool create_sparse_buffer(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buf
         return false;
     }
     vkGetBufferMemoryRequirements(dev.device, buffer, &req);
-    req.alignment = sparse_block_for(req.alignment);
+    req.alignment = sparse_block_for(req.alignment, dev.driver_id == VK_DRIVER_ID_MESA_RADV);
     return true;
 }
 /// One block of device memory for a sparse buffer (req's alignment and memory types), from VMA's blocks: counted in its

@@ -147,7 +147,9 @@ const s = styles({
   // (a row: its label and its control; in the keys' and the pad's mode the focus lights it whole (focusRow))
   field: {
     flexDirection: "row", alignItems: "center", gap: "$space.4", minSize: { height: "$row" },
-    padding: { left: "$space.3", right: "$space.3" }, border: 2, borderColor: "#00000000", borderRadius: "$radius",
+    // (no room after the control: it ends at the row's edge as it meets its top and bottom, so the focus's highlight
+    //  on the row hugs it there; the label's room is at the start)
+    padding: { left: "$space.3" }, border: 2, borderColor: "#00000000", borderRadius: "$radius",
   },
   // (a row that is itself the control (a labelled checkbox): the pointer shows by its fill, no edge (focusRow on it))
   fieldPress: { hover: { background: "$hover" } },

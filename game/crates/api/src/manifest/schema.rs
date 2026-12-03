@@ -320,7 +320,7 @@ fn setting() -> J {
         ),
         (
             "codec",
-            json!({"enum": ["int", "size", "device", "monitor", "mic", "gpu", "aspect", "view", "language", "outputText", "preset"],
+            json!({"enum": ["int", "size", "device", "monitor", "mic", "gpu", "aspect", "view", "language", "outputText", "preset", "theme"],
                    "description": "(Longshot's own area mods only) how its line in longshot_options.ini is written, \
                                    when not as its whole number"}),
         ),
@@ -737,6 +737,12 @@ fn properties() -> J {
             "gameLanguages",
             json!({"type": "array", "maxItems": crate::game_languages::PER_MOD, "uniqueItems": true, "items": game_language(),
                    "description": "Game languages the mod adds, at most 8: choices of the Game language row, each                        played in one of the game's languages with the texts of the mod's languages/<id>/"}),
+        ),
+        (
+            "themes",
+            json!({"type": "array", "maxItems": crate::manifest::THEMES_PER_MOD, "uniqueItems": true,
+                   "items": {"type": "string", "pattern": "^([A-Za-z0-9_][A-Za-z0-9._ -]*/)*[a-z0-9][a-z0-9._-]{0,47}\\.theme\\.toml$"},
+                   "description": "Menu themes the mod adds, at most 8: each a file of the mod's folder, \"<id>.theme.toml\" (docs/modding/themes.md)"}),
         ),
         (
             "sites",

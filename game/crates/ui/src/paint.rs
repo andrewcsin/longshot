@@ -280,7 +280,9 @@ impl P<'_, '_> {
     /// (`at`, target px), the one chosen filled with the focus's colour and checked, the cursor's lit with the shared
     /// highlight (strong for the keys and the pad, faint under the pointer), scrolled when long, its scrollbar then.
     fn popup(&mut self, pp: PopupPaint, at: [f32; 4], props: &NodeProps) {
-        let theme = self.cx.theme;
+        // (its Choice's theme: the built-in one in a `builtinTheme` Box)
+        let builtin = self.lay.index.get(&pp.id).and_then(|i| self.lay.nodes.get(*i)).is_some_and(|n| n.builtin);
+        let theme = if builtin { Theme::builtin() } else { self.cx.theme };
         let s = self.cx.scale;
         let col = |t: ColorToken| theme.color(Color::Token(t));
         let n = props.options.len();
@@ -397,7 +399,7 @@ impl P<'_, '_> {
     #[allow(clippy::too_many_lines)]
     fn body(&mut self, i: usize, shift: [f32; 2], alpha: f32, clip: u32, scrollers: &[Key], look: Option<Look>) {
         let Some(n) = self.lay.nodes.get(i).cloned() else { return };
-        let Laid { id, kind, rect: v, computed: c, inh, props, border, padding, .. } = n;
+        let Laid { id, kind, rect: v, computed: c, inh, props, border, padding, builtin, .. } = n;
         let value = |p: usize, own: [f32; 4]| look.map_or(own, |l| l.0[p]);
         if c.layout.display == taffy::style::Display::None {
             return;
@@ -420,7 +422,7 @@ impl P<'_, '_> {
         }
         let rtl = inh.direction == Direction::Rtl;
         let radii = c.visual.radius.map(|x| x * s);
-        let theme = self.cx.theme;
+        let theme = if builtin { Theme::builtin() } else { self.cx.theme };
         let key: Key = (self.doc.serial, id);
         if props.want & want::LAYOUT != 0 {
             self.out.sizes.push((id, [v[2], v[3]]));

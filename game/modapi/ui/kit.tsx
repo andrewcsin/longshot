@@ -25,6 +25,7 @@ const s = styles({
   row: { flexDirection: "row", alignItems: "center", gap: "$space.3" },
   column: { flexDirection: "column", gap: "$space.3" },
   stack: { position: "relative" },
+  builtin: { flexDirection: "column", gap: "$space.3", background: "$surface", borderRadius: "$radius" },
   over: { position: "absolute", inset: 0 },
   grow: { flexGrow: 1 },
   divider: { size: { height: 2 }, alignSelf: "stretch", background: "$border", margin: { bottom: "$space.1" } },
@@ -278,6 +279,12 @@ export function Row(p: FlexProps): UiNode {
 /** Children down */
 export function Column(p: FlexProps): UiNode {
   return <Box style={[s.column, flex(p), p.style]} onLayout={p.onLayout}>{p.children}</Box>;
+}
+
+/** Children down on an opaque ground, drawn in the built-in theme whatever Menu theme the player chose: for a warning
+ *  or a question that a mod's theme must not hide */
+export function BuiltinTheme(p: FlexProps): UiNode {
+  return <Box builtinTheme style={[s.builtin, flex(p), p.style]} onLayout={p.onLayout}>{p.children}</Box>;
 }
 
 /** Children over each other: the first in the flow (it gives the Stack its size), each other over it, filling it */

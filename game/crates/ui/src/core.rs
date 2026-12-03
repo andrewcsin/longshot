@@ -71,8 +71,11 @@ pub enum Msg {
         /// Its src.
         src: Arc<str>,
     },
-    /// The Menu theme (0 Modern dark, 1 Classic, 2 Modern blue).
+    /// The Menu theme: its place in the themes' list ([`Msg::Themes`]; 0 Modern dark, 1 Classic, 2 Modern blue, then
+    /// the mods').
     Theme(i32),
+    /// The themes there are, in the Menu theme setting's order: the built-in three, then the mods'.
+    Themes(Arc<[Theme]>),
     /// A font for the fallbacks.
     Font(Vec<u8>),
     /// The game hides its HUD (the mods' HUD roots hide with it).
@@ -160,6 +163,14 @@ pub struct Host {
 /// scale, so a page lays out in it as it does at the full size (at the Large Menu size, whose card is wider than two
 /// fifths, in less room).
 pub const COMPACT_DENSITY: f32 = 0.625;
+/// The built-in themes, first in the themes' list: a place past them is a mod's theme.
+pub const BUILTIN_THEMES: i32 = 3;
+/// The way back from a mod's theme that cannot be read: this key in the Insert menu (F10), or the compact key or button
+/// pressed [`WAY_BACK_PRESSES`] times within [`WAY_BACK_SECONDS`].
+const WAY_BACK_KEY: u16 = 0x79;
+const WAY_BACK_PRESSES: usize = 5;
+const WAY_BACK_SECONDS: f64 = 3.0;
+
 /// How long the hosted page's density eases, seconds (the menu's frame's transitions are the same).
 pub const DENSITY_EASE: f32 = 0.18;
 
@@ -362,6 +373,13 @@ pub struct Core {
     dense_reveal: bool,
     /// How many times the player asked for the compact menu, or the full one ([`navb::COMPACT`]).
     compacts: u32,
+    /// The themes there are and the player's place in them.
+    themes: Arc<[Theme]>,
+    chosen: i32,
+    /// How many times the player asked for Modern dark back ([`WAY_BACK_KEY`]).
+    theme_resets: u32,
+    /// When the compact key or button was last pressed, on the clock, while a mod's theme shows.
+    way_back: Vec<f64>,
     /// Each slot node's place, as its owner last painted it.
     slot_at: HashMap<Key, SlotAt>,
     /// Each slot node's fillers' size, virtual px (what it measures).
@@ -534,6 +552,10 @@ impl Core {
             dense: None,
             dense_reveal: false,
             compacts: 0,
+            themes: Theme::built_in().into(),
+            chosen: 0,
+            theme_resets: 0,
+            way_back: Vec::new(),
             slot_at: HashMap::new(),
             slot_size: HashMap::new(),
             filler_of: HashMap::new(),
@@ -865,6 +887,55 @@ impl Core {
         }
     }
 
+    /// The player's theme of the list; Modern dark for a place past it (a mod's theme that is not there).
+    fn chosen_theme(&self) -> Theme {
+        let at = usize::try_from(self.chosen).ok().and_then(|i| self.themes.get(i));
+        at.or_else(|| self.themes.first()).cloned().unwrap_or_default()
+    }
+
+    /// The player's theme from now: everything resolved and laid out anew.
+    fn retheme(&mut self) {
+        let generation = self.theme.generation + 1;
+        self.theme = self.chosen_theme();
+        self.theme.generation = generation;
+        for d in self.mods.values_mut() {
+            d.all_dirty = true;
+        }
+    }
+
+    /// The player's way back from a mod's theme that cannot be read, in the Insert menu: F10, or the compact key or
+    /// button five times within three seconds, asks the host for Modern dark ([`Output::theme_resets`]). The input
+    /// without it when it was that.
+    fn theme_way_back(&mut self, inp: &Input) -> Option<Input> {
+        let menu = inp.host.as_ref().is_some_and(|h| h.surface == 1) && self.hosted.is_some();
+        if !menu || self.chosen < BUILTIN_THEMES || self.editor.is_some() || self.widgets.listening.is_some() {
+            self.way_back.clear();
+            return None;
+        }
+        let key = inp.keys.contains(&WAY_BACK_KEY);
+        if !key && inp.nav & navb::COMPACT == 0 {
+            return None;
+        }
+        if !key {
+            let now = self.clock;
+            self.way_back.retain(|t| now - t <= WAY_BACK_SECONDS);
+            self.way_back.push(now);
+            if self.way_back.len() < WAY_BACK_PRESSES {
+                return None;
+            }
+        }
+        self.way_back.clear();
+        self.theme_resets = self.theme_resets.wrapping_add(1);
+        self.close_popup();
+        self.serial += 1;
+        let mut rest = inp.clone();
+        rest.keys.retain(|k| *k != WAY_BACK_KEY);
+        if !key {
+            rest.nav &= !navb::COMPACT;
+        }
+        Some(rest)
+    }
+
     /// One message of the main thread's.
     pub fn apply(&mut self, m: Msg) {
         match m {
@@ -891,10 +962,15 @@ impl Core {
                 }
             }
             Msg::Theme(n) => {
-                let generation = self.theme.generation + 1;
-                self.theme = Theme::by_number(n, generation);
-                for d in self.mods.values_mut() {
-                    d.all_dirty = true;
+                self.chosen = n;
+                self.retheme();
+            }
+            Msg::Themes(list) => {
+                self.themes = list;
+                // (another theme's change leaves what is drawn as it is)
+                let now = self.chosen_theme();
+                if !now.same_values(&self.theme) {
+                    self.retheme();
                 }
             }
             Msg::Font(bytes) => {
@@ -2250,6 +2326,7 @@ impl Core {
             hints: self.hints_in(),
             focused: self.window_focus.and(self.focus).is_some(),
             compacts: self.compacts,
+            theme_resets: self.theme_resets,
         };
     }
 
@@ -2321,8 +2398,12 @@ impl Core {
         let slot = |id: u32| sizes.get(&(serial, id)).copied();
         let anims = &self.anims;
         let sizing = |id: u32| anims.get(&(serial, id)).and_then(NodeAnim::sizing);
+        // (the start-up screen's words are read before the menu can be opened for the way back: with a mod's theme it
+        //  is drawn in the built-in one)
+        let builtin = self.chosen >= BUILTIN_THEMES && &*doc.id == "engine:startup";
         let mut cx = LayoutCx {
             theme: &self.theme,
+            builtin,
             fonts: &mut self.fonts,
             texts: &mut self.texts,
             scale: self.scale * density,
@@ -3061,6 +3142,8 @@ impl Core {
         // (the last input the player used: the pointer (its look: a Choice a dropdown, no focus ring), or the keys and
         //  the controller (a Choice's arrows, the ring))
         //  A key in the same tick wins; a pointer moved less than a few px (a mouse on the desk jittering) is no switch.
+        let back = self.theme_way_back(inp);
+        let inp = back.as_ref().unwrap_or(inp);
         let compact = self.toggle_compact(inp);
         let inp = compact.as_ref().unwrap_or(inp);
         //  The tick a page is hosted, the pointer's place is no move (the host may move or show it as the menu opens).

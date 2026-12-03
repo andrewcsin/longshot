@@ -65,9 +65,12 @@ place = { tab = "gameplay", after = "menu_size", order = 0 }
 id = "menu_theme"
 type = "choice"
 options = ["Modern dark", "Classic", "Modern blue"]
+# (then the themes the mods add, api::themes: docs/modding/themes.md)
+choicesFrom = "menuThemes"
+codec = "theme"
 hints = ["The Longshot Launcher's warm browns, cream and mustard.", "The game's own pause menu: tan and gold.", "Slate greys with a soft blue for the selection: the menu's look before the launcher's."]
 label = "Menu theme"
-help = "How this menu looks: Modern dark, the launcher's browns; Modern blue, slate greys and blue; or Classic, the game's own tan and gold."
+help = "How this menu looks: Modern dark, the launcher's browns; Modern blue, slate greys and blue; or Classic, the game's own tan and gold. Mods can add themes; if one cannot be read, F10 in this menu, or Y five times, brings back Modern dark."
 store = "options"
 presetExempt = true
 abi = ["renderer"]

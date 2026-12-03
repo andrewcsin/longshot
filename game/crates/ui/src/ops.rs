@@ -449,6 +449,9 @@ pub struct NodeProps {
     pub density: Option<f32>,
     /// A Box's `inert`: its controls take no focus and no pointer.
     pub inert: bool,
+    /// A Box's `builtinTheme`: it and everything in it is drawn in the built-in theme ([`crate::style::Theme::builtin`]),
+    /// whatever theme the player chose: a prompt or a warning no mod's theme can hide.
+    pub builtin_theme: bool,
     /// A Box's or a Text's `part` of the Slider it is in (the kit's look over the engine's behaviour): its track, which
     /// the pointer's drag maps onto the range; its fill, which the engine makes the value's share of its parent wide;
     /// or its value, whose text the engine writes (the Slider's `options`' step, or its number and `unit`, as dragged).
@@ -737,6 +740,10 @@ impl NodeProps {
                 "inert" => {
                     only(&[K::Box])?;
                     self.inert = !off && boolean(v, k)?;
+                }
+                "builtinTheme" => {
+                    only(&[K::Box])?;
+                    self.builtin_theme = !off && boolean(v, k)?;
                 }
                 "focusRow" => {
                     // (a Pressable that is its own row: no edge under the pointer)

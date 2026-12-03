@@ -306,8 +306,11 @@ declare module "longshot/ui" {
    *  it is in keeps where it was scrolled on it, and it the control focused last in it (by its focusKey), while the game
    *  runs; another page in the same Scroll starts at its own place. */
   /** part: what it is of the SliderBase it is in, "track" or "fill". */
+  /** builtinTheme: it and everything in it is drawn in the built-in theme (Modern dark as Longshot ships it), whatever
+   *  Menu theme the player chose: for a warning or a question no mod's theme may hide. Give it a background of its own
+   *  (the kit's BuiltinTheme does). */
   export function Box(props: NodeProps & ChildrenProps & {
-    focusRow?: boolean; onOpen?: () => void; density?: number; inert?: boolean; page?: string; part?: "track" | "fill";
+    focusRow?: boolean; onOpen?: () => void; density?: number; inert?: boolean; page?: string; part?: "track" | "fill"; builtinTheme?: boolean;
     /** The label and help of the control the player is at in this root (the focused one, or with the pointer the one
      *  under it), as they change; both "" for none. The kit's HelpLine shows them. */
     onHelp?: (help: { label: string; help: string }) => void;
@@ -547,6 +550,9 @@ declare module "longshot/ui/kit" {
   }
   export function Row(props: FlexProps): UiNode;
   export function Column(props: FlexProps): UiNode;
+  /** Children down on an opaque ground, drawn in the built-in theme whatever Menu theme the player chose: for a warning
+   *  or a question that a mod's theme must not hide. */
+  export function BuiltinTheme(props: FlexProps): UiNode;
   /** The first child in the flow, the others over it. */
   export function Stack(props: FlexProps): UiNode;
   export function Grid(props: FlexProps & { columns?: number | readonly (number | string)[] }): UiNode;

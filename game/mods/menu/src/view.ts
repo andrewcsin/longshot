@@ -507,13 +507,12 @@ export function valuesOf(d: SettingsHostDecl, most: number, now?: number, upscal
 /** The limits whose "no limit" (their last value: Uncapped) is shown first; their values and ids stay as they are. */
 export const NO_LIMIT_FIRST: ReadonlySet<string> = new Set(["frame_rate_cap"]);
 
-/** The choices with a value shown last (its place among the declaration's): Menu theme's Classic. Their values and ids
- *  stay as they are. */
-const SHOWN_LAST: ReadonlyMap<string, number> = new Map([["menu_theme", 1]]);
+/** How many of Menu theme's choices are built in: the mods' themes come after them. */
+const BUILT_IN_THEMES = 3;
 
 /** A choice's values in the order shown: its declaration's order (`shownOrder`, Render resolution's Auto then lowest to
- *  highest; a value it leaves out after the rest), a limit's "no limit" first (NO_LIMIT_FIRST), a value shown last
- *  (SHOWN_LAST), the rest as declared. `items` (the values' texts, say) follow `values`, one for one; the values keep
+ *  highest; a value it leaves out after the rest), a limit's "no limit" first (NO_LIMIT_FIRST), Menu theme's
+ *  Classic after the Modern ones, the rest as declared. `items` (the values' texts, say) follow `values`, one for one; the values keep
  *  their numbers, so the arrows step through the order shown and a pick sets the value it shows. */
 export function shownOrder<T = number>(d: SettingsHostDecl, values: readonly number[],
   items: readonly T[] = values as unknown as readonly T[]): T[] {
@@ -527,9 +526,9 @@ export function shownOrder<T = number>(d: SettingsHostDecl, values: readonly num
 }
 
 function shownOrderOf<T>(d: SettingsHostDecl, values: readonly T[]): T[] {
-  const last = SHOWN_LAST.get(d.key);
-  if (last !== undefined && last < values.length)
-    return [...values.slice(0, last), ...values.slice(last + 1), values[last]!];
+  // (Menu theme: Classic after the two Modern ones, before the mods' themes; the values keep their numbers)
+  if (d.key === "menu_theme" && values.length >= BUILT_IN_THEMES)
+    return [values[0]!, values[2]!, values[1]!, ...values.slice(BUILT_IN_THEMES)];
   if (!NO_LIMIT_FIRST.has(d.key) || values.length < 2)
     return [...values];
   return [values[values.length - 1]!, ...values.slice(0, -1)];

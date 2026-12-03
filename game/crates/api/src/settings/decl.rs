@@ -138,6 +138,9 @@ pub enum Codec {
     /// A text view of `output_res`'s line (Custom output size): the size typed, `WxH`, checked as the game can draw
     /// it and written as `output_res=WxH` (`""`: `0x0`, the game's own).
     OutputText,
+    /// The Menu theme: `menu_theme=<line>`, a built-in theme's number (0 Modern dark, 1 Classic, 2 Modern blue) or a
+    /// mod's theme's `<mod id>:<theme id>`; the value its place in the themes there are (`api::themes`).
+    Theme,
     /// A control of the Controls page (`bind_<name>`): its Toggle column's `toggle_<name>=0|1` line. Its inputs'
     /// lines, `pad_<name>=` and `key_<name>=`, are the host's (`host/nn_hid.c` `binds_load`), kept as they are.
     Binding,
@@ -157,6 +160,7 @@ named_enum::named_enum!(Codec {
     View => "view",
     Language => "language",
     OutputText => "outputText",
+    Theme => "theme",
     Binding => "binding",
     Preset => "preset",
 });
@@ -244,6 +248,7 @@ pub const CHOICE_LISTS: &[&str] = &[
     "reshadeFiles",
     "reshadePresets",
     "menuLanguages",
+    "menuThemes",
     "gameLanguages",
     "nfcTags",
 ];

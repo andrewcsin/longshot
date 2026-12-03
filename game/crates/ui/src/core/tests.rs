@@ -2519,3 +2519,83 @@ fn a_hosted_pages_dropdown_stays_in_its_card_above_the_hint_bar_with_the_pointer
         }
     }
 }
+
+// ---- themes
+
+fn mod_theme(text: &str) -> crate::style::Theme {
+    crate::theme::parse(text).expect("a theme").theme
+}
+
+/// The built-in themes and one of a mod's: tall rows, red ink.
+fn with_a_mods(row: u32) -> Msg {
+    let mine = mod_theme(&format!("name = \"Mine\"\n[colors]\nink = \"#ff0000\"\n[sizes]\nrow = {row}"));
+    let all: Vec<_> = crate::style::Theme::built_in().into_iter().chain([mine]).collect();
+    Msg::Themes(all.into())
+}
+
+/// A settings page: a row-high box with a `builtinTheme` box of one under it.
+fn themed_page() -> Ui {
+    let mut u = Ui::new();
+    u.commit(json!([["style", 1, {"size": {"width": 200}, "minSize": {"height": "$row"}, "background": "$ink"}],
+        ["style", 2, {"flexDirection": "column"}], ["create", 1, "Box", {"style": 2}], ["create", 2, "Box", {"style": 1}],
+        ["create", 3, "Box", {"style": 2, "builtinTheme": true}],
+        ["create", 4, "Box", {"style": 1}], ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["insert", 3, 4, 0],
+        ["mount", 1, "settings", null]]));
+    u
+}
+
+#[test]
+fn a_themes_sizes_lay_out_again_as_the_list_changes_and_a_builtin_theme_box_keeps_the_built_ins() {
+    let mut u = themed_page();
+    let heights = |u: &Ui| [2, 4].map(|id| u.core.layout_of(1, id).expect("laid out")[3]);
+    u.core.apply(with_a_mods(80));
+    u.core.apply(Msg::Theme(0));
+    u.tick(&menu_input(false, 0));
+    assert_eq!(heights(&u), [52.0, 52.0]);
+    u.core.apply(Msg::Theme(3));
+    let themed = u.tick(&menu_input(false, 0)).expect("drawn again");
+    assert_eq!(heights(&u), [80.0, 52.0], "the mod's rows; the built-in theme's in its box");
+    let dark = crate::style::Theme::modern_dark();
+    let ink = |t: &crate::style::Theme| t.color(crate::style::Color::Token(crate::style::ColorToken::Ink));
+    let filled = |f: &Frame, c: [f32; 4]| f.list.quads.iter().filter(|q| q.color == c).count();
+    assert_eq!(filled(&themed, ink(&dark)), 1, "the built-in box's fill is Modern dark's");
+    assert_eq!(filled(&themed, [1.0, 0.0, 0.0, 1.0]), 1, "the other's the mod's");
+    // (the file saved: the same place in the list, other values)
+    u.core.apply(with_a_mods(40));
+    u.tick(&menu_input(false, 0)).expect("drawn again");
+    assert_eq!(heights(&u), [40.0, 52.0]);
+    // (the mod gone from the list: Modern dark)
+    u.core.apply(Msg::Themes(crate::style::Theme::built_in().into()));
+    u.tick(&menu_input(false, 0));
+    assert_eq!(heights(&u), [52.0, 52.0]);
+}
+
+#[test]
+fn f10_or_the_compact_button_five_times_asks_for_modern_dark_back_from_a_mods_theme() {
+    let mut u = themed_page();
+    u.core.apply(with_a_mods(80));
+    u.core.apply(Msg::Theme(3));
+    u.tick(&menu_input(false, 0));
+    u.tick(&Input { keys: vec![0x79], ..menu_input(false, 0) });
+    assert_eq!(u.core.output().theme_resets, 1, "F10");
+    for n in 1..=5 {
+        u.tick(&menu_input(false, navb::COMPACT));
+        assert_eq!(u.core.output().theme_resets, if n < 5 { 1 } else { 2 }, "press {n}");
+    }
+    assert_eq!(u.core.output().compacts, 4, "the fifth is no compact: the menu ends as it began");
+    // (presses further apart than three seconds do not count together)
+    for _ in 0..8 {
+        u.tick(&menu_input(false, navb::COMPACT));
+        for _ in 0..60 {
+            u.tick(&Input { dt: 0.025, ..menu_input(false, 0) });
+        }
+    }
+    assert_eq!(u.core.output().theme_resets, 2);
+    // (a built-in theme: nothing to get back from)
+    u.core.apply(Msg::Theme(1));
+    u.tick(&Input { keys: vec![0x79], ..menu_input(false, 0) });
+    for _ in 0..5 {
+        u.tick(&menu_input(false, navb::COMPACT));
+    }
+    assert_eq!(u.core.output().theme_resets, 2);
+}

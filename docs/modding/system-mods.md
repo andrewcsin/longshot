@@ -189,6 +189,10 @@ changed by it. It is read from the environment only (`longshot_env.txt` sets no 
 HOS_SYSTEM_MODS_DIR=$PWD/game/mods ./Longshot ...
 ```
 
+The menu system mod's `themes/` holds the three built-in [Menu themes](themes.md). With this switch, saving one shows
+in the running game without a reload (the permission prompt and the warnings stay in the Modern dark compiled into the
+program).
+
 ### A setting for one run: LONGSHOT_SET
 
 `LONGSHOT_SET="<mod id>:<key>=<value>[,...]"` sets any mod's settings for one run, over the player's, and never writes

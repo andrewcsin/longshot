@@ -135,8 +135,10 @@ const s = styles({
   `$backdropGlow`, `$wordmark` (the last three the start-up screen's). A length is virtual px of
   the 1920 x 1080 screen, `"n%"`, `"auto"` or a size token: `$text.small`, `$text.body`, `$text.large`, `$text.title`,
   `$space.0` to `$space.8`, `$radius`, `$radius.small` (a checkbox's corners), `$radius.pill` (round ends; small corners in Classic), `$radius.card` and `$radius.tab` (a card's over the game and a tab's; every radius is the same in Modern dark and Modern blue, and smaller in Classic), `$row`, `$tab` (a header tab's height), `$icon` (a control's icon: a chevron, a check). Tokens are
-  sent as tokens and resolved by the game against the theme the player chose (the Menu theme: Modern dark, Modern blue or Classic),
-  so a mod styled by tokens follows it, and a theme change costs the mod nothing.
+  sent as tokens and resolved by the game against the theme the player chose (the Menu theme: Modern dark, Modern blue,
+  Classic or one a mod adds, [Menu themes](themes.md)), so a mod styled by tokens follows it, and a theme change costs
+  the mod nothing. A theme gives sizes too (`$row`, `$space.*`, `$text.*`), so lay out by the tokens, not by numbers
+  that only fit Modern dark.
 - **The keys are the libraries' own.** A resolved style is taffy's `Style` (the layout), parley's text properties and a
   small visual of UI's (fill, border colour, corners, shadow, opacity); each key is one of those fields by its own name,
   camelCase, so what taffy's and parley's documentation say of a field holds here. The sides (`padding`, `margin`,
@@ -162,6 +164,29 @@ game/DESIGN.md, "Styles"; the types say each):
   dithers it, so it shows no bands), `opacity`, `accent`, `translate` (`{ x, y }`)
   and `scale`, which move and scale the node as painted, its children with it, keeping its place in the layout;
 - **animation** ([below](#animation)): `transition`, `enter`, `exit`.
+
+### The built-in theme
+
+A warning the player has to read must not depend on the theme they chose, which may be a mod's and may be unreadable.
+A `Box` with `builtinTheme`, and everything in it, is drawn in the built-in Modern dark: its colours, corners and sizes.
+The kit's `BuiltinTheme` is such a box on an opaque ground of its own (a themed ground behind built-in ink could hide it
+as well). The Mods tab draws its permission prompt, a mod's permissions and a code warning with it:
+
+```tsx
+import { Text } from "longshot/ui";
+import { BuiltinTheme, Button, Note } from "longshot/ui/kit";
+
+function Wipe({ onYes }: { onYes: () => void }) {
+  return (
+    <BuiltinTheme padding="$space.4">
+      <Note tone="danger">This deletes every marker you placed.</Note>
+      <Button onPress={onYes}><Text>Delete them</Text></Button>
+    </BuiltinTheme>
+  );
+}
+```
+
+Use it for that alone: everything else should follow the player's theme.
 
 ## Animation
 
@@ -239,7 +264,7 @@ read only while a mod asks. `longshot/time`'s `now()` is the present clock both 
 `longshot/ui/kit` is the one place a mod takes its controls from. It is TypeScript Longshot ships, each control a
 composition of the primitives and `styles()` a mod could write itself, its look all theme tokens; the engine's part
 of a control is its behaviour alone. [ui-gallery](examples/ui-gallery) shows every one of them, to try with the mouse,
-the keys and the controller in each theme: `Row`, `Column`, `Stack` (its first child in the flow, the rest over it), `Grid` (`columns`),
+the keys and the controller in each theme: `BuiltinTheme` ([above](#the-built-in-theme)), `Row`, `Column`, `Stack` (its first child in the flow, the rest over it), `Grid` (`columns`),
 `Spacer`, `Divider`, `Section` (`title`: a heading's rows, its title small in the accent; `rule`: a line under it; its title a row that shuts and opens it, a chevron at its end, that turns, its rows eased by their height and not there while it is shut (they cost nothing; they are drawn whole before they are eased in), shut for the session by `id` or title; `shut`: shut until the player opens it; `value`: a muted text on its title row, seen while it is shut; a click on the title leaves the focus where it was; `collapsible={false}` for a fixed one; a page's focus starts at its first row, the title over it reached by Up),
 `Card` (`over`: the Insert menu's card over the live game, `compact` for its clearer one), `Badge` (`tone`), `Progress`, `Button` (`variant`: `"secondary"`, a settings row's action drawn as the inputs' well across its room; `"primary"`, an important action in the accent), `Checkbox` (on or off, the launcher's checkbox, with a `label` a whole row that a click anywhere checks; `labelled={false}`: the box alone, as in a `compact` Field), `Choice` (one of `options` by its index: Left and Right step through them with the keys and the pad, A or a click opens them as a dropdown), `Slider` (a number along a track, its value at its end), `Keybind` (a key, or with `pad` a controller button, the player binds), `TextInput` (typed in the engine, the IME's too; `onSubmit` on Enter), `Tabs` (`titles` and a panel each), `Field` (a label and a control in the menu's row: every
 Field's control one width, 55% of the row and at least 280, its label the rest on one line; `compact`: the control as wide as it is, the label taking all the rest (a labelled `Checkbox` is such a row); with no label, the control

@@ -133,7 +133,7 @@ impl ColorToken {
         Self::ALL.iter().find(|(n, _)| *n == s).map(|(_, t)| *t)
     }
 
-    fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         Self::ALL.iter().position(|(_, t)| *t == self).unwrap_or(0)
     }
 }
@@ -864,196 +864,8 @@ pub fn parse_def(v: &Value) -> R<StyleDef> {
 
 // ---- the theme ----
 
-/// The theme the player chose (the Menu theme), as tokens' values; `generation` changes with it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Theme {
-    /// One more each time it changes.
-    pub generation: u64,
-    colors: [[f32; 4]; 26],
-    corners: Corners,
-}
-
-/// A theme's corners, virtual px: the `$radius` tokens' values.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Corners {
-    small: f32,
-    radius: f32,
-    tab: f32,
-    card: f32,
-    pill: f32,
-}
-
-/// The Modern themes' (the card's the launcher's side card's, 14 of its px).
-const MODERN: Corners = Corners { small: 7.0, radius: 10.0, tab: 11.0, card: 19.0, pill: 999.0 };
-
-/// Classic's: a bit rounded, less than the Modern themes' at every step.
-const CLASSIC: Corners = Corners { small: 3.0, radius: 4.0, tab: 5.0, card: 8.0, pill: 6.0 };
-
-/// The spacing scale, virtual px.
-pub const SPACE: [f32; 9] = [0.0, 4.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0, 64.0];
-
-impl Theme {
-    /// Modern dark (`vk_ui_theme.h` `set_theme(kModernDark)`).
-    #[must_use]
-    pub fn modern_dark() -> Self {
-        // (the Longshot Launcher's palette, docs: MagicBean design system's "Launcher palette": a warm dark brown, cream
-        //  ink, mustard focus and selection, light gold accents, sage for what is on)
-        Self {
-            generation: 1,
-            colors: [
-                rgba8(242, 227, 198, 255), // ink: cream
-                rgba8(255, 246, 229, 255), // inkBright
-                rgba8(196, 176, 146, 255), // muted: muted sand
-                rgba8(227, 180, 81, 255),  // accent: light gold
-                rgba8(26, 18, 9, 255),     // accentInk
-                rgba8(214, 118, 86, 255),  // danger: russet, lighter to read on brown
-                rgba8(216, 168, 64, 255),  // warn: mustard
-                rgba8(169, 196, 126, 255), // good: light sage
-                rgba8(33, 23, 16, 250),    // surface: the launcher's page
-                rgba8(51, 38, 27, 245),    // surfaceRaised: its card
-                rgba8(22, 16, 11, 250),    // surfaceSunken: its well
-                rgba8(75, 59, 46, 255),    // border: its line
-                rgba8(216, 168, 64, 255),  // focus: mustard
-                rgba8(8, 5, 3, 185),       // shade
-                rgba8(216, 168, 64, 255),  // selected
-                rgba8(216, 168, 64, 30),   // hover: mustard, faint
-                rgba8(13, 10, 8, 255),     // backdrop: its black
-                rgba8(45, 29, 18, 255),    // backdropGlow
-                rgba8(242, 227, 198, 255), // wordmark
-                rgba8(13, 10, 8, 230),     // card: the launcher's side card (its black), at 90%
-                rgba8(13, 10, 8, 179),     // cardCompact: at 70%
-                rgba8(216, 188, 140, 255), // sand
-                rgba8(33, 23, 16, 255),    // tab: the launcher's page
-                rgba8(22, 16, 11, 255),    // tabHover: its well
-                rgba8(0, 0, 0, 96),        // shadow
-                rgba8(0, 0, 0, 255),       // sandInk
-            ],
-            corners: MODERN,
-        }
-    }
-
-    /// Modern blue: the menu's palette before the launcher's (slate greys, a soft blue for the focus and selection),
-    /// on the new layout and controls.
-    #[must_use]
-    pub fn modern_blue() -> Self {
-        Self {
-            generation: 1,
-            colors: [
-                rgba8(226, 230, 238, 255), // ink
-                rgba8(255, 255, 255, 255), // inkBright
-                rgba8(140, 148, 164, 255), // muted
-                rgba8(138, 174, 255, 255), // accent: soft blue
-                rgba8(8, 14, 32, 255),     // accentInk
-                rgba8(236, 110, 90, 255),  // danger
-                rgba8(224, 160, 64, 255),  // warn
-                rgba8(95, 208, 138, 255),  // good
-                rgba8(21, 23, 30, 250),    // surface: slate
-                rgba8(29, 32, 41, 238),    // surfaceRaised
-                rgba8(10, 12, 17, 245),    // surfaceSunken
-                rgba8(255, 255, 255, 64),  // border
-                rgba8(110, 148, 250, 255), // focus
-                rgba8(5, 6, 9, 185),       // shade
-                rgba8(110, 148, 250, 255), // selected
-                rgba8(138, 174, 255, 44),  // hover
-                rgba8(8, 9, 12, 255),      // backdrop
-                rgba8(14, 18, 29, 255),    // backdropGlow
-                rgba8(236, 240, 248, 255), // wordmark
-                rgba8(14, 16, 21, 230),    // card: its dark slate, at 90%
-                rgba8(14, 16, 21, 179),    // cardCompact: at 70%
-                rgba8(190, 197, 210, 255), // sand
-                rgba8(38, 42, 54, 255),    // tab
-                rgba8(24, 27, 35, 255),    // tabHover
-                rgba8(0, 0, 0, 96),        // shadow
-                rgba8(0, 0, 0, 255),       // sandInk
-            ],
-            corners: MODERN,
-        }
-    }
-
-    /// Classic (the game's own pause menu's tan and gold).
-    #[must_use]
-    pub fn classic() -> Self {
-        Self {
-            generation: 1,
-            colors: [
-                rgba8(240, 232, 214, 255),
-                rgba8(255, 250, 240, 255),
-                rgba8(168, 156, 136, 255),
-                rgba8(214, 170, 96, 255),
-                rgba8(36, 24, 8, 255),
-                rgba8(236, 110, 90, 255),
-                rgba8(224, 160, 64, 255),
-                rgba8(95, 208, 138, 255),
-                rgba8(36, 28, 19, 248),
-                rgba8(60, 47, 32, 240),
-                rgba8(20, 15, 9, 248),
-                rgba8(122, 98, 64, 170),
-                rgba8(222, 152, 40, 255),
-                rgba8(8, 5, 2, 185),
-                rgba8(222, 152, 40, 255),
-                rgba8(214, 170, 96, 52),
-                rgba8(14, 10, 6, 255),
-                rgba8(25, 18, 10, 255),
-                rgba8(246, 232, 204, 255),
-                rgba8(26, 20, 13, 230),    // card
-                rgba8(26, 20, 13, 179),    // cardCompact
-                rgba8(214, 204, 184, 255), // sand
-                rgba8(60, 47, 32, 255),    // tab
-                rgba8(36, 28, 19, 255),    // tabHover
-                rgba8(0, 0, 0, 96),        // shadow
-                rgba8(0, 0, 0, 255),       // sandInk
-            ],
-            corners: CLASSIC,
-        }
-    }
-
-    /// By the Menu theme's number (0 Modern dark, 1 Classic, 2 Modern blue), its generation `generation`.
-    #[must_use]
-    pub fn by_number(n: i32, generation: u64) -> Self {
-        let mut t = match n {
-            1 => Self::classic(),
-            2 => Self::modern_blue(),
-            _ => Self::modern_dark(),
-        };
-        t.generation = generation;
-        t
-    }
-
-    /// A colour's value.
-    #[must_use]
-    pub fn color(&self, c: Color) -> [f32; 4] {
-        match c {
-            Color::Rgba(v) => v,
-            Color::Token(t) => self.colors[t.index()],
-        }
-    }
-
-    /// A size token's virtual px.
-    #[must_use]
-    pub fn size(&self, t: SizeToken) -> f32 {
-        match t {
-            SizeToken::TextSmall => 21.0,
-            SizeToken::TextBody => 27.0,
-            SizeToken::TextLarge => 32.0,
-            SizeToken::TextTitle => 36.0,
-            SizeToken::Space(n) => SPACE.get(usize::from(n)).copied().unwrap_or(0.0),
-            SizeToken::Radius => self.corners.radius,
-            SizeToken::RadiusSmall => self.corners.small,
-            SizeToken::RadiusPill => self.corners.pill,
-            SizeToken::RadiusCard => self.corners.card,
-            SizeToken::RadiusTab => self.corners.tab,
-            SizeToken::Tab => 57.0,
-            SizeToken::Row => 52.0,
-            SizeToken::Icon => 24.0,
-        }
-    }
-}
-
-impl Default for Theme {
-    fn default() -> Self {
-        Self::modern_dark()
-    }
-}
+// (the tokens' values: crate::theme)
+pub use crate::theme::Theme;
 
 // ---- resolving ----
 
@@ -1390,11 +1202,15 @@ pub enum Direction {
     Rtl,
 }
 
+/// What a resolved style is cached by: the style ids, the state bits, whether in the built-in theme.
+type CacheKey = (Arc<[u32]>, u8, bool);
+
 /// A mod's styles by id, and the cache of resolved ones by (its style ids, the state bits that matter).
 #[derive(Debug, Default)]
 pub struct Resolver {
     defs: HashMap<u32, Arc<StyleDef>>,
-    cache: HashMap<(Arc<[u32]>, u8), Rc<Computed>>,
+    /// By (the style ids, the state bits, whether in the built-in theme: generation 0, a `builtinTheme` Box's).
+    cache: HashMap<CacheKey, Rc<Computed>>,
     theme_generation: u64,
     /// Resolutions done (not found in the cache), for the metrics.
     pub misses: u64,
@@ -1415,7 +1231,7 @@ impl Resolver {
     /// A style let go, and the resolutions that named it.
     pub fn undefine(&mut self, sid: u32) {
         if self.defs.remove(&sid).is_some() {
-            self.cache.retain(|(ids, _), _| !ids.contains(&sid));
+            self.cache.retain(|(ids, ..), _| !ids.contains(&sid));
         }
     }
 
@@ -1457,7 +1273,8 @@ impl Resolver {
     /// `ids` in `state` under `theme`: the base properties of each in order, then each state's that applies (hover,
     /// focus, press, selected, disabled), the tokens made values; cached until the theme changes.
     pub fn resolve(&mut self, ids: &Arc<[u32]>, state: u8, theme: &Theme) -> Rc<Computed> {
-        if self.theme_generation != theme.generation {
+        let builtin = theme.generation == 0;
+        if !builtin && self.theme_generation != theme.generation {
             self.theme_generation = theme.generation;
             self.cache.clear();
         }
@@ -1467,7 +1284,7 @@ impl Resolver {
             d.states.iter().enumerate().fold(m, |m, (b, s)| if s.is_some() { m | (1 << b) } else { m })
         });
         let state = state & used;
-        if let Some(c) = self.cache.get(&(Arc::clone(ids), state)) {
+        if let Some(c) = self.cache.get(&(Arc::clone(ids), state, builtin)) {
             return Rc::clone(c);
         }
         self.misses += 1;
@@ -1497,7 +1314,7 @@ impl Resolver {
         if self.cache.len() >= caps::STYLE_CACHE {
             self.cache.clear();
         }
-        self.cache.insert((Arc::clone(ids), state), Rc::clone(&c));
+        self.cache.insert((Arc::clone(ids), state, builtin), Rc::clone(&c));
         c
     }
 }
@@ -1558,37 +1375,6 @@ mod tests {
         assert_eq!(r.misses, 2);
         let again = r.resolve(&ids, 0, &Theme::by_number(1, 2));
         assert!(!Rc::ptr_eq(&plain, &again), "a new theme resolves again");
-    }
-
-    #[test]
-    fn the_menu_themes_by_number_each_a_full_token_set() {
-        let all = [Theme::by_number(0, 1), Theme::by_number(1, 1), Theme::by_number(2, 1)];
-        assert_eq!(all[0], Theme::modern_dark());
-        assert_eq!(all[1], Theme::classic());
-        assert_eq!(all[2], Theme::modern_blue());
-        assert_eq!(Theme::by_number(9, 1), Theme::modern_dark(), "an unknown number: the default");
-        for t in &all {
-            assert!(t.colors.iter().all(|c| c[3] > 0.0), "every token set: {t:?}");
-        }
-        // (Modern blue: the slate surface and the soft blue focus of the menu before the launcher's palette)
-        assert_eq!(all[2].color(Color::Token(ColorToken::Surface)), rgba8(21, 23, 30, 250));
-        assert_eq!(all[2].color(Color::Token(ColorToken::Focus)), rgba8(110, 148, 250, 255));
-    }
-
-    #[test]
-    fn the_themes_corners_the_moderns_the_same_classics_smaller_at_every_step() {
-        let [dark, classic, blue] = [Theme::modern_dark(), Theme::classic(), Theme::modern_blue()];
-        for t in [
-            SizeToken::RadiusSmall,
-            SizeToken::Radius,
-            SizeToken::RadiusTab,
-            SizeToken::RadiusCard,
-            SizeToken::RadiusPill,
-        ] {
-            let (d, c, b) = (dark.size(t), classic.size(t), blue.size(t));
-            assert!((d - b).abs() < f32::EPSILON, "{t:?}: Modern blue's {b}, Modern dark's {d}");
-            assert!(c > 0.0 && c < d, "{t:?}: Classic a bit rounded, less than the others: {c}, {d}");
-        }
     }
 
     #[test]

@@ -17,7 +17,7 @@
 
 import { Box, ModPage, Text, memo, mount, styles, useHost, useRef, useState } from "longshot/ui";
 import type { UiNode } from "longshot/ui";
-import { Button, Checkbox, Choice, Column, Fact, Field, Keybind, Link, Note, Pages, Row, Section, Slider, SubPage,
+import { BuiltinTheme, Button, Checkbox, Choice, Column, Fact, Field, Keybind, Link, Note, Pages, Row, Section, Slider, SubPage,
  TextInput } from "longshot/ui/kit";
 import * as host from "longshot/mods-host";
 import type { ModsHostArg, ModsHostMod, ModsHostPermission, ModsHostSetting, ModsHostTab } from "longshot/mods-host";
@@ -235,7 +235,7 @@ function List({ cx }: { cx: Cx }) {
   return (
     <Column>
       {/* (the sandbox off or partial, in the host's words: turned off, not confined and why, files left unprotected) */}
-      {tab.sandbox ? <Note tone="danger">{tab.sandbox}</Note> : null}
+      {tab.sandbox ? <BuiltinTheme><Note tone="danger">{tab.sandbox}</Note></BuiltinTheme> : null}
       {reload ? <ActionLine cx={cx} focus="@reload" name={t("Reload the map to see the change")} value={reload.value}
         help={reload.help} onPress={reload.offered && cx.writable ? () => edit("reloadMap", {}) : null} /> : null}
       {restart ? <ActionLine cx={cx} focus="@restart" name={t("Restart now")} value={restart.value} help={restart.help}
@@ -350,10 +350,15 @@ function ModView({ cx, r }: { cx: Cx; r: ModsHostMod }) {
       <Head cx={cx} title={modName(r)}>
         <Checkbox label={statusText(r)} {...focusOf(cx, "@switch", help)} value={r.enabled}
           disabled={(r.required && r.enabled) || !cx.writable} onChange={(on) => switchMod(r, on)} />
-        {r.asks && r.warning ? <Note tone="danger">{r.warning}</Note> : null}
-        {r.asks && r.warning && !r.acceptElsewhere ? (
-          <Button {...focusOf(cx, "@accept", r.warning)} disabled={!cx.writable}
-            onPress={() => edit("accept", { id: r.id })}><Text>{t("Accept")}</Text></Button>
+        {/* (a warning and its yes: in the built-in theme, so no mod's theme hides them) */}
+        {r.asks && r.warning ? (
+          <BuiltinTheme>
+            <Note tone="danger">{r.warning}</Note>
+            {!r.acceptElsewhere ? (
+              <Button {...focusOf(cx, "@accept", r.warning)} disabled={!cx.writable}
+                onPress={() => edit("accept", { id: r.id })}><Text>{t("Accept")}</Text></Button>
+            ) : null}
+          </BuiltinTheme>
         ) : null}
         {p && p.permissions.length ? (
           <Link {...focusOf(cx, "@permissions", join(t("What {name} may do: what it needs, granted when it was turned "
@@ -442,8 +447,11 @@ function PermissionsPage({ cx, r }: { cx: Cx; r: ModsHostMod }) {
   return (
     <Column>
       <Head cx={cx} title={t("{name}: Permissions", { name: modName(r) })}>
-        {needed.length ? <Section title={t("Needs")} collapsible={false}>{needed.map(one)}</Section> : null}
-        {asked.length ? <Section title={t("May ask for")} collapsible={false}>{asked.map(one)}</Section> : null}
+        {/* (what the mod may do, its risks said: in the built-in theme, so no mod's theme hides them) */}
+        <BuiltinTheme>
+          {needed.length ? <Section title={t("Needs")} collapsible={false}>{needed.map(one)}</Section> : null}
+          {asked.length ? <Section title={t("May ask for")} collapsible={false}>{asked.map(one)}</Section> : null}
+        </BuiltinTheme>
       </Head>
     </Column>
   );
@@ -568,8 +576,9 @@ function Prompt({ tab }: { tab: ModsHostTab }) {
   if (!p)
     return null;
   const says = p.kind === "request" ? "{name} asks for:" : p.kind === "update" ? "{name} now needs:" : "{name} needs:";
+  // (in the built-in theme: no mod's theme can hide or dress up what is asked)
   return (
-    <Column>
+    <BuiltinTheme>
       {/* (its id beside its name: a name is the mod's own to choose, and may be another's, "Longshot" even) */}
       <Section title={`${p.modName} ${p.version}`}>
         <Note>{t(says, { name: `${p.modName} (${p.modId})` })}</Note>
@@ -587,7 +596,7 @@ function Prompt({ tab }: { tab: ModsHostTab }) {
           </Button>
         </Row>
       </Section>
-    </Column>
+    </BuiltinTheme>
   );
 }
 

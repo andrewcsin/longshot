@@ -68,6 +68,8 @@ pub struct Laid {
     pub state: u8,
     /// Its props.
     pub props: Arc<NodeProps>,
+    /// Drawn in the built-in theme ([`Theme::builtin`]): a `builtinTheme` Box's, or inside one.
+    pub builtin: bool,
 }
 
 /// A root laid out: its nodes, parents before children.
@@ -85,6 +87,8 @@ pub struct RootLayout {
 pub struct LayoutCx<'a> {
     /// The theme.
     pub theme: &'a Theme,
+    /// The whole root is drawn in the built-in theme ([`Theme::builtin`]), whatever `theme` is.
+    pub builtin: bool,
     /// The fonts.
     pub fonts: &'a mut Fonts,
     /// The Texts' layouts.
@@ -224,6 +228,8 @@ struct Build<'d, 'c, 'x, 'r> {
     fill_width: bool,
     /// The Slider the nodes being built are in: its value's share of its range, and its value's text.
     slider: Option<(f32, Option<Arc<str>>)>,
+    /// The node being built is drawn in the built-in theme.
+    builtin: bool,
 }
 
 struct Item {
@@ -235,10 +241,10 @@ struct Item {
     inh: Inherited,
     state: u8,
     props: Arc<NodeProps>,
+    builtin: bool,
 }
 
 impl Build<'_, '_, '_, '_> {
-    #[allow(clippy::too_many_lines)]
     fn node(
         &mut self,
         id: u32,
@@ -248,8 +254,32 @@ impl Build<'_, '_, '_, '_> {
         depth: usize,
         placed: Placed,
     ) -> Option<NodeId> {
+        // (a `builtinTheme` Box: it and what is under it in the built-in theme, its text's colour and size that one's)
+        let outer = self.builtin;
+        let mut inh = *inh;
+        if !outer && self.doc.nodes.get(&id).is_some_and(|n| n.props.builtin_theme) {
+            self.builtin = true;
+            let root = Inherited::root(Theme::builtin());
+            inh.color = root.color;
+            inh.font_size = root.font_size;
+        }
+        let out = self.node_in(id, parent, &inh, up, depth, placed);
+        self.builtin = outer;
+        out
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn node_in(
+        &mut self,
+        id: u32,
+        parent: usize,
+        inh: &Inherited,
+        up: u8,
+        depth: usize,
+        placed: Placed,
+    ) -> Option<NodeId> {
         let n = self.doc.nodes.get(&id)?.clone();
-        let theme = self.cx.theme;
+        let theme = if self.builtin { Theme::builtin() } else { self.cx.theme };
         let disabled = if n.props.disabled { style::state::DISABLED } else { 0 };
         let selected = if n.props.selected { style::state::SELECTED } else { 0 };
         // (a node inside a Pressable or a Choice is in its states too: its state blocks apply through it)
@@ -420,6 +450,7 @@ impl Build<'_, '_, '_, '_> {
             inh: mine,
             state,
             props: Arc::clone(&n.props),
+            builtin: self.builtin,
         });
         // (what is not shown costs nothing: no node under it is resolved, shaped or laid out)
         let hidden = placed == Placed::Hidden || computed.layout.display == Display::None;
@@ -512,8 +543,9 @@ pub fn layout_root(
     cx: &mut LayoutCx<'_>,
     rt: &mut RootTree,
 ) -> RootLayout {
-    let inh = Inherited::root(cx.theme);
+    let inh = Inherited::root(if cx.builtin { Theme::builtin() } else { cx.theme });
     let serial = doc.serial;
+    let builtin = cx.builtin;
     let mut b = Build {
         doc,
         cx,
@@ -523,6 +555,7 @@ pub fn layout_root(
         dropped: Vec::new(),
         fill_width: avail[0].is_some(),
         slider: None,
+        builtin,
     };
     let Some(top) = b.node(root, usize::MAX, &inh, 0, 1, Placed::Own) else {
         return RootLayout::default();
@@ -591,6 +624,7 @@ pub fn layout_root(
             border: [l.border.left, l.border.right, l.border.top, l.border.bottom],
             padding: [l.padding.left, l.padding.right, l.padding.top, l.padding.bottom],
             computed: it.computed,
+            builtin: it.builtin,
             inh: it.inh,
             state: it.state,
             props: it.props,

@@ -1,8 +1,8 @@
 """The render arena (gpu/render/render_arena.h, host/render_arena.c) and the virtual pools' table in it (host/nvn_native.c).
 
 Compiles host/render_arena.c's allocator and nvn_native.c's virtual pool table (its writers vmap_add, vmap_kill, vmap_set
-and its lock-free readers nvn_gpu_guest, nvn_gpu_contiguous), cut from the source, into one program that reserves the
-real arena at its fixed address. Checks:
+and its lock-free readers nvn_gpu_guest, nvn_gpu_contiguous over gpu/render/render_arena_lookup.h), cut from the source,
+into one program that reserves the real arena at its fixed address. Checks:
 
 - the arena is reserved at RENDER_ARENA_BASE, and refused (not placed elsewhere) when something is mapped there already;
 - render_arena_get gives blocks of the right class, inside what the arena handed out (render_arena_holds), and a block put
@@ -51,6 +51,7 @@ PRELUDE = r'''#define _GNU_SOURCE
 #include <unistd.h>
 #include "rx_nvn.h"
 #include "render_arena.h"
+#include "render_arena_lookup.h"
 
 typedef struct { pthread_mutex_t m; } SRWLOCK;
 #define SRWLOCK_INIT {PTHREAD_MUTEX_INITIALIZER}
@@ -63,6 +64,7 @@ typedef size_t SIZE_T;
 #define InterlockedIncrement(p) __atomic_add_fetch((p), 1, __ATOMIC_SEQ_CST)
 #define YieldProcessor() __builtin_ia32_pause()
 static void hos_log(const char *f, ...) { (void)f; }
+int rp_game_map_arena(void *at, uint64_t size) { (void)at, (void)size; return -1; }   /* (no split: host/rp_game.c) */
 static void hos_fatal(void *c, const char *f, ...) {
     (void)c;
     va_list a;

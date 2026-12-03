@@ -268,8 +268,8 @@ pub fn library_of(manifest: &Path, library_path: &str) -> Option<PathBuf> {
     } else {
         manifest.parent()?.join(library_path)
     };
-    let text = whole.to_string_lossy().replace("\\.\\", "\\").replace("/./", "/");
-    plain(PathBuf::from(text))
+    // (put together from its parts: no `.` left, whichever separator the manifest used)
+    plain(whole.components().collect())
 }
 
 /// The layers a manifest's text declares that are on in `env`, as the Vulkan loader decides it for an implicit layer:
@@ -688,7 +688,7 @@ mod tests {
         }
         std::fs::write(home.join(".cache/mako_pipeline_cache.bin"), b"x").unwrap();
         std::fs::write(home.join("Lossless.dll"), b"x").unwrap();
-        std::fs::write(home.join(".config/mako-render/conf.toml"), format!("[global]\ndll = \"{}\" # scaling library\n", home.join("Lossless.dll").display()))
+        std::fs::write(home.join(".config/mako-render/conf.toml"), format!("[global]\ndll = '{}' # scaling library\n", home.join("Lossless.dll").display()))
             .unwrap();
         let env = env_of(&[("HOME", h), ("ENABLE_MAKO", "1")]);
         let bases = Bases::linux(&env);
@@ -743,7 +743,25 @@ mod tests {
         assert!(!preloaded(Some(&OsString::from("/usr/lib/libother.so")), "libgamemodeauto"));
     }
 
+    /// Windows: the same (OBS's manifest names `.\\graphics-hook64.dll`), a drive-relative one or a '..' never asked.
+    #[cfg(windows)]
+    #[test]
+    fn a_layer_s_library_on_windows() {
+        let m = Path::new(r"C:\ProgramData\obs-studio-hook\obs-vulkan64.json");
+        let beside = Some(PathBuf::from(r"C:\ProgramData\obs-studio-hook\graphics-hook64.dll"));
+        // (as text: two paths that differ in a `.` part are equal, and the plan takes none with one)
+        let text = |p: Option<PathBuf>| p.map(|p| p.into_os_string());
+        assert_eq!(text(library_of(m, r".\graphics-hook64.dll")), text(beside.clone()));
+        assert_eq!(text(library_of(m, "./graphics-hook64.dll")), text(beside));
+        assert_eq!(library_of(m, r"D:\x\layer.dll"), Some(PathBuf::from(r"D:\x\layer.dll")));
+        assert_eq!(library_of(m, "layer.dll"), None, "a bare name: the system's search");
+        assert_eq!(library_of(m, r"..\x\layer.dll"), None, "a '..': never asked");
+        assert_eq!(library_of(m, r"D:x\layer.dll"), None, "a drive-relative path: never asked");
+        assert_eq!(library_of(m, r"\x\layer.dll"), Some(PathBuf::from(r"C:\x\layer.dll")), "the manifest's drive");
+    }
+
     /// A layer's library as the loader finds it: beside its manifest, whole, or the system's search's.
+    #[cfg(not(windows))]
     #[test]
     fn a_layer_s_library() {
         let m = Path::new("/usr/share/vulkan/implicit_layer.d/x.json");

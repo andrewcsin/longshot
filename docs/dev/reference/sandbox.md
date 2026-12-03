@@ -451,6 +451,16 @@ unsafe grant added are refused: a confined game's yes to those lasts its run, an
 start; the launcher, or a run with the sandbox off, writes the file itself. The file is the profile's the builder plays,
 never one the game names; the builder writes it in place under the profile's edit lock, at most 256 a run.
 
+Each entry is bound to the copy of the mod the player said yes to by its `"from"` (`api::loader::trust::entry`,
+`code_mods::from_source`, `code_mods::from_content`): a mod from the mod store by its store record's source and its
+id; a folder or package added by hand by its content, a hash of its `mod.toml`, its scripts (`src/`, and its `entry`)
+and its `sites.toml` (not the whole folder: its art and RomFS are not part of it). Every writer computes it from its own
+reading of the mod: the loader, `Longshot.exe mod allow`, and the builder, whose `trust` op and network confirmation
+bind to the copy it finds in the profile itself (`modtool::trust_from`, `modtool::loading_mods`), never one the game
+names (no copy: `refused`). An entry whose `"from"` is not the loaded copy's, or that has none, counts for nothing,
+and a yes for the new copy starts the entry again: a mod removed and another installed with its id, one from another
+source, or one whose `mod.toml`, scripts or sites were edited is asked again.
+
 ## The session bus
 
 The confined game has no session bus at all. What its play needs of it the builder asks itself, as you, for the run

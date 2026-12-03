@@ -112,7 +112,8 @@ When you switch on a mod that talks to the internet or to your home network, Lon
 its own (not the game's menu): "A mod asks for the network", naming the mod and what it wants to reach. Say yes only
 for a mod you trust. A mod switched on in the launcher is asked about the first time it reaches for the network. Until
 you say yes it has no network, even after a restart. If you say no, you are not asked again until the next start.
-Your answer is kept in your profile's `trust.json`.
+Your answer is kept in your profile's `trust.json`, for that copy of the mod: if the mod is replaced by another with the
+same id, comes from another source, or its files are changed, you are asked again.
 
 The tab's switches and order are kept in your profile's `profile.json`, in the profile's folder with its `mods/` and
 its saves, so an update of the game keeps them. A game started without a profile loads none of your mods (only

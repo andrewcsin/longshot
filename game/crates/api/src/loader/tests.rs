@@ -7,6 +7,16 @@ use crate::mods::{Manifest, ModCx, ModError};
 use crate::script::StartError;
 use crate::value::Value;
 
+/// The `"from"` of the mod folder `dir` on `disk`, as the loader reads it (B6: what a trust file's entry must name).
+fn disk_from(disk: &dyn Disk, dir: &str) -> String {
+    code_mods::from_content(&code_mods::InTree { tree: &exefs::DiskTree(disk), dir: Path::new(dir) })
+}
+
+/// The `"from"` of the mod folder `dir` on the real disk.
+fn fs_from(dir: &Path) -> String {
+    code_mods::from_content(&code_mods::InTree { tree: &code_mods::Fs, dir })
+}
+
 #[derive(Default)]
 struct Scripts {
     started: Vec<String>,
@@ -887,6 +897,7 @@ fn a_mods_own_sites_wait_for_the_players_yes_then_for_a_build() {
     l.frame(&main, &mut services, &mut s);
     let trust = disk.text("/p/trust.json").expect("the yes is kept");
     assert!(trust.contains(&hash), "{trust}");
+    assert!(trust.contains(&disk_from(&*disk, "/p/mods/a/hook")), "bound to its copy: {trust}");
     let row = l.tab().snapshot(false).rows[0].clone();
     assert!(!row.asks && row.build && row.warning.is_empty());
     assert!(s.started.is_empty(), "held until the game is built with its sites");
@@ -1661,7 +1672,11 @@ fn a_mods_sites_the_build_could_not_place_hold_it_with_the_builds_reason() {
     disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/hook\",\"on\":true}]}");
     let hash = code_hash(&[("sites.toml".into(), b"format = 1\n".to_vec())]);
     assert_eq!(hash, format!("sha256:{}", crate::system::hex(&crate::system::sha256(b"format = 1\n"))));
-    disk.put("/p/trust.json", format!("{{\"mods\":[{{\"id\":\"a/hook\",\"accepted\":\"{hash}\"}}]}}"));
+    let from = disk_from(&*disk, "/p/mods/a/hook");
+    disk.put(
+        "/p/trust.json",
+        format!("{{\"mods\":[{{\"id\":\"a/hook\",\"from\":\"{from}\",\"accepted\":\"{hash}\"}}]}}"),
+    );
     disk.put(
         "/g/mod_sites.txt",
         format!("# mod_sites.txt 2: test\na/hook\t{hash}\tone\t-\tworker\tevent\tafter\t0\t-\t-\t-\tone: not found in this game's code\n"),
@@ -1696,9 +1711,20 @@ fn a_manifest_mods_exefs_is_its_code_under_the_permission_exefs() {
     let rows = l.tab().snapshot(false).rows.clone();
     assert!(rows[0].asks, "its patches are its code: the warning first");
     assert!(!rows[1].asks && l.rows()[1].code_hash.is_none(), "without the permission its exefs/ is not its code");
+    // (B6: an entry bound to no copy counts for nothing)
     disk.put("/p/trust.json", format!("{{\"mods\":[{{\"id\":\"a/code\",\"accepted\":\"{hash}\"}}]}}"));
+    assert!(start(&disk).tab().snapshot(false).rows[0].asks, "an entry with no from: not accepted");
+    let from = disk_from(&*disk, "/p/mods/a/code");
+    disk.put(
+        "/p/trust.json",
+        format!("{{\"mods\":[{{\"id\":\"a/code\",\"from\":\"{from}\",\"accepted\":\"{hash}\"}}]}}"),
+    );
     let l = start(&disk);
     assert!(l.tab().snapshot(false).rows[0].build, "accepted: it waits for a build that takes its patches");
+    // (its mod.toml edited: another copy, asked again; back as it was, accepted again)
+    disk.put("/p/mods/a/code/mod.toml", format!("{}# edited\n", script_mod("a/code", "\"exefs\"")));
+    assert!(start(&disk).tab().snapshot(false).rows[0].asks, "another copy of the id: asked again");
+    disk.put("/p/mods/a/code/mod.toml", script_mod("a/code", "\"exefs\""));
     disk.put("/g/exefs_patches.txt", format!("# test\na/code\tE0.ips\t{:08x}\tcode\t\n", fnv32(b"PATCHEOF")));
     let l = start(&disk);
     let row = l.tab().snapshot(false).rows[0].clone();
@@ -1775,8 +1801,12 @@ fn the_mods_stamp_is_the_builders() {
     let code = hash(&[("exefs/E0.ips", b"PATCHEOF"), ("sites.toml", b"format = 1\n# code\n")]);
     put(
         "trust.json",
-        format!(r#"{{"mods":[{{"id":"a/sites","accepted":"{sites}"}},{{"id":"a/code","accepted":"{code}"}}]}}"#)
-            .as_bytes(),
+        format!(
+            r#"{{"mods":[{{"id":"a/sites","from":"{}","accepted":"{sites}"}},{{"id":"a/code","from":"{}","accepted":"{code}"}}]}}"#,
+            fs_from(&d.join("mods/a/sites")),
+            fs_from(&d.join("mods/a/code"))
+        )
+        .as_bytes(),
     );
     put("profile.json", br#"{"v":1,"mods":[{"id":"a/code","on":true},{"id":"a/sites","on":false}]}"#);
     let game = || {
@@ -1864,8 +1894,14 @@ fn the_mods_stamp_is_the_builders_for_a_package_and_a_store_pin() {
     let st = hash(&[("exefs/S0.ips", b"PATCHEOF"), ("sites.toml", b"format = 1\n# stored\n")]);
     put(
         "trust.json",
-        format!(r#"{{"mods":[{{"id":"a/packed","accepted":"{p}"}},{{"id":"a/stored","accepted":"{st}"}}]}}"#)
-            .as_bytes(),
+        format!(
+            r#"{{"mods":[{{"id":"a/packed","from":"{}","accepted":"{p}"}},{{"id":"a/stored","from":"{}","accepted":"{st}"}}]}}"#,
+            code_mods::from_content(&code_mods::InFiles(
+                &mod_store::PackageFiles::open(&d.join("mods/packed.lsmod"), None).unwrap()
+            )),
+            code_mods::from_source("a/stored", &rec.source.url)
+        )
+        .as_bytes(),
     );
     let mut l = Loader::new(LoaderConfig {
         disk: Arc::new(crate::store_disk::StoreDisk::new(Arc::new(crate::disk::OsDisk), &store)),
@@ -1920,7 +1956,11 @@ fn the_mods_tab_asks_for_a_restart_through_the_builder_only_for_code_that_waits_
     disk.put("/p/mods/a/ask/mod.toml", script_mod("a/ask", ""));
     disk.put("/p/mods/a/ask/sites.toml", "format = 2\n");
     let hook = code_hash(&[("sites.toml".into(), b"format = 1\n".to_vec())]);
-    disk.put("/p/trust.json", format!("{{\"mods\":[{{\"id\":\"a/hook\",\"accepted\":\"{hook}\"}}]}}"));
+    let from = disk_from(&*disk, "/p/mods/a/hook");
+    disk.put(
+        "/p/trust.json",
+        format!("{{\"mods\":[{{\"id\":\"a/hook\",\"from\":\"{from}\",\"accepted\":\"{hook}\"}}]}}"),
+    );
     disk.put(
         "/g/mod_sites.txt",
         format!("# mod_sites.txt 2: test\na/hook\t{hook}\tone\t3\tworker\tevent\tafter\t0\t-\t-\t-\t\n"),

@@ -167,7 +167,8 @@ its mod.toml's required permissions"). The mods are read once a run and kept unt
 when the game asked for `mods_watch`) or the builder's own `set_mods`: a mod installed while the game runs is read at
 its first grant after that; a grant that takes everything back reads nothing. Whether the mod is on is the builder's
 own copy of `profile.json` (taken at the start, changed only by its `set_mods`), and which of the required network
-permissions the player said yes to is `trust.json`'s `"net"`, written by the builder alone after its own window (a
+permissions the player said yes to is `trust.json`'s `"net"` of the entry bound to the copy the builder reads itself
+(its `"from"`, [the trust file](sandbox.md#the-trust-file)), written by the builder alone after its own window (a
 grant for a loaded mod not confirmed yet has the builder ask; a `LONGSHOT_DEV_MODS` mod is confirmed by the
 developer's environment). So a game taken over can still use what an installed, switched-on and confirmed mod
 requires (and the shipped `system/discord`'s Discord sockets, over which it can speak Discord's RPC with its own text),

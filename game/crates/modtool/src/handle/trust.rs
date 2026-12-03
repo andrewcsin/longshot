@@ -41,6 +41,8 @@ struct Asked {
     info: ModInfo,
     /// Its source's URL, as the store's record says it (a source mod).
     source: Option<String>,
+    /// The copy's `"from"` in the trust file (`profile::trust_from`): what every yes here is bound to.
+    from: String,
 }
 
 pub(crate) fn run(task: &Task<'_>, cx: &BuilderCx<'_>, args: &TrustArgs) -> Result<Value, OpError> {
@@ -68,11 +70,11 @@ pub(crate) fn run(task: &Task<'_>, cx: &BuilderCx<'_>, args: &TrustArgs) -> Resu
         asked.info.manifest.permissions.iter().map(ToString::to_string).filter(|p| is_unsafe(p)).collect();
     let more: Vec<String> = wanted.iter().filter(|p| is_unsafe(p) && !unsafe_asked.contains(p)).cloned().collect();
     unsafe_asked.extend(more);
-    let unsafe_had = trust.granted(id);
+    let unsafe_had = trust.granted(id, &asked.from);
     let to_grant: Vec<String> = unsafe_asked.iter().filter(|p| !unsafe_had.contains(p)).cloned().collect();
     let safe_had = asked.entry.granted();
     let safe_grant: Vec<String> = wanted.iter().filter(|p| !is_unsafe(p) && !safe_had.contains(p)).cloned().collect();
-    let code_accepted = code_hash.as_ref().is_none_or(|h| trust.accepted(id).as_ref() == Some(h));
+    let code_accepted = code_hash.as_ref().is_none_or(|h| trust.accepted(id, &asked.from).as_ref() == Some(h));
     if code_accepted && to_grant.is_empty() && safe_grant.is_empty() {
         return Ok(json!({ "accepted": true }));
     }
@@ -89,21 +91,22 @@ pub(crate) fn run(task: &Task<'_>, cx: &BuilderCx<'_>, args: &TrustArgs) -> Resu
         if now.entry.pin() != asked.entry.pin()
             || now.info.content_hash != asked.info.content_hash
             || now.info.code_hash() != code_hash
+            || now.from != asked.from
         {
             return Err(OpError::refused(format!("{id}: its files changed while you were asked: nothing was trusted")));
         }
         let mut trust = Trust::read(&dir)?;
         if let Some(h) = &code_hash {
-            trust.set(id, "accepted", h)?;
+            trust.set(id, &asked.from, "accepted", h)?;
         }
         if !to_grant.is_empty() {
-            let mut all = trust.granted(id);
+            let mut all = trust.granted(id, &asked.from);
             for p in &to_grant {
                 if !all.contains(p) {
                     all.push(p.clone());
                 }
             }
-            trust.set(id, "granted", &serde_json::to_string(&all).unwrap_or_else(|_| "[]".into()))?;
+            trust.set(id, &asked.from, "granted", &serde_json::to_string(&all).unwrap_or_else(|_| "[]".into()))?;
         }
         trust.write()?;
         if !safe_grant.is_empty() {
@@ -153,6 +156,7 @@ fn read(cx: &BuilderCx<'_>, dir: &Path, id: &str) -> Result<Asked, OpError> {
     let files = profile::files_of(cx, dir, &entry)?;
     let info = profile::inspect(&files)?;
     let source = files.source_url().map(str::to_owned);
+    let from = profile::trust_from(cx, dir, &entry)?;
     if info.manifest.id != id {
         return Err(OpError::refused(format!("{id}: its mod.toml names another mod, {}", info.manifest.id)));
     }
@@ -161,7 +165,7 @@ fn read(cx: &BuilderCx<'_>, dir: &Path, id: &str) -> Result<Asked, OpError> {
     {
         return Err(OpError::refused(format!("{id}: the store's files are not its release's ({hash})")));
     }
-    Ok(Asked { entry, info, source })
+    Ok(Asked { entry, info, source, from })
 }
 
 /// The window: what the player is asked, with the facts.

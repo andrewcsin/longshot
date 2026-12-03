@@ -392,6 +392,87 @@ pub fn code_hash(files: &[(String, Vec<u8>)]) -> String {
     s
 }
 
+/// The trust file's key that binds an entry to the copy of the mod the player said yes to ([`from_source`],
+/// [`from_content`]): an entry whose `"from"` is not the loaded copy's, or that has none, counts for nothing.
+pub const FROM: &str = "from";
+/// The folder of a mod's scripts, part of what [`from_content`] binds.
+pub const SCRIPTS: &str = "src";
+/// The most script files [`from_content`] reads (more: the rest left out, so the value differs).
+const SCRIPTS_MAX: usize = 4096;
+/// How deep below [`SCRIPTS`] [`from_content`] looks.
+const SCRIPTS_DEPTH: usize = 16;
+
+fn sha_hex(h: Sha256) -> String {
+    let d = h.finalize();
+    let mut s = String::with_capacity(64);
+    for b in d {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+/// The `"from"` of a mod from the mod store: its store record's source (`source`, the record's source URL) and its id,
+/// `source:sha256:` and the hex of the SHA-256 of the source's bytes, a 0 byte, and the id's.
+#[must_use]
+pub fn from_source(id: &str, source: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(source.as_bytes());
+    h.update([0]);
+    h.update(id.as_bytes());
+    format!("source:sha256:{}", sha_hex(h))
+}
+
+/// The `"from"` of a mod a player added by hand (a folder or a package): bound to its content, its `mod.toml`, its
+/// `sites.toml`, its scripts (every file under [`SCRIPTS`], and its manifest's `entry` when that is elsewhere):
+/// `content:sha256:` and the hex of the SHA-256 over each file, in the order of the names' bytes, as its name's bytes,
+/// a 0 byte, its size (8 bytes, little-endian) and its bytes. Editing any of them makes another value: the player is
+/// asked again. Its other files (art, RomFS) are not part of it.
+#[must_use]
+pub fn from_content(m: &dyn ModRead) -> String {
+    let mut names: Vec<String> = Vec::new();
+    for top in [mod_manifest::NAME, SITES] {
+        if m.kind(top) == Some(Kind::File) {
+            names.push(top.to_owned());
+        }
+    }
+    let mut dirs = vec![(SCRIPTS.to_owned(), 0usize)];
+    while let Some((dir, depth)) = dirs.pop() {
+        if m.kind(&dir) != Some(Kind::Dir) {
+            continue;
+        }
+        for (n, k) in m.list(&dir) {
+            let rel = format!("{dir}/{n}");
+            match k {
+                Kind::File if names.len() < SCRIPTS_MAX => names.push(rel),
+                Kind::Dir if depth + 1 < SCRIPTS_DEPTH => dirs.push((rel, depth + 1)),
+                _ => {}
+            }
+        }
+    }
+    let entry =
+        m.read(mod_manifest::NAME, MANIFEST_MAX - 1).and_then(|t| mod_manifest::to_value(&t).ok()).and_then(|v| {
+            v.get("entry").and_then(serde_json::Value::as_str).map(|e| e.trim_start_matches("./").to_owned())
+        });
+    if let Some(e) = entry
+        && !names.contains(&e)
+        && m.kind(&e) == Some(Kind::File)
+    {
+        names.push(e);
+    }
+    names.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+    names.dedup();
+    let mut h = Sha256::new();
+    for name in &names {
+        // (a file that cannot be read counts as empty and missing: the value differs from the readable copy's)
+        let bytes = m.read(name, CODE_FILE_MAX).unwrap_or_default();
+        h.update(name.as_bytes());
+        h.update([0]);
+        h.update((bytes.len() as u64).to_le_bytes());
+        h.update(&bytes);
+    }
+    format!("content:sha256:{}", sha_hex(h))
+}
+
 /// The folder a profile's pin of `id` at `version` with content hash `hash` is read at under the store `store`
 /// (`<store>/@pin/<id hex>/<version hex>/<hash>`): the game's disk lays the record over it; no real folder.
 #[must_use]
@@ -486,6 +567,9 @@ pub struct CodeMod {
     pub permissions: Vec<String>,
     /// Its code files ([`code_files`]), empty for none.
     pub files: Vec<(String, Vec<u8>)>,
+    /// What the trust file's entry of it must say in its `"from"` ([`from_source`] of a pin, [`from_content`] of a
+    /// folder or a package).
+    pub from: String,
 }
 
 impl CodeMod {
@@ -521,7 +605,11 @@ pub fn find(profile: &Path, store: Option<&Path>) -> Vec<CodeMod> {
                     };
                     let exefs = exefs_read(Place::Folder) && permissions.iter().any(|p| p == EXEFS);
                     let files = code_files(&InTree { tree: &Fs, dir: &s.path }, exefs);
-                    add(CodeMod { id, rel: s.rel, place: Place::Folder, path: s.path, permissions, files }, &mut out);
+                    let from = from_content(&InTree { tree: &Fs, dir: &s.path });
+                    add(
+                        CodeMod { id, rel: s.rel, place: Place::Folder, path: s.path, permissions, files, from },
+                        &mut out,
+                    );
                 }
                 What::Package => {
                     let Ok(p) = mod_store::PackageFiles::open(&s.path, None) else { continue };
@@ -531,7 +619,11 @@ pub fn find(profile: &Path, store: Option<&Path>) -> Vec<CodeMod> {
                         continue;
                     };
                     let files = code_files(&InFiles(&p), false);
-                    add(CodeMod { id, rel: s.rel, place: Place::Package, path: s.path, permissions, files }, &mut out);
+                    let from = from_content(&InFiles(&p));
+                    add(
+                        CodeMod { id, rel: s.rel, place: Place::Package, path: s.path, permissions, files, from },
+                        &mut out,
+                    );
                 }
                 What::Folder { .. } | What::Off => {}
             }
@@ -566,7 +658,8 @@ pub fn find(profile: &Path, store: Option<&Path>) -> Vec<CodeMod> {
         let exefs = exefs_read(Place::Pin) && permissions.iter().any(|p| p == EXEFS);
         let code = code_files(&InFiles(&files), exefs);
         let path = pin_dir(store_dir, &id, &version, &hash);
-        out.push(CodeMod { rel: id.clone(), id, place: Place::Pin, path, permissions, files: code });
+        let from = from_source(&id, &files.record().source.url);
+        out.push(CodeMod { rel: id.clone(), id, place: Place::Pin, path, permissions, files: code, from });
     }
     out
 }

@@ -690,12 +690,15 @@ pub(crate) fn switch_allowed(
         return Err(OpError::new("not_found", format!("{id}: not installed")));
     };
     if on && !id.starts_with("system/") {
-        let info = profile::files_of(cx, dir, e).and_then(|f| profile::inspect(&f));
+        let info = profile::files_of(cx, dir, e)
+            .and_then(|f| profile::inspect(&f))
+            .and_then(|i| Ok((i, profile::trust_from(cx, dir, e)?)));
         let trust = profile::Trust::read(dir)?;
         let waits = match &info {
-            Ok(i) => {
-                let code = i.code_hash().is_some_and(|h| trust.accepted(id).as_ref() != Some(&h));
-                let had = trust.granted(id);
+            // (what the player said yes to counts for the copy it was given to alone)
+            Ok((i, from)) => {
+                let code = i.code_hash().is_some_and(|h| trust.accepted(id, from).as_ref() != Some(&h));
+                let had = trust.granted(id, from);
                 let grants = i
                     .manifest
                     .permissions

@@ -143,7 +143,8 @@ as it is (it never puts the file aside). The confined game cannot make a file in
 list's older `"cheats"` is taken from there once, and left in the file).
 
 `trust.json` beside `profile.json` is the profile's trust file, and the only one: the code the player accepted and the
-unsafe permissions granted. The confined game reads it and never writes it ([the sandbox](sandbox.md#the-trust-file)).
+unsafe permissions granted, each entry bound to the copy of the mod it was given to by its `"from"` (a store mod's source
+and id, a hand-added mod's content). The confined game reads it and never writes it ([the sandbox](sandbox.md#the-trust-file)).
 
 The game reads the profile `LONGSHOT_PROFILE` names directly (`api::loader`); no other switch stands for its list, its
 trust file or its mods folder. A game started without a profile has no player's mods: the system mods alone, and it

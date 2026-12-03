@@ -807,8 +807,9 @@ fn adding_over_a_mod_asks_first_and_a_new_one_loses_the_old_grants() {
         Ok(())
     })
     .unwrap();
+    let own = crate::profile::from_in(&dir, "me/own");
     let mut t = crate::profile::Trust::read(&dir).unwrap();
-    t.set("me/own", "granted", r#"["exefs"]"#).unwrap();
+    t.set("me/own", &own, "granted", r#"["exefs"]"#).unwrap();
     t.write().unwrap();
     // (the same files again: a replace that keeps them)
     let p = add(&f1, true, false).unwrap();
@@ -816,7 +817,7 @@ fn adding_over_a_mod_asks_first_and_a_new_one_loses_the_old_grants() {
     assert_eq!(add(&f1, false, false).unwrap_err().code, "refused", "a replace needs --replace");
     let r = add(&f1, false, true).unwrap();
     assert_eq!(r["grants_dropped"], false);
-    assert_eq!(crate::profile::Trust::read(&dir).unwrap().granted("me/own"), ["exefs"]);
+    assert_eq!(crate::profile::Trust::read(&dir).unwrap().granted("me/own", &own), ["exefs"]);
     // (other files: the grants go)
     let two = mod_files("me/own", "0.2.0", "second");
     let f2 = src.write("two.lsmod", lsmod(&borrowed(&two)));
@@ -827,7 +828,13 @@ fn adding_over_a_mod_asks_first_and_a_new_one_loses_the_old_grants() {
     );
     let r = add(&f2, false, true).unwrap();
     assert_eq!((r["replaced"].as_bool(), r["grants_dropped"].as_bool()), (Some(true), Some(true)));
-    assert!(crate::profile::Trust::read(&dir).unwrap().granted("me/own").is_empty());
+    assert!(crate::profile::Trust::read(&dir).unwrap().granted("me/own", &own).is_empty());
+    assert!(
+        crate::profile::Trust::read(&dir)
+            .unwrap()
+            .granted("me/own", &crate::profile::from_in(&dir, "me/own"))
+            .is_empty()
+    );
     assert!(Profile::read(&dir).unwrap().entry("me/own").unwrap().granted().is_empty());
 }
 
@@ -841,20 +848,23 @@ fn a_removed_mods_grants_go_with_it_and_a_new_one_of_its_id_asks_again() {
     let add = |f: &std::path::Path| {
         w.op(Caller::Cli, Op::AddFile(PathArgs { path: f.to_string_lossy().into_owned(), ..PathArgs::default() }))
     };
-    let grant = || {
+    let grant = |from: &str| {
         let mut t = crate::profile::Trust::read(&dir).unwrap();
-        t.set("me/held", "granted", r#"["memory.write"]"#).unwrap();
+        t.set("me/held", from, "granted", r#"["memory.write"]"#).unwrap();
         t.write().unwrap();
     };
     add(&f1).unwrap();
-    grant();
+    let first = crate::profile::from_in(&dir, "me/held");
+    grant(&first);
     w.cli(Op::Remove(RemoveArgs { id: "me/held".into(), all_profiles: false, keep_files: false }));
-    assert!(crate::profile::Trust::read(&dir).unwrap().granted("me/held").is_empty(), "removed: its grants go");
+    assert!(crate::profile::Trust::read(&dir).unwrap().granted("me/held", &first).is_empty(), "removed: its grants go");
     // (a grant left in the trust file with no entry, as a remove before this fix left it: a new add asks again)
-    grant();
+    grant(&first);
     let other = mod_files("me/held", "9.0.0", "someone else's");
     add(&src.write("other.lsmod", lsmod(&borrowed(&other)))).unwrap();
-    assert!(crate::profile::Trust::read(&dir).unwrap().granted("me/held").is_empty(), "a new mod of that id");
+    let now = crate::profile::from_in(&dir, "me/held");
+    assert_ne!(now, first, "another copy");
+    assert!(crate::profile::Trust::read(&dir).unwrap().granted("me/held", &now).is_empty(), "a new mod of that id");
 }
 
 #[test]

@@ -85,6 +85,12 @@ pub trait Disk: Send + Sync {
         let _ = path;
         None
     }
+    /// The source of the mod store's pin whose folder is `path` (its record's source URL, `crate::store_disk`): `None`
+    /// for anything else. The trust file binds a store mod's yes to it (`loader::trust`).
+    fn pin_source(&self, path: &Path) -> Option<String> {
+        let _ = path;
+        None
+    }
     /// The file on the disk that holds `path`'s bytes, for a reader that opens it itself (the RomFS layers): `path`,
     /// but a blob of the mod store for a pin's file (`crate::store_disk`). Never written to.
     fn host_path(&self, path: &Path) -> PathBuf {

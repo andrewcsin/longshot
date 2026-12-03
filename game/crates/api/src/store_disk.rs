@@ -175,6 +175,14 @@ impl Disk for StoreDisk {
         Some((f.size, at.files.record().installed_at.saturating_mul(10_000_000)))
     }
 
+    fn pin_source(&self, path: &Path) -> Option<String> {
+        match self.at(path) {
+            Some(Ok(at)) if at.rel.is_empty() => Some(at.files.record().source.url.clone()),
+            Some(_) => None,
+            None => self.inner.pin_source(path),
+        }
+    }
+
     fn host_path(&self, path: &Path) -> PathBuf {
         match self.at(path) {
             Some(Ok(at)) if at.files.has(&at.rel) => at.files.disk_path(&at.rel).unwrap_or_else(|_| path.to_path_buf()),

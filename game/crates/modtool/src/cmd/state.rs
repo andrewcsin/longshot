@@ -117,11 +117,12 @@ fn build_json(r: &Row) -> Value {
 /// player accepts its warning; `observe_only`: its code is its `sites.toml` alone under `hooks.observe` alone
 /// (`mods_stamp::observe_only`), taken with no acceptance and no warning, never asked again when it changes. A system
 /// mod is Longshot's own: accepted, granted what it lists.
-fn trust_json(r: &Row, m: Option<&ModManifest>, trust: Option<&Trust>) -> Value {
+fn trust_json(r: &Row, m: Option<&ModManifest>, trust: Option<&Trust>, from: Option<&str>) -> Value {
     let required: Vec<String> = m
         .map(|m| m.permissions.iter().map(ToString::to_string).filter(|p| api::loader::trust::is_unsafe(p)).collect())
         .unwrap_or_default();
-    let granted = if r.system { required.clone() } else { trust.map(|t| t.granted(&r.id)).unwrap_or_default() };
+    let granted =
+        if r.system { required.clone() } else { trust.zip(from).map(|(t, f)| t.granted(&r.id, f)).unwrap_or_default() };
     let missing: Vec<&String> = required.iter().filter(|p| !granted.contains(p)).collect();
     json!({
         "accepted": r.system || !r.asks,
@@ -223,7 +224,7 @@ fn row_json(st: &ModsState, r: &Row, tab: Option<&TabRow>, trust: Option<&Trust>
         "manifest": m.as_ref().map(normal::to_json),
         "manifest_problem": problem,
         "code_hash": r.code_hash,
-        "trust": trust_json(r, m.as_ref(), trust),
+        "trust": trust_json(r, m.as_ref(), trust, st.loader.from_of(&r.id)),
         "warning": warning,
         "build": build_json(r),
         "content": content_json(st, r),

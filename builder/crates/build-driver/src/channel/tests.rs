@@ -606,6 +606,13 @@ fn switching_on_a_network_mod_asks_the_player_in_the_builder_s_window() {
         true
     });
     let trust = cfg.profile.join("trust.json");
+    let from = |dir: &str| {
+        ::code_mods::from_content(&::code_mods::InTree {
+            tree: &::code_mods::Fs,
+            dir: &cfg.profile.join("mods").join(dir),
+        })
+    };
+    let (fa, fb) = (from("a"), from("b"));
     let mut g = Game::plain(cfg);
     g.hello();
     // (b switched on: asked; a already on: not)
@@ -613,17 +620,17 @@ fn switching_on_a_network_mod_asks_the_player_in_the_builder_s_window() {
         g.ask(r#"{"id":2,"op":"set_mods","args":{"mods":[{"id":"mooki/a","on":true},{"id":"mooki/b","on":true}]}}"#);
     assert_eq!(r["ok"], true, "{r}");
     let until = std::time::Instant::now() + Duration::from_secs(10);
-    while api::loader::trust::net_confirmed(std::fs::read(&trust).ok().as_deref(), "mooki/b").is_empty() {
+    while api::loader::trust::net_confirmed(std::fs::read(&trust).ok().as_deref(), "mooki/b", &fb).is_empty() {
         assert!(std::time::Instant::now() < until, "no confirmation kept: {:?}", asked.lock().unwrap());
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(*asked.lock().unwrap(), vec!["Mod=mooki/b;Name=X;Network=net:*, net.lan".to_owned()]);
     assert_eq!(
-        api::loader::trust::net_confirmed(std::fs::read(&trust).ok().as_deref(), "mooki/b"),
+        api::loader::trust::net_confirmed(std::fs::read(&trust).ok().as_deref(), "mooki/b", &fb),
         ["net:*", "net.lan"]
     );
     assert!(
-        api::loader::trust::net_confirmed(std::fs::read(&trust).ok().as_deref(), "mooki/a").is_empty(),
+        api::loader::trust::net_confirmed(std::fs::read(&trust).ok().as_deref(), "mooki/a", &fa).is_empty(),
         "a was on already"
     );
     g.end();

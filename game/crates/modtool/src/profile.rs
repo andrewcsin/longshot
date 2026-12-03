@@ -634,6 +634,17 @@ impl Files {
         }
     }
 
+    /// What the trust file's entry of the mod `id` held here must name in its `"from"` (`api::loader::trust::entry`),
+    /// by the loader's rule (`code_mods`): a store mod's record's source and its id; a package's content. A folder's
+    /// is [`trust_from`]'s (its files as the game reads them, not only those it ships).
+    #[must_use]
+    pub fn trust_from(&self, id: &str) -> String {
+        match self {
+            Files::Store(r) => code_mods::from_source(id, &r.record().source.url),
+            Files::Folder(_) | Files::Package(_) => code_mods::from_content(&code_mods::InFiles(self.files())),
+        }
+    }
+
     /// Its manifest's name, `mod.toml`, an error when it has none.
     fn manifest_name(&self) -> Result<&'static str> {
         let name = manifest::file::NAME;
@@ -770,8 +781,35 @@ pub fn inspect(files: &Files) -> Result<ModInfo> {
 
 // ---- trust.json
 
+/// What the trust file's entry of `entry`'s mod must name in its `"from"` to count for the copy the profile holds
+/// (`api::loader::trust::entry`, the loader's own reading: a folder's files read as the game reads them).
+pub fn trust_from(cx: &BuilderCx<'_>, profile: &Path, entry: &Entry) -> Result<String> {
+    let files = files_of(cx, profile, entry)?;
+    Ok(match (&files, entry.pin()) {
+        (Files::Folder(_), Some(Pin::Manual { path })) => {
+            code_mods::from_content(&code_mods::InTree { tree: &code_mods::Fs, dir: &profile.join(path) })
+        }
+        _ => files.trust_from(&entry.id()),
+    })
+}
+
+/// The `"from"` of the manual mod `id` of the profile at `dir` (a test's: its folder or package read as the game does).
+#[cfg(test)]
+pub(crate) fn from_in(dir: &Path, id: &str) -> String {
+    let p = Profile::read(dir).expect("profile");
+    let e = p.entry(id).expect("entry");
+    let Some(Pin::Manual { path }) = e.pin() else { panic!("{id}: not a manual mod") };
+    let at = dir.join(path);
+    if at.is_dir() {
+        code_mods::from_content(&code_mods::InTree { tree: &code_mods::Fs, dir: &at })
+    } else {
+        code_mods::from_content(&code_mods::InFiles(&PackageFiles::open(&at, None).expect("package")))
+    }
+}
+
 /// A profile's trust file: what the player accepted (each mod's code hash, `"accepted"`) and the unsafe tier's grants
-/// (`"granted"`), in api::loader::trust's format, which the game's loader reads.
+/// (`"granted"`), in api::loader::trust's format, which the game's loader reads. Each entry counts only for the copy
+/// of its mod its `"from"` names ([`trust_from`]): every read and write here names it.
 #[derive(Debug, Clone)]
 pub struct Trust {
     path: PathBuf,
@@ -793,22 +831,22 @@ impl Trust {
         Ok(Self { path, text, list })
     }
 
-    /// The code hash the player accepted for `id`.
+    /// The code hash the player accepted for `id`'s copy `from`.
     #[must_use]
-    pub fn accepted(&self, id: &str) -> Option<String> {
-        self.list.entry(id).and_then(|e| e.string("accepted")).flatten()
+    pub fn accepted(&self, id: &str, from: &str) -> Option<String> {
+        trust::entry(&self.list, id, from).and_then(|e| e.string("accepted")).flatten()
     }
 
-    /// The unsafe tier's permissions granted to `id`.
+    /// The unsafe tier's permissions granted to `id`'s copy `from`.
     #[must_use]
-    pub fn granted(&self, id: &str) -> Vec<String> {
-        self.list.entry(id).and_then(|e| e.raw("granted")).map(trust::names).unwrap_or_default()
+    pub fn granted(&self, id: &str, from: &str) -> Vec<String> {
+        trust::entry(&self.list, id, from).and_then(|e| e.raw("granted")).map(trust::names).unwrap_or_default()
     }
 
-    /// `id`'s `key` set (`"accepted"`: a code hash; `"granted"`: a JSON array of unsafe permissions), as
-    /// `api::loader::trust::edit` checks and writes it.
-    pub fn set(&mut self, id: &str, key: &str, value: &str) -> Result<()> {
-        let out = trust::edit(self.text.as_deref(), id, key, value)
+    /// `key` of `id`'s copy `from` set (`"accepted"`: a code hash; `"granted"`: a JSON array of unsafe permissions),
+    /// as `api::loader::trust::edit` checks and writes it (another copy's entry of the id started again).
+    pub fn set(&mut self, id: &str, from: &str, key: &str, value: &str) -> Result<()> {
+        let out = trust::edit(self.text.as_deref(), id, from, key, value)
             .map_err(|e| ProfileError::Refused(format!("{id}: {key}: {e}")))?;
         self.list = ModsList::parse(out.as_bytes()).map_err(|e| ProfileError::unreadable(&self.path, e.to_string()))?;
         self.text = Some(out.into_bytes());
@@ -965,7 +1003,8 @@ pub fn store_code_mods(cache: &Path, profile: &Path, log: &mut dyn FnMut(String)
             continue;
         }
         let code_hash = info.code_hash();
-        let taken = code_hash.is_some() && trust.as_ref().and_then(|t| t.accepted(&id)) == code_hash;
+        let from = files.trust_from(&id);
+        let taken = code_hash.is_some() && trust.as_ref().and_then(|t| t.accepted(&id, &from)) == code_hash;
         if !taken {
             log(format!(
                 "exefs: {id}: its exefs patches are not applied: the player has not accepted its code as it is now"
@@ -1108,15 +1147,17 @@ mod tests {
     fn trust_is_the_loaders_format() {
         let s = Scratch::new("profile-trust");
         let hash = format!("sha256:{}", "a".repeat(64));
+        let (f, other) = (format!("content:sha256:{}", "1".repeat(64)), format!("source:sha256:{}", "2".repeat(64)));
         let mut t = Trust::read(s.path()).unwrap();
-        assert_eq!(t.accepted("a/b"), None);
-        t.set("a/b", "accepted", &hash).unwrap();
-        t.set("a/b", "granted", "[\"memory.read\"]").unwrap();
-        assert!(t.set("a/b", "granted", "[\"storage\"]").is_err(), "the safe tier is not the trust file's");
+        assert_eq!(t.accepted("a/b", &f), None);
+        t.set("a/b", &f, "accepted", &hash).unwrap();
+        t.set("a/b", &f, "granted", "[\"memory.read\"]").unwrap();
+        assert!(t.set("a/b", &f, "granted", "[\"storage\"]").is_err(), "the safe tier is not the trust file's");
         t.write().unwrap();
         let back = Trust::read(s.path()).unwrap();
-        assert_eq!(back.accepted("a/b").as_deref(), Some(hash.as_str()));
-        assert_eq!(back.granted("a/b"), ["memory.read"]);
+        assert_eq!(back.accepted("a/b", &f).as_deref(), Some(hash.as_str()));
+        assert_eq!(back.granted("a/b", &f), ["memory.read"]);
+        assert!(back.accepted("a/b", &other).is_none() && back.granted("a/b", &other).is_empty(), "another copy's");
         let text = std::fs::read(s.path().join(TRUST_FILE)).unwrap();
         let list = ModsList::parse(&text).unwrap();
         assert_eq!(list.entry("a/b").unwrap().string("accepted"), Some(Some(hash)));

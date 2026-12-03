@@ -361,11 +361,16 @@ mod tests {
         put("mods/old/exefs/E0.ips", b"PATCHEOF");
         put("profile.json", br#"{"v":1,"mods":[{"id":"x/two","on":true},{"id":"x/one","on":false}]}"#);
         let hash = |_: &str| game_files::code_mods::code_hash(&[("exefs/E0.ips".to_owned(), b"PATCHEOF".to_vec())]);
+        let from = |m: &str| {
+            ::code_mods::from_content(&::code_mods::InTree { tree: &::code_mods::Fs, dir: &d.join("mods").join(m) })
+        };
         put(
             "trust.json",
             format!(
-                r#"{{"mods":[{{"id":"x/one","accepted":"{}"}},{{"id":"x/two","accepted":"{}"}}]}}"#,
+                r#"{{"mods":[{{"id":"x/one","from":"{}","accepted":"{}"}},{{"id":"x/two","from":"{}","accepted":"{}"}}]}}"#,
+                from("one"),
                 hash("one"),
+                from("two"),
                 hash("two")
             )
             .as_bytes(),

@@ -53,8 +53,8 @@ pub fn collect(profile: Option<&Path>, store: Option<&Path>, log: &mut dyn FnMut
             } else {
                 format!("its manifest asks for no hooks permission ({tier} at least), which its sites.toml needs")
             }
-        } else if !code_mods::observe_only(&m) && !choices.is_accepted(&m.id, &hash) {
-            let before = choices.accepted.iter().any(|(id, _)| id == &m.id);
+        } else if !code_mods::observe_only(&m) && !choices.is_accepted(&m.id, &m.from, &hash) {
+            let before = choices.accepted(&m.id, &m.from).is_some();
             if before {
                 "not accepted yet: its code changed since it was accepted, and the Mods tab asks again".to_string()
             } else {
@@ -113,6 +113,10 @@ mod tests {
     use super::*;
     use sha2::Digest;
 
+    fn from_of(dir: &std::path::Path) -> String {
+        ::code_mods::from_content(&::code_mods::InTree { tree: &::code_mods::Fs, dir })
+    }
+
     #[test]
     fn a_mods_sites_are_taken_once_accepted_and_listed_with_the_rest() {
         let d = crate::scratch("modsites");
@@ -132,8 +136,12 @@ mod tests {
         let hash = format!("sha256:{}", build_core::key::to_hex(&sha2::Sha256::digest(table)));
         put(
             "trust.json",
-            format!(r#"{{"mods":[{{"id":"x/a","accepted":"{hash}"}},{{"id":"x/c","accepted":"sha256:0"}}]}}"#)
-                .as_bytes(),
+            format!(
+                r#"{{"mods":[{{"id":"x/a","from":"{}","accepted":"{hash}"}},{{"id":"x/c","from":"{}","accepted":"sha256:0"}}]}}"#,
+                from_of(&d.join("mods/a")),
+                from_of(&d.join("mods/c"))
+            )
+            .as_bytes(),
         );
         let found = collect(Some(&d), None, &mut |_| {});
         let got: Vec<(&str, bool, &str)> =
@@ -167,7 +175,8 @@ mod tests {
         put("mods/b/mod.toml", b"id = \"x/b\"\npermissions = [\"state.read\"]\n");
         put("mods/b/sites.toml", table);
         let hash = format!("sha256:{}", build_core::key::to_hex(&sha2::Sha256::digest(table)));
-        put("trust.json", format!(r#"{{"mods":[{{"id":"x/a","accepted":"{hash}"}}]}}"#).as_bytes());
+        let a = from_of(&d.join("mods/a"));
+        put("trust.json", format!(r#"{{"mods":[{{"id":"x/a","from":"{a}","accepted":"{hash}"}}]}}"#).as_bytes());
         let found = collect(Some(&d), None, &mut |_| {});
         assert!(found[0].text.is_some(), "hooks.observe is enough: {found:?}");
         assert!(found[1].text.is_none() && found[1].why.contains("hooks.observe"), "{found:?}");

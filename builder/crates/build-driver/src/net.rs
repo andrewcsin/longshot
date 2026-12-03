@@ -21,11 +21,12 @@ use net_broker::{Bound, GrantBounds};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// A player's mods as the game's next start loads them: each id, its manifest (`None`: refused, two copies).
-pub type Loading = Vec<(String, Option<std::sync::Arc<api::manifest::ModManifest>>)>;
+/// A player's mods as the game's next start loads them: each id, its manifest (`None`: refused, two copies) and its
+/// copy's `"from"` ([`modtool::LoadingMod`]).
+pub type Loading = Vec<modtool::LoadingMod>;
 
-/// What says the network permissions the player confirmed for a mod.
-type Confirmed = dyn Fn(&str) -> Vec<String> + Send + Sync;
+/// What says the network permissions the player confirmed for a mod's copy (its id, its `"from"`).
+type Confirmed = dyn Fn(&str, &str) -> Vec<String> + Send + Sync;
 
 /// The mods the start loads, and which of them are development mods.
 pub type Read = (Loading, Vec<String>);
@@ -107,9 +108,9 @@ impl GrantBounds for Bounds {
         }
         let mut cached = self.cached.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (loading, dev) = cached.get_or_insert_with(|| (self.read)());
-        let (_, m) = loading.iter().find(|(i, _)| i == id)?;
+        let l = loading.iter().find(|l| l.id == id)?;
         // (two copies of one id: refused, whichever the game would say it loads)
-        let m = m.as_ref()?;
+        let m = l.manifest.as_ref()?;
         let wanted = net_permissions(m);
         let confirmed = if dev.iter().any(|d| d == id) {
             let mut said = self.dev_said.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -123,7 +124,8 @@ impl GrantBounds for Bounds {
             }
             wanted
         } else {
-            let confirmed = (self.confirmed)(id);
+            // (a confirmation counts for the copy it was given to alone: none without one)
+            let confirmed = l.from.as_deref().map(|f| (self.confirmed)(id, f)).unwrap_or_default();
             if wanted.iter().any(|w| !confirmed.contains(w)) {
                 (self.unconfirmed)(id);
             }
@@ -162,9 +164,9 @@ impl Bounds {
     ) -> Bounds {
         let trust = api::loader::trust::path(profile);
         let (profile, version, cache) = (profile.to_path_buf(), version.to_path_buf(), cache.to_path_buf());
-        let confirmed = move |id: &str| {
+        let confirmed = move |id: &str, from: &str| {
             let text = std::fs::read(&trust).ok().filter(|t| t.len() < api::loader::list::LIST_MAX);
-            api::loader::trust::net_confirmed(text.as_deref(), id)
+            api::loader::trust::net_confirmed(text.as_deref(), id, from)
         };
         Bounds::with(
             move || {
@@ -186,8 +188,8 @@ impl Bounds {
                     Vec::new()
                 } else {
                     let own: Vec<String> =
-                        modtool::loading_mods(&cx, Vec::new(), list).into_iter().map(|(i, _)| i).collect();
-                    with.iter().map(|(i, _)| i.clone()).filter(|i| !own.contains(i)).collect()
+                        modtool::loading_mods(&cx, Vec::new(), list).into_iter().map(|l| l.id).collect();
+                    with.iter().map(|l| l.id.clone()).filter(|i| !own.contains(i)).collect()
                 };
                 (with, devs)
             },
@@ -199,7 +201,7 @@ impl Bounds {
     /// Bounds over what `read` says the start loads (and which are development mods).
     pub fn with(
         read: impl Fn() -> Read + Send + Sync + 'static,
-        confirmed: impl Fn(&str) -> Vec<String> + Send + Sync + 'static,
+        confirmed: impl Fn(&str, &str) -> Vec<String> + Send + Sync + 'static,
         system: bool,
     ) -> Bounds {
         Bounds {
@@ -313,9 +315,14 @@ mod tests {
         .unwrap();
         list(&[("mooki/chat", true), ("mooki/off", false), ("mooki/dup", true), ("mooki/packed", true)]);
         // (the trust file: the player confirmed each mod's network but mooki/off's net:*, asked below)
+        let from = |id: &str| {
+            let c = game_files::code_mods::Choices::default();
+            let mods = game_files::code_mods::ordered(Some(&d.join("profile")), None, &c);
+            mods.into_iter().find(|m| m.id == id).unwrap().from
+        };
         let confirm = |id: &str, net: &str| {
             let t = std::fs::read(d.join("profile/trust.json")).ok();
-            let out = api::loader::trust::edit(t.as_deref(), id, "net", net).unwrap();
+            let out = api::loader::trust::edit(t.as_deref(), id, &from(id), "net", net).unwrap();
             std::fs::write(d.join("profile/trust.json"), out).unwrap();
         };
         confirm("mooki/chat", r#"["net:https://chat.example.org","net.lan"]"#);
@@ -346,6 +353,14 @@ mod tests {
         assert!(b.bound_of("mooki/off").is_some_and(|x| x.any), "confirmed in the builder's window: its network");
         confirm("mooki/off", "[]");
         assert!(b.bound_of("mooki/off").is_some_and(|x| !x.any), "taken back");
+        // (B6: the confirmation is the copy's it was given to; its script changed, another copy: none until asked)
+        confirm("mooki/off", r#"["net:*"]"#);
+        std::fs::write(d.join("profile/mods/off/main.js"), "2").unwrap();
+        b.stale();
+        assert!(b.bound_of("mooki/off").is_some_and(|x| !x.any), "another copy of the id: its network not confirmed");
+        std::fs::write(d.join("profile/mods/off/main.js"), "1").unwrap();
+        b.stale();
+        assert!(b.bound_of("mooki/off").is_some_and(|x| x.any), "the copy confirmed, back as it was");
         // (a system mod: the manifest the build embeds, never a folder of the game's)
         for (name, _) in api::system_manifests::SYSTEM_MANIFESTS {
             assert!(b.bound_of(&format!("system/{name}")).is_some(), "system/{name}: the build's manifest");

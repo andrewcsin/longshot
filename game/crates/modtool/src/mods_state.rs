@@ -145,28 +145,48 @@ pub(crate) fn read(cx: &BuilderCx<'_>) -> ModsState {
     read_with(cx, cx.profile_dir.clone(), &[])
 }
 
+/// A player's mod the game's next start loads ([`loading_mods`]).
+#[derive(Clone, Debug)]
+pub struct LoadingMod {
+    /// Its id.
+    pub id: String,
+    /// The manifest of the copy the loader chose, `None` when more than one copy of the id would be taken (refused,
+    /// never added together).
+    pub manifest: Option<Arc<api::manifest::ModManifest>>,
+    /// What the trust file's entry of it must name in its `"from"` to count (`api::loader::trust::entry`), as the
+    /// loader read the copy itself; `None`: no entry counts.
+    pub from: Option<String>,
+}
+
 /// The player's mods the game's next start loads, as its loader decides it (installed, switched on in the profile, not
-/// held: its code accepted in the trust file), the development mods `dev` too: each id with the manifest of the copy
-/// the loader chose, or `None` when more than one copy of that id would be taken (refused, never added together).
-/// System mods are not among them (their manifests are the build's). `list`: the `profile.json` bytes to read in place
-/// of the file's (the builder's own copy of the list), `None` the file.
-pub fn loading_mods(
-    cx: &BuilderCx<'_>,
-    dev: Vec<PathBuf>,
-    list: Option<Vec<u8>>,
-) -> Vec<(String, Option<Arc<api::manifest::ModManifest>>)> {
+/// held: its code accepted in the trust file), the development mods `dev` too ([`LoadingMod`]). System mods are not
+/// among them (their manifests are the build's). `list`: the `profile.json` bytes to read in place of the file's (the
+/// builder's own copy of the list), `None` the file.
+pub fn loading_mods(cx: &BuilderCx<'_>, dev: Vec<PathBuf>, list: Option<Vec<u8>>) -> Vec<LoadingMod> {
     let state = read_dev(cx, cx.profile_dir.clone(), &[], dev, list);
     let l = &state.loader;
     let copies = l.copies();
-    let mut out: Vec<(String, Option<Arc<api::manifest::ModManifest>>)> = Vec::new();
+    let mut out: Vec<LoadingMod> = Vec::new();
     for c in copies.iter().filter(|c| !c.system && c.manifest.is_some()) {
-        if out.iter().any(|(id, _)| id == c.id) || !l.loads(c.id) {
+        if out.iter().any(|m| m.id == c.id) || !l.loads(c.id) {
             continue;
         }
         let taken = copies.iter().filter(|o| o.id == c.id && o.manifest.is_some() && !o.left_out).count();
-        out.push((c.id.to_owned(), if taken == 1 { l.manifest(c.id) } else { None }));
+        out.push(LoadingMod {
+            id: c.id.to_owned(),
+            manifest: if taken == 1 { l.manifest(c.id) } else { None },
+            from: l.from_of(c.id).map(str::to_owned),
+        });
     }
     out
+}
+
+/// What the trust file's entry of the mod `id` must name in its `"from"` to count for the copy the game's loader finds
+/// in the profile (its folders, packages and pins, `list` as in [`loading_mods`]), loaded or not: the builder's own
+/// reading, which binds its changes of the file (`api::loader::trust::record`). `None`: the profile has no copy of it.
+pub fn trust_from(cx: &BuilderCx<'_>, list: Option<Vec<u8>>, id: &str) -> Option<String> {
+    let state = read_dev(cx, cx.profile_dir.clone(), &[], Vec::new(), list);
+    state.loader.from_of(id).map(str::to_owned)
 }
 
 /// [`read`] for the profile at `profile`, as if each mod of `switched` were switched as it says (`mod resolve --on
@@ -282,6 +302,9 @@ impl Disk for Overlay {
     fn host_path(&self, path: &Path) -> PathBuf {
         self.inner.host_path(path)
     }
+    fn pin_source(&self, path: &Path) -> Option<String> {
+        self.inner.pin_source(path)
+    }
     fn write_atomic(&self, _path: &Path, _data: &[u8]) -> bool {
         false
     }
@@ -325,6 +348,9 @@ impl Disk for FileDisk {
     fn host_path(&self, path: &Path) -> PathBuf {
         self.0.host_path(path)
     }
+    fn pin_source(&self, path: &Path) -> Option<String> {
+        self.0.pin_source(path)
+    }
     fn write_atomic(&self, path: &Path, data: &[u8]) -> bool {
         build_core::fsx::write_atomic(path, data).is_ok()
     }
@@ -366,6 +392,9 @@ impl Disk for ReadOnly {
     }
     fn host_path(&self, path: &Path) -> PathBuf {
         self.0.host_path(path)
+    }
+    fn pin_source(&self, path: &Path) -> Option<String> {
+        self.0.pin_source(path)
     }
     fn write_atomic(&self, _path: &Path, _data: &[u8]) -> bool {
         false

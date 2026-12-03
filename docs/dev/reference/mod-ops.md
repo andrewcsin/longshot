@@ -151,7 +151,8 @@ anything is shown: at most as many names as the schema has permissions (`TRUST_P
 the schema knows (else `bad_args`) and one the mod's `mod.toml` declares, in `permissions` or `optionalPermissions`
 (else `refused`): nothing it did not declare is ever granted. Each grant is a fact of the window ("Granted on
 Accept"); only Accept writes it, an unsafe one into `trust.json`'s `granted`, a safe one into the profile entry's
-`granted`.
+`granted`. What it writes into `trust.json` is bound to the copy of the mod the player was shown (the entry's `"from"`,
+[the trust file](sandbox.md#the-trust-file)), checked again under the lock; another copy of the id holds none of it.
 
 ## The game's side
 

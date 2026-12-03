@@ -198,12 +198,13 @@ fn mods_text(mods: &[ModEntry]) -> String {
 /// The most bytes of a trust file read (the game's list limit).
 const TRUST_MAX: u64 = 1 << 20;
 
-/// Each mod's accepted code hash in the trust file at `path` (`{"mods": [{"id": ..., "accepted": "sha256:..."}]}`):
-/// none when there is no file.
+/// Each mod's accepted code hash in the trust file at `path` (`{"mods": [{"id": ..., "from": ..., "accepted":
+/// "sha256:..."}]}`), as (id, from, hash): none when there is no file. An entry without a `"from"` is left out: it
+/// counts for nothing (`code_mods::FROM`); the caller compares the `"from"` with the copy it found.
 ///
 /// # Errors
 /// A file that is there and is not such a list.
-pub fn read_trust(path: &Path) -> Result<Vec<(String, String)>, Error> {
+pub fn read_trust(path: &Path) -> Result<Vec<(String, String, String)>, Error> {
     let f = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -223,17 +224,25 @@ pub fn read_trust(path: &Path) -> Result<Vec<(String, String)>, Error> {
         .ok_or_else(|| Error::Shape("no \"mods\" array".into()))?;
     Ok(mods
         .iter()
-        .filter_map(|m| Some((m.get("id")?.as_str()?.to_owned(), m.get("accepted")?.as_str()?.to_owned())))
+        .filter_map(|m| {
+            let s = |k: &str| m.get(k).and_then(serde_json::Value::as_str).map(str::to_owned);
+            Some((s("id")?, s("from")?, s("accepted")?))
+        })
         .collect())
 }
 
 /// The stamp of the mods of the profile at `layout`: `found` (the mods with code in its `mods/`, found by the caller,
 /// as `mods-stamp` takes them) with the order and switches of its `profile.json` and the acceptances of its trust
-/// file (each manifest mod's `accepted` is the trust file's, whatever `found` said), and the build's switch table
-/// `switches`. Only the mods and the trust: the builder adds the game input and the upscalers to its own key. A
+/// file (each manifest mod's `accepted` is the trust file's entry's whose `"from"` is the mod's in `from`, (id,
+/// from) each, whatever `found` said), and the build's switch table `switches`. Only the mods and the trust: the builder adds the game input and the upscalers to its own key. A
 /// `profile.json` or a trust file that is there and cannot be read takes no manifest mod's code, as the game does.
 #[must_use]
-pub fn stamp(layout: &Layout, found: &[mods_stamp::Found], switches: &[String]) -> mods_stamp::Stamp {
+pub fn stamp(
+    layout: &Layout,
+    found: &[mods_stamp::Found],
+    from: &[(String, String)],
+    switches: &[String],
+) -> mods_stamp::Stamp {
     let (list, list_bad) = match read(&layout.file()) {
         Ok(p) => (p.mods().into_iter().map(|m| (m.id, m.on)).collect(), false),
         Err(Error::Missing) => (Vec::new(), false),
@@ -248,7 +257,13 @@ pub fn stamp(layout: &Layout, found: &[mods_stamp::Found], switches: &[String]) 
         .cloned()
         .map(|mut f| {
             if f.manifest {
-                f.accepted = accepted.iter().find(|(id, _)| *id == f.id).map(|(_, h)| h.clone());
+                let mine = from.iter().find(|(id, _)| *id == f.id).map(|(_, m)| m);
+                // (the first entry of the id counts, and only when it is of this copy)
+                f.accepted = accepted
+                    .iter()
+                    .find(|(id, _, _)| *id == f.id)
+                    .filter(|(_, m, _)| Some(m) == mine)
+                    .map(|(_, _, h)| h.clone());
             }
             f
         })

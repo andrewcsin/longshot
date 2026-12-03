@@ -328,6 +328,9 @@ pub struct Row {
     /// Its `"granted"` list as the start read it (`profile.json`'s merged with the trust file's unsafe ones), given to the
     /// permissions service at the first acquire phase.
     listed_granted: Option<String>,
+    /// What its entry in the trust file must say in its `"from"` to count ([`Loader::copy_from`]; `None`: no entry
+    /// counts, a system mod or one of the emulators' layout).
+    from: Option<String>,
     chosen: Option<usize>,
     reason: Option<OffReason>,
     running: bool,
@@ -376,6 +379,7 @@ impl Row {
             observe_only: false,
             waits_build: false,
             listed_granted: None,
+            from: None,
             chosen: None,
             reason: None,
             running: false,
@@ -848,6 +852,9 @@ impl Loader {
             return;
         }
         self.read_trust();
+        for i in 0..self.rows.len() {
+            self.rows[i].from = self.copy_from(i);
+        }
         self.read_state();
         if self.tests_on() {
             // (the game's test mode: every mod tested is on, its files and content module too, in a list of the
@@ -911,7 +918,7 @@ impl Loader {
             let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
             let observe_only = self.observe_only(i, &names);
             let accepted = observe_only
-                || self.trust.entry(&id).and_then(|e| e.string("accepted")).flatten().is_some_and(|a| a == hash);
+                || self.trusted(&id).and_then(|e| e.string("accepted")).flatten().is_some_and(|a| a == hash);
             let mine: Vec<&Vec<&str>> = built.iter().filter(|f| f.len() >= 4 && f[0] == id && f[1] == hash).collect();
             let has_sites = files.iter().any(|(n, _)| n == "sites.toml");
             let sites_in = !has_sites || !mine.is_empty();
@@ -1570,6 +1577,42 @@ impl Loader {
         self.rows = out;
     }
 
+    /// The `"from"` that binds the trust file's entry of row `i` to its copy (`trust::entry`), read by the game itself:
+    /// a mod from the store by its record's source and its id (`code_mods::from_source`), a folder or a package by its
+    /// content (`code_mods::from_content`). `None` for a system mod, a mod of the emulators' layout, and a pin whose
+    /// record cannot be read: no entry counts for it.
+    fn copy_from(&self, i: usize) -> Option<String> {
+        let r = &self.rows[i];
+        if r.system || !matches!(r.kind, RowKind::Manifest { .. }) {
+            return None;
+        }
+        if let Some(source) = self.cfg.disk.pin_source(&r.path) {
+            return Some(code_mods::from_source(&r.id, &source));
+        }
+        if self.pinned(&r.path) {
+            return None;
+        }
+        Some(match r.kind {
+            RowKind::Manifest { package: true } => {
+                let p = self.cfg.packages.open(&r.path).ok()?;
+                code_mods::from_content(&PackageRead(&*p))
+            }
+            _ => code_mods::from_content(&code_mods::InTree { tree: &exefs::DiskTree(&*self.cfg.disk), dir: &r.path }),
+        })
+    }
+
+    /// The `"from"` the trust file's entry of the mod `id` must name to count for the copy the loader found
+    /// ([`Loader::copy_from`]): what the builder binds its own changes of the file to (`modtool::loading_mods`).
+    #[must_use]
+    pub fn from_of(&self, id: &str) -> Option<&str> {
+        self.rows[self.row(id)?].from.as_deref()
+    }
+
+    /// The trust file's entry that counts for the mod `id` as loaded: the one bound to its copy (`trust::entry`).
+    fn trusted(&self, id: &str) -> Option<&list::ListMod> {
+        trust::entry(&self.trust, id, self.from_of(id)?)
+    }
+
     /// The profile's `trust.json`, read again (at the start, and after a yes is kept): nothing of a file that is not a
     /// list. In the game's test mode too (read, never written): an unsafe permission is granted a tested mod only when
     /// the player granted it there.
@@ -1665,8 +1708,13 @@ impl Loader {
         let Some(p) = self.trust_path.clone().filter(|_| !self.cfg.safe_start && !self.tests_on()) else {
             return false;
         };
+        let Some(from) = self.row(id).and_then(|i| self.rows[i].from.clone()) else {
+            log(&format!("mods: {id}: {key} not kept: no copy of it the trust file can name"));
+            return false;
+        };
         let text = self.cfg.disk.read(&p, list::LIST_MAX - 1).ok();
-        let kept = match trust::edit(text.as_deref(), id, key, value) {
+        // (a confined game's ask names no copy: the builder finds the mod itself)
+        let kept = match trust::edit(text.as_deref(), id, &from, key, value) {
             Ok(out) => {
                 self.cfg.disk.write_in_place(&p, out.as_bytes())
                     || host_sys::files::trust_set(id, key, value).unwrap_or(false)
@@ -1690,8 +1738,7 @@ impl Loader {
     /// write from now on, and written now: the unsafe tier's in the trust file, the rest in `profile.json`.
     fn grants_save(&mut self, id: &str, all: &str) {
         let unsafe_now = trust::granted(None, Some(all)).unwrap_or_else(|| "[]".into());
-        let had =
-            trust::granted(None, self.trust.entry(id).and_then(|e| e.raw("granted"))).unwrap_or_else(|| "[]".into());
+        let had = trust::granted(None, self.trusted(id).and_then(|e| e.raw("granted"))).unwrap_or_else(|| "[]".into());
         if unsafe_now != had {
             self.trust_keep(id, "granted", &unsafe_now);
         }
@@ -1805,7 +1852,7 @@ impl Loader {
             let entry = self.list.entry(&id).cloned();
             let mut granted = trust::granted(
                 entry.as_ref().and_then(|e| e.raw("granted")),
-                self.trust.entry(&id).and_then(|e| e.raw("granted")),
+                self.trusted(&id).and_then(|e| e.raw("granted")),
             );
             let r = &mut self.rows[i];
             r.version = entry.as_ref().and_then(|e| e.string("version")).flatten();
@@ -1821,7 +1868,7 @@ impl Loader {
                 // (a mod tested is granted what its manifest lists, as the run asks; of the unsafe tier only what the
                 // player's trust file grants it)
                 let trusted = trust::names(
-                    &trust::granted(None, self.trust.entry(&id).and_then(|e| e.raw("granted"))).unwrap_or_default(),
+                    &trust::granted(None, self.trusted(&id).and_then(|e| e.raw("granted"))).unwrap_or_default(),
                 );
                 granted = self.manifest(&id).map(|m| {
                     let names: Vec<String> = m

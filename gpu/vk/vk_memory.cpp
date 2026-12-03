@@ -5923,7 +5923,6 @@ void mirror_sync(Pool& p) {
     const bool msync_pass = msync_pass_on();
     const bool gpu_pages_chk = gpu_pages_on();
     const bool prot_bare_chk = protect_bare_on();
-    const bool mem_chk = mem_check_on();
     static const bool log_live = env_on("RX_VK_LOG_LIVE");
 
     memsync_fast::walk_dirty_pages(
@@ -5965,12 +5964,12 @@ void mirror_sync(Pool& p) {
                     {(uint64_t)e.slot * 4096 + (ga - (page << kPageShift)), ga - p.lo, gb - ga});
                 cb->last_use = std::max(cb->last_use, cur_cap_value);
                 (e.gen == cur_cap_gen ? local_cap_pages : local_old_pages)++;
-                if (mem_chk)
+                if (mem_check_on())   // (RX_VK_MEM_CHECK: over a newer GPU write?)
                     mem_check_sync(p, page, true, (const uint8_t*)cb->map + (uint64_t)e.slot * 4096, pg);
                 return true;
             }
             local_live_pages++;
-            if (mem_chk) {
+            if (mem_check_on()) {   // (RX_VK_MEM_CHECK: a live read, by why no capture had the page)
                 mem_check_sync(p, page, false, (const uint8_t*)host->guest_base() + (page << kPageShift), pg);
                 mem_checker().live_read(page, pg, e.gen, e.gen && buf_cache.find(e.gen, cap_bufs) != nullptr);
             }

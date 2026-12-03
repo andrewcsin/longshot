@@ -10,7 +10,8 @@ fake buffer addresses and fake memory, and checks:
 - every chunk is whole: at most 64 KB, its shadow is its destination, a chunk of vectors 16-byte aligned at all three
   addresses;
 - a run not in whole words, a run of no size, a buffer without an address and a pass without its pipeline: nothing
-  taken (false), the caller copies them as before;
+  taken (false), the caller copies them as before; a capture buffer's address the caller passes is used as its own
+  (RX_VK_MEMSYNC_FAST's sync knows it), and the mirror's address is asked once and kept in the pool;
 - the switch: on when unset, off for 0, false, off and no (any case, spaces around), on for any other value.
   (A chunk's vecs is 0 or 1: its bit 1 would be the late pages' fix's stamps, which the pass has none of.)
 Then the tables: msync_block_get and msync_pass_flush as they are, over fake blocks of host memory (guard bytes after
@@ -105,9 +106,13 @@ VkDeviceAddress vkGetBufferDeviceAddress(VkDevice, const VkBufferDeviceAddressIn
     auto it = addresses.find(i->buffer);
     return it == addresses.end() ? 0 : it->second;
 }
+VkDeviceAddress buffer_address(VkBuffer buffer) {
+    VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, nullptr, buffer};
+    return vkGetBufferDeviceAddress(dev.device, &da);
+}
 bool pipe_ready = true;
 bool wbd_pipe_ready() { return pipe_ready; }
-struct Pool { VkBuffer mirror = VK_NULL_HANDLE; };
+struct Pool { VkBuffer mirror = VK_NULL_HANDLE; VkDeviceAddress mirror_address = 0; };
 
 // (the tables' fakes: a block is host memory with guard bytes after it, at a device address of its own; the commands are
 // recorded, a dispatch with the push constants before it)
@@ -200,6 +205,7 @@ void checkpoint_mark(VkCommandBuffer cmd, uint64_t key, char kind) { marks.push_
 std::vector<WbdChunk> msync_chunks;
 @MSYNC_COPY@;
 std::vector<MsyncCopy> msync_copies;
+bool msync_pass_add(Pool& p, VkBuffer buf, const std::vector<VkBufferCopy>& rs, VkDeviceAddress buf_addr = 0);
 @PASS_ADD@
 @MSYNC_BLOCKS@
 @BLOCK_GET@
@@ -235,7 +241,7 @@ static bool apply(const std::vector<WbdChunk>& chunks, std::vector<uint8_t>& dst
     return ok;
 }
 
-static void check_runs(const std::vector<VkBufferCopy>& rs, const char* what) {
+static void check_runs(const std::vector<VkBufferCopy>& rs, const char* what, VkDeviceAddress given = 0) {
     Pool p;
     p.mirror = (VkBuffer)(uintptr_t)0x2000;
     const VkBuffer cap = (VkBuffer)(uintptr_t)0x1000;
@@ -243,11 +249,12 @@ static void check_runs(const std::vector<VkBufferCopy>& rs, const char* what) {
     fill(dst_mem, 7);
     std::vector<uint8_t> want = dst_mem;
     for (const VkBufferCopy& r : rs) std::memcpy(want.data() + r.dstOffset, src_mem.data() + r.srcOffset, r.size);
-    const bool taken = msync_pass_add(p, cap, rs);
+    const bool taken = msync_pass_add(p, cap, rs, given);
     CHECK(taken, "%s: not taken", what);
     if (!taken) return;
     CHECK(msync_copies.size() == 1 && msync_copies[0].src == cap && msync_copies[0].dst == p.mirror &&
           msync_copies[0].rs.size() == rs.size(), "%s: its copies not kept for a sync with no table room", what);
+    CHECK(p.mirror_address == dst_addr, "%s: the mirror's address not kept in the pool", what);
     std::vector<uint8_t> got = dst_mem;
     if (!apply(msync_chunks, got, what)) return;
     size_t first = got.size();
@@ -485,6 +492,7 @@ int main(int argc, char** argv) {
     pipe_ready = true;
     addresses.erase((VkBuffer)(uintptr_t)0x1000);
     check_refused({{0, 0, 0x1000}}, "a capture buffer without an address");
+    check_runs({{0, 0x3000, 0x1000}, {0x5000, 0x8000, 0x3000}}, "a capture buffer's address from the caller", src_addr);
     if (failures) {
         std::fprintf(stderr, "%d failed\n", failures);
         return 1;
@@ -588,7 +596,8 @@ def main():
                .replace('@WBD_SPLIT@', block(text, 'template <class F> void wbd_split('))
                .replace('@WBD_CHUNK@', block(text, 'struct WbdChunk'))
                .replace('@MSYNC_COPY@', block(text, 'struct MsyncCopy'))
-               .replace('@PASS_ADD@', block(text, 'bool msync_pass_add(Pool& p, VkBuffer buf, const std::vector<VkBufferCopy>& rs) {'))
+               .replace('@PASS_ADD@', block(text, 'bool msync_pass_add(Pool& p, VkBuffer buf, const std::vector<VkBufferCopy>& rs, '
+                                                  'VkDeviceAddress buf_addr) {'))
                .replace('@MSYNC_BLOCKS@', between(text, 'struct MsyncBlock {', 'MsyncBlock* msync_block_get('))
                .replace('@BLOCK_GET@', block(text, 'MsyncBlock* msync_block_get('))
                .replace('@PASS_FLUSH@', block(text, 'void msync_pass_flush() {')))

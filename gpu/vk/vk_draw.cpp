@@ -3392,6 +3392,19 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool open_s
         remove(precompile_built_path().c_str());
         logf("vk: state list: %zu pipelines not noted before: the next start builds them into the pipeline cache", added);
     }
+    // (longshot) The programs read in above were for the notes, and nothing uses them from here to play where the start loads at
+    // the game's create calls: its warm pass borrows each program it builds (precompile_warm). Kept, they held their modules'
+    // SPIR-V for the session, ~3 GB of a 16 GB PC's memory in the start that prepares the shaders, and no create call loaded
+    // them (vk_progcache.cpp program_cache_give_back). RX_VK_LOAD=start builds its notes from the programs in memory
+    // (precompile_run, program_find): there they stay. RX_VK_STATE_GIVE_BACK=0: kept, as before
+    static const bool give_back = env_on_or("RX_VK_STATE_GIVE_BACK", 1);
+    if (give_back && programs_load_at_create()) {
+        const ProgramsGivenBack back = program_cache_give_back(keys);
+        logf("vk: state list: %zu of its programs let go again, their records back in the program cache's list (%zu shader modules, "
+             "%.0f MB of SPIR-V; %zu stay in memory: the mesh fallback's, and variants no record names): the game's create calls "
+             "load them (RX_VK_STATE_GIVE_BACK=0: kept for the session, as before)", back.programs, back.modules,
+             back.code_bytes / 1048576.0, back.kept);
+    }
     if (open_seed && !env_on("RX_VK_SEED_CHECK")) seed_close();
 }
 

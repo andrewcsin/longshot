@@ -37,6 +37,26 @@
 #include <unistd.h>
 #endif
 
+/* (builder/crates/sem/src/fpfast.rs `native`: a build has it unless LONGSHOT_FP_NATIVE is an off word) The lifted
+   code's float add, subtract, multiply, divide, multiply-add and square root run as the host's operation without their
+   check for a subnormal, so the host thread's MXCSR flushes as FPCR.FZ says: FTZ and DAZ with FZ, neither without (the
+   host's own code that a game thread runs, its host calls, runs under it too). A lift made so calls this after each MSR
+   FPCR with the value written (without the context: it touches no guest state); a fiber's start calls it with the FPCR
+   it inherits once a lifted write has (hos_fp_native). A lift without it never calls it, and nothing here runs. */
+volatile int hos_fp_native;
+void a64_fpn_mxcsr(uint64_t fpcr);
+void a64_fpn_mxcsr(uint64_t fpcr) {
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(__EMSCRIPTEN__)
+    unsigned m = _mm_getcsr();
+    m = (fpcr >> 24 & 1) ? (m | 0x8040u) : (m & ~0x8040u);   /* (FTZ bit 15, DAZ bit 6) */
+    _mm_setcsr(m);
+#endif
+    if (!hos_fp_native) {
+        hos_fp_native = 1;
+        hos_log("fp: LONGSHOT_FP_NATIVE: the thread's MXCSR follows FPCR.FZ (the first write: FZ %d)", (int)(fpcr >> 24 & 1));
+    }
+}
+
 struct HosThread {
     Ctx ctx;
     uint64_t guest_tt, entry, arg, stack, stack_size, id;
@@ -1928,6 +1948,9 @@ static void WINAPI fiber_main(void *p) {
     c->x[0] = f->arg;
     c->x[30] = 0;
     c->x[31] = (f->stack + f->size) & ~15ULL;
+    /* (LONGSHOT_FP_NATIVE: a fiber has a float state of its own (FIBER_FLAG_FLOAT_SWITCH) and its creator's FPCR
+       (fiber_switch): its MXCSR follows that FPCR's FZ from its first instruction) */
+    if (hos_fp_native) a64_fpn_mxcsr(c->fpcr);
     hos_game_icall(c, f->fn);   /* FiberType* (*)(void*) */
     const uint64_t next = c->x[0];
     f->done = 1;

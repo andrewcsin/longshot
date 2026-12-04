@@ -652,6 +652,20 @@ check is a NaN result or any subnormal (FZ or not: rare, and it keeps the check 
 branch weighted unlikely) the exact semantics run instead, in a helper written once per unit (`internal`, `noinline`,
 `cold`), taking the operands and FPCR. The semantics check counts both paths and fails unless both ran.
 
+A build leaves the add, subtract, multiply, divide, fused multiply-add and square root without that check (`native` in
+`crates/sem/src/fpfast.rs`, before the other passes; `LONGSHOT_FP_NATIVE=0` keeps it: [build
+switches](build.md#build-switches)). Their flush then comes from the host: every MSR FPCR is followed by a call of
+`a64_fpn_mxcsr` with the value written (`host/hos_thread.c`), which gives the thread's MXCSR FTZ and DAZ as FPCR has
+FZ, and a fiber's start does the same with the FPCR it inherits. x86 flushes under FTZ and DAZ as the model does (a
+result tiny after rounding); what differs is a NaN result's bits: x86's default NaN is negative, FPCR.DN is not
+followed, and which operand's NaN an operation passes on can differ. No other operation's value changes: the others
+keep their check, which still sends a subnormal operand to the exact semantics, and a result FTZ flushes is one FZ
+flushes too (tiny after rounding, as the model has it). The game's host calls on its threads run under that MXCSR too. The semantics check runs the fixed NaN cases so in every run, and every
+form with `--fp-native`, each under the MXCSR its FPCR gives; the lanes of those six may hold another NaN than
+Unicorn's, and nothing else may differ. Its first form (#2235, on the old lift) measured the Steam Deck at 12 to 20 %
+less CPU time a frame; on the Rust lift (a Ryzen 9 3900X and an RTX 3080), the game's loop at Lake Hylia is about 10 %
+shorter.
+
 With `LONGSHOT_FP_NAN_MID=1` (off by default since 2026-11-29: [build switches](build.md#build-switches)), the slow
 path of an add, subtract, multiply, divide, FMULX or fused multiply-add in a hot unit has a middle path (`nan_mid` in
 `crates/sem/src/fpfast.rs`, after `simplify`): where no operand lane and no lane of the fast value is subnormal, every

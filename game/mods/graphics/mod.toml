@@ -628,6 +628,9 @@ id = "skip_upscaler_wait"
 switch = "HOS_FRAME_SKIP_TAIL"
 type = "toggle"
 default = true
+# (every upscaler but Off, 6: with none there is no upscale to leave behind; "Game's own", 0, is one)
+shownIf = "dlss"
+shownIn = [1, 2, 3, 4, 5, 7, 8, 9, 0]
 label = "Skip Upscaler Wait"
 help = "The game starts its next frame while the upscaler finishes the last one. Changes at once. May increase FPS when using upscalers."
 store = "options"

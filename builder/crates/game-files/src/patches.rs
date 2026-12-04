@@ -780,10 +780,14 @@ pub fn apply(main: &mut Nso, files: &[PatchFile]) -> Result<Applied> {
 }
 
 #[cfg(test)]
+#[path = "returns_tests.rs"]
+mod returns_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    fn ips(records: &[(u32, &[u8])]) -> Vec<u8> {
+    pub(super) fn ips(records: &[(u32, &[u8])]) -> Vec<u8> {
         let mut out = b"PATCH".to_vec();
         for (off, body) in records {
             out.extend_from_slice(&off.to_be_bytes()[1..]);

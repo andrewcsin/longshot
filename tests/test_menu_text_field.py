@@ -24,6 +24,8 @@ ROOT = Path(__file__).resolve().parents[1]
 import sys  # noqa: E402
 sys.path.insert(0, str(ROOT / "tests"))
 from vk_host_members import host_members, host_table  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from menu_model_fixture import renderer_text   # noqa: E402
 
 
 def block(text, marker):
@@ -167,7 +169,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cxx", default="g++")
     a = p.parse_args()
-    menu = (ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
+    menu = renderer_text()
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     hid = (ROOT / "host/nn_hid.c").read_text(encoding="utf-8")
@@ -226,7 +228,7 @@ def main():
     ui_cpp = (ROOT / "gpu/vk/vk_ui.cpp").read_text(encoding="utf-8")
     need(ui_cpp, r"host->take_text\(HOS_TEXT_ON, got_text, 64\)", "vk_ui.cpp: the UI's field does not take the typed text")
     need(ui_cpp, r"host->take_text\(HOS_TEXT_OFF, drop, 64\), text_on = false;", "vk_ui.cpp: the field's end does not give the keyboard back")
-    need(menu, r"if \(host && host->take_text && !ui_owns_text\(\)\) \{", "vk_menu.cpp: the menu takes the keyboard from the UI's field")
+    need(ui_cpp, r"if \(host->take_text && !ui_owns_text\(\)\) \{", "vk_ui.cpp: the keyboard is taken from the UI's field")
     need(hid, r"static int key\(int vk\) \{ return !hos_input_held\(\) &&",
          "nn_hid.c: the game's keys are not held back while the menu (and so a field) has the keyboard")
     print("PASS: the text field's wiring: the interface's take_text, WM_CHAR, SDL's text input, the UI's field")

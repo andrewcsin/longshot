@@ -203,7 +203,7 @@ it: position and window size in physical pixels, held buttons, pending presses a
   cursor on the main thread only. Coordinates are scaled to pixels before rounding down, so fractional and negative
   positions survive. A zero or invalid size accepts no input. Linux has no game-menu pointer.
 
-The Insert menu works in swapchain coordinates, independent of the game's letterbox (`vk_menu_hit.h`).
+The UI works in swapchain coordinates, independent of the game's letterbox (`vk_ui.cpp` `to_image`).
 
 ## The mods' controller
 
@@ -360,7 +360,7 @@ Scripted input for test runs (`HOS_INPUT_SCRIPT`, `HOS_INPUT_LIVE`) is in [devel
 | `tests/test_trigger_rest.py` | A trigger presses only once seen let go; one held for good never does |
 | `tests/test_stick_range.py` | The Stick range row and its scaling, its option number against the enums' values |
 | `tests/test_display_pointer.py` | Pointer sampling and consumption on both hosts, DPI ratios, concurrent samples |
-| `tests/test_menu_hit.py`, `tests/test_game_menu_mouse_buttons.py` | Menu hit regions and the game-menu mailbox |
+| `tests/test_menu_hit.py`, `tests/test_game_menu_mouse_buttons.py` | The menu's mouse and the game-menu mailbox |
 | `tests/test_steam_pads.py` | Steam's ignore list |
 | `tests/test_plus_binding.py` | Plus's default keys and a pad's A: Enter (Steam Input's Desktop layout key for A) does not open the pause, the pad still maps by position |
 | `tests/test_input_movie.py` | Input recordings: the format, the recorder, playback, the frame alignment, loads, actions and rows, drift correction and divergence, starting and stopping at run time, routes |

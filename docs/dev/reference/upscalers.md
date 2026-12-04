@@ -217,7 +217,7 @@ it draws, and `vk: over the driver's video-memory allowance` says when the game 
 ### The RGBA16F scene
 
 While the scene buffer is RGBA16F (a mod asks for it with Native HDR: the hdr system mod with its PsychoV35 tone mapper;
-`vk_menu.h scene_rgba16f`, the host's answer), the network's input and output are RGBA16F instead of packed B10G11R11.
+`settings/options.h scene_rgba16f`, the host's answer), the network's input and output are RGBA16F instead of packed B10G11R11.
 DLSS/DLAA, FSR 4 and its native AA, XeSS and its Native AA, FSR 3.1 on the chain and GSR 2 take that scene
 (`takes_rgba16f_scene`), and so does FSR 3.1 interpolation's admission. (`RX_VK_PSYCHOV35_DLSS` is gone: the route is
 the scene's format, nothing else.)

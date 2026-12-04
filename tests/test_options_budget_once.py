@@ -11,8 +11,10 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 from area_settings import setting  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from menu_model_fixture import renderer_text   # noqa: E402
 
-menu = (ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
+menu = renderer_text()
 fail = []
 for gone in ("void save()", "game_options_load", "hand_line(", "OwnLines"):
     if gone in menu:

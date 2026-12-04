@@ -230,12 +230,13 @@ own: `mods.ts` and `system/mods-tab`'s `main.tsx` change together.
 
 ## Hosting: the menu's frame
 
-The Insert menu hosts `system/menu`'s page as its body on the mods' UI: `vk_menu.cpp`'s `draw_options` asks
-`vk_ui.cpp`'s `ui_host`, and the page takes the menu's input itself. `menu_host_ask` asks for the page at the menu's
-first tick, so it is laid out before the menu is first drawn. The menu keeps its frame (`longshot-game`'s
-`screens/menu_frame.rs`, drawn on UI under the page): the game stays visible behind a weak backdrop, the banner with the
-tabs' titles, the help card and the controller bar, laid out from the window's size, the Menu size's unit and the margin
-the renderer gives, in design px (virtual px of a 1080-line screen at the Medium size, `unit / 1.35` pixels):
+The Insert menu hosts `system/menu`'s page as its body on the mods' UI. While the menu is open the game says so in each
+present's input (`api` `services/menu_input.rs`, `longshot-game` `menu_input.rs`), from the first present, so the page is
+laid out before it is first drawn; the page takes the menu's input itself, and its Back and `@close` come back to the
+game in the same present. The menu keeps its frame (`longshot-game`'s `screens/menu_frame.rs`, drawn on UI under the
+page): the game stays visible behind a weak backdrop, the banner with the tabs' titles, the help card and the controller
+bar, laid out from the window's size, the Menu size's unit and margin (`menu_input::unit`), in design px (virtual px of a
+1080-line screen at the Medium size, `unit / 1.35` pixels):
 
 - **The card** (`game_ui::menu_layout`, which the frame, the page's rects (`longshot-game` `ui.rs`) and the fake game
   share): two fifths of the window wide, at least 640 design px and at most 60% of the width, 24 design px in from the
@@ -243,7 +244,7 @@ the renderer gives, in design px (virtual px of a 1080-line screen at the Medium
   `$radius.card` (Classic's smaller). The page is inside it, 16 design px in. Its shadow is cut out under it (ui-draw-list.md, SHADOW).
 - **The help card**: the same look, right beside the card (16 design px), its bottom level with the card's, up to 720
   wide, as tall as its text up to 40% of the screen.
-- **Compact** (the Compact menu key row's key, a keybind kept as its name (`compact_menu_key=RShift`, its snapshot field the key's code; none: no key; a key the menu uses keeps its job: `menu_keys::menu_uses`), a pad's Y: `MKW_UI_NAV_COMPACT`; the key as it is let go, nothing else pressed meanwhile: `menu_keys::HeldAlone`): the card a
+- **Compact** (the Compact menu key row's key, a keybind kept as its name (`compact_menu_key=RShift`, its snapshot field the key's code; none: no key; a key the menu uses keeps its job: `menu_input::menu_uses`), a pad's Y: `MKW_UI_NAV_COMPACT`; the key as it is let go, nothing else pressed meanwhile: `menu_input::HeldAlone`): the card a
   quarter of the window wide and half of it high, at the bottom left, its bottom margin the left one's; while the controller bar shows, the bar pushes it (and the help card, their bottoms level) up above it, eased as the bar slides (`Host::lift`), `$cardCompact` (70%), the help card at its right; the page, the banner, its tabs and the help card
   at 0.625 (`COMPACT_DENSITY`, `Host::density`), their text no smaller than 11 px. It is the Compact menu row's setting
   (`compact_menu`): UI counts the key's asks (`Output::compacts`), the present flips the setting once for each. It ignores the key while a text field is typed into or a Keybind listens, and
@@ -255,11 +256,11 @@ the renderer gives, in design px (virtual px of a 1080-line screen at the Medium
   and its hints there from its first frame (`MenuFrame::settle`). Its hints start at the card's left edge: key cap then
   label.
 
-A permission prompt opens the menu once, when it comes (`MkwVkHost.mods_state`, `menu_keys::PromptOpens`), and closes it
+A permission prompt opens the menu once, when it comes (`menu_input::PromptOpens`), and closes it
 again when it is answered if it opened it; a close the player makes while it waits stands (logged: `menu: closed with a
 mod's permission prompt waiting`). While one waits the menu shows the Mods tab, which draws it, whatever tab was chosen
 (`status().prompt`). A
-mod's debug page key comes from `MkwVkHost.mod_keys`.
+mod's debug page key comes from the Mods tab's list (`mods_host::current_mod_keys`).
 
 While `system/menu` or `system/mods-tab` does not run, the UI thread hosts the engine's fallback page in their place
 (`longshot-game/src/menu_fallback.rs`, its tree `engine:menu-fallback`, never in the mods' list): what happened, Resume,

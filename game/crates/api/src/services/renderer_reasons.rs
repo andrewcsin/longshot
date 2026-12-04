@@ -95,7 +95,8 @@ mod tests {
     fn every_code_the_renderer_says_has_its_text() {
         // (the renderer's sources: each lock's code, and the reasons' ranges by their enums)
         let vk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../gpu/vk");
-        for file in ["settings/upscaler.cpp", "settings/framegen.cpp", "settings/threads.cpp", "vk_menu.cpp"] {
+        for file in ["settings/upscaler.cpp", "settings/framegen.cpp", "settings/threads.cpp", "settings/settings.cpp"]
+        {
             let source = std::fs::read_to_string(vk.join(file)).expect("the renderer's source");
             for line in source.lines().filter(|l| l.contains("// (reason code)")) {
                 let code = line.split('"').nth(1).expect("a code in quotes");

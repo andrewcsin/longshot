@@ -35,6 +35,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
 from srccut import block  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from menu_model_fixture import renderer_text   # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -947,7 +949,7 @@ def check_wiring():
     switches = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")
     need("gpu/vk/switches.def", switches, "SW(RX_VK_DRS,")
 
-    menu = (ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
+    menu = renderer_text()
     need("gpu/vk/vk_menu.cpp", menu, 'env_on_or("RX_VK_DRS", 1)')
     need("gpu/vk/vk_menu.cpp", menu, "std::atomic<uint32_t> drs_snapshot")
     need("gpu/vk/vk_menu.cpp", menu, "std::atomic<bool> drs_probe_dirty")

@@ -114,7 +114,7 @@ bool dlss_fg_forced();
 /// DLSS-G is never asked, so this is what says NGX could make the frames after a restart
 bool dlss_fg_runtime_found();
 /// (longshot) NGX asked once a run whether DLSS-G runs here (its runtime, the GPU and the driver), before any present needs
-/// it, so the Frame generation by row knows its choices: at the start-up screen on a thread of its own (vk_menu.cpp
+/// it, so the Frame generation by row knows its choices: at the start-up screen on a thread of its own (settings/settings.cpp
 /// probe_upscalers_soon), and when the menu opens on the present thread (renderer_tick, present_image_mu held). The answer is
 /// logged
 void dlss_fg_probe();

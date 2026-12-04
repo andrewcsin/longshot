@@ -1,4 +1,4 @@
-// The frame generation module's (gpu/vk/settings/framegen.cpp, #1633) that the rest of the menu uses (vk_menu.cpp).
+// The frame generation module's (gpu/vk/settings/framegen.cpp, #1633) that the rest of the menu uses (gpu/vk/settings/).
 #pragma once
 
 namespace mkwvk {

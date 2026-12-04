@@ -66,7 +66,7 @@ def tables():
     for path in sorted(STRINGS.glob("*.json")):
         table = json.loads(path.read_text(encoding="utf-8"))
         out[path.stem] = [(c_escaped(en), c_escaped(tx)) for en, tx in table.items()]
-    src = (VK / "vk_menu_i18n.cpp").read_text(encoding="utf-8")
+    src = (VK / "vk_lang.cpp").read_text(encoding="utf-8")
     block = src[src.index("constexpr Lang kLangs[] = {"):]
     block = block[:block.index("};")]
     langs = re.findall(r'\{"([\w-]+)", "((?:[^"\\]|\\.)*)"\}', block)

@@ -12,7 +12,7 @@
 namespace mkwvk {
 
 /// (longshot) The Intel shader compiles row: Intel graphics on Windows, the only place IntelDriverGate holds the compiler.
-/// Outside the anonymous namespace: vk_menu.cpp's fill_capabilities asks it too (LS_CAP_INTEL)
+/// Outside the anonymous namespace: gpu/vk/settings/'s fill_capabilities asks it too (LS_CAP_INTEL)
 bool intel_compiler_row() {
 #ifdef _WIN32
     return dev.props.vendorID == 0x8086;

@@ -105,7 +105,7 @@ def main():
     # (NGX asked before a present needs it: the start-up screen's background questions, and the menu's open)
     found(r"dlss_probe\(\);\s*dlss_fg_probe\(\);", block(menu, "static void probe_upscalers_soon() {"),
           "probe_upscalers_soon: NGX is not asked about frame generation at the start-up screen")
-    found(r"if \(open_now\.load\(\)\)\s*dlss_probe\(\),\s*dlss_fg_probe\(\)", menu,
+    found(r"if \(modal && !modal_now[^\n]*\{[^\n]*\n[^\n]*\n\s*dlss_probe\(\),\s*dlss_fg_probe\(\)", (ROOT / "gpu/vk/vk_ui.cpp").read_text(encoding="utf-8"),
           "the menu's open does not ask NGX about frame generation")
     found(r"std::lock_guard\s*lk\(g\.mu\);[^\n]*\n\s*if \(!g\.closed\)\s*fg_start\(g\);", block(dlss, "void dlss_fg_probe() {\n"),
           "dlss_fg_probe: NGX is not asked under the Fg lock (as dlss_fg_frames)")

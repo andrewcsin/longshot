@@ -108,7 +108,7 @@ enum { HOS_PAD_SOUTH, HOS_PAD_EAST, HOS_PAD_WEST, HOS_PAD_NORTH, HOS_PAD_BACK, H
    points go by this count, so the paddles past it show their Switch button's default icon */
 enum { HOS_PAD_ART_N = HOS_PAD_RTRIGGER + 1 };
 /* (longshot) a DualShock 4's or DualSense's touchpad click, which opens the Insert menu as F1 does (host/pad_sdl.c,
-   gpu/vk/vk_menu.cpp): its own bit past HOS_PAD_N, so it is not one of the inputs the Controls page binds */
+   gpu/vk/settings/): its own bit past HOS_PAD_N, so it is not one of the inputs the Controls page binds */
 enum { HOS_PAD_TOUCHPAD = 31 };
 /* The sets of the controls' inputs (MkwVkHost.binding; game.h game_binding, game_bind, game_rebind_control):
    HOS_BIND_SPRINT_AUTO reads what Sprint's layout moved (button and slot unused; game/crates/binds). */
@@ -261,7 +261,7 @@ typedef struct MkwVkHost {
        host/display.c (WM_CHAR, WM_KEYDOWN) and host/posix/display_sdl.c (SDL's text input and key events) put them in */
     int (*take_text)(int focus, uint32_t *out, int max);
     /* (version 23, longshot) the player's settings file, longshot_options.ini in the user folder (host/options_path.c): the
-       Insert menu's (gpu/vk/vk_menu.cpp ini_path) and the switches its rows read before it loads. "" when none could be chosen:
+       Insert menu's (gpu/vk/settings/ ini_path) and the switches its rows read before it loads. "" when none could be chosen:
        every row at its default, and nothing saved */
     const char *(*options_path)(void);
     /* (version 26, longshot) the performance summary (gpu/vk/perf_report.cpp), asked about once a second while the launcher's
@@ -310,7 +310,7 @@ typedef struct MkwVkHost {
     void (*romfs_free)(void *p);
     /* (version 49, longshot) the game side (game/game.h, the game's Rust in the executable), which the renderer's module
        reaches only through this table. The game's settings, every system mod's (GameSettingRow), which the renderer reads by
-       key (gpu/vk/vk_menu.cpp game_setting_value, game_setting_store): their rows (each valid until the rows have changed twice), a value
+       key (gpu/vk/settings/ game_setting_value, game_setting_store): their rows (each valid until the rows have changed twice), a value
        by key as an int, a set as the player's (version 83: no options-file lines: the settings come as
        MkwVkRenderer.settings_apply's snapshots, and nothing is written back). (Version 63: no Debug tab action:
        those are the cheats mod's rows.) The post-process passes to draw this frame (the mods' screen and output effects:

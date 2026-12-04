@@ -1,5 +1,5 @@
 // The game's settings as the renderer reads them (game/settings_abi.h): the game owns every setting and every rule, and the
-// renderer reads its snapshot where it uses a value. Defined in vk_menu.cpp. What the renderer does when a value moves is
+// renderer reads its snapshot where it uses a value. Defined in gpu/vk/settings/. What the renderer does when a value moves is
 // settings/settings_apply.h's.
 #pragma once
 

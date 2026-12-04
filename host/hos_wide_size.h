@@ -1,5 +1,5 @@
 /* The widescreen picture's size, worked out the same way by host/hos_main.c (hos_wide_out, at the start) and by the Insert
-   menu's Output and Render resolution rows (gpu/vk/vk_menu.cpp, the sizes they show): the Output resolution's height kept, the
+   menu's Output and Render resolution rows (gpu/vk/settings/, the sizes they show): the Output resolution's height kept, the
    width at the screen's ratio (whole multiples of 8 pixels), then at most hos_wide_max_px() pixels with the shape kept
    (hos_wide_picture keeps an output that is already a valid size of that shape, such as 7680 x 2160).
    Header only, C and C++. */
@@ -25,7 +25,7 @@ static inline int hos_output_size_valid(uint32_t w, uint32_t h) {
    shows. That size keeps the screen's shape, on purpose: 2560 x 1080 (21:9) or 2256 x 1504 (3:2) starts at its own size,
    pixel for pixel, a picture of the monitor's shape (hos_output_own_shape), the shape the Aspect ratio row's default gives a
    16:9 size too; 1280 x 800 and 1920 x 1200 did so before. A screen not known (0 x 0), or of no size the game takes, gets
-   2560 x 1440 too. host/nn_applet.c at boot and the Insert menu's first start (gpu/vk/vk_menu.cpp settings_init) take it alike,
+   2560 x 1440 too. host/nn_applet.c at boot and the Insert menu's first start (gpu/vk/settings/ settings_init) take it alike,
    so the run and the menu agree with no restart. */
 static inline void hos_output_default(uint32_t sw, uint32_t sh, uint32_t *w, uint32_t *h) {
     *w = 2560, *h = 1440;

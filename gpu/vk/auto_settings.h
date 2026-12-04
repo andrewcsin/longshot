@@ -1,4 +1,4 @@
-// The Quality preset "Auto (this PC)": the settings a PC starts with, from what it reports about itself (vk_menu.cpp,
+// The Quality preset "Auto (this PC)": the settings a PC starts with, from what it reports about itself (vk_auto.cpp,
 // auto_for_gpu). tests/test_auto_settings.py
 //
 // One rule table, no list of GPU models: the facts a card reports reliably (its video memory, integrated or not, mesh shaders,

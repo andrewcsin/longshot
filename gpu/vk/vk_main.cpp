@@ -141,7 +141,7 @@ int64_t prof_ns[PROF_COUNT];
 Device dev;
 PFN_vkGetInstanceProcAddr instance_proc() { return vkx::instance_proc_addr(); }
 /// (longshot) The driver as it names itself (VkPhysicalDeviceDriverProperties: "NVIDIA 580.95.05", "radv Mesa 25.2.4"), else its
-/// version number: the log's "vk: driver:" line and the menu's Save my pipeline list (vk_menu.cpp)
+/// version number: the log's "vk: driver:" line and the menu's Save my pipeline list (settings/pipeline_list.cpp)
 std::string driver_text() {
     VkPhysicalDeviceDriverProperties drv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
     VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
@@ -2118,7 +2118,7 @@ bool open_window_surface(bool log_failure) {
     return true;
 }
 
-/// (longshot) What this PC reports about itself, for the Quality preset Auto (this PC) (auto_settings.h, vk_menu.cpp
+/// (longshot) What this PC reports about itself, for the Quality preset Auto (this PC) (auto_settings.h, vk_auto.cpp
 /// auto_for_gpu): once, when the window is known (its screen's size and refresh), the card already chosen
 void auto_profile() {
     static bool done;

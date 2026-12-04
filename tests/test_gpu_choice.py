@@ -12,6 +12,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 from area_settings import setting  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from menu_model_fixture import renderer_text   # noqa: E402
 
 
 def main():
@@ -33,7 +35,7 @@ def main():
         raise SystemExit("pick_device reads the GPU row before settings_init")
     if pick.index('getenv("RX_VK_DEVICE")') > pick.index("gpu_choice::menu_device"):
         raise SystemExit("pick_device takes the GPU row before RX_VK_DEVICE")
-    menu = (vk / "vk_menu.cpp").read_text(encoding="utf-8")
+    menu = renderer_text()
     # (the row saved as the card itself, gpu_device_id=, and found where it is in this run's list: gpu_choice.h)
     if "gpu_device_cards.push_back({p.vendorID, p.deviceID})" not in pick or \
             pick.index("gpu_device_cards.push_back") > pick.index("set_gpu_count("):

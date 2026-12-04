@@ -18,6 +18,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 from srccut import block  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from menu_model_fixture import renderer_text   # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -27,7 +29,7 @@ def fail(why):
 
 
 def main():
-    menu = (ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
+    menu = renderer_text()
     up = (ROOT / "gpu/vk/settings/upscaler.cpp").read_text(encoding="utf-8")
     scale = block(menu, "int resolution_scale() {")
     if "ur::snap_render(upscaler(), opts.resolution)" not in scale:

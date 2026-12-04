@@ -236,7 +236,7 @@ drawn with a white texel or skipped; say so in the log once.
 ## Drawing it
 
 - **Where**: over the game's picture, after frame generation (each presented image, a made one too), under the Insert
-  menu (`gpu/vk/vk_menu.cpp` `record_overlays`: UI drawn first in the overlays' frame). Load the
+  menu (`gpu/vk/settings/tick.cpp` `record_overlays`; the roots the game hosts, its settings page, are drawn last). Load the
   target, store it.
 - **Blending**: premultiplied over, `ONE, ONE_MINUS_SRC_ALPHA` for colour; keep the target's alpha (`ZERO, ONE`): the
   window image's alpha means nothing there. (Today's drawer: the painter's straight-alpha blending, its colours made straight.)
@@ -263,8 +263,8 @@ input), `pointer` (the target's pixels), `buttons`, `pressed`, `released` (`MKW_
 actions this present, `MKW_UI_NAV_*`: the arrows and the D-pad, confirm and back as the player's A and B are bound,
 the shoulders, Delete (the keyboard's tab and page keys are `keys`: `Core::menu_keys`, `page_keys`); a held one repeated as the menu repeats it), `wheel`, `dt`, `glyphs` (the
 controller's face for prompts), `keys` (Windows key codes pressed), `text` (typed UTF-8), `compose` and
-`host_rect`, `host_mod` and `host_surface` (the page the renderer hosts this present: a mod's settings page, 1, or debug
-page, 2, laid into that rect; `bar_rect` its banner, all 0 none: `MKW_UI_ROOT_HOSTED_BAR`), `compose_caret` (an input method's composition, UTF-8, its caret in bytes: the Vulkan renderer's from
+`host_rect`, `host_mod`, `host_surface`, `bar_rect` and the `menu_*` fields (left zero: the game says what is hosted, a
+mod's settings page, 1, or debug page, 2, `longshot-game` `menu_input.rs`), `compose_caret` (an input method's composition, UTF-8, its caret in bytes: the Vulkan renderer's from
 `MkwVkHost.text_compose`, version 66, which the window's thread fills from SDL's text editing events or Windows'
 `WM_IME_COMPOSITION`), `menu_unit` and `menu_safe` (with `host_surface` 1: the Insert menu's unit, pixels per point of a 720-line window at its Menu size, and the edge it keeps clear; the game side lays out the menu's frame by them, an engine screen under the hosted page), `taken` (with `MKW_UI_IN_TAKEN`: the `serial` of the last frame whose texture changes the
 renderer took).

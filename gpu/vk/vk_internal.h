@@ -199,8 +199,8 @@ extern Device dev;
 /// the caller answers VK_PIPELINE_COMPILE_REQUIRED (cold) without asking the driver.
 /// (The UHD's 0x170 read was the pipeline cache's data fetched beside builds, #252, which pcache_fetch_lock keeps apart
 /// on its own: the preparation's graphics builds pass the gate on Auto from driver 101.9175, IntelPrepareLane below.)
-bool intel_compiles_side_by_side();   // (vk_menu.cpp: the row as this run started with it)
-bool intel_quick_compute();   // (vk_menu.cpp: the Intel quick compute builds row, as it is now: vk_draw.cpp compute_optimize)
+bool intel_compiles_side_by_side();   // (gpu/vk/settings/: the row as this run started with it)
+bool intel_quick_compute();   // (gpu/vk/settings/: the Intel quick compute builds row, as it is now: vk_draw.cpp compute_optimize)
 inline bool intel_gate_on() {
 #ifdef _WIN32
     static const bool on = [] {

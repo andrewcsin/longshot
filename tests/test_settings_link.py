@@ -1,8 +1,7 @@
 """The game's settings as a typed snapshot, and what the renderer alone knows (MKWVK_API_VERSION 71, #2434), wired from
 the renderer to the game side, game-free, in the source:
 
-  - vk_api.h: MkwVkRenderer's version-71 members, settings_apply, capabilities and renderer_status, right after version
-    69's control_state (tests/vk_host_members.py's rule); MKWVK_API_VERSION 71 or later; it reaches the generated
+  - vk_api.h: MkwVkRenderer's version-71 members, settings_apply, capabilities and renderer_status, together (tests/vk_host_members.py's rule); MKWVK_API_VERSION 71 or later; it reaches the generated
     game/settings_abi.h and the hand-written game/settings_caps.h through game/game.h (test_game_boundary.py's rule);
   - gpu/vk/vk_replay.cpp's mkwvk_init sets each, renderer_guard.h guards each, vk_menu.cpp's apply_settings_snapshot refuses a
     snapshot of another layout and walks LS_SETTINGS_INTS, a restart's row from at_start;
@@ -21,9 +20,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 from srccut import block  # noqa: E402
 from vk_host_members import api_version, in_order, renderer_members, renderer_table  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from menu_model_fixture import renderer_text   # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-V69 = ["control_state"]
 V71 = ["settings_apply", "capabilities", "renderer_status"]
 V74 = ["renderer_action", "renderer_effects"]
 V76 = ["output_preview"]
@@ -49,7 +49,7 @@ def main():
     api = read("gpu/vk/vk_api.h")
     true("vk_api.h: MKWVK_API_VERSION 71 or later", api_version(api) >= 71)
     members = renderer_members(api)
-    true("vk_api.h: the version-71 members right after control_state, then version 74's", in_order(members, V69 + V71 + V74 + V76),
+    true("vk_api.h: the version-71 members together, then version 74's", in_order(members, V71 + V74 + V76),
          members[-8:])
     true("vk_api.h: MKWVK_API_VERSION 74 or later (renderer_action, renderer_effects)", api_version(api) >= 74)
     game_h = read("game/game.h")
@@ -62,7 +62,7 @@ def main():
     for m in V71 + V74 + V76:
         true("vk_replay.cpp: mkwvk_init sets " + m, m in set_)
         true("renderer_guard.h: guard_renderer guards " + m, "MKWVK_GUARD(%s);" % m in guard)
-    menu = read("gpu/vk/vk_menu.cpp")
+    menu = renderer_text()
     apply = block(menu, "int apply_settings_snapshot(const LsSettings* now, const LsSettings* at_start) {")
     true("vk_menu.cpp: apply_settings_snapshot refuses a snapshot of another layout first",
          apply.index("if (!snapshot_ok(now) || !snapshot_ok(at_start)) return 0;") < apply.index("settings_reg::settings_appliers()"), apply)

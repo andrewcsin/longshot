@@ -137,11 +137,6 @@ const std::string& game_language_started() {
 }
 }  // namespace
 
-const char* engine(const char* english) {
-    if (!english || !host || !host->engine_text) return english;
-    const char* t = host->engine_text(lang_code(), english);
-    return t ? t : english;
-}
 const std::string& game_language() { return game_language_started(); }
 int game_lang_count() { return kGameLangCount; }
 const char* game_lang_code(int index) { return kGameLangs[std::clamp(index, 0, kGameLangCount - 1)].code; }
@@ -171,6 +166,11 @@ int lang_now() {
     return started;
 }
 const char* lang_code() { return kLangs[lang_now()].code; }
+const char* engine(const char* english) {
+    if (!english || !host || !host->engine_text) return english;
+    const char* t = host->engine_text(lang_code(), english);
+    return t ? t : english;
+}
 
 int lang_count() { return kLangCount; }
 const char* lang_name(int index) {

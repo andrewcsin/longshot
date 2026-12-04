@@ -132,6 +132,27 @@ fn the_controller_s_button_the_chord_and_the_touchpad() {
 }
 
 #[test]
+fn a_text_field_does_not_hold_the_controller_in_the_menu() {
+    // (#3028, #3129: the controller's menu button and Select+Start close it while a field has the keyboard)
+    for (row, held) in [
+        (1, 1u32 << pad::GUIDE),
+        (2, 1 << pad::LPADDLE1),
+        (3, 1 << pad::RPADDLE1),
+        (0, 1 << pad::BACK | 1 << pad::START),
+    ] {
+        let mut r = Rig::new();
+        r.press(vk::F1);
+        r.tick();
+        r.begin();
+        r.frame(out::TEXT, false);
+        r.at.menu_button = row;
+        r.at.pad = held;
+        r.begin();
+        assert!(!r.m.is_open(), "row {row} held {held:#x}");
+    }
+}
+
+#[test]
 fn the_page_s_back_closes_it_and_a_held_close_asks_first() {
     let mut r = Rig::new();
     r.press(vk::F1);
@@ -307,13 +328,13 @@ fn a_test_s_script() {
 #[test]
 fn the_control_bridge_s_status() {
     let mut r = Rig::new();
-    assert_eq!(r.m.control_state(), r#"{"menu_open":false,"hosted":null,"focus":null,"ui_focus":false}"#);
+    let state = |r: &Rig| serde_json::from_str::<serde_json::Value>(&r.m.control_state()).unwrap();
+    assert_eq!(state(&r), serde_json::json!({"menu_open": false, "hosted": null, "focus": null, "ui_focus": false}));
     r.press(vk::F1);
     r.begin();
     r.m.presented(true, 0, false, "tabs");
-    let state: serde_json::Value = serde_json::from_str(&r.m.control_state()).unwrap();
     assert_eq!(
-        (state["menu_open"].as_bool(), state["hosted"].as_str(), state["focus"].as_str()),
-        (Some(true), Some(MENU_MOD), Some("tabs"))
+        state(&r),
+        serde_json::json!({"menu_open": true, "hosted": MENU_MOD, "focus": "tabs", "ui_focus": false})
     );
 }

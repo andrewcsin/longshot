@@ -33,6 +33,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the test's folder off the path)
 from srccut import between, block  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from menu_model_fixture import renderer_text   # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
@@ -355,7 +357,7 @@ def main():
         r = subprocess.run([str(exe), "off"], env=env, capture_output=True, text=True)
         if r.returncode == 0:
             raise SystemExit("FAIL: the switch's case passes without RX_VK_FG_AUTO_DLSS=0: the fixture proves nothing")
-        cap_read((ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8"))
+        cap_read(renderer_text())
         kept_feature(framegen, replay, args.cxx, tmp)
     print("PASS: test_framegen_auto_dlss")
 

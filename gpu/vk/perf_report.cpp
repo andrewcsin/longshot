@@ -39,8 +39,8 @@
 namespace mkwvk {
 
 std::atomic<bool> perf_measure{false};
-double target_frame_ms();   // (vk_menu.cpp fps_target_ms: the frame time the game aims for, 0 uncapped)
-int frame_rate_cap_now();        // (vk_menu.cpp fps_cap_now: the cap in effect, the same rule)
+double target_frame_ms();   // (vk_stats.cpp fps_target_ms: the frame time the game aims for, 0 uncapped)
+int frame_rate_cap_now();        // (vk_stats.cpp fps_cap_now: the cap in effect, the same rule)
 bool shaders_preparing();  // (vk_main.cpp: the start-up screen's shader preparation)
 
 namespace {

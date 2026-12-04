@@ -1,6 +1,6 @@
 // The Insert menu's rows for the renderer's threads and queues (#1633), in the Debug tab's Developer section: Threaded
 // rendering (threaded_rendering.h: the render thread and the recorder thread, one row: On both, Auto by the cores, Off; its
-// texts V-Sync's, tx_vsync; read once at the start, vk_menu.cpp threaded_choice), Present queue (the presents on a queue of
+// texts V-Sync's, tx_vsync; read once at the start, settings/settings.cpp threaded_choice), Present queue (the presents on a queue of
 // their own, vk_main.cpp create_device; off by default since #1549, here so a player can try it) and Game queue priority
 // (the replay's queue at global priority low, device_policy.h replay_queue_priority: none by default, Low here for a player
 // to try where it was measured; RX_VK_QUEUE_PRIORITY holds it for the run). The rows are the developer system mod's

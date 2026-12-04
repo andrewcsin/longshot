@@ -244,7 +244,7 @@ int apply_settings_snapshot(const LsSettings* now, const LsSettings* at_start) {
 }
 
 // ---- (longshot) the game side, through MkwVkHost (vk_api.h, version 49): its settings by key, the colour vision mode the
-// menu's palette follows (vk_menu.h's "the game side") ----
+// menu's palette follows (settings/options.h's "the game side") ----
 namespace {
 /// The game side's table, or nullptr while there is none
 const MkwVkHost* game_side() { return host && host->game_setting_count && host->game_setting_row ? host : nullptr; }

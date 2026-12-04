@@ -74,7 +74,7 @@ static HosPointer pointer = HOS_POINTER_INIT;
 static int menu_open, captured_before_menu;
 static int pointer_tracking;
 /* Esc let the captured mouse go just before it opened the Insert menu (WM_KEYDOWN; Menu shortcut "Insert,
-   F1 or Esc", gpu/vk/vk_menu.cpp): the capture that comes back when the menu closes. Spent by the next capture or menu */
+   F1 or Esc", gpu/vk/settings/): the capture that comes back when the menu closes. Spent by the next capture or menu */
 static int esc_had_capture;
 /* the game's own menus: open while one of their screens runs with the mouse (stamped each frame on the
    game's thread), their clicks */

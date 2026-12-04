@@ -12,10 +12,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
 from area_settings import setting  # noqa: E402
 from vk_host_members import host_table  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from menu_model_fixture import renderer_text   # noqa: E402
 
 
 def source_contracts():
-    menu = (ROOT / 'gpu/vk/vk_menu.cpp').read_text(encoding='utf-8')
+    menu = renderer_text()
     audio = (ROOT / 'host/nn_audio.c').read_text(encoding='utf-8')
     api = (ROOT / 'gpu/vk/vk_api.h').read_text(encoding='utf-8')
     compile_lib = (ROOT / 'builder/crates/build-compile/src/lib.rs').read_text(encoding='utf-8')

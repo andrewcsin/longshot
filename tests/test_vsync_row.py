@@ -261,7 +261,7 @@ def main():
     parser.add_argument("--cxx", default="g++")
     args = parser.parse_args()
     menu = menu_sources()   # (vk_menu.cpp and its modules' rows, #1633)
-    header = (ROOT / "gpu" / "vk" / "vk_menu.h").read_text(encoding="utf-8")
+    header = (ROOT / "gpu" / "vk" / "settings/options.h").read_text(encoding="utf-8")
     main_cpp = (ROOT / "gpu" / "vk" / "vk_main.cpp").read_text(encoding="utf-8")
     replay = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
 

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 /// `MKW_UI_NAV_*`: the menu's own actions, from the keys and the controller as the Insert menu reads them
-/// (`gpu/vk/vk_menu_keys.h`): each bit set the present it was pressed (the renderer repeats a held one as the menu
+/// (`gpu/vk/vk_ui_keys.h`): each bit set the present it was pressed (the renderer repeats a held one as the menu
 /// does).
 pub mod nav {
     /// Up (the arrow, the D-pad, the left stick).
@@ -214,7 +214,7 @@ pub struct InputC {
     pub menu_safe: f32,
     /// This present's time on the host's clock (`hos_now_ns`, longshot/time's `now()`), ns; 0 none.
     pub now_ns: i64,
-    /// (version 11) `host_surface` 1: the Menu size's share of Medium (1 at Medium: vk_ui_theme.h `unit`); the
+    /// (version 11) `host_surface` 1: the Menu size's share of Medium (1 at Medium: vk_paint.h `unit`); the
     /// hosted page's rows are drawn at it, as the frame at `menu_unit`.
     pub menu_share: f32,
     /// 0.

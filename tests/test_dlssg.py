@@ -834,7 +834,7 @@ def main():
     need("s.signature.load(std::memory_order_acquire) != 0" in pending and
          "dlss_fg_unavailable() == FG_SKIP_NONE" in pending and "dev.props.vendorID == 0x10DE" in pending,
          "restart: a pending signature must remain possible, while a failed signature must not")
-    for name in ("vk_menu.cpp", "vk_menu.h"):
+    for name in ("settings/settings.cpp", "settings/caps.cpp", "settings/options.h"):
         need("dlssg" not in read(name), "%s: a row or an option of Streamline's own (the Frame generation rows choose it)" % name)
     need("now.upscaler = dlssg_upscaler(opts.dlss);" in block(sl, "dlssg_rules::Start rows_now(const State& s) {"),
          "rows_now: the frames asked of DLSS-G and the Frame generation by row's restart read the Upscaler as set, not as it runs")
@@ -842,7 +842,7 @@ def main():
     # the pipeline list read and write the setting)
     for path in sorted(VK.rglob("*.cpp")):
         rel = path.relative_to(VK).as_posix()
-        if rel in ("vk_menu.cpp", "vk_temporal.cpp", "vk_dlssg.cpp") or rel.startswith("settings/"):
+        if rel in ("vk_drs.cpp", "vk_auto.cpp", "vk_temporal.cpp", "vk_dlssg.cpp") or rel.startswith("settings/"):
             continue
         need(not re.search(r"\bopts\.dlss\b(?!_)", path.read_text(encoding="utf-8")),
              "%s reads the Upscaler row's setting: what runs is vk_temporal.h temporal_row" % rel)

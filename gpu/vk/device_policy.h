@@ -587,7 +587,7 @@ struct DevicePolicy {
     // B580, 34.8 -> 45.8 fps in the market; seen on driver 101.9154). occlusion_copy. Read (vk_replay.cpp occ_copy_wanted)
     bool occ_copy = false;
     // Intel on Windows, the Arc B-series from driver 101.9154: the Intel shader compiles row's Auto is side by side (a
-    // B580 froze 248-409 s at an area's first visit one at a time). Site (intel_compiles.h, vk_menu.cpp), step 4
+    // B580 froze 248-409 s at an area's first visit one at a time). Site (intel_compiles.h, gpu/vk/settings/), step 4
     bool intel_side_by_side_auto = false;
     // AMD: FSR 4's passes tuned as the library makes them (an RX 6700 XT, 8.97 -> 4.04 ms; Radeon 860M INT8 Lite,
     // 6.74 -> 4.49 ms at 1680x1048 67% render scale on Adrenalin 26.10.1). fsr4_tune can only turn it off: it
@@ -699,7 +699,7 @@ struct DevicePolicy {
     // Site (texture_frame), step 3
     bool linux_hold_caps_budget = false;
     // DLSS's model K row draws with the CNN preset E on a card under 7 GB (upscaler_rows.h cnn_for_vram). RX_VK_DLSS_PRESET.
-    // Site (vk_dlss.cpp, vk_menu.cpp), step 2
+    // Site (vk_dlss.cpp, gpu/vk/settings/), step 2
     bool dlss_cnn = false;
     // The Quality preset Auto (this PC)'s tier, 1 Minimum to 5 Ultra (auto_settings.h tier_of): by the heap, Minimum on an
     // integrated GPU, a handheld or a card without mesh shaders, Low at most under 12 GB of RAM. Site (auto_profile), step 2
@@ -721,7 +721,7 @@ struct DevicePolicy {
     // Threaded rendering's Auto by the cores the process may use alone (threaded_rendering.h auto_picks): the render thread
     // and the recorder thread from 4 cores. The menu still turns Auto off where the mode is not safe on the run (the capture
     // off, ...), and without buffer-pool mirrors keeps only the recorder thread at 4 or more cores (without_mirrors), which
-    // these flags do not say. Site (vk_menu.cpp), step 7
+    // these flags do not say. Site (gpu/vk/settings/), step 7
     bool threaded_auto_render = false, threaded_auto_recorder = false;
     // Linux with 20 GB of RAM or less: the shader modules are let go after the precompile (1.5-1.8 GB); a memory shortfall
     // then does the same on any PC, at the site. RX_VK_DROP_MODULES, RX_VK_KEEP_MODULES. Site (vk_draw.cpp), step 2
@@ -956,7 +956,7 @@ template <class Get> void device_policy_env(DevicePolicy& p, const DeviceFacts& 
 
 /// The Debug tab's Game queue priority row as RX_VK_QUEUE_PRIORITY holds it for the run, read as device_policy_env reads it
 /// (get: the environment's value, nullptr unset): 1 Low for a level, 0 Off for an off word, -1 where the switch holds
-/// nothing (unset, empty, or a value device_policy_env ignores: the row is the player's). For the menu (vk_menu.cpp
+/// nothing (unset, empty, or a value device_policy_env ignores: the row is the player's). For the menu (gpu/vk/settings/
 /// settings_init's env_override, settings/threads.cpp's row), so the switch is read by one rule
 template <class Get> int queue_priority_switch_row(Get get) {
     uint32_t level = 0;

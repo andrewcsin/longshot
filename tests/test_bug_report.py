@@ -26,6 +26,8 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 from area_settings import setting  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from menu_model_fixture import renderer_text   # noqa: E402
 
 DRIVER = r'''#include "vk_bug_report.h"
 #include <atomic>
@@ -121,7 +123,7 @@ def check(ok, why):
 
 
 def wiring():
-    menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
+    menu = renderer_text()
     # (#2434 f: the row is system/gameplay's declaration, Restart and Quit after it; its press is bug_report.cpp's)
     row = setting("bug_report")
     check(row is not None and row.get("type") == "button" and row.get("verb") == "Save", "no Bug report button that says Save")

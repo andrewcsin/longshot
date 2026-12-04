@@ -269,9 +269,7 @@ impl Script {
     /// Whether the run has a script (it never has the window's focus, and counts as focused for what needs it).
     #[must_use]
     pub fn env() -> Option<String> {
-        ["LONGSHOT_MENU_SCRIPT", "RX_VK_MENU_SCRIPT"]
-            .iter()
-            .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()))
+        std::env::var("RX_VK_MENU_SCRIPT").ok().filter(|v| !v.is_empty())
     }
 }
 

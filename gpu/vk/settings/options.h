@@ -59,7 +59,7 @@ struct Options {
     int reshade = 0;      // (longshot) the ReShade preset: 0 Off, 1 User (its file in reshade/selected.txt), 2.. those installed now (reshade/fx_packs.h)
 };
 extern Options opts;
-// ---- the game side (game/game.h, reached through MkwVkHost's version 49 table: vk_menu.cpp) ----
+// ---- the game side (game/game.h, reached through MkwVkHost's version 49 table: gpu/vk/settings/) ----
 // (the game's settings, every system mod's, kept by the game side: the menu draws them in place by key and sets them as the
 // player does, made at the game's next frame)
 bool game_setting_value(const char* key, int* out);   // (its value now as an int; false: no such setting, or no game side)

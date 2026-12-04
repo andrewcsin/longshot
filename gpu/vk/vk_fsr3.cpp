@@ -927,7 +927,7 @@ bool chain_evaluate(VkCommandBuffer cmd, const TemporalFrame& f) {
 }
 void chain_release() { fsr3::release(); }   // (the passes stay; their images are made again when FSR 3.1 draws next)
 uint64_t chain_memory() { return fsr3::memory(); }   // (its internal images, for the chain's status line)
-// The vendored passes are already compiled with HDR_COLOR_INPUT=1. Only the RGBA16F scene (a mod's, vk_menu.h
+// The vendored passes are already compiled with HDR_COLOR_INPUT=1. Only the RGBA16F scene (a mod's, settings/options.h
 // scene_rgba16f) opts into the chain's linear HDR preparation/output; the game's own scene keeps its perceptual path.
 bool chain_hdr() { return scene_rgba16f(); }
 // (fsr_depth: its passes are built with FFX_FSR3UPSCALER_OPTION_INVERTED_DEPTH, shaders/recipes.toml; retry: an

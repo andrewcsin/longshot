@@ -1,5 +1,5 @@
 """The Insert menu's rows that take a restart (their declarations; what is pending and when closing the menu asks is the
-game's, api settings_host.rs and menu_flow.rs, run by their own tests), the renderer holding the close while the game
+game's, api settings_host.rs and menu_flow.rs, run by their own tests), the menu (api services/menu_input.rs) holding the close while the game
 asks, and the path from Restart now to a new instance: the
 window closes as the player closes it (host/display.c, host/posix/display_sdl.c), then host/hos_close.c asks the builder
 to start the game again (game_restart_via_builder: the channel's restart, build_driver::channel's tests) and exits: the
@@ -40,14 +40,14 @@ def sources():
     host = (ROOT / "game/crates/api/src/services/settings_host.rs").read_text(encoding="utf-8")
     if 'text_json("Takes effect after a restart")' not in host or "fn restart_pending(&self)" not in host:
         raise SystemExit("settings_host.rs: a changed value that takes a restart is not tagged in its help")
-    # (#2434 f: the question is the game's, api::services::menu_flow; the renderer holds the close while the game asks,
+    # (#2434 f: the question is the game's, api::services::menu_flow; the menu holds the close while the game asks,
     # and Restart now is the game's press of Restart: api services/devices.rs, the host's hos_window_restart, WM_APP + 9)
-    tick = function(menu, "void renderer_tick() {")
-    for need in ("close_held.load(", "close_asked.store(true", "close_wanted.exchange("):
-        if need not in tick:
-            raise SystemExit("renderer_tick: the game's restart question lacks " + need)
-    if "restart_ask()" in tick or "page = 5" in tick:
-        raise SystemExit("renderer_tick: the renderer still asks its own restart question")
+    rust = (ROOT / "game/crates/api/src/services/menu_input.rs").read_text(encoding="utf-8")
+    for need in ("if toggle && self.open && self.held", "self.asked = true", "std::mem::take(&mut self.close_wanted)"):
+        if need not in rust:
+            raise SystemExit("menu_input.rs: the game's restart question lacks " + need)
+    if "restart_ask()" in menu:
+        raise SystemExit("the renderer still asks its own restart question")
     devices = (ROOT / "game/crates/api/src/services/devices.rs").read_text(encoding="utf-8")
     if '"restart" => host::window_restart(),' not in devices:
         raise SystemExit("devices.rs: Restart now does not ask the host to restart")

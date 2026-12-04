@@ -49,7 +49,7 @@ def check_source():
     for gone in ("hand_line(", "auto_chosen", "apply_auto", "apply_preset", "game_options_load"):
         if gone in menu:
             raise SystemExit("vk_menu.cpp: %s is back: the game makes Auto (this PC)'s rules and keeps its lines" % gone)
-    need("vk_menu.h", (ROOT / "gpu/vk/vk_menu.h").read_text(encoding="utf-8"), ["constexpr int kAutoPreset = 6;"])
+    need("settings/options.h", (ROOT / "gpu/vk/settings/options.h").read_text(encoding="utf-8"), ["constexpr int kAutoPreset = 6;"])
     if "constexpr int kAutoPreset" in menu:
         raise SystemExit("vk_menu.cpp defines kAutoPreset again: vk_menu.h has it")
     # (Auto never sets the Output resolution: host/hos_main.c reads it at boot, before the card is known, so a size chosen here

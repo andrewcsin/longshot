@@ -3211,7 +3211,7 @@ void state_record_compute(uint64_t key) {
     if (state_file && state_seen.insert(h).second) fwrite(&r, sizeof r, 1, state_file), fflush(state_file);
 }
 /// (longshot) The player's own state list as it is now, whole records only (state_mu held, so no record is half written): what
-/// the menu's Save my pipeline list zips (vk_menu.cpp). *present: whether there is one
+/// the menu's Save my pipeline list zips (settings/pipeline_list.cpp). *present: whether there is one
 std::string state_list_bytes(bool* present) {
     std::lock_guard lk(state_mu);
     if (state_file) fflush(state_file);
@@ -12137,7 +12137,7 @@ static bool temporal_rejected_network(VkCommandBuffer cmd, uint64_t key, Texture
                                       const nvn_tex* out);
 
 /// (the FPS counter's footer, upscale_route.h) The gameplay upscale's formats: the scene's B10G11R11, or the RGBA16F the
-/// scene buffer is while a mod asks for it (vk_menu.h scene_rgba16f)
+/// scene buffer is while a mod asks for it (settings/options.h scene_rgba16f)
 static bool route_scene_format(VkFormat f) {
     return f == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || (f == VK_FORMAT_R16G16B16A16_SFLOAT && scene_rgba16f());
 }

@@ -2,7 +2,7 @@
 // or Auto (this PC), chosen for this PC's graphics card, memory and screen. The rows a preset sets, Custom once one of them
 // is changed, Auto's choice at a start and its tuning in play are the game's (longshot-game engine_rules); the renderer
 // keeps what it reports of this PC (auto_settings.h's choice and fingerprint, its capabilities) and what it measures in play
-// (vk_menu.cpp auto_tune_measure: auto_tuning).
+// (vk_auto.cpp auto_tune_measure: auto_tuning).
 #include "settings/module.h"
 
 #include "settings/preset.h"

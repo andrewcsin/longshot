@@ -1407,7 +1407,7 @@ impl Services {
         j["previewSeconds"] = json!(seconds);
         j["restart"] = json!(if question == "restart" { pending } else { Vec::new() });
         // (a mod's permission prompt waits: the menu shows the Mods tab, which draws it, whatever tab was chosen; the
-        //  renderer opens the menu for it once, game_mods_state)
+        //  menu opens for it once, menu_input.rs PromptOpens)
         j["prompt"] = json!(self.perms.borrow().menu().waiting() != 0);
         j
     }
@@ -2053,7 +2053,7 @@ mod tests {
     fn every_capability_moves_the_generation_on() {
         use host_sys::settings_link::{LsCapabilities, fake_set};
         let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        // (the renderer's generation is a hash that takes its capabilities in, gpu/vk/vk_menu.cpp fill_capabilities: a
+        // (the renderer's generation is a hash that takes its capabilities in, gpu/vk/settings/ fill_capabilities: a
         // change in any of its 64 bits moves the declarations' on)
         let lists = 0x1234_5678_9abc_def0_u64;
         let with = |generation| {

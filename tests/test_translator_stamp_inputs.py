@@ -35,7 +35,7 @@ UNSTAMPED = {
     "vk_draw.h": "declarations of the draw side, which takes programs and makes none",
     "vk_internal.h": "declarations; the device's facts translation reads are in translator_stamp by value",
     "vk_jobs.h": "the worker threads",
-    "vk_menu.h": "declarations of the menu",
+    "settings/options.h": "declarations of the menu",
     "vk_new.h": "how a refused allocation ends",
     "vk_paths.h": "where files are",
     "vk_progcache.h": "the cache's reads and writes, under kProgramCacheFormat",

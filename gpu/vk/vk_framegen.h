@@ -23,7 +23,7 @@ int framegen_now();
 /// (longshot) Each present, on the replay's thread before framegen_record (vk_replay.cpp): Auto's multiplier by NVIDIA DLSS
 /// Frame Generation, framegen_rows.h auto_dlss_multiplier of the display's refresh (display_refresh_mhz; the Visual FPS
 /// target, framegen_target_row, where that is lower), the game's frame
-/// rate cap (vk_menu.h frame_rate_cap_now) and DLSS-G's most (vk_dlss.h dlss_fg_most), taken once the rule's value has held for
+/// rate cap (settings/options.h frame_rate_cap_now) and DLSS-G's most (vk_dlss.h dlss_fg_most), taken once the rule's value has held for
 /// 2 s (at once on choosing Auto, at NGX's first answer, and when DLSS-G stops making frames). The log says each change.
 /// RX_VK_FG_AUTO_DLSS=0: Auto is the renderer's own, as before. Not while NVIDIA Streamline makes the frames
 void framegen_auto_dlss_update();

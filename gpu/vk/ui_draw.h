@@ -212,7 +212,7 @@ typedef struct MkwUiInput {
     float menu_unit;          /* host_surface 1: the Insert menu's unit (pixels per point of a 720-line window, its Menu size's) */
     float menu_safe;          /* and the edge it keeps clear, pixels: the game side draws the menu's frame by them */
     int64_t now_ns;           /* (version 9) this present on the host's clock (hos_now_ns: longshot/time's now()), 0 none */
-    float menu_share;         /* (version 11) host_surface 1: the Menu size's share of Medium (vk_ui_theme.h unit: 1 at
+    float menu_share;         /* (version 11) host_surface 1: the Menu size's share of Medium (api services/menu_input.rs unit: 1 at
                                  Medium); the hosted page's rows are drawn at it, as the frame at menu_unit */
     uint32_t reserved;        /* 0 */
     const struct MkwUiPopoutIn *popouts;   /* (version 12) the windows the host shows popped out, npopouts of them */

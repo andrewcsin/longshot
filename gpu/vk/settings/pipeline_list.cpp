@@ -2,7 +2,7 @@
 // (shader hashes and draw state, no game data: longshot_pipeline_states.bin) with the "Submit your pipelines" issue's template
 // filled in from this run (pipeline_share.h; the builders do the same with longshot-builder share), zipped into the Downloads
 // folder; then the report on the clipboard, the folder shown and the issue opened in the browser, on a worker so the present
-// is not held (vk_menu.cpp's renderer_tick finishes it: settings/pipeline_list.h). In a run the sandbox confines the builder saves the
+// is not held (settings/pipeline_list.cpp's renderer_tick finishes it: settings/pipeline_list.h). In a run the sandbox confines the builder saves the
 // zip and opens the folder and the issue (MkwVkHost.builder_save_download, builder_open: the game can write neither Downloads
 // nor start a browser of the desktop's).
 #include "settings/module.h"
@@ -19,7 +19,7 @@
 #include "vk_paths.h"        // (game_module_path: the game folder, its mods)
 #ifdef _WIN32
 #include <windows.h>
-#else   // (the desktop's programs, run on the worker: as vk_menu.cpp had them before the module)
+#else   // (the desktop's programs, run on the worker: as gpu/vk/settings/ had them before the module)
 #include <fcntl.h>
 #include <spawn.h>
 #include <csignal>

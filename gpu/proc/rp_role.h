@@ -109,6 +109,10 @@ typedef struct rp_role_handles {
 typedef struct rp_role_start {
     const char *game_dir, *cache_dir, *log_dir, *version, *cpus, *language;
     uint64_t clock_base;
+    /* The menu's fonts, from the builder's own index of the .nup (the start message's descriptor, mapped read-only:
+       rp_font_pack.h); NULL, 0: none, and the renderer draws with its own font. Never the game's */
+    const uint8_t *fonts;
+    uint64_t fonts_size;
 } rp_role_start;
 
 /* What rp_render_serve gets once the game has started. */

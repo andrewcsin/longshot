@@ -134,7 +134,16 @@ static void *race_invalidates(void *a) {   /* (thread 0 the even bytes of the pa
     return NULL;
 }
 static int nested_collect;
+static int ends_mode;   /* (the shared marks' test: the renderer asks for the part of a range at the table's end) */
+static int ends_asked;
 static int64_t h_collect_written_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) {
+    if (ends_mode) {   /* (the window's last page, outside the shared marks: the game's own) */
+        ends_asked++;
+        if (n != 1 || ranges[0][0] != ((GUEST_SIZE >> 12) - 1) << 12) fail("collect_written_in: the end's range");
+        *pages = (uint32_t *)malloc(4);
+        (*pages)[0] = (uint32_t)((GUEST_SIZE >> 12) - 1);
+        return 1;
+    }
     if (t_in_call) nested_collect++;
     if (n != 2 || ranges[0][0] != 0x1000000 || ranges[1][1] != 0x3000000) fail("collect_written_in: the ranges");
     *pages = (uint32_t *)malloc(2 * 4);
@@ -743,6 +752,11 @@ static int game_main(void *arena) {
         /* the write marks shared: the renderer collects, captures and marks again in place, asking the game nothing */
         rp_game_ranges_fn = h_ranges;
         g_ranges_gen = 0;
+        ends_mode = 1;
+        /* (the shared marks: pages 0x1000 up to the window's last, which is a partial page's, the game's own) */
+        __atomic_store_n(&g_state->dirty_delta, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_state->dirty_lo, 0x1000, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_state->dirty_hi, (GUEST_SIZE >> 12) - 1, __ATOMIC_RELAXED);
         __atomic_store_n(&g_state->dirty_shared, 1, __ATOMIC_RELEASE);
         uint8_t *m = test_arena + RP_DIRTY_OFF;
         __atomic_store_n(&m[0x2005], 1, __ATOMIC_RELEASE);   /* (in the first range) */
@@ -756,8 +770,10 @@ static int game_main(void *arena) {
         pthread_create(&wr, NULL, dirty_writer, NULL);
         sig(MAGIC_FENCE + 41, 0);   /* (the renderer collects and marks again while the thread writes and marks) */
         pthread_join(wr, NULL);
+        CHECK(ends_asked >= 2, "the end page's range asked %d times", ends_asked);
         __atomic_store_n(&g_state->dirty_shared, 0, __ATOMIC_RELEASE);
         rp_game_ranges_fn = NULL;
+        ends_mode = 0;
         ok("the write marks shared: collected, marked again and captured by the renderer in place, nothing asked");
     }
     return failures ? 1 : 0;
@@ -837,7 +853,11 @@ static void f_event_signal(uint64_t gpu, uint32_t value) {
         const uint64_t c0 = rpx_counts[RP_CB_COLLECT_WRITTEN] + rpx_counts[RP_CB_COLLECT_WRITTEN_IN] + rpx_counts[RP_CB_MARK_WRITTEN];
         uint32_t *pg = NULL;
         const int64_t n = rhost->collect_written(&pg);
-        CHECK(n == 2 && pg[0] == 0x2005 && pg[1] == 0x20ff, "the shared collection: %lld", (long long)n);
+        /* (the two in place; the window's last page, a partial page's mark, asked of the game: one call) */
+        CHECK(n == 3 && pg[0] == 0x2005 && pg[1] == 0x20ff && pg[2] == (GUEST_SIZE >> 12) - 1, "the shared collection: %lld",
+              (long long)n);
+        const uint64_t c1 = rpx_counts[RP_CB_COLLECT_WRITTEN] + rpx_counts[RP_CB_COLLECT_WRITTEN_IN] + rpx_counts[RP_CB_MARK_WRITTEN];
+        CHECK(c1 == c0 + 1, "the shared collection crossed %llu times, not once (for the end page)", (unsigned long long)(c1 - c0));
         rhost->free_pages(pg);
         const uint32_t again = 0x2005;
         rhost->mark_written(&again, 1);   /* (written after its capture: the next capture takes it) */
@@ -846,8 +866,16 @@ static void f_event_signal(uint64_t gpu, uint32_t value) {
         pg = NULL;
         CHECK(rhost->collect_written_in(r1, 1, &pg) == 1 && pg[0] == 0x2005, "the shared capture takes the page marked again");
         rhost->free_pages(pg);
-        CHECK(rpx_counts[RP_CB_COLLECT_WRITTEN] + rpx_counts[RP_CB_COLLECT_WRITTEN_IN] + rpx_counts[RP_CB_MARK_WRITTEN] == c0,
-              "the shared marks: the game was asked");
+        CHECK(rpx_counts[RP_CB_COLLECT_WRITTEN] + rpx_counts[RP_CB_COLLECT_WRITTEN_IN] + rpx_counts[RP_CB_MARK_WRITTEN] == c1,
+              "the shared marks: the game was asked for a range inside them");
+        /* (a capture's range touching the end page: the end asked, the rest in place) */
+        const uint64_t r2[1][2] = {{GUEST_SIZE - 0x3000, GUEST_SIZE}};
+        pg = NULL;
+        const uint64_t in0 = rpx_counts[RP_CB_COLLECT_WRITTEN_IN];
+        CHECK(rhost->collect_written_in(r2, 1, &pg) == 1 && pg[0] == (GUEST_SIZE >> 12) - 1 &&
+                  rpx_counts[RP_CB_COLLECT_WRITTEN_IN] == in0 + 1,
+              "a capture touching the end page: its end asked once, the rest in place");
+        rhost->free_pages(pg);
         return;
     }
     if (gpu == MAGIC_FENCE + 41) {   /* (the race above: no mark lost) */

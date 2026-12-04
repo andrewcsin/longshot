@@ -266,6 +266,7 @@ static int qmark_any(const uint64_t *bits, uint64_t first, uint64_t last) {
 static const uint64_t *g_qmarks;   /* the three copies, RP_QMARKS_OFF */
 static rp_inval *g_inv;            /* the slow invalidate's state and notes, RP_INV_OFF (rp_inval.h) */
 extern int (*rp_game_ranges_fn)(uint64_t (*out)[2], int max);   /* (below: set by host/rp_game.c) */
+uint64_t rp_game_dirty_delta, rp_game_dirty_lo, rp_game_dirty_hi;   /* (set by host/rp_game.c rp_game_map_dirty) */
 
 /* 1: answered here, nothing to wait for (as the renderer would say); 0: not known here */
 /* Why the game could not answer (RPQ_*): logged once a reason (rp: ... asks the renderer) */
@@ -842,7 +843,12 @@ const MkwVkRenderer *rp_game_open(void *arena, size_t size, const MkwVkHost *hos
     g_qmarks = (const uint64_t *)(const void *)((const uint8_t *)arena + RP_QMARKS_OFF);
     g_inv = (rp_inval *)(void *)((uint8_t *)arena + RP_INV_OFF);
     g_ranges = (rp_ranges *)(void *)((uint8_t *)arena + RP_RANGES_OFF);
-    if (rp_game_ranges_fn) __atomic_store_n(&g_state->dirty_shared, 1, __ATOMIC_RELEASE);   /* (before the renderer starts) */
+    if (rp_game_ranges_fn) {   /* (before the renderer starts) */
+        __atomic_store_n(&g_state->dirty_delta, rp_game_dirty_delta, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_state->dirty_lo, rp_game_dirty_lo, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_state->dirty_hi, rp_game_dirty_hi, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_state->dirty_shared, 1, __ATOMIC_RELEASE);
+    }
     uint8_t *base = host->guest_base ? host->guest_base() : NULL;
     const uint64_t gsize = host->guest_size ? host->guest_size() : 0;
     rp_shared_mem.guest_lo = (uint64_t)(uintptr_t)base;
@@ -1195,6 +1201,11 @@ void rpr_free_pages(uint32_t *pages) { free(pages); }
    sends the rest by call */
 static int dirty_on(void);
 static uint8_t *dirty_marks(void);
+static void dirty_span(uint64_t *lo, uint64_t *hi);
+static _Thread_local uint32_t ends_buf[4096];   /* (the marks at the table's ends, sent by the ring) */
+static void ends_buf_put(uint32_t page, int64_t *w) {
+    if (*w < 4096) ends_buf[(*w)++] = page;
+}
 static int64_t dirty_walk(const uint64_t (*r)[2], uint64_t nr, uint32_t **pages);
 void rpr_mark_written(const uint32_t *pages, int64_t n) {
     if (!pages && !n) {   /* (vk_memory.cpp memory_collect_written: its marks all set again) */
@@ -1204,12 +1215,19 @@ void rpr_mark_written(const uint32_t *pages, int64_t n) {
         }
         return;
     }
-    if (dirty_on()) {   /* (the marks set again in place, as hos_mark_written does: a release store) */
+    if (dirty_on()) {   /* (the marks set again in place, as hos_mark_written does: a release store; the ends' by the ring) */
         uint8_t *const m = dirty_marks();
+        uint64_t lo, hi;
+        dirty_span(&lo, &hi);
         const uint64_t limit = r_words[INIT_GUEST_SIZE] >> 12;
-        for (int64_t k = 0; k < n; k++)
-            if (pages[k] < limit && pages[k] < RP_DIRTY_BYTES) __atomic_store_n(&m[pages[k]], 1, __ATOMIC_RELEASE);
-        return;
+        int64_t w = 0;
+        for (int64_t k = 0; k < n; k++) {
+            if (pages[k] >= limit) continue;
+            if (pages[k] >= lo && pages[k] < hi) __atomic_store_n(&m[pages[k]], 1, __ATOMIC_RELEASE);
+            else ends_buf_put(pages[k], &w);
+        }
+        if (!w) return;
+        pages = ends_buf, n = w;
     }
     int64_t i = 0;
     for (; r_state && i < n; i++) {
@@ -1610,10 +1628,49 @@ int64_t rpr_collect_written_in(const uint64_t (*ranges)[2], int n, uint32_t **pa
    marks is seen; 32 and 8 marks a load while none is set. The ranges are the game's (rp_ranges), bounded to the guest
    window here: a hostile game only hides or shows its own pages ---- */
 static int dirty_on(void) { return r_state && r_arena && __atomic_load_n(&r_state->dirty_shared, __ATOMIC_ACQUIRE); }
-static uint8_t *dirty_marks(void) { return (uint8_t *)r_arena + RP_DIRTY_OFF; }
+static uint8_t *dirty_marks(void) {
+    const uint64_t d = __atomic_load_n(&r_state->dirty_delta, __ATOMIC_RELAXED);
+    return (uint8_t *)r_arena + RP_DIRTY_OFF + (d < 4096 ? d : 0);
+}
+/* the marks shared: [lo, hi) of the table, bounded (a hostile game's numbers only hide or show its own pages) */
+static void dirty_span(uint64_t *lo, uint64_t *hi) {
+    *lo = __atomic_load_n(&r_state->dirty_lo, __ATOMIC_RELAXED), *hi = __atomic_load_n(&r_state->dirty_hi, __ATOMIC_RELAXED);
+    if (*hi > RP_DIRTY_BYTES) *hi = RP_DIRTY_BYTES;
+    if (*lo > *hi) *lo = *hi;
+}
+static int64_t ask_collect_written_in(const uint64_t (*ranges)[2], int n, uint32_t **pages);
+/* the parts of the ranges outside the shared marks, asked of the game (its own marks there), added to `out` */
+static void dirty_ask_ends(const uint64_t (*r)[2], uint64_t nr, uint64_t lo, uint64_t hi, uint32_t **out, uint64_t *n,
+                           uint64_t *cap) {
+    uint64_t ends[2 * 64][2];
+    int k = 0;
+    for (uint64_t i = 0; i < nr; i++) {
+        const uint64_t a = r[i][0], b = r[i][1];
+        if (a >= b) continue;
+        if (a < (lo << 12) && k < 128) ends[k][0] = a, ends[k][1] = b < (lo << 12) ? b : lo << 12, k++;
+        if (b > (hi << 12) && k < 128) ends[k][0] = a > (hi << 12) ? a : hi << 12, ends[k][1] = b, k++;
+    }
+    if (!k) return;
+    static uint32_t told;
+    if (!__atomic_exchange_n(&told, 1, __ATOMIC_RELAXED))
+        rpx_say("rp: a range reaches the write marks the game kept, at its table's ends: asked by call%s%s (once)", "", "");
+    uint32_t *asked = NULL;
+    const int64_t m = ask_collect_written_in((const uint64_t(*)[2])ends, k, &asked);
+    for (int64_t i = 0; i < m && asked; i++) {
+        if (*n == *cap) {
+            uint32_t *q = (uint32_t *)realloc(*out, (size_t)(*cap *= 2) * 4);
+            if (!q) break;
+            *out = q;
+        }
+        (*out)[(*n)++] = asked[i];
+    }
+    free(asked);
+}
 static int64_t dirty_walk(const uint64_t (*r)[2], uint64_t nr, uint32_t **pages) {
     uint8_t *const m = dirty_marks();
-    const uint64_t gsize = r_words[INIT_GUEST_SIZE], pages_max = (uint64_t)RP_DIRTY_BYTES;
+    uint64_t span_lo, span_hi;
+    dirty_span(&span_lo, &span_hi);
+    const uint64_t gsize = r_words[INIT_GUEST_SIZE];
     uint64_t n = 0, cap = 4096;
     uint32_t *out = (uint32_t *)malloc(cap * 4);
     if (!out) return *pages = NULL, 0;
@@ -1621,7 +1678,8 @@ static int64_t dirty_walk(const uint64_t (*r)[2], uint64_t nr, uint32_t **pages)
         const uint64_t lo = r[i][0], hi = r[i][1] < gsize ? r[i][1] : gsize;
         if (lo >= hi) continue;
         uint64_t p = lo >> 12, p1 = (hi + 4095) >> 12;
-        if (p1 > pages_max) p1 = pages_max;
+        if (p < span_lo) p = span_lo;   /* (the ends, the game's: asked below) */
+        if (p1 > span_hi) p1 = span_hi;
         while (p < p1) {
             if (!(p & 31) && p + 32 <= p1) {
                 uint64_t w[4];
@@ -1650,6 +1708,7 @@ static int64_t dirty_walk(const uint64_t (*r)[2], uint64_t nr, uint32_t **pages)
             p++;
         }
     }
+    dirty_ask_ends(r, nr, span_lo, span_hi, &out, &n, &cap);
     *pages = out;
     return (int64_t)n;
 }

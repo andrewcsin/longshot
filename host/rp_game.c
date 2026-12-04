@@ -169,17 +169,22 @@ int rp_game_map_arena(void *at, uint64_t size) {
 int rp_game_map_dirty(void *at, uint64_t size) {
     const int fd = rp_game_env_fd(RP_ENV_CONTROL);
     if (fd < 0 || !at || size != RP_DIRTY_BYTES) return -1;
-    if (((uintptr_t)at & 4095) != 0) {
-        hos_log("rp: the module's write marks are not page-aligned: the renderer asks for the written pages by call");
-        return -1;
-    }
-    void *p = mmap(at, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED | MAP_NORESERVE, fd, (off_t)RP_DIRTY_OFF);
-    if (p != at) {
+    /* (the whole pages inside the module's table, from the arena: byte i at RP_DIRTY_OFF + delta + i. The partial pages
+       at its ends stay the module's own: marks of guest pages below 16 MB at the start, where nothing of the GPU's is,
+       and of the window's last 16 MB at the end, which the renderer asks for by call) */
+    const uintptr_t a = (uintptr_t)at, delta = a & 4095, head = (a + 4095) & ~(uintptr_t)4095,
+                    tail = (a + size) & ~(uintptr_t)4095;
+    if (tail <= head) return -1;
+    void *p = mmap((void *)head, tail - head, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED | MAP_NORESERVE, fd,
+                   (off_t)(RP_DIRTY_OFF + (head - (a - delta))));
+    if (p != (void *)head) {
         hos_fatal(NULL, "the renderer's own process: the write marks could not be shared (errno %d)", errno);
         return -1;
     }
+    rp_game_dirty_delta = delta, rp_game_dirty_lo = head - a, rp_game_dirty_hi = tail - a;
     dirty_shared = 1;
-    hos_log("rp: the write marks are the renderer process's too (the control arena's)");
+    hos_log("rp: the write marks are the renderer process's too (the control arena's), but for the %llu and %llu at "
+            "the table's ends", (unsigned long long)(head - a), (unsigned long long)(a + size - tail));
     return 0;
 }
 

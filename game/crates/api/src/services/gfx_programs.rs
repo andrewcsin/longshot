@@ -3,7 +3,7 @@
 //! a program's draws (`afterDraw`: `gfx.afterdraw` and `gfx.shader`; an [`Effect`](super::gfx) of the gfx service's,
 //! at [`EffectPoint::AfterDraw`]), a depth bias (`overridePipeline`: `gfx.pipeline`), a curve in place of a tone map
 //! fit's in the programs of its shape (`patchCurve`: `gfx.curve`; matched by content, not by key) and a uniform-buffer
-//! word scaled (`scaleConstant`: `gfx.constants`).
+//! word scaled (`scaleConstant`: `gfx.constants`). Native system mods can also skip a program's graphics draws.
 //!
 //! The hooks are kept here and published whole to the renderer through [`ProgramSink`] (`longshot-game::programs`)
 //! at the frame's end when any changed; the renderer reports the watched programs back once a present. The renderer
@@ -329,6 +329,20 @@ impl Services {
             id,
             ProgramHookKind::Watch { program },
             format!("a watch on program {program:016x}"),
+        )
+    }
+
+    /// Omit a program's graphics draws for as long as a native system mod holds the hook.
+    pub(crate) fn program_skip_draws(&self, main: &MainThread, id: &ModId, program: u64) -> ApiResult<Handle> {
+        self.sink_ok()?;
+        if program == 0 {
+            return Err(ApiError::argument("a draw skip needs a nonzero program key"));
+        }
+        self.program_hook_add(
+            main,
+            id,
+            ProgramHookKind::SkipDraws { program },
+            format!("draws of program {program:016x} skipped"),
         )
     }
 

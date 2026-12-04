@@ -28,4 +28,3 @@ default = false
 store = "options"
 presetExempt = true
 place = { tab = "graphics", section = "detail", after = "fluid_simulation_off" }
-abi = ["renderer"]

@@ -61,6 +61,17 @@ void no_list_is_an_empty_table() {
     assert(table({})->empty());
 }
 
+void draw_skips_follow_the_current_hooks() {
+    const auto t = table({hook(GAME_HOOK_SKIP_DRAWS, 20), hook(GAME_HOOK_SKIP_DRAWS, 10),
+                          hook(GAME_HOOK_SKIP_DRAWS, 20), hook(GAME_HOOK_SKIP_DRAWS, 0)});
+    assert(!t->empty());
+    assert((t->skipped_draws == std::vector<uint64_t>{10, 20}));
+    assert(t->skips_draws(10) && t->skips_draws(20) && !t->skips_draws(15));
+    assert(t->refused.size() == 1);
+    const auto next = table({hook(GAME_HOOK_SKIP_DRAWS, 20)}, 2);
+    assert(!next->skips_draws(10) && next->skips_draws(20));
+}
+
 void a_constant_word_is_scaled_where_it_is_positive() {
     constexpr uint64_t radius = 0x1111, fade = 0x2222, other = 0x3333;
     const auto t = table({constant(radius, 3, 75, 4.0f, 1), constant(fade, 3, 46, 4.0f, -1), constant(fade, 3, 47, 4.0f, -1)});
@@ -325,6 +336,7 @@ void seen_counts_presents_and_carries_over() {
 
 int main() {
     no_list_is_an_empty_table();
+    draw_skips_follow_the_current_hooks();
     a_constant_word_is_scaled_where_it_is_positive();
     two_hooks_on_a_word_both_apply_in_order();
     bad_hooks_are_refused_with_a_reason();

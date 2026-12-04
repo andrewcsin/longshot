@@ -53,7 +53,6 @@
 #include "page_table_census.h"
 #include "flat_map.h"
 #include "vk_menu.h"          // (opts.anisotropy: the Anisotropic filtering row; resolution_scale)
-#include "menu/fluid_effects.h"   // (Hide ground mist)
 #include "vk_program_hooks.h"   // (longshot: the mods' program hooks, gfx.programs)
 #include "upscaler_rows.h"    // (upscale_lod_bias: which upscalers draw the 3D smaller)
 #include "dlss_actor.h"
@@ -10837,7 +10836,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                  (unsigned long long)cp->key);
         end_pass(cmd);
     }
-    if (ground_mist_draw_hidden(cp->key) || skip_live(cp->key)) return;   // (Hide ground mist, then EvilOOT's RX_VK_SKIP_FILE)
+    if (const auto* hooks = program_hooks_now(); hooks && hooks->skips_draws(cp->key)) return;
+    if (skip_live(cp->key)) return;   // (EvilOOT's RX_VK_SKIP_FILE)
     {   // (longshot, RX_VK_SKIP_PROG=<key prefix,...>: draws too, their native code keys logged once; =-: none)
         // (the game's 53509044401d78d2, by default only while its targets have no view: 128 draws, once while an area loads, that render
         // the slices of two 64^3 BC4 noise volumes through raw RGBA16UI views. Those views were not made (no attachment usage) and

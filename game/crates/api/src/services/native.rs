@@ -7,7 +7,8 @@
 //! - the player's buttons as raw `HidNpadButton` bits (the order Atmosphere's cheats test);
 //! - the game's build id, and whether mods were on at the start (Safe start: off);
 //! - the other mods' `cheats/` files, listed;
-//! - handlers on the game's hook sites its manifest lists ([`ModApi::site_handler`]), and the log.
+//! - handlers on the game's hook sites its manifest lists ([`ModApi::site_handler`]), and the log;
+//! - draw suppression by graphics program key ([`ModGfx::skip_draws`]).
 //!
 //! And, for any built-in mod, `longshot/gfx`'s output effects over the shaders it carries and its `gfx.programs` hooks
 //! ([`ModApi::gfx`]): the script API's own code, a script mod's checks.
@@ -307,6 +308,12 @@ impl ModGfx<'_, '_> {
         self.api.require(Permission::GfxSeen)?;
         let a = &mut *self.api;
         a.services.program_watch(a.main, a.id, program)
+    }
+
+    /// Omit a program's graphics draws until the hook is released or the system mod stops.
+    pub fn skip_draws(&mut self, program: u64) -> ApiResult<Handle> {
+        self.api.system_only("skipping a program's draws")?;
+        self.api.services.program_skip_draws(self.api.main, self.api.id, program)
     }
 
     /// `gfx.programs.seen(program, presents)` (`gfx.seen`).

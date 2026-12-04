@@ -51,7 +51,8 @@ class ProgramHooks(unittest.TestCase):
                                     ("game_programs_seen", "game_programs_seen"), ("scene_rgba16f", "host_scene_rgba16f")]), [])
         game = read(ROOT / "game" / "game.h")
         for name in ("#define GAME_HOOK_WATCH 1\n", "#define GAME_HOOK_PIPELINE 2\n", "#define GAME_HOOK_CURVE 3\n",
-                     "#define GAME_HOOK_CONSTANT 4\n", "#define GAME_HOOK_HISTORY 5\n", "#define GAME_PASS_AFTER_DRAW 4\n",
+                     "#define GAME_HOOK_CONSTANT 4\n", "#define GAME_HOOK_HISTORY 5\n", "#define GAME_HOOK_SKIP_DRAWS 6\n",
+                     "#define GAME_PASS_AFTER_DRAW 4\n",
                      "const struct GameProgramHookList *game_program_hooks(void);"):
             self.assertIn(name, game)
         # (GamePass.program last: the passes' layout grows at its end)
@@ -63,6 +64,7 @@ class ProgramHooks(unittest.TestCase):
         self.assertIn("hooks->patch(ub_prog_key, index, cur->mapped + at, n,", draw)
         self.assertIn("hooks->bias(p.key,", draw)
         self.assertEqual(draw.count("program_hooks_drawn("), 2, "a draw's and a dispatch's")
+        self.assertIn("hooks->skips_draws(cp->key)) return;", draw)
         self.assertIn("fx_run_after(cmd, key, tex)", draw)
         self.assertIn("ht->history(p.key)", draw)
         self.assertIn("history_blend(cmd, tex, level, layer, hk)", draw)

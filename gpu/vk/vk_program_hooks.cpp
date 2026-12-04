@@ -64,9 +64,9 @@ void program_hooks_poll() {
         h.seen = std::make_unique<program_hooks::Seen>(h.table->watched);
         if (!held.empty() && held.back().seen) h.seen->carry(*held.back().seen);
     }
-    logf("vk: program hooks: generation %llu: %zu watched, %zu pipeline, %zu constant, %zu curve, %zu history",
+    logf("vk: program hooks: generation %llu: %zu watched, %zu pipeline, %zu constant, %zu curve, %zu history, %zu draw skips",
          (unsigned long long)gen, h.table->watched.size(), h.table->pipelines.size(), h.table->constants.size(),
-         h.table->curves.size(), h.table->histories.size());
+         h.table->curves.size(), h.table->histories.size(), h.table->skipped_draws.size());
     now_table.store(h.table->empty() ? nullptr : h.table.get(), std::memory_order_release);
     now_seen.store(h.seen.get(), std::memory_order_release);
     held.push_back(std::move(h));

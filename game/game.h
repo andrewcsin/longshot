@@ -216,6 +216,9 @@ struct MkwUiOutput;
 // A program's first colour target blended with its own last result.
 #define GAME_HOOK_HISTORY 5
 
+// A program's graphics draws omitted.
+#define GAME_HOOK_SKIP_DRAWS 6
+
 // A `GameTargetShape` field that matches anything.
 #define GAME_HOOK_ANY 4294967295
 

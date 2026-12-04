@@ -180,4 +180,14 @@ mod tests {
             assert!(parse(bad).is_err(), "{bad:?}");
         }
     }
+
+    #[test]
+    fn a_table_cut_between_complete_writes_is_rejected() {
+        let rows = "switch\t0\ta\nwrite\t10\t00\tgame\nwrite\t10\t01\t0\n";
+        let header = "# exefs_switch.txt 2 1 4\n";
+        assert!(parse(&format!("{header}{rows}")).is_err(), "one complete byte is missing");
+        assert!(parse(&format!("{header}{rows}write\t20\t05\tgame\nwrite\t20\t09\t0\n")).is_ok());
+        assert!(parse("switch\t0\ta\n").is_err(), "an older table cut after its switch line");
+        assert!(parse(rows).is_ok(), "complete tables from older builds still work");
+    }
 }

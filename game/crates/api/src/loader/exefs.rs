@@ -368,6 +368,27 @@ mod tests {
     use crate::services::Services;
 
     #[test]
+    fn a_switched_patch_of_an_off_mod_does_not_wait_for_a_build() {
+        let disk = Arc::new(MemDisk::new());
+        disk.put("/p/mods/fps/exefs/a.ips", "AAAA");
+        disk.put("/p/profile.json", r#"{"mods":[{"id":"local/fps","on":false}]}"#);
+        let switched = format!("local/fps\ta.ips\t{:08x}\tcode\tswitch 0\n", fnv32(b"AAAA"));
+        disk.put("/g/exefs_patches.txt", switched.clone());
+        let mut loader = Loader::new(config(&disk, &[]));
+        loader.scan();
+        let row = loader.row("local/fps").unwrap();
+        assert_eq!(loader.rows()[row].exefs.as_ref().unwrap().built, 1);
+        let note = loader.texts(row, None).1;
+        assert!(!note.contains("stay in the game"), "{note}");
+
+        disk.put("/p/mods/fps/exefs/b.ips", "BBBB");
+        disk.put("/g/exefs_patches.txt", format!("{switched}local/fps\tb.ips\t{:08x}\tdata\t\n", fnv32(b"BBBB")));
+        let mut loader = Loader::new(config(&disk, &[]));
+        loader.scan();
+        assert!(loader.texts(loader.row("local/fps").unwrap(), None).1.contains("without a switch stay in the game"));
+    }
+
+    #[test]
     fn exefs_patches_against_the_builds_list() {
         let disk = Arc::new(MemDisk::new());
         disk.put("/p/mods/fps/exefs/a.ips", "AAAA");
@@ -401,6 +422,7 @@ mod tests {
                 ..Exefs::default()
             })
         );
+        assert!(exefs_note(fps.exefs.as_ref().unwrap(), false).contains("Its ExeFS patches stay in the game"));
         let services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
         let (detail, note) = l.texts(l.row("local/fps").unwrap(), Some(&services));
         assert_eq!(detail, "A mod of the emulators' layout: ExeFS: 3 patch files, some built into the game.");
@@ -450,6 +472,7 @@ mod tests {
                 ..Exefs::default()
             })
         );
+        assert!(exefs_note(fps.exefs.as_ref().unwrap(), false).contains("Its ExeFS patches stay in the game"));
     }
 
     #[test]

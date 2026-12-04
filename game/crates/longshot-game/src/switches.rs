@@ -65,3 +65,54 @@ pub fn apply(loader: &Loader, game_dir: &Path) -> usize {
     ));
     set
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unreadable_table_keeps_the_all_on_image_and_dispatch() {
+        let dir = std::env::temp_dir().join(format!("longshot-switch-table-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(switch::FILE);
+        let loader = Loader::new(api::loader::LoaderConfig {
+            disk: std::sync::Arc::new(api::disk::MemDisk::new()),
+            packages: std::sync::Arc::new(api::loader::NoPackages),
+            game_dir: dir.clone(),
+            cache_dir: dir.join("modcache"),
+            profile: None,
+            dev_mods: Vec::new(),
+            longshot: None,
+            api: crate::runtime::api_of(api::bindings::API_VERSION),
+            game_build: None,
+            features: Vec::new(),
+            system_table: Default::default(),
+            native: &[],
+            safe_start: false,
+            switch: |_| None,
+            confined: || true,
+            held_why: String::new,
+            sandboxed: || false,
+            trust_request: None,
+            systems_off: Vec::new(),
+        });
+        let start = || apply(&loader, &dir);
+        host_sys::fake::reset();
+        host_sys::fake::map(0x10, 1);
+        for bad in [Some("switch\t0\tmissing\nwrite\t10\t"), Some("switch\t0\tmissing\n"), None] {
+            std::fs::write(&path, "switch\t0\tmissing\nwrite\t10\taa\tgame\nwrite\t10\t01\t0\n").unwrap();
+            assert_eq!(start(), 1);
+            assert_eq!(hos_patch_on[0].load(Ordering::Relaxed), 0, "the absent mod is off");
+            assert_eq!(host_sys::fake::read(0x10, 1), [0xaa]);
+            host_sys::fake::write(0x10, &[1]); // fresh all-on image for the next start
+            match bad {
+                Some(text) => std::fs::write(&path, text).unwrap(),
+                None => std::fs::remove_file(&path).unwrap(),
+            }
+            assert_eq!(start(), 0);
+            assert_eq!(host_sys::fake::read(0x10, 1), [1], "keep the image's bytes");
+            assert_eq!(hos_patch_on[0].load(Ordering::Relaxed), 1, "dispatch the image's code");
+        }
+        std::fs::remove_dir(&dir).unwrap();
+    }
+}

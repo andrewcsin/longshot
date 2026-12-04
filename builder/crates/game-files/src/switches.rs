@@ -192,6 +192,38 @@ mod tests {
     }
 
     #[test]
+    fn fixing_a_switch_keeps_the_profile_bytes_and_updates_both_lists() {
+        for on in [true, false] {
+            let mut main = Nso::parse("main".into(), &crate::nso::tests::synthetic(0xe0, false)).unwrap();
+            let plain = main.image.clone();
+            let mut files = vec![
+                file("guard", Kind::Code, on, &[(0x40, 7), (0x330, 4)]),
+                file("overlap", Kind::Data, true, &[(0x330, 9)]),
+                file("safe", Kind::Data, false, &[(0x331, 2)]),
+            ];
+            assert_eq!(plan(&main, &mut files, &BTreeSet::new()), 3);
+            // A code module forces guard to be fixed when the existing switches are replanned.
+            plan(&main, &mut files, &BTreeSet::from(["guard".into()]));
+            assert_eq!(files[0].switch, None, "the whole mod is fixed");
+            let table = table_text(&main, &files).unwrap();
+            let switches = table.lines().filter(|l| l.starts_with("switch\t")).count();
+            let writes = table.lines().filter(|l| l.starts_with("write\t")).count();
+            assert_eq!(table.lines().next().unwrap(), format!("# exefs_switch.txt 2 {switches} {writes}"));
+            assert!(!table.contains("guard") && table.contains("safe"));
+            assert_eq!(table.contains("overlap"), !on, "a fixed writer shares no byte with a switch");
+            let list = crate::patches::list_text(&files);
+            assert_eq!(list.contains("guard\t"), on);
+            assert!(!list.lines().any(|l| l.starts_with("guard\t") && l.contains("switch ")));
+            crate::patches::apply(&mut main, &files).unwrap();
+            assert_eq!(main.image[0x40], if on { 7 } else { plain[0x40] });
+            assert_eq!(main.image[0x330], 9, "the later writer wins");
+            if !on {
+                assert!(table.contains(&format!("write\t330\t{:02x}\tgame", plain[0x330])));
+            }
+        }
+    }
+
+    #[test]
     fn mods_of_data_or_code_are_switches_but_those_the_build_must_fix() {
         let mut n = Nso::parse("main".into(), &crate::nso::tests::synthetic(0xe0, false)).unwrap();
         // (an import stub at 0x60: adrp x16 / ldr x17, [x16] / add x16, x16 / br x17)

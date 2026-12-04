@@ -198,11 +198,14 @@ def check_popouts(c):
     c.true("vk_ui.cpp: a popped-out root drawn into its own picture, before anything draws it over the game's",
            0 <= pop < draw.find("draw_batches(dl, f, g.first, g.count);") and "draw_popout(f, g);" in draw[pop:pop + 120])
     paint = (VK / "vk_paint.cpp").read_text(encoding="utf-8")
-    c.true("vk_paint.cpp: a pop-out's picture read once present_image's slots have passed (kFramesLater only where their "
-           "count changed since), with buffers for one at every present",
-           "constexpr int kPopReads = 5;" in paint and "reads[kPopReads];" in paint
-           and "now - at >= kFramesLater || (at > pop_slots_at && slots == pop_slots && now - at > (int64_t)slots)" in paint
-           and "if (r.done(presents) && (!newest || r.at > newest->at)) newest = &r;" in paint)
+    collect = block(paint, "void popouts_collect(")
+    c.true("vk_paint.cpp: a pop-out's picture read once its present's fence has signalled (or the present let it go before "
+           "reusing that fence), the newest done one alone shown, with buffers for every present in flight and one done",
+           "constexpr int kPopReads = kPresentSlotsMax + 1;" in paint and "reads[kPopReads];" in paint
+           and "if (r.fence && vkWaitForFences(dev.device, 1, &r.fence, VK_TRUE, 0) == VK_SUCCESS) r.fence = VK_NULL_HANDLE;" in collect
+           and "if (!r.fence && (!newest || r.at > newest->at)) newest = &r;" in collect
+           and "if (newest->at > p.shown_at) {" in collect
+           and "if (r.at >= 0 && r.fence == fence) r.fence = VK_NULL_HANDLE;" in block(paint, "void popouts_fence_done(VkFence fence) {"))
     sdl = (ROOT / "host/posix/display_sdl.c").read_text(encoding="utf-8")
     loop =block(sdl, "void hos_display_loop(void) {")
     route, close = loop.find("if (popout_event(&e)) continue;"), loop.find("case HOS_SDL_EV_CLOSE:")

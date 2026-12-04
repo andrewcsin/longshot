@@ -286,6 +286,10 @@ void hop_text(char* out, size_t size, const pcie_link::Hop& h) {
 
 void pcie_link_probe(bool pci_bus_info) {
     if (dev.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) return;   // (an integrated GPU has no link of its own)
+    if (!env_on_or("RX_VK_PCIE_PROBE", 1)) {   // (a driver that mishandles the probe: none of it)
+        logf("vk: pcie link: not probed (RX_VK_PCIE_PROBE=0)");
+        return;
+    }
     const auto t0 = std::chrono::steady_clock::now();
     const Measured m = measure();
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -299,9 +303,6 @@ void pcie_link_probe(bool pci_bus_info) {
     } else {
         n.why = "the driver has no VK_EXT_pci_bus_info";
     }
-    const double threshold = pcie_link::threshold(getenv("RX_VK_SLOW_LINK_GBPS"));
-    const int forced = pcie_link::forced(getenv("RX_VK_SLOW_LINK"));
-    dev.policy.slow_link = pcie_link::slow(m.up, threshold, forced);
     char measured[160], os[400];
     if (m.up > 0 || m.down > 0)
         snprintf(measured, sizeof measured, "measured %.1f GB/s host to device, %.1f device to host (%u MB, best of %u rounds, %.0f ms)",
@@ -317,9 +318,7 @@ void pcie_link_probe(bool pci_bus_info) {
     } else {
         snprintf(os, sizeof os, "the OS's link not read (%s)", n.why);
     }
-    logf("vk: pcie link: %s; %s; slow: %s (%s; RX_VK_SLOW_LINK_GBPS=%g, RX_VK_SLOW_LINK forces it; nothing reads it yet)", measured, os,
-         dev.policy.slow_link ? "yes" : "no", forced >= 0 ? "forced by RX_VK_SLOW_LINK" : "measured host to device against the threshold",
-         threshold);
+    logf("vk: pcie link: %s; %s", measured, os);
 }
 
 } // namespace mkwvk

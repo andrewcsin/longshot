@@ -1,11 +1,11 @@
 // (longshot) The PCIe link between the CPU and a discrete GPU, as the start sees it (vk_pcie_link.cpp pcie_link_probe): the
 // GB/s a short probe measures each way once the device is made, the link the OS says was negotiated (Linux: sysfs, from the
-// GPU up to its root port; Windows: the PCI bus driver's link properties, the same way up), and whether the link counts as
-// slow. One "vk: pcie link:" line says all of it. The mirrors (vk_memory.cpp mirror_sync) bring the pages the CPU wrote to
-// VRAM every submission, and the write-backs bring the GPU's back: on a card behind a narrow link (a laptop's x8, a x4 slot,
-// an eGPU) that traffic costs a lot more than on a x16 one, so what is done about it must follow the link. The idea of a
-// measured probe and of a slow-link mode is HeyListen's (Sacrappy, GPL-3; RX_VK_SLOW_LINK_GBPS=9 there); the code is
-// Longshot's own. Nothing reads DevicePolicy::slow_link yet: this says what the link is, so a log shows it.
+// GPU up to its root port; Windows: the PCI bus driver's link properties, the same way up). One "vk: pcie link:" line says
+// all of it, for a player's report: the mirrors (vk_memory.cpp mirror_sync) bring the pages the CPU wrote to VRAM every
+// submission, and the write-backs bring the GPU's back, and on a card behind a narrow link (a laptop's x8, a x4 slot, an
+// eGPU) that traffic costs a lot more than on a x16 one. Nothing changes with the link: the line only says what it is.
+// RX_VK_PCIE_PROBE=0 leaves the probe out (a driver that mishandles it). The idea of a measured probe is HeyListen's
+// (Sacrappy, GPL-3) and ProjectReLink's; no code was taken, it is Longshot's own.
 // Plain code with no Vulkan calls: tests/test_pcie_link.py runs it.
 #pragma once
 
@@ -16,13 +16,11 @@
 
 namespace mkwvk {
 
-/// Once, after the device is made (create_device): on a discrete GPU, the probe and the OS's link, logged, and
-/// dev.policy.slow_link set by pcie_link::slow. pci_bus_info: the device has VK_EXT_pci_bus_info (its PCI address)
+/// Once, after the device is made (create_device): on a discrete GPU, the probe and the OS's link, logged (RX_VK_PCIE_PROBE=0:
+/// neither). pci_bus_info: the device has VK_EXT_pci_bus_info (its PCI address)
 void pcie_link_probe(bool pci_bus_info);
 
 namespace pcie_link {
-
-constexpr double kSlowGbps = 9;   // (RX_VK_SLOW_LINK_GBPS unset: under PCIe 3.0 x16's or 4.0 x8's ~13 measured, over 3.0 x8's ~6.5)
 
 /// A link's speed in GT/s from Linux's current_link_speed or max_link_speed ("16.0 GT/s PCIe", "8 GT/s", "2.5 GT/s PCIe");
 /// 0 for anything else ("Unknown", empty)
@@ -88,39 +86,6 @@ struct Negotiated {
         keep(most, gts_most, width_most);
     }
 };
-
-/// RX_VK_SLOW_LINK_GBPS: the GB/s under which the link is slow; unset or no number from 0 up: kSlowGbps
-inline double threshold(const char* env) {
-    if (!env || !*env) return kSlowGbps;
-    char* end = nullptr;
-    const double v = strtod(env, &end);
-    while (end && (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n')) end++;
-    return end != env && end && !*end && v >= 0 && v < 1e6 ? v : kSlowGbps;
-}
-/// How RX_VK_SLOW_LINK forces it: -1 not (unset or empty: the measure decides), 0 fast ("0", "off", "false", "no", any case),
-/// 1 slow (any other value)
-inline int forced(const char* env) {
-    if (!env) return -1;
-    while (*env == ' ' || *env == '\t') env++;
-    if (!*env) return -1;
-    static const char* const off[] = {"0", "false", "off", "no"};
-    for (const char* w : off) {
-        size_t k = 0;
-        while (w[k] && (env[k] | 0x20) == w[k]) k++;
-        if (!w[k]) {
-            const char* rest = env + k;
-            while (*rest == ' ' || *rest == '\t' || *rest == '\r' || *rest == '\n') rest++;
-            if (!*rest) return 0;
-        }
-    }
-    return 1;
-}
-/// Whether the link counts as slow: as forced, else the host-to-device GB/s measured (the way the mirrors' syncs go) under
-/// the threshold. Nothing measured (an integrated GPU, a probe that failed): not slow
-inline bool slow(double up_gbps, double threshold_gbps, int forced_value) {
-    if (forced_value >= 0) return forced_value == 1;
-    return up_gbps > 0 && up_gbps < threshold_gbps;
-}
 
 } // namespace pcie_link
 } // namespace mkwvk

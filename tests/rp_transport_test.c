@@ -244,14 +244,16 @@ static int open_ep(uint64_t calls_hash) {
     c.ops = g_ops;
     c.n_ops = N_OPS;
     c.calls_hash = calls_hash;
-    c.spin_ns = g_start->spin_off ? 0 : -1;
+    c.spin_ns = g_start->spin_off == 1 ? 0 : -1;   /* (2: the default spin, the hot twins' spin on: the bench) */
     c.wake = &g_start->wake;
 #ifdef _WIN32
     c.peer = (intptr_t)g_start->peer_handle[g_side];
 #else
     c.peer = g_start->builder_marks ? -1 : (intptr_t)syscall(SYS_pidfd_open, (pid_t)g_start->pid[g_side ^ 1], 0);
 #endif
-    return rp_endpoint_open(&c, &g_ep);
+    const int r = rp_endpoint_open(&c, &g_ep);
+    if (!r && g_start->spin_off == 2) rp_endpoint_hot_spin(g_ep, 1000000);
+    return r;
 }
 
 /* both sides' own calls over: close (the side that is told to close first does; the other sees it gone) */
@@ -1097,7 +1099,7 @@ static int bench_worker(int calls, int gap_us) {
     }
     qsort(d, (size_t)calls, sizeof *d, cmp64);
     printf("round trip, %-18s gap %4d us: median %7.2f us  p90 %7.2f  p99 %8.2f  max %9.2f\n",
-           g_start->spin_off ? "no spin" : "spin (default)", gap_us, d[calls / 2] / 1e3, d[calls * 9 / 10] / 1e3,
+           g_start->spin_off == 1 ? "no spin" : g_start->spin_off == 2 ? "spin, hot twins 1 ms" : "spin (default)", gap_us, d[calls / 2] / 1e3, d[calls * 9 / 10] / 1e3,
            d[calls * 99 / 100] / 1e3, d[calls - 1] / 1e3);
     fflush(stdout);
     free(d);
@@ -1109,7 +1111,7 @@ static int bench_worker(int calls, int gap_us) {
 
 static int bench(int calls) {
     const int gaps[] = {0, 200, 2000};
-    for (int spin_off = 0; spin_off < 2; spin_off++)
+    for (int spin_off = 0; spin_off < 3; spin_off++)
         for (int g = 0; g < 3; g++) {
             shm s = shm_new();
             s.start->spin_off = (uint32_t)spin_off;

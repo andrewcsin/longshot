@@ -1681,6 +1681,15 @@ static int64_t dirty_walk(const uint64_t (*r)[2], uint64_t nr, uint32_t **pages)
         if (p < span_lo) p = span_lo;   /* (the ends, the game's: asked below) */
         if (p1 > span_hi) p1 = span_hi;
         while (p < p1) {
+            if (!(p & 255) && p + 256 <= p1) {   /* (256 marks a test while none is set: the host's widest step) */
+                uint64_t w[32], any = 0;
+                memcpy(w, m + p, sizeof w);
+                for (int k = 0; k < 32; k++) any |= w[k];
+                if (!any) {
+                    p += 256;
+                    continue;
+                }
+            }
             if (!(p & 31) && p + 32 <= p1) {
                 uint64_t w[4];
                 memcpy(w, m + p, 32);
@@ -2136,6 +2145,22 @@ static int start_then_publish(void *hwnd) {
     return ok;
 }
 
+/* LONGSHOT_RP_HOT_SPIN: how long (us) a twin whose game thread called within the last 2 ms spins for its next call
+   (rp_endpoint_hot_spin). Unset: 1000 where 8 or more logical CPUs are left after the game's reserved ones (the spinning
+   twins have cores of their own), else 0; 0: off */
+static void hot_spin_choose(uint64_t reserved) {
+    int64_t us = -1;
+    const char *e = getenv("LONGSHOT_RP_HOT_SPIN");
+    if (e && *e) us = strtoll(e, NULL, 10);
+    int left = cpu_count() - __builtin_popcountll(reserved);
+    if (us < 0) us = left >= 8 ? 1000 : 0;
+    if (us > 100000) us = 100000;
+    rp_endpoint_hot_spin(rp_r_ep, us * 1000);
+    char line[160];
+    snprintf(line, sizeof line, "rp: the twins of hot slots spin %lld us for the next call (%d logical CPUs left to the "
+             "renderer; LONGSHOT_RP_HOT_SPIN)", (long long)us, left);
+    rpx_log_fn(line);
+}
 static int dec_init(void *user, rp_rd *in, rp_wr *out, int run) {
     (void)user;
     uint64_t w[INIT_WORDS];
@@ -2148,6 +2173,7 @@ static int dec_init(void *user, rp_rd *in, rp_wr *out, int run) {
     if (!run) return 0;
     if (__atomic_load_n(&r_inited, __ATOMIC_ACQUIRE)) return RP_E_CHECK;   /* (once a run) */
     memcpy(r_words, w, sizeof r_words);
+    hot_spin_choose(w[INIT_CPUS]);
     rp_shared_mem.guest_lo = w[INIT_GUEST];
     rp_shared_mem.guest_hi = w[INIT_GUEST] + w[INIT_GUEST_SIZE];
     rp_shared_mem.arena = 1;
@@ -2333,11 +2359,14 @@ static DWORD WINAPI publisher(LPVOID a) {
 #else
 static void *publisher(void *a) {
     (void)a;
-    const struct timespec tick = {0, 100000};
+    /* (every millisecond, as on Windows: the counters are also published after each call served (rpx_after_serve),
+       and every value the game reads in place falls back to a call while it is not there yet, so a slower tick only
+       sends a few more of those calls. At 100 us it woke a core 10,000 times a second) */
+    const struct timespec tick = {0, 1000000};
     for (unsigned i = 0; !__atomic_load_n(&pub_stop, __ATOMIC_ACQUIRE); i++) {
         publish();
-        if (i % 10 == 0) publish_pub(i % 100 == 0);
-        if (i % 5 == 0 && r_start->inval_tick && __atomic_load_n(&r_started, __ATOMIC_ACQUIRE)) r_start->inval_tick();
+        publish_pub(i % 10 == 0);
+        if (r_start->inval_tick && __atomic_load_n(&r_started, __ATOMIC_ACQUIRE)) r_start->inval_tick();
         counts_report();
         nanosleep(&tick, NULL);
     }

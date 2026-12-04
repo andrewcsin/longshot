@@ -41,6 +41,7 @@ typedef struct rp_chan {
     uint32_t slot;
     uint32_t bound;    /* the owner word this channel holds or serves */
     int twin;
+    int64_t last_ns;   /* (a twin's: when its last message came) */
     int level;         /* this logical thread's nesting on this side: calls made plus calls being run */
     uint8_t *buf_in[RP_MAX_DEPTH + 1];
     uint8_t *buf_out[RP_MAX_DEPTH + 1];
@@ -63,6 +64,7 @@ struct rp_endpoint {
     uint32_t n_ops;
     void *user;
     int64_t spin_ns;
+    int64_t hot_spin_ns;   /* atomic: a twin whose slot had a message within RP_HOT_WINDOW_NS spins this long (0: off) */
     intptr_t peer_obj;
     rp_wake wake;
     void (*twin_begin)(void *user, uint32_t slot);
@@ -157,15 +159,20 @@ static int down(rp_endpoint *ep) {
 
 /* Wait until *word is no longer `old`, the peer is down, or a tick passed. `slot` == RP_SLOTS: the door. */
 #define RP_SPIN_ASLEEP_NS 12000
+#define RP_HOT_WINDOW_NS 2000000   /* (a twin's slot hot: a message within the last 2 ms) */
+static void wait_change_for(rp_endpoint *ep, uint32_t *word, uint32_t old, uint32_t slot, int64_t spin);
 static void wait_change(rp_endpoint *ep, uint32_t *word, uint32_t old, uint32_t slot) {
+    wait_change_for(ep, word, old, slot, ep->spin_ns);
+}
+/* (spin: how long to spin first; the peer asleep caps it at RP_SPIN_ASLEEP_NS) */
+static void wait_change_for(rp_endpoint *ep, uint32_t *word, uint32_t old, uint32_t slot, int64_t spin) {
     /* (a slot's: this side's awake flag, and the peer's, which says whether spinning can be answered soon) */
     uint32_t *mine = slot < RP_SLOTS ? &ep->slots[slot].awake[ep->me] : NULL;
     const uint32_t *theirs = slot < RP_SLOTS ? &ep->slots[slot].awake[ep->peer] : NULL;
-    if (ep->spin_ns > 0) {
+    if (spin > 0) {
         /* (the peer asleep: a short spin, the time a wake-up takes on an idle core; then the CPU is given up, which the
            peer, just woken on a busy machine, may need) */
-        const int64_t t0 = now_ns(), budget = theirs && !LD(theirs) && ep->spin_ns > RP_SPIN_ASLEEP_NS ? RP_SPIN_ASLEEP_NS
-                                                                                                     : ep->spin_ns;
+        const int64_t t0 = now_ns(), budget = theirs && !LD(theirs) && spin > RP_SPIN_ASLEEP_NS ? RP_SPIN_ASLEEP_NS : spin;
         for (unsigned n = 1;; n++) {
             if (LD(word) != old || down(ep)) return;
             cpu_relax();
@@ -175,7 +182,7 @@ static void wait_change(rp_endpoint *ep, uint32_t *word, uint32_t old, uint32_t 
     if (LD(word) != old || down(ep)) return;
     if (mine) ST(mine, 0);
     if (LD(word) != old || down(ep)) {   /* (a message came as it said so: the peer may have seen it asleep) */
-        ST(mine, 1);
+        if (mine) ST(mine, 1);
         return;
     }
 #ifdef _WIN32
@@ -366,9 +373,15 @@ static int wait_msg(rp_chan *ch, uint32_t *state) {
         const uint32_t st = LD(&s->state);
         if (RP_STATE_DIR(st) == (uint32_t)ep->me && RP_STATE_KIND(st) != RP_K_IDLE) {
             *state = st;
+            if (ch->twin) ch->last_ns = now_ns();
             return RP_OK;
         }
-        wait_change(ep, &s->state, st, ch->slot);
+        /* (a twin of a hot slot, its thread calling every few hundred us: awake for the next call, so it is answered
+           in a microsecond, not after a wake-up; the slot cooling, it sleeps as before) */
+        int64_t spin = ep->spin_ns;
+        const int64_t hot = __atomic_load_n(&ep->hot_spin_ns, __ATOMIC_RELAXED);
+        if (ch->twin && hot > spin && ch->last_ns && now_ns() - ch->last_ns < RP_HOT_WINDOW_NS) spin = hot;
+        wait_change_for(ep, &s->state, st, ch->slot, spin);
     }
 }
 
@@ -650,6 +663,9 @@ int rp_peer_gone(rp_endpoint *ep) {
     return down(ep);
 }
 
+void rp_endpoint_hot_spin(rp_endpoint *ep, int64_t ns) {
+    if (ep) __atomic_store_n(&ep->hot_spin_ns, ns > 0 ? ns : 0, __ATOMIC_RELAXED);
+}
 rp_state *rp_endpoint_state(rp_endpoint *ep) { return (rp_state *)((uint8_t *)ep->h + RP_STATE_OFF); }
 
 int rp_thread_slot(rp_endpoint *ep) { return t_chan && t_chan_ep == ep->id ? (int)t_chan->slot : -1; }

@@ -8,6 +8,7 @@ and the narrowest hop now and at most from the GPU up (the GPU's own kept apart)
     python -I -B tests/test_pcie_link.py [--cxx g++]
 """
 import argparse
+import os
 import subprocess
 import sys
 import tempfile
@@ -65,6 +66,13 @@ int main() {
         n.add(0, 0, 8, 8, "the GPU");
         CHECK(n.hops == 1 && n.now.gbps() == 0 && n.most.gts == 8);
     }
+    {   // (an unreadable GPU must not make its readable parent the GPU's own link)
+        Negotiated n;
+        n.add(0, 0, 0, 0, "0000:01:00.0");
+        n.add(8, 8, 16, 16, "0000:00:01.1");
+        CHECK(n.hops == 1 && n.now.gts == 8 && n.most.gts == 16);
+        CHECK(n.own_now.gbps() == 0 && n.own_most.gbps() == 0);
+    }
     if (failures) return 1;
     std::printf("ok\n");
     return 0;
@@ -104,7 +112,7 @@ def check_source():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cxx", default="g++")
+    parser.add_argument("--cxx", default=os.environ.get("CXX") or "g++")
     args = parser.parse_args()
     check_source()
     with tempfile.TemporaryDirectory() as tmp:

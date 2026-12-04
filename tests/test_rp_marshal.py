@@ -205,6 +205,14 @@ def main():
     if stale:
         raise SystemExit("FAIL: %s not current with gpu/vk/rp_calls.def: python -I scripts/gen_rp_calls.py" % ", ".join(stale))
     print("ok the generated marshalling is current (RP_CALLS_HASH %s)" % h.split("RP_CALLS_HASH ", 1)[1].split()[0])
+    try:
+        gen.check_max_lens(["    [RP_OP_CLOSE_ASKED] = {rps_close_asked, NULL, 0},"])
+        raise SystemExit("FAIL: the generator let an op with no room for a payload by (it carries queued one-way calls)")
+    except SystemExit as e:
+        if str(e).startswith("FAIL"):
+            raise
+    gen.check_max_lens(["    [RP_OP_GET] = {rpx_op_get, NULL, 0},"])
+    print("ok the generator refuses an op with no room for the one-way calls it carries")
     if not sys.platform.startswith("linux"):
         print("SKIP: the two processes are Linux ones")
         return 0

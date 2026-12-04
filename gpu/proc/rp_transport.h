@@ -120,6 +120,9 @@ int rp_peer_gone(rp_endpoint *ep);
 rp_state *rp_endpoint_state(rp_endpoint *ep);
 /* A twin of a slot that had a message within the last 2 ms spins this long for the next one (0, the default: off) */
 void rp_endpoint_hot_spin(rp_endpoint *ep, int64_t ns);
+/* Called (when set) on the serving thread for a request refused before its handler ran (an unknown op, too long, its
+   check failed) */
+extern void (*rp_on_refused)(const rp_msg *in);
 /* The slot the calling thread holds or serves (twins), or -1. */
 int rp_thread_slot(rp_endpoint *ep);
 

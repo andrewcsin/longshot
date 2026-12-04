@@ -261,6 +261,14 @@ int rpx_check(const rp_msg *in, rpx_fn fn) {
 }
 
 void (*rpx_after_serve)(void);
+void (*rpx_dropped)(uint64_t seq);
+
+/* (a call refused before its batch ran: the batch's number is still passed, as one dropped, so the calls after it do
+   not wait for it) */
+static void dropped(const rp_msg *in) {
+    if (rpx_dropped && in->arg[6] && in->arg[7]) rpx_dropped(in->arg[7]);
+}
+void rpx_install_refused(void) { rp_on_refused = dropped; }
 
 int rpx_serve(void *user, const rp_msg *in, rp_msg *out, rpx_fn fn) {
     uint8_t *mine = NULL;
@@ -281,6 +289,7 @@ int rpx_serve(void *user, const rp_msg *in, rp_msg *out, rpx_fn fn) {
         const uint64_t at = (bl + 63) & ~63ull;
         if (bl && (!rpx_attached || bl > RP_BIG_MAX || at > r.len || !in->arg[7])) {
             free(mine);
+            dropped(in);
             return RP_E_CHECK;
         }
         if (rpx_attached && (bl || in->arg[7])) {

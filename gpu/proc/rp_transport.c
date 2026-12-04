@@ -79,6 +79,7 @@ struct rp_endpoint {
     rp_chan *own[RP_SLOTS];   /* atomic pointers: the slots this side's threads hold */
 };
 
+void (*rp_on_refused)(const rp_msg *in);
 static _Thread_local rp_chan *t_chan;
 static _Thread_local uint64_t t_chan_ep;
 static uint64_t g_ep_ids;
@@ -395,7 +396,7 @@ static int bufs(rp_chan *ch, int level) {
 static int run_incoming(rp_chan *ch) {
     rp_endpoint *ep = ch->ep;
     const int level = ch->level;
-    int32_t status;
+    int32_t status = RP_OK;
     rp_msg in, out;
     memset(&out, 0, sizeof out);
     if (level >= RP_MAX_DEPTH || !bufs(ch, level)) {
@@ -410,7 +411,8 @@ static int run_incoming(rp_chan *ch) {
         const rp_op *op = in.op < ep->n_ops ? &ep->ops[in.op] : NULL;
         if (!op || !op->fn) status = RP_E_OP;
         else if (in.len > op->max_len || (op->check && op->check(&in) != 0)) status = RP_E_CHECK;
-        else {
+        if (status && rp_on_refused) rp_on_refused(&in);   /* (refused unrun: what it carried is dropped, not waited on) */
+        if (!status) {
             ch->level++;
             status = op->fn(ep->user, &in, &out);
             ch->level--;

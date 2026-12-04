@@ -2323,6 +2323,17 @@ static void attached_end(void) {
     __atomic_store_n(&att_over, 1, __ATOMIC_RELEASE);
     att_set(0);
 }
+/* (a call refused before its batch ran: its number passed once those before it are done, so the next waits for nothing
+   that will never come; the one-way calls in it are lost, as a refused call's own) */
+static void att_dropped(uint64_t seq) {
+    (void)att_wait(seq - 1);
+    if (__atomic_load_n(&att_done, __ATOMIC_ACQUIRE) < seq) {
+        char n[24];
+        snprintf(n, sizeof n, "%llu", (unsigned long long)seq);
+        rpx_say("rp: a call was refused, and the one-way calls it carried (batch %s%s) dropped", n, "");
+    }
+    att_set(seq);
+}
 static int attached(void *user, rp_rd *batch, uint64_t seq, uint64_t min, int run) {
     if (!run) return batch ? dec_batch(user, batch, NULL, 0) : 0;
     if (batch && seq != min + 1) return RP_E_CHECK;
@@ -2404,6 +2415,8 @@ int rp_render_run(void *arena, size_t size, intptr_t peer, const rp_render_start
     r_arena = arena;
     rpx_after_serve = publish;
     rpx_attached = attached;
+    rpx_dropped = att_dropped;
+    rpx_install_refused();
 #ifdef _WIN32
     HANDLE pub = CreateThread(NULL, 0, publisher, NULL, 0, NULL);
 #else

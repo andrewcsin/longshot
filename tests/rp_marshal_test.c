@@ -531,6 +531,33 @@ static int game_main(void *arena) {
     sig(MAGIC_FENCE + 44, 1);
     ok("mkwvk_close_asked crosses with the one-way calls queued before it");
 
+    /* ---- a call refused before its batch ran: the batch dropped, its number passed, the next call waits for nothing ---- */
+    for (int how = 0; how < 2; how++) {   /* (refused by the transport: GET has no room; by the call's own check) */
+        vk->nvn_event_signal(MAGIC_FENCE + 45, 1);   /* (queued, not flushed) */
+        rp_wr b;
+        rp_wr_init(&b);
+        uint64_t newest = 0;
+        const uint64_t seq = rpx_take_batch(rp_g_ep, &b, &newest);
+        CHECK(seq != 0 && b.len > 0, "no batch queued (%d)", how);
+        rp_msg m, rep;
+        memset(&m, 0, sizeof m), memset(&rep, 0, sizeof rep);
+        static uint8_t rbuf[RP_SLOT_PAYLOAD];
+        m.op = how ? RP_OP_NVN_INVALIDATE_QUICK : RP_OP_GET;
+        m.arg[0] = RP_REQ_INLINE, m.arg[6] = b.len, m.arg[7] = seq;
+        rp_wr_alloc(&b, 0, 64);
+        if (how) rp_wr_u64(&b, 1);   /* (too short for its arguments) */
+        m.data = b.p, m.len = (uint32_t)b.len;
+        rep.data = rbuf, rep.cap = sizeof rbuf;
+        const int r = rp_call(rp_g_ep, &m, &rep);
+        CHECK(!r && rep.status == RP_E_CHECK, "the carrying call not refused (%d): %d %d", how, r, (int)rep.status);
+        rp_wr_free(&b);
+        const int64_t t0 = rpr_now_ns();
+        sig(MAGIC_FENCE + 46, (uint32_t)how);   /* (rides on the next batch, which waits for the dropped one's number) */
+        const int64_t took = rpr_now_ns() - t0;
+        CHECK(took < 1000000000ll, "the call after a refused batch waited %lld ms (%d)", (long long)(took / 1000000), how);
+    }
+    ok("a refused call's one-way calls are dropped, and the calls after it go on at once");
+
     /* ---- hostile payloads: refused before any renderer code runs ---- */
     rp_wr w;
     rp_wr_init(&w);
@@ -848,10 +875,12 @@ static void *race_drain(void *a) {   /* (the renderer's taker, as memory_inv_dra
 static pthread_t race_thread;
 static int quick_asked;
 static int f_quick(uint64_t gpu, uint64_t size) { (void)gpu, (void)size; quick_asked++; return 0; }
-static int close_signalled, closes, close_after_signal;
+static int close_signalled, closes, close_after_signal, dropped_ran;
 static void f_close_asked(void) { closes++, close_after_signal += close_signalled; }
 static void f_event_signal(uint64_t gpu, uint32_t value) {
     if (gpu == MAGIC_FENCE + 43) { close_signalled = (int)value; return; }
+    if (gpu == MAGIC_FENCE + 45) { dropped_ran++; return; }
+    if (gpu == MAGIC_FENCE + 46) { CHECK(dropped_ran == 0, "a refused call's one-way calls ran (%d)", dropped_ran); return; }
     if (gpu == MAGIC_FENCE + 44) {
         CHECK(closes == 1 && close_after_signal == 1, "the close reached the renderer %d times (%d after the one-way call)",
               closes, close_after_signal);

@@ -110,6 +110,9 @@ int rpx_check(const rp_msg *in, rpx_fn fn);
 /* An op's handler (rp_op.fn): its payload (inline or the pieces put before it), decoded and run, the answer written
    (the part over a slot kept for RP_OP_GET) */
 int rpx_serve(void *user, const rp_msg *in, rp_msg *out, rpx_fn fn);
+/* the batch numbered seq dropped (its call refused unrun): set by the side that runs batches */
+extern void (*rpx_dropped)(uint64_t seq);
+void rpx_install_refused(void);   /* rp_on_refused passes a refused call's batch number to rpx_dropped */
 /* One-way calls carried on the next call (arg[6]: the batch's length, its bytes before the call's own; arg[7]: with a
    batch its number, else the newest number given out, which the call may not run before). The game sets rpx_take_batch:
    given the call's endpoint, it moves its queue into *batch (rp_wr) and answers the number (0: nothing queued, *batch

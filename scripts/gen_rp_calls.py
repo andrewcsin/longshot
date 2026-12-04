@@ -175,6 +175,20 @@ BLOBS = {
 STRUCT_TAG = {"MkwUiFrame", "MkwUiInput", "MkwUiOutput", "GameSettingRow", "GameTextureReplacement"}
 
 
+
+# Every call but PUT and GET carries the game's queued one-way calls in its payload (rp_marshal.c call_at), so an op
+# table entry with no room for a payload (max length 0) would refuse any call made while one is queued (close_asked did).
+# GET is sent bare by rp_marshal.c's own answer loop, never with a batch, and PUT is the staging of a call's own bytes.
+_ENTRY = re.compile(r"^\s*\[(RP_\w+)\] = \{\w+, \w+, (\w+)\},$")
+
+
+def check_max_lens(lines):
+    for line in lines:
+        m = _ENTRY.match(line)
+        if m and m.group(2) == "0" and m.group(1) != "RP_OP_GET":
+            raise SystemExit("gen_rp_calls: %s has no room for a payload, but carries the one-way calls queued before it"
+                             % m.group(1))
+
 def split_args(text):
     """the arguments of a C parameter list, split at the commas outside parentheses"""
     out, depth, cur = [], 0, ""
@@ -746,6 +760,7 @@ def generate(text):
         if m.crossing in ("T", "A"):
             C.append("    [%s] = {rps_%s, rpk_%s, RP_SLOT_PAYLOAD}," % (m.op, m.name, m.name))
     C += ["};", "", "#endif /* RP_GEN_RENDER */", ""]
+    check_max_lens(C)
 
     # the declarations the hand-written halves fill (rp_custom.h includes this part)
     D = ["/* (generated) what gpu/proc/rp_custom.c and the sides' own files write by hand */"]

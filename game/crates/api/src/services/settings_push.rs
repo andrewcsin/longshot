@@ -56,15 +56,13 @@ pub(crate) enum Fact {
     MicTesting,
     /// The 3D's size at each Render resolution value (a hash of `render_size`).
     RenderSize,
-    /// Set up for a weak laptop applied this run.
-    Laptop,
     /// Dynamic resolution's run value.
     DynamicResolution,
     /// The controller the gamepad's inputs are named on.
     PromptFace,
     /// The motion controls' gyro.
     Gyro,
-    /// The host's bindings moved (the renderer's serial, and the menu's binds).
+    /// The controls' bindings moved (the game's own count, and the menu's binds).
     Bindings,
     /// Something read live (the Play recording rows: the host's playback and its folder), moving on each step while the
     /// Insert menu is open and never while it is closed: its rows are built again each step they are watched with the
@@ -100,7 +98,6 @@ fn fact_of(name: &str) -> Option<Fact> {
         "status.dlssEnvPreset" => DlssEnvPreset,
         "status.micTesting" => MicTesting,
         "status.renderSize" => RenderSize,
-        "start.laptopApplied" => Laptop,
         "start.dynamicResolution" | "start.known" => DynamicResolution,
         "gyro" => Gyro,
         _ => return None,
@@ -328,7 +325,6 @@ const ALL: [Fact; FACTS] = {
         DlssEnvPreset,
         MicTesting,
         RenderSize,
-        Laptop,
         DynamicResolution,
         PromptFace,
         Gyro,
@@ -340,6 +336,8 @@ const ALL: [Fact; FACTS] = {
 /// The facts of the renderer's status `s` (zeros for none); the rest are the caller's.
 pub(crate) fn status_facts(s: Option<&host_sys::settings_link::LsRendererStatus>, f: &mut Facts) {
     use Fact::*;
+    // (the game's own count, with or without a status; above the bits the menu's binds are put in)
+    f[Bindings as usize] = i64::from(host_sys::bindings::generation()) << 32;
     let Some(s) = s else { return };
     let mut put = |fact: Fact, v: i64| f[fact as usize] = v;
     put(Vibration, i64::from(s.vibration));
@@ -369,7 +367,6 @@ pub(crate) fn status_facts(s: Option<&host_sys::settings_link::LsRendererStatus>
         s.render_size.hash(&mut h);
         i64::from_ne_bytes(h.finish().to_ne_bytes())
     });
-    put(Bindings, i64::from(s.binds_serial));
 }
 
 #[cfg(test)]
@@ -463,7 +460,6 @@ mod tests {
                 value: int(r),
                 status: Some(&st),
                 caps: None,
-                laptop: false,
                 dynamic_resolution: None,
                 gyro: i32::try_from(f(Fact::Gyro)).unwrap_or(0),
                 missing: false,

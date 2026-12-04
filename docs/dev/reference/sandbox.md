@@ -1,6 +1,9 @@
 # The process sandbox
 
-The builder confines the game it starts, every run: the game can read the game folder, write its own folders and
+**Off by default**: `HOS_SANDBOX=1` turns it on ([turning it on](#turning-it-on-or-off)). Unset, the game and every
+mod run with everything your user can do. The rest of this page describes a run with it on.
+
+With it on, the builder confines the game it starts: the game can read the game folder, write its own folders and
 files, and nothing else of your home folder; it has no network of its own and opens no controller itself. On Linux the
 builder applies Landlock between its fork and the game's exec, and the game adds its seccomp filter; on Windows the
 builder starts the game in an AppContainer ([below](#windows)). A mod that finds a bug in the script interpreter, a
@@ -9,16 +12,16 @@ send nothing anywhere but where a mod you installed declares it may. What the co
 builder does for it, with its own checks ([below](#what-the-builder-does-for-the-game)). There is no broker process on
 either system. Why, and what it is for: the Modding API spec, section 12.2.
 
-**When it is on**: every run of the game, with mods or none, wherever the system allows it. Not the builder's
+**When it is on**: every run of the game with `HOS_SANDBOX=1` or `strict`, with mods or none, wherever the system allows it. Not the builder's
 `--prepare-shaders` run, which runs no game, nor the builder's `mod ...` commands. A step the system refuses leaves the
 run unconfined on Linux (a kernel without Landlock), and the log says which; on Windows the game then does not start,
-and its error output says which (only `HOS_SANDBOX=0` runs it unconfined).
+and its error output says which (only a start without `HOS_SANDBOX` runs it unconfined).
 
 The game side does not take the host's word for more than it said: `host/hos_main.c` tells it, once the log is open,
 whether files and the network were both confined and, on Linux, the local services too (Landlock ABI 9, kernel 7.1, or
 below it [the private folders](#the-private-folders): `host/sandbox.h` `hos_sandbox_lets_scripts`, `game/game.h`
-`game_set_confined`), and the loader starts a player's script mod (or content module) only then, or when `HOS_SANDBOX=0`
-turned the sandbox off; otherwise it leaves it unstarted and says why in the Mods tab and the log (the log's line, and
+`game_set_confined`), and the loader starts a player's script mod (or content module) only then, or when the sandbox
+is off (the default); otherwise it leaves it unstarted and says why in the Mods tab and the log (the log's line, and
 `hos_sandbox_held_why`, name what to change). Mods of files alone (textures, content packs, cheats) and the system
 mods embedded in the program load either way.
 
@@ -43,24 +46,24 @@ builder: `PR_SET_PDEATHSIG` on Linux, the builder's kill-on-close job on Windows
 - **Windows**: the builder runs the game's program once for its plan alone, then starts the game in its AppContainer
   and serves it its files and pads ([below](#windows)).
 
-`HOS_SANDBOX=0` leaves all of it off.
+Without `HOS_SANDBOX=1` or `strict`, all of it is off.
 
 ## Turning it on or off
 
 `HOS_SANDBOX`, **in the real environment only**. Neither `longshot_env.txt` nor the file `HOS_ENV_FILE` names can set it:
-a run the sandbox confined must not be able to turn the next run's sandbox off by writing a file.
+a run the sandbox confined must not be able to change the next run's sandbox by writing a file.
 
 | Value | What happens |
 |---|---|
-| unset, `1` (or `on`, `true`, `yes`) | The builder confines the game as far as the system allows, every run; on Linux the game starts anyway when it cannot (the log says what was not confined), on Windows it does not. A player's script mods start only when both files and the network were confined (Linux: Landlock and seccomp, and the local services out of reach: Landlock ABI 9, or below it the private folders; Windows: an AppContainer with no capability): a kernel with no Landlock, one older than 7.1 that refuses user namespaces, or a container that refuses seccomp, holds them, and the log says which part failed and what lets them. |
-| `0` (or `off`, `false`, `no`) | The builder never confines the game, and a player's script mods run with everything your user can do. For debugging: a tool that must reach the game's process, a `LONGSHOT_TRACY` build's profiler (which also leaves the network open on its own). |
+| `1` (or `on`, `true`, `yes`) | The builder confines the game as far as the system allows, every run; on Linux the game starts anyway when it cannot (the log says what was not confined), on Windows it does not. A player's script mods start only when both files and the network were confined (Linux: Landlock and seccomp, and the local services out of reach: Landlock ABI 9, or below it the private folders; Windows: an AppContainer with no capability): a kernel with no Landlock, one older than 7.1 that refuses user namespaces, or a container that refuses seccomp, holds them, and the log says which part failed and what lets them. |
+| unset (the default), `0` (or any other word) | The builder never confines the game, and a player's script mods run with everything your user can do. So does a tool that must reach the game's process, a `LONGSHOT_TRACY` build's profiler (which also leaves the network open on its own). |
 | `strict` | Confines every run, and the game refuses to start unless both files and the network could be confined. |
 
 The log says, near its top, what was done: one `sandbox: allowed ...` line per rule with its rights (`r` read, `l` list,
 `w` write, `x` run, `c` create, `i` device ioctls, `s` reach a socket, `S` make one), then what stays open on this kernel,
 then `sandbox: confined` or what was not.
 
-A mod's author runs it under the rules players run it under: the sandbox is the default. Nor can `longshot_env.txt` set
+A mod's author who wants the confined rules sets `HOS_SANDBOX=1`. Nor can `longshot_env.txt` set
 the variables the builder sets for the game (`LONGSHOT_BUILDER_PIPES`, `LONGSHOT_PADS_FD`, `LONGSHOT_FILES_FD`,
 `LONGSHOT_NUP_HANDLE`, `LONGSHOT_CRASH_BLOCK`, and any `LONGSHOT_SANDBOX_*`; `HOS_ENV_FILE`'s file cannot either) or the
 control bridge's (`HOS_CONTROL*`). Those are only what the game needs before its channel's `hello`: everything else the
@@ -68,7 +71,7 @@ builder decided (the settings file, the user and save folders, its sandbox notes
 ABI and the private folders' status) is said in `hello`'s answer ([build](build.md#the-games-channel-to-its-builder)),
 never in the environment.
 
-**When something stops working only with the sandbox on**, run once with `HOS_SANDBOX=0`: if that fixes it, the game needs
+**When something stops working only with the sandbox on**, run once without `HOS_SANDBOX`: if that fixes it, the game needs
 a folder, a file or a device the rules do not give. Report it with both logs.
 
 ## What is confined
@@ -97,6 +100,7 @@ the same with `\`.
 | a launcher profile's `profile.json` and `trust.json` | read, each alone | the builder writes them (the channel's `set_mods`; [the trust file](#the-trust-file)), made first when missing. Nothing else of the profile is served |
 | the profile's `mods/`, each `LONGSHOT_DEV_MODS` folder, the test mode's folder (`--mod-tests`, else `HOS_MOD_TESTS`), the mod store's `blobs/` and `versions/`, `--romfs`, the image (Linux: also `HOS_SYSTEM_MODS_DIR`) | read | the test mode's folder because the game names its mods in `LONGSHOT_DEV_MODS` only once started, after the builder made the plan. On Windows these development folders are four at most, the test mode's first |
 | your `.nup`, wherever it is | read, alone | the game reads its files in place from it ([the game files' index](../../../host/romfs_index.h) names it). On Windows it is also handed over open |
+| Windows, a game folder with Streamline (`sl.interposer.dll`): NVIDIA's models folder, `%ProgramData%\NVIDIA\NGX\models` | list, the folder alone | Streamline's plugins ask what that folder is as they load, and are unloaded when refused. Nothing in it is opened, and nothing is written. Taken only as a folder of its own: none when it, or a folder above it, is a link (any program may write there) |
 | files written in place, in the user folder: the mods' items journal `longshot_mod_items.txt` and `mouse_sens.txt` (`USER_FILES`) | read and written whole, never removed | each with its stand-in `<file>.hosnew`, which the game writes and moves over it (`host/hos_atomic_file.h`, `files_rules` `STAND_IN`). Not the game folder's `language.txt`: the game reads one a build from before left there, with the game folder, and writes none |
 | the renderer's shader store, which every game folder shares (`~/.cache/longshot/shaders`, `%LOCALAPPDATA%\Longshot\shaders`, or `LONGSHOT_SHADER_STORE` when it names a narrow folder) | write | made first |
 | the builder's shader caches for the game it plays (`LONGSHOT_SHADER_CACHE`: `<the builder's cache>/shaders/<translator stamp>/<driver>/`, [where things are](build.md#where-things-are)) | write | the prepared programs, the pipeline cache and its play files, the pipeline notes: so a second start compiles nothing (`files_rules` `SHADER_CACHE`) |
@@ -117,16 +121,18 @@ the libraries it loads do, and no layer of the game's reaches their calls.
   `/sys` and `/run/udev` read; `/proc` read, and written where the kernel lets your user (a thread's name); the
   program's own files, each alone (`Input::program_files`: the executable and the shared objects `ld.so` and `dlopen`
   map, never their folder); the user's Vulkan layers and drivers (`~/.local/share/vulkan`, `~/.config/vulkan`) and the
-  folders of their libraries, MangoHud's and vkBasalt's settings, `LD_LIBRARY_PATH` and `LD_PRELOAD`, X11's and
-  PulseAudio's cookies, PipeWire's and ALSA's settings, `~/.drirc`, DLSS's `~/.local/share/longshot/ngx`; and
+  folders of their libraries, the places of the [add-ons](#add-ons) that are on, `LD_LIBRARY_PATH` and `LD_PRELOAD`, X11's and
+  PulseAudio's cookies, PipeWire's and ALSA's settings, `~/.drirc`, DLSS's `~/.local/share/longshot/ngx`
+  and the game folder's `ngx/` (where a build places the runtime); and
   `Input::lib_read`: `RX_VK_DLSS_DIR` when it holds DLSS's runtime, the Vulkan files the `VK_*` variables name and
   Steam's runtime folders; written: Steam's Fossilize dumps (`Input::lib_write`), the private `TMPDIR`
   (`/tmp/longshot-<uid>`), `/dev/shm` under Steam, and the drivers' shader caches: Mesa's and NVIDIA's of the game's own
   (`~/.cache/longshot/mesa`, `~/.cache/longshot/nvidia`, which the builder names in `MESA_SHADER_CACHE_DIR` and
   `__GL_SHADER_DISK_CACHE_PATH` when neither you nor Steam named one, `build_core::driver_caches`; else the one named),
-  AMDVLK's `~/.cache/AMD/VkCache`.
+  AMDVLK's `~/.cache/AMD/VkCache`. A portable launcher's Mesa and NVIDIA caches are in `driver-cache/` of its cache.
 - **Windows** ([ACLs](#what-keeps-an-acl)): the program's own files (the exe and its DLLs, each alone), the drivers'
-  shader caches and DLSS's runtime.
+  shader caches and DLSS's runtime. The places of the [add-ons](#add-ons) that are on are served by the builder, as the
+  player's folders are.
 
 ### Devices, sockets and the network
 
@@ -161,6 +167,15 @@ is Landlock's to scope too; the filter refuses it where Landlock is missing as w
 performance summaries are the builder's, over the channel; its clipboard is its window's, SDL's; a driver it loads is
 `dlopen`'s `mmap`, not `execve`). The crash record's reads of the game's memory are the builder's, from outside
 ([crash window](crash-window.md#how-it-runs)). `personality` and `socketpair` stay, which reach nothing new.
+
+**The title bar** where the compositor draws none (GNOME's Wayland) is libdecor's. Its GTK plugin loads icons through
+gdk-pixbuf, whose glycin loaders are programs, so GTK would abort the game. The builder gives every sandboxed game a
+`LIBDECOR_PLUGIN_DIR` of its own, `~/.local/share/longshot-libdecor` (listed; nothing in it
+read or written), holding a link to the system's
+Cairo plugin alone (the one beside the `libdecor-0.so.0` that `ldconfig -p` lists): a plainer title bar. Where that plugin is not
+installed, or that folder is a link or holds anything else, the game is given no read of it and the window has no title
+bar. A
+`LIBDECOR_PLUGIN_DIR` of your own is kept.
 
 ## What stays open
 
@@ -216,6 +231,68 @@ make one inside its own), so a player's script mods run; abstract sockets are sc
   named one (`MESA_SHADER_CACHE_DIR`, `__GL_SHADER_DISK_CACHE_PATH`; Steam's is the game's own folder of its shader
   pre-caching). A game taken over could plant an entry there that another program's driver reads. Mesa's and NVIDIA's
   are otherwise the game's own ([above](#files)).
+
+## Add-ons
+
+Other people's code that runs inside the game's process opens files of its own there: a Vulkan layer the loader puts in
+(MAKO's or lsfg-vk's frame generation, MangoHud, vkBasalt, OBS's capture), a library `LD_PRELOAD` names (GameMode's).
+The sandbox's rules are the game's, so such an add-on needs places of its own, or it fails in its own way: MAKO's
+frame generation without its settings or its model, lsfg-vk without `Lossless.dll`, MangoHud without its log folder.
+
+`build_core::addons` holds one table, `ADDONS`: each add-on, how it is known to be on, and the places it reads or writes,
+each from the add-on's own source (the entries name the files they came from). At each start the builder:
+
+- finds the implicit Vulkan layers the loader will put in, as the loader does: Linux, `VK_IMPLICIT_LAYER_PATH` alone
+  when set, else the user's and the system's `vulkan/implicit_layer.d`, and `VK_ADD_IMPLICIT_LAYER_PATH`'s; Windows,
+  the registry's `SOFTWARE\Khronos\Vulkan\ImplicitLayers` (the machine's and the user's) and
+  `VK_ADD_IMPLICIT_LAYER_PATH`'s (first, as the loader takes them; a folder it names is served to be listed). A layer is
+  on unless its `disable_environment` variable is set and, when it has an `enable_environment`, only with that variable
+  at that value (`ENABLE_MAKO=1`, which `mako-run` sets). One with no `disable_environment`, or of the other
+  architecture (`library_arch`), the loader passes over: it is not on;
+- gives each add-on that is on its places: under the user's settings, data or cache folder or a Steam library's
+  `steamapps/common`, or what an environment variable (`MAKO_CONFIG`, `LSFGVK_DLL_PATH`) or a key of the add-on's own
+  settings file (`dll`, MangoHud's `output_folder`, vkBasalt's `reshadeIncludePath` and effects) names. A place it reads
+  is given when it is there; a folder it writes is made first; a file it writes in place (a pipeline cache straight in
+  `~/.cache`) only when it is there, as a folder above it would be too wide;
+- checks each place as any other: Linux, never the home folder or above it, a system folder, nor a base folder (the
+  settings', data or cache folder) or above it, and a written one never at or above the game's own program; Windows,
+  the [never list](#what-keeps-an-acl), as a root of the builder's file service (never an ACL: the file layer is in every
+  module, an add-on's too). What is dropped is said: `sandbox: add-on MAKO Renderer: <path> is not allowed: too wide`;
+- says each add-on on (`sandbox: add-on MAKO Renderer is on: 9 places of its own allowed`), and **each layer that is on
+  and that the table does not know**: `sandbox: Vulkan layer VK_LAYER_X is on (<manifest>), and the sandbox knows
+  nothing of what it needs: it has the game's access alone; if it misbehaves, compare with HOS_SANDBOX=0`. That line is
+  where to start when a player says an overlay or a frame generator stopped working.
+
+An add-on that is not on is given nothing. Some need nothing of their own (Steam's overlay and Fossilize, Mesa's device
+select, gamescope's WSI layer, NVIDIA's and AMD's own) and are listed so that they are not said as unknown. Two the
+sandbox cannot serve by a folder: **GameMode**, which asks its daemon over the session bus the game has not (the
+builder registers the game itself: [the session bus](#the-session-bus)), and **OBS's game capture** (obs-vkcapture),
+which reaches OBS over an abstract socket that the Landlock scope closes; opening it would open every abstract socket,
+so the log says to capture the window or the screen instead.
+
+**Every layer that is on loads**, known or not: Linux, its library's folder read and run (as the user's Vulkan folders
+already are); Windows, its manifest served (the loader reads it through the file layer) and its DLL given an ACE of its
+own, read and run, when it is outside Windows' and Program Files' folders (which every AppContainer reads) and not one
+every AppContainer reads already (OBS's hook). Only a `.dll` that is there: a manifest may name any file, and the game
+is not given one of the player's by it (`sandbox: not granted: <file> (not a DLL that is there)`). A layer's
+ACE is the one grant whose refusal does not end the start: `sandbox: not granted: <dll> (error 5): a Vulkan layer's
+library, which then may not load in the container`.
+
+**Every refusal says who asked.** The other libraries' file calls reach the game's file layer on both systems: Windows,
+through every module's import table (`host/hos_file_windows.c`); Linux, through the plain names the executable defines
+and exports (`open`, `fopen`, `opendir`... `hos_file_foreign` in `host/hos_file_linux.c`, `build-compile`'s
+`linux_file_exports`: the executable is first in every library's lookup). So the player's folders are served to them as
+to the game, and what both Landlock or the AppContainer and the builder refuse, a place the sandbox gives no one, is
+said once a path (256 at most) with the module that asked (on Windows past the C runtime's, Windows' own and its
+shell's frames; one in the Windows folder, a driver's or Windows' own, is said as usual, the Vulkan loader's is not):
+`sandbox: refused opening C:\ProgramData\X\x.ini to C:\...\x64.dll: a place the sandbox gives no one (an add-on's?
+...)`, and on Windows a DLL the container may not load, `refused loading`. The game's own modules (the program's
+folder's) are never said; Streamline's (`sl.*.dll`), which are NVIDIA's beside them, are. With the unknown-layer line, a player's first log names what an add-on needed: the fix is an
+entry in the table. A service an add-on reaches that the sandbox closes (a socket, a bus) is the entry's `closed`,
+said with what to do instead.
+
+To add one: an entry in `ADDONS`, its places read from the add-on's source (name the files in the entry's comment),
+and a test in `addons.rs`. The table is code, reviewed as code: no file a player or a mod can write adds to it.
 
 ## A headset
 
@@ -322,6 +399,13 @@ the builder then trusts: each op holds what it is given to its own rule.
   the game folder (`build_driver::bug_report`: this PC, where the player is from the log's last `map:` line, the
   switches the game was started with, both logs redacted) and opens the folder. One every 2 s, 16 a run.
 - **The trust file**: the `trust` op narrows it ([below](#the-trust-file)).
+- **The cursor held in the window** (Windows, the mouse camera in play): Windows refuses the AppContainer's own
+  `ClipCursor` (it needs the window station's `WINSTA_WRITEATTRIBUTES`; error 5), so the cursor would run onto the
+  player's other monitors. `host/display.c` asks the `clip_cursor` op then (`game_builder_clip_cursor`), and the builder
+  clips the cursor to the client area of the game's own window, only while that window is in front, in the screen's
+  real pixels (`build_core::cursor_clip`, its calls `build_core::sys`'s): the game names no rectangle. Let go when the
+  game asks, when its channel ends, and by the builder's own watch (every 100 ms) once the game's window is no longer in
+  front, whatever the game asks; only the builder's own clip is let go, never one another program made since. Unconfined (`HOS_SANDBOX=0`), the game's own call holds it.
 - **The settings file**: the profile's `settings/settings.toml` is written by the builder (`settings_write`: the
   builder's own path for the profile it plays, never one the game names; the text alone, UTF-8 with no NUL, at most
   512 KiB; written beside itself, flushed and renamed over). The game's settings code uses it whenever its file is that
@@ -344,7 +428,7 @@ the builder then trusts: each op holds what it is given to its own rule.
   outside (Linux `process_vm_readv` of the stopped game, its parent's; Windows through the process handle it holds).
   The game writes no file for it. On Windows, with `HOS_CRASH_MINIDUMP`, the builder also takes the minidump as the
   game crashes, once a run at most, into a folder of its own the game is never granted
-  (`%LOCALAPPDATA%\Longshot\sandbox\dumps`), and only for a crash's exception code, from the exception and context
+  (the record's folder's `dumps`: `%LOCALAPPDATA%\Longshot\sandbox\dumps`), and only for a crash's exception code, from the exception and context
   the game copied into the block (`MiniDumpWriteDump` with its filter: no extra memory, no module's data, code,
   CodeView or misc records, the crashing thread's stack alone; its writes come through the builder, and the first that
   would pass 64 MiB stops the dump, which is deleted). Accepted: dbghelp still reads the hostile process's memory to
@@ -569,7 +653,7 @@ a path; or the held line saying why not.
 
 ## Windows
 
-Every run (the same rule and the same `HOS_SANDBOX` as Linux), the builder starts the game inside an **AppContainer**
+With it on (the same `HOS_SANDBOX` values as Linux), the builder starts the game inside an **AppContainer**
 named `Longshot.Game`, with **no capabilities**: no `internetClient`, no private network, no device class of its own,
 so it has no network at all. There is no broker process: the builder serves the game itself, and the game ends with it
 (its kill-on-close job).
@@ -648,12 +732,30 @@ A pads or files connection that dropped is made again by the channel's `reconnec
 duplicated into the game, at most 64 a slot a run. Everything else the game asks (links, downloads, summaries, mods'
 network) is the builder's channel's.
 
+### ProgramData's path
+
+On some PCs Windows refuses the container `SHGetKnownFolderPath(FOLDERID_ProgramData)` (an RTX 3080's, #3085; why is
+not known). NVIDIA's NGX asks it before anything else, for its models folder, and gives up when refused
+(`NGXGetPath failed to obtain path to models`): no DLSS. The builder asks Windows for that folder outside the container and
+hands it to the game (`LONGSHOT_SANDBOX_PROGRAMDATA`, a drive's whole path); the file layer patches
+`SHGetKnownFolderPath` in every module's shell32 imports and, only where Windows refused ProgramData's path to the
+process's own user, answers with the builder's, said once in the log
+(`sandbox: Windows refused the container ProgramData's path ...`). Only the path is answered: what NGX then opens there
+is Windows' to allow, as on the PCs where the call succeeds. `tests/test_sandbox_program_data_wine.py`.
+
+Windows also gives a process in an AppContainer its own `LOCALAPPDATA` (`...\Packages\longshot.game\AC`), so the
+confined game would look for the player's DLSS files, DLSS 5's among them, in the container's folder. The builder, which
+grants `%LOCALAPPDATA%\Longshot\ngx`, names it to the game (`LONGSHOT_SANDBOX_NGX`), and NGX's and Streamline's folder
+lists take that name over `LOCALAPPDATA`. `tests/test_sandbox_dlss_user_folder.py`.
+
 ### What keeps an ACL
 
 Only what Windows or a driver opens itself as the container, never a folder of the player's: the program's own files
 (the exe and the DLLs beside it, each by an ACE of its own, read and run: Windows' loader maps them; not the game folder
 they are in, whose logs, crash records, mods and a portable user folder the builder serves), the drivers' shader caches under `%LOCALAPPDATA%` (written:
-`plan::DRIVER_CACHES`) and DLSS's runtime (`%LOCALAPPDATA%\Longshot\ngx`, `RX_VK_DLSS_DIR` from the real environment; read).
+`plan::DRIVER_CACHES`; made only for the vendors of the PC's display adapters, another vendor's granted when it is
+there) and DLSS's runtime (`%LOCALAPPDATA%\Longshot\ngx`, `RX_VK_DLSS_DIR` from the real environment, and the
+game folder's `ngx\`, where a build places it, the one grant under that folder beside the program's files; read).
 
 Where the account may not change a program file's permissions, the game does not start, with that reason on its error output;
 a drive with no permissions needs no grant. The builder adds each ACE with `SetNamedSecurityInfoW` while it holds the
@@ -661,7 +763,8 @@ folder open with no delete sharing, refuses a reparse point, a short (8.3) name 
 grants nothing at or above your own folders (the profile, `%APPDATA%`, `%LOCALAPPDATA%`, Windows, Program Files,
 ProgramData, a drive's root) or on a network share. Accepted: the ACE is pushed down to what the folder holds, so a
 hard link the container made in a written folder gets it on the linked file, which Windows' hard-link mitigation bounds
-to files the container could write already. Each grant is written to `%LOCALAPPDATA%\Longshot\sandbox\sandbox_grants.txt`,
+to files the container could write already. Each grant is written to `%LOCALAPPDATA%\Longshot\sandbox\sandbox_grants.txt`
+(a portable launcher's: `sandbox\sandbox_grants.txt` in its data folder, [`portable.rs`](../../../builder/crates/build-core/src/portable.rs)),
 which no grant reaches. A grant an older start made on the player's folders is taken back at the next start
 (`sandbox: N grants of an older start taken back`); `longshot-builder sandbox-revoke` takes back every grant the record
 lists, only the container's own ACEs (its SID from its name, `Longshot.Game`), and deletes the container's profile: the
@@ -688,10 +791,10 @@ protected from mods** (nothing there can keep a program out), and the log and th
 confined game first checks it can read what it needs (its `hello`'s `start.needs`: the game folder, the user folder, a
 RomFS folder or an image from elsewhere, the `.nup` when no handle carries it), through its file layer; when one is
 refused it ends at once (exit 72, the path on its error output), and the start with it: it is never started again
-unconfined (move the game to an NTFS drive, or `HOS_SANDBOX=0`).
+unconfined (move the game to an NTFS drive, or leave `HOS_SANDBOX` unset).
 
 **The Mods tab says when the sandbox is off or partial**, on its first line, in the log's words
-(`hos_sandbox_note`, `game_set_sandbox_note`, the tab's `sandbox`): turned off (`HOS_SANDBOX=0`), not confined and why
+(`hos_sandbox_note`, `game_set_sandbox_note`, the tab's `sandbox`): off (the default), not confined and why
 (its script mods held), or files on a drive with no permissions left unprotected. Nothing when the game is confined whole.
 
 **A headset is not given on Windows yet.** The OpenXR loader (`openxr_loader.dll`, shipped beside the game) and a runtime
@@ -703,8 +806,8 @@ open unless the runtime lets `ALL APPLICATION PACKAGES` in. Not run; until it is
 
 Windows has no session bus: the game's own SDL keeps the display on there (`SetThreadExecutionState`, in-process).
 
-**When it cannot confine**, the game does not start, and its error output says why (it never starts unconfined but by
-`HOS_SANDBOX=0`, the player's own choice): a Windows without AppContainers (before 8), a program file (the exe, a DLL) whose
+**When it cannot confine**, the game does not start, and its error output says why (with `HOS_SANDBOX` on it never starts
+unconfined): a Windows without AppContainers (before 8), a program file (the exe, a DLL) whose
 permissions your account may not change, a game folder on a network share (the container cannot load a program from
 one), a profile's saves on a share, a game folder the builder cannot open, a drive
 with no permissions whose files the confined game then cannot read (above).
@@ -743,9 +846,9 @@ other processes' named objects. To be checked by a run, each with the log's `san
 | **The control bridge** (`HOS_CONTROL`, development only) | the builder serves it ([control-bridge](control-bridge.md)) | `dev.py` tools that use it |
 
 The Test Farm's sandbox check (#544's AppContainer) is where these are settled: one run on each GPU vendor with a script
-mod on, a window, sound and pads, and the same run with `HOS_SANDBOX=0` to compare. Until it has, every Windows run is
-confined by default all the same: a step that fails ends the start with its error line, but a step that succeeds
-and leaves something broken (a pad, a driver's cache) is what `HOS_SANDBOX=0` is for.
+mod on, a window, sound and pads, with `HOS_SANDBOX=1`, and the same run without it to compare. On a Windows run with
+it on, a step that fails ends the start with its error line, but a step that succeeds
+and leaves something broken (a pad, a driver's cache) is found by comparing with the default.
 
 ## For contributors
 

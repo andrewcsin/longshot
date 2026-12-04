@@ -43,7 +43,7 @@ previous resolution. Other mode changes apply after a restart.
 |---|---|---|---|---|
 | **Steam Deck, handheld, integrated GPU or a 4 to 6 GB card** | Auto (this PC) picks Minimum (4GB); Low (6GB) on a 6 GB card | Game's own, as the preset sets it, or AMD FSR 3.1 at Performance | 60 | Off |
 | **Most PCs (8 GB card)** | Auto (this PC) | What Auto chooses: NVIDIA DLSS on an RTX card, AMD FSR 4 on an AMD RDNA 4 card (RX 9000) where the build has it, otherwise the game's own | 60 | Off |
-| **A fast PC with a high-refresh monitor** | High (12GB) or Ultra (16GB+) | DLSS or FSR 4 at Quality, or Native (DLAA or FSR 4 Native AA) for the sharpest picture | 60 | 2x or Auto, up to your monitor's refresh rate |
+| **A fast PC with a high-refresh monitor** | High (12GB) or Ultra (16GB+) | DLSS or FSR 4 at Quality, or 100% (DLAA or FSR 4 Native AA) for the sharpest picture | 60 | 2x or Auto, up to your monitor's refresh rate |
 
 - **Keep the frame rate cap at 60.** Caps from 90 to 240 and Uncapped are experimental: some bosses and cutscenes
   still count frames and can misbehave. For smoother motion, use frame generation instead.
@@ -76,14 +76,15 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Aspect ratio | The shapes your screen's resolutions have, narrowest first (5:4, 4:3, 16:10, 16:9, 21:9, 32:9, ...), your monitor's own marked "(monitor's)" (after a restart) | Your monitor's |
 | | Output resolution | The Aspect ratio's sizes: your screen's resolutions and the common ones (1440p, 4K, 5K at 16:9; 1920x1200, 2560x1600 at 16:10; 3440x1440 at 21:9; ...), and 2048x1152 (the game's own reduced size, 80% of its 2560x1440, marked "(reduced)") at 16:9; your screen's own size is marked "(native)" (most changes apply after a restart) | 2560x1440, the game's own picture, or your screen's size where it is smaller (a Steam Deck's 1280x800, a 1080p monitor), at its own shape (a 2560x1080 ultrawide starts at 2560x1080, a 2256x1504 laptop at 2256x1504); Auto (this PC) leaves it as it is |
 | | Custom output size | A size of your own, typed as `<width>x<height>` (most changes apply after a restart) | None |
-| | Profile | Docked, Handheld (after a restart) | Docked; a quality preset sets it |
-| | Upscaler | Game's own, NVIDIA DLSS (only in builds with NVIDIA's DLSS SDK, on NVIDIA RTX GPUs), AMD FSR 3.1 (every build, on GPUs it runs on), AMD FSR 4 (only in builds with FSR 4, on GPUs AMD's files cover), Off (no upscaling), Intel XeSS (Windows, with Intel's `libxess.dll` beside the game); only those that run on this PC and build are listed. One saved that cannot run here (another GPU, a build without it) stays the choice, shown by its name with its line saying why, and the game's own runs. NVIDIA DLAA, AMD FSR 4 Native AA and Intel XeSS Native AA are DLSS's, FSR 4's and XeSS's Native, chosen on the Render resolution row. Changes at once; in a game built with NVIDIA Streamline (Windows, [advanced](advanced.md#optional-upscalers)) running DLSS Frame Generation, a change to another Upscaler than NVIDIA DLSS or DLAA applies when the game next starts: DLSS goes on until then, and the row says After restart | Game's own; Auto (this PC) chooses DLSS or FSR 4 where they run, never XeSS |
+| | Profile | Docked, Handheld (after a restart) | Docked; a quality preset sets it (Minimum: Handheld) |
+| | Upscaler | Game's own, NVIDIA DLSS (only in builds with NVIDIA's DLSS SDK, on NVIDIA RTX GPUs), AMD FSR 3.1 (every build, on GPUs it runs on), AMD FSR 4 (only in builds with FSR 4, on GPUs AMD's files cover), Off (no upscaling), Intel XeSS (Windows, with Intel's `libxess.dll` beside the game); only those that run on this PC and build are listed. One saved that cannot run here (another GPU, a build without it) stays the choice, shown by its name with its line saying why, and the game's own runs, Snapdragon GSR 2 (Qualcomm's lightweight temporal upscaler, in every build, on any GPU). NVIDIA DLAA, AMD FSR 4 Native AA and Intel XeSS Native AA are DLSS's, FSR 4's and XeSS's 100%, chosen on the Render resolution row; while one runs, the Upscaler row shows its engine. Changes at once; in a game built with NVIDIA Streamline (Windows, [advanced](advanced.md#optional-upscalers)) running DLSS Frame Generation, a change to another Upscaler than NVIDIA DLSS or DLAA applies when the game next starts: DLSS goes on until then, and the row says After restart | Game's own; Auto (this PC) chooses DLSS or FSR 4 where they run, never XeSS |
 | | DLSS model | Transformer (K) (CNN (E) in its place on cards with less than 7 GB of video memory), Transformer 2 (M), Transformer 2 (L), NVIDIA default, CNN (E), CNN (F) (shown where DLSS runs, with DLSS or DLAA chosen as the Upscaler) | Transformer (K); CNN (E) under 7 GB |
 | | FSR 4 model | Auto (AMD's), Lite (INT8). Shown only on AMD GPUs that run FSR 4, on Windows with FSR SDK 2.4's upscaler DLL (the one the build fetches, checked by its SHA-256). On a GPU AMD lists no FSR 4 model for, Lite stands in and the row is not shown. Linux retains a saved Lite value but uses Auto. | Auto (AMD's) |
-| | DLAA before the bloom | Off, On: where NVIDIA DLAA smooths the picture, after the game's bloom and tone map or before them (shown with NVIDIA DLSS; changeable with Render resolution Native (DLAA) only; changes at once) | Off |
+| | DLAA before the bloom | Off, On: where NVIDIA DLAA smooths the picture, after the game's bloom and tone map or before them (shown with DLAA only, that is NVIDIA DLSS at Render resolution 100%; changes at once) | Off |
+| | Skip Upscaler Wait | Off, On: the game starts its next frame while the upscaler finishes the last one (May increase FPS when using upscalers; does nothing on graphics cards without their own memory and on Intel GPUs; changes at once; `HOS_FRAME_SKIP_TAIL=0` turns it off for a run) | On |
 | | Dynamic resolution | Off, On: lets the renderer adjust the 3D resolution dynamically between the configured minimum (50% by default) and 100% (framegen-aware; `RX_VK_DRS=0` restores the game's own dynamic resolution; setting `HOS_RES_SCALE` also disables `RX_VK_DRS`; shown unless the Upscaler fixes the render size; hides the fixed Render resolution slider while On) | On; a quality preset sets it |
 | | Dynamic resolution minimum | 33%, 42%, 50% (default): lowest 3D render scale Dynamic resolution may step down to in heavy scenes (shown while Dynamic resolution is On; hidden on Game's own, which stays 50% to 100%; 42% is skipped on NVIDIA DLSS) | 50% (default) |
-| | Render resolution | Stepped slider of fixed render scales (shown while Dynamic resolution is Off), listed Auto first, then lowest to highest, each share with the size the 3D is drawn at for the Output resolution now (50% (1920x1080) at a 3840x2160 output; the size follows the Output resolution, the Aspect ratio, handheld and the Upscaler). Game's own: 50%, 67%, 75%, 100% (each with its size). With DLSS or FSR 4: Ultra Performance (33%), Performance (50%), Balanced (58%), Quality (67%), 75%, 83%, 92%, Native (DLAA or FSR 4 Native AA: the 3D at full size). With Intel XeSS the same stops, named by the XeSS mode each runs under: Ultra Performance (33%), Balanced (50%, 58%), Ultra Quality (67%, 75%), Ultra Quality Plus (83%, 92%), Native (XeSS Native AA). With FSR 3.1: 33% to 92%, 100% (its native AA). With Off: 33%, 50%, 67%, 75%, 100% | Quality (67%) when Dynamic resolution is turned Off; a quality preset sets it |
+| | Render resolution | Stepped slider of fixed render scales (shown while Dynamic resolution is Off), listed Auto first, then lowest to highest, each share with the size the 3D is drawn at for the Output resolution now (50% (1920x1080) at a 3840x2160 output; the size follows the Output resolution, the Aspect ratio, handheld and the Upscaler). Game's own: 50%, 67%, 75%, 100% (each with its size). With DLSS or FSR 4: Ultra Performance (33%), Performance (50%), Balanced (58%), Quality (67%), 75%, 83%, 92%, 100% (DLAA or FSR 4 Native AA: the 3D at full size). With Intel XeSS the same stops, named by the XeSS mode each runs under: Ultra Performance (33%), Balanced (50%, 58%), Ultra Quality (67%, 75%), Ultra Quality Plus (83%, 92%), 100% (XeSS Native AA). With FSR 3.1: 33% to 92%, 100% (its native AA). With Snapdragon GSR 2: the same stops as FSR 3.1. With Off: 33%, 50%, 67%, 75%, 100% | Quality (67%) when Dynamic resolution is turned Off; a quality preset sets it |
 | | Sharpness | 0 to 100%, in steps of 10 | 0%; a quality preset sets it |
 | | DLSS 5 | Off, On: NVIDIA's DLSS 5 model adds detail to faces, skin and surfaces after the upscaler, before the HUD (it costs a lot of GPU time). Shown only with NVIDIA's `nvngx_dlssnr.dll` in the game's `ngx` folder (or `%LOCALAPPDATA%\Longshot\ngx`; on Windows also the community FP16 one in that folder's `fp16` folder, which RTX 20, 30 and 40 cards run), on an NVIDIA GPU, with NVIDIA DLSS, DLAA or AMD FSR as the Upscaler; Longshot does not include or download either file ([DLSS 5](dlss5.md)). The DLSS 5 settings row shows while it is On | Off |
 | | DLSS 5 settings | Opens the DLSS 5 page (shown while DLSS 5 is On; [DLSS 5](dlss5.md) has every row): DLSS 5 preset (Default: our values for the rows below, tuned in the game; Custom: the values you last set there, kept while you try Default), Model resolution (25% to 100% of the picture), Detail strength and Colour strength (0 to 2), Style (Standard, Natural, Cinematic), Model strengths (As in OptiScaler, Model defaults, Applied: whether the next four reach the model), Intensity, Local structure, Local tone (0 to 2), Skin structure (Follows local structure, 0 to 2), Automatic skin mask (Off, On), Highlight guard (1.0x to 8.0x), and DLSS 5 model (Auto, NVIDIA, FP16: which file runs DLSS 5; only on an RTX 50 card with both DLSS 5 files, Windows; `LONGSHOT_SET=system/graphics:dlss5_model=<auto, nvidia or fp16>` sets it for a run; a change to it waits for the game to start again) | Default: Default, 65%, 1.64, 1.26, Cinematic, Applied, 1.62, 1.22, 1.14, 0.74, On, 1.7x, Auto |
@@ -114,12 +115,16 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Reset HUD placement | Restores the three groups to their usual positions and sizes (used with HUD layout set to Custom; listed from Middle 16:9 on) | — |
 | | V-Sync | Auto, On, Off | Auto |
 | | Window scaling filter | Off, Catmull-Rom, Lanczos (shows "Not needed (window = output)" while the window is the Output resolution's size) | Off; a quality preset sets it |
+| | HDR | Opens the HDR page; the link shows what HDR is set to | — |
+| | Post-processing | Opens the Post-processing page; the link shows the ReShade preset | — |
+| | Detail | Opens the Detail page: texture filtering, grass, shadows and the simulated turf | — |
+| | Accessibility | Opens the Accessibility page; the link shows the colour vision correction | — |
+| | GPU and memory | Opens the GPU and memory page: the graphics card and the headset | — |
 | | HDR | Off, Expanded, Native (the game's) | Off |
 | | HDR paper white | 80 to 400 nits, in steps of 10 (while HDR is on) | 200 nits |
 | | HDR peak brightness | 400 to 4000 nits, in steps of 100 (while HDR is on) | 1000 nits |
 | | HDR contrast | 50% to 200% around mid grey, in steps of 5 (while HDR is on) | 100% |
-| | HDR tone mapper | Vanilla (the game's curve), PsychoV35 (RenoDX's; with HDR set to Native). Compatible DLSS/DLAA, FSR 4/native AA and shared-chain FSR 3.1 upscaling run automatically. Off and the spatial/FXAA TAAU replacement support PsychoV35 directly. FSR 3.1 FG remains separately opt-in and 2x only; legacy own-input FSR upscaling remains unsupported | Vanilla |
-| | Colour vision correction | Off, Protan (red-green), Deutan (red-green), Tritan (blue-yellow). Changes apply immediately. | Off |
+| | HDR tone mapper | Vanilla (the game's curve), PsychoV35 (RenoDX's; with HDR set to Native). Compatible DLSS/DLAA, FSR 4/native AA, shared-chain FSR 3.1 and Snapdragon GSR 2 upscaling run automatically. Off and the spatial/FXAA TAAU replacement support PsychoV35 directly. FSR 3.1 FG remains separately opt-in and 2x only; legacy own-input FSR upscaling remains unsupported | Vanilla |
 | | ReShade preset | Applies a built-in or imported preset to the gameplay scene before the HUD. Includes twenty Clarity looks for the game, depth effects and an HDR preset. See [ReShade FX presets](reshade-presets.md). | Off |
 | | Compare ReShade Preset | Opens a compact toolbar to toggle the effect and browse presets. User adds a row for imported INI files. | — |
 | | User preset file | A ReShade INI from the profile's `reshade/presets` folder (with User selected). | No preset |
@@ -133,6 +138,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Character shadow bias | A depth bias `<units>,<slope>` on the characters' own shadow maps, so Link and the ferns do not shadow themselves black in the shade; units 0 or less: the game's own (for this run only) | `250000,0` |
 | | Sun shadow bias | A depth bias `<units>,<slope>` on the sun's shadow cascades; empty: 3,4 past 4096 texels, none below; `0,0`: the game's own (for this run only) | Empty |
 | | Simulated turf | Game's uses the original simulated turf. Select Longshot to show its presets and live controls. Renderer changes apply live. | Game's |
+| | Colour vision correction | Off, Protan (red-green), Deutan (red-green), Tritan (blue-yellow). Changes apply immediately. | Off |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
 | | Headset | Off, On: the game on a screen in an OpenXR headset (after a restart; [what it needs](advanced.md#headset)) | Off |
 | Audio | Volume | 0 to 100%, in steps of 5 | 100% |
@@ -144,13 +150,9 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Microphone gain | Software input level, 0–400%; applies to new samples without changing system volume | 100% |
 | | Test microphone | Start/stop capture; the Microphone level line under it shows the level while it runs | Stopped |
 | | Microphone level | A live bar, shown while Test microphone runs: the level after the gain | |
-| Gameplay | Menu size | Small, Medium, Large | Medium |
-| | Compact menu | Off, On: the menu small at the bottom left, so more of the game shows (the Compact menu key, or a controller's Y, switches it too) | Off |
-| | Menu theme | Modern dark (the launcher's browns), Modern blue (slate greys and blue), Classic (the game's own tan and gold); the menu, the FPS counter and the start-up screen | Modern dark |
-| | Game speed | Per frame, Real time | Real time |
-| | Game language | The game's 16 languages, each by its own name (after a restart) | The language your version was built in, else English (US) |
-| | Menu language | Auto (the game's language), or English, Português (Brasil), Español (Latinoamérica), Español (España), Français, Deutsch, Italiano, Nederlands, Polski, Русский, 日本語, 한국어, 简体中文, 繁體中文 | Auto |
-| | Discord status | Opens the Discord status page ([Discord status](#discord-status)): Status text, Picture, Picture's text, Discord application id, Let mods set my Discord status (Off, On) | |
+| Gameplay | Game speed | Per frame, Real time | Real time |
+| | Fast-forward trigger | Off, ZL, ZR, ZL + ZR, F2 | Off |
+| | Fast-forward speed | 150% to 400%, in steps of 50% | 200% |
 | | Pause in background | Off, On: the game stops while another window has the focus or its window is minimised (no picture, no sound, the processor and graphics card nearly idle) and goes on where it was when you come back. Turns Mute in background on and Controller in background off, and keeps them so while on | Off |
 | | Field of view | 50% to 150%, in steps of 5; applies immediately during gameplay | 100% (original) |
 | | Text speed | Normal, 2x, 4x, Instant | Normal |
@@ -158,7 +160,13 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Skip title screen | Off, On (after a restart) | Off |
 | | Area name banner | Off, On (the place's name at the top of the screen for a few seconds as you enter a new area) | Off |
 | | Skip opening | Off, On (skips the new-game opening: the story movie and Navi waking Link; later cutscenes and the title screen stay) | Off |
+| | Discord status | Opens the Discord status page ([Discord status](#discord-status)): Status text, Picture, Picture's text, Discord application id, Let mods set my Discord status (Off, On) | |
 | | Bug report | Saves a report into a new folder in `bug-reports` | |
+| | Menu size | Small, Medium, Large | Medium |
+| | Compact menu | Off, On: the menu small at the bottom left, so more of the game shows (the Compact menu key, or a controller's Y, switches it too) | Off |
+| | Menu theme | Modern dark (the launcher's browns), Modern blue (slate greys and blue), Classic (the game's own tan and gold), then any [themes your mods add](../modding/themes.md); the menu, the FPS counter and the start-up screen. If a mod's theme cannot be read, open the menu and press F10 (or Y on a controller five times) to get Modern dark back | Modern dark |
+| | Game language | The game's 16 languages, each by its own name (after a restart) | The language your version was built in, else English (US) |
+| | Menu language | Auto (the game's language), or English, Português (Brasil), Español (Latinoamérica), Español (España), Français, Deutsch, Italiano, Nederlands, Polski, Русский, 日本語, 한국어, 简体中文, 繁體中文 | Auto |
 | Controls | Controls | Opens the Controls page | |
 | | Layout preset | Nintendo (Def), Xbox / PC, Swap Face, Switch 2 Pro; Custom once you bind a button yourself (on the Controls page) | Nintendo (Def) |
 | | Button prompts | Auto, Switch, Xbox, PlayStation 4, PlayStation 5, Steam Deck, Keyboard (on the Controls page; changes at once where the game allows it, else after a restart) | Auto |
@@ -193,7 +201,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Tap tag | Holds the chosen tag to the game's reader | |
 | | Remove tag | Takes it off the reader | |
 | | Scan tag on controller | Reads a tag you own with a Switch 2 Pro Controller (USB) and saves it in your NFC folder | |
-| Debug | Enable cheats | The only row of Debug's **Cheats** page while it is off: Off, On (while on, the cheats below it: Damage taken, Heart protection, No-clip flight, Mark position, Return to mark, Time of day and Set time, Pouch item, Change by and Change quantity, Free camera, Teleport to and Teleport, Switch age, an item of each inventory section (Equipment, Items, Masks, Upgrades, Quest) and its Amount, Movement speed) | Off |
+| Debug | Enable cheats | The only row of Debug's **Cheats** page while it is off: Off, On (while on, the cheats below it: Inventory, then **Link** (Heart protection, Damage taken, Movement speed, Switch age), **Movement** (No-clip flight, Free camera, Mark position, Return to mark) and **World** (Time of day, Teleport)) | Off |
 | | FPS counter | Off, FPS, Frame time, Graph, Breakdown, Dev | Off |
 | | FPS counter position | Top right, Top left, Bottom right, Bottom left | Top right |
 | | FPS counter size | Auto, Small, Medium, Large | Auto |
@@ -211,11 +219,21 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Developer: ASTC as RGBA8 | Off, On (after a restart) | Off |
 | | Developer: Intel shader compiles | Auto, Side by side, One at a time (after a restart; Intel graphics on Windows only) | Auto |
 | | Developer: Intel quick compute builds | Off, On (changes at once; Intel graphics on Windows only) | On |
-| | Developer: Set up for a weak laptop | Sets the rows for integrated graphics with 4 CPU threads or fewer (shown on integrated graphics only) | |
 | | Developer: Mod inspector corner line | Off, On: a line in the screen's corner, always shown: the mods' script time and their faults (the mod inspector, <kbd>F8</kbd>, is the Mods tab's) | Off |
 | | Input recording: Record input | Records your input from Link's next update until you press it again: the controller, motion, the mouse camera, and the cheats' teleports and switches. The file goes in your folder, `recordings/`. For tests and bug reports | |
 | | Input recording: Play recording | Opens a page: Stop playback while one plays, Last recording, then your recordings, newest first. Link is taken to a recording's age and map and put where it started; your controller does nothing for the game until it ends or you stop it, and the menu turns compact so you can watch | |
 | | Input recording: Drift correction | Off, Every update, Every second, Every 5 s: how often a replay puts Link and the camera back on the recording while they are within 1 m of it | Every update |
+
+The **Graphics** tab keeps the quality preset, resolution and upscaling, frame generation and the screen; **HDR**,
+**Post-processing**, **Detail**, **Accessibility** and **GPU and memory** are pages at its end, each link showing what
+the page is set to where one value says it. **Gameplay**'s menu size, compact menu, theme and languages are under
+**Interface**.
+
+To find a setting, use **Search settings** at the top of any page, which scrolls away with its rows (<kbd>Up</kbd>
+from the page's first row, or a click). Press
+<kbd>Enter</kbd> to type, or with a controller press the **ABC** button beside it for keys on the screen. Settings on
+every tab are listed by name as you type, in the menu's language, also by their help text and their English key; pick
+one to go to it. <kbd>Esc</kbd> or B ends the search. A setting that is hidden just now is not listed.
 
 For a live preview while adjusting Custom HUD placement, use the compact menu: the menu's card a quarter of the screen
 wide and half as high, smaller text, and more of the game through it. Right Shift, or the key you bound in **Controls → Compact menu key** (or Y on a controller; △ on
@@ -226,10 +244,18 @@ next tab.
 
 The **Debug** tab is for testing. Its first line opens the **Cheats** page. There, **Enable cheats** (or `LONGSHOT_SET=system/cheats:debug_tools=1` in `longshot_env.txt`) shows the cheats:
 flight, a free camera, teleport, the inventory and the others. The cheats that mods bring are on their pages of the
-Mods tab, whatever this row says. Its **Developer** rows are workarounds to try when a
-helper asks you to. Each ammunition's amount fits in its bag, as in the game: adding ammunition Link has no bag for
-gives the smallest bag first, filled. The Inventory's Upgrades and More Upgrades hold the bags. Empty Bottle counts the
-empty bottles Link carries, and Left takes one away; a bottle with something in it stays.
+Mods tab, whatever this row says. Its **Developer** page holds workarounds to try when a
+helper asks you to.
+
+- **Inventory** opens a page for each of Equipment, Items, Masks, Upgrades and Quest, each row showing what Link has
+  now. A thing he has or not (a sword, a song, a medallion) is a checkbox: check it to give it, clear it to take it
+  away. Things he counts (bombs, arrows, empty bottles) are sliders, and things that come in tiers (the quiver, the
+  wallet, the bags, the gauntlets, the magic meter, the Hookshot, the instrument) are one row each with the tier to pick.
+  Load a save first. Each ammunition's amount fits in its bag, as in the game: adding ammunition Link has no bag for
+  gives the smallest bag first, filled. Lowering Empty Bottle takes empty bottles away; a bottle with something in it
+  stays.
+- **Time of day** shows the world's hour now; open it and pick an hour to set the clock to it.
+- **Teleport** opens the places, under Overworld and Dungeons.
 
 ## About some settings
 

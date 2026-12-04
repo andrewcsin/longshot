@@ -71,6 +71,7 @@ const char* hn_upscaler(int v, int variant) {
         "Intel's machine-learned upscaler, from a smaller 3D, with Intel's libxess.dll beside the game. Things that move by "
         "themselves can trail for now.",
         "Intel's machine-learned upscaler, the 3D at full size with its edges smoothed; the slowest.",
+        "Qualcomm's lightweight upscaler, from a smaller 3D, on any GPU. Things that move by themselves can trail for now.",
     };
     // (now: the value shown and what runs here, with every engine's reasons; every one: as said above)
     int d = 0, f = 0, x = 0;
@@ -191,6 +192,7 @@ const char* hn_resolution(int v, int variant) {
         default: return nullptr;   // (not one of the slider's stops: the row moves to one)
         }
     }
+    if (up == ur::SGSR2 && p == 100) return "GSR 2's native AA: the 3D at the picture's full size. The sharpest, and the heaviest.";
     if (up == ur::OFF) {   // (no upscaler: the 3D stretched to the output as it is drawn)
         if (!p) return "The game lowers it when the GPU is busy; the 3D is stretched from whatever size it draws.";
         if (p == 100) return "The 3D at the output's full size, not stretched: the sharpest, but its edges stay jagged.";
@@ -247,7 +249,9 @@ MENU_SETTINGS(upscaler, "dlss", "dlss_model", "fsr4_model", "resolution") {
 
 // (#2434: DLAA before the bloom, held while its lock says why it cannot change, and Dynamic resolution minimum floor;
 // Sharpness is read from the snapshot where it is used)
-MENU_SETTINGS(upscaler_rows, "dlss_pre_bloom", "drs_min_scale") {
+MENU_SETTINGS(upscaler_rows, "dlss_pre_bloom", "drs_min_scale", "skip_upscaler_wait") {
+    take_setting(opts.skip_upscaler_wait, now.skip_upscaler_wait);
+    skip_tail_want.store(opts.skip_upscaler_wait, std::memory_order_relaxed);   // (the replay's and the limiter's copy)
     take_setting(opts.dlss_pre_bloom, now.dlss_pre_bloom, lock_dlss_pre_bloom);
     if (take_setting(opts.drs_min_scale, now.drs_min_scale)) {
         drs_reset();

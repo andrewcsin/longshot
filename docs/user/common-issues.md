@@ -111,7 +111,7 @@ The log names `igvk64.dll`, Intel's driver.
 3. **Build with Prepare shaders now ticked.** If the game folder's `cache` folder has a `longshot_prepare_skipped` file,
    delete it first. A shader the driver faulted on is listed in `longshot_driver_faults.txt` there and left out on later
    starts with the same driver; delete that file to try them all again.
-4. **On integrated graphics with 4 CPU threads or fewer,** choose **Set up for a weak laptop** on the Debug tab, and leave
+4. **On integrated graphics with 4 CPU threads or fewer,** set **Quality preset** to **Minimum (4GB)**, and leave
    **ASTC as RGBA8** off: its larger textures take memory the graphics share with the rest of the PC.
 
 If it still crashes, [report it](#still-stuck) with a log from a run with `HOS_VIDEO_LOG=1` in `longshot_env.txt`, and
@@ -190,7 +190,7 @@ Without mesh shaders, Longshot draws through its compute fallback, which leaves 
 
 ### AMD: blocky textures, solid rectangles in the sky, or dark courtyard surfaces
 
-1. **Turn on ASTC as RGBA8:** open the menu (<kbd>F1</kbd>), go to the **Debug** tab, and under **Developer** turn on
+1. **Turn on ASTC as RGBA8:** open the menu (<kbd>F1</kbd>), go to the **Debug** tab, open **Developer** and turn on
    **ASTC as RGBA8**. Restart the game. It keeps those textures as decoded RGBA8 instead of re-encoding them.
 2. **Watch the memory.** It can use much more graphics memory, and stalls when the card runs out. To undo it, turn the
    row off and restart.
@@ -202,7 +202,7 @@ If the row can't be changed, the start sets it for the run (a `LONGSHOT_SET` lin
 
 ### Windows: HDR is on, but the game stays SDR
 
-The **HDR** row in the **Graphics** tab of the menu (<kbd>F1</kbd>) says why under its help ("The picture stays
+The **HDR** row on the **Graphics** tab's **HDR** page in the menu (<kbd>F1</kbd>) says why under its help ("The picture stays
 SDR: ..."), and `longshot_log.txt` has the same in its `vk: HDR:` line.
 
 1. **"HDR is off for this display":** turn on **Use HDR** for the display the game is on, in Windows' **Settings >
@@ -222,7 +222,7 @@ SDR: ..."), and `longshot_log.txt` has the same in its `vk: HDR:` line.
 
 Normal for now: the game prepares each new shader the first time it needs it, and it is smooth the next time you pass.
 You can help remove it for everyone: [send your pipeline list](reporting-and-contributing.md#send-your-pipeline-list)
-(**Debug → Save my pipeline list** in the menu).
+(**Debug → Developer → Save my pipeline list** in the menu).
 
 If it stutters everywhere, for a long time, and the log says `the shaders' preparation was skipped at the build`: delete
 `longshot_prepare_skipped` from the game folder's `cache` folder so the next start prepares them, or build again with

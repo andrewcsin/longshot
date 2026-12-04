@@ -61,6 +61,7 @@
 #include "vk_fsr3.h"      // (the Upscaler row: whether AMD FSR 3.1 runs on this GPU)
 #include "vk_fsr3fi.h"    // (the Frame generation row: whether FSR 3.1 makes the frame)
 #include "vk_fsr4.h"
+#include "vk_sgsr2.h"
 #include "vk_xess.h"
 #include "vk_headset.h"
 #include "vk_temporal.h"
@@ -74,8 +75,6 @@
 #include "menu/preset.h"   // (the Quality preset module's, still used here: Auto at the start, its tuning, set_row)
 #include "menu/output.h"   // (the output module's, still used here: the options file, the bug report, the pipeline share)
 #include "menu/upscaler.h"   // (the upscaler module's, still used here: the pipeline share's line, the bug report)
-#include "menu/bindings.h"   // (the Controls page's module, still used here: the grid, the options file, menu_tick)
-#include "menu/sprint.h"   // (the Sprint module's, still used here: the Controls page's Reset lays Sprint out again)
 #include "menu/sim_turf.h"
 #include "menu/pipeline_list.h"   // (Save my pipeline list's, still used here: its worker finished, its line measured)
 #include "menu/dlss5.h"   // (the DLSS 5 module's: the renderer told what its rows hold, at the start)
@@ -143,7 +142,7 @@ namespace ur = upscaler_rows;
 unsigned upscalers_available() {
     return ur::bit(ur::GAME) | ur::bit(ur::OFF) | ur::dlss_bits(dlss_why() == DLSS_OK) |
            (fsr3::supported() ? ur::bit(ur::FSR3) : 0u) | ur::fsr4_bits(fsr4_why() == FSR_OK) |
-           ur::xess_bits(xess_why() == XESS_OK);
+           ur::xess_bits(xess_why() == XESS_OK) | (sgsr2_supported() ? ur::bit(ur::SGSR2) : 0u);
 }
 /// (FSR 3.1 has inputs of its own; DLSS, FSR 4 and XeSS run on the frame chain they share, temporal_mode; Off is neither)
 int upscaler() { return fsr3_wanted() ? (int)ur::FSR3 : temporal_off() ? (int)ur::OFF : temporal_mode(); }
@@ -165,6 +164,7 @@ const char* dlss_why_text(int why) {
         "DLSS and DLAA: need a newer NVIDIA driver.",
         "DLSS and DLAA: DLSS's runtime was not found (the game folder's ngx folder, see the readme).",
         "DLSS and DLAA: NVIDIA's NGX on Linux loads DLSS's runtime only from a folder named in ASCII (see the readme).",
+        "DLSS and DLAA: NVIDIA's NGX could not start DLSS (the log says why).",
     };
     return why > 0 && why < DLSS_WHY_COUNT ? t[why] : nullptr;
 }
@@ -231,7 +231,6 @@ bool menu_refresh = false;
 bool mouse_read = false;   // (the menu has read the mouse since it opened)
 std::atomic<bool> menu_inited{false};   // (menu_init ran: a snapshot is applied to the options from then on)
 /// A row's line in longshot_options.ini (and its key over the control bridge, option_get and option_set). (longshot, #1633)
-bool toggle_on(int button);   // (the Controls page's Toggle column: below, with the page)
 // ---- (longshot) Save my pipeline list (the Debug tab, under Developer): longshot_pipeline_states.bin and the "Submit your pipelines" issue's
 // template, filled in from this run, zipped into the Downloads folder (pipeline_share.h; the builders do the same with
 // longshot-builder share). Then the report on the clipboard, the folder shown and the issue opened in the browser, where the platform
@@ -246,21 +245,6 @@ namespace {   // (#1633: the anonymous namespace again, after what the modules a
 
 
 
-// ---- (longshot) the Controls page: what presses each of the Switch's buttons, a gamepad input and up to two keys ----
-// (the stick's and camera's directions and Walk: keys only; the ocarina's note rows and Sprint take a gamepad input too,
-// host/nn_hid.c)
-// (the controls with a Toggle column: the Switch's buttons but Plus and Minus (opts.hold_toggle, a bit each), and Sprint
-// (opts.sprint_toggle keeps Sprint out of the Switch-button mask and avoids its sign bit))
-bool toggle_on(int button) { return button == HOS_KEY_SPRINT ? opts.sprint_toggle != 0 : ((opts.hold_toggle >> button) & 1) != 0; }
-// (a control's Toggle as Reset puts it: on for Sprint, off for the buttons)
-bool toggle_default(int button) { return button == HOS_KEY_SPRINT; }
-void toggle_set(int button, bool on) {
-    if (button == HOS_KEY_SPRINT) {
-        opts.sprint_toggle = on;
-        if (host && host->bind) host->bind(HOS_BIND_SPRINT_TOGGLE, 0, 0, on);
-    }
-    else opts.hold_toggle = on ? opts.hold_toggle | (1 << button) : opts.hold_toggle & ~(1 << button);
-}
 // a pad input's name on the controller of the button prompts (the Button prompts row's choice; Auto: the face in use),
 // else by its place
 int page = 0;          // 0 the options, 1 the controls, 3 the teleport list, 4 the inventory, 6 the
@@ -652,10 +636,13 @@ void upscalers_probe_start() { probe_upscalers_soon(); }
 
 /// (version 78) The start-up screen as it is now, for the game side, which draws it on UI (longshot-game
 /// screens/startup.rs): its texts in the menu's language, its serial moved on whenever they or the bar or the fade change
-void menu_unit_now(uint32_t h, float* unit, float* safe) {
-    float m = 0;
+void menu_unit_now(uint32_t h, float* unit, float* safe, float* share) {
+    float m = 0, medium_margin = 0;
     *unit = ui::unit((float)h, settings_now().menu_size, &m);
     *safe = m;
+    // (the Menu size's share of Medium at this height: the game side draws the hosted page's rows at it)
+    const float medium = ui::unit((float)h, 2, &medium_margin);
+    *share = medium > 0 ? *unit / medium : 1.0f;
 }
 int menu_startup_view(LsStartupView* out) {
     if (!out) return 0;
@@ -761,7 +748,6 @@ void menu_init() {
     // start's defaults below go on them)
     apply_first_snapshot();
     sim_turf_init_options();   // (#2772: the turf around Link's renderer and values, menu/sim_turf.cpp)
-    toggle_set(HOS_KEY_SPRINT, opts.sprint_toggle != 0);   // (the host's as the snapshot has it)
     fsr4_set_model(opts.fsr4_model ? FSR4_MODEL_LITE : FSR4_MODEL_AUTO);
     outputs_sync();   // (the Aspect ratio follows the size read)
     drs_publish_snapshot();
@@ -871,6 +857,10 @@ void drs_reset() {
     drs_publish_snapshot();
 }
 bool menu_drs_enabled() { return drs_enabled(); }
+bool menu_render_resolution_auto() {
+    std::lock_guard lk(menu_mu);
+    return opts.resolution == 0;
+}
 bool effective_resolution_auto() { return (int)(drs_load_snapshot() & 0xffu) == 0; }
 int effective_resolution_scale() {
     const uint32_t snap = drs_load_snapshot();
@@ -1219,8 +1209,6 @@ static void probe_upscalers_first() { (void)upscalers_available(), (void)dlss_wh
 /// game's). RX_VK_AUTO_TUNE=0: nothing measured
 static std::atomic<uint8_t> auto_load{0};
 static std::atomic<uint32_t> auto_load_serial{0};
-static std::atomic<uint8_t> binds_serial{0};   // (LsRendererStatus.binds_serial: binds_moved)
-void binds_moved() { binds_serial.fetch_add(1, std::memory_order_release); }
 void menu_auto_tune(double gpu_ms, double draws, double fps) {
     static const bool on = env_int("RX_VK_AUTO_TUNE", 1) != 0;
     static int at_resolution = -1, at_upscaler = -1;
@@ -1279,20 +1267,6 @@ void menu_drs_tick(double gpu_ms, double draws, double native_fps) {
 }
 
 namespace {
-/// Reset to defaults (the grid's last row, answered yes)
-void bindings_reset_all() {
-    host->bind(HOS_BIND_PAD, -1, 0, 0);
-    opts.pad_layout = 0;
-    opts.hold_toggle = 0;
-    toggle_set(HOS_KEY_SPRINT, toggle_default(HOS_KEY_SPRINT));
-    // (#2434: the Toggle column is the game's binding settings: each back to its default, Sprint's on, the buttons' off)
-    for (const char* k : {"bind_a", "bind_b", "bind_x", "bind_y", "bind_l", "bind_r", "bind_zl", "bind_zr", "bind_ls", "bind_rs",
-                          "bind_up", "bind_down", "bind_left", "bind_right"})
-        menu_game_set(k, 0);
-    menu_game_set("bind_sprint", toggle_default(HOS_KEY_SPRINT) ? 1 : 0);
-    if (int sprint = 0; menu_game_setting("sprint", &sprint) && sprint) apply_sprint_layout(true);
-    binds_moved();   // (a fact: the game reads the bindings' lines back)
-}
 /// The buttons the game pressed, by key (LS_ACTION_PRESS), pressed at the next menu_tick on the present's
 /// thread, as the menu's own presses were
 std::vector<std::string> presses_asked;
@@ -1418,6 +1392,8 @@ void outputs_follow_screen() {
 
 void menu_tick() {
     ui_tick();   // ((longshot) the mods' UI first: its input handed over, its newest frame taken; nothing with a host that has no UI)
+    // (at every way out, after this present's keys were read)
+    struct DropUntaken { ~DropUntaken() { ui_drop_untaken_keys(); } } drop_untaken;
     std::lock_guard lk(menu_mu);   // (the game's presses, presses_asked)
     presses_tick();
     if (drs_probe_dirty.exchange(false, std::memory_order_acq_rel)) drs_publish_snapshot();
@@ -1463,6 +1439,11 @@ void menu_tick() {
         press[i] = host && host->take_key_press
                        ? mkw_vk_key_press_counts(queued, mine) != 0 && (keys[i] != VK_INSERT || settings_now().menu_shortcut != 1)
                        : keyboard_enabled[i] && down && !held[i];
+        // (a UI text field has the keyboard (ui_owns_text: any UI field's, a mod window's or the in-play debug page's
+        // too, not only the menu's): the keyboard's Insert neither opens nor closes the menu there, queued (the control
+        // bridge's) or polled, and with Shift it pastes; RX_VK_MENU_SCRIPT's own INS still toggles. The gamepad's
+        // presses below are still the menu's, so its menu button and Select+Start close it)
+        if (press[i] && keys[i] == VK_INSERT && ui_owns_text()) press[i] = false;
         // (issue #1563) whether this hold was accepted when it went down: a press refused then must not start repeating
         // because a controller disconnected while the key stayed down (Auto's policy flipped under the hold)
         // The polled down state can precede the window's queued press by a frame on Windows.
@@ -1629,9 +1610,6 @@ void menu_tick() {
     } else if (press[0] || press[6] || esc_opens) {
         open_now = !open_now.load(), changed = true;
         page = 0;
-        // (the layout row shows the controls as they are: host/nn_hid.c keeps them, the ini's pad_ lines, and a saved
-        // layout is not applied over them at start)
-        if (open_now.load()) opts.pad_layout = detect_pad_layout();
         // (whether the Upscaler row can offer DLSS, FSR and XeSS here, and Frame generation by DLSS FG: asked once)
         if (open_now.load()) dlss_probe(), dlss_fg_probe(), fsr4_probe(), xess_probe();
         if (open_now.load()) refresh_mics();   // (the microphones as they are now)
@@ -1781,21 +1759,6 @@ bool menu_value_held(const int* value) { return held_now(value); }
 // The core's settings whose effects are its own: HDR held through an Output resolution preview, the samplers made again
 // for the filtering and the preset, the Button prompts' restart value when the
 // host takes them live (a restart row: the start's). The HDR values it presents with are read from the snapshot
-// (#2434: the controls' Toggle column from the game's binding settings, each its toggle_<name> line)
-MENU_SETTINGS(toggles, "bind_a", "bind_b", "bind_x", "bind_y", "bind_l", "bind_r", "bind_zl", "bind_zr", "bind_ls", "bind_rs",
-              "bind_up", "bind_down", "bind_left", "bind_right", "bind_sprint") {
-    const std::pair<int, int> on[] = {
-        {HOS_SW_A, now.bind_a},       {HOS_SW_B, now.bind_b},         {HOS_SW_X, now.bind_x},       {HOS_SW_Y, now.bind_y},
-        {HOS_SW_L, now.bind_l},       {HOS_SW_R, now.bind_r},         {HOS_SW_ZL, now.bind_zl},     {HOS_SW_ZR, now.bind_zr},
-        {HOS_SW_LS, now.bind_ls},     {HOS_SW_RS, now.bind_rs},       {HOS_SW_UP, now.bind_up},     {HOS_SW_DOWN, now.bind_down},
-        {HOS_SW_LEFT, now.bind_left}, {HOS_SW_RIGHT, now.bind_right}, {HOS_KEY_SPRINT, now.bind_sprint}};
-    for (const auto& [button, v] : on) {
-        if (toggle_on(button) == (v != 0)) continue;
-        // (the start pass: the values alone; menu_init tells the host Sprint's after it)
-        if (menu::starting() && button == HOS_KEY_SPRINT) opts.sprint_toggle = v != 0;
-        else toggle_set(button, v != 0);
-    }
-}
 // (#2434: the Output resolution the run started with: a size of the start's snapshot, as the host took it at boot. In
 // play it changes through the game's preview, LS_PREVIEW_*. Taken once: in menu_init's start pass, or at the first snapshot
 // when the game's came after menu_init, which has no start pass; else a size of the player's own (custom_output) is never
@@ -1860,8 +1823,7 @@ int menu_settings_apply(const LsSettings* now, const LsSettings* at_start) {
         samplers_changed();
     }
     menu_refresh = true;
-    // (nothing goes back: the game keeps the settings and writes the file; the host's bindings a Layout preset moved it
-    // reads back itself, settings_now.rs controls_changed)
+    // (nothing goes back: the game keeps the settings and writes the file)
     return 1;
 }
 
@@ -1876,14 +1838,14 @@ int menu_capabilities(LsCapabilities* out) {
     const auto has = [&](int upscaler, uint32_t bit) { return (up & ur::bit(upscaler)) ? bit : 0u; };
     uint32_t bits = has(ur::DLSS, LS_CAP_DLSS) | has(ur::DLAA, LS_CAP_DLAA) | has(ur::FSR3, LS_CAP_FSR3) |
                     has(ur::FSR4, LS_CAP_FSR4) | has(ur::FSR4_AA, LS_CAP_FSR4_AA) | has(ur::XESS, LS_CAP_XESS) |
-                    has(ur::XESS_AA, LS_CAP_XESS_AA);
+                    has(ur::XESS_AA, LS_CAP_XESS_AA) | has(ur::SGSR2, LS_CAP_SGSR2);
     if (framegen_by_dlss_offered()) bits |= LS_CAP_DLSS_FG;
     bits |= LS_CAP_BUILTIN_FG | LS_CAP_FSR3_FG | LS_CAP_FRAMEGEN | LS_CAP_PRESENT_QUEUE | LS_CAP_MICROPHONE;
     if (dev.hdr || (dev.hdr_sdr_why != hdr_sdr_no_extension && dev.hdr_sdr_why != hdr_sdr_driver)) bits |= LS_CAP_HDR;
     if (reflex_available()) bits |= LS_CAP_REFLEX;
     if (antilag_available()) bits |= LS_CAP_ANTI_LAG;
     if (intel_compiler_row()) bits |= LS_CAP_INTEL;
-    if (dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) bits |= LS_CAP_LAPTOP;   // (Set up for a weak laptop: menu/laptop.cpp laptop_row)
+    if (dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) bits |= LS_CAP_LAPTOP;   // (integrated graphics: a declaration's needs = "laptop")
     if (fsr4_why() == FSR_OK && fsr4_lite_available()) bits |= LS_CAP_FSR4_LITE;   // (the FSR 4 model: ur::fsr4_model_shown)
     if (dlss5_offered()) bits |= LS_CAP_DLSS5;   // (DLSS 5 and its rows: menu/dlss5.cpp)
     if (dlss5_offered() && dlss5_model_offered()) bits |= LS_CAP_DLSS5_MODEL;   // (the DLSS 5 model's choice)
@@ -1969,7 +1931,8 @@ int menu_capabilities(LsCapabilities* out) {
     mix(out->aspects, sizeof out->aspects), mix(&out->aspect_monitors, sizeof out->aspect_monitors);
     mix(out->nfc_tags, sizeof out->nfc_tags), mix(&out->n_menu_langs, sizeof out->n_menu_langs);
     mix(&out->refresh_mhz, sizeof out->refresh_mhz);
-    out->generation = ((uint64_t)out->n_sizes << 32 ^ (uint64_t)out->n_monitors << 16 ^ out->n_gpus ^ (uint64_t)bits << 40) ^ lists;
+    mix(&out->has, sizeof out->has);   // (hashed: shifted into the high bits, a 25th capability fell off the end)
+    out->generation = ((uint64_t)out->n_sizes << 32 ^ (uint64_t)out->n_monitors << 16 ^ out->n_gpus) ^ lists;
 
     return 1;
 }
@@ -1996,7 +1959,7 @@ int menu_renderer_status(LsRendererStatus* out) {
     snprintf(out->menu_lang, sizeof out->menu_lang, "%s", i18n::lang_code());
     out->close_asked = close_asked.load(std::memory_order_acquire) ? 1 : 0;
     out->pipeline_list = (uint8_t)menu_pipeline_list_state();
-    {   // (the rows' lines the game words: Frame generation's and its maker's, HDR's, the NFC scan's, the weak laptop's)
+    {   // (the rows' lines the game words: Frame generation's and its maker's, HDR's, the NFC scan's)
         unsigned most = 0;
         out->fg_maker = (uint8_t)framegen_maker();
         out->fg_unavailable = (uint8_t)((dlss_fg_unavailable() & 0x7f) | (dlss_fg_forced() ? 0x80 : 0));
@@ -2022,7 +1985,6 @@ int menu_renderer_status(LsRendererStatus* out) {
     // (what Auto (this PC) measured in play, for the game's tuning: menu_auto_tune)
     out->auto_load = auto_load.load(std::memory_order_relaxed);
     out->auto_load_serial = auto_load_serial.load(std::memory_order_acquire);
-    out->binds_serial = binds_serial.load(std::memory_order_acquire);
     static_assert(LS_RES_VALUES == upscaler_rows::kValues, "LsRendererStatus.render_size: one per Render resolution value");
     for (int v = 0; v < LS_RES_VALUES; v++) {   // (the Render resolution row's sizes, as the renderer draws them)
         uint32_t w = 0, h = 0;
@@ -2040,7 +2002,6 @@ static const char* lock_upscaling() {
 MENU_LOCK(lock_upscaling, "upscaling")
 
 // (#2434: the Controls page's Reset to defaults, by its key apart from the rows)
-MENU_PRESS(bindings_reset, "bindings_reset", false) { bindings_reset_all(); }
 
 // ---- (longshot) the game side, through MkwVkHost (vk_api.h, version 49): its settings by key, the colour vision mode the
 // menu's palette follows (vk_menu.h's "the game side") ----

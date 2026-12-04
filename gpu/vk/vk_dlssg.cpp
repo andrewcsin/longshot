@@ -33,7 +33,7 @@
 // those licenses), and scripts/fetch.py streamline --game copies them there from the SDK's bin/x64 (sl.interposer.dll,
 // sl.common.dll, sl.dlss_g.dll, sl.reflex.dll, sl.pcl.dll, nvngx_dlssg.dll, NvLowLatencyVk.dll); sl.interposer.dll is
 // loaded only on a PC with an NVIDIA GPU and with NVIDIA's valid signature.
-// Streamline's own log goes to sl.log in the game folder, its warnings and errors to longshot_log.txt too.
+// Streamline's own log goes to sl.log in the game folder's logs\ (sl_logs_dir), its warnings and errors to longshot_log.txt too.
 #ifdef LONGSHOT_SL   // (sl_security.h's signature check needs Windows 8's WinTrust declarations: before the first windows.h)
 #undef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
@@ -50,6 +50,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -149,7 +150,7 @@ struct State {
     int status_told = 0;
     // (the last present's picture in the swapchain image, x y w h, and the image's size: dlssg_backbuffer)
     uint32_t bb[4]{}, bb_full[2]{};
-    std::wstring dir, game_dir;
+    std::wstring dir, game_dir, logs_dir;
     std::vector<std::wstring> paths;      // (Preferences::pathsToPlugins: the plugins' folder, then DLSS's runtime's)
     std::vector<const wchar_t*> path_list;
 };
@@ -259,7 +260,9 @@ std::vector<std::wstring> dlss_runtime_folders(const std::wstring& game) {
     std::vector<std::wstring> v;
     if (const wchar_t* e = _wgetenv(L"RX_VK_DLSS_DIR"); e && *e) v.push_back(e);
     v.push_back(game + L"\\ngx");
-    if (const wchar_t* l = _wgetenv(L"LOCALAPPDATA"); l && *l) v.push_back(std::wstring(l) + L"\\Longshot\\ngx");
+    // (confined, the player's own folder as the builder names it: vk_dlss.cpp runtime_dirs)
+    if (const wchar_t* n = _wgetenv(L"LONGSHOT_SANDBOX_NGX"); n && *n) v.push_back(n);
+    else if (const wchar_t* l = _wgetenv(L"LOCALAPPDATA"); l && *l) v.push_back(std::wstring(l) + L"\\Longshot\\ngx");
     return v;
 }
 
@@ -303,7 +306,7 @@ bool feature_function(sl::Feature feature, const char* name, F*& out) {
 void give_up(State& s, const char* why, int result) {
     if (!s.active.exchange(false)) return;
     s.making.store(0, std::memory_order_relaxed);
-    logf("vk: Streamline: %s (result %d; sl.log in the game folder says more): DLSS Frame Generation does not go through "
+    logf("vk: Streamline: %s (result %d; sl.log in the game's logs folder says more): DLSS Frame Generation does not go through "
          "it in this run",
          why, result);
 }
@@ -362,6 +365,66 @@ sl::Result set_dlssg(State& s, sl::DLSSGMode mode, uint32_t frames) {
     return s.dlssg_set_options(sl::ViewportHandle(0), o);
 }
 
+/// The name in UTF-8, for the log, whatever its length
+std::string log_name(const std::wstring& name) {
+    const int n = WideCharToMultiByte(CP_UTF8, 0, name.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    std::string out(n > 0 ? (size_t)n : 0, '\0');
+    if (n <= 0 || !WideCharToMultiByte(CP_UTF8, 0, name.c_str(), -1, out.data(), n, nullptr, nullptr))
+        return "(a folder whose name cannot be converted)";
+    out.pop_back();   // (the terminator the length counts)
+    return out;
+}
+
+enum class Resolve { yes, not_there, refused };
+
+/// One path as std::filesystem::canonical of Microsoft's library resolves it (CreateFile2, then GetFinalPathNameByHandleW).
+/// A refusal is said with the call and Windows' error, the name last: a log line has a length limit
+Resolve resolve_one(const std::wstring& path) {
+    const auto not_there = [](DWORD e) {   // (what the library takes as no such file)
+        return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND || e == ERROR_BAD_NETPATH || e == ERROR_INVALID_NAME ||
+               e == ERROR_BAD_PATHNAME || e == ERROR_DIRECTORY || e == ERROR_NETNAME_DELETED;
+    };
+    CREATEFILE2_EXTENDED_PARAMETERS x{};
+    x.dwSize = sizeof x;
+    x.dwFileFlags = FILE_FLAG_BACKUP_SEMANTICS;
+    const HANDLE h = CreateFile2(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                 OPEN_EXISTING, &x);
+    if (h == INVALID_HANDLE_VALUE) {
+        const DWORD e = GetLastError();
+        if (not_there(e)) return Resolve::not_there;
+        logf("vk: Streamline: cannot be opened (CreateFile2, error %lu): %s", e, log_name(path).c_str());
+        return Resolve::refused;
+    }
+    wchar_t out[1024];   // (a longer path's size is returned, and is no refusal)
+    DWORD e = GetFinalPathNameByHandleW(h, out, 1024, VOLUME_NAME_DOS) ? 0 : GetLastError();
+    const DWORD nt = !e || GetFinalPathNameByHandleW(h, out, 1024, VOLUME_NAME_NT) ? 0 : GetLastError();
+    CloseHandle(h);
+    if (e == ERROR_PATH_NOT_FOUND) e = nt;   // (no DOS name: the library takes the NT one)
+    if (!e) return Resolve::yes;
+    if (not_there(e)) return Resolve::not_there;
+    logf("vk: Streamline: has no final path (GetFinalPathNameByHandleW, error %lu; its NT form: %lu): %s", e, nt,
+         log_name(path).c_str());
+    return Resolve::refused;
+}
+
+/// Whether a plugin of Streamline's can resolve this folder, as each does while it loads: its own folder and NVIDIA's
+/// models folder, with std::filesystem::weakly_canonical of Microsoft's library (Streamline's isAppDenylisted). A refusal
+/// throws inside the plugin, which Streamline then takes as half loaded, and the game faults (#3109, the sandboxed game).
+/// A folder that is not there is no refusal, but the library then resolves its parents, and one of those can be
+bool folder_resolves(const wchar_t* folder) {
+    const Resolve whole = resolve_one(folder);
+    if (whole != Resolve::not_there) return whole == Resolve::yes;
+    // (as weakly_canonical goes on: each prefix from the first below the root, up to the first that is not there)
+    const std::filesystem::path normal = std::filesystem::path(folder).lexically_normal();
+    std::filesystem::path prefix = normal.root_path();
+    for (const std::filesystem::path& part : normal.relative_path()) {
+        prefix /= part;
+        const Resolve r = resolve_one(prefix.wstring());
+        if (r != Resolve::yes) return r == Resolve::not_there;
+    }
+    return true;
+}
+
 }  // namespace
 
 PFN_vkGetInstanceProcAddr dlssg_load() {
@@ -409,6 +472,14 @@ PFN_vkGetInstanceProcAddr dlssg_load() {
         logf("vk: Streamline: sl.interposer.dll has no valid NVIDIA signature: not loaded");
         return nullptr;
     }
+    // (what each plugin resolves as it loads, asked first: a refusal inside one takes the game down (folder_resolves))
+    const wchar_t* const program_data = _wgetenv(L"ProgramData");
+    const std::wstring models = program_data ? std::wstring(program_data) + L"\\NVIDIA\\NGX\\models" : std::wstring();
+    if (!folder_resolves(s.dir.c_str()) || (!models.empty() && !folder_resolves(models.c_str()))) {
+        logf("vk: Streamline: not started: its plugins could not resolve that folder, and loading them would crash the "
+             "game: DLSS Frame Generation as without it");
+        return nullptr;
+    }
     s.module = LoadLibraryW(path.c_str());
     if (!s.module) {
         logf("vk: Streamline: sl.interposer.dll did not load (%lu)", GetLastError());
@@ -442,7 +513,11 @@ PFN_vkGetInstanceProcAddr dlssg_load() {
     pref.logLevel = sl::LogLevel::eDefault;
     pref.pathsToPlugins = s.path_list.data();
     pref.numPathsToPlugins = (uint32_t)s.path_list.size();
-    pref.pathToLogsAndData = s.game_dir.c_str();
+    // (logs\, which a sandboxed game writes through the builder's file service; the game folder itself is read only to it)
+    const bool organized = GetFileAttributesW((s.game_dir + L"\\data\\image.bin").c_str()) != INVALID_FILE_ATTRIBUTES;
+    s.logs_dir = dlssg_rules::sl_logs_dir(s.game_dir, organized);
+    CreateDirectoryW(s.logs_dir.c_str(), nullptr);   // (the host makes it at its start; when it is there, nothing)
+    pref.pathToLogsAndData = s.logs_dir.c_str();
     pref.logMessageCallback = sl_log;
     pref.flags = sl::PreferenceFlags::eDisableCLStateTracking | sl::PreferenceFlags::eUseManualHooking |
                  sl::PreferenceFlags::eUseFrameBasedResourceTagging;
@@ -459,8 +534,8 @@ PFN_vkGetInstanceProcAddr dlssg_load() {
     // (whether DLSS-G runs on this PC at all, its OS and its driver: Streamline's answer for any adapter. The GPU the
     // renderer chooses is asked about once it is known, dlssg_device)
     if (SL_FAILED(r, s.supported(sl::kFeatureDLSS_G, sl::AdapterInfo{}))) {
-        logf("vk: Streamline: DLSS Frame Generation is not supported on this PC (result %d; sl.log in the game folder says "
-             "more): as without Streamline",
+        logf("vk: Streamline: DLSS Frame Generation is not supported on this PC (result %d; sl.log in the game's logs folder "
+             "says more): as without Streamline",
              (int)r);
         s.shutdown();
         return nullptr;
@@ -636,8 +711,7 @@ bool dlssg_shutdown() {
         logf("vk: Streamline: a present did not end within 2 s: left running for the exit");
         return true;
     }
-    // (the parts handed to the recorder submitted first, as vk_dlss.cpp dlss_fg_close does: QueueMutex::try_lock does not
-    // wait for them)
+    // (the parts handed to the recorder submitted first: QueueMutex::try_lock does not wait for them)
     ::mkwvk::rec::settle_parts(::mkwvk::rec::B_QUEUE_LOCK, 2000000000ull);
     if (!lock_within(dev.present_mu)) {   // (the queue's lock: submits, and device_wait_idle_locked's)
         present_image_mu.unlock();

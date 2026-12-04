@@ -533,11 +533,15 @@ fn atoi(text: &str) -> i64 {
 }
 
 /// A built-in setting's line as the game's file writes it (longshot-game `settings_file::encode`): a toggle as `true` or
-/// `false`, a choice by its name, a choice or a slider as a number; `None` for a line written as one no mod declares.
+/// `false`, a choice by its name, a choice or a slider as a number; `None` for a line written as one no mod declares
+/// (the game's language: its code).
 fn encode(d: &api::settings::SettingDecl, text: &str) -> Option<toml::Value> {
     use api::settings::{Codec, SettingKind};
-    if d.native.codec == Codec::Size {
+    if matches!(d.native.codec, Codec::Size | Codec::Language) {
         return None;
+    }
+    if d.native.codec == Codec::Theme {
+        return Some(toml::Value::String(api::themes::file_value(text)));
     }
     if matches!(d.kind, SettingKind::Toggle) || d.native.codec == Codec::Binding {
         return Some(toml::Value::Boolean(atoi(text) != 0));
@@ -554,6 +558,9 @@ fn encode(d: &api::settings::SettingDecl, text: &str) -> Option<toml::Value> {
 /// A built-in choice's name in the file as its line (its index, from the declaration's first): `None` for any other.
 fn decode_name(d: &api::settings::SettingDecl, v: &toml::Value) -> Option<String> {
     let toml::Value::String(s) = v else { return None };
+    if d.native.codec == api::settings::Codec::Theme {
+        return api::themes::line_from_file(s).ok();
+    }
     let names = d.choice_names()?;
     let i = names.iter().position(|n| *n == api::settings::choice_name(s))?;
     Some((d.native.first + i64::try_from(i).ok()?).to_string())
@@ -694,5 +701,17 @@ mod tests {
         assert!(!d.write_atomic(&p, b"x"));
         assert!(!d.make_dirs(&s.path().join("d")));
         assert!(!p.exists());
+    }
+
+    #[test]
+    fn the_game_language_is_written_by_its_code() {
+        let s = Scratch::new("toml-language");
+        let p = s.write("settings.toml", "[\"system/interface\"]\ngame_language = \"ja\"\n");
+        let f = TomlFile::open(&p, None);
+        f.set_line("game_language", "it");
+        assert_eq!(f.line("game_language").as_deref(), Some("it"));
+        assert!(f.save().unwrap());
+        let t: toml::Table = std::fs::read_to_string(&p).unwrap().parse().unwrap();
+        assert_eq!(t["system/interface"]["game_language"].as_str(), Some("it"));
     }
 }

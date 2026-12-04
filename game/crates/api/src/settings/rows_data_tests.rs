@@ -39,7 +39,6 @@ struct At {
     caps: Option<LsCapabilities>,
     settings: HashMap<&'static str, i64>,
     gyro: i32,
-    laptop: bool,
     missing: bool,
     hint: J,
     dynres: Option<bool>,
@@ -52,7 +51,6 @@ impl At {
             caps: None,
             settings: HashMap::new(),
             gyro: 0,
-            laptop: false,
             missing: false,
             hint: J::Null,
             dynres: None,
@@ -65,7 +63,6 @@ impl At {
             value,
             status: Some(&self.s),
             caps: self.caps.as_ref(),
-            laptop: self.laptop,
             dynamic_resolution: self.dynres,
             gyro: self.gyro,
             missing: self.missing,
@@ -293,6 +290,10 @@ fn framegen_auto_names_its_maker_and_by_says_why_dlss_fg_cannot_run_or_is_paused
     a.s.dlss_why = 3;
     let off = a.hint(&d, "frame_generation_by", 0).expect("cannot");
     assert_eq!(off, with("DLSS FG cannot run: %s", vec![t("DLSS and DLAA: need an NVIDIA RTX GPU.")]));
+    a.s.dlss_why = 7;
+    let off = a.hint(&d, "frame_generation_by", 0).expect("cannot");
+    let start = "DLSS and DLAA: NVIDIA's NGX could not start DLSS (the log says why).";
+    assert_eq!(off, with("DLSS FG cannot run: %s", vec![t(start)]));
     assert_eq!(a.hint(&d, "frame_generation_by", 1), None, "Built-in FG chosen");
     a.s.fg_unavailable = 1;
     assert_eq!(
@@ -317,7 +318,7 @@ fn dynamic_resolution_says_nothing_before_the_start() {
 }
 
 #[test]
-fn the_nfc_scan_and_the_weak_laptop_say_what_they_did() {
+fn the_nfc_scan_says_what_it_did() {
     let d = declared();
     let mut a = At::new();
     assert_eq!(a.hint(&d, "scan_tag", 0), None);
@@ -331,9 +332,6 @@ fn the_nfc_scan_and_the_weak_laptop_say_what_they_did() {
     let saved = a.hint(&d, "scan_tag", 0).expect("saved");
     assert!(saved["key"].as_str().unwrap().starts_with("Saved as \"%s\""));
     assert_eq!(saved["vars"][0], json!("Epona"));
-    assert_eq!(a.text(&d, "weak_laptop", 0), None);
-    a.laptop = true;
-    assert_eq!(a.text(&d, "weak_laptop", 0), Some(t("Applied")));
 }
 
 #[test]
@@ -564,10 +562,7 @@ fn framegen_rows_wire_live_ux_and_display_hz_hints() {
     a.settings.insert("frame_generation_multiplier", 2);
     a.settings.insert("frame_rate_cap", 0); // default 60 FPS (choice index 2 + first -2 = 0)
 
-    assert_eq!(
-        a.text(&d, "frame_generation_target", 0),
-        Some(with("%s (%d)", vec![t("Display Hz"), json!(120)]))
-    );
+    assert_eq!(a.text(&d, "frame_generation_target", 0), Some(with("%s (%d)", vec![t("Display Hz"), json!(120)])));
     let expected_60_to_120 = with(
         "> %d -> %d FPS (%dx): even pacing. Fixed %dx gives lower input delay if your PC holds %d FPS.",
         vec![json!(60), json!(120), json!(2), json!(2), json!(60)],

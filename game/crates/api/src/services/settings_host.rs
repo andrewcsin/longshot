@@ -8,7 +8,7 @@
 //! Longshot's own area mods' and any mod's). What only this PC knows comes from the renderer's capabilities
 //! (`host_sys::settings_link`): the lists a choice goes on with (`choicesFrom`), a row a capability hides (`needs`), the
 //! settings locked here and why, an upscaler's reason. The renderer's buttons are pressed through its typed action; the
-//! Play recording page is the host's recordings (`super::recordings`), the Controls grid the host's bindings.
+//! Play recording page is the host's recordings (`super::recordings`), the Controls grid the game's bindings.
 //!
 //! Every text the mod reads is in the menu's language, looked up in the mod's own strings (its i18n, `text_for`). A
 //! change settles its Promise at once; the engine hands it to the mod at the next acquire phase. The engine pushes:
@@ -71,6 +71,16 @@ pub(crate) struct SettingsHostService {
     pending_kept: Option<(PendingKey, Vec<String>)>,
     /// `prompt_face`'s answer kept for its frame.
     face_kept: Option<(u64, i32)>,
+    /// `decls()` answers cached for the current `generation` (cleared whenever `generation` moves on), keyed by
+    /// `(mod_id, keys, pages)`. Since `Json::tree` wraps an `Arc<serde_json::Value>`, cache hits are an `Arc::clone`.
+    decls_gen: u64,
+    decls_cache: BTreeMap<(ModId, Vec<String>, Vec<String>), Json>,
+}
+
+impl SettingsHostService {
+    pub(crate) fn gone(&mut self, id: &ModId) {
+        self.decls_cache.retain(|(owner, _, _), _| owner != id);
+    }
 }
 
 /// What `restart_pending`'s kept answer was worked out at: the frame, the settings' revision, the menu's questions.
@@ -143,8 +153,9 @@ impl RowIndex {
 }
 
 /// The declarations' generation: the settings service's declarations' (a mod that started or stopped), moved on by the
-/// renderer's capabilities' (a list that grew, a card chosen) and by the menu's language (the menu's texts made again
-/// in it), so the mod reads them again when any changes.
+/// renderer's capabilities' (a list that grew, a card chosen), by the ReShade presets', by the menu's language (the
+/// menu's texts made again in it), and by missing devices and their saved names, so the mod reads them again when any
+/// changes.
 fn generation_of(rows: &[MenuRow]) -> u64 {
     use std::hash::{Hash, Hasher};
     // (the rows' list is swapped whole when one changes: its hash kept by its address and length, worked out again only
@@ -168,13 +179,29 @@ fn generation_of(rows: &[MenuRow]) -> u64 {
     drop(kept);
     let caps = caps_generation();
     // (none said, or no status yet: 0, so a status that comes or goes with no language moves nothing)
-    let lang = link::status().map(|s| s.menu_lang()).filter(|l| !l.is_empty()).map_or(0, |l| {
+    let status = link::status();
+    let lang = status.as_ref().map(|s| s.menu_lang()).filter(|l| !l.is_empty()).map_or(0, |l| {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         l.hash(&mut h);
         h.finish()
     });
-    // (a whole number JavaScript holds exactly: below 2^53)
-    (caps.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ h ^ lang.rotate_left(17)) & ((1 << 53) - 1) | 1
+    // (hashed together, then cut to a whole number JavaScript holds exactly, below 2^53: the cut alone would drop a
+    // change in the high bits, which the renderer's generation uses too)
+    let mut all = std::collections::hash_map::DefaultHasher::new();
+    // (the themes too, whose names are the Menu theme's choices; and the ReShade presets installed, the preset row's)
+    (caps, h, lang, crate::themes::generation(), crate::reshade::generation()).hash(&mut all);
+    for (bit, name) in [
+        (link::ROW_OUTPUT_MISSING, "audio_output_device_name"),
+        (link::ROW_MONITOR_MISSING, "fullscreen_monitor_name"),
+        (link::ROW_MIC_MISSING, "microphone_device"),
+    ] {
+        let missing = status.as_ref().is_some_and(|s| s.row_bits & bit != 0);
+        missing.hash(&mut all);
+        if missing {
+            crate::settings::service::options_line(name).unwrap_or_default().trim_end().hash(&mut all);
+        }
+    }
+    all.finish() & ((1 << 53) - 1) | 1
 }
 
 /// The renderer's capabilities' generation plus 1 (0: none yet), asked of the renderer at most every
@@ -265,6 +292,10 @@ fn size_json(z: &host_sys::settings_link::LsSize) -> J {
 
 /// The choices a row's own go on with (`choicesFrom`), from this PC's capabilities; none for a list they do not carry.
 fn list_choices(list: &str, caps: Option<&LsCapabilities>) -> Vec<J> {
+    // (the mods' themes after the setting's own three, each by its own name: never translated)
+    if list == "menuThemes" {
+        return crate::themes::added_names().iter().map(|n| name_json(n)).collect();
+    }
     let Some(c) = caps else { return Vec::new() };
     match list {
         "outputSizes" => c.sizes().iter().map(size_json).collect(),
@@ -272,7 +303,19 @@ fn list_choices(list: &str, caps: Option<&LsCapabilities>) -> Vec<J> {
         "gpus" => c.gpus().iter().enumerate().map(|(i, n)| gpu_choice(i, n)).collect(),
         "audioOutputs" => c.outputs().iter().map(|n| name_json(n)).collect(),
         "microphones" => c.mics().iter().map(|n| name_json(n)).collect(),
-        "reshadePresets" => c.reshade_files().iter().map(|n| name_json(n)).collect(),
+        "reshadeFiles" => c.reshade_files().iter().map(|n| name_json(n)).collect(),
+        // (every mod's presets, the game's own list: Longshot's own names are translated, another mod's are not)
+        "reshadePresets" => {
+            let installed = crate::reshade::installed();
+            installed
+                .presets
+                .iter()
+                .map(|p| {
+                    let own = installed.packs.get(p.pack).is_some_and(|k| k.mod_id == crate::reshade::SYSTEM_MOD);
+                    if own { text_json(&p.name) } else { name_json(&p.name) }
+                })
+                .collect()
+        }
         // (a shape, "21:9"; the monitor's own named so, as the Aspect ratio row named it; "" its shape not known)
         "aspects" => c
             .aspects()
@@ -341,6 +384,12 @@ fn plain_text(t: &J) -> String {
 
 /// A row's choices, its own then its list's, then the chosen device while it is not connected (its last entry).
 fn choices_of(r: &MenuRow, caps: Option<&LsCapabilities>) -> Vec<J> {
+    let status = r.native.choices_from.as_ref().and_then(|_| link::status());
+    choices_of_in(r, caps, status.as_ref())
+}
+
+/// [`choices_of`] from a status already read.
+fn choices_of_in(r: &MenuRow, caps: Option<&LsCapabilities>, status: Option<&link::LsRendererStatus>) -> Vec<J> {
     let SettingKind::Choice { choices, .. } = &r.kind else { return Vec::new() };
     let mut out: Vec<J> = choices.iter().map(|c| text_json(c)).collect();
     if r.key == "frame_generation_target"
@@ -351,7 +400,7 @@ fn choices_of(r: &MenuRow, caps: Option<&LsCapabilities>) -> Vec<J> {
     }
     if let Some(list) = &r.native.choices_from {
         out.extend(list_choices(list, caps));
-        if let Some(missing) = link::status().as_ref().and_then(|s| missing_choice(list, s)) {
+        if let Some(missing) = status.and_then(|s| missing_choice(list, s)) {
             out.push(missing);
         }
     }
@@ -442,6 +491,10 @@ pub fn service_decl_json(r: &MenuRow, caps: Option<&LsCapabilities>) -> J {
         "key": r.key, "page": r.section.tab, "section": r.section.heading, "kind": kind_name_of(&r.kind),
         "label": text_json(&r.label), "help": text_json(&r.help), "lo": lo, "hi": hi, "step": step, "default": default,
         "choices": choices, "opens": "", "verb": text_of(&r.native.verb), "confirm": text_json(confirm), "unit": unit,
+        "picks": r.native.picks.as_deref().unwrap_or(""),
+        "headings": r.native.headings.iter()
+            .map(|(label, first)| json!({ "label": text_json(label), "first": first.saturating_add(r.native.first) }))
+            .collect::<Vec<_>>(),
         "displayScale": r.format.scale,
         "mod": r.mod_id, "after": r.section.after, "before": r.section.before, "order": r.section.order,
         "notPickable": not_pickable(r, caps),
@@ -489,22 +542,84 @@ fn pickable(r: &MenuRow, v: i64) -> bool {
     !not_pickable(r, link::capabilities().as_ref()).contains(&v) && top_of(r).is_none_or(|t| v <= t)
 }
 
+/// A settings service's row as the mod reads its declaration, already translated into `id`'s words (`say_lit` for a
+/// plain key, `say_j` for a `{ key, vars }` object) — avoids building ~500 intermediate `{ key, vars }` JSON maps
+/// only to immediately replace them in `Services::said`.
+fn service_decl_said(
+    r: &MenuRow,
+    caps: Option<&LsCapabilities>,
+    status: Option<&link::LsRendererStatus>,
+    say_lit: &impl Fn(&str) -> String,
+    say_j: &impl Fn(&J) -> String,
+) -> J {
+    let choices: Vec<J> = match &r.kind {
+        SettingKind::Choice { choices, .. }
+            if r.native.choices_from.is_none() && r.key != "frame_generation_target" =>
+        {
+            choices.iter().map(|c| J::String(say_lit(c))).collect()
+        }
+        SettingKind::Choice { .. } => choices_of_in(r, caps, status).iter().map(|t| J::String(say_j(t))).collect(),
+        _ => Vec::new(),
+    };
+    let (lo, hi, step, default) = numbers_of(r, choices.len());
+    let hi = top_in(r, caps).map_or(hi, |t| hi.min(t).max(lo));
+    let unit = match &r.kind {
+        SettingKind::Slider { .. } if !r.native.text_when.is_empty() => None,
+        SettingKind::Slider { .. } | SettingKind::Number { .. } => Some(r.format.unit.to_string()),
+        _ => None,
+    };
+    let label = say_lit(&r.label);
+    let help = say_lit(&r.help);
+    let verb = r.native.verb.as_deref().map_or_else(String::new, say_lit);
+    let confirm = r.native.confirm.as_deref().map_or_else(String::new, say_lit);
+    let hints = matches!(&r.kind, SettingKind::Choice { hints, .. } if !hints.is_empty()) || r.restart;
+    json!({
+        "key": r.key, "page": r.section.tab, "section": r.section.heading, "kind": kind_name_of(&r.kind),
+        "label": label, "help": help, "lo": lo, "hi": hi, "step": step, "default": default,
+        "choices": choices, "opens": "", "verb": verb, "confirm": confirm, "unit": unit,
+        "picks": r.native.picks.as_deref().unwrap_or(""),
+        "headings": r.native.headings.iter()
+            .map(|(label, first)| json!({ "label": say_lit(label), "first": first.saturating_add(r.native.first) }))
+            .collect::<Vec<_>>(),
+        "displayScale": r.format.scale,
+        "mod": r.mod_id, "after": r.section.after, "before": r.section.before, "order": r.section.order,
+        "notPickable": not_pickable(r, caps),
+        "shownOrder": r.native.shown_order.iter().map(|i| i.saturating_add(r.native.first)).collect::<Vec<_>>(),
+        "flags": {
+            "restart": r.restart, "presetExempt": r.preset_exempt, "stopsAtEnds": r.native.stops_at_ends,
+            "wraps": r.native.wraps, "commitOnRelease": r.native.commit_on_release, "hints": hints,
+            "game": !AREA_MODS.contains(&r.mod_id.as_str()),
+        },
+    })
+}
+
 /// The declarations `decls` answers: the settings service's placed rows, then the Play recording page's, each whose key
-/// is one of `keys` or whose page is one of `pages`, in that order, every field given.
-fn read_decls(rows: &[MenuRow], keys: &[String], pages: &[String]) -> J {
+/// is one of `keys` or whose page is one of `pages`, in that order, every field already worded for `id`.
+fn read_decls_said(
+    rows: &[MenuRow],
+    keys: &[String],
+    pages: &[String],
+    say_lit: impl Fn(&str) -> String,
+    say_j: impl Fn(&J) -> String,
+    said_rec: impl Fn(J) -> J,
+) -> Vec<J> {
     let wanted = |key: &str, page: &str| keys.iter().any(|k| k == key) || pages.iter().any(|p| p == page);
     let caps = link::capabilities();
+    let status = link::status();
     let mut list: Vec<J> = rows
         .iter()
         .filter(|r| placed(r) && wanted(&r.key, &r.section.tab))
-        .map(|r| service_decl_json(r, caps.as_ref()))
+        .map(|r| service_decl_said(r, caps.as_ref(), status.as_ref(), &say_lit, &say_j))
         .collect();
-    list.extend(
-        super::recordings::decls()
-            .into_iter()
-            .filter(|d| wanted(d["key"].as_str().unwrap_or(""), d["page"].as_str().unwrap_or(""))),
-    );
-    J::Array(list)
+    if pages.iter().any(|p| p == "recordings") || keys.iter().any(|k| super::recordings::owns(k)) {
+        list.extend(
+            super::recordings::decls()
+                .into_iter()
+                .filter(|d| wanted(d["key"].as_str().unwrap_or(""), d["page"].as_str().unwrap_or("")))
+                .map(said_rec),
+        );
+    }
+    list
 }
 
 /// A list argument of strings, at most [`KEYS_MAX`].
@@ -654,7 +769,19 @@ fn binding_question(button: i32, slot: u16, code: Option<u16>, face: i32) -> J {
 /// A settings service's row's state as the mod reads it: its value as the options file holds it (a choice's `first`
 /// plus its index), shown as its `shownIf` and its capability (`needs`) say, its value's text, a choice's hint (and
 /// "Takes effect after a restart" when `pending` says so), and why it is locked: its mod's reason, else this PC's.
+#[cfg(test)]
 fn service_state_json(r: &MenuRow, caps: Option<&LsCapabilities>, pending: bool) -> J {
+    let status = r.native.choices_from.as_ref().and_then(|_| link::status());
+    service_state_json_in(r, caps, status.as_ref(), pending)
+}
+
+/// [`service_state_json`] from a status already read.
+fn service_state_json_in(
+    r: &MenuRow,
+    caps: Option<&LsCapabilities>,
+    status: Option<&link::LsRendererStatus>,
+    pending: bool,
+) -> J {
     let index = int_of_value(&r.value);
     let choice = matches!(r.kind, SettingKind::Choice { .. });
     let value = if choice { index.saturating_add(r.native.first) } else { index };
@@ -686,10 +813,16 @@ fn service_state_json(r: &MenuRow, caps: Option<&LsCapabilities>, pending: bool)
             json!({ "key": "%s\n\n%s", "vars": [hint, text_json("Takes effect after a restart")] })
         };
     }
-    let text = if choice {
+    let text = if let SettingKind::Choice { choices, .. } = &r.kind {
         usize::try_from(index)
             .ok()
-            .and_then(|i| choices_of(r, caps).get(i).cloned())
+            .and_then(|i| {
+                if r.native.choices_from.is_none() && r.key != "frame_generation_target" {
+                    choices.get(i).map(|c| text_json(c))
+                } else {
+                    choices_of_in(r, caps, status).get(i).cloned()
+                }
+            })
             .unwrap_or_else(|| text_json(&r.text))
     } else if let SettingValue::Keybind { key, .. } = &r.value {
         // (a keybind's key's name as its Keybind takes it, `""` none)
@@ -727,13 +860,20 @@ fn service_value(r: &MenuRow, v: i64) -> Option<SettingValue> {
 }
 
 /// The text of a settings service's row's value `v` (as the options file holds it), as its row shows it before its
-/// `textWhen` (`Services::rules_text`).
+/// `textWhen`.
+#[cfg(test)]
 fn service_text(r: &MenuRow, v: i64, caps: Option<&LsCapabilities>) -> J {
+    let choices = matches!(r.kind, SettingKind::Choice { .. }).then(|| choices_of(r, caps));
+    service_text_with_choices(r, v, choices.as_deref())
+}
+
+/// [`service_text`] with a `Choice` row's choices pre-built once across a `texts()` call.
+fn service_text_with_choices(r: &MenuRow, v: i64, choices: Option<&[J]>) -> J {
     match &r.kind {
         SettingKind::Toggle | SettingKind::Binding { .. } => text_json(if v != 0 { "On" } else { "Off" }),
         SettingKind::Choice { .. } => usize::try_from(v.saturating_sub(r.native.first))
             .ok()
-            .and_then(|i| choices_of(r, caps).get(i).cloned())
+            .and_then(|i| choices.and_then(|c| c.get(i)).cloned())
             .unwrap_or_else(|| text_json("")),
         #[allow(clippy::cast_precision_loss, reason = "a whole number the menu set, far within f64's")]
         SettingKind::Slider { .. } | SettingKind::Number { .. } => {
@@ -872,10 +1012,13 @@ impl Services {
         let index = RowIndex::of(&rows);
         let status = link::status();
         let caps = link::capabilities();
+        let gyro = host_sys::input::gyro_status();
         for r in index.restart_when.iter().filter_map(|&i| index.rows.get(i)) {
             let value = int_of_value(&r.value) + r.native.first;
             let holds = r.native.restart_when.as_ref().is_some_and(|e| {
-                self.with_facts(value, J::Null, false, status.as_ref(), caps.as_ref(), |n| e.eval(n).truth())
+                self.with_facts_in(&rows, &index, value, J::Null, false, status.as_ref(), caps.as_ref(), gyro, |n| {
+                    e.eval(n).truth()
+                })
             });
             if holds && !out.contains(&r.key) {
                 out.push(r.key.clone());
@@ -976,6 +1119,7 @@ impl Services {
 
     /// The facts of a row at `value` ([`crate::settings::facts`]) handed to `f`: `hint` its own line, `missing` its
     /// chosen device not connected.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments, reason = "each fact's source, as the caller has it")]
     fn with_facts<R>(
         &self,
@@ -988,6 +1132,23 @@ impl Services {
     ) -> R {
         let rows = self.menu_rows();
         let index = RowIndex::of(&rows);
+        self.with_facts_in(&rows, &index, value, hint, missing, status, caps, host_sys::input::gyro_status(), f)
+    }
+
+    /// [`Self::with_facts`] reusing `rows`, `index` and `gyro` already read for the call.
+    #[allow(clippy::too_many_arguments, reason = "each fact's source, as the caller has it")]
+    fn with_facts_in<R>(
+        &self,
+        rows: &[MenuRow],
+        index: &RowIndex,
+        value: i64,
+        hint: J,
+        missing: bool,
+        status: Option<&link::LsRendererStatus>,
+        caps: Option<&LsCapabilities>,
+        gyro: i32,
+        f: impl FnOnce(&mut crate::settings::facts::Ctx<'_>) -> R,
+    ) -> R {
         let setting = |k: &str| index.placed(k).map(|r| int_of_value(&r.value) + r.native.first);
         let setting_text = |k: &str| {
             rows.iter().find(|r| r.key == k).and_then(|r| match &r.value {
@@ -1000,9 +1161,8 @@ impl Services {
             value,
             status,
             caps,
-            laptop: at.as_ref().is_some_and(|a| a.laptop_applied()),
             dynamic_resolution: at.as_ref().and_then(|a| a.dynamic_resolution()),
-            gyro: host_sys::input::gyro_status(),
+            gyro,
             missing,
             hint,
             setting: &setting,
@@ -1013,12 +1173,16 @@ impl Services {
 
     /// What the game makes of a row's state beyond its setting's: a binding's inputs, a device row's missing device,
     /// and its declaration's data (`valueFrom`, `textWhen`, `hintWhen`, `lockedWhen`, `hideWhen`) over the facts now.
+    #[allow(clippy::too_many_arguments, reason = "each fact's source, as the caller has it")]
     fn rules_state(
         &self,
+        rows: &[MenuRow],
+        index: &RowIndex,
         r: &MenuRow,
         j: &mut J,
         status: Option<&link::LsRendererStatus>,
         caps: Option<&LsCapabilities>,
+        gyro: i32,
     ) {
         use crate::settings::when::{Names, Rule, Val};
         if matches!(r.kind, SettingKind::Binding { .. })
@@ -1039,7 +1203,7 @@ impl Services {
             return;
         }
         let value = int_of(&j["value"]).map_or(0, i64::from);
-        self.with_facts(value, j["hint"].clone(), missing, status, caps, |ctx| {
+        self.with_facts_in(rows, index, value, j["hint"].clone(), missing, status, caps, gyro, |ctx| {
             if let Some(v) = n.value_from.as_deref().and_then(|f| ctx.get(f)) {
                 let v = match v {
                     Val::Int(i) => i,
@@ -1063,7 +1227,7 @@ impl Services {
             if !n.note_when.is_empty() {
                 // (each value's note: its rules with `value` that value)
                 let now = ctx.value;
-                let count = i64::try_from(choices_of(r, caps).len()).unwrap_or(0);
+                let count = i64::try_from(choices_of_in(r, caps, status).len()).unwrap_or(0);
                 let notes: Vec<J> = (n.first..n.first.saturating_add(count))
                     .map(|v| {
                         ctx.value = v;
@@ -1074,17 +1238,6 @@ impl Services {
                 j["notes"] = J::Array(notes);
             }
         });
-    }
-
-    /// Row `r`'s value `v`'s text by its `textWhen` (a slider whose values are words), `None` for none.
-    fn rules_text(&self, r: &MenuRow, v: i64) -> Option<J> {
-        if r.native.text_when.is_empty() {
-            return None;
-        }
-        let (status, caps) = (link::status(), link::capabilities());
-        self.with_facts(v, J::Null, false, status.as_ref(), caps.as_ref(), |ctx| {
-            crate::settings::when::Rule::first(&r.native.text_when, &*ctx)
-        })
     }
 
     /// A device row on its chosen device while that is not connected (its last entry, [`missing_choice`]): its value
@@ -1151,7 +1304,6 @@ impl Services {
         // (the Play recording rows: read live only while the menu shows them)
         f[Fact::Live as usize] = if link::menu_open() { i64::try_from(sv.steps).unwrap_or(0) } else { 0 };
         drop(sv);
-        f[Fact::Laptop as usize] = i64::from(at.as_ref().is_some_and(|a| a.laptop_applied()));
         f[Fact::DynamicResolution as usize] = at.and_then(|a| a.dynamic_resolution()).map_or(-1, i64::from);
         f[Fact::PromptFace as usize] = i64::from(self.prompt_face());
         f[Fact::Gyro as usize] = i64::from(host_sys::input::gyro_status());
@@ -1201,9 +1353,10 @@ impl Services {
         }
         let facts = self.row_facts();
         let pending = self.restart_pending();
+        let index = RowIndex::of(&rows);
         // (taken out while the rows are built: a recording row's state is the service's too)
         let mut push = std::mem::take(&mut self.settings_host.borrow_mut().push);
-        let pushed = push.step(generation, &holders, &rows, facts, &pending, |keys| self.rows_raw(keys));
+        let pushed = push.step(generation, &holders, &rows, facts, &pending, |keys| self.rows_raw(&rows, &index, keys));
         self.settings_host.borrow_mut().push = push;
         let generation = i64::try_from(generation).unwrap_or(i64::MAX);
         for id in tell {
@@ -1216,7 +1369,6 @@ impl Services {
         if pushed.is_empty() {
             return;
         }
-        let index = RowIndex::of(&rows);
         for (id, list) in pushed {
             let Some(n) = super::event_number("settingsHost.rowsChanged") else { break };
             let said: serde_json::Map<String, J> =
@@ -1259,11 +1411,11 @@ impl Services {
     }
 
     /// The rows of `keys` now, before their words are looked up (null for a key with none).
-    fn rows_raw<K: AsRef<str>>(&self, keys: &[K]) -> Vec<J> {
-        let index = RowIndex::of(&self.menu_rows());
+    fn rows_raw<K: AsRef<str>>(&self, rows: &[MenuRow], index: &RowIndex, keys: &[K]) -> Vec<J> {
         let caps = link::capabilities();
         let status = link::status();
         let pending = self.restart_pending();
+        let gyro = host_sys::input::gyro_status();
         keys.iter()
             .map(|k| {
                 let k = k.as_ref();
@@ -1271,8 +1423,8 @@ impl Services {
                     return self.settings_host.borrow_mut().recordings.state(k).unwrap_or(J::Null);
                 }
                 let Some(r) = index.placed(k) else { return J::Null };
-                let mut j = service_state_json(r, caps.as_ref(), pending.iter().any(|p| p == k));
-                self.rules_state(r, &mut j, status.as_ref(), caps.as_ref());
+                let mut j = service_state_json_in(r, caps.as_ref(), status.as_ref(), pending.iter().any(|p| p == k));
+                self.rules_state(rows, index, r, &mut j, status.as_ref(), caps.as_ref(), gyro);
                 j
             })
             .collect()
@@ -1347,12 +1499,42 @@ impl SettingsHostApi for Services {
         let pages = strings_of(pages, "pages")?;
         let rows = self.menu_rows();
         read_count(0, 1);
-        let J::Array(list) = read_decls(&rows, &keys, &pages) else { return Err(ApiError::argument("decls")) };
-        let decls: Vec<J> = list
-            .into_iter()
-            .map(|d| self.said(cx.mod_id, d, &["label", "help", "verb", "confirm", "choices"]))
-            .collect();
-        Json::tree(json!({ "generation": generation_of(&rows), "decls": decls }))
+        let generation = generation_of(&rows);
+        // Keep only small menu requests, with a fixed entry limit: scripts can supply arbitrary strings and lists.
+        let cacheable = cx.mod_id.as_str() == "system/menu"
+            && keys.iter().chain(&pages).map(String::len).sum::<usize>() <= 4096
+            && keys.len() + pages.len() <= 128;
+        let cache_key = (cx.mod_id.clone(), keys.clone(), pages.clone());
+        {
+            let sv = self.settings_host.borrow();
+            if cacheable
+                && sv.decls_gen == generation
+                && let Some(cached) = sv.decls_cache.get(&cache_key)
+            {
+                return Ok(cached.clone());
+            }
+        }
+        let decls = read_decls_said(
+            &rows,
+            &keys,
+            &pages,
+            |s| self.text_for(cx.mod_id, s, None),
+            |j| self.say(cx.mod_id, j),
+            |d| self.said(cx.mod_id, d, &["label", "help", "verb", "confirm", "choices"]),
+        );
+        let out = Json::tree(json!({ "generation": generation, "decls": decls }))?;
+        let mut sv = self.settings_host.borrow_mut();
+        if sv.decls_gen != generation {
+            sv.decls_cache.clear();
+            sv.decls_gen = generation;
+        }
+        if cacheable {
+            if sv.decls_cache.len() >= 16 {
+                sv.decls_cache.clear();
+            }
+            sv.decls_cache.insert(cache_key, out.clone());
+        }
+        Ok(out)
     }
 
     fn rows(&self, cx: &mut CallCx<'_>, keys: &Json) -> ApiResult<Json> {
@@ -1366,10 +1548,10 @@ impl SettingsHostApi for Services {
         tell_page(&mut self.settings_host.borrow_mut().page_told, &rows, &keys, &|a| {
             let _ = link::action(a);
         });
-        let now = self.rows_raw(&keys);
+        let index = RowIndex::of(&rows);
+        let now = self.rows_raw(&rows, &index, &keys);
         // (what it read is watched: `rowsChanged` when one of them really changes)
         self.settings_host.borrow_mut().push.watch(cx.mod_id, generation_of(&rows), &keys, &now);
-        let index = RowIndex::of(&rows);
         let typed = |k: &str| index.text.contains(k);
         let out = keys.iter().zip(now).map(|(k, j)| self.said_row(cx.mod_id, typed(k), j)).collect();
         Json::from_value(&J::Array(out))
@@ -1378,15 +1560,39 @@ impl SettingsHostApi for Services {
     fn texts(&self, cx: &mut CallCx<'_>, key: &str, values: &Json) -> ApiResult<Json> {
         let values = list_of(values, "values")?;
         read_count(2, values.len());
-        let mut out = Vec::with_capacity(values.len());
-        for v in &values {
-            let v = int_of(v).ok_or_else(|| ApiError::argument("values: each a whole number"))?;
-            let caps = link::capabilities();
-            let t = self.service_row(key).map_or_else(
-                || text_json(""),
-                |r| self.rules_text(&r, i64::from(v)).unwrap_or_else(|| service_text(&r, i64::from(v), caps.as_ref())),
-            );
-            out.push(J::String(self.say(cx.mod_id, &t)));
+        let vals = values
+            .iter()
+            .map(|v| int_of(v).ok_or_else(|| ApiError::argument("values: each a whole number")))
+            .collect::<ApiResult<Vec<i32>>>()?;
+        let rows = self.menu_rows();
+        let index = RowIndex::of(&rows);
+        let Some(r) = index.placed(key) else {
+            let empty = self.say(cx.mod_id, &text_json(""));
+            return Json::from_value(&J::Array(vec![J::String(empty); vals.len()]));
+        };
+        let has_rules = !r.native.text_when.is_empty();
+        let is_choice = matches!(r.kind, SettingKind::Choice { .. });
+        let needs_caps =
+            has_rules || (is_choice && (r.native.choices_from.is_some() || r.key == "frame_generation_target"));
+        let caps = needs_caps.then(link::capabilities).flatten();
+        let status = (has_rules || (is_choice && r.native.choices_from.is_some())).then(link::status).flatten();
+        let choices = is_choice.then(|| choices_of_in(r, caps.as_ref(), status.as_ref()));
+        let mut out = Vec::with_capacity(vals.len());
+        if has_rules {
+            let gyro = host_sys::input::gyro_status();
+            self.with_facts_in(&rows, &index, 0, J::Null, false, status.as_ref(), caps.as_ref(), gyro, |ctx| {
+                for v in vals {
+                    ctx.value = i64::from(v);
+                    let t = crate::settings::when::Rule::first(&r.native.text_when, &*ctx)
+                        .unwrap_or_else(|| service_text_with_choices(r, i64::from(v), choices.as_deref()));
+                    out.push(J::String(self.say(cx.mod_id, &t)));
+                }
+            });
+        } else {
+            for v in vals {
+                let t = service_text_with_choices(r, i64::from(v), choices.as_deref());
+                out.push(J::String(self.say(cx.mod_id, &t)));
+            }
         }
         Json::from_value(&J::Array(out))
     }
@@ -1447,8 +1653,9 @@ impl SettingsHostApi for Services {
             });
             self.settings_host.borrow_mut().recordings.press(key, super::recordings::sync_of(drift));
             promise.resolve(Value::Bool(true));
-        } else if key == "weak_laptop" && self.hosts().at_start.is_some_and(|a| a.weak_laptop()) {
-            // (Set up for a weak laptop: the game's rules, a preset of its own, engine_rules weak_laptop_lines)
+        } else if key == "bindings_reset" && self.hosts().at_start.is_some_and(|a| a.reset_controls()) {
+            // (the Controls page's Reset to defaults: the game owns the bindings)
+            self.binds_moved();
             promise.resolve(Value::Bool(true));
         } else if let Some((row, button)) = self
             .service_row(key)
@@ -1567,15 +1774,10 @@ impl SettingsHostApi for Services {
 }
 
 impl Services {
-    /// The host's controls changed (a bind, a swap, a binding's Reset): every binding's row is built again, and the
-    /// controls' lines and the Layout preset are written as the host now holds them.
+    /// The controls' bindings changed (a bind, a swap, a Reset): every binding's row is built again.
     fn binds_moved(&self) {
         let mut sv = self.settings_host.borrow_mut();
         sv.binds = sv.binds.wrapping_add(1);
-        drop(sv);
-        if let Some(a) = self.hosts().at_start {
-            a.controls_changed();
-        }
     }
 }
 
@@ -1603,6 +1805,10 @@ fn restart_now(save_options: &dyn Fn(), act: &dyn Fn(link::Action<'_>)) {
     act(link::Action::SaveCache);
     act(link::Action::Press("restart"));
 }
+
+/// Tests using the stand-in renderer's process-wide capabilities and status take turns.
+#[cfg(test)]
+pub(crate) static FAKE_RENDERER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {
@@ -1694,6 +1900,7 @@ mod tests {
     /// inputs each, a text row's the player's as typed.
     #[test]
     fn the_texts_read_are_the_mods_words() {
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         host_sys::fake::reset();
         let s = Services::for_tests(Arc::new(crate::disk::MemDisk::new()));
         let id = ModId::new("system/menu");
@@ -1718,6 +1925,7 @@ mod tests {
     /// A pushed row is worded for each mod that watches it in its own strings (`rowsChanged` as `rows` gives it).
     #[test]
     fn two_mods_each_get_their_own_words() {
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         host_sys::fake::reset();
         let s = Services::for_tests(Arc::new(crate::disk::MemDisk::new()));
         let (menu, other) = (ModId::new("system/menu"), ModId::new("system/overlay"));
@@ -1768,6 +1976,7 @@ mod tests {
 
     #[test]
     fn a_row_declared_again_with_another_format_or_default_moves_the_generation_on() {
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let first = choice("upscale_sharpness", &["Off", "On"], None, 0);
         let (mut unit, mut scale, mut default) = (first.clone(), first.clone(), first.clone());
         unit.format = crate::settings::Format::PERCENT;
@@ -1810,6 +2019,7 @@ mod tests {
 
     #[test]
     fn the_menus_language_moves_the_generation_on() {
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         use host_sys::settings_link::{LsRendererStatus, fake_set};
         let lang = |code: &str| {
             let mut st = LsRendererStatus::default();
@@ -1825,6 +2035,26 @@ mod tests {
         assert!(fr < 1 << 53, "a number JavaScript holds exactly");
         lang("en");
         assert_eq!(generation_of(&[]), en, "back to English");
+        fake_set(None, None);
+    }
+
+    #[test]
+    fn every_capability_moves_the_generation_on() {
+        use host_sys::settings_link::{LsCapabilities, fake_set};
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // (the renderer's generation is a hash that takes its capabilities in, gpu/vk/vk_menu.cpp menu_capabilities: a
+        // change in any of its 64 bits moves the declarations' on)
+        let lists = 0x1234_5678_9abc_def0_u64;
+        let with = |generation| {
+            fake_set(Some(LsCapabilities { generation, ..LsCapabilities::default() }), None);
+            generation_of(&[])
+        };
+        let without = with(lists);
+        for bit in 0..64 {
+            let g = with(lists ^ (1 << bit));
+            assert_ne!(g, without, "bit {bit} arrives after the menu read its rows: they are read again");
+            assert!(g < 1 << 53, "a number JavaScript holds exactly");
+        }
         fake_set(None, None);
     }
 
@@ -1908,7 +2138,11 @@ mod tests {
         let (cap_val, hint) = services.with_facts(1, J::Null, false, Some(&status), Some(&caps120), |ctx| {
             (ctx.get("frame_rate_cap"), ctx.text("framegen.uxHint"))
         });
-        assert_eq!(cap_val, Some(crate::settings::when::Val::Int(0)), "default choice index 2 + first (-2) = INI 0 (60 FPS)");
+        assert_eq!(
+            cap_val,
+            Some(crate::settings::when::Val::Int(0)),
+            "default choice index 2 + first (-2) = INI 0 (60 FPS)"
+        );
         assert_eq!(
             hint,
             Some(json!({
@@ -2050,5 +2284,131 @@ mod tests {
             json!({ "key": "On", "vars": [] }),
             "Sprint's, by default"
         );
+    }
+
+    /// `settingsHost.texts` for a `textWhen` slider (like `pad_speaker_sync`, 51 stops) or a `choicesFrom` choice
+    /// must resolve capabilities at most once per call rather than once or twice per value (each `menu_capabilities`
+    /// FFI call probes upscalers and hashes lists on the main thread, exceeding the 5 ms script budget on 51 stops).
+    #[test]
+    fn texts_reads_capabilities_once_across_all_values() {
+        use crate::manifest::{Reader, Version, parse_toml};
+        use crate::settings::decl::{SettingDecl, decl_of};
+
+        host_sys::fake::reset();
+        let main = game_sites::MainThread::for_tests();
+        let audio_path = format!("{}/../../mods/audio/mod.toml", env!("CARGO_MANIFEST_DIR"));
+        let audio_man = parse_toml(&std::fs::read(audio_path).expect("audio mod.toml"), Reader::System).expect("parse");
+        let audio_decls: Vec<SettingDecl> = audio_man.settings.iter().map(decl_of).collect();
+        let gfx_path = format!("{}/../../mods/graphics/mod.toml", env!("CARGO_MANIFEST_DIR"));
+        let gfx_man = parse_toml(&std::fs::read(gfx_path).expect("graphics mod.toml"), Reader::System).expect("parse");
+        let gfx_decls: Vec<SettingDecl> = gfx_man.settings.iter().map(decl_of).collect();
+
+        let services = Services::for_tests(Arc::new(crate::disk::MemDisk::new()));
+        services.settings.borrow_mut().declare_native("system/audio", Version::new(1, 0, 0), &audio_decls);
+        services.settings.borrow_mut().declare_native("system/graphics", Version::new(1, 0, 0), &gfx_decls);
+        services.settings.borrow_mut().fire(&main, &mut services.storage.borrow_mut(), &[]);
+
+        let mut caps = LsCapabilities { n_sizes: 3, ..LsCapabilities::default() };
+        caps.sizes[0] = link::LsSize { w: 1280, h: 720, picture_w: 1280, picture_h: 720, ..link::LsSize::default() };
+        caps.sizes[1] =
+            link::LsSize { w: 1920, h: 1080, picture_w: 1920, picture_h: 1080, native: 1, ..link::LsSize::default() };
+        caps.sizes[2] = link::LsSize { w: 2560, h: 1440, picture_w: 2560, picture_h: 1440, ..link::LsSize::default() };
+        link::fake_set(Some(caps), Some(link::LsRendererStatus::default()));
+
+        struct NoHost;
+        impl crate::call::CallHost for NoHost {
+            fn promise(&mut self) -> Promise {
+                unreachable!()
+            }
+            fn call_now(&mut self, _: crate::CallbackId) -> ApiResult<Value> {
+                unreachable!()
+            }
+            fn keep(&mut self, _: crate::CallbackId) {}
+            fn release(&mut self, _: crate::CallbackId) {}
+            fn charge(&mut self, _: usize) -> Option<crate::call::HeapCharge> {
+                None
+            }
+            fn fault(&mut self, _: &str, _: &str) {}
+        }
+
+        let menu_id = ModId::new("system/menu");
+        let mut h = NoHost;
+        let mut cx = CallCx::on_main(&main, &menu_id, &mut h);
+
+        // 51-value textWhen slider (pad_speaker_sync: -250..=250 step 10).
+        let sync_values: Vec<i64> = (-25..=25).map(|i| i * 10).collect();
+        let sync_json = Json::from_value(&json!(sync_values)).expect("values json");
+        link::fake_capabilities_reset_asked();
+        let out = SettingsHostApi::texts(&services, &mut cx, "pad_speaker_sync", &sync_json)
+            .expect("texts")
+            .to_value()
+            .expect("value");
+        let asked_sync = link::fake_capabilities_asked();
+        let list = out.as_array().expect("array");
+        assert_eq!(list.len(), 51);
+        assert_eq!(list[0], "TV waits 250 ms");
+        assert_eq!(list[25], "0 ms");
+        assert_eq!(list[50], "Controller waits 250 ms");
+        assert!(asked_sync <= 1, "expected <= 1 capabilities() call for 51 textWhen values, got {asked_sync}");
+
+        // choicesFrom choice (output_res: own choice + 3 sizes).
+        let res_json = Json::from_value(&json!([0, 1, 2, 3])).expect("res values");
+        link::fake_capabilities_reset_asked();
+        let out = SettingsHostApi::texts(&services, &mut cx, "output_res", &res_json)
+            .expect("texts")
+            .to_value()
+            .expect("value");
+        let asked_res = link::fake_capabilities_asked();
+        let list = out.as_array().expect("array");
+        assert_eq!(list[1], "1280x720");
+        assert_eq!(list[2], "1920x1080 (native)");
+        assert_eq!(list[3], "2560x1440");
+        assert!(asked_res <= 1, "expected <= 1 capabilities() call for 4 choicesFrom values, got {asked_res}");
+
+        // decls() caches per (mod_id, generation, keys, pages) and invalidates when generation moves on.
+        let empty_keys = Json::from_value(&json!([])).expect("keys");
+        let gfx_pages = Json::from_value(&json!(["graphics"])).expect("pages");
+        let d1 = SettingsHostApi::decls(&services, &mut cx, &empty_keys, &gfx_pages)
+            .expect("decls 1")
+            .to_value()
+            .expect("v1");
+        link::fake_capabilities_reset_asked();
+        let d2 = SettingsHostApi::decls(&services, &mut cx, &empty_keys, &gfx_pages)
+            .expect("decls 2")
+            .to_value()
+            .expect("v2");
+        assert_eq!(d1, d2, "cached decls match");
+        assert_eq!(link::fake_capabilities_asked(), 1, "cache hit only checks generation, does not rebuild decls");
+
+        let mut caps2 = LsCapabilities { generation: 99, ..LsCapabilities::default() };
+        caps2.n_sizes = 1;
+        caps2.sizes[0] = link::LsSize { w: 3840, h: 2160, picture_w: 3840, picture_h: 2160, ..link::LsSize::default() };
+        link::fake_set(Some(caps2), Some(link::LsRendererStatus::default()));
+        let d3 = SettingsHostApi::decls(&services, &mut cx, &empty_keys, &gfx_pages)
+            .expect("decls 3")
+            .to_value()
+            .expect("v3");
+        assert_ne!(d3["generation"], d1["generation"], "new capabilities generation invalidates decls cache");
+
+        // Selecting Default clears the missing bit without changing the device list.
+        let device_keys = Json::from_value(&json!(["output_device"])).expect("device key");
+        let empty_pages = Json::from_value(&json!([])).expect("pages");
+        let caps = LsCapabilities::default();
+        let missing = link::LsRendererStatus { row_bits: link::ROW_OUTPUT_MISSING, ..Default::default() };
+        link::fake_set(Some(caps.clone()), Some(missing));
+        let before = SettingsHostApi::decls(&services, &mut cx, &device_keys, &empty_pages)
+            .expect("missing decl")
+            .to_value()
+            .expect("value");
+        link::fake_set(Some(caps), Some(link::LsRendererStatus::default()));
+        let after = SettingsHostApi::decls(&services, &mut cx, &device_keys, &empty_pages)
+            .expect("available decl")
+            .to_value()
+            .expect("value");
+        assert_ne!(before["generation"], after["generation"], "changed notifies subscribers");
+        assert_eq!(before["decls"][0]["choices"].as_array().unwrap().len(), 2);
+        assert_eq!(after["decls"][0]["choices"].as_array().unwrap().len(), 1);
+        assert_eq!(before["decls"][0]["hi"], 1);
+        assert_eq!(after["decls"][0]["hi"], 0);
     }
 }

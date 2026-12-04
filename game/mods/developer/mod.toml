@@ -27,7 +27,6 @@ default = false
 label = "Skip cinematics"
 help = "Automatically skips in-game Dm_* cutscenes after a short fade-in grace period, leaving map transitions (Dm_SY_BancChange*), NPC dialogues, and the title screen untouched."
 store = "options"
-legacyId = 53
 presetExempt = true
 abi = ["host"]
 place = { tab = "debug", after = "autosave:", order = 60 }
@@ -135,18 +134,6 @@ label = "Save my pipeline list"
 help = "Helps remove first-load stutter for everyone: saves the pipelines your play built (shader hashes and draw state, no game data) with a filled-in report as a zip in Downloads, copies the report and opens the \"Submit your pipelines\" issue. Attach the zip there and paste the report. Nothing is uploaded for you."
 verb = "Save"
 place = { tab = "debug", section = "developer" }
-
-[[settings]]
-id = "weak_laptop"
-textWhen = [
-  { when = "start.laptopApplied", text = "Applied" },
-]
-type = "button"
-label = "Set up for a weak laptop"
-help = "For integrated graphics with 4 CPU threads or fewer (an i3 laptop's UHD Graphics): Render resolution 33% with the game's own upscaler, the plain window scale without sharpening, the handheld profile, smaller textures, Intel's shaders one at a time and quick compute builds. The handheld profile applies after a restart."
-verb = "Apply"
-needs = "laptop"
-place = { tab = "debug", after = "save_pipeline_list", order = 100 }
 
 [[settings]]
 id = "descriptor_reuse"

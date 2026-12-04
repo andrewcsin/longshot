@@ -168,6 +168,7 @@ hintWhen = [
   { when = "status.fgUnavailable % 128 == 2 && status.dlssWhy == 4", text = "DLSS FG cannot run: %s", vars = [{ text = "DLSS and DLAA: need a newer NVIDIA driver." }] },
   { when = "status.fgUnavailable % 128 == 2 && status.dlssWhy == 5", text = "DLSS FG cannot run: %s", vars = [{ text = "DLSS and DLAA: DLSS's runtime was not found (the game folder's ngx folder, see the readme)." }] },
   { when = "status.fgUnavailable % 128 == 2 && status.dlssWhy == 6", text = "DLSS FG cannot run: %s", vars = [{ text = "DLSS and DLAA: NVIDIA's NGX on Linux loads DLSS's runtime only from a folder named in ASCII (see the readme)." }] },
+  { when = "status.fgUnavailable % 128 == 2 && status.dlssWhy == 7", text = "DLSS FG cannot run: %s", vars = [{ text = "DLSS and DLAA: NVIDIA's NGX could not start DLSS (the log says why)." }] },
   { when = "status.fgUnavailable % 128 == 1", text = "DLSS FG cannot run: %s", vars = [{ text = "DLSS Frame Generation is turned off for this run (RX_VK_DLSS_FG=0)." }] },
   { when = "status.fgUnavailable % 128 == 2", text = "DLSS FG cannot run: %s", vars = [{ text = "NVIDIA DLSS does not run on this GPU." }] },
   { when = "status.fgUnavailable % 128 == 3", text = "DLSS FG cannot run: %s", vars = [{ text = "NVIDIA's runtime did not start DLSS Frame Generation: it needs an RTX 40 or newer, and nvngx_dlssg.dll in the game's ngx folder (the builder's NVIDIA DLSS tick)." }] },
@@ -424,7 +425,7 @@ options = ["Custom", "Minimum (4GB)", "Low (6GB)", "Balanced (8GB)", "High (12GB
 hints = [
   "Each row as you set it. Changing most rows yourself comes back to Custom.",
   "Resolution 50% (with DLSS its nearest mode), Lanczos, Sharpness 30%, the Handheld Profile.",
-  "Resolution 75% (with DLSS its nearest mode), Lanczos, Sharpness 30%, the Handheld Profile.",
+  "Resolution 75% (with DLSS its nearest mode), Lanczos, Sharpness 30%.",
   "Resolution 100% (with DLSS its nearest mode), Catmull-Rom, Sharpness 30%.",
   "Resolution 100% (with DLSS its nearest mode), Lanczos, Sharpness 40%.",
   "Resolution 100% (with DLSS its nearest mode), Lanczos, Sharpness 50%.",
@@ -441,7 +442,7 @@ id = "memory_budget"
 type = "choice"
 options = ["Auto", "Minimum", "Low", "Balanced", "High", "Ultra"]
 label = "Memory budget"
-help = "The Quality preset whose mip trimming the renderer keeps (the preset Custom came from, Auto (this PC)'s tier): set by the Quality preset, Auto (this PC) and Set up for a weak laptop."
+help = "The Quality preset whose mip trimming the renderer keeps (the preset Custom came from, Auto (this PC)'s tier): set by the Quality preset and Auto (this PC)."
 store = "options"
 hidden = true
 abi = ["renderer"]
@@ -482,8 +483,9 @@ hidden = true
 [[settings]]
 id = "reshade_preset"
 type = "choice"
-options = ["Off", "Warm", "Cool", "User"]
+options = ["Off", "User"]
 choicesFrom = "reshadePresets"
+codec = "preset"
 label = "ReShade preset"
 help = "Native HDR supports built-in and LinearHDR presets. Use Expanded HDR for imported SDR presets."
 store = "options"
@@ -502,13 +504,13 @@ place = { tab = "graphics", section = "post_processing" }
 id = "reshade_user_pick"
 type = "choice"
 options = ["Choose a preset"]
-choicesFrom = "reshadePresets"
+choicesFrom = "reshadeFiles"
 label = "User preset file"
 help = "Copy INI files to reshade/presets and FX and FXH files to reshade/shaders, then rescan."
 store = "options"
 presetExempt = true
 shownIf = "reshade_preset"
-shownIn = [3]
+shownIn = [1]
 abi = ["renderer"]
 place = { tab = "graphics", section = "post_processing" }
 
@@ -518,7 +520,7 @@ type = "button"
 label = "Rescan ReShade presets"
 help = "Refreshes the user preset list and reloads the selected file."
 shownIf = "reshade_preset"
-shownIn = [3]
+shownIn = [1]
 place = { tab = "graphics", section = "post_processing" }
 
 [[settings]]
@@ -537,6 +539,7 @@ options = [
   "Off (no upscaling)",
   "Intel XeSS",
   "Intel XeSS Native AA",
+  "Snapdragon GSR 2",
 ]
 hints = [
   "The game's own network.",
@@ -548,8 +551,9 @@ hints = [
   "No upscaler, not even the game's network: the 3D is stretched to the output with a plain linear filter. The fastest choice and the roughest picture: no edge smoothing, and softer below 100%.",
   "Intel's machine-learned upscaler, from a smaller 3D, with Intel's libxess.dll beside the game. Things that move by themselves can trail for now.",
   "Intel's machine-learned upscaler, the 3D at full size with its edges smoothed; the slowest.",
+  "Qualcomm's lightweight upscaler, from a smaller 3D, on any GPU. Things that move by themselves can trail for now.",
 ]
-choiceNeeds = ["", "dlss", "dlaa", "fsr3", "fsr4", "fsr4Aa", "", "xess", "xessAa"]
+choiceNeeds = ["", "dlss", "dlaa", "fsr3", "fsr4", "fsr4Aa", "", "xess", "xessAa", "sgsr2"]
 label = "Upscaler"
 help = "What scales the 3D up to the Output resolution."
 store = "options"
@@ -610,7 +614,7 @@ hintWhen = [
 ]
 type = "toggle"
 shownIf = "dlss"
-shownIn = [1, 2]
+shownIn = [2]
 label = "DLAA before the bloom"
 help = "Where NVIDIA DLAA smooths the picture: after the game's bloom and tone map, or before them. Changes at once."
 store = "options"
@@ -618,6 +622,18 @@ presetExempt = true
 needs = "dlaa"
 abi = ["renderer"]
 place = { tab = "graphics", after = "handheld_profile", order = 30 }
+
+[[settings]]
+id = "skip_upscaler_wait"
+switch = "HOS_FRAME_SKIP_TAIL"
+type = "toggle"
+default = true
+label = "Skip Upscaler Wait"
+help = "The game starts its next frame while the upscaler finishes the last one. Changes at once. May increase FPS when using upscalers."
+store = "options"
+presetExempt = true
+abi = ["renderer"]
+place = { tab = "graphics", after = "handheld_profile", order = 34 }
 
 [[settings]]
 id = "dynamic_resolution"
@@ -705,6 +721,7 @@ hintWhen = [
   { when = "dlss == 7 && (value == 6)", text = "XeSS's Ultra Performance mode, 3x: its fastest, and its softest." },
   { when = "dlss == 7 && (value == 8 || value == 9)", text = "XeSS's Ultra Quality Plus mode, 1.3x: sharper than Ultra Quality, a little slower." },
   { when = "dlss == 8", text = "XeSS's Native AA: the 3D at the picture's full size. The sharpest, and the heaviest." },
+  { when = "dlss == 9 && (value == 1)", text = "GSR 2's native AA: the 3D at the picture's full size. The sharpest, and the heaviest." },
   { when = "value == 0", text = "The game lowers it when the GPU is busy." },
   { when = "value == 1", text = "The 3D at the output's full size: the sharpest, and the slowest." },
   { when = "value == 2 || value == 3 || value == 4 || value == 5 || value == 6 || value == 7 || value == 8 || value == 9", text = "A steady size: lower is faster, and softer." },

@@ -1505,6 +1505,46 @@ export default {
     assert.equal(asked.length, 4, "nothing else");
   },
 
+  "a row's help, its hint and why it is locked fit the help box together in any language (#3101)": async (
+    game: Game, assert: Assert) => {
+    // (Game frame rate cap in Russian: its help is 918 bytes (strings/ru.json), its frame generation hint at 180 Hz
+    //  153; the UI takes a help of 1024 bytes at most, and the menu faulted making the row until it was stopped)
+    const help = "Limits frames rendered by the game. Generated frames are additional. Changes at once. Past 60 is "
+      + "experimental: the game keeps real time, but some cutscenes and bosses can misbehave (Gohma, the intro's "
+      + "narration). 60 is the safe choice. Uncapped: as fast as the PC can, still at real time; with V-Sync on, the "
+      + "display's refresh rate is the limit. Sub-60 caps (30-59 FPS) use real-time game speed, even when Game speed "
+      + "is Per frame.";
+    const hint = "> 60 -> 180 FPS (3x): ровный ритм. Фиксированный 3x снижает задержку ввода, если ПК держит 60 FPS.";
+    const why = "Недоступно на этом ПК: этот параметр задаёт рендерер, а выбранный апскейлер его не поддерживает.";
+    const bytes = (s: string) => {
+      let n = 0;
+      for (const ch of s) {
+        const c = ch.codePointAt(0)!;
+        n += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+      }
+      return n;
+    };
+    game.menu.setLang("ru");
+    await started(game, [
+      { page: "graphics", section: "framegen", kind: "choice", key: "frame_rate_cap", label: "Game frame rate cap",
+        opens: "", choices: ["30", "60", "180"], help, hintWhen: [{ text: hint }] },
+      { page: "graphics", section: "framegen", kind: "toggle", key: "vsync", label: "VSync", opens: "", help },
+    ]);
+    game.menu.setRow("vsync", { value: 1, locked: why });
+    await reread(game);
+    assert.deepEqual(game.faults, [], "the menu makes its rows, no fault");
+    const cap: string = input(game, "frame_rate_cap")?.props.help ?? "";
+    assert.ok(bytes(cap) <= 1024, `the help box's text is 1024 bytes at most: ${bytes(cap)}`);
+    assert.ok(cap.startsWith("Ограничивает кадры, которые рисует игра."), `the help first, in Russian: ${cap}`);
+    assert.ok(cap.endsWith("\n\n" + hint), `the line about its value whole, after it: ${cap}`);
+    const vsync: string = input(game, "vsync")?.props.help ?? "";
+    assert.ok(bytes(vsync) <= 1024 && vsync.endsWith("\n\n" + why), `why it is locked whole, last: ${vsync}`);
+    game.menu.setLang("en");
+    await reread(game);
+    assert.equal(input(game, "frame_rate_cap")?.props.help, help + "\n\n" + hint,
+      "in English it fits: the help and the hint as they are");
+  },
+
   "a declaration's texts are shown in the menu's language": async (game: Game, assert: Assert) => {
     game.menu.setLang("fr");
     await started(game, [

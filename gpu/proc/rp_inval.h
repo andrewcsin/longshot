@@ -3,13 +3,15 @@
    (gpu/proc/rp_custom.c), the renderer's (gpu/vk/vk_memory.cpp, vk_replay.cpp) and the tests read this one header.
 
    An invalidate the in-process renderer would end with no wait and no work of its own (vk_replay.cpp invalidate: no
-   texture the GPU wrote there, no stopped queue that a catch-up would settle, every page's newest write-back done) does
+   texture the GPU wrote there, nothing a catch-up would settle, every page's newest write-back done) does
    only two things: it notes the CPU's read (memory_note_cpu_read: a followed binding written back from then on) and,
    for a page ever written back, the readback (memory_note_readback: the replay refreshes the page from guest memory
    for the work still queued, so a write-back cannot land over the CPU's answer). The game decides that here, from:
 
-   - ok: the renderer allows it (invalidate_quick on, no render thread, no readback diagnostics);
-   - blocked: the renderer's stopped queues (blocked_n), stored where it changes;
+   - ok: the renderer allows it (invalidate_quick on, no readback diagnostics), and whether its replay runs on the render
+     thread (RP_INV_ASYNC);
+   - blocked: the renderer's stopped queues (blocked_n), stored where it changes; with the render thread, q_handed and
+     q_done too: replay_behind is either (the jobs handed over and not done, or a queue stopped);
    - completed: the GPU's completed timeline value, the largest the renderer has read (it only grows);
    - wb: each page ever written back with its newest write-back value, stored as the renderer notes it (wb_pages_note,
      under its lock), an open-addressed table that only grows (wb_full: a page left out, which the game then asks for).
@@ -29,6 +31,8 @@
 #define RP_INV_WB (1u << 16)            /* the write-back table's slots (a power of two) */
 #define RP_INV_NOTE_READ 1u             /* memory_note_cpu_read */
 #define RP_INV_NOTE_READBACK 2u         /* memory_note_readback */
+#define RP_INV_OK 1u                    /* rp_inval.ok: the game may answer */
+#define RP_INV_ASYNC 2u                 /* rp_inval.ok: the replay runs on the render thread */
 
 typedef struct rp_inv_note {
     uint64_t guest;
@@ -47,7 +51,9 @@ typedef struct rp_inval {
     uint64_t ok, blocked, completed, wb_full;
     uint64_t note_head;   /* game: the next note's place (its lock) */
     uint64_t note_tail;   /* renderer: the next note to take */
-    uint64_t pad_[2];
+    /* renderer, the render thread's replay (ok's RP_INV_ASYNC): the jobs handed to it and the jobs it has done, each
+       stored as it moves (q_mu); behind while they differ, as replay_behind is */
+    uint64_t q_handed, q_done;
     rp_inv_note notes[RP_INV_NOTES];
     rp_inv_wb wb[RP_INV_WB];
 } rp_inval;

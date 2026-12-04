@@ -244,6 +244,8 @@ static const GamePassList *h_post_passes(void) {
     return &pass_list;
 }
 static const GamePassList *h_post_passes_none(void) { return NULL; }
+static uint32_t h_pad_raw(void) { return 0x55; }
+static float h_aspect_ratio(void) { return 1.5f; }
 static int h_take_text(int focus, uint32_t *out, int max) {
     if (focus != HOS_TEXT_OFF && max > 0) return out[0] = 'x', 1;
     return 0;
@@ -329,6 +331,7 @@ static int game_main(void *arena) {
     host.engine_text = h_engine_text, host.ab_value = h_ab_value;
     host.ui_present = h_ui_present, host.game_setting_row = h_setting_row, host.game_world_models = h_world_models;
     host.take_text = h_take_text, host.mic_test = h_mic_test;
+    host.pad_raw = h_pad_raw, host.aspect_ratio = h_aspect_ratio;
     host.game_post_passes = h_post_passes, host.game_program_hooks = h_program_hooks, host.game_world_draws = h_world_draws;
     host.game_texture_replacement = h_texture_replacement;
     rp_game_texels_size = texels_size;
@@ -654,6 +657,25 @@ static int game_main(void *arena) {
         vk->nvn_texture_released(t);
         vk->nvn_invalidate(b + 8, 8), asked++;   /* (a texture the GPU wrote) */
         vk->nvn_event_signal(MAGIC_FENCE + 24, 0);
+        /* the render thread's replay: behind is a job handed over and not done too; a page written back is answered
+           whatever is behind (it forces nothing there), a texture's storage only once the replay is not behind */
+        vk->nvn_event_signal(MAGIC_FENCE + 29, RP_INV_OK | RP_INV_ASYNC);
+        vk->nvn_event_signal(MAGIC_FENCE + 30, 5);
+        vk->nvn_event_signal(MAGIC_FENCE + 31, 4);
+        vk->nvn_invalidate(e + 8, 64);   /* (done: here, though a job is behind) */
+        vk->nvn_event_signal(MAGIC_FENCE + 21, 1);
+        vk->nvn_invalidate(e + 8, 64);   /* (and with a queue stopped too: the render thread settles nothing for it) */
+        vk->nvn_event_signal(MAGIC_FENCE + 21, 0);
+        vk->nvn_texture_created(t);
+        vk->nvn_invalidate(tx, 16), asked++;   /* (a texture's storage, a job not done: the renderer waits for it) */
+        vk->nvn_event_signal(MAGIC_FENCE + 31, 5);
+        vk->nvn_invalidate(tx, 16);   /* (caught up: here) */
+        vk->nvn_texture_released(t);
+        vk->nvn_event_signal(MAGIC_FENCE + 20, 50);
+        vk->nvn_invalidate(e + 8, 64), asked++;   /* (its write-back not done: waited for) */
+        vk->nvn_event_signal(MAGIC_FENCE + 20, 200);
+        vk->nvn_event_signal(MAGIC_FENCE + 29, RP_INV_OK);
+        vk->nvn_event_signal(MAGIC_FENCE + 32, 2);   /* (the render thread's two answers' notes, then none) */
         vk->nvn_event_signal(MAGIC_FENCE + 25, (uint32_t)asked);
         ok("the slow invalidate answered in the game where nothing is to be done, its notes left; asked otherwise");
         /* two threads invalidating while the renderer takes the notes: every note, each thread's in its order */
@@ -740,12 +762,24 @@ static void f_event_signal(uint64_t gpu, uint32_t value) {
     if (gpu == MAGIC_FENCE + 20) { __atomic_store_n(&r_inv->completed, value, __ATOMIC_RELEASE); return; }
     if (gpu == MAGIC_FENCE + 21) { __atomic_store_n(&r_inv->blocked, value, __ATOMIC_RELEASE); return; }
     if (gpu == MAGIC_FENCE + 22) { rp_inv_wb_set(r_inv, value, 100); return; }
+    if (gpu == MAGIC_FENCE + 29) { __atomic_store_n(&r_inv->ok, value, __ATOMIC_RELEASE); return; }   /* (RP_INV_*) */
+    if (gpu == MAGIC_FENCE + 30) { __atomic_store_n(&r_inv->q_handed, value, __ATOMIC_RELEASE); return; }
+    if (gpu == MAGIC_FENCE + 31) { __atomic_store_n(&r_inv->q_done, value, __ATOMIC_RELEASE); return; }
     if (gpu == MAGIC_FENCE + 24) {   /* (the notes the game left: one, the local invalidate's, read and readback) */
         static took_notes t;
         t.n = 0;
         rp_inv_note_take(r_inv, note_took, &t);
         CHECK(t.n == 1 && t.g[0] == 0x3900008 && t.z[0] == 64 && t.k[0] == (RP_INV_NOTE_READ | RP_INV_NOTE_READBACK),
               "the game's notes: %d, the first %#llx +%u kind %u", t.n, (unsigned long long)t.g[0], t.z[0], t.k[0]);
+        return;
+    }
+    if (gpu == MAGIC_FENCE + 32) {   /* (as +24, `value` notes, each the read and readback of e + 8) */
+        static took_notes t;
+        t.n = 0;
+        rp_inv_note_take(r_inv, note_took, &t);
+        int same = t.n == (int)value;
+        for (int i = 0; i < t.n; i++) same &= t.g[i] == 0x3900008 && t.k[i] == (RP_INV_NOTE_READ | RP_INV_NOTE_READBACK);
+        CHECK(same, "the render thread's notes: %d of %u", t.n, value);
         return;
     }
     if (gpu == MAGIC_FENCE + 25) { CHECK((int)value == inval_asked, "invalidate reached the renderer %d times, not %u", inval_asked, value); return; }
@@ -943,6 +977,9 @@ static void f_present(const nvn_tex *t, const int crop[4]) {
         CHECK(rpx_counts[RP_CB_GAME_POST_PASSES] - c0 <= 1, "the post passes crossed %llu times",
               (unsigned long long)(rpx_counts[RP_CB_GAME_POST_PASSES] - c0));
         CHECK(rpx_counts[RP_CB_SLEPT_NS] == s0 && sl[0] == 0 && sl[1] == 0, "slept_ns read in place");
+        const uint64_t p0 = rpx_counts[RP_CB_PAD_RAW] + rpx_counts[RP_CB_ASPECT_RATIO];
+        CHECK(rhost->pad_raw() == 0x55 && rhost->aspect_ratio() == 1.5f, "pad_raw and aspect_ratio as published");
+        CHECK(rpx_counts[RP_CB_PAD_RAW] + rpx_counts[RP_CB_ASPECT_RATIO] == p0, "pad_raw and aspect_ratio read in place");
         const uint64_t m0 = rpx_counts[RP_CB_MODS_STATE], k0 = rpx_counts[RP_CB_KEYBOARD_COUNTS];
         uint32_t prompt = 9;
         uint64_t changed = 9;

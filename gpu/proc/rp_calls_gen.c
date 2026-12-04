@@ -4742,10 +4742,10 @@ void rp_gen_render_host(MkwVkHost *t) {
     t->reserved_cpus = rpr_reserved_cpus;
     t->collect_written_in = rpr_collect_written_in;
     t->watch_guest_writes = rpx_watch_guest_writes;
-    t->pad_raw = rpx_pad_raw;
+    t->pad_raw = rpw_pad_raw;
     t->binding = rpw_binding;
     t->bind = rpw_bind;
-    t->aspect_ratio = rpx_aspect_ratio;
+    t->aspect_ratio = rpw_aspect_ratio;
     t->take_key_press = rpw_take_key_press;
     t->pointer = rpx_pointer;
     t->mic_count = rpx_mic_count;

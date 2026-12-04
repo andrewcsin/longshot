@@ -112,6 +112,8 @@ typedef struct rp_state {
        submit and sends the pages with it (rp_custom.c precollect), unsure when collect_seq moved meanwhile */
     uint64_t collect_seq, cap_seq, cap_gen, cap_n;
     uint64_t cap_ranges[RP_CAP_RANGES][2];
+    /* game, with the present's values (present_seq): MkwVkHost.pad_raw and aspect_ratio (its float's bits) */
+    uint64_t pad_raw, aspect_bits;
 } rp_state;
 
 #define RP_STATE_OFF RP_PAGE
@@ -167,6 +169,7 @@ static inline uint64_t rp_layout_hash(void) {
         offsetof(rp_state, view_ret), RP_PUB_VIEW, RP_PUB_JITTER,
         offsetof(rp_state, collect_seq), offsetof(rp_state, cap_seq), offsetof(rp_state, cap_gen),
         offsetof(rp_state, cap_n), offsetof(rp_state, cap_ranges), RP_CAP_RANGES,
+        offsetof(rp_state, pad_raw), offsetof(rp_state, aspect_bits),
     };
     uint64_t h = 0xcbf29ce484222325ull;
     for (size_t i = 0; i < sizeof v / sizeof v[0]; i++)

@@ -606,8 +606,9 @@ impl Services {
     /// The repeat of `player.kill`: its hit made again every [`PLAYER_KILL_EVERY`] frames while Link lives, up to [`PLAYER_KILL_HITS`].
     fn player_kill_step(&mut self, main: &MainThread) {
         for tag in std::mem::take(&mut self.actors.get_mut().cancel_kills) {
-            // (a stopped mod's hits still waiting are taken back by their tag, shown or hidden Link alike; one his
-            // update holds is his to make; the other mods' hits stay)
+            // (a stopped mod's hits still waiting are taken back by their tag, shown or hidden Link alike, and its hit
+            // made and not applied yet (a pause holds it) is refused when the game applies it; one his update holds
+            // now is his to make; the other mods' hits stay)
             game_core::actors::cancel_hits(main, tag);
         }
         let kills = std::mem::take(&mut self.actors.get_mut().pending_kills);

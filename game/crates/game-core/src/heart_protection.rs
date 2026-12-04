@@ -37,6 +37,26 @@ fn life_write(g: &mut GuestCtx<'_>, hit: u32) {
     g.set_w(layout::NEW_REG, kept_life(old, next, hit));
 }
 
+/// `player.lifeHit`, before the rest: a stopped mod's `player.kill` hit the game held (registered before the stop, made
+/// after it: a pause between the two) is refused, as heart protection refuses a hit, and spent
+/// (`crate::actors::writes::refuse_held_hit`). Whether it was.
+pub fn held_hit_refused(g: &mut GuestCtx<'_>) -> bool {
+    let (old, next) = (g.w(layout::OLD_REG), g.w(layout::NEW_REG));
+    if next >= old {
+        return false;
+    }
+    let life = g.x(layout::ACTOR_REG);
+    let Some(field) = layout::ACTOR_LIFE.read(life) else { return false };
+    if g.x(layout::FIELD_REG) != field.wrapping_add(layout::LIFE_VALUE_AT) {
+        return false;
+    }
+    if !crate::actors::refuse_held_hit(life, g.w(layout::HIT_REG)) {
+        return false;
+    }
+    g.set_w(layout::NEW_REG, old);
+    true
+}
+
 /// `player.lifeHit` (`hos_site_life_hit`): the hit is x9, whole, before the game clamped the life at 0, as the mods'
 /// damage rules made it (`rules.lifeHit`, the site before this one at the same instruction, may have changed w12).
 pub fn life_hit(g: &mut GuestCtx<'_>) {

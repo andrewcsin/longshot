@@ -58,7 +58,7 @@ pub use lights::{LIGHT_FRAMES, LIGHTS_MAX, LightEntry, LightTable, site_lights};
 pub use list::{Actor, ActorList, ActorsSink, Behaviour, PollEvents};
 pub use writes::{
     ActorWrite, Hit, Tickets, WRITE_FRAMES, WRITES_MAX, WriteCounts, WriteEntry, WriteKinds, WriteTable, WriteTarget,
-    site_writes,
+    refuse_held_hit, site_writes,
 };
 
 /// Actors the list holds at once; more are counted and said once.

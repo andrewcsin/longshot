@@ -117,10 +117,15 @@ def sources():
              path + ": HOS_SLOW_FRAMES starts no sampler")
         if path == "host/posix/prof.c":
             # (an ask to list the threads again (hos_prof_relist, the headless renderer start's short thread) made while the
-            # sampler waits reaches the sweep after that wait: the wait, then the list's check, then the sweep)
-            wait, ask, sweep = (sampler.find(s) for s in ("Sleep(ring ? hos_slow_frames_every_ms() : 2);", "gen != listed_gen",
-                                                         "const int64_t sweep_ns = hos_now_ns();"))
-            need(-1 < wait < ask < sweep, path + ": the ask to list the threads again is read before the wait, a sweep late")
+            # sampler waits reaches the sweep after that wait, and no sweep follows a .go file taken away in it: the wait, then
+            # the .go file's check, the ask read and compared, the sweep; the wait once, at the loop's top)
+            order = ("for (;;) {\n        /*", "Sleep(ring ? hos_slow_frames_every_ms() : 2);", "if (!ring && access(go, F_OK))",
+                     "const unsigned gen = __atomic_load_n(&relist_gen, __ATOMIC_ACQUIRE);", "gen != listed_gen",
+                     "const int64_t sweep_ns = hos_now_ns();")
+            at = [sampler.find(s) for s in order]
+            need(-1 not in at and at == sorted(at) and sampler.count("Sleep(ring ? hos_slow_frames_every_ms() : 2);") == 1
+                 and sampler.count("relist_gen") == 1,
+                 path + ": the sampler reads the ask to list the threads again, or the .go file, before its wait: a sweep late")
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     present = block(backend, "static void nvn_present_with_generation(")
     need("hos_slow_frame_present();" in present, "the shared native present does not tell the recorder")

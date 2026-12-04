@@ -470,6 +470,10 @@ static DWORD WINAPI sample_all_thread(void *p) {
     int64_t listed_at = 0;
     unsigned listed_gen = 0;
     for (;;) {
+        /* (the wait first, then the .go file's check, the list's and the sweep: an ask to list again (hos_prof_relist) made
+           while it slept is seen by this sweep, not the next, which a thread living less than two sweeps could miss; and a
+           sweep never follows a .go file taken away in the wait) */
+        Sleep(ring ? hos_slow_frames_every_ms() : 2);
         if (!ring && access(go, F_OK)) {
             if (out) { fclose(out); out = NULL; hos_log("prof: all-thread sampling stopped"); }
             Sleep(200);
@@ -481,9 +485,6 @@ static DWORD WINAPI sample_all_thread(void *p) {
             if (!out) { Sleep(1000); continue; }
             opened = 1;
         }
-        /* (the wait before the list, not after it: an ask (hos_prof_relist) made while it slept is seen by this sweep, not the
-           next, which a thread living less than two sweeps could miss) */
-        Sleep(ring ? hos_slow_frames_every_ms() : 2);
         /* (the thread list taken again every 5 s, in both modes: threads come and go, and the profiling mode (HOS_PROFILE=1)
            starts sampling at the boot, before the game's and the renderer's threads are made) */
         const unsigned gen = __atomic_load_n(&relist_gen, __ATOMIC_ACQUIRE);

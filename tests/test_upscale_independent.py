@@ -64,6 +64,37 @@ def main():
             else:
                 env.pop("RX_VK_UPSCALE_LOG", None)
             subprocess.run([str(exe)], env=env, check=True)
+    # (RX_VK_UPSCALE_LOG's line: the first dispatch's, whatever its mode or filter, its arguments in its words' order, the
+    # filter the one the mode was taken from: the fixture's one logged dispatch is 1:1, so its sizes are one, and Lanczos:
+    # checked here, after the fixture)
+    scaler = block(scale_source, "VkImage framegen_scale(")
+    # (one framegen_scale for every build: no preprocessor conditional in it, as in the fixture's)
+    assert not [line for line in scaler.splitlines() if line.lstrip().startswith("#")], \
+        "framegen_scale: a preprocessor line in it: the fixture checks one build only"
+    # (mode 3's condition, word for word: the fixture's matrix checks what it does with the sizes and sides, and nothing
+    # else may decide it, frame generation's made frames, headless runs and shots included, all of which call this)
+    assert '''
+    const bool one_to_one = source.w == dw && source.h == dh && !wide.side;
+    const int filter = opts.upscale;   // (read once: the pass's mode and its log line, as the menu may change it meanwhile)
+    struct { int mode; float x0, x1; int side; int crop[4]; } pc{
+        one_to_one ? 3 : filter, wide.x0, 1.0f - wide.x0, wide.side,
+        {(int)source.x, (int)source.y, (int)source.w, (int)source.h}};
+''' in scaler and \
+        scaler.count("one_to_one") == 2 and scaler.count("pc.mode") == 1, \
+        "framegen_scale: mode 3's condition is not the checked crop at the window's size with no sides, alone (or the " \
+        "mode is set again after it)"
+    assert "    const int filter = opts.upscale;" in scaler and "        one_to_one ? 3 : filter," in scaler and \
+        scaler.count("opts.upscale") == 2, \
+        "framegen_scale: the pass's mode and its log line do not take one reading of the filter"
+    assert ('''    static const bool report = env_on("RX_VK_UPSCALE_LOG");
+    static bool reported = false;
+    if (report && !reported) {
+        reported = true;
+        logf("vk: upscale dispatched: mode %d (the filter %d), source %ux%u, "
+             "crop request %d,%d %dx%d, destination %ux%u",
+             pc.mode, filter, sw, sh, crop ? crop[0] : 0, crop ? crop[1] : 0,
+             crop ? crop[2] : (int)sw, crop ? crop[3] : (int)sh, dw, dh);
+    }''' in scaler), "framegen_scale: the upscale log line is not the first dispatch's, its arguments in its words' order"
 
 
 if __name__ == "__main__":

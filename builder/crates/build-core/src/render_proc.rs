@@ -74,7 +74,7 @@ pub mod layout {
     /// RP_STATE_OFF
     pub const STATE_OFF: u64 = PAGE;
     /// sizeof(rp_state): the shared state (the counters, the marks' ring, the key presses)
-    pub const STATE_SIZE: u64 = 61880;
+    pub const STATE_SIZE: u64 = 61912;
     /// RP_STATE_PAGES
     pub const STATE_PAGES: u64 = 16;
     /// RP_MARKS
@@ -97,6 +97,10 @@ pub mod layout {
     pub const PUB_BYTES: u64 = 1 << 16;
     /// RP_PUB_STATUS
     pub const PUB_STATUS: u64 = 40960;
+    /// RP_PUB_VIEW
+    pub const PUB_VIEW: u64 = 45056;
+    /// RP_PUB_JITTER
+    pub const PUB_JITTER: u64 = 49152;
     /// RP_ARENA_SIZE
     pub const SIZE: u64 = PUB_OFF + PUB_BYTES;
     /// sizeof(rp_header)
@@ -111,7 +115,7 @@ pub mod layout {
     /// rp_shared.h `rp_layout_hash`: FNV-1a over the layout's numbers, each as 8 little-endian bytes.
     #[must_use]
     pub fn hash() -> u64 {
-        let v: [u64; 57] = [
+        let v: [u64; 63] = [
             u64::from(MAGIC),
             u64::from(VERSION),
             PAGE,
@@ -169,6 +173,12 @@ pub mod layout {
             PUB_OFF,
             PUB_BYTES,
             PUB_STATUS,
+            61880, // mods_prompt
+            61888, // mods_changed
+            61896, // text_seq
+            61904, // view_ret
+            PUB_VIEW,
+            PUB_JITTER,
         ];
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         for x in v {

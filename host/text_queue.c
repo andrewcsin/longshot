@@ -37,7 +37,11 @@ int hos_text_focus(void) { return InterlockedCompareExchange(&text_focus, 0, 0);
    judging at the drain lost input the player was allowed (text typed before a pad connected, dropped mid-frame) while a
    later unplug replayed presses that had been dropped (an old Enter or Escape). Pasted characters keep their source and
    survive the row whatever it says: the controller's Paste asked for them, not the keyboard. */
+/* set by host/rp_game.c with the renderer in its own process: told of each character and composition, so the
+   renderer's take_text asks again */
+void (*hos_text_note)(void);
 void hos_text_put(uint32_t c) {
+    if (hos_text_note) hos_text_note();
     if (!hos_text_focus()) return;
     if (!(c & TEXT_PASTED) && !hos_keyboard_counts(0)) return;
     AcquireSRWLockExclusive(&text_lock);
@@ -81,6 +85,7 @@ int host_take_text(int focus, uint32_t *out, int max) {
 /* the window's thread: the input method's composition now (UTF-8, "" or NULL none), its caret caret_chars characters in (-1
    its end); cut at a character to fit */
 void hos_text_compose(const char *utf8, int caret_chars) {
+    if (hos_text_note) hos_text_note();
     size_t n = utf8 ? strlen(utf8) : 0;
     if (n >= sizeof text_compose) {
         n = sizeof text_compose - 1;

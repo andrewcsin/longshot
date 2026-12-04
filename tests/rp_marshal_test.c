@@ -170,10 +170,10 @@ static const struct MkwUiFrame *h_ui_present(const struct MkwUiInput *in, uint32
         height != 360 || in->host_mod)
         fail("ui_present: the input did not round-trip");
     /* (three deep: the renderer's present called this, this calls the renderer back, on this same thread) */
-    if (t_in_call) {   /* (startup_view's arguments and output checked by the conformance caller) */
-        const int before = failures;
-        conf_startup_view(vk);
-        ui_nested_ok = failures == before;
+    if (t_in_call) {   /* (startup_view: asked, nested, until the renderer has published it) */
+        LsStartupView v;
+        memset(&v, 0, sizeof v);
+        ui_nested_ok = vk->startup_view(&v) == 1 && v.on == 1 && !strcmp(v.title, "Preparing");
     }
     static const char copy[] = "copied";
     memset(out, 0, sizeof *out);
@@ -545,23 +545,23 @@ static int game_main(void *arena) {
         memset(tx, 0, sizeof *tx);
         tx->gpu = a, tx->L.size = 0x3000;
         vk->nvn_texture_created(tx);
-        CHECK(vk->nvn_invalidate_quick(a + 0x2000, 16) == 0, "a live texture's storage: asked"); asked++;
+        CHECK(vk->nvn_invalidate_quick(a + 0x2000, 16) == 0, "a live texture's storage: the slow way, said here");
         CHECK(vk->nvn_invalidate_quick(a + 0x3000, 16) == 1, "past the texture's storage: here");
         vk->nvn_texture_released(tx);
         CHECK(vk->nvn_invalidate_quick(a + 0x2000, 16) == 1, "the texture released: here again");
         vk->nvn_event_signal(MAGIC_FENCE + 10, (uint32_t)(b >> 12));   /* (a texture the GPU wrote listed) */
         vk->nvn_event_signal(MAGIC_FENCE + 11, (uint32_t)(c >> 12));   /* (a page written back) */
         vk->nvn_event_signal(MAGIC_FENCE + 12, (uint32_t)(d >> 12));   /* (a followed binding) */
-        CHECK(vk->nvn_invalidate_quick(b + 8, 8) == 0, "a GPU-written texture's page: asked"); asked++;
-        CHECK(vk->nvn_invalidate_quick(c - 4, 8) == 0, "a range reaching a written-back page: asked"); asked++;
-        CHECK(vk->nvn_invalidate_quick(d + 4095, 1) == 0, "a followed binding's page: asked"); asked++;
+        CHECK(vk->nvn_invalidate_quick(b + 8, 8) == 0, "a GPU-written texture's page: the slow way, said here");
+        CHECK(vk->nvn_invalidate_quick(c - 4, 8) == 0, "a range reaching a written-back page: the slow way, said here");
+        CHECK(vk->nvn_invalidate_quick(d + 4095, 1) == 0, "a followed binding's page: the slow way, said here");
         CHECK(vk->nvn_invalidate_quick(c + 4096, 8) == 1, "the page after: here");
-        CHECK(vk->nvn_invalidate_quick(1ull << 40, 8) == 0, "past 512 GB: asked"); asked++;
+        CHECK(vk->nvn_invalidate_quick(1ull << 40, 8) == 0, "past 512 GB: the slow way, said here");
         vk->nvn_event_signal(MAGIC_FENCE + 13, 0);   /* (the renderer withdraws it: RX_VK_INVALIDATE_QUICK=0, logs) */
         CHECK(vk->nvn_invalidate_quick(a, 64) == 0, "not allowed: asked"); asked++;
         vk->nvn_event_signal(MAGIC_FENCE + 13, 1);
         vk->nvn_event_signal(MAGIC_FENCE + 14, (uint32_t)asked);
-        ok("invalidate_quick answered in the game, asked only where it is not known there");
+        ok("invalidate_quick answered in the game, both ways; asked only with the marks withdrawn");
     }
     return failures ? 1 : 0;
 }
@@ -743,6 +743,15 @@ static void f_present(const nvn_tex *t, const int crop[4]) {
         CHECK(rpx_counts[RP_CB_GAME_POST_PASSES] - c0 <= 1, "the post passes crossed %llu times",
               (unsigned long long)(rpx_counts[RP_CB_GAME_POST_PASSES] - c0));
         CHECK(rpx_counts[RP_CB_SLEPT_NS] == s0 && sl[0] == 0 && sl[1] == 0, "slept_ns read in place");
+        const uint64_t m0 = rpx_counts[RP_CB_MODS_STATE], k0 = rpx_counts[RP_CB_KEYBOARD_COUNTS];
+        uint32_t prompt = 9;
+        uint64_t changed = 9;
+        rhost->mods_state(&prompt, &changed);
+        CHECK(rhost->keyboard_counts(0x01) == 1, "a mouse button counts");
+        rhost->keyboard_counts(0x41), rhost->keyboard_counts(0x42), rhost->keyboard_counts(0x43);
+        CHECK(rpx_counts[RP_CB_MODS_STATE] == m0, "mods_state read in place");
+        CHECK(rpx_counts[RP_CB_KEYBOARD_COUNTS] - k0 <= 1, "keyboard_counts asked %llu times for three keys",
+              (unsigned long long)(rpx_counts[RP_CB_KEYBOARD_COUNTS] - k0));
         ok("renderer: the present's lists kept by generation, slept_ns read in place");
     }
     uint16_t keys[2] = {0x20, 0x41};
@@ -796,6 +805,12 @@ static int f_caps(LsCapabilities *o) {
     o->size = sizeof *o, o->layout = LS_CAPS_LAYOUT, o->generation = 77, o->vram_mb = 24576;
     return 1;
 }
+static int f_view(LsStartupView *o) {
+    memset(o, 0, sizeof *o);
+    o->size = sizeof *o, o->layout = LS_CAPS_LAYOUT, o->on = 1;
+    strcpy(o->title, "Preparing");
+    return 1;
+}
 static int f_action(const LsRendererAction *a) {
     return a && a->kind == 3 && a->value == -4 && a->key && !strcmp(a->key, "dlss");
 }
@@ -810,7 +825,7 @@ static const MkwVkRenderer *f_init(const MkwVkHost *h) {
     rvk.shot = f_shot, rvk.output_trial_publish = f_trial_publish;
     rvk.nvn_write_texels = f_write_texels, rvk.nvn_read_texels = f_read_texels, rvk.renderer_action = f_action;
     rvk.option_set = f_option_set, rvk.describe = f_describe, rvk.nvn_invalidate_quick = f_quick;
-    rvk.renderer_status = f_status, rvk.capabilities = f_caps;
+    rvk.renderer_status = f_status, rvk.capabilities = f_caps, rvk.startup_view = f_view;
     /* (the settings mkwvk_init reads first) */
     const LsSettings *s = h->game_settings();
     CHECK(s && conf_same(s, sizeof *s, 2000 + (RP_CB_GAME_SETTINGS - RP_CB_LOG) + 200), "game_settings inside mkwvk_init");

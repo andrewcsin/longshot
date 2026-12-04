@@ -19,6 +19,7 @@
 int rp_game_env_fd(const char *name);
 int rp_game_map_guest(void *at, uint64_t size);
 int rp_game_map_arena(void *at, uint64_t size);
+extern void (*hos_text_note)(void);   /* host/text_queue.c */
 const MkwVkRenderer *rp_game_renderer(const MkwVkHost *host, void *hwnd);
 void rp_game_close(void);
 int rp_game_split(void);
@@ -141,6 +142,7 @@ const MkwVkRenderer *rp_game_renderer(const MkwVkHost *host, void *hwnd) {
         return NULL;
     }
     split_on = 1;
+    hos_text_note = rp_game_note_text;   /* (host/text_queue.c: each character and composition, for take_text) */
     hos_log("rp: the renderer runs in its own process (calls %#llx)", (unsigned long long)RP_CALLS_HASH);
     return r;
 }
@@ -162,5 +164,6 @@ void rp_game_close(void) {}
 int rp_game_split(void) { return 0; }
 void *rp_game_texture_decoder(void) { return NULL; }
 void rp_game_note_key(unsigned key, int bits) { (void)key, (void)bits; }
+void rp_game_note_text(void) {}
 
 #endif

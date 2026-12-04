@@ -1938,7 +1938,7 @@ void rp_gen_game_renderer(MkwVkRenderer *t) {
     t->nvn_submit_q = rpx_nvn_submit_q;
     t->nvn_fence_q = rpx_nvn_fence_q;
     t->option_set = rpx_option_set;
-    t->jitter_sample = rpx_jitter_sample;
+    t->jitter_sample = rpw_jitter_sample;
     t->frame_info = rpx_frame_info;
     t->shot = rpg_shot;
     t->nvn_program_created = rpx_nvn_program_created;
@@ -1955,7 +1955,7 @@ void rp_gen_game_renderer(MkwVkRenderer *t) {
     t->renderer_action = rpx_renderer_action;
     t->renderer_effects = rpx_renderer_effects;
     t->output_preview = rpx_output_preview;
-    t->startup_view = rpx_startup_view;
+    t->startup_view = rpw_startup_view;
     t->frame_stats = rpx_frame_stats;
     t->turf_stats = rpx_turf_stats;
     t->shot_full = rpg_shot_full;
@@ -4791,12 +4791,12 @@ void rp_gen_render_host(MkwVkHost *t) {
     t->fps_timing = rpx_fps_timing;
     t->prompts_live = rpw_prompts_live;
     t->screen_size = rpw_screen_size;
-    t->take_text = rpx_take_text;
+    t->take_text = rpw_take_text;
     t->options_path = rpx_options_path;
     t->audio_output_count = rpx_audio_output_count;
     t->audio_output_info = rpx_audio_output_info;
     t->audio_output_select = rpx_audio_output_select;
-    t->mic_test = rpx_mic_test;
+    t->mic_test = rpw_mic_test;
     t->perf_info = rpx_perf_info;
     t->main_thread_times = rpw_main_thread_times;
     t->out_of_memory = rpx_out_of_memory;
@@ -4813,7 +4813,7 @@ void rp_gen_render_host(MkwVkHost *t) {
     t->nfc_scan_name = rpx_nfc_scan_name;
     t->ab_frame = rpw_ab_frame;
     t->mod_keys = rpx_mod_keys;
-    t->mods_state = rpx_mods_state;
+    t->mods_state = rpw_mods_state;
     t->ab_value = rpr_ab_value;
     t->output_preview_request = rpx_output_preview_request;
     t->input_record = rpx_input_record;

@@ -49,6 +49,7 @@ void rpx_post(uint32_t op, const rp_wr *payload);
 void rp_game_flush(void);
 /* the game notes a key press for MkwVkHost.take_key_press (host/rx_backend.c): into the state page */
 void rp_game_note_key(unsigned key, int bits);
+void rp_game_note_text(void);   /* (a character or composition reached the game: the renderer's take_text asks again) */
 extern const rp_op rp_gen_game_ops[RP_CBS];
 
 /* ---- the renderer's side ---- */

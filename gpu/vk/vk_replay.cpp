@@ -8325,17 +8325,21 @@ template <class Cv, class P> void rt_held_wait(std::unique_lock<std::mutex>& lk,
             rt_rescue_look(r);
     }
 }
-/// (the same with a deadline, skip_tail_wait's wait for its job) true once done; false when end passes first
+/// (the same with a deadline, skip_tail_wait's wait for its job) true once done; false when end passes first. As
+/// cv.wait_until(lk, end, done), it answers only after a wait, which lets q_mu go once even when end is gone by already
 template <class Cv, class P>
 bool rt_held_wait_until(std::unique_lock<std::mutex>& lk, Cv& cv, std::chrono::steady_clock::time_point end, P done) {
     RtRescue r;
     while (!done()) {
-        const auto now = std::chrono::steady_clock::now();
-        if (now >= end) return false;
-        if (!rt_rescue.load(std::memory_order_acquire))
-            cv.wait_until(lk, end, [&] { return done() || rt_rescue.load(std::memory_order_acquire) != 0; });
-        else if (!cv.wait_until(lk, std::min(end, now + std::chrono::milliseconds(100)), done))
-            rt_rescue_look(r);
+        if (!rt_rescue.load(std::memory_order_acquire)) {
+            if (!cv.wait_until(lk, end, [&] { return done() || rt_rescue.load(std::memory_order_acquire) != 0; })) return false;
+        } else {
+            const auto step = std::min(end, std::chrono::steady_clock::now() + std::chrono::milliseconds(100));
+            if (!cv.wait_until(lk, step, done)) {
+                if (step == end) return false;
+                rt_rescue_look(r);
+            }
+        }
     }
     return true;
 }

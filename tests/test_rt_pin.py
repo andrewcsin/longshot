@@ -289,14 +289,16 @@ struct FxCvGame {   // (the game's threads' q_space and q_idle: they return, but
         fx::game_wait();
         return p();
     }
-    template <class L, class P> bool wait_until(L& l, fx_steady::time_point t, P p) {   // (steps of 100 ms to t, until p holds)
+    // (steps of 100 ms to t, until p holds; t gone by already: one step that takes no time, as a real wait lets q_mu go and
+    // takes it again (sol's review))
+    template <class L, class P> bool wait_until(L& l, fx_steady::time_point t, P p) {
         fx::game_timed++;
         if (!l.owns_lock()) std::fprintf(stderr, "FAIL: a game thread's wait without q_mu\n"), std::exit(1);
         if (!fx::game_wait) std::fprintf(stderr, "FAIL: a game thread's timed wait that nothing ends\n"), std::exit(1);
         while (!p()) {
-            if (fx_steady::now() >= t) return false;
-            fx::now_ns = std::min<int64_t>(fx::now_ns + 100000000, t.time_since_epoch().count());
+            fx::now_ns = std::max<int64_t>(fx::now_ns, std::min<int64_t>(fx::now_ns + 100000000, t.time_since_epoch().count()));
             fx::game_wait();
+            if (fx_steady::now() >= t) return p();
         }
         return true;
     }
@@ -1358,7 +1360,8 @@ static void rescue() {
     until_home();
     CHECK(rt_at_home.load(), "home again: said");
     // (skip_tail_wait's wait for its job, with a deadline: held off, rescued as the others; the deadline gone by first: out of
-    // time, after 250 ms of steps; not armed: one wait, which the arming ends)
+    // time, after 250 ms of steps; done at the deadline, or in the one wait it makes with its deadline gone by already: done
+    // (sol's review); not armed: one wait, which the arming ends)
     rearm(), fx::reset();
     CHECK(starve(0, 10, false, 0, 0, 0, 2000) == 5 && starve_n == 10 && starve_ok && fx::game_timed == 10 && starve_ns == 1000 * kMsNs,
           "the deadline wait held off: rescued at its 4th look, then done (%d steps, %d timed, %lld ns)", starve_n, fx::game_timed,
@@ -1366,6 +1369,14 @@ static void rescue() {
     rearm(), fx::reset();
     CHECK(starve(0, 10, false, 0, 0, 0, 250) == 0 && starve_n == 3 && !starve_ok && starve_ns == 250 * kMsNs,
           "the deadline at 250 ms: out of time then, no rescue (%d steps, %lld ns)", starve_n, (long long)starve_ns);
+    rearm(), fx::reset();
+    CHECK(starve(0, 3, false, 0, 0, 0, 300) == 0 && starve_n == 3 && starve_ok && starve_ns == 300 * kMsNs,
+          "done at its deadline, 300 ms: done (%d steps, %lld ns)", starve_n, (long long)starve_ns);
+    for (const int armed : {1, 0}) {
+        rearm(), fx::reset(), rt_rescue = armed;
+        CHECK(starve(0, 1, false, 0, 0, 0, -1) == 0 && starve_n == 1 && starve_ok && starve_ns == 0,
+              "its deadline gone by already (armed %d): one wait, done in it (%d steps, %lld ns)", armed, starve_n, (long long)starve_ns);
+    }
     rearm(), fx::reset(), rt_rescue = 0;
     starve(0, 10, false, 0, 3, 0, 2000);
     CHECK(fx::game_timed == 1 + 7 && starve_n == 10 && starve_ok, "the deadline wait armed meanwhile: steps from then, until done "
@@ -1868,14 +1879,18 @@ def main():
             ("a timed wait that keeps timing after the guard gave up (round 5)",
              [("        if (!rt_rescue.load(std::memory_order_acquire))\n            cv.wait(lk",
                "        if (!rt_rescue.load(std::memory_order_acquire) && !r.t0)\n            cv.wait(lk")]),
-            ("a wait that returns before it is done (round 6)", [("    while (!done()) {\n        if (!rt_rescue", "    if (!done()) {\n        if (!rt_rescue")]),
+            ("a wait that returns before it is done (round 6)", [("    while (!done()) {\n        if (!rt_rescue.load(std::memory_order_acquire))\n            cv.wait(",
+              "    if (!done()) {\n        if (!rt_rescue.load(std::memory_order_acquire))\n            cv.wait(")]),
             ("a plain wait that the arming does not end (round 6)",
              [("cv.wait(lk, [&] { return done() || rt_rescue.load(std::memory_order_acquire) != 0; });", "cv.wait(lk, done);")]),
             ("the deadline wait in one step while armed (no look for a hold)",
-             [("cv.wait_until(lk, std::min(end, now + std::chrono::milliseconds(100)), done)", "cv.wait_until(lk, end, done)")]),
+             [("const auto step = std::min(end, fx_steady::now() + std::chrono::milliseconds(100));", "const auto step = end;")]),
+            ("the deadline wait out of time without a last wait (sol's review)",
+             [("    while (!done()) {\n        if (!rt_rescue.load(std::memory_order_acquire)) {\n",
+               "    while (!done()) {\n        if (fx_steady::now() >= end) return false;\n        if (!rt_rescue.load(std::memory_order_acquire)) {\n")]),
             ("a deadline wait that the arming does not end",
-             [("cv.wait_until(lk, end, [&] { return done() || rt_rescue.load(std::memory_order_acquire) != 0; });",
-               "cv.wait_until(lk, end, done);")]),
+             [("cv.wait_until(lk, end, [&] { return done() || rt_rescue.load(std::memory_order_acquire) != 0; })",
+               "cv.wait_until(lk, end, done)")]),
             ("wait_queue_empty's predicate off by one (round 5)", [("[upto] { return q_done >= upto; }", "[upto] { return q_done >= upto + 1; }")]),
         ]
         decl, tls, funcs = wait_parts()

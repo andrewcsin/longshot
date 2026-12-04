@@ -20,22 +20,23 @@ use crate::mem;
 
 /// Link updated within this long (ns of the host's clock): he is in play.
 pub const PLAYER_PRESENT_NS: i64 = 250_000_000;
-/// Within this long of Link's last update, a map is still loaded (a built-in mod's status keeps the place this long).
+/// Within this long of Link's last update, a map is still loaded (a built-in mod's status keeps the place this long);
+/// for as long as the game is held still by a pause, too.
 pub const IN_MAP_NS: i64 = 90_000_000_000;
 
 /// What the game is doing, as the host can tell it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Mode {
-    /// The title screen: no map, or Link never updated or not for [`IN_MAP_NS`].
+    /// The title screen: no map, or Link never updated or not for [`IN_MAP_NS`] with no pause holding the game.
     #[default]
     Title,
     /// A map loads.
     Loading,
     /// Link plays.
     Play,
-    /// Link's update stopped, within [`IN_MAP_NS`], nothing loading or playing: inferred (the pause menu stops Link's
-    /// update; any other stop of it reads paused too, and back at the title it reads paused until [`IN_MAP_NS`] has
-    /// passed).
+    /// Link's update stopped, within [`IN_MAP_NS`] or while a pause holds the game, nothing loading or playing: inferred
+    /// (the pause menu stops Link's update; any other stop of it reads paused too, and back at the title it reads
+    /// paused until [`IN_MAP_NS`] has passed).
     Paused,
     /// An event plays (a cutscene, a map change's), or a movie while Link is not updated.
     Movie,
@@ -165,11 +166,13 @@ fn held_still() -> bool {
     crate::pause::types().map_or_else(crate::menus::up_now, |held| held & HOLDING != 0)
 }
 
-/// The mode by the host's rules, in this order: the title (no map, Link never updated or not for [`IN_MAP_NS`]), a
-/// load, an event, play (Link updated within [`PLAYER_PRESENT_NS`]), a movie, else paused.
-fn mode_of(has_map: bool, since_seen: Option<i64>, loading: bool, event: bool, movie: bool, _held: bool) -> Mode {
+/// The mode by the host's rules, in this order: the title (no map, Link never updated, or not for [`IN_MAP_NS`] while
+/// the game is not `held` still: [`held_still`]), a load, an event, play (Link updated within [`PLAYER_PRESENT_NS`]), a
+/// movie, else paused. (Link does not update while the pause menu is up, and a player may keep it up for minutes:
+/// #2980.)
+fn mode_of(has_map: bool, since_seen: Option<i64>, loading: bool, event: bool, movie: bool, held: bool) -> Mode {
     match since_seen {
-        Some(since) if has_map && since < IN_MAP_NS => {
+        Some(since) if has_map && (since < IN_MAP_NS || held) => {
             if loading {
                 Mode::Loading
             } else if event {

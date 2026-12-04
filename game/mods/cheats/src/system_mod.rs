@@ -34,7 +34,6 @@
 //! its own.)
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -47,7 +46,7 @@ use api::settings::{SettingKind, SettingValue};
 use api::storage::Scope;
 
 use crate::cheats::{BuildId, CheatSource, Cheats, MAX_FILE_BYTES, SwitchStore};
-use crate::debug_tab::DebugData;
+use crate::debug_tab::{AMOUNT_MOST, DebugData, InventoryRow};
 use crate::error::CheatError;
 use crate::memory::{Memory, Region, Unmapped};
 use crate::settings::{self, DEBUG_TOOLS, FREE_CAMERA, HEART_PROTECTION, INVINCIBLE, MOVEMENT_SPEED, NO_CLIP_FLIGHT};
@@ -63,6 +62,11 @@ const FOLLOW_FRAMES: u32 = 10;
 /// How long a row keeps the player's value once the game has no edit left to make (the game's counts are read twice a
 /// second).
 const SETTLE_NS: i64 = 1_500_000_000;
+/// The counts' reads, after the last that saw a change's edits still queued, that the next change waits at most for
+/// the change to show: about 3 s of Link's updates (the counts are read twice a second, and only while he updates). The
+/// game makes a pouch's change, a song's flag and the rupees a few updates after it takes the edit; one still not shown
+/// by then was turned down.
+const EXPIRY: u64 = 6;
 
 /// The developer area's Autosave setting (the Debug tab's), turned off as the cheats are turned on.
 const AUTOSAVE_ROW: &str = "autosave:";
@@ -295,45 +299,107 @@ impl Follow {
 }
 
 /// The player's inventory changes on their way to the game. An edit is worked out from what Link holds, and the game
-/// may make less than was asked (a bag's most, a song's flag written later): so a change made while earlier edits are
-/// not yet in the game's counts is held, and worked out from the counts that show them.
+/// may make less than was asked (a bag's most, a song's flag written later) or more (a Bow comes with a Quiver, a Bomb
+/// Bag with bombs, a mask returns the others), and makes it some updates after it takes it: so a change waits while
+/// the one before is not yet in the game's counts, and is worked out from the counts that show it, one row at a time,
+/// in the order of the changes (#2980).
 #[derive(Debug, Default)]
 struct Changes {
-    /// Rows changed and not edited yet: each one's newest value.
-    held: BTreeMap<usize, i64>,
-    /// While edits are out: the counts' read when they were last still queued.
-    out: Option<u64>,
+    /// Rows changed and not edited yet: each one's newest value, in the order of the rows' last changes (a mask given
+    /// returns the others: the one asked last must be given last).
+    held: Vec<(usize, i64)>,
+    /// The change whose edits are out, until the counts show it.
+    out: Option<Out>,
+}
+
+/// A change sent to the game, not yet seen in its counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Out {
+    /// The counts' read when its edits were last still queued (at first, the one it was worked out from).
+    at: u64,
+    /// Its row.
+    row: usize,
+    /// The row's value asked, as the counts show it once made ([`asked`]).
+    want: i64,
+    /// The row's value in the counts it was worked out from.
+    was: Option<i64>,
+    /// The last read since none of its edits is queued, and the row's value in it.
+    seen: Option<(u64, Option<i64>)>,
+}
+
+/// The value `row` shows once Link holds what `want` asks, as [`InventoryRow::value`] reads it (an amount at most
+/// [`AMOUNT_MOST`], as its edits make it).
+fn asked(data: &DebugData, row: &InventoryRow, want: i64) -> i64 {
+    match row.items.as_slice() {
+        &[one] if data.items.get(one).is_some_and(|it| it.amount) => want.clamp(0, i64::from(AMOUNT_MOST)),
+        &[_] => i64::from(want > 0),
+        tiers => want.clamp(0, i64::try_from(tiers.len()).unwrap_or(0)),
+    }
 }
 
 impl Changes {
     /// Row `i` changed by the player to `want`.
     fn hold(&mut self, i: usize, want: i64) {
-        self.held.insert(i, want);
+        self.held.retain(|&(row, _)| row != i);
+        self.held.push((i, want));
     }
 
-    /// The edits to make now for the held changes, none while earlier ones are out: those are done once none is queued
-    /// (`busy`) and the counts were read twice more, so that the later read began after the last of them.
+    /// Whether row `i` has a change not edited yet.
+    fn holds(&self, i: usize) -> bool {
+        self.held.iter().any(|&(row, _)| row == i)
+    }
+
+    /// Whether row `i` has a change not edited yet, or one whose edits are out: either stands until the game has it.
+    fn stands(&self, i: usize) -> bool {
+        self.holds(i) || self.out.is_some_and(|out| out.row == i)
+    }
+
+    /// The edits to make now for the oldest held change, none while the one before is out. That one is done once none
+    /// of its edits is queued (`busy`), the counts were read twice more (the later read began after the last edit), and
+    /// they show its row as asked, or changed and the same at two reads in a row (the game made less or more: a bag's
+    /// most), or [`EXPIRY`] reads passed (the game turned it down). `read` counts the counts' reads.
     fn edits(&mut self, data: &DebugData, counts: &[Option<i32>], read: u64, busy: bool) -> Vec<i32> {
-        if let Some(at) = self.out {
+        if let Some(out) = self.out.as_mut() {
             if busy {
-                self.out = Some(read);
+                out.at = read;
+                out.seen = None;
                 return Vec::new();
             }
-            if read < at.saturating_add(2) {
+            let row = data.rows.get(out.row);
+            let now = row.and_then(|row| row.value(data, counts, i64::from(AMOUNT_MOST)));
+            let still = out.seen.is_some_and(|(r, v)| r < read && v == now);
+            if read > out.at && out.seen.is_none_or(|(r, _)| r < read) {
+                out.seen = Some((read, now));
+            }
+            if read < out.at.saturating_add(2) {
                 return Vec::new();
+            }
+            let shown = now == Some(out.want);
+            let changed = still && now.is_some() && now != out.was;
+            if !shown && !changed {
+                if read < out.at.saturating_add(EXPIRY) {
+                    return Vec::new();
+                }
+                host_sys::log::info(&format!(
+                    "cheats: {} asked {} not in the game's counts after {EXPIRY} reads: the next change goes",
+                    row.map_or("?", |r| r.key.as_str()),
+                    out.want
+                ));
             }
             self.out = None;
         }
-        let held = std::mem::take(&mut self.held);
-        let codes: Vec<i32> = held
-            .into_iter()
-            .filter_map(|(i, want)| Some(data.rows.get(i)?.actions(data, counts, want)))
-            .flatten()
-            .collect();
-        if !codes.is_empty() {
-            self.out = Some(read);
+        // (the oldest change's edits; a row the counts show as asked already has none, and the next is looked at)
+        while !self.held.is_empty() {
+            let (i, want) = self.held.remove(0);
+            let Some(row) = data.rows.get(i) else { continue };
+            let codes = row.actions(data, counts, want);
+            if !codes.is_empty() {
+                let was = row.value(data, counts, i64::from(AMOUNT_MOST));
+                self.out = Some(Out { at: read, row: i, want: asked(data, row, want), was, seen: None });
+                return codes;
+            }
         }
-        codes
+        Vec::new()
     }
 }
 
@@ -522,8 +588,8 @@ impl CheatsMod {
         self.send_changes();
         let busy = game_core::debug::queued_actions() > 0;
         for (i, (row, follow)) in data.rows.iter().zip(&mut self.inventory).enumerate() {
-            // (a held change stands until its edits are made)
-            if self.changes.held.contains_key(&i) {
+            // (a change held or out stands until the game has it)
+            if self.changes.stands(i) {
                 continue;
             }
             let most = *follow.most.get_or_insert_with(|| Self::most(cx, &row.key));
@@ -579,11 +645,11 @@ impl CheatsMod {
     fn send_changes(&mut self) {
         let inventory = game_core::travel::inventory();
         let busy = game_core::debug::queued_actions() > 0;
-        let sent: Vec<usize> = self.changes.held.keys().copied().collect();
+        let sent: Vec<usize> = self.changes.held.iter().map(|&(i, _)| i).collect();
         let codes = self.changes.edits(debug_tab::data(), &inventory.counts, inventory.read, busy);
         // (each row sent keeps the player's value while the game takes it, from now)
         let now = host_sys::time::now_ns();
-        for i in sent.into_iter().filter(|i| !self.changes.held.contains_key(i)) {
+        for i in sent.into_iter().filter(|&i| !self.changes.holds(i)) {
             if let Some(follow) = self.inventory.get_mut(i)
                 && let Some(want) = follow.shown
             {

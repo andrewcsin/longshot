@@ -514,6 +514,19 @@ class ShotStaging(unittest.TestCase):
             want.write_bytes(b"previous")
             self.assertIsNone(m.take_pair(str(staged), str(root / "missing.png"), str(want)))
             self.assertEqual(want.read_bytes(), b"previous")
+            self.assertEqual(list(root.iterdir()), [want])
+
+    def test_a_pair_cleans_staging_when_its_destination_folder_is_unavailable(self):
+        m = client_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            staged = root / "annotated.png"
+            scene = root / "scene.png"
+            blocker = root / "file"
+            for path in (staged, scene, blocker):
+                path.write_bytes(b"existing")
+            self.assertIsNone(m.take_pair(str(staged), str(scene), str(blocker / "requested.png")))
+            self.assertEqual(list(root.iterdir()), [blocker])
 
     def test_a_confined_game_writes_the_shot_a_session_asks_for(self):
         # (the fake game writes a shot only in its user folder's temp/, as the sandbox lets it: without the staging the

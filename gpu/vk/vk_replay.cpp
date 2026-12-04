@@ -4827,7 +4827,7 @@ void gpu_hang_watch_start() {
     }).detach();
 }
 
-static bool write_png_file(const char* path, const uint8_t* rgba, uint32_t w, uint32_t h, std::string* complete) {
+static bool write_png_file(const char* path, const uint8_t* rgba, uint32_t w, uint32_t h, std::filesystem::path* complete) {
     auto failed = [path](const char* phase, unsigned error = 0) {
         static std::atomic<unsigned> reported{0};
         if (reported.fetch_add(1, std::memory_order_relaxed) < 8)
@@ -4869,10 +4869,17 @@ static bool write_png_file(const char* path, const uint8_t* rgba, uint32_t w, ui
         // Encode before opening a file; only a completed private temporary replaces the destination.
         static std::atomic<uint64_t> next{0};
         std::string temporary;
+        std::filesystem::path staged;
         FILE* f = nullptr;
         for (int attempt = 0; attempt < 128; attempt++) {
             temporary = std::string(path) + ".part." + std::to_string(next.fetch_add(1, std::memory_order_relaxed));
+            // A paired bridge request carries UTF-8 even when this process's narrow CRT does not.
+            if (complete) staged = std::filesystem::path(std::u8string(temporary.begin(), temporary.end()));
+#ifdef _WIN32
+            f = complete ? _wfopen(staged.c_str(), L"wbx") : fopen(temporary.c_str(), "wbx");
+#else
             f = fopen(temporary.c_str(), "wbx");
+#endif
             if (f || errno != EEXIST) break;
         }
         if (!f) return failed("open", errno);
@@ -4907,7 +4914,7 @@ static bool write_png_file(const char* path, const uint8_t* rgba, uint32_t w, ui
             ok = false;
         }
         if (ok && complete) {
-            *complete = std::move(temporary);
+            *complete = std::move(staged);
             return true;
         }
         if (ok) {
@@ -4921,7 +4928,12 @@ static bool write_png_file(const char* path, const uint8_t* rgba, uint32_t w, ui
 #endif
         }
         if (!ok) {
-            if (remove(temporary.c_str()) != 0) failed("temporary cleanup", errno);
+#ifdef _WIN32
+            const int removed = complete ? _wremove(staged.c_str()) : remove(temporary.c_str());
+#else
+            const int removed = remove(temporary.c_str());
+#endif
+            if (removed != 0) failed("temporary cleanup", errno);
             return failed(phase, error);
         }
         return true;
@@ -5355,7 +5367,7 @@ static std::string shot_utf8(const std::filesystem::path& path) {
 // publication was unavailable. scene names only a file created by this call.
 static int write_shot_pair(const std::string& path, const uint8_t* annotated, const uint8_t* clean,
                            uint32_t w, uint32_t h, std::string& scene) {
-    const auto primary = std::filesystem::u8path(path);
+    const auto primary = std::filesystem::path(std::u8string(path.begin(), path.end()));
     const auto folder = primary.parent_path();
     const std::string stem = shot_utf8(primary.stem());
     std::string prefix = "ls-scene-";
@@ -5365,14 +5377,15 @@ static int write_shot_pair(const std::string& path, const uint8_t* annotated, co
     }
 
     struct CompletePng {
-        std::string temporary;
-        ~CompletePng() { if (!temporary.empty()) std::remove(temporary.c_str()); }
+        std::filesystem::path temporary;
+        ~CompletePng() {
+            std::error_code error;
+            if (!temporary.empty()) std::filesystem::remove(temporary, error);
+        }
     } clean_png, marked_png;
     const auto seed = shot_utf8(folder / "ls-scene");
     if (!write_png_file(seed.c_str(), clean, w, h, &clean_png.temporary) ||
         !write_png_file(path.c_str(), annotated, w, h, &marked_png.temporary)) return 0;
-    const auto staged = std::filesystem::u8path(clean_png.temporary);
-    const auto marked = std::filesystem::u8path(marked_png.temporary);
     static const uint64_t serial = (uint64_t)std::chrono::system_clock::now().time_since_epoch().count();
     static std::atomic<uint64_t> next{0};
     int status = 0;
@@ -5382,16 +5395,17 @@ static int write_shot_pair(const std::string& path, const uint8_t* annotated, co
                       (unsigned long long)next.fetch_add(1, std::memory_order_relaxed));
         const auto destination = folder / (prefix + suffix);
         auto clean_path = shot_utf8(destination);
-        const auto result = shot_publish::no_replace(staged, destination);
+        const auto result = shot_publish::no_replace(clean_png.temporary, destination);
         if (result == shot_publish::Result::occupied) continue;
         if (result == shot_publish::Result::unsupported) status = -1;
         if (result != shot_publish::Result::published) break;
-        const auto primary_result = shot_publish::no_replace(marked, primary);
+        const auto primary_result = shot_publish::no_replace(marked_png.temporary, primary);
         if (primary_result == shot_publish::Result::published) {
             scene = std::move(clean_path);
             status = 1;
         } else {
-            std::remove(clean_path.c_str());
+            std::error_code error;
+            std::filesystem::remove(destination, error);
             if (primary_result == shot_publish::Result::unsupported) status = -1;
         }
         break;

@@ -135,19 +135,28 @@ def staged_scene_at(path, staged, name):
 
 def take_pair(staged, scene, want):
     """Take both files through the same regular-file and size checks as one shot."""
-    folder = Path(want).parent
-    folder.mkdir(parents=True, exist_ok=True)
-    private = Path(tempfile.mkdtemp(prefix="scene-", dir=folder))
-    clean = private / "scene.png"
+    private = None
+    taken = False
     try:
-        if take_shot(scene, str(clean)) and take_shot(staged, want, exclusive=True):
-            return str(clean)
+        folder = Path(want).parent
+        folder.mkdir(parents=True, exist_ok=True)
+        private = Path(tempfile.mkdtemp(prefix="scene-", dir=folder))
+        clean = private / "scene.png"
+        taken = take_shot(scene, str(clean)) and take_shot(staged, want, exclusive=True)
+        return str(clean) if taken else None
     except OSError:
-        pass
-    with contextlib.suppress(OSError):
-        clean.unlink(missing_ok=True)
-        private.rmdir()
-    return None
+        return None
+    finally:
+        if not taken:
+            for path in (staged, scene):
+                with contextlib.suppress(OSError):
+                    os.unlink(path)
+            if private is not None:
+                for name in ("scene.png", "scene.png.part"):
+                    with contextlib.suppress(OSError):
+                        (private / name).unlink(missing_ok=True)
+                with contextlib.suppress(OSError):
+                    private.rmdir()
 
 
 def take_shot(stage, want, *, exclusive=False):

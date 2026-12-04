@@ -1353,7 +1353,7 @@ std::atomic<bool> cap_shutting_down{false};     // (set under cap_free_mu when t
 std::mutex cap_free_mu;   // (the submitting threads take buffers from cap_free, the replay gives them back)
 // The worker owns its reservation until it has published or discarded its buffer.
 int cap_prewarm_busy = 0;   // (cap_free_mu, also the class flags and reserved bytes)
-bool cap_prewarm_class_busy[4]{};
+bool cap_prewarm_class_busy[5]{};
 uint64_t cap_reserved_bytes = 0;
 #ifndef _WIN32
 std::condition_variable cap_workers_done;
@@ -1537,7 +1537,7 @@ void cap_exit_note() {
     cap_workers_done.wait(lk, [] { return cap_prewarm_busy == 0; });
 #endif
 }
-int cap_prewarm_index(uint64_t size) { return size <= (32ull << 20) ? 0 : size <= (64ull << 20) ? 1 : size <= (128ull << 20) ? 2 : size <= (192ull << 20) ? 3 : -1; }
+int cap_prewarm_index(uint64_t size) { return size <= (32ull << 20) ? 0 : size <= (64ull << 20) ? 1 : size <= (128ull << 20) ? 2 : size <= (192ull << 20) ? 3 : size <= (256ull << 20) ? 4 : -1; }
 void cap_spare_make(uint64_t size, int index) {
     VkBuffer b = VK_NULL_HANDLE;
     VmaAllocation a = nullptr;
@@ -1564,7 +1564,7 @@ void cap_spare_make(uint64_t size, int index) {
 void cap_prewarm_class(uint64_t size) {
     const int index = cap_prewarm_index(size);
     if (index < 0 || cap_shutting_down.load() || linux_pressure_shortfall()) return;
-    static const uint64_t kCls[4] = {32, 64, 128, 192};
+    static const uint64_t kCls[5] = {32, 64, 128, 192, 256};
     const uint64_t cls = kCls[index];
     const uint64_t bytes = cls << 20;
     for (const FreeBuf& f : cap_free)
@@ -1614,7 +1614,17 @@ bool cap_buf_get(uint64_t need, VkBuffer& buffer, VmaAllocation& alloc, void*& m
     map = nullptr;
     // Retirements can add a suitable spare while the driver is allocating.
     if (create_buffer_cached(size, cap_usage(), buffer, alloc, &map,
-                             size >= (16ull << 20) && !env_on("RX_VK_CAP_BLOCKS"))) return true;
+                             size >= (16ull << 20) && !env_on("RX_VK_CAP_BLOCKS"))) {
+        // (longshot) no spare of its class was there: one is made ahead for the next capture of this size. The 256 MB class is made
+        // only so, once a capture has needed it: on a Steam Machine a scene load's capture took a fresh 222 MB one, its pages faulting
+        // in on the capture's copy, while a session that never loads such a scene keeps no 256 MB spare. Within the spares' limits
+        // (cap_prewarm_class: 768 MB, 12 buffers, none under memory pressure)
+        if (wanted >= (32ull << 20)) {
+            std::lock_guard lk(cap_free_mu);
+            cap_prewarm_class(wanted);
+        }
+        return true;
+    }
     if (take_spare(true)) return true;
     if (size == need) return false;
     size = need;

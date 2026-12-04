@@ -89,6 +89,14 @@ int main() {
     assert(cap_buf_size(16*MB) == 16*MB);
     budget = UINT64_MAX;
     assert(cap_buf_get(16*MB+1, b, a, m, size) && size == 32*MB);
+    // no spare of its class: the buffer is made at once, and one of the class made ahead for the next (the 256 MB one too)
+    cap_free.clear();
+    cap_free_bytes = 0;
+    warm.clear();
+    assert(cap_buf_get(200*MB, b, a, m, size) && size == 256*MB);
+    assert(std::count(warm.begin(), warm.end(), 256*MB) == 1);
+    warm.clear();
+    assert(cap_buf_get(8*MB, b, a, m, size) && size == 8*MB && warm.empty());   // (under 32 MB: none made ahead)
 
 }
 """
@@ -118,7 +126,7 @@ std::atomic<bool> cap_shutting_down{false};
 std::atomic<uint64_t> shortfall{0};
 uint64_t cap_reserved_bytes, cap_free_bytes;
 int cap_prewarm_busy;
-bool cap_prewarm_class_busy[4], entered, finish;
+bool cap_prewarm_class_busy[5], entered, finish;
 std::atomic<unsigned> destroyed{0};
 static uint64_t cap_spare_max() { return 64*MB; }
 static uint64_t linux_pressure_shortfall() { return shortfall.load(); }
@@ -139,6 +147,7 @@ static bool create_buffer_cached(uint64_t, unsigned, VkBuffer& b, VmaAllocation&
         "void cap_buf_free(", "void cap_exit_note(", "int cap_prewarm_index(",
         "void cap_spare_make(", "void cap_prewarm_class(")) + r"""
 int main() {
+    assert(cap_prewarm_index(192*MB) == 3 && cap_prewarm_index(256*MB) == 4 && cap_prewarm_index(256*MB+1) == -1);
     {
         std::lock_guard lk(cap_free_mu);
         cap_prewarm_class(64*MB);

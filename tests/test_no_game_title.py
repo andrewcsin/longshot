@@ -29,6 +29,8 @@ ALLOWED_FILES = {
                                               "drops the colon the game shows)",
     "game/mods/cheats/mod.toml": "the cheats' item and song names, as the game shows them to the player",
     "game/mods/cheats/debug.json": "the Debug tools' item and song names, as the game shows them to the player",
+    "game/mods/progress/data/catalogue.tsv": "the Progress catalogue's lines: the story's characters, items and songs as "
+                                             "the game shows them to the player, and the game's own flag names",
     "docs/user/images/guide/manifest.json": "the guide shots' sources: each file's path and hash at a past revision",
 }
 
@@ -44,7 +46,9 @@ ALLOWED_SPANS = re.compile("|".join((
     r"NV_USen_Custom_" + _Z + r"\w*",  # the game's voice files' names
     r"Item_\w*" + _Z + r"\w*",        # the game's item keys
     _Z.lower() + r"sLullaby",           # the song's name in the Mod API (playSong, the songs' enum): the game's
-    _Z + r"'s Lullaby",                # that song as the game names it
+    r"(?i:" + _Z + r"'s lullaby|berceuse de " + _Z + r")",   # that song as the game names it, in English and French
+                                                             # (Progress's needs say it in either, in any case)
+    r"\|" + _O.lower() + r" of time\|",   # the item, one of the names Progress's needs rules match (view.ts ADULT_HAS)
     _Z + r" \(Outfits\)",              # a mod's own name, in a contributed pipeline list's settings
     r"GONE\((?:HOS|RX_VK)_O{2}T\w*",  # switches gone: kept so a player who still sets one is told
     r"`HOS_O{2}T_[A-Z_*]*`",          # those switches in switches.md's list of the gone ones, by the names players set

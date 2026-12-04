@@ -554,7 +554,7 @@ const cost = (d: string): string => /(\d+ (?:rubis|rupees))/.exec(d)?.[1] ?? "";
 /** The detail to its first ':', ';' or '(' */
 const firstClause = (d: string): string => d.split(/[:;(]/)[0].trimEnd();
 
-/** What an adult has already, the story's way to the Master Sword (the three stones, the Ocarina of Time and its song):
+/** What an adult has already, the story's way to the Master Sword (the three stones, the second ocarina and its song):
  *  what a line's needs need not say beside its age */
 const ADULT_HAS = new RegExp("^(ocarina|fairy ocarina|ocarina of time|ocarina des fées|ocarina du temps|song of time|" +
   "chant du temps|zelda's lullaby|berceuse de zelda|saria's song|chant de saria|kokiri sword|épée kokiri|deku shield|" +

@@ -9,7 +9,7 @@
 //             separate denorm modes, handle tables, native matrix multiply)
 //   [2..3]    the texture answers' seed
 //   [4..7]    shared memory bytes (as the control section gives it: not bounded by the renderer)
-//   [8..13]   workgroup size, 3 x u16 (max(1, n), as Env::WorkgroupSize)
+//   [8..13]   workgroup size, 3 x u16 (max(1, n), as Env::WorkgroupSize; capped as parse_code caps it unless byte 1 has 0x80)
 //   [14..15]  local memory bytes (bounded at 64 KiB, as parse_code)
 //   [16..27]  mesh registers, 3 x u32 (task and mesh)
 //   [28..107] the 0x50-byte program header (graphics stages; zeros for compute)
@@ -34,6 +34,7 @@
 #include <map>
 #include <spirv-tools/libspirv.hpp>
 #endif
+#include "../../gpu/vk/record_bounds.h"   // (compute_caps, as parse_code applies it)
 #include "shader_recompiler/backend/bindings.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/environment.h"
@@ -82,6 +83,12 @@ public:
         }
         shared = r.u32(4);
         for (int i = 0; i < 3; i++) wg[i] = std::max<uint32_t>(1, r.u16(8 + 2 * i));
+        // (as vk_shader.cpp's parse_code: the workgroup and shared memory at a device's limits, record_bounds.h compute_caps;
+        // here a common desktop GPU's. Byte 1's 0x80 leaves them raw, for TranslateProgram's own refusal)
+        if (!(r.u8(1) & 0x80)) {
+            const uint32_t wmax[3] = {1024, 1024, 64};
+            mkwvk::compute_caps(wg.data(), shared, wmax, 1024, 48u << 10);
+        }
         seed = r.u16(2);
         for (int i = 0; i < 16; i++) c1[i] = r.u32(kC1At + 4 * i);
         is_proprietary_driver = true;

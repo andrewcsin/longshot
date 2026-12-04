@@ -1433,7 +1433,7 @@ static int rec_add(uint8_t *block, uint64_t after) {   /* (rec_lock) */
 static int submit_serve(rp_rd *in, int run, int with_queue) {
     const uint64_t n = rp_rd_u64(in), queue = rp_rd_u64(in);
     if (n > REC_SUBMIT_MAX) in->bad = 1;
-    uint64_t offs[64], *offp = n <= 64 ? offs : (uint64_t *)malloc((size_t)(n ? n : 1) * 8);
+    uint64_t offs[64], *offp = in->bad || n <= 64 ? offs : (uint64_t *)malloc((size_t)n * 8);   /* (sized once n is bounded) */
     if (!offp) return RP_E_SYS;
     for (uint64_t i = 0; i < n && !in->bad; i++) offp[i] = rp_rd_u64(in);
     int st = rp_rd_done(in) || (!with_queue && queue) ? RP_E_CHECK : 0;

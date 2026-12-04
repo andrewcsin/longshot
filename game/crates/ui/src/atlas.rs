@@ -696,6 +696,57 @@ mod tests {
     }
 
     #[test]
+    fn faux_bold_moves_a_glyphs_contours_out_when_its_contours_together_wind_the_other_way() {
+        // (two contours wound clockwise, as TrueType's outer ones: a square, a long bar above it; read as one polygon,
+        // the jumps between them wind it the other way, +1584 against the contours' -32 and -320)
+        let contours: [[(f32, f32); 4]; 2] =
+            [[(0.0, 0.0), (0.0, 4.0), (4.0, 4.0), (4.0, 0.0)], [(40.0, 44.0), (40.0, 40.0), (0.0, 40.0), (0.0, 44.0)]];
+        let mut o = Outline::default();
+        for c in &contours {
+            o.move_to(c[0].0, c[0].1);
+            for &(x, y) in &c[1..] {
+                o.line_to(x, y);
+            }
+            o.close();
+        }
+        o.embolden(1.0);
+        let size = |ps: &[Point]| {
+            let (x0, x1) = ps.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.x), b.max(p.x)));
+            let (y0, y1) = ps.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)));
+            (x1 - x0, y1 - y0)
+        };
+        for (n, (c, ps)) in contours.iter().zip(o.points.chunks(4)).enumerate() {
+            let was = size(&c.map(|(x, y)| Point::new(x, y)));
+            let now = size(ps);
+            assert!(now.0 > was.0 && now.1 > was.1, "contour {n} grows (moved out): {was:?} -> {now:?}");
+        }
+    }
+
+    #[test]
+    fn faux_bold_grows_a_glyph_and_shrinks_its_hole_whichever_contour_comes_first() {
+        // (a hole wound counter-clockwise, +32, before its outer contour wound clockwise, -200: the glyph's winding
+        //  is theirs together, -168, not the first's)
+        let contours: [[(f32, f32); 4]; 2] =
+            [[(3.0, 3.0), (7.0, 3.0), (7.0, 7.0), (3.0, 7.0)], [(0.0, 0.0), (0.0, 10.0), (10.0, 10.0), (10.0, 0.0)]];
+        let mut o = Outline::default();
+        for c in &contours {
+            o.move_to(c[0].0, c[0].1);
+            for &(x, y) in &c[1..] {
+                o.line_to(x, y);
+            }
+            o.close();
+        }
+        o.embolden(1.0);
+        let width = |ps: &[Point]| {
+            let (x0, x1) = ps.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.x), b.max(p.x)));
+            x1 - x0
+        };
+        let (hole, outer) = (width(&o.points[..4]), width(&o.points[4..]));
+        assert!(hole < 4.0, "the hole shrinks: {hole}");
+        assert!(outer > 10.0, "the glyph grows: {outer}");
+    }
+
+    #[test]
     fn a_space_has_no_pixels_and_no_place() {
         let f = libertinus();
         let mut a = Atlas::new();

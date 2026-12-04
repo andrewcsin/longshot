@@ -12143,8 +12143,12 @@ static void route_publish(upscale_route::Route route, bool known, const Texture*
 }
 thread_local Texture* stub_picture = nullptr;   // (upscale_stub's output, when it is the scene's format: framegen_hud_before)
 thread_local Texture* stub_input = nullptr;     // (and its input, for the Sharpness row's depth)
+// (HOS_FRAME_SKIP_TAIL: upscale_stub drew the scene into the picture with a temporal upscaler or FSR 3.1, in place of an upscale
+// network that did not translate here: the gameplay upscale, as upscale_program tells the ones that did)
+thread_local bool stub_scene_upscale = false;
 bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
     stub_picture = stub_input = nullptr;
+    stub_scene_upscale = false;
     nvn_tex out{}, in{};
     uint64_t out_area = 0, in_area = 0, in_h = 0, out_h = 0;
     uint64_t img_gpu[32]{}, tex_gpu[128]{};
@@ -12203,7 +12207,7 @@ bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
         temporal_world_depth(cmd, false, src, dst, 0);
     }
     if ((temporal_wanted() || temporal_off() || fsr3_inputs::wanted()) && temporal_rejected_network(cmd, key, src, &in, dst, &out))
-        return true;
+        return stub_scene_upscale = true;
     VkFormatProperties fs{}, fd{};
     vkGetPhysicalDeviceFormatProperties(dev.physical, src->format, &fs);
     vkGetPhysicalDeviceFormatProperties(dev.physical, dst->format, &fd);
@@ -14779,6 +14783,16 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                                (force_stub && cp->stages[0].info.uses_cooperative_matrix &&
                                 (force_stub >= 2 || !gameplay_network(cp->key))));
     if ((!cp || cp->failed || slow_network) && upscale_stub(cmd, s, compute_code_key(s))) {
+        // (HOS_FRAME_SKIP_TAIL: the gameplay upscale drawn here, on a GPU where its network did not translate (no cooperative
+        // matrices: RDNA 2 and older), is the upscale the frame limiter's part ends before, as the dispatch below notes its own.
+        // Without it the row never applied there: every frame "no upscale")
+        if (stub_scene_upscale && s.has_prog) test_wait::upscale_seen.store(1, std::memory_order_relaxed);   // TEST latediag3: as below
+        if (stub_scene_upscale && s.has_prog && skip_tail_on()) {
+            skip_tail_note_upscale(s.prog.serial, s.prog.sd[0].data);
+            static bool said;
+            if (!said) said = true, logf("vk: Skip Upscaler Wait: the gameplay upscale is network %016llx's stand-in (it did not translate here)",
+                                         (unsigned long long)compute_code_key(s));
+        }
         // (a gameplay upscale's picture, as the dispatch below copies its own: frame generation's HUD mark)
         if (stub_picture)
             finish_upscale_picture(cmd, stub_picture, 0, stub_input, temporal_colour_pair(stub_picture->format, stub_picture->format));

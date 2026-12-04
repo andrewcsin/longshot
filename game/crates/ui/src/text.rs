@@ -80,6 +80,26 @@ const SYSTEM_FONTS: &[(&[[u8; 4]], &[&str])] = &[
     ),
 ];
 
+/// The fallbacks for some scripts: in `locale` (none: the scripts' default), the system's font `files` in the order
+/// they are tried.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Fallback {
+    scripts: &'static [[u8; 4]],
+    locale: Option<&'static str>,
+    files: Vec<&'static str>,
+}
+
+/// The fallbacks [`SYSTEM_FONTS`] gives, `there` saying which of its paths can be read: each script's first file.
+fn fallback_plan(there: &dyn Fn(&str) -> bool) -> Vec<Fallback> {
+    SYSTEM_FONTS
+        .iter()
+        .filter_map(|(scripts, paths)| {
+            let first = paths.iter().copied().find(|p| there(p))?;
+            Some(Fallback { scripts, locale: None, files: vec![first] })
+        })
+        .collect()
+}
+
 /// A path of [`SYSTEM_FONTS`] for this system: `%WINDIR%` expanded on Windows, none of those elsewhere.
 fn expand(path: &str) -> Option<String> {
     match path.strip_prefix("%WINDIR%") {
@@ -212,27 +232,35 @@ impl Fonts {
             return;
         }
         self.system_read = true;
-        let mut read: Vec<(String, Vec<FamilyId>)> = Vec::new();
-        for (scripts, paths) in SYSTEM_FONTS {
-            let mut ids = None;
-            for p in paths.iter().copied().filter_map(expand) {
-                if let Some((_, have)) = read.iter().find(|(q, _)| *q == p) {
-                    ids = Some(have.clone());
-                    break;
-                }
-                if let Ok(bytes) = std::fs::read(&p) {
-                    let got = self.add(bytes);
-                    if !got.is_empty() {
-                        read.push((p, got.clone()));
-                        ids = Some(got);
-                        break;
-                    }
+        let there = |p: &str| expand(p).is_some_and(|p| std::path::Path::new(&p).is_file());
+        let file = |p: &str| expand(p).and_then(|p| std::fs::read(p).ok()).map(|b| Blob::new(Arc::new(b)));
+        self.fallbacks_from(&there, &file);
+    }
+
+    /// The system's fonts of [`fallback_plan`] (`there`: which paths can be read) read by `file` and set as their
+    /// scripts' fallbacks.
+    fn fallbacks_from(&mut self, there: &dyn Fn(&str) -> bool, file: &dyn Fn(&str) -> Option<Blob<u8>>) {
+        let mut read: Vec<(&str, Vec<FamilyId>)> = Vec::new();
+        for fb in fallback_plan(there) {
+            let mut ids = Vec::new();
+            for f in &fb.files {
+                if let Some((_, have)) = read.iter().find(|(q, _)| q == f) {
+                    ids.extend(have.iter().copied());
+                } else if let Some(blob) = file(f) {
+                    let got = self.register(blob);
+                    ids.extend(got.iter().copied());
+                    read.push((f, got));
                 }
             }
-            if let Some(ids) = ids {
-                for s in *scripts {
-                    self.fcx.collection.append_fallbacks(Script::from_bytes(*s), ids.iter().copied());
-                }
+            if ids.is_empty() {
+                continue;
+            }
+            for s in fb.scripts {
+                let script = Script::from_bytes(*s);
+                match fb.locale {
+                    None => self.fcx.collection.append_fallbacks(script, ids.iter().copied()),
+                    Some(l) => self.fcx.collection.append_fallbacks((script, l), ids.iter().copied()),
+                };
             }
         }
     }
@@ -1031,6 +1059,7 @@ impl Measurer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use parley::fontique::FallbackKey;
 
     fn fonts() -> Fonts {
         let mut f = Fonts::new();
@@ -1101,6 +1130,72 @@ mod tests {
             assert!(!missing, "CJK shaped by the system's font: {cjk:?}");
             assert!(!cjk.iter().any(|n| n == "Atkinson Hyperlegible Next" || n == "Libertinus Sans"), "{cjk:?}");
         }
+    }
+
+    /// The files tried first for `script` in `locale` (none: its default), by the plan.
+    fn first(plan: &[Fallback], script: &[u8; 4], locale: Option<&str>) -> Option<&'static str> {
+        plan.iter().find(|f| f.scripts.contains(script) && f.locale == locale).and_then(|f| f.files.first().copied())
+    }
+
+    #[test]
+    fn each_cjk_script_and_language_is_drawn_by_its_own_windows_font_first_the_others_after_it() {
+        // (#3075: Windows' Japanese Yu Gothic was the one font every CJK script had, read first and alone, so the
+        //  Simplified Chinese menu's letters Yu Gothic lacks were boxes, and Korean's every letter)
+        let plan = fallback_plan(&|p| p.starts_with("%WINDIR%"));
+        let windows = |name: &str| format!("%WINDIR%\\Fonts\\{name}");
+        let is = |got: Option<&str>, name: &str| got.is_some_and(|g| g == windows(name));
+        assert!(is(first(&plan, b"Hang", None), "malgun.ttf"), "Hangul: Malgun Gothic: {plan:#?}");
+        assert!(is(first(&plan, b"Hira", None), "YuGothM.ttc"), "Kana: Yu Gothic: {plan:#?}");
+        assert!(is(first(&plan, b"Hani", None), "msyh.ttc"), "Han, by default (zh-CN): Microsoft YaHei: {plan:#?}");
+        assert!(is(first(&plan, b"Hani", Some("ja")), "YuGothM.ttc"), "Han in Japanese: {plan:#?}");
+        assert!(is(first(&plan, b"Hani", Some("ko")), "malgun.ttf"), "Han in Korean: {plan:#?}");
+        assert!(is(first(&plan, b"Hani", Some("zh-TW")), "msjh.ttc"), "Han in Traditional Chinese: {plan:#?}");
+        // (a letter the first lacks is looked up in the others)
+        for f in plan.iter().filter(|f| f.scripts.iter().any(|s| matches!(s, b"Hani" | b"Hira" | b"Hang"))) {
+            for name in ["YuGothM.ttc", "msyh.ttc", "msjh.ttc", "malgun.ttf"] {
+                assert!(f.files.iter().any(|g| *g == windows(name)), "{name} in {f:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_system_fonts_are_fallbacks_only_and_han_takes_its_language_s_first() {
+        // (#3075: stand-ins for Windows' fonts, Atkinson for Microsoft YaHei and Libertinus Serif (not built in) for
+        //  Yu Gothic: a font in every text's family list is tried before any fallback, whatever the text's language)
+        const SERIF: &[u8] = include_bytes!("../../../../third_party/fonts/libertinus/LibertinusSerif-Semibold.ttf");
+        let mut f = fonts();
+        let before = f.families().to_vec();
+        let there = |p: &str| p.ends_with("msyh.ttc") || p.ends_with("YuGothM.ttc");
+        let file = |p: &str| {
+            let bytes: &'static [u8] = match p {
+                _ if p.ends_with("msyh.ttc") => ATKINSON,
+                _ if p.ends_with("YuGothM.ttc") => SERIF,
+                _ => return None,
+            };
+            Some(Blob::new(Arc::new(bytes)))
+        };
+        f.fallbacks_from(&there, &file);
+        assert_eq!(f.families(), before, "the system's fonts are not in every text's family list");
+        let mut first = |key: FallbackKey| {
+            let id = f.fcx.collection.fallback_families(key).next();
+            id.and_then(|id| f.fcx.collection.family_name(id).map(str::to_owned)).unwrap_or_default()
+        };
+        let (han, kana) = (Script::from_bytes(*b"Hani"), Script::from_bytes(*b"Hira"));
+        assert_eq!(first(FallbackKey::new(han, None)), "Atkinson Hyperlegible Next", "Han: Microsoft YaHei's");
+        assert!(first((han, "ja").into()).starts_with("Libertinus Serif"), "Han in Japanese: Yu Gothic's");
+        assert!(first(FallbackKey::new(kana, None)).starts_with("Libertinus Serif"), "Kana: Yu Gothic's");
+    }
+
+    #[test]
+    fn a_linux_cjk_font_serves_every_cjk_script_alone() {
+        let noto = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc";
+        let plan = fallback_plan(&|p| p == noto);
+        for script in [b"Hani", b"Hira", b"Hang"] {
+            assert_eq!(first(&plan, script, None), Some(noto), "{script:?}: {plan:#?}");
+        }
+        // (in every language: the one file, read once)
+        let cjk = plan.iter().filter(|f| f.scripts.iter().any(|s| matches!(s, b"Hani" | b"Hira" | b"Hang")));
+        assert!(cjk.clone().count() > 0 && cjk.clone().all(|f| f.files == [noto]), "{plan:#?}");
     }
 
     #[test]

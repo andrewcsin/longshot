@@ -26,6 +26,10 @@ the test's own, with stand-ins for the buffers and the GPU's progress:
     current part (not submitted: the GPU has not read its table), has its fix dropped (its table's counts 0) before the page is
     copied again, and the summary line's two counters (st_lf_part_waits, st_lf_part_fell) tell which way a read went.
 
+  - RX_VK_LATE_BY_PART (run on and at 0): a late page whose newest write-back's part is done by the recordings' timeline
+    now gets no fix and is copied again from guest memory; a part not done, not on the timeline, no timeline, or a write in
+    place not done keep it as before; a page found late at the replay and merged from the capture's view keeps its fix.
+
 late_fix_emit is read as text: a full_barrier(up) comes right before the fix's dispatch is bound (no command of the
 upload command buffer between them), as it can run several times in one recording, with shadow_sync_copy writing the
 shadows it reads in between.
@@ -176,6 +180,15 @@ int vk_part_wait(uint64_t part, uint64_t) {
     return part_wait_result;
 }
 bool late_fix_pipe_ready() { return late_fix_pipe.tried = true; }   // (its pipeline made)
+// (RX_VK_LATE_BY_PART: the recordings' timeline (0: not known, the rule says nothing) and each part's place on it)
+uint64_t parts_reached_now = 0;
+std::map<uint64_t, uint64_t> part_places;
+uint64_t vk_parts_reached() { return parts_reached_now; }
+uint64_t vk_part_seq(uint64_t part) {
+    const auto it = part_places.find(part);
+    return it == part_places.end() ? 0 : it->second;
+}
+@BYPART@
 // (the write-back's forget: vk_memory.cpp's lists of the pages the CPU wrote, and the shadows' bytes)
 std::mutex shadow_written_mu;
 std::vector<uint32_t> shadow_written_pages, shadow_written_collected_list, shadow_written_by_replay;
@@ -211,6 +224,7 @@ void reset() {
     st_lf_cpu_reads = 0, st_lfx = LateStats{}, shadow_forgotten_last.clear(), shadow_synced.clear();
     shadow_written_pages.clear(), shadow_written_collected_list.clear(), shadow_written_by_replay.clear(), shadow_written_all = false;
     mem_rec_value = mem_completed = 0;
+    parts_reached_now = 0, part_places.clear();
 }
 Capture cap(std::vector<uint32_t> pages, uint64_t late_done = 0) {   // (every page copied and late)
     Capture c;
@@ -682,6 +696,44 @@ int main() {
         CHECK(is_known(pg) && is_known(pg + 2) && !is_known(pg + 1) && !is_known(pg + 3));
         CHECK(st_lfx.sync_known == 2 && st_lfx.sync_left_unknown == 3 && shadow_synced.empty());
     }
+    // (t) RX_VK_LATE_BY_PART (run on and =0): a late page whose newest write-back's part is done by the recordings' timeline
+    // now gets no fix, though its submission (11) is not done by D (9): the copy again from guest memory holds the
+    // write-back's words. With the switch at 0, a fix as before. Part 1 (note's) has place 40 on the timeline
+    reset();
+    note(WB_DIFF, pg, 11);
+    {
+        const bool on = late_by_part_on();
+        const size_t done_fixes = on ? 0 : 1;            // (the fixes a page whose part is done gets)
+        Capture c = cap({(uint32_t)pg});
+        build(c, 9);
+        filled(pg, 5);
+        part_places[1] = 40;
+        parts_reached_now = 39;                           // (part 1 not done: a fix, as before)
+        CHECK(build(c, 9) && late_fixes.size() == 1);
+        late_fixes.clear(), late_pages.clear();
+        parts_reached_now = 40;                           // (part 1 done)
+        CHECK(build(c, 9) && late_fixes.size() == done_fixes && late_pages.size() == done_fixes);
+        CHECK(copied_pages.size() == 1 && copied_pages[0] == pg);   // (copied again from guest memory either way)
+        late_fixes.clear(), late_pages.clear();
+        part_places.erase(1);                             // (part 1 not on the timeline: not submitted yet, or older than kept)
+        CHECK(build(c, 9) && late_fixes.size() == 1);
+        late_fixes.clear(), late_pages.clear();
+        part_places[1] = 40, parts_reached_now = 0;       // (no timeline: RX_VK_PER_QUEUE_FENCES=0)
+        CHECK(build(c, 9) && late_fixes.size() == 1);
+        late_fixes.clear(), late_pages.clear();
+        parts_reached_now = 40;
+        in_place(pg, 10), note(WB_DIFF, pg, 11);          // (written in place by a submission not done by D: it waits, as (c))
+        CHECK(!build(c, 9) && fell(6) == 1);
+        in_place(pg, 8), note(WB_DIFF, pg, 11);           // (in place before D: the part decides again)
+        CHECK(build(c, 9) && late_fixes.size() == done_fixes);
+        late_fixes.clear(), late_pages.clear();
+        // (a page found late only at the replay and merged from the capture's own view (late_new) is not judged by now: its
+        // copy is not made again, so it keeps its fix)
+        Capture merged = cap({(uint32_t)pg}, 9);
+        merged.late_new = {0};
+        completed_now = 9, copied_pages.clear(), flushes = 0;
+        CHECK(late_fix_build(merged) && late_fixes.size() == 1 && copied_pages.empty());
+    }
     CHECK(st_cw_fast.mismatches == 0);
     std::puts("PASS: late_fix_build's fixes and waits, its stamp blocks, snapshots, their ranges and slots, and a CPU read of a fixed late page");
 }
@@ -709,6 +761,9 @@ def main():
                .replace('@SECTION@', section(text, "// ---- the late pages' fix (longshot, 2026-11-13) ----", 'bool late_fix_pipe_ready() {'))
                .replace('@CAPTURE@', block(text, 'struct Capture {'))
                .replace('@BUILD@', block(text, 'bool late_fix_build(Capture& c) {'))
+               # (RX_VK_LATE_BY_PART: the switch and the page's question, over the pure rule in late_replay.h)
+               .replace('@BYPART@', '#include "gpu/vk/late_replay.h"\n' + block(text, 'bool late_by_part_on() {')
+                        + block(text, 'bool late_landed_by_part(uint64_t page, uint64_t done, uint64_t reached) {'))
                .replace('@SHADOWS_FREED@', block(text, 'void late_fix_shadows_freed() {'))
                .replace('@CPUREAD@', section(text, 'constexpr uint64_t kPartWaitGuard', 'void late_fix_cpu_read(')
                         + block(text, 'void late_fix_cpu_read(uint32_t page, VkBuffer buffer, uint8_t* slot) {'))
@@ -716,7 +771,7 @@ def main():
                # (the part a read is noted in: the recording's)
                .replace('@RECPART@', section(text, 'uint64_t rec_part() {', 'void note_in_place_read(')))
     env = {k: v for k, v in os.environ.items()
-           if k != 'RX_VK_LATE_FIX'}
+           if k not in ('RX_VK_LATE_FIX', 'RX_VK_LATE_BY_PART')}
     # (these cases count a late page's own stamp block; the rest of its pool's, made ahead by default, are
     # tests/test_late_stamps_ahead.py's)
     env['RX_VK_LATE_STAMPS_AHEAD'] = '0'
@@ -728,6 +783,7 @@ def main():
                        check=True)
         for mode in '012':
             subprocess.run([str(exe)], check=True, env={**env, 'CW_MODE': mode}, timeout=60)
+        subprocess.run([str(exe)], check=True, env={**env, 'RX_VK_LATE_BY_PART': '0'}, timeout=60)   # (case (t) off)
 
 
 if __name__ == '__main__':

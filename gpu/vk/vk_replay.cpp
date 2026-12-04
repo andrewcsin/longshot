@@ -5359,10 +5359,15 @@ static int write_shot_pair(const std::string& path, const uint8_t* annotated, co
         prefix += stem.substr(5) + "-";
     }
 
-    std::string part;
+    struct CompletePng {
+        std::string temporary;
+        ~CompletePng() { if (!temporary.empty()) std::remove(temporary.c_str()); }
+    } clean_png, marked_png;
     const auto seed = shot_utf8(folder / "ls-scene");
-    if (!write_png_file(seed.c_str(), clean, w, h, &part)) return 0;
-    const auto staged = std::filesystem::u8path(part);
+    if (!write_png_file(seed.c_str(), clean, w, h, &clean_png.temporary) ||
+        !write_png_file(path.c_str(), annotated, w, h, &marked_png.temporary)) return 0;
+    const auto staged = std::filesystem::u8path(clean_png.temporary);
+    const auto marked = std::filesystem::u8path(marked_png.temporary);
     static const uint64_t serial = (uint64_t)std::chrono::system_clock::now().time_since_epoch().count();
     static std::atomic<uint64_t> next{0};
     int status = 0;
@@ -5371,21 +5376,21 @@ static int write_shot_pair(const std::string& path, const uint8_t* annotated, co
         std::snprintf(suffix, sizeof suffix, "%016llx%016llx.png", (unsigned long long)serial,
                       (unsigned long long)next.fetch_add(1, std::memory_order_relaxed));
         const auto destination = folder / (prefix + suffix);
+        auto clean_path = shot_utf8(destination);
         const auto result = shot_publish::no_replace(staged, destination);
         if (result == shot_publish::Result::occupied) continue;
         if (result == shot_publish::Result::unsupported) status = -1;
         if (result != shot_publish::Result::published) break;
-        if (write_png(path.c_str(), annotated, w, h)) {
-            scene = shot_utf8(destination);
+        const auto primary_result = shot_publish::no_replace(marked, primary);
+        if (primary_result == shot_publish::Result::published) {
+            scene = std::move(clean_path);
             status = 1;
         } else {
-            std::error_code error;
-            std::filesystem::remove(destination, error);
+            std::remove(clean_path.c_str());
+            if (primary_result == shot_publish::Result::unsupported) status = -1;
         }
         break;
     }
-    std::error_code error;
-    std::filesystem::remove(staged, error);
     return status;
 }
 
@@ -5475,23 +5480,31 @@ bool shot_ask_init(uint32_t w, uint32_t h, bool pair) {
         destroy_image(image, image_alloc);
         return false;
     }
+    VkImageView image_view = VK_NULL_HANDLE;
+    VkBuffer annotated = VK_NULL_HANDLE;
+    VmaAllocation annotated_alloc = nullptr;
+    void* annotated_map = nullptr;
     if (pair) {
         VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         view.image = image;
         view.viewType = VK_IMAGE_VIEW_TYPE_2D;
         view.format = ci.format;
         view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        if (vkCreateImageView(dev.device, &view, nullptr, &ask_view) != VK_SUCCESS ||
-            !create_buffer((uint64_t)w * h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, ask_annotated,
-                           ask_annotated_alloc, &ask_annotated_map)) {
-            if (ask_view) vkDestroyImageView(dev.device, ask_view, nullptr);
-            ask_view = VK_NULL_HANDLE;
+        if (vkCreateImageView(dev.device, &view, nullptr, &image_view) != VK_SUCCESS) {
+            destroy_buffer(buf, buf_alloc);
+            destroy_image(image, image_alloc);
+            return false;
+        }
+        if (!create_buffer((uint64_t)w * h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, annotated,
+                           annotated_alloc, &annotated_map)) {
+            vkDestroyImageView(dev.device, image_view, nullptr);
             destroy_buffer(buf, buf_alloc);
             destroy_image(image, image_alloc);
             return false;
         }
     }
     ask_image = image, ask_image_alloc = image_alloc, ask_buf = buf, ask_buf_alloc = buf_alloc, ask_map = map;
+    ask_view = image_view, ask_annotated = annotated, ask_annotated_alloc = annotated_alloc, ask_annotated_map = annotated_map;
     ask_w = w, ask_h = h;
     return true;
 }

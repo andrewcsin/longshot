@@ -490,6 +490,20 @@ class ShotStaging(unittest.TestCase):
             self.assertFalse(staged.exists())
             self.assertFalse(scene.exists())
 
+    def test_a_second_pair_cannot_replace_the_first_primary(self):
+        m = client_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            want = root / "requested.png"
+            want.write_bytes(b"first annotated")
+            staged = root / "staged.png"
+            staged.write_bytes(b"second annotated")
+            scene = root / "scene.png"
+            scene.write_bytes(b"second clean")
+            self.assertIsNone(m.take_pair(str(staged), str(scene), str(want)))
+            self.assertEqual(want.read_bytes(), b"first annotated")
+            self.assertEqual(list(root.iterdir()), [want])
+
     def test_an_incomplete_pair_keeps_the_previous_primary(self):
         m = client_module()
         with tempfile.TemporaryDirectory() as tmp:

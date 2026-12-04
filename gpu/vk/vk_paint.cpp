@@ -1065,10 +1065,10 @@ int ring_next = 0;
 
 /// list drawn on cmd inside a w x h render pass of format: its vertices and indices into the next buffer of the ring, their
 /// colours made the target's
-void draw(VkCommandBuffer cmd, const List& list, uint32_t w, uint32_t h, VkFormat format, Colours& colours) {
-    if (!list.IdxBuffer.Size || !list.VtxBuffer.Size) return;
+bool draw(VkCommandBuffer cmd, const List& list, uint32_t w, uint32_t h, VkFormat format, Colours& colours) {
+    if (!list.IdxBuffer.Size || !list.VtxBuffer.Size) return false;
     VkPipeline pipe = pipeline_for(format, false);
-    if (!pipe) return;
+    if (!pipe) return false;
     Ring& r = ring[ring_next];
     ring_next = (ring_next + 1) % kRing;
     const uint64_t vbytes = (uint64_t)list.VtxBuffer.Size * sizeof(Vertex), ibytes = (uint64_t)list.IdxBuffer.Size * 4;
@@ -1084,8 +1084,10 @@ void draw(VkCommandBuffer cmd, const List& list, uint32_t w, uint32_t h, VkForma
         }
         r = Ring{};
         const uint64_t want = std::max<uint64_t>((vbytes + ibytes) * 3 / 2, 256u << 10);
-        if (!create_buffer(want, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT, true, r.buf, r.alloc, &r.map))
-            return void(r = Ring{});
+        if (!create_buffer(want, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT, true, r.buf, r.alloc, &r.map)) {
+            r = Ring{};
+            return false;
+        }
         r.size = want;
     }
     Vertex* vout = (Vertex*)r.map;
@@ -1106,6 +1108,7 @@ void draw(VkCommandBuffer cmd, const List& list, uint32_t w, uint32_t h, VkForma
     vkCmdPushConstants(cmd, pipe_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof pc, pc);
     VkDescriptorSet bound = VK_NULL_HANDLE;
     VkPipeline bound_pipe = pipe;
+    bool drew = false;
     for (int i = 0; i < list.CmdBuffer.Size; i++) {
         const Cmd& c = list.CmdBuffer[i];
         if (!c.ElemCount) continue;
@@ -1126,7 +1129,9 @@ void draw(VkCommandBuffer cmd, const List& list, uint32_t w, uint32_t h, VkForma
         if (tex->set != bound)
             bound = tex->set, vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, 0, 1, &bound, 0, nullptr);
         vkCmdDrawIndexed(cmd, c.ElemCount, 1, c.IdxOffset, 0, 0);
+        drew = true;
     }
+    return drew;
 }
 
 bool init() {
@@ -1321,12 +1326,12 @@ static bool record_target(VkCommandBuffer cmd, VkImage image, VkImageView view, 
     ri.colorAttachmentCount = 1;
     ri.pColorAttachments = &ca;
     vkCmdBeginRendering(cmd, &ri);
-    draw(cmd, frame, w, h, format, colours);
+    const bool drew = draw(cmd, frame, w, h, format, colours);
     vkCmdEndRendering(cmd);
     layout(cmd, image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
            VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
-    return true;
+    return drew;
 }
 
 void record_to(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h, int mode) {

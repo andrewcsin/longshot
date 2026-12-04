@@ -1116,6 +1116,25 @@ bool ui_hosted() {
     return false;
 }
 
+void ui_draw_capture(paint::List* dl, uint32_t w, uint32_t h) {
+    const MkwUiFrame* f = usable() ? frame : nullptr;
+    if (!dl || !f || !f->width || !f->height || !w || !h) return;
+    const float source_w = (float)f->width, source_h = (float)f->height;
+    const float scale = std::min(w / source_w, h / source_h);
+    const Vec2 offset((w - source_w * scale) * 0.5f, (h - source_h * scale) * 0.5f);
+    const int v0 = dl->VtxBuffer.Size, c0 = dl->CmdBuffer.Size, g0 = dl->Gradients.Size;
+    dl->PushClipRect({0.0f, 0.0f}, {source_w, source_h}, false);
+    ui_draw(dl);
+    dl->PopClipRect();
+    transform_since(dl, v0, c0, {0.0f, 0.0f}, offset, scale, 1.0f);
+    for (int i = g0; i < dl->Gradients.Size; i++) {
+        auto& g = dl->Gradients[i];
+        if (!g.shadow) continue;
+        for (int slot = 0; slot < 3; slot++) g.outer[slot] *= scale;
+        for (float& radius : g.radii) radius *= scale;
+    }
+}
+
 void ui_draw_hosted(paint::List* dl) {
     const MkwUiFrame* f = usable() && dl ? frame : nullptr;
     for (uint32_t i = 0; f && f->roots && i < f->nroots; i++)

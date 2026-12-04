@@ -1713,7 +1713,7 @@ static void draw_test_context(ui::Ctx& c) {
 bool menu_record_test_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h) {
     if (!menu_test_hud() || startup_on.load(std::memory_order_acquire) || !ui::begin(w, h)) return false;
     ui::Ctx c = ui_ctx(w, h);
-    if (ui_shown()) ui_draw(c.d);
+    if (ui_shown()) ui_draw_capture(c.d, w, h);
     draw_test_context(c);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);
     return ui::record_capture(cmd, image, view, w, h, fx_output_ran_of("system/colour-vision") ? menu_colour_vision_mode() : 0);

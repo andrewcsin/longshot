@@ -140,7 +140,7 @@ def take_pair(staged, scene, want):
     private = Path(tempfile.mkdtemp(prefix="scene-", dir=folder))
     clean = private / "scene.png"
     try:
-        if take_shot(scene, str(clean)) and take_shot(staged, want):
+        if take_shot(scene, str(clean)) and take_shot(staged, want, exclusive=True):
             return str(clean)
     except OSError:
         pass
@@ -150,7 +150,7 @@ def take_pair(staged, scene, want):
     return None
 
 
-def take_shot(stage, want):
+def take_shot(stage, want, *, exclusive=False):
     """The staged shot moved to `want`, the path the caller asked for: read through no link (the game can write the
     folder, so it could put one there), a plain file of at most SHOT_MAX bytes, written whole at `want` (.part, then a
     rename), the staged file removed either way. False when there was nothing to take. The builder's `mod shot`
@@ -179,13 +179,29 @@ def take_shot(stage, want):
         folder = os.path.dirname(os.path.abspath(want))
         if folder:
             os.makedirs(folder, exist_ok=True)
-        part = want + ".part"
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(part)   # (one a cut write left; a link there is taken away, never followed)
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-        with os.fdopen(os.open(part, flags, 0o644), "wb") as out:
-            out.write(data)
-        os.replace(part, want)
+        if exclusive:
+            # A second caller using the same local destination must never replace the annotated half of an earlier pair.
+            part = None
+            try:
+                with tempfile.NamedTemporaryFile(dir=folder, prefix=".shot-", delete=False) as out:
+                    part = out.name
+                    out.write(data)
+                if WINDOWS:
+                    os.rename(part, want)
+                else:
+                    os.link(part, want)
+            finally:
+                if part:
+                    with contextlib.suppress(OSError):
+                        os.unlink(part)
+        else:
+            part = want + ".part"
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(part)   # (one a cut write left; a link there is taken away, never followed)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+            with os.fdopen(os.open(part, flags, 0o644), "wb") as out:
+                out.write(data)
+            os.replace(part, want)
         return True
     finally:
         if fd is not None:

@@ -30,4 +30,3 @@ int main(int argc, char** argv) {
     assert(no_replace(staged, folder / "missing.png") == Result::failed);
     assert(!std::filesystem::exists(folder / "missing.png"));
 }
-

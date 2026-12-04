@@ -34,7 +34,7 @@ def main():
 #include <string>
 #include <vector>
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
-bool can_make = true;
+bool can_make = true, can_draw = true;
 void logf(const char*, ...) {}
 std::string calls;
 struct Texture { int id; };
@@ -51,9 +51,12 @@ VkFormat pipeline_format = VK_FORMAT_B8G8R8A8_UNORM;
 struct Colours { int mode = 0; bool hdr = false; float white = 200; };
 void reap(bool) { calls += "r"; }
 // (the colours as the target wants them: L linear for an sRGB image, H HDR10's; then the list drawn)
-void draw(VkCommandBuffer, const List&, uint32_t, uint32_t, VkFormat, Colours& c) {
+bool draw(VkCommandBuffer, const List&, uint32_t, uint32_t, VkFormat format, Colours& c) {
+    if (format == VK_FORMAT_R8G8B8A8_UNORM) calls += "S";
     calls += srgb_target ? "L" : c.hdr ? "H" : "";
+    if (!can_draw) return false;
     calls += "D";
+    return true;
 }
 std::vector<VkImageMemoryBarrier2> barriers;
 void vkCmdPipelineBarrier2(VkCommandBuffer, const VkDependencyInfo* d) {
@@ -73,7 +76,7 @@ void vkCmdEndRendering(VkCommandBuffer) { calls += "]"; }
 """ + src[src.index("struct Offscreen {"):src.index("void draw_offscreen(")] + r"""
 // (the frame's offscreen list: none asked for here)
 void draw_offscreen(VkCommandBuffer, const Offscreen&, Colours&) { calls += "O"; }
-""" + block(src, "void layout(VkCommandBuffer cmd,") + "\n" + block(src, "static bool record_target(VkCommandBuffer cmd,") + "\n" + block(src, "void record_to(VkCommandBuffer cmd,") + "\n" + block(src, "void record(VkCommandBuffer cmd,") + r"""
+""" + block(src, "void layout(VkCommandBuffer cmd,") + "\n" + block(src, "static bool record_target(VkCommandBuffer cmd,") + "\n" + block(src, "void record_to(VkCommandBuffer cmd,") + "\n" + block(src, "bool record_capture(VkCommandBuffer cmd,") + "\n" + block(src, "void record(VkCommandBuffer cmd,") + r"""
 int main() {
     VkCommandBuffer cmd = (VkCommandBuffer)0x10;
     dev.swap_images = {(VkImage)0x100, (VkImage)0x101, (VkImage)0x102};
@@ -108,6 +111,13 @@ int main() {
     calls.clear(), barriers.clear(), srgb_target = false, dev.hdr = true;
     record(cmd, 0, 640, 360, 0);
     CHECK(calls == "rUUB[HD]B");
+    calls.clear(), barriers.clear();
+    CHECK(record_capture(cmd, (VkImage)0x100, (VkImageView)0x200, 640, 360, 0));
+    CHECK(calls == "rUUB[SD]B");
+    calls.clear(), barriers.clear(), can_draw = false;
+    CHECK(!record_capture(cmd, (VkImage)0x100, (VkImageView)0x200, 640, 360, 0));
+    CHECK(calls == "rUUB[S]B");
+    can_draw = true;
     dev.hdr = false;
     // (an image with no view, or past the views: nothing recorded on it)
     calls.clear(), barriers.clear();

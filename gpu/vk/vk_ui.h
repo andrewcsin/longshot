@@ -27,6 +27,7 @@ void ui_drop_untaken_keys();
 bool ui_shown();
 /// The frame taken drawn into dl (the painter's frame list, menu_record: over the game, under the menu), its textures' changes taken first. Call it every present the frame was taken, so no change is missed
 void ui_draw(paint::List* dl);
+void ui_draw_capture(paint::List* dl, uint32_t w, uint32_t h);
 /// Headless: the size the shots are drawn at (menu_record_image), which the UI is laid out for from the next tick
 void ui_shot_size(uint32_t w, uint32_t h);
 /// The Insert menu's draw: the page it hosts, mod's settings page (surface 1) or debug page (2) laid into rect (pixels:

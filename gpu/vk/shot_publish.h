@@ -44,4 +44,3 @@ inline Result no_replace(const std::filesystem::path& source, const std::filesys
 }
 
 }   // namespace mkwvk::shot_publish
-

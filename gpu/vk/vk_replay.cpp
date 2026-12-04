@@ -4640,6 +4640,16 @@ int invalidate_quick(uint64_t gpu, uint64_t size) {
                                        !texture_gpu_written_ever(gpu, size) &&
                                        !memory_writeback_ever(host->gpu_guest(gpu), size)));
     if (kept) memory_note_cpu_read(host->gpu_guest(gpu), size);
+    else if (on) {   // (why it went the slow way: one line a reason, the first time)
+        static std::atomic<uint32_t> told{0};
+        const int why = !(gpu < kFollowed && size <= kFollowed - gpu) ? 0 : tex_pages_any(gpu, size) ? 1
+                        : texture_gpu_written_ever(gpu, size) ? 2 : !host->gpu_guest(gpu) ? 3 : 4;
+        static const char* const kWhy[] = {"past 512 GB", "a live texture's storage", "a texture the GPU wrote",
+                                           "no guest address", "a page written back"};
+        if (!(told.fetch_or(1u << why) & (1u << why)))
+            logf("vk: invalidate_quick %#llx +%#llx went the slow way: %s (once a reason)", (unsigned long long)gpu,
+                 (unsigned long long)size, kWhy[why]);
+    }
     inv_count(kept);
     return kept;
 }

@@ -239,17 +239,36 @@ static int qmark_any(const uint64_t *bits, uint64_t first, uint64_t last) {
 static const uint64_t *g_qmarks;   /* the three copies, RP_QMARKS_OFF */
 
 /* 1: answered here, nothing to wait for (as the renderer would say); 0: not known here */
-static int quick_here(uint64_t gpu, uint64_t size) {
-    if (!g_state || !g_qmarks || !__atomic_load_n(&g_state->quick_local, __ATOMIC_ACQUIRE)) return 0;
-    if (!size) return 1;
-    if (gpu >= TP_FOLLOWED || size > TP_FOLLOWED - gpu || tp_any(gpu, size)) return 0;
+/* Why the game could not answer (RPQ_*): logged once a reason (rp: ... asks the renderer) */
+enum { RPQ_OFF, RPQ_RANGE, RPQ_TEX, RPQ_GPU_WROTE, RPQ_NO_GUEST, RPQ_WB, RPQ_FOLLOWED, RPQ_N };
+static int quick_why(uint64_t gpu, uint64_t size) {
+    if (!g_state || !g_qmarks || !__atomic_load_n(&g_state->quick_local, __ATOMIC_ACQUIRE)) return RPQ_OFF;
+    if (!size) return -1;
+    if (gpu >= TP_FOLLOWED || size > TP_FOLLOWED - gpu) return RPQ_RANGE;
+    if (tp_any(gpu, size)) return RPQ_TEX;
     const uint64_t words = RP_QMARK_BYTES / 8;
-    if (qmark_any(g_qmarks + 2 * words, gpu >> 12, (gpu + size - 1) >> 12)) return 0;   /* (a texture the GPU wrote) */
-    if (!rp_g_host->gpu_guest) return 0;
+    if (qmark_any(g_qmarks + 2 * words, gpu >> 12, (gpu + size - 1) >> 12)) return RPQ_GPU_WROTE;
+    if (!rp_g_host->gpu_guest) return RPQ_NO_GUEST;
     const uint64_t g = rp_g_host->gpu_guest(gpu);
-    if (qmark_any(g_qmarks, g >> 12, (g + size - 1) >> 12)) return 0;           /* (written back) */
-    if (qmark_any(g_qmarks + words, g >> 12, (g + size - 1) >> 12)) return 0;   /* (a followed binding: its note) */
-    return 1;
+    if (!g) return RPQ_NO_GUEST;
+    if (qmark_any(g_qmarks, g >> 12, (g + size - 1) >> 12)) return RPQ_WB;
+    if (qmark_any(g_qmarks + words, g >> 12, (g + size - 1) >> 12)) return RPQ_FOLLOWED;
+    return -1;
+}
+static int quick_here(uint64_t gpu, uint64_t size) {
+    static const char *const why_text[RPQ_N] = {
+        "off (the renderer published no marks: mkwvk_marks_mirror said no)", "past 512 GB", "a live texture's storage",
+        "a texture the GPU wrote", "no guest address", "a page written back", "a followed binding's note"};
+    static uint32_t told;
+    const int why = quick_why(gpu, size);
+    if (why < 0) return 1;
+    if (!(__atomic_fetch_or(&told, 1u << why, __ATOMIC_RELAXED) & (1u << why))) {
+        char line[200];
+        snprintf(line, sizeof line, "rp: invalidate_quick %#llx +%#llx asks the renderer: %s (once a reason)",
+                 (unsigned long long)gpu, (unsigned long long)size, why_text[why]);
+        rpx_log_fn(line);
+    }
+    return 0;
 }
 int rpw_nvn_invalidate_quick(uint64_t gpu, uint64_t size) {
     return quick_here(gpu, size) ? 1 : rpx_nvn_invalidate_quick(gpu, size);
@@ -1226,6 +1245,11 @@ static int dec_init(void *user, rp_rd *in, rp_wr *out, int run) {
         uint8_t *q = (uint8_t *)r_arena + RP_QMARKS_OFF;
         const int ok = r_start->marks_mirror(q, q + RP_QMARK_BYTES, q + 2 * RP_QMARK_BYTES, RP_QMARK_BYTES);
         __atomic_store_n(&r_state->quick_local, (uint64_t)ok, __ATOMIC_RELEASE);
+        rpx_say("rp: invalidate_quick answered in the game: %s%s",
+                ok ? "yes" : "no (invalidate_quick off, or the write-back marks not kept: RX_VK_WB_LEARN_FAST=0)", "");
+    } else if (vk) {
+        rpx_say("rp: invalidate_quick answered in the game: no (%s%s)",
+                r_start->marks_mirror ? "no control arena" : "longshot_vk has no mkwvk_marks_mirror", "");
     }
     __atomic_store_n(&r_inited, 1, __ATOMIC_RELEASE);
     if (vk) __atomic_store_n(&r_state->serving, 1, __ATOMIC_RELEASE);

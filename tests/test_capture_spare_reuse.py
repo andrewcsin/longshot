@@ -20,6 +20,7 @@ def main():
     harness = r"""
 #include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <mutex>
@@ -40,6 +41,11 @@ static uint64_t linux_pressure_shortfall() { return shortfall; }
 static uint64_t cap_spare_max() { return budget; }
 static bool env_on(const char*) { return false; }
 static unsigned cap_usage() { return 1; }
+// (RX_VK_CAP_READY off: these checks are the buffers as before; tests/test_capture_buffers_ready.py runs it on)
+static bool cap_ready_on() { return false; }
+static void cap_pages_touch(const void*, uint64_t) {}
+static void cap_note_made(bool, uint64_t, double) {}
+static void cap_note_spare_taken() {}
 static bool create_buffer_cached(uint64_t, unsigned, VkBuffer& b, VmaAllocation& a, void** m, bool) {
     ++driver_allocations;
     if (refuse) return false;
@@ -137,6 +143,12 @@ static bool env_on(const char*) { return false; }
 static bool env_on_or(const char*, int) { return false; }   // (RX_VK_CAP_PREFAULT off: the fake buffers below have no pages to touch)
 static unsigned cap_usage() { return 1; }
 static void logf(const char*, ...) {}
+static bool cap_ready_on() { return false; }   // (RX_VK_CAP_READY off: the spares' places as before)
+static void cap_pages_touch(const void*, uint64_t) {}
+static void cap_note_made(bool, uint64_t, double) {}
+static void cap_note_let_go(uint64_t) {}
+static void* GetCurrentThread() { return nullptr; }
+static void SetThreadDescription(void*, const wchar_t*) {}
 static bool create_buffer_cached(uint64_t, unsigned, VkBuffer& b, VmaAllocation& a, void** m, bool) {
     std::unique_lock lk(gate);
     entered = true;
@@ -145,7 +157,7 @@ static bool create_buffer_cached(uint64_t, unsigned, VkBuffer& b, VmaAllocation&
     b = 2; a = *m = &gate; return true;
 }
 """ + "\n".join(block(source, marker) for marker in (
-        "void cap_buf_free(", "void cap_exit_note(", "int cap_prewarm_index(",
+        "bool cap_spare_place(", "void cap_buf_free(", "void cap_exit_note(", "int cap_prewarm_index(",
         "void cap_spare_make(", "void cap_prewarm_class(")) + r"""
 int main() {
     assert(cap_prewarm_index(192*MB) == 3 && cap_prewarm_index(256*MB) == 4 && cap_prewarm_index(256*MB+1) == -1);

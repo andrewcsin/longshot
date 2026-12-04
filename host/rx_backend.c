@@ -414,6 +414,10 @@ void hos_display_paste(void);   /* display.c, posix/display_sdl.c: the clipboard
 void hos_display_text_area(void);   /* (version 66, the same files: the input method's windows placed again, hos_text_area) */
 void hos_display_clipboard(void);   /* (version 66: the clipboard written, hos_clipboard_take) */
 void hos_display_cursor(uint32_t shape);   /* (version 88, the same files: the cursor's shape, MKW_UI_CURSOR_*) */
+/* (version 94, the same files: the pop-out system windows, MkwVkHost.popouts_able, popouts, popout_show) */
+int hos_display_popouts_able(void);
+int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVkPopout *got, uint32_t max);
+void hos_display_popout_show(uint64_t key, const void *bgra, uint32_t w, uint32_t h, uint32_t stride);
 enum { TEXT_QUEUE = 256 };
 /* Private queue tag, stripped before take_text returns. Clipboard delivery is
    asynchronous: a controller's explicit paste must survive Keyboard Auto/Off. */
@@ -702,6 +706,11 @@ static const MkwVkHost vk_host = {
     .game_reshade_presets = game_reshade_presets,   /* (version 90, longshot: the ReShade presets installed, game/game.h) */
     .game_reshade_release = game_reshade_release,
     .game_reshade_generation = game_reshade_generation,
+    .game_texture_replacements_generation = game_texture_replacements_generation,   /* (version 93, longshot: texture packs while the game runs) */
+    .popouts_able = hos_display_popouts_able,
+    .popouts = hos_display_popouts,
+    .popout_show = hos_display_popout_show,   /* (version 94, longshot: the pop-out windows, the same files) */
+    .game_fog_palette_next = game_fog_palette_next,   /* (version 95: fog palette load notifications, game/game.h) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */
@@ -1176,7 +1185,7 @@ int rx_control_shot(const char *path, int64_t after, void (*done)(void *ctx, int
 }
 int rx_control_shot_pair(const char *path, int64_t after,
                          void (*done)(void*, int64_t, int, const char*), void *ctx) {
-    return vk && vk->shot_pair ? vk->shot_pair(path, after, done, ctx) : 0;
+    return vk && vk->version >= 96 && vk->shot_pair ? vk->shot_pair(path, after, done, ctx) : 0;
 }
 /* The mods' screenshots (gfx.screenshot): each asked for is a ticket, its state in a ring of MOD_SHOTS words, the ticket
    times 4 plus its state (0 waiting, 1 written, 2 not written), which the renderer's writing thread sets when it is done.

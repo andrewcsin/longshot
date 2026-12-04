@@ -353,6 +353,12 @@ WIRED = {
     "HOS_NATIVE_OCC_RASTER": "game/crates/occ-raster/src/lib.rs",
     # (read at each nn::os::YieldThread; nothing is kept between two yields)
     "HOS_OS_YIELD": "host/hos_thread.c",
+    # (read at each present: the frame's step from its place in the display queue or from the call's time; the 5-frame mean
+    # takes either, and the display queue is kept the same way both)
+    "HOS_STEP_SHOWN": "host/nn_vi.c",
+    # (the renderer's, through MkwVkHost.ab_value: read at each present on the presenter thread; off, the line is let go
+    # (present_pace::due with no period) and starts again from the next present when back on)
+    "RX_VK_PRESENT_PACE": "gpu/vk/vk_replay.cpp",
     # (read at each recording's start: when off, gpu_buffer_bind skips the 8-entry pool-span cache, tex_desc_memo wipes
     # on reg_gen changes, and update_ubo_descriptors resolves every slot; flipping between recordings is safe because
     # gpu_bind_stamp moves on every submission and lazy slot-version checks still catch stale entries)
@@ -361,6 +367,9 @@ WIRED = {
     # one way whole: templates, push-constant dedup, pass target serials, and vertex state slice only skip redundant driver
     # work or redundant checks within a single recording and keep identical GPU state across recordings)
     "RX_VK_CMD_FAST": "gpu/vk/vk_draw.cpp",
+    # (read at each recording's start: 0 runs legacy draw/bind_descriptors/begin_pass; 1 runs lean inline guards and
+    # O(1) descriptor/pass fast paths; 2 (=check) validates parity against legacy results)
+    "RX_VK_DRAW_OVERHEAD_LEAN": "gpu/vk/vk_draw.cpp",
     # (the renderer's, through MkwVkHost.ab_value: read at each recording's start; each recording converts one way whole, the
     # ring's y and z words are 1 for every value (filled once, slots at 48 bytes): tests/test_mesh_conv.py flips it between
     # recordings)

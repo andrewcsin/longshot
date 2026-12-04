@@ -390,6 +390,9 @@ impl api::loader::LayersHost for HotLayers {
     fn dev_mode(&self) -> bool {
         dev_mode()
     }
+    fn threaded(&self) -> bool {
+        true // (a rebuild of a few hundred files takes long enough to be felt)
+    }
     fn stage(&self, loader: &mut Loader, id: &str) -> bool {
         let mut services = stage_services(&self.saves);
         let mut runner = script::ContentModules::new(script::NATIVES);
@@ -480,7 +483,7 @@ fn resolved(loader: &Loader, services: &Services) {
 pub fn frame(main: &MainThread, frame: u64) {
     let t = game_sites::cost::begin();
     // (a snapshot the game owes the renderer: before the mods' frame)
-    game_sites::cost_step!("settings_now", crate::settings_now::frame());
+    let fog_moved = game_sites::cost_step!("settings_now", crate::settings_now::frame());
     with(main, |main, rt| {
         let now = host_sys::time::now_ns();
         // (the frame's seconds as the game counts them, else the wall clock's, at most a tenth of a second)
@@ -493,11 +496,17 @@ pub fn frame(main: &MainThread, frame: u64) {
         game_sites::cost_step!("resolved", resolved(&rt.loader, &rt.services));
         game_sites::cost_step!("loader", rt.loader.frame(main, &mut rt.services, &mut rt.scripts));
         crate::reshade_presets::frame(&mut rt.loader);
+        if rt.loader.take_textures_changed() {
+            crate::textures::reload(rt.loader.texture_packs());
+        }
         crate::mod_tests::frame(main, rt);
         // (what inspect() reads, made only while a mod that may read it runs)
         if rt.services.inspect_wanted() {
             let view = game_sites::cost_step!("inspect", crate::inspect::view(&rt.loader, &rt.scripts));
             rt.services.inspect_set_view(view);
+        }
+        if fog_moved {
+            rt.services.refresh_menu_settings();
         }
         // (the workers' messages are delivered at the services' together step)
         game_sites::cost_step!("services", rt.services.frame(main, Phase::Acquire, frame, dt, &mut rt.scripts));

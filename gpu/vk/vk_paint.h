@@ -207,6 +207,9 @@ bool offscreen_drawn();
 void popout(uint64_t key, paint::List* list, uint32_t w, uint32_t h);
 /// The pictures read back since the last call, each to show (key, BGRA8 premultiplied, w, h, stride bytes)
 void popouts_collect(void (*show)(uint64_t key, const void* bgra, uint32_t w, uint32_t h, uint32_t stride));
+/// The present's fence, and notification that its previous submission finished before the fence is reset.
+void popouts_fence_done(VkFence fence);
+void popouts_fence(VkFence fence);
 /// key's image and read-back buffers let go (its system window closed)
 void popout_forget(uint64_t key);
 /// The frame's drawing over the window's image `index` (TRANSFER_DST_OPTIMAL before and after): new glyphs and textures

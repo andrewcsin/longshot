@@ -74,7 +74,7 @@ pub mod layout {
     /// RP_STATE_OFF
     pub const STATE_OFF: u64 = PAGE;
     /// sizeof(rp_state): the shared state (the counters, the marks' ring, the key presses)
-    pub const STATE_SIZE: u64 = 61752;
+    pub const STATE_SIZE: u64 = 61880;
     /// RP_STATE_PAGES
     pub const STATE_PAGES: u64 = 16;
     /// RP_MARKS
@@ -91,8 +91,14 @@ pub mod layout {
     pub const QMARK_BYTES: u64 = 1 << 24;
     /// RP_QMARKS_OFF
     pub const QMARKS_OFF: u64 = PAYLOAD_OFF + SLOTS * SLOT_PAYLOAD;
+    /// RP_PUB_OFF: what the renderer publishes for the game (capabilities, renderer_status)
+    pub const PUB_OFF: u64 = QMARKS_OFF + 3 * QMARK_BYTES;
+    /// RP_PUB_BYTES
+    pub const PUB_BYTES: u64 = 1 << 16;
+    /// RP_PUB_STATUS
+    pub const PUB_STATUS: u64 = 40960;
     /// RP_ARENA_SIZE
-    pub const SIZE: u64 = QMARKS_OFF + 3 * QMARK_BYTES;
+    pub const SIZE: u64 = PUB_OFF + PUB_BYTES;
     /// sizeof(rp_header)
     pub const HEADER_SIZE: u64 = 72;
     /// offsetof(rp_header, gone)
@@ -105,7 +111,7 @@ pub mod layout {
     /// rp_shared.h `rp_layout_hash`: FNV-1a over the layout's numbers, each as 8 little-endian bytes.
     #[must_use]
     pub fn hash() -> u64 {
-        let v: [u64; 44] = [
+        let v: [u64; 57] = [
             u64::from(MAGIC),
             u64::from(VERSION),
             PAGE,
@@ -150,6 +156,19 @@ pub mod layout {
             QMARKS_OFF,
             INPUT_OFF,
             INPUT_PAGES,
+            61752, // pub_seq
+            61760, // pub_want
+            61768, // caps_ret
+            61776, // status_ret
+            61784, // present_seq
+            61792, // mt_want
+            61800, // slept
+            61816, // mt
+            61848, // mt_ret
+            61856, // list_gen
+            PUB_OFF,
+            PUB_BYTES,
+            PUB_STATUS,
         ];
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         for x in v {
@@ -1152,10 +1171,10 @@ mod tests {
     #[test]
     fn the_layout_s_numbers() {
         // (rp_shared.h: the header's page, 16 of the shared state, 16 of the window's input, 128 slots of 128 bytes,
-        // 128 payloads of 64 KB, then invalidate_quick's three mark tables)
+        // 128 payloads of 64 KB, invalidate_quick's three mark tables, then the 64 KB of published values)
         assert_eq!(layout::INPUT_OFF, 4096 + 16 * 4096);
         assert_eq!(layout::PAYLOAD_OFF, 151552);
-        assert_eq!(layout::SIZE, 151552 + 128 * 65536 + 3 * (1 << 24));
+        assert_eq!(layout::SIZE, 151552 + 128 * 65536 + 3 * (1 << 24) + 65536);
         assert_eq!(layout::PAYLOAD_OFF % layout::PAGE, 0);
     }
 

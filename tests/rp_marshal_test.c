@@ -516,6 +516,26 @@ static int game_main(void *arena) {
     vk->nvn_event_signal(MAGIC_FENCE + 3, 0);   /* (the fake takes them and checks) */
     ok("key presses through the state page");
 
+    /* renderer_status and capabilities: the first asks cross, then they are read where the renderer publishes them */
+    {
+        LsRendererStatus st;
+        LsCapabilities caps;
+        CHECK(vk->renderer_status(&st) == 1 && st.memory_tier == 4, "renderer_status asked");
+        CHECK(vk->capabilities(&caps) == 1 && caps.vram_mb == 24576, "capabilities asked");
+        const struct timespec t = {0, 30000000};
+        nanosleep(&t, NULL);   /* (the publisher's: every 1 and 10 ms) */
+        const uint64_t a0 = rpx_counts[RP_OP_RENDERER_STATUS], b0 = rpx_counts[RP_OP_CAPABILITIES];
+        for (int i = 0; i < 100; i++) {
+            memset(&st, 0, sizeof st), memset(&caps, 0, sizeof caps);
+            CHECK(vk->renderer_status(&st) == 1 && st.memory_tier == 4, "renderer_status published");
+            CHECK(vk->capabilities(&caps) == 1 && caps.vram_mb == 24576 && caps.generation == 77, "capabilities published");
+        }
+        CHECK(rpx_counts[RP_OP_RENDERER_STATUS] == a0 && rpx_counts[RP_OP_CAPABILITIES] == b0,
+              "published values still crossed: %llu, %llu", (unsigned long long)(rpx_counts[RP_OP_RENDERER_STATUS] - a0),
+              (unsigned long long)(rpx_counts[RP_OP_CAPABILITIES] - b0));
+    }
+    ok("renderer_status and capabilities read in place once published");
+
     /* invalidate_quick answered here: from the game's own textures' storage and the renderer's marks' copies */
     {
         const uint64_t a = 0x2000000, b = 0x3000000, c = 0x3800000, d = 0x3c00000;   /* (guest = GPU below 512 GB) */
@@ -713,9 +733,17 @@ static void f_submit_q(const uint64_t *handles, int n, uint64_t queue) {
     fake_nvn_submit_q(handles, n, queue);
 }
 static void f_present(const nvn_tex *t, const int crop[4]) {
-    if (t || crop) {
-        fake_nvn_present(t, crop);
-        return;
+    if (t || crop) return;
+    {   /* the game's lists by their generations, published before the present: one crossing at most, then kept */
+        const uint64_t c0 = rpx_counts[RP_CB_GAME_POST_PASSES], s0 = rpx_counts[RP_CB_SLEPT_NS];
+        const GamePassList *a = rhost->game_post_passes(), *b = rhost->game_post_passes();
+        int64_t sl[2] = {-1, -1};
+        rhost->slept_ns(sl);
+        CHECK(a && a == b && a->generation == 2 && a->count == 1 && a->passes[0].id == 21, "the post passes kept");
+        CHECK(rpx_counts[RP_CB_GAME_POST_PASSES] - c0 <= 1, "the post passes crossed %llu times",
+              (unsigned long long)(rpx_counts[RP_CB_GAME_POST_PASSES] - c0));
+        CHECK(rpx_counts[RP_CB_SLEPT_NS] == s0 && sl[0] == 0 && sl[1] == 0, "slept_ns read in place");
+        ok("renderer: the present's lists kept by generation, slept_ns read in place");
     }
     uint16_t keys[2] = {0x20, 0x41};
     struct MkwUiInput in = {.version = MKW_UI_VERSION, .keys = keys, .nkeys = 2, .text = (const uint8_t *)"abc", .ntext = 3};
@@ -755,6 +783,19 @@ static void f_read_texels(const nvn_tex *t, unsigned level, unsigned layer0, con
     CHECK(conf_in_guest(dst), "read_texels into the guest buffer itself");
     conf_fill(dst, 32, 12);
 }
+static int f_status_calls, f_caps_calls;
+static int f_status(LsRendererStatus *o) {
+    __atomic_add_fetch(&f_status_calls, 1, __ATOMIC_RELAXED);
+    memset(o, 0, sizeof *o);
+    o->size = sizeof *o, o->layout = LS_CAPS_LAYOUT, o->memory_tier = 4;
+    return 1;
+}
+static int f_caps(LsCapabilities *o) {
+    __atomic_add_fetch(&f_caps_calls, 1, __ATOMIC_RELAXED);
+    memset(o, 0, sizeof *o);
+    o->size = sizeof *o, o->layout = LS_CAPS_LAYOUT, o->generation = 77, o->vram_mb = 24576;
+    return 1;
+}
 static int f_action(const LsRendererAction *a) {
     return a && a->kind == 3 && a->value == -4 && a->key && !strcmp(a->key, "dlss");
 }
@@ -769,6 +810,7 @@ static const MkwVkRenderer *f_init(const MkwVkHost *h) {
     rvk.shot = f_shot, rvk.output_trial_publish = f_trial_publish;
     rvk.nvn_write_texels = f_write_texels, rvk.nvn_read_texels = f_read_texels, rvk.renderer_action = f_action;
     rvk.option_set = f_option_set, rvk.describe = f_describe, rvk.nvn_invalidate_quick = f_quick;
+    rvk.renderer_status = f_status, rvk.capabilities = f_caps;
     /* (the settings mkwvk_init reads first) */
     const LsSettings *s = h->game_settings();
     CHECK(s && conf_same(s, sizeof *s, 2000 + (RP_CB_GAME_SETTINGS - RP_CB_LOG) + 200), "game_settings inside mkwvk_init");

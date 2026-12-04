@@ -1922,7 +1922,7 @@ void rp_gen_game_renderer(MkwVkRenderer *t) {
     t->nvn_wait = rpg_nvn_wait;
     t->wait_writebacks_reading = rpg_wait_writebacks_reading;
     t->nvn_finish = rpx_nvn_finish;
-    t->nvn_present = rpx_nvn_present;
+    t->nvn_present = rpw_nvn_present;
     t->nvn_register_texture = rpx_nvn_register_texture;
     t->nvn_register_sampler = rpx_nvn_register_sampler;
     t->nvn_texture_released = rpw_nvn_texture_released;
@@ -1950,8 +1950,8 @@ void rp_gen_game_renderer(MkwVkRenderer *t) {
     t->nvn_present_trial = rpx_nvn_present_trial;
     t->control_state = rpx_control_state;
     t->settings_apply = rpx_settings_apply;
-    t->capabilities = rpx_capabilities;
-    t->renderer_status = rpx_renderer_status;
+    t->capabilities = rpw_capabilities;
+    t->renderer_status = rpw_renderer_status;
     t->renderer_action = rpx_renderer_action;
     t->renderer_effects = rpx_renderer_effects;
     t->output_preview = rpx_output_preview;
@@ -4787,7 +4787,7 @@ void rp_gen_render_host(MkwVkHost *t) {
     t->log_flush = rpx_log_flush;
     t->prompt_face = rpx_prompt_face;
     t->wide_sides = rpx_wide_sides;
-    t->slept_ns = rpx_slept_ns;
+    t->slept_ns = rpw_slept_ns;
     t->fps_timing = rpx_fps_timing;
     t->prompts_live = rpw_prompts_live;
     t->screen_size = rpw_screen_size;
@@ -4798,7 +4798,7 @@ void rp_gen_render_host(MkwVkHost *t) {
     t->audio_output_select = rpx_audio_output_select;
     t->mic_test = rpx_mic_test;
     t->perf_info = rpx_perf_info;
-    t->main_thread_times = rpx_main_thread_times;
+    t->main_thread_times = rpw_main_thread_times;
     t->out_of_memory = rpx_out_of_memory;
     t->monitor_count = rpx_monitor_count;
     t->monitor_info = rpx_monitor_info;
@@ -4827,7 +4827,7 @@ void rp_gen_render_host(MkwVkHost *t) {
     t->game_setting_row = rpx_game_setting_row;
     t->game_setting_get = rpx_game_setting_get;
     t->game_setting_set = rpx_game_setting_set;
-    t->game_post_passes = rpx_game_post_passes;
+    t->game_post_passes = rpw_game_post_passes;
     t->builder_perf_send = rpx_builder_perf_send;
     t->builder_save_download = rpx_builder_save_download;
     t->builder_open = rpx_builder_open;
@@ -4835,7 +4835,7 @@ void rp_gen_render_host(MkwVkHost *t) {
     t->game_texture_replacement_image = rpr_game_texture_replacement_image;
     t->game_texture_replacement_free = rpr_game_texture_replacement_free;
     t->game_post_report = rpx_game_post_report;
-    t->game_world_draws = rpx_game_world_draws;
+    t->game_world_draws = rpw_game_world_draws;
     t->game_world_models = rpx_game_world_models;
     t->ui_present = rpx_ui_present;
     t->ui_theme = rpx_ui_theme;
@@ -4844,7 +4844,7 @@ void rp_gen_render_host(MkwVkHost *t) {
     t->text_compose = rpx_text_compose;
     t->text_area = rpx_text_area;
     t->clipboard_put = rpx_clipboard_put;
-    t->game_program_hooks = rpx_game_program_hooks;
+    t->game_program_hooks = rpw_game_program_hooks;
     t->game_programs_seen = rpx_game_programs_seen;
     t->scene_rgba16f = rpw_scene_rgba16f;
     t->game_settings_changed = rpx_game_settings_changed;

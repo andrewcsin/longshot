@@ -219,13 +219,20 @@ def locate(program, override, flag):
                        "emulator's nand\\user\\save): start the game there once and save" % (override, TITLE))
         return override, found
     if program is LONGSHOT:
-        played = one_profile(profile_saves(), flag, "saves in")
-        if played:
+        with_saves = profile_saves()
+        if with_saves:
+            played = one_profile(with_saves, flag, "saves in")   # (several: Fail, naming them)
             return played, find_saves(played)
+        if profile_saves(with_saves=False):
+            raise Fail("Longshot has a profile but no save in it yet: the launcher plays the profile, not the "
+                       "folder from before profiles. Play once and save, or pass %s <folder>." % flag)
     tried = folders(program)
     for d in tried:
         found = find_saves(d) if os.path.isdir(d) else {}
         if found:
+            if program is LONGSHOT:
+                print("note: using Longshot's save from before profiles (%s). A launcher that keeps its data in "
+                      "a folder of its own needs %s <profile>%ssaves." % (d, flag, os.sep))
             return d, found
     raise Fail("no %s save found (looked in %s): start the game in %s once and save, or pass %s <folder>"
                % (program.display, ", ".join(tried) or "no default folder", program.display, flag))
@@ -260,6 +267,8 @@ def new_save_folder(program, override):
         if played:
             return os.path.join(played, SAVE_DIR, USER_ID)
     root = override if override is not None else folders(program)[0]
+    if program is LONGSHOT and override is not None and os.path.basename(os.path.normpath(override)).lower() == "saves":
+        return os.path.join(root, SAVE_DIR, USER_ID)   # (a profile's saves folder, even before it has a save)
     if not WINDOWS or program is LONGSHOT and override is None:
         return os.path.join(root, SAVE_DIR, USER_ID)
     if not os.path.isdir(root):

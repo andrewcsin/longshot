@@ -325,7 +325,36 @@ class Copy(Case):
         (self.data / "longshot" / "profiles" / "default").mkdir(parents=True)
         code, out, err = self.run_main("import", "lichii")
         self.assertEqual(code, 0, err)
-        self.assertEqual(tree(self.profile_save().with_name(oot.USER_ID)), tree(self.li))
+        self.assertEqual(tree(self.profile_save().with_name(saves.USER_ID)), tree(self.li))
+
+    def test_export_does_not_use_the_pre_profile_save_when_a_profile_exists(self):
+        # (a profile exists but has no save yet: the launcher plays it, not the folder from before profiles, so
+        # export must not send that stale save)
+        (self.data / "longshot" / "profiles" / "default" / "saves").mkdir(parents=True)
+        before = tree(self.li)
+        code, out, err = self.run_main("export", "lichii")
+        self.assertNotEqual(code, 0)
+        self.assertIn("no save in it yet", out + err)
+        self.assertEqual(tree(self.li), before, "the pre-profile save was not exported")
+
+    def test_the_pre_profile_fallback_says_how_to_name_a_profile(self):
+        # (no profiles at all: Longshot still takes the save from before profiles, and says how to point at a
+        # launcher that keeps its data elsewhere)
+        before = tree(self.hs)
+        code, out, err = self.run_main("export", "lichii")
+        self.assertEqual(code, 0, err)
+        self.assertIn("--longshot", out + err)
+        self.assertEqual(tree(self.li), before)
+
+    def test_an_empty_profile_saves_folder_takes_save_not_user_save(self):
+        # (--longshot a profile's saves folder with no save yet: a new save goes to save/<id> there, where the
+        # game reads it, not the user/save/<id> of a game folder -- the wrong place on Windows)
+        saves_dir = self.tmp / "prof" / "saves"
+        saves_dir.mkdir(parents=True)
+        for win in (False, True):
+            with mock.patch.object(saves, "WINDOWS", win):
+                got = saves.new_save_folder(saves.LONGSHOT, str(saves_dir))
+            self.assertEqual(Path(got), saves_dir / "save" / saves.USER_ID, "WINDOWS=%s" % win)
 
     def test_saves_in_several_profiles_ask_which(self):
         for name in ("default", "speedrun"):

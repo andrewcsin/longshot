@@ -144,6 +144,93 @@ int main() {
             cmd.append("-I" + str(a.headers))
         subprocess.run(cmd + [str(cpp), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
+    check_capture_viewport(a.cxx)
+
+
+def check_capture_viewport(cxx):
+    ui = (ROOT / "gpu/vk/vk_ui.cpp").read_text(encoding="utf-8")
+    paint = (ROOT / "gpu/vk/vk_paint.cpp").read_text(encoding="utf-8")
+    code = r"""#include <algorithm>
+#include <cassert>
+#include <cstdint>
+#include <vector>
+namespace paint {
+using Col = uint32_t;
+constexpr Col kAlphaShift = 24, kAlphaMask = 0xff000000;
+struct Vec2 { float x, y; };
+struct Vec4 { float x, y, z, w; };
+struct Vertex { Vec2 pos, uv; Col col; };
+struct Texture {};
+struct Cmd { Vec4 ClipRect; Texture* tex; uint32_t IdxOffset, ElemCount; int gradient = -1; };
+template <class T> struct Buf {
+    std::vector<T> v;
+    int Size = 0;
+    void clear() { v.clear(); Size = 0; }
+    void push_back(const T& t) { v.push_back(t); ++Size; }
+    T& operator[](int n) { return v[n]; }
+};
+class List {
+    std::vector<Vec4> clips_;
+    std::vector<Texture*> texs_;
+    Vec4 full_{};
+    int gradient_ = -1;
+    uint32_t _VtxCurrentIdx = 0;
+    void header();
+public:
+    Buf<Vertex> VtxBuffer;
+    Buf<Cmd> CmdBuffer;
+    Buf<uint32_t> IdxBuffer, Gradients;
+    void reset(float w, float h);
+    void set_full_clip(float w, float h);
+    void PushClipRect(Vec2 a, Vec2 b, bool intersect);
+    void PushClipRectFullScreen();
+    void PopClipRect();
+    void draw(float y) {
+        header();
+        VtxBuffer.push_back({{20, y}, {0, 0}, 0xffffffff});
+        IdxBuffer.push_back(VtxBuffer.Size - 1);
+        ++CmdBuffer.v.back().ElemCount;
+    }
+};
+""" + "\n".join(block(paint, marker) for marker in (
+        "bool same(const Vec4&", "void List::reset(", "void List::set_full_clip(",
+        "void List::header(", "void List::PushClipRect(", "void List::PushClipRectFullScreen(",
+        "void List::PopClipRect(",
+    )) + r"""
+}
+using namespace paint;
+struct MkwUiFrame { unsigned width, height; } live{2560, 1440};
+const MkwUiFrame* frame = &live;
+bool usable() { return true; }
+void ui_draw(List* list) {
+    list->PushClipRect({10, 1300}, {100, 1400}, true);
+    list->draw(1370);
+    list->PopClipRect();
+    list->PushClipRectFullScreen();
+    list->draw(1380);
+    list->PopClipRect();
+}
+""" + block(ui, "void transform_since(") + "\n" + block(ui, "void ui_draw_capture(") + r"""
+int main() {
+    List list;
+    list.reset(1280, 720);
+    ui_draw_capture(&list, 1280, 720);
+    assert(list.CmdBuffer.Size == 2 && list.VtxBuffer.Size == 2);
+    const auto first = list.CmdBuffer[0].ClipRect;
+    const auto full = list.CmdBuffer[1].ClipRect;
+    assert(first.y == 650 && first.w == 700);
+    assert(full.z == 1280 && full.w == 720);
+    assert(list.VtxBuffer[0].pos.y == 685 && list.VtxBuffer[1].pos.y == 690);
+    list.PushClipRectFullScreen();
+    list.draw(710);
+    assert(list.CmdBuffer.v.back().ClipRect.w == 720);
+}
+"""
+    with tempfile.TemporaryDirectory(prefix="capture-viewport-") as tmp:
+        src, exe = Path(tmp) / "viewport.cpp", Path(tmp) / "viewport.exe"
+        src.write_text(code, encoding="utf-8")
+        subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(exe)], check=True)
+        subprocess.run([str(exe)], check=True)
 
 
 if __name__ == "__main__":

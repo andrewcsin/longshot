@@ -283,7 +283,8 @@ hold copied pixels at once.
 
 A staged pair carries the originating request's nonce in its companion name. The Python client and the builder's
 mod command check both files and place the companion in its own directory beside the requested destination. A paired
-shot requires a new destination. A collision leaves the existing capture intact.
+shot requires a new destination. A collision leaves the existing capture intact. The builder's mod command and the
+Python client on Linux require hard links at the requested destination for this staging step.
 
 ### option_get and option_set
 

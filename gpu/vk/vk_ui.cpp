@@ -1122,17 +1122,12 @@ void ui_draw_capture(paint::List* dl, uint32_t w, uint32_t h) {
     const float source_w = (float)f->width, source_h = (float)f->height;
     const float scale = std::min(w / source_w, h / source_h);
     const Vec2 offset((w - source_w * scale) * 0.5f, (h - source_h * scale) * 0.5f);
-    const int v0 = dl->VtxBuffer.Size, c0 = dl->CmdBuffer.Size, g0 = dl->Gradients.Size;
-    dl->PushClipRect({0.0f, 0.0f}, {source_w, source_h}, false);
+    // Capture draws into a newly begun list. Its first command can be filled in place; the cached
+    // UI's explicit clips and its full-screen clips all start in the live UI's pixel coordinates.
+    dl->set_full_clip(source_w, source_h);
     ui_draw(dl);
-    dl->PopClipRect();
-    transform_since(dl, v0, c0, {0.0f, 0.0f}, offset, scale, 1.0f);
-    for (int i = g0; i < dl->Gradients.Size; i++) {
-        auto& g = dl->Gradients[i];
-        if (!g.shadow) continue;
-        for (int slot = 0; slot < 3; slot++) g.outer[slot] *= scale;
-        for (float& radius : g.radii) radius *= scale;
-    }
+    transform_since(dl, 0, 0, {0.0f, 0.0f}, offset, scale, 1.0f);
+    dl->set_full_clip((float)w, (float)h);
 }
 
 void ui_draw_hosted(paint::List* dl) {

@@ -246,6 +246,10 @@ void List::reset(float w, float h) {
     texs_.assign(1, nullptr);
     CmdBuffer.push_back(Cmd{full_, nullptr, 0, 0});
 }
+void List::set_full_clip(float w, float h) {
+    full_ = Vec4{0, 0, w, h};
+    clips_.front() = full_;
+}
 void List::header() {
     Cmd& last = CmdBuffer.v.back();
     const Vec4& clip = clips_.back();

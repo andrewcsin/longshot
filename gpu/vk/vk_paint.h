@@ -85,6 +85,7 @@ public:
 
     /// Emptied for a frame drawing into a w x h target
     void reset(float w, float h);
+    void set_full_clip(float w, float h);
     void PushClipRect(Vec2 a, Vec2 b, bool intersect = false);
     void PushClipRectFullScreen();
     void PopClipRect();

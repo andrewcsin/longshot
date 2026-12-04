@@ -1925,7 +1925,7 @@ void rp_gen_game_renderer(MkwVkRenderer *t) {
     t->nvn_present = rpx_nvn_present;
     t->nvn_register_texture = rpx_nvn_register_texture;
     t->nvn_register_sampler = rpx_nvn_register_sampler;
-    t->nvn_texture_released = rpx_nvn_texture_released;
+    t->nvn_texture_released = rpw_nvn_texture_released;
     t->nvn_program_released = rpx_nvn_program_released;
     t->nvn_read_texels = rpg_nvn_read_texels;
     t->nvn_write_texels = rpg_nvn_write_texels;
@@ -1933,7 +1933,7 @@ void rp_gen_game_renderer(MkwVkRenderer *t) {
     t->nvn_pool_created = rpx_nvn_pool_created;
     t->guest_imported = rpx_guest_imported;
     t->nvn_vmap_changing = rpx_nvn_vmap_changing;
-    t->nvn_texture_created = rpx_nvn_texture_created;
+    t->nvn_texture_created = rpw_nvn_texture_created;
     t->nvn_event_signal = rpx_nvn_event_signal;
     t->nvn_submit_q = rpx_nvn_submit_q;
     t->nvn_fence_q = rpx_nvn_fence_q;
@@ -1942,7 +1942,7 @@ void rp_gen_game_renderer(MkwVkRenderer *t) {
     t->frame_info = rpx_frame_info;
     t->shot = rpg_shot;
     t->nvn_program_created = rpx_nvn_program_created;
-    t->nvn_invalidate_quick = rpx_nvn_invalidate_quick;
+    t->nvn_invalidate_quick = rpw_nvn_invalidate_quick;
     t->output_preview_stage = rpx_output_preview_stage;
     t->output_preview_retired = rpx_output_preview_retired;
     t->output_trial_phase = rpx_output_trial_phase;

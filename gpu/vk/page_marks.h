@@ -27,6 +27,10 @@ class PageMarks {
     static constexpr uint64_t kWords = (ChunkPages + 63) / 64, kChunks = Pages / ChunkPages;
     std::atomic<std::atomic<uint64_t>*> chunks[kChunks] = {};
     std::mutex make_mu;
+    // (longshot) a flat copy of the marks, a bit a page, in memory another process reads (the renderer's own process: the
+    // control arena, gpu/proc/rp_shared.h): each mark set there too, with the same release, so a reader there is ordered as
+    // a reader here is (the order above). Set before the first mark; null: none
+    std::atomic<std::atomic<uint64_t>*> mirror{nullptr};
     // (the bits of pages a..b of one word, 0 <= a <= b < 64)
     static constexpr uint64_t bits(uint64_t a, uint64_t b) { return (b == 63 ? ~0ull : (2ull << b) - 1) & ~((1ull << a) - 1); }
     // (from page p, the last page of [p, last] in p's word and chunk: a page's bit is its place in its chunk, 64 a word)
@@ -48,6 +52,20 @@ class PageMarks {
     }
 
 public:
+    /// the flat copy's size in bytes (Pages bits)
+    static constexpr uint64_t kMirrorBytes = (Pages + 63) / 64 * 8;
+    /// marks from now on copied into `bits` (kMirrorBytes, zero), the ones made so far first
+    void set_mirror(void* bits) {
+        auto* f = static_cast<std::atomic<uint64_t>*>(bits);
+        if (f) {
+            for (uint64_t c = 0; c < kChunks; c++)
+                if (const std::atomic<uint64_t>* w = chunks[c].load(std::memory_order_acquire))
+                    for (uint64_t i = 0; i < kWords; i++)
+                        if (const uint64_t v = w[i].load(std::memory_order_acquire))   // (a chunk under a word: at its place)
+                            f[(c * ChunkPages) / 64 + i].fetch_or(v << ((c * ChunkPages) % 64), std::memory_order_release);
+        }
+        mirror.store(f, std::memory_order_release);
+    }
     PageMarks() = default;
     PageMarks(const PageMarks&) = delete;
     PageMarks& operator=(const PageMarks&) = delete;
@@ -59,6 +77,11 @@ public:
             const uint64_t in = p % ChunkPages, end = run_end(p, last), word = in / 64;
             const uint64_t m = bits(in % 64, in % 64 + (end - p));
             if ((w[word].load(std::memory_order_relaxed) & m) != m) w[word].fetch_or(m, std::memory_order_release);
+            if (std::atomic<uint64_t>* f = mirror.load(std::memory_order_acquire)) {
+                // (a chunk's words are whole words of the flat map: ChunkPages a multiple of 64, or one chunk alone)
+                const uint64_t fw = p / 64, fm = m << ((p - in) % 64);
+                if ((f[fw].load(std::memory_order_relaxed) & fm) != fm) f[fw].fetch_or(fm, std::memory_order_release);
+            }
             p = end + 1;
         }
     }

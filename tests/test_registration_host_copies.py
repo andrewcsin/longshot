@@ -60,7 +60,10 @@ def main():
         assert "descriptor_ok(" in block(source, marker), marker
     fixture = (ROOT / "tests/registration_host_copies_test.cpp").read_text(encoding="utf-8")
     for marker, text in [("/* CONSTANTS */", constants),
-                         ("/* DESCRIPTOR_OK */", block(bank, "const void* descriptor_ok(const void* p, size_t n) {"))]:
+                         # (with the trust of a batch's copies it reads: the renderer's own process, mkwvk_trust_copies)
+                         ("/* DESCRIPTOR_OK */", bank[bank.index("static thread_local const uint8_t* trusted_lo"):
+                                                      bank.index("const void* descriptor_ok(")] +
+                          block(bank, "const void* descriptor_ok(const void* p, size_t n) {"))]:
         assert fixture.count(marker) == 1, marker
         fixture = fixture.replace(marker, text)
     with tempfile.TemporaryDirectory(prefix="registration-host-copies-") as temp:

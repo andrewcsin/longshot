@@ -66,6 +66,8 @@ typedef struct rp_render_start {
     int (*should_end)(void);  /* nonzero: stop serving (the builder said gone or quit) */
     int exit_when_gone;       /* the process ends (_exit 0) once the game is gone, its threads with it */
     void (*trust_copies)(const void *lo, size_t n);   /* longshot_vk's mkwvk_trust_copies, or NULL */
+    /* longshot_vk's mkwvk_marks_mirror, or NULL: invalidate_quick's marks copied into the control arena */
+    int (*marks_mirror)(void *written_back, void *followed, void *texture_written, uint64_t bytes);
 } rp_render_start;
 /* Serve the game's calls on the control arena until the game is gone (or should_end). The exit code */
 int rp_render_run(void *arena, size_t size, intptr_t peer, const rp_render_start *st);

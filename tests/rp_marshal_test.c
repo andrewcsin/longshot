@@ -95,6 +95,7 @@ static uint32_t marked[64];
 static int n_marked;
 
 static uint8_t *h_guest_base(void) { return GUEST; }
+static uint64_t h_gpu_guest(uint64_t gpu) { return gpu >= (16u << 20) && gpu < GUEST_SIZE ? gpu : 0; }
 static uint64_t h_guest_size(void) { return GUEST_SIZE; }
 static uint64_t h_ticks(void) { return 1000000; }
 static int64_t h_now_ns(void) { return rpr_now_ns(); }
@@ -307,7 +308,7 @@ static int game_main(void *arena) {
     host.guest_base = h_guest_base, host.guest_size = h_guest_size, host.ticks = h_ticks, host.now_ns = h_now_ns;
     host.reserved_cpus = h_reserved_cpus, host.maps_generation = h_maps_generation;
     host.mark_written = h_mark_written, host.collect_written = h_collect_written;
-    host.screen_size = h_screen_size, host.binding = h_binding, host.bind = h_bind;
+    host.screen_size = h_screen_size, host.binding = h_binding, host.bind = h_bind, host.gpu_guest = h_gpu_guest;
     host.collect_written_in = h_collect_written_in, host.free_pages = h_free_pages;
     host.romfs_read = h_romfs_read, host.romfs_free = h_romfs_free;
     host.game_texture_replacement_image = h_tex_image, host.game_texture_replacement_free = h_tex_free;
@@ -514,6 +515,34 @@ static int game_main(void *arena) {
     rp_game_note_key(0x42, MKW_VK_KEY_PRESS_OWN);
     vk->nvn_event_signal(MAGIC_FENCE + 3, 0);   /* (the fake takes them and checks) */
     ok("key presses through the state page");
+
+    /* invalidate_quick answered here: from the game's own textures' storage and the renderer's marks' copies */
+    {
+        const uint64_t a = 0x2000000, b = 0x3000000, c = 0x3800000, d = 0x3c00000;   /* (guest = GPU below 512 GB) */
+        int asked = 0;
+        CHECK(vk->nvn_invalidate_quick(a, 64) == 1 && vk->nvn_invalidate_quick(a, 0) == 1, "nothing there: here");
+        nvn_tex *tx = (nvn_tex *)guest_alloc(sizeof *tx);
+        memset(tx, 0, sizeof *tx);
+        tx->gpu = a, tx->L.size = 0x3000;
+        vk->nvn_texture_created(tx);
+        CHECK(vk->nvn_invalidate_quick(a + 0x2000, 16) == 0, "a live texture's storage: asked"); asked++;
+        CHECK(vk->nvn_invalidate_quick(a + 0x3000, 16) == 1, "past the texture's storage: here");
+        vk->nvn_texture_released(tx);
+        CHECK(vk->nvn_invalidate_quick(a + 0x2000, 16) == 1, "the texture released: here again");
+        vk->nvn_event_signal(MAGIC_FENCE + 10, (uint32_t)(b >> 12));   /* (a texture the GPU wrote listed) */
+        vk->nvn_event_signal(MAGIC_FENCE + 11, (uint32_t)(c >> 12));   /* (a page written back) */
+        vk->nvn_event_signal(MAGIC_FENCE + 12, (uint32_t)(d >> 12));   /* (a followed binding) */
+        CHECK(vk->nvn_invalidate_quick(b + 8, 8) == 0, "a GPU-written texture's page: asked"); asked++;
+        CHECK(vk->nvn_invalidate_quick(c - 4, 8) == 0, "a range reaching a written-back page: asked"); asked++;
+        CHECK(vk->nvn_invalidate_quick(d + 4095, 1) == 0, "a followed binding's page: asked"); asked++;
+        CHECK(vk->nvn_invalidate_quick(c + 4096, 8) == 1, "the page after: here");
+        CHECK(vk->nvn_invalidate_quick(1ull << 40, 8) == 0, "past 512 GB: asked"); asked++;
+        vk->nvn_event_signal(MAGIC_FENCE + 13, 0);   /* (the renderer withdraws it: RX_VK_INVALIDATE_QUICK=0, logs) */
+        CHECK(vk->nvn_invalidate_quick(a, 64) == 0, "not allowed: asked"); asked++;
+        vk->nvn_event_signal(MAGIC_FENCE + 13, 1);
+        vk->nvn_event_signal(MAGIC_FENCE + 14, (uint32_t)asked);
+        ok("invalidate_quick answered in the game, asked only where it is not known there");
+    }
     return failures ? 1 : 0;
 }
 
@@ -550,7 +579,17 @@ static const char *f_describe(void) {
     if (option_77777 >= 0) return snprintf(s, sizeof s, "seen %d", option_77777), s;
     return fake_describe();
 }
+/* invalidate_quick's marks' copies, as longshot_vk's mkwvk_marks_mirror takes them; set by the game's asking (magic events) */
+static uint64_t *mirror_wb, *mirror_followed, *mirror_vw;
+static int quick_asked;
+static int f_quick(uint64_t gpu, uint64_t size) { (void)gpu, (void)size; quick_asked++; return 0; }
 static void f_event_signal(uint64_t gpu, uint32_t value) {
+    /* (the marks' copies set as the renderer's own marks set them: a page's bit; and the renderer's quick_local) */
+    if (gpu == MAGIC_FENCE + 10) { __atomic_fetch_or(&mirror_vw[value / 64], 1ull << (value % 64), __ATOMIC_RELEASE); return; }
+    if (gpu == MAGIC_FENCE + 11) { __atomic_fetch_or(&mirror_wb[value / 64], 1ull << (value % 64), __ATOMIC_RELEASE); return; }
+    if (gpu == MAGIC_FENCE + 12) { __atomic_fetch_or(&mirror_followed[value / 64], 1ull << (value % 64), __ATOMIC_RELEASE); return; }
+    if (gpu == MAGIC_FENCE + 13) { __atomic_store_n(&r_state->quick_local, (uint64_t)value, __ATOMIC_RELEASE); return; }
+    if (gpu == MAGIC_FENCE + 14) { CHECK((int)value == quick_asked, "invalidate_quick reached the renderer %d times, not %u", quick_asked, value); return; }
     if (gpu == MAGIC_FENCE + 3) {
         CHECK(rhost->take_key_press(0x41) == MKW_VK_KEY_PRESS_BRIDGE && rhost->take_key_press(0x42) == MKW_VK_KEY_PRESS_OWN &&
               rhost->take_key_press(0x41) == 0 && rhost->take_key_press(0x43) == 0, "take_key_press from the state page");
@@ -729,7 +768,7 @@ static const MkwVkRenderer *f_init(const MkwVkHost *h) {
     rvk.nvn_event_signal = f_event_signal, rvk.nvn_submit_q = f_submit_q, rvk.nvn_present = f_present;
     rvk.shot = f_shot, rvk.output_trial_publish = f_trial_publish;
     rvk.nvn_write_texels = f_write_texels, rvk.nvn_read_texels = f_read_texels, rvk.renderer_action = f_action;
-    rvk.option_set = f_option_set, rvk.describe = f_describe;
+    rvk.option_set = f_option_set, rvk.describe = f_describe, rvk.nvn_invalidate_quick = f_quick;
     /* (the settings mkwvk_init reads first) */
     const LsSettings *s = h->game_settings();
     CHECK(s && conf_same(s, sizeof *s, 2000 + (RP_CB_GAME_SETTINGS - RP_CB_LOG) + 200), "game_settings inside mkwvk_init");
@@ -743,6 +782,11 @@ static int f_decode(uint32_t format, uint32_t width, uint32_t height, uint32_t b
     conf_fill(rgba, (size_t)width * height * 4, 14);
     return 1;
 }
+static int f_mirror(void *wb, void *followed, void *vw, uint64_t bytes) {
+    if (bytes < RP_QMARK_BYTES) return 0;
+    mirror_wb = (uint64_t *)wb, mirror_followed = (uint64_t *)followed, mirror_vw = (uint64_t *)vw;
+    return 1;
+}
 static int trusted_calls, trust_open;
 static void f_trust(const void *lo, size_t n) {   /* (a batch's copies trusted while it runs, then no more) */
     if (lo && n) trusted_calls++, trust_open = 1;
@@ -751,7 +795,7 @@ static void f_trust(const void *lo, size_t n) {   /* (a batch's copies trusted w
 static int render_main(void *arena, int game_pidfd) {
     who = "renderer";
     guest_next = 48ull << 20;
-    rp_render_start st = {GUEST, GUEST_SIZE, -1, f_init, NULL, f_decode, spool_dir, NULL, 0, f_trust};
+    rp_render_start st = {GUEST, GUEST_SIZE, -1, f_init, NULL, f_decode, spool_dir, NULL, 0, f_trust, f_mirror};
     const int r = rp_render_run(arena, RP_ARENA_SIZE, game_pidfd, &st);
     CHECK(r == 0, "rp_render_run: %d", r);
     if (seen_total < CONF_NCALLS) fail("only %d calls reached the fake renderer, of %d", seen_total, CONF_NCALLS);

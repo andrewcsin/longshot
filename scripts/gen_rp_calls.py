@@ -125,7 +125,9 @@ CUSTOM = {"shot", "shot_full", "output_trial_publish", "nvn_read_texels", "nvn_w
 # Crossing T, but the table's member is a hand-written wrapper (rpw_<name>, gpu/proc/rp_custom.c) over the generated proxy:
 # a value kept for a short time, answered locally when it can be, or taken from the state page (the plan's phase 5)
 WRAPPED = {"screen_size", "scene_rgba16f", "keyboard_counts", "binding", "mic_name", "take_key_press", "ab_frame",
-           "prompts_live", "bind", "sprint_layout"}
+           "prompts_live", "bind", "sprint_layout",
+           # (calls: the game's own copy of the textures' storage, and invalidate_quick answered from it and the marks)
+           "nvn_texture_created", "nvn_texture_released", "nvn_invalidate_quick"}
 
 # ---- the blobs: each struct's pointer fields, in the canonical order (the rest of a struct is copied as it is) ----
 # (str, field) a NUL-ended string; (strarr, field, count) an array of strings; (arr, field, type, count) count elements
@@ -673,7 +675,7 @@ def generate(text):
     C.append("void rp_gen_game_renderer(MkwVkRenderer *t) {")
     C.append("    t->version = MKWVK_API_VERSION;")
     for m in calls:
-        fn = ("rpx_" if m.crossing in ("T", "A") and not m.custom else "rpg_") + m.name
+        fn = ("rpw_" if m.name in WRAPPED else "rpx_" if m.crossing in ("T", "A") and not m.custom else "rpg_") + m.name
         C.append("    t->%s = %s;" % (m.name, fn))
     C.append("}")
     C += ["", "/* ---- the game: the callbacks it serves ---- */"]
@@ -734,7 +736,9 @@ def generate(text):
     # the declarations the hand-written halves fill (rp_custom.h includes this part)
     D = ["/* (generated) what gpu/proc/rp_custom.c and the sides' own files write by hand */"]
     for m in calls:
-        if m.crossing != "T" or m.custom:
+        if m.name in WRAPPED:
+            D.append(proto(m, "rpw_" + m.name, static=False) + ";")
+        if m.crossing not in ("T", "A") or m.custom:
             D.append(proto(m, "rpg_" + m.name, static=False) + ";")
         if m.crossing == "T" and m.custom:
             D.append("int rpd_%s(void *user, rp_rd *in, rp_wr *out, int run);" % m.name)

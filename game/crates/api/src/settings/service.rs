@@ -379,11 +379,19 @@ fn options_value(options: &dyn OptionsFile, s: &SettingSpec) -> Option<J> {
                 J::from(ids.iter().position(|m| *m == id.trim_end())? + 1)
             }
         }
+        // (a preset not installed now reads the default; its line stays until the player picks another)
+        #[cfg(feature = "runtime")]
+        Codec::Preset => {
+            let text = crate::reshade::canonical(&options.line(&s.id)?);
+            J::from(crate::reshade::installed().value_of(&text)?)
+        }
         Codec::Int | Codec::Aspect | Codec::Mic | Codec::Gpu if choice => {
             J::from(leading_int(&options.line(&s.id)?)?.checked_sub(n.first)?)
         }
         // (the game's language by its code, its place in the row's list: 0, Auto, none chosen or one no mod on adds)
         Codec::Language => J::from(crate::game_languages::row_value(options.line(&s.id)?.trim_end())),
+        // (the Menu theme: a built-in one's number, a mod's by its key; one not there: Modern dark)
+        Codec::Theme => J::from(crate::themes::value_of(&options.line(&s.id)?)),
         // (Custom output size: output_res's line as the size typed, "" the game's own)
         Codec::OutputText => {
             let (w, h) = size_of_text(&options.line("output_res")?);
@@ -469,6 +477,11 @@ fn options_lines(s: &SettingSpec, v: &J) -> Result<Vec<(String, String)>, String
             out.extend(name_key.map(|k| (k.to_owned(), name)));
             out
         }
+        #[cfg(feature = "runtime")]
+        Codec::Preset => {
+            let text = crate::reshade::installed().text_of(index()).ok_or("not one of the presets installed")?;
+            vec![(s.id.clone(), text)]
+        }
         Codec::Int | Codec::Aspect | Codec::Mic | Codec::Gpu if choice => {
             let mut out = vec![(s.id.clone(), index().saturating_add(n.first).to_string())];
             // (a card or a microphone kept by its id too, so it is found again wherever this PC lists it: gpu_choice.h)
@@ -492,6 +505,9 @@ fn options_lines(s: &SettingSpec, v: &J) -> Result<Vec<(String, String)>, String
                 i => crate::game_languages::row_code(i).ok_or("not one of the game's languages")?,
             };
             vec![(s.id.clone(), code)]
+        }
+        Codec::Theme => {
+            vec![(s.id.clone(), crate::themes::line_of(index()).ok_or("not one of the themes there are")?)]
         }
         Codec::OutputText => vec![("output_res".to_owned(), output_text_line(v.as_str().unwrap_or(""))?)],
         Codec::Binding => {
@@ -782,6 +798,11 @@ impl Settings {
                 let _ = self.set_locked(id, &d.key, Some(super::options::SET_BY_RUN));
             }
         }
+    }
+
+    /// The themes changed ([`crate::themes`]): the menu's rows published again, the Menu theme's value by its line.
+    pub fn themes_changed(&mut self) {
+        self.menu_dirty = true;
     }
 
     /// A native mod's rows shown in the menu (`shown`, while it is on) or left out (switched off). Its settings stay

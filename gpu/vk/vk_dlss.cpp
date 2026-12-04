@@ -220,6 +220,8 @@ struct State {
     uint32_t min_rw = 0, min_rh = 0;
     unsigned feature_preset = ~0u;   // (the preset it was made with: another one from the menu makes it again)
     dlss_checks::PresetSettle settle;   // (... once the row has held it a moment: not one for each preset stepped past)
+    unsigned feature_wanted = 0;        // (the quality mode the Render resolution row asked for when it was made: ModeWanted)
+    dlss_checks::PresetSettle mode_settle;   // (... held a moment too)
     // (made for the game's native HDR (the game presenting its own HDR10 picture: present_native_pq): its scene colour goes
     // past 1 there, and an LDR feature fed the colour clamped to 1 cut every highlight at the paper white, a flat, SDR-looking
     // picture. Then the feature takes HDR colour, linear, with its own exposure, and the chain does not clamp it: hdr())
@@ -769,7 +771,10 @@ std::vector<fs::path> runtime_dirs(const fs::path& game) {
 #ifdef _WIN32
     if (fs::path e = env_path(L"RX_VK_DLSS_DIR"); !e.empty()) dirs.push_back(e);
     dirs.push_back(game / L"ngx");
-    if (fs::path l = env_path(L"LOCALAPPDATA"); !l.empty()) dirs.push_back(l / L"Longshot" / L"ngx");
+    // (confined, Windows gives the game another LOCALAPPDATA, the container's: the builder names the player's own folder,
+    // which it grants, in LONGSHOT_SANDBOX_NGX)
+    if (fs::path n = env_path(L"LONGSHOT_SANDBOX_NGX"); !n.empty()) dirs.push_back(n);
+    else if (fs::path l = env_path(L"LOCALAPPDATA"); !l.empty()) dirs.push_back(l / L"Longshot" / L"ngx");
 #else
     if (fs::path e = env_path("RX_VK_DLSS_DIR"); !e.empty()) dirs.push_back(e);
     dirs.push_back(game / "ngx");
@@ -1349,9 +1354,15 @@ int prepare(VkCommandBuffer cmd, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t
     // (for the log: which of the two it is. Not the game's native HDR: DLAA before the bloom asks for it)
     const char* const hdr_by = present_native_pq.load(std::memory_order_relaxed) ? "the game's native HDR"
                                                                                 : "DLAA before the bloom";
+    // (the quality mode the Render resolution row's fixed step asks for: another one makes the feature again though its
+    // range still holds the size, once the row has held it half a second, as the preset: not one for each step passed)
+    const unsigned wanted = native_aa ? dlss_checks::ModeAny : dlss_checks::mode_wanted(resolution_scale());
+    const unsigned settled = s.mode_settle.pick(wanted, s.feature_wanted, s.feature != nullptr, texture_frame_no(),
+                                                kPresetSettle);
+    const bool other_mode = wanted != dlss_checks::ModeAny && settled != s.feature_wanted;
     if (s.feature && s.feature_ow == ow && s.feature_oh == oh && rw <= s.feature_rw && rh <= s.feature_rh &&
         rw >= s.min_rw && rh >= s.min_rh && s.feature_preset == preset && s.feature_hdr == hdr &&
-        (!native_aa || s.feature_aa))
+        (!native_aa || s.feature_aa) && !other_mode)
         return *in_w = s.feature_rw, *in_h = s.feature_rh, 1;
     // (why it is made: in the log with its time, so a stall in play can be matched with one)
     char why[160];
@@ -1366,6 +1377,7 @@ int prepare(VkCommandBuffer cmd, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t
         snprintf(why, sizeof why, "preset %c, was %c (the DLSS model row)", upscaler_rows::preset_letter(preset),
                  upscaler_rows::preset_letter(s.feature_preset));
     else if (native_aa && !s.feature_aa) snprintf(why, sizeof why, "the native anti-aliasing mode was selected");
+    else if (other_mode) snprintf(why, sizeof why, "the Render resolution row asks for another quality mode");
     else
         snprintf(why, sizeof why, "the render size %ux%u left its range, %ux%u to %ux%u", rw, rh, s.min_rw, s.min_rh,
                  s.feature_rw, s.feature_rh);
@@ -1389,7 +1401,17 @@ int prepare(VkCommandBuffer cmd, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t
         NVSDK_NGX_PerfQuality_Value which[5];
         unsigned optimal[5][2]{};
         int n = 0;
-        for (const NVSDK_NGX_PerfQuality_Value m : scaled) {
+        // (the row's own mode first: mode_for takes the first range that holds the size)
+        static const NVSDK_NGX_PerfQuality_Value asked[] = {
+            NVSDK_NGX_PerfQuality_Value_MaxQuality, NVSDK_NGX_PerfQuality_Value_MaxQuality,
+            NVSDK_NGX_PerfQuality_Value_Balanced, NVSDK_NGX_PerfQuality_Value_MaxPerf,
+            NVSDK_NGX_PerfQuality_Value_UltraPerformance};
+        NVSDK_NGX_PerfQuality_Value order[5];
+        int ordered = 0;
+        order[ordered++] = asked[wanted];
+        for (const NVSDK_NGX_PerfQuality_Value m : scaled)
+            if (m != asked[wanted]) order[ordered++] = m;
+        for (const NVSDK_NGX_PerfQuality_Value m : order) {
             unsigned w = 0, h = 0, xw = 0, xh = 0, nw = 0, nh = 0;
             float sharp = 0;
             if (NVSDK_NGX_FAILED(NGX_DLSS_GET_OPTIMAL_SETTINGS(s.caps, ow, oh, m, &w, &h, &xw, &xh, &nw, &nh, &sharp)) || !w) continue;
@@ -1485,6 +1507,7 @@ int prepare(VkCommandBuffer cmd, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t
     }
     s.feature_rw = max_w, s.feature_rh = max_h, s.feature_ow = ow, s.feature_oh = oh, s.min_rw = min_w, s.min_rh = min_h;
     s.feature_preset = preset;
+    s.feature_wanted = wanted;
     s.feature_hdr = hdr;
     dlss_checks::retry::made(s.refusal);
     s.feature_aa = mode == NVSDK_NGX_PerfQuality_Value_DLAA;
@@ -2198,6 +2221,12 @@ void dlss_fg_device_extensions(std::vector<const char*>& want, const std::vector
     NVSDK_NGX_FeatureCommonInfo info{};
     info.PathListInfo.Path = paths.data();
     info.PathListInfo.Length = (unsigned)paths.size();
+    // (NGX's lines kept, and written under a failed answer: 0xbad00001 is both "not on this GPU" (an RTX 30's answer) and
+    // "the GPU's architecture could not be learnt" (_nvngx.dll's NGXCheckArchitectureSupport, through NvAPI: "unsupported hw
+    // detected"), and the launcher's log, which stops at the start-up screen, has no line of DLSS's own start)
+    info.LoggingInfo.LoggingCallback = ngx_log;
+    info.LoggingInfo.MinimumLoggingLevel = NVSDK_NGX_LOGGING_LEVEL_ON;
+    info.LoggingInfo.DisableOtherLoggingSinks = true;
     NVSDK_NGX_FeatureDiscoveryInfo d{};
     d.SDKVersion = NVSDK_NGX_Version_API;
     d.FeatureID = NVSDK_NGX_Feature_FrameGeneration;
@@ -2212,6 +2241,7 @@ void dlss_fg_device_extensions(std::vector<const char*>& want, const std::vector
     const NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements(dev.instance, dev.physical, &d, &n, &props);
     if (NVSDK_NGX_FAILED(r)) {
         logf("vk: DLSS Frame Gen (NGX): NGX did not say which device extensions it needs (%#x)", (unsigned)r);
+        ngx_log_failed("DLSS Frame Gen's requirements");
         return;
     }
     static std::deque<std::string> names;   // (the names vkCreateDevice is given: kept for the process's life)

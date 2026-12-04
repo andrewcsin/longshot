@@ -547,16 +547,20 @@ impl Services {
             return key.to_owned();
         }
         let lang = self.lang_now();
-        let ask = match vars {
-            Some(v) => format!("{key}\0{v}"),
-            None => key.to_owned(),
+        let formatted;
+        let ask: &str = match vars {
+            Some(v) => {
+                formatted = format!("{key}\0{v}");
+                &formatted
+            }
+            None => key,
         };
-        if let Some(text) = self.i18n.borrow_mut().kept(&lang, id, &ask) {
+        if let Some(text) = self.i18n.borrow_mut().kept(&lang, id, ask) {
             return text;
         }
         let strings = self.strings(&self.i18n, id);
         let text = self.look_up(id, &strings, &lang, key, vars, 0);
-        self.i18n.borrow_mut().keep(id, ask, &text);
+        self.i18n.borrow_mut().keep(id, ask.to_owned(), &text);
         text
     }
 }
@@ -695,6 +699,7 @@ mod tests {
     #[test]
     fn the_menus_language_is_asked_of_the_renderer_once_a_frame() {
         use host_sys::settings_link::{LsRendererStatus, fake_set};
+        let _one = super::super::settings_host::FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         host_sys::fake::reset();
         let lang = |code: &str| {
             let mut st = LsRendererStatus::default();

@@ -9,7 +9,7 @@
 use crate::settings_abi::LsSettings;
 
 /// `LS_CAPS_LAYOUT`: moves on with any change of [`LsCapabilities`] or [`LsRendererStatus`].
-pub const CAPS_LAYOUT: u32 = 22;
+pub const CAPS_LAYOUT: u32 = 23;
 /// `LS_RES_VALUES`: the Render resolution row's values, each with its 3D size in [`LsRendererStatus::render_size`].
 pub const RES_VALUES: usize = 10;
 /// `LS_CAPS_SIZES`: the output sizes, at most.
@@ -52,7 +52,7 @@ pub const STATUS_TEXT_BYTES: usize = 256;
 pub const FX_WHY_BYTES: usize = 128;
 
 /// The capabilities' bits, `LS_CAP_*`, by name: the names `api::settings::decl::CAPABILITIES` lists, in its order.
-pub const CAP_NAMES: [&str; 24] = [
+pub const CAP_NAMES: [&str; 25] = [
     "dlss",
     "dlaa",
     "fsr3",
@@ -77,6 +77,7 @@ pub const CAP_NAMES: [&str; 24] = [
     "dlss5",
     "dlss5Model",
     "simTurf",
+    "sgsr2",
 ];
 
 /// `LsSize`: an output size.
@@ -375,7 +376,6 @@ pub struct LsRendererStatus {
     pub close_asked: u8,
     pub pipeline_list: u8,
     pub auto_load: u8,
-    pub binds_serial: u8,
     pub auto_load_serial: u32,
     pub fg_maker: u8,
     pub fg_unavailable: u8,
@@ -452,7 +452,6 @@ impl Default for LsRendererStatus {
             close_asked: 0,
             pipeline_list: 0,
             auto_load: 0,
-            binds_serial: 0,
             auto_load_serial: 0,
             fg_maker: 0,
             fg_unavailable: 0,
@@ -503,6 +502,7 @@ pub fn capabilities() -> Option<LsCapabilities> {
     }
     #[cfg(feature = "fake")]
     {
+        fake::CAPS_ASKED.with(|n| n.set(n.get() + 1));
         fake::lock(&fake::CAPS).clone()
     }
 }
@@ -1045,6 +1045,19 @@ pub fn fake_set(caps: Option<LsCapabilities>, status: Option<LsRendererStatus>) 
     *fake::lock(&fake::STATUS) = status;
 }
 
+/// (the stand-in renderer) Calls to [`capabilities`] on this thread since [`fake_capabilities_reset_asked`].
+#[cfg(feature = "fake")]
+#[must_use]
+pub fn fake_capabilities_asked() -> u64 {
+    fake::CAPS_ASKED.with(std::cell::Cell::get)
+}
+
+/// (the stand-in renderer) Reset [`fake_capabilities_asked`] to zero.
+#[cfg(feature = "fake")]
+pub fn fake_capabilities_reset_asked() {
+    fake::CAPS_ASKED.with(|n| n.set(0));
+}
+
 /// (the stand-in renderer) The last snapshot [`apply`] handed over.
 #[cfg(feature = "fake")]
 #[must_use]
@@ -1062,6 +1075,9 @@ mod fake {
 
     pub(super) static APPLIED: Mutex<Option<LsSettings>> = Mutex::new(None);
     pub(super) static CAPS: Mutex<Option<LsCapabilities>> = Mutex::new(None);
+    thread_local! {
+        pub(super) static CAPS_ASKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
     pub(super) static STATUS: Mutex<Option<LsRendererStatus>> = Mutex::new(None);
     pub(super) static STARTUP: Mutex<Option<LsStartupView>> = Mutex::new(None);
     pub(super) static STATS: Mutex<Option<LsFrameStats>> = Mutex::new(None);
@@ -1199,7 +1215,6 @@ mod tests {
                 "close_asked",
                 "pipeline_list",
                 "auto_load",
-                "binds_serial",
                 "auto_load_serial",
                 "fg_maker",
                 "fg_unavailable",

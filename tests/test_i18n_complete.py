@@ -38,23 +38,19 @@ WHEN_FIELDS = ("hintWhen", "textWhen", "noteWhen", "lockedWhen", "restartWhen")
 # Developer tools: their rows stay English.
 DEVELOPER_MODS = {"developer", "fps-counter", "mod-inspector"}
 DEVELOPER_TABS = {"debug", "recordings"}
-# The cheats' choices that are the game's own place and item names (English, as on main: menu_i18n.h).
-NAMED_CHOICES = re.compile(r"^(inventory_(equipment|items|masks|upgrades|quest|more_upgrades)|teleport_to|pouch_item)$")
+# The cheats' choices that are the game's own place and item names (English, as on main: menu_i18n.h): Teleport's
+# places, and the inventory's rows (their labels and their tiers).
+NAMED_CHOICES = re.compile(r"^(teleport_to|inv_.*)$")
+NAMED_ROWS = re.compile(r"^inv_")
 
 # Names: the same in every language.
 NAMES = {
-    "A", "B", "X", "Y", "L", "R", "ZL", "ZR", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "HDR", "V-Sync",
+    "A", "B", "X", "Y", "L", "R", "ZL", "ZR", "ZL + ZR", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "HDR", "V-Sync",
     "NVIDIA", "NVIDIA DLSS", "NVIDIA DLAA", "NVIDIA Reflex", "NGX", "Streamline", "AMD Anti-Lag 2", "AMD FSR 3.1",
-    "AMD FSR 4", "AMD FSR 4 Native AA", "Intel XeSS", "Intel XeSS Native AA", "DLSS 5", "DLSS FG",
+    "AMD FSR 4", "AMD FSR 4 Native AA", "Intel XeSS", "Intel XeSS Native AA", "Snapdragon GSR 2", "DLSS 5", "DLSS FG",
     "DLSS FG (Streamline)", "FSR 3.1 FG", "CNN (E)", "CNN (F)", "FP16", "DualSense HD Haptics", "PlayStation 4",
     "PlayStation 5", "Steam Deck", "Switch", "Switch 2 Pro", "Xbox", "Catmull-Rom", "Lanczos", "zfast CRT",
     "Hyllian Fast", "PsychoV35", "Vanilla", "Longshot", "DLAA before the bloom",
-    # The Clarity ReShade presets, by their authors' names for them (gpu/vk/reshade/fx_clarity.h).
-    "Serfrost (Recommended)", "Serfrost (Dim Display)", "Serfrost (Bright Display)", "Bruz", "t3nka Neutral+",
-    "Jamie", "Contrasty", "The Complaining Gamer", "Filmic", "CellHunter", "ViskClarity",
-    "Survival of the Wild (Warmer)", "Survival of the Wild (Colder)", "Godot's Mexican", "Hexaae's Clear",
-    "MaranBr (Little More Intense)", "YeMaoWuXin (Bright Colors)", "YeMaoWuXin (Vivid and Clear)",
-    "Cobalt (Saturated & Bright)", "Clarity Base",
 }
 # Texts some languages write the same as English (their strings file leaves them out): the languages that may.
 SAME_WORD = {
@@ -109,7 +105,9 @@ def row_texts():
             place = s.get("place") or {}
             if s.get("hidden") is True or place.get("tab") in DEVELOPER_TABS:
                 continue
-            texts = [s[f] for f in TEXT_FIELDS if isinstance(s.get(f), str)]
+            texts = [s[f] for f in TEXT_FIELDS if isinstance(s.get(f), str)
+                     and not (f == "label" and NAMED_ROWS.match(s["id"]))]
+            texts += [h["label"] for h in s.get("headings") or []]
             for f in LIST_FIELDS:
                 if f == "options" and NAMED_CHOICES.match(s["id"]):
                     continue

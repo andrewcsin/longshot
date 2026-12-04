@@ -39,10 +39,51 @@ pub const CONTAINER: &str = "Longshot.Game";
 /// refuses that to the container. NVIDIA's NGX asks it before anything else, and gives up when refused (#3085).
 pub const PROGRAM_DATA_ENV: &str = "LONGSHOT_SANDBOX_PROGRAMDATA";
 
+/// Where the confined game is told the player's own `%LOCALAPPDATA%\\Longshot\\ngx` (their DLSS files, which the plan
+/// grants): Windows gives a process in an AppContainer the container's own `LOCALAPPDATA` (gpu/vk/vk_dlss.cpp
+/// `runtime_dirs`).
+pub const NGX_ENV: &str = "LONGSHOT_SANDBOX_NGX";
+
+/// The value of [`NGX_ENV`] for the player's `LOCALAPPDATA`, in the plan's form; none for a folder the plan would not take.
+pub fn ngx_value(local_appdata: Option<&str>) -> Option<String> {
+    path_norm(&format!("{}\\Longshot\\ngx", local_appdata.filter(|l| !l.is_empty())?))
+}
+
 /// The value of [`PROGRAM_DATA_ENV`] for a folder Windows named: a drive's whole path in the plan's form ([`path_norm`]),
 /// else none, and the game keeps Windows' answer.
 pub fn program_data_value(folder: Option<&str>) -> Option<String> {
     path_norm(folder?)
+}
+
+/// The most bytes of lines the game logs of the builder's note, each with its newline (host/sandbox_win_plan.h
+/// `SBXW_NOTE_MAX`).
+const NOTE_MAX: usize = 6144;
+
+/// The builder's lines as the game's hello carries them: as said when they all fit in [`NOTE_MAX`]. When they do not, the
+/// warnings and what was not granted or served go first, the others after them, each that fits, with a last line saying
+/// how many were left out (a grant missing from a cut log is not one the builder did not make).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn note_lines(said: &[String]) -> Vec<String> {
+    if said.iter().map(|l| l.len() + 1).sum::<usize>() <= NOTE_MAX {
+        return said.to_vec();
+    }
+    let cut = |left: usize| {
+        format!("sandbox: {left} more lines not logged (the builder's lines are cut at {NOTE_MAX} bytes)")
+    };
+    // (room kept for the last line, as long as it is at most)
+    let room = NOTE_MAX - (cut(said.len()).len() + 1);
+    let first = |l: &str| ["sandbox: WARNING", "sandbox: not "].iter().any(|s| l.starts_with(s));
+    let (kept, rest): (Vec<&String>, Vec<&String>) = said.iter().partition(|l| first(l));
+    let (mut note, mut n) = (Vec::new(), 0);
+    for line in kept.into_iter().chain(rest) {
+        if n + line.len() + 1 > room {
+            continue; // (too long for what is left: a shorter one after it may fit)
+        }
+        n += line.len() + 1;
+        note.push(line.clone());
+    }
+    note.push(cut(said.len() - note.len()));
+    note
 }
 
 /// The record's first line (host/sandbox_win_plan.h `SBXW_RECORD_HEAD`).
@@ -192,6 +233,9 @@ pub struct Plan {
     pub record: Option<String>,
     /// Why the game cannot be confined (`fail`).
     pub fail: Option<String>,
+    /// The ACL grants a refusal of which is said, never the start's end: an implicit Vulkan layer's library
+    /// (crate::addons), which the game runs without.
+    pub optional: Vec<String>,
 }
 
 /// The record's file and its folder, `%LOCALAPPDATA%\Longshot\sandbox`, for `local_appdata`.
@@ -304,8 +348,8 @@ pub fn quote_arg(arg: &str, out: &mut String) {
     out.push('"');
 }
 
-/// Whether the command starts the game confined: HOS_SANDBOX not off (the command's, else the builder's) and not
-/// the builder's preparation (`--prepare-shaders`, which runs no game).
+/// Whether the command starts the game confined: HOS_SANDBOX on or strict (the command's, else the builder's; off by
+/// default) and not the builder's preparation (`--prepare-shaders`, which runs no game).
 pub fn wanted(cmd: &std::process::Command) -> bool {
     let given =
         cmd.get_envs().find(|(k, _)| k.eq_ignore_ascii_case("HOS_SANDBOX")).map(|(_, v)| v.map(|v| v.to_owned()));
@@ -313,12 +357,12 @@ pub fn wanted(cmd: &std::process::Command) -> bool {
         Some(v) => v,
         None => std::env::var_os("HOS_SANDBOX"),
     };
-    let off = value.is_some_and(|v| {
+    let on = value.is_some_and(|v| {
         let v = v.to_string_lossy().to_ascii_lowercase();
-        matches!(v.as_str(), "0" | "off" | "false" | "no")
+        matches!(v.as_str(), "1" | "on" | "true" | "yes" | "strict")
     });
     // (the preparation only as the first argument, as build_driver::shaders starts it and host/hos_main.c takes it)
-    !off && cmd.get_args().next().is_none_or(|a| a != "--prepare-shaders")
+    on && cmd.get_args().next().is_none_or(|a| a != "--prepare-shaders")
 }
 
 #[cfg(windows)]
@@ -337,7 +381,8 @@ pub fn reconnect(slot: &str) -> Result<u64, String> {
 #[allow(unsafe_code)]
 mod os {
     use super::{
-        Access, CONTAINER, GrantFailed, Record, above_any, grant_failed, loader_status, path_norm, quote_arg, same,
+        Access, CONTAINER, GrantFailed, Record, above_any, grant_failed, loader_status, note_lines, path_norm,
+        quote_arg, same,
     };
     use std::ffi::OsString;
     use std::io::{Read, Write};
@@ -571,18 +616,44 @@ mod os {
     /// real path is not `path` (a link above it, a short name) (`Err` ERROR_CANT_ACCESS_FILE). The ACL is read on this
     /// handle and set by name while it is held ([`set_ace`]).
     fn open_acl(path: &str) -> Result<OwnedHandle, u32> {
+        use windows_sys::Win32::Storage::FileSystem::{READ_CONTROL, WRITE_DAC};
+        open_acl_as(path, READ_CONTROL | WRITE_DAC)
+    }
+
+    /// Whether `path` is one every AppContainer may read and run already (an entry of ALL APPLICATION PACKAGES', its own or
+    /// inherited): looked at alone, so an account that may not change it can tell.
+    fn every_container_reads(path: &str) -> bool {
+        use windows_sys::Win32::Security::{AllocateAndInitializeSid, SID_IDENTIFIER_AUTHORITY};
+        use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
+        let app = SID_IDENTIFIER_AUTHORITY { Value: [0, 0, 0, 0, 0, 15] };
+        let mut sid: PSID = std::ptr::null_mut();
+        // SAFETY: S-1-15-2-1's two parts; the SID is owned below.
+        if unsafe { AllocateAndInitializeSid(&app, 2, 2, 1, 0, 0, 0, 0, 0, 0, &mut sid) } == 0 {
+            return false;
+        }
+        let all = Sid(sid);
+        open_acl_as(path, READ_CONTROL).is_ok_and(|h| {
+            aces(&h, &all, Some(Access::FileRead), true, |_| ERROR_SUCCESS).is_ok_and(|(enough, _)| enough)
+        })
+    }
+    #[cfg(test)]
+    pub(super) fn every_container_reads_for_test(path: &str) -> bool {
+        every_container_reads(path)
+    }
+
+    /// [`open_acl`] with `rights`.
+    fn open_acl_as(path: &str, rights: u32) -> Result<OwnedHandle, u32> {
         use windows_sys::Win32::Foundation::{ERROR_CANT_ACCESS_FILE, GetLastError};
         use windows_sys::Win32::Storage::FileSystem::{
             BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
             FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle, OPEN_EXISTING,
-            READ_CONTROL, WRITE_DAC,
         };
         let w = wide(path);
         // SAFETY: a NUL-ended path; the handle is owned below.
         let h = unsafe {
             CreateFileW(
                 w.as_ptr(),
-                READ_CONTROL | WRITE_DAC,
+                rights,
                 FILE_SHARE_READ | FILE_SHARE_WRITE,
                 std::ptr::null(),
                 OPEN_EXISTING,
@@ -1495,6 +1566,10 @@ mod os {
             } else if !there {
                 continue; // (a cache not made: nothing to grant)
             }
+            if plan.optional.contains(p) && every_container_reads(p) {
+                said.push(format!("sandbox: allowed {} {p}: every AppContainer reads it already", a.name()));
+                continue;
+            }
             match grant(p, *a, &sid) {
                 Ok(fresh) => {
                     if fresh {
@@ -1518,6 +1593,12 @@ mod os {
                 }
                 Err(e) if grant_failed(*a, std::path::Path::new(p).exists(), e) == GrantFailed::Say => {
                     said.push(format!("sandbox: not granted: {p} (error {e})"));
+                }
+                Err(e) if plan.optional.contains(p) => {
+                    said.push(format!(
+                        "sandbox: not granted: {p} (error {e}): a Vulkan layer's library, which then may not load in \
+                         the container"
+                    ));
                 }
                 Err(e) => {
                     record_added(record.as_deref(), record_dir.as_deref(), &added, &mut said);
@@ -1606,15 +1687,7 @@ mod os {
         {
             let mut s = start_said.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             // (at most host/sandbox_win_plan.h's SBXW_NOTE_MAX bytes of lines, as the game reads them)
-            s.note.clear();
-            let mut n = 0;
-            for line in &said {
-                n += line.len() + 1;
-                if n > 6144 {
-                    break;
-                }
-                s.note.push(line.clone());
-            }
+            s.note = super::note_lines(&said);
             s.needs = needs.split('|').filter(|n| !n.is_empty()).map(str::to_owned).collect();
         }
         let handles = pairs.iter().map(|(_, c)| handle_text(c.as_raw_handle())).collect::<Vec<_>>().join(",");
@@ -1625,6 +1698,7 @@ mod os {
             ("TEMP", plan.temp.clone().filter(|t| std::path::Path::new(t).is_dir())),
             (crate::crash_block::ENV, block.map(crate::crash_block::Block::env_value)),
             (super::PROGRAM_DATA_ENV, super::program_data_value(program_data().as_deref())),
+            (super::NGX_ENV, super::ngx_value(std::env::var("LOCALAPPDATA").ok().as_deref())),
         ];
         let env = env_block(cmd, &set);
         let relays = [relay(gout_read, false), relay(gerr_read, true)];
@@ -2189,6 +2263,43 @@ mod os {
 mod tests {
     use super::*;
 
+    /// The builder's lines as the game logs them: all when they fit; when they do not, a last line says how many were
+    /// left out, so a grant missing from a player's log is not taken for one the builder did not make.
+    #[test]
+    fn a_cut_note_says_it_was_cut() {
+        let few: Vec<String> = (0..3).map(|i| format!("sandbox: line {i}")).collect();
+        assert_eq!(note_lines(&few), few, "all of a note that fits");
+        let many: Vec<String> = (0..400).map(|i| format!("sandbox: allowed file-read C:\\folder {i:03}")).collect();
+        let note = note_lines(&many);
+        assert!(note.iter().map(|l| l.len() + 1).sum::<usize>() <= NOTE_MAX, "the note fits in NOTE_MAX");
+        let last = note.last().expect("lines");
+        let kept = note.len() - 1;
+        assert_eq!(note[..kept], many[..kept], "the first lines, in order");
+        assert!(
+            last.starts_with("sandbox: ") && last.contains(&format!("{} more lines", many.len() - kept)),
+            "the last line says how many were left out: {last:?}"
+        );
+    }
+
+    /// A cut note keeps its warnings and what was not granted, wherever they were said and past a line too long for it.
+    #[test]
+    fn a_cut_note_keeps_its_warnings() {
+        let mut said: Vec<String> =
+            (0..60).map(|k| format!("sandbox: Vulkan layer VK_LAYER_{k} is on {}", "x".repeat(200))).collect();
+        said.push("sandbox: not granted: C:\\x\\l.dll (error 5)".into());
+        said.push("sandbox: WARNING: files on E: are not protected from mods".into());
+        for long in [false, true] {
+            if long {
+                said.insert(0, format!("sandbox: not granted: {}", "y".repeat(7000)));
+            }
+            let note = note_lines(&said);
+            assert!(note.iter().any(|l| l.starts_with("sandbox: WARNING: files on E:")), "the warning is kept");
+            assert!(note.iter().any(|l| l.contains("l.dll (error 5)")), "what was not granted is kept");
+            assert!(note.last().unwrap().contains(&format!("{} more lines", said.len() - (note.len() - 1))));
+            assert!(note.iter().map(|l| l.len() + 1).sum::<usize>() <= NOTE_MAX);
+        }
+    }
+
     /// The ProgramData folder handed to the game: a drive's whole path alone, in the plan's form (#3085).
     #[test]
     fn program_data_is_a_drive_s_whole_path_alone() {
@@ -2198,6 +2309,16 @@ mod tests {
             assert_eq!(program_data_value(Some(bad)), None, "{bad:?}");
         }
         assert_eq!(program_data_value(None), None);
+    }
+
+    /// The player's DLSS folder handed to the game: under their own LOCALAPPDATA, a drive's whole path alone.
+    #[test]
+    fn the_dlss_folder_is_under_the_players_own() {
+        let got = ngx_value(Some(r"C:\Users\p\AppData\Local"));
+        assert_eq!(got.as_deref(), Some(r"C:\Users\p\AppData\Local\Longshot\ngx"));
+        for bad in [Some(r"\\server\share"), Some(""), None] {
+            assert_eq!(ngx_value(bad), None, "{bad:?}");
+        }
     }
 
     /// A portable launcher's record is in its data folder; one on a share has the per-user one.
@@ -2217,6 +2338,28 @@ mod tests {
         assert!(dump_write_fits(0, 4096) && dump_write_fits(DUMP_MAX - 10, 10));
         assert!(!dump_write_fits(DUMP_MAX - 10, 11) && !dump_write_fits(DUMP_MAX, 1));
         assert!(!dump_write_fits(u64::MAX, 2), "no overflow");
+    }
+
+    /// A file every AppContainer may read and run (OBS's hook, by its own installer) is known as one, also when this
+    /// account may not change its permissions; one they may only write, or not reach at all, is not.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_every_container_reads_is_known() {
+        let f = std::env::temp_dir().join(format!("l-sbx-packages-{}.dll", std::process::id()));
+        std::fs::write(&f, "x").unwrap();
+        let real = std::fs::canonicalize(&f).unwrap(); // (TEMP may be a short name)
+        let p = real.to_str().unwrap().trim_start_matches(r"\\?\");
+        let give = |what: &str| {
+            let r = std::process::Command::new("icacls").arg(p).args(["/grant:r", what]).output().unwrap();
+            assert!(r.status.success(), "{what}");
+        };
+        assert!(!os::every_container_reads_for_test(p), "no entry for them");
+        give("*S-1-15-2-1:(W)");
+        assert!(!os::every_container_reads_for_test(p), "written alone");
+        give("*S-1-15-2-1:(RX)");
+        assert!(os::every_container_reads_for_test(p), "read and run");
+        std::fs::remove_file(&f).unwrap();
+        assert!(!os::every_container_reads_for_test(p), "not there");
     }
 
     /// The confined game starts no process: its start asks Windows to refuse any (the restart, the browser's open and

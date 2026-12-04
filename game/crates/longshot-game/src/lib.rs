@@ -24,6 +24,7 @@
 //!   exit;
 #![allow(unsafe_code)]
 
+pub mod binds;
 pub mod builder_link;
 pub mod cheats;
 pub mod control;
@@ -53,6 +54,7 @@ pub mod prompts;
 pub mod reader;
 pub mod rebuild;
 pub mod registry;
+pub mod reshade_presets;
 pub mod romfs;
 pub mod run_set;
 pub mod runtime;
@@ -65,6 +67,7 @@ pub mod switches;
 pub mod sysmods;
 pub mod tables;
 pub mod textures;
+pub mod triggers;
 pub mod ui;
 pub mod world;
 
@@ -127,6 +130,11 @@ pub extern "C" fn game_init() -> c_int {
     // is played in its base, and its mod's texts go into the base's text archive below)
     game_language::publish(&loader);
     api::game_languages::set_active(&host_sys::info::game_language_id());
+    // (the mods' Menu themes, before the options file is read: a mod's theme chosen is its place in the list)
+    loader.publish_themes();
+    // (the ReShade presets installed, before the options file is read: its reshade_preset line names one of them.
+    // Longshot's own first, then the mods' in load order)
+    let _ = reshade_presets::publish(&mut loader);
     // (the game owns the options file, read here before the renderer starts: the host hands the renderer
     // the first snapshot when it loads it, and the renderer reads its lines from the game's. After the game languages
     // the mods add, so the Game language row's value of one is its place after the game's, at the start too)

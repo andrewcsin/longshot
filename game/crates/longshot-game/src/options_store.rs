@@ -172,6 +172,9 @@ pub enum Saved {
     /// A keybind's key (the Compact menu key), its line the key's name (`compact_menu_key=RShift`, `key_names`; empty:
     /// none, 0), its field the key's code.
     Key(u16),
+    /// The ReShade preset: its place in the list of presets installed (`api::reshade`; 0 Off, also one not installed)
+    /// and its line's id.
+    Preset(i64, String),
 }
 
 /// The game's languages in the Game language row's order after its Auto (`gpu/vk/vk_menu_i18n.cpp` `kGameLangs`,
@@ -228,6 +231,7 @@ fn default_saved(d: &SettingDecl) -> Saved {
     };
     match d.native.codec {
         Codec::Size => Saved::Size(0, 0),
+        Codec::Preset => Saved::Preset(0, "off".to_owned()),
         Codec::Device | Codec::Monitor | Codec::Mic | Codec::Gpu => Saved::Device(v, String::new()),
         _ => Saved::Int(v),
     }
@@ -278,8 +282,20 @@ pub fn read_values(doc: &OptionsDoc, decls: &[SettingDecl]) -> BTreeMap<String, 
                     t.trim_end().clone_into(id);
                 }
             }
+            (Saved::Preset(n, id), _) => {
+                if let Some(t) = doc.value_text(line) {
+                    *id = api::reshade::canonical(t);
+                    *n = api::reshade::installed().value_of(id).unwrap_or(0);
+                }
+            }
             (Saved::Int(n), Codec::Language) => {
                 *n = doc.value_text(GAME_LANGUAGE_LINE).map_or(0, language_value);
+            }
+            // (the Menu theme: a built-in one's number or a mod's key; a theme not there reads as Modern dark)
+            (Saved::Int(n), Codec::Theme) => {
+                if let Some(t) = doc.value_text(line) {
+                    *n = api::themes::value_of(t);
+                }
             }
             (Saved::Int(n), _) => {
                 if let Some(t) = doc.value_text(line) {
@@ -324,10 +340,18 @@ pub fn write_values(doc: &mut OptionsDoc, decls: &[SettingDecl], values: &BTreeM
         let line = match v {
             // (the game's language by its code; none chosen, 0, leaves a line there as it is)
             Saved::Int(n) if d.native.codec == Codec::Language => api::game_languages::row_code(*n),
+            // (a mod's theme that is not there reads as 0: its line stays, for when it is back)
+            Saved::Int(0) if d.native.codec == Codec::Theme => {
+                let gone = |t: &str| api::themes::is_key(t) && api::themes::value_of(t) == 0;
+                (!doc.value_text(key).is_some_and(gone)).then(|| "0".to_owned())
+            }
+            Saved::Int(n) if d.native.codec == Codec::Theme => api::themes::line_of(*n),
             Saved::Int(n) => Some(n.to_string()),
             Saved::Size(w, h) => Some(format!("{w}x{h}")),
             Saved::Device(n, _) => d.native.codec.has_line().then(|| n.to_string()),
             Saved::Key(vk) => Some(key_names::name(*vk).unwrap_or_default()),
+            // (the id, never the place: a preset not installed now keeps its line)
+            Saved::Preset(_, id) => Some(id.clone()),
         };
         if let Some(line) = line
             && doc.value_text(key) != Some(line.as_str())
@@ -407,8 +431,8 @@ pub fn migrate(doc: &OptionsDoc, values: &mut BTreeMap<String, Saved>, aspect: O
     move_old(values, version, aspect, &mut set);
 }
 
-/// What the host's `binds_load` changed in an older file's controls' lines (`options_version` below 3 and 8), in the
-/// document: they are the host's lines, kept as text. Before 3 the mouse's buttons were no bindings, and `key_y` and
+/// The moves of an older file's controls' lines (`options_version` below 3 and 8), in the
+/// document, before the bindings table reads them. Before 3 the mouse's buttons were no bindings, and `key_y` and
 /// `key_zl` written without them pressed Y and ZL by themselves: each goes into its control's empty second slot when no
 /// other control has it. Before 8 Plus was Tab and Enter, and Enter is what controller software sends for a pad's A
 /// (#1992): that old default pair is Tab alone. A pair the player chose is kept.
@@ -472,6 +496,9 @@ pub fn snapshot(values: &BTreeMap<String, Saved>, generation: u64) -> LsSettings
             }
             Saved::Size(w, h) => {
                 s.set_size(key, i32::try_from(*w).unwrap_or(0), i32::try_from(*h).unwrap_or(0));
+            }
+            Saved::Preset(n, _) => {
+                s.set_int(key, i32::try_from(*n).unwrap_or(0));
             }
             Saved::Device(n, id) => {
                 s.set_int(key, i32::try_from(*n).unwrap_or(0));

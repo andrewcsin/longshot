@@ -141,6 +141,7 @@ and played are required:
 |---|---|
 | `system/graphics`, `system/audio`, `system/controls`, `system/interface`, `system/gameplay`, `system/developer` | each declares one of the menu's settings areas, the engine's own settings the renderer and host read from it (`api::settings::AREA_MODS`): without it those settings have no rows and no declared values |
 | `system/prompts` | the button prompts' textures the host builds for the player's controller: it alone writes them where the game keeps them while it runs, so without it the prompts show the wrong buttons |
+| `system/reshade-presets` | holds Longshot's own [ReShade presets](reshade.md), which players' saved choices name |
 | `system/menu` | the Insert menu itself: without it there is no menu, so no way back to switch anything on again in the game |
 | `system/mods-tab` | the Mods tab, where the player switches mods and answers permission prompts: without it a mod switched off could only come back through the launcher |
 
@@ -175,6 +176,8 @@ line says "Started without mods (safe start)"; otherwise the line says how to as
 
 ### Working on a system mod: HOS_SYSTEM_MODS_DIR
 
+Whenever you run the game while working on a system mod, turn this on.
+
 `HOS_SYSTEM_MODS_DIR=<dir>` (development only) reads the script system mods from `<dir>/<name>/`, a checkout's
 `game/mods`, instead of the copies embedded in the program. Their sources are run as they are (the table still says
 which names are system mods, so a folder there that is no system mod is not loaded), and the log says so at the start. They then reload as a folder mod does ([hot reload](dev.md)): a saved
@@ -185,6 +188,10 @@ changed by it. It is read from the environment only (`longshot_env.txt` sets no 
 ```sh
 HOS_SYSTEM_MODS_DIR=$PWD/game/mods ./Longshot ...
 ```
+
+The menu system mod's `themes/` holds the three built-in [Menu themes](themes.md). With this switch, saving one shows
+in the running game without a reload (the permission prompt and the warnings stay in the Modern dark compiled into the
+program).
 
 ### A setting for one run: LONGSHOT_SET
 
@@ -279,7 +286,7 @@ the window opens. Three tabs:
 
 It remembers its tab, sort, the mod chosen and the filters, in its own `storage.global` (the key `view`).
 
-Its setting **Mod inspector corner line** (the Debug tab's Developer rows, and its page on the Mods tab) shows `mods: 1.2 ms, 0 faults` in the screen's top right corner, always.
+Its setting **Mod inspector corner line** (the Debug tab's Developer page, and its page on the Mods tab) shows `mods: 1.2 ms, 0 faults` in the screen's top right corner, always.
 
 **What it costs.** With the window closed it costs next to nothing: it is unmounted, nothing of it is fetched or sent,
 and only its key's action runs. While it is open it reads `inspect()` four times a second (the corner line twice a

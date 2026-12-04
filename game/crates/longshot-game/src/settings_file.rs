@@ -168,11 +168,15 @@ pub fn choice_names(d: &SettingDecl) -> Option<Vec<String>> {
 /// Whether a setting's line is left out at its default (a value the game reads by its declaration alone).
 fn defaults_known(d: &SettingDecl) -> bool {
     matches!(d.kind, SettingKind::Toggle | SettingKind::Choice { .. } | SettingKind::Slider { .. })
-        || d.native.codec == Codec::Size
+        || matches!(d.native.codec, Codec::Size | Codec::Preset)
 }
 
 /// Whether `text` is the setting's default as the game reads it.
 fn is_default(line: &str, d: &SettingDecl, text: &str) -> bool {
+    // (a mod's theme that is not there reads as the default, but its line is kept)
+    if d.native.codec == Codec::Theme {
+        return text.trim() == "0";
+    }
     let one = OptionsDoc::parse(&format!("{line}={text}\n"));
     let read = |doc: &OptionsDoc| options_store::read_values(doc, std::slice::from_ref(d)).remove(d.key.as_ref());
     defaults_known(d) && read(&one).is_some() && read(&one) == read(&OptionsDoc::default())
@@ -181,9 +185,15 @@ fn is_default(line: &str, d: &SettingDecl, text: &str) -> bool {
 /// A line's text as the file writes it, by its setting's declaration.
 #[must_use]
 pub fn encode(d: &SettingDecl, text: &str) -> Value {
+    if d.native.codec == Codec::Theme {
+        return Value::String(api::themes::file_value(text));
+    }
     if d.native.codec == Codec::Size {
         let (w, h) = options_store::parse_size(text);
         return Value::String(format!("{w}x{h}"));
+    }
+    if d.native.codec == Codec::Preset {
+        return Value::String(api::reshade::canonical(text));
     }
     if matches!(d.kind, SettingKind::Toggle) || d.native.codec == Codec::Binding {
         return Value::Boolean(options_store::atoi(text) != 0);
@@ -202,7 +212,21 @@ pub fn encode(d: &SettingDecl, text: &str) -> Value {
 
 /// A value in the file as its setting's line, `Err` with why when it is none of the setting's.
 pub fn decode(d: &SettingDecl, v: &Value) -> Result<String, String> {
+    if d.native.codec == Codec::Theme {
+        return match v {
+            Value::String(s) => api::themes::line_from_file(s),
+            _ => Err("not a theme's name, nor a mod's \"<mod>:<theme>\"".to_owned()),
+        };
+    }
     let toggle = matches!(d.kind, SettingKind::Toggle) || d.native.codec == Codec::Binding;
+    if d.native.codec == Codec::Preset {
+        // (an id or a name; a number or a name from before presets were files)
+        return match v {
+            Value::String(s) => Ok(api::reshade::canonical(s)),
+            Value::Integer(n) => Ok(api::reshade::canonical(&n.to_string())),
+            _ => Err("not a preset's id".to_owned()),
+        };
+    }
     match v {
         Value::Boolean(b) if toggle => Ok(if *b { "1" } else { "0" }.to_owned()),
         Value::Boolean(_) => Err("on or off for a setting that is not a toggle".to_owned()),
@@ -528,6 +552,8 @@ pub fn list(schema: &Schema) -> String {
             _ => String::from("-"),
         };
         let kinds = match (&d.kind, choice_names(d)) {
+            _ if d.native.codec == Codec::Preset => "off, user or <mod id>:<preset>".to_owned(),
+            _ if d.native.codec == Codec::Theme => "modern-dark | classic | modern-blue | <mod>:<theme>".to_owned(),
             (_, Some(names)) => names.join(" | "),
             (SettingKind::Toggle, _) => "true | false".to_owned(),
             (SettingKind::Slider { lo, hi, .. }, _) => format!("{lo} to {hi}"),
@@ -540,6 +566,7 @@ pub fn list(schema: &Schema) -> String {
                     }
             }
             _ if d.native.codec == Codec::Size => "<width>x<height>".to_owned(),
+            _ if d.native.codec == Codec::Preset => "off, user or <mod id>:<preset>".to_owned(),
             _ => "text".to_owned(),
         };
         out.push_str(&format!("{mod_id}:{} = {default_text}    ({kinds}) {}\n", d.key, d.label));

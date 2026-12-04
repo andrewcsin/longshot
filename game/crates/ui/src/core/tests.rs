@@ -2570,6 +2570,27 @@ fn the_pop_in_box_brings_a_popped_out_window_back_and_a_host_that_cannot_any_win
     assert_eq!(u.core.window_frame((1, 1)), Some(was));
 }
 
+#[test]
+fn a_popped_out_windows_picture_holds_its_own_lists_alone_never_a_hud_roots() {
+    let mut u = Ui::new();
+    window(&mut u);
+    // (a mod's corner panel: a HUD root of the same mod, which the game's picture draws under its windows)
+    u.commit(json!([["style", 92, {"size": {"width": 420, "height": 120}, "background": "#120f0bec"}],
+        ["create", 10, "Box", {"style": 92}], ["mount", 10, "hud", {"region": "right"}]]));
+    let can = Input { flags: flag::POPOUTS, ..Input::default() };
+    u.tick(&can);
+    pop_box_pressed(&mut u, &can);
+    let shown = Input { popouts: vec![Popout { key: POPPED, scale: 1.0, close: false }], ..can.clone() };
+    let fr = u.tick(&shown).expect("a frame with it popped out");
+    let pop = fr.roots.iter().find(|g| g.key == POPPED).expect("its group");
+    let hud = fr.roots.iter().find(|g| g.key == 1 << 32 | 10).expect("the panel's group");
+    assert_eq!(pop.kind, root::POPOUT);
+    assert_eq!(hud.kind, root::SCREEN, "the panel stays in the game's picture");
+    let (p, h) = (pop.first..pop.first + pop.count, hud.first..hud.first + hud.count);
+    assert!(pop.count > 0 && hud.count > 0);
+    assert!(p.end <= h.start || h.end <= p.start, "none of the panel's batches in the window's picture: {p:?} {h:?}");
+}
+
 /// Window (1, 1)'s close box, target px.
 fn close_box(u: &Ui) -> [f32; 4] {
     let f = u.core.window_frame((1, 1)).expect("its frame");

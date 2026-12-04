@@ -18,6 +18,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cfloat>
 #include <cerrno>
 #include <utility>
 #include <cstdarg>
@@ -1695,19 +1696,26 @@ static void draw_test_context(ui::Ctx& c) {
     const float pad = 6 * c.s;
     const float room = c.w - 2 * (c.safe + pad);
     if (room <= 0) return;
+    auto* const font = c.f.strong;
+    const auto text_width = [&](const std::string& text, float px) {
+        return font->CalcTextSizeA(px, FLT_MAX, 0.0f, text.c_str()).x;
+    };
     const auto fit = [&](const std::string& text, float px) {
-        const float width = ui::size_of(c.f.strong, px, text.c_str()).x;
+        const float width = text_width(text, px);
         return width > room ? px * room / width : px;
     };
     const float title_px = fit(title, 15 * c.s), hardware_px = fit(hardware, 13 * c.s);
-    const float half = pad + 0.5f * std::max(ui::size_of(c.f.strong, title_px, title.c_str()).x,
-                                           ui::size_of(c.f.strong, hardware_px, hardware.c_str()).x);
+    const float title_w = text_width(title, title_px), hardware_w = text_width(hardware, hardware_px);
+    const float half = pad + 0.5f * std::max(title_w, hardware_w);
     const float cx = c.w * 0.5f;
     c.d->AddRectFilled({cx - half, c.safe}, {cx + half, c.safe + 3 * pad + title_px + hardware_px},
-                       ui::rgba(0, 0, 0, 205), 3 * c.s);
-    ui::text_mid_centre(c, c.f.strong, title_px, cx, c.safe + pad + title_px / 2, ui::kInk, title.c_str());
-    ui::text_mid_centre(c, c.f.strong, hardware_px, cx, c.safe + 2 * pad + title_px + hardware_px / 2,
-                        ui::kInk, hardware.c_str());
+                       paint::rgba(0, 0, 0, 205), 3 * c.s);
+    const auto draw_line = [&](const std::string& text, float px, float width, float middle) {
+        const float top = middle - font->ascent(px) + 0.35f * px;
+        c.d->AddText(font, px, {cx - width * 0.5f, top}, paint::rgba(240, 232, 214), text.c_str());
+    };
+    draw_line(title, title_px, title_w, c.safe + pad + title_px / 2);
+    draw_line(hardware, hardware_px, hardware_w, c.safe + 2 * pad + title_px + hardware_px / 2);
 }
 
 bool menu_record_test_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h) {

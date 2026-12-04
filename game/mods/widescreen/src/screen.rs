@@ -1,6 +1,7 @@
 //! The HUD screens' update (`host/hos_wide_ui.c`'s `hos_gameplay_hud_screen`, which the builder wraps around the
 //! game's 0x802f1380): the map screen tells the planner which map it draws and where the custom placement puts the
-//! minimap, and the HUD toggle hides the gameplay HUD by collapsing its draw.
+//! minimap, and the HUD toggle hides the gameplay HUD by collapsing its draw. The minimap's draw is collapsed for a
+//! mod's `hideGameHud` too, with this mod on or off: the 2D layer that call hides does not draw the minimap.
 //!
 //! The host's wrap calls [`hud_update_begin`] before the game's update and [`hud_update_end`] after it, on the same
 //! thread. The update both draws and runs the HUD's animation and input: hidden, only its draw is collapsed, and the
@@ -86,7 +87,14 @@ fn refresh_map_mode(screen: u64, mode: MapMode) {
 /// Before a HUD screen's update (`screen`, the update's x0).
 pub fn hud_update_begin(screen: u64) -> HudUpdate {
     let mut u = HudUpdate::default();
-    if screen == 0 || !RUNNING.load(Ordering::Acquire) {
+    if screen == 0 {
+        return u;
+    }
+    let by_a_mod = game_core::pause::hud_hidden();
+    if !RUNNING.load(Ordering::Acquire) {
+        if by_a_mod && is_map_screen(screen) && is_minimap(screen) {
+            u.collapsed = collapse_projection(screen).map(|saved| (screen, saved));
+        }
         return u;
     }
     let hidden = HUD_HIDDEN.load(Ordering::Relaxed);
@@ -121,7 +129,7 @@ pub fn hud_update_begin(screen: u64) -> HudUpdate {
     };
     SCOPE.with(|c| c.set(Scope { map: mode, minimap }));
     u.previous = Some(previous);
-    if mini && hidden {
+    if mini && (hidden || by_a_mod) {
         u.collapsed = collapse_projection(screen).map(|saved| (screen, saved));
     }
     u

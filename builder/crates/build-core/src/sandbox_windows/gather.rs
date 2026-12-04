@@ -9,6 +9,33 @@ use super::plan::{self, Grants, Input};
 use super::{Plan, path_norm};
 use std::path::{Path, PathBuf};
 
+/// The shader store and the builder's shader caches the game is given (written): none when the renderer runs in its
+/// own process (crate::render_proc: `LONGSHOT_RP_CONTROL` in the game's environment). The renderer reads them back and is
+/// then the only one that writes them, so a game taken over cannot hand the lighter-boxed renderer a pipeline cache of its
+/// choosing (as Linux's Profile::GameSplit, the render-process plan's 8.2).
+fn shader_places(
+    env: &Env,
+    local: Option<&str>,
+    cwd: &Path,
+    notes: &mut Vec<String>,
+) -> (Option<String>, Option<String>) {
+    // (the renderer in its own process, crate::render_proc: the shader store and the builder's shader caches are the
+    // renderer's alone, which reads them back; a game taken over could otherwise hand the lighter-boxed renderer a pipeline
+    // cache of its choosing. As Linux's Profile::GameSplit, the render-process plan's 8.2)
+    let split = env.get(crate::render_proc::ENV_CONTROL).is_some();
+    if split {
+        notes.push("sandbox: the renderer runs in its own process: the shader store and caches are its alone".into());
+    }
+    let shader_store = match env.get("LONGSHOT_SHADER_STORE") {
+        _ if split => None,
+        Some("0") => None,
+        Some(s) => whole(Some(s), cwd),
+        None => local.map(|l| format!("{l}\\Longshot\\shaders")),
+    };
+    let shader_cache = if split { None } else { whole(env.get(crate::files_rules::SHADER_CACHE), cwd) };
+    (shader_store, shader_cache)
+}
+
 /// The game's environment as the game will have it: the builder's, then the command's changes (crate::game_env's
 /// among them). Windows' names are case-blind: kept upper-cased.
 struct Env(std::collections::BTreeMap<String, String>);
@@ -395,20 +422,7 @@ pub(crate) fn plan_for(cmd: &std::process::Command, settings: Option<&Path>) -> 
         .filter_map(|s| store.as_ref().map(|d| format!("{d}\\{s}")))
         .filter(|d| is_dir(Some(d)))
         .collect();
-    // (the renderer in its own process, crate::render_proc: the shader store and the builder's shader caches are the
-    // renderer's alone, which reads them back; a game taken over could otherwise hand the lighter-boxed renderer a pipeline
-    // cache of its choosing. As Linux's Profile::GameSplit, the render-process plan's 8.2)
-    let split = env.get(crate::render_proc::ENV_CONTROL).is_some();
-    if split {
-        notes.push("sandbox: the renderer runs in its own process: the shader store and caches are its alone".into());
-    }
-    let shader_store = match env.get("LONGSHOT_SHADER_STORE") {
-        _ if split => None,
-        Some("0") => None,
-        Some(s) => whole(Some(s), &cwd),
-        None => local.as_ref().map(|l| format!("{l}\\Longshot\\shaders")),
-    };
-    let shader_cache = if split { None } else { whole(env.get(crate::files_rules::SHADER_CACHE), &cwd) };
+    let (shader_store, shader_cache) = shader_places(&env, local.as_deref(), &cwd, &mut notes);
     // (the diagnostic switches' folders, and the folders of the files they name: the plan guards them as the store)
     let mut switch_dirs: Vec<String> =
         crate::files_rules::SWITCH_DIRS.iter().filter_map(|v| whole(env.get(v), &cwd)).collect();
@@ -611,6 +625,26 @@ fn finish(input: &Input, grants: &Grants, user: Option<String>, record: Option<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The split game's container is given neither the shader store nor the builder's shader caches; without the split
+    /// both are written as before.
+    #[test]
+    fn the_split_game_gets_no_shader_store_or_caches() {
+        let mut cmd = std::process::Command::new(r"C:\g\longshot-game.exe");
+        cmd.env("LONGSHOT_SHADER_CACHE", r"C:\cache\s1\nv").env("LONGSHOT_SHADER_STORE", r"C:\store");
+        let cwd = Path::new(r"C:\g");
+        let mut notes = Vec::new();
+        let (store, cache) = shader_places(&Env::of(&cmd), Some(r"C:\Users\p\AppData\Local"), cwd, &mut notes);
+        assert!(store.is_some_and(|s| s.ends_with("store")) && cache.is_some_and(|c| c.ends_with(r"s1\nv")));
+        assert!(notes.is_empty());
+        cmd.env(crate::render_proc::ENV_CONTROL, "0x1f4");
+        let (store, cache) = shader_places(&Env::of(&cmd), Some(r"C:\Users\p\AppData\Local"), cwd, &mut notes);
+        assert_eq!((store, cache), (None, None), "the renderer's alone");
+        assert!(notes.iter().any(|n| n.contains("its alone")));
+        cmd.env_remove("LONGSHOT_SHADER_STORE");
+        let (store, _) = shader_places(&Env::of(&cmd), Some(r"C:\Users\p\AppData\Local"), cwd, &mut notes);
+        assert_eq!(store, None, "nor the default store");
+    }
 
     /// The layer's manifest: made whole beside the renderer, naming that renderer by the name and in the place the
     /// renderer looks for; left alone when it is the same, put right when it is not; never through a link, and none

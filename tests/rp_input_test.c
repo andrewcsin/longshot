@@ -350,10 +350,51 @@ static void two_processes(void) {
     OK("two processes: state, events in order, presses, mouse, text policy, requests, close");
 }
 
+/* (Windows' split) the game's menus' pointer and the window in front, as the renderer publishes them and the game reads:
+   an answer's presses and wheel taken once, a torn or hostile answer bounded or refused; front -1/0/1 and the overlay */
+static void game_menus_and_front(void) {
+    static uint8_t pages[RP_INPUT_PAGES * RP_PAGE];
+    memset(pages, 0, sizeof pages);
+    rp_input *in = (rp_input *)pages;
+    uint32_t seen = 0;
+    int32_t got[7];
+    CHECK(!rp_in_take_gm_pointer(in, &seen, got));   /* (nothing published yet) */
+    const int32_t a1[7] = {1, 10, 20, 1280, 720, 1, 3};
+    rp_in_publish_gm_pointer(in, a1);
+    CHECK(rp_in_take_gm_pointer(in, &seen, got));
+    CHECK(got[0] == 1 && got[1] == 10 && got[2] == 20 && got[3] == 1280 && got[4] == 720 && got[5] == 1 && got[6] == 3);
+    CHECK(rp_in_take_gm_pointer(in, &seen, got));   /* (the same answer again: its presses and wheel spent) */
+    CHECK(got[1] == 10 && got[5] == 0 && got[6] == 0);
+    const int32_t a2[7] = {2, 11, 21, 1280, 720, 0, -2};
+    rp_in_publish_gm_pointer(in, a2);
+    CHECK(rp_in_take_gm_pointer(in, &seen, got) && got[0] == 2 && got[6] == -2);
+    const int32_t bad[7] = {9, 0, 0, -5, 999999, 0, 0};
+    rp_in_publish_gm_pointer(in, bad);
+    CHECK(rp_in_take_gm_pointer(in, &seen, got) && got[0] == 0 && got[3] == 0 && got[4] == 0);
+    in->gm_seq |= 1u;   /* (being written: no answer read) */
+    CHECK(!rp_in_take_gm_pointer(in, &seen, got));
+    /* the requests' kinds pass the ring in order */
+    for (uint32_t k = RP_RQ_GAME_MENU; k <= RP_RQ_GM_POINTER; k++) CHECK(rp_in_post(&in->requests, k, 0, 0, 0, 0));
+    rp_in_event e;
+    for (uint32_t k = RP_RQ_GAME_MENU; k <= RP_RQ_GM_POINTER; k++) CHECK(rp_in_take(&in->requests, &e) && e.kind == k);
+    /* the window in front */
+    int overlay = 7;
+    rp_in_publish_front(in, -1, 1);
+    CHECK(rp_in_front(in, &overlay) == -1 && overlay == 0);
+    rp_in_publish_front(in, 1, 1);
+    CHECK(rp_in_front(in, &overlay) == 1 && overlay == 0);   /* (ours is never an overlay over the game) */
+    rp_in_publish_front(in, 0, 1);
+    CHECK(rp_in_front(in, &overlay) == 0 && overlay == 1);
+    in->front = 12345;   /* (hostile: any other value reads as ours, never out of range) */
+    CHECK(rp_in_front(in, NULL) == 1);
+    in->front = -9;
+    CHECK(rp_in_front(in, NULL) == -1);
+}
+
 int main(int argc, char **argv) {
     const char *what = argc > 1 ? argv[1] : "all";
     (void)split_start;   /* (the game's start: not this test's) */
-    if (!strcmp(what, "all") || !strcmp(what, "local")) rings(), bounds();
+    if (!strcmp(what, "all") || !strcmp(what, "local")) rings(), bounds(), game_menus_and_front();
     if (!strcmp(what, "all") || !strcmp(what, "procs")) two_processes();
     printf("checks %s\n", fails ? "failed" : "passed");
     return fails ? 1 : 0;

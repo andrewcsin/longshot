@@ -28,6 +28,7 @@ void hos_monitor_publish(const MkwVkMonitor *list, int count, int window_ready);
 void hos_monitor_load(void);
 extern float hos_screen_ratio, hos_aspect_ratio;
 
+static volatile LONG game_menu_mouse;   /* (display.c's: one of the game's menus has the mouse, the renderer's word here) */
 static rp_input *split_in;   /* the renderer's process has the window: its input pages (NULL: no split) */
 static int split_window;     /* and it made one (RP_WINDOW_UP) */
 static volatile uint8_t split_keys[256];
@@ -124,6 +125,7 @@ static void split_tick(int ms) {
         default: break;
         }
     }
+    game_menu_mouse = __atomic_load_n(&split_in->gm_mouse, __ATOMIC_ACQUIRE) != 0;
     rp_in_publish_policy(split_in, hos_keyboard_counts(0), hos_player_input_ns(), -1.0f);
     /* (no futex across processes on Windows: a short sleep; the renderer publishes every 2 ms) */
     Sleep((DWORD)ms);
@@ -171,7 +173,7 @@ int hos_key_async(int vk) {
 }
 int hos_foreground_ours(int *overlay) {
     if (overlay) *overlay = 0;
-    if (split_in) return __atomic_load_n(&split_win[0], __ATOMIC_ACQUIRE) != 0;   /* (the renderer's window's focus) */
+    if (split_in) return rp_in_front(split_in, overlay);   /* (the renderer's window's, as it sees what is in front) */
     HWND w = GetForegroundWindow();
     if (!w) return -1;
     DWORD pid = 0;

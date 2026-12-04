@@ -150,22 +150,60 @@ static void rpw_publish_state(void) {
     win[3] = fullscreen;
     rp_in_publish_state(rpw_in, keys, win, 0);
 }
+/* what is in front, for the game's readers (hos.h hos_foreground_ours): this process's window, another's, an overlay */
+static void rpw_publish_front(void) {
+    HWND w = GetForegroundWindow();
+    if (!w) {
+        rp_in_publish_front(rpw_in, -1, 0);
+        return;
+    }
+    DWORD pid = 0;
+    GetWindowThreadProcessId(w, &pid);
+    const int ours = pid == GetCurrentProcessId();
+    const int overlay = !ours && (GetWindowLongPtrA(w, GWL_EXSTYLE) & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) != 0;
+    rp_in_publish_front(rpw_in, ours, overlay);
+}
+/* the game's requests: its first frame, its menus' mouse (Windows has no control bridge keys or pointer). Taken on the
+   publisher's thread, every 2 ms: display.c's calls here are thread-safe as they are for the game's thread in one process */
+static void rpw_requests(void) {
+    rp_in_event e;
+    while (rp_in_take(&rpw_in->requests, &e)) {
+        switch (e.kind) {
+        case RP_RQ_FIRST_FRAME: hos_display_first_frame(); break;
+        case RP_RQ_GAME_MENU: hos_mouse_game_menu(); break;
+        case RP_RQ_GAME_MENU_GONE: hos_mouse_game_menu_gone(); break;
+        case RP_RQ_WHEEL_TAKE: {
+            const int n = hos_mouse_wheel_take();
+            if (n) __atomic_fetch_add(&rpw_in->gm_wheel, n, __ATOMIC_RELEASE);
+            break;
+        }
+        case RP_RQ_GM_POINTER: {
+            int x, y, w, h, wheel;
+            uint32_t pressed;
+            const int r = hos_mouse_game_pointer(&x, &y, &w, &h, &pressed, &wheel);
+            const int32_t a[7] = {r, x, y, w, h, (int32_t)pressed, wheel};
+            rp_in_publish_gm_pointer(rpw_in, a);
+            break;
+        }
+        default: break;
+        }
+    }
+    __atomic_store_n(&rpw_in->gm_mouse, (int32_t)game_menu_mouse, __ATOMIC_RELEASE);
+}
 static DWORD WINAPI rpw_publisher(void *p) {
     (void)p;
     for (;;) {
         rpw_publish_state();
+        rpw_publish_front();
+        rpw_requests();
         Sleep(2);
     }
     return 0;
 }
-/* the window's timer: the game's requests (its first frame; Windows has no control bridge keys or pointer) */
+/* the window's timer: the monitors every second */
 static void rp_window_tick(void) {
     if (!rpw_in) return;
     if (GetTickCount() - rpw_monitors_at >= 1000) rpw_publish_monitors();
-    rp_in_event e;
-    while (rp_in_take(&rpw_in->requests, &e)) {
-        if (e.kind == RP_RQ_FIRST_FRAME) hos_display_first_frame();
-    }
 }
 
 /* display.c's display_main from the window's making on: the start told, the timers, the window's messages */

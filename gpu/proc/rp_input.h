@@ -45,6 +45,11 @@ enum {
     RP_RQ_KEY = 1,          /* a: an SDL scancode the control bridge pressed (hos_display_push_key) */
     RP_RQ_POINTER = 2,      /* a: action, b: x, c: y, d: button (hos_display_pointer) */
     RP_RQ_FIRST_FRAME = 3,  /* the game's first frame: a window the launcher manages is shown (hos_display_first_frame) */
+    /* (Windows: the game's menus' mouse, host/display.c, whose window is the renderer's when split) */
+    RP_RQ_GAME_MENU = 4,       /* a frame of one of the game's menus with the mouse (hos_mouse_game_menu) */
+    RP_RQ_GAME_MENU_GONE = 5,  /* frames go on with none (hos_mouse_game_menu_gone) */
+    RP_RQ_WHEEL_TAKE = 6,      /* a screen takes the wheel alone (hos_mouse_wheel_take): its notches added to gm_wheel */
+    RP_RQ_GM_POINTER = 7,      /* the menus' pointer read (hos_mouse_game_pointer): taken there, published in gm_ptr */
     RP_RQ_KINDS
 };
 
@@ -76,6 +81,15 @@ typedef struct rp_input {
     int32_t win[4];          /* hos_posix_window: focused, screen width, screen height, fullscreen */
     int32_t bridge_held;     /* hos_posix_bridge_held */
     int32_t mouse_dx, mouse_dy, mouse_captured;   /* the captured mouse (display_sdl.c's): the game takes dx and dy */
+    /* the window in front, as the game's readers see it (host/hos.h hos_foreground_ours): -1 none, 0 another's, 1 this
+       window's process's; front_overlay: the other's is a tool or no-activate window (an overlay over the game) */
+    int32_t front, front_overlay;
+    /* (Windows) the game's menus' mouse: gm_mouse, one of them has it (hos_mouse_in_game_menu); gm_wheel, notches for
+       hos_mouse_wheel_take (added by the renderer, taken by the game); gm_ptr, hos_mouse_game_pointer's last answer
+       {result, x, y, w, h, pressed, wheel} under gm_seq (odd while written; each answer a new even value) */
+    int32_t gm_mouse, gm_wheel;
+    uint32_t gm_seq;
+    int32_t gm_ptr[7];
     uint32_t mon_seq;        /* odd while the monitors are written */
     int32_t mon_count;
     float screen_ratio;      /* the main monitor's width over height, 0 none (host/hos_main.c hos_screen_ratio) */
@@ -206,6 +220,43 @@ static inline int rp_in_mouse_take(rp_input *in, int32_t *dx, int32_t *dy) {
     *dx = __atomic_exchange_n(&in->mouse_dx, 0, __ATOMIC_RELAXED);
     *dy = __atomic_exchange_n(&in->mouse_dy, 0, __ATOMIC_RELAXED);
     return __atomic_load_n(&in->mouse_captured, __ATOMIC_RELAXED) != 0;
+}
+
+/* ---- the window in front ---- */
+static inline void rp_in_publish_front(rp_input *in, int front, int overlay) {
+    __atomic_store_n(&in->front_overlay, overlay ? 1 : 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&in->front, front < 0 ? -1 : front ? 1 : 0, __ATOMIC_RELEASE);
+}
+/* game: -1 none, 0 another's, 1 the game's (the renderer's window); *overlay as hos_foreground_ours says it */
+static inline int rp_in_front(rp_input *in, int *overlay) {
+    const int32_t f = __atomic_load_n(&in->front, __ATOMIC_ACQUIRE);
+    const int v = f < 0 ? -1 : f ? 1 : 0;
+    if (overlay) *overlay = v == 0 && __atomic_load_n(&in->front_overlay, __ATOMIC_RELAXED) != 0;
+    return v;
+}
+
+/* ---- the game's menus' pointer (Windows): the renderer's answer, the game's take ---- */
+static inline void rp_in_publish_gm_pointer(rp_input *in, const int32_t ans[7]) {
+    const uint32_t s = __atomic_load_n(&in->gm_seq, __ATOMIC_RELAXED);
+    __atomic_store_n(&in->gm_seq, s | 1u, __ATOMIC_RELAXED);   /* (odd: being written) */
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    for (int i = 0; i < 7; i++) __atomic_store_n(&in->gm_ptr[i], ans[i], __ATOMIC_RELAXED);
+    __atomic_store_n(&in->gm_seq, (s | 1u) + 1u, __ATOMIC_RELEASE);   /* (the next even value) */
+}
+/* game: the last answer into out[7] when it is a new one since *seen (pressed and wheel then the answer's), else the
+   same position with no presses and no wheel (taken already). 0: none published yet or being written */
+static inline int rp_in_take_gm_pointer(rp_input *in, uint32_t *seen, int32_t out[7]) {
+    const uint32_t s0 = __atomic_load_n(&in->gm_seq, __ATOMIC_ACQUIRE);
+    if (!s0 || (s0 & 1u)) return 0;
+    for (int i = 0; i < 7; i++) out[i] = __atomic_load_n(&in->gm_ptr[i], __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&in->gm_seq, __ATOMIC_RELAXED) != s0) return 0;
+    if (out[0] < 0 || out[0] > 2) out[0] = 0;   /* (bounded: hos_mouse_game_pointer's answers) */
+    if (out[3] < 0 || out[3] > 65536) out[3] = 0;
+    if (out[4] < 0 || out[4] > 65536) out[4] = 0;
+    if (s0 == *seen) out[5] = 0, out[6] = 0;
+    *seen = s0;
+    return 1;
 }
 
 /* ---- the policy's inputs, game -> renderer ---- */

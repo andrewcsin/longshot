@@ -1181,7 +1181,8 @@ bool init() {
 }
 
 Texture* make(int w, int h, Format format, bool kept) {
-    if (!ready || w <= 0 || h <= 0 || users >= kUserTextures) return nullptr;
+    // (a side past 16384, any GPU's image limit, is not made: from the game's UI frame, its pixels alone could be 16 GB)
+    if (!ready || w <= 0 || h <= 0 || w > 16384 || h > 16384 || users >= kUserTextures) return nullptr;
     Texture* t = new Texture;
     t->w = w, t->h = h, t->format = format, t->kept = kept;
     t->pixels.assign((size_t)w * h * t->bpp(), 0);
@@ -1257,7 +1258,9 @@ Texture* user_texture(int w, int h, const unsigned char* rgba) {
 Texture* user_texture_kept(int w, int h, Format format) { return make(w, h, format, true); }
 
 void user_texture_update(Texture* tex, int x, int y, int w, int h, const unsigned char* bytes) {
-    if (!tex || !tex->kept || w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > tex->w || y + h > tex->h || !bytes) return;
+    // (64-bit sums: a rect at the end of int's range from the game overflowed x + w and passed)
+    if (!tex || !tex->kept || w <= 0 || h <= 0 || x < 0 || y < 0 || (int64_t)x + w > tex->w || (int64_t)y + h > tex->h || !bytes)
+        return;
     const int bpp = tex->bpp();
     for (int row = 0; row < h; row++)
         memcpy(tex->pixels.data() + ((size_t)(y + row) * tex->w + x) * bpp, bytes + (size_t)row * w * bpp, (size_t)w * bpp);

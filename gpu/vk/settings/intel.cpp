@@ -2,7 +2,7 @@
 // Windows, the one place IntelDriverGate holds the compiler (vk_internal.h): how many shaders Intel's compiler is given at
 // once (a run's LONGSHOT_SET=system/developer:intel_shader_compiles=... holds it), and quick compute builds first (vk_draw.cpp compute_optimize). What the
 // renderer asks of them (intel_compiles_side_by_side, intel_quick_compute) is here too.
-#include "menu_module.h"
+#include "settings/module.h"
 
 #include "intel_compiles.h"   // (intel_side_by_side_chosen)
 #include "vk_internal.h"   // (dev: the device's vendor, model and driver)
@@ -12,7 +12,7 @@
 namespace mkwvk {
 
 /// (longshot) The Intel shader compiles row: Intel graphics on Windows, the only place IntelDriverGate holds the compiler.
-/// Outside the anonymous namespace: vk_menu.cpp's menu_capabilities asks it too (LS_CAP_INTEL)
+/// Outside the anonymous namespace: vk_menu.cpp's fill_capabilities asks it too (LS_CAP_INTEL)
 bool intel_compiler_row() {
 #ifdef _WIN32
     return dev.props.vendorID == 0x8086;

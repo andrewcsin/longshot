@@ -2,11 +2,11 @@
 // The mods' UI: the game side's UI thread (game/crates/ui) lays out and paints the mods' longshot/ui trees
 // into a draw list each present; the renderer only uploads what changed and draws it.
 //
-// Each present, ui_tick (menu_tick, first) gathers the input (the mouse through MkwVkHost.pointer, read once a present
+// Each present, ui_tick (renderer_tick, first) gathers the input (the mouse through MkwVkHost.pointer, read once a present
 // here; the controller's D-pad, confirm and back as the menu answers them, with its repeat; the keys from the window's
 // queue, and typed text while a field is typed into, both only while the last frame said a UI window has the focus),
 // hands it over (MkwVkHost.ui_present) and keeps the frame it gets back, the host's until the next call. ui_draw
-// (menu_record, into the painter's frame list, over the game and under the Insert menu) then draws it on the painter
+// (record_overlays, into the painter's frame list, over the game and under the Insert menu) then draws it on the painter
 // (vk_paint.h: pipelines of the renderer's own, shaders/paint.vert, paint.frag and paint_gradient.frag):
 //   1. the pages the frame drops, and its images, are given back (ui::user_texture_release: destroyed once no present in
 //      flight samples them); a fresh page gets a kept texture (Alpha8 for coverage, RGBA32 for colour glyphs), its dirty rect
@@ -20,7 +20,7 @@
 //      along). Colours are made the painter's (sRGB, straight alpha), so the HDR and sRGB paths are the painter's own.
 // While a field is typed into, the input method's composition comes from the host (MkwVkHost.text_compose, version 66) and its
 // windows are placed by the field's caret (text_area); a field's selection copied or cut goes on the clipboard (clipboard_put).
-// Headless (no window), the UI is ticked with no input at the shots' size and drawn into each shot by menu_record_image, as
+// Headless (no window), the UI is ticked with no input at the shots' size and drawn into each shot by record_overlays_image, as
 // the overlays are. Not done: the Colour vision mod's correction (it applies, as to the painter's other vertex colours).
 #include "vk_ui.h"
 
@@ -40,7 +40,7 @@
 #include "vk_fsr4.h"        // (fsr4_probe)
 #include "vk_xess.h"        // (xess_probe)
 #include "vk_paint.h"       // (the lists; user_texture, user_texture_kept: the pages' and images' textures)
-#include "vk_menu.h"        // (settings_now: the Menu theme)
+#include "settings/options.h"        // (settings_now: the Menu theme)
 #include "vk_ui_keys.h"   // (the buttons that confirm and go back, a held key's repeats)
 #include "vk_world_depth.h"  // (World roots tested against the scene's depth)
 #include "vk_world_layer.h"  // (World roots drawn in the scene: occlude "depth")

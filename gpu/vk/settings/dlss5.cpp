@@ -6,8 +6,8 @@
 // DLSS). It runs behind a temporal Upscaler (DLSS, DLAA or FSR). On an RTX 50 with both files the DLSS 5 model setting
 // chooses which one runs, after a restart (LS_CAP_DLSS5_MODEL). The defaults are the Default preset's (settings/dlss5.h);
 // the preset row and the player's Custom set are the game's (game/crates/api/src/settings/dlss5.rs).
-// The renderer hands the game's settings to vk_dlss.cpp here (dlss5_publish) at each snapshot (MENU_SETTINGS).
-#include "menu_module.h"
+// The renderer hands the game's settings to vk_dlss.cpp here (dlss5_publish) at each snapshot (ON_SETTINGS).
+#include "settings/module.h"
 
 #include "settings/dlss5.h"
 
@@ -44,7 +44,7 @@ void dlss5_publish() {
 }
 
 // (the game's snapshot: DLSS 5's controls handed to the renderer, NGX asked again when it is turned on)
-MENU_SETTINGS(dlss5, "dlss5", "dlss5_resolution", "dlss5_detail", "dlss5_colour", "dlss5_style", "dlss5_strengths",
+ON_SETTINGS(dlss5, "dlss5", "dlss5_resolution", "dlss5_detail", "dlss5_colour", "dlss5_style", "dlss5_strengths",
               "dlss5_intensity", "dlss5_local_structure", "dlss5_local_tone", "dlss5_skin", "dlss5_auto_mask",
               "dlss5_highlight", "dlss5_model") {
     static int on = 0;   // (DLSS 5 on at the snapshot before)

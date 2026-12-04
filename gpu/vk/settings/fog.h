@@ -3,5 +3,5 @@
 #include <cstdint>
 
 namespace mkwvk {
-void menu_fog_tick(int64_t now);
+void fog_tick(int64_t now);
 }

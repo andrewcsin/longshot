@@ -2,14 +2,14 @@
 // (shader hashes and draw state, no game data: longshot_pipeline_states.bin) with the "Submit your pipelines" issue's template
 // filled in from this run (pipeline_share.h; the builders do the same with longshot-builder share), zipped into the Downloads
 // folder; then the report on the clipboard, the folder shown and the issue opened in the browser, on a worker so the present
-// is not held (vk_menu.cpp's menu_tick finishes it: settings/pipeline_list.h). In a run the sandbox confines the builder saves the
+// is not held (vk_menu.cpp's renderer_tick finishes it: settings/pipeline_list.h). In a run the sandbox confines the builder saves the
 // zip and opens the folder and the issue (MkwVkHost.builder_save_download, builder_open: the game can write neither Downloads
 // nor start a browser of the desktop's).
-#include "menu_module.h"
+#include "settings/module.h"
 
 #include "settings/pipeline_list.h"
 
-#include "settings/settings_apply.h"   // (#2434: MENU_PRESS)
+#include "settings/settings_apply.h"   // (#2434: RENDERER_ACTION)
 #include "settings/output.h"     // (the template's output)
 #include "settings/upscaler.h"
 #include "upscaler_rows.h"   // (the template's upscaler and the 3D's size)
@@ -51,7 +51,7 @@ std::string share_value;   // (the row's value after a save: Saved, or Not saved
 std::string share_saved;   // (the first sentence: the zip's name, its pipelines and its folder)
 std::atomic<bool> share_busy{false};   // (the worker is copying and opening: presses wait for it)
 std::atomic<int> share_result{-1};     // (the worker's answer: 1 copied, 2 the issue opened; -1 none waiting)
-/// (menu_tick, each frame) the worker's answer into the help box's line
+/// (renderer_tick, each frame) the worker's answer into the help box's line
 /// How the help box names the zip's folder: share_downloads' words for it, in the menu's language, else the folder's own name
 /// alone (no user name on screen). (The help box's lines are put together from pieces, each looked up as it goes in: ui::para
 /// looks the whole line up, which no table has)
@@ -318,7 +318,7 @@ const char* share_hdr(int v) { return v == 1 ? "Expanded" : v == 2 ? "Native (th
 /// frame generation and HDR as the menu has them now, and the mods
 std::vector<std::string> share_values(long long pipelines, bool v2, long long computes) {
     std::vector<std::string> v(ps::kFieldCount);
-    v[0] = menu_version();   // (builder/crates/build-compile gives the version to gpu/vk/vk_version.cpp alone)
+    v[0] = renderer_version();   // (builder/crates/build-compile gives the version to gpu/vk/vk_version.cpp alone)
     v[1] = share_os() + "; " + dev.props.deviceName + ", driver " + driver_text();
     const Out o = shown_output();
     const int sw = settings_start().output_res_w, sh = settings_start().output_res_h;   // (the size chosen, 0 the game's own)
@@ -437,9 +437,9 @@ namespace {
 
 
 // (#2434: its buttons by their keys, apart from the rows: the game's typed press)
-MENU_PRESS(save_pipeline_list, "save_pipeline_list", false) { share_pipeline_list(); }
+RENDERER_ACTION(save_pipeline_list, "save_pipeline_list", false) { share_pipeline_list(); }
 /// (#2434: its press's result for the renderer's status: 0 none this run, 1 saving, 2 saved, 3 not saved)
-int menu_pipeline_list_state() {
+int pipeline_list_state() {
     if (share_busy.load(std::memory_order_acquire)) return 1;
     return share_value.empty() ? 0 : share_value == "Saved" ? 2 : 3;
 }

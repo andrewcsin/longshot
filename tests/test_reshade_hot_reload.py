@@ -291,8 +291,8 @@ def main():
         parts = {
             "runtime": "\n".join(types + functions),
             "select": block(source, "void select(int preset)"),
-            "settings": block(module, "MENU_SETTINGS(reshade,").replace(
-                'MENU_SETTINGS(reshade, "reshade_preset", "reshade_user_pick")', "void settings(const Now& now)"),
+            "settings": block(module, "ON_SETTINGS(reshade,").replace(
+                'ON_SETTINGS(reshade, "reshade_preset", "reshade_user_pick")', "void settings(const Now& now)"),
         }
         program.write_text(PROGRAM % parts, encoding="utf-8")
         exe = tmp / "hot"

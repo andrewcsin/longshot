@@ -80,7 +80,7 @@ int main(void) {
                         "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
 
-    tick = menu[menu.index("void menu_tick() {"):]
+    tick = menu[menu.index("void renderer_tick() {"):]
     # press[6] is F1 (the key that always opens the menu), which the touchpad presses
     need(tick, r"keys\[K_N\] = \{VK_INSERT, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_ESCAPE, VK_F1,",
          "vk_menu.cpp: press[6] is not F1")

@@ -213,7 +213,7 @@ def check_sources():
     before = pairs(re.search(r"const BEFORE: \[Size; 5\] = \[(.*?)\];", output).group(1))
     assert game + before == share.OUTPUTS
     # the row: system/developer's button on the Developer page the Debug tab links to, of the menu mod's layout (its
-    # place's section), labelled Save; its press the pipeline list module's MENU_PRESS; its value (Save, Saved, Not
+    # place's section), labelled Save; its press the pipeline list module's RENDERER_ACTION; its value (Save, Saved, Not
     # saved) settings-host's from the renderer's status (pipeline_list)
     row = decl_all("save_pipeline_list")
     assert row and row["type"] == "button" and row.get("verb") == "Save" and row["place"]["tab"] == "debug", \
@@ -223,7 +223,7 @@ def check_sources():
         '{ key: "developer", label: "Developer", from: { tab: "debug", section: "developer" }' in layout and \
         '{ link: "developer", opens: "developer", label: "Developer",' in layout, \
         "the row is not on the Debug tab's Developer page"
-    assert 'MENU_PRESS(save_pipeline_list, "save_pipeline_list", false) { share_pipeline_list(); }' in menu, \
+    assert 'RENDERER_ACTION(save_pipeline_list, "save_pipeline_list", false) { share_pipeline_list(); }' in menu, \
         "a press of the row does not save the list"
     assert 'return share_value.empty() ? 0 : share_value == "Saved" ? 2 : 3;' in menu, "the row says nothing after a save"
     said = [(r.get("when"), r.get("text")) for r in row.get("textWhen", [])]
@@ -246,7 +246,7 @@ def check_sources():
     dl = body_of(menu, "std::string share_downloads(")
     assert dl.count('"your home folder"') == 2, "the home folder is named on screen (the user's name)"
     assert 'L"WINDIR"' in menu, "explorer.exe is taken from the search path"
-    assert "share_finish();" in body_of(menu, "void menu_tick() {"), "menu_tick never collects the worker's answer"
+    assert "share_finish();" in body_of(menu, "void renderer_tick() {"), "renderer_tick never collects the worker's answer"
     spawn = menu[menu.find("bool share_spawn("):]
     spawn = spawn[:spawn.index("\n}\n")]
     assert "addclosefrom_np(&fa, 3)" in spawn, "a desktop program can inherit the game's files"

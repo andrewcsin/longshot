@@ -1,7 +1,7 @@
 // (longshot) The painter (vk_paint.h): the overlays over the window's image, at the window's size, after the game's picture,
 // its scaling and frame generation, in present_image. A pipeline of the renderer's own (shaders/paint.vert, paint.frag; paint_gradient.frag for gradients)
 // a target format, alpha blended as the overlays always were (colour: src alpha, 1 - src alpha; alpha: 1, 1 - src alpha).
-// It takes no input: the menu keeps its keys, gamepad and mouse (vk_menu.cpp menu_tick), UI its own (vk_ui.cpp ui_tick).
+// It takes no input: the menu keeps its keys, gamepad and mouse (vk_menu.cpp renderer_tick), UI its own (vk_ui.cpp ui_tick).
 //
 // Textures (the glyph atlas, UI's pages, the mods' images) are copied in on the present's own command buffer, before its
 // render pass, as only the rects that changed: nothing waits on the queue, so a new glyph never stalls the game. Each has a
@@ -33,8 +33,8 @@
 #include "vk_builtin_spv.h"   // (RX_VK_SHADER_DIR)
 #include "vk_draw.h"          // (extern_guarded_graphics, extern_guarded_shader_module)
 #include "vk_game_font.h"     // (the game's font files; stb_truetype, a static copy)
-#include "vk_menu.h"          // (settings_now's hdr_paper_white: the overlays' white on an HDR10 display)
-#include "vk_menu_i18n.h"     // (the menu's language: the letters its fonts need, script_fonts)
+#include "settings/options.h"          // (settings_now's hdr_paper_white: the overlays' white on an HDR10 display)
+#include "vk_lang.h"     // (the menu's language: the letters its fonts need, script_fonts)
 #include "shaders/paint_frag_spv.h"
 #include "shaders/paint_gradient_frag_spv.h"
 #include "shaders/paint_vert_spv.h"

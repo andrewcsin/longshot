@@ -1,7 +1,7 @@
 """The start-up screen's end: a fade to black of about 0.4 s before the game's first frame, none after a screen of under
 1.5 s or when the window is not shown. gpu/vk/vk_main.cpp's painter draws the fade itself, so prepare_with_screen must let it
 finish (paint_stop only after the wait has run out) before it hides the screen; vk_menu.cpp hands the fade to the game side
-(menu_startup_view), which draws it over the whole screen (longshot-game screens/startup.rs), and puts it back to 0 when the
+(fill_startup_view), which draws it over the whole screen (longshot-game screens/startup.rs), and puts it back to 0 when the
 screen goes.
 
     python -I -B tests/test_startup_fade.py
@@ -32,7 +32,7 @@ def main():
         raise SystemExit("FAIL: the wait for the painter (%d ms) is shorter than a present and the fade" % wait)
     if join.index("WaitForSingleObject(painted") > join.index("startup_screen(nullptr)"):
         raise SystemExit("FAIL: the screen is hidden before the painter ends")
-    view = menu[menu.index("int menu_startup_view(LsStartupView* out) {"):menu.index("void startup_screen(const StartupView* view)")]
+    view = menu[menu.index("int fill_startup_view(LsStartupView* out) {"):menu.index("void startup_screen(const StartupView* view)")]
     need(view, r"out->fade = std::clamp\(startup_fade\.load", "the fade is not handed to the game side")
     screen = (ROOT / "game/crates/longshot-game/src/screens/startup.rs").read_text(encoding="utf-8")
     need(screen, r'FADE,\s*format!\(\s*r##"\{\{"position":"absolute","inset":\{\{"left":0,"right":0,"top":0,"bottom":0\}\},'

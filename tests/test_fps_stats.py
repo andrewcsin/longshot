@@ -68,12 +68,12 @@ def main():
     tick = body(menu, "static void stats_tick()")
     need("fps_level_now.store(" in tick and "fps_texts(" in tick and "fps_graph(" in tick and "stats_asked.exchange(0" in tick,
          "stats_tick does not tell vk_fps.cpp the level a mod asked for, or write the lines and the graph")
-    need("stats_tick();" in menu[menu.index("void menu_tick()"):menu.index("void menu_record(")], "menu_tick does not run stats_tick")
-    need("stats_asked.compare_exchange_weak(" in body(menu, "int menu_frame_stats("), "a mod's read does not ask for its detail")
+    need("stats_tick();" in menu[menu.index("void renderer_tick()"):menu.index("void record_overlays(")], "renderer_tick does not run stats_tick")
+    need("stats_asked.compare_exchange_weak(" in body(menu, "int fill_frame_stats("), "a mod's read does not ask for its detail")
     target = body(menu, "double fps_target_ms()")
     cap = body(menu, "int fps_cap_now()")   # (the cap in effect: the target's, and the performance summary's label)
     need("fps_stats::cap_rate(settings_now().frame_rate_cap" in cap and "HOS_FPS_MAX" in cap and "fps_cap_now()" in target
-         and "menu_vsync() == 1" in target,
+         and "vsync_row() == 1" in target,
          "the target is not the Game frame rate cap row's (HOS_FPS_MAX over it), or the display's with V-Sync On")
     need("draw_fps" not in menu, "the renderer still draws a counter of its own")
 

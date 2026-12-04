@@ -1,8 +1,7 @@
-// (longshot) The Insert menu's languages (vk_menu_i18n.h): the Menu language row's list and the game's language. The
-// translations are the menu system mod's (game/mods/menu/strings/<lang>.json, longshot/i18n): the renderer gives every
-// text in English and the language's code (LsRendererStatus.menu_lang), so tr is the text itself
-// here.
-#include "vk_menu_i18n.h"
+// The languages (vk_lang.h): the Menu language row's list, the game's languages by their own names, and the language the
+// renderer words its few texts in. The translations are the game's: the renderer gives the language's code
+// (LsRendererStatus.menu_lang).
+#include "vk_lang.h"
 
 #include <algorithm>
 #include <cctype>
@@ -15,7 +14,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include "vk_menu.h"
+#include "settings/options.h"
 #include "vk_paths.h"
 
 namespace mkwvk::i18n {
@@ -136,27 +135,13 @@ const std::string& game_language_started() {
     }();
     return lang;
 }
-/// The player's choice of language as the settings keep it: "" until there is one (the settings had none at the start and the
-/// Game language row was not changed)
-std::string& game_language_chosen() {
-    static std::string lang = settings_language();
-    return lang;
-}
-/// The game's language at its next start while the settings hold none: that of a language.txt a build from before left,
-/// else the one it runs in. Read once: the Game language row asks for its language at each change
-const std::string& game_language_built() {
-    static const std::string lang = [] {
-        const std::string txt = read_language_txt();
-        return txt.empty() ? game_language_started() : txt;
-    }();
-    return lang;
-}
-/// The game's language at its next start, the Game language row's: the choice, else the build's (game_language_built)
-const std::string& game_language_next() {
-    return game_language_chosen().empty() ? game_language_built() : game_language_chosen();
-}
 }  // namespace
 
+const char* engine(const char* english) {
+    if (!english || !host || !host->engine_text) return english;
+    const char* t = host->engine_text(lang_code(), english);
+    return t ? t : english;
+}
 const std::string& game_language() { return game_language_started(); }
 int game_lang_count() { return kGameLangCount; }
 const char* game_lang_code(int index) { return kGameLangs[std::clamp(index, 0, kGameLangCount - 1)].code; }
@@ -168,17 +153,6 @@ const char* game_lang_name(int index) {
 std::vector<std::pair<std::string, std::string>> names_shown_since() {
     std::lock_guard<std::mutex> lock(shown_mu);
     return std::exchange(shown_new, {});
-}
-int game_lang_index() {
-    const std::string& next = game_language_next();   // (no file read: each frame asks)
-    for (int i = 0; i < kGameLangCount; i++)
-        if (same_code(next, kGameLangs[i].code)) return i;
-    return 0;
-}
-bool set_game_language(int index) {
-    if (index < 0 || index >= kGameLangCount) return false;
-    game_language_chosen() = kGameLangs[index].code;
-    return true;
 }
 
 int lang_now() {

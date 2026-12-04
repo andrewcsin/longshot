@@ -1,5 +1,5 @@
 //! Why the renderer locks a setting, or does not offer an upscaler: it says a code, the text the menu shows (a
-//! translation key) is here. The renderer's codes: `gpu/vk/settings/`'s locks and `menu_caps_upscaler`.
+//! translation key) is here. The renderer's codes: `gpu/vk/settings/`'s locks and `caps_upscaler`.
 
 use host_sys::settings_link::{LsCapabilities, c_text};
 

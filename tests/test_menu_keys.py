@@ -3,11 +3,11 @@ so A opens a page and B goes back as in the game. A Pro Controller's A (the righ
 went back instead of opening the debug tools, Motion or Controls.
 
 The mapping is compiled and run for each layout preset's A and B (host/nn_hid.c's defaults: Nintendo, Xbox / PC, Swap Face)
-and for bindings the menu cannot use. Then gpu/vk/vk_menu.cpp is checked for how menu_tick uses it: the pad's confirm and back
+and for bindings the menu cannot use. Then gpu/vk/vk_menu.cpp is checked for how renderer_tick uses it: the pad's confirm and back
 are those positions (press[7], press[5]), and RX_VK_MENU_SCRIPT's PADS/PADE/PADW/PADN go through the same mapping (the
 pages and their links are the menu system mod's now, game/mods/menu, whose tests check them).
 The Menu shortcut row is system/interface's declaration (#2434 f): Insert or F1, F1 only, Insert, F1 or Esc, the last
-by default, so Esc opens a closed menu as a PC game's pause menu, without that press also going back a page (menu_tick's
+by default, so Esc opens a closed menu as a PC game's pause menu, without that press also going back a page (renderer_tick's
 Esc block, read from the source); an options file from before options_version 5 wrote Insert or F1, the default then,
 and loads as Insert, F1 or Esc (longshot-game options_store.rs migrate, whose test
 an_older_files_values_move_as_the_renderer_moved_them runs it).
@@ -155,7 +155,7 @@ def main():
     enums.append(re.search(r"typedef struct MkwVkPointer \{.*?\} MkwVkPointer;", api, re.S).group(0))
     # (what take_key_press gives, and whether a press counts: the control bridge's whatever has the focus)
     enums.append(re.search(r"enum \{ MKW_VK_KEY_PRESS_OWN\b.*?\};", api, re.S).group(0))
-    tick = menu[menu.index("void menu_tick() {"):]
+    tick = menu[menu.index("void renderer_tick() {"):]
     row = setting("menu_shortcut")
     if not row or row.get("options") != ["Insert or F1", "F1 only", "Insert, F1 or Esc"] or row.get("default") != 2 or \
             row["place"]["tab"] != "controls" or not row.get("presetExempt"):

@@ -9,7 +9,7 @@ and turned to 2x from Off, with made frames at the driver's own priority, which 
 The real framegen_capped, framegen_now, framegen_wanted and framegen_on (gpu/vk/vk_framegen.cpp), the line of
 vk_main.cpp's create_device that makes the row take a restart, and gpu/vk/settings/framegen.cpp's framegen_restart_value
 (what the restart compares: a fixed multiplier, or Off and Auto) are compiled with stand-ins for the menu's
-menu_row_takes_restart (whether the row got a slot), DLSS FG's runtime's most made frames and the device. Each case starts
+row_takes_restart (whether the row got a slot), DLSS FG's runtime's most made frames and the device. Each case starts
 the game at one value, then sets the row to others and checks the multiplier that runs (framegen_now) and whether the
 interpolation runs (framegen_on):
 - 2x at the start, the row taking a restart: Off or Auto keep the last fixed multiplier running; 3x and 8x run at once;
@@ -57,7 +57,7 @@ struct { bool offscreen = false; } dev;
 struct { bool failed = false; } fg;
 namespace headset { bool on() { return false; } }   /* (vk_headset.h: no headset) */
 static int most = 0;        /* (DLSS FG's runtime's most made frames: 0 when it does not make them) */
-static int slot_left = 1;   /* (the menu had a slot for the row: menu_row_takes_restart's answer) */
+static int slot_left = 1;   /* (the menu had a slot for the row: row_takes_restart's answer) */
 int dlss_fg_most() { return most; }
 static int sl_steps = 0;    /* (NVIDIA Streamline makes DLSS FG's frames for the first sl_steps steps, then gives up) */
 static int step_at = 0;
@@ -71,14 +71,14 @@ int auto_dlss_multiplier(int, int, int) { return 0; }
 int auto_settle(AutoSettle& s, int, long long) { return s.value; }
 }
 int display_refresh_mhz() { return 60000; }
-int menu_fps_cap() { return 60; }
-int menu_framegen_target() { return 0; }
+int frame_rate_cap_now() { return 60; }
+int framegen_target_row() { return 0; }
 namespace framegen_auto { int target_fps_of(int) { return 0; } }   /* (Display Hz) */
 long long now_ns() { return 0; }
 void logf(const char*, ...) {}
 int ROW_RESTART(int v);     /* (the row's restart_value in the game's build, gpu/vk/settings/framegen.cpp) */
 static int start_kind = -1; /* (the menu's slot: the row's restart_value at the start; -1 no slot) */
-bool menu_row_takes_restart(const int* value) {
+bool row_takes_restart(const int* value) {
     if (value != &opts.framegen || !slot_left) return false;
     start_kind = ROW_RESTART(*value);
     return true;
@@ -166,7 +166,7 @@ def main():
                      where="gpu/vk/vk_framegen.cpp")
     wanted = between(framegen, "bool framegen_wanted(int menu_value, int allow) {", "void framegen_idle(bool recorded) {",
                      where="gpu/vk/vk_framegen.cpp")
-    start = between(main_cpp, "if (fg_restart && menu_row_takes_restart", "\n", where="gpu/vk/vk_main.cpp")
+    start = between(main_cpp, "if (fg_restart && row_takes_restart", "\n", where="gpu/vk/vk_main.cpp")
     # (with no slot left for the row, the device keeps the start's level while frame generation changes at once: the log
     # says so, so a run where the level and frame generation disagree can be read)
     after = between(main_cpp, start, ";\n", where="gpu/vk/vk_main.cpp")[len(start):]

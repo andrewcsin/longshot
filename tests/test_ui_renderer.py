@@ -6,7 +6,7 @@ docs/dev/reference/ui-draw-list.md), game-free:
   - the wiring, in the source: nothing with a host that has no UI; the Insert menu's page asked for at UI's first tick
     with the menu open, not only by a draw of it (headless, the menu is drawn only into a shot); MkwVkHost's three members of
     version 64 after 56's, and host/rx_backend.c's table filling them; UI drawn inside the painter's frame under the menu, its
-    tick first in menu_tick; only changed pages and fresh images uploaded, no pipeline of its own; the
+    tick first in renderer_tick; only changed pages and fresh images uploaded, no pipeline of its own; the
     switch's row.
 
 python -I -B tests/test_ui_renderer.py [--cxx g++]
@@ -87,14 +87,14 @@ def check_wiring(c):
     c.true("vk_ui.cpp: no pipeline of its own (the painter's lists, vk_paint.cpp)",
            "vkCmd" not in ui and "VkPipeline" not in ui)
     menu = (VK / "vk_menu.cpp").read_text(encoding="utf-8")
-    record = block(menu, "void menu_record(")
+    record = block(menu, "void record_overlays(")
     overlays = block(menu, "void draw_overlays(")
     c.true("vk_menu.cpp: UI drawn in the overlays' frame, before the menu (under it)",
            "draw_overlays(c, ui, open);" in record
            and 0 <= overlays.index("ui_draw(c.d);") < overlays.index("if (open) draw_menu(c);"), overlays[:400])
     c.true("vk_menu.cpp: a frame of UI's begins a painter's frame (its textures are taken each present)",
            "!open && !ui) {" in record)
-    tick = block(menu, "void menu_tick() {")
+    tick = block(menu, "void renderer_tick() {")
     c.true("vk_menu.cpp: UI's tick first (its window's keys before the menu reads its own)",
            tick[tick.index("{") + 1:].lstrip().startswith("ui_tick();"))
     api = (VK / "vk_api.h").read_text(encoding="utf-8")

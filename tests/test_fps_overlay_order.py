@@ -1,12 +1,12 @@
-"""The overlays (the mods' UI with the start-up screen and the FPS counter, the menu) over the window's image: menu_record draws
+"""The overlays (the mods' UI with the start-up screen and the FPS counter, the menu) over the window's image: record_overlays draws
 them on the painter in one frame and one recording, the mods' UI (the start-up screen is the game side's: one of its screens;
 the FPS counter the system mod fps-counter's, #2434) over the game and under the menu; nothing at all (no painter's
-frame, no render pass, only ui::idle letting old textures go) while none shows. A headless shot (menu_record_image,
+frame, no render pass, only ui::idle letting old textures go) while none shows. A headless shot (record_overlays_image,
 RX_VK_SHOT_MENU) draws the same overlays the same way (draw_overlays), with the same Colour vision mode, into its image;
 and the replay's shot path ticks the mods' UI and draws it with that mode.
 
 python -I -B tests/test_fps_overlay_order.py [--cxx g++] [--source path/to/vk_menu.cpp]
-Executes the real menu_record with recording stubs; no GPU or game data.
+Executes the real record_overlays with recording stubs; no GPU or game data.
 """
 import argparse
 import subprocess
@@ -25,12 +25,12 @@ def main():
     p.add_argument("--source", type=Path, default=ROOT / "gpu/vk/vk_menu.cpp")
     a = p.parse_args()
     src = a.source.read_text(encoding="utf-8")
-    fn = block(src, "void draw_overlays(") + "\n" + block(src, "void menu_record(") + "\n" + block(src, "void menu_record_image(")
+    fn = block(src, "void draw_overlays(") + "\n" + block(src, "void record_overlays(") + "\n" + block(src, "void record_overlays_image(")
     replay = (a.source.parent / "vk_replay.cpp").read_text(encoding="utf-8")
-    # (the shot path: menu_tick (ui_tick first) each present, and menu_record_image with the window's colour mode)
-    assert "if (shot_menu && dev.offscreen) menu_tick();" in replay, "the headless shot path no longer ticks the menu and UI"
-    assert 'menu_record_image(r.cmd, shot_image, shot_view, kShotW, kShotH,\n' \
-        '                                      fx_output_ran_of("system/colour-vision") ? menu_colour_vision_mode() : 0);' in replay, \
+    # (the shot path: renderer_tick (ui_tick first) each present, and record_overlays_image with the window's colour mode)
+    assert "if (shot_menu && dev.offscreen) renderer_tick();" in replay, "the headless shot path no longer ticks the menu and UI"
+    assert 'record_overlays_image(r.cmd, shot_image, shot_view, kShotW, kShotH,\n' \
+        '                                      fx_output_ran_of("system/colour-vision") ? colour_vision_mode() : 0);' in replay, \
         "the headless shot's overlays are not drawn with the window's Colour vision mode"
     colour_mode = 2 if "int colour_vision" in fn else 0
     fixture = f"#define EXPECTED_COLOUR_MODE {colour_mode}\n" + r'''#include <algorithm>
@@ -83,7 +83,7 @@ int main() {
         startup_on = startup;
         can_draw = can;
         calls.clear();
-        menu_record(1, 2, 640, 360);
+        record_overlays(1, 2, 640, 360);
         if (!startup && !menu && !ui) {   // (nothing shows: no painter's frame at all, only the reaping)
             CHECK(calls == "i");
             continue;
@@ -96,7 +96,7 @@ int main() {
         CHECK(calls == want);
         // (a headless shot: the same overlays, in the same order, into its own image; nothing while neither shows)
         calls.clear();
-        menu_record_image(1, 3, 4, 640, 360, EXPECTED_COLOUR_MODE);
+        record_overlays_image(1, 3, 4, 640, 360, EXPECTED_COLOUR_MODE);
         if (!menu && !ui) CHECK(calls.empty());
         else CHECK(calls == want);
     }
@@ -107,7 +107,7 @@ int main() {
         cpp = Path(tmp) / "fixture.cpp"
         exe = Path(tmp) / "fixture"
         if colour_mode:
-            fixture = fixture.replace("menu_record(1, 2, 640, 360)", "menu_record(1, 2, 640, 360, EXPECTED_COLOUR_MODE)")
+            fixture = fixture.replace("record_overlays(1, 2, 640, 360)", "record_overlays(1, 2, 640, 360, EXPECTED_COLOUR_MODE)")
         cpp.write_text(fixture, encoding="utf-8")
         subprocess.run([a.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", str(cpp), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)

@@ -1,6 +1,6 @@
 // What the renderer does when an upscaler setting moves, what holds one (a reason code), and why DLSS, FSR 4 and XeSS
 // are not offered. The rows and their texts are the game's.
-#include "menu_module.h"
+#include "settings/module.h"
 
 #include "upscaler_rows.h"
 
@@ -48,7 +48,7 @@ static const char* lock_dlss_pre_bloom() {
 // (#2434: from the game's snapshot, each held while its lock says why it cannot change. The FSR 4 network chosen again;
 // for the Upscaler and the Render resolution the samplers' LOD bias made again and the temporal upscaler's failure
 // forgotten)
-MENU_SETTINGS(upscaler, "dlss", "dlss_model", "fsr4_model", "resolution") {
+ON_SETTINGS(upscaler, "dlss", "dlss_model", "fsr4_model", "resolution") {
     if (take_setting(opts.dlss, now.dlss)) {
         drs_reset();
         samplers_changed();
@@ -66,7 +66,7 @@ MENU_SETTINGS(upscaler, "dlss", "dlss_model", "fsr4_model", "resolution") {
 
 // (#2434: DLAA before the bloom, held while its lock says why it cannot change, and Dynamic resolution minimum floor;
 // Sharpness is read from the snapshot where it is used)
-MENU_SETTINGS(upscaler_rows, "dlss_pre_bloom", "drs_min_scale", "skip_upscaler_wait") {
+ON_SETTINGS(upscaler_rows, "dlss_pre_bloom", "drs_min_scale", "skip_upscaler_wait") {
     take_setting(opts.skip_upscaler_wait, now.skip_upscaler_wait);
     skip_tail_want.store(opts.skip_upscaler_wait, std::memory_order_relaxed);   // (the replay's and the limiter's copy)
     take_setting(opts.dlss_pre_bloom, now.dlss_pre_bloom, lock_dlss_pre_bloom);
@@ -78,7 +78,7 @@ MENU_SETTINGS(upscaler_rows, "dlss_pre_bloom", "drs_min_scale", "skip_upscaler_w
 
 /// Why DLSS, FSR 4 and XeSS are not offered here, each a reason code ("" when it runs, or is not in the build, where
 /// the menu says nothing of it)
-void menu_caps_upscaler(LsCapabilities* out) {
+void caps_upscaler(LsCapabilities* out) {
     const int why[3] = {(int)dlss_why(), (int)fsr4_why(), (int)xess_why()};
     const bool built[3] = {dlss_built(), fsr4_built(), xess_built()};
     static const char* const engine[3] = {"dlss", "fsr4", "xess"};
@@ -89,8 +89,8 @@ void menu_caps_upscaler(LsCapabilities* out) {
 }
 
 // (#2434: the locks above, by their keys, for the capabilities' locked list apart from the rows)
-MENU_LOCK(lock_dlss_model, "dlss_model")
-MENU_LOCK(lock_fsr4_model, "fsr4_model")
-MENU_LOCK(lock_dlss_pre_bloom, "dlss_pre_bloom")
+RENDERER_LOCK(lock_dlss_model, "dlss_model")
+RENDERER_LOCK(lock_fsr4_model, "fsr4_model")
+RENDERER_LOCK(lock_dlss_pre_bloom, "dlss_pre_bloom")
 
 } // namespace mkwvk

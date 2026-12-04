@@ -18,8 +18,8 @@ def main():
     p.add_argument("--cxx", default="g++")
     a = p.parse_args()
     source = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
-    tick = source[source.index("void menu_tick()"):source.index("void menu_record(")]
-    # (menu_tick measures the statistics a mod reads in stats_tick, longshot/stats)
+    tick = source[source.index("void renderer_tick()"):source.index("void record_overlays(")]
+    # (renderer_tick measures the statistics a mod reads in stats_tick, longshot/stats)
     if "stats_tick();" not in tick or "fps_take(" not in block(source, "static void stats_tick("):
         raise SystemExit("the counter still divides the frames since launch by one second")
     declared = source.index("bool fps_take(")   # (declared above stats_tick, defined after it)

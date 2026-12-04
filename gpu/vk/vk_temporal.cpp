@@ -84,7 +84,7 @@
 #include "vk_fsr4.h"
 #include "vk_xess.h"
 #include "xess_rules.h"
-#include "vk_menu.h"
+#include "settings/options.h"
 #include "vk_texture.h"
 #include "vk_world_depth.h"   // (longshot: the mods' World roots tested against the scene's depth, temporal_world_depth)
 #include "vk_world_layer.h"   // (longshot: the mods' world layer, world_layer_any and temporal_world_scene)

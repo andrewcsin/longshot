@@ -1,8 +1,8 @@
 """The Insert menu's upscaler and Quality preset hooks, by behaviour (#2434): gpu/vk/settings/upscaler.cpp and preset.cpp built as
 the renderer builds them, over stand-ins for the renderer calls they make (dlss_why, fsr4_why, xess_why, upscaler(),
 device_vram_bytes, ...: tests/menu_hooks/menu_hooks_test.cpp) and a little <windows.h> of their own
-(tests/menu_hooks/windows.h). Checks the locks (lock_*, MENU_LOCK by key) and their reason codes, why DLSS, FSR 4 or XeSS is not offered
-(menu_caps_upscaler's codes), and the appliers (MENU_SETTINGS). No game or GPU.
+(tests/menu_hooks/windows.h). Checks the locks (lock_*, RENDERER_LOCK by key) and their reason codes, why DLSS, FSR 4 or XeSS is not offered
+(caps_upscaler's codes), and the appliers (ON_SETTINGS). No game or GPU.
 
 python -I -B tests/test_menu_hooks.py [--cxx g++] --headers <Vulkan-Headers/include>
 """

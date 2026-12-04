@@ -38,7 +38,7 @@ def main():
     p.add_argument("--cxx", default="g++")
     a = p.parse_args()
     menu = (ROOT / 'gpu/vk/vk_menu.cpp').read_text()
-    tick = menu[menu.index('void menu_tick() {'):]
+    tick = menu[menu.index('void renderer_tick() {'):]
     repeat = tick[tick.index('    {   // holding an arrow or the D-pad repeats it'):tick.index('    if (open_now.load()) {\n        press[1] |= pad(')]
     # (the keyboard poll and the gamepads: the presses the menu's close reads, press[0] Insert and press[6] F1)
     poll = tick[tick.index('    enum { K_N ='):tick.index('    bool repeated[5] = {};')]
@@ -90,8 +90,8 @@ static bool focused=true;
 static bool repeated[5];
 static std::atomic<bool> open_now{true};
 static bool owns_text;   // (gpu/vk/vk_ui.cpp: a UI text field has the keyboard)
-[[maybe_unused]] static bool ui_owns_text() { return owns_text; }   // (main's menu_tick never asks: unused there)
-static bool menu_open;   // (the Insert menu's state, as menu_tick's close leaves it)
+[[maybe_unused]] static bool ui_owns_text() { return owns_text; }   // (main's renderer_tick never asks: unused there)
+static bool menu_open;   // (the Insert menu's state, as renderer_tick's close leaves it)
 static int64_t fake_t=1000000000LL; static int64_t prof_now() { return fake_t; }   // (never 0: held_since's sentinel)
 // (host/game_settings.h: the game's snapshot's keyboard row; the menu holds the input while it is open)
 static int row_mode() { return mode; }
@@ -140,7 +140,7 @@ static bool drained(int key=0) {
     if (pending_key) { std::fputs("FAIL: a queued press the menu declined was not consumed\n",stderr); std::exit(1); }
     return ACCEPTED();
 }
-// (menu_tick's close: press[0] (Insert, the controller's menu button, Select+Start) or press[6] (F1) toggles the menu)
+// (renderer_tick's close: press[0] (Insert, the controller's menu button, Select+Start) or press[6] (F1) toggles the menu)
 static bool menu_after(int key, bool editing) {
     owns_text = editing, want_key = key;
     if (polled(key)) menu_open = !menu_open;
@@ -239,7 +239,7 @@ int main() {
     focused=true;
     // (#3129) a UI text field has the keyboard (ui_owns_text): the keyboard's Insert is the field's, with Shift too
     // (Shift+Insert pastes), not the menu's. F1, the Controller menu button and Select+Start still close it (#3028).
-    // (menu_after runs the real poll and the close menu_tick makes on the press the poll returns.)
+    // (menu_after runs the real poll and the close renderer_tick makes on the press the poll returns.)
     now_settings.menu_shortcut=2; now_settings.controller_menu_button=0;
     mode=1; pad_count_now=0; pad_bits=0; focused=true;
     menu_open=true;

@@ -83,7 +83,7 @@ struct DeviceFacts {
     // (Frame generation as the run starts: the menu's row, RX_VK_FRAMEGEN_MULT over it, 0 with RX_VK_FRAMEGEN=0. 0 off, 1 Auto,
     // 2 to 8 a fixed multiplier)
     int framegen = 0;
-    // (the Debug tab's Game queue priority row at Low, as the run starts: menu_init's, RX_VK_QUEUE_PRIORITY over it. Off by
+    // (the Debug tab's Game queue priority row at Low, as the run starts: settings_init's, RX_VK_QUEUE_PRIORITY over it. Off by
     // default: no global priority asked)
     bool game_queue_low = false;
     // derived, so no rule spells them twice
@@ -252,7 +252,7 @@ constexpr uint32_t kPriorityLow = VK_QUEUE_GLOBAL_PRIORITY_LOW_KHR, kPriorityMed
 /// tab's Game queue priority row is by default. With the row at Low (row_low): low with NVIDIA's driver on Windows and a
 /// fixed frame generation multiplier at the start (2x and up; Auto, 1, was not measured), where it was measured, else 0.
 /// The device is made with it once, so with the row at Low on such a PC turning frame generation on or off takes a restart
-/// (vk_main.cpp create_device asks the menu for it: menu_row_takes_restart)
+/// (vk_main.cpp create_device asks the menu for it: row_takes_restart)
 inline uint32_t replay_queue_priority(bool row_low, bool windows, VkDriverId driver, int framegen) {
     return row_low && windows && driver == VK_DRIVER_ID_NVIDIA_PROPRIETARY && framegen >= 2 ? kPriorityLow : 0;
 }
@@ -957,7 +957,7 @@ template <class Get> void device_policy_env(DevicePolicy& p, const DeviceFacts& 
 /// The Debug tab's Game queue priority row as RX_VK_QUEUE_PRIORITY holds it for the run, read as device_policy_env reads it
 /// (get: the environment's value, nullptr unset): 1 Low for a level, 0 Off for an off word, -1 where the switch holds
 /// nothing (unset, empty, or a value device_policy_env ignores: the row is the player's). For the menu (vk_menu.cpp
-/// menu_init's env_override, settings/threads.cpp's row), so the switch is read by one rule
+/// settings_init's env_override, settings/threads.cpp's row), so the switch is read by one rule
 template <class Get> int queue_priority_switch_row(Get get) {
     uint32_t level = 0;
     const char* e = get("RX_VK_QUEUE_PRIORITY");

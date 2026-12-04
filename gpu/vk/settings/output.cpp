@@ -1,6 +1,6 @@
 // The picture the run draws, and the 3D's size at a share of it: what the Render resolution's sizes, FSR 4's
 // preparation and the pipeline share's report go by.
-#include "menu_module.h"
+#include "settings/module.h"
 
 #include "settings/output.h"
 #include "upscaler_rows.h"   // (the 3D's size at a share)

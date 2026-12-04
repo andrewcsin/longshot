@@ -48,7 +48,7 @@ def main():
 
     # (the banner is the game side's now: the menu's frame, longshot-game screens/menu_frame.rs, at the menu's unit)
     frame = (ROOT / "game/crates/longshot-game/src/screens/menu_frame.rs").read_text(encoding="utf-8")
-    view = menu[menu.index("int menu_startup_view(LsStartupView* out) {"):]
+    view = menu[menu.index("int fill_startup_view(LsStartupView* out) {"):]
     check("version_text(LONGSHOT_VERSION)" in view and 'getenv("LONGSHOT_BUILD_NAME")' in view,
           "the banner's version (as players see it, version_text) and a run's LONGSHOT_BUILD_NAME are not handed over")
     check('"Longshot"' in frame and "LOGO_SRC" in frame and "&f.version" in frame and "&f.run_name" in frame,

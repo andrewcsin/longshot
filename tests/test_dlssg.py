@@ -88,7 +88,7 @@ FIXTURE = r"""
 int mhz = 0;
 int display_refresh_mhz() { return mhz; }
 int vsync = 0;   /* the menu's V-Sync: 0 Auto, 1 On, 2 Off */
-int menu_vsync() { return vsync; }
+int vsync_row() { return vsync; }
 /* FRAME_LIMIT */
 int main() {
     /* the frames shown held below the refresh as NVIDIA's driver holds them with G-SYNC: refresh - refresh^2 / 3600 */
@@ -260,7 +260,7 @@ struct { int dlss_fg_through = 0; } settings_snapshot;
 const auto& settings_now() { return settings_snapshot; }
 bool menu_open = false, engine_runs = true;
 bool menu_is_open() { return menu_open; }
-void menu_note_frame(bool, int) {}
+void note_shown_frame(bool, int) {}
 // (the temporal chain's engines on an NVIDIA RTX GPU: DLSS and DLAA while engine_runs, AMD FSR 3.1 and Intel XeSS, not FSR 4.
 // vk_temporal.cpp's temporal_mode and vk_fsr3.cpp's choice of FSR 3.1 are their own, cut below)
 namespace upscaler_rows = ::mkwvk::upscaler_rows;

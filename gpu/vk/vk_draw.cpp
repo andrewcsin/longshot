@@ -53,7 +53,7 @@
 #include "draw_key.h"     // (the draw path's questions answered from their arguments alone: pipe_same, dyn_same, ...)
 #include "page_table_census.h"
 #include "flat_map.h"
-#include "vk_menu.h"          // (opts.anisotropy: the Anisotropic filtering row; resolution_scale)
+#include "settings/options.h"          // (opts.anisotropy: the Anisotropic filtering row; resolution_scale)
 #include "vk_program_hooks.h"   // (longshot: the mods' program hooks, gfx.programs)
 #include "upscaler_rows.h"    // (upscale_lod_bias: which upscalers draw the 3D smaller)
 #include "dlss_actor.h"
@@ -5368,7 +5368,7 @@ bool slow_desc_timing() {
 // (longshot) one switch read over a row: the environment variable says it for test runs (any value, 0 off); else the row's
 // value as the run started (the game's snapshot: an older file's old default moved already, longshot-game options_store.rs
 // migrate)
-bool menu_env_on(const char* env_name, int start_value) {
+bool switch_env_on(const char* env_name, int start_value) {
     if (const char* e = getenv(env_name)) return !env_value_off(e);   // (longshot_env.h: the switches' one rule)
     return start_value != 0;
 }
@@ -5381,11 +5381,11 @@ bool menu_env_on(const char* env_name, int start_value) {
 /// RX_VK_DESC_REUSE goes over the row for a run, with the row's values: 0 (or off) its Off, 1 (or on) its On; never: level 0.
 /// (It replaces RX_VK_DESC_SLOTGEN, same values, RX_VK_NO_DESC_REUSE=1, now never, and RX_VK_DESC_REUSE_DGEN, which turned
 /// off the texture-destroy check and is gone: host/hos_main.c names the replacement when one is still set)
-/// The row applies in play (menu_debug_rows): a draw keeps descriptors only from a build made at the same level, desc_fp_on.
+/// The row applies in play (debug_rows_apply): a draw keeps descriptors only from a build made at the same level, desc_fp_on.
 /// RX_VK_DESC_REUSE holds the level for the run
 std::atomic<int> desc_reuse_row{-1}, sampler_cache_row{-1};   // (the rows as the menu has them now; -1 before it has loaded)
 } // namespace
-void menu_debug_rows(int descriptor_reuse, int sampler_cache) {   // (vk_draw.h: the menu, when it loads and when either row changes)
+void debug_rows_apply(int descriptor_reuse, int sampler_cache) {   // (vk_draw.h: the menu, when it loads and when either row changes)
     desc_reuse_row.store(descriptor_reuse != 0, std::memory_order_relaxed);
     sampler_cache_row.store(sampler_cache != 0, std::memory_order_relaxed);
 }
@@ -5396,7 +5396,7 @@ int desc_reuse_level() {
     if (start < 0) {
         const char* e = getenv("RX_VK_DESC_REUSE");
         env = e != nullptr;
-        start = e && !strcmp(e, "never") ? 0 : menu_env_on("RX_VK_DESC_REUSE", settings_start().descriptor_reuse) ? 2 : 1;
+        start = e && !strcmp(e, "never") ? 0 : switch_env_on("RX_VK_DESC_REUSE", settings_start().descriptor_reuse) ? 2 : 1;
         if (start == 2)
             logf("vk: descriptor slotgen ready: draws keep their descriptors through the registrations of slots they do not "
                  "sample (menu: Descriptor reuse)");
@@ -5417,14 +5417,14 @@ bool desc_delta_on() {
 }
 /// (longshot) the Sampler cache row / RX_VK_SAMPLER_CACHE=1: what a sampler id holds is kept next to its version on the replay
 /// thread, so resolving an id that was not registered anew takes no lock (the registrations' mutex contends with the texture streaming)
-/// The row applies in play (menu_debug_rows): what is kept is checked by the slot's version, so entries from before it was
+/// The row applies in play (debug_rows_apply): what is kept is checked by the slot's version, so entries from before it was
 /// turned off and on again are still good while the slot was not registered anew. RX_VK_SAMPLER_CACHE holds it for the run
 bool sampler_cache_on() {
     static int start = -1;
     static bool env = false;
     if (start < 0) {
         env = getenv("RX_VK_SAMPLER_CACHE") != nullptr;
-        start = menu_env_on("RX_VK_SAMPLER_CACHE", settings_start().sampler_cache);
+        start = switch_env_on("RX_VK_SAMPLER_CACHE", settings_start().sampler_cache);
         if (start) logf("vk: sampler cache ready: sampler ids answer their parameters without the registrations' lock (menu: Sampler cache)");
     }
     const int row = env ? -1 : sampler_cache_row.load(std::memory_order_relaxed);

@@ -34,7 +34,7 @@ def main():
     if "bool six_gb_texture_mips() {" in source:
         policy += "\n" + block(source, "bool six_gb_texture_mips() {")
     menu = (ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8-sig")
-    tier = block(menu, "int menu_memory_tier() {") if "int menu_memory_tier() {" in menu else ""
+    tier = block(menu, "int memory_tier_now() {") if "int memory_tier_now() {" in menu else ""
     helpers = "\n".join(block(source, marker) for marker in (
         "bool is_bc(VkFormat f)", "bool is_astc(VkFormat f)", "uint64_t texture_level_units("))
     fixture = r'''
@@ -63,7 +63,7 @@ struct Texture {
 struct { bool sparse_images = false; VkPhysicalDevice physical{}; VkPhysicalDeviceProperties props{}; } dev;
 struct { int preset = 1; } opts;
 // (the preset as the menu holds it, opts.preset, and as the game's snapshot has it, quality_preset and memory_budget: the
-// tier menu_memory_tier reads)
+// tier memory_tier_now reads)
 static void choose(int preset, int budget) {
     opts.preset = preset;
     mkwvk::test_settings().quality_preset = preset, mkwvk::test_settings().memory_budget = budget;

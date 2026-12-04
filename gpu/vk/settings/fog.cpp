@@ -6,7 +6,7 @@
 
 namespace mkwvk {
 
-void menu_fog_tick(int64_t now) {
+void fog_tick(int64_t now) {
     using namespace fog_settings;
     const auto& s = settings_now();
     static const LsSettings* consumed = nullptr;

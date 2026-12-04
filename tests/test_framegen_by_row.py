@@ -95,7 +95,7 @@ def main():
         fail("no Frame generation by row of DLSS FG, Built-in FG and FSR 3.1 FG (0 to 2), at once, outside the Quality preset")
     if "take_setting(opts.framegen_by, now.frame_generation_by);" not in menu:
         fail("the renderer does not take Frame generation by from the game's snapshot")
-    caps = block(menu, "int menu_capabilities(")
+    caps = block(menu, "int fill_capabilities(")
     if "if (framegen_by_dlss_offered()) bits |= LS_CAP_DLSS_FG;" not in caps or \
             "out->framegen_by_fixed = framegen_by_fixed() ? 1 : 0;" not in menu:
         fail("the capabilities do not say where DLSS FG runs, or that RX_VK_DLSS_FG=1 fixes the row")

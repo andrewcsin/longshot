@@ -236,7 +236,7 @@ drawn with a white texel or skipped; say so in the log once.
 ## Drawing it
 
 - **Where**: over the game's picture, after frame generation (each presented image, a made one too), under the Insert
-  menu (`gpu/vk/vk_menu.cpp` `menu_record`: UI drawn first in the overlays' frame). Load the
+  menu (`gpu/vk/vk_menu.cpp` `record_overlays`: UI drawn first in the overlays' frame). Load the
   target, store it.
 - **Blending**: premultiplied over, `ONE, ONE_MINUS_SRC_ALPHA` for colour; keep the target's alpha (`ZERO, ONE`): the
   window image's alpha means nothing there. (Today's drawer: the painter's straight-alpha blending, its colours made straight.)
@@ -253,7 +253,7 @@ drawn with a white texel or skipped; say so in the log once.
   The paper white is the HDR mod's (its `hdr_paper_white` setting, 80 to 400 nits). Blending happens in the target's
   encoding (gamma, or PQ), as the old overlays' did; an sRGB view blends in linear light.
 - **Headless** (no window): the UI is ticked with no input at the shots' size and drawn into each shot as the overlays are
-  (`menu_record_image`).
+  (`record_overlays_image`).
 
 ## Input, and what the UI asks
 

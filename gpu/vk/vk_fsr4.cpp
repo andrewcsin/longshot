@@ -44,7 +44,7 @@
 #include "spirv_unroll.h"
 #include "spirv_unroll_legacy.h"
 #include "vk_gprof.h"
-#include "vk_menu.h"
+#include "settings/options.h"
 #include "vk_paths.h"
 #include "vk_texture.h"
 

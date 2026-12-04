@@ -34,7 +34,7 @@
 #include "vk_fsr3_inputs.h"   // (AMD FSR 3.1 frame interpolation's depth and motion)
 #include "vk_fsr3fi.h"
 #include "vk_headset.h"
-#include "vk_menu.h"
+#include "settings/options.h"
 #include "vk_present_rect.h"
 #include "vk_gprof.h"
 #include "vk_texture.h"
@@ -934,7 +934,7 @@ void display_main() {
             (s.first = fifo_catch_up(j.set->made, j.set->due, slot, left, fifo_refresh, now_ns(), j.set->hand_due_ns)))
             s.shown -= s.first, stat.caught += s.first;
         s.step = interval / std::max(s.shown, 1);
-        if (s.auto_timed) menu_note_frame(true, 0);   // (the overlay's game rate: Auto counts each game frame, given a refresh or not)
+        if (s.auto_timed) note_shown_frame(true, 0);   // (the overlay's game rate: Auto counts each game frame, given a refresh or not)
         // (longshot) Present ahead. A frame's copy into the window submitted at its time sits behind the game's next frame on
         // the same queue, and is shown only once that frame's rendering is done: at 2x the game's own frames reach the screen
         // ~3 ms after the made ones, unevenly apart, and a VRR display's refresh changes every frame (flicker on OLED).
@@ -1080,7 +1080,7 @@ void display_main() {
             }
             fg_latency_note(j.at, t, timed ? j.set->game[f] : f == j.set->made, j.set->reflex_id,
                             s.ahead ? s.pending[k].swapchain : VK_NULL_HANDLE, s.ahead ? s.pending[k].swapchain_generation : 0);   // (RX_VK_FG_LATENCY_LOG)
-            menu_note_frame(!s.auto_timed && f == j.set->made);
+            note_shown_frame(!s.auto_timed && f == j.set->made);
             if (timed ? j.set->game[f] : f == j.set->made) stat.games++, stat.game_ns += t - j.at;   // (the set's game frame)
             const int64_t bunch_ns = std::min<int64_t>(2000000LL, std::max<int64_t>(500000LL, s.step / 2));
             if (shown_at) {
@@ -1181,9 +1181,9 @@ void framegen_auto_dlss_update() {
     int rule = -1;   // (not Auto: none)
     int refresh = 0, cap = 0;   // (read at Auto alone: display_refresh_mhz asks Windows once a second)
     if (framegen_running() == 1) {   // (Streamline makes its own frames, framegen_now: none of this file's then)
-        refresh = display_refresh_mhz(), cap = menu_fps_cap();
+        refresh = display_refresh_mhz(), cap = frame_rate_cap_now();
         // (the Visual FPS target, where it is below the display's refresh: the frames a second Auto aims for)
-        if (const int target = framegen_auto::target_fps_of(menu_framegen_target()) * 1000)
+        if (const int target = framegen_auto::target_fps_of(framegen_target_row()) * 1000)
             refresh = std::min(refresh > 0 ? refresh : 60000, target);
         rule = off || dlssg_active() ? 0 : framegen_rows::auto_dlss_multiplier(refresh, cap, dlss_fg_most());
     }
@@ -2185,7 +2185,7 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     set->by_time = false;   // (a reused set: only a fixed multiplier's below sets it)
     if (auto_rate) {   // (Auto: a frame for each of the display's refreshes or Visual FPS target, with overload guard)
         const int mhz = display_refresh_mhz();
-        const int target_choice = menu_framegen_target();
+        const int target_choice = framegen_target_row();
         const int64_t base_period = framegen_auto::target_period_ns(mhz, target_choice);
         const int eff_cap = std::min({fg.mult, kMaxMult, framegen_auto::target_cap(mhz, target_choice)});
         const int cap_made = std::max(0, eff_cap - 1);

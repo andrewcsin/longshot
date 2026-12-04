@@ -2,15 +2,15 @@
 // takes Link's place from the game side (MkwVkHost.turf_actor_position). Its settings are system/graphics' (game/mods/
 // graphics/mod.toml, the sim_turf_actor_* rows of the Simulated turf page: game/mods/menu layout.ts), offered where the
 // renderer can draw it (LS_CAP_SIM_TURF: sim_turf_pools_available); the Turf preset and the rows it sets are the game's
-// rules (game/crates/api/src/settings/sim_turf.rs). The renderer takes the game's settings here (MENU_SETTINGS).
-#include "menu_module.h"
+// rules (game/crates/api/src/settings/sim_turf.rs). The renderer takes the game's settings here (ON_SETTINGS).
+#include "settings/module.h"
 #include "settings/sim_turf.h"
 #include "sim_turf_population.h"
 
 #include <algorithm>
 #include <atomic>
 
-#include "settings/settings_apply.h"   // (#2434: MENU_SETTINGS)
+#include "settings/settings_apply.h"   // (#2434: ON_SETTINGS)
 #include "vk_internal.h"
 
 namespace mkwvk {
@@ -41,7 +41,7 @@ bool sim_turf_actor_selected() { return turf_actor_selected.load(std::memory_ord
 
 // (the game's snapshot: the renderer chosen and the three values the turf is drawn with (in their ranges: the game's,
 // sim_turf_population.h's maxima); they apply live, the renderer's first switch to Longshot's preparing the turf's shaders)
-MENU_SETTINGS(sim_turf, "sim_turf_actor_renderer", "sim_turf_actor_blades", "sim_turf_actor_reach",
+ON_SETTINGS(sim_turf, "sim_turf_actor_renderer", "sim_turf_actor_blades", "sim_turf_actor_reach",
               "sim_turf_actor_fade_start") {
     take_setting(turf_renderer, now.sim_turf_actor_renderer);
     take_setting(turf_density, now.sim_turf_actor_blades);

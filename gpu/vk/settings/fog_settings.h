@@ -99,7 +99,7 @@ inline void before_write_revalidate(uint64_t address) {
 }
 
 template<class T> bool read(uint64_t address, T& out) {
-    // menu_tick runs on the presenting thread while the game's resource threads can free or reuse palette storage.
+    // fog_tick runs on the presenting thread while the game's resource threads can free or reuse palette storage.
     // The guest window itself lives for the process, so keep guest offsets rather than host pointers and let a failed
     // or changed Target::matches() reject storage whose resource identity changed during a transition.
     if (!host || !host->guest_base || !host->guest_size) return false;
@@ -149,7 +149,7 @@ struct Target {
 
     uint64_t address() const { return child ? child : root; }
     bool operator==(const Target&) const = default;
-    // A palette can disappear between menu ticks. Its full resource headers, root-to-child link and child address are
+    // A palette can disappear between presents' ticks. Its full resource headers, root-to-child link and child address are
     // the identity token; reuse at the same guest address must match all of them before any field is restored or edited.
     bool matches() const {
         Header header;

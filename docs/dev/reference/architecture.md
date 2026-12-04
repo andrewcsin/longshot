@@ -679,7 +679,7 @@ UI in Rust"). These rules keep the threads apart and the game untouched when no 
    and nothing of the UI service is made before a mod's first commit (gate 5, [parity-gates.md](parity-gates.md)).
 3. **A focused mod window holds the game's input back as the menu does, and the menu stays on top.** While the last
    frame says a window has the focus (`MKW_UI_OUT_FOCUS`, unless it passes the input on: `ui_captures_input`), its
-   keys are taken from the window's queue before the menu reads them (`ui_tick` runs first in `menu_tick`;
+   keys are taken from the window's queue before the menu reads them (`ui_tick` runs first in `renderer_tick`;
    `MkwVkHost.take_key_press`), so Esc closes the window instead of opening the menu. F1, Insert and the controller's
    menu button still open the menu, which then has every input, and draws over the mods' HUD and windows.
 4. **The renderer never changes a mod's value.** It hands the player's input over; the game side's widgets decide, and
@@ -818,7 +818,7 @@ them (`gpu/vk/fx_list.h`), checks them against the template (`gpu/vk/fx_spirv.h`
    each with its `GameOutStep` (its image's size and format, what it samples at bindings 0 to 3, the params the renderer
    fills). The window's scaling (`vk_framegen.cpp` `framegen_scale`, from the window's present, frame generation's
    display thread and the headless captures) takes them for the SDR picture, after the scaling and the sides, with the
-   HUD and the made frames in it, before the Insert menu and the mods' windows (`menu_record`): `fx_output_run` draws
+   HUD and the made frames in it, before the Insert menu and the mods' windows (`record_overlays`): `fx_output_run` draws
    each pass into its own image or, the last, into the stage's (RGBA8 for the SDR picture, RGBA16F for nits) with up to
    four samplers (nearest or linear, clamped or opaque black outside), and the window takes its last image as it took
    the scaled picture. An effect without `hdr` is on the SDR picture always: before the expansion while the game
@@ -1024,9 +1024,9 @@ and each setting goes where its declaration's `place` says (`view.ts` `laidOut`)
   generated from the declarations). The host reads a field per use (`HOS_SETTING(field, otherwise)`,
   `host/game_settings.h`; `HOS_SETTING_START` for one read once for the run). The renderer reads them where they are
   used: `settings_now().<field>`, or `settings_start().<field>` for one that takes a restart or is read once for the run
-  (`gpu/vk/settings/settings.h`). A feature's file of `gpu/vk/settings/` registers an applier (`MENU_SETTINGS`) only for an
+  (`gpu/vk/settings/settings.h`). A feature's file of `gpu/vk/settings/` registers an applier (`ON_SETTINGS`) only for an
   effect run when a value moves, or a value the renderer holds itself (`take_setting`, into `vk_menu.h`'s `Options`: a
-  preview in trial, a module's lock); `menu_settings_apply` (`MkwVkRenderer.settings_apply`) runs them, and menu_init
+  preview in trial, a module's lock); `apply_settings_snapshot` (`MkwVkRenderer.settings_apply`) runs them, and settings_init
   runs every applier once first, taking the values with no effect (the start pass, `menu::starting()`).
 - **Settings flow one way.** The game makes every rule (`longshot-game` `engine_rules.rs`: the Quality presets, Custom,
   Auto (this PC)'s choice at a start, its Render resolution for the upscaler that runs and its tuning in play, a
@@ -1040,11 +1040,11 @@ and each setting goes where its declaration's `place` says (`view.ts` `laidOut`)
 - **The output sizes and shapes are the game's too** (`api` `services/output.rs`): the Output resolution's sizes from
   the screen's modes and sizes, the picture each makes, and the Aspect ratio's shapes, following the window's screen.
   The renderer asks the host for the run's picture size (`MkwVkHost.output_picture`).
-- **The renderer says why in codes.** A setting it locks (`MENU_LOCK`) and an upscaler it does not offer come back as a
+- **The renderer says why in codes.** A setting it locks (`RENDERER_LOCK`) and an upscaler it does not offer come back as a
   reason code (`not_dlss`, `fsr4:3`), which the game turns into the menu's text (`api` `services/renderer_reasons.rs`).
 - **What only the renderer knows goes back** as its capabilities (`LsCapabilities`: the GPUs, the upscalers that run,
   each setting it locks and why) and its status (`LsRendererStatus`, [`game/settings_caps.h`](../../../game/settings_caps.h)).
-  A button of the renderer's (Bug report, Save my pipeline list...) is pressed by its key (`MENU_PRESS`).
+  A button of the renderer's (Bug report, Save my pipeline list...) is pressed by its key (`RENDERER_ACTION`).
   The facts it reports (Auto's choice and this PC's fingerprint, `low_spec`, `auto_preset_off`, the start's size, the
   devices' ids; `auto_load`, what it measured in play) the game takes at
   its frame (`settings_now.rs` `take_facts`).

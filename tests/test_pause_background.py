@@ -269,7 +269,7 @@ def source_checks():
         raise SystemExit("background_pause.c: the row off does not leave the frame alone")
 
     menu = read("gpu", "vk", "vk_menu.cpp")
-    option_set = block(menu, menu.index("void menu_option_set(int id, int value) {"))
+    option_set = block(menu, menu.index("void renderer_option_set(int id, int value) {"))
     if not re.search(r"if \(id == HOS_OPT_BACKGROUND_PAUSED\) \{\s*(?://[^\n]*)?\s*fps_hold_gap\(\);\s*return;", option_set):
         raise SystemExit("vk_menu.cpp: the host's HOS_OPT_BACKGROUND_PAUSED does not reach fps_hold_gap")
     fps = read("gpu", "vk", "vk_fps.cpp")

@@ -45,7 +45,7 @@ static bool usable() { return true; }
 '''
 
 FIXTURE = r'''
-/// One present, as menu_tick runs it: ui_tick (take_keys, while the keys are UI's), then the drop of what nobody took.
+/// One present, as renderer_tick runs it: ui_tick (take_keys, while the keys are UI's), then the drop of what nobody took.
 static std::vector<uint16_t> present(bool takes) {
     keys_taken = false;
     MkwUiInput in{};
@@ -62,7 +62,7 @@ int main() {
         queue['W'] = queue['A'] = queue['S'] = queue['D'] = queue[' '] = 1;
         queue['K'] = queue[0x70] = 1;
         present(false);
-        CHECK(queue['K'] == 1 && queue[0x70] == 1);   // (left for their own readers: the debug page, menu_tick)
+        CHECK(queue['K'] == 1 && queue[0x70] == 1);   // (left for their own readers: the debug page, renderer_tick)
     }
     menu_open = true;
     queue['K'] = 0;
@@ -97,8 +97,8 @@ def main():
     drop = "static void ui_drop_untaken_keys() {}"
     if sig in src_ui:
         drop = block(src_ui, sig)
-        tick = block((ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8"), "void menu_tick()")
-        assert "ui_drop_untaken_keys()" in tick, "menu_tick drops the keys nobody took"
+        tick = block((ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8"), "void renderer_tick()")
+        assert "ui_drop_untaken_keys()" in tick, "renderer_tick drops the keys nobody took"
     with tempfile.TemporaryDirectory(prefix="ui-stale-keys-") as tmp:
         src = Path(tmp) / "fixture.cpp"
         exe = Path(tmp) / ("fixture.exe" if sys.platform == "win32" else "fixture")

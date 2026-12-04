@@ -57,9 +57,9 @@ int refresh_mhz = 240000, cap = 60, most = 1, running = 1;
 bool streamline = false;
 int refresh_reads = 0;   // (display_refresh_mhz asks Windows once a second: only Auto needs it)
 int display_refresh_mhz() { refresh_reads++; return refresh_mhz; }
-int menu_fps_cap() { return cap; }
+int frame_rate_cap_now() { return cap; }
 int target = 0;   // (the Visual FPS target's choice: framegen_auto.h kTargetStops)
-int menu_framegen_target() { return target; }
+int framegen_target_row() { return target; }
 int dlss_fg_most() { return most; }
 int framegen_running() { return running; }
 bool dlssg_active() { return streamline; }
@@ -245,14 +245,14 @@ int main() {
 
 
 def cap_read(menu):
-    """framegen_auto_dlss_update reads the cap once a present on the replay's thread (menu_fps_cap), with no lock the
+    """framegen_auto_dlss_update reads the cap once a present on the replay's thread (frame_rate_cap_now), with no lock the
     menu's side holds (BeanBot's L1 on #2795): from the game's snapshot (settings_now, any thread), never a row's value"""
     now = block(menu, "int fps_cap_now() {")
     read = "fps_stats::cap_rate(settings_now().frame_rate_cap, env_max, settings_now().frame_rate_cap_custom)"
     if read not in now or "opts." in now:
         raise SystemExit("FAIL: fps_cap_now does not read the Game frame rate cap from the game's snapshot")
-    if block(menu, "int menu_fps_cap() {").split("{")[1].strip().rstrip("}").strip() != "return fps_cap_now();":
-        raise SystemExit("FAIL: menu_fps_cap is not fps_cap_now")
+    if block(menu, "int frame_rate_cap_now() {").split("{")[1].strip().rstrip("}").strip() != "return fps_cap_now();":
+        raise SystemExit("FAIL: frame_rate_cap_now is not fps_cap_now")
 
 
 def kept_feature(framegen, replay, cxx, tmp):

@@ -197,7 +197,7 @@ int hos_sdl_load(void) {
            manager's SIGTERM into it: the run went on until SIGKILL. SDL installs them when its first subsystem starts
            (sound, video and the controllers each start its events) and reads this hint only then, so it is set here,
            before any: in a headless run the sound starts first, for the Insert menu's list of outputs
-           (gpu/vk/vk_menu.cpp menu_init). Without them the signals end the run as usual. With a window, the window's
+           (gpu/vk/vk_menu.cpp settings_init). Without them the signals end the run as usual. With a window, the window's
            loop reads the quit event) */
         if (version && env_on("HOS_HEADLESS")) {
             if (version == 3) CALL(_Bool (*)(const char *, const char *), SetHint)("SDL_NO_SIGNAL_HANDLERS", "1");

@@ -1,6 +1,6 @@
 // The Insert menu's upscaler and Quality preset modules (gpu/vk/settings/upscaler.cpp, preset.cpp) built as the renderer builds
 // them, over stand-ins for what they ask the renderer (below): their locks and reason codes
-// (MENU_LOCK) and appliers (MENU_SETTINGS); the Quality presets' rules are the game's (engine_rules, its tests). No game or GPU.
+// (RENDERER_LOCK) and appliers (ON_SETTINGS); the Quality presets' rules are the game's (engine_rules, its tests). No game or GPU.
 // Built and run by tests/test_menu_hooks.py; preset.cpp is its own translation unit, upscaler.cpp is included here for its
 // file-local lock_* functions.
 #include "../../gpu/vk/settings/upscaler.cpp"
@@ -27,10 +27,10 @@ bool built = true;                  // (DLSS, FSR 4 and XeSS in the build)
 int running = -1;                   // (the upscaler that runs: -1 the Upscaler row's value, opts.dlss)
 unsigned available = 0;             // (upscalers_available)
 uint64_t vram = 0;                  // (device_vram_bytes)
-bool start = false;                 // (menu::starting: the start pass)
+bool start = false;                 // (settings_reg::starting: the start pass)
 int drs_resets = 0, sampler_changes = 0, failures_reset = 0, snapshots = 0;
 Fsr4Model fsr4_model = FSR4_MODEL_AUTO;
-std::vector<std::pair<std::string, int>> game_sets;   // (menu_game_set's calls)
+std::vector<std::pair<std::string, int>> game_sets;   // (game_setting_store's calls)
 
 void reset() {
     opts = Options{};
@@ -57,11 +57,11 @@ void samplers_changed() { hooks::sampler_changes++; }
 std::atomic<int> skip_tail_want{1};   // (vk_replay.cpp: the Skip Upscaler Wait row as the upscaler applier publishes it)
 void temporal_reset_failure() { hooks::failures_reset++; }
 void fsr4_set_model(Fsr4Model model) { hooks::fsr4_model = model; }
-void menu_game_set(const char* key, int value) { hooks::game_sets.emplace_back(key, value); }
+void game_setting_store(const char* key, int value) { hooks::game_sets.emplace_back(key, value); }
 void drs_publish_snapshot() { hooks::snapshots++; }
-bool menu_value_held(const int*) { return false; }
+bool value_held(const int*) { return false; }
 
-namespace menu {
+namespace settings_reg {
 static std::vector<Lock>& lock_list() {
     static std::vector<Lock> l;
     return l;
@@ -81,7 +81,7 @@ int add_settings_applier(const char* name, std::initializer_list<const char*> ke
 }
 const std::vector<SettingsApplier>& settings_appliers() { return applier_list(); }
 bool starting() { return hooks::start; }
-} // namespace menu
+} // namespace settings_reg
 
 } // namespace mkwvk
 
@@ -97,13 +97,13 @@ void need(bool ok, const char* what) {
     }
 }
 
-const menu::Lock* lock_of(const char* key) {
-    for (const menu::Lock& l : menu::locks())
+const settings_reg::Lock* lock_of(const char* key) {
+    for (const settings_reg::Lock& l : settings_reg::locks())
         if (!std::strcmp(l.key, key)) return &l;
     return nullptr;
 }
-const menu::SettingsApplier* applier_of(const char* name) {
-    for (const menu::SettingsApplier& a : menu::settings_appliers())
+const settings_reg::SettingsApplier* applier_of(const char* name) {
+    for (const settings_reg::SettingsApplier& a : settings_reg::settings_appliers())
         if (!std::strcmp(a.name, name)) return &a;
     return nullptr;
 }
@@ -112,7 +112,7 @@ const menu::SettingsApplier* applier_of(const char* name) {
 // has nothing to choose, saying a reason code (the game's texts: api services/renderer_reasons.rs)
 void check_locks() {
     for (const char* key : {"dlss_model", "fsr4_model", "dlss_pre_bloom"})
-        need(lock_of(key) != nullptr, "upscaler.cpp: a lock is not registered by its key (MENU_LOCK)");
+        need(lock_of(key) != nullptr, "upscaler.cpp: a lock is not registered by its key (RENDERER_LOCK)");
     for (int u = 0; u < ur::kUpscalers; u++) {
         hooks::reset();
         hooks::running = u;
@@ -131,26 +131,26 @@ void check_reasons() {
     hooks::reset();
     hooks::dlss = DLSS_NO_RUNTIME, hooks::fsr = FSR_NO_MODEL;
     LsCapabilities caps{};
-    menu_caps_upscaler(&caps);
+    caps_upscaler(&caps);
     need(!std::strcmp(caps.upscaler_why[0], ("dlss:" + std::to_string(DLSS_NO_RUNTIME)).c_str()),
-         "menu_caps_upscaler: the capabilities do not say why DLSS is not offered");
+         "caps_upscaler: the capabilities do not say why DLSS is not offered");
     need(!std::strcmp(caps.upscaler_why[1], ("fsr4:" + std::to_string(FSR_NO_MODEL)).c_str()),
-         "menu_caps_upscaler: the capabilities do not say why FSR 4 is not offered");
-    need(!caps.upscaler_why[2][0], "menu_caps_upscaler: XeSS that runs has a reason");
+         "caps_upscaler: the capabilities do not say why FSR 4 is not offered");
+    need(!caps.upscaler_why[2][0], "caps_upscaler: XeSS that runs has a reason");
     hooks::dlss = DLSS_OK;
-    menu_caps_upscaler(&caps);
-    need(!caps.upscaler_why[0][0], "menu_caps_upscaler: DLSS that runs has a reason");
+    caps_upscaler(&caps);
+    need(!caps.upscaler_why[0][0], "caps_upscaler: DLSS that runs has a reason");
     hooks::built = false;
     hooks::dlss = DLSS_NOT_BUILT;
-    menu_caps_upscaler(&caps);
-    need(!caps.upscaler_why[0][0], "menu_caps_upscaler: a build without DLSS gives a reason for it");
+    caps_upscaler(&caps);
+    need(!caps.upscaler_why[0][0], "caps_upscaler: a build without DLSS gives a reason for it");
 }
 
 // The appliers take the game's snapshot, run their effects once, and leave a locked row as it is
 void check_appliers() {
-    const menu::SettingsApplier* up = applier_of("upscaler");
-    const menu::SettingsApplier* rows = applier_of("upscaler_rows");
-    need(up && rows, "upscaler.cpp: an applier is not registered (MENU_SETTINGS)");
+    const settings_reg::SettingsApplier* up = applier_of("upscaler");
+    const settings_reg::SettingsApplier* rows = applier_of("upscaler_rows");
+    need(up && rows, "upscaler.cpp: an applier is not registered (ON_SETTINGS)");
     if (!up || !rows) return;
     hooks::reset();
     LsSettings now{};

@@ -131,7 +131,7 @@ def wiring():
     check(all(d and d["place"].get("after") == "bug_report" for d in after) and
           after[0]["place"]["order"] < after[1]["place"]["order"], "the row is not the one before Restart")
     module = (ROOT / "gpu" / "vk" / "settings" / "bug_report.cpp").read_text(encoding="utf-8")
-    check('MENU_PRESS(bug_report, "bug_report", false) { bug_report_save(); }' in module,
+    check('RENDERER_ACTION(bug_report, "bug_report", false) { bug_report_save(); }' in module,
           "a press of the row (the game's typed press, by key) does not save the report")
     save = menu[menu.index("void bug_report_save() {"):]
     save = save[:save.index("\n}\n")]

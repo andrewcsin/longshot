@@ -277,7 +277,7 @@ def source_cuts():
         "}",
         block(host, "static void realtime_step("),
         block(host, "HLE(_ZN2nn2vi24QueryDisplayVrrSupported"),
-        block(menu, "int menu_vsync() {"),
+        block(menu, "int vsync_row() {"),
         block(menu, "int fps_cap_now() {"),
         block(menu, "double fps_target_ms() {"),
         block(fg, "int framegen_capped("),

@@ -310,7 +310,7 @@ typedef struct MkwVkHost {
     void (*romfs_free)(void *p);
     /* (version 49, longshot) the game side (game/game.h, the game's Rust in the executable), which the renderer's module
        reaches only through this table. The game's settings, every system mod's (GameSettingRow), which the renderer reads by
-       key (gpu/vk/vk_menu.cpp menu_game_setting, menu_game_set): their rows (each valid until the rows have changed twice), a value
+       key (gpu/vk/vk_menu.cpp game_setting_value, game_setting_store): their rows (each valid until the rows have changed twice), a value
        by key as an int, a set as the player's (version 83: no options-file lines: the settings come as
        MkwVkRenderer.settings_apply's snapshots, and nothing is written back). (Version 63: no Debug tab action:
        those are the cheats mod's rows.) The post-process passes to draw this frame (the mods' screen and output effects:

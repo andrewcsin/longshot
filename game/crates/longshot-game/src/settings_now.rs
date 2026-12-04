@@ -1203,7 +1203,7 @@ static AUTO_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::
 /// The options file's lines as the run started with them (a mod's setting that is no field of the snapshot: Skip title
 /// screen's), for the restart question.
 static LINES_AT_START: OnceLock<BTreeMap<String, String>> = OnceLock::new();
-/// The Output resolution the renderer handed back first when the file chose none (a new install: menu_init's size, the
+/// The Output resolution the renderer handed back first when the file chose none (a new install: settings_init's size, the
 /// one the host started the game at), the start's ([`started_size`]).
 static OUTPUT_HANDED: OnceLock<(i32, i32)> = OnceLock::new();
 
@@ -1354,7 +1354,7 @@ mod tests {
 
     #[test]
     fn a_new_installs_output_resolution_is_the_size_the_renderer_started_at() {
-        // (no output_res line at the start: the start snapshot's 0x0; the renderer's menu_init hands back the size the
+        // (no output_res line at the start: the start snapshot's 0x0; the renderer's settings_init hands back the size the
         // host started at, 2560x1440. That is the start's, not a change a restart applies: else every close of the
         // menu holds it for a restart question, and a key that closes the menu (Insert) only asks it)
         assert_eq!(started_size((0, 0), Some((2560, 1440))), (2560, 1440), "none chosen: the size handed back");

@@ -1,5 +1,5 @@
 #include "settings/caps_name.h"   // (a name cut on a UTF-8 character's boundary)
-#include "menu_module.h"
+#include "settings/module.h"
 #include "reshade/fx_packs.h"
 
 #include "reshade/fx_runtime.h"
@@ -39,7 +39,7 @@ void user_picked(int choice) {
 }  // namespace
 
 // (#2434: the preset, then the user's file, from the game's snapshot, in that order as the rows had them)
-MENU_SETTINGS(reshade, "reshade_preset", "reshade_user_pick") {
+ON_SETTINGS(reshade, "reshade_preset", "reshade_user_pick") {
     // (the presets installed, and the user's file a place in the files listed now: the renderer's lists)
     if (take_setting(opts.reshade, std::clamp(now.reshade_preset, 0, reshade::packs()->last())))
         reshade::select(opts.reshade);
@@ -47,10 +47,10 @@ MENU_SETTINGS(reshade, "reshade_preset", "reshade_user_pick") {
 }
 
 // (#2434: its buttons by their keys, apart from the rows: the game's typed press)
-MENU_PRESS(reshade_rescan, "reshade_rescan", false) { scan_presets(); }
+RENDERER_ACTION(reshade_rescan, "reshade_rescan", false) { scan_presets(); }
 
 /// The User preset file's files, in its order, for the capabilities
-void menu_caps_reshade(LsCapabilities* out) {
+void caps_reshade(LsCapabilities* out) {
     if (!user_listed) list_user_presets();
     out->n_reshade_files = 0;
     for (const std::string& n : user_names) {

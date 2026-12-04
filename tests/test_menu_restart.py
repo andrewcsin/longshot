@@ -42,12 +42,12 @@ def sources():
         raise SystemExit("settings_host.rs: a changed value that takes a restart is not tagged in its help")
     # (#2434 f: the question is the game's, api::services::menu_flow; the renderer holds the close while the game asks,
     # and Restart now is the game's press of Restart: api services/devices.rs, the host's hos_window_restart, WM_APP + 9)
-    tick = function(menu, "void menu_tick() {")
+    tick = function(menu, "void renderer_tick() {")
     for need in ("close_held.load(", "close_asked.store(true", "close_wanted.exchange("):
         if need not in tick:
-            raise SystemExit("menu_tick: the game's restart question lacks " + need)
+            raise SystemExit("renderer_tick: the game's restart question lacks " + need)
     if "restart_ask()" in tick or "page = 5" in tick:
-        raise SystemExit("menu_tick: the renderer still asks its own restart question")
+        raise SystemExit("renderer_tick: the renderer still asks its own restart question")
     devices = (ROOT / "game/crates/api/src/services/devices.rs").read_text(encoding="utf-8")
     if '"restart" => host::window_restart(),' not in devices:
         raise SystemExit("devices.rs: Restart now does not ask the host to restart")

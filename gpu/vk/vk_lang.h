@@ -1,4 +1,4 @@
-// The Insert menu's languages (vk_menu_i18n.cpp): the Menu language row's list, the game's language, and the language's code
+// The languages (vk_lang.cpp): the Menu language row's list, the game's language, and the language's code
 // the menu system mod looks its translations up in (game/mods/menu/strings/, longshot/i18n). The renderer's own texts are
 // English.
 #pragma once
@@ -28,20 +28,13 @@ extern const char* (*played_language)();
 int game_lang_count();
 const char* game_lang_code(int index);
 const char* game_lang_name(int index);
-/// The index of the game's language at its next start (the settings', else a leftover language.txt's; the one it runs in until a
-/// change), 0 (English (US)) when it is none of them
-int game_lang_index();
-/// The player's choice of language set to that one: the game's setting game_language, which the game
-/// keeps as the settings' game_language=<code> and the host reads at its next start, so an update or a rebuild keeps it.
-/// False for an index that is not a language. The menu's Auto stays on game_language() until the restart
-bool set_game_language(int index);
 /// The languages' names the Game language and Menu language rows showed (game_lang_name, lang_name) since the last call, as
 /// {code, name}: those with letters past Latin (Русский, 日本語, 한국어, 简体中文 ...), each once. vk_paint.cpp merges in a font
 /// of their letters when the menu's fonts lack them, whatever language the menu is in
 std::vector<std::pair<std::string, std::string>> names_shown_since();
 
-/// What the renderer draws itself in the menu's language (the start-up screen, the FPS counter, the frame's prompts): the
-/// engine's own strings, game/strings/<lang>.json, through MkwVkHost.engine_text (defined in vk_menu.cpp); the English
+/// What the renderer words itself in the menu's language (the start-up screen's texts, the statistics' footer): the
+/// engine's own strings, game/strings/<lang>.json, through MkwVkHost.engine_text (vk_lang.cpp); the English
 /// itself with no host or no such text. The string stays valid for the run
 const char* engine(const char* english);
 

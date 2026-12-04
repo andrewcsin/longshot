@@ -5,14 +5,14 @@
 // (the replay's queue at global priority low, device_policy.h replay_queue_priority: none by default, Low here for a player
 // to try where it was measured; RX_VK_QUEUE_PRIORITY holds it for the run). The rows are the developer system mod's
 // (game/mods/developer/mod.toml).
-#include "menu_module.h"
+#include "settings/module.h"
 
 #include "device_policy.h"   // (queue_priority_switch_row: RX_VK_QUEUE_PRIORITY read as the device reads it)
 
 #include "threaded_rendering.h"
 #include <string>
 
-#include "settings/settings_apply.h"   // (#2434: MENU_LOCK)
+#include "settings/settings_apply.h"   // (#2434: RENDERER_LOCK)
 
 namespace mkwvk {
 
@@ -26,6 +26,6 @@ const char* lock_game_queue_priority() {
     return "queue_priority_env";   // (reason code)
 }
 } // namespace
-MENU_LOCK(lock_game_queue_priority, "game_queue_priority")
+RENDERER_LOCK(lock_game_queue_priority, "game_queue_priority")
 
 } // namespace mkwvk

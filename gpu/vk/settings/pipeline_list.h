@@ -1,5 +1,5 @@
 // Save my pipeline list's module (gpu/vk/settings/pipeline_list.cpp, #1633) that the rest of the menu uses (vk_menu.cpp): its
-// worker's answer taken in menu_tick, and its line, which the help box is measured again for when it changes.
+// worker's answer taken in renderer_tick, and its line, which the help box is measured again for when it changes.
 #pragma once
 
 #include <string>

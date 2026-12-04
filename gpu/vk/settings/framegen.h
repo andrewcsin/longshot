@@ -8,7 +8,7 @@ bool framegen_by_dlss_offered();
 bool framegen_by_fixed();
 /// The renderer status's LS_FG_* bits (game/settings_caps.h): NVIDIA Streamline (vk_dlssg.h: it runs, it would start or
 /// stop at a restart, the Upscaler keeps it out) and Frame generation's change waiting for a restart where the replay's
-/// queue's priority follows it (menu_row_takes_restart)
+/// queue's priority follows it (row_takes_restart)
 unsigned framegen_status_bits();
 /// What the DLSS FG through row shows (LsRendererStatus.fg_through): vk_dlssg.h dlssg_through_row, a dlssg_rules.h
 /// ThroughRow

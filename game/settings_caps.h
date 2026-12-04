@@ -148,8 +148,8 @@ typedef struct LsRendererStatus {
     uint32_t size;            /* sizeof(LsRendererStatus) */
     uint32_t layout;          /* LS_CAPS_LAYOUT */
     uint8_t upscaler;         /* LS_RUNNING_* (the About page's trademark line goes by it) */
-    uint8_t memory_tier;      /* the tier the settings go by, 1 Minimum ... 5 Ultra, 0 not known (menu_memory_tier) */
-    uint8_t measured_tier;    /* Auto (this PC) measured in play, 0 not yet (menu_auto_tune) */
+    uint8_t memory_tier;      /* the tier the settings go by, 1 Minimum ... 5 Ultra, 0 not known (memory_tier_now) */
+    uint8_t measured_tier;    /* Auto (this PC) measured in play, 0 not yet (auto_tune_measure) */
     uint8_t render_thread;    /* Threaded rendering as this run resolved it: bit 0 the render thread, bit 1 the recorder's */
     uint8_t hdr_native;       /* the game presents in native HDR now: an HDR display, HDR set to Native (host/nn_vi.c) */
     uint8_t vibration;        /* what plays the controller used last (menu_vibration_status_option) */
@@ -200,7 +200,7 @@ enum {
     LS_FG_UPSCALER_KEEPS_OUT = 1u << 2, /* the Upscaler alone keeps Streamline out: NGX makes DLSS FG's frames
                                            (dlssg_upscaler_keeps_out) */
     LS_FG_WAITS_RESTART = 1u << 3,      /* Frame generation's change waits for a restart: the replay's queue's global
-                                           priority follows it (vk_main.cpp create_device, menu_row_takes_restart) */
+                                           priority follows it (vk_main.cpp create_device, row_takes_restart) */
     LS_FG_THROUGH_RESTART = 1u << 4,    /* the DLSS FG through row alone takes a restart (dlssg_through_restart): its own
                                            restart, which LS_FG_STREAMLINE_RESTART then leaves out */
     LS_FG_AUTO_DLSS = 1u << 5,          /* Frame generation's Auto runs DLSS FG at a fixed multiplier (vk_framegen.cpp framegen_now) */

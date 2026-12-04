@@ -8,7 +8,7 @@
 //!   new one goes at the end, and every line the game does not know (a mod's not loaded, the controls' `pad_` and
 //!   `key_` lines, a hand-written comment) is kept as it is. A file read and written back unchanged is the same bytes.
 //! - **Values as the renderer read them.** A number is read as C's `atoi` reads it (leading blanks, a sign, the digits
-//!   up to the first other byte; none is 0), then held to the setting's range, as `vk_menu.cpp` `menu_init` did.
+//!   up to the first other byte; none is 0), then held to the setting's range, as `vk_menu.cpp` `settings_init` did.
 //! - **The old files' moves** ([`migrate`]): what the renderer's `options_version` 2 to 7 changed in an older file.
 //!
 //! The game owns the file : `crate::settings_now` reads it at the start, keeps it as one document and
@@ -367,7 +367,7 @@ pub fn write_values(doc: &mut OptionsDoc, decls: &[SettingDecl], values: &BTreeM
     }
 }
 
-/// What the renderer's `menu_init` changed in a file an older Longshot wrote (`options_version` below
+/// What the renderer's `settings_init` changed in a file an older Longshot wrote (`options_version` below
 /// [`OPTIONS_VERSION`]), on the values read from it. `aspect`: the shape the host started the game at (its
 /// `aspect_ratio`), for version 6's move; `None` with `HOS_ASPECT` set or no host.
 pub fn migrate(doc: &OptionsDoc, values: &mut BTreeMap<String, Saved>, aspect: Option<f32>) {

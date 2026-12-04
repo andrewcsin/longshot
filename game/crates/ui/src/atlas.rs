@@ -482,13 +482,24 @@ impl Outline {
     /// Every contour's points moved out by `strength` px (FreeType's `FT_Outline_EmboldenXY`, swash's port of it): the
     /// stems thicken by about twice that, the glyph's box grows by it.
     fn embolden(&mut self, strength: f32) {
-        let winding_out = signed_area(&self.points) > 0.0;
-        let (mut start, mut at) = (0, 0);
+        // (the winding is the sum of each contour's own area, as `FT_Outline_Get_Orientation`: the points as one
+        // polygon add the jumps between contours, which can flip it and move every contour in)
+        let contours = self.contours();
+        let area: f32 = contours.iter().map(|r| signed_area(&self.points[r.clone()])).sum();
+        let winding_out = area > 0.0;
+        for r in contours {
+            embolden_contour(&mut self.points[r], winding_out, strength);
+        }
+    }
+
+    /// Each contour's points (a `MoveTo` starts one).
+    fn contours(&self) -> Vec<std::ops::Range<usize>> {
+        let (mut out, mut start, mut at) = (Vec::new(), 0, 0);
         for verb in &self.verbs {
             let n = match verb {
                 Verb::MoveTo => {
                     if at > start {
-                        embolden_contour(&mut self.points[start..at], winding_out, strength);
+                        out.push(start..at);
                     }
                     start = at;
                     1
@@ -501,8 +512,9 @@ impl Outline {
             at += n;
         }
         if at > start && at <= self.points.len() {
-            embolden_contour(&mut self.points[start..at], winding_out, strength);
+            out.push(start..at);
         }
+        out
     }
 }
 
@@ -532,7 +544,7 @@ impl OutlinePen for Outline {
     }
 }
 
-/// Twice the outline's signed area (its points as one polygon): its sign is the contours' winding.
+/// Twice a closed contour's signed area (positive counter-clockwise, y up).
 fn signed_area(points: &[Point]) -> f32 {
     let Some(&last) = points.last() else { return 0.0 };
     let mut prev = last;

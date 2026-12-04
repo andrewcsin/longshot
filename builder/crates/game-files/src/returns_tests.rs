@@ -299,6 +299,28 @@ fn another_file_can_hide_an_entry_even_in_the_same_mod() {
     let mut n = main_nso();
     put(&mut n, HOOK - 4, NOP);
     left(&n, &[("hook", hook()), ("other", vec![(HOOK - 4, RET)])], EXIT, "another patch");
+
+    // At the boundary with the overlap pass, a data patch can put the game's branch back over the hook file's RET.
+    // The final writes decide which instruction enters the routine.
+    let mut n = main_nso();
+    put(&mut n, OTHER, b(OTHER, HOOK));
+    let mut code = hook();
+    code.insert(1, (OTHER, RET));
+    let file = |name: &str, kind, words: Code| PatchFile {
+        mod_name: name.into(),
+        file: "E0.ips".into(),
+        hash: "0".into(),
+        kind,
+        note: String::new(),
+        on: true,
+        switch: None,
+        writes: words.into_iter().flat_map(|(pc, w)| (u64::from(pc)..).zip(w.to_le_bytes())).collect(),
+    };
+    let restore = file("restore", Kind::Data, vec![(OTHER, b(OTHER, HOOK)), (0x330, 1)]);
+    let mut files = [file("hook", Kind::Code, code), restore];
+    crate::returns::make_returns(&n, &mut files, &mut |_| {}).unwrap();
+    assert_eq!(word(&n, &files, EXIT), b(EXIT, BACK));
+    assert!(files[0].note.contains("entered from elsewhere"));
 }
 
 #[test]

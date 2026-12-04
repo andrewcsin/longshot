@@ -10,6 +10,9 @@
 namespace mkwvk {
 /// Something other than the draw path pushed or bound descriptors in the recording (its next push is whole)
 void descriptors_disturbed();
+/// Something other than the draw path bound its own pipeline, layout and descriptors in the recording (a screen effect):
+/// what this thread remembers as bound is forgotten, so the next draw binds and pushes all of its own again
+void draw_state_disturbed();
 
 /// A graphics pipeline as longshot_pipelines.bin keeps it (the precompile's notes): what built it
 struct PipeNote {
@@ -87,15 +90,23 @@ bool mesh_conv_batching();
 int mesh_conv_mode();
 void mesh_conv_batch(VkCommandBuffer cmd, const mesh_conv::Item* items, size_t n);
 void mesh_conv_stats(int64_t out[7]);
+struct TurfActorSnapshot {
+    float position[3]{};
+    bool valid = false;
+    bool actor_turf = false;
+};
 /// indirect: the workgroup counts' GPU address (x, y, z unused)
-void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect);
+void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect,
+              const TurfActorSnapshot& turf_actor);
 void draw_stats(int64_t* draws, int64_t* skipped, int64_t* dispatches, int64_t* pipelines);
+int turf_stats(MkwVkTurfStats* out);
 void draw_stats2(int64_t* passes, int64_t* mesh, double* pipeline_ms);
 void draw_stats3(int64_t* pending_skips, int64_t* waits, double* wait_ms);
 /// (longshot) pipelines linked from stage libraries in the draw, and the libraries asked of the driver for them: had, and cold;
 /// of the cold, those a worker has built since, and the workers' time in them. False: no stage libraries (RX_VK_GPL)
 bool draw_stats4(int64_t* links, double* link_ms, int64_t* lib_hits, int64_t* lib_cold, int64_t* lib_built, double* lib_build_ms);
 void draw_skip_report(double frames);   // (longshot) skips by the line that made them
+void pipe_fast_close();   // (longshot, RX_VK_PIPE_FAST: summary/check counts at shutdown)
 int64_t draw_desc_reused();
 /// (Descriptor reuse) Of those, the reuses the global registrations' generation check would have rebuilt for
 int64_t draw_slotgen_saves();

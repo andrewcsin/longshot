@@ -24,11 +24,27 @@ Its progress goes to the builder as `@@stage` and `@@progress` lines. A preparat
 the build says `the shaders were not prepared now (<why>)` and the game prepares them at its first start.
 
 For a profile's game folder, play's fast check (`shaders::would_prepare`) asks for the shaders again when their key
-(the driver, the renderer, the shader list, the level) is not the prepared one's; that reason ("shaders only") runs
-the preparation alone (`BuildOptions::shaders_only`), not a build. A preparation that failed is noted by its inputs'
+(the driver, the renderer, the shader and pipeline lists, the level, and the scene-format mode) is not the prepared one's; that reason ("shaders only") runs
+the preparation alone (`BuildOptions::shaders_only`), not a build. A preparation that got to its end leaves its record
+in the shared cache, `longshot_preparations/<key>.grown` (`shader_receipt.rs`), for every installation that shares it.
+The record holds while the cache holds at least what that preparation left: the same `longshot_prepared.bin`, and a
+program cache and a pipeline cache no shorter than they were. The game grows both in play (each program it translates,
+the first start's save of the pipelines the preparation left to it, the play files written into the pipeline cache), and
+none of that asks for the shaders again; a cleared, shorter or other driver's cache, or another preparation's
+`longshot_prepared.bin`, does. Older builders read the record beside it, `<key>` alone, which takes the two caches' exact
+sizes and write times. A preparation that failed is noted by its inputs'
 key in the game folder's `cache/longshot_prepare_failed_key.txt` (`shaders::FAILED_KEY`), and the fast check does not
 ask for it again until those inputs change; a preparation that works removes the note. A profile with
 `prepare_shaders` off never has the shaders as a reason.
+
+For Native HDR with PsychoV35, preparation reads the selected profile's settings and also resolves candidate RGBX16F
+scene pipeline keys from version 2 lists. The list cannot identify every property used by live texture promotion, so
+some candidates may be unused. Multisampled targets are excluded. Builder preparation refreshes the lists even with a
+warm shader seed; an opt-in background-update start refreshes them too. An ordinary already-prepared start or a tone
+mapper change during play does not itself guarantee a list refresh. The next Builder preparation uses the scene mode in
+its reuse key. If a selected profile has no settings file yet, preparation uses defaults. After play carries legacy game-folder
+settings into that profile, the next Builder check sees the new scene mode and can prepare again. This does not address the
+separate white-texture transition when switching tone mappers.
 
 Three calls of this run enter the driver's compiler: `vkCreateShaderModule`, `vkCreateGraphicsPipelines` and
 `vkCreateComputePipelines`. Each goes through a guard in `gpu/vk/vk_draw.cpp` (`guarded_shader_module`,

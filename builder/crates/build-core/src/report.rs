@@ -75,7 +75,7 @@ pub enum Stage {
     Crates,
     /// `from-source`: the build tools the source's tools.lock names (the running builder's own when they are the same).
     SourceTools,
-    /// `from-source`: what the new builder carries made: RenHDrum's library, the third-party objects, the pack.
+    /// `from-source`: what the new builder carries made: the third-party objects, the game's Rust, the pack.
     Pack,
     /// `from-source`: the source's longshot-builder compiled, its pack attached (the release's profile), checked,
     /// and the version folder written.
@@ -376,7 +376,7 @@ pub enum Event {
     FromSource {
         /// The version folder.
         folder: String,
-        /// The program in it, the one players start (`Longshot.exe`, `Longshot.x86_64`).
+        /// The program in it, the one players start (`Longshot.exe`, `Longshot`).
         program: String,
         /// The commit it was built from (40 hex).
         commit: String,

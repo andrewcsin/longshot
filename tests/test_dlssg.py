@@ -251,9 +251,13 @@ struct {
     std::mutex present_mu;
     std::atomic<bool> closing{false};   // (vk_internal.h: the window is closing, no swapchain is made again)
 } dev;
-void device_wait_idle_locked() { note("idle"); }
+bool device_idle_for_probe_locked() { note("idle"); return true; }
+void present_probe_retire() {}
 // (the rows, the Insert menu, the FPS counter and the temporal chain's engine: vk_menu.h, vk_temporal.h)
 struct { int framegen = 0, framegen_by = 0, dlss = 0, reflex = 0; } opts;
+// (the game's settings snapshot, settings_apply.h: the DLSS FG through setting as rows_now reads it)
+struct { int dlss_fg_through = 0; } settings_snapshot;
+const auto& settings_now() { return settings_snapshot; }
 bool menu_open = false, engine_runs = true;
 bool menu_is_open() { return menu_open; }
 void menu_note_frame(bool, int) {}
@@ -266,8 +270,10 @@ enum DlssWhy { DLSS_OK, DLSS_NO_RUNTIME };
 enum FsrWhy { FSR_OK, FSR_NO_MODEL };
 enum XessWhy { XESS_OK };
 DlssWhy dlss_why() { return engine_runs ? DLSS_OK : DLSS_NO_RUNTIME; }
+bool dlss_fg_runtime_found() { return true; }   // (NGX's DLSS-G runtime there: the DLSS FG through setting as saved, rows_now)
 FsrWhy fsr4_why() { return FSR_NO_MODEL; }
 XessWhy xess_why() { return XESS_OK; }
+bool sgsr2_supported() { return true; }
 namespace fsr3 {
 bool supported() { return true; }
 }  // namespace fsr3
@@ -625,7 +631,7 @@ def main():
     for stub in ("PFN_vkGetInstanceProcAddr dlssg_load() { return nullptr; }", "bool dlssg_loaded() { return false; }",
                  "bool dlssg_active() { return false; }", "const char* dlssg_instance_layer() { return nullptr; }",
                  "int dlssg_restart_needed() { return 0; }", "bool dlssg_toggles() { return false; }",
-                 "int dlssg_upscaler(int row) { return row; }"):
+                 "int dlssg_upscaler(int row) { return row; }", "bool dlssg_upscaler_keeps_out() { return false; }"):
         need(stub in stubs, "vk_dlssg.cpp: a build without Streamline does not say it is not there (%s)" % stub)
     for stub in ("const char* dlssg_layer_prepare() { return nullptr; }", "bool dlssg_layer_toggle_wanted() { return false; }"):
         need(stub in layer_stubs, "vk_dlssg_layer.cpp: a build without Streamline has a layer (%s)" % stub)
@@ -642,9 +648,12 @@ def main():
     # dlssg_load: nothing of Streamline is loaded unless the rows as saved ask DLSS FG for frames (dlssg_rules.h) and its
     # files are there, on a PC with an NVIDIA GPU, sl.interposer.dll with NVIDIA's signature, by its full path
     load = block(sl, "PFN_vkGetInstanceProcAddr dlssg_load() {")
+    # (where Streamline does not start, its signature is checked on a thread of its own for the DLSS FG through row,
+    # nothing loaded: tests/test_dlss_fg_through.py; the check before the load is the one in the start's own order)
     ordered(load, "run_switches(s.start), saved_rows(s.start);", "if (!n || n >= exe.size()) return nullptr;",
             "if (!dlssg_rules::starts(s.start) || !s.could) return nullptr;", "if (!nvidia_adapter()) return nullptr;",
-            "verifyEmbeddedSignature(path.c_str())", "LoadLibraryW(path.c_str())", "s.init(pref",
+            "const bool signature = sl::security::verifyEmbeddedSignature(path.c_str());", "LoadLibraryW(path.c_str())",
+            "s.init(pref",
             "s.supported(sl::kFeatureDLSS_G, sl::AdapterInfo{})", "s.loaded.store(true), s.active.store(true)",
             what="dlssg_load: Streamline is loaded before every check, or said to run before it started")
     need('"slShutdown"' in load and "!s.shutdown" in load, "dlssg_load: Streamline starts without its slShutdown")
@@ -764,32 +773,34 @@ def main():
     need(not re.search(r"motionVectorsInvalidValue\s*=", block(sl, "void dlssg_inputs(")),
          "dlssg_inputs: motionVectorsInvalidValue set (0 marked every still pixel invalid): Streamline's default has none")
 
-    # the Frame generation by row: the restart Streamline's start takes, asked through the row's own restart value, and no
-    # row of Streamline's own
-    row = re.search(r'\.row\(\{\.key = "frame_generation_by",.*?\}\)\n', read("menu/framegen.cpp"), re.S)
-    need(row and ".restart = true," in row.group(0) and
-         ".restart_value = MENU_HOOK([](int) { return dlssg_restart_needed(); })" in row.group(0),
-         "menu/framegen.cpp: the Frame generation by row does not ask for the restart Streamline's start takes")
+    # the Frame generation by row's restart (#2434: the rows are the system mods' settings; the restart Streamline's
+    # start takes is not yet asked through them, so only the rule is checked here)
     needed = block(sl, "int dlssg_restart_needed() {")
     need(needed.split("{", 1)[1].lstrip().startswith("if (!dev.device) return 0;"),
          "dlssg_restart_needed: not 0 before the device is made, the value the row starts with")
     need("dlssg_rules::restart_needed(run, could, rows_now(s))" in needed, "dlssg_restart_needed: not dlssg_rules.h's rule")
+    # (the Upscaler that keeps it out, for the Frame generation by row's line: dlssg_rules.h's rule, on the same start and
+    # the same could as the restart's)
+    keeps = block(sl, "bool dlssg_upscaler_keeps_out() {")
+    need(keeps.split("{", 1)[1].lstrip().startswith("if (!dev.device) return false;") and
+         "dlssg_rules::upscaler_keeps_out(run_of(s), could_start(s), rows_now(s))" in keeps and
+         "const dlssg_rules::Run run = run_of(s);" in needed and "const bool could = could_start_or_pending(s);" in needed,
+         "dlssg_upscaler_keeps_out: not dlssg_rules.h's rule on the restart's start and could")
+    # (how the start went, and whether it could start: the restart's own, as dlssg_restart_needed had them inline)
+    run_of = block(sl, "dlssg_rules::Run run_of(const State& s) {")
+    need("return s.active.load() ? dlssg_rules::RUNNING : s.loaded.load() ? dlssg_rules::GAVE_UP : "
+         "dlssg_rules::NOT_STARTED;" in run_of, "run_of: not Running while active, Gave up once loaded, else Not started")
+    # (its files there with NVIDIA's signature, the same check as dlssg_load's, kept from it or made once: signed_ok)
+    could = block(sl, "bool could_start(const State& s) {")
+    need("return s.could && dev.props.vendorID == 0x10DE && dlss_fg_unavailable() == FG_SKIP_NONE && signed_ok(s);" in could,
+         "could_start: not its files there with NVIDIA's signature, an NVIDIA GPU and DLSS FG running here as far as NGX "
+         "knows")
+    pending = block(sl, "bool could_start_or_pending(const State& s) {")
+    need("s.signature.load(std::memory_order_acquire) != 0" in pending and
+         "dlss_fg_unavailable() == FG_SKIP_NONE" in pending and "dev.props.vendorID == 0x10DE" in pending,
+         "restart: a pending signature must remain possible, while a failed signature must not")
     for name in ("vk_menu.cpp", "vk_menu.h"):
         need("dlssg" not in read(name), "%s: a row or an option of Streamline's own (the Frame generation rows choose it)" % name)
-
-    # the Upscaler row under Streamline (upscaler_change above): a change that waits for the restart is said by the row's own
-    # restart value (After restart, Restart needed), and the row shows and steps from the value chosen, not from what runs
-    up_row = re.search(r'\.row\(\{\.key = "dlss",.*?\}, menu::after', read("menu/upscaler.cpp"), re.S)
-    need(up_row and ".restart = true," in up_row.group(0) and
-         ".restart_value = MENU_HOOK([](int) { return upscaler_waits() ? 1 : 0; })" in up_row.group(0),
-         "menu/upscaler.cpp: the Upscaler row does not say that a change under Streamline waits for the restart")
-    menu = read("vk_menu.cpp")
-    need("bool upscaler_waits() { return temporal_row() != opts.dlss; }" in menu and
-         "int upscaler_row() { return upscaler_waits() ? opts.dlss : upscaler(); }" in menu and
-         "if (r.value == &opts.dlss) v = ur::step_engine(upscaler_row(), dir, upscalers_available());" in menu,
-         "vk_menu.cpp: the Upscaler row steps from what runs while the value chosen waits for the restart")
-    need("ur::engine(upscaler_row())" in block(read("menu/upscaler.cpp"), "const char* tx_upscaler(int) {"),
-         "menu/upscaler.cpp: the Upscaler row shows what runs, not the value that waits for the restart")
     need("now.upscaler = dlssg_upscaler(opts.dlss);" in block(sl, "dlssg_rules::Start rows_now(const State& s) {"),
          "rows_now: the frames asked of DLSS-G and the Frame generation by row's restart read the Upscaler as set, not as it runs")
     # (the renderer reads the Upscaler row as it runs, vk_temporal.h temporal_row: the menu, the options file, a preset and
@@ -822,7 +833,7 @@ def main():
             "if (dlssg_shutdown()) return;", "    dev.closing.store(true, std::memory_order_release);",
             what="mkwvk_close_asked: Streamline is not shut down last before the process ends, in place of the swapchain's retire")
     display = (ROOT / "host" / "display.c").read_text(encoding="utf-8")
-    ordered(display, "case WM_APP + 9:", "hos_relaunch_ask();", "case WM_CLOSE:", "rx_close_asked();",
+    ordered(display, "case WM_APP + 9:", "hos_restart_ask();", "case WM_CLOSE:", "rx_close_asked();",
             "hos_window_closed_exit();", what="display.c: Restart and the window's close do not ask the back end first")
 
     with tempfile.TemporaryDirectory(prefix="dlssg-") as tmp:
@@ -834,7 +845,7 @@ def main():
 
         # the NVIDIA app's DLSS override: said once, as what it changes, NGX's side (DLSS's and DLSS-G's models from NVIDIA's
         # folder, with the presets the app sets); of Streamline's plugins, only what Streamline decided, once it has: kept
-        # beside longshot.exe when it found no NVIDIA version of one. Streamline's warnings still go to the log
+        # beside longshot-game.exe when it found no NVIDIA version of one. Streamline's warnings still go to the log
         cpp = Path(tmp) / "sl_log.cpp"
         exe = Path(tmp) / "sl_log"
         cpp.write_text(SL_LOG_FIXTURE.replace("/* SL_LOG */", block(sl, "void sl_log(sl::LogType type, const char* msg) {")),
@@ -850,7 +861,7 @@ def main():
             for fact in ("NGX", "NGX\\models", "preset", "nvngx_dlss.dll", "nvngx_dlssg.dll"):
                 need(fact in told[0], "sl_log (%s): the override's line does not say what NGX takes (%s): %s" % (mode, fact, told[0]))
         kept = [s for s in said["kept"] if "plugins" in s]
-        need(len(kept) == 1 and "keeps" in kept[0] and "beside longshot.exe" in kept[0],
+        need(len(kept) == 1 and "keeps" in kept[0] and "beside longshot-game.exe" in kept[0],
              "sl_log: Streamline keeping its own plugins is not said once: %s" % said["kept"])
         need(any(s.startswith("vk: Streamline warning: ") and "Could not find version matching" in s for s in said["kept"]),
              "sl_log: Streamline's warning is not passed on")

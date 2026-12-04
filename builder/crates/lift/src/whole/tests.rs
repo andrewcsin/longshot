@@ -523,7 +523,7 @@ fn a_function_a_switch_changes_is_lifted_for_each_state_and_tests_the_switch() {
         table.push_str(&format!("write\t{off:x}\t{game:02x}\tgame\nwrite\t{off:x}\t{nop:02x}\t0\n"));
     }
     o.switches = switches::Switches::parse(&table).unwrap();
-    assert_eq!(o.switches.count, 1);
+    assert_eq!(o.switches.mods.len(), 1);
     assert_eq!(o.switches.places.len(), 4);
     let out = run(&o, &quiet()).unwrap();
     assert_eq!(out.functions, 3, "X, which the game's own word calls, is a function");
@@ -612,7 +612,7 @@ fn the_switch_table_is_read_as_the_lift_needs_it() {
     let t = "# x\nswitch\t0\ta\nswitch\t1\tb\nwrite\t10\taa\tgame\nwrite\t10\t01\t0\nwrite\t10\t02\t1\n\
              write\t20\t00\tgame\nwrite\t20\t05\talways\n";
     let s = switches::Switches::parse(t).unwrap();
-    assert_eq!(s.count, 2);
+    assert_eq!(s.mods.len(), 2);
     assert_eq!(
         s.places,
         [switches::Place { offset: 0x10, game: 0xaa, writers: vec![(0, 1), (1, 2)] }],
@@ -664,10 +664,7 @@ fn a_call_still_missing_on_the_last_round_requires_a_build() {
         }
     }
     o.switches = switches::Switches::parse(&table).unwrap();
-    let Err(err) = discover_switched(&o, &image, &quiet()) else {
-        panic!("discovery accepted a call to 80000080 after the last round");
-    };
-    let err = err.to_string();
+    let err = discover_switched(&o, &image, &quiet()).unwrap_err().to_string();
     assert!(err.contains("80000080") && ["first", "last", "call"].iter().all(|m| err.contains(m)), "{err}");
 }
 
@@ -678,10 +675,10 @@ fn a_switch_version_cannot_call_a_non_function() {
     let image = image::Image::load(&o.image).unwrap();
     // With the patch off, BL into .rodata. No discovery round can supply that function, so the mod is built in.
     o.switches = switch_word(0x14, 0x9400_007b, image.word(F0 + 4).unwrap());
-    let Err(err) = discover_switched(&o, &image, &quiet()) else {
-        panic!("discovery accepted a call into .rodata with a/mod off");
-    };
+    let err = discover_switched(&o, &image, &quiet()).unwrap_err();
     assert_eq!(err.code(), "unsafe_patch_switch");
+    // (the call is the game's own code's: built in either way, the mod keeps no call of its own there)
+    assert!(matches!(&err, Error::PatchSwitch { no_code, .. } if no_code.is_empty()), "{err:?}");
     let err = err.to_string();
     assert!(err.contains("a/mod") && err.contains("80000200"), "{err}");
 
@@ -692,12 +689,12 @@ fn a_switch_version_cannot_call_a_non_function() {
         image.set_byte(F0 + 4 + i as u64, b);
     }
     o.switches = switch_word(0x14, plain, 0x9400_007b);
-    let Err(err) = discover_switched(&o, &image, &quiet()) else {
-        panic!("discovery accepted a call into .rodata with a/mod on");
-    };
-    assert_eq!(err.code(), "unsafe_patch_switch");
-    let err = err.to_string();
-    assert!(err.contains("a/mod") && err.contains("80000200"), "{err}");
+    let err = discover_switched(&o, &image, &quiet()).unwrap_err();
+    let Error::PatchSwitch { mods, no_code, .. } = &err else { panic!("{err}") };
+    assert!(mods.contains("a/mod"), "{err}");
+    // (built in on, f0 keeps the patch's call into .rodata; built in off, it is the game's own)
+    let on = build_core::NoCode { entry: F0, target: BASE + 0x200, mods: BTreeMap::from([("a/mod".into(), true)]) };
+    assert_eq!(no_code, &[on]);
 }
 
 #[test]

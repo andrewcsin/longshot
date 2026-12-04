@@ -767,16 +767,15 @@ impl GameFiles for SwitchedGame {
         let main = game_files::nso::Nso::load(&exefs.join("main"))?;
         let files = self.files();
         Ok(Patches {
-            files: game_files::patches::to_json(&files),
             list: game_files::patches::list_text(&files),
             applied: files.len(),
             switches: game_files::switches::table_text(&main, &files).unwrap_or_default(),
+            files,
             modules: Vec::new(),
         })
     }
     fn image(&self, _: &Path, p: &Patches, _: &BTreeSet<String>, image: &Path, _: &Reporter) -> Result<()> {
-        let files = game_files::patches::from_json(&p.files)?;
-        let writes: Vec<(u64, u8)> = files.iter().filter(|f| f.takes()).flat_map(|f| f.writes.clone()).collect();
+        let writes: Vec<(u64, u8)> = p.files.iter().filter(|f| f.takes()).flat_map(|f| f.writes.clone()).collect();
         write_image(image, &writes);
         Ok(())
     }

@@ -108,7 +108,6 @@ int framegen_target_row();   // (the Visual FPS target: the game's frame_generat
 /// (longshot) The game's frame rate cap in effect, frames a second (the Game frame rate cap setting, HOS_FPS_MAX over it): 30 to
 /// 240, 0 Uncapped. Frame generation's Auto by DLSS FG reads it (vk_framegen.cpp), and the performance summary. Any thread
 int frame_rate_cap_now();
-bool resolution_auto();       // (the game's dynamic resolution: Resolution Auto)
 bool render_resolution_auto();   // (the selected Auto row, before host DRS; any thread)
 int resolution_scale();       // (the fixed path's scale in 1/10000: the Resolution row's, as a twelfth of the output)
 bool effective_resolution_auto();   // (runtime resolution Auto after host DRS)

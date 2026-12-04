@@ -44,7 +44,7 @@ class Checks:
 def check_header_compiles(cxx, tmp, c):
     """ui_draw.h as C (game.h's way) and as C++, its static_asserts held; and the numbers the Rust twins test"""
     src = tmp / "ui_draw_check.c"
-    src.write_text('#include "ui_draw.h"\nint main(void) { return MKW_UI_VERSION == 12u ? 0 : 1; }\n', encoding="utf-8")
+    src.write_text('#include "ui_draw.h"\nint main(void) { return MKW_UI_VERSION == 13u ? 0 : 1; }\n', encoding="utf-8")
     for lang, std in (("c", "c11"), ("c++", "c++17")):
         r = subprocess.run([cxx, "-x", lang, "-std=" + std, "-fsyntax-only", "-Wall", "-Wextra", "-Werror", "-I", str(VK), str(src)],
                            capture_output=True, text=True, timeout=120)

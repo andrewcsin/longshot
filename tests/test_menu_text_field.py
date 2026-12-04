@@ -147,13 +147,13 @@ int main(void) {
 
 
 def check_host_table(fields, table):
-    """vk_host sets take_text to host_take_text and screen_size to host_screen_size, members both of MkwVkHost"""
+    """vk_host sets take_text to host_take_text and clipboard_put to host_clipboard_put, members both of MkwVkHost"""
     if "take_text" not in fields or table.get("take_text") != "host_take_text":
         raise SystemExit("FAIL: vk_api.h / rx_backend.c: vk_host does not set take_text to host_take_text (%r)"
                          % table.get("take_text"))
-    if "screen_size" not in fields or table.get("screen_size") != "host_screen_size":
-        raise SystemExit("FAIL: vk_api.h / rx_backend.c: vk_host does not set screen_size to host_screen_size (%r)"
-                         % table.get("screen_size"))
+    if "clipboard_put" not in fields or table.get("clipboard_put") != "host_clipboard_put":
+        raise SystemExit("FAIL: vk_api.h / rx_backend.c: vk_host does not set clipboard_put to host_clipboard_put (%r)"
+                         % table.get("clipboard_put"))
 
 
 def compile_run(cxx, lang, std, source, name, tmp):
@@ -197,7 +197,7 @@ def main():
     fields = host_members(api)
     table = host_table(backend)
     check_host_table(fields, table)
-    for member, other in (("take_text", "host_screen_size"), ("screen_size", "host_take_text")):
+    for member, other in (("take_text", "host_clipboard_put"), ("clipboard_put", "host_take_text")):
         try:
             check_host_table(fields, dict(table, **{member: other}))
         except SystemExit:
@@ -207,7 +207,7 @@ def main():
     comment_version = re.search(r"/\* \(longshot, version (\d+)\) typed text", api)
     if not comment_version or int(comment_version.group(1)) != 22:
         raise SystemExit("FAIL: text API comment must name its introduction at version 22")
-    print("PASS: test_api_append: vk_host sets take_text and screen_size to the host's own")
+    print("PASS: test_api_append: vk_host sets take_text and clipboard_put to the host's own")
     need(win, r"case WM_CHAR: \{.*?hos_text_put\(c\);.*?return 0;", "display.c: WM_CHAR does not reach the menu's text field")
     need(win, r"case WM_KEYDOWN: \{.*?if \(hos_text_focus\(\)\) \{.*?paste_clipboard\(w\);.*?hos_text_put\(HOS_TEXT_KEY \| \(uint32_t\)wp\);",
          "display.c: the editing keys and Ctrl+V do not reach the menu's text field")

@@ -15,15 +15,12 @@
 #include <iterator>
 #include <string>
 
-#include "settings/fmt_text.h"   // (a text from a format: fmt_text)
 
 
 namespace mkwvk {
 
 // ---- what the files here ask the renderer; tests/menu_model_fixture.py stands in for them ----
 int upscaler();   // (the upscaler that runs now, upscaler_rows.h's: what the Upscaler row shows)
-bool upscaler_waits();   // (the Upscaler row's value waits for the restart: vk_temporal.h temporal_row runs another)
-int upscaler_row();   // (what the Upscaler row shows and steps from: upscaler(), or the value that waits for the restart)
 unsigned upscalers_available();   // (one bit per upscaler that runs here: upscaler_rows.h bit)
 bool dlss5_offered();   // (DLSS 5 can run here: NVIDIA's nvngx_dlssnr.dll found, an NVIDIA GPU, a build with DLSS)
 bool dlss5_model_offered();   // (the DLSS 5 model row shows: an RTX 50 with both files, NVIDIA's and the FP16 one)

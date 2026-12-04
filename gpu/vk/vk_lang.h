@@ -26,7 +26,6 @@ extern const char* (*played_language)();
 
 /// The game's languages, as longshot-builder LANGUAGES lists them (game_language='s codes), each by its own name
 int game_lang_count();
-const char* game_lang_code(int index);
 const char* game_lang_name(int index);
 /// The languages' names the Game language and Menu language rows showed (game_lang_name, lang_name) since the last call, as
 /// {code, name}: those with letters past Latin (Русский, 日本語, 한국어, 简体中文 ...), each once. vk_paint.cpp merges in a font

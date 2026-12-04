@@ -34,8 +34,6 @@ void ui_shot_size(uint32_t w, uint32_t h);
 bool ui_hosted();
 /// A UI window has the focus and leaves the game no input: the game gets none. Any thread
 bool ui_captures_input();
-/// A UI window has the focus: the mouse stays let go. The thread that presents
-bool ui_window_focused();
 /// A UI text field is typed into
 bool ui_owns_text();
 

@@ -139,7 +139,6 @@ const std::string& game_language_started() {
 
 const std::string& game_language() { return game_language_started(); }
 int game_lang_count() { return kGameLangCount; }
-const char* game_lang_code(int index) { return kGameLangs[std::clamp(index, 0, kGameLangCount - 1)].code; }
 const char* game_lang_name(int index) {
     const GameLang& g = kGameLangs[std::clamp(index, 0, kGameLangCount - 1)];
     shown(g.code, g.name);

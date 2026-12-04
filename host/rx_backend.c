@@ -320,7 +320,7 @@ static float host_aspect_ratio(void) { return hos_aspect_ratio; }
 #ifndef _WIN32
 int hos_sdl_desktop_size(int *width, int *height);   /* hos_sdl.c */
 #endif
-/* (longshot) the main screen's size, as host/hos_main.c takes its shape (MkwVkHost.screen_size) */
+/* (longshot) the main screen's size, as host/hos_main.c takes its shape */
 static int host_screen_size(int *width, int *height) {
     int hos_monitor_screen_size(int *, int *);
     if (hos_monitor_screen_size(width, height)) return 1;
@@ -608,7 +608,6 @@ static const MkwVkHost vk_host = {
     .slept_ns = host_slept_ns,
     .fps_timing = host_fps_timing,
     .prompts_live = hos_prompts_live_parts,
-    .screen_size = host_screen_size,
     .take_text = host_take_text,
     .options_path = hos_options_file,
     .perf_info = hos_perf_info,

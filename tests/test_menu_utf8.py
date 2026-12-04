@@ -23,7 +23,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cxx", default="g++")
     a = p.parse_args()
-    # (vk_menu.cpp and its modules, #1633: the microphone's name functions are gpu/vk/menu/audio.cpp's)
+    # (vk_menu.cpp and its modules, #1633: the microphone's name functions are gpu/vk/settings/audio.cpp's)
     src = menu_sources(ROOT)
     parts = [block(src, m) for m in ("size_t text_char_start(", "std::string mic_key(")]
     fixture = r'''#include <cstdio>

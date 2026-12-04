@@ -39,7 +39,7 @@
 #endif
 
 #include "fsr4_tune.h"
-#include "menu/output.h"
+#include "settings/output.h"
 #include "upscaler_rows.h"
 #include "spirv_unroll.h"
 #include "spirv_unroll_legacy.h"

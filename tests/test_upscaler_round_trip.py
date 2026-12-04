@@ -28,7 +28,7 @@ def fail(why):
 
 def main():
     menu = (ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
-    up = (ROOT / "gpu/vk/menu/upscaler.cpp").read_text(encoding="utf-8")
+    up = (ROOT / "gpu/vk/settings/upscaler.cpp").read_text(encoding="utf-8")
     scale = block(menu, "int resolution_scale() {")
     if "ur::snap_render(upscaler(), opts.resolution)" not in scale:
         fail("resolution_scale: the saved Render resolution is not snapped to the Upscaler at use")

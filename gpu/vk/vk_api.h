@@ -355,7 +355,7 @@ typedef struct MkwVkHost {
     int (*ab_value)(const char *name, int normal);
     /* Version 41: request a live output preview. */
     int (*output_preview_request)(uint32_t width, uint32_t height);
-    /* (version 42, longshot) input recordings (host/input_movie.c), for the Insert menu's Debug tab (gpu/vk/menu/
+    /* (version 42, longshot) input recordings (host/input_movie.c), for the Insert menu's Debug tab (gpu/vk/settings/
        input_recording.cpp). input_record: start 1 a recording to the player's recordings folder from Link's next update, 0 its
        stop; 1 done, 0 something is recorded or played already. input_play: start 1 the recording at path (NULL: the last
        made, or the folder's newest), put back at every sync-th update (HOS_INPUT_SYNC's; 0 never), 0 its stop; 1 started,

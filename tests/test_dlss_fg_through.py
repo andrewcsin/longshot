@@ -112,7 +112,7 @@ def main():
          "dlssg_restart_needed: also says the restart the DLSS FG through row takes (two rows name it)")
     need("int dlssg_through_row() { return 0; }" in stubs and "int dlssg_through_restart() { return 0; }" in stubs,
          "vk_dlssg.cpp: a build without Streamline has no stubs for the row")
-    fg = read(VK / "menu" / "framegen.cpp")
+    fg = read(VK / "settings" / "framegen.cpp")
     need("dlssg_through_restart() ? LS_FG_THROUGH_RESTART" in block(fg, "unsigned framegen_status_bits() {"),
          "framegen_status_bits: no LS_FG_THROUGH_RESTART")
     need("out->fg_through = (uint8_t)framegen_through_row();" in read(VK / "vk_menu.cpp"),

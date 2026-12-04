@@ -23,7 +23,7 @@ host wraps each as `rx_*` (`host/rx_backend.c`, `host/game_host.h`); the game si
 | `output_preview(op, w, h)` | (76) the Output resolution's live preview, which the game drives (`LS_PREVIEW_*`) |
 
 Inside the renderer, the snapshot is read where a value is used: `settings_now().<field>`, or `settings_start().<field>`
-for one that takes a restart or is read once for the run (`gpu/vk/menu/settings_apply.h`; the game keeps every snapshot
+for one that takes a restart or is read once for the run (`gpu/vk/settings/settings.h`; the game keeps every snapshot
 it hands over for the run, so the pointers stay good). It copies none: a module registers an applier (`MENU_SETTINGS`)
 only to run an effect when a value moves (the samplers made again, the host told) or to hold a value of its own
 (`take_setting`: an Output resolution preview in trial, a module's lock). The renderer writes no setting back: it

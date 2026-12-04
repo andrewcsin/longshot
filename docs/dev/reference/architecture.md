@@ -1024,7 +1024,7 @@ and each setting goes where its declaration's `place` says (`view.ts` `laidOut`)
   generated from the declarations). The host reads a field per use (`HOS_SETTING(field, otherwise)`,
   `host/game_settings.h`; `HOS_SETTING_START` for one read once for the run). The renderer reads them where they are
   used: `settings_now().<field>`, or `settings_start().<field>` for one that takes a restart or is read once for the run
-  (`gpu/vk/menu/settings_apply.h`). A feature's file of `gpu/vk/menu/` registers an applier (`MENU_SETTINGS`) only for an
+  (`gpu/vk/settings/settings.h`). A feature's file of `gpu/vk/settings/` registers an applier (`MENU_SETTINGS`) only for an
   effect run when a value moves, or a value the renderer holds itself (`take_setting`, into `vk_menu.h`'s `Options`: a
   preview in trial, a module's lock); `menu_settings_apply` (`MkwVkRenderer.settings_apply`) runs them, and menu_init
   runs every applier once first, taking the values with no effect (the start pass, `menu::starting()`).
@@ -1040,7 +1040,7 @@ and each setting goes where its declaration's `place` says (`view.ts` `laidOut`)
   devices' ids; `auto_load`, what it measured in play) the game takes at
   its frame (`settings_now.rs` `take_facts`).
 - What a feature's file asks of the rest of the renderer is declared in `gpu/vk/menu_module.h`'s "what modules ask the
-  renderer" section. The build compiles every `gpu/vk/menu/*.cpp`.
+  renderer" section. The build compiles every `gpu/vk/settings/*.cpp`.
 - What the game decides about the picture comes as post-process passes (`game_post_passes`): the CRT filter and Colour
   vision are the CRT and colour-vision system mods' output effects ([screen effects](#screen-effects)).
 

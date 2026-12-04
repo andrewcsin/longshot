@@ -1,5 +1,5 @@
 """AMD Anti-Lag 2 (gpu/vk/vk_antilag.cpp): compiles its actual frame calls (plus menu_antilag_changed/menu_antilag from
-gpu/vk/menu/framegen.cpp) against the Vulkan headers with a recording vkAntiLagUpdateAMD, checks that:
+gpu/vk/settings/framegen.cpp) against the Vulkan headers with a recording vkAntiLagUpdateAMD, checks that:
 - unavailable devices (!ready) skip locking a.mu on antilag_frame/present/input and at present_out hand_off,
 - a.mu is not held across vkAntiLagUpdateAMD (INPUT, PRESENT, OFF),
 - turning Anti-Lag 2 off while INPUT or PRESENT is in flight defers MODE_OFF_AMD until in-flight calls finish,
@@ -60,17 +60,17 @@ for call in ("antilag_device_extensions(want, exts);", "antilag_device_features(
 if main.index("antilag_device_features(tail);") > main.index("vkGetPhysicalDeviceFeatures2(dev.physical, &f);"):
     errors.append("vk_main.cpp: Anti-Lag 2's feature joins the chain after the features were queried")
 
-# atomic menu option publication: wanted() reads menu_antilag(), published from menu/framegen.cpp and vk_menu.cpp
+# atomic menu option publication: wanted() reads menu_antilag(), published from settings/framegen.cpp and vk_menu.cpp
 wanted_fn = block(source, "bool wanted()")
 if "menu_antilag()" not in wanted_fn or "opts.antilag" in wanted_fn:
     errors.append("vk_antilag.cpp: wanted() must read atomic menu_antilag() instead of plain opts.antilag")
-menu_fg = (ROOT / "gpu" / "vk" / "menu" / "framegen.cpp").read_text(encoding="utf-8")
+menu_fg = (ROOT / "gpu" / "vk" / "settings" / "framegen.cpp").read_text(encoding="utf-8")
 if "std::atomic<int> live_antilag" not in menu_fg:
-    errors.append("gpu/vk/menu/framegen.cpp: AMD Anti-Lag 2's choice is not kept in an atomic for the presentation threads")
+    errors.append("gpu/vk/settings/framegen.cpp: AMD Anti-Lag 2's choice is not kept in an atomic for the presentation threads")
 # (the row's value comes from the game's snapshot: framegen_rows' settings applier publishes it for those threads)
 rows = block(menu_fg, "MENU_SETTINGS(framegen_rows,")
 if "menu_antilag_changed(now.amd_anti_lag_2);" not in rows:
-    errors.append("gpu/vk/menu/framegen.cpp: framegen_rows does not publish the snapshot's amd_anti_lag_2 via menu_antilag_changed()")
+    errors.append("gpu/vk/settings/framegen.cpp: framegen_rows does not publish the snapshot's amd_anti_lag_2 via menu_antilag_changed()")
 
 replay = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
 # (present ahead, #1720: present_image's present is its end, present_out, which present_commit also runs)

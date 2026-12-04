@@ -5,7 +5,7 @@
 #include "auto_settings.h"
 
 #include "vk_internal.h"
-#include "menu/settings_apply.h"   // (settings_now, settings_start: the game's settings, read where they are used)
+#include "settings/settings.h"   // (settings_now, settings_start: the game's settings, read where they are used)
 
 
 namespace mkwvk {

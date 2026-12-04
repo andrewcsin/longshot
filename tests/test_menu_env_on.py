@@ -33,7 +33,7 @@ FIXTURE = r"""
 #include <string>
 #include "longshot_env.h"
 using DWORD = unsigned long;
-// (the start's snapshot, menu/settings_apply.h settings_start: the case's values)
+// (the start's snapshot, settings/settings_apply.h settings_start: the case's values)
 struct LsSettings { int descriptor_reuse, sampler_cache; };
 static const LsSettings& settings_start() {
     static const LsSettings s{atoi(getenv("TEST_DESC_REUSE")), atoi(getenv("TEST_SAMPLER_CACHE"))};

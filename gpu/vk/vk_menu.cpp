@@ -9,12 +9,12 @@
 // host/display.c and host/posix/display_sdl.c). When the menu mod does not run, the engine's fallback page is hosted
 // (longshot-game menu_fallback.rs).
 // The settings are the game's (game/mods/*/mod.toml, its settings service and options file): the renderer reads
-// them from the game's snapshot where it uses them (settings_now, settings_start: menu/settings_apply.h), a module's
-// applier running what follows when one moves (gpu/vk/menu/*.cpp: MENU_SETTINGS),
+// them from the game's snapshot where it uses them (settings_now, settings_start: settings/settings.h), a module's
+// applier running what follows when one moves (gpu/vk/settings/*.cpp: MENU_SETTINGS),
 // says what this PC has (menu_capabilities) and what it does now (menu_renderer_status), and acts on the game's typed
 // actions (menu_renderer_action: MENU_PRESS). It writes no setting back: what follows from its facts (this PC's
 // hardware for Auto (this PC), what it measured in play) is the game's rules' (longshot-game engine_rules).
-#include "menu/caps_name.h"   // (a name cut on a UTF-8 character's boundary)
+#include "settings/caps_name.h"   // (a name cut on a UTF-8 character's boundary)
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -36,7 +36,7 @@
 
 #include "vk_paths.h"
 #include "vk_menu.h"
-#include "menu/settings_apply.h"   // (#2434: the modules' appliers, run by menu_settings_apply)
+#include "settings/settings_apply.h"   // (#2434: the modules' appliers, run by menu_settings_apply)
 #include "../../host/hos_atomic_file.h"
 #include "vk_menu_hit.h"
 #include "vk_fps.h"    // (the FPS counter's levels and numbers)
@@ -57,7 +57,7 @@
 #include "../../host/fullscreen_style.h"   // (the Fullscreen row: how the framed fullscreen window is told from a window)
 #include "../../host/audio_output_devices.h"
 #include "monitor_choice.h"
-#include "menu/controller.h"   // (the host's report of what plays the controller, which Test vibration shows: #1633)
+#include "settings/controller.h"   // (the host's report of what plays the controller, which Test vibration shows: #1633)
 #include "vk_fsr3.h"      // (the Upscaler row: whether AMD FSR 3.1 runs on this GPU)
 #include "vk_fsr3fi.h"    // (the Frame generation row: whether FSR 3.1 makes the frame)
 #include "vk_fsr4.h"
@@ -70,17 +70,17 @@
 #include "vk_antilag.h"
 #include "upscaler_rows.h"
 #include "menu_module.h"   // (#1633: the model, the rows modules describe and the order of every row)
-#include "menu/audio.h"   // (the Audio module's, still used here: the options file's lines, set_row, the test's meter)
-#include "menu/display.h"   // (the display module's, still used here: the options file's lines, the screen followed)
-#include "menu/preset.h"   // (the Quality preset module's, still used here: Auto at the start, its tuning, set_row)
-#include "menu/output.h"   // (the output module's, still used here: the options file, the bug report, the pipeline share)
-#include "menu/upscaler.h"   // (the upscaler module's, still used here: the pipeline share's line, the bug report)
-#include "menu/sim_turf.h"
-#include "menu/fog.h"
-#include "menu/pipeline_list.h"   // (Save my pipeline list's, still used here: its worker finished, its line measured)
-#include "menu/dlss5.h"   // (the DLSS 5 module's: the renderer told what its rows hold, at the start)
-#include "menu/nfc.h"   // (the NFC module's, still used here: its tags listed when the menu opens, a scan followed)
-#include "menu/framegen.h"   // (the frame generation module's, still used here: the pipeline share's line, set_row, row_fixed)
+#include "settings/audio.h"   // (the Audio module's, still used here: the options file's lines, set_row, the test's meter)
+#include "settings/display.h"   // (the display module's, still used here: the options file's lines, the screen followed)
+#include "settings/preset.h"   // (the Quality preset module's, still used here: Auto at the start, its tuning, set_row)
+#include "settings/output.h"   // (the output module's, still used here: the options file, the bug report, the pipeline share)
+#include "settings/upscaler.h"   // (the upscaler module's, still used here: the pipeline share's line, the bug report)
+#include "settings/sim_turf.h"
+#include "settings/fog.h"
+#include "settings/pipeline_list.h"   // (Save my pipeline list's, still used here: its worker finished, its line measured)
+#include "settings/dlss5.h"   // (the DLSS 5 module's: the renderer told what its rows hold, at the start)
+#include "settings/nfc.h"   // (the NFC module's, still used here: its tags listed when the menu opens, a scan followed)
+#include "settings/framegen.h"   // (the frame generation module's, still used here: the pipeline share's line, set_row, row_fixed)
 #include "reshade/fx_runtime.h"   // (reshade::set_split: HOS_OPT_RESHADE_SPLIT)
 #include "auto_settings.h"
 #include "drs.h"
@@ -510,9 +510,9 @@ std::string startup_text(const ProgressText& t) {
 } // namespace
 
 // (#1633) What modules ask the renderer (menu_module.h): the HDR row's hint, why HDR on stays SDR, which the device
-// knows; the Motion controls row's text, which asks the host about the controller; the display rows' (menu/display.cpp)
+// knows; the Motion controls row's text, which asks the host about the controller; the display rows' (settings/display.cpp)
 // V-Sync switch for the run, whether the window needs scaling and a filter's name; whether the game presents Native HDR
-// (menu/crt.cpp); Test vibration's press, the host's rumble_test (as a strength change gives)
+// (settings/crt.cpp); Test vibration's press, the host's rumble_test (as a strength change gives)
 const char* menu_dlss_why_text(int why) { return dlss_why_text(why); }
 void menu_redraw() { menu_refresh = true; }
 const char* menu_version() { return LONGSHOT_VERSION; }
@@ -534,7 +534,7 @@ bool menu_on_tab(const char* tab) {
 void menu_rumble_test() {
     if (host && host->rumble_test) host->rumble_test();
 }
-// (longshot, issue 1113) the input recordings' rows (menu/input_recording.cpp): the host's input_record, input_play and
+// (longshot, issue 1113) the input recordings' rows (settings/input_recording.cpp): the host's input_record, input_play and
 // input_status (host/input_movie.c)
 static const char* input_refused;
 static bool input_status_stale = true;   // (a start or a stop: asked again at once)
@@ -739,7 +739,7 @@ void menu_init() {
     // (#2434: the game's settings, its snapshot's, every option's value: the start pass over the appliers. The first
     // start's defaults below go on them)
     apply_first_snapshot();
-    sim_turf_init_options();   // (#2772: the turf around Link's renderer and values, menu/sim_turf.cpp)
+    sim_turf_init_options();   // (#2772: the turf around Link's renderer and values, settings/sim_turf.cpp)
     fsr4_set_model(opts.fsr4_model ? FSR4_MODEL_LITE : FSR4_MODEL_AUTO);
     outputs_sync();   // (the Aspect ratio follows the size read)
     drs_publish_snapshot();
@@ -1691,11 +1691,11 @@ void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uin
 
 bool intel_compiler_row();
 int menu_pipeline_list_state();
-void menu_caps_reshade(LsCapabilities* out);    // (menu/reshade.cpp, menu/audio.cpp, menu/upscaler.cpp: #2434)
+void menu_caps_reshade(LsCapabilities* out);    // (settings/reshade.cpp, settings/audio.cpp, settings/upscaler.cpp: #2434)
 void menu_caps_audio(LsCapabilities* out);
-void menu_caps_output(LsCapabilities* out);   // (menu/output.cpp: the Aspect ratio's values)
-void menu_caps_nfc(LsCapabilities* out);      // (menu/nfc.cpp: the NFC folder's tags)
-void menu_caps_upscaler(LsCapabilities* out);   // (menu/upscaler.cpp: why DLSS, FSR and XeSS are not offered)
+void menu_caps_output(LsCapabilities* out);   // (settings/output.cpp: the Aspect ratio's values)
+void menu_caps_nfc(LsCapabilities* out);      // (settings/nfc.cpp: the NFC folder's tags)
+void menu_caps_upscaler(LsCapabilities* out);   // (settings/upscaler.cpp: why DLSS, FSR and XeSS are not offered)
 // ---- (longshot, #2434) the game's settings as a typed snapshot, and what the renderer alone knows ----
 // (vk_api.h version 71: settings_apply, capabilities, renderer_status; game/settings_abi.h, game/settings_caps.h). The game
 // owns every setting: the renderer reads the snapshot where it uses a value, and a module's applier (MENU_SETTINGS) runs
@@ -1831,9 +1831,9 @@ int menu_capabilities(LsCapabilities* out) {
     if (intel_compiler_row()) bits |= LS_CAP_INTEL;
     if (dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) bits |= LS_CAP_LAPTOP;   // (integrated graphics: a declaration's needs = "laptop")
     if (fsr4_why() == FSR_OK && fsr4_lite_available()) bits |= LS_CAP_FSR4_LITE;   // (the FSR 4 model: ur::fsr4_model_shown)
-    if (dlss5_offered()) bits |= LS_CAP_DLSS5;   // (DLSS 5 and its rows: menu/dlss5.cpp)
+    if (dlss5_offered()) bits |= LS_CAP_DLSS5;   // (DLSS 5 and its rows: settings/dlss5.cpp)
     if (dlss5_offered() && dlss5_model_offered()) bits |= LS_CAP_DLSS5_MODEL;   // (the DLSS 5 model's choice)
-    if (sim_turf_pools_available()) bits |= LS_CAP_SIM_TURF;   // (#2772: the simulated turf around Link, menu/sim_turf.cpp)
+    if (sim_turf_pools_available()) bits |= LS_CAP_SIM_TURF;   // (#2772: the simulated turf around Link, settings/sim_turf.cpp)
     out->has = bits;
     out->vendor = dev.props.vendorID;
     out->refresh_mhz = (uint32_t)std::max(0, display_refresh_mhz());
@@ -1961,10 +1961,10 @@ int menu_renderer_status(LsRendererStatus* out) {
                         (auto_hw_handheld.load(std::memory_order_relaxed) ? LS_ROW_HANDHELD : 0u);
         if (const char* e = dlss_preset_env())
             out->dlss_env_preset = (uint8_t)ur::preset_letter(ur::dlss_preset(opts.dlss_model, e));
-        // (NVIDIA Streamline and the Frame generation rows' restarts: menu/framegen.cpp framegen_status_bits)
+        // (NVIDIA Streamline and the Frame generation rows' restarts: settings/framegen.cpp framegen_status_bits)
         out->fg_bits = (uint8_t)framegen_status_bits();
         out->fg_running = (uint8_t)std::clamp(framegen_running(), 0, 8);
-        out->fg_through = (uint8_t)framegen_through_row();   // (the DLSS FG through row's state: menu/framegen.cpp)
+        out->fg_through = (uint8_t)framegen_through_row();   // (the DLSS FG through row's state: settings/framegen.cpp)
     }
     // (what Auto (this PC) measured in play, for the game's tuning: menu_auto_tune)
     out->auto_load = auto_load.load(std::memory_order_relaxed);

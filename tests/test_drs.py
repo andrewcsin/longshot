@@ -1004,9 +1004,9 @@ def check_wiring():
     # (a Quality preset chosen: the game sets its rows, the renderer's core applier starts the controller again)
     need("gpu/vk/vk_menu.cpp core applier", block(menu, "MENU_SETTINGS(core,"), "if (preset) drs_reset();")
 
-    upscaler = (ROOT / "gpu/vk/menu/upscaler.cpp").read_text(encoding="utf-8")
-    need("gpu/vk/menu/upscaler.cpp", upscaler, "drs_reset();")
-    need("gpu/vk/menu/upscaler.cpp upscaler_rows", block(upscaler, "MENU_SETTINGS(upscaler_rows,"), "take_setting(opts.drs_min_scale, now.drs_min_scale)")
+    upscaler = (ROOT / "gpu/vk/settings/upscaler.cpp").read_text(encoding="utf-8")
+    need("gpu/vk/settings/upscaler.cpp", upscaler, "drs_reset();")
+    need("gpu/vk/settings/upscaler.cpp upscaler_rows", block(upscaler, "MENU_SETTINGS(upscaler_rows,"), "take_setting(opts.drs_min_scale, now.drs_min_scale)")
 
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     need("gpu/vk/vk_replay.cpp", replay, "if (menu_drs_enabled())")

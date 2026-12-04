@@ -353,7 +353,7 @@ Host h{count, name, select_mic}, *host = &h;
 @TEXT@
 @REFRESH@
 /* (the game's snapshot after the player chose v: microphone and microphone_id, the chosen one's name; then the audio
-   applier's microphone part, as gpu/vk/menu/audio.cpp's MENU_SETTINGS(audio) has it) */
+   applier's microphone part, as gpu/vk/settings/audio.cpp's MENU_SETTINGS(audio) has it) */
 void chosen(int v) {
     const std::string id = v >= 2 && v - 2 < (int)names.size() ? mic_key(names[v - 2].c_str()) : v >= 2 ? mic_want : "";
     if (id != mic_want || (id.empty() && opts.mic != v)) {
@@ -460,16 +460,16 @@ def main():
     source = (ROOT / 'host' / 'nn_audio_in.c').read_text(encoding='utf-8')
     sdl_h = (ROOT / 'host' / 'hos_sdl.h').read_text(encoding='utf-8')
     # (the menu's row reaches the host: hos_mic_select, in the table it is given)
-    # (the menu's rows, the modules' with vk_menu.cpp's, #1633: the Microphone row is gpu/vk/menu/audio.cpp's)
+    # (the menu's rows, the modules' with vk_menu.cpp's, #1633: the Microphone row is gpu/vk/settings/audio.cpp's)
     # (#2434 f: the row is system/audio's declaration; the renderer's audio module keeps the chosen one by its name, from
-    # the game's snapshot, gpu/vk/menu/audio.cpp's MENU_SETTINGS(audio))
+    # the game's snapshot, gpu/vk/settings/audio.cpp's MENU_SETTINGS(audio))
     mic = setting('microphone')
     check(mic is not None and mic.get('type') == 'choice' and mic.get('options', [])[:2] == ['Off', 'Default'],
           'the Insert menu has no Microphone row (Off, Default, then the microphones)')
     check(not host_sets(host_table((ROOT / 'host' / 'rx_backend.c').read_text(encoding='utf-8')),
                         [('mic_count', 'hos_mic_count'), ('mic_name', 'hos_mic_name'), ('mic_select', 'hos_mic_select')]),
           'the menu is not given the microphones')
-    audio = (ROOT / 'gpu' / 'vk' / 'menu' / 'audio.cpp').read_text(encoding='utf-8')
+    audio = (ROOT / 'gpu' / 'vk' / 'settings' / 'audio.cpp').read_text(encoding='utf-8')
     applier = audio[audio.index('MENU_SETTINGS(audio,'):]
     applier = applier[applier.index('const std::string id = mic_key(now.microphone_id);'):applier.index('\n}\n')]
     check('if (!mic_want.empty()) refresh_mics();' in applier and 'mic_tell_host();' in applier,
@@ -484,10 +484,10 @@ def main():
         subprocess.run([a.cc, '-std=gnu11', '-include', ENV_ON_H, '-Wall', '-Wextra', '-Werror', '-I', str(folder), str(folder / 'fixture.c'),
                         '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
-        # (the menu's side: the row's choice by name, the Audio module's, gpu/vk/menu/audio.cpp: #1633)
-        menu = (ROOT / 'gpu' / 'vk' / 'menu' / 'audio.cpp').read_text(encoding='utf-8')
+        # (the menu's side: the row's choice by name, the Audio module's, gpu/vk/settings/audio.cpp: #1633)
+        menu = (ROOT / 'gpu' / 'vk' / 'settings' / 'audio.cpp').read_text(encoding='utf-8')
         most = re.search(r'^constexpr int kMaxMics = \d+;.*\n', menu, re.M)
-        check(most, 'gpu/vk/menu/audio.cpp: no kMaxMics')
+        check(most, 'gpu/vk/settings/audio.cpp: no kMaxMics')
         fixture = MENU_FIXTURE.replace('@TEXT@', most.group(0) + through_function(menu, 'constexpr size_t kMicNameKept', 'std::string mic_key('))
         fixture = fixture.replace('@REFRESH@', through_function(menu, 'void mic_tell_host()', 'void refresh_mics()'))
         (folder / 'menu.cpp').write_text(fixture, encoding='utf-8')

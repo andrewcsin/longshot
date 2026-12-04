@@ -32,7 +32,7 @@ def main():
     spec.loader.exec_module(helper)
     api = (ROOT/'gpu/vk/vk_api.h').read_text(encoding='utf-8')
     backend = (ROOT/'host/rx_backend.c').read_text(encoding='utf-8')
-    # (vk_menu.cpp and its modules, their rows as table lines, #1633: the Audio tab's are gpu/vk/menu/audio.cpp's)
+    # (vk_menu.cpp and its modules, their rows as table lines, #1633: the Audio tab's are gpu/vk/settings/audio.cpp's)
     menu = menu_sources(ROOT)
     assert int(re.search(r'#define MKWVK_API_VERSION (\d+)', api).group(1)) >= 25   # (25: the microphone test; later versions append)
     assert api.index('int (*take_text)') < api.index('int (*audio_output_state)') < api.index('int (*mic_test)')

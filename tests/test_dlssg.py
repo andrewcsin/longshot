@@ -842,7 +842,7 @@ def main():
     # the pipeline list read and write the setting)
     for path in sorted(VK.rglob("*.cpp")):
         rel = path.relative_to(VK).as_posix()
-        if rel in ("vk_menu.cpp", "vk_temporal.cpp", "vk_dlssg.cpp") or rel.startswith("menu/"):
+        if rel in ("vk_menu.cpp", "vk_temporal.cpp", "vk_dlssg.cpp") or rel.startswith("settings/"):
             continue
         need(not re.search(r"\bopts\.dlss\b(?!_)", path.read_text(encoding="utf-8")),
              "%s reads the Upscaler row's setting: what runs is vk_temporal.h temporal_row" % rel)

@@ -225,7 +225,7 @@ struct IntelPrepareLane {
     IntelPrepareLane(const IntelPrepareLane&) = delete;
     IntelPrepareLane& operator=(const IntelPrepareLane&) = delete;
 };
-bool intel_prepare_side_by_side();   // (menu/intel.cpp: the row as this run started with it, the GPU and its driver)
+bool intel_prepare_side_by_side();   // (settings/intel.cpp: the row as this run started with it, the GPU and its driver)
 /// Whether the preparation's graphics builds pass a gate that is on (said once)
 inline bool intel_prepare_open() {
     static const bool open = [] {
@@ -508,7 +508,7 @@ int vk_part_or_next_wait(uint64_t part, uint64_t timeout_ns);
 /// (longshot) HOS_FRAME_SKIP_TAIL=1 on a card with VRAM mirrors: the game's frame limiter waits for the frame before only up to its
 /// gameplay upscale (vk_replay.cpp skip_tail_wait), and a capture's late pages for their writer's part (vk_memory.cpp)
 bool skip_tail_on();
-/// (vk_replay.cpp) the Skip Upscaler Wait row as the menu last applied it (menu/upscaler.cpp), for the threads that wait and
+/// (vk_replay.cpp) the Skip Upscaler Wait row as the menu last applied it (settings/upscaler.cpp), for the threads that wait and
 /// record: opts is the menu's own
 extern std::atomic<int> skip_tail_want;
 /// (vk_draw.cpp, a gameplay upscale's dispatch) Its program, as the game binds it: the replay ends a part right before the next

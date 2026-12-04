@@ -101,9 +101,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cxx", default="clang++")
     args = p.parse_args()
-    # (vk_menu.cpp and its modules, #1633: output_name_key, the device names' cleaning, is gpu/vk/menu/audio.cpp's)
+    # (vk_menu.cpp and its modules, #1633: output_name_key, the device names' cleaning, is gpu/vk/settings/audio.cpp's)
     menu = menu_sources(ROOT)
-    display = (ROOT / "gpu/vk/menu/display.cpp").read_text(encoding="utf-8")
+    display = (ROOT / "gpu/vk/settings/display.cpp").read_text(encoding="utf-8")
     funcs = ["bool can_monitors() {", "std::string output_name_key(const char* text)", "void refresh_monitors() {"]
     source = PREFIX + "\n".join(block(menu, name) for name in funcs) + FIXTURE
     # (the monitor's id and name lines are the game's, written from this PC's lists in the capabilities (service.rs

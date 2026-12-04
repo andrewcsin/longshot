@@ -82,7 +82,7 @@ def main():
         raise SystemExit("FAIL: host/rx_backend.c: vk_host does not set the builder's three ops, the texture packs', "
                          "version 55's two and 56's one to the game side's (member, wanted, set): %r" % wrong)
     for f, needs in (("gpu/vk/perf_report.cpp", "if (host && host->builder_perf_send) {"),
-                     ("gpu/vk/menu/pipeline_list.cpp", "if (host && host->builder_save_download && host->builder_open) {")):
+                     ("gpu/vk/settings/pipeline_list.cpp", "if (host && host->builder_save_download && host->builder_open) {")):
         if needs not in (ROOT / f).read_text(encoding="utf-8"):
             raise SystemExit("FAIL: %s does not ask the builder first (%s)" % (f, needs))
     lines = out.stdout.splitlines()

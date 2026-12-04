@@ -31,7 +31,7 @@ def source_contracts():
     tick = tick[:tick.index('\n}\n') + 3]
     assert tick.count('refresh_outputs();') == 1, 'Device discovery must not poll on the render-frame path'
     assert 'if (open_now.load()) refresh_outputs();' in tick, 'Refresh on explicit menu opening'
-    module = (ROOT / 'gpu/vk/menu/audio.cpp').read_text(encoding='utf-8')
+    module = (ROOT / 'gpu/vk/settings/audio.cpp').read_text(encoding='utf-8')
     # (the device's id and name lines are the game's, written from this PC's lists in the capabilities (service.rs
     # options_lines); the renderer reads the id from the game's snapshot, never writes a line)
     service = (ROOT / 'game/crates/api/src/settings/service.rs').read_text(encoding='utf-8')
@@ -222,10 +222,10 @@ def main():
         src.write_text(PARSER, encoding='utf-8')
         run([args.cc,'-std=c11','-Wall','-Wextra','-Werror','-I',ROOT,'-I',header,src,'-o',exe])
         run([exe])
-        # (the playback row's code: the Audio module's, gpu/vk/menu/audio.cpp, #1633)
-        module = (ROOT / 'gpu/vk/menu/audio.cpp').read_text(encoding='utf-8')
+        # (the playback row's code: the Audio module's, gpu/vk/settings/audio.cpp, #1633)
+        module = (ROOT / 'gpu/vk/settings/audio.cpp').read_text(encoding='utf-8')
         pick = re.search(r'^int output_pick = 0;.*\n', module, re.M)
-        assert pick, 'gpu/vk/menu/audio.cpp: no output_pick'
+        assert pick, 'gpu/vk/settings/audio.cpp: no output_pick'
         globals_text=pick.group(0)+module[module.index('// The playback row stores'):module.index('// (longshot) the Microphone row:')]
         helpers=module[module.index('void refresh_outputs()'):module.index('void mic_tell_host()')]
         src,exe=work/'menu.cpp',work/'menu.exe'

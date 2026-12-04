@@ -280,7 +280,7 @@ def main():
     end = game.index("} GameReshadeList;") + len("} GameReshadeList;")
     structs = "\n".join(line for line in game[start:end].splitlines() if not line.startswith("//"))
     source = (VK / "reshade" / "fx_runtime.cpp").read_text(encoding="utf-8")
-    module = (VK / "menu" / "reshade.cpp").read_text(encoding="utf-8")
+    module = (VK / "settings" / "reshade.cpp").read_text(encoding="utf-8")
     with tempfile.TemporaryDirectory(prefix="reshade-hot-") as tmp:
         tmp = Path(tmp)
         (tmp / "vk_internal.h").write_text(STAND_IN % structs, encoding="utf-8")

@@ -32,7 +32,7 @@
 #include <vector>
 
 #include "vk_new.h"   // (NewNothrow)
-#include "menu/sim_turf.h"
+#include "settings/sim_turf.h"
 #include "shader_recompiler/backend/spirv/mma_layout.h"
 #include "shader_recompiler/ir_opt/passes.h"
 #include "shader_recompiler/ir_opt/fragment_output_guard.h"

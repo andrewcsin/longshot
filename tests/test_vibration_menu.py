@@ -5,7 +5,7 @@ Off), saved as vibration=; Test vibration a button labelled Test, whose cell and
 VIB_SAY_* the host can report, what plays the controller used last: its textWhen and hintWhen, one rule for each (a
 list one short would show the wrong line for the last ones), over the renderer's status. Only host/pad_sdl.c reads the
 rows and sets the status, option 64, that it reports; the Test vibration
-press (gpu/vk/menu/controller.cpp's MENU_PRESS) is checked to ask the host's rumble_test, as a strength change does;
+press (gpu/vk/settings/controller.cpp's MENU_PRESS) is checked to ask the host's rumble_test, as a strength change does;
 host/pad_sdl.c is checked to read the rows, choose each pad's backend with host/vibration.h and report what plays the pad
 used last. tests/test_rumble_menu.py checks the Vibration strength row; tests/test_vibration_pick.py host/vibration.h
 itself.
@@ -22,7 +22,7 @@ from menu_model_fixture import menu_sources  # noqa: E402
 from area_settings import setting  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULE = ROOT / "gpu" / "vk" / "menu" / "controller.cpp"
+MODULE = ROOT / "gpu" / "vk" / "settings" / "controller.cpp"
 
 
 def read(*parts):

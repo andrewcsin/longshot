@@ -1,11 +1,11 @@
-// The Insert menu's upscaler and Quality preset modules (gpu/vk/menu/upscaler.cpp, preset.cpp) built as the renderer builds
+// The Insert menu's upscaler and Quality preset modules (gpu/vk/settings/upscaler.cpp, preset.cpp) built as the renderer builds
 // them, over stand-ins for what they ask the renderer (below): the rows' help lines, their locks
 // (MENU_LOCK) and appliers (MENU_SETTINGS); the Quality presets' rules are the game's (engine_rules, its tests). No game or GPU.
 // Built and run by tests/test_menu_hooks.py; preset.cpp is its own translation unit, upscaler.cpp is included here for its
 // file-local hn_* and lock_* functions.
-#include "../../gpu/vk/menu/upscaler.cpp"
+#include "../../gpu/vk/settings/upscaler.cpp"
 
-#include "menu/preset.h"
+#include "settings/preset.h"
 
 #include <cstdio>
 #include <cstdlib>

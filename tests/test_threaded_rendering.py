@@ -825,7 +825,7 @@ def main():
     bad = check_sources(s)
     if bad:
         raise SystemExit("FAIL: " + "\nFAIL: ".join(bad))
-    for path in sorted(list(VK.glob("*.cpp")) + list(VK.glob("*.h")) + list((VK / "menu").glob("*.cpp")) +
+    for path in sorted(list(VK.glob("*.cpp")) + list(VK.glob("*.h")) + list((VK / "settings").glob("*.cpp")) +
                        list((ROOT / "host").glob("*.c")) + list((ROOT / "game").glob("*.c"))):
         text = path.read_text(encoding="utf-8", errors="replace")
         reads = len(re.findall(r'getenv\("RX_VK_ASYNC"\)', text))

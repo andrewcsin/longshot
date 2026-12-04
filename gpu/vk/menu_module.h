@@ -1,5 +1,5 @@
-// What a module of gpu/vk/menu/ includes (#1633, #2434): the options it acts on (vk_menu.h's Options, opts) and what it
-// asks the renderer. A module is one feature's part of the renderer: its applier (MENU_SETTINGS, menu/settings_apply.h:
+// What a module of gpu/vk/settings/ includes (#1633, #2434): the options it acts on (vk_menu.h's Options, opts) and what it
+// asks the renderer. A module is one feature's part of the renderer: its applier (MENU_SETTINGS, settings/settings_apply.h:
 // an effect run when the game's snapshot moves a value, or a value the renderer holds), its buttons (MENU_PRESS), its
 // locks (MENU_LOCK) and the capabilities it reports. It reads the game's settings where it uses them (settings_now).
 // The settings themselves are the game's (game/mods/*/mod.toml), drawn by the menu system mod.
@@ -15,12 +15,12 @@
 #include <iterator>
 #include <string>
 
-#include "menu/fmt_text.h"   // (a text from a format: fmt_text)
+#include "settings/fmt_text.h"   // (a text from a format: fmt_text)
 
 
 namespace mkwvk {
 
-/// (an input recording now, the host's input_status: menu/input_recording.cpp's presses; refused: why the last start was not)
+/// (an input recording now, the host's input_status: settings/input_recording.cpp's presses; refused: why the last start was not)
 struct MenuInputStatus {
     int mode = 0, started = 0, held = 0, diverged = 0;   // (mode 0 nothing, 1 recording, 2 playing)
     unsigned frame = 0, end = 0, syncs = 0;

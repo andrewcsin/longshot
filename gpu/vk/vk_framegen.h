@@ -27,7 +27,7 @@ int framegen_now();
 /// 2 s (at once on choosing Auto, at NGX's first answer, and when DLSS-G stops making frames). The log says each change.
 /// RX_VK_FG_AUTO_DLSS=0: Auto is the renderer's own, as before. Not while NVIDIA Streamline makes the frames
 void framegen_auto_dlss_update();
-/// (longshot) Why Auto is the renderer's own where DLSS FG is chosen, for the Frame generation by row (menu/framegen.cpp):
+/// (longshot) Why Auto is the renderer's own where DLSS FG is chosen, for the Frame generation by row (settings/framegen.cpp):
 /// 1 DLSS FG's 2x does not fit the display at the game's frame rate cap (the rule's 1), 2 RX_VK_FG_AUTO_DLSS=0, else 0
 /// (not Auto, Auto at DLSS FG's multiplier, or DLSS-G makes none: vk_dlss.h dlss_fg_skip says why)
 int framegen_auto_dlss_why();
@@ -39,7 +39,7 @@ int framegen_auto_dlss_why();
 /// (vk_replay.cpp do_present, vk_dlss.h dlss_fg_idle)
 bool framegen_auto_dlss_keeps();
 /// (longshot) Frame generation's value as a restart compares it, where its row takes one: 1 at a fixed multiplier (2x and
-/// up), 0 at Off and Auto (menu/framegen.cpp)
+/// up), 0 at Off and Auto (settings/framegen.cpp)
 int framegen_restart_value(int v);
 /// (longshot) At the start, where the Frame generation row takes a restart (vk_main.cpp create_device: the replay's queue's
 /// global priority follows it with the Game queue priority row at Low and NVIDIA's driver on Windows, and the device keeps
@@ -54,7 +54,7 @@ void framegen_hold();
 /// ran at. What the renderer reads to run it (framegen_now, framegen_on, the FPS counter); the row, the options file and
 /// the restart read the setting
 int framegen_running();
-/// (longshot) Frame generation's row's restart_value in the game (menu/framegen.cpp): framegen_restart_value, but the
+/// (longshot) Frame generation's row's restart_value in the game (settings/framegen.cpp): framegen_restart_value, but the
 /// start's kind while Streamline makes the frames after framegen_hold, so the row's restart is not pending for the
 /// replay's queue then (Fixed to Off takes none under Streamline, as its own restart has it: vk_dlssg.h dlssg_restart_needed)
 int framegen_restart_now(int v);

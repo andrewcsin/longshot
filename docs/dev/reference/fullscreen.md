@@ -44,7 +44,7 @@ thread does every platform window call. No callback calls SDL.
 | `MkwVkMonitor`: opaque `id`, UTF-8 `name`, desktop `width`/`height`, `HOS_MONITOR_CURRENT`/`HOS_MONITOR_PRIMARY` flags | [`gpu/vk/vk_api.h`](../../../gpu/vk/vk_api.h) |
 | `MkwVkHost` callbacks `monitor_count`, `monitor_info`, `monitor_select` (added in API version 29) | `gpu/vk/vk_api.h` |
 | Snapshot, saved preference, lookup that refuses duplicates (`hos_monitor_find`) | [`host/fullscreen_monitor.h`](../../../host/fullscreen_monitor.h), [`host/fullscreen_monitor.c`](../../../host/fullscreen_monitor.c) |
-| The row and its saved keys | `gpu/vk/menu/display.cpp` |
+| The row and its saved keys | `gpu/vk/settings/display.cpp` |
 
 `tests/test_fullscreen_monitor_menu.py` and `tests/test_fullscreen_monitor_platform.py` compile the menu, policy and
 transition code against stand-in window and SDL functions; they do not open a window.

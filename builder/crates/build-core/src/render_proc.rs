@@ -560,6 +560,9 @@ mod linux {
         cv: Condvar,
         /// Set once the game has ended: the renderer's end is then expected.
         game_done: AtomicBool,
+        /// Set while the handshake reads the channel: the waiter then leaves its messages to it (both reading one
+        /// channel, the waiter took a refusal the handshake waited for, which then read the channel closed).
+        talking: AtomicBool,
     }
 
     /// The renderer process running, ready: the split's handles and its waiter.
@@ -659,6 +662,7 @@ mod linux {
                 ended: Mutex::new(None),
                 cv: Condvar::new(),
                 game_done: AtomicBool::new(false),
+                talking: AtomicBool::new(true),
             });
             let fatal = Arc::new(Mutex::new(None));
             let (tx, rx) = std::sync::mpsc::channel();
@@ -684,8 +688,11 @@ mod linux {
                     let status = wait(pid, b.as_deref());
                     RENDERER.store(0, Ordering::SeqCst);
                     ctl.mark_gone(layout::SIDE_RENDER);
-                    // (its death notice, still in the channel after its end, when nobody else read it)
-                    if fat.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_none() {
+                    // (its death notice, still in the channel after its end, when nobody else read it; not while the
+                    // handshake reads it, which says a death notice itself)
+                    if !w.talking.load(Ordering::SeqCst)
+                        && fat.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_none()
+                    {
                         while let Ok(Some(m)) = recv(chan_fd, None) {
                             if kind(&m) == "fatal" {
                                 *fat.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
@@ -741,7 +748,9 @@ mod linux {
                     .map_or(0, |d| d.as_secs() as i64),
                 fatal,
             };
-            match split.handshake(spec) {
+            let shook = split.handshake(spec);
+            split.watch.talking.store(false, Ordering::SeqCst);
+            match shook {
                 Ok(()) => Ok(split),
                 Err(why) => {
                     split.kill_now();

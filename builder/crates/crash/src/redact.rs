@@ -13,49 +13,90 @@ fn name_char(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'.' || c == b'_' || c == b'-' || c >= 0x80
 }
 
-/// `what` at `s[at..]` (Windows: either separator for either, ASCII in any case).
-fn matches_at(s: &[u8], at: usize, what: &[u8], windows: bool) -> bool {
-    if what.is_empty() || at + what.len() > s.len() {
-        return false;
+/// The byte at `s[i]` and the bytes it takes: a `%XX` escape (a URL's, hex in either case) is the byte it stands for.
+fn byte_at(s: &[u8], i: usize) -> Option<(u8, usize)> {
+    let c = *s.get(i)?;
+    let hex = |k: usize| s.get(i + k).and_then(|&h| (h as char).to_digit(16));
+    match (c, hex(1), hex(2)) {
+        (b'%', Some(hi), Some(lo)) => Some(((hi * 16 + lo) as u8, 3)),
+        _ => Some((c, 1)),
     }
-    s[at..at + what.len()].iter().zip(what).all(|(&a, &b)| {
-        if sep(a) && sep(b) {
-            return windows || a == b;
+}
+
+/// Whether a name ends at `s[i]`: the line's end or a byte no name has (an escaped one judged as the byte it stands for).
+fn name_ends(s: &[u8], i: usize) -> bool {
+    byte_at(s, i).is_none_or(|(c, _)| !name_char(c))
+}
+
+/// The length of `what` at `s[at..]`, if it is there (Windows: either separator for either, ASCII in any case). Each
+/// byte as it is, else a `%XX` escape for it (a name with a `%` of its own still matches as it is written; a path
+/// written whole into a URL's query has its separators escaped too).
+fn match_at(s: &[u8], at: usize, what: &[u8], windows: bool) -> Option<usize> {
+    let same = |a: u8, b: u8| {
+        if sep(b) {
+            sep(a) && (windows || a == b)
+        } else if windows {
+            a.eq_ignore_ascii_case(&b)
+        } else {
+            a == b
         }
-        if windows { a.eq_ignore_ascii_case(&b) } else { a == b }
-    })
+    };
+    if what.is_empty() {
+        return None;
+    }
+    let mut i = at;
+    for &b in what {
+        if same(*s.get(i)?, b) {
+            i += 1;
+            continue;
+        }
+        match byte_at(s, i)? {
+            (a, 3) if same(a, b) => i += 3,
+            _ => return None,
+        }
+    }
+    Some(i - at)
+}
+
+/// Whether a separator ends at `s[i]` (before it): one as it is, or escaped (`%2F`, `%5C`).
+fn sep_before(s: &[u8], i: usize) -> bool {
+    (i >= 1 && sep(s[i - 1])) || (i >= 3 && byte_at(s, i - 3).is_some_and(|(c, n)| n == 3 && sep(c)))
 }
 
 /// `line` with `home` and `user` taken out (either may be empty: nothing of theirs is then taken out).
 pub fn line_bytes(line: &[u8], home: &str, user: &str, windows: bool) -> Vec<u8> {
+    names_out(line, home, &[user], windows)
+}
+
+/// `line` with `home` and each of `names` taken out, at each place the longest name there (`John Doe` before `John`, so
+/// none of it is left behind).
+fn names_out(line: &[u8], home: &str, names: &[&str], windows: bool) -> Vec<u8> {
     let mut home = home.as_bytes();
     while home.len() > 1 && sep(home[home.len() - 1]) {
         home = &home[..home.len() - 1];
     }
     let with_home = home.len() > 1;
-    let user = user.as_bytes();
+    let mut names: Vec<&[u8]> = names.iter().map(|n| n.as_bytes()).filter(|n| !n.is_empty()).collect();
+    names.sort_by_key(|n| std::cmp::Reverse(n.len()));
     let mut out = Vec::with_capacity(line.len());
     let mut i = 0;
     while i < line.len() {
         // (the home folder as a whole: not inside a longer name, not the end of another path)
         if with_home
             && (i == 0 || (!name_char(line[i - 1]) && !sep(line[i - 1])))
-            && matches_at(line, i, home, windows)
-            && (i + home.len() >= line.len() || !name_char(line[i + home.len()]))
+            && let Some(n) = match_at(line, i, home, windows).filter(|n| name_ends(line, i + n))
         {
             out.extend_from_slice(if windows { b"%USERPROFILE%" } else { b"~" });
-            i += home.len();
+            i += n;
             continue;
         }
         // (the user's name as a folder of any path)
-        if !user.is_empty()
-            && i > 0
-            && sep(line[i - 1])
-            && matches_at(line, i, user, windows)
-            && (i + user.len() >= line.len() || !name_char(line[i + user.len()]))
+        if sep_before(line, i)
+            && let Some(n) =
+                names.iter().find_map(|name| match_at(line, i, name, windows).filter(|n| name_ends(line, i + n)))
         {
             out.extend_from_slice(b"<user>");
-            i += user.len();
+            i += n;
             continue;
         }
         out.push(line[i]);
@@ -66,8 +107,12 @@ pub fn line_bytes(line: &[u8], home: &str, user: &str, windows: bool) -> Vec<u8>
 
 /// [`line_bytes`] of a text.
 pub fn line(line: &str, home: &str, user: &str, windows: bool) -> String {
-    String::from_utf8(line_bytes(line.as_bytes(), home, user, windows))
-        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+    text(line_bytes(line.as_bytes(), home, user, windows))
+}
+
+/// Redacted bytes as a text (a byte that is no letter's as U+FFFD).
+fn text(b: Vec<u8>) -> String {
+    String::from_utf8(b).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 /// Who is left out: this PC's home folder and user name, the one rule of every log and report the builder writes (the
@@ -109,23 +154,17 @@ impl Who {
 
     /// `s` with this one's home's short name, its home, the name and the home's own name out.
     pub fn redact(&self, s: &str) -> String {
-        // (the short name first: the whole home, matched before it, would leave its `~1` behind)
-        let mut out = if self.short.is_empty() { s.to_string() } else { line(s, &self.short, "", self.windows) };
-        out = line(&out, &self.home, &self.user, self.windows);
-        if !self.folder.is_empty() {
-            out = line(&out, "", &self.folder, self.windows);
-        }
-        out
+        text(self.redact_bytes(s.as_bytes()))
     }
 
     /// [`Who::redact`] of bytes (a line need not be UTF-8: a byte that is no letter's stays as it is).
     pub fn redact_bytes(&self, s: &[u8]) -> Vec<u8> {
-        let mut out = if self.short.is_empty() { s.to_vec() } else { line_bytes(s, &self.short, "", self.windows) };
-        out = line_bytes(&out, &self.home, &self.user, self.windows);
-        if !self.folder.is_empty() {
-            out = line_bytes(&out, "", &self.folder, self.windows);
-        }
-        out
+        // (the short name first: the whole home, matched before it, would leave its `~1` behind; the name, the home's
+        // own name and its short one in one pass, the longer first, as one may begin the other)
+        let out = if self.short.is_empty() { s.to_vec() } else { line_bytes(s, &self.short, "", self.windows) };
+        let short = self.short.trim_end_matches(['/', '\\']);
+        let short = &short[short.rfind(['/', '\\']).map_or(0, |i| i + 1)..];
+        names_out(&out, &self.home, &[&self.user, &self.folder, short], self.windows)
     }
 }
 

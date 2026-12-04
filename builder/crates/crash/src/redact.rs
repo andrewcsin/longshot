@@ -26,6 +26,25 @@ fn matches_at(s: &[u8], at: usize, what: &[u8], windows: bool) -> bool {
     })
 }
 
+const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+/// `name` as a file URL writes it: a space as `%20` and a non-ASCII byte as `%XX` (uppercase), the rest
+/// (separators included) unchanged. None when it has neither, so [`line_bytes`]'s plain match already covers it.
+fn url_form(name: &[u8]) -> Option<Vec<u8>> {
+    if !name.iter().any(|&b| b == b' ' || b >= 0x80) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(name.len());
+    for &b in name {
+        if b == b' ' || b >= 0x80 {
+            out.extend_from_slice(&[b'%', HEX[(b >> 4) as usize], HEX[(b & 0xf) as usize]]);
+        } else {
+            out.push(b);
+        }
+    }
+    Some(out)
+}
+
 /// `line` with `home` and `user` taken out (either may be empty: nothing of theirs is then taken out).
 pub fn line_bytes(line: &[u8], home: &str, user: &str, windows: bool) -> Vec<u8> {
     let mut home = home.as_bytes();
@@ -34,6 +53,7 @@ pub fn line_bytes(line: &[u8], home: &str, user: &str, windows: bool) -> Vec<u8>
     }
     let with_home = home.len() > 1;
     let user = user.as_bytes();
+    let user_url = url_form(user);
     let mut out = Vec::with_capacity(line.len());
     let mut i = 0;
     while i < line.len() {
@@ -56,6 +76,17 @@ pub fn line_bytes(line: &[u8], home: &str, user: &str, windows: bool) -> Vec<u8>
         {
             out.extend_from_slice(b"<user>");
             i += user.len();
+            continue;
+        }
+        // (the same name as a file URL has it: %20 for a space, %XX for a non-ASCII byte)
+        if let Some(enc) = &user_url
+            && i > 0
+            && sep(line[i - 1])
+            && matches_at(line, i, enc, windows)
+            && (i + enc.len() >= line.len() || !name_char(line[i + enc.len()]))
+        {
+            out.extend_from_slice(b"<user>");
+            i += enc.len();
             continue;
         }
         out.push(line[i]);

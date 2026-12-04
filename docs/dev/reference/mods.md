@@ -14,9 +14,10 @@ game plays). A mod made for emulators keeps **their layout** (bare `romfs/`, `ex
   permission `exefs` (`code_mods::find` and `plain_code`, the builder's and the game's one rule). Like a manifest mod's,
   it is built in only once the player accepted it as it is now (`trust.json`; the Mods tab or `mod allow`); until
   then the rest of the mod loads. A `sites.toml` in such a folder is not read.
-- **A converted copy** (`Longshot.exe mod import <folder>`, still there for who wants a manifest mod) holding the same
-  patch files and modules byte for byte, or the original's id (a folder already named as its slug), takes the
-  original's place, so the patches are applied once. It does so switched off too: delete one of the two.
+- **A converted copy** (`Longshot.exe mod import <folder>`, still there for who wants a manifest mod) takes the original's place in the build while it
+  brings the code (switched on, accepted, the same patch files and modules byte for byte), so the patches are applied
+  once. Off or not accepted, the original stays a mod of its own. A folder already named as its copy's slug shares the
+  copy's id, and the copy alone is the mod.
 
 | Code | What it does |
 |---|---|

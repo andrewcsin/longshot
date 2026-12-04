@@ -7,8 +7,8 @@
 //! - **folders** under the profile's `mods/` ([`walk`]): a folder with a `mod.toml` is a manifest mod; one of the
 //!   emulators' layout (`romfs`, `exefs`, `cheats`, or a patch set in `exefs_patches/`) is not, but the patch files
 //!   and code modules in its `exefs/` are code all the same: a mod `local/<its path>` ([`plain_id`]) with the
-//!   permission `exefs`, no `mod.toml` needed. One whose patch files and modules a manifest mod holds byte for byte (a
-//!   converted copy), or whose id one has, is left out;
+//!   permission `exefs`, no `mod.toml` needed. One whose id a manifest mod has is left out (a
+//!   converted copy under another id takes its place only while it brings the code: [`patch_hash`]);
 //! - **packages** there (`.lsmod`, a `.zip` with `mod.toml` at its root), read whole from the file (never from the
 //!   unpacked copy in `modcache/`, which the game may write);
 //! - **pins**: `profile.json`'s entries with a `"version"` and a `"hash"` and no `"path"` ([`pin_wanted`]), read in
@@ -686,9 +686,9 @@ pub fn find(profile: &Path, store: Option<&Path>) -> Vec<CodeMod> {
     {
         add_pins(&mut out, store_dir, &list);
     }
-    // (a converted copy's code is the original's: built once, as the manifest mod. After the pins: the game counts them)
-    let held: Vec<String> = out.iter().filter_map(|m| patch_hash(&m.files)).collect();
-    plain.retain(|m| !patch_hash(&m.files).is_some_and(|h| held.contains(&h)) && !out.iter().any(|o| o.id == m.id));
+    // (one id, one mod: `mods/foo` beside its converted copy `mods/local~foo`. A copy under another id holding the
+    // same patches is the builder's and the game's to choose between: it depends on their switches and acceptances)
+    plain.retain(|m| !out.iter().any(|o| o.id == m.id));
     out.append(&mut plain);
     out
 }

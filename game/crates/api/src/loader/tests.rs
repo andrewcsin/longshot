@@ -1944,6 +1944,37 @@ fn a_converted_copy_under_its_originals_id_is_the_one_row() {
     assert!(l.rows()[0].is_manifest() && l.rows()[0].asks && !l.rows()[0].copied);
 }
 
+/// A converted copy under another id takes its original's place only while it brings the code: not accepted or off,
+/// the original is its own mod still.
+#[test]
+fn a_converted_copy_replaces_its_original_only_while_it_brings_the_code() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/My Mod/exefs/E0.ips", "PATCHEOF");
+    disk.put(
+        "/p/mods/local~my-mod/mod.toml",
+        "id = \"local/my-mod\"\nname = \"m\"\nversion = \"1.0.0\"\npermissions = [\"exefs\"]\n",
+    );
+    disk.put("/p/mods/local~my-mod/exefs/E0.ips", "PATCHEOF");
+    let start = |disk: &Arc<MemDisk>| {
+        let mut l = Loader::new(config(disk, &[]));
+        l.scan();
+        l
+    };
+    let original = |l: &Loader| l.rows()[l.row("local/My Mod").unwrap()].clone();
+    let l = start(&disk);
+    assert!(original(&l).asks && !original(&l).copied, "not accepted");
+    let hash = code_hash(&[("exefs/E0.ips".to_owned(), b"PATCHEOF".to_vec())]);
+    let from = l.from_of("local/my-mod").expect("bound to a copy").to_owned();
+    disk.put(
+        "/p/trust.json",
+        format!("{{\"mods\":[{{\"id\":\"local/my-mod\",\"from\":\"{from}\",\"accepted\":\"{hash}\"}}]}}"),
+    );
+    disk.put("/p/profile.json", "{\"v\":1,\"mods\":[{\"id\":\"local/my-mod\",\"on\":true}]}");
+    assert!(original(&start(&disk)).copied, "the copy on and accepted");
+    disk.put("/p/profile.json", "{\"v\":1,\"mods\":[{\"id\":\"local/my-mod\",\"on\":false}]}");
+    assert!(!original(&start(&disk)).copied, "the copy off");
+}
+
 #[test]
 fn a_mods_code_modules_are_built_in_wait_or_are_left_out_as_the_build_says() {
     let disk = Arc::new(MemDisk::new());

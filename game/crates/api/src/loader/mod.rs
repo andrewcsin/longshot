@@ -943,11 +943,11 @@ impl Loader {
             .filter(|l| !l.starts_with('#'))
             .map(|l| l.split('\t').collect())
             .collect();
-        // (the manifest mods first: a mod of the emulators' layout whose code one of them holds, its converted copy,
-        // is left to it, as the builder leaves it: `code_mods::find`)
+        // (the manifest mods first: a mod of the emulators' layout is left to a copy of its patches that brings them,
+        // switched on and accepted, as the builder chooses: `game_files::code_mods::ordered`)
         let mut order: Vec<usize> = (0..self.rows.len()).collect();
         order.sort_by_key(|&i| !self.rows[i].is_manifest());
-        let mut held: Vec<String> = Vec::new();
+        let mut brought: Vec<String> = Vec::new();
         for i in order {
             if self.rows[i].system || !(self.rows[i].is_manifest() || self.plain_code_row(i)) {
                 continue;
@@ -960,20 +960,20 @@ impl Loader {
             let id = self.rows[i].id.clone();
             let plain = !self.rows[i].is_manifest();
             let patches = code_mods::patch_hash(&files);
-            if plain && patches.as_ref().is_some_and(|h| held.contains(h)) {
-                log(&format!("mods: {id}: another mod holds the same code (its converted copy): built with that one"));
+            if plain && patches.as_ref().is_some_and(|h| brought.contains(h)) {
+                log(&format!("mods: {id}: another mod brings the same code (its converted copy): built with that one"));
                 self.rows[i].copied = true;
                 continue;
-            }
-            // (never a development mod's: the builder does not see it)
-            if !plain && !self.rows[i].dev {
-                held.extend(patches);
             }
             // (an observe-only mod's code asks nothing: its sites can only watch the game's own as events)
             let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
             let observe_only = self.observe_only(i, &names);
             let accepted = observe_only
                 || self.trusted(&id).and_then(|e| e.string("accepted")).flatten().is_some_and(|a| a == hash);
+            // (never a development mod's: the builder does not see it)
+            if !plain && accepted && self.rows[i].enabled && !self.rows[i].dev {
+                brought.extend(patches);
+            }
             let mine: Vec<&Vec<&str>> = built.iter().filter(|f| f.len() >= 4 && f[0] == id && f[1] == hash).collect();
             let has_sites = files.iter().any(|(n, _)| n == "sites.toml");
             let sites_in = !has_sites || !mine.is_empty();

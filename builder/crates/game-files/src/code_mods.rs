@@ -120,6 +120,16 @@ impl Choices {
 pub fn ordered(profile: Option<&Path>, store: Option<&Path>, choices: &Choices) -> Vec<ManifestMod> {
     let Some(dir) = profile else { return Vec::new() };
     let mut mods = code_mods::find(dir, store);
+    // (a mod of the emulators' layout is left to a copy of its patches that brings them: one switched on whose code
+    // the player accepted, as the game's `code_status` chooses. A copy off or not accepted takes nothing's place)
+    let plain = |m: &ManifestMod| m.place == Place::Folder && !::code_mods::has_manifest(&m.path);
+    let brought: Vec<String> = mods
+        .iter()
+        .filter(|m| !plain(m) && choices.broken.is_empty() && choices.place(&m.id).1)
+        .filter(|m| choices.is_accepted(&m.id, &m.from, &code_hash(&m.files)))
+        .filter_map(|m| ::code_mods::patch_hash(&m.files))
+        .collect();
+    mods.retain(|m| !(plain(m) && ::code_mods::patch_hash(&m.files).is_some_and(|h| brought.contains(&h))));
     mods.sort_by(|a, b| (choices.place(&a.id).0, &a.id).cmp(&(choices.place(&b.id).0, &b.id)));
     mods
 }
@@ -363,10 +373,21 @@ mod tests {
         assert!(mods_stamp(&d, None).is_some(), "a build of its own");
         put("mods/local~my-mod/mod.toml", b"id = \"local/my-mod\"\npermissions = [\"exefs\"]\n");
         put("mods/local~my-mod/exefs/E0.ips", b"PATCHEOF");
-        assert_eq!(take(), [(String::from("local/my-mod"), false)], "the converted copy alone");
-        // (a sites.toml the copy gained since: the same patches still, taken once)
+        let original = |on| (String::from("local/My Mod"), on);
+        let copied = |on| (String::from("local/my-mod"), on);
+        assert_eq!(take(), [original(true), copied(false)], "a copy not accepted takes nothing's place");
+        // (a sites.toml the copy gained since: the same patches still, taken once the copy brings them)
         put("mods/local~my-mod/sites.toml", b"format = 1\n");
-        assert_eq!(take(), [(String::from("local/my-mod"), false)], "still the copy alone");
+        let copy = ordered(Some(&d), None, &Choices::default()).into_iter().find(|m| m.id == "local/my-mod").unwrap();
+        let both = format!(
+            r#"{{"mods":[{{"id":"local/My Mod","from":"{from}","accepted":"{hash}"}},{{"id":"local/my-mod","from":"{}","accepted":"{}"}}]}}"#,
+            copy.from,
+            code_hash(&copy.files)
+        );
+        put("trust.json", both.as_bytes());
+        assert_eq!(take(), [copied(true)], "the converted copy alone");
+        put("profile.json", br#"{"v":1,"mods":[{"id":"local/My Mod","on":true},{"id":"local/my-mod","on":false}]}"#);
+        assert_eq!(take(), [original(true), copied(false)], "the copy switched off: the original is built");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

@@ -545,6 +545,8 @@ typedef struct GameTextureReplacement {
     const char *name;
     // The mod.
     const char *mod_id;
+    // The replacement's id, for [`game_texture_replacement_image`]: one for these bytes and this image.
+    uint32_t id;
 } GameTextureReplacement;
 
 // `GameWorldDraw` of `game.h`.
@@ -1063,8 +1065,8 @@ void game_set_confined(int on);
 // `why` is NULL or a NUL-terminated string readable for the call.
 void game_set_held_why(const char *why);
 
-// The sandbox off or partial, from the host's sandbox (`hos_sandbox_note`): copied, at most 1 KB; NULL or "" when it
-// confined the game whole. Any thread.
+// A partial sandbox, from the host's sandbox (`hos_sandbox_note`): copied, at most 1 KB; NULL or "" when it confined the
+// game whole, or is off. Any thread.
 //
 // # Safety
 // `note` is NULL or a NUL-terminated string readable for the call.
@@ -1579,20 +1581,27 @@ void hos_wide_ui_tick(struct GameWideSides *out);
 // widescreen mod is off.
 void hos_gameplay_hud_toggle(void);
 
-// Replacement `i`: 1 with it in `*out` (its strings live as long as the process), 0 past the last. Any thread.
+// 0 while no pack has replaced a texture in this run, else a number that changes when the replacements do. Any thread.
+uint64_t game_texture_replacements_generation(void);
+
+// The `i`th replacement on now: 1 with it in `*out` (its strings live as long as the process), 0 past the last.
+// Any thread.
 //
 // # Safety
 //
 // `out` must be null or writable for one `GameTextureReplacement`.
 int game_texture_replacement(int i, struct GameTextureReplacement *out);
 
-// Replacement `i`'s image decoded to RGBA8 (`*w` x `*h`, at most `max_side` a side; 0: the most), given back with
+// The image of the replacement with `id` decoded to RGBA8 (`*w` x `*h`, at most `max_side` a side; 0: the most), given back with
 // `game_texture_replacement_free`; null when it cannot be read (the log says why). Any thread.
 //
 // # Safety
 //
 // `w` and `h` must be null or writable.
-void *game_texture_replacement_image(int i, uint32_t max_side, uint32_t *w, uint32_t *h);
+void *game_texture_replacement_image(uint32_t id,
+                                     uint32_t max_side,
+                                     uint32_t *w,
+                                     uint32_t *h);
 
 // An image `game_texture_replacement_image` gave, given back. Any thread.
 void game_texture_replacement_free(void *pixels);

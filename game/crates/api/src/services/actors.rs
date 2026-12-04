@@ -137,6 +137,47 @@ struct Spawned {
     live: LiveKey,
 }
 
+/// Link's defeat while it is not taken: whose, the frames to its next hit, and the hits made.
+pub(crate) struct PlayerKill {
+    owner: ModId,
+    wait: u32,
+    hits: u32,
+}
+
+/// Frames between the hits of `player.kill`, and the most hits it makes.
+pub(crate) const PLAYER_KILL_EVERY: u32 = 10;
+pub(crate) const PLAYER_KILL_HITS: u32 = 12;
+
+/// What the repeat of `player.kill` does this frame: Link's life now (None: no Link), whether the game is in play,
+/// and the hold. `Some(true)`: hit again; `Some(false)`: wait; None: done (he fell, is gone, or the hits ran out).
+pub(crate) fn player_kill_next(life: Option<i32>, play: bool, k: &mut PlayerKill) -> Option<bool> {
+    match life {
+        None => return None,
+        Some(l) if l < 1 => return None,
+        _ => {}
+    }
+    k.wait = k.wait.saturating_sub(1);
+    if k.wait > 0 || !play {
+        // (outside play the hit waits, as the game takes none then)
+        return Some(false);
+    }
+    if k.hits >= PLAYER_KILL_HITS {
+        return None;
+    }
+    k.hits += 1;
+    k.wait = PLAYER_KILL_EVERY;
+    Some(true)
+}
+
+/// The deadly hit of `player.kill` on Link's actor: the most a hit may be, from himself (by his address: the core
+/// takes it only for Link, alive).
+fn player_kill_write(link: u64) -> ActorWrite {
+    let mut w = ActorWrite::new(WriteTarget::Address(link));
+    w.damage =
+        Some(Hit { amount: game_core::layout::actors::DAMAGE_MAX, source: game_core::actors::Handle::default() });
+    w
+}
+
 /// The actors service's state.
 #[derive(Default)]
 pub(crate) struct ActorsService {
@@ -147,6 +188,8 @@ pub(crate) struct ActorsService {
     answers: Vec<(ActorQuery, u64, Vec<ActorInfo>)>,
     answer_no: u64,
     queued: Vec<Queued>,
+    /// Link's defeat asked for (`player.kill`), given again until his life is 0.
+    pending_kill: Option<PlayerKill>,
     lights: Vec<(ModId, Handle)>,
     attachments: Vec<Attachment>,
     attach_told: u32,
@@ -307,6 +350,30 @@ impl Services {
         self.queue_write(main, cx.mod_id, "state.write", w)
     }
 
+    /// `player.kill`: Link's own defeat, a deadly hit from himself through the game's damage path, queued for his next
+    /// update and made again until his life is 0 (`player_kill_next`).
+    pub(crate) fn player_kill(&self, cx: &CallCx<'_>) -> ApiResult<bool> {
+        let main = cx.main()?;
+        let Some(link) = game_core::player::actor() else { return Ok(false) };
+        if self.game_mode() != GameMode::Play
+            || !game_core::actors::life_now(link).is_some_and(|l| l >= 1)
+            || !game_core::actors::features()
+                .contains(game_core::actors::Features::DAMAGE | game_core::actors::Features::LIFE)
+        {
+            return Ok(false);
+        }
+        if self.actors.borrow().pending_kill.is_some() {
+            // (one defeat at a time: the one asked for is still being made)
+            return Ok(true);
+        }
+        let taken = self.queue_write(main, cx.mod_id, "state.write", player_kill_write(link))?;
+        if taken {
+            self.actors.borrow_mut().pending_kill =
+                Some(PlayerKill { owner: cx.mod_id.clone(), wait: PLAYER_KILL_EVERY, hits: 1 });
+        }
+        Ok(taken)
+    }
+
     /// A write queued for the frame, merged into one queued before for the same actor by the same mod (never a hit).
     fn queue_write(&self, main: &MainThread, id: &ModId, perm: &'static str, w: ActorWrite) -> ApiResult<bool> {
         let mut s = self.actors.borrow_mut();
@@ -461,6 +528,7 @@ impl Services {
 
     /// After every update listener (and the flags' writes): the lights and the queued writes handed to the game.
     pub(crate) fn actor_writes_step(&mut self, main: &MainThread) {
+        self.player_kill_step();
         let lights = std::mem::take(&mut self.actors.get_mut().lights);
         for (id, h) in lights {
             if self.runs(&id) && self.holds_p(&id, Permission::ActorsWrite) {
@@ -500,10 +568,43 @@ impl Services {
         }
     }
 
+    /// The repeat of `player.kill`: its hit made again every [`PLAYER_KILL_EVERY`] frames while Link lives, up to [`PLAYER_KILL_HITS`].
+    fn player_kill_step(&mut self) {
+        let Some(owner) = self.actors.get_mut().pending_kill.as_ref().map(|k| k.owner.clone()) else { return };
+        if !self.runs(&owner) {
+            self.actors.get_mut().pending_kill = None;
+            return;
+        }
+        let link = game_core::player::actor();
+        let life = link.and_then(game_core::actors::life_now);
+        let play = self.game_mode() == GameMode::Play;
+        let s = self.actors.get_mut();
+        let Some(k) = s.pending_kill.as_mut() else { return };
+        match player_kill_next(life, play, k) {
+            Some(true) => {
+                if let Some(link) = link {
+                    s.queued.push(Queued { owner, perm: "state.write", w: player_kill_write(link) });
+                }
+            }
+            Some(false) => {}
+            None => {
+                if life.is_some_and(|l| l >= 1) {
+                    host_sys::log::warn(&format!(
+                        "mod runtime: {owner}: player.kill: Link did not fall after {PLAYER_KILL_HITS} hits (the game took none)"
+                    ));
+                }
+                s.pending_kill = None;
+            }
+        }
+    }
+
     /// A stopped mod's queued writes and lights dropped.
     pub(crate) fn actors_gone(&self, id: &ModId) {
         let mut s = self.actors.borrow_mut();
         s.queued.retain(|q| &q.owner != id);
+        if s.pending_kill.as_ref().is_some_and(|k| &k.owner == id) {
+            s.pending_kill = None;
+        }
         s.lights.retain(|(m, _)| m != id);
         s.spawn_asked.remove(id);
     }
@@ -1381,6 +1482,28 @@ impl ActorsApi for Services {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kill_is_hit_again_every_ten_frames_until_link_falls_and_waits_outside_play() {
+        let mut k = PlayerKill { owner: ModId::new("local/test"), wait: PLAYER_KILL_EVERY, hits: 1 };
+        // (the first hit was asked for at the call: nine frames wait, the tenth hits again)
+        for _ in 1..PLAYER_KILL_EVERY {
+            assert_eq!(player_kill_next(Some(4), true, &mut k), Some(false));
+        }
+        assert_eq!(player_kill_next(Some(4), true, &mut k), Some(true));
+        assert_eq!(k.hits, 2);
+        // outside play the hit waits, and is made once play is back
+        for _ in 0..30 {
+            assert_eq!(player_kill_next(Some(4), false, &mut k), Some(false));
+        }
+        assert_eq!(player_kill_next(Some(4), true, &mut k), Some(true));
+        // he fell, or he is gone: done
+        assert_eq!(player_kill_next(Some(0), true, &mut k), None);
+        assert_eq!(player_kill_next(None, true, &mut k), None);
+        // the hits run out
+        let mut k = PlayerKill { owner: ModId::new("local/test"), wait: 1, hits: PLAYER_KILL_HITS };
+        assert_eq!(player_kill_next(Some(4), true, &mut k), None);
+    }
 
     fn info(ty: &str, x: f64) -> ActorInfo {
         ActorInfo {

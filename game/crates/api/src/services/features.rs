@@ -184,6 +184,8 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "player.state.position" => player_has(game_core::player::field::POS),
         "player.state.velocity" => player_has(game_core::player::field::VEL),
         "player.state.life" => player_has(game_core::player::field::LIFE),
+        // (Link's defeat is the hit actors.damage makes, on his own actor)
+        "player.kill" => actors_have(Actors::DAMAGE | Actors::LIFE),
         "player.state.maxLife" => player_has(game_core::player::field::MAX_LIFE),
         "player.state.rupees" => player_has(game_core::player::field::RUPEES),
         "player.state.maxRupees" => player_has(game_core::player::field::WALLET),

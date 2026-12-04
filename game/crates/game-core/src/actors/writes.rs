@@ -496,17 +496,27 @@ impl WriteQueue {
         let Some(components) = ptr(address, layout::COMPONENTS) else { return false };
         let mut source = None;
         if let Some(hit) = w.damage {
-            // (a hit alone, in range, of a listed actor that can take one, from a live listed source)
-            let WriteTarget::Listed(h) = w.target else { return false };
+            // (a hit alone, in range, of a listed actor that can take one, from a live listed source; or Link's own
+            // defeat, `player.kill`: by his address, from himself, while his life is above 0)
             if what != WriteKinds::DAMAGE || !(1..=layout::DAMAGE_MAX).contains(&hit.amount) {
                 return false;
             }
-            let Some(src) = list.find(hit.source) else { return false };
-            let Some(src_components) = ptr(src.address, layout::COMPONENTS) else { return false };
-            if !list.can_write(h, WriteKinds::DAMAGE, features) {
-                return false;
+            match w.target {
+                WriteTarget::Listed(h) => {
+                    let Some(src) = list.find(hit.source) else { return false };
+                    let Some(src_components) = ptr(src.address, layout::COMPONENTS) else { return false };
+                    if !list.can_write(h, WriteKinds::DAMAGE, features) {
+                        return false;
+                    }
+                    source = Some((src.address, src_components));
+                }
+                WriteTarget::Address(a) => {
+                    if !link_can_fall(a, features) {
+                        return false;
+                    }
+                    source = Some((address, components));
+                }
             }
-            source = Some((src.address, src_components));
         }
         let life = ptr(components, layout::LIFE_COMPONENT).unwrap_or(0);
         let mergeable = |i: usize, p: &Pending| {
@@ -674,6 +684,14 @@ fn make(g: &mut GuestCtx<'_>, e: &WriteEntry, actor: u64) -> bool {
         ok = write_damage(g, e);
     }
     ok
+}
+
+/// Whether `address` is Link now and can take his own defeat (`player.kill`): the hits and life read in this build, and
+/// his life above 0 (a defeated Link is the game's).
+fn link_can_fall(address: u64, features: Features) -> bool {
+    features.contains(Features::DAMAGE | Features::LIFE)
+        && crate::player::actor() == Some(address)
+        && crate::actors::life_now(address).is_some_and(|l| l >= 1)
 }
 
 /// The life, held to the maximum now, with a compare-and-swap as the game's own writes of it.

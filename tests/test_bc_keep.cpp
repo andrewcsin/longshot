@@ -61,6 +61,23 @@ int main() {
     k.clear(dropped);
     expect(k.size() == 0 && k.bytes() == 0 && dropped.size() == 2, "clear gives every copy back");
 
+    // (the bytes a present copies: none unless the switch is set; each present starts from nothing)
+    expect(bc_keep::present_bytes(nullptr) == 0 && bc_keep::present_bytes("") == 0, "budget unset: no limit");
+    expect(bc_keep::present_bytes("8") == 8 * MB, "RX_VK_BC_KEEP_PRESENT_MB=8: 8 MB");
+    bc_keep::PresentBudget p;
+    expect(p.fits(1, 100 * MB), "no budget: anything fits");
+    p.set(8 * MB);
+    expect(p.fits(2, 5 * MB), "present 2: 5 MB of 8 fits");
+    p.spend(5 * MB);
+    expect(p.fits(2, 3 * MB), "present 2: 3 MB more, exactly 8, fits");
+    expect(!p.fits(2, 3 * MB + 1), "present 2: a byte more does not");
+    p.spend(3 * MB);
+    expect(!p.fits(2, 1), "present 2: full");
+    expect(p.fits(3, 8 * MB), "present 3 starts from nothing");
+    expect(!p.fits(3, 9 * MB), "one image over the whole budget is never kept");
+    p.spend(MB);
+    expect(p.presents_copying() == 2 && p.most_bytes() == 8 * MB, "two presents copied, 8 MB at most");
+
     if (failures) return 1;
     std::printf("bc_keep: all checks passed\n");
     return 0;

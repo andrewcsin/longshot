@@ -3,6 +3,7 @@
 // it takes that copy back by a GPU copy instead of a decode and a BC encode. Only cards that evict pay anything: nothing is
 // kept before an eviction. Off unless RX_VK_BC_KEEP_MB is set (the memory kept at most; auto: the default size below): no
 // gain where measured, a few more slow frames at the evictions (the PR's Measurements), so for testers on smaller cards.
+// RX_VK_BC_KEEP_PRESENT_MB caps the bytes one present copies (PresentBudget).
 // tests/test_bc_keep.py
 #pragma once
 #include "astc_reuse.h"
@@ -33,6 +34,35 @@ inline uint64_t cap_bytes(const char* env, bool integrated, uint64_t ram) {
 inline uint64_t level_bytes(uint32_t w, uint32_t h, uint32_t layers) {
     return (uint64_t)((w + 3) / 4) * ((h + 3) / 4) * 16 * layers;
 }
+
+/// The bytes one present may copy at most (RX_VK_BC_KEEP_PRESENT_MB, its MB): unset or 0, no limit
+inline uint64_t present_bytes(const char* env) {
+    return env && *env ? (uint64_t)std::strtoull(env, nullptr, 10) << 20 : 0;
+}
+
+/// One present's copies: one fits while that present's copies stay within the budget (0: no limit), a new present starting
+/// from nothing; an evicted image that does not fit is not kept. Also what was copied: the presents that copied anything,
+/// the most one present copied
+class PresentBudget {
+public:
+    void set(uint64_t bytes) { budget = bytes; }
+    /// Whether `bytes` more fit in present `present`'s budget
+    bool fits(uint64_t present, uint64_t bytes) {
+        if (present != at) at = present, spent = 0;
+        return !budget || spent + bytes <= budget;
+    }
+    /// `bytes` copied in the present fits() saw last
+    void spend(uint64_t bytes) {
+        if (!spent && bytes) presents++;
+        spent += bytes;
+        most = std::max(most, spent);
+    }
+    uint64_t presents_copying() const { return presents; }
+    uint64_t most_bytes() const { return most; }
+
+private:
+    uint64_t budget = 0, at = 0, spent = 0, presents = 0, most = 0;
+};
 
 /// The kept copies, least recently used first out. T: what a copy is (its buffer); a copy dropped to make room, or by clear,
 /// goes to the caller, who destroys it once the GPU is done with it

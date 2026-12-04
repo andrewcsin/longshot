@@ -3288,8 +3288,9 @@ struct KeptBc {
 std::mutex keep_mu;
 bc_keep::Kept<KeptBc> kept_bc;   // (keep_mu)
 std::vector<KeptBc> keep_dead;   // (keep_mu: dropped, destroyed once the GPU is past their value)
+bc_keep::PresentBudget keep_budget;   // (keep_mu)
 std::atomic<int64_t> st_kept{0}, st_kept_bytes{0}, st_kept_taken{0}, st_kept_taken_bytes{0}, st_kept_missed{0},
-    st_kept_failed{0};
+    st_kept_failed{0}, st_kept_over_budget{0}, st_keep_ns{0}, st_keep_ns_most{0};
 uint64_t system_ram_bytes();   // (below)
 uint64_t keep_cap() {
     static const uint64_t cap = [] {
@@ -3325,13 +3326,31 @@ std::vector<VkBufferImageCopy> keep_regions(const Texture& t, uint64_t& total) {
 /// barrier recorded by the first), its end waiting for the copy. Nothing when it is not one to keep or already kept
 void keep_store(Texture& t, VkCommandBuffer& cmd) {
     if (!t.uploaded || !keep_shape(t) || !keep_cap()) return;
+    struct Timed {   // (the CPU time it takes, each call it gets this far)
+        const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        ~Timed() {
+            const int64_t ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+            st_keep_ns += ns;
+            int64_t most = st_keep_ns_most.load();
+            while (ns > most && !st_keep_ns_most.compare_exchange_weak(most, ns)) {}
+        }
+    } timed;
     uint64_t total = 0;
     const std::vector<VkBufferImageCopy> regions = keep_regions(t, total);
     const astc_reuse::Shape shape = reuse_shape(t);
     {
         std::lock_guard lk(keep_mu);
-        if (!kept_bc.cap_bytes()) kept_bc.set_cap(keep_cap());
+        if (!kept_bc.cap_bytes()) {
+            kept_bc.set_cap(keep_cap());
+            const uint64_t per_present = bc_keep::present_bytes(getenv("RX_VK_BC_KEEP_PRESENT_MB"));
+            keep_budget.set(per_present);
+            if (per_present) logf("vk: BC images kept: %llu MB copied a present at most (RX_VK_BC_KEEP_PRESENT_MB)", (unsigned long long)(per_present >> 20));
+        }
         if (!kept_bc.wanted(t.blocks_hash, shape, total)) return;
+        if (!keep_budget.fits(frame_no, total)) {
+            st_kept_over_budget++;
+            return;
+        }
     }
     KeptBc k;
     if (!create_buffer_cached(total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, k.buffer,
@@ -3353,6 +3372,7 @@ void keep_store(Texture& t, VkCommandBuffer& cmd) {
     {
         std::lock_guard lk(keep_mu);
         kept_bc.put(t.blocks_hash, shape, total, k, dropped);
+        keep_budget.spend(total);
         keep_dead.insert(keep_dead.end(), dropped.begin(), dropped.end());
     }
     const int64_t n = ++st_kept;
@@ -7966,6 +7986,10 @@ void texture_frame(uint64_t completed) {
                  (long long)(st_kept_bytes.load() >> 20), (long long)st_kept_taken.load(),
                  (long long)(st_kept_taken_bytes.load() >> 20), (long long)st_kept_missed.load(), (long long)st_kept_failed.load(),
                  kept_bc.size(), (unsigned long long)(kept_bc.bytes() >> 20), (unsigned long long)(kept_bc.cap_bytes() >> 20));
+            logf("vk: BC images kept, the copies: %llu presents copied (%llu MB at most in one), %lld left over the present's "
+                 "budget; keeping took %lld ms of CPU (%lld us at most once)", (unsigned long long)keep_budget.presents_copying(),
+                 (unsigned long long)(keep_budget.most_bytes() >> 20), (long long)st_kept_over_budget.load(),
+                 (long long)(st_keep_ns.load() / 1000000), (long long)(st_keep_ns_most.load() / 1000));
         }
         for (size_t i = 0; i < big.size() && i < 8; i++)
             logf("vk:   %llu MB: %#llx %ux%ux%u x%u levels %u NVN %#x%s%s, last used %llu presents ago",

@@ -304,13 +304,16 @@ pub struct Shadows {
     shared: Arc<Shared>,
     /// The renderer's hooks made for the settings ([`draw::requests`]).
     hooks: Vec<Handle>,
+    /// The memory tier the size was last resolved for ([`memory_tier`]): Auto's size is resolved again when the
+    /// renderer's moves.
+    tier: Option<Tier>,
 }
 
 impl Shadows {
     /// The mod, not started.
     #[must_use]
     pub fn new() -> Self {
-        Self { shared: Arc::new(Shared::new()), hooks: Vec::new() }
+        Self { shared: Arc::new(Shared::new()), hooks: Vec::new(), tier: None }
     }
 
     fn draw_settings(cx: &mut ModCx<'_>) -> ApiResult<draw::DrawSettings> {
@@ -372,12 +375,14 @@ impl Shadows {
         (Shared::with_switches(res, want), lines.collect())
     }
 
-    fn read_settings(&self, cx: &mut ModCx<'_>) -> ApiResult<()> {
+    fn read_settings(&mut self, cx: &mut ModCx<'_>) -> ApiResult<()> {
         let int = |v: SettingValue| match v {
             SettingValue::Int(i) => i,
             _ => 0,
         };
-        let res = resolution_with(int(cx.settings().get(RESOLUTION)?), memory_tier(), recipe_level());
+        // (the tier taken first: a setting that cannot be read is not asked again at each frame)
+        self.tier = memory_tier();
+        let res = resolution_with(int(cx.settings().get(RESOLUTION)?), self.tier, recipe_level());
         let mode = fit_mode(int(cx.settings().get(STEADY)?));
         self.shared.set(res, mode);
         Ok(())
@@ -424,6 +429,12 @@ impl Mod for Shadows {
     fn frame(&mut self, cx: &mut ModCx<'_>) {
         for line in self.shared.take_notes() {
             cx.api.log(api::services::LogLevel::Info, &line);
+        }
+        // (Auto's size follows the renderer's memory tier, which moves with no change of the row: a Quality preset
+        // chosen while the row is already on Auto, or the renderer's first status after the start. A setting that
+        // cannot be read keeps the values before)
+        if memory_tier() != self.tier {
+            let _ = self.read_settings(cx);
         }
     }
 
@@ -568,6 +579,30 @@ mod tests {
         let mut cx = services.cx(&main, &id, Grants::default());
         let mut m = Shadows::new();
         assert!(matches!(m.start(&mut cx), Err(ModError::Api(_))));
+    }
+
+    /// Shadow resolution on Auto, unchanged, while the renderer's memory tier moves (no status yet, then a Quality
+    /// preset chosen and another): each frame after a move draws at the new tier's size. (The rows read as the start
+    /// reads them; its site handlers are not this test's.)
+    #[test]
+    fn auto_follows_the_renderers_tier_without_a_change_of_the_row() {
+        use host_sys::settings_link::{LsRendererStatus, fake_set};
+        fake::reset();
+        fake_set(None, None);
+        let main = MainThread::for_tests();
+        let mut services = Services::for_tests(Arc::new(MemDisk::new()));
+        let ver = api::manifest::Version::new(1, 0, 0);
+        services.settings.get_mut().declare_native(ID, ver, &manifest().settings);
+        let id = ModId::new(ID);
+        let mut m = Shadows::new();
+        m.read_settings(&mut services.cx(&main, &id, Grants::default())).expect("its rows read");
+        assert_eq!(m.shared.res(), ShadowRes::High, "no tier yet: the middle");
+        for (tier, want) in [(7, ShadowRes::Highest), (1, ShadowRes::Low), (4, ShadowRes::Game), (5, ShadowRes::High)] {
+            fake_set(None, Some(LsRendererStatus { memory_tier: tier, ..LsRendererStatus::default() }));
+            m.frame(&mut services.cx(&main, &id, Grants::default()));
+            assert_eq!(m.shared.res(), want, "tier {tier}");
+        }
+        fake_set(None, None);
     }
 
     #[test]

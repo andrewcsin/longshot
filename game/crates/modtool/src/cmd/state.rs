@@ -271,10 +271,12 @@ pub(crate) fn installed_document(cx: &BuilderCx<'_>, profile: Option<PathBuf>, e
         for k in ["sha256", "source", "pinned", "update", "path"] {
             v[k] = entry.map_or(Value::Null, |e| e[k].clone());
         }
-        // (a mod of the emulators' layout with code has no whole-mod hash: an allow names its code's, which is what
-        // `profile::plain_mod` checks)
-        if v["sha256"].is_null() && v["kind"] == "files" && v["code_hash"].is_string() {
-            v["sha256"] = v["code_hash"].clone();
+        // (a mod of the emulators' layout with code is trusted by its code alone: an allow names that hash, bare as
+        // any mod's, which is what `profile::plain_mod` checks)
+        if v["kind"] == "files"
+            && let Some(hash) = v["code_hash"].as_str()
+        {
+            v["sha256"] = hash.trim_start_matches("sha256:").into();
         }
     }
     let listed: Vec<Value> = mods.iter().map(|v| v["id"].clone()).collect();

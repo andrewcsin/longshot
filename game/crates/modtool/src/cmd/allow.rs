@@ -119,7 +119,7 @@ mod tests {
     }
 
     /// A mod of the emulators' layout with code is trusted by its folder, with no mod.toml and no entry: the hash a
-    /// launcher names is its code's.
+    /// launcher names is its code's, in bare hex.
     #[test]
     fn an_emulator_mods_code_is_trusted_as_it_is() {
         let s = Scratch::new("allow-plain");
@@ -129,7 +129,8 @@ mod tests {
         let hash = api::loader::code_hash(&[("exefs/a.ips".into(), b"PATCHEOF".to_vec())]);
         let (r, _) = b.run(&["allow", "local/My Mod", "--yes", "--sha256", "sha256:0"]);
         assert!(matches!(&r, Err(crate::Error::Op(e)) if e.code == "content_changed"));
-        let (r, text) = b.run(&["allow", "local/My Mod", "--yes", "--sha256", &hash]);
+        let shown = hash.trim_start_matches("sha256:");
+        let (r, text) = b.run(&["allow", "local/My Mod", "--yes", "--sha256", shown]);
         assert!(r.is_ok(), "{text}");
         let found = code_mods::find(s.path(), None);
         let t = crate::profile::Trust::read(s.path()).expect("trust");

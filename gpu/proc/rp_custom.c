@@ -278,14 +278,20 @@ static int quick_here(uint64_t gpu, uint64_t size) {
     if (why < 0) return 1;
     if (!(__atomic_fetch_or(&told, 1u << why, __ATOMIC_RELAXED) & (1u << why))) {
         char line[200];
-        snprintf(line, sizeof line, "rp: invalidate_quick %#llx +%#llx asks the renderer: %s (once a reason)",
+        snprintf(line, sizeof line, "rp: invalidate_quick %#llx +%#llx goes the slow way: %s (once a reason)",
                  (unsigned long long)gpu, (unsigned long long)size, why_text[why]);
         rpx_log_fn(line);
     }
     return 0;
 }
+/* 1 kept; 0 not, said here when the game's view is enough: its marks only grow and its texture pages are as new as the
+   renderer's (the game's texture_created and _released reach the renderer after it counts them), so whatever it sees
+   there the renderer sees too, and the answer is the slow way. Asked only with the marks not published, or no guest
+   address for the range (there the renderer may know better) */
 int rpw_nvn_invalidate_quick(uint64_t gpu, uint64_t size) {
-    return quick_here(gpu, size) ? 1 : rpx_nvn_invalidate_quick(gpu, size);
+    if (quick_here(gpu, size)) return 1;
+    const int why = quick_why(gpu, size);
+    return why == RPQ_OFF || why == RPQ_NO_GUEST ? rpx_nvn_invalidate_quick(gpu, size) : 0;
 }
 void rpw_nvn_texture_created(const nvn_tex *t) {
     tp_add(t, +1);
@@ -296,6 +302,9 @@ void rpw_nvn_texture_released(const nvn_tex *t) {
     rpx_nvn_texture_released(t);
 }
 
+void rp_game_note_text(void) {
+    if (g_state) __atomic_add_fetch(&g_state->text_seq, 1, __ATOMIC_RELEASE);
+}
 void rp_game_note_key(unsigned key, int bits) {
     if (g_state && key < 256) __atomic_fetch_or(&g_state->key_press[key], (uint8_t)bits, __ATOMIC_RELEASE);
 }
@@ -753,6 +762,26 @@ int rpw_renderer_status(LsRendererStatus *out) {
     return rpx_renderer_status(out);
 }
 
+int rpw_startup_view(LsStartupView *out) {
+    LsStartupView c;
+    int r = 0;
+    if (out && pub_read(4, RP_PUB_VIEW, &c, sizeof c, &g_state->view_ret, &r) && c.size == sizeof c &&
+        c.layout == LS_CAPS_LAYOUT) {
+        c.version[sizeof c.version - 1] = c.run_name[sizeof c.run_name - 1] = c.step[sizeof c.step - 1] = 0;
+        c.title[sizeof c.title - 1] = c.pct[sizeof c.pct - 1] = c.left[sizeof c.left - 1] = 0;
+        c.right[sizeof c.right - 1] = c.hint[sizeof c.hint - 1] = c.menu_lang[sizeof c.menu_lang - 1] = 0;
+        *out = c;
+        return r;
+    }
+    return rpx_startup_view(out);
+}
+void rpw_jitter_sample(MkwVkJitter *out) {
+    static const int64_t none = 0;
+    int r = 0;
+    if (out && pub_read(8, RP_PUB_JITTER, out, sizeof *out, &none, &r)) return;
+    rpx_jitter_sample(out);
+}
+
 /* ---- what the renderer reads each present, published before the present (rp_state present_seq) ---- */
 static uint64_t list_key(const void *l, uint64_t generation) { return l ? generation + 1 : 0; }
 void rpw_nvn_present(const nvn_tex *t, const int crop[4]) {
@@ -765,6 +794,9 @@ void rpw_nvn_present(const nvn_tex *t, const int crop[4]) {
         const GamePassList *pp = rp_g_host->game_post_passes ? rp_g_host->game_post_passes() : NULL;
         const GameWorldList *wd = rp_g_host->game_world_draws ? rp_g_host->game_world_draws() : NULL;
         const GameProgramHookList *ph = rp_g_host->game_program_hooks ? rp_g_host->game_program_hooks() : NULL;
+        uint32_t mp = 0;
+        uint64_t mc = 0;
+        if (rp_g_host->mods_state) rp_g_host->mods_state(&mp, &mc);
         static uint64_t seq;   /* (the presenting thread's: one present at a time) */
         __atomic_store_n(&g_state->present_seq, (seq + 1) | 1, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_RELEASE);
@@ -774,6 +806,8 @@ void rpw_nvn_present(const nvn_tex *t, const int crop[4]) {
         __atomic_store_n(&g_state->list_gen[0], list_key(pp, pp ? pp->generation : 0), __ATOMIC_RELAXED);
         __atomic_store_n(&g_state->list_gen[1], list_key(wd, wd ? wd->generation : 0), __ATOMIC_RELAXED);
         __atomic_store_n(&g_state->list_gen[2], list_key(ph, ph ? ph->generation : 0), __ATOMIC_RELAXED);
+        __atomic_store_n(&g_state->mods_prompt, (uint64_t)mp, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_state->mods_changed, mc, __ATOMIC_RELAXED);
         seq += 2;
         __atomic_store_n(&g_state->present_seq, seq | 2, __ATOMIC_RELEASE);   /* (bit 1: published at least once) */
     }
@@ -931,20 +965,67 @@ int rpw_prompts_live(void) {
     static held_value k;
     return kept_int(&k, rpx_prompts_live);
 }
+static int present_mods(uint64_t *prompt, uint64_t *changed);
+/* (host/nn_hid.c keyboard_counts: the mouse's buttons always count; every other key the same policy, kept once for all) */
 int rpw_keyboard_counts(int key) {
-    static held_value k[512];
-    if (key < 0 || key >= 512) return rpx_keyboard_counts(key);
+    if (key >= 0x01 && key <= 0x06 && key != 0x03) return 1;
+    static held_value k;
     const int64_t now = mono_ns();
     KEEP_LOCK();
-    const int fresh = kept_fresh(&k[key], now);
-    const int v = (int)k[key].v[0];
+    const int fresh = kept_fresh(&k, now);
+    const int v = (int)k.v[0];
     KEEP_UNLOCK();
     if (fresh) return v;
     const int r = rpx_keyboard_counts(key);
     KEEP_LOCK();
-    k[key] = (held_value){now, {r, 0, 0}};
+    k = (held_value){now, {r, 0, 0}};
     KEEP_UNLOCK();
     return r;
+}
+/* take_text with no field focused, again, and nothing typed or composed since: nothing to take, nothing to clear */
+int rpw_take_text(int focus, uint32_t *out, int max) {
+    static int last = -1;
+    static uint64_t seen = ~0ull;
+    const uint64_t now = r_state ? __atomic_load_n(&r_state->text_seq, __ATOMIC_ACQUIRE) : ~0ull;
+    KEEP_LOCK();
+    const int skip = r_state && focus == HOS_TEXT_OFF && last == HOS_TEXT_OFF && now == seen;
+    KEEP_UNLOCK();
+    if (skip) return 0;
+    const int n = rpx_take_text(focus, out, max);
+    KEEP_LOCK();
+    last = focus, seen = now;
+    KEEP_UNLOCK();
+    return n;
+}
+/* mic_test while no test runs: the same answer for 50 ms (the gain the same) */
+int rpw_mic_test(int enabled, int gain, int *levels) {
+    static held_value k;
+    const int64_t now = mono_ns();
+    if (!enabled) {
+        KEEP_LOCK();
+        const int fresh = kept_fresh(&k, now) && k.v[1] == gain;
+        const int v = (int)k.v[0];
+        KEEP_UNLOCK();
+        if (fresh) {
+            if (levels) levels[0] = levels[1] = 0;
+            return v;
+        }
+    }
+    const int r = rpx_mic_test(enabled, gain, levels);
+    KEEP_LOCK();
+    k = enabled ? (held_value){0, {0, 0, 0}} : (held_value){now, {r, gain, 0}};
+    KEEP_UNLOCK();
+    return r;
+}
+/* mods_state: as the game published it before the present */
+void rpw_mods_state(uint32_t *prompt, uint64_t *changed) {
+    uint64_t p = 0, c = 0;
+    if (present_mods(&p, &c)) {
+        if (prompt) *prompt = (uint32_t)p;
+        if (changed) *changed = c;
+        return;
+    }
+    rpx_mods_state(prompt, changed);
 }
 /* bindings: held_value by (set, button, slot); a rebind made here forgets them all */
 #define BINDS 128
@@ -1295,13 +1376,18 @@ void rp_window_host(MkwVkHost *h) __attribute__((weak));
 static void publish_pub(int caps_too) {
     if (!r_state || !r_arena || !r_inited || !rp_r_vk || !__atomic_load_n(&r_started, __ATOMIC_ACQUIRE)) return;
     const uint64_t want = __atomic_load_n(&r_state->pub_want, __ATOMIC_ACQUIRE);
-    if (!(want & 3) || (!(want & 2) && !caps_too)) return;
+    if (!(want & 15) || (!(want & 14) && !caps_too)) return;
     static LsCapabilities caps;   /* (the publisher's thread alone) */
     static LsRendererStatus status;
-    int cr = 0, sr = 0;
+    static LsStartupView view;
+    static MkwVkJitter jit;
+    int cr = 0, sr = 0, vr = 0;
     const int do_caps = (want & 1) && caps_too && rp_r_vk->capabilities, do_status = (want & 2) && rp_r_vk->renderer_status;
+    const int do_view = (want & 4) && rp_r_vk->startup_view, do_jit = (want & 8) && rp_r_vk->jitter_sample;
     if (do_caps) memset(&caps, 0, sizeof caps), cr = rp_r_vk->capabilities(&caps);
     if (do_status) memset(&status, 0, sizeof status), sr = rp_r_vk->renderer_status(&status);
+    if (do_view) memset(&view, 0, sizeof view), vr = rp_r_vk->startup_view(&view);
+    if (do_jit) memset(&jit, 0, sizeof jit), rp_r_vk->jitter_sample(&jit);
     uint8_t *pub = (uint8_t *)r_arena + RP_PUB_OFF;
     const uint64_t seq = __atomic_load_n(&r_state->pub_seq, __ATOMIC_RELAXED);
     __atomic_store_n(&r_state->pub_seq, seq | 1, __ATOMIC_RELAXED);
@@ -1310,9 +1396,12 @@ static void publish_pub(int caps_too) {
     if (do_status)
         memcpy(pub + RP_PUB_STATUS, &status, sizeof status),
             __atomic_store_n(&r_state->status_ret, (int64_t)sr, __ATOMIC_RELAXED);
-    /* (a value once published stays: bit 2 capabilities there, bit 3 renderer_status, beside the count from 16 up) */
-    const uint64_t has = (seq & 12) | (do_caps ? 4 : 0) | (do_status ? 8 : 0);
-    __atomic_store_n(&r_state->pub_seq, ((seq >> 4) + 1) << 4 | has, __ATOMIC_RELEASE);
+    if (do_view) memcpy(pub + RP_PUB_VIEW, &view, sizeof view), __atomic_store_n(&r_state->view_ret, (int64_t)vr, __ATOMIC_RELAXED);
+    if (do_jit) memcpy(pub + RP_PUB_JITTER, &jit, sizeof jit);
+    /* (a value once published stays: bits 2 to 5 capabilities, renderer_status, startup_view, jitter_sample there, beside
+       the count from 256 up) */
+    const uint64_t has = (seq & 60) | (do_caps ? 4 : 0) | (do_status ? 8 : 0) | (do_view ? 16 : 0) | (do_jit ? 32 : 0);
+    __atomic_store_n(&r_state->pub_seq, ((seq >> 8) + 1) << 8 | has, __ATOMIC_RELEASE);
 }
 
 /* the real renderer's table, its start wrapped to say when the counters may be published */
@@ -1594,6 +1683,18 @@ static int present_read(int64_t slept[2], int64_t mt[4], int64_t *mt_ret, uint64
         if (mt) for (int k = 0; k < 4; k++) mt[k] = __atomic_load_n(&r_state->mt[k], __ATOMIC_RELAXED);
         if (mt_ret) *mt_ret = __atomic_load_n(&r_state->mt_ret, __ATOMIC_RELAXED);
         if (gen) for (int k = 0; k < 3; k++) gen[k] = __atomic_load_n(&r_state->list_gen[k], __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&r_state->present_seq, __ATOMIC_RELAXED) == s1) return 1;
+    }
+    return 0;
+}
+static int present_mods(uint64_t *prompt, uint64_t *changed) {
+    for (int i = 0; r_state && i < 4; i++) {
+        const uint64_t s1 = __atomic_load_n(&r_state->present_seq, __ATOMIC_ACQUIRE);
+        if (!(s1 & 2)) return 0;
+        if (s1 & 1) continue;
+        *prompt = __atomic_load_n(&r_state->mods_prompt, __ATOMIC_RELAXED);
+        *changed = __atomic_load_n(&r_state->mods_changed, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         if (__atomic_load_n(&r_state->present_seq, __ATOMIC_RELAXED) == s1) return 1;
     }

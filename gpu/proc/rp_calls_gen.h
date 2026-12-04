@@ -11,7 +11,7 @@ extern "C" {
 #endif
 
 /* both sides put it in the control arena: two builds whose calls differ refuse each other */
-#define RP_CALLS_HASH 0x5107f77fb414e6f7ull
+#define RP_CALLS_HASH 0xeadb1e13c3882fbfull
 
 /* the ops the renderer serves: the game's calls (RP_OP_INIT: mkwvk_init with the start information; then the members of MkwVkRenderer, in its order) */
 enum {
@@ -263,6 +263,7 @@ int rpd_nvn_read_texels(void *user, rp_rd *in, rp_wr *out, int run);
 void rpg_nvn_write_texels(const nvn_tex *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, const uint8_t *src, uint64_t row_pitch, uint64_t image_pitch);
 int rpd_nvn_write_texels(void *user, rp_rd *in, rp_wr *out, int run);
 void rpw_nvn_texture_created(const nvn_tex *t);
+void rpw_jitter_sample(MkwVkJitter *out);
 int rpg_shot(const char *path, int64_t after, void (*done)(void *ctx, int64_t present, int ok), void *ctx);
 int rpd_shot(void *user, rp_rd *in, rp_wr *out, int run);
 int rpw_nvn_invalidate_quick(uint64_t gpu, uint64_t size);
@@ -270,6 +271,7 @@ int rpg_output_trial_publish(uint64_t serial, void (*apply)(void *state, uint64_
 int rpd_output_trial_publish(void *user, rp_rd *in, rp_wr *out, int run);
 int rpw_capabilities(LsCapabilities *out);
 int rpw_renderer_status(LsRendererStatus *out);
+int rpw_startup_view(LsStartupView *out);
 int rpg_shot_full(const char *path, void (*done)(void *ctx, int64_t present, int ok), void *ctx);
 int rpd_shot_full(void *user, rp_rd *in, rp_wr *out, int run);
 uint8_t * rpr_guest_base(void);
@@ -297,8 +299,11 @@ const char * rpw_mic_name(int index);
 void rpw_slept_ns(int64_t out[2]);
 int rpw_prompts_live(void);
 int rpw_screen_size(int *width, int *height);
+int rpw_take_text(int focus, uint32_t *out, int max);
+int rpw_mic_test(int enabled, int gain, int *levels);
 int rpw_main_thread_times(int64_t out[4]);
 int rpw_ab_frame(int64_t from_ns, int64_t to_ns);
+void rpw_mods_state(uint32_t *prompt, uint64_t *changed);
 int rpr_ab_value(const char *name, int normal);
 int rpd_ab_value(void *user, rp_rd *in, rp_wr *out, int run);
 uintptr_t rpr_vulkan_loader_proc(void);

@@ -99,6 +99,11 @@ typedef struct rp_state {
     uint64_t present_seq, mt_want;
     int64_t slept[2], mt[4], mt_ret;
     uint64_t list_gen[3];
+    /* game: MkwVkHost.mods_state's two values, with the present's (present_seq); text_seq moves on with each character or
+       composition the window's thread hands the game (the renderer's take_text skips a repeated "no field" while it
+       stays). renderer: startup_view's answer, published as the rest (pub_seq, pub_want bit 2; jitter_sample bit 3) */
+    uint64_t mods_prompt, mods_changed, text_seq;
+    int64_t view_ret;
 } rp_state;
 
 #define RP_STATE_OFF RP_PAGE
@@ -117,6 +122,8 @@ typedef struct rp_state {
 #define RP_PUB_OFF (RP_QMARKS_OFF + 3 * RP_QMARK_BYTES)
 #define RP_PUB_BYTES ((size_t)1 << 16)
 #define RP_PUB_STATUS ((size_t)40960)
+#define RP_PUB_VIEW ((size_t)45056)
+#define RP_PUB_JITTER ((size_t)49152)
 #define RP_ARENA_SIZE (RP_PUB_OFF + RP_PUB_BYTES)
 
 _Static_assert(sizeof(rp_slot) == 128, "a slot is two cache lines");
@@ -144,6 +151,8 @@ static inline uint64_t rp_layout_hash(void) {
         offsetof(rp_state, status_ret), offsetof(rp_state, present_seq), offsetof(rp_state, mt_want),
         offsetof(rp_state, slept), offsetof(rp_state, mt), offsetof(rp_state, mt_ret), offsetof(rp_state, list_gen),
         RP_PUB_OFF, RP_PUB_BYTES, RP_PUB_STATUS,
+        offsetof(rp_state, mods_prompt), offsetof(rp_state, mods_changed), offsetof(rp_state, text_seq),
+        offsetof(rp_state, view_ret), RP_PUB_VIEW, RP_PUB_JITTER,
     };
     uint64_t h = 0xcbf29ce484222325ull;
     for (size_t i = 0; i < sizeof v / sizeof v[0]; i++)

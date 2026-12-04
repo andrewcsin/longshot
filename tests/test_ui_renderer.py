@@ -219,8 +219,10 @@ def check_popouts(c):
            and "window_state()[0]" in w32 and "window_state()[4]" in w32)
     turn = block(sdl, "static void popouts_turn(void) {")
     shown = turn[turn.find("if (p->fresh && p->pix) {"):turn.find("ReleaseSRWLockExclusive(&pop_lock);", turn.find("if (p->fresh && p->pix) {"))]
-    c.true("host/posix/display_sdl.c: a picture is marked shown only once its copy was made (no copy: still fresh)",
-           0 <= shown.find("if (pix) {") < shown.find("p->fresh = 0;") and shown.find("if (pix) {") < shown.find("p->shown = 1;"))
+    c.true("host/posix/display_sdl.c: a picture is taken by swapping buffers, no allocation or copy per picture",
+           "p->spare = p->pix" in shown and "p->fresh = 0;" in shown and "p->shown = 1;" in shown
+           and "malloc" not in shown and "memcpy" not in shown)
+    c.true("host/posix/display_sdl.c: a closed pop-out frees both its buffers", "free(p->pix), free(p->spare);" in turn)
     win =(ROOT / "host/display.c").read_text(encoding="utf-8")
     proc = block(win, "static LRESULT CALLBACK pop_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {")
     c.true("host/display.c: a pop-out window's close hides it and tells UI, never ends the game",

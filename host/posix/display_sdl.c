@@ -630,6 +630,8 @@ typedef struct Pop {
     uint8_t *pix;
     uint32_t pw, ph, pcap;
     int fresh;
+    uint8_t *spare;   /* (this thread's: the picture it blits, swapped with pix when a newer one came) */
+    uint32_t scap;
 } Pop;
 static Pop pops[POP_MAX];
 static SRWLOCK pop_lock = SRWLOCK_INIT;
@@ -834,7 +836,7 @@ static void popouts_turn(void) {
         int make = sync && p->made && !p->w && !p->failed;
         if (sync && !p->made && p->w) {
             gone = p->w;
-            free(p->pix);
+            free(p->pix), free(p->spare);
             memset(p, 0, sizeof *p);
             pop_focus_publish();
         }
@@ -889,13 +891,13 @@ static void popouts_turn(void) {
         uw = (int)(p->size[0] * k + 0.5f), uh = (int)(p->size[1] * k + 0.5f);
         if (uw > 0 && uh > 0 && (uw != p->units_w || uh != p->units_h)) p->units_w = uw, p->units_h = uh, resize = 1;
         if (!p->titled) strcpy(title, p->title), p->titled = 1, retitle = 1;
-        if (p->fresh && p->pix) {   /* (copied out: the blit runs without the lock; no copy: still fresh, tried next turn) */
-            pix = (uint8_t *)malloc((size_t)p->pw * p->ph * 4);
-            if (pix) {
-                memcpy(pix, p->pix, (size_t)p->pw * p->ph * 4), pw = p->pw, ph = p->ph;
-                p->fresh = 0;
-                first = !p->shown, p->shown = 1;
-            }
+        if (p->fresh && p->pix) {   /* (swapped out, no copy: the blit runs without the lock on this thread's buffer) */
+            uint8_t *const t = p->spare;
+            const uint32_t tcap = p->scap;
+            p->spare = p->pix, p->scap = p->pcap, p->pix = t, p->pcap = tcap;
+            pix = p->spare, pw = p->pw, ph = p->ph;
+            p->fresh = 0;
+            first = !p->shown, p->shown = 1;
         }
         ReleaseSRWLockExclusive(&pop_lock);
         if (resize) hos_sdl_set_window_size(w, uw, uh);
@@ -903,7 +905,6 @@ static void popouts_turn(void) {
         if (pix) {
             if (first) hos_sdl_show_window(w);
             hos_sdl_window_blit(w, pix, (int)pw, (int)ph, (int)pw * 4, POP_BACKGROUND);
-            free(pix);
         }
     }
 }

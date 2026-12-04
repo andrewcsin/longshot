@@ -1081,6 +1081,9 @@ typedef struct Pop {
     uint8_t *pix;
     uint32_t pw, ph, pcap;
     int fresh;
+    HBITMAP dib;   /* (the window's thread's: what UpdateLayeredWindow takes, kept while its size holds) */
+    void *dib_bits;
+    uint32_t dw, dh;
 } Pop;
 static Pop pops[POP_MAX];
 static SRWLOCK pop_lock = SRWLOCK_INIT;
@@ -1159,17 +1162,13 @@ void hos_display_popout_show(uint64_t key, const void *bgra, uint32_t w, uint32_
             if (!n) break;
             p->pix = n, p->pcap = need;
         }
-        /* (premultiplied as Windows takes it: no colour above its alpha, which an sRGB image's encoding can leave at an
-           edge's partly covered pixels) */
-        for (uint32_t y = 0; y < h; y++) {
-            const uint8_t *s = (const uint8_t *)bgra + (size_t)y * stride;
-            uint8_t *d = p->pix + (size_t)y * w * 4;
-            for (uint32_t x = 0; x < w; x++, s += 4, d += 4) {
-                const uint8_t a = s[3];
-                d[0] = s[0] < a ? s[0] : a, d[1] = s[1] < a ? s[1] : a, d[2] = s[2] < a ? s[2] : a, d[3] = a;
-            }
-        }
-        p->pw = w, p->ph = h, p->fresh = 1, to = p->w;
+        /* (a plain copy on the thread that presents, which the game waits for: what Windows needs of it, pop_paint, is
+           done on the window's thread) */
+        if (stride == w * 4) memcpy(p->pix, bgra, (size_t)need);
+        else
+            for (uint32_t y = 0; y < h; y++) memcpy(p->pix + (size_t)y * w * 4, (const uint8_t *)bgra + (size_t)y * stride, (size_t)w * 4);
+        if (!p->fresh) to = p->w;   /* (one message till it is painted: the newest is what it paints) */
+        p->pw = w, p->ph = h, p->fresh = 1;
         break;
     }
     ReleaseSRWLockExclusive(&pop_lock);
@@ -1179,9 +1178,6 @@ void hos_display_popout_show(uint64_t key, const void *bgra, uint32_t w, uint32_
 /* (its window's thread) the newest picture put on the layered window, which takes its size; shown the first time */
 static void pop_paint(HWND w) {
     uint32_t pw = 0, ph = 0;
-    void *bits = NULL;
-    BITMAPINFO bi;
-    memset(&bi, 0, sizeof bi);
     HDC screen = GetDC(NULL), mem = CreateCompatibleDC(screen);
     HBITMAP bmp = NULL;
     int first = 0;
@@ -1190,17 +1186,34 @@ static void pop_paint(HWND w) {
     Pop *p = pop_of_window(w);
     if (p && p->fresh && p->pix) {
         pw = p->pw, ph = p->ph;
-        bi.bmiHeader.biSize = sizeof bi.bmiHeader;
-        bi.bmiHeader.biWidth = (LONG)pw, bi.bmiHeader.biHeight = -(LONG)ph;   /* (top-down) */
-        bi.bmiHeader.biPlanes = 1, bi.bmiHeader.biBitCount = 32, bi.bmiHeader.biCompression = BI_RGB;
-        bmp = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
-        if (bmp && bits) memcpy(bits, p->pix, (size_t)pw * ph * 4);
-        p->fresh = 0;
-        first = !p->shown;
-        p->shown = 1;
+        if (!p->dib || p->dw != pw || p->dh != ph) {   /* (made again only when its size changed) */
+            if (p->dib) DeleteObject(p->dib);
+            BITMAPINFO bi;
+            memset(&bi, 0, sizeof bi);
+            bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+            bi.bmiHeader.biWidth = (LONG)pw, bi.bmiHeader.biHeight = -(LONG)ph;   /* (top-down) */
+            bi.bmiHeader.biPlanes = 1, bi.bmiHeader.biBitCount = 32, bi.bmiHeader.biCompression = BI_RGB;
+            p->dib_bits = NULL;
+            p->dib = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &p->dib_bits, NULL, 0);
+            p->dw = p->dib && p->dib_bits ? pw : 0, p->dh = p->dib && p->dib_bits ? ph : 0;
+        }
+        if (p->dib && p->dib_bits) {
+            /* (premultiplied as Windows takes it: no colour above its alpha, which an sRGB image's encoding can leave at
+               an edge's partly covered pixels) */
+            const uint8_t *s = p->pix;
+            uint8_t *d = (uint8_t *)p->dib_bits;
+            for (size_t i = 0, n = (size_t)pw * ph; i < n; i++, s += 4, d += 4) {
+                const uint8_t a = s[3];
+                d[0] = s[0] < a ? s[0] : a, d[1] = s[1] < a ? s[1] : a, d[2] = s[2] < a ? s[2] : a, d[3] = a;
+            }
+            bmp = p->dib;
+            first = !p->shown;
+            p->shown = 1;
+        }
+        p->fresh = 0;   /* (so the next picture posts again, even when this one could not be painted) */
     }
     ReleaseSRWLockExclusive(&pop_lock);
-    if (bmp && bits) {
+    if (bmp) {
         HGDIOBJ old = SelectObject(mem, bmp);
         SIZE size = {(LONG)pw, (LONG)ph};
         POINT src = {0, 0};
@@ -1212,7 +1225,6 @@ static void pop_paint(HWND w) {
         SelectObject(mem, old);
         if (first) ShowWindow(w, SW_SHOWNA);   /* (the game keeps the keyboard: a click on it gives it the focus) */
     }
-    if (bmp) DeleteObject(bmp);
     DeleteDC(mem);
     ReleaseDC(NULL, screen);
 }
@@ -1407,6 +1419,7 @@ static void popouts_sync(void) {
         if (!p->made && p->w) {
             gone = p->w;
             free(p->pix);
+            if (p->dib) DeleteObject(p->dib);
             memset(p, 0, sizeof *p);
         } else if (p->made && p->w && !p->titled) {
             wcscpy(title, p->title), p->titled = 1, retitle = 1, made = p->w;

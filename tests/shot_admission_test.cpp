@@ -31,6 +31,7 @@ struct PresentSourceRect { uint32_t w, h; };
 constexpr uint32_t kShotW = 2, kShotH = 2;
 static int64_t presents = 0;
 static uint64_t completed_value = 0;
+static std::atomic<uint64_t> failed_submit_epoch{0};
 static bool dimensions_ready = true;
 uint64_t completed() { return completed_value; }
 bool shot_dimensions_ready() { return dimensions_ready; }
@@ -160,6 +161,18 @@ void check_pair() {
     completed_value = static_cast<uint64_t>(presents);
     shot_ask_take();
     assert(!shot_asked.on && pair_present == presents && last_ok == 0 && pair_scene.empty());
+    assert(shot_outstanding == 0);
+
+    overlay_available = true;
+    assert(shot_pair("marked.png", presents, pair_done, nullptr));
+    next_present(ui);
+    const int64_t refused_present = presents;
+    assert(shot_asked.on && shot_asked.annotated);
+    failed_submit_epoch.fetch_add(1, std::memory_order_release);
+    next_present(ui);
+    completed_value = static_cast<uint64_t>(presents);
+    shot_ask_take();
+    assert(!shot_asked.on && pair_present == refused_present && last_ok == 0 && pair_scene.empty());
     assert(shot_outstanding == 0);
 }
 

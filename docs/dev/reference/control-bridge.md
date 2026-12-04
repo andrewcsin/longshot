@@ -281,8 +281,9 @@ that offers neither atomic no-replace rename nor hard links returns `unsupported
 reach their final names. Saturating the renderer's 16 outstanding requests returns `busy`. At most two PNG writers
 hold copied pixels at once.
 
-A staged pair carries the originating request's nonce in its companion name. The Python client takes both files using
-its staged-file checks and places the companion in its own directory beside the requested destination.
+A staged pair carries the originating request's nonce in its companion name. The Python client and the builder's
+mod command check both files and place the companion in its own directory beside the requested destination. A paired
+shot requires a new destination. A collision leaves the existing capture intact.
 
 ### option_get and option_set
 

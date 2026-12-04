@@ -144,6 +144,8 @@ void submit_give_back(int tried, VkResult res) {
              "the reaper's queue freed at the next present; made again (try %d of %d)", (int)res,
              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), tried + 1, submit_retry::kTries);
 }
+static std::atomic<uint64_t> failed_submit_epoch{0};
+
 /// vkQueueSubmit2 of one submit (dev.present_mu held), made again after submit_give_back while the driver refuses it for want
 /// of memory (submit_retry.h)
 VkResult submit_or_retry(const VkSubmitInfo2& si, VkFence fence) {
@@ -155,6 +157,7 @@ VkResult submit_or_retry(const VkSubmitInfo2& si, VkFence fence) {
             return last = refuse ? VK_ERROR_OUT_OF_DEVICE_MEMORY : vkQueueSubmit2(dev.queue, 1, &si, fence);
         },
         [&](int tried) { submit_give_back(tried, last); }, [] { return submit_retry_on(); });
+    if (res != VK_SUCCESS) failed_submit_epoch.fetch_add(1, std::memory_order_release);
     if (tries > 1) {
         static std::atomic<int> told{0};
         if (told.fetch_add(1, std::memory_order_relaxed) < 16)
@@ -5412,7 +5415,7 @@ std::mutex shot_ask_mu;
 std::deque<ShotAsk> shot_asks;   // (shot_ask_mu)
 size_t shot_outstanding = 0;   // (shot_ask_mu: queued, in readback, or with a PNG writer)
 size_t shot_writers = 0;       // (shot_ask_mu: at most two copied pixel sets outside GPU readback)
-struct { bool on, annotated; uint64_t value; int64_t present; ShotAsk ask; } shot_asked{};   // (replay_mu: the one being read back)
+struct { bool on, annotated; uint64_t value, submit_epoch; int64_t present; ShotAsk ask; } shot_asked{};   // (replay_mu: the one being read back)
 uint32_t ask_w = 0, ask_h = 0;   // (replay_mu: the size ask_image and ask_buf were made at)
 VkImage ask_image = VK_NULL_HANDLE;
 VmaAllocation ask_image_alloc = nullptr, ask_buf_alloc = nullptr;
@@ -5535,6 +5538,7 @@ void shot_ask_record(VkCommandBuffer cmd, VkImage src, uint32_t sw, uint32_t sh,
     vkCmdCopyImageToBuffer(cmd, ask_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ask_buf, 1, &c);
     capture_host_read_barrier(cmd, ask_buf, (VkDeviceSize)w * h * 4);
     if (a.pair_done) {
+        shot_asked.submit_epoch = failed_submit_epoch.load(std::memory_order_acquire);
         image_barrier(cmd, ask_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         if (!menu_record_test_image(cmd, ask_image, ask_view, w, h)) {
             // The clean buffer was submitted too. Keep it owned until its
@@ -5557,7 +5561,10 @@ void shot_ask_take() {
     const uint32_t w = ask_w, h = ask_h;
     const size_t bytes = (size_t)w * h * 4;
     const bool annotated = shot_asked.annotated;
-    const bool ready = !shot_asked.ask.pair_done || annotated;
+    // A later timeline signal can pass a refused submission. A pair is only valid when no submit was refused
+    // between recording and readback, including recorder-thread and batched submissions.
+    const bool ready = !shot_asked.ask.pair_done ||
+                       (annotated && shot_asked.submit_epoch == failed_submit_epoch.load(std::memory_order_acquire));
     if (ready) {
         std::lock_guard lk(shot_ask_mu);
         if (shot_writers >= 2) return;   // leave the one readback owned until a writer releases its pixels

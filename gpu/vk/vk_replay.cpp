@@ -6960,6 +6960,8 @@ void probe_close() {
 int present_slots_for(int framegen, bool two_sets) {
     return two_sets && framegen >= 2 ? std::min(2 * framegen, kPresentSlotsMax) : 3;
 }
+static std::atomic<int> present_slots_used{3};   // (present_image's, for the pop-out windows' read-backs: vk_paint.cpp)
+int present_slots_now() { return present_slots_used.load(std::memory_order_relaxed); }
 
 // (longshot) The swapchain's image is waited for on the CPU, never on the replay's queue. A copy into it waiting on the
 // GPU for the acquire's semaphore, on the queue every submission of the game's work goes to, lets whatever holds the image
@@ -7233,6 +7235,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     static uint32_t slots_was = 3;
     for (uint32_t k = slots; k < slots_was; k++) log_slots[k].used = false;
     slots_was = slots;
+    present_slots_used.store((int)slots, std::memory_order_relaxed);
     const uint32_t slot = frame_index % slots;
     Frame& f = frames[slot];
     const int log_slot = (int)slot;

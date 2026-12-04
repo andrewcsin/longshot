@@ -168,9 +168,10 @@ enum { HOS_TEXT_OFF, HOS_TEXT_ON, HOS_TEXT_PASTE };
    pointer, buttons, keys and text, apart from the game window's (the window's thread fills them in; read and cleared by
    the call). x, y: the cursor in its client pixels; held, pressed, released: HOS_MOUSE_*; wheel: notches, away from the
    player positive; keys: Windows key codes pressed (repeats included); text: as take_text gives it (code points,
-   HOS_TEXT_KEY | an editing key) */
+   HOS_TEXT_KEY | an editing key; a paste, Ctrl+V or Shift+Insert, the clipboard's first line: room for as much as the
+   game window's own queue, host/rx_backend.c's TEXT_QUEUE) */
 struct MkwUiPopoutAsk;   /* (gpu/vk/ui_draw.h) */
-enum { MKW_VK_POPOUT_KEYS = 30, MKW_VK_POPOUT_TEXT = 32 };
+enum { MKW_VK_POPOUT_KEYS = 30, MKW_VK_POPOUT_TEXT = 256 };
 typedef struct MkwVkPopout {
     uint64_t key;                     /* its UI root's (MkwUiPopoutAsk.key) */
     float scale;                      /* its pixels per virtual px (its monitor's: 1 at 96 dpi) */

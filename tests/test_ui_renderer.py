@@ -197,17 +197,41 @@ def check_popouts(c):
     pop = draw.find("if (g.kind == MKW_UI_ROOT_POPOUT) {")
     c.true("vk_ui.cpp: a popped-out root drawn into its own picture, before anything draws it over the game's",
            0 <= pop < draw.find("draw_batches(dl, f, g.first, g.count);") and "draw_popout(f, g);" in draw[pop:pop + 120])
+    paint = (VK / "vk_paint.cpp").read_text(encoding="utf-8")
+    c.true("vk_paint.cpp: a pop-out's picture read once present_image's slots have passed (kFramesLater only where their "
+           "count changed since), with buffers for one at every present",
+           "constexpr int kPopReads = 5;" in paint and "reads[kPopReads];" in paint
+           and "now - at >= kFramesLater || (at > pop_slots_at && slots == pop_slots && now - at > (int64_t)slots)" in paint
+           and "if (r.done(presents) && (!newest || r.at > newest->at)) newest = &r;" in paint)
     sdl = (ROOT / "host/posix/display_sdl.c").read_text(encoding="utf-8")
-    loop = block(sdl, "void hos_display_loop(void) {")
+    loop =block(sdl, "void hos_display_loop(void) {")
     route, close = loop.find("if (popout_event(&e)) continue;"), loop.find("case HOS_SDL_EV_CLOSE:")
     c.true("host/posix/display_sdl.c: a pop-out window's events are its own, before the game window's (its close is not the game's)",
            0 <= route < close)
     c.true("host/posix/display_sdl.c: none under gamescope",
            "GAMESCOPE_WAYLAND_DISPLAY" in block(sdl, "int hos_display_popouts_able(void) {"))
-    win = (ROOT / "host/display.c").read_text(encoding="utf-8")
+    # (Pause in background: a focused pop-out keeps the game in front, as the process's own windows do on Windows)
+    ev = block(sdl, "static int popout_event(const HosSdlEvent *e) {")
+    w32 = block((ROOT / "host/posix/win32_posix.c").read_text(encoding="utf-8"), "HWND GetForegroundWindow(void) {")
+    c.true("host/posix/display_sdl.c: a pop-out's focus gained, lost or closed published ([4]) before the pause logic wakes",
+           0 <= ev.find("if (focus_moved) pop_focus_publish();") < ev.find("if (focus_moved) hos_background_focus_changed();")
+           and "hos_posix_window[4]" in block(sdl, "static void pop_focus_publish(void) {")
+           and "window_state()[0]" in w32 and "window_state()[4]" in w32)
+    turn = block(sdl, "static void popouts_turn(void) {")
+    shown = turn[turn.find("if (p->fresh && p->pix) {"):turn.find("ReleaseSRWLockExclusive(&pop_lock);", turn.find("if (p->fresh && p->pix) {"))]
+    c.true("host/posix/display_sdl.c: a picture is marked shown only once its copy was made (no copy: still fresh)",
+           0 <= shown.find("if (pix) {") < shown.find("p->fresh = 0;") and shown.find("if (pix) {") < shown.find("p->shown = 1;"))
+    win =(ROOT / "host/display.c").read_text(encoding="utf-8")
     proc = block(win, "static LRESULT CALLBACK pop_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {")
     c.true("host/display.c: a pop-out window's close hides it and tells UI, never ends the game",
            "p->close = 1" in proc and "hos_window_closed_exit" not in proc)
+    # (a text field in a pop-out takes Ctrl+V and Shift+Insert as the game window's does: the clipboard's first line)
+    c.true("host/display.c: a pop-out window's paste puts the clipboard's first line in its text, read before the lock",
+           0 <= proc.find("clipboard_line(w, paste, MKW_VK_POPOUT_TEXT)") < proc.find("p->text[p->ntext++] = paste[i];"))
+    c.true("host/posix/display_sdl.c: a pop-out window's paste puts the clipboard's first line in its text",
+           "(e->key == 'v' && (e->mod & 0xC0)) || (e->scancode == 73 && (e->mod & 3))" in ev
+           and "pop_text_utf8(&pops[i], t, 1);" in ev
+           and "if (first_line && (c == '\\n' || c == '\\r')) break;" in block(sdl, "static void pop_text_utf8("))
 
 
 def check_menu_page_asked_at_once(c):

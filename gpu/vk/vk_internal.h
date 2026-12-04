@@ -665,6 +665,7 @@ int swapchain_framegen();   // (vk_main.cpp: frame generation's fixed multiplier
 /// overlays keep what they let go one more present (vk_paint.cpp kRing, kFramesLater)
 constexpr int kPresentSlotsMax = 8;
 int present_slots_for(int framegen, bool two_sets);   // (vk_replay.cpp: the slots present_image uses; create_swapchain's)
+int present_slots_now();   // (vk_replay.cpp: the slots present_image cycled at its last present, 3 before any; any thread)
 bool swapchain_dlssg();     // (vk_main.cpp: and DLSS-G makes its sets: V-Sync Auto's FIFO)
 void retire_swapchain();   // (dev.present_mu held)
 bool invalidate_lost_surface(VkResult result);   // (dev.present_mu held)

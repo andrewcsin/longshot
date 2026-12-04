@@ -1225,8 +1225,19 @@ void draw_offscreen(VkCommandBuffer cmd, const Offscreen& o, Colours& colours) {
 }
 
 // (the pop-out windows' pictures (popout): each drawn into an image of its own, copied to a buffer in cached host memory,
-// read kFramesLater presents later, when the GPU is done with it as with a staging buffer. Two buffers a window: a picture
-// asked while both wait is drawn at a later frame, the one after they are read)
+// read once the GPU is done with it. present_image waits for a frame slot's last copy before it records into it again, so
+// while the slots it cycles stay as many (3, more with frame generation's sets) a copy made at present M is done once
+// slots more have been recorded: read at the (slots + 2)th present after, about 83 ms at 60 fps with 3, where the worst
+// case, kFramesLater, made it 150 ms. Where the count changed since, kFramesLater still, as a staging buffer. kPopReads
+// buffers a window, so a picture changing at every frame goes out at every present with 3 slots (not 13 a second as with
+// two); a picture asked while all wait is drawn at a later frame, the one after one is read)
+constexpr int kPopReads = 5;
+uint32_t pop_slots = 3;      // (present_slots_now as last looked at)
+int64_t pop_slots_at = 0;    // (the present that count was first seen at)
+void pop_slots_look() {
+    const uint32_t s = (uint32_t)std::clamp(present_slots_now(), 3, kPresentSlotsMax);
+    if (s != pop_slots) pop_slots = s, pop_slots_at = presents;
+}
 struct Popout {
     const List* list = nullptr;   // (this frame's ask)
     uint32_t w = 0, h = 0;
@@ -1243,7 +1254,11 @@ struct Popout {
         uint64_t size = 0;
         int64_t at = -1;   // (the present it was copied at; -1 free)
         uint32_t w = 0, h = 0;
-    } reads[2];
+        uint32_t slots = 0;   // (present_image's slots then)
+        bool done(int64_t now) const {
+            return at >= 0 && (now - at >= kFramesLater || (at > pop_slots_at && slots == pop_slots && now - at > (int64_t)slots));
+        }
+    } reads[kPopReads];
 };
 std::unordered_map<uint64_t, Popout> popouts_;
 
@@ -1337,7 +1352,8 @@ bool draw_popout(VkCommandBuffer cmd, Popout& p, Colours& colours) {
     VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     dep.memoryBarrierCount = 1, dep.pMemoryBarriers = &mb;
     vkCmdPipelineBarrier2(cmd, &dep);
-    r->at = presents, r->w = p.w, r->h = p.h;
+    pop_slots_look();
+    r->at = presents, r->w = p.w, r->h = p.h, r->slots = pop_slots;
     return true;
 }
 
@@ -1350,10 +1366,11 @@ void popout(uint64_t key, List* list, uint32_t w, uint32_t h) {
 }
 
 void popouts_collect(void (*show)(uint64_t, const void*, uint32_t, uint32_t, uint32_t)) {
+    pop_slots_look();
     for (auto& [key, p] : popouts_) {
         Popout::Read* newest = nullptr;   // (the newest done one alone is shown: an older one done too is let go unread)
         for (Popout::Read& r : p.reads)
-            if (r.at >= 0 && presents - r.at >= kFramesLater && (!newest || r.at > newest->at)) newest = &r;
+            if (r.done(presents) && (!newest || r.at > newest->at)) newest = &r;
         if (!newest) continue;
         for (Popout::Read& r : p.reads)
             if (&r != newest && r.at >= 0 && r.at < newest->at) r.at = -1;

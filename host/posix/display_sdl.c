@@ -48,7 +48,7 @@ void hos_vk_note_bridge_key_press(unsigned key);   /* (the same, a press the con
 
 volatile LONG64 hos_present_count;   /* (nvn_native.c: the game's presents) */
 __attribute__((visibility("default"))) volatile uint8_t hos_posix_keys[256];
-__attribute__((visibility("default"))) volatile int hos_posix_window[4];   /* focused, screen width, screen height, fullscreen */
+__attribute__((visibility("default"))) volatile int hos_posix_window[5];   /* focused, screen width, screen height, fullscreen, a pop-out window focused */
 /* (longshot) 1 while a key the control bridge pushed is held (keys_update, kBridgeHoldMs): a scripted run's key counts as
    the game's though its window has no focus (game_host.c hos_input_taken, through win32_posix.c hos_bridge_key_held) */
 __attribute__((visibility("default"))) volatile int hos_posix_bridge_held;
@@ -638,6 +638,15 @@ static struct { uint64_t key; int x, y; } pop_places[POP_PLACES];
 static int pop_place_next;
 enum { POP_BACKGROUND = 0x1c1611 };   /* (what shows where the picture is see-through: the menu theme's dark) */
 
+/* (under pop_lock) a focused pop-out window keeps the game in front (GetForegroundWindow, host/posix/win32_posix.c: Pause in
+   background, the game's sound), as Windows' windows of the process do; the game window's own focus ([0]: its keys, its
+   cursor) stays its own */
+static void pop_focus_publish(void) {
+    int any = 0;
+    for (int i = 0; i < POP_MAX; i++) any |= pops[i].w && pops[i].focused;
+    __atomic_store_n(&hos_posix_window[4], any, __ATOMIC_RELEASE);
+}
+
 int hos_display_popouts_able(void) {
     static int able = -1;
     if (able < 0) {
@@ -736,10 +745,23 @@ static void pop_place_keep(uint64_t key, int x, int y) {
     pop_place_next = (pop_place_next + 1) % POP_PLACES;
 }
 
+/* (under pop_lock) UTF-8 typed, or pasted (first_line: up to its first line break), into its text as code points; a broken
+   sequence left out */
+static void pop_text_utf8(Pop *p, const char *utf8, int first_line) {
+    for (const unsigned char *s = (const unsigned char *)utf8; s && *s && p->ntext < MKW_VK_POPOUT_TEXT;) {
+        uint32_t c = *s++;
+        int more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+        if (more) c &= 0x3F >> more;
+        for (; more && (*s & 0xC0) == 0x80; more--) c = c << 6 | (*s++ & 0x3F);
+        if (first_line && (c == '\n' || c == '\r')) break;
+        if (!more && c >= 0x20 && c != 0x7F) p->text[p->ntext++] = c;
+    }
+}
+
 /* an event of a pop-out window's (1: it was one's), on this thread */
 static int popout_event(const HosSdlEvent *e) {
     if (!e->window) return 0;
-    int ours = 0, text = -1;
+    int ours = 0, text = -1, paste = 0;
     void *w = NULL;
     AcquireSRWLockExclusive(&pop_lock);
     for (int i = 0; i < POP_MAX && !ours; i++) {
@@ -776,24 +798,28 @@ static int popout_event(const HosSdlEvent *e) {
                                            vk == VK_DELETE || vk == VK_RETURN || vk == VK_ESCAPE))
                 edit = vk;
             if (edit && p->ntext < MKW_VK_POPOUT_TEXT) p->text[p->ntext++] = HOS_TEXT_KEY | (uint32_t)edit;
+            /* (Ctrl+V, Shift+Insert: the clipboard, read once the lock is let go) */
+            paste = !e->repeat && ((e->key == 'v' && (e->mod & 0xC0)) || (e->scancode == 73 && (e->mod & 3)));
             break;
         }
-        case HOS_SDL_EV_TEXT:
-            for (const unsigned char *s = (const unsigned char *)e->text; *s && p->ntext < MKW_VK_POPOUT_TEXT;) {
-                uint32_t c = *s++;
-                int more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
-                if (more) c &= 0x3F >> more;
-                for (; more && (*s & 0xC0) == 0x80; more--) c = c << 6 | (*s++ & 0x3F);
-                if (!more && c >= 0x20 && c != 0x7F) p->text[p->ntext++] = c;
-            }
-            break;
+        case HOS_SDL_EV_TEXT: pop_text_utf8(p, e->text, 0); break;
         case HOS_SDL_EV_EXPOSED: if (p->pix) p->fresh = 1; break;
         default: break;
         }
     }
+    const int focus_moved = ours && (text >= 0 || e->type == HOS_SDL_EV_CLOSE);
+    if (focus_moved) pop_focus_publish();
     ReleaseSRWLockExclusive(&pop_lock);
     if (text >= 0) hos_sdl_text_input(w, text);   /* (its own: SDL3's is a window's; SDL2's one for all) */
-    if (text >= 0) hos_background_focus_changed();
+    if (focus_moved) hos_background_focus_changed();
+    if (paste) {
+        char *t = hos_sdl_clipboard();
+        AcquireSRWLockExclusive(&pop_lock);
+        for (int i = 0; i < POP_MAX; i++)
+            if (pops[i].w == w) pop_text_utf8(&pops[i], t, 1);
+        ReleaseSRWLockExclusive(&pop_lock);
+        hos_sdl_free(t);
+    }
     return ours;
 }
 
@@ -810,12 +836,14 @@ static void popouts_turn(void) {
             gone = p->w;
             free(p->pix);
             memset(p, 0, sizeof *p);
+            pop_focus_publish();
         }
         float size[2] = {p->size[0], p->size[1]};
         char title[128];
         strcpy(title, p->title);
         ReleaseSRWLockExclusive(&pop_lock);
         if (gone) {
+            hos_background_focus_changed();
             int x, y;
             hos_sdl_window_position(gone, &x, &y);
             pop_place_keep(key, x, y);
@@ -861,11 +889,13 @@ static void popouts_turn(void) {
         uw = (int)(p->size[0] * k + 0.5f), uh = (int)(p->size[1] * k + 0.5f);
         if (uw > 0 && uh > 0 && (uw != p->units_w || uh != p->units_h)) p->units_w = uw, p->units_h = uh, resize = 1;
         if (!p->titled) strcpy(title, p->title), p->titled = 1, retitle = 1;
-        if (p->fresh && p->pix) {   /* (copied out: the blit runs without the lock) */
+        if (p->fresh && p->pix) {   /* (copied out: the blit runs without the lock; no copy: still fresh, tried next turn) */
             pix = (uint8_t *)malloc((size_t)p->pw * p->ph * 4);
-            if (pix) memcpy(pix, p->pix, (size_t)p->pw * p->ph * 4), pw = p->pw, ph = p->ph;
-            p->fresh = 0;
-            first = !p->shown, p->shown = 1;
+            if (pix) {
+                memcpy(pix, p->pix, (size_t)p->pw * p->ph * 4), pw = p->pw, ph = p->ph;
+                p->fresh = 0;
+                first = !p->shown, p->shown = 1;
+            }
         }
         ReleaseSRWLockExclusive(&pop_lock);
         if (resize) hos_sdl_set_window_size(w, uw, uh);

@@ -518,17 +518,24 @@ static void menu_press(HWND w, LPARAM lp, LONG bit) {   /* (a click while the me
 /* (longshot) the clipboard's first line into the Insert menu's text field that has the keyboard (Ctrl+V, Shift+Insert, or the
    menu's own Paste: WM_APP + 12), as typed: its characters as code points, a pair of UTF-16 halves as one */
 void hos_text_paste(uint32_t c);   /* rx_backend.c: clipboard provenance survives Keyboard Auto/Off */
-static void paste_clipboard(HWND w) {
-    if (!hos_text_focus() || !OpenClipboard(w)) return;
+static uint32_t clipboard_line(HWND w, uint32_t *out, uint32_t max) {   /* (also a pop-out window's paste) */
+    uint32_t n = 0;
+    if (!OpenClipboard(w)) return 0;
     HANDLE data = GetClipboardData(CF_UNICODETEXT);
     const WCHAR *t = data ? (const WCHAR *)GlobalLock(data) : NULL;
-    for (size_t i = 0; t && t[i] && t[i] != '\r' && t[i] != '\n'; i++) {
+    for (size_t i = 0; t && t[i] && t[i] != '\r' && t[i] != '\n' && n < max; i++) {
         uint32_t c = t[i];
         if (c >= 0xD800 && c < 0xDC00 && t[i + 1] >= 0xDC00 && t[i + 1] < 0xE000) c = 0x10000 + ((c - 0xD800) << 10) + (t[++i] - 0xDC00);
-        hos_text_paste(c);
+        out[n++] = c;
     }
     if (t) GlobalUnlock(data);
     CloseClipboard();
+    return n;
+}
+static void paste_clipboard(HWND w) {
+    uint32_t c[256];   /* (rx_backend.c's TEXT_QUEUE: no more is taken) */
+    const uint32_t n = hos_text_focus() ? clipboard_line(w, c, 256) : 0;
+    for (uint32_t i = 0; i < n; i++) hos_text_paste(c[i]);
 }
 void hos_display_paste(void) {
     if (hwnd) PostMessageA(hwnd, WM_APP + 12, 0, 0);
@@ -1296,10 +1303,15 @@ static LRESULT CALLBACK pop_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         const int first = !(lp & (1 << 30));
         const int edit = wp == VK_LEFT || wp == VK_RIGHT || wp == VK_HOME || wp == VK_END || wp == VK_BACK || wp == VK_DELETE ||
                          wp == VK_RETURN || wp == VK_ESCAPE || ((wp == 'A' || wp == 'C' || wp == 'X') && GetKeyState(VK_CONTROL) < 0);
+        /* (Ctrl+V, Shift+Insert: the clipboard's first line as typed, read before the lock) */
+        uint32_t paste[MKW_VK_POPOUT_TEXT];
+        const uint32_t npaste = first && ((wp == 'V' && GetKeyState(VK_CONTROL) < 0) || (wp == VK_INSERT && GetKeyState(VK_SHIFT) < 0))
+                                    ? clipboard_line(w, paste, MKW_VK_POPOUT_TEXT) : 0;
         AcquireSRWLockExclusive(&pop_lock);
         Pop *p = pop_of_window(w);
         if (p && first && p->nkeys < MKW_VK_POPOUT_KEYS) p->keys[p->nkeys++] = (uint16_t)wp;
         if (p && edit && p->ntext < MKW_VK_POPOUT_TEXT) p->text[p->ntext++] = HOS_TEXT_KEY | (uint32_t)wp;   /* (repeats too) */
+        for (uint32_t i = 0; p && i < npaste && p->ntext < MKW_VK_POPOUT_TEXT; i++) p->text[p->ntext++] = paste[i];
         ReleaseSRWLockExclusive(&pop_lock);
         return 0;
     }

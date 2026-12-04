@@ -37,14 +37,17 @@ def between(text, start, end):
 def wiring():
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     loop = between(replay, "void presenter_loop() {", "\nbool present_thread_on() {")
-    check(loop.index("presenter_wait_copy(done)") < loop.index("pace_present(game_at, game_wait);") < loop.index("vkQueuePresentKHR("),
+    check(loop.index("presenter_wait_copy(done)") < loop.index("pace_present(game_at, game_wait, pace_period);") < loop.index("vkQueuePresentKHR("),
           "the presenter waits for the slot after the copy's fence, before its present")
-    pace = between(replay, "void pace_present(int64_t game_at, int64_t game_wait) {", "\nvoid presenter_loop() {")
+    pace = between(replay, "void pace_present(int64_t game_at, int64_t game_wait, int64_t period) {", "\nvoid presenter_loop() {")
     check("presenter.game_at = present_shown_at;" in replay and "presenter.game_wait = present_shown_wait;" in replay and
           "present_pace::due(pace.line, now, game_at, game_wait," in pace,
           "the line is the game's clock: each frame's game present, handed over with it")
     check("settings_now().frame_pacing" in pace and 'host->ab_value("RX_VK_PRESENT_PACE", env)' in pace,
           "pacing follows Frame pacing and RX_VK_PRESENT_PACE, live (HOS_AB)")
+    check("presenter.pace_period = pace_cap_period();" in replay and "pace_cap_period()" not in pace and
+          "pace_cap_period()" not in loop,
+          "the period is read at the hand-over, not on the presenter thread (opts.framegen is the applier's)")
     cap = between(replay, "int64_t pace_cap_period() {", "\n}\n")
     check("framegen_on()" in cap and "VK_PRESENT_MODE_FIFO_KHR" in cap and "menu_fps_cap()" in cap,
           "no pacing uncapped, with frame generation, or under FIFO at a cap the refresh holds")

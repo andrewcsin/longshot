@@ -7603,6 +7603,7 @@ struct Presenter {
     uint64_t generation = 0;         // (dev.swapchain_generation of swapchain)
     int64_t game_at = 0;             // (when the game's thread presented the frame, bh_now's clock, 0 not known: the pacer's)
     int64_t game_wait = 0;           // (and how long that thread then waited in its present: the pacer's)
+    int64_t pace_period = 0;         // (the pacer's period for this frame, pace_cap_period at the hand-over: 0 none)
     bool ahead = false;              // (acquire ahead after it: present_image's present_acquire_ahead; a drain that gave up clears it)
     OutputTrialFrame trial;
     int64_t copy_done_at = 0;        // (fps_clock() when the presenter's wait for it ended: the FPS counter's Breakdown)
@@ -7641,7 +7642,9 @@ int64_t pace_clock() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 /// The cap's period, ns: 0 uncapped, with frame generation (its display thread paces its own presents) or under FIFO at a
-/// cap the display's refresh already holds (V-Sync paces there)
+/// cap the display's refresh already holds (V-Sync paces there). Read at the hand-over, on the thread that presents
+/// (present_image reads framegen_on there too), and handed to the presenter with the frame: the presenter thread reads
+/// none of the settings it depends on (opts.framegen, which the settings' applier writes)
 int64_t pace_cap_period() {
     const int cap = menu_fps_cap();
     if (cap <= 0 || framegen_on()) return 0;
@@ -7654,10 +7657,9 @@ int64_t pace_cap_period() {
 /// Waits for the present's slot (present_pace.h): with Frame pacing on and RX_VK_PRESENT_PACE not 0 (HOS_AB may flip it),
 /// else at once. On a high-resolution timer to 1 ms before the slot, then yielding: the system timer woke up to 20 ms late
 /// (vk_framegen.cpp wait_until_near)
-void pace_present(int64_t game_at, int64_t game_wait) {
+void pace_present(int64_t game_at, int64_t game_wait, int64_t period) {
     static const char* env_text = getenv("RX_VK_PRESENT_PACE");
     static const int env = !(env_text && env_value_off(env_text));
-    const int64_t period = pace_cap_period();
     const bool on = period && settings_now().frame_pacing && (host && host->ab_value ? host->ab_value("RX_VK_PRESENT_PACE", env) : env);
     const int64_t now = pace_clock();
     if (game_at && game_at <= now) pace.lag_n++, pace.lag_ns += now - game_at;
@@ -7697,7 +7699,7 @@ void presenter_loop() {
         const uint64_t reflex_id = presenter.reflex_id;
         const uint64_t antilag_id = presenter.antilag_id;
         const uint64_t generation = presenter.generation;
-        const int64_t game_at = presenter.game_at, game_wait = presenter.game_wait;
+        const int64_t game_at = presenter.game_at, game_wait = presenter.game_wait, pace_period = presenter.pace_period;
         const OutputTrialFrame trial = presenter.trial;
         lk.unlock();
         const auto t0 = std::chrono::steady_clock::now();
@@ -7708,7 +7710,7 @@ void presenter_loop() {
             std::lock_guard g(presenter.mu);
             presenter.copy_done_at = at;
         }
-        if (copied) pace_present(game_at, game_wait);   // (the FPS counter's Breakdown: the pacing's, after the copy's end)
+        if (copied) pace_present(game_at, game_wait, pace_period);   // (the FPS counter's Breakdown: the pacing's, after the copy's end)
         const auto t1p = std::chrono::steady_clock::now();
         VkResult res = VK_NOT_READY;
         double shown_ms = -1;
@@ -7857,6 +7859,7 @@ void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t
     presenter.copy_done_at = 0;
     presenter.game_at = present_shown_at;   // (do_present's, on this thread: the game's present of this frame)
     presenter.game_wait = present_shown_wait;
+    presenter.pace_period = pace_cap_period();
     presenter.cv.notify_all();
 }
 }  // namespace

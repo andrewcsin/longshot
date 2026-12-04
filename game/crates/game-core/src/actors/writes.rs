@@ -136,13 +136,15 @@ pub struct ActorWrite {
     pub vel: Option<[f32; 3]>,
     /// Shown.
     pub shown: Option<bool>,
+    /// Who asked for a hit (0: no one in particular): [`WriteQueue::cancel_hits`] takes back only that one's.
+    pub tag: u32,
 }
 
 impl ActorWrite {
     /// A write of nothing yet, to `target`.
     #[must_use]
     pub const fn new(target: WriteTarget) -> Self {
-        Self { target, life: None, damage: None, pos: None, rot: None, vel: None, shown: None }
+        Self { target, life: None, damage: None, pos: None, rot: None, vel: None, shown: None, tag: 0 }
     }
 
     /// The fields it sets.
@@ -294,9 +296,11 @@ struct Pending {
     used: bool,
     /// The tables it was in without being taken (-1: new, not armed yet).
     age: i32,
+    /// A hit's [`ActorWrite::tag`] (the main thread's only: the sites never see it).
+    tag: u32,
 }
 
-const FREE: Pending = Pending { e: WriteEntry::ZERO, used: false, age: 0 };
+const FREE: Pending = Pending { e: WriteEntry::ZERO, used: false, age: 0, tag: 0 };
 
 /// Writes made and dropped since the start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -367,14 +371,18 @@ impl WriteQueue {
             .count()
     }
 
-    /// Takes back the hits waiting for `actor` (not armed yet, or published and not taken): dropped with a
-    /// compare-and-swap, so a site that loads its table late cannot take one after. A hit a game thread holds (taken)
-    /// is in its update now, and is left to it. The count taken back.
-    pub(crate) fn cancel_hits(&mut self, actor: u64) -> usize {
+    /// Takes back the hits tagged `tag` (not 0) still waiting for their actor (not armed yet, or published and not
+    /// taken), whatever the actor and wherever it is now: dropped with a compare-and-swap, so a site that loads its
+    /// table late cannot take one after. A hit a game thread holds (taken) is in its update now, and is left to it;
+    /// other tags' hits are left. The count taken back.
+    pub(crate) fn cancel_hits(&mut self, tag: u32) -> usize {
+        if tag == 0 {
+            return 0;
+        }
         let mut n = 0;
         for i in 0..WRITES_MAX {
             let p = &self.pending[i];
-            if !p.used || p.e.actor != actor || p.e.what & WriteKinds::DAMAGE.bits() == 0 {
+            if !p.used || p.tag != tag || p.e.what & WriteKinds::DAMAGE.bits() == 0 {
                 continue;
             }
             if p.age < 0 {
@@ -569,6 +577,8 @@ impl WriteQueue {
                     },
                     used: true,
                     age: -1,
+                    // (a hit is never merged: its slot is its own, and so is its tag)
+                    tag: w.tag,
                 };
                 self.npending += 1;
                 i
@@ -1026,33 +1036,39 @@ mod tests {
     }
 
     #[test]
-    fn a_hit_waiting_for_its_actor_is_taken_back_but_not_one_being_made() {
+    fn a_hit_waiting_is_taken_back_by_its_tag_only_but_not_one_being_made() {
         const ACTOR: u64 = 0x10_0000;
+        const TAG: u32 = 7;
         let mut q = queue();
         q.epoch = 3;
-        let put = |q: &mut WriteQueue, i: usize, what: WriteKinds, age: i32, state: u32| {
+        let put = |q: &mut WriteQueue, i: usize, what: WriteKinds, tag: u32, age: i32, state: u32| {
             q.pending[i] =
-                Pending { e: WriteEntry { actor: ACTOR, what: what.bits(), ..WriteEntry::ZERO }, used: true, age };
+                Pending { e: WriteEntry { actor: ACTOR, what: what.bits(), ..WriteEntry::ZERO }, used: true, age, tag };
             q.npending += 1;
             q.tickets.at(i).store((q.epoch << 2) | state, Ordering::Release);
         };
-        // a hit not armed yet, a hit waiting in the published table, a hit a game thread holds, and another write
-        put(&mut q, 0, WriteKinds::DAMAGE, -1, T_WAITING);
-        put(&mut q, 1, WriteKinds::DAMAGE, 0, T_WAITING);
-        put(&mut q, 2, WriteKinds::DAMAGE, 1, T_TAKEN);
-        put(&mut q, 3, WriteKinds::POS, 0, T_WAITING);
-        assert_eq!(q.cancel_hits(ACTOR), 2);
-        assert!(!q.pending[0].used && !q.pending[1].used, "the waiting hits are taken back");
+        // the tag's hits: not armed yet, waiting in the published table, held by a game thread; another mod's hit on
+        // the same actor, waiting; an untagged hit; and a write that is not a hit
+        put(&mut q, 0, WriteKinds::DAMAGE, TAG, -1, T_WAITING);
+        put(&mut q, 1, WriteKinds::DAMAGE, TAG, 0, T_WAITING);
+        put(&mut q, 2, WriteKinds::DAMAGE, TAG, 1, T_TAKEN);
+        put(&mut q, 3, WriteKinds::DAMAGE, TAG + 1, 0, T_WAITING);
+        put(&mut q, 4, WriteKinds::DAMAGE, 0, 0, T_WAITING);
+        put(&mut q, 5, WriteKinds::POS, 0, 0, T_WAITING);
+        assert_eq!(q.cancel_hits(TAG), 2);
+        assert!(!q.pending[0].used && !q.pending[1].used, "the tag's waiting hits are taken back");
         assert_eq!(
             q.tickets.at(1).load(Ordering::Acquire) & 3,
             T_DROPPED,
             "a site loading the table late cannot take it"
         );
         assert!(q.pending[2].used, "the hit being made is its update's");
-        assert!(q.pending[3].used, "a write that is not a hit stays");
-        assert_eq!((q.npending, q.counts().dropped), (2, 1));
-        assert_eq!(q.cancel_hits(ACTOR), 0);
-        assert_eq!(q.cancel_hits(ACTOR + 8), 0, "another actor's are not looked at");
+        assert!(q.pending[3].used, "another tag's hit on the same actor stays");
+        assert!(q.pending[4].used && q.pending[5].used, "an untagged hit and a write that is not a hit stay");
+        assert_eq!((q.npending, q.counts().dropped), (4, 1));
+        assert_eq!(q.cancel_hits(TAG), 0);
+        assert_eq!(q.cancel_hits(0), 0, "no tag takes back nothing");
+        assert_eq!(q.cancel_hits(TAG + 1), 1, "the other tag's, by its own tag");
     }
 
     #[test]

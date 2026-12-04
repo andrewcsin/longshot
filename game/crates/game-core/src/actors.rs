@@ -913,10 +913,10 @@ pub fn writes(main: &MainThread, w: &[ActorWrite]) -> usize {
     st.writes.writes(&st.list, features, w, &mut |t| publish_rule(writes::TABLE, t))
 }
 
-/// Takes back the hits waiting for `actor` in the table (`player.kill`'s, when its mod stops): see
-/// [`writes::WriteQueue::cancel_hits`]. The count taken back.
-pub fn cancel_hits(main: &MainThread, actor: u64) -> usize {
-    STATE.borrow(main).writes.cancel_hits(actor)
+/// Takes back the hits tagged `tag` still waiting in the table (`player.kill`'s, when its mod stops), and no other
+/// hit: see [`writes::WriteQueue::cancel_hits`]. The count taken back.
+pub fn cancel_hits(main: &MainThread, tag: u32) -> usize {
+    STATE.borrow(main).writes.cancel_hits(tag)
 }
 
 /// The table's slots the next [`writes`] can give new writes (`game_actors_writes_room`): every slot free, or done and

@@ -137,10 +137,12 @@ struct Spawned {
     live: LiveKey,
 }
 
-/// One mod's defeat of Link while it is not taken: whose, the Link it was asked for (his actor's address: another Link,
-/// a new session or map, ends it), the frames to its next hit, and the hits made.
+/// One mod's defeat of Link while it is not taken: whose, its hits' tag in the core's table (its own: taken back when
+/// its mod stops, without touching another's), the Link it was asked for (his actor's address: another Link, a new
+/// session or map, ends it), the frames to its next hit, and the hits made.
 pub(crate) struct PlayerKill {
     owner: ModId,
+    tag: u32,
     link: u64,
     wait: u32,
     hits: u32,
@@ -186,11 +188,12 @@ pub(crate) fn player_kill_next(
 }
 
 /// The deadly hit of `player.kill` on Link's actor: the most a hit may be, from himself (by his address: the core
-/// takes it only for Link, alive).
-fn player_kill_write(link: u64) -> ActorWrite {
+/// takes it only for Link, alive), tagged with its defeat's tag.
+fn player_kill_write(link: u64, tag: u32) -> ActorWrite {
     let mut w = ActorWrite::new(WriteTarget::Address(link));
     w.damage =
         Some(Hit { amount: game_core::layout::actors::DAMAGE_MAX, source: game_core::actors::Handle::default() });
+    w.tag = tag;
     w
 }
 
@@ -206,8 +209,11 @@ pub(crate) struct ActorsService {
     queued: Vec<Queued>,
     /// Link's defeat asked for (`player.kill`), each mod's own, given again until his life is 0.
     pending_kills: Vec<PlayerKill>,
-    /// A mod with a pending defeat stopped: its hits still waiting in the core's table are taken back at the next step.
-    cancel_kill_hits: bool,
+    /// The last defeat's tag (each a new one, never 0).
+    kill_tag: u32,
+    /// The tags of the stopped mods' defeats: their hits still waiting in the core's table are taken back at the next
+    /// step (only theirs: another mod's hits on Link stay).
+    cancel_kills: Vec<u32>,
     lights: Vec<(ModId, Handle)>,
     attachments: Vec<Attachment>,
     attach_told: u32,
@@ -384,11 +390,17 @@ impl Services {
             // (this mod's defeat of him is still being made: the one asked for goes on)
             return Ok(true);
         }
-        // (each mod's own: another mod's pending defeat is not this one's, and ends with its mod)
-        let taken = self.queue_write(main, cx.mod_id, "state.write", player_kill_write(link))?;
+        // (each mod's own, with its own tag: another mod's pending defeat is not this one's, and ends with its mod)
+        let tag = {
+            let mut s = self.actors.borrow_mut();
+            s.kill_tag = s.kill_tag.wrapping_add(1).max(1);
+            s.kill_tag
+        };
+        let taken = self.queue_write(main, cx.mod_id, "state.write", player_kill_write(link, tag))?;
         if taken {
             self.actors.borrow_mut().pending_kills.push(PlayerKill {
                 owner: cx.mod_id.clone(),
+                tag,
                 link,
                 wait: PLAYER_KILL_EVERY,
                 hits: 1,
@@ -593,12 +605,10 @@ impl Services {
 
     /// The repeat of `player.kill`: its hit made again every [`PLAYER_KILL_EVERY`] frames while Link lives, up to [`PLAYER_KILL_HITS`].
     fn player_kill_step(&mut self, main: &MainThread) {
-        if std::mem::take(&mut self.actors.get_mut().cancel_kill_hits) {
-            // (a stopped mod's hits still waiting for Link are taken back; one his update holds is his to make: the
-            // other mods' pending defeats queue theirs again at their next hit)
-            if let Some(link) = game_core::player::actor() {
-                game_core::actors::cancel_hits(main, link);
-            }
+        for tag in std::mem::take(&mut self.actors.get_mut().cancel_kills) {
+            // (a stopped mod's hits still waiting are taken back by their tag, shown or hidden Link alike; one his
+            // update holds is his to make; the other mods' hits stay)
+            game_core::actors::cancel_hits(main, tag);
         }
         let kills = std::mem::take(&mut self.actors.get_mut().pending_kills);
         if kills.is_empty() {
@@ -622,7 +632,7 @@ impl Services {
                         s.queued.push(Queued {
                             owner: k.owner.clone(),
                             perm: "state.write",
-                            w: player_kill_write(k.link),
+                            w: player_kill_write(k.link, k.tag),
                         });
                         k.hits += 1;
                         k.wait = PLAYER_KILL_EVERY;
@@ -649,11 +659,9 @@ impl Services {
     pub(crate) fn actors_gone(&self, id: &ModId) {
         let mut s = self.actors.borrow_mut();
         s.queued.retain(|q| &q.owner != id);
-        let before = s.pending_kills.len();
+        let gone: Vec<u32> = s.pending_kills.iter().filter(|k| &k.owner == id).map(|k| k.tag).collect();
         s.pending_kills.retain(|k| &k.owner != id);
-        if s.pending_kills.len() != before {
-            s.cancel_kill_hits = true;
-        }
+        s.cancel_kills.extend(gone);
         s.lights.retain(|(m, _)| m != id);
         s.spawn_asked.remove(id);
     }
@@ -1533,9 +1541,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_stopped_mods_kill_is_dropped_and_only_its_tag_taken_back() {
+        let s = crate::services::Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
+        let kill = |owner: &str, tag| PlayerKill { owner: ModId::new(owner), tag, link: 0x1000, wait: 1, hits: 1 };
+        s.actors.borrow_mut().pending_kills = vec![kill("local/a", 3), kill("local/b", 4)];
+        s.actors_gone(&ModId::new("local/a"));
+        let st = s.actors.borrow();
+        assert_eq!(st.pending_kills.iter().map(|k| k.tag).collect::<Vec<_>>(), [4], "the other mod's kill goes on");
+        assert_eq!(st.cancel_kills, [3], "only the stopped mod's hits are taken back");
+    }
+
+    #[test]
     fn a_kill_is_hit_again_every_ten_frames_until_link_falls_and_waits_while_he_is_hidden() {
         const LINK: u64 = 0x1000;
-        let kill = |wait, hits| PlayerKill { owner: ModId::new("local/test"), link: LINK, wait, hits };
+        let kill = |wait, hits| PlayerKill { owner: ModId::new("local/test"), tag: 1, link: LINK, wait, hits };
         let mut k = kill(PLAYER_KILL_EVERY, 1);
         // (the first hit was asked for at the call: nine frames wait, the tenth hits again; the caller counts it)
         for _ in 1..PLAYER_KILL_EVERY {

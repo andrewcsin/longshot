@@ -569,6 +569,7 @@ fn an_unreadable_pack_is_named_and_keeps_its_entries() {
         ],
     );
     let fit = fit(&t, &h).unwrap().unwrap();
+    assert_eq!((fit.members, fit.packs), (0, 0), "an unreadable pack raises no member");
     // (B and D are the game's files and have no entry, so they stay out. C and E are files the game has not, so they
     // are estimated as files. Their members are not.)
     let out = Restbl::parse(fit.table.as_deref().expect("a pack the game lacks is still a file")).unwrap();
@@ -627,6 +628,7 @@ fn a_malformed_archive_keeps_the_games_entries() {
         .collect();
     let t = layered(&mut h, &files);
     let fit = fit(&t, &h).unwrap().unwrap();
+    assert_eq!((fit.members, fit.packs), (0, 0), "a malformed archive raises no member");
     let out = Restbl::parse(fit.table.as_deref().expect("a pack the game lacks is still a file")).unwrap();
     assert_eq!(out.get(&grown), Some(5352), "the game's entry for the member stays");
     for (rel, _) in &cases {

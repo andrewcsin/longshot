@@ -42,9 +42,10 @@ FLAGS = ["-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-unused-
 
 SIMPLE = {"word", "str", "shared", "in", "keep", "out", "fix_in", "fix_out", "arr_in", "arr_out", "buf_out", "bytes_in",
           "null"}
-# (tested by hand in rp_marshal_test.c: the fake renderer's start and nvn_finish run the callbacks' suite)
+# (tested by hand in rp_marshal_test.c: the fake renderer's start and nvn_finish run the callbacks' suite; the wrapped
+# members, kept or answered locally, by their own checks)
 HAND = {"start", "nvn_finish"}
-BIG = {"mark_written": 70000, "clipboard_put": 100000, "ui_font": 200000, "builder_save_download": 90000}
+BIG = {"clipboard_put": 100000, "ui_font": 200000, "builder_save_download": 90000}
 
 
 def conformance(members):
@@ -53,7 +54,7 @@ def conformance(members):
     out = ["/* written by tests/test_rp_marshal.py from scripts/gen_rp_calls.py's shapes */"]
     calls, cbs = [], []
     for m in members:
-        if m.crossing != "T" or m.custom or m.name in HAND:
+        if m.crossing not in ("T", "A") or m.custom or m.name in HAND or m.name in gen.WRAPPED:
             continue
         if any(s[0] not in SIMPLE for s in m.shapes.values()) or m.ret_shape[0] not in ("void", "word", "str", "copy"):
             continue
@@ -102,8 +103,9 @@ def conformance(members):
                 f.append("    if (!%s || strcmp(%s, \"m%da%d\")) conf_fail(\"%s\", \"%s\");" % (name, name, seed, k, m.name, name))
             else:
                 f.append("    if (!%s || !conf_same(%s, %s, %d)) conf_fail(\"%s\", \"%s\");" % (name, name, nbytes(name, s), pat, m.name, name))
-                if s[0] == "shared":
-                    f.append("    if (%s && (%d %% 2) != conf_in_guest(%s)) conf_fail(\"%s\", \"%s (by address)\");" % (name, pat, name, m.name, name))
+                if s[0] == "shared":   # (a one-way call's structs always come as copies)
+                    want = "0" if m.crossing == "A" else "(%d %% 2)" % pat
+                    f.append("    if (%s && %s != conf_in_guest(%s)) conf_fail(\"%s\", \"%s (by address)\");" % (name, want, name, m.name, name))
                 if s[0] in ("out", "fix_out", "arr_out", "buf_out"):
                     f.append("    if (%s) conf_fill((void *)%s, %s, %d);" % (name, name, nbytes(name, s), pat + 100))
         rs = m.ret_shape

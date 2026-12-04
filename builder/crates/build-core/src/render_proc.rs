@@ -73,10 +73,14 @@ pub mod layout {
     pub const SLOT_SIZE: u64 = 128;
     /// RP_STATE_OFF
     pub const STATE_OFF: u64 = PAGE;
-    /// sizeof(rp_state): the shared-state page's counters (fence, replayed, maps_gen, serving)
-    pub const STATE_SIZE: u64 = 32;
+    /// sizeof(rp_state): the shared state (the counters, the marks' ring, the key presses)
+    pub const STATE_SIZE: u64 = 61744;
+    /// RP_STATE_PAGES
+    pub const STATE_PAGES: u64 = 16;
+    /// RP_MARKS
+    pub const MARKS: u64 = 15360;
     /// RP_SLOTS_OFF
-    pub const SLOTS_OFF: u64 = 2 * PAGE;
+    pub const SLOTS_OFF: u64 = STATE_OFF + STATE_PAGES * PAGE;
     /// RP_PAYLOAD_OFF
     pub const PAYLOAD_OFF: u64 = SLOTS_OFF + SLOTS * SLOT_SIZE;
     /// RP_ARENA_SIZE
@@ -93,7 +97,7 @@ pub mod layout {
     /// rp_shared.h `rp_layout_hash`: FNV-1a over the layout's numbers, each as 8 little-endian bytes.
     #[must_use]
     pub fn hash() -> u64 {
-        let v: [u64; 33] = [
+        let v: [u64; 39] = [
             u64::from(MAGIC),
             u64::from(VERSION),
             PAGE,
@@ -127,6 +131,12 @@ pub mod layout {
             8,  // replayed
             16, // maps_gen
             24, // serving
+            STATE_PAGES,
+            MARKS,
+            32,  // mark_head
+            40,  // mark_tail
+            48,  // key_press
+            304, // marks
         ];
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         for x in v {
@@ -1129,8 +1139,8 @@ mod tests {
     #[test]
     fn the_layout_s_numbers() {
         // (rp_shared.h: 2 pages, 128 slots of 128 bytes, then 128 payloads of 64 KB)
-        assert_eq!(layout::PAYLOAD_OFF, 24576);
-        assert_eq!(layout::SIZE, 24576 + 128 * 65536);
+        assert_eq!(layout::PAYLOAD_OFF, 86016);
+        assert_eq!(layout::SIZE, 86016 + 128 * 65536);
         assert_eq!(layout::PAYLOAD_OFF % layout::PAGE, 0);
     }
 

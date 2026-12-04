@@ -54,6 +54,7 @@ int rp_render_serve(const rp_render_ctx *ctx) {
     st.texture_decode = (mkwvk_texture_decode_fn)dlsym(m, "mkwvk_texture_decode");
     st.should_end = ctx->builder_said_end;
     st.exit_when_gone = 1;
+    st.trust_copies = (void (*)(const void *, size_t))dlsym(m, "mkwvk_trust_copies");
     /* (its shots: in its own cache folder, which its sandbox lets it write; the game writes them where asked) */
     st.spool_dir = ctx->start && ctx->start->cache_dir && *ctx->start->cache_dir ? ctx->start->cache_dir
                    : ctx->start && ctx->start->log_dir ? ctx->start->log_dir : NULL;

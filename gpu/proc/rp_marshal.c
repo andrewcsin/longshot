@@ -163,6 +163,15 @@ void rp_wr_shared(rp_wr *w, const void *p, uint64_t n) {
     }
 }
 
+void rp_wr_shared_copy(rp_wr *w, const void *p, uint64_t n) {
+    if (!p) {
+        rp_wr_u64(w, SH_NONE);
+        return;
+    }
+    rp_wr_u64(w, SH_COPY);
+    rp_wr_bytes(w, p, n);
+}
+
 const void *rp_rd_shared(rp_rd *r, uint64_t n) {
     const uint64_t kind = rp_rd_u64(r);
     if (r->bad || kind == SH_NONE) return NULL;

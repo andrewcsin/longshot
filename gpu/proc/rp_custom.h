@@ -43,6 +43,12 @@ int rpc_shot_done_check(const rp_msg *in);
 int rpc_trial_apply(void *user, const rp_msg *in, rp_msg *out);
 int rpc_trial_apply_check(const rp_msg *in);
 void rp_gen_game_renderer(MkwVkRenderer *t);
+/* (generated A members) a one-way call queued, in order, for the next flush */
+void rpx_post(uint32_t op, const rp_wr *payload);
+/* the queue sent now (RP_OP_BATCH): before every call the game makes, and when it grows large */
+void rp_game_flush(void);
+/* the game notes a key press for MkwVkHost.take_key_press (host/rx_backend.c): into the state page */
+void rp_game_note_key(unsigned key, int bits);
 extern const rp_op rp_gen_game_ops[RP_CBS];
 
 /* ---- the renderer's side ---- */
@@ -59,6 +65,7 @@ typedef struct rp_render_start {
     const char *spool_dir;    /* a folder this process writes: shots are written there, then sent to the game */
     int (*should_end)(void);  /* nonzero: stop serving (the builder said gone or quit) */
     int exit_when_gone;       /* the process ends (_exit 0) once the game is gone, its threads with it */
+    void (*trust_copies)(const void *lo, size_t n);   /* longshot_vk's mkwvk_trust_copies, or NULL */
 } rp_render_start;
 /* Serve the game's calls on the control arena until the game is gone (or should_end). The exit code */
 int rp_render_run(void *arena, size_t size, intptr_t peer, const rp_render_start *st);
@@ -67,6 +74,9 @@ int rps_init(void *user, const rp_msg *in, rp_msg *out);
 int rpk_init(const rp_msg *in);
 int rps_close_asked(void *user, const rp_msg *in, rp_msg *out);
 int rps_texture_decode(void *user, const rp_msg *in, rp_msg *out);
+int rps_batch(void *user, const rp_msg *in, rp_msg *out);
+int rpk_batch(const rp_msg *in);
+extern const rpx_fn rp_gen_async[RP_OPS];
 int rpk_texture_decode(const rp_msg *in);
 void rp_gen_render_host(MkwVkHost *t);
 extern const rp_op rp_gen_render_ops[RP_OPS];

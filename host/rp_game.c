@@ -160,5 +160,6 @@ const MkwVkRenderer *rp_game_renderer(const MkwVkHost *host, void *hwnd) { retur
 void rp_game_close(void) {}
 int rp_game_split(void) { return 0; }
 void *rp_game_texture_decoder(void) { return NULL; }
+void rp_game_note_key(unsigned key, int bits) { (void)key, (void)bits; }
 
 #endif

@@ -1778,9 +1778,6 @@ impl super::LayersHost for TestLayers {
     fn sizes(&self) -> Option<&dyn content::restbl::SizeHost> {
         None
     }
-    fn dev_mode(&self) -> bool {
-        false
-    }
     fn stage(&self, loader: &mut Loader, id: &str) -> bool {
         let mut stage = Services::for_tests(Arc::clone(&self.rom.disk) as Arc<dyn Disk>);
         let mut run = Declares { disk: Arc::clone(&self.rom.disk), ran: Vec::new() };
@@ -1801,7 +1798,7 @@ fn a_changed_folder_rebuilds_the_layers_while_the_game_runs() {
     l.publish_layers(&LAYERS, Some(&rom), None);
     l.set_layers_host(Box::new(TestLayers { layers: &LAYERS, rom }));
     assert_eq!(served(&LAYERS, &disk, "UI/x.bin").as_deref(), Some(&b"one"[..]));
-    // (the game opened it in this map: a change of it is said, with nothing to press, outside dev mode)
+    // (the game opened it: a change of it is noted)
     let _ = LAYERS.resolve("UI/x.bin");
     disk.put("/p/mods/a/romfs/UI/x.bin", "three");
     disk.put("/p/mods/a/romfs/UI/new.bin", "added");
@@ -1811,7 +1808,7 @@ fn a_changed_folder_rebuilds_the_layers_while_the_game_runs() {
     assert_eq!(l.hot_layers(&mut services, &[PathBuf::from("/p/mods/a")]), Some(2), "the changed file and the new one");
     assert_eq!(served(&LAYERS, &disk, "UI/x.bin").as_deref(), Some(&b"three"[..]), "served anew from its next load");
     assert_eq!(served(&LAYERS, &disk, "UI/new.bin").as_deref(), Some(&b"added"[..]));
-    assert!(crate::services::reload::RELOAD.offer().later, "said, with no reload offered");
+    assert!(crate::services::restart_note::RESTART_NOTE.due(), "said");
     // (the Mods tab moved a mod since the start: the change waits for the next start)
     l.tab().edit(Edit::Move { id: "local/b".into(), up: true });
     let mut s = Scripts::default();
@@ -3745,9 +3742,6 @@ impl super::LayersHost for Threaded {
     }
     fn sizes(&self) -> Option<&dyn content::restbl::SizeHost> {
         None
-    }
-    fn dev_mode(&self) -> bool {
-        false
     }
     fn stage(&self, loader: &mut Loader, id: &str) -> bool {
         self.inner.stage(loader, id)

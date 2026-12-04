@@ -11,8 +11,8 @@
 //! 3. each path whose served file differs ([`content::layers::Builder::changes`]) is served anew from its next load,
 //!    unless it needs a larger entry in the resource size table than the table the game read at the start (it reads it
 //!    once): that path keeps its old file until the next start ([`content::layers::Builder::keep`]);
-//! 4. the new table is published, and when a path served anew was opened since the map began loading, the reload of the
-//!    map is offered ([`crate::services::reload`]), made at once in dev mode.
+//! 4. the new table is published, and when a path served anew was opened by the game since it started, the change is
+//!    noted as one that may need a restart to show ([`crate::services::restart_note`]).
 //!
 //! A mod of data alone switched, added or removed while the game runs ([`Loader::hot_files`]) rebuilds them the same
 //! way, all or nothing: one whose files the size table has no room for is not served at all until the next start. A
@@ -86,8 +86,6 @@ pub trait LayersHost: Send + Sync {
     fn rom(&self) -> &dyn content::merge::Rom;
     /// The host's sizes, for the resource size table's check.
     fn sizes(&self) -> Option<&dyn content::restbl::SizeHost>;
-    /// Dev mode: the reload of the map is made at once.
-    fn dev_mode(&self) -> bool;
     /// The content stage run again for the mod `id` (`Loader::content_stage_one`, on services of the stage's own):
     /// whether its content was added.
     fn stage(&self, loader: &mut Loader, id: &str) -> bool;
@@ -135,7 +133,7 @@ struct Done {
     serving: Serving,
     /// Paths served anew, of every rebuild the job made.
     served: usize,
-    /// Of them, those the game opened since its map began loading, and the first's name.
+    /// Of them, those the game had opened, and the first's name.
     loaded: u32,
     first: Option<String>,
     /// Mods that wait for the next start, and why.
@@ -284,7 +282,7 @@ impl Inputs {
                 lines += 1;
                 continue;
             }
-            // (the reload of the map: a path served anew that the game opened since its map began loading)
+            // (noted: a path served anew that the game had opened)
             if host.layers().opened(&c.key) {
                 done.loaded += 1;
                 done.first.get_or_insert_with(|| c.rel.clone());
@@ -551,7 +549,7 @@ impl Loader {
         self.note_stale();
     }
 
-    /// A job's outcome taken in: what the layers serve now, the content declarations, the reload of the map, the mods
+    /// A job's outcome taken in: what the layers serve now, the content declarations, the restart note, the mods
     /// that wait. An edit's paths served anew.
     fn take_in(&mut self, services: &mut Services, done: Done) -> Option<usize> {
         let Done { serving, served, loaded, first, defer, edit, declared, .. } = done;
@@ -570,7 +568,7 @@ impl Loader {
             }
         }
         if let Some(rel) = first {
-            crate::services::reload::RELOAD.ask(loaded, &rel);
+            crate::services::restart_note::RESTART_NOTE.changed(loaded, &rel);
         }
         let want = self.files_sources();
         for (id, why) in defer {

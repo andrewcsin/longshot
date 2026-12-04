@@ -154,7 +154,10 @@ class CursorHiddenLinuxTests(unittest.TestCase):
         self.assertIn("gm_focus_changed(1);", case("HOS_SDL_EV_FOCUS_GAINED"))
         loop = block(DISPLAY, "void hos_display_loop(void) {", where="host/posix/display_sdl.c")
         self.assertLess(loop.index("gm_mouse_init();"), loop.index("hos_sdl_wait_event(&e, 4)"))
-        self.assertIn("keys_update();\n        cursor_apply();\n    }", loop)
+        self.assertIn("keys_update();\n        cursor_apply();\n", loop)
+        self.assertTrue(loop.rstrip().endswith("cursor_apply();\n#ifdef LONGSHOT_RENDER_PROCESS   /* (what the game reads of the "
+                                               "window published, its requests taken) */\n        rp_window_tick();\n#endif\n    }\n}"),
+                        "the cursor is the loop's last work (the renderer's process publishes after it)")
 
     def test_sdl3_and_sdl2_calls(self):
         call = block(SDL, "void hos_sdl_cursor(int shown) {", where="host/hos_sdl.c")

@@ -84,8 +84,15 @@ and loads `longshot_render.so`. It is confined by a second Landlock profile from
 sound (`/dev/snd`, PulseAudio, PipeWire, ALSA), plus `/dev/udmabuf` and writes to the shader store and cache and the
 game folder's `cache/` and `logs/`; no player folder is served to it and none of the game's handles (channel, pads,
 files, `.nup`) are given it. `longshot_render` installs the game's seccomp filter (`host/sandbox_plan.h`) itself. No
-private folders are made for it yet: below ABI 9 its pathname sockets stay reachable. Until the renderer stands behind
-the process (phase 3 of the renderer-process plan) the game still renders in-process, and its own profile is today's.
+private folders are made for it yet: below ABI 9 its pathname sockets stay reachable.
+
+The game started with the split (its command holds `LONGSHOT_RP_CONTROL`) is confined by `Profile::GameSplit`: the
+game's rules without the GPU and the display, which are the renderer process's. No `/dev/dri`, `/dev/dma_heap`,
+`/dev/nvidia*` or `/dev/udmabuf`; no Wayland or X11 socket and no X11 cookie (so not X11's XTEST into other windows);
+no `/dev/shm` for Steam's overlay; no driver's shader cache, Vulkan layer or driver folder, add-on's places, DLSS
+runtime or `~/.drirc`. The shader store and `LONGSHOT_SHADER_CACHE` are not served to it either
+(`split_game_input`): the renderer reads them back, so only it writes them. Its sound, its folders and its seccomp
+filter are the game's as before. The game folder's `cache/` is still written by both.
 
 ## What is confined
 

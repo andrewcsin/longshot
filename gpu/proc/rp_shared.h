@@ -2,7 +2,8 @@
    builder that makes the arena. Everything in it is an offset from the arena's start (each side maps it at its own
    address) and every field is read as hostile: the other side may be a hijacked process writing anything at any time.
 
-   The arena:  header page | shared-state pages (rp_state) | 128 call slots | 128 inline payloads of 64 KB
+   The arena:  header page | shared-state pages (rp_state) | input pages (rp_input.h) | 128 call slots |
+               128 inline payloads of 64 KB
 
    A slot is one logical thread split across the two processes: the thread that claimed it (its owner) and its twin on
    the other side. Its state word says who holds the turn: a sequence (for futex wake-ups), the side the message is
@@ -90,7 +91,10 @@ typedef struct rp_state {
 } rp_state;
 
 #define RP_STATE_OFF RP_PAGE
-#define RP_SLOTS_OFF (RP_STATE_OFF + RP_STATE_PAGES * RP_PAGE)
+/* The window's input, published by the renderer's process for the game (gpu/proc/rp_input.h: phase 4) */
+#define RP_INPUT_PAGES 16u
+#define RP_INPUT_OFF (RP_STATE_OFF + RP_STATE_PAGES * RP_PAGE)
+#define RP_SLOTS_OFF (RP_INPUT_OFF + RP_INPUT_PAGES * RP_PAGE)
 #define RP_PAYLOAD_OFF (RP_SLOTS_OFF + RP_SLOTS * (uint32_t)sizeof(rp_slot))
 /* after the payloads: invalidate_quick's marks, copied by the renderer as it sets them (gpu/vk/page_marks.h), a bit a page
    below 512 GB each: the pages ever written back, the pages of a binding write-back learning ever followed (guest pages),
@@ -119,6 +123,7 @@ static inline uint64_t rp_layout_hash(void) {
         offsetof(rp_state, serving), RP_STATE_PAGES, RP_MARKS, offsetof(rp_state, mark_head),
         offsetof(rp_state, mark_tail), offsetof(rp_state, key_press), offsetof(rp_state, marks),
         offsetof(rp_state, quick_local), RP_QMARK_BYTES, RP_QMARKS_OFF,
+        RP_INPUT_OFF, RP_INPUT_PAGES,
     };
     uint64_t h = 0xcbf29ce484222325ull;
     for (size_t i = 0; i < sizeof v / sizeof v[0]; i++)

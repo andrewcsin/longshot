@@ -53,6 +53,9 @@ static int hos_monitor_screen_size(int* w, int* h) {
 static int hos_posix_window[4];
 static int sdl_ready;
 int hos_display_owns_sdl(void) { return sdl_ready; }
+/* (host/posix/display_split.h: the renderer's own process has the window; no split in this fixture) */
+static inline int split_open(void) { return 0; }
+static inline int split_display_init(void) { return 0; }
 
 #include "display_init_actual.inc"
 

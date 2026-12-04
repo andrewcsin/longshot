@@ -253,7 +253,7 @@ retranslate evicted ones as needed. Normal launches don't perform the compaction
   before the renderer started, and the virtual pools' table, which the renderer reads without the host's lock (a
   generation, then sorted entries, checked; a reader retries while a writer changes it). Both readers, the host's and
   the renderer process's, are `gpu/render/render_arena_lookup.h`.
-- **The renderer in its own process** (switch off, headless Linux only so far). When the builder gives the game the
+- **The renderer in its own process** (switch off, Linux only so far). When the builder gives the game the
   split's memory (`gpu/proc/rp_role.h`: the guest window's, the render arena's and the control arena's memfds),
   `host/hos_main.c` and `host/render_arena.c` map the first two from it and `rx_start` takes its renderer from
   `host/rp_game.c` instead of loading `longshot_vk` here. The calls cross over the control arena on twin threads
@@ -267,6 +267,18 @@ retranslate evicted ones as needed. Normal launches don't perform the compaction
   the world layer, effects, settings rows) cross as blobs rebuilt and bounded on arrival. `gpu/proc/rp_stub.c`
   (`rp_render_serve`) is the renderer process's side: it loads `longshot_vk` and runs its `mkwvk_init` with the proxy
   host when the game asks. Anything refused leaves the run to the renderer in the game's process.
+  The window is the renderer process's (phase 4): `gpu/proc/rp_window.c` builds `host/posix/display_sdl.c` a second
+  time into `longshot_render` (with `hos_sdl.c`, `fullscreen_monitor.c`, `text_queue.c` and its own `win32_posix.c`),
+  so the swapchain, the overlays and the window are one process's, and the game's process opens no display. The
+  window's loop runs on that process's main thread and makes the window when the game's start reaches it; it publishes
+  what the game read of the window in one process into the control arena's input pages (`gpu/proc/rp_input.h`: the
+  keys held, the focus, the screen, the captured mouse, the monitors) and posts what the window called in the game on a
+  ring, in order (focus changes, the game's own single presses, Restart now, the close); the game's main thread
+  (`host/posix/display_split.h`) copies them into the arrays its readers read and runs them, and sends the control
+  bridge's keys and pointer and its first frame the other way. Text, the input method, the clipboard, the cursor, the
+  menu's pointer and the monitors' rows are answered beside the window (`rp_window_host`); the Insert menu's held keys
+  and `PostMessageA` reach `longshot_vk`'s copy of `win32_posix.c` through `MkwVkWindowLink` (`mkwvk_window_link`),
+  never a symbol looked up by name, in one process as in two.
 - The overlays over the window's image (the mods' UI, the Insert menu's frame and page, the FPS counter) are drawn by the renderer's own painter (`gpu/vk/vk_paint.h`): a pipeline (`shaders/paint.vert`,
   `paint.frag`; another with `paint_gradient.frag` once a radial gradient is drawn) a target format, anti-aliased convex
   shapes and stb_truetype glyphs on its lists, its textures copied in on the present's own command buffer as only the

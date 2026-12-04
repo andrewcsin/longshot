@@ -17,6 +17,28 @@
 #ifdef __linux__
 #include <dlfcn.h>
 #include <limits.h>
+#include <pthread.h>
+
+/* (phase 4: the window, gpu/proc/rp_window.c; weak, for a stub built without it) */
+int rp_window_open(const rp_render_ctx *ctx) __attribute__((weak));
+void rp_window_loop(void) __attribute__((weak));
+const MkwVkWindowLink *rp_window_link(void) __attribute__((weak));
+
+typedef struct serve_args {
+    void *arena;
+    size_t size;
+    intptr_t game;
+    rp_render_start st;
+} serve_args;
+/* the game's calls served on a thread of their own while the window's loop has the main thread; the process ends when
+   serving does (rp_render_run ends it itself when the game is gone) */
+static void *serve_thread(void *p) {
+    serve_args *a = (serve_args *)p;
+    const int code = rp_render_run(a->arena, a->size, a->game, &a->st);
+    fflush(stderr);
+    _exit(code);
+    return NULL;
+}
 
 /* longshot_vk.so: in the game's folder (the start message's game_dir), else beside this library */
 static void *load_vk(const rp_render_ctx *ctx, char *path, size_t cap) {
@@ -36,6 +58,8 @@ static void *load_vk(const rp_render_ctx *ctx, char *path, size_t cap) {
 
 int rp_render_serve(const rp_render_ctx *ctx) {
     if (!ctx || !ctx->h || ctx->h->size < sizeof(rp_role_handles) || !ctx->h->control || !ctx->h->guest) return 3;
+    /* (the window module first: the game's display_init waits for what it says of its window) */
+    const int window = rp_window_open && rp_window_loop && rp_window_open(ctx);
     char path[PATH_MAX];
     void *m = load_vk(ctx, path, sizeof path);
     if (!m) {
@@ -63,6 +87,19 @@ int rp_render_serve(const rp_render_ctx *ctx) {
         fprintf(stderr, "render: %s has no mkwvk_init\n", path);
         if (ctx->fatal) ctx->fatal("the renderer library has no mkwvk_init", 3);
         return 3;
+    }
+    {   /* (its copy of win32_posix.c reads this process's window: vk_api.h MkwVkWindowLink, never a symbol by name) */
+        mkwvk_window_link_fn link = (mkwvk_window_link_fn)dlsym(m, "mkwvk_window_link");
+        if (link && rp_window_link) link(rp_window_link());
+    }
+    if (window) {   /* (serving on a thread; the window's loop on this one, the process's main thread, as SDL wants) */
+        static serve_args a;
+        a.arena = ctx->h->control, a.size = (size_t)ctx->h->control_size, a.game = ctx->game, a.st = st;
+        pthread_t t;
+        if (pthread_create(&t, NULL, serve_thread, &a) == 0) {
+            rp_window_loop();   /* (does not return) */
+        }
+        fprintf(stderr, "render: no thread to serve the game on: the window's loop does not run\n");
     }
     return rp_render_run(ctx->h->control, (size_t)ctx->h->control_size, ctx->game, &st);
 }

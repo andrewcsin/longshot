@@ -14,7 +14,7 @@
 typedef struct MkwVkWindowLink {
     uint32_t size;                    /* sizeof(MkwVkWindowLink) */
     volatile uint8_t *keys;           /* [256], by virtual key: nonzero held */
-    volatile int *window;             /* [4]: focused, screen width, screen height, fullscreen */
+    volatile int *window;             /* [5]: focused, screen width, screen height, fullscreen, a pop-out focused */
     volatile int *bridge_held;        /* a key the control bridge pushed is held */
     void (*post_message)(uint32_t msg, uintptr_t wp, intptr_t lp);   /* PostMessageA to the window */
     int (*guest_discard)(void *p, size_t n);   /* guest pages given back (MADV_REMOVE): 0 done */

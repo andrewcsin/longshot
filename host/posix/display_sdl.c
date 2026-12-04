@@ -9,7 +9,13 @@
    HOS_HEADLESS=1: no window. HOS_WINDOW_SIZE=<w>x<h>: its size (default 1280x720). F11: fullscreen (HOS_FULLSCREEN=1 to
    start so). Mouse: a click in the window captures it (relative motion, for nn_hid.c), Esc or leaving releases it.
    While the Insert menu is open the mouse is free (the cursor shown, for the menu's clicks: hos_mouse_pointer) and
-   the game gets none of it; the capture it had comes back when the menu closes. */
+   the game gets none of it; the capture it had comes back when the menu closes.
+
+   The renderer in its own process (the render-process plan, section 7; phase 4): this file is built a second time, into
+   longshot_render (gpu/proc/rp_window.c includes it whole, LONGSHOT_RENDER_PROCESS), and the window is made there, where
+   the swapchain and the overlays are. The game's process then opens no display: its copy reads what that window
+   publishes in the control arena's input pages (gpu/proc/rp_input.h; display_split.h below) into the same arrays, and
+   sends it the control bridge's keys and pointer and its first frame. */
 #include "../hos.h"
 void hos_input_clear_toggles(void);
 #include "../hos_sdl.h"
@@ -47,18 +53,29 @@ void hos_vk_note_key_press(unsigned key);   /* (host/rx_backend.c: the renderer'
 void hos_vk_note_bridge_key_press(unsigned key);   /* (the same, a press the control bridge sent: hos_display_push_key) */
 
 volatile LONG64 hos_present_count;   /* (nvn_native.c: the game's presents) */
-__attribute__((visibility("default"))) volatile uint8_t hos_posix_keys[256];
-__attribute__((visibility("default"))) volatile int hos_posix_window[5];   /* focused, screen width, screen height, fullscreen, a pop-out window focused */
+#ifdef LONGSHOT_RENDER_PROCESS   /* (longshot_render exports nothing but its entry: the renderer gets these by MkwVkWindowLink) */
+#define HOS_POSIX_EXPORT __attribute__((visibility("hidden")))
+#else
+#define HOS_POSIX_EXPORT __attribute__((visibility("default")))
+#endif
+HOS_POSIX_EXPORT volatile uint8_t hos_posix_keys[256];
+HOS_POSIX_EXPORT volatile int hos_posix_window[5];   /* focused, screen width, screen height, fullscreen, a pop-out window focused */
 /* (longshot) 1 while a key the control bridge pushed is held (keys_update, kBridgeHoldMs): a scripted run's key counts as
    the game's though its window has no focus (game_host.c hos_input_taken, through win32_posix.c hos_bridge_key_held) */
-__attribute__((visibility("default"))) volatile int hos_posix_bridge_held;
+HOS_POSIX_EXPORT volatile int hos_posix_bridge_held;
 /* (longshot) Pause in background (host/background_pause.c): SDL's focus events wake a held game; a minimised window is
    not asked for here (the window loses the keyboard's focus when it is minimised, on X11 and Wayland alike) */
 #include "../background_pause.h"
 int hos_window_minimized(void) { return 0; }
 
+#ifndef LONGSHOT_RENDER_PROCESS   /* (the renderer's process: in the input pages, the game's to take: gpu/proc/rp_window.c) */
 static volatile LONG mouse_dx, mouse_dy, mouse_captured;
+#include "display_split.h"   /* (the game's side of a window in the renderer's own process) */
+#endif
 int hos_mouse_take(int32_t *dx, int32_t *dy) {
+#ifndef LONGSHOT_RENDER_PROCESS
+    if (split_in) return rp_in_mouse_take(split_in, dx, dy);
+#endif
     *dx = InterlockedExchange(&mouse_dx, 0);
     *dy = InterlockedExchange(&mouse_dy, 0);
     return mouse_captured;
@@ -69,6 +86,12 @@ int hos_mouse_in_game_menu(void) { return 0; }
 
 /* (mouse_native.c) motion taken and not used, put back for the next taker (the player camera's) */
 void hos_mouse_give_back(int32_t dx, int32_t dy) {
+#ifndef LONGSHOT_RENDER_PROCESS
+    if (split_in) {
+        rp_in_mouse_add(split_in, dx, dy);
+        return;
+    }
+#endif
     InterlockedExchangeAdd(&mouse_dx, dx);
     InterlockedExchangeAdd(&mouse_dy, dy);
 }
@@ -82,6 +105,12 @@ static void *window;
 /* SDL window operations run on the main thread. One game frame requests the reveal. */
 static int launcher_window;
 void hos_display_first_frame(void) {
+#ifndef LONGSHOT_RENDER_PROCESS
+    if (split_in) {   /* (the window is the renderer's process's) */
+        if (split_window) split_request(RP_RQ_FIRST_FRAME, 0, 0, 0, 0);
+        return;
+    }
+#endif
     int hidden = 1;
     if (__atomic_load_n(&launcher_window, __ATOMIC_RELAXED) == hidden)
         __atomic_compare_exchange_n(&launcher_window, &hidden, 2, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
@@ -355,6 +384,10 @@ static int fullscreen;
 /* (longshot) the control bridge's key command (host/control.c, a test's keyboard): the key pressed then let go, on SDL's
    event queue as the keyboard's own, so it comes through the window's loop below; 0 with no window (HOS_HEADLESS) */
 int hos_display_push_key(int scancode) {
+#ifndef LONGSHOT_RENDER_PROCESS
+    if (split_in)   /* (pressed on the renderer's process's window, through its own copy of this) */
+        return split_window && scancode > 0 && scancode <= 255 && split_request(RP_RQ_KEY, scancode, 0, 0, 0);
+#endif
     if (!__atomic_load_n(&window, __ATOMIC_ACQUIRE) || scancode <= 0 || scancode > 255) return 0;
     const int vk = scancode_vk(scancode);
     if (vk) {   /* (held a moment, for what reads held keys: keys_update) */
@@ -368,6 +401,10 @@ int hos_display_push_key(int scancode) {
    mouse back to the real one. Published at once, as the window's own samples are, whether or not the window has the focus
    (as the bridge's keys count); not while the game has the mouse captured. 0 with no window (HOS_HEADLESS) or no size yet */
 int hos_display_pointer(int action, int x, int y, uint32_t button) {
+#ifndef LONGSHOT_RENDER_PROCESS
+    if (split_in)   /* (likewise: published there, where the menu reads it; 1 once asked, whatever its size there) */
+        return split_window && action >= 0 && action <= 3 && split_request(RP_RQ_POINTER, action, x, y, (int32_t)button);
+#endif
     if (!__atomic_load_n(&window, __ATOMIC_ACQUIRE) || action < 0 || action > 3) return 0;
     if (action == 3) {
         __atomic_store_n(&bridge_ptr_on, 0, __ATOMIC_RELEASE);
@@ -446,6 +483,7 @@ static void set_fullscreen(int on) {
     hos_log("display: %s", fullscreen ? "fullscreen (F11 for a window)" : "windowed");
 }
 
+#ifndef LONGSHOT_RENDER_PROCESS   /* (the renderer's process: the game's start call starts it, gpu/proc/rp_window.c) */
 static DWORD WINAPI renderer_main(void *p) {
     (void)p;
     const int ok = rx_start(&vk_window);
@@ -468,6 +506,7 @@ static DWORD WINAPI renderer_main(void *p) {
     SetEvent(renderer_up);
     return 0;
 }
+#endif
 
 /* (longshot) host/display.c's: the game's first work for the GPU waits for the renderer (nvn_native.c), so nothing it submits while
    the shaders are prepared is lost. Without a window the renderer starts on the game's own thread, before this is asked */
@@ -485,7 +524,7 @@ static volatile int close_asked;             /* (the Insert menu's Quit: likewis
 /* PostMessageA to the window (host/posix/win32_posix.c): WM_APP + 7, the Insert menu's Fullscreen row, WM_APP + 8 the
    menu opened or closed, WM_APP + 9 its Restart now, WM_CLOSE its Quit
    (host/display.c's) */
-__attribute__((visibility("default"))) void hos_posix_post_message(uint32_t msg, uintptr_t wp, intptr_t lp) {
+HOS_POSIX_EXPORT void hos_posix_post_message(uint32_t msg, uintptr_t wp, intptr_t lp) {
     if (msg == WM_APP + 7) __atomic_store_n(&fullscreen_asked, wp ? 1 : 0, __ATOMIC_RELEASE);
     if (msg == WM_APP + 8) {
         /* Keep the opening reason in the same atomic as the requested state. */
@@ -523,6 +562,9 @@ static const char *window_title(const char *fallback) {
 }
 
 int hos_display_init(void) {
+#ifndef LONGSHOT_RENDER_PROCESS
+    if (split_open()) return split_display_init();   /* (the renderer's process has the window: no display here) */
+#endif
     if (env_on("HOS_HEADLESS")) return 0;
     if (!hos_sdl_load()) {
         hos_log("display: no SDL: no window");
@@ -574,14 +616,22 @@ int hos_display_init(void) {
         (void)hos_monitor_main_size(&mw, &mh);
         if (mh > 0) hos_screen_ratio = (float)mw / (float)mh;
     }
+#ifndef LONGSHOT_RENDER_PROCESS   /* (the renderer's process: the game's settings come once the game asks for the start) */
     hos_monitor_load();
     if (hos_monitor_screen_size(&w,&h)) hos_posix_window[1]=w,hos_posix_window[2]=h;
+#endif
     sdl_ready = 1;
     return 1;
 }
 
 /* the game's thread, when NVN is up (hos_main.c): the window is made on the main thread, which waits for this */
 void hos_display_start(void) {
+#ifndef LONGSHOT_RENDER_PROCESS
+    if (split_window) {   /* (the renderer's process makes the window when the start reaches it) */
+        split_start();
+        return;
+    }
+#endif
     if (env_on("HOS_HEADLESS") || !sdl_ready) {   /* no window: the renderer still draws, offscreen (screenshots) */
         rx_start(NULL);
         return;
@@ -593,6 +643,12 @@ void hos_display_start(void) {
 /* the main thread with no window (HOS_HEADLESS), until the game's thread ends: the Insert menu's Restart now and Quit
    (WM_APP + 9, WM_CLOSE) still end the run as a window's do, so a scripted run can press them */
 void hos_display_wait_windowless(HANDLE game) {
+#ifndef LONGSHOT_RENDER_PROCESS
+    if (split_in) {   /* (the renderer's process without a window: its Restart now and Quit come as events) */
+        while (WaitForSingleObject(game, 0) != WAIT_OBJECT_0) split_tick(20);
+        return;
+    }
+#endif
     while (WaitForSingleObject(game, 50) != WAIT_OBJECT_0) {
         if (__atomic_load_n(&restart_asked, __ATOMIC_ACQUIRE)) hos_restart_ask();
         if (__atomic_load_n(&restart_asked, __ATOMIC_ACQUIRE) || __atomic_load_n(&close_asked, __ATOMIC_ACQUIRE)) {
@@ -909,11 +965,20 @@ static void popouts_turn(void) {
 }
 
 void hos_display_loop(void) {
+#ifndef LONGSHOT_RENDER_PROCESS
+    if (split_in)   /* (the window's state, as the renderer's process publishes it, until the process ends) */
+        for (;;) split_tick(4);
+#endif
     if (!sdl_ready) {
         for (;;) Sleep(1000);
     }
     HosSdlEvent e;
-    while (!__atomic_load_n(&start_asked, __ATOMIC_ACQUIRE)) hos_sdl_wait_event(&e, 10);   /* (nothing to show yet) */
+    while (!__atomic_load_n(&start_asked, __ATOMIC_ACQUIRE)) {   /* (nothing to show yet) */
+        hos_sdl_wait_event(&e, 10);
+#ifdef LONGSHOT_RENDER_PROCESS
+        rp_window_tick();
+#endif
+    }
     extern float hos_aspect_ratio;
     /* (the picture's shape when Monitor's shape set one, wider or narrower than 16:9: 960 x 720 for 4:3, 1720 x 720 for 21:9) */
     int win_w = hos_aspect_ratio > 0.0f ? (int)(720 * hos_aspect_ratio + 0.5f) : 1280, win_h = 720;
@@ -953,7 +1018,11 @@ void hos_display_loop(void) {
     gm_mouse_init();   /* establish the point before the first motion, even if the pads are used first */
     pointer_update(0, 0);
     __atomic_store_n(&launcher_window, managed, __ATOMIC_RELAXED);
+#ifdef LONGSHOT_RENDER_PROCESS   /* (the start waiting for the window goes on: gpu/proc/rp_window.c rp_window_hwnd) */
+    __atomic_store_n(&rp_window_made, 1, __ATOMIC_RELEASE);
+#else
     CloseHandle(CreateThread(NULL, 0, renderer_main, NULL, 0, NULL));
+#endif
     DWORD refresh_asked = GetTickCount();
     int text_on = 0;
     hos_sdl_text_input(window, 0);   /* (SDL2 starts with it on: off until a text field of the menu has the keyboard) */
@@ -1115,5 +1184,8 @@ void hos_display_loop(void) {
         pointer_update(0, 0);
         keys_update();
         cursor_apply();
+#ifdef LONGSHOT_RENDER_PROCESS   /* (what the game reads of the window published, its requests taken) */
+        rp_window_tick();
+#endif
     }
 }

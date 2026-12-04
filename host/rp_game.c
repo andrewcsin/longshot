@@ -1,4 +1,4 @@
-/* (longshot) The renderer in its own process, the game's side (the render-process plan, phase 3: headless, Linux).
+/* (longshot) The renderer in its own process, the game's side (the render-process plan, phases 3 and 4, Linux).
    When the builder started a renderer role for this run it hands the game the split's memory in the environment
    (gpu/proc/rp_role.h): the guest window's memfd (host/hos_main.c reserve_guest maps it), the render arena's
    (host/render_arena.c), and the control arena's. host/rx_backend.c then asks rp_game_renderer for the renderer: the
@@ -41,7 +41,6 @@ void *rp_game_texture_decoder(void);
 
 void hos_log(const char *fmt, ...);
 void hos_fatal(void *c, const char *fmt, ...);
-#include "../gpu/vk/compat/longshot_env.h"   /* (env_on) */
 int nvn_native_on(void);
 int nvn_fmt_bpb(int format, int *bw, int *bh);
 int hos_ab_planned(void);
@@ -115,8 +114,10 @@ const MkwVkRenderer *rp_game_renderer(const MkwVkHost *host, void *hwnd) {
     const int control = rp_game_env_fd(RP_ENV_CONTROL);
     if (control < 0) return NULL;   /* (no split this run) */
     rpx_log_fn = log_line;
-    if (hwnd || !env_on("HOS_HEADLESS")) {   /* (phase 3: the renderer's process has no window yet) */
-        split_refused("it is headless only for now (HOS_HEADLESS=1)");
+    /* (phase 4: the window is the renderer's process's, made there when this start reaches it: the game's own display
+       opened none, host/posix/display_split.h, so no window of the game's is handed over) */
+    if (hwnd) {
+        split_refused("the game's process made a window of its own");
         return NULL;
     }
     if (!guest_shared || !arena_shared) {

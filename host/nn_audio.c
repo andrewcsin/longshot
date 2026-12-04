@@ -36,6 +36,7 @@
 #endif
 #include "options_path.h"   /* (longshot_options.ini, au_menu_output) */
 #include "audio_output_devices.h"
+#include "audio_broker.h"   /* (the builder plays the sound: the output section's other way) */
 #include "audio_source.h"   /* (the sounds' routes, for the controller speaker: host/audio_source.c) */
 #include "pad_speaker.h"    /* (the DualSense's speaker: the routes the player sends there) */
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
@@ -895,6 +896,14 @@ static void au_opened(HWAVEOUT w) {
 }
 /* The selected/default output's channels (its shared-mode mix format on Windows, SDL's playback format on Linux); 2 when
    unknown. */
+/* (longshot) The builder's count when it plays the sound (host/audio_broker.h): the device it would open */
+static int au_broker_channels(void) {
+    char selected[HOS_OUTPUT_ID_CAP] = {0};
+    unsigned generation = 0;
+    const char *forced = getenv("HOS_AUDIO_DEVICE");
+    if (!forced || !*forced) hos_audio_output_preference(selected, sizeof selected, &generation);
+    return hos_audio_broker_out_channels(selected);
+}
 #ifdef _WIN32
 /* (longshot) The channels of a mix format that are 5.1 speakers: its channel count when its mask names a centre and a
    pair behind or beside the player (5.1 back or side, 7.1), else 2. A device with more channels than speakers (an
@@ -908,6 +917,7 @@ static int au_layout_channels(int channels, int extensible, unsigned long mask) 
     return 2;
 }
 static int au_device_channels(void) {
+    if (hos_audio_broker_on()) return au_broker_channels();
     static const GUID clsid_enumerator = {0xbcde0395, 0xe52f, 0x467c, {0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e}};
     static const GUID iid_enumerator = {0xa95664d2, 0x9614, 0x4f35, {0xa7, 0x46, 0xde, 0x8d, 0xb6, 0x36, 0x17, 0xe6}};
     static const GUID iid_audio_client = {0x1cb9ad4c, 0xdbfa, 0x4c32, {0xb1, 0x78, 0xc2, 0xf5, 0x68, 0xa7, 0x03, 0xb2}};
@@ -954,7 +964,7 @@ static int au_device_channels(void) {
     return n;
 }
 #else
-static int au_device_channels(void) { return hos_sdl_audio_channels(); }
+static int au_device_channels(void) { return hos_audio_broker_on() ? au_broker_channels() : hos_sdl_audio_channels(); }
 #endif
 /* (longshot) The Insert menu's Audio output (gpu/vk/menu/audio.cpp): audio_output= in longshot_options.ini (host/options_path.c),
    0 Auto, 1 Stereo, 2 5.1, 3 Mono (stereo with a live final average). A number past them is the nearest, as the menu reads
@@ -1049,6 +1059,9 @@ static uint32_t out_default_key;   /* (0: not opened as the default, or Windows 
 static char out_wanted[HOS_OUTPUT_ID_CAP];
 static unsigned out_generation;
 static int out_named_active, out_force_default;
+/* (longshot) The builder's sound (host/audio_broker.h): out_via_broker when the builder plays it, out_broker while its
+   device is open (wout's part); each frame goes into its ring. The builder stopping to answer: the game's own device */
+static int out_via_broker, out_broker;
 static uint64_t out_named_retry_at, out_named_retry_wait = 3000;
 static void output_named_failed(void) {
     out_named_retry_at = au_ms() + out_named_retry_wait;
@@ -1128,6 +1141,24 @@ static void output_open(void) {
         return;
     }
     if (dump) channels = out_channels;   /* (a dump keeps one layout: no stereo fallback) */
+    out_via_broker = hos_audio_broker_on();
+    if (out_via_broker) {
+        if (forced) hos_log("audio: HOS_AUDIO_DEVICE names a waveOut device: the builder plays the sound on the default");
+        const int st = hos_audio_broker_out_open(channels, named && !out_force_default ? out_wanted : "", env_on("HOS_AUDIO_MUTE"));
+        if (st >= 0) {
+            out_broker = !(st & HOS_OUTPUT_UNAVAILABLE);
+            out_channels = channels;
+            out_force_default = 0;
+            out_named_active = named && out_broker && !(st & HOS_OUTPUT_FALLBACK);
+            hos_audio_output_report((named && !out_named_active ? HOS_OUTPUT_FALLBACK : 0) |
+                                    (forced ? HOS_OUTPUT_OVERRIDE : 0) | (!out_broker ? HOS_OUTPUT_UNAVAILABLE : 0));
+            if (out_broker) hos_log("audio: output by the builder, %s", channels == 6 ? "5.1" : "stereo");
+            out_retry = !out_broker, out_retry_at = au_ms();
+            if (out_broker) output_stream_started();
+            return;
+        }
+        out_via_broker = 0;   /* (no answer: hos_audio_broker_off said so; the game's own device below) */
+    }
     for (;;) {
         WAVEFORMATEX f = {0};
         f.wFormatTag = WAVE_FORMAT_PCM;
@@ -1170,6 +1201,8 @@ static void output_open(void) {
     output_stream_started();
 }
 static void output_close(void) {   /* (what fails here is not looked at: a device gone takes none of these calls) */
+    if (out_broker) hos_audio_broker_out_close();
+    out_broker = 0;
     if (!wout) return;
     waveOutReset(wout);
     for (int i = 0; i < NBLOCKS; i++)
@@ -1233,6 +1266,13 @@ static void output_route_update(void) {
         out_force_default = 0, out_reopens = 0, out_named_retry_wait = 3000;
         hos_log("audio: playback preference changed: reopening the stream");
         output_open_default();
+    } else if (out_via_broker) {   /* (the builder goes back to the named device itself: its state said) */
+        if (out_broker) {
+            const int st = hos_audio_broker_out_state();
+            out_named_active = *out_wanted && !(st & (HOS_OUTPUT_FALLBACK | HOS_OUTPUT_UNAVAILABLE));
+            hos_audio_output_report((*out_wanted && !out_named_active ? HOS_OUTPUT_FALLBACK : 0) |
+                                    (st & HOS_OUTPUT_UNAVAILABLE));
+        }
     } else if (*out_wanted && !out_named_active && !(getenv("HOS_AUDIO_DEVICE") && *getenv("HOS_AUDIO_DEVICE")) &&
                au_ms() >= out_named_retry_at) {
         output_retry_named();
@@ -1259,6 +1299,40 @@ static void dump_finish(void) {
     fwrite(h, 1, 44, dump);
     fflush(dump);
 }
+/* (longshot) A frame into the builder's ring (host/audio_broker.h): output_frame's part when the builder plays the sound */
+static void broker_frame(const int16_t *pcm, int mixed) {
+    if (!out_broker) {
+        if (!out_retry || au_ms() - out_retry_at < 1000) return;
+        output_open_default();   /* (a device plugged in: the builder tries again) */
+        if (!out_broker) return;
+    }
+    if (!hos_audio_broker_alive()) {   /* (the builder's sound gone: the game's own device) */
+        hos_audio_broker_off("stopped answering");
+        output_close();
+        out_via_broker = 0;
+        output_open_default();
+        return;
+    }
+    if (out_channels != mixed) return;
+    for (int i = 0; i < FRAME * out_channels; i++) {
+        const unsigned a = (unsigned)(pcm[i] < 0 ? -pcm[i] : pcm[i]);
+        if (a > out_peak) out_peak = a;
+    }
+    if (!out_reported && au_ms() - out_opened > 10000) {
+        out_reported = 1;
+        hos_log("audio: %u blocks played in the first 10 s, loudest sample %u of 32767%s", out_played / 2, out_peak,
+                out_played == 0 ? " (the device takes nothing)" : out_peak == 0 ? " (the game sent silence)" : "");
+    }
+    if (!hos_audio_broker_out_write(pcm, FRAME, out_channels)) {   /* (the device is behind: this frame is dropped) */
+        const uint64_t now = au_ms();
+        if (!out_stall_since) out_stall_since = now;
+        else if (now - out_stall_since > 1500) output_reopen();
+        return;
+    }
+    out_stall_since = 0;
+    out_played++;
+    if (out_completed < RATE * 30 / FRAME && ++out_completed == RATE * 30 / FRAME) out_reopens = 0;
+}
 static void output_frame(const int16_t *pcm) {
     const int mixed = out_channels;   /* (renderer_main mixed this frame for the device open now) */
     if (dump) {
@@ -1270,6 +1344,10 @@ static void output_frame(const int16_t *pcm) {
             dump_finish();
             fseek(dump, at, SEEK_SET);
         }
+    }
+    if (out_via_broker) {
+        broker_frame(pcm, mixed);
+        return;
     }
     if (!wout) {
         if (!out_retry || au_ms() - out_retry_at < 1000) return;

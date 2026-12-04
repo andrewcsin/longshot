@@ -20,6 +20,18 @@ extern int hos_sdl_output_info(int, char *, int, char *, int) __attribute__((wea
 extern int hos_sdl_output_resolve(const char *) __attribute__((weak));
 #endif
 typedef struct { char *id, *name; } OutputDevice;
+/* (longshot) The builder's devices, when it plays the sound (host/audio_broker.h): the game asks no sound system */
+#include "audio_broker.h"
+#ifdef _WIN32
+#define BROKER_ON() hos_audio_broker_on()
+#else
+/* (the preference-only fixtures link no broker: weak, as the SDL calls) */
+extern int hos_audio_broker_on(void) __attribute__((weak));
+extern int hos_audio_broker_output_count(void) __attribute__((weak));
+extern int hos_audio_broker_output_info(int, char *, int, char *, int) __attribute__((weak));
+extern int hos_audio_broker_output_resolve(const char *) __attribute__((weak));
+#define BROKER_ON() (hos_audio_broker_on && hos_audio_broker_on())
+#endif
 static OutputDevice *devices;
 static int device_count;
 static SRWLOCK devices_lock = SRWLOCK_INIT, preference_lock = SRWLOCK_INIT;
@@ -101,9 +113,32 @@ static char *output_label(IMMDeviceEnumerator *e, const WCHAR *id, unsigned inde
     return name;
 }
 #endif
+/* (the builder's list when it plays the sound: the game asks no sound system) */
+static OutputDevice *broker_list(int *count) {
+    const int total = hos_audio_broker_output_count();
+    OutputDevice *fresh = (OutputDevice *)calloc(total > 0 ? (size_t)total : 1, sizeof *fresh);
+    *count = 0;
+    for (int i = 0; fresh && i < total; i++) {
+        char id[HOS_OUTPUT_ID_CAP], name[HOS_OUTPUT_NAME_CAP];
+        if (!hos_audio_broker_output_info(i, id, sizeof id, name, sizeof name)) continue;
+        fresh[*count].id = (char *)malloc(strlen(id) + 1);
+        fresh[*count].name = (char *)malloc(strlen(name) + 1);
+        if (!fresh[*count].id || !fresh[*count].name) {
+            free(fresh[*count].id), free(fresh[*count].name);
+            continue;
+        }
+        strcpy(fresh[*count].id, id), strcpy(fresh[*count].name, name);
+        (*count)++;
+    }
+    return fresh;
+}
 int hos_audio_output_count(void) {
     OutputDevice *fresh = NULL;
     int count = 0;
+    if (BROKER_ON()) {
+        fresh = broker_list(&count);
+        goto listed;
+    }
 #ifdef _WIN32
     static const GUID clsid = {0xbcde0395,0xe52f,0x467c,{0x8e,0x3d,0xc4,0x57,0x92,0x91,0x69,0x2e}};
     static const GUID iid = {0xa95664d2,0x9614,0x4f35,{0xa7,0x46,0xde,0x8d,0xb6,0x36,0x17,0xe6}};
@@ -140,6 +175,7 @@ int hos_audio_output_count(void) {
         count++;
     }
 #endif
+listed:
     AcquireSRWLockExclusive(&devices_lock);
     for (int i = 0; i < device_count; i++) { free(devices[i].id); free(devices[i].name); }
     free(devices); devices = fresh; device_count = count;
@@ -166,6 +202,7 @@ int hos_audio_output_info(int index, char *id, int id_capacity, char *name, int 
     return ok;
 }
 int hos_audio_output_resolve(const char *id) {
+    if (BROKER_ON()) return hos_audio_broker_output_resolve(id);
 #ifdef _WIN32
     for (unsigned i = 0, n = waveOutGetNumDevs(); id && *id && i < n; i++) {
         WCHAR *wide = output_wide_id(i);

@@ -807,6 +807,11 @@ pub(crate) fn sdl_message_box(title: &str, text: &str) -> bool {
     sdl::message_box(title, text)
 }
 
+/// SDL3's library, found and read as the pads' is (crate::audio_block's sound too).
+pub(crate) mod sdl_lib {
+    pub(crate) use super::sdl::{FILE, open, symbol};
+}
+
 #[allow(unsafe_code)]
 mod sdl {
     use super::{AXES, BUTTONS, Devices, Info};
@@ -814,14 +819,14 @@ mod sdl {
 
     /// The library's file name.
     #[cfg(windows)]
-    const FILE: &str = "SDL3.dll";
+    pub(crate) const FILE: &str = "SDL3.dll";
     #[cfg(unix)]
-    const FILE: &str = "libSDL3.so.0";
+    pub(crate) const FILE: &str = "libSDL3.so.0";
 
     /// A library loaded by its whole path (never by a search of the current folder or PATH; Linux: the system's
     /// own search when `path` is a bare name): its handle.
     #[cfg(windows)]
-    fn open(path: &std::path::Path) -> Option<*mut c_void> {
+    pub(crate) fn open(path: &std::path::Path) -> Option<*mut c_void> {
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
         let w: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
@@ -830,7 +835,7 @@ mod sdl {
         (!m.is_null()).then_some(m)
     }
     #[cfg(unix)]
-    fn open(path: &std::path::Path) -> Option<*mut c_void> {
+    pub(crate) fn open(path: &std::path::Path) -> Option<*mut c_void> {
         use std::os::unix::ffi::OsStrExt;
         let c = CString::new(path.as_os_str().as_bytes()).ok()?;
         // SAFETY: a NUL-ended path; the library stays loaded for the builder's life.
@@ -838,7 +843,7 @@ mod sdl {
         (!m.is_null()).then_some(m)
     }
     /// An export's address.
-    fn symbol(m: *mut c_void, name: &CStr) -> Option<*const c_void> {
+    pub(crate) fn symbol(m: *mut c_void, name: &CStr) -> Option<*const c_void> {
         #[cfg(windows)]
         // SAFETY: a module this loaded and a NUL-ended name.
         let p = unsafe { windows_sys::Win32::System::LibraryLoader::GetProcAddress(m, name.as_ptr().cast()) }

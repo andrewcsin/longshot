@@ -1681,6 +1681,8 @@ mod os {
         pass.extend(block.iter().flat_map(|b| b.handles()).map(inheritable));
         // (the renderer's process's split: its sections, events and handle, crate::render_proc)
         pass.extend(crate::render_proc::Split::handles_of(cmd).into_iter().map(inheritable));
+        // (the builder's sound: its section, crate::audio_block; the game opens no sound device)
+        pass.extend(crate::audio_block::handles_of(cmd).into_iter().map(|h| inheritable(h as RawHandle)));
         // (the builder's channel: its ends inheritable already, crate::channel::ChildEnd::prepare)
         if let Some(v) = var(cmd, crate::channel::ENV) {
             pass.extend(v.to_string_lossy().split(',').filter_map(|h| h.parse::<usize>().ok()).map(|h| h as RawHandle));

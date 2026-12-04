@@ -577,6 +577,9 @@ pub struct Input {
     pub openxr_libraries: Vec<PathBuf>,
     /// The private temporary folder (TMPDIR): written by the libraries the game loads as by the game.
     pub tmp: Option<PathBuf>,
+    /// The builder plays the game's sound (crate::audio_block, its block named in the game's environment): no sound
+    /// device, server or setting in the game's rules.
+    pub sound_brokered: bool,
     /// Files and folders a library the game loads reads itself (DLSS's runtime, a Vulkan driver's or layer's file the
     /// environment names, Steam's runtime): rules, never served.
     pub lib_read: Vec<PathBuf>,
@@ -682,7 +685,8 @@ pub fn rules(input: &Input, handled: u64) -> (Vec<Rule>, usize) {
 #[must_use]
 pub fn rules_for(input: &Input, handled: u64, profile: Profile) -> (Vec<Rule>, usize) {
     let i = input;
-    let sound = profile != Profile::Renderer;
+    // (the renderer's never; the game's unless the builder plays its sound, crate::audio_block)
+    let sound = profile != Profile::Renderer && !i.sound_brokered;
     // (the GPU, the display and what reaches them: not the game's when the renderer has its own process)
     let gpu = profile != Profile::GameSplit;
     let mut r = Rules { list: Vec::new(), handled, dropped: 0 };
@@ -1775,6 +1779,11 @@ fn prepare(
     notes.extend(more);
     let tmp = private_tmp();
     input.tmp.clone_from(&tmp);
+    // (the builder plays the sound: the game's rules have none, crate::audio_block)
+    input.sound_brokered = var(env, crate::audio_block::ENV).is_some();
+    if input.sound_brokered {
+        notes.push("sandbox: the builder plays the sound: the game's sound devices and servers closed".into());
+    }
     let private_status =
         if abi < ABI_BUILDER { private_folders(&input, env, &cwd, &program, &mut notes) } else { Err((1, 0)) };
     let private = private_status.as_ref().ok().cloned();
@@ -2351,6 +2360,25 @@ mod tests {
             assert!(has(&render, sound).is_none(), "{sound}");
         }
         assert!(has(&game, "/home/p/.config/pulse").is_some(), "the game's sound stays");
+        // (the builder playing the game's sound, crate::audio_block: the game's rules, split or not, have none)
+        let mut brokered = i.clone();
+        brokered.sound_brokered = true;
+        for profile in [Profile::Game, Profile::GameSplit] {
+            let (game, _) = rules_for(&brokered, u64::MAX, profile);
+            for sound in [
+                "/dev/snd",
+                "/home/p/.config/pulse",
+                "/home/p/.config/pipewire",
+                "/home/p/.asoundrc",
+                "/run/user/1000/pipewire-0",
+                "/run/user/1000/pulse",
+                "/run/pressure-vessel/pulse/native",
+            ] {
+                assert!(has(&game, sound).is_none(), "{profile:?}: {sound}");
+            }
+        }
+        let (game, _) = rules_for(&brokered, u64::MAX, Profile::Game);
+        assert!(has(&game, "/dev/dri").is_some(), "only the sound closed");
         assert_eq!(has(&render, "/dev/udmabuf"), Some(DEV & FILE_RIGHTS));
         assert!(has(&game, "/dev/udmabuf").is_none());
         for w in ["/home/p/Games/Longshot/cache", "/home/p/.cache/longshot/shaders"] {

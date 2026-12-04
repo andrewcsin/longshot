@@ -24,6 +24,21 @@ from area_settings import setting  # noqa: E402
 from vk_host_members import host_sets, host_table  # noqa: E402
 
 
+# (the builder's sound, host/audio_broker.h: off here, the microphones are SDL's stand-ins; its own way is
+# build_core::audio_block's tests and tests/test_audio_broker.py)
+BROKER_H = r'''
+#pragma once
+#include <stdint.h>
+static inline int hos_audio_broker_on(void) { return 0; }
+static inline int hos_audio_broker_mic_is(void *m) { (void)m; return 0; }
+static inline int hos_audio_broker_mic_list(uint32_t *i, char (*n)[128], int m) { (void)i, (void)n, (void)m; return 0; }
+static inline void *hos_audio_broker_mic_open(uint32_t i, int f, int c, uint16_t s) { (void)i, (void)f, (void)c, (void)s; return 0; }
+static inline int hos_audio_broker_mic_available(void *m) { (void)m; return 0; }
+static inline int hos_audio_broker_mic_read(void *m, void *d, int b) { (void)m, (void)d, (void)b; return 0; }
+static inline void hos_audio_broker_mic_clear(void *m) { (void)m; }
+static inline void hos_audio_broker_mic_close(void *m) { (void)m; }
+'''
+
 HOS_H = r'''
 #pragma once
 #include <stdint.h>
@@ -477,7 +492,8 @@ def main():
           'chosen')
     with tempfile.TemporaryDirectory(prefix='audio-in-') as t:
         folder = Path(t)
-        for name, text in (('hos.h', HOS_H), ('windows.h', WINDOWS_H), ('hos_sdl.h', sdl_h), ('nn_audio_in.c', source),
+        for name, text in (('hos.h', HOS_H), ('windows.h', WINDOWS_H), ('hos_sdl.h', sdl_h), ('audio_broker.h', BROKER_H),
+                           ('nn_audio_in.c', source),
                            ('fixture.c', FIXTURE)):
             (folder / name).write_text(text, encoding='utf-8')
         exe = folder / 'fixture'

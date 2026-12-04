@@ -215,6 +215,13 @@ mod imp {
         let mut pads = crate::sandbox_linux::pads_slot(cmd);
         // (a sandboxed game's title bar plugin, before the rules that let it be read are made)
         crate::sandbox_linux::libdecor_plugins(cmd);
+        // (the sound the builder's: its block named before the confinement, whose rules then have no sound,
+        // crate::audio_block; LONGSHOT_AUDIO_BROKER=0, the game's own)
+        let audio = if crate::sandbox_linux::prepare_run(&cmd.get_args().collect::<Vec<_>>()) {
+            None
+        } else {
+            crate::audio_block::serve(cmd)
+        };
         let mut sandbox = crate::sandbox_linux::confine(cmd, settings.as_deref());
         for note in sandbox.iter().flat_map(|s| s.notes.iter()) {
             tracing::info!("{note}");
@@ -285,6 +292,7 @@ mod imp {
         }
         drop(sandbox); // (the sandbox ended, its filter's folder removed)
         drop(pads); // (no reconnect of the pads after the run)
+        drop(audio); // (the sound's thread ended, its devices closed)
         status
     }
 
@@ -763,6 +771,15 @@ mod imp {
         block: Option<&crate::crash_block::Block>,
         start: &crate::channel::SharedStart,
     ) -> std::io::Result<std::process::ExitStatus> {
+        // (the sound the builder's: the game opens no WASAPI, crate::audio_block; LONGSHOT_AUDIO_BROKER=0, its own)
+        let audio = crate::audio_block::serve(cmd);
+        let mut started_audio = |pid: u32| {
+            if let Some(a) = &audio {
+                a.started();
+            }
+            started(pid);
+        };
+        let started: &mut dyn FnMut(u32) = &mut started_audio;
         if let Some(status) = crate::sandbox_windows::run(cmd, started, &adopt_handle, block, start) {
             return status;
         }

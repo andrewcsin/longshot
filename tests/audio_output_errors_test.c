@@ -123,6 +123,28 @@ static void au_opened(HWAVEOUT w) { (void)w; }
 static int speakers = 2;   /* (the game's speakers: 6 in the "surround" and "fallback" cases) */
 static int au_speakers(void) { return speakers; }
 static const WAVEFORMATEX *au_format(const WAVEFORMATEX *f) { return f; }
+/* (the builder's sound, host/audio_broker.h: off unless a broker case turns it on; its ring 20 frames of room) */
+static int broker_on, broker_alive = 1, broker_opens, broker_closes, broker_written, broker_room = 20, broker_state;
+static char broker_want[HOS_OUTPUT_ID_CAP];
+static int hos_audio_broker_on(void) { return broker_on; }
+static int hos_audio_broker_alive(void) { return broker_alive; }
+static void hos_audio_broker_off(const char *why) { (void)why; broker_on = 0; }
+static int hos_audio_broker_out_open(int channels, const char *want, int mute) {
+    (void)mute;
+    CHECK(channels == 2 || channels == 6);
+    snprintf(broker_want, sizeof broker_want, "%s", want);
+    broker_opens++;
+    return broker_state;
+}
+static void hos_audio_broker_out_close(void) { broker_closes++; }
+static int hos_audio_broker_out_state(void) { return broker_state; }
+static int hos_audio_broker_out_write(const int16_t *pcm, int frames, int channels) {
+    (void)pcm;
+    CHECK(frames == 240 && (channels == 2 || channels == 6));
+    if (broker_room <= 0) return 0;
+    broker_room--, broker_written++;
+    return 1;
+}
 #define getenv test_getenv
 #define env_on(name) (getenv(name) && !env_value_off(getenv(name)))   /* (the switches read through the stand-in above) */
 #define waveOutOpen test_open
@@ -485,6 +507,48 @@ int main(int argc, char **argv) {
         frames(80, 1);
         CHECK(prepare_calls == 40 && write_calls == 0 && accepted == 0);
         CHECK(logs > 0 && logs <= 8);
+    } else if (!strcmp(scenario, "broker")) {   /* (output_open ran with the broker off: on from the next open) */
+        output_close();
+        broker_on = 1, speakers = 6, now_ms = 5000;
+        const int opens = open_calls;
+        output_open();
+        CHECK(out_via_broker && out_broker && broker_opens == 1 && out_channels == 6 && !route_state);
+        frames(20, 0);
+        CHECK(broker_written == 20 && open_calls == opens && !write_calls);   /* (no waveOut: the builder's ring) */
+        frames(1, 0);
+        CHECK(broker_written == 20);   /* (full: the frame dropped, as a block not done) */
+        now_ms += 1501;
+        frames(1, 0);
+        CHECK(broker_opens == 2 && broker_closes == 1 && !strcmp(broker_want, ""));   /* (stalled: opened again) */
+        broker_room = 1000;
+        frames(4, 0);
+        CHECK(broker_written == 24);
+        /* (a named device: the builder's own fallback reported, its return too) */
+        strcpy(requested_output, "named-endpoint"), requested_generation++;
+        broker_state = HOS_OUTPUT_FALLBACK;
+        output_route_update();
+        CHECK(!strcmp(broker_want, "named-endpoint") && !out_named_active && (route_state & HOS_OUTPUT_FALLBACK));
+        broker_state = 0;
+        output_route_update();
+        CHECK(out_named_active && !route_state && open_calls == opens);
+        /* (the builder stops answering: the game's own device, at once) */
+        broker_alive = 0;
+        frames(1, 0);
+        CHECK(!broker_on && !out_via_broker && wout && open_calls > opens);
+        frames(4, 1);
+        CHECK(accepted >= 2);
+    } else if (!strcmp(scenario, "broker-unavailable")) {
+        output_close();
+        broker_on = 1, broker_state = HOS_OUTPUT_UNAVAILABLE;
+        output_open();
+        CHECK(out_via_broker && !out_broker && (route_state & HOS_OUTPUT_UNAVAILABLE) && broker_opens == 1);
+        frames(1, 0);
+        CHECK(broker_opens == 1 && !broker_written);
+        broker_state = 0, now_ms += 1000;
+        frames(1, 0);   /* (tried again a second later: a device plugged in) */
+        CHECK(broker_opens == 2 && out_broker && !wout);
+        frames(1, 0);
+        CHECK(broker_written >= 1);
     } else {
         CHECK(!strcmp(scenario, "normal"));
         frames(40, 1);

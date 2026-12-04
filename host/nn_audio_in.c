@@ -20,6 +20,7 @@
    frames and level). */
 #include "hos.h"
 #include "hos_sdl.h"
+#include "audio_broker.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +30,22 @@
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
+
+/* (longshot) The microphone the builder records when it plays the sound (host/audio_broker.h): the game opens no device */
+static int via_broker(void) { return hos_audio_broker_on(); }
+static int mic_list_any(uint32_t *ids, char (*names)[128], int max) {
+    return via_broker() ? hos_audio_broker_mic_list(ids, names, max) : hos_sdl_mic_list(ids, names, max);
+}
+static void *mic_open_any(uint32_t id, int freq, int channels, uint16_t format) {
+    return via_broker() ? hos_audio_broker_mic_open(id, freq, channels, format) : hos_sdl_mic_open(id, freq, channels, format);
+}
+/* (a handle goes back to what opened it: the builder's, or SDL's, whichever is on now) */
+static int mic_available_any(void *m) { return hos_audio_broker_mic_is(m) ? hos_audio_broker_mic_available(m) : hos_sdl_mic_available(m); }
+static int mic_read_any(void *m, void *dst, int bytes) {
+    return hos_audio_broker_mic_is(m) ? hos_audio_broker_mic_read(m, dst, bytes) : hos_sdl_mic_read(m, dst, bytes);
+}
+static void mic_clear_any(void *m) { if (hos_audio_broker_mic_is(m)) hos_audio_broker_mic_clear(m); else hos_sdl_mic_clear(m); }
+static void mic_close_any(void *m) { if (hos_audio_broker_mic_is(m)) hos_audio_broker_mic_close(m); else hos_sdl_mic_close(m); }
 
 #define MIC_MAGIC 0x4D494349u   /* "MICI": the high word of our handle in the game's InputStreamType */
 #define MAX_STREAMS 4
@@ -90,7 +107,7 @@ static int log_on = -1;
 int hos_mic_count(void) {   /* (lists them again: a microphone plugged in since shows; SDL asked without a lock held) */
     uint32_t ids[MAX_DEVICES];
     char names[MAX_DEVICES][128];
-    const int n = hos_sdl_mic_list(ids, names, MAX_DEVICES);
+    const int n = mic_list_any(ids, names, MAX_DEVICES);
     AcquireSRWLockExclusive(&list_lock);
     memcpy(dev_ids, ids, sizeof ids), memcpy(dev_names, names, sizeof names), dev_count = n;
     ReleaseSRWLockExclusive(&list_lock);
@@ -213,13 +230,13 @@ static int pick(const uint32_t *ids, char (*names)[128], int n, const Source *sr
 static int find_device(const Source *src, uint32_t *id) {
     uint32_t ids[MAX_DEVICES];
     char names[MAX_DEVICES][128];
-    const int n = hos_sdl_mic_list(ids, names, MAX_DEVICES);
+    const int n = mic_list_any(ids, names, MAX_DEVICES);
     return pick(ids, names, n, src, id);
 }
 static const char *wanted(const Source *src) { return src->mode == 2 ? src->want : "the default microphone"; }
 static void close_mic(Source *src, int64_t now) {
     if (src->mic) {
-        hos_sdl_mic_close(src->mic);
+        mic_close_any(src->mic);
         src->silence_from_ns = now, src->silence_made = 0;   /* (silence from here) */
     }
     src->mic = NULL, src->standin = 0;
@@ -240,7 +257,7 @@ static void missed(Source *src, int64_t now, const char *why) {
 }
 static void stand_in(Source *src, int64_t now) {   /* (the default, while the wanted one cannot be had) */
     if (src->standin) return;
-    void *standin = hos_sdl_mic_open(0, src->rate, src->channels, sdl_format(src->format));
+    void *standin = mic_open_any(0, src->rate, src->channels, sdl_format(src->format));
     if (standin) use(src, standin, 1, now);
     else close_mic(src, now);
 }
@@ -260,7 +277,7 @@ static void connect(Source *src) {
     uint32_t id = 0;   /* (the system's default) */
     void *mic = NULL;
     const int found = src->mode == 1 || find_device(src, &id);
-    if (found) mic = hos_sdl_mic_open(id, src->rate, src->channels, sdl_format(src->format));
+    if (found) mic = mic_open_any(id, src->rate, src->channels, sdl_format(src->format));
     if (mic) {
         if (!src->failures) hos_log("audio in: %s open (%d Hz, %d channel%s)", wanted(src), src->rate, src->channels,
                                     src->channels == 1 ? "" : "s");
@@ -318,14 +335,14 @@ static void pump(Source *src) {
             most = src->rate / 10 * src->frame_bytes;
         uint8_t buf[4096];
         const int chunk = (int)sizeof buf - (int)sizeof buf % src->frame_bytes;
-        int heard = 0, avail = hos_sdl_mic_available(src->mic);
+        int heard = 0, avail = mic_available_any(src->mic);
         for (int drop = avail - most; drop > 0;) {   /* (the game stopped reading a while) */
-            const int got = hos_sdl_mic_read(src->mic, buf, drop < chunk ? drop - drop % src->frame_bytes : chunk);
+            const int got = mic_read_any(src->mic, buf, drop < chunk ? drop - drop % src->frame_bytes : chunk);
             if (got <= 0) break;
             drop -= got, avail -= got, heard = 1;
         }
         while (avail > 0) {
-            const int got = hos_sdl_mic_read(src->mic, buf, avail < chunk ? avail - avail % src->frame_bytes : chunk);
+            const int got = mic_read_any(src->mic, buf, avail < chunk ? avail - avail % src->frame_bytes : chunk);
             if (got <= 0) break;
             mic_process(src, buf, got, now);
             push_all(src, buf, got), heard = 1;
@@ -378,7 +395,7 @@ static void attach(InStream *s) {   /* (the source of its format, made when ther
             if (s != &test_stream && testing && test_stream.source == i && src->users == 1) {
                 choose(&sources[i]);
                 pump(&sources[i]);
-                if (sources[i].mic) hos_sdl_mic_clear(sources[i].mic);
+                if (sources[i].mic) mic_clear_any(sources[i].mic);
             }
             s->source = i, sources[i].users++;
             return;

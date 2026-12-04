@@ -609,13 +609,13 @@ static void test_severe_overload_multi_stop() {
 
 static void test_bounce_damping_recovers_and_resets() {
     // 1. 75% <-> 83% ping-pong: 75% sits at 65% of the budget (21.6 / 33.3 ms) and 83% at 95% (31.7 ms). After the first
-    //    bounce back to 75% the tightened headroom keeps it there for 200 windows, while a light scene still recovers.
+    //    bounce back to 75% the tightened headroom keeps it there through the calm decay window (120 windows), while a light scene still recovers.
     {
         drs::State sim{};
         for (int w = 0; w < 3 * drs::kStepDownWindows; w++) tick(sim, 32.0f, 25.0f);   // 100 -> 92 -> 83 -> 75
         CHECK(pct_of(sim) == 75);
         int ups = 0, downs = 0;
-        for (int w = 0; w < 200; w++) {
+        for (int w = 0; w < 120; w++) {
             const int pct = ur::percent(drs::effective_resolution(sim, 0, ur::FSR3, true, true));
             const auto r = tick(sim, pct >= 83 ? 31.7f : 21.6f, pct >= 83 ? 25.0f : 30.0f);
             if (r.action == drs::Action::StepUp) ups++;
@@ -660,6 +660,32 @@ static void test_bounce_damping_recovers_and_resets() {
         for (int w = 2; w <= drs::kStepUpWindows + 2 && !up_at; w++)
             if (tick(after_cap, 10.0f, 30.0f, 30).action == drs::Action::StepUp) up_at = w;
         CHECK(up_at == drs::kStepUpWindows && pct_of(after_cap) == 100);
+    }
+
+    // 4. Calm decay clears bounce_stop_id when bounce_level reaches 0: after bouncing to 75%, a scene at 65% of budget
+    //    (21.6 / 33.3 ms, between the tightened 62% and normal 68% thresholds) stays damped through cooldown + calm decay,
+    //    then clears bounce_stop_id and recovers to 83%.
+    {
+        drs::State st{};
+        for (int w = 0; w < 3 * drs::kStepDownWindows; w++) tick(st, 32.0f, 25.0f);   // 100 -> 92 -> 83 -> 75
+        CHECK(pct_of(st) == 75);
+        for (int w = 0; w < drs::kStepDownCooldownWindows + drs::kStepUpWindows; w++)
+            tick(st, 21.6f, 30.0f);   // climb 75 -> 83
+        CHECK(pct_of(st) == 83);
+        for (int w = 0; w < drs::kStepDownWindows; w++) tick(st, 31.7f, 25.0f);   // bounce 83 -> 75
+        CHECK(pct_of(st) == 75 && st.bounce_level == 1 && st.bounce_stop_id == st.resolution_id);
+        for (int w = 0; w < 2 * drs::kStepDownCooldownWindows + drs::kBounceDecayWindows - 1; w++) {
+            const auto r = tick(st, 21.6f, 30.0f);
+            CHECK(r.action == drs::Action::Hold && pct_of(st) == 75);
+        }
+        CHECK(tick(st, 21.6f, 30.0f).action == drs::Action::Hold);
+        CHECK(st.bounce_level == 0 && st.bounce_stop_id == 0);
+        bool recovered = false;
+        for (int w = 0; w < drs::kStepUpWindows - 1 && !recovered; w++) {
+            const auto r = tick(st, 21.6f, 30.0f);
+            recovered = r.action == drs::Action::StepUp && r.new_percent == 83;
+        }
+        CHECK(recovered && pct_of(st) == 83);
     }
 }
 

@@ -17,8 +17,8 @@
 //   native FPS so CPU-bound runs that stepped down earlier recover resolution cleanly when the GPU has ample headroom.
 //   Step-down right after a recent step-up doubles the cooldown (up to kMaxCooldownWindows), and the stop it bounced
 //   back to needs kBounceHeadroomStep more headroom to climb again (so a borderline pair like 75% <-> 83% settles).
-//   That hysteresis belongs to one frame budget (a change of cap or V-Sync starts it again) and its cooldown backoff
-//   fades after kMaxCooldownWindows * 2 calm windows.
+//   That hysteresis belongs to one frame budget (a change of cap or V-Sync starts it again) and both its cooldown
+//   backoff and per-stop headroom margin fade after kMaxCooldownWindows * 2 calm windows.
 #pragma once
 
 #include <algorithm>
@@ -332,10 +332,11 @@ inline Result update(State& st, const Sample& s) {
     st.over_windows = 0;
     st.severe_windows = 0;
     st.sustained_gpu_ms = 0.0f;
-    // (the cooldown's backoff fades after a long calm stretch, so two old bounces never outlast the scene that caused them)
+    // (the bounce backoff and its per-stop headroom margin fade after a long calm stretch, so an old bounce never outlasts the scene that caused it)
     if (!cooling && st.bounce_level > 0 && ++st.calm_windows >= kBounceDecayWindows) {
         st.bounce_level--;
         st.calm_windows = 0;
+        if (st.bounce_level == 0) st.bounce_stop_id = 0;
     }
 
     // Conservative step-up: only after cooldown has elapsed, with clear GPU headroom and projected next-stop GPU time

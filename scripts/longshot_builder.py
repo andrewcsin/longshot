@@ -4,10 +4,12 @@ the crates Cargo.lock pins (each checked by its SHA-256; nothing else is asked o
 library only.
 
     python -I scripts/longshot_builder.py build [--target linux|windows] [--profile dist|release] [--llvm-mingw <folder>]
-                                              [--linker <cc>] [--cache <folder>] [--out <file>] [--jobs N]
+                                              [--linker <cc>] [--cache <folder>] [--out <file>] [--symbols <file>]
+                                              [--jobs N]
     python -I scripts/longshot_builder.py check <file> [--target linux|windows]
     python -I scripts/longshot_builder.py llvm-mingw [<folder>] [--name] [--host linux]
     python -I scripts/longshot_builder.py link-tools <folder>
+    python -I scripts/longshot_builder.py game-rust --out <folder> [--target linux|windows] [--symbols <file>]
     python -I scripts/longshot_builder.py packager [--linker <cc>] [--cache <folder>] [--work <folder>] [--out <file>]
                                               [--jobs N]
 
@@ -31,10 +33,12 @@ release's build jobs builds both: the packager for itself, and the longshot-buil
   (`longshot-builder dev tools install`). Needs the zstd program (the archives are .tar.zst).
 - `check`: a built program's headers, as `build` checks its own output: x86-64, and a Linux program that loads glibc's
   libraries only (GLIBC_2.35 at most: the game's floor, Ubuntu 22.04), a Windows one with Windows' own only. It reads the program before anything runs it (a Windows one cannot run on
-  the Linux runner that built it) and shares scripts/renhdrum.py's readers of ELF and PE headers.
+  the Linux runner that built it) and shares scripts/rust_toolchain.py's readers of ELF and PE headers.
 
 `build` compiles the longshot-builder package with Cargo.toml's profile (dist, the release's: thin LTO, 16 codegen
-units, no debug info but its symbols; release, a developer's quicker one):
+units, no debug info but its symbols; release, a developer's quicker one). With --symbols <file> (the release's) the
+program is then stripped, its symbols kept in <file> (docs/dev/reference/releases.md, Symbols); `game-rust --symbols`
+does the same for the game's Rust's debug info:
 - linux (the default elsewhere): x86_64-unknown-linux-gnu, linked against glibc 2.35, the game's own floor: by
   --linker (default cc) against the system's glibc, or with --sysroot <folder> against tools.lock's `sysroot` (Ubuntu
   22.04's glibc and GCC's runtime pieces), as the game is (then --linker is the bundle's clang, which links with lld).
@@ -53,23 +57,25 @@ longshot-builder-<version>-linux-x64 and longshot-builder-<version>-windows-x64.
 sources and builds from the checkout (--root).
 """
 import argparse
+import concurrent.futures
 import hashlib
 import os
 import shutil
 import re
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # (python -I leaves the script's folder off the path)
 import helpers  # noqa: E402
-import renhdrum  # noqa: E402
+import rust_toolchain  # noqa: E402
 from helpers import ROOT  # noqa: E402
 
 RUST_DIR = os.path.join(ROOT, "builder")   # (the builder's crates; the Cargo workspace and its Cargo.lock are the root's)
 TARGETS = {"linux": "x86_64-unknown-linux-gnu", "windows": "x86_64-pc-windows-gnullvm"}
-# (what the Linux program may load: renhdrum.SYSTEM_NEEDED, glibc's own libraries and GCC's unwinder, which every Linux
+# (what the Linux program may load: rust_toolchain.SYSTEM_NEEDED, glibc's own libraries and GCC's unwinder, which every Linux
 # system the game runs on has. X11, Wayland and xkbcommon are opened with dlopen by winit, never named here. Windows:
-# Windows' own DLLs, renhdrum.SYSTEM_IMPORT's and those the windows (builder/crates/ui: winit, rfd's file chooser) import,
+# Windows' own DLLs, rust_toolchain.SYSTEM_IMPORT's and those the windows (builder/crates/ui: winit, rfd's file chooser) import,
 # and the game's controllers' (hid, setupapi, winusb: SDL's, in the program that is the game too), all in System32)
 WINDOWS_UI_IMPORT = re.compile(r"^(gdi32|dwmapi|uxtheme|imm32|comctl32|comdlg32|shell32|ole32|oleaut32|shlwapi|"
                                r"propsys|uiautomationcore|winmm|dbghelp|version|opengl32|crypt32|secur32|psapi|combase|dwrite|"
@@ -116,16 +122,16 @@ def problems(data, target, this_pc=False):
     if target == "windows":
         if is_elf:
             return ["a Linux (ELF) program, not a Windows one (--target windows)"]
-        machine, imports, _ = renhdrum.pe_info(data)
+        machine, imports, _ = rust_toolchain.pe_info(data)
         out = [] if machine == 0x8664 else ["machine %#x, not x86-64" % machine]
         return out + ["needs %s, which is not part of Windows: a player would need it installed" % i
-                      for i in imports if not (renhdrum.SYSTEM_IMPORT.match(i) or WINDOWS_UI_IMPORT.match(i))]
+                      for i in imports if not (rust_toolchain.SYSTEM_IMPORT.match(i) or WINDOWS_UI_IMPORT.match(i))]
     if not is_elf:
         return ["not a Linux (ELF) program (--target linux)"]
-    machine, needed, _ = renhdrum.elf_info(data)
+    machine, needed, _ = rust_toolchain.elf_info(data)
     out = [] if machine == 62 else ["machine %#x, not x86-64" % machine]
     out += ["needs %s, which is not glibc's: a player would need it installed (X11 and Wayland are loaded at run time)" % n
-            for n in needed if not renhdrum.SYSTEM_NEEDED.match(n)]
+            for n in needed if not rust_toolchain.SYSTEM_NEEDED.match(n)]
     if not elf_interpreter(data):
         out.append("asks for no program interpreter: not a program linked against glibc")
     versions = {tuple(int(x) for x in m.groups()) for m in re.finditer(rb"GLIBC_(\d+)\.(\d+)", data)}
@@ -257,7 +263,7 @@ def offline_cargo_home(cache, work):
     home, crates = os.path.join(work, "cargo-home"), os.path.join(work, "crates")
     shutil.rmtree(home, ignore_errors=True)
     shutil.rmtree(crates, ignore_errors=True)
-    renhdrum.vendor_crates(cache, crates, lock=os.path.join(ROOT, "Cargo.lock"))
+    rust_toolchain.vendor_crates(cache, crates, lock=os.path.join(ROOT, "Cargo.lock"))
     os.makedirs(home)
     with open(os.path.join(home, "config.toml"), "w", encoding="utf-8") as f:
         f.write('[source.crates-io]\nreplace-with = "pinned"\n\n[source.pinned]\ndirectory = "%s"\n'
@@ -274,8 +280,112 @@ def install(built, out, data):
     print("longshot_builder: %s, %d bytes, sha256 %s" % (out, len(data), hashlib.sha256(data).hexdigest()))
 
 
+# ---- symbols: what a release ships without, and keeps as a file of its own (docs/dev/reference/releases.md, Symbols)
+
+AR_MAGIC = b"!<arch>\n"
+# (an object a static library holds: Linux's ELF, or Windows' x86-64 COFF. A short import, a DLL's function by name, holds
+# no debug info and is not a file objcopy reads)
+OBJECTS = (b"\x7fELF", b"\x64\x86")
+SHORT_IMPORT = b"\0\0\xff\xff"
+
+
+def rust_objcopy(bin_dir):
+    """(llvm-objcopy as the pinned Rust ships it, in rustc's own folder, and the environment it runs in: it loads the
+    toolchain's LLVM), for the toolchain whose bin/ is bin_dir"""
+    prefix, exe = os.path.dirname(bin_dir), ".exe" if os.name == "nt" else ""
+    tool = os.path.join(prefix, "lib", "rustlib", TARGETS[rust_toolchain.host()], "bin", "rust-objcopy" + exe)
+    if not os.path.isfile(tool):
+        fail("the pinned Rust has no %s" % tool)
+    env = dict(os.environ)
+    if os.name == "nt":
+        env["PATH"] = os.pathsep.join([bin_dir, env.get("PATH", "")])
+    else:
+        env["LD_LIBRARY_PATH"] = os.path.join(prefix, "lib")
+    return tool, env
+
+
+def objcopy(bin_dir, *args):
+    tool, env = rust_objcopy(bin_dir)
+    if subprocess.run([tool, *args], env=env).returncode:
+        fail("rust-objcopy %s failed" % " ".join(args))
+
+
+def strip_archive(data, strip):
+    """A static library (the GNU ar format rustc writes, for Linux and for Windows' gnullvm alike) with strip(bytes) in
+    place of each object it holds, in the same order under the same names, and its symbol table pointing at where they
+    are now. Not objcopy over the whole library: it refuses one that holds a short import, as Windows' does"""
+    if not data.startswith(AR_MAGIC):
+        fail("not a static library (no ar magic)")
+    members, at = [], len(AR_MAGIC)   # (where it starts, its header, its bytes)
+    while at < len(data):
+        header = data[at:at + 60]
+        if len(header) != 60 or header[58:] != b"`\n":
+            fail("a static library cut short or damaged at byte %d" % at)
+        size = int(header[48:58])
+        members.append((at, header, data[at + 60:at + 60 + size]))
+        at += 60 + size + (size & 1)
+    tables, objects = [], []
+    for i, (_, header, body) in enumerate(members):
+        name = header[:16].rstrip()
+        if name == b"/":
+            tables.append(i)
+        elif name == b"//":
+            continue   # (the long names: the headers point into it, and no header's name changes)
+        elif body.startswith(OBJECTS):
+            objects.append(i)
+        elif not body.startswith(SHORT_IMPORT):
+            fail("a static library's member of no kind known here: %r" % name)
+    if len(tables) > 1:
+        fail("a static library with two symbol tables (MSVC's format): not one this reads")
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 1) as pool:
+        stripped = dict(zip(objects, pool.map(lambda i: strip(members[i][2]), objects)))
+    moved, parts, at = {}, [AR_MAGIC], len(AR_MAGIC)
+    for i, (was, header, body) in enumerate(members):
+        body = stripped.get(i, body)
+        moved[was] = at
+        part = header[:48] + b"%-10d" % len(body) + header[58:] + body + b"\n" * (len(body) & 1)
+        parts.append(part)
+        at += len(part)
+    for i in tables:
+        # (the count, then for each symbol the offset of its member's header, big-endian; the names after them stay)
+        table = bytearray(parts[i + 1])
+        count = int.from_bytes(table[60:64], "big")
+        for k in range(64, 64 + 4 * count, 4):
+            was = int.from_bytes(table[k:k + 4], "big")
+            if was not in moved:
+                fail("a static library's symbol table names no member at byte %d" % was)
+            table[k:k + 4] = moved[was].to_bytes(4, "big")
+        parts[i + 1] = bytes(table)
+    return b"".join(parts)
+
+
+def strip_library(bin_dir, library, out):
+    """library's objects without their debug info (their symbols stay: a panic's backtrace names its functions, and a
+    player's build links them the same), at out"""
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(out)) as work:
+        def strip(body):
+            fd, was = tempfile.mkstemp(dir=work)
+            with os.fdopen(fd, "wb") as f:
+                f.write(body)
+            objcopy(bin_dir, "--strip-debug", was, was + ".stripped")
+            with open(was + ".stripped", "rb") as f:
+                return f.read()
+        with open(library, "rb") as f:
+            data = strip_archive(f.read(), strip)
+    with open(out + ".new", "wb") as f:
+        f.write(data)
+    os.replace(out + ".new", out)
+
+
+def keep_file(src, out):
+    """src copied to out, whole or not at all"""
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    shutil.copyfile(src, out + ".new")
+    os.replace(out + ".new", out)
+
+
 def cmd_build(a):
-    target = a.target or renhdrum.host()
+    target = a.target or rust_toolchain.host()
     triple = TARGETS[target]
     exe = ".exe" if os.name == "nt" else ""
     if target == "windows":
@@ -291,7 +401,7 @@ def cmd_build(a):
         if sysroot and not os.path.isdir(os.path.join(sysroot, "usr", "lib")):
             fail("--sysroot %s has no usr/lib: tools.lock's sysroot (`longshot-builder dev tools install`)" % sysroot)
     cache = os.path.abspath(a.cache or os.path.join(ROOT, "build", "longshot-builder-rust"))
-    bin_dir = renhdrum.toolchain(cache, target)
+    bin_dir = rust_toolchain.toolchain(cache, target)
     out = os.path.abspath(a.out or os.path.join(ROOT, "build-windows" if target == "windows" else "build-linux",
                                                 NAMES[target]))
     # (the crates, offline: a cargo directory source in a cargo home of its own, made again each time from the checked
@@ -339,12 +449,20 @@ def cmd_build(a):
         env.pop(k, None)
     cmd = [os.path.join(bin_dir, "cargo" + exe), "build", "--profile", a.profile, "--locked", "--offline",
            "-p", "longshot-builder", "--target", triple] + (["--jobs", str(a.jobs)] if a.jobs else [])
-    print("longshot_builder: %s (Rust %s, linker %s)" % (" ".join(cmd[1:]), renhdrum.RUST_VERSION, linker), flush=True)
+    print("longshot_builder: %s (Rust %s, linker %s)" % (" ".join(cmd[1:]), rust_toolchain.RUST_VERSION, linker), flush=True)
     if subprocess.run(cmd, cwd=ROOT, env=env).returncode:
         fail("cargo build failed")
     built = os.path.join(work, "target", triple, a.profile, NAMES[target])
     if not os.path.isfile(built):
         fail("cargo made no %s" % built)
+    if a.symbols:
+        # (the symbols kept first, then the program without them: --only-keep-debug leaves them with the section headers
+        # an address is looked up by, and no code)
+        symbols = os.path.abspath(a.symbols)
+        os.makedirs(os.path.dirname(symbols), exist_ok=True)
+        objcopy(bin_dir, "--only-keep-debug", built, symbols)
+        objcopy(bin_dir, "--strip-all", built, built + ".stripped")
+        built += ".stripped"
     with open(built, "rb") as f:
         data = f.read()
     bad = problems(data, target, this_pc=a.this_pc)
@@ -377,7 +495,7 @@ def linux_link(linker, sysroot, work, under):
 
 def cmd_packager(a):
     """longshot-packager (builder/crates/longshot-packager) for this Linux system, which runs it and never ships it"""
-    if renhdrum.host() != "linux":
+    if rust_toolchain.host() != "linux":
         fail("packager builds for the Linux system that runs it; elsewhere: cargo build --release -p longshot-packager")
     triple = TARGETS["linux"]
     cache = os.path.abspath(a.cache or os.path.join(ROOT, "build", "longshot-builder-rust"))
@@ -390,7 +508,7 @@ def cmd_packager(a):
         tools = os.path.join(cache, "link-tools")
         linker = os.path.join(lock_tool("llvm", "linux-x64", os.path.join(tools, "llvm"), cache), "bin", "clang")
         sysroot = lock_tool("sysroot", "linux-x64", os.path.join(tools, "sysroot"), cache)
-    bin_dir = renhdrum.toolchain(cache, "linux")
+    bin_dir = rust_toolchain.toolchain(cache, "linux")
     out = os.path.abspath(a.out or os.path.join(ROOT, "build-linux", "longshot-packager"))
     work = os.path.abspath(a.work or cache + "-work")
     home = offline_cargo_home(cache, work)
@@ -415,7 +533,7 @@ def cmd_packager(a):
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(["-C", "link-arg=-Wl,--build-id=none"] + flags)
     cmd = [os.path.join(bin_dir, "cargo"), "build", "--profile", "release", "--locked", "--offline",
            "-p", "longshot-packager", "--target", triple] + (["--jobs", str(a.jobs)] if a.jobs else [])
-    print("longshot_builder: %s (Rust %s, linker %s)" % (" ".join(cmd[1:]), renhdrum.RUST_VERSION, linker), flush=True)
+    print("longshot_builder: %s (Rust %s, linker %s)" % (" ".join(cmd[1:]), rust_toolchain.RUST_VERSION, linker), flush=True)
     if subprocess.run(cmd, cwd=ROOT, env=env).returncode:
         fail("cargo build -p longshot-packager failed")
     built = os.path.join(work, "target", triple, "release", "longshot-packager")
@@ -436,10 +554,10 @@ def cmd_game_rust(a):
     rust.rs). The release adds it to the pack at longshot-rs/prebuilt/<platform>/ (`longshot-packager release sources
     --add`), and a build of the tree the program carries links it (build-driver's sources::carried_rust). Windows: the
     crates' C (QuickJS-ng) compiled by llvm-mingw (--llvm-mingw, else LONGSHOT_MINGW)."""
-    target = a.target or renhdrum.host()
+    target = a.target or rust_toolchain.host()
     triple = GAME_RUST_TARGETS[target]
     cache = os.path.abspath(a.cache or os.path.join(ROOT, "build", "longshot-builder-rust"))
-    bin_dir = renhdrum.toolchain(cache, target)
+    bin_dir = rust_toolchain.toolchain(cache, target)
     work = os.path.abspath(a.work or cache + "-game-work")
     home = offline_cargo_home(cache, work)
     exe = ".exe" if os.name == "nt" else ""
@@ -468,16 +586,19 @@ def cmd_game_rust(a):
                     "PATH": os.pathsep.join([bin_dir, mbin, os.environ.get("PATH", "")])})
     cmd = [os.path.join(bin_dir, "cargo" + exe), "build", "--profile", "game", "--locked", "--offline",
            "-p", "longshot-rs", "--target", triple] + (["--jobs", str(a.jobs)] if a.jobs else [])
-    print("longshot_builder: %s (Rust %s)" % (" ".join(cmd[1:]), renhdrum.RUST_VERSION), flush=True)
+    print("longshot_builder: %s (Rust %s)" % (" ".join(cmd[1:]), rust_toolchain.RUST_VERSION), flush=True)
     if subprocess.run(cmd, cwd=ROOT, env=env).returncode:
         fail("cargo build -p longshot-rs failed")
     built = os.path.join(work, "target", triple, "game", "liblongshot_rs.a")
     if not os.path.isfile(built):
         fail("cargo made no %s" % built)
     os.makedirs(a.out, exist_ok=True)
-    out = os.path.join(a.out, "liblongshot_rs.a")
-    shutil.copyfile(built, out + ".new")
-    os.replace(out + ".new", out)
+    out = os.path.join(os.path.abspath(a.out), "liblongshot_rs.a")
+    if a.symbols:
+        keep_file(built, os.path.abspath(a.symbols))
+        strip_library(bin_dir, built, out)
+    else:
+        keep_file(built, out)
     with open(out, "rb") as f:
         data = f.read()
     print("longshot_builder: %s, %d bytes, sha256 %s" % (out, len(data), hashlib.sha256(data).hexdigest()))
@@ -499,6 +620,8 @@ def main(argv=None):
     b.add_argument("--work", help="where the build is made (default: <cache>-work, never inside the cache)")
     b.add_argument("--out", help="its path (default: build-linux/longshot-builder or build-windows/longshot-builder.exe)")
     b.add_argument("--jobs", type=int, help="cargo's jobs")
+    b.add_argument("--symbols", help="strip the program, keeping its symbols in this file (a release's); without it "
+                                     "they stay in the program")
     b.add_argument("--this-pc", action="store_true",
                    help="linux: a builder for this machine only (a runner's own), never shipped: the glibc floor does not "
                         "apply, every other check does")
@@ -524,6 +647,8 @@ def main(argv=None):
     g.add_argument("--work", help="where it is built (default: <cache>-game-work)")
     g.add_argument("--out", required=True, help="the folder liblongshot_rs.a is put in")
     g.add_argument("--llvm-mingw", help="windows: llvm-mingw's folder, whose clang compiles the crates' C (default: LONGSHOT_MINGW)")
+    g.add_argument("--symbols", help="the library is stripped of its debug info (its symbols stay), and the library as "
+                                     "built is kept in this file (a release's); without it the library keeps it")
     g.add_argument("--jobs", type=int, help="cargo's jobs")
     g.set_defaults(fn=cmd_game_rust)
     c = s.add_parser("check", help="check a longshot-builder program's headers: x86-64, and no library a player lacks")

@@ -14,6 +14,12 @@
    container may make itself (the drivers' shader caches and the renderer's shader store under %LOCALAPPDATA%, which keep
    their grants; a drive with no permissions; Windows' own files) costs nothing more.
 
+   And one function of shell32's: SHGetKnownFolderPath, for FOLDERID_ProgramData alone. On some PCs Windows refuses the
+   container that folder's path (an RTX 3080's, #3085; why is not known), and NVIDIA's NGX asks it before anything else
+   (NGXGetPath, for its models folder) and gives up: no DLSS. Where Windows refuses it, the answer is the folder the builder
+   was given by Windows outside the container (SBXW_PROGRAMDATA_ENV). Only the path is answered: what NGX then opens there
+   is still Windows' to allow, as on every PC where the call succeeds.
+
    Unconfined (HOS_SANDBOX=0, Linux) nothing here runs: hos_file_hooks_install is never called. */
 #ifdef _WIN32
 #if !defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0A00
@@ -25,6 +31,7 @@
 #endif
 #include <windows.h>
 #include <psapi.h>
+#include <objbase.h>   /* (CoTaskMemAlloc: the known folder's answer, as Windows gives it) */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -76,7 +83,88 @@ static void *orig[F_COUNT], *alt[F_COUNT], *mine[F_COUNT];   /* (KernelBase's or
    fail as Windows fails a container's, ERROR_ACCESS_DENIED. Nothing in the game calls it) */
 static int force;
 void hos_file_test_force(int on) { force = on; }
-#define NATIVE(fail, call) (force ? (SetLastError(ERROR_ACCESS_DENIED), (fail)) : (call))
+/* (each hook's own return address, kept as it calls Windows: who asked, for a refusal said (note_refused)) */
+static __thread void *hook_ret;
+#define NATIVE(fail, call)                                                                                            \
+    (hook_ret = __builtin_return_address(0), force ? (SetLastError(ERROR_ACCESS_DENIED), (fail)) : (call))
+
+/* ---- who was refused ----
+   What Windows refused the container and the builder refused too is a place the sandbox gives no one. When the call
+   came from a module that is not the game's own (an add-on's DLL, a Vulkan layer, a driver; past the C runtime's and
+   Windows' own frames), it is said once a path with that module, so a report of an add-on that does not work names
+   what it needed (docs/dev/reference/sandbox.md, "Add-ons"). The game's own modules (its folder's) are never said, but
+   for Streamline's (sl.*.dll), which are NVIDIA's beside it (#3109) */
+static void (*log_fn)(const char *fmt, ...);
+static wchar_t program_dir[MAX_PATH];
+static __thread int noting;
+static uint32_t said_paths[256];
+static int said_count;
+static SRWLOCK said_lock = SRWLOCK_INIT;
+/* whether a module is the C runtime's or Windows' own, which other code calls through: looked past */
+static int runtime_module(const wchar_t *name) {
+    static const wchar_t *const runtime[] = {L"ucrtbase.dll", L"msvcrt.dll", L"kernel32.dll", L"kernelbase.dll", L"ntdll.dll",
+                                             L"libc++.dll", L"libunwind.dll", L"libwinpthread-1.dll",
+                                             L"windows.storage.dll", L"shell32.dll", L"shlwapi.dll", L"shcore.dll",
+                                             L"combase.dll", L"ole32.dll"};
+    for (size_t i = 0; i < sizeof runtime / sizeof *runtime; i++)
+        if (!_wcsicmp(name, runtime[i])) return 1;
+    return !_wcsnicmp(name, L"vcruntime", 9) || !_wcsnicmp(name, L"msvcp", 5) || !_wcsnicmp(name, L"api-ms-win-", 11);
+}
+/* whether a module's refusals are usual: a driver's or Windows' own, in the Windows folder (NVIDIA's NGX, CUDA and
+   ShadowPlay ask for places of theirs at every start, and do without). Said as that, never as an add-on's. Not the
+   Vulkan loader's, which asks for the layers' manifests and DLLs: those are an add-on's */
+int hos_file_refused_usual(const wchar_t *module);
+int hos_file_refused_usual(const wchar_t *module) {
+    wchar_t w[MAX_PATH];
+    const UINT n = GetSystemWindowsDirectoryW(w, MAX_PATH);
+    const wchar_t *leaf = wcsrchr(module, L'\\');
+    return n && n < MAX_PATH && !_wcsnicmp(module, w, n) && module[n] == L'\\' && _wcsicmp(leaf + 1, L"vulkan-1.dll");
+}
+/* the module that asked: from the hook's return address up the stack, the first that is not a runtime's; its whole
+   file name in out, 1; 0 when none is found or it is the game's own */
+static int asker(wchar_t *out, DWORD cap) {
+    void *frames[48];
+    const USHORT n = RtlCaptureStackBackTrace(0, 48, frames, NULL);
+    int from = -1;
+    for (USHORT i = 0; i < n && from < 0; i++)
+        if (frames[i] == hook_ret) from = i;
+    for (int i = from < 0 ? 0 : from; i < (int)n; i++) {
+        void *at = from < 0 && i == 0 ? hook_ret : frames[i];
+        HMODULE m = NULL;
+        if (!at || !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                       (LPCWSTR)at, &m))
+            continue;
+        const DWORD k = GetModuleFileNameW(m, out, cap);
+        if (!k || k >= cap) continue;
+        const wchar_t *leaf = wcsrchr(out, L'\\');
+        leaf = leaf ? leaf + 1 : out;
+        if (runtime_module(leaf)) continue;
+        const size_t dn = wcslen(program_dir);
+        return !_wcsnicmp(leaf, L"sl.", 3) ||
+               !(dn && !_wcsnicmp(out, program_dir, dn) && out[dn] == L'\\' && !wcschr(out + dn + 1, L'\\'));
+    }
+    return 0;
+}
+static void note_refused(const char *what, const char *path) {
+    if (!log_fn || noting || !path) return;
+    noting = 1;
+    wchar_t who[MAX_PATH * 2];
+    if (asker(who, MAX_PATH * 2)) {
+        uint32_t h = 2166136261u;
+        for (const char *c = path; *c; c++) h = (h ^ (uint8_t)(*c | 0x20)) * 16777619u;
+        AcquireSRWLockExclusive(&said_lock);
+        int seen = 0;
+        for (int i = 0; i < said_count && !seen; i++) seen = said_paths[i] == h;
+        if (!seen && said_count < 256) said_paths[said_count++] = h;
+        else seen = 1;   /* (said before, or the table is full: not said at every open) */
+        ReleaseSRWLockExclusive(&said_lock);
+        if (!seen)
+            log_fn("sandbox: refused %s %s to %ls: a place the sandbox gives no one (%s "
+                   "docs/dev/reference/sandbox.md, Add-ons)",
+                   what, path, who, hos_file_refused_usual(who) ? "a driver's or Windows' own, usual:" : "an add-on's?");
+    }
+    noting = 0;
+}
 
 /* ---- asking the builder ---- */
 static volatile LONG served_n, denied_n;
@@ -122,7 +210,7 @@ static int ask(int op, const char *path, const char *path2, uint32_t access, uin
         *err = le32(back);
         if (out && got - 4 <= cap) memcpy(out, back + 4, got - 4), *out_n = got - 4;
     }
-    if (r == GAME_BUILDER_E_POLICY) *err = ERROR_ACCESS_DENIED;
+    if (r == GAME_BUILDER_E_POLICY) *err = ERROR_ACCESS_DENIED, note_refused("opening", path);
     if (r == GAME_BUILDER_OK) InterlockedIncrement(&served_n);
     else if (r == GAME_BUILDER_E_POLICY) InterlockedIncrement(&denied_n);
     return r;
@@ -425,6 +513,42 @@ static BOOL WINAPI my_FindClose(HANDLE h) {
     return TRUE;
 }
 
+/* ---- the ProgramData folder's path ---- */
+typedef HRESULT(WINAPI *KnownFolderFn)(const GUID *, DWORD, HANDLE, PWSTR *);
+static void *kf_orig, *kf_mine;
+/* FOLDERID_ProgramData, {62AB5D82-FDC1-4DC3-A9DD-070D1D495D97} (knownfolders.h) */
+static const GUID program_data_id = {0x62ab5d82, 0xfdc1, 0x4dc3, {0xa9, 0xdd, 0x07, 0x0d, 0x1d, 0x49, 0x5d, 0x97}};
+void hos_file_set_log(void (*fn)(const char *fmt, ...)) { log_fn = fn; }
+static volatile LONG kf_answered;
+long hos_file_program_data_answered(void) { return InterlockedCompareExchange(&kf_answered, 0, 0); }
+/* the builder's ProgramData (SBXW_PROGRAMDATA_ENV), CoTaskMemAlloc'd as Windows gives it: NULL when it has none, or one
+   that is not a drive's whole path ("X:\...", no control character) */
+static PWSTR builder_program_data(void) {
+    wchar_t v[SBXW_PATH_MAX];
+    const DWORD n = GetEnvironmentVariableW(L"" SBXW_PROGRAMDATA_ENV, v, SBXW_PATH_MAX);
+    if (n < 3 || n >= SBXW_PATH_MAX || !((v[0] | 0x20) >= L'a' && (v[0] | 0x20) <= L'z') || v[1] != L':' || v[2] != L'\\')
+        return NULL;
+    for (DWORD i = 0; i < n; i++)
+        if (v[i] < 0x20) return NULL;
+    PWSTR out = (PWSTR)CoTaskMemAlloc((n + 1) * sizeof(wchar_t));
+    if (out) memcpy(out, v, (n + 1) * sizeof(wchar_t));
+    return out;
+}
+static HRESULT WINAPI my_SHGetKnownFolderPath(const GUID *id, DWORD flags, HANDLE token, PWSTR *out) {
+    const HRESULT hr = force && id && !memcmp(id, &program_data_id, sizeof *id) ? E_ACCESSDENIED
+                                                                                : ((KnownFolderFn)kf_orig)(id, flags, token, out);
+    /* (Windows' answer kept unless it refused ProgramData's path to this process's own user: no token) */
+    if (SUCCEEDED(hr) || !id || memcmp(id, &program_data_id, sizeof *id) || token || !out) return hr;
+    PWSTR mine = builder_program_data();
+    if (!mine) return hr;
+    if (!force && *out) CoTaskMemFree(*out);   /* (Windows sets it NULL on a failure; freed if it did not) */
+    *out = mine;
+    if (InterlockedIncrement(&kf_answered) == 1 && log_fn)
+        log_fn("sandbox: Windows refused the container ProgramData's path (SHGetKnownFolderPath: 0x%08lx); the builder's, "
+               "%ls, given instead (NVIDIA's NGX needs it for DLSS)", (unsigned long)hr, mine);
+    return S_OK;
+}
+
 /* ---- the import tables ---- */
 static SRWLOCK patch_lock = SRWLOCK_INIT;
 static HMODULE patched[256];
@@ -442,6 +566,29 @@ static int file_dll(const char *name) {
 static int skipped_module(HMODULE m) {
     return m == GetModuleHandleW(L"kernel32.dll") || m == GetModuleHandleW(L"kernelbase.dll") || m == GetModuleHandleW(L"ntdll.dll");
 }
+/* one IAT entry set to mine, when it still holds Windows' own (another program's hook there is left as it is): 1 when set */
+static int set_entry(IMAGE_THUNK_DATA *e, void *windows, void *mine_fn) {
+    if ((void *)(uintptr_t)e->u1.Function != windows) return 0;
+    DWORD old = 0;
+    if (!VirtualProtect(&e->u1.Function, sizeof e->u1.Function, PAGE_READWRITE, &old)) return 0;
+    InterlockedExchangePointer((PVOID *)&e->u1.Function, mine_fn);
+    VirtualProtect(&e->u1.Function, sizeof e->u1.Function, old, &old);
+    return 1;
+}
+/* shell32's SHGetKnownFolderPath in one import descriptor (NVIDIA's _nvngx.dll imports it by name; any other by its address) */
+static int patch_known_folder(uint8_t *base, const IMAGE_IMPORT_DESCRIPTOR *imp) {
+    IMAGE_THUNK_DATA *iat = (IMAGE_THUNK_DATA *)(base + imp->FirstThunk);
+    const IMAGE_THUNK_DATA *names_t = imp->OriginalFirstThunk ? (const IMAGE_THUNK_DATA *)(base + imp->OriginalFirstThunk) : NULL;
+    int changed = 0;
+    for (size_t i = 0; iat[i].u1.Function; i++) {
+        int it = (void *)(uintptr_t)iat[i].u1.Function == kf_orig;
+        if (names_t && !IMAGE_SNAP_BY_ORDINAL(names_t[i].u1.Ordinal))
+            it = !strcmp((const char *)((const IMAGE_IMPORT_BY_NAME *)(base + names_t[i].u1.AddressOfData))->Name,
+                         "SHGetKnownFolderPath");
+        if (it) changed += set_entry(&iat[i], kf_orig, kf_mine);
+    }
+    return changed;
+}
 int hos_file_patch_module(void *module) {
     HMODULE m = (HMODULE)module;
     uint8_t *base = (uint8_t *)m;
@@ -453,7 +600,12 @@ int hos_file_patch_module(void *module) {
     if (!dd->VirtualAddress || !dd->Size) return 0;
     int changed = 0;
     for (const IMAGE_IMPORT_DESCRIPTOR *imp = (const IMAGE_IMPORT_DESCRIPTOR *)(base + dd->VirtualAddress); imp->Name; imp++) {
-        if (!file_dll((const char *)(base + imp->Name)) || !imp->FirstThunk) continue;
+        if (!imp->FirstThunk) continue;
+        if (kf_orig && !_strnicmp((const char *)(base + imp->Name), "shell32", 7)) {
+            changed += patch_known_folder(base, imp);
+            continue;
+        }
+        if (!file_dll((const char *)(base + imp->Name))) continue;
         IMAGE_THUNK_DATA *iat = (IMAGE_THUNK_DATA *)(base + imp->FirstThunk);
         const IMAGE_THUNK_DATA *names_t = imp->OriginalFirstThunk ? (const IMAGE_THUNK_DATA *)(base + imp->OriginalFirstThunk) : NULL;
         for (size_t i = 0; iat[i].u1.Function; i++) {
@@ -492,8 +644,27 @@ static void patch_all(void) {
     }
     ReleaseSRWLockExclusive(&patch_lock);
 }
+/* a library Windows refused the container (a Vulkan layer's DLL where it has no grant): said, with who asked */
+static void note_load(LPCWSTR p, void *ret) {
+    if (GetLastError() != ERROR_ACCESS_DENIED || !p) return;
+    const DWORD e = GetLastError();
+    char u[SBXW_PATH_MAX];
+    hook_ret = ret;
+    if (WideCharToMultiByte(CP_UTF8, 0, p, -1, u, sizeof u, NULL, NULL)) note_refused("loading", u);
+    SetLastError(e);
+}
+static void note_load_ansi(LPCSTR p, void *ret) {
+    if (GetLastError() != ERROR_ACCESS_DENIED || !p) return;
+    const DWORD e = GetLastError();
+    wchar_t *w = wide_utf8(p);
+    SetLastError(e);
+    if (w) note_load(w, ret);
+    free(w);
+    SetLastError(e);
+}
 static HMODULE WINAPI my_LoadLibraryExW(LPCWSTR p, HANDLE f, DWORD fl) {
     HMODULE m = ORIG(LoadExWFn, F_LOADEXW)(p, f, fl);
+    if (!m) note_load(p, __builtin_return_address(0));
     if (m && !(fl & (LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE | LOAD_LIBRARY_AS_IMAGE_RESOURCE))) {
         const DWORD e = GetLastError();
         patch_all();
@@ -503,6 +674,7 @@ static HMODULE WINAPI my_LoadLibraryExW(LPCWSTR p, HANDLE f, DWORD fl) {
 }
 static HMODULE WINAPI my_LoadLibraryExA(LPCSTR p, HANDLE f, DWORD fl) {
     HMODULE m = ORIG(LoadExAFn, F_LOADEXA)(p, f, fl);
+    if (!m) note_load_ansi(p, __builtin_return_address(0));
     if (m && !(fl & (LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE | LOAD_LIBRARY_AS_IMAGE_RESOURCE))) {
         const DWORD e = GetLastError();
         patch_all();
@@ -512,6 +684,7 @@ static HMODULE WINAPI my_LoadLibraryExA(LPCSTR p, HANDLE f, DWORD fl) {
 }
 static HMODULE WINAPI my_LoadLibraryW(LPCWSTR p) {
     HMODULE m = ORIG(LoadWFn, F_LOADW)(p);
+    if (!m) note_load(p, __builtin_return_address(0));
     const DWORD e = GetLastError();
     if (m) patch_all();
     SetLastError(e);
@@ -519,6 +692,7 @@ static HMODULE WINAPI my_LoadLibraryW(LPCWSTR p) {
 }
 static HMODULE WINAPI my_LoadLibraryA(LPCSTR p) {
     HMODULE m = ORIG(LoadAFn, F_LOADA)(p);
+    if (!m) note_load_ansi(p, __builtin_return_address(0));
     const DWORD e = GetLastError();
     if (m) patch_all();
     SetLastError(e);
@@ -527,6 +701,12 @@ static HMODULE WINAPI my_LoadLibraryA(LPCSTR p) {
 
 int hos_file_hooks_install(void) {
     if (installed) return installed;
+    {   /* (the program's folder: its modules are the game's own, never said as an add-on's) */
+        const DWORD k = GetModuleFileNameW(NULL, program_dir, MAX_PATH);
+        wchar_t *slash = k && k < MAX_PATH ? wcsrchr(program_dir, L'\\') : NULL;
+        if (slash) *slash = 0;
+        else program_dir[0] = 0;
+    }
     HMODULE kb = GetModuleHandleW(L"kernelbase.dll"), k32 = GetModuleHandleW(L"kernel32.dll");
     void *const fns[F_COUNT] = {
         (void *)my_CreateFileW, (void *)my_CreateFileA, (void *)my_CreateFile2, (void *)my_CreateDirectoryW,
@@ -541,6 +721,10 @@ int hos_file_hooks_install(void) {
         orig[i] = b ? b : k, alt[i] = b && k != b ? k : NULL, mine[i] = fns[i];
         if (!orig[i]) return 0;   /* (a Windows without one of them: nothing patched, the game reads what its grants give) */
     }
+    /* (shell32: the game links it, so it is loaded; without it, ProgramData's path is Windows' alone) */
+    HMODULE sh = GetModuleHandleW(L"shell32.dll");
+    kf_orig = sh ? (void *)GetProcAddress(sh, "SHGetKnownFolderPath") : NULL;
+    kf_mine = (void *)my_SHGetKnownFolderPath;
     installed = 1;
     patch_all();
     return 1;

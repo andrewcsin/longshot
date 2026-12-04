@@ -52,8 +52,9 @@ export interface Look {
   renderLines: boolean;
 }
 
-/** Virtual px a point at each size (Auto is Medium). */
-const SCALE = [1.5, 1.0, 1.5, 2.0];
+/** Virtual px a point at each size (Auto is Medium). Small and Large are the Menu size's steps from Medium
+ *  (vk_ui_theme.h `unit`: Small 0.78 / 0.9 of Medium, Large 1.2 / 0.9). */
+const SCALE = [1.5, 1.3, 1.5, 2.0];
 export const scaleOf = (size: number): number => SCALE[size] ?? SCALE[0];
 
 // (the old counter's colours: its green, amber and red, its soft white texts, their dark outline)
@@ -196,8 +197,9 @@ export function plan(st: FrameStats, sys: SystemInfo | null, look: Look, measure
   const footer = footerLines(st, sys, look);
   if (footer.length)
     body += (body ? 6 * s : 0) + footer.length * lh;
-  // (the number's width from its digit cells, never fewer than 3: the counter does not change width at each reading)
-  const num = Math.max(3, digits) * measure("0", BIG * s) * 1.15 + 4 * s + measure("FPS", SMALL * s);
+  // (the number's width from its digit cells, never fewer than 3: the counter does not change width at each reading;
+  //  "FPS" is bold capitals, wider than the estimate's average letter, and its outline: the Canvas cuts what passes it)
+  const num = Math.max(3, digits) * measure("0", BIG * s) * 1.15 + 4 * s + measure("FPS", SMALL * s) * 1.4 + 4 * s;
   const raw = Math.max(level >= GRAPH ? gw + 36 * s : 0, num, base ? measure(base, SMALL * s) : 0,
     level >= FRAME_TIME ? 150 * s : 0, ...footer.map((l) => Math.min(measure(l, LABEL * s), gw)));
   const step = 16 * s;   // (widths in steps: a line a little longer or shorter does not move the counter's edge)

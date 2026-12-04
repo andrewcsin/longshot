@@ -65,6 +65,8 @@ pub struct Input {
     pub nup: Option<String>,
     /// `%LOCALAPPDATA%`: the drivers' shader caches.
     pub local_appdata: Option<String>,
+    /// The PCI vendor ids of this PC's display adapters: whose cache folders are made (empty: not known, all made).
+    pub gpu_vendors: Vec<u32>,
     /// `LONGSHOT_NFC_DIR`, else `%LOCALAPPDATA%\Longshot\nfc`.
     pub nfc_dir: Option<String>,
     /// The renderer's shader store (gpu/vk/spirv_pack.h): `LONGSHOT_SHADER_STORE`, else `%LOCALAPPDATA%\Longshot\shaders`.
@@ -77,12 +79,30 @@ pub struct Input {
     pub dlss_dirs: Vec<String>,
     /// Whether the game folder has `ngx\`, where a build places DLSS's runtime.
     pub game_ngx: bool,
+    /// NVIDIA's folder of downloaded models (`%ProgramData%\NVIDIA\NGX\models`), for a game folder with Streamline: its
+    /// plugins ask what that folder is as they load, and a refusal unloads them.
+    pub nvidia_models: Option<String>,
     /// Folders never granted, nor anything above them: the profile, `%APPDATA%`, `%LOCALAPPDATA%`, `%USERPROFILE%`, the
     /// Windows folder, Program Files...: eight at most.
     pub never: Vec<String>,
     /// The grants' record's folder: never granted, nor anything above it.
     pub record_dir: Option<String>,
+    /// The places the add-ons that are on use (crate::addons): served by the builder, as the player's folders are
+    /// (the file layer is in every module, an add-on's too), never an ACL; the never list holds for them as for all.
+    pub addon_places: Vec<(String, Access, &'static str)>,
+    /// The libraries of the implicit Vulkan layers that are on, outside Windows' and Program Files' folders (which
+    /// every AppContainer reads): each read and run by an ACE of its own, as Windows loads it as the container; a
+    /// refusal said, never the start's end ([`LAYER_LIBRARY`]).
+    pub layer_libraries: Vec<String>,
 }
+
+/// Why a layer's library is granted: the grants with it are [`super::Plan::optional`].
+pub const LAYER_LIBRARY: &str = "an implicit Vulkan layer's library (Windows loads it as the container)";
+
+/// Why an add-on's place is served.
+pub const ADDON_PLACE: &str = "an add-on's own place (crate::addons)";
+/// The most add-ons' places a plan takes; the rest are said.
+pub const ADDON_PLACES_MAX: usize = 32;
 
 /// One grant of the plan.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,6 +128,8 @@ pub struct Grants {
     pub g: Vec<Grant>,
     /// What was not granted, and why ([`DROPPED_MAX`] at most).
     pub dropped: Vec<(String, &'static str)>,
+    /// Layer libraries and add-ons' places omitted because the plan is full.
+    pub omitted_layers: Vec<String>,
     /// A grant did not fit: the plan is short of one, which only denies more.
     pub full: bool,
     /// The grants added now are the builder's roots.
@@ -196,6 +218,9 @@ impl Grants {
         self.g.retain(|g| !g.gone);
         if self.g.len() >= GRANTS_MAX {
             self.full = true;
+            if why == LAYER_LIBRARY || why == ADDON_PLACE {
+                self.omitted_layers.push(norm);
+            }
             return;
         }
         self.g.push(Grant { path: norm, access, make: make && !file, served: self.serving, why, gone: false });
@@ -255,8 +280,9 @@ pub fn short_name(part: &str) -> bool {
 
 pub use crate::files_rules::{GAME_SUBDIRS, USER_SUBDIRS};
 /// The drivers' shader caches under `%LOCALAPPDATA%`: NVIDIA's (D3D's and Vulkan's DXCache, OpenGL's GLCache), AMD's
-/// (Vulkan's VkCache, D3D's DxCache and DxcCache), Intel's ShaderCache and D3D's own D3DSCache. Made first, so a
-/// driver that would make its folder on its first start finds it there with its grant.
+/// (Vulkan's VkCache, D3D's DxCache and DxcCache), Intel's ShaderCache and D3D's own D3DSCache. Made first for the GPUs
+/// this PC has ([`cache_needed`]), so a driver that would make its folder on its first start finds it there with its
+/// grant; another vendor's folder is granted only when it is there already.
 pub const DRIVER_CACHES: [&str; 7] = [
     "NVIDIA\\DXCache",
     "NVIDIA\\GLCache",
@@ -266,6 +292,18 @@ pub const DRIVER_CACHES: [&str; 7] = [
     "Intel\\ShaderCache",
     "D3DSCache",
 ];
+
+/// Whether this PC may load the driver of cache folder `cache` (one of [`DRIVER_CACHES`]): `vendors` its display
+/// adapters' PCI ids, empty when not known.
+pub fn cache_needed(cache: &str, vendors: &[u32]) -> bool {
+    let vendor = match cache.split('\\').next() {
+        Some("NVIDIA") => 0x10de,
+        Some("AMD") => 0x1002,
+        Some("Intel") => 0x8086,
+        _ => return true, // (D3D's own: every adapter's)
+    };
+    vendors.is_empty() || vendors.contains(&vendor)
+}
 
 /// Where one of [`GAME_SUBDIRS`] is in the game folder: an organized folder's diagnostics (logs, performance
 /// summaries) in `diagnostics\`, every other at the top, as in the flat layout.
@@ -410,6 +448,8 @@ pub fn plan(input: &Input) -> (bool, Grants) {
     p.add(i, i.romfs.as_deref(), Access::Read, false, "the RomFS");
     p.add(i, i.image.as_deref(), Access::FileRead, false, "the image");
     p.add(i, i.nup.as_deref(), Access::FileRead, false, "the player's .nup, its files read in place");
+    // (the folder alone, listed: nothing in it is opened, mapped or written, and no ACL is changed)
+    p.add(i, i.nvidia_models.as_deref(), Access::FileRead, false, "NVIDIA's models folder (listed, for Streamline)");
     // (a folder a switch names written, never at or above the game folder nor at or under the program's: the game would
     // write its own program, or the whole of its folder)
     let program = i.program_dir.as_deref().and_then(path_norm);
@@ -443,7 +483,8 @@ pub fn plan(input: &Input) -> (bool, Grants) {
     p.guard = [Some(g), i.program_dir.as_deref()].into_iter().flatten().filter_map(path_norm).collect();
     if i.local_appdata.is_some() {
         for c in DRIVER_CACHES {
-            p.add_in(i, i.local_appdata.as_deref(), c, Access::Write, true, "a driver's shader cache");
+            let make = cache_needed(c, &i.gpu_vendors);
+            p.add_in(i, i.local_appdata.as_deref(), c, Access::Write, make, "a driver's shader cache");
         }
     }
     for d in i.dlss_dirs.iter().take(2) {
@@ -455,6 +496,17 @@ pub fn plan(input: &Input) -> (bool, Grants) {
         let guard = std::mem::take(&mut p.guard);
         p.add_in(i, Some(g), "ngx", Access::Read, false, "DLSS's runtime in the game folder");
         p.guard = guard;
+    }
+    // (the add-ons' last of all, crate::addons: a plan that fills (GRANTS_MAX) is short of an add-on's, never of what the
+    // game itself needs. Their places served, as the player's folders are; a layer's library an ACE of its own)
+    p.serving = true;
+    for (path, access, _) in i.addon_places.iter().take(ADDON_PLACES_MAX) {
+        p.add(i, Some(path), *access, *access == Access::Write, ADDON_PLACE);
+    }
+    p.omitted_layers.extend(i.addon_places.iter().skip(ADDON_PLACES_MAX).map(|(path, _, _)| path.clone()));
+    p.serving = false;
+    for f in &i.layer_libraries {
+        p.add(i, Some(f), Access::FileRead, false, LAYER_LIBRARY);
     }
     (true, p)
 }
@@ -499,6 +551,84 @@ mod tests {
             record_dir: s(r"C:\Users\p\AppData\Local\Longshot\sandbox"),
             ..Input::default()
         }
+    }
+
+    /// An add-on's places: served by the builder (no ACL), as asked; one at a never folder dropped.
+    #[test]
+    fn an_add_on_s_places_are_served() {
+        let mut i = layout();
+        i.addon_places = vec![
+            (r"C:\Users\p\AppData\Roaming\SomeAddon".into(), Access::Read, "an add-on"),
+            (r"C:\Users\p\AppData\Local\SomeAddon\cache".into(), Access::Write, "an add-on"),
+            (r"C:\Users\p\AppData\Local".into(), Access::Write, "an add-on"),
+        ];
+        let p = made(&i);
+        let g = |path: &str| p.live().find(|g| g.path == path).cloned();
+        let read = g(r"C:\Users\p\AppData\Roaming\SomeAddon").expect("read");
+        assert!(read.served && read.access == Access::Read);
+        let cache = g(r"C:\Users\p\AppData\Local\SomeAddon\cache").expect("written");
+        assert!(cache.served && cache.access == Access::Write && cache.make);
+        assert!(g(r"C:\Users\p\AppData\Local").is_none(), "a never folder: dropped");
+    }
+
+    /// Many add-ons on fill the plan: what the game itself needs is all there (its program, the drivers' caches, DLSS's
+    /// runtime), only add-ons' places past the cap dropped.
+    #[test]
+    fn add_ons_never_crowd_out_the_game_s_own() {
+        let i = layout();
+        let base: Vec<String> = made(&i).live().map(|g| g.path.clone()).collect();
+        let mut many = i.clone();
+        many.addon_places =
+            (0..40).map(|k| (format!(r"C:\Users\p\AppData\Roaming\A{k}"), Access::Read, "an add-on")).collect();
+        many.layer_libraries = (0..9).map(|k| format!(r"C:\ProgramData\L{k}\l.dll")).collect();
+        let (ok, p) = plan(&many);
+        assert!(ok);
+        let now: Vec<String> = p.live().map(|g| g.path.clone()).collect();
+        for b in &base {
+            assert!(now.contains(b), "{b} crowded out");
+        }
+    }
+
+    /// Every add-on's place is planned or said, past the places' own cap and the plan's alike.
+    #[test]
+    fn all_add_on_places_are_planned_or_reported() {
+        for n in [40, GRANTS_MAX + 10] {
+            let mut i = layout();
+            i.addon_places =
+                (0..n).map(|k| (format!(r"C:\ProgramData\L{k}\l.json"), Access::FileRead, "an add-on")).collect();
+            let (ok, p) = plan(&i);
+            assert!(ok);
+            for (path, _, _) in &i.addon_places {
+                assert!(p.find(path).is_some() || p.omitted_layers.contains(path), "{path}");
+            }
+        }
+    }
+
+    #[test]
+    fn all_layer_libraries_are_planned_or_reported() {
+        let mut i = layout();
+        i.layer_libraries = (0..GRANTS_MAX + 10).map(|k| format!(r"C:\ProgramData\L{k}\l.dll")).collect();
+        let (ok, p) = plan(&i);
+        assert!(ok && p.full);
+        assert!(p.find(r"C:\ProgramData\L8\l.dll").is_some());
+        for path in &i.layer_libraries {
+            assert!(p.find(path).is_some() || p.omitted_layers.contains(path), "{path}");
+        }
+    }
+
+    /// A layer's library under ProgramData: an ACE of its own (read and run), never served; one under the game folder:
+    /// none (the guard).
+    #[test]
+    fn a_layer_s_library_is_an_ace() {
+        let mut i = layout();
+        i.layer_libraries = vec![r"C:\ProgramData\Some\layer64.dll".into(), r"C:\Games\Longshot\evil.dll".into()];
+        let p = made(&i);
+        let lib = p.live().find(|g| g.path == r"C:\ProgramData\Some\layer64.dll").expect("granted");
+        assert!(!lib.served && lib.access == Access::FileRead && lib.why == LAYER_LIBRARY);
+        assert!(
+            !p.live().any(|g| g.path == r"C:\Games\Longshot\evil.dll" && !g.served),
+            "under the game folder: no ACE"
+        );
     }
 
     fn made(i: &Input) -> Grants {
@@ -596,6 +726,18 @@ mod tests {
         let g = p.find(r"D:\Profiles\two\settings").expect("granted");
         assert!(g.access == Access::Read && g.served, "read, served by the builder (its settings_write writes)");
         assert!(p.find(r"D:\Profiles\two\settings\settings.toml").is_none(), "no grant of the file");
+    }
+
+    /// Only the folders of this PC's GPUs are made; another vendor's is granted when it is there already.
+    #[test]
+    fn only_the_pc_s_drivers_cache_folders_are_made() {
+        let mut i = layout();
+        i.gpu_vendors = vec![0x10de];
+        let p = made(&i);
+        let make = |c: &str| p.find(&format!(r"C:\Users\p\AppData\Local\{c}")).expect("granted").make;
+        assert!(make(r"NVIDIA\DXCache") && make(r"NVIDIA\GLCache") && make("D3DSCache"));
+        assert!(!make(r"AMD\VkCache") && !make(r"Intel\ShaderCache"));
+        assert!(cache_needed(r"AMD\VkCache", &[]), "not known: made");
     }
 
     /// A launcher profile's folder (tests/test_sandbox_profile.py): its mods\ read, its saves\ save tree written (the
@@ -706,6 +848,20 @@ mod tests {
         );
         p.recheck(&i, |path, _| Ok(if same(path, ngx) { r"D:\elsewhere".into() } else { path.into() }));
         assert!(!p.live().any(|g| same(&g.path, ngx)), "a junction there");
+    }
+
+    /// NVIDIA's models folder, for Streamline: the folder alone, listed and served (no ACL), nothing in it or around it,
+    /// nothing written; none without Streamline (a link there is refused by gather's nvidia_models).
+    #[test]
+    fn nvidia_s_models_folder_is_listed_alone() {
+        let models = r"C:\ProgramData\NVIDIA\NGX\models";
+        let mut i = layout();
+        assert!(made(&i).find(models).is_none(), "none without Streamline");
+        i.nvidia_models = Some(models.into());
+        let p = made(&i);
+        assert!(p.live().any(|g| g.served && same(&g.path, models) && g.access == Access::FileRead && !g.make));
+        let around = p.live().filter(|g| under(&g.path, r"C:\ProgramData") || under(models, &g.path)).count();
+        assert_eq!(around, 1, "that folder and nothing above or under it");
     }
 
     /// No ACL at, above or under the game folder or the program's but the program's own, and no written root at or

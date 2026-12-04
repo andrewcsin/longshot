@@ -4,7 +4,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { createMarkdownProcessor } from '@astrojs/markdown-remark';
 import { readGraphicsSettings, formatGraphicsSettings, readManifests, readMenuRows, SHORT_CHOICES } from '../src/repo-docs/graphics-settings.ts';
 import { matchesSetting, installGraphicsSettings } from '../src/lib/graphics-settings.ts';
-import { TABS } from '../../game/mods/menu/src/layout.ts';
+import { PAGES, TABS } from '../../game/mods/menu/src/layout.ts';
 
 // The settings page holds the table of every menu row's choices and defaults; the menu's rows hold the rest.
 const page = await readFile(new URL('../../docs/user/graphics-and-controls.md', import.meta.url), 'utf8');
@@ -46,6 +46,24 @@ test('frame-generation visibility has a badge and still requires its documented 
   const undocumented = page.replace('Shown while Frame generation is on.', 'Choose the interpolation provider.');
   assert.notEqual(undocumented, page);
   assert.throws(() => readGraphicsSettings(undocumented, menu), /no condition for Frame generation by/);
+});
+
+test('Dynamic resolution minimum has a badge and still requires its documented condition', () => {
+  const setting = readGraphicsSettings(page, menu).flatMap(group => group.settings)
+    .find(setting => setting.name === 'Dynamic resolution minimum');
+  assert(setting.badges.includes('While Dynamic resolution is On'));
+  const undocumented = page.replace('shown while Dynamic resolution is On; ', '');
+  assert.notEqual(undocumented, page);
+  assert.throws(() => readGraphicsSettings(undocumented, menu), /no condition for Dynamic resolution minimum/);
+});
+
+test('Custom frame rate cap has a badge and still requires its documented condition', () => {
+  const setting = readGraphicsSettings(page, menu).flatMap(group => group.settings)
+    .find(setting => setting.name === 'Custom frame rate cap');
+  assert(setting.badges.includes('While Game frame rate cap is Custom'));
+  const undocumented = page.replace('shown while Game frame rate cap is Custom; ', '');
+  assert.notEqual(undocumented, page);
+  assert.throws(() => readGraphicsSettings(undocumented, menu), /no condition for Custom frame rate cap/);
 });
 
 test('CRT-line visibility has a badge and still requires its documented condition', () => {
@@ -123,14 +141,17 @@ test('all Graphics rows follow the source sections and preserve the table\'s cho
 });
 
 test('upstream value, label and section-name edits flow through without another settings list', () => {
-  const groups = readGraphicsSettings(page.replace('| | Profile | Docked, Handheld (after a restart) | Docked; a quality preset sets it |',
-    '| | Console profile | Docked, Handheld (after a restart) | Handheld |'),
-    changed('handheld_profile', setting => ({ ...setting, label: 'Console profile' })));
+  // (the row's line whatever its default's words say)
+  const renamed = page.replace(/^\| \| Profile \|[^\n]*$/m, '| | Console profile | Docked, Handheld (after a restart) | Handheld |');
+  assert.notEqual(renamed, page, 'the table has a Profile line');
+  const groups = readGraphicsSettings(renamed, changed('handheld_profile', setting => ({ ...setting, label: 'Console profile' })));
   assert.equal(groups.find(group => group.name === 'Resolution and upscaling').settings
     .find(setting => setting.name === 'Console profile').defaultValue, 'Handheld');
   // (the section titles are the menu's headings, layout.ts's)
   const headings = TABS.find(tab => tab.key === 'graphics').entries.filter(entry => typeof entry === 'object' && 'heading' in entry);
-  assert.deepEqual(groups.filter(group => group.tab === 'Graphics').map(group => group.name), ['Quality preset', ...headings.map(heading => heading.label)]);
+  const pages = PAGES.filter(page => page.from?.tab === 'graphics');
+  assert.deepEqual(groups.filter(group => group.tab === 'Graphics').map(group => group.name),
+    ['Quality preset', ...headings.map(heading => heading.label), ...pages.map(page => page.label)]);
 });
 
 test('missing tables, incomplete cells, added/removed/reordered rows stop publication', () => {
@@ -208,7 +229,7 @@ test('cards take the menu\'s help, the source restart flag and the table\'s cond
   assert(settings.every(setting => setting.summary), 'every card has the menu\'s description');
   assert(!settings.some(setting => /Applies after/.test(setting.summary)));
   assert.deepEqual(settings.filter(setting => setting.restart).map(setting => setting.name),
-    ['Aspect ratio', 'Output resolution', 'Custom output size', 'Profile', 'GPU device', 'Headset', 'Speaker layout', 'Game language', 'Skip title screen', 'Button prompts']);
+    ['Aspect ratio', 'Output resolution', 'Custom output size', 'Profile', 'GPU device', 'Headset', 'Speaker layout', 'Skip title screen', 'Game language', 'Button prompts']);
   assert.deepEqual(find('NVIDIA Reflex').badges, ['NVIDIA GPUs only']);
   assert.deepEqual(find('HDR tone mapper').badges, ['With HDR on Native']);
   assert(find('HDR contrast').badges.includes('While HDR is on'));

@@ -229,6 +229,29 @@ fn clean(s: Option<String>) -> Option<String> {
     s.filter(|s| !s.contains(['\t', '\r', '\n']))
 }
 
+/// The display adapters' class: one subkey per adapter (0000, 0001, ...), also one with no display of its own.
+const ADAPTERS: &str = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+
+/// The PCI vendor ids of this PC's display adapters, from the registry (`reg`: crate::machine_registry), no driver
+/// loaded: which drivers' shader cache folders are made. Empty when none says one.
+fn gpu_vendors(reg: impl Fn(&str) -> (Vec<(String, String)>, Vec<String>)) -> Vec<u32> {
+    let mut vendors = Vec::new();
+    for a in reg(ADAPTERS).1.iter().filter(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_digit())) {
+        let (values, _) = reg(&format!(r"{ADAPTERS}\{a}"));
+        let id = values.iter().find(|v| v.0.eq_ignore_ascii_case("MatchingDeviceId"));
+        // (`pci\ven_10de&dev_2684...`)
+        let vendor = id.and_then(|(_, id)| {
+            let id = id.to_ascii_lowercase();
+            let at = id.find("ven_")? + 4;
+            u32::from_str_radix(id.get(at..at + 4)?, 16).ok()
+        });
+        if let Some(v) = vendor.filter(|v| !vendors.contains(v)) {
+            vendors.push(v);
+        }
+    }
+    vendors
+}
+
 /// The folders never granted, nor anything above them: the player's own folders, Windows', Program Files,
 /// ProgramData (host/sandbox_windows.c `never_of`), as the game's environment has them.
 fn never_of(env: &Env) -> Vec<String> {
@@ -245,6 +268,55 @@ fn never_of(env: &Env) -> Vec<String> {
     .iter()
     .filter_map(|n| env.get(n).map(str::to_owned))
     .collect()
+}
+
+/// The folder beside the renderer, and the file in it, that tell the Vulkan loader of Longshot's layer under Streamline
+/// (gpu/vk/vk_dlssg_layer.cpp `dlssg_layer_prepare`, which writes them itself when it is not confined).
+const LAYER_DIR: &str = "longshot_vk_layer";
+const LAYER_FILE: &str = "VkLayer_longshot_streamline.json";
+
+/// The manifest's text for the renderer at `dll`, as `dlssg_layer_prepare` writes it.
+fn layer_manifest(dll: &str) -> String {
+    let dll = dll.replace('\\', "\\\\");
+    format!(
+        "{{\n  \"file_format_version\": \"1.2.0\",\n  \"layer\": {{\n    \"name\": \"VK_LAYER_LONGSHOT_streamline\",\n    \
+         \"type\": \"GLOBAL\",\n    \"library_path\": \"{dll}\",\n    \"api_version\": \"1.4.0\",\n    \
+         \"implementation_version\": \"1\",\n    \"description\": \"Longshot: reads when NVIDIA DLSS Frame Generation's \
+         presents reach the screen\"\n  }}\n}}\n"
+    )
+}
+
+/// The layer's manifest written for a game folder with Streamline, before the game starts: the game folder is written
+/// nowhere by the confined game, and never is (a manifest names a DLL the loader loads, so a folder the game may write
+/// would let a mod name its own for a later, unconfined start). The program folder may be reached through a link, but
+/// the layer folder under its resolved location must be one of its own.
+/// Best effort: without it the game starts without the layer, and says so.
+fn prepare_layer(program_dir: &str, resolve: impl Fn(&str, bool) -> Result<String, &'static str>) -> Option<PathBuf> {
+    let program = path_norm(program_dir)?;
+    let dll = format!("{program}\\longshot_vk.dll");
+    let real_program = path_norm(&resolve(&program, true).ok()?)?;
+    if !is_dir(Some(&real_program)) || !exists(&format!("{real_program}\\longshot_vk.dll")) {
+        return None;
+    }
+    let dir = format!("{real_program}\\{LAYER_DIR}");
+    make_dirs(&dir);
+    if !is_dir(Some(&dir)) || !resolve(&dir, false).is_ok_and(|r| super::same(&r, &dir)) {
+        return None;
+    }
+    let file = Path::new(&dir).join(LAYER_FILE);
+    let text = layer_manifest(&dll);
+    if std::fs::read(&file).is_ok_and(|had| had == text.as_bytes()) {
+        return Some(file);
+    }
+    crate::fsx::write_atomic(&file, text.as_bytes()).ok().map(|()| file)
+}
+
+/// NVIDIA's models folder under `program_data`, when it is a folder of its own: any program may write beside it, so one
+/// that a link (or a link above it) makes another folder is not taken, as a served root otherwise may be.
+/// `resolve(path, follow)`: the real path, links refused unless `follow`.
+fn nvidia_models(program_data: &str, resolve: impl Fn(&str, bool) -> Result<String, &'static str>) -> Option<String> {
+    let d = super::path_norm(&format!("{program_data}\\NVIDIA\\NGX\\models"))?;
+    (is_dir(Some(&d)) && resolve(&d, false).is_ok_and(|r| super::same(&r, &d))).then_some(d)
 }
 
 /// The plan for the game `cmd` starts, its settings file `settings` (the builder's choice, crate::channel::Start's,
@@ -342,9 +414,21 @@ pub(crate) fn plan_for(cmd: &std::process::Command, settings: Option<&Path>) -> 
     };
     let ngx = local.as_ref().map(|l| format!("{l}\\Longshot\\ngx"));
     let dlss = whole(env.get("RX_VK_DLSS_DIR"), &cwd);
-    let record = super::record_path_in(local.as_deref());
+    let portable = crate::portable::data_of(&get, Path::new(cmd.get_program()));
+    let record = super::record_path_for(portable.as_deref().and_then(Path::to_str), local.as_deref());
     let game_ngx = is_dir(Some(&format!("{game}\\ngx")));
+    // (from the builder's own environment, never a file of switches: a folder outside the game's is not theirs to name)
+    let streamline = program_files.iter().any(|f| f.to_ascii_lowercase().ends_with("\\sl.interposer.dll"));
+    let nvidia_models =
+        std::env::var("ProgramData").ok().filter(|_| streamline).and_then(|d| nvidia_models(&d, super::os::real_path));
+    if let Some(d) = program_dir.as_deref().filter(|_| streamline) {
+        prepare_layer(d, super::os::real_path);
+    }
+    let (addon_places, layer_libraries, addon_notes) = addons(&env);
+    notes.extend(addon_notes);
     let input = Input {
+        addon_places,
+        layer_libraries,
         game_dir: Some(game.clone()),
         organized,
         program_dir,
@@ -362,12 +446,14 @@ pub(crate) fn plan_for(cmd: &std::process::Command, settings: Option<&Path>) -> 
         image: image.filter(|i| exists(i)),
         nup: nup_of(image_arg(&a, &cwd).as_deref(), &game, &cwd),
         local_appdata: local.clone(),
+        gpu_vendors: gpu_vendors(crate::machine_registry),
         nfc_dir,
         shader_store,
         shader_cache,
         switch_dirs,
         dlss_dirs: [ngx, dlss].into_iter().flatten().filter(|d| is_dir(Some(d))).collect(),
         game_ngx,
+        nvidia_models,
         never: never_of(&env),
         record_dir: record.as_ref().map(|(_, d)| d.clone()),
     };
@@ -382,6 +468,91 @@ pub(crate) fn plan_for(cmd: &std::process::Command, settings: Option<&Path>) -> 
     Ok(finish(&input, &grants, user, record.map(|(f, _)| f), notes))
 }
 
+/// The Vulkan loader's registry of implicit layers, HKEY_LOCAL_MACHINE's and the user's: each value's name a manifest,
+/// its data 0 when the layer is registered on.
+const IMPLICIT_LAYERS: &str = r"SOFTWARE\Khronos\Vulkan\ImplicitLayers";
+
+/// A place an add-on uses, in the plan's form: the path, what it allows, the add-on's name.
+type AddonPlace = (String, super::Access, &'static str);
+
+/// The add-ons that are on (crate::addons: the implicit Vulkan layers the registry and `VK_ADD_IMPLICIT_LAYER_PATH` name)
+/// and the places each uses, in the plan's form; every layer that is on, known or not, its manifest (read by the loader
+/// through the file layer: served) and its library (loaded by Windows as the container: an ACE, [`layer_library`]);
+/// and the log's lines.
+fn addons(env: &Env) -> (Vec<AddonPlace>, Vec<String>, Vec<String>) {
+    use crate::addons::{Bases, Platform, Want};
+    let get = |k: &str| env.get(k).map(std::ffi::OsString::from);
+    let added: Vec<PathBuf> = env
+        .get("VK_ADD_IMPLICIT_LAYER_PATH")
+        .unwrap_or("")
+        .split(';')
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    // (the added ones first, as the loader takes them: of two layers of one name the first is the one it loads)
+    let mut manifests = crate::addons::json_files(&added);
+    for (name, data) in
+        crate::machine_registry(IMPLICIT_LAYERS).0.into_iter().chain(crate::user_registry(IMPLICIT_LAYERS).0)
+    {
+        if data == "0" {
+            manifests.push(PathBuf::from(name));
+        }
+    }
+    let layers = crate::addons::layers_on_in(&manifests, &get);
+    let found = crate::addons::find(Platform::Windows, &layers, &get, &Bases::windows(&get));
+    let readable: Vec<String> = ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)"]
+        .iter()
+        .filter_map(|v| env.get(v))
+        .filter_map(path_norm)
+        .collect();
+    let mut notes = found.notes;
+    let mut libraries = Vec::new();
+    let mut manifests_read = Vec::new();
+    for l in &layers {
+        if let Some(m) = l.manifest.to_str() {
+            manifests_read.push((m.to_owned(), super::Access::FileRead, "an implicit Vulkan layer's manifest"));
+        }
+        match l.library.as_deref().and_then(Path::to_str).map(|p| (p, layer_library(p, &readable))) {
+            Some((_, Ok(Some(lib)))) => libraries.push(lib),
+            Some((p, Err(why))) => notes.push(format!("sandbox: not granted: {p} ({why}): {}'s library", l.name)),
+            Some((_, Ok(None))) | None => {}
+        }
+    }
+    // (a folder VK_ADD_IMPLICIT_LAYER_PATH names is listed by the loader before it reads a manifest there: before them
+    // here too, as the plan takes so many places and no more)
+    for d in added.iter().filter(|d| layers.iter().any(|l| l.manifest.parent() == Some(d.as_path()))) {
+        if let Some(d) = d.to_str() {
+            manifests_read.insert(0, (d.to_owned(), super::Access::FileRead, "an implicit Vulkan layer's folder"));
+        }
+    }
+    let places = found
+        .grants
+        .into_iter()
+        .filter_map(|g| {
+            let access = match g.want {
+                Want::Read => super::Access::Read,
+                Want::Write => super::Access::Write,
+                Want::WriteFile => super::Access::FileWrite,
+            };
+            Some((g.path.to_str()?.to_owned(), access, g.addon))
+        })
+        .chain(manifests_read)
+        .collect();
+    (places, libraries, notes)
+}
+
+/// A layer's library that needs an ACE of its own to load in the container: in the plan's form, not under a folder
+/// every AppContainer reads already (`readable`: Windows', Program Files'; `None`). A DLL that is there alone, `Err`
+/// why not: a manifest may name any file, and the container is not given another of the player's by it.
+fn layer_library(path: &str, readable: &[String]) -> Result<Option<String>, &'static str> {
+    let p = path_norm(path).ok_or("not a drive's whole path")?;
+    if readable.iter().any(|r| super::under(&p, r)) {
+        return Ok(None);
+    }
+    let dll = Path::new(&p).extension().is_some_and(|e| e.eq_ignore_ascii_case("dll"));
+    if dll && Path::new(&p).is_file() { Ok(Some(p)) } else { Err("not a DLL that is there") }
+}
+
 /// The image named on the command line, made whole (the index beside it names the .nup).
 fn image_arg(a: &Args, cwd: &Path) -> Option<String> {
     whole(a.image.as_deref(), cwd)
@@ -393,6 +564,9 @@ fn finish(input: &Input, grants: &Grants, user: Option<String>, record: Option<S
     let mut plan = Plan { said: notes, ..Plan::default() };
     for (path, why) in &grants.dropped {
         plan.said.push(format!("sandbox: not granted: {path} ({why})"));
+    }
+    for path in &grants.omitted_layers {
+        plan.said.push(format!("sandbox: not granted: {path} (the grant plan is full)"));
     }
     // (what the confined game must read, probed at its start: the game folder, its user folder, the RomFS, an image
     // from elsewhere; the .nup's handle is the builder's, and the builder adds the .nup itself when it cannot open it)
@@ -417,9 +591,174 @@ fn finish(input: &Input, grants: &Grants, user: Option<String>, record: Option<S
         plan.fail = Some("the game folder could not be found to serve".into());
     }
     plan.grants = grants.live().filter(|g| !g.served).map(|g| (g.access, g.make, g.path.clone())).collect();
+    plan.optional =
+        grants.live().filter(|g| !g.served && g.why == plan::LAYER_LIBRARY).map(|g| g.path.clone()).collect();
     plan.nup = clean(input.nup.clone());
     plan.needs = clean(Some(needs).filter(|n| !n.is_empty()));
     plan.temp = clean(user.map(|u| format!("{u}\\temp")));
     plan.record = clean(record);
     plan
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The layer's manifest: made whole beside the renderer, naming that renderer by the name and in the place the
+    /// renderer looks for; left alone when it is the same, put right when it is not; never through a link, and none
+    /// without the renderer.
+    #[test]
+    fn the_layer_s_manifest_names_the_renderer_alone() {
+        let root = std::env::temp_dir().join(format!("l-sbx-layer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let game = root.to_str().unwrap();
+        let own = |p: &str, _: bool| Ok(p.to_owned());
+        assert_eq!(prepare_layer(game, own), None, "no renderer");
+        assert!(!root.join(LAYER_DIR).exists(), "and nothing made");
+        std::fs::write(root.join("longshot_vk.dll"), "x").unwrap();
+        assert_eq!(prepare_layer(game, |_, _| Err("a link")), None);
+        assert_eq!(
+            prepare_layer(game, |p, follow| if follow { Ok(p.to_owned()) } else { Ok(r"D:\elsewhere".into()) }),
+            None
+        );
+        assert!(!root.join(LAYER_DIR).join(LAYER_FILE).exists(), "nothing written through a link");
+        let file = prepare_layer(game, own).unwrap();
+        let read = || std::fs::read_to_string(&file).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&read()).unwrap();
+        let dll = format!("{}\\longshot_vk.dll", path_norm(game).unwrap());
+        assert_eq!(v["layer"]["library_path"], dll.as_str());
+        let renderer = include_str!("../../../../../gpu/vk/vk_dlssg_layer.cpp");
+        assert!(renderer.contains(&format!("kLayerName = {};", v["layer"]["name"])), "the renderer's name for it");
+        assert!(renderer.contains(LAYER_DIR) && renderer.contains(LAYER_FILE), "and its place");
+        std::fs::write(&file, "{\"layer\": {\"library_path\": \"C:\\\\evil.dll\"}}").unwrap();
+        assert_eq!(prepare_layer(game, own), Some(file.clone()));
+        assert!(!read().contains("evil"), "another's put right");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_layer_is_prepared_under_the_resolved_game_folder() {
+        let root = std::env::temp_dir().join(format!("l-sbx-layer-junction-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("longshot_vk.dll"), "x").unwrap();
+        let real = path_norm(root.to_str().unwrap()).unwrap();
+        let junction = format!("{real}-junction");
+        let resolve = |p: &str, follow: bool| match (p == junction, follow) {
+            (true, true) => Ok(real.clone()),
+            (_, false) => Ok(p.to_owned()),
+            _ => Err("unexpected path"),
+        };
+        let file = prepare_layer(&junction, resolve).unwrap();
+        assert_eq!(file, root.join(LAYER_DIR).join(LAYER_FILE));
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(v["layer"]["library_path"], format!("{junction}\\longshot_vk.dll"));
+        assert_eq!(
+            prepare_layer(&junction, |p, follow| {
+                if follow {
+                    Ok(real.clone())
+                } else if p.ends_with(LAYER_DIR) {
+                    Err("a link")
+                } else {
+                    Ok(p.to_owned())
+                }
+            }),
+            None,
+            "a link in place of the layer folder is refused"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A folder VK_ADD_IMPLICIT_LAYER_PATH names: the loader lists it to find its manifests, so it is served to be listed
+    /// (not read: FileRead on a folder), with the manifest; one with no layer that is on is not.
+    #[test]
+    fn the_folder_of_an_added_layer_is_listed() {
+        let root = std::env::temp_dir().join(format!("l-sbx-addlayer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["on", "off"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let manifest = |extra: &str| {
+            format!(
+                r#"{{"layer":{{"name":"VK_LAYER_LONGSHOT_TEST","library_path":".\\layer.dll",{extra}
+                    "disable_environment":{{"NO_LS_TEST":"1"}}}}}}"#
+            )
+        };
+        std::fs::write(root.join("on/x.json"), manifest("")).unwrap();
+        std::fs::write(root.join("off/x.json"), manifest(r#""enable_environment":{"LS_TEST_LAYER":"1"},"#)).unwrap();
+        let (on, off) = (root.join("on"), root.join("off"));
+        let list = format!("{};{}", on.display(), off.display());
+        let env = Env([("VK_ADD_IMPLICIT_LAYER_PATH".to_owned(), list)].into());
+        let (places, _, _) = addons(&env);
+        let has = |p: &Path| places.iter().find(|(q, _, _)| Path::new(q) == p).map(|(_, a, _)| *a);
+        assert_eq!(has(&on.join("x.json")), Some(super::super::Access::FileRead), "the manifest, read");
+        assert_eq!(has(&on), Some(super::super::Access::FileRead), "its folder, listed");
+        assert_eq!(has(&off), None, "no layer on there: not listed");
+        // (more manifests than the plan takes places: the folder first, or the loader would find none of them)
+        for k in 0..40 {
+            std::fs::write(on.join(format!("m{k}.json")), manifest("").replace("LONGSHOT_TEST", &format!("T{k}")))
+                .unwrap();
+        }
+        let (places, _, _) = addons(&env);
+        let at = |p: &Path| places.iter().position(|(q, _, _)| Path::new(q) == p).unwrap();
+        assert!(at(&on) < at(&on.join("m0.json")), "the folder goes before its manifests");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A layer's library gets its ACE only as a DLL that is there: a manifest may name any file, and the container must not
+    /// be given one of the player's by it. Nor one under Windows' or Program Files' folders, a share, a stream or a '..'.
+    #[test]
+    fn a_layer_s_library_is_a_dll_alone() {
+        let root = std::env::temp_dir().join(format!("l-sbx-layerdll-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("folder.dll")).unwrap();
+        for f in ["layer64.DLL", "diary.txt", "id_rsa"] {
+            std::fs::write(root.join(f), "x").unwrap();
+        }
+        let at = |f: &str| root.join(f).to_str().unwrap().to_owned();
+        let of = |p: &str| layer_library(p, &[r"C:\Program Files".to_owned()]);
+        assert!(of(&at("layer64.DLL")).is_ok_and(|p| p.is_some()), "a DLL");
+        for bad in
+            ["diary.txt", "id_rsa", "folder.dll", "not-there.dll", "diary.txt:x.dll", r"folder.dll\..\layer64.DLL"]
+        {
+            assert!(of(&at(bad)).is_err(), "{bad}");
+        }
+        assert!(of(r"\\server\share\layer.dll").is_err(), "a share");
+        assert_eq!(of(r"C:\Program Files\x\layer.dll"), Ok(None), "read by every AppContainer already");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// NVIDIA's models folder is taken as a folder of its own alone: not when it is not there, not when links are in its
+    /// path (the resolver refuses them, unfollowed), not when its real path is another.
+    #[test]
+    fn nvidia_s_models_folder_is_a_folder_of_its_own() {
+        let root = std::env::temp_dir().join(format!("l-sbx-models-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let data = root.to_str().unwrap();
+        let own = |p: &str, _: bool| Ok(p.to_owned());
+        assert_eq!(nvidia_models(data, own), None, "not there");
+        let models = root.join("NVIDIA").join("NGX").join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        assert_eq!(nvidia_models(data, own), super::super::path_norm(models.to_str().unwrap()));
+        assert_eq!(nvidia_models(data, |p, follow| if follow { Ok(p.to_owned()) } else { Err("a link") }), None);
+        assert_eq!(nvidia_models(data, |_, _| Ok(r"D:\elsewhere".into())), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod vendor_tests {
+    #[test]
+    fn the_adapters_vendors() {
+        let reg = |path: &str| -> (Vec<(String, String)>, Vec<String>) {
+            if path == super::ADAPTERS {
+                return (vec![], vec!["0000".into(), "0001".into(), "Properties".into()]);
+            }
+            let id = if path.ends_with("0000") { r"PCI\VEN_10DE&DEV_2204" } else { r"pci\ven_1002&dev_164e" };
+            (vec![("MatchingDeviceId".into(), id.into())], vec![])
+        };
+        assert_eq!(super::gpu_vendors(reg), [0x10de, 0x1002]);
+        assert!(super::gpu_vendors(|_: &str| (vec![], vec![])).is_empty());
+    }
 }

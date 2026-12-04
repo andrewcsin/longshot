@@ -156,3 +156,66 @@ fn the_game_language_is_kept_by_its_code_under_the_interface_mod() {
         "the launcher's line alone: a first start"
     );
 }
+
+#[test]
+fn a_choice_whose_list_goes_on_with_the_pcs_is_kept() {
+    // (the Menu language and the like: their own options are the list's start alone, so a choice past them was left out
+    // at every start)
+    let s = schema();
+    let others = [("microphone", 3), ("gpu_device", 1), ("reshade_user_pick", 2), ("nfc_tag", 4)];
+    for (key, n) in (1..=32).map(|n| ("menu_language", n)).chain(others) {
+        let text = write(&lines(&format!("{key}={n}\n")), &s, &BTreeMap::new());
+        let back = read(&text, &s).expect("read");
+        assert!(back.dropped.is_empty(), "{key}: {:?}", back.dropped);
+        assert_eq!(back.doc.value_text(key), Some(n.to_string().as_str()), "{key}");
+    }
+    // (below its first one it is still none of its choices)
+    let back = read("[\"system/interface\"]\nmenu_language = -1\n", &s).expect("read");
+    assert_eq!(back.doc.value_text("menu_language"), None);
+    assert_eq!(back.dropped.len(), 1, "{:?}", back.dropped);
+}
+
+#[test]
+fn a_game_language_kept_as_its_rows_number_is_read_as_its_code() {
+    // (what nightlies 1007 to 1022 wrote for the Game language row: 6 Italian, 16 the last, 0 Auto)
+    let s = schema();
+    let of = |v: &str| {
+        let r = read(&format!("[\"system/interface\"]\ngame_language = {v}\n"), &s).expect("read");
+        r.doc.value_text("game_language").map(str::to_owned)
+    };
+    for (v, code) in [("6", "it"), ("1", "en-US"), ("16", "zh-Hant"), ("\"6\"", "it"), ("\"it\"", "it")] {
+        assert_eq!(of(v).as_deref(), Some(code), "{v}");
+    }
+    for (i, code) in options_store::GAME_LANGUAGES.iter().enumerate() {
+        assert_eq!(of(&(i + 1).to_string()).as_deref(), Some(*code), "each of the game's languages");
+    }
+    for v in ["0", "17", "-1", "-9223372036854775808"] {
+        assert_eq!(of(v), None, "{v}: no language");
+    }
+    assert_eq!(of("\"en-US-x-retold\"").as_deref(), Some("en-US-x-retold"), "a mod's language as it is");
+    let r = read("[\"system/interface\"]\ngame_language = 6\n", &s).expect("read");
+    assert!(write(&r.doc, &s, &BTreeMap::new()).contains("game_language = \"it\""), "written as its code from then on");
+    // (Auto chosen: no line, so the next build puts its own language there)
+    assert!(!write(&lines("game_language=\n"), &s, &BTreeMap::new()).contains("game_language"));
+}
+
+#[test]
+fn the_menu_theme_is_named_and_a_mods_theme_not_there_is_kept() {
+    // (a built-in one by its name, as before; a mod's by its key, which reads as Modern dark while its mod is off but
+    // stays in the file)
+    let s = schema();
+    for (line, named) in [("1", "classic"), ("2", "modern-blue"), ("me/night:midnight", "me/night:midnight")] {
+        let text = write(&lines(&format!("menu_theme={line}\n")), &s, &BTreeMap::new());
+        let t: Table = text.parse().expect("TOML");
+        assert_eq!(t["system/interface"]["menu_theme"].as_str(), Some(named), "{text}");
+        let back = read(&text, &s).expect("read");
+        assert_eq!(back.doc.value_text("menu_theme"), Some(line), "{text}");
+    }
+    assert!(!write(&lines("menu_theme=0\n"), &s, &BTreeMap::new()).contains("menu_theme"), "the default");
+    let decls = crate::options_store::area_decls();
+    let mut doc = lines("menu_theme=me/gone:theme\n");
+    let values = crate::options_store::read_values(&doc, &decls);
+    assert_eq!(values["menu_theme"], crate::options_store::Saved::Int(0));
+    crate::options_store::write_values(&mut doc, &decls, &values);
+    assert_eq!(doc.value_text("menu_theme"), Some("me/gone:theme"));
+}

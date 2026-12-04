@@ -10,12 +10,19 @@
 //! reads, the game's functions called by address, the system calls the host has.
 //!
 //! A module is taken from a mod that is on, and for a manifest mod only under the permission `exefs` with its code
-//! accepted (its modules are in its code's hash: `code_mods::code_files`). It is **left out**, with why, and
-//! never stops the build, when it is not an NSO the loader reads, is larger than any module, or holds a system call
-//! that makes or maps code memory: such a module (exlaunch and the like) writes branches into the game's code at its
-//! start-up, and translated code has no instructions to write into. (Running that start-up once at build time in a
-//! confined processor emulator, and taking the bytes it writes as a patch file's, is the spec's plan; it is deferred:
-//! game/DESIGN.md, "Deferred".)
+//! accepted (its modules are in its code's hash: `code_mods::code_files`). It is **left out**, with why, and never
+//! stops the build, when the build cannot take it: it is not an NSO the loader reads, it is larger than any module,
+//! its `.text` does not start and end on a 4-byte boundary, its segments are out of order or overlap, a relocation is
+//! of a kind the image builder does not apply or points outside the module or names no symbol, its two headers
+//! disagree about its size, or the code it runs makes a system call the host does not answer (the same bits in a
+//! literal are not one). A system call that makes or maps code memory is one of those (exlaunch and the like), looked
+//! for in every word: it writes branches into the game's code at its start-up, and translated code has no
+//! instructions to write into. (Running that start-up once at build time in a confined processor emulator, and taking
+//! the bytes it writes as a patch file's, is the spec's plan; it is deferred: game/DESIGN.md, "Deferred".) An import
+//! (a name its symbol relocations bind) nothing placed before the module exports, a relative relocation past the
+//! address space at the base the module would get, and the room the modules take ([`TOTAL_MAX`]) are decided once the
+//! game's modules and the host's functions are known (`image::build::take_modules`); the list is updated then. The
+//! game's own modules are untouched by any of this: one the image builder cannot place still stops the build.
 //! A replacement `main`, `sdk` or `rtld` is never loaded: it would be the game's own code.
 //!
 //! What became of each is `exefs_modules.txt` in the game folder ([`list_text`]), which the game reads for the Mods
@@ -34,7 +41,9 @@ pub const NAMES: [&str; 10] =
 pub const REPLACED: [&str; 4] = ["main", "main.npdm", "sdk", "rtld"];
 /// A module file's most bytes (a mod's module is a few hundred KB).
 pub const FILE_MAX: u64 = 64 << 20;
-/// All the modules one build takes, in bytes of their images: past it the rest are left out, in the list's order.
+/// All the modules one build takes, in bytes of their files: one that would pass it with those taken before it is left
+/// out, in the list's order. A module left out for another reason takes none of it (`image::build::take_modules`
+/// applies it, once the modules it cannot place are known).
 pub const TOTAL_MAX: u64 = 128 << 20;
 /// The system calls a module uses to write instructions while the game runs.
 pub const CODE_WRITERS: [(u32, &str); 5] = [
@@ -43,6 +52,13 @@ pub const CODE_WRITERS: [(u32, &str); 5] = [
     (0x73, "SetProcessMemoryPermission"),
     (0x74, "MapProcessMemory"),
     (0x77, "MapProcessCodeMemory"),
+];
+/// The system calls `host/hos_svc.c`'s `a64_svc` answers, in number order. A mod's module that uses any other is left
+/// out: the game would stop at it. The tests read the C's `case` labels and compare them with this list, so the two
+/// cannot drift.
+pub const HOST_SVCS: [u32; 31] = [
+    0x01, 0x02, 0x03, 0x06, 0x07, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x16, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F,
+    0x21, 0x24, 0x25, 0x26, 0x27, 0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x34, 0x35,
 ];
 
 /// One code module file of a mod, as the build found it.
@@ -62,7 +78,9 @@ pub struct ModuleFile {
     pub path: PathBuf,
 }
 
-/// Why a module's bytes cannot be built in, or `None` when they can: not an NSO, or a system call that writes code.
+/// Why a module's bytes cannot be built in, or `None` when they can. An import nothing placed before it exports, a
+/// relative relocation past the address space, and the modules' room ([`TOTAL_MAX`]) need the game's modules and the
+/// base the module would get, so they are decided later (see the module docs) and the list is updated then.
 pub fn refusal(name: &str, raw: &[u8]) -> Option<String> {
     let nso = match Nso::parse(name.into(), raw) {
         Ok(n) => n,
@@ -71,27 +89,173 @@ pub fn refusal(name: &str, raw: &[u8]) -> Option<String> {
     if nso.image.len() as u64 > FILE_MAX {
         return Some(format!("{} MB: larger than any code module", nso.image.len() >> 20));
     }
-    let text = &nso.segments[0];
-    let code = nso.image.get(text.offset as usize..(text.offset + text.size) as usize).unwrap_or_default();
-    for w in code.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)) {
-        // (svc #imm: 0xd4000001 | imm16 << 5)
-        if w & 0xFFE0_001F == 0xD400_0001
-            && let Some((_, what)) = CODE_WRITERS.iter().find(|(n, _)| *n == (w >> 5) & 0xFFFF)
-        {
+    refusal_parsed(&nso)
+}
+
+/// Why a loaded module cannot be built in. The room it is given is `image::build::eden_size`: `.data`'s end plus the
+/// header's bss, in pages.
+fn refusal_parsed(nso: &Nso) -> Option<String> {
+    use crate::nso::RelocKind;
+    let [text, ro, data] = &nso.segments;
+    if text.offset % 4 != 0 {
+        return Some(format!("its .text starts at {:#x}, not on a 4-byte boundary", text.offset));
+    }
+    if text.size % 4 != 0 {
+        return Some(format!("its .text is {} bytes, not a multiple of 4", text.size));
+    }
+    if !(text.offset <= ro.offset && ro.offset <= data.offset) {
+        return Some(format!(
+            "its segments are out of order (.text at {:#x}, .rodata at {:#x}, .data at {:#x})",
+            text.offset, ro.offset, data.offset
+        ));
+    }
+    for (a, b) in [(text, ro), (text, data), (ro, data)] {
+        if segments_overlap(a, b) {
             return Some(format!(
-                "it writes instructions into the game at its start-up ({what}, as exlaunch and the like do): running that \
-                 start-up when the game is built is not supported yet"
+                "its {} and {} overlap ({:#x}..{:#x} and {:#x}..{:#x})",
+                a.name,
+                b.name,
+                a.offset,
+                a.offset + a.size,
+                b.offset,
+                b.offset + b.size
             ));
         }
     }
+    let slot = (data.offset + data.size + nso.bss_size).div_ceil(0x1000) * 0x1000;
+    if nso.image.len() as u64 > slot {
+        return Some(format!(
+            "its two headers disagree about its size ({:#x} bytes loaded, {:#x} in the file's header)",
+            nso.image.len(),
+            slot
+        ));
+    }
+    for r in &nso.relocs {
+        if let RelocKind::Other(t) = r.kind {
+            return Some(format!("it has a relocation of a kind the build does not apply ({t})"));
+        }
+    }
+    for r in &nso.relocs {
+        if r.offset.checked_add(8).is_none_or(|end| end > slot) {
+            return Some(format!(
+                "a relocation of it points outside the module (at +{:#x} of {:#x} bytes)",
+                r.offset, slot
+            ));
+        }
+    }
+    for r in &nso.relocs {
+        let symbol_reloc = matches!(r.kind, RelocKind::Abs64 | RelocKind::GlobDat | RelocKind::JumpSlot);
+        if symbol_reloc && nso.symbol_of(r).is_none() {
+            return Some(format!("a symbol relocation at {:#x} has no symbol", r.offset));
+        }
+    }
+    let code = nso.image.get(text.offset as usize..(text.offset + text.size) as usize).unwrap_or_default();
+    let words = code.as_chunks::<4>().0;
+    let mut writers = Vec::new();
+    let mut unknown = Vec::new();
+    for (k, w) in words.iter().map(|b| u32::from_le_bytes(*b)).enumerate() {
+        // (svc #imm: 0xd4000001 | imm16 << 5)
+        if w & 0xFFE0_001F != 0xD400_0001 {
+            continue;
+        }
+        let imm = (w >> 5) & 0xFFFF;
+        if let Some((_, what)) = CODE_WRITERS.iter().find(|(n, _)| *n == imm) {
+            writers.push((imm, *what));
+        } else if HOST_SVCS.binary_search(&imm).is_err() {
+            unknown.push((k, imm));
+        }
+    }
+    // (one that writes code is looked for in every word, as before; one the host lacks only where the code runs)
+    if let Some((_, what)) = writers.iter().min_by_key(|w| w.0) {
+        return Some(format!(
+            "it writes instructions into the game at its start-up ({what}, as exlaunch and the like do): running that \
+             start-up when the game is built is not supported yet"
+        ));
+    }
+    let missing: std::collections::BTreeSet<u32> = if unknown.is_empty() {
+        std::collections::BTreeSet::new()
+    } else {
+        let runs = runs(nso, words);
+        unknown.iter().filter(|(k, _)| runs[*k]).map(|(_, imm)| *imm).collect()
+    };
+    if !missing.is_empty() {
+        let shown = missing.iter().map(|n| format!("{n:#x}")).collect::<Vec<_>>().join(", ");
+        let plural = if missing.len() == 1 { "" } else { "s" };
+        return Some(format!("it uses system call{plural} {shown}, which the host does not have"));
+    }
     None
+}
+
+/// Which of `.text`'s `words` the module's code runs: each run from a place code starts (`.text`'s start, an unwind
+/// start, a function or untyped symbol, DT_INIT and DT_FINI, a relative relocation's target, the target of any branch
+/// or call in `.text`) to the first word the code does not go on after (B, BR, RET, BRK, HLT, UDF). A word no run
+/// reaches is data, such as a literal after a function's return. Code reached only through a jump table, or from the
+/// game's patched code, is not seen.
+fn runs(nso: &Nso, words: &[[u8; 4]]) -> Vec<bool> {
+    use crate::nso::{DT_FINI, DT_INIT, RelocKind};
+    let text = nso.segments[0].offset;
+    let mut live = vec![false; words.len()];
+    let mut start = |off: u64| {
+        if let Some(k) = off.checked_sub(text).filter(|d| d % 4 == 0).and_then(|d| usize::try_from(d / 4).ok())
+            && let Some(s) = live.get_mut(k)
+        {
+            *s = true;
+        }
+    };
+    start(text);
+    nso.eh_funcs.iter().for_each(|&f| start(f));
+    nso.symbols.iter().filter(|s| s.defined && matches!(s.kind, 0 | 2)).for_each(|s| start(s.value));
+    [DT_INIT, DT_FINI].iter().filter_map(|t| nso.dynamic.get(t)).flatten().for_each(|&o| start(o));
+    nso.relocs.iter().filter(|r| r.kind == RelocKind::Relative).for_each(|r| start(r.addend as u64));
+    for (k, b) in words.iter().enumerate() {
+        if let Some(t) = branch_target(u32::from_le_bytes(*b), text + 4 * k as u64) {
+            start(t);
+        }
+    }
+    let mut on = false;
+    for (k, b) in words.iter().enumerate() {
+        on |= live[k];
+        live[k] = on;
+        on &= goes_on(u32::from_le_bytes(*b));
+    }
+    live
+}
+
+/// The target of the B, BL, B.cond, CBZ, CBNZ, TBZ or TBNZ `w` at `pc`.
+fn branch_target(w: u32, pc: u64) -> Option<u64> {
+    let (imm, bits) = if w & 0x7C00_0000 == 0x1400_0000 {
+        (w & 0x03FF_FFFF, 26)
+    } else if w & 0xFF00_0010 == 0x5400_0000 || w & 0x7E00_0000 == 0x3400_0000 {
+        ((w >> 5) & 0x7_FFFF, 19)
+    } else if w & 0x7E00_0000 == 0x3600_0000 {
+        ((w >> 5) & 0x3FFF, 14)
+    } else {
+        return None;
+    };
+    let shift = 64 - bits;
+    Some(pc.wrapping_add_signed(((i64::from(imm) << shift) >> shift) * 4))
+}
+
+/// Whether the code goes on to the next word after `w`: not after B, a branch to a register other than BLR (BR, RET,
+/// ERET ...), BRK, HLT or UDF.
+fn goes_on(w: u32) -> bool {
+    let b = w & 0xFC00_0000 == 0x1400_0000;
+    let to_register = w & 0xFE00_0000 == 0xD600_0000 && (w >> 21) & 7 != 1;
+    let trap = matches!(w & 0xFFE0_001F, 0xD420_0000 | 0xD440_0000) || w >> 16 == 0;
+    !(b || to_register || trap)
+}
+
+/// Both ranges nonempty and sharing a byte. A zero-size segment overlaps nothing.
+fn segments_overlap(a: &crate::nso::Segment, b: &crate::nso::Segment) -> bool {
+    let (a0, a1) = (a.offset, a.offset + a.size);
+    let (b0, b1) = (b.offset, b.offset + b.size);
+    a0 < a1 && b0 < b1 && a0 < b1 && b0 < a1
 }
 
 /// The code module files of the mods (`mods`: [`crate::code_mods::exefs_mods`]'s, name, folder, on), each taken or
 /// left out, in the list's order, as [`patches::collect`] reads their patches. Every line said goes to `log`.
 pub fn collect(mods: &[patches::Mod], log: &mut dyn FnMut(String)) -> Vec<ModuleFile> {
     let mut out = Vec::new();
-    let mut total = 0u64;
     for (name, path, _) in mods.iter().filter(|m| m.2) {
         let dir = path.join("exefs");
         let present = patches::exefs_files(path);
@@ -106,17 +270,10 @@ pub fn collect(mods: &[patches::Mod], log: &mut dyn FnMut(String)) -> Vec<Module
                 format!("a replacement of the game's own {file} is never loaded: it would be the game's code")
             } else if len > FILE_MAX {
                 format!("{} MB: larger than any code module", len >> 20)
-            } else if let Some(why) = refusal(file, &raw) {
-                why
-            } else if total.saturating_add(len) > TOTAL_MAX {
-                format!("the mods above it in the list take the {} MB the build gives modules", TOTAL_MAX >> 20)
             } else {
-                String::new()
+                refusal(file, &raw).unwrap_or_default()
             };
             let built = note.is_empty();
-            if built {
-                total += len;
-            }
             log(format!(
                 "exefs: {} {name}/exefs/{file}{}",
                 if built { "module    " } else { "left out  " },
@@ -249,6 +406,18 @@ mod tests {
         two[at..at + 4].copy_from_slice(&(0xD400_0001u32 | 0x80 << 5).to_le_bytes());
         let why = refusal("m", &two).expect("left out");
         assert!(why.contains("0x7f") && why.contains("0x80"), "{why}");
+        let host = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../host/hos_svc.c")).unwrap();
+        let start = host.find("void a64_svc(").expect("a64_svc");
+        let mut cases = std::collections::BTreeSet::new();
+        for line in host[start..].lines() {
+            let line = line.trim();
+            let Some(rest) = line.strip_prefix("case 0x") else { continue };
+            let hex = rest.split(':').next().unwrap_or("");
+            cases.insert(u32::from_str_radix(hex, 16).expect(hex));
+        }
+        let listed: std::collections::BTreeSet<u32> = HOST_SVCS.iter().copied().collect();
+        assert_eq!(cases, listed, "host/hos_svc.c's cases and HOST_SVCS drifted");
+        assert!(CODE_WRITERS.iter().all(|(n, _)| !listed.contains(n)));
     }
 
     #[test]
@@ -285,17 +454,9 @@ mod tests {
         let why = refusal("m", &long).expect("headers that disagree are built in");
         assert!(why.contains("disagree"), "{why}");
 
-        // (.text's memory offset is 2, and its bytes are shifted by 2 so MOD0 stays at 0x10 and the file still
-        // parses: the offset is what is refused)
-        let mut unaligned = crate::nso::tests::synthetic(1, false);
-        let text_at = u32::from_le_bytes(unaligned[0x10..0x14].try_into().unwrap()) as usize;
-        let text_len = u32::from_le_bytes(unaligned[0x18..0x1C].try_into().unwrap()) as usize;
-        unaligned[0x14..0x18].copy_from_slice(&2u32.to_le_bytes());
-        unaligned[0xC] &= !8;
-        let segment = &mut unaligned[text_at..text_at + text_len];
-        segment.copy_within(2..text_len, 0);
-        segment[text_len - 2..].fill(0);
-        let why = refusal("m", &unaligned).expect("an unaligned .text start is built in");
+        let mut nso = Nso::parse("m".into(), &crate::nso::tests::synthetic(1, false)).unwrap();
+        nso.segments[0].offset = 2;
+        let why = refusal_parsed(&nso).expect("an unaligned .text start is built in");
         assert!(why.contains("4-byte boundary"), "{why}");
 
         let ro = |raw: &[u8]| u32::from_le_bytes(raw[0x20..0x24].try_into().unwrap()) as usize;

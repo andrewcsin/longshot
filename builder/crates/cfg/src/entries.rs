@@ -1,9 +1,10 @@
 //! Where discovery starts: the entry candidates of every module (its code start, init and fini, unwind starts, exports,
-//! relocated code addresses, BL targets, init array), the code addresses the code takes with ADR or ADRP+ADD outside
-//! the unwind-covered functions, the host's functions (the image's hooks), the `.eh_frame_hdr` starts and the symbol
-//! names.
+//! relocated code addresses, BL targets, init array, and a mod module's MOVZ+MOVK constant added to another register
+//! and called or jumped to, when it is a 4-aligned offset in main), the code addresses the code takes with ADR or
+//! ADRP+ADD outside the unwind-covered functions, the host's functions (the image's hooks), the `.eh_frame_hdr` starts
+//! and the symbol names.
 
-use crate::classify::{adr, adrp, bl_target};
+use crate::classify::{Kind, adr, adrp, bl_target, writes};
 use crate::module::{self, ModuleInfo, RelocKind};
 use crate::walk::Inputs;
 use image::Image;
@@ -38,8 +39,9 @@ pub fn module_address_refs(image: &Image, modules: &[ModuleInfo]) -> BTreeSet<u6
 }
 
 /// The image builder's entry candidates (each module's code start, DT_INIT and DT_FINI, its unwind starts, its
-/// exported functions, every RELATIVE and ABS64 value that lands in code, every BL target, its init array), the ones
-/// in code.
+/// exported functions, every RELATIVE and ABS64 value that lands in code, every BL target, its init array, and a mod
+/// module's MOVZ+MOVK constant added to another register and called or jumped to, when it is a 4-aligned offset in
+/// main: `mod_address_constants`), the ones in code.
 pub fn candidates(image: &Image, modules: &[ModuleInfo]) -> BTreeSet<u64> {
     let mut e = BTreeSet::new();
     for m in modules {
@@ -69,8 +71,91 @@ pub fn candidates(image: &Image, modules: &[ModuleInfo]) -> BTreeSet<u64> {
             }
         }
     }
+    e.extend(mod_address_constants(image, modules));
     e.retain(|&a| image.in_code(a));
     e
+}
+
+/// A mod's module, named `mod<digits>.<file>` by [`game_files::modules::load`]. The game's own code is not scanned: a
+/// constant there would cut one of its functions.
+fn is_mod_module(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("mod") else { return false };
+    let Some((digits, tail)) = rest.split_once('.') else { return false };
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) && !tail.is_empty()
+}
+
+/// `main`'s addresses a mod module calls or jumps to: MOVZ of the low 16 bits and MOVK lsl 16 on one register (32- or
+/// 64-bit), a 64-bit ADD of that register to another within the next four instructions, then a BLR or BR of the sum
+/// within the eight after the ADD, nothing writing the sum's register or branching before it (a size or a field's
+/// offset added to a pointer, or a sum read through before a call, is no address of main). A 4-aligned value inside
+/// main's code only. A MOVZ that writes the register again ends the search, so a number the module only builds is not
+/// an entry. A call strictly inside a function main's unwind table covers is not taken (a call lands on a function's
+/// start, which that table gives already); a jump there is: a module jumps back into a game function after its patch's
+/// stub, and that jump needs an entry.
+fn mod_address_constants(image: &Image, modules: &[ModuleInfo]) -> BTreeSet<u64> {
+    let Some(main) = modules.iter().find(|m| m.name == "main") else {
+        return BTreeSet::new();
+    };
+    let (Some(lo), Some(hi)) = (main.text.start.checked_sub(main.base), main.text.end.checked_sub(main.base)) else {
+        return BTreeSet::new();
+    };
+    let (mut calls, mut jumps) = (BTreeSet::new(), BTreeSet::new());
+    for m in modules.iter().filter(|m| is_mod_module(&m.name)) {
+        // (the module's code read where it is, not copied)
+        let Some(text) = image.read(m.text.start, (m.text.end - m.text.start) as usize) else { continue };
+        let words = text.as_chunks::<4>().0;
+        let word = |k: usize| u32::from_le_bytes(words[k]);
+        for i in 0..words.len().saturating_sub(1) {
+            let (w, next) = (word(i), word(i + 1));
+            if w & 0x7FE0_0000 != 0x5280_0000 || next & 0x7FE0_0000 != 0x72A0_0000 || w & 31 != next & 31 {
+                continue;
+            }
+            let reg = w & 31;
+            for j in (i + 2..words.len()).take(4) {
+                let w3 = word(j);
+                let rm = (w3 >> 16) & 31;
+                let rn = (w3 >> 5) & 31;
+                // (ADD Xd, Xn, Xm, shift amount 0: the constant added to another register, not to itself)
+                if w3 & 0xFF20_FC00 == 0x8B00_0000 && (reg == rm || reg == rn) && rm != rn {
+                    let v = u64::from(((w >> 5) & 0xFFFF) | (((next >> 5) & 0xFFFF) << 16));
+                    if v % 4 == 0
+                        && (lo..hi).contains(&v)
+                        && let Some(call) = branch_to_sum(words, j, w3 & 31, m.text.start)
+                    {
+                        if call { &mut calls } else { &mut jumps }.insert(main.base + v);
+                    }
+                    break;
+                }
+                // (the register is set again: another constant, not this one)
+                if w3 & 0x7F80_0000 == 0x5280_0000 && w3 & 31 == reg {
+                    break;
+                }
+            }
+        }
+    }
+    if !calls.is_empty() {
+        let mut spans = module::fde_spans(image, main);
+        spans.sort_by_key(|r| (r.start, r.end));
+        drop_inside(&mut calls, &spans);
+    }
+    calls.extend(jumps);
+    calls
+}
+
+/// How the sum the ADD at word `at` of `words` (the code from `text`) writes into X`reg` is used within the next eight
+/// words: called (BLR, `Some(true)`), jumped to (BR, `Some(false)`), or neither (`None`: the register written or the
+/// code going elsewhere first).
+fn branch_to_sum(words: &[[u8; 4]], at: usize, reg: u32, text: u64) -> Option<bool> {
+    for (k, b) in words.iter().enumerate().skip(at + 1).take(8) {
+        let w = u32::from_le_bytes(*b);
+        match Kind::of(w, text + 4 * k as u64) {
+            Kind::Blr(r) => return (u32::from(r) == reg).then_some(true),
+            Kind::Br(r) => return (u32::from(r) == reg).then_some(false),
+            Kind::Op if !writes(w, reg) => {}
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// The defined function symbols by address: the first name of each, in module and table order (nx_image's
@@ -110,8 +195,15 @@ pub fn code_address_refs(image: &Image, spans: &[Range<u64>]) -> BTreeSet<u64> {
         }
     }
     found.retain(|&t| t % 4 == 0 && texts.iter().any(|r| r.contains(&t)));
+    drop_inside(&mut found, spans);
+    found
+}
+
+/// `found` without the addresses strictly inside one of `spans` (sorted by start; they may nest or repeat): a span's
+/// own start is kept.
+fn drop_inside(found: &mut BTreeSet<u64>, spans: &[Range<u64>]) {
     if spans.is_empty() {
-        return found;
+        return;
     }
     // the latest end among the spans starting at or before each address (spans may nest or repeat)
     let starts: Vec<u64> = spans.iter().map(|s| s.start).collect();
@@ -127,7 +219,6 @@ pub fn code_address_refs(image: &Image, spans: &[Range<u64>]) -> BTreeSet<u64> {
         let within = k > 0 && t < best[k - 1] && !start_set.contains(&t);
         !within
     });
-    found
 }
 
 #[cfg(test)]

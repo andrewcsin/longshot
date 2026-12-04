@@ -28,6 +28,8 @@ extern uint64_t (*rp_game_texels_size)(const nvn_tex *t, const NVNcopyRegion *r,
 typedef struct rp_game_start {
     int ab_planned;   /* an A/B of a switch is planned (HOS_AB): ab_value crosses; else the renderer answers `normal` */
     uint64_t tick_hz; /* MkwVkHost.ticks' rate (HOS_TICK_HZ) */
+    const rp_wake *wake;   /* (Windows) the wake-up events; NULL on Linux */
+    intptr_t peer;         /* (Windows) a SYNCHRONIZE handle of the renderer's process, 0 none; Linux: unused (-1) */
 } rp_game_start;
 /* The split's renderer for the game: the transport opened on the control arena, mkwvk_init run in the renderer's
    process (RP_OP_INIT) with the host's start information; the proxy table, or NULL (the caller then loads the renderer
@@ -69,6 +71,7 @@ typedef struct rp_render_start {
     void (*trust_copies)(const void *lo, size_t n);   /* longshot_vk's mkwvk_trust_copies, or NULL */
     /* longshot_vk's mkwvk_marks_mirror, or NULL: invalidate_quick's marks copied into the control arena */
     int (*marks_mirror)(void *written_back, void *followed, void *texture_written, uint64_t bytes);
+    const rp_wake *wake;      /* (Windows) the wake-up events; NULL on Linux */
 } rp_render_start;
 /* Serve the game's calls on the control arena until the game is gone (or should_end). The exit code */
 int rp_render_run(void *arena, size_t size, intptr_t peer, const rp_render_start *st);

@@ -326,7 +326,7 @@ static int game_main(void *arena) {
     host.game_post_passes = h_post_passes, host.game_program_hooks = h_program_hooks, host.game_world_draws = h_world_draws;
     host.game_texture_replacement = h_texture_replacement;
     rp_game_texels_size = texels_size;
-    const rp_game_start st = {1, 31250000};
+    const rp_game_start st = {1, 31250000, NULL, -1};
     vk = rp_game_open(arena, RP_ARENA_SIZE, &host, &st);
     if (!vk) {
         fail("rp_game_open refused");
@@ -908,7 +908,7 @@ static void f_trust(const void *lo, size_t n) {   /* (a batch's copies trusted w
 static int render_main(void *arena, int game_pidfd) {
     who = "renderer";
     guest_next = 48ull << 20;
-    rp_render_start st = {GUEST, GUEST_SIZE, -1, f_init, NULL, f_decode, spool_dir, NULL, 0, f_trust, f_mirror};
+    rp_render_start st = {GUEST, GUEST_SIZE, -1, f_init, NULL, f_decode, spool_dir, NULL, 0, f_trust, f_mirror, NULL};
     const int r = rp_render_run(arena, RP_ARENA_SIZE, game_pidfd, &st);
     CHECK(r == 0, "rp_render_run: %d", r);
     if (seen_total < CONF_NCALLS) fail("only %d calls reached the fake renderer, of %d", seen_total, CONF_NCALLS);

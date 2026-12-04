@@ -1679,6 +1679,8 @@ mod os {
         pass.extend(nup.as_ref().map(|n| inheritable(n.as_raw_handle())));
         // (the crash block: its mapping and events, crate::crash_block)
         pass.extend(block.iter().flat_map(|b| b.handles()).map(inheritable));
+        // (the renderer's process's split: its sections, events and handle, crate::render_proc)
+        pass.extend(crate::render_proc::Split::handles_of(cmd).into_iter().map(inheritable));
         // (the builder's channel: its ends inheritable already, crate::channel::ChildEnd::prepare)
         if let Some(v) = var(cmd, crate::channel::ENV) {
             pass.extend(v.to_string_lossy().split(',').filter_map(|h| h.parse::<usize>().ok()).map(|h| h as RawHandle));

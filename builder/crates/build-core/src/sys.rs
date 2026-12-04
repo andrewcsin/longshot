@@ -708,6 +708,52 @@ mod imp {
         // (in the builder's kill-on-close job, nested in any job around the builder's (a launcher's, Steam's): the
         // game ends with the builder, which is the game. Confined: the builder starts it in its AppContainer, its
         // broker beside it, crate::sandbox_windows; what it decided said in hello, `start`)
+        // (LONGSHOT_RENDER_PROCESS: the renderer's process first, crate::render_proc; refused, in-process)
+        let mut split = split_for(cmd);
+        let mut started_split = |pid: u32| {
+            if let Some(s) = &mut split {
+                s.game_started(pid);
+            }
+            started(pid);
+        };
+        let status = run_game_split(cmd, &mut started_split, block, start);
+        if let Some(end) = split.take().and_then(crate::render_proc::Split::game_ended) {
+            crate::render_proc::set_end(end);
+        }
+        status
+    }
+
+    /// The renderer's process for the game `cmd` starts, when `LONGSHOT_RENDER_PROCESS` asks and it answers ready.
+    fn split_for(cmd: &mut std::process::Command) -> Option<crate::render_proc::Split> {
+        use crate::render_proc::{SWITCH, Spec, Split, asked, set_fallback};
+        let set =
+            cmd.get_envs().find(|(k, _)| k.eq_ignore_ascii_case(SWITCH)).map(|(_, v)| v.map(std::ffi::OsStr::to_owned));
+        let v = match set {
+            Some(v) => v,
+            None => std::env::var_os(SWITCH),
+        };
+        if !asked(v.as_deref()) {
+            return None;
+        }
+        match Split::start(&Spec::of(cmd)) {
+            Ok(s) => {
+                s.pass(cmd);
+                Some(s)
+            }
+            Err(why) => {
+                tracing::warn!("render: the renderer process is off for this run ({why}): the game renders in-process");
+                set_fallback(why);
+                None
+            }
+        }
+    }
+
+    fn run_game_split(
+        cmd: &mut std::process::Command,
+        started: &mut dyn FnMut(u32),
+        block: Option<&crate::crash_block::Block>,
+        start: &crate::channel::SharedStart,
+    ) -> std::io::Result<std::process::ExitStatus> {
         if let Some(status) = crate::sandbox_windows::run(cmd, started, &adopt_handle, block, start) {
             return status;
         }

@@ -17,7 +17,9 @@
 //! The renderer's standard error is the builder's, which [`crate::game_log::StderrTee`] copies into the game's log:
 //! its lines start with `render:`.
 //!
-//! Windows: not built yet (phase 6): [`Split::start`] refuses and the game runs in-process; [`role_main`] refuses.
+//! Windows: phase 6's groundwork (render_proc_windows.rs): sections, events, pipes, the renderer at low integrity with a
+//! restricted token in a job. Unverified on real Windows; refused after the self-test until the renderer's window is
+//! built for Windows, so the game runs in-process.
 
 use std::path::{Path, PathBuf};
 
@@ -151,10 +153,10 @@ pub mod layout {
             24, // serving
             STATE_PAGES,
             MARKS,
-            32,  // mark_head
-            40,  // mark_tail
-            48,  // key_press
-            304, // marks
+            32,    // mark_head
+            40,    // mark_tail
+            48,    // key_press
+            304,   // marks
             61744, // quick_local
             QMARK_BYTES,
             QMARKS_OFF,
@@ -242,12 +244,12 @@ pub fn take_fallback() -> Option<String> {
     LAST_FALLBACK.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub(crate) fn set_fallback(why: String) {
     *LAST_FALLBACK.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(why);
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub(crate) fn set_end(end: RendererEnd) {
     *LAST_END.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(end);
 }
@@ -267,7 +269,7 @@ pub fn set_lib(p: PathBuf) {
     let _ = LIB_OVERRIDE.set(p);
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 fn role_exe() -> std::io::Result<PathBuf> {
     match ROLE_EXE.get() {
         Some(p) => Ok(p.clone()),
@@ -348,10 +350,16 @@ pub fn cpu_ranges(cpus: &[usize]) -> String {
 #[cfg(target_os = "linux")]
 pub use linux::{Split, role_main};
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+#[path = "render_proc_windows.rs"]
+mod windows;
+#[cfg(windows)]
+pub use windows::{ENV_PEER, ENV_WAKE, Split, low_folders, parse_handle, role_main};
+
+#[cfg(not(any(target_os = "linux", windows)))]
 pub use other::{Split, role_main};
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 mod other {
     use super::Spec;
 
@@ -1068,6 +1076,7 @@ mod linux {
         arena_size: u64,
         control: *mut libc::c_void,
         control_size: u64,
+        wake: [*mut libc::c_void; 2 + 2 * layout::SLOTS as usize],
     }
 
     /// The role (`<builder> renderer-role`): the guest window and the render arena mapped at their addresses, the
@@ -1140,6 +1149,7 @@ mod linux {
             arena_size: super::ARENA_SIZE,
             control,
             control_size: layout::SIZE,
+            wake: [std::ptr::null_mut(); 2 + 2 * layout::SLOTS as usize],
         };
         // SAFETY: rp_role.h's longshot_render_main_fn; the handles live across the call.
         let main: extern "C" fn(*const Handles) -> i32 = unsafe { std::mem::transmute(sym) };

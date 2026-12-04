@@ -521,6 +521,10 @@ void a64_svc(Ctx *c, uint32_t imm) {
                (hos_guest_fill): the renderer's copies of them are the old bytes until it is told) */
             extern int rx_guest_imported(uint64_t lo, uint64_t hi);
             if (rx_guest_imported(c->x[0], c->x[0] + c->x[1])) hos_guest_fill(c->x[0], 0, c->x[1]);
+#ifdef _WIN32
+            /* (a view of the renderer process's section cannot be decommitted: zeroed, hos_mem.c hos_guest_zero_free) */
+            else if (hos_guest_section_on()) hos_guest_zero_free(c->x[0], c->x[0] + c->x[1]);
+#endif
             else VirtualFree(GP(c->x[0]), (SIZE_T)c->x[1], MEM_DECOMMIT);
         }
         hos_output_page_change_end();

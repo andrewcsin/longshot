@@ -8,8 +8,12 @@
 
    Everything said goes to stderr as "render: ..." lines, which the builder tees into longshot_log.txt.
 
-   Built as longshot_render.so (Linux). Windows (longshot_render.dll): the channel, the mappings and the import
-   (VK_KHR_external_memory_win32 of the section) are phase 6; the Windows build compiles to a refusal. */
+   Built as longshot_render.so (Linux). Windows (longshot_render.dll, phase 6's groundwork): the channel is two pipes
+   (length-prefixed messages), the guest window a view of the builder's SEC_RESERVE section, and the self-test commits a
+   64 KB page of that view and imports it as a host pointer (VK_EXT_external_memory_host: whether each vendor's Windows
+   driver takes section-backed pages is the open question this answers on a real PC). No seccomp: the process's box is
+   the builder's (low integrity, a restricted token, a job). Its `ready` says window=0 until the window module is built
+   for Windows, so the builder keeps the game in-process. */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -24,6 +28,10 @@
 
 #ifdef _WIN32
 #define RP_EXPORT __declspec(dllexport)
+#include <windows.h>
+#define VK_NO_PROTOTYPES
+#include <vulkan/vulkan.h>
+#include "../../host/hos_crash_record.h"
 #else
 #define RP_EXPORT __attribute__((visibility("default")))
 #include <dlfcn.h>
@@ -61,20 +69,75 @@ static void say(const char *fmt, ...) {
     fflush(stderr);
 }
 
-#ifdef _WIN32
-
-RP_EXPORT int longshot_render_main(const rp_role_handles *h) {
-    (void)h;
-    say("the renderer process is not built for Windows yet (phase 6)");
-    return 3;
-}
-
-#else
-
 /* ---- the control channel ---- */
 
-static int chan = -1;
 static int said_end;   /* the builder said gone or quit, or the channel closed */
+
+#ifdef _WIN32
+/* two pipes (rp_role.h): a message is its length (u32, little-endian) then its bytes */
+static HANDLE chan_rd, chan_wr;
+
+static int write_all(const void *p, DWORD n) {
+    DWORD done = 0;
+    while (done < n) {
+        DWORD w = 0;
+        if (!WriteFile(chan_wr, (const char *)p + done, n - done, &w, NULL) || !w) return -1;
+        done += w;
+    }
+    return 0;
+}
+static int read_all(void *p, DWORD n) {
+    DWORD done = 0;
+    while (done < n) {
+        DWORD r = 0;
+        if (!ReadFile(chan_rd, (char *)p + done, n - done, &r, NULL) || !r) return -1;
+        done += r;
+    }
+    return 0;
+}
+static int send_raw(const char *m, int n) {
+    const uint32_t len = (uint32_t)n;
+    const unsigned char hdr[4] = {(unsigned char)len, (unsigned char)(len >> 8), (unsigned char)(len >> 16),
+                                  (unsigned char)(len >> 24)};
+    return write_all(hdr, 4) || write_all(m, (DWORD)n) ? -1 : 0;
+}
+/* bytes waiting in the pipe: >0 some, 0 none, -1 the pipe ended */
+static int pending(void) {
+    DWORD avail = 0;
+    if (!PeekNamedPipe(chan_rd, NULL, 0, NULL, &avail, NULL)) return -1;
+    return avail > 0;
+}
+/* One message into m (NUL-terminated). timeout_ms < 0: wait. Its length, 0 at the channel's end, -1 on a timeout. *fd is
+   always -1 (a handle comes as text, handle=) */
+static int recv_msg(char *m, size_t cap, int *fd, int timeout_ms) {
+    if (fd) *fd = -1;
+    const ULONGLONG until = GetTickCount64() + (ULONGLONG)(timeout_ms < 0 ? 0 : timeout_ms);
+    for (;;) {
+        const int p = pending();
+        if (p < 0) return 0;
+        if (p > 0 || timeout_ms < 0) break;
+        if (GetTickCount64() >= until) return -1;
+        Sleep(5);
+    }
+    unsigned char hdr[4];
+    if (read_all(hdr, 4)) return 0;
+    const uint32_t len = hdr[0] | (uint32_t)hdr[1] << 8 | (uint32_t)hdr[2] << 16 | (uint32_t)hdr[3] << 24;
+    if (len >= cap || len > RP_MSG_MAX) return 0;   /* (the builder broke the framing: the channel is done) */
+    if (len && read_all(m, len)) return 0;
+    m[len] = 0;
+    return (int)len;
+}
+static char *strndup_(const char *p, size_t n) {
+    char *r = malloc(n + 1);
+    if (r) memcpy(r, p, n), r[n] = 0;
+    return r;
+}
+#define strndup strndup_
+#define getpid() ((long)GetCurrentProcessId())
+#else
+static int chan = -1;
+static int send_raw(const char *m, int n) { return send(chan, m, (size_t)n, MSG_NOSIGNAL) == n ? 0 : -1; }
+#endif
 
 static int send_msg(const char *kind, const char *fmt, ...) {
     char m[RP_MSG_MAX];
@@ -86,9 +149,10 @@ static int send_msg(const char *kind, const char *fmt, ...) {
         va_end(ap);
     }
     if (n >= (int)sizeof m) n = (int)sizeof m - 1;
-    return send(chan, m, (size_t)n, MSG_NOSIGNAL) == n ? 0 : -1;
+    return send_raw(m, n);
 }
 
+#ifndef _WIN32
 /* One message into m (NUL-terminated), and a passed descriptor into *fd (-1 none). timeout_ms < 0: wait. Returns its
    length, 0 at the channel's end, -1 on a timeout or an error. */
 static int recv_msg(char *m, size_t cap, int *fd, int timeout_ms) {
@@ -119,6 +183,7 @@ static int recv_msg(char *m, size_t cap, int *fd, int timeout_ms) {
         }
     return (int)n;
 }
+#endif
 
 /* The value of key in message m, copied (NULL: none). The caller frees. */
 static char *value_of(const char *m, const char *key) {
@@ -151,8 +216,45 @@ static int builder_said_end(void) {
 static void fatal(const char *why, int code) {
     say("FATAL: %s", why);
     send_msg("fatal", "why=%s\n", why);
+#ifdef _WIN32
+    fflush(stderr);
+    TerminateProcess(GetCurrentProcess(), (UINT)code);
+#endif
     _exit(code);
 }
+
+#ifdef _WIN32
+/* ---- Windows: no seccomp (the builder's token, integrity and job are the box); the crash record from the
+   unhandled-exception filter ---- */
+
+static void apply_seccomp(void) { say("sandbox: the builder's low-integrity restricted token and job (no seccomp on Windows)"); }
+
+static LONG WINAPI on_crash(EXCEPTION_POINTERS *e) {
+    HosCrashContext c = {0};
+    c.reason = HOS_CRASH_REASON_EXCEPTION;
+    c.thread = "render";
+    c.code = e && e->ExceptionRecord ? (uint32_t)e->ExceptionRecord->ExceptionCode : 0;
+    c.native_exception = e ? e->ExceptionRecord : NULL;
+    c.native_context = e ? e->ContextRecord : NULL;
+    c.exception_filter = 1;
+#if defined(_M_X64) || defined(__x86_64__)
+    if (e && e->ContextRecord) c.pc = (uintptr_t)e->ContextRecord->Rip, c.sp = (uintptr_t)e->ContextRecord->Rsp,
+                               c.fp = (uintptr_t)e->ContextRecord->Rbp;
+#endif
+    if (e && e->ExceptionRecord && e->ExceptionRecord->NumberParameters >= 2)
+        c.fault_address = (uintptr_t)e->ExceptionRecord->ExceptionInformation[1];
+    fprintf(stderr, "render: crashed: exception 0x%08lx\n", (unsigned long)c.code);
+    fflush(stderr);
+    hos_crash_record_write(&c);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static void crash_handlers(const char *version) {
+    hos_crash_record_start(version);
+    SetUnhandledExceptionFilter(on_crash);
+}
+
+#else
 
 /* ---- the sandbox: the seccomp filter (Landlock is the builder's, before the exec) ---- */
 
@@ -226,6 +328,8 @@ static void crash_handlers(const char *version) {
     }
 }
 
+#endif /* !_WIN32 */
+
 /* ---- the import self-test ---- */
 
 #define ST_SIZE (64u << 10)
@@ -254,9 +358,15 @@ static int has_ext(const VkExtensionProperties *e, uint32_t n, const char *name)
 }
 
 static int st_open(st_vk *v, char *dev_name, size_t dev_cap, char *why, size_t why_cap) {
+#ifdef _WIN32
+    v->lib = (void *)LoadLibraryW(L"vulkan-1.dll");
+    if (!v->lib) return snprintf(why, why_cap, "no Vulkan loader (vulkan-1.dll: error %lu)", GetLastError()), -1;
+    v->gipa = (PFN_vkGetInstanceProcAddr)(void *)GetProcAddress((HMODULE)v->lib, "vkGetInstanceProcAddr");
+#else
     v->lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
     if (!v->lib) return snprintf(why, why_cap, "no Vulkan loader (libvulkan.so.1: %s)", dlerror()), -1;
     v->gipa = (PFN_vkGetInstanceProcAddr)dlsym(v->lib, "vkGetInstanceProcAddr");
+#endif
     if (!v->gipa) return snprintf(why, why_cap, "the Vulkan loader has no vkGetInstanceProcAddr"), -1;
     PFN_vkCreateInstance create = (PFN_vkCreateInstance)v->gipa(NULL, "vkCreateInstance");
     VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "longshot_render", 1, "longshot", 1,
@@ -443,6 +553,11 @@ static int st_try(st_vk *v, const rp_role_handles *h, uint8_t *page, uint64_t of
                       why, why_cap))
             goto out;
     } else {
+#ifdef _WIN32
+        (void)h, (void)off;
+        snprintf(why, why_cap, "no dma-bufs on Windows");
+        goto out;
+#else
         const int u = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
         if (u < 0) {
             snprintf(why, why_cap, "/dev/udmabuf cannot be opened (%s)", strerror(errno));
@@ -472,6 +587,7 @@ static int st_try(st_vk *v, const rp_role_handles *h, uint8_t *page, uint64_t of
                       why_cap))
             goto out;
         dmabuf = -1;   /* (the import owns it now) */
+#endif
     }
     if (st_buffer(v, 0, NULL, 0, &dst, &dst_mem, why, why_cap)) goto out;
     void *mapped = NULL;
@@ -487,7 +603,9 @@ static int st_try(st_vk *v, const rp_role_handles *h, uint8_t *page, uint64_t of
     }
     ok = 0;
 out:
+#ifndef _WIN32
     if (dmabuf >= 0) close(dmabuf);
+#endif
     if (src) DPROC(v, vkDestroyBuffer)(v->dev, src, NULL);
     if (dst) DPROC(v, vkDestroyBuffer)(v->dev, dst, NULL);
     if (src_mem) DPROC(v, vkFreeMemory)(v->dev, src_mem, NULL);
@@ -501,6 +619,12 @@ static int import_selftest(const rp_role_handles *h, char *dev, size_t dev_cap, 
     /* (the window's last 64 KB but one: nothing of the game's is there yet, the game is not started) */
     const uint64_t off = h->guest_size - 2 * ST_SIZE;
     uint8_t *page = (uint8_t *)h->guest + off;
+#ifdef _WIN32
+    /* (the view's pages are reserved: committed here as the game commits its own, the commit the section's) */
+    if (!VirtualAlloc(page, ST_SIZE, MEM_COMMIT, PAGE_READWRITE))
+        return snprintf(why, why_cap, "a page of the guest window's section could not be committed (error %lu)",
+                        GetLastError()), RP_IMPORT_NONE;
+#endif
     for (uint32_t i = 0; i < ST_SIZE; i++) page[i] = (uint8_t)(i * 131u + 7u + (i >> 8));
     st_vk v = {0};
     int kind = RP_IMPORT_NONE;
@@ -517,7 +641,11 @@ static int import_selftest(const rp_role_handles *h, char *dev, size_t dev_cap, 
                      try_dma ? dma_why : "not offered");
     }
     st_close(&v);
+#ifdef _WIN32
+    memset(page, 0, ST_SIZE);   /* (a section view's page cannot be decommitted: zero, as the game's frees are) */
+#else
     madvise(page, ST_SIZE, MADV_REMOVE);   /* (the page given back: the game finds it zero) */
+#endif
     return kind;
 }
 
@@ -530,6 +658,18 @@ static rp_role_start start;
 static rp_role_handles hold;
 
 /* The stand-in for the stub until phase 3: serves nothing, waits for the builder's end of the run. */
+#ifdef _WIN32
+/* (no weak symbols worth having in a DLL: RP_NO_STUB builds this stand-in, the tests' copy) */
+#ifdef RP_NO_STUB
+int rp_render_serve(const rp_render_ctx *ctx) {
+    say("no renderer behind the process: the stand-in waits for the builder's end of the run");
+    while (!ctx->builder_said_end()) Sleep(50);
+    return 0;
+}
+#endif
+/* whether the window module is in this library (rp_window.c on Windows: not built yet) */
+static int window_built(void) { return 0; }
+#else
 __attribute__((weak)) int rp_render_serve(const rp_render_ctx *ctx) {
     say("no renderer behind the process yet: the game renders in-process (phase 3 brings the stub)");
     while (!ctx->builder_said_end()) {
@@ -538,6 +678,7 @@ __attribute__((weak)) int rp_render_serve(const rp_render_ctx *ctx) {
     }
     return 0;
 }
+#endif
 
 RP_EXPORT int longshot_render_main(const rp_role_handles *h) {
     if (!h || h->size < sizeof *h || h->version != RP_ROLE_VERSION) {
@@ -545,9 +686,14 @@ RP_EXPORT int longshot_render_main(const rp_role_handles *h) {
         return 2;
     }
     hold = *h;
+#ifdef _WIN32
+    chan_rd = (HANDLE)(uintptr_t)((uint64_t)h->channel & 0xffffffffu);
+    chan_wr = (HANDLE)(uintptr_t)((uint64_t)h->channel >> 32);
+#else
     chan = (int)h->channel;
     /* (GNOME's libdecor-gtk aborts under the deny list: the window module will not ask for it, #3106) */
     setenv("SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR", "0", 1);
+#endif
     apply_seccomp();
     if (send_msg("hello", "pid=%ld\nrole=%u\nlayout=%llx\n", (long)getpid(), RP_ROLE_VERSION,
                  (unsigned long long)rp_layout_hash()))
@@ -579,27 +725,46 @@ RP_EXPORT int longshot_render_main(const rp_role_handles *h) {
     }
     const char *name = kind == RP_IMPORT_HOST ? "host" : "dmabuf";
     say("the import self-test passed on %s: %s", dev, kind == RP_IMPORT_HOST ? "host pointers" : "dma-bufs (udmabuf)");
+#ifdef _WIN32
+    send_msg("ready", "import=%s\ndevice=%s\nwindow=%d\n", name, dev, window_built());
+#else
     send_msg("ready", "import=%s\ndevice=%s\n", name, dev);
+#endif
     test_act("ready");
     for (;;) {
         int fd = -1;
         const int n = recv_msg(m, sizeof m, &fd, -1);
         if (n <= 0 || is_kind(m, "quit") || is_kind(m, "gone")) {
+#ifndef _WIN32
             if (fd >= 0) close(fd);
+#endif
             hos_crash_clean_end();
             return 0;
         }
         if (is_kind(m, "game")) {
             char *pid = value_of(m, "pid");
-            rp_render_ctx ctx = {&hold, &start, kind, pid ? strtoll(pid, NULL, 10) : 0, fd, fatal, builder_said_end};
+#ifdef _WIN32
+            char *hv = value_of(m, "handle");   /* (a SYNCHRONIZE handle of the game, the builder's duplicate) */
+            const intptr_t game = hv ? (intptr_t)strtoull(hv, NULL, 16) : 0;
+            free(hv);
+#else
+            const intptr_t game = fd;
+#endif
+            rp_render_ctx ctx = {&hold, &start, kind, pid ? strtoll(pid, NULL, 10) : 0, game, fatal, builder_said_end};
             free(pid);
             test_act("game");
             const int code = rp_render_serve(&ctx);
+#ifdef _WIN32
+            if (game) CloseHandle((HANDLE)game);
+#else
             if (fd >= 0) close(fd);
+#endif
             if (!code) hos_crash_clean_end();
             return code;
         }
+#ifndef _WIN32
         if (fd >= 0) close(fd);
+#endif
     }
 }
 
@@ -614,9 +779,17 @@ static void test_act(const char *at) {
     say("test: %s at %s", what, at);
     if (!strcmp(what, "refuse")) {
         send_msg("refuse", "why=the test refused\n");
+#ifdef _WIN32
+        fflush(stderr);
+        TerminateProcess(GetCurrentProcess(), 3);
+#endif
         _exit(3);
     } else if (!strcmp(what, "hang")) {
+#ifdef _WIN32
+        for (;;) Sleep(1000);
+#else
         for (;;) pause();
+#endif
     } else if (!strcmp(what, "crash")) {
         *(volatile int *)(uintptr_t)8 = 1;
     } else if (!strcmp(what, "fatal")) {
@@ -635,6 +808,4 @@ static int test_import(char *dev, size_t cap) {
 #else
 static void test_act(const char *at) { (void)at; }
 static int test_import(char *dev, size_t cap) { (void)dev, (void)cap; return -1; }
-#endif
-
 #endif

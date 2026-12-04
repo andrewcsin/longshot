@@ -121,7 +121,6 @@ elements retain their usual placement, including the width limit on very wide sc
 | | HDR | Opens the HDR page; the link shows what HDR is set to | — |
 | | Post-processing | Opens the Post-processing page; the link shows the ReShade preset | — |
 | | Detail | Opens the Detail page: texture filtering, grass, shadows and the simulated turf | — |
-| | Volumetric Fog | Opens volumetric-fog presets: Game's; Less close Fog; Clear Ground; Clear Sky; Fully clear; Custom. Custom reveals the Ground and Sky controls and can use one global profile or separate profiles for each area. | Game's |
 | | Accessibility | Opens the Accessibility page; the link shows the colour vision correction | — |
 | | GPU and memory | Opens the GPU and memory page: the graphics card and the headset | — |
 | | HDR | Off, Expanded, Native (the game's) | Off |
@@ -141,6 +140,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Character shadow bias | A depth bias `<units>,<slope>` on the characters' own shadow maps, so Link and the ferns do not shadow themselves black in the shade; units 0 or less: the game's own (for this run only) | `250000,0` |
 | | Sun shadow bias | A depth bias `<units>,<slope>` on the sun's shadow cascades; empty: 3,4 past 4096 texels, none below; `0,0`: the game's own (for this run only) | Empty |
 | | Simulated turf | Game's uses the original simulated turf. Select Longshot to show its presets and live controls. Renderer changes apply live. | Game's |
+| | Volumetric Fog | Opens volumetric-fog presets: Game's; Less close Fog; Clear Ground; Clear Sky; Fully clear; Custom. Custom reveals the Ground and Sky controls and can use one global profile or separate profiles for each area. | Game's |
 | | Colour vision | Off, Protan (red-green), Deutan (red-green), Tritan (blue-yellow). Changes apply immediately. | Off |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
 | | Headset | Off, On: the game on a screen in an OpenXR headset (after a restart; [what it needs](advanced.md#headset)) | Off |
@@ -373,7 +373,7 @@ helper asks you to.
   change applies at once.
   This row does not change the large-scale simulated turf controlled by **Simulated turf**. Saved as `grass_distance`;
   `LONGSHOT_SET=system/grass:grass_distance=<0 to 3>` sets it for one run (the grass system mod's setting).
-- **Volumetric Fog** controls the two environment-palette volumetric layers. **Game's** changes nothing. **Less close Fog** sets
+- **Volumetric Fog**, under **Graphics → Detail** below **Simulated turf**, controls the two environment-palette volumetric layers. **Game's** changes nothing. **Less close Fog** sets
   Ground fog's Scattering strength to 3.0. **Clear Ground** and **Clear Sky** disable one complete layer, while
   **Fully clear** disables both. These named presets apply globally. **Custom** reveals the manual Ground and Sky
   sections and a **Use global settings** switch. With it on, one Custom profile applies everywhere; with it off, each

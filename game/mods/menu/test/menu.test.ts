@@ -398,7 +398,7 @@ const PLACED: Record<string, readonly string[]> = {
     "fullscreen_monitor", "crt_filter", "crt_lines", "ultrawide_menus", "hud_layout", "hud_health_x", "hud_health_y",
     "hud_health_scale", "hud_buttons_x", "hud_buttons_y", "hud_buttons_scale", "hud_minimap_x", "hud_minimap_y",
     "hud_minimap_scale", "reset_hud_placement", "vsync", "upscaling", "# more", "> graphics_hdr", "> graphics_post",
-    "> graphics_detail", "> fog_settings", "> graphics_accessibility", "> graphics_gpu",
+    "> graphics_detail", "> graphics_accessibility", "> graphics_gpu",
   ],
   // (the Graphics tab's other sections, a page each)
   graphics_hdr: [
@@ -409,7 +409,7 @@ const PLACED: Record<string, readonly string[]> = {
   ],
   graphics_detail: [
     "anisotropic_filtering", "grass_distance", "shadow_resolution", "shadow_steady_fit", "tree_shadow_smoothing",
-    "tree_shadow_radius", "character_shadow_bias", "sun_shadow_bias", "> sim_turf_settings",
+    "tree_shadow_radius", "character_shadow_bias", "sun_shadow_bias", "> sim_turf_settings", "> fog_settings",
   ],
   graphics_accessibility: [
     "colour_vision",
@@ -732,6 +732,7 @@ export default {
     await started(game, decls);
     game.menu.setRow("fog_preset", { value: 5 }).setRow("fog_use_global_settings", { value: 1 });
     await showTabOf(game, "graphics");
+    await openLink(game, "graphics_detail");
     await openLink(game, "fog_settings");
 
     for (const d of sliders) {
@@ -786,7 +787,7 @@ export default {
       "controls_page", "menu_shortcut", "controller", "motion", "keyboard_mouse"],
       "before and after a link, each in its order; a loop at the top's end");
     assert.deepEqual(keys("graphics"), ["quality_preset", "resolution", "dlss5_settings", "framegen", "screen", "vsync",
-      "crt_filter", "crt_lines", "more", "graphics_hdr", "graphics_post", "graphics_detail", "fog_settings",
+      "crt_filter", "crt_lines", "more", "graphics_hdr", "graphics_post", "graphics_detail",
       "graphics_accessibility", "graphics_gpu", "late"],
       "the page's top, its sections' ends in order (the headings are the layout's), a row after a row");
     assert.deepEqual(keys("graphics_hdr"), ["hdr"], "a section a page holds: its rows on that page");
@@ -2575,7 +2576,7 @@ export default {
       { page: "audio", kind: "toggle", key: "mute_in_background", label: "Mute in background", opens: "" },
     ]);
     const before = drawnKeys(game);
-    assert.deepEqual(before, ["vsync", "hdr", "fog_settings"]);
+    assert.deepEqual(before, ["vsync", "hdr"]);
     // (the Controller speaker link goes after Audio output, which this test has not: at the top's end, where the
     //  layout's own lines come before the rows of the same order)
     const after = ["controller_speaker", "volume", "mute_in_background"];

@@ -181,9 +181,13 @@ test('the Simulated turf link, the menu\'s own, has its card in the Detail secti
   assert.equal(setting.id, 'setting-simulated-turf');
 });
 
-test('the Volumetric Fog link and guide table both list it under Graphics', () => {
-  const link = readMenuRows(menu).find(row => row.key === 'fog_settings');
-  assert.deepEqual([link.tab, link.section, link.name, link.link], ['Graphics', 'more', 'Volumetric Fog', true]);
+test('the Volumetric Fog link follows Simulated turf in Graphics Detail', () => {
+  const rows = readMenuRows(menu);
+  const turf = rows.findIndex(row => row.key === 'sim_turf_settings');
+  assert(turf >= 0);
+  const link = rows[turf + 1];
+  assert.deepEqual([link.key, link.tab, link.section, link.name, link.link],
+    ['fog_settings', 'Graphics', 'graphics_detail', 'Volumetric Fog', true]);
   assert.match(page, /^\| \| Volumetric Fog \| Opens volumetric-fog presets:.+Fully clear; Custom\./m);
 });
 

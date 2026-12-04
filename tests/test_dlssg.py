@@ -765,7 +765,8 @@ def main():
     # picture's own copy (the scale and HDR passes' images used again) and before the painter's overlays and the present's
     # word to Streamline, while it runs and its switch is on (its making: test_dlssg_hudless.py)
     ordered(image, "blit_crop_to_rect(f.cmd, src, sw, sh, crop, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, rect);",
-            "if (src && dlssg_active() && dlssg_hudless_wanted()) {", "framegen_hudless_for_dlssg(f.cmd, view, sw, sh, crop,",
+            "if (src && dlssg_active() && dlssg_hudless_wanted()) {",
+            "framegen_hudless_for_dlssg(f.cmd, source_srgb ? VK_NULL_HANDLE : view, sw, sh, crop,",
             "dlssg_hudless(f.cmd, hudless, hudless_view, dev.swap_format, dev.swap_extent.width, dev.swap_extent.height,",
             "menu_record(f.cmd,", "dlssg_before_present(src != VK_NULL_HANDLE);",
             what="present_image: Streamline's HUD-less picture is not made after the picture's copy, before the overlays")
@@ -773,12 +774,25 @@ def main():
     need("if (!runs(s) || !dlssg_rules::asked(rows_now(s))) return;" in hudless,
          "dlssg_hudless: goes to Streamline whether it runs, and the rows ask DLSS FG, or not")
     ordered(hudless, "sl::ResourceTag none(nullptr, sl::kBufferTypeHUDLessColor",
-            "(void)s.set_tag(*t, viewport, &none, 1, nullptr);", "sl::ResourceTag tag(&r, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eOnlyValidNow, &extent);",
-            "s.set_tag(*t, viewport, &tag, 1, reinterpret_cast<sl::CommandBuffer*>(cmd))",
+            "(void)s.set_tag(*t, viewport, &none, 1, nullptr);",
+            "sl::ResourceTag(&r, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eOnlyValidNow,",
+            "sl::ResourceTag(nullptr, sl::kBufferTypeBackbuffer, sl::ResourceLifecycle{}, &extent)",
+            "s.set_tag(*t, viewport, tags, s.rect ? 2 : 1, reinterpret_cast<sl::CommandBuffer*>(cmd))",
+            "if (on) s.hudless_given++;",
             what="dlssg_hudless: a present without a HUD-less picture keeps the last one's, or the one given is not "
                  "copied by Streamline in the present's command buffer (the next present writes the same image)")
-    need("const bool sub = s.rect && (w != full_w || h != full_h);" in hudless,
-         "dlssg_hudless: the HUD-less extent is not the back buffer's (RX_VK_DLSSG_RECT: the picture's place, else all)")
+    need("const bool sub = s.rect && (x || y || w != full_w || h != full_h);" in hudless and
+         "sl::Extent{y, x, w, h} : sl::Extent{0, 0, full_w, full_h}" in hudless,
+         "dlssg_hudless: the HUD-less extent is not the back buffer's (RX_VK_DLSSG_RECT: the picture's place, sl::Extent's "
+         "top, left, width, height; else all)")
+    # (the picture is copied through the sampled view for the HUD-less picture, which do_present made only for a scaled
+    # or HDR present: in SDR at the window's size, the usual case, there was none)
+    do = block(replay, "void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation = 0) {")
+    need("const bool hudless_view = tex && dlssg_hudless_wanted() && dlssg_making() == 1;" in do and
+         "if (tex && !dev.offscreen && (direct_scale || hudless_view)) {" in do,
+         "do_present: no sampled view of the picture for Streamline's HUD-less picture in a present without the scale pass")
+    need("framegen_hudless_for_dlssg(f.cmd, source_srgb ? VK_NULL_HANDLE : view," in image,
+         "present_image: a HUD-less picture copied through an sRGB view (decoded, not encoded as the picture)")
     need('static const bool on = env_switch("RX_VK_DLSSG_HUDLESS") != 0;' in block(sl, "bool dlssg_hudless_wanted() {"),
          "dlssg_hudless_wanted: RX_VK_DLSSG_HUDLESS is not its switch, read once")
     # the frame chain's depth and motion, once its engine drew them, copyable by Streamline

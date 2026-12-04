@@ -532,18 +532,25 @@ fails with 0xbad00004.
 **The HUD** (#1075, as for NGX above). DLSS-G makes its frames from the swapchain image, the HUD in it, so it is given
 the picture from before the HUD as its HUD-less colour (`kBufferTypeHUDLessColor`). Streamline wants that in the
 swapchain image's own form: the same size or extent, colour space and post-processing. While DLSS-G makes frames
-(`dlssg_making() == 1`, `dlssg_takes_hud`), `framegen_hud_before` copies the picture before the HUD as it does for FSR
-3.1 and NGX. At each game frame's present, `present_image_with_trial` calls `framegen_hudless_for_dlssg` after the
-picture's own copy into the swapchain image. It copies this frame's crop into an image of its own (`hud.frame`,
+(`dlssg_making() == 1` and the Insert menu closed, `dlssg_takes_hud`), `framegen_hud_before` copies the picture before
+the HUD as it does for FSR 3.1 and NGX, and `do_present` makes the picture's sampled view even where its own present
+does not scale it (SDR at the window's size). At each game frame's present, `present_image_with_trial` calls
+`framegen_hudless_for_dlssg` after the picture's own copy into the swapchain image. It copies this frame's crop through
+that view into an image of its own (`hud.frame`,
 `RGBA8`, `RGB10A2` in Native HDR, made by `fg_copy`), makes the HUD-less picture from it with the same passes as for
 NGX (`hud_source`, `hudless_pq` in Native HDR), then takes it the way the picture just went: the window's scale pass
 (`framegen_scale`), the HDR pass (`framegen_hdr`), into the picture's place in an image of the swapchain's size and
 format (`hud.bb`, black beside it, as the bars). `dlssg_hudless` tags it on the frame's token with
 `eOnlyValidNow`, so Streamline copies it in the present's command buffer, as the next present writes the same image.
-Its extent is the back buffer's (the picture's place where `RX_VK_DLSSG_RECT` tells it, else the whole image). A game
-frame without one (no copy since: a menu, a movie; a reduced Output resolution, as for NGX) removes the tag, so last
-frame's is not used. So does a mod's output effect on the picture (the CRT filter, Colour vision): the scale pass would
-run it twice a present. The painter's overlays (the FPS counter, mod windows) are drawn after and are not in it, so
+Its extent is the back buffer's (the picture's place where `RX_VK_DLSSG_RECT` tells it, else the whole image), and the
+back buffer's extent is told again with it, as the two must be the same (`dlssg_inputs` tells the last present's, and
+only with inputs). A game frame without one (no copy since: a menu, a movie; a reduced Output resolution, as for NGX)
+removes the tag, so last frame's is not used. So do a mod's output effect on the picture (the CRT filter, Colour
+vision: the scale pass would run it twice a present), an sRGB view of the picture (read decoded), and an image not made
+at this size (tried again at the next size). While the present cannot use a copy, `framegen_hud_before` makes none
+(`hud.sl_unused`), and a copy left from before is never taken as a later frame's. Where a crop of the picture is
+scaled, the HUD-less copy is scaled from its crop alone, so the 1 to 3 pixels along the picture's edges can differ from
+the swapchain image's (read there as HUD). The painter's overlays (the FPS counter, mod windows) are drawn after and are not in it, so
 DLSS-G keeps them in place too. The log says
 `vk: Streamline DLSS Frame Generation: given the picture from before the HUD (HUD-less colour, ...)` once, and every
 600 game presents how many with DLSS-G on were given it. `RX_VK_DLSSG_HUDLESS=0` gives the swapchain image alone, as

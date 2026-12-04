@@ -1541,9 +1541,9 @@ namespace {
 bool dlss_fg_takes_hud() { return dlss_fg_hudless_wanted() && dlss_fg_most() > 0 && framegen_now() >= 2; }
 /// (longshot, #1075) Whether NVIDIA DLSS Frame Generation through NVIDIA Streamline makes the frames now, so it is given the
 /// picture from before the HUD too (vk_dlssg.h dlssg_hudless): its switch on (dlssg_hudless_wanted) and DLSS-G making them
-/// (dlssg_making 1: not paused, not off). Its sets are not this file's (framegen_on is false meanwhile): the HUD-less
+/// (dlssg_making 1: not paused, not off), the Insert menu closed (DLSS-G is off under it). Its sets are not this file's (framegen_on is false meanwhile): the HUD-less
 /// picture is made at the present, in the form the swapchain image has the picture (framegen_hudless_for_dlssg)
-bool dlssg_takes_hud() { return dlssg_hudless_wanted() && dlssg_making() == 1; }
+bool dlssg_takes_hud() { return dlssg_hudless_wanted() && dlssg_making() == 1 && !menu_is_open(); }
 } // namespace
 
 /// (longshot, #1075; declared where it is used, vk_draw.cpp upscale_picture) Whether the HUD copies are made
@@ -1624,6 +1624,8 @@ struct HudState {
     Pipe frame_copy;
     VkSampler nearest = VK_NULL_HANDLE;
     bool sl_failed = false, sl_fx_told = false;
+    bool frame_failed = false, bb_failed = false;   // (not made at this size: tried again at another)
+    bool sl_unused = false;   // (the last present could not use a copy before the HUD: framegen_hud_before makes none)
     Img frame, bb;
     VkFormat frame_format = VK_FORMAT_UNDEFINED, bb_format = VK_FORMAT_UNDEFINED;
     uint32_t frame_w = 0, frame_h = 0, bb_w = 0, bb_h = 0;
@@ -1912,7 +1914,7 @@ void framegen_hud_before(VkCommandBuffer cmd, Texture* picture, uint32_t level) 
         !(framegen_on() || dlssg_takes_hud()) || !framegen_hud_wanted())
         return;
     std::lock_guard lk(hud.mu);
-    if (hud.failed) return;
+    if (hud.failed || (!framegen_on() && hud.sl_unused)) return;   // (Streamline's present could not use it: none)
     if (hud.format != picture->format || hud.pw != picture->width || hud.ph != picture->height) {
         for (int i = 0; i < 2; i++) hud_retire(hud.before[i]), hud_retire(hud.after[i]);
         hud.format = picture->format, hud.pw = picture->width, hud.ph = picture->height, hud.prev = false;
@@ -1945,37 +1947,46 @@ void framegen_hud_before(VkCommandBuffer cmd, Texture* picture, uint32_t level) 
 bool framegen_hudless_for_dlssg(VkCommandBuffer cmd, VkImageView view, uint32_t sw, uint32_t sh, const int crop[4],
                                 bool native_pq, bool allow_scale, const PresentRect& rect, uint32_t full_w, uint32_t full_h,
                                 VkFormat full_format, VkImage* image, VkImageView* out_view) {
-    if (!view || !dlssg_takes_hud()) return false;
+    if (!dlssg_takes_hud()) return false;   // (no copy is made for it then: framegen_hud_before)
     const PresentSourceRect source = present_source_rect(sw, sh, crop);
-    if (!source.w || !source.h || !rect.w || !rect.h || !full_w || !full_h) return false;
-    if (fx_output_any(MKWVK_FX_STAGE_SDR, fx_present(native_pq)) ||
-        (dev.hdr && fx_output_any(MKWVK_FX_STAGE_NITS, fx_present(native_pq)))) {
-        if (!hud.sl_fx_told) {
-            hud.sl_fx_told = true;
-            logf("vk: Streamline DLSS Frame Generation: a mod's output effect is on: no HUD-less picture while it is (the "
-                 "effect would run twice a frame)");
-        }
-        return false;
-    }
     const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     const VkFormat format = native_pq ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 : VK_FORMAT_R8G8B8A8_UNORM;
     const uint32_t w = source.w, h = source.h;
+    const bool fx = fx_output_any(MKWVK_FX_STAGE_SDR, fx_present(native_pq)) ||
+                    (dev.hdr && fx_output_any(MKWVK_FX_STAGE_NITS, fx_present(native_pq)));
+    if (fx && !hud.sl_fx_told) {
+        hud.sl_fx_told = true;
+        logf("vk: Streamline DLSS Frame Generation: a mod's output effect is on: no HUD-less picture while it is (the "
+             "effect would run twice a frame)");
+    }
     {
         std::lock_guard lk(hud.mu);
-        if (hud.failed || hud.sl_failed || !hud.fresh) return false;   // (not fresh: no copy before the HUD this frame)
-        const VkSampler nearest = hud_nearest();
-        const bool copy_made = native_pq ? init_pq_framegen()
-                                         : hud.frame_copy.pipe || make_pipe(hud.frame_copy, BUILTIN_SPV_ARGS(FG_COPY_COMP_SPV),
-                                                                            {S, I}, 16);
-        if (hud.frame_w != w || hud.frame_h != h || hud.frame_format != format) {
+        if (hud.frame_w != w || hud.frame_h != h || hud.frame_format != format) {   // (a new size: tried again)
             hud_retire(hud.frame);
-            hud.frame_w = w, hud.frame_h = h, hud.frame_format = format;
+            hud.frame_w = w, hud.frame_h = h, hud.frame_format = format, hud.frame_failed = false;
         }
-        if (!nearest || !copy_made ||
-            !hud_image(cmd, hud.frame, w, h, format, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) {
-            hud.sl_failed = true;
+        if (hud.bb_w != full_w || hud.bb_h != full_h || hud.bb_format != full_format) {
+            hud_retire(hud.bb);
+            hud.bb_w = full_w, hud.bb_h = full_h, hud.bb_format = full_format, hud.bb_failed = false;
+        }
+        // (what keeps this present from using a copy before the HUD, and the next ones until it changes: no view of the
+        // picture, a mod's output effect, an image not made at this size, Native HDR's encode or 10-bit copy not made.
+        // framegen_hud_before makes no copy meanwhile (sl_unused). Either way a copy left from before is not this frame's)
+        hud.sl_unused = !view || !w || !h || !rect.w || !rect.h || !full_w || !full_h || fx || hud.failed || hud.sl_failed ||
+                        hud.frame_failed || hud.bb_failed || (native_pq && (hud.pq_failed || !init_pq_framegen()));
+        if (hud.sl_unused || !hud.fresh) return hud.fresh = false;   // (not fresh: no copy before the HUD this frame)
+        const VkSampler nearest = hud_nearest();
+        if (!nearest ||
+            (!native_pq && !hud.frame_copy.pipe &&
+             !make_pipe(hud.frame_copy, BUILTIN_SPV_ARGS(FG_COPY_COMP_SPV), {S, I}, 16))) {
+            hud.sl_failed = true, hud.fresh = false;
+            logf("vk: Streamline DLSS Frame Generation: the HUD-less picture's sampler or copy pass was not made: none given");
+            return false;
+        }
+        if (!hud_image(cmd, hud.frame, w, h, format, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) {
+            hud.frame_failed = true, hud.fresh = false;
             logf("vk: Streamline DLSS Frame Generation: the frame's copy for the HUD-less picture (%ux%u) was not made: none "
-                 "given", w, h);
+                 "given at this size", w, h);
             return false;
         }
         full_barrier(cmd);   // (the picture's copy into the swapchain image; the last present's reads of this copy)
@@ -1988,15 +1999,11 @@ bool framegen_hudless_for_dlssg(VkCommandBuffer cmd, VkImageView view, uint32_t 
         return false;
     {
         std::lock_guard lk(hud.mu);
-        if (hud.bb_w != full_w || hud.bb_h != full_h || hud.bb_format != full_format) {
-            hud_retire(hud.bb);
-            hud.bb_w = full_w, hud.bb_h = full_h, hud.bb_format = full_format;
-        }
         if (!hud_image(cmd, hud.bb, full_w, full_h, full_format,
                        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) {
-            hud.sl_failed = true;
+            hud.bb_failed = true;
             logf("vk: Streamline DLSS Frame Generation: the HUD-less picture's image (%ux%u, format %d) was not made: none "
-                 "given", full_w, full_h, (int)full_format);
+                 "given at this size", full_w, full_h, (int)full_format);
             return false;
         }
     }

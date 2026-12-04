@@ -850,10 +850,8 @@ void dlssg_hudless(VkCommandBuffer cmd, VkImage image, VkImageView view, VkForma
     sl::FrameToken* t = token();
     if (!t) return;
     // (every 600 game presents while DLSS-G makes frames: how many of them gave it the picture from before the HUD)
-    if (s.mode == sl::DLSSGMode::eOn) {
-        s.hudless_on++;
-        if (image && w && h) s.hudless_given++;
-    }
+    const bool on = s.mode == sl::DLSSGMode::eOn;
+    if (on) s.hudless_on++;
     if (++s.hudless_presents % 600 == 0) {
         if (s.hudless_on)
             logf("vk: Streamline DLSS Frame Generation: of the last 600 game presents %u with DLSS-G on, %u of them given the "
@@ -867,19 +865,23 @@ void dlssg_hudless(VkCommandBuffer cmd, VkImage image, VkImageView view, VkForma
         return;
     }
     // (the picture's place in the image, as the back buffer's: kBufferTypeBackbuffer's extent where it is told (bars beside a
-    // picture, RX_VK_DLSSG_RECT), else the whole image. sl::Extent is top, left, w, h)
-    const bool sub = s.rect && (w != full_w || h != full_h);
+    // picture, RX_VK_DLSSG_RECT), else the whole image. sl::Extent is top, left, w, h. The back buffer's is told again here
+    // with this present's place, as the two must be the same: dlssg_inputs told the last present's, and only with inputs)
+    const bool sub = s.rect && (x || y || w != full_w || h != full_h);
     const sl::Extent extent = sub ? sl::Extent{y, x, w, h} : sl::Extent{0, 0, full_w, full_h};
     sl::Resource r(sl::ResourceType::eTex2d, (void*)image, nullptr, (void*)view, VK_IMAGE_LAYOUT_GENERAL);
     r.width = full_w, r.height = full_h, r.nativeFormat = format, r.mipLevels = 1, r.arrayLayers = 1, r.flags = 0;
     r.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     // (eOnlyValidNow: Streamline copies it in cmd now, as the next present's copy writes the same image again)
-    const sl::ResourceTag tag(&r, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eOnlyValidNow, &extent);
-    if (SL_FAILED(res, s.set_tag(*t, viewport, &tag, 1, reinterpret_cast<sl::CommandBuffer*>(cmd)))) {
+    const sl::ResourceTag tags[] = {sl::ResourceTag(&r, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eOnlyValidNow,
+                                                    &extent),
+                                    sl::ResourceTag(nullptr, sl::kBufferTypeBackbuffer, sl::ResourceLifecycle{}, &extent)};
+    if (SL_FAILED(res, s.set_tag(*t, viewport, tags, s.rect ? 2 : 1, reinterpret_cast<sl::CommandBuffer*>(cmd)))) {
         static bool told;
         if (!told) told = true, logf("vk: Streamline: the HUD-less picture was refused (%d)", (int)res);
         return;
     }
+    if (on) s.hudless_given++;
     if (!s.hudless_told) {
         s.hudless_told = true;
         logf("vk: Streamline DLSS Frame Generation: given the picture from before the HUD (HUD-less colour, %ux%u at %u,%u of "

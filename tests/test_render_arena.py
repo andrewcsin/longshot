@@ -15,6 +15,9 @@ into one program that reserves the real arena at its fixed address. Checks:
 - a reader waits while the generation is odd (a change under way) and answers what the change made;
 - readers running against a writer that remaps a pool's pages between two layouts, and adds and finalizes pools enough
   to compact the table, only ever see one layout or the other;
+- a generation left odd for good (a writer stopped in its change, or a hostile game's) ends a reader's wait after
+  RA_TRIES with 0, and every read after answers 0 at once (ra_gave_up): the renderer never hangs on it (built a second
+  time with a small RA_TRIES for this case);
 - a table full of garbage (offsets outside the arena, huge sizes, pages outside the guest window, unaligned) answers
   only 0 or addresses inside the guest window, and never reads outside the arena.
 
@@ -38,6 +41,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 CASES = ["reserve", "taken", "classes", "reuse", "keep", "no-pool", "threads", "holds", "lookup", "compact", "retry", "concurrent",
          "hostile"]
+SMALL_CASES = ["stuck-odd"]   # (built with a small RA_TRIES)
 
 PRELUDE = r'''#define _GNU_SOURCE
 #include <errno.h>
@@ -299,6 +303,24 @@ int main(int argc, char **argv) {
         ReleaseSRWLockExclusive(&vmap_lock);
         pthread_join(t, NULL);
         CHECK(looked == 0x1060000008ull + 1);
+    } else if (!strcmp(name, "stuck-odd")) {
+        const uint64_t g = vmap_add(VPAGE);
+        vmap_ref r;
+        nvn_pool pool = {0};
+        pool.flags = NVN_MEMORY_POOL_FLAGS_VIRTUAL, pool.gpu = g;
+        CHECK(pool_vmap(&pool, &r));
+        vmap_set(&r, 0, 1, 0x1040000000ull);
+        CHECK(nvn_gpu_guest(g + 8) == 0x1040000008ull);
+        __atomic_fetch_or(&RENDER_ARENA->gen, 1, __ATOMIC_RELEASE);   /* (odd, and nobody will end the change) */
+        pthread_t t;
+        pthread_create(&t, NULL, look_once, (void *)(uintptr_t)(g + 8));
+        for (int i = 0; i < 100 && !looked; i++) usleep(50 * 1000);
+        CHECK(looked == 0 + 1);   /* (gave up within 5 s: 0, unmapped) */
+        pthread_join(t, NULL);
+        CHECK(__atomic_load_n(&ra_gave_up, __ATOMIC_ACQUIRE));
+        CHECK(nvn_gpu_contiguous(g + 8, 16) == 0 && !pool_vmap(&pool, &r));
+        __atomic_fetch_add(&RENDER_ARENA->gen, 1, __ATOMIC_RELEASE);   /* (even again: given up for good all the same) */
+        CHECK(nvn_gpu_guest(g + 8) == 0);
     } else if (!strcmp(name, "concurrent")) {
         anchor = vmap_add(NP * VPAGE);
         nvn_pool pool = {0};
@@ -378,7 +400,12 @@ def main():
                         "-I", str(ROOT / "gpu/render"), str(src), "-o", str(exe)], check=True)
         for case in CASES:
             subprocess.run([str(exe), case], check=True, timeout=60)
-    print(f"PASS: {len(CASES)} render arena cases: the allocator, its bounds, the virtual pools' table under a writer and "
+        small = Path(temp) / "arena-small"
+        subprocess.run([args.cc, "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-pthread",
+                        "-DRA_TRIES=(1u<<20)", "-I", str(ROOT / "gpu/render"), str(src), "-o", str(small)], check=True)
+        for case in SMALL_CASES:
+            subprocess.run([str(small), case], check=True, timeout=30)
+    print(f"PASS: {len(CASES) + len(SMALL_CASES)} render arena cases: the allocator, its bounds, the virtual pools' table under a writer and "
           "with junk in it")
 
 

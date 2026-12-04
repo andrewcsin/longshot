@@ -256,6 +256,13 @@ static void game_role(void *arena) {
 }
 
 /* ---- in one process ---- */
+#include <pthread.h>
+static int head_moving;
+static void *head_mover(void *arg) {   /* (a hostile process: the ring's head moved back and forth, its tail kept 0) */
+    rp_in_ring *r = (rp_in_ring *)arg;
+    for (uint32_t n = 0; __atomic_load_n(&head_moving, __ATOMIC_ACQUIRE); n++) __atomic_store_n(&r->head, n & 7, __ATOMIC_RELEASE);
+    return NULL;
+}
 static void rings(void) {
     static rp_in_ring r;
     memset(&r, 0, sizeof r);
@@ -277,6 +284,19 @@ static void rings(void) {
     CHECK(!rp_in_take(&r, &e));
     r.ev[h & (RP_IN_RING - 1)].kind = 3, __atomic_store_n(&r.ev[h & (RP_IN_RING - 1)].seq, h + 1, __ATOMIC_RELEASE);
     CHECK(rp_in_take(&r, &e) && e.kind == 3 && rp_in_take(&r, &e) && e.kind == 2 && e.a == 7);
+    /* a head the other process keeps moving never takes a post: it gives up as on a full ring, never spins for good */
+    {
+        static rp_in_ring hr;
+        memset(&hr, 0, sizeof hr);
+        pthread_t t;
+        __atomic_store_n(&head_moving, 1, __ATOMIC_RELEASE);
+        pthread_create(&t, NULL, head_mover, (void *)&hr);
+        int took = 0;
+        for (int i = 0; i < 1000; i++) took += rp_in_post(&hr, 1, i, 0, 0, 0);
+        __atomic_store_n(&head_moving, 0, __ATOMIC_RELEASE);
+        pthread_join(t, NULL);
+        CHECK(took + (int)hr.dropped == 1000);
+    }
     OK("rings");
 }
 static void bounds(void) {

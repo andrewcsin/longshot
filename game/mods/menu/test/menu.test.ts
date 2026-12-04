@@ -1541,7 +1541,7 @@ export default {
     }
   },
 
-  "frame_rate_cap presents presets in strict ascending FPS order while preserving legacy INI values": async (
+  "frame_rate_cap lists Uncapped first, then ascending FPS, preserving legacy INI values": async (
     game: Game, assert: Assert) => {
     const d = menuDecls(game).find((x) => x.key === "frame_rate_cap")!;
     await started(game, [
@@ -1550,22 +1550,22 @@ export default {
     ]);
     const c = input(game, "frame_rate_cap");
     assert.deepEqual(c.props.options, [
-      "30", "40", "45", "48", "50", "60 (the console's)", "72", "80", "90", "100", "120", "144", "165", "180", "240",
-      "Uncapped", "Custom",
+      "Uncapped", "30", "40", "45", "48", "50", "60 (the console's)", "72", "80", "90", "100", "120", "144", "165",
+      "180", "240", "Custom",
     ]);
-    // (each pick sets its option index in the fake declare harness (first=0): 30=1, 40=10, 45=0, Uncapped=8, Custom=9;
-    //  on the real host, settings_host.rs adds first=-2 -> legacy INI values -1, 8, -2, 6, 7)
+    // (each pick sets its option index in the fake declare harness (first=0): Uncapped=8, 30=1, 40=10, 45=0, Custom=9;
+    //  on the real host, settings_host.rs adds first=-2 -> legacy INI values 6, -1, 8, -2, 7)
     const set: string[] = [];
-    for (const at of [0, 1, 2, 15, 16]) {
+    for (const at of [0, 1, 2, 3, 16]) {
       game.ui.change(input(game, "frame_rate_cap"), at);
       await game.frames(2);
       set.push((game.menu.asked as string[]).filter((x) => x.startsWith("set frame_rate_cap ")).at(-1) ?? "none");
     }
     assert.deepEqual(set, [
+      "set frame_rate_cap 8",
       "set frame_rate_cap 1",
       "set frame_rate_cap 10",
       "set frame_rate_cap 0",
-      "set frame_rate_cap 8",
       "set frame_rate_cap 9",
     ]);
   },
@@ -2744,22 +2744,22 @@ export default {
     game.menu.setRow("dlss", { value: UPSCALER.DLAA, locked: "" });
     await drawn(game);
     const ups = input(game, "dlss");
-    assert.deepEqual(ups.props.options, ["Game's own", "NVIDIA DLSS", "AMD FSR 3.1", "AMD FSR 4", "Off (no upscaling)",
-      "Intel XeSS"], "the Upscaler row lists the engines alone");
-    assert.equal(ups.value, 1, "DLAA shows NVIDIA DLSS");
+    assert.deepEqual(ups.props.options, ["Off (no upscaling)", "Game's own", "NVIDIA DLSS", "AMD FSR 3.1", "AMD FSR 4",
+      "Intel XeSS"], "the Upscaler row lists Off, then the engines alone");
+    assert.equal(ups.value, 2, "DLAA shows NVIDIA DLSS");
     const askedBeforeEngine = (game.menu.asked as string[]).length;
-    game.ui.change(ups, 1);
+    game.ui.change(ups, 2);
     await reread(game);
     assert.deepEqual((game.menu.asked as string[]).slice(askedBeforeEngine), [], "choosing DLSS again keeps DLAA");
-    game.ui.change(input(game, "dlss"), 3);
+    game.ui.change(input(game, "dlss"), 4);
     await reread(game);
     assert.deepEqual((game.menu.asked as string[]).slice(askedBeforeEngine), [`set dlss ${UPSCALER.FSR4}`],
       "another engine is set as it is, scaled");
     // (the fake game's declarations take no notPickable: the list's rule on its own)
     const noNvidia = { ...dlssDecl, notPickable: [1, 2, 4, 5] };
-    assert.deepEqual(upscalerEngines(noNvidia, UPSCALER.GAME), [0, 3, 6, 7], "engines that do not run here are left out");
-    assert.deepEqual(upscalerEngines(noNvidia, UPSCALER.DLAA), [0, 1, 3, 6, 7], "the engine chosen stays listed");
-    assert.deepEqual(upscalerEngines({ ...dlssDecl, notPickable: [1] }, UPSCALER.GAME), [0, 1, 3, 4, 6, 7],
+    assert.deepEqual(upscalerEngines(noNvidia, UPSCALER.GAME), [6, 0, 3, 7], "engines that do not run here are left out");
+    assert.deepEqual(upscalerEngines(noNvidia, UPSCALER.DLAA), [6, 0, 1, 3, 7], "the engine chosen stays listed");
+    assert.deepEqual(upscalerEngines({ ...dlssDecl, notPickable: [1] }, UPSCALER.GAME), [6, 0, 1, 3, 4, 7],
       "an engine whose native AA alone runs here is listed");
     // The engine chosen that cannot run here (Auto picks by the card; NVIDIA's runtime may refuse it) says so.
     const say = (english: string, vars: readonly string[]) => english.replace("%s", vars[0] ?? "");

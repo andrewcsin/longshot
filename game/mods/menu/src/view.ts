@@ -536,8 +536,8 @@ export function upscalerLabels(d: SettingsHostDecl, values: readonly number[], t
   return texts.map((text, i) => upscalerRuns(d, values[i]!) ? text : say("%s (not available)", [text]));
 }
 
-/** The Upscaler (`dlss`) row's values as it lists them: the engines alone (the game's own, DLSS, FSR 3.1, FSR 4, Off,
- *  XeSS, GSR 2), each that runs here (`d.notPickable` leaves out the others, but the engine of `now`). DLAA, FSR 4's and XeSS's
+/** The Upscaler (`dlss`) row's values as it lists them: Off first, then the engines alone (the game's own, DLSS,
+ *  FSR 3.1, FSR 4, XeSS, GSR 2), each that runs here (`d.notPickable` leaves out the others, but the engine of `now`). DLAA, FSR 4's and XeSS's
  *  native AA are their engine's 100% on the Render resolution row, so the row shows their engine while they run. */
 export function upscalerEngines(d: SettingsHostDecl, now: number): number[] {
   const engine = upscalerEngine(now);
@@ -549,7 +549,8 @@ export function upscalerEngines(d: SettingsHostDecl, now: number): number[] {
     if (v === engine || upscalerRuns(d, v))
       out.push(v);
   }
-  return out;
+  // (Off is shown first; the values keep their numbers)
+  return [...out.filter((v) => v === UPSCALER.OFF), ...out.filter((v) => v !== UPSCALER.OFF)];
 }
 
 /** Supported fixed `resolution` INI stop values for `upscaler` in strictly ascending scale order. */

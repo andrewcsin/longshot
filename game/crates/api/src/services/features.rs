@@ -138,6 +138,7 @@ fn sites_of(name: &str) -> &'static [&'static str] {
         "camera.override.lens" => &["camera.lens", "jitter.viewRows", "jitter.viewRowX", "jitter.viewRowY"],
         "camera.override.collide" => &["physics.stepped", "physics.steppedOther"],
         "game.songPlayed" => &["ocarina.melody"],
+        "game.flowStep" => &["flows.query", "flows.action"],
         _ => &[],
     }
 }
@@ -176,7 +177,9 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         | "game.flags.placement"
         | "game.flagChanged"
         | "game.paused"
-        | "game.songPlayed" => true,
+        | "game.songPlayed"
+        | "game.flowStep" => true,
+        "game.eventStarted" | "game.eventEnded" => state_has(st::MODE),
         "game.state" | "game.after" | "game.saveWriting" => state_has(st::MODE),
         "game.state.timeOfDay" => state_has(st::TIME_OF_DAY),
         "game.mapLoading" | "game.mapLoaded" => state_has(st::LOADING | st::MAP),

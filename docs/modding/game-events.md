@@ -1,4 +1,4 @@
-# The game's moments: maps, saves, flags, the pause, songs and texts
+# The game's moments: maps, saves, flags, the pause, songs, event flows and texts
 
 `longshot/game` tells a mod when something happens in the game, so it does not have to read the state every frame
 and compare: a map begins and finishes loading, the game asks for a save, a flag the mod named changes, the game is
@@ -21,7 +21,7 @@ flagChanged.on((e) => log.info(`life ${e.previous} -> ${e.value}`), { flag: "Pla
 
 Each is seen at the frame's serial point after it happened, as the actors' and the items' events are, and they come
 last in the frame: after `update`, the other events, the frame's writes, `dev.reloading` and `stopping`
-(orders 20 to 24, and 28 for songPlayed, [the frame's order](api-schema.md#the-frames-order)). So:
+(orders 20 to 24, 29 for songPlayed, 34 to 36 for the event flows', [the frame's order](api-schema.md#the-frames-order)). So:
 
 - a write a listener makes (`flags.set`, `player.set`) is made at the next frame's writes, one frame later than one
   made in `update`;
@@ -127,6 +127,42 @@ flag({ id: "Sung", kind: "bool", bind: "ocarina.sung" });   // a flow patch's "f
 Both come from the hook site `ocarina.melody`: `has("game.songPlayed")` says whether this game build has it, and so
 whether a bound flag is set.
 
+## Event flows
+
+The game runs its cutscenes, conversations, doors, chests and map arrivals as **event flows**: flowcharts of steps
+(the `.bfevfl` files a [flow patch](files.md) changes), each an **action** (an actor does something: the event camera
+moves, the screen fades, Link waits) or a **query** (an actor is asked, and the flow branches on the answer). Three
+events let a mod watch them run; none changes anything.
+
+- `eventStarted` and `eventEnded`: the event the game's event manager plays, by its flowchart and entry point
+  (`{ flow: "DefaultBootEvent", entry: "DefaultBootEvent" }`). While one has control `state().mode` is `"movie"`. An
+  event that starts and ends between two frames is not seen; one that takes another's place is told as an end, then a
+  start, in the same frame.
+- `flowStep`: every step of every flow the game runs (events, and the flows actors run on their own), in the order the
+  game took them, at the next frame: its `flow`, `event` (the step's name in its flowchart, `"Event12"`), `kind`
+  (`"action"` or `"query"`), `actor` and `actorSub`, `name`, `params` (by name, as the flowchart has them) and a
+  query's `answer` (`null` for an action). At most 256 steps are kept between two frames.
+
+```ts
+import { eventEnded, eventStarted, flowStep } from "longshot/game";
+import log from "longshot/log";
+
+eventStarted.on((e) => log.info(`event ${e.flow}:${e.entry}`));
+eventEnded.on((e) => log.info(`done ${e.flow}:${e.entry}`));
+flowStep.on((s) => {
+  if (s.kind === "query") log.info(`${s.actor}.${s.name} ${JSON.stringify(s.params)} -> ${s.answer}`);
+});
+```
+
+What they are for: learning how the game's own flows work before patching one (which answer of a query means yes,
+what a fade's `Length` does, which flowchart a cutscene is), and following a cutscene as it plays. A step is told
+after the game took it, so a listener cannot hold the flow or change its branch; a flow that must branch on a mod's
+state reads a flag the mod sets ([a typed patch](files.md)'s flag branch). An action the actor has no handler for (a
+flow patch's mistake) is told too: the game skips it, so a step that does nothing shows up here.
+
+`flowStep` comes from two hook sites in the game's flow runner, `flows.query` and `flows.action`:
+`has("game.flowStep")` says whether this game build has them. They are only on while a mod listens.
+
 ## textShown (Preview)
 
 `textShown(filter)` lets a mod change a text the game is about to show in a message box (dialogue, a sign, Navi): the
@@ -168,5 +204,7 @@ Ask `has()` first, as above.
 | A save | `game.saveGame(slot)`: `saveWriting` at the next frame |
 | A flag changes | `game.setFlag(name, value)`: `flagChanged` at the next frame, for a listener that named it; set the flag before the mod starts, or `on()` refuses the name, as the game does |
 | A song | `game.playSong(song, { source })` (`source` `"buttons"`, the default, or `"microphone"`): the running mods' flags bound to `"ocarina.sung"` set at once (the fake game has a content flag once a test sets it: `game.setFlag(name, false, { kind: "bool" })`), `songPlayed` at the next frame |
+| An event plays | `game.startEvent(flow, entry?)` (`entry` defaults to `flow`), then `game.endEvent()`: `eventStarted` and `eventEnded` at the next frame; a start while one plays ends that one in the same frame |
+| A flow's step | `game.flowStep({ flow, event, kind, actor, actorSub, name, params, answer })` (`kind` `"action"`, the default, or `"query"`): `flowStep` at the next frame, while the mod listens |
 | The game's pause | `game.setGamePaused(true)` (and `false`): `paused` with `game: true` (`false`) at the next frame; `state().mode` is set apart, with `game.setState` |
 | A text shown | `game.allowTextShown()` before the first frame, then `game.showText(text, { file, label })` (the text with its tags, as the draft has it): the filters run at the next frame, and `game.texts` has `{ frame, file, label, text, shown }` |

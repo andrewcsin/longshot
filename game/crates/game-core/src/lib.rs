@@ -14,6 +14,7 @@
 //! There is no `unsafe` here and nothing exported: guest memory is the `guest` crate's, the host is `host-sys`'s.
 
 pub mod call;
+pub mod flows;
 pub mod layout;
 pub mod locations;
 pub mod mem;

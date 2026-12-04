@@ -16,6 +16,7 @@ use crate::bindings::{
     Age, EventId, FilterId, FlagChange, GameApi, GameFlagsApi, GameMode, GamePaused, GameState, MapLoaded, MapLoading,
     PlayerApi, PlayerChanges, PlayerStat, PlayerState, SaveWriting, Song, SongPlayed, SongSource, TextShown, Vec3,
 };
+use crate::bindings::{EventPlaying, FlowStep, FlowStepKind};
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
 use crate::journal::LiveKey;
@@ -39,6 +40,8 @@ pub(crate) struct GameEvents {
     texts_on: bool,
     /// The flags bound to `"ocarina.sung"` as last handed to the game side.
     song_binds: Vec<u32>,
+    /// The event playing as the last frame saw it (`eventStarted`, `eventEnded`): `None` with no baseline.
+    event_seen: Option<Option<game_core::flows::Playing>>,
 }
 
 /// Placements' flags `game.flags.placement` keeps where it found, at most (a read after the first is one entry).
@@ -218,6 +221,13 @@ impl Services {
         if songs != game_core::ocarina::watch_on() {
             game_core::ocarina::watch(songs);
         }
+        let steps = !listens(self, EventId::GameFlowStep).is_empty() && self.feature_by_name("game.flowStep");
+        if steps != game_core::flows::watch_on() {
+            game_core::flows::watch(steps);
+        }
+        let events = (!listens(self, EventId::GameEventStarted).is_empty()
+            || !listens(self, EventId::GameEventEnded).is_empty())
+            && self.feature_by_name("game.eventStarted");
         // (the running mods' flags bound to the songs: set by the game side as each is recognised, before its flow goes
         // on; handed over when they change)
         let binds = self.content_binds("ocarina.sung");
@@ -298,6 +308,50 @@ impl Services {
         } else {
             // (no listener: nothing read; the next listener's first frame is a baseline)
             self.game_events.borrow_mut().paused_seen = None;
+        }
+        if events {
+            let now = game_core::flows::playing();
+            let was = self.game_events.borrow().event_seen.clone();
+            if let Some(was) = was
+                && was.as_ref().map(|p| p.id) != now.as_ref().map(|p| p.id)
+            {
+                if let Some(p) = was {
+                    let e = EventPlaying { frame, flow: p.flow, entry: p.entry };
+                    scripts.fire(main, self, EventId::GameEventEnded as u16, &e.to_value(), None);
+                }
+                if let Some(p) = now.clone() {
+                    let e = EventPlaying { frame, flow: p.flow, entry: p.entry };
+                    scripts.fire(main, self, EventId::GameEventStarted as u16, &e.to_value(), None);
+                }
+            }
+            self.game_events.borrow_mut().event_seen = Some(now);
+        } else {
+            // (no listener: the next listener's first frame is a baseline, an event already playing not told)
+            self.game_events.borrow_mut().event_seen = None;
+        }
+        if steps {
+            for s in game_core::flows::take() {
+                let kind = match s.kind {
+                    game_core::flows::Kind::Action => FlowStepKind::Action,
+                    game_core::flows::Kind::Query => FlowStepKind::Query,
+                };
+                let params: serde_json::Map<String, serde_json::Value> =
+                    s.params.into_iter().map(|(n, p)| (n, flow_param(p))).collect();
+                // (bounded by the game side: 64 parameters, 16 items an array, 255 bytes a text)
+                let Ok(params) = Json::tree(serde_json::Value::Object(params)) else { continue };
+                let p = FlowStep {
+                    frame,
+                    flow: s.flow,
+                    event: s.event,
+                    kind,
+                    actor: s.actor,
+                    actor_sub: s.actor_sub,
+                    name: s.name,
+                    params,
+                    answer: s.answer.map(i64::from),
+                };
+                scripts.fire(main, self, EventId::GameFlowStep as u16, &p.to_value(), None);
+            }
         }
         if songs {
             for s in game_core::ocarina::take() {
@@ -613,5 +667,22 @@ mod tests {
         let loaded = game_core::watch::MapEvent::Loaded { map: "Woods".into(), from };
         services.map_event(&main, &mut Deaf, loaded, 2);
         assert!(layers.opened(&content::layers::key("Tex/Kept_Across_Maps.bntx.zs")));
+    }
+}
+
+/// A flow step's parameter as a mod sees it.
+fn flow_param(p: game_core::flows::Param) -> serde_json::Value {
+    use game_core::flows::Param;
+    use serde_json::Value as J;
+    let num = |x: f32| serde_json::Number::from_f64(f64::from(x)).map_or(J::Null, J::Number);
+    match p {
+        Param::Int(v) => J::from(v),
+        Param::Bool(v) => J::Bool(v),
+        Param::Float(v) => num(v),
+        Param::Text(v) => J::String(v),
+        Param::Ints(v) => J::Array(v.into_iter().map(J::from).collect()),
+        Param::Bools(v) => J::Array(v.into_iter().map(J::Bool).collect()),
+        Param::Floats(v) => J::Array(v.into_iter().map(num).collect()),
+        Param::Other(_) => J::Null,
     }
 }

@@ -43,9 +43,13 @@ Id ImageType(EmitContext& ctx, const TextureDescriptor& desc) {
     const bool depth{desc.is_depth};
     const bool ms{desc.is_multisample};
     switch (desc.type) {
+    // (longshot) a 1D type declares its capability where it is made: the info pass's uses_sampled_1d missed some, and the
+    // module was invalid (spirv-val; tests/test_shader_fuzz.py). The capabilities are a set: once is once
     case TextureType::Color1D:
+        ctx.AddCapability(spv::Capability::Sampled1D);
         return ctx.TypeImage(type, spv::Dim::Dim1D, depth, false, false, 1, format);
     case TextureType::ColorArray1D:
+        ctx.AddCapability(spv::Capability::Sampled1D);
         return ctx.TypeImage(type, spv::Dim::Dim1D, depth, true, false, 1, format);
     case TextureType::Color2D:
     case TextureType::Color2DRect:
@@ -89,9 +93,11 @@ spv::ImageFormat GetImageFormat(ImageFormat format) {
 Id ImageType(EmitContext& ctx, const ImageDescriptor& desc, Id sampled_type) {
     const spv::ImageFormat format{GetImageFormat(desc.format)};
     switch (desc.type) {
-    case TextureType::Color1D:
+    case TextureType::Color1D:   // (longshot: its capability here, as the sampled one's above)
+        ctx.AddCapability(spv::Capability::Image1D);
         return ctx.TypeImage(sampled_type, spv::Dim::Dim1D, false, false, false, 2, format);
     case TextureType::ColorArray1D:
+        ctx.AddCapability(spv::Capability::Image1D);
         return ctx.TypeImage(sampled_type, spv::Dim::Dim1D, false, true, false, 2, format);
     case TextureType::Color2D:
         return ctx.TypeImage(sampled_type, spv::Dim::Dim2D, false, false, false, 2, format);

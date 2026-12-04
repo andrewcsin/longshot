@@ -16,6 +16,13 @@ void MemoryBarrier(EmitContext& ctx, spv::Scope scope) {
 } // Anonymous namespace
 
 void EmitBarrier(EmitContext& ctx) {
+    // (longshot) a workgroup barrier only where Vulkan has workgroups: compute, task and mesh. Elsewhere (a BAR in a vertex or
+    // fragment program, which Vulkan's rules make invalid at workgroup scope and a driver may take badly) the subgroup's, the
+    // most those stages have
+    if (ctx.stage != Stage::Compute && ctx.stage != Stage::Task && ctx.stage != Stage::Mesh) {
+        EmitSubgroupBarrier(ctx);
+        return;
+    }
     const auto execution{spv::Scope::Workgroup};
     const auto memory{spv::Scope::Workgroup};
     const auto memory_semantics{spv::MemorySemanticsMask::AcquireRelease |

@@ -263,31 +263,29 @@ fn from_store(
 }
 
 /// `--remap-path-prefix` of the shared sources (`src`) to `/longshot`, so what cargo builds names no folder of the PC:
-/// added to the flags cargo reads for the target (RUSTFLAGS when the environment sets it, as cargo then reads only
-/// it; else the target's, after any [`cc_env`] gives).
+/// added to the flags cargo would read for the target (CARGO_ENCODED_RUSTFLAGS or RUSTFLAGS when the environment sets
+/// one, with the target's flags [`cc_env`] gives; else the target's), all given as CARGO_ENCODED_RUSTFLAGS, each flag
+/// whole (0x1f between them), which cargo reads before the others. RUSTFLAGS and a target's flags are split at every
+/// space: a `src` with one in its path (a folder "Hobby Development", a user named "Jane Doe") made two flags of the
+/// remap, and rustc refused the first ("must contain '=' between FROM and TO").
 fn remap_flags(target: Target, src: &Path, cc: &[(String, OsString)]) -> Vec<(String, OsString)> {
-    let remap = format!("--remap-path-prefix={}=/longshot", src.display());
     let name = format!("CARGO_TARGET_{}_RUSTFLAGS", target.triple().replace('-', "_").to_ascii_uppercase());
-    if let Some(mut v) = std::env::var_os("RUSTFLAGS") {
-        // (cargo then reads RUSTFLAGS alone: the target's flags [`cc_env`] gives, the CPU level among them, go in it)
-        if let Some((_, own)) = cc.iter().find(|(k, _)| *k == name) {
-            v.push(" ");
-            v.push(own);
-        }
-        v.push(format!(" {remap}"));
-        return vec![("RUSTFLAGS".into(), v)];
+    let words = |v: &OsString| v.to_string_lossy().split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+    let own = cc.iter().find(|(k, _)| *k == name).map(|(_, v)| words(v));
+    let mut flags = if let Some(v) = std::env::var_os("CARGO_ENCODED_RUSTFLAGS") {
+        v.to_string_lossy().split('\x1f').filter(|f| !f.is_empty()).map(str::to_owned).collect()
+    } else if let Some(v) = std::env::var_os("RUSTFLAGS") {
+        words(&v)
+    } else {
+        // (the target's own, which [`cc_env`] gives, else the environment's for it)
+        own.clone().or_else(|| std::env::var_os(&name).map(|v| words(&v))).unwrap_or_default()
+    };
+    if std::env::var_os("CARGO_ENCODED_RUSTFLAGS").is_some() || std::env::var_os("RUSTFLAGS").is_some() {
+        // (cargo then reads those alone: the target's flags [`cc_env`] gives, the CPU level among them, go with them)
+        flags.extend(own.unwrap_or_default());
     }
-    let mut v = cc
-        .iter()
-        .find(|(k, _)| *k == name)
-        .map(|(_, v)| v.clone())
-        .or_else(|| std::env::var_os(&name))
-        .unwrap_or_default();
-    if !v.is_empty() {
-        v.push(" ");
-    }
-    v.push(remap);
-    vec![(name, v)]
+    flags.push(format!("--remap-path-prefix={}=/longshot", src.display()));
+    vec![("CARGO_ENCODED_RUSTFLAGS".into(), flags.join("\x1f").into())]
 }
 
 /// The C compilers the build scripts' `cc` takes for `target` (cargo's variables for its run): for llvm-mingw's
@@ -505,9 +503,15 @@ mod tests {
                 assert!(own.contains("-Clink-arg=--target=x86_64-w64-mingw32"), "the link flag kept: {own}");
             }
             let to_cargo = remap_flags(target, Path::new("/src"), &cc);
-            let (_, v) = &to_cargo[0];
+            let (k, v) = &to_cargo[0];
             let v = v.to_string_lossy();
+            assert_eq!(k, "CARGO_ENCODED_RUSTFLAGS");
             assert!(v.contains("-Ctarget-cpu=x86-64-v3") && v.contains("--remap-path-prefix=/src=/longshot"), "{v}");
+            // (a folder with a space in its name stays in one flag: cargo splits RUSTFLAGS at spaces, not these)
+            let spaced = remap_flags(target, Path::new("/Hobby Development/src"), &cc);
+            let flags = spaced[0].1.to_string_lossy().split('\x1f').map(str::to_owned).collect::<Vec<_>>();
+            assert!(flags.iter().any(|f| f == "--remap-path-prefix=/Hobby Development/src=/longshot"), "{flags:?}");
+            assert!(flags.iter().any(|f| f == "-Ctarget-cpu=x86-64-v3"), "{flags:?}");
         }
     }
 

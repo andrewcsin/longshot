@@ -54,7 +54,11 @@ typedef struct rp_slot {
     uint32_t off;      /* the payload: off and len inside this slot's 64 KB, both checked by the reader */
     uint32_t len;
     uint64_t arg[RP_ARGS];
-    uint8_t pad_[128 - 24 - 8 * RP_ARGS];
+    /* each side: nonzero while its thread on this slot is on a CPU (serving, or spinning for the next message), 0 while
+       it sleeps on the futex. A side waits by spinning only while the other side's is set: spinning for a peer that
+       is asleep holds a CPU the peer, just woken, may need (a busy machine: 100 us and more a round trip) */
+    uint32_t awake[2];
+    uint8_t pad_[128 - 24 - 8 * RP_ARGS - 8];
 } rp_slot;
 
 typedef struct rp_header {

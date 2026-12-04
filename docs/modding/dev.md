@@ -103,7 +103,12 @@ the [ReShade presets](reshade.md#changes-while-the-game-runs) again and compiles
 
 A mod of `romfs/` files or [typed patches](files.md) alone (a manifest mod with no script, content module or code, or
 an emulators' layout mod with only `romfs/`) is switched, added and removed while the game runs: the file layers are
-built again, and what changed is served from its next load, with the [map's reload](#files-content-and-patches) offered.
+built again, and what changed is served from its next load.
+
+**A file the game already holds is not read again, and no game run has yet seen a visible change from a file mod switched,
+added or removed while the game runs.** After leaving an area and returning, the game read only a few of a mod's files
+again. A restart applies all of it. When the map you are in had loaded one of the files, the Mods tab
+[says so](#files-content-and-patches).
 
 It is all or nothing. When one of its files needs a larger entry in the resource size table than the game read at its
 start (a file grown past the game's own, or a new one), none of the mod is served: the tab says it applies at the next
@@ -124,8 +129,7 @@ pack, reads the [texture packs](textures.md#changes-while-the-game-runs) again.
 > to another version) while the game runs applies at the next start. `profile.json` is read again when it
 > changes: a switch it changed is applied while the game runs. A change of a mod's `mod.toml`, `exefs/`, `native/`,
 > `sites.toml` or `cheats/` checks the mods' code against the build again, and the Mods tab offers **Restart** to
-> apply it. The Mods tab does not show the map's reload line yet; dev mode makes the reload by itself, and the log says
-> when one is offered.
+> apply it.
 
 A **folder** mod's files the game serves are rebuilt while it runs too: its `romfs/` files, its
 [typed patches](files.md) (`patches/`: by path, rows, placements, texts) and its [content module](content.md). Once a
@@ -139,25 +143,28 @@ mods: hot reload: Life/LifeParameters/Enemy_Octorok.game__life__LifeParameters.b
 mods: hot reload: local/tougher-octoroks: rebuilt while the game runs, 1 paths served anew from their next load, 0 held to the next start, 12 ms
 ```
 
-The game reads a file when it loads it, so a change **applies on next load**, as the Mods tab says: re-enter the area,
-or do what makes the game load that file again. A file the game has already loaded keeps its old bytes until then, and
-a file it has open keeps reading the old one.
+A file's new bytes are served from the next time the game reads it. **A file the game already holds is not read again**,
+and a file it has open keeps reading the old one. Which files the game reads again, and when, is its own: after leaving
+an area and returning it read only a few of a mod's files again, and **no visible change has been seen in a game run**.
+Restart the game to see all of a change.
 
-**The reload of the map** (Preview: not yet tried in a game run). When a rebuild changes a file the game opened since the
-map you are in began loading (a skin, a model, an enemy's parameters), the Mods tab's first line is **Reload the map to
-see the change**, and the log says so:
+**A file the map had loaded.** When a rebuild changes a file the game opened since the map you are in began loading (a
+skin, a model, an enemy's parameters), the Mods tab says **Parts of this change may need a restart to show**, with
+nothing to press, until the next start (the game may keep a file across maps), and the log says the same:
 
 ```text
-mods: 1 changed path is loaded in this map (Model/Made_Up.bfres.zs): the Mods tab offers to reload the map
+mods: 1 changed path is loaded in this map (Model/Made_Up.bfres.zs): parts of this change may need a restart to show
 ```
 
-Its Enter takes Link back into the same map through the game's own map change (as [`world.travel`](world.md) does: the
-same queue, so a travel waiting is replaced) and, once the map has loaded again and he is in play, puts him back where he
-stood, facing as he faced. The game loads the map's files again, the changed ones from their new bytes. In dev mode
-(`Longshot.exe mod run`) the reload is made by itself. What it does not do:
+**The reload of the map, in dev mode only** (`Longshot.exe mod run`, the game's test mode; Preview). There the map is
+reloaded by itself: Link is taken into the same map through the game's own map change (as [`world.travel`](world.md)
+does: the same queue, so a travel waiting is replaced) and, once the map has loaded again and he is in play, put back
+where he stood, facing as he faced. **It enters the map through one of its entrances, which can start a story event**:
+in a game run it started a story cutscene, and the reload then failed with Link not in play. Develop on a save you can
+lose. This is why players are never offered it. A reload that failed says why in the Mods tab's first line, **Reload
+the map to see the change**, whose Enter tries again. What it does not do:
 
-- a map that is in no destination of [`world.destinations()`](world.md) is not reloaded (the line says so): the change
-  shows when you next enter it;
+- a map that is in no destination of [`world.destinations()`](world.md) is not reloaded (the line says so);
 - what the game loaded at its start and never loads again (the title screen's, what every map shares) is not reloaded;
 - the actors are the game's again, as after any load: what they did since the map loaded (an enemy defeated in this
   visit, a pot broken) is as the game makes it at a new entry. Actors a mod spawned go with the map, as at any map change

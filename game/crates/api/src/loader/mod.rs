@@ -3329,7 +3329,7 @@ impl Loader {
                 note.push_str(why.note());
             } else if r.live {
                 if r.enabled {
-                    note.push_str("On: its files are served from their next load (reload the map to see a change).");
+                    note.push_str("On: its files are served from their next load.");
                 }
             } else if r.late {
                 note.push_str("Added while the game runs: applies at the next start.");
@@ -3449,9 +3449,9 @@ impl Loader {
                 _ => "On: its presets are in the ReShade preset row (Graphics, Post-processing).",
             }
         } else if manifest.is_some_and(|m| m.content.is_some()) {
-            "On: its content module's files are served from their next load (reload the map to see a change)."
+            "On: its content module's files are served from their next load."
         } else {
-            "On: its files are served from their next load (reload the map to see a change)."
+            "On: its files are served from their next load."
         }
     }
 

@@ -1801,18 +1801,17 @@ fn a_changed_folder_rebuilds_the_layers_while_the_game_runs() {
     l.publish_layers(&LAYERS, Some(&rom), None);
     l.set_layers_host(Box::new(TestLayers { layers: &LAYERS, rom }));
     assert_eq!(served(&LAYERS, &disk, "UI/x.bin").as_deref(), Some(&b"one"[..]));
-    // (the game opened it in this map: a change of it offers the map's reload)
+    // (the game opened it in this map: a change of it is said, with nothing to press, outside dev mode)
     let _ = LAYERS.resolve("UI/x.bin");
     disk.put("/p/mods/a/romfs/UI/x.bin", "three");
     disk.put("/p/mods/a/romfs/UI/new.bin", "added");
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
     l.start(&main, &mut services);
-    let offered = crate::services::reload::RELOAD.offer().paths;
     assert_eq!(l.hot_layers(&mut services, &[PathBuf::from("/p/mods/a")]), Some(2), "the changed file and the new one");
     assert_eq!(served(&LAYERS, &disk, "UI/x.bin").as_deref(), Some(&b"three"[..]), "served anew from its next load");
     assert_eq!(served(&LAYERS, &disk, "UI/new.bin").as_deref(), Some(&b"added"[..]));
-    assert!(crate::services::reload::RELOAD.offer().paths > offered, "the map's reload is offered");
+    assert!(crate::services::reload::RELOAD.offer().later, "said, with no reload offered");
     // (the Mods tab moved a mod since the start: the change waits for the next start)
     l.tab().edit(Edit::Move { id: "local/b".into(), up: true });
     let mut s = Scripts::default();

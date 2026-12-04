@@ -14,10 +14,10 @@ they loaded.
 - **Back up your saves.** A mod can change what gets saved, and removing it later doesn't undo progress made with it.
   See [where Longshot keeps them](saves.md#where-longshot-keeps-them).
 - **Stop the game for some mods.** A mod of scripts, game files, ReShade presets, textures or menu themes can be added,
-  removed or switched while you play ([which ones](../modding/dev.md#mods-added-and-removed)). Changed game files show
-  when the game next loads them: Longshot offers to reload the map. Any other mod (code, an emulator mod's ExeFS patches
-  and cheats among it, a save folder, a game language) applies at the next start: add, remove or change those with the
-  game closed.
+  removed or switched while you play ([which ones](../modding/dev.md#mods-added-and-removed)). Changed game files may
+  not show until you restart: the game does not read again a file it already holds, and we have not yet seen a mod's
+  files change anything on screen without a restart. Any other mod (code, an emulator mod's ExeFS patches and cheats
+  among it, a save folder, a game language) applies at the next start: add, remove or change those with the game closed.
 - **Each profile has its own mods.** The game plays a profile (the launcher's, or the builder's default `profile/`)
   and loads only that profile's mods. A `mods` folder in the game folder is not read.
 

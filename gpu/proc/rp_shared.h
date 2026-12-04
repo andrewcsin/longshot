@@ -88,6 +88,17 @@ typedef struct rp_state {
     uint32_t marks[RP_MARKS];
     /* renderer: nonzero once the game may answer nvn_invalidate_quick itself, from the marks' copies (RP_QMARKS_OFF) */
     uint64_t quick_local;
+    /* renderer: capabilities and renderer_status published (RP_PUB_OFF), a sequence lock: odd while they are written, 0
+       before the first. pub_want, game: what it asked for (bit 0 capabilities, bit 1 renderer_status); the renderer
+       publishes only those */
+    uint64_t pub_seq, pub_want;
+    int64_t caps_ret, status_ret;
+    /* game: what the renderer reads each present (MkwVkHost.slept_ns, main_thread_times, and the generations of
+       game_post_passes, game_world_draws, game_program_hooks: the lists cross only when theirs moved), published before
+       each nvn_present under present_seq (a sequence lock as pub_seq). mt_want, renderer: main_thread_times asked */
+    uint64_t present_seq, mt_want;
+    int64_t slept[2], mt[4], mt_ret;
+    uint64_t list_gen[3];
 } rp_state;
 
 #define RP_STATE_OFF RP_PAGE
@@ -101,7 +112,12 @@ typedef struct rp_state {
    the pages of a texture the GPU wrote ever listed (GPU pages). Read by the game (rp_custom.c), never written by it */
 #define RP_QMARK_BYTES ((size_t)1 << 24)
 #define RP_QMARKS_OFF ((size_t)RP_PAYLOAD_OFF + (size_t)RP_SLOTS * RP_SLOT_PAYLOAD)
-#define RP_ARENA_SIZE (RP_QMARKS_OFF + 3 * RP_QMARK_BYTES)
+/* after the marks: what the renderer publishes for the game to read in place (rp_state pub_seq): LsCapabilities at 0,
+   LsRendererStatus at RP_PUB_STATUS */
+#define RP_PUB_OFF (RP_QMARKS_OFF + 3 * RP_QMARK_BYTES)
+#define RP_PUB_BYTES ((size_t)1 << 16)
+#define RP_PUB_STATUS ((size_t)40960)
+#define RP_ARENA_SIZE (RP_PUB_OFF + RP_PUB_BYTES)
 
 _Static_assert(sizeof(rp_slot) == 128, "a slot is two cache lines");
 _Static_assert(sizeof(rp_header) <= RP_PAGE, "the header fits its page");
@@ -124,6 +140,10 @@ static inline uint64_t rp_layout_hash(void) {
         offsetof(rp_state, mark_tail), offsetof(rp_state, key_press), offsetof(rp_state, marks),
         offsetof(rp_state, quick_local), RP_QMARK_BYTES, RP_QMARKS_OFF,
         RP_INPUT_OFF, RP_INPUT_PAGES,
+        offsetof(rp_state, pub_seq), offsetof(rp_state, pub_want), offsetof(rp_state, caps_ret),
+        offsetof(rp_state, status_ret), offsetof(rp_state, present_seq), offsetof(rp_state, mt_want),
+        offsetof(rp_state, slept), offsetof(rp_state, mt), offsetof(rp_state, mt_ret), offsetof(rp_state, list_gen),
+        RP_PUB_OFF, RP_PUB_BYTES, RP_PUB_STATUS,
     };
     uint64_t h = 0xcbf29ce484222325ull;
     for (size_t i = 0; i < sizeof v / sizeof v[0]; i++)

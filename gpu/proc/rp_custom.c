@@ -164,22 +164,36 @@ void rpx_post(uint32_t op, const rp_wr *payload) {
     if (big) rp_game_flush();
 }
 
-/* The queue sent as one call. The lock is held across it, so batches reach the renderer in the order they were made;
-   the queue is taken away first, so what a callback inside it posts goes in the next batch, after these */
+/* The queue carried on the game's next call, whatever the thread (rpx_take_batch, rp_marshal.c call_at): taken whole and
+   numbered under the lock, so the renderer runs the batches in the order they were made (rpx_attached waits for the
+   ones before), and a call runs after every batch numbered before it. What a callback inside a batch posts goes in the
+   next one. rp_game_flush: an empty call carrying it, when the queue grows large */
+static uint64_t post_seq;   /* (the newest batch's number; post_lock to move on, atomic to read) */
+static uint64_t take_batch(rp_endpoint *ep, rp_wr *batch, uint64_t *newest) {
+    if (ep != rp_g_ep || !__atomic_load_n(&post_n, __ATOMIC_ACQUIRE)) {
+        *newest = __atomic_load_n(&post_seq, __ATOMIC_ACQUIRE);
+        return 0;
+    }
+    POST_LOCK();
+    uint64_t seq = 0;
+    if (post_n) {
+        *batch = post_q;
+        rp_wr_init(&post_q);
+        __atomic_store_n(&post_n, 0, __ATOMIC_RELEASE);
+        seq = __atomic_add_fetch(&post_seq, 1, __ATOMIC_ACQ_REL);
+    }
+    *newest = __atomic_load_n(&post_seq, __ATOMIC_ACQUIRE);
+    POST_UNLOCK();
+    return seq;
+}
 void rp_game_flush(void) {
     if (!rp_g_ep || t_flushing || !__atomic_load_n(&post_n, __ATOMIC_ACQUIRE)) return;
     t_flushing = 1;
-    POST_LOCK();
-    if (post_n) {
-        rp_wr q = post_q;
-        rp_wr_init(&post_q);
-        __atomic_store_n(&post_n, 0, __ATOMIC_RELEASE);
-        rp_rd a;
-        const int st = q.bad ? RP_E_TOO_BIG : rpx_call(rp_g_ep, RP_OP_BATCH, NULL, &q, &a);
-        rp_wr_free(&q);
-        if (st) rpx_failed("the one-way calls' batch", st);
-    }
-    POST_UNLOCK();
+    rp_wr none;
+    rp_wr_init(&none);
+    rp_rd a;
+    const int st = rpx_call(rp_g_ep, RP_OP_BATCH, NULL, &none, &a);
+    if (st) rpx_failed("the one-way calls' batch", st);
     t_flushing = 0;
 }
 
@@ -340,8 +354,7 @@ int rpd_mark_written(void *user, rp_rd *in, rp_wr *out, int run) {
 }
 
 void rp_game_before_call(void) {
-    counts_report();
-    rp_game_flush();
+    counts_report();   /* (the one-way calls queued go with the call itself: take_batch) */
     if (g_state && rp_g_host && rp_g_host->maps_generation)
         atomic_max(&g_state->maps_gen, rp_g_host->maps_generation());
 }
@@ -629,6 +642,7 @@ const MkwVkRenderer *rp_game_open(void *arena, size_t size, const MkwVkHost *hos
         return NULL;
     }
     rp_g_ep = ep;
+    rpx_take_batch = take_batch;
     g_state = rp_endpoint_state(ep);
     g_qmarks = (const uint64_t *)(const void *)((const uint8_t *)arena + RP_QMARKS_OFF);
     uint8_t *base = host->guest_base ? host->guest_base() : NULL;
@@ -655,7 +669,7 @@ const MkwVkRenderer *rp_game_open(void *arena, size_t size, const MkwVkHost *hos
         rpx_say("rp: the renderer's process did not start the renderer (%s%s)", s ? rp_error_name(s) : "its mkwvk_init failed",
                 "");
         rp_endpoint_close(ep);
-        rp_g_ep = NULL, g_state = NULL;
+        rp_g_ep = NULL, g_state = NULL, rpx_take_batch = NULL;
         return NULL;
     }
     rp_gen_game_renderer(&g_proxy);
@@ -696,6 +710,74 @@ void rp_game_close_asked(void) {
     rp_rd a;
     const int st = rpx_call(rp_g_ep, RP_OP_CLOSE_ASKED, NULL, &w, &a);
     if (st) rpx_failed("mkwvk_close_asked", st);
+}
+
+
+/* ---- capabilities and renderer_status read where the renderer publishes them (rp_state pub_seq, RP_PUB_OFF); asked
+   while it has not yet, or the copy is torn four times running, or not the shape it must be ---- */
+static int pub_read(uint64_t bit, size_t at, void *out, size_t n, const int64_t *ret, int *r) {
+    if (!g_state || !g_qmarks) return 0;
+    if (!(__atomic_load_n(&g_state->pub_want, __ATOMIC_RELAXED) & bit))
+        __atomic_fetch_or(&g_state->pub_want, bit, __ATOMIC_RELEASE);
+    const uint8_t *pub = (const uint8_t *)g_qmarks + 3 * RP_QMARK_BYTES + at;   /* (RP_PUB_OFF: just after the marks) */
+    for (int i = 0; i < 4; i++) {
+        const uint64_t s1 = __atomic_load_n(&g_state->pub_seq, __ATOMIC_ACQUIRE);
+        if (!(s1 & (bit << 2))) return 0;
+        if (s1 & 1) continue;
+        memcpy(out, pub, n);
+        const int64_t v = __atomic_load_n(ret, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&g_state->pub_seq, __ATOMIC_RELAXED) != s1) continue;
+        *r = (int)v;
+        return 1;
+    }
+    return 0;
+}
+int rpw_capabilities(LsCapabilities *out) {
+    LsCapabilities c;
+    int r = 0;
+    if (out && pub_read(1, 0, &c, sizeof c, &g_state->caps_ret, &r) && c.size == sizeof c && c.layout == LS_CAPS_LAYOUT) {
+        *out = c;
+        return r;
+    }
+    return rpx_capabilities(out);
+}
+int rpw_renderer_status(LsRendererStatus *out) {
+    LsRendererStatus c;
+    int r = 0;
+    if (out && pub_read(2, RP_PUB_STATUS, &c, sizeof c, &g_state->status_ret, &r) && c.size == sizeof c &&
+        c.layout == LS_CAPS_LAYOUT) {
+        *out = c;
+        return r;
+    }
+    return rpx_renderer_status(out);
+}
+
+/* ---- what the renderer reads each present, published before the present (rp_state present_seq) ---- */
+static uint64_t list_key(const void *l, uint64_t generation) { return l ? generation + 1 : 0; }
+void rpw_nvn_present(const nvn_tex *t, const int crop[4]) {
+    if (g_state && rp_g_host) {
+        int64_t slept[2] = {0, 0}, mt[4] = {0, 0, 0, 0};
+        int64_t mt_ret = 0;
+        if (rp_g_host->slept_ns) rp_g_host->slept_ns(slept);
+        if (rp_g_host->main_thread_times && __atomic_load_n(&g_state->mt_want, __ATOMIC_ACQUIRE))
+            mt_ret = rp_g_host->main_thread_times(mt);
+        const GamePassList *pp = rp_g_host->game_post_passes ? rp_g_host->game_post_passes() : NULL;
+        const GameWorldList *wd = rp_g_host->game_world_draws ? rp_g_host->game_world_draws() : NULL;
+        const GameProgramHookList *ph = rp_g_host->game_program_hooks ? rp_g_host->game_program_hooks() : NULL;
+        static uint64_t seq;   /* (the presenting thread's: one present at a time) */
+        __atomic_store_n(&g_state->present_seq, (seq + 1) | 1, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        for (int i = 0; i < 2; i++) __atomic_store_n(&g_state->slept[i], slept[i], __ATOMIC_RELAXED);
+        for (int i = 0; i < 4; i++) __atomic_store_n(&g_state->mt[i], mt[i], __ATOMIC_RELAXED);
+        __atomic_store_n(&g_state->mt_ret, mt_ret, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_state->list_gen[0], list_key(pp, pp ? pp->generation : 0), __ATOMIC_RELAXED);
+        __atomic_store_n(&g_state->list_gen[1], list_key(wd, wd ? wd->generation : 0), __ATOMIC_RELAXED);
+        __atomic_store_n(&g_state->list_gen[2], list_key(ph, ph ? ph->generation : 0), __ATOMIC_RELAXED);
+        seq += 2;
+        __atomic_store_n(&g_state->present_seq, seq | 2, __ATOMIC_RELEASE);   /* (bit 1: published at least once) */
+    }
+    rpx_nvn_present(t, crop);
 }
 
 #endif /* RP_GEN_GAME */
@@ -1208,6 +1290,31 @@ void *rp_window_hwnd(void) __attribute__((weak));
 void rp_window_started(int ok, const MkwVkRenderer *vk) __attribute__((weak));
 void rp_window_host(MkwVkHost *h) __attribute__((weak));
 
+/* capabilities and renderer_status, as the game asked for them, published for it to read in place (rp_state pub_seq):
+   renderer_status every millisecond, capabilities every 10 (its generation moves on a card, monitor or HDR change) */
+static void publish_pub(int caps_too) {
+    if (!r_state || !r_arena || !r_inited || !rp_r_vk || !__atomic_load_n(&r_started, __ATOMIC_ACQUIRE)) return;
+    const uint64_t want = __atomic_load_n(&r_state->pub_want, __ATOMIC_ACQUIRE);
+    if (!(want & 3) || (!(want & 2) && !caps_too)) return;
+    static LsCapabilities caps;   /* (the publisher's thread alone) */
+    static LsRendererStatus status;
+    int cr = 0, sr = 0;
+    const int do_caps = (want & 1) && caps_too && rp_r_vk->capabilities, do_status = (want & 2) && rp_r_vk->renderer_status;
+    if (do_caps) memset(&caps, 0, sizeof caps), cr = rp_r_vk->capabilities(&caps);
+    if (do_status) memset(&status, 0, sizeof status), sr = rp_r_vk->renderer_status(&status);
+    uint8_t *pub = (uint8_t *)r_arena + RP_PUB_OFF;
+    const uint64_t seq = __atomic_load_n(&r_state->pub_seq, __ATOMIC_RELAXED);
+    __atomic_store_n(&r_state->pub_seq, seq | 1, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    if (do_caps) memcpy(pub, &caps, sizeof caps), __atomic_store_n(&r_state->caps_ret, (int64_t)cr, __ATOMIC_RELAXED);
+    if (do_status)
+        memcpy(pub + RP_PUB_STATUS, &status, sizeof status),
+            __atomic_store_n(&r_state->status_ret, (int64_t)sr, __ATOMIC_RELAXED);
+    /* (a value once published stays: bit 2 capabilities there, bit 3 renderer_status, beside the count from 16 up) */
+    const uint64_t has = (seq & 12) | (do_caps ? 4 : 0) | (do_status ? 8 : 0);
+    __atomic_store_n(&r_state->pub_seq, ((seq >> 4) + 1) << 4 | has, __ATOMIC_RELEASE);
+}
+
 /* the real renderer's table, its start wrapped to say when the counters may be published */
 static MkwVkRenderer r_vk_copy;
 static int (*r_real_start)(void *hwnd);
@@ -1325,6 +1432,68 @@ static int dec_batch(void *user, rp_rd *in, rp_wr *out, int run) {
     }
     return 0;
 }
+/* The batches carried on the game's calls (rp_marshal.c rpx_attached), run in their numbers' order: a call waits until
+   the batch before its own (or the newest given out before it was made) ran. 10 s without it: the game is broken */
+static uint64_t att_done;   /* (the newest batch run; att_lock to move on, atomic to read) */
+static int att_over;
+#ifdef _WIN32
+static SRWLOCK att_lock = SRWLOCK_INIT;
+static CONDITION_VARIABLE att_cv = CONDITION_VARIABLE_INIT;
+#else
+static pthread_mutex_t att_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t att_cv = PTHREAD_COND_INITIALIZER;
+#endif
+static int att_wait(uint64_t min) {
+    if (__atomic_load_n(&att_done, __ATOMIC_ACQUIRE) >= min) return 0;
+    const int64_t until = mono_ns() + 10000000000ll;
+#ifdef _WIN32
+    AcquireSRWLockExclusive(&att_lock);
+    while (att_done < min && !att_over && mono_ns() < until) SleepConditionVariableSRW(&att_cv, &att_lock, 100, 0);
+    const int ok = att_done >= min;
+    ReleaseSRWLockExclusive(&att_lock);
+#else
+    pthread_mutex_lock(&att_lock);
+    while (att_done < min && !att_over && mono_ns() < until) {
+        struct timespec t;
+        clock_gettime(CLOCK_REALTIME, &t);
+        t.tv_nsec += 100000000;
+        if (t.tv_nsec >= 1000000000) t.tv_sec++, t.tv_nsec -= 1000000000;
+        pthread_cond_timedwait(&att_cv, &att_lock, &t);
+    }
+    const int ok = att_done >= min;
+    pthread_mutex_unlock(&att_lock);
+#endif
+    if (!ok) rpx_say("rp: a call waited for the one-way calls before it, and they never came%s%s", "", "");
+    return ok ? 0 : RP_E_CHECK;
+}
+static void att_set(uint64_t seq) {
+#ifdef _WIN32
+    AcquireSRWLockExclusive(&att_lock);
+    if (seq > att_done) __atomic_store_n(&att_done, seq, __ATOMIC_RELEASE);
+    ReleaseSRWLockExclusive(&att_lock);
+    WakeAllConditionVariable(&att_cv);
+#else
+    pthread_mutex_lock(&att_lock);
+    if (seq > att_done) __atomic_store_n(&att_done, seq, __ATOMIC_RELEASE);
+    pthread_cond_broadcast(&att_cv);
+    pthread_mutex_unlock(&att_lock);
+#endif
+}
+static void attached_end(void) {
+    __atomic_store_n(&att_over, 1, __ATOMIC_RELEASE);
+    att_set(0);
+}
+static int attached(void *user, rp_rd *batch, uint64_t seq, uint64_t min, int run) {
+    if (!run) return batch ? dec_batch(user, batch, NULL, 0) : 0;
+    if (batch && seq != min + 1) return RP_E_CHECK;
+    const int w = att_wait(min);
+    if (w) return w;
+    if (!batch) return 0;
+    if (__atomic_load_n(&att_done, __ATOMIC_ACQUIRE) >= seq) return RP_E_CHECK;   /* (a number twice) */
+    const int st = dec_batch(user, batch, NULL, 1);
+    att_set(seq);   /* (even refused: the game ends on it, and nothing must wait on) */
+    return st ? RP_E_CHECK : 0;
+}
 int rps_batch(void *user, const rp_msg *in, rp_msg *out) { return rpx_serve(user, in, out, dec_batch); }
 int rpk_batch(const rp_msg *in) { return rpx_check(in, dec_batch); }
 
@@ -1340,15 +1509,16 @@ static volatile int pub_stop;
 #ifdef _WIN32
 static DWORD WINAPI publisher(LPVOID a) {
     (void)a;
-    while (!pub_stop) publish(), Sleep(1);
+    for (unsigned i = 0; !pub_stop; i++) publish(), publish_pub(i % 10 == 0), Sleep(1);
     return 0;
 }
 #else
 static void *publisher(void *a) {
     (void)a;
     const struct timespec tick = {0, 100000};
-    while (!__atomic_load_n(&pub_stop, __ATOMIC_ACQUIRE)) {
+    for (unsigned i = 0; !__atomic_load_n(&pub_stop, __ATOMIC_ACQUIRE); i++) {
         publish();
+        if (i % 10 == 0) publish_pub(i % 100 == 0);
         counts_report();
         nanosleep(&tick, NULL);
     }
@@ -1379,6 +1549,7 @@ int rp_render_run(void *arena, size_t size, intptr_t peer, const rp_render_start
     r_state = rp_endpoint_state(ep);
     r_arena = arena;
     rpx_after_serve = publish;
+    rpx_attached = attached;
 #ifdef _WIN32
     HANDLE pub = CreateThread(NULL, 0, publisher, NULL, 0, NULL);
 #else
@@ -1400,6 +1571,7 @@ int rp_render_run(void *arena, size_t size, intptr_t peer, const rp_render_start
     if (has_pub) pthread_join(pub, NULL);
 #endif
     rpx_after_serve = NULL;
+    attached_end();
     rpx_say("%s: serving ends", rp_peer_gone(ep) ? "the game is gone" : "the builder said the run ends", "");
     if (st->exit_when_gone) {   /* (now: the renderer's threads must not run on into a peer that is gone) */
         fflush(stderr);
@@ -1407,6 +1579,71 @@ int rp_render_run(void *arena, size_t size, intptr_t peer, const rp_render_start
     }
     /* (the endpoint stays open: the renderer's threads may still be inside a callback, and the process ends next) */
     return 0;
+}
+
+
+/* ---- the game's per-present values (rp_state present_seq): read in place; asked while it has published none, or
+   the copy is torn four times running ---- */
+static int present_read(int64_t slept[2], int64_t mt[4], int64_t *mt_ret, uint64_t gen[3]) {
+    if (!r_state) return 0;
+    for (int i = 0; i < 4; i++) {
+        const uint64_t s1 = __atomic_load_n(&r_state->present_seq, __ATOMIC_ACQUIRE);
+        if (!(s1 & 2)) return 0;
+        if (s1 & 1) continue;
+        if (slept) for (int k = 0; k < 2; k++) slept[k] = __atomic_load_n(&r_state->slept[k], __ATOMIC_RELAXED);
+        if (mt) for (int k = 0; k < 4; k++) mt[k] = __atomic_load_n(&r_state->mt[k], __ATOMIC_RELAXED);
+        if (mt_ret) *mt_ret = __atomic_load_n(&r_state->mt_ret, __ATOMIC_RELAXED);
+        if (gen) for (int k = 0; k < 3; k++) gen[k] = __atomic_load_n(&r_state->list_gen[k], __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&r_state->present_seq, __ATOMIC_RELAXED) == s1) return 1;
+    }
+    return 0;
+}
+void rpw_slept_ns(int64_t out[2]) {
+    if (!present_read(out, NULL, NULL, NULL)) rpx_slept_ns(out);
+}
+int rpw_main_thread_times(int64_t out[4]) {
+    int64_t r = 0;
+    /* (the game reads them for each present only once asked: the first ask, and any before it publishes, cross) */
+    if (r_state && __atomic_load_n(&r_state->mt_want, __ATOMIC_RELAXED) && present_read(NULL, out, &r, NULL)) return (int)r;
+    if (r_state) __atomic_store_n(&r_state->mt_want, 1, __ATOMIC_RELEASE);
+    return rpx_main_thread_times(out);
+}
+/* a list kept while its generation stays (the game's lists are valid until theirs changes twice; the kept copy is
+   this process's own, rpx_keep's, until 8 more of its kind are taken) */
+typedef struct { uint64_t key; const void *l; int has; } kept_list;
+static const void *list_cached(int k, kept_list *c, const void *(*ask)(void)) {
+    uint64_t gen[3];
+    if (present_read(NULL, NULL, NULL, gen)) {
+        KEEP_LOCK();
+        const int hit = c->has && c->key == gen[k];
+        const void *l = c->l;
+        KEEP_UNLOCK();
+        if (hit) return l;
+        if (!gen[k]) return NULL;
+    }
+    const void *l = ask();
+    /* (what was asked is the list as the game has it now: kept under the newest key read after, if still that one) */
+    uint64_t now[3];
+    KEEP_LOCK();
+    if (present_read(NULL, NULL, NULL, now)) c->key = now[k], c->l = l, c->has = 1;
+    KEEP_UNLOCK();
+    return l;
+}
+static const void *ask_post(void) { return rpx_game_post_passes(); }
+static const void *ask_world(void) { return rpx_game_world_draws(); }
+static const void *ask_hooks(void) { return rpx_game_program_hooks(); }
+const GamePassList *rpw_game_post_passes(void) {
+    static kept_list c;
+    return (const GamePassList *)list_cached(0, &c, ask_post);
+}
+const GameWorldList *rpw_game_world_draws(void) {
+    static kept_list c;
+    return (const GameWorldList *)list_cached(1, &c, ask_world);
+}
+const GameProgramHookList *rpw_game_program_hooks(void) {
+    static kept_list c;
+    return (const GameProgramHookList *)list_cached(2, &c, ask_hooks);
 }
 
 #endif /* RP_GEN_RENDER */

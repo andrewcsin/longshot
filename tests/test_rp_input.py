@@ -98,7 +98,7 @@ def wiring():
     shared = (ROOT / "gpu/proc/rp_shared.h").read_text(encoding="utf-8")
     check("RP_INPUT_OFF, RP_INPUT_PAGES," in shared, "the input pages are in the layout's hash")
     rp = (ROOT / "builder/crates/build-core/src/render_proc.rs").read_text(encoding="utf-8")
-    check("INPUT_OFF,\n            INPUT_PAGES,\n        ];" in rp, "and in the builder's copy of it")
+    check("INPUT_OFF,\n            INPUT_PAGES,\n" in rp, "and in the builder's copy of it")
 
 
 def main():

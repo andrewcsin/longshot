@@ -246,11 +246,17 @@ int rpx_op_get(void *user, const rp_msg *in, rp_msg *out) {
 
 uint64_t rpx_extra(int i) { return i >= 0 && i < 4 ? t_x.extra[i] : 0; }
 
+uint64_t (*rpx_take_batch)(rp_endpoint *ep, rp_wr *batch, uint64_t *newest);
+int (*rpx_attached)(void *user, rp_rd *batch, uint64_t seq, uint64_t min, int run);
+
 int rpx_check(const rp_msg *in, rpx_fn fn) {
     if (in->arg[0] == RP_REQ_STAGED) return in->len == 0 && in->arg[1] <= RP_BIG_MAX ? 0 : RP_E_CHECK;
     if (in->arg[0] != RP_REQ_INLINE) return RP_E_CHECK;
-    rp_rd r;
-    rp_rd_init(&r, in->data, in->len);
+    const uint64_t bl = in->arg[6];
+    const uint64_t at = (bl + 63) & ~63ull;   /* (the call's own bytes) */
+    if (bl && (!rpx_attached || bl > RP_BIG_MAX || at > in->len || !in->arg[7])) return RP_E_CHECK;
+    rp_rd r;   /* (the batch is checked whole where it runs: refused there, its number is still passed, so none waits) */
+    rp_rd_init(&r, (const uint8_t *)in->data + at, in->len - (size_t)at);
     return fn(NULL, &r, NULL, 0) ? RP_E_CHECK : 0;
 }
 
@@ -269,6 +275,24 @@ int rpx_serve(void *user, const rp_msg *in, rp_msg *out, rpx_fn fn) {
         t_x.staged_len = t_x.staged_got = 0;
     } else {
         rp_rd_init(&r, in->data, in->len);
+    }
+    {   /* (the one-way calls carried on it first, in their order; or the wait for the ones sent before it) */
+        const uint64_t bl = in->arg[6];
+        const uint64_t at = (bl + 63) & ~63ull;
+        if (bl && (!rpx_attached || bl > RP_BIG_MAX || at > r.len || !in->arg[7])) {
+            free(mine);
+            return RP_E_CHECK;
+        }
+        if (rpx_attached && (bl || in->arg[7])) {
+            rp_rd b;
+            rp_rd_init(&b, r.p, (size_t)bl);
+            const int st = rpx_attached(user, bl ? &b : NULL, bl ? in->arg[7] : 0, bl ? in->arg[7] - 1 : in->arg[7], 1);
+            if (st) {
+                free(mine);
+                return st;
+            }
+            rp_rd_init(&r, r.p + at, r.len - (size_t)at);
+        }
     }
     uint64_t saved[4];
     memcpy(saved, t_x.extra, sizeof saved);
@@ -316,11 +340,42 @@ int rpx_call(rp_endpoint *ep, uint32_t op, const uint64_t extra[4], const rp_wr 
     t_x.depth--;
     return r;
 }
+static int call_req(rp_endpoint *ep, int d, uint32_t op, rp_msg *mp, const rp_wr *req, rp_rd *ans);
 static int call_at(rp_endpoint *ep, int d, uint32_t op, const uint64_t extra[4], const rp_wr *req, rp_rd *ans) {
     rpx_thread_hook(ep);
-    rp_msg m, rep;
+    rp_msg m;
     memset(&m, 0, sizeof m);
     if (extra) memcpy(&m.arg[2], extra, 4 * sizeof(uint64_t));
+    rp_wr both;   /* (the game's queued one-way calls, then the call's own bytes; none nested: a call made inside a callback of
+                     one that carried a batch would wait for it, as the old flush skipped them) */
+    rp_wr_init(&both);
+    if (rpx_take_batch && d == 0 && op != RP_OP_PUT && op != RP_OP_GET) {
+        uint64_t newest = 0;
+        const uint64_t seq = rpx_take_batch(ep, &both, &newest);
+        if (seq) {
+            if (both.bad) {
+                rp_wr_free(&both);
+                return RP_E_TOO_BIG;
+            }
+            m.arg[6] = both.len, m.arg[7] = seq;
+            rp_wr_alloc(&both, 0, 64);   /* (the call's bytes from the next 64 on: as aligned as a slot's payload) */
+            const size_t at = rp_wr_alloc(&both, req->len, 1);
+            if (!both.bad && req->len) memcpy(both.p + at, req->p, req->len);
+            if (both.bad) {
+                rp_wr_free(&both);
+                return RP_E_TOO_BIG;
+            }
+            req = &both;
+        } else {
+            m.arg[7] = newest;
+        }
+    }
+    const int st = call_req(ep, d, op, &m, req, ans);
+    rp_wr_free(&both);
+    return st;
+}
+static int call_req(rp_endpoint *ep, int d, uint32_t op, rp_msg *mp, const rp_wr *req, rp_rd *ans) {
+    rp_msg m = *mp, rep;
     if (req->len > RP_SLOT_PAYLOAD) {
         for (size_t at = 0; at < req->len;) {
             const size_t n = req->len - at < RP_SLOT_PAYLOAD ? req->len - at : RP_SLOT_PAYLOAD;

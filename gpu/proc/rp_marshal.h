@@ -110,6 +110,13 @@ int rpx_check(const rp_msg *in, rpx_fn fn);
 /* An op's handler (rp_op.fn): its payload (inline or the pieces put before it), decoded and run, the answer written
    (the part over a slot kept for RP_OP_GET) */
 int rpx_serve(void *user, const rp_msg *in, rp_msg *out, rpx_fn fn);
+/* One-way calls carried on the next call (arg[6]: the batch's length, its bytes before the call's own; arg[7]: with a
+   batch its number, else the newest number given out, which the call may not run before). The game sets rpx_take_batch:
+   given the call's endpoint, it moves its queue into *batch (rp_wr) and answers the number (0: nothing queued, *batch
+   left empty) and in *newest the newest number. The renderer sets rpx_attached: run 0 checks the batch, run 1 waits
+   until every earlier batch ran (min: the number that must have run), then runs it (batch NULL: only the wait) */
+extern uint64_t (*rpx_take_batch)(rp_endpoint *ep, rp_wr *batch, uint64_t *newest);
+extern int (*rpx_attached)(void *user, rp_rd *batch, uint64_t seq, uint64_t min, int run);
 /* run at the end of each op this side serves (the renderer publishes its counters there) */
 extern void (*rpx_after_serve)(void);
 int rpx_op_put(void *user, const rp_msg *in, rp_msg *out);

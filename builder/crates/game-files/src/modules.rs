@@ -229,4 +229,112 @@ mod tests {
         let why = refusal("m", &raw).expect("refused");
         assert!(why.contains("MapProcessCodeMemory"), "{why}");
     }
+
+    /// `svc #imm` over a nop of `.text`, and `.text`'s hash not checked.
+    fn with_svc(imm: u32) -> Vec<u8> {
+        let mut raw = crate::nso::tests::synthetic(1, false);
+        let at = u32::from_le_bytes(raw[0x10..0x14].try_into().unwrap()) as usize + 0x44;
+        raw[at..at + 4].copy_from_slice(&(0xD400_0001u32 | imm << 5).to_le_bytes());
+        raw[0xC] &= !8;
+        raw
+    }
+
+    #[test]
+    fn a_system_call_the_host_lacks_leaves_the_module_out() {
+        assert_eq!(refusal("m", &with_svc(0x06)), None, "QueryMemory is one the host answers");
+        let why = refusal("m", &with_svc(0x7F)).expect("left out");
+        assert!(why.contains("0x7f") && why.contains("does not have"), "{why}");
+        let mut two = with_svc(0x7F);
+        let at = u32::from_le_bytes(two[0x10..0x14].try_into().unwrap()) as usize + 0x48;
+        two[at..at + 4].copy_from_slice(&(0xD400_0001u32 | 0x80 << 5).to_le_bytes());
+        let why = refusal("m", &two).expect("left out");
+        assert!(why.contains("0x7f") && why.contains("0x80"), "{why}");
+    }
+
+    #[test]
+    fn a_malformed_segment_layout_is_left_out() {
+        let mut odd = crate::nso::tests::synthetic(1, false);
+        let size = u32::from_le_bytes(odd[0x18..0x1C].try_into().unwrap());
+        let file_off = u32::from_le_bytes(odd[0x10..0x14].try_into().unwrap()) as usize;
+        odd[0x18..0x1C].copy_from_slice(&(size + 1).to_le_bytes());
+        odd[0x60..0x64].copy_from_slice(&(size + 1).to_le_bytes());
+        odd[0xC] &= !8;
+        odd.insert(file_off + size as usize, 0);
+        for i in 1..3 {
+            let at = 0x10 + 0x10 * i;
+            let off = u32::from_le_bytes(odd[at..at + 4].try_into().unwrap());
+            odd[at..at + 4].copy_from_slice(&(off + 1).to_le_bytes());
+        }
+        let why = refusal("m", &odd).expect("a .text of 4*n+1 bytes is built in");
+        assert!(why.contains("not a multiple of 4"), "{why}");
+
+        let mut order = crate::nso::tests::synthetic(1, false);
+        order[0x34..0x38].copy_from_slice(&0x30u32.to_le_bytes());
+        let why = refusal("m", &order).expect("segments out of order are built in");
+        assert!(why.contains("out of order"), "{why}");
+
+        let mut over = crate::nso::tests::synthetic(1, false);
+        over[0x34..0x38].copy_from_slice(&0x2C0u32.to_le_bytes());
+        let why = refusal("m", &over).expect("overlapping segments are built in");
+        assert!(why.contains("overlap"), "{why}");
+
+        let mut long = crate::nso::tests::synthetic(1, false);
+        let text = u32::from_le_bytes(long[0x10..0x14].try_into().unwrap()) as usize;
+        long[text + 0x1C..text + 0x20].copy_from_slice(&0x4FF0u32.to_le_bytes());
+        long[0xC] &= !8;
+        let why = refusal("m", &long).expect("headers that disagree are built in");
+        assert!(why.contains("disagree"), "{why}");
+
+        // (.text's memory offset is 2, and its bytes are shifted by 2 so MOD0 stays at 0x10 and the file still
+        // parses: the offset is what is refused)
+        let mut unaligned = crate::nso::tests::synthetic(1, false);
+        let text_at = u32::from_le_bytes(unaligned[0x10..0x14].try_into().unwrap()) as usize;
+        let text_len = u32::from_le_bytes(unaligned[0x18..0x1C].try_into().unwrap()) as usize;
+        unaligned[0x14..0x18].copy_from_slice(&2u32.to_le_bytes());
+        unaligned[0xC] &= !8;
+        let segment = &mut unaligned[text_at..text_at + text_len];
+        segment.copy_within(2..text_len, 0);
+        segment[text_len - 2..].fill(0);
+        let why = refusal("m", &unaligned).expect("an unaligned .text start is built in");
+        assert!(why.contains("4-byte boundary"), "{why}");
+
+        let ro = |raw: &[u8]| u32::from_le_bytes(raw[0x20..0x24].try_into().unwrap()) as usize;
+        let mut tls = crate::nso::tests::synthetic(1, false);
+        let at = ro(&tls) + (0x188 - 0x100);
+        tls[at..at + 8].copy_from_slice(&1030u64.to_le_bytes());
+        tls[0xC] &= !(8 << 1);
+        let why = refusal("m", &tls).expect("TLSDESC is built in");
+        assert!(why.contains("does not apply") && why.contains("1030"), "{why}");
+
+        let mut far = crate::nso::tests::synthetic(1, false);
+        let at = ro(&far) + (0x180 - 0x100);
+        far[at..at + 8].copy_from_slice(&0x3020u64.to_le_bytes());
+        far[0xC] &= !(8 << 1);
+        let why = refusal("m", &far).expect("a relocation into the next module is built in");
+        assert!(why.contains("outside") && why.contains("0x3020"), "{why}");
+
+        let mut bare = crate::nso::tests::synthetic(1, false);
+        let at = ro(&bare) + (0x1A0 - 0x100);
+        bare[at..at + 8].copy_from_slice(&1026u64.to_le_bytes());
+        bare[0xC] &= !(8 << 1);
+        let why = refusal("m", &bare).expect("a symbol relocation with no symbol is built in");
+        assert!(why.contains("no symbol"), "{why}");
+    }
+
+    #[test]
+    fn a_literal_shaped_like_a_system_call_is_not_one() {
+        // (.text runs from DT_INIT's 0x40 through nops to a bl at 0x60, and from its target 0x70, a ret. svc #0x7f's
+        // bits at 0x74, after that ret, are a literal the ldr w1 at 0x58 reads: nothing runs them)
+        let mut raw = crate::nso::tests::synthetic(1, false);
+        let text = u32::from_le_bytes(raw[0x10..0x14].try_into().unwrap()) as usize;
+        let put = |raw: &mut [u8], at: usize, w: u32| raw[text + at..text + at + 4].copy_from_slice(&w.to_le_bytes());
+        put(&mut raw, 0x74, 0xD400_0001 | 0x7F << 5);
+        put(&mut raw, 0x58, 0x1800_00E1); // ldr w1, 0x74
+        raw[0xC] &= !8;
+        assert_eq!(refusal("m", &raw), None, "a literal after the code's ret leaves the module out");
+        // (the same word where the code branches, from 0x50: a system call it makes)
+        put(&mut raw, 0x50, 0x1400_0009); // b 0x74
+        let why = refusal("m", &raw).expect("a system call the code branches to is built in");
+        assert!(why.contains("0x7f") && why.contains("does not have"), "{why}");
+    }
 }

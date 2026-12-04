@@ -156,4 +156,158 @@ mod tests {
         // a span's own start is kept
         assert!(code_address_refs(&img, &[0x1008..0x1100]).contains(&0x1008));
     }
+
+    fn movz(reg: u32, value: u32) -> u32 {
+        0x5280_0000 | ((value & 0xFFFF) << 5) | reg
+    }
+
+    fn movk(reg: u32, value: u32) -> u32 {
+        0x72A0_0000 | (((value >> 16) & 0xFFFF) << 5) | reg
+    }
+
+    /// `add x16, x16, x<reg>`: the constant added to another register.
+    fn add_to(reg: u32) -> u32 {
+        0x8B00_0000 | (reg << 16) | (16 << 5) | 16
+    }
+
+    /// `blr x16`: the sum called.
+    const BLR: u32 = 0xD63F_0200;
+    /// `br x16`: the sum jumped to.
+    const BR: u32 = 0xD61F_0200;
+
+    #[test]
+    fn a_mod_module_s_added_movz_movk_constant_in_main_is_an_entry() {
+        // main's code is 0x200 bytes; its unwind table has one function, 0x140..0x160. The mod builds offsets the way
+        // the old entries() took them: MOVZ, MOVK lsl 16, then ADD to another register, and calls (BLR) or jumps to
+        // (BR) the sum. 0x108 is in main and 4-aligned, 0x140 that function's start, 0x14C a jump into it; the others
+        // are not taken.
+        let main_base = 0x8000_0000u64;
+        let mod_base = 0x8000_0300u64;
+        let mut mem = vec![0u8; 0x400];
+        let put = |mem: &mut [u8], at: usize, words: &[u32]| {
+            for (i, w) in words.iter().enumerate() {
+                mem[at + 4 * i..at + 4 * i + 4].copy_from_slice(&w.to_le_bytes());
+            }
+        };
+        // (the same shape in main, of an address only main builds: not an entry)
+        put(&mut mem, 0, &[movz(10, 0x11C), movk(10, 0x11C), add_to(10), BLR]);
+        // (main's .eh_frame_hdr at 0x200: version 1, a table of one function, 0x140, whose FDE at 0x240 spans 0x20)
+        put(&mut mem, 0x200, &[0x3B03_1B01, 0, 1, (0x140u32).wrapping_sub(0x200), 0x40]);
+        put(&mut mem, 0x240, &[12, 1, (0x140u32).wrapping_sub(0x248), 0x20]);
+        let nop = 0xD503_201Fu32;
+        let ldr_x0 = 0xF940_0200u32; // ldr x0, [x16]
+        let ldr_x16 = 0xF940_0210u32; // ldr x16, [x16]
+        put(
+            &mut mem,
+            0x300,
+            &[
+                movz(10, 0x108),
+                movk(10, 0x108),
+                add_to(10),
+                BLR,
+                movz(14, 0x104),
+                movk(14, 0x104),
+                nop,
+                movz(12, 0x10A),
+                movk(12, 0x10A),
+                add_to(12),
+                BLR,
+                movz(13, 0x5000),
+                movk(13, 0x5000),
+                add_to(13),
+                BLR,
+                movz(9, 0x110),
+                movk(9, 0x110),
+                movz(9, 1),
+                add_to(9),
+                BLR,
+                movz(8, 0x114),
+                movk(8, 0x114),
+                nop,
+                nop,
+                nop,
+                nop,
+                add_to(8),
+                BLR,
+                movz(7, 0x118),
+                movk(7, 0x118),
+                add_to(7),
+                ldr_x0,
+                movz(6, 0x120),
+                movk(6, 0x120),
+                add_to(6),
+                ldr_x16,
+                BLR,
+                movz(5, 0x124),
+                movk(5, 0x124),
+                add_to(5),
+                nop,
+                nop,
+                nop,
+                nop,
+                nop,
+                nop,
+                nop,
+                nop,
+                BLR,
+                movz(4, 0x148),
+                movk(4, 0x148),
+                add_to(4),
+                BLR,
+                movz(3, 0x140),
+                movk(3, 0x140),
+                add_to(3),
+                nop,
+                BLR,
+                movz(2, 0x14C),
+                movk(2, 0x14C),
+                add_to(2),
+                BR,
+            ],
+        );
+        let module = |name: &str, base: u64, size: u64, text: u64| image::Module {
+            name: name.into(),
+            base,
+            size,
+            build_id: String::new(),
+            segments: vec![image::Segment { name: ".text".into(), addr: base, size: text }],
+        };
+        let img = image::Image::new(
+            main_base,
+            mem,
+            vec![module("main", main_base, 0x300, 0x200), module("mod0.subsdk0", mod_base, 0x100, 0x100)],
+        )
+        .unwrap();
+        let info = |name: &str, base: u64, text: std::ops::Range<u64>| ModuleInfo {
+            name: name.into(),
+            base,
+            size: text.end - base,
+            text,
+            init_fini: Vec::new(),
+            symbols: Vec::new(),
+            relocs: Vec::new(),
+            init_array: Vec::new(),
+            eh_frame_hdr: 0..0,
+            eh_funcs: Vec::new(),
+        };
+        let main = ModuleInfo {
+            size: 0x300,
+            eh_frame_hdr: 0x200..0x214,
+            ..info("main", main_base, main_base..main_base + 0x200)
+        };
+        let found = candidates(&img, &[main, info("mod0.subsdk0", mod_base, mod_base..mod_base + 0x100)]);
+        assert!(found.contains(&(main_base + 0x108)), "the offset it adds and calls is not an entry");
+        assert!(!found.contains(&(main_base + 0x104)), "a constant it only builds");
+        assert!(!found.contains(&(main_base + 0x10A)), "not 4-aligned");
+        assert!(!found.contains(&(main_base + 0x5000)), "outside main's code");
+        assert!(!found.contains(&(main_base + 0x110)), "the register is set again before the add");
+        assert!(!found.contains(&(main_base + 0x114)), "the add is more than four instructions later");
+        assert!(!found.contains(&(main_base + 0x11C)), "main's own constant is not scanned");
+        assert!(!found.contains(&(main_base + 0x118)), "an offset added to a pointer and read through is no call");
+        assert!(!found.contains(&(main_base + 0x120)), "the sum is loaded from before the call: not the address");
+        assert!(!found.contains(&(main_base + 0x124)), "the call is more than eight instructions after the add");
+        assert!(!found.contains(&(main_base + 0x148)), "a call strictly inside a function main's unwind table has");
+        assert!(found.contains(&(main_base + 0x140)), "a call of that function's start");
+        assert!(found.contains(&(main_base + 0x14C)), "a jump back into that function (after a patch's stub)");
+    }
 }

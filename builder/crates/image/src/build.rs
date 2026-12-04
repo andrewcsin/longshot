@@ -546,4 +546,66 @@ mod tests {
         assert_eq!(c_ident("_ZN2nn2os4Wait"), "imp__ZN2nn2os4Wait");
         assert_eq!(c_ident("a.b$c"), "imp_a_b_c");
     }
+
+    /// Symbol 2 (`imp`) defined, so the module imports nothing the game must provide.
+    fn defines_imp(raw: &mut [u8]) {
+        raw[0x236..0x238].copy_from_slice(&1u16.to_le_bytes());
+    }
+
+    #[test]
+    fn a_mod_module_the_image_cannot_place_is_left_out_and_the_build_finishes() {
+        let d = std::env::temp_dir().join(format!("image-mod-leave-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let exefs = d.join("a").join("exefs");
+        std::fs::create_dir_all(&exefs).unwrap();
+        let mut good = synthetic();
+        defines_imp(&mut good);
+        let mut unknown = synthetic();
+        unknown[0x288..0x290].copy_from_slice(&999u64.to_le_bytes());
+        let mut outside = synthetic();
+        outside[0x280..0x288].copy_from_slice(&0x0070_0000u64.to_le_bytes());
+        let mut no_sym = synthetic();
+        no_sym[0x2D0..0x2D8].copy_from_slice(&1026u64.to_le_bytes());
+        let mut good2 = synthetic();
+        defines_imp(&mut good2);
+        std::fs::write(exefs.join("subsdk0"), &good).unwrap();
+        std::fs::write(exefs.join("subsdk1"), &unknown).unwrap();
+        std::fs::write(exefs.join("subsdk2"), &outside).unwrap();
+        std::fs::write(exefs.join("subsdk3"), &no_sym).unwrap();
+        std::fs::write(exefs.join("subsdk9"), &good2).unwrap();
+        let files = game_files::modules::collect(&[("a".into(), d.join("a"), true)], &mut |_| {});
+        let note = |file: &str| files.iter().find(|f| f.file == file).unwrap();
+        assert!(!note("subsdk1").built, "unknown relocation built in: {}", note("subsdk1").note);
+        assert!(
+            note("subsdk1").note.contains("does not apply") && note("subsdk1").note.contains("999"),
+            "{}",
+            note("subsdk1").note
+        );
+        assert!(!note("subsdk2").built && note("subsdk2").note.contains("outside"), "{}", note("subsdk2").note);
+        assert!(!note("subsdk3").built && note("subsdk3").note.contains("no symbol"), "{}", note("subsdk3").note);
+        assert!(note("subsdk0").built && note("subsdk9").built);
+        let mut modules = vec![Nso::parse("main".into(), &synthetic()).unwrap()];
+        modules.extend(game_files::modules::load(&files).unwrap());
+        let patch = game_files::patches::PatchFile {
+            mod_name: "a".into(),
+            file: "E0.ips".into(),
+            hash: "0".into(),
+            kind: game_files::patches::Kind::Data,
+            note: String::new(),
+            on: true,
+            writes: vec![(0x40, 0xAB)],
+            switch: None,
+        };
+        let img = Image::build(modules, &[patch], &Options::default()).expect("one bad module stops the build");
+        assert_eq!(img.mem[0x40], 0xAB, "main's patch is built in");
+        let names: Vec<&str> = img.modules.iter().map(|m| m.nso.name.as_str()).collect();
+        assert!(
+            names.contains(&"main") && names.contains(&"mod0.subsdk0") && names.contains(&"mod1.subsdk9"),
+            "{names:?}"
+        );
+        assert!(names.iter().all(|n| !n.contains("subsdk1") && !n.contains("subsdk2") && !n.contains("subsdk3")));
+        let list = game_files::modules::list_text(&files);
+        assert!(list.contains("subsdk1\t") && list.contains("\tleft\t") && list.contains("\tbuilt\t"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }

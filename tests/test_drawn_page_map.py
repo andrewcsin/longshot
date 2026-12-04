@@ -93,7 +93,10 @@ struct Texture {   // (the fields the code cut out uses, as gpu/vk/vk_texture.h 
     uint64_t first_seen = 0, pool_key = 0, last_value = 0;
     PackImage* pack = nullptr;
 };
-struct nvn_tex { uint64_t gpu = 0; bool output_preview = false; struct { uint64_t size = 0; } L; };
+struct nvn_texlayout { uint64_t size = 0; };
+struct nvn_tex { uint64_t gpu = 0; bool output_preview = false; nvn_texlayout L; struct { uint64_t size = 0; } d; };
+// (record_bounds.h's: the layout from the description; here the description is the size itself)
+inline bool tex_layout_of(const decltype(nvn_tex::d)& d, nvn_texlayout& L) { L.size = d.size; return true; }
 struct TextureKey {
     uint64_t gpu;
     uint32_t id;

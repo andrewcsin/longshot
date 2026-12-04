@@ -10165,12 +10165,12 @@ __declspec(dllexport)
 #else
 __attribute__((visibility("default")))
 #endif
-int mkwvk_marks_mirror(void* written_back, void* followed, void* texture_written, uint64_t bytes) {
+int mkwvk_marks_mirror(void* written_back, void* followed, void* texture_marks, uint64_t bytes) {
     using namespace mkwvk;
-    if (!written_back || !followed || !texture_written || bytes < memory_marks_mirror_bytes() ||
+    if (!written_back || !followed || !texture_marks || bytes < memory_marks_mirror_bytes() ||
         bytes < texture_marks_mirror_bytes())
         return 0;
     memory_marks_mirror(written_back, followed);
-    texture_marks_mirror(texture_written);
+    texture_marks_mirror(texture_marks);
     return invalidate_quick_local_ok() && memory_note_by_marks();
 }

@@ -531,6 +531,11 @@ struct DevicePolicy {
     // A discrete card: its buffer pools get a copy in VRAM, as it reads the game's memory over PCIe (110 ms of GPU time a
     // frame on a 3090 Ti in TOTK; an RX 580 28 to 54% faster). buffer_mirrors. Read (vk_memory.cpp mirror_on)
     bool mirrors = false;
+    // A discrete card whose PCIe link the start's probe measured under RX_VK_SLOW_LINK_GBPS (9 GB/s) host to device: a
+    // laptop's x8, a x4 slot, an eGPU, where the mirrors' syncs and write-backs cost the most. Off on every PC here: it is
+    // measured once the device is made (vk_pcie_link.cpp pcie_link_probe, which sets it and logs "vk: pcie link:"), and
+    // RX_VK_SLOW_LINK=1 or 0 forces it. No site reads it yet (step 7)
+    bool slow_link = false;
     // Imports by chunks of 4 MB with mirrors (a mirror is its import's whole range), 16 without. RX_VK_IMPORT_CHUNK_MB.
     // Site (vk_memory.cpp import_chunk), step 7
     uint32_t import_chunk_mb = 16;
@@ -1045,6 +1050,7 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
     {
         PolicyLine l("can and measured:");
         l.flag("mirrors", p.mirrors, p.set(Sw::mirrors));
+        l.flag("slow_link", p.slow_link);
         l.add(" import_chunk=%u MB", (unsigned)p.import_chunk_mb);
         l.flag("ub_snapshot", p.ub_snapshot, p.set(Sw::ub_snapshot));
         l.flag("split_ub_flush", p.split_ub_flush, p.set(Sw::split_ub_flush));

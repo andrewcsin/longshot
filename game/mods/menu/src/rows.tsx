@@ -1,7 +1,7 @@
 // A page's rows, each drawn as the game declares it (longshot/settings-host), from the store's rows
 // (longshot/settings-host/store): a line reads its own row (useRow) and is drawn again only when that row changes.
 
-import { Text, memo, useMemo } from "longshot/ui";
+import { Text, memo, styles, useMemo } from "longshot/ui";
 import type { StyleRef, UiNode } from "longshot/ui";
 import { Button, Checkbox, Checklist, Choice, Column, Field, Keybind, Link, Note, PickList, Progress, Row, Section, Slider,
   TextInput } from "longshot/ui/kit";
@@ -10,8 +10,8 @@ import * as host from "longshot/settings-host";
 import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
 import { keptRow, useDecls, useRow, useRows, useStatus, useStatusOf } from "longshot/settings-host/store";
 import { t } from "longshot/i18n";
-import { BIND, CHOICES, FIXED_RESOLUTION_DEFAULT, RECORDING_ROWS, UPSCALER, askingOf, bindValue, countPageOf, helpOf,
-  isFullScaleUpscaler, micTexts, nativeUpscalerOf, ownedOf, pageKeys, pageLines, pickPage, resolutionChoices,
+import { BIND, CHOICES, FIXED_RESOLUTION_DEFAULT, RECORDING_ROWS, UPSCALER, askingOf, bindValue, countPageOf, fitHelp,
+  helpOf, isFullScaleUpscaler, micTexts, nativeUpscalerOf, ownedOf, pageKeys, pageLines, pickPage, resolutionChoices,
   resolutionStopValues, rowState, shownOrder, snapRenderResolution, swapOf, upscalerEngine, upscalerEngines,
   upscalerLabels, valueKeyOf, valuesOf } from "./view.ts";
 import { lay, set, settle, st, textsOf, withNote } from "./shared.ts";
@@ -418,7 +418,7 @@ function MicLine({ d }: { d: SettingsHostDecl }) {
 /** The empty Play recording page's line: none yet, and a press records one (Record input's press). */
 function NoRecordings({ d }: { d: SettingsHostDecl }) {
   return (
-    <Button variant="secondary" label={d.label} focusKey={d.key} help={d.help || undefined}
+    <Button variant="secondary" label={d.label} focusKey={d.key} help={fitHelp(d.help, []) || undefined}
       onPress={() => settle("record_input", host.press("record_input"))}>
       <Text>{d.label}</Text>
       <Text style={st.muted}>{t("Record one")}</Text>
@@ -434,6 +434,9 @@ function RowLineOf({ d, go, bind, hasDlss, focus }: { d: SettingsHostDecl; go: G
 }
 const RowLine = memo(RowLineOf);
 
+// (a heading's own room over it parts it from the rows before: a page that starts with one has none to part)
+const own = styles({ firstSection: { margin: { top: "$space.1" } } });
+
 /** A page's rows, its headings made sections; a section with no row shown is left out. Laid out again only when
  *  `layout` (what of the rows is shown: the menu's useRows) or the microphone test changed; each line reads its own
  *  row. */
@@ -446,7 +449,8 @@ function PageRowsOf({ decls, page, go, bind, target }: { decls: readonly Setting
   const flush = () => {
     if (section?.length) {
       out.push(
-        <Section key={`@section:${title}`} id={`${page}:${title}`} title={title} reveal={wanted}>{section}</Section>);
+        <Section key={`@section:${title}`} id={`${page}:${title}`} title={title} reveal={wanted}
+          style={out.length === 0 ? own.firstSection : undefined}>{section}</Section>);
     }
     section = null;
     wanted = false;

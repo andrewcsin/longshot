@@ -229,7 +229,7 @@ pub fn tab_json(s: &TabSnapshot, builder: bool, safe_start: u8, sandbox: &str, c
         "mods": s.rows.iter().map(row_json).collect::<Vec<_>>(),
         "changed": s.changed, "rebuild": s.rebuild, "listBad": s.list_bad, "unsaved": s.unsaved,
         "builder": builder, "safeStart": safe_start, "sandbox": sandbox,
-        "reload": { "paths": s.reload.paths, "busy": s.reload.busy, "why": s.reload.why },
+        "reload": { "paths": s.reload.paths, "busy": s.reload.busy, "why": s.reload.why, "later": s.reload.later },
         "keybinds": keybinds, "commands": commands, "hud": hud, "hudPlaces": places,
         "cheats": cheats.iter().enumerate().map(|(i, c)| cheat_json(i, c)).collect::<Vec<_>>(),
         "prompt": prompt,
@@ -327,6 +327,7 @@ fn edit_of(snap: &TabSnapshot, op: &str, a: &J) -> ApiResult<Option<Edit>> {
     };
     Ok(Some(match op {
         "move" => Edit::Move { id: known(&text_field(a, "id", op)?)?, up: bool_field(a, "up", op)? },
+        "moveTo" => Edit::MoveTo { id: known(&text_field(a, "id", op)?)?, to: known(&text_field(a, "to", op)?)? },
         "accept" => Edit::Accept { id: known(&text_field(a, "id", op)?)? },
         "restart" => Edit::Restart { id: known(&text_field(a, "id", op)?)? },
         "setting" => {
@@ -685,6 +686,10 @@ mod tests {
         };
         let e = edit_of(&snap, "move", &json!({ "id": "local/a", "up": true })).expect("ok");
         assert_eq!(e, Some(Edit::Move { id: "local/a".into(), up: true }));
+        let e = edit_of(&snap, "moveTo", &json!({ "id": "local/a", "to": "local/a" })).expect("ok");
+        assert_eq!(e, Some(Edit::MoveTo { id: "local/a".into(), to: "local/a".into() }));
+        let e = edit_of(&snap, "moveTo", &json!({ "id": "local/a", "to": "local/b" })).expect_err("unknown");
+        assert_eq!(e.fields[0].as_deref(), Some("unknown_mod"));
         let e = edit_of(&snap, "accept", &json!({ "id": "local/b" })).expect_err("unknown");
         assert_eq!(e.fields[0].as_deref(), Some("unknown_mod"));
         let e = edit_of(&snap, "fly", &json!({})).expect_err("no such op");

@@ -572,6 +572,17 @@ static int write_pages(rp_wr *out, int64_t n, uint32_t *pages) {
     if (pages && rp_g_host->free_pages) rp_g_host->free_pages(pages);
     return out->bad ? RP_E_TOO_BIG : 0;
 }
+/* The game's scans of its written pages, its own before a submit (precollect) and those asked (collect_written_in), one at
+   a time: a page one takes, the other cannot, and the pages precollect took reach the renderer in the order taken */
+#ifdef _WIN32
+static SRWLOCK scan_lock = SRWLOCK_INIT;
+#define SCAN_LOCK() AcquireSRWLockExclusive(&scan_lock)
+#define SCAN_UNLOCK() ReleaseSRWLockExclusive(&scan_lock)
+#else
+static pthread_mutex_t scan_lock = PTHREAD_MUTEX_INITIALIZER;
+#define SCAN_LOCK() pthread_mutex_lock(&scan_lock)
+#define SCAN_UNLOCK() pthread_mutex_unlock(&scan_lock)
+#endif
 int rpd_collect_written(void *user, rp_rd *in, rp_wr *out, int run) {
     (void)user;
     if (rp_rd_done(in)) return RP_E_CHECK;
@@ -589,9 +600,11 @@ int rpd_collect_written_in(void *user, rp_rd *in, rp_wr *out, int run) {
     if (n > (1u << 20) || rp_rd_done(in)) return RP_E_CHECK;
     if (!run) return 0;
     if (!rp_g_host->collect_written_in) return RP_E_OP;
+    SCAN_LOCK();
     marks_drain();
     uint32_t *pages = NULL;
     const int64_t k = rp_g_host->collect_written_in((const uint64_t(*)[2])ranges, (int)n, &pages);
+    SCAN_UNLOCK();
     return write_pages(out, k, pages);
 }
 int rpd_romfs_read(void *user, rp_rd *in, rp_wr *out, int run) {
@@ -832,7 +845,55 @@ void rpw_nvn_present(const nvn_tex *t, const int crop[4]) {
 }
 
 /* nvn_submit, nvn_submit_q, the game side: the recordings as arena offsets (rp_rec_copy.h; the renderer's side is below) */
+/* Before a submit: the captured ranges the renderer last asked for (rp_state cap_ranges) scanned here and the pages sent
+   with the submit (RP_OP_PAGES, one-way, carried on the submit's own message), so its capture asks nothing back. Unsure
+   (the renderer then asks as well) when a collection of the renderer's ran meanwhile, which may have taken a page of
+   them and not yet marked it again (rp_state collect_seq) */
+static void precollect(void) {
+    if (!g_state || !rp_g_host->collect_written_in) return;
+    uint64_t r[RP_CAP_RANGES][2], gen = 0, n = 0;
+    int got = 0;
+    for (int i = 0; i < SEQ_TRIES && !got; i++) {
+        const uint64_t s1 = __atomic_load_n(&g_state->cap_seq, __ATOMIC_ACQUIRE);
+        if (!s1) return;   /* (none asked yet) */
+        if (s1 & 1) {
+            seq_pause();
+            continue;
+        }
+        n = __atomic_load_n(&g_state->cap_n, __ATOMIC_RELAXED);
+        gen = __atomic_load_n(&g_state->cap_gen, __ATOMIC_RELAXED);
+        if (n > RP_CAP_RANGES) return;
+        for (uint64_t k = 0; k < n; k++)
+            r[k][0] = __atomic_load_n(&g_state->cap_ranges[k][0], __ATOMIC_RELAXED),
+            r[k][1] = __atomic_load_n(&g_state->cap_ranges[k][1], __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        got = __atomic_load_n(&g_state->cap_seq, __ATOMIC_RELAXED) == s1;
+    }
+    if (!got || !n) return;
+    SCAN_LOCK();
+    const uint64_t c1 = __atomic_load_n(&g_state->collect_seq, __ATOMIC_ACQUIRE);
+    if (c1 & 1) {   /* (a collection running: the capture asks, as in one process, under its lock) */
+        SCAN_UNLOCK();
+        return;
+    }
+    marks_drain();
+    uint32_t *pages = NULL;
+    int64_t k = rp_g_host->collect_written_in((const uint64_t(*)[2])r, (int)n, &pages);
+    if (k < 0 || (uint64_t)k > PAGES_MAX) k = 0;
+    const uint64_t c2 = __atomic_load_n(&g_state->collect_seq, __ATOMIC_ACQUIRE);
+    rp_wr w;
+    rp_wr_init(&w);
+    rp_wr_u64(&w, gen);
+    rp_wr_u64(&w, c2 != c1);
+    rp_wr_u64(&w, (uint64_t)k);
+    rp_wr_bytes(&w, pages ? (const void *)pages : (const void *)"", pages ? (uint64_t)k * 4 : 0);
+    if (pages && rp_g_host->free_pages) rp_g_host->free_pages(pages);
+    rpx_post(RP_OP_PAGES, &w);   /* (inside the lock: the pages reach the renderer in the order they were taken) */
+    rp_wr_free(&w);
+    SCAN_UNLOCK();
+}
 static void submit_call(uint32_t op, const char *what, const uint64_t *handles, int n, uint64_t queue) {
+    precollect();
     rp_game_before_call();
     rp_wr w;
     rp_wr_init(&w);
@@ -946,6 +1007,13 @@ void rpr_free_pages(uint32_t *pages) { free(pages); }
 /* mark_written: the pages into the state page's ring, which the game takes before it collects (no call); a ring full
    sends the rest by call */
 void rpr_mark_written(const uint32_t *pages, int64_t n) {
+    if (!pages && !n) {   /* (vk_memory.cpp memory_collect_written: its marks all set again) */
+        if (r_state) {
+            const uint64_t s = __atomic_load_n(&r_state->collect_seq, __ATOMIC_RELAXED);
+            if (s & 1) __atomic_store_n(&r_state->collect_seq, s + 1, __ATOMIC_RELEASE);
+        }
+        return;
+    }
     int64_t i = 0;
     for (; r_state && i < n; i++) {
         uint64_t h = __atomic_load_n(&r_state->mark_head, __ATOMIC_RELAXED);
@@ -1158,7 +1226,7 @@ static int64_t read_pages(rp_rd *a, uint32_t **pages) {
     *pages = copy;
     return (int64_t)n;
 }
-int64_t rpr_collect_written(uint32_t **pages) {
+static int64_t ask_collect_written(uint32_t **pages) {
     rp_wr w;
     rp_wr_init(&w);
     rp_rd a;
@@ -1171,7 +1239,7 @@ int64_t rpr_collect_written(uint32_t **pages) {
     }
     return read_pages(&a, pages);
 }
-int64_t rpr_collect_written_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) {
+static int64_t ask_collect_written_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) {
     rp_wr w;
     rp_wr_init(&w);
     rp_wr_u64(&w, n > 0 ? (uint64_t)n : 0);
@@ -1186,6 +1254,118 @@ int64_t rpr_collect_written_in(const uint64_t (*ranges)[2], int n, uint32_t **pa
     }
     return read_pages(&a, pages);
 }
+/* ---- the pages the game took before a submit (RP_OP_PAGES): kept for that submit's capture ---- */
+#ifdef _WIN32
+static SRWLOCK pg_lock = SRWLOCK_INIT;
+#define PG_LOCK() AcquireSRWLockExclusive(&pg_lock)
+#define PG_UNLOCK() ReleaseSRWLockExclusive(&pg_lock)
+#else
+static pthread_mutex_t pg_lock = PTHREAD_MUTEX_INITIALIZER;
+#define PG_LOCK() pthread_mutex_lock(&pg_lock)
+#define PG_UNLOCK() pthread_mutex_unlock(&pg_lock)
+#endif
+typedef struct { uint32_t *p; uint64_t n, cap; } pg_list;
+static pg_list pg_kept, pg_left;   /* (the newest submit's pages, for its capture; any not taken by a capture) */
+static uint64_t pg_gen;            /* (the kept pages' ranges' generation) */
+static int pg_has, pg_unsure;
+static uint64_t cap_published[RP_CAP_RANGES][2], cap_published_n;   /* (the publisher's copy: cap_ranges) */
+static int pg_add(pg_list *l, const uint32_t *p, uint64_t n) {
+    if (!n) return 1;
+    if (l->n + n > l->cap) {
+        const uint64_t cap = (l->n + n) * 2;
+        if (cap > PAGES_MAX) return 0;
+        uint32_t *q = (uint32_t *)realloc(l->p, (size_t)cap * 4);
+        if (!q) return 0;
+        l->p = q, l->cap = cap;
+    }
+    memcpy(l->p + l->n, p, (size_t)n * 4);
+    l->n += n;
+    return 1;
+}
+int rpd_pages(void *user, rp_rd *in, rp_wr *out, int run) {
+    (void)user, (void)out;
+    const uint64_t gen = rp_rd_u64(in), unsure = rp_rd_u64(in), n = rp_rd_u64(in);
+    const void *p = rp_rd_exact(in, rpb_mul(n, 4));
+    if (n > PAGES_MAX || (n && !p) || unsure > 1 || rp_rd_done(in)) return RP_E_CHECK;
+    if (!run) return 0;
+    const uint64_t limit = r_words[INIT_GUEST_SIZE] >> 12;
+    PG_LOCK();
+    if (pg_has) pg_add(&pg_left, pg_kept.p, pg_kept.n);   /* (a submit whose capture did not ask: for the collection) */
+    pg_kept.n = 0;
+    const uint32_t *q = (const uint32_t *)p;
+    for (uint64_t i = 0; i < n; i++)
+        if (q[i] < limit) pg_add(&pg_kept, q + i, 1);   /* (a page outside the window: refused) */
+    pg_gen = gen, pg_unsure = (int)unsure, pg_has = 1;
+    PG_UNLOCK();
+    return 0;
+}
+/* the published ranges set to these, when they differ (the next submit's scan reads them) */
+static void cap_publish(const uint64_t (*ranges)[2], int n) {
+    if (!r_state) return;
+    if (n < 0 || (uint64_t)n > RP_CAP_RANGES) n = 0;   /* (too many: none published, the capture asks) */
+    if ((uint64_t)n == cap_published_n && !memcmp(cap_published, ranges, (size_t)n * 16)) return;
+    const uint64_t s = __atomic_load_n(&r_state->cap_seq, __ATOMIC_RELAXED);
+    __atomic_store_n(&r_state->cap_seq, s | 1, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    for (int k = 0; k < n; k++)
+        __atomic_store_n(&r_state->cap_ranges[k][0], ranges[k][0], __ATOMIC_RELAXED),
+        __atomic_store_n(&r_state->cap_ranges[k][1], ranges[k][1], __ATOMIC_RELAXED);
+    __atomic_store_n(&r_state->cap_n, (uint64_t)n, __ATOMIC_RELAXED);
+    __atomic_store_n(&r_state->cap_gen, __atomic_load_n(&r_state->cap_gen, __ATOMIC_RELAXED) + 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&r_state->cap_seq, (s | 1) + 1, __ATOMIC_RELEASE);
+    memcpy(cap_published, ranges, (size_t)n * 16), cap_published_n = (uint64_t)n;
+}
+static int64_t pg_out(pg_list *l, uint32_t **pages) {
+    *pages = l->p ? l->p : (uint32_t *)malloc(4);
+    const int64_t n = (int64_t)l->n;
+    l->p = NULL, l->n = l->cap = 0;
+    return n;
+}
+/* (a submit's capture, the collection's lock held) its pages from the game's scan before the submit when they are for
+   these very ranges, sure; else asked, with any it sent besides */
+int64_t rpr_collect_written_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) {
+    PG_LOCK();
+    const int same = r_state && n > 0 && (uint64_t)n == cap_published_n &&
+                     !memcmp(cap_published, ranges, (size_t)n * 16) &&
+                     pg_gen == __atomic_load_n(&r_state->cap_gen, __ATOMIC_RELAXED);
+    pg_list mine = {0, 0, 0};
+    int sure = 0;
+    if (pg_has && same) {
+        mine = pg_kept, sure = !pg_unsure;
+        pg_kept = (pg_list){0, 0, 0}, pg_has = 0;
+    }
+    PG_UNLOCK();
+    if (!sure) {
+        uint32_t *asked = NULL;
+        const int64_t k = ask_collect_written_in(ranges, n, &asked);
+        if (k > 0 && asked) pg_add(&mine, asked, (uint64_t)k);
+        free(asked);
+        cap_publish(ranges, n);
+    }
+    return pg_out(&mine, pages);
+}
+/* (the collection: its lock held from here until mark_written(NULL, 0)) asked, with the pages a submit sent that no
+   capture took */
+int64_t rpr_collect_written(uint32_t **pages) {
+    if (r_state) {
+        const uint64_t s = __atomic_load_n(&r_state->collect_seq, __ATOMIC_RELAXED);
+        if (!(s & 1)) __atomic_store_n(&r_state->collect_seq, s + 1, __ATOMIC_SEQ_CST);
+    }
+    uint32_t *asked = NULL;
+    const int64_t k = ask_collect_written(&asked);
+    PG_LOCK();
+    pg_list mine = pg_left;
+    pg_left = (pg_list){0, 0, 0};
+    PG_UNLOCK();
+    if (!mine.n) {
+        *pages = asked;
+        return k;
+    }
+    if (k > 0 && asked) pg_add(&mine, asked, (uint64_t)k);
+    free(asked);
+    return pg_out(&mine, pages);
+}
+
 /* The renderer's process reads no file the game hands it (the plan's section 9, fonts): what romfs_read brings it are the
    game's menu fonts, which vk_paint.cpp and vk_ui.cpp unpack (zstd, SARC) and parse (stb_truetype) in this process. They
    come from the builder instead, which reads them from its own index of the .nup and passes them with the start message

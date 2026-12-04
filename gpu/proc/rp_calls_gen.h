@@ -20,6 +20,7 @@ enum {
     RP_OP_CLOSE_ASKED,
     RP_OP_TEXTURE_DECODE,   /* mkwvk_texture_decode, the game side's upscale recipes' CPU decoder */
     RP_OP_BATCH,            /* the game's one-way calls (crossing A), in their order */
+    RP_OP_PAGES,            /* (one-way) the pages the game took in the captured ranges before a submit */
     RP_OP_START,
     RP_OP_RESIZE,
     RP_OP_DESCRIBE,

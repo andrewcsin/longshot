@@ -5421,6 +5421,7 @@ static int rps_frame_samples(void *u, const rp_msg *in, rp_msg *out) { return rp
 static int rpk_frame_samples(const rp_msg *in) { return rpx_check(in, rpd_frame_samples); }
 /* the one-way calls a batch may hold (RP_OP_BATCH): their decoders */
 const rpx_fn rp_gen_async[RP_OPS] = {
+    [RP_OP_PAGES] = rpd_pages,
     [RP_OP_NVN_REGISTER_TEXTURE] = rpd_nvn_register_texture,
     [RP_OP_NVN_REGISTER_SAMPLER] = rpd_nvn_register_sampler,
     [RP_OP_NVN_TEXTURE_RELEASED] = rpd_nvn_texture_released,

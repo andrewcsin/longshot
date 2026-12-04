@@ -637,7 +637,8 @@ def generate(text):
          " members of MkwVkRenderer, in its order) */",
          "enum {", "    RP_OP_INIT_ = RP_OP_GET,", "    RP_OP_INIT,", "    RP_OP_CLOSE_ASKED,",
          "    RP_OP_TEXTURE_DECODE,   /* mkwvk_texture_decode, the game side's upscale recipes' CPU decoder */",
-         "    RP_OP_BATCH,            /* the game's one-way calls (crossing A), in their order */"]
+         "    RP_OP_BATCH,            /* the game's one-way calls (crossing A), in their order */",
+         "    RP_OP_PAGES,            /* (one-way) the pages the game took in the captured ranges before a submit */"]
     H += ["    %s," % m.op for m in calls]
     H += ["    RP_OPS", "};", "",
           "/* the ops the game serves: the renderer's callbacks (and the completions of the calls that took a function)"
@@ -722,6 +723,7 @@ def generate(text):
             C.append("static int rpk_%s(const rp_msg *in) { return rpx_check(in, rpd_%s); }" % (m.name, m.name))
     C.append("/* the one-way calls a batch may hold (RP_OP_BATCH): their decoders */")
     C.append("const rpx_fn rp_gen_async[RP_OPS] = {")
+    C.append("    [RP_OP_PAGES] = rpd_pages,")
     for m in calls:
         if m.crossing == "A":
             C.append("    [%s] = rpd_%s," % (m.op, m.name))

@@ -86,6 +86,19 @@ function Corner({ c, states, area }: { c: Catalogue; states: State[]; area: stri
 
 let corner: Mounted | null = null;
 let cornerArea = "";
+/** The Progress window is open: HUD roots are drawn under the windows and its card is the menu's, 90% opaque, so the
+ *  panel would show through it; it says the same as the window, so it stays off until the window closes */
+let underWindow = false;
+
+/** The window opened or closed (main.tsx): open, the panel goes at once; closed, the next tick shows it again if it
+ *  is always shown (on entering an area, the next area's) */
+export function cornerUnderWindow(open: boolean): void {
+  underWindow = open;
+  if (open && corner?.isMounted) {
+    corner.unmount();
+    corner = null;
+  }
+}
 
 function showCorner(c: Catalogue, states: State[], area: string, always: boolean): void {
   const el = <Corner c={c} states={states} area={area} />;
@@ -183,7 +196,7 @@ function tick(c: Catalogue): void {
     return;
   const area = hereNow(c);
   // (always shown, it is drawn again only when a line's state changed)
-  if (cornerMode !== CORNER_OFF && inPlay >= CORNER_AFTER && (area !== cornerArea
+  if (cornerMode !== CORNER_OFF && inPlay >= CORNER_AFTER && !underWindow && (area !== cornerArea
     || (cornerMode === CORNER_ALWAYS && (now !== cornerStates || !corner?.isMounted)))) {
     showCorner(c, now, area, cornerMode === CORNER_ALWAYS);
     cornerArea = area;

@@ -19,7 +19,7 @@ import { brokenWhy, catalogueNow, gameName, hereNow, loaded, onCheck, statesNow 
 import { KIND_ICONS, KIND_NAMES, REWARDS, REWARD_NAMES, SHOWS, STORY, cell, conditions, current, groups, kindCount, nextStep,
   parts, text, zones } from "./view";
 import type { Catalogue, Show, State } from "./view";
-import "./companions";
+import { cornerUnderWindow } from "./companions";
 
 /** Seconds between two reads of the game while the window is open */
 const READ_EVERY = 0.25;
@@ -401,11 +401,15 @@ let win: Mounted | null = null;
 function closeWindow(): void {
   win?.unmount();
   win = null;
+  cornerUnderWindow(false);
 }
 export function toggleWindow(): void {
   if (win)
     closeWindow();
-  else
+  else {
+    // (the corner panel off first: it would show through the window's card)
+    cornerUnderWindow(true);
     win = mount(<Progress onClose={closeWindow} />, { open: true, focus: true });
+  }
 }
 action("progress_open").pressed.on(toggleWindow);

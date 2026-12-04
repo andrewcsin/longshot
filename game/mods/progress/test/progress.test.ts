@@ -272,6 +272,25 @@ export default {
     assert.ok(game.ui.text().includes("Cliff Chest"), "and comes back with it cleared");
   },
 
+  // (HUD roots are drawn under the windows and the window's card is 90% opaque: the panel showed through it)
+  "the corner panel always shown goes while the window is open, and comes back once it closes": async (game, assert) => {
+    game.enterMap("GerudoValley");
+    game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
+    game.setSetting("progress_corner", 2);
+    await game.frames(300);
+    const corner = (): boolean => game.ui.tree().some((r) => r.surface === "hud");
+    assert.ok(corner(), "the corner panel shown in play");
+    await pressKey(game);
+    assert.ok(game.ui.window(TITLE)?.open, "the window is open");
+    assert.ok(!corner(), "no corner panel under the window");
+    await game.frames(120);
+    assert.ok(!corner(), "nor after the panel's next ticks");
+    await pressKey(game);
+    assert.ok(!game.ui.window(TITLE)?.open, "the window is closed");
+    await game.frames(90);
+    assert.ok(corner(), "the panel back once the window is closed");
+  },
+
   // (a callback past 5 ms ends its every() for good: in play, the panel and the marks stopped for the session)
   "in play, the corner panel always shown and the marks on, a second's work stays far under a callback's 5 ms": async (game, assert) => {
     game.enterMap("GerudoValley");

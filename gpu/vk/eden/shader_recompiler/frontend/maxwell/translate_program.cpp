@@ -499,6 +499,15 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
         const u32 threads{program.stage == Stage::Task ? init & 0x3f : (shader_b >> 20) & 0x3f};
         program.workgroup_size = {(std::max)(threads, 1U), 1, 1};
         if (program.stage == Stage::Mesh) {
+            // (longshot) a mesh program outputs at least one vertex and primitive and at most Vulkan's least limits
+            // (maxMeshOutputVertices and maxMeshOutputPrimitives are at least 256): 0 made OutputVertices or
+            // OutputPrimitivesEXT 0 and arrays of length 0, a module the driver must not be handed (tests/test_shader_fuzz.py)
+            if (program.mesh.max_vertices == 0 || program.mesh.max_primitives == 0) {
+                throw NotImplementedException("A mesh program with no vertices or primitives (SET_MESH_SHADER_A {:#010x})",
+                                              shader_a);
+            }
+            program.mesh.max_vertices = (std::min)(program.mesh.max_vertices, 256U);
+            program.mesh.max_primitives = (std::min)(program.mesh.max_primitives, 256U);
             if (program.mesh.topology != 4 && program.mesh.topology != 1 &&
                 program.mesh.topology != 0) {   // (GL's numbers: 0 points, 1 lines, 4 triangles)
                 throw NotImplementedException("Mesh output topology {} (SET_MESH_SHADER_A {:#010x})",

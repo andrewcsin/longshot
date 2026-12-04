@@ -163,6 +163,7 @@ static std::unordered_map<const Texture*, uint64_t> remade;
 static std::set<const Texture*> destroyed, written;
 static void destroy_later(Texture& t, uint64_t) { destroyed.insert(&t); }
 static void forget_gpu(Texture*) {}
+static void keep_store(Texture&, VkCommandBuffer&) {}   // (an evicted BC image kept in system memory: tests/test_bc_keep.py)
 static std::map<uint64_t, std::unique_ptr<Texture>> textures;
 // (vk_texture.cpp's list of the rendered textures and what takes a texture out of it before the table lets it go)
 static std::vector<Texture*> rendered_targets;

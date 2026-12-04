@@ -1,0 +1,50 @@
+"""Compile and run the rules of the BC images kept in system memory (gpu/vk/bc_keep.h: the cap, the bytes, the kept copies;
+no game/GPU), and check that vk_texture.cpp still keeps an evicted one before its end and takes it back at a first upload."""
+import argparse
+import subprocess
+import tempfile
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from srccut import block
+
+RUN_ALL_ARGS = ["--cxx", "g++"]
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def check_source():
+    src = (ROOT / "gpu/vk/vk_texture.cpp").read_text(encoding="utf-8")
+    for needle in ('#include "bc_keep.h"',
+                   "if (!dirty && !tex.uploaded && keep_take(tex)) return up_route = UP_ASTC, true;",
+                   "vkCmdCopyImageToBuffer(cmd, t.image, VK_IMAGE_LAYOUT_GENERAL, k.buffer",
+                   "t.last_value = std::max(t.last_value, rec_value);",
+                   "vkCmdCopyBufferToImage(cmd, k.buffer, tex.image, VK_IMAGE_LAYOUT_GENERAL",
+                   "found->value = std::max(found->value, rec_value);",
+                   "keep_frame(completed);"):
+        if needle not in src:
+            raise SystemExit("vk_texture.cpp no longer has: " + needle)
+    shape = block(src, "bool keep_shape(const Texture& t) {")
+    for needle in ("t.blocks_hash", "!t.gpu_written", "t.bc"):
+        if needle not in shape:
+            raise SystemExit("keep_shape no longer checks " + needle)
+    evict = src[src.index("keep_store(*tex, keep_cmd);"):]
+    if evict.index("keep_store(*tex, keep_cmd);") > evict.index("destroy_later(*tex, completed);"):
+        raise SystemExit("an evicted texture's BC image is no longer kept before its end")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cxx", default="g++")
+    args = parser.parse_args()
+    check_source()
+    with tempfile.TemporaryDirectory(prefix="bc-keep-") as tmp:
+        exe = Path(tmp) / "bc-keep"
+        subprocess.run([args.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror",
+                        str(ROOT / "tests/test_bc_keep.cpp"), "-o", str(exe)], check=True)
+        subprocess.run([str(exe)], check=True)
+
+
+if __name__ == "__main__":
+    main()

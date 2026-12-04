@@ -70,6 +70,7 @@
 #include "bc_levels.h"
 #include "astc_bc_policy.h"
 #include "astc_reuse.h"
+#include "bc_keep.h"
 #include "texture_pack.h"   // (longshot: texture packs replaced at upload)
 #include "drawn_writeback.h"
 #include "vram_compact.h"
@@ -3156,6 +3157,134 @@ bool reuse_upload(Texture& tex, uint64_t total) {
     return true;
 }
 
+// ---- (longshot) BC images kept in system memory (bc_keep.h): an evicted ASTC texture kept as BC3/BC7 leaves a copy of its
+// image there, and one made again with the same blocks and shape takes it back by a GPU copy, not a decode and an encode ----
+struct KeptBc {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VmaAllocation allocation = nullptr;
+    uint64_t value = 0;   // (the last submission that copies into or out of it: its end waits for it)
+};
+std::mutex keep_mu;
+bc_keep::Kept<KeptBc> kept_bc;   // (keep_mu)
+std::vector<KeptBc> keep_dead;   // (keep_mu: dropped, destroyed once the GPU is past their value)
+std::atomic<int64_t> st_kept{0}, st_kept_bytes{0}, st_kept_taken{0}, st_kept_taken_bytes{0}, st_kept_missed{0},
+    st_kept_failed{0};
+uint64_t system_ram_bytes();   // (below)
+uint64_t keep_cap() {
+    static const uint64_t cap = [] {
+        const uint64_t c = bc_keep::cap_bytes(getenv("RX_VK_BC_KEEP_MB"),
+                                              dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, system_ram_bytes());
+        if (c) logf("vk: BC images kept in system memory when evicted: %llu MB at most (RX_VK_BC_KEEP_MB)", (unsigned long long)(c >> 20));
+        return c;
+    }();
+    return cap;
+}
+/// Whether `t`'s image is one a copy can stand for: decoded ASTC kept as BC3 or BC7, from its blocks as hashed (a whole upload,
+/// nothing the GPU drew), one plain 2D image
+bool keep_shape(const Texture& t) {
+    return t.astc && t.bc && t.blocks_hash && !t.gpu_written && t.image && !t.sparse && t.type == VK_IMAGE_TYPE_2D &&
+           t.depth == 1 && t.samples == VK_SAMPLE_COUNT_1_BIT &&
+           (t.format == VK_FORMAT_BC3_UNORM_BLOCK || t.format == VK_FORMAT_BC7_UNORM_BLOCK);
+}
+/// Each level's copy, all its layers, one after the other in the buffer; `total`: their bytes
+std::vector<VkBufferImageCopy> keep_regions(const Texture& t, uint64_t& total) {
+    std::vector<VkBufferImageCopy> r(t.levels);
+    total = 0;
+    for (uint32_t l = 0; l < t.levels; l++) {
+        const uint32_t w = std::max(1u, t.width >> l), h = std::max(1u, t.height >> l);
+        r[l] = VkBufferImageCopy{};
+        r[l].bufferOffset = total;
+        r[l].imageSubresource = {t.aspect, l, 0, t.layers};
+        r[l].imageExtent = {w, h, 1};
+        total += bc_keep::level_bytes(w, h, t.layers);
+    }
+    return r;
+}
+/// An evicted texture: its image copied into a buffer in system memory, in this present's uploads (cmd: upload_cmd(), its
+/// barrier recorded by the first), its end waiting for the copy. Nothing when it is not one to keep or already kept
+void keep_store(Texture& t, VkCommandBuffer& cmd) {
+    if (!t.uploaded || !keep_shape(t) || !keep_cap()) return;
+    uint64_t total = 0;
+    const std::vector<VkBufferImageCopy> regions = keep_regions(t, total);
+    const astc_reuse::Shape shape = reuse_shape(t);
+    {
+        std::lock_guard lk(keep_mu);
+        if (!kept_bc.cap_bytes()) kept_bc.set_cap(keep_cap());
+        if (!kept_bc.wanted(t.blocks_hash, shape, total)) return;
+    }
+    KeptBc k;
+    if (!create_buffer_cached(total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, k.buffer,
+                              k.allocation, nullptr, false)) {
+        static int logged;
+        if (logged++ < 8)
+            logf("vk: no system memory for evicted texture #%u's BC image (%llu KB): not kept", t.id, (unsigned long long)(total >> 10));
+        st_kept_failed++;
+        return;
+    }
+    if (!cmd) {
+        cmd = upload_cmd();
+        full_barrier(cmd, "BC image kept: before the copies");
+    }
+    vkCmdCopyImageToBuffer(cmd, t.image, VK_IMAGE_LAYOUT_GENERAL, k.buffer, (uint32_t)regions.size(), regions.data());
+    k.value = rec_value;
+    t.last_value = std::max(t.last_value, rec_value);   // (its image goes once the copy is done)
+    std::vector<KeptBc> dropped;
+    {
+        std::lock_guard lk(keep_mu);
+        kept_bc.put(t.blocks_hash, shape, total, k, dropped);
+        keep_dead.insert(keep_dead.end(), dropped.begin(), dropped.end());
+    }
+    const int64_t n = ++st_kept;
+    st_kept_bytes += (int64_t)total;
+    if (n <= 4 || n % 500 == 0)
+        logf("vk: evicted ASTC texture #%u %#llx %ux%u x%u levels %u: its BC image kept in system memory (%llu KB; %lld so far)",
+             t.id, (unsigned long long)t.gpu, t.width, t.height, t.layers, t.levels, (unsigned long long)(total >> 10),
+             (long long)n);
+}
+/// A new decoded ASTC texture (its first whole upload, hashed): the BC image kept for its blocks and shape copied into it,
+/// true when there was one
+bool keep_take(Texture& tex) {
+    if (!keep_shape(tex)) return false;
+    KeptBc k;
+    {
+        std::lock_guard lk(keep_mu);
+        if (!kept_bc.size()) return false;
+        KeptBc* found = kept_bc.find(tex.blocks_hash, reuse_shape(tex));
+        if (!found) {
+            st_kept_missed++;
+            return false;
+        }
+        found->value = std::max(found->value, rec_value);   // (not destroyed before this submission is done with it)
+        k = *found;
+    }
+    uint64_t total = 0;
+    const std::vector<VkBufferImageCopy> regions = keep_regions(tex, total);
+    VkCommandBuffer cmd = upload_cmd();
+    full_barrier(cmd);
+    vkCmdCopyBufferToImage(cmd, k.buffer, tex.image, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)regions.size(), regions.data());
+    full_barrier(cmd);
+    const int64_t n = ++st_kept_taken;
+    st_kept_taken_bytes += (int64_t)total;
+    if (n <= 8 || n % 500 == 0)
+        logf("vk: ASTC texture #%u %#llx %ux%u x%u levels %u: its BC image taken from system memory, not decoded again "
+             "(%lld so far, %lld MB)", tex.id, (unsigned long long)tex.gpu, tex.width, tex.height, tex.layers, tex.levels,
+             (long long)n, (long long)(st_kept_taken_bytes.load() >> 20));
+    return true;
+}
+/// (each texture_frame) the dropped copies the GPU is done with, destroyed
+void keep_frame(uint64_t completed) {
+    std::vector<KeptBc> done;
+    {
+        std::lock_guard lk(keep_mu);
+        if (keep_dead.empty()) return;
+        for (auto it = keep_dead.begin(); it != keep_dead.end();) {
+            if (it->value <= completed) done.push_back(*it), it = keep_dead.erase(it);
+            else ++it;
+        }
+    }
+    for (const KeptBc& k : done) destroy_buffer(k.buffer, k.allocation);
+}
+
 /// (longshot) A big texture whose whole storage is zero: the image cleared to zero on the GPU, not unswizzled on the CPU. All-zero
 /// bits are 0 in every format this path takes (not ASTC or BC, not one widened on the way), so the clear is what the unswizzle
 /// would have made. The game's shadow map (12288 x 12288 D16, 288 MB, its storage fresh and zero) took 73 ms of the replay
@@ -3322,6 +3451,7 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
     if (tex.astc) {
         tex.blocks_hash = 0;
         if (!dirty && !tex.uploaded && reuse_upload(tex, total)) return up_route = UP_ASTC, true;
+        if (!dirty && !tex.uploaded && keep_take(tex)) return up_route = UP_ASTC, true;   // (one evicted: bc_keep.h)
     } else if (!dirty && !tex.uploaded) {
         pack_first_upload(tex, total);
     }
@@ -7177,6 +7307,7 @@ void texture_frame(uint64_t completed) {
     retire_finish();   // (before any pass: what retired is off the budget's count)
     rewrites_frame();   // (RX_VK_LOG_REWRITES)
     reuse_retire_frame();
+    keep_frame(completed);   // (the BC images kept in system memory that were dropped: bc_keep.h)
     pack_frame();   // (longshot: texture packs' decoded images, and the unused ones past the budget)
     if (memory_refused.exchange(false, std::memory_order_relaxed)) {   // (#1879: a submit refused for want of memory since the last)
         linux_entered_pressure = true;   // (every idle arena below)
@@ -7707,6 +7838,14 @@ void texture_frame(uint64_t completed) {
              (long long)(st_reused_bytes.load() >> 20), (long long)st_reuse_retired.load(), freed.size(),
              (long long)(st_reuse_hash_bytes.load() >> 20), (long long)(st_reuse_hash_ns.load() / 1000000),
              (long long)(hash_memo_hit_bytes.load() >> 20), (long long)hash_memo_hits.load(), (long long)hash_memo_misses.load());
+        if (keep_cap()) {   // (RX_VK_BC_KEEP_MB set)
+            std::lock_guard lk(keep_mu);
+            logf("vk: BC images kept in system memory: %lld evicted ones kept (%lld MB), %lld taken back (%lld MB), %lld not "
+                 "found, %lld without memory; %zu held (%llu of %llu MB)", (long long)st_kept.load(),
+                 (long long)(st_kept_bytes.load() >> 20), (long long)st_kept_taken.load(),
+                 (long long)(st_kept_taken_bytes.load() >> 20), (long long)st_kept_missed.load(), (long long)st_kept_failed.load(),
+                 kept_bc.size(), (unsigned long long)(kept_bc.bytes() >> 20), (unsigned long long)(kept_bc.cap_bytes() >> 20));
+        }
         for (size_t i = 0; i < big.size() && i < 8; i++)
             logf("vk:   %llu MB: %#llx %ux%ux%u x%u levels %u NVN %#x%s%s, last used %llu presents ago",
                  (unsigned long long)(big[i]->bytes >> 20), (unsigned long long)big[i]->gpu, big[i]->width, big[i]->height,
@@ -8020,9 +8159,11 @@ void texture_frame(uint64_t completed) {
         }
         run();
     }
+    VkCommandBuffer keep_cmd = VK_NULL_HANDLE;   // (the BC images kept in system memory: keep_store)
     for (const Evict& e : evict) {   // (and each one's bookkeeping and its end, as before)
         Texture* tex = e.tex;
         if (flush_later.count(tex)) continue;
+        keep_store(*tex, keep_cmd);   // (before destroy_later: its end waits for the copy)
         if (e.shifted) n_dead++, b_dead += tex->bytes;
         {   // (longshot) why it goes, and whether its texels go with it (evict_reason.h). The flush above can fail: then they did
             const bool lost = evict_reason::texels_lost(tex->gpu_written, e.overwritten, e.flush && flushed_ok.count(tex));

@@ -8213,11 +8213,11 @@ std::chrono::milliseconds gate_ms() {
 }
 /// (longshot, RX_VK_RT_HOME=1) The render thread's wake from its job wait (job_wait), all under q_mu: rt_wake_on while it
 /// sits in that wait with the guard on; rt_ready_at, when rt_ready_set, the moment the job it will take could go while it
-/// sat there, stamped once by the thread that made it so (rt_ready_note: enqueue, gate_need_value, wait_queue_empty, as the
-/// last thing before they let q_mu go) or by the gate's deadline (gate_ready), never earlier than rt_wake_floor, the soonest
-/// its timed wait let it wake and never before it went to sleep. The time from then to the job's start is its wake delay:
-/// ready and asleep, which the guard counts as lost, not as waiting. rt_woke and rt_woke_max: the delays summed and the
-/// largest since the guard's line, the render thread's own
+/// sat there, stamped once by the thread that made it so (rt_ready_note: enqueue, gate_need_value, wait_queue_empty,
+/// skip_tail_wait, as the last thing before they let q_mu go) or by the gate's deadline (gate_ready), never earlier than
+/// rt_wake_floor, the soonest its timed wait let it wake and never before it went to sleep. The time from then to the
+/// job's start is its wake delay: ready and asleep, which the guard counts as lost, not as waiting. rt_woke and
+/// rt_woke_max: the delays summed and the largest since the guard's line, the render thread's own
 bool rt_wake_on = false, rt_ready_set = false;
 std::chrono::steady_clock::time_point rt_ready_at, rt_wake_floor;
 thread_local int64_t rt_woke = 0, rt_woke_max = 0;
@@ -8292,15 +8292,15 @@ bool job_wait(std::unique_lock<std::mutex>& lk, Job& j, bool present_held, bool 
 /// (longshot, RX_VK_RT_HOME on, Windows) The rescue: a hold that never lets the render thread present (a thread of another
 /// program above its priority, always ready on every processor of its core: sol's review of the default, 11-27) is never
 /// judged by the guard, which judges at presents. So a game's thread that waits for the render thread (enqueue's wait for
-/// room, wait_queue_empty) looks every 100 ms of such a wait (rt_held_wait): when for 250 ms or more of it the render thread
-/// ran under a quarter of the time, it widens the render thread to the free placement (rt_rescue_look, below), and the
-/// guard counts a hold at the render thread's next present (rt_home_frame, Guard::rescued), where the render thread also
-/// widens itself, so that a move home of its own that crossed the rescue is undone. Nothing is handed back and forth: the
-/// render thread alone arms and disarms (rt_rescue, 1 or 0, never 1 without a handle on it), from before its first pin to
-/// when it is free for the run; a waiting thread only widens it, and counts each widening in rt_rescues, which the render
-/// thread compares with what it counted (sol's third review: no state for the two to overwrite). rt_rescues: the count in
-/// its high 32 bits, the last rescuing wait's window in ms in the low ones, written whole under q_mu (rt_rescue_look), so
-/// that one read gives a rescue with its own window
+/// room, wait_queue_empty, skip_tail_wait) looks every 100 ms of such a wait (rt_held_wait): when for 250 ms or more of it
+/// the render thread ran under a quarter of the time, it widens the render thread to the free placement (rt_rescue_look,
+/// below), and the guard counts a hold at the render thread's next present (rt_home_frame, Guard::rescued), where the
+/// render thread also widens itself, so that a move home of its own that crossed the rescue is undone. Nothing is handed
+/// back and forth: the render thread alone arms and disarms (rt_rescue, 1 or 0, never 1 without a handle on it), from
+/// before its first pin to when it is free for the run; a waiting thread only widens it, and counts each widening in
+/// rt_rescues, which the render thread compares with what it counted (sol's third review: no state for the two to
+/// overwrite). rt_rescues: the count in its high 32 bits, the last rescuing wait's window in ms in the low ones, written
+/// whole under q_mu (rt_rescue_look), so that one read gives a rescue with its own window
 std::atomic<int> rt_rescue{0};
 std::atomic<uint64_t> rt_rescues{0};
 struct RtRescue {   // (one wait's readings, the waiting thread's own)
@@ -8324,6 +8324,20 @@ template <class Cv, class P> void rt_held_wait(std::unique_lock<std::mutex>& lk,
         else if (!cv.wait_for(lk, std::chrono::milliseconds(100), done))
             rt_rescue_look(r);
     }
+}
+/// (the same with a deadline, skip_tail_wait's wait for its job) true once done; false when end passes first
+template <class Cv, class P>
+bool rt_held_wait_until(std::unique_lock<std::mutex>& lk, Cv& cv, std::chrono::steady_clock::time_point end, P done) {
+    RtRescue r;
+    while (!done()) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= end) return false;
+        if (!rt_rescue.load(std::memory_order_acquire))
+            cv.wait_until(lk, end, [&] { return done() || rt_rescue.load(std::memory_order_acquire) != 0; });
+        else if (!cv.wait_until(lk, std::min(end, now + std::chrono::milliseconds(100)), done))
+            rt_rescue_look(r);
+    }
+    return true;
 }
 // (the render thread's log, every 600 presents: what its jobs took, and what the game's threads waited for it)
 struct {
@@ -10023,9 +10037,13 @@ int skip_tail_wait(uint64_t f, uint64_t timeout_ns) {
         }
         if (number && q_done < number) {
             if (!timeout_ns) return 0;
-            if (gate_on() && number > gate_upto) gate_upto = number, gate_st.fences++, q_cv.notify_all();
+            if (gate_on() && number > gate_upto) {
+                gate_upto = number, gate_st.fences++;
+                q_cv.notify_all();
+                rt_ready_note();   // (q_mu is let go in the wait below)
+            }
             const auto done = [number] { return q_done >= number; };
-            if (!q_idle.wait_until(lk, end, done)) return out_of_time++, -1;
+            if (!rt_held_wait_until(lk, q_idle, end, done)) return out_of_time++, -1;   // (the render thread held off: rescued)
         }
     }
     uint64_t part = 0;   // (2: the part before f's upscale; none once f's present is replayed, or a later value recorded, without it)

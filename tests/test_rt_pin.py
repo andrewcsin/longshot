@@ -48,7 +48,8 @@ own busy time stand in for the core taken together (sol's review of round 2); th
 -1) is summed in the waits and not in the counter's render lane.
 
 Round 4 (sol's review of the default, 11-27): a hold that never lets the render thread present is seen by the game's
-thread that waits for it (rt_held_wait, rt_rescue_look, through the real enqueue): held off through 250 ms or more of the
+thread that waits for it (rt_held_wait, rt_rescue_look, through the real enqueue; main's skip_tail_wait with its deadline,
+rt_held_wait_until, the same, and out of time at its deadline): held off through 250 ms or more of the
 wait (it ran under a quarter of it), it is widened, once, and the guard counts that hold at the next present with the stay
 doubling; a thread that ran (all of the wait, a third of it), a wait under 250 ms, a thread already wide: no rescue; the
 guard off (0): the plain wait, as before; rt_home_off and a missing thread handle leave the rescue off; a refused widening
@@ -288,6 +289,17 @@ struct FxCvGame {   // (the game's threads' q_space and q_idle: they return, but
         fx::game_wait();
         return p();
     }
+    template <class L, class P> bool wait_until(L& l, fx_steady::time_point t, P p) {   // (steps of 100 ms to t, until p holds)
+        fx::game_timed++;
+        if (!l.owns_lock()) std::fprintf(stderr, "FAIL: a game thread's wait without q_mu\n"), std::exit(1);
+        if (!fx::game_wait) std::fprintf(stderr, "FAIL: a game thread's timed wait that nothing ends\n"), std::exit(1);
+        while (!p()) {
+            if (fx_steady::now() >= t) return false;
+            fx::now_ns = std::min<int64_t>(fx::now_ns + 100000000, t.time_since_epoch().count());
+            fx::game_wait();
+        }
+        return true;
+    }
 };
 // (the CPU sets: 16 logical processors in group 0, fx::parked's parked)
 static BOOL fake_cpusets(PSYSTEM_CPU_SET_INFORMATION out, ULONG len, PULONG ret, HANDLE, ULONG) {
@@ -376,6 +388,8 @@ bool q_busy = false;
 uint64_t q_handed = 0, q_done = 0;
 uint64_t gate_upto = 0;
 std::deque<std::pair<uint64_t, uint64_t>> gate_values;
+std::deque<std::pair<uint64_t, uint64_t>> handed_values;   // (main's #3135: enqueue notes what skip_tail_wait waits for)
+static bool skip_tail_on() { return false; }
 struct {
     std::atomic<int64_t> timeouts, demands, fences;
 } gate_st;
@@ -1175,13 +1189,16 @@ static void guard_wired() {
     std::printf("guard wired: ok\n");
 }
 // (a game's thread hands a present over while the render thread is a frame behind: the real enqueue's wait for room, steps
-// of 100 ms; ran: the share of each the render thread spends on the CPU; the wait ends after `steps` of them. Returns at
-// which step the render thread was widened (0: never))
+// of 100 ms; ran: the share of each the render thread spends on the CPU; the wait ends after `steps` of them; until_ms:
+// skip_tail_wait's wait for the job handed over, with that deadline (rt_held_wait_until). Returns at which step the render
+// thread was widened (0: never))
 static int starve_n;   // (the steps the last starve's wait took: it may end only once its predicate holds)
-static int starve(double ran, int steps, bool idle = false, int off_at = 0, int on_at = 0, int64_t late_ns = 0) {
+static bool starve_ok;   // (the deadline wait's answer: done before its deadline)
+static int64_t starve_ns;   // (how long the last starve's wait took)
+static int starve(double ran, int steps, bool idle = false, int off_at = 0, int on_at = 0, int64_t late_ns = 0, int until_ms = 0) {
     using namespace mkwvk;
     queue_reset();
-    if (idle) hand(JOB_SUBMIT);   // (handed over and not replayed: wait_queue_empty waits for it)
+    if (idle || until_ms) hand(JOB_SUBMIT);   // (handed over and not replayed: wait_queue_empty waits for it)
     else q_presents = presents_ahead();
     const int calls = fx::aff_calls;
     int n = 0, at = 0;
@@ -1193,13 +1210,20 @@ static int starve(double ran, int steps, bool idle = false, int off_at = 0, int 
         if (n == on_at) rt_rescue = 1;    // (armed meanwhile)
         if (n == 2) fx::now_ns += late_ns;   // (a timeout that came late)
         if (n >= steps) {   // (the render thread caught up: the wait's own predicate ends it)
-            if (idle) q_done = q_handed;
+            if (idle || until_ms) q_done = q_handed;
             else q_presents = 0;
         }
         if (n > 60) std::fprintf(stderr, "FAIL: a game thread's wait never ended (%d steps)\n", n), std::exit(1);
     };
-    if (idle) wait_queue_empty();
+    const int64_t t0 = fx::now_ns;
+    if (until_ms) {
+        std::unique_lock lk(q_mu);
+        const uint64_t upto = q_handed;
+        starve_ok = rt_held_wait_until(lk, q_idle, fx_steady::now() + std::chrono::milliseconds(until_ms),
+                                       [upto] { return q_done >= upto; });
+    } else if (idle) wait_queue_empty();
     else hand(JOB_PRESENT);
+    starve_ns = fx::now_ns - t0;
     fx::game_wait = nullptr;
     starve_n = n;
     queue_reset();
@@ -1333,6 +1357,19 @@ static void rescue() {
           "not after it", at_widen);
     until_home();
     CHECK(rt_at_home.load(), "home again: said");
+    // (skip_tail_wait's wait for its job, with a deadline: held off, rescued as the others; the deadline gone by first: out of
+    // time, after 250 ms of steps; not armed: one wait, which the arming ends)
+    rearm(), fx::reset();
+    CHECK(starve(0, 10, false, 0, 0, 0, 2000) == 5 && starve_n == 10 && starve_ok && fx::game_timed == 10 && starve_ns == 1000 * kMsNs,
+          "the deadline wait held off: rescued at its 4th look, then done (%d steps, %d timed, %lld ns)", starve_n, fx::game_timed,
+          (long long)starve_ns);
+    rearm(), fx::reset();
+    CHECK(starve(0, 10, false, 0, 0, 0, 250) == 0 && starve_n == 3 && !starve_ok && starve_ns == 250 * kMsNs,
+          "the deadline at 250 ms: out of time then, no rescue (%d steps, %lld ns)", starve_n, (long long)starve_ns);
+    rearm(), fx::reset(), rt_rescue = 0;
+    starve(0, 10, false, 0, 3, 0, 2000);
+    CHECK(fx::game_timed == 1 + 7 && starve_n == 10 && starve_ok, "the deadline wait armed meanwhile: steps from then, until done "
+          "(%d timed, %d steps)", fx::game_timed, starve_n);
     // (the guard off, 0: the plain wait, nothing armed)
     set_env("RX_VK_RT_HOME", "0");
     fx::reset(), rt_home = RtHome{}, rt_home_on = false, rt_rescue = 0;
@@ -1581,9 +1618,12 @@ def check_source():
                       "rt_pin::unset_mode)\n#else\nconstexpr bool rt_windows = false;\n#endif\n") == 1
          and replay.count("constexpr bool rt_windows =") == 2,
          "rt_windows is not true on Windows and false elsewhere (RX_VK_RT_HOME's default follows it; sol's review)")
-    # (round 4: the game's threads' two waits for the render thread are rt_held_wait, which looks for a hold between steps)
+    # (round 4: the game's threads' waits for the render thread are rt_held_wait, which looks for a hold between steps; main's
+    # skip_tail_wait (#3135) waits with a deadline: rt_held_wait_until)
     need(replay.count("rt_held_wait(lk, q_space, ") == 1 and replay.count("rt_held_wait(lk, q_idle, ") == 1
-         and "q_space.wait(" not in replay and "q_idle.wait(" not in replay,
+         and replay.count("rt_held_wait_until(lk, q_idle, end, done)") == 1
+         and "rt_held_wait_until(lk, q_idle, end, done)" in block(replay, "int skip_tail_wait(")
+         and "q_space.wait" not in replay and "q_idle.wait" not in replay,
          "the game's threads wait for the render thread outside rt_held_wait (a hold that keeps it from presenting goes unseen)")
     need(replay.count("SetThreadAffinityMask(rt_rescue_thread") == 1 and replay.count("rt_rescues.store(") == 1
          and "SetThreadAffinityMask(rt_rescue_thread" in block(replay, "void rt_rescue_look(RtRescue& r) {"),
@@ -1612,14 +1652,16 @@ def check_source():
          "q_cv is waited for outside job_wait")
     enq, need_v, empty = block(replay, "void enqueue(Job&& j) {"), block(replay, "void gate_need_value(uint64_t f) {"), \
         block(replay, "void wait_queue_empty() {")
-    need(replay.count("rt_ready_note()") == 4 and enq.count("q_cv.notify_one();\n    rt_ready_note();") == 1
+    skip = block(replay, "int skip_tail_wait(")
+    need(replay.count("rt_ready_note()") == 5 and enq.count("q_cv.notify_one();\n    rt_ready_note();") == 1
          and need_v.count("q_cv.notify_all();\n            rt_ready_note();") == 1
-         and empty.count("q_cv.notify_all();\n        rt_ready_note();") == 1,
-         "rt_ready_note is not the last thing each of the three places does after q_cv's notify, under q_mu")
+         and empty.count("q_cv.notify_all();\n        rt_ready_note();") == 1
+         and skip.count("q_cv.notify_all();\n                rt_ready_note();") == 1,
+         "rt_ready_note is not the last thing each of the four places does after q_cv's notify, under q_mu")
     for fn, text, lock in (("enqueue", enq, "std::unique_lock lk(q_mu);"), ("gate_need_value", need_v, "std::lock_guard lk(q_mu);"),
-                           ("wait_queue_empty", empty, "std::unique_lock lk(q_mu);")):
+                           ("wait_queue_empty", empty, "std::unique_lock lk(q_mu);"), ("skip_tail_wait", skip, "std::unique_lock lk(q_mu);")):
         need(lock in text and text.index(lock) < text.index("rt_ready_note();"), "%s stamps outside q_mu" % fn)
-    need(replay.count("q_cv.notify") == 3, "q_cv is notified somewhere else than the three places")
+    need(replay.count("q_cv.notify") == 4, "q_cv is notified somewhere else than the four places")
     decl = "bool rt_wake_on = false, rt_ready_set = false;"
     need(replay.count(decl) == 1, "vk_replay.cpp: the wake's state is not declared as it was")
     for name in ("rt_ready_at =", "rt_ready_set = true", "rt_wake_on ="):
@@ -1824,10 +1866,16 @@ def main():
             ("a timed wait with the guard off (round 4)",
              [("        if (!rt_rescue.load(std::memory_order_acquire))\n            cv.wait(", "        if (false)\n            cv.wait(")]),
             ("a timed wait that keeps timing after the guard gave up (round 5)",
-             [("        if (!rt_rescue.load(std::memory_order_acquire))\n", "        if (!rt_rescue.load(std::memory_order_acquire) && !r.t0)\n")]),
+             [("        if (!rt_rescue.load(std::memory_order_acquire))\n            cv.wait(lk",
+               "        if (!rt_rescue.load(std::memory_order_acquire) && !r.t0)\n            cv.wait(lk")]),
             ("a wait that returns before it is done (round 6)", [("    while (!done()) {\n        if (!rt_rescue", "    if (!done()) {\n        if (!rt_rescue")]),
             ("a plain wait that the arming does not end (round 6)",
              [("cv.wait(lk, [&] { return done() || rt_rescue.load(std::memory_order_acquire) != 0; });", "cv.wait(lk, done);")]),
+            ("the deadline wait in one step while armed (no look for a hold)",
+             [("cv.wait_until(lk, std::min(end, now + std::chrono::milliseconds(100)), done)", "cv.wait_until(lk, end, done)")]),
+            ("a deadline wait that the arming does not end",
+             [("cv.wait_until(lk, end, [&] { return done() || rt_rescue.load(std::memory_order_acquire) != 0; });",
+               "cv.wait_until(lk, end, done);")]),
             ("wait_queue_empty's predicate off by one (round 5)", [("[upto] { return q_done >= upto; }", "[upto] { return q_done >= upto + 1; }")]),
         ]
         decl, tls, funcs = wait_parts()

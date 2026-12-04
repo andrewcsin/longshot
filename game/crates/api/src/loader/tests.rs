@@ -1972,6 +1972,34 @@ fn a_removed_file_leaves_the_held_layers_at_once() {
     assert_eq!(at("UI/b.bin"), None, "removed by itself");
 }
 
+/// While the layers are held, a merged file made of a removed mod's files goes with them: the cache still has it.
+#[test]
+fn a_merged_file_of_a_removed_mod_leaves_the_held_layers() {
+    static LAYERS: content::layers::Layers = content::layers::Layers::new();
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/a/romfs/Pack/Made.pack.zs/one.bin", "from a");
+    disk.put("/p/mods/b/romfs/Pack/Made.pack.zs/two.bin", "from b");
+    disk.put("/p/mods/c/romfs/UI/c.bin", "c");
+    profile(&disk, &[("local/a", true), ("local/b", true), ("local/c", true)]);
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    let base = content::sarc::build(&[("one.bin", b"game"), ("two.bin", b"game")]).unwrap();
+    let game = std::collections::BTreeMap::from([("Pack/Made.pack.zs".to_owned(), base)]);
+    let rom = DiskRom { disk: Arc::clone(&disk), game };
+    l.publish_layers(&LAYERS, Some(&rom), None);
+    l.set_layers_host(Box::new(TestLayers { layers: &LAYERS, rom }));
+    let (main, mut s) = (MainThread::for_tests(), Scripts::default());
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    l.start(&main, &mut services);
+    let at = |rel: &str| LAYERS.live().find(&content::layers::key(rel)).and_then(|e| e.served().map(Path::to_owned));
+    assert!(at("Pack/Made.pack.zs").is_some(), "the made pack");
+    move_up(&mut l, &main, &mut services, &mut s, "local/c");
+    remove_tree(&disk, Path::new("/p/mods/a"));
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert_eq!(at("Pack/Made.pack.zs"), None, "it held a's member: the game's own");
+    assert!(at("UI/c.bin").is_some(), "a file of no merge stays");
+}
+
 /// Switched on while the layers are held: its note says why, and it applies once they are not.
 #[test]
 fn a_files_mod_switched_on_while_the_layers_are_held_applies_afterwards() {

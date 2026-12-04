@@ -322,7 +322,23 @@ static void *describe_thread(void *out) {
     return NULL;
 }
 
+static uint8_t *test_arena;
+/* (the GPU-mapped ranges the game publishes for the shared marks: two, one past the guest window's end) */
+static int h_ranges(uint64_t (*out)[2], int max) {
+    if (max < 2) return 0;
+    out[0][0] = 0x2000000, out[0][1] = 0x2100000;
+    out[1][0] = GUEST_SIZE - 0x1000, out[1][1] = GUEST_SIZE + 0x100000;
+    return 2;
+}
+#define DIRTY_RACE_N 20000
+static void *dirty_writer(void *a) {   /* (a guest thread's stores, each page's mark set once, rising) */
+    (void)a;
+    uint8_t *m = test_arena + RP_DIRTY_OFF;
+    for (uint32_t i = 0; i < DIRTY_RACE_N; i++) __atomic_store_n(&m[0x2000 + (i % 256)], 1, __ATOMIC_RELEASE);
+    return NULL;
+}
 static int game_main(void *arena) {
+    test_arena = (uint8_t *)arena;
     who = "game";
     guest_next = 32ull << 20;
     memset(&host, 0, sizeof host);
@@ -713,6 +729,26 @@ static int game_main(void *arena) {
         CHECK(rpx_counts[RP_OP_NVN_EVENT_SIGNAL] == e1 + 1, "an event signal with a queue stopped did not cross");
         sig(MAGIC_FENCE + 21, 0);
         ok("fence_q in place; an event signal one-way with nothing stopped, delivered before the next call");
+        /* the write marks shared: the renderer collects, captures and marks again in place, asking the game nothing */
+        rp_game_ranges_fn = h_ranges;
+        g_ranges_gen = 0;
+        __atomic_store_n(&g_state->dirty_shared, 1, __ATOMIC_RELEASE);
+        uint8_t *m = test_arena + RP_DIRTY_OFF;
+        __atomic_store_n(&m[0x2005], 1, __ATOMIC_RELEASE);   /* (in the first range) */
+        __atomic_store_n(&m[0x20ff], 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&m[0x2200], 1, __ATOMIC_RELEASE);   /* (outside every range: left) */
+        __atomic_store_n(&m[GUEST_SIZE >> 12], 1, __ATOMIC_RELEASE);   /* (past the window: left) */
+        sig(MAGIC_FENCE + 40, 0);   /* (the renderer: collect, mark one again, capture it) */
+        CHECK(!m[0x2005] && !m[0x20ff] && m[0x2200] && m[GUEST_SIZE >> 12], "the shared marks after the renderer's collection");
+        m[0x2200] = 0, m[GUEST_SIZE >> 12] = 0;
+        pthread_t wr;
+        pthread_create(&wr, NULL, dirty_writer, NULL);
+        sig(MAGIC_FENCE + 41, 0);   /* (the renderer collects while a thread marks: every page taken, none twice) */
+        pthread_join(wr, NULL);
+        sig(MAGIC_FENCE + 42, 0);
+        __atomic_store_n(&g_state->dirty_shared, 0, __ATOMIC_RELEASE);
+        rp_game_ranges_fn = NULL;
+        ok("the write marks shared: collected, marked again and captured by the renderer in place, nothing asked");
     }
     return failures ? 1 : 0;
 }
@@ -787,6 +823,50 @@ static void f_event_signal(uint64_t gpu, uint32_t value) {
     if (gpu == MAGIC_FENCE + 20) { __atomic_store_n(&r_inv->completed, value, __ATOMIC_RELEASE); return; }
     if (gpu == MAGIC_FENCE + 21) { __atomic_store_n(&r_inv->blocked, value, __ATOMIC_RELEASE); return; }
     if (gpu == MAGIC_FENCE + 22) { rp_inv_wb_set(r_inv, value, 100); return; }
+    if (gpu == MAGIC_FENCE + 40) {
+        const uint64_t c0 = rpx_counts[RP_CB_COLLECT_WRITTEN] + rpx_counts[RP_CB_COLLECT_WRITTEN_IN] + rpx_counts[RP_CB_MARK_WRITTEN];
+        uint32_t *pg = NULL;
+        const int64_t n = rhost->collect_written(&pg);
+        CHECK(n == 2 && pg[0] == 0x2005 && pg[1] == 0x20ff, "the shared collection: %lld", (long long)n);
+        rhost->free_pages(pg);
+        const uint32_t again = 0x2005;
+        rhost->mark_written(&again, 1);   /* (written after its capture: the next capture takes it) */
+        rhost->mark_written(NULL, 0);
+        const uint64_t r1[1][2] = {{0x2000000, 0x2010000}};
+        pg = NULL;
+        CHECK(rhost->collect_written_in(r1, 1, &pg) == 1 && pg[0] == 0x2005, "the shared capture takes the page marked again");
+        rhost->free_pages(pg);
+        CHECK(rpx_counts[RP_CB_COLLECT_WRITTEN] + rpx_counts[RP_CB_COLLECT_WRITTEN_IN] + rpx_counts[RP_CB_MARK_WRITTEN] == c0,
+              "the shared marks: the game was asked");
+        return;
+    }
+    static int race_seen;
+    if (gpu == MAGIC_FENCE + 41) {   /* (collect while the game's thread marks pages 0x2000..0x20ff) */
+        static uint8_t got[256];
+        memset(got, 0, sizeof got);
+        int dup = 0;
+        for (int k = 0; k < 200000 && race_seen < 256; k++) {
+            uint32_t *pg = NULL;
+            const int64_t n = rhost->collect_written(&pg);
+            for (int64_t i = 0; i < n; i++) {
+                const uint32_t p = pg[i] - 0x2000;
+                if (p < 256) dup += got[p]++ != 0, race_seen += got[p] == 1;
+            }
+            rhost->mark_written(NULL, 0);
+            rhost->free_pages(pg);
+        }
+        CHECK(!dup || race_seen == 256, "taken twice before every page was");
+        return;
+    }
+    if (gpu == MAGIC_FENCE + 42) {   /* (after the writer: what is left taken too: each of the 256 pages seen) */
+        uint32_t *pg = NULL;
+        const int64_t n = rhost->collect_written(&pg);
+        rhost->mark_written(NULL, 0);
+        rhost->free_pages(pg);
+        (void)n;
+        CHECK(race_seen == 256 || race_seen + n >= 256, "pages marked but never taken: %d", race_seen);
+        return;
+    }
     if (gpu == MAGIC_FENCE + 33) {
         __atomic_store_n(&r_inv->fence_now, 40, __ATOMIC_RELEASE);
         rp_inv_fq_set(r_inv, 7, 33);

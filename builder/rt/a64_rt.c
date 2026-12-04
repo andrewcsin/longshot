@@ -35,7 +35,8 @@ extern const uint8_t a64_ph_pilots[];
 extern const uint32_t a64_ph_addr[];
 extern const A64Fn a64_ph_ptr[];
 
-uint8_t a64_dirty[A64_DIRTY_PAGES];
+/* (page-aligned: the renderer's own process maps a shared table over it at load, host/rp_game.c rp_game_map_dirty) */
+_Alignas(4096) uint8_t a64_dirty[A64_DIRTY_PAGES];
 /* The pages the GPU can read, a bit each (A64_MARK_BITMAP): every marked store reads it, so it lives here, beside the
    lifted code. The host sets it (host/mark_bitmap.c hos_gpu_pages_set) */
 uint8_t a64_gpu_pages[A64_DIRTY_PAGES / 8];

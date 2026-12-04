@@ -28,6 +28,7 @@ DWORD GetModuleFileNameA(HMODULE m, LPSTR out, DWORD cap) {
 }
 const char *hos_load_error(void) { return load_error; }
 
+int rp_game_map_dirty(void *at, uint64_t size) { return (void)at, (void)size, -1; }   /* (no split here) */
 int main(int argc, char **argv) {
     if (argc != 3) return 2;
     if (strcmp(argv[1], "-")) setenv("LONGSHOT_GAME_MODULE", argv[1], 1);

@@ -12,14 +12,16 @@
 #include <fcntl.h>
 #include <fnmatch.h>
 #include <limits.h>
+#include <link.h>
 #include <linux/futex.h>
 #include <signal.h>
+#include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
 #include <ucontext.h>
 
-/* the guest window (third_party/a64-kit/rt/a64.h A64_HOST_BASE, host/hos.h HOS_GUEST_SPACE): one mapping, all of it
+/* the guest window (builder/rt/a64.h A64_HOST_BASE, host/hos.h HOS_GUEST_SPACE): one mapping, all of it
    readable and writable, which VirtualQuery reports as committed without asking the kernel */
 #define GUEST_LO 0x100000000000ULL
 #define GUEST_HI (GUEST_LO + (1ULL << 39))
@@ -141,6 +143,17 @@ BOOL WaitOnAddress(volatile void *addr, void *compare, SIZE_T size, DWORD ms) {
 }
 void WakeByAddressSingle(void *addr) { futex((volatile uint32_t *)((uintptr_t)addr & ~(uintptr_t)3), FUTEX_WAKE_PRIVATE, INT_MAX, NULL); }
 void WakeByAddressAll(void *addr) { futex((volatile uint32_t *)((uintptr_t)addr & ~(uintptr_t)3), FUTEX_WAKE_PRIVATE, INT_MAX, NULL); }
+
+/* A guest atomic word needs the kernel's 32-bit comparison, with no plain read by the caller. */
+int hos_posix_wait_atomic32(volatile uint32_t *word, uint32_t expected, DWORD ms) {
+    struct timespec ts = rel_ms(ms);
+    const long r = futex(word, FUTEX_WAIT_PRIVATE, expected, ms == INFINITE ? NULL : &ts);
+    return r == 0 || errno == EAGAIN || errno == EINTR;
+}
+
+void hos_posix_wake_atomic32(volatile uint32_t *word, int all) {
+    futex(word, FUTEX_WAKE_PRIVATE, all ? INT_MAX : 1, NULL);
+}
 
 /* ---- time ---- */
 void Sleep(DWORD ms) {
@@ -278,6 +291,45 @@ static void *thread_entry(void *p) {
     thread_finish(t->fn(t->arg));
     return NULL;
 }
+/* Round a stack request up to a page multiple; 0 when it cannot be represented (a request that large is no stack). */
+static SIZE_T stack_round(SIZE_T n) {
+    const SIZE_T page = 0xFFFF;
+    return n > (SIZE_T)-1 - page ? 0 : (n + page) & ~page;
+}
+/* The executable's static TLS block: glibc keeps it at the top of every thread's stack, so a stack that cannot hold the block
+   plus a guard page and a rest stack is either refused (pthread_create answers EINVAL: HOS_AB's 64 KiB thread never started on
+   the Deck, whose host binary's block is 0x00f1f0 = 61,936 bytes, while the same request starts in a small program) or, on a
+   glibc that takes it, leaves a few KiB of usable stack. This is a floor, not the whole of glibc's reservation: a library
+   loaded at startup brings its own block, so a refused creation is retried larger below. Read from the phdrs, once. */
+static int tls_of_main(struct dl_phdr_info *info, size_t size, void *data) {
+    (void)size;
+    if (info->dlpi_name && info->dlpi_name[0]) return 0;   /* (a library's, not the executable's) */
+    SIZE_T *out = (SIZE_T *)data;
+    for (int i = 0; i < info->dlpi_phnum; i++)
+        if (info->dlpi_phdr[i].p_type == PT_TLS) *out += (SIZE_T)info->dlpi_phdr[i].p_memsz;
+    return 1;
+}
+static SIZE_T static_tls;
+static pthread_once_t static_tls_once = PTHREAD_ONCE_INIT;
+static void static_tls_read(void) { dl_iterate_phdr(tls_of_main, &static_tls); }
+static SIZE_T static_tls_size(void) {
+    pthread_once(&static_tls_once, static_tls_read);
+    return static_tls;
+}
+/* The size a CreateThread request becomes: the executable's static TLS block plus 64 KiB when the request is smaller (glibc
+   puts that block on the thread's stack, and a glibc that accepts the small size leaves a few KiB usable), the request itself
+   when it is already bigger, the executable's 8 MB when none is asked, and 0 when it could not be a stack at all. */
+static SIZE_T stack_want(SIZE_T stack) {
+    if (!stack) return 8u << 20;
+    const SIZE_T want = stack_round(stack);
+    if (!want) return 0;
+    const SIZE_T tls = static_tls_size();
+    if (tls >= (SIZE_T)-1 - (64u << 10)) return want;
+    const SIZE_T floor = tls + (64u << 10);
+    if (floor <= want) return want;
+    const SIZE_T grown = stack_round(floor);
+    return grown ? grown : want;
+}
 HANDLE CreateThread(void *attr, SIZE_T stack, LPTHREAD_START_ROUTINE fn, void *arg, DWORD flags, DWORD *id) {
     (void)attr;
     HThread *t = thread_new();
@@ -288,11 +340,24 @@ HANDLE CreateThread(void *attr, SIZE_T stack, LPTHREAD_START_ROUTINE fn, void *a
     t->fn = fn, t->arg = arg, t->refs = 2;   /* (the handle's and the thread's own) */
     pthread_attr_t a;
     pthread_attr_init(&a);
-    /* (Windows' default is the executable's: 8 MB here, as longshot.exe's /stack; guest threads ask 64 MB) */
-    pthread_attr_setstacksize(&a, stack ? (stack + 0xFFFF) & ~(SIZE_T)0xFFFF : (8u << 20));
+    /* (Windows' default is the executable's: 8 MB here, as longshot-game.exe's /stack; guest threads ask 64 MB) */
+    SIZE_T want = stack_want(stack);
+    if (!want) {
+        pthread_attr_destroy(&a);
+        free(t);
+        last_error = ERROR_INVALID_PARAMETER;
+        return NULL;
+    }
     pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
     if (flags & CREATE_SUSPENDED) fprintf(stderr, "[win32] CreateThread: CREATE_SUSPENDED is not supported: started at once\n");
-    const int r = pthread_create(&t->th, &a, thread_entry, t);
+    int r;
+    for (;;) {   /* (glibc's reservation also counts a startup library's TLS block, which the floor above cannot see) */
+        r = pthread_attr_setstacksize(&a, want) ? EINVAL : pthread_create(&t->th, &a, thread_entry, t);
+        if (r != EINVAL || !stack || want >= (64u << 20)) break;
+        const SIZE_T next = stack_round(want * 2 > (64u << 20) ? (64u << 20) : want * 2);
+        if (!next) break;
+        want = next;
+    }
     pthread_attr_destroy(&a);
     if (r) {
         free(t);
@@ -1022,6 +1087,36 @@ DWORD GetFileAttributesA(LPCSTR name) {
     if (lstat(path, &link) == 0 && S_ISLNK(link.st_mode)) at |= FILE_ATTRIBUTE_REPARSE_POINT;
     return at;
 }
+/* (save path checks must see a dangling link too; other callers keep their existing attribute results) */
+DWORD hos_posix_save_attributes(LPCSTR name) {
+    DWORD at = GetFileAttributesA(name);
+    if (at != INVALID_FILE_ATTRIBUTES) return at;
+    char path[PATH_MAX];
+    slashes(path, sizeof path, name);
+    struct stat st;
+    if (lstat(path, &st) == 0 && S_ISLNK(st.st_mode)) return FILE_ATTRIBUTE_REPARSE_POINT;
+    return INVALID_FILE_ATTRIBUTES;
+}
+/* (only save walks need read and close errors; the game's directory calls keep their usual path) */
+BOOL hos_posix_save_walk(LPCSTR name, int (*visit)(void *, const char *, DWORD), void *arg) {
+    char path[PATH_MAX];
+    slashes(path, sizeof path, name);
+    DIR *dir = opendir(path);
+    if (!dir) return fail_errno();
+    BOOL ok = TRUE;
+    struct dirent *e;
+    while ((errno = 0, e = readdir(dir)) != NULL) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char full[PATH_MAX];
+        if (!e->d_name[0] || strchr(e->d_name, '/') || strchr(e->d_name, '\\') ||
+            snprintf(full, sizeof full, "%s/%s", path, e->d_name) >= (int)sizeof full) { ok = FALSE; break; }
+        DWORD at = hos_posix_save_attributes(full);
+        if (at == INVALID_FILE_ATTRIBUTES || !visit(arg, e->d_name, at)) { ok = FALSE; break; }
+    }
+    if (ok && errno) ok = fail_errno();
+    if (closedir(dir)) ok = fail_errno();
+    return ok;
+}
 BOOL CreateDirectoryA(LPCSTR name, void *attr) {
     (void)attr;
     char path[PATH_MAX];
@@ -1039,6 +1134,32 @@ BOOL DeleteFileA(LPCSTR name) {
     char path[PATH_MAX];
     slashes(path, sizeof path, name);
     return unlink(path) == 0 ? TRUE : fail_errno();
+}
+/* (the save owner keeps this descriptor until process exit; a busy save still mounts in place) */
+int hos_posix_save_owner(LPCSTR name, int *busy) {
+    char path[PATH_MAX];
+    slashes(path, sizeof path, name);
+    *busy = 0;
+    int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) return -1;
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        *busy = errno == EWOULDBLOCK || errno == EAGAIN;
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+/* (save journals need directory entries on disk too, before relying on a flushed file's name) */
+BOOL hos_posix_sync_directory(LPCSTR name) {
+    char path[PATH_MAX];
+    slashes(path, sizeof path, name);
+    const int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return fail_errno();
+    int result = fsync(fd);
+    const int why = errno;
+    if (close(fd) && !result) return fail_errno();
+    if (result) { errno = why; return fail_errno(); }
+    return TRUE;
 }
 BOOL MoveFileExA(LPCSTR from, LPCSTR to, DWORD flags) {
     char a[PATH_MAX], b[PATH_MAX];
@@ -1144,7 +1265,11 @@ BOOL CloseHandle(HANDLE h) {
         return TRUE;
     }
     case H_TIMER: o->type = 0; free(o); return TRUE;
-    case H_FILE: close(((HFile *)h)->fd); o->type = 0; free(o); return TRUE;
+    case H_FILE: {
+        const int result = close(((HFile *)h)->fd);
+        o->type = 0; free(o);
+        return result == 0 ? TRUE : fail_errno();
+    }
     case H_FIND: return FindClose(h);
     }
     last_error = ERROR_INVALID_HANDLE;
@@ -1292,7 +1417,19 @@ int GetSystemMetrics(int index) {
     if (index == SM_CYSCREEN) return window_state()[2];
     return 0;
 }
-HWND GetForegroundWindow(void) { return window_state()[0] ? (HWND)(uintptr_t)1 : NULL; }
+/* (the focus, set on the window's thread, display_sdl.c, read on the game's: an atomic load) */
+HWND GetForegroundWindow(void) { return __atomic_load_n(&window_state()[0], __ATOMIC_ACQUIRE) ? (HWND)(uintptr_t)1 : NULL; }
+/* (longshot) whether a key the control bridge pushed is held now (display_sdl.c's hos_posix_bridge_held): game_host.c's
+   hos_input_taken counts the game's window as in front then, so a scripted run's keys reach what reads held keys */
+int hos_bridge_key_held(void) {
+    static volatile int none;
+    static volatile int *held;
+    if (!held) {
+        volatile int *h = (volatile int *)dlsym(RTLD_DEFAULT, "hos_posix_bridge_held");
+        held = h ? h : &none;
+    }
+    return __atomic_load_n(held, __ATOMIC_ACQUIRE) != 0;
+}
 BOOL PostMessageA(HWND w, UINT msg, WPARAM wp, LPARAM lp) {   /* (to the window's thread: display_sdl.c) */
     (void)w;
     typedef void (*PostFn)(uint32_t, uintptr_t, intptr_t);
@@ -1310,9 +1447,15 @@ DWORD GetWindowThreadProcessId(HWND w, DWORD *pid) {
     if (pid) *pid = w ? (DWORD)getpid() : 0;
     return w ? GetCurrentThreadId() : 0;
 }
+/* (longshot) game/crates/longshot-game/src/builder_link.rs: the builder shows it (1 shown, 0 not, -1 no builder); weak, as
+   the Vulkan back end has this file without the game side */
+int game_builder_message_box(const char *title, const char *text) __attribute__((weak));
 int MessageBoxA(HWND w, LPCSTR text, LPCSTR caption, UINT type) {
     (void)w, (void)type;
     fprintf(stderr, "%s: %s\n", caption ? caption : "Longshot", text ? text : "");
+    /* (the builder's, when one serves the game: the sandboxed game runs no program, and SDL's box on Wayland is zenity's) */
+    if (game_builder_message_box && game_builder_message_box(caption ? caption : "Longshot", text ? text : "") >= 0)
+        return 1;
     typedef int (*ShowFn)(uint32_t, const char *, const char *, void *);   /* (SDL3's and SDL2's alike; its result unread) */
     void *sdl = dlopen("libSDL3.so.0", RTLD_NOW | RTLD_NOLOAD);
     if (!sdl) sdl = dlopen("libSDL2-2.0.so.0", RTLD_NOW | RTLD_NOLOAD);
@@ -1323,7 +1466,7 @@ int MessageBoxA(HWND w, LPCSTR text, LPCSTR caption, UINT type) {
 
 /* ---- waveOut on SDL's audio (host/hos_sdl.c): a callback takes the written blocks in order and marks them done ---- */
 /* (the executable's: this file is in the Vulkan back end too, which plays no sound and has no hos_sdl.c) */
-void *hos_sdl_audio_open(unsigned device, int freq, int channels, int s16, void (*pull)(void *user, uint8_t *out, int len), void *user)
+void *hos_sdl_audio_open(unsigned device, int freq, int channels, int s16, int frames, void (*pull)(void *user, uint8_t *out, int len), void *user)
     __attribute__((weak));
 void hos_sdl_audio_close(void *audio) __attribute__((weak));
 int hos_sdl_audio_alive(void *audio) __attribute__((weak));
@@ -1358,7 +1501,7 @@ MMRESULT waveOutOpen(HWAVEOUT *out, UINT device, const WAVEFORMATEX *f, DWORD_PT
     WaveOut *w = (WaveOut *)calloc(1, sizeof *w);
     if (!w) return MMSYSERR_ERROR;
     if (pthread_mutex_init(&w->mu, NULL)) { free(w); return MMSYSERR_ERROR; }
-    w->audio = hos_sdl_audio_open(device, (int)f->nSamplesPerSec, (int)f->nChannels, f->wBitsPerSample == 16, wave_pull, w);
+    w->audio = hos_sdl_audio_open(device, (int)f->nSamplesPerSec, (int)f->nChannels, f->wBitsPerSample == 16, 0, wave_pull, w);
     if (!w->audio) {
         pthread_mutex_destroy(&w->mu);
         free(w);

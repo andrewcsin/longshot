@@ -47,6 +47,8 @@ def main():
     header = (ROOT / "gpu/vk/vk_shader.h").read_text(encoding="utf-8")
     draw = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
     structs = "\n".join(block(header, m) + ";" for m in ("struct Stage {", "struct Program {"))
+    # (Program holds a mod's curve hook by pointer: vk_shader.h's program_hooks::Curve, declared only)
+    structs = "namespace program_hooks { struct Curve; }\n" + structs
     structs += "\n" + block(cache_h, "struct DiskRecord {") + ";"
     functions = "\n".join(block(shader, m) for m in ("VkShaderModule make_module(", "uint64_t answers_hash(", "bool answers_fit("))
     functions += "\n" + block(cache, "void idx_put(")
@@ -57,7 +59,7 @@ def main():
     functions += cache[cache.index("namespace {\nstd::mutex light_mu;"):cache.index("/// (shader_mu held) the kept variants of key go to its list")]
     functions += block(cache, "void program_cache_load(").replace("bool keep) {", "bool keep = false) {")
     # the dispatch: a program is made whole before its module is used, in both places
-    d = draw[draw.index("void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {"):]
+    d = draw[draw.index("void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect,"):]
     d = d[:d.index("\n}\n")]
     first = "const bool fresh = p.compute_state.compare_exchange_strong(none, 1) &&\n" \
             "                           (program_cache_complete_ask(p, &on_worker) || on_worker ||\n" \
@@ -90,13 +92,14 @@ def main():
         subprocess.run([args.cxx, "-std=c++20", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-I" + str(folder),
                         str(ROOT / "tests/program_cache_one_variant_test.cpp"), "-o", str(exe)], check=True, cwd=folder)
         out = {}
-        for mode in ("whole", "light"):
-            ran = subprocess.run([str(exe), mode], capture_output=True, text=True, timeout=60)
+        # (each way twice: the SPIR-V in the records, and in the shader store, gpu/vk/spirv_pack.h)
+        for mode, store in (("whole", None), ("light", None), ("whole-store", folder / "store-w"), ("light-store", folder / "store-l")):
+            ran = subprocess.run([str(exe), mode.split("-")[0]] + ([str(store)] if store else []), capture_output=True, text=True, timeout=60)
             if ran.returncode:
                 raise SystemExit("%s: %s%s" % (mode, ran.stdout, ran.stderr))
             out[mode] = ran.stdout.splitlines()
         picks = {m: [l for l in out[m] if l.startswith("bound ")] for m in out}
-        if picks["whole"] != picks["light"] or len(picks["whole"]) != 9:
+        if any(picks[m] != picks["light"] for m in picks) or len(picks["whole"]) != 9:
             raise SystemExit("the variant taken differs:\nwhole: %s\nlight: %s" % (picks["whole"], picks["light"]))
         want = ["bound 4: variant 3 ", "bound 1: variant 0 ", "bound 11: variant 11 ", "bound 9: variant 9 ", "bound 4: variant 3 ",
                 "bound 10: none", "bound 12: none", "bound 3: variant 2 ", "bound 1: variant 0 "]

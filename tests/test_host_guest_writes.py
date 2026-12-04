@@ -1,4 +1,7 @@
-"""No host code writes guest memory in bulk without marking it written, unless listed here with the reason (host/*.c).
+"""No host code writes guest memory in bulk without marking it written, unless listed here with the reason (host/*.c, game/*.c).
+
+(The game side's Rust writes guest memory only through game/crates/guest's GuestPtr::write, which marks every page it
+writes: its own tests check that. game/*.c is what is left of the game's C.)
 
 The renderer learns that the CPU wrote a page of guest memory from the page's mark alone: the lifted code sets it
 after each store (A64_MARK), host code with HOS_WRITTEN. A host write with no mark is invisible to it: its mirror, its
@@ -48,16 +51,10 @@ OUT = "a small out-parameter of fixed size, in an object or on the stack of the 
 NVN_OBJECT = "an NVN object's or builder's own state, in the game's object: CPU-only, the renderer is told through the layer's calls"
 AUDIO = "audio data and names for the audio renderer: nothing the GPU reads"
 ALLOWED = {
-    "host/hos_main.c": [
-        (["A64_PTR(event", "A64_PTR(frame + 0x10)"], STACK),
-        (["A64_PTR(name_buf)", "A64_PTR(buf), event"], "an event's name, into the argument object the game made for it"),
-        (["A64_PTR(strings"], "the cheats' event strings, in the system region (hos_sys_alloc): the runtime's own objects"),
-    ],
     "host/hos_svc.c": [
         (["memset(GP(out), 0, 0x28)"], OUT),
         (["memset(tls, 0, 0x100)"], "the thread's IPC buffer, in its TLS block (the system region)"),
     ],
-    "host/mouse_native.c": [(["memcpy(GP(a), &f, 4)"], "one float of the game's camera object")],
     "host/nn_applet.c": [
         (["memcpy(GP(ARG(0)), &one, 4)", "memcpy(GP(ARG(1)), &one, 4)", "memset(GP(ARG(0)), 0, 33)", '"Player"', '"lp1"',
           "memcpy(GP(out), ct, 8)", "memset(GP(info), 0, 0x18)", '"UTC"', "memset(GP(ARG(0)), 0, 0xD0)",
@@ -75,6 +72,13 @@ ALLOWED = {
          "directory and cache-storage entries, fixed-size records into the game's own array"),
     ],
     "host/nn_gs.c": [(["memset(GP(ARG(0)), 0, 0x40)"], OUT)],
+    "host/nn_nfp.c": [
+        (["memset(GP(ARG(0)), 0, 8)", "memset(t, 0, 0x58)", "memcpy(t, tag, 3)", "memcpy(t + 0x20, &protocol, 4)",
+          "memset(m, 0, 0x40)", "memcpy(m, tag + 0x54, 3)", "memcpy(m, &year, 2)", "memcpy(m + 8, &size, 4)",
+          "memset(m, 0, 0x100)", "memcpy(m + 0x58, &year, 2)", "memcpy(m + 0x5c, tag_name, n)"],
+         "an NFC tag's DeviceHandle, TagInfo, ModelInfo, CommonInfo or RegisterInfo: " + OUT),
+        (["memcpy(GP(ARG(0)), area, n)"], "a tag's application area, into the game's own buffer for it: nothing the GPU reads"),
+    ],
     "host/nn_hid.c": [
         (["memset(GP(e), 0, STATE_SIZE)", "memcpy(GP(e + 16), stick, 16)", "memset(GP(ARG(0)), 0, 8)", "memset(GP(e), 0, 0x60)",
           "memcpy(GP(e + 0x10), v, sizeof v)", "memcpy(GP(v), idle, sizeof idle)", "memset(GP(ARG(0)), 0, 16 + 16 * 0x28)"],
@@ -91,11 +95,6 @@ ALLOWED = {
         (["memcpy(PN(1, 16), CSP(P(0))->border, 16)", "memset(P(1), 0, sizeof(NVNqueueErrorInfo))", "memset(out, 0, 32)"], OUT),
         (["memcpy(gw(at, sizeof mark), mark, sizeof mark)"],
          "16 bytes in a command buffer's control memory, which NVN keeps for the CPU: the GPU reads command memory, not control memory"),
-    ],
-    "host/oot_menu.c": [(["memcpy(GP(buf), key, n + 1)"], "an item's key, into the menu screen's own string buffer")],
-    "host/prompts.c": [
-        (["memcpy(q, b + 8, (size_t)n - 8)"],
-         "the font file's bytes, which the game's own (lifted, marked) code rasterizes: the GPU reads the glyphs it draws, not the font"),
     ],
 }
 
@@ -167,8 +166,8 @@ def main():
 
     failures = []
     used = set()
-    for path in sorted((ROOT / "host").glob("*.c")):
-        rel = "host/" + path.name
+    for path in sorted((ROOT / "host").glob("*.c")) + sorted((ROOT / "game").glob("*.c")):
+        rel = path.relative_to(ROOT).as_posix()
         allowed = ALLOWED.get(rel, [])
         for number, line, marked in scan(path.read_text(encoding="utf-8")):
             if marked:
@@ -191,7 +190,7 @@ def main():
                                     "remove it" % (text, rel))
     if failures:
         raise SystemExit("FAIL:\n" + "\n".join(failures))
-    print("PASS: every bulk write of guest memory in host/*.c is marked written or listed with its reason (%d listed)" % len(used))
+    print("PASS: every bulk write of guest memory in host/*.c and game/*.c is marked written or listed with its reason (%d listed)" % len(used))
 
 
 if __name__ == "__main__":

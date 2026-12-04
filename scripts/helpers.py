@@ -1,8 +1,8 @@
 """What the build, SDK and third-party scripts share: the checkout's root, SHA-256 of a file, pinned downloads, archives
-(read, unpacked, written deterministically), atomic writes and subprocesses that stop with a clear message. Python's
+(read and unpacked), atomic writes and subprocesses that stop with a clear message. Python's
 standard library only.
 
-tools.py, fetch.py, renhdrum.py, check_third_party.py, builder_package.py and shaders.py import it. python -I leaves
+fetch.py, rust_toolchain.py, check_third_party.py and longshot_builder.py import it. python -I leaves
 scripts/ off sys.path, so each puts its own folder there first. (The release tool, release.py, lives in MagicBeanDev/Tooling
 and does not import it.)
 """
@@ -10,12 +10,12 @@ import hashlib
 import io
 import os
 import subprocess
+import sys
 import tarfile
 import urllib.request
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ZIP_DATE = (2026, 1, 1, 0, 0, 0)   # (every member's date: the same files give the same zip)
 
 
 def sha256_file(path):
@@ -92,41 +92,67 @@ def archive_files(source, lead=""):
                     if m.isfile() and m.name.startswith(lead)}
 
 
+def inside_filter(member, dest):
+    """tarfile's "data" filter, but a link's target resolved from the member's own folder: Python 3.10's and 3.11's
+    backports resolved a relative link from the destination instead (gh-107845), refusing llvm-mingw's
+    `<arch>/include -> ../generic-w64-mingw32/include`. Nothing written or linked outside dest"""
+    dest = os.path.realpath(dest)
+
+    def plain(name):
+        # (Windows reads a \ as a separator and a : as a drive's or a stream's; build-tools' paths.rs refuses both too)
+        return not (name.startswith("/") or "\\" in name or ":" in name)
+
+    def inside(path):
+        return os.path.commonpath([dest, path]) == dest
+
+    # (where the member lands, the links already unpacked followed: what a relative link is resolved from)
+    folder = os.path.realpath(os.path.join(dest, os.path.dirname(member.name)))
+    # (and what is written there: through a link at its own place too. A link member replaces what is there)
+    place = folder if member.issym() else os.path.realpath(os.path.join(dest, member.name))
+    if not plain(member.name) or ".." in member.name.split("/") or not inside(folder) or not inside(place):
+        raise tarfile.OutsideDestinationError(member, member.name)
+    if member.issym() or member.islnk():
+        target = os.path.join(folder if member.issym() else dest, member.linkname)
+        if not plain(member.linkname) or not inside(os.path.realpath(target)):
+            raise tarfile.LinkOutsideDestinationError(member, target)
+        return member.replace(mode=None if member.issym() else member.mode & 0o755, uid=None, gid=None,
+                              uname=None, gname=None, deep=False)
+    if not (member.isfile() or member.isdir()):
+        raise tarfile.SpecialFileError(member)
+    return member.replace(mode=member.mode & 0o755 | (0o600 if member.isfile() else 0o700), uid=None, gid=None,
+                          uname=None, gname=None, deep=False)
+
+
 def extract(archive, folder):
-    """A zip's or a tar's members into folder. A tar goes through the "data" filter where Python has it (3.12): nothing
-    written outside folder, its links inside it kept"""
+    """A zip's or a tar's members into folder. A tar goes through the "data" filter on Python 3.12 and later, else
+    inside_filter (the same rules, with the backports' link bug fixed): nothing written outside folder, its links inside
+    it kept"""
     if zipfile.is_zipfile(archive):
         with zipfile.ZipFile(archive) as z:
             z.extractall(folder)
         return
     with tarfile.open(archive) as t:
-        t.extractall(folder, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+        if sys.version_info >= (3, 12):
+            t.extractall(folder, filter="data")
+        elif hasattr(tarfile, "data_filter"):
+            t.extractall(folder, filter=inside_filter)
+        else:
+            t.extractall(folder)
 
 
-def walk_files(folder):
-    """[(path relative to folder with /, full path)] of every file under folder"""
-    return [(os.path.relpath(os.path.join(d, n), folder).replace(os.sep, "/"), os.path.join(d, n))
-            for d, _, names in os.walk(folder) for n in names]
-
-
-def write_zip(path, entries, modes=None):
-    """entries {name: bytes, or a file's path} as a deterministic zip at path (through path.new): sorted, ZIP_DATE,
-    deflated at level 6, each member 0644, or, with modes {name: st_mode}, a Unix member with its own mode (a link's
-    bytes are its target). Returns (SHA-256, size)"""
-    with zipfile.ZipFile(path + ".new", "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
-        for name in sorted(entries):
-            info = zipfile.ZipInfo(name, date_time=ZIP_DATE)
-            info.compress_type = zipfile.ZIP_DEFLATED
-            if modes:
-                info.create_system = 3
-            info.external_attr = (modes[name] if modes else 0o644) << 16
-            data = entries[name]
-            if not isinstance(data, bytes):
-                with open(data, "rb") as f:
-                    data = f.read()
-            z.writestr(info, data, compresslevel=6)
-    os.replace(path + ".new", path)
-    return sha256_file(path), os.path.getsize(path)
+def lock_lines(name, system):
+    """tools.lock's lines of the tool name for system (one an archive), each (version, sha256, size, prefix, urls): Rust's
+    rustc, cargo and standard library are three. For what must run before there is a build-tools program (builder/crates/
+    build-tools, the lock's reader); SystemExit when there is none"""
+    found = []
+    with open(os.path.join(ROOT, "tools.lock"), encoding="utf-8") as f:
+        for line in f:
+            w = line.split()
+            if len(w) >= 9 and w[0] == "tool" and (w[1], w[3]) == (name, system):
+                found.append((w[2], w[4], int(w[5]), w[7], w[8:]))
+    if not found:
+        raise SystemExit("tools.lock has no %s line for %s" % (name, system))
+    return found
 
 
 def write_text(path, text):
@@ -150,6 +176,13 @@ def run(cmd, what=None, cwd=None):
     return r.stdout.decode("utf-8", "replace")
 
 
-def git_files(*paths, root=ROOT):
-    """The files git tracks under paths, relative to root with /"""
-    return [f for f in run(["git", "ls-files", "-z", "--", *paths], "git ls-files", cwd=root).split("\0") if f]
+def through_link(folder, rel):
+    """The first folder of rel (a relative path with /, under folder) that is a symbolic link already there, or None.
+    An unpacker writes nothing whose path goes through a link it wrote (a/b -> .., then a/b/c -> .. escapes), nor over
+    a path that is there already (a link there would be written through)"""
+    parts = rel.split("/")
+    for i in range(1, len(parts) + 1):
+        p = os.path.join(folder, *parts[:i])
+        if os.path.islink(p):
+            return "/".join(parts[:i])
+    return None

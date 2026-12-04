@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Handle tables as descriptor arrays (Lichii bd0171f7): a texture handle the shader reads from a table at an index of its own.
 
-OoT's clustered lights sample each light's shadow map with a handle read per pixel from the light table (a light index from
+The game's clustered lights sample each light's shadow map with a handle read per pixel from the light table (a light index from
 the pixel's list, then the light's 96-byte entry). The translation now makes that a descriptor array of the table's first
 entries, whose handle program computes entry k's handle (HandleOp::Index), and the shader indexes the array per pixel.
 Before, the samples took the light table's address word for the handle and bound no texture: the lights' shadow tests read
@@ -58,6 +58,9 @@ def main():
         'namespace Shader {',
         block(info_h, 'enum class HandleOp : u32 {'),
         block(info_h, 'template <typename ReadCbuf, typename ReadStorage>\nstd::optional<u32> EvaluateHandleProgram('),
+        # (the simulated-turf private storage buffers' encoding, which stage_storage_base reads through)
+        info_h[info_h.index('inline constexpr u32 kSimTurfStorageBit'):info_h.index('[[nodiscard]] constexpr u32 SimTurfStorageOrig(')],
+        block(info_h, '[[nodiscard]] constexpr u32 SimTurfStorageOrig('),
         '}',
         'namespace Shader::Optimization {',
         block(texture_pass, 'size_t HandleOperands(HandleOp op)'),
@@ -66,11 +69,16 @@ def main():
         block(shader, 'uint64_t stage_storage_base('),
         block(shader, 'uint32_t stage_storage_word('),
         block(shader, 'uint32_t stage_handle(const NvnState& s, const Stage& st, uint32_t program, uint32_t element)'),
+        # (stage_handles asks them for the table's own count: tests/test_handle_table_count.py)
+        block(shader, 'uint32_t handle_table_live('),
+        block(shader, 'bool handle_table_count_on()'),
         block(shader, 'void stage_handles('),
     ])
     prelude = r'''
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <mutex>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -80,7 +88,7 @@ def main():
 #include <vector>
 using u32 = uint32_t; using s32 = int32_t; using u64 = uint64_t;
 namespace Shader {
-struct StorageBufferDescriptor { u32 cbuf_index, cbuf_offset; };
+struct StorageBufferDescriptor { u32 cbuf_index, cbuf_offset, count = 1; };
 struct Info {
  static constexpr size_t MAX_SSBOS{64};
  std::vector<StorageBufferDescriptor> storage_buffers_descriptors;
@@ -97,12 +105,15 @@ uint32_t stage_cbuf_word(const NvnState&, const Stage&, uint32_t index, uint32_t
  ++cbuf_reads; return index == 3 && offset / 4 < 64 ? bank[offset / 4] : 0;
 }
 bool env_on(const char*) { return false; }
-void ub_read(uint64_t addr, void* out, size_t n) {
+void logf(const char*, ...) {}
+bool ub_read(uint64_t addr, void* out, size_t n) {
  ++memory_reads; uint32_t v = addr >= 0x10000 && addr < 0x10000 + 4096 ? memory[(addr - 0x10000) / 4] : 0; std::memcpy(out, &v, n);
+ return true;
 }
 struct Host { void gpu_read(uint64_t addr, void* out, size_t n) { ub_read(addr, out, n); } } host_object;
 Host* host = &host_object;
 uint32_t stage_handle(const NvnState& s, const Stage& st, uint32_t program, uint32_t element = 0);   // (vk_shader.h's)
+void stage_handles(const NvnState& s, const Stage& st, uint32_t program, uint32_t count, uint32_t* out, uint64_t key = 0);   // (vk_shader.h's)
 '''
     checks = r'''
 int main() {
@@ -209,9 +220,9 @@ int main() {
     require(stamp, 'if (!handle_tables_on()) {', 'programs translated without handle tables must not share the cache')
     pointer = block(draw, 'bool handle_is_storage_pointer(')
     require(pointer, 'if (d.handle_is_pointer_word) return true;', 'a pointer word binds no texture')
-    require(draw, 'stage_handles(s, st, d.handle_program, d.count, table.data());', 'the draw binds every entry of a handle table')
-    require(draw, 'is_table && view && tex && d.is_depth && !is_depth_format(tex->format)',
-            'a table entry naming a colour texture for a depth comparison binds nothing')
+    require(draw, 'stage_handles(s, st, d.handle_program, d.count, table.data(), p.key);', 'the draw binds every entry of a handle table')
+    require(draw, 'guard_depth_comparison(view, tex, last_view_format, d.is_depth, is_table, p.key, k)',
+            'the draw applies the shared actual-view format check to table entries')
     require(draw, 'if (is_table && k + 1 == d.count && view) {',
             'a table whose last element names a texture (indices past it are clamped to it) is logged')
     print('handle table source checks passed')

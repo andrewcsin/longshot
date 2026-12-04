@@ -12,10 +12,9 @@ python -I -B tests/test_recorder_sync.py --headers <Vulkan-Headers/include> [--c
    Run with RX_VK_RECORDER=sync and without, so the switch is read as the renderer reads it.
    RX_VK_RECORDER=defer (step 1.5), against the fake's command buffer lifecycle: two command buffers recorded into interleaved,
    reset/begun/ended/submitted/waited for twice, a query read and a destruction, the caller's memory poisoned; a recording handed
-   between two threads under the replay lock; a 2 KB soft budget; a 1 MB hard budget; the second chunk's allocation failing; a
-   parallel replay running (par_active). Each must log what the direct calls log, no command outside its command buffer's recording,
-   no exception out of a vkCmd*, no block lost. Run with RX_VK_RECORDER=defer (mode 2, logged once) and with RX_VK_PARALLEL=4 too
-   (refused: off, logged once).
+   between two threads under the replay lock; a 2 KB soft budget; a 1 MB hard budget; the second chunk's allocation failing.
+   Each must log what the direct calls log, no command outside its command buffer's recording, no exception out of a vkCmd*, no
+   block lost. Run with RX_VK_RECORDER=defer (mode 2, logged once).
    RX_VK_RECORDER=thread (step 2): the same frame and lifecycle with every vkCmd* run by a recorder thread, the fake driver slowed
    (1 us a call) so the recorder lags, and in the ordering scenarios the recorder held (50 ms) at each point the producer must wait
    for it (a recording's end, a submit while another command buffer records, the replay lock let go, a pool reset), so a missing
@@ -23,12 +22,12 @@ python -I -B tests/test_recorder_sync.py --headers <Vulkan-Headers/include> [--c
    violation), the caller's memory poisoned and each packet poisoned once run; a handoff under the lock; a submit while another
    command buffer's commands are in flight; a pool reset while recording; the lock let go, then the recording ended on another
    thread; an 8 KB ring (backpressure); a packet bigger than its room (made directly, in order; again first in an empty ring); no
-   memory for the ring; teardown with work queued (stop, join, lazy restart, vkDestroyDevice); par_active; >= 1e6 packets through a
-   16 KB ring, twice, hashed against the direct stream. --throw: a driver call that throws on the recorder thread ends the process
-   (exit code 3, FATAL). Run with RX_VK_RECORDER=thread (mode 3, logged once) and with RX_VK_PARALLEL=4 (refused).
+   memory for the ring; teardown with work queued (stop, join, lazy restart, vkDestroyDevice); >= 1e6 packets through a 16 KB
+   ring, twice, hashed against the direct stream. --throw: a driver call that throws on the recorder thread ends the process
+   (exit code 3, FATAL). Run with RX_VK_RECORDER=thread (mode 3, logged once).
 3. The test has teeth: vk_recorder.h with a copy left shallow (all of them, or only the descriptor writes' image infos), with the
    fallback's drain left out, with no drain before vkEndCommandBuffer, with the replay lock let go without a drain, with a throwing
-   allocation (exception safety broken), with the failure's drain left out, or with the parallel refusal left out, must fail it.
+   allocation (exception safety broken), or with the failure's drain left out, must fail it.
    Thread (each run with --only thread, so the recorder thread's checks alone catch it): no wait before vkEndCommandBuffer, before
    vkQueueSubmit2, at the replay lock's release, before vkResetCommandPool; no backpressure (the ring overwritten); no join at
    teardown; a packet bigger than its room written into the ring when the ring has more free; the recorder's exception swallowed
@@ -47,20 +46,22 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 
 # (env_on, the switches' rule, before the code cut out of the sources: gpu/vk/compat/longshot_env.h)
 ENV_ON_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "compat" / "longshot_env.h")
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
+RUN_ALL_ALONE = True   # (it measures time or CPU, or races threads: beside other checks on a loaded runner it failed or timed out)
 
 ROOT = Path(__file__).resolve().parents[1]
 VK = ROOT / "gpu" / "vk"
 # (files that call vkCmd* without vk_work.h, and why that is right)
 UNWRAPPED_OK = {
     "vk_coopmat.cpp": "the cooperative-matrix probe at start: its own command pool, buffer, submit and fence wait",
-    "vk_imgui.cpp": "Dear ImGui's overlays: vk_menu.cpp calls boundary(B_DIRECT) before each ui::record/record_to (checked below)",
+    "vk_headset.cpp": "the headset's thread: its own command pool, buffer, submit and fence wait (the game's picture is copied through "
+                      "the recorder, in vk_headset_picture.cpp)",
+    "vk_paint.cpp": "the painter's overlays: vk_menu.cpp calls boundary(B_DIRECT) before each ui::record/record_to (checked below)",
 }
 # (files that make a boundary call (RX_REC_BOUNDARIES: begin/end/reset, submit, wait, read, destroy) without vk_work.h, and why no packet
 # can be held then: RX_VK_RECORDER=defer drains only through vk_work.h's macros and the replay lock)
@@ -70,7 +71,8 @@ BOUNDARY_OK = {
                    "Surface destruction follows retirement, or discards an unpublished surface without a chain.",
     "vk_shader.cpp": "a dropped try's own modules, and those of a program already made, which no recorded command uses",
     "vk_progcache.cpp": "program_cache_borrow's and a partial record's own modules and layouts, which no recorded command uses",
-    "vk_imgui.cpp": "its own font/logo texture views, which only its direct recordings use",
+    "vk_headset.cpp": "the headset's thread: its own command pool, buffer and fence, which no recorded command uses",
+    "vk_paint.cpp": "its own textures' views and descriptor sets, which only its direct recordings use",
 }
 # (the names a boundary has: a new one in a vk_work.h file must be in RX_REC_BOUNDARIES)
 BOUNDARY_NAME = re.compile(r"\b(vk(?:Begin|End|Reset)\w*|vkQueue\w+|vkWait\w+|vkDeviceWaitIdle|vkDestroy\w+|vkFree\w+|"
@@ -95,11 +97,14 @@ B_DIRECT_STMT = "::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);"
 
 C_COMMENT_OR_STRING = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', re.S)
 UI_RECORD_CALL = re.compile(r"\bui\s*::\s*record(?:_to)?\s*\(")
-NGX_RECORD_CALL = re.compile(r"\bNGX_(?:VULKAN_\w+_EXT|VK_\w+_DLSSG)\s*\(")   # (NVIDIA NGX's create/evaluate, DLSS's and frame generation's: its own commands into cmd)
+# (and DLSS 5's direct path, vk_dlss.cpp NrDirect: the FP16 model's own create and evaluate, d.create and d.evaluate through
+# the forwarder, record into cmd as NGX's do)
+NGX_RECORD_CALL = re.compile(r"\b(?:NGX_(?:VULKAN_\w+_EXT|VK_\w+_DLSSG)|NVSDK_NGX_VULKAN_(?:CreateFeature|EvaluateFeature))\s*\("
+                             r"|\bd\s*\.\s*(?:create|evaluate)\s*\(\s*d\s*\.\s*model_(?:create|evaluate)\b")
 FFX_RECORD_CALL = re.compile(r"\bl\s*\.\s*dispatch\s*\(")   # (AMD FidelityFX's ffxDispatch, through its loaded pointer: its own commands into cmd)
 XESS_RECORD_CALL = re.compile(r"\bl\s*\.\s*execute\s*\(")   # (Intel XeSS's xessVKExecute, through its loaded pointer: its own commands into cmd)
 OPAQUE_RECORD_CALL = re.compile(UI_RECORD_CALL.pattern + "|" + NGX_RECORD_CALL.pattern + "|" + FFX_RECORD_CALL.pattern + "|" +
-                                XESS_RECORD_CALL.pattern)
+                                XESS_RECORD_CALL.pattern + r"|\bnr_(?:create|evaluate)_feature\s*\(")
 B_DIRECT_BEFORE = re.compile(r"::\s*mkwvk\s*::\s*rec\s*::\s*boundary\s*\(\s*::\s*mkwvk\s*::\s*rec\s*::\s*B_DIRECT\s*\)\s*;\Z")
 
 
@@ -113,7 +118,7 @@ def statement_before(code, at):
 
 
 def direct_unbounded(text, fname="vk_menu.cpp", call=UI_RECORD_CALL):
-    """Recordings into a command buffer by code vk_work.h does not see (Dear ImGui's ui::record/record_to in vk_menu.cpp,
+    """Recordings into a command buffer by code vk_work.h does not see (the painter's ui::record/record_to in vk_menu.cpp,
     NVIDIA NGX's NGX_VULKAN_*_EXT in vk_dlss.cpp; any spacing, split over lines) whose statement before is not the
     B_DIRECT boundary. Comments are blanked first (newlines kept): a boundary in a // or /* */ comment does not count"""
     code = blank_comments(text)
@@ -125,11 +130,11 @@ def direct_unbounded(text, fname="vk_menu.cpp", call=UI_RECORD_CALL):
 
 
 def opaque_unregistered(text, fname):
-    """note_work() written out by hand marks commands vk_work.h did not see: each must follow a call this test knows
+    """note_work() or note_other_work() written out by hand marks commands vk_work.h did not see: each must follow a call this test knows
     (OPAQUE_RECORD_CALL), so a new library recording into the command buffer has to be added here, with its boundary"""
     code = blank_comments(text)
     bad = []
-    for m in re.finditer(r"(?<![\w:])(?:::\s*mkwvk\s*::\s*)?note_work\s*\(\s*\)\s*;", code):
+    for m in re.finditer(r"(?<![\w:])(?:::\s*mkwvk\s*::\s*)?note_(?:other_)?work\s*\(\s*\)\s*;", code):
         if not OPAQUE_RECORD_CALL.search(code[max(0, m.start() - 600):m.start()]):   # (in the few statements before it)
             bad.append("%s:%d: note_work() after a recording this test does not know: add it to OPAQUE_RECORD_CALL with a "
                        "B_DIRECT boundary" % (fname, code.count("\n", 0, m.start()) + 1))
@@ -218,7 +223,7 @@ def check_sources():
             problems.append("%s calls %s without vk_work.h: RX_VK_RECORDER=defer would not drain before them" % (name, used))
     for name in set(BOUNDARY_OK) - set(unbounded):
         print("(%s: no boundary calls without vk_work.h now; its entry in BOUNDARY_OK can go)" % name)
-    # (vk_imgui.cpp's entries above hold only if every Dear ImGui recording starts after a B_DIRECT boundary)
+    # (vk_paint.cpp's entries above hold only if every painter's recording starts after a B_DIRECT boundary)
     menu = (VK / "vk_menu.cpp").read_text(encoding="utf-8")
     problems += direct_unbounded(menu)
     # (controls: each way of losing the last boundary must be caught: a line comment, a block comment over lines,
@@ -237,6 +242,12 @@ def check_sources():
     problems += direct_unbounded(dlss, "vk_dlss.cpp", NGX_RECORD_CALL)
     if B_DIRECT_STMT in dlss and not direct_unbounded(dlss.replace(B_DIRECT_STMT, "", 1), "vk_dlss.cpp", NGX_RECORD_CALL):
         problems.append("the B_DIRECT check missed an NGX recording without its boundary")
+    for name in ("NVSDK_NGX_VULKAN_CreateFeature", "NVSDK_NGX_VULKAN_EvaluateFeature", "d.create", "d.evaluate"):
+        site = dlss.index(name + "(")
+        boundary = dlss.rindex(B_DIRECT_STMT, 0, site)
+        broken = dlss[:boundary] + dlss[boundary + len(B_DIRECT_STMT):]
+        if not direct_unbounded(broken, "vk_dlss.cpp", NGX_RECORD_CALL):
+            problems.append("the B_DIRECT check missed an NR recording without its boundary: " + name)
     # (AMD FSR 4 records into cmd through ffxDispatch: after a B_DIRECT boundary; control: that boundary removed)
     fsr4 = (VK / "vk_fsr4.cpp").read_text(encoding="utf-8")
     problems += direct_unbounded(fsr4, "vk_fsr4.cpp", FFX_RECORD_CALL)
@@ -295,7 +306,8 @@ def build(cxx, headers, out, recorder_text, name, extra=(), work_text=None):
 
 def run(exe, env_mode, *args, parallel=None, timeout=600):
     env = dict(os.environ)
-    for k in ("RX_VK_RECORDER", "RX_VK_PARALLEL", "RX_VK_RECORDER_POISON", "RX_VK_RECORDER_RING_MB", "RX_VK_RECORDER_STATS"):
+    for k in ("RX_VK_RECORDER", "RX_VK_PARALLEL", "RX_VK_RECORDER_POISON", "RX_VK_RECORDER_RING_MB", "RX_VK_RECORDER_STATS",
+              "RX_VK_RECORDER_PARTS"):
         env.pop(k, None)
     if env_mode:
         env["RX_VK_RECORDER"] = env_mode
@@ -314,10 +326,8 @@ ENV_RUNS = (
     (None, None, "env mode 0", ()),
     ("defer", None, "env mode 2", ("LOG: vk: RX_VK_RECORDER=defer:",)),
     ("defer", "1", "env mode 2", ("LOG: vk: RX_VK_RECORDER=defer:",)),
-    ("defer", "4", "env mode 0", ("LOG: vk: RX_VK_RECORDER=defer refused: RX_VK_PARALLEL=4",)),
     ("thread", None, "env mode 3", ("LOG: vk: RX_VK_RECORDER=thread: vkCmd* packed",)),
     ("thread", "1", "env mode 3", ("LOG: vk: RX_VK_RECORDER=thread: vkCmd* packed",)),
-    ("thread", "4", "env mode 0", ("LOG: vk: RX_VK_RECORDER=thread refused: RX_VK_PARALLEL=4",)),
 )
 
 
@@ -454,9 +464,6 @@ def main():
         ("defer: an allocation failure's call made before the held ones (no drain)",
          broken(rec, "            if (md == DEFER) drain();   // (what is held first", "            if (0) drain();   // (what is held first",
                 "failure drain"), work_h, (None, None)),
-        ("defer: the parallel refusal left out (RX_VK_PARALLEL=4)",
-         broken(rec, "        if (!parallel_configured()) return e[0] == 'd' ? DEFER : THREAD;", "        return e[0] == 'd' ? DEFER : THREAD;",
-                "parallel"), work_h, ("defer", "4")),
         # (the recorder thread's: run with --only thread)
         ("thread: no wait before vkEndCommandBuffer", rec, no_wait(work_h, "vkEndCommandBuffer"), ("--only", None)),
         ("thread: no wait before vkQueueSubmit2", rec, no_wait(work_h, "vkQueueSubmit2"), ("--only", None)),
@@ -476,7 +483,7 @@ def main():
          broken(rec, "        recorder_fatal(e.what());", "        (void)e;", "fatal"), work_h, ("--throw", None)),
         # (rec::unordered(): a call that does depend on the ring added to it must fail a check)
         ("thread: vkQueueSubmit2 made without waiting (added to unordered())", unordered_too(rec, "vkQueueSubmit2"), work_h, ("--only", None)),
-        ("thread: direct recording (Dear ImGui) without waiting (B_DIRECT added to unordered())", unordered_too(rec, "DIRECT"), work_h,
+        ("thread: direct recording (the painter) without waiting (B_DIRECT added to unordered())", unordered_too(rec, "DIRECT"), work_h,
          (None, None)),
         ("thread: vkDestroyBuffer made without waiting (added to unordered())", unordered_too(rec, "vkDestroyBuffer"), work_h, ("--only", None)),
         ("thread: vkEndCommandBuffer made without waiting (added to unordered())", unordered_too(rec, "vkEndCommandBuffer"), work_h, ("--only", None)),
@@ -486,22 +493,14 @@ def main():
         # in flight must fail; with none listed, nothing to check)
         ("thread: the calls of unordered() (%s) waiting after all" % ", ".join(unordered_calls(rec)),
          broken(rec, "        else if (unordered(k)) return;\n", "", "skip"), work_h, ("--only", None))
-    ][:1 if unordered_calls(rec) else 0] + [
-        ("thread: the parallel refusal left out (RX_VK_PARALLEL=4)",
-         broken(rec, "        if (!parallel_configured()) return e[0] == 'd' ? DEFER : THREAD;", "        return e[0] == 'd' ? DEFER : THREAD;",
-                "parallel"), work_h, ("thread", "4")),
-    ]
+    ][:1 if unordered_calls(rec) else 0]
     # (built a few at once, while the ones before them run: each is still run and reported in its order)
     pool = concurrent.futures.ThreadPoolExecutor(min(4, os.cpu_count() or 1))
     builds = [pool.submit(build, a.cxx, a.headers, out, text, "broken%d" % i, work_text=wtext)
               for i, (_, text, wtext, _) in enumerate(variants)]
     for i, (what, text, wtext, (env_mode, parallel)) in enumerate(variants):
         exe_b = builds[i].result()
-        if parallel:
-            refused = [e for e in ENV_RUNS if e[0] == env_mode and e[1] == "4"][0]
-            ok, r = env_run_ok(exe_b, env_mode, parallel, "env mode 0", refused[3], show=False)
-            caught = not ok
-        elif env_mode == "--only":
+        if env_mode == "--only":
             r = run(exe_b, None, "--only", "thread", timeout=120)
             caught = r.returncode != 0
         elif env_mode == "--throw":
@@ -518,7 +517,7 @@ def main():
         if not caught:
             raise SystemExit("FAIL: a broken recorder (%s) passed" % what)
     pool.shutdown()
-    if a.bench or a.overlap:   # (with the renderer's CPU flags, nx2/build.py's CPU: RX_MARCH or x86-64-v3)
+    if a.bench or a.overlap:   # (with the renderer's CPU flags, the builder's CPU: RX_MARCH or x86-64-v3)
         fast = build(a.cxx, a.headers, out, rec, "bench", ["-march=" + os.environ.get("RX_MARCH", "x86-64-v3"), "-ffp-contract=off"])
         if a.bench:
             r = run(fast, None, "--bench", str(a.bench))

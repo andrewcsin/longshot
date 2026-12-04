@@ -98,6 +98,7 @@ Plan compute_warm_plan() { return {}; }
 void precompile_built_write(size_t n, uint64_t) {
     if (FILE* f = fopen(precompile_built_path().c_str(), "wb")) fprintf(f, "%u\n", (unsigned)n), fclose(f);
 }
+void precompile_built_whole() {}
 void pcache_init() {}
 void driver_env_note() {}   // (vk_draw.cpp: a completed build records its driver environment; nothing to record here)
 void pipeline_cache_save(bool) {}
@@ -107,6 +108,7 @@ thread_local precompile_save::Outcome pcache_save_outcome;   // (vk_draw.cpp: wh
 #endif
 struct NoteRef {};
 std::vector<NoteRef> pipe_notes_refs() { return std::vector<NoteRef>(3); }
+std::vector<NoteRef> start_note_refs(bool) { return pipe_notes_refs(); }   // (vk_draw.cpp: the start's one walk)
 
 /// The step's work, begun. through: done at once. crash: the process ends there, nothing run after it. quit-screen: it goes on
 /// until the close stops it; the other quits and kill: it never stops (no start-up screen, or a compile longer than the close
@@ -337,7 +339,7 @@ def check_source(root):
     if not (root / "gpu/vk/crash_markers.h").is_file():
         problems.append("gpu/vk/crash_markers.h is missing")
     host = {name: (root / name).read_text(encoding="utf-8") for name in
-            ("host/control.c", "host/display.c", "host/posix/display_sdl.c", "host/rx_backend.c", "host/hos_relaunch.c")}
+            ("host/control.c", "host/display.c", "host/posix/display_sdl.c", "host/rx_backend.c", "host/hos_close.c")}
     quit_ = block(host["host/control.c"], "static void game_quit(void) {")
     if "rx_close_asked();" not in quit_ or quit_.index("rx_close_asked();") > quit_.index("ExitProcess(0);"):
         problems.append("host/control.c game_quit ends the process without the renderer's close first")
@@ -346,8 +348,8 @@ def check_source(root):
         calls = [i for i, line in enumerate(lines) if line.startswith("hos_window_closed_exit();")]
         if not calls or any(not lines[i - 1].startswith("rx_close_asked();") for i in calls):
             problems.append(name + ": a close ends the process (hos_window_closed_exit) without rx_close_asked first")
-    if "ExitProcess(0);" not in block(host["host/hos_relaunch.c"], "void hos_window_closed_exit(void) {"):
-        problems.append("host/hos_relaunch.c: hos_window_closed_exit no longer ends the process: read the close again")
+    if "ExitProcess(0);" not in block(host["host/hos_close.c"], "void hos_window_closed_exit(void) {"):
+        problems.append("host/hos_close.c: hos_window_closed_exit no longer ends the process: read the close again")
     if '"mkwvk_close_asked"' not in block(host["host/rx_backend.c"], "void rx_close_asked(void) {"):
         problems.append("host/rx_backend.c rx_close_asked no longer calls the renderer's mkwvk_close_asked")
     main_cpp = (root / "gpu/vk/vk_main.cpp").read_text(encoding="utf-8")

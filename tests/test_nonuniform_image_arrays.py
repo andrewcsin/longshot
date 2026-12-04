@@ -33,6 +33,10 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
+from area_settings import SETTINGS_CXX  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{spirv_headers}", "--spirv-val", "{spirv_val}"]
 # (spirv-val: SPIRV-Tools comes with the Linux runner's packages, not on Windows)
@@ -81,6 +85,7 @@ def profile_cut(tree):
     stamp = section(shader, 'uint64_t translator_stamp() {', '    return h;\n}', 'vk_shader.cpp translator_stamp')
     word = section(stamp, STAMP_START, STAMP_END, 'translator_stamp') if STAMP_START in stamp else ''
     return ('// (cut out of %s by tests/test_nonuniform_image_arrays.py)\n' % tree
+            + SETTINGS_CXX   # (settings_start(): make_profile's settings, all Auto as the switches were unset)
             + section(internal, 'inline uint64_t storage_binding_align()', '/// A range of guest memory', 'vk_internal.h')
             + section(shader, 'Shader::Profile make_profile(', 'Shader::HostTranslateInfo host_info()', 'vk_shader.cpp')
             + 'const Shader::Profile* current_profile = nullptr;\n'
@@ -241,10 +246,13 @@ def check_device(tree):
     main = (tree / 'gpu/vk/vk_main.cpp').read_text(encoding='utf-8')
     device = section(main, 'bool create_device() {', 'vkCreateDevice(dev.physical, &ci', 'vk_main.cpp create_device')
     failures = []
-    for text in ('f.pNext = &f11, f11.pNext = &f12', 'vkGetPhysicalDeviceFeatures2(dev.physical, &f);', 'dev.vk12 = f12;',
-                 'ci.pNext = &f;'):
+    for text in ('f.pNext = &f11, f11.pNext = &f12', 'vkGetPhysicalDeviceFeatures2(dev.physical, &f);', 'dev.vk12 = f12;'):
         if text not in device:
             failures.append('create_device: no %r before vkCreateDevice' % text)
+    # (the chain vkCreateDevice takes starts at f: directly, or through the chain Intel XeSS's features are added to, which
+    # keeps the renderer's structures, vk_xess.cpp xess_device_features)
+    if 'ci.pNext = &f;' not in device and not ('void* chain = &f;' in device and 'ci.pNext = chain;' in device):
+        failures.append("create_device: no 'ci.pNext = &f;' (or the chain from &f) before vkCreateDevice")
     if re.search(r'\.shader(StorageImage|UniformTexelBuffer|StorageTexelBuffer)ArrayNonUniformIndexing\s*=[^=]', main):
         failures.append('vk_main.cpp switches a nonuniform indexing feature off')
     return failures

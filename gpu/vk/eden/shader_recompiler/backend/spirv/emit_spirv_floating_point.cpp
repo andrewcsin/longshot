@@ -19,7 +19,7 @@ Id Decorate(EmitContext& ctx, IR::Inst* inst, Id op) {
 }
 
 // (amd-fix, Lichii #432/#437) The guest's FMNMX returns the operand that is not NaN and saturation turns NaN into 0.
-// FMin/FMax/FClamp leave NaN undefined: NVIDIA happens to return the other operand, AMD returns the NaN, and in OoT's
+// FMin/FMax/FClamp leave NaN undefined: NVIDIA happens to return the other operand, AMD returns the NaN, and in the game's
 // bloom chain it fills the screen (the yellow-white haze). NMin/NMax return the operand that is not NaN.
 Id Clamp(EmitContext& ctx, Id type, Id value, Id zero, Id one) {
     return ctx.OpNMin(type, ctx.OpNMax(type, value, zero), one);
@@ -105,6 +105,9 @@ Id EmitFPMul16(EmitContext& ctx, IR::Inst* inst, Id a, Id b) {
 }
 
 Id EmitFPMul32(EmitContext& ctx, IR::Inst* inst, Id a, Id b) {
+    if (ctx.mesh_fallback && mesh_fallback_strict_fmul && inst->Flags<IR::FpControl>().no_contraction) {
+        return Decorate(ctx, inst, ctx.OpFma(ctx.F32[1], a, b, ctx.Const(-0.0f)));
+    }
     return Decorate(ctx, inst, ctx.OpFMul(ctx.F32[1], a, b));
 }
 

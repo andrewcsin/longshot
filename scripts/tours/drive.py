@@ -199,12 +199,16 @@ def calm_after(g, want, start, limit_frames):
     return g.calm(want, max(60, limit_frames - (g.frame - start)))
 
 
-# what in a refusal's message says that asking again will never do (host/hos_main.c oot_teleport's teleport.why: no map for
-# Link's age there, no such destination, a request the game could not build, Link's age not in its data); the rest (an event
-# playing, a map loading, another teleport in the last 8 s, the event manager not there yet) pass
-PERMANENT = ("no such destination", "has no map", "could not be", "not in the game's data", "out of memory")
+# what in a refusal's message says that asking again will never do (game/crates/game-core's travel.rs Refusal: no map for
+# Link's age there, no such destination, a request the game could not build, Link's age not in its data, an input recording
+# playing, which takes its own and none of the bridge's: host/input_movie.c); the rest (an event playing, a map loading,
+# another teleport in the last 8 s, the event manager not there yet) pass
+PERMANENT = ("no such destination", "has no map", "could not be", "not in the game's data", "out of memory",
+             "an input recording is playing")
 # (the refusal of a teleport within 8 s of the last, counted in wall time (hos_now_ns): waited out, not pressed at)
 COOLDOWN = "another teleport is still in progress"
+# (a sent request the game's event manager did not take: waited for this long before asking again, not arrive_s's 60 s)
+NOT_TAKEN_S = 5
 
 
 def map_change(g, cmd, want, limit_frames=60 * 60 * 3, arrive_s=60, reload=False, **args):
@@ -212,7 +216,9 @@ def map_change(g, cmd, want, limit_frames=60 * 60 * 3, arrive_s=60, reload=False
     loading, another teleport in the last 8 s; timeout: Link not being updated; cancelled), with presses that end what holds
     it back (a conversation, a prompt) once it has been busy for a while; done once the game is in the map wanted (want(state)),
     nothing loading and no event playing (the arrival's own scene over). Returns that state. A refusal that names something
-    asking again cannot change ends it (Failed), as does a sent request that does not move Link five times"""
+    asking again cannot change ends it (Failed), as does a sent request that does not move Link five times. A request the
+    game's event manager did not take (accepted false: right after a save loads, or a map that is not left) is waited for
+    NOT_TAKEN_S, not arrive_s: Link will not move for it, and asking again sooner gets there sooner"""
     if g.dry:
         g.note("%s %s" % (cmd, args))
         return {"map": "?"}
@@ -228,7 +234,7 @@ def map_change(g, cmd, want, limit_frames=60 * 60 * 3, arrive_s=60, reload=False
             if r.get("sent"):
                 # (reload: a teleport to the map Link is in, whose wait for that map is met at once: the load's end instead)
                 wait = {"event": "map", "map": r.get("map")} if cmd == "teleport" and not reload else {"event": "loading_end"}
-                w = g.ask("wait", timeout=arrive_s, **wait)
+                w = g.ask("wait", timeout=arrive_s if r.get("accepted", True) else min(arrive_s, NOT_TAKEN_S), **wait)
                 if w.get("ok"):
                     return calm_after(g, want, start, limit_frames)
                 st = g.status()   # (the wait ran out: arrived anyway, or the game let the request go)
@@ -312,15 +318,19 @@ def start_game(game, run_dir, data, env, prefix=(), timeout=900):
         raise SystemExit("pipeline_tour: %s is too long for a socket: give a shorter --out" % sock)
     live = os.path.join(run_dir, "live.txt")
     open(live, "w").close()
-    user = os.path.join(data, "user")   # (the saves: the run's own, whatever the folder's user/ is or links to)
+    user = os.path.join(data, "user")   # (the run's own user folder, whatever the folder's user/ is or links to)
     os.makedirs(user, exist_ok=True)
+    # (the profile the game plays, the run's own: its saves (none: a new game) and its settings (none: the game copies
+    # the game folder's longshot_options.ini into it at its start), host/longshot_profile.h)
+    profile = longshot_bridge.make_profile(os.path.join(data, "profile"), "tour")
     no_env = os.path.join(run_dir, "empty-env.txt")   # (HOS_ENV_FILE: not the folder's longshot_env.txt, as longshot_bridge's test profile)
     open(no_env, "w").close()
-    full = run_environ(os.environ, env)
-    full.update({"XDG_DATA_HOME": data, "HOS_INPUT_LIVE": live, "HOS_CONTROL": sock, "HOS_ENV_FILE": no_env})
+    full = longshot_bridge.test_run_env(run_environ(os.environ, env))
+    full.update({"XDG_DATA_HOME": data, "HOS_INPUT_LIVE": live, "HOS_CONTROL": sock, "HOS_ENV_FILE": no_env,
+                 "LONGSHOT_PROFILE": profile})
     exe = longshot_bridge.game_exe(game)
     with open(os.path.join(run_dir, "log.txt"), "wb") as logf:   # (the game has its own copy of the handle)
-        proc = subprocess.Popen(list(prefix) + [exe, "--user", user], cwd=game, env=full, stdout=logf, stderr=subprocess.STDOUT,
+        proc = subprocess.Popen(list(prefix) + longshot_bridge.game_command(game, exe, ["--user", user], full), cwd=game, env=full, stdout=logf, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, start_new_session=True)
     end = time.monotonic() + timeout
     try:
@@ -345,7 +355,7 @@ def start_game(game, run_dir, data, env, prefix=(), timeout=900):
 def run_environ(current, env):
     """The game's environment: this one's without its own Longshot switches (a player's RX_VK_NO_STATE_LIST=1 in the shell would
     change the list unsaid), then the run's (env, which report.json records)"""
-    full = {k: v for k, v in current.items() if not k.startswith(("HOS_", "RX_", "A64_", "OOT_"))}
+    full = {k: v for k, v in current.items() if not k.startswith(("HOS_", "RX_", "A64_", "GAME_"))}
     full.update(env)
     return full
 

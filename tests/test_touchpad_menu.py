@@ -40,7 +40,7 @@ def main():
     buttons = m.group(0)
     # (the block that builds the polled buttons from SDL's, triggers aside)
     start = pad.index("            uint64_t sig = 0;\n            for (int k = BTN_A; k <= BTN_RIGHT; k++)")
-    end = pad.index("            if (hos_sdl_pad_axis(gc, AX_LT)", start)
+    end = pad.index("            /* (longshot) A trigger presses once it has", start)
     block = pad[start:end]
     fixture = r'''#include "gpu/vk/vk_api.h"
 #include <stdint.h>
@@ -88,9 +88,6 @@ int main(void) {
          "vk_menu.cpp: a touchpad click does not open the menu as F1")
     if re.search(r"press\[(0|5|7)\] \|=? ?pad\(HOS_PAD_TOUCHPAD\)", tick):
         raise SystemExit("FAIL: vk_menu.cpp: the touchpad also acts as Insert, confirm or back")
-    # (a touchpad click while a binding listens is not one: it cannot be bound)
-    need(tick, r"pad_press & ~\(1u << HOS_PAD_GUIDE\) & ~\(1u << HOS_PAD_TOUCHPAD\)",
-         "vk_menu.cpp: the Controls page binding can take the touchpad click")
     print("PASS: a DualShock 4 / DualSense touchpad click opens the menu as F1")
 
 

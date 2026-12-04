@@ -1,7 +1,9 @@
 """What the development tools share: the checkout, this PC's development folder (dev_home: everything the tools keep, apart
 from the player's data), the RAM file system check and a file lock. Python's standard library only."""
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -16,9 +18,18 @@ except ImportError:   # (Windows: msvcrt's lock instead)
 # (this PC's system, for paths and process reads: the checks set it to try the other system's. The lock below goes by the
 # system Python runs on, whatever this says)
 WINDOWS = os.name == "nt"
+# (Windows: what goes to a pipe or a file is written in the ANSI code page there, which has no Δ, ≥ and the like the
+# reports print (dev.py ab's measurements), and print raised UnicodeEncodeError: UTF-8, as on Linux. A console takes
+# any character already)
+if os.name == "nt":
+    for _out in (sys.stdout, sys.stderr):
+        if _out is not None and hasattr(_out, "reconfigure") and not _out.isatty():
+            _out.reconfigure(encoding="utf-8", errors="replace")
 SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(SCRIPTS)
 GB = float(1 << 30)
+# (the game's program in a game folder, build_core::game_layout::program_name: started by the builder, never by a player)
+GAME_EXE = "longshot-game.exe" if WINDOWS else "longshot-game"
 
 
 def say(who, text, err=False):
@@ -46,14 +57,18 @@ def dev_home():
 # (what dev_home() holds, as `dev.py paths` prints it; docs/dev/reference/build.md, Where dev data lives)
 LAYOUT = (
     ("bases", "the shared bases, one per commit of main (`dev.py base`)"),
-    ("builder", "tools.lock's build tools, one folder per tools.lock, and their downloads"),
-    ("stores/objects", "the compiled objects every base and pack shares (LONGSHOT_OBJ_STORE)"),
-    ("stores/lifts", "the translations every base and pack shares (LONGSHOT_LIFT_STORE)"),
+    ("tools-store", "tools.lock's build tools, one folder per tools.lock, and their downloads (`longshot-builder dev tools install`)"),
+    ("store", "longshot-builder's stores every base and pack shares: compile/ (the objects), lifts/ (LONGSHOT_STORE)"),
+    ("cargo", "the cargo target folders longshot-builder is compiled in, one per checkout (`dev.py builder`)"),
+    ("target-shared", "the cargo target folders of build jobs and `dev.py test-changed`, one per checkout (cargoenv.py)"),
+    ("sccache", "the compiler cache every checkout's cargo shares (SCCACHE_DIR, when sccache is installed)"),
     ("queue", "the job queue's history.jsonl, jobs' tmp/ and NVIDIA shader cache nvcache/ (LONGSHOT_QUEUE_STATE)"),
     ("config", "dev_build.json and job_queue.json: your settings for dev.py's builds and the queue"),
-    ("work", "`mise run build`'s work folder (work-windows: the Windows game built on Linux)"),
-    ("sdk", "the vendors' SDKs scripts/fetch.py downloads: ngx-linux, ngx-windows, ffx, xess"),
+    ("builder-cache", "longshot-builder's per-user cache for every dev build (LONGSHOT_CACHE: runtimes, sources, tools), not a player's"),
+    ("work", "`mise run build`'s and `dev.py rt`'s work folders, one per checkout (work-windows: the Windows game built on Linux)"),
+    ("sdk", "the vendors' SDKs scripts/fetch.py downloads: ngx-linux, ngx-windows, ffx, xess, sl"),
     ("runs", "game runs' output: longshot_ctl.py's control runs, memtour.py's, cover.py's"),
+    ("update", "`dev.py update`'s worktree, work folder, backups of the game folder and history"),
     ("tools", "tools the checks and profiling use: glslang, Tracy's capture tools"),
 )
 
@@ -65,14 +80,12 @@ def old_places():
     if WINDOWS:
         local = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Longshot")
         conf = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "Longshot")
-        old = {"": os.path.join(local, "dev"), "stores/objects": os.path.join(local, "objects"),
-               "stores/lifts": os.path.join(local, "lifts"), "queue": os.path.join(local, "queue")}
+        old = {"": os.path.join(local, "dev"), "queue": os.path.join(local, "queue")}
     else:
         cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
         conf = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"),
                             "longshot")
-        old = {"": os.path.join(cache, "longshot-dev"), "stores/objects": os.path.join(cache, "longshot-objects"),
-               "stores/lifts": os.path.join(cache, "longshot-lifts"), "queue": os.path.join(cache, "longshot-queue")}
+        old = {"": os.path.join(cache, "longshot-dev"), "queue": os.path.join(cache, "longshot-queue")}
     # (these two files only: Tooling's sign-in and chat files share that folder and stay in it)
     for name in ("job_queue.json", "dev_build.json"):
         old["config/" + name] = os.path.join(conf, name)
@@ -93,6 +106,18 @@ def dev_path(rel):
         p = os.path.join(old, *rest.split("/")) if rest else old
         return p if os.path.exists(p) else new
     return new
+
+
+def work_dir(tree, windows=None):
+    """A checkout's own work folder for `mise run build`, `dev.py builder` and `dev.py rt` (longshot-builder's --work): work/<checkout>
+    (work-windows/ for the Windows game built on Linux, RX_TARGET=windows), keyed by the checkout's folder, so two checkouts
+    (two agents) never build in one"""
+    if windows is None:
+        windows = not WINDOWS and os.environ.get("RX_TARGET", "").strip().lower() == "windows"
+    tree = os.path.abspath(tree)
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.basename(tree)) or "tree"
+    key = "%s-%s" % (name, hashlib.sha1(os.path.normcase(tree).encode("utf-8")).hexdigest()[:8])
+    return os.path.join(dev_home(), "work-windows" if windows else "work", key)
 
 
 def config_file(name):
@@ -119,10 +144,11 @@ def mounts():
 
 
 def on_ram(path, table=None):
-    """The path is on a RAM file system (tmpfs, ramfs): never for builds, game folders or test output"""
-    if WINDOWS:
+    """The path is on a RAM file system (tmpfs, ramfs): never for builds, game folders or test output. table: a made-up
+    mount table and a path of it as it is, on any OS (the test)"""
+    if WINDOWS and table is None:
         return False
-    p = os.path.realpath(path)
+    p = os.path.realpath(path) if table is None else path
     best, kind = "", ""
     for mnt, fs in mounts() if table is None else table:
         if (p == mnt or p.startswith(mnt.rstrip("/") + "/")) and len(mnt) >= len(best):
@@ -144,6 +170,70 @@ def ensure_dir(d):
     """
     if not os.path.isdir(d):
         os.makedirs(d, exist_ok=True)
+
+
+FICLONE = 0x40049409   # (Linux's ioctl: dst shares src's blocks until either is written)
+
+
+def clone(src, dst):
+    """A copy of src at dst with its times and mode (shutil.copy2), made a copy-on-write clone where the file system has them
+    (btrfs, XFS): a game folder or a work folder is copied in no time, and a write to the copy never touches the original. A
+    plain copy elsewhere. Returns dst, as shutil's copy functions do"""
+    if fcntl and not os.path.islink(src):
+        try:
+            with open(src, "rb") as s, open(dst, "wb") as d:
+                fcntl.ioctl(d.fileno(), FICLONE, s.fileno())
+            shutil.copystat(src, dst)
+            return dst
+        except OSError:
+            pass
+    return shutil.copy2(src, dst)
+
+
+# (a work folder's top-level folder never copied into another: an older builder's game Rust, whose freshness cargo judges
+# by paths. The builder now keeps the game's Rust in the store by its inputs' key and links it into work/rust/)
+RUST_TARGET = ("rust-target",)
+
+
+def copy_tree(src, dst, skip=()):
+    """src's tree copied into dst (a new folder): copy-on-write clones of its files, its links as links, the top-level
+    names in skip left out. The number of files"""
+    n = 0
+    for top, dirs, files in os.walk(src):
+        rel = os.path.relpath(top, src)
+        if rel == ".":
+            dirs[:] = [x for x in dirs if x not in skip]
+            files = [f for f in files if f not in skip]
+        out = os.path.join(dst, rel) if rel != "." else dst
+        os.makedirs(out, exist_ok=True)
+        for x in list(dirs):
+            p = os.path.join(top, x)
+            if os.path.islink(p):   # (a link to a folder: a link, never walked)
+                os.symlink(os.readlink(p), os.path.join(out, x))
+                dirs.remove(x)
+        for f in files:
+            p, t = os.path.join(top, f), os.path.join(out, f)
+            if os.path.islink(p):
+                os.symlink(os.readlink(p), t)
+            else:
+                clone(p, t)
+            n += 1
+    return n
+
+
+
+def organized_game(game):
+    """Whether game is a folder longshot-builder organized (its data/image.bin): its logs and traces are then in
+    diagnostics/logs/ and its crash records in diagnostics/bug-reports/ (gpu/vk/vk_paths.h organized_game and log_path,
+    game/crates/longshot-game/src/layout.rs); a folder it did not organize keeps them in logs/ and bug-reports/"""
+    return os.path.isfile(os.path.join(game, "data", "image.bin"))
+
+
+def game_diagnostics(game, rel):
+    """<game>/<rel> where the game writes rel ("logs", "bug-reports", or a path under them): under diagnostics/ in a folder
+    longshot-builder organized"""
+    parts = rel.split("/")
+    return os.path.join(game, "diagnostics", *parts) if organized_game(game) else os.path.join(game, *parts)
 
 
 def ago(sec):

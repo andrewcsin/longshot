@@ -1,6 +1,6 @@
 """Anchors from code to the docs that hold its rules (`// doc: docs/dev/reference/architecture.md#rules-from-mkw`): every
-anchor in our own code (host/, gpu/, nx2/, scripts/, builder/; not eden, sirit or third_party) names a file under docs/
-that exists and, after #, a heading in it (GitHub's anchor for it). The functions that enforce a documented rule keep
+anchor in our own code (host/, gpu/, scripts/; not eden, sirit or third_party) names a file under docs/ (the
+developer docs, or the modding docs in docs/modding/) that exists and, after #, a heading in it (GitHub's anchor for it). The functions that enforce a documented rule keep
 theirs: an agent reading one sees where its rule is written before it "simplifies" a capture or a wait away.
 
     python -I -B tests/test_doc_anchors.py
@@ -11,8 +11,9 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-DIRS = ("host", "gpu", "nx2", "scripts", "builder")
+DIRS = ("host", "game", "gpu", "scripts")
 SKIP = {"eden", "sirit", "third_party", "__pycache__", "node_modules", "bin", "obj"}
+DOC_DIRS = ("docs/",)   # (where an anchor may point: the developer docs and the modding docs, docs/modding/)
 EXTS = {".c", ".cc", ".cpp", ".h", ".hpp", ".py", ".cs", ".sh", ".comp", ".frag", ".vert", ".glsl"}
 ANCHOR = re.compile(r"(?://|#)\s*doc: (\S+?)(?:#([^\s)]+))?(?=[\s)]|$)")
 
@@ -22,18 +23,17 @@ RULES = "docs/dev/reference/architecture.md#rules-from-mkw"
 FG_RULES = "docs/dev/reference/architecture.md#frame-generations-presents"
 REQUIRED = [
     ("gpu/vk/vk_replay.cpp", "/// A submit on the replay thread: replayed as far", RULES),
-    ("gpu/vk/vk_memory.cpp", "// (and the game's pools up to RX_VK_CAPTURE_POOL_MB", RULES),
+    ("gpu/vk/vk_memory.cpp", "// (and the game's pools up to capture_pool_mb", RULES),
     ("gpu/vk/vk_replay.cpp", "void register_texture_queued(", RULES),
     ("gpu/vk/vk_replay.cpp", "// (the GPU's time as the game measures it", RULES),
     ("gpu/vk/vk_draw.cpp", "/// A clear after draws of the open pass", RULES),
     ("gpu/vk/vk_draw.cpp", "/// A draw that samples a target this pass already wrote", RULES),
-    ("nx2/build.py", "def rss_mb(proc):", "docs/dev/reference/build.md#the-compiler-memory-gate"),
     ("gpu/vk/vk_framegen.cpp", "/// (longshot) Whether display_main shows a fixed multiplier's set at its times", FG_RULES),
     ("gpu/vk/vk_framegen.cpp", "/// (longshot) The GPU's delay that a fixed multiplier's sets are shown at", FG_RULES),
     ("gpu/vk/vk_framegen.cpp", "/// Present ahead (display_main): a set's copies go to the GPU together", FG_RULES),
     ("gpu/vk/vk_replay.cpp", "/// (longshot) The frame slots present_image uses while frame generation runs", FG_RULES),
     ("gpu/vk/vk_main.cpp", "// (longshot) A fixed frame generation multiplier's set is presented ahead", FG_RULES),
-    ("gpu/vk/vk_imgui.cpp", "// (in a window, what a present's copy used is let go this many presents later", FG_RULES),
+    ("gpu/vk/vk_paint.cpp", "// (in a window, what a present's copy used is let go this many presents later", FG_RULES),
 ]
 
 
@@ -72,7 +72,7 @@ def check(anchors):
     bad, cache = [], {}
     for where, target, frag in anchors:
         doc = ROOT / target
-        if not target.startswith("docs/") or not doc.is_file():
+        if not target.startswith(DOC_DIRS) or not doc.is_file():
             bad.append("%s: %s is not a file under docs/" % (where, target))
             continue
         if frag is not None:
@@ -94,6 +94,8 @@ def main():
     assert ANCHOR.search("# doc: docs/a.md").groups() == ("docs/a.md", None)
     assert check([("x", "docs/dev/reference/architecture.md", "no-such-heading")]) and check([("x", "docs/none.md", None)])
     assert not check([("x", "docs/dev/reference/architecture.md", "rules-from-mkw")])
+    assert check([("x", "assets/none.md", None)]) and not check([("x", "docs/modding/ui.md", "free-drawing-canvas")])
+    assert check([("x", "assets/modding/docs/ui-channel.md", "canvas")]), "the modding docs' old place"
 
     found = []
     for f in sources():

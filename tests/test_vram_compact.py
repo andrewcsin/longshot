@@ -1,6 +1,7 @@
 """Compile and run the VRAM compaction's rules (gpu/vk/vram_compact.h; no game/GPU required), and check that vk_texture.cpp and
 vk_vma.cpp still use them: the textures in a pool of their own unless RX_VK_COMPACT=0, nothing of that pool freed while a pass is
-open, and the budget holding the driver's count with the textures' free space alone taken off.
+open, and the budget holding the driver's count with the textures' free space alone taken off, with no texture floor once the
+count is past the allowance (#939).
 
 python -I -B tests/test_vram_compact.py [--cxx g++]
 """
@@ -43,14 +44,14 @@ def check_source():
         raise SystemExit("vk_texture.cpp: the dead list is no longer held while a compaction pass is open")
     need("vk_texture.cpp: texture_frame()", frame,
          ["vram_compact::reclaimable(block_free, pool_free)", "vram_compact::pressed(used, allowed)",
-          "vram_compact::held_budget(budget, total_bytes, used, reclaim, allowed, pct, active_floor)", 'getenv("RX_VK_COMPACT_PCT")',
+          "vram_compact::held_budget(budget, total_bytes, used, reclaim, allowed, pct, active_floor)", 'settings_start().compact_pct',
           # (the hold lets go of the excess alone, not of an eighth of the cache; the driver's limit still asks for 7/8)
           "if (held < budget) budget = evict_to = held;",
           # (the hold's pass: every dead render target, and live textures only for the excess left and only long unused ones;
           # it does not stop at the first texture past the excess, which kept it from the dead targets, the youngest)
           "const bool by_hold = evict_to != 0 && !sweep;",
           "if (shifted || drawn_over(tex)) hold_dead += tex->bytes + tex->pad;",
-          "if ((!sweep && !by_hold && (pending_bytes >= total_bytes || total_bytes - pending_bytes <= budget / 8 * 7)) ||",
+          "if (!sweep && !by_hold && (pending_bytes >= total_bytes || total_bytes - pending_bytes <= budget / 8 * 7))\n            break;",
           "const uint64_t to = vram_compact::hold_target(frame_no - last, need_unused, rule_to, hold_to, evict_to);",
           # (and what the other rules ask on their own is kept from before the hold's lines, the 97% rule's with it, for the
           # pass's third tier: a texture unused for the eviction's own time goes for that part)
@@ -62,16 +63,22 @@ def check_source():
           # the driver's limit, when it asks for more, clears both)
           "hold_to = evict_to;", "vram_compact::reserve_pct(pct), active_floor);", "if (reserve < budget) budget = evict_to = reserve;",
           "if (budget < evict_to) evict_to = hold_to = 0;",
-          "if (by_hold && !overwritten && !obsolete) hold_live += tex->bytes + tex->pad;"])
+          "if (by_hold && !overwritten && !obsolete) hold_live += tex->bytes + tex->pad;",
+          # (past the allowance no floor holds the textures: the 90% rule's and the hold's dynamic floor, the 97% rule's own)
+          "const uint64_t active_floor = known ? vram_compact::floor_within(dynamic_floor, used, allowed) : 0;",
+          "const uint64_t floor = vram_compact::count_line_floor(used, allowed);"])
+    if "vram_compact::texture_min_floor(allowed)" in frame:
+        raise SystemExit("vk_texture.cpp: texture_frame takes the fixed texture floor past the allowance (count_line_floor)")
     # (and a live texture is judged by the hold only once it is known whether a render target drew over it)
     if not frame.index("const bool overwritten = shifted || drawn_over(tex);") < frame.index("vram_compact::hold_target(frame_no - last"):
         raise SystemExit("vk_texture.cpp: the hold's pass judges a texture before it knows whether it is a dead render target")
     need("vk_texture.cpp: compact_step()", block(tex, "void compact_step(uint64_t completed)"),
          ["if (!compact_on()) return;", "vram_compact::run_from(min_free, compact.pressed)", "vram_compact::rest(compact.pressed)",
-          "t != present_source", "image_compact_ignore(i);", "destroy_gen++;"])
+          # (a moved texture's resolved views go stale: gone_note names it and moves destroy_gen, RX_VK_EXACT_STALE)
+          "t != present_source", "image_compact_ignore(i);", "gone_note(t->id);"])
     need("vk_vma.cpp: create_image()", block(vma, "bool create_image(const VkImageCreateInfo& ci"),
-         ["textures && textures_pool() ? textures_pool()"])
-    need("vk_vma.cpp: image_compact_begin()", block(vma, "bool image_compact_begin("), ["di.pool = texture_pool;"])
+         ["textures && textures_pool() ? textures_pool_for(ci)"])
+    need("vk_vma.cpp: image_compact_begin()", block(vma, "bool image_compact_begin("), ["VmaPool target_pool = texture_pool;", "di.pool = target_pool;"])
 
 
 def main():

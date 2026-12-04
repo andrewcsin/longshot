@@ -44,10 +44,10 @@ template<class T, int Tag> using FaultVector = std::vector<T, FaultAllocator<T, 
 /* ENUMS */
 struct {
     VkDevice device{}; VkPhysicalDeviceProperties props{}; VkPhysicalDeviceFeatures features{};
+    bool null_descriptor = true;
     bool custom_border_color = false;
 } dev;
 std::mutex replay_mu;
-struct ParLock { std::lock_guard<std::mutex> lock; ParLock() : lock(replay_mu) {} };
 std::atomic<uint64_t> generation{1};   // (sampler_registrations_generation: a registration, the rows, or a retirement moved it)
 uint64_t frame_no = 1;
 unsigned creates = 0, destroyed = 0;
@@ -103,8 +103,6 @@ bool sampler_of(int id, nvn_samp_par* p) {
 const char* getenv(const char* name) {
     if (!std::strcmp(name, "RX_VK_PUSH_ALL") && descriptor_policy == "descriptor-whole") return "1";
     if (!std::strcmp(name, "RX_VK_SAMPLER_CACHE") && cache_off) return "0";
-    if (!std::strcmp(name, "RX_VK_ANISO") && policy == "anisotropy") return "16";
-    if (!std::strcmp(name, "RX_VK_ANISO") && policy == "anisotropy-env-off") return "0";
     if (!std::strcmp(name, "RX_VK_FORCE_LINEAR") && policy == "force-linear") return "1";
     return nullptr;
 }
@@ -153,11 +151,28 @@ void vkDestroySampler(VkDevice, VkSampler sampler, const VkAllocationCallbacks*)
 /* ACTUAL */
 
 struct Program { bool push = true; VkPipelineLayout layout{}; VkDescriptorSetLayout set_layout{}; };
-struct DescWriter { std::vector<VkWriteDescriptorSet> writes; } descriptor_writes;   // (bind_descriptors names the type)
+struct DescWriter { std::vector<VkWriteDescriptorSet> writes; std::vector<uint8_t> tpl_data; } descriptor_writes;   // (bind_descriptors names the type)
 DescWriter& dw() { return descriptor_writes; }
+bool cmd_fast_on() { return false; }
+void vkCmdPushDescriptorSetWithTemplateKHR(VkCommandBuffer, VkDescriptorUpdateTemplate, VkPipelineLayout, uint32_t, const void*) {}
+void vkUpdateDescriptorSetWithTemplate(VkDevice, VkDescriptorSet, VkDescriptorUpdateTemplate, const void*) {}
+struct DescTemplate { VkDescriptorUpdateTemplate set_tpl{}; VkDescriptorUpdateTemplate push_tpl[2]{}; size_t data_bytes = 0; };
+const DescTemplate* desc_template_for(const Program&) { return nullptr; }
+void pack_template_data(const DescWriter&, uint8_t*) {}
+namespace rec {
+inline bool on() { return false; }
+inline thread_local size_t g_template_bytes = 0;
+template <class Pack> void update_and_bind_descriptor_set(VkDevice, VkDescriptorSet, VkDescriptorUpdateTemplate, VkCommandBuffer,
+                                                          VkPipelineBindPoint, VkPipelineLayout, size_t, const Pack&) {}
+}
+enum { CK_BindDescriptorSets }; inline void call_count(int) {}
 struct Pushed;
 std::array<Pushed, 2>& pushed();
-struct Recording { VkDescriptorPool pool{}; std::vector<VkDescriptorPool> extra; } recording;
+struct Recording {   // (vk_draw.cpp's RecordingRes: its pools, and what the recording took of them)
+    VkDescriptorPool pool{};
+    std::vector<VkDescriptorPool> extra;
+    uint32_t pool_sets = 0, pool_descs[6] = {};
+} recording;
 Recording* cur = &recording;
 std::atomic<uint64_t> pools_extra{0};
 bool g_fine = false;
@@ -209,7 +224,7 @@ void retry(const std::string& test) {
     else next = get();
     valid(next); assert(creates == 2 && get() == next);
 }
-// (sampler reuse) A recording thread that lives through a whole case, as a parallel replay's segment workers do: its own tables
+// (sampler reuse) A recording thread that lives through a whole case, as the render thread does: its own tables
 // (sampler_for's by id, sampler_make's mine) stay from one recording to the next
 struct Worker {
     std::mutex m;
@@ -243,7 +258,8 @@ VkSampler use(int id) {
 // sampler goes before the GPU is past the last recording that took it
 bool limit_case(const std::string& test) {
     if (test == "limit") {   // (300 recordings on two threads, each drawing with 10 samplers every recording uses and 20 of a window
-        // that moves 5 a recording: 1525 in all. The GPU 2 recordings behind)
+        // that moves 5 a recording: 1525 in all. The GPU 2 recordings behind. The threads take turns, as one thread records at a
+        // time (the render thread, or the game's submitting thread with it off), each keeping its own tables)
         lod_per_id = true; dev.props.limits.maxSamplerAllocationCount = 80;
         Worker worker;
         for (uint64_t r = 0; r < 300; r++) {
@@ -252,7 +268,7 @@ bool limit_case(const std::string& test) {
                 for (int id = 0; id < 10; id++) use(id);
                 for (int id = 100 + 5 * (int)r; id < 120 + 5 * (int)r; id++) use(id);
             };
-            worker.start(draws); draws(); worker.join();
+            worker.start(draws); worker.join(); draws();
             frame_no++;   // (a present)
         }
         // (each made once: none retired while recordings still drew with it, the 10 of every recording kept throughout)
@@ -332,6 +348,13 @@ void run(const std::string& test) {
         create_result = VK_SUCCESS; frame_no++; images[1].sampler = get(2); valid(images[1].sampler);
         assert(bind_descriptors(cmd, bp, p));
         assert(p.push ? descriptor_pushes == pushes + 1 : descriptor_updates == updates + 1 && descriptor_binds == binds + 1);
+        // A device without null descriptors must reject an unavailable view before writing either descriptor path.
+        dev.null_descriptor = false;
+        const auto writes = descriptor_pushes + descriptor_updates;
+        assert(!bind_descriptors(cmd, bp, p));
+        assert(descriptor_pushes + descriptor_updates == writes);
+        images[0].imageView = images[1].imageView = reinterpret_cast<VkImageView>(uintptr_t(22));
+        assert(bind_descriptors(cmd, bp, p));
         // Storage images do not consume a sampler: their null sampler remains legal.
         dw().writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; images[0].sampler = images[1].sampler = VK_NULL_HANDLE;
         assert(bind_descriptors(cmd, bp, p));
@@ -347,9 +370,11 @@ void run(const std::string& test) {
         arm_owner_commit = true; assert(!get()); assert(live.empty() && destroyed == 1 && allocation_faults == 1);
         assert(!get() && creates == 1); frame_no++; valid(get()); assert(creates == 2); return;
     }
-    if (test == "concurrent") {
+    if (test == "concurrent") {   // (the game submits from several threads, one replay at a time: each sampler under
+        // replay_mu, as run_submit and the benchmark take it. The book has no lock of its own; each thread keeps its tables)
         std::vector<std::thread> workers;
-        for (int i = 0; i < 4; i++) workers.emplace_back([] { for (int j = 0; j < 50; j++) assert(get()); });
+        for (int i = 0; i < 4; i++)
+            workers.emplace_back([] { for (int j = 0; j < 50; j++) { std::lock_guard g(replay_mu); assert(get()); } });
         for (auto& worker : workers) worker.join();
         assert(creates == 1 && live.size() == 1); return;
     }
@@ -410,7 +435,7 @@ void run(const std::string& test) {
     }
     policy = test;
     if (test == "upscale-bias" || test == "upscale-bias-plain") up_bias = -0.25f;
-    if (test == "anisotropy-row" || test == "anisotropy-env-off" || test == "anisotropy-no-mips" || test == "anisotropy-nearest-mip") row_times = 16;
+    if (test == "anisotropy-row" || test == "anisotropy-no-mips" || test == "anisotropy-nearest-mip") row_times = 16;
     const bool compare = test.find("compare") == 0;
     const int id = test == "unknown-id" ? -1 : 0;
     auto sampler = get(id, compare); valid(sampler);
@@ -431,8 +456,8 @@ void run(const std::string& test) {
     if (test == "standard-border") assert(!saved.custom && ci.borderColor == VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE);
     if (test == "reduction" || test == "custom-reduction") assert(saved.reduced && saved.reduction == VK_SAMPLER_REDUCTION_MODE_MIN);
     if (test == "compare-reduction") assert(!saved.reduced);
-    if (test == "anisotropy" || test == "anisotropy-row" || test == "anisotropy-nearest-mip") assert(ci.anisotropyEnable && ci.maxAnisotropy == 8);   // (the device's limit)
-    if (test == "anisotropy-game" || test == "anisotropy-env-off" || test == "anisotropy-no-mips" || test == "healthy") assert(!ci.anisotropyEnable && ci.maxAnisotropy == 1);
+    if (test == "anisotropy-row" || test == "anisotropy-nearest-mip") assert(ci.anisotropyEnable && ci.maxAnisotropy == 8);   // (the device's limit)
+    if (test == "anisotropy-game" || test == "anisotropy-no-mips" || test == "healthy") assert(!ci.anisotropyEnable && ci.maxAnisotropy == 1);
 }
 } // namespace fixture
 int main(int argc, char** argv) {

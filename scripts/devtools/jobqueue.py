@@ -2,15 +2,19 @@
 CPUs and memory, and a timed run is only worth its numbers when nothing else runs beside it (docs/dev/developing.md,
 *Share a PC: the job queue*). Python's standard library only.
 
-    dev.py queue run NAME [--mode MODE] -- CMD...   CMD when the queue lets it; exits with CMD's status
+    dev.py queue run NAME [--mode MODE] [--set MOD:KEY=VALUE]... [--settings FILE.toml]... -- CMD...
+                                                    CMD when the queue lets it; exits with CMD's status. --set and
+                                                    --settings: the game's settings for the job's runs (LONGSHOT_SET)
     dev.py queue status                             who plays, what runs, what waits and why, memory and disk
     dev.py queue history                            the last 20 jobs: waited, ran, status, a timed run's noise
-    dev.py queue cancel ID|NAME                     stop a job (Windows: its whole process tree, by its job object)
+    dev.py queue cancel ID|NAME                     stop a job and every process it started (Windows: by its job object)
 
 MODE (MODES below):
     build       a build or anything heavy on CPU and memory: LONGSHOT_QUEUE_BUILD_SLOTS (2) at once, never beside a timed run
-    light       game-free checks, a renderer-only build, copies: LONGSHOT_QUEUE_LIGHT_SLOTS (4) at once
-    shared      the game, for anything that is not a number: LONGSHOT_QUEUE_GPU_SHARED (3) at once
+    light       small game-free work (a copy, one check): LONGSHOT_QUEUE_LIGHT_SLOTS (4) at once, never beside a timed run.
+                The test suites, compile-and-run checks and renderer builds are builds
+    shared      the game, for anything that is not a number: LONGSHOT_QUEUE_GPU_SHARED (3) at once (LONGSHOT_QUEUE_ONE_GAME=1:
+                one game at a time on this PC, yours counted)
     gpu         the game alone on the GPU, not a measurement (the default)
     timing      a measurement: alone on the GPU, on its own CPUs, no build beside it, no swap, not while you play
     timing-cpu  a measurement without the GPU (a build's time): as timing, but shared and gpu runs may go beside it
@@ -18,14 +22,20 @@ MODE (MODES below):
 
 Order: high before normal before low priority (a ticket moves up a level per 30 min of waiting; tickets of other versions
 of the queue may carry one), first come first served within a level, and no job starts ahead of a waiting one it would
-hold up. Timed runs of one group (the name's first word) go one at a time. Inside a job (LONGSHOT_JOB set) `run` runs CMD
-directly.
+hold up. Timed runs of one group (the name's first word) go one at a time. Inside a job (LONGSHOT_JOB or another queue's
+marker set, or a running job's process above it, whatever environment reached it) `run` runs CMD directly, with the job's
+markers: a job never queues again.
 
-A job gets LONGSHOT_JOB, LONGSHOT_JOB_NAME and LONGSHOT_JOB_MODE, never an OOT_, RX_ or A64_ variable (make_game.py's
-lift key hashes those: a variable naming the job would give every build its own translation); TMPDIR moved off a RAM file
-system; for the GPU modes its own NVIDIA shader cache folder (LONGSHOT_QUEUE_NV_CACHE); on Linux its own systemd scope (the
+A build job's cargo gets the checkout's own warm target folder in the development folder's target-shared/ and the
+PC's sccache, unless its environment sets CARGO_TARGET_DIR or RUSTC_WRAPPER (cargoenv.py: why not one folder for all).
+A job gets LONGSHOT_JOB, LONGSHOT_JOB_NAME and LONGSHOT_JOB_MODE, never an GAME_, RX_ or A64_ variable (those are the
+build's and the game's switches: a variable naming the job would change what every job builds or runs); TMPDIR moved off a RAM file
+system; for every mode its own NVIDIA shader cache folder (LONGSHOT_QUEUE_NV_CACHE); on Linux its own systemd scope (the
 OOM killer stops that job, not your terminal) and CPU affinity while a timed run measures. Every job also waits for memory
-(LONGSHOT_QUEUE_MIN_FREE_GB, _MAX_PRESSURE, _MAX_SWAP_GB), and a timed run for builds outside the queue.
+(LONGSHOT_QUEUE_MIN_FREE_GB, _MAX_PRESSURE, _MAX_SWAP_GB), and a timed run for builds outside the queue. While a timed run
+measures, the queue samples every 2 s what its processes stalled on (Noise: CPU, memory and disk, its job's scope's PSI),
+the swapping, the other CPUs' use, builds outside the queue, jobs beside it); `--noise FILE` writes the samples as JSON lines, and the
+history keeps their summary and says to run it again when it was noisy (NOISY).
 
 Settings (DEFAULTS): environment variables, or the same names in job_queue.json in the development folder's config/
 (`dev.py paths`); the environment wins.
@@ -46,7 +56,7 @@ import sys
 import threading
 import time
 
-from . import common, procs
+from . import cargoenv, common, procs, runset
 
 PRIO = {"high": 0, "normal": 1, "low": 2}
 AGING = 1800   # (seconds of waiting that move a ticket up one level)
@@ -63,8 +73,13 @@ MODES = {
     "profile": ("exclusive", "quiet"),
 }
 MEASURING = ("timing", "timing-cpu", "profile")
-# (what an LONGSHOT_JOB variable must never be: the lift key hashes these, make_game.py lift_key)
-LIFT_KEY_PREFIXES = ("A64_", "OOT_", "RX_")
+# (a timed run is noisy, and to be run again, past any of these over what it measured: PSI cpu "some" and memory and io
+# "full" avg10 at their worst (%), the run's own (its job's cgroup: what its processes waited for) where it has one, else
+# the PC's; the other CPUs' mean use (%). The swap rate is kept but judges nothing: a game holding 18 GB it can't swap
+# (MemorySwapMax=0) pushes the rest of a 32 GB PC into swap at 100 MB/s while its own stalls stay at 0.05 %)
+NOISY = {"cpu_pressure_max": 20.0, "memory_stall_max": 1.0, "io_stall_max": 10.0, "other_cpus_busy": 50.0}
+# (what a job's own variables must never start with: the build's and the game's switches)
+BUILD_SWITCH_PREFIXES = ("A64_", "GAME_", "RX_")
 DEFAULTS = {
     "LONGSHOT_QUEUE_GPU_SHARED": "3",
     "LONGSHOT_QUEUE_BUILD_SLOTS": "2",
@@ -78,10 +93,14 @@ DEFAULTS = {
     "LONGSHOT_QUEUE_MAX_SWAP_GB": "32",
     "LONGSHOT_QUEUE_MIN_DISK_GB": "40",
     "LONGSHOT_QUEUE_QUIET": "1",
+    # (1: this PC runs one game at a time: one shared slot, and a run with the game (every GPU mode) waits while a game runs
+    # that no running job started: yours, or one an ended job left)
+    "LONGSHOT_QUEUE_ONE_GAME": "0",
     "LONGSHOT_QUEUE_SCOPE": "1",
     "LONGSHOT_QUEUE_NO_SWAP": "1",
-    "LONGSHOT_QUEUE_GAMES": "longshot,longshot.exe,hookshot,lichii",
-    "LONGSHOT_QUEUE_HEAVY": "make_game.py,nx2/build.py",
+    "LONGSHOT_QUEUE_GAMES": "longshot-game,longshot-game.exe,longshot,longshot.exe,hookshot,lichii",
+    # (program names, * a wildcard: a release's longshot-builder-<version>-<platform> too)
+    "LONGSHOT_QUEUE_HEAVY": "longshot-builder,longshot-builder.exe,longshot-builder-*",
     "LONGSHOT_QUEUE_TIMING_CPUS": "",
     "LONGSHOT_QUEUE_OTHER_CPUS": "",
     "LONGSHOT_QUEUE_DIR": "",
@@ -227,21 +246,118 @@ def user_playing(s):
     return any(g["job"] == "" for g in game_procs(s))
 
 
+def one_game(s):
+    return s["LONGSHOT_QUEUE_ONE_GAME"] not in ("", "0")
+
+
+def foreign_game(s, qdir):
+    """A game runs that no running job started: yours, or one left by a job that ended (its LONGSHOT_JOB names no running
+    ticket). A job's own is counted by its ticket; a shader preparation, or one whose environment can't be read (a
+    sandboxed game's inner process), by neither"""
+    fake = os.environ.get("LONGSHOT_QUEUE_PLAYING_FILE")
+    if fake:
+        return os.path.exists(fake)
+
+    def look():
+        jobs = {str(t["pid"]) for t in read_tickets(qdir, clean=False) if t["state"] == "active"}
+        return any(g["job"] is not None and g["job"] != "prepare" and g["job"] not in jobs for g in game_procs(s))
+    if not look():
+        return False
+    time.sleep(1)   # (looked at twice, as user_playing: a job's game before its first readable environ, a game just ending)
+    return look()
+
+
 def heavy_procs(s, skip=()):
-    """Builds running outside the queue: a python running one of LONGSHOT_QUEUE_HEAVY's scripts, not in a job's tree"""
-    pats = [p.strip() for p in s["LONGSHOT_QUEUE_HEAVY"].split(",") if p.strip()]
+    """Builds running outside the queue, not a job's: a program LONGSHOT_QUEUE_HEAVY names (longshot-builder, a release's
+    longshot-builder-<version>-<platform>), or the cargo `dev.py builder` builds longshot-builder with (LONGSHOT_HEAVY in
+    its environment)"""
+    import fnmatch
+    pats = [p.strip().lower() for p in s["LONGSHOT_QUEUE_HEAVY"].split(",") if p.strip()]
     skip = set(skip)
     out = []
     for pid, exe in sorted(procs.exes().items()):
-        if pid in skip or common.WINDOWS and "python" not in exe.lower():   # (Windows: the program's name first, as game_procs)
+        if pid in skip:
             continue
-        argv = procs.argv_of(pid)
-        if argv and "python" in os.path.basename(argv[0].replace("\\", "/")).lower() and \
-                any(a.replace("\\", "/").endswith(p) for a in argv[1:4] for p in pats):
-            env = procs.env_of(pid) or {}
-            if not env.get("LONGSHOT_JOB"):
-                out.append(pid)
+        name = os.path.basename(exe.replace("\\", "/")).lower()
+        named = any(fnmatch.fnmatchcase(name, p) for p in pats)
+        if not named and name not in ("cargo", "cargo.exe"):
+            continue
+        env = procs.env_of(pid) or {}
+        if env.get("LONGSHOT_JOB") or (not named and not env.get("LONGSHOT_HEAVY")):
+            continue
+        out.append(pid)
     return out
+
+
+def job_procs(t):
+    """{pid: start} of a job's processes but its runner (Linux): its command's tree, and every process that carries its
+    LONGSHOT_JOB and LONGSHOT_JOB_NAME wherever it went. A game whose parent ended (longshot_bridge.py's supervisor, which a
+    SIGTERM ends before it stops its game) or that left in a session of its own is in no tree any more, but keeps the
+    environment it started with. A process of another job carries another runner's pid; this process is never in it"""
+    found = {}
+    child, me = t.get("child"), os.getpid()
+    if child and procs.running(child, t.get("child_start", procs.proc_start(child))):
+        for p in procs.tree(child):
+            found[p] = procs.proc_start(p)
+    job, name = str(t["pid"]), t.get("name")
+    for pid in procs.exes():
+        if pid in found or pid in (me, t["pid"]):
+            continue
+        env = procs.env_of(pid)
+        if env and env.get("LONGSHOT_JOB") == job and env.get("LONGSHOT_JOB_NAME", name) == name:
+            found[pid] = procs.proc_start(pid)
+    return {p: st for p, st in found.items() if st is not None and p not in (me, t["pid"])}
+
+
+def _signal(found, sig):
+    for pid, st in found.items():
+        if procs.running(pid, st):   # (the process that was found: never a pid used again)
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass
+
+
+def scope_unit(t):
+    """The systemd scope a job's command runs in (run(), Linux), by its ticket: its name, its process and when it was
+    queued (two jobs of one process, one name: the first's scope can outlive it, an sccache server it started in it)"""
+    return "longshot-job-%s-%d-%d" % (safe(t.get("name") or ""), t["pid"], int((t.get("t") or 0) * 1000) % 10**9)
+
+
+def _scope(t, sig):
+    """sig to every process left in the job's systemd scope (run() puts the command in one): one that dropped its
+    LONGSHOT_JOB too"""
+    if common.WINDOWS or not shutil.which("systemctl"):
+        return
+    try:
+        subprocess.run(["systemctl", "--user", "kill", "--signal=%s" % sig,
+                        scope_unit(t) + ".scope"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def end_job(t, found=None, grace=10.0, scope=True):
+    """Linux: SIGTERM to every process of job t but its runner (job_procs, and found: those seen before the runner was
+    stopped; with scope, its systemd scope's too), SIGKILL to what still runs after grace seconds. Returns how many it
+    found"""
+    found = dict(found or {})
+    found.update(job_procs(t))
+    _signal(found, signal.SIGTERM)
+    if scope:
+        _scope(t, "SIGTERM")
+    deadline = time.monotonic() + grace
+    while time.monotonic() < deadline:
+        more = {p: st for p, st in job_procs(t).items() if found.get(p) != st}   # (started since: a crash watcher)
+        _signal(more, signal.SIGTERM)
+        found.update(more)
+        if not any(procs.running(p, st) for p, st in found.items()):
+            break
+        time.sleep(0.2)
+    _signal(found, signal.SIGKILL)
+    if scope:
+        _scope(t, "SIGKILL")
+    return len(found)
 
 
 # ---- memory and disk ----
@@ -254,9 +370,10 @@ def meminfo():
         return {}
 
 
-def pressure(kind="memory", line="full"):
+def pressure(kind="memory", line="full", cgroup=None):
+    """PSI avg10 of kind (memory, cpu, io) and line (some, full): the whole PC's, or a cgroup's (a folder of /sys/fs/cgroup)"""
     try:
-        with open("/proc/pressure/%s" % kind) as f:
+        with open(os.path.join(cgroup, "%s.pressure" % kind) if cgroup else "/proc/pressure/%s" % kind) as f:
             for l in f:
                 if l.startswith(line + " "):
                     return float(dict(kv.split("=") for kv in l.split()[1:])["avg10"])
@@ -388,15 +505,18 @@ def conflict(t, use, slots, quiet=True):
     if cpu == "quiet":
         if use.quiet:
             return "a timed run: " + names(use.quiet)
-        if quiet and use.heavy:
-            return "builds (a timed run goes alone): " + names(use.heavy)
+        if quiet and (use.heavy or use.light):
+            return "builds and checks (a timed run goes alone): " + names(use.heavy + use.light)
     elif cpu == "heavy":
         if quiet and use.quiet:
             return "a timed run (no build beside it): " + names(use.quiet)
         if len(use.heavy) >= slots["build"]:
             return "the %d build slots: %s" % (slots["build"], names(use.heavy))
-    elif cpu == "light" and len(use.light) >= slots["light"]:
-        return "the %d light slots: %s" % (slots["light"], names(use.light))
+    elif cpu == "light":
+        if quiet and use.quiet:   # (a light job's memory and disk reach a timed run's frames through its own CPUs)
+            return "a timed run (no check beside it): " + names(use.quiet)
+        if len(use.light) >= slots["light"]:
+            return "the %d light slots: %s" % (slots["light"], names(use.light))
     return None
 
 
@@ -428,7 +548,7 @@ def slots_now(s, roomy=None):
     top = int(number(s, "LONGSHOT_QUEUE_BUILD_SLOTS_MAX"))
     if top > build and (memory_roomy(s) if roomy is None else roomy):
         build = top
-    return {"shared": int(number(s, "LONGSHOT_QUEUE_GPU_SHARED")), "build": build,
+    return {"shared": 1 if one_game(s) else int(number(s, "LONGSHOT_QUEUE_GPU_SHARED")), "build": build,
             "light": int(number(s, "LONGSHOT_QUEUE_LIGHT_SLOTS"))}
 
 
@@ -439,7 +559,7 @@ def safe(name):
 
 
 def job_env(environ, name, mode, s, me_pid, desc=None):
-    """The environment a job runs with (the module's notes): never a new OOT_, RX_ or A64_ variable. A game run (a mode
+    """The environment a job runs with (the module's notes): never a new GAME_, RX_ or A64_ variable. A game run (a mode
     with a GPU share) is named on screen: LONGSHOT_BUILD_NAME, under the version in the menu and on the start-up screen,
     is desc, else what the run already set, else the job's name"""
     env = without_queue_vars(environ)
@@ -464,15 +584,21 @@ def job_env(environ, name, mode, s, me_pid, desc=None):
             env.update(TMPDIR=d, TMP=d, TEMP=d)
         except OSError:
             pass
-    if MODES[mode][0] and not env.get("__GL_SHADER_DISK_CACHE_PATH"):
+    # (every mode, builds too: a build's shader preparation starts the game on the GPU, and NVIDIA files its cache by the
+    # program's name alone, so a build left on ~/.cache/nvidia fills the player's game's cache with its own pipelines and
+    # evicts the game's; in this folder it warms the one the queue's runs read). Not for a game the Windows sandbox confines (a
+    # mode with a GPU share, HOS_SANDBOX on or strict): NVIDIA's Windows driver keeps its cache in this folder too, and none at all in
+    # one it cannot open, which the AppContainer cannot; its own cache is then the container's, the player's game's
+    confined = common.WINDOWS and MODES[mode][0] and env.get("HOS_SANDBOX", "").lower() in ("1", "on", "true", "yes", "strict")
+    if not env.get("__GL_SHADER_DISK_CACHE_PATH") and not confined:
         nv = s["LONGSHOT_QUEUE_NV_CACHE"] or os.path.join(state, "nvcache")
         try:
             os.makedirs(nv, exist_ok=True)   # (NVIDIA keeps no cache at all in a folder that isn't there)
-            env["__GL_SHADER_DISK_CACHE_PATH"] = nv
-            env.setdefault("__GL_SHADER_DISK_CACHE_SIZE", str(10 << 30))
-            env.setdefault("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP", "1")
-        except OSError:
-            pass
+        except OSError as e:
+            sys.exit("dev.py queue: can't create NVIDIA shader cache at %s (%s)" % (nv, e))
+        env["__GL_SHADER_DISK_CACHE_PATH"] = nv
+        env.setdefault("__GL_SHADER_DISK_CACHE_SIZE", str(10 << 30))
+        env.pop("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP", None)
     return env
 
 
@@ -496,37 +622,202 @@ def history_append(s, rec):
         pass
 
 
+def swap_pages():
+    """Pages swapped in and out since boot (/proc/vmstat), or None"""
+    try:
+        with open("/proc/vmstat") as f:
+            v = dict(l.split() for l in f if l.startswith(("pswpin ", "pswpout ")))
+        return int(v["pswpin"]) + int(v["pswpout"])
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def cgroup_of(pid):
+    """The cgroup v2 folder of process pid (its job's systemd scope), or None"""
+    try:
+        with open("/proc/%d/cgroup" % pid) as f:
+            for l in f:
+                if l.startswith("0::"):
+                    d = "/sys/fs/cgroup" + l[3:].strip()
+                    return d if os.path.isfile(os.path.join(d, "memory.pressure")) else None
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def cpu_times(cpus):
+    """(busy, total) jiffies of the CPUs cpus (/proc/stat), or None"""
+    try:
+        busy = total = 0
+        with open("/proc/stat") as f:
+            for l in f:
+                head, _, rest = l.partition(" ")
+                if head.startswith("cpu") and head[3:].isdigit() and int(head[3:]) in cpus:
+                    v = [int(x) for x in rest.split()]
+                    idle = v[3] + (v[4] if len(v) > 4 else 0)   # (idle and iowait)
+                    total += sum(v[:8])
+                    busy += sum(v[:8]) - idle
+        return (busy, total) if total else None
+    except (OSError, ValueError):
+        return None
+
+
 class Noise:
-    """For a timed run: how busy the rest of the PC was while it measured (PSI cpu "some" avg10, the load, builds outside
-    the queue moved off its CPUs), kept in the history so a noisy measurement shows"""
+    """For a timed run: how busy the rest of the PC was while it measured, a sample every 2 s (PSI cpu "some", memory and
+    io "full" avg10, the load, the swap counter, the other CPUs' use, builds outside the queue moved off its CPUs, jobs of
+    the queue beside it). The history keeps their summary (noise_summary) so a noisy measurement shows; path: the samples
+    as JSON lines too, for a caller that judges only its own measured stretch (dev.py ab). cgroup: the job's own, whose
+    stalls are sampled instead of the PC's (follow: its systemd scope's)"""
 
-    def __init__(self):
-        self.cpu_pressure = 0.0
-        self.load = 0.0
+    def __init__(self, other_cpus=None, path=None, cgroup=None):
+        self.other_cpus, self.path, self.cgroup = other_cpus, path, cgroup
+        self.pid = self.scope = None
+        self.samples = []
         self.strays = set()
+        self.last = cpu_times(other_cpus) if other_cpus else None
 
-    def sample(self):
-        p = pressure("cpu", "some")
-        if p is not None:
-            self.cpu_pressure = max(self.cpu_pressure, p)
+    def follow(self, pid, scope):
+        """The job's cgroup: its command pid's once that is the job's systemd scope (scope: the unit's name), read
+        again at each sample until then. systemd-run --scope starts in the runner's cgroup and runs the command once
+        systemd has moved it there: read at once, it was the runner's (its terminal's, and whatever else runs in it).
+        Until then, the PC's"""
+        self.pid, self.scope = pid, scope
+
+    def sample(self, strays=(), beside=()):
+        if self.pid and not self.cgroup:
+            g = cgroup_of(self.pid)
+            if g and os.path.basename(g) == self.scope:
+                self.cgroup = g
+        g = self.cgroup if self.cgroup and os.path.isdir(self.cgroup) else None
+        x = {"t": round(time.time(), 2), "cpu": pressure("cpu", "some", g), "memory": pressure("memory", "full", g),
+             "io": pressure("io", "full", g), "own": bool(g), "swap_pages": swap_pages(), "strays": len(strays),
+             "beside": sorted(beside)}
         try:
-            self.load = max(self.load, os.getloadavg()[0])
+            x["load"] = os.getloadavg()[0]
         except (OSError, AttributeError):
             pass
+        if self.other_cpus:
+            now = cpu_times(self.other_cpus)
+            if now and self.last and now[1] > self.last[1]:
+                x["other_cpus"] = round(100.0 * (now[0] - self.last[0]) / (now[1] - self.last[1]), 1)
+            self.last = now
+        self.strays.update(strays)
+        self.samples.append(x)
+        if self.path:
+            try:
+                with open(self.path, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(x) + "\n")
+            except OSError:
+                pass
 
     def record(self):
-        return {"cpu_pressure_max": round(self.cpu_pressure, 1), "load_max": round(self.load, 1), "builds_outside": len(self.strays)}
+        rec = noise_summary(self.samples)
+        rec["builds_outside"] = len(self.strays)
+        return rec
+
+
+def noise_summary(samples):
+    """Noise's samples (those of a measured stretch, or a whole run) as the history's noise record"""
+    top = lambda k: round(max([x.get(k) or 0 for x in samples] or [0]), 1)
+    swap = [(x["t"], x["swap_pages"]) for x in samples if x.get("swap_pages") is not None]
+    busy = [x["other_cpus"] for x in samples if x.get("other_cpus") is not None]
+    rec = {"cpu_pressure_max": top("cpu"), "memory_stall_max": top("memory"), "io_stall_max": top("io"), "load_max": top("load"),
+           "swap_mb": round((swap[-1][1] - swap[0][1]) * 4096 / 2 ** 20) if len(swap) > 1 else 0,
+           "builds_outside": int(top("strays")), "beside": sorted({n for x in samples for n in x.get("beside", ())})}
+    if len(swap) > 1 and swap[-1][0] > swap[0][0]:
+        rec["swap_mb_s"] = round(rec["swap_mb"] / (swap[-1][0] - swap[0][0]), 1)
+    if busy:
+        rec["other_cpus_busy"] = round(sum(busy) / len(busy))
+    return rec
+
+
+def noise_reasons(rec):
+    """[text]: why the PC was too busy for a measurement with this noise record; [] when it was quiet"""
+    out = []
+    if rec.get("builds_outside"):
+        out.append("%d builds outside the queue" % rec["builds_outside"])
+    if rec.get("beside"):
+        out.append("beside: %s" % ", ".join(rec["beside"]))
+    for k, what in (("cpu_pressure_max", "CPU stalls %.0f%%"), ("memory_stall_max", "memory stalls %.1f%%"),
+                    ("io_stall_max", "disk stalls %.0f%%"), ("other_cpus_busy", "the other CPUs %.0f%% busy")):
+        if (rec.get(k) or 0) > NOISY[k]:
+            out.append(what % rec[k])
+    return out
 
 
 def say(text):
     common.say("queue", text, err=True)
 
 
+def writable(environ=None):
+    """Whether this process can write the queue's tickets (queue_dir): not in a sandbox that hides them (the Test Farm's)"""
+    try:
+        qdir = queue_dir(settings(dict(os.environ if environ is None else environ)))
+        os.makedirs(qdir, exist_ok=True)
+        probe = os.path.join(qdir, ".probe.%d" % os.getpid())
+        open(probe, "w").close()
+        os.remove(probe)
+        return True
+    except (OSError, KeyError, ValueError):
+        return False
+
+
+# (every variable a version of the PC's queue has marked its job's processes with: LONGSHOT_JOB, _NAME and _MODE (every
+# dev.py's, main's as well as later ones, and scripts/job_queue.py's before it), GAME_STATUS_LOCK (the GPU lock that queue
+# still counted). Any one of them left set is a job)
+JOB_MARKERS = ("LONGSHOT_JOB", "LONGSHOT_JOB_NAME", "LONGSHOT_JOB_MODE", "GAME_STATUS_LOCK")
+# (job_above's answer when this process's parents can't be read while a job runs: inside one, for all it can tell)
+UNSURE = {"name": "a job (this process's parents can't be read)"}
+
+
 def inside_job(environ):
-    """The job a process runs under, or None"""
-    if environ.get("LONGSHOT_JOB"):
-        return environ.get("LONGSHOT_JOB_NAME") or environ.get("LONGSHOT_JOB")
+    """The job a process runs under by its environment (any of JOB_MARKERS), or None"""
+    marks = [k for k in JOB_MARKERS if (environ.get(k) or "").strip()]
+    if marks:
+        return environ.get("LONGSHOT_JOB_NAME") or environ.get(marks[0])
     return None
+
+
+def job_above(qdir, chain=None):
+    """The running job (an active ticket of any version of the queue) whose runner or command is this process or one
+    above it (chain: procs.ancestors()), whatever environment reached here: a caller that dropped the job's variables (the
+    build's environment does), `env -i`, a shell that keeps none. UNSURE when a job runs and this process's parents can't
+    be read; None: inside no job. A ticket of another pid namespace (a sandboxed runner) can't be matched and is skipped"""
+    active = [t for t in read_tickets(qdir, clean=False) if t.get("state") == "active"]
+    if not active:
+        return None
+    chain = procs.ancestors() if chain is None else chain
+    if not chain:
+        return UNSURE
+    mine, ns = dict(chain), procs.pidns()
+    for t in active:
+        if t.get("ns") and ns and t["ns"] != ns:
+            continue
+        for pid, start in ((t.get("pid"), t.get("start")), (t.get("child"), t.get("child_start"))):
+            if pid in mine and (start is None or mine[pid] is None or start == mine[pid]):
+                return t
+    return None
+
+
+def job_here(environ=None, s=None):
+    """(name, variables) of the job this process runs inside, or None: a job's marker in this process's environment or in
+    environ (the one it would give what it runs), else a running job above it (job_above). variables are the job's
+    markers, for what it runs directly: every process under a job finds them, whatever environment its caller made. A
+    process inside a job never queues: its ticket would wait for jobs that wait for the job around it (a build ticket
+    behind a timed run, which waits for that job to end), a deadlock. Unsure, it is inside one"""
+    environ = os.environ if environ is None else environ
+    marks = {k: v for e in (os.environ, environ) for k, v in e.items() if k in JOB_MARKERS and (v or "").strip()}
+    if marks:
+        return inside_job(marks), marks
+    try:
+        t = job_above(queue_dir(settings(dict(environ)) if s is None else s))
+    except (OSError, KeyError, ValueError):
+        return UNSURE["name"], {}
+    if t is None:
+        return None
+    if t is UNSURE:
+        return t["name"], {}
+    return t["name"], {"LONGSHOT_JOB": str(t["pid"]), "LONGSHOT_JOB_NAME": t["name"], "LONGSHOT_JOB_MODE": t.get("mode", "")}
 
 
 def without_queue_vars(environ):
@@ -535,14 +826,19 @@ def without_queue_vars(environ):
     return {k: v for k, v in environ.items() if k != "LONGSHOT_JOB" and not k.startswith("LONGSHOT_JOB_")}
 
 
-def run(name, mode, cmd, environ=None, s=None, cwd=None, desc=None):
-    """Queue, wait, run cmd (in cwd, with environ); returns its exit status. Inside a job already (this process's environment
-    or environ says so) it runs cmd directly: that job holds what this one needs"""
+def run(name, mode, cmd, environ=None, s=None, cwd=None, desc=None, noise_file=None):
+    """Queue, wait, run cmd (in cwd, with environ); returns its exit status. Inside a job already (job_here: this process's
+    environment or environ says so, or a running job's process is above this one) it runs cmd directly, with that job's
+    markers: that job holds what this one needs, and a ticket of its own could wait for a job that waits for it"""
     environ = dict(os.environ if environ is None else environ)
     s = settings(environ) if s is None else s
     cwd = cwd or os.getcwd()
-    inside = inside_job(os.environ) or inside_job(environ)
-    if inside:
+    if mode == "build":   # (a build's cargo: the checkout's warm target folder and the PC's compiler cache, cargoenv.py)
+        environ.update(cargoenv.defaults(cargoenv.checkout(cwd), environ))
+    found = job_here(environ, s)
+    if found:
+        inside, marks = found
+        environ.update(marks)
         say("inside job %s: running %s directly" % (inside, name))
         if desc and MODES[mode][0]:
             environ["LONGSHOT_BUILD_NAME"] = desc
@@ -557,13 +853,14 @@ def run(name, mode, cmd, environ=None, s=None, cwd=None, desc=None):
         sys.exit("dev.py queue: can't write the queue at %s (%s). In a sandbox, run it outside: the queue is the PC's" % (qdir, e))
     gpu, cpu = MODES[mode]
     quiet = s["LONGSHOT_QUEUE_QUIET"] != "0"
+    alone = gpu is not None and one_game(s)
     # (prio, idle and group are read by every version of the queue; an older one may set them on its own tickets)
     me = {"name": name, "pid": os.getpid(), "start": procs.proc_start(os.getpid()), "ns": procs.pidns(), "mode": mode, "gpu": gpu,
           "cpu": cpu, "prio": "normal", "t": time.time(), "state": "waiting", "ready": True, "idle": False, "group": "",
           "cmd": " ".join(cmd), "cwd": cwd}
     lock = os.path.join(qdir, ".lock")
-    said, last_idle, child, job = None, 0.0, None, None
-    noise = Noise()
+    said, last_idle, child, job, scoped = None, 0.0, None, None, False
+    noise = Noise(cpu_sets(s)[1], noise_file)
     if cpu == "heavy":
         free = common.disk_free_gb(cwd)
         if free is not None and free < number(s, "LONGSHOT_QUEUE_MIN_DISK_GB"):
@@ -573,15 +870,15 @@ def run(name, mode, cmd, environ=None, s=None, cwd=None, desc=None):
         with common.Lock(lock):
             write_ticket(qdir, me)
         while True:
-            if mode in MEASURING and time.time() - last_idle >= (10 if me["ready"] else 2):
+            if (mode in MEASURING or alone) and time.time() - last_idle >= (10 if me["ready"] else 2):
                 last_idle = time.time()
-                ready = not user_playing(s)
+                ready = not (foreign_game(s, qdir) if alone else user_playing(s))
                 if ready != me["ready"]:
                     me["ready"] = ready
                     with common.Lock(lock):
                         write_ticket(qdir, me)
                 if not ready and said != "playing":
-                    say("%s waits: you are playing (it keeps its place)" % name)
+                    say("%s waits: %s (it keeps its place)" % (name, "a game runs (one at a time)" if alone else "you are playing"))
                     said = "playing"
             if me["ready"]:
                 with common.Lock(lock):
@@ -600,6 +897,9 @@ def run(name, mode, cmd, environ=None, s=None, cwd=None, desc=None):
                             why = "waits for a build outside the queue (pid %d: %s)" % (strays[0], " ".join(procs.argv_of(strays[0])[:3]))
                     if why is None:
                         why = memory_short(s)
+                    if why is None and alone and foreign_game(s, qdir):   # (looked at now too: it may have just started)
+                        last_idle = 0.0
+                        continue
                     if why is None:
                         me.update(state="active", since=time.time(), waited=time.time() - me["t"])
                         write_ticket(qdir, me)
@@ -619,7 +919,8 @@ def run(name, mode, cmd, environ=None, s=None, cwd=None, desc=None):
         if s["LONGSHOT_QUEUE_SCOPE"] != "0" and scope_ok():
             props = ["-p", "MemorySwapMax=0"] if cpu == "quiet" and s["LONGSHOT_QUEUE_NO_SWAP"] != "0" else []
             run_cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect",
-                       "--unit=longshot-job-%s-%d" % (safe(name), me["pid"])] + props + ["--"] + run_cmd
+                       "--unit=" + scope_unit(me)] + props + ["--"] + run_cmd
+            scoped = True
         stop = threading.Event()
         if common.WINDOWS:
             child = subprocess.Popen(run_cmd, cwd=cwd, env=env, creationflags=procs.CREATE_SUSPENDED)
@@ -627,9 +928,11 @@ def run(name, mode, cmd, environ=None, s=None, cwd=None, desc=None):
         else:
             child = subprocess.Popen(run_cmd, cwd=cwd, env=env, preexec_fn=pre)
         me.update(child=child.pid, child_start=procs.proc_start(child.pid))
+        if cpu == "quiet" and scoped:   # (without a scope, the PC's stalls: the runner's cgroup is not the job's)
+            noise.follow(child.pid, scope_unit(me) + ".scope")
         with common.Lock(lock):
             write_ticket(qdir, me)
-        if timing_cpus and not common.WINDOWS:
+        if (timing_cpus or cpu == "quiet") and not common.WINDOWS:
             threading.Thread(target=_keep_apart, args=(s, qdir, me, child.pid, cpu, timing_cpus, other_cpus, noise, stop),
                              daemon=True).start()
         try:
@@ -641,18 +944,23 @@ def run(name, mode, cmd, environ=None, s=None, cwd=None, desc=None):
                "ended": end, "waited": round(me["waited"], 1), "ran": round(end - me["since"], 1), "status": rc}
         if cpu == "quiet":
             rec["noise"] = noise.record()
-            if noise.strays or noise.cpu_pressure > 20:
-                say("%s: the PC was busy while it measured (%s): check the numbers" % (name, json.dumps(rec["noise"])))
+            rec["noisy"] = noise_reasons(rec["noise"])
+            if rec["noisy"]:
+                say("%s: the PC was busy while it measured (%s): run it again" % (name, "; ".join(rec["noisy"])))
         history_append(s, rec)
         return rc
     finally:
         ended = child is None or child.poll() is not None
         if not ended:
-            child.terminate()
+            if common.WINDOWS:   # (the rest of its tree: the job object, at win_job_release)
+                child.terminate()
+            else:   # (everything the job started: a game whose supervisor a SIGTERM ends would run on)
+                end_job(me, scope=scoped)
             try:
                 child.wait(10)
             except subprocess.TimeoutExpired:
                 child.kill()
+                child.wait()
         if job is not None:
             procs.win_job_release(job, keep_running=ended)
         try:
@@ -667,14 +975,17 @@ def _keep_apart(s, qdir, me, child, cpu, timing_cpus, other_cpus, noise, stop):
     pinned = False
     while not stop.wait(2):
         if cpu == "quiet":
-            noise.sample()
-            own = set()
+            own, beside = set(), set()
             for t in read_tickets(qdir, clean=False):
                 if t.get("child"):
                     own.update(procs.tree(t["child"]))
-            for p in heavy_procs(s, own):
-                noise.strays.add(p)
+                # (what may go beside: GPU runs beside a timed run without the GPU (timing-cpu), nothing else)
+                if t["state"] == "active" and t["pid"] != me["pid"] and (t.get("cpu") or me.get("gpu") and t.get("gpu")):
+                    beside.add("%s (%s)" % (t["name"], t["mode"]))
+            strays = heavy_procs(s, own)
+            for p in strays if other_cpus else ():
                 procs.pin(p, other_cpus)
+            noise.sample(strays, beside)
             continue
         timing = any(t.get("cpu") == "quiet" and t["state"] == "active" and t["pid"] != me["pid"]
                      for t in read_tickets(qdir, clean=False))
@@ -702,7 +1013,7 @@ def status(s):
     waiting = sorted((t for t in ts if t["state"] == "waiting"), key=lambda t: rank(t, now))
     rows = []
     for t in waiting:
-        why = "you are playing (keeps its place)" if not t.get("ready", True) else blocker(t, ts, now, slots, quiet)
+        why = "a game runs (keeps its place)" if not t.get("ready", True) else blocker(t, ts, now, slots, quiet)
         rows.append(dict(t, why=why or "starting (or waiting for memory)"))
     heavy = heavy_procs(s, [p for t in running if t.get("child") for p in procs.tree(t["child"])])
     yours = [g for g in games if g["job"] == ""]
@@ -743,9 +1054,10 @@ def history(s, n=20):
         recs = []
     for r in recs:
         noise = r.get("noise")
-        print("%s  %-24s %-10s waited %-7s ran %-7s status %-4s%s" % (
+        print("%s  %-24s %-10s waited %-7s ran %-7s status %-4s%s%s" % (
             time.strftime("%m-%d %H:%M", time.localtime(r["started"])), r["name"], r["mode"], common.ago(r["waited"]), common.ago(r["ran"]),
-            r["status"], "  noise %s" % json.dumps(noise) if noise else ""))
+            r["status"], "  noise %s" % json.dumps(noise) if noise else "",
+            "  NOISY, run it again: %s" % "; ".join(r["noisy"]) if r.get("noisy") else ""))
     return 0
 
 
@@ -754,12 +1066,22 @@ def cancel(s, what):
     if not hits:
         sys.exit("dev.py queue: no job %s in the queue" % what)
     for t in hits:
+        if t.get("ns") and t["ns"] != procs.pidns():   # (its pids name other processes here)
+            say("could not stop %s: it runs in another pid namespace (a sandbox's): cancel it from there or outside" % t["name"])
+            continue
         try:
             if common.WINDOWS and procs.win_kill_tree(t["pid"]):   # (the runner and its command's whole tree, for a runner without a job object too)
                 say("stopped %s (pid %d) and every process it started" % (t["name"], t["pid"]))
                 continue
+            # (Linux: the job's processes are found before its runner stops, then ended here too, whatever the runner's
+            # version: one that ends only its command leaves a game whose supervisor a SIGTERM ends running)
+            found = {} if common.WINDOWS else job_procs(t)
             os.kill(t["pid"], signal.SIGTERM)
-            say("stopped %s (pid %d)" % (t["name"], t["pid"]))
+            if common.WINDOWS:
+                say("stopped %s (pid %d)" % (t["name"], t["pid"]))
+                continue
+            n = end_job(t, found, scope=s["LONGSHOT_QUEUE_SCOPE"] != "0")
+            say("stopped %s (pid %d) and %d process%s of its job" % (t["name"], t["pid"], n, "" if n == 1 else "es"))
         except OSError as e:
             say("could not stop %s: %s" % (t["name"], e))
     return 0
@@ -776,6 +1098,13 @@ def add_commands(sub):
     r.add_argument("--mode", choices=sorted(MODES), default="gpu")
     r.add_argument("--desc", help="what a game run tests, in a few words: shown under the version in the menu (F1) and on the "
                    "start-up screen (LONGSHOT_BUILD_NAME; default: the job's name)")
+    r.add_argument("--noise", metavar="FILE", help="a timed run: append the queue's samples of how busy the PC was, every 2 s, "
+                   "to FILE as JSON lines (dev.py ab judges its measured stretch by them)")
+    r.add_argument("--set", action="append", default=[], metavar="MOD:KEY=VALUE",
+                   help="a game setting for the job's runs (LONGSHOT_SET, after the environment's: it wins), repeatable")
+    r.add_argument("--settings", action="append", default=[], metavar="FILE.toml",
+                   help="a settings file of the game's form (settings.toml) for the job's runs, as --set for each of its "
+                   "settings, repeatable")
     r.set_defaults(func=cmd_run, takes_command=True)
     qs.add_parser("status", help="who plays, what runs, what waits and why").set_defaults(func=lambda a: status(settings()))
     qs.add_parser("history", help="the last 20 jobs").set_defaults(func=lambda a: history(settings()))
@@ -790,4 +1119,11 @@ def cmd_run(a):
     if not common.WINDOWS:   # (a kill runs the clean-up: the command stopped, the ticket gone)
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
         signal.signal(signal.SIGHUP, lambda *_: sys.exit(129))
-    return run(a.name, a.mode, a.command, desc=a.desc)
+    environ = None
+    if a.set or a.settings:   # (the run's settings: runset.py)
+        try:
+            entries = [e for f in a.settings for e in runset.from_file(f)] + [runset.check(e) for e in a.set]
+        except ValueError as e:
+            sys.exit("dev.py queue run: %s" % e)
+        environ = dict(os.environ, **{runset.SWITCH: runset.joined(os.environ.get(runset.SWITCH), entries)})
+    return run(a.name, a.mode, a.command, environ=environ, desc=a.desc, noise_file=a.noise)

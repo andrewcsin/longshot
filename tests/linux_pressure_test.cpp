@@ -18,6 +18,9 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
+#include "../gpu/vk/compat/longshot_env.h"
+#define SPIRV_PACK_NO_ZSTD   // (the store keeps its blobs as they are here: tests/spirv_pack_test.cpp has zstd's)
+#include "../gpu/vk/spirv_pack.h"
 
 #define CHECK(c) do { if (!(c)) { std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); std::exit(1); } } while (0)
 
@@ -68,6 +71,9 @@ namespace fallback_size {
 inline uint32_t spirv_phis(const uint32_t* words, size_t n) { return n ? words[0] : 0; }
 inline uint32_t spirv_calls(const uint32_t*, size_t) { return 0; }
 }
+namespace fallback_lanes {
+inline bool spirv_lane_free(const uint32_t*, size_t) { return false; }
+}
 
 namespace mkwvk {
 
@@ -109,10 +115,16 @@ std::string disk_path;
 std::unordered_map<uint64_t, std::vector<DiskRecord>> disk_records;
 std::unordered_map<uint64_t, std::vector<DiskRecord>> disk_taken;
 FILE* disk_out = nullptr;
+bool disk_write_failed = false;   // (a record that could not be written stops the saves: no write fails here)
 FILE* disk_idx = nullptr;
 bool disk_listing = true;
 bool disk_on = true;
 bool disk_zstd = false;
+// (the shader store, as vk_progcache.cpp has it: off here, the stages' code read from the file)
+spirv_pack::Store* store = new spirv_pack::Store;   // (as vk_progcache.cpp holds it)
+bool store_on = false;
+constexpr uint64_t kStoreWords = 1ull << 63;
+constexpr int64_t kInStore = 1ll << 62;
 std::atomic<int64_t> st_cache_hits{0};
 constexpr uint32_t kCompressedKind = 16;
 constexpr size_t kZstdHead = 20;

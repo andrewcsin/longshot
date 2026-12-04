@@ -24,6 +24,8 @@ static unsigned calls=0, capture_entries=0, presented=0, errors=0;
 static uintptr_t serial=0;
 static uint64_t expected_bytes=0;
 void logf(const char*, ...) { errors++; }
+// (vk_ui.cpp's: headless, the UI is told the shots' size; nothing to lay out here)
+void ui_shot_size(uint32_t, uint32_t) {}
 void require(bool ok,const char* why) { if(!ok) { std::fprintf(stderr,"FAIL: %s\n",why); std::exit(1); } }
 bool create_image(const VkImageCreateInfo& ci,VkImage& image,VmaAllocation& allocation) {
     calls++;
@@ -42,10 +44,17 @@ void destroy_image(VkImage,VmaAllocation) {}
 void destroy_buffer(VkBuffer,VmaAllocation) {}
 VKAPI_ATTR void VKAPI_CALL vkDestroyImageView(VkDevice,VkImageView,const VkAllocationCallbacks*) {}
 /* SETUP */
-void present_image(VkImage,uint32_t,uint32_t,const int*,VkImageView) { presented++; }
+struct OutputTrialSource { uint64_t generation{}; };
+enum class OutputPath { Unavailable };
+static OutputTrialSource trial;
+static std::atomic<uint64_t> output_kept_generation;
+static bool framegen_on() { return false; }
+static void make_output_trial_frame(OutputTrialSource, uint64_t, OutputPath) {}
+void present_image_with_trial(VkImage,uint32_t,uint32_t,const int*,VkImageView,bool,bool,OutputTrialSource) { presented++; }
 void tick() {
     VkImage src=reinterpret_cast<VkImage>(uintptr_t(0xff)); const char* shots="test";
     uint32_t sw=1720,sh=720; const int* crop=nullptr; VkImageView direct_view{}; bool interpolated=false;
+    [[maybe_unused]] bool source_srgb=false, direct_scale=false;
     /* GATE */ { capture_entries++; }
     /* PRESENT_TAIL */
 }

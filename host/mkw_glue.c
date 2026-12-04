@@ -1,6 +1,9 @@
 /* mkw-recomp's pieces of the standalone runtime that TOTKPort's hos/ keeps elsewhere: the 64-bit guest window's
    commit (TOTK commits its whole 4 GB window up front; MKW's 512 GB window is only reserved), and stand-ins for the
    hooks of files not taken into host/ (the renderer and display, the profiler, mods, TOTK's own patches). */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE   /* (dladdr and Dl_info: glibc's, behind it) */
+#endif
 #include "hos.h"
 #include "hos_crash_record.h"
 #include "hos_paths.h"
@@ -222,6 +225,52 @@ static LONG CALLBACK commit_on_touch(EXCEPTION_POINTERS *info) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+#ifdef _WIN32
+/* A thread's stack is only reserved (the guest's 64 MB, hos_thread.c): Windows commits each page below it as the stack grows,
+   through the guard page. At the commit limit it can't commit the next guard page and raises a stack overflow with the stack
+   nearly unused. That one waits for commit as a guest page does, and the thread goes on. A stack that really ran out (under
+   128 KB of its reservation left) goes on to the crash report, and so does one whose commit never came back, after the
+   out-of-memory notice.
+   The handler runs on what is left of the page Windows did commit (under 4 KB, less the exception's own frames), with only
+   reserved pages below it: until the 64 KB below the stack is committed, nothing here may take more stack than a system call
+   (hos_log takes over 4 KB, and running off the page there killed the process with no line and no report). So the wait is its
+   own loop, as commit_wait's but saying nothing, and the 64 KB is committed as guard pages, which Windows then hands to the
+   stack one at a time as it grows, as its own. Commit that never came back: stack_spare, 1 MB committed at the start, is given
+   back for that 64 KB, so the line, the notice and the crash report have a stack to run on */
+enum { STACK_ROOM = 0x10000, STACK_SPARE = 1 << 20 };
+static void *volatile stack_spare;
+static LONG CALLBACK stack_on_touch(EXCEPTION_POINTERS *info) {
+    if (info->ExceptionRecord->ExceptionCode != EXCEPTION_STACK_OVERFLOW) return EXCEPTION_CONTINUE_SEARCH;
+    char *const limit = (char *)((NT_TIB *)NtCurrentTeb())->StackLimit;
+    MEMORY_BASIC_INFORMATION mbi;
+    if (!VirtualQuery(limit - 1, &mbi, sizeof mbi) || mbi.State != MEM_RESERVE) return EXCEPTION_CONTINUE_SEARCH;
+    const size_t left = (size_t)(limit - (char *)mbi.AllocationBase);
+    if (left < 2 * STACK_ROOM) return EXCEPTION_CONTINUE_SEARCH;   /* (it really ran out) */
+    char *const room = limit - STACK_ROOM;
+    int ms = 0;
+    while (!VirtualAlloc(room, STACK_ROOM, MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD)) {
+        if (GetLastError() != ERROR_COMMITMENT_LIMIT) return EXCEPTION_CONTINUE_SEARCH;   /* (not the limit: as before) */
+        if (ms == 5000) {   /* (100 x 50 ms, as commit_wait) */
+            void *spare = InterlockedExchangePointer((void *volatile *)&stack_spare, NULL);
+            if (!spare || !VirtualFree(spare, 0, MEM_RELEASE) ||
+                !VirtualAlloc(room, STACK_ROOM, MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD))
+                return EXCEPTION_CONTINUE_SEARCH;   /* (no stack to say it on: the crash report, as before) */
+            hos_log("mem: a thread's stack still could not grow after 5 s at the commit limit, with %llu KB of it unused",
+                    (unsigned long long)(left >> 10));
+            hos_out_of_memory(1);
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+        Sleep(50);
+        ms += 50;
+    }
+    static volatile LONG grown;
+    const LONG n = InterlockedIncrement(&grown);
+    if (n <= 8 || (n & 255) == 0)
+        hos_log("mem: a thread's stack grew at the commit limit after waiting %d ms for commit (%ld so far)", ms, (long)n);
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+#endif
+
 /* A crash nothing handles: what, where (mkw.exe+offset: the link map names the function), and the guest
    state of the thread, as of its last call out of lifted code, with its frame chain from x29. */
 static uint64_t peek_guest(uint64_t a) {
@@ -230,14 +279,14 @@ static uint64_t peek_guest(uint64_t a) {
     return G64(a);
 }
 
-/* The independent record is complete before the legacy logger/loader/CRT calls.
-   Those CRASH lines remain unchanged and are still useful when they can run. */
+/* The builder's record first (host/hos_crash_record.h: the numbers into its block, then the builder reads them), before the
+   CRASH lines below: those are the log's, still useful when they can run. */
 static void record_exception(EXCEPTION_POINTERS *info) {
     Ctx *c = hos_ctx();
     HosThread *thread = hos_self();
     const EXCEPTION_RECORD *rec = info->ExceptionRecord;
     HosCrashContext context = {0};
-    context.reason = "unhandled exception";
+    context.reason = HOS_CRASH_REASON_EXCEPTION;
     context.thread = thread ? hos_thread_name(thread) : "host";
     context.code = rec->ExceptionCode;
     context.pc = (uintptr_t)info->ContextRecord->Rip;
@@ -248,21 +297,18 @@ static void record_exception(EXCEPTION_POINTERS *info) {
     context.guest_size = HOS_GUEST_SPACE;
     context.guest_registers = c ? c->x : NULL;
 #ifdef _WIN32
+    context.native_exception = rec;
     context.native_context = info->ContextRecord;
     context.exception_filter = 1;
 #else
     context.signal_number = (int)rec->ExceptionInformation[13];
     context.signal_code = (int)(intptr_t)rec->ExceptionInformation[14];
-    if (context.signal_number) context.reason = "fatal signal";
+    if (context.signal_number) context.reason = HOS_CRASH_REASON_SIGNAL;
 #endif
-    if (hos_crash_record_write(&context)) {
-#ifdef _WIN32
-        hos_crash_record_dump(info);
-#endif
-    }
+    hos_crash_record_write(&context);
 }
 
-void hos_crash_record_fatal(const uint64_t *guest_registers, const char *reason) {
+void hos_crash_record_fatal(const uint64_t *guest_registers, int reason) {
     HosThread *thread = hos_self();
     HosCrashContext context = {0};
     context.reason = reason;
@@ -273,6 +319,10 @@ void hos_crash_record_fatal(const uint64_t *guest_registers, const char *reason)
 #ifdef _WIN32
     CONTEXT native;
     RtlCaptureContext(&native);
+    EXCEPTION_RECORD none = {0};
+    none.ExceptionCode = 0xE0000001;   /* (no exception: a fatal error the game itself raised; the minidump is not asked) */
+    none.ExceptionAddress = (void *)(uintptr_t)native.Rip;
+    context.native_exception = &none;
     context.native_context = &native;
     context.pc = (uintptr_t)native.Rip;
     context.sp = (uintptr_t)native.Rsp;
@@ -283,19 +333,6 @@ void hos_crash_record_fatal(const uint64_t *guest_registers, const char *reason)
     context.fp = (uintptr_t)__builtin_frame_address(0);
 #endif
     hos_crash_record_write(&context);
-}
-
-/* Before log rotation, so recovery reads the last run rather than this run's
-   new log. hos_game_path_a also understands the installed bin/ layout. */
-void hos_crash_record_prepare(const char *log_path) {
-    char path[4096];
-    DWORD n = hos_game_path_a(path, sizeof path);
-    if (!n || n >= sizeof path) return;
-    while (n && path[n - 1] != '/' && path[n - 1] != '\\') --n;
-    if (!n) return;
-    path[n] = 0;
-    const char *hos_version(void);
-    hos_crash_record_start(path, hos_version(), log_path);
 }
 
 #ifdef _WIN32
@@ -431,7 +468,7 @@ static LONG WINAPI report_crash(EXCEPTION_POINTERS *info) {
         for (int k = 0; k < 3; k++) {
             const int r = dumped[k];
             const uint64_t base = c->x[r];
-            if (base < 0x100000 || !peek_guest(base) && !peek_guest(base + 8) && !peek_guest(base + 0x100)) continue;
+            if (base < 0x100000 || (!peek_guest(base) && !peek_guest(base + 8) && !peek_guest(base + 0x100))) continue;
             for (int row = 0; row < 0x120; row += 32)
                 hos_log("CRASH: [x%d+%#05x] %016llx %016llx %016llx %016llx", r, row,
                         (unsigned long long)peek_guest(base + row), (unsigned long long)peek_guest(base + row + 8),
@@ -484,6 +521,10 @@ static LONG CALLBACK report_fatal(EXCEPTION_POINTERS *info) {
 
 void hos_commit_init(void) {
     AddVectoredExceptionHandler(1, commit_on_touch);
+#ifdef _WIN32
+    stack_spare = VirtualAlloc(NULL, STACK_SPARE, MEM_COMMIT, PAGE_READWRITE);
+    AddVectoredExceptionHandler(1, stack_on_touch);
+#endif
     AddVectoredExceptionHandler(0, report_fatal);
     SetUnhandledExceptionFilter(report_crash);
     const char *after = getenv("HOS_STATS_AFTER");
@@ -511,7 +552,7 @@ static DWORD WINAPI prof_thread(void *p) {
         struct { DWORD id; uint64_t cpu, delta; char name[64]; } cur[MAXT];
         int n = 0;
         HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-        THREADENTRY32 te = {sizeof te};
+        THREADENTRY32 te = {.dwSize = sizeof te};
         for (BOOL ok = Thread32First(snap, &te); ok && n < MAXT; ok = Thread32Next(snap, &te)) {
             if (te.th32OwnerProcessID != GetCurrentProcessId()) continue;
             HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, te.th32ThreadID);
@@ -563,7 +604,7 @@ static DWORD WINAPI sample_thread(void *p) {
     while (!th) {   /* (the renderer's threads start late) */
         Sleep(1000);
         HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-        THREADENTRY32 te = {sizeof te};
+        THREADENTRY32 te = {.dwSize = sizeof te};
         for (BOOL ok = Thread32First(snap, &te); ok && !th; ok = Thread32Next(snap, &te)) {
             if (te.th32OwnerProcessID != GetCurrentProcessId()) continue;
             HANDLE h = OpenThread(THREAD_ALL_ACCESS, FALSE, te.th32ThreadID);
@@ -672,7 +713,7 @@ static DWORD WINAPI thread_times_thread(void *p) {
     for (;;) {
         Sleep(ms);
         HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-        THREADENTRY32 te = {sizeof te};
+        THREADENTRY32 te = {.dwSize = sizeof te};
         char line[4096];
         int n = snprintf(line, sizeof line, "threads in %u s:", (unsigned)(ms / 1000));
         static struct { DWORD tid; uint64_t cpu; } now[MAX];
@@ -845,7 +886,7 @@ static DWORD WINAPI sample_all_thread(void *p) {
             static const char *gn[1024];
             const int ng = hos_thread_handles(gh, gn, 1024);
             HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-            THREADENTRY32 te = {sizeof te};
+            THREADENTRY32 te = {.dwSize = sizeof te};
             for (BOOL ok = Thread32First(snap, &te); ok && nt < MAXT; ok = Thread32Next(snap, &te)) {
                 if (te.th32OwnerProcessID != GetCurrentProcessId() || te.th32ThreadID == GetCurrentThreadId()) continue;
                 char name[64] = "";
@@ -952,20 +993,16 @@ void hos_gpu_queue_submit(int channel_fd, const uint64_t *entries, uint32_t n, i
     hos_gpu_submit(channel_fd, entries, n);
 }
 
-/* The loop-header interrupt polls (nx2/poll.py): the virtual cores (HOS_VCORES) ask a thread holding a core a
+/* The loop-header interrupt polls (the lift's A64_POLL): the virtual cores (HOS_VCORES) ask a thread holding a core a
    waiter should have to give it up there, so guest code with no nn::os call or SVC in it (a long job) is preempted
    as Horizon would preempt it. */
-/* (nx2/rtgen.py) the loop-header poll: the lifted code has cleared c->poll and calls this with no argument, so that the
+/* (builder/rt/a64.h) the loop-header poll: the lifted code has cleared c->poll and calls this with no argument, so that the
    compiler keeps guest registers in host registers across the loop header (a call handed the context could change any
    of it). The thread's context is the running one's (hos_ctx: a fiber's while it runs one), which is where the kick
    (hos_thread.c) set the flag; nothing here reads it */
 void a64_poll_cur(void) {
     void hos_vcore_checkpoint(void);
     hos_vcore_checkpoint();
-}
-void a64_poll(Ctx *c) {   /* (the old form, A64_POLL_CTX builds) */
-    c->poll = 0;
-    a64_poll_cur();
 }
 
 /* CNTPCT_EL0 at the Switch 2's 31.25 MHz (rt/a64_rt.c's default counts the Switch 1's 19.2 MHz). The SDK checks

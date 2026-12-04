@@ -26,6 +26,12 @@ FIXTURE = r"""
 #include <cstdio>
 #include <cstdlib>
 constexpr uint32_t kBcDim = 2048, kBcLayers = 8;
+// (the bc_layers setting as the game sets it from RX_VK_BC_LAYERS: its whole number, 0 Auto)
+struct { int bc_layers = 0; } settings;
+static const auto& settings_start() {
+    settings.bc_layers = std::getenv("RX_VK_BC_LAYERS") ? std::atoi(std::getenv("RX_VK_BC_LAYERS")) : 0;
+    return settings;
+}
 #include "bc_layers.inc"
 int main() {
     const uint32_t n = bc_layers();
@@ -64,7 +70,7 @@ def main():
     layout = block(tex, "bool bc_scratch_layout(")
     need(layout.count("0, 1, 0, bc_layers()};") == 2 and "kBcLayers" not in layout, "a scratch's first layout names layers it does not have")
     upload = block(tex, "bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {")
-    need("tex.bc ? bc_layers()" in upload and "k1 - k0 < run" in upload, "an upload's run is not the scratch's layers")
+    need("tex.bc ? bc_run" in upload and "small ? bc_small_layers() : bc_layers()" in upload and "k1 - k0 < run" in upload, "an upload's run is not the scratch's layers")
     copy = block(tex, "bool texture_copy_into_bc(")
     need("l0 += bc_layers()" in copy and "std::min(bc_layers(), layers - l0)" in copy and "kBcLayers" not in copy,
          "a copy into a BC3 texture writes scratch layers that are not there")

@@ -7,6 +7,7 @@ workspace has no .git), else git (the Test Farm's checkouts). Every function tak
     distance(tree, c)       how many commits the tree is ahead of c
     resolve(tree, rev)      a revision as its full commit id
     clean(tree)             whether the tree has no uncommitted changes to tracked files
+    show(tree, c, path)     a file's text at commit c (path / separated, from the checkout's top)
 """
 import os
 import subprocess
@@ -91,3 +92,25 @@ def distance(tree, base):
         return int(run(tree, ["git", "rev-list", "--count", "%s..HEAD" % base], check=False) or "")
     except ValueError:
         return 1 << 30
+
+
+def show(tree, base, path):
+    """A file's text as commit base has it; raises CalledProcessError when it has no such file"""
+    if is_jj(tree):
+        return run(tree, ["jj", "file", "show", "--ignore-working-copy", "-r", base, "root:" + path])
+    return run(tree, ["git", "show", "%s:%s" % (base, path)])
+
+
+# (what a build reads: longshot-builder's sources and the Rust workspace's (Cargo.toml, Cargo.lock, longshot-rs/, the
+# Rust the game links), the game's (host/, game/, gpu/, third_party/), the assets it makes the game folder's files from,
+# the files it puts in it, the release's name and the hook sites' addresses. Anything else (docs, checks, CI, the
+# website, scripts/: the developer tools) no build reads)
+BUILT = ("builder/", "Cargo.toml", "Cargo.lock", "longshot-rs/", "host/", "game/", "gpu/", "third_party/", "assets/profiles/",
+         "assets/pipeline_states/", "assets/prompt_faces/", "assets/longshot.png", "assets/longshot.ico",
+         "assets/longshot-window.png", "assets/longshot-window.ico", "assets/longshot-desktop.ico", "assets/addresses.ini",
+         "VERSION")
+
+
+def built_paths(paths):
+    """The paths a build reads (BUILT), but documents"""
+    return [p for p in paths if p.startswith(BUILT) and not p.endswith(".md")]

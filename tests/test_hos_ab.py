@@ -24,8 +24,8 @@ across a flip not a transition, the name not checked, a period of 0 accepted, a 
 The wiring's safety under flips, with the existing check of that switch run while hos_ab_value flips at every call:
 tests/test_collect_wide.py's 400 rounds of random marks and ranges (every walk's pages, their order and the marks left those
 of a plain walk, the 256-mark step and the 32-mark one taking turns).
-The places of the calls (hos_ab_start before the game's threads, hos_ab_present in rx_nvn_present, hos_ab_end in
-hos_close_finish, hos_ab_frame last in vk_host) and the list of wired switches are read from the source.
+The places of the calls (hos_ab_start before the game's threads, hos_ab_present before each renderer dispatch, hos_ab_end in
+hos_close_finish, vk_host's ab_frame hos_ab_frame) and the list of wired switches are read from the source.
 
 scripts/perf.py ab (scripts/profiling/ab.py) on made-up traces: known means per side (16 and 18 ms), the warm-up's and the transitions' frames (50 and
 100 ms) left out, a last period cut short left out and one more for the same side at both ends, two files together, and a
@@ -44,6 +44,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+from vk_host_members import host_sets, host_table  # noqa: E402
 
 RUN_ALL_ARGS = ["--cc", "clang"]
 
@@ -344,9 +347,46 @@ WIRED = {
     "HOS_COLLECT_WIDE": "host/rx_backend.c",
     # (read at each barrier sleep and each OR's wake; the game's loop looks at its masks again after a wait or a sleep alike,
     # and a wake skipped while off costs a waiter its 1 ms timeout at most)
-    "HOS_OOT_BARRIER_WAIT": "host/oot_barrier.c",
+    "HOS_GAME_BARRIER_WAIT": "game/crates/game-core/src/fixes/barrier.rs",
+    # (read at each f_808226e0 call's first entry (x9, the row, 0); the host kernel writes the exact same heightfield
+    # tiles and Hi-Z pyramid bits as the lifted loop and keeps no state across calls)
+    "HOS_NATIVE_OCC_RASTER": "game/crates/occ-raster/src/lib.rs",
     # (read at each nn::os::YieldThread; nothing is kept between two yields)
     "HOS_OS_YIELD": "host/hos_thread.c",
+    # (read at each recording's start: when off, gpu_buffer_bind skips the 8-entry pool-span cache, tex_desc_memo wipes
+    # on reg_gen changes, and update_ubo_descriptors resolves every slot; flipping between recordings is safe because
+    # gpu_bind_stamp moves on every submission and lazy slot-version checks still catch stale entries)
+    "RX_VK_DESC_SPAN_FAST": "gpu/vk/vk_draw.cpp",
+    # (the renderer's, through MkwVkHost.ab_value: read once per recording at draw_begin_recording(); each recording runs
+    # one way whole: templates, push-constant dedup, pass target serials, and vertex state slice only skip redundant driver
+    # work or redundant checks within a single recording and keep identical GPU state across recordings)
+    "RX_VK_CMD_FAST": "gpu/vk/vk_draw.cpp",
+    # (the renderer's, through MkwVkHost.ab_value: read at each recording's start; each recording converts one way whole, the
+    # ring's y and z words are 1 for every value (filled once, slots at 48 bytes): tests/test_mesh_conv.py flips it between
+    # recordings)
+    "RX_VK_MESH_CONV": "gpu/vk/vk_draw.cpp",
+    # (read at each recording's start: when mode changes, gpu_wrote and gpu_owned migrate cleanly between legacy std::map and
+    # the 2-level B-Trees via sync_from/sync_to, and TexGetMemo hits validate against destroy_gen)
+    "RX_VK_TEX_BTREE_GET_FAST": "gpu/vk/vk_texture.cpp",
+    # (read at each recording's start: flips between adaptive part threshold ramp + lazy upload CB and fixed legacy parts)
+    "RX_VK_PART_ADAPTIVE": "gpu/vk/vk_main.cpp",
+    # (read at each recording's start: when off, graphics_pipeline uses the baseline pipe_fast[2] + pipeline_key;
+    # when on, per-thread EDS3-aware 256x2 MRU L1 cache + 128x2 loads cache + direct compute_pipeline_key, sharing mine)
+    "RX_VK_PIPE_FAST": "gpu/vk/vk_draw.cpp",
+    # (read at each recording's start: when on, hot vkCmd* commands encode compact POD packets with exact-size ring reservation;
+    # when off, the legacy closure encoder runs; the consumer decodes both packet kinds from the ring regardless)
+    "RX_VK_RECORDER_FAST": "gpu/vk/vk_replay.cpp",
+    # (read at each recording's start: when off, sampled texture descriptors resolve directly through handle_hits and
+    # sampler_for; when on, per-thread 2-way memo skips duplicate lookups only within unchanged registration/destroy/sampler
+    # generations)
+    "RX_VK_TEX_DESC_MEMO": "gpu/vk/vk_draw.cpp",
+    # (read live under cpu_words_mu / memory_end_submission / late_fix_reap / shadows_forget_written; cpu_words state is
+    # synchronized across mode 0 <-> 1 <-> 2 transitions under cpu_words_mu and produces identical write-back cuts)
+    "RX_VK_WB_CPU_WORDS_FAST": "gpu/vk/vk_main.cpp",
+    # (read at each recording's start: when off, uniform_range and read-only SSBOs run the legacy
+    # ub_overlay/gpu_buffer_bind paths; when on, inline active-UB envelope bypass,
+    # cached SSBO addr/size reuse, and O(1) 64x2-way L1 ReadSpanTable run)
+    "RX_VK_UBO_SSBO_FAST": "gpu/vk/vk_draw.cpp",
 }
 
 
@@ -355,35 +395,62 @@ def wiring_checks():
     if "static inline int hos_ab_side(void) { return __atomic_load_n(&hos_ab_side_now, __ATOMIC_RELAXED); }" not in hos:
         fail("host/hos.h: hos_ab_side is not one relaxed load, inline")
     main = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
-    if not 0 <= main.index("hos_ab_start();") < main.index("hos_display_start();") < main.index('call_guest(c, hos_entry_init_libc0'):
+    if not 0 <= main.index("hos_ab_start();") < main.index("hos_display_start();") < main.index('call_guest(c, im->entry_init_libc0'):
         fail("host/hos_main.c: hos_ab_start is not called before the display and the game's threads start")
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
-    present = block(backend, "void rx_nvn_present(const nvn_tex *t, const int crop[4]) {")
-    if not 0 <= present.index("hos_ab_present();") < present.index("vk->nvn_present(t, crop)"):
-        fail("host/rx_backend.c: rx_nvn_present does not count the frame (hos_ab_present) before the renderer presents")
-    table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)
-    names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
-    # (the Mods tab's functions, version 35, come after it)
-    if "hos_ab_frame" not in names or names[names.index("hos_ab_frame") + 1:] != [
-            "hos_mod_info", "hos_mod_edit", "hos_mods_changed", "hos_cheat_info", "hos_cheat_set"]:
-        fail("host/rx_backend.c: vk_host does not have hos_ab_frame (MkwVkHost.ab_frame, version 34) right before the "
-             "Mods tab's functions")
+    present = block(backend, "static void nvn_present_with_generation(")
+    count = present.index("hos_ab_present();")
+    for dispatch in ("vk->nvn_present(t, crop)", "vk->nvn_present_trial(t, crop, generation)", "wgr_nvn_present(t, crop)"):
+        if count >= present.index(dispatch):
+            fail("host/rx_backend.c: the A/B frame count must precede " + dispatch)
+    for entry, generation in (("rx_nvn_present", "0"), ("rx_nvn_present_trial", "generation")):
+        if f"nvn_present_with_generation(t, crop, {generation});" not in block(backend, f"void {entry}("):
+            fail("host/rx_backend.c: " + entry + " does not use the shared present dispatch")
+    wrong = host_sets(host_table(backend), [("ab_frame", "hos_ab_frame"), ("mod_keys", "game_mod_keys"),
+                                            ("mods_state", "game_mods_state"), ("ab_value", "host_ab_value")])
+    if wrong:
+        fail("host/rx_backend.c: vk_host does not set ab_frame to hos_ab_frame (version 34), the Mods tab's functions to "
+             "the game side's, and ab_value to host_ab_value (version 36): %r" % wrong)
+    if "static int host_ab_value(const char *name, int normal) { return hos_ab_value(name, normal); }" not in backend:
+        fail("host/rx_backend.c: host_ab_value is not hos_ab_value")
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
-    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 34 or \
-            not re.search(r"int \(\*ab_frame\)\(int64_t from_ns, int64_t to_ns\);\n    /\* \(version 35: .*?\*/\n"
-                          r"    int \(\*mod_info\)\(", api, re.S):
-        fail("gpu/vk/vk_api.h: MkwVkHost does not have ab_frame at version 34 right before the Mods tab's functions")
+    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 36 or \
+            not re.search(r"int \(\*ab_frame\)\(int64_t from_ns, int64_t to_ns\);\n    /\* \(version 63, longshot\) .*?\*/\n"
+                          r"    size_t \(\*mod_keys\)\(", api, re.S) or \
+            ("int (*ab_value)(const char *name, int normal);\n"
+             "    /* Version 41: request a live output preview. */\n"
+             "    int (*output_preview_request)(uint32_t width, uint32_t height);\n") not in api or \
+            not re.search(r"int \(\*output_preview_request\)\(uint32_t width, uint32_t height\);\n    /\* \(version 42, longshot\)"
+                          r".*?\*/\n    int \(\*input_record\)\(int start\);\n    int \(\*input_play\)\(int start, int sync, const char \*path\);\n"
+                          r"    void \(\*input_status\)\(MkwVkInputStatus \*out\);\n"
+                          r"    int \(\*input_recording\)\(int i, char \*out, size_t cap\);\n", api, re.S) or \
+            not re.search(r"\(\*game_settings_changed\)\(char \*out, size_t cap\);\s*int \(\*keyboard_counts\)\(int key\);",
+                          re.sub(r"/\*.*?\*/", "", block(api, "typedef struct MkwVkHost {"), flags=re.S)):
+        fail("gpu/vk/vk_api.h: MkwVkHost does not have ab_frame at version 34 right before the Mods tab's functions, and "
+             "ab_value (version 36) before the output preview callback")
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
-    if "host->version >= 34 && host->ab_frame ? host->ab_frame(l_at, at) : -1" not in replay:
-        fail("gpu/vk/vk_replay.cpp: the frame trace does not ask the host for ab_side (only from a version 34 host)")
-    finish = block((ROOT / "host/hos_relaunch.c").read_text(encoding="utf-8"), "void hos_close_finish(void) {")
+    if "host->ab_frame ? host->ab_frame(l_at, at) : -1" not in replay:
+        fail("gpu/vk/vk_replay.cpp: the frame trace does not ask the host for ab_side")
+    finish = block((ROOT / "host/hos_close.c").read_text(encoding="utf-8"), "void hos_close_finish(void) {")
     if not 0 <= finish.index("hos_ab_end();") < finish.index("hos_log_flush();"):
-        fail("host/hos_relaunch.c: hos_close_finish does not log the A/B's sums before the log's flush")
+        fail("host/hos_close.c: hos_close_finish does not log the A/B's sums before the log's flush")
     # (the wired switches: each one's safety under a flip is argued at its call and run below; a new one is added here)
     found = {}
-    for path in sorted((ROOT / "host").rglob("*.c")):
+    for path in sorted((ROOT / "host").rglob("*.c")) + sorted((ROOT / "game").rglob("*.c")):
         for m in re.finditer(r'hos_ab_value\("([A-Z0-9_]+)"', path.read_text(encoding="utf-8")):
             found.setdefault(m.group(1), []).append(path.relative_to(ROOT).as_posix())
+    for top in ("game/crates", "game/mods"):   # (the game side's readers: host-sys's paths::ab_value, hos_ab_value_at)
+        for path in sorted((ROOT / top).rglob("*.rs")):
+            if path.relative_to(ROOT).as_posix().startswith("game/crates/host-sys/"):
+                continue
+            for m in re.finditer(r'\bab_value\(c"([A-Z0-9_]+)"', path.read_text(encoding="utf-8")):
+                found.setdefault(m.group(1), []).append(path.relative_to(ROOT).as_posix())
+    for path in sorted((ROOT / "gpu/vk").glob("*.cpp")):   # ((longshot) the renderer's readers: through the host's table)
+        text = path.read_text(encoding="utf-8")
+        for m in re.finditer(r'\bab_value\("([A-Z0-9_]+)"', text):
+            found.setdefault(m.group(1), []).append(path.relative_to(ROOT).as_posix())
+            if "host && host->ab_value" not in text:
+                fail("%s: ab_value is asked of no host" % path.relative_to(ROOT).as_posix())
     if {k: v for k, v in found.items()} != {k: [v] for k, v in WIRED.items()}:
         fail("the switches wired to hos_ab_value are %r, not %r (a switch whose value sets something up once may not be)"
              % (found, WIRED))
@@ -433,33 +500,39 @@ def c_fixture(cc, tmp):
 
 
 def flips_collect(cc, tmp):
-    """tests/test_collect_wide.py's 400 rounds with hos_ab_value flipping HOS_COLLECT_WIDE at every walk"""
+    """tests/test_collect_wide.py's rounds with hos_ab_value flipping HOS_COLLECT_WIDE at every walk"""
     t = load("test_collect_wide")
     src = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
-    text = (t.FIXTURE.replace("@MARKS_CLEAR@", t.block(src, "static inline int marks_clear_256("))
-            .replace("@COLLECT_IN@", t.block(src, "static int64_t collect_in(")))
+    text = t.fixture(src)
     stub = re.compile(r"^static int hos_ab_value\(const char \*name, int normal\) \{[^\n]*$", re.M)
     end = "    return 0;\n}\n"
     if len(stub.findall(text)) != 1 or not text.endswith(end):
         fail("tests/test_collect_wide.py's fixture has no hos_ab_value stub or end to change: update the test")
-    # (odd walks the A/B's value 0, even ones the normal 1: the last walk, the 401st, is a 32-mark one, so the fixture's own
-    # check of the wide step expects none; every round's pages, their order and the marks left must still be a plain walk's)
-    text = stub.sub(lambda m: "static long ab_calls, ab_old;\nstatic int hos_ab_value(const char *name, int normal) "
-                              "{ (void)name; if (++ab_calls & 1) { ab_old++; return 0; } return normal; }", text)
+    # (odd walks the A/B's value 0, even ones the normal 1, through all the rounds; every round's pages, their order and the
+    # marks left must still be a plain walk's. The fixture's own check of the steps taken, after the rounds, runs with no flip)
+    marker = "    word_wide_calls = wide_calls = vector_calls = vector256_calls = 0;\n"
+    if text.count(marker) != 1:
+        fail("tests/test_collect_wide.py's fixture has no single check of the steps taken to run without a flip: update the test")
+    text = text.replace(marker, "    ab_flip = 0;\n" + marker)
+    text = stub.sub(lambda m: "static long ab_calls, ab_old;\nstatic int ab_flip = 1;\nstatic int hos_ab_value(const char *name, int normal) "
+                              "{ (void)name; if (ab_flip && (++ab_calls & 1)) { ab_old++; return 0; } return normal; }", text)
     text = text[:-len(end)] + "    printf(\"ab: %ld reads, %ld old\\n\", ab_calls, ab_old);\n" + end
     c, exe = Path(tmp) / "collect_flips.c", Path(tmp) / "collect_flips.exe"
     c.write_text(text, encoding="utf-8")
-    subprocess.run([cc, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", str(c), "-o", str(exe)],
+    # (the fixture defines _CRT_SECURE_NO_WARNINGS itself and includes the switches' header; HOS_COLLECT_VECTOR=0 keeps the
+    # word walk, the one HOS_COLLECT_WIDE flips: the vector walk does not read it)
+    subprocess.run([cc, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "gpu/vk/compat"), str(c), "-o", str(exe)],
                    check=True, timeout=180)
     env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_")}
-    r = subprocess.run([str(exe), "0"], env=env, capture_output=True, text=True, timeout=300)
+    env["HOS_COLLECT_VECTOR"] = "0"
+    r = subprocess.run([str(exe), "1", "0"], env=env, capture_output=True, text=True, timeout=300)
     m = re.search(r"ab: (\d+) reads, (\d+) old", r.stdout)
     if r.returncode or not m:
         fail("the write marks' walk with HOS_COLLECT_WIDE flipping at every walk found other pages or left other marks:\n%s%s"
              % (r.stdout, r.stderr))
     reads, old = int(m.group(1)), int(m.group(2))
-    if reads != 401 or old != 201:
-        fail("the walk's flips: %d reads, %d of them the old walk (401 and 201 expected)" % (reads, old))
+    if reads < 1600 or old != (reads + 1) // 2:
+        fail("the walk's flips: %d reads, %d of them the old walk (at least 1600, every other one expected)" % (reads, old))
     print("write marks' walk flipping between 256 and 32 marks a step at every walk: every walk right (%d reads, %d old)"
           % (reads, old))
 

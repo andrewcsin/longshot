@@ -1,4 +1,4 @@
-"""Every DEPBAR form lowers, to nothing: the Ampere -> Maxwell lowering rejected the scoreboard waits OoT's programs
+"""Every DEPBAR form lowers, to nothing: the Ampere -> Maxwell lowering rejected the scoreboard waits the game's programs
 use ("native dependency barrier mode"), so their programs never ran. Compiles tests/lower_depbar_test.cpp against the
 real lowering header; no game, GPU or SDK.
 
@@ -20,7 +20,7 @@ def main():
     a = p.parse_args()
     with tempfile.TemporaryDirectory(prefix="lower-depbar-") as tmp:
         exe = Path(tmp) / "lower_depbar_test"
-        # (the lowering header is not warning-clean; nx2/lower_test.py builds it with -Wno-everything as well)
+        # (the lowering header is not warning-clean; scripts/lower_test.py builds it with -Wno-everything as well)
         subprocess.run([a.cxx, "-std=c++20", "-O1", "-w",
                         "-I" + str(ROOT / "gpu/vk/eden"), "-I" + str(ROOT / "gpu/vk/compat"),
                         str(ROOT / "tests/lower_depbar_test.cpp"), "-o", str(exe)], check=True)

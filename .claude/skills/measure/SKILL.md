@@ -34,6 +34,9 @@ python -I scripts/dev.py ab --env RX_VK_X=0 --scene market  # a switch: set agai
   warms each run up until no frame waits for a pipeline, and checks that both sides ran the same settings.
 - The base is where this checkout left `main`; agents on one PC share it: ask before moving it.
 - A switch: check that unset logs what `main` logs. A switch wired to `HOS_AB` is flipped within each run.
+- **Several changes at once** (several fixes, or a pull request's switches one by one): one `main` build at one commit for
+  all of them, each change off and on in its own build, `main` again at the end for drift, more runs only for what
+  looks like a gain ([several changes](../../../docs/dev/developing.md#several-changes-against-one-baseline)).
 - More runs (`--runs 5`) or longer ones (`--seconds 120`) when the verdict is "within the spread" and the gap matters.
 - Exit status 3 (the sides differed) names what differed: fix the setup, don't `--allow` it away unless the change
   itself adds that row.
@@ -42,8 +45,11 @@ python -I scripts/dev.py ab --env RX_VK_X=0 --scene market  # a switch: set agai
 
 - **Frame pacing is measured on the screen**, with PresentMon during the same scripted route, not from the log
   ([architecture](../../../docs/dev/reference/architecture.md#frame-generations-presents)).
-- A route that moves, or a place no scene or save reaches: `dev.py queue run NAME --mode timing -- <your run>`, the
-  same save and route each time (the control bridge or `HOS_INPUT_SCRIPT`), `HOS_OPTIONS_FILE` pinned, interleaved, at
+- A route that moves: `dev.py ab --route <route>` (a route of `assets/routes/`, recorded once with `dev.py route record`);
+  it refuses a run whose replay diverged. Record a route for it if none goes where you need
+  ([replay a recording](../../../docs/dev/developing.md#replay-a-recording)).
+- A place no scene, save or route reaches: `dev.py queue run NAME --mode timing -- <your run>`, the
+  same save and route each time (the control bridge, `HOS_INPUT_PLAY` or `HOS_INPUT_SCRIPT`), the settings pinned (the run's profile's `settings.ini`: `longshot_ctl.py launch --options`), interleaved, at
   least two runs each, the median; read back each log's `vk: switches set` line.
 - With frame generation on (`--framegen`), count which engine made the frames in the measured stretch only.
 - Steam's Game Mode changes RADV's pipeline keys: warm and measure in the same kind of session. A handheld or laptop
@@ -61,6 +67,7 @@ python -I scripts/dev.py ab --env RX_VK_X=0 --scene market  # a switch: set agai
 ## 5. Stop and ask
 
 - Before using a device someone plays on, or moving a shared base.
-- When a run needs eyes (flicker) or hands (a route the bridge can't drive).
+- When a run needs eyes (flicker) or hands (a route the bridge can't drive and no recording has: ask the person you
+  work for to record one, Debug tab, Input recording).
 - When the numbers don't back the claim: report them as they are.
 - When the hardware isn't here: *Still to test* names it for the Test Farm or a tester.

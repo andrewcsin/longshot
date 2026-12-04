@@ -10,35 +10,58 @@ import tempfile
 RUN_ALL_ARGS = ["--cc", "clang", "--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
-from menu_model_fixture import menu_text  # noqa: E402
+from area_settings import setting  # noqa: E402
+from vk_host_members import host_table  # noqa: E402
+
 
 def source_contracts():
     menu = (ROOT / 'gpu/vk/vk_menu.cpp').read_text(encoding='utf-8')
     audio = (ROOT / 'host/nn_audio.c').read_text(encoding='utf-8')
     api = (ROOT / 'gpu/vk/vk_api.h').read_text(encoding='utf-8')
-    build = (ROOT / 'nx2/build.py').read_text(encoding='utf-8')
+    compile_lib = (ROOT / 'builder/crates/build-compile/src/lib.rs').read_text(encoding='utf-8')
+    plan = (ROOT / 'builder/crates/build-compile/src/plan.rs').read_text(encoding='utf-8')
     devices = (ROOT / 'host/audio_output_devices.c').read_text(encoding='utf-8')
-    # (the rows: vk_menu.cpp's and its modules', #1633: the Audio tab's are gpu/vk/menu/audio.cpp's)
-    rows = menu_text(ROOT)
-    assert re.search(r'\{TAB_AUDIO, "Microphone", &opts\.mic,', rows)
-    assert 'TAB_GAMEPLAY, "Microphone"' not in rows
-    assert re.search(r'\{TAB_AUDIO, "Output device", &output_pick,', rows)
-    assert re.search(r'\{TAB_AUDIO, "Speaker layout", &opts\.audio_output,', rows)
-    assert 'if (r.value == &opts.audio_output) return "audio_output";' in menu
+    # (#2434 f: the rows are system/audio's declarations, on the Audio tab, saved under their ids)
+    for key in ('microphone', 'output_device', 'audio_output'):
+        decl = setting(key)
+        assert decl and decl['place']['tab'] == 'audio' and decl.get('store') == 'options', key
+    # (menu_tick alone: a device the game's settings change selects is refreshed in menu_settings_apply, at the change,
+    # #2434 d)
     tick = menu[menu.index('void menu_tick()'):]
+    tick = tick[:tick.index('\n}\n') + 3]
     assert tick.count('refresh_outputs();') == 1, 'Device discovery must not poll on the render-frame path'
     assert 'if (open_now.load()) refresh_outputs();' in tick, 'Refresh on explicit menu opening'
-    assert 'r.value != &output_pick' in menu and 'audio_output_device_id=%s' in menu
-    assert 'output_forced()' in menu and 'audio_output_device_name' in menu
+    module = (ROOT / 'gpu/vk/menu/audio.cpp').read_text(encoding='utf-8')
+    # (the device's id and name lines are the game's, written from this PC's lists in the capabilities (service.rs
+    # options_lines); the renderer reads the id from the game's snapshot, never writes a line)
+    service = (ROOT / 'game/crates/api/src/settings/service.rs').read_text(encoding='utf-8')
+    lines = service[service.index('fn options_lines('):]
+    lines = lines[lines.index('Codec::Monitor | Codec::Device => {'):]
+    lines = lines[:lines.index('\n        }\n')]
+    assert 'device_keys(n.codec)' in lines and 'caps.output_ids(), caps.outputs()' in lines, 'the game writes the device lines'
+    assert 'Codec::Device => Some(("audio_output_device_id", Some("audio_output_device_name"))),' in service
+    assert 'output_forced()' in module and 'now.output_device_id' in module
+    assert '"audio_output_device_id"' not in menu and '"audio_output_device_name"' not in menu, 'the renderer writes no device line'
     assert int(re.search(r'#define MKWVK_API_VERSION (\d+)', api).group(1)) >= 26
     assert api.index('int (*take_text)') < api.index('int (*audio_output_count)')
     backend = (ROOT / 'host/rx_backend.c').read_text(encoding='utf-8')
     check_host_callbacks(api, backend)
     assert '#include "options_path.h"' in devices and 'hos_options_file()' in devices
     assert 'hos_game_path_a' not in devices
-    assert re.search(r'\{TAB_AUDIO, "Speaker layout", &opts\.audio_output, 0, 3,', rows)
-    assert 'audio_mono(pcm, FRAME, out_channels, rx_option(HOS_OPT_AUDIO_OUTPUT, 0) == 3);' in audio
-    assert 'translator_files.stamp(vk)' in build and 'LONGSHOT_SHADER_STAMP' in build
+    assert setting('audio_output')['options'] == ['Auto', 'Stereo', '5.1', 'Mono']
+    assert 'audio_mono(pcm, FRAME, out_channels, HOS_SETTING(audio_output, 0) == 3);' in audio
+    # (#2434: the game owns the Output device: system/audio declares it, its choices the host's outputs, saved as the
+    # device's id and name lines; the renderer applies a change the game makes, once, when it differs)
+    device = setting('output_device')
+    assert device and device.get('codec') == 'device' and device.get('choicesFrom') == 'audioOutputs', device
+    assert device.get('options') == ['Default'] and 'host' in device.get('abi', []), device
+    store = (ROOT / 'game/crates/longshot-game/src/options_store.rs').read_text(encoding='utf-8')
+    assert 'Codec::Device => Some(("audio_output_device_id", Some("audio_output_device_name"))),' in store
+    apply = module[module.index('MENU_SETTINGS(audio,'):]
+    apply = apply[:apply.index('\n}\n')]
+    assert 'if (id != output_want && can_outputs() && !output_forced()) {' in apply
+    assert apply.count('refresh_outputs();') == 1 and 'host->audio_output_select(output_want.c_str());' in apply
+    assert 'shader_stamp::stamp(&o.root.join("gpu/vk"))' in compile_lib and '-DLONGSHOT_SHADER_STAMP=' in plan
     assert 'DRV_QUERYFUNCTIONINSTANCEID' in devices and 'calloc(total ? total : 1' in devices
     assert 'waveOutOpen' not in devices and 'SDL_OpenAudio' not in devices
     mixer = audio[audio.index('static DWORD WINAPI renderer_main'):]
@@ -52,14 +75,12 @@ def source_contracts():
 
 
 def check_host_callbacks(api, backend):
-    """Match callback slots, including the two callbacks predating this feature."""
+    """The callbacks in MkwVkHost's order, the two predating this feature first, and vk_host setting each to the host's"""
     def code(text):
         return re.sub(r'//[^\n]*', '', re.sub(r'/\*.*?\*/', '', text, flags=re.S))
     body = code(api.split('typedef struct MkwVkHost {', 1)[1].split('} MkwVkHost;', 1)[0])
     fields = [re.search(r'\(\*(\w+)\)', d).group(1) if '(*' in d else d.split()[-1]
               for d in body.split(';') if d.strip()]
-    body = code(backend.split('static const MkwVkHost vk_host = {', 1)[1].split('};', 1)[0])
-    table = [value.strip() for value in body.split(',') if value.strip()]
     expected = {'take_text': 'host_take_text', 'options_path': 'hos_options_file',
                 'audio_output_count': 'hos_audio_output_count', 'audio_output_info': 'hos_audio_output_info',
                 'audio_output_select': 'hos_audio_output_select', 'audio_output_state': 'hos_audio_output_state',
@@ -68,11 +89,15 @@ def check_host_callbacks(api, backend):
                 'monitor_count': 'hos_monitor_count',
                 'monitor_info': 'hos_monitor_info', 'monitor_select': 'hos_monitor_select',
                 'perf_tracking': 'hos_perf_tracking'}
-    assert len(fields) == len(table), 'Host interface/initializer lengths differ'
     start = fields.index('take_text')   # (later versions append their own after these)
     assert fields[start:start + len(expected)] == list(expected), 'Append monitor callbacks after out-of-memory without shifting earlier callbacks'
-    for field, value in expected.items():
-        assert table[fields.index(field)] == value, 'Wrong host callback slot: ' + field
+    for windows in (True, False):
+        table = host_table(backend, windows)
+        assert set(table) - {'version'} <= set(fields), 'vk_host sets a member MkwVkHost lacks'
+        for field, value in expected.items():
+            assert table.get(field) == value, 'Wrong host callback: ' + field
+        if 'vulkan_loader_proc' in fields:
+            assert table.get('vulkan_loader_proc') == ('host_vulkan_loader_proc' if windows else 'NULL')
 
 PARSER = r'''
 #include <assert.h>
@@ -145,20 +170,26 @@ struct Host{int(*audio_output_count)();int(*audio_output_info)(int,char*,int,cha
 Host h{count,info,select_output,status,now},*host=&h;
 namespace i18n { const char* tr(const char* text) { return text; } }
 @GLOBALS@
-struct Row{int*value;int hi;}; Row rows[]={{&output_pick,0}};
-void menu_row_top(const int* value,int hi){for(Row& r:rows)if(r.value==value)r.hi=hi;}   // (vk_menu.cpp's)
 @HELPERS@
+// (the game's snapshot's output_device_id after the player chose one: the audio module's applier, MENU_SETTINGS(audio))
+void applied(const char* chosen){
+    const std::string id = output_id_key(chosen);
+    if (id != output_want && can_outputs() && !output_forced()) {
+        output_want = id;
+        if (id.empty()) output_saved_name.clear();
+        host->audio_output_select(output_want.c_str());
+        refresh_outputs();
+    }
+}
 int main(){
     for(int i=0;i<80;i++)names.push_back({"id-"+std::to_string(i),i<2?"Duplicate":"Output "+std::to_string(i)});
-    refresh_outputs();assert(output_devices.size()==80 && rows[0].hi==80 && output_pick==0);
-    assert(std::string(tx_output_device(1))!=std::string(tx_output_device(2)));
-    output_pick=24;output_chosen();assert(selected=="id-23" && output_want=="id-23");
+    refresh_outputs();assert(output_devices.size()==80 && output_pick==0);
+    applied("id-23");assert(selected=="id-23" && output_want=="id-23" && output_pick==24);
     names.erase(names.begin()+23);refresh_outputs();
     assert(output_missing && output_pick==80 && output_want=="id-23");
-    assert(std::string(tx_output_device(output_pick)).find("not connected")!=std::string::npos);
     names.push_back({"id-23","Renamed endpoint"});refresh_outputs();
     assert(!output_missing && output_pick==80 && output_saved_name=="Renamed endpoint");
-    output_pick=0;output_chosen();assert(selected.empty() && output_want.empty());
+    applied("");assert(selected.empty() && output_want.empty() && output_pick==0);
     assert(output_id_key("bad\nsetting=1").empty());
     assert(output_id_key("opaque=id\r\n")=="opaque=id");
     assert(output_id_key(std::string(HOS_OUTPUT_ID_CAP,'x').c_str()).empty());
@@ -167,8 +198,7 @@ int main(){
 #else
     setenv("HOS_AUDIO_DEVICE","7",1);
 #endif
-    output_pick=1;output_chosen();assert(selected.empty() && output_want.empty());
-    assert(std::string(tx_output_device(1)).find("Overridden")!=std::string::npos);
+    applied("id-1");assert(selected.empty() && output_want.empty());   // (HOS_AUDIO_DEVICE over the row: not applied)
     return 0;
 }
 '''
@@ -179,7 +209,7 @@ def main():
     parser.add_argument('--cc', default='clang')
     parser.add_argument('--cxx', default='clang++')
     args = parser.parse_args()
-    menu = source_contracts()
+    source_contracts()
     if args.source_only:
         print('PASS: playback/menu source contracts only; native fixtures and runtime remain unverified')
         return
@@ -190,7 +220,8 @@ def main():
         header = ROOT / 'host'
         src, exe = work/'parser.c', work/'parser.exe'
         src.write_text(PARSER, encoding='utf-8')
-        run([args.cc,'-std=c11','-Wall','-Wextra','-Werror','-I',ROOT,'-I',header,src,'-o',exe]);run([exe])
+        run([args.cc,'-std=c11','-Wall','-Wextra','-Werror','-I',ROOT,'-I',header,src,'-o',exe])
+        run([exe])
         # (the playback row's code: the Audio module's, gpu/vk/menu/audio.cpp, #1633)
         module = (ROOT / 'gpu/vk/menu/audio.cpp').read_text(encoding='utf-8')
         pick = re.search(r'^int output_pick = 0;.*\n', module, re.M)
@@ -199,10 +230,12 @@ def main():
         helpers=module[module.index('void refresh_outputs()'):module.index('void mic_tell_host()')]
         src,exe=work/'menu.cpp',work/'menu.exe'
         src.write_text(MENU.replace('@GLOBALS@',globals_text).replace('@HELPERS@',helpers),encoding='utf-8')
-        run([args.cxx,'-std=c++17','-Wall','-Wextra','-Werror','-I',header,src,'-o',exe]);run([exe])
+        run([args.cxx,'-std=c++17','-Wall','-Wextra','-Werror','-I',header,src,'-o',exe])
+        run([exe])
         if os.name=='nt':
             exe=work/'metadata.exe'
-            run([args.cc,'-std=c11','-Wall','-Wextra','-Werror',ROOT/'tests/audio_output_devices_test.c','-lole32','-o',exe]);run([exe])
+            run([args.cc,'-std=c11','-Wall','-Wextra','-Werror',ROOT/'tests/audio_output_devices_test.c','-lole32','-o',exe])
+            run([exe])
     print('PASS: playback settings parser, menu selection and applicable metadata fixtures')
 
 if __name__=='__main__':

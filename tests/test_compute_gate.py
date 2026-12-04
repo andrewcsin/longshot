@@ -61,8 +61,11 @@ def check_source():
                                                           "if (turn.ok() && guarded_compute_held(pcache, &ci, &pl) == VK_SUCCESS && pl) {"]):
         raise SystemExit("guarded_compute_held is reached by something else than the three gated callers: %r"
                          % callers["guarded_compute_held"])
-    # (the two wrappers: guarded_compute_held, which counts the driver running out of memory, and extern_guarded_compute)
-    wrapper_lines = ("return note_out_of_memory(guarded_compute(cache, ci, pl));", "return guarded_compute(cache, ci, pl);")
+    # (the two wrappers: guarded_compute_held, which counts the driver running out of memory, and extern_guarded_compute,
+    # which asks once more without the optimizer when the driver refuses the optimized build, #1874)
+    wrapper_lines = ("return entry.end(note_out_of_memory(guarded_compute(cache, ci, pl)));",   # (the preparation's journal wraps it)
+                     "VkResult r = guarded_compute(cache, ci, pl);",
+                     "const VkResult p = guarded_compute(cache, &plain, pl);")
     wrappers = [line for line in callers["guarded_compute"] if line in wrapper_lines]
     own = [line for line in callers["guarded_compute"] if "guarded_compute(VK_NULL_HANDLE, " in line]
     if sorted(wrappers) != sorted(wrapper_lines) or len(wrappers) + len(own) != len(callers["guarded_compute"]):
@@ -126,7 +129,7 @@ def check_source():
         if needle not in cgroup:
             raise SystemExit("cgroup_available_mb does not read " + needle)
     gate = function(draw, "compute_gate::Gate& compute_compiles() {")
-    for needle, why in (('getenv("RX_VK_COMPUTE_AT_ONCE")', "the switch is gone"),
+    for needle, why in (('settings_start().compute_compiles_at_once', "the setting (RX_VK_COMPUTE_AT_ONCE) is gone"),
                         ("gate.set(n, false);", "an asked limit also looks at the memory"),
                         ("} else if (dev.driver_id == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA) {",
                          "the gate's default is no longer Mesa's Intel driver's, where it was measured"),

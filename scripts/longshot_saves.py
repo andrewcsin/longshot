@@ -1,4 +1,4 @@
-"""Copy Ocarina of Time saves between Longshot, Hookshot and the emulators and ports that run the game: they all keep the
+"""Copy the game's saves between Longshot, Hookshot and the emulators and ports that run the game: they all keep the
 same files, so a copy is all it takes.
 
     python -I scripts/longshot_saves.py list
@@ -85,7 +85,7 @@ EMULATORS = [
     Program("eglantine", "Eglantine", EGLANTINE_FOLDERS, ["eglantine"], []),
     Program("nx2navi", "NX2navi", NX2NAVI_FOLDERS, ["nx2navi", "ocarina"], []),
 ]
-LONGSHOT = Program("longshot", "Longshot", LONGSHOT_FOLDERS, ["longshot"], [])
+LONGSHOT = Program("longshot", "Longshot", LONGSHOT_FOLDERS, ["longshot", "longshot-game"], [])   # (the builder, the game it starts)
 HOOKSHOT = Program("hookshot", "Hookshot", HOOKSHOT_FOLDERS, ["hookshot"], [])
 OTHERS = [HOOKSHOT] + EMULATORS
 FOLDER = Program("folder", "the folder", {"linux": [], "windows": []}, [], [])
@@ -150,9 +150,16 @@ def walk(root, parts, key):
             yield from walk(os.path.join(root, n), parts[1:], key)
 
 
+def in_save_work(path):
+    return any(part.lower() == "save-work" for name in (os.path.abspath(path), os.path.realpath(path))
+               for part in name.replace("\\", "/").split("/"))
+
+
 def find_saves(root):
     """The game's save folders under root, as {profile id: path}; root may be the save folder itself."""
     norm = os.path.normpath(os.path.abspath(root))
+    if in_save_work(norm):
+        return {}
     title_folder = os.path.basename(norm).upper() == TITLE
     if is_save_folder(norm) or title_folder and "0" not in subdirs(norm):
         key = norm
@@ -174,7 +181,7 @@ def find_saves(root):
             for k, path in walk(norm, layout[start:], key):
                 # A folder named by the layout (the title id folder) counts as soon as it is there: the game may not
                 # have saved yet. A profile folder counts only when it holds a save (Eden's profile folders do not).
-                if (layout[-1] != "<id>" or is_save_folder(path)) and k not in found and path not in found.values():
+                if (layout[-1] != "<id>" or is_save_folder(path)) and not in_save_work(path) and k not in found and path not in found.values():
                     found[k] = path
     return found
 
@@ -186,7 +193,7 @@ def locate(program, override, flag):
             raise Fail("no folder at %s" % override)
         found = find_saves(override)
         if not found:
-            raise Fail("no Ocarina of Time save under %s (a folder with account.sav and slot_*, or %s under an "
+            raise Fail("no save of the game under %s (a folder with account.sav and slot_*, or %s under an "
                        "emulator's nand\\user\\save): start the game there once and save" % (override, TITLE))
         return override, found
     tried = folders(program)
@@ -239,7 +246,7 @@ def pick(found, name, flag, wanted=None):
         raise Fail("%s has no profile %s; it has: %s" % (name, wanted, ", ".join(sorted(found))))
     if len(found) > 1:
         lines = "".join("\n  %s  %s" % (k, found[k]) for k in sorted(found))
-        raise Fail("%s has Ocarina of Time saves in %d profiles, so pick one with %s:%s" % (name, len(found), flag, lines))
+        raise Fail("%s has saves of the game in %d profiles, so pick one with %s:%s" % (name, len(found), flag, lines))
     return next(iter(found.items()))
 
 
@@ -417,6 +424,13 @@ def save_problems(path):
 
 
 def copy_saves(src, dst, backup, keep_settings, dry_run):
+    for path in (src, dst):
+        if in_save_work(path):
+            raise Fail("save-work is a working copy: copy only the committed save/ folder")
+        parent = os.path.dirname(os.path.abspath(path))
+        journal = os.path.join(os.path.dirname(parent), "save-work", os.path.basename(path) + ".journal")
+        if os.path.basename(parent).lower() == "save" and os.path.lexists(journal):
+            raise Fail("a save commit is waiting in %s: start the game and close it before copying" % journal)
     target_path = os.path.normcase(os.path.realpath(dst))
     backup_path = os.path.normcase(os.path.realpath(backup))
     try:
@@ -477,7 +491,9 @@ def copy_saves(src, dst, backup, keep_settings, dry_run):
 def remove_tree(path):
     """Deletes path, also a file in it that is read-only (Windows refuses to delete those). True when it is gone."""
     def writable_then_again(func, name, _):
-        os.chmod(name, stat.S_IWRITE)
+        # (the mode it has and this: S_IWRITE alone is Linux's 0200, a folder nobody can list, and one that still cannot be
+        # deleted would stay so)
+        os.chmod(name, os.stat(name).st_mode | stat.S_IWRITE)
         func(name)
     try:
         if sys.version_info >= (3, 12):

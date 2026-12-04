@@ -39,8 +39,14 @@ extern "C" __declspec(dllimport) int __stdcall GetThreadTimes(void*, void*, void
 #endif
 
 namespace mkwvk {
-std::atomic<uint64_t> work_epoch{0};
-std::atomic<bool> par_active{false};
+thread_local uint64_t work_epoch = 0;   // (vk_work.h's counts, as vk_texture.cpp defines them)
+thread_local bool other_work_since_barrier = true;
+bool gprof_glue_on() { return false; }   // (vk_work.h's profiler glue, off as with RX_VK_PASS_TIMING under 3)
+GprofGlue::GprofGlue(VkCommandBuffer c, const char* l) : cmd(c), label(l) {}
+GprofGlue::~GprofGlue() {}
+const char* const call_kind_names[kCallKinds] = {};   // (vk_work.h's call counts, off as without RX_VK_CALL_COUNT)
+std::atomic<uint64_t> call_counts[kCallKinds];
+bool call_count_on() { return false; }
 void logf(const char* fmt, ...) {   // (the renderer's log: printed, for test_recorder_sync.py to count)
     char b[1024];
     va_list a;
@@ -361,6 +367,8 @@ F(vkCmdPushConstants, (VkCommandBuffer cb, VkPipelineLayout l, VkShaderStageFlag
   handle(cb), handle(l), put(f), put(o), put(s); if (readable(v, s / 16)) raw(v, s);)
 F(vkCmdPushDescriptorSetKHR, (VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout l, uint32_t set, uint32_t n, const VkWriteDescriptorSet* w),
   handle(cb), put(bp), handle(l), put(set); A(w, n);)
+F(vkCmdPushDescriptorSetWithTemplateKHR, (VkCommandBuffer cb, VkDescriptorUpdateTemplate tpl, VkPipelineLayout l, uint32_t set, const void* d),
+  handle(cb), handle(tpl), handle(l), put(set); if (readable(d, 2)) raw(d, 32);)
 F(vkCmdSetViewport, (VkCommandBuffer cb, uint32_t first, uint32_t n, const VkViewport* v), handle(cb), put(first); A(v, n);)
 F(vkCmdSetScissor, (VkCommandBuffer cb, uint32_t first, uint32_t n, const VkRect2D* r), handle(cb), put(first); A(r, n);)
 F(vkCmdSetViewportWithCount, (VkCommandBuffer cb, uint32_t n, const VkViewport* v), handle(cb); A(v, n);)
@@ -781,6 +789,14 @@ static void frame() {
         w[0].pImageInfo = &ii, w[1].pBufferInfo = &bi, w[2].pTexelBufferView = &tv;
         vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 3, w);
         if (g_mutate) poison(&ii), poison(&bi), poison(&tv), poison(w, 3);
+        {
+            uint8_t tdata[32];
+            for (int i = 0; i < 32; i++) tdata[i] = (uint8_t)(0x40 + i);
+            rec::g_template_bytes = sizeof tdata;
+            vkCmdPushDescriptorSetWithTemplateKHR(cmd, H<VkDescriptorUpdateTemplate>(0x5500), layout, 0, tdata);
+            rec::g_template_bytes = 0;
+            if (g_mutate) poison(tdata, sizeof tdata);
+        }
         uint32_t size[3] = {640, 480, 1};
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 12, size);
         if (g_mutate) poison(size, 3);
@@ -1616,12 +1632,6 @@ static void thread_checks(const std::vector<Call>& ref) {
         if (!rec::g_rec.broken.load()) std::printf("FAIL thread no ring: the recorder ran\n"), failures++;
         rec::g_rec.broken = false;
     }
-    {   // (a parallel replay records: each packet made at once, after what was published)
-        par_active = true;
-        const std::vector<Call> got = run(frame, rec::THREAD, true);
-        par_active = false;
-        same("thread while par_active (each call made directly)", ref, got);
-    }
     g_delay_ns = 0;
     {   // (stress: >= 1e6 packets through a 16 KB ring, twice; each run's stream hashed, against the direct one's)
         rec::g_rec.stop();
@@ -1661,6 +1671,9 @@ int main(int argc, char** argv) {
     // (the switch as the renderer reads it: first use, from the environment)
     std::printf("env mode %d\n", rec::mode());
     const int env_mode = rec::mode();
+    // (RX_VK_RECORDER_PARTS, on with the recorder from the environment: these checks are of each boundary's wait for the ring and
+    // of replay_mu's drain; the hand-off by part has its own, tests/recorder_parts_test.cpp)
+    rec::g_parts = false;
     g_main_id = std::this_thread::get_id();
     if (argc > 2 && !std::strcmp(argv[1], "--bench")) return bench(std::atoi(argv[2]));
     if (argc > 2 && !std::strcmp(argv[1], "--overlap")) return overlap(std::atoi(argv[2]));
@@ -1687,7 +1700,7 @@ int main(int argc, char** argv) {
     same("fallback order (pNext chain, inline uniform block), deferred", fref, run(fallbacks, rec::DEFER, false));
     if (rec::t_arena().fallbacks != 2) std::printf("FAIL: %llu fallbacks, 2 expected\n", (unsigned long long)rec::t_arena().fallbacks), failures++;
 
-    // ---- defer (step 1.5): the lifecycle, the replay lock, the budgets, an allocation failure, a parallel replay
+    // ---- defer (step 1.5): the lifecycle, the replay lock, the budgets, an allocation failure
     const Out lref = run_tracked(lifecycle, rec::OFF, false);
     if (lref.violations) std::printf("FAIL the lifecycle scenario itself: %s\n", lref.violation.c_str()), failures++;
     const Out ld = run_tracked(lifecycle, rec::DEFER, true);
@@ -1727,23 +1740,10 @@ int main(int argc, char** argv) {
                         (unsigned long long)o.failures, o.leaked, g_aligned_live.load() - live), failures++;
         else std::printf("PASS defer allocation failure: held packets drained, the call made directly, no block lost\n");
     }
-    {   // (a parallel replay records: never held, each packet run at once)
-        par_active = true;
-        rec::set_mode(rec::DEFER);
-        g_mutate = true, g_log.clear();
-        frame();
-        const bool at_once = g_log.size() == ref.size() && !rec::t_arena().head;
-        rec::drain();
-        const std::vector<Call> got = g_log;
-        rec::set_mode(rec::OFF);
-        par_active = false;
-        if (!at_once) std::printf("FAIL defer while par_active: packets held\n"), failures++;
-        same("defer while par_active (each packet run at once)", ref, got);
-    }
 
     thread_checks(ref);
 
-    {   // (B_DIRECT: code that records into the command buffer directly, as Dear ImGui's backend does through its own pointers,
+    {   // (B_DIRECT: code that records into the command buffer directly, as the painter (vk_paint.cpp) does,
         // after packed calls: with the boundary the driver sees packed, direct, packed in order; without it (the control) not)
         const auto order = [](int mode, bool bounded) {
             const VkCommandBuffer cmd = H<VkCommandBuffer>(0x300);

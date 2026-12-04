@@ -54,11 +54,14 @@ FIXTURE = r'''#include <algorithm>
 #if __has_include("guest_holes.h")
 #include "guest_holes.h"
 #endif
+#if __has_include("cxx_escape.h")
+#include "cxx_escape.h"   /* (the check's helper threads: fork_join) */
+#endif
 /* (the renderer around upload_all_zero, stood in for) */
 typedef uint32_t VkFlags;
 enum VkImageType { VK_IMAGE_TYPE_2D = 1, VK_IMAGE_TYPE_3D = 2 };
 enum VkFormat { VK_FORMAT_D16_UNORM = 124 };
-enum VkImageLayout { VK_IMAGE_LAYOUT_GENERAL = 1 };
+enum VkImageLayout { VK_IMAGE_LAYOUT_GENERAL = 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL = 7 };
 enum : VkFlags { VK_IMAGE_ASPECT_COLOR_BIT = 1, VK_IMAGE_ASPECT_DEPTH_BIT = 2, VK_IMAGE_ASPECT_STENCIL_BIT = 4 };
 #define VK_REMAINING_MIP_LEVELS (~0U)
 #define VK_REMAINING_ARRAY_LAYERS (~0U)
@@ -88,6 +91,10 @@ static bool memory_has_shadow(uint64_t, uint64_t) { return false; }
 static void texture_resident_flush(Texture*) {}
 static void helper_thread_start() {}   /* (a helper's start: on Linux, its thread's own nice value) */
 static VkCommandBuffer upload_cmd() { return nullptr; }
+struct Texture;
+struct UploadLayoutGuard {   /* (vk_texture.cpp: the clear's layout around it, no layouts here) */
+    UploadLayoutGuard(VkCommandBuffer, Texture*, VkImageLayout, bool) {}
+};
 static void checkpoint_mark(VkCommandBuffer, uint64_t, char) {}
 static void logf(const char* fmt, ...) {
     va_list ap;
@@ -152,8 +159,10 @@ int main(int argc, char** argv) {
     Texture tex;
     tex.gpu = at;
     const uint64_t before = backed(fd);
-    const bool zero = upload_all_zero(tex, total, nullptr, false);
+    bool checked = false;   /* (whether it looked at the storage at all: always here, a live 32 MB and more) */
+    const bool zero = upload_all_zero(tex, total, nullptr, false, checked);
     const uint64_t after = backed(fd);
+    CHECK(checked);
     std::printf("%s: %s, the memfd %llu KB backed before the check and %llu KB after\n", mode.c_str(),
                 zero ? "all zero" : "not all zero", (unsigned long long)(before >> 10), (unsigned long long)(after >> 10));
     if (mode == "allholes" || mode == "holes" || mode == "data" || mode == "tail") {

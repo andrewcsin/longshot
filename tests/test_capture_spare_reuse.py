@@ -9,6 +9,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 from srccut import block
+from area_settings import SETTINGS_CXX
 
 
 def main():
@@ -95,6 +96,7 @@ int main() {
     # sample arrives. The release path and worker accounting are the production ones.
     worker = r"""
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -121,6 +123,8 @@ std::atomic<unsigned> destroyed{0};
 static uint64_t cap_spare_max() { return 64*MB; }
 static uint64_t linux_pressure_shortfall() { return shortfall.load(); }
 static void destroy_buffer(VkBuffer, VmaAllocation) { ++destroyed; }
+static bool cap_free_async_on() { return false; }   // (RX_VK_CAP_FREE_ASYNC=0: destroyed here, counted; tests/test_cap_free_async.py runs it on)
+static void destroy_buffer_later(VkBuffer b, VmaAllocation a) { destroy_buffer(b, a); }
 static bool env_on(const char*) { return false; }
 static unsigned cap_usage() { return 1; }
 static void logf(const char*, ...) {}
@@ -165,7 +169,7 @@ int main() {
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder)
         for program in (harness, worker):
-            (path / "test.cpp").write_text(program)
+            (path / "test.cpp").write_text(SETTINGS_CXX + program)
             exe = path / "test.exe"
             subprocess.run([args.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-pthread",
                             str(path / "test.cpp"), "-o", str(exe)], check=True)

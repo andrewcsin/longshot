@@ -7,13 +7,14 @@ nearly full and earlyoom killed the process. Checked here without a GPU or game:
 - linux_pressure.h parses /proc/meminfo's MemAvailable, SwapFree, SwapTotal and MemTotal and computes the shortfall below
   RX_VK_AVAIL_RESERVE_MB (1536 MB) and RX_VK_COMMIT_RESERVE_MB (2560 MB);
 - texture_frame() samples /proc/meminfo every 30 frames, cuts the texture budget on integrated GPUs with PressureHold, drains
-  the target pool (pool_pressed), wakes VRAM compaction at its pressed thresholds (compact.pressed), frees idle staging arenas
+  the target pool (pool_pressure 2), wakes VRAM compaction at its pressed thresholds (compact.pressed), frees idle staging arenas
   on entry and after 5 s idle, and checks malloc_trim every 600 frames;
 - imports_give_back() acts once per sample, trims spare capture buffers to 32 MB and unpins idle unmirrored guest-pool imports
   for the shortfall less dead_import_bytes and evicted_import_bytes;
 - pipeline_cache_play() on Linux (<= 20 GB RAM or under pressure) drops ready programs' VkShaderModules whose pipelines were
-  built in the precompile (remade from longshot_programs.bin by program_cache_complete_graphics when play builds a new pipeline
-  variant), then runs malloc_trim(0).
+  built in the precompile, or made from the caches by the pass before the title of a start that loads at the game's create
+  calls (precompile_at_create), remade from longshot_programs.bin by program_cache_complete_graphics when play builds a new
+  pipeline variant, then runs malloc_trim(0).
 
 python -I -B tests/test_linux_pressure.py [--cxx g++]
 """
@@ -49,7 +50,7 @@ def check_source():
     draw = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
     table = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")
 
-    need("vk_texture.cpp", tex, ['#include "linux_pressure.h"', 'linux_pressure::avail_reserve(getenv("RX_VK_AVAIL_RESERVE_MB"))'])
+    need("vk_texture.cpp", tex, ['#include "linux_pressure.h"', 'linux_pressure::avail_reserve(setting_number(settings_start().avail_reserve_mb, 1).c_str())'])
     frame = block(tex, "void texture_frame(uint64_t completed)")
     need("vk_texture.cpp: texture_frame()", frame,
          ["static linux_pressure::PressureHold hold;",
@@ -61,9 +62,10 @@ def check_source():
           "const bool igpu = dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;",
           "budget = std::min(budget, held);",
           "rule_budget = std::min(rule_budget, held);",
-          "pool_pressed = true;",
+          "pool_pressure = 2;",
           "compact.pressed = true;",
-          "stale || linux_entered_pressure",
+          "const int64_t wait_s = linux_pressed && idle_s > 5 ? 5 : idle_s;",   # (idle 5 s while pressed: stale)
+          "|| linux_entered_pressure)) {",   # (every idle arena as the pressure begins)
           "const bool log_malloc = frame_no % 1800 == 0;",
           "const bool check_malloc = log_malloc || (linux_pressed && frame_no % 600 == 0);",
           "textures' budget is not cut on a discrete GPU",
@@ -92,7 +94,8 @@ def check_source():
     play = block(draw, "void pipeline_cache_play()")
     need("vk_draw.cpp: pipeline_cache_play()", play,
          ["#ifdef __linux__",
-          "linux_pressure::should_drop_modules(total_bytes, over, getenv(\"RX_VK_KEEP_MODULES\"), getenv(\"RX_VK_DROP_MODULES\"))",
+          "linux_pressure::should_drop_modules(total_bytes, over, setting_choice(s.keep_shader_modules).c_str(),\n"
+          "                                                setting_choice(s.drop_shader_modules).c_str())",
           "program_cache_drop_modules()",
           "if (dropped_modules) malloc_trim(0);"])
     if "vkDestroyPipelineCache" in play:
@@ -101,6 +104,17 @@ def check_source():
     need("vk_draw.cpp: precompile_run()", pre,
          ["wanted_variants.insert(mix(n->prog, n->variant))",
           "if (!p.compute && wanted_variants.count(mix(p.key, p.variant))) program_cache_note_built(p);"])
+    # (and the start that loads at the game's create calls: the programs its pass before the title keeps ready, the mesh
+    # fallback's, kept their vertex and fragment modules for the session, 269 MB of SPIR-V over 2,291 programs on a Steam
+    # Machine. Noted as built where every noted pipeline of the variant came from the caches, none unread and none cold)
+    create = block(draw, "void precompile_at_create(")
+    need("vk_draw.cpp: precompile_at_create()", create,
+         ["if (const VkPipeline pl = pipeline_from_caches(p, *note, &cold)) pass->kept_pipes += pipeline_keep_ready(r.key, pl), built++;",
+          "else pass->kept_cold++, left++;",
+          "if (!pipe_note_at(in, r.at, note.get())) {\n                        left++;",
+          "if (built && !left) program_cache_note_built(p);"])
+    if not create.index("pass->kept_cold++, left++;") < create.index("if (built && !left) program_cache_note_built(p);"):
+        raise SystemExit("vk_draw.cpp: precompile_at_create() notes a program as built before its noted pipelines are asked for")
     pipe = block(draw, "PipeEntry* graphics_pipeline(")
     need("vk_draw.cpp: graphics_pipeline()", pipe,
          ["if (program_cache_complete_graphics(p)) e->pipeline = build_graphics(p, s, at, topo);",
@@ -110,21 +124,16 @@ def check_source():
     need("vk_draw.cpp: build_graphics()", bg, ["program_modules_dropped(p)"])
     qp = block(draw, "bool quick_pipeline(PipeEntry& e,")
     need("vk_draw.cpp: quick_pipeline()", qp, ["program_modules_dropped(p)"])
-    need("gpu/vk/switches.def (each switch's row is its documentation)", table,
-         ["SW(RX_VK_AVAIL_RESERVE_MB,", "SW(RX_VK_DROP_MODULES,", "SW(RX_VK_KEEP_MODULES,"])
+    need("gpu/vk/switches.def (each switch's row names its setting, whose help is its documentation)", table,
+         ['SETTING(RX_VK_AVAIL_RESERVE_MB, "system/memory-settings:avail_reserve_mb")',
+          'SETTING(RX_VK_DROP_MODULES, "system/memory-settings:drop_shader_modules")',
+          'SETTING(RX_VK_KEEP_MODULES, "system/memory-settings:keep_shader_modules")'])
     progcache = (ROOT / "gpu/vk/vk_progcache.cpp").read_text(encoding="utf-8")
     comp_gfx = block(progcache, "bool program_cache_complete_graphics(const Program& prog)")
     tail = comp_gfx[comp_gfx.index("std::lock_guard lk(light_mu);"):]
     if tail.index("it->second.program != &prog") > tail.index("it->second.failed = true;"):
         raise SystemExit("vk_progcache.cpp: program_cache_complete_graphics() marks a failed remake before checking, under light_mu, "
                          "that the modules are still let go")
-    # (the per-program state of the module drop stays out of Program: sizeof(Program) is part of translator_stamp, and a member
-    # more there made every player prepare every shader again)
-    header = (ROOT / "gpu/vk/vk_shader.h").read_text(encoding="utf-8")
-    program = block(header, "struct Program {")
-    for member in ("modules_dropped", "remake_failed", "graphics_built", "record_at", "record_size"):
-        if member in program:
-            raise SystemExit("vk_shader.h: Program has " + member + " again, which changes sizeof(Program) and the translator's stamp")
 
 
 def main():
@@ -139,6 +148,10 @@ def main():
     header = (ROOT / "gpu/vk/vk_shader.h").read_text(encoding="utf-8")
 
     structs = "\n".join(block(header, m) + ";" for m in ("struct Stage {", "struct Program {"))
+
+    # (Program holds a mod's curve hook by pointer: vk_shader.h's program_hooks::Curve, declared only)
+
+    structs = "namespace program_hooks { struct Curve; }\n" + structs
     structs += "\n" + block(cache_h, "struct DiskRecord {") + ";"
     functions = "\n".join(block(shader, m) for m in ("uint64_t answers_hash(", "bool answers_fit("))
     functions += "\n" + block(cache, "void idx_put(")

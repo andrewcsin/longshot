@@ -17,7 +17,7 @@ using namespace mkwvk;
 VkDevice device;
 VkPhysicalDevice physical;
 VkPhysicalDeviceMemoryProperties memory_props;
-struct { VkExtent2D swap_extent; bool hdr = false; } dev;
+struct { VkExtent2D swap_extent; bool hdr = false; std::vector<VkImageView> swap_views = std::vector<VkImageView>(1); } dev;
 std::atomic<bool> present_native_pq{false};
 float display_aspect;
 float get_aspect() { return display_aspect; }
@@ -31,10 +31,13 @@ VkImage framegen_hdr(VkCommandBuffer,VkImageView,uint32_t,uint32_t,const int*,ui
 VkImageView framegen_scaled_view() { return VK_NULL_HANDLE; }
 void full_barrier(VkCommandBuffer) {}
 void logf(const char*,...) {}
+void dlssg_backbuffer(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t) {} // Streamline's: covered by test_present_aspect.py.
 // @PRODUCTION_HELPERS@
 void record_actual(VkCommandBuffer command,VkImage src,uint32_t sw,uint32_t sh,const int* crop,VkImage dst) {
     struct { VkCommandBuffer cmd; } f{command};
     VkImageView view=VK_NULL_HANDLE;
+    const bool allow_scale=true, source_srgb=false;
+    [[maybe_unused]] const VkFormat framegen_format=VK_FORMAT_UNDEFINED;
 // @PRODUCTION_PRESENT@
 }
 uint32_t memory_type(uint32_t bits,VkMemoryPropertyFlags flags) {

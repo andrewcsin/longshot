@@ -130,12 +130,24 @@ void end_pass(VkCommandBuffer) {}
 // (the temporal upscaler, off here: upscale_stub offers it the frame first, vk_draw.cpp temporal_rejected_network)
 bool temporal_wanted() { return false; }
 bool temporal_off() { return false; }
-bool scene_tonemap_on() { return psycho; }
+bool scene_rgba16f() { return psycho; }
 namespace fsr3_inputs { bool wanted() { return false; } }   // (FSR 3.1, off here too)
+// (the mods' World roots' depth test: wanted only in the world-depth case, given the pass's scene and picture)
+bool world_depth = false;
+unsigned world_depth_calls = 0;
+bool world_depth_wanted() { return world_depth; }
+void temporal_world_depth(VkCommandBuffer, bool known, const Texture *in, const Texture *out, uint32_t out_level) {
+    assert(!known && in == &src && out == &dst && out_level == 0);
+    world_depth_calls++;
+}
 static bool temporal_rejected_network(VkCommandBuffer, uint64_t, Texture *, const nvn_tex *, Texture *, const nvn_tex *) {
     return false;
 }
 thread_local Texture *stub_picture = nullptr;   // (vk_draw.cpp: the output upscale_stub notes for frame generation's HUD mark)
+thread_local Texture *stub_input = nullptr;     // (and its input, for the Sharpness row's depth)
+static bool sharpen_depth_wanted() { return false; }   // (vk_sharpen.h)
+static bool temporal_sharpen_pair(VkFormat, VkFormat) { return false; }
+static void temporal_note_picture(const Texture *, uint32_t) {}
 void full_barrier(VkCommandBuffer) {}
 bool dump_on() { return false; }
 void logf(const char *format, ...) {
@@ -189,6 +201,10 @@ void vkCmdBlitImage(VkCommandBuffer, VkImage a, VkImageLayout al, VkImage b, VkI
            r->dstOffsets[1].x == (int32_t)dst.width && r->dstOffsets[1].y == (int32_t)dst.height);
     blits++;
 }
+// (the FPS counter footer's record, upscale_route.h: nobody reads it here, so nothing is published for it)
+namespace upscale_route { enum class Route { Network, StandIn, Blit, Engine, Stretch }; }
+namespace upscaler_rows { enum { GAME = 0 }; }
+static void route_publish(upscale_route::Route, bool, const Texture *, const Texture *, uint32_t, int = 0, bool = false) {}
 '''
 SUFFIX = r'''
 int main(int argc, char **argv) {
@@ -210,6 +226,8 @@ int main(int argc, char **argv) {
     }
     if (mode == "view" || mode == "fd-view")
         override_view = true;
+    if (mode == "world-depth")
+        world_depth = true;
     if (mode == "skip")
         src.skip = 1;
     if (mode == "mip")
@@ -277,7 +295,8 @@ int main(int argc, char **argv) {
         return 8;
     }
     assert(full_size_logs == (mode == "9dc" || mode == "9dc-same" ? 1u : 0u));
-    if (mode == "captured" || mode == "fd" || mode == "9dc" || mode == "9dc-same" || mode == "same-fd") {
+    assert(world_depth_calls == (mode == "world-depth" ? 1u : 0u));
+    if (mode == "captured" || mode == "world-depth" || mode == "fd" || mode == "9dc" || mode == "9dc-same" || mode == "same-fd") {
         if (typed_calls != 1 || views != 2 || blits != 0) {
             puts("RED: RGB9E5 input still used physical-format blit");
             return 7;
@@ -323,7 +342,7 @@ def main():
             command = [args.cxx, '-std=c++20', '-include', ENV_ON_H, '-UNDEBUG', str(source), '-o', str(exe)]
             cwd = None
         subprocess.run(command, cwd=cwd, env=env, check=True)
-        cases = ('captured', 'r11', 'movie', 'view', 'skip', 'mip', 'swizzle', 'fd', 'fd-r11',
+        cases = ('captured', 'world-depth', 'r11', 'movie', 'view', 'skip', 'mip', 'swizzle', 'fd', 'fd-r11',
                  'fd-view', 'fd-pipeline-failure', 'fd-no-storage', 'fd-no-e5-sample',
                  'fd-no-e5-linear', 'fd-null-input-view', 'fd-null-output-view', '9dc',
                  '9dc-same', '9dc-same-r11', '9dc-same-no-storage', '9dc-smaller', 'same-fd', 'same',

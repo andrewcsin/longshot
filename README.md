@@ -25,8 +25,8 @@
 
 <p align="center">This website is our Git hosting, similar to GitHub.</p>
 
-Longshot is a static recompilation tool. It translates a supported console game's code to C and compiles it into a
-native Windows or Linux program, with the graphics rebuilt on Vulkan and the console's system software reimplemented.
+Longshot is a static recompilation tool. It translates a supported console game's code to LLVM IR and compiles it into
+a native Windows or Linux program, with the graphics rebuilt on Vulkan and the console's system software reimplemented.
 All of this happens **on your PC, from your own copy of the game**.
 
 Longshot is a continuation of [Hookshot](https://github.com/NotRexed/Hookshot). The top maintainers have moved to this
@@ -36,7 +36,7 @@ project.
 
 > [!IMPORTANT]
 > This repository **does not contain the game, keys or an executable**, and it does not explain how to get them. You
-> need your own copy. Everything the build creates (`longshot.exe`, the generated code, the shader caches and your
+> need your own copy. Everything the build creates (`longshot-game.exe`, the generated code, the shader caches and your
 > saves) comes from your game and stays on your PC. Never share those files.
 
 ## Install and play
@@ -45,8 +45,8 @@ project.
 
 ### [🐧 &nbsp;Download for Linux (AppImage)](https://longshot.magicbean.dev/download/launcher/linux)
 
-Windows without installing: [portable zip](https://longshot.magicbean.dev/download/launcher/windows-portable) · Not
-sure? [longshot.magicbean.dev/download](https://longshot.magicbean.dev/download) picks for your computer.
+Windows without installing: choose **Run portable** on the first start (the 1.x launcher also has a
+[portable zip](https://longshot.magicbean.dev/download/launcher/windows-portable)) · Not sure? [longshot.magicbean.dev/download](https://longshot.magicbean.dev/download) picks for your computer.
 
 Longshot doesn't come ready to play: the **Longshot Launcher** builds it on your PC, from your own copy of the game, and
 keeps it up to date. Download the launcher, not the builder: the files on
@@ -54,7 +54,8 @@ keeps it up to date. Download the launcher, not the builder: the files on
 
 **You need** your own copy of the game (program `0400486024DEC000`, update v131072, build `e0f3ccfa`), 64-bit Windows
 10/11 or Linux, a Vulkan 1.3 graphics card with 4 GB of video memory (mesh shaders and 12 GB recommended), 16 GB of RAM
-and about 60 GB free while building. The [system requirements](docs/user/requirements.md) have the details.
+and about 5 GB free for the build ([requirements](docs/user/requirements.md)). The game reads its files from your copy of the game where it is, so keep it there.
+The [system requirements](docs/user/requirements.md) have the details.
 
 The player guide, also at [longshot.magicbean.dev](https://longshot.magicbean.dev/):
 
@@ -115,8 +116,9 @@ are Longshot's.
     Longshot: Copyright (C) 2026 the Longshot contributors
 
 It includes code from Eden and suyu, which are under the GPL too. Third-party parts under other licenses that
-work with the GPL (Sirit, the Vulkan Memory Allocator, SDL, Opus, Dear ImGui, zstd, the Libertinus fonts, zbic and the
-a64-kit tools) keep their own notices in their folders.
+work with the GPL (Sirit, the Vulkan Memory Allocator, SDL, Opus, stb_truetype, zstd, shaderc with glslang and SPIRV-Tools,
+the Atkinson Hyperlegible Next and Libertinus fonts and zbic) keep their own notices in their folders; TOTKPort's notice for the parts after a64-kit (host/, builder/rt) is
+host/NOTICE.TOTKPort.md.
 
 Longshot is an unofficial fan project, not affiliated with or endorsed by Nintendo. The Legend of Zelda and Ocarina of
 Time are trademarks of Nintendo.
@@ -127,7 +129,7 @@ Longshot is a fork of NotRexed's [Hookshot](https://github.com/NotRexed/Hookshot
 people:
 
 - **NotRexed**: [Hookshot](https://github.com/NotRexed/Hookshot), which Longshot is a fork of, BlueShell (Mario Kart World),
-  Skybound (Tears of the Kingdom) and the a64-kit tools.
+  Skybound (Tears of the Kingdom) and the a64-kit tools (host/ and the lifter's runtime are after them).
 - **[Eden](https://git.eden-emu.dev/eden-emu/eden)** and **Eglantine**: the shader recompiler and Switch 2 shader work.
 - **suyu**: the graphics decoders and the AArch64 translator.
 - **[seedds/nxnative](https://github.com/seedds/nxnative)**: reference for how task and mesh shaders work.
@@ -142,6 +144,10 @@ people:
   SDK shaders; builds made with FSR 4 (optional; AMD's DLLs are never bundled) use AMD FidelityFX Super Resolution 4
   through AMD's MIT-licensed FSR API headers. Both are AMD's technology. AMD, Radeon and FidelityFX are trademarks of Advanced Micro
   Devices, Inc.
+- **Snapdragon Game Super Resolution 2**: Qualcomm's upscaler, built into every build from its shaders in
+  [SnapdragonStudios/snapdragon-gsr](https://github.com/SnapdragonStudios/snapdragon-gsr) (BSD-3-Clause,
+  [license](gpu/vk/shaders/sgsr2.LICENSE); Copyright (c) Qualcomm Innovation Center, Inc.). Snapdragon is a trademark of
+  Qualcomm Incorporated.
 - **[kinnay/zbic](https://github.com/kinnay/zbic)**, **Opus** and **SDL**: decompression, audio and controllers.
 - **[sostenesfreitas/ocarina-recomp](https://github.com/sostenesfreitas/ocarina-recomp)**: this README's layout, and its notes
   confirmed the mesh stage's control section.

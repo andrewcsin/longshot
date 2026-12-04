@@ -33,13 +33,23 @@ FIXTURE = r"""
 #include <cstring>
 #include <string>
 #include <vector>
+#include "part_adaptive_fast.h"
+namespace part_adaptive_fast = mkwvk::part_adaptive_fast;
+struct {
+    std::atomic<uint64_t> parts{0}, lazy_skips{0}, mismatches{0};
+    std::atomic<bool> active{false};
+} part_adaptive_check;   // (vk_replay.cpp: RX_VK_PART_ADAPTIVE=check)
 typedef int VkCommandBuffer;   // (the part's index)
 enum : uint32_t { NOP_DRAW = 1, NOP_DRAW_IDX, NOP_DRAW_INDIRECT, NOP_DRAW_MESH, NOP_DISPATCH, NOP_DISPATCH_INDIRECT };
 static bool env_value_off(const char* e) {
     return !*e || !strcmp(e, "0") || !strcmp(e, "off") || !strcmp(e, "false") || !strcmp(e, "no");
 }
 [[maybe_unused]] static bool env_on(const char* n) { const char* e = getenv(n); return e && !env_value_off(e); }
-static int64_t env_int(const char* n, int64_t d) { const char* e = getenv(n); return e ? atoll(e) : d; }
+[[maybe_unused]] static int64_t env_int(const char* n, int64_t d) { const char* e = getenv(n); return e ? atoll(e) : d; }
+// (the game's settings as the start had them: every hidden one Auto, 0, as with no game. part_min_draws, part_max_draws,
+// part_first_draws and readback_early_gap: RX_VK_PART_MIN, _MAX, _FIRST and RX_VK_READBACK_EARLY_GAP before)
+struct FixtureSettings { int32_t part_min_draws = 0, part_max_draws = 0, part_first_draws = 0, readback_early_gap = 0; };
+static const FixtureSettings& settings_start() { static const FixtureSettings s; return s; }
 // (dev.policy's two fields that part_ends_before_draw and split_part read. gpu/vk/device_policy.h makes them, of the GPU
 // and the switches, and tests/test_device_policy.py checks that; this fixture's command buffers are not Vulkan's, so it
 // cannot take that header and says them itself: the part ends before a plain draw on Intel (VENDOR) or as
@@ -53,13 +63,20 @@ static struct {
 } dev = {{the_vendor}, {policy_flag("RX_VK_SPLIT_BEFORE_DRAW", the_vendor == 0x8086), policy_flag("RX_VK_SPLIT_UBFLUSH", the_vendor != 0x8086)}};
 [[maybe_unused]] static bool pools_mirrored() { return false; }
 static bool dump_on() { return false; }
-struct Recording { VkCommandBuffer cmd = 0; uint64_t part = 0; };
+// (maybe_split ends a part where the game has ended its render pass, from RX_VK_PART_MIN draws, and at RX_VK_PART_MAX
+// wherever it is: here a pass is always open, so a part ends at the ceiling, by its count, as it did every RX_VK_CHUNK)
+static bool draw_pass_open() { return true; }
+static struct { int64_t at_pass_end = 0, ceiling = 0; } part_st;
+static void logf(const char*, ...) {}
+// (RX_VK_PART_ADAPTIVE, the run's: 0 off, 1 on, 2 on and checked)
+static int part_adaptive_mode() { static const int m = part_adaptive_fast::parse_part_adaptive_mode(getenv("RX_VK_PART_ADAPTIVE")); return m; }
+struct Recording { VkCommandBuffer cmd = 0; uint64_t part = 0; int adaptive_mode = 1; };
 static std::vector<std::vector<uint32_t>> parts;   // (the ops each part recorded)
 static Recording recs[64];
 static Recording& begin_recording(uint64_t) {
     const int i = (int)parts.size();
     parts.emplace_back();
-    recs[i].cmd = i, recs[i].part = (uint64_t)i + 1;
+    recs[i].cmd = i, recs[i].part = (uint64_t)i + 1, recs[i].adaptive_mode = part_adaptive_mode();
     return recs[i];
 }
 static void end_pass(VkCommandBuffer&) {}
@@ -81,7 +98,6 @@ uint64_t rec_cur_value = 0;
 int rec_parts = 0;
 int64_t part_work = 0;
 constexpr int kMaxParts = 32;
-thread_local bool split_off = false;
 bool part_end_wanted = false;
 bool early_split_pending = false;
 void split_part(VkCommandBuffer& cmd);
@@ -105,7 +121,7 @@ static int replay_stream(const std::string& stream) {
     VkCommandBuffer cmd = first.cmd;
     int writer_part = -1;
     struct { bool render_enabled = true, raster_discard = false; } s;
-    const bool dry = false, worker = false, early = early_on;
+    const bool early = early_on;
     for (char c : stream) {
         struct { uint32_t op; } h = {c == 'd' ? (uint32_t)NOP_DRAW : c == 'm' ? (uint32_t)NOP_DRAW_MESH : (uint32_t)NOP_DISPATCH};
         bool split_after = false;
@@ -123,7 +139,7 @@ static void check(bool ok, const std::string& what) {
     printf("%s  %s\n", ok ? "ok  " : "FAIL", what.c_str());
     fails += !ok;
 }
-constexpr size_t kEvery = 240;   // (maybe_split's count with RX_VK_CHUNK unset: the check stops when the source says another)
+constexpr size_t kEvery = 512;   // (maybe_split's ceiling, RX_VK_PART_MAX unset: the check stops when the source says another)
 static bool begins_plain(size_t i) { return parts[i].empty() || parts[i][0] == NOP_DRAW; }
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "";
@@ -155,7 +171,7 @@ int main(int argc, char** argv) {
         replay_stream(gap + "W" + "ccmmd" + "ddd");
         check(parts.size() == 1 && st_early_splits == 0, "no part ends after the writer");
         replay_stream(std::string(2 * kEvery + 10, 'd'));
-        check(parts.size() == 3 && parts[0].size() == kEvery && parts[1].size() == kEvery, "maybe_split's ends, every 240 draws");
+        check(parts.size() == 3 && parts[0].size() == kEvery && parts[1].size() == kEvery, "maybe_split's ends, every 512 draws with a pass open");
     } else {
         check(false, "a mode: before-draw, at-once or off");
     }
@@ -164,6 +180,7 @@ int main(int argc, char** argv) {
         for (uint32_t op : parts[i]) printf(" %s", name(op));
         printf("\n");
     }
+    check(part_adaptive_check.mismatches == 0, "the adaptive thresholds in their bounds");
     return fails ? 1 : 0;
 }
 """
@@ -174,9 +191,9 @@ def main():
     p.add_argument("--cxx", default="g++")
     a = p.parse_args()
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
-    loop = block(replay, "void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* end")
+    loop = block(replay, "void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActorSnapshot& turf_actor")
     before = between(loop, "// (the part's end maybe_split asked for", "switch (h.op) {")
-    after = block(loop, "if (early && !dry && !worker) {")
+    after = block(loop, "if (early) {")
     if "early_split(cmd);" not in after:
         raise SystemExit("FAIL: replay() no longer ends a writer's part through early_split")
     src = (FIXTURE.replace("/* COUNTERS */", between(replay, "std::atomic<int64_t> st_early_splits{0};", "/// The recording's part ends here"))
@@ -185,20 +202,23 @@ def main():
            .replace("/* SPLIT_PART */", block(replay, "void split_part(VkCommandBuffer& cmd) {"))
            .replace("/* EARLY_SPLIT */", block(replay, "void early_split(VkCommandBuffer& cmd) {"))
            .replace("/* REPLAY_BEFORE */", before).replace("/* REPLAY_AFTER */", after))
-    if 'getenv("RX_VK_CHUNK") ? atoll(getenv("RX_VK_CHUNK")) : 240;' not in block(replay, "void maybe_split(VkCommandBuffer& cmd) {"):
-        raise SystemExit("FAIL: maybe_split's count with RX_VK_CHUNK unset is no longer 240 draws and dispatches (the fixture's kEvery)")
+    if "settings_start().part_max_draws > 0 ? settings_start().part_max_draws : 512" not in block(replay, "void maybe_split(VkCommandBuffer& cmd) {"):
+        raise SystemExit("FAIL: maybe_split's ceiling with part_max_draws Auto (RX_VK_PART_MAX unset) is no longer 512 draws and dispatches (the fixture's kEvery)")
     base = {k: v for k, v in os.environ.items() if not k.startswith("RX_VK_")}
     runs = (("before-draw", dict(base, VENDOR="0x8086")),                               # (Intel: the rule by default)
             ("before-draw", dict(base, VENDOR="0x1002", RX_VK_SPLIT_BEFORE_DRAW="1")),   # (asked for elsewhere)
             ("at-once", dict(base, VENDOR="0x1002")),                                    # (the Steam Deck's AMD APU)
             ("at-once", dict(base, VENDOR="0x8086", RX_VK_SPLIT_BEFORE_DRAW="0")),       # (Intel with the rule off)
             ("off", dict(base, VENDOR="0x8086")), ("off", dict(base, VENDOR="0x1002")))
+    # (a pass is always open here, so a part ends at the ceiling whichever threshold asked: the same with the adaptive ones off,
+    # on and checked)
+    runs = tuple((mode, dict(env, RX_VK_PART_ADAPTIVE=adaptive)) for adaptive in ("0", "1", "2") for mode, env in runs)
     with tempfile.TemporaryDirectory(prefix="early-split-") as tmp:
         tmp = Path(tmp)
         c, exe = tmp / "split.cpp", tmp / ("split.exe" if os.name == "nt" else "split")
         c.write_text(src, encoding="utf-8")
         subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-variable",
-                        "-Wno-unused-parameter", str(c), "-o", str(exe)], check=True)
+                        "-Wno-unused-parameter", "-I", str(ROOT / "gpu" / "vk"), str(c), "-o", str(exe)], check=True)
         for mode, env in runs:
             print("--", mode, "vendor", env["VENDOR"], " ".join("%s=%s" % (k, v) for k, v in env.items() if k.startswith("RX_VK_")))
             r = subprocess.run([str(exe), mode], capture_output=True, text=True, timeout=60, env=env)

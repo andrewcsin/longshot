@@ -16,15 +16,26 @@ How each part is implemented.
 
 | Page | Covers |
 |---|---|
-| [Architecture](reference/architecture.md) | the lifter, host and renderer, the frame pipeline, memory, device policy, and the rules |
-| [The build](reference/build.md) | the build's steps, compile levels, build switches, the compiler memory gate, build times |
+| [Architecture](reference/architecture.md) | the builder, host and renderer, from dump to game folder, the caches, the frame pipeline, memory, device policy, and the rules |
+| [The build](reference/build.md) | running `longshot-builder`: its commands and options, build switches, the compiler memory gate, the guest profile, build times, errors by code |
+| [The builder](reference/builder.md) | how `longshot-builder` works: its crates, the lift and its mid IR, units, gen/, the compile, the stores, the runtime, its checks |
+| [Shader preparation](reference/shader-preparation.md) | what a build's `--prepare-shaders` run does, its journal, the supervisor that starts it again past a shader the driver dies or hangs in |
+| [Builder events](reference/build-events.md) | what `longshot-builder --output json` tells a launcher: the events, the error codes, the exit status |
 | [Switches](reference/switches.md) | how the game reads switches, the options file, and the switches developers use |
 | [Profiling](reference/profiling.md) | the profiling mode, frame trace, Tracy's zones, draw and performance statistics, the readers |
-| [Control bridge](reference/control-bridge.md) | driving a running game from tools and tests: the protocol and `longshot_ctl.py` |
+| [Control bridge](reference/control-bridge.md) | driving a running game from tools and tests: the protocol, `Longshot.exe mod`'s commands and `longshot_ctl.py` |
 | [Pipeline state lists](reference/pipeline-states.md) | the shipped pipeline lists and the pipeline tour |
 | [Releases](reference/releases.md) | versions, channels, the release workflow, making a release, signing, `tools.lock` |
-| [CI](reference/ci.md) | what CircleCI and Forgejo Actions run, when, and on which runners |
+| [CI](reference/ci.md) | what Forgejo Actions runs, when, and on which runners |
+| [The C–Rust line](reference/ffi.md) | `game/game.h` and host-sys's `ffi.rs`, each generated from the other side (`cargo run -p ffi-gen`) |
 
 Features: [crash window](reference/crash-window.md) · [fullscreen monitor](reference/fullscreen.md) ·
-[input](reference/input.md) · [mods](reference/mods.md) · [NFC tags](reference/nfc.md) · [saves](reference/saves.md) ·
-[upscalers and frame generation](reference/upscalers.md)
+[headset](reference/headset.md) ·
+[input](reference/input.md) · [mods](reference/mods.md) · [mods' network engine](reference/net-engine.md) ·
+[the Insert menu's settings](reference/settings-declarations.md) ·
+[NFC tags](reference/nfc.md) · [the process sandbox](reference/sandbox.md) · [profiles](reference/profiles.md) ·
+[saves](reference/saves.md) · [upscalers and frame generation](reference/upscalers.md) ·
+[UI's draw list](reference/ui-draw-list.md) (the mods' UI in Rust: the renderer contract)
+
+The game's code as Longshot changes it: [hook sites](reference/hooks.md), [reverse engineering](reference/reverse-engineering.md) (finding them) and the [parity gates](reference/parity-gates.md)
+that check a refactor of it against `main`.

@@ -1,4 +1,6 @@
-"""`dev.py packs` (scripts/devtools/packs.py): how a change is built, which modules and files a pack keeps, and a runtime from a base and packs.
+"""`dev.py packs`, `dev.py rt` and `dev.py builder` (scripts/devtools/packs.py, build.py): the wrappers over
+`longshot-builder dev runtime`, run with a fake longshot-builder that records its command lines and makes the folders it
+names. No build, no game.
 
 python -I -B tests/test_dev_packs.py
 """
@@ -7,11 +9,12 @@ import importlib.util
 import io
 import json
 import os
-import re
-import shutil
+import subprocess
 import sys
 import tempfile
+import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -24,834 +27,694 @@ def load(name, path):
 
 
 sys.path.insert(0, str(ROOT / "scripts"))
-from devtools import common, packs  # noqa: E402
+from devtools import build, common, jobqueue, packs  # noqa: E402
 dev = load("dev_under_test", ROOT / "scripts" / "dev.py")   # (its devtools are the ones above: one module each)
-PACKS_SOURCE = ROOT / "scripts" / "devtools" / "packs.py"
 
-
-def packs_main(argv):
-    """`dev.py packs ARGV`"""
-    return dev.main(["packs"] + list(argv))
-make_game = load("make_game_under_test", ROOT / "nx2" / "make_game.py")
-
-
-def check(what, ok):
-    if not ok:
-        raise SystemExit("FAIL: " + what)
-
-
-def write(p, data=b"x"):
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_bytes(data)
-
-
-def test_route():
-    r = packs.route
-    check("the replay alone builds the renderer alone", r(["gpu/vk/vk_replay.cpp", "tests/test_x.py"]) == "renderer")
-    check("the recompiler builds the renderer alone", r(["gpu/vk/eden/shader_recompiler/ir_opt/x.cpp"]) == "renderer")
-    check("imgui builds the renderer alone", r(["third_party/imgui/imgui.cpp"]) == "renderer")
-    check("a host change builds the game", r(["host/hos_thread.c"]) == "game")
-    check("a game patch builds the game", r(["nx2/oot_patches.py"]) == "game")
-    check("a renderer file and a host file build the game (both modules)", r(["gpu/vk/vk_draw.cpp", "host/nvn_native.c"]) == "game")
-    check("gpu/render (the op stream host/ includes) builds the game", r(["gpu/render/x.h"]) == "game")
-    check("a build script builds the game", r(["nx2/build.py"]) == "game")
-    check("docs and tests build nothing", r(["docs/dev/setup.md", "tests/test_a.py", "README.md"]) is None)
-    check("a renderer shader and its generated header build the renderer alone (only the renderer is kept)",
-          r(["gpu/vk/shaders/fg_copy.comp", "gpu/vk/shaders/fg_copy_comp_spv.h"]) == "renderer")
-    check("the forge's workflows build nothing", r([".forgejo/workflows/ci.yml", ".forgejo/pull_request_template.md"]) is None)
-    check("an unknown path builds the game", r(["somewhere/new.c"]) == "game")
-    check("developer tools, CI's settings and nx2/'s checks build nothing",
-          r(["scripts/perf.py", "scripts/profiling/cpu.py", "mise.toml", ".circleci/config.yml", "nx2/test_insn.py"]) is None)
-    for f in ("scripts/fetch.py", "scripts/tools.py", "scripts/helpers.py", "scripts/linux/deps.sh", "scripts/dev.py",
-              "scripts/devtools/build.py", "scripts/devtools/packs.py", "scripts/devtools/common.py", "scripts/devtools/jobqueue.py",
-              "builder/linux/linux_tools.py", "tools.lock", "requirements.txt", "nx2/lower_test.py", "nx2/test_data.txt"):
-        check("%s (read by the build or its environment) builds the game" % f, r([f]) == "game")
-
-
-def test_not_built():
-    """No file of the build or of the environment dev.py gives it (BUILD_READERS) names a path of packs.NOT_BUILT: as a string
-    that is that path or ends in it, or as os.path.join's parts in a row. Messages and docstrings may name them (they hold a space)"""
-    import ast
-    readers = [f for f in (ROOT / "nx2").glob("*.py") if not f.name.startswith("test_")]
-    readers += list((ROOT / "third_party" / "a64-kit").rglob("*.py"))
-    readers += [ROOT / f for f in ("builder/linux/linux_tools.py", "scripts/dev.py", "scripts/fetch.py", "scripts/tools.py",
-                                   "scripts/helpers.py", "scripts/devtools/build.py", "scripts/devtools/packs.py",
-                                   "scripts/devtools/common.py", "scripts/devtools/jobqueue.py")]
-    named = []
-    for f in readers:
-        tree = ast.parse(f.read_bytes(), str(f))
-        tree.body = [n for n in tree.body if not (isinstance(n, ast.Assign) and   # (the list itself)
-                                                  any(getattr(t, "id", None) == "NOT_BUILT" for t in n.targets))]
-        strings =[[a.value.replace("\\", "/") for a in n.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
-                   for n in ast.walk(tree) if isinstance(n, ast.Call)]
-        strings += [[n.value.replace("\\", "/")] for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
-        for parts in strings:
-            joined = "/".join(p.strip("/") for p in parts if p and " " not in p)
-            for e in packs.NOT_BUILT:
-                e = e.rstrip("/")
-                if joined == e or joined.endswith("/" + e) or joined.startswith(e + "/") or ("/" + e + "/") in joined:
-                    named.append("%s names %s" % (f.relative_to(ROOT), e))
-    check("the build reads nothing route() builds nothing for (%s)" % "; ".join(sorted(set(named))), not named)
-    check("packs.py itself is not in NOT_BUILT", not any("scripts/devtools/packs.py".startswith(e) for e in packs.NOT_BUILT))
-
-
-def test_clone(d):
-    """A runtime's copies (packs.clone): the same bytes, times and mode as the base's file, and a write to the copy leaves the
-    base's file as it was (a copy-on-write clone where the file system has them, else a copy)"""
-    src, dst = d / "game.bin", d / "copy.bin"
-    src.write_bytes(b"base" * 4096)
-    os.chmod(src, 0o755)
-    os.utime(src, (1_000_000_000, 1_000_000_000))
-    check("clone gives back the copy's path", packs.clone(str(src), str(dst)) == str(dst))
-    check("the same bytes", dst.read_bytes() == src.read_bytes())
-    check("the same time", int(dst.stat().st_mtime) == 1_000_000_000)
-    check("the same mode", os.name == "nt" or (dst.stat().st_mode & 0o777) == 0o755)
-    with open(dst, "r+b") as f:
-        f.write(b"play")
-    check("a write to the copy leaves the base's file", src.read_bytes() == b"base" * 4096)
-
-
-def test_stamp_matches_build(d):
-    """A runtime prepares again when its build's shader stamp moved: the files nx2/translator_files.py names (the same module
-    nx2/build.py makes LONGSHOT_SHADER_STAMP with), read from the checkout packed, or that module itself; a checkout from before
-    it by the files that one stamped"""
-    src = (ROOT / "nx2" / "build.py").read_text(encoding="utf-8")
-    check("nx2/build.py makes LONGSHOT_SHADER_STAMP with translator_files.stamp",
-          'shader_stamp = "-DLONGSHOT_SHADER_STAMP=0x%sull" % translator_files.stamp(vk)' in src)
-    check("cmd_pack prepares by translator_changed", "prepare = translator_changed(tree, changed) or SEED in extra" in
-          PACKS_SOURCE.read_text(encoding="utf-8"))
-    tree, old = d / "tree", d / "old"
-    write(tree / "nx2" / "translator_files.py", (ROOT / "nx2" / "translator_files.py").read_bytes())
-    old.mkdir()
-    for path, prepares in (("gpu/vk/eden/shader_recompiler/ir_opt/texture_pass.cpp", True), ("gpu/vk/sirit/src/a.cpp", True),
-                           ("gpu/vk/compat/longshot_env.h", True), ("gpu/vk/vk_shader.cpp", True),
-                           ("gpu/vk/vk_bank.cpp", True), ("gpu/vk/vk_state.h", True), ("nx2/translator_files.py", True),
-                           ("gpu/vk/vk_api.h", False), ("gpu/vk/vk_draw.cpp", False), ("gpu/vk/vk_menu.cpp", False),
-                           ("nx2/build.py", False)):
-        check("%s %s the runtime prepare again" % (path, "makes" if prepares else "does not make"),
-              packs.translator_changed(str(tree), [path]) == prepares)
-    check("nothing changed: no prepare", not packs.translator_changed(str(tree), []))
-    check("a checkout without nx2/translator_files.py prepares by the files it stamped (vk_api.h among them)",
-          packs.translator_changed(str(old), ["gpu/vk/vk_api.h"]) and not packs.translator_changed(str(old), ["gpu/vk/vk_draw.cpp"]))
-
-
-def test_renderer_files_the_game_reads():
-    """The renderer files the game is built from take the full route, so the runtime gets the game built from them too"""
-    found = packs.renderer_read_by_game(str(ROOT))
-    for f in ("gpu/vk/vk_api.h", "gpu/vk/dlss_math.h", "gpu/vk/compat/longshot_env.h"):
-        check("%s found as read by the game (%s)" % (f, sorted(found)), f in found)
-        check("%s takes the full route" % f, packs.route([f]) == "game")
-    check("a renderer file the game does not read stays renderer-only", "gpu/vk/vk_replay.cpp" not in found)
-
-
-def test_stamped_objects_match_build():
-    """The objects named in MODULES as holding the version are the files nx2/build.py gives it to"""
-    src = (ROOT / "nx2" / "build.py").read_text(encoding="utf-8")
-    stamped = re.findall(r'\[stamp_def\] if os\.path\.basename\((?:s|src)\) == "([^"]+)"', src)
-    check("nx2/build.py's version files found (anchor: '[stamp_def] if os.path.basename(...) == ...')", stamped)
-    check("they are packs.STAMPED_SOURCES", sorted(stamped) == sorted(os.path.basename(s) for s in packs.STAMPED_SOURCES))
-
-
-def test_caches_named_in_renderer():
-    text = "".join(p.read_text(encoding="utf-8", errors="replace") for g in ("*.cpp", "*.h") for p in (ROOT / "gpu" / "vk").glob(g))
-    for c in packs.CACHES + (packs.SEED,):
-        # (some are a named file with a suffix the renderer adds: .predicted and .built to the notes, .idx for .bin)
-        name = c.replace(".predicted_keys", "").replace(".predicted", "").replace(".built", "").replace(".zst.idx", ".zst.bin")
-        check("the renderer still names %s" % name, name in text)
-    check("the predicted and built notes' suffixes, and the index's", all(s in text for s in ('".predicted"', '".predicted_keys"', '".built"', '".idx"')))
-    # (and the other way round: every .bin or .idx the renderer names beside the game is a cache, or one of the two files a
-    # build makes (the shader seed, the shipped state list); a new cache file in the renderer fails here until it is classified)
-    named = set(re.findall(r'"(longshot_[A-Za-z0-9_.]*\.(?:bin|idx))"', text))
-    unknown = sorted(n for n in named if not packs.is_cache(n) and n not in (packs.SEED, "longshot_pipeline_states_shipped.bin"))
-    check("every file the renderer keeps beside the game is classified (unknown: %s)" % unknown, not unknown)
-
-
-def test_module_changed(d):
-    base, mine = d / "base-build", d / "pack-build"
-    for build in (base, mine):
-        write(build / "obj" / "a.o", b"same a")
-        write(build / "obj" / "host_version.o", b"version " + build.name.encode())
-        (build / "objs.rsp").write_text("".join('"%s"\n' % (build / "obj" / n) for n in ("a.o", "host_version.o")), encoding="utf-8")
-    mc = lambda changed_source=False: packs.module_changed(str(base), str(mine), "objs.rsp", "host_version.o", changed_source)
-    check("only the version differs: the base's module", not mc())
-    check("the version's own source changed: the pack's", mc(True))
-    write(mine / "obj" / "a.o", b"other a")
-    check("another object differs: the pack's", mc())
-    write(mine / "obj" / "a.o", b"same a")
-    write(mine / "obj" / "b.o", b"new")
-    (mine / "objs.rsp").write_text("".join('"%s"\n' % (mine / "obj" / n) for n in ("a.o", "b.o", "host_version.o")), encoding="utf-8")
-    check("another set of objects: the pack's", mc())
-    check("no link list in the base: the pack's", packs.module_changed(str(d / "none"), str(mine), "objs.rsp", "host_version.o", False))
-
-
-def test_inputs_beside_the_objects():
-    lift = {os.path.relpath(f, ROOT).replace(os.sep, "/") for f in make_game.lift_sources()}
-    build = packs.build_scripts(str(ROOT))
-    for f in ("nx2/build.py", "nx2/win_manifest.py", "nx2/version.py", "third_party/a64-kit/tools/toolchain.py"):
-        check("%s found among the build's scripts (%s)" % (f, sorted(build)), f in build)
-    check("the lift's own scripts are not the build's", "nx2/lift.py" not in build)
-    lic = lambda *p: packs.link_inputs_changed(list(p), lift, build)
-    check("a game patch shows in the objects", not lic("nx2/oot_patches.py", "host/hos_thread.c"))
-    check("toolchain.py's link options, though the lift reads it too: both modules", lic("third_party/a64-kit/tools/toolchain.py"))
-    check("make_game.py's own helpers show in the game folder", not lic("nx2/pipeline_states.py"))
-    check("make_game.py sets build.py's environment (the hot order): both modules", lic("nx2/make_game.py"))
-    check("the Windows manifest does not: both modules", lic("nx2/win_manifest.py"))
-    check("nor build.py's flags", lic("nx2/build.py"))
-    check("nor a library", lic("third_party/sdl2/SDL2.lib"))
-    check("nor a shader source", lic("gpu/vk/shaders/blit.comp"))
-    data = sorted(f for f in lift if f.endswith((".txt", ".json")))
-    check("a translator data file shows in the objects (%s)" % data[:1], data and not lic(data[0]))
-    md = packs.stamped_may_differ
-    check("the version object's own source", md(["host/version.c"], "host/version.c"))
-    check("a header: the version files include none", not md(["gpu/vk/oot_cheat_items.h"], "host/version.c"))
-    check("another source alone: only the version differs there", not md(["host/nvn_native.c"], "host/version.c"))
-    for src in packs.STAMPED_SOURCES:
-        check("%s includes nothing, so no other file reaches its object" % src,
-              "#include" not in (ROOT / src).read_text(encoding="utf-8"))
-
-
-def test_renderer_untouched():
-    """A game pack builds the game alone (RX_GAME_ONLY) only when no file the renderer is built from changed"""
-    lift = {os.path.relpath(f, ROOT).replace(os.sep, "/") for f in make_game.lift_sources()}
-    ru = lambda paths, env=None: packs.renderer_untouched(paths, lift, env or {})
-    check("a host C file the renderer does not compile", ru(["host/hos_thread.c", "docs/dev/setup.md"]))
-    check("the version's own file", ru(["host/version.c"]))
-    check("a game patch (a file of the lift)", ru(["nx2/oot_patches.py"]))
-    check("a host header may reach the renderer", not ru(["host/hos.h"]))
-    check("the renderer's own copy of the POSIX layer", not ru(["host/posix/win32_posix.c"]))
-    check("the renderer's counters' writer", not ru(["host/pgo_rt.c"]))
-    check("a renderer file", not ru(["host/hos_thread.c", "gpu/vk/vk_draw.cpp"]))
-    check("the op stream", not ru(["gpu/render/x.h"]))
-    check("a build script", not ru(["nx2/build.py"]))
-    check("a renderer profile for the pack", not ru(["host/hos_thread.c"], {"RX_VK_PGO": "gen"}))
-    check("LONGSHOT_TRACY's zones are the renderer's too", not ru(["host/hos_thread.c"], {"LONGSHOT_TRACY": "1"}))
-    check("the game's profile alone", ru([], {"RX_PGO": "x.profdata"}))
-    src = (ROOT / "nx2" / "build.py").read_text(encoding="utf-8")
-    check("nx2/build.py builds no renderer under RX_GAME_ONLY",
-          'game_only = kit.env_on("RX_GAME_ONLY")' in src and "build_vk = a.standalone and not game_only and" in src)
-    check("RX_GAME_ONLY is the compile's alone (not in the lift key)", "RX_GAME_ONLY" in make_game.COMPILE_ONLY_ENV)
-    check("cmd_pack keeps only the game's module of a game-only build",
-          "MODULES[:1] if game_only else MODULES" in PACKS_SOURCE.read_text(encoding="utf-8"))
-
-
-def refused(what, argv, reason):
-    """Refused for that reason, not another check's. argv: a `dev.py packs` command line, or a function to call"""
-    try:
-        argv() if callable(argv) else packs_main(argv)
-    except SystemExit as e:
-        check(what + " refused because %s (%r)" % (reason, e.code), isinstance(e.code, str) and reason in e.code)
+# (the fake longshot-builder: each command line a JSON line in FAKE_LOG; FAKE_EVENTS printed; FAKE_EXIT its status. A
+# `dev runtime <dir>` makes <dir> a game folder with a record and cache/; --give-back puts a cache file in --base's cache/)
+FAKE = r'''
+import json, os, sys
+a = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as f:
+    f.write(json.dumps(a) + "\n")
+with open(os.environ["FAKE_LOG"] + ".cache", "a", encoding="utf-8") as f:
+    f.write(os.environ.get("LONGSHOT_CACHE", "") + "\n")
+for line in os.environ.get("FAKE_EVENTS", "").splitlines():
+    print(line, flush=True)
+code = int(os.environ.get("FAKE_EXIT", "0"))
+if a[:2] == ["dev", "runtime"] and code == 0:
+    if "--give-back" in a:
+        base = a[a.index("--base") + 1]
+        open(os.path.join(base, "cache", "longshot_given.bin"), "w").write("grown")
     else:
-        check(what + " refused", False)
+        os.makedirs(os.path.join(a[2], "cache"), exist_ok=True)
+        open(os.path.join(a[2], "longshot_build.json"), "w").write("{}")
+sys.exit(code)
+'''
 
 
-def test_guards(d):
-    base = d / "base"
-    write(base / "game" / "user" / "save0.bin", b"played")
-    refused("a base built into a played game folder", ["base", str(base), "--romfs", "r", "--exefs", "e", "--tree", str(ROOT)],
-            "new game folder")
-    f = packs.pack_folders(str(base))
-    refused("a base whose work folder is its packs' own",
-            lambda: packs.check_folders(str(base), {"work": f["game_work"], "game": str(base / "game")}), "packs are built")
-    write(base / "game" / packs.GAME, b"g")
-    write(base / "game" / packs.RENDERER, b"r")
-    packs.write_base(str(base), {"commit": "c" * 40, "work": str(d / "w"), "game": str(base / "game"), "romfs": "r", "exefs": "e"})
-    refused("a base whose game folder is inside its packs' output folder",
-            lambda: packs.check_folders(str(d / "b2"), {"work": str(d / "w"),
-                                                        "game": os.path.join(packs.pack_folders(str(d / "b2"))["game_out"], "g")}),
-            "where its packs are built")
-    check("folders on two drives do not overlap (no error)", not packs.overlaps("C:\\a", "D:\\a") if os.name == "nt" else True)
-    link = d / "alias"
-    target = packs.pack_folders(str(d / "b3"))["game_out"]
-    os.makedirs(target)
-    try:
-        os.symlink(target, link, target_is_directory=True)
-    except OSError:   # (Windows without the right to make links: a junction, which needs none)
-        import _winapi
-        _winapi.CreateJunction(target, str(link))
-    refused("a base whose game folder is its packs' output folder through a link",
-            lambda: packs.check_folders(str(d / "b3"), {"work": str(d / "w"), "game": str(link)}), "where its packs are built")
-    write(d / "launcher" / "bin" / packs.GAME, b"g")
-    refused("a launcher's game folder (modules in bin/)",
-            lambda: packs.write_base(str(d / "b4"), {"commit": "c" * 40, "game": str(d / "launcher")}), "plain game folder")
-    refused("a runtime inside the base's game folder", ["rt", str(base), str(base / "game" / "runtime")], "folder of its own")
-    check("...and nothing written there", not (base / "game" / "runtime").exists())
-    for name in ("../game", "..", "a/b", str(d)):
-        refused("the pack name %r" % name, ["pack", str(base), name, "--tree", str(ROOT)], "pack's name")
-    check("the base is still there", (base / "game" / "user" / "save0.bin").exists())
+@unittest.skipIf(os.name == "nt", "the fake longshot-builder is a shell script")
+class Packs(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory(prefix="dev-packs-")
+        self.addCleanup(t.cleanup)
+        self.d = Path(t.name)
+        self.log = self.d / "argv.jsonl"
+        script = self.d / "fake_builder.py"
+        script.write_text(FAKE, encoding="utf-8")
+        self.fake = self.d / "longshot-builder"
+        self.fake.write_text('#!/bin/sh\nexec "%s" -I "%s" "$@"\n' % (sys.executable, script), encoding="utf-8")
+        self.fake.chmod(0o755)
+        # (a tree: its gen-shaders has nothing to make, the generated shaders being no part of this)
+        self.tree = self.d / "tree"
+        self.tree.mkdir()
+        cargo = self.d / "cargo"
+        cargo.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        cargo.chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("LONGSHOT_", "FAKE_"))}
+        env.update(LONGSHOT_BUILD=str(self.fake), LONGSHOT_STORE=str(self.d / "store"), FAKE_LOG=str(self.log),
+                   LONGSHOT_DEV_HOME=str(self.d / "home"), LONGSHOT_CARGO=str(cargo),
+                   LONGSHOT_GLSLANG="glslang", SHADERC_LIB_DIR="shaderc")
+        e = mock.patch.dict(os.environ, env, clear=True)
+        e.start()
+        self.addCleanup(e.stop)
+        h = mock.patch.object(packs, "head", return_value="c" * 40)
+        h.start()
+        self.addCleanup(h.stop)
+        self.base = self.d / "base"
+        self.changed = []   # (what the tree changed since its commit: vcs.changed_files)
+        c = mock.patch.object(packs.vcs, "changed_files", lambda tree, commit: list(self.changed))
+        c.start()
+        self.addCleanup(c.stop)
 
-
-def test_pack_folders(d):
-    """Every pack of a base builds in the same two folders, so a game pack after the first finds the translation there. The lift
-    key leaves the folders' paths out (make_game.py LIFT_PATH_ENV): the same in another folder"""
-    f = packs.pack_folders(str(d))
-    check("the same folders for every pack", f == packs.pack_folders(str(d)) and not f["game_work"].startswith(os.path.join(str(d), "packs")))
-    exefs, work, out = d / "exefs", Path(f["game_work"]), Path(f["game_out"])
-    write(exefs / "main", b"NSO0 one")
-    env = lambda w, o: {"OOT_WORK": str(w), "OOT_DUMP": str(o), "RX_RELEASE": "1", "A64_HOT_CHUNK": "1"}
-    key = make_game.lift_key(str(exefs), str(work), env(work, out))
-    check("the key is the same in the same folders", key == make_game.lift_key(str(exefs), str(work), env(work, out)))
-    check("...and in another (the folders' paths are not in it)",
-          key == make_game.lift_key(str(exefs), str(d / "other"), env(d / "other", out)))
-    base = d / "base-work"
-    write(base / "objcache" / "ab" / "abcdef.o", b"object")
-    write(base / "system_headers.txt", b"headers")
-    write(base / "sa" / "gen" / "code_0001.c", b"lifted")
-    packs.link_objects(str(base), str(work))
-    check("the base's objects, hard-linked", os.path.samefile(work / "objcache" / "ab" / "abcdef.o", base / "objcache" / "ab" / "abcdef.o"))
-    check("the compiler's header note copied", (work / "system_headers.txt").read_bytes() == b"headers")
-    check("no lifted C of the base's (another folder's key)", not (work / "sa").exists())
-    (work / "objcache" / "ab" / "mine.o").write_bytes(b"pack")
-    packs.link_objects(str(base), str(work))
-    check("a work folder already there is left as it is", (work / "objcache" / "ab" / "mine.o").exists())
-    real_link = os.link
-
-    def cross_drive(src, dst):
-        raise OSError(18, "Invalid cross-device link")
-    os.link = cross_drive
-    try:
-        packs.link_objects(str(base), str(d / "other-drive"))
-    finally:
-        os.link = real_link
-    check("on another drive the objects are copied", (d / "other-drive" / "objcache" / "ab" / "abcdef.o").read_bytes() == b"object")
-
-
-def test_generated_and_runtime(d):
-    game_mod, vk_mod = packs.GAME, packs.RENDERER
-    base_dir, game, out = d / "base", d / "base" / "game", d / "out"
-    write(game / "romfs" / "a" / "data.bin", b"romfs")
-    write(game / "romfs" / "prompts" / "icon.bntx", b"base icon")
-    write(game / game_mod, b"base game")
-    write(game / vk_mod, b"base renderer")
-    write(game / "cache" / "longshot_programs.bin", b"cache")
-    write(game / "cache" / "prompts" / "Common.bntx.zs", b"made at run time")   # (the game's, never a build's output)
-    write(game / "logs" / "longshot_log.txt", b"a log")
-    write(game / "language.txt", b"en-US")
-    write(game / "prompts" / "Common.bntx", b"base prompts")
-    write(game / "longshot_pipeline_states_shipped.bin", b"shipped")
-    write(game / "longshot_options.ini", b"[menu]")
-    write(game / "cache" / "longshot_vk_pipelines_play_2.bin", b"seeded play cache")   # (what --seed brings, before the build records outputs)
-    write(game / "cache" / "longshot_vk_pipelines.stamp", b"the pipeline cache's stamp")
-    write(game / "longshot_pipelines.bin.predicting", b"a prediction a crash left unfinished")
-    if packs.MODULES[0][1]:   # (the game's map: Windows only)
-        write(game / packs.MODULES[0][1], b"map")
-    outputs = packs.build_outputs(str(game))
-    check("a play cache and the pipeline stamp are not build outputs (%s)" % outputs,
-          "cache/longshot_vk_pipelines_play_2.bin" not in outputs and "cache/longshot_vk_pipelines.stamp" not in outputs
-          and "longshot_pipelines.bin.predicting" not in outputs)
-    write(game / "user" / "save0.bin", b"a save, made in play")
-    write(game / "longshot_env.txt", b"HOS_X=1")
-    os.makedirs(out / "romfs" / "a")
-    os.link(game / "romfs" / "a" / "data.bin", out / "romfs" / "a" / "data.bin")
-    write(out / "romfs" / "prompts" / "icon.bntx", b"new icon")
-    write(out / game_mod, b"built game")
-    write(out / "cache" / "longshot_programs.bin", b"other cache")
-    write(out / "cache" / "longshot_vk_pipelines_play_5.bin", b"a play cache the pack's build has")
-    write(out / "language.txt", b"en-US")
-    gen, gone = packs.generated_changes(str(game), str(out), outputs)
-    check("a regenerated file is kept, the same ones, the modules and the caches are not: %s" % gen, gen == ["romfs/prompts/icon.bntx"])
-    check("generated files the build no longer makes are gone; saves, settings and the game's own files are not: %s" % gone,
-          gone == ["longshot_pipeline_states_shipped.bin", "prompts/Common.bntx"])
-    check("a base that recorded no outputs loses nothing", packs.generated_changes(str(game), str(out))[1] == [])
-    # (a list recorded before caches and the preparation's recovery markers were filtered: a crash mid-prediction leaves one)
-    legacy = outputs + ["cache/longshot_vk_pipelines.stamp", "cache/longshot_vk_pipelines_play_2.bin",
-                        "longshot_pipelines.bin.predicting", "longshot_pipelines.bin.running", "longshot_pipelines.bin.built.warming"]
-    gone = packs.generated_changes(str(game), str(out), legacy)[1]
-    check("an older base's outputs list never deletes a cache or a recovery marker, and still a generated file the build no "
-          "longer makes: %s" % gone,
-          gone == ["longshot_pipeline_states_shipped.bin", "prompts/Common.bntx"])
-    write(out / "stale.bin", b"an earlier pack's")
-    write(out / "image.bin", b"image")
-    write(out / packs.SEED, b"shader list")
-    write(out / ".longshot_installed.json", b"{}")
-    work = d / "pack-work"
-    work.mkdir()
-    keep = packs.kept_outputs(make_game, str(work), str(game / "romfs"), str(out))
-    check("no shader list note: the list is not kept (%s)" % sorted(keep), packs.SEED not in keep)
-    make_game.note_shader_list(str(work), str(game / "romfs"), str(out / packs.SEED))
-    keep = packs.kept_outputs(make_game, str(work), str(game / "romfs"), str(out))
-    check("the modules, image.bin, the install note and a current shader list are kept (%s)" % sorted(keep),
-          keep == {packs.GAME, packs.RENDERER, "image.bin", make_game.INSTALLED_NOTE, packs.SEED})
-    packs.clear_output(str(out), keep)
-    check("the output folder keeps romfs and what the next build checks itself (%s)" % sorted(os.listdir(out)),
-          sorted(os.listdir(out)) == sorted(["romfs", packs.GAME, "image.bin", packs.SEED, make_game.INSTALLED_NOTE]))
-    packs.clear_output(str(out))
-    check("the output folder keeps only romfs for the next build", sorted(os.listdir(out)) == ["romfs"])
-    check("...its links intact", os.path.samefile(out / "romfs" / "a" / "data.bin", game / "romfs" / "a" / "data.bin"))
-    b = {"commit": "c" * 40, "work": str(base_dir / "work"), "game": str(game), "romfs": "r", "exefs": "e"}
-    packs.write_base(str(base_dir), b)
-    for name, files, generated, on in (("cpu", {game_mod: "h"}, ["romfs/prompts/icon.bntx"], b["commit"]),
-                                       ("cpu2", {game_mod: "h"}, [], b["commit"]), ("old", {vk_mod: "h"}, [], "o" * 40)):
-        p = base_dir / "packs" / name
-        for m in files:
-            write(p / m, b"pack " + name.encode())
-        for rel in generated:
-            write(p / "files" / rel, b"new icon")
-        (p / "pack.json").write_text(json.dumps({"base": on, "files": files, "generated": generated, "prepare": False,
-                                                 "deleted": ["prompts/Common.bntx"] if name == "cpu" else []}))
-    rt = d / "rt"
-    packs_main(["rt", str(base_dir), str(rt), "cpu"])
-    check("the pack's game", (rt / game_mod).read_bytes() == b"pack cpu")
-    check("the base's renderer", (rt / vk_mod).read_bytes() == b"base renderer")
-    check("romfs hard-linked", os.path.samefile(rt / "romfs" / "a" / "data.bin", game / "romfs" / "a" / "data.bin"))
-    check("the caches copied, not linked (the game writes them)", not os.path.samefile(rt / "cache" / "longshot_programs.bin", game / "cache" / "longshot_programs.bin"))
-    check("the pack's generated file", (rt / "romfs" / "prompts" / "icon.bntx").read_bytes() == b"new icon")
-    check("...not written through the base's hard link", (game / "romfs" / "prompts" / "icon.bntx").read_bytes() == b"base icon")
-    check("the pack's deleted file is not in the runtime", not (rt / "prompts" / "Common.bntx").exists())
-    check("...and still in the base", (game / "prompts" / "Common.bntx").exists())
-    for asked, what, why in ((["cpu", "cpu2"], "two packs with the same module", "both bring"),
-                             (["old"], "a pack on another base", "not the base")):
-        refused(what, ["rt", str(base_dir), str(d / ("rt-" + asked[-1])), *asked], why)
-    victim = d / "outside.txt"
-    write(victim, b"not the runtime's")
-    for name, meta, why in (("abs", {"generated": [str(victim)]}, "outside the runtime"),
-                            ("up", {"deleted": ["../outside.txt"]}, "outside the runtime"),
-                            ("deep", {"generated": ["romfs/../../outside.txt"]}, "outside the runtime"),
-                            ("mod", {"files": {"../outside.txt": "h"}}, "names modules")):
-        p = base_dir / "packs" / name
-        (p / "files").mkdir(parents=True, exist_ok=True)
-        (p / "pack.json").write_text(json.dumps(dict({"base": b["commit"], "files": {}, "generated": [], "deleted": [],
-                                                      "prepare": False}, **meta)))
-        refused("a pack.json naming %s" % meta, ["rt", str(base_dir), str(d / ("rt-" + name)), name], why)
-        check("...and nothing made", not (d / ("rt-" + name)).exists())
-    check("the file outside is untouched", victim.read_bytes() == b"not the runtime's")
-    refused("a pack.json naming ..\\outside.txt (a backslash path)",
-            ["rt", str(base_dir), str(d / "rt-bs"), *_pack(base_dir, b, "bs", {"deleted": ["..\\outside.txt"]})], "outside the runtime")
-    # A link in the base's romfs is cloned into the runtime. A relative one that names a file from the base names a folder
-    # beside the runtime once cloned (../../outside from base/game/romfs is base/outside, from rt-link/romfs it is outside/),
-    # so a deleted path through it reads as inside and is not. The runtime is made, then refused at that file.
-    write(base_dir / "outside", b"a file beside the base's game folder")
-    write(d / "outside" / "victim.txt", b"beside the runtime")
-    try:
-        os.symlink(os.path.join("..", "..", "outside"), game / "romfs" / "escape")
-    except OSError:   # (no right to make a file link here, as on Windows without developer mode: nothing to check)
-        print("  skipped: a file link in the base's romfs (this account cannot make one)")
-    else:
-        try:
-            packs_main(["rt", str(base_dir), str(d / "rt-link"), _pack(base_dir, b, "link", {"deleted": ["romfs/escape/victim.txt"]})[0]])
-        except SystemExit as e:
-            if os.path.islink(d / "rt-link" / "romfs" / "escape"):
-                check("a deleted path through a cloned link refused (%r)" % e.code, isinstance(e.code, str) and "through a link" in e.code)
-        check("the file beside the runtime is untouched", (d / "outside" / "victim.txt").read_bytes() == b"beside the runtime")
-        os.remove(game / "romfs" / "escape")
-
-
-def test_rt_refresh(d):
-    """rt over an existing runtime refreshes it in place: files that differ are replaced, files no longer wanted removed, and
-    its caches, logs, saves and settings kept; a folder that is not a runtime is refused, one of an older layout made again"""
-    base_dir, game = fake_base(d)
-    write(game / "texts" / "a.txt", b"base text")
-    b = packs.read_base(str(base_dir))
-    rt = d / "rt"
-    _pack(base_dir, b, "p", {"generated": ["romfs/new.bin", "texts/a.txt"], "files": {packs.GAME: "h"}})
-    write(base_dir / "packs" / "p" / packs.GAME, b"pack game, longer")
-    write(base_dir / "packs" / "p" / "files" / "romfs" / "new.bin", b"generated")
-    write(base_dir / "packs" / "p" / "files" / "texts" / "a.txt", b"pack text, longer")
-    packs_main(["rt", str(base_dir), str(rt), "p"])
-    check("the pack's game", (rt / packs.GAME).read_bytes() == b"pack game, longer")
-    renderer_ino = (rt / packs.RENDERER).stat().st_ino
-    write(rt / "cache" / "longshot_programs.bin", b"grown in play")
-    write(rt / "logs" / "longshot_log.txt", b"a log")
-    write(rt / "user" / "save0.bin", b"a save")
-    write(rt / "longshot_options.ini", b"[menu]")
-    packs_main(["rt", str(base_dir), str(rt)])   # (the same runtime, now with no pack)
-    check("the base's game again", (rt / packs.GAME).read_bytes() == b"base game")
-    check("the base's text again", (rt / "texts" / "a.txt").read_bytes() == b"base text")
-    check("the pack's generated file is gone", not (rt / "romfs" / "new.bin").exists())
-    check("romfs still hard-linked", os.path.samefile(rt / "romfs" / "a" / "data.bin", game / "romfs" / "a" / "data.bin"))
-    check("an unchanged module is not copied again", (rt / packs.RENDERER).stat().st_ino == renderer_ino)
-    check("the caches play grew are kept", (rt / "cache" / "longshot_programs.bin").read_bytes() == b"grown in play")
-    check("the logs, saves and settings are kept", (rt / "logs" / "longshot_log.txt").exists() and
-          (rt / "user" / "save0.bin").exists() and (rt / "longshot_options.ini").read_bytes() == b"[menu]")
-    made = json.loads((rt / "dev_packs.json").read_text())
-    check("dev_packs.json names the runtime's files and layout", made.get("layout") == packs.RT_LAYOUT and
-          packs.GAME in made["files"] and "romfs/new.bin" not in made["files"] and made["packs"] == [])
-    with open(rt / packs.GAME, "r+b") as f:   # (a module rewritten by hand: another time, replaced)
-        f.write(b"HAND")
-    os.utime(rt / packs.GAME, (1, 1))
-    packs_main(["rt", str(base_dir), str(rt)])
-    check("a module that differs is replaced", (rt / packs.GAME).read_bytes() == b"base game")
-    check("...and the base's is untouched", (game / packs.GAME).read_bytes() == b"base game")
-    # (a runtime from before the layout: no files list. Everything but its play state is made again)
-    made.pop("layout"); made.pop("files")
-    (rt / "dev_packs.json").write_text(json.dumps(made))
-    write(rt / "stale-from-an-old-pack.bin", b"old")
-    packs_main(["rt", str(base_dir), str(rt)])
-    check("an older runtime's unknown file goes", not (rt / "stale-from-an-old-pack.bin").exists())
-    check("...its caches and saves stay", (rt / "cache" / "longshot_programs.bin").read_bytes() == b"grown in play" and
-          (rt / "user" / "save0.bin").exists())
-    write(d / "not-a-runtime" / "precious.txt", b"mine")
-    refused("a folder that is not a runtime", ["rt", str(base_dir), str(d / "not-a-runtime")], "not a runtime")
-    check("...untouched", (d / "not-a-runtime" / "precious.txt").read_bytes() == b"mine")
-
-
-def test_resolves_inside(d):
-    """The check made where each file is written: a folder link inside the runtime that leads out is outside"""
-    rt, out = d / "rt", d / "out"
-    (rt / "romfs" / "real").mkdir(parents=True)
-    out.mkdir()
-    try:
-        os.symlink(out, rt / "romfs" / "door", target_is_directory=True)
-    except OSError:   # (Windows without the right to make links: a junction, which needs none)
-        import _winapi
-        _winapi.CreateJunction(str(out), str(rt / "romfs" / "door"))
-    check("a real folder in the runtime is inside", packs.resolves_inside(str(rt), str(rt / "romfs" / "real")))
-    check("a folder not made yet below the runtime is inside", packs.resolves_inside(str(rt), str(rt / "romfs" / "new" / "deeper")))
-    check("a folder link in the runtime that leads out is outside", not packs.resolves_inside(str(rt), str(rt / "romfs" / "door")))
-    check("...and a path through it", not packs.resolves_inside(str(rt), str(rt / "romfs" / "door" / "x")))
-    check("the folder beside the runtime is outside", not packs.resolves_inside(str(rt), str(out)))
-    upper = str(rt).upper() + os.sep + "ROMFS"
-    if os.path.exists(upper) and os.path.samefile(upper, rt / "romfs"):   # (a case-insensitive folder: the usual one on Windows)
-        check("a path written in another case is the same folder (compared by identity, not by name)",
-              packs.resolves_inside(str(rt), upper))
-    for rel, ok in (("romfs/a.bin", True), ("longshot.exe", True), ("..", False), ("a/../b", False), ("a\\..\\b", False),
-                    (".", False), ("", False), ("/x", False), ("romfs/foo:evil", False), ("romfs/foo::$DATA", False)):
-        check("in_runtime(%r) is %s" % (rel, ok), packs.in_runtime(str(rt), rel) == ok)
-
-
-def _pack(base_dir, b, name, meta):
-    """A pack folder with this pack.json; returns [name] for an rt command line"""
-    p = base_dir / "packs" / name
-    (p / "files").mkdir(parents=True, exist_ok=True)
-    (p / "pack.json").write_text(json.dumps(dict({"base": b["commit"], "files": {}, "generated": [], "deleted": [], "prepare": False},
-                                                 **meta)))
-    return [name]
-
-
-def test_romfs_in_place(d):
-    """A pack reads the romfs where it is unless LONGSHOT_PACK_ROMFS=copy; a --romfs-in-place base records it, its preparation
-    names the romfs, and its runtimes get no romfs, say the game takes --romfs and record it, so dev.py ab starts it so"""
-    check("a pack's build reads the romfs in place", packs.pack_env({}) == {"LONGSHOT_NO_PREPARE": "1", "LONGSHOT_ROMFS_IN_PLACE": "1"})
-    check("LONGSHOT_PACK_ROMFS=copy links it", packs.pack_env({"LONGSHOT_PACK_ROMFS": "copy"}) == {"LONGSHOT_NO_PREPARE": "1"})
-    ab_source = (ROOT / "scripts" / "devtools" / "ab.py").read_text(encoding="utf-8")
-    check("dev.py ab starts a runtime with its romfs", re.search(r"start_session\(\s*s\[\"runtime\"\], romfs=packs\.runtime_romfs\(s\[\"runtime\"\]\)",
-                                                             ab_source) is not None)
-    if packs.CROSS:
-        return
-    got, calls = {}, []
-
-    def fake_make_game(tree, b, work, game, env):
-        got.update(env)
-        for m in packs.MODULES:
-            write(Path(game) / m[0], b"built")
-            if m[1]:
-                write(Path(work) / "sa" / "build" / m[1], b"map")
-        write(Path(game) / "cache" / "longshot_programs.bin", b"programs")
-
-    def fake_run(argv, **kw):
-        calls.append(list(argv))
-        return packs.subprocess.CompletedProcess(argv, 0)
-    saved = packs.make_game, packs.changed_files, packs.head, packs.subprocess.run, os.environ.pop("LONGSHOT_NO_PREPARE", None)
-    packs.make_game, packs.changed_files, packs.head = fake_make_game, (lambda tree, commit: set()), (lambda tree, *a: "c" * 40)
-    packs.subprocess.run = fake_run
-    romfs = d / "dump" / "romfs"
-    try:
-        packs_main(["base", str(d / "b"), "--romfs", str(romfs), "--exefs", "e", "--tree", str(ROOT), "--romfs-in-place"])
-        b = json.loads((d / "b" / "base.json").read_text())
-        check("the base's build reads the romfs in place (%s)" % got, got.get("LONGSHOT_ROMFS_IN_PLACE") == "1")
-        check("base.json says so", b.get("romfs_in_place") is True)
-        check("its preparation names the romfs (%s)" % calls,
-              len(calls) == 1 and calls[0][-2:] == ["--romfs", os.path.abspath(romfs)])
-        rt = d / "rt"
+    def packs(self, *argv):
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            packs_main(["rt", str(d / "b"), str(rt)])
-        check("its runtime has no romfs", not (rt / "romfs").exists())
-        check("...and the base's files", (rt / "cache" / "longshot_programs.bin").read_bytes() == b"programs")
-        check("...and says the game takes --romfs (%s)" % out.getvalue(), "--romfs " + os.path.abspath(romfs) in out.getvalue())
-        check("...and dev.py ab passes it", packs.runtime_romfs(str(rt)) == os.path.abspath(romfs))
-        with contextlib.redirect_stdout(io.StringIO()):
-            packs_main(["rt", str(d / "b"), str(rt)])   # (refreshed in place: still no romfs, still recorded)
-        check("a refreshed runtime still has none", not (rt / "romfs").exists() and packs.runtime_romfs(str(rt)) == os.path.abspath(romfs))
-    finally:
-        packs.make_game, packs.changed_files, packs.head, packs.subprocess.run = saved[:4]
-        if saved[4] is not None:
-            os.environ["LONGSHOT_NO_PREPARE"] = saved[4]
-    base_dir, _ = fake_base(d / "plain")
-    packs_main(["rt", str(base_dir), str(d / "rt-plain")])
-    check("a runtime with its own romfs is started without --romfs", packs.runtime_romfs(str(d / "rt-plain")) is None)
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            dev.main(["packs"] + [str(x) for x in argv])
+        return out.getvalue()
+
+    def refused(self, argv, text):
+        with self.assertRaises(SystemExit) as e:
+            self.packs(*argv)
+        self.assertIn(text, str(e.exception))
+
+    def argv(self):
+        with open(self.log, encoding="utf-8") as f:
+            return [json.loads(line) for line in f]
+
+    def flag(self, argv, name):
+        return argv[argv.index(name) + 1]
+
+    def make_base(self, **env):
+        with mock.patch.dict(os.environ, env):
+            self.packs("base", self.base, "--game", self.d / "g.nup", "--tree", self.tree)
+        return json.loads((self.base / "base.json").read_text())
+
+    # ---- packs base ----
+
+    def test_base(self):
+        """`packs base`: one `dev runtime` build of the tree into DIR/game in DIR/work, with the store, the language and no
+        upscaler; base.json the keys the Test Farm reads (a 40-hex commit, the game's full path, the upscalers)"""
+        warn = json.dumps({"v": 1, "type": "warning", "code": "shaders_not_prepared", "text": "The shaders were not "
+                           "prepared now (the GPU driver stopped responding): the game prepares them at its first start."})
+        b = self.make_base(FAKE_EVENTS=warn)
+        a, = self.argv()
+        self.assertEqual(a[:3], ["dev", "runtime", str(self.base / "game")])
+        self.assertNotIn("--base", a)
+        for k, v in (("--game", str(self.d / "g.nup")), ("--work", str(self.base / "work")), ("--root", str(self.tree)),
+                     ("--store", str(self.d / "store")), ("--language", "en-US"), ("--upscaler", "none"), ("--output", "json")):
+            self.assertEqual(self.flag(a, k), v, k)
+        self.assertNotIn("--no-prepare-shaders", a)
+        self.assertEqual(set(b), {"commit", "game", "work", "game_source", "upscalers", "licenses", "build_s", "not_prepared"})
+        self.assertEqual((b["commit"], b["game"], b["work"], b["game_source"], b["upscalers"]),
+                         ("c" * 40, str(self.base / "game"), str(self.base / "work"), str(self.d / "g.nup"), []))
+        self.assertEqual(b["not_prepared"], "the GPU driver stopped responding")
+        self.assertFalse((self.base / packs.BUSY).exists())
+
+    def test_base_is_a_commit(self):
+        """A tree with uncommitted or untracked sources is no base (base.json would name a commit it is not); a
+        document changed is no source"""
+        self.changed = ["docs/a.md", "host/x.c"]
+        self.refused(["base", self.base, "--game", self.d / "g.nup", "--tree", self.tree], "uncommitted or untracked sources (host/x.c)")
+        self.assertFalse(self.log.exists())
+        self.changed = ["docs/a.md"]
+        self.make_base()
+
+    def test_base_prepared(self):
+        self.assertNotIn("not_prepared", self.make_base())
+
+    def test_the_dev_folders_cache(self):
+        """A hand-run `dev.py packs` gives longshot-builder the development folder's builder-cache/ (where its shared
+        shader cache is), never the player's; the Test Farm's own LONGSHOT_CACHE wins"""
+        self.make_base()
+        with mock.patch.dict(os.environ, LONGSHOT_CACHE="/farm/cache"):
+            self.packs("rt", self.base, self.d / "rt")
+        with open(str(self.log) + ".cache", encoding="utf-8") as f:
+            self.assertEqual(f.read().splitlines(), [os.path.join(str(self.d / "home"), "builder-cache"), "/farm/cache"])
+
+    def test_base_upscalers(self):
+        """(the Test Farm's upscaler builds) with no --upscaler, a base builds with the upscalers the environment names and
+        the licenses that stand for; --upscaler wins; a name longshot-builder does not take is refused"""
+        b = self.make_base(LONGSHOT_FSR="1", LONGSHOT_XESS_SDK="/sdk/xess")
+        a = self.argv()[-1]
+        self.assertEqual((b["upscalers"], b["licenses"]), (["fsr4", "xess"], ["intel"]))
+        self.assertEqual((self.flag(a, "--upscaler"), self.flag(a, "--accept-licenses")), ("fsr4,xess", "intel"))
+        with mock.patch.dict(os.environ, {"LONGSHOT_FSR": "1"}):
+            self.packs("base", self.d / "b2", "--game", "g.nup", "--tree", self.tree, "--upscaler", "dlss")
+        self.assertEqual(json.loads((self.d / "b2" / "base.json").read_text())["upscalers"], ["dlss"])
+        self.assertNotIn("--accept-licenses", self.argv()[-1])
+        self.refused(["base", self.d / "b3", "--game", "g", "--tree", self.tree, "--upscaler", "nis"], "not one of")
+
+    def test_env_upscalers(self):
+        e = packs.env_upscalers
+        self.assertEqual(e({}), ([], []))
+        self.assertEqual(e({"LONGSHOT_FSR": "0"}), ([], []))
+        self.assertEqual(e({"LONGSHOT_FSR": "1", "LONGSHOT_FFX_SDK": "/f"}), (["fsr4"], ["amd"]))
+        self.assertEqual(e({"LONGSHOT_FFX_SDK": "/f"}), ([], []))
+        self.assertEqual(e({"LONGSHOT_XESS_SDK": "/x"}), (["xess"], ["intel"]))
+        self.assertEqual(e({"LONGSHOT_NGX_SDK": "/n"}), (["dlss"], []))
+        main_rs = (ROOT / "builder" / "crates" / "longshot-builder" / "src" / "main.rs").read_text(encoding="utf-8")
+        self.assertIn("dlss,fsr4,xess", main_rs)
+        self.assertIn("nvidia,amd,intel", main_rs)
+        # (the Test Farm looks for it by this text in main's packs.py)
+        self.assertIn("def env_upscalers", (ROOT / "scripts" / "devtools" / "packs.py").read_text(encoding="utf-8"))
+
+    def test_ngx_sdk(self):
+        self.make_base(LONGSHOT_NGX_SDK="/sdk/ngx")
+        self.assertEqual(self.flag(self.argv()[-1], "--ngx-sdk"), "/sdk/ngx")
+
+    def test_seed(self):
+        """--seed: the files of an earlier game folder's cache/ (never its game files beside it, nor a folder in it), or
+        of a folder of caches, its loose ones too; never a file already there (which are caches: the builder's to say)"""
+        game = self.d / "old"
+        (game / "cache" / "prompts").mkdir(parents=True)
+        for name in ("longshot_programs.bin", "longshot_vk_pipelines_play_3.bin", "prompts/a.png"):
+            (game / "cache" / name).write_text("old")
+        (game / "longshot-game").write_text("program")
+        (game / "longshot_shaders.bin").write_text("list")
+        (self.base / "game" / "cache").mkdir(parents=True)
+        (self.base / "game" / "cache" / "longshot_programs.bin").write_text("mine")
+        self.packs("base", self.base, "--game", "g", "--tree", self.tree, "--seed", game)
+        got = sorted(os.listdir(self.base / "game" / "cache"))
+        self.assertEqual(got, ["longshot_programs.bin", "longshot_vk_pipelines_play_3.bin"])
+        self.assertEqual((self.base / "game" / "cache" / "longshot_programs.bin").read_text(), "mine")
+        caches = self.d / "caches"
+        (caches / "cache").mkdir(parents=True)
+        (caches / "cache" / "longshot_programs.bin").write_text("a")
+        (caches / "longshot_vk_pipelines.bin").write_text("b")
+        self.assertEqual(packs.seed_caches(str(caches), str(self.d / "g2")), 2)
+        self.assertEqual(sorted(os.listdir(self.d / "g2" / "cache")), ["longshot_programs.bin", "longshot_vk_pipelines.bin"])
+
+    # ---- packs pack ----
+
+    def test_pack(self):
+        """`packs pack`: `dev runtime DIR/packs/NAME/game --base DIR/game` in DIR/pack-work (the Test Farm reads its
+        build_times.json) with the base's game and upscalers, the shaders left to the runtime; pack.json's generated and
+        deleted empty (a build never changes the base's romfs); an older dev.py's pack folder made anew"""
+        self.make_base(LONGSHOT_FSR="1")
+        old = self.base / "packs" / "pr"
+        (old / "files").mkdir(parents=True)
+        (old / "longshot-game").write_text("an older dev.py's module")
+        self.packs("pack", self.base, "pr", "--tree", self.tree)
+        a = self.argv()[-1]
+        self.assertEqual(a[:3], ["dev", "runtime", str(old / "game")])
+        for k, v in (("--base", str(self.base / "game")), ("--work", str(self.base / "pack-work")),
+                     ("--game", str(self.d / "g.nup")), ("--upscaler", "fsr4"), ("--root", str(self.tree))):
+            self.assertEqual(self.flag(a, k), v, k)
+        self.assertIn("--no-prepare-shaders", a)
+        meta = json.loads((old / "pack.json").read_text())
+        self.assertEqual((meta["generated"], meta["deleted"], meta["base"], meta["game"]), ([], [], "c" * 40, str(old / "game")))
+        self.assertFalse((old / "files").exists() or (old / "longshot-game").exists())
+        self.packs("pack", self.base, "pr", "--tree", self.tree)   # (again: its game folder kept, for the builder to refresh)
+        self.assertTrue((old / "game" / "longshot_build.json").is_file())
+        self.refused(["pack", self.base, "../x", "--tree", self.tree], "a pack's name")
+
+    def test_pack_own_work(self):
+        """--own-work: the pack's own work folder, seeded once from the shared one without rust-target/"""
+        self.make_base()
+        shared = self.base / "pack-work"
+        (shared / "rust-target").mkdir(parents=True)
+        (shared / "build").mkdir()
+        (shared / "build" / "a.o").write_text("object")
+        self.packs("pack", self.base, "pr", "--tree", self.tree, "--own-work")
+        own = self.base / "pack-work.d" / "pr" / "work"
+        self.assertEqual(self.flag(self.argv()[-1], "--work"), str(own))
+        self.assertEqual((own / "build" / "a.o").read_text(), "object")
+        self.assertFalse((own / "rust-target").exists())
+        (own / "build" / "a.o").write_text("mine")
+        self.packs("pack", self.base, "pr", "--tree", self.tree, "--own-work")
+        self.assertEqual((own / "build" / "a.o").read_text(), "mine", "seeded once")
+
+    # ---- packs rt ----
+
+    def test_rt(self):
+        """`packs rt`: copy mode (`dev runtime RUNTIME --base`, no --game, no --work) of the base's game folder, or of the
+        pack's; dev_packs.json the base, the pack and the builder that starts it; one pack at most"""
+        self.make_base()
+        rt = self.d / "rt"
+        self.packs("rt", self.base, rt)
+        a = self.argv()[-1]
+        self.assertEqual(a, ["dev", "runtime", str(rt), "--base", str(self.base / "game"), "--output", "json"])
+        made = json.loads((rt / "dev_packs.json").read_text())
+        self.assertEqual(made, {"base": "c" * 40, "packs": [], "builder": str(self.fake)})
+        self.packs("pack", self.base, "pr", "--tree", self.tree)
+        self.packs("rt", self.base, rt, "pr")
+        self.assertEqual(self.flag(self.argv()[-1], "--base"), str(self.base / "packs" / "pr" / "game"))
+        self.assertEqual(json.loads((rt / "dev_packs.json").read_text())["packs"], ["pr"])
+        self.refused(["rt", self.base, rt, "pr", "pr2"], "one pack at most")
+        self.refused(["rt", self.base, self.d / "rt2", "none"], "no game folder")
+        self.refused(["rt", self.base, self.base / "game" / "x"], "overlaps")
+        self.refused(["rt", self.base, self.base / "pack-work"], "overlaps")
+
+    def test_rt_refused_by_the_builder(self):
+        """A runtime the builder will not refresh (an older dev.py's it can't take) is never deleted: the refusal says
+        what to do; an older longshot-builder (exit status 2: no `dev runtime`) is named"""
+        self.make_base()
+        rt = self.d / "rt"
+        rt.mkdir()
+        (rt / "saves").write_text("mine")
+        err = json.dumps({"v": 1, "type": "error", "code": "out_not_game_folder", "text": "not a game folder"})
+        with mock.patch.dict(os.environ, FAKE_EXIT="1", FAKE_EVENTS=err):
+            self.refused(["rt", self.base, rt], "delete it")
+        self.assertEqual((rt / "saves").read_text(), "mine")
+        with mock.patch.dict(os.environ, FAKE_EXIT="2"):
+            self.refused(["rt", self.base, self.d / "rt2"], "older than this dev.py")
+
+    def test_rt_builder(self):
+        """Without LONGSHOT_BUILD, a runtime of a pack is copied and started by the pack's own builder, one of the base by
+        this checkout's (a base's own may be older than `dev runtime`)"""
+        (self.base / "packs" / "a").mkdir(parents=True)
+        (self.base / "packs" / "a" / packs.BUILDER_NAME).write_text("")
+        del os.environ["LONGSHOT_BUILD"]
+        self.assertEqual(packs.runtime_builder(str(self.base), ["a"]), str(self.base / "packs" / "a" / packs.BUILDER_NAME))
+        with mock.patch.object(packs, "builder", lambda tree, keep: keep):
+            self.assertEqual(packs.runtime_builder(str(self.base), []),
+                             os.path.join(str(ROOT), "build-linux", packs.BUILDER_NAME))
+
+    # ---- packs warm ----
+
+    def test_warm(self):
+        """`packs warm`: a runtime of the base, each --run with {runtime}, then `dev runtime --give-back` to the base, the
+        runtime deleted and base.json saying so; a warm-runtime that is not the base's is refused"""
+        self.make_base()
+        seen = self.d / "ran.txt"
+        cmd = '"%s" -c "import sys; open(%r, \'w\').write(sys.argv[1])" {runtime}' % (sys.executable, str(seen))
+        self.packs("warm", self.base, "--run", cmd)
+        rt = self.base / "warm-runtime"
+        self.assertEqual(seen.read_text(), str(rt))
+        a = self.argv()[-1]
+        self.assertEqual(a, ["dev", "runtime", str(rt), "--base", str(self.base / "game"), "--give-back", "--output", "json"])
+        self.assertEqual((self.base / "game" / "cache" / "longshot_given.bin").read_text(), "grown")
+        self.assertFalse(rt.exists())
+        self.assertEqual(json.loads((self.base / "base.json").read_text())["warmed"]["runs"], [cmd])
+        rt.mkdir()
+        (rt / "dev_packs.json").write_text(json.dumps({"base": "c" * 40, "packs": ["pr"]}))
+        self.refused(["warm", self.base, "--run", "true"], "not this base's runtime")
+
+    # ---- the busy lock, JSON ----
+
+    def test_busy(self):
+        """A second job on a busy base is refused, and the other job's marker is left alone"""
+        self.make_base()
+        (self.base / packs.BUSY).write_text("1234 pack 2026-11-12T12:00:00Z")
+        self.refused(["rt", self.base, self.d / "rt-x"], "busy")
+        self.refused(["warm", self.base, "--run", "x"], "busy")
+        self.assertFalse((self.d / "rt-x").exists() or (self.base / "warm-runtime").exists())
+        self.assertEqual((self.base / packs.BUSY).read_text(), "1234 pack 2026-11-12T12:00:00Z")
+
+    def test_busy_folders_above_hidden(self):
+        """The Beanstalk agent's Windows sandbox may open the base's folder but not see the folders above it (they look
+        missing, and making one is refused): taking and leaving the busy marker, and making a folder inside, still work"""
+        base = (self.d / "granted" / "base").resolve()
+        base.mkdir(parents=True)
+        real_exists, real_isdir, real_mkdir = os.path.exists, os.path.isdir, os.mkdir
+
+        def inside(p):
+            p = os.path.abspath(p)
+            return p == str(base) or p.startswith(str(base) + os.sep)
+
+        def mkdir(p, *args, **kwargs):
+            if not inside(p):
+                raise PermissionError(13, "Access is denied", p)
+            return real_mkdir(p, *args, **kwargs)
+
+        with mock.patch.object(os.path, "exists", lambda p: real_exists(p) and inside(p)), \
+                mock.patch.object(os.path, "isdir", lambda p: real_isdir(p) and inside(p)), \
+                mock.patch.object(os, "mkdir", mkdir):
+            with packs.Busy(str(base), "pack"):
+                self.assertTrue(real_exists(base / packs.BUSY))
+            common.ensure_dir(str(base))
+            common.ensure_dir(str(base / "new"))
+        self.assertFalse((base / packs.BUSY).exists())
+        self.assertTrue((base / "new").is_dir())
+
+    def test_json(self):
+        """--json (or LONGSHOT_BUILD_JSON=1): longshot-builder's events on stdout as it wrote them, this script's own lines
+        on stderr; without it, the events' texts said"""
+        self.make_base()
+        event = json.dumps({"v": 1, "type": "log", "text": "12 files linked from the base, 3 copied"})
+        env = dict(os.environ, FAKE_EVENTS=event)
+        cmd = [sys.executable, "-I", str(ROOT / "scripts" / "dev.py"), "packs"]
+        on = subprocess.run(cmd + ["--json", "rt", str(self.base), str(self.d / "rt")], env=env, capture_output=True, text=True)
+        self.assertEqual(on.returncode, 0, on.stderr)
+        self.assertEqual(on.stdout.splitlines(), [event])
+        self.assertIn("+ ", on.stderr)
+        farm = subprocess.run(cmd + ["rt", str(self.base), str(self.d / "rt")], env=dict(env, LONGSHOT_BUILD_JSON="1"),
+                              capture_output=True, text=True)
+        self.assertEqual(farm.stdout.splitlines(), [event])
+        off = subprocess.run(cmd + ["rt", str(self.base), str(self.d / "rt")], env=env, capture_output=True, text=True)
+        self.assertIn("12 files linked from the base, 3 copied", off.stdout)
+        self.assertNotIn('"type"', off.stdout)
 
 
-def fake_base(d):
-    """A base with a game folder: romfs, both modules, two caches"""
-    base_dir, game = d / "base", d / "base" / "game"
-    write(game / "romfs" / "a" / "data.bin", b"romfs")
-    write(game / packs.GAME, b"base game")
-    write(game / packs.RENDERER, b"base renderer")
-    write(game / "cache" / "longshot_programs.bin", b"programs")
-    write(game / "cache" / "longshot_vk_pipelines.bin", b"pipelines")
-    packs.write_base(str(base_dir), {"commit": "c" * 40, "work": str(base_dir / "work"), "game": str(game), "romfs": "r",
-                                     "exefs": "e"})
-    return base_dir, game
+class WindowsCargo(unittest.TestCase):
+    """On Windows a cargo of the checkout builds for tools.lock's llvm-mingw (a rustup Rust there builds for MSVC, which
+    cannot compile the cloth's kernels): its compilers, archiver and linker, and libc++ linked in"""
+
+    def test_the_variables(self):
+        env = packs.windows_cargo_env("R")
+        t = "x86_64_pc_windows_gnullvm"
+        bin_ = os.path.join("R", "tools", "llvm-mingw", "bin")
+        self.assertEqual(env["CARGO_BUILD_TARGET"], "x86_64-pc-windows-gnullvm")
+        self.assertEqual((env["CC_" + t], env["CXX_" + t], env["AR_" + t]),
+                         tuple(os.path.join(bin_, n) for n in ("clang.exe", "clang++.exe", "llvm-ar.exe")))
+        self.assertEqual(env["CXXSTDLIB_" + t], "")
+        flags = env["CARGO_TARGET_%s_RUSTFLAGS" % t.upper()]
+        for flag in ("link-arg=-l:libc++.a", "link-arg=-l:libc++abi.a", "target-feature=+crt-static"):
+            self.assertIn("-C " + flag, flags)
+        self.assertEqual(packs.release_dir("T", env), os.path.join("T", "x86_64-pc-windows-gnullvm", "release"))
+        self.assertEqual(packs.release_dir("T", {}), os.path.join("T", "release"))
+
+    def test_only_on_windows(self):
+        with mock.patch.dict(os.environ), mock.patch.object(packs, "install_tools", lambda tree: "R"):
+            for name in ("LONGSHOT_GLSLANG", "SHADERC_LIB_DIR"):
+                os.environ.pop(name, None)
+            for windows in (False, True):
+                with self.subTest(windows=windows), mock.patch.object(packs.common, "WINDOWS", windows):
+                    env = packs.toolchain_env("tree")
+                    self.assertEqual("CARGO_BUILD_TARGET" in env, windows)
+                    self.assertEqual(env["SHADERC_LIB_DIR"], os.path.join("R", "toolchain", "shaderc", "lib"))
+                    # (set already: they win, are still given, and Windows' llvm-mingw with them)
+                    with mock.patch.dict(os.environ, LONGSHOT_GLSLANG="g", SHADERC_LIB_DIR="s", RUSTFLAGS="-C x"):
+                        env = packs.toolchain_env("tree")
+                        self.assertEqual((env["LONGSHOT_GLSLANG"], env["SHADERC_LIB_DIR"]), ("g", "s"))
+                        self.assertEqual("CARGO_BUILD_TARGET" in env, windows)
+                        self.assertEqual("RUSTFLAGS" in packs.cargo_env("tree"), not windows)
 
 
-def test_renderer_build_jobs():
-    """A pack of the renderer alone in the job queue compiles several files at once: nx2/build.py run by itself compiles one at a
-    time, so the command carries --jobs: LONGSHOT_JOBS when it is set, as the game's build takes it, else the CPU threads shared
-    among the job queue's slots of its kind. Outside the queue with LONGSHOT_JOBS unset (the Test Farm) it has no --jobs, as
-    before"""
-    cmd = packs.renderer_build_cmd
-    q = {"LONGSHOT_JOB_MODE": "build"}
-    check("the renderer is built alone by build.py", cmd(q, 16)[1:4] == ["-I", "nx2/build.py", "--standalone"])
-    check("outside the queue, LONGSHOT_JOBS unset: no --jobs", cmd({}, 16)[1:] == ["-I", "nx2/build.py", "--standalone"])
-    check("...nor with it empty", "--jobs" not in cmd({"LONGSHOT_JOBS": ""}, 16))
-    check("outside the queue, LONGSHOT_JOBS is the compilers at once", cmd({"LONGSHOT_JOBS": "14"}, 16)[-2:] == ["--jobs", "14"])
-    check("...and 0 is automatic", cmd({"LONGSHOT_JOBS": "0"}, 16)[-2:] == ["--jobs", "4"])
-    check("LONGSHOT_JOBS is the compilers at once", cmd(dict(q, LONGSHOT_JOBS="14"), 16)[-2:] == ["--jobs", "14"])
-    check("in the queue, unset: one for every four threads", cmd(q, 16)[-2:] == ["--jobs", "4"])
-    check("a pack in one of two build slots: half the threads", cmd(q, 24, slots=2)[-2:] == ["--jobs", "12"])
-    check("LONGSHOT_JOBS over the slots", cmd(dict(q, LONGSHOT_JOBS="5"), 24, slots=2)[-2:] == ["--jobs", "5"])
-    from unittest import mock
-    with mock.patch.object(common, "read_config", lambda name: {}):   # (not this PC's job_queue.json)
-        check("outside the queue: four", packs.queue_slots({}) == 4)
-        check("a build job: the build slots", packs.queue_slots({"LONGSHOT_JOB_MODE": "build"}) ==
-              int(packs.jobqueue.DEFAULTS["LONGSHOT_QUEUE_BUILD_SLOTS"]))
-        check("...as the queue's settings say",
-              packs.queue_slots({"LONGSHOT_JOB_MODE": "build", "LONGSHOT_QUEUE_BUILD_SLOTS": "3"}) == 3)
-        check("a light job: the light slots", packs.queue_slots({"LONGSHOT_JOB_MODE": "light", "LONGSHOT_QUEUE_LIGHT_SLOTS": "6"}) == 6)
-        check("a GPU job: four", packs.queue_slots({"LONGSHOT_JOB_MODE": "shared"}) == 4)
-    check("0 and empty are automatic too", cmd(dict(q, LONGSHOT_JOBS="0"), 24)[-2:] == ["--jobs", "6"]
-          and cmd(dict(q, LONGSHOT_JOBS=""), 8)[-2:] == ["--jobs", "2"])
-    check("never none", cmd(q, 1)[-2:] == ["--jobs", "1"] and cmd(q, 3)[-2:] == ["--jobs", "1"])
-    for bad in ("many", "-2", "1.5"):
-        try:
-            cmd({"LONGSHOT_JOBS": bad}, 16)
-        except SystemExit as e:
-            check("a LONGSHOT_JOBS that is no count is named", "LONGSHOT_JOBS" in str(e))
-        else:
-            check("LONGSHOT_JOBS=%s is refused" % bad, False)
+@unittest.skipIf(os.name == "nt", "the fake longshot-builder is a shell script")
+class Builder(unittest.TestCase):
+    """`dev.py builder [--tree T] -- ARGS` and the compile of a checkout's longshot-builder"""
 
+    def setUp(self):
+        t = tempfile.TemporaryDirectory(prefix="dev-builder-")
+        self.addCleanup(t.cleanup)
+        self.d = Path(t.name)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("LONGSHOT_")}
+        env["LONGSHOT_DEV_HOME"] = str(self.d / "home")
+        env.update(LONGSHOT_GLSLANG="glslang", SHADERC_LIB_DIR="shaderc")
+        e = mock.patch.dict(os.environ, env, clear=True)
+        e.start()
+        self.addCleanup(e.stop)
 
-def test_outputs_before_prepare(d):
-    """The base's outputs are what make_game.py made, recorded before the preparation: a file the preparation writes beside the
-    game (here one no list names) is never an output, so no pack can delete it; the preparation gets the Compile shaders level"""
-    calls = []
+    def run_builder(self, *args):
+        """dev.py builder --tree d -- args, the queue and the build environment stood in for: (exit status, the command,
+        how it ran, its environment)"""
+        ran = []
+        program = self.d / "longshot-builder"
+        program.write_text('#!/bin/sh\nexit 0\n')
+        program.chmod(0o755)
+        os.environ["LONGSHOT_BUILD"] = str(program)
 
-    def fake_make_game(tree, b, work, game, env):
-        calls.append(("make_game", env.get("LONGSHOT_NO_PREPARE")))
-        for m in packs.MODULES:
-            write(Path(game) / m[0], b"built")
-            if m[1]:
-                write(Path(work) / "sa" / "build" / m[1], b"map")
-        write(Path(game) / "longshot_shaders.bin", b"seed")
+        def job(name, cmd, environ, cwd, desc):
+            ran.append((cmd, "job", environ))
+            return 0
 
-    def fake_run(argv, **kw):
-        calls.append(("prepare", list(argv[1:])))
-        game = Path(kw["cwd"])
-        write(game / "cache" / "longshot_vk_pipelines.stamp", b"stamp")
-        write(game / "cache" / "longshot_pipelines.bin.predicted_keys", b"keys")
-        write(game / "longshot_some_future_cache.dat", b"a file a later renderer writes")
-        return packs.subprocess.CompletedProcess(argv, 0)
-    saved = packs.make_game, packs.changed_files, packs.head, packs.subprocess.run
-    packs.make_game, packs.changed_files, packs.head = fake_make_game, (lambda tree, commit: set()), (lambda tree, *a: "c" * 40)
-    packs.subprocess.run = fake_run
-    try:
-        packs_main(["base", str(d / "b"), "--romfs", "r", "--exefs", "e", "--tree", str(ROOT)])
-    finally:
-        packs.make_game, packs.changed_files, packs.head, packs.subprocess.run = saved
-    outputs = json.loads((d / "b" / "base.json").read_text())["outputs"]
-    check("make_game.py builds without preparing (%s)" % calls, calls and calls[0] == ("make_game", "1"))
-    if not packs.CROSS:
-        prep = [c for c in calls if c[0] == "prepare"]
-        check("the preparation runs once, after the build, with the Compile shaders level (%s)" % prep,
-              len(prep) == 1 and prep[0][1][:1] == ["--prepare-shaders"] and "--compile-shaders" in prep[0][1])
-        check("what the preparation wrote is not an output (%s)" % outputs,
-              not {"cache/longshot_vk_pipelines.stamp", "cache/longshot_pipelines.bin.predicted_keys", "longshot_some_future_cache.dat"}
-              & set(outputs))
-    check("what make_game.py made is (%s)" % outputs, "longshot_shaders.bin" in outputs)
+        def call(cmd, cwd=None, env=None):
+            ran.append((cmd, "here", env))
+            return subprocess.CompletedProcess(cmd, 0)
+        with mock.patch.object(packs, "build_job", job), mock.patch.object(packs, "gen_shaders", lambda tree: None), \
+                mock.patch.object(build.subprocess, "run", call), \
+                mock.patch.object(build, "environment", lambda quiet=False, tree=None: dict(os.environ, BUILD_ENV="1")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            rc = dev.main(["builder", "--tree", str(self.d), "--"] + list(args))
+        return (rc,) + ran[-1]
 
+    def test_a_build_gets_the_tree_the_store_and_its_work_folder(self):
+        rc, cmd, how, env = self.run_builder("build", "--game", "g.nup", "--out", "o")
+        self.assertEqual((rc, how), (0, "job"))
+        self.assertEqual(cmd[1:3], ["dev", "build"])
+        self.assertEqual(cmd[cmd.index("--root") + 1], str(self.d))
+        self.assertEqual(cmd[cmd.index("--store") + 1], packs.store())
+        self.assertEqual(cmd[cmd.index("--work") + 1], common.work_dir(str(self.d)))
+        self.assertEqual(cmd[cmd.index("--output") + 1], "text")
+        self.assertEqual(env.get("BUILD_ENV"), "1")
+        _, cmd, _, _ = self.run_builder("compile", "--work", "mine")
+        self.assertEqual(cmd[cmd.index("--work") + 1], "mine")
+        self.assertEqual(cmd.count("--work"), 1)
 
-def test_prepare_outcomes(d):
-    """A base whose preparation fails (exit 3: no usable Vulkan) is kept, base.json written with the reason, as make_game.py's
-    own preparation leaves the work to the first start; LONGSHOT_NO_PREPARE skips it by value (0 still prepares)"""
-    if packs.CROSS:
-        return
+    def test_a_runtime_that_builds_is_a_build(self):
+        _, cmd, how, _ = self.run_builder("runtime", "rt", "--base", "b", "--game", "g", "--work", "w")
+        self.assertEqual((how, cmd[1:4]), ("job", ["dev", "runtime", "rt"]))
+        self.assertIn("--root", cmd)
+        _, cmd, how, _ = self.run_builder("runtime", "rt", "--base", "b")   # (a copy: no tree, no work folder)
+        self.assertEqual(how, "here")
+        self.assertNotIn("--root", cmd)
+        self.assertNotIn("--work", cmd)
 
-    def fake_make_game(tree, b, work, game, env):
-        for m in packs.MODULES:
-            write(Path(game) / m[0], b"built")
-            if m[1]:
-                write(Path(work) / "sa" / "build" / m[1], b"map")
-    for name, env, code, prepares, why in (("vulkan", None, 3, True, "no usable Vulkan here"),
-                                           ("oserror", None, OSError("cannot start"), True, "cannot start"),
-                                           ("skip", "1", 0, False, "LONGSHOT_NO_PREPARE is set"),
-                                           ("zero", "0", 0, True, None)):
-        calls = []
+    def test_other_commands_get_the_dev_cache(self):
+        """A command that is no build (stamps, check, prepare...) runs here with the development folder's builder-cache/,
+        never the player's cache"""
+        rc, cmd, how, env = self.run_builder("stamps")
+        self.assertEqual((rc, how, cmd[1:3]), (0, "here", ["dev", "stamps"]))
+        self.assertEqual(env["LONGSHOT_CACHE"], common.dev_path("builder-cache"))
+        self.assertNotIn("BUILD_ENV", env)
+        _, cmd, _, _ = self.run_builder("check", "--game", "g")
+        self.assertEqual(cmd[1:3], ["check", "--game"])
+        self.assertEqual(build.builder_args(["build", "--profile", "p"]), ["build", "--profile", "p"])
 
-        def fake_run(argv, **kw):
-            calls.append(argv)
-            if isinstance(code, OSError):   # (the game could not start)
-                raise code
-            if kw.get("check") and code:   # (as subprocess.run does)
-                raise packs.subprocess.CalledProcessError(code, argv)
-            return packs.subprocess.CompletedProcess(argv, code)
-        saved = packs.make_game, packs.changed_files, packs.head, packs.subprocess.run, os.environ.get("LONGSHOT_NO_PREPARE")
-        packs.make_game, packs.changed_files, packs.head = fake_make_game, (lambda tree, commit: set()), (lambda tree, *a: "c" * 40)
-        packs.subprocess.run = fake_run
-        if env is None:
-            os.environ.pop("LONGSHOT_NO_PREPARE", None)
-        else:
-            os.environ["LONGSHOT_NO_PREPARE"] = env
-        try:
-            packs_main(["base", str(d / name), "--romfs", "r", "--exefs", "e", "--tree", str(ROOT)])
-        except (packs.subprocess.CalledProcessError, OSError):
+    def test_no_arguments(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            dev.main(["builder"])
+
+    def test_lock_not_held_across_the_queue(self):
+        """packs.builder never holds the cargo target's lock while it waits for a queue slot: a running job that builds
+        longshot-builder itself (inside the job: directly, under that lock) would wait for the lock while this waited for
+        that job's slot. Queued, the job it asks for takes the lock itself (`dev.py packs builder`); run directly, the
+        compile holds it"""
+        tree, keep = self.d, self.d / "keep" / "longshot-builder"
+        lock = packs.builder_target(str(tree)) + ".lock"
+        (tree / "builder").mkdir()
+        asked = []
+
+        def fake_run(name, mode, cmd, environ=None, cwd=None, desc=None, **kw):
+            try:
+                with common.Lock(lock, wait=False):
+                    held = False
+            except BlockingIOError:
+                held = True
+            asked.append((name, mode, cmd, held))
+            return 0
+
+        cargo = self.d / "cargo.py"
+        cargo.write_text(
+            "import fcntl, os, sys\n"
+            "f = open(%r, 'a+')\n"
+            "try:\n    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB); held = 'free'\n"
+            "except OSError:\n    held = 'held'\n"
+            "out = os.path.join(os.environ['CARGO_TARGET_DIR'], 'release')\n"
+            "os.makedirs(out, exist_ok=True)\n"
+            "open(os.path.join(out, 'longshot-builder'), 'w').write(held)\n" % lock, encoding="utf-8")
+        sh = self.d / "cargo"
+        sh.write_text("#!/bin/sh\nexec %s %s \"$@\"\n" % (sys.executable, cargo), encoding="utf-8")
+        sh.chmod(0o755)
+        os.environ["LONGSHOT_CARGO"] = str(sh)
+        g = mock.patch.object(packs, "gen_shaders", lambda tree: None)
+        g.start()
+        self.addCleanup(g.stop)
+        with mock.patch.object(packs, "why_direct", lambda environ: None), mock.patch.object(jobqueue, "run", fake_run):
+            self.assertEqual(packs.builder(str(tree), str(keep)), str(keep))
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(asked[0][1], "build")
+        self.assertFalse(asked[0][3], "the lock is not held while the job waits for its slot")
+        self.assertEqual(asked[0][2][3:], ["packs", "builder", "--tree", str(tree), "--keep", str(keep)])
+        with mock.patch.object(packs, "why_direct", lambda environ: "inside a job"), \
+                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            packs.builder(str(tree), str(keep))
+        self.assertEqual(keep.read_text(), "held", "run directly, the compile holds the lock")
+        self.assertFalse(os.path.exists(str(keep) + ".new"))
+        with common.Lock(lock, wait=False):
             pass
-        finally:
-            packs.make_game, packs.changed_files, packs.head, packs.subprocess.run = saved[:4]
-            if saved[4] is None:
-                os.environ.pop("LONGSHOT_NO_PREPARE", None)
-            else:
-                os.environ["LONGSHOT_NO_PREPARE"] = saved[4]
-        bj = d / name / "base.json"
-        check("%s: the base is kept (base.json written)" % name, bj.exists())
-        b = json.loads(bj.read_text()) if bj.exists() else {}
-        check("%s: the preparation %s (%d runs)" % (name, "runs" if prepares else "is skipped", len(calls)), (len(calls) == 1) == prepares)
-        check("%s: base.json says why it was not prepared (%r)" % (name, b.get("not_prepared")), b.get("not_prepared") == why)
+
+    def test_target_per_checkout(self):
+        """Each checkout compiles longshot-builder in a target folder of its own (a shared one gives stale greens: cargo
+        keys a path crate by its place in its workspace), and the same checkout always in the same one"""
+        a, b = packs.builder_target(str(self.d / "a" / "Longshot")), packs.builder_target(str(self.d / "b" / "Longshot"))
+        self.assertNotEqual(a, b)
+        self.assertEqual(a, packs.builder_target(str(self.d / "a" / "Longshot") + os.sep))
+        self.assertEqual(os.path.dirname(a), common.dev_path("cargo"))
+        self.assertEqual(packs.rust_cache_env({"LONGSHOT_SCCACHE": "0"}), {})
+        self.assertEqual(packs.rust_cache_env({"RUSTC_WRAPPER": "x"}), {})
+        env = packs.rust_cache_env({"LONGSHOT_SCCACHE": "/opt/sccache"})
+        self.assertEqual((env["RUSTC_WRAPPER"], env["CARGO_INCREMENTAL"]), ("/opt/sccache", "0"))
+        self.assertNotIn("CARGO_TARGET_DIR", env)
 
 
-def test_seed(d):
-    """--seed copies every cache the seed folder's cache/ holds, the play files too (recent pipelines can live only there),
-    and nothing else"""
-    seed = d / "seed"
-    for name, data in (("longshot_vk_pipelines.bin", b"p"), ("longshot_vk_pipelines_play_4.bin", b"play"),
-                       ("longshot_vk_pipelines.stamp", b"stamp"), ("longshot_log.txt", b"not a cache")):
-        write(seed / "cache" / name, data)
-    for name, data in (("longshot_programs.bin", b"loose beside the game: not a cache of this layout"), ("image.bin", b"game")):
-        write(seed / name, data)
-
-    def fake_make_game(tree, b, work, game, env):
-        for m in packs.MODULES:
-            write(Path(game) / m[0], b"built")
-            if m[1]:
-                write(Path(work) / "sa" / "build" / m[1], b"map")
-    saved = packs.make_game, packs.changed_files, packs.head, packs.subprocess.run
-    packs.make_game, packs.changed_files, packs.head = fake_make_game, (lambda tree, commit: set()), (lambda tree, *a: "c" * 40)
-    packs.subprocess.run = lambda argv, **kw: packs.subprocess.CompletedProcess(argv, 0)
-    try:
-        packs_main(["base", str(d / "b"), "--romfs", "r", "--exefs", "e", "--tree", str(ROOT), "--seed", str(seed)])
-    finally:
-        packs.make_game, packs.changed_files, packs.head, packs.subprocess.run = saved
-    game = d / "b" / "game"
-    for name in ("longshot_vk_pipelines.bin", "longshot_vk_pipelines_play_4.bin", "longshot_vk_pipelines.stamp"):
-        check("the seed's cache/%s is copied into cache/" % name, (game / "cache" / name).exists())
-    for name in ("longshot_programs.bin", "image.bin", "cache/longshot_log.txt"):
-        check("the seed's %s is not" % name, not (game / name).exists())
+STAMP = build.runtime_stamp   # (the real one: Rt's setUp stands one in)
 
 
-def test_warm(d):
-    """warm plays a runtime with no pack, copies back the caches play made or grew and nothing else, and deletes the runtime"""
-    base_dir, game = fake_base(d)
-    play = d / "play.py"
-    play.write_text("import sys, os\n"
-                    "rt = sys.argv[1]\n"
-                    "open(os.path.join(rt, 'cache', 'longshot_programs.bin'), 'ab').write(b' and more')\n"
-                    "open(os.path.join(rt, 'cache', 'longshot_vk_pipelines_play_1.bin'), 'wb').write(b'played')\n"
-                    "os.makedirs(os.path.join(rt, 'logs'), exist_ok=True)\n"
-                    "open(os.path.join(rt, 'logs', 'longshot_log.txt'), 'w').write('a log')\n"
-                    "open(os.path.join(rt, 'cache', 'longshot_log.txt'), 'w').write('not a cache either')\n"
-                    "open(os.path.join(rt, %r), 'wb').write(b'not a cache')\n" % packs.GAME)
-    cmd = '"%s" -I "%s" "{runtime}"' % (sys.executable.replace("\\", "/"), str(play).replace("\\", "/"))
-    packs_main(["warm", str(base_dir), "--run", cmd])
-    check("a grown cache comes back", (game / "cache" / "longshot_programs.bin").read_bytes() == b"programs and more")
-    check("a new play file comes back", (game / "cache" / "longshot_vk_pipelines_play_1.bin").read_bytes() == b"played")
-    check("an unchanged cache stays", (game / "cache" / "longshot_vk_pipelines.bin").read_bytes() == b"pipelines")
-    check("a log is not a cache", not (game / "logs").exists() and not (game / "cache" / "longshot_log.txt").exists())
-    check("a module is never copied back", (game / packs.GAME).read_bytes() == b"base game")
-    check("the warm-up's runtime is gone", not (base_dir / "warm-runtime").exists())
-    b = json.loads((base_dir / "base.json").read_text())
-    check("base.json records the warm-up (%s)" % b.get("warmed"),
-          b.get("warmed", {}).get("files") == ["longshot_programs.bin", "longshot_vk_pipelines_play_1.bin"])
-    check("the busy marker is gone after the job", not (base_dir / packs.BUSY).exists())
-    packs_main(["rt", str(base_dir), str(base_dir / "warm-runtime")])
-    packs_main(["warm", str(base_dir), "--run", cmd])
-    check("a runtime made beforehand by rt is warmed and deleted", not (base_dir / "warm-runtime").exists())
-    packs_main(["rt", str(base_dir), str(base_dir / "warm-runtime")])
-    p = base_dir / "packs" / "x"
-    write(p / packs.GAME, b"pack game")
-    (p / "pack.json").write_text(json.dumps({"base": "c" * 40, "files": {packs.GAME: "h"}, "generated": [], "deleted": [],
-                                            "prepare": False}))
-    (base_dir / "warm-runtime" / "dev_packs.json").write_text(json.dumps({"base": "c" * 40, "packs": ["x"]}))
-    refused("warming a runtime with a pack in it", ["warm", str(base_dir), "--run", cmd], "not this base's runtime with no pack")
-    shutil.rmtree(base_dir / "warm-runtime")
-    # (a cache in the runtime that is a link to a file outside it is never followed: its bytes stay out of the base)
-    outside = d / "outside.bin"
-    outside.write_bytes(b"not a cache of this runtime")
-    packs_main(["rt", str(base_dir), str(base_dir / "warm-runtime")])
-    lnk = base_dir / "warm-runtime" / "cache" / "longshot_vk_pipelines_play_7.bin"
-    try:
-        os.symlink(outside, lnk)
-    except OSError:
-        lnk = None
-    if lnk is None:
-        print("  skipped: a file link in the warm-up's runtime (this account cannot make one)")
-        shutil.rmtree(base_dir / "warm-runtime")
-    else:
-        packs_main(["warm", str(base_dir), "--run", '"%s" -c "pass"' % sys.executable.replace("\\", "/")])
-        check("a linked cache file is not copied back", not (game / "cache" / "longshot_vk_pipelines_play_7.bin").exists())
+class Rt(unittest.TestCase):
+    """`dev.py rt`: this checkout built over the nearest base, in its own work folder, through the queue"""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory(prefix="dev-rt-")
+        self.addCleanup(t.cleanup)
+        self.d = Path(t.name)
+        self.base = self.d / "bases" / "c0ffee"
+        (self.base / "work" / "rust-target").mkdir(parents=True)
+        (self.base / "work" / "lift.bin").write_text("lift")
+        self.b = {"commit": "c" * 40, "game": str(self.base / "game"), "work": str(self.base / "work"),
+                  "game_source": "/g/G.nup", "upscalers": ["dlss"], "licenses": []}
+        self.work = self.d / "work" / "me"
+        self.rc = 0
+        e = mock.patch.dict(os.environ, {k: v for k, v in os.environ.items() if k != "LONGSHOT_BUILD"}, clear=True)
+        e.start()   # (the builder this PC names, as a job's LONGSHOT_BUILD: not this test's)
+        self.addCleanup(e.stop)
+        for name, value in (("base_for", str(self.base)), ("distance", 3), ("own_dir", str(self.d / "build-linux")),
+                            ("pack_name", "me"), ("environment", {})):
+            p = mock.patch.object(build, name, (lambda v: lambda *a, **k: v)(value))
+            p.start()
+            self.addCleanup(p.stop)
+        for p in (mock.patch.object(packs, "read_base", lambda d: self.b), mock.patch.object(build, "not_on_ram"),
+                  mock.patch.object(build, "runtime_stamp", lambda empty, d, b: "stamp-%s" % empty),
+                  mock.patch.object(common, "work_dir", lambda tree: str(self.work))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def rt(self, empty=False):
+        """build.cmd_rt with the queue stood in for: its jobs, each (name, mode, command, environment, base lock held)"""
+        ran, held = [], []
+
+        @contextlib.contextmanager
+        def lock(d):
+            held.append(d)
+            yield
+            held.remove(d)
+
+        def run(name, mode, cmd, environ=None, cwd=None):
+            ran.append((name, mode, cmd, environ, list(held)))
+            os.makedirs(os.path.join(build.own_dir(), "rt-" + ("base" if empty else "me")), exist_ok=True)
+            return self.rc
+        with mock.patch.object(build.jobqueue, "run", run), mock.patch.object(packs, "builder", lambda tree, keep: keep), \
+                mock.patch.object(build, "base_lock", lock), contextlib.redirect_stdout(io.StringIO()):
+            build.cmd_rt(mock.Mock(empty=empty, re=False))   # (a Mock's own attribute is truthy: --re named, not given)
+        return ran
+
+    def test_rt_builds_over_the_base(self):
+        (name, mode, cmd, _, held), (pname, pmode, pcmd, _, pheld) = self.rt()
+        rt = self.d / "build-linux" / "rt-me"
+        self.assertEqual((name, mode), ("rt-me", "build"))
+        i = cmd.index("--")
+        self.assertEqual(cmd[i - 1:i + 4], ["builder", "--", "dev", "runtime", str(rt)])
+        for k, v in (("--base", self.b["game"]), ("--work", str(self.work)), ("--game", "/g/G.nup"), ("--upscaler", "dlss"),
+                     ("--language", "en-US")):
+            self.assertEqual(cmd[cmd.index(k) + 1], v, k)
+        self.assertIn("--no-prepare-shaders", cmd)
+        # (the preparation, a job of its own in shared mode: the GPU's)
+        self.assertEqual((pname, pmode), ("rt-prepare-me", "shared"))
+        self.assertEqual(pcmd[pcmd.index("--") + 1:], ["dev", "runtime", str(rt), "--prepare-only", "--base", self.b["game"]])
+        self.assertEqual((held, pheld), ([str(self.base)], [str(self.base)]), "both under the base's lock")
+        self.assertEqual((self.work / "lift.bin").read_text(), "lift", "the work folder seeded from the base's")
+        self.assertFalse((self.work / "rust-target").exists())
+        made = json.loads((rt / "dev_packs.json").read_text())
+        self.assertEqual(made, {"base": "c" * 40, "packs": ["me"], "head": "stamp-False",
+                                "builder": str(self.d / "build-linux" / packs.BUILDER_NAME)})
+
+    def test_rt_empty_is_a_copy(self):
+        (name, mode, cmd, env, held), = self.rt(empty=True)
+        self.assertEqual((name, mode, held), ("rt-base", "shared", [str(self.base)]))
+        self.assertEqual(cmd[-4:], ["packs", "rt", str(self.base), str(self.d / "build-linux" / "rt-base")])
+        # (copied and started by this checkout's builder, compiled before the job: never in its shared GPU slot)
+        self.assertEqual(env["LONGSHOT_BUILD"], str(self.d / "build-linux" / packs.BUILDER_NAME))
+        made = json.loads((self.d / "build-linux" / "rt-base" / "dev_packs.json").read_text())
+        self.assertEqual((made["head"], made["packs"]), ("stamp-True", []))
+
+    def test_current(self):
+        """A runtime is current when its dev_packs.json names the nearest base and the stamp of what it would be made from"""
+        self.rt()
+        self.assertTrue(build.runtime_current(False))
+        self.b["commit"] = "d" * 40
+        self.assertFalse(build.runtime_current(False), "another base")
+        self.assertFalse(build.runtime_current(True), "never made")
+
+    def test_stamp(self):
+        """runtime_stamp: another commit, another byte of a changed file a build reads or another build switch is another
+        stamp; a changed document is not; rt-base's follows its base.json (a warm-up writes it)"""
+        tree = self.d / "tree"
+        (tree / "host").mkdir(parents=True)
+        (tree / "host" / "a.c").write_text("one")
+        (tree / "docs").mkdir()
+        (tree / "docs" / "x.md").write_text("doc")
+        commit = ["c1"]
+        with mock.patch.object(build, "runtime_stamp", STAMP), mock.patch.object(build, "ROOT", str(tree)), \
+                mock.patch.object(build.vcs, "commit", lambda t: (commit[0], "@")), \
+                mock.patch.object(build.vcs, "changed_files", lambda t, c: {"host/a.c", "docs/x.md"}), \
+                mock.patch.object(build, "config", return_value={}), mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("RX_VK_PGO", None)
+            first = build.runtime_stamp(False, str(self.base), self.b)
+            self.assertEqual(build.runtime_stamp(False, str(self.base), self.b), first)
+            (tree / "docs" / "x.md").write_text("another doc")
+            self.assertEqual(build.runtime_stamp(False, str(self.base), self.b), first)
+            (tree / "host" / "a.c").write_text("two")
+            second = build.runtime_stamp(False, str(self.base), self.b)
+            self.assertNotEqual(second, first)
+            os.environ["RX_VK_PGO"] = "count"
+            self.assertNotEqual(build.runtime_stamp(False, str(self.base), self.b), second)
+            del os.environ["RX_VK_PGO"]
+            commit[0] = "c2"
+            self.assertNotEqual(build.runtime_stamp(False, str(self.base), self.b), second)
+            (self.base / "base.json").write_text("{}")
+            base = build.runtime_stamp(True, str(self.base), self.b)
+            (self.base / "base.json").write_text('{"warmed": 1}')
+            self.assertNotEqual(build.runtime_stamp(True, str(self.base), self.b), base)
+
+    def test_rt_refused_says_what_to_do(self):
+        """A runtime there before that the builder refuses (an older dev.py's) is never deleted: the failure says so"""
+        self.rt()
+        self.rc = 1
+        with self.assertRaises(SystemExit) as e:
+            self.rt()
+        self.assertIn("delete it", str(e.exception))
+        self.assertTrue((self.d / "build-linux" / "rt-me" / "dev_packs.json").is_file())
+
+    def test_default_runtime(self):
+        own = self.d / "build-linux"
+        self.assertEqual(build.default_runtime(), str(own / "rt-me"))
+        (own / "rt-base").mkdir(parents=True)
+        self.assertEqual(build.default_runtime(), str(own / "rt-base"))
+        (own / "rt-me").mkdir()
+        self.assertEqual(build.default_runtime(), str(own / "rt-me"))
 
 
-def test_busy(d):
-    """A second job on a busy base is refused, and the other job's marker is left alone"""
-    base_dir, game = fake_base(d)
-    (base_dir / packs.BUSY).write_text("1234 pack 2026-11-12T12:00:00Z")
-    refused("a runtime while the base is busy", ["rt", str(base_dir), str(d / "rt-x")], "busy")
-    refused("a warm-up while the base is busy", ["warm", str(base_dir), "--run", "x"], "busy")
-    check("nothing made", not (d / "rt-x").exists() and not (base_dir / "warm-runtime").exists())
-    check("the other job's marker is untouched", (base_dir / packs.BUSY).read_text() == "1234 pack 2026-11-12T12:00:00Z")
+class Files(unittest.TestCase):
+    def test_clone_and_copy_tree(self):
+        """common.clone: the same bytes, times and mode, and a write to the copy leaves the original; copy_tree: links kept
+        as links, the top-level names skipped left out"""
+        with tempfile.TemporaryDirectory(prefix="dev-clone-") as d:
+            src = Path(d, "src")
+            (src / "rust-target").mkdir(parents=True)
+            (src / "build" / "rust-target").mkdir(parents=True)
+            (src / "build" / "a.o").write_text("object")
+            os.utime(src / "build" / "a.o", (1000, 1000))
+            if os.name != "nt":
+                os.symlink("a.o", src / "build" / "link.o")
+            out = Path(d, "out")
+            common.copy_tree(str(src), str(out), skip=common.RUST_TARGET)
+            self.assertFalse((out / "rust-target").exists())
+            self.assertTrue((out / "build" / "rust-target").is_dir())
+            self.assertEqual(os.path.getmtime(out / "build" / "a.o"), 1000)
+            if os.name != "nt":
+                self.assertEqual(os.readlink(out / "build" / "link.o"), "a.o")
+            (out / "build" / "a.o").write_text("changed")
+            self.assertEqual((src / "build" / "a.o").read_text(), "object")
 
-
-def test_busy_folders_above_hidden(d):
-    """The Beanstalk agent's Windows sandbox may open the base's folder but not see the folders above it (they look missing,
-    and making one is refused): taking and leaving the busy marker, and making a folder inside, still work"""
-    base = (d / "granted" / "base").resolve()
-    base.mkdir(parents=True)
-    real_exists, real_isdir, real_mkdir = os.path.exists, os.path.isdir, os.mkdir
-
-    def inside(p):
-        p = os.path.abspath(p)
-        return p == str(base) or p.startswith(str(base) + os.sep)
-
-    def exists(p):
-        return real_exists(p) if inside(p) else False
-
-    def isdir(p):
-        return real_isdir(p) if inside(p) else False
-
-    def mkdir(p, *args, **kwargs):
-        if not inside(p):
-            raise PermissionError(13, "Access is denied", p)
-        return real_mkdir(p, *args, **kwargs)
-
-    os.path.exists, os.path.isdir, os.mkdir = exists, isdir, mkdir
-    try:
-        with packs.Busy(str(base), "pack"):
-            check("the marker is taken", real_exists(base / packs.BUSY))
-        common.ensure_dir(str(base))
-        common.ensure_dir(str(base / "new"))
-    finally:
-        os.path.exists, os.path.isdir, os.mkdir = real_exists, real_isdir, real_mkdir
-    check("and left", not (base / packs.BUSY).exists())
-    check("a folder inside is still made", (base / "new").is_dir())
-
-
-def main():
-    test_route()
-    test_not_built()
-    test_renderer_files_the_game_reads()
-    test_stamped_objects_match_build()
-    test_caches_named_in_renderer()
-    test_inputs_beside_the_objects()
-    test_renderer_untouched()
-    test_renderer_build_jobs()
-    with tempfile.TemporaryDirectory(prefix="longshot-dev-packs-") as d:
-        d = Path(d)
-        for name, t in (("mc", test_module_changed), ("pf", test_pack_folders), ("rt", test_generated_and_runtime),
-                        ("guard", test_guards), ("inside", test_resolves_inside), ("outputs", test_outputs_before_prepare), ("prepare", test_prepare_outcomes), ("seed", test_seed), ("warm", test_warm), ("busy", test_busy), ("hidden", test_busy_folders_above_hidden),
-                        ("stamp", test_stamp_matches_build), ("clone", test_clone),
-                        ("refresh", test_rt_refresh), ("in-place", test_romfs_in_place)):
-            (d / name).mkdir()
-            t(d / name)
-    print("test_dev_packs: ok")
+    def test_runtime_program(self):
+        """A runtime's program by the name its record lists (an older one's, before longshot-game, too), else the one there"""
+        import longshot_bridge as b
+        with tempfile.TemporaryDirectory(prefix="dev-program-") as d:
+            g = Path(d, "old")
+            g.mkdir()
+            (g / "longshot_build.json").write_text(json.dumps({"files": {b.OLD_GAME_EXE: {}, "longshot_vk.so": {}}}))
+            (g / b.GAME_EXE).write_text("")
+            (g / b.OLD_GAME_EXE).write_text("")
+            self.assertEqual(b.game_exe(str(g)), os.path.join(str(g), b.OLD_GAME_EXE))
+            g = Path(d, "bare")
+            g.mkdir()
+            (g / b.OLD_GAME_EXE).write_text("")
+            self.assertEqual(b.game_exe(str(g)), os.path.join(str(g), b.OLD_GAME_EXE))
+            (g / b.GAME_EXE).write_text("")
+            self.assertEqual(b.game_exe(str(g)), os.path.join(str(g), b.GAME_EXE))
 
 
 if __name__ == "__main__":
-    main()
+    unittest.main()

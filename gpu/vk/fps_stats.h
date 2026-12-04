@@ -11,7 +11,7 @@
 
 namespace mkwvk::fps_stats {
 
-/// The FPS counter row (opts.show_fps, saved as fps_counter=): an options file from before the levels has 0 Off or 1 On,
+/// The FPS counter row (the fps-counter mod's fps_counter setting; LsFrameStats.detail): an options file from before the levels has 0 Off or 1 On,
 /// and 1 is the counter as it was, the number alone. Dev: the Breakdown and the renderer's own numbers under it (dev_line)
 enum Level { kOff, kFps, kFrameTime, kGraph, kBreakdown, kDev, kLevels };
 inline int level_of(int saved) { return std::clamp(saved, (int)kOff, (int)kLevels - 1); }
@@ -62,24 +62,24 @@ inline int rate_line(char* b, size_t n, int64_t bytes, double seconds) {
     return snprintf(b, n, "%.1f MB/s", std::max<int64_t>(bytes, 0) / (1024.0 * 1024.0) / seconds);
 }
 
-/// The FPS counter position row (opts.fps_corner): bit 0 the left side, bit 1 the bottom
+/// The FPS counter position row (the fps-counter mod's fps_counter_position): bit 0 the left side, bit 1 the bottom
 inline const char* corner_name(int v) {
     static const char* const t[] = {"Top right", "Top left", "Bottom right", "Bottom left"};
     return t[std::clamp(v, 0, 3)];
 }
 
 /// Where a frame's time went, on the thread that presents (the parts add up to the frame's time): the game's code (what
-/// is left), the renderer's recording and submitting, waits for the GPU (a recording slot, OoT's own poll for its frame's
+/// is left), the renderer's recording and submitting, waits for the GPU (a recording slot, the game's own poll for its frame's
 /// GPU work), and the wait for the frame's turn (the frame pacing, the game's own sleeps, vsync). (longshot) And the game's
-/// waits for its fences, on any of its threads (OoT's main thread makes most): for work the renderer had not recorded yet
+/// waits for its fences, on any of its threads (the game's main thread makes most): for work the renderer had not recorded yet
 /// (kWaitRender), or had and the GPU had not run yet (kWaitGpu). On another thread they are carved out of the game's part:
 /// the presenting thread waited for that thread meanwhile. kWaitRender also takes the present's wait for room (the render
 /// thread a frame behind). kWaitMain: with the render thread, the present's wait for the main thread's signal that the frame
 /// is written (the game's own time, until then in the renderer's part)
 enum Part { kGame, kRender, kGpuWait, kPace, kWaitRender, kWaitGpu, kWaitMain, kParts };
 /// (longshot) The render thread's frame (threaded rendering): its recording and submitting (what is left), its waits for the
-/// parallel replay's workers, for the GPU (a recording slot), and for work (idle). Over the same present-to-present span
-enum RenderPart { kRtWork, kRtWorkers, kRtGpu, kRtIdle, kRtParts };
+/// GPU (a recording slot) and for work (idle). Over the same present-to-present span
+enum RenderPart { kRtWork, kRtGpu, kRtIdle, kRtParts };
 
 struct Frame {
     int64_t at_ns = 0;          // (its present)
@@ -201,13 +201,14 @@ void columns(const Ring<N>& r, int64_t now, int64_t window, int count, int* out,
     }
 }
 
-/// The Game frame rate cap row's rate (-1 30, 0 60, then 90, 120, 144, 165, 240; 6 Uncapped: 0, no rate); HOS_FPS_MAX over it
-/// (env_max, 0 when not set: host/nn_vi.c fps_max's rules, 1000 and over is uncapped)
-inline int cap_rate(int fps_cap, int env_max = 0) {
-    if (env_max == 30 || (fps_cap == -1 && env_max <= 0)) return 30;
-    static const int rates[] = {60, 90, 120, 144, 165, 240, 0};
-    if (env_max > 0) return env_max >= 1000 ? 0 : std::max(env_max, 60);
-    return fps_cap >= 0 && fps_cap <= 6 ? rates[fps_cap] : 60;   // (a value this build does not know: 60, as the host)
+/// The Game frame rate cap row's rate (-2 45, -1 30, 0 60, then 90, 120, 144, 165, 240; 6 Uncapped: 0, no rate;
+/// 7 Custom: 30..240; 8..14 divisor presets: 40, 48, 50, 72, 80, 100, 180); HOS_FPS_MAX over it (env_max, 0 when
+/// not set: host/nn_vi.c fps_max's rules, 1000+ is uncapped)
+inline int cap_rate(int fps_cap, int env_max = 0, int custom_fps = 45) {
+    if (env_max > 0) return env_max < 30 ? 60 : env_max >= 1000 ? 0 : env_max;
+    if (fps_cap == 7) return std::clamp(custom_fps, 30, 240);
+    static const int rates[] = {45, 30, 60, 90, 120, 144, 165, 240, 0, 0, 40, 48, 50, 72, 80, 100, 180};
+    return fps_cap >= -2 && fps_cap <= 14 ? rates[fps_cap + 2] : 60;   // (a value this build does not know: 60, as the host)
 }
 /// The frame time the game aims for, in ms: the cap's, or with V-Sync On (FIFO, no frame generation) the display's refresh
 /// when that is slower; 0 when there is none (Uncapped, without V-Sync)

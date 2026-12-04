@@ -437,8 +437,12 @@ impl Loader {
             let key = self.row_key(&self.rows[i]);
             self.start_rows.push((id, key));
         }
-        // (a mod that joined goes above those that load last, as at a start: their files stay theirs)
+        // (a mod that joined goes above those that load last, as at a start: their files stay theirs. The order last
+        // synced and the start's take the same place for it, so the join reads as no reorder of the player's)
         self.rows.sort_by_key(|r| r.loads_last);
+        let last: Vec<&str> = self.rows.iter().filter(|r| r.loads_last).map(|r| r.id.as_str()).collect();
+        self.synced.sort_by_key(|s| last.contains(&s.0.as_str()));
+        self.start_rows.sort_by_key(|s| last.contains(&s.0.as_str()));
         self.tab_dirty = true;
     }
 }

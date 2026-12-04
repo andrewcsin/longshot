@@ -1827,9 +1827,15 @@ impl Loader {
         self.sync_tab();
     }
 
-    /// Whether the copy of `id` the start would take (`pin`ned, else the newest) asks to load last.
+    /// Whether the copy of `id` the start would take asks to load last: of the copies not left out for another
+    /// ([`Loader::copy_left_out`]), the `pin`ned version, else the newest.
     fn asks_last(&self, id: &str, pin: Option<&str>) -> bool {
-        let copies = self.found.iter().filter(|f| f.id == id && !f.system).filter_map(|f| f.manifest.as_deref());
+        let copies = (0..self.found.len())
+            .filter(|&i| {
+                let f = &self.found[i];
+                f.id == id && !f.system && f.ok() && !self.copy_left_out(i)
+            })
+            .filter_map(|i| self.found[i].manifest.as_deref());
         let pin = pin.and_then(|v| Version::parse(v, false));
         let chosen = copies.filter(|m| pin.is_none_or(|p| m.version == p)).max_by_key(|m| m.version);
         chosen.is_some_and(|m| m.loads_last)

@@ -238,10 +238,13 @@ pub fn exefs_mods(profile: Option<&Path>, store: Option<&Path>, log: &mut dyn Fn
     out
 }
 
-/// The mods that ask to load last (`mod.toml`'s `"order": "last"`) moved behind the others, each group keeping its
-/// order: where two patches write the same byte the later mod wins, as the game orders their files.
-pub fn put_last(mods: &mut [patches::Mod]) {
-    mods.sort_by_cached_key(|(_, dir, _)| ::code_mods::loads_last(dir));
+/// The patch mods put in the load order, whichever way each was installed (`mods`: the folder mods' and then the
+/// pins'): the list order of the profile at `profile`, with those that ask to load last (`mod.toml`'s
+/// `"order": "last"`) behind the others. Where two patches write the same byte the later mod wins, as the game orders
+/// their files.
+pub fn in_load_order(mods: &mut [patches::Mod], profile: Option<&Path>) {
+    let choices = Choices::read(profile);
+    mods.sort_by_cached_key(|(id, dir, _)| (::code_mods::loads_last(dir), choices.place(id).0));
 }
 
 #[cfg(test)]
@@ -250,15 +253,21 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     #[test]
-    fn a_mod_that_asks_to_load_last_is_patched_in_after_the_others() {
+    fn patches_follow_the_lists_order_with_the_mods_that_load_last_behind() {
         let d = crate::nup::tests::scratch("code-mods-last");
         for (name, order) in [("rando", "order = \"last\"\n"), ("a", ""), ("b", "")] {
             std::fs::create_dir_all(d.join(name)).unwrap();
             std::fs::write(d.join(name).join("mod.toml"), format!("id = \"x/{name}\"\n{order}")).unwrap();
         }
+        // (as `manifest_mods` gathers them: a folder mod before the pins, whatever the list says of the two)
+        std::fs::write(
+            d.join("profile.json"),
+            br#"{"v":1,"mods":[{"id":"rando","on":true},{"id":"b","on":true},{"id":"a","on":true}]}"#,
+        )
+        .unwrap();
         let mut mods: Vec<patches::Mod> =
-            ["rando", "b", "a"].iter().map(|n| ((*n).to_owned(), d.join(n), true)).collect();
-        put_last(&mut mods);
+            ["a", "rando", "b"].iter().map(|n| ((*n).to_owned(), d.join(n), true)).collect();
+        in_load_order(&mut mods, Some(&d));
         assert_eq!(mods.iter().map(|m| m.0.as_str()).collect::<Vec<_>>(), ["b", "a", "rando"]);
     }
 

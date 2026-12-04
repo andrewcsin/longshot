@@ -1954,6 +1954,25 @@ fn a_mod_added_while_the_game_runs_goes_above_one_that_loads_last() {
     switch(&mut l, &main, &mut services, &mut s, "local/grass", true);
     assert_eq!(ids(&l), ["local/grass", "r/rando"]);
     assert_eq!(served(&LAYERS, &disk, "UI/x.bin").as_deref(), Some(&b"rando"[..]));
+    // (the place it joined at is not a reorder of the player's: nothing waits for a restart, and files still rebuild)
+    assert!(!l.layers_changed(), "the join is no change of the order since the start");
+    assert_eq!(l.changed(), 0, "no restart offered");
+    disk.put("/p/mods/grass/romfs/UI/y.bin", "later");
+    assert!(l.hot_layers(&mut services, &[PathBuf::from("/p/mods/grass")]).is_some(), "the layers rebuild");
+    assert_eq!(served(&LAYERS, &disk, "UI/y.bin").as_deref(), Some(&b"later"[..]));
+}
+
+/// `order` is read from the copy that loads: the one at the id's place, not a newer one elsewhere that is left out.
+#[test]
+fn order_is_read_from_the_copy_that_loads() {
+    static LAYERS: content::layers::Layers = content::layers::Layers::new();
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/r/rando/mod.toml", "id = \"r/rando\"\nname = \"r\"\nversion = \"1.0.0\"\n");
+    disk.put("/p/mods/copy/mod.toml", "id = \"r/rando\"\nname = \"r\"\nversion = \"2.0.0\"\norder = \"last\"\n");
+    disk.put("/p/mods/grass/romfs/UI/x.bin", "grass");
+    profile(&disk, &[("r/rando", true), ("local/grass", true)]);
+    let (_main, _services, l, _s) = running_layers(&disk, &LAYERS);
+    assert_eq!(ids(&l), ["r/rando", "local/grass"]);
 }
 
 /// All or nothing: a file the running game has no room for keeps its whole mod out until a start (here every file:

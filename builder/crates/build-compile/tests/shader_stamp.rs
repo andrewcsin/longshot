@@ -14,6 +14,7 @@ fn tree(name: &str) -> PathBuf {
         ("vk_shader.cpp", "#include \"vk_state.h\"\nint shader;\n"),
         ("vk_bank.cpp", "int bank;\n"),
         ("vk_state.h", "struct State { int a; };\n"),
+        ("record_bounds.h", "int caps;\n"),
         ("vk_menu.cpp", "int menu = 1;\n"),
     ] {
         let p = vk.join(rel);
@@ -35,7 +36,7 @@ fn the_stamp_covers_the_translator_and_nothing_else() {
         files(&vk).iter().map(|f| f.strip_prefix(&vk).unwrap().to_string_lossy().replace('\\', "/")).collect();
     assert_eq!(
         names,
-        ["compat/notes.txt", "eden/recompiler.cpp", "sirit/emit.h", "vk_shader.cpp", "vk_bank.cpp", "vk_state.h"]
+        ["compat/notes.txt", "eden/recompiler.cpp", "sirit/emit.h", "vk_shader.cpp", "vk_bank.cpp", "vk_state.h", "record_bounds.h"]
     );
     let first = stamp(&vk).unwrap();
     assert_eq!(first.len(), 16);

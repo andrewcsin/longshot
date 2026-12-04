@@ -74,7 +74,7 @@ def wiring():
                    "monitor_count", "monitor_info", "monitor_select", "cursor", "keyboard_counts"):
         check(re.search(r"h->%s = \w+;" % member, window), "the renderer's %s is the window's own (rp_window_host)" % member)
     custom = (ROOT / "gpu/proc/rp_custom.c").read_text(encoding="utf-8")
-    check("if (rp_window_host) rp_window_host(&r_host);" in custom and "hwnd = rp_window_hwnd();" in custom,
+    check("if (RP_WINDOW_HAS(rp_window_host)) rp_window_host(&r_host);" in custom and "hwnd = rp_window_hwnd();" in custom,
           "the stub hands the renderer its window and the window's answers")
     stub = (ROOT / "gpu/proc/rp_stub.c").read_text(encoding="utf-8")
     check('dlsym(m, "mkwvk_window_link")' in stub and "rp_window_loop();" in stub,

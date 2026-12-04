@@ -1510,8 +1510,10 @@ static void publish(void) {
    rp_main.c's stand-ins) */
 #ifdef _WIN32
 #define RP_WINDOW_WEAK
+#define RP_WINDOW_HAS(f) 1
 #else
 #define RP_WINDOW_WEAK __attribute__((weak))
+#define RP_WINDOW_HAS(f) ((f) != NULL)
 #endif
 void *rp_window_hwnd(void) RP_WINDOW_WEAK;
 void rp_window_started(int ok, const MkwVkRenderer *vk) RP_WINDOW_WEAK;
@@ -1554,9 +1556,9 @@ static void publish_pub(int caps_too) {
 static MkwVkRenderer r_vk_copy;
 static int (*r_real_start)(void *hwnd);
 static int start_then_publish(void *hwnd) {
-    if (rp_window_hwnd) hwnd = rp_window_hwnd();   /* (this process's window, made now; NULL: none, headless) */
+    if (RP_WINDOW_HAS(rp_window_hwnd)) hwnd = rp_window_hwnd();   /* (this process's window, made now; NULL: none, headless) */
     const int ok = r_real_start ? r_real_start(hwnd) : 0;
-    if (rp_window_started) rp_window_started(ok, &r_vk_copy);
+    if (RP_WINDOW_HAS(rp_window_started)) rp_window_started(ok, &r_vk_copy);
     if (ok) __atomic_store_n(&r_started, 1, __ATOMIC_RELEASE);
     else rpx_say("the renderer did not start%s%s", "", "");
     return ok;
@@ -1578,7 +1580,7 @@ static int dec_init(void *user, rp_rd *in, rp_wr *out, int run) {
     rp_shared_mem.guest_hi = w[INIT_GUEST] + w[INIT_GUEST_SIZE];
     rp_shared_mem.arena = 1;
     rp_gen_render_host(&r_host);
-    if (rp_window_host) rp_window_host(&r_host);   /* (the window's input answered by the window here: phase 4) */
+    if (RP_WINDOW_HAS(rp_window_host)) rp_window_host(&r_host);   /* (the window's input answered by the window here: phase 4) */
     const MkwVkRenderer *vk = r_start->init ? r_start->init(&r_host) : NULL;
     if (vk && vk->version != MKWVK_API_VERSION) vk = NULL;
     if (vk) {

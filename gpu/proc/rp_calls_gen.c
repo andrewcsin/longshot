@@ -1320,22 +1320,6 @@ static const char * rpx_describe(void) {
     return r;
 }
 
-static void rpx_nvn_submit(const uint64_t *handles, int n) {
-    rp_game_before_call();
-    rp_wr w;
-    rp_wr_init(&w);
-    rp_wr_u64(&w, (uint64_t)(n));
-    rp_wr_bytes(&w, handles, rpb_mul(rpb_count((int64_t)n), sizeof(uint64_t)));
-    rp_rd a;
-    const int st = rpx_call(rp_g_ep, RP_OP_NVN_SUBMIT, NULL, &w, &a);
-    rp_wr_free(&w);
-    if (st) {
-        rpx_failed("nvn_submit", st);
-        return;
-    }
-    if (rp_rd_done(&a)) rpx_failed("nvn_submit", RP_E_PROTO);
-}
-
 static void rpx_nvn_finish(void) {
     rp_game_before_call();
     rp_wr w;
@@ -1482,23 +1466,6 @@ static void rpx_nvn_event_signal(uint64_t gpu, uint32_t value) {
         return;
     }
     if (rp_rd_done(&a)) rpx_failed("nvn_event_signal", RP_E_PROTO);
-}
-
-static void rpx_nvn_submit_q(const uint64_t *handles, int n, uint64_t queue) {
-    rp_game_before_call();
-    rp_wr w;
-    rp_wr_init(&w);
-    rp_wr_u64(&w, (uint64_t)(n));
-    rp_wr_u64(&w, (uint64_t)(queue));
-    rp_wr_bytes(&w, handles, rpb_mul(rpb_count((int64_t)n), sizeof(uint64_t)));
-    rp_rd a;
-    const int st = rpx_call(rp_g_ep, RP_OP_NVN_SUBMIT_Q, NULL, &w, &a);
-    rp_wr_free(&w);
-    if (st) {
-        rpx_failed("nvn_submit_q", st);
-        return;
-    }
-    if (rp_rd_done(&a)) rpx_failed("nvn_submit_q", RP_E_PROTO);
 }
 
 static uint64_t rpx_nvn_fence_q(uint64_t queue) {
@@ -1915,7 +1882,7 @@ void rp_gen_game_renderer(MkwVkRenderer *t) {
     t->start = rpx_start;
     t->resize = rpx_resize;
     t->describe = rpx_describe;
-    t->nvn_submit = rpx_nvn_submit;
+    t->nvn_submit = rpg_nvn_submit;
     t->nvn_fence = rpg_nvn_fence;
     t->nvn_pushed = rpg_nvn_pushed;
     t->nvn_replayed = rpg_nvn_replayed;
@@ -1935,7 +1902,7 @@ void rp_gen_game_renderer(MkwVkRenderer *t) {
     t->nvn_vmap_changing = rpx_nvn_vmap_changing;
     t->nvn_texture_created = rpw_nvn_texture_created;
     t->nvn_event_signal = rpx_nvn_event_signal;
-    t->nvn_submit_q = rpx_nvn_submit_q;
+    t->nvn_submit_q = rpg_nvn_submit_q;
     t->nvn_fence_q = rpx_nvn_fence_q;
     t->option_set = rpx_option_set;
     t->jitter_sample = rpw_jitter_sample;
@@ -4899,18 +4866,6 @@ static int rpd_describe(void *user, rp_rd *in, rp_wr *out, int run) {
     return out->bad ? RP_E_TOO_BIG : RP_OK;
 }
 
-static int rpd_nvn_submit(void *user, rp_rd *in, rp_wr *out, int run) {
-    (void)user;
-    const int a_n = (int)(rp_rd_u64(in));
-    const uint64_t *a_handles = (const uint64_t *)rp_rd_exact(in, rpb_mul(rpb_count((int64_t)a_n), sizeof(uint64_t)));
-    if (rp_rd_done(in)) return RP_E_CHECK;
-    if (!run) return 0;
-    if (!rp_r_vk || !rp_r_vk->nvn_submit) return RP_E_OP;
-    if (out->bad) return RP_E_TOO_BIG;
-    rp_r_vk->nvn_submit(a_handles, a_n);
-    return out->bad ? RP_E_TOO_BIG : RP_OK;
-}
-
 static int rpd_nvn_finish(void *user, rp_rd *in, rp_wr *out, int run) {
     (void)user;
     if (rp_rd_done(in)) return RP_E_CHECK;
@@ -5051,19 +5006,6 @@ static int rpd_nvn_event_signal(void *user, rp_rd *in, rp_wr *out, int run) {
     if (!rp_r_vk || !rp_r_vk->nvn_event_signal) return RP_E_OP;
     if (out->bad) return RP_E_TOO_BIG;
     rp_r_vk->nvn_event_signal(a_gpu, a_value);
-    return out->bad ? RP_E_TOO_BIG : RP_OK;
-}
-
-static int rpd_nvn_submit_q(void *user, rp_rd *in, rp_wr *out, int run) {
-    (void)user;
-    const int a_n = (int)(rp_rd_u64(in));
-    const uint64_t a_queue = (uint64_t)(rp_rd_u64(in));
-    const uint64_t *a_handles = (const uint64_t *)rp_rd_exact(in, rpb_mul(rpb_count((int64_t)a_n), sizeof(uint64_t)));
-    if (rp_rd_done(in)) return RP_E_CHECK;
-    if (!run) return 0;
-    if (!rp_r_vk || !rp_r_vk->nvn_submit_q) return RP_E_OP;
-    if (out->bad) return RP_E_TOO_BIG;
-    rp_r_vk->nvn_submit_q(a_handles, a_n, a_queue);
     return out->bad ? RP_E_TOO_BIG : RP_OK;
 }
 

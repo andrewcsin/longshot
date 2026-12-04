@@ -1337,8 +1337,14 @@ static uint64_t texels_reach(const NVNcopyRegion *r, uint64_t row, uint64_t img)
 static int texels_serve(rp_rd *in, rp_wr *out, int run, int write) {
     (void)out;
     const uint64_t level = rp_rd_u64(in), layer0 = rp_rd_u64(in), row = rp_rd_u64(in), img = rp_rd_u64(in);
-    const nvn_tex *t = (const nvn_tex *)rp_rd_shared(in, sizeof(nvn_tex));
-    const NVNcopyRegion *r = (const NVNcopyRegion *)rp_rd_shared(in, sizeof(NVNcopyRegion));
+    const nvn_tex *ts = (const nvn_tex *)rp_rd_shared(in, sizeof(nvn_tex));
+    const NVNcopyRegion *rs = (const NVNcopyRegion *)rp_rd_shared(in, sizeof(NVNcopyRegion));
+    /* (rule 0: the texture and the region copied once, here; the reach below and the renderer's copy read these copies. The
+       region read twice in the game's memory let a game grow it between the reach and the copy, past the padded buffer) */
+    nvn_tex tc;
+    NVNcopyRegion rc;
+    const nvn_tex *t = ts ? (memcpy(&tc, ts, sizeof tc), &tc) : NULL;
+    const NVNcopyRegion *r = rs ? (memcpy(&rc, rs, sizeof rc), &rc) : NULL;
     const uint64_t kind = rp_rd_u64(in);
     const uint64_t reach = texels_reach(r, row, img);
     void *data = NULL;

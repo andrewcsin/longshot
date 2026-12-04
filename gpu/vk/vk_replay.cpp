@@ -8330,7 +8330,9 @@ template <class Cv, class P> void rt_held_wait(std::unique_lock<std::mutex>& lk,
 /// (where the library does), and once a wait ends at or past end it answers then, as the one wait does. Armed, it waits in
 /// steps of 100 ms: a job done between two steps while it holds q_mu and seen only after end, the render thread taking q_mu
 /// after it at a step's end, or libc++'s waits of 0 ms just before a step's end, can differ from the one wait; each costs
-/// skip_tail_wait's -1, the old wait, for that frame, as a job done late does, and only in a wait over 100 ms
+/// skip_tail_wait's -1, the old wait, for that frame, as a job done late does, and only in a wait over 100 ms. So can the
+/// arming's wake at end, where the one wait's timer, a little late, would see a job done just after end. A look made late
+/// (the waiter held off itself) judges the time it really covers
 template <class Cv, class P>
 bool rt_held_wait_until(std::unique_lock<std::mutex>& lk, Cv& cv, std::chrono::steady_clock::time_point end, P done) {
     RtRescue r;

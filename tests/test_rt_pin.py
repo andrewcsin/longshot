@@ -1390,10 +1390,14 @@ static void rescue() {
               starve_n, fx::game_timed);
     }
     // (a step woken late, past its deadline: out of time then, as the one wait is; not another wait in which the job is done:
-    // sol's third review. The 2nd step, to 200 ms of a 250 ms deadline, wakes at 260 ms; the job is done in a 3rd)
+    // sol's third review. The 2nd step, to 200 ms of a 250 ms deadline, wakes at 360 ms; the job is done in a 3rd. Its look
+    // still runs, and the render thread held off since the first, at 100 ms, is rescued there: sol's fifth)
     rearm(), fx::reset();
-    CHECK(starve(0, 3, false, 0, 0, 60 * kMsNs, 250) == 0 && starve_n == 2 && !starve_ok && starve_ns == 260 * kMsNs,
-          "a step woken past its deadline (260 of 250 ms): out of time then (%d steps, %lld ns)", starve_n, (long long)starve_ns);
+    const uint64_t r_late = rt_rescues.load() >> 32;
+    CHECK(starve(0, 3, false, 0, 0, 160 * kMsNs, 250) == 0 && starve_n == 2 && !starve_ok && starve_ns == 360 * kMsNs
+          && (rt_rescues.load() >> 32) == r_late + 1,
+          "a step woken past its deadline (360 of 250 ms): rescued at its look, out of time then (%d steps, %lld ns, %llu rescues)",
+          starve_n, (long long)starve_ns, (unsigned long long)((rt_rescues.load() >> 32) - r_late));
     // (armed as the unarmed wait reaches its deadline, 250 ms: out of time then, as the one wait; not a step after it in which
     // the job is done (sol's fourth review))
     rearm(), fx::reset(), rt_rescue = 0;
@@ -1915,6 +1919,9 @@ def main():
             ("out of time not seen after a wait: a step woken past its deadline, the arming's wake at it (sol's third and "
              "fourth reviews)",
              [("if (waited && fx_steady::now() >= end) return false;", "if (false) return false;")]),
+            ("a step woken past its deadline without its look (sol's fifth review)",
+             [("if (!cv.wait_until(lk, step, done)) rt_rescue_look(r);",
+               "if (!cv.wait_until(lk, step, done) && !(step < end && fx_steady::now() >= end)) rt_rescue_look(r);")]),
             ("out of time seen only after an armed step (5185ce10a's): the arming's wake at the deadline waits again (sol's "
              "fourth review)",
              [("if (waited && fx_steady::now() >= end) return false;", "if (false) return false;"),

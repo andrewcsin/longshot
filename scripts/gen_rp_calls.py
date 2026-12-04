@@ -121,7 +121,7 @@ RETURNS = {
 # pointers kept as tickets, texels whose size is the texture's, page lists, files, translations returned by identity.
 CUSTOM = {"shot", "shot_full", "output_trial_publish", "nvn_read_texels", "nvn_write_texels", "nvn_wait",
           "collect_written", "collect_written_in", "romfs_read", "game_texture_replacement_image", "engine_text",
-          "ab_value", "mark_written"}
+          "ab_value", "mark_written", "nvn_submit", "nvn_submit_q"}
 # Crossing T, but the table's member is a hand-written wrapper (rpw_<name>, gpu/proc/rp_custom.c) over the generated proxy:
 # a value kept for a short time, answered locally when it can be, or taken from the state page (the plan's phase 5)
 WRAPPED = {"screen_size", "scene_rgba16f", "keyboard_counts", "binding", "mic_name", "take_key_press", "ab_frame",

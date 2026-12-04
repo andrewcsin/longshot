@@ -373,6 +373,19 @@ static int game_main(void *arena) {
     t_in_call = 1;
     vk->nvn_submit_q(&magic, 1, 99);
     t_in_call = 0;
+    {   /* rule 0: a recording crosses as its arena offset and arrives as the renderer's own copy; a handle outside the
+           arena arrives as none. The copy's prefix is the one read, whatever the arena holds after */
+        uint8_t *rec = (uint8_t *)(uintptr_t)(RENDER_ARENA_BASE + RENDER_ARENA_HEAD + (8u << 20));
+        const uint64_t pre[3] = {RP_REC_MAGIC, RP_REC_PREFIX + 16, 5};
+        const nvn_op_hdr ops[2] = {{NOP_JUMP + 1, 8}, {NOP_END, 8}};
+        memcpy(rec, pre, sizeof pre), memcpy(rec + sizeof pre, ops, sizeof ops);
+        const uint64_t hs[3] = {(uint64_t)(uintptr_t)(rec + sizeof pre), 0xC011EC7ull, 0};
+        vk->nvn_submit_q(hs, 3, 98);
+        rec[14] = 0xFF;   /* (a length past any arena: refused) */
+        vk->nvn_submit_q(hs, 1, 97);
+        memcpy(rec, pre, sizeof pre);
+    }
+    ok("a submit's recordings cross as arena offsets and arrive as the renderer's own checked copies");
     CHECK(nested_collect == 1, "collect_written_in ran %d times on the submitting thread", nested_collect);
     ok("collect_written_in runs on the submitting thread, inside nvn_submit_q");
 
@@ -463,7 +476,7 @@ static int game_main(void *arena) {
     rp_wr_u64(&w, 1), rp_wr_bytes(&w, "abc", 3), rp_wr_bytes(&w, calloc(1, sizeof(LsEffectStatus)), sizeof(LsEffectStatus));
     CHECK(raw(RP_OP_RENDERER_EFFECTS, &w, 0, 0) == RP_E_CHECK, "a string without its NUL");
     rp_wr_free(&w), rp_wr_init(&w);
-    rp_wr_u64(&w, 5), rp_wr_u64(&w, 1), rp_wr_bytes(&w, calloc(3, 8), 24);
+    rp_wr_u64(&w, 5), rp_wr_u64(&w, 1), rp_wr_u64(&w, 0), rp_wr_u64(&w, 0), rp_wr_u64(&w, 0);   /* (5 recordings, 3 offsets) */
     CHECK(raw(RP_OP_NVN_SUBMIT_Q, &w, 0, 0) == RP_E_CHECK, "a count larger than its array");
     rp_wr_free(&w), rp_wr_init(&w);
     rp_wr_u64(&w, 1), rp_wr_u64(&w, 2), rp_wr_u64(&w, 3);
@@ -755,14 +768,26 @@ static int f_start(void *hwnd) {
     return 1;
 }
 static void f_submit_q(const uint64_t *handles, int n, uint64_t queue) {
-    if (n == 1 && handles[0] == 0xC011EC7ull) {
+    if (n == 1 && queue == 99) {   /* (0xC011EC7: no recording, so none here) */
         const uint64_t ranges[2][2] = {{0x1000000, 0x2000000}, {0x2800000, 0x3000000}};
         uint32_t *pages = NULL;
         CHECK(rhost->collect_written_in(ranges, 2, &pages) == 2 && pages && pages[1] == 0x1001, "collect_written_in");
         rhost->free_pages(pages);
         return;
     }
-    fake_nvn_submit_q(handles, n, queue);
+    if (queue == 98 && n == 3) {
+        const uint8_t *rec = (const uint8_t *)(uintptr_t)(RENDER_ARENA_BASE + RENDER_ARENA_HEAD + (8u << 20)) + RP_REC_PREFIX;
+        const uint8_t *c = (const uint8_t *)(uintptr_t)handles[0];
+        CHECK(c && c != rec && !render_arena_holds(c, 1) && !memcmp(c - RP_REC_PREFIX, rec - RP_REC_PREFIX, RP_REC_PREFIX + 16),
+              "the recording's copy (%p)", (const void *)c);
+        CHECK(!handles[1] && !handles[2], "a handle outside the arena arrives as none");
+        return;
+    }
+    if (queue == 97 && n == 1) {
+        CHECK(!handles[0], "a recording whose length runs past the arena refused");
+        return;
+    }
+    fail("nvn_submit_q: an unexpected submit (%d, %llu)", n, (unsigned long long)queue);
 }
 static void f_present(const nvn_tex *t, const int crop[4]) {
     if (t || crop) return;

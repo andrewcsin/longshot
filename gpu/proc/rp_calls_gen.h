@@ -11,7 +11,7 @@ extern "C" {
 #endif
 
 /* both sides put it in the control arena: two builds whose calls differ refuse each other */
-#define RP_CALLS_HASH 0xeadb1e13c3882fbfull
+#define RP_CALLS_HASH 0xbaaf9639465b9e6full
 
 /* the ops the renderer serves: the game's calls (RP_OP_INIT: mkwvk_init with the start information; then the members of MkwVkRenderer, in its order) */
 enum {
@@ -250,6 +250,8 @@ extern const char *const rp_cb_names[RP_CBS];
 
 #if defined(RP_GEN_GAME) || defined(RP_GEN_RENDER) || defined(RP_GEN_DECLS)
 /* (generated) what gpu/proc/rp_custom.c and the sides' own files write by hand */
+void rpg_nvn_submit(const uint64_t *handles, int n);
+int rpd_nvn_submit(void *user, rp_rd *in, rp_wr *out, int run);
 uint64_t rpg_nvn_fence(void);
 uint64_t rpg_nvn_pushed(void);
 uint64_t rpg_nvn_replayed(void);
@@ -263,6 +265,8 @@ int rpd_nvn_read_texels(void *user, rp_rd *in, rp_wr *out, int run);
 void rpg_nvn_write_texels(const nvn_tex *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, const uint8_t *src, uint64_t row_pitch, uint64_t image_pitch);
 int rpd_nvn_write_texels(void *user, rp_rd *in, rp_wr *out, int run);
 void rpw_nvn_texture_created(const nvn_tex *t);
+void rpg_nvn_submit_q(const uint64_t *handles, int n, uint64_t queue);
+int rpd_nvn_submit_q(void *user, rp_rd *in, rp_wr *out, int run);
 void rpw_jitter_sample(MkwVkJitter *out);
 int rpg_shot(const char *path, int64_t after, void (*done)(void *ctx, int64_t present, int ok), void *ctx);
 int rpd_shot(void *user, rp_rd *in, rp_wr *out, int run);

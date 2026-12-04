@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "../render/render_arena_lookup.h"
+#include "rp_rec_copy.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -1364,6 +1365,110 @@ static int texels_serve(rp_rd *in, rp_wr *out, int run, int write) {
 }
 int rpd_nvn_read_texels(void *user, rp_rd *in, rp_wr *out, int run) { (void)user; return texels_serve(in, out, run, 0); }
 int rpd_nvn_write_texels(void *user, rp_rd *in, rp_wr *out, int run) { (void)user; return texels_serve(in, out, run, 1); }
+
+/* ---- nvn_submit, nvn_submit_q: the recordings as arena offsets, copied by the renderer before anything reads them
+   (rp_rec_copy.h, the plan's rule 0). A copy lives until the replay has passed its submit, as the host keeps its own
+   (host/nvn_native.c free_dead_copies: after the values handed out by then) ---- */
+#define REC_SUBMIT_MAX 0x10000u   /* (command buffers in one submit: the game's are a handful) */
+static void submit_call(uint32_t op, const char *what, const uint64_t *handles, int n, uint64_t queue) {
+    rp_game_before_call();
+    rp_wr w;
+    rp_wr_init(&w);
+    const uint64_t count = rpb_count((int64_t)n);
+    rp_wr_u64(&w, count);
+    rp_wr_u64(&w, queue);
+    for (uint64_t i = 0; i < count && !w.bad; i++)
+        rp_wr_u64(&w, rp_rec_offset(handles[i], RENDER_ARENA_BASE, RENDER_ARENA_SIZE));
+    rp_rd a;
+    const int st = rpx_call(rp_g_ep, op, NULL, &w, &a);
+    rp_wr_free(&w);
+    if (st) rpx_failed(what, st);
+    else if (rp_rd_done(&a)) rpx_failed(what, RP_E_PROTO);
+}
+void rpg_nvn_submit(const uint64_t *handles, int n) { submit_call(RP_OP_NVN_SUBMIT, "nvn_submit", handles, n, 0); }
+void rpg_nvn_submit_q(const uint64_t *handles, int n, uint64_t queue) {
+    submit_call(RP_OP_NVN_SUBMIT_Q, "nvn_submit_q", handles, n, queue);
+}
+
+#define REC_KEPT_MAX (1u << 20)   /* (copies not yet let go: past this many the replay is not passing them) */
+typedef struct { uint8_t *block; uint64_t after; } rec_kept;
+static rec_kept *rec_keep;
+static size_t rec_nkeep, rec_cap;
+#ifdef _WIN32
+static SRWLOCK rec_lock = SRWLOCK_INIT;
+#define REC_LOCK() AcquireSRWLockExclusive(&rec_lock)
+#define REC_UNLOCK() ReleaseSRWLockExclusive(&rec_lock)
+#else
+static pthread_mutex_t rec_lock = PTHREAD_MUTEX_INITIALIZER;
+#define REC_LOCK() pthread_mutex_lock(&rec_lock)
+#define REC_UNLOCK() pthread_mutex_unlock(&rec_lock)
+#endif
+static void rec_let_go(uint64_t done) {   /* (rec_lock) */
+    for (size_t i = 0; i < rec_nkeep;)
+        if (rec_keep[i].after <= done) free(rec_keep[i].block), rec_keep[i] = rec_keep[--rec_nkeep];
+        else i++;
+}
+static int rec_add(uint8_t *block, uint64_t after) {   /* (rec_lock) */
+    if (rec_nkeep == rec_cap) {
+        if (rec_cap >= REC_KEPT_MAX) return 0;
+        const size_t cap = rec_cap ? rec_cap * 2 : 1024;
+        rec_kept *k = (rec_kept *)realloc(rec_keep, cap * sizeof *k);
+        if (!k) return 0;
+        rec_keep = k, rec_cap = cap;
+    }
+    rec_keep[rec_nkeep].block = block, rec_keep[rec_nkeep].after = after, rec_nkeep++;
+    return 1;
+}
+static int submit_serve(rp_rd *in, int run, int with_queue) {
+    const uint64_t n = rp_rd_u64(in), queue = rp_rd_u64(in);
+    if (n > REC_SUBMIT_MAX) in->bad = 1;
+    uint64_t offs[64], *offp = n <= 64 ? offs : (uint64_t *)malloc((size_t)(n ? n : 1) * 8);
+    if (!offp) return RP_E_SYS;
+    for (uint64_t i = 0; i < n && !in->bad; i++) offp[i] = rp_rd_u64(in);
+    int st = rp_rd_done(in) || (!with_queue && queue) ? RP_E_CHECK : 0;
+    if (!st && run && (!rp_r_vk || (with_queue ? !rp_r_vk->nvn_submit_q : !rp_r_vk->nvn_submit))) st = RP_E_OP;
+    if (st || !run) {
+        if (offp != offs) free(offp);
+        return st;
+    }
+    uint64_t *handles = (uint64_t *)calloc(n ? (size_t)n : 1, 8);
+    uint8_t **blocks = (uint8_t **)calloc(n ? (size_t)n : 1, sizeof *blocks);
+    if (!handles || !blocks) {
+        free(handles), free(blocks);
+        if (offp != offs) free(offp);
+        return RP_E_SYS;
+    }
+    uint64_t top = __atomic_load_n(&RENDER_ARENA->top, __ATOMIC_ACQUIRE);
+    if (top > RENDER_ARENA_SIZE) top = RENDER_ARENA_SIZE;
+    int refused = 0;
+    for (uint64_t i = 0; i < n; i++) {
+        const uint8_t *c = rp_rec_copy((const uint8_t *)(uintptr_t)RENDER_ARENA_BASE, RENDER_ARENA_HEAD, top, offp[i], &blocks[i]);
+        handles[i] = (uint64_t)(uintptr_t)c;
+        if (offp[i] && !c) refused++;
+    }
+    if (offp != offs) free(offp);
+    if (refused) {
+        static int said;
+        if (__atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) < 8)
+            rpx_say("rp: a submit's recording refused (%s%s)", "not a recording's copy in the render arena", "");
+    }
+    if (with_queue) rp_r_vk->nvn_submit_q(handles, (int)n, queue);
+    else rp_r_vk->nvn_submit(handles, (int)n);
+    /* (the copies stay until the replay has passed every value handed out by now, this submit's among them) */
+    const uint64_t after = rp_r_vk->nvn_pushed ? rp_r_vk->nvn_pushed() : 0;
+    const uint64_t done = rp_r_vk->nvn_replayed ? rp_r_vk->nvn_replayed() : 0;
+    int lost = 0;
+    REC_LOCK();
+    rec_let_go(done);
+    for (uint64_t i = 0; i < n; i++)
+        if (blocks[i] && !rec_add(blocks[i], after)) lost = 1;   /* (kept nowhere: left allocated, never freed under the replay) */
+    REC_UNLOCK();
+    if (lost) rpx_failed("nvn_submit (more recording copies held than the replay can be behind)", RP_E_PROTO);
+    free(handles), free(blocks);
+    return 0;
+}
+int rpd_nvn_submit(void *user, rp_rd *in, rp_wr *out, int run) { (void)user, (void)out; return submit_serve(in, run, 0); }
+int rpd_nvn_submit_q(void *user, rp_rd *in, rp_wr *out, int run) { (void)user, (void)out; return submit_serve(in, run, 1); }
 
 /* ---- the start: mkwvk_init with this process's proxy host, run on the twin of the game's thread that asked ---- */
 /* The game never reads a fence lower than in one process: the values nvn_fence and nvn_pushed answer only move inside a

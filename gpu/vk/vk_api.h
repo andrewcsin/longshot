@@ -229,8 +229,7 @@ typedef struct MkwVkHost {
        the window, MKW_VK_KEY_PRESS_BRIDGE one the control bridge's key command sent (a test's keyboard). */
     int (*take_key_press)(int key);
     /* (longshot) the free mouse (MkwVkPointer), read and its presses and wheel cleared: 1 when the cursor is over the
-       window and the window has the focus. The Insert menu releases the mouse while it is open: WM_APP + 8 to the
-       window, wParam 1 open, 0 closed (the capture it had then comes back) */
+       window and the window has the focus */
     int (*pointer)(MkwVkPointer *out);
     /* (longshot) the log lines queued so far written out now (host/hos_thread.c log_queue): before the back end ends
        the process itself (replay_fatal), so a device lost's report is not lost with it */

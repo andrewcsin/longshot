@@ -678,8 +678,8 @@ UI in Rust"). These rules keep the threads apart and the game untouched when no 
    and nothing of the UI service is made before a mod's first commit (gate 5, [parity-gates.md](parity-gates.md)).
 3. **A focused mod window holds the game's input back as the menu does, and the menu stays on top.** While the last
    frame says a window has the focus (`MKW_UI_OUT_FOCUS`, unless it passes the input on: `ui_captures_input`), its
-   keys are taken from the window's queue before the menu reads them (`ui_tick` runs first in `renderer_tick`;
-   `MkwVkHost.take_key_press`), so Esc closes the window instead of opening the menu. F1, Insert and the controller's
+   keys are the window's: the menu, which reads its own keys before UI takes the rest (`MkwVkHost.ui_begin`, then
+   `take_key_press`), leaves Esc to a window with the focus, so Esc closes the window instead of opening the menu. F1, Insert and the controller's
    menu button still open the menu, which then has every input, and draws over the mods' HUD and windows.
 4. **The renderer never changes a mod's value.** It hands the player's input over; the game side's widgets decide, and
    the mod hears their events at its next frame.
@@ -850,7 +850,7 @@ them (`gpu/vk/fx_list.h`), checks them against the template (`gpu/vk/fx_spirv.h`
    upscale no depth is offered (it would be render-sized and jittered under an output-sized picture); frame generation's
    made frames carry what the effect drew on the real frames before them. `tests/test_fx_depth.py`.
 9. **The renderer's state is its status.** `gfx.renderer()` reads `LsRendererStatus.render_state` (an HDR10 swapchain,
-   `present_native_pq`, `menu_is_open()`, as bits) and `.memory_tier` through `longshot-game::post`'s sink, when a
+   `present_native_pq`, the menu open, as bits) and `.memory_tier` through `longshot-game::post`'s sink, when a
    mod calls it: nothing is pushed to the game side.
 
 ## Program hooks
@@ -1051,7 +1051,9 @@ time, and the game's and the control bridge's threads read it or ask it to hold 
   reason code (`not_dlss`, `fsr4:3`), which the game turns into the menu's text (`api` `services/renderer_reasons.rs`).
 - **What only the renderer knows goes back** as its capabilities (`LsCapabilities`: the GPUs, the upscalers that run,
   each setting it locks and why) and its status (`LsRendererStatus`, [`game/settings_caps.h`](../../../game/settings_caps.h)).
-  A button of the renderer's (Bug report, Save my pipeline list...) is pressed by its key (`RENDERER_ACTION`).
+  A button of the renderer's (Bug report, the ReShade rescan...) is pressed by its key (`RENDERER_ACTION`). Save my
+  pipeline list is the game's (`longshot-game` `pipeline_share.rs`): the renderer writes its list out and gives the
+  GPU's facts (`MkwVkRenderer.pipeline_list`).
   The facts it reports (Auto's choice and this PC's fingerprint, `low_spec`, `auto_preset_off`, the start's size, the
   devices' ids; `auto_load`, what it measured in play) the game takes at
   its frame (`settings_now.rs` `take_facts`).

@@ -90,7 +90,7 @@ restart waiting, why an upscaler cannot run here) and `locked`, why it is locked
 `swap` true gives each control that used it the slot's old input.
 
 **The renderer's question.** Restart Needed (the menu closes with a restart-taking change waiting) and Keep changes?
-(the Output resolution preview's countdown) are the renderer's status (`question`, `previewSeconds`); the menu mod asks
+(the Output resolution preview's countdown) are in the status (`question`, `previewSeconds`, which the game fills); the menu mod asks
 them in its own words and `answer(yes)` replies.
 
 **Texts.** A text is a key and its values, never finished words: a literal is its English (`"Off"`), a formatted one

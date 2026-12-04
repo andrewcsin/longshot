@@ -187,7 +187,8 @@ opened`. They show how a device's trigger reads as it opens.
 
 ## The free pointer
 
-While the Insert menu (or, on Windows, one of the game's own menus) is open, the mouse is released and the renderer
+While the Insert menu (or, on Windows, one of the game's own menus) is open, the mouse is released (the game asks the
+window: `hos_window_menu_mouse`) and the renderer
 reads a pointer sample instead of the window system. [`host/display_pointer.h`](../../../host/display_pointer.h) holds
 it: position and window size in physical pixels, held buttons, pending presses and wheel motion.
 

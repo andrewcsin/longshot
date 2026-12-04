@@ -52,7 +52,7 @@
 #include "upscaler_rows.h"
 #include "settings/module.h"
 #include "settings/preset.h"   // (the Quality preset module's, still used here: Auto at the start, its tuning, set_row)
-#include "settings/output.h"   // (the output module's, still used here: the options file, the bug report, the pipeline share)
+#include "settings/output.h"   // (the output module's, still used here: the bug report)
 #include "settings/upscaler.h"   // (the upscaler module's, still used here: the bug report)
 #include "settings/sim_turf.h"
 #include "settings/dlss5.h"   // (the DLSS 5 module's: the renderer told what its rows hold, at the start)

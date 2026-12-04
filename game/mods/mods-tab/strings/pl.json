@@ -166,6 +166,6 @@
  "low": "niskie",
  "unsafe": "niebezpieczne",
  "Loads last": "Ładowany na końcu",
- "Load order: top first, bottom last. A lower mod wins a file two mods have.": "Kolejność ładowania: od góry do dołu. Gdy dwa mody mają ten sam plik, wygrywa ten niżej.",
+ "Your mods load top to bottom, after the built-in ones. A lower mod wins a file two mods have.": "Twoje mody ładują się od góry do dołu, po wbudowanych. Gdy dwa mody mają ten sam plik, wygrywa ten niżej.",
  "Mods marked Loads last stay at the bottom.": "Mody oznaczone „Ładowany na końcu” zostają na dole."
 }

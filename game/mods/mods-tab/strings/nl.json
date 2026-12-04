@@ -166,6 +166,6 @@
  "low": "laag",
  "unsafe": "onveilig",
  "Loads last": "Laadt als laatste",
- "Load order: top first, bottom last. A lower mod wins a file two mods have.": "Laadvolgorde: bovenaan eerst, onderaan als laatste. Bij een bestand dat twee mods hebben, wint de onderste.",
+ "Your mods load top to bottom, after the built-in ones. A lower mod wins a file two mods have.": "Je mods laden van boven naar beneden, na de ingebouwde. Bij een bestand dat twee mods hebben, wint de onderste.",
  "Mods marked Loads last stay at the bottom.": "Mods met ‘Laadt als laatste’ blijven onderaan."
 }

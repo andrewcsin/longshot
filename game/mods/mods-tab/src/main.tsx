@@ -263,9 +263,9 @@ function List({ cx }: { cx: Cx }) {
         </Section>
       ) : null}
       {/* (under the mods: which of two wins) */}
-      {mine.length > 1 ? (
+      {mine.length > 1 || mine.some((r) => r.loadsLast) ? (
         <Note tone="muted" small>
-          {[t("Load order: top first, bottom last. A lower mod wins a file two mods have."),
+          {[mine.length > 1 ? t("Your mods load top to bottom, after the built-in ones. A lower mod wins a file two mods have.") : "",
             mine.some((r) => r.loadsLast) ? t("Mods marked Loads last stay at the bottom.") : ""].filter(Boolean).join(" ")}
         </Note>
       ) : null}

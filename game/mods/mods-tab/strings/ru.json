@@ -166,6 +166,6 @@
  "low": "низкий",
  "unsafe": "небезопасный",
  "Loads last": "Загружается последним",
- "Load order: top first, bottom last. A lower mod wins a file two mods have.": "Порядок загрузки: сверху первыми, снизу последними. Если файл есть у двух модов, побеждает нижний.",
+ "Your mods load top to bottom, after the built-in ones. A lower mod wins a file two mods have.": "Ваши моды загружаются сверху вниз, после встроенных. Если файл есть у двух модов, побеждает нижний.",
  "Mods marked Loads last stay at the bottom.": "Моды с пометкой «Загружается последним» остаются внизу."
 }

@@ -166,6 +166,6 @@
  "low": "低",
  "unsafe": "危険",
  "Loads last": "最後に読み込み",
- "Load order: top first, bottom last. A lower mod wins a file two mods have.": "読み込み順：上が先、下が後。2つのModが同じファイルを持つ場合は、下のModが優先されます。",
+ "Your mods load top to bottom, after the built-in ones. A lower mod wins a file two mods have.": "あなたのModは内蔵Modの後に、上から下の順で読み込まれます。2つのModが同じファイルを持つ場合は、下のModが優先されます。",
  "Mods marked Loads last stay at the bottom.": "「最後に読み込み」のModは一番下に置かれます。"
 }

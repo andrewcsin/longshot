@@ -112,9 +112,14 @@ export default {
     await start(game, { mods: [{ id: "local/a", name: "A" }, { id: "local/rando", name: "Rando", loadsLast: true }] });
     assert.equal(game.ui.text(key(game, "local/a")), "A On");
     assert.equal(game.ui.text(key(game, "local/rando")), "Rando Loads last On");
-    const said = "Load order: top first, bottom last. A lower mod wins a file two mods have. "
+    const said = "Your mods load top to bottom, after the built-in ones. A lower mod wins a file two mods have. "
       + "Mods marked Loads last stay at the bottom.";
     assert.equal(all(game, said).length, 1);
+  },
+
+  "one mod that loads last: its tag is explained, with no order between mods to say": async (game: Game, assert: Assert) => {
+    await start(game, { mods: [{ id: "local/rando", name: "Rando", loadsLast: true }] });
+    assert.equal(all(game, "Mods marked Loads last stay at the bottom.").length, 1);
   },
 
   "a mod without a page is named by its folder, never by a cut id": async (game: Game, assert: Assert) => {

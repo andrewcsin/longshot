@@ -166,6 +166,6 @@
  "low": "bajo",
  "unsafe": "inseguro",
  "Loads last": "Se carga al final",
- "Load order: top first, bottom last. A lower mod wins a file two mods have.": "Orden de carga: arriba primero, abajo al final. Si dos mods tienen un archivo, gana el de más abajo.",
+ "Your mods load top to bottom, after the built-in ones. A lower mod wins a file two mods have.": "Tus mods se cargan de arriba abajo, después de los integrados. Si dos mods tienen un archivo, gana el de más abajo.",
  "Mods marked Loads last stay at the bottom.": "Los mods marcados «Se carga al final» se quedan abajo."
 }

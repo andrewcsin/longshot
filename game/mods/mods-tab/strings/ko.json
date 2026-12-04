@@ -166,6 +166,6 @@
  "low": "낮음",
  "unsafe": "안전하지 않음",
  "Loads last": "마지막에 로드",
- "Load order: top first, bottom last. A lower mod wins a file two mods have.": "로드 순서: 위가 먼저, 아래가 나중입니다. 두 모드에 같은 파일이 있으면 아래쪽 모드가 우선합니다.",
+ "Your mods load top to bottom, after the built-in ones. A lower mod wins a file two mods have.": "내 모드는 기본 제공 모드 다음에 위에서 아래 순서로 로드됩니다. 두 모드에 같은 파일이 있으면 아래쪽 모드가 우선합니다.",
  "Mods marked Loads last stay at the bottom.": "'마지막에 로드' 표시가 있는 모드는 항상 아래에 있습니다."
 }

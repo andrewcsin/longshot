@@ -27,6 +27,7 @@ FORMAT = (4, "2f5b0c6609d8ee6605ceab2b7bdb73564b2f2440a3ace00257d105ffd4d4732d")
 
 # (headers of gpu/vk, outside the stamped folders, that a stamped file includes: why a change there changes no record)
 UNSTAMPED = {
+    "../render/rx_nvn.h": "the NVN structs record_bounds.h's texture and draw checks read: the replay's, not what is emitted",
     "../render/render_arena.h": "where the render arena lies: which registrations descriptor_ok accepts, not what is emitted",
     "flat_map.h": "a container: what is looked up in it, not what is emitted",
     "menu/sim_turf.h": "declarations; whether the turf pass runs is the setting's, carried by the program it is run for",
@@ -65,7 +66,7 @@ def body(text, marker):
 
 
 def stamped_files():
-    return ["vk_shader.cpp", "vk_bank.cpp", "vk_state.h"]
+    return ["vk_shader.cpp", "vk_bank.cpp", "vk_state.h", "record_bounds.h"]
 
 
 def asserts():

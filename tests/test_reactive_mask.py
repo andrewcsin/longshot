@@ -48,13 +48,18 @@ def main():
         raise SystemExit("reactive_scene_draw: the pass is ended for draws that need no copy")
     body = function(draw, "void draw(")
     if "reactive_scene_draw(cmd, p, s, at);" not in body or \
-            body.index("reactive_scene_draw(cmd, p, s, at);") > body.index("writes = draw_hazards(cmd, p, s, at);"):
+            body.index("reactive_scene_draw(cmd, p, s, at);") > body.index("writes = draw_hazards(cmd, p, s, at, samples);"):
         raise SystemExit("draw: the scene is not copied before the draw's pass is settled (draw_hazards)")
 
     reactive = (VK / "vk_reactive.cpp").read_text(encoding="utf-8")
     wanted = function(reactive, "bool wanted() {")
     if 'getenv("RX_VK_REACTIVE")' not in wanted or "atoi(e) <= 0) return false;" not in wanted:
         raise SystemExit("reactive::wanted: the mask is on without RX_VK_REACTIVE=1")
+    gsr = (VK / "vk_sgsr2.cpp").read_text(encoding="utf-8")
+    convert = (VK / "shaders" / "sgsr2_convert.comp").read_text(encoding="utf-8")
+    if "reactive::mask(cmd, s.rw, s.rh" not in gsr or "VkImageView blended = s.no_reactive.view;" not in gsr or \
+            "(0.35 * 1000.0) * textureLod(InputReactive" not in convert:
+        raise SystemExit("GSR 2 is not told where the transparent things are, or does not run without a mask")
     if "VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT" not in wanted:
         raise SystemExit("reactive::wanted: R8 storage images are not asked of the device")
     copy = function(reactive, "bool copy_scene(")

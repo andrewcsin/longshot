@@ -57,15 +57,12 @@ bool PointerDiagOn() {
     static const bool on = std::getenv("RX_VK_PTR_DIAG") != nullptr && std::atoi(std::getenv("RX_VK_PTR_DIAG")) != 0;
     return on;
 }
-/// (EvilOOT) a split address (see PointerDiag) is not bound to the constant buffer pointer on one side of its select or phi;
-/// it is left to the run-time search, which finds whichever bound buffer (or table entry, or pointer table pool) the
-/// address really falls in. #410's bug class (EvilOOT's near leaves): bound to one side, the other side's reads went to
-/// the wrong buffer. On by default since the search covers whole pools (OoT's culling: characters, fallen leaves and
-/// fireflies came back). RX_VK_PTR_SPLIT_FALLBACK=0: bound as before.
-bool SplitFallbackOn() {
-    static const bool on = !std::getenv("RX_VK_PTR_SPLIT_FALLBACK") || std::atoi(std::getenv("RX_VK_PTR_SPLIT_FALLBACK")) != 0;
-    return on;
-}
+// (EvilOOT) a split address (see PointerDiag) is not bound to the constant buffer pointer on one side of its select or phi;
+// it is left to the run-time search (CollectStorageBuffers, origins.split), which finds whichever bound buffer (or table
+// entry, or pointer table pool) the address really falls in. #410's bug class (EvilOOT's near leaves): bound to one side,
+// the other side's reads went to the wrong buffer. The search covers whole pools (the game's culling: characters, fallen
+// leaves and fireflies came back).
+
 /// (longshot) Switches for the analysis ported from Fritchii (Frizti/Fritchii), read once. EDEN_* variables are part of the
 /// program cache's key (vk_shader.cpp disk_stamp), so a change translates the programs again.
 ///   EDEN_NX2_GM_LEGACY=0     the port (default 1 since v2.0.4: the tracking as before the port (NVN-biased, then unbiased search; no pairing, no native rules)
@@ -491,8 +488,13 @@ std::optional<StorageBufferAddr> Track(const IR::Value& value, const Bias* bias,
     }};
     // (longshot, from Lichii) A pointer loaded from memory is a new address, not an offset into the buffer that supplied it: its
     // load is not followed back to that buffer's own constant-buffer descriptor.
+    // (longshot) Nor is a truth value: a comparison, or a select's condition, carries no pointer. The far rock wall of
+    // Gerudo Valley (cddf4f2cc7c3d037) builds its probe bricks' index with a select on c0[0x790] < x; taken for the base,
+    // c0[0x790] (its vertex data buffer) read them far past its end as 0, and every other vertex was lit from the wrong
+    // cell's probes. A select's values are still searched
     const auto stop_at_memory = [](IR::Value operand) {
-        if (!operand.IsImmediate() && IsGlobalMemory(*operand.InstRecursive())) {
+        if (!operand.IsImmediate() &&
+            (IsGlobalMemory(*operand.InstRecursive()) || operand.InstRecursive()->Type() == IR::Type::U1)) {
             return IR::Value{u32{0}};
         }
         return operand;
@@ -1340,8 +1342,7 @@ void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info, 
     };
     // (EvilOOT, RX_VK_PTR_DIAG) counted on every way out of here
     const bool diag{PointerDiagOn()};
-    const bool split_fallback{SplitFallbackOn()};
-    const AddrOrigins origins{diag || split_fallback ? Origins(inst.Arg(0)) : AddrOrigins{}};
+    const AddrOrigins origins{Origins(inst.Arg(0))};
     const auto count_fallback{[&](bool table) {
         if (diag) {
             ++g_pointer_diag.fallback;
@@ -1368,7 +1369,6 @@ void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info, 
     const Bias* const bias{g_nvn2_compute_ssbo_base ? &compute_bias : &nvn_bias};
     {
         // (only where the page table is: compute. A graphics stage reads such a load as 0, and that blanked every menu text)
-        static const bool follow{!env_on("RX_VK_NO_FOLLOW")};
         const IR::Opcode op{inst.GetOpcode()};
         // (and the writes and 32-bit atomics through such an address: the culling's outputs and counters, which the backend's page
         // table now reaches too. Tracked to the constant buffer alone they went to a buffer at address 0, and every count stayed 0)
@@ -1380,7 +1380,7 @@ void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info, 
                          op == IR::Opcode::GlobalAtomicCompareExchange32};
         // (RX_VK_FOLLOW_STORES=1: the writes too. Off: they made the culling count but drew no leaves, and a GPU faulted in it, #132)
         static const bool no_store{!env_on("RX_VK_FOLLOW_STORES")};
-        if (follow && g_follow_stage && (load || (store && !no_store)) && MixesLoadedPointer(low_addr_info->value)) {
+        if (g_follow_stage && (load || (store && !no_store)) && MixesLoadedPointer(low_addr_info->value)) {
             return;   // (left global: MixesLoadedPointer)
         }
     }
@@ -1398,7 +1398,7 @@ void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info, 
         count_fallback(table_found);
     }};
     // (EvilOOT) c1 is the program's own constants: no buffer's address is known when a program is built, so a word of
-    // c1 in the address is an offset (OoT's culling passes: a pointer loaded from memory + c1[0] = 12, taken for the
+    // c1 in the address is an offset (the game's culling passes: a pointer loaded from memory + c1[0] = 12, taken for the
     // base: their results went to a buffer at address 12). Left to the run-time search, which finds the real one.
     const auto not_c1{[](std::optional<StorageBufferAddr> found) {
         return found && found->index == 1 ? std::nullopt : found;
@@ -1486,7 +1486,7 @@ void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info, 
         // If it fails, track without a bias
         storage_buffer = not_c1(cached_track(nullptr, info.unbiased_tracks));
         // (longshot) A float add has no run-time search: its fallback stores nothing, so where the search above found only a c1
-        // word the sum was lost. OoT's 499dbfd0721d2858 adds the sky's spherical harmonics (the outdoor ambient light) at
+        // word the sum was lost. The game's 499dbfd0721d2858 adds the sky's spherical harmonics (the outdoor ambient light) at
         // c0+0x20's buffer plus a c1 offset: the c0 pointer beside that offset is the base. Without it the scene lost its
         // ambient light and the exposure lifted the dark night until it looked like day. EDEN_F32_ADD_TRACK=0: as before
         static const bool f32_track{EnvSwitch("EDEN_F32_ADD_TRACK", true)};
@@ -1506,17 +1506,16 @@ void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info, 
         // c0 while part of it comes from memory: the far-foliage and mesh programs (95db514a35353e28, d905f52b7517c681,
         // 51183fe750d5d0c8...) took float constants for a buffer address ("storage buffer NOT bound (reads zeros)", c5+0x60),
         // read zeros and drew the plants without colour (white/sky-blue "mirror" ferns, glowing flowers). Left to the run-time
-        // search. RX_VK_NO_CBUF_LOAD_RULE=1: off
-        static const bool cbuf_load_rule{!env_on("RX_VK_NO_CBUF_LOAD_RULE")};
-        if (cbuf_load_rule && storage_buffer->index != 0 && g_graphics_stage && Origins(inst.Arg(0)).load) {
+        // search
+        if (storage_buffer->index != 0 && g_graphics_stage && Origins(inst.Arg(0)).load) {
             leave_global();
             return;
         }
     }
-    if (split_fallback && origins.split) {
+    if (origins.split) {
         // (Lichii #410, Duck912, adapted) The tracked pointer is one side of a select or phi whose other side is a pointer
         // loaded from memory: bound too, so that the run-time search finds the accesses through it in every stage (the
-        // loaded side's are the page table's, where the stage has one). OoT's near-leaf pass reads its placement records
+        // loaded side's are the page table's, where the stage has one). The game's near-leaf pass reads its placement records
         // from c0[12] or from *c0[12]. EDEN_NX2_GM_COMPETING=0: left to the search unbound, as before
         if (info.bind_candidates && info.bind_competing) {
             info.set.insert(*storage_buffer);

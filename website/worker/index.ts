@@ -1,40 +1,43 @@
 // longshot.magicbean.dev's Worker: the built site (dist/), and permanent download links for the Longshot Launcher.
 //
 //   /download                                   a page: the launcher for this computer, from the best channel there is
-//   /download/launcher/<os>                     302 to that file of the best channel (stable, else rc, else nightly)
+//   /download/launcher/<os>                     302 to that file of the best channel (stable, else nightly)
 //   /download/launcher/<channel>                302 to that channel's newest release page
 //   /download/launcher/<channel>/<os>           302 to that file of the channel's newest release
 //
-// <channel> is stable, rc or nightly; <os> is windows (the setup), windows-portable (the zip) or linux (the AppImage).
+// <channel> is stable or nightly (rc, the channel there was, goes to stable: old pages link it); <os> is windows (the setup), windows-portable (the zip) or linux (the AppImage).
 // The channels follow the launcher's rules (Core/ReleaseManifest.cs, Newest; scripts/release.py, newest): drafts never;
-// stable the newest vX.Y.Z that is not a pre-release; rc the newest vX.Y.Z-rc.N or vX.Y.Z; nightly the newest
-// nightly-<count>-<8 hex> by its count. The release list is read from git.magicbean.dev and kept 60 seconds.
+// stable the newest vX.Y.Z that is not a pre-release; nightly the newest nightly-<count>-<8 hex> by its count.
+// An old vX.Y.Z-rc.N is on no channel. The release list is read through git-cdn.magicbean.dev and kept 60 seconds.
 
 const FORGE = "https://git.magicbean.dev";
+// The release list is read through git-cdn.magicbean.dev (the same API path), which keeps it at Cloudflare's edge: each
+// location of this Worker asking git.magicbean.dev itself every minute was ~40 requests a minute to Forgejo (2026-11-30).
+const FORGE_API = "https://git-cdn.magicbean.dev";
 const REPO = "MagicBeanDev/LongshotLauncher";
 const FIRST_MAJOR = 1;
 const CACHE_SECONDS = 60;
-const CHANNELS = ["stable", "rc", "nightly"];
+const CHANNELS = ["stable", "nightly"];
+// (release candidates are gone: links to their channel go to stable)
+const ALIASES = { rc: "stable" };
 const FILES = {
   windows: { suffix: "-windows-x64-setup.exe", label: "Windows installer", note: "setup.exe" },
   "windows-portable": { suffix: "-windows-x64-portable.zip", label: "Windows portable", note: "zip, no install" },
   linux: { suffix: "-x86_64.AppImage", label: "Linux", note: "AppImage" },
 };
-const CHANNEL_NAME = { stable: "Stable", rc: "Release candidate", nightly: "Nightly" };
+const CHANNEL_NAME = { stable: "Stable", nightly: "Nightly" };
 const CHANNEL_NOTE = {
   stable: "for playing",
-  rc: "the next version, to try before it is stable",
   nightly: "every change, untested",
 };
 
 const STABLE = /^v(\d+)\.(\d+)\.(\d+)$/;
-const VERSION = /^v(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?$/;
 const NIGHTLY = /^nightly-([0-9]{1,9})-([0-9a-f]{8})$/;
 
 export function versionKey(tag) {
-  const m = VERSION.exec(tag || "");
+  const m = STABLE.exec(tag || "");
   if (!m) return null;
-  return [+m[1], +m[2], +m[3], m[4] ? 0 : 1, +(m[4] || 0)];
+  return [+m[1], +m[2], +m[3]];
 }
 
 function compareKeys(a, b) {
@@ -57,7 +60,7 @@ export function newest(releases, channel) {
   for (const r of published) {
     const k = versionKey(r.tag_name);
     if (!k || k[0] < FIRST_MAJOR) continue;
-    if (channel === "stable" && (!STABLE.test(r.tag_name) || r.prerelease)) continue;
+    if (r.prerelease) continue;
     if (!best || compareKeys(k, versionKey(best.tag_name)) > 0) best = r;
   }
   return best;
@@ -65,17 +68,49 @@ export function newest(releases, channel) {
 
 /** The release asset of a kind (windows, windows-portable, linux), or null */
 export function assetOf(release, kind) {
-  const suffix = FILES[kind].suffix;
+  if (kind === "windows-portable" && portableBuiltIn(release)) return null;
+  return fileOf(release, FILES[kind].suffix);
+}
+
+function fileOf(release, suffix) {
   return (release.assets || []).find((a) => a.name.startsWith("LongshotLauncher-") && a.name.endsWith(suffix)) || null;
 }
 
-/** The best channel there is: stable, else rc, else nightly; [channel, release] or [null, null] */
+// A release with one Windows program (…-windows-x64.exe) asks on first start to install or run portably. Its zip stays
+// attached for older launchers' updates, but isn't offered.
+function portableBuiltIn(release) {
+  return !!fileOf(release, "-windows-x64.exe");
+}
+
+/** The best channel there is: stable, else nightly; [channel, release] or [null, null] */
 export function best(releases) {
   for (const c of CHANNELS) {
     const r = newest(releases, c);
     if (r) return [c, r];
   }
   return [null, null];
+}
+
+/** The versions shown before downloading, with the exact files of each displayed release. */
+export function launcherVersions(releases) {
+  return {
+    bestChannel: best(releases)[0],
+    channels: Object.fromEntries(CHANNELS.map((channel) => {
+      const release = newest(releases, channel);
+      return [channel, release ? {
+        tag: release.tag_name,
+        url: release.html_url,
+        sizes: Object.fromEntries(Object.keys(FILES).flatMap(kind => {
+          const asset = assetOf(release, kind);
+          return asset && Number.isSafeInteger(asset.size) && asset.size > 0 ? [[kind, asset.size]] : [];
+        })),
+        downloads: Object.fromEntries(Object.keys(FILES).flatMap((kind) => {
+          const asset = assetOf(release, kind);
+          return asset ? [[kind, viaCdn(asset.browser_download_url)]] : [];
+        })),
+      } : null];
+    })),
+  };
 }
 
 // ---- the release list, cached ----
@@ -87,7 +122,7 @@ async function fetchReleases(ctx) {
   if (hit) return hit.json();
   const all = [];
   for (let page = 1; page <= 5; page++) {
-    const r = await fetch(`${FORGE}/api/v1/repos/${REPO}/releases?limit=50&page=${page}`, {
+    const r = await fetch(`${FORGE_API}/api/v1/repos/${REPO}/releases?limit=50&page=${page}`, {
       // (Cloudflare refuses requests with no browser or tool User-Agent)
       headers: { "User-Agent": "longshot-website (+https://longshot.magicbean.dev)", Accept: "application/json" },
     });
@@ -231,15 +266,16 @@ function channelTable(releases) {
     const head = `<h3>${CHANNEL_NAME[c]} <small>${esc(CHANNEL_NOTE[c])}</small></h3>`;
     if (!r) return `<div class="channel">${head}<p>None yet.</p></div>`;
     const links = Object.keys(FILES).filter((k) => assetOf(r, k))
-      .map((k) => `<a class="pill" href="/download/launcher/${c}/${k}">${esc(FILES[k].label)}</a>`).join("");
+      .map((k) => `<a class="pill button" href="${esc(viaCdn(assetOf(r, k).browser_download_url))}">${esc(FILES[k].label)}</a>`).join("");
     return `<div class="channel">${head}<div class="others">${links}</div>` +
-      `<p><a href="/download/launcher/${c}">${esc(r.tag_name)}</a>, its release page</p></div>`;
+      `<p><a href="${esc(r.html_url)}">${esc(r.tag_name)}</a>, its release page</p></div>`;
   });
   return `<div class="channels">${rows.join("")}</div>`;
 }
 
 const NOT_THE_BUILDER = `<p class="lead">The launcher installs the builder and builds the game on your PC, from your own copy.</p>
-    <p>The <em>LongshotBuilder</em> files on Longshot's releases are for the launcher, not for you to run.</p>`;
+    <p>The <em>longshot-builder</em> files on Longshot's releases are for the launcher, not for you to run.</p>
+    <p>The versions on this page are the launcher's. The game it builds has Longshot's own version numbers, separate from them.</p>`;
 
 const NEXT_STEPS = `<h2>Then</h2>
     <ol class="steps">
@@ -259,11 +295,11 @@ function downloadPage(request, releases) {
   const primary = os && assetOf(r, os) ? os : null;
   const bigs = (primary ? [primary] : ["windows", "linux"]).filter((k) => assetOf(r, k)).map((k) => {
     const a = assetOf(r, k);
-    return `<a class="big" href="/download/launcher/${k}">Download for ${k === "windows" ? "Windows" : "Linux"}` +
-      `<small>${esc(FILES[k].note)} · ${esc(mb(a.size))} · ${esc(r.tag_name)}</small></a>`;
+    return `<a class="big button primary" href="${esc(viaCdn(assetOf(r, k).browser_download_url))}">Download for ${k === "windows" ? "Windows" : "Linux"}` +
+      `<small>${esc(FILES[k].note)} · ${esc(mb(a.size))} · Launcher ${esc(r.tag_name)}</small></a>`;
   }).join(" ");
   const others = Object.keys(FILES).filter((k) => k !== primary && assetOf(r, k))
-    .map((k) => `<a class="pill" href="/download/launcher/${k}">${esc(FILES[k].label)} (${esc(FILES[k].note)})</a>`).join("");
+    .map((k) => `<a class="pill button" href="${esc(viaCdn(assetOf(r, k).browser_download_url))}">${esc(FILES[k].label)} (${esc(FILES[k].note)})</a>`).join("");
   const warn = channel === "stable" ? "" :
     `<div class="warn">There is no stable launcher yet: this is the newest <strong>${channel}</strong> (${esc(CHANNEL_NOTE[channel])}).</div>`;
   return page("Download the Longshot Launcher", `    <h1>Download the Longshot Launcher</h1>
@@ -280,13 +316,13 @@ function notFound(releases, what, kind) {
   const [channel, r] = best(releases);
   let offer = r ? `<p>The newest launcher there is: <strong>${esc(r.tag_name)}</strong> (${channel}).</p>` : "";
   if (r && kind && FILES[kind] && assetOf(r, kind)) {
-    offer += `<a class="big" href="/download/launcher/${channel}/${kind}">Get ${esc(r.tag_name)} instead` +
+    offer += `<a class="big button primary" href="/download/launcher/${channel}/${kind}">Get ${esc(r.tag_name)} instead` +
       `<small>${esc(FILES[kind].label)} · ${esc(FILES[kind].note)} · ${esc(CHANNEL_NOTE[channel])}</small></a>`;
   }
   return page("Not found: Longshot Launcher", `    <h1>${esc(what)}</h1>
     ${offer}
     ${channelTable(releases)}
-    <p><a class="pill" href="/download">Back to the download page</a></p>`, 404);
+    <p><a class="pill button" href="/download">Back to the download page</a></p>`, 404);
 }
 
 // Release files are served by git-cdn.magicbean.dev, from Cloudflare's edge: the same path on its own host.
@@ -299,19 +335,24 @@ function redirect(url) {
 }
 
 async function download(request, ctx, parts) {
+  const versions = parts.length === 2 && parts[0] === "launcher" && parts[1] === "versions.json";
   let releases;
   try {
     releases = await fetchReleases(ctx);
   } catch (e) {
+    if (versions) return Response.json({ error: "Launcher versions unavailable" }, { status: 502, headers: { "Cache-Control": "no-store" } });
     return page("Longshot Launcher", `    <h1>Can't reach git.magicbean.dev</h1>
     <p>${esc(e.message)}. Try again in a minute, or download from <a href="${FORGE}/${REPO}/releases">the release page</a>.</p>`, 502);
   }
+  // Uses the same cached release list and channel selection as the download redirects.
+  if (versions) return Response.json(launcherVersions(releases), { headers: { "Cache-Control": "no-store" } });
   // /download
   if (parts.length === 0) return downloadPage(request, releases);
   if (parts[0] !== "launcher") return notFound(releases, "No such download");
   // /download/launcher
   if (parts.length === 1) return redirect("/download");
   let [channel, kind] = parts.slice(1);
+  channel = ALIASES[channel] || channel;
   if (parts.length === 2 && FILES[channel]) {
     // /download/launcher/<os>: the best channel there is
     [kind, channel] = [channel, best(releases)[0]];
@@ -323,9 +364,37 @@ async function download(request, ctx, parts) {
   const r = newest(releases, channel);
   if (!r) return notFound(releases, `No ${channel} launcher yet`, kind);
   if (kind === undefined) return redirect(r.html_url);
-  const a = assetOf(r, kind);
+  // (release pages and bookmarks still link windows-portable: the Windows program does that now)
+  const a = assetOf(r, kind === "windows-portable" && portableBuiltIn(r) ? "windows" : kind);
   if (!a) return notFound(releases, `${r.tag_name} has no ${FILES[kind].label} file`, kind);
   return redirect(a.browser_download_url);
+}
+
+/** Use the same built header, search, theme, fonts and footer as the docs. No fetch to the public origin. */
+export async function withSiteShell(response, request, env) {
+  if (!env.ASSETS) return response;
+  const fallback = response.clone();
+  try {
+    const shell = await env.ASSETS.fetch(new Request(new URL('/download/', request.url)));
+    if (!shell.ok) return fallback;
+    let html = await shell.text();
+    if (!html.includes('<launcher-download-content>')) return fallback;
+    const standalone = await response.text();
+    const title = standalone.match(/<h1>([\s\S]*?)<\/h1>/)?.[1];
+    const content = standalone.match(/<main>([\s\S]*?)<\/main>/)?.[1];
+    if (!title || !content) return fallback;
+    html = html.replace(/<launcher-download-content>[\s\S]*?<\/launcher-download-content>/,
+      () => `<launcher-download-content>${content.replace(/<h1>[\s\S]*?<\/h1>/, '')}</launcher-download-content>`)
+      .replace(/(<h1\b[^>]*>)[\s\S]*?(<\/h1>)/, (_, start, end) => start + title + end)
+      .replace(/<title>[\s\S]*?<\/title>/, () => `<title>${title} | Longshot</title>`);
+    // Error responses must not advertise the successful download page in search/link previews.
+    if (response.status >= 400) {
+      html = html.replace(/<link\b[^>]*\brel=["']canonical["'][^>]*>/gi, '')
+        .replace(/<meta\b[^>]*(?:property|name)=["'](?:og:|twitter:|description|robots)[^"']*["'][^>]*>/gi, '')
+        .replace('</head>', () => `<meta name="robots" content="noindex"><meta property="og:title" content="${title.replaceAll('"', '&quot;')}"></head>`);
+    }
+    return new Response(html, { status: response.status, headers: response.headers });
+  } catch { return fallback; }
 }
 
 export default {
@@ -335,7 +404,9 @@ export default {
     if (path === "/download" || path.startsWith("/download/")) {
       if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
       const parts = path.split("/").slice(2).filter(Boolean).map((p) => p.toLowerCase());
-      return download(request, ctx, parts);
+      const response = await download(request, ctx, parts);
+      if (!response.headers.get('Content-Type')?.startsWith('text/html')) return response;
+      return withSiteShell(response, request, env);
     }
     return env.ASSETS.fetch(request);
   },

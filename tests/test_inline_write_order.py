@@ -1,7 +1,9 @@
 """Overlapping inline GPU writes retain stream order, including with barrier deduplication.
 
-Compile the real gpu_write, full_barrier, note_work and work wrappers with a recording spy.
-No GPU or game files. Removing the write's barrier or its work count must fail.
+Compile the real gpu_write (with gpu_piece_bind and gpu_put), full_barrier, vk_work.h's work counts (note_work,
+note_other_work) and its wrappers with a recording spy as the recorder's packers (the driver's calls with the recorder off).
+Unaligned writes are copied from the recording's stream, in order with the rest; only writes no import holds fall back to the
+CPU. No GPU or game files. Removing the write's barrier or its work count must fail.
 """
 import argparse
 import os
@@ -38,9 +40,7 @@ constexpr uint64_t base = 0x1000;
 std::vector<uint8_t> memory(131104);
 struct Range { uint64_t lo, hi; };
 std::vector<Range> pending;
-unsigned hazards, updates, barriers, fallbacks;
-std::atomic<uint64_t> work_epoch{0};
-std::atomic<bool> par_active{false};
+unsigned hazards, updates, copies, barriers, fallbacks;
 std::atomic<int64_t> st_barriers_left_out{0}, st_barriers_made{0};
 VkCommandBuffer last_barrier_cmd{};
 uint64_t last_barrier_epoch = 0;
@@ -52,8 +52,24 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t n, bool write) {
     return gpu >= base && gpu - base <= memory.size() && n <= memory.size() - (gpu - base)
         ? BufferRef{buffer, gpu - base} : BufferRef{};
 }
+uint64_t gpu_pool_piece(uint64_t gpu, uint64_t n, bool& in_pool) {   // (one pool, [base, base + memory.size()))
+    in_pool = gpu >= base && gpu - base < memory.size();
+    return in_pool ? std::min<uint64_t>(n, memory.size() - (gpu - base)) : gpu < base ? std::min<uint64_t>(n, base - gpu) : n;
+}
+const VkBuffer stream = (VkBuffer)(uintptr_t)2;
+std::vector<uint8_t> stream_bytes(65536);
+uint64_t stream_used;
+bool stream_full;
+BufferRef stream_copy(const void* src, uint64_t n) {
+    const uint64_t at = (stream_used + 255) & ~255ull;
+    if (stream_full || !n || at + n > stream_bytes.size()) return {};
+    std::memcpy(stream_bytes.data() + at, src, n);
+    stream_used = at + n;
+    return {stream, at};
+}
 void guest_cpu_write(uint64_t, const void*, uint64_t) { ++fallbacks; }
-namespace rec {
+}
+namespace mkwvk::rec {   // (the recorder's packers, which vk_work.h's wrappers call after their count: the spy)
 void rx_vkCmdPipelineBarrier2(VkCommandBuffer cmd, const VkDependencyInfo* d) {
     assert(cmd == cb && d->memoryBarrierCount == 1);
     const auto& b = *d->pMemoryBarriers;
@@ -70,12 +86,20 @@ void rx_vkCmdUpdateBuffer(VkCommandBuffer cmd, VkBuffer target, VkDeviceSize off
     pending.push_back({offset, offset + n}); ++updates;
     std::memcpy(memory.data() + offset, data, n);
 }
+void rx_vkCmdCopyBuffer(VkCommandBuffer cmd, VkBuffer src, VkBuffer target, uint32_t count, const VkBufferCopy* r) {
+    assert(cmd == cb && src == stream && target == buffer && count == 1);
+    assert(r->size && r->srcOffset + r->size <= stream_used && r->dstOffset + r->size <= memory.size());
+    for (auto p : pending) if (r->dstOffset < p.hi && p.lo < r->dstOffset + r->size) ++hazards;
+    pending.push_back({r->dstOffset, r->dstOffset + r->size}); ++copies;
+    std::memcpy(memory.data() + r->dstOffset, stream_bytes.data() + r->srcOffset, r->size);
 }
+}
+namespace mkwvk {
 '''
 
 SUFFIX = r'''
 void reset() {
-    pending.clear(); hazards = updates = barriers = fallbacks = 0;
+    pending.clear(); hazards = updates = copies = barriers = fallbacks = 0; stream_used = 0; stream_full = false;
     last_barrier_cmd = VK_NULL_HANDLE;
     std::fill(memory.begin(), memory.end(), 0);
 }
@@ -98,14 +122,18 @@ int check() {
     assert(updates == 3 && std::equal(second.begin(), second.begin() + 16, memory.begin() + 65536));
     reset();
     gpu_write(cb, base + 1, first.data(), 4);
-    gpu_write(cb, base, first.data(), 3);
+    gpu_write(cb, base, second.data(), 3);
+    const unsigned copy_overlap = hazards;
+    assert(copies == 2 && !updates && !fallbacks && memory[0] == 0x22 && memory[2] == 0x22 && memory[3] == 0x11 && memory[4] == 0x11);
     gpu_write(cb, 0, first.data(), 4);
     gpu_write(cb, base, nullptr, 0);
-    assert(fallbacks == 3 && !updates && !barriers);
-    if (overlap || chunk_overlap) {
+    stream_full = true;
+    gpu_write(cb, base + 1, first.data(), 4);
+    assert(fallbacks == 2 && copies == 2 && !updates);
+    if (overlap || chunk_overlap || copy_overlap) {
         std::puts("FAIL: overlapping inline GPU writes are unordered"); return 1;
     }
-    std::puts("PASS: overlapping writes, chunks, fallbacks and barrier deduplication"); return 0;
+    std::puts("PASS: overlapping writes, chunks, unaligned copies, fallbacks and barrier deduplication"); return 0;
 }
 }
 int main() { return mkwvk::check(); }
@@ -118,16 +146,29 @@ def main():
     parser.add_argument("--headers", required=True, type=Path)
     args = parser.parse_args()
     vk = ROOT / "gpu/vk"
-    write = block((vk / "vk_replay.cpp").read_text(encoding="utf-8"), "void gpu_write(")
+    replay = (vk / "vk_replay.cpp").read_text(encoding="utf-8")
+    write = "".join(block(replay, marker) for marker in ("BufferRef gpu_piece_bind(", "bool gpu_put(", "void gpu_write("))
     barrier = block((vk / "vk_texture.cpp").read_text(encoding="utf-8"), "void full_barrier(VkCommandBuffer cmd, const char* why)")
     declarations = [line for line in (vk / "vk_texture.h").read_text(encoding="utf-8").splitlines()
                     if line.startswith("void full_barrier(")]
     if len(declarations) != 1:
         raise SystemExit("vk_texture.h: full_barrier declaration not found once")
     work = (vk / "vk_work.h").read_text(encoding="utf-8")
-    note = block(work, "inline void note_work()")
+    # (vk_work.h's counts: the thread's work_epoch and other_work_since_barrier, declared in its first namespace mkwvk
+    # block, and note_work / note_other_work; defined here as vk_texture.cpp defines them. The profiler's glue declared there
+    # too, stubbed off as with RX_VK_PASS_TIMING under 3)
+    if "namespace mkwvk {" not in work or "} // namespace mkwvk" not in work:
+        raise SystemExit("vk_work.h: its namespace mkwvk block not found")
+    note = work[work.index("namespace mkwvk {") + len("namespace mkwvk {"):work.index("} // namespace mkwvk")]
+    for want in ("extern thread_local uint64_t work_epoch;", "extern thread_local bool other_work_since_barrier;",
+                 "inline void note_work()", "inline void note_other_work()"):
+        if want not in note:
+            raise SystemExit("vk_work.h: not found: " + want)
+    note += "thread_local uint64_t work_epoch = 0;\nthread_local bool other_work_since_barrier = true;\n"
+    note += ("bool gprof_glue_on() { return false; }\nGprofGlue::GprofGlue(VkCommandBuffer c, const char* l) : cmd(c), label(l) {}\n"
+             "GprofGlue::~GprofGlue() {}\n")
     wrappers = []
-    for name in ("vkCmdPipelineBarrier2", "vkCmdUpdateBuffer"):
+    for name in ("MKWVK_CMD0_", "MKWVK_CMD0", "MKWVK_GLUE", "vkCmdPipelineBarrier2", "vkCmdUpdateBuffer", "vkCmdCopyBuffer"):
         lines = [line for line in work.splitlines() if line.startswith("#define " + name + "(")]
         if len(lines) != 1:
             raise SystemExit("vk_work.h: wrapper not found once: " + name)
@@ -135,7 +176,7 @@ def main():
     source = PREFIX + note + "\n}\n" + "\n".join(wrappers) + "\nnamespace mkwvk {\n" + declarations[0] + "\n" + barrier + write + SUFFIX
     variants = [("current", source, 0),
                 ("missing_barrier", source.replace("full_barrier(cmd);", ""), 1),
-                ("missing_work_count", source.replace("::mkwvk::note_work(), ::mkwvk::rec::rx_vkCmdUpdateBuffer", "::mkwvk::rec::rx_vkCmdUpdateBuffer"), 1)]
+                ("missing_work_count", source.replace('(::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdUpdateBuffer"', '(MKWVK_GLUE("vkCmdUpdateBuffer"'), 1)]
     with tempfile.TemporaryDirectory(prefix="inline-write-") as tmp:
         for name, text, expected in variants:
             if name != "current" and text == source:

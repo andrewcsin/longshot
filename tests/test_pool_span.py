@@ -8,22 +8,15 @@ import argparse
 import subprocess
 import tempfile
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
+from srccut import block   # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def block(text, marker):
-    start = text.index(marker)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
-
-
 def before_lock(fn, name):
-    lock = fn.index("ParLock")
+    lock = fn.index("std::lock_guard lk(pools_mu);")
     head = fn[:lock]
     if "guest_span_cached(" not in head:
         raise SystemExit(f"{name} takes the pool lock before checking the span cache")

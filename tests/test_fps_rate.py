@@ -6,18 +6,11 @@ import argparse
 import subprocess
 import tempfile
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
+from srccut import block   # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def block(text, marker):
-    start = text.index(marker)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
 
 
 def main():
@@ -26,9 +19,11 @@ def main():
     a = p.parse_args()
     source = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
     tick = source[source.index("void menu_tick()"):source.index("void menu_record(")]
-    if "fps_take(" not in tick:
+    # (menu_tick measures the statistics a mod reads in stats_tick, longshot/stats)
+    if "stats_tick();" not in tick or "fps_take(" not in block(source, "static void stats_tick("):
         raise SystemExit("the counter still divides the frames since launch by one second")
-    fn = block(source, "bool fps_take(")
+    declared = source.index("bool fps_take(")   # (declared above stats_tick, defined after it)
+    fn = block(source[source.index("bool fps_take(", declared + 1):], "bool fps_take(")
     fixture = r'''#include <cstdint>
 #include <cstdio>
 #include <cstdlib>

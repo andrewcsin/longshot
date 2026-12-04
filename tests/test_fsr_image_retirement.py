@@ -6,18 +6,12 @@ import os
 import subprocess
 import tempfile
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
+from srccut import block   # noqa: E402
+from area_settings import SETTINGS_CXX   # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def block(source, marker):
-    start = source.index(marker)
-    end = source.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (source[end] == "{") - (source[end] == "}")
-        end += 1
-    return source[start:end]
 
 
 def main():
@@ -37,8 +31,8 @@ def main():
             code = fixture.replace("// PRODUCTION", shared + "\n" + image + "\n" + state + "\n" + actual)
             cpp = Path(tmp) / (backend + ".cpp")
             exe = Path(tmp) / (backend + (".exe" if os.name == "nt" else ".test"))
-            cpp.write_text(code, encoding="utf-8")
-            subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers", "-I" + args.headers, str(cpp), "-o", str(exe)], check=True)
+            cpp.write_text(SETTINGS_CXX + code, encoding="utf-8")
+            subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers", "-I" + args.headers, "-I" + str(ROOT / "gpu" / "vk"), str(cpp), "-o", str(exe)], check=True)
             for case in ["pending", "resumed", "post-present", "batch", "completed", "several", "out-of-order", "empty", "no-timeline", "overflow", "queue-serial", "queue-batch", "queue-parallel", "queue-post-present"]:
                 subprocess.run([str(exe), case], check=True)
                 print(backend, case, "passed", flush=True)

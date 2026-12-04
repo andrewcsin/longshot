@@ -1,8 +1,9 @@
 # Longshot website preview
 
 Astro/Starlight front page and player documentation for Longshot by Team MagicBean.
-The game build is independent of this directory. This branch adds source only: there
-is no automatic deployment or publishing workflow.
+The game build is independent of this directory. Production deploys from main through
+MagicBeanAdmin/Release's `longshot-website.yml` (after a push to `main`, and hourly); a pull request's preview is its
+`longshot-website-preview.yml`, for a branch of this repository or a fork's with the label `preview`.
 
 ## Local preview
 
@@ -10,19 +11,15 @@ Use Node 22.23.4 or newer with the pinned lockfile. From `website/`:
 
 ```sh
 npm ci
-npm run build:preview
-npm run preview -- --host 127.0.0.1 --port 4321
+npm run build
+npm run check
+npx wrangler dev --local --ip 127.0.0.1 --port 4327
 ```
 
-Open http://127.0.0.1:4321/. `npm run dev` provides live editing.
-The project base is `/`, for its own domain (longshot.magicbean.dev).
-`DOCS_SITE_URL` sets the canonical HTTPS origin; its default is `https://magicbean.dev`,
-which is metadata, not an enabled deployment or a claim that this site is hosted there.
-
-`npm run build:preview` builds and checks with edit links to this fork's
-`docs/longshot-website` branch. Normal `npm run build` and `npm run check` also accept
-`DOCS_SOURCE_REPOSITORY` and `DOCS_SOURCE_BRANCH` for another Forgejo fork/branch.
-Project and issue links use https://git.magicbean.dev/MagicBeanDev/Longshot.
+Open http://127.0.0.1:4327/. This serves both the static site and live download Worker.
+`npm run dev` provides live editing; `npm run preview` serves static output only, so
+neither supplies the Worker's download metadata. Project URLs and the canonical
+`https://longshot.magicbean.dev` origin are defined in `src/site.ts`.
 
 ## Design and interaction
 
@@ -39,16 +36,20 @@ Session storage prevents an immediate repeat across reloads in the same tab when
 available. Blocked storage still allows a random line; no JavaScript keeps the
 original “Slightly emotional beans.” There is no timed rotation or animation.
 
-On mobile, guide pages use Starlight's hamburger sidebar without a duplicate Menu
-button. Pages without a sidebar, including the home page, use a hamburger disclosure
-for the main links, including a no-JavaScript fallback. With JavaScript, Escape, an
-outside click or choosing a link closes it. Shared-memory GPUs have a separate checker choice; their memory remains
+At narrower widths splash pages use a Menu disclosure, including a no-JavaScript
+fallback. Documentation pages use one Starlight navigation drawer, with Home and
+Download launcher links alongside the guide links. With JavaScript, Escape, an outside click or choosing a link
+closes it. Shared-memory GPUs have a separate checker choice; their memory remains
 a caution rather than being compared to dedicated VRAM. GPU changes update the
 automatic choice until the user chooses a memory type themselves; Reset restores it.
 
 The team logo, Longshot icon and supplied bean illustrations are copied unchanged
 from `../assets/branding/`; their provenance is recorded there. The upstream README's
-own `../assets/longshot.png` is preserved separately.
+own `../assets/longshot.png` is preserved separately. Astro generates responsive WebP
+variants for the Longshot icons without changing their original files.
+A panel below the hero offers a direct download link, compatibility guidance, the own-copy reminder and live launcher status;
+four feature cards keep the next steps close. The progress board collapses secondary
+filters on mobile and keeps the active filter summary visible when closed.
 
 Body text and controls use self-hosted Atkinson Hyperlegible Next, weights 200–800,
 upright and italic. Libertinus Serif Semibold remains for large headings; code stays
@@ -67,57 +68,25 @@ change puts you there at the next build.
 
 ## Content and source guards
 
-`content-sources.ts` lists the imported pages, each site path with the file it is made from. Edit their original files in `docs/`,
-`README.md` or `CONTRIBUTING.md`, not `src/content/docs/generated/`. Content preparation
-copies only the explicitly selected pages and artwork. Other relative references
-link to the team's Forgejo source tree; website instructions link to this fork branch. New internal documents are not automatically
-published.
-
-The System requirements page (`src/content/docs/compatibility.mdx`) is a copy of the root README's "What you need":
-when one changes, change the other to match.
+`src/content-pages.ts` lists the pages made from the repository's own documents, each site path with the file it is
+made from (`docs/user/*.md` and `CONTRIBUTING.md`); `src/repo-docs/` renders them. Edit those files, not the site: only
+the listed pages are published, and their other relative links go to the Forgejo source tree.
 
 The progress board and the front page's release and activity panels are collected from Forgejo when the site is
 built; see `PROGRESS.md`.
 
-The reference manual, contributor guide and saves guide are generated directly from
-`README.md`, `CONTRIBUTING.md` and `docs/saves.md`. They have one maintained source;
-the generated copies are ignored by Git and rebuilt automatically. Historical
-acknowledgements and literal migration commands are preserved, not rebranded.
+Some pages get a presentation of their own, from their source text, keeping its anchors:
 
-The manual's presentation transform puts installation first, adds platform shortcuts
-and folds advanced reference sections into native disclosures. It preserves the
-source text and heading anchors; linked sections open automatically. Expand/collapse
-controls and print handling keep the full reference accessible. The getting-started
-guide uses cards while retaining its original source in `docs/`.
-
-The manual renders the README's minimum/recommended specs table; the System requirements page has its own copy
-(see above). Requirements without a published minimum or separate recommended tier are labelled explicitly; the table
-does not establish performance targets or replace GPU-status caveats.
-
-Save and update guides use Easy beans for everyday launcher steps and Advanced beans
-for optional reference details. Their canonical sources remain `docs/saves.md` and
-`docs/updates-and-saves.md`; generated cards and disclosures preserve existing anchors.
-
-The graphics guide imports choices and defaults from the README's in-game menu table
-at build time. Section names and order come from `gpu/vk/vk_menu.cpp`; mismatched,
-missing or malformed rows stop the build. No network request or running game is needed.
-Edit those original sources, not the generated cards. Restart badges reflect explicit
-README annotations; absence of a badge is not a promise about every build or mode.
-Search and section filters enhance native disclosures; without JavaScript every card
-remains available. Setting links clear filters and printing includes the whole catalogue.
-
-The tested-configurations catalogue (`/tested-configurations/`) is assembled by the same repository-doc loader from
-`docs/tested-configurations.md` and the new run files under `docs/tested/`. The earlier rows stay on the source page,
-in their original order; only new runs are fragments. Assembly reads local files and uses the existing Markdown
-pipeline, with no generated source page, extra package or network request. Development watches fragment additions,
-edits and removals. The site's existing neutral-prose policy changes displayed wording only, not links, inline code or
-the source records; the source page remains available on Forgejo.
-
-Common issues uses seven symptom cards with short checklists and a nested “Still stuck?”
-disclosure for reporting details, issue search and Discord. The steps and links remain
-in `docs/common-issues.md`; `format-common-issues.mjs` supplies presentation labels only.
-Existing topic anchors open their cards through the shared manual navigation. Native
-disclosures work without JavaScript, and the shared print handling expands every card.
+- **Install** (`docs/user/getting-started.md`): each section a card, with the launcher's channel picker.
+- **Settings** (`docs/user/graphics-and-controls.md`): its table of every menu row (choices and defaults) becomes a
+  card a setting, with the help, sections and restart flags of the menu's rows: the system mods' settings
+  (`game/mods/*/mod.toml`) laid out as the menu mod lays them out (`game/mods/menu/src/layout.ts`, `view.ts`). A row
+  missing, extra, out of order or without the condition the menu shows it under stops the build. Search and section filters enhance
+  native disclosures; without JavaScript every card is there, and printing includes the whole catalogue.
+- **Help** (`docs/user/common-issues.md`): a `##` group for each moment a problem shows up, each `###` problem ending in
+  a line of report searches, then "Still stuck?". `format-common-issues.ts` adds presentation labels only; the old
+  topic anchors open their cards.
+- **Transfer a save** (`docs/user/saves.md`): wrapped for its screenshots.
 
 ## Validation and limits
 
@@ -130,12 +99,12 @@ paths, technical product names and third-party attribution are preserved. Update
 an upstream description introduces a new term; never rename a real file path or runtime setting to hide it.
 
 `npm run check` verifies generated routes, links, anchors, edit destinations, artwork
-bytes, search output, source guards and the website's test suite. `build:preview`
-runs both the build and checks. These do not build or launch the game.
+bytes, search output, source guards and the website's test suite. These do not build
+or launch the game.
 
-Browser access was unavailable during implementation. Rendered desktop/mobile,
-keyboard, and light/dark visual checks remain outstanding. Generated HTML and the
-compiled Easter-egg script were checked separately; those are not browser checks.
+Review rendered desktop/mobile layouts, keyboard access, both themes and live download
+responses through the Worker preview. Record the tested browsers and screenshots in the
+pull request; the build and unit tests do not establish visual or cross-browser correctness.
 
 ## Download links
 
@@ -146,13 +115,43 @@ notes and chat. Forgejo's `/releases/latest` covers stable only; these cover eac
 | Link | Goes to |
 |---|---|
 | `/download` | a page: the launcher for the visitor's system (by its User-Agent), from the best channel there is, and every channel |
-| `/download/launcher/<os>` | that file of the best channel there is: stable, else rc, else nightly |
-| `/download/launcher/<channel>` | the newest release page of `stable`, `rc` or `nightly` |
+| `/download/launcher/<os>` | that file of the best channel there is: stable, else nightly |
+| `/download/launcher/<channel>` | the newest release page of `stable` or `nightly` (`rc`, the channel there was, goes to stable) |
 | `/download/launcher/<channel>/<os>` | that file of the channel's newest release, such as `/download/launcher/stable/windows` |
+| `/download/launcher/versions.json` | the available launcher versions and their exact file links, using the same channel rules and cached release list |
 
 `<os>` is `windows` (`…-windows-x64-setup.exe`), `windows-portable` (`…-windows-x64-portable.zip`) or `linux`
 (`…-x86_64.AppImage`). A link is a `302` to the file on git.magicbean.dev; a channel or file that isn't there is a `404`
 page that says so and names the newest launcher there is. The channels follow the launcher's own rules
-(`Core/ReleaseManifest.cs`, `scripts/release.py newest`), and the release list is kept 60 seconds.
+(`Core/ReleaseManifest.cs`, `scripts/release.py newest` in MagicBeanDev/Tooling), and the release list is kept 60 seconds.
 `npx wrangler dev` (after `npm run build`) serves the site with the Worker; `tests/download.test.ts` checks the channel
 rules.
+
+A release that has `…-windows-x64.exe` offers portable mode in that program. Its portable zip stays attached for older
+launchers' updates, but isn't offered, and its `windows-portable` link goes to the Windows setup file.
+
+The install page reads `versions.json` when opened and shows the selected channel's launcher version above its
+download buttons. Once loaded, the buttons link to that exact release's files, so a later publication cannot change
+the version being offered by an already-open page. Switching channels updates both the version and the links;
+missing files are marked unavailable. Refresh the page to check for newer releases. If the lookup fails, the original
+download routes and channel choices remain usable and the page suggests refreshing; without JavaScript it keeps the
+original links and explains how to enable the version display. For this live behavior locally, build then run `npx wrangler dev`;
+Astro's static preview alone does not serve the Worker endpoint.
+
+The Worker fills the `/download/` Astro shell with release information, preserving the
+shared header, navigation, search, themes and footer. If the shell cannot be loaded,
+the standalone response remains available. Version metadata also supplies file formats
+and sizes on the install page; desktop platform detection highlights a suggested button
+without changing keyboard order. Unsupported/mobile user agents retain both platforms.
+Launcher release notes and game/build release notes have separate labels.
+
+Scrollable tables and code examples have named keyboard stops. With JavaScript, a ResizeObserver removes those stops when the content fits; table semantics and headers are preserved.
+
+## mod.toml's schema
+
+`/schemas/mod.schema.json` is `public/schemas/mod.schema.json`, the JSON Schema every mod's `mod.toml` names on its
+first line (`#:schema`). It is made by the game's reader of manifests (`game/crates/api/src/manifest/schema.rs`), never by hand:
+after a change there, `cargo run -q -p api --example mod_schema > website/public/schemas/mod.schema.json` from the
+repository's root. The api test `the_website_serves_this_schema` fails while the copy differs, and `npm run check`
+checks the built site serves it. `public/_headers` serves it as `application/schema+json`, cached an hour, to any
+origin.

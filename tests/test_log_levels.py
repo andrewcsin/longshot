@@ -49,6 +49,7 @@ CODE = r"""
 #include <cstring>
 #include <string>
 #include "hos_report_prefixes.h"
+#include "hos_crash_record.h"
 %(hos_enum)s
 struct HosThread { const char* name; };
 HosThread* cur;
@@ -58,8 +59,8 @@ std::string queued;
 static int log_queue(const char* line) { queued = line; return 1; }
 std::string fatal_reason;
 int fatal_calls;
-static void hos_crash_record_fatal(const uint64_t*, const char* reason) {
-    fatal_reason = reason;
+void hos_crash_record_fatal(const uint64_t*, int reason) {
+    fatal_reason = reason == HOS_CRASH_REASON_DEVICE_LOST ? "device lost" : reason == HOS_CRASH_REASON_VULKAN ? "Vulkan fatal" : "?";
     fatal_calls++;
 }
 %(tag)s
@@ -94,6 +95,9 @@ int main() {
     want(queued, "[hos host] vk: device 1\n", "host: an info line as it was");
     host_line(HOS_LOG_TRACE, "vk: program %%s", "x");
     want(queued, "[hos host] [trace] vk: program x\n", "host: trace after the thread's tag");
+    host_line(HOS_LOG_INFO, "saves: %%s and /run/media/al/SD", "/home/al/Games/Longshot/user");
+    want(queued, "[hos host] saves: /home/al/Games/Longshot/user and /run/media/al/SD\n",
+         "host: the line raw (the builder takes the user name out as it copies the log, build_core::game_log)");
     HosThread main_thread{"Main"};
     cur = &main_thread;
     host_line(HOS_LOG_DEBUG, "codec: y");
@@ -148,10 +152,11 @@ def main():
         sys.stdout.write(r.stdout)
         if r.returncode:
             raise SystemExit("FAIL: the log's levels")
-    # (the shader's catch: the network left out is told apart from a failure, at trace, on a count of its own)
-    catch = shader[shader.index("static std::atomic<int> logged, left_out;"):]
+    # (the shader's catch: the network left out is told apart from a failure, at trace, on a count of its own: st_left_out, which
+    # also counts the ones past its 30 lines, tests/test_not_translated_counts.py)
+    catch = shader[shader.index("// (a network left out on purpose is a trace line, counted apart"):]
     catch = catch[:catch.index("st_translate_ns")]
-    if "strcmp(e.what(), network_left_out)" not in catch or "!trial && left_out++ < 30) logf_at(log_trace" not in catch:
+    if "strcmp(e.what(), network_left_out)" not in catch or "!trial && st_left_out++ < kFailNamed) logf_at(log_trace" not in catch:
         raise SystemExit("FAIL: a network left out is not a trace line counted apart")
     if 'throw std::runtime_error(network_left_out);' not in shader:
         raise SystemExit("FAIL: the network left out is not thrown with the text the catch compares")

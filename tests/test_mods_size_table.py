@@ -1,34 +1,31 @@
-"""Game-free: a mod's resource size table and the button prompts' (host/prompts.c, host/mods.c). The game reads one size
-table, and the prompts' fonts are larger than the game's: before, a mod that shipped its own table won and the prompts
-switched their font off (the Switch's icons in every text while a randomizer seed was loaded). Now the mod's table is served
-with the prompts' entries merged into it. On made-up tables, no game data:
+"""Game-free: a mod's resource size table and the button prompts' (host/prompts_sizes.c). The game reads one size table, and the
+prompts' fonts are larger than the game's: before, a mod that shipped its own table won and the prompts switched their font
+off (the Switch's icons in every text while a randomizer seed was loaded). Now the mod's table is served with the prompts'
+entries merged into it. On made-up tables, no game data:
 
-- merge_restbl, cut out of host/prompts.c: the mod's entries with the prompts' larger ones and those it lacks, hashed and
-  named, sorted as the game's; tables it cannot merge refused (not a RESTBL, a wrong length, other name fields, out of order);
-- (Linux: host/posix's file calls) host/mods.c and host/prompts.c as they are, over real folders, with zstd's decoder: what the
-  game is served for the size table, the font and a mod's file with no mod, a mod with a table, a mod with two versions'
-  tables (only the game's table name seeds the merge, whether the font or table is opened first), a mod without one that grows
-  a file, two mods with tables (the one that sorts last is the base), a mod table that cannot be merged (served as it is, the
-  game's own icons), no table of the prompts' (the mod's as it is, the icons kept), a mod with its own font (its font, the
-  merged table), and, with the zstandard package, a table compressed as Clawshot writes it and one whose frame does not give
-  its size.
+- hos_prompts_merge_restbl (host/prompts_sizes.c, compiled as it is): the mod's entries with the prompts' larger ones and
+  those it lacks, hashed and named, sorted as the game's; tables it cannot merge refused (not a RESTBL, a wrong length,
+  other name fields, out of order).
+- the game's table with the font's entry raised (#1109, #1192: a table not the game's crashed the start), as own_sizes
+  makes it: host/prompts_sizes.c's hos_prompts_font_need (what hos_prompts_font_entry asks) over a made-up game folder,
+  and host/restbl.c's parse, raise and write: the entry grows by what the prompts' font is larger than the game's, stays
+  when it has room, and no font of the prompts' or of the game's raises nothing.
 
-The documented, authored file-mod example in docs/mods.md also goes through the same Linux filesystem fixture:
-discovery, whole-path order, disabling and restart, default/HOS_MODS roots, case/slash lookup and ignored ExeFS.
+What the game is served for the size table, the font and a mod's file (and the documented file-mod example of
+docs/dev/reference/mods.md) was checked here over game/mods.c's RomFS index; that index is the game side's Rust now
+(content::layers, through longshot-game's hos_mods_romfs and hos_mods_file), with its own tests.
 
 python -I -B tests/test_mods_size_table.py [--cc gcc]
 """
 import argparse
-import json
 import os
-import re
 import struct
 import subprocess
-import sys
 import tempfile
-from pathlib import Path, PurePosixPath
+import zlib
+from pathlib import Path
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{cc}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 TABLE = "System/Resource/ResourceSizeTable.Product.111.Nin_Ounce_NVN2.rsizetable.zs"
@@ -44,16 +41,6 @@ ZSTD_SOURCES = ["common/debug.c", "common/entropy_common.c", "common/error_priva
 def check(cond, what):
     if not cond:
         raise SystemExit("FAIL: " + what)
-
-
-def block(text, marker):
-    start = text.index(marker)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
 
 
 def restbl(hashed, named=(), name_size=160, magic=b"RESTBL"):
@@ -106,23 +93,23 @@ def unframe(data):
             return out
 
 
-# made-up tables: the game's; ours (the prompts': the font's entry raised, 0x30); two mods' (the first raises 0x10; the
-# second a grown placement file's 0x20, a new file 0x50 and a named entry)
-GAME = [(0x10, 100), (0x20, 200), (0x30, 300), (0x40, 400)], [("Collide/A", 50), ("Collide/B", 60)]
-OURS = restbl([(0x10, 100), (0x20, 200), (0x30, 900), (0x40, 400)], GAME[1])
-MOD_A = restbl([(0x10, 111), (0x20, 200), (0x30, 300), (0x40, 400)], GAME[1])
-MOD_B = restbl([(0x10, 100), (0x20, 250), (0x30, 300), (0x40, 400), (0x50, 500)], [("Collide/A", 50), ("Collide/B", 70)])
+# made-up tables: the game's (the font's entry: FONT_CRC, for the RomFS's font of GAME_FONT bytes); ours (the prompts': the
+# game's with the font's entry raised to fit OUR_FONT, as host/prompts.c makes it at the start); two mods' (the first raises
+# 0x10; the second a grown placement file's 0x20, a new file 0x50 and a named entry)
+FONT_CRC = zlib.crc32(FONT[:-3].encode())   # (the table's key: the path without .zs)
+OUR_FONT = struct.pack("<I", 0x18029A7F) + bytes(28)   # (prompts/External.bfotf, every face's: one font)
+GAME_FONT = 16
+NEED = len(OUR_FONT) + 300 - GAME_FONT   # (our font's size with the game's allowance over its own font)
+GAME = [(0x10, 100), (0x20, 200), (0x40, 400), (FONT_CRC, 300)], [("Collide/A", 50), ("Collide/B", 60)]
+OURS = restbl([(0x10, 100), (0x20, 200), (0x40, 400), (FONT_CRC, NEED)], GAME[1])
+MOD_A = restbl([(0x10, 111), (0x20, 200), (0x40, 400), (FONT_CRC, 300)], GAME[1])
+MOD_B = restbl([(0x10, 100), (0x20, 250), (0x40, 400), (0x50, 500), (FONT_CRC, 300)], [("Collide/A", 50), ("Collide/B", 70)])
 
 
-def merge_checks(cc, src, tmp):
+def merge_checks(cc, host, tmp):
     harness = "\n".join([
-        "#include <stdint.h>", "#include <stdio.h>", "#include <stdlib.h>", "#include <string.h>",
-        re.search(r"static uint32_t rd32le\(.*", src).group(0),
-        re.search(r"static void wr32le\(.*", src).group(0),
-        block(src, "static int restbl_head("),
-        block(src, "static int restbl_cmp("),
-        block(src, "static long restbl_part("),
-        block(src, "static uint8_t *merge_restbl("),
+        "#include <stdint.h>", "#include <stdio.h>", "#include <stdlib.h>", "#include <string.h>", '#include "prompts_parts.h"',
+        "uint64_t hos_zs_romfs_content_size(const char *rel) { (void)rel; return 0; }",
         "static uint8_t *load(const char *path, size_t *n) {",
         "    FILE *f = fopen(path, \"rb\");",
         "    static uint8_t buf[2][1 << 16];",
@@ -136,7 +123,7 @@ def merge_checks(cc, src, tmp):
         "    size_t an, bn, n;",
         "    int raised;",
         "    const uint8_t *a = load(argv[1], &an), *b = load(argv[2], &bn);",
-        "    uint8_t *t = merge_restbl(a, an, b, bn, &n, &raised);",
+        "    uint8_t *t = hos_prompts_merge_restbl(a, an, b, bn, &n, &raised);",
         "    if (!t) { puts(\"refused\"); return 0; }",
         "    FILE *f = fopen(argv[3], \"wb\");",
         "    fwrite(t, 1, n, f);",
@@ -147,7 +134,8 @@ def merge_checks(cc, src, tmp):
         "}", ""])
     c, exe = tmp / "merge.c", tmp / ("merge.exe" if os.name == "nt" else "merge")
     c.write_text(harness, encoding="utf-8")
-    subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", str(c), "-o", str(exe)], check=True)
+    subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(host), str(c), str(host / "prompts_sizes.c"), "-o",
+                    str(exe)], check=True)
 
     def run(a, b):
         (tmp / "a").write_bytes(a)
@@ -159,7 +147,7 @@ def merge_checks(cc, src, tmp):
     raised, got = run(MOD_B, OURS)
     check(got == merged(MOD_B, OURS), "the mod's table with ours merged in")
     check(raised == 1, "%d of our entries went in, not 1 (the font's)" % raised)
-    check(struct.unpack_from("<II", got, 22 + 8 * 2) == (0x30, 900), "the font's entry is not ours")
+    check(struct.unpack_from("<II", got, 22 + 8 * 4) == (FONT_CRC, NEED), "the font's entry is not ours")
     check(struct.unpack_from("<II", got, 22 + 8 * 1) == (0x20, 250), "the mod's grown entry was lowered")
     # entries only on one side, both ways, and named ones: each the larger, sorted
     a = restbl([(5, 1), (0x20, 999), (0xFFFFFFF0, 7)], [("B", 9), ("D", 1)])
@@ -180,226 +168,75 @@ def merge_checks(cc, src, tmp):
     print("ok: merge_restbl: the larger entry of each file, entries of one side kept, sorted; 7 unmergeable tables refused")
 
 
-POSIX_PIECES = ["static DWORD error_of(int e) {", "static void slashes(char *dst, size_t cap, const char *src) {",
-                "DWORD GetFileAttributesA(LPCSTR name) {", "static BOOL find_next(HFind *f, WIN32_FIND_DATAA *fd) {",
-                "HANDLE FindFirstFileA(LPCSTR pattern, WIN32_FIND_DATAA *fd) {",
-                "BOOL FindNextFileA(HANDLE h, WIN32_FIND_DATAA *fd) {", "BOOL FindClose(HANDLE h) {",
-                "BOOL CreateDirectoryA(LPCSTR name, void *attr) {"]   # (prompts.c makes cache/prompts)
-
-
-def documented_example_checks(exe, tmp):
-    """Use the documentation's actual files, not a second loader or a separately maintained example."""
-    doc = (ROOT / "docs/mods.md").read_text(encoding="utf-8")
-    blocks = re.findall(r"<!-- romfs-example -->\s*```json\n(.*?)\n```\s*<!-- /romfs-example -->", doc, re.S)
-    check(len(blocks) == 1, "docs/mods.md must contain one runnable RomFS example")
-    files = json.loads(blocks[0])
-    tmp.mkdir()
-    for rel, text in files.items():
-        path = PurePosixPath(rel)
-        check(not path.is_absolute() and path.parts and path.parts[0] == "mods" and ".." not in path.parts
-              and "\\" not in rel and ":" not in rel, "example path must stay below its temporary mods root: " + rel)
-        dest = tmp.joinpath(*path.parts)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(text, encoding="utf-8")
-    mods = tmp / "mods"
-    (tmp / "romfs").mkdir()
-    env = dict(os.environ, TEST_GAME_EXE=str(tmp / "longshot"), TEST_ROMFS=str(tmp / "romfs"))
-    expected = {
-        "Example/message.txt": "nested mod wins by its full path\n",
-        "Example/only-first.txt": "kept from the first mod\n",
-        "Example/nested.txt": "nested mod\n",
-        "Example/off.txt": None,
-        "ignored.txt": None,
-        "example\\MESSAGE.TXT": "nested mod wins by its full path\n",
-        "Example": None,
-        "Example/missing.txt": None,
-    }
-
-    def run(label, root, want):
-        settings = dict(env)
-        if root is None:
-            settings.pop("HOS_MODS", None)
-        else:
-            settings["HOS_MODS"] = str(root)
-        out = subprocess.run([str(exe), *want], cwd=tmp, env=settings, check=True,
-                             capture_output=True, text=True, timeout=60).stdout
-        got = {}
-        for line in out.splitlines():
-            if line.startswith("open "):
-                rel, _, target = line[5:].partition(": ")
-                got[rel] = None if target == "(the game's)" else Path(target.replace("\\", "/")).read_text(encoding="utf-8")
-        check(got == want, "documented example, %s: %r != %r\n%s" % (label, got, want, out))
-        print("ok: documented RomFS example: " + label)
-        return out
-
-    log = run("HOS_MODS root, discovery, full-path order and lookup", mods, expected)
-    check("03-code-only: exefs patches are left out" in log, "the example's ExeFS warning is missing")
-    run("default root beside the executable", None, expected)
-    # Every invocation is a new process: the loader deliberately indexes once per start.
-    (mods / "contents").rename(mods / "-contents")
-    expected["Example/message.txt"] = expected["example\\MESSAGE.TXT"] = "second mod\n"
-    expected["Example/nested.txt"] = None
-    run("disabled parent hides nested mods after restart", mods, expected)
-    (mods / "02-override").rename(mods / "_02-override")
-    expected["Example/message.txt"] = expected["example\\MESSAGE.TXT"] = "first mod\n"
-    run("disabled winner reveals the earlier mod after restart", mods, expected)
-    (mods / "01-example").rename(mods / "_01-example")
-    expected = dict.fromkeys(expected)
-    run("all file mods disabled: no replacements", mods, expected)
-    run("a single mod is not the collection root", mods / "_01-example", expected)
-
-
-def routing_checks(cc, tmp, zstandard, host):
-    """mods.c and prompts.c as they are, over folders: what the game is served"""
-    posix = (ROOT / "host/posix/win32_posix.c").read_text(encoding="utf-8")
-    src = tmp / "src"
-    src.mkdir(parents=True)
-    for f in ("mods.c", "prompts.c"):   # (beside a hos.h of the test's: hos_log, and what the live prompts read: none here)
-        (src / f).write_bytes((host / f).read_bytes())
-    (src / "hos.h").write_text("#pragma once\n#include <stddef.h>\n#include <stdint.h>\nvoid hos_log(const char *f, ...);\n"
-                               "#define HOS_WRITTEN(p, n) ((void)0)\n"
-                               "static inline void *hos_guest_range(uint64_t a, uint64_t n) { (void)a; (void)n; return NULL; }\n"
-                               "int hos_regions(uint64_t (*out)[2], int cap);\nint64_t hos_now_ns(void);\n")
-    pieces = [block(posix, m) for m in POSIX_PIECES]
-    pieces.insert(1, "static BOOL fail_errno(void) { last_error = error_of(errno); return FALSE; }\n"
-                     "enum { H_THREAD = 0x48540001, H_EVENT, H_SEMA, H_TIMER, H_FILE, H_FIND };\n"
-                     "typedef struct { int type; } HObj;\n"
-                     "static int is(HANDLE h, int type) { return h && h != INVALID_HANDLE_VALUE && (uintptr_t)h > 0x10000 && "
-                     "((HObj *)h)->type == type; }")
-    pieces.insert(4, "typedef struct { HObj h; DIR *d; char dir[PATH_MAX], pat[256]; } HFind;")
-    (tmp / "posix.c").write_text(r'''#include <windows.h>
-#include <dirent.h>
-#include <errno.h>
-#include <fnmatch.h>
-#include <limits.h>
+FONT_HARNESS = r"""
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
-static DWORD last_error;
-''' + "\n".join(pieces) + r'''
-void Sleep(DWORD ms) { usleep(ms * 1000); }
-DWORD GetModuleFileNameA(HMODULE m, LPSTR out, DWORD cap) { (void)m; return (DWORD)snprintf(out, cap, "%s", getenv("TEST_GAME_EXE")); }
-''', encoding="utf-8")
-    (tmp / "main.c").write_text(r'''#include <stdarg.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-void hos_log(const char *f, ...) { va_list ap; va_start(ap, f); printf("log: "); vprintf(f, ap); printf("\n"); va_end(ap); }
-int hos_binding(int set, int button, int slot) { (void)set; (void)button; (void)slot; return -1; }
-int hos_sdl_pads(uint64_t *buttons, int32_t stick[4]) { (void)buttons; (void)stick; return 0; }
-int hos_xinput_pads(void) { return 0; } /* no controllers in this routing fixture */
-void hos_sdl_pad_first_name(char *out, size_t cap) { if (cap) *out = 0; }
-int hos_regions(uint64_t (*out)[2], int cap) { (void)out; (void)cap; return 0; }
-int64_t hos_now_ns(void) { return 0; }
-int rx_option(int id, int otherwise) { (void)id; return otherwise; }
-void hos_mods_init(const char *image_path);
-int hos_mods_romfs(const char *rel, char *out, size_t cap);
-const char *hos_romfs_dir;
-int main(int argc, char **argv) {
-    hos_romfs_dir = getenv("TEST_ROMFS");
-    hos_mods_init(NULL);
-    for (int i = 1; i < argc; i++) {
-        char out[4096] = "";
-        const int r = hos_mods_romfs(argv[i], out, sizeof out);
-        printf("open %s: %s\n", argv[i], r ? out : "(the game's)");
-    }
+#include "restbl.h"
+#include "prompts_parts.h"
+#define FONT_ROMFS "Font2/Scalable/External.Nin_Ounce_NVN2.bfotf.zs"
+static char dir[4096];   /* (the made-up game folder, with its separator) */
+static uint64_t game_font;   /* (the RomFS's font, decompressed: 0 none) */
+uint64_t hos_zs_romfs_content_size(const char *rel) { return strcmp(rel, FONT_ROMFS) ? 0 : game_font; }
+static uint8_t buf[1 << 16];
+int main(int argc, char **argv) {   /* dir game-font table-in table-out: the font's entry before and after */
+    if (argc != 5) return 2;
+    snprintf(dir, sizeof dir, "%s/", argv[1]), game_font = strtoull(argv[2], NULL, 10);
+    FILE *f = fopen(argv[3], "rb");
+    const size_t n = fread(buf, 1, sizeof buf, f);
+    fclose(f);
+    Restbl *t = restbl_parse(buf, n);
+    char key[256];
+    uint32_t entry = 0;
+    if (!t || !restbl_get(t, restbl_key(FONT_ROMFS, key, sizeof key), &entry)) { puts("no entry"); return 0; }
+    const uint32_t need = hos_prompts_font_need(dir, entry);
+    size_t wn = 0;
+    uint8_t *w = need && need != entry && restbl_raise(t, key, need) ? restbl_write(t, &wn) : NULL;
+    if (w) { f = fopen(argv[4], "wb"); fwrite(w, 1, wn, f); fclose(f); free(w); }
+    printf("%u %u\n", entry, need);
+    restbl_free(t);
     return 0;
 }
-''', encoding="utf-8")
-    exe = tmp / "fixture"
-    subprocess.run([cc, "-std=gnu11", "-D_GNU_SOURCE", "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD=0",
-                    "-I", str(ROOT / "host"), "-I", str(ROOT / "host/posix"), "-I", str(ZSTD), str(src / "mods.c"),
-                    str(src / "prompts.c"), str(tmp / "posix.c"), str(tmp / "main.c"),
-                    *(str(ZSTD / f) for f in ZSTD_SOURCES), "-o", str(exe)], check=True)
+"""
 
-    documented_example_checks(exe, tmp / "documented-example")
 
-    def case(name, mods, ours=OURS, opens=(TABLE, FONT)):
-        """a game folder with the prompts (the faces' font, ours as their table unless None) and mods {folder: {path: bytes}};
-        the fixture opens each of opens: {path: what was served}, the merged table's content if served, the log"""
-        top = tmp / name
-        game = top / "game"
-        (game / "prompts/xbox").mkdir(parents=True)
-        (game / "longshot_options.ini").write_text("button_prompts=2\n")   # (Xbox: no controller asked for)
-        (game / "romfs" / TABLE).parent.mkdir(parents=True)
-        (game / "romfs" / TABLE).write_bytes(frame(restbl(*GAME)))
-        (game / "prompts/External.bfotf").write_bytes(struct.pack("<I", 0x18029A7F) + bytes(28))   # (every face's: one font)
-        if ours is not None:
-            (game / "prompts/rsizetable.zs").write_bytes(frame(ours))
-        (top / "mods").mkdir()
-        for folder, files in mods.items():
-            for rel, data in files.items():
-                (top / "mods" / folder / "romfs" / rel).parent.mkdir(parents=True, exist_ok=True)
-                (top / "mods" / folder / "romfs" / rel).write_bytes(data)
-        env = dict(os.environ, TEST_GAME_EXE=str(game / "longshot"), HOS_MODS=str(top / "mods"), TEST_ROMFS=str(game / "romfs"))
-        out = subprocess.run([str(exe), *opens], env=env, check=True, capture_output=True, text=True, timeout=60).stdout
-        served = {}
-        for line in out.splitlines():
-            if line.startswith("open "):
-                rel, _, what = line[5:].partition(": ")
-                what = what.replace("\\", "/")
-                served[rel] = what if what == "(the game's)" else os.path.relpath(what, top).replace("\\", "/")
-        table = served.get(TABLE, "")
-        content = unframe((top / table).read_bytes()) if table == "game/cache/prompts/rsizetable.mod.zs" else None
-        return served, content, out
+def font_entry_checks(cc, host, tmp):
+    harness = FONT_HARNESS
+    c, exe = tmp / "font.c", tmp / ("font.exe" if os.name == "nt" else "font")
+    c.write_text(harness, encoding="utf-8")
+    # (gcc's -Wformat-truncation sees the host's paths cut at their cap, as the host means them to be: not this check's)
+    quiet = ["-Wno-format-truncation"] if "gcc" in Path(cc).name else []
+    subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", *quiet, "-I", str(host), str(c),
+                    str(host / "restbl.c"), str(host / "prompts_sizes.c"), "-o", str(exe)], check=True)
+    game = tmp / "game"
+    (game / "prompts").mkdir(parents=True, exist_ok=True)
+    table_in, table_out = tmp / "t.in", tmp / "t.out"
 
-    mod_file = "mods/%s/romfs/" + TABLE
-    # no mod: our table and the font
-    served, _, log = case("none", {})
-    check(served == {TABLE: "game/prompts/rsizetable.zs", FONT: "game/cache/prompts/External.bfotf.zs"}, "no mod: %s" % served)
-    # a mod with a table: the mod's with ours merged in, and the font; in either order of opening
-    for i, opens in enumerate(((TABLE, FONT), (FONT, TABLE))):
-        served, content, log = case("one-%d" % i, {"seed": {TABLE: frame(MOD_B)}}, opens=opens)
-        check(served == {TABLE: "game/cache/prompts/rsizetable.mod.zs", FONT: "game/cache/prompts/External.bfotf.zs"},
-              "a mod with a table: %s\n%s" % (served, log))
-        check(content == merged(MOD_B, OURS), "a mod with a table: the merged table's entries")
-        check("with the button prompts' sizes merged in" in log and "1 entries raised or added" in log, "its log:\n" + log)
-    # Both tables are made up. The extra version sorts first in the old hash lookup.
-    version_errors = []
-    for i, opens in enumerate(((TABLE, FONT), (FONT, TABLE))):
-        served, content, log = case("versions-%d" % i, {"seed": {TABLE: frame(MOD_B), OTHER: frame(MOD_A)}}, opens=opens)
-        if served != {TABLE: "game/cache/prompts/rsizetable.mod.zs", FONT: "game/cache/prompts/External.bfotf.zs"}:
-            version_errors.append("two table versions, %s first: %s\n%s" % ("table" if i == 0 else "font", served, log))
-        if content != merged(MOD_B, OURS):
-            version_errors.append("two table versions, %s first: the merge is not the opened table's" % ("table" if i == 0 else "font"))
-        if "Product.110" in log:
-            version_errors.append("two table versions: the other one was read:\n" + log)
-    check(not version_errors, "\n".join(version_errors))
-    # a mod without a table that grows a file: our table (its entry is still the game's), its file, the font
-    served, _, log = case("grows", {"grown": {GROWN: frame(b"x" * 4096)}}, opens=(TABLE, GROWN, FONT))
-    check(served == {TABLE: "game/prompts/rsizetable.zs", GROWN: mod_file.replace(TABLE, GROWN) % "grown",
-                     FONT: "game/cache/prompts/External.bfotf.zs"}, "a mod without a table: %s" % served)
-    # two mods with tables: the one that sorts last is the base (its entries; the other's raise is not in it)
-    served, content, log = case("two", {"01-a": {TABLE: frame(MOD_A)}, "02-b": {TABLE: frame(MOD_B)}})
-    check(served[TABLE] == "game/cache/prompts/rsizetable.mod.zs" and content == merged(MOD_B, OURS), "two mods: %s" % served)
-    check(("02-b" in log.split("with the button prompts' sizes")[0].splitlines()[-1]), "two mods: 02-b's table:\n" + log)
-    check(served[FONT] == "game/cache/prompts/External.bfotf.zs", "two mods: the font")
-    # a mod table that cannot take ours: as it is, and the game's own icons
-    served, _, log = case("bad", {"bad": {TABLE: frame(b"NOT A TABLE" * 4)}})
-    check(served == {TABLE: mod_file % "bad", FONT: "(the game's)"}, "a table that cannot be merged: %s" % served)
-    check("not a resource size table as the game's" in log and "the game's own icons in texts" in log, "its log:\n" + log)
-    # no table of ours (the faces' fonts fit the game's entry): the mod's as it is, and the font
-    served, _, log = case("no-ours", {"seed": {TABLE: frame(MOD_B)}}, ours=None)
-    check(served == {TABLE: mod_file % "seed", FONT: "game/cache/prompts/External.bfotf.zs"}, "no table of ours: %s" % served)
-    # a mod with a table and the font of its own: its font wins, its table still gets ours
-    served, content, log = case("own-font", {"seed": {TABLE: frame(MOD_B), FONT: b"a mod's own font"}})
-    check(served == {TABLE: "game/cache/prompts/rsizetable.mod.zs", FONT: mod_file.replace(TABLE, FONT) % "seed"}
-          and content == merged(MOD_B, OURS), "a mod with its own font: %s" % served)
-    n = 10
-    if zstandard:   # (Clawshot writes its table at level 19, with the frame's size: zstandard's default)
-        served, content, log = case("level19", {"seed": {TABLE: zstandard.ZstdCompressor(level=19).compress(MOD_B)}})
-        check(content == merged(MOD_B, OURS), "a compressed mod table: %s" % served)
-        sizeless = zstandard.ZstdCompressor(level=3, write_content_size=False).compress(MOD_B)
-        served, _, log = case("sizeless", {"seed": {TABLE: sizeless}})
-        check(served == {TABLE: mod_file % "seed", FONT: "(the game's)"} and "not a zstd frame that gives its size" in log,
-              "a frame without its size: %s" % served)
-        n += 2
-    print("ok: %d cases served as they should: no mod, a mod with a table, two table versions in both open orders, "
-          "one that grows a file without, two mods, a table that cannot be merged, no table of ours, a mod's own font%s"
-          % (n, ", compressed and size-less frames" if zstandard else " (no zstandard: compressed frames not tried)"))
+    def run(ours, game_font, font_entry):
+        ours_path = game / "prompts" / "External.bfotf"
+        if ours is None:
+            ours_path.unlink(missing_ok=True)
+        else:
+            ours_path.write_bytes(bytes(ours))
+        table_out.unlink(missing_ok=True)
+        table_in.write_bytes(restbl(sorted([(0x10, 100), (FONT_CRC, font_entry), (0xFFFFFFF0, 7)])))
+        out = subprocess.run([str(exe), str(game), str(game_font), str(table_in), str(table_out)], check=True,
+                             capture_output=True, text=True).stdout.split()
+        raised = table_out.read_bytes() if table_out.exists() else None
+        return [int(x) for x in out], raised
+
+    # (the prompts' font 400 bytes, the game's 300, its entry 360: the entry grows by 100, and nothing else changes)
+    (before, need), raised = run(400, 300, 360)
+    check((before, need) == (360, 460), "the font's entry for a larger font: %d, not 460" % need)
+    check(raised == restbl(sorted([(0x10, 100), (FONT_CRC, 460), (0xFFFFFFF0, 7)])), "the table written with it raised")
+    (_, need), raised = run(250, 300, 360)
+    check(need == 360 and raised is None, "a font that fits the game's entry raises nothing")
+    (_, need), raised = run(None, 300, 360)
+    check(need == 0 and raised is None, "no prompts' font: none served, nothing raised")
+    (_, need), raised = run(400, 0, 360)
+    check(need == 0 and raised is None, "no font in the RomFS: nothing raised")
+    print("ok: the game's size table with the prompts' font entry raised by what it needs, and only then")
 
 
 def main():
@@ -407,17 +244,9 @@ def main():
     p.add_argument("--cc", default="gcc")
     p.add_argument("--source", type=Path, default=ROOT / "host", help="host source directory to exercise")
     a = p.parse_args()
-    src = (a.source / "prompts.c").read_text(encoding="utf-8")
-    try:
-        import zstandard
-    except ImportError:
-        zstandard = None
     with tempfile.TemporaryDirectory(prefix="mods-size-table-") as tmp:
-        merge_checks(a.cc, src, Path(tmp))
-        if os.name == "nt" or sys.platform == "darwin":
-            print("SKIP: the mods' and prompts' files over folders run on Linux (host/posix's file calls)")
-            return
-        routing_checks(a.cc, Path(tmp) / "routing", zstandard, a.source)
+        merge_checks(a.cc, a.source, Path(tmp))
+        font_entry_checks(a.cc, a.source, Path(tmp))
 
 
 if __name__ == "__main__":

@@ -30,13 +30,14 @@ STUBS = r'''
 #include <utility>
 #include <vector>
 #include "flat_map.h"
+#include "compat/longshot_env.h"   // (env_on, env_value_off: RX_VK_LOG_HITS, RX_VK_EXACT_STALE)
 
 typedef struct VkImageView_T* VkImageView;
 enum VkImageViewType { VK_IMAGE_VIEW_TYPE_1D, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_VIEW_TYPE_3D, VK_IMAGE_VIEW_TYPE_CUBE };
 enum VkFormat { VK_FORMAT_UNDEFINED = 0, VK_FORMAT_R8G8B8A8_UNORM = 37, VK_FORMAT_R32_UINT = 98 };
 #define VK_NULL_HANDLE nullptr
 enum class ViewUse { Sample, Attachment, Storage };
-struct Texture { int id; };
+struct Texture { uint32_t id; };   // (its creation number, as vk_texture.h's)
 struct nvn_tex {
     struct { int target, format; uint32_t width, height, depth, levels; } d;
     uint64_t gpu;
@@ -55,10 +56,15 @@ void note(const char* what, uint64_t a, uint64_t b = 0) {
 }
 uint32_t texture_slot_version(int id) { return versions[id & 4095]; }
 uint64_t texture_destroy_generation() { return destroy_gen; }
+uint64_t texture_pack_generation() { return 1; }   // (no texture pack: vk_texture.cpp's, which never moves then)
 uint32_t texture_epoch() { return epoch; }
-bool env_on(const char*) { return false; }
+// (RX_VK_EXACT_STALE: whether the texture a handle resolved to is still there since that generation; either answer, in
+// the trace, so both maps must ask it alike)
+bool texture_still_resolved(uint32_t id, uint64_t since, uint64_t now) {
+    note("still_resolved", id, since << 32 | now);
+    return (id + since + now) % 3 != 0;
+}
 void logf(const char*, ...) {}
-struct ParLock {};
 bool texture_touch_quick(Texture* t, bool sampling) {
     note("touch_quick", (uint64_t)t->id, sampling);
     return (t->id + epoch) % 3 != 0;
@@ -78,7 +84,7 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling) {
     note("texture_get", t->gpu, for_sampling);
     const uint64_t id = t->gpu >> 12;
     if (id % 13 == 0) return nullptr;
-    textures[id & 4095].id = (int)id;
+    textures[id & 4095].id = (uint32_t)id;
     return &textures[id & 4095];
 }
 VkImageView texture_view(Texture* tex, const nvn_tex*, const nvn_view* v, VkImageViewType want, ViewUse use, VkFormat* last,
@@ -247,9 +253,13 @@ def harness():
     for name, text in (("vk_draw.cpp", draw), ("vk_shader.cpp", shader)):
         if '#include "flat_map.h"' not in text:
             raise SystemExit(f"{name} does not include flat_map.h")
-    for decl in ("TLS_OBJECT(handle_hits, FlatMap<", "static thread_local FlatMap<uint64_t, PipeEntry*> mine;"):
-        if decl not in draw:
-            raise SystemExit(f"vk_draw.cpp: {decl} is gone")
+    # (the thread's pipelines by key: pipe_fast.h's state, made for PipeEntry in vk_draw.cpp)
+    pipe = (VK / "pipe_fast.h").read_text(encoding="utf-8")
+    for name, text, decl in (("vk_draw.cpp", draw, "TLS_OBJECT(handle_hits, FlatMap<"),
+                             ("vk_draw.cpp", draw, "TLS_OBJECT(pipe_fast_tls, pipe_fast::StateT<PipeEntry>)"),
+                             ("pipe_fast.h", pipe, "FlatMap<uint64_t, PipeEntryT*> mine;")):
+        if decl not in text:
+            raise SystemExit(f"{name}: {decl} is gone")
     if "thread_local FlatMap<uint64_t, Pick> picks;" not in shader:
         raise SystemExit("vk_shader.cpp: picks is no longer a FlatMap")
     if "r.c1_at.reset();" not in draw or "r.c1_at.clear();" in draw:

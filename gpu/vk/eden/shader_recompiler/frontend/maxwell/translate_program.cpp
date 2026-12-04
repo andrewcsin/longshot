@@ -4,6 +4,7 @@
 // SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
 #include <algorithm>
 #include <array>
 #include <bitset>
@@ -29,6 +30,7 @@ extern thread_local u32 g_nvn2_compute_ssbo_base;
 extern thread_local u32 g_nvn2_compute_ssbo_count;
 extern thread_local u32 g_nvn2_compute_layout_end;
 extern thread_local bool g_nvn2_miss_log_this;
+extern std::atomic<u32> g_table_check_unchecked;
 }
 
 namespace Shader::Maxwell {
@@ -104,7 +106,7 @@ void AddGlobalTables(IR::Program& program) {
     // Few entries: each is searched at every read, and a program has ~150 of them (with 16, the driver took so long over each
     // pipeline that a scene never finished loading)
     // (EvilOOT) and compute programs, whose layout ends before the table (collect_shader_info_pass.cpp
-    // g_nvn2_compute_layout_end): OoT's culling passes reach their object lists through pointers in their records
+    // g_nvn2_compute_layout_end): the game's culling passes reach their object lists through pointers in their records
     const bool compute_table{program.stage == Stage::Compute && Optimization::g_nvn2_compute_layout_end != 0 &&
                              Optimization::g_nvn2_compute_layout_end <= 0x880U};
     // (EvilOOT) the program's own tables first: the search takes the first buffer that holds an address, and the pointer
@@ -196,8 +198,17 @@ void AddNVNStorageBuffers(IR::Program& program) {
     static const bool miss_log{std::getenv("RX_VK_MISS_LOG") != nullptr && std::atoi(std::getenv("RX_VK_MISS_LOG")) != 0};
     // (compute only: the driver crashed compiling a mesh program with it; and only the program vk_shader.cpp names when
     // RX_VK_MISS_LOG_PROG is set: Optimization::g_nvn2_miss_log_this)
-    if (miss_log && (program.stage == Stage::Compute || program.stage == Stage::Mesh || program.stage == Stage::Task) &&
-        Optimization::g_nvn2_miss_log_this && descs.size() < Info::MAX_SSBOS) {
+    // (longshot, RX_VK_GP_TABLE=2: the vertex, fragment, compute, task and mesh stages' loads checked against the page table record
+    // there too. The mesh fallback's task and mesh stages get the buffer as with the miss log, and leave it unused)
+    static const bool table_check{std::getenv("RX_VK_GP_TABLE") != nullptr && std::atoi(std::getenv("RX_VK_GP_TABLE")) == 2};
+    const bool graphics{program.stage == Stage::VertexB || program.stage == Stage::Fragment || program.stage == Stage::Compute ||
+                        program.stage == Stage::Task || program.stage == Stage::Mesh};
+    if (table_check && graphics && program.info.uses_global_memory && descs.size() >= Info::MAX_SSBOS)
+        Optimization::g_table_check_unchecked.fetch_add(1, std::memory_order_relaxed);   // (no room for the check's buffer)
+    if (((miss_log && (program.stage == Stage::Compute || program.stage == Stage::Mesh || program.stage == Stage::Task) &&
+          Optimization::g_nvn2_miss_log_this) ||
+         (table_check && graphics && program.info.uses_global_memory)) &&
+        descs.size() < Info::MAX_SSBOS) {
         descs.push_back({
             .cbuf_index = driver_cbuf,
             .cbuf_offset = 0xff0U,

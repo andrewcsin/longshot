@@ -2,9 +2,7 @@
 // at the upscale with what its target holds then (shaders/reactive_mask.comp). See vk_reactive.h.
 //
 // One copy is kept, the last made: the draws after it are the scene's last run of transparent ones (reactive_policy.h).
-// The copy and the mask are recorded in the frame's order, so with the parallel replay (RX_VK_PARALLEL), where a frame is
-// recorded in pieces at once, what this file remembers of the copy may be a piece ahead or behind: the mask is then of
-// another copy of the same target, or left out for a frame, never of another image.
+// The copy and the mask are recorded in the frame's order.
 #include "vk_reactive.h"
 
 #include <algorithm>
@@ -16,7 +14,9 @@
 #include "vk_draw.h"   // (descriptors_disturbed)
 #include "vk_texture.h"
 #include "vk_temporal.h"
+#include "menu/settings_apply.h"   // (settings_start: the reactive mask's scale and limit)
 
+#include "vk_builtin_spv.h"   // (RX_VK_SHADER_DIR)
 #include "shaders/reactive_mask_comp_spv.h"
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
@@ -49,7 +49,10 @@ struct State {
     VkPipeline pipe = VK_NULL_HANDLE;
     VkSampler point = VK_NULL_HANDLE;
     bool tried = false;
-    struct Dead { uint64_t frame; std::function<void()> free; };
+    // (value: vk_retirement_value when let go. The frames counted are the replay's: with no window (HOS_HEADLESS, as test runs
+    // use) nothing waits for the present ring, and only the 48-slot recording ring bounds how far behind the GPU is, many frames
+    // when a frame has few recordings, so 4 frames on did not prove the GPU done with it. Freed once both have passed; never at 0)
+    struct Dead { uint64_t frame; uint64_t value; std::function<void()> free; };
     std::vector<Dead> dead;   // (what work in flight may still use: freed a few frames on)
     const char* reason = nullptr;
     bool told = false;
@@ -73,12 +76,12 @@ float env_float(const char* name, float otherwise, float lo, float hi) {
     return v >= lo && v <= hi ? v : otherwise;   // (and a NaN is neither)
 }
 
-void later(std::function<void()> f) { st().dead.push_back({texture_frame_no(), std::move(f)}); }
+void later(std::function<void()> f) { st().dead.push_back({texture_frame_no(), vk_retirement_value(), std::move(f)}); }
 void free_dead() {
     State& s = st();
-    const uint64_t now = texture_frame_no();
+    const uint64_t now = texture_frame_no(), done = vk_timeline_completed();
     for (size_t i = 0; i < s.dead.size();) {
-        if (now - s.dead[i].frame > 4) {
+        if (now - s.dead[i].frame > 4 && s.dead[i].value && done >= s.dead[i].value) {
             s.dead[i].free();
             s.dead[i] = std::move(s.dead.back());
             s.dead.pop_back();
@@ -146,7 +149,8 @@ bool make_pipeline() {
     pi.setLayoutCount = 1, pi.pSetLayouts = &s.set, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
     if (vkCreatePipelineLayout(dev.device, &pi, nullptr, &s.layout) != VK_SUCCESS) return false;
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    mi.codeSize = sizeof REACTIVE_MASK_COMP_SPV, mi.pCode = REACTIVE_MASK_COMP_SPV;
+    const auto spv = BUILTIN_SPV(REACTIVE_MASK_COMP_SPV);
+    mi.codeSize = spv.size, mi.pCode = spv.code;
     VkShaderModule m = VK_NULL_HANDLE;
     VkResult r;
     {
@@ -206,8 +210,8 @@ bool wanted() {
                  dev.push_descriptor ? "no R8 storage images" : "no push descriptors");
             return false;
         }
-        logf("vk: reactive mask: on (RX_VK_REACTIVE): the scene's blended draws without depth writes are masked for DLSS "
-             "and FSR 3.1");
+        logf("vk: reactive mask: on (RX_VK_REACTIVE): the scene's blended draws without depth writes are masked for DLSS, "
+             "FSR 3.1 and Snapdragon GSR 2");
         return true;
     }();
     return on;
@@ -256,8 +260,9 @@ bool mask(VkCommandBuffer cmd, uint32_t width, uint32_t height, uint32_t image_w
     } disturbed;
     if (!make_image(cmd, s.mask, VK_FORMAT_R8_UNORM, image_width, image_height, VK_IMAGE_USAGE_STORAGE_BIT))
         return fail("its image was not made");
-    static const float scale = env_float("RX_VK_REACTIVE_SCALE", 1.0f, 0.0f, 64.0f);
-    static const float limit = env_float("RX_VK_REACTIVE_MAX", 0.9f, 0.0f, 1.0f);
+    // (reactive_scale_pct and reactive_max_pct, RX_VK_REACTIVE_SCALE and _MAX in percent: 0 Auto, else n + 1)
+    static const float scale = settings_start().reactive_scale_pct > 0 ? std::min(64.0f, (settings_start().reactive_scale_pct - 1) / 100.0f) : 1.0f;
+    static const float limit = settings_start().reactive_max_pct > 0 ? std::min(1.0f, (settings_start().reactive_max_pct - 1) / 100.0f) : 0.9f;
     static const bool show = getenv("RX_VK_REACTIVE_DEBUG") && atoi(getenv("RX_VK_REACTIVE_DEBUG")) > 0;
     struct {
         int32_t size[2];

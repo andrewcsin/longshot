@@ -1,6 +1,6 @@
 """Render and clear BC textures in blocks. A 3D BC slice uses an uncompressed attachment and copies its blocks back.
 
-OoT renders the slices of two 64^3 BC4 noise volumes as RGBA16UI targets while an area loads (program 53509044401d78d2).
+The game renders the slices of two 64^3 BC4 noise volumes as RGBA16UI targets while an area loads (program 53509044401d78d2).
 BC images had no colour attachment usage, so those views were not made; the pass ran over no target at the texels' 64 x 64,
 and it was left out by default after it lost the device on first starts. The volumes stayed zero and the foliage's dithered
 LOD crossfade, which reads them, left trees bare at mid distance (issue 1151).
@@ -12,18 +12,11 @@ python -I -B tests/test_bc_raw_targets.py
 from pathlib import Path
 import re
 import unittest
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
+from srccut import block   # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def block(text, marker):
-    start = text.index(marker)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
 
 
 class BcRawTargetTests(unittest.TestCase):

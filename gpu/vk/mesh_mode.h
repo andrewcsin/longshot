@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// (longshot, #1001, #1971) How the game's task and mesh programs run: 0 Automatic (the GPU's own mesh shaders where it has
+// (longshot) How the game's task and mesh programs run: 0 Automatic (the GPU's own mesh shaders where it has
 // them, the compute fallback where not, and for the task + mesh draws of the GPUs task_mesh_fallback_default names on
 // Windows), 1 Native (no fallback where there are mesh shaders), 2 Compute (the fallback on every GPU). A launch switch,
-// RX_VK_MESH_SHADERS: the Graphics tab's Mesh shaders row is gone, as changing it translated every shader again and
-// dropped the pipeline caches for no gain a player could see. Its old line in longshot_options.ini, mesh_shaders=, no
-// longer chooses. Nothing of Vulkan here: tests/test_mesh_mode_switch.py, tests/test_task_mesh_fallback_devices.py.
+// RX_VK_MESH_SHADERS, not a menu row: changing it translates every shader again and drops the pipeline caches for no gain
+// a player could see. A mesh_shaders= line in longshot_options.ini does not choose. Nothing of Vulkan here: tests/test_mesh_mode_switch.py, tests/test_task_mesh_fallback_devices.py.
 #pragma once
 #include <cctype>
 #include <cstdint>
@@ -24,22 +23,29 @@ inline bool same_word(const char* a, const char* b) {
     return !*a && !*b;
 }
 
-/// env: RX_VK_MESH_SHADERS's value or null (native or compute; anything else, Automatic). force_fallback:
-/// RX_VK_FORCE_MESH_FALLBACK's value or null, a test that is Compute over it when set and not 0, as it was over the row
+/// env: the mesh_program_path setting as RX_VK_MESH_SHADERS's text (vk_main.cpp, setting_text.h) or null (native or
+/// compute; anything else, Automatic). force_fallback: RX_VK_FORCE_MESH_FALLBACK's value or null, a test that is Compute over
+/// it when set and not 0, as it was over the row
 inline Choice choose(const char* env, const char* force_fallback) {
     if (force_fallback && std::atoi(force_fallback) != 0) return {2, "RX_VK_FORCE_MESH_FALLBACK"};
-    if (env && same_word(env, "native")) return {1, "RX_VK_MESH_SHADERS"};
-    if (env && same_word(env, "compute")) return {2, "RX_VK_MESH_SHADERS"};
-    if (env && *env) return {0, "the default (RX_VK_MESH_SHADERS is neither native nor compute)"};
+    if (env && same_word(env, "native")) return {1, "mesh_program_path (RX_VK_MESH_SHADERS)"};
+    if (env && same_word(env, "compute")) return {2, "mesh_program_path (RX_VK_MESH_SHADERS)"};
+    if (env && *env) return {0, "the default (mesh_program_path is neither native nor compute)"};
     return {0, "the default"};
 }
 
-/// A line of longshot_options.ini: the old row's mesh_shaders= with Native (1) or Compute (2), which is no longer
-/// read (the log says so once, and the menu's next save drops the line). *value: what it held
-inline bool old_ini_choice(const char* line, int* value) {
-    if (std::strncmp(line, "mesh_shaders=", 13)) return false;
-    *value = std::atoi(line + 13);
-    return *value == 1 || *value == 2;   // (what the row read: 0 to 2, anything else Automatic)
+/// The device line's mesh shaders field (vk_main.cpp): what the driver offers and what this run does, apart. A Steam Deck's
+/// RADV offers VK_EXT_mesh_shader, and Automatic runs RADV on the compute path all the same (its own can hang the GPU):
+/// "mesh shaders no" there was read as a driver without them. offered: the driver has task and mesh shaders
+/// (dev.mesh_capable); used: this run draws with them (dev.mesh_shader); mode: choose()'s; radv: Automatic took the
+/// compute path for RADV.
+/// No ';' in it: the line's readers take the device from the text before "; mesh shaders"
+inline const char* device_note(bool offered, bool used, int mode, bool radv) {
+    if (!offered) return "not offered by the driver";
+    if (used) return "used";
+    if (radv) return "offered by the driver but not used (Automatic runs RADV on the compute path: RX_VK_MESH_SHADERS=native to try)";
+    if (mode == 2) return "offered by the driver but not used (Compute chosen)";
+    return "offered by the driver but not used";
 }
 
 /// (longshot, https://github.com/NotRexed/Hookshot/issues/996) The GPUs whose task + mesh draws take the compute fallback by
@@ -75,6 +81,23 @@ inline bool task_mesh_fallback_default(uint32_t vendor, uint32_t device) {
     default:
         return false;
     }
+}
+
+/// RX_VK_MESH_FB_LAYOUT: how the compute fallback's mesh stage lays out its records (Shader::Backend::SPIRV::MeshFallbackLayout):
+/// aos 0, record after record (as it was before soa); unset, empty or soa 1, line after line: the default, faster on every GPU
+/// measured that takes the fallback (a Steam Deck, an RX 580) and no slower where it was forced (an RTX 3090); packed4 2, a
+/// record its vertex lines alone, runs of four lines then any one-line tail, so the writes and reads are 16-byte wide
+/// (#1477 BC-1a): a program with per-primitive lines cannot take it and is laid out soa instead. Anything else:
+/// the default, and why says so. It changes the translation: a name under RX_VK_MESH, so the program cache's stamp takes the
+/// switch's text (vk_shader.cpp translator_stamp). This file is not one of the stamp's sources (builder/crates/build-compile/src/generated/shader_stamp.rs): a
+/// change of the default here alone keeps the programs already translated in the old layout (each program's mesh and vertex
+/// stages are translated together, so they still agree) until something else changes the stamp
+inline Choice fb_layout(const char* env) {
+    if (!env || !*env) return {1, "the default"};
+    if (same_word(env, "aos")) return {0, "RX_VK_MESH_FB_LAYOUT"};
+    if (same_word(env, "soa")) return {1, "RX_VK_MESH_FB_LAYOUT"};
+    if (same_word(env, "packed4")) return {2, "RX_VK_MESH_FB_LAYOUT"};
+    return {1, "the default (RX_VK_MESH_FB_LAYOUT is none of aos, soa and packed4)"};
 }
 
 }  // namespace mesh_rule

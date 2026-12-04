@@ -1,5 +1,5 @@
 /* (linux) host/mkw_glue.c's profilers, with the same variables and the same lines in the log and files:
-   HOS_PROFILE=<seconds> (the busiest threads), HOS_THREAD_TIMES=<seconds> (threads over 5% of a core), HOS_SAMPLE=<thread
+   HOS_PROFILE_EVERY=<seconds> (the busiest threads), HOS_THREAD_TIMES=<seconds> (threads over 5% of a core), HOS_SAMPLE=<thread
    name> + HOS_SAMPLE_FILE (one thread's stacks every millisecond), HOS_SAMPLE_ALL=<path> (every guest thread and the
    renderer's at once, every 2 ms, while <path>.go exists) and HOS_WATCH=<file> (data breakpoints on guest addresses).
    Windows reads other threads with SuspendThread + GetThreadContext + RtlVirtualUnwind and sets debug registers; here:
@@ -12,12 +12,15 @@
    offsets as in their linker maps (position-independent, based at 0). */
 #include "../hos.h"
 #include <dirent.h>
-#include <dlfcn.h>
 #include <errno.h>
+#include <link.h>
 #include <linux/hw_breakpoint.h>
 #include <linux/perf_event.h>
+#include <pthread.h>
 #include <sched.h>
+#include <setjmp.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -92,7 +95,7 @@ static int tasks(Task *out, int max) {
     return n;
 }
 
-/* HOS_PROFILE=<seconds>: every interval, the busiest threads and their share of a core */
+/* HOS_PROFILE_EVERY=<seconds>: every interval, the busiest threads and their share of a core */
 static DWORD WINAPI prof_thread(void *p) {
     const DWORD ms = (DWORD)(uintptr_t)p * 1000;
     enum { MAXT = 512 };
@@ -177,31 +180,57 @@ static _Unwind_Reason_Code walk_step(struct _Unwind_Context *uc, void *p) {
     w->pcs[w->n++] = ip;   /* (return addresses, as the Windows sampler writes them) */
     return _URC_NO_REASON;
 }
+/* A walk from a signal starts at whatever instruction the thread was stopped on, and the unwinder trusts the unwind data
+   it finds there: in code whose data does not hold at every instruction (a driver's, mesa's libvulkan_radeon among them,
+   or a function's prologue) it can compute a frame from a bad register and read through it. On the lab's RX 580 that
+   read 0xc in _Unwind_Backtrace on mkw_vk recorder, and 0 inside libgcc's unwinder on BaseProcExecutor5, and each took
+   the game down mid-profile. So a fault in a walk jumps back to the handler that started it (walk_fault, first of the
+   vectored handlers), and the sample keeps the frames found before it: the interrupted rip at least */
+static __thread sigjmp_buf *walk_escape;   /* (set only while this thread's on_sample walks) */
+static volatile int walk_faults;
+static LONG walk_fault(EXCEPTION_POINTERS *ep) {
+    sigjmp_buf *b = walk_escape;
+    if (!b || ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
+    walk_escape = NULL;
+    siglongjmp(*b, 1);   /* (the signal mask as on_sample had it: SAMPLE_SIG's own blocking ends as on_sample returns) */
+}
 static void on_sample(int sig, siginfo_t *si, void *uctx) {
     (void)sig, (void)si;
     const int saved = errno;
     if ((int)syscall(SYS_gettid) == sample_tid) {
         const ucontext_t *u = (const ucontext_t *)uctx;
         const uintptr_t rip = (uintptr_t)u->uc_mcontext.gregs[REG_RIP];
-        Walk w = {sample_pcs + 1, 0, DEPTH - 1, rip, 0};
+        volatile Walk w = {sample_pcs + 1, 0, DEPTH - 1, rip, 0};   /* (volatile: read after a siglongjmp) */
         sample_pcs[0] = rip;
-        _Unwind_Backtrace(walk_step, &w);
+        sigjmp_buf escape;
+        if (!sigsetjmp(escape, 1)) {
+            walk_escape = &escape;
+            _Unwind_Backtrace(walk_step, (void *)&w);
+        } else {
+            __atomic_add_fetch(&walk_faults, 1, __ATOMIC_RELAXED);
+        }
+        walk_escape = NULL;
         sample_n = 1 + w.n;
         __atomic_store_n(&sample_done, 1, __ATOMIC_RELEASE);
     }
     errno = saved;
 }
-static void sampling_init(void) {
-    static int done;
-    if (done++) return;
+static void sampling_setup(void) {
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_sigaction = on_sample;
     sa.sa_flags = SA_SIGINFO | SA_RESTART | SA_ONSTACK;
     sigemptyset(&sa.sa_mask);
     sigaction(SAMPLE_SIG, &sa, NULL);
+    AddVectoredExceptionHandler(1, walk_fault);   /* (ahead of the game's: a walk's fault is never the guest's) */
     Walk w = {sample_pcs, 0, 1, 0, 1};
     _Unwind_Backtrace(walk_step, &w);   /* (the unwinder's first use loads and sets up: not in a handler) */
+}
+/* once, and every sampler waits for it: HOS_SAMPLE's and HOS_SAMPLE_ALL's threads can start together, and neither may
+   sample before walk_fault is registered */
+static void sampling_init(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, sampling_setup);
 }
 /* the thread's frames, leaf first, into pcs; 0 when it did not answer within 50 ms or has ended */
 static int sample_one(int tid, uintptr_t *pcs, int max) {
@@ -214,27 +243,118 @@ static int sample_one(int tid, uintptr_t *pcs, int max) {
         sched_yield();
     }
     sample_tid = 0;
+    static int told;
+    const int faults = __atomic_load_n(&walk_faults, __ATOMIC_RELAXED);
+    if (faults > told) {
+        if (!told) hos_log("prof: a stack walk faulted (unwind data that does not hold there): its sample cut short, the run goes on");
+        told = faults;
+    }
     const int n = sample_n < max ? sample_n : max;
     memcpy(pcs, sample_pcs, sizeof *pcs * (size_t)n);
     return n;
 }
 
-/* a code address as module + offset: the module's file name and load base (dladdr) */
+/* a code address as module + offset: the module's file name and load base (dladdr's dli_fbase: its first segment's page).
+   (longshot) The loaded objects' segments are read (dl_iterate_phdr) into a table sorted by address, and a frame is looked up
+   there: dladdr for every frame took the loader's lock and walked the object's exported symbols (14,500 in longshot_vk.so),
+   the slow-frame recorder's sweep every 4 ms 13.9% of the process's CPU samples on the Steam Machine. The table is read
+   again on a miss, at most once a second (an object loaded since; a frame of no object stays "?"), and when a hit finds the
+   loader's counts of objects loaded and unloaded changed, looked at at most once a second (an object unloaded, another
+   perhaps mapped where it was). A module gets a slot in mods, the sample keys' module field, only when a frame is found in
+   it: the slots are the modules sampled, not every object loaded, and a slot stays for the samples counted in it (the same
+   base and name, the same slot). The field is the key's top byte; 63 is "?", so a slot is under it */
 typedef struct { uintptr_t base; char name[64]; } Module;
-static Module mods[64];
-static int nmods;
-static int module_of(uintptr_t pc, uintptr_t *base) {
-    Dl_info d;
-    if (!dladdr((void *)pc, &d) || !d.dli_fbase) { *base = 0; return -1; }
-    *base = (uintptr_t)d.dli_fbase;
+typedef struct { uintptr_t base; char name[64]; int mod; } Obj;   /* (a loaded object as last read; mod: its slot, -1 until hit) */
+typedef struct { uintptr_t lo, hi; int obj; } Span;
+enum { MAX_MODS = 63, MAX_OBJS = 512, MAX_SPANS = 2048 };
+static Module mods[MAX_MODS];
+static int nmods;   /* (written under spans_mu, after the slot it counts; the reports read it with neither: acquire) */
+static Obj objs[MAX_OBJS];
+static int nobjs;
+static Span spans[MAX_SPANS];
+static int nspans;
+static int64_t spans_read_ns, loader_seen_ns;
+static unsigned long long loader_adds, loader_subs;   /* (the loader's counts as of the last read or look) */
+static pthread_mutex_t spans_mu = PTHREAD_MUTEX_INITIALIZER;   /* (the samplers' threads and HOS_WATCH's may look at once) */
+/* a module's slot: the one with this base and name, else a new one; -1 when all are taken (spans_mu) */
+static int module_add(uintptr_t base, const char *name) {
     for (int i = 0; i < nmods; i++)
-        if (mods[i].base == *base) return i;
-    if (nmods >= 64) return -1;
-    const char *n = d.dli_fname && d.dli_fname[0] ? d.dli_fname : "longshot";
+        if (mods[i].base == base && !strcmp(mods[i].name, name)) return i;
+    if (nmods >= MAX_MODS) return -1;
+    mods[nmods].base = base;
+    snprintf(mods[nmods].name, sizeof mods[nmods].name, "%s", name);
+    __atomic_store_n(&nmods, nmods + 1, __ATOMIC_RELEASE);
+    return nmods - 1;
+}
+static int loader_counts(struct dl_phdr_info *info, size_t size, void *p) {
+    if (size >= offsetof(struct dl_phdr_info, dlpi_subs) + sizeof info->dlpi_subs) {
+        unsigned long long *c = p;
+        c[0] = info->dlpi_adds, c[1] = info->dlpi_subs;
+    }
+    return 1;   /* (the counts are the loader's, the same in every object's info: the first one's are enough) */
+}
+static int span_add(struct dl_phdr_info *info, size_t size, void *p) {
+    (void)p;
+    uintptr_t first = UINTPTR_MAX;
+    for (int i = 0; i < info->dlpi_phnum; i++)
+        if (info->dlpi_phdr[i].p_type == PT_LOAD && info->dlpi_phdr[i].p_vaddr < first) first = info->dlpi_phdr[i].p_vaddr;
+    if (first == UINTPTR_MAX || nobjs >= MAX_OBJS) return 0;
+    if (size >= offsetof(struct dl_phdr_info, dlpi_subs) + sizeof info->dlpi_subs)
+        loader_adds = info->dlpi_adds, loader_subs = info->dlpi_subs;
+    const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+    Obj *o = &objs[nobjs];
+    o->base = info->dlpi_addr + (first & ~(page - 1));
+    const char *n = info->dlpi_name && info->dlpi_name[0] ? info->dlpi_name : "longshot";   /* (the executable's name is empty) */
     const char *b = strrchr(n, '/');
-    mods[nmods].base = *base;
-    snprintf(mods[nmods].name, sizeof mods[nmods].name, "%s", b ? b + 1 : n);
-    return nmods++;
+    snprintf(o->name, sizeof o->name, "%s", b ? b + 1 : n);
+    o->mod = -1;
+    const int oi = nobjs++;
+    for (int i = 0; i < info->dlpi_phnum && nspans < MAX_SPANS; i++) {
+        const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+        if (ph->p_type != PT_LOAD || !ph->p_memsz) continue;
+        const uintptr_t lo = info->dlpi_addr + ph->p_vaddr;
+        int at = nspans++;   /* (kept sorted: insertion) */
+        for (; at > 0 && spans[at - 1].lo > lo; at--) spans[at] = spans[at - 1];
+        spans[at] = (Span){lo, lo + ph->p_memsz, oi};
+    }
+    return 0;
+}
+static void spans_read(void) {
+    nspans = nobjs = 0;
+    dl_iterate_phdr(span_add, NULL);
+    spans_read_ns = loader_seen_ns = hos_now_ns();
+}
+/* the object a code address is in, -1: none (the last span starting at or below pc) */
+static int span_find(uintptr_t pc) {
+    int lo = 0, hi = nspans;
+    while (lo < hi) {
+        const int mid = (lo + hi) / 2;
+        if (spans[mid].lo <= pc) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo > 0 && pc < spans[lo - 1].hi ? spans[lo - 1].obj : -1;
+}
+static int module_of(uintptr_t pc, uintptr_t *base) {
+    pthread_mutex_lock(&spans_mu);
+    const int64_t now = hos_now_ns();
+    int obj = span_find(pc);
+    if (obj >= 0 && now - loader_seen_ns >= 1000000000LL) {   /* (a hit: the loader's counts, at most once a second) */
+        unsigned long long c[2] = {loader_adds, loader_subs};
+        dl_iterate_phdr(loader_counts, c);
+        loader_seen_ns = now;
+        if (c[0] != loader_adds || c[1] != loader_subs) spans_read(), obj = span_find(pc);
+    } else if (obj < 0 && (!nspans || now - spans_read_ns >= 1000000000LL)) {   /* (a miss: read again, at most once a second) */
+        spans_read();
+        obj = span_find(pc);
+    }
+    int found = -1;
+    if (obj >= 0) {
+        if (objs[obj].mod < 0) objs[obj].mod = module_add(objs[obj].base, objs[obj].name);
+        found = objs[obj].mod;
+    }
+    *base = found < 0 ? 0 : objs[obj].base;
+    pthread_mutex_unlock(&spans_mu);
+    return found;
 }
 static uintptr_t exe_base(void) {
     uintptr_t base = 0;
@@ -242,12 +362,12 @@ static uintptr_t exe_base(void) {
     return base;
 }
 
-/* HOS_SAMPLE=<thread name> (with HOS_PROFILE=<seconds>): that thread sampled every millisecond; every interval its
+/* HOS_SAMPLE=<thread name> (with HOS_PROFILE_EVERY=<seconds>): that thread sampled every millisecond; every interval its
    most frequent places, as module+offset of the leaf and of the first frame in the runtime under it. HOS_SAMPLE_FILE:
-   every sample's whole stack too, a line of frames leaf first (scripts/prof.py) */
+   every sample's whole stack too, a line of frames leaf first (scripts/perf.py stacks) */
 static DWORD WINAPI sample_thread(void *p) {
     const char *want = (const char *)p;
-    const DWORD ms = (DWORD)atoi(getenv("HOS_PROFILE")) * 1000;
+    const DWORD ms = (DWORD)atoi(getenv("HOS_PROFILE_EVERY")) * 1000;
     sampling_init();
     int tid = 0;
     while (!tid) {   /* (the renderer's threads start late) */
@@ -306,7 +426,7 @@ static DWORD WINAPI sample_thread(void *p) {
                     for (int s = 0; s < SLOTS; s++) if (tab[s].n && (best < 0 || tab[s].n > tab[best].n)) best = s;
                     if (best < 0) break;
                     const int mi = (int)(tab[best].key >> 56);
-                    len += snprintf(line + len, sizeof line - len, " %s+%llx %u,", mi < nmods ? mods[mi].name : "?",
+                    len += snprintf(line + len, sizeof line - len, " %s+%llx %u,", mi < __atomic_load_n(&nmods, __ATOMIC_ACQUIRE) ? mods[mi].name : "?",
                                     (unsigned long long)(tab[best].key & ((1ull << 56) - 1)), tab[best].n);
                     tab[best].n = 0;
                 }
@@ -320,9 +440,9 @@ static DWORD WINAPI sample_thread(void *p) {
     return 0;
 }
 
-/* HOS_SAMPLE_ALL=<path> (with HOS_PROFILE): while <path>.go exists, every 2 ms every guest thread and the renderer's
+/* HOS_SAMPLE_ALL=<path> (on its own: not HOS_PROFILE_EVERY): while <path>.go exists, every 2 ms every guest thread and the renderer's
    threads (names starting "mkw_vk") sampled one after another: a line per thread, "<ms> <name>|<frames>", 16 frames
-   at most (scripts/crit.py, scripts/hotlist.py) */
+   at most (scripts/perf.py threads, hotlist) */
 static DWORD WINAPI sample_all_thread(void *p) {
     const char *path = (const char *)p;
     char go[MAX_PATH];
@@ -336,17 +456,27 @@ static DWORD WINAPI sample_all_thread(void *p) {
     int64_t t0 = 0;
     const int self = (int)syscall(SYS_gettid);
     /* (with HOS_CHAIN: "# at <ns>" before each sample, when it was taken: the threads are sampled one after another, a
-       millisecond or more apart, and scripts/chain.py lays the samples on its exact path) */
+       millisecond or more apart, and scripts/perf.py chain lays the samples on its exact path) */
     const int at = getenv("HOS_CHAIN") != NULL;
+    /* (longshot) HOS_SLOW_FRAMES (host/slow_frames.c): sampled the whole run into its ring, the thread list taken again every
+       5 s (threads come and go), nothing written here */
+    const int ring = path == hos_slow_frames_path();
+    int64_t listed_at = 0;
     for (;;) {
-        if (access(go, F_OK)) {
+        if (!ring && access(go, F_OK)) {
             if (out) { fclose(out); out = NULL; hos_log("prof: all-thread sampling stopped"); }
             Sleep(200);
             continue;
         }
-        if (!out) {
+        int opened = 0;
+        if (!ring && !out) {
             out = fopen(path, "a");
             if (!out) { Sleep(1000); continue; }
+            opened = 1;
+        }
+        /* (the thread list taken again every 5 s, in both modes: threads come and go, and the profiling mode (HOS_PROFILE=1)
+           starts sampling at the boot, before the game's and the renderer's threads are made) */
+        if (opened || !listed_at || hos_now_ns() - listed_at > 5000000000LL) {
             static Task all[512];
             const int n = tasks(all, 512);
             nt = 0;
@@ -357,17 +487,24 @@ static DWORD WINAPI sample_all_thread(void *p) {
                 for (char *q = tn[nt]; *q; q++) if (*q == ' ' || *q == '|') *q = '_';
                 nt++;
             }
-            t0 = hos_now_ns();
-            fprintf(out, "# t0_ns %lld\n", (long long)t0);   /* (the clock of HOS_CHAIN's records: scripts/chain.py) */
-            hos_log("prof: all-thread sampling of %d threads into %s", nt, path);
+            if (ring) {
+                if (!listed_at) hos_log("prof: slow frames: %d threads sampled every %d ms, written for a slow frame to %s-<n>.txt", nt,
+                                        hos_slow_frames_every_ms(), path);
+            } else if (opened) {
+                t0 = hos_now_ns();
+                fprintf(out, "# t0_ns %lld\n", (long long)t0);   /* (the clock of HOS_CHAIN's records: scripts/perf.py chain) */
+                hos_log("prof: all-thread sampling of %d threads into %s", nt, path);
+            }
+            listed_at = hos_now_ns();
         }
-        Sleep(2);
-        const long ms = (long)((hos_now_ns() - t0) / 1000000);
+        Sleep(ring ? hos_slow_frames_every_ms() : 2);
+        const int64_t sweep_ns = hos_now_ns();   /* (the ring's: one time a sweep) */
+        const long ms = (long)((sweep_ns - t0) / 1000000);
         for (int i = 0; i < nt; i++) {
             uintptr_t pcs[16];
             const int n = sample_one(th[i], pcs, 16);
             if (n < 0) continue;
-            if (at) fprintf(out, "# at %lld\n", (long long)hos_now_ns());
+            if (at && !ring) fprintf(out, "# at %lld\n", (long long)hos_now_ns());
             char line[1024];
             int len = snprintf(line, sizeof line, "%ld %s|", ms, tn[i]);
             for (int depth = 0; depth < n && len < (int)sizeof line - 96; depth++) {
@@ -376,8 +513,10 @@ static DWORD WINAPI sample_all_thread(void *p) {
                 len += snprintf(line + len, sizeof line - len, "%s%s+%llx", depth ? ";" : "", mi < 0 ? "?" : mods[mi].name,
                                 (unsigned long long)(pcs[depth] - base));
             }
-            fprintf(out, "%s\n", line);
+            if (ring) hos_slow_sample(sweep_ns, strchr(line, ' ') + 1);
+            else hos_sample_write(out, line);   /* (packed with HOS_SAMPLE_PACKED: host/profiling.c) */
         }
+        if (ring) hos_slow_sweep_done();
     }
     return 0;
 }
@@ -501,12 +640,15 @@ static DWORD WINAPI watch_thread(void *p) {
 void hos_prof_start(void) {
     const char *tt = getenv("HOS_THREAD_TIMES");
     if (tt && atoi(tt) > 0) CreateThread(NULL, 0, thread_times_thread, (void *)(uintptr_t)atoi(tt), 0, NULL);
-    const char *e = getenv("HOS_PROFILE");
+    const char *e = getenv("HOS_PROFILE_EVERY");
     if (e && atoi(e) > 0) CreateThread(NULL, 0, prof_thread, (void *)(uintptr_t)atoi(e), 0, NULL);
     const char *s = getenv("HOS_SAMPLE");
     if (e && atoi(e) > 0 && s && *s) CreateThread(NULL, 0, sample_thread, (void *)s, 0, NULL);
     const char *all = getenv("HOS_SAMPLE_ALL");
     if (all && *all) CreateThread(NULL, 0, sample_all_thread, (void *)all, 0, NULL);
+    const char *slow = hos_slow_frames_path();   /* (longshot: the slow-frame recorder, host/slow_frames.c) */
+    if (slow) CreateThread(NULL, 0, sample_all_thread, (void *)slow, 0, NULL);
     const char *watch = getenv("HOS_WATCH");
     if (watch && *watch) CreateThread(NULL, 0, watch_thread, (void *)watch, 0, NULL);
+    hos_profiling_start();   /* (longshot: HOS_PROFILE=1, the profiling mode: host/profiling.c) */
 }

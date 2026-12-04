@@ -1,7 +1,9 @@
-// GPU profile (diagnostics): RX_VK_PASS_TIMING=1 (RX_VK_GPU_PROFILE=1 is the same) times the GPU's work with timestamps: every render
+// GPU profile (diagnostics): RX_VK_PASS_TIMING=1 times the GPU's work with timestamps: every render
 // pass, compute dispatch, barrier, texture/buffer copy, mirror sync, write-back and uniform write of the recordings' command buffers,
 // and of their upload command buffers, each a pair of timestamps labelled by what it was. Every 600 presents it logs, per frame: the
-// kinds of span with their totals, and the labels that took the most GPU time.
+// kinds of span with their totals, and the labels that took the most GPU time. The mesh fallback's work before each of its draws
+// (vk_draw.cpp fallback_record: its fills, barriers and task and mesh dispatches) is a "fallback" span of its own, and the
+// conversion of an indirect mesh draw's arguments (mesh_indirect_convert) a "meshconv" one: neither is in "dispatch" or "barrier".
 // RX_VK_PASS_TIMING=2: also the runs of consecutive draws of one program inside the passes ("prog" lines: GPU ms by program key).
 // A timestamp waits for the GPU to finish what came before it, so profiled spans add up to more than an unprofiled frame (the
 // passes are ordered by full barriers anyway; the overlap that narrower barriers would allow is not measured here).
@@ -17,6 +19,8 @@ bool gprof_on();
 /// A recording begins in slot (its earlier work is done: its timings are collected first); the upload command buffer is the
 /// recording's other one (submitted ahead of cmd, only when it has work)
 void gprof_begin_recording(int slot, VkCommandBuffer cmd, VkCommandBuffer upload);
+/// An async upload chunk flush switched slot's active upload command buffer to upload
+void gprof_rebind_upload(int slot, VkCommandBuffer upload);
 /// The recording is going to the GPU (upload_sent: with its upload command buffer)
 void gprof_submitted(int slot, bool upload_sent);
 /// A timed span begins in cmd (one at a time a command buffer: false when one is open already, or cmd is not a profiled one);

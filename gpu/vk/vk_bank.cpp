@@ -42,6 +42,13 @@ std::unordered_map<uint64_t, std::vector<int>> regs_by_serial;
 std::atomic<uint64_t> reg_gen{1};   // (bumped by every texture registration: resolved handles go stale)
 std::atomic<uint64_t> samp_gen{1};  // (bumped when a sampler registration's contents change: sampler_for's cache, vk_draw.cpp)
 // (and a version a slot: caches of what a slot resolves to check theirs, not every registration's)
+// The order of the two bumps is part of what their readers rely on: a writer changes the slot, bumps the slot's version,
+// and bumps reg_gen LAST, all under reg_mu. The readers (program_for in vk_shader.cpp, the descriptor reuse in vk_draw.cpp)
+// read reg_gen first, without the lock, then check or resolve the slots, and keep the result under the reg_gen they read.
+// So a reader that saw the new reg_gen finds every slot version already new and resolves the new contents, and one that
+// saw the old reg_gen looks again once it changes. With reg_gen bumped first, a reader between the two bumps would read
+// the new reg_gen and the slot's old version, take what it had cached for that version (texture_answer, a pick's handles)
+// as checked, and keep it under the new reg_gen: nothing would make it look again until the next registration.
 constexpr int kSlotVersions = 1 << 20;
 std::unique_ptr<std::atomic<uint32_t>[]> slot_versions{new std::atomic<uint32_t>[kSlotVersions]()};
 // (longshot, RX_VK_SAMPLER_CACHE: the same for sampler ids, so what a sampler id resolves to can be cached and checked
@@ -51,9 +58,9 @@ std::unique_ptr<std::atomic<uint32_t>[]> samp_versions{new std::atomic<uint32_t>
 
 // NVN2 compute's c0: the workgroup counts at 0, then the uniform buffer table, the storage buffer table, texture
 // handles and image handles, as many slots of each as the control section says (+0xb1, +0xb2, +0xb3, +0xb6)
-// (longshot) with push constants first, right after the counts: +0xa9 is their size in words (OoT's NV12 -> RGBA
+// (longshot) with push constants first, right after the counts: +0xa9 is their size in words (the game's NV12 -> RGBA
 // shader: 15, reading 0x10..0x4b; its upscaler's last pass: 21), the area rounded to 16 bytes; +0xba is the whole
-// bank's size (0x10 + push area + the tables), which this matches for every program OoT dispatches.
+// bank's size (0x10 + push area + the tables), which this matches for every program the game dispatches.
 struct CsLayout {
     uint32_t ubo = 0, ssbo = 0, tex = 0, img = 0, push = 0;
     uint32_t ubo_at() const { return 0x10 + push; }
@@ -112,11 +119,11 @@ uint32_t compute_ssbo_table(const NvnState& s, uint32_t* count, uint32_t* layout
     return l.ssbo_at();
 }
 
-/// (longshot, #940) For the seed's compute programs (vk_shader.cpp seed_compute), whether c0+offset holds a buffer's address in play:
+/// (longshot) For the seed's compute programs (vk_shader.cpp seed_compute), whether c0+offset holds a buffer's address in play:
 /// the address word of an entry of the uniform or storage buffer table its control section lays out. Nothing is bound before the
 /// game, so the storage buffer pass's port (EDEN_NX2_GM_LEGACY=0), which binds an access to a pointer only when that pointer is
-/// mapped (Env::IsCbufStorageBufferPointer), found none and left every access to the run-time search, under the key play then used
-/// the program by. Answered from the layout, the prepared program comes out as play translates it
+/// mapped (Env::IsCbufStorageBufferPointer), would find none and leave every access to the run-time search, under the key play then
+/// uses the program by. Answered from the layout, the prepared program comes out as play translates it
 bool seed_cs_buffer_word(uint32_t offset) {
     if (!seed_cs_control || (offset & 15)) return false;
     const CsLayout l = cs_layout_of(seed_cs_control + 0x58);
@@ -130,8 +137,7 @@ const void* descriptor_ok(const void* p, size_t n) {
     if (q >= base && q + n <= base + host->guest_size()) return p;
     // (the host's own copies: registrations made before the renderer started, kept by host/rx_backend.c. A registration's
     // pointer is a host pointer, never a GPU address: asked as one (host->gpu_ptr), a heap address between 16 MB and 512 GB,
-    // as Windows gives them, named guest memory, and the registration was copied from there, all zero: the game's sampler
-    // 258 filtered nearest and texture slot 0x102 had no image, issue 1117's blocky halos)
+    // as Windows gives them, names guest memory, and the registration would be copied from there, all zero: blocky halos)
     MEMORY_BASIC_INFORMATION mi{};
     if (VirtualQuery(p, &mi, sizeof mi) == sizeof mi && mi.State == MEM_COMMIT &&
         (mi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY)) && !(mi.Protect & PAGE_GUARD) &&
@@ -181,7 +187,7 @@ void register_texture_copy(int id, const nvn_tex& tex, const nvn_view* v) {
     r.released = false;
     regs_by_serial[t->serial].push_back(id);
     slot_versions[id].fetch_add(1, std::memory_order_acq_rel);
-    reg_gen++;
+    reg_gen++;   // (after the slot's version: the note at reg_gen)
 }
 uint32_t texture_slot_version(int id) {
     return id >= 0 && id < kSlotVersions ? slot_versions[id].load(std::memory_order_acquire) : 0;
@@ -222,7 +228,7 @@ void texture_released(uint64_t serial) {
     if (it == regs_by_serial.end()) return;
     for (int id : it->second)
         if (id >= 0 && (size_t)id < tex_regs.size()) tex_regs[id].released = true, slot_versions[id].fetch_add(1);
-    reg_gen++;
+    reg_gen++;   // (after the slots' versions: the note at reg_gen)
 }
 bool texture_of(int id, nvn_tex* t, nvn_view* v, bool* has_view) {
     std::lock_guard lk(reg_mu);
@@ -283,9 +289,9 @@ const PointerEntry* pointer_table(const NvnState& s, int stage) {
     std::sort(found, found + n);
     uint32_t regions = 0;
     if (stage == 5 || stage == 6 || stage == 7) {   // (EvilOOT) compute, task and mesh: whole pools
-        // (mesh programs too: once OoT's foliage draws were given work they read their instances through the same kind of
+        // (mesh programs too: once the game's foliage draws were given work they read their instances through the same kind of
         // pointers, and with 1 MB regions every primitive was clipped away: positions read as 0)
-        // OoT's culling passes follow pointers found in their records into lists that hold more pointers, spread over one
+        // The game's culling passes follow pointers found in their records into lists that hold more pointers, spread over one
         // ~100 MB pool: regions of 1 MB past the first pointers missed them, the reads gave 0 and every object was culled.
         // The pools that hold the pointers are bound whole (read by the shader's search; GPU-only, never copied back, as
         // vk_draw.cpp binds the table), as far as a storage buffer reaches.
@@ -343,7 +349,7 @@ void driver_bank_fill(const NvnState& s, int bank, int stage, uint8_t* d, uint32
         for (uint32_t i = 0; i < std::min(l.ssbo, 16u); i++) entry(l.ssbo_at() + 16 * i, s.ssbo[5][i]);
         for (uint32_t i = 0; i < l.tex && l.tex_at() + 8 * i < n; i++) put(l.tex_at() + 8 * i, (uint32_t)s.tex[5][std::min(i, 127u)]);
         for (uint32_t i = 0; i < l.img && l.img_at() + 8 * i < n; i++) put(l.img_at() + 8 * i, (uint32_t)s.img[5][std::min(i, 31u)]);
-        // (EvilOOT) compute programs read through pointers kept in their small storage buffers too (OoT's culling passes:
+        // (EvilOOT) compute programs read through pointers kept in their small storage buffers too (the game's culling passes:
         // their object lists, reached through the setup pass's records): the same table as task and mesh programs get, at
         // 0x880, past the layout (translate_program.cpp AddGlobalTables gives it to compute programs whose layout ends before)
         if (l.end() <= kPointerTable && n > kPointerTable) {
@@ -414,7 +420,7 @@ uint32_t driver_bank_word(const NvnState& s, int bank, int stage, uint32_t offse
         return 0;
     }
     // (the storage buffer tables: 0x110 + 0x100 a hardware stage: vertex 0x110, tessellation control 0x210 and
-    // evaluation 0x310, geometry 0x410, fragment 0x510; NVN2's task and mesh stages at 0x670 and 0x770: OoT binds index 0 to
+    // evaluation 0x310, geometry 0x410, fragment 0x510; NVN2's task and mesh stages at 0x670 and 0x770: the game binds index 0 to
     // both and its programs read those addresses. Taken for slot 6 of tables at 0x610 and 0x710, every task program read a null
     // buffer, found nothing to draw and made no primitives: the door, the fences and all else drawn this way never showed)
     static constexpr uint32_t kSsboTable[kNvnStages] = {0x110, 0x510, 0x410, 0x210, 0x310, 0, 0x670, 0x770};

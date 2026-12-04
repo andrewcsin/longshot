@@ -8,12 +8,22 @@ python -I -B tests/test_upscaler_rows.py [--cxx g++]
 import argparse
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+from srccut import block
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from menu_model_fixture import menu_sources  # noqa: E402
+from area_settings import setting  # noqa: E402
+sys.path.insert(0, str(ROOT / "scripts"))
+from devtools import mod_manifest  # noqa: E402
+
 
 
 def function(source, start):
@@ -29,86 +39,66 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default="g++")
     args = parser.parse_args()
-    menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
+    menu = menu_sources(ROOT)
     # the picture's way, top to bottom: the output, what fills it, the 3D's size and its sharpening (Resolution and
-    # upscaling); then the frame rows, Reflex with them (Frame generation and latency); then the window (Screen)
-    order = ['"Output resolution", &opts.output_res', '"Upscaler", &opts.dlss', '"DLSS model", &opts.dlss_model',
-             '"Render resolution", &opts.resolution', '"Sharpness", &opts.sharpness',
-             '"Frame generation", &opts.framegen', '"Frame generation by", &opts.framegen_by',
-             '"Frame pacing", &opts.pace', '"NVIDIA Reflex", &opts.reflex',
-             '"Window scaling filter", &opts.upscale']
-    at = [menu.find(row) for row in order]
-    if -1 in at:
-        raise SystemExit("vk_menu.cpp: a scaling row is missing: " + order[at.index(-1)])
-    if at != sorted(at):
-        raise SystemExit("vk_menu.cpp: the scaling rows are not in the picture's order")
-    if '"NVIDIA DLSS", &opts.' in menu or '"AMD FSR 4", &opts.' in menu:
-        raise SystemExit("vk_menu.cpp: DLSS or FSR has a row of its own beside the Upscaler")
-    # saved options: the renamed rows keep their keys (data, so read from the source)
-    key = function(menu, "const char* ini_key(const Row& r) {")
-    for value, name in (("opts.resolution", "resolution"), ("opts.upscale", "upscaling"), ("opts.dlss", "dlss")):
-        if not re.search(r"&%s\)\s*return\s*\"%s\"" % (re.escape(value), name), key):
-            raise SystemExit("ini_key: %s is not saved as %s (an options file from before would lose it)" % (value, name))
-    # the menu's rules are upscaler_rows.h's, checked by behaviour in test_upscaler_rows.cpp: here only that the menu uses them
-    # (the Upscaler by engine, Native on the Render resolution row: render_fixed, step_engine, step_render)
-    uses = {
-        "row_fixed": ("ur::upscaler_fixed(", "ur::render_fixed(", "ur::model_fixed("),
-        "row_shown": ("ur::upscaler_shown(upscalers_available())", "ur::model_shown(dlss_why() == DLSS_OK)"),
-        "set_row": ("ur::step_engine(", "ur::step_render(", "ur::snap_render(", "row_fixed("),
-    }
-    for name, calls in uses.items():
-        body = function(menu, "%s %s(" % ("void" if name == "set_row" else "bool", name))
-        for call in calls:
-            if call not in body:
-                raise SystemExit("%s does not use %s (upscaler_rows.h)" % (name, call))
-    # a row for what this PC cannot run is hidden, not shown with a "Not available here" line: Reflex and Anti-Lag 2
-    # where the driver lacks them (the Upscaler and the DLSS model above), and HDR's levels while HDR is off
-    shown = function(menu, "bool row_shown(int i) {")
-    for call in ("v != &opts.reflex || reflex_available()", "v != &opts.antilag || antilag_available()",
-                 "(v != &opts.hdr_white && v != &opts.hdr_peak && v != &opts.hdr_contrast) || opts.hdr != 0"):
-        if call not in shown:
-            raise SystemExit("row_shown: %s is not there (a row for what is not available here, or HDR's levels with HDR "
-                             "off, would show)" % call)
+    # upscaling); then the frame rows, Reflex with them (Frame generation and latency); then the window (Screen). (#2434 f:
+    # the rows are system/graphics' declarations, each placed on the Graphics tab by its place; the order they lay out
+    # in is the menu mod's test's PLACED, game/mods/menu/test/menu.test.ts, which laidOut is held to)
+    order = ["output_res", "dlss", "dlss_model", "resolution", "sharpness", "frame_generation", "frame_generation_by",
+             "nvidia_reflex", "upscaling"]
+    off = [k for k in order if (setting(k) or {}).get("place", {}).get("tab") != "graphics"]
+    if off:
+        raise SystemExit("a scaling row is not placed on the Graphics tab: " + off[0])
+    test = (ROOT / "game" / "mods" / "menu" / "test" / "menu.test.ts").read_text(encoding="utf-8")
+    graphics = test[test.index("const PLACED"):]
+    graphics = graphics[graphics.index("  graphics: ["):graphics.index("],")]
+    keys = re.findall(r'"([\w:-]+)"', graphics)
+    if any(k not in keys for k in order):
+        raise SystemExit("menu.test.ts PLACED: a scaling row is not on the Graphics tab: "
+                         + next(k for k in order if k not in keys))
+    if [keys.index(k) for k in order] != sorted(keys.index(k) for k in order):
+        raise SystemExit("menu.test.ts PLACED: the scaling rows are not in the picture's order")
+    labels = {k: setting(k) for k in order}
+    if any(v is None for v in labels.values()):
+        raise SystemExit("a scaling row has no declaration: " + next(k for k, v in labels.items() if v is None))
+    if setting("nvidia_dlss") or setting("amd_fsr_4"):
+        raise SystemExit("DLSS or FSR has a row of its own beside the Upscaler")
+    # saved options: the renamed rows keep their keys (their ids: Render resolution resolution=, the Window scaling filter
+    # upscaling=, the Upscaler dlss=)
+    for key, label in (("resolution", "Render resolution"), ("upscaling", "Window scaling filter"), ("dlss", "Upscaler")):
+        if labels[key]["label"] != label or labels[key].get("store") != "options":
+            raise SystemExit("%s is not saved as %s= (an options file from before would lose it)" % (label, key))
+    # the menu's rules are upscaler_rows.h's, checked by behaviour in test_upscaler_rows.cpp, and the renderer's locks and
+    # help that use them in test_menu_hooks.py: here only that a row for what does not run is hidden by its declaration's
+    # needs (the capabilities' bits)
+    if labels["dlss"].get("choiceNeeds") is None or labels["dlss_model"].get("needs") != "dlss":
+        raise SystemExit("the Upscaler does not offer only what runs here (choiceNeeds), or the DLSS model shows without DLSS")
+    for key, need in (("nvidia_reflex", "reflex"), ("amd_anti-lag_2", "antiLag")):
+        if setting(key).get("needs") != need:
+            raise SystemExit("%s shows where it does not run (needs %s)" % (key, need))
+    for key in ("hdr_paper_white", "hdr_peak_brightness", "hdr_contrast"):
+        decl = next((s for s in mod_manifest.read(ROOT / "game" / "mods" / "hdr")["settings"] if s["id"] == key), None)
+        if not decl or decl.get("shownIf") != "hdr":
+            raise SystemExit("%s shows with HDR off (its shownIf)" % key)
     if "Not available here" in menu:
-        raise SystemExit("vk_menu.cpp: a row still says Not available here: hide it in row_shown instead")
-    fixed = function(menu, "bool row_fixed(")
-    if "reflex_available()" in fixed or "antilag_available()" in fixed:
-        raise SystemExit("row_fixed: Reflex or Anti-Lag 2 is fixed where it does not run, when row_shown hides it")
-    # every place that walks a tab's rows asks row_shown, so the keys, the pad, the mouse, the scrolling and the help all
-    # see the same rows; the selection comes back inside the tab when a row after it goes
-    for walk in ("int tab_row_count(int t) {", "int tab_row_to_global(int t, int local_idx) {"):
-        if "row_shown(i)" not in function(menu, walk):
-            raise SystemExit("%s does not skip the hidden rows" % walk.split("(")[0])
-    if "if (selected >= tab_count) selected = tab_count - 1;" not in function(menu, "void menu_tick() {"):
-        raise SystemExit("menu_tick: the selection is not brought back when rows after it are hidden")
-    # the help: a row's own, then a line for the value chosen (Row::hint). The Upscaler's says why DLSS is not offered, and
-    # DLSS's values ask for more Sharpness (it looks softer than the game's own)
-    upscaler = function(menu, "const char* hn_upscaler(int v, int variant) {")
-    for why in ("not in this build", "RX_VK_DLSS=0", "NVIDIA RTX GPU", "newer NVIDIA driver", "runtime was not found",
-                "(int)dlss_why()", "RX_VK_FSR4=0", "AMD's files were not found", "no FSR 4 for this GPU", "(int)fsr4_why()"):
-        if why not in upscaler:
-            raise SystemExit("hn_upscaler: the help no longer says why DLSS or FSR is not offered (%s)" % why)
-    if upscaler.count("Sharpness to") < 2:
-        raise SystemExit("hn_upscaler: NVIDIA DLSS and DLAA do not say to set Sharpness to around 80%")
-    resolution = function(menu, "const char* hn_resolution(int v, int variant) {")
-    if resolution.count("Sharpness to around 80%") < 5 or "upscaler()" not in resolution:
-        raise SystemExit("hn_resolution: DLSS's modes do not say to set Sharpness to around 80%, or not for the Upscaler shown")
-    measure = function(menu, "float measure_help(ui::Ctx& c, float width) {")
-    if "r.hint(v, k)" not in measure:
-        raise SystemExit("measure_help leaves the values' lines out: the help's room would jump as a value changes")
-    for row, hint in (('"Upscaler", &opts.dlss', "hn_upscaler"), ('"DLSS model", &opts.dlss_model', "hn_dlss_model"), ('"Render resolution", &opts.resolution', "hn_resolution"),
-                      ('"NVIDIA Reflex", &opts.reflex', "hn_reflex"), ('"Window scaling filter", &opts.upscale', "hn_filter")):
-        entry = menu[menu.index(row):]
-        if hint not in entry[:entry.index("},")]:
-            raise SystemExit("vk_menu.cpp: %s has no %s" % (row.split(",")[0], hint))
-    # the DLSS model row: not the Quality preset's (preset_exempt), no restart, and its preset is what DLSS is made with
-    model = menu[menu.index('"DLSS model", &opts.dlss_model'):]
-    if not model[:model.index("},")].rstrip().endswith("hn_dlss_model, false, true"):
-        raise SystemExit("vk_menu.cpp: the DLSS model row takes a restart or turns the Quality preset to Custom")
+        raise SystemExit("a row still says Not available here: its declaration's needs hide it instead")
+    # (the renderer's status names the upscaler that runs, upscaler_rows.h's family, for the host and settings-host)
+    if "return ur::family(upscaler());" not in function(menu, "int menu_upscaler_family() {") or \
+            "const int family = menu_upscaler_family();" not in menu:
+        raise SystemExit("the renderer's status does not give ur::family(upscaler())")
+    # the help: why DLSS is not offered, the renderer's texts (the Upscaler's line and the capabilities give them, and
+    # FSR 4's and XeSS's: test_menu_hooks.py)
+    reasons = function(menu, "const char* dlss_why_text(int why) {")
+    for why in ("not in this build", "RX_VK_DLSS=0", "NVIDIA RTX GPU", "newer NVIDIA driver", "runtime was not found"):
+        if why not in reasons:
+            raise SystemExit("the help no longer says why DLSS is not offered (%s)" % why)
+    # the DLSS model row: not the Quality preset's, no restart
+    if not labels["dlss_model"].get("presetExempt") or labels["dlss_model"].get("restart"):
+        raise SystemExit("the DLSS model row takes a restart or turns the Quality preset to Custom")
     # the Window scaling filter's sizes: only from the game's frames. The start-up screen is drawn at the window's size
     # (present_image with no source): taken as the picture's, the row read "Not needed" while the output was another size
     replay = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
-    present = function(replay, "void present_image(")
+    present = function(replay, "void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkImageView view,\n                              bool source_srgb, bool allow_scale, OutputTrialSource trial, VkFormat framegen_format) {")
     note = present.index("menu_note_present_sizes(")
     if "if (src) {" not in present[:note] or present.rindex("if (src) {", 0, note) < present.rindex("\n    }", 0, note):
         raise SystemExit("present_image: the start-up screen's frames (no src) count as the game's picture for the filter row")
@@ -118,6 +108,10 @@ def main():
         raise SystemExit("vk_dlss.cpp: DLSS's feature is not made again for another DLSS model")
     if "upscaler_rows::dlss_preset(opts.dlss_model" not in function(dlss, "unsigned wanted_preset() {"):
         raise SystemExit("vk_dlss.cpp: the DLSS model row (and RX_VK_DLSS_PRESET over it) is not the preset asked for")
+    # (the K row's CNN preset E on a card under 7 GB: DLSS, the row's text, its help and the bug report by the one rule,
+    # upscaler_rows.h cnn_for_vram, checked by behaviour in test_upscaler_rows.cpp; the help's in test_menu_hooks.py)
+    if "upscaler_rows::dlss_preset(opts.dlss_model, env, device_vram_bytes())" not in block(dlss, "unsigned wanted_preset() {"):
+        raise SystemExit("vk_dlss.cpp wanted_preset: the card's memory is not given to dlss_preset (no CNN preset E under 7 GB)")
     temporal = (ROOT / "gpu" / "vk" / "vk_temporal.cpp").read_text(encoding="utf-8")
     mode = function(temporal, "int temporal_mode() {")
     if "dlss_why() != DLSS_OK" not in mode or "fsr4_why() != FSR_OK" not in mode:
@@ -135,14 +129,17 @@ def main():
     if "return !fsr3_on_chain() && fsr3_chosen();" not in function(fsr3, "bool fsr3_wanted() {"):
         raise SystemExit("fsr3_wanted: FSR 3.1 would upscale with its own inputs while it draws on the chain (two upscales)")
     on_chain = "if (fsr3_on_chain() && fsr3_chosen()) return ur::FSR3;"
-    if on_chain not in mode or mode.index(on_chain) > mode.index("if (!ur::is_dlss(v) && !ur::is_fsr4(v)) return ur::GAME;"):
+    if on_chain not in mode or mode.index(on_chain) > mode.index("if (!ur::is_dlss(v) && !ur::is_fsr4(v) && !ur::is_xess(v) && v != ur::SGSR2) return ur::GAME;"):
         raise SystemExit("temporal_mode does not run the row's FSR 3.1 on the chain before falling back to the game's own")
     if "fsr3_engine()" not in function(temporal, "Engine& engine_of("):
         raise SystemExit("engine_of has no slot for FSR 3.1's engine")
     # The chain's depth is reversed for FSR 3.1 (the prep's bit 3, from fsr_flip): the frame says so, for whatever else reads it
-    upscale = function(temporal, "bool temporal_upscale(")
-    if "(fsr_flip ? 8 : 0)" not in upscale or "f.depth_reversed = fsr_flip;" not in upscale:
-        raise SystemExit("temporal_upscale reverses the depth without saying so in the frame (TemporalFrame::depth_reversed)")
+    # (the engine's draw is draw_engine's, which temporal_upscale calls)
+    if "return draw_engine(" not in function(temporal, "bool temporal_upscale("):
+        raise SystemExit("temporal_upscale does not draw its engine through draw_engine")
+    engine = function(temporal, "bool draw_engine(")
+    if "(fsr_flip ? 8 : 0)" not in engine or "f.depth_reversed = fsr_flip;" not in engine:
+        raise SystemExit("draw_engine reverses the depth without saying so in the frame (TemporalFrame::depth_reversed)")
     # DLSS Frame Generation (NGX) copies the chain's depth: it must hand NGX the depth convention the frame says
     dlss = (ROOT / "gpu" / "vk" / "vk_dlss.cpp").read_text(encoding="utf-8")
     if "g.depth_reversed = f.depth_reversed;" not in dlss or "o.depthInverted = g.depth_reversed;" not in dlss:
@@ -161,12 +158,16 @@ def main():
         raise SystemExit("upscalers_available does not offer Off (no upscaler) everywhere")
     if "temporal_off()" not in function(menu, "int upscaler() {"):
         raise SystemExit("upscaler(): the row does not show Off while it runs")
-    if "bool temporal_off() { return opts.dlss == ur::OFF && temporal_mode() == ur::GAME; }" not in temporal:
+    # (the row as it runs, temporal_row: under Streamline a change to Off waits for the restart)
+    if "bool temporal_off() { return temporal_row() == ur::OFF && temporal_mode() == ur::GAME; }" not in temporal:
         raise SystemExit("temporal_off: Off is not the row's Off with no engine over it (RX_VK_DLSS, RX_VK_FSR4, FSR 3.1)")
     upscale = function(temporal, "bool temporal_upscale(")
     if "temporal_off() && stretch(" not in upscale:
         raise SystemExit("temporal_upscale: the Upscaler's Off does not stretch in place of the game's network")
-    stretch = function(temporal, "bool stretch(")
+    # (its recording is stretch_record's, which DLAA before the bloom shares)
+    stretch = function(temporal, "bool stretch(") + function(temporal, "bool stretch_record(")
+    if "stretch_record(cmd, in_view, out, out_view, ow, oh)" not in function(temporal, "bool stretch("):
+        raise SystemExit("stretch does not record through stretch_record")
     for need in ("s.linear, in_view", "s.out_layout", "c.valid", "in->width != c.width",
                  "!temporal_colour_pair(in->format, out->format)", "rgba ? s.stretch_rgba : s.out"):
         if need not in stretch:
@@ -174,7 +175,8 @@ def main():
     if "!temporal_wanted() && !temporal_off()" not in function(temporal, "void temporal_note_scene_draw("):
         raise SystemExit("temporal_note_scene_draw: no scene camera with Off, so the fixed shares' networks are never stretched")
     draw = (ROOT / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
-    if "(!temporal_wanted() && !temporal_off())" not in function(draw, "bool temporal_stand_in("):
+    # (and with no engine, frame generation's inputs alone: temporal_fg_inputs)
+    if "(!temporal_wanted() && !temporal_off() && !temporal_fg_inputs())" not in function(draw, "bool temporal_stand_in("):
         raise SystemExit("temporal_stand_in: the game's network runs with Off")
     if "(temporal_wanted() || temporal_off() || fsr3_inputs::wanted()) && temporal_rejected_network(" not in function(draw, "bool upscale_stub("):
         raise SystemExit("upscale_stub: a network that did not translate is not stretched with Off, or not offered to FSR 3.1")
@@ -184,8 +186,9 @@ def main():
         raise SystemExit("temporal_rejected_network: FSR 3.1 is not offered a network that did not translate (before the "
                          "temporal upscaler, as fsr3_stand_in comes before temporal_stand_in): its fixed Render resolution "
                          "steps are a plain stretch on cards that leave those networks out (issue #1829)")
-    if "upscalers_available()" not in function(menu, "void set_row(") or "upscalers_available()" not in function(menu, "bool row_fixed("):
-        raise SystemExit("the Upscaler row does not step over (or fix on) what runs here")
+    # (the Upscaler's choices where they run: the capabilities' bits from upscalers_available)
+    if "const unsigned up = upscalers_available();" not in function(menu, "int menu_capabilities(LsCapabilities* out) {"):
+        raise SystemExit("the capabilities do not say which upscalers run here")
     with tempfile.TemporaryDirectory(prefix="upscaler-rows-") as tmp:
         exe = Path(tmp) / "upscaler-rows"
         subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror",

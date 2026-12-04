@@ -7,6 +7,23 @@ import { pathToFileURL } from 'node:url';
 import { repoAssets, repositoryAssets } from '../src/repo-docs/assets.ts';
 import { renderPage } from '../src/repo-docs/pages.ts';
 import { createMarkdownProcessor } from '@astrojs/markdown-remark';
+import { rehypeKeyboardScroll } from '../src/repo-docs/keyboard-scroll.ts';
+
+test('guide tables retain headers and are keyboard reachable without JavaScript', async () => {
+  const processor = await createMarkdownProcessor({ rehypePlugins: [rehypeKeyboardScroll] });
+  for (const page of ['settings', 'saves/transfer']) {
+    const { markdown } = await renderPage(page);
+    const { code } = await processor.render(markdown);
+    for (const [block] of code.matchAll(/<pre\b[^>]*>/g)) assert.match(block, /tabindex="0"/);
+    const tables = [...code.matchAll(/<table\b[^>]*>[\s\S]*?<\/table>/g)];
+    assert.ok(tables.length > 0, page);
+    for (const [table] of tables) {
+      assert.match(table, /^<table tabindex="0" aria-label="[^"]+ — data table" data-scroll-label="[^"]+ — data table">/);
+      assert.doesNotMatch(table, /<th>\s*<\/th>/);
+      assert.match(table, /<thead>[\s\S]*<th>[^<]+<\/th>/);
+    }
+  }
+});
 
 // A filesystem URL must be decoded: otherwise a checkout under "New Volume"
 // writes into a literal New%20Volume directory and serves broken image URLs.
@@ -24,16 +41,16 @@ test('canonical guide images resolve to this site, with descriptive alt text', a
   for (const [page, files] of Object.entries({
     install: ['launcher-home.png', 'launcher-game-files.png'],
     'saves/transfer': ['launcher-manage-saves.png', 'launcher-saves.png', 'launcher-import.png', 'launcher-import-confirm.png'],
-    settings: ['settings-graphics.png'],
   })) {
     const { markdown } = await renderPage(page);
     const { code } = await (await createMarkdownProcessor()).render(markdown);
     for (const file of files) {
-      assert.ok(markdown.includes(`/docs/images/guide/${file}`), `${page}: ${file}`);
+      const asset = `/docs/user/images/guide/${file}`;
       const image = markdown.split('\n').find(line => line.includes(file) && line.trimStart().startsWith('!['));
-      assert.match(image ?? '', /^\s*!\[[^\]]{20,}\]\(\/docs\/images\/guide\//);
-      assert.ok(!image?.includes('git.magicbean.dev'));
-      assert.ok(code.includes(`href="/docs/images/guide/${file}"`), `${file}: full-size link`);
+      assert.match(image ?? '', /^\s*!\[[^\]]{20,}\]\(/, `${file}: descriptive alt text`);
+      assert.ok(image?.trim().endsWith(`(${asset})`), `${file}: canonical image path`);
+      assert.ok(code.includes(`src="${asset}"`), `${file}: rendered image`);
+      assert.ok(code.includes(`href="${asset}"`), `${file}: full-size link`);
     }
   }
 });

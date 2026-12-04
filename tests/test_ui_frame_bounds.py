@@ -86,6 +86,8 @@ int main() {
     CHECK(!paint::make(16385, 4, paint::Format::kAlpha8, true));
     paint::Texture* ok = paint::make(16384, 4, paint::Format::kAlpha8, true);
     CHECK(ok && ok->pixels.size() == 16384u * 4);
+    for (paint::Texture* x : paint::live) delete x;   // (the test's own: else LeakSanitizer may count them)
+    paint::live.clear();
     std::printf("ok ui frame bounds: mesh indices, a page's dirty rect, the pages' and images' sides\n");
     return 0;
 }

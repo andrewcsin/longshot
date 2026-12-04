@@ -479,6 +479,9 @@ static int game_main(void *arena) {
     rp_wr_u64(&w, 5), rp_wr_u64(&w, 1), rp_wr_u64(&w, 0), rp_wr_u64(&w, 0), rp_wr_u64(&w, 0);   /* (5 recordings, 3 offsets) */
     CHECK(raw(RP_OP_NVN_SUBMIT_Q, &w, 0, 0) == RP_E_CHECK, "a count larger than its array");
     rp_wr_free(&w), rp_wr_init(&w);
+    rp_wr_u64(&w, 1ull << 40), rp_wr_u64(&w, 1), rp_wr_u64(&w, 0);   /* (a count no allocation can hold: refused, not tried) */
+    CHECK(raw(RP_OP_NVN_SUBMIT_Q, &w, 0, 0) == RP_E_CHECK, "a submit of 2^40 recordings");
+    rp_wr_free(&w), rp_wr_init(&w);
     rp_wr_u64(&w, 1), rp_wr_u64(&w, 2), rp_wr_u64(&w, 3);
     CHECK(raw(RP_OP_NVN_INVALIDATE_QUICK, &w, 0, 0) == RP_E_CHECK, "trailing bytes");
     rp_wr_free(&w), rp_wr_init(&w);

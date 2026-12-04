@@ -264,7 +264,14 @@ retranslate evicted ones as needed. Normal launches don't perform the compaction
   caller's side (`gpu/proc/rp_custom.c`: the GPU address lookups over the render arena, the clocks), I sent once with
   the start. Arguments are copied, then checked, then used: a pointer into the guest window or the render arena passes
   as its address and is range-checked where it arrives, anything else is copied, and the game side's lists (UI frames,
-  the world layer, effects, settings rows) cross as blobs rebuilt and bounded on arrival. `gpu/proc/rp_stub.c`
+  the world layer, effects, settings rows) cross as blobs rebuilt and bounded on arrival. A submit's recordings cross as
+  offsets in the render arena, and the renderer's side copies each into its own memory before `stream_check` and the
+  replay read it (`gpu/proc/rp_rec_copy.h`; the copy is let go once `nvn_replayed` passes the values handed out at its
+  submit, as the host lets its own go). `romfs_read` is answered from the fonts the builder passed with the start
+  (`gpu/proc/rp_font_pack.h`), never asked of the game. What the renderer bounds of the stream itself, in either process,
+  is `gpu/vk/record_bounds.h` (a draw's counts, a texture's description and the layout built from it, a compute
+  program's workgroup and shared memory) and `gpu/vk/stream_check.h`; [the sandbox](sandbox.md) lists all of it.
+  `gpu/proc/rp_stub.c`
   (`rp_render_serve`) is the renderer process's side: it loads `longshot_vk` and runs its `mkwvk_init` with the proxy
   host when the game asks. Anything refused leaves the run to the renderer in the game's process.
   The window is the renderer process's (phase 4): `gpu/proc/rp_window.c` builds `host/posix/display_sdl.c` a second

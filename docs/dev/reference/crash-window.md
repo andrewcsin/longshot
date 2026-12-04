@@ -100,6 +100,18 @@ hashes, audio device names, any file. The user's name and home folder are replac
 the server does it again. The game logs raw: the builder redacts each line as it copies the game's output into the log
 (`build_core::game_log`, by `crash::redact`).
 
+## The renderer's crash (`LONGSHOT_RENDER_PROCESS`, Linux)
+
+With the renderer in a process of its own, the builder gives it a crash block of its own, and `longshot_render` has the
+game's crash handler half (`host/hos_crash_record.c`, linked in by `build_compile::link_render_process`). A renderer
+that crashes fills its block, stops, and is read from outside by the builder as the game is; the builder then ends the
+game (5 s, SIGTERM, then SIGKILL) and writes the renderer's record from its block, marked `process: renderer` after its
+first line (`crash::record`, read back by `facts.rs` as `renderer`), and the window says the renderer crashed, not the
+game. A renderer that ends itself sends a death notice (`fatal`, its reason) on its channel first, and the record keeps
+it. A renderer that gives up on the game (the game broke the protocol: a shared table left torn, a message it cannot
+read) is not a crash: it ends when the game is gone, and the log says why (`rp:` lines). The game's own crash while
+split is recorded as before; the builder sends the renderer `gone` and kills it after 2 s.
+
 ## Out of memory (Linux)
 
 The OOM killer ends the game with SIGKILL, and systemd may then stop the game's whole scope. So the builder:

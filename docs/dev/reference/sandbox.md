@@ -94,6 +94,36 @@ runtime or `~/.drirc`. The shader store and `LONGSHOT_SHADER_CACHE` are not serv
 (`split_game_input`): the renderer reads them back, so only it writes them. Its sound, its folders and its seccomp
 filter are the game's as before. The game folder's `cache/` is still written by both.
 
+The box is the second line. The first is that the renderer's process takes nothing the game's process hands it on
+trust (the renderer-process plan's section 9; the game's process may be hijacked, and writes the guest window, the
+render arena and the control arena at any moment):
+
+- **Copied, then checked, then used.** A submit names its recordings as offsets in the render arena; the renderer
+  copies each into its own memory and walks only the copy (`gpu/proc/rp_rec_copy.h`, `gpu/vk/stream_check.h`). A
+  call's arguments are its own copy of the message; ReadTexels' and WriteTexels' texture and region are copied before
+  their size is taken.
+- **Bounded.** A draw's counts, strides and index type (`gpu/vk/record_bounds.h`), a texture's sides, levels, samples
+  and size, its layout built from its description and never taken from the host's `nvn_tex.L`, a compute program's
+  workgroup and shared memory (capped at the device's limits), the UI frame's indices, rects and sides, the world
+  layer's meshes, the effects' passes and their SPIR-V (`fx_spirv_check`).
+- **Never waited for without end.** A table the game leaves torn (the virtual pools' generation left odd) ends the
+  renderer's trust in the game after a bound (`RA_TRIES`, then `rp_endpoint_break`); the shared rings' posts and drains
+  are bounded too.
+- **No file of the game's.** The menu's fonts reach the renderer from the builder, which reads them from its own index
+  of the `.nup` and passes them with the `start` message (a sealed memfd, read-only: `gpu/proc/rp_font_pack.h`); the
+  renderer never asks the game's process for a file.
+
+What stays is the driver, handed shaders and draws a hostile game chose (as any GPU process is), and the shader caches
+a hostile run could seed for later ones. Fuzzers run over the stream's checks, the transport's decoders and the shader
+translator (`tests/test_fuzz_checks.py`, `tests/test_shader_fuzz.py`).
+
+**Windows** has no split yet: the renderer runs in the game's process there. The planned renderer box (the plan's
+8.4) is Chrome's GPU process's: a restricted token at low integrity, in a job (no child processes, killed with the job,
+a memory limit), writing only where the builder labels low (the shader cache, the drivers' and NGX's cache folders,
+the add-ons' write places). A renderer taken over could then still read the player's files and reach the network, but
+not write the player's files, start programs or touch medium-integrity processes. The split game's box there is to go
+to Chrome's renderer-tab level (8.4b). Neither exists in code yet.
+
 ## What is confined
 
 ### Files

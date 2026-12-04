@@ -238,6 +238,10 @@ from the page's first row, or a click). Press
 every tab are listed by name as you type, in the menu's language, also by their help text and their English key; pick
 one to go to it. <kbd>Esc</kbd> or B ends the search. A setting that is hidden just now is not listed.
 
+The same search covers the **Mods** tab: your mods and the built-in ones (by name or ID), each mod's settings and
+permissions, cheats, mods' keys, commands and HUD parts. Such a result says where it is (`Mods › Plain Test`), and
+picking it opens that page of the Mods tab on its control; Back goes up from there.
+
 For a live preview while adjusting Custom HUD placement, use the compact menu: the menu's card a quarter of the screen
 wide and half as high, smaller text, and more of the game through it. Right Shift, or the key you bound in **Controls → Compact menu key** (or Y on a controller; △ on
 PlayStation's) switches to it and back (as you let the key go, with no other key pressed meanwhile), and so does **Gameplay → Compact

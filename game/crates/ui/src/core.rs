@@ -2636,7 +2636,12 @@ impl Core {
             Some(f) => ours && self.hit(f).is_none(),
             None => ours,
         };
-        if ours && !self.want_focus.iter().any(|w| w.0 == k) {
+        // (a filler of a slot of the focused window's own tree (the Mods tab in the menu's page): its controls join that
+        //  window's focus, so an autoFocus control new in it takes the focus from the window's own controls too (a
+        //  search's result that led there), never while a text is typed. Not a filler of a filler's slot (a mod's page
+        //  inside the Mods tab), and only a new autoFocus: nothing else of the window's focus is its to give)
+        let joins = !ours && self.editor.is_none() && self.fills_focused_window(k);
+        if (ours || joins) && !self.want_focus.iter().any(|w| w.0 == k) {
             let auto = self.roots.get(&k).and_then(|r| {
                 let hits = &r.painted.hits;
                 hits.iter()
@@ -2788,6 +2793,16 @@ impl Core {
         self.z.iter().rev().copied().find(|k| {
             !self.widgets.closed.get(k).copied().unwrap_or(false) && self.window_frame(*k).is_some_and(|f| inside(f, p))
         })
+    }
+
+    /// Whether root `k` fills a slot of the focused window's own tree (the hosted page's, while no window has the
+    /// focus), the focus being nowhere or on a control of that window's document.
+    fn fills_focused_window(&self, k: Key) -> bool {
+        let Some(slot) = self.filler_of.get(&k) else { return false };
+        let Some(w) = self.window_focus.or_else(|| self.hosted.map(|h| h.0)) else { return false };
+        slot.0 == w.0
+            && self.mods.get(&w.0).is_some_and(|d| d.root_of(slot.1) == w.1)
+            && self.focus.is_none_or(|f| f.0 == w.0)
     }
 
     fn hit(&self, k: Key) -> Option<&Hit> {

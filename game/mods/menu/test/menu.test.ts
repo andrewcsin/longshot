@@ -526,6 +526,28 @@ const PLACED: Record<string, readonly string[]> = {
 const tagOf = (e: Line): string => typeof e === "string" ? e : "heading" in e ? `# ${e.heading}` : "link" in e
   ? `> ${e.link}` : `= ${e.own}`;
 
+/** A Mods tab for the search: a player's mod with settings, permissions, a key, a command and a HUD root; cheats of a
+ *  folder that is a mod and of one that is not; and two of Longshot's own. */
+const FOUND = {
+  mods: [
+    { id: "system/core", name: "Longshot core", system: true, required: true,
+      page: { permissions: [{ name: "ui.settings" }] } },
+    // (the fake game declares the menu's rows as system/menu-test's: the mod whose settings they are)
+    { id: "system/menu-test", name: "HDR", system: true,
+      page: { settings: [{ key: "hdr_paper_white", label: "HDR paper white", kind: "slider", lo: 80, hi: 400,
+        default: 200 }] } },
+    { id: "local/plain-test", name: "Plain Test", page: { permissions: [{ name: "ui.settings" }], settings: [
+      { key: "wobble", label: "Wobble amount", help: "How much it jiggles.", kind: "slider", hi: 10 },
+      { key: "sparkle", label: "Sparkles", kind: "toggle" },
+    ] } },
+    { id: "local/codes", name: "Codes", cheatsFolder: "codes", page: null },
+  ],
+  cheats: [{ name: "Moon jump", folder: "codes" }, { name: "Loose rupees", folder: "other" }],
+  keybinds: [{ modId: "local/plain-test", action: "spin", label: "Spin", key: "F6", setting: true }],
+  commands: [{ modId: "local/plain-test", id: "spawn", label: "Spawn keese" }],
+  hud: [{ modId: "local/plain-test", key: "meter", label: "Meter" }],
+};
+
 /** The system mods' settings that are no row of the menu, and why: each looked at when it is added. (A hidden setting,
  *  `hidden = true`, is none: the menu is never handed it, and its manifest refuses it a place.) */
 const NOT_ROWS: Record<string, string> = {};
@@ -947,6 +969,15 @@ export default {
     const words = "shadow";
     // (a letter a frame, then the pages read and made searchable one at a time while the results show; then a letter
     //  more, every page searched)
+    // (and a long Mods tab: 40 mods of 8 settings each and a folder of 120 cheats)
+    game.modsTab.put({
+      mods: Array.from({ length: 40 }, (_, i) => ({ id: `local/cost-${i}`, name: `Cost mod ${i}`,
+        page: { permissions: [{ name: "ui.settings" }], settings: Array.from({ length: 8 }, (_, k) => ({
+          key: `s${k}`, label: `Setting ${k} of ${i}`, help: `What setting ${k} of cost mod ${i} does.`,
+          kind: "toggle" })) } })),
+      cheats: Array.from({ length: 120 }, (_, i) => ({ name: `Cheat ${i}`, folder: "many" })),
+    });
+    await game.frames(5);
     await measure("search", (f) => { if (f < words.length) game.ui.type(words[f]!); }, 240);
     assert.ok(drawnKeys(game).some((k) => k.startsWith("@result:")) && !shows(game, "Searching…"),
       `the search listed its results: ${drawnKeys(game)}`);
@@ -1144,7 +1175,7 @@ export default {
     assert.equal(game.ui.find({ kind: "Tabs" }).props.selected, TABS.findIndex((x) => x.key === "debug"));
     assert.equal(focusedKey(game), "frame_pacing");
     await type("zzzz");
-    assert.ok(shows(game, "No setting matches."));
+    assert.ok(shows(game, "Nothing matches."));
     game.ui.nav("back");
     await drawn(game);
     assert.equal(input(game, "@search").value, "", "Back: the search over");
@@ -1227,6 +1258,109 @@ export default {
     assert.equal(input(game, "@search").value, "vs");
     await drawn(game);
     assert.ok(drawnKeys(game).includes("@result:vsync"), `V-Sync found: ${drawnKeys(game)}`);
+  },
+
+  "search: finds mods and what they hold, and takes the Mods tab to each, its control focused": async (game: Game,
+    assert: Assert) => {
+    game.addMod("../mods-tab");
+    game.modsTab.put(FOUND);
+    await started(game, menuDecls(game));
+    const modsTab = TABS.findIndex((x) => x.key === "mods");
+    const results = () => drawnKeys(game).filter((k) => k.startsWith("@result:")).map((k) => k.slice(8));
+    const type = async (text: string) => {
+      // (from whichever tab is shown: its page's search)
+      game.ui.change(input(game, "@search"), text);
+      for (let i = 0; i < 400 && (shows(game, "Searching…") || i < 120); i++)
+        await game.frames(1);
+      await drawn(game);
+    };
+    const inTab = () => game.ui.nodes("slot");
+    // (the control focused in the Mods tab, by its focus key: the tab's tree is its own)
+    const focusedThere = () => inTab().find((n: Node) => n.id === game.ui.focused().control)?.props?.focusKey;
+    // (chosen as the player chooses it: the focus on it, Enter; from Graphics unless `from` says otherwise)
+    const go = async (query: string, result: string, from: string | null = "graphics") => {
+      if (from)
+        await showTabOf(game, from);
+      await type(query);
+      assert.ok(results().includes(result), `${query}: ${result} in ${JSON.stringify(results())}`);
+      await focusOn(game, `@result:${result}`);
+      game.ui.nav("confirm");
+      await drawn(game);
+      await game.frames(40);   // (the tab's page drawn, and its ask for the focus over)
+      assert.equal(game.ui.find({ kind: "Tabs" }).props.selected, modsTab, `${query}: the Mods tab`);
+      game.modsTab.edits();
+    };
+    const confirmed = async () => {
+      game.ui.nav("confirm");
+      await drawn(game);
+      return game.modsTab.edits();
+    };
+
+    await type("plain test");
+    assert.equal(results()[0], "@mods:mod:local/plain-test", `the mod first: ${results()}`);
+    assert.ok(game.ui.text(input(game, "@result:@mods:mod:local/plain-test")).includes("Mods"), "its path");
+    await go("local/plain", "@mods:mod:local/plain-test");   // (by its id)
+    assert.equal(focusedThere(), "@switch", "its page, on its switch");
+    assert.deepEqual(await confirmed(), ["switch local/plain-test off"]);
+
+    await go("jiggles", "@mods:setting:local/plain-test:wobble");   // (by its help)
+    assert.equal(focusedThere(), "@setting:wobble");
+    await go("sparkl", "@mods:setting:local/plain-test:sparkle");
+    assert.equal(focusedThere(), "@setting:sparkle");
+    assert.deepEqual(await confirmed(), ["setting local/plain-test sparkle true"]);
+    // (Back goes up the Mods tab, as from a page opened there)
+    game.ui.nav("back");
+    await drawn(game);
+    assert.ok(inTab().some((n: Node) => n.props?.focusKey === "local/plain-test"), "Back: the list");
+
+    await go("moon jump", "@mods:cheat:0");
+    assert.equal(focusedThere(), "@cheat:0", "a cheat on its mod's page");
+    assert.deepEqual(await confirmed(), ["cheat 0 on"]);
+    await go("loose rupees", "@mods:cheat:1");
+    assert.equal(focusedThere(), "@cheat:1", "a folder no mod's: on the list");
+
+    await go("spawn keese", "@mods:command:local/plain-test:spawn");
+    assert.equal(focusedThere(), "@command:0");
+    assert.deepEqual(await confirmed(), ["command local/plain-test spawn null"]);
+    await go("spin", "@mods:keybind:local/plain-test:spin");
+    assert.equal(focusedThere(), "@keybind:0");
+    await go("meter", "@mods:hud:local/plain-test:meter");
+    assert.equal(focusedThere(), "@hud:0");
+    await go("hud layout", "@mods:line:@hud");
+    assert.equal(focusedThere(), "@hud", "the list's own line");
+    await go("keybinds", "@mods:line:@keybinds");
+    assert.equal(focusedThere(), "@keybinds");
+
+    await go("permissions plain", "@mods:permissions:local/plain-test");
+    assert.equal(focusedThere(), "@permissions");
+    // (a required mod's switch cannot be pressed: the next thing that can)
+    await go("longshot core", "@mods:mod:system/core");
+    assert.equal(focusedThere(), "@permissions");
+
+    // (a section the player shut is opened round the control)
+    await go("wobble", "@mods:setting:local/plain-test:wobble");
+    game.ui.activate(inTab().find((n: Node) => n.props?.focusKey === "@section:Settings"));
+    await drawn(game);
+    await go("wobble", "@mods:setting:local/plain-test:wobble");
+    assert.equal(focusedThere(), "@setting:wobble", "the section opened");
+    // (from the Mods tab itself, a page of it open; and the same result twice running)
+    await go("wobble", "@mods:setting:local/plain-test:wobble", null);
+    assert.equal(focusedThere(), "@setting:wobble");
+    await go("wobble", "@mods:setting:local/plain-test:wobble", null);
+    assert.equal(focusedThere(), "@setting:wobble");
+    // (the search ended without choosing: the control it led to before does not take the focus again)
+    await type("zzzz");
+    assert.ok(shows(game, "Nothing matches."));
+    game.ui.nav("back");
+    await drawn(game);
+    assert.equal(input(game, "@search").value, "", "Back: the search over");
+    assert.ok(inTab().some((n: Node) => n.props?.focusKey === "@setting:wobble"), "and the page as it was");
+
+    // (a setting that is a row of the menu is found as that row alone)
+    await showTabOf(game, "graphics");
+    await type("paper white");
+    assert.ok(results().includes("hdr_paper_white"), `${results()}`);
+    assert.ok(!results().includes("@mods:setting:system/menu-test:hdr_paper_white"), `once: ${results()}`);
   },
 
   "the Play recording page says none yet while there is none, and its press records one": async (game: Game,

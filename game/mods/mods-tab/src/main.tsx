@@ -14,15 +14,17 @@
 // rebound in place); Commands (a command with arguments opens its page of them, then Run); HUD layout; and the permission
 // prompt over all of them while one waits. Each page but the list has a Back button (focusKey "@back"; the focus starts at the first row);
 // Back up a page focuses the line that opened it. Read-only (a Safe start): the tab says why and changes nothing.
+// The menu's search leads here: the menu's event `goto` ({ page, focus }) shows that page with that control focused.
 // TSX, compiled by the game as it loads it.
 
-import { Box, ModPage, Text, memo, mount, styles, useHost, useRef, useState } from "longshot/ui";
+import { Box, ModPage, Text, memo, mount, styles, useFrame, useHost, useRef, useState } from "longshot/ui";
 import type { UiNode } from "longshot/ui";
 import { BuiltinTheme, Button, Checkbox, Choice, Column, Fact, Field, Keybind, Link, Note, Pages, ReorderList, Row, Section,
  Slider, SubPage, TextInput } from "longshot/ui/kit";
 import * as host from "longshot/mods-host";
 import type { ModsHostArg, ModsHostMod, ModsHostPermission, ModsHostSetting, ModsHostTab } from "longshot/mods-host";
 import log from "longshot/log";
+import { event } from "longshot/mods";
 import { lang as langNow, t } from "longshot/i18n";
 import { LIST, about, join, listStatus, modHelp, modName, nameOf, placeLabel, reloadLine, restartLine, riskMark, rowIdOf,
   safeLine, statusText, up } from "./view.ts";
@@ -34,6 +36,8 @@ const SLOT = { mod: "system/menu", name: "mods" } as const;
 const OFF_ASKED_MS = 5000;
 /** The most options a Choice takes (the UI channel's cap). */
 const CHOICES = 64;
+/** The frames a control the menu's search led to keeps asking for the focus, once its page is shown. */
+const ASKS = 30;
 
 const look = styles({
   grow: { flexGrow: 1 },
@@ -80,6 +84,8 @@ interface State {
   readonly page: Page;
   /** A mod whose Off was asked once, and when. */
   readonly offAsked: { readonly id: string; readonly at: number } | null;
+  /** The focus key of the control the menu's search led to, while it asks for the focus. */
+  readonly target?: string;
 }
 
 const START: State = { page: LIST, offAsked: null };
@@ -96,15 +102,28 @@ interface Cx {
   readonly lang: string;
 }
 
-/** An input's props shared by all: its focus key (what the line Back comes up to has the focus again by), its help. */
-const focusOf = (_cx: Cx, key: string, help?: string) => ({ focusKey: key, help: help || undefined });
+/** An input's props shared by all: its focus key (what the line Back comes up to has the focus again by), its help,
+ *  and whether the menu's search led to it. */
+const focusOf = (cx: Cx, key: string, help?: string) =>
+  ({ focusKey: key, help: help || undefined, autoFocus: cx.st.target === key || undefined });
 
 /** The tab's state and its setter as last drawn: what a memo'd line's handlers read when pressed (not its props, so that
  *  a line is drawn again only when its own row changed). */
 const cur: { st: State; set: (next: State) => void } = { st: START, set: () => undefined };
 
 function open(_cx: Cx | null, page: Page) {
-  cur.set({ ...cur.st, page });
+  cur.set({ ...cur.st, page, target: undefined });
+}
+
+/** Ends a search's ask for the focus ASKS frames after its page is shown: the control has it by then, and one that
+ *  kept asking would take it again each time the tab is drawn again. */
+function Asked() {
+  const frames = useRef(0);
+  useFrame(() => {
+    if (++frames.current === ASKS)
+      cur.set({ ...cur.st, target: undefined });
+  });
+  return null;
 }
 
 /** A line of the list's own: its name, a value button (or its value, nothing to press), its help. */
@@ -241,10 +260,13 @@ function List({ cx }: { cx: Cx }) {
         </Section>
       ) : null}
       {loose.map((f) => (
-        <Section key={`cheats:${f}`} title={t("Cheats: {folder}", { folder: f })}><CheatLines cx={cx} folder={f} /></Section>
+        <Section key={`cheats:${f}`} title={t("Cheats: {folder}", { folder: f })}
+          reveal={tab.cheats.some((c) => c.folder === f && cx.st.target === `@cheat:${c.index}`)}>
+          <CheatLines cx={cx} folder={f} />
+        </Section>
       ))}
       {across ? (
-        <Section title={t("Across mods")}>
+        <Section title={t("Across mods")} reveal={cx.st.target === "@commands" || cx.st.target === "@hud"}>
           {tab.commands.length ? <OpenLine cx={cx} focus="@commands" name={t("Commands")} page={{ kind: "commands" }}
             value={tab.commands.length === 1 ? t("1 command") : t("{n} commands", { n: tab.commands.length })} /> : null}
           {tab.hud.length ? <OpenLine cx={cx} focus="@hud" name={t("HUD layout")} page={{ kind: "hud" }}
@@ -267,7 +289,7 @@ function Head({ cx, title, children }: { cx: Cx; title: string; children?: UiNod
   const back = () => {
     const u = up(cx.st.page);
     if (u)
-      cx.set({ ...cx.st, page: u });
+      cx.set({ ...cx.st, page: u, target: undefined });
   };
   return (
     <SubPage back={t("Back")} title={title} onBack={back}>{children}</SubPage>
@@ -336,6 +358,12 @@ function ModView({ cx, r }: { cx: Cx; r: ModsHostMod }) {
   const granted = p ? p.permissions.filter((q) => q.granted).length : 0;
   const optional = p ? p.permissions.filter((q) => q.optional).length : 0;
   const settings = p ? [...p.settings, ...(p.debugKey ? [p.debugKey] : [])] : [];
+  // (a search led to the switch of a mod whose switch cannot be pressed: the focus on the next thing that can)
+  if (cx.st.target === "@switch" && ((r.required && r.enabled) || !cx.writable)) {
+    const first = settings.find((s) => s.editable && cx.writable);
+    cx = { ...cx, st: { ...cx.st, target: p?.permissions.length ? "@permissions"
+      : first ? `@setting:${first.id}` : undefined } };
+  }
   return (
     <Column>
       <Head cx={cx} title={modName(r)}>
@@ -360,7 +388,7 @@ function ModView({ cx, r }: { cx: Cx; r: ModsHostMod }) {
         ) : null}
       </Head>
       {settings.length ? (
-        <Section title={t("Settings")}>
+        <Section title={t("Settings")} reveal={cx.st.target?.startsWith("@setting:") === true}>
           {settings.map((s) => <SettingInput key={s.id} cx={cx} modId={r.id} s={s} />)}
         </Section>
       ) : null}
@@ -388,7 +416,11 @@ function ModView({ cx, r }: { cx: Cx; r: ModsHostMod }) {
         </Section>
       ) : null}
       {r.cheatsFolder && cx.tab.cheats.some((c) => c.folder === r.cheatsFolder)
-        ? <Section title={t("Cheats")}><CheatLines cx={cx} folder={r.cheatsFolder} /></Section> : null}
+        ? (
+          <Section title={t("Cheats")} reveal={cx.st.target?.startsWith("@cheat:") === true}>
+            <CheatLines cx={cx} folder={r.cheatsFolder} />
+          </Section>
+        ) : null}
       <Section title={t("About")}>
         {about(r).map(([label, text]) => (
           <Fact key={label} label={label} value={text} />
@@ -613,12 +645,21 @@ function ModsTab() {
   return (
     <Box style={look.tab} onOpen={() => set({ ...START })}>
       {!state.channel && state.why && tab.safeStart === 0 ? <Note tone="muted">{state.why}</Note> : null}
-      <Pages at={at} keep={[LIST.kind]} page={(key, _, end) => (
-        <Box page={key} style={look.page}><Body cx={cx} p={pages.current.get(key) ?? LIST} />{end}</Box>
+      <Pages at={at} keep={[LIST.kind]} page={(key, shown, end) => (
+        <Box page={key} style={look.page}>
+          <Body cx={cx} p={pages.current.get(key) ?? LIST} />
+          {shown && key === at && st.target ? <Asked key={st.target} /> : null}
+          {end}
+        </Box>
       )} />
     </Box>
   );
 }
+
+// (the menu's search chose something of the tab's: its page, the control asking for the focus; only system/menu can
+// emit this)
+event<{ readonly page: Page; readonly focus: string }>("system/menu:goto").on((to) =>
+  cur.set({ page: to.page, offAsked: null, target: to.focus }));
 
 // (the strings files read at the start, under its longer budget, not in the menu's first open)
 t("Keybinds");

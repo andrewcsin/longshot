@@ -341,6 +341,37 @@ fn a_slot_is_filled_by_another_mods_root_and_the_focus_walks_into_it() {
     assert_eq!(slot[3], 30.0, "as tall as what fills it");
 }
 
+/// A control the filler of a window's slot newly asks the focus for (the Mods tab's, led there by the menu's search)
+/// takes it from the window's own control; one already asking does not take it back.
+#[test]
+fn a_fillers_new_autofocus_takes_the_focus_from_its_windows_control() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W"}],
+        ["create", 2, "Pressable", {"onPress": true}], ["create", 3, "Slot", {"name": "body"}],
+        ["style", 1, {"size": {"width": 120, "height": 40}}], ["set", 2, {"style": 1}],
+        ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["mount", 1, "window", {"focus": true}]]));
+    let hash = format!("{:x}", crate::ops::slot_hash("test", "body"));
+    let mut other = Shadow::default();
+    let b = json!([["style", 1, {"size": {"height": 30}}], ["style", 2, {"flexDirection": "column"}],
+        ["create", 5, "Box", {"style": 2}],
+        ["create", 6, "Pressable", {"onPress": true, "style": 1}], ["insert", 5, 6, 0],
+        ["mount", 5, "slot", {"hash": hash}]]);
+    let mut send = |u: &mut Ui, b: serde_json::Value| {
+        let changes = other.commit(&b, ALL, &|_| Ok(())).unwrap();
+        u.core.apply(Msg::Batch { mod_serial: 2, id: Arc::from("other"), name: Arc::from("Other"), changes });
+        for _ in 0..3 {
+            u.tick(&Input::default());
+        }
+    };
+    send(&mut u, b);
+    assert_eq!(u.core.focused().1, Some((1, 2)), "the window's own");
+    send(&mut u, json!([["set", 6, {"autoFocus": true}]]));
+    assert_eq!(u.core.focused().1, Some((2, 6)), "the filler's, newly asking");
+    u.tick(&Input { nav: navb::UP, ..Input::default() });
+    send(&mut u, json!([["set", 6, {"label": "again"}]]));
+    assert_eq!(u.core.focused().1, Some((1, 2)), "still asking, not newly: the focus stays");
+}
+
 /// A slot's epoch moved on (its host chose it again: a tab chosen again) tells each root filling it, onOpen at its root.
 #[test]
 fn a_slots_epoch_moved_on_opens_its_filler_again() {

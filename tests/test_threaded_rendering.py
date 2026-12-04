@@ -6,7 +6,7 @@ The rule is one function every reader shares: On is the render thread and the re
 Auto picks by the physical cores among the logical processors the process may run on (a core's SMT siblings counted
 once): 4 or more cores both threads, fewer off. Where only buffer-pool mirrors are absent (integrated GPUs or
 RX_VK_MIRROR=0), the render thread stays off and without_mirrors() runs the recorder thread alone with serial replay
-at 6 or more physical cores (kAutoRecorderOnlyCores), leaving 4- and 5-core non-mirrored systems off. The tiers were
+at 4 or more physical cores (kAutoRecorderOnlyCores), leaving fewer non-mirrored systems off. The tiers were
 three on 18 Nov 2026 (a Ryzen 9 9950X3D with SMT off held
 to N cores, Castle Town's market: the render thread alone on 4 or 5, both threads 60.9 / 62.1 fps there against 67.6 /
 67.9); on the code after #1763 and #1866 (22 Nov 2026, a Ryzen 7 5700X3D held to 4 of its 8 cores by an affinity mask,
@@ -16,7 +16,7 @@ turned off, Auto is Off on every PC and the row changes nobody's default.
 
 Checked:
  - the rule, compiled: the tiers at every count to 256 (both threads at 4 and 5 cores), without_mirrors() across 0..16
-   cores (off below 6, recorder thread alone at 6 or more, never the render thread), On and Off whatever the CPU, the
+   cores (off below 4, recorder thread alone at 4 or more, never the render thread), On and Off whatever the CPU, the
    unsafe gate and the gate over Auto, the start's log line for each answer;
  - the count, compiled: threaded::cores_of on a Steam Deck's 4 cores / 8 threads (4), one sibling of each core usable, the
    Linux and the Windows numbering of siblings, a hybrid CPU, SMT off; and usable_cores itself, cut from vk_progcache.cpp,
@@ -176,9 +176,9 @@ int main() {
     CHECK(same(choose(AUTO, 6, false), true, true, Why::AutoBothThreads));
     CHECK(same(choose(AUTO, 6, true), false, false, Why::AutoUnsafe) && same(choose(AUTO, 4, true), false, false, Why::AutoUnsafe));
 
-    // (no buffer-pool mirrors: the render thread requires mirrors and stays off; at kAutoRecorderOnlyCores (6) or more
-    // physical cores the recorder thread runs alone with serial replay; 4- and 5-core non-mirrored handhelds stay off)
-    CHECK(kAutoRecorderOnlyCores == 6);
+    // (no buffer-pool mirrors: the render thread requires mirrors and stays off; at kAutoRecorderOnlyCores (4) or more
+    // physical cores the recorder thread runs alone with serial replay; fewer non-mirrored cores stay off)
+    CHECK(kAutoRecorderOnlyCores == 4);
     for (unsigned cores = 0; cores <= 16; cores++) {
         const Choice base = choose(AUTO, cores, false, true);
         const Choice nm = without_mirrors(base, cores);
@@ -276,9 +276,9 @@ int main() {
     CHECK(line_of(Choice{false, false, Why::AutoUnsafe}, 6, 12, "the buffer pools have no mirrors") ==
           "Auto: off (not safe on this run: the buffer pools have no mirrors)");
     CHECK(line_of(without_mirrors(choose(AUTO, 4, false), 4), 4, 8, "the buffer pools have no mirrors") ==
-          "Auto: off (not safe on this run: the buffer pools have no mirrors)");
+          "Auto: the recorder thread only (4 cores of 8 logical processors; the render thread off: the buffer pools have no mirrors)");
     CHECK(line_of(without_mirrors(choose(AUTO, 5, false), 5), 5, 10, "the buffer pools have no mirrors") ==
-          "Auto: off (not safe on this run: the buffer pools have no mirrors)");
+          "Auto: the recorder thread only (5 cores of 10 logical processors; the render thread off: the buffer pools have no mirrors)");
     CHECK(line_of(without_mirrors(choose(AUTO, 6, false), 6), 6, 12, "the buffer pools have no mirrors") ==
           "Auto: the recorder thread only (6 cores of 12 logical processors; the render thread off: the buffer pools have no mirrors)");
     CHECK(line_of(without_mirrors(choose(AUTO, 8, false), 8), 8, 16, "the buffer pools have no mirrors") ==
@@ -349,8 +349,8 @@ READER_CASES = [
     (AUTO, 6, 0, 1, {}, 1, THREAD, 0),
     (AUTO, 16, 0, 1, {}, 1, THREAD, 0),
     (AUTO, 3, 0, 0, {}, 0, REC_OFF, 0),     # (no mirrors, <4 cores: off)
-    (AUTO, 4, 0, 0, {}, 0, REC_OFF, 0),     # (no mirrors, 4 cores, e.g. Steam Deck: off)
-    (AUTO, 5, 0, 0, {}, 0, REC_OFF, 0),     # (no mirrors, 5 cores: off)
+    (AUTO, 4, 0, 0, {}, 0, THREAD, 0),      # (no mirrors, 4 cores, e.g. Steam Deck: recorder thread alone)
+    (AUTO, 5, 0, 0, {}, 0, THREAD, 0),      # (no mirrors, 5 cores: recorder thread alone)
     (AUTO, 6, 0, 0, {}, 0, THREAD, 0),      # (no mirrors, 6+ cores: recorder thread alone)
     (AUTO, 8, 0, 0, {}, 0, THREAD, 0),
     (AUTO, 16, 0, 0, {}, 0, THREAD, 0),
@@ -433,8 +433,8 @@ CHOICE_CASES = [
     (AUTO, 5, 1, {}, 1, 1, 1, "Auto: on, the render thread and the recorder thread (5 cores of 10 logical processors)"),
     (AUTO, 3, 1, {}, 0, 0, 0, "Auto: off (3 cores of 6 logical processors; "),
     (AUTO, 3, 0, {}, 0, 0, 0, "Auto: off (3 cores of 6 logical processors; "),   # (the mirrors asked only where Auto picked)
-    (AUTO, 4, 0, {}, 0, 0, 1, "Auto: off (not safe on this run: the buffer pools have no mirrors)"),   # (the Deck, 4-core iGPU)
-    (AUTO, 5, 0, {}, 0, 0, 1, "Auto: off (not safe on this run: the buffer pools have no mirrors)"),
+    (AUTO, 4, 0, {}, 0, 1, 1, "Auto: the recorder thread only (4 cores of 8 logical processors; the render thread off: the buffer pools have no mirrors)"),   # (the Deck, 4-core iGPU)
+    (AUTO, 5, 0, {}, 0, 1, 1, "Auto: the recorder thread only (5 cores of 10 logical processors; the render thread off: the buffer pools have no mirrors)"),
     (AUTO, 6, 0, {}, 0, 1, 1, "Auto: the recorder thread only (6 cores of 12 logical processors; the render thread off: the buffer pools have no mirrors)"),
     (AUTO, 8, 0, {}, 0, 1, 1, "Auto: the recorder thread only (8 cores of 16 logical processors; the render thread off: the buffer pools have no mirrors)"),
     (AUTO, 8, 0, {"RX_VK_CAPTURE": "0"}, 0, 0, 0, "Auto: off (not safe on this run: RX_VK_CAPTURE)"),
@@ -793,16 +793,17 @@ BROKEN = [
     # (no-mirror recorder-only rule mutations)
     ("without_mirrors enables the render thread", "rule", "return {false, true, Why::AutoRecorderOnly};",
      "return {true, true, Why::AutoRecorderOnly};", "rule"),
-    ("without_mirrors enables recorder on 4-core non-mirrored handhelds", "rule",
-     "inline constexpr unsigned kAutoRecorderOnlyCores = 6;",
-     "inline constexpr unsigned kAutoRecorderOnlyCores = 4;", "rule"),
+    ("without_mirrors enables recorder on 3-core non-mirrored handhelds", "rule",
+     "inline constexpr unsigned kAutoRecorderOnlyCores = 4;",
+     "inline constexpr unsigned kAutoRecorderOnlyCores = 3;", "rule"),
     ("without_mirrors leaves recorder off at 6+ cores", "rule",
      "if (cores >= kAutoRecorderOnlyCores) return {false, true, Why::AutoRecorderOnly};",
      "if (false && cores >= kAutoRecorderOnlyCores) return {false, true, Why::AutoRecorderOnly};", "rule"),
-    ("threaded_choice passes logical processors to without_mirrors", "menu",
-     "c = threaded::without_mirrors(c, cores);", "c = threaded::without_mirrors(c, cpus);", "choice"),
+    ("the mirrors inverted", "menu",
+     "if (threaded::auto_picked(c) && !pools_mirrored()) {",
+     "if (threaded::auto_picked(c) && pools_mirrored()) {", "choice"),
     ("switches.def omits no-mirror recorder-only tier", "switches",
-     "and Auto alone with 6 or more physical cores when only buffer-pool mirrors are absent",
+     "and Auto alone with 4 or more physical cores when only buffer-pool mirrors are absent",
      "and off without mirrors", "source"),
 ]
 

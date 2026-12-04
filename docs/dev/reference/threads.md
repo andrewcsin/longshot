@@ -32,8 +32,8 @@ the texture threads.
 The render thread replays every command buffer; from 4 cores (`threaded::kAutoCores`), where Auto's mode is safe (the
 buffer pools mirrored, as a discrete GPU's are by default; the capture on: `vk_menu.cpp` `threaded_choice`), the recorder thread makes the driver's
 calls for it. When only buffer-pool mirrors are absent (integrated GPUs where `!f.discrete()`, or `buffer_mirrors=Off`), the
-render thread stays off and Auto runs the recorder thread alone with serial replay at 6 or more physical cores
-(`threaded::kAutoRecorderOnlyCores`), leaving 4- and 5-core systems off.
+render thread stays off and Auto runs the recorder thread alone with serial replay at 4 or more physical cores
+(`threaded::kAutoRecorderOnlyCores`), leaving fewer systems off.
 
 - **The recorder thread** (`RX_VK_RECORDER=thread`) takes the replay's Vulkan calls as packets through a ring and makes
   them in order. It was removed on 2026-11-19 and brought back the same day: without it the render thread makes every one

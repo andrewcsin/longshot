@@ -71,6 +71,12 @@ typedef struct rp_wake {
     void *door_ev[2];
 } rp_wake;
 
+/* (Windows) rp_role.h RP_ENV_WAKE's text, "0x..,0x..": door_ev[0], door_ev[1], slot_ev[0][0..], slot_ev[1][0..], all
+   RP_SLOTS * 2 + 2 of them, none zero. 0 when it parses whole, else RP_E_LAYOUT (w then all zero). */
+int rp_wake_parse(const char *text, rp_wake *w);
+/* The same from an array in that order (rp_role_handles.wake) */
+void rp_wake_from(void *const *flat, rp_wake *w);
+
 typedef struct rp_config {
     void *arena;
     size_t size;

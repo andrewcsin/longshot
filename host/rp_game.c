@@ -1,4 +1,5 @@
-/* (longshot) The renderer in its own process, the game's side (the render-process plan, phases 3 and 4, Linux).
+/* (longshot) The renderer in its own process, the game's side (the render-process plan, phases 3 and 4, Linux;
+   phase 6's groundwork on Windows: the builder's sections, events and the renderer's process handle, rp_role.h).
    When the builder started a renderer role for this run it hands the game the split's memory in the environment
    (gpu/proc/rp_role.h): the guest window's memfd (host/hos_main.c reserve_guest maps it), the render arena's
    (host/render_arena.c), and the control arena's. host/rx_backend.c then asks rp_game_renderer for the renderer: the
@@ -25,7 +26,7 @@ void rp_game_close(void);
 int rp_game_split(void);
 void *rp_game_texture_decoder(void);
 
-#ifdef __linux__
+#if defined(__linux__) || defined(_WIN32)
 
 #define RP_GEN_GAME
 #include "../gpu/proc/rp_transport.c"
@@ -35,10 +36,15 @@ void *rp_game_texture_decoder(void);
 #include "../gpu/proc/rp_role.h"
 
 #include <errno.h>
-#include <fcntl.h>
 #include <stdarg.h>
+#include <stdlib.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#endif
 
 void hos_log(const char *fmt, ...);
 void hos_fatal(void *c, const char *fmt, ...);
@@ -50,6 +56,70 @@ int hos_ab_planned(void);
 
 static int guest_shared, arena_shared, split_on;
 
+#ifdef _WIN32
+/* ---- Windows: the builder's sections (rp_role.h), inherited handles in hexadecimal ---- */
+
+/* a handle the builder put in the environment ("0x..."), as an int (handle values fit), or -1 */
+int rp_game_env_fd(const char *name) {
+    const char *v = getenv(name);
+    if (!v || v[0] != '0' || (v[1] != 'x' && v[1] != 'X')) return -1;
+    char *end;
+    const unsigned long long h = strtoull(v + 2, &end, 16);
+    return *end || !h || h > 0x7fffffffull ? -1 : (int)h;
+}
+static HANDLE env_handle(const char *name) {
+    const int h = rp_game_env_fd(name);
+    return h < 0 ? NULL : (HANDLE)(uintptr_t)(unsigned)h;
+}
+
+/* a view of the section `env` names at `at` (the whole of it), FILE_MAP_WRITE. A section made with SEC_RESERVE: its pages
+   are reserved in the view and committed by VirtualAlloc(MEM_COMMIT) on it, as the game's own reservation was
+   (hos_commit, the first-touch handler) */
+static int map_shared(const char *env, void *at, uint64_t size, const char *what) {
+    HANDLE h = env_handle(env);
+    if (!h) return -1;
+    void *p = MapViewOfFileEx(h, FILE_MAP_WRITE, 0, 0, (SIZE_T)size, at);
+    if (p == at) {
+        SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0);   /* (no program the game starts inherits it) */
+        hos_log("rp: %s is the renderer process's too (section %#llx)", what, (unsigned long long)(uintptr_t)h);
+        return (int)(uintptr_t)h;
+    }
+    const DWORD err = GetLastError();
+    if (p) UnmapViewOfFile(p);
+    hos_log("rp: %s could not be mapped from the builder's section (error %lu): the renderer runs in this process", what,
+            err);
+    return -2;
+}
+
+int rp_game_map_guest(void *at, uint64_t size) {
+    const int h = map_shared(RP_ENV_GUEST, at, size, "the guest window");
+    guest_shared = h >= 0;
+    return h;
+}
+int rp_game_map_arena(void *at, uint64_t size) {
+    const int h = map_shared(RP_ENV_ARENA, at, size, "the render arena");
+    arena_shared = h >= 0;
+    if (h >= 0) CloseHandle((HANDLE)(uintptr_t)(unsigned)h);   /* (the view holds the section) */
+    return h;
+}
+
+/* the control arena, anywhere */
+static void *map_control(int h) {
+    void *p = MapViewOfFile((HANDLE)(uintptr_t)(unsigned)h, FILE_MAP_WRITE, 0, 0, RP_ARENA_SIZE);
+    return p;
+}
+
+static rp_wake g_wake;
+static int wake_ready(void) {
+    const char *t = getenv(RP_ENV_WAKE);
+    if (!t || rp_wake_parse(t, &g_wake) != RP_OK) return 0;
+    for (int s = 0; s < 2; s++) {   /* (not inherited further) */
+        SetHandleInformation(g_wake.door_ev[s], HANDLE_FLAG_INHERIT, 0);
+        for (uint32_t i = 0; i < RP_SLOTS; i++) SetHandleInformation(g_wake.slot_ev[s][i], HANDLE_FLAG_INHERIT, 0);
+    }
+    return 1;
+}
+#else
 /* a descriptor the builder put in the environment (decimal), or -1 */
 int rp_game_env_fd(const char *name) {
     const char *v = getenv(name);
@@ -89,6 +159,8 @@ int rp_game_map_arena(void *at, uint64_t size) {
     return fd;
 }
 
+#endif
+
 int rp_game_split(void) { return split_on; }
 
 static void log_line(const char *line) { hos_log("%s", line); }
@@ -116,7 +188,9 @@ const MkwVkRenderer *rp_game_renderer(const MkwVkHost *host, void *hwnd) {
     if (control < 0) return NULL;   /* (no split this run) */
     rpx_log_fn = log_line;
     /* (phase 4: the window is the renderer's process's, made there when this start reaches it: the game's own display
-       opened none, host/posix/display_split.h, so no window of the game's is handed over) */
+       opened none, host/posix/display_split.h, so no window of the game's is handed over. Windows: the window module is
+       not built into the renderer yet, so the builder never starts a Windows game split: a window here is refused as on
+       Linux) */
     if (hwnd) {
         split_refused("the game's process made a window of its own");
         return NULL;
@@ -129,13 +203,30 @@ const MkwVkRenderer *rp_game_renderer(const MkwVkHost *host, void *hwnd) {
         split_refused("it needs the native NVN layer");
         return NULL;
     }
+#ifdef _WIN32
+    void *arena = map_control(control);
+    if (!arena) {
+        split_refused("the control arena could not be mapped");
+        return NULL;
+    }
+    SetHandleInformation((HANDLE)(uintptr_t)(unsigned)control, HANDLE_FLAG_INHERIT, 0);
+    if (!wake_ready()) {
+        split_refused("the builder's wake-up events are missing");
+        return NULL;
+    }
+    HANDLE peer = env_handle(RP_ENV_PEER);
+    if (peer) SetHandleInformation(peer, HANDLE_FLAG_INHERIT, 0);
+    rp_game_texels_size = texels_size;
+    const rp_game_start st = {hos_ab_planned(), RP_TICK_HZ, &g_wake, (intptr_t)peer};
+#else
     void *arena = mmap(NULL, RP_ARENA_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, control, 0);
     if (arena == MAP_FAILED) {
         split_refused("the control arena could not be mapped");
         return NULL;
     }
     rp_game_texels_size = texels_size;
-    const rp_game_start st = {hos_ab_planned(), RP_TICK_HZ};
+    const rp_game_start st = {hos_ab_planned(), RP_TICK_HZ, NULL, -1};
+#endif
     const MkwVkRenderer *r = rp_game_open(arena, RP_ARENA_SIZE, host, &st);
     if (!r) {   /* (rp_game_open said why: the renderer's process gone, its mkwvk_init failed, a layout refused) */
         split_refused("it did not start the renderer");
@@ -154,7 +245,7 @@ void rp_game_close(void) {
 /* hos_texture_decode's decoder in the split: mkwvk_texture_decode in the renderer's process */
 void *rp_game_texture_decoder(void) { return split_on ? (void *)rp_game_texture_decode : NULL; }
 
-#else /* !__linux__: the split is Linux only for now (Windows: phase 6) */
+#else /* neither Linux nor Windows: no split */
 
 int rp_game_env_fd(const char *name) { return (void)name, -1; }
 int rp_game_map_guest(void *at, uint64_t size) { return (void)at, (void)size, -1; }

@@ -40,7 +40,12 @@ int render_arena_reserve(void) {
     if (!reserved) {
         int ok;
 #ifdef _WIN32
-        void *p = VirtualAlloc((void *)(uintptr_t)RENDER_ARENA_BASE, RENDER_ARENA_SIZE, MEM_RESERVE, PAGE_NOACCESS);
+        /* (the renderer in its own process: a view of the builder's SEC_RESERVE section, which the renderer maps read-only
+           at the same address; committed below as the reservation is, the commit the section's; host/rp_game.c) */
+        int rp_game_map_arena(void *at, uint64_t size);
+        void *p = rp_game_map_arena((void *)(uintptr_t)RENDER_ARENA_BASE, RENDER_ARENA_SIZE) >= 0
+                      ? (void *)(uintptr_t)RENDER_ARENA_BASE
+                      : VirtualAlloc((void *)(uintptr_t)RENDER_ARENA_BASE, RENDER_ARENA_SIZE, MEM_RESERVE, PAGE_NOACCESS);
         ok = p == (void *)(uintptr_t)RENDER_ARENA_BASE &&
              VirtualAlloc(p, RENDER_ARENA_HEAD, MEM_COMMIT, PAGE_READWRITE) == p;
         if (ok) committed = RENDER_ARENA_HEAD;
@@ -144,6 +149,8 @@ static void discard_tail(void *b, unsigned cls) {
     void *from = (uint8_t *)b + 4096;
     const SIZE_T n = ((SIZE_T)1 << cls) - 4096;
 #ifdef _WIN32
+    /* (a view of the renderer process's section: MEM_RESET there is [U] on real Windows, and nothing reads a reset page
+       as zero on Windows in any case: a failure only keeps the pages) */
     VirtualAlloc(from, n, MEM_RESET, PAGE_READWRITE);
 #else
     madvise(from, n, MADV_DONTNEED);

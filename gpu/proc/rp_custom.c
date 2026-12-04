@@ -653,6 +653,9 @@ const MkwVkRenderer *rp_game_open(void *arena, size_t size, const MkwVkHost *hos
     cfg.ops = rp_gen_game_ops, cfg.n_ops = RP_CBS;
     cfg.calls_hash = RP_CALLS_HASH;
     cfg.spin_ns = -1, cfg.peer = -1;   /* (the renderer's death: the builder marks it gone) */
+#ifdef _WIN32
+    cfg.wake = st->wake, cfg.peer = st->peer;   /* (Windows: the events, and the renderer's process waited on too) */
+#endif
     rp_endpoint *ep;
     const int r = rp_endpoint_open(&cfg, &ep);
     if (r) {
@@ -1640,6 +1643,7 @@ int rp_render_run(void *arena, size_t size, intptr_t peer, const rp_render_start
     cfg.ops = rp_gen_render_ops, cfg.n_ops = RP_OPS;
     cfg.calls_hash = RP_CALLS_HASH;
     cfg.spin_ns = -1, cfg.peer = peer;
+    cfg.wake = st->wake;   /* (Windows; NULL and unused on Linux) */
     rp_endpoint *ep;
     const int r = rp_endpoint_open(&cfg, &ep);
     if (r) {

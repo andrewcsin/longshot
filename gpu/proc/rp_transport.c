@@ -222,6 +222,46 @@ static void thread_join(rp_thread th) {
 #endif
 }
 
+/* ---- the wake-ups' handles (Windows) ---- */
+
+void rp_wake_from(void *const *flat, rp_wake *w) {
+    w->door_ev[0] = flat[0];
+    w->door_ev[1] = flat[1];
+    for (uint32_t s = 0; s < 2; s++)
+        for (uint32_t i = 0; i < RP_SLOTS; i++) w->slot_ev[s][i] = flat[2 + s * RP_SLOTS + i];
+}
+
+int rp_wake_parse(const char *text, rp_wake *w) {
+    enum { N = 2 + 2 * RP_SLOTS };
+    void *flat[N];
+    memset(w, 0, sizeof *w);
+    const char *p = text;
+    for (uint32_t k = 0; k < N; k++) {
+        if (!p || p[0] != '0' || (p[1] != 'x' && p[1] != 'X')) return RP_E_LAYOUT;
+        p += 2;
+        unsigned long long v = 0;
+        int digits = 0;
+        for (;; p++, digits++) {
+            const char c = *p;
+            const int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10
+                        : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+            if (d < 0) break;
+            if (digits >= 16) return RP_E_LAYOUT;
+            v = v << 4 | (unsigned)d;
+        }
+        if (!digits || !v) return RP_E_LAYOUT;
+        flat[k] = (void *)(uintptr_t)v;
+        if (k + 1 < N) {
+            if (*p != ',') return RP_E_LAYOUT;
+            p++;
+        } else if (*p) {
+            return RP_E_LAYOUT;
+        }
+    }
+    rp_wake_from(flat, w);
+    return RP_OK;
+}
+
 /* ---- the arena ---- */
 
 size_t rp_arena_size(void) { return RP_ARENA_SIZE; }

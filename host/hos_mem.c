@@ -248,6 +248,25 @@ static void pages_mark_used_locked(uint64_t addr, uint64_t size) {
     for (uint64_t p = addr >> 12; p < (addr + size + 0xFFF) >> 12 && p < (1ULL << 20); p++) pages_used[p >> 6] |= 1ULL << (p & 63);
 }
 
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+/* (longshot, Windows) the guest window a view of the builder's section (the renderer's own process, hos_main.c
+   hos_guest_section): a view's pages can be neither decommitted nor discarded, so the freed pages that are committed read
+   as zero by a fill (marked written, as every host write of guest memory), and those never committed stay so. Committed
+   memory then only grows over a run: the renderer-process plan's 6.2 2, to measure in a long session on real Windows */
+void hos_guest_zero_free(uint64_t lo, uint64_t hi) {
+    uint64_t a = lo;
+    while (a < hi) {
+        MEMORY_BASIC_INFORMATION mbi;
+        if (!VirtualQuery(GP(a), &mbi, sizeof mbi)) return;
+        uint64_t end = (uint64_t)(uintptr_t)mbi.BaseAddress + mbi.RegionSize - (uint64_t)(uintptr_t)GP(0);
+        if (end > hi) end = hi;
+        if (end <= a) return;
+        if (mbi.State == MEM_COMMIT) hos_guest_fill(a, 0, end - a);
+        a = end;
+    }
+}
+#endif
+
 static void discard_pages(uint64_t addr, uint64_t size) {
     if (!hos_guest_range(addr, size)) return;   /* (longshot: guest pages only; Linux's discard zeroes what it is given) */
     const uint64_t lo = (addr + 0xFFF) & ~0xFFFULL, hi = (addr + size) & ~0xFFFULL;
@@ -271,6 +290,11 @@ static void discard_pages(uint64_t addr, uint64_t size) {
 #if defined(_WIN32) && !defined(__EMSCRIPTEN__)
     extern int hos_large_pages;   /* (hos_main.c: large pages cannot be discarded) */
     if (hos_large_pages) return;
+    extern int hos_guest_section;   /* (hos_main.c: a view of the renderer process's section is zeroed instead) */
+    if (hos_guest_section) {
+        hos_guest_zero_free(lo, hi);
+        return;
+    }
     typedef DWORD(WINAPI * DiscardFn)(PVOID, SIZE_T);
     static DiscardFn discard;
     static int looked;
@@ -607,6 +631,7 @@ HLE(_ZN2nn2os15FreeMemoryPagesEmm) {
         extern int rx_guest_imported(uint64_t lo, uint64_t hi);
         if (hi > lo && rx_guest_imported(lo, hi)) hos_guest_fill(lo, 0, hi - lo);
 #if defined(_WIN32)
+        else if (hi > lo && hos_guest_section_on()) hos_guest_zero_free(lo, hi);
         else if (hi > lo) VirtualFree(GP(lo), (SIZE_T)(hi - lo), MEM_DECOMMIT);
 #else
         else if (hi > lo) {   /* (linux: kept mapped, the pages read as zero; MADV_REMOVE on the memfd window) */

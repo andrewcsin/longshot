@@ -13,13 +13,57 @@ fn main() {
     if args.first().is_some_and(|a| a == build_core::render_proc::ROLE_ARG) {
         std::process::exit(build_core::render_proc::role_main());
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     if args.first().is_some_and(|a| a == "builder") {
         builder(&args[1], &args[2]);
         return;
     }
     #[cfg(target_os = "linux")]
     game(args.get(1).map_or("exit", String::as_str));
+    #[cfg(windows)]
+    game_windows(args.get(1).map_or("exit", String::as_str));
+}
+
+/// Windows: the game's handles named in its environment (the split's sections, events and the renderer's handle),
+/// each section mapped and written.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn game_windows(what: &str) {
+    use build_core::render_proc::{ENV_ARENA, ENV_CONTROL, ENV_GUEST, ENV_PEER, ENV_WAKE, parse_handle};
+    let h = |n: &str| std::env::var(n).ok().and_then(|v| parse_handle(&v));
+    let mapped = |x: Option<std::os::windows::io::RawHandle>| {
+        x.is_some_and(|x| {
+            use windows_sys::Win32::System::Memory::{
+                FILE_MAP_WRITE, MEM_COMMIT, MapViewOfFile, PAGE_READWRITE, UnmapViewOfFile, VirtualAlloc,
+            };
+            // SAFETY: a view of an inherited section, a page of it committed and written, unmapped at once.
+            unsafe {
+                let v = MapViewOfFile(x as _, FILE_MAP_WRITE, 0, 0, 1 << 16);
+                if v.Value.is_null() || VirtualAlloc(v.Value, 1 << 16, MEM_COMMIT, PAGE_READWRITE).is_null() {
+                    return false;
+                }
+                *v.Value.cast::<u8>() = 1;
+                UnmapViewOfFile(v);
+                true
+            }
+        })
+    };
+    let (g, a, c) = (h(ENV_GUEST), h(ENV_ARENA), h(ENV_CONTROL));
+    let wake = std::env::var(ENV_WAKE).unwrap_or_default().split(',').filter_map(parse_handle).count();
+    let report = format!(
+        "split={}\nguest={}\ncontrol={}\narena={}\nwake={wake}\npeer={}\n",
+        u8::from(g.is_some() && a.is_some() && c.is_some()),
+        u8::from(mapped(g)),
+        u8::from(mapped(c)),
+        u8::from(mapped(a)),
+        u8::from(h(ENV_PEER).is_some()),
+    );
+    if let Some(out) = std::env::var_os("RP_STANDIN_OUT") {
+        let _ = std::fs::write(out, report);
+    }
+    if what == "wait" {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -71,7 +115,7 @@ fn game(what: &str) {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn builder(lib: &str, out: &str) {
     let me = std::env::current_exe().expect("its own program");
     build_core::render_proc::set_role_exe(me.clone());
@@ -79,7 +123,7 @@ fn builder(lib: &str, out: &str) {
     let mut c = std::process::Command::new(&me);
     c.args(["game", "wait"])
         .env(build_core::render_proc::SWITCH, "1")
-        .env("HOS_SANDBOX", "0")
+        .env("HOS_SANDBOX", std::env::var("RP_STANDIN_SANDBOX").unwrap_or_else(|_| "0".into()))
         .env("RP_TEST_IMPORT", "host")
         .current_dir(std::path::Path::new(out).parent().unwrap_or(std::path::Path::new(".")));
     let out = out.to_owned();

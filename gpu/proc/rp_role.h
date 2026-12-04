@@ -20,8 +20,24 @@
       rp_render_serve. On `refuse`, a timeout or the role's death it ends the role and starts the game in-process
       (none of the split's handles), logging why.
 
-   Windows: the same names carry handle values in hexadecimal (inherited), the channel a pair of pipes
-   ("<read>,<write>"); not built yet (phase 6). */
+   Windows (phase 6, the plan's 6.2 rung 1 and 8.4; unverified on real Windows): the same names carry handle values in
+   hexadecimal ("0x..."), inherited through the start's handle list, so each value is the same in the builder's children.
+   - the guest window and the render arena are pagefile-backed sections made with SEC_RESERVE (512 GB, 64 GB), mapped
+     with MapViewOfFileEx at their addresses; a page is committed by VirtualAlloc(MEM_COMMIT) on either view and is then
+     the section's, seen by the other process with no message. A view's pages can never be decommitted: the game's frees
+     become zero fills while the window is a section (host/hos_mem.c, host/hos_svc.c). The renderer's arena handle is a
+     duplicate with FILE_MAP_READ alone;
+   - the control arena is a committed section, mapped anywhere;
+   - RP_ENV_WAKE: the transport's wake-ups (rp_transport.h rp_wake), unnamed auto-reset events, RP_WAKE_COUNT values
+     comma-separated: door_ev[0], door_ev[1], slot_ev[0][0..127], slot_ev[1][0..127];
+   - RP_ENV_PEER (the game only): a SYNCHRONIZE handle of the renderer's process; the renderer gets the game's in the
+     `game` message (handle=, duplicated into it by the builder);
+   - the channel: two anonymous pipes, "<read>,<write>" (the renderer's ends), each message a 32-bit little-endian
+     length then that many bytes (the same text as on Linux);
+   - the renderer runs at low integrity, with a restricted token (administrators deny-only, no privilege but
+     change-notify), in a job of its own (one process, killed when the builder's handle closes): build_core::render_proc.
+     Its `ready` also says window=1 once the window module is built for Windows (not yet: the builder then starts the game
+     in-process, the reason logged). */
 #ifndef RP_ROLE_H
 #define RP_ROLE_H
 
@@ -43,6 +59,9 @@ extern "C" {
 #define RP_ENV_ARENA "LONGSHOT_RP_ARENA"     /* both: the render arena's memfd (game: read-write; renderer: read-only) */
 #define RP_ENV_CONTROL "LONGSHOT_RP_CONTROL" /* both: the control arena's memfd */
 #define RP_ENV_LIB "LONGSHOT_RP_LIB"         /* renderer: the path of longshot_render.so / .dll */
+#define RP_ENV_WAKE "LONGSHOT_RP_WAKE"       /* both (Windows): the wake-up events, RP_WAKE_COUNT handles */
+#define RP_ENV_PEER "LONGSHOT_RP_PEER"       /* game (Windows): a SYNCHRONIZE handle of the renderer's process */
+#define RP_WAKE_COUNT (2 + 2 * 128)
 /* (and LONGSHOT_CRASH_BLOCK, each child its own block) */
 /* The switch (gpu/vk/switches.def; the builder's): 1 asks for the split. The game is never told by it: it is split
    when it has RP_ENV_CONTROL. */
@@ -53,13 +72,14 @@ extern "C" {
 
    renderer -> builder
      hello    pid, role (RP_ROLE_VERSION), layout (rp_layout_hash, hex)
-     ready    import (host | dmabuf), device (the GPU's name)
+     ready    import (host | dmabuf), device (the GPU's name), window (Windows: 1 when the renderer makes the window)
      refuse   why (a sentence: the log's)
      fatal    why: the death notice, sent before the renderer ends itself (replay_fatal, device lost)
    builder -> renderer
      start    game_dir, cache_dir, log_dir, version, clock_base (CLOCK_MONOTONIC ns at the builder's start),
               cpus (the reserved CPUs, "0-3,8"), language
-     game     pid; a pidfd of the game passed with it (SCM_RIGHTS): the game started, serve it
+     game     pid; a pidfd of the game passed with it (SCM_RIGHTS; Windows: handle=, a SYNCHRONIZE handle of the game
+              duplicated into the renderer): the game started, serve it
      gone     the game ended (also set in the control arena's header, gone[RP_SIDE_GAME])
      quit     end now (exit 0) */
 #define RP_MSG_MAX 4096
@@ -74,13 +94,15 @@ typedef struct rp_role_handles {
     intptr_t channel;   /* fd (Windows: "read,write" handles packed: read in the low 32 bits, write in the high) */
     intptr_t guest_fd;
     intptr_t arena_fd;
-    intptr_t control_fd;
+    intptr_t control_fd;   /* (Windows: the sections' handles) */
     void *guest;        /* at A64_HOST_BASE */
     uint64_t guest_size;
     const void *arena;  /* at RENDER_ARENA_BASE, read-only */
     uint64_t arena_size;
     void *control;      /* anywhere */
     uint64_t control_size;
+    /* Windows (zero on Linux): the wake-up events, in RP_ENV_WAKE's order */
+    void *wake[RP_WAKE_COUNT];
 } rp_role_handles;
 
 /* The start message, parsed. Strings are NUL-terminated, owned by longshot_render for the run. */

@@ -1,4 +1,4 @@
-/* The renderer process split, the renderer's side (phase 3: headless, Linux): rp_render_serve, which longshot_render's
+/* The renderer process split, the renderer's side (phase 3: headless, Linux; Windows: phase 6's groundwork, headless): rp_render_serve, which longshot_render's
    rp_main.c calls once the builder said the game started (gpu/proc/rp_role.h). It loads longshot_vk from the game's folder
    with its normal mkwvk_init, handing it the proxy MkwVkHost (gpu/proc/rp_calls_gen.c: each callback crosses to the
    game, or is answered here: rp_custom.c), and serves the game's calls on the control arena until the game is gone.
@@ -104,11 +104,61 @@ int rp_render_serve(const rp_render_ctx *ctx) {
     return rp_render_run(ctx->h->control, (size_t)ctx->h->control_size, ctx->game, &st);
 }
 
-#else /* (Windows: phase 6) */
+#else /* Windows (phase 6's groundwork): headless, no window module yet (the builder starts no game split while the
+         role says window=0); the wake-up events and the game's process handle the role's */
+#include <windows.h>
+
+static HMODULE load_vk(const rp_render_ctx *ctx, wchar_t *path, size_t cap) {
+    wchar_t dir[MAX_PATH] = L"";
+    if (ctx->start && ctx->start->game_dir && ctx->start->game_dir[0]) {
+        if (!MultiByteToWideChar(CP_UTF8, 0, ctx->start->game_dir, -1, dir, MAX_PATH)) return NULL;
+    } else {
+        HMODULE self = NULL;
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                (LPCWSTR)(void *)load_vk, &self) ||
+            !GetModuleFileNameW(self, dir, MAX_PATH))
+            return NULL;
+        wchar_t *slash = wcsrchr(dir, L'\\');
+        if (slash) *slash = 0;
+    }
+    if (_snwprintf(path, cap, L"%ls\\longshot_vk.dll", dir) < 0) return NULL;
+    path[cap - 1] = 0;
+    /* (its own folder searched for what it loads: DLSS's, the shader translator's) */
+    return LoadLibraryExW(path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+}
 
 int rp_render_serve(const rp_render_ctx *ctx) {
-    (void)ctx;
-    return 3;
+    if (!ctx || !ctx->h || ctx->h->size < sizeof(rp_role_handles) || !ctx->h->control || !ctx->h->guest) return 3;
+    static rp_wake wake;
+    rp_wake_from(ctx->h->wake, &wake);
+    wchar_t path[MAX_PATH + 32];
+    HMODULE m = load_vk(ctx, path, sizeof path / sizeof path[0]);
+    if (!m) {
+        fprintf(stderr, "render: longshot_vk.dll did not load (error %lu): nothing to serve\n", GetLastError());
+        if (ctx->fatal) ctx->fatal("the renderer library did not load", 3);
+        return 3;
+    }
+    rp_render_start st;
+    memset(&st, 0, sizeof st);
+    st.guest = ctx->h->guest;
+    st.guest_size = ctx->h->guest_size;
+    st.guest_fd = -1;   /* (no memfd: host pointers on Windows) */
+    st.init = (mkwvk_init_fn)(void *)GetProcAddress(m, "mkwvk_init");
+    st.close_asked = (void (*)(void))(void *)GetProcAddress(m, "mkwvk_close_asked");
+    st.texture_decode = (mkwvk_texture_decode_fn)(void *)GetProcAddress(m, "mkwvk_texture_decode");
+    st.should_end = ctx->builder_said_end;
+    st.exit_when_gone = 1;
+    st.trust_copies = (void (*)(const void *, size_t))(void *)GetProcAddress(m, "mkwvk_trust_copies");
+    st.marks_mirror = (int (*)(void *, void *, void *, uint64_t))(void *)GetProcAddress(m, "mkwvk_marks_mirror");
+    st.spool_dir = ctx->start && ctx->start->cache_dir && *ctx->start->cache_dir ? ctx->start->cache_dir
+                   : ctx->start && ctx->start->log_dir ? ctx->start->log_dir : NULL;
+    st.wake = &wake;
+    if (!st.init) {
+        fprintf(stderr, "render: longshot_vk.dll has no mkwvk_init\n");
+        if (ctx->fatal) ctx->fatal("the renderer library has no mkwvk_init", 3);
+        return 3;
+    }
+    return rp_render_run(ctx->h->control, (size_t)ctx->h->control_size, ctx->game, &st);
 }
 
 #endif

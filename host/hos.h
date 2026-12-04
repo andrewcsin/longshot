@@ -89,6 +89,11 @@ int hos_game_is_mkw(void);
 #define HOS_GAME_TITLE "Longshot"
 uint64_t hos_used_memory(uint64_t base);   /* (hos_mem.c) base + heap + the game's mapped pages: the used memory it is told */
 int hos_commit(uint64_t addr, uint64_t size);          /* (mkw_glue.c) guest pages made usable by host APIs: 1, or 0 if refused */
+#ifdef _WIN32
+extern int hos_guest_section;   /* (hos_main.c) the guest window is a view of the renderer process's section */
+static inline int hos_guest_section_on(void) { return hos_guest_section; }
+void hos_guest_zero_free(uint64_t lo, uint64_t hi);   /* (hos_mem.c) the committed pages of [lo, hi) zeroed: a view's free */
+#endif
 /* (mkw_glue.c) host memory the game cannot go on without: never NULL (but for 0 bytes). At the commit limit a failed
    allocation is tried again for up to 5 s, as a guest commit is; then the out-of-memory line and notice, and the game stops.
    what names it in the log. hos_out_of_memory: that line and notice, once a run (wait: shown here, or waited for, before the

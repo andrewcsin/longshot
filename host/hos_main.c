@@ -131,6 +131,9 @@ extern const char *hos_romfs_dir, *hos_user_dir;
    once (4 GB, locked), and Windows needs the account to hold "Lock pages in memory" (SeLockMemoryPrivilege, Local
    Security Policy > User Rights Assignment; log off and on after): without it this logs why and uses normal pages. */
 int hos_large_pages;   /* (hos_mem.c: freed pages are not discarded then) */
+/* (Windows) the guest window is a view of the builder's section (the renderer's own process): its pages cannot be
+   decommitted, discarded or reset, so a free zeroes the committed ones instead (hos_guest_zero_free) */
+int hos_guest_section;
 #if defined(_WIN32) && !defined(A64_MEM_ZERO)
 #pragma comment(lib, "advapi32.lib")   /* (the token privilege calls) */
 static void *reserve_large(SIZE_T size) {
@@ -176,6 +179,15 @@ static int reserve_guest(void) {
     /* mkw-recomp: 512 GB reserved, committed as the runtime hands memory out (hos_commit) or on first touch */
     void hos_commit_init(void);
     hos_commit_init();
+    {   /* (the renderer in its own process: the builder's 512 GB SEC_RESERVE section, a view of it here and in the
+           renderer's process at the same address; commits are VirtualAlloc(MEM_COMMIT) on the view as below, and its pages
+           are never decommitted: hos_guest_section, host/rp_game.c. No large pages: in-process only) */
+        int rp_game_map_guest(void *at, uint64_t size);
+        if (rp_game_map_guest((void *)A64_HOST_BASE, GUEST_SPACE) >= 0) {
+            hos_guest_section = 1;
+            return 1;
+        }
+    }
     return VirtualAlloc((void *)A64_HOST_BASE, GUEST_SPACE, MEM_RESERVE, PAGE_NOACCESS) == (void *)A64_HOST_BASE;
 #else
     /* (linux) the whole window readable and writable at once, its pages made as they are first touched (no commit

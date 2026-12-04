@@ -74,6 +74,8 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "drs_min_scale": "&opts.drs_min_scale",
     "dualsense_hd_haptics": "&opts.ds_hd_haptics",
     "dynamic_resolution": "&dyn_res_ui",
+    "fast_forward_speed": "&opts.fast_forward_speed",   # (#2800: system/gameplay's Fast-forward speed, an area mod's setting)
+    "fast_forward_trigger": "&opts.fast_forward_trigger",   # (#2800: system/gameplay's Fast-forward trigger, an area mod's setting)
     "field_of_view": "&opts.fov",
     "fps_counter": "&opts.show_fps",
     "fps_counter_position": "&opts.fps_corner",
@@ -178,6 +180,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "skip_cinematics": "&opts.skip_cinematics",
     "skip_opening": "&opts.skip_opening",
     "skip_title_screen": "&opts.skip_title",
+    "skip_upscaler_wait": "&opts.skip_upscaler_wait",
     "sprint": "&opts.sprint",
     "stick_dead_zone": "&opts.stick_dead_zone",
     "stick_range": "&opts.stick_range",   # (#1349: new, the Stick range row)
@@ -420,11 +423,9 @@ RETIRED = {"discord_status": "game:DISCORD"}
 # (the system mods' rows that save no line: the cheats mod's rows, which hold for the run only (game/mods/cheats
 # settings.rs PER_RUN), and the HUD's Reset button)
 GAME_NOT_SAVED = {"heart_protection", "no-clip_flight", "free_camera", "movement_speed", "reset_hud_placement",
-                  # (the Debug tools' actions and inventory, the cheats mod's rows for the run: game/mods/cheats debug_tab.rs)
-                  "mark_position", "return_to_mark", "clock_hour", "set_time", "pouch_item", "pouch_change",
-                  "change_quantity", "teleport_to", "teleport", "switch_age", "inventory_equipment", "inventory_items",
-                  "inventory_masks", "inventory_upgrades", "inventory_quest", "inventory_more_upgrades",
-                  "inventory_amount"}
+                  # (the Debug tools' actions, the cheats mod's rows for the run: game/mods/cheats debug_tab.rs; its
+                  # inventory's rows, inv_*, are kept for the run and none is in FROZEN)
+                  "mark_position", "return_to_mark", "clock_hour", "set_time", "teleport_to", "teleport", "switch_age"}
 
 
 def fail(message):

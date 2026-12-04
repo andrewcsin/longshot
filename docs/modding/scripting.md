@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../user/using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `f2144c29d833daf5`).
+This guide describes API **0.1** (schema sha256 `9c94f9ab612ddb4d`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -390,7 +390,7 @@ The API is a few modules, each imported by name. *From the schema:*
 | `longshot/log` | The mod's log. | `debug`, `info`, `warn`, `error` | `none` | [longshot/log](reference.md#longshotlog) |
 | `longshot/ui` | Custom UI (spec 11): components and hooks over the game's primitives (Box, Text, Pressable, List, Slider, Window, World, Slot ...), interned styles with state blocks and the player's theme tokens, and mount() for the HUD, windows, labels in the world, the settings and debug pages and other mods' slots; laid out, shaped and drawn by the game in Rust. | [ui.md](ui.md) | (none) | [longshot/ui](reference.md#longshotui) |
 | `longshot/ui/jsx-runtime` | The JSX runtime TSX compiles to (`jsxImportSource: "longshot/ui"`, spec 11.2): jsx, jsxs and Fragment. | [ui.md](ui.md) | (none) | [longshot/ui/jsx-runtime](reference.md#longshotuijsx-runtime) |
-| `longshot/ui/kit` | The kit: Button, Toggle, Row, Column, Card, Section, Badge, Progress, SettingRow and the rest, TypeScript Longshot ships over `longshot/ui`'s primitives and styles, compiled by the game at its first import. | [ui.md](ui.md) | (none) | [longshot/ui/kit](reference.md#longshotuikit) |
+| `longshot/ui/kit` | The kit, where a mod takes its controls from: Button, Checkbox, Choice, Slider, Keybind, TextInput, Tabs, Row, Column, Card, Section, Badge, Progress, SettingRow and the rest, TypeScript Longshot ships over `longshot/ui`'s primitives and styles, compiled by the game at its first import. | [ui.md](ui.md) | (none) | [longshot/ui/kit](reference.md#longshotuikit) |
 | `longshot/storage` | The mod's own data (spec 9.5, 9.6): `global`, `profile` and `save`, each a `Store`. | `global`, `profile`, `save`, `saves` | `state.read`, `storage` | [longshot/storage](reference.md#longshotstorage) |
 | `longshot/items` | Items (spec 9.1): the places Link checks, the items that reach his inventory, and items a mod gives. | `grant`, `pending`, `held`, `remove`, `setUsableCount`, `registerUsable`, `isSelected`, `checked`, `granted` | `input.write`, `items.grant`, `items.read` | [longshot/items](reference.md#longshotitems) |
 | `longshot/settings` | The mod's declared settings (spec 11.5): their values, which the player sets in the mod's page of the Mods tab (or the launcher), and `changed`. | `get`, `set`, `setHints`, `setLocked`, `changed`, `readChanged` | `none`, `settings.read` | [longshot/settings](reference.md#longshotsettings) |
@@ -832,8 +832,9 @@ Put the mod's folder in the profile's `mods` folder, as it is (`Longshot.exe mod
 folder in where it is, as a development mod): there is no build first, since the game compiles `src/` as it loads it.
 It goes in directly as `mods/<name>/` (a manual mod), or as `mods/<owner>/<name>/` of its id ([Ids](manifest.md#ids)
 says why a folder elsewhere is refused); or put in its package from `Longshot.exe mod pack` (a
-`.lsmod`, or a `.zip` with `mod.toml` at its root). The game finds it at its next start and gives it a row in the
-Insert menu's Mods tab under its id. Then:
+`.lsmod`, or a `.zip` with `mod.toml` at its root). The game gives it a row in the Insert menu's Mods tab under its
+id: at once when it is running and the mod is one that [can be added while it runs](dev.md#mods-added-and-removed),
+else at its next start. Then:
 
 1. **It is off until you turn it on.** A mod found for the first time stays off until the player has seen what it asks
    for. Turn it on in the Mods tab (or in the profile's `profile.json`): a script mod with nothing else
@@ -921,6 +922,8 @@ Most mods switch **while the game runs**:
   the map. Turned on, a content module runs as at the start, once the mod loads;
 - its **cheats** (`cheats/`, in a mod with no code): they run only while the mod is on (their file is read at the start
   whether it is on or off);
+- its [**ReShade presets**](reshade.md) (`reshade/`): they leave the preset row when the mod is off, and a mod of
+  presets alone switches at once;
 - a **move** in the Mods tab of a mod whose place only orders the file layers (files, cheats or a content module, and no
   script): the layers are rebuilt in the new order.
 
@@ -944,11 +947,11 @@ These still take effect at the **next start**, and the Mods tab says "Takes effe
 
 Nothing in `mod.toml` asks for one or the other: it follows from what the mod has.
 
-Every game confines itself at its start ([the sandbox](../dev/reference/sandbox.md)), and a player's script mod
-starts only in a confined game. One that the system could not confine (a kernel without Landlock, a Windows drive with no
+The [sandbox](../dev/reference/sandbox.md) is off by default. With `HOS_SANDBOX=1` the game is confined at its start, and
+a player's script mod starts only in a confined game. One that the system could not confine (a kernel without Landlock, a Windows drive with no
 permissions to grant: the log's `sandbox:` lines say which) holds a script mod turned on instead: its row says "the game is
 not confined: a script mod waits", and so does a content module's (its script runs too); a mod of files alone loads.
-With the sandbox turned off (`HOS_SANDBOX=0`) every script mod starts, unconfined.
+With the sandbox off (the default) every script mod starts, unconfined.
 
 ### What happens when it is turned off
 

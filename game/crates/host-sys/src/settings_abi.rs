@@ -5,7 +5,7 @@
 //! hands to the renderer and the host.
 
 /// The fields' hash (`LS_SETTINGS_LAYOUT`): a snapshot of another layout is refused.
-pub const LAYOUT: u64 = 0x79b1712ffa460ccc;
+pub const LAYOUT: u64 = 0xd838cbafbbf8dab9;
 /// The bytes of a device's id field, its NUL included.
 pub const ID_BYTES: usize = 512;
 
@@ -81,6 +81,8 @@ pub struct LsSettings {
     pub game_queue_priority: i32,
     pub robust_buffers: i32,
     pub game_speed: i32,
+    pub fast_forward_trigger: i32,
+    pub fast_forward_speed: i32,
     pub pause_in_background: i32,
     pub nfc_tag: i32,
     pub anisotropic_filtering: i32,
@@ -113,6 +115,7 @@ pub struct LsSettings {
     pub dlss_model: i32,
     pub fsr4_model: i32,
     pub dlss_pre_bloom: i32,
+    pub skip_upscaler_wait: i32,
     pub drs_min_scale: i32,
     pub resolution: i32,
     pub sharpness: i32,
@@ -288,7 +291,7 @@ pub struct LsSettings {
 }
 
 /// Each setting the snapshot holds: (its key, its codec, its readers, restart).
-pub const SETTINGS: [(&str, &str, &[&str], bool); 262] = [
+pub const SETTINGS: [(&str, &str, &[&str], bool); 265] = [
     ("output_device", "device", &["host"], false),
     ("audio_output", "int", &["host"], true),
     ("microphone", "mic", &["host"], false),
@@ -350,6 +353,8 @@ pub const SETTINGS: [(&str, &str, &[&str], bool); 262] = [
     ("game_queue_priority", "int", &["renderer"], true),
     ("robust_buffers", "int", &["renderer"], true),
     ("game_speed", "int", &["renderer", "host"], false),
+    ("fast_forward_trigger", "int", &["host"], false),
+    ("fast_forward_speed", "int", &["host"], false),
     ("pause_in_background", "int", &["renderer", "host"], false),
     ("nfc_tag", "int", &["renderer", "host"], false),
     ("anisotropic_filtering", "int", &["renderer"], false),
@@ -373,12 +378,13 @@ pub const SETTINGS: [(&str, &str, &[&str], bool); 262] = [
     ("handheld_profile", "int", &["renderer", "host"], true),
     ("quality_preset", "int", &["renderer"], false),
     ("memory_budget", "int", &["renderer"], false),
-    ("reshade_preset", "int", &["renderer"], false),
+    ("reshade_preset", "preset", &["renderer"], false),
     ("reshade_user_pick", "int", &["renderer"], false),
     ("dlss", "int", &["renderer"], false),
     ("dlss_model", "int", &["renderer"], false),
     ("fsr4_model", "int", &["renderer"], false),
     ("dlss_pre_bloom", "int", &["renderer"], false),
+    ("skip_upscaler_wait", "int", &["renderer"], false),
     ("drs_min_scale", "int", &["renderer"], false),
     ("resolution", "int", &["renderer"], false),
     ("sharpness", "int", &["renderer"], false),
@@ -409,7 +415,7 @@ pub const SETTINGS: [(&str, &str, &[&str], bool); 262] = [
     ("menu_language", "int", &["renderer"], false),
     ("menu_size", "int", &["renderer"], false),
     ("compact_menu", "int", &["renderer"], false),
-    ("menu_theme", "int", &["renderer"], false),
+    ("menu_theme", "theme", &["renderer"], false),
     ("menu_shortcut", "int", &["renderer", "host"], false),
     ("controller_menu_button", "int", &["renderer", "host"], false),
     ("compact_menu_key", "int", &["renderer", "host"], false),
@@ -625,6 +631,8 @@ impl LsSettings {
             game_queue_priority: 0,
             robust_buffers: 0,
             game_speed: 0,
+            fast_forward_trigger: 0,
+            fast_forward_speed: 0,
             pause_in_background: 0,
             nfc_tag: 0,
             anisotropic_filtering: 0,
@@ -657,6 +665,7 @@ impl LsSettings {
             dlss_model: 0,
             fsr4_model: 0,
             dlss_pre_bloom: 0,
+            skip_upscaler_wait: 0,
             drs_min_scale: 0,
             resolution: 0,
             sharpness: 0,
@@ -897,6 +906,8 @@ impl LsSettings {
             "game_queue_priority" => self.game_queue_priority = v,
             "robust_buffers" => self.robust_buffers = v,
             "game_speed" => self.game_speed = v,
+            "fast_forward_trigger" => self.fast_forward_trigger = v,
+            "fast_forward_speed" => self.fast_forward_speed = v,
             "pause_in_background" => self.pause_in_background = v,
             "nfc_tag" => self.nfc_tag = v,
             "anisotropic_filtering" => self.anisotropic_filtering = v,
@@ -925,6 +936,7 @@ impl LsSettings {
             "dlss_model" => self.dlss_model = v,
             "fsr4_model" => self.fsr4_model = v,
             "dlss_pre_bloom" => self.dlss_pre_bloom = v,
+            "skip_upscaler_wait" => self.skip_upscaler_wait = v,
             "drs_min_scale" => self.drs_min_scale = v,
             "resolution" => self.resolution = v,
             "sharpness" => self.sharpness = v,
@@ -1167,6 +1179,8 @@ impl LsSettings {
             "game_queue_priority" => self.game_queue_priority,
             "robust_buffers" => self.robust_buffers,
             "game_speed" => self.game_speed,
+            "fast_forward_trigger" => self.fast_forward_trigger,
+            "fast_forward_speed" => self.fast_forward_speed,
             "pause_in_background" => self.pause_in_background,
             "nfc_tag" => self.nfc_tag,
             "anisotropic_filtering" => self.anisotropic_filtering,
@@ -1195,6 +1209,7 @@ impl LsSettings {
             "dlss_model" => self.dlss_model,
             "fsr4_model" => self.fsr4_model,
             "dlss_pre_bloom" => self.dlss_pre_bloom,
+            "skip_upscaler_wait" => self.skip_upscaler_wait,
             "drs_min_scale" => self.drs_min_scale,
             "resolution" => self.resolution,
             "sharpness" => self.sharpness,

@@ -1,5 +1,5 @@
 //! What the engine's settings do to each other, the game's alone: the Quality preset's tables, Auto (this PC) (its
-//! choice at a start, its Render resolution for the upscaler that runs, its tuning in play), Set up for a weak laptop, a
+//! choice at a start, its Render resolution for the upscaler that runs, its tuning in play), a
 //! low-spec first start, and the Render resolution held to the Upscaler's stops. The renderer reports facts (this PC's
 //! hardware, what it measured in play) and runs the values it is given; it makes none of these rules. The Render
 //! resolution's steps are also the renderer's (`gpu/vk/upscaler_rows.h`, which it runs): a test holds the two together.
@@ -7,7 +7,7 @@
 //! Values here are the options file's (a choice's `first` plus its index), as [`crate::options_store`] reads them.
 
 /// The Upscaler row's values (`upscaler_rows.h`): the game's own network, DLSS, DLAA, FSR 3.1, FSR 4, its native AA, Off,
-/// XeSS and its Native AA.
+/// XeSS and its Native AA, Snapdragon GSR 2.
 pub mod up {
     /// The game's own network.
     pub const GAME: i64 = 0;
@@ -27,8 +27,10 @@ pub mod up {
     pub const XESS: i64 = 7;
     /// Intel XeSS's Native AA.
     pub const XESS_AA: i64 = 8;
+    /// Snapdragon GSR 2.
+    pub const SGSR2: i64 = 9;
     /// How many.
-    pub const COUNT: i64 = 9;
+    pub const COUNT: i64 = 10;
 }
 
 /// The Render resolution's values' shares of the output in percent (`kPercent`): 0 Auto, then 100, 75, 67, 50, 58, 33,
@@ -38,7 +40,7 @@ pub const PERCENT: [i64; 10] = [0, 100, 75, 67, 50, 58, 33, 42, 83, 92];
 pub(crate) const GAME_STEPS: [i64; 5] = [0, 1, 2, 3, 4];
 /// DLSS's, FSR 4's and XeSS's modes (`kDlssSteps`).
 pub const DLSS_STEPS: [i64; 5] = [0, 3, 5, 4, 6];
-/// FSR 3.1's (`kFsr3Steps`).
+/// FSR 3.1's and Snapdragon GSR 2's (`kFsr3Steps`).
 pub const FSR3_STEPS: [i64; 9] = [0, 1, 9, 8, 2, 3, 5, 4, 6];
 /// Off's (`kOffSteps`).
 pub const OFF_STEPS: [i64; 6] = [0, 1, 2, 3, 4, 6];
@@ -54,7 +56,7 @@ fn full_scale(u: i64) -> bool {
 }
 
 fn scales_by_mode(u: i64) -> bool {
-    matches!(u, up::DLSS | up::FSR3 | up::FSR4 | up::XESS)
+    matches!(u, up::DLSS | up::FSR3 | up::FSR4 | up::XESS | up::SGSR2)
 }
 
 fn engine(u: i64) -> i64 {
@@ -71,7 +73,7 @@ fn has_native(engine: i64) -> bool {
 }
 
 fn steps(u: i64) -> &'static [i64] {
-    if u == up::FSR3 {
+    if u == up::FSR3 || u == up::SGSR2 {
         &FSR3_STEPS
     } else if scales_by_mode(u) {
         &DLSS_STEPS
@@ -187,6 +189,7 @@ fn upscaler_cap(u: i64) -> Option<&'static str> {
         up::FSR4_AA => "fsr4Aa",
         up::XESS => "xess",
         up::XESS_AA => "xessAa",
+        up::SGSR2 => "sgsr2",
         _ => return None,
     })
 }
@@ -208,7 +211,7 @@ pub fn running_upscaler(u: i64, has: impl Fn(&str) -> bool) -> i64 {
 /// filter, Sharpness, Frame pacing, Game speed and Profile.
 pub const PRESETS: [[i64; 6]; 5] = [
     [4, 2, 30, 1, 1, 1], // Minimum (4GB VRAM / iGPU)
-    [2, 2, 30, 1, 1, 1], // Low (6GB VRAM)
+    [2, 2, 30, 1, 1, 0], // Low (6GB VRAM)
     [1, 1, 30, 1, 1, 0], // Balanced (8GB VRAM)
     [1, 2, 40, 1, 1, 0], // High (12GB VRAM)
     [1, 2, 50, 1, 1, 0], // Ultra (16GB+ VRAM)
@@ -272,29 +275,6 @@ pub fn preset_lines(p: i64, dlss: i64, has: impl Fn(&str) -> bool, auto: AutoCho
 
 /// The shadows system mod's setting a tier sets to its Auto (0): `(mod's key, value)`.
 pub const SHADOW_RESOLUTION: (&str, i32) = ("shadow_resolution", 0);
-
-/// Set up for a weak laptop (the Debug tab's button, on integrated graphics): Minimum's rows and mip trimming, the
-/// handheld profile, then lighter still: the game's own upscaler at its share nearest 33 %, the plain window scale, no
-/// made frames, Intel's shaders built one at a time and quick compute builds; the Quality preset Custom, and the Shadow
-/// resolution's Auto ([`SHADOW_RESOLUTION`]). An i3-1115G4's UHD Graphics ran Kokiri Forest and the Deku Tree at 3-6 fps
-/// docked at 2048 x 1152 without it.
-#[must_use]
-pub fn weak_laptop_lines() -> Vec<(&'static str, i64)> {
-    vec![
-        ("frame_pacing", 1),
-        ("game_speed", 1),
-        ("handheld_profile", 1),
-        ("memory_budget", 1),
-        ("dlss", up::GAME),
-        ("resolution", snap_render(up::GAME, 6)),
-        ("upscaling", 0),
-        ("sharpness", 0),
-        ("frame_generation", 0),
-        ("intel_shader_compiles", 2),
-        ("intel_quick_compute_builds", 1),
-        ("quality_preset", 0),
-    ]
-}
 
 /// A first start on a PC the renderer runs as low spec (`RX_VK_LOW_SPEC`, its capabilities' `low_spec`): Minimum's
 /// rows, then the plain window scale, Minimum's mip trimming; the preset left as it is. `dlss`: the Upscaler row's value,
@@ -417,11 +397,11 @@ pub enum Tuned {
     Settled,
 }
 
-/// The largest Render resolution the tuning raises to (`best_step`): Quality (67 %) for DLSS, FSR 3.1 and FSR 4, 100 %
+/// The largest Render resolution the tuning raises to (`best_step`): Quality (67 %) for DLSS, FSR 3.1, FSR 4 and GSR 2, 100 %
 /// for the game's own and Off; never a full-scale Native, whose larger images 8 GB cards ran out of memory with.
 #[must_use]
 pub fn best_step(u: i64) -> i64 {
-    if matches!(u, up::DLSS | up::FSR3 | up::FSR4) { QUALITY } else { 1 }
+    if matches!(u, up::DLSS | up::FSR3 | up::FSR4 | up::SGSR2) { QUALITY } else { 1 }
 }
 
 /// `step`: the upscaler `u`'s Render resolution step after `v` (`dir` > 0: the next, smaller one) or before it.
@@ -517,7 +497,7 @@ mod tests {
         assert_eq!(c_array(&src, "kOffSteps"), OFF_STEPS);
         assert_eq!(c_array(&src, "kSlider"), SLIDER);
         assert!(src.contains(
-            "enum { GAME = 0, DLSS = 1, DLAA = 2, FSR3 = 3, FSR4 = 4, FSR4_AA = 5, OFF = 6, XESS = 7, XESS_AA = 8, kUpscalers = 9 };"
+            "enum { GAME = 0, DLSS = 1, DLAA = 2, FSR3 = 3, FSR4 = 4, FSR4_AA = 5, OFF = 6, XESS = 7, XESS_AA = 8, SGSR2 = 9, kUpscalers = 10 };"
         ));
     }
 
@@ -591,18 +571,20 @@ mod tests {
     }
 
     #[test]
-    fn a_weak_laptop_is_minimums_rows_and_lighter_still() {
-        let lines = weak_laptop_lines();
-        let get = |k: &str| lines.iter().find(|l| l.0 == k).map(|l| l.1);
-        assert_eq!(get("dlss"), Some(up::GAME));
-        assert_eq!(get("resolution"), Some(snap_render(up::GAME, 6)));
-        assert_eq!((get("upscaling"), get("sharpness"), get("frame_generation")), (Some(0), Some(0), Some(0)));
-        assert_eq!((get("memory_budget"), get("quality_preset")), (Some(1), Some(0)), "Minimum's trimming, Custom");
+    fn a_low_spec_start_leaves_the_preset() {
         let low = low_spec_lines(up::GAME, |_| true);
         assert!(
             low.contains(&("resolution", 4)) && low.contains(&("memory_budget", 1)) && low.contains(&("upscaling", 0))
         );
         assert!(low.iter().all(|l| l.0 != "quality_preset"), "a low-spec start leaves the preset");
+    }
+
+    #[test]
+    fn only_minimum_sets_the_handheld_profile() {
+        let handheld: Vec<i64> = (1..AUTO_PRESET)
+            .filter(|&p| preset_lines(p, up::GAME, |_| true, AutoChoice::default()).contains(&("handheld_profile", 1)))
+            .collect();
+        assert_eq!(handheld, [1]);
     }
 
     #[test]

@@ -2551,8 +2551,12 @@ void skip_tail_before_dispatch(VkCommandBuffer& cmd, const NvnState& s) {
     if (!serial || s.prog.serial != serial || s.prog.sd[0].data != skip_tail_code.load(std::memory_order_relaxed)) return;
     if (!rec_cur || rec_parts + 1 >= kMaxParts || dump_on()) return;
     const uint64_t part = rec_cur->part, value = rec_cur_value;
+    const bool test_queued = memory_test_split_mark();   // TEST latequeue (before the part ends: the earliest an early repair could look)
+    const int64_t test_split_t0 = test_wait::now();   // TEST latediag3
     split_part(cmd);
+    test_wait::split_ns.fetch_add(test_wait::now() - test_split_t0, std::memory_order_relaxed);
     if (!rec_cur || rec_cur->part == part) return;
+    memory_test_split_done(test_queued);   // TEST latequeue
     st_skip_tail_splits++;
     {
         std::lock_guard lk(skip_tail_mu);
@@ -3492,6 +3496,7 @@ int wait_inner(uint64_t f, uint64_t timeout_ns) {
         recorded = value_rec.count(f) != 0;
     }
     FpsFenceWait fence_kind(recorded);
+    const test_wait::Purpose test_purpose(2);   // TEST latediag2: the game's own fence wait
     if (timeout_ns) gate_need_value(f);   // (the render thread's whole frames: this one's submit goes on without its present)
     FpsRender fr;   // (the FPS counter's Breakdown: the replay of stopped work in here is the renderer's, the waits the GPU's)
     // (RX_VK_RECORDER_PARTS: the parts waited for within the wait's time, the rest of it left to the waits below; a poll: not)
@@ -4214,6 +4219,52 @@ void inv_count(bool kept) {
     inv_kept.fetch_add(k, std::memory_order_relaxed), inv_gave.fetch_add(g, std::memory_order_relaxed);
     k = g = 0;
 }
+// ---- TEST latediag2_apply.py: the game's reads of GPU results (readbacks) in a window ----
+struct TestRb {
+    std::atomic<int64_t> seen{0}, pending{0}, late{0}, n[7]{}, ns[7]{};
+    std::mutex mu;
+    std::unordered_map<uint64_t, std::array<int64_t, 3>> ranges;   // (the range's address -> size, waits, ns)
+} test_rb;
+void test_rb_seen(bool pending, bool late) {
+    test_rb.seen.fetch_add(1, std::memory_order_relaxed);
+    if (pending) test_rb.pending.fetch_add(1, std::memory_order_relaxed);
+    if (late) test_rb.late.fetch_add(1, std::memory_order_relaxed);
+}
+/// kind: 1 early (written in place, by its writer's part), 2 by its part, 3 the whole submission: memory read in place after its
+/// part, 4 the whole submission: written in place, 5 the whole submission: other, 6 not pending (the render thread's catch-up only)
+void test_rb_note(int kind, int64_t ns, uint64_t gpu, uint64_t size) {
+    test_rb.n[kind].fetch_add(1, std::memory_order_relaxed), test_rb.ns[kind].fetch_add(ns, std::memory_order_relaxed);
+    std::lock_guard lk(test_rb.mu);
+    if (test_rb.ranges.size() < 256 || test_rb.ranges.count(gpu)) {
+        auto& r = test_rb.ranges[gpu];
+        r[0] = (int64_t)size, r[1]++, r[2] += ns;
+    }
+}
+void test_rb_report() {
+    TestRb& t = test_rb;
+    int64_t n[7], ns[7];
+    for (int k = 0; k < 7; k++) n[k] = t.n[k].exchange(0), ns[k] = t.ns[k].exchange(0);
+    logf("vk: TEST window readbacks: %lld reads of GPU results, %lld with their write-back pending, %lld of those read late with no wait; "
+         "waited (count, ms a frame): by its part %lld %.3f; early by its writer's part %lld %.3f; the whole submission, memory read in "
+         "place after its part %lld %.3f; the whole submission, written in place %lld %.3f; the whole submission, other %lld %.3f; not "
+         "pending (catch-up only) %lld %.3f", (long long)t.seen.exchange(0), (long long)t.pending.exchange(0), (long long)t.late.exchange(0),
+         (long long)n[2], ns[2] / 600e6, (long long)n[1], ns[1] / 600e6, (long long)n[3], ns[3] / 600e6, (long long)n[4], ns[4] / 600e6,
+         (long long)n[5], ns[5] / 600e6, (long long)n[6], ns[6] / 600e6);
+    std::vector<std::pair<uint64_t, std::array<int64_t, 3>>> v;
+    {
+        std::lock_guard lk(t.mu);
+        v.assign(t.ranges.begin(), t.ranges.end());
+        t.ranges.clear();
+    }
+    std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second[2] > b.second[2]; });
+    char line[1024];
+    int at = 0;
+    for (size_t i = 0; i < v.size() && i < 6 && v[i].second[2] > 600 * 5000 && at < 900; i++)
+        at += snprintf(line + at, sizeof line - at, " | %#llx +%#llx: %lld waits, %.3f ms a frame", (unsigned long long)v[i].first,
+                       (unsigned long long)v[i].second[0], (long long)v[i].second[1], v[i].second[2] / 600e6);
+    line[at] = 0;
+    if (at) logf("vk: TEST window readbacks: the ranges waited for longest:%s", line);
+}
 void invalidate(uint64_t gpu, uint64_t size) {
     static const bool log_inv = env_on("RX_VK_LOG_INVALIDATE");
     static std::atomic<int> logged{0};
@@ -4317,6 +4368,7 @@ void invalidate(uint64_t gpu, uint64_t size) {
             }
             const bool pending = v > completed(), newest = pending && v >= f0;
             const bool late = pending && readback_late_wanted(size, newest);   // (RX_VK_READBACK_LATE: read without its wait)
+            test_rb_seen(pending, late);   // TEST latediag2
             if (rb_writers_on() && pending && !late && !rb_probe_only())
                 rb_diag_wait(gpu, size, rbd, whole, part, unforced && whole > completed());
             // (longshot) RX_VK_READBACK_EARLY (on where no pool has a mirror): pages written in place (the Steam Deck's every page) wait for
@@ -4328,6 +4380,8 @@ void invalidate(uint64_t gpu, uint64_t size) {
             // (memory_split_wanted). Not known (0: written before it was on, or its part not mapped): the whole submission. A
             // range RX_VK_READBACK_LATE reads late is not waited for at all, here either
             bool early_done = false;
+            int test_rb_kind = 0;   // TEST latediag2
+            const test_wait::Purpose test_purpose(7);
             // (only a read with a page written in place pending: with VRAM mirrors (a dGPU) a page is written back by part already,
             // and nothing is noted, split or rebuilt for it: on an RTX 5090 the switch cost ~2 fps doing that and waited early 0 times.
             // A sparse mirror's block with no memory yet is written in place for a submission: those pages take the early wait)
@@ -4347,7 +4401,7 @@ void invalidate(uint64_t gpu, uint64_t size) {
                 int ok = 0;
                 const auto e0 = std::chrono::steady_clock::now();
                 if (writer && wait_recorded_part(target, UINT64_MAX, &ok)) {
-                    early_done = true, w = true;
+                    early_done = true, w = true, test_rb_kind = 1;
                     if (early_check_on()) early_check_read(gpu, size, v, whole, target, unforced);   // (RX_VK_LOG_EARLY_CHECK)
                     st_early_waits.fetch_add(1, std::memory_order_relaxed);
                     st_early_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - e0).count(),
@@ -4367,6 +4421,7 @@ void invalidate(uint64_t gpu, uint64_t size) {
                 const bool parted = unforced && part && whole <= completed() && !in_place_after &&
                                     wait_recorded_part(part, UINT64_MAX, &ok);
                 if (!parted && !part) in_place++;   // (pages written in place (no mirror: part 0): the whole submission waited for)
+                test_rb_kind = parted ? 2 : (part && in_place_after) ? 3 : !part ? 4 : 5;   // TEST latediag2
                 if (!parted && !(unforced && wait_recorded(v, UINT64_MAX, &ok))) {
                     if (unforced && replay_behind()) wait_queue_empty();   // (not recorded whole: as before)
                     if (behind) readback_fell_back();
@@ -4379,6 +4434,7 @@ void invalidate(uint64_t gpu, uint64_t size) {
                 waited++;
                 const int64_t d = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - w0).count();
                 ns += d;
+                test_rb_note(test_rb_kind ? test_rb_kind : 6, d, gpu, size);   // TEST latediag2
                 static std::atomic<int> logged{0};
                 const bool line = log_each && presents_now > 4000 && logged++ < 300;
                 if (line)
@@ -5189,7 +5245,7 @@ void status_tick() {
     // so that each stutter can be matched to its cause: waits for shaders or pipelines, translation, uploads, the memory sync,
     // pipeline compiles, the GPU behind. RX_VK_FRAME_LOG has the frame times alone)
     static FILE* trace = [] {
-        if (!getenv("RX_VK_FRAME_TRACE") || !atoi(getenv("RX_VK_FRAME_TRACE"))) return (FILE*)nullptr;
+        if (getenv("RX_VK_FRAME_TRACE") && !atoi(getenv("RX_VK_FRAME_TRACE"))) return (FILE*)nullptr;   // TEST latediag3: on unless 0
         // (the game folder's logs/: vk_paths.h; with HOS_PROFILE=1, frames.csv in that run's profile folder, which the host
         // chose: host/profiling.c)
         const char* dir = getenv("HOS_PROFILE_DIR");
@@ -5248,6 +5304,14 @@ void status_tick() {
             texture_pool_counts(pc);
         }
         l_at = at;
+        {   // TEST latediag3: the same values, for the window's means
+            const double test_cols[test_wait::kFrameCols] = {(now_ns - last_ns) / 1e6, dp(PROF_MEMSYNC), dp(PROF_DRAW), dp(PROF_DESC),
+                dp(PROF_CMDS), dp(PROF_PIPE), dp(PROF_UPLOAD), dp(PROF_PROGRAM), dp(PROF_SLOTWAIT), dp(PROF_TEXGET), (late - l_late) / 1e6,
+                (rb - l_rb) / 1e6, (tf - l_tf) / 1e6, ff.part[fps_stats::kGame], ff.part[fps_stats::kRender], ff.part[fps_stats::kGpuWait],
+                ff.part[fps_stats::kPace], ff.part[fps_stats::kWaitRender], ff.part[fps_stats::kWaitGpu], ff.part[fps_stats::kWaitMain],
+                (mt[2] - l_mt[2]) / 1e6, (mt[1] - l_mt[1]) / 1e6, (mt[0] - l_mt[0]) / 1e6};
+            test_wait::frame_cols(test_cols);
+        }
         fprintf(trace, "%llu,%.2f,%lld,%.2f,%lld,%.1f,%lld,%.2f,%zu,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%llu,%.2f,%.2f,%.2f,"
                        "%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%lld,%lld,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%.3f\n",
                 (unsigned long long)frames, (now_ns - last_ns) / 1e6, (long long)(pw - l_pw), pwms - l_pwms, (long long)(ps - l_ps),
@@ -5696,7 +5760,146 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
                               bool source_srgb, bool allow_scale, OutputTrialSource trial,
                               VkFormat framegen_format = VK_FORMAT_UNDEFINED);
 
+// ---- TEST latediag2_apply.py: the window's report (600 presents) ----
+std::atomic<int64_t> test_lim_out[5];        // (by its part, no upscale, in place after the part, stopped and in place, out of time)
+std::atomic<int64_t> test_lim_f[3];          // TEST latediag3: the fence's frame: not presented yet, the newest presented, older
+extern std::deque<uint64_t> test_presents;
+std::atomic<int64_t> test_lim_in_place[8][2];   // (the in-place fallbacks by the line of the read noted last, its count)
+int test_lim_note(int k) {
+    test_lim_out[k].fetch_add(1, std::memory_order_relaxed);
+    if (k == 2 || k == 3) {
+        const int line = memory_test_in_place_line();
+        for (auto& e : test_lim_in_place) {
+            int64_t have = e[0].load();
+            if (have == line || (!have && e[0].compare_exchange_strong(have, line)) || have == line) { e[1].fetch_add(1); break; }
+        }
+    }
+    return 0;
+}
+void test_window_report() {
+    static int64_t presents;
+    static int64_t test_window_with;   // TEST latediag4: the window's presents with the gameplay upscale
+    static int test_state = -1, test_state_age = 0;   // (-1: not begun)
+    static const bool test_auto = !getenv("RX_VK_TEST_AUTO") || atoi(getenv("RX_VK_TEST_AUTO"));
+    static const char* const test_states[4] = {"1 of 4: Skip Upscaler Wait off, late rule off", "2 of 4: Skip Upscaler Wait off, late rule ON",   // TEST latediag5
+                                               "3 of 4: Skip Upscaler Wait ON, late rule ON", "4 of 4: Skip Upscaler Wait ON, late rule off"};
+    const auto test_apply = [] (int s) { test_wait::row_override.store(s >= 2), memory_test_rule_set(s == 1 || s == 2); };   // TEST latediag5
+    if (test_auto && test_state < 0) test_state = 0, test_apply(0), logf("vk: TEST state %s (automatic: two windows of play each)", test_states[0]);
+    static auto t_last = std::chrono::steady_clock::now();
+    static bool told;
+    if (!told) {
+        told = true;
+        logf("vk: TEST DIAGNOSTIC BUILD (late pages, Skip Upscaler Wait): not for play reports of bugs. Every 600 presents: 'TEST window' "
+             "lines. It goes through four states on its own, two windows of play each: Skip Upscaler Wait on and off (inside the renderer; "
+             "the menu's row is not followed), the late rule on and off. RX_VK_TEST_AUTO=0: no states (the menu's row, the rule on); "
+             "RX_VK_TEST_LATE_BY_PART=0 or 1 pins the rule; RX_VK_TEST_LATE_DIAG=0 turns the counting off, RX_VK_FRAME_TRACE=0 the frame trace");
+    }
+    {   // TEST latediag3 (A): a frame without an upscale after 600 or more with one: the rule switches there (a menu, a load)
+        static int with_upscale;
+        static int64_t st_with, st_without;
+        if (test_wait::upscale_seen.exchange(0)) with_upscale++, st_with++;
+        else {
+            st_without++;
+            with_upscale = 0;
+        }
+        if ((presents + 1) % 600 == 0) {
+            logf("vk: TEST window presents: %lld with the gameplay upscale, %lld without (menus, loads, movies)", (long long)st_with, (long long)st_without);
+            test_window_with = st_with;   // TEST latediag4
+            st_with = st_without = 0;
+        }
+    }
+    if (++presents % 600) return;
+    const auto t = std::chrono::steady_clock::now();
+    const double secs = std::chrono::duration<double>(t - t_last).count();
+    t_last = t;
+    static int64_t windows;
+    logf("vk: TEST window %lld (600 presents), state %s: %.2f ms a frame, %.1f fps; Skip Upscaler Wait %s; the limiter: %lld frames by their part "
+         "before the upscale, the whole frame: %lld no upscale, %lld memory read in place after the part, %lld a submission stopped and "
+         "memory read in place, %lld out of time", (long long)++windows, test_auto ? test_states[test_state] : "none (RX_VK_TEST_AUTO=0)", secs * 1000 / 600, 600 / secs,
+         skip_tail_on() ? "on" : (test_wait::row_override.load() > 0 || (test_wait::row_override.load() < 0 && skip_tail_want.load())) ? "wanted, off on this device" : "off",
+         (long long)test_lim_out[0].exchange(0), (long long)test_lim_out[1].exchange(0), (long long)test_lim_out[2].exchange(0),
+         (long long)test_lim_out[3].exchange(0), (long long)test_lim_out[4].exchange(0));
+    {
+        char line[512];
+        int at = 0;
+        for (auto& e : test_lim_in_place) {
+            const int64_t l = e[0].exchange(0), n = e[1].exchange(0);
+            if (l && n && at < 440) at += snprintf(line + at, sizeof line - at, " vk_memory.cpp:%lld x%lld", (long long)l, (long long)n);
+        }
+        line[at] = 0;
+        if (at) logf("vk: TEST window: the in-place fallbacks by the read noted last:%s", line);
+    }
+    static const char* const roles[3] = {"another thread", "the render thread", "the limiter's thread"};
+    static const char* const purposes[8] = {"-", "the limiter, by its part", "the game's own fence wait", "a read of a page under repair",
+                                           "a capture's late pages", "a repair not recorded", "the present", "the game's read of a GPU result"};
+    struct Row { const char* file; int line, timeline, role, purpose; int64_t ns, n; };
+    std::vector<Row> rows;
+    for (test_wait::Site* s = test_wait::sites.load(); s; s = s->next)
+        for (int r = 0; r < test_wait::kRoles; r++)
+            for (int p = 0; p < test_wait::kPurposes; p++) {
+                const int64_t ns = s->ns[r][p].exchange(0), n = s->n[r][p].exchange(0);
+                if (ns > 600 * 5000) rows.push_back({s->file, s->line, s->timeline, r, p, ns, n});   // (over 0.005 ms a frame)
+            }
+    std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.ns > b.ns; });
+    for (size_t i = 0; i < rows.size() && i < 16; i++) {
+        const char* f = rows[i].file;
+        for (const char* c = f; *c; c++)
+            if (*c == '/' || *c == '\\') f = c + 1;
+        logf("vk: TEST window wait: %.3f ms a frame (%.2f waits a frame) on a %s at %s:%d, %s, for: %s", rows[i].ns / 600e6,
+             rows[i].n / 600.0, rows[i].timeline ? "timeline" : "fence", f, rows[i].line, roles[rows[i].role], purposes[rows[i].purpose]);
+    }
+    {   // TEST latediag3 (F, I, S)
+        static const char* const names[test_wait::kFrameCols] = {"frame", "memory sync", "draws", "descriptors", "commands", "pipelines",
+            "uploads", "programs", "recording slot wait", "texture lookup", "late pages wait", "texture readback wait", "texture frame",
+            "game", "renderer", "GPU present wait", "pacing", "game waits for the render thread", "game waits for the GPU fence",
+            "waits for the game's main thread", "main thread on the CPU", "main thread blocked", "main thread waiting for a core"};
+        const int64_t n = test_wait::frame_n.exchange(0);
+        char line[2048];
+        int at = 0;
+        for (int i = 0; i < test_wait::kFrameCols; i++) {
+            const int64_t us = test_wait::frame_us[i].exchange(0);
+            if (n && at < 1900) at += snprintf(line + at, sizeof line - at, "%s%s %.2f", i ? ", " : "", names[i], us / 1000.0 / n);
+        }
+        line[at] = 0;
+        std::vector<float> ms(test_wait::frame_ms, test_wait::frame_ms + std::min<int64_t>(n, 600));
+        std::sort(ms.begin(), ms.end());
+        static int64_t l_gpu;
+        const int64_t gpu = st_gpu_ns;
+        if (n)
+            logf("vk: TEST window frame (%lld traced frames, means in ms): %s; the frame's median %.2f, p99 %.2f, longest %.2f; the GPU's own "
+                 "time %.2f ms a frame", (long long)n, line, ms.empty() ? 0.0 : ms[ms.size() / 2], ms.empty() ? 0.0 : ms[ms.size() * 99 / 100],
+                 ms.empty() ? 0.0 : ms.back(), (gpu - l_gpu) / 600e6);
+        else
+            logf("vk: TEST window frame: the frame trace is off (RX_VK_FRAME_TRACE=0); the GPU's own time %.2f ms a frame", (gpu - l_gpu) / 600e6);
+        l_gpu = gpu;
+        logf("vk: TEST window limiter: asked for a frame not presented yet %lld times, the newest presented %lld, an older one %lld (by the "
+             "presents replayed when it asked); ending the part before the upscale took the render thread %.3f ms a frame",
+             (long long)test_lim_f[0].exchange(0), (long long)test_lim_f[1].exchange(0), (long long)test_lim_f[2].exchange(0),
+             test_wait::split_ns.exchange(0) / 600e6);
+    }
+    test_rb_report();
+    memory_test_window(false);
+    if (test_auto) {   // TEST latediag4: the next state after two windows of play (500 or more presents with the upscale each)
+        if (test_window_with >= 500) test_state_age++;
+        if (test_state_age >= 2) {
+            test_state = (test_state + 1) % 4, test_state_age = 0;
+            test_apply(test_state);
+            logf("vk: TEST state %s", test_states[test_state]);
+        }
+    }
+}
+// TEST latediag_apply.py: the values of the newest presents replayed (skip_tail_mu)
+std::deque<uint64_t> test_presents;
+void test_note_present(uint64_t value) {
+    test_window_report();   // TEST latediag2
+    std::lock_guard lk(skip_tail_mu);
+    if (!test_presents.empty() && test_presents.back() == value) return;
+    test_presents.push_back(value);
+    if (test_presents.size() > 16) test_presents.pop_front();
+}
 void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation = 0) {
+    test_note_present(rec_cur_value);   // TEST latediag
+    const test_wait::Purpose test_purpose(6);   // TEST latediag2: the present's waits
     if (skip_tail_on()) {   // (HOS_FRAME_SKIP_TAIL: the frame's end; a frame presented without a part before an upscale has none)
         skip_tail_presented.store(rec_cur_value, std::memory_order_release);
         { std::lock_guard mk(rec_map_mu); }   // (as skip_tail_split's note)
@@ -7671,7 +7874,7 @@ void presenter_loop() {
 #endif
     static const auto wait_for_present = dev.present_wait
         ? (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(dev.device, "vkWaitForPresentKHR") : nullptr;
-    static const bool frame_trace_on = getenv("RX_VK_FRAME_TRACE") && atoi(getenv("RX_VK_FRAME_TRACE"));
+    static const bool frame_trace_on = !getenv("RX_VK_FRAME_TRACE") || atoi(getenv("RX_VK_FRAME_TRACE"));   // TEST latediag3
     VkSwapchainKHR ids_of = VK_NULL_HANDLE;   // (the swapchain the present ids count on: they start again on a new one)
     uint64_t next_id = 0;
     std::unique_lock lk(presenter.mu);
@@ -8315,6 +8518,7 @@ void replay_thread_main() {
     HT_THREAD_NAME("mkw_vk replay");
 #endif
     fps_render_thread();   // (the FPS counter's render lane is this thread's)
+    test_wait::role = 1;   // TEST latediag2
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     // (on the core the host keeps free of the game's threads, hos_reserved_cpus: its last physical one)
     // (longshot) Windows: its ideal processor there, and free to go to the other cores of the fastest kind when another
@@ -9236,7 +9440,8 @@ bool skip_tail_on() {
                            : !ub ? "a part's uniform updates are not written at its end (split_ub_flush)"
                                  : "a part ends only before a plain draw here (split_before_draw)";
     }();
-    const bool want = skip_tail_want.load(std::memory_order_relaxed) != 0;   // (the Skip Upscaler Wait row, at once; HOS_FRAME_SKIP_TAIL sets it)
+    const int test_row = test_wait::row_override.load(std::memory_order_relaxed);   // TEST latediag4
+    const bool want = test_row >= 0 ? test_row != 0 : skip_tail_want.load(std::memory_order_relaxed) != 0;   // (the Skip Upscaler Wait row, at once; HOS_FRAME_SKIP_TAIL sets it)
     static std::atomic<int> said{-1};
     if (said.load(std::memory_order_relaxed) != (int)want && said.exchange((int)want) != (int)want)
         logf("vk: Skip Upscaler Wait (HOS_FRAME_SKIP_TAIL): %s%s", !want ? "off" : no ? "off, " : "on: the frame limiter waits for the frame before up to its upscale",
@@ -9246,6 +9451,53 @@ bool skip_tail_on() {
 void skip_tail_note_upscale(uint64_t serial, uint64_t code) {
     skip_tail_serial.store(serial, std::memory_order_relaxed);
     skip_tail_code.store(code, std::memory_order_relaxed);
+}
+// TEST latediag_apply.py: what the diagnostic in vk_memory.cpp asks of the recordings (no waits)
+// TEST latebypart_apply.py: the newest part with every mapped part up to it done on the GPU (0: not known). A part noted
+// with pages but not submitted yet is newer than every mapped one, so never at or below the answer
+uint64_t test_parts_done() {
+    if (!rec_timeline || per_queue_fences_off()) return 0;
+    uint64_t reached = 0;
+    if (vkGetSemaphoreCounterValue(dev.device, rec_timeline, &reached) != VK_SUCCESS) return 0;
+    std::lock_guard mk(rec_map_mu);
+    uint64_t ans = 0;
+    int below = 0, n = 0;
+    for (auto it = part_rec.rbegin(); it != part_rec.rend() && n < 1024; ++it, ++n) {
+        if (it->second > reached) { ans = 0, below = 0; continue; }   // (pending: the answer is below it)
+        if (!ans) ans = it->first;
+        if (++below >= 64) break;   // (64 done in a row below it: older ones are done)
+    }
+    return ans;
+}
+// TEST latediag2_apply.py: the newest mapped parts (part, its place on the recordings' timeline), ascending by part, and the
+// timeline's counter read before them: a part is done when it is in the list with a place at or below the counter
+void test_parts_snapshot(std::vector<std::pair<uint64_t, uint64_t>>& out, uint64_t* reached) {
+    out.clear(), *reached = 0;
+    if (!rec_timeline || per_queue_fences_off()) return;
+    if (vkGetSemaphoreCounterValue(dev.device, rec_timeline, reached) != VK_SUCCESS) { *reached = 0; return; }
+    std::lock_guard mk(rec_map_mu);
+    int n = 0;
+    for (auto it = part_rec.rbegin(); it != part_rec.rend() && n < 256; ++it, ++n) out.push_back(*it);
+    std::reverse(out.begin(), out.end());
+}
+uint64_t test_rec_reached() {
+    uint64_t r = 0;
+    if (rec_timeline) vkGetSemaphoreCounterValue(dev.device, rec_timeline, &r);
+    return r;
+}
+uint64_t test_part_seq(uint64_t part) {   // (the part's recording on the recordings' timeline, or the next mapped one's; 0: none)
+    if (!part) return 0;
+    std::lock_guard mk(rec_map_mu);
+    const auto it = part_rec.lower_bound(part);
+    return it == part_rec.end() ? 0 : it->second;
+}
+/// presents[0..np): the newest presents' values, ascending; marks[0..nm): (value, part before the upscale), ascending
+void test_frame_marks(uint64_t* presents, int* np, uint64_t (*marks)[2], int* nm) {
+    std::lock_guard lk(skip_tail_mu);
+    *np = 0, *nm = 0;
+    for (uint64_t v : test_presents) presents[(*np)++] = v;
+    const size_t from = skip_tail_parts.size() > 16 ? skip_tail_parts.size() - 16 : 0;
+    for (size_t i = from; i < skip_tail_parts.size(); i++) marks[*nm][0] = skip_tail_parts[i].first, marks[(*nm)++][1] = skip_tail_parts[i].second;
 }
 int vk_part_or_next_wait(uint64_t part, uint64_t timeout_ns) {
     int ok = 0;
@@ -9266,6 +9518,18 @@ int vk_part_or_next_wait(uint64_t part, uint64_t timeout_ns) {
 int skip_tail_wait(uint64_t f, uint64_t timeout_ns) {
     static std::atomic<int64_t> by_part{0}, no_point{0}, in_place{0}, out_of_time{0};
     if (!skip_tail_on()) return -1;
+    struct TestLim {   // TEST latequeue: the limiter's waits (not its polls)
+        bool on;
+        explicit TestLim(bool o) : on(o) { if (on) memory_test_limiter_enter(); }
+        ~TestLim() { if (on) memory_test_limiter_leave(); }
+    } test_lim(timeout_ns != 0);
+    test_wait::role = 2;   // TEST latediag2: the limiter's thread
+    if (timeout_ns) {   // TEST latediag3: which frame the fence is of, by the presents replayed so far
+        std::lock_guard lk(skip_tail_mu);
+        const size_t n = test_presents.size();
+        test_lim_f[!n || f > test_presents[n - 1] ? 0 : n < 2 || f > test_presents[n - 2] ? 1 : 2].fetch_add(1, std::memory_order_relaxed);
+    }
+    const test_wait::Purpose test_purpose(1);
     // (one deadline for all the steps below, as wait_inner takes its steps' time off the caller's: time_left)
     const auto end = std::chrono::steady_clock::now() + std::chrono::nanoseconds(std::min<uint64_t>(timeout_ns, 3600ull * 1000000000ull));
     const auto left = [&end] {
@@ -9288,7 +9552,7 @@ int skip_tail_wait(uint64_t f, uint64_t timeout_ns) {
             if (!timeout_ns) return 0;
             if (gate_on() && number > gate_upto) gate_upto = number, gate_st.fences++, q_cv.notify_all();
             const auto done = [number] { return q_done >= number; };
-            if (!q_idle.wait_until(lk, end, done)) return out_of_time++, -1;
+            if (!q_idle.wait_until(lk, end, done)) return test_lim_note(4), out_of_time++, -1;
         }
     }
     uint64_t part = 0;   // (2: the part before f's upscale; none once f's present is replayed, or a later value recorded, without it)
@@ -9307,21 +9571,22 @@ int skip_tail_wait(uint64_t f, uint64_t timeout_ns) {
         }
         if (part) break;
         if (skip_tail_presented.load(std::memory_order_acquire) >= f || (!value_rec.empty() && value_rec.rbegin()->first > f))
-            return no_point++, -1;
+            return test_lim_note(1), no_point++, -1;
         if (!timeout_ns) return 0;
         const auto t = std::chrono::steady_clock::now();
-        if (t >= end) return out_of_time++, -1;
+        if (t >= end) return test_lim_note(4), out_of_time++, -1;
         rec_map_cv.wait_until(mk, std::min(end, t + std::chrono::milliseconds(1)));
     }
-    if (memory_in_place_part() > part) return in_place++, -1;
+    if (memory_in_place_part() > part) return test_lim_note(2), in_place++, -1;
     // (a submission stopped at an event wait (blocked_n): the rest of its recording, the frame's tail among it, is not made yet,
     // and what it reads of guest memory in place is not in memory_in_place_part. Where a part since the frame before's read
     // guest memory in place, that rest may too: the old wait. Measured: ~1 % of frames, Castle Town, the render thread on and
     // off)
-    if (blocked_n.load() && memory_in_place_part() > before) return in_place++, -1;
+    if (blocked_n.load() && memory_in_place_part() > before) return test_lim_note(3), in_place++, -1;
     const int done = vk_part_or_next_wait(part, timeout_ns ? left() : 0);   // (3)
     if (done < 0) return -1;
-    if (done == 0) return timeout_ns ? (out_of_time++, -1) : 0;
+    if (done == 0) return timeout_ns ? (test_lim_note(4), out_of_time++, -1) : 0;
+    test_lim_note(0);   // TEST latediag2
     if (++by_part % 3000 == 0)
         logf("vk: the frame limiter (HOS_FRAME_SKIP_TAIL): %lld frames waited for up to their upscale; the whole frame: %lld "
              "without an upscale, %lld with guest memory read in place after it, %lld out of time", (long long)by_part.load(),

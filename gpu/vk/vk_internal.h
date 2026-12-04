@@ -467,6 +467,16 @@ void frame_overlap_op(bool follows);
 /// taken last and from guest memory as it was at the replay; and the next capture to be taken, looked at: its pages and pools
 void memory_sync_sources(int64_t* capture, int64_t* live);
 void memory_capture_peek(int64_t* pages, int64_t* pools);
+// TEST latediag2_apply.py
+void memory_test_window(bool flip);
+void memory_test_rule_flip(int frames_before);   // TEST latediag3
+void memory_test_rule_set(bool on);   // TEST latediag4
+int memory_test_in_place_line();
+// TEST latequeue_apply.py
+bool memory_test_split_mark();
+void memory_test_split_done(bool queued);
+void memory_test_limiter_enter();
+void memory_test_limiter_leave();
 void early_check_cpu_pages(const uint32_t* pages, int64_t n, bool full, uint32_t gen);
 uint32_t early_check_collect_begin();
 void early_in_place_write(uint64_t lo, uint64_t hi, uint64_t value);

@@ -14689,6 +14689,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     bool sharpen_only = false;
     Texture* const picture = upscale_picture(s, p, &picture_level, &scene_in, &scene_format, &sharpen_only);
     // (HOS_FRAME_SKIP_TAIL: the upscale's program, for the replay's part before its next dispatch)
+    if (s.has_prog && upscale_program(p)) test_wait::upscale_seen.store(1, std::memory_order_relaxed);   // TEST latediag3: whatever the row is
     if (s.has_prog && skip_tail_on() && upscale_program(p)) skip_tail_note_upscale(s.prog.serial, s.prog.sd[0].data);
     // (the scene sizes whose camera and depth are kept follow from it, with no engine too)
     if (picture && sharpen_depth_wanted()) temporal_note_picture(picture, picture_level);

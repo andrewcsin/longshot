@@ -1253,6 +1253,9 @@ struct Capture {
     std::vector<uint64_t> late_pv;   // (each late page's own write-back, beside late: RX_VK_LATE_DEFER, late_defer_split)
     uint64_t late_value = 0;
     uint64_t late_done = 0;          // (the GPU's progress when it was made: the late pages' fix)
+    uint64_t test_done_seq = 0;      // TEST latediag: the recordings' timeline when it was made
+    uint64_t test_done_part = 0;     // TEST latebypart: the parts done when it was made (0: not known, or off)
+    bool test_split_seen = false;    // TEST latequeue: queued when a part before an upscale ended
     // (longshot) "shadow staging": the texture pages of this capture, copied from guest memory into ordinary cached RAM too, for
     // take_capture's texture shadow to read instead of the buffer above (often write-combined here: CPU reads ~0.3 GB/s).
     // sidx[i] = the staging slot of pages[i] (4 KB a slot), or -1: that page is read from the buffer. Empty sidx: no staging.
@@ -1829,6 +1832,39 @@ inline SubmittedPage& submitted_page_for(uint64_t page) {   // (a page and its n
 }
 
 void late_fix_cpu_read(uint32_t page, VkBuffer buffer, uint8_t* slot);   // (pools_mu held: the late pages' fix, below)
+// TEST latebypart_apply.py (RX_VK_TEST_LATE_BY_PART=1)
+uint64_t test_parts_done();
+std::atomic<int64_t> st_lbp_capture{0}, st_lbp_replay{0}, st_lbp_build{0};
+// TEST latediag2: -1 alternating (unset), 0 off, 1 on; the state now
+std::atomic<int> test_lbp_now{0};
+int test_lbp_mode() {
+    static const int mode = [] { const char* e = getenv("RX_VK_TEST_LATE_BY_PART"); const int m = !e || !*e ? -1 : *e != '0';
+        logf("vk: TEST latebypart: %s (RX_VK_TEST_LATE_BY_PART): on = a page is late only while the part that wrote it back is not done",
+             m < 0 ? "on, or as the automatic states set it" : m ? "on" : "off");
+        test_lbp_now.store(m != 0);   // TEST latediag3: on at the start unless 0
+        return m; }();
+    return mode;
+}
+bool test_late_by_part_on() { return test_lbp_mode(), test_lbp_now.load(std::memory_order_relaxed) != 0; }
+void test_parts_snapshot(std::vector<std::pair<uint64_t, uint64_t>>& out, uint64_t* reached);
+/// (the review's F2) the page's own part: mapped, and its place on the timeline at or below `reached`
+bool test_part_done(const std::vector<std::pair<uint64_t, uint64_t>>& parts, uint64_t reached, uint64_t pp) {
+    if (!pp || !reached) return false;
+    const auto it = std::lower_bound(parts.begin(), parts.end(), std::make_pair(pp, (uint64_t)0));
+    return it != parts.end() && it->first == pp && it->second <= reached;
+}
+// TEST latediag_apply.py (RX_VK_TEST_LATE_DIAG=1)
+uint64_t test_rec_reached();
+uint64_t test_part_seq(uint64_t part);
+void test_frame_marks(uint64_t* presents, int* np, uint64_t (*marks)[2], int* nm);
+struct TestRead { uint64_t guest = 0, n = 0; void* ret = nullptr; };
+thread_local TestRead test_read;
+bool test_diag_on() {
+    static const bool on = [] { const char* e = getenv("RX_VK_TEST_LATE_DIAG"); const bool v = !e || !*e || *e != '0';   // TEST latediag2: on unless 0
+        logf("vk: TEST latediag: %s (RX_VK_TEST_LATE_DIAG)", v ? "on" : "off");
+        return v; }();
+    return on;
+}
 bool late_defer_any();   // (pools_mu held: RX_VK_LATE_DEFER, below)
 void late_defer_cpu_read(uint32_t page, uint64_t gen, uint32_t slot, VmaAllocation alloc, uint8_t* map);
 namespace {
@@ -1858,6 +1894,7 @@ int submitted_read_unlocked(uint64_t gpu, void* dst, uint64_t n, uint64_t& guest
 }
 /// (pools_mu held) the pages of that read a capture holds, copied over what guest memory gave: how many
 int64_t submitted_read_locked(uint64_t guest, void* dst, uint64_t n) {
+    test_read.guest = guest, test_read.n = n;   // TEST latediag
     const uint64_t page0 = guest >> kPageShift, page1 = (guest + n - 1) >> kPageShift;
     int64_t from = 0;
     for (uint64_t page = guest >> kPageShift; page < (guest + n + 4095) >> kPageShift; page++) {
@@ -1905,6 +1942,7 @@ void submitted_read_counted(int64_t looked_up, int64_t from) {
 }
 }  // namespace
 bool memory_read_as_submitted(uint64_t gpu, void* dst, uint64_t n) {
+    test_read.ret = __builtin_return_address(0);   // TEST latediag
     uint64_t guest = 0;
     const uint8_t* live;
     const int r = submitted_read_unlocked(gpu, dst, n, guest, live);
@@ -1922,6 +1960,7 @@ bool memory_read_as_submitted(uint64_t gpu, void* dst, uint64_t n) {
 /// taken once for all of them that need the captures, not once for each. The lock and its release were two thirds of a
 /// uniform snapshot's time on an Arc B580 (about 10,000 a frame in the Market, 4 a draw)
 void memory_read_as_submitted_many(const SubmittedRead* reads, size_t count) {
+    test_read.ret = __builtin_return_address(0);   // TEST latediag
     constexpr size_t kMost = 64;
     uint64_t guests[kMost];
     const uint8_t* live[kMost];
@@ -2135,6 +2174,9 @@ void wb_full_pages(uint64_t fl, uint64_t fh) {
     }
 }
 /// A read of bytes [ra, rb) of page p, by its extent: false, the page's last note covered it whole (by the page, as before)
+// TEST latediag2 (PR 2366's rule, RX_VK_WB_SPANS): a read's first or last page judged by the bytes its newest write-back
+// covered, and how many of those reads did not touch those bytes (they take the page's earlier state, not the newest write)
+std::atomic<int64_t> test_spans_judged{0}, test_spans_spared{0};
 template <class F> bool wb_edge_take(uint64_t p, uint32_t ra, uint32_t rb, F&& take, bool* ever) {
     const uint64_t x = wb_ext.get(p);
     if (!x) return false;
@@ -2143,6 +2185,8 @@ template <class F> bool wb_edge_take(uint64_t p, uint32_t ra, uint32_t rb, F&& t
     if (pv && ever) *ever = true;
     const uint64_t pp = pv ? wb_parts.get(p) : 0;
     if (ra < hi && lo < rb) take(pv, pp);   // (the read touches the last note's bytes)
+    test_spans_judged.fetch_add(1, std::memory_order_relaxed);   // TEST latediag2
+    if (!(ra < hi && lo < rb)) test_spans_spared.fetch_add(1, std::memory_order_relaxed);
     if (ra < lo || hi < rb) {               // (and others: the rest)
         // (a rest written in place by the submission that then wrote the page back by part waits for that part, as the
         // page rule would: never longer than before)
@@ -2452,6 +2496,75 @@ void copy_pairs(const CopyPair* pairs, int64_t n) {
 }
 
 std::unique_ptr<Capture> capture_make();
+// ---- TEST latequeue_apply.py ----
+std::mutex test_lq_mu;
+struct TestLq {
+    std::chrono::steady_clock::time_point late_at, enter_at;
+    int caps_since = 0, caps_after_late = 0;
+    bool late_seen = false;
+    int64_t limiters = 0, with_late = 0, caps = 0, after_late = 0, late_by_index[8]{};
+    double ms_to_limiter = 0, ms_to_limiter_max = 0, ms_to_limiter_min = 1e9, ms_wait = 0, ms_wait_late = 0, ms_wait_max = 0;
+    int64_t splits = 0, splits_queued = 0;
+} test_lq;
+void test_capture_made(bool late) {
+    if (!test_diag_on()) return;
+    std::lock_guard lk(test_lq_mu);
+    TestLq& t = test_lq;
+    const int idx = t.caps_since++;
+    if (late) {
+        t.late_by_index[std::min(idx, 7)]++;
+        if (!t.late_seen) t.late_seen = true, t.late_at = std::chrono::steady_clock::now(), t.caps_after_late = 0;
+    } else if (t.late_seen) {
+        t.caps_after_late++;
+    }
+}
+void memory_test_limiter_enter() {
+    if (!test_diag_on()) return;
+    std::lock_guard lk(test_lq_mu);
+    TestLq& t = test_lq;
+    t.enter_at = std::chrono::steady_clock::now();
+    t.limiters++, t.caps += t.caps_since;
+    if (t.late_seen) {
+        const double ms = std::chrono::duration<double, std::milli>(t.enter_at - t.late_at).count();
+        t.with_late++, t.ms_to_limiter += ms, t.after_late += t.caps_after_late;
+        t.ms_to_limiter_max = std::max(t.ms_to_limiter_max, ms), t.ms_to_limiter_min = std::min(t.ms_to_limiter_min, ms);
+    }
+}
+void memory_test_limiter_leave() {
+    if (!test_diag_on()) return;
+    std::lock_guard lk(test_lq_mu);
+    TestLq& t = test_lq;
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t.enter_at).count();
+    t.ms_wait += ms, t.ms_wait_max = std::max(t.ms_wait_max, ms);
+    if (t.late_seen) t.ms_wait_late += ms;
+    t.caps_since = 0, t.late_seen = false;
+    if (t.limiters % 600) return;
+    logf("vk: TEST latequeue game (600 limiter waits): captures between two waits %.2f; %lld waits had a late capture before them: "
+         "from the first late capture to the wait %.2f ms (min %.2f, max %.2f), %.2f more captures in between; the wait itself %.3f ms "
+         "(with a late capture before %.3f, max %.2f); late captures by their order after a wait: %lld %lld %lld %lld %lld %lld %lld "
+         "%lld+; splits before an upscale %lld, the next capture queued at %lld",
+         (double)t.caps / 600, (long long)t.with_late, t.with_late ? t.ms_to_limiter / t.with_late : 0.0,
+         t.with_late ? t.ms_to_limiter_min : 0.0, t.ms_to_limiter_max, t.with_late ? (double)t.after_late / t.with_late : 0.0,
+         t.ms_wait / 600, t.with_late ? t.ms_wait_late / t.with_late : 0.0, t.ms_wait_max, (long long)t.late_by_index[0],
+         (long long)t.late_by_index[1], (long long)t.late_by_index[2], (long long)t.late_by_index[3], (long long)t.late_by_index[4],
+         (long long)t.late_by_index[5], (long long)t.late_by_index[6], (long long)t.late_by_index[7], (long long)t.splits,
+         (long long)t.splits_queued);
+    const auto la = t.late_at, ea = t.enter_at;
+    t = TestLq{};
+    t.late_at = la, t.enter_at = ea;
+}
+bool memory_test_split_mark() {   // (the replay's thread)
+    if (!test_diag_on()) return false;
+    std::lock_guard lk(cap_mu);
+    if (captures.empty()) return false;
+    captures.front()->test_split_seen = true;
+    return true;
+}
+void memory_test_split_done(bool queued) {
+    if (!test_diag_on()) return;
+    std::lock_guard lk(test_lq_mu);
+    test_lq.splits++, test_lq.splits_queued += queued;
+}
 void shadow_free(Pool& p);
 void shadow_forget(Pool& p, uint64_t at, uint64_t len);   // (the write-back's diff, below: a range its shadow no longer knows)
 void memory_capture_submit() {
@@ -2492,6 +2605,7 @@ std::unique_ptr<Capture> capture_make() {
     c->pages.clear(), c->copied.clear(), c->slots.clear(), c->nbytes = 0, c->late.clear(), c->late_pv.clear(), c->late_value = 0,
     c->late_done = 0;
     c->late_new.clear();
+    c->test_split_seen = false;   // TEST latequeue
     if (c->map) cap_buf_free(c->buffer, c->alloc, c->map, c->bsize), c->buffer = VK_NULL_HANDLE, c->map = nullptr;
     stage_put(*c);
     // (only the pools mirrored in VRAM, the ones the mirrors are filled from, and only their part of the write marks:
@@ -2549,10 +2663,22 @@ std::unique_ptr<Capture> capture_make() {
         if (cap_wait) {
             const uint64_t done = vk_timeline_completed();
             c->late_done = done;
+            c->test_done_seq = test_diag_on() ? test_rec_reached() : 0;   // TEST latediag
+            static thread_local std::vector<std::pair<uint64_t, uint64_t>> test_parts;   // TEST latediag2 (before the pages are copied)
+            uint64_t test_reached = 0;
+            c->test_done_part = 0;
+            if (test_late_by_part_on()) {
+                test_parts_snapshot(test_parts, &test_reached);
+                c->test_done_part = test_reached ? 1 : 0, c->test_done_seq = test_reached;   // (the flag, and the timeline as the capture saw it)
+            }
             std::lock_guard lk(wb_pages_mu);
             if (!wb_pages.empty())
                 for (int64_t i = 0; i < n; i++) {
                     const uint64_t pv = wb_pages.get(pages[i]);
+                    if (pv > done && c->test_done_part) {   // TEST latebypart: its part is done, its words are in guest memory
+                        const uint64_t pp = wb_parts.get(pages[i]);
+                        if (test_part_done(test_parts, test_reached, pp) && wb_direct.get(pages[i]) <= done) { st_lbp_capture++; continue; }
+                    }
                     if (pv > done) {
                         v = std::max(v, pv);
                         if (cap_wait == 2) c->late.push_back((uint32_t)i), c->late_pv.push_back(pv);
@@ -2562,6 +2688,7 @@ std::unique_ptr<Capture> capture_make() {
         if (v && cap_wait == 2) c->late_value = v;
         else if (v) vk_timeline_wait(v);
     }
+    test_capture_made(!c->late.empty());   // TEST latequeue
     if (n > 0) {
         c->pages.assign(pages, pages + n);
         if ((uint64_t)n * 4096 <= (256ull << 20) &&   // (a load writes more: those are read later, as before)
@@ -2668,6 +2795,13 @@ void note_in_place_read(bool outside = false) {
     while (seen < part && !mem_in_place_part.compare_exchange_weak(seen, part)) {}
 }
 } // namespace
+// ---- TEST latediag2_apply.py ----
+std::atomic<int> test_in_place_last{0};
+int memory_test_in_place_line() { return test_in_place_last.load(std::memory_order_relaxed); }
+#define note_in_place_read(...) (test_in_place_last.store(__LINE__, std::memory_order_relaxed), note_in_place_read(__VA_ARGS__))
+struct TestWin {
+    std::atomic<int64_t> takes{0}, late_caps{0}, late_pages{0}, reads{0}, reads_waited{0}, reads_ns{0};
+} test_win;
 void memory_recording_part(uint64_t part) { mem_rec_part.store(part); }
 uint64_t memory_in_place_part() { return mem_in_place_part.load(); }
 
@@ -3034,6 +3168,7 @@ struct StampBlock {
     uint64_t pool = 0;                  // (the pool's lo: the stamps say which guest words a write-back of it wrote)
     VkBuffer shadow = VK_NULL_HANDLE;   // (the shadow they are for: the fixes read the words there)
     uint64_t since = 0;                 // (the first recording whose write-backs stamp it; 0 until filled)
+    uint64_t need = 0, made = 0;        // TEST lrufix: the recording a fix last needed it in, and the one it was made in
 };
 std::unordered_map<uint64_t, StampBlock> stamp_blocks;   // (guest >> kStampShift; pools_mu)
 std::unordered_map<uint64_t, int> stamp_pools;           // (a pool's lo -> its blocks)
@@ -3062,9 +3197,37 @@ void stamps_drop_unused() {
         it = stamp_blocks.erase(it);
     }
 }
+// TEST latewhy_apply.py: reason 3 split (no shadow, block made, block refused at kStampMax, another pool's or shadow's)
+int64_t st_tl_noshadow, st_tl_made, st_tl_capped, st_tl_repool, st_tl_evicted;
+int64_t st_tl_capped_all;   // TEST latediag2
+int64_t st_tl_read_part, st_tl_read_whole;   // TEST readpart: earlier recordings' fixes read by part / by the whole recording
+// TEST lrufix_apply.py RX_VK_TEST_STAMP_LRU: the block needed least recently given back (not one made in this recording)
+bool test_stamp_lru_on() {
+    static const bool on = [] { const char* e = getenv("RX_VK_TEST_STAMP_LRU"); const bool v = e && *e && *e != '0';
+        if (v) logf("vk: TEST RX_VK_TEST_STAMP_LRU: a full stamp table gives back the block needed least recently");
+        return v; }();
+    return on;
+}
+bool stamp_evict_one() {   // (pools_mu held)
+    auto victim = stamp_blocks.end();
+    for (auto it = stamp_blocks.begin(); it != stamp_blocks.end(); ++it) {
+        if (it->second.made >= mem_rec_value) continue;   // (made in this recording: an arrival's own blocks)
+        if (victim == stamp_blocks.end() || it->second.need < victim->second.need ||
+            (it->second.need == victim->second.need && it->second.made < victim->second.made))
+            victim = it;
+    }
+    if (victim == stamp_blocks.end()) return false;
+    dead_stamps.push_back({victim->second.buf, victim->second.alloc, mem_rec_value});
+    stamp_bytes -= kStampBlock;
+    if (--stamp_pools[victim->second.pool] <= 0) stamp_pools.erase(victim->second.pool);
+    stamp_blocks.erase(victim);
+    st_tl_evicted++;
+    return true;
+}
 void stamp_block_make(Pool& p, uint64_t guest) {
     const uint64_t key = guest >> kStampShift;
-    if (!p.shadow || stamp_blocks.count(key) || stamp_bytes + kStampBlock > kStampMax) return;
+    if (!p.shadow || stamp_blocks.count(key)) return;
+    if (stamp_bytes + kStampBlock > kStampMax && !(test_stamp_lru_on() && stamp_evict_one())) return;
     StampBlock b;
     if (!create_device_buffer(kStampBlock, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                                VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, b.buf, b.alloc))
@@ -3073,6 +3236,7 @@ void stamp_block_make(Pool& p, uint64_t guest) {
     da.buffer = b.buf;
     b.address = vkGetBufferDeviceAddress(dev.device, &da);
     b.pool = p.lo, b.shadow = p.shadow;
+    b.made = mem_rec_value;   // TEST lrufix
     stamp_blocks.emplace(key, b);
     stamp_pools[p.lo]++;
     stamp_bytes += kStampBlock;
@@ -3118,6 +3282,8 @@ struct LatePage {   // (a page with fixes: until they are done, a read of it on 
     LateFix* fix_map = nullptr;
     VmaAllocation fix_alloc = nullptr;                      // (fix_map's table)
     uint64_t fix_part = 0, fix_end = 0;                     // (fix_part: the recording part it was recorded in; fix_end: the table's bytes up to its last fix)
+    bool t_split = false;                                   // TEST latequeue: its capture was queued at the split
+    uint64_t t_after = 0, t_wpart = 0, t_wval = 0;          // TEST latediag: the fix's 'after', the page's newest write-back at the build
 };
 std::unordered_map<uint32_t, LatePage> late_pages;
 uint64_t late_pages_min_fix = UINT64_MAX;
@@ -3210,6 +3376,9 @@ bool late_fix_build(Capture& c) {
     // (the GPU's progress now, not at the capture: the late pages are copied again below from guest memory, which has every
     // write-back done by now, as the wait's copy had; the fixes are for the ones not done yet)
     const uint64_t D = std::max(c.late_done, vk_timeline_completed());
+    static thread_local std::vector<std::pair<uint64_t, uint64_t>> test_parts;   // TEST latediag2
+    uint64_t test_now_part = 0;   // (the timeline's counter now; 0: the rule is off or cannot tell)
+    if (test_late_by_part_on()) test_parts_snapshot(test_parts, &test_now_part);
     late_built_mark = late_fixes.size();
     late_built.clear();
     static thread_local std::vector<uint8_t> copied;
@@ -3258,9 +3427,13 @@ bool late_fix_build(Capture& c) {
                 const auto sb = stamp_blocks.find(a >> kStampShift);
                 if (sb != stamp_blocks.end() && sb->second.pool == p->lo && sb->second.shadow == p->shadow && sb->second.since &&
                     c.late_done + 1 >= sb->second.since)
-                    Dp = c.late_done, merged[i] = 1;
+                    Dp = c.late_done, merged[i] = 1, sb->second.need = mem_rec_value;   // TEST lrufix: needed
             }
             if (wb_direct.get(pg) > Dp) { fail(6); continue; }   // (written in place by a submission not done: which words, unknown)
+            if (test_now_part && !merged[i]) {   // TEST latebypart: its newest write-back's part is done: the copy below is all it needs
+                const uint64_t pp = wb_parts.get(pg);
+                if (test_part_done(test_parts, test_now_part, pp)) { st_lbp_build++; continue; }
+            }
             const bool whole = wb_whole_pages.get(pg) > Dp, diffed = wb_diff_pages.get(pg) > Dp;
             if (whole && diffed) { fail(5); continue; }   // (both pending: the fix's workgroups have no order between them)
             if (whole && p->hi - p->lo <= kLateShadowPoolMax) late_shadow_pools.insert(p->lo);   // (its next write-backs: the diff pass)
@@ -3285,15 +3458,24 @@ bool late_fix_build(Capture& c) {
                 if (odd || !any) { late_fixes.resize(first); fail(5); continue; }
             }
             if (diffed) {
-                if (!p->shadow || !p->shadow_address) { fail(3); continue; }
+                if (!p->shadow || !p->shadow_address) { st_tl_noshadow++; fail(3); continue; }
                 const auto it = stamp_blocks.find(a >> kStampShift);
                 if (it == stamp_blocks.end()) {
+                    const size_t tl_before = stamp_blocks.size();   // TEST latewhy
                     stamp_block_make(*p, a);
-                    if (late_stamps_ahead_on()) stamp_blocks_around(*p, a);
+                    (stamp_blocks.size() > tl_before ? st_tl_made : st_tl_capped)++;   // TEST latewhy
+                    if (stamp_blocks.size() == tl_before) st_tl_capped_all++;   // TEST latediag2
+                    // TEST lrufix_apply.py RX_VK_TEST_STAMP_AHEAD_MIN: the pool made ahead once N of its blocks were missing
+                    static const int ahead_min = [] { const char* e = getenv("RX_VK_TEST_STAMP_AHEAD_MIN"); const int v = e ? atoi(e) : 0;
+                        if (v > 0) logf("vk: TEST RX_VK_TEST_STAMP_AHEAD_MIN=%d: a pool's stamps made ahead once %d of its blocks were missing", v, v);
+                        return v; }();
+                    static std::unordered_map<uint64_t, int> ahead_misses;
+                    if (late_stamps_ahead_on() && (ahead_min <= 0 || ++ahead_misses[p->lo] >= ahead_min)) stamp_blocks_around(*p, a);
                     fail(3);
                     continue;
                 }
                 if (it->second.pool != p->lo || it->second.shadow != p->shadow) {   // (another shadow since: filled again, counts from then)
+                    st_tl_repool++;   // TEST latewhy
                     if (it->second.pool != p->lo) {   // (another pool's: its write-backs stamp it from now on, stamps_in)
                         if (--stamp_pools[it->second.pool] <= 0) stamp_pools.erase(it->second.pool);
                         stamp_pools[p->lo]++;
@@ -3304,6 +3486,7 @@ bool late_fix_build(Capture& c) {
                     continue;
                 }
                 if (!it->second.since || Dp + 1 < it->second.since) { fail(4); continue; }
+                it->second.need = mem_rec_value;   // TEST lrufix: needed
                 late_fixes.push_back({dst, src, it->second.address + (a & kStampMask), (uint32_t)((end - a) / 4), (uint32_t)Dp});
                 stamp_key = it->first, stamp_buf = it->second.buf;
                 any = true;
@@ -3324,6 +3507,8 @@ bool late_fix_build(Capture& c) {
             lp.buffer = c.buffer, lp.alloc = c.alloc, lp.slot = (uint8_t*)c.map + (uint64_t)i * 4096, lp.nbytes = c.nbytes;
             lp.late_value = c.late_value, lp.first = first, lp.n = late_fixes.size() - first;
             lp.pool = p->lo, lp.shadow = p->shadow, lp.stamp_key = stamp_key, lp.stamp_buf = stamp_buf;
+            lp.t_after = Dp, lp.t_wpart = wb_parts.get(pg), lp.t_wval = wb_pages.get(pg);   // TEST latediag
+            lp.t_split = c.test_split_seen;   // TEST latequeue
             pages.push_back({(uint32_t)pg, lp});
         }
     }
@@ -3380,6 +3565,242 @@ void late_fix_kept(bool kept, uint64_t value) {
 // part" and "of them copied again, not waited for"). A wait that ran past kPartWaitGuard (a hang guard, logged) is not
 // repeated for that part
 constexpr uint64_t kPartWaitGuard = 5000000000ull;   // (ns)
+// ---- TEST latediag2_apply.py: the late pages in a window of 600 presents, and the rule's next state ----
+void memory_test_window(bool flip) {
+    if (!test_diag_on()) return;
+    static int64_t l_capture, l_replay, l_build, l_late_ns, l_capped;
+    const int64_t cap = st_lbp_capture.load(), rep = st_lbp_replay.load(), bld = st_lbp_build.load(), lw = st_late_wait_ns.load();
+    size_t blocks = 0;
+    int64_t capped = 0;
+    {
+        std::lock_guard lk(pools_mu);
+        blocks = stamp_blocks.size(), capped = st_tl_capped_all;
+    }
+    logf("vk: TEST window late pages: the late rule was %s; %lld takes, %lld with late pages (%lld pages); not late by the rule: %lld "
+         "pages at the capture, %lld at the replay; given no repair (writer done by the build) %lld; waited at the take %.3f ms a "
+         "frame; reads of a page under repair %lld, %lld waited, %.3f ms a frame; stamp table %zu blocks, %lld refused at the cap",
+         test_late_by_part_on() ? "ON" : "off", (long long)test_win.takes.exchange(0), (long long)test_win.late_caps.exchange(0),
+         (long long)test_win.late_pages.exchange(0), (long long)(cap - l_capture), (long long)(rep - l_replay), (long long)(bld - l_build),
+         (lw - l_late_ns) / 600e6, (long long)test_win.reads.exchange(0), (long long)test_win.reads_waited.exchange(0),
+         test_win.reads_ns.exchange(0) / 600e6, blocks, (long long)(capped - l_capped));
+    l_capture = cap, l_replay = rep, l_build = bld, l_late_ns = lw, l_capped = capped;
+    logf("vk: TEST window spans (PR 2366, RX_VK_WB_SPANS %s): %lld first or last pages of a read judged by the bytes their newest "
+         "write-back covered; %lld of them did not touch those bytes (no wait for that write-back)", wb_spans_on() ? "on" : "off",
+         (long long)test_spans_judged.exchange(0), (long long)test_spans_spared.exchange(0));
+    (void)flip;
+}
+void memory_test_rule_set(bool on) {   // TEST latediag4: the automatic states' rule, unless it is pinned
+    if (test_lbp_mode() < 0) test_lbp_now.store(on);
+    std::lock_guard lk(pools_mu);   // TEST latediag5: each state fills the stamp table itself
+    int given = 0;
+    while (stamp_evict_one()) given++;
+    logf("vk: TEST state: the stamp table emptied for it (%d blocks given back, %zu kept: made in this recording)", given, stamp_blocks.size());
+}
+void memory_test_rule_flip(int frames_before) {   // TEST latediag3
+    if (!test_diag_on() || test_lbp_mode() >= 0) return;
+    const bool on = !test_lbp_now.load();
+    test_lbp_now.store(on);
+    logf("vk: TEST latebypart: now %s (a frame without an upscale after %d with one: a menu or a load)", on ? "ON" : "off", frames_before);
+}
+// ---- TEST latediag_apply.py ----
+/// A write-back (its value and part) by the frames: age 0 this frame (after the newest present), 1 the frame before, 2 older;
+/// kind 0 no upscale part noted for its frame, 1 before its frame's upscale, 2 after it (the tail)
+void test_classify(uint64_t pv, uint64_t pp, const uint64_t* presents, int np, uint64_t (*marks)[2], int nm, int* age, int* kind) {
+    int k = np;   // (the frame: the first present with a value >= pv; np: none yet, this frame)
+    for (int i = 0; i < np; i++)
+        if (presents[i] >= pv) { k = i; break; }
+    *age = std::min(2, np - k);
+    const uint64_t lo = k > 0 ? presents[k - 1] : 0, hi = k < np ? presents[k] : UINT64_MAX;
+    *kind = 0;
+    for (int i = 0; i < nm; i++)
+        if (marks[i][0] > lo && marks[i][0] <= hi) *kind = pp && pp <= marks[i][1] ? 1 : 2;
+}
+struct TestTake {
+    int64_t pages[3][3][2][2]{};   // (age, kind, done at the capture, done at the take)
+    int64_t caps[3][3][2][2]{};    // (the capture's newest writer the same way)
+    int64_t in_place = 0, no_seq = 0, new_at_replay = 0, n = 0;
+    int64_t q_caps[2]{}, q_pages[2]{};   // TEST latequeue: late captures (and their pages) not queued / queued at the split
+    std::unordered_map<uint32_t, std::array<uint32_t, 4>> blocks;   // (64 KB block -> pages late, by age 0/1/2, and in the tail)
+} test_take;
+void test_late_take(const Capture& c, uint64_t value) {   // (pools_mu not held)
+    if (!test_diag_on() || c.late.empty()) return;
+    uint64_t presents[16], marks[16][2];
+    int np = 0, nm = 0;
+    test_frame_marks(presents, &np, marks, &nm);
+    const uint64_t reached = test_rec_reached();
+    static thread_local std::vector<std::array<uint64_t, 3>> w;
+    w.clear();
+    {
+        std::lock_guard wl(wb_pages_mu);
+        for (uint32_t i : c.late) w.push_back({wb_pages.get(c.pages[i]), wb_parts.get(c.pages[i]), c.pages[i]});
+    }
+    TestTake& t = test_take;
+    t.new_at_replay += (int64_t)c.late_new.size();
+    t.q_caps[c.test_split_seen]++, t.q_pages[c.test_split_seen] += (int64_t)c.late.size();   // TEST latequeue
+    uint64_t last_pp = 0, last_seq = 0, top_seq = 0;
+    int top[4] = {0, 0, 0, 0};
+    bool any = false;
+    for (const auto& x : w) {
+        if (!x[1]) { t.in_place++; continue; }
+        if (x[1] != last_pp) last_pp = x[1], last_seq = test_part_seq(x[1]);
+        if (!last_seq) { t.no_seq++; continue; }
+        int age, kind;
+        test_classify(x[0], x[1], presents, np, marks, nm, &age, &kind);
+        const int dc = last_seq <= c.test_done_seq, dt = last_seq <= reached;
+        t.pages[age][kind][dc][dt]++;
+        auto& b = t.blocks[(uint32_t)(x[2] >> 4)];
+        b[age]++, b[3] += kind == 2;
+        if (!any || last_seq > top_seq) any = true, top_seq = last_seq, top[0] = age, top[1] = kind, top[2] = dc, top[3] = dt;
+    }
+    if (any) t.caps[top[0]][top[1]][top[2]][top[3]]++;
+    if (++t.n % 600) return;
+    static const char* const ages[3] = {"this frame", "the frame before", "older"};
+    static const char* const kinds[3] = {"no upscale part noted", "before its upscale", "after its upscale (tail)"};
+    char line[4096];
+    for (int what = 0; what < 2; what++) {
+        int at = 0;
+        for (int a = 0; a < 3; a++) for (int k = 0; k < 3; k++) for (int dc = 0; dc < 2; dc++) for (int dt = 0; dt < 2; dt++) {
+            const int64_t v = what ? t.caps[a][k][dc][dt] : t.pages[a][k][dc][dt];
+            if (v && at < 3800)
+                at += snprintf(line + at, sizeof line - at, " | %s, %s, at the capture %s, at the take %s: %lld", ages[a], kinds[k],
+                               dc ? "done" : "pending", dt ? "done" : "pending", (long long)v);
+        }
+        line[at] = 0;
+        logf("vk: TEST latediag take (600 late captures, %s): the writer%s", what ? "each capture's newest writer" : "late pages", line);
+    }
+    logf("vk: TEST latequeue take (600 late captures): queued when the part before the upscale ended: %lld captures (%lld late "
+         "pages); not queued then: %lld captures (%lld late pages)", (long long)t.q_caps[1], (long long)t.q_pages[1],
+         (long long)t.q_caps[0], (long long)t.q_pages[0]);
+    t.q_caps[0] = t.q_caps[1] = t.q_pages[0] = t.q_pages[1] = 0;
+    logf("vk: TEST latediag take: written in place %lld, part not on the timeline %lld, found late only at the replay %lld; this "
+         "capture's value %llu, presents known %d, upscale parts known %d", (long long)t.in_place, (long long)t.no_seq,
+         (long long)t.new_at_replay, (unsigned long long)value, np, nm);
+    if (t.n % 3000 == 0) {   // (the blocks most often late, and their pools)
+        std::vector<std::pair<uint32_t, std::array<uint32_t, 4>>> v(t.blocks.begin(), t.blocks.end());
+        std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second[0] + a.second[1] + a.second[2] > b.second[0] + b.second[1] + b.second[2]; });
+        std::lock_guard lk(pools_mu);
+        for (size_t i = 0; i < v.size() && i < 16; i++) {
+            const uint64_t a = (uint64_t)v[i].first << 16;
+            auto it = imported.upper_bound(a);
+            const Pool* p = it != imported.begin() && a < std::prev(it)->second.hi ? &std::prev(it)->second : nullptr;
+            logf("vk: TEST latediag block %#llx (pool %#llx, %llu KB%s): pages late for this frame %u, the frame before %u, older %u; "
+                 "of them for a tail %u (3000 late captures; %zu blocks in all)", (unsigned long long)a, (unsigned long long)(p ? p->lo : 0),
+                 (unsigned long long)(p ? (p->hi - p->lo) >> 10 : 0), p && p->shadow ? ", shadow" : "", v[i].second[0], v[i].second[1],
+                 v[i].second[2], v[i].second[3], v.size());
+        }
+        t.blocks.clear();
+    }
+    std::memset(t.pages, 0, sizeof t.pages), std::memset(t.caps, 0, sizeof t.caps);
+    t.in_place = t.no_seq = t.new_at_replay = 0;
+}
+struct TestReadKey { intptr_t site; uint64_t n; bool operator==(const TestReadKey& o) const { return site == o.site && n == o.n; } };
+struct TestReadKeyHash { size_t operator()(const TestReadKey& k) const { return (size_t)k.site * 31 + (size_t)k.n; } };
+struct TestReads {
+    int64_t n[2][2][2][2][2]{};   // (repair done before the read, write-back over the bytes, bytes changed, same as guest memory, writer done before)
+    double ms_writer[2]{}, ms_fix[2]{};   // (by write-back over the bytes: waited for the writer's part, then for the repair)
+    int64_t writer_after_fix = 0, kinds[3][3]{};
+    int64_t q_reads[2][2]{};   // TEST latequeue: (capture queued at the split, the read waited)
+    double q_ms[2]{};
+    struct Site { int64_t n = 0, over = 0, changed = 0; double ms = 0; uint64_t addr = 0; };
+    std::unordered_map<TestReadKey, Site, TestReadKeyHash> sites;
+} test_reads;
+struct TestReadNow {
+    bool on = false, was_fixed = false, over = false, wdone = false, split = false;
+    uint64_t a = 0, z = 0;
+    double ms_writer = 0;
+    std::chrono::steady_clock::time_point t0;
+    uint8_t before[4096];
+};
+void test_read_pre(TestReadNow& d, const LatePage& lp, uint32_t page, const uint8_t* slot, bool fixed) {   // (pools_mu held)
+    d.on = true, d.was_fixed = fixed, d.split = lp.t_split;
+    const uint64_t base = (uint64_t)page << kPageShift;
+    d.a = base, d.z = base + 4096;
+    if (test_read.n && test_read.guest < d.z && test_read.guest + test_read.n > d.a)
+        d.a = std::max(d.a, test_read.guest), d.z = std::min(d.z, test_read.guest + test_read.n);
+    std::memcpy(d.before, slot + (d.a - base), d.z - d.a);
+    uint64_t part = 0, whole = 0;
+    bool ever = false;
+    const uint64_t v = memory_writeback_value(d.a, d.z - d.a, &ever, &part, &whole);
+    d.over = v > lp.t_after;
+    const uint64_t wpart = lp.t_wpart, wseq = test_part_seq(wpart);   // TEST latediag2: the repair's writer, as the build saw it
+    d.wdone = wseq && wseq <= test_rec_reached();
+    uint64_t presents[16], marks[16][2];
+    int np = 0, nm = 0, age = 0, kind = 0;
+    test_frame_marks(presents, &np, marks, &nm);
+    test_classify(lp.t_wval, wpart, presents, np, marks, nm, &age, &kind);
+    test_reads.kinds[age][kind]++;
+    if (!fixed && d.over && !d.wdone && wpart) {   // (the writer's part first, timed apart, when the repair comes after it anyway)
+        const uint64_t fseq = lp.fix_part ? test_part_seq(lp.fix_part) : 0;
+        if (fseq && wseq && wseq <= fseq) {
+            const auto t = std::chrono::steady_clock::now();
+            vk_part_or_next_wait(wpart, kPartWaitGuard);
+            d.ms_writer = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+        } else {
+            test_reads.writer_after_fix++;
+        }
+    }
+    d.t0 = std::chrono::steady_clock::now();
+}
+void test_read_post(const TestReadNow& d, uint32_t page, const uint8_t* slot) {
+    if (!d.on) return;
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - d.t0).count();
+    const uint64_t base = (uint64_t)page << kPageShift;
+    const bool changed = std::memcmp(d.before, slot + (d.a - base), d.z - d.a) != 0;
+    static thread_local uint8_t g[4096];
+    const bool same = guarded_copy(g, (uint8_t*)host->guest_base() + base, 4096) && !std::memcmp(g + (d.a - base), slot + (d.a - base), d.z - d.a);
+    TestReads& r = test_reads;
+    r.n[d.was_fixed][d.over][changed][same][d.wdone]++;
+    r.q_reads[d.split][!d.was_fixed]++, r.q_ms[d.split] += d.ms_writer + ms;   // TEST latequeue
+    test_win.reads++, test_win.reads_waited += !d.was_fixed, test_win.reads_ns += (int64_t)((d.ms_writer + ms) * 1e6);   // TEST latediag2
+    r.ms_writer[d.over] += d.ms_writer, r.ms_fix[d.over] += ms;
+    auto& s = r.sites[{(intptr_t)test_read.ret - reinterpret_cast<intptr_t>(&memory_read_as_submitted), test_read.n}];
+    s.n++, s.over += d.over, s.changed += changed, s.ms += d.ms_writer + ms, s.addr = test_read.guest;
+}
+void test_read_report() {   // (pools_mu held: with the late fix's own line)
+    if (!test_diag_on()) return;
+    TestReads& r = test_reads;
+    char line[4096];
+    int at = 0;
+    for (int f = 0; f < 2; f++) for (int o = 0; o < 2; o++) for (int c = 0; c < 2; c++) for (int s = 0; s < 2; s++) for (int w = 0; w < 2; w++)
+        if (r.n[f][o][c][s][w] && at < 3800)
+            at += snprintf(line + at, sizeof line - at, " | repair %s, %s over the bytes read, bytes %s by the wait, %s guest memory after, "
+                           "the writer's part %s before: %lld", f ? "already done" : "waited for", o ? "a pending write-back" : "no write-back",
+                           c ? "CHANGED" : "unchanged", s ? "same as" : "NOT as", w ? "done" : "pending", (long long)r.n[f][o][c][s][w]);
+    line[at] = 0;
+    logf("vk: TEST latediag reads (600 recordings with a repair):%s", line);
+    logf("vk: TEST latequeue reads: capture queued at the split: %lld waited (%.1f ms), %lld did not; not queued then: %lld waited "
+         "(%.1f ms), %lld did not", (long long)r.q_reads[1][1], r.q_ms[1], (long long)r.q_reads[1][0], (long long)r.q_reads[0][1],
+         r.q_ms[0], (long long)r.q_reads[0][0]);
+    logf("vk: TEST latediag reads: waited ms in all: with a write-back over the bytes, for the writer's part %.1f then the repair %.1f; "
+         "with none over them, the repair %.1f; the bytes' writer newer than the repair %lld; writers: this frame %lld/%lld/%lld, the "
+         "frame before %lld/%lld/%lld, older %lld/%lld/%lld (no upscale part / before the upscale / after it)", r.ms_writer[1], r.ms_fix[1],
+         r.ms_fix[0] + r.ms_writer[0], (long long)r.writer_after_fix, (long long)r.kinds[0][0], (long long)r.kinds[0][1], (long long)r.kinds[0][2],
+         (long long)r.kinds[1][0], (long long)r.kinds[1][1], (long long)r.kinds[1][2], (long long)r.kinds[2][0], (long long)r.kinds[2][1],
+         (long long)r.kinds[2][2]);
+    std::vector<std::pair<TestReadKey, TestReads::Site>> v(r.sites.begin(), r.sites.end());
+    std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second.ms > b.second.ms; });
+    for (size_t i = 0; i < v.size() && i < 10; i++)
+        logf("vk: TEST latediag read site %+lld (from memory_read_as_submitted), %llu bytes: %lld reads, %.1f ms waited, %lld with a "
+             "write-back over the bytes, %lld changed by the wait; last at %#llx (%zu sites)", (long long)v[i].first.site,
+             (unsigned long long)v[i].first.n, (long long)v[i].second.n, v[i].second.ms, (long long)v[i].second.over,
+             (long long)v[i].second.changed, (unsigned long long)v[i].second.addr, v.size());
+    r = TestReads{};
+    // S: the stamp table by pool
+    struct P { int blocks = 0, needed = 0; };
+    std::unordered_map<uint64_t, P> pools;
+    for (const auto& [key, b] : stamp_blocks) pools[b.pool].blocks++, pools[b.pool].needed += b.need != 0;
+    std::vector<std::pair<uint64_t, P>> pv(pools.begin(), pools.end());
+    std::sort(pv.begin(), pv.end(), [](const auto& a, const auto& b) { return a.second.blocks > b.second.blocks; });
+    at = 0;
+    for (size_t i = 0; i < pv.size() && i < 12 && at < 3800; i++) {
+        const auto it = imported.find(pv[i].first);
+        at += snprintf(line + at, sizeof line - at, " | %#llx (%llu KB): %d blocks, %d ever needed", (unsigned long long)pv[i].first,
+                       (unsigned long long)(it != imported.end() ? (it->second.hi - it->second.lo) >> 10 : 0), pv[i].second.blocks,
+                       pv[i].second.needed);
+    }
+    line[at] = 0;
+    logf("vk: TEST latediag stamps: %zu blocks in %zu pools:%s", stamp_blocks.size(), pv.size(), line);
+}
 void late_fix_cpu_read(uint32_t page, VkBuffer buffer, uint8_t* slot) {
     if (late_pages.empty()) return;
     const auto it = late_pages.find(page);
@@ -3387,8 +3808,19 @@ void late_fix_cpu_read(uint32_t page, VkBuffer buffer, uint8_t* slot) {
     LatePage& lp = it->second;
     static uint64_t part_wait_failed = 0;   // (a part waited for past the guard is not waited for again)
     bool fixed = lp.fix_value && lp.fix_value <= mem_completed;   // (the buffer is as the fix left it)
+    static thread_local TestReadNow test_now;   // TEST latediag
+    const test_wait::Purpose test_purpose(3);   // TEST latediag2
+    test_now.on = false;
+    if (test_diag_on()) test_read_pre(test_now, lp, page, slot, fixed);
     if (fixed) st_lfx.rd_fixed++;
-    if (!fixed && lp.fix_value && lp.fix_value < mem_rec_value) vk_timeline_wait(lp.fix_value), fixed = true, st_lfx.rd_earlier_rec++;
+    // TEST readpart_apply.py RX_VK_TEST_FIX_READ_PART: an earlier recording's fix waited for by its part
+    static const bool test_read_part = [] { const char* e = getenv("RX_VK_TEST_FIX_READ_PART"); const bool v = e && *e && *e != '0';
+        if (v) logf("vk: TEST RX_VK_TEST_FIX_READ_PART: a read waits for the fix's part, not its whole recording");
+        return v; }();
+    if (!fixed && lp.fix_value && lp.fix_value < mem_rec_value) {
+        if (test_read_part && lp.fix_part && vk_part_or_next_wait(lp.fix_part, kPartWaitGuard) == 1) fixed = true, st_tl_read_part++;
+        else vk_timeline_wait(lp.fix_value), fixed = true, st_lfx.rd_earlier_rec++, st_tl_read_whole++;
+    }
     if (!fixed && lp.fix_value && lp.fix_part && lp.fix_part != rec_part()) {   // (an earlier part of this recording)
         const int waited = lp.fix_part == part_wait_failed ? 0 : vk_part_wait(lp.fix_part, kPartWaitGuard);
         if (waited > 0) fixed = true, st_lf_part_waits++;
@@ -3416,11 +3848,32 @@ void late_fix_cpu_read(uint32_t page, VkBuffer buffer, uint8_t* slot) {
         guarded_copy(slot, (uint8_t*)host->guest_base() + ((uint64_t)page << kPageShift), 4096);
         flush_mapped(lp.alloc, lp.nbytes);
     }
+    test_read_post(test_now, page, slot);   // TEST latediag
     st_lf_cpu_reads++;
     late_pages.erase(it);
 }
 // (pools_mu held) the stamps given back and the fixes known done, let go
+// TEST lrufix_apply.py RX_VK_TEST_STAMP_IDLE=N: a block no fix needed for N recordings (nor made in them) given back
+int64_t st_tl_idle;
+void stamp_drop_idle() {   // (pools_mu held)
+    static const uint64_t idle = [] { const char* e = getenv("RX_VK_TEST_STAMP_IDLE"); const long long v = e ? atoll(e) : 0;
+        if (v > 0) logf("vk: TEST RX_VK_TEST_STAMP_IDLE=%lld: stamp blocks no fix needed for that many recordings given back", v);
+        return (uint64_t)(v > 0 ? v : 0); }();
+    static uint64_t checked;
+    if (!idle || mem_rec_value < checked + 600) return;
+    checked = mem_rec_value;
+    for (auto it = stamp_blocks.begin(); it != stamp_blocks.end();) {
+        const uint64_t last = std::max(it->second.need, it->second.made);
+        if (last + idle > mem_rec_value) { ++it; continue; }
+        dead_stamps.push_back({it->second.buf, it->second.alloc, mem_rec_value});
+        stamp_bytes -= kStampBlock;
+        if (--stamp_pools[it->second.pool] <= 0) stamp_pools.erase(it->second.pool);
+        it = stamp_blocks.erase(it);
+        st_tl_idle++;
+    }
+}
 void late_fix_reap() {
+    stamp_drop_idle();   // TEST lrufix
     static uint64_t reaps;
     const int mode = wb_cpu_words_fast_mode();
     if (mode == wb_cpu_words_fast::kOn && (reaps + 1) % 64 != 0 && dead_stamps.empty() && mem_completed < late_pages_min_fix) {
@@ -3461,6 +3914,7 @@ void late_fix_reap() {
 // before it, so after the write-backs the fixes wait for; and before this recording's own work
 void late_fix_emit() {
     if (stamp_unfilled.empty() && late_fixes.empty()) return;
+    const test_wait::Purpose test_purpose(5);   // TEST latediag2
     late_built.clear();
     VkCommandBuffer up = upload_command_buffer();   // (its full barrier: after the submissions before, their write-backs)
     for (uint64_t key : stamp_unfilled) {
@@ -3535,6 +3989,14 @@ void late_fix_emit() {
     }
     full_barrier(up);   // (the stamps filled and the capture buffers fixed before anything copies from them)
     static int64_t emits;
+    if ((emits + 1) % 600 == 0) test_read_report();   // TEST latediag
+    if ((emits + 1) % 600 == 0) {   // TEST latewhy
+        logf("vk: TEST late fix reason 3: no shadow %lld, stamp block made now %lld, stamp block refused at the %llu MB cap %lld, "
+             "another pool's or shadow's block %lld; stamp blocks %zu; given back (LRU) %lld, (idle) %lld; reads of an earlier recording's fix: by its part %lld, whole recording %lld", (long long)st_tl_noshadow, (long long)st_tl_made,
+             (unsigned long long)(kStampMax >> 20), (long long)st_tl_capped, (long long)st_tl_repool, stamp_blocks.size(),
+             (long long)st_tl_evicted, (long long)st_tl_idle, (long long)st_tl_read_part, (long long)st_tl_read_whole);
+        st_tl_noshadow = st_tl_made = st_tl_capped = st_tl_repool = st_tl_evicted = st_tl_idle = st_tl_read_part = st_tl_read_whole = 0;
+    }
     if (++emits % 600 == 0) {
         logf("vk: late pages' fix (600 recordings with one): of %lld captures with late pages %lld fixed (%.1f pages, %.1f fixes "
              "a capture), waited as before: %lld no pool, %lld no stamps or shadow yet, %lld stamps too new, %lld "
@@ -3645,6 +4107,18 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
     static thread_local std::vector<uint32_t> deferred;   // (indices into c->pages: late pages left to their reads)
     static thread_local std::vector<uint64_t> deferred_pv;   // (and the write-back each missed)
     deferred.clear(), deferred_pv.clear();
+    test_late_take(*c, value);   // TEST latediag
+    const test_wait::Purpose test_purpose(4);   // TEST latediag2 (the take's own waits are the late pages')
+    test_win.takes++, test_win.late_caps += !c->late.empty(), test_win.late_pages += (int64_t)c->late.size();
+    if (test_late_by_part_on()) {   // TEST latebypart
+        static int64_t takes, late, late_pages;
+        takes++, late += !c->late.empty(), late_pages += (int64_t)c->late.size();
+        if (takes % 3000 == 0)
+            logf("vk: TEST latebypart (so far): %lld takes, %lld with late pages (%lld pages); pages not late because their "
+                 "writer's part was done: %lld at the capture, %lld at the replay; late pages given no repair because it was "
+                 "done by the build: %lld", (long long)takes, (long long)late, (long long)late_pages,
+                 (long long)st_lbp_capture.load(), (long long)st_lbp_replay.load(), (long long)st_lbp_build.load());
+    }
     if (c->late_value && c->map) {   // (the pages a submission still on the GPU writes back: see capture_make)
       if (!(fixed = late_fix_take(*c))) {
         uint64_t wait = c->late_value;
@@ -3900,11 +4374,21 @@ void capture_late_at_replay(Capture& c) {
     c.late_new.clear();
     if (!late_at_replay_on() || !mirror_on() || c.pages.empty() || !c.map) return;
     uint64_t newest = 0;
+    static thread_local std::vector<std::pair<uint64_t, uint64_t>> test_parts;   // TEST latediag2
+    uint64_t test_reached_now = 0;
+    if (c.test_done_part) test_parts_snapshot(test_parts, &test_reached_now);
     {
         std::lock_guard lk(wb_pages_mu);
         if (wb_pages.empty()) return;
         newest = late_replay::complete(c.pages, c.late_done, c.late, c.late_pv, c.late_new, c.sidx,
-                                       [](uint32_t pg) { return wb_pages.get(pg); },
+                                       [&c](uint32_t pg) {   // TEST latebypart: a part done at the capture is in its copy
+                                           const uint64_t pv = wb_pages.get(pg);
+                                           if (pv > c.late_done && c.test_done_part) {
+                                               const uint64_t pp = wb_parts.get(pg);
+                                               if (test_part_done(test_parts, c.test_done_seq, pp) && wb_direct.get(pg) <= c.late_done) { st_lbp_replay++; return c.late_done; }
+                                           }
+                                           return pv;
+                                       },
                                        [in_place = late_at_replay_in_place()](uint32_t pg) { return in_place ? 0 : wb_direct.get(pg); });
     }
     if (newest > c.late_value) c.late_value = newest;

@@ -39,6 +39,55 @@ struct GprofGlue {
 #define MKWVK_CMD0(...) MKWVK_CMD0_(__VA_ARGS__, 0)
 #define MKWVK_GLUE(name, ...) ::mkwvk::GprofGlue(MKWVK_CMD0(__VA_ARGS__), name)
 
+// ---- TEST latediag2_apply.py: every wait on a fence or a timeline, by its site, the thread's role and what it is for ----
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+namespace mkwvk::test_wait {
+enum { kRoles = 3, kPurposes = 8 };   // (roles: 0 another thread, 1 the render thread, 2 the frame limiter's thread)
+struct Site {
+    const char* file;
+    int line, timeline;
+    std::atomic<int64_t> ns[kRoles][kPurposes]{}, n[kRoles][kPurposes]{};
+    Site* next = nullptr;
+    Site(const char* f, int l, int t);
+};
+inline std::atomic<Site*> sites{nullptr};
+inline thread_local int role = 0, purpose = 0;
+inline Site::Site(const char* f, int l, int t) : file(f), line(l), timeline(t) {
+    next = sites.load();
+    while (!sites.compare_exchange_weak(next, this)) {}
+}
+inline int64_t now() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+struct Scope {
+    Site& s;
+    int64_t t0;
+    explicit Scope(Site& site) : s(site), t0(now()) {}
+    ~Scope() { s.ns[role][purpose].fetch_add(now() - t0, std::memory_order_relaxed), s.n[role][purpose].fetch_add(1, std::memory_order_relaxed); }
+};
+/// What the waits made inside it are for (the outermost one counts): 1 the limiter by its part, 2 the game's own fence wait,
+/// 3 a read of a page under repair, 4 a capture's late pages at its take, 5 a repair that could not be recorded, 6 the present,
+/// 7 the game's read of a GPU result (a readback)
+struct Purpose {
+    int saved;
+    explicit Purpose(int p) : saved(purpose) { if (!purpose) purpose = p; }
+    ~Purpose() { purpose = saved; }
+};
+// TEST latediag3_apply.py: a frame with the gameplay upscale (set where it is drawn, taken at the present); the frame trace's
+// main columns summed for the window; the time in ending the part before the upscale
+inline std::atomic<int> upscale_seen{0};
+inline std::atomic<int> row_override{-1};   // TEST latediag4: the automatic states' Skip Upscaler Wait (-1: the menu's row)
+inline std::atomic<int64_t> split_ns{0};
+enum { kFrameCols = 23 };
+inline std::atomic<int64_t> frame_us[kFrameCols], frame_n{0};   // (microseconds, summed)
+inline std::atomic<int> frame_ms_at{0};
+inline float frame_ms[600];
+inline void frame_cols(const double* v) {
+    for (int i = 0; i < kFrameCols; i++) frame_us[i].fetch_add((int64_t)(v[i] * 1000.0), std::memory_order_relaxed);
+    frame_ms[frame_ms_at.fetch_add(1, std::memory_order_relaxed) % 600] = (float)v[0];
+    frame_n.fetch_add(1, std::memory_order_relaxed);
+}
+}   // namespace mkwvk::test_wait
 #define vkCmdPipelineBarrier2(...) (::mkwvk::note_work(), MKWVK_GLUE("vkCmdPipelineBarrier2", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdPipelineBarrier2(__VA_ARGS__))
 #define vkCmdBeginRendering(...) (::mkwvk::note_work(), MKWVK_GLUE("vkCmdBeginRendering", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdBeginRendering(__VA_ARGS__))
 #define vkCmdEndRendering(...) (::mkwvk::note_work(), MKWVK_GLUE("vkCmdEndRendering", __VA_ARGS__), ::mkwvk::rec::rx_vkCmdEndRendering(__VA_ARGS__))
@@ -135,9 +184,9 @@ inline void call_count(int k) {
 #define vkQueuePresentKHR(...) (::mkwvk::rec::boundary(::mkwvk::rec::B_vkQueuePresentKHR), ::vkx::vkQueuePresentKHR(__VA_ARGS__))
 #define vkAcquireNextImageKHR(...) (::mkwvk::rec::boundary(::mkwvk::rec::B_vkAcquireNextImageKHR), ::vkx::vkAcquireNextImageKHR(__VA_ARGS__))
 #define vkDeviceWaitIdle(...) (::mkwvk::rec::boundary(::mkwvk::rec::B_vkDeviceWaitIdle), ::mkwvk::gpu_wait_stats::idle(::vkx::vkDeviceWaitIdle, __VA_ARGS__))
-#define vkWaitForFences(...) (::mkwvk::rec::boundary(::mkwvk::rec::B_vkWaitForFences), ::mkwvk::gpu_wait_stats::fences(::vkx::vkWaitForFences, __VA_ARGS__))
+#define vkWaitForFences(...) ([&] { static ::mkwvk::test_wait::Site test_site{__FILE__, __LINE__, 0}; const ::mkwvk::test_wait::Scope test_scope(test_site); return (::mkwvk::rec::boundary(::mkwvk::rec::B_vkWaitForFences), ::mkwvk::gpu_wait_stats::fences(::vkx::vkWaitForFences, __VA_ARGS__)); }())   // TEST latediag2
 #define vkResetFences(...) (::mkwvk::rec::boundary(::mkwvk::rec::B_vkResetFences), ::vkx::vkResetFences(__VA_ARGS__))
-#define vkWaitSemaphores(...) (::mkwvk::rec::boundary(::mkwvk::rec::B_vkWaitSemaphores), ::mkwvk::gpu_wait_stats::timeline(::vkx::vkWaitSemaphores, __VA_ARGS__))
+#define vkWaitSemaphores(...) ([&] { static ::mkwvk::test_wait::Site test_site{__FILE__, __LINE__, 1}; const ::mkwvk::test_wait::Scope test_scope(test_site); return (::mkwvk::rec::boundary(::mkwvk::rec::B_vkWaitSemaphores), ::mkwvk::gpu_wait_stats::timeline(::vkx::vkWaitSemaphores, __VA_ARGS__)); }())   // TEST latediag2
 #define vkGetSemaphoreCounterValue(...) (::mkwvk::rec::boundary(::mkwvk::rec::B_vkGetSemaphoreCounterValue), ::vkx::vkGetSemaphoreCounterValue(__VA_ARGS__))
 #define vkGetQueryPoolResults(...) (::mkwvk::rec::boundary(::mkwvk::rec::B_vkGetQueryPoolResults), ::mkwvk::gpu_wait_stats::queries(::vkx::vkGetQueryPoolResults, VK_QUERY_RESULT_WAIT_BIT, __VA_ARGS__))
 #define vkResetQueryPool(...) (::mkwvk::rec::boundary(::mkwvk::rec::B_vkResetQueryPool), ::vkx::vkResetQueryPool(__VA_ARGS__))

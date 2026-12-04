@@ -109,7 +109,8 @@ int main(void) {
     hos_posix_window[0] = 1; gm_focus_changed(1); CHECK(!shown()); /* pad-hidden stays hidden */
     hos_posix_window[0] = 0; CHECK(shown());
     hos_posix_window[0] = 1; CHECK(!shown());       /* hidden by the pads, away and back: still hidden */
-    gm_mouse_used(); mouse_capture(1); CHECK(mouse_captured);
+    esc_had_capture = 1;
+    gm_mouse_used(); mouse_capture(1); CHECK(mouse_captured && !esc_had_capture);   /* (captured again: Esc's note is spent) */
     now_ns += 3000000000LL; CHECK(shown());         /* the captured mouse is the camera's (the relative mode hides it) */
     mouse_capture(0); CHECK(shown());               /* let go past the delay: shown, the delay starts now */
     now_ns += 1000000000LL; CHECK(shown());
@@ -123,7 +124,9 @@ int main(void) {
 
 
 def case(label):
-    return between(DISPLAY, f"case {label}:", "\n                case ", where="host/posix/display_sdl.c")
+    # (the game window's loop: the pop-out windows' events have cases of their own, popout_event)
+    loop = block(DISPLAY, "void hos_display_loop(void) {", where="host/posix/display_sdl.c")
+    return between(loop, f"case {label}:", "\n                case ", where="host/posix/display_sdl.c hos_display_loop")
 
 
 class CursorHiddenLinuxTests(unittest.TestCase):

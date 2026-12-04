@@ -87,7 +87,7 @@ the player installs, or copies in, passing for one of Longshot's own.
 | `mods.control` | Can restart your other mods and switch them on and off | `restart()`, `setEnabled()`, `reload()` of `longshot/mods` |
 | `ipc` | Can talk to other programs on this PC through the local sockets or pipes it names | [`longshot/ipc`](ipc.md)'s `connect()`, to the endpoints its manifest's `"ipc"` declares |
 | `settings.host` | Can change every setting of the Insert menu | every member of `longshot/settings-host` (the menu, `system/menu`) |
-| `mods.host` | Can switch your mods on and off, change their settings and permissions, and restart the game | every member of `longshot/mods-host` (the Mods tab, `system/mods-tab`) |
+| `mods.host` | Can switch your mods on and off, change their settings and permissions, and restart the game | every member of `longshot/mods-host` (the Mods tab, `system/mods-tab`; the menu, `system/menu`, whose search reads `tab()` and its events and makes no edit) |
 
 They are in the [permission table](permissions.md), marked *system mods only*. A system mod is never asked about them:
 it holds what its manifest lists. The game checks each call: `api::services::net` for `ipc`, and the inspector's
@@ -139,7 +139,7 @@ and played are required:
 
 | Required | Why: what breaks without it |
 |---|---|
-| `system/graphics`, `system/audio`, `system/controls`, `system/interface`, `system/gameplay`, `system/developer` | each declares one of the menu's settings areas, the engine's own settings the renderer and host read from it (`api::settings::AREA_MODS`): without it those settings have no rows and no declared values |
+| `system/graphics`, `system/fog`, `system/audio`, `system/controls`, `system/interface`, `system/gameplay`, `system/developer` | each declares one of the menu's settings areas, the engine's own settings the renderer and host read from it (`api::settings::AREA_MODS`): without it those settings have no rows and no declared values |
 | `system/prompts` | the button prompts' textures the host builds for the player's controller: it alone writes them where the game keeps them while it runs, so without it the prompts show the wrong buttons |
 | `system/reshade-presets` | holds Longshot's own [ReShade presets](reshade.md), which players' saved choices name |
 | `system/menu` | the Insert menu itself: without it there is no menu, so no way back to switch anything on again in the game |

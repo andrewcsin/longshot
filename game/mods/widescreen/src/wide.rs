@@ -981,6 +981,12 @@ pub fn is_gameplay_hud_screen(vtable: u64) -> bool {
     layout::GAMEPLAY_HUD_VTABLES.contains(&vtable)
 }
 
+/// Whether `screen` is UIMapMenuScreen, which runs both maps.
+#[must_use]
+pub fn is_map_screen(screen: u64) -> bool {
+    mem::read::<u64>(screen, 0) == Some(layout::MAP_SCREEN_VTABLE)
+}
+
 /// Whether UIMapMenuScreen draws the minimap now (its IsMiniMap byte is 1).
 #[must_use]
 pub fn is_minimap(screen: u64) -> bool {

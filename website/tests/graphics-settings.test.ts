@@ -170,7 +170,7 @@ test('missing tables, incomplete cells, added/removed/reordered rows stop public
 
 test('ReShade actions and user selector are accounted for', () => {
   const settings = readGraphicsSettings(page, menu).flatMap(group => group.settings);
-  for (const name of ['Compare ReShade Preset', 'User preset file', 'Rescan ReShade presets'])
+  for (const name of ['User preset file', 'Rescan ReShade presets'])
     assert(settings.some(setting => setting.name === name));
   assert.throws(() => readGraphicsSettings(page.replaceAll('with User selected', 'when selected'), menu), /no condition for User preset file/);
 });
@@ -179,6 +179,16 @@ test('the Simulated turf link, the menu\'s own, has its card in the Detail secti
   const groups = readGraphicsSettings(page, menu);
   const setting = groups.find(group => group.name === 'Detail').settings.find(setting => setting.name === 'Simulated turf');
   assert.equal(setting.id, 'setting-simulated-turf');
+});
+
+test('the Volumetric Fog link follows Simulated turf in Graphics Detail', () => {
+  const rows = readMenuRows(menu);
+  const turf = rows.findIndex(row => row.key === 'sim_turf_settings');
+  assert(turf >= 0);
+  const link = rows[turf + 1];
+  assert.deepEqual([link.key, link.tab, link.section, link.name, link.link],
+    ['fog_settings', 'Graphics', 'graphics_detail', 'Volumetric Fog', true]);
+  assert.match(page, /^\| \| Volumetric Fog \| Opens volumetric-fog presets:.+Fully clear; Custom\./m);
 });
 
 test('DLSS FG through names both of its files and Frame generation as its conditions', () => {

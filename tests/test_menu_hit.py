@@ -1,9 +1,7 @@
-"""The Insert menu's mouse: the hit-test (gpu/vk/vk_menu_hit.h) compiled and run against positions over the controls as drawn
-(tests/test_menu_hit.cpp: the ReShade comparison's bar, the restart question), and the sources checked for the rest of
-the path: the window lets the mouse go while the menu is open and takes it back after (WM_APP + 8, host/display.c and
-host/posix/display_sdl.c), the free mouse reaches the menu (MkwVkHost.pointer, host/rx_backend.c), and the menu records each
-control it draws and tests the mouse against that record, so its picture and its hit-test cannot drift apart (the menu's
-rows are the menu system mod's now, through the mods' UI, which records its controls the same way).
+"""The Insert menu's mouse: the cursor's way into the menu's column (gpu/vk/vk_menu_hit.h) compiled and run
+(tests/test_menu_hit.cpp), and the sources checked for the rest of the path: the window lets the mouse go while the menu is
+open and takes it back after (WM_APP + 8, host/display.c and host/posix/display_sdl.c), and the free mouse reaches the menu
+(MkwVkHost.pointer, host/rx_backend.c); the menu's rows are the menu system mod's now, hit-tested by the mods' UI.
 
     python -I -B tests/test_menu_hit.py [--cxx g++]
 """
@@ -40,7 +38,8 @@ def sources():
         if "WM_APP + 8" not in src or "captured_before_menu" not in src:
             raise SystemExit(name + ": the menu does not release the mouse and give the capture back")
     # (a click with the menu open is the menu's: it never captures the mouse for the game)
-    down = sdl[sdl.index("case HOS_SDL_EV_MOUSE_DOWN:"):]
+    loop = sdl[sdl.index("void hos_display_loop(void) {"):]   # (the game window's events, not a pop-out window's)
+    down = loop[loop.index("case HOS_SDL_EV_MOUSE_DOWN:"):]
     down = down[:down.index("break;")]
     if "if (menu_open)" not in down or "else if (renderer && !mouse_captured) mouse_capture(1);" not in down:
         raise SystemExit("display_sdl.c: a click with the menu open captures the mouse")

@@ -170,6 +170,9 @@ fn payload(p: &Payload) -> Value {
         Payload::Range(f, l) => {
             Value::Record(vec![("first".into(), Value::Int(i64::from(*f))), ("last".into(), Value::Int(i64::from(*l)))])
         }
+        Payload::Places(f, t) => {
+            Value::Record(vec![("from".into(), Value::Int(i64::from(*f))), ("to".into(), Value::Int(i64::from(*t)))])
+        }
     }
 }
 
@@ -462,6 +465,8 @@ impl Services {
             _ => None,
         };
         let m = g.measurer.get_or_insert_with(game_ui::text::Measurer::new);
+        // (in the menu's language, as the UI thread draws it: which font a Han letter takes)
+        m.fonts().set_language(&crate::services::i18n::menu_lang());
         let (w, h) = m.measure(text, &ts, width);
         Ok((f64::from(w), f64::from(h)))
     }

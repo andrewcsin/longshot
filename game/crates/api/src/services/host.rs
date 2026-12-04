@@ -760,7 +760,7 @@ pub trait ModsTabHost: Send + Sync {
     fn builder(&self) -> bool;
     /// The Safe start: 0 none, 1 set for the game (`HOS_NO_MODS`), 2 the builder's for this start.
     fn safe_start(&self) -> u8;
-    /// The sandbox off or partial, in words (empty: the game is confined whole), for the tab's first line.
+    /// A partial sandbox, in words (empty: confined whole, or off), for the tab's first line.
     fn sandbox(&self) -> String {
         String::new()
     }
@@ -859,6 +859,14 @@ pub trait SettingsAtStart: Send + Sync {
     /// rows it changed that take a restart count as the player's Later ([`super::menu_flow::MenuFlow::auto_set`]).
     fn auto_count(&self) -> u32 {
         0
+    }
+    /// Whether there is a loaded map whose local fog profile the player can edit.
+    fn fog_area_loaded(&self) -> bool {
+        false
+    }
+    /// A fog layer's Reset pressed. True if this is a fog reset button the game owns.
+    fn reset_fog_layer(&self, _key: &str) -> bool {
+        false
     }
 }
 

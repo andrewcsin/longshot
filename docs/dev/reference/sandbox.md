@@ -438,7 +438,7 @@ the builder then trusts: each op holds what it is given to its own rule.
   builder, else beside the game's program; Linux `libSDL3.so.0` the same, else the system's; only SDL's gamepads,
   joysticks and their events, no video), and serves the game one session of up to eight gamepads on the pads connection
   (type 12; the game's client `game/crates/longshot-game/src/builder_link/pads.rs`, which `host/hos_sdl.c`'s pad calls
-  go to through `game_builder_pad*`): their buttons, six axes, motion readings and
+  go to through `game_builder_pad*`): their buttons, six axes, battery level, touchpad finger, motion readings and
   bounded names and kinds each poll, and the commands to turn the accelerometer and gyroscope on or off and run the
   ordinary motors (16-bit levels, at most one second). A pad's other outputs are messages of their own (type 16,
   `build_core::pads::Out`: a version, the pad, an op, three numbers, at most 398 bytes), each refused whole unless its
@@ -793,9 +793,10 @@ RomFS folder or an image from elsewhere, the `.nup` when no handle carries it), 
 refused it ends at once (exit 72, the path on its error output), and the start with it: it is never started again
 unconfined (move the game to an NTFS drive, or leave `HOS_SANDBOX` unset).
 
-**The Mods tab says when the sandbox is off or partial**, on its first line, in the log's words
-(`hos_sandbox_note`, `game_set_sandbox_note`, the tab's `sandbox`): off (the default), not confined and why
-(its script mods held), or files on a drive with no permissions left unprotected. Nothing when the game is confined whole.
+**The Mods tab says when a sandbox asked for is partial**, on its first line, in the log's words
+(`hos_sandbox_note`, `game_set_sandbox_note`, the tab's `sandbox`): not confined and why (its script mods held), or files
+on a drive with no permissions left unprotected. Nothing when the game is confined whole, or when the sandbox is off (the
+default: the log's `sandbox: off` line says so).
 
 **A headset is not given on Windows yet.** The OpenXR loader (`openxr_loader.dll`, shipped beside the game) and a runtime
 installed in Program Files are readable, and the active runtime is named under `HKLM`. But a runtime in a Steam library

@@ -545,6 +545,8 @@ typedef struct GameTextureReplacement {
     const char *name;
     // The mod.
     const char *mod_id;
+    // The replacement's id, for [`game_texture_replacement_image`]: one for these bytes and this image.
+    uint32_t id;
 } GameTextureReplacement;
 
 // `GameWorldDraw` of `game.h`.
@@ -902,6 +904,7 @@ int game_builder_pad_rumble_triggers(void *pad, uint16_t left, uint16_t right, u
 // game/game.h `game_builder_pad_hid_write`: one output report to the pad's HID device, written by the builder off
 // its connection's thread: `size` when queued and the pad's writes before it went through, -1 when one of them
 // failed (a failure is heard of one write late), the queue was full, or the report is not one the pad takes.
+// 0 for a Switch pad's rumble (0x10) not taken because its last write is under way.
 //
 // # Safety
 // `data` holds `size` bytes, or is null.
@@ -942,6 +945,12 @@ uint64_t game_builder_pad_steam_handle(void *pad);
 
 // game/game.h `game_builder_pad_wireless`.
 int game_builder_pad_wireless(void *pad);
+
+// game/game.h `game_builder_pad_battery`: the percent while the pad runs on its battery, else -1.
+int game_builder_pad_battery(void *pad);
+
+// game/game.h `game_builder_pad_touch`: the first finger across the touchpad, 0 to 1000, or -1.
+int game_builder_pad_touch(void *pad);
 
 // game/game.h `game_builder_deck_imu`: the Steam Deck's own sensors wanted from the next poll on (`want`: no pad
 // with sensors of its own and Motion controls on; 0 stops the builder's reader, its setting put back), and the last
@@ -1036,6 +1045,10 @@ char *game_control_mods(const char *request_json);
 // `lang` and `english` are null or NUL-ended strings.
 const char *game_engine_text(const char *lang, const char *english);
 
+// Take one pending fog palette address. Zero means the queue is empty. UINT64_MAX means a burst filled the queue
+// and the renderer should perform one bounded discovery pass.
+uint64_t game_fog_palette_next(void);
+
 // What the host's language is for `code`, a language none of the game's: 1 when a loading mod adds it, with the
 // game's language it is played in written to `out`; 2 when none does but its code's first parts are one of the
 // game's (`en-US-x-retold`: `en-US`), that one in `out`; 0 neither (nothing written).
@@ -1056,8 +1069,8 @@ void game_set_confined(int on);
 // `why` is NULL or a NUL-terminated string readable for the call.
 void game_set_held_why(const char *why);
 
-// The sandbox off or partial, from the host's sandbox (`hos_sandbox_note`): copied, at most 1 KB; NULL or "" when it
-// confined the game whole. Any thread.
+// A partial sandbox, from the host's sandbox (`hos_sandbox_note`): copied, at most 1 KB; NULL or "" when it confined the
+// game whole, or is off. Any thread.
 //
 // # Safety
 // `note` is NULL or a NUL-terminated string readable for the call.
@@ -1108,11 +1121,15 @@ uint64_t game_clock_read_lr(void);
 // (`host/nn_vi.c`'s `fps_refresh`) counts a movie as playing for a quarter second after it. Any thread.
 int64_t game_movie_seen_ns(void);
 
+// The fast-forward multiplier the host wants this frame, in percent: 100 when the Fast-forward trigger is off or not
+// held, else the Fast-forward speed setting (150 to 400). The host calls it once per present, just before
+// `game_presented`, so the real-time step that frame reads the new speed (`game_core::video::set_fast_forward_percent`).
+// The present's thread.
+void game_set_fast_forward(int32_t percent);
+
 // The game presented a frame, at `now_ns` on the host's clock, the host pacing at `cap` frames a second (after its
 // own `fps_refresh`): the real-time step's game part (`realtime_step`: the Camera and Game speed rows read, the
 // limiter, the engine's rate and the frame's seconds). The present's thread.
-void game_set_fast_forward(int32_t percent);
-
 void game_presented(int64_t now_ns, uint32_t cap);
 
 // A setting's value now by its old number (`HOS_OPT_*`), for an input movie's recording of it: 1 with `*value`, 0 no
@@ -1561,23 +1578,52 @@ void hos_wide_ui_tick(struct GameWideSides *out);
 // widescreen mod is off.
 void hos_gameplay_hud_toggle(void);
 
-// Replacement `i`: 1 with it in `*out` (its strings live as long as the process), 0 past the last. Any thread.
+// 0 while no pack has replaced a texture in this run, else a number that changes when the replacements do. Any thread.
+uint64_t game_texture_replacements_generation(void);
+
+// The `i`th replacement on now: 1 with it in `*out` (its strings live as long as the process), 0 past the last.
+// Any thread.
 //
 // # Safety
 //
 // `out` must be null or writable for one `GameTextureReplacement`.
 int game_texture_replacement(int i, struct GameTextureReplacement *out);
 
-// Replacement `i`'s image decoded to RGBA8 (`*w` x `*h`, at most `max_side` a side; 0: the most), given back with
+// The image of the replacement with `id` decoded to RGBA8 (`*w` x `*h`, at most `max_side` a side; 0: the most), given back with
 // `game_texture_replacement_free`; null when it cannot be read (the log says why). Any thread.
 //
 // # Safety
 //
 // `w` and `h` must be null or writable.
-void *game_texture_replacement_image(int i, uint32_t max_side, uint32_t *w, uint32_t *h);
+void *game_texture_replacement_image(uint32_t id,
+                                     uint32_t max_side,
+                                     uint32_t *w,
+                                     uint32_t *h);
 
 // An image `game_texture_replacement_image` gave, given back. Any thread.
 void game_texture_replacement_free(void *pixels);
+
+// `game_hookshot_input(buttons, pull, deep_fire, cancel, blocked)`: the controller word the game is given, with the
+// Hookshot's "squeeze to fire" and "let go to cancel" applied while it is on ZR. `pull` is R2's, 0 to 1000;
+// `blocked` (the Insert menu, the game's input held) leaves the word alone and forgets what was under way.
+uint64_t game_hookshot_input(uint64_t buttons, int pull, int deep_fire, int cancel, int blocked);
+
+// `game_pad_light(rgb)`: 0 when Link's life is not known, else 1 with the light bar's colour in `rgb`'s three bytes.
+//
+// # Safety
+// `rgb` is null or three bytes, writable.
+int game_pad_light(uint8_t *rgb);
+
+// `game_trigger_state(item, ammo, hits)`: 0 when both triggers are to be let go (no Link in play: a load, the title screen;
+// the pause menu or a panel page; or a wait for the ocarina's notes); else 1, with RenHDrum's `RENHDRUM_ITEM_*` of what Link holds on ZR in
+// `item` and its ammunition in `ammo` (-1: it has none, or it was not read). `hits` is set, when 1, to how many times
+// Link has been hit in play so far. Any thread.
+//
+// # Safety
+// `item`, `ammo` and `hits` are each null or writable.
+int game_trigger_state(int *item,
+                       int *ammo,
+                       int *hits);
 
 // One present: its input handed to the UI thread and the newest frame given back (the renderer's until its next
 // call), and what the UI asks of the renderer in `out`. Null while UI is off or before its first frame.

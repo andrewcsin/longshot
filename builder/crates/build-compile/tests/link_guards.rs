@@ -218,11 +218,18 @@ fn the_render_process_library_s_symbols() {
     let build = |out: &str, extra: &[&str]| {
         let so = dir.join(out);
         let ok = std::process::Command::new("cc")
-            .args(["-std=gnu11", "-O2", "-D_GNU_SOURCE", "-fPIC", "-shared", "-fvisibility=hidden", "-o"])
+            .args(["-std=gnu11", "-O2", "-D_GNU_SOURCE", "-fPIC", "-shared", "-fvisibility=hidden", "-mcx16"])
+            .args(build_compile::RENDER_PROCESS_FLAGS)
+            .args(build_compile::render_process_includes(&root, &root.join("builder/rt")).map(|i| {
+                let mut f = std::ffi::OsString::from("-I");
+                f.push(i);
+                f
+            }))
+            .arg("-o")
             .arg(&so)
             .args(build_compile::RENDER_PROCESS_SOURCES.map(|s| root.join(s)))
             .args(extra)
-            .args(["-ldl", "-pthread"])
+            .args(["-Wl,--gc-sections", "-ldl", "-pthread", "-lm"])
             .status()
             .is_ok_and(|s| s.success());
         ok.then(|| std::fs::read(so).unwrap())
@@ -239,7 +246,8 @@ fn the_render_process_library_s_symbols() {
     let loose = dir.join("loose.c");
     std::fs::write(
         &loose,
-        "extern int nowhere(void); __attribute__((visibility(\"hidden\"))) int f(void) { return nowhere(); }\n",
+        // (run at its load: kept by the link's --gc-sections, as anything the library's code reaches is)
+        "extern int nowhere(void); __attribute__((constructor)) static void f(void) { nowhere(); }\n",
     )
     .unwrap();
     let bad = build("loose.so", &[loose.to_str().unwrap()]).unwrap();

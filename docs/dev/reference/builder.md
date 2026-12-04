@@ -612,8 +612,10 @@ renderer's end (its `fatal` notice, a crash, an exit) marks it gone in the contr
 stderr is the builder's, so its lines go into `longshot_log.txt`. `longshot_render` has the game's crash handler half
 (`host/hos_crash_record.c`): a crash fills its own block, the builder reads it while it stops, and the record says
 `process: renderer` (the crash window: the renderer crashed). The library is built with the renderer
-(`build_compile::link_render_process`, Linux: `rp_main.c` and the crash record's two files in one command, every
-build), its exports held to `longshot_render_main` and its imports to resolved ones. Its self-test takes the device the
+(`build_compile::link_render_process`, Linux: `rp_main.c`, the stub, the window's module (`rp_window.c` with
+`host/posix/display_sdl.c`, `hos_sdl.c`, `fullscreen_monitor.c`, `text_queue.c` and its own `win32_posix.c`) and the
+crash record's two files in one command, every build), its exports held to `longshot_render_main` and its imports to
+resolved ones (its unused functions dropped at the link: the pads' half of `hos_sdl.c` names the game's). Its self-test takes the device the
 renderer takes (`RX_VK_DEVICE`, else the best scored; not yet the menu's row), and `start`'s `cpus` is the CPUs the
 builder may run on, which the game inherits (the game picks its reserved core among them itself). Tests: `cargo test -p synthetic-game --test
 render_process` (the stand-ins, every death; `-- --ignored` runs the import self-test on this PC's GPU).

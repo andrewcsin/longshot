@@ -140,6 +140,13 @@ static int hos_sandbox_start(int, char**) {   // (host/sandbox_linux.c: confined
 
 #include "../host/prepare_args.h"   // (hos_settings_arg: the game's --set and --settings, skipped)
 
+/* (host/posix/display_split.h: the renderer's own process has the window; no split in this fixture) */
+static inline int split_open(void) { return 0; }
+static inline int split_display_init(void) { return 0; }
+static int split_window;
+static inline void split_start(void) {}
+static void *split_in;
+static inline void split_tick(int) {}
 #include "display_startup_actual.inc"
 
 static void headless_setting(const char* value) {

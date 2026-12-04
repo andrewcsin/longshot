@@ -1203,11 +1203,18 @@ static void publish(void) {
     if (rp_r_vk->nvn_replayed) atomic_max(&r_state->replayed, rp_r_vk->nvn_replayed());
 }
 
+/* (phase 4: the window is this process's, gpu/proc/rp_window.c; weak, for a stub built without it) */
+void *rp_window_hwnd(void) __attribute__((weak));
+void rp_window_started(int ok, const MkwVkRenderer *vk) __attribute__((weak));
+void rp_window_host(MkwVkHost *h) __attribute__((weak));
+
 /* the real renderer's table, its start wrapped to say when the counters may be published */
 static MkwVkRenderer r_vk_copy;
 static int (*r_real_start)(void *hwnd);
 static int start_then_publish(void *hwnd) {
+    if (rp_window_hwnd) hwnd = rp_window_hwnd();   /* (this process's window, made now; NULL: none, headless) */
     const int ok = r_real_start ? r_real_start(hwnd) : 0;
+    if (rp_window_started) rp_window_started(ok, &r_vk_copy);
     if (ok) __atomic_store_n(&r_started, 1, __ATOMIC_RELEASE);
     else rpx_say("the renderer did not start%s%s", "", "");
     return ok;
@@ -1229,6 +1236,7 @@ static int dec_init(void *user, rp_rd *in, rp_wr *out, int run) {
     rp_shared_mem.guest_hi = w[INIT_GUEST] + w[INIT_GUEST_SIZE];
     rp_shared_mem.arena = 1;
     rp_gen_render_host(&r_host);
+    if (rp_window_host) rp_window_host(&r_host);   /* (the window's input answered by the window here: phase 4) */
     const MkwVkRenderer *vk = r_start->init ? r_start->init(&r_host) : NULL;
     if (vk && vk->version != MKWVK_API_VERSION) vk = NULL;
     if (vk) {

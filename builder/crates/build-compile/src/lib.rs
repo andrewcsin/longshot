@@ -1475,9 +1475,37 @@ fn link_renderer(
 /// (build_core::render_proc loads it when `LONGSHOT_RENDER_PROCESS` asks). Its exports are held to
 /// `longshot_render_main` alone, and no import of it may be unresolved (a symbol no library names).
 pub const RENDER_PROCESS_LIB: &str = "longshot_render.so";
-/// Its sources, one command (`rp_stub.c` includes the transport's and the marshalling's C whole).
-pub const RENDER_PROCESS_SOURCES: [&str; 4] =
-    ["gpu/proc/rp_main.c", "gpu/proc/rp_stub.c", "host/hos_crash_record.c", "host/hos_report_run.c"];
+/// Its sources, one command (`rp_stub.c` includes the transport's and the marshalling's C whole). The window's module
+/// with them (the render-process plan's phase 4): `rp_window.c` includes `host/posix/display_sdl.c` whole, beside SDL's
+/// calls, the monitors, the text queue and its own copy of the Win32 calls on POSIX.
+pub const RENDER_PROCESS_SOURCES: [&str; 9] = [
+    "gpu/proc/rp_main.c",
+    "gpu/proc/rp_stub.c",
+    "host/hos_crash_record.c",
+    "host/hos_report_run.c",
+    "gpu/proc/rp_window.c",
+    "host/hos_sdl.c",
+    "host/fullscreen_monitor.c",
+    "host/text_queue.c",
+    "host/posix/win32_posix.c",
+];
+/// Its compile's flags besides the common ones: the window's module is the host's C built for this process
+/// (`LONGSHOT_RENDER_PROCESS`; `HOS_POSIX_RENDERER`, the Win32 calls' copy that reaches no executable by name), its
+/// unused functions dropped at the link (the pads' half of `hos_sdl.c` names the game's), `floor` from libm.
+pub const RENDER_PROCESS_FLAGS: [&str; 6] = [
+    "-DLONGSHOT_RENDER_PROCESS",
+    "-DHOS_POSIX_RENDERER",
+    "-DA64_RUNTIME",
+    "-ffunction-sections",
+    "-fdata-sections",
+    "-Wno-everything",
+];
+/// Its include folders: `host/posix` (its `windows.h`), `host/`, and the lift's runtime headers `rt` (`a64.h`, which
+/// `host/hos.h` includes).
+#[must_use]
+pub fn render_process_includes(root: &Path, rt: &Path) -> [PathBuf; 3] {
+    [root.join("host/posix"), root.join("host"), rt.to_path_buf()]
+}
 
 fn link_render_process(
     r: &Reporter,
@@ -1509,11 +1537,16 @@ fn link_render_process(
         .map(String::from),
     );
     cmd.push(format!("-I{}", vkh.join("include").display()));
+    cmd.extend(RENDER_PROCESS_FLAGS.map(String::from));
+    cmd.push("-mcx16".into()); // (as the host's: a64.h's 16-byte atomics)
+    for inc in render_process_includes(&l.root, &l.rt) {
+        cmd.push(format!("-I{}", inc.display()));
+    }
     cmd.extend(["-o".into(), dst.display().to_string()]);
     for src in RENDER_PROCESS_SOURCES {
         cmd.push(l.root.join(src).display().to_string());
     }
-    cmd.extend(["-Wl,--gc-sections", "-ldl", "-pthread"].map(String::from));
+    cmd.extend(["-Wl,--gc-sections", "-ldl", "-pthread", "-lm"].map(String::from));
     // (built every time, about a second: its headers, gpu/proc's and host/'s, are not in the link's key)
     let _ = std::fs::remove_file(format!("{}.linkkey", dst.display()));
     let t = Instant::now();

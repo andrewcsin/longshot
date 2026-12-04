@@ -79,8 +79,12 @@ pub mod layout {
     pub const STATE_PAGES: u64 = 16;
     /// RP_MARKS
     pub const MARKS: u64 = 15360;
+    /// RP_INPUT_PAGES: the window's input, the renderer's for the game (gpu/proc/rp_input.h)
+    pub const INPUT_PAGES: u64 = 16;
+    /// RP_INPUT_OFF
+    pub const INPUT_OFF: u64 = STATE_OFF + STATE_PAGES * PAGE;
     /// RP_SLOTS_OFF
-    pub const SLOTS_OFF: u64 = STATE_OFF + STATE_PAGES * PAGE;
+    pub const SLOTS_OFF: u64 = INPUT_OFF + INPUT_PAGES * PAGE;
     /// RP_PAYLOAD_OFF
     pub const PAYLOAD_OFF: u64 = SLOTS_OFF + SLOTS * SLOT_SIZE;
     /// RP_QMARK_BYTES: one of invalidate_quick's marks' copies, a bit a page below 512 GB
@@ -101,7 +105,7 @@ pub mod layout {
     /// rp_shared.h `rp_layout_hash`: FNV-1a over the layout's numbers, each as 8 little-endian bytes.
     #[must_use]
     pub fn hash() -> u64 {
-        let v: [u64; 42] = [
+        let v: [u64; 44] = [
             u64::from(MAGIC),
             u64::from(VERSION),
             PAGE,
@@ -144,6 +148,8 @@ pub mod layout {
             61744, // quick_local
             QMARK_BYTES,
             QMARKS_OFF,
+            INPUT_OFF,
+            INPUT_PAGES,
         ];
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         for x in v {
@@ -1145,9 +1151,11 @@ mod tests {
 
     #[test]
     fn the_layout_s_numbers() {
-        // (rp_shared.h: 2 pages, 128 slots of 128 bytes, then 128 payloads of 64 KB)
-        assert_eq!(layout::PAYLOAD_OFF, 86016);
-        assert_eq!(layout::SIZE, 86016 + 128 * 65536 + 3 * (1 << 24));
+        // (rp_shared.h: the header's page, 16 of the shared state, 16 of the window's input, 128 slots of 128 bytes,
+        // 128 payloads of 64 KB, then invalidate_quick's three mark tables)
+        assert_eq!(layout::INPUT_OFF, 4096 + 16 * 4096);
+        assert_eq!(layout::PAYLOAD_OFF, 151552);
+        assert_eq!(layout::SIZE, 151552 + 128 * 65536 + 3 * (1 << 24));
         assert_eq!(layout::PAYLOAD_OFF % layout::PAGE, 0);
     }
 

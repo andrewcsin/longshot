@@ -487,6 +487,12 @@ pub struct Input {
 pub enum Profile {
     /// The game.
     Game,
+    /// The game when the renderer runs in its own process (`LONGSHOT_RENDER_PROCESS`: the render-process plan's 8.2,
+    /// phase 4): the game's rules without the GPU and the display, which are the renderer's process's now. No GPU
+    /// node, no udmabuf, no Wayland or X11 socket or cookie, no `/dev/shm` for Steam's overlay, no driver's shader
+    /// cache, no Vulkan layer, driver or add-on, no DLSS runtime, no `~/.drirc`. The shader store and
+    /// `LONGSHOT_SHADER_CACHE` are not served to it either ([`split_game_input`]): the renderer reads them back.
+    GameSplit,
     /// The renderer process: the game's rules from the same input but sound (no `/dev/snd`, no PulseAudio, PipeWire
     /// or ALSA), plus `/dev/udmabuf` and [`Input::render_write`]. No player folder is served to it.
     Renderer,
@@ -563,7 +569,9 @@ pub fn rules(input: &Input, handled: u64) -> (Vec<Rule>, usize) {
 #[must_use]
 pub fn rules_for(input: &Input, handled: u64, profile: Profile) -> (Vec<Rule>, usize) {
     let i = input;
-    let sound = profile == Profile::Game;
+    let sound = profile != Profile::Renderer;
+    // (the GPU, the display and what reaches them: not the game's when the renderer has its own process)
+    let gpu = profile != Profile::GameSplit;
     let mut r = Rules { list: Vec::new(), handled, dropped: 0 };
 
     for p in [
@@ -598,7 +606,7 @@ pub fn rules_for(input: &Input, handled: u64, profile: Profile) -> (Vec<Rule>, u
         r.add(Some(f.as_bytes()), FS_READ_FILE | FS_WRITE_FILE, "a device file of no ioctl");
     }
     for d in DEV_DIRS {
-        if d == "/dev/snd" && !sound {
+        if (d == "/dev/snd" && !sound) || (d != "/dev/snd" && !gpu) {
             continue;
         }
         r.add(Some(d.as_bytes()), DEV, "devices of a class the game uses, with their ioctls");
@@ -609,14 +617,14 @@ pub fn rules_for(input: &Input, handled: u64, profile: Profile) -> (Vec<Rule>, u
             r.add_p(Some(p), RW, "written by the renderer (its shader caches, its logs)");
         }
     }
-    for n in &i.dev_nodes {
+    for n in i.dev_nodes.iter().filter(|_| gpu) {
         let b = n.as_os_str().as_bytes();
         let has = |s: &[u8]| b.windows(s.len()).any(|w| w == s);
         if b.starts_with(b"/dev/") && !has(b"uinput") && !has(b"tty") && !has(b"hidraw") {
             r.add(Some(b), DEV & FILE_RIGHTS, "a device the game uses (NVIDIA's, udmabuf)");
         }
     }
-    if i.steam {
+    if i.steam && gpu {
         r.add(Some(b"/dev/shm"), RW, "shared memory (the Steam overlay, Steam started the game)");
     }
     for f in &i.program_files {
@@ -633,10 +641,19 @@ pub fn rules_for(input: &Input, handled: u64, profile: Profile) -> (Vec<Rule>, u
             "read by a library the game loads (DLSS's runtime, a Vulkan driver's file, Steam's runtime)",
         );
     }
-    for f in &i.lib_write {
+    for f in i.lib_write.iter().filter(|_| gpu) {
         r.add_p(Some(f), RW, "written by a library the game loads (Steam's Fossilize dumps)");
     }
     r.add_p(i.tmp.as_deref(), RW, "the private temporary folder (TMPDIR)");
+    if gpu {
+        gpu_rules(&mut r, i);
+    }
+    sockets_and_more(r, i, sound, gpu)
+}
+
+/// The rules for the GPU's drivers and what reaches them: DLSS, the drivers' caches, the Vulkan layers and the
+/// add-ons ([`rules_for`]; not the game's with [`Profile::GameSplit`]).
+fn gpu_rules(r: &mut Rules, i: &Input) {
     r.add_in(i.xdg_data_home.as_deref(), b"longshot/ngx", RX, "DLSS's runtime");
     let base = i
         .xdg_cache_home
@@ -673,20 +690,31 @@ pub fn rules_for(input: &Input, handled: u64, profile: Profile) -> (Vec<Rule>, u
     for d in &i.lib_dirs {
         r.add_p(Some(d), RX, "a Vulkan driver's or layer's library (Steam's overlay, MangoHud)");
     }
+    r.add_in(i.home.as_deref(), b".drirc", RO, "Mesa's settings");
+}
+
+/// [`rules_for`]'s rest: the libraries' paths, the display's sockets and cookies (with `gpu`), sound's (with `sound`),
+/// the system log, OpenXR's. Its list and dropped count.
+fn sockets_and_more(mut r: Rules, i: &Input, sound: bool, gpu: bool) -> (Vec<Rule>, usize) {
     r.add_list(i.ld_library_path.as_deref(), b":", RX, "LD_LIBRARY_PATH");
     r.add_list(i.ld_preload.as_deref(), b": ", RX, "LD_PRELOAD");
-    r.add_p(i.xauthority.as_deref(), RO, "X11's cookie (XAUTHORITY)");
-    r.add_in(i.home.as_deref(), b".Xauthority", RO, "X11's cookie");
+    if gpu {
+        r.add_p(i.xauthority.as_deref(), RO, "X11's cookie (XAUTHORITY)");
+        r.add_in(i.home.as_deref(), b".Xauthority", RO, "X11's cookie");
+    }
     if sound {
         r.add_in(i.xdg_config_home.as_deref(), b"pulse", RO, "PulseAudio's cookie");
         r.add_in(i.xdg_config_home.as_deref(), b"pipewire", RO, "PipeWire's client settings");
         r.add_in(i.home.as_deref(), b".asoundrc", RO, "ALSA's settings");
     }
-    r.add_in(i.home.as_deref(), b".drirc", RO, "Mesa's settings");
-    r.add(Some(b"/tmp/.X11-unix"), RESOLVE, "X11's socket");
+    if gpu {
+        r.add(Some(b"/tmp/.X11-unix"), RESOLVE, "X11's socket");
+    }
     r.add(Some(b"/dev/log"), RESOLVE, "the system log");
-    r.add(Some(b"/run/nvidia-persistenced/socket"), RESOLVE, "nvidia-persistenced");
-    let wayland = i.wayland_display.as_deref().map(OsStr::as_bytes).unwrap_or_default();
+    if gpu {
+        r.add(Some(b"/run/nvidia-persistenced/socket"), RESOLVE, "nvidia-persistenced");
+    }
+    let wayland = if gpu { i.wayland_display.as_deref().map(OsStr::as_bytes).unwrap_or_default() } else { b"" };
     let pipewire = i.pipewire_remote.as_deref().map(OsStr::as_bytes).unwrap_or_default();
     if wayland.first() == Some(&b'/') {
         r.add(Some(wayland), RESOLVE, "the Wayland socket");
@@ -708,7 +736,7 @@ pub fn rules_for(input: &Input, handled: u64, profile: Profile) -> (Vec<Rule>, u
         let pw: &[u8] = if !pipewire.is_empty() && !pipewire.contains(&b'/') { pipewire } else { b"pipewire-0" };
         let lock = |e: &[u8]| e.windows(5).any(|w| w == b".lock");
         for e in i.runtime_entries.iter().take(64).map(|e| e.as_bytes()) {
-            if (e.starts_with(b"wayland-") || e.starts_with(b"gamescope-")) && !lock(e) {
+            if gpu && (e.starts_with(b"wayland-") || e.starts_with(b"gamescope-")) && !lock(e) {
                 r.add_in(Some(rt), e, RESOLVE, "a Wayland socket");
             } else if sound && e == pw {
                 r.add_in(Some(rt), e, RESOLVE, "PipeWire's socket");
@@ -727,6 +755,17 @@ pub fn rules_for(input: &Input, handled: u64, profile: Profile) -> (Vec<Rule>, u
         r.add_p(i.openxr_sockets.get(k).map(PathBuf::as_path), RESOLVE, "the OpenXR runtime's socket (Headset)");
     }
     (r.list, r.dropped)
+}
+
+/// `input` as the game's when the renderer has its own process ([`Profile::GameSplit`]): the shader store and the
+/// builder's shader caches (`LONGSHOT_SHADER_CACHE`) are no longer served to it. The renderer's process reads them back
+/// and is the only one that writes them, so a game taken over cannot hand the lighter sandbox a pipeline cache of its
+/// choosing (the render-process plan, 8.2).
+pub fn split_game_input(input: &mut Input, env: &Env, cwd: &Path) {
+    input.shader_store = None;
+    if let Some(cache) = whole(var(env, crate::files_rules::SHADER_CACHE), cwd) {
+        input.writable.retain(|p| *p != cache);
+    }
 }
 
 /// The builder's roots for `input`: the player's folders and files, which no Landlock rule names ([`rules`]): what
@@ -1626,7 +1665,14 @@ fn prepare(
         if abi < ABI_BUILDER { private_folders(&input, env, &cwd, &program, &mut notes) } else { Err((1, 0)) };
     let private = private_status.as_ref().ok().cloned();
     let plan = AbiPlan::new(abi, private.is_some());
-    let (list, dropped) = rules(&input, plan.fs);
+    // (the renderer in its own process, crate::render_proc: its handles are in the command already, and the game's
+    // process opens no GPU and no display)
+    let split = var(env, crate::render_proc::ENV_CONTROL).is_some();
+    if split {
+        split_game_input(&mut input, env, &cwd);
+        notes.push("sandbox: the renderer has its own process: the game's GPU, display and shader caches closed".into());
+    }
+    let (list, dropped) = rules_for(&input, plan.fs, if split { Profile::GameSplit } else { Profile::Game });
     if dropped > 0 {
         return Err(format!("{dropped} rules had too long a path"));
     }
@@ -2204,6 +2250,80 @@ mod tests {
         assert!(
             !render.iter().any(|r| r.path.starts_with("/home/p/.local/share/longshot") && !r.path.ends_with("ngx"))
         );
+    }
+
+    #[test]
+    fn the_split_game_s_rules_have_no_gpu_and_no_display() {
+        let mut i = input(true, true, true, false);
+        i.xauthority = Some(PathBuf::from("/run/user/1000/xauth_abc"));
+        i.addon_read = vec![PathBuf::from("/home/p/.config/MangoHud")];
+        let (game, _) = rules_for(&i, u64::MAX, Profile::Game);
+        let (split, dropped) = rules_for(&i, u64::MAX, Profile::GameSplit);
+        assert_eq!(dropped, 0);
+        let has = |l: &[Rule], p: &str| l.iter().any(|r| r.path == Path::new(p));
+        // (the GPU, the display, their caches, layers and add-ons: the game's alone, not the split game's)
+        for gone in [
+            "/dev/dri",
+            "/dev/dma_heap",
+            "/dev/nvidia-caps",
+            "/dev/nvidia0",
+            "/dev/shm",
+            "/run/user/1000/wayland-0",
+            "/run/user/1000/wayland-1",
+            "/run/user/1000/gamescope-0",
+            "/tmp/.X11-unix",
+            "/run/user/1000/xauth_abc",
+            "/home/p/.Xauthority",
+            "/home/p/.cache/nvidia",
+            "/home/p/.nv",
+            "/home/p/.cache/mesa_shader_cache",
+            "/home/p/.cache/AMD/VkCache",
+            "/home/p/.local/share/vulkan",
+            "/home/p/.config/vulkan",
+            "/home/p/.local/share/longshot/ngx",
+            "/home/p/.local/share/Steam/ubuntu12_64",
+            "/home/p/.config/MangoHud",
+            "/home/p/.drirc",
+            "/run/nvidia-persistenced/socket",
+        ] {
+            assert!(has(&game, gone), "{gone}: the game's without the split");
+            assert!(!has(&split, gone), "{gone}: still the split game's");
+        }
+        // (its sound, the system, its program, the headset's runtime and the system log stay)
+        for kept in [
+            "/dev/snd",
+            "/home/p/.config/pulse",
+            "/run/user/1000/pipewire-0",
+            "/run/user/1000/pulse",
+            "/run/pressure-vessel/pulse/native",
+            "/usr",
+            "/etc",
+            "/dev/null",
+            "/home/p/Games/Longshot/longshot-game-process",
+            "/run/user/1000/wivrn/comp_ipc",
+            "/dev/log",
+        ] {
+            assert!(has(&split, kept), "{kept}: the split game lost it");
+        }
+        // (nothing the split game has that the game had not)
+        assert!(split.iter().all(|r| game.iter().any(|g| g.path == r.path && g.access == r.access)));
+    }
+
+    #[test]
+    fn the_split_game_is_served_no_shader_cache() {
+        let mut i = input(true, false, false, false);
+        let cache = PathBuf::from("/home/p/.cache/longshot-builder/shaders");
+        i.writable.push(cache.clone());
+        i.writable.push(PathBuf::from("/home/p/.local/share/longshot/other"));
+        let env: Env = [(OsString::from(crate::files_rules::SHADER_CACHE), cache.clone().into_os_string())]
+            .into_iter()
+            .collect();
+        let written = |i: &Input, p: &Path| served_roots(i).iter().any(|(a, q, _)| *a == Access::Write && q == p);
+        assert!(written(&i, Path::new("/home/p/.cache/longshot/shaders")) && written(&i, &cache));
+        split_game_input(&mut i, &env, Path::new("/"));
+        assert!(!written(&i, Path::new("/home/p/.cache/longshot/shaders")), "the shader store");
+        assert!(!written(&i, &cache), "LONGSHOT_SHADER_CACHE");
+        assert!(i.writable.contains(&PathBuf::from("/home/p/.local/share/longshot/other")), "the game's own folder");
     }
 
     #[test]

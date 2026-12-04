@@ -727,6 +727,31 @@ def test_renderer_profile(src, own):
     check('setenv("SDL_VIDEO_WAYLAND_ALLOW_LIBDECOR", "0", 1);' in main, "no libdecor in the renderer (#3106)")
     for name in ("ENV_CHANNEL", "ENV_GUEST", "ENV_ARENA", "ENV_CONTROL", "ENV_LIB"):
         check("crate::render_proc::%s," % name in own, "the renderer's %s is refused from longshot_env.txt" % name)
+    test_split_game_profile(sb, rp)
+
+
+def test_split_game_profile(sb, rp):
+    """The game when the renderer has its own process (the render-process plan's 8.2, phase 4): its profile is the
+    game's without the GPU and the display (Profile::GameSplit), chosen only when the split's handles are in its command,
+    and it is served no shader cache; the builder's unit tests hold the lists (the_split_game_s_rules_have_no_gpu_and_no_display,
+    the_split_game_is_served_no_shader_cache)"""
+    check("rules_for(&input, plan.fs, if split { Profile::GameSplit } else { Profile::Game })" in sb,
+          "the game's profile is GameSplit only with the split")
+    check("let split = var(env, crate::render_proc::ENV_CONTROL).is_some();" in sb,
+          "the split is the control arena's handle in the game's command")
+    prep = sb[sb.index("fn prepare("):sb.index("fn ruleset(")]
+    check(prep.index("split_game_input(&mut input, env, &cwd);") < prep.index("serve_files_for(&input"),
+          "the shader caches dropped before the game's folders are served")
+    body = sb[sb.index("pub fn rules_for("):sb.index("/// The builder's roots for `input`: the player's")]
+    check("let gpu = profile != Profile::GameSplit;" in body, "GameSplit takes the GPU's and the display's rules away")
+    for guarded in ("if gpu {\n        gpu_rules(&mut r, i);", "for n in i.dev_nodes.iter().filter(|_| gpu)",
+                    "if i.steam && gpu {", "(d != \"/dev/snd\" && !gpu)", "if gpu && (e.starts_with(b\"wayland-\")"):
+        check(guarded in body, "GameSplit's rules: %s" % guarded)
+    sys_rs = (ROOT / "builder/crates/build-core/src/sys.rs").read_text(encoding="utf-8")
+    check(sys_rs.index("let mut split = split_for(cmd);") < sys_rs.index("crate::sandbox_linux::confine(cmd,"),
+          "the split's handles are in the game's command before it is confined (its profile reads them)")
+    for t in ("fn the_split_game_s_rules_have_no_gpu_and_no_display()", "fn the_split_game_is_served_no_shader_cache()"):
+        check(t in sb, "the builder's test %s" % t)
 
 
 def main():

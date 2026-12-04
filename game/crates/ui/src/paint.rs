@@ -16,6 +16,7 @@ use crate::ops::{Action, Fit, Kind, NodeProps, want};
 use crate::style::{Color, ColorToken, Direction, Theme};
 use crate::text::{self, Editor, Fonts, TextAlign, TextStyle};
 use crate::widgets::{Key, Widgets, list_range};
+use parley::Alignment;
 
 /// A control the input can reach, where it was drawn.
 #[derive(Debug, Clone)]
@@ -671,15 +672,14 @@ impl P<'_, '_> {
                         (value, ink)
                     };
                     let t = t.to_string();
-                    self.label(
-                        &t,
-                        tr,
-                        inh.font_size,
-                        inh.font_weight,
-                        c2,
-                        TextAlign::Center, // (editing, the caret's line starts at the start; at rest, a value is centred as a Choice's)
-                        cut,
-                    );
+                    // (editing, the caret's line starts at the start; at rest, where its style's textAlign says: the
+                    //  kit's TextInput centres it as a Choice's value)
+                    let align = match inh.align {
+                        Alignment::Center => TextAlign::Center,
+                        Alignment::End | Alignment::Right => TextAlign::End,
+                        _ => TextAlign::Start,
+                    };
+                    self.label(&t, tr, inh.font_size, inh.font_weight, c2, align, cut);
                 }
             }
             Kind::ButtonPrompt => {

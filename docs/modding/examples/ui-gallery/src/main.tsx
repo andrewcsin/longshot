@@ -51,6 +51,7 @@ function Controls() {
         <Row>
           <Button focusKey="default" onPress={() => setPresses(presses + 1)}>Pressed {presses}</Button>
           <Button variant="primary" onPress={() => setPresses(0)}>Primary: reset</Button>
+          <Button variant="ghost">Ghost</Button>
           <Button disabled>Disabled</Button>
         </Row>
         <Field label="Secondary"><Button variant="secondary" help="A row's action.">Open the folder</Button></Field>

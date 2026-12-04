@@ -601,8 +601,8 @@ declare module "longshot/ui/kit" {
     onPress?: () => void; disabled?: boolean; label?: string; help?: string; focusKey?: string; autoFocus?: boolean;
     onFocus?: () => void; onBlur?: () => void; onReset?: () => void; style?: StyleRef; children?: UiNode;
     /** "secondary": the inputs' well across its room (a settings row's action, as a Choice looks); "primary": an
-     *  important action, the accent's fill. */
-    variant?: "default" | "secondary" | "primary";
+     *  important action, the accent's fill; "ghost": no cell until the focus or the pointer is on it. */
+    variant?: "default" | "secondary" | "primary" | "ghost";
   }): UiNode;
   /** On or off as a checkbox; with a label, a settings row that is the control whole: a click anywhere on it (its
    *  label, the room between, the box) checks it once, and the pointer lights the row. labelled false: the box alone,

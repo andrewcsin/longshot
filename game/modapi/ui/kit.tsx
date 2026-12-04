@@ -21,6 +21,9 @@ const WELL = {
   disabled: { opacity: 0.45 },
 } as const;
 
+/** A TextInput's well: at rest its value in the middle, as a Choice's (a style's textAlign moves it) */
+const INPUT = { ...WELL, textAlign: "center" } as const;
+
 const s = styles({
   row: { flexDirection: "row", alignItems: "center", gap: "$space.3" },
   column: { flexDirection: "column", gap: "$space.3" },
@@ -139,6 +142,8 @@ const s = styles({
     background: "$surfaceSunken", borderColor: "$border",
     press: { background: "$hover", color: "$ink" },
   },
+  // (ghost: no cell of its own until the focus or the pointer is on it)
+  buttonGhost: { background: "transparent", borderColor: "transparent" },
   // (primary: an important action, the accent's fill)
   buttonPrimary: { background: "$accent", borderColor: "$accent", color: "$accentInk", hover: { background: "$accent" } },
   label: { textWrapMode: "noWrap" },
@@ -191,7 +196,8 @@ const s = styles({
   helpLabel: { color: "$inkBright", fontWeight: "bold" },
   helpMuted: { color: "$muted", fontSize: "$text.small" },
   // (a multiline TextInput: three rows tall)
-  wellTall: { ...WELL, minSize: { width: 0, height: 180 } },
+  input: INPUT,
+  wellTall: { ...INPUT, minSize: { width: 0, height: 180 } },
   // (a Keybind: its key's name bold in the middle; while it waits for a key (selected), "Press a key" in the accent)
   keybind: { ...WELL, justifyContent: "center" },
   keyName: { fontWeight: "bold", textWrapMode: "noWrap", selected: { display: "none" } },
@@ -228,6 +234,11 @@ const s = styles({
   searchRow: { flexDirection: "row", alignItems: "center", gap: "$space.2", size: { width: "100%" } },
   searchIcon: { color: "$muted", fontSize: "$icon", flexShrink: 0 },
   searchText: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 } },
+  // (a search's field: no frame but while the focus is on it, its text at the start beside the icon)
+  searchInput: {
+    textAlign: "start", background: "transparent", borderColor: "transparent",
+    hover: { borderColor: "transparent", background: "$hover" }, focus: { borderColor: "$focus" },
+  },
   keys: { flexDirection: "column", gap: "$space.1", flexShrink: 0, size: { width: "100%" } },
   keyRow: { flexDirection: "row", justifyContent: "center", gap: "$space.1" },
   keyCap: {
@@ -547,14 +558,16 @@ export function Progress(p: {
 export function Button(p: {
   onPress?: () => void; disabled?: boolean; label?: string; help?: string; focusKey?: string; autoFocus?: boolean;
   onFocus?: () => void; onBlur?: () => void; onReset?: () => void; style?: StyleRef; children?: UiNode;
-  /** "secondary": the inputs' well across its room (a settings row's action); "primary": an important action. */
-  variant?: "default" | "secondary" | "primary";
+  /** "secondary": the inputs' well across its room (a settings row's action); "primary": an important action;
+   *  "ghost": no cell until the focus or the pointer is on it (a small action beside something else). */
+  variant?: "default" | "secondary" | "primary" | "ghost";
 }): UiNode {
   const label = typeof p.children === "string" || typeof p.children === "number"
     ? <Text style={s.label}>{p.children}</Text> : p.children;
   return (
     <Pressable style={withStyle(p.variant === "secondary" ? [s.button, s.buttonSecondary]
-      : p.variant === "primary" ? [s.button, s.buttonPrimary] : s.button, p.style)} onPress={p.onPress} disabled={p.disabled} label={p.label}
+      : p.variant === "primary" ? [s.button, s.buttonPrimary]
+      : p.variant === "ghost" ? [s.button, s.buttonGhost] : s.button, p.style)} onPress={p.onPress} disabled={p.disabled} label={p.label}
       help={p.help} focusKey={p.focusKey} autoFocus={p.autoFocus} onFocus={p.onFocus} onBlur={p.onBlur}
       onReset={p.onReset}>
       {label}
@@ -659,7 +672,7 @@ export function Keybind(p: InputProps & { value: string; pad?: boolean; onChange
  *  three rows high. Its well is the kit's; its text, caret and selection the engine's (TextInputBase) */
 export function TextInput(p: InputProps & { value: string; placeholder?: string; maxLength?: number;
   multiline?: boolean; onChange?: (text: string) => void; onSubmit?: (text: string) => void }): UiNode {
-  return <TextInputBase {...p} style={withStyle(p.multiline ? s.wellTall : s.well, p.style)} />;
+  return <TextInputBase {...p} style={withStyle(p.multiline ? s.wellTall : s.input, p.style)} />;
 }
 
 /** Tabs (longshot/ui's TabsBase: its look is still the engine's) */
@@ -929,10 +942,11 @@ export function SearchField(p: {
       <Box style={s.searchRow}>
         <Icon name="search" style={s.searchIcon} />
         <Box style={s.searchText}>
-          <TextInput label={p.label} help={p.help} focusKey={base} value={p.value} placeholder={p.placeholder}
-            maxLength={64} onChange={p.onChange} onSubmit={p.onSubmit} />
+          <TextInput style={s.searchInput} label={p.label} help={p.help} focusKey={base} value={p.value}
+            placeholder={p.placeholder} maxLength={64} onChange={p.onChange} onSubmit={p.onSubmit} />
         </Box>
-        <Button label={p.keyboardLabel} help={p.keyboardLabel} focusKey={`${base}:keys`} onPress={() => setKeys(!keys)}>
+        <Button variant="ghost" label={p.keyboardLabel} help={p.keyboardLabel} focusKey={`${base}:keys`}
+          onPress={() => setKeys(!keys)}>
           ABC
         </Button>
       </Box>

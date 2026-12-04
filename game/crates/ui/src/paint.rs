@@ -366,13 +366,21 @@ impl P<'_, '_> {
         }
     }
 
+    /// How far down the reorder under way shows node `id`, virtual px, when it is one of its items.
+    fn held_shift(&self, id: u32) -> Option<f32> {
+        let r = self.cx.widgets.reorder.as_ref().filter(|r| r.list.0 == self.doc.serial)?;
+        r.items.iter().position(|i| *i == id).and_then(|i| r.shift.get(i).copied())
+    }
+
     /// A node and its children, moved and scaled as its `translate` and `scale` say (an animation's now, if it
     /// animates).
     fn node(&mut self, i: usize, shift: [f32; 2], alpha: f32, clip: u32, scrollers: &[Key]) {
         let Some(n) = self.lay.nodes.get(i) else { return };
         let look = self.cx.looks.get(&(self.doc.serial, n.id)).map(|a| a.out);
         let vis = &n.computed.visual;
-        let (tr, sc) = look.map_or((vis.translate, vis.scale), |l| (l.translate(), l.scale()));
+        let (mut tr, sc) = look.map_or((vis.translate, vis.scale), |l| (l.translate(), l.scale()));
+        // (an item of a reorderable list held or making way: moved down by the hold's offset, its hits with it)
+        tr[1] += self.held_shift(n.id).unwrap_or(0.0);
         if tr == [0.0, 0.0] && (sc - 1.0).abs() < 1e-6 {
             self.body(i, shift, alpha, clip, scrollers, look);
             return;
@@ -510,7 +518,9 @@ impl P<'_, '_> {
         //  focus, faint under the pointer; the focus wins where they meet)
         let highlight = fade(theme.color(Color::Token(ColorToken::Focus)), a * if focused { 1.0 } else { 0.45 });
         let col = |t: ColorToken| fade(theme.color(Color::Token(t)), a);
-        if self.inert == 0 && (kind.focusable() || matches!(kind, Kind::Scroll | Kind::List | Kind::Canvas)) {
+        // (a reorderable list's drag handle is a hit too: the pointer takes it)
+        let handle = props.part == Some(crate::ops::Part::Handle);
+        if self.inert == 0 && (kind.focusable() || matches!(kind, Kind::Scroll | Kind::List | Kind::Canvas) || handle) {
             let mut visible = r;
             for sid in scrollers {
                 if let Some(h) = self.out.hits.iter().find(|h| (h.serial, h.id) == *sid) {
@@ -860,6 +870,15 @@ impl P<'_, '_> {
             return;
         }
         self.inert += u32::from(props.inert);
+        // (the item held in a reorderable list over its siblings: painted last)
+        let mut kids = kids;
+        if let Some(r) = self.cx.widgets.reorder.as_ref().filter(|r| r.list == key)
+            && let Some(held) = r.items.get(r.from)
+            && let Some(at) = kids.iter().position(|k| self.lay.nodes.get(*k).is_some_and(|n| n.id == *held))
+        {
+            let k = kids.remove(at);
+            kids.push(k);
+        }
         for k in kids {
             self.node(k, shift2, a, cut, &inner);
         }

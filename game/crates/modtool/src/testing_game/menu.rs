@@ -616,6 +616,7 @@ impl ModsTabHost for FakeModsTab {
         let s = match e {
             Edit::Switch { id, on } => format!("switch {id} {}", if on { "on" } else { "off" }),
             Edit::Move { id, up } => format!("move {id} {}", if up { "up" } else { "down" }),
+            Edit::MoveTo { id, to } => format!("move {id} to {to}"),
             Edit::Setting { id, key, json } => format!("setting {id} {key} {}", json.as_deref().unwrap_or("null")),
             Edit::Permission { id, name, on } => format!("permission {id} {name} {}", if on { "on" } else { "off" }),
             Edit::ProfileChanged => "profileChanged".to_owned(),

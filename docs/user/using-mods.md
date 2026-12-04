@@ -131,8 +131,11 @@ are not carried over. Set them again on the Mods tab once.
 
 ## When two mods change the same file
 
-The one lower in the Mods tab's list wins. On a mod's page (Enter on its line), **Move in the list** picks it up, and Up
-and Down move it; the new order applies at the next start. Until you move something, the list is in the order of the mods' paths inside
+The one lower in the Mods tab's list wins. To move one of your mods, drag it by the handle at the start of its line. With
+the keyboard or a controller, go to its line and press <kbd>Ctrl</kbd>+<kbd>Space</kbd> (the controller's Y) to grab
+it, move it with Up and Down, and drop it with <kbd>Enter</kbd> or <kbd>Space</kbd> (A or Y); <kbd>Esc</kbd> (B) puts it
+back. The new order applies at the next start. Longshot's own mods keep their place. While the focus is on one of your
+mods, the controller's Y moves it instead of making the menu compact. Until you move something, the list is in the order of the mods' paths inside
 `mods`, ignoring case, so numbering the folders (`01-...`, `02-...`) still sets it: here `02-new-music` wins over
 `01-hd-textures` for any file they both have. Files that only one mod has are used either way, and the tab says
 how many of a mod's files a lower mod takes.

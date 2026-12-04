@@ -172,6 +172,13 @@ pub enum Edit {
         /// Up (else down).
         up: bool,
     },
+    /// A row moved to another's place, the rows between moved one toward where it was.
+    MoveTo {
+        /// The row.
+        id: String,
+        /// The row whose place it takes.
+        to: String,
+    },
     /// A setting's value set (`None`: its default again).
     Setting {
         /// The mod.

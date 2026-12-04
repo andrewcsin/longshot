@@ -17,7 +17,7 @@ use crate::events::{Event, Kind as Ev, Payload};
 use crate::input::{Input, Output, button, flag, nav as navb, out, vk};
 use crate::layout::{self, LayoutCx, RootLayout, TITLE_BAR, TextCache};
 use crate::nav::{self, Dir, Item};
-use crate::ops::{Change, Kind, Surface, want};
+use crate::ops::{Action, Change, Kind, Surface, want};
 use crate::paint::{self, Hit, PaintCx, Painted};
 use crate::style::{Direction, Theme, state};
 use crate::text::{EditOutcome, Editor, Fonts};
@@ -371,6 +371,8 @@ pub struct Core {
     dense_reveal: bool,
     /// How many times the player asked for the compact menu, or the full one ([`navb::COMPACT`]).
     compacts: u32,
+    /// The last present's input was the controller's (a `"grab"` hint is its Y).
+    pad: bool,
     /// The themes there are and the player's place in them.
     themes: Arc<[Theme]>,
     chosen: i32,
@@ -550,6 +552,7 @@ impl Core {
             dense: None,
             dense_reveal: false,
             compacts: 0,
+            pad: false,
             themes: Theme::built_in().into(),
             chosen: 0,
             theme_resets: 0,
@@ -1322,6 +1325,7 @@ impl Core {
                 d.all_dirty = true;
             }
         }
+        self.pad = input.has(flag::PAD);
         let bar_moved = self.ease_hint_bar(input);
         let hosted = self.host_page(input);
         self.last_dt = input.dt.max(0.0);
@@ -1367,6 +1371,8 @@ impl Core {
         let unhosted = input.host.as_ref().and_then(|h| h.unhosted.as_deref());
         self.find_filler_slots(hosted);
         let (mut order, mut hud_end, mut fillers) = self.order_filled(hosted, unhosted);
+        // (a held item moved on: its list painted again)
+        self.reorder_step(input, &order);
         let hidden = self.mark_dirty(&order);
         let any_dirty = self.roots.values().any(|r| r.dirty || r.repaint);
         // (the density easing: the same lists, moved and scaled again, and once more as it ends)
@@ -2178,6 +2184,7 @@ impl Core {
             Some(Drag::Resize(..)) => return c::NWSE_RESIZE,
             Some(Drag::Slider(k) | Drag::Compare(k)) => return own(k).unwrap_or(c::EW_RESIZE),
             Some(Drag::Scroll(..) | Drag::PopupBar(..)) => return c::DEFAULT,
+            Some(Drag::Reorder) => return c::MOVE,
             None => {}
         }
         let p = input.pointer;
@@ -2203,6 +2210,9 @@ impl Core {
         }
         if self.scrollbar_at(w, p).is_some() {
             return c::DEFAULT;
+        }
+        if self.handle_at(w, p).is_some() {
+            return c::MOVE;
         }
         let pressed = |h: &Hit| h.kind.focusable() || matches!(h.kind, Kind::Canvas | Kind::List);
         if let Some(h) = self.top_hit(w, p, &|h| pressed(h) || h.props.cursor.is_some()) {
@@ -2297,6 +2307,7 @@ impl Core {
         }
         #[allow(clippy::float_cmp)]
         if self.widgets.drag.is_some()
+            || self.reorder_moving()
             || self.bar_in != self.bar_to
             || !self.widgets.easing.is_empty()
             || !self.animating.is_empty()
@@ -2328,8 +2339,28 @@ impl Core {
         };
     }
 
-    /// The nearest `hints` from the focused control up to its root, else the hosted page's root's.
+    /// The nearest `hints` from the focused control up to its root, else the hosted page's root's; a `"grab"` one by
+    /// the input's mode (the controller's Y, else its keys).
     fn hints_in(&self) -> Option<Arc<[crate::ops::Hint]>> {
+        let hints = self.hints_given()?;
+        if !self.pad || !hints.iter().any(|h| h.grab) {
+            return Some(hints);
+        }
+        Some(
+            hints
+                .iter()
+                .map(|h| {
+                    let mut h = h.clone();
+                    if h.grab {
+                        (h.action, h.key_name) = (Action::Compact, None);
+                    }
+                    h
+                })
+                .collect(),
+        )
+    }
+
+    fn hints_given(&self) -> Option<Arc<[crate::ops::Hint]>> {
         let from = self.window_focus.and(self.focus).or(self.hosted.map(|h| h.0))?;
         let doc = self.mods.get(&from.0)?;
         let mut id = from.1;
@@ -2985,9 +3016,16 @@ impl Core {
     /// The focused control eased into view in its Scrolls (the least scroll that shows it, from where each is going:
     /// a held D-pad's repeats go on from the last one's target, not from where the easing is now).
     fn reveal(&mut self, k: Key) {
+        self.reveal_moved(k, 0.0);
+    }
+
+    /// Control `k` scrolled into view as it will be once moved `by` virtual px down from where it was painted.
+    fn reveal_moved(&mut self, k: Key, by: f32) {
         let Some(mut h) = self.hit(k).cloned() else { return };
         h.scrollers.extend(self.slot_scrollers(k));
         let s = self.scale_of(k);
+        h.rect[1] += by * s;
+        h.rect[3] += by * s;
         for sc in &h.scrollers {
             let sk = *sc;
             let Some(view) = self.hit(sk).map(|x| x.visible) else { continue };
@@ -3167,7 +3205,8 @@ impl Core {
         //  A key in the same tick wins; a pointer moved less than a few px (a mouse on the desk jittering) is no switch.
         let back = self.theme_way_back(inp);
         let inp = back.as_ref().unwrap_or(inp);
-        let compact = self.toggle_compact(inp);
+        // (the pad's Y on a reorderable list's item grabs and drops it: no compact then)
+        let compact = if self.reorder_takes_compact(inp) { None } else { self.toggle_compact(inp) };
         let inp = compact.as_ref().unwrap_or(inp);
         //  The tick a page is hosted, the pointer's place is no move (the host may move or show it as the menu opens).
         let moved = !std::mem::take(&mut self.hosted_now)
@@ -3249,6 +3288,10 @@ impl Core {
         // (a text being typed takes the keys and the text)
         if let Some(k) = self.editor.as_ref().map(|e| e.0) {
             self.edit_keys(k, inp);
+            return;
+        }
+        // (a reorderable list's item grabbed, or held: its keys are the hold's)
+        if self.reorder_keys(inp) {
             return;
         }
         self.nav_input(w, inp);
@@ -3509,6 +3552,7 @@ impl Core {
                     }
                 }
             }
+            Some(Drag::Reorder) => self.reorder_pointer(p),
             Some(Drag::Slider(k)) => {
                 if let (Some(h), Some(n)) = (
                     self.hit(k).cloned(),
@@ -3540,6 +3584,8 @@ impl Core {
     /// grip (a resize) or the control under the pointer; outside every window, the input back to the game.
     fn left_press(&mut self, inp: &Input, over_window: Option<Key>) {
         let p = inp.pointer;
+        // (a click anywhere ends a hold of the keys')
+        self.reorder_cancel_keys();
         match over_window {
             Some(w) => {
                 let s = self.scale_of(w);
@@ -3580,6 +3626,8 @@ impl Core {
                     self.widgets.scroll.entry(k).or_insert([0.0; 2])[1] = now;
                     self.dirty_root_of(k);
                     self.widgets.drag = Some(Drag::Scroll(k, grab, now));
+                } else if self.reorder_press(w, p) {
+                    // (a reorderable list's drag handle: its item is held)
                 } else if let Some(h) =
                     self.top_hit(w, p, &|h| h.kind.focusable() || matches!(h.kind, Kind::Canvas | Kind::List))
                 {
@@ -3722,6 +3770,7 @@ impl Core {
             }
         }
         match self.widgets.drag.take() {
+            Some(Drag::Reorder) => self.reorder_drop(),
             Some(Drag::Move(k, _)) => {
                 if let Some(pl) = self.widgets.places.get(&k).copied() {
                     self.post_if(k, want::MOVE, Ev::Move, Payload::Point(pl.x, pl.y));
@@ -4202,7 +4251,7 @@ impl Core {
     /// Every mod's mounted trees as plain data, for `mod test` (`game.ui.tree()`): `[{mod, root, surface, node}]`,
     /// each node `{id, kind, text?, value?, props?, children}`: `value` a Keybind's or a TextInput's text, a Slider's,
     /// a Choice's or a Compare's number; `props` what a test finds a control by and reads, those given (focusKey,
-    /// label, help, title, options, selected, disabled, autoFocus, name, of, unit, dock, passInput).
+    /// label, help, title, options, selected, disabled, autoFocus, name, of, unit, dock, passInput, a handle's part).
     #[must_use]
     pub fn tree(&self) -> serde_json::Value {
         fn node(d: &ModDoc, id: u32, depth: usize, laid: Option<&RootLayout>) -> serde_json::Value {
@@ -4263,6 +4312,9 @@ impl Core {
             }
             if let Some(k) = p.scale {
                 props.insert("displayScale".into(), k.into());
+            }
+            if p.part == Some(crate::ops::Part::Handle) {
+                props.insert("part".into(), "handle".into());
             }
             if !props.is_empty() {
                 o.insert("props".into(), props.into());
@@ -4533,6 +4585,8 @@ impl Core {
         Some((src, size))
     }
 }
+
+mod reorder;
 
 #[cfg(test)]
 mod tests;

@@ -2919,6 +2919,10 @@ impl Loader {
                     self.edit_one(main, services, i, if up { 2 } else { 3 });
                 }
             }
+            Edit::MoveTo { id, to } => match (self.row(&id), self.row(&to)) {
+                (Some(i), Some(j)) => self.move_to(i, j),
+                _ => log(&format!("mods: the Mods tab's move of {id} is dropped: no such mod now")),
+            },
             Edit::Setting { id, key, json } => {
                 if !services.menu_setting(main, &id, &key, json.as_deref()) {
                     log(&format!(
@@ -2962,6 +2966,19 @@ impl Loader {
 
     /// The menu's change of row `i`: op 0 off, 1 on, 2 up a place, 3 down a place; kept in `profile.json` at once. A
     /// script mod turned on that lacks a grant waits for the player's answer to the prompt.
+    /// Row `i` moved to row `j`'s place, the rows between moved one toward where it was. A system mod stays first and
+    /// in its place: neither it nor a row past it moves.
+    fn move_to(&mut self, i: usize, j: usize) {
+        let between = &self.rows[i.min(j)..=i.max(j)];
+        if i == j || self.rows[i].gone || between.iter().any(|r| r.system) {
+            return;
+        }
+        let row = self.rows.remove(i);
+        log(&format!("mods: {} moved {} (at the next start)", row.id, if j < i { "up" } else { "down" }));
+        self.rows.insert(j, row);
+        self.write_state();
+    }
+
     fn edit_one(&mut self, _main: &MainThread, services: &mut Services, i: usize, op: u8) {
         let r = &self.rows[i];
         if r.gone {

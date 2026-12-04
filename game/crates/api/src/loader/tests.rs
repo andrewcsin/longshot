@@ -850,6 +850,35 @@ fn a_change_of_the_order_or_a_switch_asks_for_a_restart_until_it_is_undone() {
 }
 
 #[test]
+fn a_move_takes_another_mods_place_and_no_system_mods() {
+    let disk = Arc::new(MemDisk::new());
+    for name in ["a", "b", "c"] {
+        files_mod(&disk, name);
+    }
+    disk.make_dirs(Path::new("/u"));
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, &[]));
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    let order = |l: &Loader| l.tab().snapshot(false).rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+    let mut go = |l: &mut Loader, id: &str, to: &str| {
+        l.tab().edit(Edit::MoveTo { id: id.into(), to: to.into() });
+        l.frame(&main, &mut services, &mut s);
+        order(l)
+    };
+    assert_eq!(go(&mut l, "local/a", "local/c"), ["local/b", "local/c", "local/a"]);
+    assert_ne!(l.changed(), 0, "the order applies at the next start");
+    assert_eq!(go(&mut l, "local/a", "local/b"), ["local/a", "local/b", "local/c"], "and back up");
+    assert_eq!(l.changed(), 0);
+    // (a row made a system mod's: it is not moved, and nothing moves to or past it)
+    l.rows[0].system = true;
+    assert_eq!(go(&mut l, "local/c", "local/a"), ["local/a", "local/b", "local/c"]);
+    assert_eq!(go(&mut l, "local/a", "local/c"), ["local/a", "local/b", "local/c"]);
+    assert_eq!(go(&mut l, "local/c", "local/b"), ["local/a", "local/c", "local/b"]);
+}
+
+#[test]
 fn no_mods_folder_publishes_an_empty_tab() {
     let disk = Arc::new(MemDisk::new());
     let mut l = Loader::new(config(&disk, &[]));

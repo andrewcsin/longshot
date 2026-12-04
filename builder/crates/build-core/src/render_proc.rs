@@ -75,7 +75,7 @@ pub mod layout {
     /// RP_STATE_OFF
     pub const STATE_OFF: u64 = PAGE;
     /// sizeof(rp_state): the shared state (the counters, the marks' ring, the key presses)
-    pub const STATE_SIZE: u64 = 62992;
+    pub const STATE_SIZE: u64 = 63016;
     /// RP_STATE_PAGES
     pub const STATE_PAGES: u64 = 16;
     /// RP_MARKS
@@ -114,8 +114,10 @@ pub mod layout {
     pub const DIRTY_OFF: u64 = RANGES_OFF + RANGES_BYTES;
     /// RP_DIRTY_BYTES: A64_DIRTY_PAGES, a byte a page
     pub const DIRTY_BYTES: u64 = 128 << 20;
+    /// RP_DIRTY_REGION: a page more, the module's table need not start on one
+    pub const DIRTY_REGION: u64 = DIRTY_BYTES + 4096;
     /// RP_ARENA_SIZE
-    pub const SIZE: u64 = DIRTY_OFF + DIRTY_BYTES;
+    pub const SIZE: u64 = DIRTY_OFF + DIRTY_REGION;
     /// sizeof(rp_header)
     pub const HEADER_SIZE: u64 = 72;
     /// offsetof(rp_header, gone)
@@ -128,7 +130,7 @@ pub mod layout {
     /// rp_shared.h `rp_layout_hash`: FNV-1a over the layout's numbers, each as 8 little-endian bytes.
     #[must_use]
     pub fn hash() -> u64 {
-        let v: [u64; 87] = [
+        let v: [u64; 91] = [
             u64::from(MAGIC),
             u64::from(VERSION),
             PAGE,
@@ -216,6 +218,10 @@ pub mod layout {
             DIRTY_OFF,
             DIRTY_BYTES,
             64, // rp_ranges.r
+            62992, // dirty_delta
+            63000, // dirty_lo
+            63008, // dirty_hi
+            DIRTY_REGION,
         ];
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         for x in v {
@@ -1346,7 +1352,7 @@ mod tests {
         // 128 payloads of 64 KB, invalidate_quick's three mark tables, then the 64 KB of published values)
         assert_eq!(layout::INPUT_OFF, 4096 + 16 * 4096);
         assert_eq!(layout::PAYLOAD_OFF, 151552);
-        assert_eq!(layout::SIZE, 151552 + 128 * 65536 + 3 * (1 << 24) + 65536 + (2 << 20) + (128 << 10) + (128 << 20));
+        assert_eq!(layout::SIZE, 151552 + 128 * 65536 + 3 * (1 << 24) + 65536 + (2 << 20) + (128 << 10) + (128 << 20) + 4096);
         assert_eq!(layout::PAYLOAD_OFF % layout::PAGE, 0);
     }
 

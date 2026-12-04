@@ -116,6 +116,9 @@ typedef struct rp_state {
     uint64_t pad_raw, aspect_bits;
     /* game: nonzero once its write marks are the control arena's (RP_DIRTY_OFF: mapped over its module's table) */
     uint64_t dirty_shared;
+    /* game, with dirty_shared: the table's start within its page (dirty_delta), and the marks [dirty_lo, dirty_hi)
+       shared, the whole pages inside it; the marks outside them the game keeps, which the renderer asks for by call */
+    uint64_t dirty_delta, dirty_lo, dirty_hi;
 } rp_state;
 
 #define RP_STATE_OFF RP_PAGE
@@ -148,7 +151,11 @@ typedef struct rp_state {
 #define RP_RANGES_BYTES ((size_t)128 << 10)
 #define RP_DIRTY_OFF (RP_RANGES_OFF + RP_RANGES_BYTES)
 #define RP_DIRTY_BYTES ((size_t)128 << 20)   /* builder/rt/a64_config.h A64_DIRTY_PAGES: a byte a page */
-#define RP_ARENA_SIZE (RP_DIRTY_OFF + RP_DIRTY_BYTES)
+/* (a page more: the module's table need not start on a page. Its byte i is at RP_DIRTY_OFF + dirty_delta + i, so the
+   whole pages inside it map from the arena at offsets that are pages; the partial pages at its two ends stay the
+   game's own: rp_state dirty_lo, dirty_hi) */
+#define RP_DIRTY_REGION (RP_DIRTY_BYTES + 4096)
+#define RP_ARENA_SIZE (RP_DIRTY_OFF + RP_DIRTY_REGION)
 typedef struct rp_ranges {
     uint64_t seq;   /* game: a sequence lock (odd while written; 0 none yet) */
     uint64_t n;
@@ -189,6 +196,7 @@ static inline uint64_t rp_layout_hash(void) {
         offsetof(rp_state, cap_n), offsetof(rp_state, cap_ranges), RP_CAP_RANGES,
         offsetof(rp_state, pad_raw), offsetof(rp_state, aspect_bits), offsetof(rp_state, dirty_shared),
         RP_RANGES_MAX, RP_RANGES_OFF, RP_RANGES_BYTES, RP_DIRTY_OFF, RP_DIRTY_BYTES, offsetof(rp_ranges, r),
+        offsetof(rp_state, dirty_delta), offsetof(rp_state, dirty_lo), offsetof(rp_state, dirty_hi), RP_DIRTY_REGION,
     };
     uint64_t h = 0xcbf29ce484222325ull;
     for (size_t i = 0; i < sizeof v / sizeof v[0]; i++)

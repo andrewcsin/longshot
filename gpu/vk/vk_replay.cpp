@@ -8327,21 +8327,20 @@ template <class Cv, class P> void rt_held_wait(std::unique_lock<std::mutex>& lk,
 }
 /// (the same with a deadline, skip_tail_wait's wait for its job) true once done; false when end passes first. As
 /// cv.wait_until(lk, end, done), it answers only after a wait, which lets q_mu go once even when end is gone by already
-/// (where the library does). Armed, it holds q_mu between its steps: a job done in that gap and seen only after end costs
-/// skip_tail_wait's -1, the old wait, for that frame, as a job done late does. A step that ends past end is the last, as
-/// the one wait ends there
+/// (where the library does), and once a wait ends at or past end it answers then, as the one wait does. Armed, it waits in
+/// steps of 100 ms: a job done between two steps while it holds q_mu and seen only after end, the render thread taking q_mu
+/// after it at a step's end, or libc++'s waits of 0 ms just before a step's end, can differ from the one wait; each costs
+/// skip_tail_wait's -1, the old wait, for that frame, as a job done late does, and only in a wait over 100 ms
 template <class Cv, class P>
 bool rt_held_wait_until(std::unique_lock<std::mutex>& lk, Cv& cv, std::chrono::steady_clock::time_point end, P done) {
     RtRescue r;
-    while (!done()) {
+    for (bool waited = false; !done(); waited = true) {
+        if (waited && std::chrono::steady_clock::now() >= end) return false;   // (a step woken past end, the arming's wake at it)
         if (!rt_rescue.load(std::memory_order_acquire)) {
             if (!cv.wait_until(lk, end, [&] { return done() || rt_rescue.load(std::memory_order_acquire) != 0; })) return false;
         } else {
             const auto step = std::min(end, std::chrono::steady_clock::now() + std::chrono::milliseconds(100));
-            if (!cv.wait_until(lk, step, done)) {
-                rt_rescue_look(r);   // (the last step's too: a hold seen at the deadline is still rescued)
-                if (std::chrono::steady_clock::now() >= end) return false;   // (a step woken late, past end, too)
-            }
+            if (!cv.wait_until(lk, step, done)) rt_rescue_look(r);   // (the last step's too: a hold seen at end is still rescued)
         }
     }
     return true;

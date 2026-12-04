@@ -5,7 +5,7 @@ areas on the left (Link's first), each with its bar and one mark (✓ when done,
 the right, kind by kind, what is feasible first (◆), then what is not yet (a padlock), then what is done (✓), each line
 with the one thing to know about it; the line chosen in full below. The header has the totals (Gold Skulltulas and
 Pieces of Heart among them), Show (feasible now, what is left so far, or all) and the kinds of reward shown, both kept
-between openings. Its key (F2, or Plus and B on a controller; the player's own in the Controls) opens and closes it;
+between openings. Its key (F2, or Plus and B on a controller; the player's own: the key on the Gameplay tab, the chord in the Mods tab) opens and closes it;
 Esc, B or its close box closes it. Show and the rewards row are controls of the header (the mouse, or the controller's
 focus): a focused window gets no other action than the one that closes it, so they have no key of their own.
 

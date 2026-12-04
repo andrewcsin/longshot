@@ -426,7 +426,7 @@ const PLACED: Record<string, readonly string[]> = {
     "pause_in_background", "field_of_view", "text_speed", "text_size", "skip_title_screen",
     "area_name_banner", "skip_opening", "> discord_settings", "bug_report", "restart", "quit", "# interface",
     "menu_size", "compact_menu", "menu_theme", "game_language", "menu_language",
-    "# progress", "progress_corner", "progress_marks", "progress_marks_distance",
+    "# progress", "progress_open", "progress_corner", "progress_marks", "progress_marks_distance",
   ],
   controls: [
     "# general", "> controls_page", "camera_speed", "disable_camera_centering", "sprint", "# controller",

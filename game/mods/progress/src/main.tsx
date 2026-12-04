@@ -1,8 +1,8 @@
 // The Progress window: what the save being played has done and what is left, as an atlas: the story and the areas on
 // the left (Link's first), each with its bar and one mark (done, or "here"), the area chosen on the right, its lines kind
 // by kind with each one's icon and state, and the line chosen in full below. Its key (F2, or Plus and B on a
-// controller; the player's own in the Controls) opens and closes it; Esc, B or its close box closes it. Show (feasible
-// now, what is left, all) and the rewards shown are kept between openings. Sizes are the game's own px on its 1920x1080
+// controller; the player's own: the key on the Gameplay tab, the chord in the Mods tab) opens and closes it; Esc, B
+// or its close box closes it. Show (feasible now, what is left, all) and the rewards shown are kept between openings. Sizes are the game's own px on its 1920x1080
 // screen: text 21 px (the theme's body is 27), areas 44 px and lines 40 px (its rows are 60), so the atlas fits.
 //
 // The rules are view.ts's; the catalogue and the read of the game, shared with the corner panel and the marks in the

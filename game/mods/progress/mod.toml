@@ -20,6 +20,7 @@ type = "keybind"
 label = "Open the Progress window"
 default = "F2"
 pad = "plus+b"
+place = { tab = "gameplay", section = "progress", order = 5 }
 help = "Opens what the save being played has done and what is left, area by area; Esc, B or its close box closes it."
 
 [[settings]]

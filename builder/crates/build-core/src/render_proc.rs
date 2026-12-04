@@ -18,8 +18,7 @@
 //! its lines start with `render:`.
 //!
 //! Windows: phase 6's groundwork (render_proc_windows.rs): sections, events, pipes, the renderer at low integrity with a
-//! restricted token in a job. Unverified on real Windows; refused after the self-test until the renderer's window is
-//! built for Windows, so the game runs in-process.
+//! restricted token in a job, the window in the renderer's process. Unverified on real Windows.
 
 use std::path::{Path, PathBuf};
 

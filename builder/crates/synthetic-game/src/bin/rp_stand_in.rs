@@ -50,8 +50,30 @@ fn game_windows(what: &str) {
     };
     let (g, a, c) = (h(ENV_GUEST), h(ENV_ARENA), h(ENV_CONTROL));
     let wake = std::env::var(ENV_WAKE).unwrap_or_default().split(',').filter_map(parse_handle).count();
+    // (the renderer's window, as its input pages say it: 1 up, 2 none, 0 not said within 10 s)
+    let window = c.map_or(0, |c| {
+        use windows_sys::Win32::System::Memory::{FILE_MAP_READ, MapViewOfFile};
+        let off = build_core::render_proc::layout::INPUT_OFF as usize;
+        // SAFETY: a read view of the control arena's first pages, read with atomics; left mapped (the process ends).
+        let v = unsafe { MapViewOfFile(c as _, FILE_MAP_READ, 0, 0, off + 4096) };
+        if v.Value.is_null() {
+            return 0;
+        }
+        let word = |at: usize| {
+            // SAFETY: inside the view.
+            unsafe { &*(v.Value.cast::<u8>().add(off + at).cast::<std::sync::atomic::AtomicU32>()) }
+                .load(std::sync::atomic::Ordering::Acquire)
+        };
+        for _ in 0..1000 {
+            if word(0) == 0x4e49_5052 && word(8) != 0 {
+                return word(8);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        0
+    });
     let report = format!(
-        "split={}\nguest={}\ncontrol={}\narena={}\nwake={wake}\npeer={}\n",
+        "split={}\nguest={}\ncontrol={}\narena={}\nwake={wake}\npeer={}\nwindow={window}\n",
         u8::from(g.is_some() && a.is_some() && c.is_some()),
         u8::from(mapped(g)),
         u8::from(mapped(c)),

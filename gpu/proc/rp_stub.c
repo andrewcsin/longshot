@@ -20,7 +20,7 @@
 #include <pthread.h>
 
 /* (phase 4: the window, gpu/proc/rp_window.c; weak, for a stub built without it) */
-int rp_window_open(const rp_render_ctx *ctx) __attribute__((weak));
+int rp_window_open(const rp_render_ctx *ctx);   /* (rp_window_win.c, or rp_main.c's stand-in: RP_NO_WINDOW) */
 void rp_window_loop(void) __attribute__((weak));
 const MkwVkWindowLink *rp_window_link(void) __attribute__((weak));
 
@@ -104,9 +104,10 @@ int rp_render_serve(const rp_render_ctx *ctx) {
     return rp_render_run(ctx->h->control, (size_t)ctx->h->control_size, ctx->game, &st);
 }
 
-#else /* Windows (phase 6's groundwork): headless, no window module yet (the builder starts no game split while the
-         role says window=0); the wake-up events and the game's process handle the role's */
+#else /* Windows (phase 6): the window module (rp_window_win.c; RP_NO_WINDOW: rp_main.c's stand-ins, headless); the
+         wake-up events and the game's process handle the role's */
 #include <windows.h>
+int rp_window_open(const rp_render_ctx *ctx) __attribute__((weak));
 
 static HMODULE load_vk(const rp_render_ctx *ctx, wchar_t *path, size_t cap) {
     wchar_t dir[MAX_PATH] = L"";
@@ -153,6 +154,8 @@ int rp_render_serve(const rp_render_ctx *ctx) {
     st.spool_dir = ctx->start && ctx->start->cache_dir && *ctx->start->cache_dir ? ctx->start->cache_dir
                    : ctx->start && ctx->start->log_dir ? ctx->start->log_dir : NULL;
     st.wake = &wake;
+    /* (the window module: its own threads run the window; the game's calls are served on this one) */
+    rp_window_open(ctx);
     if (!st.init) {
         fprintf(stderr, "render: longshot_vk.dll has no mkwvk_init\n");
         if (ctx->fatal) ctx->fatal("the renderer library has no mkwvk_init", 3);

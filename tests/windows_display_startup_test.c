@@ -53,6 +53,7 @@ int CloseHandle(HANDLE handle) { close_calls++; closed_handle = handle; return 1
 DWORD GetLastError(void) { return error_result; }
 void ExitProcess(unsigned int code) { exit_calls++; exit_code = code; longjmp(process_exit, 1); }
 int rx_start(void *window) { (void)window; renderer_calls++; return 1; }
+static int split_display_start(void) { return 0; }   /* (host/display_split_win.h: no renderer process here) */
 int hos_windows_stop_start(void) {
     CHECK("stop handlers installed after renderer console setup", renderer_calls == 1);
     stop_calls++;

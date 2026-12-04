@@ -52,12 +52,20 @@ int hos_window_minimized(void) {
     return w && IsIconic(w);
 }
 
-/* mouse capture: raw motion accumulated here, taken by nn_hid.c */
+/* mouse capture: raw motion accumulated here, taken by nn_hid.c. (The renderer's process, LONGSHOT_RENDER_PROCESS: in the
+   control arena's input pages, which gpu/proc/rp_window_win.c maps these names onto; the game takes them there) */
+#ifndef LONGSHOT_RENDER_PROCESS
 static volatile LONG mouse_dx, mouse_dy;
 static volatile LONG mouse_captured;
+#endif
 static int cursor_hidden;
 
+#ifndef LONGSHOT_RENDER_PROCESS
+static HANDLE renderer_up;
+#include "display_split_win.h"   /* (the game's side of a window in the renderer's own process) */
+
 int hos_mouse_take(int32_t *dx, int32_t *dy) {
+    if (split_in) return rp_in_mouse_take(split_in, dx, dy);
     *dx = InterlockedExchange(&mouse_dx, 0);
     *dy = InterlockedExchange(&mouse_dy, 0);
     return mouse_captured;
@@ -65,9 +73,14 @@ int hos_mouse_take(int32_t *dx, int32_t *dy) {
 
 /* (mouse_native.c) motion taken and not used, put back for the next taker (the player camera's) */
 void hos_mouse_give_back(int32_t dx, int32_t dy) {
+    if (split_in) {
+        rp_in_mouse_add(split_in, dx, dy);
+        return;
+    }
     InterlockedExchangeAdd(&mouse_dx, dx);
     InterlockedExchangeAdd(&mouse_dy, dy);
 }
+#endif
 
 /* the free mouse, for the Insert menu (gpu/vk/vk_api.h MkwVkPointer): set on the window's thread, read on the renderer's */
 static HosPointer pointer = HOS_POINTER_INIT;
@@ -165,7 +178,9 @@ static void pointer_update(HWND w, uint32_t pressed, int wheel) {
     pointer_publish_at(w, at, pressed, wheel);
 }
 
+#ifdef LONGSHOT_RENDER_PROCESS
 static HANDLE renderer_up;
+#endif
 static int fullscreen;
 static WINDOWPLACEMENT windowed_place;
 static MkwVkMonitor window_monitors[HOS_MONITOR_MAX];
@@ -650,6 +665,12 @@ static void clipboard_write(HWND w) {
 /* The first game frame asks the window thread to reveal the window. */
 static LONG launcher_window_hidden;
 void hos_display_first_frame(void) {
+#ifndef LONGSHOT_RENDER_PROCESS
+    if (split_in) {   /* (the window is the renderer's process's) */
+        if (split_window) split_request(RP_RQ_FIRST_FRAME, 0, 0, 0, 0);
+        return;
+    }
+#endif
     if (__atomic_load_n(&launcher_window_hidden, __ATOMIC_RELAXED) &&
         __atomic_exchange_n(&launcher_window_hidden, 0, __ATOMIC_RELAXED))
         PostMessageA(hwnd, WM_APP + 13, 0, 0);
@@ -731,6 +752,12 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         if (game_menu_open) menus_mouse(w, menu_open, 0);
         return 0;
     case WM_TIMER: {
+#ifdef LONGSHOT_RENDER_PROCESS
+        if (wp == 2) {
+            rp_window_tick();
+            return 0;
+        }
+#endif
         static DWORD monitor_poll;
         static char previous_monitor[512];
         char wanted_monitor[512]; hos_monitor_wanted(wanted_monitor);
@@ -1011,6 +1038,11 @@ static DWORD WINAPI display_main(void *p) {
     RAWINPUTDEVICE rid = {1, 2, 0, hwnd};   /* generic desktop mouse: WM_INPUT while the window is in front */
     RegisterRawInputDevices(&rid, 1, sizeof rid);
     pointer_update(hwnd, 0, 0);
+#ifdef LONGSHOT_RENDER_PROCESS
+    /* (the renderer's process: the game's start call, on its twin, waits for this window and then starts the renderer
+       on it: gpu/proc/rp_window_win.c rp_window_hwnd, rp_window_started, which sets renderer; its own loop) */
+    return rp_window_display_loop(hwnd);
+#endif
     renderer = rx_start(hwnd);
     if (!renderer) {   /* (longshot) the game ends at once, as on Linux (host/posix/display_sdl.c renderer_main): behind a black
                           window it played on until the player closed it. The window after it reads this line */
@@ -1038,7 +1070,9 @@ void hos_renderer_wait(void) {
     if (renderer_up) WaitForSingleObject(renderer_up, INFINITE);
 }
 
+#ifndef LONGSHOT_RENDER_PROCESS
 void hos_display_start(void) {
+    if (split_display_start()) return;   /* (the renderer's process has the window: none here, display_split_win.h) */
     if (env_on("HOS_HEADLESS")) {   /* no window: the renderer still draws, offscreen (screenshots, frame dumps) */
         rx_start(NULL);
         /* The renderer's startup may attach/free a console, which resets Windows' console handlers.
@@ -1053,6 +1087,7 @@ void hos_display_start(void) {
     if (!thread) display_start_failed("CreateThread");
     CloseHandle(thread);
 }
+#endif
 
 /* (longshot, MkwVkHost version 94) The pop-out windows: a mod window UI shows in a system window of its own, beside the game's
    (a second monitor). The renderer asks for them once a present (hos_display_popouts: opened, closed, sized; what each did

@@ -127,6 +127,7 @@ int game_note_wait_poll(void) { return 0; }
 int hos_pad_touch_presses(void) { return 0; }   /* (pad_sdl.c's touchpad as Map and Pause) */
 int game_note_kind(void) { return 0; }
 static short GetAsyncKeyState(int vk) { return held[vk & 255] ? (short)0x8000 : 0; }
+static int hos_key_async(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }   /* (host/hos.h) */
 static int64_t hos_now_ns(void) { return 0; }
 /* read_input's other sources: no script, no Skip title presses, no control bridge, the window as front says */
 static int npresses;

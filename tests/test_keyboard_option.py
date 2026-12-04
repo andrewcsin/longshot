@@ -100,6 +100,7 @@ SHORT GetAsyncKeyState(int vk) {
     const int button = vk >= 0x01 && vk <= 0x06 && vk != 0x03;
     return (button ? mouse_button : key_down) ? (SHORT)0x8000 : 0;
 }
+static int hos_key_async(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }   /* (host/hos.h) */
 """
 
     body = constants + counts + "\n" + key + """

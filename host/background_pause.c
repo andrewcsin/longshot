@@ -94,12 +94,9 @@ static void pause_clock(int64_t from, int64_t to) {   /* (a hold begins: from; i
 
 static int game_window_in_front(void) {   /* (the main thread's only: its own state, not game_in_front's) */
     static int last_normal_was_us = 1;
-    DWORD pid = 0;
-    HWND w = GetForegroundWindow();
-    if (!w) return 0;   /* (nobody's for a moment: not in front, the overlay rule's state kept) */
-    GetWindowThreadProcessId(w, &pid);
-    const int ours = pid == GetCurrentProcessId();
-    const int overlay = !ours && (GetWindowLongPtrA(w, GWL_EXSTYLE) & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) != 0;
+    int overlay = 0;
+    const int ours = hos_foreground_ours(&overlay);   /* (the renderer's process's window when split: hos.h) */
+    if (ours < 0) return 0;   /* (nobody's for a moment: not in front, the overlay rule's state kept) */
     return pause_front_decide(ours, overlay, &last_normal_was_us);
 }
 

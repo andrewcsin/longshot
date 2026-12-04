@@ -106,6 +106,14 @@ pub fn set_subsystem(exe: &mut [u8], to: u16) -> Result<u16, String> {
     }
 }
 
+/// The Windows program `exe` made a windowed one: its PE subsystem 2 (Windows GUI), not 3 (console). Started by
+/// RecompLauncher, a shortcut or Steam it then opens no console window, and what it starts shares a hidden one
+/// (build-core's `hidden_console`); its output still reaches whoever reads its stdout (RecompLauncher's prepare).
+pub fn windowed(mut exe: Vec<u8>) -> Result<Vec<u8>, String> {
+    set_subsystem(&mut exe, 2)?;
+    Ok(exe)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -121,6 +129,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_windows_program_is_made_a_windowed_one() {
+        assert_eq!(windowed(fake_pe(3)).unwrap(), fake_pe(2));
+        assert_eq!(windowed(fake_pe(2)).unwrap(), fake_pe(2));
+        assert!(windowed(fake_pe(1)).is_err(), "a driver's");
+        assert!(windowed(b"the program".to_vec()).is_err());
+        let mut no_header = fake_pe(3);
+        no_header[0x98] = 0;
+        assert!(windowed(no_header).is_err());
+    }
+
+    #[test]
     fn the_subsystem_is_flipped_and_nothing_else() {
         let mut pe = fake_pe(3);
         let before = pe.clone();
@@ -133,7 +152,7 @@ pub(crate) mod tests {
 
     fn run(windows: bool) {
         let d = crate::tests::scratch(&format!("swap-{windows}"));
-        let (cur, new) = (d.join("Longshot.x86_64"), d.join("staged"));
+        let (cur, new) = (d.join("Longshot"), d.join("staged"));
         std::fs::write(&cur, b"old").unwrap();
         std::fs::write(&new, b"new").unwrap();
         swap(&cur, &new, windows, &|_| {}).unwrap();

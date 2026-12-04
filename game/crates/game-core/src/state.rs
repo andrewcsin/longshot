@@ -157,9 +157,17 @@ pub fn event_running() -> bool {
     event() == Some(true)
 }
 
+/// Whether the game is held still by its own pause (its pause menu, the game over screen: [`crate::pause::MENU_TYPES`])
+/// or by a mod's (`DebugPause`), in its pause manager; the pause menu's screen updated within 200 ms where the manager
+/// cannot be read.
+fn held_still() -> bool {
+    const HOLDING: u32 = crate::pause::MENU_TYPES | crate::pause::PauseType::Debug.bit();
+    crate::pause::types().map_or_else(crate::menus::up_now, |held| held & HOLDING != 0)
+}
+
 /// The mode by the host's rules, in this order: the title (no map, Link never updated or not for [`IN_MAP_NS`]), a
 /// load, an event, play (Link updated within [`PLAYER_PRESENT_NS`]), a movie, else paused.
-fn mode_of(has_map: bool, since_seen: Option<i64>, loading: bool, event: bool, movie: bool) -> Mode {
+fn mode_of(has_map: bool, since_seen: Option<i64>, loading: bool, event: bool, movie: bool, _held: bool) -> Mode {
     match since_seen {
         Some(since) if has_map && since < IN_MAP_NS => {
             if loading {
@@ -194,7 +202,8 @@ pub fn read() -> Option<State> {
         ..State::default()
     };
     let since = crate::player::seen_ns().map(|seen| host_sys::time::now_ns() - seen);
-    s.mode = mode_of(s.map.is_some(), since, s.loading == Some(true), s.event == Some(true), s.movie);
+    let held = held_still();
+    s.mode = mode_of(s.map.is_some(), since, s.loading == Some(true), s.event == Some(true), s.movie, held);
     s.paused = s.mode == Mode::Paused;
     if s.mode == Mode::Title {
         s.map = None;
@@ -213,15 +222,32 @@ mod tests {
     #[test]
     fn the_mode_follows_the_hosts_rules_in_order() {
         const S: i64 = 1_000_000_000;
-        assert_eq!(mode_of(false, Some(0), false, false, false), Mode::Title, "no map");
-        assert_eq!(mode_of(true, None, false, false, false), Mode::Title, "Link never updated");
-        assert_eq!(mode_of(true, Some(IN_MAP_NS), true, true, true), Mode::Title, "not for 90 s");
-        assert_eq!(mode_of(true, Some(0), true, true, false), Mode::Loading, "a load first");
-        assert_eq!(mode_of(true, Some(0), false, true, false), Mode::Movie, "an event next");
-        assert_eq!(mode_of(true, Some(0), false, false, true), Mode::Play, "Link updated: play, a movie or not");
-        assert_eq!(mode_of(true, Some(S), false, false, true), Mode::Movie, "not updated while a movie plays");
-        assert_eq!(mode_of(true, Some(S), false, false, false), Mode::Paused);
-        assert_eq!(mode_of(true, Some(PLAYER_PRESENT_NS - 1), false, false, false), Mode::Play);
+        assert_eq!(mode_of(false, Some(0), false, false, false, false), Mode::Title, "no map");
+        assert_eq!(mode_of(true, None, false, false, false, false), Mode::Title, "Link never updated");
+        assert_eq!(mode_of(true, Some(IN_MAP_NS), true, true, true, false), Mode::Title, "not for 90 s");
+        assert_eq!(mode_of(true, Some(0), true, true, false, false), Mode::Loading, "a load first");
+        assert_eq!(mode_of(true, Some(0), false, true, false, false), Mode::Movie, "an event next");
+        assert_eq!(mode_of(true, Some(0), false, false, true, false), Mode::Play, "Link updated: play, a movie or not");
+        assert_eq!(mode_of(true, Some(S), false, false, true, false), Mode::Movie, "not updated while a movie plays");
+        assert_eq!(mode_of(true, Some(S), false, false, false, false), Mode::Paused);
+        assert_eq!(mode_of(true, Some(PLAYER_PRESENT_NS - 1), false, false, false, false), Mode::Play);
+    }
+
+    #[test]
+    fn a_pause_is_no_title_however_long_it_lasts() {
+        // (Link does not update while the game's pause menu is up: a player who reads it, or the Insert menu over it,
+        // for 90 s had the title, the Debug tab's inventory locked and its edits dropped (#2980), and the mods' save
+        // data let go. The pause manager holds the pause for as long as it lasts, a frame late or not.)
+        for since in [IN_MAP_NS, 10 * IN_MAP_NS] {
+            assert_eq!(mode_of(true, Some(since), false, false, false, true), Mode::Paused, "{since} ns");
+        }
+        assert_eq!(
+            mode_of(true, Some(IN_MAP_NS), false, false, false, false),
+            Mode::Title,
+            "the pause gone: the title"
+        );
+        assert_eq!(mode_of(false, Some(IN_MAP_NS), false, false, false, true), Mode::Title, "no map");
+        assert_eq!(mode_of(true, None, false, false, false, true), Mode::Title, "Link never updated");
     }
 
     #[test]

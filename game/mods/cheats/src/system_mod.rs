@@ -306,6 +306,11 @@ struct Changes {
 }
 
 impl Changes {
+    /// Row `i` changed by the player to `want`.
+    fn hold(&mut self, i: usize, want: i64) {
+        self.held.insert(i, want);
+    }
+
     /// The edits to make now for the held changes, none while earlier ones are out: those are done once none is queued
     /// (`busy`) and the counts were read twice more, so that the later read began after the last of them.
     fn edits(&mut self, data: &DebugData, counts: &[Option<i32>], read: u64, busy: bool) -> Vec<i32> {
@@ -566,7 +571,7 @@ impl CheatsMod {
             return;
         }
         follow.set(want, host_sys::time::now_ns());
-        self.changes.held.insert(i, want);
+        self.changes.hold(i, want);
         self.send_changes();
     }
 
@@ -726,11 +731,11 @@ mod tests {
         let bombs = at("inv_bombs");
         let item = data.rows[bombs].items[0];
         let mut c = Changes::default();
-        c.held.insert(bombs, 30);
+        c.hold(bombs, 30);
         assert_eq!(c.edits(data, &counts, 7, false), edit(item, true, 0, 30), "the first goes at once");
-        c.held.insert(bombs, 29);
+        c.hold(bombs, 29);
         assert_eq!(c.edits(data, &counts, 7, true), Vec::<i32>::new(), "still queued");
-        c.held.insert(bombs, 25);
+        c.hold(bombs, 25);
         assert_eq!(c.edits(data, &counts, 9, true), Vec::<i32>::new(), "still queued, however many reads");
         counts[item] = Some(20);
         assert_eq!(
@@ -744,15 +749,423 @@ mod tests {
         let sword = at("inv_kokiri_sword");
         let item = data.rows[sword].items[0];
         let mut c = Changes::default();
-        c.held.insert(sword, 1);
+        c.hold(sword, 1);
         assert_eq!(c.edits(data, &counts, 20, false), edit(item, false, 0, 1));
-        c.held.insert(sword, 0);
+        c.hold(sword, 0);
         assert_eq!(c.edits(data, &counts, 21, false), Vec::<i32>::new());
         counts[item] = Some(1);
         assert_eq!(c.edits(data, &counts, 22, false), edit(item, false, 1, 0));
-        // nothing to edit leaves nothing out
+        // the relock in the counts: nothing to edit leaves nothing out
+        counts[item] = Some(0);
         assert_eq!(c.edits(data, &counts, 24, false), Vec::<i32>::new());
         assert_eq!(c.out, None);
+    }
+
+    /// The game's pouch as its item service shows it, on the stand-in host: a count a name (`items.pouchCount`), changed
+    /// by the event action (`items.addOrRemove`: its delta, never below 0), at once or at the game's next update
+    /// ([`Pouch::later`]); the Bomb Bag comes with 20 bombs. The edits are the game side's own
+    /// (`game_core::debug::inventory_edit`, a bag given with its ammunition's weapon, a mask returning the others). Not
+    /// kept: songs and bottles (the game's flags), the other bags' fill. A count's most ([`Pouch::cap`]) and an edit the
+    /// game turns down ([`Pouch::refuse`]) are the test's to set.
+    struct Pouch {
+        counts: std::rc::Rc<RefCell<std::collections::BTreeMap<String, i32>>>,
+        game: std::rc::Rc<RefCell<PouchGame>>,
+    }
+
+    /// How the fake game makes a pouch's change.
+    #[derive(Default)]
+    struct PouchGame {
+        /// The changes taken wait for the game's next update ([`Pouch::update`]), here while `Some`.
+        later: Option<Vec<(String, i32)>>,
+        /// Counts the game keeps at most of.
+        caps: std::collections::BTreeMap<String, i32>,
+        /// The edits taken change nothing.
+        refuse: bool,
+    }
+
+    impl PouchGame {
+        /// One pouch event's change made.
+        fn apply(&self, counts: &mut std::collections::BTreeMap<String, i32>, what: String, d: i32) {
+            let most = |name: &str| self.caps.get(name).copied().unwrap_or(i32::MAX);
+            if what == "Item_BombBag_Small" && d > 0 {
+                // (a Bomb Bag comes with 20 bombs, as seen in the game: game_core::travel::AMMO_BAGS)
+                let n = counts.entry("Item_Bomb".to_owned()).or_insert(0);
+                *n = (*n + 20).min(most("Item_Bomb"));
+            }
+            let top = most(&what);
+            let n = counts.entry(what).or_insert(0);
+            *n = (*n + d).max(0).min(top);
+        }
+    }
+
+    impl Pouch {
+        const STACK: u64 = 0x8b00_0000;
+        const COUNT_FN: u64 = 0x8d00_0000;
+        const ADD_FN: u64 = 0x8d10_0000;
+
+        fn new() -> Self {
+            use game_core::layout::items as layout;
+            use game_core::locations::{Location, fake as locations};
+            use host_sys::call::CallResult;
+            use host_sys::fake;
+            fake::reset();
+            locations::reset();
+            fake::map(Self::STACK, 0x4000);
+            // (each a slot that holds a pointer to something)
+            let slots = Self::STACK + 0x3000;
+            let named = [
+                Location::items_pouch,
+                Location::items_pouchState,
+                Location::items_actorDb,
+                Location::items_actorInfo,
+                Location::items_pouchManager,
+            ];
+            for (k, at) in (0u64..).zip(named) {
+                let slot = slots + 16 * k;
+                fake::write(slot, &(slot + 8).to_le_bytes());
+                fake::write(slot + 8, &1u64.to_le_bytes());
+                locations::set(at, slot);
+            }
+            locations::set(Location::items_reasonScript, Self::STACK + 0x3800);
+            let counts = std::rc::Rc::new(RefCell::new(std::collections::BTreeMap::new()));
+            let game = std::rc::Rc::new(RefCell::new(PouchGame::default()));
+            let name = |at: u64| {
+                let bytes = fake::read(at, layout::POUCH_NAME_MAX);
+                let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+                String::from_utf8_lossy(&bytes[..end]).into_owned()
+            };
+            let c = std::rc::Rc::clone(&counts);
+            fake::add_function(Self::COUNT_FN, move |a| {
+                let n = c.borrow().get(&name(a[1] + layout::COUNT_NAME)).copied().unwrap_or(0);
+                CallResult { x0: u64::from(u32::try_from(n).unwrap_or(0)), ..CallResult::default() }
+            });
+            locations::set(Location::items_pouchCount, Self::COUNT_FN);
+            let (c, g) = (std::rc::Rc::clone(&counts), std::rc::Rc::clone(&game));
+            fake::add_function(Self::ADD_FN, move |a| {
+                let event = a[0];
+                let d = fake::read(event + layout::EVENT_DELTA.offset(), 4);
+                let d = i32::from_le_bytes([d[0], d[1], d[2], d[3]]);
+                let what = name(event + layout::EVENT_NAME);
+                let mut game = g.borrow_mut();
+                if game.refuse {
+                    return CallResult::default();
+                }
+                if let Some(later) = game.later.as_mut() {
+                    later.push((what, d));
+                } else {
+                    game.apply(&mut c.borrow_mut(), what, d);
+                }
+                CallResult::default()
+            });
+            locations::set(Location::items_addOrRemove, Self::ADD_FN);
+            Pouch { counts, game }
+        }
+
+        /// From now the game makes a pouch's change at its next update, not the one that takes the edit (as a pouch
+        /// event, a song's queued flag, the rupees' queued add).
+        fn later(&self) {
+            self.game.borrow_mut().later.get_or_insert_with(Vec::new);
+        }
+
+        /// The game's next update: the changes taken since made.
+        fn update(&self) {
+            let mut game = self.game.borrow_mut();
+            let taken = game.later.as_mut().map(std::mem::take).unwrap_or_default();
+            for (what, d) in taken {
+                game.apply(&mut self.counts.borrow_mut(), what, d);
+            }
+        }
+
+        /// The game keeps at most `most` of `name` (a bag's or a wallet's cap).
+        fn cap(&self, name: &str, most: i32) {
+            self.game.borrow_mut().caps.insert(name.to_owned(), most);
+        }
+
+        /// The edits taken from now change nothing (`true`), or again what they ask (`false`).
+        fn refuse(&self, refuse: bool) {
+            self.game.borrow_mut().refuse = refuse;
+        }
+
+        /// Link holds `n` of `name`, as the save had it.
+        fn set(&self, name: &str, n: i32) {
+            self.counts.borrow_mut().insert(name.to_owned(), n);
+        }
+
+        fn guest(f: impl FnOnce(&mut guest::GuestCtx<'_>)) {
+            let mut raw = guest::Ctx::zeroed();
+            raw.x[31] = Self::STACK + 0x2000;
+            f(&mut guest::GuestCtx::new(&mut raw));
+        }
+
+        /// The Inventory page's counts, as Link's update reads them.
+        fn counts(&self) -> Vec<Option<i32>> {
+            let mut out = Vec::new();
+            Self::guest(|g| {
+                out = game_core::travel::INVENTORY_ITEMS.iter().map(|n| game_core::travel::item_count(g, n)).collect();
+            });
+            out
+        }
+
+        /// The count of one item, by the game's reading.
+        fn count(&self, name: &str) -> i32 {
+            let mut out = None;
+            Self::guest(|g| out = game_core::travel::item_count(g, name));
+            out.unwrap_or(-1)
+        }
+
+        /// The game takes the edits, one at each of Link's updates.
+        fn take(&self, codes: &[i32]) {
+            for &code in codes {
+                let Some(game_core::debug::Action::Inventory { item, op }) = game_core::debug::Action::from_code(code)
+                else {
+                    panic!("{code} is no inventory edit")
+                };
+                Self::guest(|g| game_core::debug::inventory_edit(g, item, op));
+            }
+        }
+    }
+
+    /// The held changes made, as the mod makes them: the edits it sends, taken by the game (and made at its next update),
+    /// the counts read again (twice: the later read began after the last edit), until it sends none.
+    fn settle(c: &mut Changes, pouch: &Pouch) {
+        settle_from(c, pouch, 1);
+    }
+
+    /// [`settle`] from the counts' read `from` on.
+    fn settle_from(c: &mut Changes, pouch: &Pouch, from: u64) {
+        let data = debug_tab::data();
+        for read in (from..from + 40).step_by(2) {
+            let codes = c.edits(data, &pouch.counts(), read, false);
+            if codes.is_empty() && c.out.is_none() && c.held.is_empty() {
+                return;
+            }
+            pouch.take(&codes);
+            pouch.update();
+        }
+        panic!("the changes never settled");
+    }
+
+    fn row_at(key: &str) -> usize {
+        let data = debug_tab::data();
+        data.rows.iter().position(|r| r.key == key).unwrap_or_else(|| panic!("{key} is a row"))
+    }
+
+    #[test]
+    fn a_bow_and_then_its_quiver_asked_while_the_game_takes_nothing_both_arrive() {
+        // (#2980: the game's pause menu up, the Fairy Bow checked, then Quiver chosen: both edits worked out from the one
+        // read of the counts. The Bow comes with the Quiver its arrows need, so the Quiver's edit, made after it, must
+        // not take that Quiver away.)
+        let pouch = Pouch::new();
+        let mut c = Changes::default();
+        c.hold(row_at("inv_bow"), 1);
+        c.hold(row_at("inv_quiver"), 1);
+        settle(&mut c, &pouch);
+        assert_eq!(pouch.count("Weapon_Range_Bow"), 1);
+        assert_eq!(pouch.count("Item_Quiver_Small"), 1, "the Quiver asked for, which the Bow came with");
+        assert_eq!(pouch.counts.borrow().get("Item_Quiver_Small"), Some(&1));
+
+        // a thing taken away by an earlier edit of the same batch stays away when asked away
+        let mut c = Changes::default();
+        c.hold(row_at("inv_quiver"), 0);
+        c.hold(row_at("inv_bow"), 0);
+        settle(&mut c, &pouch);
+        assert_eq!((pouch.count("Weapon_Range_Bow"), pouch.count("Item_Quiver_Small")), (0, 0));
+
+        // counts read before the Bow's edit showed (the game makes a pouch's change after it takes the edit): the
+        // Quiver's edit worked out from them still asks for the Quiver, not the opposite of what Link then holds
+        let pouch = Pouch::new();
+        let before = pouch.counts();
+        let mut c = Changes::default();
+        c.hold(row_at("inv_bow"), 1);
+        settle(&mut c, &pouch);
+        let mut c = Changes::default();
+        c.hold(row_at("inv_quiver"), 1);
+        pouch.take(&c.edits(debug_tab::data(), &before, 1, false));
+        assert_eq!(pouch.count("Item_Quiver_Small"), 1, "the Quiver, from counts that did not show it yet");
+    }
+
+    #[test]
+    fn changes_waiting_reach_the_game_in_the_order_made() {
+        // (the Mask of Truth chosen, then the Keaton Mask, while the game took nothing: a mask given returns the other,
+        // so the one asked last is the one Link must hold)
+        let pouch = Pouch::new();
+        let data = debug_tab::data();
+        let (truth, keaton) = (row_at("inv_mask_truth"), row_at("inv_mask_keaton"));
+        for (first, last) in [(truth, keaton), (keaton, truth)] {
+            let mut c = Changes::default();
+            c.hold(first, 1);
+            c.hold(last, 1);
+            settle(&mut c, &pouch);
+            let held = |row: usize| pouch.count(&data.items[data.rows[row].items[0]].pouch);
+            assert_eq!((held(last), held(first)), (1, 0), "{}: the last asked", data.rows[last].key);
+        }
+        // a row changed again goes after the rows changed since (from none held)
+        let pouch = Pouch::new();
+        let held = |row: usize| pouch.count(&data.items[data.rows[row].items[0]].pouch);
+        let mut c = Changes::default();
+        c.hold(keaton, 1);
+        c.hold(truth, 1);
+        c.hold(keaton, 1);
+        settle(&mut c, &pouch);
+        assert_eq!((held(keaton), held(truth)), (1, 0), "the Keaton Mask, asked again last");
+
+        // the Mask of Truth asked, then the Keaton Mask (held) put away: the Truth's edit returned it already, and its
+        // relock must not give it back
+        let mut c = Changes::default();
+        c.hold(truth, 1);
+        c.hold(keaton, 0);
+        settle(&mut c, &pouch);
+        assert_eq!((held(truth), held(keaton)), (1, 0), "the Mask of Truth alone");
+
+        // the Keaton Mask held: the Mask of Truth asked, then the Keaton Mask cleared and checked again (as it is, when
+        // asked): the Truth's edit returns it, so it is given again after
+        let mut c = Changes::default();
+        c.hold(keaton, 1);
+        settle(&mut c, &pouch);
+        c.hold(truth, 1);
+        c.hold(keaton, 0);
+        c.hold(keaton, 1);
+        settle(&mut c, &pouch);
+        assert_eq!((held(keaton), held(truth)), (1, 0), "the Keaton Mask, asked last");
+
+        // counts read before the Mask of Truth's edit showed: the Keaton Mask's relock, worked out from them, leaves it
+        // returned
+        let pouch = Pouch::new();
+        let held = |row: usize| pouch.count(&data.items[data.rows[row].items[0]].pouch);
+        let mut c = Changes::default();
+        c.hold(keaton, 1);
+        settle(&mut c, &pouch);
+        let before = pouch.counts();
+        let mut c = Changes::default();
+        c.hold(truth, 1);
+        settle(&mut c, &pouch);
+        let mut c = Changes::default();
+        c.hold(keaton, 0);
+        pouch.take(&c.edits(data, &before, 1, false));
+        assert_eq!((held(truth), held(keaton)), (1, 0), "the Mask of Truth, from counts that showed the Keaton Mask");
+    }
+
+    #[test]
+    fn an_amount_asked_after_the_bag_it_needs_is_the_amount_asked() {
+        // (the Bomb Bag chosen, then Bombs set to 10, while the game took nothing: the bag comes with 20, and the 10 is
+        // worked out from a count of 0)
+        let pouch = Pouch::new();
+        let mut c = Changes::default();
+        c.hold(row_at("inv_bomb_bag"), 1);
+        c.hold(row_at("inv_bombs"), 10);
+        settle(&mut c, &pouch);
+        assert_eq!(pouch.count("Item_BombBag_Small"), 1);
+        assert_eq!(pouch.count("Item_Bomb"), 10, "the bombs asked for");
+    }
+
+    #[test]
+    fn a_thing_given_and_taken_back_before_the_game_shows_it_ends_taken_back() {
+        // (#2980: the game makes a pouch's change at a later update than the one that takes the edit. The Kokiri Sword
+        // checked, then cleared before the game's counts showed it: the relock worked out from those counts made no
+        // edit, and the sword came after)
+        let pouch = Pouch::new();
+        pouch.later();
+        let data = debug_tab::data();
+        let sword = row_at("inv_kokiri_sword");
+        let name = &data.items[data.rows[sword].items[0]].pouch;
+        let mut c = Changes::default();
+        c.hold(sword, 1);
+        let codes = c.edits(data, &pouch.counts(), 1, false);
+        assert!(!codes.is_empty(), "the unlock goes at once");
+        pouch.take(&codes);
+        for read in 2..=4 {
+            assert_eq!(c.edits(data, &pouch.counts(), read, false), Vec::<i32>::new(), "read {read}");
+        }
+        c.hold(sword, 0);
+        assert_eq!(
+            c.edits(data, &pouch.counts(), 5, false),
+            Vec::<i32>::new(),
+            "nothing while the unlock is not shown"
+        );
+        pouch.update();
+        settle_from(&mut c, &pouch, 6);
+        assert_eq!(pouch.count(name), 0, "the sword taken back, as asked last");
+    }
+
+    #[test]
+    fn an_amount_changed_again_before_the_game_shows_the_first_is_the_amount_asked_last() {
+        // (Bombs set to 30, then to 10 before the game's counts showed the 30: the 10 worked out from a count of 0 was a
+        // +10, and Link ended with 40)
+        let pouch = Pouch::new();
+        pouch.set("Item_BombBag_Small", 1);
+        pouch.later();
+        let data = debug_tab::data();
+        let bombs = row_at("inv_bombs");
+        let mut c = Changes::default();
+        c.hold(bombs, 30);
+        let codes = c.edits(data, &pouch.counts(), 1, false);
+        assert!(!codes.is_empty(), "the 30 goes at once");
+        pouch.take(&codes);
+        for read in 2..=4 {
+            assert_eq!(c.edits(data, &pouch.counts(), read, false), Vec::<i32>::new(), "read {read}");
+        }
+        c.hold(bombs, 10);
+        assert_eq!(c.edits(data, &pouch.counts(), 5, false), Vec::<i32>::new(), "nothing while the 30 is not shown");
+        pouch.update();
+        settle_from(&mut c, &pouch, 6);
+        assert_eq!(pouch.count("Item_Bomb"), 10, "the 10 asked last");
+    }
+
+    #[test]
+    fn an_edit_the_game_turns_down_holds_the_next_change_a_while_not_for_ever() {
+        // (an edit that never shows in the counts: the next change waits while it still may, a few reads, then goes)
+        let pouch = Pouch::new();
+        pouch.later();
+        let data = debug_tab::data();
+        let (sword, beans) = (row_at("inv_kokiri_sword"), row_at("inv_magic_beans"));
+        let mut c = Changes::default();
+        c.hold(sword, 1);
+        pouch.refuse(true);
+        pouch.take(&c.edits(data, &pouch.counts(), 1, false));
+        pouch.refuse(false);
+        c.hold(beans, 5);
+        let mut went = None;
+        for read in 2..=20 {
+            let codes = c.edits(data, &pouch.counts(), read, false);
+            if !codes.is_empty() {
+                went = Some(read);
+                pouch.take(&codes);
+                break;
+            }
+        }
+        let went = went.expect("the next change goes once the first can no longer show");
+        assert!(went >= 5, "the beans went at read {went}, while the sword could still show");
+        assert!(went <= 13, "the beans went at read {went}: about 3 s of reads after the sword's");
+        pouch.update();
+        assert_eq!((pouch.count("Weapon_Sword_Kokiri"), pouch.count("Item_MagicBean")), (0, 5));
+    }
+
+    #[test]
+    fn an_amount_the_game_caps_lets_the_next_change_go_once_the_counts_hold_still() {
+        // (Bombs set to 30 with a bag of 20, then to 10 before the game's counts showed the 20: the next change waits for
+        // the cap to show, then goes at once, not after the wait for an edit the game turned down)
+        let pouch = Pouch::new();
+        pouch.set("Item_BombBag_Small", 1);
+        pouch.cap("Item_Bomb", 20);
+        pouch.later();
+        let data = debug_tab::data();
+        let bombs = row_at("inv_bombs");
+        let mut c = Changes::default();
+        c.hold(bombs, 30);
+        pouch.take(&c.edits(data, &pouch.counts(), 1, false));
+        assert_eq!(c.edits(data, &pouch.counts(), 2, true), Vec::<i32>::new(), "still queued");
+        assert_eq!(c.edits(data, &pouch.counts(), 3, false), Vec::<i32>::new());
+        c.hold(bombs, 10);
+        assert_eq!(c.edits(data, &pouch.counts(), 4, false), Vec::<i32>::new(), "nothing while the 30 is not shown");
+        pouch.update();
+        assert_eq!(pouch.count("Item_Bomb"), 20, "the bag's cap");
+        assert_eq!(c.edits(data, &pouch.counts(), 5, false), Vec::<i32>::new(), "the 20 shown once");
+        let codes = c.edits(data, &pouch.counts(), 6, false);
+        assert!(!codes.is_empty(), "the 20 shown twice: the 10 goes");
+        pouch.take(&codes);
+        pouch.update();
+        settle_from(&mut c, &pouch, 7);
+        assert_eq!(pouch.count("Item_Bomb"), 10, "the 10 asked last");
     }
 
     #[test]

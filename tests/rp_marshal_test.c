@@ -715,10 +715,12 @@ static void r_checks(void) {
     CHECK(n == 100000 && pg && pg[0] == 1 && pg[99999] == 99999 * 3 + 1, "collect_written: %lld", (long long)n);
     rhost->free_pages(pg);
     size_t fn = 0;
-    uint8_t *font = rhost->romfs_read("Font/Big.bfttf", &fn, 1 << 20);
-    CHECK(font && fn == 300000 && conf_same(font, fn, 77), "romfs_read of 300 KB");
-    rhost->romfs_free(font);
-    CHECK(!rhost->romfs_read("Font/Big.bfttf", &fn, 1000) && fn == 0, "romfs_read over its limit");
+    /* (the plan's section 9, fonts: the renderer's process parses no file the game hands it, whose zstd, SARC and
+       stb_truetype are no parsers for hostile bytes: romfs_read answers none there, and the menu draws with Libertinus) */
+    fn = 1;
+    const uint64_t asked = rpx_counts[RP_CB_ROMFS_READ];
+    CHECK(!rhost->romfs_read("Font/Big.bfttf", &fn, 1 << 20) && fn == 0, "romfs_read answers none in the renderer");
+    CHECK(rpx_counts[RP_CB_ROMFS_READ] == asked, "romfs_read asks the game nothing");
     uint32_t iw, ih;
     void *px = rhost->game_texture_replacement_image(4, 512, &iw, &ih);
     CHECK(px && iw == 256 && ih == 200 && conf_same(px, 256 * 200 * 4, 78), "a pack picture of 200 KB");

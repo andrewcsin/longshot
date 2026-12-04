@@ -7,7 +7,7 @@ compiler here and once more under ASan and UBSan, run as a game process and a re
   returns), callbacks both nested inside a call (back on the calling game thread) and from a renderer thread of its own;
 - the hand-written members: nesting three deep (nvn_present -> ui_present -> startup_view), a callback on the same game
   thread inside nvn_submit_q, the shot's done and the trial's apply as tickets, texels by address and by copy, page lists,
-  RomFS files and pack pictures past a slot's 64 KB, translations returned by identity, the S counters (fence after a
+  no RomFS file in the renderer (it parses no font of the game's), pack pictures past a slot's 64 KB, translations returned by identity, the S counters (fence after a
   submit, replayed from the publisher) and nvn_wait answered from them, the R lookups (gpu_guest, gpu_read, gpu_write
   through a virtual pool's page table in a render arena at its real address, with the write's marks sent to the game);
 - the blobs the game side hands over (a UI frame with pages, pixels and images, the world layer's models, the settings

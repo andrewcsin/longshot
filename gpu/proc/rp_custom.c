@@ -1165,25 +1165,18 @@ int64_t rpr_collect_written_in(const uint64_t (*ranges)[2], int n, uint32_t **pa
     }
     return read_pages(&a, pages);
 }
+/* The renderer's process reads no file of the game's (the plan's section 9, fonts): what romfs_read brought it were the
+   game's menu fonts, which vk_paint.cpp and vk_ui.cpp unpack (zstd, SARC) and parse (stb_truetype, not written for hostile
+   fonts) in this process, from bytes a hijacked game answers. Split, the menu draws with Libertinus, compiled in, and the
+   UI's fallbacks have no font of the game's (rpd_romfs_read, the game's half, stays for the transport's own checks) */
 uint8_t *rpr_romfs_read(const char *rel, size_t *n, size_t limit) {
+    (void)limit;
     *n = 0;
-    rp_wr w;
-    rp_wr_init(&w);
-    rp_wr_u64(&w, limit);
-    rp_wr_str(&w, rel);
-    rp_rd a;
-    const int st = rpx_call(rp_r_ep, RP_CB_ROMFS_READ, NULL, &w, &a);
-    rp_wr_free(&w);
-    if (st) {
-        rpx_failed("romfs_read", st);
-        return NULL;
-    }
-    uint64_t k = 0;
-    const void *p = rp_rd_bytes(&a, &k, limit);
-    if (!p || rp_rd_done(&a)) return NULL;
-    uint8_t *copy = (uint8_t *)malloc(k ? (size_t)k : 1);
-    if (copy) memcpy(copy, p, (size_t)k), *n = (size_t)k;
-    return copy;
+    static int said;
+    if (!__atomic_exchange_n(&said, 1, __ATOMIC_ACQ_REL))
+        rpx_say("rp: romfs_read %s: none in the renderer's process (it parses no font of the game's; Libertinus instead)%s",
+                rel ? rel : "", "");
+    return NULL;
 }
 void *rpr_game_texture_replacement_image(int i, uint32_t max_side, uint32_t *w_, uint32_t *h_) {
     *w_ = *h_ = 0;

@@ -367,6 +367,34 @@ impl WriteQueue {
             .count()
     }
 
+    /// Takes back the hits waiting for `actor` (not armed yet, or published and not taken): dropped with a
+    /// compare-and-swap, so a site that loads its table late cannot take one after. A hit a game thread holds (taken)
+    /// is in its update now, and is left to it. The count taken back.
+    pub(crate) fn cancel_hits(&mut self, actor: u64) -> usize {
+        let mut n = 0;
+        for i in 0..WRITES_MAX {
+            let p = &self.pending[i];
+            if !p.used || p.e.actor != actor || p.e.what & WriteKinds::DAMAGE.bits() == 0 {
+                continue;
+            }
+            if p.age < 0 {
+                // (new: no table holds its ticket yet)
+                self.free(i);
+                n += 1;
+                continue;
+            }
+            let ticket = self.tickets.at(i);
+            let want = (self.epoch << 2) | T_WAITING;
+            if ticket.compare_exchange(want, (self.epoch << 2) | T_DROPPED, Ordering::AcqRel, Ordering::Acquire).is_ok()
+            {
+                self.counts.dropped += 1;
+                self.free(i);
+                n += 1;
+            }
+        }
+        n
+    }
+
     /// Reaps what the last table's sites did: made, dropped by its site, being made, or still waiting (kept for a few
     /// frames, then dropped with a compare-and-swap, so that a site that loads it late cannot take it after).
     fn reap(&mut self) {
@@ -995,6 +1023,36 @@ mod tests {
             ..ActorWrite::new(WriteTarget::Listed(h))
         };
         assert_eq!(q.writes(&list, features(), &[with_life, by_address, no_source], &mut |_| true), 0);
+    }
+
+    #[test]
+    fn a_hit_waiting_for_its_actor_is_taken_back_but_not_one_being_made() {
+        const ACTOR: u64 = 0x10_0000;
+        let mut q = queue();
+        q.epoch = 3;
+        let put = |q: &mut WriteQueue, i: usize, what: WriteKinds, age: i32, state: u32| {
+            q.pending[i] =
+                Pending { e: WriteEntry { actor: ACTOR, what: what.bits(), ..WriteEntry::ZERO }, used: true, age };
+            q.npending += 1;
+            q.tickets.at(i).store((q.epoch << 2) | state, Ordering::Release);
+        };
+        // a hit not armed yet, a hit waiting in the published table, a hit a game thread holds, and another write
+        put(&mut q, 0, WriteKinds::DAMAGE, -1, T_WAITING);
+        put(&mut q, 1, WriteKinds::DAMAGE, 0, T_WAITING);
+        put(&mut q, 2, WriteKinds::DAMAGE, 1, T_TAKEN);
+        put(&mut q, 3, WriteKinds::POS, 0, T_WAITING);
+        assert_eq!(q.cancel_hits(ACTOR), 2);
+        assert!(!q.pending[0].used && !q.pending[1].used, "the waiting hits are taken back");
+        assert_eq!(
+            q.tickets.at(1).load(Ordering::Acquire) & 3,
+            T_DROPPED,
+            "a site loading the table late cannot take it"
+        );
+        assert!(q.pending[2].used, "the hit being made is its update's");
+        assert!(q.pending[3].used, "a write that is not a hit stays");
+        assert_eq!((q.npending, q.counts().dropped), (2, 1));
+        assert_eq!(q.cancel_hits(ACTOR), 0);
+        assert_eq!(q.cancel_hits(ACTOR + 8), 0, "another actor's are not looked at");
     }
 
     #[test]

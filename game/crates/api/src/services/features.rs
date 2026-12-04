@@ -116,7 +116,7 @@ fn sites_of(name: &str) -> &'static [&'static str] {
         _ if member("rules.prices") => &["rules.price", "rules.priceOther"],
         _ if member("rules.bottles") => &["rules.bottle"],
         "actors.setLife" | "actors.damage" | "actors.setPosition" | "actors.setRotation" | "actors.setVelocity"
-        | "actors.setVisible" => &["actors.write"],
+        | "actors.setVisible" | "player.kill" => &["actors.write"],
         "actors.attach" | "actors.detach" | "actors.attached" => &["actors.bind"],
         "actors.answer" => &["actors.answers.isDead", "actors.answers.isThrown", "actors.answers.isPutAway"],
         "actors.light" => &["actors.lights"],
@@ -394,8 +394,12 @@ mod tests {
         host_sys::fake::set_build("t", "00112233445566778899aabbccddeeff00112233");
         assert_eq!(sites_of("rules.heals.add"), ["rules.heal"]);
         assert_eq!(sites_of("actors.setLife"), ["actors.write"]);
+        // (Link's defeat is made at the actors' write site, as actors.damage is)
+        assert_eq!(sites_of("player.kill"), ["actors.write"]);
         assert!(sites_of("actors.spawn").is_empty() && sites_of("log.info").is_empty());
-        for name in ["rules.heals", "rules.damageTaken.add", "actors.setLife", "actors.list", "items.grant"] {
+        for name in
+            ["rules.heals", "rules.damageTaken.add", "actors.setLife", "actors.list", "items.grant", "player.kill"]
+        {
             assert!(!named(name, FeatureKind::Function, false, Drawn::default()), "{name}");
         }
     }

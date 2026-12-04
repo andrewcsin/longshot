@@ -137,9 +137,11 @@ struct Spawned {
     live: LiveKey,
 }
 
-/// Link's defeat while it is not taken: whose, the frames to its next hit, and the hits made.
+/// One mod's defeat of Link while it is not taken: whose, the Link it was asked for (his actor's address: another Link,
+/// a new session or map, ends it), the frames to its next hit, and the hits made.
 pub(crate) struct PlayerKill {
     owner: ModId,
+    link: u64,
     wait: u32,
     hits: u32,
 }
@@ -148,12 +150,28 @@ pub(crate) struct PlayerKill {
 pub(crate) const PLAYER_KILL_EVERY: u32 = 10;
 pub(crate) const PLAYER_KILL_HITS: u32 = 12;
 
-/// What the repeat of `player.kill` does this frame: Link's life now (None: no Link), whether the game is in play,
-/// and the hold. `Some(true)`: hit again; `Some(false)`: wait; None: done (he fell, is gone, or the hits ran out).
-pub(crate) fn player_kill_next(life: Option<i32>, play: bool, k: &mut PlayerKill) -> Option<bool> {
+/// What a pending `player.kill` does this frame: Link's actor now (None while the game shows none: a pause, a menu, a
+/// load) and his life, whether the game is in play, whether it is at the title, and the hold. `Some(true)`: hit again
+/// (the caller counts the hit only if it queues it); `Some(false)`: wait; None: done (he fell, another Link replaced
+/// him, the game went back to the title, or the hits ran out).
+pub(crate) fn player_kill_next(
+    link: Option<u64>,
+    life: Option<i32>,
+    play: bool,
+    title: bool,
+    k: &mut PlayerKill,
+) -> Option<bool> {
+    if title {
+        return None;
+    }
+    // (no Link now is not the end: a pause or a menu hides him; another one is a new session or map)
+    let Some(link) = link else { return Some(false) };
+    if link != k.link {
+        return None;
+    }
     match life {
-        None => return None,
         Some(l) if l < 1 => return None,
+        None => return Some(false),
         _ => {}
     }
     k.wait = k.wait.saturating_sub(1);
@@ -164,8 +182,6 @@ pub(crate) fn player_kill_next(life: Option<i32>, play: bool, k: &mut PlayerKill
     if k.hits >= PLAYER_KILL_HITS {
         return None;
     }
-    k.hits += 1;
-    k.wait = PLAYER_KILL_EVERY;
     Some(true)
 }
 
@@ -188,8 +204,10 @@ pub(crate) struct ActorsService {
     answers: Vec<(ActorQuery, u64, Vec<ActorInfo>)>,
     answer_no: u64,
     queued: Vec<Queued>,
-    /// Link's defeat asked for (`player.kill`), given again until his life is 0.
-    pending_kill: Option<PlayerKill>,
+    /// Link's defeat asked for (`player.kill`), each mod's own, given again until his life is 0.
+    pending_kills: Vec<PlayerKill>,
+    /// A mod with a pending defeat stopped: its hits still waiting in the core's table are taken back at the next step.
+    cancel_kill_hits: bool,
     lights: Vec<(ModId, Handle)>,
     attachments: Vec<Attachment>,
     attach_told: u32,
@@ -362,14 +380,19 @@ impl Services {
         {
             return Ok(false);
         }
-        if self.actors.borrow().pending_kill.is_some() {
-            // (one defeat at a time: the one asked for is still being made)
+        if self.actors.borrow().pending_kills.iter().any(|k| &k.owner == cx.mod_id && k.link == link) {
+            // (this mod's defeat of him is still being made: the one asked for goes on)
             return Ok(true);
         }
+        // (each mod's own: another mod's pending defeat is not this one's, and ends with its mod)
         let taken = self.queue_write(main, cx.mod_id, "state.write", player_kill_write(link))?;
         if taken {
-            self.actors.borrow_mut().pending_kill =
-                Some(PlayerKill { owner: cx.mod_id.clone(), wait: PLAYER_KILL_EVERY, hits: 1 });
+            self.actors.borrow_mut().pending_kills.push(PlayerKill {
+                owner: cx.mod_id.clone(),
+                link,
+                wait: PLAYER_KILL_EVERY,
+                hits: 1,
+            });
         }
         Ok(taken)
     }
@@ -528,7 +551,7 @@ impl Services {
 
     /// After every update listener (and the flags' writes): the lights and the queued writes handed to the game.
     pub(crate) fn actor_writes_step(&mut self, main: &MainThread) {
-        self.player_kill_step();
+        self.player_kill_step(main);
         let lights = std::mem::take(&mut self.actors.get_mut().lights);
         for (id, h) in lights {
             if self.runs(&id) && self.holds_p(&id, Permission::ActorsWrite) {
@@ -569,41 +592,67 @@ impl Services {
     }
 
     /// The repeat of `player.kill`: its hit made again every [`PLAYER_KILL_EVERY`] frames while Link lives, up to [`PLAYER_KILL_HITS`].
-    fn player_kill_step(&mut self) {
-        let Some(owner) = self.actors.get_mut().pending_kill.as_ref().map(|k| k.owner.clone()) else { return };
-        if !self.runs(&owner) {
-            self.actors.get_mut().pending_kill = None;
+    fn player_kill_step(&mut self, main: &MainThread) {
+        if std::mem::take(&mut self.actors.get_mut().cancel_kill_hits) {
+            // (a stopped mod's hits still waiting for Link are taken back; one his update holds is his to make: the
+            // other mods' pending defeats queue theirs again at their next hit)
+            if let Some(link) = game_core::player::actor() {
+                game_core::actors::cancel_hits(main, link);
+            }
+        }
+        let kills = std::mem::take(&mut self.actors.get_mut().pending_kills);
+        if kills.is_empty() {
             return;
         }
         let link = game_core::player::actor();
         let life = link.and_then(game_core::actors::life_now);
-        let play = self.game_mode() == GameMode::Play;
-        let s = self.actors.get_mut();
-        let Some(k) = s.pending_kill.as_mut() else { return };
-        match player_kill_next(life, play, k) {
-            Some(true) => {
-                if let Some(link) = link {
-                    s.queued.push(Queued { owner, perm: "state.write", w: player_kill_write(link) });
-                }
+        let mode = self.game_mode();
+        let (play, title) = (mode == GameMode::Play, mode == GameMode::Title);
+        let mut kept = Vec::with_capacity(kills.len());
+        for mut k in kills {
+            if !self.runs(&k.owner) {
+                continue;
             }
-            Some(false) => {}
-            None => {
-                if life.is_some_and(|l| l >= 1) {
-                    host_sys::log::warn(&format!(
-                        "mod runtime: {owner}: player.kill: Link did not fall after {PLAYER_KILL_HITS} hits (the game took none)"
-                    ));
+            match player_kill_next(link, life, play, title, &mut k) {
+                Some(true) => {
+                    // (only with room in the core's table for it: a hit not queued is not counted, and is tried at
+                    // the next frame)
+                    let s = self.actors.get_mut();
+                    if game_core::actors::writes_room(main) > s.queued.len() {
+                        s.queued.push(Queued {
+                            owner: k.owner.clone(),
+                            perm: "state.write",
+                            w: player_kill_write(k.link),
+                        });
+                        k.hits += 1;
+                        k.wait = PLAYER_KILL_EVERY;
+                    } else {
+                        k.wait = 1;
+                    }
+                    kept.push(k);
                 }
-                s.pending_kill = None;
+                Some(false) => kept.push(k),
+                None => {
+                    if link == Some(k.link) && life.is_some_and(|l| l >= 1) && k.hits >= PLAYER_KILL_HITS {
+                        host_sys::log::warn(&format!(
+                            "mod runtime: {}: player.kill: Link did not fall after {PLAYER_KILL_HITS} hits (the game took none)",
+                            k.owner
+                        ));
+                    }
+                }
             }
         }
+        self.actors.get_mut().pending_kills = kept;
     }
 
     /// A stopped mod's queued writes and lights dropped.
     pub(crate) fn actors_gone(&self, id: &ModId) {
         let mut s = self.actors.borrow_mut();
         s.queued.retain(|q| &q.owner != id);
-        if s.pending_kill.as_ref().is_some_and(|k| &k.owner == id) {
-            s.pending_kill = None;
+        let before = s.pending_kills.len();
+        s.pending_kills.retain(|k| &k.owner != id);
+        if s.pending_kills.len() != before {
+            s.cancel_kill_hits = true;
         }
         s.lights.retain(|(m, _)| m != id);
         s.spawn_asked.remove(id);
@@ -1484,25 +1533,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_kill_is_hit_again_every_ten_frames_until_link_falls_and_waits_outside_play() {
-        let mut k = PlayerKill { owner: ModId::new("local/test"), wait: PLAYER_KILL_EVERY, hits: 1 };
-        // (the first hit was asked for at the call: nine frames wait, the tenth hits again)
+    fn a_kill_is_hit_again_every_ten_frames_until_link_falls_and_waits_while_he_is_hidden() {
+        const LINK: u64 = 0x1000;
+        let kill = |wait, hits| PlayerKill { owner: ModId::new("local/test"), link: LINK, wait, hits };
+        let mut k = kill(PLAYER_KILL_EVERY, 1);
+        // (the first hit was asked for at the call: nine frames wait, the tenth hits again; the caller counts it)
         for _ in 1..PLAYER_KILL_EVERY {
-            assert_eq!(player_kill_next(Some(4), true, &mut k), Some(false));
+            assert_eq!(player_kill_next(Some(LINK), Some(4), true, false, &mut k), Some(false));
         }
-        assert_eq!(player_kill_next(Some(4), true, &mut k), Some(true));
-        assert_eq!(k.hits, 2);
-        // outside play the hit waits, and is made once play is back
-        for _ in 0..30 {
-            assert_eq!(player_kill_next(Some(4), false, &mut k), Some(false));
+        assert_eq!(player_kill_next(Some(LINK), Some(4), true, false, &mut k), Some(true));
+        assert_eq!(k.hits, 1, "not counted until it is queued");
+        // outside play, and while the game shows no Link (a pause, a menu), it waits however long
+        for _ in 0..600 {
+            assert_eq!(player_kill_next(Some(LINK), Some(4), false, false, &mut k), Some(false));
+            assert_eq!(player_kill_next(None, None, false, false, &mut k), Some(false));
         }
-        assert_eq!(player_kill_next(Some(4), true, &mut k), Some(true));
-        // he fell, or he is gone: done
-        assert_eq!(player_kill_next(Some(0), true, &mut k), None);
-        assert_eq!(player_kill_next(None, true, &mut k), None);
+        assert_eq!(player_kill_next(Some(LINK), Some(4), true, false, &mut k), Some(true));
+        // he fell; another Link (a new session or map); the title: done
+        assert_eq!(player_kill_next(Some(LINK), Some(0), true, false, &mut k), None);
+        assert_eq!(player_kill_next(Some(0x2000), Some(4), true, false, &mut k), None);
+        assert_eq!(player_kill_next(Some(LINK), Some(4), true, true, &mut k), None);
+        // his life unread: it waits
+        assert_eq!(player_kill_next(Some(LINK), None, true, false, &mut kill(1, 1)), Some(false));
         // the hits run out
-        let mut k = PlayerKill { owner: ModId::new("local/test"), wait: 1, hits: PLAYER_KILL_HITS };
-        assert_eq!(player_kill_next(Some(4), true, &mut k), None);
+        assert_eq!(player_kill_next(Some(LINK), Some(4), true, false, &mut kill(1, PLAYER_KILL_HITS)), None);
     }
 
     fn info(ty: &str, x: f64) -> ActorInfo {

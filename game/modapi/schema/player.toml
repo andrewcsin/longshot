@@ -60,8 +60,12 @@ him; otherwise the game is over). What keeps him from a hit keeps him from this 
 mod's, the test runs'), and the times the game takes no hit (some cutscenes). In play only: outside play (a \
 conversation, a cutscene, a menu, a load), with no Link, or with his life at 0 already, nothing is done and it returns \
 false. A hit he does not take (the game drops a write not taken within three frames) is made again every 10 frames, \
-up to 12 times, until his life is 0. The mods' damage rules (`rules.damageTaken`) apply to it as to any hit."""
+up to 12 times, until his life is 0, while it is the same Link (a pause or a menu does not end it; a new session or \
+map does, as does the title). Each mod's own: a call while this mod's is pending answers true and adds nothing, and \
+when its mod stops, its hits still waiting are taken back. The mods' damage rules (`rules.damageTaken`) apply to it as \
+to any hit. Seen in a game: his death, then a fairy or the game over; heart protection keeping him."""
 returns = { type = "bool", doc = "True when the hit is asked for (made at his next update); false when it cannot be now." }
+throws = ["LimitError"]
 
 [[function]]
 name = "setAge"

@@ -35,6 +35,7 @@
 #include <malloc.h>   // (malloc_trim: compute_gate.h trims)
 #endif
 
+#include "record_bounds.h"   // (a draw's arguments bounded: draw_args_check)
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/ir_opt/sim_turf_pool_pass.h"   // adaptive simulated-turf lists: sim_turf_private_binding
 #include "note_pack.h"
@@ -10768,6 +10769,14 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     PROF_HOT(PROF_DRAW);
     FINE_N(FC_DRAWS, 1);
     stats_tick();
+    // (the plan's section 9, row 7: the recording's counts bounded before any of them sizes a bind or reaches Vulkan)
+    if (const DrawBad bad = draw_args_check(d)) {
+        static std::atomic<int> said{0};
+        if (said.fetch_add(1, std::memory_order_relaxed) < 8)
+            logf("vk: a draw refused (%d): count %d, first %d, base instance %d, index type %d, max %d, stride %d", int(bad),
+                 d.count, d.first, d.base_instance, d.itype, d.max, d.stride);
+        SKIP_HERE();
+    }
     mesh_indirect_convert(cmd, d);   // (EvilOOT: before the pass opens; sets mesh_conv_buf for the mesh draw below)
     VkPrimitiveTopology topo = kMeshDrawTopology;
     if (!d.mesh && !topology(d.prim, topo)) {

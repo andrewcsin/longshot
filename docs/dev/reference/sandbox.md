@@ -610,8 +610,10 @@ The builder plays the game's sound (`build_core::audio_block`, `host/audio_broke
 no sound device and talks to no sound server, so its rules (`Profile::Game` and `Profile::GameSplit`) have no `/dev/snd`,
 no PulseAudio or PipeWire socket and none of their or ALSA's settings, and on Windows the game calls no WASAPI or
 waveOut. At each start but the shader preparation's the builder makes a shared block (Linux a memory file, Windows a
-section in the game's handle list) and names it in `LONGSHOT_AUDIO_BLOCK`; the sandbox closes sound when that variable is
-set.
+section in the game's handle list) and names it in `LONGSHOT_AUDIO_BLOCK` before the confinement reads the command, the
+renderer in-process or in its own process alike; the sandbox closes sound when that variable is set, and no sound
+server's socket is bound into the private folders. The game's log says `sandbox: sound closed: the builder plays it`, and
+lists no sound server among what stays open.
 
 - **Output**: the game mixes as before, on its own clock, and writes each 5 ms frame into the block's ring (100 ms of
   room, the waveOut queue it replaces); the builder's SDL3 device callback takes from it what the device asks for. The

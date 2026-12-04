@@ -78,6 +78,8 @@ typedef struct {
     uint64_t scoped;         /* signals (from ABI 6) and abstract UNIX sockets (from ABI 9) kept inside the sandbox */
     uint32_t restrict_flags; /* SBX_RESTRICT_TSYNC from ABI 8 */
     int private_folders;     /* (below ABI 9) the private folders hide /run, /tmp and $XDG_RUNTIME_DIR: sbx_private_* below */
+    int sound_closed;        /* (longshot) the builder plays the sound (LONGSHOT_AUDIO_BLOCK) and its rules gave the game none:
+                                no sound server is said open */
 } SbxAbiPlan;
 
 /* Abstract sockets are scoped from ABI 9, or from 6 when the private folders are in place: with pathname sockets open
@@ -144,10 +146,12 @@ static inline const char *sbx_abi_open(const SbxAbiPlan *p, int i) {
     /* (open on every ABI: what the window and the sound need is a way into an unconfined server) */
     open[n++] = "the X11 server, when the game draws through X11: XTEST can type and click into the user's other windows, "
                 "and another window's picture can be read";
-    open[n++] = "PulseAudio's socket: a client can ask the server (not confined) to load a module, and some modules write "
-                "files or listen on the network (PipeWire's pulse server refuses most)";
-    open[n++] = "PipeWire's socket: a client sees the user's other streams and can record them (the microphone, a screen "
-                "share)";
+    if (!p->sound_closed) {
+        open[n++] = "PulseAudio's socket: a client can ask the server (not confined) to load a module, and some modules write "
+                    "files or listen on the network (PipeWire's pulse server refuses most)";
+        open[n++] = "PipeWire's socket: a client sees the user's other streams and can record them (the microphone, a screen "
+                    "share)";
+    }
     open[n++] = "the kernel itself through the GPU's driver, /dev's devices the game may use, and /proc (other processes' "
                 "command lines, and their oom_score_adj raised; their memory and environment are Landlock's to refuse)";
     return i >= 0 && i < n ? open[i] : NULL;

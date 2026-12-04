@@ -212,16 +212,7 @@ mod imp {
         // (the game confined by the builder: crate::sandbox_linux, the private folders below Landlock ABI 9; a start
         // that fails with it is tried once more without, its files then open and the game's seccomp alone)
         // (the pads the builder's, the Steam Deck's own sensors with them: every start, confined or not)
-        let mut pads = crate::sandbox_linux::pads_slot(cmd);
-        // (a sandboxed game's title bar plugin, before the rules that let it be read are made)
-        crate::sandbox_linux::libdecor_plugins(cmd);
-        // (the sound the builder's: its block named before the confinement, whose rules then have no sound,
-        // crate::audio_block; LONGSHOT_AUDIO_BROKER=0, the game's own)
-        let audio = if crate::sandbox_linux::prepare_run(&cmd.get_args().collect::<Vec<_>>()) {
-            None
-        } else {
-            crate::audio_block::serve(cmd)
-        };
+        let (mut pads, audio) = services(cmd);
         let mut sandbox = crate::sandbox_linux::confine(cmd, settings.as_deref());
         for note in sandbox.iter().flat_map(|s| s.notes.iter()) {
             tracing::info!("{note}");
@@ -294,6 +285,24 @@ mod imp {
         drop(pads); // (no reconnect of the pads after the run)
         drop(audio); // (the sound's thread ended, its devices closed)
         status
+    }
+
+    /// What the builder serves the game `cmd` starts, named in its command before the confinement reads it: the pads
+    /// (every start's) and the sound (crate::audio_block: its block named, so the game's rules have no sound;
+    /// `LONGSHOT_AUDIO_BROKER=0`, the game's own).
+    #[cfg(target_os = "linux")]
+    pub(crate) fn services(
+        cmd: &mut std::process::Command,
+    ) -> (Option<crate::sandbox_linux::PadsSlot>, Option<crate::audio_block::Served>) {
+        let pads = crate::sandbox_linux::pads_slot(cmd);
+        // (a sandboxed game's title bar plugin, before the rules that let it be read are made)
+        crate::sandbox_linux::libdecor_plugins(cmd);
+        let audio = if crate::sandbox_linux::prepare_run(&cmd.get_args().collect::<Vec<_>>()) {
+            None
+        } else {
+            crate::audio_block::serve(cmd)
+        };
+        (pads, audio)
     }
 
     /// The renderer's process for the game `cmd` starts, unless `LONGSHOT_RENDER_PROCESS` turns it off (the game's
@@ -1074,5 +1083,49 @@ mod imp {
                 process as windows_sys::Win32::Foundation::HANDLE,
             );
         }
+    }
+}
+
+/// The start path's sound: what [`imp::services`] names in the game's command reaches the rules the confinement makes
+/// from it, the renderer in-process or in its own process (the split's handles named as `Split::pass` names them).
+#[cfg(all(test, target_os = "linux"))]
+mod start_path_tests {
+    use crate::sandbox_linux::{Profile, game_rules_of};
+
+    fn sound(rules: &[crate::sandbox_linux::Rule]) -> Vec<String> {
+        let words = ["/dev/snd", "pulse", "pipewire", ".asoundrc"];
+        rules
+            .iter()
+            .map(|r| r.path.to_string_lossy().into_owned())
+            .filter(|p| words.iter().any(|w| p.contains(w)))
+            .collect()
+    }
+
+    #[test]
+    fn the_game_s_rules_have_no_sound_when_the_builder_plays_it_split_or_not() {
+        for split in [false, true] {
+            let mut cmd = std::process::Command::new("/bin/true");
+            cmd.env("XDG_RUNTIME_DIR", "/run/user/1000").env("PULSE_SERVER", "unix:/run/user/1000/pulse/native");
+            cmd.env("PIPEWIRE_REMOTE", "/run/user/1000/pipewire-0").env("XDG_CONFIG_HOME", "/home/p/.config");
+            cmd.env_remove(crate::audio_block::SWITCH);
+            if split {
+                cmd.env(crate::render_proc::ENV_CONTROL, "9");
+            }
+            // (before: the game's sound, so the test sees it go)
+            let (_, before, _) = game_rules_of(&cmd, u64::MAX);
+            assert!(!sound(&before).is_empty(), "split {split}: a start without the builder's sound keeps it");
+            let (_pads, audio) = super::imp::services(&mut cmd);
+            assert!(audio.is_some(), "the block named");
+            let (profile, rules, notes) = game_rules_of(&cmd, u64::MAX);
+            assert_eq!(profile, if split { Profile::GameSplit } else { Profile::Game });
+            assert_eq!(sound(&rules), Vec::<String>::new(), "split {split}");
+            assert!(notes.iter().any(|n| n.contains("the builder plays the sound")), "split {split}: {notes:?}");
+        }
+        // (LONGSHOT_AUDIO_BROKER=0: no block, the sound's rules stay)
+        let mut cmd = std::process::Command::new("/bin/true");
+        cmd.env("PULSE_SERVER", "unix:/run/user/1000/pulse/native").env(crate::audio_block::SWITCH, "0");
+        let (_pads, audio) = super::imp::services(&mut cmd);
+        assert!(audio.is_none());
+        assert!(!sound(&game_rules_of(&cmd, u64::MAX).1).is_empty());
     }
 }

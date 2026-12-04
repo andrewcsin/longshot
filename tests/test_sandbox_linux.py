@@ -61,6 +61,9 @@ int main(int argc, char **argv) {
             const SbxAbiPlan q = sbx_abi_plan_for(abi, 1);
             printf("private %d %llu %llu %d\n", abi, (unsigned long long)q.fs, (unsigned long long)q.scoped, q.private_folders);
             for (int i = 0; sbx_abi_open(&q, i); i++) printf("popen %d %s\n", abi, sbx_abi_open(&q, i));
+            SbxAbiPlan r = sbx_abi_plan_for(abi, 0);
+            r.sound_closed = 1;   /* (the builder plays the sound) */
+            for (int i = 0; sbx_abi_open(&r, i); i++) printf("sopen %d %s\n", abi, sbx_abi_open(&r, i));
         }
     } else if (!strcmp(argv[1], "gate")) {
         for (int fs = 0; fs < 2; fs++)
@@ -397,6 +400,17 @@ def test_abi(exe):
         check(flag == (1 <= abi < 9), "the private folders are a plan's below ABI 9 only (%d)" % abi)
         check(bool(scoped & 1) == (abi >= 6), "with the private folders, abstract sockets scoped from ABI 6 (%d)" % abi)
         check(bool(scoped & 2) == (abi >= 6), "signals scoped from ABI 6 (%d)" % abi)
+    # (the builder playing the sound: no sound server said open, the rest as before)
+    sopened = {}
+    for line in run(exe, "abi"):
+        word, rest = line.split(" ", 1)
+        if word == "sopen":
+            abi, text = rest.split(" ", 1)
+            sopened.setdefault(int(abi), []).append(text)
+    for abi in range(0, 12):
+        texts = " | ".join(sopened.get(abi, []))
+        check("PulseAudio" not in texts and "PipeWire" not in texts and "XTEST" in texts and "GPU" in texts,
+              "the builder's sound: no sound server said open (%d)" % abi)
     for abi in range(1, 9):
         texts = " | ".join(popened.get(abi, []))
         check("session bus" not in texts and "private folders do not hide" in texts, "with them, the bus not said open (%d)" % abi)
@@ -743,13 +757,18 @@ def test_split_game_profile(sb, rp):
     and it is served no shader cache; the builder's unit tests hold the lists (the_split_game_s_rules_have_no_gpu_and_no_display,
     the_split_game_is_served_no_shader_cache); the headset's OpenXR runtime is the renderer's, never the split game's
     (the_renderer_reaches_the_headset_s_runtime)"""
-    check("rules_for(&input, plan.fs, if split { Profile::GameSplit } else { Profile::Game })" in sb,
-          "the game's profile is GameSplit only with the split")
-    check("let split = var(env, crate::render_proc::ENV_CONTROL).is_some();" in sb,
-          "the split is the control arena's handle in the game's command")
+    profile = sb[sb.index("fn game_profile("):sb.index("pub fn game_rules_of(")]
+    check("if var(env, crate::render_proc::ENV_CONTROL).is_none() {\n        return Profile::Game;" in profile
+          and "Profile::GameSplit" in profile, "the game's profile is GameSplit only with the split (the control arena's "
+          "handle in the game's command)")
     prep = sb[sb.index("fn prepare("):sb.index("fn ruleset(")]
-    check(prep.index("split_game_input(&mut input, env, &cwd);") < prep.index("serve_files_for(&input"),
+    check("rules_for(&input, plan.fs, profile)" in prep and "split_game_input(input, env, cwd);" in profile,
+          "the game's rules made for its profile")
+    check(prep.index("let profile = game_profile(&mut input, env, &cwd, &mut notes);") < prep.index("serve_files_for(&input"),
           "the shader caches dropped before the game's folders are served")
+    # (the builder's sound: its block named before the confinement reads the command, on the real start path)
+    check(prep.index("sound_input(&mut input, env, &mut notes);") < prep.index("private_folders(&input"),
+          "the sound closed before the private folders bind the servers' sockets")
     body = sb[sb.index("pub fn rules_for("):sb.index("/// The builder's roots for `input`: the player's")]
     check("let gpu = profile != Profile::GameSplit;" in body, "GameSplit takes the GPU's and the display's rules away")
     for guarded in ("if gpu {\n        gpu_rules(&mut r, i);", "for n in i.dev_nodes.iter().filter(|_| gpu)",
@@ -757,6 +776,10 @@ def test_split_game_profile(sb, rp):
                     "for k in (0..2).filter(|_| gpu) {"):
         check(guarded in body, "GameSplit's rules: %s" % guarded)
     sys_rs = (ROOT / "builder/crates/build-core/src/sys.rs").read_text(encoding="utf-8")
+    check(sys_rs.index("let (mut pads, audio) = services(cmd);") < sys_rs.index("crate::sandbox_linux::confine(cmd,"),
+          "the sound's block is in the game's command before it is confined (its rules read it)")
+    check("fn the_game_s_rules_have_no_sound_when_the_builder_plays_it_split_or_not()" in sys_rs,
+          "the start path's test of the builder's sound")
     check(sys_rs.index("let mut split = split_for(cmd, settings.clone());") < sys_rs.index("crate::sandbox_linux::confine(cmd,"),
           "the split's handles are in the game's command before it is confined (its profile reads them)")
     for t in ("fn the_split_game_s_rules_have_no_gpu_and_no_display()", "fn the_split_game_is_served_no_shader_cache()",

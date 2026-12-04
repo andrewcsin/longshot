@@ -818,7 +818,7 @@ impl Drop for Served {
 /// plays its own, its sandbox keeping sound). `program_dir`: SDL3's fallback folder (the game's).
 #[must_use]
 pub fn serve(cmd: &mut std::process::Command) -> Option<Served> {
-    if cfg!(test) || !wanted(cmd) {
+    if !wanted(cmd) {
         return None;
     }
     let program_dir = std::path::Path::new(cmd.get_program()).parent().map(std::path::Path::to_path_buf);
@@ -830,6 +830,10 @@ pub fn serve(cmd: &mut std::process::Command) -> Option<Served> {
         }
     };
     block.prepare(cmd);
+    if cfg!(test) {
+        // (a test's start: the block named, no SDL, no thread)
+        return Some(Served { block, stop: Arc::new(AtomicBool::new(true)), thread: None });
+    }
     let view = block.view.clone();
     let stop = Arc::new(AtomicBool::new(false));
     let stopping = stop.clone();

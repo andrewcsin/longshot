@@ -878,6 +878,47 @@ fn sockets_and_more(mut r: Rules, i: &Input, sound: bool, gpu: bool) -> (Vec<Rul
     (r.list, r.dropped)
 }
 
+/// The builder plays the game's sound (its block named in `env`, crate::audio_block): no sound in the game's rules,
+/// and no sound server's socket bound into its private folders.
+fn sound_input(input: &mut Input, env: &Env, notes: &mut Vec<String>) {
+    input.sound_brokered = var(env, crate::audio_block::ENV).is_some();
+    if input.sound_brokered {
+        input.pipewire_remote = None;
+        input.pulse_server = None;
+        input.runtime_entries.retain(|e| {
+            let b = e.as_bytes();
+            !(b.starts_with(b"pipewire-") || b == b"pulse")
+        });
+        notes.push("sandbox: the builder plays the sound: the game's sound devices and servers closed".into());
+    }
+}
+
+/// The game's profile for `env` (the renderer in its own process, crate::render_proc: the game's GPU and display
+/// closed, `input` narrowed).
+fn game_profile(input: &mut Input, env: &Env, cwd: &Path, notes: &mut Vec<String>) -> Profile {
+    if var(env, crate::render_proc::ENV_CONTROL).is_none() {
+        return Profile::Game;
+    }
+    split_game_input(input, env, cwd);
+    notes.push("sandbox: the renderer has its own process: the game's GPU, display and shader caches closed".into());
+    Profile::GameSplit
+}
+
+/// The rules the game `cmd` starts with, as [`confine`] makes them from the command as it is now (its environment
+/// with what the builder named in it: the sound's block, the renderer's process), but its private folders and
+/// temporary folder: the start path's tests read them.
+#[must_use]
+pub fn game_rules_of(cmd: &std::process::Command, handled: u64) -> (Profile, Vec<Rule>, Vec<String>) {
+    let env = env_of(cmd);
+    let args: Vec<OsString> = cmd.get_args().map(OsStr::to_owned).collect();
+    let program = PathBuf::from(cmd.get_program());
+    let cwd = cmd.get_current_dir().map_or_else(|| std::env::current_dir().unwrap_or_default(), Path::to_path_buf);
+    let (mut input, mut notes) = gather(&env, &program, &args, &cwd, None);
+    sound_input(&mut input, &env, &mut notes);
+    let profile = game_profile(&mut input, &env, &cwd, &mut notes);
+    (profile, rules_for(&input, handled, profile).0, notes)
+}
+
 /// `input` as the game's when the renderer has its own process ([`Profile::GameSplit`]): the shader store and the
 /// builder's shader caches (`LONGSHOT_SHADER_CACHE`) are no longer served to it. The renderer's process reads them back
 /// and is the only one that writes them, so a game taken over cannot hand the lighter sandbox a pipeline cache of its
@@ -1779,23 +1820,15 @@ fn prepare(
     notes.extend(more);
     let tmp = private_tmp();
     input.tmp.clone_from(&tmp);
-    // (the builder plays the sound: the game's rules have none, crate::audio_block)
-    input.sound_brokered = var(env, crate::audio_block::ENV).is_some();
-    if input.sound_brokered {
-        notes.push("sandbox: the builder plays the sound: the game's sound devices and servers closed".into());
-    }
+    sound_input(&mut input, env, &mut notes);
     let private_status =
         if abi < ABI_BUILDER { private_folders(&input, env, &cwd, &program, &mut notes) } else { Err((1, 0)) };
     let private = private_status.as_ref().ok().cloned();
     let plan = AbiPlan::new(abi, private.is_some());
     // (the renderer in its own process, crate::render_proc: its handles are in the command already, and the game's
     // process opens no GPU and no display)
-    let split = var(env, crate::render_proc::ENV_CONTROL).is_some();
-    if split {
-        split_game_input(&mut input, env, &cwd);
-        notes.push("sandbox: the renderer has its own process: the game's GPU, display and shader caches closed".into());
-    }
-    let (list, dropped) = rules_for(&input, plan.fs, if split { Profile::GameSplit } else { Profile::Game });
+    let profile = game_profile(&mut input, env, &cwd, &mut notes);
+    let (list, dropped) = rules_for(&input, plan.fs, profile);
     if dropped > 0 {
         return Err(format!("{dropped} rules had too long a path"));
     }

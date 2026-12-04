@@ -329,7 +329,10 @@ static int builder_confined(int mode, int abi, const char *game, int fs) {
         fprintf(stderr, "sandbox: HOS_SANDBOX=strict and the game could not be confined whole: it does not start\n");
         return -1;
     }
-    const SbxAbiPlan p = sbx_abi_plan_for(fs ? abi : 0, hidden);
+    SbxAbiPlan p = sbx_abi_plan_for(fs ? abi : 0, hidden);
+    /* (the builder plays the sound: its rules gave the game no sound device or server, build_core::sandbox_linux) */
+    p.sound_closed = fs && env("LONGSHOT_AUDIO_BLOCK");
+    if (p.sound_closed) say("sandbox: sound closed: the builder plays it (no sound device, PulseAudio or PipeWire in the game)");
     for (int i = 0; sbx_abi_open(&p, i); i++) say("sandbox: stays open on this kernel: %s", sbx_abi_open(&p, i));
     say("sandbox: %s (HOS_SANDBOX=0 turns it off, for debugging; docs/dev/reference/sandbox.md)",
         fs && net ? "confined" : fs ? "files confined, the network open" : net ? "the network closed, files open" : "not confined");

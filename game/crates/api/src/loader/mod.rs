@@ -280,6 +280,8 @@ pub struct Row {
     pub enabled: bool,
     /// Its switch at the start.
     pub start_enabled: bool,
+    /// On, but its files are not served in this run, and why ([`Loader::hot_files`]). The next start applies it.
+    pub deferred: Option<hot::Wait>,
     /// A system mod: first in the list, never moved.
     pub system: bool,
     /// A development mod (`LONGSHOT_DEV_MODS`, the test mode's): on, and never written into the profile's list.
@@ -369,6 +371,7 @@ impl Row {
             kind,
             enabled,
             start_enabled: enabled,
+            deferred: None,
             system: false,
             dev: false,
             required: false,
@@ -472,6 +475,14 @@ pub struct Loader {
     textures_from: Vec<(String, PathBuf)>,
     /// Their set or their images changed since ([`Loader::take_textures_changed`]).
     textures_changed: bool,
+    /// The mods switched while the game runs whose files the layers serve now (ids, in the list's order).
+    files_from: Vec<String>,
+    /// The mods of `files_from` that are off or gone and still served: nothing could be built without them.
+    stale_files: Vec<String>,
+    /// The paths the last rebuild of the layers held back to the next start, each with the file it would have served.
+    held: Vec<hot::Held>,
+    /// The paths of those served as the game's own, the file served before having left.
+    reverted: Vec<String>,
     tab: TabHandle,
     tab_dirty: bool,
     edits_done: u64,
@@ -684,6 +695,10 @@ impl Loader {
             reshade_changed: false,
             textures_from: Vec::new(),
             textures_changed: false,
+            files_from: Vec::new(),
+            stale_files: Vec::new(),
+            held: Vec::new(),
+            reverted: Vec::new(),
             tab: TabHandle::default(),
             tab_dirty: true,
             edits_done: 0,
@@ -807,6 +822,9 @@ impl Loader {
     /// [`Self::loads`] of a row in hand (no look-up by id).
     #[must_use]
     pub fn row_loads(&self, r: &Row) -> bool {
+        if r.deferred.is_some() {
+            return false;
+        }
         if !r.is_manifest() {
             return r.start_enabled;
         }
@@ -1121,6 +1139,11 @@ impl Loader {
         }
         let mut b = layers.builder();
         let (files, layer, merged) = self.build_layers(&mut b, rom, false);
+        self.files_from = self.files_sources();
+        if layer == 0 && sizes.is_some() {
+            // (the game reads its own size table: what a mod switched on later is checked against)
+            self.start_sizes = Some(None);
+        }
         if layer > 0 {
             if let Some((host, cache_dir)) = sizes {
                 let fit = b.fit_sizes(host, cache_dir);
@@ -1150,7 +1173,12 @@ impl Loader {
         let mut names: Vec<String> = vec!["the game".to_owned()];
         let (mut files, mut layer) = (0, 0);
         for i in 0..self.rows.len() {
-            if !self.loads(&self.rows[i].id) {
+            if !self.loads(&self.rows[i].id) || self.rows[i].gone {
+                continue;
+            }
+            // (a rebuild serves a switched mod's files only once it was checked whole: Loader::hot_files)
+            let r = &self.rows[i];
+            if again && r.live && !r.system && self.has_files(r) && !self.files_from.contains(&r.id) {
                 continue;
             }
             let out = self.rows[i].content_out.clone();
@@ -2123,15 +2151,18 @@ impl Loader {
         self.decide_live();
     }
 
-    /// A mod of looks alone: ReShade presets (`gfx.shader` and a `reshade/` folder), a texture pack (`gfx.textures` and
-    /// a `textures/` folder), Menu themes (a manifest with `themes`), any of them, with nothing a start reads or makes
-    /// and no `recipe.json` (its render target sizes are made at the start). Such a mod's switch takes effect at once:
-    /// no code runs, nothing of the game's files changes. A texture pack's only while the mods folder is watched.
-    fn looks_only(&self, r: &Row, m: &ModManifest) -> bool {
+    /// A mod of data alone: files the game is served (`romfs/`, `patches/`), ReShade presets (`gfx.shader` and a
+    /// `reshade/` folder), textures (`gfx.textures` and a `textures/` folder), Menu themes (a manifest with `themes`),
+    /// any of them, with no code, script or content module, nothing the start makes for the game, and no `recipe.json`
+    /// (its render target sizes are made at the start). Such a mod's switch takes effect at once. Its files and
+    /// textures only while the mods folder is watched.
+    fn data_only(&self, r: &Row, m: &ModManifest) -> bool {
         let picture = |p: &ManifestPermission| *p == Permission::GfxShader || *p == Permission::GfxTextures;
-        let textures = m.lists(Permission::GfxTextures);
+        let files = ["romfs", "patches"].iter().any(|d| self.has_folder(r, d));
+        let textures = self.has_folder(r, "textures");
         !r.fixed
-            && !r.files
+            && r.code_hash.is_none()
+            && !["exefs", "native", "cheats"].iter().any(|d| self.has_folder(r, d))
             && m.runtime.is_none()
             && m.entry.is_none()
             && m.content.is_none()
@@ -2140,18 +2171,43 @@ impl Loader {
             && m.save_flags.is_empty()
             && m.saves == manifest::Saves::Shared
             && m.game_languages.is_empty()
-            && !["romfs", "patches"].iter().any(|d| self.has_folder(r, d))
-            && if textures {
-                self.watches() && self.has_folder(r, "textures") && !self.has_recipe(r)
-            } else {
-                // (themes need no permission; one that asks for gfx.shader brings presets)
-                let looks = if m.lists(Permission::GfxShader) {
-                    r.reshade && !m.permissions.is_empty()
-                } else {
-                    !m.themes.is_empty()
-                };
-                looks && !self.has_folder(r, "textures")
+            && (!textures || m.lists(Permission::GfxTextures))
+            && !(m.lists(Permission::GfxTextures) && self.has_recipe(r))
+            && (!(files || textures) || self.watches())
+            // (themes need no permission; a mod that asks for gfx.shader brings presets)
+            && (files || textures || if m.lists(Permission::GfxShader) { r.reshade } else { !m.themes.is_empty() })
+    }
+
+    /// Whether the row is an emulators' layout mod of RomFS files alone, with the mods folder watched: switched at once.
+    fn files_alone(&self, r: &Row) -> bool {
+        matches!(r.kind, RowKind::Files { romfs: true, exefs: false, cheats: false })
+            && r.modules.is_empty()
+            && !r.fixed
+            // (as the folder is now: code copied in after it was read)
+            && !["exefs", "cheats"].iter().any(|d| self.cfg.disk.kind(&r.path.join(d)).is_some())
+            && self.watches()
+    }
+
+    /// Whether the row's mod has files of data alone that the layers serve.
+    fn has_files(&self, r: &Row) -> bool {
+        match r.kind {
+            RowKind::Files { romfs, .. } => romfs,
+            // (a script mod's or a content module's files are the start's and hot reload's)
+            RowKind::Manifest { .. } => {
+                self.row_manifest(r).is_some_and(|m| !m.has_script() && m.content.is_none())
+                    && ["romfs", "patches"].iter().any(|d| self.has_folder(r, d))
             }
+            RowKind::NativeSystem(_) | RowKind::ScriptSystem => false,
+        }
+    }
+
+    /// The mods switched while the game runs whose files are to be served now.
+    pub(super) fn files_sources(&self) -> Vec<String> {
+        self.rows
+            .iter()
+            .filter(|r| r.live && !r.system && !r.gone && !r.turning_off && self.row_loads(r) && self.has_files(r))
+            .map(|r| r.id.clone())
+            .collect()
     }
 
     /// Whether the row's mod holds a `recipe.json`, in its folder or its package.
@@ -2319,10 +2375,13 @@ impl Loader {
         for i in 0..self.rows.len() {
             let m = self.manifest(&self.rows[i].id);
             let r = &self.rows[i];
-            let live = r.is_manifest()
-                && !r.system
+            let live = !r.system
                 && r.state != State::Broken
-                && m.as_deref().is_some_and(|m| row_live(r, m) || self.looks_only(r, m));
+                && if r.is_manifest() {
+                    m.as_deref().is_some_and(|m| row_live(r, m) || self.data_only(r, m))
+                } else {
+                    self.files_alone(r)
+                };
             self.rows[i].live = live || (r.system && !r.required && r.state != State::Broken);
         }
         loop {
@@ -2418,6 +2477,9 @@ impl Loader {
         }
         if self.tab_dirty && self.texture_sources() != self.textures_from {
             self.textures_changed = true;
+        }
+        if self.tab_dirty {
+            self.files_frame(services);
         }
         if self.tab_dirty || self.tab.wants_refresh() {
             game_sites::cost_step!("loader.publish", self.publish(services));
@@ -2657,12 +2719,14 @@ impl Loader {
             }
         }
         for r in &self.rows {
-            if r.system || !self.loads(&r.id) {
+            // (a mod switched while the game runs: watched off too, as it may be turned on)
+            let switched = r.live && self.has_files(r);
+            if r.system || !(self.loads(&r.id) || switched) {
                 continue;
             }
             let package = r.chosen.is_some_and(|c| self.found[c].package);
             let module = self.manifest(&r.id).is_some_and(|m| m.content.is_some());
-            if !package && !self.pinned(&r.path) && (r.files || module) {
+            if !package && !self.pinned(&r.path) && (r.files || switched || module) {
                 self.watch.content(&r.path, module);
             }
         }
@@ -2766,6 +2830,8 @@ impl Loader {
         self.files_changed(main, services, &due);
         if !due.content.is_empty() {
             self.hot_layers(services, &due.content);
+            // (a switched mod's first files may be what arrived: looked at below)
+            self.tab_dirty = true;
         }
         for (id, reason) in &due.reloads {
             self.reload(main, services, scripts, id, *reason);
@@ -3257,6 +3323,14 @@ impl Loader {
             // (its code modules' states are a line of their own on its page: TabRow::modules)
             if removed {
                 note.push_str(REMOVED);
+            } else if self.stale_files.contains(&r.id) {
+                note.push_str(STILL_SERVED);
+            } else if let Some(why) = r.deferred {
+                note.push_str(why.note());
+            } else if r.live {
+                if r.enabled {
+                    note.push_str("On: its files are served from their next load (reload the map to see a change).");
+                }
             } else if r.late {
                 note.push_str("Added while the game runs: applies at the next start.");
             } else if r.enabled != r.start_enabled {
@@ -3322,7 +3396,15 @@ impl Loader {
             State::Stopped => format!("Stopped for this session: {}.", r.why),
         };
         let mut all = self.list_note();
-        all.push_str(if removed { REMOVED } else { &note });
+        all.push_str(if removed {
+            REMOVED
+        } else if self.stale_files.contains(&r.id) {
+            STILL_SERVED
+        } else if let Some(why) = r.deferred {
+            why.note()
+        } else {
+            &note
+        });
         (detail.trim_end().to_owned(), all.trim_end().to_owned())
     }
 
@@ -3349,7 +3431,7 @@ impl Loader {
 
     fn files_note(&self, r: &Row) -> &'static str {
         let manifest = self.manifest(&r.id);
-        if let Some(m) = manifest.as_deref().filter(|m| r.live && self.looks_only(r, m)) {
+        if let Some(m) = manifest.as_deref().filter(|m| r.live && !self.has_files(r) && self.data_only(r, m)) {
             match (m.lists(Permission::GfxTextures), r.reshade, !m.themes.is_empty()) {
                 (true, true, _) => {
                     "On: its textures replace the game's, and its presets are in the ReShade preset row (Graphics, \
@@ -3452,7 +3534,11 @@ impl Loader {
     #[must_use]
     pub fn changed(&self) -> u64 {
         let waiting = self.profile_moved.iter().chain(&self.removed_later).chain(&self.pins_missing);
-        let k = Self::key_of(waiting, self.rows.iter().map(|r| (r.id.as_str(), self.row_key(r))));
+        // (a mod on whose files wait for the next start offers it)
+        let key = |r: &Row| if r.deferred.is_some() { 0x103 } else { self.row_key(r) };
+        // (and what the layers serve that they should not, or no longer can)
+        let waiting = waiting.chain(&self.stale_files).chain(&self.reverted);
+        let k = Self::key_of(waiting, self.rows.iter().map(|r| (r.id.as_str(), key(r))));
         if k == self.start_key() { 0 } else { k | 1 }
     }
 
@@ -3594,6 +3680,12 @@ fn off_why(reason: OffReason, other: Option<&str>) -> String {
 
 /// Whether a row's switch takes effect while the game runs: a script mod with no files the start serves. Never a
 /// texture pack (the renderer's replacements are chosen at the start), nor one with code or cheats.
+/// A mod off whose files nothing could be built without.
+const STILL_SERVED: &str = "Still served until the next start.";
+
+/// A mod on whose files the running game has no room for.
+const NO_ROOM: &str = "Applies at the next start: a file of it is larger than what the running game made room for.";
+
 fn row_live(r: &Row, m: &ModManifest) -> bool {
     !m.lists(Permission::GfxTextures) && m.has_script() && !r.files && !r.fixed
 }

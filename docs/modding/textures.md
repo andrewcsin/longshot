@@ -69,8 +69,8 @@ The packs are read again off the game's threads (the first one of a run makes th
 then the textures already loaded are looked up again, a few each frame, so a change appears over a moment rather than at
 once.
 
-These wait for the next start: a pack with a [`recipe.json`](#recipes), a mod that also brings game files or other
-things a start makes, a new version of a pack (from the store, or a `.lsmod` changed in place), and anything with
+These wait for the next start: a pack with a [`recipe.json`](#recipes), a mod that also brings code or other things a
+start makes, a new version of a pack (from the store, or a `.lsmod` changed in place), and anything with
 `HOS_MODS_WATCH=0`.
 
 ## Naming the game's textures

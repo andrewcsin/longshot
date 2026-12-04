@@ -779,6 +779,12 @@ fn folders_and_their_ids() {
     assert!(!folder_matches("xmooki/hd-grass", "mooki/hd-grass"));
 }
 
+/// An emulators' layout mod a start has to make something of.
+fn cheats_mod(disk: &MemDisk, name: &str) {
+    files_mod(disk, name);
+    disk.put(format!("/p/mods/{name}/cheats/a.txt"), "x");
+}
+
 fn files_mod(disk: &MemDisk, name: &str) {
     disk.put(format!("/p/mods/{name}/romfs/x.bin"), "x");
 }
@@ -834,7 +840,10 @@ fn a_change_of_the_order_or_a_switch_asks_for_a_restart_until_it_is_undone() {
     disk.make_dirs(Path::new("/u"));
     let main = MainThread::for_tests();
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
-    let mut l = Loader::new(config(&disk, &[]));
+    // (not watched: a files mod's switch waits for a start)
+    let mut cfg = config(&disk, &[]);
+    cfg.switch = |name| (name == "HOS_MODS_WATCH").then(|| "0".to_owned());
+    let mut l = Loader::new(cfg);
     l.start(&main, &mut services);
     let mut s = Scripts::default();
     assert_eq!(l.changed(), 0);
@@ -860,6 +869,9 @@ fn a_move_takes_another_mods_place_and_no_system_mods() {
     let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
     let mut l = Loader::new(config(&disk, &[]));
     l.start(&main, &mut services);
+    // (the layers published, as the game does after the start: they serve these mods' files already)
+    let layers = content::layers::Layers::new();
+    l.publish_layers(&layers, None, None);
     let mut s = Scripts::default();
     let order = |l: &Loader| l.tab().snapshot(false).rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
     let mut go = |l: &mut Loader, id: &str, to: &str| {
@@ -1283,7 +1295,9 @@ fn a_reshade_folder_that_cannot_be_read_keeps_its_presets() {
 fn a_mod_whose_switch_waits_for_a_restart_keeps_its_presets() {
     let disk = Arc::new(MemDisk::new());
     looks_mod(&disk, "a/files");
-    disk.put("/p/mods/a/files/romfs/x.bin", "x");
+    // (a save folder of its own: made at a start)
+    let manifest = disk.text("/p/mods/a/files/mod.toml").unwrap();
+    disk.put("/p/mods/a/files/mod.toml", format!("{manifest}saves = \"separate\"\n"));
     disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"a/files\",\"on\":true}]}");
     let (main, mut services, mut l, mut s) = running_looks(&disk);
     assert!(!l.rows()[0].live);
@@ -1780,6 +1794,7 @@ fn a_changed_folder_rebuilds_the_layers_while_the_game_runs() {
     let disk = Arc::new(MemDisk::new());
     disk.put("/p/mods/a/romfs/UI/x.bin", "one");
     disk.put("/p/mods/a/romfs/UI/kept.bin", "same");
+    disk.put("/p/mods/b/romfs/UI/other.bin", "b");
     let mut l = Loader::new(config(&disk, &[]));
     l.scan();
     let rom = DiskRom { disk: Arc::clone(&disk), game: std::collections::BTreeMap::new() };
@@ -1798,14 +1813,245 @@ fn a_changed_folder_rebuilds_the_layers_while_the_game_runs() {
     assert_eq!(served(&LAYERS, &disk, "UI/x.bin").as_deref(), Some(&b"three"[..]), "served anew from its next load");
     assert_eq!(served(&LAYERS, &disk, "UI/new.bin").as_deref(), Some(&b"added"[..]));
     assert!(crate::services::reload::RELOAD.offer().paths > offered, "the map's reload is offered");
-    // (the Mods tab switched a mod since the start: the change waits for the next start)
-    l.tab().edit(Edit::Switch { id: "local/a".into(), on: false });
+    // (the Mods tab moved a mod since the start: the change waits for the next start)
+    l.tab().edit(Edit::Move { id: "local/b".into(), up: true });
     let mut s = Scripts::default();
     l.frame(&main, &mut services, &mut s);
     disk.put("/p/mods/a/romfs/UI/gone.bin", "x");
     assert_eq!(l.hot_layers(&mut services, &[PathBuf::from("/p/mods/a")]), None);
     assert!(served(&LAYERS, &disk, "UI/gone.bin").is_none(), "the start's layers stay as they were");
     assert!(served(&LAYERS, &disk, "UI/x.bin").is_some());
+}
+
+/// A game running over `disk` with its layers in `layers`.
+fn running_layers(
+    disk: &Arc<MemDisk>,
+    layers: &'static content::layers::Layers,
+) -> (MainThread, Services, Loader, Scripts) {
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::clone(disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(disk, &[]));
+    l.scan();
+    let rom = DiskRom { disk: Arc::clone(disk), game: std::collections::BTreeMap::new() };
+    l.publish_layers(layers, Some(&rom), None);
+    l.set_layers_host(Box::new(TestLayers { layers, rom }));
+    l.start(&main, &mut services);
+    let mut s = Scripts::default();
+    for _ in 0..2 {
+        l.frame(&main, &mut services, &mut s);
+    }
+    (main, services, l, s)
+}
+
+#[test]
+fn a_files_mod_is_added_switched_and_removed_while_the_game_runs() {
+    static LAYERS: content::layers::Layers = content::layers::Layers::new();
+    let disk = Arc::new(MemDisk::new());
+    profile(&disk, &[]);
+    disk.put("/p/mods/readme.txt", "x");
+    let (main, mut services, mut l, mut s) = running_layers(&disk, &LAYERS);
+    disk.put("/p/mods/grass/romfs/UI/x.bin", "grass");
+    disk.put("/p/mods/a/data/mod.toml", "id = \"a/data\"\nname = \"d\"\nversion = \"1.0.0\"\napi = \"0.3\"\n");
+    disk.put("/p/mods/a/data/romfs/UI/y.bin", "data");
+    changed_now(&mut l, &main, &mut services, &mut s);
+    for id in ["local/grass", "a/data"] {
+        assert!(row(&l, id).live, "{id}: {}", note(&l, id));
+    }
+    for id in ["local/grass", "a/data"] {
+        switch(&mut l, &main, &mut services, &mut s, id, true);
+    }
+    assert_eq!(served(&LAYERS, &disk, "UI/x.bin").as_deref(), Some(&b"grass"[..]));
+    assert_eq!(served(&LAYERS, &disk, "UI/y.bin").as_deref(), Some(&b"data"[..]));
+    assert!(note(&l, "local/grass").contains("served from their next load"), "{}", note(&l, "local/grass"));
+    assert_eq!(l.changed(), 0, "no restart offered");
+    switch(&mut l, &main, &mut services, &mut s, "local/grass", false);
+    assert!(served(&LAYERS, &disk, "UI/x.bin").is_none(), "the game's own again");
+    assert_eq!(served(&LAYERS, &disk, "UI/y.bin").as_deref(), Some(&b"data"[..]));
+    remove_tree(&disk, Path::new("/p/mods/a"));
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert!(served(&LAYERS, &disk, "UI/y.bin").is_none());
+    assert_eq!(ids(&l), ["local/grass"]);
+    assert_eq!(l.changed(), 0);
+}
+
+/// All or nothing: a file the running game has no room for keeps its whole mod out until a start (here every file:
+/// the start's size table cannot be checked).
+#[test]
+fn a_files_mod_the_game_has_no_room_for_waits_whole_for_the_next_start() {
+    static LAYERS: content::layers::Layers = content::layers::Layers::new();
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/grass/romfs/UI/x.bin", "grass");
+    profile(&disk, &[("local/grass", false)]);
+    let (main, mut services, mut l, mut s) = running_layers(&disk, &LAYERS);
+    l.start_sizes = Some(None);
+    switch(&mut l, &main, &mut services, &mut s, "local/grass", true);
+    assert!(served(&LAYERS, &disk, "UI/x.bin").is_none());
+    assert!(!l.loads("local/grass"));
+    assert!(note(&l, "local/grass").contains("larger than what the running game made room for"));
+    assert_ne!(l.changed(), 0, "the restart that applies it is offered");
+    assert!(!l.layers_changed(), "and the other mods' files are still rebuilt");
+    assert_eq!(switches(&disk, config(&disk, &[])), [("local/grass".to_owned(), true)], "on at the next start");
+    switch(&mut l, &main, &mut services, &mut s, "local/grass", false);
+    assert_eq!(l.changed(), 0, "switched off again: nothing waits");
+}
+
+/// Two emulator mods with files, both on, over `layers`.
+fn two_files_mods(layers: &'static content::layers::Layers) -> (Arc<MemDisk>, MainThread, Services, Loader, Scripts) {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/a/romfs/UI/a.bin", "a");
+    disk.put("/p/mods/a/romfs/UI/p.bin", "from a");
+    disk.put("/p/mods/b/romfs/UI/p.bin", "from b");
+    profile(&disk, &[("local/a", true), ("local/b", true)]);
+    let (main, services, l, s) = running_layers(&disk, layers);
+    (disk, main, services, l, s)
+}
+
+fn move_up(l: &mut Loader, main: &MainThread, services: &mut Services, s: &mut Scripts, id: &str) {
+    l.tab().edit(Edit::Move { id: id.into(), up: true });
+    for _ in 0..2 {
+        l.frame(main, services, s);
+    }
+}
+
+/// While something else holds the layers (here: a mod moved), a mod switched off or removed is still served: the
+/// restart is offered, its row says so, and it leaves the layers once nothing holds them.
+#[test]
+fn a_files_mod_switched_off_while_the_layers_are_held_leaves_them_afterwards() {
+    for removed in [false, true] {
+        static LAYERS: [content::layers::Layers; 2] = [content::layers::Layers::new(), content::layers::Layers::new()];
+        let layers = &LAYERS[usize::from(removed)];
+        let (disk, main, mut services, mut l, mut s) = two_files_mods(layers);
+        move_up(&mut l, &main, &mut services, &mut s, "local/b");
+        if removed {
+            remove_tree(&disk, Path::new("/p/mods/a"));
+            changed_now(&mut l, &main, &mut services, &mut s);
+        } else {
+            switch(&mut l, &main, &mut services, &mut s, "local/a", false);
+            assert!(note(&l, "local/a").contains("Still served until the next start"), "{}", note(&l, "local/a"));
+        }
+        move_up(&mut l, &main, &mut services, &mut s, "local/a");
+        assert!(served(layers, &disk, "UI/a.bin").is_none(), "removed {removed}: out once nothing holds the layers");
+        if !removed {
+            assert_eq!(l.changed(), 0);
+        }
+    }
+}
+
+#[test]
+fn a_files_mod_removed_while_the_layers_are_held_offers_the_restart() {
+    static LAYERS: content::layers::Layers = content::layers::Layers::new();
+    let (disk, main, mut services, mut l, mut s) = two_files_mods(&LAYERS);
+    move_up(&mut l, &main, &mut services, &mut s, "local/b");
+    // (the move alone offers it: what is asked is that the removal still does once the move is undone and nothing
+    // can be rebuilt)
+    l.layers_host = None;
+    move_up(&mut l, &main, &mut services, &mut s, "local/a");
+    assert_eq!(l.changed(), 0);
+    remove_tree(&disk, Path::new("/p/mods/a"));
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert_ne!(l.changed(), 0, "its files are still served");
+}
+
+/// Switched on while the layers are held: its note says why, and it applies once they are not.
+#[test]
+fn a_files_mod_switched_on_while_the_layers_are_held_applies_afterwards() {
+    static LAYERS: content::layers::Layers = content::layers::Layers::new();
+    let (disk, main, mut services, mut l, mut s) = two_files_mods(&LAYERS);
+    switch(&mut l, &main, &mut services, &mut s, "local/a", false);
+    assert!(served(&LAYERS, &disk, "UI/a.bin").is_none());
+    move_up(&mut l, &main, &mut services, &mut s, "local/b");
+    switch(&mut l, &main, &mut services, &mut s, "local/a", true);
+    assert!(served(&LAYERS, &disk, "UI/a.bin").is_none());
+    let said = note(&l, "local/a");
+    assert!(said.contains("order or switches") && !said.contains("larger than"), "{said}");
+    move_up(&mut l, &main, &mut services, &mut s, "local/a");
+    assert!(served(&LAYERS, &disk, "UI/a.bin").is_some(), "{}", note(&l, "local/a"));
+    assert_eq!(l.changed(), 0);
+}
+
+/// A mod switched off, or removed, whose file covered a larger one: neither the copy that left nor the one too large
+/// is served, but the game's own, and the restart is offered.
+#[test]
+fn a_larger_file_uncovered_while_the_game_runs_is_the_games_own_until_the_next_start() {
+    static LAYERS: [content::layers::Layers; 2] = [content::layers::Layers::new(), content::layers::Layers::new()];
+    for removed in [false, true] {
+        let layers = &LAYERS[usize::from(removed)];
+        let (disk, main, mut services, mut l, mut s) = two_files_mods(layers);
+        l.start_sizes = Some(None); // (the host has no sizes: no file fits)
+        if removed {
+            remove_tree(&disk, Path::new("/p/mods/b"));
+            changed_now(&mut l, &main, &mut services, &mut s);
+        } else {
+            switch(&mut l, &main, &mut services, &mut s, "local/b", false);
+        }
+        assert_eq!(served(layers, &disk, "UI/p.bin"), None, "removed {removed}");
+        assert_ne!(l.changed(), 0, "removed {removed}: the restart is offered");
+    }
+}
+
+/// All or nothing also where the path is already held back: a mod whose own copy of it cannot be served is not added.
+#[test]
+fn a_files_mod_that_supplies_a_held_path_waits_whole() {
+    static LAYERS: content::layers::Layers = content::layers::Layers::new();
+    let (disk, main, mut services, mut l, mut s) = two_files_mods(&LAYERS);
+    l.start_sizes = Some(None);
+    switch(&mut l, &main, &mut services, &mut s, "local/b", false); // (p is held)
+    disk.put("/p/mods/c/romfs/UI/p.bin", "from c");
+    changed_now(&mut l, &main, &mut services, &mut s);
+    switch(&mut l, &main, &mut services, &mut s, "local/c", true);
+    assert!(!l.loads("local/c"), "{}", note(&l, "local/c"));
+}
+
+/// A rebuild for another mod's edit does not publish a switched mod's files before they are checked whole.
+#[test]
+fn an_edit_elsewhere_does_not_publish_a_mod_not_checked_yet() {
+    static LAYERS: content::layers::Layers = content::layers::Layers::new();
+    let (disk, _main, mut services, mut l, _s) = two_files_mods(&LAYERS);
+    disk.put("/p/mods/c/romfs/UI/c.bin", "c");
+    let list = l.list.clone();
+    let (candidates, copies) = l.look().expect("a profile");
+    l.join(&mut services, candidates, copies, &list);
+    let c = l.row("local/c").expect("joined");
+    l.rows[c].start_enabled = true;
+    disk.put("/p/mods/a/romfs/UI/a.bin", "edited");
+    assert!(l.hot_layers(&mut services, &[PathBuf::from("/p/mods/a")]).is_some());
+    assert!(served(&LAYERS, &disk, "UI/c.bin").is_none());
+}
+
+#[test]
+fn an_emulator_mod_that_gains_code_after_joining_is_held() {
+    static LAYERS: [content::layers::Layers; 2] = [content::layers::Layers::new(), content::layers::Layers::new()];
+    for (k, part) in ["exefs/a.ips", "cheats/a.txt"].into_iter().enumerate() {
+        let disk = Arc::new(MemDisk::new());
+        profile(&disk, &[("local/grass", true)]);
+        disk.put("/p/mods/readme.txt", "x");
+        let (main, mut services, mut l, mut s) = running_layers(&disk, &LAYERS[k]);
+        files_mod(&disk, "grass");
+        changed_now(&mut l, &main, &mut services, &mut s);
+        assert!(row(&l, "local/grass").live);
+        disk.put(format!("/p/mods/grass/{part}"), "x");
+        changed_now(&mut l, &main, &mut services, &mut s);
+        changed_now(&mut l, &main, &mut services, &mut s);
+        assert!(!row(&l, "local/grass").live, "{part}: {}", note(&l, "local/grass"));
+        assert_ne!(l.changed(), 0, "{part}");
+    }
+}
+
+/// An edit of a late data mod's files rebuilds the layers; it does not also look at every mod again.
+#[test]
+fn a_late_data_mods_edit_is_not_a_rescan() {
+    let disk = Arc::new(MemDisk::new());
+    profile(&disk, &[("local/grass", true)]);
+    disk.put("/p/mods/readme.txt", "x");
+    let (main, mut services, mut l, mut s) = running_looks(&disk);
+    l.watch().start_for_tests("/p/mods", "/p/profile.json", &[]);
+    files_mod(&disk, "grass");
+    changed_now(&mut l, &main, &mut services, &mut s);
+    disk.put("/p/mods/grass/romfs/x.bin", "edited");
+    l.watch().notice_for_tests(0, "grass/romfs/x.bin");
+    let _ = l.watch().settle_for_tests(crate::watch::QUIET_NS);
+    let due = l.watch().frame(&main);
+    assert!(!due.content.is_empty() && !due.rescan, "{due:?}");
 }
 
 /// The start read a size table, and the rebuild cannot check against it (here: the host has no sizes): every changed
@@ -2794,7 +3040,7 @@ fn a_themes_mod_added_while_the_game_runs_is_switched_at_once_and_leaves_with_it
 }
 
 /// A themes mod that was here at the start is switched at once too; one that also brings presets joins as well, and one
-/// that brings game files still waits for a start.
+/// that brings cheats still waits for a start.
 #[test]
 fn a_themes_mod_of_the_start_is_switched_while_the_game_runs() {
     let _g = crate::themes::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2817,11 +3063,11 @@ fn a_themes_mod_of_the_start_is_switched_while_the_game_runs() {
     );
     disk.put("/p/mods/a/both/day.theme.toml", "name = \"Day\"\n");
     theme_mod(&disk, "a/files");
-    disk.put("/p/mods/a/files/romfs/x.bin", "x");
+    disk.put("/p/mods/a/files/cheats/x.txt", "x");
     changed_now(&mut l, &main, &mut services, &mut s);
     assert!(row(&l, "a/both").live, "{}", row(&l, "a/both").why);
     assert_eq!(row(&l, "a/files").state, State::Held);
-    assert_ne!(l.changed(), 0, "the one with files offers the restart");
+    assert_ne!(l.changed(), 0, "the one with cheats offers the restart");
     switch(&mut l, &main, &mut services, &mut s, "a/both", true);
     assert_eq!(crate::themes::added_names(), ["Day"], "the held one's theme is not given");
     assert_eq!(gives(&mut l), ["a/both"]);
@@ -3068,7 +3314,7 @@ fn an_added_mod_that_a_start_must_make_waits_for_one_and_says_why() {
     disk.put("/p/mods/a/paint/mod.toml", script_mod("a/paint", "\"gfx.textures\""));
     disk.put("/p/mods/a/paint/main.js", "");
     disk.put("/p/mods/a/paint/textures/x.png", "x");
-    files_mod(&disk, "grass");
+    cheats_mod(&disk, "grass");
     changed_now(&mut l, &main, &mut services, &mut s);
     for (id, why) in [
         ("a/files", "it changes the game's files"),
@@ -3102,7 +3348,7 @@ fn an_added_mod_that_a_start_must_make_waits_for_one_and_says_why() {
 #[test]
 fn a_playing_files_mod_removed_stays_until_the_next_start() {
     let disk = Arc::new(MemDisk::new());
-    files_mod(&disk, "grass");
+    cheats_mod(&disk, "grass");
     profile(&disk, &[("local/grass", true)]);
     let (main, mut services, mut l, mut s) = running_looks(&disk);
     remove_tree(&disk, Path::new("/p/mods/grass"));
@@ -3110,7 +3356,7 @@ fn a_playing_files_mod_removed_stays_until_the_next_start() {
     assert_eq!(ids(&l), ["local/grass"]);
     assert_ne!(l.changed(), 0);
     assert!(note(&l, "local/grass").contains("Removed while the game runs"));
-    files_mod(&disk, "grass");
+    cheats_mod(&disk, "grass");
     changed_now(&mut l, &main, &mut services, &mut s);
     assert_eq!(l.changed(), 0, "back again: nothing waits");
 }
@@ -3445,7 +3691,7 @@ fn an_emulator_mod_copied_in_while_the_game_runs_starts_as_a_start_would() {
         disk.put("/p/profile.json", list);
         disk.put("/p/mods/readme.txt", "x");
         let (main, mut services, mut l, mut s) = running_looks(&disk);
-        disk.put("/p/mods/grass/romfs/x.bin", "x");
+        cheats_mod(&disk, "grass");
         changed_now(&mut l, &main, &mut services, &mut s);
         assert_eq!(row(&l, "local/grass").enabled, on, "{list}");
         assert_ne!(l.changed(), 0, "it applies at the next start");

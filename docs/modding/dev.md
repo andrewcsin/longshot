@@ -74,8 +74,8 @@ while the game runs: the Mods tab says "Changed while the game runs: ... Restart
 ## Mods added and removed
 
 A mod added to or removed from the profile while the game runs (a folder or a `.lsmod` in `mods/`, a store mod the
-profile pins or drops) is added to or taken out of the Mods tab, when it brings **scripts, ReShade presets, textures or
-[Menu themes](themes.md)** and nothing a start makes:
+profile pins or drops) is added to or taken out of the Mods tab, when it brings **scripts, or data alone** (game files,
+ReShade presets, textures, [Menu themes](themes.md)) and nothing a start makes:
 
 - one that is added is on or off as a start would have it (a mod the profile does not name is off), asks for its
   permissions as at a start, and switches at once, with no restart offered. A mod waiting for it as a dependency loads;
@@ -83,8 +83,8 @@ profile pins or drops) is added to or taken out of the Mods tab, when it brings 
   entry stays in `profile.json`, so it is as it was when it comes back.
 
 These wait for the next start, and the tab says which: an added mod with code (`sites.toml`, `exefs/`, `native/`,
-`cheats/`), its own save folder or save flags, a game language, game files (`romfs/`, `patches/`, a content module), a
-`recipe.json` (it sizes what a start makes), a script with textures, nothing of the four, or the emulators' layout; a mod that one of those needs; and the removal of a mod
+`cheats/`), its own save folder or save flags, a game language, a content module, a `recipe.json` (it sizes what a
+start makes), a script with game files or textures, nothing at all, or an emulators' layout mod with more than `romfs/`; a mod that one of those needs; and the removal of a mod
 that plays and could not have been added this way. **Restart now** is offered for them.
 
 A mod that looked for an optional dependency once, at its start, does not see one added later.
@@ -98,6 +98,20 @@ held for the next start. A store mod the profile adds that the store does not ho
 
 A folder mod with the `gfx.shader` permission has its `reshade/` folder watched too, script or not: a change there reads
 the [ReShade presets](reshade.md#changes-while-the-game-runs) again and compiles the one in use. It reloads no script.
+
+## Mods of game files
+
+A mod of `romfs/` files or [typed patches](files.md) alone (a manifest mod with no script, content module or code, or
+an emulators' layout mod with only `romfs/`) is switched, added and removed while the game runs: the file layers are
+built again, and what changed is served from its next load, with the [map's reload](#files-content-and-patches) offered.
+
+It is all or nothing. When one of its files needs a larger entry in the resource size table than the game read at its
+start (a file grown past the game's own, or a new one), none of the mod is served: the tab says it applies at the next
+start, and offers **Restart now**. A path whose served file left, with only such a larger one under it, is the game's own
+file until the next start, which is offered too.
+
+While the Mods tab's order or a waiting switch differs from the start's, the layers stay as they are: a mod switched on
+waits, one switched off or removed is still served (the tab says so), and both apply once the list is as it was.
 
 ## Texture packs
 
@@ -157,8 +171,8 @@ What it does not do while the game runs, each said in the log and on the Mods ta
   it once): one that grew past what the game sized it for, or a new file. It keeps its old bytes until the next start,
   which makes the table again. Changing a value without growing the file (a number, a name of the same length) applies
   on next load; adding keys, rows or text does not until the restart.
-- **A move, or a switch, in the Mods tab since the start**: the layers are the start's, so changes wait for the next
-  start until the list is as it was (this Longshot does not rebuild the layers for a switch or a move yet).
+- **A move in the Mods tab since the start**, or a switch that waits for a start: the layers are the start's, so changes
+  wait for the next start until the list is as it was.
 - A packed mod (`.lsmod`) changed in place and a mod's `mod.toml` are as at the start.
 
 ## Source maps

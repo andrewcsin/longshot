@@ -20,6 +20,7 @@
 int rp_game_env_fd(const char *name);
 int rp_game_map_guest(void *at, uint64_t size);
 int rp_game_map_arena(void *at, uint64_t size);
+int rp_game_map_dirty(void *at, uint64_t size);
 extern void (*hos_text_note)(void);   /* host/text_queue.c */
 const MkwVkRenderer *rp_game_renderer(const MkwVkHost *host, void *hwnd);
 void rp_game_close(void);
@@ -56,6 +57,7 @@ int hos_ab_planned(void);
 
 static int guest_shared, arena_shared, split_on;
 
+static int dirty_shared;   /* (rp_game_map_dirty: the write marks are the control arena's) */
 #ifdef _WIN32
 /* ---- Windows: the builder's sections (rp_role.h), inherited handles in hexadecimal ---- */
 
@@ -119,6 +121,8 @@ static int wake_ready(void) {
     }
     return 1;
 }
+/* (Windows: the write marks stay the game's; the renderer asks for the written pages by call) */
+int rp_game_map_dirty(void *at, uint64_t size) { return (void)at, (void)size, -1; }
 #else
 /* a descriptor the builder put in the environment (decimal), or -1 */
 int rp_game_env_fd(const char *name) {
@@ -158,6 +162,26 @@ int rp_game_map_arena(void *at, uint64_t size) {
     if (fd >= 0) close(fd);   /* (the mapping holds it) */
     return fd;
 }
+/* host/game_module.c, at the module's load: its write marks' table (builder/rt a64_dirty) replaced in place by the control
+   arena's (RP_DIRTY_OFF), before any guest code runs, so the renderer's process collects, captures and marks again
+   there itself. 0 when it is; -1 no split, or the table not page-aligned (a module from before rt aligned it: the
+   collection then crosses, as before) */
+int rp_game_map_dirty(void *at, uint64_t size) {
+    const int fd = rp_game_env_fd(RP_ENV_CONTROL);
+    if (fd < 0 || !at || size != RP_DIRTY_BYTES) return -1;
+    if (((uintptr_t)at & 4095) != 0) {
+        hos_log("rp: the module's write marks are not page-aligned: the renderer asks for the written pages by call");
+        return -1;
+    }
+    void *p = mmap(at, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED | MAP_NORESERVE, fd, (off_t)RP_DIRTY_OFF);
+    if (p != at) {
+        hos_fatal(NULL, "the renderer's own process: the write marks could not be shared (errno %d)", errno);
+        return -1;
+    }
+    dirty_shared = 1;
+    hos_log("rp: the write marks are the renderer process's too (the control arena's)");
+    return 0;
+}
 
 #endif
 
@@ -179,6 +203,7 @@ static uint64_t texels_size(const nvn_tex *t, const NVNcopyRegion *r, uint64_t r
    has, the run is the split's: the builder supervises the renderer's process and ends the run when it dies, so nothing
    falls back to a renderer here; a split that cannot start ends the run, saying why (the crash window names the renderer
    when its process died). The fallback to one process is the builder's, before the game starts */
+int hos_gpu_guest_ranges(uint64_t (*out)[2], int max);   /* host/nvdrv.c */
 static void split_refused(const char *why) {
     hos_log("rp: %s: the run ends", why);
     hos_fatal(NULL, "the renderer's own process could not be used: %s", why);
@@ -195,6 +220,7 @@ const MkwVkRenderer *rp_game_renderer(const MkwVkHost *host, void *hwnd) {
         split_refused("the game's process made a window of its own");
         return NULL;
     }
+    rp_game_ranges_fn = dirty_shared ? hos_gpu_guest_ranges : NULL;   /* (the renderer collects over the shared marks) */
     if (!guest_shared || !arena_shared) {
         split_refused("the guest window or the render arena is not shared with it");
         return NULL;
@@ -250,6 +276,7 @@ void *rp_game_texture_decoder(void) { return split_on ? (void *)rp_game_texture_
 int rp_game_env_fd(const char *name) { return (void)name, -1; }
 int rp_game_map_guest(void *at, uint64_t size) { return (void)at, (void)size, -1; }
 int rp_game_map_arena(void *at, uint64_t size) { return (void)at, (void)size, -1; }
+int rp_game_map_dirty(void *at, uint64_t size) { return (void)at, (void)size, -1; }
 const MkwVkRenderer *rp_game_renderer(const MkwVkHost *host, void *hwnd) { return (void)host, (void)hwnd, NULL; }
 void rp_game_close(void) {}
 int rp_game_split(void) { return 0; }

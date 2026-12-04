@@ -265,6 +265,7 @@ static int qmark_any(const uint64_t *bits, uint64_t first, uint64_t last) {
 }
 static const uint64_t *g_qmarks;   /* the three copies, RP_QMARKS_OFF */
 static rp_inval *g_inv;            /* the slow invalidate's state and notes, RP_INV_OFF (rp_inval.h) */
+extern int (*rp_game_ranges_fn)(uint64_t (*out)[2], int max);   /* (below: set by host/rp_game.c) */
 
 /* 1: answered here, nothing to wait for (as the renderer would say); 0: not known here */
 /* Why the game could not answer (RPQ_*): logged once a reason (rp: ... asks the renderer) */
@@ -488,10 +489,48 @@ int rpd_mark_written(void *user, rp_rd *in, rp_wr *out, int run) {
     return 0;
 }
 
+/* the GPU-mapped guest ranges, published for the renderer's own collection over the shared write marks (rp_ranges): set
+   by host/rp_game.c when the marks are shared; republished at a call whose maps generation moved, so before any submit
+   that follows a mapping */
+int (*rp_game_ranges_fn)(uint64_t (*out)[2], int max);
+static rp_ranges *g_ranges;
+static uint64_t g_ranges_gen;
+static void ranges_publish(uint64_t gen) {
+    static uint64_t buf[RP_RANGES_MAX][2];
+    static uint64_t seq;   /* (under the lock below: one writer) */
+#ifdef _WIN32
+    static SRWLOCK lock = SRWLOCK_INIT;
+    AcquireSRWLockExclusive(&lock);
+#else
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&lock);
+#endif
+    if (gen != g_ranges_gen) {
+        int n = rp_game_ranges_fn(buf, RP_RANGES_MAX);
+        if (n < 0) n = 0;
+        __atomic_store_n(&g_ranges->seq, seq + 1, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        for (int i = 0; i < n; i++)
+            __atomic_store_n(&g_ranges->r[i][0], buf[i][0], __ATOMIC_RELAXED),
+            __atomic_store_n(&g_ranges->r[i][1], buf[i][1], __ATOMIC_RELAXED);
+        __atomic_store_n(&g_ranges->n, (uint64_t)n, __ATOMIC_RELAXED);
+        seq += 2;
+        __atomic_store_n(&g_ranges->seq, seq, __ATOMIC_RELEASE);
+        g_ranges_gen = gen;
+    }
+#ifdef _WIN32
+    ReleaseSRWLockExclusive(&lock);
+#else
+    pthread_mutex_unlock(&lock);
+#endif
+}
 void rp_game_before_call(void) {
     counts_report();   /* (the one-way calls queued go with the call itself: take_batch) */
-    if (g_state && rp_g_host && rp_g_host->maps_generation)
-        atomic_max(&g_state->maps_gen, rp_g_host->maps_generation());
+    if (g_state && rp_g_host && rp_g_host->maps_generation) {
+        const uint64_t gen = rp_g_host->maps_generation();
+        if (g_ranges && rp_game_ranges_fn && gen != __atomic_load_n(&g_ranges_gen, __ATOMIC_RELAXED)) ranges_publish(gen);
+        atomic_max(&g_state->maps_gen, gen);
+    }
 }
 
 /* ---- S and L: the counters the renderer publishes, read in place ---- */
@@ -802,6 +841,8 @@ const MkwVkRenderer *rp_game_open(void *arena, size_t size, const MkwVkHost *hos
     g_state = rp_endpoint_state(ep);
     g_qmarks = (const uint64_t *)(const void *)((const uint8_t *)arena + RP_QMARKS_OFF);
     g_inv = (rp_inval *)(void *)((uint8_t *)arena + RP_INV_OFF);
+    g_ranges = (rp_ranges *)(void *)((uint8_t *)arena + RP_RANGES_OFF);
+    if (rp_game_ranges_fn) __atomic_store_n(&g_state->dirty_shared, 1, __ATOMIC_RELEASE);   /* (before the renderer starts) */
     uint8_t *base = host->guest_base ? host->guest_base() : NULL;
     const uint64_t gsize = host->guest_size ? host->guest_size() : 0;
     rp_shared_mem.guest_lo = (uint64_t)(uintptr_t)base;
@@ -986,7 +1027,8 @@ static void pre_skip(int why) {   /* (once a reason: why the game did not scan b
     rpx_log_fn(line);
 }
 static void precollect(void) {
-    if (!g_state || !rp_g_host->collect_written_in) return;
+    /* (the write marks shared: the renderer scans them itself, under its own lock, as in one process) */
+    if (!g_state || !rp_g_host->collect_written_in || __atomic_load_n(&g_state->dirty_shared, __ATOMIC_RELAXED)) return;
     uint64_t r[RP_CAP_RANGES][2], gen = 0, n = 0;
     int got = 0;
     for (int i = 0; i < SEQ_TRIES && !got; i++) {
@@ -1151,12 +1193,22 @@ void rpr_free_pages(uint32_t *pages) { free(pages); }
 
 /* mark_written: the pages into the state page's ring, which the game takes before it collects (no call); a ring full
    sends the rest by call */
+static int dirty_on(void);
+static uint8_t *dirty_marks(void);
+static int64_t dirty_walk(const uint64_t (*r)[2], uint64_t nr, uint32_t **pages);
 void rpr_mark_written(const uint32_t *pages, int64_t n) {
     if (!pages && !n) {   /* (vk_memory.cpp memory_collect_written: its marks all set again) */
         if (r_state) {
             const uint64_t s = __atomic_load_n(&r_state->collect_seq, __ATOMIC_RELAXED);
             if (s & 1) __atomic_store_n(&r_state->collect_seq, s + 1, __ATOMIC_RELEASE);
         }
+        return;
+    }
+    if (dirty_on()) {   /* (the marks set again in place, as hos_mark_written does: a release store) */
+        uint8_t *const m = dirty_marks();
+        const uint64_t limit = r_words[INIT_GUEST_SIZE] >> 12;
+        for (int64_t k = 0; k < n; k++)
+            if (pages[k] < limit && pages[k] < RP_DIRTY_BYTES) __atomic_store_n(&m[pages[k]], 1, __ATOMIC_RELEASE);
         return;
     }
     int64_t i = 0;
@@ -1518,6 +1570,7 @@ static int64_t pg_out(pg_list *l, uint32_t **pages) {
 /* (a submit's capture, the collection's lock held) its pages from the game's scan before the submit when they are for
    these very ranges, sure; else asked, with any it sent besides */
 int64_t rpr_collect_written_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) {
+    if (dirty_on()) return dirty_walk(ranges, n > 0 ? (uint64_t)n : 0, pages);   /* (taken here: collect_mu is held) */
     PG_LOCK();
     pg_list mine = {0, 0, 0};
     int sure = 0, why = 0;
@@ -1552,9 +1605,80 @@ int64_t rpr_collect_written_in(const uint64_t (*ranges)[2], int n, uint32_t **pa
     }
     return pg_out(&mine, pages);
 }
+/* ---- the game's write marks shared (rp_state dirty_shared, RP_DIRTY_OFF): the renderer takes them itself, as the host's
+   collect_in does (host/rx_backend.c): a page's mark read relaxed and taken by an acquire exchange, so the data it
+   marks is seen; 32 and 8 marks a load while none is set. The ranges are the game's (rp_ranges), bounded to the guest
+   window here: a hostile game only hides or shows its own pages ---- */
+static int dirty_on(void) { return r_state && r_arena && __atomic_load_n(&r_state->dirty_shared, __ATOMIC_ACQUIRE); }
+static uint8_t *dirty_marks(void) { return (uint8_t *)r_arena + RP_DIRTY_OFF; }
+static int64_t dirty_walk(const uint64_t (*r)[2], uint64_t nr, uint32_t **pages) {
+    uint8_t *const m = dirty_marks();
+    const uint64_t gsize = r_words[INIT_GUEST_SIZE], pages_max = (uint64_t)RP_DIRTY_BYTES;
+    uint64_t n = 0, cap = 4096;
+    uint32_t *out = (uint32_t *)malloc(cap * 4);
+    if (!out) return *pages = NULL, 0;
+    for (uint64_t i = 0; i < nr; i++) {
+        const uint64_t lo = r[i][0], hi = r[i][1] < gsize ? r[i][1] : gsize;
+        if (lo >= hi) continue;
+        uint64_t p = lo >> 12, p1 = (hi + 4095) >> 12;
+        if (p1 > pages_max) p1 = pages_max;
+        while (p < p1) {
+            if (!(p & 31) && p + 32 <= p1) {
+                uint64_t w[4];
+                memcpy(w, m + p, 32);
+                if (!(w[0] | w[1] | w[2] | w[3])) {
+                    p += 32;
+                    continue;
+                }
+            }
+            if (!(p & 7) && p + 8 <= p1) {
+                uint64_t w;
+                memcpy(&w, m + p, 8);
+                if (!w) {
+                    p += 8;
+                    continue;
+                }
+            }
+            if (__atomic_load_n(&m[p], __ATOMIC_RELAXED) && __atomic_exchange_n(&m[p], 0, __ATOMIC_ACQUIRE)) {
+                if (n == cap) {
+                    uint32_t *q = (uint32_t *)realloc(out, (size_t)(cap *= 2) * 4);
+                    if (!q) break;
+                    out = q;
+                }
+                out[n++] = (uint32_t)p;
+            }
+            p++;
+        }
+    }
+    *pages = out;
+    return (int64_t)n;
+}
+/* the game's published ranges, copied (its sequence lock); 0 when torn too long or none */
+static uint64_t dirty_ranges(uint64_t (*out)[2]) {
+    const rp_ranges *g = (const rp_ranges *)(const void *)((const uint8_t *)r_arena + RP_RANGES_OFF);
+    for (int i = 0; i < SEQ_TRIES; i++) {
+        const uint64_t s1 = __atomic_load_n(&g->seq, __ATOMIC_ACQUIRE);
+        if (s1 & 1) {
+            seq_pause();
+            continue;
+        }
+        uint64_t n = __atomic_load_n(&g->n, __ATOMIC_RELAXED);
+        if (n > RP_RANGES_MAX) n = RP_RANGES_MAX;
+        for (uint64_t k = 0; k < n; k++)
+            out[k][0] = __atomic_load_n(&g->r[k][0], __ATOMIC_RELAXED), out[k][1] = __atomic_load_n(&g->r[k][1], __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&g->seq, __ATOMIC_RELAXED) == s1) return n;
+    }
+    return 0;
+}
+
 /* (the collection: its lock held from here until mark_written(NULL, 0)) asked, with the pages a submit sent that no
    capture took */
 int64_t rpr_collect_written(uint32_t **pages) {
+    if (dirty_on()) {   /* (taken here, from every GPU-mapped range the game published) */
+        static uint64_t r[RP_RANGES_MAX][2];   /* (the collection's: collect_mu) */
+        return dirty_walk((const uint64_t(*)[2])r, dirty_ranges(r), pages);
+    }
     if (r_state) {
         const uint64_t s = __atomic_load_n(&r_state->collect_seq, __ATOMIC_RELAXED);
         if (!(s & 1)) __atomic_store_n(&r_state->collect_seq, s + 1, __ATOMIC_SEQ_CST);

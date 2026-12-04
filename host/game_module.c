@@ -56,10 +56,12 @@ const char *hos_game_module_check(const A64Module *m) {
     return NULL;
 }
 
+int rp_game_map_dirty(void *at, uint64_t size);   /* host/rp_game.c */
 static void take(const A64Module *m, int how) {
     game = *m;
     loaded = how;
     a64_dirty_at = m->dirty;
+    rp_game_map_dirty(m->dirty, A64_DIRTY_PAGES);   /* (the renderer's own process: the marks shared with it, host/rp_game.c) */
     a64_gpu_pages_at = m->gpu_pages;
     const A64Image *im = m->image;
     hos_image_base = im->image_base, hos_image_end = im->image_end, hos_program_id = im->program_id;

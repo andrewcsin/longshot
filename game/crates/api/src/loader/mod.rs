@@ -479,6 +479,9 @@ pub struct Loader {
     files_from: Vec<String>,
     /// The mods of `files_from` that are off or gone and still served: nothing could be built without them.
     stale_files: Vec<String>,
+    /// While the layers are held: the served mods that were off or gone (`true`) when they were last looked through
+    /// for removed files, so that is done once a change and not each frame.
+    swept: Vec<(String, bool)>,
     /// The paths the last rebuild of the layers held back to the next start, each with the file it would have served.
     held: Vec<hot::Held>,
     /// The paths of those served as the game's own, the file served before having left.
@@ -700,6 +703,7 @@ impl Loader {
             textures_changed: false,
             files_from: Vec::new(),
             stale_files: Vec::new(),
+            swept: Vec::new(),
             held: Vec::new(),
             reverted: Vec::new(),
             tab: TabHandle::default(),

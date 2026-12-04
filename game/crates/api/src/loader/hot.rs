@@ -449,7 +449,13 @@ impl Loader {
             Some(host) if !self.layers_changed() => host,
             host => {
                 // (the layers stay as they are, but for files that are gone: `files_from` says what they serve)
-                if let Some(host) = host {
+                let off: Vec<(String, bool)> = (self.files_from.iter().filter(|id| !want.contains(id)))
+                    .map(|id| (id.clone(), self.row(id).is_none_or(|i| self.rows[i].gone)))
+                    .collect();
+                if let Some(host) = host
+                    && off != self.swept
+                {
+                    self.swept = off;
                     self.drop_gone(host.as_ref());
                 }
                 for id in &added {
@@ -465,6 +471,7 @@ impl Loader {
     /// mod's folder removed) is served as the game's own, so no open is given a path with nothing there. Only while no
     /// rebuild runs.
     fn drop_gone(&mut self, host: &dyn LayersHost) {
+        let t0 = host_sys::time::now_ns();
         let Ok(mut b) = host.layers().rebuild() else { return };
         let disk = &self.cfg.disk;
         let gone = b.drop_gone(|p| disk.kind(p).is_none());
@@ -473,9 +480,11 @@ impl Loader {
         }
         b.publish();
         log(&format!(
-            "mods: hot reload: {} paths of removed files, or made with them ({} and others): the game's own files are served",
+            "mods: hot reload: {} paths of removed files, or made with them ({} and others): the game's own files are \
+             served, {} ms",
             gone.len(),
-            gone[0].rel
+            gone[0].rel,
+            (host_sys::time::now_ns() - t0) / 1_000_000
         ));
         let opened: Vec<&str> = gone.iter().filter(|c| host.layers().opened(&c.key)).map(|c| c.rel.as_str()).collect();
         if let Some(first) = opened.first() {
@@ -591,6 +600,7 @@ impl Loader {
         let mut from = serving.from;
         from.sort_by_key(|id| self.row(id).unwrap_or(usize::MAX));
         self.files_from = from;
+        self.swept.clear();
         self.held = serving.held;
         self.reverted = serving.reverted;
         // (a texture pack's numbers are those of the files served: worked out again over the new ones)

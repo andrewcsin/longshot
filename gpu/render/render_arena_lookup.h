@@ -5,7 +5,13 @@
 
    A lookup reads the generation, the entry and its page, the generation again, and again from the start when it changed.
    Whatever the table holds, torn or hostile, a lookup answers only a guest address inside [system_base, space_end) whose
-   whole 64 KiB page lies there, or 0. C only (a thread-local hint per thread). */
+   whole 64 KiB page lies there, or 0. C only (a thread-local hint per thread).
+
+   Every read is bounded: a generation left odd, or one that never stops moving, is what a writer that stopped in its
+   change or a hostile one (a hijacked game, with the renderer in its own process) leaves. After RA_TRIES the lookup
+   answers 0 and ra_gave_up is set for good (each translation unit its own): the renderer's side takes it as the game
+   breaking the protocol and answers 0 at once from then on. The host's own writer holds the generation odd for
+   microseconds; RA_TRIES is seconds of spinning. */
 #pragma once
 #include <stdint.h>
 
@@ -22,12 +28,24 @@ static inline void ra_relax(void) {
 #endif
 }
 
+#ifndef RA_TRIES
+#define RA_TRIES (1u << 26)
+#endif
+#define RA_GAVE_UP UINT64_MAX   /* (ra_read_begin: no even generation within RA_TRIES; odd, so never a read's) */
+static int ra_gave_up;          /* (atomic) a read gave up: the table's writer broke the protocol */
+static inline uint64_t ra_give_up(void) {
+    __atomic_store_n(&ra_gave_up, 1, __ATOMIC_RELEASE);
+    return RA_GAVE_UP;
+}
+/* the generation to read under (even), or RA_GAVE_UP: left odd past RA_TRIES, or given up before */
 static inline uint64_t ra_read_begin(void) {
-    for (;;) {
+    if (__atomic_load_n(&ra_gave_up, __ATOMIC_ACQUIRE)) return RA_GAVE_UP;
+    for (uint32_t i = 0; i < RA_TRIES; i++) {
         const uint64_t g = __atomic_load_n(&RENDER_ARENA->gen, __ATOMIC_ACQUIRE);
         if (!(g & 1)) return g;
         ra_relax();
     }
+    return ra_give_up();
 }
 static inline int ra_read_changed(uint64_t g) {
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
@@ -73,8 +91,9 @@ static inline uint64_t ra_gpu_guest(uint64_t gpu, uint64_t system_base, uint64_t
     /* (mkw-recomp: nothing is mapped below the system region at 16 MB: a small address is an unbound buffer, which
        TOTK's fully committed 4 GB window read as zeros and MKW's sparse window faults on) */
     if (gpu < RA_VBASE) return gpu >= system_base && gpu < space_end ? gpu : 0;
-    for (;;) {
-        const uint64_t g = ra_read_begin();
+    for (uint32_t tries = 0;; tries++) {
+        const uint64_t g = tries < RA_TRIES ? ra_read_begin() : ra_give_up();
+        if (g == RA_GAVE_UP) return 0;
         render_arena_vmap m = {0, 0, 0, 0, 0};
         uint64_t p = 0;
         if (ra_vmap_entry(gpu, &m)) p = RA_VMAP_PAGE(&m, (gpu - m.gpu) / RA_VPAGE);
@@ -89,8 +108,9 @@ static inline uint64_t ra_gpu_contiguous(uint64_t gpu, uint64_t n, uint64_t syst
         if (gpu < system_base || gpu >= space_end) return 0;
         return n < space_end - gpu ? n : space_end - gpu;
     }
-    for (;;) {
-        const uint64_t g = ra_read_begin();
+    for (uint32_t tries = 0;; tries++) {
+        const uint64_t g = tries < RA_TRIES ? ra_read_begin() : ra_give_up();
+        if (g == RA_GAVE_UP) return 0;
         render_arena_vmap m = {0, 0, 0, 0, 0};
         uint64_t p = 0, run = 0, i = 0;
         if (ra_vmap_entry(gpu, &m)) {

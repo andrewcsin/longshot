@@ -167,7 +167,9 @@ static void rp_window_tick(void) {
     rp_in_publish_state(rpw_in, hos_posix_keys, hos_posix_window, hos_posix_bridge_held);
     if (GetTickCount() - rpw_monitors_at >= 1000) rpw_publish_monitors();   /* (the loop asks SDL every second too) */
     rp_in_event e;
-    while (rp_in_take(&rpw_in->requests, &e)) {   /* (the game's: bounded by the calls they make) */
+    /* (the game's: at most a ring's worth a tick, so a game that posts as fast as this takes, or rewrites the ring's
+       ends, cannot hold the window's loop here) */
+    for (int k = 0; k < RP_IN_RING && rp_in_take(&rpw_in->requests, &e); k++) {
         switch (e.kind) {
         case RP_RQ_KEY: hos_display_push_key(e.a); break;
         case RP_RQ_POINTER: hos_display_pointer(e.a, e.b, e.c, (uint32_t)e.d); break;

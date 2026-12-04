@@ -297,6 +297,10 @@ static int latch(rp_endpoint *ep) {
     return RP_E_PROTO;
 }
 
+void rp_endpoint_break(rp_endpoint *ep) {
+    if (ep) latch(ep);
+}
+
 static uint8_t *slot_payload(rp_endpoint *ep, uint32_t slot) {
     return ep->payload + (size_t)(slot & RP_SLOT_MASK) * RP_SLOT_PAYLOAD;
 }

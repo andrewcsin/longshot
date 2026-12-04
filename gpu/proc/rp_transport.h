@@ -111,6 +111,9 @@ void rp_endpoint_close(rp_endpoint *ep);
 int rp_call(rp_endpoint *ep, const rp_msg *req, rp_msg *rep);
 /* The calling thread is done with the transport: its slot is freed and the peer's twin ends. */
 void rp_thread_end(rp_endpoint *ep);
+/* The peer broke the protocol outside the transport (a shared table it left torn for good): calls fail from now on, as
+   after a broken message. */
+void rp_endpoint_break(rp_endpoint *ep);
 /* Nonzero once calls can only fail: the peer gone, broken, or this endpoint closing. */
 int rp_peer_gone(rp_endpoint *ep);
 /* The arena's shared-state page (rp_shared.h rp_state): read and written with atomics, every value hostile. */

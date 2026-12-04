@@ -197,8 +197,9 @@ static int pool_vmap(const nvn_pool *o, vmap_ref *r) {
     if (!(o->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) || o->gpu < VBASE) return 0;
     render_arena_vmap m;
     int found;
-    for (;;) {
-        const uint64_t g = ra_read_begin();
+    for (uint32_t tries = 0;; tries++) {
+        const uint64_t g = tries < RA_TRIES ? ra_read_begin() : ra_give_up();
+        if (g == RA_GAVE_UP) return 0;
         found = ra_vmap_entry(o->gpu, &m);
         if (!ra_read_changed(g)) break;
     }

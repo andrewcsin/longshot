@@ -21,6 +21,15 @@
 #ifndef RP_CUSTOM_ONCE
 #define RP_CUSTOM_ONCE
 
+/* (a sequence lock's reader: tries while the writer is in its copy, microseconds, before it asks instead) */
+#define SEQ_TRIES 4096
+static inline void seq_pause(void) {
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    __asm__ __volatile__("yield");
+#endif
+}
 static void log_stderr(const char *line) { fprintf(stderr, "%s\n", line); }
 void (*rpx_log_fn)(const char *line) = log_stderr;
 
@@ -723,16 +732,19 @@ void rp_game_close_asked(void) {
 
 
 /* ---- capabilities and renderer_status read where the renderer publishes them (rp_state pub_seq, RP_PUB_OFF); asked
-   while it has not yet, or the copy is torn four times running, or not the shape it must be ---- */
+   while it has not yet, or the copy is torn a few thousand times running (being written: a copy of a few KB at most), or not the shape it must be ---- */
 static int pub_read(uint64_t bit, size_t at, void *out, size_t n, const int64_t *ret, int *r) {
     if (!g_state || !g_qmarks) return 0;
     if (!(__atomic_load_n(&g_state->pub_want, __ATOMIC_RELAXED) & bit))
         __atomic_fetch_or(&g_state->pub_want, bit, __ATOMIC_RELEASE);
     const uint8_t *pub = (const uint8_t *)g_qmarks + 3 * RP_QMARK_BYTES + at;   /* (RP_PUB_OFF: just after the marks) */
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < SEQ_TRIES; i++) {
         const uint64_t s1 = __atomic_load_n(&g_state->pub_seq, __ATOMIC_ACQUIRE);
         if (!(s1 & (bit << 2))) return 0;
-        if (s1 & 1) continue;
+        if (s1 & 1) {
+            seq_pause();
+            continue;
+        }
         memcpy(out, pub, n);
         const int64_t v = __atomic_load_n(ret, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
@@ -1672,13 +1684,16 @@ int rp_render_run(void *arena, size_t size, intptr_t peer, const rp_render_start
 
 
 /* ---- the game's per-present values (rp_state present_seq): read in place; asked while it has published none, or
-   the copy is torn four times running ---- */
+   the copy is torn a few thousand times running (being written: a copy of a few KB at most) ---- */
 static int present_read(int64_t slept[2], int64_t mt[4], int64_t *mt_ret, uint64_t gen[3]) {
     if (!r_state) return 0;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < SEQ_TRIES; i++) {
         const uint64_t s1 = __atomic_load_n(&r_state->present_seq, __ATOMIC_ACQUIRE);
         if (!(s1 & 2)) return 0;
-        if (s1 & 1) continue;
+        if (s1 & 1) {
+            seq_pause();
+            continue;
+        }
         if (slept) for (int k = 0; k < 2; k++) slept[k] = __atomic_load_n(&r_state->slept[k], __ATOMIC_RELAXED);
         if (mt) for (int k = 0; k < 4; k++) mt[k] = __atomic_load_n(&r_state->mt[k], __ATOMIC_RELAXED);
         if (mt_ret) *mt_ret = __atomic_load_n(&r_state->mt_ret, __ATOMIC_RELAXED);
@@ -1689,10 +1704,13 @@ static int present_read(int64_t slept[2], int64_t mt[4], int64_t *mt_ret, uint64
     return 0;
 }
 static int present_mods(uint64_t *prompt, uint64_t *changed) {
-    for (int i = 0; r_state && i < 4; i++) {
+    for (int i = 0; r_state && i < SEQ_TRIES; i++) {
         const uint64_t s1 = __atomic_load_n(&r_state->present_seq, __ATOMIC_ACQUIRE);
         if (!(s1 & 2)) return 0;
-        if (s1 & 1) continue;
+        if (s1 & 1) {
+            seq_pause();
+            continue;
+        }
         *prompt = __atomic_load_n(&r_state->mods_prompt, __ATOMIC_RELAXED);
         *changed = __atomic_load_n(&r_state->mods_changed, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_ACQUIRE);

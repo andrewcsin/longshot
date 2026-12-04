@@ -207,6 +207,16 @@ std::unordered_map<uint64_t, uint64_t> q_last;   // queue -> its last submission
 std::map<uint64_t, uint64_t> value_queue;   // a submission's value -> its queue (sync_order_mu)
 std::atomic<uint64_t> pushed{0};
 std::atomic<uint64_t> q_values{0};   // the fence values handed out (a submit or a present takes one each)
+/// (a value handed out; the renderer's own process: stored for the game's nvn_fence_q, rp_inval.h fence_now)
+uint64_t q_values_next() {
+    const uint64_t v = ++q_values;
+    if (rp_inval* s = memory_inv_state()) {
+        uint64_t c = __atomic_load_n(&s->fence_now, __ATOMIC_RELAXED);
+        while (c < v && !__atomic_compare_exchange_n(&s->fence_now, &c, v, true, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+        }
+    }
+    return v;
+}
 ::mkwvk::rec::DrainingMutex replay_mu;   // one replay at a time (the game submits from several threads; RX_VK_RECORDER=defer: what
                                          // a thread recorded is drained before another may take it)
 // (RX_VK_RECORDER=thread: the recorder thread named, and above normal priority as the render thread)
@@ -3111,7 +3121,7 @@ bool run_submit(const uint64_t* handles, int n, uint64_t value, uint64_t queue, 
     return true;
 }
 void do_submit(const uint64_t* handles, int n, const TurfActorSnapshot& turf_actor) {   // (RX_VK_ASYNC=0: on the submitting thread)
-    run_submit(handles, n, ++q_values, 0, true, turf_actor);
+    run_submit(handles, n, q_values_next(), 0, true, turf_actor);
 }
 
 /// A stopped queue on (forced: past the wait it stopped at), then its later submits, as far as their waits allow
@@ -5766,7 +5776,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         SlowWatch slow("present");
         frame_submits.clear();
         PROF(PROF_PRESENT);
-        const uint64_t value = present_value ? present_value : ++q_values;
+        const uint64_t value = present_value ? present_value : q_values_next();
         present_value = 0;
         const int64_t game_at = present_game_at;
         present_game_at = 0;
@@ -8581,7 +8591,7 @@ void enqueue(Job&& j) {
         // (the CPU's signal and the room here, frame generation's fixed_clock: the game below its cap or at it)
         if (j.game_at) j.game_wait = bh_now() - j.game_at;
     }
-    if (j.kind == JOB_SUBMIT || j.kind == JOB_PRESENT) j.value = ++q_values;
+    if (j.kind == JOB_SUBMIT || j.kind == JOB_PRESENT) j.value = q_values_next();
     if (j.kind == JOB_SUBMIT) gf_note_value(j.value);
     q_handed++;
     if (rp_inval* s = memory_inv_state()) __atomic_store_n(&s->q_handed, q_handed, __ATOMIC_SEQ_CST);   // (rp_inval.h)
@@ -8728,10 +8738,11 @@ void submit_q(const uint64_t* handles, int n, uint64_t queue) {
             static std::once_flag watch;
             std::call_once(watch, [] { ::mkwvk::cxx_escape::spawn_needed("order", sync_watch); });
             std::vector<uint64_t> h(handles, handles + std::max(n, 0));
-            const uint64_t value = ++q_values;
+            const uint64_t value = q_values_next();
             gf_note_value(value);
             if (queue) {
                 q_last[queue] = value;
+                if (rp_inval* s = memory_inv_state()) rp_inv_fq_set(s, queue, value);   // (rp_inval.h: under sync_order_mu)
                 value_queue[value] = queue;
                 while (value_queue.size() > 8192) value_queue.erase(value_queue.begin());
             }
@@ -8772,7 +8783,7 @@ void present_tagged(const nvn_tex* t, const int crop[4], uint64_t generation) {
         if (sync_waits_on()) {
             drain(0);   // (the frame's work whole before it is shown)
             update_blocked();
-            present_value = ++q_values;
+            present_value = q_values_next();
             return do_present(t, crop, generation);
         }
         return do_present(t, crop, generation);
@@ -9267,6 +9278,8 @@ int mkwvk_inval_share(void* region, uint64_t bytes) {
     rp_inval* s = static_cast<rp_inval*>(region);
     const bool ok = invalidate_local_ok();
     memory_inv_share(s);
+    __atomic_store_n(&s->fence_mode, async_on() ? 1u : sync_waits_on() && !per_queue_fences_off() ? 2u : 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&s->fence_now, q_values.load(), __ATOMIC_RELEASE);
     __atomic_store_n(&s->ok, ok ? (RP_INV_OK | (async_on() ? RP_INV_ASYNC : 0u)) : 0u, __ATOMIC_RELEASE);
     return ok;
 }

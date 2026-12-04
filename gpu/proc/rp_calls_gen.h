@@ -11,7 +11,7 @@ extern "C" {
 #endif
 
 /* both sides put it in the control arena: two builds whose calls differ refuse each other */
-#define RP_CALLS_HASH 0x58e4b9d2f0d363cbull
+#define RP_CALLS_HASH 0x6e79d2a5d0f836afull
 
 /* the ops the renderer serves: the game's calls (RP_OP_INIT: mkwvk_init with the start information; then the members of MkwVkRenderer, in its order) */
 enum {
@@ -21,6 +21,7 @@ enum {
     RP_OP_TEXTURE_DECODE,   /* mkwvk_texture_decode, the game side's upscale recipes' CPU decoder */
     RP_OP_BATCH,            /* the game's one-way calls (crossing A), in their order */
     RP_OP_PAGES,            /* (one-way) the pages the game took in the captured ranges before a submit */
+    RP_OP_EVENT_SIGNAL_A,   /* (one-way) nvn_event_signal, when nothing is stopped and no render thread */
     RP_OP_START,
     RP_OP_RESIZE,
     RP_OP_DESCRIBE,
@@ -267,8 +268,10 @@ void rpg_nvn_write_texels(const nvn_tex *t, unsigned level, unsigned layer0, con
 int rpd_nvn_write_texels(void *user, rp_rd *in, rp_wr *out, int run);
 void rpw_nvn_invalidate(uint64_t gpu, uint64_t size);
 void rpw_nvn_texture_created(const nvn_tex *t);
+void rpw_nvn_event_signal(uint64_t gpu, uint32_t value);
 void rpg_nvn_submit_q(const uint64_t *handles, int n, uint64_t queue);
 int rpd_nvn_submit_q(void *user, rp_rd *in, rp_wr *out, int run);
+uint64_t rpw_nvn_fence_q(uint64_t queue);
 void rpw_jitter_sample(MkwVkJitter *out);
 int rpg_shot(const char *path, int64_t after, void (*done)(void *ctx, int64_t present, int ok), void *ctx);
 int rpd_shot(void *user, rp_rd *in, rp_wr *out, int run);

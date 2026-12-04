@@ -31,6 +31,7 @@
 #define RP_INV_WB (1u << 16)            /* the write-back table's slots (a power of two) */
 #define RP_INV_NOTE_READ 1u             /* memory_note_cpu_read */
 #define RP_INV_NOTE_READBACK 2u         /* memory_note_readback */
+#define RP_INV_FQ 256u                  /* the queues' fences */
 #define RP_INV_OK 1u                    /* rp_inval.ok: the game may answer */
 #define RP_INV_ASYNC 2u                 /* rp_inval.ok: the replay runs on the render thread */
 
@@ -56,6 +57,12 @@ typedef struct rp_inval {
     uint64_t q_handed, q_done;
     rp_inv_note notes[RP_INV_NOTES];
     rp_inv_wb wb[RP_INV_WB];
+    /* renderer: nvn_fence_q answered in the game. fence_mode: 0 ask; 1 every queue's is fence() (the render thread);
+       2 a queue's last submission's value from fq, fence() for a queue with none. fence_now: fence(), stored as each
+       value is handed out (q_values), within the call that takes it. fq: (queue, value), stored where q_last is
+       (sync_order_mu: its one writer), the value before the queue; fq_full: a queue left out, which the game asks for */
+    uint64_t fence_mode, fence_now, fq_full, pad2_;
+    struct { uint64_t queue, value; } fq[RP_INV_FQ];
 } rp_inval;
 
 static inline uint32_t rp_inv_slot(uint32_t key) { return (key * 0x9E3779B1u) >> (32 - 16); }
@@ -127,6 +134,32 @@ static inline uint64_t rp_inv_note_take(rp_inval *s, void (*take)(void *ctx, uin
     }
     __atomic_store_n(&s->note_tail, t, __ATOMIC_RELEASE);
     return got;
+}
+
+/* (renderer, one writer) a queue's last submission's value */
+static inline void rp_inv_fq_set(rp_inval *s, uint64_t queue, uint64_t value) {
+    if (!s || !queue) return;
+    for (uint32_t i = 0, at = (uint32_t)((queue * 0x9E3779B97F4A7C15ull) >> 56); i < RP_INV_FQ; i++, at = (at + 1) % RP_INV_FQ) {
+        const uint64_t q = __atomic_load_n(&s->fq[at].queue, __ATOMIC_ACQUIRE);
+        if (q == queue || !q) {
+            __atomic_store_n(&s->fq[at].value, value, __ATOMIC_RELEASE);
+            if (!q) __atomic_store_n(&s->fq[at].queue, queue, __ATOMIC_RELEASE);
+            return;
+        }
+    }
+    __atomic_store_n(&s->fq_full, 1, __ATOMIC_RELEASE);
+}
+/* (game) a queue's value: 1 found, 0 none there */
+static inline int rp_inv_fq_get(const rp_inval *s, uint64_t queue, uint64_t *value) {
+    for (uint32_t i = 0, at = (uint32_t)((queue * 0x9E3779B97F4A7C15ull) >> 56); i < RP_INV_FQ; i++, at = (at + 1) % RP_INV_FQ) {
+        const uint64_t q = __atomic_load_n(&s->fq[at].queue, __ATOMIC_ACQUIRE);
+        if (!q) return 0;
+        if (q == queue) {
+            *value = __atomic_load_n(&s->fq[at].value, __ATOMIC_ACQUIRE);
+            return 1;
+        }
+    }
+    return 0;
 }
 
 #endif

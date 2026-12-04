@@ -132,7 +132,8 @@ WRAPPED = {"screen_size", "scene_rgba16f", "keyboard_counts", "binding", "mic_na
            "capabilities", "renderer_status", "nvn_present", "slept_ns", "main_thread_times", "game_post_passes",
            "game_world_draws", "game_program_hooks",
            # (the renderer's per-present asks: kept, skipped while nothing changed, or published)
-           "take_text", "mic_test", "mods_state", "startup_view", "jitter_sample", "pad_raw", "aspect_ratio"}
+           "take_text", "mic_test", "mods_state", "startup_view", "jitter_sample", "pad_raw", "aspect_ratio",
+           "nvn_fence_q", "nvn_event_signal"}
 
 # ---- the blobs: each struct's pointer fields, in the canonical order (the rest of a struct is copied as it is) ----
 # (str, field) a NUL-ended string; (strarr, field, count) an array of strings; (arr, field, type, count) count elements
@@ -638,7 +639,8 @@ def generate(text):
          "enum {", "    RP_OP_INIT_ = RP_OP_GET,", "    RP_OP_INIT,", "    RP_OP_CLOSE_ASKED,",
          "    RP_OP_TEXTURE_DECODE,   /* mkwvk_texture_decode, the game side's upscale recipes' CPU decoder */",
          "    RP_OP_BATCH,            /* the game's one-way calls (crossing A), in their order */",
-         "    RP_OP_PAGES,            /* (one-way) the pages the game took in the captured ranges before a submit */"]
+         "    RP_OP_PAGES,            /* (one-way) the pages the game took in the captured ranges before a submit */",
+         "    RP_OP_EVENT_SIGNAL_A,   /* (one-way) nvn_event_signal, when nothing is stopped and no render thread */"]
     H += ["    %s," % m.op for m in calls]
     H += ["    RP_OPS", "};", "",
           "/* the ops the game serves: the renderer's callbacks (and the completions of the calls that took a function)"
@@ -669,7 +671,7 @@ def generate(text):
           # (each name at its op's own index: an op added to the enum, and not here, leaves a hole, not a shift)
           "const char *const rp_op_names[RP_OPS] = {[RP_OP_PUT] = \"put\", [RP_OP_GET] = \"get\", [RP_OP_INIT] = \"init\", "
           "[RP_OP_CLOSE_ASKED] = \"close_asked\", [RP_OP_TEXTURE_DECODE] = \"texture_decode\", [RP_OP_BATCH] = \"batch\", "
-          "[RP_OP_PAGES] = \"pages\", "
+          "[RP_OP_PAGES] = \"pages\", [RP_OP_EVENT_SIGNAL_A] = \"event_signal_one_way\", "
           + ", ".join('[%s] = "%s"' % (m.op, m.name) for m in calls) + "};",
           "const char *const rp_cb_names[RP_CBS] = {[RP_OP_PUT] = \"put\", [RP_OP_GET] = \"get\", "
           "[RP_CB_SHOT_DONE] = \"shot_done\", [RP_CB_TRIAL_APPLY] = \"trial_apply\", "
@@ -728,6 +730,7 @@ def generate(text):
     C.append("/* the one-way calls a batch may hold (RP_OP_BATCH): their decoders */")
     C.append("const rpx_fn rp_gen_async[RP_OPS] = {")
     C.append("    [RP_OP_PAGES] = rpd_pages,")
+    C.append("    [RP_OP_EVENT_SIGNAL_A] = rpd_event_signal_a,")
     for m in calls:
         if m.crossing == "A":
             C.append("    [%s] = rpd_%s," % (m.op, m.name))

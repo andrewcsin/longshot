@@ -201,6 +201,7 @@ static uint64_t take_batch(rp_endpoint *ep, rp_wr *batch, uint64_t *newest) {
 void rp_game_flush(void) {
     if (!rp_g_ep || t_flushing || !__atomic_load_n(&post_n, __ATOMIC_ACQUIRE)) return;
     t_flushing = 1;
+    rp_game_before_call();   /* (the shared state published first, as before any call: the batch's ops read it) */
     rp_wr none;
     rp_wr_init(&none);
     rp_rd a;
@@ -389,6 +390,35 @@ void rpw_nvn_invalidate(uint64_t gpu, uint64_t size) {
     }
     rpx_nvn_invalidate(gpu, size);
 }
+/* nvn_fence_q read where the renderer stores it (rp_inval.h fence_mode, fence_now, fq): set within the submit that hands
+   the value out, so before it returned to the game */
+uint64_t rpw_nvn_fence_q(uint64_t queue) {
+    const uint64_t mode = g_inv ? __atomic_load_n(&g_inv->fence_mode, __ATOMIC_ACQUIRE) : 0;
+    if (mode == 1 || (mode == 2 && !queue)) return __atomic_load_n(&g_inv->fence_now, __ATOMIC_ACQUIRE);
+    if (mode == 2) {
+        uint64_t v = 0;
+        if (rp_inv_fq_get(g_inv, queue, &v)) return v;
+        if (!__atomic_load_n(&g_inv->fq_full, __ATOMIC_ACQUIRE)) return __atomic_load_n(&g_inv->fence_now, __ATOMIC_ACQUIRE);
+    }
+    return rpx_nvn_fence_q(queue);
+}
+/* nvn_event_signal one-way (carried on the game's next call from any thread, before it) when the submitting thread's
+   replay has no queue stopped: the signal is then only kept for the submits after it (event_signal_queued), all of
+   which are calls that carry it first. A queue stopped (which the signal may let on), or the render thread (which
+   captures at a signal a stopped wait meets), asks */
+void rpw_nvn_event_signal(uint64_t gpu, uint32_t value) {
+    const uint64_t ok = g_inv ? __atomic_load_n(&g_inv->ok, __ATOMIC_ACQUIRE) : 0;
+    if ((ok & RP_INV_OK) && !(ok & RP_INV_ASYNC) && !__atomic_load_n(&g_inv->blocked, __ATOMIC_ACQUIRE)) {
+        rp_wr w;
+        rp_wr_init(&w);
+        rp_wr_u64(&w, gpu);
+        rp_wr_u64(&w, value);
+        rpx_post(RP_OP_EVENT_SIGNAL_A, &w);
+        rp_wr_free(&w);
+        return;
+    }
+    rpx_nvn_event_signal(gpu, value);
+}
 void rpw_nvn_texture_created(const nvn_tex *t) {
     tp_add(t, +1);
     rpx_nvn_texture_created(t);
@@ -473,6 +503,11 @@ void rpg_wait_writebacks_reading(const void *p, uint64_t n) { (void)p, (void)n; 
 /* nvn_wait: done already by what the renderer published (replayed only lags), else asked */
 int rpg_nvn_wait(uint64_t fence, uint64_t timeout_ns) {
     if (fence <= rpg_nvn_replayed()) return 1;
+    /* (the GPU's completed value as the renderer last read it (rp_inval.h): wait's first test, completed() >= f, met;
+       it only grows) */
+    if (g_inv && (__atomic_load_n(&g_inv->ok, __ATOMIC_ACQUIRE) & RP_INV_OK) &&
+        fence <= __atomic_load_n(&g_inv->completed, __ATOMIC_ACQUIRE))
+        return 1;
     rp_game_before_call();
     rp_wr w;
     rp_wr_init(&w);
@@ -1391,6 +1426,13 @@ static int pg_add(pg_list *l, const uint32_t *p, uint64_t n) {
     memcpy(l->p + l->n, p, (size_t)n * 4);
     l->n += n;
     return 1;
+}
+int rpd_event_signal_a(void *user, rp_rd *in, rp_wr *out, int run) {
+    (void)user, (void)out;
+    const uint64_t gpu = rp_rd_u64(in), value = rp_rd_u64(in);
+    if (value > 0xffffffffull || rp_rd_done(in)) return RP_E_CHECK;
+    if (run && rp_r_vk && rp_r_vk->nvn_event_signal) rp_r_vk->nvn_event_signal(gpu, (uint32_t)value);
+    return 0;
 }
 int rpd_pages(void *user, rp_rd *in, rp_wr *out, int run) {
     (void)user, (void)out;

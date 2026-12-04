@@ -90,6 +90,12 @@ static int conf_in_guest(const void *p) { return (const uint8_t *)p >= GUEST && 
 
 static MkwVkHost host;
 static const MkwVkRenderer *vk;
+/* the test's signals to the fake renderer: nvn_event_signal, then the one-way queue sent (rpw_nvn_event_signal may
+   carry it on the next call: here it reaches the renderer before the test goes on) */
+static void sig(uint64_t gpu, uint32_t value) {
+    vk->nvn_event_signal(gpu, value);
+    rp_game_flush();
+}
 static uint32_t maps_gen = 7;
 static uint32_t marked[64];
 static int n_marked;
@@ -416,20 +422,20 @@ static int game_main(void *arena) {
     ok("three deep: nvn_present -> ui_present -> startup_view");
 
     /* S: fence after the call that moved it; replayed from the publisher; nvn_wait answered from them */
-    vk->nvn_event_signal(MAGIC_FENCE, 500);
+    sig(MAGIC_FENCE, 500);
     CHECK(vk->nvn_fence() == 500 && vk->nvn_pushed() == 500, "fence %llu after the call", (unsigned long long)vk->nvn_fence());
-    vk->nvn_event_signal(MAGIC_REPLAYED, 480);
+    sig(MAGIC_REPLAYED, 480);
     for (int i = 0; i < 500 && vk->nvn_replayed() != 480; i++) usleep(1000);
     CHECK(vk->nvn_replayed() == 480, "replayed %llu", (unsigned long long)vk->nvn_replayed());
     CHECK(vk->nvn_wait(470, 0) == 1, "a wait for a fence replayed");
     CHECK(vk->nvn_wait(490, 0) == 0, "a wait for a fence not replayed");
     CHECK(vk->nvn_wait(1, 5) == 1, "an old fence");
-    vk->nvn_event_signal(MAGIC_FENCE + 1, 0);   /* (the fake says how many waits reached it: one) */
+    sig(MAGIC_FENCE + 1, 0);   /* (the fake says how many waits reached it: one) */
     ok("the S counters: fence after a call, replayed published, nvn_wait asked only when it must");
 
     /* maps_generation is published before each call */
     maps_gen = 9;
-    vk->nvn_event_signal(MAGIC_FENCE + 2, 9);
+    sig(MAGIC_FENCE + 2, 9);
     ok("maps_generation published before a call");
 
     /* function pointers as tickets */
@@ -557,7 +563,7 @@ static int game_main(void *arena) {
     /* take_key_press: from the state page */
     rp_game_note_key(0x41, MKW_VK_KEY_PRESS_BRIDGE);
     rp_game_note_key(0x42, MKW_VK_KEY_PRESS_OWN);
-    vk->nvn_event_signal(MAGIC_FENCE + 3, 0);   /* (the fake takes them and checks) */
+    sig(MAGIC_FENCE + 3, 0);   /* (the fake takes them and checks) */
     ok("key presses through the state page");
 
     /* renderer_status and capabilities: the first asks cross, then they are read where the renderer publishes them */
@@ -616,78 +622,97 @@ static int game_main(void *arena) {
         CHECK(vk->nvn_invalidate_quick(a + 0x3000, 16) == 1, "past the texture's storage: here");
         vk->nvn_texture_released(tx);
         CHECK(vk->nvn_invalidate_quick(a + 0x2000, 16) == 1, "the texture released: here again");
-        vk->nvn_event_signal(MAGIC_FENCE + 10, (uint32_t)(b >> 12));   /* (a texture the GPU wrote listed) */
-        vk->nvn_event_signal(MAGIC_FENCE + 11, (uint32_t)(c >> 12));   /* (a page written back) */
-        vk->nvn_event_signal(MAGIC_FENCE + 12, (uint32_t)(d >> 12));   /* (a followed binding) */
+        sig(MAGIC_FENCE + 10, (uint32_t)(b >> 12));   /* (a texture the GPU wrote listed) */
+        sig(MAGIC_FENCE + 11, (uint32_t)(c >> 12));   /* (a page written back) */
+        sig(MAGIC_FENCE + 12, (uint32_t)(d >> 12));   /* (a followed binding) */
         CHECK(vk->nvn_invalidate_quick(b + 8, 8) == 0, "a GPU-written texture's page: the slow way, said here");
         CHECK(vk->nvn_invalidate_quick(c - 4, 8) == 0, "a range reaching a written-back page: the slow way, said here");
         CHECK(vk->nvn_invalidate_quick(d + 4095, 1) == 0, "a followed binding's page: the slow way, said here");
         CHECK(vk->nvn_invalidate_quick(c + 4096, 8) == 1, "the page after: here");
         CHECK(vk->nvn_invalidate_quick(1ull << 40, 8) == 0, "past 512 GB: the slow way, said here");
-        vk->nvn_event_signal(MAGIC_FENCE + 13, 0);   /* (the renderer withdraws it: RX_VK_INVALIDATE_QUICK=0, logs) */
+        sig(MAGIC_FENCE + 13, 0);   /* (the renderer withdraws it: RX_VK_INVALIDATE_QUICK=0, logs) */
         CHECK(vk->nvn_invalidate_quick(a, 64) == 0, "not allowed: asked"); asked++;
-        vk->nvn_event_signal(MAGIC_FENCE + 13, 1);
-        vk->nvn_event_signal(MAGIC_FENCE + 14, (uint32_t)asked);
+        sig(MAGIC_FENCE + 13, 1);
+        sig(MAGIC_FENCE + 14, (uint32_t)asked);
         ok("invalidate_quick answered in the game, both ways; asked only with the marks withdrawn");
     }
     /* the slow invalidate answered here where the renderer would do nothing but note it (rp_inval.h) */
     {
         const uint64_t e = 0x3900000, f = 0x3a00000, tx = 0x2400000, b = 0x3000000;
-        vk->nvn_event_signal(MAGIC_FENCE + 11, (uint32_t)(e >> 12));   /* (e and f written back, e followed) */
-        vk->nvn_event_signal(MAGIC_FENCE + 11, (uint32_t)(f >> 12));
-        vk->nvn_event_signal(MAGIC_FENCE + 12, (uint32_t)(e >> 12));
-        vk->nvn_event_signal(MAGIC_FENCE + 22, (uint32_t)(e >> 12));   /* (e's newest write-back 100; f not in the table) */
-        vk->nvn_event_signal(MAGIC_FENCE + 20, 200);
-        vk->nvn_event_signal(MAGIC_FENCE + 21, 0);
+        sig(MAGIC_FENCE + 11, (uint32_t)(e >> 12));   /* (e and f written back, e followed) */
+        sig(MAGIC_FENCE + 11, (uint32_t)(f >> 12));
+        sig(MAGIC_FENCE + 12, (uint32_t)(e >> 12));
+        sig(MAGIC_FENCE + 22, (uint32_t)(e >> 12));   /* (e's newest write-back 100; f not in the table) */
+        sig(MAGIC_FENCE + 20, 200);
+        sig(MAGIC_FENCE + 21, 0);
         int asked = 0;
         vk->nvn_invalidate(e + 8, 64);   /* (done, nothing stopped: here, its two notes) */
         vk->nvn_invalidate(f, 16), asked++;   /* (a page the table does not hold) */
-        vk->nvn_event_signal(MAGIC_FENCE + 20, 50);
+        sig(MAGIC_FENCE + 20, 50);
         vk->nvn_invalidate(e, 16), asked++;   /* (its write-back not done) */
-        vk->nvn_event_signal(MAGIC_FENCE + 20, 200);
-        vk->nvn_event_signal(MAGIC_FENCE + 21, 1);
+        sig(MAGIC_FENCE + 20, 200);
+        sig(MAGIC_FENCE + 21, 1);
         vk->nvn_invalidate(e, 16), asked++;   /* (a queue stopped: the catch-up is the renderer's) */
         nvn_tex *t = (nvn_tex *)guest_alloc(sizeof *t);
         memset(t, 0, sizeof *t);
         t->gpu = tx, t->L.size = 0x2000;
         vk->nvn_texture_created(t);
         vk->nvn_invalidate(tx, 16), asked++;   /* (a texture's storage, a queue stopped) */
-        vk->nvn_event_signal(MAGIC_FENCE + 21, 0);
+        sig(MAGIC_FENCE + 21, 0);
         vk->nvn_invalidate(tx, 16);   /* (none stopped: here, no note: nothing written back, nothing followed) */
         vk->nvn_texture_released(t);
         vk->nvn_invalidate(b + 8, 8), asked++;   /* (a texture the GPU wrote) */
-        vk->nvn_event_signal(MAGIC_FENCE + 24, 0);
+        sig(MAGIC_FENCE + 24, 0);
         /* the render thread's replay: behind is a job handed over and not done too; a page written back is answered
            whatever is behind (it forces nothing there), a texture's storage only once the replay is not behind */
-        vk->nvn_event_signal(MAGIC_FENCE + 29, RP_INV_OK | RP_INV_ASYNC);
-        vk->nvn_event_signal(MAGIC_FENCE + 30, 5);
-        vk->nvn_event_signal(MAGIC_FENCE + 31, 4);
+        sig(MAGIC_FENCE + 29, RP_INV_OK | RP_INV_ASYNC);
+        sig(MAGIC_FENCE + 30, 5);
+        sig(MAGIC_FENCE + 31, 4);
         vk->nvn_invalidate(e + 8, 64);   /* (done: here, though a job is behind) */
-        vk->nvn_event_signal(MAGIC_FENCE + 21, 1);
+        sig(MAGIC_FENCE + 21, 1);
         vk->nvn_invalidate(e + 8, 64);   /* (and with a queue stopped too: the render thread settles nothing for it) */
-        vk->nvn_event_signal(MAGIC_FENCE + 21, 0);
+        sig(MAGIC_FENCE + 21, 0);
         vk->nvn_texture_created(t);
         vk->nvn_invalidate(tx, 16), asked++;   /* (a texture's storage, a job not done: the renderer waits for it) */
-        vk->nvn_event_signal(MAGIC_FENCE + 31, 5);
+        sig(MAGIC_FENCE + 31, 5);
         vk->nvn_invalidate(tx, 16);   /* (caught up: here) */
         vk->nvn_texture_released(t);
-        vk->nvn_event_signal(MAGIC_FENCE + 20, 50);
+        sig(MAGIC_FENCE + 20, 50);
         vk->nvn_invalidate(e + 8, 64), asked++;   /* (its write-back not done: waited for) */
-        vk->nvn_event_signal(MAGIC_FENCE + 20, 200);
-        vk->nvn_event_signal(MAGIC_FENCE + 29, RP_INV_OK);
-        vk->nvn_event_signal(MAGIC_FENCE + 32, 2);   /* (the render thread's two answers' notes, then none) */
-        vk->nvn_event_signal(MAGIC_FENCE + 25, (uint32_t)asked);
+        sig(MAGIC_FENCE + 20, 200);
+        sig(MAGIC_FENCE + 29, RP_INV_OK);
+        sig(MAGIC_FENCE + 32, 2);   /* (the render thread's two answers' notes, then none) */
+        sig(MAGIC_FENCE + 25, (uint32_t)asked);
         ok("the slow invalidate answered in the game where nothing is to be done, its notes left; asked otherwise");
         /* two threads invalidating while the renderer takes the notes: every note, each thread's in its order */
-        vk->nvn_event_signal(MAGIC_FENCE + 26, 0);
+        sig(MAGIC_FENCE + 26, 0);
         const uint64_t asked0 = inv_asked_n;
         pthread_t th[2];
         static const int which[2] = {0, 1};
         for (int i = 0; i < 2; i++) pthread_create(&th[i], NULL, race_invalidates, (void *)&which[i]);
         for (int i = 0; i < 2; i++) pthread_join(th[i], NULL);
-        vk->nvn_event_signal(MAGIC_FENCE + 27, (uint32_t)(2 * RACE_N - (inv_asked_n - asked0)));
-        vk->nvn_event_signal(MAGIC_FENCE + 28, 0);
+        sig(MAGIC_FENCE + 27, (uint32_t)(2 * RACE_N - (inv_asked_n - asked0)));
+        sig(MAGIC_FENCE + 28, 0);
         ok("the notes of two threads all taken, in each thread's order, a hostile head refused");
+        /* nvn_fence_q read where the renderer stores it; nvn_event_signal one-way with nothing stopped */
+        sig(MAGIC_FENCE + 33, 0);   /* (renderer: fence_mode 2, fence_now 40, queue 7 at 33) */
+        const uint64_t f0 = rpx_counts[RP_OP_NVN_FENCE_Q];
+        CHECK(vk->nvn_fence_q(7) == 33 && vk->nvn_fence_q(8) == 40 && vk->nvn_fence_q(0) == 40, "fence_q in place");
+        CHECK(rpx_counts[RP_OP_NVN_FENCE_Q] == f0, "fence_q crossed %llu times", (unsigned long long)(rpx_counts[RP_OP_NVN_FENCE_Q] - f0));
+        sig(MAGIC_FENCE + 34, 0);   /* (renderer: fence_mode 0) */
+        vk->nvn_fence_q(7);
+        CHECK(rpx_counts[RP_OP_NVN_FENCE_Q] == f0 + 1, "fence_q with mode 0 asks");
+        const uint64_t e0 = rpx_counts[RP_OP_NVN_EVENT_SIGNAL];
+        vk->nvn_event_signal(MAGIC_FENCE + 35, 1);   /* (nothing stopped: one-way, not yet there) */
+        CHECK(rpx_counts[RP_OP_NVN_EVENT_SIGNAL] == e0, "an event signal with nothing stopped crossed");
+        (void)vk->nvn_wait(1ull << 40, 0);   /* (any call carries it, before itself) */
+        sig(MAGIC_FENCE + 36, 1);   /* (renderer: it arrived, before this) */
+        sig(MAGIC_FENCE + 21, 1);   /* (a queue stopped) */
+        const uint64_t e1 = rpx_counts[RP_OP_NVN_EVENT_SIGNAL];
+        vk->nvn_event_signal(MAGIC_FENCE + 37, 1);
+        CHECK(rpx_counts[RP_OP_NVN_EVENT_SIGNAL] == e1 + 1, "an event signal with a queue stopped did not cross");
+        sig(MAGIC_FENCE + 21, 0);
+        ok("fence_q in place; an event signal one-way with nothing stopped, delivered before the next call");
     }
     return failures ? 1 : 0;
 }
@@ -762,6 +787,17 @@ static void f_event_signal(uint64_t gpu, uint32_t value) {
     if (gpu == MAGIC_FENCE + 20) { __atomic_store_n(&r_inv->completed, value, __ATOMIC_RELEASE); return; }
     if (gpu == MAGIC_FENCE + 21) { __atomic_store_n(&r_inv->blocked, value, __ATOMIC_RELEASE); return; }
     if (gpu == MAGIC_FENCE + 22) { rp_inv_wb_set(r_inv, value, 100); return; }
+    if (gpu == MAGIC_FENCE + 33) {
+        __atomic_store_n(&r_inv->fence_now, 40, __ATOMIC_RELEASE);
+        rp_inv_fq_set(r_inv, 7, 33);
+        __atomic_store_n(&r_inv->fence_mode, 2, __ATOMIC_RELEASE);
+        return;
+    }
+    if (gpu == MAGIC_FENCE + 34) { __atomic_store_n(&r_inv->fence_mode, 0, __ATOMIC_RELEASE); return; }
+    static int ev35;
+    if (gpu == MAGIC_FENCE + 35) { ev35 = 1; return; }
+    if (gpu == MAGIC_FENCE + 36) { CHECK(ev35, "the one-way event signal had not arrived before the next call"); return; }
+    if (gpu == MAGIC_FENCE + 37) return;
     if (gpu == MAGIC_FENCE + 29) { __atomic_store_n(&r_inv->ok, value, __ATOMIC_RELEASE); return; }   /* (RP_INV_*) */
     if (gpu == MAGIC_FENCE + 30) { __atomic_store_n(&r_inv->q_handed, value, __ATOMIC_RELEASE); return; }
     if (gpu == MAGIC_FENCE + 31) { __atomic_store_n(&r_inv->q_done, value, __ATOMIC_RELEASE); return; }
@@ -816,8 +852,8 @@ static void f_event_signal(uint64_t gpu, uint32_t value) {
     else if (gpu == MAGIC_REPLAYED) r_replayed = value;
     else if (gpu == MAGIC_FENCE + 1) CHECK(r_waits == 1, "nvn_wait reached the renderer %llu times", (unsigned long long)r_waits);
     else if (gpu == MAGIC_FENCE + 2) CHECK(rhost->maps_generation() == value, "maps_generation %u", rhost->maps_generation());
-    else fake_nvn_event_signal(gpu, value);
 }
+static uint64_t f_fence_q(uint64_t queue) { return queue; }
 static void f_finish(void) { conf_callbacks(rhost); }
 
 static void r_checks(void) {
@@ -1089,7 +1125,7 @@ static const MkwVkRenderer *f_init(const MkwVkHost *h) {
     rvk.shot = f_shot, rvk.output_trial_publish = f_trial_publish;
     rvk.nvn_write_texels = f_write_texels, rvk.nvn_read_texels = f_read_texels, rvk.renderer_action = f_action;
     rvk.option_set = f_option_set, rvk.describe = f_describe, rvk.nvn_invalidate_quick = f_quick;
-    rvk.nvn_invalidate = f_invalidate;
+    rvk.nvn_invalidate = f_invalidate, rvk.nvn_fence_q = f_fence_q;
     rvk.renderer_status = f_status, rvk.capabilities = f_caps, rvk.startup_view = f_view;
     rvk.jitter_sample = f_jitter;
     /* (the settings mkwvk_init reads first) */

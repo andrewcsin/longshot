@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <utility>
 
 #include "vk_api.h"
 
@@ -23,9 +24,11 @@ static uint8_t* memory;
 static int64_t clock_ns;
 static std::string test_area = "KokiriForest_Adult";
 static unsigned writes;
+static uint64_t loaded_palette;
 
 static uint8_t* mock_base() { return memory; }
 static uint64_t mock_size() { return 0x8000000000ull; }
+[[maybe_unused]] static uint64_t mock_fog_palette_next() { return std::exchange(loaded_palette, 0); }
 static int64_t mock_now() { return clock_ns; }
 static const char* mock_perf(char* out, int size, int64_t[5], float[5], int* has_pose) {
     std::snprintf(out, size, "%s", test_area.c_str());
@@ -297,6 +300,11 @@ int main() {
     palette_data(late_root, late_child, 0);
     scan_on_tick(5'000'000'000);
     assert(get<uint8_t>(late_root + 0x24a) == 1 && "a completed scan must stay idle while the area and settings agree");
+
+    loaded_palette = late_root;
+    tick(5'000'000'001);
+    assert(get<uint8_t>(late_root + 0x24a) == 0 && "a late palette load must pick up the active override");
+    assert(!scan_cursor && "a palette load must not launch another resource scan");
 
     Profiles double_density{defaults, defaults};
     double_density[ground][near_density] = 200;

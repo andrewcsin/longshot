@@ -4564,7 +4564,7 @@ double st_sparse_bind_ms = 0;
 // (longshot) the binds' split and ranges (bind ranges after the joins and the #1622 cut), the blocks a new mirror bound at once
 // (sparse_fill), and those grown again after a release
 int64_t st_sparse_ranges = 0, st_sparse_ranges_most = 0, st_sparse_filled = 0, st_sparse_regrown = 0;
-double st_sparse_lock_ms = 0, st_sparse_flush_ms = 0, st_sparse_call_ms = 0, st_sparse_bind_longest = 0;
+double st_sparse_prep_ms = 0, st_sparse_lock_ms = 0, st_sparse_flush_ms = 0, st_sparse_call_ms = 0, st_sparse_bind_longest = 0;
 // (the binds' own timeline: a bind signals the next value, every submission of recordings waits for the latest one on the GPU
 // (memory_sparse_wait), and memory an unbind let go is freed once the GPU's count has passed it. Each bind waited for on the
 // CPU waited for the whole queue, ~3 ms; ~170-390 of them in a run made the load's longest frame 1.0-1.2 s against 0.6-0.9)
@@ -4636,6 +4636,7 @@ bool sparse_bind_infos(std::vector<VkSparseBufferMemoryBindInfo> infos, uint64_t
     VkResult res;
     uint64_t next = 0;
     std::chrono::steady_clock::time_point t_locked, t_flushed;
+    const auto t_ready = std::chrono::steady_clock::now();   // (the ranges made: the wait for the lock starts here)
     {   // (as the sparse textures' and the dma-buf pools' binds, on the queue under its lock. The blocks bound are reached by no
         // work submitted before: a block with no memory was left to guest memory in the page table and in bindings, one given
         // back and wanted again takes back the memory it still has, one unbound is past its GPU work; and every submission of
@@ -4668,12 +4669,14 @@ bool sparse_bind_infos(std::vector<VkSparseBufferMemoryBindInfo> infos, uint64_t
     }
     if (signaled) *signaled = res == VK_SUCCESS ? next : 0;
     st_sparse_binds++;
-    {   // (the call's time split: the queue's lock (the recorder settled first), the held batch's flush, and the bind itself)
+    {   // (the call's time split: the ranges made, the queue's lock (the recorder settled first), the held batch's flush, and the
+        // bind itself)
         using ms = std::chrono::duration<double, std::milli>;
         const auto t_end = std::chrono::steady_clock::now();
         const double all = ms(t_end - t0).count();
         st_sparse_bind_ms += all;
-        st_sparse_lock_ms += ms(t_locked - t0).count();
+        st_sparse_prep_ms += ms(t_ready - t0).count();
+        st_sparse_lock_ms += ms(t_locked - t_ready).count();
         st_sparse_flush_ms += ms(t_flushed - t_locked).count();
         st_sparse_call_ms += ms(t_end - t_flushed).count();
         st_sparse_bind_longest = std::max(st_sparse_bind_longest, all);
@@ -6724,9 +6727,10 @@ void memory_begin_submission() {
                  n, (unsigned long long)(held >> 20), (unsigned long long)(whole >> 20),
                  (unsigned long long)((whole - std::min(whole, held)) >> 20), (long long)st_sparse_grown, (long long)st_sparse_released,
                  (long long)st_sparse_in_place, (long long)st_sparse_mixed, (long long)st_sparse_past, (long long)st_sparse_binds, st_sparse_bind_ms, (long long)st_sparse_refused);
-            logf("vk: sparse binds: %lld calls, %.1f ms (the queue's lock %.1f, the held batch's flush %.1f, the bind %.1f; the longest "
-                 "%.1f); %lld ranges (the most in a call %lld); blocks bound by new mirrors %lld, grown again after a release %lld",
-                 (long long)st_sparse_binds, st_sparse_bind_ms, st_sparse_lock_ms, st_sparse_flush_ms, st_sparse_call_ms,
+            logf("vk: sparse binds: %lld calls, %.1f ms (the ranges made %.1f, the queue's lock %.1f, the held batch's flush %.1f, the "
+                 "bind %.1f; the longest %.1f); %lld ranges (the most in a call %lld); blocks bound by new mirrors %lld, grown again "
+                 "after a release %lld",
+                 (long long)st_sparse_binds, st_sparse_bind_ms, st_sparse_prep_ms, st_sparse_lock_ms, st_sparse_flush_ms, st_sparse_call_ms,
                  st_sparse_bind_longest, (long long)st_sparse_ranges, (long long)st_sparse_ranges_most, (long long)st_sparse_filled,
                  (long long)st_sparse_regrown);
             if (sparse_spare_cap())

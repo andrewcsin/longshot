@@ -8,6 +8,7 @@
 #include <vk_mem_alloc.h>
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -755,8 +756,9 @@ bool create_device_buffer(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buf
     buffer_count(allocation, true);
     return true;
 }
-/// (longshot) The sparse mirrors' block: RX_VK_SPARSE_BLOCK_KB rounded up to a multiple of the driver's alignment for sparse
-/// buffers (0: the driver's own). Unset: 256 KB on RADV (radv), where it was measured, and the driver's own elsewhere, as
+/// (longshot) The sparse mirrors' block: RX_VK_SPARSE_BLOCK_KB rounded up to a power of two, at least the driver's alignment
+/// for sparse buffers (0: the driver's own): it goes to VMA as an alignment, which must be a power of two, and the driver's
+/// is one, so the block is a multiple of it. Unset: 256 KB on RADV (radv), where it was measured, and the driver's own elsewhere, as
 /// before. RADV gives 4 KB, and the mirrors held ~240,000 blocks of their 938 MB on a Steam
 /// Machine, each its own allocation and bind range: on GFX11 RADV maps each range twice (the null-PRT emulation), the kernel's
 /// removal of a mapping walks its memory block's mapping list (amdgpu_vm_bo_commit_remove), and a 4 KB mapping takes 4 KB page
@@ -772,7 +774,7 @@ static uint64_t sparse_block_for(uint64_t driver_alignment, bool radv) {
         return std::min<uint64_t>((uint64_t)kb << 10, 8ull << 20);
     }();
     const uint64_t a = std::max<uint64_t>(driver_alignment, 1);
-    const uint64_t b = (std::max(asked, a) + a - 1) / a * a;
+    const uint64_t b = std::bit_ceil(std::max(asked, a));
     static bool logged;
     if (!logged) {
         logged = true;

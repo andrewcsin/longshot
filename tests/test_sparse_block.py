@@ -1,5 +1,5 @@
-"""The sparse VRAM mirrors' block (gpu/vk/vk_vma.cpp sparse_block_for): RX_VK_SPARSE_BLOCK_KB rounded up to a multiple of
-the driver's alignment for sparse buffers, the driver's own with 0, never over 8 MB (the #1622 cut of an unbind); unset, 256 KB
+"""The sparse VRAM mirrors' block (gpu/vk/vk_vma.cpp sparse_block_for): RX_VK_SPARSE_BLOCK_KB rounded up to a power of two,
+at least the driver's alignment for sparse buffers (VMA takes it as an alignment), the driver's own with 0, never over 8 MB (the #1622 cut of an unbind); unset, 256 KB
 on RADV and the driver's own on any other driver. RADV's
 4 KB block gave ~240,000 blocks, each its own allocation and bind range, and an area change bound and unbound ~100,000 of them
 in 10 s on a Steam Machine; 64 KB is 16 times fewer, and 256 KB cut the binds' time a minute from 320 to 38 ms there. Each case runs in a process of its own (the switch is read once).
@@ -21,6 +21,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 PREFIX = r"""
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -51,8 +52,10 @@ CASES = [   # (RX_VK_SPARSE_BLOCK_KB or None, the driver's alignment, RADV, the 
     ("64", 4096, True, 65536),          # 64 KB asked
     ("256", 65536, False, 262144),      # asked on another driver: as asked
     (None, 1048576, True, 1048576),     # one that asks more: never under the driver's
-    ("100", 4096, True, 102400),        # 100 KB is 25 of RADV's 4 KB
-    ("100", 65536, False, 131072),      # rounded up to the driver's multiple
+    ("100", 4096, True, 131072),        # 100 KB: the next power of two, 128 KB
+    ("100", 65536, False, 131072),      # (on another driver's 64 KB too)
+    ("300", 4096, True, 524288),        # 300 KB: 512 KB
+    ("3", 65536, False, 65536),         # under the driver's alignment: the driver's
     ("65536", 4096, True, 8 << 20),     # 64 MB asked: 8 MB at most
 ]
 
@@ -77,7 +80,7 @@ def main():
             if got != want:
                 raise SystemExit("FAIL: RX_VK_SPARSE_BLOCK_KB=%s, the driver's %d, RADV %s: the block %s, wanted %d (exit %d)"
                                  % (kb, driver, radv, got, want, r.returncode))
-    print("PASS: the sparse block is 256 KB on RADV, the driver's own elsewhere, or the asked size; a multiple of the driver's alignment, 8 MB at most")
+    print("PASS: the sparse block is 256 KB on RADV, the driver's own elsewhere, or the asked size; a power of two, at least the driver's alignment, 8 MB at most")
 
 
 if __name__ == "__main__":

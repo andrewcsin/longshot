@@ -36,7 +36,7 @@ std::atomic<uint64_t> sparse_tl_value{0};
 unsigned st_sparse_binds = 0, flushes = 0, calls = 0;
 double st_sparse_bind_ms = 0;
 int64_t st_sparse_ranges = 0, st_sparse_ranges_most = 0;   // (the binds' split and ranges: the source's counters)
-double st_sparse_lock_ms = 0, st_sparse_flush_ms = 0, st_sparse_call_ms = 0, st_sparse_bind_longest = 0;
+double st_sparse_prep_ms = 0, st_sparse_lock_ms = 0, st_sparse_flush_ms = 0, st_sparse_call_ms = 0, st_sparse_bind_longest = 0;
 void queue_flush_locked() { ++flushes; }
 void logf(const char*, ...) {}
 VkResult vkCreateSemaphore(VkDevice, const VkSemaphoreCreateInfo*, const VkAllocationCallbacks*, VkSemaphore* out) {

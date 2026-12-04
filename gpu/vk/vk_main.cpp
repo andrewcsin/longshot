@@ -2284,6 +2284,15 @@ void mkwvk_close_asked(void) {
     // player who quits again then ends the process (Force Quit, End task), and so does the system at a log-out: that end comes
     // after a quit, and must not count as a crash either)
     crash_markers::close();
+    const auto close_t0 = std::chrono::steady_clock::now();
+    struct CloseTimer {
+        std::chrono::steady_clock::time_point t0;
+        ~CloseTimer() {
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - t0).count();
+            logf("vk: renderer close finished in %lld ms", (long long)ms);
+        }
+    } close_timer{close_t0};
     programs_census_log("close");
     perf_report_final(-1);    // (the performance summary's last: ExitProcess is _exit on Linux, so no atexit runs there)
     descriptor_arrays_log("close");   // (the indexed descriptor arrays of the programs translated or read: vk_programs.cpp)

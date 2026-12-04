@@ -156,16 +156,28 @@ static int down(rp_endpoint *ep) {
 }
 
 /* Wait until *word is no longer `old`, the peer is down, or a tick passed. `slot` == RP_SLOTS: the door. */
+#define RP_SPIN_ASLEEP_NS 12000
 static void wait_change(rp_endpoint *ep, uint32_t *word, uint32_t old, uint32_t slot) {
+    /* (a slot's: this side's awake flag, and the peer's, which says whether spinning can be answered soon) */
+    uint32_t *mine = slot < RP_SLOTS ? &ep->slots[slot].awake[ep->me] : NULL;
+    const uint32_t *theirs = slot < RP_SLOTS ? &ep->slots[slot].awake[ep->peer] : NULL;
     if (ep->spin_ns > 0) {
-        const int64_t t0 = now_ns();
+        /* (the peer asleep: a short spin, the time a wake-up takes on an idle core; then the CPU is given up, which the
+           peer, just woken on a busy machine, may need) */
+        const int64_t t0 = now_ns(), budget = theirs && !LD(theirs) && ep->spin_ns > RP_SPIN_ASLEEP_NS ? RP_SPIN_ASLEEP_NS
+                                                                                                     : ep->spin_ns;
         for (unsigned n = 1;; n++) {
             if (LD(word) != old || down(ep)) return;
             cpu_relax();
-            if (!(n & 63) && now_ns() - t0 > ep->spin_ns) break;
+            if (!(n & 63) && now_ns() - t0 > budget) break;
         }
     }
     if (LD(word) != old || down(ep)) return;
+    if (mine) ST(mine, 0);
+    if (LD(word) != old || down(ep)) {   /* (a message came as it said so: the peer may have seen it asleep) */
+        ST(mine, 1);
+        return;
+    }
 #ifdef _WIN32
     HANDLE hs[2];
     DWORD n = 0;
@@ -175,10 +187,10 @@ static void wait_change(rp_endpoint *ep, uint32_t *word, uint32_t old, uint32_t 
     if (n == 2 && r == WAIT_OBJECT_0 + 1) SC_ST(&ep->dead, 1);
     if (r == WAIT_TIMEOUT) peer_process_check(ep);
 #else
-    (void)slot;
     futex_wait(word, old, WAIT_TICK_MS);
     if (LD(word) == old) peer_process_check(ep);
 #endif
+    if (mine) ST(mine, 1);
 }
 
 typedef struct { void (*fn)(void *); void *arg; } thread_start;

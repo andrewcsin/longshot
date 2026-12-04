@@ -20,6 +20,7 @@
 #include <sched.h>
 #include <setjmp.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -254,67 +255,104 @@ static int sample_one(int tid, uintptr_t *pcs, int max) {
 }
 
 /* a code address as module + offset: the module's file name and load base (dladdr's dli_fbase: its first segment's page).
-   (longshot) The loaded objects' segments are read once (dl_iterate_phdr) into a table sorted by address, and a frame is
-   looked up there: dladdr for every frame took the loader's lock and walked the object's exported symbols (14,500 in
-   longshot_vk.so), the slow-frame recorder's sweep every 4 ms 13.9% of the process's CPU samples on the Steam Machine. An
-   address in no segment reads them again, at most once a second (an object loaded since; a frame of no object stays "?") */
+   (longshot) The loaded objects' segments are read (dl_iterate_phdr) into a table sorted by address, and a frame is looked up
+   there: dladdr for every frame took the loader's lock and walked the object's exported symbols (14,500 in longshot_vk.so),
+   the slow-frame recorder's sweep every 4 ms 13.9% of the process's CPU samples on the Steam Machine. The table is read
+   again on a miss, at most once a second (an object loaded since; a frame of no object stays "?"), and when a hit finds the
+   loader's counts of objects loaded and unloaded changed, looked at at most once a second (an object unloaded, another
+   perhaps mapped where it was). A module gets a slot in mods, the sample keys' module field, only when a frame is found in
+   it: the slots are the modules sampled, not every object loaded, and a slot stays for the samples counted in it (the same
+   base and name, the same slot). The field is the key's top byte; 63 is "?", so a slot is under it */
 typedef struct { uintptr_t base; char name[64]; } Module;
-typedef struct { uintptr_t lo, hi; int mod; } Span;
-enum { MAX_MODS = 64, MAX_SPANS = 512 };
+typedef struct { uintptr_t base; char name[64]; int mod; } Obj;   /* (a loaded object as last read; mod: its slot, -1 until hit) */
+typedef struct { uintptr_t lo, hi; int obj; } Span;
+enum { MAX_MODS = 63, MAX_OBJS = 512, MAX_SPANS = 2048 };
 static Module mods[MAX_MODS];
-static int nmods;
+static int nmods;   /* (written under spans_mu, after the slot it counts; the reports read it with neither: acquire) */
+static Obj objs[MAX_OBJS];
+static int nobjs;
 static Span spans[MAX_SPANS];
 static int nspans;
-static int64_t spans_read_ns;
+static int64_t spans_read_ns, loader_seen_ns;
+static unsigned long long loader_adds, loader_subs;   /* (the loader's counts as of the last read or look) */
 static pthread_mutex_t spans_mu = PTHREAD_MUTEX_INITIALIZER;   /* (the samplers' threads and HOS_WATCH's may look at once) */
-static int module_add(uintptr_t base, const char *path) {
+/* a module's slot: the one with this base and name, else a new one; -1 when all are taken (spans_mu) */
+static int module_add(uintptr_t base, const char *name) {
     for (int i = 0; i < nmods; i++)
-        if (mods[i].base == base) return i;
+        if (mods[i].base == base && !strcmp(mods[i].name, name)) return i;
     if (nmods >= MAX_MODS) return -1;
-    const char *n = path && path[0] ? path : "longshot";   /* (the executable's name is empty) */
-    const char *b = strrchr(n, '/');
     mods[nmods].base = base;
-    snprintf(mods[nmods].name, sizeof mods[nmods].name, "%s", b ? b + 1 : n);
-    return nmods++;
+    snprintf(mods[nmods].name, sizeof mods[nmods].name, "%s", name);
+    __atomic_store_n(&nmods, nmods + 1, __ATOMIC_RELEASE);
+    return nmods - 1;
+}
+static int loader_counts(struct dl_phdr_info *info, size_t size, void *p) {
+    if (size >= offsetof(struct dl_phdr_info, dlpi_subs) + sizeof info->dlpi_subs) {
+        unsigned long long *c = p;
+        c[0] = info->dlpi_adds, c[1] = info->dlpi_subs;
+    }
+    return 1;   /* (the counts are the loader's, the same in every object's info: the first one's are enough) */
 }
 static int span_add(struct dl_phdr_info *info, size_t size, void *p) {
-    (void)size, (void)p;
+    (void)p;
     uintptr_t first = UINTPTR_MAX;
     for (int i = 0; i < info->dlpi_phnum; i++)
         if (info->dlpi_phdr[i].p_type == PT_LOAD && info->dlpi_phdr[i].p_vaddr < first) first = info->dlpi_phdr[i].p_vaddr;
-    if (first == UINTPTR_MAX) return 0;
+    if (first == UINTPTR_MAX || nobjs >= MAX_OBJS) return 0;
+    if (size >= offsetof(struct dl_phdr_info, dlpi_subs) + sizeof info->dlpi_subs)
+        loader_adds = info->dlpi_adds, loader_subs = info->dlpi_subs;
     const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
-    const int mi = module_add(info->dlpi_addr + (first & ~(page - 1)), info->dlpi_name);
-    if (mi < 0) return 0;
+    Obj *o = &objs[nobjs];
+    o->base = info->dlpi_addr + (first & ~(page - 1));
+    const char *n = info->dlpi_name && info->dlpi_name[0] ? info->dlpi_name : "longshot";   /* (the executable's name is empty) */
+    const char *b = strrchr(n, '/');
+    snprintf(o->name, sizeof o->name, "%s", b ? b + 1 : n);
+    o->mod = -1;
+    const int oi = nobjs++;
     for (int i = 0; i < info->dlpi_phnum && nspans < MAX_SPANS; i++) {
         const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
         if (ph->p_type != PT_LOAD || !ph->p_memsz) continue;
         const uintptr_t lo = info->dlpi_addr + ph->p_vaddr;
         int at = nspans++;   /* (kept sorted: insertion) */
         for (; at > 0 && spans[at - 1].lo > lo; at--) spans[at] = spans[at - 1];
-        spans[at] = (Span){lo, lo + ph->p_memsz, mi};
+        spans[at] = (Span){lo, lo + ph->p_memsz, oi};
     }
     return 0;
 }
+static void spans_read(void) {
+    nspans = nobjs = 0;
+    dl_iterate_phdr(span_add, NULL);
+    spans_read_ns = loader_seen_ns = hos_now_ns();
+}
+/* the object a code address is in, -1: none (the last span starting at or below pc) */
+static int span_find(uintptr_t pc) {
+    int lo = 0, hi = nspans;
+    while (lo < hi) {
+        const int mid = (lo + hi) / 2;
+        if (spans[mid].lo <= pc) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo > 0 && pc < spans[lo - 1].hi ? spans[lo - 1].obj : -1;
+}
 static int module_of(uintptr_t pc, uintptr_t *base) {
     pthread_mutex_lock(&spans_mu);
-    int found = -1;
-    for (int pass = 0; pass < 2 && found < 0; pass++) {
-        int lo = 0, hi = nspans;   /* (the last span starting at or below pc) */
-        while (lo < hi) {
-            const int mid = (lo + hi) / 2;
-            if (spans[mid].lo <= pc) lo = mid + 1;
-            else hi = mid;
-        }
-        if (lo > 0 && pc < spans[lo - 1].hi) found = spans[lo - 1].mod;
-        else if (!pass && (!nspans || hos_now_ns() - spans_read_ns >= 1000000000LL)) {
-            nspans = 0;
-            dl_iterate_phdr(span_add, NULL);
-            spans_read_ns = hos_now_ns();
-        } else
-            break;
+    const int64_t now = hos_now_ns();
+    int obj = span_find(pc);
+    if (obj >= 0 && now - loader_seen_ns >= 1000000000LL) {   /* (a hit: the loader's counts, at most once a second) */
+        unsigned long long c[2] = {loader_adds, loader_subs};
+        dl_iterate_phdr(loader_counts, c);
+        loader_seen_ns = now;
+        if (c[0] != loader_adds || c[1] != loader_subs) spans_read(), obj = span_find(pc);
+    } else if (obj < 0 && (!nspans || now - spans_read_ns >= 1000000000LL)) {   /* (a miss: read again, at most once a second) */
+        spans_read();
+        obj = span_find(pc);
     }
-    *base = found < 0 ? 0 : mods[found].base;
+    int found = -1;
+    if (obj >= 0) {
+        if (objs[obj].mod < 0) objs[obj].mod = module_add(objs[obj].base, objs[obj].name);
+        found = objs[obj].mod;
+    }
+    *base = found < 0 ? 0 : objs[obj].base;
     pthread_mutex_unlock(&spans_mu);
     return found;
 }
@@ -388,7 +426,7 @@ static DWORD WINAPI sample_thread(void *p) {
                     for (int s = 0; s < SLOTS; s++) if (tab[s].n && (best < 0 || tab[s].n > tab[best].n)) best = s;
                     if (best < 0) break;
                     const int mi = (int)(tab[best].key >> 56);
-                    len += snprintf(line + len, sizeof line - len, " %s+%llx %u,", mi < nmods ? mods[mi].name : "?",
+                    len += snprintf(line + len, sizeof line - len, " %s+%llx %u,", mi < __atomic_load_n(&nmods, __ATOMIC_ACQUIRE) ? mods[mi].name : "?",
                                     (unsigned long long)(tab[best].key & ((1ull << 56) - 1)), tab[best].n);
                     tab[best].n = 0;
                 }

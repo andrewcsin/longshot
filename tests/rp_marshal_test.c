@@ -861,8 +861,12 @@ static int f_trial_publish(uint64_t serial, void (*apply)(void *, uint64_t), voi
 }
 static void f_write_texels(const nvn_tex *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, const uint8_t *src,
                            uint64_t row, uint64_t img) {
-    (void)t, (void)layer0, (void)img;
+    (void)layer0, (void)img;
     CHECK(r && r->width == 4 && row == 16 && conf_same(src, 32, 11), "write_texels' data");
+    /* rule 0: the texture and the region are the renderer's own copies, not the game's memory read again (a region grown
+       between the reach and the copy wrote past the padded buffer) */
+    CHECK(t && !conf_in_guest(t) && !conf_in_guest(r) && !render_arena_holds(t, 1) && !render_arena_holds(r, 1),
+          "write_texels: the texture and the region copied");
     CHECK(level == 0 ? conf_in_guest(src) : !conf_in_guest(src), "write_texels: guest data by address, the rest copied");
 }
 static void f_read_texels(const nvn_tex *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, uint8_t *dst,

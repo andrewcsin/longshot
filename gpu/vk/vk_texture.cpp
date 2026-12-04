@@ -7473,19 +7473,12 @@ void texture_frame(uint64_t completed) {
     }
     uint64_t used = 0, allowed = 0, block_free = 0;
     const bool known = vram_usage(&used, &allowed, &block_free);
-    // (longshot) the presents a second over the last ten seconds or so, for the eviction's waits in seconds (the hold's,
-    // vram_compact::age_at_60; the rendered textures' keep, keep_rendered::at_rate): a mark at each of these looks, the oldest kept
-    // the newest one ten seconds old. RX_VK_EVICT_BY_PRESENTS=1: those waits in presents whatever the frame rate, as before
-    double present_rate = 0;
-    {
-        static const bool by_presents = env_on("RX_VK_EVICT_BY_PRESENTS");
-        static std::deque<std::pair<std::chrono::steady_clock::time_point, uint64_t>> marks;
-        const auto now = std::chrono::steady_clock::now();
-        marks.push_back({now, frame_no});
-        while (marks.size() > 2 && now - marks[1].first >= std::chrono::seconds(10)) marks.pop_front();
-        const double span = std::chrono::duration<double>(now - marks.front().first).count();
-        if (!by_presents && span >= 2) present_rate = (double)(frame_no - marks.front().second) / span;
-    }
+    // (longshot) what the textures' ages are counted by (vram_compact::AgeClock): a mark at each of these looks.
+    // RX_VK_EVICT_BY_PRESENTS=1: none, so an age is the presents unused whatever the frame rate, as before
+    static vram_compact::AgeClock ages;
+    static const bool by_presents = env_on("RX_VK_EVICT_BY_PRESENTS");
+    if (!by_presents)
+        ages.mark(frame_no, std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
     // (longshot) the texture_budget_mb setting (RX_VK_VRAM_MB=<MB>) for a test, else the one rule by what the driver allows at
     // the first look: texture_budget.h. No menu row or Quality preset sets it
     const int32_t budget_mb = settings_start().texture_budget_mb;
@@ -8033,9 +8026,9 @@ void texture_frame(uint64_t completed) {
         // budget is met, not a wrapped difference that never is)
         if (!sweep && !by_hold && (pending_bytes >= total_bytes || total_bytes - pending_bytes <= budget / 8 * 7))
             break;
-        if (!by_hold && frame_no - last < need_dead) continue;   // (SIEVE orders young unvisited textures before older visited victims)
+        if (frame_no - last < need_dead) continue;   // (SIEVE orders young unvisited textures before older visited victims)
         const bool shifted = drawn_over_shifted(tex);
-        if (!by_hold && frame_no - last < need_unused && !shifted) continue;   // (younger: only a dead transient target goes)
+        if (frame_no - last < need_unused && !shifted) continue;   // (younger: only a dead transient target goes)
         if (tex->last_value > completed || tex->retiring) continue;
         // (nor what the GPU wrote and the game still has: the image is its only copy, and one made again over that
         // storage started empty or from stale memory: a sky or course texture drawn once, garbage from then on)
@@ -8043,26 +8036,21 @@ void texture_frame(uint64_t completed) {
         // back to that course. Without it a course change kept 1.4 GB arrays and VRAM ran over)
         // (600 presents near what the driver allows, at the budget's 97%: past it the driver pages VRAM to system memory.
         // AMD's driver reports the use at most at what it allows, so "over it" never held there: keep_rendered.h.
-        // Under 60 fps as many presents as it is seconds at
-        // 60, 120 at least: keep_rendered::at_rate)
-        const uint64_t keep_rendered =
-            keep_rendered::at_rate(keep_rendered::presents(known, used, allowed), present_rate);
+        // Under 60 fps as many seconds as at 60, 120 presents at least: keep_rendered::keeps)
+        const uint64_t keep_rendered = keep_rendered::presents(known, used, allowed);
+        const uint64_t age = ages.age(last, frame_no);
         const bool overwritten = shifted || drawn_over(tex);   // (above)
         // (longshot, RX_VK_COMPACT: the hold's pass, above. A live texture stays once the excess over its line is covered: the
         // reserve's line for one long unused, the hold's own for one unused three seconds, and what the other rules ask (the 90%
-        // rule, the budget's size, the driver's limit) for one unused as long as an eviction asks with the compaction off. Its
-        // age as at 60 fps: vram_compact::age_at_60)
+        // rule, the budget's size, the driver's limit) for one unused as long as an eviction asks with the compaction off. The
+        // hold's and the reserve's waits are by its age (vram_compact::AgeClock); the eviction's own, above, stays in presents)
         // (longshot) a finalized texture whose storage the game has written over since goes, whatever the budget says: what its image
         // held is gone from that memory on the console too, and a draw that sampled it would take the memory's contents over its
         // texels (texture_touch). Within the budget the pass is a sweep that lets go of nothing the GPU did not draw over, and these
         // were never drawn over by a target: the game's own writes to the memory they stood in would keep every one for good
         const bool obsolete = !overwritten && finalized_obsolete(*tex);
-        if (by_hold && (overwritten || obsolete) &&
-            (frame_no - last < need_dead || (frame_no - last < need_unused && !shifted))) continue;
         if (by_hold && !overwritten && !obsolete) {
-            const uint64_t eligible_rule_to = frame_no - last >= need_unused ? rule_to : UINT64_MAX;
-            const uint64_t to = vram_compact::hold_target(vram_compact::age_at_60(frame_no - last, present_rate), need_unused,
-                                                          eligible_rule_to, hold_to, evict_to);
+            const uint64_t to = vram_compact::hold_target(age, need_unused, rule_to, hold_to, evict_to);
             if (to == UINT64_MAX || vram_compact::hold_met(total_bytes, hold_live, hold_dead, to)) continue;
         }
         if (!obsolete && finalized_kept && keep_finalized(tex)) {   // (above. Oldest first: beyond the cap the least recently used go)
@@ -8074,7 +8062,8 @@ void texture_frame(uint64_t completed) {
                      (unsigned long long)(keep_finalized_max >> 20), tex->id, (unsigned long long)tex->gpu, tex->width,
                      tex->height, tex->nvn_format, (unsigned long long)(frame_no - last));
         }
-        if (!overwritten && tex->gpu_written && !tex->released && frame_no - last < keep_rendered) continue;
+        if (!overwritten && tex->gpu_written && !tex->released && keep_rendered::keeps(frame_no - last, age, keep_rendered))
+            continue;
         if (sweep && !overwritten && !obsolete) continue;
         // (longshot) nor a live texture the GPU drew whose texels cannot be written back into its memory (ASTC kept as BC3, sparse,
         // past the write-back's size, ...): its image is the only copy, and one made again over that storage is not uploaded (the

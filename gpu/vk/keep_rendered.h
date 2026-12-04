@@ -16,14 +16,12 @@ inline uint64_t presents(bool known, uint64_t used, uint64_t allowed) {
     return near_limit ? 600 : 3600;
 }
 
-// The same wait under 60 fps (fps: the presents a second lately; 0: not known): as many presents as it is seconds at 60 fps,
-// never fewer than kFloor. Counted as presents a minute was 17 at 3.5 fps (a UHD Graphics laptop, whose 1,776 MB of textures
-// were 1,011 MB rendered, 47 MB of it used in the last 8 presents). kFloor: the game samples some textures the GPU drew every
-// so many of its own frames (a 260 x 260 terrain normal map every 40), and one let go between two samples came back empty
+// Whether it stays: unused for `unused` presents, `age` old (vram_compact::AgeClock: under 60 fps its time, so that `keep` is as
+// many seconds as at 60 fps; counted as presents a minute was 17 at 3.5 fps, on a UHD Graphics laptop whose 1,776 MB of textures
+// were 1,011 MB rendered, 47 MB of it used in the last 8 presents). And never one unused for fewer than kFloor presents, whatever
+// its age: the game samples some textures the GPU drew every so many of its own frames (a 260 x 260 terrain normal map every 40),
+// and one let go between two samples came back empty
 inline constexpr uint64_t kFloor = 120;
-inline uint64_t at_rate(uint64_t keep, double fps) {
-    if (!(fps > 0) || fps >= 60) return keep;
-    return std::max<uint64_t>((uint64_t)((double)keep * std::max(fps, 2.0) / 60.0), std::min(keep, kFloor));
-}
+inline bool keeps(uint64_t unused, uint64_t age, uint64_t keep) { return age < keep || unused < std::min(keep, kFloor); }
 
 } // namespace keep_rendered

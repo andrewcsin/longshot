@@ -13,8 +13,8 @@ def check_source():
     """The eviction pass still takes its time from the rule"""
     src = (ROOT / "gpu/vk/vk_texture.cpp").read_text(encoding="utf-8")
     for needle in ('#include "keep_rendered.h"',
-                   "keep_rendered::at_rate(keep_rendered::presents(known, used, allowed), present_rate)",
-                   "frame_no - last < keep_rendered"):
+                   "keep_rendered::presents(known, used, allowed)",
+                   "keep_rendered::keeps(frame_no - last, age, keep_rendered)"):
         if needle not in src:
             raise SystemExit("vk_texture.cpp no longer has: " + needle)
 

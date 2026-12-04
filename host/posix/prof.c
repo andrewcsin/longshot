@@ -12,10 +12,11 @@
    offsets as in their linker maps (position-independent, based at 0). */
 #include "../hos.h"
 #include <dirent.h>
-#include <dlfcn.h>
 #include <errno.h>
+#include <link.h>
 #include <linux/hw_breakpoint.h>
 #include <linux/perf_event.h>
+#include <pthread.h>
 #include <sched.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -252,22 +253,70 @@ static int sample_one(int tid, uintptr_t *pcs, int max) {
     return n;
 }
 
-/* a code address as module + offset: the module's file name and load base (dladdr) */
+/* a code address as module + offset: the module's file name and load base (dladdr's dli_fbase: its first segment's page).
+   (longshot) The loaded objects' segments are read once (dl_iterate_phdr) into a table sorted by address, and a frame is
+   looked up there: dladdr for every frame took the loader's lock and walked the object's exported symbols (14,500 in
+   longshot_vk.so), the slow-frame recorder's sweep every 4 ms 13.9% of the process's CPU samples on the Steam Machine. An
+   address in no segment reads them again, at most once a second (an object loaded since; a frame of no object stays "?") */
 typedef struct { uintptr_t base; char name[64]; } Module;
-static Module mods[64];
+typedef struct { uintptr_t lo, hi; int mod; } Span;
+enum { MAX_MODS = 64, MAX_SPANS = 512 };
+static Module mods[MAX_MODS];
 static int nmods;
-static int module_of(uintptr_t pc, uintptr_t *base) {
-    Dl_info d;
-    if (!dladdr((void *)pc, &d) || !d.dli_fbase) { *base = 0; return -1; }
-    *base = (uintptr_t)d.dli_fbase;
+static Span spans[MAX_SPANS];
+static int nspans;
+static int64_t spans_read_ns;
+static pthread_mutex_t spans_mu = PTHREAD_MUTEX_INITIALIZER;   /* (the samplers' threads and HOS_WATCH's may look at once) */
+static int module_add(uintptr_t base, const char *path) {
     for (int i = 0; i < nmods; i++)
-        if (mods[i].base == *base) return i;
-    if (nmods >= 64) return -1;
-    const char *n = d.dli_fname && d.dli_fname[0] ? d.dli_fname : "longshot";
+        if (mods[i].base == base) return i;
+    if (nmods >= MAX_MODS) return -1;
+    const char *n = path && path[0] ? path : "longshot";   /* (the executable's name is empty) */
     const char *b = strrchr(n, '/');
-    mods[nmods].base = *base;
+    mods[nmods].base = base;
     snprintf(mods[nmods].name, sizeof mods[nmods].name, "%s", b ? b + 1 : n);
     return nmods++;
+}
+static int span_add(struct dl_phdr_info *info, size_t size, void *p) {
+    (void)size, (void)p;
+    uintptr_t first = UINTPTR_MAX;
+    for (int i = 0; i < info->dlpi_phnum; i++)
+        if (info->dlpi_phdr[i].p_type == PT_LOAD && info->dlpi_phdr[i].p_vaddr < first) first = info->dlpi_phdr[i].p_vaddr;
+    if (first == UINTPTR_MAX) return 0;
+    const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+    const int mi = module_add(info->dlpi_addr + (first & ~(page - 1)), info->dlpi_name);
+    if (mi < 0) return 0;
+    for (int i = 0; i < info->dlpi_phnum && nspans < MAX_SPANS; i++) {
+        const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+        if (ph->p_type != PT_LOAD || !ph->p_memsz) continue;
+        const uintptr_t lo = info->dlpi_addr + ph->p_vaddr;
+        int at = nspans++;   /* (kept sorted: insertion) */
+        for (; at > 0 && spans[at - 1].lo > lo; at--) spans[at] = spans[at - 1];
+        spans[at] = (Span){lo, lo + ph->p_memsz, mi};
+    }
+    return 0;
+}
+static int module_of(uintptr_t pc, uintptr_t *base) {
+    pthread_mutex_lock(&spans_mu);
+    int found = -1;
+    for (int pass = 0; pass < 2 && found < 0; pass++) {
+        int lo = 0, hi = nspans;   /* (the last span starting at or below pc) */
+        while (lo < hi) {
+            const int mid = (lo + hi) / 2;
+            if (spans[mid].lo <= pc) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo > 0 && pc < spans[lo - 1].hi) found = spans[lo - 1].mod;
+        else if (!pass && (!nspans || hos_now_ns() - spans_read_ns >= 1000000000LL)) {
+            nspans = 0;
+            dl_iterate_phdr(span_add, NULL);
+            spans_read_ns = hos_now_ns();
+        } else
+            break;
+    }
+    *base = found < 0 ? 0 : mods[found].base;
+    pthread_mutex_unlock(&spans_mu);
+    return found;
 }
 static uintptr_t exe_base(void) {
     uintptr_t base = 0;

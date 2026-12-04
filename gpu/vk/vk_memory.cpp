@@ -1544,10 +1544,21 @@ void cap_spare_make(uint64_t size, int index) {
     void* m = nullptr;
     const auto t0 = std::chrono::steady_clock::now();
     if (!cap_shutting_down.load() && create_buffer_cached(size, cap_usage(), b, a, &m, !env_on("RX_VK_CAP_BLOCKS")) && m) {
+        // (longshot, RX_VK_CAP_PREFAULT, on; =0: not) its pages touched here, on the worker: on Linux the driver maps a host-visible
+        // buffer's pages into the process only as they are first touched, a fault each, so a spare made ahead still cost the first
+        // capture that took it those faults, on the threads the frame waits for. On a Steam Machine (RADV, 16 GB) a scene load's
+        // capture copying into fresh 128-256 MB buffers took ~100,000 of them in 10 s, in frames of 400-680 ms. One read a page maps
+        // it, writable (a shared mapping): the capture's copy then faults on none of them
+        static const bool prefault = env_on_or("RX_VK_CAP_PREFAULT", 1);
+        if (prefault) {
+            const volatile uint8_t* p = static_cast<const volatile uint8_t*>(m);
+            for (uint64_t off = 0; off < size; off += 4096) (void)p[off];
+        }
         static std::atomic<int> told{0};
         if (told++ < 8)
-            logf("vk: a %llu MB capture buffer made ahead in %.1f ms, off the game's thread", (unsigned long long)(size >> 20),
-                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            logf("vk: a %llu MB capture buffer made ahead in %.1f ms%s, off the game's thread", (unsigned long long)(size >> 20),
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
+                 prefault ? " (its pages touched, RX_VK_CAP_PREFAULT)" : "");
         // (a spare, within the same limits as any other: past them it is let go. Not once the process is exiting: the list and the device
         // may be going, and the memory goes with the process)
         cap_buf_free(b, a, m, size, true);

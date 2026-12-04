@@ -134,6 +134,7 @@ static void destroy_buffer(VkBuffer, VmaAllocation) { ++destroyed; }
 static bool cap_free_async_on() { return false; }   // (RX_VK_CAP_FREE_ASYNC=0: destroyed here, counted; tests/test_cap_free_async.py runs it on)
 static void destroy_buffer_later(VkBuffer b, VmaAllocation a) { destroy_buffer(b, a); }
 static bool env_on(const char*) { return false; }
+static bool env_on_or(const char*, int) { return false; }   // (RX_VK_CAP_PREFAULT off: the fake buffers below have no pages to touch)
 static unsigned cap_usage() { return 1; }
 static void logf(const char*, ...) {}
 static bool create_buffer_cached(uint64_t, unsigned, VkBuffer& b, VmaAllocation& a, void** m, bool) {

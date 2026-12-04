@@ -59,8 +59,13 @@ static void words_in(uint64_t *w, const void *from, int n) {
 
 /* (any thread: atomics only, in one order across threads) what active is made of, now */
 static unsigned item_use; /* custom item selected (1), or waiting for trigger release (2) */
+/* The pause menu's cursor on a mod's button (game.pauseMenu): A is the mod's, not the game's. armed: it is on one;
+   down: A at the last read; ours: this hold of A began on the button, and is kept from the game until let go */
+static unsigned button_armed, button_down, button_ours, button_presses;
+static int64_t button_at_ns;   /* when armed was last said: it lapses as hos_pad_set's does */
 static int active_now(void) {
-    int on = __atomic_load_n(&item_use, __ATOMIC_SEQ_CST) || __atomic_load_n(&watching, __ATOMIC_SEQ_CST) || __atomic_load_n(&set_any, __ATOMIC_SEQ_CST);
+    int on = __atomic_load_n(&button_armed, __ATOMIC_SEQ_CST) || __atomic_load_n(&button_ours, __ATOMIC_SEQ_CST) ||
+             __atomic_load_n(&item_use, __ATOMIC_SEQ_CST) || __atomic_load_n(&watching, __ATOMIC_SEQ_CST) || __atomic_load_n(&set_any, __ATOMIC_SEQ_CST);
     for (int i = 0; i < PAD_BUTTONS && !on; i++) on = __atomic_load_n(&press_until[i], __ATOMIC_SEQ_CST) != 0;
     return on;
 }
@@ -78,6 +83,35 @@ static void update_active(void) {
 void hos_pad_item_use(int selected) {
     __atomic_store_n(&item_use, selected ? 1u : 2u, __ATOMIC_RELEASE);
     update_active();
+}
+
+void hos_pad_menu_button(int on) {
+    if (on) __atomic_store_n(&button_at_ns, hos_now_ns(), __ATOMIC_RELEASE);
+    if ((__atomic_load_n(&button_armed, __ATOMIC_RELAXED) != 0) == (on != 0)) return;
+    /* (reads are not seen while off the button: A is taken to be up when the cursor comes back) */
+    if (!on) __atomic_store_n(&button_down, 0u, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&button_armed, on ? 1u : 0u, __ATOMIC_SEQ_CST);
+    update_active();
+}
+
+uint32_t hos_pad_menu_presses(void) { return __atomic_load_n(&button_presses, __ATOMIC_ACQUIRE); }
+
+/* (any thread) the read's A. While the cursor is on a mod's button the game never sees it, a hold begun elsewhere too;
+   a press begun there is counted, and its whole hold kept from the game after the cursor leaves */
+static void menu_button_read(uint64_t *buttons) {
+    const uint64_t a = 1ull;   /* (HidNpadButton_A) */
+    unsigned armed = __atomic_load_n(&button_armed, __ATOMIC_ACQUIRE);
+    if (armed && hos_now_ns() - __atomic_load_n(&button_at_ns, __ATOMIC_ACQUIRE) > SET_LIVE_NS) armed = 0;
+    const unsigned down = (*buttons & a) != 0, was = __atomic_exchange_n(&button_down, down, __ATOMIC_ACQ_REL);
+    if (!down) {
+        if (__atomic_exchange_n(&button_ours, 0u, __ATOMIC_ACQ_REL)) update_active();
+        return;
+    }
+    if (armed && !was) {
+        __atomic_store_n(&button_ours, 1u, __ATOMIC_SEQ_CST);
+        __atomic_add_fetch(&button_presses, 1u, __ATOMIC_ACQ_REL);
+    }
+    if (armed || __atomic_load_n(&button_ours, __ATOMIC_ACQUIRE)) *buttons &= ~a;
 }
 
 void hos_pad_watch(int on) {
@@ -186,6 +220,7 @@ void hos_pad_hook(int connected, uint64_t *buttons, int32_t stick[4]) {
         else if (__atomic_compare_exchange_n(&press_until[i], &until, 0, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED))
             update_active();   /* (the last press gone: the hook is one load again) */
     }
+    menu_button_read(buttons);   /* (after the presses: a mod's, a test's and the mouse's clicks are A as the pad's is) */
     unsigned use = __atomic_load_n(&item_use, __ATOMIC_ACQUIRE);
     if (use) {
         const uint64_t triggers = (1ull << 8) | (1ull << 9);

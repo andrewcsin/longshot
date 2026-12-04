@@ -674,6 +674,8 @@ struct PadHost {
     set: Option<(Option<HosPad>, u32)>,
     presses: [i64; 16],
     item_use: u8,
+    menu_button: bool,
+    menu_presses: u32,
     pointer_held: bool,
     pointer: Option<(f64, f64)>,
     rumbles: Vec<(f64, i32)>,
@@ -759,6 +761,24 @@ pub(crate) fn pad_press(bit: u32, until_ns: i64, exact: bool) {
         let at = &mut h.pad.presses[bit as usize];
         *at = if exact { until_ns.max(0) } else { (*at).max(until_ns) };
     });
+}
+
+pub(crate) fn set_menu_button(on: bool) {
+    with(|h| h.pad.menu_button = on);
+}
+
+pub(crate) fn menu_presses() -> u32 {
+    with(|h| h.pad.menu_presses)
+}
+
+/// A press of A as the host takes one on a mod's pause menu button: counted while the cursor is on one, true when so.
+pub fn press_menu_button() -> bool {
+    with(|h| {
+        if h.pad.menu_button {
+            h.pad.menu_presses += 1;
+        }
+        h.pad.menu_button
+    })
 }
 
 pub(crate) fn set_item_use(selected: bool) {

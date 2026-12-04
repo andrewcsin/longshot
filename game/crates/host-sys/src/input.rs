@@ -91,6 +91,32 @@ pub fn pad_item_use(selected: bool) {
     crate::fake::set_item_use(selected);
 }
 
+/// The pause menu's cursor is on a mod's button, or not (`hos_pad_menu_button`): while it is, the game does not see
+/// A, and each press of it is counted ([`pad_menu_presses`]).
+pub fn pad_menu_button(on: bool) {
+    #[cfg(not(feature = "fake"))]
+    // SAFETY: a value call; the host stores atomics.
+    unsafe {
+        crate::ffi::hos_pad_menu_button(i32::from(on));
+    }
+    #[cfg(feature = "fake")]
+    crate::fake::set_menu_button(on);
+}
+
+/// The presses of A on a mod's button since the start (`hos_pad_menu_presses`).
+#[must_use]
+pub fn pad_menu_presses() -> u32 {
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: a value call; the host reads one atomic.
+        unsafe { crate::ffi::hos_pad_menu_presses() }
+    }
+    #[cfg(feature = "fake")]
+    {
+        crate::fake::menu_presses()
+    }
+}
+
 /// Starts or stops recording what the player holds each time the game reads the controller (`hos_pad_watch`).
 /// Stopping forgets the last read.
 pub fn pad_watch(on: bool) {

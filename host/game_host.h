@@ -495,6 +495,10 @@ int hos_defer_native_output_rebuild(Ctx *c);
    says otherwise. */
 /* Reserves (1) or releases (0) the native item triggers while a custom item is selected. */
 void hos_pad_item_use(int selected);
+/* The pause menu's cursor is on a mod's button (1) or not (0): while it is, A is kept from the game and counted. */
+void hos_pad_menu_button(int on);
+/* How many presses of A were taken so, since the start (any thread). */
+uint32_t hos_pad_menu_presses(void);
 /* Records (1) or stops recording (0) the player's read at each read of the game's, before any mod. */
 void hos_pad_watch(int on);
 /* That read: 1 with `*out`, 0 none since watching began, -1 every copy torn (keep the last). */

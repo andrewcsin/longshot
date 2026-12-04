@@ -16,6 +16,7 @@
 pub mod checks;
 pub mod code_mods;
 pub mod disk;
+pub mod fonts;
 mod le;
 pub mod mod_layout;
 pub mod modules;

@@ -92,6 +92,9 @@ impl Kind {
             self,
             Kind::Box
                 | Kind::Pressable
+                | Kind::Choice
+                | Kind::Slider
+                | Kind::Keybind
                 | Kind::List
                 | Kind::Scroll
                 | Kind::Window
@@ -160,6 +163,12 @@ pub mod want {
     pub const RANGE: u32 = 2048;
     /// `onOpen` (a debug page's Window).
     pub const OPEN: u32 = 4096;
+    /// `onHelp` (a Box: the help of its root's control).
+    pub const HELP: u32 = 8192;
+    /// `onReorder` (a Box: its children are the items of a list the player puts in order).
+    pub const REORDER: u32 = 16384;
+    /// `onGrab` (such a Box: which item is held).
+    pub const GRAB: u32 = 32768;
 }
 
 /// Where a root is shown.
@@ -316,7 +325,13 @@ pub struct Hint {
     pub label: Arc<str>,
     /// For `Key`: the key's name ("F", "Space").
     pub key_name: Option<Arc<str>>,
+    /// The `"grab"` action: the reorder key by the input's mode, Ctrl+Space (`Key`, as parsed) or with the controller
+    /// its Y (`Compact`), which the UI makes it as it gives the hints out.
+    pub grab: bool,
 }
+
+/// The keys that grab an item of a reorderable list, as a `"grab"` hint names them.
+pub const GRAB_KEYS: &str = "Ctrl+Space";
 
 /// The hints of a `hints` prop: at most 8 of `{ action, label, keyName? }`.
 fn hints(v: &Value, what: &str) -> R<Arc<[Hint]>> {
@@ -330,27 +345,42 @@ fn hints(v: &Value, what: &str) -> R<Arc<[Hint]>> {
             let action = match word(
                 x.get("action").unwrap_or(&Value::Null),
                 &format!("{at}.action"),
-                &["confirm", "back", "updown", "leftright", "tabs", "key", "compact"],
+                &["confirm", "back", "updown", "leftright", "tabs", "key", "compact", "grab"],
             )? {
                 "back" => Action::Back,
                 "updown" => Action::UpDown,
                 "leftright" => Action::LeftRight,
                 "tabs" => Action::Tabs,
                 "compact" => Action::Compact,
-                "key" => Action::Key,
+                "key" | "grab" => Action::Key,
                 _ => Action::Confirm,
             };
+            let grab = x.get("action").and_then(Value::as_str) == Some("grab");
             let label = text(x.get("label").unwrap_or(&Value::Null), &format!("{at}.label"), 64)?;
             let key_name = match x.get("keyName") {
                 None | Some(Value::Null) => None,
                 Some(k) => Some(text(k, &format!("{at}.keyName"), 32)?),
             };
+            let key_name = if grab { Some(Arc::from(GRAB_KEYS)) } else { key_name };
             if action == Action::Key && key_name.is_none() {
                 return Err(format!("{at}: a \"key\" hint names its key (keyName)"));
             }
-            Ok(Hint { action, label, key_name })
+            Ok(Hint { action, label, key_name, grab })
         })
         .collect()
+}
+
+/// What a node is of the Slider or the reorderable list it is in (`part`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    /// The track the pointer drags along.
+    Track,
+    /// The value's share of the track.
+    Fill,
+    /// The value's text.
+    Value,
+    /// An item's drag handle in a reorderable list (a Box with `onReorder`).
+    Handle,
 }
 
 /// A node's props, typed; each `None` when not given.
@@ -433,6 +463,13 @@ pub struct NodeProps {
     pub density: Option<f32>,
     /// A Box's `inert`: its controls take no focus and no pointer.
     pub inert: bool,
+    /// A Box's `builtinTheme`: it and everything in it is drawn in the built-in theme ([`crate::style::Theme::builtin`]),
+    /// whatever theme the player chose: a prompt or a warning no mod's theme can hide.
+    pub builtin_theme: bool,
+    /// A Box's or a Text's `part` of the Slider it is in (the kit's look over the engine's behaviour): its track, which
+    /// the pointer's drag maps onto the range; its fill, which the engine makes the value's share of its parent wide;
+    /// or its value, whose text the engine writes (the Slider's `options`' step, or its number and `unit`, as dragged).
+    pub part: Option<Part>,
     /// Its `cursor` (`input::cursor`): the system cursor's shape over it, over the one its kind gives.
     pub cursor: Option<u32>,
     /// A Box's or a Scroll's `page`: the Scroll it is in (or is) keeps an offset for it by this name, and it the
@@ -610,6 +647,11 @@ fn handler(k: &str) -> Option<(u32, Option<&'static [Kind]>)> {
         "onRange" => (want::RANGE, Some(&[K::List])),
         // (a Window opened; a Box at a slot filler's root: the slot it fills chosen again (its `epoch` moved on))
         "onOpen" => (want::OPEN, Some(&[K::Window, K::Box])),
+        // (a Box: the label and help of the control the player is at in its root, as the Insert menu's help card shows)
+        "onHelp" => (want::HELP, Some(&[K::Box])),
+        // (a Box: a list the player puts in order, its children the items; and which of them is held)
+        "onReorder" => (want::REORDER, Some(&[K::Box])),
+        "onGrab" => (want::GRAB, Some(&[K::Box])),
         _ => return None,
     })
 }
@@ -700,9 +742,26 @@ impl NodeProps {
                         names.iter().find(|(n, _)| *n == w).map(|(_, c)| *c)
                     };
                 }
+                "part" => {
+                    only(&[K::Box, K::Text])?;
+                    self.part = if off {
+                        None
+                    } else {
+                        Some(match word(v, k, &["track", "fill", "value", "handle"])? {
+                            "track" => Part::Track,
+                            "fill" => Part::Fill,
+                            "handle" => Part::Handle,
+                            _ => Part::Value,
+                        })
+                    };
+                }
                 "inert" => {
                     only(&[K::Box])?;
                     self.inert = !off && boolean(v, k)?;
+                }
+                "builtinTheme" => {
+                    only(&[K::Box])?;
+                    self.builtin_theme = !off && boolean(v, k)?;
                 }
                 "focusRow" => {
                     // (a Pressable that is its own row: no edge under the pointer)

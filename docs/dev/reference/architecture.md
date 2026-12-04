@@ -228,15 +228,14 @@ retranslate evicted ones as needed. Normal launches don't perform the compaction
   stage, and on Mesa's Intel driver, a 32-invocation stage with no warp operation in a loop has its ballots, votes and
   shuffles go through workgroup memory instead (`device_policy.h` `mesh_shared_warp`, `RX_VK_MESH_SHARED_WARP`).
 - Its threads: the game's own, one render thread that replays every command buffer, from 4 cores (where Auto's mode is
-  safe; or alone with serial replay at 6 or more cores when only buffer-pool mirrors are absent on integrated GPUs or
+  safe; or alone with serial replay at 4 or more cores when only buffer-pool mirrors are absent on integrated GPUs or
   `buffer_mirrors=Off`) a recorder thread that makes the driver's calls for it and ends and submits each part the replay hands
   it, and a presenter thread ([threads.md](threads.md)).
 - `gpu/vk` is the only renderer. Without a usable Vulkan nothing is drawn, and the log says "no renderer".
 - The interface between the host and the renderer is `MkwVkHost` / `MkwVkRenderer` in
   [`gpu/vk/vk_api.h`](../../../gpu/vk/vk_api.h). Any change to it bumps `MKWVK_API_VERSION`, and both binaries are rebuilt
   together: the renderer takes a host of its own version only, so its code never checks a host's version.
-- The overlays over the window's image (the mods' UI, the Insert menu's frame and page, the FPS counter, the ReShade
-  comparison bar) are drawn by the renderer's own painter (`gpu/vk/vk_paint.h`): a pipeline (`shaders/paint.vert`,
+- The overlays over the window's image (the mods' UI, the Insert menu's frame and page, the FPS counter) are drawn by the renderer's own painter (`gpu/vk/vk_paint.h`): a pipeline (`shaders/paint.vert`,
   `paint.frag`; another with `paint_gradient.frag` once a radial gradient is drawn) a target format, anti-aliased convex
   shapes and stb_truetype glyphs on its lists, its textures copied in on the present's own command buffer as only the
   rects that changed, its colours made the target's (linear for an sRGB view, HDR10 at the paper white, the Colour
@@ -871,9 +870,11 @@ The game side keeps the hooks (`api::services::gfx_programs`) and publishes them
    (`tests/test_mask_history_retire.py`). A *curve* hook (`GAME_HOOK_CURVE`, `patchCurve`) names no program: it
    brings a tone map fit's constants, the luminance weights that tell its channels apart and a curve of float
    operations (`GAME_CURVE_*`, checked again here: each operand made before it, of its type). A fragment stage keeps
-   the words its code holds at any byte (`program_hooks::Words`, a 4096-bit set); a program whose code holds every one
-   of a curve's constants takes that curve (`curve_for`), the curve's hash in its key, so only those programs are
-   translated again and every other keeps its key and its cache entry. The translation runs
+   a size-scaled membership summary of its aligned 32-bit code words (`program_hooks::Words`). A program whose
+   summary may contain all the curve's constants takes the curve's hash in its key (`curve_for`). Other programs
+   keep their keys and cache entries. Within a hook-table generation, the renderer logs once if a curve reaches
+   100,000 checks without a candidate.
+   Translation of a candidate runs
    `ir_opt/curve_pass.h`, which finds the fit's shape in the IR (the scene times a constant-buffer exposure, the fit's
    FMA, the channels by their weights, target 0 under a peak of the exposure's bank) and emits the curve there, or
    leaves the program as it is and logs why. A change of the curves (the table's `curves_hash`) drops the programs
@@ -1013,15 +1014,15 @@ and each setting goes where its declaration's `place` says (`view.ts` `laidOut`)
   preview in trial, a module's lock); `menu_settings_apply` (`MkwVkRenderer.settings_apply`) runs them, and menu_init
   runs every applier once first, taking the values with no effect (the start pass, `menu::starting()`).
 - **Settings flow one way.** The game makes every rule (`longshot-game` `engine_rules.rs`: the Quality presets, Custom,
-  Auto (this PC)'s choice at a start, its Render resolution for the upscaler that runs and its tuning in play, Set up for
-  a weak laptop, a low-spec first start, a new install's Output resolution) and keeps every line of the file, the
+  Auto (this PC)'s choice at a start, its Render resolution for the upscaler that runs and its tuning in play, a
+  low-spec first start, a new install's Output resolution) and keeps every line of the file, the
   renderer's bookkeeping too (`memory_budget`, `auto_for`, `auto_tuned`, `auto_steps`: the graphics mod's hidden
   settings; the devices' ids and names, written from the capabilities' lists). The renderer writes nothing back.
 - **What only the renderer knows goes back** as its capabilities (`LsCapabilities`: the devices, the upscalers that run,
   each setting it locks and why, `MENU_LOCK`) and its status (`LsRendererStatus`, [`game/settings_caps.h`](../../../game/settings_caps.h)).
   A button of the renderer's (Test vibration, Restart...) is pressed by its key (`MENU_PRESS`).
   The facts it reports (Auto's choice and this PC's fingerprint, `low_spec`, `auto_preset_off`, the start's size, the
-  devices' ids; `auto_load`, what it measured in play; `binds_serial`, a move of the host's bindings) the game takes at
+  devices' ids; `auto_load`, what it measured in play) the game takes at
   its frame (`settings_now.rs` `take_facts`).
 - What a feature's file asks of the rest of the renderer is declared in `gpu/vk/menu_module.h`'s "what modules ask the
   renderer" section. The build compiles every `gpu/vk/menu/*.cpp`.

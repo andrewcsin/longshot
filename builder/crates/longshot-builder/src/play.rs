@@ -520,7 +520,7 @@ impl Host for Player<'_> {
             .flatten();
         let nowhere = build_core::game_log::nowhere();
         // (with a log file or without one: every start's stderr goes through the redacting relay)
-        let _stderr_tee = redacting_tee(log.map(|(_, file)| file), &tails, nowhere);
+        let stderr_tee = redacting_tee(log.map(|(_, file)| file), &tails, nowhere);
         // (the crash block: a crashing game writes its numbers there and waits; the builder reads the game from outside
         // and writes the record after the run, build_core::crash_block, crash::record)
         let block = build_core::crash_block::Block::new()
@@ -576,6 +576,8 @@ impl Host for Player<'_> {
             }
         };
         let restart = channel.map_or(build_driver::channel::Restart::No, GameChannel::end);
+        // (the log finished: the crash record and its report read it whole)
+        drop(stderr_tee);
         if let Some((pid, watch)) = run {
             let paths = crate::after::paths(&crate::after::folder_of(program), profile);
             let end = block.as_ref().map(build_core::crash_block::Block::end).unwrap_or_default();
@@ -607,24 +609,6 @@ pub(crate) fn redacting_tee(
 ) -> Option<build_core::game_log::StderrTee> {
     let who = crash::redact::Who::here();
     build_core::game_log::StderrTee::new(file, tails, nowhere, Box::new(move |l| who.redact_bytes(l)))
-}
-
-/// The one mod format: the mods left in an emulator's layout in profile `profile`'s `mods/`, said at each start until
-/// they are imported (`Longshot.exe mod import`): a `mod_needs_import` warning event (`--output json`,
-/// `recomplauncher`), stderr, and a message box that does not wait with `--output user`. The game and its build leave
-/// them out.
-fn mods_need_import(profile: &Path) {
-    let mods = play::mods(profile);
-    let old = game_files::mod_layout::needing_import(&mods);
-    if old.is_empty() {
-        return;
-    }
-    let text = game_files::mod_layout::import_text(&mods, &old);
-    let format = crate::output::chosen().format();
-    if format != Format::Text {
-        build_core::report::Reporter::stdout(format).warn("mod_needs_import", text.clone());
-    }
-    say(&text, false, false);
 }
 
 /// The command line and the game's extra environment of `req` ([`PlayRequest`]): the profile, the game's arguments after
@@ -883,7 +867,6 @@ pub fn run_with(
     if let Some(modules) = upscalers {
         p.upscalers = modules;
     }
-    mods_need_import(&profile);
     // (a crash record of an earlier run nobody showed: shown first)
     for folder in crate::after::game_folders(&version) {
         crate::after::at_start(&crate::after::paths(&folder, &profile));

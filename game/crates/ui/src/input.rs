@@ -363,6 +363,9 @@ pub struct Output {
     /// The windows the player popped out that are mounted ([`flag::POPOUTS`]): the host shows each in a window of the
     /// system's own (a new one opened, one no longer asked for closed, its size kept to the one asked).
     pub popouts: Vec<PopoutAsk>,
+    /// How many times the player asked for Modern dark back from a mod's theme (F10 in the Insert menu, or the compact
+    /// key or button five times), since the start: its host sets the Menu theme to 0 once for each more.
+    pub theme_resets: u32,
 }
 
 impl Output {

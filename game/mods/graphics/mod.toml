@@ -114,7 +114,7 @@ max = 8
 step = 1
 default = 2
 unit = "x"
-label = "Frame generation multiplier"
+label = "Frame gen. multiplier"
 help = "How many total frames are shown for each of the game's when Frame generation is Fixed. With NVIDIA DLSS Frame Generation it stops at what NVIDIA's runtime makes on this GPU: 6x on an RTX 50, 2x on an RTX 40."
 store = "options"
 presetExempt = true
@@ -258,8 +258,8 @@ hintWhen = [
 ]
 type = "choice"
 options = ["45", "30", "60 (the console's)", "90", "120", "144", "165", "240", "Uncapped", "Custom", "40", "48", "50", "72", "80", "100", "180"]
-# (the list: strict ascending FPS, then Uncapped and Custom; the values keep their INI numbers -2..14)
-shownOrder = [1, 10, 0, 11, 12, 2, 13, 14, 3, 15, 4, 5, 6, 16, 7, 8, 9]
+# (the list: Uncapped, then strict ascending FPS, then Custom; the values keep their INI numbers -2..14)
+shownOrder = [8, 1, 10, 0, 11, 12, 2, 13, 14, 3, 15, 4, 5, 6, 16, 7, 9]
 default = 2
 first = -2
 label = "Game frame rate cap"
@@ -359,7 +359,7 @@ id = "ultrawide"
 hintWhen = [
   { when = "value >= 2 && aspect.compare == 1", text = "Your monitor's own shape: the picture fills it. The HUD keeps its 16:9 shape in the middle." },
   { when = "value >= 2 && aspect.compare == 2", text = "Wider than 16:9: the camera sees more at the sides. The HUD and menus keep the middle 16:9." },
-  { when = "value >= 2 && aspect.compare == 3", text = "Narrower than 16:9: the picture keeps its height, and the HUD fills its width." },
+  { when = "value >= 2 && aspect.compare == 3", text = "Narrower than 16:9: the camera sees more above and below. The HUD fills the width." },
   { when = "value >= 2 && aspect.compare == 4", text = "The game's own shape." },
 ]
 type = "choice"
@@ -425,7 +425,7 @@ options = ["Custom", "Minimum (4GB)", "Low (6GB)", "Balanced (8GB)", "High (12GB
 hints = [
   "Each row as you set it. Changing most rows yourself comes back to Custom.",
   "Resolution 50% (with DLSS its nearest mode), Lanczos, Sharpness 30%, the Handheld Profile.",
-  "Resolution 75% (with DLSS its nearest mode), Lanczos, Sharpness 30%, the Handheld Profile.",
+  "Resolution 75% (with DLSS its nearest mode), Lanczos, Sharpness 30%.",
   "Resolution 100% (with DLSS its nearest mode), Catmull-Rom, Sharpness 30%.",
   "Resolution 100% (with DLSS its nearest mode), Lanczos, Sharpness 40%.",
   "Resolution 100% (with DLSS its nearest mode), Lanczos, Sharpness 50%.",
@@ -442,7 +442,7 @@ id = "memory_budget"
 type = "choice"
 options = ["Auto", "Minimum", "Low", "Balanced", "High", "Ultra"]
 label = "Memory budget"
-help = "The Quality preset whose mip trimming the renderer keeps (the preset Custom came from, Auto (this PC)'s tier): set by the Quality preset, Auto (this PC) and Set up for a weak laptop."
+help = "The Quality preset whose mip trimming the renderer keeps (the preset Custom came from, Auto (this PC)'s tier): set by the Quality preset and Auto (this PC)."
 store = "options"
 hidden = true
 abi = ["renderer"]
@@ -483,36 +483,9 @@ hidden = true
 [[settings]]
 id = "reshade_preset"
 type = "choice"
-# (the renderer's presets by their numbers, gpu/vk/menu/reshade.cpp preset_choices; tests/test_reshade_preset_list.py)
-options = [
-    "Off",
-    "Warm",
-    "Cool",
-    "User",
-    "HDR Vibrance",
-    "Depth View",
-    "Depth Haze",
-    "Serfrost (Recommended)",
-    "Serfrost (Dim Display)",
-    "Serfrost (Bright Display)",
-    "Bruz",
-    "t3nka Neutral+",
-    "Jamie",
-    "Contrasty",
-    "The Complaining Gamer",
-    "Filmic",
-    "CellHunter",
-    "ViskClarity",
-    "Survival of the Wild (Warmer)",
-    "Survival of the Wild (Colder)",
-    "Godot's Mexican",
-    "Hexaae's Clear",
-    "MaranBr (Little More Intense)",
-    "YeMaoWuXin (Bright Colors)",
-    "YeMaoWuXin (Vivid and Clear)",
-    "Cobalt (Saturated & Bright)",
-    "Clarity Base",
-]
+options = ["Off", "User"]
+choicesFrom = "reshadePresets"
+codec = "preset"
 label = "ReShade preset"
 help = "Native HDR supports built-in and LinearHDR presets. Use Expanded HDR for imported SDR presets."
 store = "options"
@@ -521,23 +494,16 @@ abi = ["renderer"]
 place = { tab = "graphics", section = "post_processing" }
 
 [[settings]]
-id = "reshade_compare"
-type = "button"
-label = "Compare ReShade Preset"
-help = "Preview presets. Back restores your saved selection."
-place = { tab = "graphics", section = "post_processing" }
-
-[[settings]]
 id = "reshade_user_pick"
 type = "choice"
 options = ["Choose a preset"]
-choicesFrom = "reshadePresets"
+choicesFrom = "reshadeFiles"
 label = "User preset file"
 help = "Copy INI files to reshade/presets and FX and FXH files to reshade/shaders, then rescan."
 store = "options"
 presetExempt = true
 shownIf = "reshade_preset"
-shownIn = [3]
+shownIn = [1]
 abi = ["renderer"]
 place = { tab = "graphics", section = "post_processing" }
 
@@ -547,7 +513,7 @@ type = "button"
 label = "Rescan ReShade presets"
 help = "Refreshes the user preset list and reloads the selected file."
 shownIf = "reshade_preset"
-shownIn = [3]
+shownIn = [1]
 place = { tab = "graphics", section = "post_processing" }
 
 [[settings]]
@@ -566,19 +532,21 @@ options = [
   "Off (no upscaling)",
   "Intel XeSS",
   "Intel XeSS Native AA",
+  "Snapdragon GSR 2",
 ]
 hints = [
   "The game's own network.",
-  "NVIDIA's, from a smaller 3D. Softer than the game's own: set Sharpness to around 80%. Things that move by themselves can trail for now.",
-  "NVIDIA's, the 3D at full size with its edges smoothed; the slowest. Softer than the game's own: set Sharpness to around 80%. Things that move by themselves can trail for now.",
+  "NVIDIA's, from a smaller 3D. Softer than the game's own: set Sharpness to around 40%. Things that move by themselves can trail for now.",
+  "NVIDIA's, the 3D at full size with its edges smoothed; the slowest. Softer than the game's own: set Sharpness to around 40%. Things that move by themselves can trail for now.",
   "AMD's, from a smaller 3D, on any GPU: built from AMD's own shaders. Things that move by themselves can trail for now.",
   "AMD's machine-learned upscaler, from a smaller 3D, with AMD's files beside the game. Things that move by themselves can trail for now.",
   "AMD's machine-learned upscaler, the 3D at full size with its edges smoothed; the slowest.",
   "No upscaler, not even the game's network: the 3D is stretched to the output with a plain linear filter. The fastest choice and the roughest picture: no edge smoothing, and softer below 100%.",
   "Intel's machine-learned upscaler, from a smaller 3D, with Intel's libxess.dll beside the game. Things that move by themselves can trail for now.",
   "Intel's machine-learned upscaler, the 3D at full size with its edges smoothed; the slowest.",
+  "Qualcomm's lightweight upscaler, from a smaller 3D, on any GPU. Things that move by themselves can trail for now.",
 ]
-choiceNeeds = ["", "dlss", "dlaa", "fsr3", "fsr4", "fsr4Aa", "", "xess", "xessAa"]
+choiceNeeds = ["", "dlss", "dlaa", "fsr3", "fsr4", "fsr4Aa", "", "xess", "xessAa", "sgsr2"]
 label = "Upscaler"
 help = "What scales the 3D up to the Output resolution."
 store = "options"
@@ -639,7 +607,7 @@ hintWhen = [
 ]
 type = "toggle"
 shownIf = "dlss"
-shownIn = [1, 2]
+shownIn = [2]
 label = "DLAA before the bloom"
 help = "Where NVIDIA DLAA smooths the picture: after the game's bloom and tone map, or before them. Changes at once."
 store = "options"
@@ -647,6 +615,21 @@ presetExempt = true
 needs = "dlaa"
 abi = ["renderer"]
 place = { tab = "graphics", after = "handheld_profile", order = 30 }
+
+[[settings]]
+id = "skip_upscaler_wait"
+switch = "HOS_FRAME_SKIP_TAIL"
+type = "toggle"
+default = true
+# (every upscaler but Off, 6: with none there is no upscale to leave behind; "Game's own", 0, is one)
+shownIf = "dlss"
+shownIn = [1, 2, 3, 4, 5, 7, 8, 9, 0]
+label = "Skip Upscaler Wait"
+help = "The game starts its next frame while the upscaler finishes the last one. Changes at once. May increase FPS when using upscalers."
+store = "options"
+presetExempt = true
+abi = ["renderer"]
+place = { tab = "graphics", after = "handheld_profile", order = 34 }
 
 [[settings]]
 id = "dynamic_resolution"
@@ -683,7 +666,7 @@ hints = [
   "Recommended floor: keeps the picture sharp while giving the GPU room in heavy scenes.",
 ]
 default = 2
-label = "Dynamic resolution minimum"
+label = "Dynamic res. min."
 help = "Lowest 3D resolution Dynamic resolution can drop to when the GPU is busy."
 store = "options"
 presetExempt = true
@@ -696,13 +679,13 @@ place = { tab = "graphics", after = "handheld_profile", order = 37 }
 id = "resolution"
 hintWhen = [
   { when = "value < 0 || value > 9" },
-  { when = "dlss == 1 && (value == 0)", text = "The game lowers it when the GPU is busy, and DLSS follows. Set Sharpness to around 80%." },
+  { when = "dlss == 1 && (value == 0)", text = "The game lowers it when the GPU is busy, and DLSS follows. Set Sharpness to around 40%." },
   { when = "dlss == 1 && (value == 1)" },
   { when = "dlss == 1 && (value == 2 || value == 8 || value == 9)", text = "Between Native and Quality: sharper than Quality, a little slower." },
-  { when = "dlss == 1 && (value == 3)", text = "DLSS's Quality mode: its sharpest from a smaller 3D. Set Sharpness to around 80%." },
-  { when = "dlss == 1 && (value == 4)", text = "Faster, and softer. Set Sharpness to around 80%." },
-  { when = "dlss == 1 && (value == 5)", text = "Between Quality and Performance. Set Sharpness to around 80%." },
-  { when = "dlss == 1 && (value == 6)", text = "DLSS's fastest mode, and its softest. Set Sharpness to around 80%." },
+  { when = "dlss == 1 && (value == 3)", text = "DLSS's Quality mode: its sharpest from a smaller 3D. Set Sharpness to around 40%." },
+  { when = "dlss == 1 && (value == 4)", text = "Faster, and softer. Set Sharpness to around 50%." },
+  { when = "dlss == 1 && (value == 5)", text = "Between Quality and Performance. Set Sharpness to around 40%." },
+  { when = "dlss == 1 && (value == 6)", text = "DLSS's fastest mode, and its softest. Set Sharpness to around 50%." },
   { when = "dlss == 1 && (value == 7)", text = "Between Performance and Ultra Performance." },
   { when = "dlss == 2", text = "DLAA: the 3D at the picture's full size, anti-aliased by DLSS. The sharpest, and the heaviest." },
   { when = "dlss == 3 && (value == 0)", text = "The game lowers it when the GPU is busy, and FSR follows." },
@@ -734,6 +717,7 @@ hintWhen = [
   { when = "dlss == 7 && (value == 6)", text = "XeSS's Ultra Performance mode, 3x: its fastest, and its softest." },
   { when = "dlss == 7 && (value == 8 || value == 9)", text = "XeSS's Ultra Quality Plus mode, 1.3x: sharper than Ultra Quality, a little slower." },
   { when = "dlss == 8", text = "XeSS's Native AA: the 3D at the picture's full size. The sharpest, and the heaviest." },
+  { when = "dlss == 9 && (value == 1)", text = "GSR 2's native AA: the 3D at the picture's full size. The sharpest, and the heaviest." },
   { when = "value == 0", text = "The game lowers it when the GPU is busy." },
   { when = "value == 1", text = "The 3D at the output's full size: the sharpest, and the slowest." },
   { when = "value == 2 || value == 3 || value == 4 || value == 5 || value == 6 || value == 7 || value == 8 || value == 9", text = "A steady size: lower is faster, and softer." },
@@ -760,7 +744,12 @@ place = { tab = "graphics", after = "handheld_profile", order = 40 }
 [[settings]]
 id = "sharpness"
 hintWhen = [
-  { when = "dlss == 1 || dlss == 2", text = "DLSS and DLAA look softer than the game's own upscaler: around 80% suits them." },
+  { when = "(dlss == 1 || dlss == 2) && (dlss_model == 1 || dlss_model == 2)", text = "This DLSS model is already sharp: around 30% is a good start." },
+  { when = "dlss == 1 && (resolution == 4 || resolution == 6 || resolution == 7)", text = "A good start with this upscaler: around 50%." },
+  { when = "dlss == 1 || dlss == 2", text = "A good start with this upscaler: around 40%." },
+  { when = "dlss == 3", text = "A good start with this upscaler: around 50%." },
+  { when = "dlss == 4 || dlss == 5 || dlss == 7 || dlss == 8", text = "A good start with this upscaler: around 40%." },
+  { when = "dlss == 0", text = "A good start with this upscaler: around 30%." },
   { when = "value == 0", text = "Off: the picture as it is." },
 ]
 type = "slider"
@@ -770,7 +759,7 @@ step = 10
 default = 0
 unit = "%"
 label = "Sharpness"
-help = "Sharpens the picture as it goes to the window, with any filter. Too much shows halos around edges."
+help = "Sharpens the 3D scene, with any upscaler and in HDR too: not the HUD, menus or movies. Too much shows halos around edges."
 store = "options"
 wraps = true
 abi = ["renderer"]

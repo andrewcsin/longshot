@@ -23,8 +23,9 @@ update.on(() => {
 
 `position` is the eye and `target` the point it looks at, in metres along the game's axes (y up, as Link's position).
 `fov` is the vertical field of view in degrees, after the player's field-of-view setting, or null while the game has not
-told it yet. The record is frozen and the
-same within a frame. `overridden` is true while a mod's override sets the view (then the record is that view).
+told it yet. It is the 16:9 picture's: on a screen narrower than 16:9 (16:10, 4:3) the game keeps that picture's width and
+shows more above and below it, for an override's `fov` too. The record is frozen and the same within a frame.
+`overridden` is true while a mod's override sets the view (then the record is that view).
 
 ## A wider or closer view: camera.setFovScale
 
@@ -37,10 +38,10 @@ camera.setFovScale(1);               // the game's again
 
 `setFovScale(scale)` multiplies the gameplay camera's vertical field of view by `scale` (0.1 to 10), from the next view
 the game builds, until the mod sets 1 or stops. It takes no claim: every mod's factor multiplies, and the angle drawn is
-kept within 5 to 140 degrees. Only the gameplay view changes; a cutscene's or a conversation's camera keeps its own angle,
-and so do portraits, reflections and the UI. The game's own lens applies it, with no script running there, and
-`state().fov` reads the angle drawn. An override with a `fov` sets the angle in its place. The built-in Field of view
-setting (`game/mods/fov`) is this call and a slider.
+kept within 5 to 140 degrees (before a screen narrower than 16:9 adds to it). Only the gameplay view changes; a
+cutscene's or a conversation's camera keeps its own angle, and so do portraits, reflections and the UI. The game's own
+lens applies it, with no script running there, and `state().fov` reads the angle after it. An override with a `fov` sets
+the angle in its place. The built-in Field of view setting (`game/mods/fov`) is this call and a slider.
 
 ## Setting the view: camera.override
 
@@ -218,8 +219,8 @@ Both are handles (released by `release()`, a `using` block's end, or the mod's s
 - **The game's camera keeps running under the pause**, so `camera.state()` and an override work: take the override
   before or after, either way. The right stick still turns the game's own camera around the still world, unless your
   mod keeps the controller with an exclusive `pad.intercept`, as the example does.
-- **`hideGameHud()`** hides everything the game draws in 2D: the hearts, the buttons, the map, and its text boxes and
-  menus too (it is the game's 2D layer). Your own UI stays. Counted the same way: the HUD is back when the last hide is
+- **`hideGameHud()`** hides the game's HUD: the hearts, the buttons and the minimap, and its text boxes too. The pause
+  menu and its Map page still show. Your own UI stays. Counted the same way: the HUD is back when the last hide is
   released. It works anywhere, the title screen included.
 - 32 pauses and 32 hides at most, all mods together (`LimitError`).
 

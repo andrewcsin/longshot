@@ -15,6 +15,7 @@ use game_ui::core::Msg;
 use game_ui::draw::{FrameC, FrameView};
 use game_ui::events::Event;
 use game_ui::input::{Input, InputC, Output, OutputC};
+use game_ui::style::SizeToken;
 use game_ui::thread::UiThread;
 
 use crate::screens::menu_frame::MenuFrame;
@@ -82,6 +83,12 @@ struct Presents {
     compacts: u32,
     /// The C views of `asked`'s windows popped out, which the output points to.
     popouts: AskViews,
+    /// The themes' generation the UI was last given (`api::themes::generation`).
+    themes: u64,
+    /// The menu's language the UI was last given: its text sizes follow it.
+    language: String,
+    /// The player's asks for Modern dark back, as last acted on (`Output::theme_resets`).
+    theme_resets: u32,
 }
 
 /// The C views of the windows popped out, kept with the presents.
@@ -207,7 +214,20 @@ pub unsafe extern "C" fn game_ui_present(
     // (the engine's screens' messages of this present, handed over with its input at once (UiThread::present_with): the
     //  thread never applies the menu's frame's Gone with an older input that still hosts its page)
     let mut msgs = Vec::new();
+    // (the themes, when the list is another than the UI's: the mods' at the start, then each change)
+    let themes = api::themes::generation();
+    if themes != p.themes {
+        p.themes = themes;
+        msgs.push(Msg::Themes(api::themes::list()));
+    }
     p.startup.tick(startup.as_ref(), &mut |m| msgs.push(m));
+    if let Some(v) = startup.as_ref() {
+        let code = host_sys::settings_link::c_text(&v.menu_lang[..]);
+        if !code.is_empty() && code != p.language {
+            p.language.clone_from(&code);
+            msgs.push(Msg::Language(code));
+        }
+    }
     // (where the menu's page goes: in the frame's card, its tabs and its power menu in the banner, the page's room
     //  ending at the hint bar's top; compact, when the player's is)
     let mut inp = inp;
@@ -250,6 +270,9 @@ pub unsafe extern "C" fn game_ui_present(
             keys,
             compact,
             theme: settings.as_ref().map_or(0, |s| s.menu_theme),
+            card_radius: Some(
+                api::themes::get(settings.as_ref().map_or(0, |s| i64::from(s.menu_theme))).size(SizeToken::RadiusCard),
+            ),
             // (the key bound as the Controls grid names it; a code with no name of its own as its name; none: 0)
             compact_key: settings
                 .as_ref()
@@ -281,6 +304,12 @@ pub unsafe extern "C" fn game_ui_present(
         crate::menu::set("compact_menu", i32::from(!compact));
     }
     p.compacts = o.compacts;
+    // (the way back from a mod's theme that cannot be read: the Menu theme at Modern dark)
+    if o.theme_resets != p.theme_resets {
+        crate::menu::set("menu_theme", 0);
+        host_sys::log::info("game: the Menu theme set back to Modern dark by the player's key");
+    }
+    p.theme_resets = o.theme_resets;
     p.asked = o;
     let mut c = p.asked.c();
     // (the windows popped out: their C views kept with the output, their titles pointing into it)
@@ -296,7 +325,8 @@ pub unsafe extern "C" fn game_ui_present(
     p.view.as_ref().map_or(std::ptr::null(), |v| v.0.as_ptr())
 }
 
-/// The Menu theme the tokens resolve against (0 Modern dark, 1 Classic, 2 Modern blue). Any thread.
+/// The Menu theme the tokens resolve against: its place in the themes' list (0 Modern dark, 1 Classic, 2 Modern blue,
+/// then the mods'). Any thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_ui_theme(theme: c_int) {
     if let Some(t) = thread() {

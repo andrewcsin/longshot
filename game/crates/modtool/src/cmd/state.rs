@@ -271,6 +271,13 @@ pub(crate) fn installed_document(cx: &BuilderCx<'_>, profile: Option<PathBuf>, e
         for k in ["sha256", "source", "pinned", "update", "path"] {
             v[k] = entry.map_or(Value::Null, |e| e[k].clone());
         }
+        // (a mod of the emulators' layout with code is trusted by its code alone: an allow names that hash, bare as
+        // any mod's, which is what `profile::plain_mod` checks)
+        if v["kind"] == "files"
+            && let Some(hash) = v["code_hash"].as_str()
+        {
+            v["sha256"] = hash.trim_start_matches("sha256:").into();
+        }
     }
     let listed: Vec<Value> = mods.iter().map(|v| v["id"].clone()).collect();
     for e in entries.iter().filter(|e| !listed.contains(&e["id"])) {
@@ -334,7 +341,8 @@ fn unbuilt_script_mods(st: &ModsState, entries: &[Value]) -> Vec<Value> {
 
 /// The list's own state: `{state, path, old_lists}`. `state`: `profile` (the profile's `profile.json`, the one list the
 /// game reads), `none` (no profile, or no `profile.json` yet: every mod as the game takes it with none), or
-/// `not-a-list` (a `profile.json` the game cannot read as a list: every mod is on, as the game's Mods tab says).
+/// `not-a-list` (a `profile.json` the game cannot read as a list: no switch of it is read, emulator mods on and manifest
+/// mods off, as the game takes them).
 /// `old_lists`: the lists from before profiles the game folder still holds (`mods.json`, `longshot_mods.txt`), which
 /// neither the game nor the build reads.
 fn list_json(st: &ModsState, bad: bool) -> Value {
@@ -533,6 +541,14 @@ fn chosen_language(profile: &Path) -> Option<String> {
     None
 }
 
+/// The name of the Game language row's value `n`, as the row shows it; `None` for Auto (0) or past the languages.
+fn language_name(n: i64) -> Option<String> {
+    use api::game_languages as gl;
+    let code = gl::row_code(n)?;
+    let stock = gl::STOCK.iter().zip(gl::STOCK_NAMES).find(|(c, _)| **c == code).map(|(_, name)| name.to_owned());
+    stock.or_else(|| gl::find(&code).map(|a| a.lang.name))
+}
+
 /// `mod languages`: the [`languages_document`] of the profile's next start, a line a language for a person.
 pub(crate) fn languages(cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
     let st = mods_state::read(cx);
@@ -564,6 +580,7 @@ pub(crate) fn languages(cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
 
 /// The user folder the game keeps its mods' stores in (`host/hos_main.c`'s `saves_dir`): `%APPDATA%\Longshot` on
 /// Windows, `$XDG_DATA_HOME/longshot` or `~/.local/share/longshot` elsewhere; `None` when the environment names none.
+/// A portable launcher's games use their profile's `user/` instead.
 fn user_dir(get: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     if cfg!(windows) {
         return get("APPDATA").filter(|a| !a.is_empty()).map(|a| Path::new(&a).join("Longshot"));
@@ -624,11 +641,15 @@ pub(crate) fn settings(rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> 
     let Some(m) = row.and_then(|r| manifest_of(&st, r)) else {
         return Err(OpError::new("not_found", format!("{id}: no mod of that id the game would read")).into());
     };
+    let profile = st.places.profile.clone();
     let user = match a.value("--user") {
         Some(u) => PathBuf::from(u),
-        None => user_dir(|k| std::env::var(k).ok()).unwrap_or_else(|| st.places.game_dir.join("user")),
+        // (a portable launcher's: the profile's user/, as build_core::user_folder chooses it)
+        None => match build_core::portable::own_data() {
+            Some(data) => profile.clone().unwrap_or(data).join("user"),
+            None => user_dir(|k| std::env::var(k).ok()).unwrap_or_else(|| st.places.game_dir.join("user")),
+        },
     };
-    let profile = st.places.profile.clone();
     if writes
         && let Some(p) = &profile
         && build_core::lock::ProfileLock::held(p)
@@ -642,6 +663,10 @@ pub(crate) fn settings(rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> 
     let os: Arc<dyn Disk> = Arc::new(OsDisk);
     let disk: Arc<dyn Disk> = if writes { Arc::new(mods_state::FileDisk(os)) } else { Arc::new(ReadOnly(os)) };
     let mut storage = storage(&user, profile.as_deref(), disk);
+    // (the Game language row's list goes on with the languages the mods on add, as the game's does)
+    if m.settings.iter().any(|s| s.native.codec == api::settings::Codec::Language) {
+        api::game_languages::publish(st.loader.game_languages());
+    }
     let options = Arc::new(TomlFile::open(&st.places.options, Some(&st.places.options_old)));
     let mut service = Settings::new(Arc::clone(&options) as Arc<dyn OptionsFile>, Box::new(|_, _| None));
     let mut changes: Vec<(String, Option<Value>)> = sets.into_iter().map(|(k, v)| (k, Some(v))).collect();
@@ -690,7 +715,12 @@ pub(crate) fn settings(rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> 
             let mut v = normal::setting(&r.spec);
             let value: Value = serde_json::from_str(&r.value).unwrap_or(Value::Null);
             // (a choice's value is its option's index; its text, the option's label, is read-only)
-            v["text"] = api::settings::value_text(&r.spec, &value).into();
+            v["text"] = match r.spec.native.codec {
+                api::settings::Codec::Language => value.as_i64().and_then(language_name),
+                _ => None,
+            }
+            .unwrap_or_else(|| api::settings::value_text(&r.spec, &value))
+            .into();
             v["value"] = value;
             v["is_default"] = r.is_default.into();
             v["editable"] = (r.editable && !matches!(r.spec.store, api::settings::Store::Run)).into();

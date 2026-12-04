@@ -164,8 +164,14 @@ fn payload(p: &Payload) -> Value {
             ("y".into(), Value::Number(f64::from(*y))),
             ("kind".into(), Value::String((*k).into())),
         ]),
+        Payload::Help(l, h) => {
+            Value::Record(vec![("label".into(), Value::String(l.clone())), ("help".into(), Value::String(h.clone()))])
+        }
         Payload::Range(f, l) => {
             Value::Record(vec![("first".into(), Value::Int(i64::from(*f))), ("last".into(), Value::Int(i64::from(*l)))])
+        }
+        Payload::Places(f, t) => {
+            Value::Record(vec![("from".into(), Value::Int(i64::from(*f))), ("to".into(), Value::Int(i64::from(*t)))])
         }
     }
 }

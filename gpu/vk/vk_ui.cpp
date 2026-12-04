@@ -68,12 +68,15 @@ bool pad_last = false;   // (the last input was the controller's: its glyphs)
 bool text_on = false;    // (take_text is given HOS_TEXT_ON: the window's text input is on)
 int theme_told = -1;
 bool fonts_told = false;
-int64_t rep_since[4], rep_next[4];   // (the D-pad held: repeated after 0.35 s, 12 a second, as the menu's)
+menu_keys::HeldRepeats pad_repeats[4];   // (the D-pad held)
+// (the keys that move through a list, held: the window hands over a key's first press alone, so their repeats are made here)
+constexpr int kRepeatKeys[] = {VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, 'W', 'A', 'S', 'D', VK_PRIOR, VK_NEXT};
+menu_keys::HeldRepeats key_repeats[std::size(kRepeatKeys)];
 bool told_version = false, told_room = false;
 uint32_t shot_size[2] = {1280, 720};   // (headless: the size the shots are drawn at: the replay's RX_VK_SHOT_W/H, told once they are read)
 float ime_told[4] = {-1, -1, -1, -1};   // (the caret's box last given to the host: text_area once it moves)
 uint32_t cursor_told = MKW_UI_CURSOR_DEFAULT;   // (the cursor's shape last given to the host: cursor once it changes)
-// (version 90, the pop-out windows: the windows the last present asked (UI's, alive until the next present), what the host
+// (version 93, the pop-out windows: the windows the last present asked (UI's, alive until the next present), what the host
 //  said of the shown ones at this tick's start, and each one's pixels and draw list)
 const MkwUiPopoutAsk* pop_asks = nullptr;
 uint32_t pop_nasks = 0;
@@ -551,6 +554,32 @@ bool ui_captures_input() {
 bool ui_window_focused() { return ui_captures_input(); }
 bool ui_owns_text() { return (asked.load(std::memory_order_relaxed) & MKW_UI_OUT_TEXT) != 0; }
 
+static uint32_t nav_of(int vk) {
+    switch (vk) {
+    case VK_UP: return MKW_UI_NAV_UP;
+    case VK_DOWN: return MKW_UI_NAV_DOWN;
+    case VK_LEFT: return MKW_UI_NAV_LEFT;
+    case VK_RIGHT: return MKW_UI_NAV_RIGHT;
+    default: return 0;
+    }
+}
+
+/// A held list key's repeats, as presses of it: after take_keys, whose presses they follow. Not while a Keybind listens
+/// (a repeat is no key chosen).
+static void repeat_keys(MkwUiInput& in, std::vector<uint16_t>& keys, bool front, int64_t now) {
+    const bool listens = (asked.load(std::memory_order_relaxed) & MKW_UI_OUT_LISTENS) != 0;
+    for (size_t i = 0; i < std::size(kRepeatKeys); i++) {
+        const int vk = kRepeatKeys[i];
+        const bool pressed = std::find(keys.begin(), keys.end(), (uint16_t)vk) != keys.end();
+        const bool down = !listens && front && (GetAsyncKeyState(vk) & 0x8000) != 0;
+        if (!key_repeats[i].tick(pressed, down, now)) continue;
+        keys.push_back((uint16_t)vk);
+        in.nav |= nav_of(vk);
+    }
+}
+
+static bool keys_taken = false;   // (whether this present's take_keys ran: ui_drop_untaken_keys)
+
 /// Key vk one UI hears (not F1 or Insert, the menu's own; a modifier only while a Keybind listens; not a mod's debug page key
 /// in play: mods_debug_keys' toggles it)
 static bool ui_hears(int vk, bool listens) {
@@ -563,11 +592,8 @@ static bool ui_hears(int vk, bool listens) {
 static void put_key(MkwUiInput& in, std::vector<uint16_t>& keys, int vk) {
     keys.push_back((uint16_t)vk);
     pad_last = false;
+    in.nav |= nav_of(vk);
     switch (vk) {
-    case VK_UP: in.nav |= MKW_UI_NAV_UP; break;
-    case VK_DOWN: in.nav |= MKW_UI_NAV_DOWN; break;
-    case VK_LEFT: in.nav |= MKW_UI_NAV_LEFT; break;
-    case VK_RIGHT: in.nav |= MKW_UI_NAV_RIGHT; break;
     case VK_RETURN: in.nav |= MKW_UI_NAV_CONFIRM; break;
     case VK_ESCAPE: in.nav |= MKW_UI_NAV_BACK; break;
     case VK_DELETE: in.nav |= MKW_UI_NAV_RESET; break;
@@ -582,6 +608,7 @@ static void put_key(MkwUiInput& in, std::vector<uint16_t>& keys, int vk) {
 /// as its key), into keys and as in's moves. A headless run's too: the control bridge's menu_key presses come through the
 /// same queue (l8: its headless walks never left their first tab)
 static void take_keys(MkwUiInput& in, std::vector<uint16_t>& keys, bool hosting) {
+    keys_taken = true;
     (void)hosting;   // (the menu's letters and Space are UI's own now: Core::wasd)
     const bool listens = (asked.load(std::memory_order_relaxed) & MKW_UI_OUT_LISTENS) != 0;
     for (int vk = 0x08; vk <= 0xFE; vk++) {
@@ -591,8 +618,22 @@ static void take_keys(MkwUiInput& in, std::vector<uint16_t>& keys, bool hosting)
     }
 }
 
+/// The window latches a press until it is taken. On a present whose keys are not UI's (the menu closed, a text field
+/// typed into) what is latched is the game's or the field's, and is dropped: else W, A, S, D and Space pressed in play
+/// moved the menu as it opened and changed its rows. Not F1 and Insert (menu_tick's), nor with the menu closed a debug
+/// page's key (mods_debug_keys')
+void ui_drop_untaken_keys() {
+    if (!usable() || keys_taken || !host->take_key_press) return;
+    for (int vk = 0x08; vk <= 0xFE; vk++) {
+        if (vk == 0x70 || vk == 0x2D) continue;
+        if (!menu_is_open() && ui_debug_vk[vk].load(std::memory_order_relaxed)) continue;
+        host->take_key_press(vk);
+    }
+}
+
 void ui_tick() {
     if (!usable()) return;
+    keys_taken = false;
     tell_fonts();
     if (const int theme = settings_now().menu_theme; theme_told != theme && host->ui_theme) host->ui_theme(theme), theme_told = theme;
     const uint32_t last = asked.load(std::memory_order_relaxed);
@@ -602,9 +643,9 @@ void ui_tick() {
     in.dt = last_tick ? (float)std::min((now - last_tick) / 1e9, 0.25) : 1.0f / 60.0f;
     in.now_ns = host->now_ns ? host->now_ns() : 0;   // (the present on the host's clock: what a style's drift moves by)
     last_tick = now;
-    // (the pop-out windows, version 90: those the last present asked opened, closed or sized by the host, and what the
+    // (the pop-out windows, version 93: those the last present asked opened, closed or sized by the host, and what the
     //  shown ones did since; their pictures read back since shown. Not headless: no desktop)
-    const bool pop_host = !dev.offscreen && host->version >= 90 && host->popouts && host->popout_show && host->popouts_able;
+    const bool pop_host = !dev.offscreen && host->version >= 93 && host->popouts && host->popout_show && host->popouts_able;
     const MkwVkPopout *pop_ptr = nullptr, *pop_focus = nullptr;
     MkwUiPopoutIn pop_in[8];
     uint32_t npop_in = 0;
@@ -741,10 +782,8 @@ void ui_tick() {
             const int pads[4] = {HOS_PAD_UP, HOS_PAD_DOWN, HOS_PAD_LEFT, HOS_PAD_RIGHT};
             const uint32_t dirs[4] = {MKW_UI_NAV_UP, MKW_UI_NAV_DOWN, MKW_UI_NAV_LEFT, MKW_UI_NAV_RIGHT};
             for (int i = 0; i < 4; i++) {
-                if (press >> pads[i] & 1) in.nav |= dirs[i];
-                if (!(raw >> pads[i] & 1)) { rep_since[i] = 0; continue; }
-                if (!rep_since[i]) { rep_since[i] = now, rep_next[i] = now + 350000000LL; continue; }
-                if (now >= rep_next[i]) in.nav |= dirs[i], rep_next[i] = now + 83000000LL;
+                const bool pressed = (press >> pads[i] & 1) != 0;
+                if (pad_repeats[i].tick(pressed, (raw >> pads[i] & 1) != 0, now) || pressed) in.nav |= dirs[i];
             }
             if (press >> confirm & 1) in.nav |= MKW_UI_NAV_CONFIRM;
             if (press >> back & 1) in.nav |= MKW_UI_NAV_BACK;
@@ -788,6 +827,7 @@ void ui_tick() {
                 // the keys: taken from the window's queue, so neither the menu nor the game sees them (but F1 and Insert,
                 // the menu's own, and the modifiers, read above)
                 take_keys(in, keys, hosting);
+                repeat_keys(in, keys, front, now);
             }
         }
         // (the Insert menu's compact key, the Compact menu key row's (any key a keybind takes; 0 none), when it is let go

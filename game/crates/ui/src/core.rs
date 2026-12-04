@@ -17,13 +17,11 @@ use crate::events::{Event, Kind as Ev, Payload};
 use crate::input::{Input, Output, PopoutAsk, button, flag, nav as navb, out, vk};
 use crate::layout::{self, LayoutCx, RootLayout, TITLE_BAR, TextCache};
 use crate::nav::{self, Dir, Item};
-use crate::ops::{Change, Kind, Surface, want};
+use crate::ops::{Action, Change, Kind, Surface, want};
 use crate::paint::{self, Hit, PaintCx, Painted};
 use crate::style::{Direction, Theme, state};
 use crate::text::{EditOutcome, Editor, Fonts};
-use crate::widgets::{
-    Drag, Key, POPUP_ROW, Place, Popup, Widgets, choice_value, key_name, popup_rect, popup_row_at, slider_value,
-};
+use crate::widgets::{Drag, Key, POPUP_ROW, Place, Popup, Widgets, choice_value, key_name, popup_row_at, slider_value};
 
 /// Whether the control under the pointer takes the focus as the pointer moves onto it (as many game menus do), or
 /// only shows its hover while the focus stays where the keys or the controller left it (as a web page does: a click
@@ -71,8 +69,13 @@ pub enum Msg {
         /// Its src.
         src: Arc<str>,
     },
-    /// The Menu theme (0 Modern dark, 1 Classic, 2 Modern blue).
+    /// The Menu theme: its place in the themes' list ([`Msg::Themes`]; 0 Modern dark, 1 Classic, 2 Modern blue, then
+    /// the mods').
     Theme(i32),
+    /// The themes there are, in the Menu theme setting's order: the built-in three, then the mods'.
+    Themes(Arc<[Theme]>),
+    /// The menu's language (its code): the theme's text sizes follow it ([`Theme::for_language`]).
+    Language(String),
     /// A font for the fallbacks.
     Font(Vec<u8>),
     /// The game hides its HUD (the mods' HUD roots hide with it).
@@ -160,6 +163,14 @@ pub struct Host {
 /// scale, so a page lays out in it as it does at the full size (at the Large Menu size, whose card is wider than two
 /// fifths, in less room).
 pub const COMPACT_DENSITY: f32 = 0.625;
+/// The built-in themes, first in the themes' list: a place past them is a mod's theme.
+pub const BUILTIN_THEMES: i32 = 3;
+/// The way back from a mod's theme that cannot be read: this key in the Insert menu (F10), or the compact key or button
+/// pressed [`WAY_BACK_PRESSES`] times within [`WAY_BACK_SECONDS`].
+const WAY_BACK_KEY: u16 = 0x79;
+const WAY_BACK_PRESSES: usize = 5;
+const WAY_BACK_SECONDS: f64 = 3.0;
+
 /// How long the hosted page's density eases, seconds (the menu's frame's transitions are the same).
 pub const DENSITY_EASE: f32 = 0.18;
 
@@ -362,6 +373,16 @@ pub struct Core {
     dense_reveal: bool,
     /// How many times the player asked for the compact menu, or the full one ([`navb::COMPACT`]).
     compacts: u32,
+    /// The last present's input was the controller's (a `"grab"` hint is its Y).
+    pad: bool,
+    /// The themes there are and the player's place in them.
+    themes: Arc<[Theme]>,
+    chosen: i32,
+    language: String,
+    /// How many times the player asked for Modern dark back ([`WAY_BACK_KEY`]).
+    theme_resets: u32,
+    /// When the compact key or button was last pressed, on the clock, while a mod's theme shows.
+    way_back: Vec<f64>,
     /// Each slot node's place, as its owner last painted it.
     slot_at: HashMap<Key, SlotAt>,
     /// Each slot node's fillers' size, virtual px (what it measures).
@@ -378,6 +399,8 @@ pub struct Core {
     again: bool,
     /// The control under the pointer, its row's included (its help is shown: [`Output::help`]).
     help_over: Option<Key>,
+    /// The control whose help was last told to the `onHelp` Boxes of its root.
+    helped: Option<Key>,
     /// The Scrolls and Lists that follow their end the player scrolled away from it.
     unfollowed: std::collections::HashSet<Key>,
     /// Each Scroll's `selected` child last scrolled into view.
@@ -541,6 +564,12 @@ impl Core {
             dense: None,
             dense_reveal: false,
             compacts: 0,
+            pad: false,
+            themes: Theme::built_in().into(),
+            chosen: 0,
+            language: String::new(),
+            theme_resets: 0,
+            way_back: Vec::new(),
             slot_at: HashMap::new(),
             slot_size: HashMap::new(),
             filler_of: HashMap::new(),
@@ -549,6 +578,7 @@ impl Core {
             page_in: HashMap::new(),
             again: false,
             help_over: None,
+            helped: None,
             unfollowed: std::collections::HashSet::new(),
             revealed: HashMap::new(),
             work: Work::default(),
@@ -623,6 +653,38 @@ impl Core {
         if self.props_want(k, w) {
             self.post(k.0, k.1, kind, payload);
         }
+    }
+
+    /// The keys' and the pad's mode (`ring`) or the pointer's: every root repainted, the focus's root and those whose
+    /// styles have a `keys` block laid out again (their look is the mode's).
+    fn set_ring(&mut self, ring: bool) {
+        if ring == self.ring {
+            return;
+        }
+        self.ring = ring;
+        for r in self.roots.values_mut() {
+            r.repaint = true;
+        }
+        if let Some(f) = self.focus {
+            self.dirty_root_of(f); // (its style's focus block)
+        }
+        let keyed: Vec<Key> = self
+            .roots
+            .keys()
+            .filter(|k| self.mods.get(&k.0).is_some_and(|m| m.styles.uses(state::KEYS)))
+            .copied()
+            .collect();
+        for k in keyed {
+            self.dirty_root_of(k);
+        }
+    }
+
+    /// The Keybind waiting for a key (none: none): its look and the one before's laid out again.
+    fn set_listening(&mut self, k: Option<Key>) {
+        for was in [self.widgets.listening, k].into_iter().flatten() {
+            self.dirty_root_of(was);
+        }
+        self.widgets.listening = k;
     }
 
     fn dirty_root_of(&mut self, k: Key) {
@@ -843,6 +905,56 @@ impl Core {
         }
     }
 
+    /// The player's theme of the list; Modern dark for a place past it (a mod's theme that is not there).
+    fn chosen_theme(&self) -> Theme {
+        let at = usize::try_from(self.chosen).ok().and_then(|i| self.themes.get(i));
+        at.or_else(|| self.themes.first()).cloned().unwrap_or_default().for_language(&self.language)
+    }
+
+    /// The player's theme from now: everything resolved and laid out anew.
+    fn retheme(&mut self) {
+        let generation = self.theme.generation + 1;
+        self.theme = self.chosen_theme();
+        self.theme.generation = generation;
+        for d in self.mods.values_mut() {
+            d.all_dirty = true;
+        }
+    }
+
+    /// The player's way back from a mod's theme that cannot be read, in the Insert menu: F10, or the compact key or
+    /// button five times within three seconds, asks the host for Modern dark ([`Output::theme_resets`]). The input
+    /// without it when it was that.
+    fn theme_way_back(&mut self, inp: &Input) -> Option<Input> {
+        let menu = inp.host.as_ref().is_some_and(|h| h.surface == 1) && self.hosted.is_some();
+        if !menu || self.chosen < BUILTIN_THEMES || self.editor.is_some() || self.widgets.listening.is_some() {
+            self.way_back.clear();
+            return None;
+        }
+        let key = inp.keys.contains(&WAY_BACK_KEY);
+        // (a Y a reorderable list takes, to grab or drop, is no press towards the way back)
+        if !key && (inp.nav & navb::COMPACT == 0 || self.reorder_takes_compact(inp)) {
+            return None;
+        }
+        if !key {
+            let now = self.clock;
+            self.way_back.retain(|t| now - t <= WAY_BACK_SECONDS);
+            self.way_back.push(now);
+            if self.way_back.len() < WAY_BACK_PRESSES {
+                return None;
+            }
+        }
+        self.way_back.clear();
+        self.theme_resets = self.theme_resets.wrapping_add(1);
+        self.close_popup();
+        self.serial += 1;
+        let mut rest = inp.clone();
+        rest.keys.retain(|k| *k != WAY_BACK_KEY);
+        if !key {
+            rest.nav &= !navb::COMPACT;
+        }
+        Some(rest)
+    }
+
     /// One message of the main thread's.
     pub fn apply(&mut self, m: Msg) {
         match m {
@@ -869,10 +981,21 @@ impl Core {
                 }
             }
             Msg::Theme(n) => {
-                let generation = self.theme.generation + 1;
-                self.theme = Theme::by_number(n, generation);
-                for d in self.mods.values_mut() {
-                    d.all_dirty = true;
+                self.chosen = n;
+                self.retheme();
+            }
+            Msg::Language(code) => {
+                self.language = code;
+                if !self.chosen_theme().same_values(&self.theme) {
+                    self.retheme();
+                }
+            }
+            Msg::Themes(list) => {
+                self.themes = list;
+                // (another theme's change leaves what is drawn as it is)
+                let now = self.chosen_theme();
+                if !now.same_values(&self.theme) {
+                    self.retheme();
                 }
             }
             Msg::Font(bytes) => {
@@ -1228,6 +1351,7 @@ impl Core {
                 d.all_dirty = true;
             }
         }
+        self.pad = input.has(flag::PAD);
         let bar_moved = self.ease_hint_bar(input);
         let hosted = self.host_page(input);
         self.pop_sync(input);
@@ -1274,6 +1398,8 @@ impl Core {
         let unhosted = input.host.as_ref().and_then(|h| h.unhosted.as_deref());
         self.find_filler_slots(hosted);
         let (mut order, mut hud_end, mut fillers) = self.order_filled(hosted, unhosted);
+        // (a held item moved on: its list painted again)
+        self.reorder_step(input, &order);
         let hidden = self.mark_dirty(&order);
         let any_dirty = self.roots.values().any(|r| r.dirty || r.repaint);
         // (the density easing: the same lists, moved and scaled again, and once more as it ends)
@@ -1454,11 +1580,8 @@ impl Core {
             // (a page the host opens, by a key or a button (Insert, Home): the keys' mode, its hints showing, until
             //  the pointer moves)
             self.hosted_now = hosted.is_some();
-            if hosted.is_some() && !self.ring {
-                self.ring = true;
-                for r in self.roots.values_mut() {
-                    r.repaint = true;
-                }
+            if hosted.is_some() {
+                self.set_ring(true);
             }
             if let Some(h) = hosted {
                 self.want_focus.retain(|w| w.0 != h);
@@ -2207,6 +2330,7 @@ impl Core {
             Some(Drag::Resize(..)) => return c::NWSE_RESIZE,
             Some(Drag::Slider(k) | Drag::Compare(k)) => return own(k).unwrap_or(c::EW_RESIZE),
             Some(Drag::Scroll(..) | Drag::PopupBar(..)) => return c::DEFAULT,
+            Some(Drag::Reorder) => return c::MOVE,
             None => {}
         }
         let p = input.pointer;
@@ -2235,6 +2359,9 @@ impl Core {
         if self.scrollbar_at(w, p).is_some() {
             return c::DEFAULT;
         }
+        if self.handle_at(w, p).is_some() {
+            return c::MOVE;
+        }
         let pressed = |h: &Hit| h.kind.focusable() || matches!(h.kind, Kind::Canvas | Kind::List);
         if let Some(h) = self.top_hit(w, p, &|h| pressed(h) || h.props.cursor.is_some()) {
             if let Some(own) = h.props.cursor {
@@ -2255,7 +2382,43 @@ impl Core {
         }
     }
 
+    /// The control whose help shows (the focused one, or with the pointer the one under it) told to the Boxes of its
+    /// root, and of the root before, that asked (`onHelp`), when it changes.
+    fn tell_help(&mut self) {
+        let now = self.help_over.filter(|_| !self.ring).or_else(|| self.window_focus.and(self.focus));
+        if now == self.helped {
+            return;
+        }
+        let was = std::mem::replace(&mut self.helped, now);
+        let texts = now.and_then(|k| self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1))).map(|n| {
+            (n.props.label.as_deref().unwrap_or("").to_owned(), n.props.help.as_deref().unwrap_or("").to_owned())
+        });
+        let mut told = Vec::new();
+        for k in [was, now].into_iter().flatten() {
+            let Some(d) = self.mods.get(&k.0) else { continue };
+            let root = d.root_of(k.1);
+            // (the root's: what shows now when it is the root now's control is in, else nothing)
+            let (label, help) = if now.is_some_and(|w| w.0 == k.0 && d.root_of(w.1) == root) {
+                texts.clone().unwrap_or_default()
+            } else {
+                Default::default()
+            };
+            for (id, n) in &d.nodes {
+                if n.props.want & want::HELP != 0
+                    && d.root_of(*id) == root
+                    && !told.contains(&(k.0, *id))
+                    && self.events.len() < crate::caps::EVENTS
+                {
+                    told.push((k.0, *id));
+                    let payload = Payload::Help(label.clone(), help.clone());
+                    self.events.push(Event { mod_serial: k.0, node: *id, kind: Ev::Help, payload });
+                }
+            }
+        }
+    }
+
     fn finish_output(&mut self, input: &Input) {
+        self.tell_help();
         let mut f = 0;
         let over = self.window_at(input.pointer).is_some();
         if over && input.has(flag::POINTER_IN) {
@@ -2292,6 +2455,7 @@ impl Core {
         }
         #[allow(clippy::float_cmp)]
         if self.widgets.drag.is_some()
+            || self.reorder_moving()
             || self.bar_in != self.bar_to
             || !self.widgets.easing.is_empty()
             || !self.animating.is_empty()
@@ -2320,6 +2484,7 @@ impl Core {
             focused: self.window_focus.and(self.focus).is_some(),
             compacts: self.compacts,
             popouts: self.pop_asks(),
+            theme_resets: self.theme_resets,
         };
     }
 
@@ -2351,8 +2516,28 @@ impl Core {
         asks
     }
 
-    /// The nearest `hints` from the focused control up to its root, else the hosted page's root's.
+    /// The nearest `hints` from the focused control up to its root, else the hosted page's root's; a `"grab"` one by
+    /// the input's mode (the controller's Y, else its keys).
     fn hints_in(&self) -> Option<Arc<[crate::ops::Hint]>> {
+        let hints = self.hints_given()?;
+        if !self.pad || !hints.iter().any(|h| h.grab) {
+            return Some(hints);
+        }
+        Some(
+            hints
+                .iter()
+                .map(|h| {
+                    let mut h = h.clone();
+                    if h.grab {
+                        (h.action, h.key_name) = (Action::Compact, None);
+                    }
+                    h
+                })
+                .collect(),
+        )
+    }
+
+    fn hints_given(&self) -> Option<Arc<[crate::ops::Hint]>> {
         let from = self.window_focus.and(self.focus).or(self.hosted.map(|h| h.0))?;
         let doc = self.mods.get(&from.0)?;
         let mut id = from.1;
@@ -2393,10 +2578,11 @@ impl Core {
         let editing = self.editor.as_ref().map(|e| e.0);
         let focus = self.focus.filter(|f| self.window_focus.is_some() && (self.ring || editing == Some(*f)));
         let press = self.press;
+        let keys = if self.ring { state::KEYS } else { 0 };
         let widgets = &self.widgets;
         let state = move |id: u32| {
             let key = (serial, id);
-            let mut s = 0;
+            let mut s = keys;
             if hover == Some(key) {
                 s |= state::HOVER;
             }
@@ -2406,15 +2592,24 @@ impl Core {
             if press == Some(key) {
                 s |= state::PRESS;
             }
+            // (a Keybind waiting for its key is selected: its look says so)
+            if widgets.listening == Some(key) {
+                s |= state::SELECTED;
+            }
             s
         };
+        let pending = |id: u32| widgets.pending.get(&(serial, id)).copied();
         let tab = |id: u32, p: &crate::ops::NodeProps| widgets.tab_of((serial, id), p);
         let sizes = &self.slot_size;
         let slot = |id: u32| sizes.get(&(serial, id)).copied();
         let anims = &self.anims;
         let sizing = |id: u32| anims.get(&(serial, id)).and_then(NodeAnim::sizing);
+        // (the start-up screen's words are read before the menu can be opened for the way back: with a mod's theme it
+        //  is drawn in the built-in one)
+        let builtin = self.chosen >= BUILTIN_THEMES && &*doc.id == "engine:startup";
         let mut cx = LayoutCx {
             theme: &self.theme,
+            builtin,
             fonts: &mut self.fonts,
             texts: &mut self.texts,
             scale: self.scale * density,
@@ -2424,6 +2619,7 @@ impl Core {
             bar_tabs,
             sizing: &sizing,
             glyphs: self.glyphs,
+            pending: &pending,
         };
         let rt = &mut self.roots.entry(k).or_default().tree;
         let lay = layout::layout_root(doc, k.1, avail, &mut cx, rt);
@@ -2538,6 +2734,7 @@ impl Core {
             n > 1
         });
         let caret_on = self.caret_on();
+        let popup_room = self.widgets.popup.map(|pp| self.popup_room(pp.key));
         let editor = match &mut self.editor {
             Some((ek, e, _)) if ek.0 == k.0 => Some((ek.1, e)),
             _ => None,
@@ -2577,8 +2774,7 @@ impl Core {
             popup: self.widgets.popup.filter(|pp| pp.key.0 == k.0).map(|pp| paint::PopupPaint {
                 id: pp.key.1,
                 scroll: pp.scroll,
-                #[allow(clippy::cast_precision_loss)]
-                screen: [self.size[0] as f32, self.size[1] as f32],
+                room: popup_room.unwrap_or_default(),
                 cursor: pp.cursor,
             }),
         };
@@ -2612,7 +2808,13 @@ impl Core {
             Some(f) => ours && self.hit(f).is_none(),
             None => ours,
         };
-        if ours && !self.want_focus.iter().any(|w| w.0 == k) {
+        // (a filler of a slot of the focused window's own tree (the Mods tab in the menu's page): its controls join that
+        //  window's focus, so an autoFocus control new in it takes the focus from the window's own controls too (a
+        //  search's result that led there), never while a text is typed. Longshot's own fillers alone: another mod's
+        //  could pull the player's focus to its button. Not a filler of a filler's slot (a mod's page
+        //  inside the Mods tab), and only a new autoFocus: nothing else of the window's focus is its to give)
+        let joins = !ours && self.editor.is_none() && self.fills_focused_window(k);
+        if (ours || joins) && !self.want_focus.iter().any(|w| w.0 == k) {
             let auto = self.roots.get(&k).and_then(|r| {
                 let hits = &r.painted.hits;
                 hits.iter()
@@ -2633,7 +2835,11 @@ impl Core {
                     let hits = &r.painted.hits;
                     let takes =
                         |h: &&Hit| h.kind.focusable() && !h.props.disabled && h.kind != Kind::Tabs && !h.props.banner;
-                    hits.iter().find(|h| takes(h) && !h.is_heading()).or_else(|| hits.iter().find(takes)).map(|h| h.id)
+                    hits.iter()
+                        .find(|h| takes(h) && !h.is_heading())
+                        .or_else(|| hits.iter().find(|h| takes(h) && !h.is_search()))
+                        .or_else(|| hits.iter().find(takes))
+                        .map(|h| h.id)
                 });
                 if let Some(id) = first {
                     self.set_focus(Some((k.0, id)));
@@ -2667,14 +2873,17 @@ impl Core {
                     .find(|h| auto_of(h))
                     .or_else(|| {
                         // (a List takes the focus as the D-pad's walk does: its rows are its own. A tab bar's titles only
-                        //  when there is nothing else: Up from its panel's first control reaches them)
+                        //  when there is nothing else: Up from its panel's first control reaches them. A search over the
+                        //  rows only when there is not that either: while the rows are not drawn yet, the titles hold
+                        //  the ask)
                         let takes = |h: &&Hit| {
                             (h.kind.focusable() && !h.props.disabled && !h.props.banner) || h.kind == Kind::List
                         };
                         let mine = |h: &&Hit| takes(h) && h.kind != Kind::Tabs;
                         hits.iter()
                             .find(|h| mine(h) && !h.is_heading())
-                            .or_else(|| hits.iter().find(mine))
+                            .or_else(|| hits.iter().find(|h| mine(h) && !h.is_search()))
+                            .or_else(|| hits.iter().find(|h| takes(h) && h.kind == Kind::Tabs))
                             .or_else(|| hits.iter().find(takes))
                     })
                     .map(|h| (h.id, h.kind == Kind::Tabs))
@@ -2766,8 +2975,36 @@ impl Core {
         })
     }
 
+    /// Whether root `k`, a system mod's, fills a slot of the focused window's own tree (the hosted page's, while no
+    /// window has the focus), the focus being nowhere or on a control of that window's document.
+    fn fills_focused_window(&self, k: Key) -> bool {
+        let Some(slot) = self.filler_of.get(&k) else { return false };
+        let Some(w) = self.window_focus.or_else(|| self.hosted.map(|h| h.0)) else { return false };
+        slot.0 == w.0
+            && self.mods.get(&k.0).is_some_and(|d| d.id.starts_with("system/"))
+            && self.mods.get(&w.0).is_some_and(|d| d.root_of(slot.1) == w.1)
+            && self.focus.is_none_or(|f| f.0 == w.0)
+    }
+
     fn hit(&self, k: Key) -> Option<&Hit> {
         self.roots.iter().filter(|(rk, _)| rk.0 == k.0).find_map(|(_, r)| r.painted.hits.iter().find(|h| h.id == k.1))
+    }
+
+    /// The Scrolls around the slots node `k`'s root fills (a slot filler's: the Mods tab's list in the menu's Scroll),
+    /// innermost first; none for a root that fills no slot. Its own hits hold only its own document's Scrolls.
+    fn slot_scrollers(&self, k: Key) -> Vec<Key> {
+        let root_of = |k: Key| self.mods.get(&k.0).map(|d| (k.0, d.root_of(k.1)));
+        let mut out = Vec::new();
+        let mut at = root_of(k);
+        for _ in 0..=3 {
+            // (as deep as fillers_in follows them)
+            let Some(slot) = at.and_then(|r| self.filler_of.get(&r)).copied() else { break };
+            if let Some(sa) = self.slot_at.get(&slot) {
+                out.extend(sa.scrollers.iter().copied());
+            }
+            at = root_of(slot);
+        }
+        out
     }
 
     /// A window's (or the hosted page's) controls, and those of its slots' fillers after their slot's, in its Scrolls
@@ -2986,8 +3223,16 @@ impl Core {
     /// The focused control eased into view in its Scrolls (the least scroll that shows it, from where each is going:
     /// a held D-pad's repeats go on from the last one's target, not from where the easing is now).
     fn reveal(&mut self, k: Key) {
-        let Some(h) = self.hit(k).cloned() else { return };
+        self.reveal_moved(k, 0.0);
+    }
+
+    /// Control `k` scrolled into view as it will be once moved `by` virtual px down from where it was painted.
+    fn reveal_moved(&mut self, k: Key, by: f32) {
+        let Some(mut h) = self.hit(k).cloned() else { return };
+        h.scrollers.extend(self.slot_scrollers(k));
         let s = self.scale_of(k);
+        h.rect[1] += by * s;
+        h.rect[3] += by * s;
         for sc in &h.scrollers {
             let sk = *sc;
             let Some(view) = self.hit(sk).map(|x| x.visible) else { continue };
@@ -3083,7 +3328,7 @@ impl Core {
             self.window_focus = None;
         }
         self.editor = None;
-        self.widgets.listening = None;
+        self.set_listening(None);
         self.serial += 1;
     }
 
@@ -3165,7 +3410,10 @@ impl Core {
         // (the last input the player used: the pointer (its look: a Choice a dropdown, no focus ring), or the keys and
         //  the controller (a Choice's arrows, the ring))
         //  A key in the same tick wins; a pointer moved less than a few px (a mouse on the desk jittering) is no switch.
-        let compact = self.toggle_compact(inp);
+        let back = self.theme_way_back(inp);
+        let inp = back.as_ref().unwrap_or(inp);
+        // (the pad's Y on a reorderable list's item grabs and drops it: no compact then)
+        let compact = if self.reorder_takes_compact(inp) { None } else { self.toggle_compact(inp) };
         let inp = compact.as_ref().unwrap_or(inp);
         //  The tick a page is hosted, the pointer's place is no move (the host may move or show it as the menu opens).
         let moved = !std::mem::take(&mut self.hosted_now)
@@ -3177,15 +3425,7 @@ impl Core {
         } else {
             self.ring
         };
-        if ring != self.ring {
-            self.ring = ring;
-            for r in self.roots.values_mut() {
-                r.repaint = true;
-            }
-            if let Some(f) = self.focus {
-                self.dirty_root_of(f); // (its style's focus block)
-            }
-        }
+        self.set_ring(ring);
         self.pointer_at = p;
         // (a Keybind that listened before this tick takes a mouse button pressed now as its key, and the click does
         //  nothing else; the click that started it is never its key: it began in an earlier tick's pointer)
@@ -3193,7 +3433,7 @@ impl Core {
             && let Some(name) =
                 key_names::MOUSE.iter().find(|(b, _)| inp.pressed & b != 0).and_then(|(_, code)| key_name(*code))
         {
-            self.widgets.listening = None;
+            self.set_listening(None);
             self.post_if(k, want::CHANGE, Ev::Change, Payload::Text(name));
             self.dirty_root_of(k);
             return;
@@ -3257,6 +3497,10 @@ impl Core {
             self.edit_keys(k, inp);
             return;
         }
+        // (a reorderable list's item grabbed, or held: its keys are the hold's)
+        if self.reorder_keys(inp) {
+            return;
+        }
         self.nav_input(w, inp);
     }
 
@@ -3282,10 +3526,23 @@ impl Core {
     fn popup_at(&self) -> Option<([f32; 4], f32)> {
         let pk = self.widgets.popup?;
         let h = self.hit(pk.key)?;
-        #[allow(clippy::cast_precision_loss)]
-        let screen = [self.size[0] as f32, self.size[1] as f32];
         let s = self.scale_of(pk.key);
-        Some(popup_rect(crate::widgets::popup_anchor(h.rect, &h.props, s), h.props.options.len(), screen, s))
+        Some(crate::widgets::popup_place(h.rect, &h.props, self.popup_room(pk.key), s))
+    }
+
+    /// The room a dropdown of control `k` may take, target px (left, top, right, bottom): the screen; in the hosted page,
+    /// the page's own (the Insert menu's card, full or compact, its bottom at the host's hint bar while it shows), so a
+    /// list never runs under the bar or out of its card.
+    fn popup_room(&self, k: Key) -> [f32; 4] {
+        #[allow(clippy::cast_precision_loss)]
+        let screen = [0.0, 0.0, self.size[0] as f32, self.size[1] as f32];
+        let Some(((hs, hr), [x, y, w, h])) = self.hosted else { return screen };
+        let ours = hs == k.0 && self.mods.get(&k.0).is_some_and(|d| d.root_of(k.1) == hr);
+        if !ours {
+            return screen;
+        }
+        let s = self.scale;
+        [x * s, y * s, (x + w) * s, (y + h) * s]
     }
 
     /// The open dropdown takes the input it is for: a click on an option chooses it and closes it, a click elsewhere
@@ -3447,7 +3704,17 @@ impl Core {
         };
         let sel = usize::try_from(self.widgets.tab_of((h.serial, h.id), &h.props)).unwrap_or(0);
         let prev = self.widgets.tab_off.get(&(h.serial, h.id)).copied().unwrap_or(0.0);
-        let (cells, _) = paint::tab_cells(&mut self.fonts, &h.props.options, sel, span, s, in_bar, rtl, prev);
+        let (cells, _) = paint::tab_cells(
+            &mut self.fonts,
+            &h.props.options,
+            sel,
+            span,
+            s,
+            in_bar,
+            rtl,
+            prev,
+            self.theme.text_scale(),
+        );
         cells.iter().position(|c| p[0] >= c[0].max(span[0]) && p[0] < c[1].min(span[1]))
     }
 
@@ -3502,6 +3769,7 @@ impl Core {
                     }
                 }
             }
+            Some(Drag::Reorder) => self.reorder_pointer(p),
             Some(Drag::Slider(k)) => {
                 if let (Some(h), Some(n)) = (
                     self.hit(k).cloned(),
@@ -3510,7 +3778,9 @@ impl Core {
                     // (the thumb's centre under the pointer, less where on the thumb it was grabbed: the track's span
                     //  as the paint's, the value's text and the thumb's room left out; held while the pointer is off it)
                     let value = self.widgets.pending.get(&k).copied().unwrap_or(n.value);
-                    let t = paint::slider_track(h.rect, paint::slider_text(&n, value).is_some(), false);
+                    let t = h
+                        .track
+                        .unwrap_or_else(|| paint::slider_track(h.rect, paint::slider_text(&n, value).is_some(), false));
                     let share = paint::slider_share(t, p[0] - self.slider_grab, false);
                     let v = slider_value(&n, n.value, 0, Some(share));
                     // (the thumb drawn at the drag's value at once, not a frame later when the mod has it)
@@ -3531,6 +3801,8 @@ impl Core {
     /// grip (a resize) or the control under the pointer; outside every window, the input back to the game.
     fn left_press(&mut self, inp: &Input, over_window: Option<Key>) {
         let p = inp.pointer;
+        // (a click anywhere ends a hold of the keys')
+        self.reorder_cancel_keys();
         match over_window {
             Some(w) => {
                 let s = self.scale_of(w);
@@ -3574,6 +3846,8 @@ impl Core {
                     self.widgets.scroll.entry(k).or_insert([0.0; 2])[1] = now;
                     self.dirty_root_of(k);
                     self.widgets.drag = Some(Drag::Scroll(k, grab, now));
+                } else if self.reorder_press(w, p) {
+                    // (a reorderable list's drag handle: its item is held)
                 } else if let Some(h) =
                     self.top_hit(w, p, &|h| h.kind.focusable() || matches!(h.kind, Kind::Canvas | Kind::List))
                 {
@@ -3629,7 +3903,9 @@ impl Core {
         match h.kind {
             Kind::Slider => {
                 // (a press on the thumb keeps where on it it was grabbed; elsewhere the thumb jumps under the pointer)
-                let t = paint::slider_track(h.rect, paint::slider_text(&h.props, h.props.value).is_some(), false);
+                let t = h.track.unwrap_or_else(|| {
+                    paint::slider_track(h.rect, paint::slider_text(&h.props, h.props.value).is_some(), false)
+                });
                 let span = if h.props.max > h.props.min { h.props.max - h.props.min } else { 1.0 };
                 #[allow(clippy::cast_possible_truncation)]
                 let share = ((h.props.value - h.props.min) / span).clamp(0.0, 1.0) as f32;
@@ -3663,7 +3939,7 @@ impl Core {
                     e.click(fonts, (p[0] - h.rect[0]) / s - 12.0, (p[1] - h.rect[1]) / s, inp.has(flag::SHIFT));
                 }
             }
-            Kind::Keybind => self.widgets.listening = Some(k),
+            Kind::Keybind => self.set_listening(Some(k)),
             Kind::Choice => {
                 // (the pointer's Choice is a dropdown: its options listed under it, the one it has in view)
                 self.open_popup(k, h);
@@ -3714,6 +3990,7 @@ impl Core {
             }
         }
         match self.widgets.drag.take() {
+            Some(Drag::Reorder) => self.reorder_drop(),
             Some(Drag::Move(k, _)) => {
                 if let Some(pl) = self.widgets.places.get(&k).copied() {
                     self.post_if(k, want::MOVE, Ev::Move, Payload::Point(pl.x, pl.y));
@@ -3746,14 +4023,14 @@ impl Core {
     /// [`out::LISTENS`]); Back stops it, Delete clears it (its value `""`: no key).
     fn listen_key(&mut self, k: Key, inp: &Input) {
         if inp.nav & navb::BACK != 0 {
-            self.widgets.listening = None;
+            self.set_listening(None);
             self.dirty_root_of(k);
             return;
         }
         let first =
             inp.keys.iter().copied().filter(|v| *v != vk::ESCAPE).find(|v| *v == vk::DELETE || key_name(*v).is_some());
         if let Some(name) = first.and_then(|v| if v == vk::DELETE { Some(String::new()) } else { key_name(v) }) {
-            self.widgets.listening = None;
+            self.set_listening(None);
             self.post_if(k, want::CHANGE, Ev::Change, Payload::Text(name));
             self.dirty_root_of(k);
         }
@@ -3882,10 +4159,14 @@ impl Core {
             self.choose_tab(k, &t, next, true);
             return;
         }
-        // (Down on a tab bar: its panel's first control, wherever the layout puts it)
+        // (Down on a tab bar: its panel's first control, wherever the layout puts it; a search over the rows passed, as
+        //  a page's focus does not start on it: Up from the first row reaches it)
         if inp.nav & navb::DOWN != 0
             && let Some(t) = cur.as_ref().filter(|h| h.kind == Kind::Tabs)
-            && let Some(to) = Self::first_in_panel(&hits, (t.serial, t.id))
+            && let Some(to) = {
+                let rows: Vec<Hit> = hits.iter().filter(|h| !h.is_search()).cloned().collect();
+                Self::first_in_panel(&rows, (t.serial, t.id)).or_else(|| Self::first_in_panel(&hits, (t.serial, t.id)))
+            }
         {
             self.tab_focus = None;
             self.set_focus(Some(to));
@@ -3916,7 +4197,7 @@ impl Core {
         let rows: Vec<&Hit> = hits
             .iter()
             .filter(|h| h.kind.focusable() && !h.props.disabled && !h.props.banner && scroll_of(h) == Some(sc))
-            .filter(|h| h.props.focus_key.as_deref() != Some("@back"))
+            .filter(|h| h.props.focus_key.as_deref() != Some("@back") && !h.is_search())
             .collect();
         // (where a control is once the scroll under way is done, from the view's top)
         let top = |h: &Hit| h.rect[1] - ahead - view[1];
@@ -4075,7 +4356,7 @@ impl Core {
                 }
                 Kind::TextInput => self.begin_edit(k),
                 Kind::Keybind => {
-                    self.widgets.listening = Some(k);
+                    self.set_listening(Some(k));
                     self.dirty_root_of(k);
                 }
                 // (the keys' and the pad's Choice opens as the pointer's: a dropdown, its cursor on its value)
@@ -4099,10 +4380,14 @@ impl Core {
     /// The focus moved `dir` from `cur` among window's controls `hits` (and its Lists).
     fn move_focus(&mut self, hits: &[Hit], cur: Option<&Hit>, dir: Dir) {
         self.tab_focus = None;
-        // (not the banner's menu: the tab bar's last stop, reached from it alone)
+        // (not the banner's menu: the tab bar's last stop, reached from it alone. Up and Down into a search over the
+        //  rows reach its field, not the button beside it (its focus key's ":keys"): Right reaches that)
+        let into_search = matches!(dir, Dir::Up | Dir::Down) && !cur.is_some_and(Hit::is_search);
+        let side = |h: &Hit| h.is_search() && h.props.focus_key.as_deref().is_some_and(|k| k.ends_with(":keys"));
         let focusable: Vec<&Hit> = hits
             .iter()
             .filter(|h| (h.kind.focusable() && !h.props.disabled || h.kind == Kind::List) && !h.props.banner)
+            .filter(|h| !(into_search && side(h)))
             .collect();
         let items: Vec<Item> = focusable
             .iter()
@@ -4186,7 +4471,7 @@ impl Core {
     /// Every mod's mounted trees as plain data, for `mod test` (`game.ui.tree()`): `[{mod, root, surface, node}]`,
     /// each node `{id, kind, text?, value?, props?, children}`: `value` a Keybind's or a TextInput's text, a Slider's,
     /// a Choice's or a Compare's number; `props` what a test finds a control by and reads, those given (focusKey,
-    /// label, help, title, options, selected, disabled, autoFocus, name, of, unit, dock, passInput).
+    /// label, help, title, options, selected, disabled, autoFocus, name, of, unit, dock, passInput, a handle's part).
     #[must_use]
     pub fn tree(&self) -> serde_json::Value {
         fn node(d: &ModDoc, id: u32, depth: usize, laid: Option<&RootLayout>) -> serde_json::Value {
@@ -4247,6 +4532,9 @@ impl Core {
             }
             if let Some(k) = p.scale {
                 props.insert("displayScale".into(), k.into());
+            }
+            if p.part == Some(crate::ops::Part::Handle) {
+                props.insert("part".into(), "handle".into());
             }
             if !props.is_empty() {
                 o.insert("props".into(), props.into());
@@ -4517,6 +4805,8 @@ impl Core {
         Some((src, size))
     }
 }
+
+mod reorder;
 
 #[cfg(test)]
 mod tests;

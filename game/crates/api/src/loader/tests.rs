@@ -3722,3 +3722,115 @@ fn an_unreadable_reshade_folder_is_an_error_not_an_empty_one() {
     assert!(read().unwrap().is_empty());
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+// ---- the rebuild off the game's thread
+
+/// [`TestLayers`] rebuilding on a thread of its own, which waits at its first read of the game while the gate is shut.
+struct Threaded {
+    inner: TestLayers,
+    gate: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+}
+
+impl super::LayersHost for Threaded {
+    fn layers(&self) -> &content::layers::Layers {
+        self.inner.layers
+    }
+    fn rom(&self) -> &dyn content::merge::Rom {
+        let (open, cv) = &*self.gate;
+        let mut open = open.lock().unwrap();
+        while !*open {
+            open = cv.wait(open).unwrap();
+        }
+        &self.inner.rom
+    }
+    fn sizes(&self) -> Option<&dyn content::restbl::SizeHost> {
+        None
+    }
+    fn dev_mode(&self) -> bool {
+        false
+    }
+    fn stage(&self, loader: &mut Loader, id: &str) -> bool {
+        self.inner.stage(loader, id)
+    }
+    fn threaded(&self) -> bool {
+        true
+    }
+}
+
+fn set_gate(gate: &Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>, open: bool) {
+    *gate.0.lock().unwrap() = open;
+    gate.1.notify_all();
+}
+
+/// Frames until no rebuild runs.
+fn rebuilt(l: &mut Loader, main: &MainThread, services: &mut Services, s: &mut Scripts) {
+    for _ in 0..2000 {
+        l.frame(main, services, s);
+        if !l.rebuild_runs() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    panic!("the rebuild did not end");
+}
+
+#[test]
+fn a_rebuild_runs_off_the_games_thread_and_takes_what_came_meanwhile() {
+    static LAYERS: content::layers::Layers = content::layers::Layers::new();
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/grass/romfs/UI/x.bin", "grass");
+    disk.put("/p/mods/rock/romfs/UI/y.bin", "rock");
+    profile(&disk, &[("local/grass", false), ("local/rock", false)]);
+    let (main, mut services, mut l, mut s) = running_layers(&disk, &LAYERS);
+    let gate = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    let rom = DiskRom { disk: Arc::clone(&disk), game: std::collections::BTreeMap::new() };
+    l.set_layers_host(Box::new(Threaded { inner: TestLayers { layers: &LAYERS, rom }, gate: Arc::clone(&gate) }));
+
+    switch(&mut l, &main, &mut services, &mut s, "local/grass", true);
+    assert!(l.rebuild_runs(), "the frame goes on while it is built");
+    assert!(served(&LAYERS, &disk, "UI/x.bin").is_none(), "not yet");
+    assert_eq!(l.changed(), 0, "no restart offered meanwhile");
+    // (a second switch while it runs: no second rebuild beside it, and not lost)
+    switch(&mut l, &main, &mut services, &mut s, "local/rock", true);
+    assert!(l.rebuild_runs());
+    set_gate(&gate, true);
+    rebuilt(&mut l, &main, &mut services, &mut s);
+    assert_eq!(served(&LAYERS, &disk, "UI/x.bin").as_deref(), Some(&b"grass"[..]));
+    assert_eq!(served(&LAYERS, &disk, "UI/y.bin").as_deref(), Some(&b"rock"[..]));
+    assert_eq!(l.changed(), 0);
+
+    // (an edit while a rebuild runs waits for it, then is built)
+    set_gate(&gate, false);
+    switch(&mut l, &main, &mut services, &mut s, "local/rock", false);
+    assert!(l.rebuild_runs());
+    disk.put("/p/mods/grass/romfs/UI/x.bin", "grass, edited");
+    assert_eq!(l.hot_layers(&mut services, &[PathBuf::from("/p/mods/grass")]), None);
+    set_gate(&gate, true);
+    rebuilt(&mut l, &main, &mut services, &mut s);
+    assert!(served(&LAYERS, &disk, "UI/y.bin").is_none(), "switched off");
+    assert_eq!(served(&LAYERS, &disk, "UI/x.bin").as_deref(), Some(&b"grass, edited"[..]));
+    assert_eq!(l.changed(), 0);
+}
+
+/// A mod the game has no room for is found out off the thread: it waits for the next start, and is not tried over and over.
+#[test]
+fn a_rebuild_off_the_thread_with_no_room_leaves_the_mod_waiting() {
+    static LAYERS: content::layers::Layers = content::layers::Layers::new();
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/grass/romfs/UI/x.bin", "grass");
+    profile(&disk, &[("local/grass", false)]);
+    let (main, mut services, mut l, mut s) = running_layers(&disk, &LAYERS);
+    let gate = Arc::new((std::sync::Mutex::new(true), std::sync::Condvar::new()));
+    let rom = DiskRom { disk: Arc::clone(&disk), game: std::collections::BTreeMap::new() };
+    l.set_layers_host(Box::new(Threaded { inner: TestLayers { layers: &LAYERS, rom }, gate }));
+    l.start_sizes = Some(None);
+    switch(&mut l, &main, &mut services, &mut s, "local/grass", true);
+    rebuilt(&mut l, &main, &mut services, &mut s);
+    for _ in 0..5 {
+        l.frame(&main, &mut services, &mut s);
+        assert!(!l.rebuild_runs(), "not tried again by itself");
+    }
+    assert!(served(&LAYERS, &disk, "UI/x.bin").is_none());
+    assert!(note(&l, "local/grass").contains("larger than what the running game made room for"));
+    assert_ne!(l.changed(), 0, "the restart that applies it is offered");
+}

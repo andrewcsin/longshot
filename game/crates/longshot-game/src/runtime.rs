@@ -390,6 +390,9 @@ impl api::loader::LayersHost for HotLayers {
     fn dev_mode(&self) -> bool {
         dev_mode()
     }
+    fn threaded(&self) -> bool {
+        true // (a rebuild of a few hundred files takes long enough to be felt)
+    }
     fn stage(&self, loader: &mut Loader, id: &str) -> bool {
         let mut services = stage_services(&self.saves);
         let mut runner = script::ContentModules::new(script::NATIVES);

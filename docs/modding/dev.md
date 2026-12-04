@@ -133,14 +133,16 @@ pack, reads the [texture packs](textures.md#changes-while-the-game-runs) again.
 
 A **folder** mod's files the game serves are rebuilt while it runs too: its `romfs/` files, its
 [typed patches](files.md) (`patches/`: by path, rows, placements, texts) and its [content module](content.md). Once a
-change in such a mod's folder has been still for 0.3 s the game builds the file layers again, on the main thread at the
-next frame. What is the same as before is found made in `modcache/`, not made again,
+change in such a mod's folder has been still for 0.3 s the game builds the file layers again, on a thread of its own
+(`lsmod-layers`) so the game keeps running; the new files are served once all are built, and a change made meanwhile is
+built after it. A content module's scripts still run on the game's thread first. What is the same as before is found made in `modcache/`, not made again,
 so only what the change touches is made: the patched file of that path, the pack a member goes into, the content
 module's outputs when its scripts changed (it runs again). The log says each path served anew:
 
 ```text
 mods: hot reload: Life/LifeParameters/Enemy_Octorok.game__life__LifeParameters.bgyml changed: served anew from its next load
 mods: hot reload: local/tougher-octoroks: rebuilt while the game runs, 1 paths served anew from their next load, 0 held to the next start, 12 ms
+mods: hot reload: rebuilt off the game's thread in 12 ms, 1 ms of work on it
 ```
 
 A file's new bytes are served from the next time the game reads it. **A file the game already holds is not read again**,

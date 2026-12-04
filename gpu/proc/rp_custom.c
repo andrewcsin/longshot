@@ -831,6 +831,26 @@ void rpw_nvn_present(const nvn_tex *t, const int crop[4]) {
     rpx_nvn_present(t, crop);
 }
 
+/* nvn_submit, nvn_submit_q, the game side: the recordings as arena offsets (rp_rec_copy.h; the renderer's side is below) */
+static void submit_call(uint32_t op, const char *what, const uint64_t *handles, int n, uint64_t queue) {
+    rp_game_before_call();
+    rp_wr w;
+    rp_wr_init(&w);
+    const uint64_t count = rpb_count((int64_t)n);
+    rp_wr_u64(&w, count);
+    rp_wr_u64(&w, queue);
+    for (uint64_t i = 0; i < count && !w.bad; i++)
+        rp_wr_u64(&w, rp_rec_offset(handles[i], RENDER_ARENA_BASE, RENDER_ARENA_SIZE));
+    rp_rd a;
+    const int st = rpx_call(rp_g_ep, op, NULL, &w, &a);
+    rp_wr_free(&w);
+    if (st) rpx_failed(what, st);
+    else if (rp_rd_done(&a)) rpx_failed(what, RP_E_PROTO);
+}
+void rpg_nvn_submit(const uint64_t *handles, int n) { submit_call(RP_OP_NVN_SUBMIT, "nvn_submit", handles, n, 0); }
+void rpg_nvn_submit_q(const uint64_t *handles, int n, uint64_t queue) {
+    submit_call(RP_OP_NVN_SUBMIT_Q, "nvn_submit_q", handles, n, queue);
+}
 #endif /* RP_GEN_GAME */
 
 /* =================================================================================================================== */
@@ -1389,25 +1409,6 @@ int rpd_nvn_write_texels(void *user, rp_rd *in, rp_wr *out, int run) { (void)use
    (rp_rec_copy.h, the plan's rule 0). A copy lives until the replay has passed its submit, as the host keeps its own
    (host/nvn_native.c free_dead_copies: after the values handed out by then) ---- */
 #define REC_SUBMIT_MAX 0x10000u   /* (command buffers in one submit: the game's are a handful) */
-static void submit_call(uint32_t op, const char *what, const uint64_t *handles, int n, uint64_t queue) {
-    rp_game_before_call();
-    rp_wr w;
-    rp_wr_init(&w);
-    const uint64_t count = rpb_count((int64_t)n);
-    rp_wr_u64(&w, count);
-    rp_wr_u64(&w, queue);
-    for (uint64_t i = 0; i < count && !w.bad; i++)
-        rp_wr_u64(&w, rp_rec_offset(handles[i], RENDER_ARENA_BASE, RENDER_ARENA_SIZE));
-    rp_rd a;
-    const int st = rpx_call(rp_g_ep, op, NULL, &w, &a);
-    rp_wr_free(&w);
-    if (st) rpx_failed(what, st);
-    else if (rp_rd_done(&a)) rpx_failed(what, RP_E_PROTO);
-}
-void rpg_nvn_submit(const uint64_t *handles, int n) { submit_call(RP_OP_NVN_SUBMIT, "nvn_submit", handles, n, 0); }
-void rpg_nvn_submit_q(const uint64_t *handles, int n, uint64_t queue) {
-    submit_call(RP_OP_NVN_SUBMIT_Q, "nvn_submit_q", handles, n, queue);
-}
 
 #define REC_KEPT_MAX (1u << 20)   /* (copies not yet let go: past this many the replay is not passing them) */
 typedef struct { uint8_t *block; uint64_t after; } rec_kept;

@@ -33,6 +33,8 @@ static std::string mode;
 static unsigned loads, inits, windows, threads, offscreen, signals, sleeps, flushes, waited, prepares;
 // (the headless start's own thread, host/posix/display_sdl.c headless_renderer_start: made, named by itself, waited for, closed)
 static unsigned start_threads, start_named, start_waited, start_closed;
+// (and the all-thread sampler asked to list it at once, host/posix/prof.c hos_prof_relist: named first, before the start)
+static unsigned start_relisted;
 static bool in_start;
 static std::vector<std::string> logs;
 
@@ -90,6 +92,11 @@ static HANDLE CreateEventA(void*, int, int, void*) { return &event_token; }
     throw std::runtime_error("startup entered the hidden-window sleep loop");
 }
 [[maybe_unused, noreturn]] static void ExitProcess(unsigned code) { throw ProcessExit{static_cast<int>(code)}; }
+[[maybe_unused]] static void hos_prof_relist() {   // (a source from before the sampler's ask calls none)
+    require(in_start && start_named == 1 && !offscreen,
+            "the sampler asked to list the start's thread off it, before it was named or after the start");
+    ++start_relisted;
+}
 static int rx_start(void* hwnd) {
     require(!hwnd, "unexpected renderer start in authored fixture");
     require(in_start, "the headless renderer started on the game's thread, not on a thread of its own");
@@ -222,6 +229,7 @@ int main(int argc, char** argv) {
                     "changed explicit headless/offscreen behavior");
             require(start_threads == 1 && start_named == 1 && start_waited == 1 && start_closed == 1,
                     "the headless renderer did not start on a thread of its own, named, waited for and closed");
+            require(start_relisted == 1, "the all-thread sampler was not asked to list the start's thread");
             require(!loads && !inits && !windows && !visible_window_started && !flushes,
                     "explicit headless used the display");
         } else if (mode == "visible_success" || mode == "launcher_startup" || mode == "headless_zero" || path_value) {

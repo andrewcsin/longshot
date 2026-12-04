@@ -588,11 +588,14 @@ int hos_display_init(void) {
    started headless, "8 usable, 4 cores" when it prepares or starts with a window) and Threaded rendering's Auto counted 3
    cores, and the module's threads were kept to that mask. A thread made by CreateThread starts with the process's affinity
    (win32_posix.c thread_entry), so the module now sees what a windowed start sees. Named mkw_vk_start, so that the all-thread
-   sampler (host/posix/prof.c: guest threads and mkw_vk*) still sees the renderer's start, as it did on the game's thread (once
-   its thread list, taken again every 5 s, has the new thread: a start that ends before that is not sampled) */
+   sampler (host/posix/prof.c: guest threads and mkw_vk*) still sees the renderer's start, as it did on the game's thread: once
+   named, the thread asks the sampler to take its thread list again at its next sweep (hos_prof_relist), not up to 5 s later,
+   when a short start would be over */
+void hos_prof_relist(void);   /* (host/posix/prof.c) */
 static DWORD WINAPI headless_renderer_main(void *p) {
     (void)p;
     SetThreadDescription(GetCurrentThread(), L"mkw_vk_start");   /* (itself, before the start: its pthread id is its own) */
+    hos_prof_relist();   /* (named: the all-thread sampler, if one runs, lists it at its next sweep) */
     rx_start(NULL);
     return 0;
 }

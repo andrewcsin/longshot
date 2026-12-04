@@ -89,6 +89,8 @@ int rx_start(void *hwnd) {
     seen_module = ask();
     return 1;
 }
+/* (host/posix/prof.c's ask to the all-thread sampler: none runs here) */
+void hos_prof_relist(void) {}
 /* (display_sdl.c's state hos_display_start reads) */
 static int sdl_ready = 1;
 static HANDLE renderer_up;

@@ -7,7 +7,10 @@ hang or a memory blowup. tests/shader_fuzz/ builds that path with cmake (the rec
 tests/global_load_16) into shader_fuzz (libFuzzer with ASan and UBSan, where clang has it) and shader_fuzz_replay (the
 same entry with a main), and this test writes a corpus of synthetic programs (an EXIT alone, a few known instructions in
 each stage, random words: no game data), then runs the fuzzer for a short while (or, without libFuzzer, the replay over
-the corpus and a few thousand mutations of it) and fails on any finding. The build is cached in
+the corpus and a few thousand mutations of it) and fails on any finding. Where SPIRV-Tools' library is installed, every
+module emitted goes through spirv-val (Vulkan 1.3) in process: each seed's must be valid (SHADER_FUZZ_STRICT=1), and the
+fuzzing counts the invalid ones by kind ("spirv-val: N modules, M invalid") and keeps the first input of each kind in
+SHADER_FUZZ_INVALID_DIR. The build is cached in
 ~/.cache/longshot-dev/scratch/shader-fuzz/build (--build-dir).
 
 python -I -B tests/test_shader_fuzz.py [--seconds 20] [--cxx clang++]
@@ -123,6 +126,15 @@ def main():
     else:
         cmd = [str(build / "shader_fuzz_replay"), str(seeds), "--random", str(a.iterations)]
         what = "replay, %d mutations" % a.iterations
+    # (with spirv-val in the build: every seed's module valid for Vulkan, strictly; the fuzzing then counts invalid ones)
+    v = subprocess.run([str(build / "shader_fuzz_replay"), str(seeds)], cwd=build, env=dict(run_env, SHADER_FUZZ_STRICT="1",
+                       SHADER_FUZZ_VERBOSE="1"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    said = [l for l in v.stdout.splitlines() if l.startswith("spirv-val")]
+    if v.returncode:
+        print("\n".join(said[-3:]) or v.stdout[-3000:])
+        print("FAIL: a seed's SPIR-V is not valid for Vulkan (spirv-val)")
+        return 1
+    print(said[-1] if said else "(no spirv-val in this build: SPIRV-Tools' library not found)")
     print("%d seeds; %s" % (n, what))
     r = subprocess.run(cmd, cwd=build, env=run_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     found = sorted(p.name for p in findings.iterdir()) if a.jobs > 1 else []
@@ -130,7 +142,7 @@ def main():
         print(r.stdout[-8000:])
         print("FAIL: a finding (%s); inputs in %s" % (", ".join(found) or "exit %d" % r.returncode, findings))
         return 1
-    tail = [l for l in r.stdout.splitlines() if l.startswith(("#", "stat::", "shader_fuzz_replay", "Done"))]
+    tail = [l for l in r.stdout.splitlines() if l.startswith(("#", "stat::", "shader_fuzz_replay", "Done", "spirv-val"))]
     print("\n".join(tail[-6:]))
     print("OK")
     return 0

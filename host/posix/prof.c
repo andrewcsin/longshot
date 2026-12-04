@@ -481,6 +481,9 @@ static DWORD WINAPI sample_all_thread(void *p) {
             if (!out) { Sleep(1000); continue; }
             opened = 1;
         }
+        /* (the wait before the list, not after it: an ask (hos_prof_relist) made while it slept is seen by this sweep, not the
+           next, which a thread living less than two sweeps could miss) */
+        Sleep(ring ? hos_slow_frames_every_ms() : 2);
         /* (the thread list taken again every 5 s, in both modes: threads come and go, and the profiling mode (HOS_PROFILE=1)
            starts sampling at the boot, before the game's and the renderer's threads are made) */
         const unsigned gen = __atomic_load_n(&relist_gen, __ATOMIC_ACQUIRE);
@@ -506,7 +509,6 @@ static DWORD WINAPI sample_all_thread(void *p) {
             }
             listed_at = hos_now_ns();
         }
-        Sleep(ring ? hos_slow_frames_every_ms() : 2);
         const int64_t sweep_ns = hos_now_ns();   /* (the ring's: one time a sweep) */
         const long ms = (long)((sweep_ns - t0) / 1000000);
         for (int i = 0; i < nt; i++) {

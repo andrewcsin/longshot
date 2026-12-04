@@ -115,6 +115,12 @@ def sources():
         need("else hos_sample_write(out, line);" in sampler, path + ": the sampler's lines are not written through hos_sample_write")
         need("CreateThread(NULL, 0, sample_all_thread, (void *)slow, 0, NULL);" in block(src, "void hos_prof_start(void) {"),
              path + ": HOS_SLOW_FRAMES starts no sampler")
+        if path == "host/posix/prof.c":
+            # (an ask to list the threads again (hos_prof_relist, the headless renderer start's short thread) made while the
+            # sampler waits reaches the sweep after that wait: the wait, then the list's check, then the sweep)
+            wait, ask, sweep = (sampler.find(s) for s in ("Sleep(ring ? hos_slow_frames_every_ms() : 2);", "gen != listed_gen",
+                                                         "const int64_t sweep_ns = hos_now_ns();"))
+            need(-1 < wait < ask < sweep, path + ": the ask to list the threads again is read before the wait, a sweep late")
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     present = block(backend, "static void nvn_present_with_generation(")
     need("hos_slow_frame_present();" in present, "the shared native present does not tell the recorder")

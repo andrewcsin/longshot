@@ -342,9 +342,14 @@ fn a_slot_is_filled_by_another_mods_root_and_the_focus_walks_into_it() {
 }
 
 /// A control the filler of a window's slot newly asks the focus for (the Mods tab's, led there by the menu's search)
-/// takes it from the window's own control; one already asking does not take it back.
+/// takes it from the window's own control; one already asking does not take it back. Another mod's filler takes none.
 #[test]
 fn a_fillers_new_autofocus_takes_the_focus_from_its_windows_control() {
+    fillers_autofocus("system/other", true);
+    fillers_autofocus("other", false);
+}
+
+fn fillers_autofocus(filler: &str, takes: bool) {
     let mut u = Ui::new();
     u.commit(json!([["create", 1, "Window", {"title": "W"}],
         ["create", 2, "Pressable", {"onPress": true}], ["create", 3, "Slot", {"name": "body"}],
@@ -358,7 +363,7 @@ fn a_fillers_new_autofocus_takes_the_focus_from_its_windows_control() {
         ["mount", 5, "slot", {"hash": hash}]]);
     let mut send = |u: &mut Ui, b: serde_json::Value| {
         let changes = other.commit(&b, ALL, &|_| Ok(())).unwrap();
-        u.core.apply(Msg::Batch { mod_serial: 2, id: Arc::from("other"), name: Arc::from("Other"), changes });
+        u.core.apply(Msg::Batch { mod_serial: 2, id: Arc::from(filler), name: Arc::from("Other"), changes });
         for _ in 0..3 {
             u.tick(&Input::default());
         }
@@ -366,6 +371,10 @@ fn a_fillers_new_autofocus_takes_the_focus_from_its_windows_control() {
     send(&mut u, b);
     assert_eq!(u.core.focused().1, Some((1, 2)), "the window's own");
     send(&mut u, json!([["set", 6, {"autoFocus": true}]]));
+    if !takes {
+        assert_eq!(u.core.focused().1, Some((1, 2)), "another mod's filler takes nothing");
+        return;
+    }
     assert_eq!(u.core.focused().1, Some((2, 6)), "the filler's, newly asking");
     u.tick(&Input { nav: navb::UP, ..Input::default() });
     send(&mut u, json!([["set", 6, {"label": "again"}]]));

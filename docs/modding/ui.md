@@ -775,9 +775,9 @@ cut by a pillar in front (`"depth"`), at 16:9 and on an ultrawide.
 A `Slot` is a place other mods (and this one) fill: `<Slot name="sidebar" />` in the owner's tree, and
 `mount(el, { surface: "slot", mod: "owner/mod", name: "sidebar" })` in theirs. The slot is as wide as its parent gives
 it and as tall as what fills it; each filler is laid out in its width and drawn in its place, its controls in the
-owner's window's focus, its events the filler's own. A control that newly asks for the focus (`autoFocus`) in a filler
-of a slot in the window's own tree takes it from the window's controls too (not while a text is typed, and not from a
-filler of a filler's slot). `<ModPage of="some/mod" />` is a slot that mod's settings page fills
+owner's window's focus, its events the filler's own. A control that newly asks for the focus (`autoFocus`) in a system
+mod's filler of a slot in the window's own tree takes it from the window's controls too (the Mods tab, where the menu's
+search leads; not while a text is typed, and not from a filler of a filler's slot). Another mod's filler takes none. `<ModPage of="some/mod" />` is a slot that mod's settings page fills
 (the Mods tab's page of a mod that draws its own).
 
 ## Hooks

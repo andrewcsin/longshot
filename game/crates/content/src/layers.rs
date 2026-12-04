@@ -169,6 +169,9 @@ impl Clone for Served {
 pub struct Table {
     paths: BTreeMap<String, Entry>,
     served: Vec<Served>,
+    /// The mods' files a made file may hold something of that no path's copies name: member files, patch files and
+    /// pack specs ([`Builder::made_from`]).
+    inputs: Vec<PathBuf>,
 }
 
 /// An entry of a folder the layers have and the game's own folder does not ([`Layers::dir_extras`]).
@@ -484,15 +487,25 @@ impl Builder<'_> {
         }
     }
 
+    /// A mod's file the made files are made with, which no path's copies name.
+    pub fn made_from(&mut self, host: &Path) {
+        self.table.inputs.push(host.to_owned());
+    }
+
     /// The new table made the live one again, but for the files `gone` says are no more: a path served one is the
-    /// game's own. What changed with it ([`Builder::changes`]): what a rebuild that cannot read the mods again leaves
-    /// when files of theirs were removed. Nothing at the start.
+    /// game's own. When a file a made file may be made of is gone, every made file is the game's own too: which made
+    /// file holds what of it is not kept. What changed with it ([`Builder::changes`]): what a rebuild that cannot read
+    /// the mods again leaves when files of theirs were removed. Nothing at the start.
     pub fn drop_gone(&mut self, gone: impl Fn(&Path) -> bool) -> Vec<Change> {
         let Some(base) = &self.base else { return Vec::new() };
         self.table = Table::clone(base);
         self.table.served.retain(|s| !gone(&s.host));
+        let made_lost = self.table.inputs.iter().any(|p| gone(p))
+            || self.table.paths.values().any(|p| p.made.is_some() && p.copies.iter().any(|c| gone(&c.host)));
         for p in self.table.paths.values_mut() {
-            if p.made.as_deref().or(p.copies.last().map(|c| c.host.as_path())).is_some_and(&gone) {
+            if (made_lost && p.made.is_some())
+                || p.made.as_deref().or(p.copies.last().map(|c| c.host.as_path())).is_some_and(&gone)
+            {
                 p.copies.clear();
                 p.made = None;
                 p.is_dir = false;
@@ -678,7 +691,7 @@ impl Layers {
             return Err(LayersError::RebuildUnderWay);
         }
         let base = self.live();
-        let table = Table { paths: BTreeMap::new(), served: base.served.clone() };
+        let table = Table { paths: BTreeMap::new(), served: base.served.clone(), inputs: Vec::new() };
         Ok(Builder { layers: self, table, base: Some(base) })
     }
 

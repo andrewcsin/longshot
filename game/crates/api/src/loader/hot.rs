@@ -473,7 +473,7 @@ impl Loader {
         }
         b.publish();
         log(&format!(
-            "mods: hot reload: {} paths of removed files ({} and others): the game's own files are served",
+            "mods: hot reload: {} paths of removed files, or made with them ({} and others): the game's own files are served",
             gone.len(),
             gone[0].rel
         ));

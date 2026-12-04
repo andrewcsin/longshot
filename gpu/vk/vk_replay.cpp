@@ -81,6 +81,8 @@
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
+
+extern std::mutex present_image_mu;
 extern std::recursive_mutex menu_mu;
 extern std::atomic<bool> movie_networks_slow;   // (vk_draw.cpp: the movie networks left out)
 int64_t presents_now;   // (the presents so far, for SlowWatch)
@@ -5425,7 +5427,6 @@ VkImageView ask_view = VK_NULL_HANDLE;
 VkBuffer ask_annotated = VK_NULL_HANDLE;
 VmaAllocation ask_annotated_alloc = nullptr;
 void* ask_annotated_map = nullptr;
-extern std::mutex present_image_mu;
 
 int shot_ask_of(const char* path, int64_t after, ShotDone done, void* ctx, bool full, ShotPairDone pair_done = nullptr) {
     if (!path || !*path || (!done && !pair_done) || shot_scene_name(path)) return 0;

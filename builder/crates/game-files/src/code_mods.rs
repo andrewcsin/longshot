@@ -238,10 +238,29 @@ pub fn exefs_mods(profile: Option<&Path>, store: Option<&Path>, log: &mut dyn Fn
     out
 }
 
+/// The mods that ask to load last (`mod.toml`'s `"order": "last"`) moved behind the others, each group keeping its
+/// order: where two patches write the same byte the later mod wins, as the game orders their files.
+pub fn put_last(mods: &mut [patches::Mod]) {
+    mods.sort_by_cached_key(|(_, dir, _)| ::code_mods::loads_last(dir));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn a_mod_that_asks_to_load_last_is_patched_in_after_the_others() {
+        let d = crate::nup::tests::scratch("code-mods-last");
+        for (name, order) in [("rando", "order = \"last\"\n"), ("a", ""), ("b", "")] {
+            std::fs::create_dir_all(d.join(name)).unwrap();
+            std::fs::write(d.join(name).join("mod.toml"), format!("id = \"x/{name}\"\n{order}")).unwrap();
+        }
+        let mut mods: Vec<patches::Mod> =
+            ["rando", "b", "a"].iter().map(|n| ((*n).to_owned(), d.join(n), true)).collect();
+        put_last(&mut mods);
+        assert_eq!(mods.iter().map(|m| m.0.as_str()).collect::<Vec<_>>(), ["b", "a", "rando"]);
+    }
 
     #[test]
     fn ids_and_places_as_the_game_reads_them() {

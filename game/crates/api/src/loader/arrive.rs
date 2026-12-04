@@ -325,6 +325,10 @@ impl Loader {
                 self.rows[i].enabled = false;
             }
             if self.rows[i].is_manifest() {
+                // (put in its group once every one of them has joined)
+                let id = self.rows[i].id.clone();
+                let pin = entry.as_ref().and_then(|e| e.string("version")).flatten();
+                self.rows[i].loads_last = self.asks_last(&id, pin.as_deref());
                 // (a yes given earlier in this run, to a copy of it that was removed since, in place of the entry's:
                 // the trust file's unsafe grants are merged with it as with the entry's)
                 let mut granting = entry;
@@ -433,6 +437,8 @@ impl Loader {
             let key = self.row_key(&self.rows[i]);
             self.start_rows.push((id, key));
         }
+        // (a mod that joined goes above those that load last, as at a start: their files stay theirs)
+        self.rows.sort_by_key(|r| r.loads_last);
         self.tab_dirty = true;
     }
 }

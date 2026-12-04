@@ -88,6 +88,45 @@ static void counts_report(void) {
             }
             rpx_log_fn(line);
         }
+        /* (diagnosis) the time in them: made (wall us in 5 s / count), and served (handler us / count) */
+        static uint64_t lc[RPX_COUNTED], ls[RPX_COUNTED], ln[RPX_COUNTED], lk[RPX_COUNTED];
+        uint64_t dc[RPX_COUNTED], ds[RPX_COUNTED], dn[RPX_COUNTED], dk[RPX_COUNTED];
+        for (int i = 0; i < RPX_COUNTED; i++) {
+            const uint64_t c = __atomic_load_n(&rpx_call_ns[i], __ATOMIC_RELAXED), sv = __atomic_load_n(&rpx_serve_ns[i], __ATOMIC_RELAXED),
+                           n2 = __atomic_load_n(&rpx_served[i], __ATOMIC_RELAXED), k = __atomic_load_n(&rpx_counts[i], __ATOMIC_RELAXED);
+            dc[i] = c - lc[i], lc[i] = c, ds[i] = sv - ls[i], ls[i] = sv, dn[i] = n2 - ln[i], ln[i] = n2, dk[i] = k - lk[i], lk[i] = k;
+        }
+        static uint64_t lsl[3];
+        uint64_t dsl[3];
+        for (int i = 0; i < 3; i++) {
+            const uint64_t v = __atomic_load_n(&rp_sleeps[i], __ATOMIC_RELAXED);
+            dsl[i] = v - lsl[i], lsl[i] = v;
+        }
+        if (!first) {
+            char sl[160];
+            snprintf(sl, sizeof sl, "rp: sleeps in 5 s: for an answer %llu, a twin for a call %llu, the door %llu",
+                     (unsigned long long)dsl[0], (unsigned long long)dsl[1], (unsigned long long)dsl[2]);
+            rpx_log_fn(sl);
+            for (int pass = 0; pass < 2; pass++) {
+                uint64_t *t = pass ? ds : dc, *cnt = pass ? dn : dk;
+                const int names_cb = pass ? !rpx_side : rpx_side;
+                char line[900];
+                int n = snprintf(line, sizeof line, "rp: %s us in 5 s:", pass ? "served" : "calls made");
+                for (int k = 0; k < 12 && n < (int)sizeof line - 60; k++) {
+                    int best = -1;
+                    for (int i = 0; i < RPX_COUNTED; i++)
+                        if (t[i] && (best < 0 || t[i] > t[best])) best = i;
+                    if (best < 0) break;
+                    const uint32_t nn = names_cb ? RP_CBS : RP_OPS;
+                    const char *name = (uint32_t)best < nn ? (names_cb ? rp_cb_names[best] : rp_op_names[best]) : NULL;
+                    if (!name) name = "?";
+                    n += snprintf(line + n, sizeof line - (size_t)n, " %s %llu/%llu", name, (unsigned long long)(t[best] / 1000),
+                                  (unsigned long long)cnt[best]);
+                    t[best] = 0;
+                }
+                rpx_log_fn(line);
+            }
+        }
     }
     __atomic_store_n(&busy, 0, __ATOMIC_RELEASE);
 }

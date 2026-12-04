@@ -127,6 +127,8 @@ extern void (*rp_on_refused)(const rp_msg *in);
 int rp_thread_slot(rp_endpoint *ep);
 
 const char *rp_error_name(int code);
+/* (diagnosis) this process's waits that went to sleep: [0] for an answer, [1] a twin's for a call, [2] the door */
+extern uint64_t rp_sleeps[3];
 
 #ifdef __cplusplus
 }

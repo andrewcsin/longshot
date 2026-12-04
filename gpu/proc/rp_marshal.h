@@ -105,6 +105,8 @@ int rpx_call(rp_endpoint *ep, uint32_t op, const uint64_t extra[4], const rp_wr 
 /* the calls this side made, by op (the last counts every op past it): what crosses most, for the log */
 #define RPX_COUNTED 256
 extern uint64_t rpx_counts[RPX_COUNTED];
+/* (diagnosis) wall ns in calls made, by op; ns in handlers served and their count, by the op served */
+extern uint64_t rpx_call_ns[RPX_COUNTED], rpx_serve_ns[RPX_COUNTED], rpx_served[RPX_COUNTED];
 /* An op's transport check (rp_op.check): the inline payload decoded without running, or a staged length bounded */
 int rpx_check(const rp_msg *in, rpx_fn fn);
 /* An op's handler (rp_op.fn): its payload (inline or the pieces put before it), decoded and run, the answer written

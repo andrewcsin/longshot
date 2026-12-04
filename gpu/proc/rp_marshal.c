@@ -9,6 +9,8 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+static uint64_t rpx_tmono(void);
 
 #include "../render/render_arena.h"
 
@@ -270,7 +272,16 @@ static void dropped(const rp_msg *in) {
 }
 void rpx_install_refused(void) { rp_on_refused = dropped; }
 
+static int rpx_serve_(void *user, const rp_msg *in, rp_msg *out, rpx_fn fn);
 int rpx_serve(void *user, const rp_msg *in, rp_msg *out, rpx_fn fn) {
+    const uint64_t t0 = rpx_tmono();
+    const int st = rpx_serve_(user, in, out, fn);
+    const uint32_t i = in->op < RPX_COUNTED ? in->op : RPX_COUNTED - 1;
+    __atomic_add_fetch(&rpx_serve_ns[i], rpx_tmono() - t0, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&rpx_served[i], 1, __ATOMIC_RELAXED);
+    return st;
+}
+static int rpx_serve_(void *user, const rp_msg *in, rp_msg *out, rpx_fn fn) {
     uint8_t *mine = NULL;
     rp_rd r;
     if (in->arg[0] == RP_REQ_STAGED) {
@@ -338,6 +349,18 @@ static int ans_room(int d, size_t n) {
 
 static int call_at(rp_endpoint *ep, int d, uint32_t op, const uint64_t extra[4], const rp_wr *req, rp_rd *ans);
 uint64_t rpx_counts[RPX_COUNTED];
+uint64_t rpx_call_ns[RPX_COUNTED], rpx_serve_ns[RPX_COUNTED], rpx_served[RPX_COUNTED];
+static uint64_t rpx_tmono(void) {
+#ifdef _WIN32
+    LARGE_INTEGER f, c;
+    QueryPerformanceFrequency(&f), QueryPerformanceCounter(&c);
+    return (uint64_t)((double)c.QuadPart * 1e9 / (double)f.QuadPart);
+#else
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+#endif
+}
 int rpx_call(rp_endpoint *ep, uint32_t op, const uint64_t extra[4], const rp_wr *req, rp_rd *ans) {
     __atomic_add_fetch(&rpx_counts[op < RPX_COUNTED ? op : RPX_COUNTED - 1], 1, __ATOMIC_RELAXED);
     rp_rd_init(ans, NULL, 0);
@@ -345,7 +368,9 @@ int rpx_call(rp_endpoint *ep, uint32_t op, const uint64_t extra[4], const rp_wr 
     const int d = t_x.depth;
     if (d > RP_MAX_DEPTH) return RP_E_DEPTH;
     t_x.depth++;
+    const uint64_t t0 = rpx_tmono();
     const int r = call_at(ep, d, op, extra, req, ans);
+    __atomic_add_fetch(&rpx_call_ns[op < RPX_COUNTED ? op : RPX_COUNTED - 1], rpx_tmono() - t0, __ATOMIC_RELAXED);
     t_x.depth--;
     return r;
 }

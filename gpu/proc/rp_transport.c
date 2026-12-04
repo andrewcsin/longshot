@@ -161,19 +161,24 @@ static int down(rp_endpoint *ep) {
 /* Wait until *word is no longer `old`, the peer is down, or a tick passed. `slot` == RP_SLOTS: the door. */
 #define RP_SPIN_ASLEEP_NS 12000
 #define RP_HOT_WINDOW_NS 2000000   /* (a twin's slot hot: a message within the last 2 ms) */
+#define RP_ANSWER_SPIN_NS 300000   /* (the game's thread spinning for an answer, the twins spinning too) */
 static void wait_change_for(rp_endpoint *ep, uint32_t *word, uint32_t old, uint32_t slot, int64_t spin);
+uint64_t rp_sleeps[3];   /* (diagnosis) waits that went to sleep: [0] for an answer, [1] a twin's for a call, [2] the door */
+static _Thread_local int t_wait_kind = 2;
 static void wait_change(rp_endpoint *ep, uint32_t *word, uint32_t old, uint32_t slot) {
     wait_change_for(ep, word, old, slot, ep->spin_ns);
 }
-/* (spin: how long to spin first; the peer asleep caps it at RP_SPIN_ASLEEP_NS) */
+/* (spin: how long to spin first; the peer asleep caps it at RP_SPIN_ASLEEP_NS. Negative: -spin, never capped) */
 static void wait_change_for(rp_endpoint *ep, uint32_t *word, uint32_t old, uint32_t slot, int64_t spin) {
+    const int capped = spin >= 0;
+    if (spin < 0) spin = -spin;
     /* (a slot's: this side's awake flag, and the peer's, which says whether spinning can be answered soon) */
     uint32_t *mine = slot < RP_SLOTS ? &ep->slots[slot].awake[ep->me] : NULL;
     const uint32_t *theirs = slot < RP_SLOTS ? &ep->slots[slot].awake[ep->peer] : NULL;
     if (spin > 0) {
         /* (the peer asleep: a short spin, the time a wake-up takes on an idle core; then the CPU is given up, which the
            peer, just woken on a busy machine, may need) */
-        const int64_t t0 = now_ns(), budget = theirs && !LD(theirs) && spin > RP_SPIN_ASLEEP_NS ? RP_SPIN_ASLEEP_NS : spin;
+        const int64_t t0 = now_ns(), budget = capped && theirs && !LD(theirs) && spin > RP_SPIN_ASLEEP_NS ? RP_SPIN_ASLEEP_NS : spin;
         for (unsigned n = 1;; n++) {
             if (LD(word) != old || down(ep)) return;
             cpu_relax();
@@ -181,12 +186,13 @@ static void wait_change_for(rp_endpoint *ep, uint32_t *word, uint32_t old, uint3
         }
     }
     if (LD(word) != old || down(ep)) return;
-    if (mine) ST(mine, 0);
-    if (LD(word) != old || down(ep)) {   /* (a message came as it said so: the peer may have seen it asleep) */
+    if (mine) SC_ST(mine, 0);
+    if (SC_LD(word) != old || down(ep)) {   /* (a message came as it said so: the peer may have seen it asleep) */
         if (mine) ST(mine, 1);
         return;
     }
 #ifdef _WIN32
+    __atomic_add_fetch(&rp_sleeps[t_wait_kind], 1, __ATOMIC_RELAXED);
     HANDLE hs[2];
     DWORD n = 0;
     hs[n++] = slot < RP_SLOTS ? ep->wake.slot_ev[ep->me][slot] : ep->wake.door_ev[ep->me];
@@ -195,6 +201,7 @@ static void wait_change_for(rp_endpoint *ep, uint32_t *word, uint32_t old, uint3
     if (n == 2 && r == WAIT_OBJECT_0 + 1) SC_ST(&ep->dead, 1);
     if (r == WAIT_TIMEOUT) peer_process_check(ep);
 #else
+    __atomic_add_fetch(&rp_sleeps[t_wait_kind], 1, __ATOMIC_RELAXED);
     futex_wait(word, old, WAIT_TICK_MS);
     if (LD(word) == old) peer_process_check(ep);
 #endif
@@ -357,7 +364,11 @@ static void write_msg(rp_endpoint *ep, uint32_t slot, uint32_t op, int32_t statu
 static void post(rp_endpoint *ep, uint32_t slot, uint32_t kind) {
     rp_slot *s = &ep->slots[slot & RP_SLOT_MASK];
     const uint32_t cur = LDR(&s->state);
-    ST(&s->state, RP_STATE((cur >> RP_SEQ_SHIFT) + 1, ep->peer, kind));
+    SC_ST(&s->state, RP_STATE((cur >> RP_SEQ_SHIFT) + 1, ep->peer, kind));
+    /* (the peer awake, spinning or running: it sees the state without a wake-up, which is a system call on each message.
+       Its flag is cleared, sequentially consistent, before it looks at the state a last time and sleeps
+       (wait_change_for), so either it sees this state or this sees its flag cleared) */
+    if (SC_LD(&s->awake[ep->peer])) return;
     wake_one(&ep->wake, ep->h, ep->slots, ep->peer, slot);
 }
 
@@ -381,8 +392,20 @@ static int wait_msg(rp_chan *ch, uint32_t *state) {
            in a microsecond, not after a wake-up; the slot cooling, it sleeps as before) */
         int64_t spin = ep->spin_ns;
         const int64_t hot = __atomic_load_n(&ep->hot_spin_ns, __ATOMIC_RELAXED);
+        const int answer = ch->level > 0;   /* (waiting for the answer to a call of this logical thread's) */
         if (ch->twin && hot > spin && ch->last_ns && now_ns() - ch->last_ns < RP_HOT_WINDOW_NS) spin = hot;
-        wait_change_for(ep, &s->state, st, ch->slot, spin);
+        /* (the game's thread waiting for its answer, the twins spinning: it spins up to RP_ANSWER_SPIN_NS, whatever the
+           twin's flag says (it was just woken for the call), so a call the renderer runs in a few hundred us (a submit)
+           is not answered after a wake-up on the game's critical path. Its core is its own: in one process it ran the
+           call itself. Only the game's side: the renderer's many threads spinning so took the game's cores) */
+        int uncapped = 0;
+        if (answer && ep->me == RP_SIDE_GAME && hot > 0) {
+            const int64_t a = hot < RP_ANSWER_SPIN_NS ? hot : RP_ANSWER_SPIN_NS;
+            if (a > spin) spin = a;
+            uncapped = 1;
+        }
+        t_wait_kind = answer ? 0 : 1;
+        wait_change_for(ep, &s->state, st, ch->slot, uncapped ? -spin : spin);
     }
 }
 

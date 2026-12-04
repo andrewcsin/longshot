@@ -154,6 +154,23 @@ The barrier bookkeeping is the recording thread's own (`vk_work.h`: `work_epoch`
   with 8 or more logical processors; on a hybrid CPU the last core of the fastest kind; `HOS_RESERVE_CORE=0`: none).
 - **The presenter** is not pinned: it spends its time waiting on a fence.
 
+## In the renderer's own process
+
+With `LONGSHOT_RENDER_PROCESS` (Linux) the threads above run in the renderer's process (`longshot_render`), and the
+game's threads reach them through the control arena (`gpu/proc/rp_transport.h`):
+
+- **Twin threads.** Each game thread that calls the renderer has a twin in the renderer's process that serves its
+  calls (`twin_main`); a callback the renderer makes inside a call runs back on the calling game thread, so the nesting
+  of one process holds. A submit's twin copies its recordings into the renderer's memory before it hands them to the
+  render thread (`gpu/proc/rp_rec_copy.h`); they are let go once `nvn_replayed` passes the submit.
+- **The publisher** (`rp_custom.c`, `publisher`): every 100 us, and after each call, it puts the values the game reads
+  without a crossing (replayed, the fence, capabilities, status) in the control arena's state page.
+- **The window's loop** runs on the process's main thread (`gpu/proc/rp_window.c`): SDL's events, the window's state
+  into the input pages, the game's requests taken (a ring's worth at most per tick).
+- No reader of the shared pages waits without a bound: a sequence lock's reader tries `SEQ_TRIES` times, a lookup in
+  the virtual pools' table `RA_TRIES` times, and a table left torn ends the renderer's trust in the game
+  ([the sandbox](sandbox.md#the-renderers-process-longshot_render_process-linux-off-by-default)).
+
 ## The presenter thread
 
 On every PC since 2026-11-19 (`RX_VK_PRESENT_THREAD` is gone). With NVIDIA's driver on Linux `vkQueuePresentKHR` waits

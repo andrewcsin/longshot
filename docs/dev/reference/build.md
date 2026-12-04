@@ -668,6 +668,18 @@ The game ends with the builder: on Linux `PR_SET_PDEATHSIG` (`SIGKILL`) is set b
 in the builder's kill-on-close job (it no longer breaks away). The builder's end of the channel closing ends the game
 too (`builder_link.rs`'s reader: `hos_quit`), its saves already written.
 
+### The renderer's library (`longshot_render`)
+
+Every Linux build with the renderer also links `longshot_render.so` beside it (`build_compile::link_render_process`):
+the renderer process's entry (`gpu/proc/rp_main.c`, `longshot_render_main`), the stub that serves the game's calls and
+loads `longshot_vk` (`rp_stub.c`, `rp_custom.c`, the generated `rp_calls_gen.c`), the window's module (`rp_window.c` with
+`host/posix/display_sdl.c`, `hos_sdl.c`, `fullscreen_monitor.c`, `text_queue.c` and its own `win32_posix.c`) and the
+crash record's two files, in one command. Its exports are held to `longshot_render_main` and its imports to resolved
+ones. Nothing uses it unless `LONGSHOT_RENDER_PROCESS=1` asks for the split at play ([the builder](builder.md#the-renderers-process),
+[the sandbox](sandbox.md#the-renderers-process-longshot_render_process-linux-off-by-default)); a Windows build has none
+yet. At the split's start the builder passes the renderer the menu's fonts from the game folder's RomFS index
+(`longshot_romfs.idx`, read by `longshot-builder`'s `renderer_fonts`), so the renderer never takes a file from the game.
+
 ## A builder from source
 
 `longshot-builder from-source` makes a version folder on this PC from any commit's source: a pull request's head or

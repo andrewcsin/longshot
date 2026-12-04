@@ -182,6 +182,7 @@ Upscaler switches are in [upscalers](upscalers.md#switches).
 | Switch | What it does |
 |---|---|
 | `HOS_HEADLESS=1` | No window: the renderer draws offscreen |
+| `LONGSHOT_RENDER_PROCESS=1` | (Linux; off by default: `1`, `on`, `true` or `yes` turn it on) Read by longshot-builder's play: the renderer runs in a process of its own (`longshot_render.so`, started by the builder as `renderer-role`, in its own sandbox profile), the game in a narrower one without the GPU or the display ([the builder](builder.md#the-renderers-process), [the sandbox](sandbox.md#the-renderers-process-longshot_render_process-linux-off-by-default)). If the renderer's import self-test refuses, or it does not answer within 10 s, the game runs with the renderer in the game's process as before, and the log's `render:` lines say why. Environment only. `LONGSHOT_RP_LIB=<file>` (tests) names the library in place of the one beside the game |
 | `HOS_WINDOW_SIZE=<w>x<h>` | Window size (1280x720) |
 | `HOS_WINDOW_NOACTIVATE=1` | The window opens behind the others without taking focus (Windows) |
 | `LONGSHOT_BUILD_NAME=<text>` | Shown under the version at the menu's top right (F1) and on the start-up screen, so a screenshot says which change it was. `dev.py queue run --desc` sets it for a game run (default: the job's name) |

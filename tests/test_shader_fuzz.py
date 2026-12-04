@@ -75,6 +75,12 @@ FOUND = [
         "5e00002cd394303449590ade987c1d3cd38303b8be7e117a07030031c000ff428f0700e40f00977b00000010000000011e00"
         "00620f00817901ff042c000000891e0c00a80e00020800000000803f000f000000e20f00860907004300000006e9100c00ee"
         "0f00020800000000803f000f000000e20f004d790000000000000000800300ea0f00"),
+    # (a compute program's raw shared memory near 2^32, which wrapped DivCeil to an array of length 0: the 20-minute run)
+    bytes.fromhex(
+        "fcffffffffffffff2846000000000021000000000000000000000000000000000000ef00d1000000000000000095cb006600"
+        "00000046005bf58c005db2ed15904bfd906c3f01b2aa88af1d3586d09e741edf56ee8d97ffffffffffffffffffffffffffff"
+        "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        "ffffffffffff4dffa4806031c000ff428f0700e40f004d790000000000000000800300ea0f00"),
 ]
 
 

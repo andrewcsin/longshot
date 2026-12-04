@@ -2326,8 +2326,10 @@ void mkwvk_close_asked(void) {
     // one mid-flight).
     const auto give_up_at = std::chrono::steady_clock::now() + std::chrono::seconds(5);   // (one patience budget for both locks)
     std::unique_lock pi(present_image_mu, std::try_to_lock);   // (vk_replay.cpp: every present, direct and frame generated, is under this)
-    for (int waited = 0; !pi.owns_lock() && waited < 5000; waited += 50) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    // Poll every 2 ms (matching dlss_nr_close/dlss_fg_close) instead of 50 ms so we catch the
+    // short unlocked gap between frames immediately rather than stalling shutdown by 50+ ms per miss.
+    while (!pi.owns_lock() && std::chrono::steady_clock::now() < give_up_at) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
         std::unique_lock attempt(present_image_mu, std::try_to_lock);
         if (attempt.owns_lock()) pi = std::move(attempt);
     }
@@ -2342,7 +2344,7 @@ void mkwvk_close_asked(void) {
     // checks above already do (the DLSS close waits for this same mutex the same way).
     std::unique_lock qk(dev.present_mu, std::defer_lock);
     while (!qk.try_lock() && std::chrono::steady_clock::now() < give_up_at) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
     if (!qk.owns_lock()) {
         logf("vk: the window is closing with the queue busy: the swapchain goes with the process, as it always did");

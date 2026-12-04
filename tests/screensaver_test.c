@@ -31,7 +31,7 @@ enum {
     VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12,
     SC_SCREENSAVE = 0xf140, SCF_ISSECURE = 1, SPI_GETSCREENSAVESECURE = 0x76,
     SC_CLOSE = 0xf060, SC_MONITORPOWER = 0xf170, SC_MAXIMIZE = 0xf030,
-    SWP_NOZORDER = 4, SWP_NOACTIVATE = 0x10, RID_INPUT = 0x10000003,
+    SWP_NOZORDER = 4, SWP_NOACTIVATE = 0x10, SW_HIDE = 0, RID_INPUT = 0x10000003,
     RIM_TYPEMOUSE = 0, MOUSE_MOVE_ABSOLUTE = 1
 };
 typedef struct { LONG left, top, right, bottom; } RECT;
@@ -106,6 +106,8 @@ static void rx_resize(unsigned width, unsigned height) { (void)width; (void)heig
 static BOOL ValidateRect(HWND w, const RECT *rect) { (void)w; (void)rect; unexpected(); return FALSE; }
 static void hos_restart_ask(void) { unexpected(); }         /* (host/hos_close.c: WM_APP + 9 and WM_CLOSE end the process) */
 static void hos_window_closed_exit(void) { unexpected(); }
+/* (host/display.c: WM_CLOSE hides the window immediately before shutdown drains; never runs here) */
+static BOOL ShowWindow(HWND w, int cmd) { (void)w; (void)cmd; unexpected(); return FALSE; }
 static void rx_close_asked(void) { unexpected(); }   /* (host/rx_backend.c: WM_CLOSE, not one of the checked messages) */
 void hos_vk_note_key_press(unsigned key) { (void)key; }   /* (host/rx_backend.c: the menu notes key presses; nothing here) */
 void hos_keyboard_note_dropped(void) {}   /* (nn_hid.c: Auto's once-a-run note; no policy here) */

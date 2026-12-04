@@ -35,6 +35,9 @@ struct Inner {
     /// The Compact menu setting, which the compact key or button flips, and its asks acted on.
     compact: bool,
     compacts: u32,
+    /// The Menu themes there are (the built-in three, then the tested mod's), and its asks for Modern dark back.
+    themes: i32,
+    theme_resets: u32,
     /// Each mod's batches kept (by its id): how many, and the last one's changes as `Change::summary` gives them.
     batches: std::collections::HashMap<String, (u64, J)>,
     /// Each World root's place as the main thread last told it (none: not shown), by its mod's serial and its id.
@@ -52,6 +55,8 @@ impl Default for Inner {
             host: None,
             compact: false,
             compacts: 0,
+            themes: 3,
+            theme_resets: 0,
             batches: std::collections::HashMap::new(),
             worlds: std::collections::HashMap::new(),
         }
@@ -136,6 +141,12 @@ impl FakeUi {
                 g.compact = !g.compact;
             }
             g.compacts = asks;
+            // (the way back from a mod's theme: Modern dark, as the game sets the Menu theme)
+            let resets = g.core.output().theme_resets;
+            if resets != g.theme_resets {
+                g.theme_resets = resets;
+                g.core.apply(Msg::Theme(0));
+            }
             let compact = g.compact;
             if let Some(h) = g.host.as_mut().filter(|h| h.surface == 1) {
                 *h = menu_host(&h.mod_id, g.size, compact);
@@ -251,8 +262,36 @@ impl FakeUi {
                 Ok(J::Null)
             }
             "key" => {
-                let vk = a.as_u64().and_then(|v| u16::try_from(v).ok()).ok_or("game.ui.key(vk): a virtual-key code")?;
-                self.tick(&Input { keys: vec![vk], ..Input::default() });
+                // (a code, or { vk, ctrl } with Ctrl held)
+                let (vk, flags) = match a {
+                    J::Object(o) => (o.get("vk"), if o.get("ctrl") == Some(&J::Bool(true)) { flag::CTRL } else { 0 }),
+                    v => (Some(v), 0),
+                };
+                let vk = vk
+                    .and_then(J::as_u64)
+                    .and_then(|v| u16::try_from(v).ok())
+                    .ok_or("game.ui.key(vk): a virtual-key code")?;
+                self.tick(&Input { keys: vec![vk], flags, ..Input::default() });
+                Ok(J::Null)
+            }
+            // (the player presses on one node, drags to another's middle and lets go: { target, onto })
+            // (the player moves the item a node is in to another place of its list, drawn or not: { target, to })
+            "reorder" => {
+                let key = self.target(&a["target"])?;
+                let to = a["to"].as_u64().and_then(|v| usize::try_from(v).ok());
+                let to = to.ok_or("game.ui.reorder(target, to): a place, from 0")?;
+                if !with(|g| g.core.reorder_now(key, to)) {
+                    return Err("game.ui.reorder: not in a list that can be put in order, or no such place".into());
+                }
+                self.tick(&Input::default());
+                Ok(J::Null)
+            }
+            "drag" => {
+                let at = |t: &J| {
+                    let key = self.target(t)?;
+                    with(|g| g.core.middle_of(key)).ok_or_else(|| "game.ui.drag: it is not drawn".to_string())
+                };
+                self.drag(at(&a["target"])?, at(&a["onto"])?);
                 Ok(J::Null)
             }
             // (a control given a value by the player at once: { target, value })
@@ -436,6 +475,17 @@ impl FakeUi {
                 let (n, last) = with(|g| g.batches.get(id).cloned()).unwrap_or((0, J::Null));
                 Ok(json!({ "count": n, "last": last }))
             }
+            "theme" => {
+                // (the player's Menu theme: 0 Modern dark, 1 Classic, 2 Modern blue, then the tested mod's own in its
+                // manifest's order; drawn so from the next present)
+                let all = with(|g| g.themes);
+                let n = a.as_i64().and_then(|n| i32::try_from(n).ok()).filter(|n| (0..all).contains(n));
+                let n = n.ok_or(
+                    "game.ui.theme(n): 0 Modern dark, 1 Classic, 2 Modern blue, then 3 on the mod's own themes",
+                )?;
+                with(|g| g.core.apply(Msg::Theme(n)));
+                Ok(J::Null)
+            }
             "snapshot" => {
                 let png = with(|g| g.picture.as_ref().map(Picture::png).unwrap_or_default());
                 // (its bytes, which fake.js makes a Uint8Array: what the guide and the tests read)
@@ -495,6 +545,22 @@ impl FakeUi {
         let text = a.as_str().ok_or("game.ui: a target is a node id or a text shown")?;
         with(|g| g.core.find(text)).ok_or_else(|| format!("game.ui: no text \"{text}\" is shown"))
     }
+}
+
+/// The tested mod's Menu themes (its manifest's `themes`, read from its folder `root`) after the built-in three, as the
+/// loader publishes them: a file that is no theme is left out (`mod check` says why).
+pub fn themes(root: &std::path::Path, files: &[String]) {
+    let added = files.iter().filter_map(|rel| {
+        let name = rel.rsplit('/').next()?.strip_suffix(game_ui::theme::SUFFIX)?;
+        let text = std::fs::read_to_string(root.join(rel)).ok()?;
+        let theme = game_ui::theme::parse(&text).ok()?.theme;
+        (!game_ui::theme::BUILTIN_IDS.contains(&name)).then_some(theme)
+    });
+    let all: Vec<_> = game_ui::theme::Theme::built_in().into_iter().chain(added).collect();
+    with(|g| {
+        g.themes = i32::try_from(all.len()).unwrap_or(3);
+        g.core.apply(Msg::Themes(all.into()));
+    });
 }
 
 /// The fake game's UI for a session: the last session's let go.

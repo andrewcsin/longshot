@@ -142,7 +142,7 @@ pub struct TabSnapshot {
     /// The mods on whose code waits for a build ([`super::Loader::rebuild_needed`]): a restart to apply the changes
     /// goes through the builder.
     pub rebuild: Vec<String>,
-    /// `profile.json` is not a list (every mod is on until the tab changes something).
+    /// `profile.json` is not a list (no switch of it is read).
     pub list_bad: bool,
     /// The last change could not be written (it is kept for the next write).
     pub unsaved: bool,
@@ -171,6 +171,13 @@ pub enum Edit {
         id: String,
         /// Up (else down).
         up: bool,
+    },
+    /// A row moved to another's place, the rows between moved one toward where it was.
+    MoveTo {
+        /// The row.
+        id: String,
+        /// The row whose place it takes.
+        to: String,
     },
     /// A setting's value set (`None`: its default again).
     Setting {
@@ -386,7 +393,7 @@ pub(super) fn row_of(l: &Loader, i: usize, services: Option<&Services>) -> TabRo
     } else {
         String::new()
     };
-    let exefs_waits = r.enabled && r.exefs.as_ref().is_some_and(|e| e.waiting > 0);
+    let exefs_waits = r.enabled && !r.asks && r.exefs.as_ref().is_some_and(|e| e.waiting > 0);
     TabRow {
         id: r.id.clone(),
         detail,

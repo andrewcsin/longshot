@@ -15,11 +15,13 @@
 //! - [`child`]: the programs a build starts, tied to it so none outlives it;
 //! - [`curl`]: the system's curl, its options and where it is found.
 
+pub mod addons;
 pub mod channel;
 pub mod child;
 pub mod control;
 pub mod crash_block;
 pub mod curl;
+pub mod cursor_clip;
 pub mod deck_imu;
 pub mod driver_caches;
 pub mod env_line;
@@ -40,6 +42,7 @@ pub mod lock;
 pub mod memory;
 pub mod message_box;
 pub mod pads;
+pub mod portable;
 #[cfg(target_os = "linux")]
 pub mod private_folders;
 pub mod report;

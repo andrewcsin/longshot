@@ -1137,6 +1137,7 @@ fn links(
                 format!("@{}", rsp.display()),
             ]);
             cmd.extend(linux_file_wraps());
+            cmd.extend(linux_file_exports());
             cmd.extend(rust_link.iter().cloned());
             cmd.extend(import_files.iter().cloned());
             if s.tracy {
@@ -1224,7 +1225,6 @@ fn links(
             if let Some(sdl) = s.sdl2.as_ref().filter(|p| p.exists()) {
                 std::fs::copy(sdl, l.out.join("libSDL2-2.0.so.0")).at(sdl)?; // (tools.lock's sdl)
             }
-            beside(&o.root.join("third_party/renhdrum/renhdrum.so"), &l.out.join("renhdrum.so"))?;
         } else {
             // (a shared FFmpeg's DLLs beside it; the static one needs none)
             if let Some(bin) = p.ffmpeg_windows.as_ref().map(|f| f.join("bin")).filter(|b| b.is_dir()) {
@@ -1242,7 +1242,6 @@ fn links(
             for f in ["SDL2.dll", "SDL3.dll"] {
                 beside(&sdl.join(f), &l.out.join(f))?;
             }
-            beside(&o.root.join("third_party/renhdrum/renhdrum.dll"), &l.out.join("renhdrum.dll"))?;
         }
         game = Some(exe);
     }
@@ -1289,6 +1288,14 @@ pub const LINUX_FILE_WRAPS: [&str; 30] = [
     "__openat_2",
     "__openat64_2",
 ];
+
+/// [`LINUX_FILE_WRAPS`] exported by the executable under their plain names (host/hos_file_linux.c's
+/// hos_file_foreign): the executable is first in every library's lookup, so the other libraries' file calls (Mesa's,
+/// the Vulkan loader's, a Vulkan layer's) reach the same file layer as the game's own.
+#[must_use]
+pub fn linux_file_exports() -> Vec<String> {
+    LINUX_FILE_WRAPS.iter().map(|n| format!("-Wl,--export-dynamic-symbol={n}")).collect()
+}
 
 /// [`LINUX_FILE_WRAPS`] as the link's arguments.
 #[must_use]

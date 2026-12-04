@@ -71,7 +71,7 @@ One JSON object, UTF-8 (a byte order mark before it is read and not written):
 | `name` | The profile's name, as the launcher shows it |
 | `color` | Its colour, `"#rrggbb"` |
 | `version` | The Longshot version it plays (the launcher's name for it); none, the launcher's default |
-| `start_slot` | The save it starts on: a slot folder's name, `"slot_00"` to `"slot_99"` (its number alone, `"2"` or `2`, is read too). The builder hands it to the game as `HOS_START_SLOT` ([below](#playing-a-profile-longshot_profile)) |
+| `start_slot` | The save it starts on when Skip title screen is on (off, the default: the title screen, and this picks nothing): a slot folder's name, `"slot_00"` to `"slot_99"` (its number alone, `"2"` or `2`, is read too). The builder hands it to the game as `HOS_START_SLOT` ([below](#playing-a-profile-longshot_profile)) |
 | `last_played` | When it last played, ISO 8601 |
 | `copy_of` | The profile it was copied from |
 | `game` | The game copy its builds are made from: a `.nup`, or a dump folder (its `romfs` and `exefs`). A relative path is the profile folder's |
@@ -98,7 +98,7 @@ the profile. The game takes from it, and from nowhere else:
 | The saves | `<folder>/saves/`, made with its `save/` and `save-work/` (`host/save_dir.h`, `host/nn_fs.c`) |
 | The settings | `<folder>/settings/settings.toml` (chosen by the builder, `build_core::settings_folder`, and said in the game's `hello`: `host/options_path.c`, [The settings file](#the-settings-file)), in a folder of its own, which the confined game only reads: the builder writes the file whole for it (`settings_write`, beside itself, then moved over) and makes the moves and the copy below before the start (`build_core::settings_folder`); an older Longshot's `settings.ini` (in `settings/`, or at the profile's top, which is moved in first) is read once into it, and a game folder's `longshot_options.ini` from before is copied in as `settings/settings.ini` once when the profile has no settings (a file with only `game_language=` is none: that line is kept in the copy) |
 | The game's language | the settings' `game_language=<code>` (the builder's `--language` codes, any case; in `settings.toml` under `["system/interface"]`, `game/crates/longshot-game/src/options_store.rs` `Codec::Language`): the player's choice, which the Insert menu's Game language row and the launcher's both write; a build puts the profile's `language` there only when it has none (`settings.toml`, else the older file the game reads into it: build-driver `folder::settings_path`), so an update or a rebuild never writes over a choice. `host/nn_applet.c` reads it; `HOS_LANGUAGE` over it. No `language.txt`: one a build from before left in the game folder is removed by the next build once its language is in the settings, and read (by the host and the menu) only while the settings hold none. The log says which: `oe: language zh-Hans (game_language in the settings)` |
-| The start slot | `profile.json`'s `start_slot`, which the builder hands to the game as `HOS_START_SLOT=<0-99>` in the environment it starts it with (`build_core::game_env`, by `launcher_profile`'s `Profile::start_slot`). A `HOS_START_SLOT` the environment or `longshot_env.txt` brought is taken away. A value that is no slot, or a file it can't read, is a log line and no slot |
+| The start slot | `profile.json`'s `start_slot`, which the builder hands to the game as `HOS_START_SLOT=<0-99>` in the environment it starts it with (`build_core::game_env`, by `launcher_profile`'s `Profile::start_slot`). A `HOS_START_SLOT` the environment or `longshot_env.txt` brought is taken away. A value that is no slot, or a file it can't read, is a log line and no slot. The game uses the slot only with Skip title screen on |
 
 No switch and no command line names another place for these three: a run is started with a profile, the way it
 plays. A developer's or a test's run plays a throwaway profile of its own, made per run (`scripts/longshot_bridge.py`
@@ -106,8 +106,8 @@ plays. A developer's or a test's run plays a throwaway profile of its own, made 
 `--user <folder>` moves only the user folder (the recordings, the mouse's sensitivity, the game's cache storage),
 never the profile's saves or settings. A game started with no profile at all (a developer's game folder) keeps its
 saves in the user folder and its settings in the game folder's `settings/` (a folder of its own, as a profile's). The start's log says what it took: `fs: the
-saves are kept in <folder> (LONGSHOT_PROFILE)` and a `profile:` line for the start slot. The Mod API's Skip title mod
-presses through the title to the slot.
+saves are kept in <folder> (LONGSHOT_PROFILE)` and a `profile:` line for the start slot. With Skip title screen on, the Mod
+API's Skip title mod starts in the slot, past the title screen.
 
 The switch comes from the real environment: `longshot_env.txt` cannot set it (it names a folder). (Not
 `HOS_PROFILE`: `HOS_PROFILE=1` is the [profiling mode](profiling.md).) The game says it plays profiles and keeps
@@ -137,10 +137,22 @@ in the list wins a file two mods have. Each entry is one of two kinds (`api::loa
 
 An entry without `"on"` is on. Keys the game does not know (`"granted"` is the loader's own) and entries of mods that
 are not there are kept as written, in their places. A `"mods"` that is not an array of objects with one string `"id"`
-and at most one `true`/`false` `"on"` is not read: the game plays every mod on, says so in its log, and leaves the file
-as it is (it never puts the file aside). The confined game cannot make a file in the folder, so its Mods tab writes
+and at most one `true`/`false` `"on"` is not read: the game reads no switch from it (mods in the emulators' layout on,
+manifest mods off), says so in its log, and leaves the file as it is (it never puts the file aside). The confined game cannot make a file in the folder, so its Mods tab writes
 `profile.json` in place. No new profile has a `"cheats"`: the cheats' switches are the cheats mod's own storage (a
 list's older `"cheats"` is taken from there once, and left in the file).
+
+**A mod copied into `mods/` starts off.** The builder writes the mods of `mods/` the list does not name into it
+(`modtool::record_mods`): before each build or play, before `mod enable`, `disable` and `order` (never `installed`, which writes nothing), and
+before it takes the game's `set_mods`, which changes only entries the list has. The first time, it adds the key
+`"mods_recorded": 1`, and each mod keeps what it did until then (the emulators' layout on, a manifest mod off): nothing
+in a profile says for sure whether it was played. From then on a mod it finds is written off, and the game treats one
+not yet written the same. Each
+entry written down off has `"copied": true`, which a change of its switch takes out. To the tools a `"copied"` mod is
+not installed: `mod install`, `add` and `import` of its id switch it on, and `add` needs no `--replace`; an import of a
+folder of `mods/` the player switched off stays off. An entry stays when its folder goes, so a mod later put there under
+the same id has the old switch. Every writer of `profile.json` keeps both keys. A safe start
+and the game's test mode write nothing here, nor does `longshot-builder game`.
 
 `trust.json` beside `profile.json` is the profile's trust file, and the only one: the code the player accepted and the
 unsafe permissions granted, each entry bound to the copy of the mod it was given to by its `"from"` (a store mod's source
@@ -218,7 +230,7 @@ memory_budget = 3
 `--set <mod id>:<key>=<value>` and `--settings <file.toml>` (a file of this form), then `LONGSHOT_SET` (the same
 entries, `,` between them; `longshot-builder play --set` sets it), then this file, then the Quality preset's rows, then
 the defaults. The run's layers are never written, and their rows show locked, "Set by the command line"; the host and
-the renderer read the settings from the game (`game_options_value`), never from the file.
+the renderer read the settings from the game (`game_settings`, `game_setting_line`), never from the file.
 
 ## Launcher-managed installations
 

@@ -1,7 +1,7 @@
 # Upscalers and frame generation
 
 The game draws its 3D scene smaller than the output and upscales it with its own network. Longshot can replace that one
-dispatch with a temporal upscaler (DLSS, FSR 3.1, FSR 4, XeSS), with a plain stretch (Off), or leave the network to run.
+dispatch with a temporal upscaler (DLSS, FSR 3.1, FSR 4, XeSS, Snapdragon GSR 2), with a plain stretch (Off), or leave the network to run.
 Separately, frame generation makes frames between the game's at the present. This page covers what each part is given and
 the rules it keeps. Player settings are in [Settings](../../user/graphics-and-controls.md). How frame generation's sets
 are paced and presented is in [architecture](architecture.md#frame-generations-presents).
@@ -18,6 +18,7 @@ so new engines are added at the end.
 | 3 | AMD FSR 3.1 | [`vk_fsr3.cpp`](../../../gpu/vk/vk_fsr3.cpp) | Nothing extra. AMD's shaders are compiled into every build (the `gen-shaders` crate) |
 | 4, 5 | AMD FSR 4, its native AA | [`vk_fsr4.cpp`](../../../gpu/vk/vk_fsr4.cpp) | A build with `--upscaler fsr4` and AMD's FSR 4 library on the player's PC |
 | 6 | Off | `temporal_off` in [`vk_temporal.cpp`](../../../gpu/vk/vk_temporal.cpp) | Nothing. The network is skipped and its input is stretched with a linear filter |
+| 9 | Snapdragon GSR 2 | [`vk_sgsr2.cpp`](../../../gpu/vk/vk_sgsr2.cpp) | Push descriptors. Built into every build |
 | 7, 8 | Intel XeSS, its Native AA | [`vk_xess.cpp`](../../../gpu/vk/vk_xess.cpp) | Windows, and Intel's `libxess.dll` beside the game |
 
 No vendor library ships with Longshot. Each engine reports why it cannot run (`dlss_why`, `fsr4_why`, `xess_why`), and
@@ -35,10 +36,33 @@ is left rolled on every configuration. They are built into a pipeline cache of t
 (`own_cache` in `vk_fsr4.cpp`), apart from the translator's, whose files a new translator drops: an update keeps it.
 `RX_VK_PCACHE_LOAD=0` neither reads nor saves it.
 
-DLSS, FSR 4, XeSS and FSR 3.1 are engines of one **temporal chain** (`vk_temporal.h`). The chain finds the scene, makes
+DLSS, FSR 4, XeSS, FSR 3.1 and GSR 2 are engines of one **temporal chain** (`vk_temporal.h`). The chain finds the scene, makes
 the inputs, keeps the history and writes the result into the network's output. An engine only turns the inputs into a
 picture (`TemporalEngine`: `start`, `prepare`, `evaluate`, `release`, `memory`, `hdr`). With `RX_VK_FSR3_CHAIN=0`, FSR 3.1
 instead runs on its own inputs (`vk_fsr3_inputs.cpp`), which carry the camera's motion only.
+
+### Snapdragon GSR 2
+
+Qualcomm's 3-pass compute variant, a much smaller upscaler than FSR 3.1. Its passes are
+[`shaders/sgsr2_*.comp`](../../../gpu/vk/shaders), adapted from
+[SnapdragonStudios/snapdragon-gsr](https://github.com/SnapdragonStudios/snapdragon-gsr) at `d926f074bcb9`
+(BSD-3-Clause, [`sgsr2.LICENSE`](../../../gpu/vk/shaders/sgsr2.LICENSE)); each file's head says what changed.
+
+- Convert takes the chain's motion (the skinned draws' in it) in place of encoded velocities or a reprojection, at the
+  nearest of each 3x3 pixels.
+- Qualcomm's convert pass finds transparent things by comparing the colour with an opaque-only one (its alpha mask,
+  350 x the largest channel's difference of the two tone mapped). The game hands over no opaque colour. With
+  `RX_VK_REACTIVE=1` the renderer's [reactive mask](../../../gpu/vk/vk_reactive.h) gives that difference; it is off by
+  default because in Link's house it covered the whole picture. Without it the alpha mask is 0, so particles, glows and
+  water can ghost.
+- The depth is the chain's reversed one (`fsr_depth`), kept reversed in the 16-bit float image for its precision.
+- The inputs are exactly the render size. A change of the render size alone (the dynamic resolution) makes its
+  render-size images again and keeps the picture's history; a change of the output size starts a new history.
+- With Native HDR and PsychoV35 it takes the RGBA16F scene as linear light, as the other engines do
+  ([below](#native-hdr-and-psychov35)); its own tone map, `c / (1 + max)`, takes any range.
+- Its Render resolution steps are FSR 3.1's, 100 % being its native anti-aliasing. The picture is not sharpened by the
+  passes: the Sharpness row sharpens it at the present, as every upscaler's.
+- The texture LOD bias is FSR 3.1's.
 
 ## Vendor files
 
@@ -94,7 +118,7 @@ is this frame's scene). It checks the scene's camera, depth, formats and size, t
 | `reset` | No usable history (see below) |
 
 Inputs are allocated at the size the engine asks for (`in_w` × `in_h`), with the frame's part at the top left.
-`RX_VK_REACTIVE=1` also builds a reactive mask for DLSS and FSR 3.1 from blended draws (`vk_reactive.cpp`).
+`RX_VK_REACTIVE=1` also builds a reactive mask for DLSS, FSR 3.1 and GSR 2 from blended draws (`vk_reactive.cpp`).
 
 ### DLSS feature size
 
@@ -102,6 +126,11 @@ The DLSS feature is created at the quality mode's **recommended** size from `NGX
 minimum and maximum size the input images and decide whether the existing feature can be reused. Each evaluation still
 receives the frame's actual render size. Creating at the maximum makes models L and M cost more even when the render size
 is smaller. DLAA creates at the output size. A render size that no mode takes is refused and logged once per size.
+
+Quality's range holds Balanced's and Performance's sizes, so a fixed Render resolution asks for its own mode first
+(`mode_wanted` in [`dlss_checks.h`](../../../gpu/vk/dlss_checks.h): 33% Ultra Performance, 50% Performance, 58% Balanced,
+67% and up Quality). A change to another mode makes the feature again once the row has held it for 30 frames. At Auto
+(dynamic resolution) the feature is kept while its range holds the size.
 
 ### DLSS models
 
@@ -150,8 +179,14 @@ log says `INT8 Lite stands in`. `RX_VK_FSR4_STANDIN=0` leaves FSR 4 off there, a
 NGX starts on demand: when the menu asks whether DLSS can run (`dlss_probe`), at the first DLSS evaluation, or at
 DLSS frame generation's first set. A log from the title screen may have no NGX lines yet.
 
-`RX_VK_DLSS_LOG=1` sends NGX's own lines into `longshot_log.txt` as `ngx:` (instead of NGX's log files in the game
-folder's `ngx`). Two kinds look like errors and are not:
+NGX's own lines always come to the game, never to NGX's log files (the game folder's `ngx` is read only in the sandbox).
+Without a switch the last 64 are kept and written to `longshot_log.txt` only when NGX fails to start, under
+`vk: NVIDIA DLSS: <why>: NGX's last N lines:`, so a player's first log already says why. The same goes for the question
+asked when the device is made, which device extensions DLSS frame generation needs (`dlss_fg_device_extensions`): it comes
+before the start-up screen, so it is the one NGX answer a launcher's log holds, and its 0xbad00001 is either a GPU frame
+generation does not run on (an RTX 30 or older) or NGX not learning the GPU's architecture ("unsupported hw detected").
+NGX may not say its lines that early; none under the line is no answer. `RX_VK_DLSS_LOG=1` sends every
+line in as it comes, as `ngx:`. Two kinds look like errors and are not:
 
 - `failed to load NGXCore: 126`, twice: NGX looking for `_nvngx.dll` and `nvngx.dll` beside the game, which are not there
   on purpose, before it loads the driver's.
@@ -167,7 +202,7 @@ it draws, and `vk: over the driver's video-memory allowance` says when the game 
 
 While the scene buffer is RGBA16F (a mod asks for it with Native HDR: the hdr system mod with its PsychoV35 tone mapper;
 `vk_menu.h scene_rgba16f`, the host's answer), the network's input and output are RGBA16F instead of packed B10G11R11.
-DLSS/DLAA, FSR 4 and its native AA, XeSS and its Native AA, and FSR 3.1 on the chain take that scene
+DLSS/DLAA, FSR 4 and its native AA, XeSS and its Native AA, FSR 3.1 on the chain and GSR 2 take that scene
 (`takes_rgba16f_scene`), and so does FSR 3.1 interpolation's admission. (`RX_VK_PSYCHOV35_DLSS` is gone: the route is
 the scene's format, nothing else.)
 
@@ -181,6 +216,23 @@ the scene's format, nothing else.)
 
 The RGBA16F output shader header is generated:
 `python -I -B tests/test_rgba16f_scene_dlss.py --write --glslang glslang --cxx clang++`.
+
+## Sharpness
+
+The Sharpness row (`vk_sharpen.cpp`, `shaders/sharpen.comp`) is AMD's RCAS over the gameplay upscale's output, whichever
+upscaler wrote it: after the mods' world layer and before their screen effects, ReShade, the HUD and frame generation's
+HUD-less copy. FSR's own sharpening stays off, so the scene is sharpened once. At 0 nothing runs.
+
+- The picture is linear, and RCAS wants 0 to 1 in even steps to the eye: it is square-root encoded with 1 at the paper white,
+  or, past it in Native HDR, at the brightest light around the pixel. HDR under the paper white is sharpened as SDR is, and
+  no light is made brighter than the brightest beside it.
+- The packed picture (B10G11R11) has few bits: what is written is put on its nearest step, so what did not change stays.
+- The scene's depth lowers it: nothing on the sky (the depth's far end, where nothing was drawn), less from 30 m to 200 m,
+  less on an outline against something far behind. The depth's jitter is taken out, and each rule is by five of its texels.
+  A frame with no scene depth, or a picture upscaled from another size, is sharpened evenly; `RX_VK_SHARPEN_DEPTH=0` always.
+- The RGBA16F scene (PsychoV35) with the game's own upscaler is sharpened too, though nothing else here takes that picture:
+  its camera is kept for the Sharpness row alone (`temporal_sharpen_pair`).
+- `vk: sharpness:` in the log says what it runs at; `m sharpen` is its span in `RX_VK_PASS_TIMING`.
 
 ## Temporal history
 
@@ -235,7 +287,7 @@ drawing from another share adds to the samplers the game biases below 0 (`upscal
 
 | Upscaler | Added bias |
 |---|---|
-| DLSS, DLAA, FSR 3.1, FSR 4, FSR 4 Native AA | `log2(share / 0.75) + offset`, offset -1: NVIDIA's DLSS guide and AMD's FSR 3.1 / FSR 4 specification, the output's detail and one mip step finer, resolved over frames (Quality -1.17, Performance -1.58, Native AA / 100% -0.58, Auto -1) |
+| DLSS, DLAA, FSR 3.1, FSR 4, FSR 4 Native AA, GSR 2 | `log2(share / 0.75) + offset`, offset -1: NVIDIA's DLSS guide and AMD's FSR 3.1 / FSR 4 specification, the output's detail and one mip step finer, resolved over frames (Quality -1.17, Performance -1.58, Native AA / 100% -0.58, Auto -1) |
 | XeSS | `log2(share / 0.75)` below 75%; 0 at Auto and above |
 | The game's own, Off, XeSS Native AA | 0 |
 
@@ -399,9 +451,17 @@ without Streamline's pacing: a choice, to extend `kStreamlineUpscalers` if one o
 on an NVIDIA GPU, Streamline gave up, and its DLSS-G plugin still presented every frame through a swapchain of
 its own: the present call took 0.9 ms instead of 0.09, and the frames reached the screen less evenly and about 3 ms later. `RX_VK_DLSSG=0`,
 `RX_VK_DLSS=0`, `RX_VK_DLSS_FG=0`, `RX_VK_FRAMEGEN=0` and `--prepare-shaders` each keep it off. Then, in order:
-Streamline's files beside `longshot-game.exe`, an NVIDIA adapter (DXGI), NVIDIA's signature on `sl.interposer.dll`, `slInit`, and `slIsFeatureSupported` for DLSS-G. Any no leaves the run exactly as a build
-without Streamline. When it started, `sl.interposer.dll`'s `vkGetInstanceProcAddr` is the renderer's loader for the
-whole run.
+Streamline's files beside `longshot-game.exe`, an NVIDIA adapter (DXGI), NVIDIA's signature on `sl.interposer.dll`, that its plugins can resolve their own folder and NVIDIA's models folder
+(`folder_resolves`), `slInit`, and `slIsFeatureSupported` for DLSS-G. Any no leaves the run exactly as a build
+without Streamline.
+
+The folders: each plugin calls `std::filesystem::weakly_canonical` on both as it loads. Where Windows refuses that to the
+sandboxed game (seen on one PC, an RTX 4060), the plugin is left half loaded and the game faults. So the same calls
+(`CreateFile2`, `GetFinalPathNameByHandleW`) are made first, of a folder that is not there on its parents too, as the
+library does, and the log names the one refused:
+`vk: Streamline: cannot be opened (CreateFile2, error N): <folder>` or `has no final path (GetFinalPathNameByHandleW,
+error N; its NT form: N): <folder>`, then `not started`. Which call that PC refuses is not known yet. When it started,
+`sl.interposer.dll`'s `vkGetInstanceProcAddr` is the renderer's loader for the whole run.
 
 | State | `dlssg_loaded()` | `dlssg_active()` | What runs |
 |---|---|---|---|
@@ -556,6 +616,9 @@ The times come from Longshot's own Vulkan layer ([`vk_dlssg_layer.cpp`](../../..
 interposer passes the game's instance layers to the loader, so a layer the game names sits between the plugin and the
 driver and sees the plugin's presents, which the game does not. The layer is `longshot_vk.dll` itself: its manifest is
 written at the start in `longshot_vk_layer` beside the DLL and its folder given to the loader in `VK_ADD_LAYER_PATH`.
+The confined game writes nothing there: the builder writes the manifest before the start (`gather.rs` `prepare_layer`),
+and the game uses it only when it names the game's own `longshot_vk.dll` (`dlssg_rules.h` `layer_manifest_names`). It is
+never in a folder the game may write: a manifest names a DLL to load, and a mod could leave one for a later start.
 
 **The layer's rule: it reads and passes on.** It asks for each present's times (`VK_EXT_present_timing`, a
 `VkPresentTimingsInfoEXT` put ahead of the present's own chain) and never delays, reorders or removes a present, nor
@@ -563,8 +626,8 @@ changes a structure the plugin hands the driver. Only the game's own presents ar
 
 Pitfalls:
 
-- The layer is named only while Streamline is active. When the loader does not list it, the manifest cannot be written
-  (a read-only game folder) or the instance fails with it, the game starts without it: no reader, no toggle, the hold
+- The layer is named only while Streamline is active. When the loader does not list it, there is no manifest (a game
+  folder the builder could not write either) or the instance fails with it, the game starts without it: no reader, no toggle, the hold
   and the grid as they are. The same on a driver without `VK_EXT_present_timing`, `VK_KHR_present_id2` or calibrated
   timestamps (`dlssg_layer_device_extensions`).
 - The toggle and the reader's bands are for 2x at 60 fps. At 3x and 4x (RTX 50) and at other frame rates the toggle

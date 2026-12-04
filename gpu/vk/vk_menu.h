@@ -42,6 +42,8 @@ struct Options {
                           // RX_VK_DLSS_PRESET over it
     int fsr4_model = 0;   // (longshot) AMD FSR 4's network: 0 Auto (AMD's own pick for this GPU), 1 Lite (the faster INT8
                           // network; upscaler_rows.h FSR4_MODEL_LITE; vk_fsr4.cpp). A run's LONGSHOT_SET over it
+    int skip_upscaler_wait = 1;   // (longshot) Skip Upscaler Wait: 1 the frame limiter waits for the frame before up to its
+                                  // upscale (vk_replay.cpp skip_tail_on). Saved as skip_upscaler_wait
     int dlss_pre_bloom = 0;   // (longshot) DLAA before the bloom: 0 off (DLAA after the game's bloom and tone map), 1 on
                               // (vk_temporal.cpp pre_bloom_wanted; DLAA only). Saved as dlss_pre_bloom
     int anisotropy = 4;   // (longshot) Anisotropic filtering: 0 the game's own (1x or 2x), 1 2x, 2 4x, 3 8x, 4 16x (the
@@ -53,10 +55,6 @@ struct Options {
                           // 16:9 and the monitor's is output_res's own (outputs_sync, save)
     int fullscreen = 0;   // borderless, at the monitor's size: F11 is the same setting
     int gpu_device = 0;   // graphics card index: 0 Auto, 1..N device 0..N-1 (gpu/vk/vk_main.cpp; RX_VK_DEVICE)
-    int sprint_toggle = 1; // the Controls page's Toggle for Sprint (toggle_sprint=, HOS_OPT_SPRINT_TOGGLE): 1, the default, a
-                           // press turns it on and the next or Link's state off; 0: Sprint while its key or button is held
-    int hold_toggle = 0;  // enabled Switch buttons (1 << HOS_SW_*); persisted as toggle_<button>, not one mask entry
-    int pad_layout = 0;   // 0 Nintendo (default), 1 Xbox / PC, 2 Swap Face Buttons, 3 Switch 2 Pro (every button the pad's own), 4 Custom
     int prompts = 0;      // the button icons: 0 Auto (the controller), 1 Switch, 2 Xbox, 3 PS4, 4 PS5, 5 Steam Deck (host/prompts.c)
     int preset = 0;       // quality preset: 0 Custom, 1 Minimum (4GB), 2 Low (6GB), 3 Balanced (8GB), 4 High (12GB), 5 Ultra (16GB+),
                           // 6 Auto (this PC), kAutoPreset (its tier: budget)
@@ -65,7 +63,7 @@ struct Options {
                           // 0: none, and Custom goes by Auto (this PC)'s tier (menu_memory_tier). No preset or row sets the
                           // VRAM budgets: one rule by the card (texture_budget.h, mirror_budget.h)
     int mic = 1;          // (longshot) the ocarina's microphone: 0 Off, 1 the system's default, 2.. a device as host->mic_name lists it (host/nn_audio_in.c)
-    int reshade = 0;      // (longshot) the ReShade preset: 0 Off, 1 Warm, 2 Cool, 3 User (its file in reshade/selected.txt), 4.. the others (reshade/fx_builtin.h)
+    int reshade = 0;      // (longshot) the ReShade preset: 0 Off, 1 User (its file in reshade/selected.txt), 2.. those installed now (reshade/fx_packs.h)
 };
 extern Options opts;
 // ---- the game side (game/game.h, reached through MkwVkHost's version 49 table: vk_menu.cpp) ----
@@ -93,7 +91,7 @@ int menu_antilag();
 /// (longshot) The Threaded rendering row as this run resolved it, once, at the start (threaded_rendering.h's rule: On, or what
 /// Auto picks for this PC), in its two halves: menu_render_thread, the render thread (On; Auto from 4 cores when buffer pools
 /// are mirrored), and menu_recorder_thread, the recorder thread (On; Auto from 4 cores with mirrors, or alone with serial
-/// replay at 6 or more cores when only buffer-pool mirrors are absent). What the row says,
+/// replay at 4 or more cores when only buffer-pool mirrors are absent). What the row says,
 /// not the environment's switches: RX_VK_ASYNC and RX_VK_RECORDER, when set, are read over it by their own readers
 /// (vk_replay.cpp render_thread_mode, vk_recorder.h mode_from_env). A change of the row applies at the next start. Any thread
 bool menu_render_thread();
@@ -125,6 +123,7 @@ int menu_framegen_target();   // (the Visual FPS target: the game's frame_genera
 /// 240, 0 Uncapped. Frame generation's Auto by DLSS FG reads it (vk_framegen.cpp), and the performance summary. Any thread
 int menu_fps_cap();
 bool resolution_auto();       // (the game's dynamic resolution: Resolution Auto)
+bool menu_render_resolution_auto();   // (the selected Auto row, before host DRS; any thread)
 int resolution_scale();       // (the fixed path's scale in 1/10000: the Resolution row's, as a twelfth of the output)
 bool effective_resolution_auto();   // (runtime resolution Auto after host DRS)
 int effective_resolution_scale();   // (runtime scale in 1/10000 after host DRS, RX_VK_DRS=0 restores resolution_scale())
@@ -170,8 +169,9 @@ int menu_frame_stats(LsFrameStats* out, int detail);
 /// (MkwVkRenderer.frame_samples, version 87) The frames presented after since_ns (the host's clock), oldest first, the last
 /// 4 s at most, on the host's clock: their count, out filled up to cap (the newest)
 int menu_frame_samples(LsStatsColumn* out, int cap, int64_t since_ns);
-/// The Insert menu's unit for a window h pixels high (pixels per point, at the Menu size) and the edge it keeps clear
-void menu_unit_now(uint32_t h, float* unit, float* safe);
+/// The Insert menu's unit for a window h pixels high (pixels per point, at the Menu size), the edge it keeps clear, and
+/// the Menu size's share of Medium (1 at Medium)
+void menu_unit_now(uint32_t h, float* unit, float* safe, float* share);
 /// The start-up screen's fade to black as it ends: 0 none, 1 black (vk_main.cpp prepare_with_screen)
 void startup_fade_to(float f);
 /// (longshot) The Upscaler row's one-time questions (NGX's start among them) asked on a thread of their own, once a run, as the

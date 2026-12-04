@@ -72,6 +72,7 @@
 #include "hidden_mesh.h"
 #include "pre_bloom.h"
 #include "temporal_jitter.h"
+#include "vk_sgsr2.h"
 #include "upscaler_rows.h"
 #include "vk_dlss.h"
 #include "vk_dlssg.h"   // (NVIDIA DLSS Frame Generation: the chain's depth and motion are its inputs; the Upscaler row as it runs)
@@ -87,6 +88,7 @@
 #include "vk_texture.h"
 #include "vk_world_depth.h"   // (longshot: the mods' World roots tested against the scene's depth, temporal_world_depth)
 #include "vk_world_layer.h"   // (longshot: the mods' world layer, world_layer_any and temporal_world_scene)
+#include "vk_sharpen.h"       // (longshot: sharpen_depth_wanted)
 #include "vk_effects.h"       // (longshot: fx_depth_wanted, the mods' screen effects that sample the scene's depth)
 
 #include "vk_builtin_spv.h"   // (RX_VK_SHADER_DIR)
@@ -138,11 +140,12 @@ int temporal_mode() {
     if (fsr3_on_chain() && fsr3_chosen()) return ur::FSR3;
     // (with RX_VK_FSR3_CHAIN=0 FSR 3.1 upscales with its own inputs, vk_fsr3_inputs.cpp: the game's own as far as this chain is
     // concerned. Nor anything while it upscales: one upscaler at a time, and one camera jitter)
-    if (!ur::is_dlss(v) && !ur::is_fsr4(v) && !ur::is_xess(v)) return ur::GAME;
+    if (!ur::is_dlss(v) && !ur::is_fsr4(v) && !ur::is_xess(v) && v != ur::SGSR2) return ur::GAME;
     if (fsr3_wanted()) return ur::GAME;
     if (ur::is_dlss(v) && dlss_why() != DLSS_OK) return ur::GAME;
     if (ur::is_fsr4(v) && fsr4_why() != FSR_OK) return ur::GAME;
     if (ur::is_xess(v) && xess_why() != XESS_OK) return ur::GAME;
+    if (v == ur::SGSR2 && !sgsr2_supported()) return ur::GAME;
     return v;
 }
 bool temporal_wanted() { return temporal_mode() != ur::GAME; }
@@ -217,7 +220,7 @@ struct Engine {
 
 struct State {
     std::mutex mu;
-    Engine engines[4];               // (DLSS, FSR 4, FSR 3.1, XeSS: engine_of)
+    Engine engines[5];               // (DLSS, FSR 4, FSR 3.1, XeSS, GSR 2: engine_of)
     const TemporalEngine* drawing = nullptr;   // (the engine that drew last: another one starts a new history)
     int drawn_mode = ur::GAME;
     bool dlaa_waiting = false;
@@ -366,13 +369,13 @@ void note_output(const Texture* out, uint32_t level) {
 }
 
 /// The chain's slot of an Upscaler value's engine (DLSS and DLAA: DLSS's, 0; FSR 4 and its native AA: FSR 4's, 1; FSR 3.1, 2;
-/// Intel XeSS and its Native AA: XeSS's, 3), which temporal_jitter_sample reads too
-int slot_of(int mode) { return ur::is_fsr4(mode) ? 1 : mode == ur::FSR3 ? 2 : ur::is_xess(mode) ? 3 : 0; }
+/// Intel XeSS and its Native AA: XeSS's, 3; Snapdragon GSR 2, 4), which temporal_jitter_sample reads too
+int slot_of(int mode) { return ur::is_fsr4(mode) ? 1 : mode == ur::FSR3 ? 2 : ur::is_xess(mode) ? 3 : mode == ur::SGSR2 ? 4 : 0; }
 Engine& engine_of(int mode) {
     State& s = st();
     const int slot = slot_of(mode);
     Engine& k = s.engines[slot];
-    if (!k.e) k.e = slot == 1 ? fsr4_engine() : slot == 2 ? fsr3_engine() : slot == 3 ? xess_engine() : dlss_engine();
+    if (!k.e) k.e = slot == 1 ? fsr4_engine() : slot == 2 ? fsr3_engine() : slot == 3 ? xess_engine() : slot == 4 ? sgsr2_engine() : dlss_engine();
     return k;
 }
 const char* name_of(int mode) {
@@ -384,6 +387,7 @@ const char* name_of(int mode) {
     case ur::FSR3: return "AMD FSR 3.1";
     case ur::XESS: return "Intel XeSS";
     case ur::XESS_AA: return "Intel XeSS Native AA";
+    case ur::SGSR2: return "Snapdragon GSR 2";
     default: return "the game's own";
     }
 }
@@ -1002,6 +1006,11 @@ bool temporal_colour_pair(VkFormat input, VkFormat output) {
            temporal_scene_format(input);
 }
 
+bool temporal_sharpen_pair(VkFormat input, VkFormat output) {
+    return temporal_colour_pair(input, output) ||
+           (input == VK_FORMAT_R16G16B16A16_SFLOAT && output == VK_FORMAT_R16G16B16A16_SFLOAT && scene_rgba16f());
+}
+
 void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t height, Texture* depth, uint64_t camera,
                               uint64_t camera_size) {
     // (only a size the gameplay upscale's output can come from: 1 to 3 times smaller. A smaller target with a camera (the
@@ -1012,25 +1021,30 @@ void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t he
     // (and with no engine, for frame generation's inputs: temporal_fg_inputs)
     // (and for the mods' World roots' depth test: temporal_world_depth; and their world layer: temporal_world_scene)
     // (and for the mods' screen effects that sample the depth: temporal_scene_depth)
-    if (!temporal_scene_format(color0->format) ||
-        (!temporal_wanted() && !temporal_off() && !temporal_fg_inputs() && !world_depth_wanted() && !world_layer_any() &&
-         !fx_depth_wanted() && !reshade::depth_requested.load(std::memory_order_relaxed)))
+    // (and for the Sharpness row alone: a scene only it takes, whose camera nothing else is given)
+    const bool sharpen_only = !temporal_scene_format(color0->format);
+    if (sharpen_only && (!sharpen_depth_wanted() || !temporal_sharpen_pair(color0->format, color0->format))) return;
+    if (!sharpen_only && !temporal_wanted() && !temporal_off() && !temporal_fg_inputs() && !world_depth_wanted() &&
+        !world_layer_any() && !fx_depth_wanted() && !sharpen_depth_wanted() &&
+        !reshade::depth_requested.load(std::memory_order_relaxed))
         return;
     State& s = st();
     std::lock_guard lk(s.mu);
     const uint64_t now = texture_frame_no();
-    if (s.cam.valid && s.cam.frame == now && (uint64_t)width * height <= (uint64_t)s.cam.width * s.cam.height)
+    if (!sharpen_only && s.cam.valid && s.cam.frame == now &&
+        (uint64_t)width * height <= (uint64_t)s.cam.width * s.cam.height)
         return;   // (the largest one of the frame wins)
     // (and the world layer's: the largest of the frame too, a smaller one after the upscale took cam left out)
     const bool world = !(s.world_cam.valid && s.world_cam.frame == now &&
                          (uint64_t)width * height <= (uint64_t)s.world_cam.width * s.world_cam.height);
+    if (sharpen_only && !world) return;
     float c[0x230 / 4];
     if (!memory_read_as_submitted(camera, c, sizeof c)) return;
     // (the target's size at 0x120; the projection at 0x70, its w row (0, 0, -1, 0) at 0xa0)
     if (c[0x120 / 4] != (float)width || c[0x124 / 4] != (float)height || c[0xa0 / 4] != 0.0f || c[0xa4 / 4] != 0.0f ||
         c[0xa8 / 4] != -1.0f || c[0xac / 4] != 0.0f)
         return;
-    Camera& k = s.cam;
+    Camera& k = sharpen_only ? s.world_cam : s.cam;
     std::memcpy(k.current, c + 0x30 / 4, sizeof k.current);
     std::memcpy(k.projection, c + 0x70 / 4, sizeof k.projection);   // (the block's projection, after the view-projection)
     // (the offset sead's projection gave the frustum, in its third column: 2 * offset, which moves the picture by -that)
@@ -1046,6 +1060,7 @@ void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t he
     k.scene_format = color0->format;
     k.color = color0;
     k.valid = true;
+    if (sharpen_only) return;
     if (world) s.world_cam = k;
     if (reshade::depth_requested.load(std::memory_order_relaxed))
         s.reshade_depth = {depth, width, height, k.depth_gen, now};
@@ -1154,7 +1169,8 @@ void temporal_idle() {
     if (!s.holding.load(std::memory_order_relaxed) && !dlss_nr_pending() && !closing) return;
     std::lock_guard lk(s.mu);
     dlss_nr_idle();
-    if (closing) {   // (the exit, dlss_nr_close: what DLSS 5 let go freed once its frames are done, also with no upscale now)
+    if (closing) {   // (the exit, dlss_nr_close: what DLSS 5 and DLSS FG let go freed once its frames are done, also with no upscale now)
+        dlss_fg_let_go();
         free_dead(false);
         return;
     }
@@ -1734,7 +1750,7 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
     if (s.rgba_last != rgba_scene || s.history_input != in->format) {
         if (rgba_scene || s.rgba_last || s.history_input == VK_FORMAT_R16G16B16A16_SFLOAT)
             logf("vk: RGBA16F scene %s: %s route; scene format %u, network input %u, output %u",
-                 ur::is_fsr4(mode) ? "FSR 4" : ur::is_xess(mode) ? "XeSS" : mode == ur::FSR3 ? "FSR 3.1" : "DLSS",
+                 ur::is_fsr4(mode) ? "FSR 4" : ur::is_xess(mode) ? "XeSS" : mode == ur::FSR3 ? "FSR 3.1" : mode == ur::SGSR2 ? "GSR 2" : "DLSS",
                  rgba ? "RGBA16F linear" : "packed", (unsigned)cam.scene_format, (unsigned)in->format, (unsigned)out->format);
         s.rgba_last = rgba_scene;
         s.history_input = in->format;
@@ -1965,8 +1981,12 @@ void temporal_world_depth(VkCommandBuffer cmd, bool known, const Texture* in, co
                        c.depth->height, c.width, c.height, c.projection);
 }
 
+void temporal_note_picture(const Texture* picture, uint32_t level) {
+    if (picture) note_output(picture, level);
+}
+
 bool temporal_world_scene(TemporalScene& out) {
-    if (!world_layer_any()) return false;
+    if (!world_layer_any() && !sharpen_depth_wanted()) return false;
     State& s = st();
     std::lock_guard lk(s.mu);
     const Camera& c = s.world_cam;   // (not cam: the upscaler that drew this frame's upscale took it, before the world layer)

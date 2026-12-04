@@ -683,8 +683,13 @@ declare module "longshot/testing" {
     color(text: string): number[];
     nav(dir: "up" | "down" | "left" | "right" | "confirm" | "back" | "tabPrev" | "tabNext" | "reset" | "compact"): void;
     type(text: string): void;
-    /** A key pressed: a Windows virtual-key code. */
-    key(vk: number): void;
+    /** A key pressed: a Windows virtual-key code; `ctrl`: with Ctrl held. */
+    key(vk: number, held?: { ctrl?: boolean }): void;
+    /** The player moves the item `target` is in to place `to` (from 0) of its list (a Box with onReorder, the kit's
+     *  ReorderList), as a grab and a drop do, drawn or not. */
+    reorder(target: UiTarget, to: number): void;
+    /** The player presses the left button on `target`'s middle (a list's handle), drags to `onto`'s and lets go. */
+    drag(target: UiTarget, onto: UiTarget): void;
     /** The window (or hosted page) with the focus and its focused control, by their ids. */
     focused(): { window: number | null; control: number | null; pointer: boolean };
     /** The controls the focus reaches by Up, Down, Left and Right from where it is, as the player's keys and pad move it
@@ -714,6 +719,9 @@ declare module "longshot/testing" {
     pick(index: number): void;
     /** A Scroll's or List's offset now and where it eases to, virtual px. */
     scroll(target: UiTarget): { offset: number; target: number };
+    /** The player's Menu theme from the next present: 0 Modern dark, 1 Classic, 2 Modern blue, then 3 on the tested
+     *  mod's own themes, in its manifest's order. */
+    theme(n: number): void;
     /** The picture as the reference renderer draws it: a PNG's bytes. */
     snapshot(): Uint8Array;
     /** The windows open, back to front (target px; title as the mod gave it). */

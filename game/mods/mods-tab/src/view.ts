@@ -49,13 +49,62 @@ export function statusText(r: ModsHostMod): string {
   }
 }
 
-export const join = (...parts: string[]): string => parts.map((p) => p.trim()).filter((p) => p !== "").join("\n\n");
+/** The most bytes of UTF-8 an input's `help` takes (the UI refuses more: `longshot/ui`'s create faults). */
+export const HELP_BYTES = 1024;
+
+/** `s`'s length in bytes of UTF-8, as the UI counts it. */
+export function utf8Bytes(s: string): number {
+  let n = 0;
+  for (const ch of s) {
+    const c = ch.codePointAt(0)!;
+    n += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+  }
+  return n;
+}
+
+/** `s` in `max` bytes: whole when it fits, else cut on a character (on a space when one is in its second half) and
+ *  ended with "…". */
+function cutTo(s: string, max: number): string {
+  if (utf8Bytes(s) <= max)
+    return s;
+  let out = "", n = 0;
+  for (const ch of s) {
+    const b = utf8Bytes(ch);
+    if (n + b > max - 3)   // (room for the "…", 3 bytes)
+      break;
+    out += ch;
+    n += b;
+  }
+  const space = out.search(/\s\S*$/);
+  return (space > out.length / 2 ? out.slice(0, space) : out).trimEnd() + "…";
+}
+
+/** A help box's text: the parts given (trimmed, the empty ones left out), each after a blank line, in
+ *  {@link HELP_BYTES}, the first cut rather than the others ({@link fitHelp}). */
+export function join(...parts: string[]): string {
+  const [first = "", ...rest] = parts.map((p) => p.trim());
+  return fitHelp(first, rest);
+}
+
+/** A help box's text: `first` and `after` (said on its line, kept whole: a mod's author), then the `kept` parts (the
+ *  empty ones left out), each after a blank line, in {@link HELP_BYTES}. A mod's description (up to 1024 bytes) and
+ *  the lines said after it can be more, so `first` is cut to the room the others leave, and only when they alone are
+ *  too long is the whole cut at its end. */
+export function fitHelp(first: string, kept: readonly string[], after = ""): string {
+  const tail = kept.filter((p) => p !== "").join("\n\n");
+  const all = [(first + after).trim(), tail].filter((p) => p !== "").join("\n\n");
+  // (a UTF-16 unit is 3 bytes of UTF-8 at most, a pair 4: short text fits uncounted, and most fits counted once)
+  if (all.length * 3 <= HELP_BYTES || utf8Bytes(all) <= HELP_BYTES)
+    return all;
+  const room = HELP_BYTES - (tail === "" ? 0 : utf8Bytes(tail) + 2) - utf8Bytes(after);
+  // (less room than a few words: the others alone)
+  const head = (first === "" || room < 32 ? after : cutTo(first, room) + after).trim();
+  return cutTo([head, tail].filter((p) => p !== "").join("\n\n"), HELP_BYTES);
+}
 
 /** A mod's help on the list and its page's switch: what it is, by whom, and what its keys do. */
 export function modHelp(listBad: boolean, r: ModsHostMod, offAsked: string | null, onPage: boolean): string {
-  let help = r.detail;
-  if (r.page && r.page.author)
-    help += ` ${t("By {author}.", { author: r.page.author })}`;
+  const by = r.page && r.page.author ? ` ${t("By {author}.", { author: r.page.author })}` : "";
   let hint = r.note ? `${r.note} ` : "";
   if (offAsked === r.id)
     hint = `${t("Turning it off stops {mods} too: they need it. Off again turns them all off.", { mods: r.dependents.join(", ") })} `;
@@ -72,8 +121,9 @@ export function modHelp(listBad: boolean, r: ModsHostMod, offAsked: string | nul
   else
     hint += t("Opens its page: its switch, permissions and settings.");
   if (listBad && !r.listNoted)
-    hint = `${t("profile.json is not a list of mods, so every mod is on (the log says why).")} ${hint}`;
-  return join(help, hint);
+    hint = `${t("profile.json is not a list of mods, so your switches are not read (the log says why).")} ${hint}`;
+  // (a long description cut, its author kept whole after it)
+  return fitHelp(r.detail.trim(), [hint.trim()], by);
 }
 
 /** The list's Reload the map line: its value, its help, whether it is offered; null while none is offered or said. */
@@ -128,9 +178,8 @@ export function safeLine(safe: number): { label: string; value: string; help: st
     + "and your mods are kept.") };
 }
 
-/** A mod's state on the list: a fault, or an unsafe permission it holds or needs. */
-/** A mod's state as its line in the list says it, in a word or two; `act`: the player has something to do (or to know:
- *  it runs code that is not sandboxed), drawn in the warning colour, the rest muted. */
+/** A mod's state as its line in the list says it, in a word or two; `act`: the player has something to do (or to know),
+ *  drawn in the warning colour, the rest muted. */
 export function listStatus(r: ModsHostMod): { text: string; act: boolean } {
   if (!r.enabled)
     return { text: t("Off"), act: false };
@@ -148,17 +197,15 @@ export function listStatus(r: ModsHostMod): { text: string; act: boolean } {
     case "cannot": return { text: t("Cannot run"), act: true };
     default: break;
   }
-  if (p?.permissions.some((q) => q.risk === "unsafe" && (q.granted || !q.optional)))
-    return { text: t("On, unsafe"), act: true };
   return { text: t("On"), act: false };
 }
 
-/** What a mod is, from the loader's line about it ("Unsafe: ... Has: a script. Permissions: ..."): its parts, without
- *  the label the page says beside them (its permissions are a page of their own), and its warning. */
-function hasOf(detail: string): { has: string; unsafe: string } {
-  const m = /^(?:Unsafe: (.*?)\. )?Has: (.*?)\.(?: Permissions: .*)?$/.exec(detail);
+/** What a mod has, from the loader's line about it ("Has: a script. Permissions: ..."): its parts, without the label
+ *  the page says beside them (its permissions are a page of their own). */
+function hasOf(detail: string): string {
+  const m = /^Has: (.*?)\.(?: Permissions: .*)?$/.exec(detail);
   const upper = (x: string) => x.charAt(0).toUpperCase() + x.slice(1);
-  return m ? { has: `${upper(m[2] ?? "")}.`, unsafe: m[1] ? `${upper(m[1])}.` : "" } : { has: detail, unsafe: "" };
+  return m ? `${upper(m[1] ?? "")}.` : detail;
 }
 
 /** The loader's note about a mod, without the state it starts with when the page says that. */
@@ -182,10 +229,7 @@ export function about(r: ModsHostMod): [string, string][] {
     if (p.changes)
       out.push([t("Changes"), p.changes]);
   }
-  const { has, unsafe } = hasOf(r.detail);
-  out.push([t("Has"), has || t("Nothing Longshot uses.")]);
-  if (unsafe)
-    out.push([t("Unsafe"), unsafe]);
+  out.push([t("Has"), hasOf(r.detail) || t("Nothing Longshot uses.")]);
   if (r.modules)
     out.push([t("Code modules"), r.modules]);
   const note = noteOf(r);
@@ -199,23 +243,9 @@ export function placeLabel(place: string): string {
   return place === "own" ? t("Its own place") : place === "hidden" ? t("Hidden") : place;
 }
 
-/** A permission's risk, as its line's help says it. */
-/** A permission's risk as a short mark beside it ("" for a low one). */
+/** A permission's risk as a short mark beside it: a high one's alone (an unsafe one's words say what it can do). */
 export function riskMark(risk: string): string {
-  switch (risk) {
-    case "unsafe": return t("Unsafe");
-    case "high": return t("High risk");
-    default: return "";
-  }
-}
-
-export function riskWords(risk: string): string {
-  switch (risk) {
-    case "unsafe": return `: ${t("unsafe, only for mods you trust")}`;
-    case "high": return `: ${t("high")}`;
-    case "medium": return `: ${t("medium")}`;
-    default: return "";
-  }
+  return risk === "high" ? t("High risk") : "";
 }
 
 /** A mod's name by its manifest id (its row's, else the id). */

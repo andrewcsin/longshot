@@ -60,7 +60,7 @@ void dlss_nr_publish(const DlssNrControls& controls);
 dlss_nr::MetricsView dlss_nr_metrics();
 /// Why DLSS cannot be chosen here (the Insert menu's Upscaler row says it), DLSS_OK when it can or is not known yet
 enum DlssWhy { DLSS_OK, DLSS_NOT_BUILT, DLSS_ENV_OFF, DLSS_NEEDS_RTX, DLSS_NEEDS_DRIVER, DLSS_NO_RUNTIME,
-               DLSS_RUNTIME_NOT_ASCII, DLSS_WHY_COUNT };
+               DLSS_RUNTIME_NOT_ASCII, DLSS_NOT_STARTED, DLSS_WHY_COUNT };
 DlssWhy dlss_why();
 /// Asks NGX once whether DLSS runs on this device, so dlss_why knows before the first upscale (the menu, when it opens).
 /// Nothing off an NVIDIA device with NGX's extensions, or in a build without DLSS
@@ -171,7 +171,10 @@ int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, V
 /// Frame generation at Off or Auto (no fixed multiplier: dlss_fg_frames is not asked): its feature, if made, let go and its
 /// memory back, as when the Frame generation by row changes. Each such present (vk_replay.cpp); nothing to do is one load
 void dlss_fg_idle();
-/// Before the process exits (mkwvk_close_asked): its feature let go with the queue idle
+/// Before the process exits (mkwvk_close_asked, after dlss_nr_close, which has the presents let go of things): made no more,
+/// and its feature let go by the recording thread once the frames that used it are done on the GPU, waited for (2 s at most)
 void dlss_fg_close();
+/// Each present after dlss_fg_close (vk_temporal.cpp temporal_idle, the chain's lock held): what DLSS FG made let go
+void dlss_fg_let_go();
 
 } // namespace mkwvk

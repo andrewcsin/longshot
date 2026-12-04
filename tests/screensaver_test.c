@@ -101,6 +101,7 @@ static void *SetCursor(void *cursor) { (void)cursor; unexpected(); return NULL; 
 static LONG cursor_shape;   /* (host/display.c: the cursor's shape UI asks for) */
 static void *cursor_of(LONG shape) { (void)shape; unexpected(); return NULL; }
 static void cursor_shape_now(HWND w) { (void)w; unexpected(); }
+static void gm_focus_changed(int focused) { (void)focused; }   /* (the focus messages: the idle cursor's rule, test_cursor_hidden_in_play.py) */
 static void rx_resize(unsigned width, unsigned height) { (void)width; (void)height; unexpected(); }
 static BOOL ValidateRect(HWND w, const RECT *rect) { (void)w; (void)rect; unexpected(); return FALSE; }
 static void hos_restart_ask(void) { unexpected(); }         /* (host/hos_close.c: WM_APP + 9 and WM_CLOSE end the process) */
@@ -158,6 +159,7 @@ static void gm_mouse_moved(HWND w) { (void)w; unexpected(); }
 /* (the timer asks in play too: a cursor shown is left alone, one the pads or keys hid is turned off) */
 static int cursor_shown = 1, cursor_offs;
 static int gm_cursor_shown(void) { return cursor_shown; }
+static void __attribute__((unused)) gm_idle_tick(HWND w) { (void)w; }   /* (the idle delay's rule: tests/test_cursor_hidden_in_play.py) */
 static void game_menu_press(LPARAM lp, LONG bit) { (void)lp; (void)bit; unexpected(); }
 static void menus_mouse(HWND w, int insert_open, int game_open) { (void)w; (void)insert_open; (void)game_open; unexpected(); }
 static void gm_cursor_off(HWND w) { CHECK("the cursor is turned off over the game's window", w == game); cursor_offs++; }

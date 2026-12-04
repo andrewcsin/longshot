@@ -111,7 +111,7 @@ pub fn choose_saves(loader: &Loader) -> profiles::Run {
 
 /// The title skip (`api::title_skip`), armed at `game_init` before the game reads its title: when a loading system
 /// mod's `system.titleSkip` toggle is on for this start (the run's own value, else its options line, else its
-/// default), or the launcher chose a slot.
+/// default). The launcher's slot alone arms nothing.
 pub fn arm_title_skip(loader: &Loader) {
     let options: Arc<dyn api::settings::OptionsFile> = crate::options::early_doc();
     let on = loader.rows().iter().filter(|r| r.system && loader.loads(&r.id)).any(|r| {
@@ -230,12 +230,12 @@ pub fn api_of(v: &str) -> (u32, u32) {
     (p.next().unwrap_or(0), p.next().unwrap_or(0))
 }
 
-/// A player's script may start: the game is confined, or its sandbox was turned off on purpose (`HOS_SANDBOX` 0, off,
-/// false or no, as the host reads it: `host/sandbox_plan.h` `sbx_mode_of`).
+/// A player's script may start: the game is confined, or its sandbox is off (the default: `HOS_SANDBOX` anything but
+/// 1, on, true, yes or strict, as the host reads it: `host/sandbox_plan.h` `sbx_mode_of`).
 fn confined() -> bool {
     crate::host::confined()
-        || paths::switch("HOS_SANDBOX")
-            .is_some_and(|v| ["0", "off", "false", "no"].iter().any(|w| v.eq_ignore_ascii_case(w)))
+        || !paths::switch("HOS_SANDBOX")
+            .is_some_and(|v| ["1", "on", "true", "yes", "strict"].iter().any(|w| v.eq_ignore_ascii_case(w)))
 }
 
 /// What the loader is given, at `game_init` (on the host's main thread, before the services are made): the folders,
@@ -492,6 +492,7 @@ pub fn frame(main: &MainThread, frame: u64) {
         // (what a mod: import or a call links against, before the loader starts a script this frame)
         game_sites::cost_step!("resolved", resolved(&rt.loader, &rt.services));
         game_sites::cost_step!("loader", rt.loader.frame(main, &mut rt.services, &mut rt.scripts));
+        crate::reshade_presets::frame(&mut rt.loader);
         crate::mod_tests::frame(main, rt);
         // (what inspect() reads, made only while a mod that may read it runs)
         if rt.services.inspect_wanted() {

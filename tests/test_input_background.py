@@ -99,8 +99,6 @@ def main():
                             r"static int move_stick_held;[^\n]*\nstatic int sprint_now;", hid, re.M).group(0)
     cheat_state += "\n" + block(hid, "enum { SPRINT_KEY") + ";\n"   # (Sprint; its gamepad input leaves the HUD shortcut's out)
     cheat_state += "static uint64_t hud_pad_mask(void);\n" + block(hid, "static int pad_sprint_down(")
-    # (Sprint on for the input, as the row's layout publishes it: the fixture's setting_value says the row is on)
-    cheat_state += "\nstatic volatile LONG sprint_on = 1, sprint_toggle_mode;\n"
     # (npad_states hands Sprint's input to game.h's hos_sprint_input, the sprint-walk system mod's, which the game's
     # buttons pass through (its own tests: game/mods/sprint-walk's machine.rs); here a spy notes what it is handed)
     cheat_state += """
@@ -145,6 +143,12 @@ void hos_gameplay_hud_toggle(void) { CHECK(!"unexpected HUD toggle with the shor
     # the mouse by: not looked at. Its presses, hos_hid_tap and host_taps, are production's, below)
     host_spies = """
 static void host_stick_read(int32_t stick[4]) { (void)stick; }
+int hos_pad_touch_presses(void) { return 0; }   /* (pad_sdl.c's touchpad as Map and Pause, and R2 for the Hookshot) */
+int hos_pad_r2_pull(void) { return 0; }
+uint64_t game_hookshot_input(uint64_t buttons, int pull, int deep_fire, int cancel, int blocked) {
+    (void)pull, (void)deep_fire, (void)cancel, (void)blocked;
+    return buttons;
+}
 static void host_drag_read(int32_t stick[4]) { (void)stick; }
 static void player_used(void) { player_stamps++; }
 static int flight_mode(void) { return -1; }   /* (the Debug tools off: no flight, no free camera) */

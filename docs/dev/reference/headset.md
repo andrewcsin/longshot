@@ -25,7 +25,7 @@ On Linux, with the row on, the [sandbox](sandbox.md#a-headset) gives the active 
 and, for Monado and WiVRn, its socket; another runtime spoken to through a socket or shared memory (SteamVR: not run
 confined) may not be reached with it on, and then looks like no runtime. With the sandbox on, quit and start the game
 after turning the row on: a restart from the Insert menu keeps the sandbox's rules of the run before. On Windows the
-sandbox gives a headset nothing yet: `HOS_SANDBOX=0`.
+sandbox gives a headset nothing yet: leave it off (the default).
 
 ## The picture
 
@@ -34,7 +34,7 @@ with one blit in the frame's recording, at most as wide as an eye's recommended 
 thread takes the newest one the replay's timeline says is done, so it never waits for the game, and the game never waits
 for it: with no image free, that frame's picture is left out.
 
-What is drawn at the window is not in it: the Insert menu, mod overlays, Sharpness, the Window scaling filter and the mods'
+What is drawn at the window is not in it: the Insert menu, mod overlays, the Window scaling filter and the mods'
 output effects (Colour vision, the CRT filter: they run in the window's scaling pass, at its size; one warn line says so). With
 the headset on there is no HDR surface (`hdr_sdr_headset`), no frame generation, and V-Sync Auto is Off.
 

@@ -88,6 +88,9 @@ python -I scripts/dev.py bases            # the bases and when each was last use
 | `disk [--prune]` | What the development data uses on the disk, and what is safe to remove ([below](#disk-what-uses-it-and-what-goes)) |
 | `update ...` | A game folder of yours kept on main ([below](#keep-a-game-on-main)) |
 
+- **Working on a system mod** (`game/mods/`: the Insert menu is one), start the game with
+  `HOS_SYSTEM_MODS_DIR=<checkout>/game/mods`: it runs those mods from your sources and reloads one when you save it, with
+  no rebuild or restart ([working on a system mod](../modding/system-mods.md#working-on-a-system-mod-hos_system_mods_dir)).
 - A checkout far past its base builds much of what lies between: `dev.py rt` says when.
 - A base built from a .nup has no `romfs` folder: it and its runtimes read the romfs from the .nup through
   `longshot_romfs.idx`, so keep the .nup where it is while you use them (`nup_moved` otherwise).
@@ -226,7 +229,7 @@ a `__GL_SHADER_DISK_CACHE_PATH` you set is kept). NVIDIA files its cache by the 
 build's shader preparation and the queue's runs would fill and evict the cache of the game you play on this PC.
 The queue-managed cache allows NVIDIA's cleanup and defaults to a 10 GiB limit (`__GL_SHADER_DISK_CACHE_SIZE` can
 override it). If its folder cannot be created, the job stops instead of using the player's cache. On Windows a game run
-the sandbox confines (a mode with a GPU share, `HOS_SANDBOX` not `0`) gets none: NVIDIA's Windows driver keeps its cache
+the sandbox confines (a mode with a GPU share, `HOS_SANDBOX` on or `strict`) gets none: NVIDIA's Windows driver keeps its cache
 in that folder too, and none at all in one it cannot open, which the game's AppContainer cannot. It keeps its cache in
 the container's own folder instead (`%LOCALAPPDATA%\Packages\longshot.game\AC\NVIDIA\GLCache`), which is also the one
 your sandboxed game uses.

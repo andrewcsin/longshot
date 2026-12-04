@@ -39,6 +39,7 @@ static bool menu_is_open() { return menu_open; }
 std::atomic<bool> ui_debug_vk[256];
 #define MKW_UI_OUT_LISTENS 2048u   // (ui_draw.h's: a Keybind listens)
 std::atomic<uint32_t> asked{0};    // (vk_ui.cpp's: MKW_UI_OUT_* of the last frame taken; no Keybind listens here)
+static bool keys_taken;            // (vk_ui.cpp's: whether this present's take_keys ran)
 '''
 
 FIXTURE = r'''
@@ -64,7 +65,9 @@ def main():
     p.add_argument("--cxx", default="g++")
     args = p.parse_args()
     src_ui = (ROOT / "gpu/vk/vk_ui.cpp").read_text(encoding="utf-8")
-    fn = block(src_ui, "static void take_keys(MkwUiInput& in, std::vector<uint16_t>& keys, bool hosting)")
+    fn = "".join(block(src_ui, sig) + "\n" for sig in (   # (take_keys and the arrows' moves it asks for)
+        "static uint32_t nav_of(int vk)",
+        "static void take_keys(MkwUiInput& in, std::vector<uint16_t>& keys, bool hosting)"))
     with tempfile.TemporaryDirectory(prefix="ui-debug-key-") as tmp:
         src = Path(tmp) / "fixture.cpp"
         exe = Path(tmp) / ("fixture.exe" if sys.platform == "win32" else "fixture")

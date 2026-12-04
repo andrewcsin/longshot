@@ -3,7 +3,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_SETTINGS_LAYOUT 0x79b1712ffa460cccull   /* the fields' hash: a snapshot of another is refused */
+#define LS_SETTINGS_LAYOUT 0xf27e6e31ed705b3aull   /* the fields' hash: a snapshot of another is refused */
 #define LS_SETTINGS_ID_BYTES 512
 
 /* The game's settings a native side reads, as the game holds them now: the renderer gets one at its start and at
@@ -42,6 +42,17 @@ typedef struct LsSettings {
     int32_t vibration;                       /* vibration (controls: renderer, host) */
     int32_t rumble_strength;                 /* rumble_strength (controls: host) */
     int32_t dualsense_hd_haptics;            /* dualsense_hd_haptics (controls: host) */
+    int32_t dualsense_hd_triggers;           /* dualsense_hd_triggers (controls: host) */
+    int32_t dualsense_light_bar;             /* dualsense_light_bar (controls: host) */
+    int32_t touchpad_map_pause;              /* touchpad_map_pause (controls: host) */
+    int32_t hookshot_deep_fire;              /* hookshot_deep_fire (controls: host) */
+    int32_t hookshot_cancel;                 /* hookshot_cancel (controls: host) */
+    int32_t dualsense_crisp_notes;           /* dualsense_crisp_notes (controls: host) */
+    int32_t rumble_low_boost;                /* rumble_low_boost (controls: host) */
+    int32_t xbox_rumble_direct;              /* xbox_rumble_direct (controls: host) */
+    int32_t xbox_rumble_detail;              /* xbox_rumble_detail (controls: host) */
+    int32_t xbox_rumble_accents;             /* xbox_rumble_accents (controls: host) */
+    int32_t xbox_trigger_mix;                /* xbox_trigger_mix (controls: host) */
     int32_t motion_controls;                 /* motion_controls (controls: host) */
     int32_t motion_sensitivity_x;            /* motion_sensitivity_x (controls: host) */
     int32_t motion_sensitivity_y;            /* motion_sensitivity_y (controls: host) */
@@ -77,6 +88,8 @@ typedef struct LsSettings {
     int32_t game_queue_priority;             /* game_queue_priority (developer: renderer, at the next start) */
     int32_t robust_buffers;                  /* robust_buffers (developer: renderer, at the next start) */
     int32_t game_speed;                      /* game_speed (gameplay: renderer, host) */
+    int32_t fast_forward_trigger;            /* fast_forward_trigger (gameplay: host) */
+    int32_t fast_forward_speed;              /* fast_forward_speed (gameplay: host) */
     int32_t pause_in_background;             /* pause_in_background (gameplay: renderer, host) */
     int32_t nfc_tag;                         /* nfc_tag (gameplay: renderer, host) */
     int32_t anisotropic_filtering;           /* anisotropic_filtering (graphics: renderer) */
@@ -109,6 +122,7 @@ typedef struct LsSettings {
     int32_t dlss_model;                      /* dlss_model (graphics: renderer) */
     int32_t fsr4_model;                      /* fsr4_model (graphics: renderer) */
     int32_t dlss_pre_bloom;                  /* dlss_pre_bloom (graphics: renderer) */
+    int32_t skip_upscaler_wait;              /* skip_upscaler_wait (graphics: renderer) */
     int32_t drs_min_scale;                   /* drs_min_scale (graphics: renderer) */
     int32_t resolution;                      /* resolution (graphics: renderer) */
     int32_t sharpness;                       /* sharpness (graphics: renderer) */
@@ -309,6 +323,17 @@ typedef struct LsSettings {
     X(vibration, "vibration") \
     X(rumble_strength, "rumble_strength") \
     X(dualsense_hd_haptics, "dualsense_hd_haptics") \
+    X(dualsense_hd_triggers, "dualsense_hd_triggers") \
+    X(dualsense_light_bar, "dualsense_light_bar") \
+    X(touchpad_map_pause, "touchpad_map_pause") \
+    X(hookshot_deep_fire, "hookshot_deep_fire") \
+    X(hookshot_cancel, "hookshot_cancel") \
+    X(dualsense_crisp_notes, "dualsense_crisp_notes") \
+    X(rumble_low_boost, "rumble_low_boost") \
+    X(xbox_rumble_direct, "xbox_rumble_direct") \
+    X(xbox_rumble_detail, "xbox_rumble_detail") \
+    X(xbox_rumble_accents, "xbox_rumble_accents") \
+    X(xbox_trigger_mix, "xbox_trigger_mix") \
     X(motion_controls, "motion_controls") \
     X(motion_sensitivity_x, "motion_sensitivity_x") \
     X(motion_sensitivity_y, "motion_sensitivity_y") \
@@ -329,6 +354,8 @@ typedef struct LsSettings {
     X(game_queue_priority, "game_queue_priority") \
     X(robust_buffers, "robust_buffers") \
     X(game_speed, "game_speed") \
+    X(fast_forward_trigger, "fast_forward_trigger") \
+    X(fast_forward_speed, "fast_forward_speed") \
     X(pause_in_background, "pause_in_background") \
     X(nfc_tag, "nfc_tag") \
     X(anisotropic_filtering, "anisotropic_filtering") \
@@ -355,6 +382,7 @@ typedef struct LsSettings {
     X(dlss_model, "dlss_model") \
     X(fsr4_model, "fsr4_model") \
     X(dlss_pre_bloom, "dlss_pre_bloom") \
+    X(skip_upscaler_wait, "skip_upscaler_wait") \
     X(drs_min_scale, "drs_min_scale") \
     X(resolution, "resolution") \
     X(sharpness, "sharpness") \

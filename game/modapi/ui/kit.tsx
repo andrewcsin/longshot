@@ -228,12 +228,16 @@ const s = styles({
   // (a SearchField: its field the room left beside the keyboard's button; the on-screen keyboard under them)
   search: { flexDirection: "column", gap: "$space.2", flexShrink: 0, size: { width: "100%" } },
   searchRow: { flexDirection: "row", alignItems: "center", gap: "$space.2", size: { width: "100%" } },
-  searchIcon: { color: "$muted", fontSize: "$icon", flexShrink: 0 },
+  searchIcon: { color: "$muted", fontSize: 20, flexShrink: 0 },
   searchText: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 } },
-  // (a search's field: no frame but while the focus is on it, its text at the start beside the icon)
+  // (a search's field: lower than a row, no frame but while the focus is on it, its text at the start beside the icon)
   searchInput: {
-    textAlign: "start", background: "transparent", borderColor: "transparent",
+    textAlign: "start", minSize: { width: 0, height: 40 }, fontSize: "$text.small", background: "transparent", borderColor: "transparent",
     hover: { borderColor: "transparent", background: "$hover" }, focus: { borderColor: "$focus" },
+  },
+  searchButton: {
+    minSize: { height: 40 }, padding: { left: "$space.3", right: "$space.3", top: "$space.1", bottom: "$space.1" },
+    fontSize: "$text.small",
   },
   keys: { flexDirection: "column", gap: "$space.1", flexShrink: 0, size: { width: "100%" } },
   keyRow: { flexDirection: "row", justifyContent: "center", gap: "$space.1" },
@@ -960,7 +964,7 @@ export function SearchField(p: {
           <TextInput style={s.searchInput} label={p.label} help={p.help} focusKey={base} value={p.value}
             placeholder={p.placeholder} maxLength={64} onChange={p.onChange} onSubmit={p.onSubmit} />
         </Box>
-        <Button variant="ghost" label={p.keyboardLabel} help={p.keyboardLabel} focusKey={`${base}:keys`}
+        <Button variant="ghost" style={s.searchButton} label={p.keyboardLabel} help={p.keyboardLabel} focusKey={`${base}:keys`}
           onPress={() => setKeys(!keys)}>
           ABC
         </Button>

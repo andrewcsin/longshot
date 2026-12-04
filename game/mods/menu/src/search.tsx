@@ -155,7 +155,8 @@ function FinderOf({ onShow }: { onShow: (shown: Shown) => void }) {
 }
 const Finder = memo(FinderOf);
 
-const own = styles({ field: { size: { width: "100%" } } });
+// (more room under it than over it: it stands by the top, apart from the rows)
+const own = styles({ field: { size: { width: "100%" }, margin: { bottom: "$space.5" } } });
 
 /** The search field at the top of a page and, while something is typed, its results under it in the same scroll: the
  *  field stays the same control as they come, so it keeps the focus. `on`: it is the page shown (the pages kept drawn

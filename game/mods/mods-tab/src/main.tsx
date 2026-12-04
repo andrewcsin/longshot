@@ -51,7 +51,11 @@ const look = styles({
   /** A permission's names, under it. */
   names: { flexDirection: "column", padding: { left: "$space.5" } },
   page: { flexDirection: "column", size: { width: "100%" } },
-  tab: { flexDirection: "column", gap: "$space.3", size: { width: "100%" }, padding: "$space.4" },
+  // (its top room small: the menu's search over it has its own under it)
+  tab: {
+    flexDirection: "column", gap: "$space.3", size: { width: "100%" },
+    padding: { left: "$space.4", right: "$space.4", top: "$space.1", bottom: "$space.4" },
+  },
 });
 
 /** Where a screen effect runs, as its line says it. */

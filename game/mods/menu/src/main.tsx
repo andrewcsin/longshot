@@ -67,8 +67,11 @@ const own = styles({
   rows: { flexDirection: "column", gap: "$space.1", flexShrink: 0 },
   /** The search at the top of the Mods tab's scroll, where a page's rows have theirs. */
   modsSearch: {
-    flexDirection: "column", gap: "$space.1", flexShrink: 0, padding: { left: "$space.4", right: "$space.4", top: 24 },
+    flexDirection: "column", gap: "$space.1", flexShrink: 0,
+    padding: { left: "$space.4", right: "$space.4", top: "$space.2" },
   },
+  /** A page with the search at its top: less room over it than a page's first row has. */
+  searched: { padding: { top: "$space.2" } },
 });
 
 /** The banner's power menu: Restart and Quit (the Gameplay tab's rows were), each as its row presses it, its question
@@ -130,7 +133,7 @@ function SettingsPageOf({ page, tab, label, shown, open, go, end, target, search
       onPress={() => go({ kind: "open", id: ABOUT, label: t("About") })} />
   ) : null;
   return (
-    <PageBody page={page}>
+    <PageBody page={page} style={search ? own.searched : undefined}>
       {search ? <TabSearch on={search.on} go={go} /> : null}
       {/* (the page stays drawn under the results, hidden, so it is there at once when the search ends) */}
       <Box style={search?.searching ? own.gone : own.rows}>

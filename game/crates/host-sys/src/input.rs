@@ -91,29 +91,30 @@ pub fn pad_item_use(selected: bool) {
     crate::fake::set_item_use(selected);
 }
 
-/// The pause menu's cursor is on a mod's button, or not (`hos_pad_menu_button`): while it is, the game does not see
-/// A, and each press of it is counted ([`pad_menu_presses`]).
-pub fn pad_menu_button(on: bool) {
+/// Where the pause menu's cursor is among the mods' buttons (`hos_pad_menu_button`): on button `slot` (1 up), on none
+/// (0), or there are no buttons (-1). While it is on one, the game does not see A, and each press of it is counted for
+/// that button ([`pad_menu_presses`]).
+pub fn pad_menu_button(slot: i32) {
     #[cfg(not(feature = "fake"))]
     // SAFETY: a value call; the host stores atomics.
     unsafe {
-        crate::ffi::hos_pad_menu_button(i32::from(on));
+        crate::ffi::hos_pad_menu_button(slot);
     }
     #[cfg(feature = "fake")]
-    crate::fake::set_menu_button(on);
+    crate::fake::set_menu_button(slot);
 }
 
-/// The presses of A on a mod's button since the start (`hos_pad_menu_presses`).
+/// The presses of A button `slot` (1 up) has taken since the start (`hos_pad_menu_presses`).
 #[must_use]
-pub fn pad_menu_presses() -> u32 {
+pub fn pad_menu_presses(slot: i32) -> u32 {
     #[cfg(not(feature = "fake"))]
     {
         // SAFETY: a value call; the host reads one atomic.
-        unsafe { crate::ffi::hos_pad_menu_presses() }
+        unsafe { crate::ffi::hos_pad_menu_presses(slot) }
     }
     #[cfg(feature = "fake")]
     {
-        crate::fake::menu_presses()
+        crate::fake::menu_presses(slot)
     }
 }
 

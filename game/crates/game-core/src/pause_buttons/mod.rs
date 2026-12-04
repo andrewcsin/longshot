@@ -5,12 +5,13 @@
 //! - `pauseButtons.layout`: the layout's bytes about to be read: the edited copy in their place.
 //! - `pauseButtons.screen`: the pause screen being set up (kept, to know when it goes).
 //! - `pauseButtons.page`: the System page's own buttons made: ours after them, with their texts.
-//! - `pauseButtons.state`: a button's state about to change: ours' controls are noted, to know when the cursor is on
-//!   one.
+//! - `pauseButtons.state`: a button's state about to change: whether the cursor is on one of ours.
 //!
 //! A press: the game never sees the A that chooses one of ours. A choice the game makes leaves the page waiting for its
 //! script's end of it, which a button it does not know has none of: the menu could then not be left. So while the
-//! cursor is on one and the game is paused, the host keeps A from the game and counts its presses ([`frame`]).
+//! cursor is on one, the host keeps A from the game and counts its presses, each for its button ([`frame`]). Both the
+//! state site and the frame tell the host under the module's lock, so neither tells it of a state older than the
+//! other's.
 //! - `pauseButtons.gone`: the screen destroyed: its buttons forgotten.
 //!
 //! The page is made when the game makes its pause screen, so a button added or removed shows from the next time it
@@ -74,9 +75,10 @@ pub fn available() -> bool {
     SITES.iter().all(|s| game_sites::placed(s))
 }
 
-/// A button control's state (its part is above), and the states of one the cursor is on.
-const CONTROL_STATE: u64 = 0x38;
-const CURSOR_ON: [u8; 2] = [1, 3];
+/// The states of a button control the cursor is on.
+const CURSOR_ON: [u32; 2] = [1, 3];
+/// Frames of the game in play after which no button is taken to be under a cursor (the menu cannot be up).
+const PLAY_FRAMES: u32 = 30;
 /// Our guest memory, a slot each: the pane's name, the label, and the record the text setter takes.
 const NAME_AT: u64 = 0;
 const TEXT_AT: u64 = 0x20;
@@ -95,17 +97,20 @@ struct Page {
     /// Each slot's part and the button whose it is (0, none).
     parts: [u64; SLOTS],
     keys: [u64; SLOTS],
-    /// Each slot's button control, as last seen changing its state.
-    controls: [u64; SLOTS],
+    /// Whether the cursor is on each, as its control's state last changed.
+    cursor: [bool; SLOTS],
+    /// A button's label changed since the page was given it.
+    relabel: bool,
 }
 
 #[derive(Debug, Default)]
 struct State {
     buttons: [Option<Button>; SLOTS],
     page: Page,
-    /// The button the cursor was last on, and the host's count of presses at the last frame.
-    on: u64,
-    counted: u32,
+    /// The host's count of each slot's presses at the last frame.
+    counted: [u32; SLOTS],
+    /// The frames in a row the game was in play.
+    playing: u32,
     /// Our guest memory, 0 until taken.
     memory: u64,
     /// Each layout edited: the hash of the bytes it was made from (its pointers as offsets), and our copy (0, not the
@@ -115,9 +120,9 @@ struct State {
 
 static STATE: Mutex<State> = Mutex::new(State {
     buttons: [None, None],
-    page: Page { screen: 0, parts: [0; SLOTS], keys: [0; SLOTS], controls: [0; SLOTS] },
-    on: 0,
-    counted: 0,
+    page: Page { screen: 0, parts: [0; SLOTS], keys: [0; SLOTS], cursor: [false; SLOTS], relabel: false },
+    counted: [0; SLOTS],
+    playing: 0,
     memory: 0,
     layouts: Vec::new(),
 });
@@ -127,16 +132,31 @@ fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// `label` cut to what a button shows, at a whole letter.
+fn cut(label: &str) -> String {
+    let mut end = label.len().min(LABEL_MAX);
+    while !label.is_char_boundary(end) {
+        end -= 1;
+    }
+    label[..end].to_owned()
+}
+
+/// A new text for `key`'s button: on the page the next time one of its buttons changes state (the game's thread), which
+/// is as the menu is opened or its cursor moved.
+pub fn relabel(key: u64, label: &str) {
+    let mut s = state();
+    for b in s.buttons.iter_mut().flatten().filter(|b| b.key == key) {
+        b.label = cut(label);
+    }
+    s.page.relabel = true;
+}
+
 /// Puts a button of `key` (not 0) in the first free slot: false when every slot is taken.
 #[must_use]
 pub fn add(key: u64, label: &str) -> bool {
     let mut s = state();
     let Some(free) = s.buttons.iter_mut().find(|b| b.is_none()) else { return false };
-    let mut end = label.len().min(LABEL_MAX);
-    while !label.is_char_boundary(end) {
-        end -= 1;
-    }
-    *free = Some(Button { key, label: label[..end].to_owned() });
+    *free = Some(Button { key, label: cut(label) });
     true
 }
 
@@ -150,31 +170,43 @@ pub fn remove(key: u64) {
     }
 }
 
-/// A game frame's: the host told whether the cursor is on one of the buttons (`paused`: the game is, so its menu may
-/// be up), and the keys of the buttons pressed since the last frame.
+/// Where the cursor is among the buttons, as the host is told it.
+fn slot_of(s: &State) -> i32 {
+    match s.page.cursor.iter().position(|&on| on) {
+        // (a button taken away keeps its A from the game while the page still shows it: choosing it would lock the page)
+        Some(i) => i as i32 + 1,
+        None if s.buttons.iter().any(Option::is_some) || s.page.keys.iter().any(|&k| k != 0) => 0,
+        None => -1,
+    }
+}
+
+/// The host told, under the lock (atomics: no call into the game).
+fn publish(s: &State) {
+    host_sys::input::pad_menu_button(slot_of(s));
+}
+
+/// A game frame's (`playing`: the game is in play, not paused): the host told again where the cursor is, and the keys of
+/// the buttons pressed since the last frame.
 #[must_use]
-pub fn frame(paused: bool) -> Vec<u64> {
-    let count = host_sys::input::pad_menu_presses();
+pub fn frame(playing: bool) -> Vec<u64> {
     let mut s = state();
     let mut pressed = Vec::new();
-    // (the presses are of the button the cursor was on when they were made: the last frame's)
-    if count != s.counted {
-        s.counted = count;
-        let on = s.on;
-        if on != 0 && s.buttons.iter().flatten().any(|b| b.key == on) {
-            pressed.push(on);
+    for slot in 0..SLOTS {
+        let count = host_sys::input::pad_menu_presses(slot as i32 + 1);
+        let new = count.wrapping_sub(s.counted[slot]);
+        s.counted[slot] = count;
+        let key = s.page.keys[slot];
+        if new != 0 && s.buttons.iter().flatten().any(|b| b.key == key) {
+            pressed.push(key);
         }
     }
-    let page = s.page;
-    let slot = (0..SLOTS).find(|&i| {
-        paused
-            && page.controls[i] != 0
-            && mem::read::<u8>(page.controls[i], CONTROL_STATE).is_some_and(|v| CURSOR_ON.contains(&v))
-    });
-    // (a button taken away keeps its A from the game while the page still shows it: choosing it would lock the page)
-    s.on = slot.map_or(0, |i| page.keys[i]);
-    drop(s);
-    host_sys::input::pad_menu_button(slot.is_some());
+    // (a page that went without its buttons' states changing: not believed for long. Not at the first frame of play,
+    // which the game's state reads for a moment as the menu opens)
+    s.playing = if playing { s.playing.saturating_add(1) } else { 0 };
+    if s.playing >= PLAY_FRAMES {
+        s.page.cursor = [false; SLOTS];
+    }
+    publish(&s);
     pressed
 }
 
@@ -284,21 +316,28 @@ fn make(c: &mut impl Caller, system: u64, heap: u64) -> Result<(), GameCallError
         let Some(button) = button else { continue };
         let tree = call1(c, PART_LAYOUT, "a part's layout", &[page + PART_BODY])?;
         let pane = call1(c, LAYOUT_PANE, "a layout's pane", &[tree, (layout::FIRST_PANE + slot) as u64])?;
-        // (written as the page is made, before it is first laid out and drawn: its panes are all to be worked out yet)
         let Some(flags) = mem::read::<u32>(pane, PANE_FLAGS).filter(|_| pane != 0) else { return Ok(()) };
-        let _ = mem::write::<u32>(pane, PANE_FLAGS, flags | VISIBLE);
         let object = call1(c, ALLOC, "the game's allocation", &[BUTTON_SIZE, heap, 8])?;
         if object == 0 {
             return Ok(());
         }
-        call1(c, BUTTON_NEW, "a button's constructor", &[object, part])?;
-        // (noted before the button is set up, so that its control is known as ours whatever fails after)
+        // (noted before the button is set up, so that its control is known as ours from its first state)
         {
             let mut s = state();
             s.page.parts[slot] = part;
             s.page.keys[slot] = button.key;
         }
-        call1(c, BUTTON_INIT, "a button's set-up", &[object, heap])?;
+        let made = call1(c, BUTTON_NEW, "a button's constructor", &[object, part])
+            .and_then(|_| call1(c, BUTTON_INIT, "a button's set-up", &[object, heap]));
+        if let Err(e) = made {
+            let mut s = state();
+            s.page.parts[slot] = 0;
+            s.page.keys[slot] = 0;
+            return Err(e);
+        }
+        // (shown only now that there is a button behind it. Written as the page is made, before it is first laid out
+        // and drawn: its panes are all to be worked out yet)
+        let _ = mem::write::<u32>(pane, PANE_FLAGS, flags | VISIBLE);
         set_label(c, part, at, &button.label)?;
     }
     Ok(())
@@ -337,27 +376,45 @@ pub(crate) fn on_page(cx: &mut SiteCx<'_, '_>) -> i32 {
     0
 }
 
-/// `pauseButtons.state` (entry): a button control (x0) about to change its state: ours noted.
+/// `pauseButtons.state` (entry): a button control (x0) about to take the state w1.
 pub(crate) fn on_state(cx: &mut SiteCx<'_, '_>) -> i32 {
-    let control = cx.guest().x(0);
-    let new = cx.guest().x(1) as u8;
-    if let Some(key) = note(control, mem::read_ptr(control, CONTROL_PART).unwrap_or(0)) {
-        // (the host told at once, not at the next frame: A may come in this one. A page's cursor moves while it is up)
-        let on = CURSOR_ON.contains(&new);
-        if on {
-            state().on = key;
-        }
-        host_sys::input::pad_menu_button(on);
+    let g = cx.guest();
+    let (control, new) = (g.x(0), g.x(1) as u32);
+    note(mem::read_ptr(control, CONTROL_PART).unwrap_or(0), CURSOR_ON.contains(&new));
+    if let Err(e) = relabel_page(g) {
+        host_sys::log::warn(&format!("pause menu: a button's new text was not given: {e}"));
     }
     0
 }
 
-/// `control` is the button control of the part `part`: kept when the part is one of our slots', which is its key.
-fn note(control: u64, part: u64) -> Option<u64> {
+/// The control of the part `part` has the cursor (`on`) or not: kept and told the host at once when the part is one of
+/// our slots' (A may come before the next frame).
+fn note(part: u64, on: bool) {
     let mut s = state();
-    let slot = s.page.parts.iter().position(|&p| p != 0 && p == part)?;
-    s.page.controls[slot] = control;
-    Some(s.page.keys[slot])
+    let Some(slot) = s.page.parts.iter().position(|&p| p != 0 && p == part) else { return };
+    s.page.cursor[slot] = on;
+    if on {
+        s.playing = 0;
+    }
+    publish(&s);
+}
+
+/// The page's buttons given their texts again, when one changed.
+fn relabel_page(c: &mut impl Caller) -> Result<(), GameCallError> {
+    let (page, buttons, ours) = {
+        let mut s = state();
+        if !std::mem::take(&mut s.page.relabel) {
+            return Ok(());
+        }
+        (s.page, s.buttons.clone(), s.memory)
+    };
+    for (slot, &part) in page.parts.iter().enumerate() {
+        let Some(button) = buttons.iter().flatten().find(|b| b.key == page.keys[slot]) else { continue };
+        if part != 0 && ours != 0 {
+            set_label(c, part, ours + SLOT_BYTES * slot as u64, &button.label)?;
+        }
+    }
+    Ok(())
 }
 
 /// `pauseButtons.gone` (entry): a screen (x0) being destroyed.
@@ -366,6 +423,7 @@ pub(crate) fn on_gone(cx: &mut SiteCx<'_, '_>) -> i32 {
     let mut s = state();
     if screen != 0 && screen == s.page.screen {
         s.page = Page::default();
+        publish(&s);
     }
     0
 }
@@ -377,43 +435,73 @@ mod tests {
     /// The tests share the module's one state.
     static ONE: Mutex<()> = Mutex::new(());
 
-    #[test]
-    fn a_press_while_the_cursor_is_on_a_button_reaches_it() {
-        let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    /// Two buttons, keys 5 and 6, on a page's parts 0x10 and 0x20.
+    fn two_on_a_page() -> std::sync::MutexGuard<'static, ()> {
+        let one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
         host_sys::fake::reset();
-        host_sys::fake::map(0x80_0000, 0x100);
+        {
+            let mut s = state();
+            s.buttons = [None, None];
+            s.counted = [0; SLOTS];
+            s.playing = 0;
+        }
         assert!(add(5, "Five"));
-        state().page = Page { screen: 7, parts: [0x10, 0], keys: [5, 0], controls: [0; SLOTS] };
-        assert_eq!(note(0x80_0000, 0x10), Some(5));
-        host_sys::fake::write(0x80_0000 + CONTROL_STATE, &[3]);
-        assert!(!host_sys::fake::press_menu_button(), "not before the cursor is known to be on it");
-        assert!(frame(true).is_empty());
-        assert!(host_sys::fake::press_menu_button());
-        assert_eq!(frame(true), [5]);
-        assert!(frame(true).is_empty(), "once");
-        assert!(frame(false).is_empty());
-        assert!(!host_sys::fake::press_menu_button(), "not while the game runs");
-        remove(5);
-        state().page = Page::default();
+        assert!(add(6, &"é".repeat(40)));
+        state().page = Page { screen: 7, parts: [0x10, 0x20], keys: [5, 6], ..Page::default() };
+        one
     }
 
     #[test]
-    fn two_slots_and_their_controls() {
-        let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
-        assert!(add(1, "One"));
-        assert!(add(2, &"é".repeat(40)));
-        assert!(!add(3, "Three"), "both slots taken");
+    fn two_slots_and_their_labels() {
+        let _one = two_on_a_page();
+        assert!(!add(7, "Seven"), "both slots taken");
         assert_eq!(state().buttons[1].as_ref().unwrap().label.len(), LABEL_MAX, "cut at a whole letter");
-        state().page = Page { screen: 7, parts: [0x10, 0x20], keys: [1, 2], controls: [0; SLOTS] };
-        note(0x100, 0);
-        note(0x200, 0x30);
-        assert_eq!(state().page.controls, [0, 0], "no part, and the game's own button");
-        note(0x300, 0x20);
-        assert_eq!(state().page.controls, [0, 0x300]);
-        remove(1);
-        remove(2);
-        assert!(add(3, "Three"), "a slot freed");
-        remove(3);
-        state().page = Page::default();
+        relabel(5, "Cinq");
+        assert_eq!(state().buttons[0].as_ref().unwrap().label, "Cinq");
+        assert!(state().page.relabel, "given to the page at its next state change");
+        remove(5);
+        assert!(add(7, "Seven"), "a slot freed");
+    }
+
+    #[test]
+    fn a_press_is_its_own_buttons_though_the_cursor_moved_on() {
+        let _one = two_on_a_page();
+        assert!(frame(false).is_empty());
+        assert!(!host_sys::fake::press_menu_button(), "on no button");
+        note(0x10, true);
+        note(0x30, true);
+        assert!(host_sys::fake::press_menu_button(), "told at once, before any frame");
+        note(0x10, false);
+        note(0x20, true);
+        assert_eq!(frame(false), [5], "the button pressed, not the one the cursor is on now");
+        assert!(frame(false).is_empty(), "once");
+        assert!(host_sys::fake::press_menu_button());
+        assert_eq!(frame(false), [6]);
+    }
+
+    #[test]
+    fn a_frame_never_undoes_what_the_cursor_just_did() {
+        let _one = two_on_a_page();
+        // (the cursor comes between two frames: the next one tells the host the same)
+        assert!(frame(false).is_empty());
+        note(0x10, true);
+        assert!(frame(false).is_empty());
+        assert!(host_sys::fake::press_menu_button());
+        // (a moment of play as the menu opens is not believed; half a second of it is)
+        let _ = frame(true);
+        assert!(host_sys::fake::press_menu_button());
+        for _ in 0..PLAY_FRAMES {
+            let _ = frame(true);
+        }
+        assert!(!host_sys::fake::press_menu_button(), "no menu is up in play");
+    }
+
+    #[test]
+    fn a_removed_button_is_not_pressed() {
+        let _one = two_on_a_page();
+        note(0x10, true);
+        remove(5);
+        assert!(host_sys::fake::press_menu_button(), "still kept from the game while the page shows it");
+        assert!(frame(false).is_empty());
     }
 }

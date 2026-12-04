@@ -22,7 +22,8 @@ It needs the permission `ui.pausemenu` ("Can add a button to the game's pause me
   whatever the mod shows. While the cursor is on a mod's button the game does not see A at all: a choice the game made
   of a button it does not know would leave the menu unable to close.
 - **Its text** is 1 to 48 bytes of UTF-8, shown as given. The game's own font draws it, so a language's letters show
-  only where that font has them. A change of language needs a new button (`release()`, then `addButton`).
+  only where that font has them. When the language changes, give it its new text with
+  `button.setLabel(...)`: it shows from the next time the menu is opened or its cursor moves.
 - **Releasing it** (`release()`, or the mod stopping) stops `pressed` at once; the button leaves the page the next time
   the game makes the menu, and until then choosing it does nothing.
 - `longshot.has("game.pauseMenu")` is false in a game build whose hook sites for it are not placed.
@@ -36,5 +37,5 @@ It needs the permission `ui.pausemenu` ("Can add a button to the game's pause me
   layout that is not the one known is left alone: the log says so, and the buttons are not shown
   (`addButton` still succeeds).
 - As the System page makes its own five buttons, one is made on each taken slot, and its pane shown.
-- While the cursor is on one and the game is paused, the host keeps A from the game and counts its presses
+- While the cursor is on one, the host keeps A from the game and counts its presses, each for its button
   (`hos_pad_menu_button`, `host/pad_mods.c`).

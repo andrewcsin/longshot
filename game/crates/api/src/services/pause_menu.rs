@@ -38,9 +38,9 @@ fn key_of(h: Handle) -> u64 {
 impl Services {
     /// The presses since the last frame, each to its button.
     pub(crate) fn pause_menu_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
-        // (with no button now, still run: the host is told the cursor is on none)
-        let paused = self.game_mode() == GameMode::Paused;
-        let pressed = pause_buttons::frame(paused);
+        // (with no button now, still run: the host is told where the cursor is)
+        let playing = self.game_mode() == GameMode::Play;
+        let pressed = pause_buttons::frame(playing);
         let frame = self.frame_no();
         for key in pressed {
             let h = self.pause_menu.get_mut().keys.iter().find(|k| k.0 == key).map(|k| k.2);
@@ -61,16 +61,22 @@ impl Services {
     }
 }
 
+/// A button's text, checked.
+fn label_ok(label: &str) -> ApiResult<()> {
+    if label.is_empty() || label.len() > pause_buttons::LABEL_MAX || label.chars().any(char::is_control) {
+        return Err(ApiError::argument(format!(
+            "a pause menu button's label is one line of 1 to {} bytes",
+            pause_buttons::LABEL_MAX
+        )));
+    }
+    Ok(())
+}
+
 impl GamePauseMenuApi for Services {
     fn add_button(&self, cx: &mut CallCx<'_>, options: &PauseMenuButtonOptions) -> ApiResult<Handle> {
         let main = cx.main()?;
         let label = &options.label;
-        if label.is_empty() || label.len() > pause_buttons::LABEL_MAX || label.chars().any(char::is_control) {
-            return Err(ApiError::argument(format!(
-                "a pause menu button's label is one line of 1 to {} bytes",
-                pause_buttons::LABEL_MAX
-            )));
-        }
+        label_ok(label)?;
         let id = cx.mod_id.clone();
         let h = {
             let mut p = self.pause_menu.borrow_mut();
@@ -103,6 +109,15 @@ impl GamePauseMenuApi for Services {
 }
 
 impl PauseMenuButtonApi for Services {
+    fn set_label(&self, cx: &mut CallCx<'_>, button: Handle, label: &str) -> ApiResult<()> {
+        cx.main()?;
+        label_ok(label)?;
+        if self.pause_menu.borrow().buttons.get(cx.mod_id, button).is_some() {
+            pause_buttons::relabel(key_of(button), label);
+        }
+        Ok(())
+    }
+
     fn release(&self, cx: &mut CallCx<'_>, button: Handle) -> ApiResult<()> {
         cx.main()?;
         if let Some(live) = self.pause_button_give(cx.mod_id, button) {

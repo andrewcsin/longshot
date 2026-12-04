@@ -499,7 +499,8 @@ void draw_quad(paint::List* dl, const MkwUiFrame& f, const MkwUiQuad& q, paint::
 void draw_mesh(paint::List* dl, const MkwUiFrame& f, const MkwUiBatch& b) {
     static Poly tri;
     for (uint32_t i = 0; i + 2 < b.count; i += 3) {
-        const uint32_t at = b.first + i;
+        // (64-bit: a first near 2^32 from the game wrapped round to a small number and passed the bound)
+        const uint64_t at = (uint64_t)b.first + i;
         if (at + 2 >= f.nindices) break;
         tri.clear();
         float box[4] = {1e30f, 1e30f, -1e30f, -1e30f};

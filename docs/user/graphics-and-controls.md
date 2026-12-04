@@ -129,7 +129,6 @@ elements retain their usual placement, including the width limit on very wide sc
 | | HDR contrast | 50% to 200% around mid grey, in steps of 5 (while HDR is on) | 100% |
 | | HDR tone mapper | Vanilla (the game's curve), PsychoV35 (RenoDX's; with HDR set to Native). Compatible DLSS/DLAA, FSR 4/native AA, shared-chain FSR 3.1 and Snapdragon GSR 2 upscaling run automatically. Off and the spatial/FXAA TAAU replacement support PsychoV35 directly. FSR 3.1 FG remains separately opt-in and 2x only; legacy own-input FSR upscaling remains unsupported | Vanilla |
 | | ReShade preset | Applies a built-in or imported preset to the gameplay scene before the HUD. Includes twenty Clarity looks for the game, depth effects and an HDR preset. See [ReShade FX presets](reshade-presets.md). | Off |
-| | Compare ReShade Preset | Opens a compact toolbar to toggle the effect and browse presets. User adds a row for imported INI files. | — |
 | | User preset file | A ReShade INI from the profile's `reshade/presets` folder (with User selected). | No preset |
 | | Rescan ReShade presets | Refreshes the user preset list and reloads the selected file (with User selected). | — |
 | | Anisotropic filtering | Game's, 2x, 4x, 8x, 16x | 16x |
@@ -158,7 +157,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Fast-forward speed | 150% to 400%, in steps of 50% | 200% |
 | | Pause in background | Off, On: the game stops while another window has the focus or its window is minimised (no picture, no sound, the processor and graphics card nearly idle) and goes on where it was when you come back. Turns Mute in background on and Controller in background off, and keeps them so while on | Off |
 | | Field of view | 50% to 150%, in steps of 5; applies immediately during gameplay | 100% (original) |
-| | Text speed | Normal, 2x, 4x, Instant | Normal |
+| | Text speed | Normal, 2x, 4x, Instant (the sages' last words on the white screen keep the game's pace, for their voice) | Normal |
 | | Text size | Original, 110%, 125%, 150%, 175% (dialogue, Navi and signs) | Original |
 | | Skip title screen | Off, On (after a restart) | Off |
 | | Area name banner | Off, On (the place's name at the top of the screen for a few seconds as you enter a new area) | Off |

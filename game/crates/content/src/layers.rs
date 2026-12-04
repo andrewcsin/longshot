@@ -484,6 +484,23 @@ impl Builder<'_> {
         }
     }
 
+    /// The new table made the live one again, but for the files `gone` says are no more: a path served one is the
+    /// game's own. What changed with it ([`Builder::changes`]): what a rebuild that cannot read the mods again leaves
+    /// when files of theirs were removed. Nothing at the start.
+    pub fn drop_gone(&mut self, gone: impl Fn(&Path) -> bool) -> Vec<Change> {
+        let Some(base) = &self.base else { return Vec::new() };
+        self.table = Table::clone(base);
+        self.table.served.retain(|s| !gone(&s.host));
+        for p in self.table.paths.values_mut() {
+            if p.made.as_deref().or(p.copies.last().map(|c| c.host.as_path())).is_some_and(&gone) {
+                p.copies.clear();
+                p.made = None;
+                p.is_dir = false;
+            }
+        }
+        self.changes()
+    }
+
     /// The new table live in the old one's place. The old one is freed once the last open holding it is done.
     pub fn publish(mut self) {
         let table = Arc::new(std::mem::take(&mut self.table));

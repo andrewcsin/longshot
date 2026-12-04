@@ -381,6 +381,9 @@ impl Loader {
                 "mods: hot reload: {names}: files changed, but the Mods tab's order or switches changed since the start: \
                  they apply at the next start"
             ));
+            if let Some(host) = self.layers_host.clone() {
+                self.drop_gone(host.as_ref());
+            }
             return None;
         }
         let Some(host) = self.layers_host.clone() else {
@@ -444,8 +447,11 @@ impl Loader {
         }
         let host = match self.layers_host.clone() {
             Some(host) if !self.layers_changed() => host,
-            _ => {
-                // (the layers stay as they are: `files_from` says what they serve)
+            host => {
+                // (the layers stay as they are, but for files that are gone: `files_from` says what they serve)
+                if let Some(host) = host {
+                    self.drop_gone(host.as_ref());
+                }
                 for id in &added {
                     self.defer(id, Wait::Held);
                 }
@@ -453,6 +459,34 @@ impl Loader {
             }
         };
         self.run_job(services, host, What::Switched { want }, added, t0);
+    }
+
+    /// While the layers are held (the list's order or a waiting switch differs), a file of theirs that is no more (its
+    /// mod's folder removed) is served as the game's own, so no open is given a path with nothing there. Only while no
+    /// rebuild runs.
+    fn drop_gone(&mut self, host: &dyn LayersHost) {
+        let Ok(mut b) = host.layers().rebuild() else { return };
+        let disk = &self.cfg.disk;
+        let gone = b.drop_gone(|p| disk.kind(p).is_none());
+        if gone.is_empty() {
+            return;
+        }
+        b.publish();
+        log(&format!(
+            "mods: hot reload: {} paths of removed files ({} and others): the game's own files are served",
+            gone.len(),
+            gone[0].rel
+        ));
+        let opened: Vec<&str> = gone.iter().filter(|c| host.layers().opened(&c.key)).map(|c| c.rel.as_str()).collect();
+        if let Some(first) = opened.first() {
+            crate::services::restart_note::RESTART_NOTE.changed(u32::try_from(opened.len()).unwrap_or(u32::MAX), first);
+        }
+        for c in gone {
+            if !self.reverted.contains(&c.key) {
+                self.reverted.push(c.key);
+            }
+        }
+        self.textures_changed |= !self.textures_from.is_empty();
     }
 
     /// A job made of the loader's state now, and run: on its own thread for a threaded host, else here and taken in at

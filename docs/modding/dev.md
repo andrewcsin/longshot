@@ -150,6 +150,10 @@ and a file it has open keeps reading the old one. Which files the game reads aga
 an area and returning it read only a few of a mod's files again, and **no visible change has been seen in a game run**.
 Restart the game to see all of a change.
 
+**Removed while the layers are held.** While the Mods tab's order or a waiting switch differs from what the layers
+serve, they are not built again. A file of theirs that is removed (its mod's folder deleted) is served as the game's
+own at once; what else changed applies once they are built.
+
 **A file the game had loaded.** When a rebuild changes a file the game opened since it started (a skin, a model, an
 enemy's parameters), the Mods tab says **Parts of this change may need a restart to show**, with nothing to press, until
 the next start, and the log says the same:

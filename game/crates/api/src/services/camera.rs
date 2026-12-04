@@ -320,6 +320,12 @@ struct Projection {
     lens: [f64; 3],
 }
 
+/// Half the height, one metre away, that a picture of ratio `picture` shows when the 16:9 frame's vertical angle is
+/// `fov` (radians): what the game's lens draws (`game_core::camera::lens::framed`).
+fn half_height(fov: f64, picture: f32) -> f64 {
+    (fov * 0.5).tan() * f64::from(game_core::camera::lens::taller(picture))
+}
+
 /// A world point through this frame's view.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Projected {
@@ -533,7 +539,7 @@ impl CameraService {
         if !(c.fov > 0.01 && c.fov < 3.1) || !(aspect > 0.1 && aspect < 10.0) {
             return self.proj;
         }
-        let tan_half = (c.fov * 0.5).tan() * f64::from(game_core::camera::lens::taller(picture));
+        let tan_half = half_height(c.fov, picture);
         // (the matrix recorded with the eye, in the same view build; one older than a frame or two is from before a load)
         let matrix = c.matrix().filter(|_| (c.at_ns - c.matrix_ns).abs() < 100_000_000).map(|m| {
             let mut rows = [[0.0; 4]; 3];
@@ -1194,6 +1200,32 @@ mod tests {
             lensed.fx
         );
         assert!((lensed.px_per_metre - 2.0 * plain.px_per_metre).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_projected_point_is_where_the_games_lens_draws_it() {
+        use game_core::camera::lens;
+        for picture in [5.0 / 4.0, 4.0 / 3.0, 1.6, 16.0 / 9.0, 21.0 / 9.0, 32.0 / 9.0f32] {
+            for fov in [0.4f32, 45.0f32.to_radians(), 50.0f32.to_radians(), 1.2] {
+                let s = Services::for_tests(Arc::new(MemDisk::new()));
+                s.camera.borrow_mut().proj = Projection {
+                    have: true,
+                    rows: rows_of([0.0, 0.0, 0.0], [0.0, 0.0, -1.0]).expect("rows"),
+                    tan_half: half_height(f64::from(fov), picture),
+                    aspect: f64::from(picture),
+                    lens: NO_LENS,
+                };
+                s.camera.borrow_mut().proj_frame = s.frame_no();
+                // (the game's matrix: the cotangent of the half-angle its lens site leaves, and that over the ratio)
+                let cot = 1.0 / f64::from((lens::framed(fov, lens::taller(picture)) * 0.5).tan());
+                for [x, y, z] in [[0.0, 0.0, -5.0], [1.5, 0.7, -4.0], [-2.0, 1.1, -6.0], [0.3, -0.9, -2.5]] {
+                    let at = s.project([x, y, z]).expect("projected");
+                    let (fx, fy) = (0.5 + 0.5 * x * cot / f64::from(picture) / -z, 0.5 - 0.5 * y * cot / -z);
+                    assert!((at.fx - fx).abs() < 1e-5, "{picture} {fov}: {} for {fx} across", at.fx);
+                    assert!((at.fy - fy).abs() < 1e-5, "{picture} {fov}: {} for {fy} down", at.fy);
+                }
+            }
+        }
     }
 
     #[test]

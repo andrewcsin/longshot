@@ -1947,7 +1947,10 @@ void framegen_hud_before(VkCommandBuffer cmd, Texture* picture, uint32_t level) 
 bool framegen_hudless_for_dlssg(VkCommandBuffer cmd, VkImageView view, uint32_t sw, uint32_t sh, const int crop[4],
                                 bool native_pq, bool allow_scale, const PresentRect& rect, uint32_t full_w, uint32_t full_h,
                                 VkFormat full_format, VkImage* image, VkImageView* out_view) {
-    if (!dlssg_takes_hud()) return false;   // (no copy is made for it then: framegen_hud_before)
+    if (!dlssg_takes_hud()) {   // (no copy is made for it then, framegen_hud_before; one made before is not this frame's)
+        std::lock_guard lk(hud.mu);
+        return hud.fresh = false;
+    }
     const PresentSourceRect source = present_source_rect(sw, sh, crop);
     const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     const VkFormat format = native_pq ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 : VK_FORMAT_R8G8B8A8_UNORM;
@@ -1970,10 +1973,12 @@ bool framegen_hudless_for_dlssg(VkCommandBuffer cmd, VkImageView view, uint32_t 
             hud.bb_w = full_w, hud.bb_h = full_h, hud.bb_format = full_format, hud.bb_failed = false;
         }
         // (what keeps this present from using a copy before the HUD, and the next ones until it changes: no view of the
-        // picture, a mod's output effect, an image not made at this size, Native HDR's encode or 10-bit copy not made.
+        // picture, a mod's output effect, an image not made at this size, a copy that is not the presented picture's size
+        // (a reduced Output resolution, as for NGX), Native HDR's mask, encode, 10-bit copy or HDR pass not made.
         // framegen_hud_before makes no copy meanwhile (sl_unused). Either way a copy left from before is not this frame's)
         hud.sl_unused = !view || !w || !h || !rect.w || !rect.h || !full_w || !full_h || fx || hud.failed || hud.sl_failed ||
-                        hud.frame_failed || hud.bb_failed || (native_pq && (hud.pq_failed || !init_pq_framegen()));
+                        hud.frame_failed || hud.bb_failed || (hud.pw && (hud.pw != sw || hud.ph != sh)) ||
+                        (native_pq && (hud.mask_pq_failed || hud.pq_failed || hdr.failed || !init_pq_framegen()));
         if (hud.sl_unused || !hud.fresh) return hud.fresh = false;   // (not fresh: no copy before the HUD this frame)
         const VkSampler nearest = hud_nearest();
         if (!nearest ||

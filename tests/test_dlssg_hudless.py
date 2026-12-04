@@ -448,11 +448,12 @@ template <class C> bool hud_source_at(C c, int cur, uint32_t sw, uint32_t sh, in
 // the source makes one: framegen_hudless_for_dlssg. Main has none: never made)
 struct SlOut { bool made = false; VkImage image = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE; };
 template <class C> SlOut sl_hudless(C c, bool pq, bool allow_scale, PresentRect rect, uint32_t full_w, uint32_t full_h,
-                                    VkFormat full_format, VkImageView view = src, const int* crop = nullptr) {
+                                    VkFormat full_format, VkImageView view = src, const int* crop = nullptr,
+                                    uint32_t sw = 2560, uint32_t sh = 1440) {
     SlOut o;
-    if constexpr (requires { framegen_hudless_for_dlssg(c, view, 2560u, 1440u, crop, pq, allow_scale, rect, full_w, full_h,
+    if constexpr (requires { framegen_hudless_for_dlssg(c, view, sw, sh, crop, pq, allow_scale, rect, full_w, full_h,
                                                         full_format, &o.image, &o.view); })
-        o.made = framegen_hudless_for_dlssg(c, view, 2560, 1440, crop, pq, allow_scale, rect, full_w, full_h, full_format,
+        o.made = framegen_hudless_for_dlssg(c, view, sw, sh, crop, pq, allow_scale, rect, full_w, full_h, full_format,
                                             &o.image, &o.view);
     return o;
 }
@@ -670,6 +671,7 @@ int main(int argc, char** argv) {
             EXPECT(bb && bb->image == o.image && bb->w == 2560 && bb->h == 1440 && bb->format == swap,
                    "Streamline: the HUD-less picture is not in an image of the swapchain's size and format");
             EXPECT(blits.size() == b0 + 1 && blits.back().src == scales.back().out && blits.back().dst == o.image &&
+                       blits.back().b.srcOffsets[1].x == 2560 && blits.back().b.srcOffsets[1].y == 1440 &&
                        blits.back().b.dstOffsets[0].x == 0 && blits.back().b.dstOffsets[1].x == 2560 &&
                        blits.back().b.dstOffsets[1].y == 1440,
                    "Streamline: the scaled HUD-less picture is not put where the picture is in the swapchain image");
@@ -796,6 +798,32 @@ int main(int argc, char** argv) {
             EXPECT(picture_copies() == before && !sl_hudless(cmd, false, false, full, 2560, 1440, swap).made,
                    "Streamline: the picture copied before the HUD, or a HUD-less picture made, with the Insert menu open");
             menu_open = false;
+            // (the menu opened between a frame's copy and its present, then closed on a frame with no copy (a movie): the
+            // copy from before the menu is not taken as that frame's)
+            frame_no++;
+            framegen_hud_before(cmd, &picture, 0);
+            menu_open = true;
+            EXPECT(!sl_hudless(cmd, false, false, full, 2560, 1440, swap).made,
+                   "Streamline: a HUD-less picture made with the Insert menu open");
+            menu_open = false, frame_no++;
+            EXPECT(!sl_hudless(cmd, false, false, full, 2560, 1440, swap).made,
+                   "Streamline: the copy from before the Insert menu opened taken as a later frame's, after it closed");
+            // (a reduced Output resolution: the copy is not the presented picture's size, so none, and no copies made for
+            // the presents that cannot use them, as for NGX)
+            frame_no++;
+            framegen_hud_before(cmd, &picture, 0);
+            EXPECT(!sl_hudless(cmd, false, false, PresentRect{0, 0, 2560, 1440}, 2560, 1440, swap, src, nullptr, 3840, 2160)
+                        .made,
+                   "Streamline: a HUD-less picture made from a copy that is not the presented picture's size");
+            before = picture_copies(), frame_no++;
+            framegen_hud_before(cmd, &picture, 0);
+            EXPECT(picture_copies() == before,
+                   "Streamline, a reduced Output resolution: the picture still copied before the HUD, never used");
+            (void)sl_hudless(cmd, false, false, full, 2560, 1440, swap);   // (back at the picture's size: copies again)
+            frame_no++;
+            framegen_hud_before(cmd, &picture, 0);
+            EXPECT(sl_hudless(cmd, false, false, full, 2560, 1440, swap).made,
+                   "Streamline: no HUD-less picture once the copy is the presented picture's size again");
         }
     }
     picture.format = VK_FORMAT_B10G11R11_UFLOAT_PACK32;

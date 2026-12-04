@@ -1541,12 +1541,12 @@ fn a_click_at_the_hosted_pages_top_is_its_rows_and_opens_its_dropdown() {
 fn tab_titles_take_their_texts_width_and_scroll_to_the_selected_one_when_they_pass_the_strip() {
     let mut f = crate::text::Fonts::new();
     let titles: Vec<Arc<str>> = ["NFC", "A much longer title", "Mods"].into_iter().map(Arc::from).collect();
-    let (c, _) = paint::tab_cells(&mut f, &titles, 0, [0.0, 2000.0], 1.0, true, false, 0.0);
+    let (c, _) = paint::tab_cells(&mut f, &titles, 0, [0.0, 2000.0], 1.0, true, false, 0.0, 1.0);
     let w = |c: [f32; 2]| c[1] - c[0];
     assert!(w(c[1]) > w(c[0]) * 2.0, "as wide as its text: {c:?}");
     assert!((c[0][0] - (2000.0 - c[2][1])).abs() < 1.0, "the group centred: {c:?}");
     // (a strip narrower than them: the last selected shows whole, the first scrolled out)
-    let (c, _) = paint::tab_cells(&mut f, &titles, 2, [0.0, 300.0], 1.0, true, false, 0.0);
+    let (c, _) = paint::tab_cells(&mut f, &titles, 2, [0.0, 300.0], 1.0, true, false, 0.0, 1.0);
     assert!(c[2][0] >= 0.0 && c[2][1] <= 300.5, "the selected one in view: {c:?}");
     assert!(c[0][0] < 0.0);
 }
@@ -1556,17 +1556,17 @@ fn switching_tabs_moves_no_tab_title_whether_they_fit_tight_or_scroll() {
     let mut f = crate::text::Fonts::new();
     let titles: Vec<Arc<str>> =
         ["General", "Graphics", "Audio", "Controls", "Mods"].into_iter().map(Arc::from).collect();
-    let (wide, _) = paint::tab_cells(&mut f, &titles, 0, [0.0, 4000.0], 1.0, true, false, 0.0);
+    let (wide, _) = paint::tab_cells(&mut f, &titles, 0, [0.0, 4000.0], 1.0, true, false, 0.0, 1.0);
     let natural = wide[4][1] - wide[0][0];
     // (they fit; they fit only with less room either side; they pass the strip and scroll)
     for (case, room) in [4000.0, natural - 40.0, natural * 0.5].into_iter().enumerate() {
-        let (first, mut off) = paint::tab_cells(&mut f, &titles, 0, [0.0, room], 1.0, true, false, 0.0);
+        let (first, mut off) = paint::tab_cells(&mut f, &titles, 0, [0.0, room], 1.0, true, false, 0.0, 1.0);
         if case == 1 {
             assert!(first[0][0] >= 0.0 && first[4][1] <= room + 0.5, "less room either side, no scroll: {first:?}");
         }
         let mut cells = first.clone();
         for sel in 1..5 {
-            let (c, o) = paint::tab_cells(&mut f, &titles, sel, [0.0, room], 1.0, true, false, off);
+            let (c, o) = paint::tab_cells(&mut f, &titles, sel, [0.0, room], 1.0, true, false, off, 1.0);
             let whole = cells[sel][0] >= -0.5 && cells[sel][1] <= room + 0.5;
             if whole {
                 assert_eq!(c, cells, "tab {sel} was in view: nothing moves (room {room})");
@@ -1576,8 +1576,8 @@ fn switching_tabs_moves_no_tab_title_whether_they_fit_tight_or_scroll() {
             (cells, off) = (c, o);
         }
         // (back to the first and on to the second: the second, whole in view, moves nothing)
-        let (c, o) = paint::tab_cells(&mut f, &titles, 0, [0.0, room], 1.0, true, false, off);
-        let (d, _) = paint::tab_cells(&mut f, &titles, 1, [0.0, room], 1.0, true, false, o);
+        let (c, o) = paint::tab_cells(&mut f, &titles, 0, [0.0, room], 1.0, true, false, off, 1.0);
+        let (d, _) = paint::tab_cells(&mut f, &titles, 1, [0.0, room], 1.0, true, false, o, 1.0);
         if c[1][0] >= -0.5 && c[1][1] <= room + 0.5 {
             assert_eq!(c, d, "room {room}");
         }

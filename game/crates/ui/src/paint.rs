@@ -350,7 +350,15 @@ impl P<'_, '_> {
             let text = rect(cell[0] + pad, cell[1], cell[2] - pad - mark - pad * 0.5, cell[3]);
             let ink = col(if chosen { ColorToken::AccentInk } else { ColorToken::Ink });
             let o = o.to_string();
-            self.label(&o, text, 24.0, if chosen { 700.0 } else { 400.0 }, ink, TextAlign::Start, cut);
+            self.label(
+                &o,
+                text,
+                24.0 * theme.text_scale(),
+                if chosen { 700.0 } else { 400.0 },
+                ink,
+                TextAlign::Start,
+                cut,
+            );
             if chosen {
                 let m = rect(cell[2] - pad - mark, cell[1], cell[2] - pad, cell[3]);
                 self.icon("check", m, col(ColorToken::AccentInk), cut);
@@ -543,7 +551,8 @@ impl P<'_, '_> {
             let room = bar_room(b.1, s);
             let sel = usize::try_from(self.cx.widgets.tab_of(key, &props)).unwrap_or(0);
             let prev = self.cx.widgets.tab_off.get(&key).copied().unwrap_or(0.0);
-            let (cells, off) = tab_cells(self.cx.fonts, &props.options, sel, room, s, true, rtl, prev);
+            let (cells, off) =
+                tab_cells(self.cx.fonts, &props.options, sel, room, s, true, rtl, prev, self.cx.theme.text_scale());
             self.out.tab_offs.push((id, off));
             let x0 = cells.iter().map(|c| c[0]).fold(f32::INFINITY, f32::min).max(room[0]);
             let x1 = cells.iter().map(|c| c[1]).fold(f32::NEG_INFINITY, f32::max).min(room[1]);
@@ -732,7 +741,15 @@ impl P<'_, '_> {
                 let title =
                     self.cx.title.clone().or_else(|| props.title.as_deref().map(str::to_string)).unwrap_or_default();
                 let tb = rect(bar[0] + pad, bar[1], bar[2] - bar[3] + bar[1] - pad, bar[3]);
-                self.label(&title, tb, 27.0, 700.0, col(ColorToken::InkBright), TextAlign::Start, clip);
+                self.label(
+                    &title,
+                    tb,
+                    27.0 * theme.text_scale(),
+                    700.0,
+                    col(ColorToken::InkBright),
+                    TextAlign::Start,
+                    clip,
+                );
                 let close = rect(bar[2] - (bar[3] - bar[1]), bar[1], bar[2], bar[3]);
                 self.label("\u{00D7}", close, 32.0, 400.0, col(ColorToken::Muted), TextAlign::Center, clip);
             }
@@ -769,8 +786,17 @@ impl P<'_, '_> {
                     Some((c, _)) => c.clone(),
                     None => {
                         let prev = self.cx.widgets.tab_off.get(&key).copied().unwrap_or(0.0);
-                        let (cells, off) =
-                            tab_cells(self.cx.fonts, &props.options, sel, [inside[0], inside[2]], s, false, rtl, prev);
+                        let (cells, off) = tab_cells(
+                            self.cx.fonts,
+                            &props.options,
+                            sel,
+                            [inside[0], inside[2]],
+                            s,
+                            false,
+                            rtl,
+                            prev,
+                            theme.text_scale(),
+                        );
                         self.out.tab_offs.push((id, off));
                         cells
                     }
@@ -796,7 +822,15 @@ impl P<'_, '_> {
                     self.shape(cell, fill, rr, ([ring; 4], col(ColorToken::Focus)), clip);
                     let tc = col(if on { ColorToken::Ink } else { ColorToken::Sand });
                     let t = t.to_string();
-                    self.label(&t, cell, TAB_TEXT, if on { 700.0 } else { 400.0 }, tc, TextAlign::Center, clip);
+                    self.label(
+                        &t,
+                        cell,
+                        TAB_TEXT * theme.text_scale(),
+                        if on { 700.0 } else { 400.0 },
+                        tc,
+                        TextAlign::Center,
+                        clip,
+                    );
                 }
                 if bar.is_some() {
                     std::mem::swap(&mut self.out.list, &mut self.out.bar);
@@ -1041,9 +1075,10 @@ pub fn tab_cells(
     centre: bool,
     rtl: bool,
     prev: f32,
+    scale: f32,
 ) -> (Vec<[f32; 2]>, f32) {
     let st = TextStyle {
-        size: TAB_TEXT,
+        size: TAB_TEXT * scale,
         weight: 700.0,
         line_height: 1.2,
         wrap: false,

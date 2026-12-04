@@ -74,6 +74,8 @@ pub enum Msg {
     Theme(i32),
     /// The themes there are, in the Menu theme setting's order: the built-in three, then the mods'.
     Themes(Arc<[Theme]>),
+    /// The menu's language (its code): the theme's text sizes follow it ([`Theme::for_language`]).
+    Language(String),
     /// A font for the fallbacks.
     Font(Vec<u8>),
     /// The game hides its HUD (the mods' HUD roots hide with it).
@@ -376,6 +378,7 @@ pub struct Core {
     /// The themes there are and the player's place in them.
     themes: Arc<[Theme]>,
     chosen: i32,
+    language: String,
     /// How many times the player asked for Modern dark back ([`WAY_BACK_KEY`]).
     theme_resets: u32,
     /// When the compact key or button was last pressed, on the clock, while a mod's theme shows.
@@ -555,6 +558,7 @@ impl Core {
             pad: false,
             themes: Theme::built_in().into(),
             chosen: 0,
+            language: String::new(),
             theme_resets: 0,
             way_back: Vec::new(),
             slot_at: HashMap::new(),
@@ -891,7 +895,7 @@ impl Core {
     /// The player's theme of the list; Modern dark for a place past it (a mod's theme that is not there).
     fn chosen_theme(&self) -> Theme {
         let at = usize::try_from(self.chosen).ok().and_then(|i| self.themes.get(i));
-        at.or_else(|| self.themes.first()).cloned().unwrap_or_default()
+        at.or_else(|| self.themes.first()).cloned().unwrap_or_default().for_language(&self.language)
     }
 
     /// The player's theme from now: everything resolved and laid out anew.
@@ -966,6 +970,12 @@ impl Core {
             Msg::Theme(n) => {
                 self.chosen = n;
                 self.retheme();
+            }
+            Msg::Language(code) => {
+                self.language = code;
+                if !self.chosen_theme().same_values(&self.theme) {
+                    self.retheme();
+                }
             }
             Msg::Themes(list) => {
                 self.themes = list;
@@ -3498,7 +3508,17 @@ impl Core {
         };
         let sel = usize::try_from(self.widgets.tab_of((h.serial, h.id), &h.props)).unwrap_or(0);
         let prev = self.widgets.tab_off.get(&(h.serial, h.id)).copied().unwrap_or(0.0);
-        let (cells, _) = paint::tab_cells(&mut self.fonts, &h.props.options, sel, span, s, in_bar, rtl, prev);
+        let (cells, _) = paint::tab_cells(
+            &mut self.fonts,
+            &h.props.options,
+            sel,
+            span,
+            s,
+            in_bar,
+            rtl,
+            prev,
+            self.theme.text_scale(),
+        );
         cells.iter().position(|c| p[0] >= c[0].max(span[0]) && p[0] < c[1].min(span[1]))
     }
 

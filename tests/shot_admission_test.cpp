@@ -1,6 +1,8 @@
 // Stubs for Vulkan and the filesystem. The actual admission, readback and writer functions are inserted.
 #include <atomic>
 #include <cassert>
+#include <algorithm>
+#include <string_view>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -60,10 +62,14 @@ void done(void*, int64_t, int ok) {
     probe_changed.notify_all();
 }
 
-bool shot_ask_init(uint32_t w, uint32_t h);
+using VkImageView = int;
+static bool menu_record_test_image(VkCommandBuffer, VkImage, VkImageView, uint32_t, uint32_t) { return true; }
+static int write_shot_pair(const std::string&, const uint8_t*, const uint8_t*, uint32_t, uint32_t, std::string&) { return 1; }
+bool shot_ask_init(uint32_t w, uint32_t h, bool pair);
 /* PRODUCTION */
 
-bool shot_ask_init(uint32_t w, uint32_t h) {
+bool shot_ask_init(uint32_t w, uint32_t h, bool pair) {
+    (void)pair;
     static uint8_t pixels[16];
     ask_w = w;
     ask_h = h;
@@ -73,7 +79,9 @@ bool shot_ask_init(uint32_t w, uint32_t h) {
 void next_present() {
     const int crop[4] = {};
     ++presents;
-    shot_ask_record(1, 1, kShotW, kShotH, crop, static_cast<uint64_t>(presents));
+    std::mutex ui;
+    std::unique_lock ui_lock(ui, std::defer_lock);
+    shot_ask_record(1, 1, kShotW, kShotH, crop, static_cast<uint64_t>(presents), ui_lock);
 }
 void begin_writer() {
     completed_value = static_cast<uint64_t>(presents);

@@ -1284,22 +1284,23 @@ void idle() {
     reap(false);   // (staging buffers and old textures let go while nothing shows too)
 }
 
-void record_to(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h, int mode) {
+static bool record_target(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h,
+                          int mode, VkFormat format, bool hdr) {
     const Offscreen off = offscreen_next;   // (asked for in this frame: drawn below, or not at all)
     offscreen_next = Offscreen{};
     offscreen_was_drawn = false;
     presents++;
     reap(false);
-    if (!ready || !image || !view) return;
+    if (!ready || !image || !view) return false;
     bool textures_ok = true;   // (a texture that could not be made has no descriptor: draws that sample it must not be recorded)
     for (Texture* t : live) textures_ok &= upload(cmd, *t);
     if (!textures_ok) {   // (this frame's overlays left out; the texture is tried again next frame)
         static bool told = false;
         if (!told) told = true, logf("vk: paint: a texture could not be made (out of memory?): the overlays wait for it");
-        return;
+        return false;
     }
     Colours colours;
-    colours.mode = mode, colours.hdr = dev.hdr && !srgb_target, colours.white = (float)std::clamp(settings_now().hdr_paper_white, 80, 400);
+    colours.mode = mode, colours.hdr = hdr, colours.white = (float)std::clamp(settings_now().hdr_paper_white, 80, 400);
     if (off.list && off.image && off.view && off.w && off.h && off.list->IdxBuffer.Size) {   // (its glyphs and images are up)
         Colours plain;   // (the labels: linear for an sRGB target alone; the scene's own passes after the world layer
                          // apply the Colour vision mode and HDR10 to them)
@@ -1320,11 +1321,20 @@ void record_to(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w,
     ri.colorAttachmentCount = 1;
     ri.pColorAttachments = &ca;
     vkCmdBeginRendering(cmd, &ri);
-    draw(cmd, frame, w, h, pipeline_format, colours);
+    draw(cmd, frame, w, h, format, colours);
     vkCmdEndRendering(cmd);
     layout(cmd, image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
            VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    return true;
+}
+
+void record_to(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h, int mode) {
+    (void)record_target(cmd, image, view, w, h, mode, pipeline_format, dev.hdr && !srgb_target);
+}
+
+bool record_capture(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h, int mode) {
+    return record_target(cmd, image, view, w, h, mode, VK_FORMAT_R8G8B8A8_UNORM, false);
 }
 
 void record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, int mode) {

@@ -635,12 +635,42 @@ void menu_unit_now(uint32_t h, float* unit, float* safe, float* share) {
     const float medium = ui::unit((float)h, 2, &medium_margin);
     *share = medium > 0 ? *unit / medium : 1.0f;
 }
+static std::string test_text(const char* value, size_t limit) {
+    std::string text;
+    if (!value) return text;
+    for (; *value && text.size() < limit; ++value) {
+        const unsigned char c = *value;
+        text += c >= 32 && c < 127 ? (char)c : ' ';
+    }
+    const auto end = text.find_last_not_of(' ');
+    if (end == std::string::npos) return {};
+    const auto first = text.find_first_not_of(' ');
+    return text.substr(first, end - first + 1);
+}
+
+static const std::string& test_agent() {
+    static const std::string value = test_text(getenv("RX_VK_TEST_AGENT"), 32);
+    return value;
+}
+
+bool menu_test_hud() { return !test_agent().empty(); }
+
+static const std::string& build_run_name() {
+    static const std::string value = [] {
+        const char* name = getenv("LONGSHOT_BUILD_NAME");
+        if (name && *name) return std::string(name);
+        // Older farm runners supply their description under this name.
+        return menu_test_hud() ? test_text(getenv("RX_VK_TEST_LABEL"), 80) : std::string{};
+    }();
+    return value;
+}
+
 int menu_startup_view(LsStartupView* out) {
     if (!out) return 0;
     *out = LsStartupView{};
     out->size = sizeof(LsStartupView);
     out->layout = LS_CAPS_LAYOUT;
-    static const std::string run_name = getenv("LONGSHOT_BUILD_NAME") ? getenv("LONGSHOT_BUILD_NAME") : "";
+    const std::string& run_name = build_run_name();
     static const std::string version = version_text(LONGSHOT_VERSION);
     const auto put = [](char* to, size_t cap, const std::string& t) {
         // (cut at a character, never inside one: UTF-8)
@@ -1654,17 +1684,54 @@ void draw_overlays(ui::Ctx& c, bool ui, bool open) {
     if (ui) ui_draw(c.d);   // ((longshot) UI: over the game and the start-up screen, under the menu)
     if (open) draw_menu(c);
 }
+static void draw_test_context(ui::Ctx& c) {
+    static const std::string title = [] {
+        const auto label = test_text(build_run_name().c_str(), 80);
+        return version_text(LONGSHOT_VERSION) + "  |  " + test_agent() + "  |  " +
+            (label.empty() ? "Gameplay test" : label);
+    }();
+    static const std::string hardware = hardware_cpu_name(bug_report::cpu_name()) + "  |  " +
+        hardware_gpu_name(device_name_text());
+    const float pad = 6 * c.s;
+    const float room = c.w - 2 * (c.safe + pad);
+    if (room <= 0) return;
+    const auto fit = [&](const std::string& text, float px) {
+        const float width = ui::size_of(c.f.strong, px, text.c_str()).x;
+        return width > room ? px * room / width : px;
+    };
+    const float title_px = fit(title, 15 * c.s), hardware_px = fit(hardware, 13 * c.s);
+    const float half = pad + 0.5f * std::max(ui::size_of(c.f.strong, title_px, title.c_str()).x,
+                                           ui::size_of(c.f.strong, hardware_px, hardware.c_str()).x);
+    const float cx = c.w * 0.5f;
+    c.d->AddRectFilled({cx - half, c.safe}, {cx + half, c.safe + 3 * pad + title_px + hardware_px},
+                       ui::rgba(0, 0, 0, 205), 3 * c.s);
+    ui::text_mid_centre(c, c.f.strong, title_px, cx, c.safe + pad + title_px / 2, ui::kInk, title.c_str());
+    ui::text_mid_centre(c, c.f.strong, hardware_px, cx, c.safe + 2 * pad + title_px + hardware_px / 2,
+                        ui::kInk, hardware.c_str());
+}
+
+bool menu_record_test_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h) {
+    if (!menu_test_hud() || startup_on.load(std::memory_order_acquire) || !ui::begin(w, h)) return false;
+    ui::Ctx c = ui_ctx(w, h);
+    if (ui_shown()) ui_draw(c.d);
+    draw_test_context(c);
+    ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);
+    return ui::record_capture(cmd, image, view, w, h, fx_output_ran_of("system/colour-vision") ? menu_colour_vision_mode() : 0);
+}
+
 void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, int colour_vision) {
     const bool start = startup_on.load(std::memory_order_acquire);
     const bool open = open_now.load(std::memory_order_relaxed);
     const bool ui = ui_shown();      // ((longshot) UI's frame: something to draw, or textures to take)
-    if (!start && !open && !ui) {   // (nothing shows: no painter's frame, no render pass)
+    const bool test = !start && menu_test_hud();
+    if (!start && !open && !ui && !test) {   // (nothing shows: no painter's frame, no render pass)
         ui::idle();
         return;
     }
     if (!ui::begin(w, h)) return;
     ui::Ctx c = ui_ctx(w, h);
     draw_overlays(c, ui, open);
+    if (test) draw_test_context(c);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (the painter records into cmd directly: what this thread recorded through vk_work.h reaches cmd first)
     ui::record(cmd, index, w, h, colour_vision);
 }

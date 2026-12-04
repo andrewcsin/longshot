@@ -153,6 +153,8 @@ void menu_note_present_sizes(uint32_t picture_w, uint32_t picture_h, uint32_t wi
 /// Over the window's image `index` (TRANSFER_DST_OPTIMAL before and after), w x h: the start-up screen, the menu and the FPS
 /// counter, drawn on the painter (vk_paint.h, vk_ui_theme.h). Nothing recorded while none of them shows
 void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, int colour_vision);
+bool menu_test_hud();
+bool menu_record_test_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h);
 void menu_rumble_tick();   // (once a present: the Rumble strength row's own rumble)
 /// (headless shots, RX_VK_SHOT_MENU) What menu_record draws over the window, the same way (draw_overlays): the mods' UI
 /// (HUDs, windows, world labels, the FPS counter) and the Insert menu with its hosted page, over another image:

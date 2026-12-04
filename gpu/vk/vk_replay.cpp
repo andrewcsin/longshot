@@ -44,6 +44,7 @@
 #include "vk_draw.h"
 #include "mesh_conv.h"   // (RX_VK_MESH_CONV=2: the indirect mesh draws after a barrier of the game's, scanned there)
 #include "vk_dump.h"
+#include "shot_publish.h"
 #include "vk_paths.h"   // (log_path: the frame trace in the game folder's logs/)
 #include "vk_gprof.h"
 #include "vk_framegen.h"
@@ -4821,7 +4822,7 @@ void gpu_hang_watch_start() {
     }).detach();
 }
 
-bool write_png(const char* path, const uint8_t* rgba, uint32_t w, uint32_t h) {
+static bool write_png_file(const char* path, const uint8_t* rgba, uint32_t w, uint32_t h, std::string* complete) {
     auto failed = [path](const char* phase, unsigned error = 0) {
         static std::atomic<unsigned> reported{0};
         if (reported.fetch_add(1, std::memory_order_relaxed) < 8)
@@ -4899,6 +4900,10 @@ bool write_png(const char* path, const uint8_t* rgba, uint32_t w, uint32_t h) {
         if (fclose(f) != 0) {
             if (ok) phase = "close", error = errno ? errno : EIO;
             ok = false;
+        }
+        if (ok && complete) {
+            *complete = std::move(temporary);
+            return true;
         }
         if (ok) {
             phase = "publish";
@@ -5321,57 +5326,137 @@ void frame_log_present() {
     if (++frames % 60 == 0) std::fflush(fl);
 }
 
+bool write_png(const char* path, const uint8_t* rgba, uint32_t w, uint32_t h) {
+    return write_png_file(path, rgba, w, h, nullptr);
+}
+
+// Bridge shots own this namespace. The staged client's nonce is kept in the
+// name so a client can verify which request owns the companion.
+static bool shot_scene_name(const char* path) {
+    const std::string_view full(path);
+    const auto slash = full.find_last_of("/\\");
+    const auto name = slash == std::string_view::npos ? full : full.substr(slash + 1);
+    constexpr std::string_view prefix = "ls-scene-";
+    return name.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), name.begin(),
+        [](char a, unsigned char b) { return a == (b >= 'A' && b <= 'Z' ? b + 'a' - 'A' : b); });
+}
+
+static std::string shot_utf8(const std::filesystem::path& path) {
+    const auto bytes = path.u8string();
+    return std::string(bytes.begin(), bytes.end());
+}
+
+// 1: both PNGs were published, 0: write failed, -1: atomic no-replace
+// publication was unavailable. scene names only a file created by this call.
+static int write_shot_pair(const std::string& path, const uint8_t* annotated, const uint8_t* clean,
+                           uint32_t w, uint32_t h, std::string& scene) {
+    const auto primary = std::filesystem::u8path(path);
+    const auto folder = primary.parent_path();
+    const std::string stem = shot_utf8(primary.stem());
+    std::string prefix = "ls-scene-";
+    if (stem.size() == 37 && stem.starts_with("shot-") &&
+        stem.find_first_not_of("0123456789abcdef", 5) == std::string::npos) {
+        prefix += stem.substr(5) + "-";
+    }
+
+    std::string part;
+    const auto seed = shot_utf8(folder / "ls-scene");
+    if (!write_png_file(seed.c_str(), clean, w, h, &part)) return 0;
+    const auto staged = std::filesystem::u8path(part);
+    static const uint64_t serial = (uint64_t)std::chrono::system_clock::now().time_since_epoch().count();
+    static std::atomic<uint64_t> next{0};
+    int status = 0;
+    for (unsigned attempt = 0; attempt < 128; ++attempt) {
+        char suffix[38];
+        std::snprintf(suffix, sizeof suffix, "%016llx%016llx.png", (unsigned long long)serial,
+                      (unsigned long long)next.fetch_add(1, std::memory_order_relaxed));
+        const auto destination = folder / (prefix + suffix);
+        const auto result = shot_publish::no_replace(staged, destination);
+        if (result == shot_publish::Result::occupied) continue;
+        if (result == shot_publish::Result::unsupported) status = -1;
+        if (result != shot_publish::Result::published) break;
+        if (write_png(path.c_str(), annotated, w, h)) {
+            scene = shot_utf8(destination);
+            status = 1;
+        } else {
+            std::error_code error;
+            std::filesystem::remove(destination, error);
+        }
+        break;
+    }
+    std::error_code error;
+    std::filesystem::remove(staged, error);
+    return status;
+}
+
 // ---- (longshot) the control bridge's shots (host/control.c, docs/dev/reference/control-bridge.md): a PNG of the first present after a given one,
 // asked for from another thread. Read back as RX_VK_SHOTS' are (at a later present, once the GPU reached it, and written on a
 // thread of its own), with an image and a buffer of their own: the two kinds never share a readback. Never waited for: a
 // present looks at the readback once its value is completed() and moves on otherwise ----
+using ShotDone = void (*)(void*, int64_t, int);
+using ShotPairDone = void (*)(void*, int64_t, int, const char*);
 struct ShotAsk {
     std::string path;
     int64_t after = -1;
     void (*done)(void* ctx, int64_t present, int ok) = nullptr;
     void* ctx = nullptr;
     bool full = false;   // (a mod's gfx.screenshot: the picture at its own size, not RX_VK_SHOTS')
+    ShotPairDone pair_done = nullptr;
 };
 std::mutex shot_ask_mu;
 std::deque<ShotAsk> shot_asks;   // (shot_ask_mu)
 size_t shot_outstanding = 0;   // (shot_ask_mu: queued, in readback, or with a PNG writer)
-struct { bool on; uint64_t value; int64_t present; ShotAsk ask; } shot_asked{};   // (replay_mu: the one being read back)
+size_t shot_writers = 0;       // (shot_ask_mu: at most two copied pixel sets outside GPU readback)
+struct { bool on, annotated; uint64_t value; int64_t present; ShotAsk ask; } shot_asked{};   // (replay_mu: the one being read back)
 uint32_t ask_w = 0, ask_h = 0;   // (replay_mu: the size ask_image and ask_buf were made at)
 VkImage ask_image = VK_NULL_HANDLE;
 VmaAllocation ask_image_alloc = nullptr, ask_buf_alloc = nullptr;
 VkBuffer ask_buf = VK_NULL_HANDLE;
 void* ask_map = nullptr;
+VkImageView ask_view = VK_NULL_HANDLE;
+VkBuffer ask_annotated = VK_NULL_HANDLE;
+VmaAllocation ask_annotated_alloc = nullptr;
+void* ask_annotated_map = nullptr;
+extern std::mutex present_image_mu;
 
-int shot_ask_of(const char* path, int64_t after, void (*done)(void*, int64_t, int), void* ctx, bool full) {
-    if (!path || !*path || !done) return 0;
+int shot_ask_of(const char* path, int64_t after, ShotDone done, void* ctx, bool full, ShotPairDone pair_done = nullptr) {
+    if (!path || !*path || (!done && !pair_done) || shot_scene_name(path)) return 0;
     std::lock_guard lk(shot_ask_mu);
     if (shot_outstanding >= 16) return 0;
-    shot_asks.push_back({path, after, done, ctx, full});
+    shot_asks.push_back({path, after, done, ctx, full, pair_done});
     ++shot_outstanding;
     return 1;
 }
 int shot_ask(const char* path, int64_t after, void (*done)(void*, int64_t, int), void* ctx) {
     return shot_ask_of(path, after, done, ctx, false);
 }
+int shot_pair(const char* path, int64_t after, ShotPairDone done, void* ctx) {
+    return shot_ask_of(path, after, nullptr, ctx, false, done);
+}
 /// (version 86) a PNG of the next present at the picture's own size (the game's output, after the output effects, without
 /// Longshot's overlays): a mod's gfx.screenshot
 int shot_full(const char* path, void (*done)(void*, int64_t, int), void* ctx) { return shot_ask_of(path, -1, done, ctx, true); }
-void shot_ask_finish(const ShotAsk& ask, int64_t present, bool ok) {
+void shot_ask_finish(const ShotAsk& ask, int64_t present, int status, const char* scene = nullptr, bool wrote = false) {
     {
         std::lock_guard lk(shot_ask_mu);
         --shot_outstanding;
+        if (wrote) --shot_writers;
     }
-    ask.done(ask.ctx, present, ok ? 1 : 0);
+    if (ask.pair_done) ask.pair_done(ask.ctx, present, status, scene);
+    else ask.done(ask.ctx, present, status == 1);
 }
 /// (replay_mu) the shots' image and buffer at w x h: made again at another size. Only between shots (none being read
 /// back: the GPU is past the last one's copy), so the old ones are freed at once
-bool shot_ask_init(uint32_t w, uint32_t h) {
-    if (ask_image && ask_w == w && ask_h == h) return true;
+bool shot_ask_init(uint32_t w, uint32_t h, bool pair) {
+    if (ask_image && ask_w == w && ask_h == h && (!pair || ask_view)) return true;
     if (!w || !h || w > 16384 || h > 16384) return false;
     if (ask_image) {
+        if (ask_view) vkDestroyImageView(dev.device, ask_view, nullptr);
+        if (ask_annotated) destroy_buffer(ask_annotated, ask_annotated_alloc);
         destroy_image(ask_image, ask_image_alloc);
         destroy_buffer(ask_buf, ask_buf_alloc);
         ask_image = VK_NULL_HANDLE, ask_buf = VK_NULL_HANDLE, ask_image_alloc = ask_buf_alloc = nullptr, ask_map = nullptr;
+        ask_view = VK_NULL_HANDLE, ask_annotated = VK_NULL_HANDLE, ask_annotated_alloc = nullptr, ask_annotated_map = nullptr;
     }
     VkImage image = VK_NULL_HANDLE;
     VmaAllocation image_alloc = nullptr, buf_alloc = nullptr;
@@ -5384,29 +5469,49 @@ bool shot_ask_init(uint32_t w, uint32_t h) {
     ci.mipLevels = ci.arrayLayers = 1;
     ci.samples = VK_SAMPLE_COUNT_1_BIT;
     ci.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    if (pair) ci.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     if (!create_image(ci, image, image_alloc)) return false;
     if (!create_buffer((uint64_t)w * h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, buf, buf_alloc, &map)) {
         destroy_image(image, image_alloc);
         return false;
+    }
+    if (pair) {
+        VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        view.image = image;
+        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        view.format = ci.format;
+        view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (vkCreateImageView(dev.device, &view, nullptr, &ask_view) != VK_SUCCESS ||
+            !create_buffer((uint64_t)w * h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, ask_annotated,
+                           ask_annotated_alloc, &ask_annotated_map)) {
+            if (ask_view) vkDestroyImageView(dev.device, ask_view, nullptr);
+            ask_view = VK_NULL_HANDLE;
+            destroy_buffer(buf, buf_alloc);
+            destroy_image(image, image_alloc);
+            return false;
+        }
     }
     ask_image = image, ask_image_alloc = image_alloc, ask_buf = buf, ask_buf_alloc = buf_alloc, ask_map = map;
     ask_w = w, ask_h = h;
     return true;
 }
 /// (do_present, replay_mu) the copy of this present for the first shot asked for before it, unless one is being read back
-void shot_ask_record(VkCommandBuffer cmd, VkImage src, uint32_t sw, uint32_t sh, const int crop[4], uint64_t value) {
+void shot_ask_record(VkCommandBuffer cmd, VkImage src, uint32_t sw, uint32_t sh, const int crop[4], uint64_t value,
+                     std::unique_lock<std::mutex>& ui_lock) {
     if (shot_asked.on || !src) return;
     ShotAsk a;
     {
         std::lock_guard lk(shot_ask_mu);
         if (shot_asks.empty() || shot_asks.front().after >= presents) return;
+        // The presenter may be waiting for more GPU work from this thread.
+        if (shot_asks.front().pair_done && !ui_lock.try_lock()) return;
         a = std::move(shot_asks.front());
         shot_asks.pop_front();
     }
     // (a full shot: the crop's own size, one pixel for one)
     const PresentSourceRect source = present_source_rect(sw, sh, crop);
     const uint32_t w = a.full ? source.w : kShotW, h = a.full ? source.h : kShotH;
-    if ((!a.full && !shot_dimensions_ready()) || !shot_ask_init(w, h)) {   // (RX_VK_SHOT_W/H out of bounds: no bridge shots)
+    if ((!a.full && !shot_dimensions_ready()) || !shot_ask_init(w, h, a.pair_done != nullptr)) {   // (RX_VK_SHOT_W/H out of bounds: no bridge shots)
         shot_ask_finish(a, presents, false);
         return;
     }
@@ -5416,32 +5521,69 @@ void shot_ask_record(VkCommandBuffer cmd, VkImage src, uint32_t sw, uint32_t sh,
     const VkBufferImageCopy c{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {w, h, 1}};
     vkCmdCopyImageToBuffer(cmd, ask_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ask_buf, 1, &c);
     capture_host_read_barrier(cmd, ask_buf, (VkDeviceSize)w * h * 4);
+    if (a.pair_done) {
+        image_barrier(cmd, ask_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        if (!menu_record_test_image(cmd, ask_image, ask_view, w, h)) {
+            // The clean buffer was submitted too. Keep it owned until its
+            // timeline value completes, and return a failed pair from take().
+            shot_asked.annotated = false;
+        } else {
+            image_barrier(cmd, ask_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            vkCmdCopyImageToBuffer(cmd, ask_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ask_annotated, 1, &c);
+            capture_host_read_barrier(cmd, ask_annotated, (VkDeviceSize)w * h * 4);
+            shot_asked.annotated = true;
+        }
+    } else {
+        shot_asked.annotated = false;
+    }
     shot_asked.on = true, shot_asked.value = value, shot_asked.present = presents, shot_asked.ask = std::move(a);
 }
 /// (do_present, replay_mu) the shot being read back, once the GPU is past it: never waited for
 void shot_ask_take() {
     if (!shot_asked.on || completed() < shot_asked.value) return;
     const uint32_t w = ask_w, h = ask_h;
-    invalidate_mapped(ask_buf_alloc, (uint64_t)w * h * 4);   // (non-coherent host memory: what the GPU wrote)
-    auto px = std::make_shared<std::vector<uint8_t>>((const uint8_t*)ask_map, (const uint8_t*)ask_map + (size_t)w * h * 4);
+    const size_t bytes = (size_t)w * h * 4;
+    const bool annotated = shot_asked.annotated;
+    const bool ready = !shot_asked.ask.pair_done || annotated;
+    if (ready) {
+        std::lock_guard lk(shot_ask_mu);
+        if (shot_writers >= 2) return;   // leave the one readback owned until a writer releases its pixels
+        ++shot_writers;
+    }
     ShotAsk a = std::move(shot_asked.ask);
     const int64_t at = shot_asked.present;
     shot_asked.on = false;
-    std::thread([px = std::move(px), a, at, w, h]() mutable {
-        // (through a file of its own and a rename: whoever is told the path never reads half a picture)
-        // (and a .part of its own: two shots to one path never write one file at once)
-        const std::string part = a.path + "." + std::to_string(at) + ".part";
-        bool ok = write_png(part.c_str(), px->data(), w, h);
-        if (ok) {
-            std::remove(a.path.c_str());
-            ok = std::rename(part.c_str(), a.path.c_str()) == 0;
+    if (!ready) {
+        shot_ask_finish(a, at, 0);
+        return;
+    }
+    try {
+        invalidate_mapped(ask_buf_alloc, bytes);
+        std::vector<uint8_t> clean((const uint8_t*)ask_map, (const uint8_t*)ask_map + bytes);
+        std::vector<uint8_t> marked;
+        if (annotated) {
+            invalidate_mapped(ask_annotated_alloc, bytes);
+            marked.assign((const uint8_t*)ask_annotated_map, (const uint8_t*)ask_annotated_map + bytes);
         }
-        if (!ok) std::remove(part.c_str());
-        logf("vk: present %lld %s %s (%s)", (long long)at, ok ? "written to" : "could not be written to", a.path.c_str(),
-             a.full ? "a mod's screenshot" : "the control bridge");
-        px.reset();
-        shot_ask_finish(a, at, ok);
-    }).detach();
+        std::thread([clean = std::move(clean), marked = std::move(marked), a, at, w, h]() mutable {
+            std::string scene;
+            int status = 0;
+            try {
+                status = marked.empty() ? write_png(a.path.c_str(), clean.data(), w, h)
+                                        : write_shot_pair(a.path, marked.data(), clean.data(), w, h, scene);
+            } catch (const std::exception& e) {
+                logf("vk: writing screenshot failed: %s", e.what());
+            }
+            logf("vk: present %lld %s %s (%s)", (long long)at, status == 1 ? "written to" : "could not be written to",
+                 a.path.c_str(), a.full ? "a mod's screenshot" : "the control bridge");
+            std::vector<uint8_t>().swap(clean);
+            std::vector<uint8_t>().swap(marked);
+            shot_ask_finish(a, at, status, scene.empty() ? nullptr : scene.c_str(), true);
+        }).detach();
+    } catch (const std::exception& e) {
+        logf("vk: screenshot readback could not start a writer: %s", e.what());
+        shot_ask_finish(a, at, 0, nullptr, true);
+    }
 }
 void frame_info(int64_t* replayed, int64_t* draws, int* width, int* height) {
     int64_t v[4] = {0, 0, 0, 0};
@@ -5887,7 +6029,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
             // this ticks both at each present (menu_tick, ui_tick first) and draws into the shots what a window's present
             // draws over the game (menu_record_image: the mods' HUDs, windows and world labels, then the menu and its page))
             static const bool shot_menu = env_on("RX_VK_SHOT_MENU");
-            if (shot_menu && dev.offscreen) menu_tick();
+            if ((shot_menu || menu_test_hud()) && dev.offscreen) menu_tick();
             // (RX_VK_SHOT_MADE=1: the frame interpolation made before it too, written beside it as vk_N_made.png)
             static const bool shot_made = env_on("RX_VK_SHOT_MADE");
             uint32_t mw = 0, mh = 0;
@@ -5926,11 +6068,13 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
                 capture_host_read_barrier(r.cmd, shot_bufs[presents & 1], (VkDeviceSize)kShotW * kShotH * 4);
             }
         }
+        std::unique_lock shot_ui_lock(present_image_mu, std::defer_lock);
         shot_ask_record(r.cmd, headless_fx ? headless_fx : src, headless_fx ? kShotW : sw, headless_fx ? kShotH : sh,
-                        headless_fx ? nullptr : crop, value);   // the bridge captures the same output effects' picture, without Longshot overlays
+                        headless_fx ? nullptr : crop, value, shot_ui_lock);
         memory_end_submission(r.cmd, r.part);
         full_barrier(r.cmd);
         submit_recording(r);   // (nothing is stopped at a present: drain)
+        if (shot_ui_lock.owns_lock()) shot_ui_lock.unlock();
         if (pushed.load() < value) pushed = value;
         done_max = std::max(done_max, value), signaled = std::max(signaled, value);
         shot_ask_take();   // (an earlier present's, when the GPU is past it)
@@ -9158,6 +9302,7 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.jitter_sample = jitter_sample;
     t.frame_info = frame_info;
     t.shot = shot_ask;
+    t.shot_pair = shot_pair;
     t.control_state = menu_control_state;
     t.settings_apply = menu_settings_apply;   // (version 71: the game's settings, #2434)
     t.capabilities = menu_capabilities;

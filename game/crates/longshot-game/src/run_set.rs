@@ -71,6 +71,11 @@ pub fn env() -> BTreeMap<(String, String), String> {
     static SET: OnceLock<BTreeMap<(String, String), String>> = OnceLock::new();
     SET.get_or_init(|| {
         let mut all = switches(host_sys::paths::switch);
+        if host_sys::paths::switch("RX_VK_TEST_AGENT").is_some_and(|s| !s.trim().is_empty()) {
+            for (key, value) in [("fps_counter", "dev"), ("fps_counter_position", "bottom-left")] {
+                all.insert(("system/fps-counter".into(), key.into()), value.into());
+            }
+        }
         if let Some(text) = host_sys::paths::switch(SWITCH) {
             all.extend(said(SWITCH, parse(&text)));
         }

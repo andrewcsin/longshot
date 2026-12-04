@@ -206,6 +206,7 @@ void record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, int col
 /// The same over another image (TRANSFER_DST_OPTIMAL before and after, colour-attachment use, a view of it; headless, the
 /// shots' RGBA: vk_replay.cpp RX_VK_SHOT_MENU)
 void record_to(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h, int colour_vision = 0);
+bool record_capture(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h, int colour_vision);
 /// A present with nothing drawn: what record let go is destroyed once the GPU is done with it, all the same
 void idle();
 

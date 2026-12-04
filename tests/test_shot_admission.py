@@ -21,14 +21,14 @@ def main():
     if not compiler or not compiler[0]:
         raise SystemExit("missing C++ compiler (set CXX or install g++ or clang++)")
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
-    start = replay.index("struct ShotAsk {")
+    start = replay.index("using ShotDone =") if "using ShotDone =" in replay else replay.index("struct ShotAsk {")
     end = replay.index("int shot_ask_of(", start)
     production = [replay[start:end]]
-    for marker in ("void shot_ask_finish(", "int shot_ask_of(", "int shot_ask(", "int shot_full(",
+    for marker in ("static bool shot_scene_name(", "void shot_ask_finish(", "int shot_ask_of(", "int shot_ask(", "int shot_pair(", "int shot_full(",
                    "void shot_ask_record(", "void shot_ask_take("):
         if marker in replay:
             production.append(block(replay, marker))
-        elif marker != "void shot_ask_finish(":
+        elif marker not in ("static bool shot_scene_name(", "void shot_ask_finish(", "int shot_pair("):
             raise SystemExit(f"missing renderer function: {marker}")
     harness = (ROOT / "tests/shot_admission_test.cpp").read_text(encoding="utf-8")
     with tempfile.TemporaryDirectory(prefix="shot-admission-") as folder:

@@ -1253,6 +1253,7 @@ struct Capture {
     std::vector<uint64_t> late_pv;   // (each late page's own write-back, beside late: RX_VK_LATE_DEFER, late_defer_split)
     uint64_t late_value = 0;
     uint64_t late_done = 0;          // (the GPU's progress when it was made: the late pages' fix)
+    uint64_t late_reached = 0;       // (RX_VK_LATE_BY_PART: the recordings' timeline then, read before the copy; 0: off, or not known)
     // (longshot) "shadow staging": the texture pages of this capture, copied from guest memory into ordinary cached RAM too, for
     // take_capture's texture shadow to read instead of the buffer above (often write-combined here: CPU reads ~0.3 GB/s).
     // sidx[i] = the staging slot of pages[i] (4 KB a slot), or -1: that page is read from the buffer. Empty sidx: no staging.
@@ -2473,6 +2474,22 @@ int64_t capture_scan(const std::vector<std::pair<uint64_t, uint64_t>>& ranges, u
     std::lock_guard lk(collect_mu);
     return host->collect_written_in(reinterpret_cast<const uint64_t(*)[2]>(ranges.data()), (int)ranges.size(), pages);
 }
+/// (longshot) RX_VK_LATE_BY_PART=0: a capture's page is late while the SUBMISSION that last wrote it back is not done, as before.
+/// On: only while the PART of it that recorded that write-back is not (late_replay::landed_by_part). With Skip Upscaler Wait
+/// on, the game's next submits come while the frame before's upscale and HUD are still on the GPU: by its submission, a page
+/// written back early in that frame was late at nearly every capture, and each one took a stamp block (64 MB at most) or a
+/// wait for the frame before's whole submission, upscale included, on the replay's thread. Asked at the three places a page
+/// is judged late: the capture (capture_make), the take (capture_late_at_replay), the fix's build (late_fix_build)
+bool late_by_part_on() {
+    static const bool on = env_on_or("RX_VK_LATE_BY_PART", 1);
+    return on;
+}
+/// A page's newest write-back is in guest memory by its part, the timeline's counter at `reached` (wb_pages_mu held)
+bool late_landed_by_part(uint64_t page, uint64_t done, uint64_t reached) {
+    const uint64_t pv = wb_pages.get(page), direct = wb_direct.get(page);
+    if (!reached || pv <= done || direct > done) return false;   // (no lookup where the answer is no anyway)
+    return late_replay::landed_by_part(pv, direct, done, vk_part_seq(wb_parts.get(page)), reached);
+}
 }
 /// (the pages the CPU wrote since the last capture, copied now: a submit's capture, or memory_capture_now's)
 uint64_t memory_captures_begun() { return captures_begun.load(std::memory_order_acquire); }
@@ -2490,7 +2507,7 @@ std::unique_ptr<Capture> capture_make() {
     }
     if (!c) c = std::make_unique<Capture>();
     c->pages.clear(), c->copied.clear(), c->slots.clear(), c->nbytes = 0, c->late.clear(), c->late_pv.clear(), c->late_value = 0,
-    c->late_done = 0;
+    c->late_done = 0, c->late_reached = 0;
     c->late_new.clear();
     if (c->map) cap_buf_free(c->buffer, c->alloc, c->map, c->bsize), c->buffer = VK_NULL_HANDLE, c->map = nullptr;
     stage_put(*c);
@@ -2549,11 +2566,14 @@ std::unique_ptr<Capture> capture_make() {
         if (cap_wait) {
             const uint64_t done = vk_timeline_completed();
             c->late_done = done;
+            // (RX_VK_LATE_BY_PART: the recordings' timeline, read before the pages are copied below: a part done by it has its
+            // write-backs in guest memory, and so in the copy)
+            c->late_reached = late_by_part_on() ? vk_parts_reached() : 0;
             std::lock_guard lk(wb_pages_mu);
             if (!wb_pages.empty())
                 for (int64_t i = 0; i < n; i++) {
                     const uint64_t pv = wb_pages.get(pages[i]);
-                    if (pv > done) {
+                    if (pv > done && !late_landed_by_part(pages[i], done, c->late_reached)) {
                         v = std::max(v, pv);
                         if (cap_wait == 2) c->late.push_back((uint32_t)i), c->late_pv.push_back(pv);
                     }
@@ -3210,6 +3230,9 @@ bool late_fix_build(Capture& c) {
     // (the GPU's progress now, not at the capture: the late pages are copied again below from guest memory, which has every
     // write-back done by now, as the wait's copy had; the fixes are for the ones not done yet)
     const uint64_t D = std::max(c.late_done, vk_timeline_completed());
+    // (RX_VK_LATE_BY_PART: the recordings' timeline now, read before that copy: a page whose newest write-back's part is done
+    // by it needs no fix either)
+    const uint64_t reached = late_by_part_on() ? vk_parts_reached() : 0;
     late_built_mark = late_fixes.size();
     late_built.clear();
     static thread_local std::vector<uint8_t> copied;
@@ -3261,6 +3284,7 @@ bool late_fix_build(Capture& c) {
                     Dp = c.late_done, merged[i] = 1;
             }
             if (wb_direct.get(pg) > Dp) { fail(6); continue; }   // (written in place by a submission not done: which words, unknown)
+            if (!merged[i] && late_landed_by_part(pg, Dp, reached)) continue;   // (its write-backs' part done: the copy below has them)
             const bool whole = wb_whole_pages.get(pg) > Dp, diffed = wb_diff_pages.get(pg) > Dp;
             if (whole && diffed) { fail(5); continue; }   // (both pending: the fix's workgroups have no order between them)
             if (whole && p->hi - p->lo <= kLateShadowPoolMax) late_shadow_pools.insert(p->lo);   // (its next write-backs: the diff pass)
@@ -3903,8 +3927,12 @@ void capture_late_at_replay(Capture& c) {
     {
         std::lock_guard lk(wb_pages_mu);
         if (wb_pages.empty()) return;
+        // (RX_VK_LATE_BY_PART: a write-back whose part was done when the capture was made, by the timeline as capture_make read
+        // it, is in the capture's copy: as one done by late_done. A part recorded since has a later place than it read)
         newest = late_replay::complete(c.pages, c.late_done, c.late, c.late_pv, c.late_new, c.sidx,
-                                       [](uint32_t pg) { return wb_pages.get(pg); },
+                                       [&c](uint32_t pg) {
+                                           return late_landed_by_part(pg, c.late_done, c.late_reached) ? c.late_done : wb_pages.get(pg);
+                                       },
                                        [in_place = late_at_replay_in_place()](uint32_t pg) { return in_place ? 0 : wb_direct.get(pg); });
     }
     if (newest > c.late_value) c.late_value = newest;
@@ -3927,7 +3955,7 @@ void mem_check_take(const Capture* c, uint64_t value) {
     mem_checker().take(c ? c->check_seq : 0, known, mem_check_expected_seq, mem_check_recording_open(), value);
     if (c)
         mem_checker().take_pages(c->pages.data(), c->pages.size(), c->copied.data(), c->copied.size(), c->late.data(),
-                                 c->late.size(), c->late_done);
+                                 c->late.size(), c->late_done, c->late_reached);
 }
 } // namespace
 bool memory_take_capture(uint64_t value, uint64_t completed) {
@@ -5073,7 +5101,7 @@ std::string mem_check_describe(const Pool& p, uint64_t page) {
 /// (pools_mu held) A dirty page of p's mirror is about to be synced from src (4 KB: its capture's slot, or guest memory)
 /// page_gen: the page's generation, the stamp that made it dirty
 void mem_check_sync(Pool& p, uint64_t page, bool from_capture, const uint8_t* src, uint64_t page_gen) {
-    const mem_check::Cand cand = mem_checker().sync_page(page, from_capture, p.lo, page_gen);
+    mem_check::Cand cand = mem_checker().sync_page(page, from_capture, p.lo, page_gen);
     if (!cand.mask) return;
     if (probe_free.empty() && !probes.empty()) mem_check_probes_resolve();   // (the ones the GPU is done with, for their slots)
     const bool wanted = (cand.mask & (mem_check::kCandGpu | mem_check::kCandGpuOnly)) != 0;
@@ -5088,12 +5116,16 @@ void mem_check_sync(Pool& p, uint64_t page, bool from_capture, const uint8_t* sr
     std::string what;
     if (cand.mask & mem_check::kCandGpu) {   // (how it came to be one: by the write-backs recorded for the page now)
         uint64_t wb = 0, direct = 0;
+        bool by_part = false;   // (RX_VK_LATE_BY_PART: the newest write-back's part was done when the capture was made)
         {
             std::lock_guard lk(wb_pages_mu);
             wb = wb_pages.get(page), direct = wb_direct.get(page);
+            by_part = late_landed_by_part(page, cand.cap_done, cand.cap_reached);
         }
         const mem_check::Path path = wb <= cand.cap_done ? mem_check::kPathNoWriteBack
-                                     : direct >= wb ? mem_check::kPathInPlace : mem_check::kPathMirror;
+                                     : direct >= wb ? mem_check::kPathInPlace
+                                     : by_part      ? mem_check::kPathByPart : mem_check::kPathMirror;
+        cand.path = path;   // (judged counts a replaced word on kPathByPart apart)
         what = mem_check_describe(p, page);
         mem_checker().candidate_path(page, cand, p.lo, path, what.c_str());
     }

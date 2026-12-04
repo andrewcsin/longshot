@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "vk_new.h"   // (NewNothrow)
+#include "record_bounds.h"   // (compute_caps: a compute program's workgroup and shared memory at the device's limits)
 #include "menu/sim_turf.h"
 #include "shader_recompiler/backend/spirv/mma_layout.h"
 #include "shader_recompiler/ir_opt/passes.h"
@@ -436,6 +437,15 @@ Code parse_code(const uint8_t* ctl, const std::vector<uint8_t>& area, uint64_t k
     if (!graphics) {
         std::memcpy(c.local, ctl + 0x58, 12);
         std::memcpy(&c.shared_memory, ctl + 0x64, 4);
+        // (the game's control section: capped at the device's limits, record_bounds.h compute_caps)
+        const auto& lim = dev.props.limits;
+        const uint32_t wmax[3] = {lim.maxComputeWorkGroupSize[0], lim.maxComputeWorkGroupSize[1], lim.maxComputeWorkGroupSize[2]};
+        if (compute_caps(c.local, c.shared_memory, wmax, lim.maxComputeWorkGroupInvocations, lim.maxComputeSharedMemorySize)) {
+            static std::atomic<int> told{0};
+            if (told++ < 8)
+                logf("vk: compute program %016llx: its workgroup or shared memory past the device's limits, capped: %ux%ux%u, %u bytes",
+                     (unsigned long long)c.key, c.local[0], c.local[1], c.local[2], c.shared_memory);
+        }
         std::memcpy(&c.local_memory, ctl + 0x68, 4);
         uint32_t warp_local = 0;   // (+0x50: the same times 32, a warp's; a size that does not match it is not trusted)
         std::memcpy(&warp_local, ctl + 0x50, 4);

@@ -82,6 +82,18 @@ int main() {
     CHECK(tex_layout_of(buf, L) && L.size == (1ull << 20) * 4);
     buf.width = 1u << 30;
     CHECK(!tex_layout_of(buf, L));
+    // a compute program's workgroup and shared memory at the device's limits (an RX 9070 XT's 32 KB, 1024 invocations)
+    {
+        const uint32_t wmax[3] = {1024, 1024, 64};
+        uint32_t local[3] = {64, 1, 1}, shared = 16384;
+        CHECK(!compute_caps(local, shared, wmax, 1024, 32768) && local[0] == 64 && shared == 16384);   // (the game's: unchanged)
+        uint32_t big[3] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu}, huge = 0xFFFFFFFFu;
+        CHECK(compute_caps(big, huge, wmax, 1024, 32768));
+        CHECK(big[0] <= 1024 && big[1] <= 1024 && big[2] <= 64 && (uint64_t)big[0] * big[1] * big[2] <= 1024 && huge == 32768);
+        uint32_t zero[3] = {0, 0, 0}, s0 = 0;
+        compute_caps(zero, s0, wmax, 1024, 32768);
+        CHECK(zero[0] == 1 && zero[1] == 1 && zero[2] == 1);
+    }
     std::printf("ok record_bounds: draws' counts, strides and index types; textures' sides, levels, samples and size\n");
     return 0;
 }

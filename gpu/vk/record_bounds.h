@@ -56,4 +56,26 @@ inline bool tex_layout_of(const nvn_texdesc& d, nvn_texlayout& L) {
     return true;
 }
 
+/// A compute program's workgroup and shared memory from its control section (vk_shader.cpp parse_code, +0x58 and +0x64), capped
+/// at the device's limits: each side at maxComputeWorkGroupSize, their product at maxComputeWorkGroupInvocations (the largest
+/// side shrunk first), the shared memory at maxComputeSharedMemorySize. A pipeline past them is invalid, and the translator
+/// sized its arrays by them. True when anything was capped.
+inline bool compute_caps(uint32_t local[3], uint32_t& shared, const uint32_t max_size[3], uint32_t max_invocations,
+                         uint32_t max_shared) {
+    bool capped = false;
+    for (int i = 0; i < 3; i++) {
+        if (!local[i]) local[i] = 1;
+        if (max_size[i] && local[i] > max_size[i]) local[i] = max_size[i], capped = true;
+    }
+    while (max_invocations && (uint64_t)local[0] * local[1] * local[2] > max_invocations) {
+        int big = 0;
+        for (int i = 1; i < 3; i++)
+            if (local[i] > local[big]) big = i;
+        local[big] = local[big] / 2 ? local[big] / 2 : 1;
+        capped = true;
+    }
+    if (max_shared && shared > max_shared) shared = max_shared, capped = true;
+    return capped;
+}
+
 }  // namespace mkwvk

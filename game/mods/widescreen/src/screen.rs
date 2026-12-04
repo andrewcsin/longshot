@@ -139,10 +139,106 @@ pub fn hud_update_end(u: HudUpdate) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Mutex, PoisonError};
+
+    use game_core::layout::pause as lp;
+    use game_core::locations::{Location, fake as locations};
+    use game_sites::MainThread;
+    use host_sys::fake;
+
     use super::*;
+    use crate::layout;
+
+    /// Held by the tests that read or set whether the mod runs: the switch is the process's.
+    static MOD_SWITCH: Mutex<()> = Mutex::new(());
+
+    const MAP: u64 = 0x9100_0000;
+
+    /// The map screen, as the minimap or the pause menu's map, its two projections as the game has them; and the 2D
+    /// layer a mod's `hideGameHud` hides, with the game's action that hides it, on a guest thread.
+    fn make_map_screen(minimap: bool) {
+        const SLOTS: u64 = 0x9200_0000;
+        const LAYER: u64 = 0x9200_1000;
+        const SET: u64 = 0x9200_2000;
+        fake::reset();
+        locations::reset();
+        fake::map(MAP, 0x3000);
+        fake::write_u64(MAP, layout::MAP_SCREEN_VTABLE);
+        fake::write(MAP + layout::MAP_IS_MINIMAP.offset(), &[u8::from(minimap)]);
+        for (i, v) in layout::HUD_PROJECTION_SCALES.into_iter().zip([0.5f32, 0.9, 0.5, -0.9]) {
+            fake::write_u32(MAP + layout::HUD_PROJECTION + 4 * i, v.to_bits());
+        }
+        fake::map(SLOTS, 0x1000);
+        fake::map(LAYER, 0x1000);
+        let (holder, names, list, hashes) = (SLOTS + 0x100, SLOTS + 0x200, SLOTS + 0x400, SLOTS + 0x500);
+        fake::write_u64(SLOTS, holder);
+        fake::write_u64(holder + lp::NAMES.offset(), names);
+        fake::write_u32(names + lp::NAMES_LIVE.offset(), 1);
+        fake::write_u64(names + lp::NAMES_LISTS_AT, list);
+        fake::write_u32(list + lp::LIST_CAP.offset(), 1);
+        fake::write_u64(list + lp::LIST_HASHES.offset(), hashes);
+        fake::write_u32(list + lp::LIST_COUNT.offset(), 1);
+        fake::write_u32(hashes, lp::LAYER_2D);
+        let (layers, array) = (SLOTS + 0x600, SLOTS + 0x700);
+        fake::write_u64(SLOTS + 8, layers);
+        fake::write_u32(layers + lp::LAYERS_COUNT.offset(), 1);
+        fake::write_u64(layers + lp::LAYERS_ARRAY.offset(), array);
+        fake::write_u64(array, LAYER);
+        fake::write(LAYER + lp::LAYER_FLAGS.offset(), &1u16.to_le_bytes());
+        fake::add_function(SET, |a| {
+            let shown = fake::read(a[0] + lp::EVENT_VISIBLE.offset(), 1)[0] & 1;
+            fake::write(LAYER + lp::LAYER_FLAGS.offset(), &u16::from(shown).to_le_bytes());
+            host_sys::call::CallResult::default()
+        });
+        locations::set(Location::pause_layerNames, SLOTS);
+        locations::set(Location::pause_layerList, SLOTS + 8);
+        locations::set(Location::pause_layerSetVisible, SET);
+        fake::map(0x9300_0000, 0x1000);
+        fake::set_own_sp(Some(0x9300_0800));
+    }
+
+    /// The map screen's projection scales.
+    fn scales() -> [f32; 4] {
+        layout::HUD_PROJECTION_SCALES.map(|i| {
+            let at = MAP + layout::HUD_PROJECTION + 4 * i;
+            f32::from_bits(u32::from_le_bytes(fake::read(at, 4).try_into().unwrap()))
+        })
+    }
+
+    /// The scales during a map screen's update, and after it.
+    fn update() -> ([f32; 4], [f32; 4]) {
+        let u = hud_update_begin(MAP);
+        let during = scales();
+        hud_update_end(u);
+        (during, scales())
+    }
+
+    #[test]
+    fn the_hud_a_mod_hides_takes_the_minimap_with_it() {
+        const DRAWN: [f32; 4] = [0.5, 0.9, 0.5, -0.9];
+        let _switch = MOD_SWITCH.lock().unwrap_or_else(PoisonError::into_inner);
+        let main = MainThread::for_tests();
+        for running in [false, true] {
+            RUNNING.store(running, Ordering::Release);
+            make_map_screen(true);
+            assert_eq!(update(), (DRAWN, DRAWN), "nothing hides it (the mod on: {running})");
+            assert!(game_core::pause::hud_hide(&main, true));
+            let minimap = update();
+            make_map_screen(false);
+            let pause_map = update();
+            assert!(game_core::pause::hud_hide(&main, false));
+            make_map_screen(true);
+            let shown_again = update();
+            RUNNING.store(false, Ordering::Release);
+            assert_eq!(minimap, ([0.0; 4], DRAWN), "hidden, its values back after (the mod on: {running})");
+            assert_eq!(pause_map, (DRAWN, DRAWN), "the pause menu's map is left alone (the mod on: {running})");
+            assert_eq!(shown_again, (DRAWN, DRAWN), "drawn again once given back (the mod on: {running})");
+        }
+    }
 
     #[test]
     fn while_the_mod_is_off_an_update_changes_nothing() {
+        let _switch = MOD_SWITCH.lock().unwrap_or_else(PoisonError::into_inner);
         let u = hud_update_begin(0x9000_0000);
         assert!(u.collapsed.is_none() && u.previous.is_none());
         hud_update_end(u);

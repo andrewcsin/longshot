@@ -89,6 +89,29 @@ static void marks() {
     std::puts("PASS: marks by page, across words and chunks never made, the window's end");
 }
 
+// (the renderer's own process) the flat copy: every mark set there too, at its page's bit, those made before it copied
+template <uint64_t P, uint64_t C>
+static void mirror_of(const char* what) {
+    std::vector<std::atomic<uint64_t>> flat(PageMarks<P, C>::kMirrorBytes / 8);
+    for (auto& w : flat) w.store(0);
+    auto bit = [&](uint64_t p) { return (flat[p / 64].load() >> (p % 64)) & 1; };
+    PageMarks<P, C> m;
+    m.mark(3, 9);   // (before the copy: copied when it is set)
+    m.set_mirror(flat.data());
+    m.mark(C - 1, C + 2);   // (across a chunk's end)
+    m.mark(P - 2, P + 50);  // (the window's end)
+    for (uint64_t p = 0; p < P; p++) {
+        const bool want = (p >= 3 && p <= 9) || (p >= C - 1 && p <= C + 2) || p >= P - 2;
+        CHECK(bit(p) == (want ? 1u : 0u) && m.any(p, p) == want);
+    }
+    std::printf("PASS: mirror (%s): every mark in the flat copy, at its page's bit\n", what);
+}
+static void mirror() {
+    mirror_of<256, 64>("chunks of a word");
+    mirror_of<64, 16>("chunks under a word");
+    mirror_of<4096, 1024>("chunks of many words");
+}
+
 // Read the tables directly: the production lookups can themselves return early from the marks being checked.
 static bool wb_agrees(uint64_t g, uint64_t size) {
     bool ever = false;
@@ -269,6 +292,7 @@ int main(int argc, char** argv) {
     CHECK(argc == 2);
     const char* c = argv[1];
     if (!std::strcmp(c, "marks")) marks();
+    else if (!std::strcmp(c, "mirror")) mirror();
     else if (!std::strcmp(c, "agree-wb")) agree_wb();
     else if (!std::strcmp(c, "agree-vw")) agree_vw();
     else if (!std::strcmp(c, "threads")) threads();

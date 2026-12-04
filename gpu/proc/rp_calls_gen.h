@@ -11,7 +11,7 @@ extern "C" {
 #endif
 
 /* both sides put it in the control arena: two builds whose calls differ refuse each other */
-#define RP_CALLS_HASH 0xfab95eade12903c5ull
+#define RP_CALLS_HASH 0xb12d1da4a76f2b0aull
 
 /* the ops the renderer serves: the game's calls (RP_OP_INIT: mkwvk_init with the start information; then the members of MkwVkRenderer, in its order) */
 enum {
@@ -256,19 +256,15 @@ uint64_t rpg_nvn_replayed(void);
 int rpg_nvn_wait(uint64_t fence, uint64_t timeout_ns);
 int rpd_nvn_wait(void *user, rp_rd *in, rp_wr *out, int run);
 void rpg_wait_writebacks_reading(const void *p, uint64_t n);
-void rpg_nvn_register_texture(int id, const nvn_tex *t, const nvn_view *v);
-void rpg_nvn_register_sampler(int id, const nvn_samp_par *p);
-void rpg_nvn_texture_released(const nvn_tex *t);
-void rpg_nvn_program_released(const nvn_prog *p);
+void rpw_nvn_texture_released(const nvn_tex *t);
 void rpg_nvn_read_texels(const nvn_tex *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, uint8_t *dst, uint64_t row_pitch, uint64_t image_pitch);
 int rpd_nvn_read_texels(void *user, rp_rd *in, rp_wr *out, int run);
 void rpg_nvn_write_texels(const nvn_tex *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, const uint8_t *src, uint64_t row_pitch, uint64_t image_pitch);
 int rpd_nvn_write_texels(void *user, rp_rd *in, rp_wr *out, int run);
-void rpg_nvn_pool_created(uint64_t gpu, uint64_t size);
-void rpg_nvn_texture_created(const nvn_tex *t);
-void rpg_option_set(int id, int value);
+void rpw_nvn_texture_created(const nvn_tex *t);
 int rpg_shot(const char *path, int64_t after, void (*done)(void *ctx, int64_t present, int ok), void *ctx);
 int rpd_shot(void *user, rp_rd *in, rp_wr *out, int run);
+int rpw_nvn_invalidate_quick(uint64_t gpu, uint64_t size);
 int rpg_output_trial_publish(uint64_t serial, void (*apply)(void *state, uint64_t generation), void *state);
 int rpd_output_trial_publish(void *user, rp_rd *in, rp_wr *out, int run);
 int rpg_shot_full(const char *path, void (*done)(void *ctx, int64_t present, int ok), void *ctx);

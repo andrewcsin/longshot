@@ -4468,15 +4468,9 @@ void invalidate(uint64_t gpu, uint64_t size) {
 /// so holding the core here cannot keep another guest thread from what it waits for. Not with invalidate's diagnostics on
 /// (RX_VK_LOG_INVALIDATE, RX_VK_LOG_READBACK); ranges past 512 GB (virtual pools, not followed) always go the slow way.
 /// RX_VK_INVALIDATE_QUICK=0: never, as before
+static bool invalidate_quick_on();
 int invalidate_quick(uint64_t gpu, uint64_t size) {
-    static const bool on = [] {
-        const char* q = getenv("RX_VK_INVALIDATE_QUICK");
-        const char* rb = getenv("RX_VK_LOG_READBACK");
-        const bool v = (!q || atoi(q) != 0) && !env_on("RX_VK_LOG_INVALIDATE") && !(rb && atoll(rb) >= 0);
-        logf("vk: invalidates with nothing to wait for keep their virtual core: %s",
-             v ? "on" : "off (RX_VK_INVALIDATE_QUICK=0 or invalidate's logs)");
-        return v;
-    }();
+    const bool on = invalidate_quick_on();
     constexpr uint64_t kFollowed = 1ull << 39;   // (tex_pages' and the marks' window: GPU addresses below 512 GB)
     const bool kept = on && (!size || (gpu < kFollowed && size <= kFollowed - gpu && !tex_pages_any(gpu, size) &&
                                        !texture_gpu_written_ever(gpu, size) &&
@@ -4485,6 +4479,19 @@ int invalidate_quick(uint64_t gpu, uint64_t size) {
     inv_count(kept);
     return kept;
 }
+static bool invalidate_quick_on() {
+    static const bool on = [] {
+        const char* q = getenv("RX_VK_INVALIDATE_QUICK");
+        const char* rb = getenv("RX_VK_LOG_READBACK");
+        const bool v = (!q || atoi(q) != 0) && !env_on("RX_VK_LOG_INVALIDATE") && !(rb && atoll(rb) >= 0);
+        logf("vk: invalidates with nothing to wait for keep their virtual core: %s",
+             v ? "on" : "off (RX_VK_INVALIDATE_QUICK=0 or invalidate's logs)");
+        return v;
+    }();
+    return on;
+}
+/// (the renderer's own process: whether invalidate_quick may be answered from its marks' copies, mkwvk_marks_mirror)
+bool invalidate_quick_local_ok() { return invalidate_quick_on(); }
 std::atomic<uint64_t> output_preview_retired_serial;
 
 void do_texture_released(const nvn_tex* t) {
@@ -9188,3 +9195,32 @@ void fill_replay_table(MkwVkRenderer& t) {
 }
 
 } // namespace mkwvk
+
+namespace mkwvk {
+void memory_marks_mirror(void* written_back, void* followed);
+uint64_t memory_marks_mirror_bytes();
+bool memory_note_by_marks();
+void texture_marks_mirror(void* bits);
+uint64_t texture_marks_mirror_bytes();
+}   // namespace mkwvk
+/// (longshot) The renderer's own process (gpu/proc/rp_custom.c): invalidate_quick answered in the game from copies of its
+/// marks in memory both processes map: the pages ever written back, the pages of a binding write-back learning ever followed
+/// (guest pages), the pages of a texture the GPU wrote ever listed (GPU pages), each `bytes` (a bit a page below 512 GB);
+/// tex_pages the game keeps itself from its own calls. 1 when the game may answer from them: invalidate_quick is on and the
+/// note it makes of a kept range is nothing where the followed marks say so; 0: the game asks, as before. Before the first
+/// mark (the stub calls it before mkwvk_init). Looked up by name, as mkwvk_close_asked is
+extern "C"
+#ifdef _WIN32
+__declspec(dllexport)
+#else
+__attribute__((visibility("default")))
+#endif
+int mkwvk_marks_mirror(void* written_back, void* followed, void* texture_written, uint64_t bytes) {
+    using namespace mkwvk;
+    if (!written_back || !followed || !texture_written || bytes < memory_marks_mirror_bytes() ||
+        bytes < texture_marks_mirror_bytes())
+        return 0;
+    memory_marks_mirror(written_back, followed);
+    texture_marks_mirror(texture_written);
+    return invalidate_quick_local_ok() && memory_note_by_marks();
+}

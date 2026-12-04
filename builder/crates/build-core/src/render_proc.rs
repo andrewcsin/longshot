@@ -74,7 +74,7 @@ pub mod layout {
     /// RP_STATE_OFF
     pub const STATE_OFF: u64 = PAGE;
     /// sizeof(rp_state): the shared state (the counters, the marks' ring, the key presses)
-    pub const STATE_SIZE: u64 = 61744;
+    pub const STATE_SIZE: u64 = 61752;
     /// RP_STATE_PAGES
     pub const STATE_PAGES: u64 = 16;
     /// RP_MARKS
@@ -83,8 +83,12 @@ pub mod layout {
     pub const SLOTS_OFF: u64 = STATE_OFF + STATE_PAGES * PAGE;
     /// RP_PAYLOAD_OFF
     pub const PAYLOAD_OFF: u64 = SLOTS_OFF + SLOTS * SLOT_SIZE;
+    /// RP_QMARK_BYTES: one of invalidate_quick's marks' copies, a bit a page below 512 GB
+    pub const QMARK_BYTES: u64 = 1 << 24;
+    /// RP_QMARKS_OFF
+    pub const QMARKS_OFF: u64 = PAYLOAD_OFF + SLOTS * SLOT_PAYLOAD;
     /// RP_ARENA_SIZE
-    pub const SIZE: u64 = PAYLOAD_OFF + SLOTS * SLOT_PAYLOAD;
+    pub const SIZE: u64 = QMARKS_OFF + 3 * QMARK_BYTES;
     /// sizeof(rp_header)
     pub const HEADER_SIZE: u64 = 72;
     /// offsetof(rp_header, gone)
@@ -97,7 +101,7 @@ pub mod layout {
     /// rp_shared.h `rp_layout_hash`: FNV-1a over the layout's numbers, each as 8 little-endian bytes.
     #[must_use]
     pub fn hash() -> u64 {
-        let v: [u64; 39] = [
+        let v: [u64; 42] = [
             u64::from(MAGIC),
             u64::from(VERSION),
             PAGE,
@@ -137,6 +141,9 @@ pub mod layout {
             40,  // mark_tail
             48,  // key_press
             304, // marks
+            61744, // quick_local
+            QMARK_BYTES,
+            QMARKS_OFF,
         ];
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         for x in v {
@@ -1140,7 +1147,7 @@ mod tests {
     fn the_layout_s_numbers() {
         // (rp_shared.h: 2 pages, 128 slots of 128 bytes, then 128 payloads of 64 KB)
         assert_eq!(layout::PAYLOAD_OFF, 86016);
-        assert_eq!(layout::SIZE, 86016 + 128 * 65536);
+        assert_eq!(layout::SIZE, 86016 + 128 * 65536 + 3 * (1 << 24));
         assert_eq!(layout::PAYLOAD_OFF % layout::PAGE, 0);
     }
 

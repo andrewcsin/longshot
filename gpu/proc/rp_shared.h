@@ -85,12 +85,19 @@ typedef struct rp_state {
     /* single key presses for MkwVkHost.take_key_press: the game ORs MKW_VK_KEY_PRESS_* in, the renderer takes them */
     uint8_t key_press[256];
     uint32_t marks[RP_MARKS];
+    /* renderer: nonzero once the game may answer nvn_invalidate_quick itself, from the marks' copies (RP_QMARKS_OFF) */
+    uint64_t quick_local;
 } rp_state;
 
 #define RP_STATE_OFF RP_PAGE
 #define RP_SLOTS_OFF (RP_STATE_OFF + RP_STATE_PAGES * RP_PAGE)
 #define RP_PAYLOAD_OFF (RP_SLOTS_OFF + RP_SLOTS * (uint32_t)sizeof(rp_slot))
-#define RP_ARENA_SIZE ((size_t)RP_PAYLOAD_OFF + (size_t)RP_SLOTS * RP_SLOT_PAYLOAD)
+/* after the payloads: invalidate_quick's marks, copied by the renderer as it sets them (gpu/vk/page_marks.h), a bit a page
+   below 512 GB each: the pages ever written back, the pages of a binding write-back learning ever followed (guest pages),
+   the pages of a texture the GPU wrote ever listed (GPU pages). Read by the game (rp_custom.c), never written by it */
+#define RP_QMARK_BYTES ((size_t)1 << 24)
+#define RP_QMARKS_OFF ((size_t)RP_PAYLOAD_OFF + (size_t)RP_SLOTS * RP_SLOT_PAYLOAD)
+#define RP_ARENA_SIZE (RP_QMARKS_OFF + 3 * RP_QMARK_BYTES)
 
 _Static_assert(sizeof(rp_slot) == 128, "a slot is two cache lines");
 _Static_assert(sizeof(rp_header) <= RP_PAGE, "the header fits its page");
@@ -111,6 +118,7 @@ static inline uint64_t rp_layout_hash(void) {
         sizeof(rp_state), offsetof(rp_state, fence), offsetof(rp_state, replayed), offsetof(rp_state, maps_gen),
         offsetof(rp_state, serving), RP_STATE_PAGES, RP_MARKS, offsetof(rp_state, mark_head),
         offsetof(rp_state, mark_tail), offsetof(rp_state, key_press), offsetof(rp_state, marks),
+        offsetof(rp_state, quick_local), RP_QMARK_BYTES, RP_QMARKS_OFF,
     };
     uint64_t h = 0xcbf29ce484222325ull;
     for (size_t i = 0; i < sizeof v / sizeof v[0]; i++)

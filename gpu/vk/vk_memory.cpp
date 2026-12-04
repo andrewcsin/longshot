@@ -8249,4 +8249,13 @@ void memory_capture_peek(int64_t* pages, int64_t* pools) {
     }
     *pools = (int64_t)seen.size();
 }
+// (longshot) The renderer's own process: invalidate_quick's marks copied where the game reads them (gpu/proc/rp_custom.c):
+// the pages ever written back and the pages in a binding write-back learning ever followed, guest pages, a bit each
+void memory_marks_mirror(void* written_back, void* followed) {
+    wb_ever.set_mirror(written_back);
+    wb_followed_ever.set_mirror(followed);
+}
+uint64_t memory_marks_mirror_bytes() { return decltype(wb_ever)::kMirrorBytes; }
+/// whether memory_note_cpu_read does nothing for a range wb_followed_ever never marked (its lock-free look is on)
+bool memory_note_by_marks() { return !wb_cap() || wb_learn_fast_on(); }
 } // namespace mkwvk

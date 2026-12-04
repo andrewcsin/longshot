@@ -183,6 +183,86 @@ void rp_game_flush(void) {
     t_flushing = 0;
 }
 
+/* ---- nvn_invalidate_quick answered here (vk_replay.cpp invalidate_quick, the same rule): no live texture's storage
+   (tex_pages, kept here from the game's own texture_created and texture_released, as the renderer keeps it from them), no
+   page ever written back, none in a binding write-back learning followed, no texture the GPU wrote ever listed (the
+   renderer's marks, copied into the control arena as it sets them: RP_QMARKS_OFF). Anything else, or the renderer not
+   letting it (quick_local), asks the renderer ---- */
+#define TP_FOLLOWED (1ull << 39)
+#define TP_CHUNK (1ull << 20)
+static uint16_t *tp_chunks[(TP_FOLLOWED >> 12) / TP_CHUNK];   /* (atomic pointers; counts a page, atomic) */
+static void tp_add(const nvn_tex *t, int d) {
+    if (!t || !t->gpu || t->gpu >= TP_FOLLOWED || !t->L.size) return;
+    const uint64_t p0 = t->gpu >> 12, end = (t->gpu + t->L.size - 1) >> 12;
+    const uint64_t p1 = end < (TP_FOLLOWED >> 12) - 1 ? end : (TP_FOLLOWED >> 12) - 1;
+    for (uint64_t p = p0; p <= p1; p++) {
+        uint16_t **slot = &tp_chunks[p / TP_CHUNK];
+        uint16_t *c = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+        if (!c) {
+            uint16_t *n = (uint16_t *)calloc(TP_CHUNK, sizeof(uint16_t));
+            if (!n) return;
+            uint16_t *want = NULL;
+            if (__atomic_compare_exchange_n(slot, &want, n, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) c = n;
+            else free(n), c = want;
+        }
+        uint16_t *v = &c[p % TP_CHUNK];
+        if (d > 0) __atomic_add_fetch(v, 1, __ATOMIC_RELAXED);
+        else if (__atomic_load_n(v, __ATOMIC_RELAXED)) __atomic_sub_fetch(v, 1, __ATOMIC_RELAXED);
+    }
+}
+static int tp_any(uint64_t gpu, uint64_t size) {
+    const uint64_t p0 = gpu >> 12, end = (gpu + size - 1) >> 12;
+    const uint64_t p1 = end < (TP_FOLLOWED >> 12) - 1 ? end : (TP_FOLLOWED >> 12) - 1;
+    for (uint64_t p = p0; p <= p1; p++) {
+        const uint16_t *c = __atomic_load_n(&tp_chunks[p / TP_CHUNK], __ATOMIC_ACQUIRE);
+        if (!c) {
+            p = (p / TP_CHUNK + 1) * TP_CHUNK - 1;
+            continue;
+        }
+        if (__atomic_load_n(&c[p % TP_CHUNK], __ATOMIC_RELAXED)) return 1;
+    }
+    return 0;
+}
+/* whether any of pages first..last is marked in a copy (pages past it: never marked) */
+static int qmark_any(const uint64_t *bits, uint64_t first, uint64_t last) {
+    const uint64_t pages = (uint64_t)RP_QMARK_BYTES * 8;
+    if (last >= pages) last = pages - 1;
+    for (uint64_t p = first; p <= last && p < pages;) {
+        const uint64_t in = p % 64, end = last - p < 63 - in ? last : p + (63 - in);
+        const uint64_t hi = end - p + in;
+        const uint64_t m = (hi == 63 ? ~0ull : (2ull << hi) - 1) & ~((1ull << in) - 1);
+        if (__atomic_load_n(&bits[p / 64], __ATOMIC_ACQUIRE) & m) return 1;
+        p = end + 1;
+    }
+    return 0;
+}
+static const uint64_t *g_qmarks;   /* the three copies, RP_QMARKS_OFF */
+
+/* 1: answered here, nothing to wait for (as the renderer would say); 0: not known here */
+static int quick_here(uint64_t gpu, uint64_t size) {
+    if (!g_state || !g_qmarks || !__atomic_load_n(&g_state->quick_local, __ATOMIC_ACQUIRE)) return 0;
+    if (!size) return 1;
+    if (gpu >= TP_FOLLOWED || size > TP_FOLLOWED - gpu || tp_any(gpu, size)) return 0;
+    const uint64_t words = RP_QMARK_BYTES / 8;
+    if (qmark_any(g_qmarks + 2 * words, gpu >> 12, (gpu + size - 1) >> 12)) return 0;   /* (a texture the GPU wrote) */
+    if (!rp_g_host->gpu_guest) return 0;
+    const uint64_t g = rp_g_host->gpu_guest(gpu);
+    if (qmark_any(g_qmarks, g >> 12, (g + size - 1) >> 12)) return 0;           /* (written back) */
+    if (qmark_any(g_qmarks + words, g >> 12, (g + size - 1) >> 12)) return 0;   /* (a followed binding: its note) */
+    return 1;
+}
+int rpw_nvn_invalidate_quick(uint64_t gpu, uint64_t size) {
+    return quick_here(gpu, size) ? 1 : rpx_nvn_invalidate_quick(gpu, size);
+}
+void rpw_nvn_texture_created(const nvn_tex *t) {
+    tp_add(t, +1);
+    rpx_nvn_texture_created(t);
+}
+void rpw_nvn_texture_released(const nvn_tex *t) {
+    tp_add(t, -1);
+    rpx_nvn_texture_released(t);
+}
+
 void rp_game_note_key(unsigned key, int bits) {
     if (g_state && key < 256) __atomic_fetch_or(&g_state->key_press[key], (uint8_t)bits, __ATOMIC_RELEASE);
 }
@@ -531,6 +611,7 @@ const MkwVkRenderer *rp_game_open(void *arena, size_t size, const MkwVkHost *hos
     }
     rp_g_ep = ep;
     g_state = rp_endpoint_state(ep);
+    g_qmarks = (const uint64_t *)(const void *)((const uint8_t *)arena + RP_QMARKS_OFF);
     uint8_t *base = host->guest_base ? host->guest_base() : NULL;
     const uint64_t gsize = host->guest_size ? host->guest_size() : 0;
     rp_shared_mem.guest_lo = (uint64_t)(uintptr_t)base;
@@ -607,6 +688,7 @@ rp_endpoint *rp_r_ep;
 const MkwVkRenderer *rp_r_vk;
 static rp_state *r_state;
 static const rp_render_start *r_start;
+static void *r_arena;
 static uint64_t r_words[INIT_WORDS];   /* the game's start information (rps_init) */
 static volatile int r_inited;
 static MkwVkHost r_host;
@@ -1139,6 +1221,12 @@ static int dec_init(void *user, rp_rd *in, rp_wr *out, int run) {
         rpx_say("mkwvk_init gave no renderer (its log lines say why)%s%s", "", "");
     }
     rp_r_vk = vk;
+    /* (invalidate_quick's marks copied where the game reads them: before the first mark, which comes after the start) */
+    if (vk && r_start->marks_mirror && r_arena) {
+        uint8_t *q = (uint8_t *)r_arena + RP_QMARKS_OFF;
+        const int ok = r_start->marks_mirror(q, q + RP_QMARK_BYTES, q + 2 * RP_QMARK_BYTES, RP_QMARK_BYTES);
+        __atomic_store_n(&r_state->quick_local, (uint64_t)ok, __ATOMIC_RELEASE);
+    }
     __atomic_store_n(&r_inited, 1, __ATOMIC_RELEASE);
     if (vk) __atomic_store_n(&r_state->serving, 1, __ATOMIC_RELEASE);
     publish();
@@ -1257,6 +1345,7 @@ int rp_render_run(void *arena, size_t size, intptr_t peer, const rp_render_start
     }
     rp_r_ep = ep;
     r_state = rp_endpoint_state(ep);
+    r_arena = arena;
     rpx_after_serve = publish;
 #ifdef _WIN32
     HANDLE pub = CreateThread(NULL, 0, publisher, NULL, 0, NULL);

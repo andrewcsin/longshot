@@ -8271,4 +8271,7 @@ void texture_btree_fast_close() {
          (unsigned long long)chk_mismatches.load(std::memory_order_relaxed));
 }
 
+// (longshot) The renderer's own process: vw_ever copied where the game reads it (gpu/proc/rp_custom.c), GPU pages, a bit each
+void texture_marks_mirror(void* bits) { vw_ever.set_mirror(bits); }
+uint64_t texture_marks_mirror_bytes() { return decltype(vw_ever)::kMirrorBytes; }
 } // namespace mkwvk

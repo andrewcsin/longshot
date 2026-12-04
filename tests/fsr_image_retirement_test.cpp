@@ -59,6 +59,8 @@ std::condition_variable rec_map_cv;
 std::atomic<bool> pend_held{false};
 std::map<uint64_t,uint64_t> value_rec;
 std::vector<uint64_t> rec_open_values;
+std::vector<uint64_t> rec_open_whole;   // (a queue's submissions replayed whole: vk_replay.cpp's value_whole)
+std::map<uint64_t, uint64_t> value_whole;
 struct { std::vector<VkCommandBufferSubmitInfo> cbs; uint64_t signal = 0, rec = 0; bool any_signal = false; uint64_t reflex = 0; } pend;
 uint64_t reflex_frame() { return 0; }   // (vk_reflex.cpp: no Reflex here)
 const void* reflex_submit_id(const void* next, uint64_t = ~0ull) { return next; }   // (vk_reflex.cpp: no tag without Reflex)

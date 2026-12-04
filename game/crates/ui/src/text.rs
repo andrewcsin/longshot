@@ -49,7 +49,7 @@ enum Cjk {
 }
 
 /// The system's CJK fonts: Windows' one for each language, then Linux's one for them all (its usual places: Debian
-/// and Ubuntu, Arch, Fedora), each read where it is first found. All that are there are read: a letter the first
+/// and Ubuntu, Arch, Fedora), each read from the first usable file. All that are available are read: a letter the first
 /// lacks is looked up in the next (#3075: Windows' Japanese Yu Gothic, alone, lacked Simplified Chinese letters and
 /// every Hangul one).
 const CJK_FONTS: &[(Cjk, &[&str])] = &[
@@ -84,7 +84,7 @@ const CJK_FALLBACKS: &[(Scripts, Option<&str>, Cjk)] = &[
     (&[*b"Bopo"], None, Cjk::ZhHant),
 ];
 
-/// The system's fonts for the other scripts Libertinus lacks: each script's first file found is read (Windows' own
+/// The system's fonts for the other scripts Libertinus lacks: each script's first usable file is read (Windows' own
 /// folder first, then Linux's usual places: Debian and Ubuntu, Arch, Fedora).
 const SYSTEM_FONTS: &[(&[[u8; 4]], &[&str])] = &[
     (
@@ -123,12 +123,12 @@ struct Fallback {
     files: Vec<&'static str>,
 }
 
-/// The fallbacks the system's fonts give, `there` saying which paths can be read: for CJK ([`CJK_FALLBACKS`]) every
-/// CJK font found, the language's first; for the other scripts ([`SYSTEM_FONTS`]) the first file found.
-fn fallback_plan(there: &dyn Fn(&str) -> bool) -> Vec<Fallback> {
+/// The fallbacks the system's fonts give, `usable` saying which paths supply font families: for CJK
+/// ([`CJK_FALLBACKS`]) every usable CJK font, the language's first; for the other scripts the first usable file.
+fn fallback_plan(mut usable: impl FnMut(&'static str) -> bool) -> Vec<Fallback> {
     let found: Vec<(Cjk, &'static str)> = CJK_FONTS
         .iter()
-        .filter_map(|(lang, paths)| paths.iter().copied().find(|p| there(p)).map(|p| (*lang, p)))
+        .filter_map(|(lang, paths)| paths.iter().copied().find(|p| usable(p)).map(|p| (*lang, p)))
         .collect();
     let mut plan = Vec::new();
     if !found.is_empty() {
@@ -139,7 +139,7 @@ fn fallback_plan(there: &dyn Fn(&str) -> bool) -> Vec<Fallback> {
         }
     }
     plan.extend(SYSTEM_FONTS.iter().filter_map(|(scripts, paths)| {
-        let first = paths.iter().copied().find(|p| there(p))?;
+        let first = paths.iter().copied().find(|p| usable(p))?;
         Some(Fallback { scripts, locale: None, files: vec![first] })
     }));
     plan
@@ -318,19 +318,27 @@ impl Fonts {
         self.fallbacks_from(&there, &system_file);
     }
 
-    /// The system's fonts of [`fallback_plan`] (`there`: which paths can be read) read by `file` and set as their
-    /// scripts' fallbacks.
+    /// Read and register candidates before selecting the first usable file in each group, then set the fallbacks.
     fn fallbacks_from(&mut self, there: &dyn Fn(&str) -> bool, file: &dyn Fn(&str) -> Option<Blob<u8>>) {
         let mut read: Vec<(&str, Vec<FamilyId>)> = Vec::new();
-        for fb in fallback_plan(there) {
+        let plan = fallback_plan(|f| {
+            if let Some((_, have)) = read.iter().find(|(q, _)| *q == f) {
+                return !have.is_empty();
+            }
+            let got = if there(f) {
+                file(f).map(|blob| self.register_fallback(blob)).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let usable = !got.is_empty();
+            read.push((f, got));
+            usable
+        });
+        for fb in plan {
             let mut ids = Vec::new();
             for f in &fb.files {
                 if let Some((_, have)) = read.iter().find(|(q, _)| q == f) {
                     ids.extend(have.iter().copied());
-                } else if let Some(blob) = file(f) {
-                    let got = self.register_fallback(blob);
-                    ids.extend(got.iter().copied());
-                    read.push((f, got));
                 }
             }
             if ids.is_empty() {
@@ -1282,6 +1290,29 @@ mod tests {
         // (in every language: the one file, read once)
         let cjk = plan.iter().filter(|f| f.scripts.iter().any(|s| matches!(s, b"Hani" | b"Hira" | b"Hang")));
         assert!(cjk.clone().count() > 0 && cjk.clone().all(|f| f.files == [noto]), "{plan:#?}");
+    }
+
+    #[test]
+    fn fallback_tries_later_files_after_read_and_registration_failures() {
+        let paths = CJK_FONTS.iter().find(|(lang, _)| *lang == Cjk::All).unwrap().1;
+        let mut f = fonts();
+        let there = |p: &str| paths[..3].contains(&p);
+        let file = |p: &str| {
+            if p == paths[0] {
+                None
+            } else if p == paths[1] {
+                Some(Blob::from(vec![0u8; 4]))
+            } else if p == paths[2] {
+                Some(Blob::new(Arc::new(ATKINSON)))
+            } else {
+                None
+            }
+        };
+        f.fallbacks_from(&there, &file);
+        for script in [b"Hani", b"Hira", b"Hang"] {
+            let id = f.fcx.collection.fallback_families(FallbackKey::new(Script::from_bytes(*script), None)).next();
+            assert_eq!(id.and_then(|id| f.fcx.collection.family_name(id)), Some("Atkinson Hyperlegible Next"));
+        }
     }
 
     #[test]

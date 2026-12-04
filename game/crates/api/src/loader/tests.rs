@@ -1948,6 +1948,30 @@ fn a_files_mod_removed_while_the_layers_are_held_offers_the_restart() {
     assert_ne!(l.changed(), 0, "its files are still served");
 }
 
+/// While the layers are held, a file of theirs that is removed (with its mod's folder, or by itself) is served as the
+/// game's own at once: no open is given a path with nothing there.
+#[test]
+fn a_removed_file_leaves_the_held_layers_at_once() {
+    static LAYERS: content::layers::Layers = content::layers::Layers::new();
+    let disk = Arc::new(MemDisk::new());
+    for id in ["a", "b", "c"] {
+        disk.put(format!("/p/mods/{id}/romfs/UI/{id}.bin"), id);
+    }
+    profile(&disk, &[("local/a", true), ("local/b", true), ("local/c", true)]);
+    let (main, mut services, mut l, mut s) = running_layers(&disk, &LAYERS);
+    let at = |rel: &str| LAYERS.live().find(&content::layers::key(rel)).and_then(|e| e.served().map(Path::to_owned));
+    // (two others changed places: the layers stay held once the third is gone)
+    move_up(&mut l, &main, &mut services, &mut s, "local/c");
+    remove_tree(&disk, Path::new("/p/mods/a"));
+    changed_now(&mut l, &main, &mut services, &mut s);
+    assert_eq!(at("UI/a.bin"), None, "its mod's folder removed");
+    assert!(at("UI/b.bin").is_some() && at("UI/c.bin").is_some(), "the others' stay");
+    // (a file removed from a folder that stays, taken in as an edit)
+    assert!(disk.remove_file(Path::new("/p/mods/b/romfs/UI/b.bin")));
+    assert_eq!(l.hot_layers(&mut services, &[PathBuf::from("/p/mods/b")]), None, "still held");
+    assert_eq!(at("UI/b.bin"), None, "removed by itself");
+}
+
 /// Switched on while the layers are held: its note says why, and it applies once they are not.
 #[test]
 fn a_files_mod_switched_on_while_the_layers_are_held_applies_afterwards() {

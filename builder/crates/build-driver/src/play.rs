@@ -30,6 +30,7 @@ use crate::folder::{Record, Stamp};
 use crate::{BuildOptions, GameSource, Upscaler};
 use build_core::lock::SaveLock;
 use build_core::{Error, Result};
+use game_files::code_mods::Scan;
 use std::path::{Path, PathBuf};
 
 /// The names longshot-builder plays by with any arguments (RecompLauncher's zip, longshot-packager's `release
@@ -53,6 +54,12 @@ pub fn mod_store() -> PathBuf {
 #[must_use]
 pub fn mods_stamp(profile: &Path) -> Option<String> {
     game_files::code_mods::mods_stamp(profile, Some(&mod_store()))
+}
+
+/// The mods with code of the profile at `profile`, found once (its pins read from [`mod_store`]): the game folder's
+/// name ([`mods_stamp`]) and the mods now ([`rebuild_reason`]) of one check.
+fn mods_of(profile: &Path) -> Scan {
+    Scan::read(Some(profile), Some(&mod_store()))
 }
 /// The default profile's folder in a version folder.
 pub const PROFILE: &str = "profile";
@@ -655,11 +662,16 @@ pub fn game_stamp(game: &Path) -> String {
 /// The stamp a build of profile `p` (at `profile`) by builder `builder` (its version
 /// and source: [`check`]'s) records.
 pub fn stamp(profile: &Path, p: &Profile, builder: &str) -> Stamp {
+    stamp_of(profile, p, builder, &mods_of(profile))
+}
+
+/// [`stamp`], with the profile's mods `mods` found already ([`mods_of`]).
+fn stamp_of(profile: &Path, p: &Profile, builder: &str, mods: &Scan) -> Stamp {
     Stamp {
         builder: builder.to_string(),
         profile: p.key(profile),
         game: p.game_in(profile).map(|g| game_stamp(&g)).unwrap_or_default(),
-        mods: mods_stamp(profile),
+        mods: mods.mods_stamp(),
     }
 }
 
@@ -676,7 +688,8 @@ pub enum RebuildReason {
     Profile,
     /// The player's copy changed (size, time, file).
     Game,
-    /// The mods that need a build changed ([`mods_stamp`]).
+    /// The mods that need a build changed: another folder's ([`mods_stamp`]), or in this one what the last build took
+    /// (its record's mods, `mods_stamp::compare`d with `game_files::code_mods::current_stamp`).
     Mods,
     /// The shaders are to be prepared again (a new driver, another GPU: crate::shaders::would_prepare).
     Shaders,
@@ -727,9 +740,10 @@ pub fn check(
     builder: &str,
     get: impl Fn(&str) -> Option<String>,
 ) -> Option<RebuildReason> {
-    let now = stamp(profile, p, builder);
+    let mods = mods_of(profile);
+    let now = stamp_of(profile, p, builder, &mods);
     let folder = game_folder(version, now.mods.as_deref());
-    rebuild_reason(&now, &folder, profile, p.prepare_shaders, retries_streamline(p, &get), get)
+    rebuild_reason(&now, &folder, profile, &mods, p.prepare_shaders, retries_streamline(p, &get), get)
 }
 
 /// Whether a play of profile `p` tries Streamline's runtime again when the last build left it out: it wants it, and
@@ -741,13 +755,15 @@ fn retries_streamline(p: &Profile, get: &impl Fn(&str) -> Option<String>) -> boo
         && crate::runtimes::sl_retry_due(&crate::layout::cache_root(get), std::time::SystemTime::now())
 }
 
-/// Why the game folder `folder` is not current for stamp `now`, or `None`. `prepare`: whether the profile has its
-/// builds prepare the shaders: when it does not, the shaders' state is never a reason (it was: a profile built with
-/// preparation off was built again at every start, its shaders never prepared). `streamline`: [`retries_streamline`].
+/// Why the game folder `folder` is not current for stamp `now`, or `None`. `mods`: the profile's mods, found once for
+/// `now` ([`mods_of`]). `prepare`: whether the profile has its builds prepare the shaders: when it does not, the
+/// shaders' state is never a reason (it was: a profile built with preparation off was built again at every start, its
+/// shaders never prepared). `streamline`: [`retries_streamline`].
 fn rebuild_reason(
     now: &Stamp,
     folder: &Path,
     profile: &Path,
+    mods: &Scan,
     prepare: bool,
     streamline: bool,
     get: impl Fn(&str) -> Option<String>,
@@ -768,6 +784,13 @@ fn rebuild_reason(
         return Some(RebuildReason::Game);
     }
     if now.mods.is_some() && was.mods != now.mods {
+        return Some(RebuildReason::Mods);
+    }
+    // (in the folder the mods name, what the build took against what the game would take now: a patch mod turned on
+    // or off names the same folder, and only patches the build fixed in need it again, as the game's start finds)
+    if let Some(built) = &rec.mods
+        && !::mods_stamp::compare(built, &mods.current_stamp(folder)).is_empty()
+    {
         return Some(RebuildReason::Mods);
     }
     let windows = program.extension().is_some_and(|e| e == "exe");
@@ -826,10 +849,12 @@ pub fn ensure_built(
         }
     }
     let t = std::time::Instant::now();
-    let current = stamp(profile, p, builder);
+    let mods = mods_of(profile);
+    let current = stamp_of(profile, p, builder, &mods);
     let folder = game_folder(version, current.mods.as_deref());
-    let stale = force
-        .or_else(|| rebuild_reason(&current, &folder, profile, p.prepare_shaders, retries_streamline(p, &get), get));
+    let stale = force.or_else(|| {
+        rebuild_reason(&current, &folder, profile, &mods, p.prepare_shaders, retries_streamline(p, &get), get)
+    });
     checked(stale, t.elapsed());
     if let Some(why) = stale {
         let mut o = options_for(profile, p, current, folder).map_err(|e| e.to_string())?;
@@ -1229,7 +1254,7 @@ mod tests {
         assert_eq!(on.len(), 16);
         assert_eq!(mods_stamp(&prof).as_deref(), Some(on.as_str()), "the same mods: the same build");
         std::fs::write(prof.join("profile.json"), r#"{"v": 1, "mods": [{"id": "x/code", "on": false}]}"#).unwrap();
-        assert_eq!(mods_stamp(&prof), None, "switched off in the profile: no patch taken");
+        assert_eq!(mods_stamp(&prof).as_deref(), Some(on.as_str()), "switched off in the profile: its patches count");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -1573,10 +1598,18 @@ mod tests {
             rec.streamline = state.map(str::to_string);
             rec.write(&folder).unwrap();
             let want = retried.then_some(RebuildReason::Streamline);
-            assert_eq!(rebuild_reason(&now, &folder, &prof, true, true, no_prepare), want, "{state:?}");
-            assert_eq!(rebuild_reason(&now, &folder, &prof, true, false, no_prepare), None, "{state:?}: not wanted");
             assert_eq!(
-                rebuild_reason(&now, &folder, &prof, true, true, own),
+                rebuild_reason(&now, &folder, &prof, &mods_of(&prof), true, true, no_prepare),
+                want,
+                "{state:?}"
+            );
+            assert_eq!(
+                rebuild_reason(&now, &folder, &prof, &mods_of(&prof), true, false, no_prepare),
+                None,
+                "{state:?}: not wanted"
+            );
+            assert_eq!(
+                rebuild_reason(&now, &folder, &prof, &mods_of(&prof), true, true, own),
                 None,
                 "{state:?}: the developer's own SDK"
             );
@@ -1623,7 +1656,7 @@ mod tests {
         crate::shaders::remember(&dir, Some(&prof), windows, level, none);
         let now = stamp(&prof, &p, "b1");
         assert_eq!(
-            rebuild_reason(&now, &folder, &prof, true, false, none),
+            rebuild_reason(&now, &folder, &prof, &mods_of(&prof), true, false, none),
             None,
             "prepared for the profile's settings"
         );
@@ -1635,16 +1668,23 @@ mod tests {
             "[\"system/hdr\"]\nhdr = \"native-the-game-s\"\nhdr_tone_mapper = \"psychov35\"\n",
         )
         .unwrap();
-        assert_eq!(rebuild_reason(&now, &folder, &prof, true, false, none), Some(RebuildReason::Shaders));
+        assert_eq!(
+            rebuild_reason(&now, &folder, &prof, &mods_of(&prof), true, false, none),
+            Some(RebuildReason::Shaders)
+        );
         let mut rec = Record::read(&folder).unwrap();
         rec.streamline = Some(crate::runtimes::SL_SKIPPED.to_string());
         rec.write(&folder).unwrap();
         assert_eq!(
-            rebuild_reason(&now, &folder, &prof, true, true, none),
+            rebuild_reason(&now, &folder, &prof, &mods_of(&prof), true, true, none),
             Some(RebuildReason::Streamline),
             "the runtime to try again first"
         );
-        assert_eq!(rebuild_reason(&now, &folder, &prof, true, false, none), Some(RebuildReason::Shaders), "not due");
+        assert_eq!(
+            rebuild_reason(&now, &folder, &prof, &mods_of(&prof), true, false, none),
+            Some(RebuildReason::Shaders),
+            "not due"
+        );
         // (the routine a play runs: a whole update, with the runtime and the profile the preparation reads; Windows
         // alone wants Streamline)
         if cfg!(windows) {

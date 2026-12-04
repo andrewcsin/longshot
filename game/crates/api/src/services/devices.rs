@@ -3,7 +3,7 @@
 //! settings by their devices' IDs and names (`system/audio`, `system/graphics`, `system/gameplay`); this module tells
 //! the host what they are as they change, lists the devices, and takes the buttons. What it knows goes into the
 //! renderer link's capabilities and status ([`host_sys::settings_link::GamePart`]), where the settings service and the
-//! menu mod read them.
+//! menu mod read them. The output sizes and shapes are [`super::output`]'s, put in the same way.
 
 use std::hash::{Hash as _, Hasher as _};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -11,6 +11,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use host_sys::devices::{self as host, Monitor, Named};
 use host_sys::settings_abi::LsSettings;
 use host_sys::settings_link::{self as link, Action, LsCapabilities, LsRendererStatus, c_text};
+
+use super::output;
 
 /// The microphones listed, at most (the row's).
 const MICS_MOST: usize = 64;
@@ -197,6 +199,13 @@ impl Devices {
         self.frames = self.frames.wrapping_add(1);
         if self.frames.is_multiple_of(MONITORS_EVERY) {
             self.refresh_monitors();
+            // (and the window's screen followed: its shapes offered)
+            let now = screens();
+            with_output(|o| {
+                if let Some(o) = o {
+                    o.follow(now);
+                }
+            });
         }
         if !focused || !menu_open || self.page != "audio" || self.mic == MIC_OFF {
             self.mic_testing = false;
@@ -307,6 +316,47 @@ fn put(field: &mut [u8], name: &str) {
     field[..n].copy_from_slice(&name.as_bytes()[..n]);
 }
 
+/// The run's start for the output sizes, from the snapshot it started with.
+fn output_start(at_start: &LsSettings) -> output::Start {
+    let side = |v: i32| u32::try_from(v).unwrap_or(0);
+    output::Start {
+        handheld: at_start.handheld_profile != 0,
+        ultrawide: at_start.ultrawide > 0,
+        size: (side(at_start.output_res_w), side(at_start.output_res_h)),
+        forced_modes: std::env::var("HOS_DISPLAY_MODES").ok(),
+        // (host/hos_wide_size.h hos_wide_max_px: only a budget of at least 640x360's pixels counts)
+        max_pixels: std::env::var("HOS_WIDE_MAX_PX")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .filter(|&v| v >= 640 * 360),
+    }
+}
+
+fn screens() -> output::Screens {
+    let (modes, window, main) = host::screens();
+    output::Screens { modes, window, main }
+}
+
+/// The output sizes and shapes: made with the first snapshot (the size the run started with among them).
+static OUTPUT: Mutex<Option<output::Output>> = Mutex::new(None);
+
+fn with_output<R>(f: impl FnOnce(&mut Option<output::Output>) -> R) -> R {
+    f(&mut OUTPUT.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+/// A snapshot handed to the renderer: the output sizes made with the first, a size chosen since added to the shapes.
+fn applied_part(now: &LsSettings, at_start: &LsSettings) {
+    let side = |v: i32| u32::try_from(v).unwrap_or(0);
+    with_output(|o| {
+        let o = o.get_or_insert_with(|| {
+            let o = output::Output::new(output_start(at_start), screens());
+            host_sys::log::info(&o.summary());
+            o
+        });
+        o.chose((side(now.output_res_w), side(now.output_res_h)));
+    });
+}
+
 static DEVICES: Mutex<Option<Devices>> = Mutex::new(None);
 
 fn with<R>(f: impl FnOnce(&mut Devices) -> R) -> R {
@@ -328,6 +378,11 @@ pub fn frame(s: &LsSettings) {
 
 fn capabilities_part(c: &mut LsCapabilities) {
     with(|d| d.capabilities(c));
+    with_output(|o| match o {
+        Some(o) => o.capabilities(c),
+        // (asked before the first snapshot: the sizes the screen offers, no size of the player's own yet)
+        None => output::Output::new(output::Start::default(), screens()).capabilities(c),
+    });
 }
 
 fn status_part(s: &mut LsRendererStatus) {
@@ -353,7 +408,12 @@ fn action_part(a: &Action<'_>) -> Option<i32> {
 
 /// The devices made the game's part of the renderer's link: once, at the start.
 pub fn install() {
-    link::set_game_part(link::GamePart { capabilities: capabilities_part, status: status_part, action: action_part });
+    link::set_game_part(link::GamePart {
+        applied: applied_part,
+        capabilities: capabilities_part,
+        status: status_part,
+        action: action_part,
+    });
 }
 
 #[cfg(test)]

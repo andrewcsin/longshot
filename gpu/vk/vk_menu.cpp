@@ -80,7 +80,6 @@
 #include "drs.h"
 #include "threaded_rendering.h"   // (the Threaded rendering row's rule, and the one gate over its Auto)
 #include "vk_menu_i18n.h"
-#include "display_modes.h"   // (the Aspect ratio and Output resolution rows: the screen's sizes and their shapes)
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
 #include "longshot_env.h"
 #endif
@@ -162,7 +161,6 @@ const char* dlss_why_text(int why) {
     };
     return why > 0 && why < DLSS_WHY_COUNT ? t[why] : nullptr;
 }
-namespace dm = display_modes;
 /// The Output resolution's live preview under way: the game asked the renderer for it (MkwVkRenderer.
 /// output_preview) and has not answered or seen it end. The rows that change the output's shape or the preview's path
 /// wait for it (row_fixed)
@@ -171,7 +169,7 @@ bool preview_busy() { return output_preview_seconds() != 0; }
 /// preview is under way, the window filter where nothing is scaled, Frame generation by with nothing to choose. The
 /// appliers ask it (menu_value_held), each with its module's own lock besides (take_setting)
 bool held_now(const int* value) {
-    if (preview_busy() && (value == &opts.output_res || value == &opts.ultrawide || value == &opts.preset || value == &opts.vsync || value == &opts.framegen || value == &opts.hdr ||
+    if (preview_busy() && (value == &opts.preset || value == &opts.vsync || value == &opts.framegen || value == &opts.hdr ||
                            value == &opts.reflex || value == &opts.dlss)) return true;
     return (value == &opts.upscale && !filter_needed()) ||
            (value == &opts.framegen_by && framegen_by_fixed());   // (its line says why)
@@ -201,22 +199,6 @@ const char* framegen_maker_name() {
 }
 
 std::atomic<bool> drs_probe_dirty{false};
-int ultrawide_read = 1;   // (ultrawide= as the run started: the Aspect ratio the Output resolution read with)
-/// (longshot) The Aspect ratio and Output resolution rows' ends from the screen's sizes and the player's own (known once the
-/// options are read), and the Aspect ratio of the size chosen: a size of a shape of its own is that shape,
-/// a 16:9 one is the monitor's shape or 16:9, as the start's ultrawide says (menu_init, before restart_init: what the run
-/// starts with). opts.ultrawide is the renderer's from here on: a place in output_shapes
-void outputs_sync() {
-    const std::vector<dm::Shape> shapes = output_shapes();
-    ultrawide_read = std::clamp(settings_start().ultrawide, 0, 1);
-    opts.ultrawide = aspect_started = aspect_of_choice(opts.output_res, ultrawide_read);
-    std::string list;
-    for (const dm::Shape& s : shapes) list += (list.empty() ? "" : ", ") + s.name;
-    logf("vk: the Output resolution's sizes: %d (%s, with the common sizes of their shapes, and the game's own)%s; shapes %s",
-         custom_index(), getenv("HOS_DISPLAY_MODES") ? "HOS_DISPLAY_MODES" : "the screen's modes",
-         custom_output.w ? ", and one of the player's own" : "", list.c_str());
-}
-
 
 std::atomic<bool> open_now{false};
 bool menu_refresh = false;
@@ -632,7 +614,6 @@ void menu_init() {
     apply_first_snapshot();
     sim_turf_init_options();   // (#2772: the turf around Link's renderer and values, settings/sim_turf.cpp)
     fsr4_set_model(opts.fsr4_model ? FSR4_MODEL_LITE : FSR4_MODEL_AUTO);
-    outputs_sync();   // (the Aspect ratio follows the size read)
     drs_publish_snapshot();
     menu_inited.store(true, std::memory_order_release);
 }
@@ -1055,16 +1036,6 @@ bool fps_take(int64_t now, int64_t shown, int64_t game, int64_t* next, int64_t* 
     return have;
 }
 
-// The native window was rebuilt after Yes. The next valid stock frame supplies the running size.
-static void menu_output_rebuilt(uint32_t width, uint32_t height) {
-    const Out saved_custom = custom_output;
-    if (output_choice_of(width, height) == custom_index() && (saved_custom.w != width || saved_custom.h != height)) {
-        output_extras.push_back({width, height});
-        custom_output = saved_custom;
-    }
-    menu_refresh = true;
-}
-
 void menu_option_set(int id, int value) {
     if (id == HOS_OPT_RESHADE_SPLIT) {   // (a mod's before/after line over the ReShade preset: gfx.setReShadeSplit)
         reshade::set_split(value < 0 || value > 10000 ? -1.0f : float(value) / 10000.0f);
@@ -1223,58 +1194,6 @@ int menu_renderer_effects(const char* mod_id, LsEffectStatus* out, int cap) {
 
 
 
-/// The ID of the monitor the window is on (the host's list, HOS_MONITOR_CURRENT), "" not known
-static std::string window_monitor_id() {
-    const int count = host && host->monitor_count && host->monitor_info ? std::min(64, std::max(0, host->monitor_count())) : 0;
-    for (int i = 0; i < count; i++) {
-        MkwVkMonitor monitor{};
-        if (!host->monitor_info(i, &monitor) || !(monitor.flags & 1)) continue;
-        monitor.id[sizeof monitor.id - 1] = 0;
-        return monitor.id;
-    }
-    return {};
-}
-/// (longshot) The screen the window is on, followed while the game runs (every 30 presents): moved to another monitor, or its
-/// desktop size changed, the sizes it has that are not offered yet (its modes, its own size, the common sizes of their shapes)
-/// join the Output resolution's choices after the player's own, so the numbers chosen keep their sizes; the Aspect ratio row
-/// keeps the shape it is at (the list can gain one), and so do the run's start and the restart question's. HOS_DISPLAY_MODES:
-/// the list as given
-void outputs_follow_screen() {
-    static int every = 0;
-    static std::string followed_monitor;
-    if (++every % 30) return;
-    const std::string previous_monitor = followed_monitor;
-    const std::string current_monitor = window_monitor_id();
-    if (previous_monitor != current_monitor) menu_refresh = true;
-    if (getenv("HOS_DISPLAY_MODES")) return;
-    uint32_t sw = 0, sh = 0;
-    if (!screen_size(&sw, &sh) || (sw == outputs_screen.w && sh == outputs_screen.h && previous_monitor == current_monitor)) return;
-    outputs_screen = {sw, sh};
-    followed_monitor = current_monitor;
-    // (the shapes the row's values name now: the same shapes after the list grows)
-    const bool at_monitor = opts.ultrawide == aspect_monitor_value();
-    const std::string now = aspect_shape(opts.ultrawide), started = aspect_shape(aspect_started);
-    std::vector<dm::Size> modes = screen_modes();
-    add_screen_size(modes, sw, sh);
-    int added = 0;
-    for (dm::Size s : dm::with_common(dm::offered(modes))) {
-        const int before = last_choice();
-        if (s.w == kGameOutput.w && s.h == kGameOutput.h) continue;
-        const Out kept = custom_output;
-        const int at = output_choice_of(s.w, s.h);
-        custom_output = kept;   // (output_choice_of takes a size it does not have as the player's own: not this one)
-        if (at == custom_index() && !(kept.w == s.w && kept.h == s.h)) output_extras.push_back({s.w, s.h}), added++;
-        (void)before;
-    }
-    if (added) {
-        opts.ultrawide = at_monitor && !monitor_shape().empty() ? aspect_index(monitor_shape()) : aspect_index(now);
-        aspect_started = aspect_index(started);
-        menu_refresh = true;
-    }
-    logf("vk: the window's screen is %ux%u (%s): %d sizes added to the Output resolution's", sw, sh,
-         dm::ratio_name({sw, sh}).c_str(), added);
-}
-
 void menu_tick() {
     ui_tick();   // ((longshot) the mods' UI first: its input handed over, its newest frame taken; nothing with a host that has no UI)
     // (at every way out, after this present's keys were read)
@@ -1285,9 +1204,6 @@ void menu_tick() {
     if (drs_probe_dirty.exchange(false, std::memory_order_acq_rel)) drs_publish_snapshot();
     share_finish();   // (Save my pipeline list's worker, done)
     fullscreen_tick();
-    outputs_follow_screen();
-    if (const uint64_t size = output_preview_take_rebuilt_size())
-        menu_output_rebuilt((uint32_t)(size >> 32), (uint32_t)size);
     enum { K_N = 18 };
     static bool held[K_N];
     static bool held_ok[K_N];   // (its press was accepted: repeats follow an accepted hold, never a policy flip)
@@ -1566,7 +1482,6 @@ void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uin
 bool intel_compiler_row();
 int menu_pipeline_list_state();
 void menu_caps_reshade(LsCapabilities* out);    // (settings/reshade.cpp, settings/output.cpp, settings/upscaler.cpp: #2434)
-void menu_caps_output(LsCapabilities* out);   // (settings/output.cpp: the Aspect ratio's values)
 void menu_caps_upscaler(LsCapabilities* out);   // (settings/upscaler.cpp: why DLSS, FSR and XeSS are not offered)
 // ---- (longshot, #2434) the game's settings as a typed snapshot, and what the renderer alone knows ----
 // (vk_api.h version 71: settings_apply, capabilities, renderer_status; game/settings_abi.h, game/settings_caps.h). The game
@@ -1615,19 +1530,6 @@ bool menu_value_held(const int* value) { return held_now(value); }
 // The core's settings whose effects are its own: HDR held through an Output resolution preview, the samplers made again
 // for the filtering and the preset, the Button prompts' restart value when the
 // host takes them live (a restart row: the start's). The HDR values it presents with are read from the snapshot
-// (#2434: the Output resolution the run started with: a size of the start's snapshot, as the host took it at boot. In
-// play it changes through the game's preview, LS_PREVIEW_*. Taken once: in menu_init's start pass, or at the first snapshot
-// when the game's came after menu_init, which has no start pass; else a size of the player's own (custom_output) is never
-// listed and the game reads the size running as the game's own)
-MENU_SETTINGS(output_size, "output_res") {
-    static bool taken = false;
-    if ((taken && !menu::starting()) || at_start.output_res_w <= 0 || at_start.output_res_h <= 0) return;
-    taken = true;
-    char size[32];
-    snprintf(size, sizeof size, "%dx%d", at_start.output_res_w, at_start.output_res_h);
-    opts.output_res = parse_output(size);
-    if (!menu::starting()) outputs_sync();   // (after menu_init: the size the run started with and its shape, as menu_init's)
-}
 MENU_SETTINGS(core, "hdr", "anisotropic_filtering",
               "quality_preset", "button_prompts") {
     take_setting(opts.hdr, now.hdr);   // (held while an Output resolution preview is under way: held_now)
@@ -1714,49 +1616,20 @@ int menu_capabilities(LsCapabilities* out) {
     out->auto_upscaler = (uint8_t)std::clamp(auto_choice.upscaler, 0, (int)ur::kUpscalers - 1);   // (the game's Auto, #2434)
     out->auto_resolution = (uint8_t)std::clamp(auto_choice.resolution, 0, ur::kValues - 1);
     std::lock_guard lk(menu_mu);
-    const std::vector<Out>& sizes = outputs();
-    for (size_t i = 1; i < sizes.size() && out->n_sizes < LS_CAPS_SIZES; i++) {   // (after the game's own, outputs()[0])
-        LsSize& z = out->sizes[out->n_sizes++];
-        z.w = (uint16_t)std::min<uint32_t>(sizes[i].w, UINT16_MAX);
-        z.h = (uint16_t)std::min<uint32_t>(sizes[i].h, UINT16_MAX);
-        // (as its row's text was made, tx_output_res: the picture it makes, "(native)" the screen's own size)
-        bool native = false;
-        const Out picture = picture_for((int)i, &native);
-        z.picture_w = (uint16_t)std::min<uint32_t>(picture.w, UINT16_MAX);
-        z.picture_h = (uint16_t)std::min<uint32_t>(picture.h, UINT16_MAX);
-        z.native = native ? 1 : 0;
-        z.reduced = 0;   // (the game's own reduced size is outputs()[0], the setting's own choice, not listed here)
-    }
-    // (the player's own size, Custom output size's, after them when it is not one of them)
-    if (custom_output.w && out->n_sizes < LS_CAPS_SIZES &&
-        std::none_of(sizes.begin(), sizes.end(), [](const Out& o) { return o.w == custom_output.w && o.h == custom_output.h; })) {
-        LsSize& z = out->sizes[out->n_sizes++];
-        z.w = z.picture_w = (uint16_t)std::min<uint32_t>(custom_output.w, UINT16_MAX);
-        z.h = z.picture_h = (uint16_t)std::min<uint32_t>(custom_output.h, UINT16_MAX);
-        z.custom = 1;
-    }
     // (each list's ids beside its names: the game keeps the chosen device's id, and its name for while it is unplugged;
     // the audio, monitor and NFC lists are the game's own, api services/devices.rs)
     for (size_t i = 0; i < gpu_device_names.size() && out->n_gpus < LS_CAPS_NAMES; i++) {
         put_name(out->gpu_ids[out->n_gpus], LS_CAPS_ID_BYTES, gpu_choice::card_id(gpu_device_cards, (int)i));
         put_name(out->gpus[out->n_gpus++], LS_CAPS_NAME_BYTES, gpu_device_names[i]);
     }
-    // (the facts the game's rules go by: Auto (this PC)'s hardware, the switches that keep a first start off it, and a new
-    // install's Output resolution, the size the host took at boot: the game's 2560x1440, or the main screen's where it has
-    // fewer pixels (a Steam Deck's 1280x800), hos_output_default)
+    // (the facts the game's rules go by: Auto (this PC)'s hardware, the switches that keep a first start off it,)
     out->auto_fingerprint = auto_fp;
     out->low_spec = env_on("RX_VK_LOW_SPEC") ? 1 : 0;
     out->auto_preset_off = env_int("RX_VK_AUTO_PRESET", 1) ? 0 : 1;
-    {
-        uint32_t sw = 0, sh = 0;
-        host_screen_size(&sw, &sh);   // (not known: 0 x 0, the game's 2560x1440)
-        hos_output_default(sw, sh, &out->boot_output_w, &out->boot_output_h);
-    }
     // (#2434: what the rows knew alone: the lists, the reasons, Frame generation's ends)
     out->dlss_fg_most = (uint8_t)std::clamp(dlss_fg_most(), 0, 255);
     out->framegen_by_fixed = framegen_by_fixed() ? 1 : 0;
     menu_caps_reshade(out);
-    menu_caps_output(out);
     out->n_menu_langs = 0, out->n_game_langs = 0;   // (the languages by their own names: the Menu language's after Auto)
     for (int i = 0; i < i18n::lang_count() && out->n_menu_langs < LS_CAPS_LANGS; i++)
         caps_name(out->menu_langs[out->n_menu_langs++], LS_CAPS_NAME_BYTES, i18n::lang_name(i));

@@ -206,8 +206,12 @@ def check_sources():
     assert tuple(decl["hdr"]["options"]) == share.HDR, "HDR's names differ from the menu's"
     m = re.search(r"constexpr int kPercent\[\] = \{([^}]*)\}", rows)
     assert m and tuple(int(x) for x in m.group(1).split(",")) == share.PERCENT, "the Render resolution's shares differ"
-    m = re.search(r"constexpr Out kOutputs\[\] = \{(.*?)\};", menu)
-    assert m and tuple((int(a), int(b)) for a, b in re.findall(r"\{(\d+), (\d+)\}", m.group(1))) == share.OUTPUTS
+    # (the sizes saved by number before: the game's own, then the ones offered where the screen's are not known)
+    output = (ROOT / "game/crates/api/src/services/output.rs").read_text(encoding="utf-8")
+    pairs = lambda text: tuple((int(a), int(b)) for a, b in re.findall(r"\((\d+), (\d+)\)", text))
+    game = pairs(re.search(r"const GAME: Size = (\([^)]*\));", output).group(1))
+    before = pairs(re.search(r"const BEFORE: \[Size; 5\] = \[(.*?)\];", output).group(1))
+    assert game + before == share.OUTPUTS
     # the row: system/developer's button on the Developer page the Debug tab links to, of the menu mod's layout (its
     # place's section), labelled Save; its press the pipeline list module's MENU_PRESS; its value (Save, Saved, Not
     # saved) settings-host's from the renderer's status (pipeline_list)

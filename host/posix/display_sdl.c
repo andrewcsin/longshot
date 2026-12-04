@@ -496,6 +496,11 @@ __attribute__((visibility("default"))) void hos_posix_post_message(uint32_t msg,
 }
 /* (host/game_host.h) the Insert menu's Restart now and Quit: a headless run's restart too
    (hos_display_wait_windowless), a Quit with a window alone, as host/display.c's */
+/* (game_host.h: the output sizes the game offers; SDL lists no display modes here) */
+int hos_screen_primary(int *width, int *height) {
+    return hos_monitor_screen_size(width, height) || hos_sdl_desktop_size(width, height);
+}
+int hos_screen_mode(int index, int *width, int *height) { (void)index; (void)width; (void)height; return 0; }
 void hos_window_restart(void) { hos_posix_post_message(WM_APP + 9, 0, 0); }
 void hos_window_quit(void) {
     if (window) hos_posix_post_message(WM_CLOSE, 0, 0);

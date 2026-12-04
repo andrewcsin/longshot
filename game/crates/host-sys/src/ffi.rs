@@ -271,6 +271,13 @@ unsafe extern "C" {
     pub fn hos_monitor_count() -> c_int;
     /// Monitor `index`: its preference ID and name, NUL-ended, and its HOS_MONITOR_* flags; 1, 0 past the last.
     pub fn hos_monitor_get(index: c_int, id: *mut c_char, id_capacity: c_int, name: *mut c_char, name_capacity: c_int, flags: *mut c_int) -> c_int;
+    /// The monitor the game's window is on, its size: 1, or 0 before the monitors are known (host/fullscreen_monitor.c).
+    pub fn hos_monitor_screen_size(width: *mut c_int, height: *mut c_int) -> c_int;
+    /// The main screen's size (Windows' primary; Linux: the window's monitor, else the desktop): 1, or 0 where not known.
+    pub fn hos_screen_primary(width: *mut c_int, height: *mut c_int) -> c_int;
+    /// Display mode `index` of the monitor the window is on (Windows; every refresh rate and depth is a mode of its own):
+    /// 1, or 0 past the last and where the modes are not known (Linux).
+    pub fn hos_screen_mode(index: c_int, width: *mut c_int, height: *mut c_int) -> c_int;
     /// The fullscreen monitor chosen by its ID (`""` the window's own screen), taken by the window's thread.
     pub fn hos_monitor_select(id: *const c_char);
     /// The player's NFC tags, listed again by this call.

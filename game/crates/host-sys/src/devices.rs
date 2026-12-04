@@ -22,6 +22,46 @@ pub struct Monitor {
     pub flags: i32,
 }
 
+/// A screen's size or a display mode, `(width, height)`.
+pub type ScreenSize = (u32, u32);
+
+/// The display modes read, at most.
+#[cfg(not(feature = "fake"))]
+const MODES_MOST: i32 = 4096;
+
+/// The screens now: the display modes of the monitor the window is on (none where they are not known), that monitor's
+/// size and the main one's.
+#[must_use]
+pub fn screens() -> (Vec<ScreenSize>, Option<ScreenSize>, Option<ScreenSize>) {
+    #[cfg(not(feature = "fake"))]
+    {
+        let size =
+            |w: i32, h: i32| Some((u32::try_from(w).ok()?, u32::try_from(h).ok()?)).filter(|s| s.0 > 0 && s.1 > 0);
+        let mut modes = Vec::new();
+        for i in 0..MODES_MOST {
+            let (mut w, mut h) = (0, 0);
+            // SAFETY: two writable ints.
+            if unsafe { crate::ffi::hos_screen_mode(i, &raw mut w, &raw mut h) } == 0 {
+                break;
+            }
+            modes.extend(size(w, h));
+        }
+        modes.dedup();
+        let (mut w, mut h) = (0, 0);
+        // SAFETY: two writable ints.
+        let window = (unsafe { crate::ffi::hos_monitor_screen_size(&raw mut w, &raw mut h) } != 0).then(|| size(w, h));
+        let (mut pw, mut ph) = (0, 0);
+        // SAFETY: two writable ints.
+        let main = (unsafe { crate::ffi::hos_screen_primary(&raw mut pw, &raw mut ph) } != 0).then(|| size(pw, ph));
+        let (window, main) = (window.flatten(), main.flatten());
+        (modes, window.or(main), main)
+    }
+    #[cfg(feature = "fake")]
+    {
+        fake::with(|f| f.screens.clone())
+    }
+}
+
 /// The monitors listed, at most.
 const MONITORS_MOST: i32 = 64;
 
@@ -315,6 +355,8 @@ pub mod fake {
     /// The stand-in's devices.
     #[derive(Debug, Default)]
     pub struct Devices {
+        /// The screens: the window monitor's modes and size, and the main one's size.
+        pub screens: (Vec<super::ScreenSize>, Option<super::ScreenSize>, Option<super::ScreenSize>),
         /// The playback devices.
         pub outputs: Vec<Named>,
         /// The microphones.

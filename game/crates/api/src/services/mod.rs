@@ -72,6 +72,7 @@ pub mod nav;
 pub mod net;
 pub mod notices;
 pub mod ogg;
+pub mod output;
 pub mod pad_routes;
 mod pause_menu;
 pub mod poses;

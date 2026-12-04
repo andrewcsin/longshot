@@ -342,6 +342,13 @@ int hos_mic_test(int enabled, int gain, int *levels);
 int hos_monitor_count(void);
 /* Monitor `index`: its preference ID and name, NUL-ended, and its HOS_MONITOR_* flags; 1, 0 past the last. */
 int hos_monitor_get(int index, char *id, int id_capacity, char *name, int name_capacity, int *flags);
+/* The monitor the game's window is on, its size: 1, or 0 before the monitors are known (host/fullscreen_monitor.c). */
+int hos_monitor_screen_size(int *width, int *height);
+/* The main screen's size (Windows' primary; Linux: the window's monitor, else the desktop): 1, or 0 where not known. */
+int hos_screen_primary(int *width, int *height);
+/* Display mode `index` of the monitor the window is on (Windows; every refresh rate and depth is a mode of its own):
+   1, or 0 past the last and where the modes are not known (Linux). */
+int hos_screen_mode(int index, int *width, int *height);
 /* The fullscreen monitor chosen by its ID (`""` the window's own screen), taken by the window's thread. */
 void hos_monitor_select(const char *id);
 /* The player's NFC tags, listed again by this call. */

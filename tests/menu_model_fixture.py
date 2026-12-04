@@ -26,22 +26,6 @@ def menu_sources(root=None):
                      sorted((vk / "settings").glob("*.cpp")))
 
 
-def output_engine(root=None, end=None):
-    """The output engine, for a check that compiles part of it (#1633): struct Out and kGameOutput (gpu/vk/settings/output.h), the display_modes alias, then gpu/vk/settings/output.cpp's
-    engine from the Output resolution's choices up to end (a marker of output.cpp; by default the engine's end, before
-    game_size)"""
-    vk = _vk(root)
-    header = (vk / "settings" / "output.h").read_text(encoding="utf-8")
-    at = header.index("struct Out {")
-    types = header[at:header.index("\n", header.index("inline constexpr Out kGameOutput", at)) + 1]
-    src = (vk / "settings" / "output.cpp").read_text(encoding="utf-8")
-    start = src.index("// The Output resolution's choices:")
-    stop = src.index(end or "void game_size(", start)
-    # (picture_for's default, which output.h's declaration carries, on its definition as vk_menu.cpp had it)
-    engine = src[start:stop].replace("Out picture_for(int v, bool* native) {", "Out picture_for(int v, bool* native = nullptr) {")
-    return types.replace("inline constexpr", "constexpr") + "namespace dm = display_modes;\n" + engine
-
-
 def unbroken(text):
     """text without vk_menu.cpp's breaks out of its anonymous namespace (#1633: what modules ask the renderer, outside it):
     for a span a check compiles that crosses one"""

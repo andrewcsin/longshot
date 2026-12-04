@@ -224,6 +224,8 @@ static int output_mode(void) {   /* (an explicit size: 1; the game's own: 0) */
     }
     return output_w != 0;
 }
+/* (an output size of its own is chosen: else the game's own, 2048 x 1152 at graphics scale 1) */
+int hos_output_chosen(void) { return output_mode(); }
 uint32_t hos_output_size(int height) {
     if (!output_mode()) return height ? 1440 : 2560;
     return height ? output_h : output_w;

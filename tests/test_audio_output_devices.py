@@ -73,8 +73,7 @@ def check_host_callbacks(api, backend):
               for d in body.split(';') if d.strip()]
     expected = {'take_text': 'host_take_text', 'options_path': 'hos_options_file', 'perf_info': 'hos_perf_info',
                 'main_thread_times': 'host_main_thread_times', 'out_of_memory': 'host_out_of_memory',
-                'monitor_count': 'hos_monitor_count',
-                'monitor_info': 'hos_monitor_info', 'perf_tracking': 'hos_perf_tracking'}
+                'perf_tracking': 'hos_perf_tracking'}
     start = fields.index('take_text')   # (later versions append their own after these)
     assert fields[start:start + len(expected)] == list(expected), 'Append monitor callbacks after out-of-memory without shifting earlier callbacks'
     for windows in (True, False):
@@ -102,10 +101,8 @@ _Static_assert(offsetof(MkwVkHost, main_thread_times) == offsetof(MkwVkHost, per
                "append the main thread's times after performance info without shifting earlier callbacks");
 _Static_assert(offsetof(MkwVkHost, out_of_memory) == offsetof(MkwVkHost, main_thread_times) + sizeof(((MkwVkHost *)0)->main_thread_times),
                "append the renderer's out-of-memory stop after the main thread's times without shifting earlier callbacks");
-_Static_assert(offsetof(MkwVkHost, monitor_count) == offsetof(MkwVkHost, out_of_memory) + sizeof(((MkwVkHost *)0)->out_of_memory),
-               "append monitor selection without shifting the out-of-memory callback");
-_Static_assert(offsetof(MkwVkHost, monitor_info) == offsetof(MkwVkHost, monitor_count) + sizeof(((MkwVkHost *)0)->monitor_count),
-               "monitor info slot follows monitor count");
+_Static_assert(offsetof(MkwVkHost, perf_tracking) == offsetof(MkwVkHost, out_of_memory) + sizeof(((MkwVkHost *)0)->out_of_memory),
+               "the performance tracking follows the out-of-memory callback");
 int main(void) {
     char id[HOS_OUTPUT_ID_CAP] = "old";
     assert(audio_output_copy_id(id, sizeof id, "opaque=id") && !strcmp(id, "opaque=id"));

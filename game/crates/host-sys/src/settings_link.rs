@@ -478,6 +478,9 @@ impl Default for LsRendererStatus {
 pub fn apply(now: &'static LsSettings, at_start: &'static LsSettings) -> bool {
     #[cfg(not(feature = "fake"))]
     {
+        if let Some(part) = GAME_PART.get() {
+            (part.applied)(now, at_start);
+        }
         // SAFETY: both point at whole snapshots kept for the run (`'static`): the renderer keeps the pointers and reads
         // their fields per use.
         unsafe { crate::ffi::rx_settings_apply(now, at_start) == 1 }
@@ -926,6 +929,8 @@ impl LsEffectStatus {
 /// Restart and Quit), which never reach the renderer.
 #[derive(Clone, Copy)]
 pub struct GamePart {
+    /// A snapshot handed to the renderer, with the run's start's ([`apply`]).
+    pub applied: fn(&LsSettings, &LsSettings),
     /// The device lists put into the renderer's capabilities.
     pub capabilities: fn(&mut LsCapabilities),
     /// The device facts put into the renderer's status.

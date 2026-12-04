@@ -228,7 +228,7 @@ fn upscaler_text(values: &BTreeMap<String, String>) -> String {
         return format!("{name}, Auto (dynamic)");
     }
     let (w, h, _) = output_size(values);
-    let k = ((f64::from(p) / 100.0 * 12.0 + 0.5) as u32).clamp(1, 12); // (a twelfth of the output: vk_menu.cpp game_size)
+    let k = ((f64::from(p) / 100.0 * 12.0 + 0.5) as u32).clamp(1, 12); // (a twelfth of the output: gpu/vk/upscaler_rows.h share_size)
     let size = format!("{}x{}", (w * k).div_ceil(12), h * k / 12);
     let mode = match p {
         67 => Some("Quality"),

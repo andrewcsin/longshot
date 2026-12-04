@@ -16,12 +16,13 @@
 #include <windows.h>
 
 #include "../gpu/vk/vk_api.h"
+#include "game_settings.h"   /* (HOS_SETTING_START) */
+#include "game_host.h"   /* (hos_output_size) */
+#include "hos_wide_size.h"
 #include "../gpu/vk/dlss_math.h"
 #include "control.h"
 #include "../gpu/vk/compat/longshot_env.h"   /* (env_value_off: the switches' one rule) */
 #include "../game/game.h"   /* (the game's hooks this file calls) */
-int hos_monitor_count(void);
-int hos_monitor_info(int index, MkwVkMonitor *out);
 
 /* the stand-ins when there is no Vulkan back end (host/rx_nowgpu.c, host/posix/linux_stubs.c) */
 int wgr_start(void *hwnd);
@@ -334,6 +335,28 @@ static int host_screen_size(int *width, int *height) {
     return hos_sdl_desktop_size(width, height);
 #endif
 }
+/* (MkwVkHost.output_picture) the picture the run started with: the Output resolution's size, or the widescreen
+   picture hos_main.c made of it. The game's own (none chosen) is 2048 x 1152, widened the same way where the Aspect
+   ratio follows the screen. */
+static void host_output_picture(uint32_t *width, uint32_t *height) {
+    extern volatile uint64_t hos_wide_out;
+    int hos_output_chosen(void);   /* nn_applet.c */
+    const uint64_t wide = hos_wide_out;
+    if (hos_output_chosen()) {
+        *width = wide ? (uint32_t)wide : hos_output_size(0);
+        *height = wide ? (uint32_t)(wide >> 32) : hos_output_size(1);
+        return;
+    }
+    *width = 2048, *height = 1152;
+    int sw = 0, sh = 0;
+    if (HOS_SETTING_START(ultrawide, 1) == 0 || !host_screen_size(&sw, &sh) || sh <= 0) return;
+    const double want = (double)sw / sh, game = 16.0 / 9.0;
+    if (want > game * 1.01 || (want > 1.0 && want < game * 0.99)) {
+        unsigned w = 0, h = 0;
+        hos_wide_picture(2048, 1152, hos_wide_clamp(want), hos_wide_max_px(), &w, &h);
+        *width = w, *height = h;
+    }
+}
 static void host_wide_sides(MkwVkWideSides *out) {   /* (MkwVkHost.wide_sides: the widescreen system mod's) */
     GameWideSides g = {0.0f, 0, 0, 1};
     hos_wide_ui_tick(&g);
@@ -593,8 +616,6 @@ static const MkwVkHost vk_host = {
     .perf_info = hos_perf_info,
     .main_thread_times = host_main_thread_times,
     .out_of_memory = host_out_of_memory,
-    .monitor_count = hos_monitor_count,
-    .monitor_info = hos_monitor_info,
     .perf_tracking = hos_perf_tracking,
     .ab_frame = hos_ab_frame,   /* (version 34, longshot: the frame trace's ab_side, host/hos_ab.c) */
     .mod_keys = game_mod_keys,
@@ -650,6 +671,7 @@ static const MkwVkHost vk_host = {
     .popouts = hos_display_popouts,
     .popout_show = hos_display_popout_show,   /* (version 94, longshot: the pop-out windows, the same files) */
     .game_fog_palette_next = game_fog_palette_next,   /* (version 95: fog palette load notifications, game/game.h) */
+    .output_picture = host_output_picture,   /* (version 97, longshot) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

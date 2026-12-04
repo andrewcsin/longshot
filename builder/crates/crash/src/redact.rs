@@ -182,6 +182,22 @@ mod tests {
     }
 
     #[test]
+    fn a_name_in_a_file_url_is_taken_out_though_it_is_percent_encoded() {
+        // (drivers and the Vulkan loader write the home as a file URL: a space becomes %20 and a non-ASCII
+        // letter %XX, which the plain match misses, so the folder name stays in a public report)
+        let w = Who {
+            home: r"C:\Users\John Doe".into(),
+            user: "jdoe".into(),
+            folder: "John Doe".into(),
+            windows: true,
+            ..Default::default()
+        };
+        assert_eq!(w.redact("file:///C:/Users/John%20Doe/AppData/x.dll"), "file:///C:/Users/<user>/AppData/x.dll");
+        let w = Who { home: "/home/josé".into(), folder: "josé".into(), ..Default::default() };
+        assert_eq!(w.redact("file:///home/jos%C3%A9/x"), "file:///home/<user>/x");
+    }
+
+    #[test]
     fn a_line_redacted_again_comes_out_the_same() {
         for (input, home, user, windows, _) in C_SAID {
             let once = line(input, home, user, *windows);

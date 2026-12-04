@@ -1417,6 +1417,25 @@ void cap_note_made(bool at_capture, uint64_t size, double touch_ms) {
 }
 void cap_note_spare_taken() { capb_spare_taken++; }
 void cap_note_let_go(uint64_t size) { capb_let_go++, capb_let_go_bytes += (int64_t)size; }
+// (longshot, RX_VK_CAP_ARENA_MB: 768 on Linux with RX_VK_CAP_READY, where the spares may hold 768 MB; 0: none, as before; at most
+// 2048) The captures' buffers made inside the capture arena (vk_vma.cpp cap_arena_make): blocks of 256 MB of host-cached memory
+// made once, on a thread of its own at the first capture, kept mapped and touched there. A capture's buffer is then a buffer in a
+// block: made and destroyed with no memory object made or freed, nothing mapped and no page faulted in, on Linux each of which
+// takes the process's one VM reservation (RX_VK_CAP_READY's note). It replaces the spares: no spare is made ahead while it is on,
+// and a capture's buffer goes back to it when retired. A capture with no room there (larger than a block, or the blocks full)
+// takes a spare or a buffer of its own, as before. Its RAM is about the spares' and the kept captures' together (~800 MB)
+uint64_t cap_arena_bytes_wanted() {
+    static const uint64_t v = [] {
+        const char* e = getenv("RX_VK_CAP_ARENA_MB");
+        uint64_t mb = e && *e ? (uint64_t)std::max(0ll, atoll(e)) : (cap_ready_on() ? 768 : 0);
+        if (!(e && *e) && cap_spare_max() < (768ull << 20)) mb = 0;   // (where the spares are held small: none)
+        return std::min<uint64_t>(mb, 2048) << 20;
+    }();
+    return v;
+}
+bool cap_arena_on() { return cap_arena_bytes_wanted() != 0; }
+std::atomic<int64_t> capb_arena_made{0}, capb_arena_back{0};
+void cap_note_arena(bool made) { (made ? capb_arena_made : capb_arena_back)++; }
 /// Whether a spare of `size` has a place among the spares (cap_free_mu held): 12 places, the workers' buffers coming counted;
 /// with RX_VK_CAP_READY 12 for the buffers of 32 MB or more and 32 more for the smaller ones
 bool cap_spare_place(uint64_t size, int workers) {
@@ -1474,6 +1493,11 @@ void destroy_buffer_later(VkBuffer buffer, VmaAllocation alloc) {
     cap_gone_cv.notify_one();
 }
 void cap_buf_free(VkBuffer buffer, VmaAllocation alloc, void* map, uint64_t size, bool from_worker = false) {
+    if (cap_arena_owns(alloc)) {   // (RX_VK_CAP_ARENA_MB: back to its block; no memory freed)
+        cap_note_arena(false);
+        destroy_buffer(buffer, alloc);
+        return;
+    }
     // (as many as the spares can be: 12, and RX_VK_CAP_READY's 32 places for the ones under 32 MB, cap_spare_place)
     std::array<FreeBuf, 12 + 32> displaced;
     size_t displaced_n = 0;
@@ -1641,7 +1665,8 @@ void cap_spare_make(uint64_t size, int index) {
 /// A spare of at least `size` (32, 64 or 128 MB classes only) is there, or one of its class is being made (cap_free_mu held)
 void cap_prewarm_class(uint64_t size) {
     const int index = cap_prewarm_index(size);
-    if (index < 0 || cap_shutting_down.load() || linux_pressure_shortfall()) return;
+    // (RX_VK_CAP_ARENA_MB: the arena is the spares; none made ahead beside it)
+    if (index < 0 || cap_arena_on() || cap_shutting_down.load() || linux_pressure_shortfall()) return;
     static const uint64_t kCls[5] = {32, 64, 128, 192, 256};
     const uint64_t cls = kCls[index];
     const uint64_t bytes = cls << 20;
@@ -1664,7 +1689,54 @@ void cap_prewarm_class(uint64_t size) {
         cap_reserved_bytes -= bytes;
     }
 }
+/// The arena made, once, on a thread of its own (cap_free_mu not held): counted as a worker, which the exit waits for
+void cap_arena_start() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        const uint64_t want = cap_arena_bytes_wanted();
+        const uint64_t block = std::min<uint64_t>(want, 256ull << 20);
+        const int blocks = (int)((want + block - 1) / block);
+        {
+            std::lock_guard lk(cap_free_mu);
+            static const bool exit_hook = [] { return std::atexit(cap_exit_note) == 0; }();
+            if (cap_shutting_down.load() || !exit_hook) return;
+            ++cap_prewarm_busy;
+        }
+        auto done = [] {
+            std::lock_guard lk(cap_free_mu);
+            --cap_prewarm_busy;
+#ifndef _WIN32
+            if (!cap_prewarm_busy) cap_workers_done.notify_all();
+#endif
+        };
+        try {
+            std::thread([block, blocks, done] {
+                SetThreadDescription(GetCurrentThread(), L"mkw_vk capture arena");
+                const auto t0 = std::chrono::steady_clock::now();
+                double touch_ms = 0;
+                const bool ok = cap_arena_make(block, blocks, cap_usage(), &cap_shutting_down, &touch_ms);
+                if (!cap_shutting_down.load())
+                    logf("vk: capture arena (RX_VK_CAP_ARENA_MB): %s %d blocks of %llu MB in %.0f ms (their pages touched in %.0f ms), off "
+                         "the game's threads", ok ? "made" : "not made:", blocks, (unsigned long long)(block >> 20),
+                         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), touch_ms);
+                done();
+            }).detach();
+        } catch (...) {   // (no thread: no arena, the captures go on as before)
+            done();
+        }
+    });
+}
 bool cap_buf_get(uint64_t need, VkBuffer& buffer, VmaAllocation& alloc, void*& map, uint64_t& size) {
+    if (cap_arena_on()) {   // (RX_VK_CAP_ARENA_MB: a buffer inside the arena, its pages mapped already; in 64 KB steps)
+        cap_arena_start();
+        const uint64_t step = 64ull << 10, asize = (need + step - 1) & ~(step - 1);
+        map = nullptr;
+        if (cap_arena_buffer(asize, cap_usage(), buffer, alloc, &map)) {
+            size = asize;
+            cap_note_arena(true);
+            return true;
+        }
+    }
     const uint64_t wanted = cap_buf_size(need);
     auto take_spare = [&](bool any_size) {
         std::lock_guard lk(cap_free_mu);
@@ -2582,12 +2654,17 @@ void memory_capture_buffers_log() {
         std::lock_guard lk(cap_free_mu);
         for (const FreeBuf& f : cap_free) (f.size >= (32ull << 20) ? large : small)++, (f.size >= (32ull << 20) ? large_b : small_b) += f.size;
     }
-    logf("vk: capture buffers (600 presents): %lld made at a capture (%.0f MB; their pages touched there in %.1f ms, the longest "
-         "%.1f), %lld made ahead (%.0f MB), %lld from the spares, %lld let go (%.0f MB); spares %zu under 32 MB (%.0f MB), %zu "
-         "larger (%.0f MB) (RX_VK_CAP_READY %s)",
-         (long long)made, made_b / 1048576.0, touch_us / 1000.0, longest_us / 1000.0, (long long)ahead, ahead_b / 1048576.0,
-         (long long)taken, (long long)gone, gone_b / 1048576.0, small, small_b / 1048576.0, large, large_b / 1048576.0,
-         cap_ready_on() ? "on" : "off");
+    uint64_t arena_b = 0, arena_used = 0;
+    int arena_blocks = 0;
+    cap_arena_usage(&arena_b, &arena_used, &arena_blocks);
+    logf("vk: capture buffers (600 presents): %lld in the arena and %lld back to it (%d blocks, %.0f of %.0f MB in use); %lld made at a "
+         "capture (%.0f MB; their pages touched there in %.1f ms, the longest %.1f), %lld made ahead (%.0f MB), %lld from the "
+         "spares, %lld let go (%.0f MB); spares %zu under 32 MB (%.0f MB), %zu larger (%.0f MB) (RX_VK_CAP_READY %s, "
+         "RX_VK_CAP_ARENA_MB %llu)",
+         (long long)capb_arena_made.exchange(0), (long long)capb_arena_back.exchange(0), arena_blocks, arena_used / 1048576.0,
+         arena_b / 1048576.0, (long long)made, made_b / 1048576.0, touch_us / 1000.0, longest_us / 1000.0, (long long)ahead,
+         ahead_b / 1048576.0, (long long)taken, (long long)gone, gone_b / 1048576.0, small, small_b / 1048576.0, large,
+         large_b / 1048576.0, cap_ready_on() ? "on" : "off", (unsigned long long)(cap_arena_bytes_wanted() >> 20));
 }
 std::unique_ptr<Capture> capture_make();
 void shadow_free(Pool& p);

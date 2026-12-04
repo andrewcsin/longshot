@@ -46,6 +46,10 @@ static bool cap_ready_on() { return false; }
 static void cap_pages_touch(const void*, uint64_t) {}
 static void cap_note_made(bool, uint64_t, double) {}
 static void cap_note_spare_taken() {}
+static bool cap_arena_on() { return false; }   // (RX_VK_CAP_ARENA_MB=0: tests/test_capture_buffers_ready.py runs the arena)
+static void cap_arena_start() {}
+static bool cap_arena_buffer(uint64_t, unsigned, VkBuffer&, VmaAllocation&, void**) { return false; }
+static void cap_note_arena(bool) {}
 static bool create_buffer_cached(uint64_t, unsigned, VkBuffer& b, VmaAllocation& a, void** m, bool) {
     ++driver_allocations;
     if (refuse) return false;
@@ -147,6 +151,9 @@ static bool cap_ready_on() { return false; }   // (RX_VK_CAP_READY off: the spar
 static void cap_pages_touch(const void*, uint64_t) {}
 static void cap_note_made(bool, uint64_t, double) {}
 static void cap_note_let_go(uint64_t) {}
+static bool cap_arena_on() { return false; }
+static bool cap_arena_owns(VmaAllocation) { return false; }
+static void cap_note_arena(bool) {}
 static void* GetCurrentThread() { return nullptr; }
 static void SetThreadDescription(void*, const wchar_t*) {}
 static bool create_buffer_cached(uint64_t, unsigned, VkBuffer& b, VmaAllocation& a, void** m, bool) {

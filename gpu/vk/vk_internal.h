@@ -639,6 +639,12 @@ bool create_aliasing_image(const VkImageCreateInfo& ci, VmaAllocation allocation
 bool create_buffer(uint64_t size, VkBufferUsageFlags usage, bool host_visible, VkBuffer& buffer,
                    VmaAllocation& allocation, void** mapped, bool dedicated = false, uint64_t min_align = 0);
 void destroy_buffer(VkBuffer buffer, VmaAllocation allocation);
+// (longshot, RX_VK_CAP_ARENA_MB) the capture arena: `blocks` blocks of `block` bytes made, kept mapped and touched (stop: the exit);
+// a capture buffer made inside it (false: not ready, or no room); whether an allocation is one of its; its size and what is used
+bool cap_arena_make(uint64_t block, int blocks, VkBufferUsageFlags usage, const std::atomic<bool>* stop, double* touch_ms);
+bool cap_arena_buffer(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buffer, VmaAllocation& allocation, void** mapped);
+bool cap_arena_owns(VmaAllocation allocation);
+void cap_arena_usage(uint64_t* bytes, uint64_t* used, int* blocks);
 /// A buffer in VRAM only (within the driver's budget), or false
 bool create_device_buffer(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buffer, VmaAllocation& allocation, bool dedicated = false);
 // (vk_vma.cpp, RX_VK_MIRROR_SPARSE: a sparse-resident buffer, and its blocks' memory one at a time)

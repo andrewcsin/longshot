@@ -75,6 +75,13 @@ static void cap_note_let_go(uint64_t) { ++let_go; }
 static void cap_note_spare_taken() {}
 static void cap_note_made(bool, uint64_t, double) {}
 static void cap_pages_touch(const void*, uint64_t) {}
+// (longshot) RX_VK_CAP_ARENA_MB=0: no arena, every buffer is the driver's or a spare (tests/test_capture_buffers_ready.py
+// runs the arena, whose buffers go back to it before the spares are asked).
+static bool cap_arena_on() { return false; }
+static void cap_arena_start() {}
+static bool cap_arena_buffer(uint64_t, unsigned, VkBuffer&, VmaAllocation&, void**) { return false; }
+static bool cap_arena_owns(VmaAllocation) { return false; }
+static void cap_note_arena(bool) {}
 static bool env_on(const char*) { return false; }
 struct StartSettings { int capture_min_mb = 0; };   // (the game's settings as the run started: Auto)
 static const StartSettings& settings_start() { static const StartSettings s; return s; }

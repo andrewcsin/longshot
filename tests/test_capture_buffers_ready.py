@@ -10,7 +10,9 @@ driver's allocations, the destroys and the pages touched (no clock; counts only)
   - on: a 40 MB capture with a 256 MB spare there takes it, no allocation; off: a 64 MB buffer is made;
   - on: beside ten large spares, a long non-periodic run of 1-16 MB captures with 24 kept settles: after the warm-up no buffer is
     destroyed (none made again), only a few made while the spares grow to the run's mix; off: they keep being made and
-    destroyed (two places left for the small ones).
+    destroyed (two places left for the small ones);
+  - the arena (RX_VK_CAP_ARENA_MB, a stand-in): a capture's buffer comes from it with no allocation and no touch, goes back to
+    it when retired (not a spare), and with no room there the buffer is made as before and touched where made.
 
 python -I -B tests/test_capture_buffers_ready.py [--cxx c++]
 """
@@ -70,6 +72,21 @@ static void cap_pages_touch(const void*, uint64_t size) { touched_bytes += size;
 static void cap_note_made(bool, uint64_t, double) {}
 static void cap_note_spare_taken() {}
 static void cap_note_let_go(uint64_t) {}
+/* the arena (RX_VK_CAP_ARENA_MB), a stand-in: room for `arena_room` buffers; its allocations are the ones at &arena_stand_in */
+static bool arena;
+static int arena_room, arena_made, arena_back;
+static char arena_stand_in;
+static bool cap_arena_on() { return arena; }
+static void cap_arena_start() {}
+static bool cap_arena_buffer(uint64_t, unsigned, VkBuffer& b, VmaAllocation& a, void** m) {
+    if (arena_room <= 0) return false;
+    --arena_room;
+    b = 900;
+    a = *m = &arena_stand_in;
+    return true;
+}
+static bool cap_arena_owns(VmaAllocation a) { return arena && a == &arena_stand_in; }
+static void cap_note_arena(bool made) { (made ? arena_made : arena_back)++; }
 """
 
 MAIN = r"""
@@ -136,7 +153,19 @@ int main() {
         if (on) assert(destroyed_after == 0 && made_after < 16);
         else assert(destroyed_after > 0 && made_after >= destroyed_after);
     }
-    std::puts("PASS: capture buffers touched where made, a larger spare taken first, the small spares kept (RX_VK_CAP_READY)");
+    /* the arena: a capture's buffer from it, no driver allocation and nothing to touch; back to it when retired, not a spare;
+       with no room, the buffer made as before (and touched where made) */
+    ready = true, arena = true;
+    reset();
+    arena_room = 1, arena_made = arena_back = 0;
+    assert(cap_buf_get(3 * MB + 5, b, a, m, size) && made == 0 && touched_bytes == 0 && b == 900);
+    assert(size == 3 * MB + 64 * 1024 && arena_made == 1);   /* (in 64 KB steps) */
+    cap_buf_free(b, a, m, size);
+    assert(arena_back == 1 && cap_free.empty() && destroyed == 1);   /* (its buffer destroyed, its room back: no spare) */
+    assert(cap_buf_get(8 * MB, b, a, m, size) && made == 1 && size == 8 * MB && touched_bytes == 8 * MB);   /* (no room) */
+    arena = false;
+    std::puts("PASS: capture buffers touched where made, a larger spare taken first, the small spares kept (RX_VK_CAP_READY); "
+              "the arena's buffers made and given back with no allocation (RX_VK_CAP_ARENA_MB)");
     return 0;
 }
 """

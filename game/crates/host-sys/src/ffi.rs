@@ -239,6 +239,10 @@ unsafe extern "C" {
     pub fn rx_renderer_status(out: *mut crate::settings_link::LsRendererStatus) -> c_int;
     /// The game's action, typed (version 74): 1 done, 0 none, -2 refused.
     pub fn rx_renderer_action(action: *const crate::settings_link::LsRendererAction) -> c_int;
+    /// Save my pipeline list's facts, the list written out first: 1 filled.
+    pub fn rx_pipeline_list(out: *mut crate::settings_link::LsPipelineList) -> c_int;
+    /// UTF-8 text put on the system's clipboard by the window's thread.
+    pub fn rx_clipboard_put(utf8: *const c_char, len: usize);
     /// The Output resolution's live preview, the game's op (version 76, `LS_PREVIEW_*`).
     pub fn rx_output_preview(op: c_int, width: u32, height: u32) -> c_int;
     /// The start-up screen as the renderer has it now (version 78): 1 filled.

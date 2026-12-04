@@ -66,8 +66,6 @@ uint64_t hos_reserved_cpus(void);   /* hos_thread.c */
 extern float hos_aspect_ratio;      /* hos_main.c: the guest camera aspect applied at startup, or 0 */
 uint32_t hos_pad_raw(void);         /* nn_hid.c: the gamepads and the controls, for the Insert menu */
 int game_builder_perf_send(const char *path);   /* (game/game.h: the builder's ops, over the game's channel) */
-int game_builder_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);
-int game_builder_open(const char *what);
 int game_builder_bug_report(const char *version, const char *gpu, const char *options, const void *picture, size_t size,
                             char *dir, size_t cap);
 int hos_prompts_face(void);         /* prompts.c */
@@ -635,8 +633,6 @@ static const MkwVkHost vk_host = {
     .game_setting_set = game_setting_set,
     .game_post_passes = game_post_passes,
     .builder_perf_send = game_builder_perf_send,
-    .builder_save_download = game_builder_save_download,
-    .builder_open = game_builder_open,   /* (version 51, longshot: the builder's ops, game/game.h) */
     .game_texture_replacement = game_texture_replacement,
     .game_texture_replacement_image = game_texture_replacement_image,
     .game_texture_replacement_free = game_texture_replacement_free,   /* (version 54, longshot: texture packs, game/game.h) */
@@ -669,7 +665,7 @@ static const MkwVkHost vk_host = {
     .popouts = hos_display_popouts,
     .popout_show = hos_display_popout_show,   /* (version 94, longshot: the pop-out windows, the same files) */
     .game_fog_palette_next = game_fog_palette_next,   /* (version 95: fog palette load notifications, game/game.h) */
-    .output_picture = host_output_picture,   /* (version 97, longshot) */
+    .output_picture = host_output_picture,   /* (version 96, longshot) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */
@@ -905,6 +901,12 @@ int rx_renderer_effects(const char *mod_id, LsEffectStatus *out, int cap) {
 }
 int rx_output_preview(int op, uint32_t width, uint32_t height) {
     return vk && vk->version >= 76 && vk->output_preview ? vk->output_preview(op, width, height) : 0;
+}
+int rx_pipeline_list(LsPipelineList *out) {
+    return vk && vk->pipeline_list ? vk->pipeline_list(out) : 0;
+}
+void rx_clipboard_put(const char *utf8, size_t len) {
+    host_clipboard_put(utf8, len);
 }
 int rx_startup_view(LsStartupView *out) {
     const MkwVkRenderer *const r = (const MkwVkRenderer *)InterlockedCompareExchangePointer(&startup_renderer, NULL, NULL);

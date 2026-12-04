@@ -3212,19 +3212,6 @@ void state_record_compute(uint64_t key) {
 }
 /// (longshot) The player's own state list as it is now, whole records only (state_mu held, so no record is half written): what
 /// the menu's Save my pipeline list zips (settings/pipeline_list.cpp). *present: whether there is one
-std::string state_list_bytes(bool* present) {
-    std::lock_guard lk(state_mu);
-    if (state_file) fflush(state_file);
-    std::string bytes;
-    *present = false;
-    if (FILE* f = fopen(state_list_path("longshot_pipeline_states.bin").c_str(), "rb")) {
-        *present = true;
-        char b[1 << 16];
-        for (size_t n; (n = fread(b, 1, sizeof b, f)) > 0;) bytes.append(b, n);
-        fclose(f);
-    }
-    return bytes;
-}
 /// Every pipeline of the state lists (the player's own and the shipped one): its program translated
 /// when the program cache lacks it, then noted in longshot_pipelines.bin for precompile_run to build. RX_VK_NO_STATE_LIST=1: off
 void state_list_prepare(void (*progress)(size_t done, size_t total), bool open_seed = false) {
@@ -6419,7 +6406,11 @@ void pack_template_data(const DescWriter& wr, uint8_t* dst) {
 }
 } // namespace
 bool desc_span_fast_on() { return desc_span_fast_mode; }
-std::string state_list_snapshot(bool* present) { return state_list_bytes(present); }   // (vk_draw.h: the menu's)
+std::string state_list_flush() {   // (vk_draw.h: Save my pipeline list's)
+    std::lock_guard lk(state_mu);
+    if (state_file) fflush(state_file);
+    return state_list_path("longshot_pipeline_states.bin");
+}
 bool uniform_snapshot_on() {   // (vk_internal.h: ub_snapshot_wanted's answer for vk_memory.cpp's guard)
     static const bool on = ub_snapshot_wanted();
     return on;

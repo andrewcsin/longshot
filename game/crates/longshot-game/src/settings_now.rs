@@ -1065,6 +1065,7 @@ pub fn open() -> Arc<DocOptions> {
         doc.publish_host();
         // (the devices the settings name, and their buttons, are the game's: before the renderer is asked anything)
         api::services::devices::install();
+        api::services::devices::set_share(crate::pipeline_share::press, crate::pipeline_share::state);
         api::settings::on_native_switched(switched);
         if doc.dirty.load(Ordering::Acquire) {
             doc.flush();
@@ -1167,7 +1168,7 @@ static AT_START: OnceLock<LsSettings> = OnceLock::new();
 static AT_START_LISTED: OnceLock<LsSettings> = OnceLock::new();
 
 /// The settings as this run started with them, `None` before the file was read.
-fn at_start() -> Option<&'static LsSettings> {
+pub(crate) fn at_start() -> Option<&'static LsSettings> {
     AT_START_LISTED.get().or_else(|| AT_START.get())
 }
 

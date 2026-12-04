@@ -307,6 +307,10 @@ const LsSettings *game_settings(void);
 int rx_renderer_status(LsRendererStatus *out);
 /* The game's action, typed (version 74): 1 done, 0 none, -2 refused. */
 int rx_renderer_action(const LsRendererAction *action);
+/* Save my pipeline list's facts, the list written out first: 1 filled. */
+int rx_pipeline_list(LsPipelineList *out);
+/* UTF-8 text put on the system's clipboard by the window's thread. */
+void rx_clipboard_put(const char *utf8, size_t len);
 /* The Output resolution's live preview, the game's op (version 76, `LS_PREVIEW_*`). */
 int rx_output_preview(int op, uint32_t width, uint32_t height);
 /* The start-up screen as the renderer has it now (version 78): 1 filled. */

@@ -692,15 +692,6 @@ int game_builder_said(const char *key, char *out, size_t cap);
 // 0 (why on stderr, by [`start`]'s log). The host refuses the start on 0.
 int game_builder_started(void);
 
-// The builder's `open` (a link under Longshot's pages, or a log or bug report's file or folder; the builder's rule,
-// build_driver::game_ops): 1 opened, 0 not (refused, busy or failed), -1 when the game has no channel to a builder.
-// The renderer's `MkwVkHost` (host/rx_backend.c) and the host's callers, any thread but a frame's (it waits for the answer).
-//
-// # Safety
-//
-// `what` is null or a NUL-terminated string.
-int game_builder_open(const char *what);
-
 // The builder's `message_box` (build_driver::channel: the game's warning shown by the builder, the sandboxed game
 // running no program for it): 1 shown, 0 not (refused, or none could be shown), -1 when the game has no channel to a
 // builder (the host shows it itself, host/posix/win32_posix.c MessageBoxA). Any thread but a frame's: it waits until
@@ -736,24 +727,6 @@ int game_builder_trust(const char *id, const char *key, const char *value);
 //
 // `path` is null or a NUL-terminated string.
 int game_builder_perf_send(const char *path);
-
-// The builder's `save_download` (build_driver::game_ops): `size` bytes at `data` saved as `name` (a name of Longshot's,
-// `longshot-<...>.zip`) in the player's Downloads folder, the folder opened when `show`. The bytes go as a file of the
-// game's own, never a path: Linux a memory file beside the request; Windows a temporary file the builder duplicates
-// the handle of. 1 saved (`where`: 0 Downloads, 1 the home folder; `dir`, `cap` bytes, the folder), 0 not, -1 no
-// channel to a builder. The renderer's `MkwVkHost`, any thread but a frame's.
-//
-// # Safety
-//
-// `name` is null or a NUL-terminated string; `data` points at `size` readable bytes (or `size` is 0); `dir` is null
-// or points at `cap` writable bytes; `where_` is null or points at a writable c_int.
-int game_builder_save_download(const char *name,
-                               const void *data,
-                               size_t size,
-                               int show,
-                               char *dir,
-                               size_t cap,
-                               int *where_);
 
 // The builder's `bug_report` (build_driver::game_ops, build_driver::bug_report): the Insert menu's Bug report written by
 // the builder from what only the game knows (`version`, `gpu`, `options`: NUL-terminated texts) and the picture

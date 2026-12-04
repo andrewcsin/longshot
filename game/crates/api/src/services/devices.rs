@@ -234,6 +234,10 @@ impl Devices {
                 host::nfc_scan(true);
             }
             "test_vibration" => host::rumble_test(),
+            "save_pipeline_list" => match SHARE.get() {
+                Some(share) => (share.press)(),
+                None => return false,
+            },
             // (the Play recording page's empty state: Record one)
             "no_recordings" => {
                 let recording = host_sys::movies::status().mode == host_sys::movies::RECORDING;
@@ -386,6 +390,9 @@ fn capabilities_part(c: &mut LsCapabilities) {
 
 fn status_part(s: &mut LsRendererStatus) {
     with(|d| d.status(s));
+    if let Some(share) = SHARE.get() {
+        s.pipeline_list = (share.state)();
+    }
     menu_input::with(|m| {
         s.menu_open = u8::from(m.is_open());
         s.close_asked = u8::from(m.close_asked());
@@ -424,6 +431,20 @@ fn action_part(a: &Action<'_>) -> Option<i32> {
         }
         _ => None,
     }
+}
+
+/// Save my pipeline list's own (longshot-game `pipeline_share.rs`, which has the builder's channel): its press, and
+/// the row's state (`LsRendererStatus.pipeline_list`).
+struct Share {
+    press: fn(),
+    state: fn() -> u8,
+}
+
+static SHARE: std::sync::OnceLock<Share> = std::sync::OnceLock::new();
+
+/// [`Share`], set once at the start.
+pub fn set_share(press: fn(), state: fn() -> u8) {
+    let _ = SHARE.set(Share { press, state });
 }
 
 /// The devices made the game's part of the renderer's link: once, at the start.

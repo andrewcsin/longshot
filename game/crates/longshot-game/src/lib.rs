@@ -51,6 +51,7 @@ pub mod options;
 pub mod options_store;
 pub mod pad_routes;
 pub mod perf;
+mod pipeline_share;
 pub mod post;
 pub mod programs;
 pub mod prompts;

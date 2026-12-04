@@ -660,6 +660,70 @@ pub fn fake_startup(v: Option<LsStartupView>) {
     *fake::lock(&fake::STARTUP) = v;
 }
 
+/// `LsPipelineList` (`game/settings_caps.h`): Save my pipeline list's facts, as the renderer gives them.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct LsPipelineList {
+    /// `sizeof(LsPipelineList)`.
+    pub size: u32,
+    /// [`CAPS_LAYOUT`].
+    pub layout: u32,
+    /// `longshot_pipeline_states.bin`, written out.
+    pub path: [u8; 1024],
+    /// The renderer's version.
+    pub version: [u8; 64],
+    /// The GPU and its driver.
+    pub device: [u8; 320],
+    /// The upscaler that runs.
+    pub upscaler: i32,
+    /// The Render resolution's value.
+    pub resolution: i32,
+    /// The 3D's size at it, 0 x 0 dynamic.
+    pub render: [u32; 2],
+    /// The picture's size.
+    pub output: [u32; 2],
+    /// 0 off, 1 Auto, else Fixed.
+    pub framegen: i32,
+    /// 0 off, 1 Expanded, 2 Native.
+    pub hdr: i32,
+}
+
+impl Default for LsPipelineList {
+    fn default() -> Self {
+        // SAFETY: integers and byte arrays: all zeros is a value of each.
+        unsafe { std::mem::zeroed() }
+    }
+}
+
+/// Save my pipeline list's facts, the list written out first; `None` with no renderer that gives them.
+#[must_use]
+pub fn pipeline_list() -> Option<LsPipelineList> {
+    #[cfg(not(feature = "fake"))]
+    {
+        let mut out = LsPipelineList::default();
+        // SAFETY: out is a whole LsPipelineList the renderer fills.
+        let ok = unsafe { crate::ffi::rx_pipeline_list(&raw mut out) } == 1;
+        (ok && out.layout == CAPS_LAYOUT).then_some(out)
+    }
+    #[cfg(feature = "fake")]
+    {
+        None
+    }
+}
+
+/// `text` put on the system's clipboard by the window's thread.
+pub fn clipboard_put(text: &str) {
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: len bytes that live for the call; the host copies them.
+        unsafe { crate::ffi::rx_clipboard_put(text.as_ptr().cast(), text.len()) }
+    }
+    #[cfg(feature = "fake")]
+    {
+        let _ = text;
+    }
+}
+
 /// `LS_STATS_*` (`game/settings_caps.h`): how much [`frame_stats`] measures, each level holding the ones before it.
 pub const STATS_FPS: i32 = 1;
 /// And the frame time.

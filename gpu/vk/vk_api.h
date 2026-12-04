@@ -30,7 +30,7 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
 #ifdef __cplusplus
 #endif
 
-#define MKWVK_API_VERSION 98   /* (98: the Insert menu's state and input are the game's (longshot-game menu_input.rs): ui_begin last on MkwVkHost, no mod_keys, mods_state or keyboard_counts, no control_state on MkwVkRenderer) (97: the Output resolution's sizes are the game's (api services/output.rs): no monitor_count or monitor_info on MkwVkHost, output_picture last) (96: the devices are the game's (api services/devices.rs): no mic_count, mic_name, mic_select, mic_test, audio_output_*, monitor_select, rumble_test, nfc_* or input_* on MkwVkHost, no MkwVkInputStatus) (95, game_fog_palette_next last on MkwVkHost: fog palette load notifications) (94, popouts_able, popouts and popout_show last on MkwVkHost: a mod window popped out into a system window of its own, drawn by the renderer, shown by the host) (93, game_texture_replacements_generation last on MkwVkHost, an id on GameTextureReplacement and game_texture_replacement_image takes it: texture packs change while the game runs) (92, nvn_skip_tail_wait last on MkwVkRenderer: the frame limiter's wait up to the frame before's upscale, Skip Upscaler Wait) (91, no bind on MkwVkHost: the game owns the controls' bindings) (90, game_reshade_presets, _release and _generation last on MkwVkHost: the ReShade presets installed, every mod's) (89, game_settings and game_settings_at_start last on MkwVkHost: the settings before mkwvk_init reads any) (88, cursor last on MkwVkHost: UI's cursor shapes, the system cursor over what is under the pointer) (87, frame_samples last on MkwVkRenderer: longshot/stats history's raw frames, on the host's clock) (86, shot_full last on MkwVkRenderer: a mod's gfx.screenshot at the picture's own size) (85, builder_bug_report last on MkwVkHost: the Bug report is the builder's) (84, #2434: main_thread_times' [3], the acquire phase's CPU time) (83, #2434 area 2: no game_options_load, _key, _value or _has: the renderer reads the settings from the snapshots settings_apply hands it, valid for the run, and writes none back; game_language last on MkwVkHost: the language the game plays in, as the host chose it) (82: the old menu's members gone from MkwVkHost: tex_layout, guest_alloc, gyro_status, nfc_dir, reset_binding, rebind_control, binding_is_default, game_settings_generation, game_setting_text, game_setting_hint) (81, #2434: main's keyboard_counts (#152) and turf_actor_position (#2772) last on MkwVkHost, turf_stats last on MkwVkRenderer) (80, #2434: builder_perf_send, builder_save_download, builder_open, once broker_*: the names alone) (79, #2434: frame_stats, last: the FPS counter is the system mod fps-counter, on longshot/stats) (78, #2434: startup_view: the game side draws the start-up screen) (77, #2434: no setting, setting_set or renderer_setting_*: the game's settings own every row) (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define MKWVK_API_VERSION 96   /* (96: the renderer knows no menu: the Insert menu, its devices, the Output resolution's sizes and Save my pipeline list are the game's: ui_begin and output_picture last on MkwVkHost, pipeline_list last on MkwVkRenderer; no mic_*, audio_output_*, monitor_*, nfc_*, input_*, rumble_test, mod_keys, mods_state, keyboard_counts, builder_save_download or builder_open on MkwVkHost, no MkwVkInputStatus, no control_state on MkwVkRenderer) (95, game_fog_palette_next last on MkwVkHost: fog palette load notifications) (94, popouts_able, popouts and popout_show last on MkwVkHost: a mod window popped out into a system window of its own, drawn by the renderer, shown by the host) (93, game_texture_replacements_generation last on MkwVkHost, an id on GameTextureReplacement and game_texture_replacement_image takes it: texture packs change while the game runs) (92, nvn_skip_tail_wait last on MkwVkRenderer: the frame limiter's wait up to the frame before's upscale, Skip Upscaler Wait) (91, no bind on MkwVkHost: the game owns the controls' bindings) (90, game_reshade_presets, _release and _generation last on MkwVkHost: the ReShade presets installed, every mod's) (89, game_settings and game_settings_at_start last on MkwVkHost: the settings before mkwvk_init reads any) (88, cursor last on MkwVkHost: UI's cursor shapes, the system cursor over what is under the pointer) (87, frame_samples last on MkwVkRenderer: longshot/stats history's raw frames, on the host's clock) (86, shot_full last on MkwVkRenderer: a mod's gfx.screenshot at the picture's own size) (85, builder_bug_report last on MkwVkHost: the Bug report is the builder's) (84, #2434: main_thread_times' [3], the acquire phase's CPU time) (83, #2434 area 2: no game_options_load, _key, _value or _has: the renderer reads the settings from the snapshots settings_apply hands it, valid for the run, and writes none back; game_language last on MkwVkHost: the language the game plays in, as the host chose it) (82: the old menu's members gone from MkwVkHost: tex_layout, guest_alloc, gyro_status, nfc_dir, reset_binding, rebind_control, binding_is_default, game_settings_generation, game_setting_text, game_setting_hint) (81, #2434: main's keyboard_counts (#152) and turf_actor_position (#2772) last on MkwVkHost, turf_stats last on MkwVkRenderer) (80, #2434: builder_perf_send, builder_save_download, builder_open, once broker_*: the names alone) (79, #2434: frame_stats, last: the FPS counter is the system mod fps-counter, on longshot/stats) (78, #2434: startup_view: the game side draws the start-up screen) (77, #2434: no setting, setting_set or renderer_setting_*: the game's settings own every row) (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
                                   after the mods_* and cheat_* members; 53: GameSettingRow's default_value; 54: texture packs,
@@ -321,18 +321,12 @@ typedef struct MkwVkHost {
     int (*game_setting_get)(const char *key);
     void (*game_setting_set)(const char *key, int value);
     const GamePassList *(*game_post_passes)(void);
-    /* (version 51, longshot; named builder_* since 80) what the renderer asks the builder for, every run being confined: the builder's ops
-       over the game's channel (builder_perf_send, builder_open: build_driver::game_ops) (game/game.h game_builder_*;
-       docs/dev/reference/sandbox.md#what-the-builder-does-for-the-game), each -1 when none serves the game (the renderer then
-       does it itself, as before). builder_perf_send: a performance
-       summary's file (path, UTF-8) posted to longshot_version.txt's perf_reports= address: the HTTP status, 0 no answer.
-       builder_save_download: size bytes at data saved as name (longshot-<...>.zip) in the player's Downloads folder, else the
-       home folder (*where 1), the folder opened when show: 1 saved, the folder in dir (cap bytes), 0 refused or failed.
-       builder_open: a https link under Longshot's pages opened in the browser: 1 opened, 0 not. Any thread but a frame's: each
-       waits for the answer (a summary's send up to 45 s) */
+    /* (version 51, longshot; named builder_* since 80) what the renderer asks the builder for, every run being confined
+       (game/game.h game_builder_*; docs/dev/reference/sandbox.md#what-the-builder-does-for-the-game): a performance
+       summary's file (path, UTF-8) posted to longshot_version.txt's perf_reports= address: the HTTP status, 0 no answer,
+       -1 when no builder serves the game (the renderer then does it itself). Any thread but a frame's: it waits for the
+       answer (up to 45 s) */
     int (*builder_perf_send)(const char *path);
-    int (*builder_save_download)(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);
-    int (*builder_open)(const char *what);
     /* (version 54, longshot) texture packs (game/game.h's game_texture_replacement*; gpu/vk/texture_pack.h has the renderer's
        rules, docs/dev/reference/architecture.md#texture-packs-replace-at-upload the why): replacement i of the packs that are
        on, 1 with it in *out, 0 past the last (0 for i = 0: no pack, and the renderer adds nothing for them). The pack's
@@ -433,10 +427,10 @@ typedef struct MkwVkHost {
     void (*popout_show)(uint64_t key, const void *bgra, uint32_t w, uint32_t h, uint32_t stride);
     /* (version 95) Take a fog palette load address, 0 when empty, UINT64_MAX when the queue overflowed. */
     uint64_t (*game_fog_palette_next)(void);
-    /* (version 97, longshot) the picture the run started with, its size (host/hos_main.c: the Output resolution, widened
+    /* (version 96, longshot) the picture the run started with, its size (host/hos_main.c: the Output resolution, widened
        to the shape it takes): the 3D's sizes are shares of it. Any thread */
     void (*output_picture)(uint32_t *width, uint32_t *height);
-    /* (version 98, longshot) a present's start, before the renderer takes the UI's keys (game/game.h game_ui_begin):
+    /* (version 96, longshot) a present's start, before the renderer takes the UI's keys (game/game.h game_ui_begin):
        `flags` MKW_UI_BEGIN_*; MKW_UI_SHELL_*, and in `reserved` (eight words, a bit a virtual-key code) the keys that
        are the game's this present: not the UI's to take or drop. The thread that presents */
     uint32_t (*ui_begin)(uint32_t flags, uint32_t *reserved);
@@ -562,6 +556,9 @@ typedef struct MkwVkRenderer {
        poll, timeout_ns 0): 0; not for this frame, or out of time: -1, the caller waits as before. The game's frame limiter's wait
        (frame.limiterWait, host/nvn_native.c) */
     int (*nvn_skip_tail_wait)(uint64_t fence, uint64_t timeout_ns);
+    /* (version 96) Save my pipeline list's facts, the list written out first (game/settings_caps.h LsPipelineList): 1
+       filled. Any thread */
+    int (*pipeline_list)(LsPipelineList *out);
 } MkwVkRenderer;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then draws nothing) */

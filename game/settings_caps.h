@@ -262,6 +262,22 @@ typedef struct LsEffectStatus {
     char why[LS_FX_WHY_BYTES];   /* why it is stopped or not drawn, "" none (English, cut to fit) */
 } LsEffectStatus;
 
+/* Save my pipeline list (MkwVkRenderer.pipeline_list): the renderer writes its list out and says what it alone knows;
+   the game makes and saves the zip (longshot-game pipeline_share.rs). Texts UTF-8, NUL-ended */
+typedef struct LsPipelineList {
+    uint32_t size;          /* sizeof(LsPipelineList) */
+    uint32_t layout;        /* LS_CAPS_LAYOUT */
+    char path[1024];        /* longshot_pipeline_states.bin, written out; it may not be there yet */
+    char version[64];       /* the renderer's version */
+    char device[320];       /* "<GPU>, driver <driver>" */
+    int32_t upscaler;       /* the upscaler that runs (gpu/vk/upscaler_rows.h) */
+    int32_t resolution;     /* the Render resolution's value */
+    uint32_t render[2];     /* the 3D's size at it, 0 x 0 dynamic */
+    uint32_t output[2];     /* the picture's size */
+    int32_t framegen;       /* 0 off, 1 Auto, else Fixed */
+    int32_t hdr;            /* 0 off, 1 Expanded, 2 Native */
+} LsPipelineList;
+
 /* (#2434) The start-up screen as the renderer has it now (MkwVkRenderer.startup_view, version 78): the game side draws it
    (longshot-game screens/startup.rs, on UI). Its texts are in the menu's language already, UTF-8, NUL-ended */
 typedef struct LsStartupView {

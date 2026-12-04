@@ -29,7 +29,6 @@ void note_present_sizes(uint32_t picture_w, uint32_t picture_h, uint32_t window_
 void probe_upscalers_first() { (void)upscalers_available(), (void)dlss_why(); }
 
 bool intel_compiler_row();
-int pipeline_list_state();
 void caps_reshade(LsCapabilities* out);    // (settings/reshade.cpp: #2434)
 void caps_upscaler(LsCapabilities* out);   // (settings/upscaler.cpp: why DLSS, FSR and XeSS are not offered)
 
@@ -120,9 +119,8 @@ int fill_renderer_status(LsRendererStatus* out) {
     out->memory_tier = (uint8_t)std::clamp(memory_tier_now(), 0, 5);
     out->render_thread = (uint8_t)((render_thread_wanted() ? 1 : 0) | (recorder_thread_wanted() ? 2 : 0));
     // (hdr_native, the rest: vk_replay.cpp renderer_status)
-    // (menu_open, close_asked, preview_seconds and question are the game's own: api services)
+    // (menu_open, close_asked, preview_seconds, question and pipeline_list are the game's own: api services)
     snprintf(out->menu_lang, sizeof out->menu_lang, "%s", i18n::lang_code());
-    out->pipeline_list = (uint8_t)pipeline_list_state();
     {   // (the rows' lines the game words: Frame generation's and its maker's, HDR's)
         unsigned most = 0;
         out->fg_maker = (uint8_t)framegen_maker();

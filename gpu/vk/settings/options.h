@@ -149,6 +149,7 @@ void startup_screen(const StartupView* view);
 int fill_startup_view(LsStartupView* out);
 /// (MkwVkRenderer.frame_stats, version 79) The frame statistics a mod reads (longshot/stats); detail what it needs measured
 int fill_frame_stats(LsFrameStats* out, int detail);
+int fill_pipeline_list(LsPipelineList* out);   // (settings/pipeline_list.cpp)
 /// (MkwVkRenderer.frame_samples, version 87) The frames presented after since_ns (the host's clock), oldest first, the last
 /// 4 s at most, on the host's clock: their count, out filled up to cap (the newest)
 int fill_frame_samples(LsStatsColumn* out, int cap, int64_t since_ns);

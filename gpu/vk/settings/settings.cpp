@@ -40,10 +40,6 @@ std::string gpu_saved_card;           // (the GPU device row's card as the optio
 
 std::atomic<bool> settings_inited{false};   // (settings_init ran: a snapshot is applied to the options from then on)
 /// A row's line in longshot_options.ini (and its key over the control bridge, option_get and option_set). (longshot, #1633)
-// ---- (longshot) Save my pipeline list (the Debug tab, under Developer): longshot_pipeline_states.bin and the "Submit your pipelines" issue's
-// template, filled in from this run, zipped into the Downloads folder (pipeline_share.h; the builders do the same with
-// longshot-builder share). Then the report on the clipboard, the folder shown and the issue opened in the browser, where the platform
-// has them; never with HOS_HEADLESS (no screen to show them on). Nothing is uploaded: the player attaches the zip ----
 // (longshot) the rows' values and the options file, kept apart between renderer_tick (the present's thread), renderer_option_set
 // (the game's) and the control bridge's menu_setting and menu_setting_set (its own thread). Recursive: a setter reached from
 // inside renderer_tick's frame on the same thread does not lock itself out

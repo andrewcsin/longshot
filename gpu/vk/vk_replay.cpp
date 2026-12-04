@@ -9918,6 +9918,7 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.renderer_action = take_renderer_action;   // (version 74: the game's actions typed, #2434)
     t.renderer_effects = fill_renderer_effects;
     t.startup_view = fill_startup_view;   // (version 78: the game side draws the start-up screen)
+    t.pipeline_list = fill_pipeline_list;   // (version 96: Save my pipeline list is the game's)
     t.frame_stats = fill_frame_stats;     // (version 79: the FPS counter is a mod's, longshot/stats)
     t.output_preview = [](int op, uint32_t w, uint32_t h) -> int {   // (version 76: the game drives the preview, #2434)
         switch (op) {

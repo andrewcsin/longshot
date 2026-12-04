@@ -155,7 +155,7 @@ fn the_buttons_drive_the_host_and_others_are_left_to_the_renderer() {
         assert!(d.press(key), "{key}");
     }
     assert_eq!(asked(), ["tap 1", "tap -1", "scan", "rumble", "restart", "quit"]);
-    for key in ["save_pipeline_list", "bug_report", "reshade_rescan"] {
+    for key in ["bug_report", "reshade_rescan"] {
         assert!(!d.press(key), "{key}");
     }
 }

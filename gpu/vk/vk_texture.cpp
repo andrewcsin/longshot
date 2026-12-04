@@ -10,6 +10,7 @@
 // MUTABLE_FORMAT, so that a texture rendered as RGBA8 and sampled as RGBA8_SRGB, or written as R32UI and read as
 // RGBA8, is one image. A class is the bytes per block for uncompressed colour, the format family for BC and ASTC,
 // the format itself for depth / stencil.
+#include "record_bounds.h"   // (a texture's layout built from its description, never the host's: tex_layout_of)
 #include <algorithm>
 #define WIN32_LEAN_AND_MEAN
 #ifndef NOMINMAX
@@ -3956,12 +3957,22 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
     PROF_EXACT();   // (texture_get's slow path: PROF_TEXGET samples the rest)
     const StepTimer step_timed(0);
     if (step_enabled()) step_ns[7].fetch_add(1, std::memory_order_relaxed);
+    // (the plan's section 9, row 6: the description read once, the layout built here from it, never the host's t->L)
+    const nvn_texdesc desc = t->d;
+    nvn_texlayout layout;
+    if (!tex_layout_of(desc, layout)) {
+        static std::atomic<int> said{0};
+        if (said.fetch_add(1, std::memory_order_relaxed) < 8)
+            logf("vk: a texture %ux%ux%u, %u levels, %d samples, NVN %#x refused: past NVN's limits or 4 GB", desc.width,
+                 desc.height, desc.depth, desc.levels, desc.samples, desc.format);
+        return nullptr;
+    }
     auto tex = output_probe ? probe_texture_metadata() : std::make_unique<Texture>();
     if (!tex) return nullptr;
     Texture& x = *tex;
-    x.gpu = t->gpu, x.d = t->d, x.L = t->L, x.nvn_format = t->d.format;
+    x.gpu = t->gpu, x.d = desc, x.L = layout, x.nvn_format = desc.format;
     x.guest = host->gpu_guest(t->gpu);
-    x.guest_size = t->L.size;
+    x.guest_size = layout.size;
     x.astc = astc, x.block_w = bw, x.block_h = bh, x.bpb = bpb;
     int from = 0;
     vf = widened(vf, &from);
@@ -8246,7 +8257,9 @@ void texture_released(const nvn_tex* t) {
         // The sorted replay release follows the last native submissions and present copy for this exclusive storage.
         // Drop every cached view of the allocation before reusing its guest address; recorded descriptors can retain a serial.
         const uint64_t fence = vk_retirement_value();
-        const uint64_t end = t->gpu + t->L.size;
+        nvn_texlayout L;
+        tex_layout_of(t->d, L);   // (section 9, row 6: not the host's t->L; none when the description is not sane)
+        const uint64_t end = t->gpu + L.size;
         const int mode = tex_btree_fast_cur_mode();
         sync_gpu_owned_mode(mode);
         if (mode != 1) {
@@ -8331,15 +8344,18 @@ void texture_read_texels(const nvn_tex* t, unsigned level, unsigned layer0, cons
             return std::pair<uint64_t, uint64_t>{a, b};
         }();
         static int logged;
-        if (range.second && t->gpu < range.second && t->gpu + std::max<uint64_t>(t->L.size, 1) > range.first && logged++ < 400)
+        if (range.second && t->gpu < range.second && t->gpu + 1 > range.first && logged++ < 400)   // (its start in the range)
             logf("vk: watch range %s %#llx %ux%u NVN %#x level %u layer %u region (%d,%d %dx%d) mapped %s", write ? "WriteTexels" : "ReadTexels",
                  (unsigned long long)t->gpu, t->d.width, t->d.height, t->d.format, level, layer0, r->xoffset, r->yoffset,
                  r->width, r->height, host->gpu_guest(t->gpu + nvn_tex_level_offset(&t->d, level)) ? "(level start yes)" : "(level start no)");
     }
+    // (the description copied once and its layout built here: section 9, row 6; a level past the texture's is none)
+    const nvn_texdesc d = t->d;
+    nvn_texlayout L;
+    if (!tex_layout_of(d, L) || level >= std::max(1u, d.levels)) return;
     int bw = 1, bh = 1;
-    const int bpb = nvn_block_size(t->d.format, &bw, &bh);
+    const int bpb = nvn_block_size(d.format, &bw, &bh);
     if (bpb <= 0) return;
-    const nvn_texdesc& d = t->d;
     const uint32_t lw = (std::max(1u, d.width >> level) + bw - 1) / bw;
     const uint32_t lh = d.target == NVN_TEXTURE_TARGET_1D || d.target == NVN_TEXTURE_TARGET_1D_ARRAY
                             ? 1 : (std::max(1u, d.height >> level) + bh - 1) / bh;
@@ -8358,7 +8374,7 @@ void texture_read_texels(const nvn_tex* t, unsigned level, unsigned layer0, cons
     const uint64_t block = 512ull << (th + td);
     for (uint32_t k = 0; k < dd; k++) {
         const uint32_t z = vol ? z0 + k : 0;
-        const uint64_t layer_base = base + (vol ? 0 : (uint64_t)(layer0 + z0 + k) * t->L.layer_size);
+        const uint64_t layer_base = base + (vol ? 0 : (uint64_t)(layer0 + z0 + k) * L.layer_size);
         for (uint32_t y = 0; y < h && y0 + y < lh; y++) {
             uint8_t* line = data + k * image + y * pitch;
             const uint32_t yy = y0 + y;
@@ -8384,9 +8400,9 @@ void texture_read_texels(const nvn_tex* t, unsigned level, unsigned layer0, cons
         }
     }
     if (write) {
-        guest_cpu_wrote(t->gpu, t->L.size);   // (the write-back diff's shadows: one report for the 16-byte runs above)
+        guest_cpu_wrote(t->gpu, L.size);   // (the write-back diff's shadows: one report for the 16-byte runs above)
         const uint64_t guest = host->gpu_guest(t->gpu);
-        if (guest) memory_stamp(guest, t->L.size);
+        if (guest) memory_stamp(guest, L.size);
         auto [a, b] = by_gpu.equal_range(t->gpu);
         for (auto it = a; it != b; ++it) it->second->gpu_written = false, it->second->checked_epoch = 0;
     }

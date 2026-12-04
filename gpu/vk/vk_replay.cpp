@@ -42,6 +42,7 @@
 #endif
 #include "vk_antilag.h"
 #include "vk_draw.h"
+#include "record_bounds.h"   // (a texture's layout from its description; a draw's arguments bounded)
 #include "stream_check.h"   // (the op stream's own checks: a recording is walked only once they pass)
 #include "mesh_conv.h"   // (RX_VK_MESH_CONV=2: the indirect mesh draws after a barrier of the game's, scanned there)
 #include "vk_dump.h"
@@ -3732,12 +3733,12 @@ std::mutex tex_pages_mu;
 std::mutex tex_live_mu;
 std::map<uint64_t, std::pair<uint64_t, int>> tex_live;   // (storage start -> its largest size, how many live textures start there)
 uint64_t tex_live_max = 0;
-void tex_live_add(const nvn_tex* t, int d) {
+void tex_live_add(const nvn_tex* t, uint64_t size, int d) {
     std::lock_guard lk(tex_live_mu);
     if (d > 0) {
         auto& e = tex_live[t->gpu];
-        e.first = std::max<uint64_t>(e.first, t->L.size), e.second++;
-        tex_live_max = std::max<uint64_t>(tex_live_max, t->L.size);
+        e.first = std::max<uint64_t>(e.first, size), e.second++;
+        tex_live_max = std::max<uint64_t>(tex_live_max, size);
     } else if (auto it = tex_live.find(t->gpu); it != tex_live.end() && --it->second.second <= 0) {
         tex_live.erase(it);
     }
@@ -3749,9 +3750,12 @@ bool tex_live_any(uint64_t gpu, uint64_t size) {
     return false;
 }
 void tex_pages_add(const nvn_tex* t, int d) {
-    if (!t || !t->gpu || t->gpu >= (1ull << 39) || !t->L.size) return;   // (the guest window: virtual pools are not read)
-    if (async_on()) tex_live_add(t, d);   // (the render thread's: invalidate)
-    const uint64_t p0 = t->gpu >> 12, p1 = std::min((t->gpu + t->L.size - 1) >> 12, uint64_t((1ull << 39 >> 12) - 1));
+    if (!t || !t->gpu || t->gpu >= (1ull << 39)) return;   // (the guest window: virtual pools are not read)
+    // (its size from its description, not the host's t->L: section 9, row 6; a texture past NVN's limits counts none)
+    nvn_texlayout L;
+    if (!tex_layout_of(t->d, L) || !L.size) return;
+    if (async_on()) tex_live_add(t, L.size, d);   // (the render thread's: invalidate)
+    const uint64_t p0 = t->gpu >> 12, p1 = std::min((t->gpu + L.size - 1) >> 12, uint64_t((1ull << 39 >> 12) - 1));
     for (uint64_t p = p0; p <= p1; p++) {
         auto& c = tex_pages[p / kTexPageChunk];
         if (!c) {

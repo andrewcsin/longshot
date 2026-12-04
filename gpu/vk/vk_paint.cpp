@@ -836,6 +836,13 @@ struct Colours {
         if (hdr) return hdr10_of(c, white);
         return c;
     }
+    /// A tint multiplying an already HDR10-encoded colour texture, relative to paper white
+    Col image_tint(Col c) {
+        c = (*this)(c);
+        const Col white_code = hdr10_of(~kAlphaMask, white) & 255;
+        auto factor = [&](Col v) { return std::min((v * 255 + white_code / 2) / white_code, Col(255)); };
+        return (c & kAlphaMask) | factor(c & 255) | factor(c >> 8 & 255) << 8 | factor(c >> 16 & 255) << 16;
+    }
     /// paint_gradient.frag's push constants for g on an image of format: its colours corrected, and what the shader makes of
     /// them (an sRGB view's linear light, HDR10 at the paper white) with the image's step to dither by
     std::array<float, 12> gradient(const Gradient& g, VkFormat format) const {
@@ -1095,10 +1102,9 @@ void draw(VkCommandBuffer cmd, const List& list, uint32_t w, uint32_t h, VkForma
         const bool hdr_image = colours.hdr && c.tex && c.tex->format == Format::kRgba8;
         for (int v = c.VtxOffset; v < end; v++) {
             vout[v] = list.VtxBuffer[v];
-            // HDR colour textures already carry paper white. Keep a white tint multiplicatively neutral, including
-            // on faded images and their antialiased edges. Coverage textures still get their RGB from the vertex.
-            if (!hdr_image || (vout[v].col & ~kAlphaMask) != ~kAlphaMask)
-                vout[v].col = colours(vout[v].col);
+            // HDR colour textures already carry paper white; their tints are factors. Coverage textures still get
+            // their RGB from the vertex.
+            vout[v].col = hdr_image ? colours.image_tint(vout[v].col) : colours(vout[v].col);
         }
     }
     memcpy((char*)r.map + vbytes, list.IdxBuffer.v.data(), ibytes);

@@ -35,10 +35,12 @@ static bool check(bool hdr, bool srgb, float white) {
     };
     const Col neutral = rgba(255, 255, 255);
     const Col faded = rgba(255, 255, 255, 96);
+    const Col near_white = rgba(254, 255, 255, 192);
     const Col tinted = rgba(242, 227, 198, 128);
     quad(nullptr, neutral);
     quad(&image, neutral);
     quad(&image, faded); // shares the command with the first image
+    quad(&image, near_white);
     quad(&mask, neutral);
     quad(&image, tinted);
     quad(nullptr, faded);
@@ -51,12 +53,21 @@ static bool check(bool hdr, bool srgb, float white) {
     void* mapped = vertices.data();
     /* STAGE */
 
+    auto hdr_factor = [&](Col tint) {
+        const Col converted = hdr10_of(tint, white);
+        const unsigned paper = hdr10_of(neutral, white) & 255;
+        auto channel = [&](unsigned shift) { return (((converted >> shift & 255) * 255 + paper / 2) / paper) << shift; };
+        return (tint & kAlphaMask) | channel(0) | channel(8) | channel(16);
+    };
     const Col expected[] = {
         hdr ? hdr10_of(neutral, white) : neutral, neutral, faded,
+        hdr ? hdr_factor(near_white) : srgb ? linear_of(near_white) : near_white,
         hdr ? hdr10_of(neutral, white) : neutral,
-        hdr ? hdr10_of(tinted, white) : srgb ? linear_of(tinted) : tinted,
+        hdr ? hdr_factor(tinted) : srgb ? linear_of(tinted) : tinted,
         hdr ? hdr10_of(faded, white) : faded,
     };
+    if (hdr && ((expected[3] & 255) < 250 || expected[5] == tinted || (expected[5] & ~kAlphaMask) == ~kAlphaMask))
+        return false;
     for (size_t i = 0; i < vertices.size(); ++i) {
         if (vertices[i].col != expected[i / 3]) {
             std::fprintf(stderr, "%s, paper white %.0f: vertex %zu got %08x, expected %08x\n",

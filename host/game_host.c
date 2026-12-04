@@ -80,7 +80,7 @@ int hos_input_taken(void) {
 
 #ifndef _WIN32
 /* (hos.h) win32_posix.c's GetAsyncKeyState and GetForegroundWindow, which read the window's state, split or not */
-int hos_key_async(int vk) { return hos_key_async(vk); }
+int hos_key_async(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
 int hos_foreground_ours(int *overlay) {
     if (overlay) *overlay = 0;
     HWND w = GetForegroundWindow();

@@ -1819,6 +1819,36 @@ fn a_changed_folder_rebuilds_the_layers_while_the_game_runs() {
     assert!(served(&LAYERS, &disk, "UI/x.bin").is_some());
 }
 
+/// A file the game opened before a map load, changed after it: noted as one that may need a restart, and nothing asks
+/// the game for a map change to show it (dev mode's reload did, which could start a story event: Longshot #3148).
+#[test]
+fn a_file_changed_after_a_map_load_is_noted_and_takes_no_one_to_a_map() {
+    use crate::services::restart_note::RestartNote;
+    use game_core::watch::MapEvent;
+    static LAYERS: content::layers::Layers = content::layers::Layers::new();
+    static NOTE: RestartNote = RestartNote::new();
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/a/romfs/UI/kept.bin", "one");
+    profile(&disk, &[("local/a", true)]);
+    let (main, mut services, mut l, mut s) = running_layers(&disk, &LAYERS);
+    l.restart_note = &NOTE;
+    let _ = LAYERS.resolve("UI/kept.bin");
+    services.map_event(&main, &mut s, MapEvent::Loading { from: "Field".into() }, 1);
+    services.map_event(&main, &mut s, MapEvent::Loaded { map: "Woods".into(), from: "Field".into() }, 2);
+    assert!(!NOTE.due(), "nothing changed yet");
+    // (the game's map changes are asked of one queue, each ask one ticket: two of the test's own in a row mean no other)
+    let before = game_core::travel::ask_teleport(0).expect("a ticket");
+    disk.put("/p/mods/a/romfs/UI/kept.bin", "three");
+    assert_eq!(l.hot_layers(&mut services, &[PathBuf::from("/p/mods/a")]), Some(1));
+    for _ in 0..4 {
+        l.frame(&main, &mut services, &mut s);
+    }
+    assert!(NOTE.due(), "said, though opened on the map before");
+    let after = game_core::travel::ask_teleport(0).expect("a ticket");
+    assert_eq!(after.0, before.0 + 1, "no map change was asked in between");
+    game_core::travel::cancel(after);
+}
+
 /// A game running over `disk` with its layers in `layers`.
 fn running_layers(
     disk: &Arc<MemDisk>,

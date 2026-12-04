@@ -488,7 +488,7 @@ impl Loader {
         ));
         let opened: Vec<&str> = gone.iter().filter(|c| host.layers().opened(&c.key)).map(|c| c.rel.as_str()).collect();
         if let Some(first) = opened.first() {
-            crate::services::restart_note::RESTART_NOTE.changed(u32::try_from(opened.len()).unwrap_or(u32::MAX), first);
+            self.restart_note.changed(u32::try_from(opened.len()).unwrap_or(u32::MAX), first);
         }
         for c in gone {
             if !self.reverted.contains(&c.key) {
@@ -612,7 +612,7 @@ impl Loader {
             }
         }
         if let Some(rel) = first {
-            crate::services::restart_note::RESTART_NOTE.changed(loaded, &rel);
+            self.restart_note.changed(loaded, &rel);
         }
         let want = self.files_sources();
         for (id, why) in defer {

@@ -181,7 +181,7 @@ impl Services {
     }
 
     /// A map load's start or end, as the watch saw it: the event fired.
-    fn map_event(
+    pub(crate) fn map_event(
         &mut self,
         main: &MainThread,
         scripts: &mut dyn ScriptHost,

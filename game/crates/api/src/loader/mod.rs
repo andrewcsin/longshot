@@ -479,6 +479,8 @@ pub struct Loader {
     files_from: Vec<String>,
     /// The mods of `files_from` that are off or gone and still served: nothing could be built without them.
     stale_files: Vec<String>,
+    /// Where a change that may need a restart to show is noted: the game's one, a test's its own.
+    restart_note: &'static crate::services::restart_note::RestartNote,
     /// While the layers are held: the served mods that were off or gone (`true`) when they were last looked through
     /// for removed files, so that is done once a change and not each frame.
     swept: Vec<(String, bool)>,
@@ -703,6 +705,7 @@ impl Loader {
             textures_changed: false,
             files_from: Vec::new(),
             stale_files: Vec::new(),
+            restart_note: &crate::services::restart_note::RESTART_NOTE,
             swept: Vec::new(),
             held: Vec::new(),
             reverted: Vec::new(),
@@ -3378,7 +3381,7 @@ impl Loader {
             rebuild: self.rebuild_needed(),
             list_bad: self.list_bad,
             unsaved: self.unsaved,
-            restart_later: crate::services::restart_note::RESTART_NOTE.due(),
+            restart_later: self.restart_note.due(),
             safe_start: self.cfg.safe_start,
         });
         self.tab_dirty = false;

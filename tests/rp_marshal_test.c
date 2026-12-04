@@ -238,6 +238,14 @@ static const GamePassList *h_post_passes(void) {
     return &pass_list;
 }
 static const GamePassList *h_post_passes_none(void) { return NULL; }
+static int h_take_text(int focus, uint32_t *out, int max) {
+    if (focus != HOS_TEXT_OFF && max > 0) return out[0] = 'x', 1;
+    return 0;
+}
+static int h_mic_test(int enabled, int gain, int *levels) {
+    if (levels) levels[0] = levels[1] = enabled ? 7 : 0;
+    return enabled ? 3 : 2 + (gain == 100 ? 0 : 8);
+}
 static float curve[4] = {1, 2, 3, 4};
 static uint32_t ops[2] = {9, 8};
 static GameProgramHook hooks[1];
@@ -314,6 +322,7 @@ static int game_main(void *arena) {
     host.game_texture_replacement_image = h_tex_image, host.game_texture_replacement_free = h_tex_free;
     host.engine_text = h_engine_text, host.ab_value = h_ab_value;
     host.ui_present = h_ui_present, host.game_setting_row = h_setting_row, host.game_world_models = h_world_models;
+    host.take_text = h_take_text, host.mic_test = h_mic_test;
     host.game_post_passes = h_post_passes, host.game_program_hooks = h_program_hooks, host.game_world_draws = h_world_draws;
     host.game_texture_replacement = h_texture_replacement;
     rp_game_texels_size = texels_size;
@@ -536,6 +545,29 @@ static int game_main(void *arena) {
     }
     ok("renderer_status and capabilities read in place once published");
 
+    /* startup_view and jitter_sample: the same, once asked */
+    {
+        LsStartupView v;
+        MkwVkJitter j;
+        memset(&j, 0, sizeof j);
+        vk->jitter_sample(&j);
+        CHECK(j.width == 1920 && j.phases == 16, "jitter_sample asked");
+        CHECK(vk->startup_view(&v) == 1 && v.on == 1, "startup_view asked");
+        const struct timespec t = {0, 30000000};
+        nanosleep(&t, NULL);
+        const uint64_t j0 = rpx_counts[RP_OP_JITTER_SAMPLE], v0 = rpx_counts[RP_OP_STARTUP_VIEW];
+        for (int i = 0; i < 100; i++) {
+            memset(&j, 0, sizeof j), memset(&v, 0, sizeof v);
+            vk->jitter_sample(&j);
+            CHECK(j.width == 1920 && j.height == 1080 && j.phases == 16, "jitter_sample published");
+            CHECK(vk->startup_view(&v) == 1 && v.on == 1 && !strcmp(v.title, "Preparing"), "startup_view published");
+        }
+        CHECK(rpx_counts[RP_OP_JITTER_SAMPLE] == j0 && rpx_counts[RP_OP_STARTUP_VIEW] == v0,
+              "published values still crossed: %llu, %llu", (unsigned long long)(rpx_counts[RP_OP_JITTER_SAMPLE] - j0),
+              (unsigned long long)(rpx_counts[RP_OP_STARTUP_VIEW] - v0));
+    }
+    ok("startup_view and jitter_sample read in place once published");
+
     /* invalidate_quick answered here: from the game's own textures' storage and the renderer's marks' copies */
     {
         const uint64_t a = 0x2000000, b = 0x3000000, c = 0x3800000, d = 0x3c00000;   /* (guest = GPU below 512 GB) */
@@ -752,6 +784,28 @@ static void f_present(const nvn_tex *t, const int crop[4]) {
         CHECK(rpx_counts[RP_CB_MODS_STATE] == m0, "mods_state read in place");
         CHECK(rpx_counts[RP_CB_KEYBOARD_COUNTS] - k0 <= 1, "keyboard_counts asked %llu times for three keys",
               (unsigned long long)(rpx_counts[RP_CB_KEYBOARD_COUNTS] - k0));
+        /* take_text: a repeated no-field ask skipped until a character or composition reached the game */
+        uint32_t txt[4];
+        const uint64_t t0 = rpx_counts[RP_CB_TAKE_TEXT];
+        CHECK(rhost->take_text(HOS_TEXT_OFF, txt, 4) == 0 && rhost->take_text(HOS_TEXT_OFF, txt, 4) == 0, "take_text off");
+        CHECK(rpx_counts[RP_CB_TAKE_TEXT] - t0 == 1, "take_text off crossed %llu times, not once",
+              (unsigned long long)(rpx_counts[RP_CB_TAKE_TEXT] - t0));
+        __atomic_add_fetch(&r_state->text_seq, 1, __ATOMIC_RELEASE);   /* (as the game's hos_text_note does) */
+        rhost->take_text(HOS_TEXT_OFF, txt, 4);
+        CHECK(rpx_counts[RP_CB_TAKE_TEXT] - t0 == 2, "take_text off not asked again after text came");
+        CHECK(rhost->take_text(HOS_TEXT_ON, txt, 4) == 1 && txt[0] == 'x' && rpx_counts[RP_CB_TAKE_TEXT] - t0 == 3,
+              "take_text with a field focused always asks");
+        CHECK(rhost->take_text(HOS_TEXT_OFF, txt, 4) == 0 && rpx_counts[RP_CB_TAKE_TEXT] - t0 == 4,
+              "take_text off after a focused field asks (the game clears its queue)");
+        /* mic_test: kept while no test runs and the gain stays; a running test always asks and forgets it */
+        int lv[2] = {9, 9};
+        const uint64_t m1 = rpx_counts[RP_CB_MIC_TEST];
+        CHECK(rhost->mic_test(0, 100, lv) == 2 && rhost->mic_test(0, 100, lv) == 2 && lv[0] == 0 && lv[1] == 0, "mic_test off");
+        CHECK(rpx_counts[RP_CB_MIC_TEST] - m1 == 1, "mic_test off crossed %llu times, not once",
+              (unsigned long long)(rpx_counts[RP_CB_MIC_TEST] - m1));
+        CHECK(rhost->mic_test(0, 50, lv) == 10 && rpx_counts[RP_CB_MIC_TEST] - m1 == 2, "mic_test: another gain asks");
+        CHECK(rhost->mic_test(1, 50, lv) == 3 && lv[0] == 7 && rpx_counts[RP_CB_MIC_TEST] - m1 == 3, "mic_test on asks");
+        CHECK(rhost->mic_test(0, 50, lv) == 10 && rpx_counts[RP_CB_MIC_TEST] - m1 == 4, "mic_test off after a test asks");
         ok("renderer: the present's lists kept by generation, slept_ns read in place");
     }
     uint16_t keys[2] = {0x20, 0x41};
@@ -811,6 +865,7 @@ static int f_view(LsStartupView *o) {
     strcpy(o->title, "Preparing");
     return 1;
 }
+static void f_jitter(MkwVkJitter *o) { o->width = 1920, o->height = 1080, o->phases = 16; }
 static int f_action(const LsRendererAction *a) {
     return a && a->kind == 3 && a->value == -4 && a->key && !strcmp(a->key, "dlss");
 }
@@ -826,6 +881,7 @@ static const MkwVkRenderer *f_init(const MkwVkHost *h) {
     rvk.nvn_write_texels = f_write_texels, rvk.nvn_read_texels = f_read_texels, rvk.renderer_action = f_action;
     rvk.option_set = f_option_set, rvk.describe = f_describe, rvk.nvn_invalidate_quick = f_quick;
     rvk.renderer_status = f_status, rvk.capabilities = f_caps, rvk.startup_view = f_view;
+    rvk.jitter_sample = f_jitter;
     /* (the settings mkwvk_init reads first) */
     const LsSettings *s = h->game_settings();
     CHECK(s && conf_same(s, sizeof *s, 2000 + (RP_CB_GAME_SETTINGS - RP_CB_LOG) + 200), "game_settings inside mkwvk_init");

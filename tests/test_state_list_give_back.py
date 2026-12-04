@@ -64,6 +64,8 @@ def check_source():
     # (after the last use of a program read in: the notes are made from them)
     if not prep.index("added += pipeline_note(") < prep.index("program_cache_give_back(keys)"):
         raise SystemExit("FAIL: state_list_prepare gives its programs back before it has noted their pipelines")
+    if prep.count("program_cache_give_back(") != 1:
+        raise SystemExit("FAIL: state_list_prepare has another give-back call")
     # (why only there: the warm pass of a start that loads at create borrows each program, and start's precompile does not)
     if "program_cache_borrow(progs[i]," not in block(draw, "void precompile_warm("):
         raise SystemExit("FAIL: precompile_warm no longer borrows its programs: it needs those state_list_prepare read in")
@@ -85,6 +87,11 @@ def main():
     cache = (ROOT / "gpu/vk/vk_progcache.cpp").read_text(encoding="utf-8")
     cache_h = (ROOT / "gpu/vk/vk_progcache.h").read_text(encoding="utf-8")
     header = (ROOT / "gpu/vk/vk_shader.h").read_text(encoding="utf-8")
+    draw = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
+    prep = block(draw, "void state_list_prepare(")
+    decision = prep[prep.index('static const bool give_back = env_on_or("RX_VK_STATE_GIVE_BACK", 1);'):]
+    decision = decision[:decision.index('    if (open_seed')]
+    decision = decision.replace("const ProgramsGivenBack back =", "back =")
 
     structs = "\n".join(block(header, m) + ";" for m in ("struct Stage {", "struct Program {", "struct ProgramsGivenBack {"))
     structs += "\n" + block(cache_h, "struct DiskRecord {") + ";"
@@ -106,6 +113,7 @@ def main():
         folder = Path(tmp).resolve()
         (folder / "cache_types.inc").write_text(structs, encoding="utf-8")
         (folder / "cache_functions.inc").write_text(functions, encoding="utf-8")
+        (folder / "give_back_decision.inc").write_text(decision, encoding="utf-8")
         exe = folder / "state-give-back-test.exe"
         # (the shader store's zstd: the renderer's own, third_party/zbic's single file, compiled as C, as test_spirv_pack.py)
         zbic = ROOT / "third_party/zbic"
@@ -113,10 +121,18 @@ def main():
         subprocess.run([args.cxx, "-x", "c", "-O1", "-I" + str(zbic), "-c", str(zbic / "zstd.c"), "-o", str(zstd)], check=True, cwd=folder)
         subprocess.run([args.cxx, *flags, "-I" + str(folder), "-I" + str(ROOT / "tests"), "-I" + str(zbic),
                         str(ROOT / "tests/state_list_give_back_test.cpp"), str(zstd), "-o", str(exe)], check=True, cwd=folder)
-        subprocess.run([str(exe), str(folder)], check=True, timeout=30)
-        # (and with the shader store: the stages' code a place in it)
-        (folder / "with-store").mkdir()
-        subprocess.run([str(exe), str(folder / "with-store"), str(folder / "store")], check=True, timeout=30)
+        for enabled in (True, False):
+            env = os.environ.copy()
+            env.pop("RX_VK_STATE_GIVE_BACK", None)
+            if not enabled:
+                env["RX_VK_STATE_GIVE_BACK"] = "0"
+            for with_store in (False, True):
+                run_dir = folder / (f"{enabled}-{with_store}")
+                run_dir.mkdir()
+                cmd = [str(exe), str(run_dir)]
+                if with_store:
+                    cmd.append(str(folder / "store"))
+                subprocess.run(cmd, check=True, timeout=30, env=env)
     print("PASS: the state lists' programs are let go once their pipelines are noted, their records back in the program "
           "cache's list; RX_VK_STATE_GIVE_BACK=0 keeps them")
     return 0

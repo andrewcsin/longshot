@@ -123,6 +123,7 @@ std::unordered_map<uint64_t, std::vector<DiskRecord>> disk_records;
 // programs the state list's notes name, which its own preparation had just read in: "predicted 0 pipelines" on every new build
 std::unordered_map<uint64_t, std::vector<DiskRecord>> disk_taken;
 FILE* disk_out = nullptr;
+bool disk_write_failed = false;   // (under disk_mu: leave a failed tail for disk_init to remove on the next start)
 // (the records' heads, in the file's order, in longshot_programs.idx beside it: see disk_init)
 FILE* disk_idx = nullptr;
 bool disk_listing = false;
@@ -929,23 +930,28 @@ void program_cache_save(const Program& p, const std::vector<std::vector<uint32_t
     const size_t head_size = disk_zstd ? kZstdHead : 16;
     const uint64_t head[2] = {p.key, stored};
     std::lock_guard lk(disk_mu);
-    _fseeki64(disk_out, 0, SEEK_END);
+    if (disk_write_failed) return;
+    const bool seek_ok = _fseeki64(disk_out, 0, SEEK_END) == 0;
     const int64_t at = _ftelli64(disk_out);
-    fwrite(head, 8, 2, disk_out);
-    if (disk_zstd) fwrite(&kind, 4, 1, disk_out);
-    if (compressed_ok) {
+    bool ok = seek_ok && at >= 0 && fwrite(head, 8, 2, disk_out) == 2;
+    if (ok && disk_zstd) ok = fwrite(&kind, 4, 1, disk_out) == 1;
+    if (ok && compressed_ok) {
         const uint64_t usize = o.size();
-        fwrite(&usize, 8, 1, disk_out);
-        fwrite(compressed.data(), 1, compressed.size(), disk_out);
-    } else {
-        fwrite(o.data(), 1, o.size(), disk_out);
+        ok = fwrite(&usize, 8, 1, disk_out) == 1 && fwrite(compressed.data(), 1, compressed.size(), disk_out) == compressed.size();
+    } else if (ok) {
+        ok = fwrite(o.data(), 1, o.size(), disk_out) == o.size();
     }
-    fflush(disk_out);
+    if (fflush(disk_out) != 0) ok = false;
+    if (!ok) {
+        disk_write_failed = true;
+        logf("vk: program cache: record write failed; no more records will be saved this start");
+        return;
+    }
     if (disk_idx) {   // (after the record: an index ahead of the file would name a record it does not have)
         std::vector<uint8_t> e;
         idx_put(e, p.key, stored, kind);
-        fwrite(e.data(), 1, e.size(), disk_idx);
-        fflush(disk_idx);
+        const bool idx_ok = fwrite(e.data(), 1, e.size(), disk_idx) == e.size();
+        if (fflush(disk_idx) != 0 || !idx_ok) fclose(disk_idx), disk_idx = nullptr;
     }
     // (the precompile's: nothing holds them but the file, and the game starts on them at once)
     if (disk_listing) disk_records[p.key].push_back({at + (int64_t)head_size, (size_t)stored, kind});

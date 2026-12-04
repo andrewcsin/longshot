@@ -127,6 +127,7 @@ std::string disk_path;
 std::unordered_map<uint64_t, std::vector<DiskRecord>> disk_records;
 std::unordered_map<uint64_t, std::vector<DiskRecord>> disk_taken;
 FILE* disk_out = nullptr;
+bool disk_write_failed = false;
 FILE* disk_idx = nullptr;
 bool disk_listing = true;
 bool disk_on = true;
@@ -180,6 +181,13 @@ VkShaderModule make_module(const std::vector<uint32_t>& spirv, uint64_t program 
 }
 
 #include "cache_functions.inc"
+
+bool programs_load_at_create() { return true; }
+ProgramsGivenBack state_list_give_back(const std::unordered_set<uint64_t>& keys) {
+    ProgramsGivenBack back;
+#include "give_back_decision.inc"
+    return back;
+}
 
 } // namespace mkwvk
 
@@ -284,7 +292,33 @@ void test_give_back(const std::string& dir) {
         *off = !*off;
     }
 
-    const ProgramsGivenBack back = program_cache_give_back(keys);
+    // Exercise state_list_prepare's actual decision with the switch evaluated in this process.
+    const auto records_before = disk_records, taken_before = disk_taken;
+    std::unordered_map<uint64_t, std::vector<Program*>> programs_before;
+    for (const auto& [key, variants] : programs)
+        for (const auto& p : variants) programs_before[key].push_back(p.get());
+    const ProgramsGivenBack back = state_list_give_back(keys);
+    if (!env_on_or("RX_VK_STATE_GIVE_BACK", 1)) {
+        CHECK(back.programs == 0 && back.modules == 0 && active_modules == 13);
+        CHECK(layouts_destroyed == 0 && set_layouts_destroyed == 0);
+        CHECK(disk_records.size() == records_before.size() && disk_taken.size() == taken_before.size());
+        for (const auto& [key, unused] : records_before) {
+            (void)unused;
+            CHECK(places(disk_records, key) == places(records_before, key));
+        }
+        for (const auto& [key, unused] : taken_before) {
+            (void)unused;
+            CHECK(places(disk_taken, key) == places(taken_before, key));
+        }
+        CHECK(programs.size() == programs_before.size());
+        for (const auto& [key, variants] : programs_before) {
+            CHECK(programs.count(key) == 1 && programs[key].size() == variants.size());
+            for (size_t i = 0; i < variants.size(); i++) CHECK(programs[key][i].get() == variants[i]);
+        }
+        std::fclose(disk_in);
+        std::fclose(disk_out);
+        return;
+    }
     // both read variants of the first program and the one made now, and the second program: let go, modules and layouts
     CHECK(back.programs == 4 && back.modules == 8);
     CHECK(back.code_bytes == 3 * (vs_spv.size() + fs_spv.size()) * 4);   // (the three read from their records say theirs)

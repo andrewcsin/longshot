@@ -42,6 +42,7 @@ struct Inputs {
     fsr3_math::Camera camera;     ///< device_to_view_depth (fsr3_math.h)
     float frame_time_ms = 16.667f;
     bool reset = false;
+    bool use_prepared_sizes = false;   ///< chain evaluation uses the mode captured by prepare_sizes
     VkImageView output = VK_NULL_HANDLE;
 };
 

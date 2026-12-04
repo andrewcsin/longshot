@@ -61,6 +61,7 @@ static int checks = 0, failures = 0;
 namespace mkwvk {
 struct Options { int resolution = 0; };   // (vk_menu.h: 0 is Render resolution = Auto, else a fixed share of the output)
 static Options opts;
+static bool menu_render_resolution_auto() { return opts.resolution == 0; }
 
 namespace fsr3 {
 
@@ -82,6 +83,7 @@ struct Inputs {
     uint32_t jitter_phases = 8;
     float frame_time_ms = 16.667f;
     bool reset = false;
+    bool use_prepared_sizes = false;
     Camera camera{};
 };
 
@@ -332,6 +334,7 @@ int main() {
     CHECK(g.accumulation[0].width == 1280 && g.accumulation[0].height == 720);
     CHECK(g.dilated_motion_vectors.width == 1280 && g.dilated_motion_vectors.height == 720);
     CHECK(g.shading_change.width == 640 && g.shading_change.height == 360);
+    CHECK(g.spd_mips.level_count == 6);
     CHECK(g.internal_upscaled[0].width == 1920 && g.internal_upscaled[0].height == 1080);
     CHECK(g.output.width == 1920 && g.output.height == 1080);
     reset_spies();
@@ -365,14 +368,31 @@ int main() {
     CHECK(g.output.width == 1920 && g.output.height == 1080);
     opts.resolution = 0;
     reset_spies();
-    CHECK(prepare_sizes(1280, 720, 1920, 1080) == 1);   // (inside max_render_size: kept)
-    CHECK(allocs.size() == 0 && drops.size() == 0);
-    CHECK(prepare_sizes(1440, 810, 1920, 1080) == 2);   // (a step past the fixed images: made at the output size once)
+    CHECK(prepare_sizes(1280, 720, 1920, 1080) == 2);   // (grow immediately on entering Auto)
+    CHECK(allocs.size() == 22 && drops.size() == 22);
     CHECK(g.max_render_width == 1920 && g.max_render_height == 1080);
     reset_spies();
+    CHECK(prepare_sizes(1440, 810, 1920, 1080) == 1);
     CHECK(prepare_sizes(1114, 626, 1920, 1080) == 1);
     CHECK(prepare_sizes(1920, 1080, 1920, 1080) == 1);
     CHECK(allocs.size() == 0 && drops.size() == 0);
+
+    // A menu change between chain preparation and evaluation applies on the next preparation, not mid-frame.
+    CHECK(prepare_sizes(1280, 720, 1920, 1080) == 1);
+    opts.resolution = 1;
+    reset_spies();
+    Inputs prepared = make_inputs(1280, 720, 1920, 1080);
+    prepared.use_prepared_sizes = true;
+    CHECK(upscale(cmd, prepared));
+    CHECK(allocs.empty() && drops.empty());
+    CHECK(prepare_sizes(1280, 720, 1920, 1080) == 2);
+
+    // Small images have only legal mip levels and still supply every pyramid binding.
+    release();
+    reset_spies();
+    CHECK(prepare_sizes(2, 2, 2, 2) == 2);
+    CHECK(g.spd_mips.level_count == 1);
+    CHECK(upscale(cmd, make_inputs(2, 2, 2, 2)));
 
     std::printf("fsr3 drs max_render_size: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

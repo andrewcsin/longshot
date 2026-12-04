@@ -199,6 +199,7 @@ struct State {
     uint32_t parity = 0;
     bool first_evaluation = true;   ///< the images are new: their first layout, cleared
     bool lut_uploaded = false;
+    bool prepared_dynamic = false;   ///< mode captured by the chain's last successful prepare_sizes
     // Images of an earlier size, released only after their GPU uses complete.
     std::vector<std::pair<uint64_t, Image>> dead;
 };
@@ -416,20 +417,20 @@ std::vector<Image*> all_images() {
 
 /// Render resolution = Auto (opts.resolution == 0): the host's DRS or the game's own dynamic resolution steps the render
 /// size from frame to frame. Any other row is one fixed render size
-bool dynamic_render_size() { return opts.resolution == 0; }
+bool dynamic_render_size() { return menu_render_resolution_auto(); }
 
 /// Whether the images made are fit for an evaluation at these sizes. Auto: every render size up to max_render_size, so a
 /// dynamic-resolution step reuses them and keeps the history. A fixed render size: only the size they were made for, so
 /// leaving Auto gives back the video memory (and the clears) of the larger images
-bool reusable(uint32_t rw, uint32_t rh, uint32_t uw, uint32_t uh) {
+bool reusable(uint32_t rw, uint32_t rh, uint32_t uw, uint32_t uh, bool dynamic) {
     if (!g.output.image || g.upscale_width != uw || g.upscale_height != uh) return false;
-    if (dynamic_render_size()) return rw <= g.max_render_width && rh <= g.max_render_height;
+    if (dynamic) return std::max(rw, uw) <= g.max_render_width && std::max(rh, uh) <= g.max_render_height;
     return rw == g.render_width && rh == g.render_height && g.max_render_width == rw && g.max_render_height == rh;
 }
 
 /// The pipelines and the internal images for an evaluation at these sizes, made again when the upscale size changes or the
 /// render size leaves what the images were made for (max_render_size, with Auto's dynamic resolution)
-bool prepare(uint32_t render_width, uint32_t render_height, uint32_t upscale_width, uint32_t upscale_height) {
+bool prepare(uint32_t render_width, uint32_t render_height, uint32_t upscale_width, uint32_t upscale_height, bool dynamic) {
     if (!supported()) return false;
     if (!g.tried) {
         g.tried = true;
@@ -447,13 +448,13 @@ bool prepare(uint32_t render_width, uint32_t render_height, uint32_t upscale_wid
     const uint32_t uw = std::max(1u, upscale_width), uh = std::max(1u, upscale_height);
     // FSR 3.1's shaders clamp internal render-sized images with (render_size, previous_render_size, max_render_size),
     // so dynamic-resolution steps within max_render_size reuse all 22 images and keep temporal history intact.
-    if (reusable(rw, rh, uw, uh)) {
+    if (reusable(rw, rh, uw, uh, dynamic)) {
         g.render_width = rw, g.render_height = rh;
         return true;
     }
 
     // (Auto: made as large as a dynamic-resolution step can reach, the output's size; a fixed render size: as it is)
-    const uint32_t mw = dynamic_render_size() ? std::max(rw, uw) : rw, mh = dynamic_render_size() ? std::max(rh, uh) : rh;
+    const uint32_t mw = dynamic ? std::max(rw, uw) : rw, mh = dynamic ? std::max(rh, uh) : rh;
     bool made = true;
     for (size_t i = 0; i < 2 && made; i++) {
         made = made && make_image(g.accumulation[i], VK_FORMAT_R8_UNORM, mw, mh);
@@ -468,7 +469,8 @@ bool prepare(uint32_t render_width, uint32_t render_height, uint32_t upscale_wid
     made = made && make_image(g.farthest_depth, VK_FORMAT_R16_SFLOAT, mw, mh);
     made = made && make_image(g.shading_change, VK_FORMAT_R8_UNORM, half_w, half_h);
     made = made && make_image(g.new_locks, VK_FORMAT_R8_UNORM, uw, uh);
-    made = made && make_image(g.spd_mips, VK_FORMAT_R16G16_SFLOAT, half_w, half_h, std::max(spd_levels, kSpdStoredMips));
+    // The callbacks bind only levels 0..5; smaller images use their last level for the remaining bindings.
+    made = made && make_image(g.spd_mips, VK_FORMAT_R16G16_SFLOAT, half_w, half_h, std::min(spd_levels, kSpdStoredMips));
     made = made && make_image(g.farthest_depth_mip1, VK_FORMAT_R16_SFLOAT, half_w, half_h);
     made = made && make_image(g.dilated_motion_vectors, VK_FORMAT_R16G16_SFLOAT, mw, mh);
     made = made && make_image(g.dilated_depth, VK_FORMAT_R32_SFLOAT, mw, mh);
@@ -501,8 +503,10 @@ int prepare_sizes(uint32_t render_width, uint32_t render_height, uint32_t upscal
     free_dead();   // (as upscale does first: a prepare that fails retires what it made, and the next try must not keep it all)
     const uint32_t rw = std::max(1u, render_width), rh = std::max(1u, render_height);
     const uint32_t uw = std::max(1u, upscale_width), uh = std::max(1u, upscale_height);
-    const bool had = reusable(rw, rh, uw, uh);
-    if (!prepare(render_width, render_height, upscale_width, upscale_height)) return g.tried && !g.ok ? -1 : 0;
+    const bool dynamic = dynamic_render_size();
+    const bool had = reusable(rw, rh, uw, uh, dynamic);
+    if (!prepare(render_width, render_height, upscale_width, upscale_height, dynamic)) return g.tried && !g.ok ? -1 : 0;
+    g.prepared_dynamic = dynamic;
     return had ? 1 : 2;
 }
 
@@ -554,7 +558,8 @@ void release() {
 bool upscale(VkCommandBuffer cmd, const Inputs& in) {
     free_dead();
     if (!in.color || !in.depth || !in.motion) return false;
-    if (!prepare(in.render_width, in.render_height, in.upscale_width, in.upscale_height)) return false;
+    const bool dynamic = in.use_prepared_sizes ? g.prepared_dynamic : dynamic_render_size();
+    if (!prepare(in.render_width, in.render_height, in.upscale_width, in.upscale_height, dynamic)) return false;
 
     const UniformUpload uniforms = uniform_upload(g.frame_stride);
     if (!uniforms.binding) return false;
@@ -679,7 +684,7 @@ bool upscale(VkCommandBuffer cmd, const Inputs& in) {
     const auto tex = [](const Image& t) { return Resource{t.view}; };
     const auto mip = [](uint32_t level) {
         const size_t n = g.spd_mips.levels.size();
-        return Resource{g.spd_mips.levels[std::min<size_t>(level, n ? n - 1 : 0)]};
+        return Resource{n ? g.spd_mips.levels[std::min<size_t>(level, n - 1)] : g.spd_mips.view};
     };
     const Resource color{in.color}, depth{in.depth}, motion{in.motion};
     const Resource exposure = tex(g.frame_info);   // (FSR computes its own exposure)
@@ -872,6 +877,7 @@ bool chain_evaluate(VkCommandBuffer cmd, const TemporalFrame& f) {
     if (!f.color.view || !f.depth.view || !f.motion.view || !f.output.image || !output_format_ok)
         return false;
     fsr3::Inputs ai;
+    ai.use_prepared_sizes = true;
     ai.color = f.color.view, ai.depth = f.depth.view, ai.motion = f.motion.view;
     if (direct_out) ai.output = f.output.view;
     ai.render_width = f.render_w, ai.render_height = f.render_h;

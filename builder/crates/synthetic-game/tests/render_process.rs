@@ -46,6 +46,8 @@ struct Run {
     report: String,
     end: Option<RendererEnd>,
     fallback: Option<String>,
+    /// From the game's start to its end: the time waiting for the other tests' runs (ONE_AT_A_TIME) left out.
+    took: std::time::Duration,
 }
 
 /// The stand-in game started as the builder starts the game, the split asked for; `env` the game's (and so the
@@ -66,12 +68,14 @@ fn run(what: &str, env: &[(&str, &str)]) -> Option<Run> {
     }
     let _ = render_proc::take_end();
     let _ = render_proc::take_fallback();
+    let t = std::time::Instant::now();
     let status = build_core::run_game_with(&mut c, &mut |_| {}, None, None).expect("the stand-in game started");
     Some(Run {
         status,
         report: std::fs::read_to_string(&out).unwrap_or_default(),
         end: render_proc::take_end(),
         fallback: render_proc::take_fallback(),
+        took: t.elapsed(),
     })
 }
 
@@ -114,11 +118,12 @@ fn a_refusal_a_death_or_silence_before_ready_falls_back() {
 
 #[test]
 fn the_renderer_s_death_notice_ends_the_game() {
-    let t = std::time::Instant::now();
     let Some(r) = run("wait", &[("RP_TEST_IMPORT", "host"), ("RP_TEST_ACT", "game:fatal")]) else { return };
     // (the game told, then ended by the builder after its grace: SIGTERM)
     assert_eq!(r.status.signal(), Some(libc::SIGTERM), "{:?}", r.status);
-    assert!(t.elapsed() < std::time::Duration::from_secs(20));
+    // (the run's own time: the clock once started before run() also counted the wait for the other tests' runs, ten
+    // seconds and more behind a hang test, and failed about one run in three of the whole file)
+    assert!(r.took < std::time::Duration::from_secs(20), "{:?}", r.took);
     let end = r.end.expect("the renderer's end");
     assert!(end.first, "{end:?}");
     assert_eq!(end.fatal.as_deref(), Some("the test's device lost"));

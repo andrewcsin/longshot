@@ -263,6 +263,7 @@ static int qmark_any(const uint64_t *bits, uint64_t first, uint64_t last) {
     return 0;
 }
 static const uint64_t *g_qmarks;   /* the three copies, RP_QMARKS_OFF */
+static rp_inval *g_inv;            /* the slow invalidate's state and notes, RP_INV_OFF (rp_inval.h) */
 
 /* 1: answered here, nothing to wait for (as the renderer would say); 0: not known here */
 /* Why the game could not answer (RPQ_*): logged once a reason (rp: ... asks the renderer) */
@@ -304,6 +305,79 @@ int rpw_nvn_invalidate_quick(uint64_t gpu, uint64_t size) {
     if (quick_here(gpu, size)) return 1;
     const int why = quick_why(gpu, size);
     return why == RPQ_OFF || why == RPQ_NO_GUEST ? rpx_nvn_invalidate_quick(gpu, size) : 0;
+}
+/* ---- the slow invalidate answered here (rp_inval.h): vk_replay.cpp invalidate, when it would neither wait nor act:
+   no texture the GPU ever wrote in the range, no stopped queue a catch-up would settle where a texture's storage or a
+   page written back is, and each page written back done (its newest write-back value at most the GPU's completed
+   one). Then its two notes, left in the ring before this returns (so before the CPU's answer): the read, where a
+   binding is followed, and the readback, where a page was written back. Anything else asks the renderer ---- */
+enum { RPI_OFF, RPI_RANGE, RPI_NO_GUEST, RPI_GPU_WROTE, RPI_TEX_STOPPED, RPI_WB_STOPPED, RPI_WB_UNKNOWN, RPI_WB_PENDING,
+       RPI_RING, RPI_N };
+#ifdef _WIN32
+static SRWLOCK inv_note_lock = SRWLOCK_INIT;
+#define INV_LOCK() AcquireSRWLockExclusive(&inv_note_lock)
+#define INV_UNLOCK() ReleaseSRWLockExclusive(&inv_note_lock)
+#else
+static pthread_mutex_t inv_note_lock = PTHREAD_MUTEX_INITIALIZER;
+#define INV_LOCK() pthread_mutex_lock(&inv_note_lock)
+#define INV_UNLOCK() pthread_mutex_unlock(&inv_note_lock)
+#endif
+static uint64_t inv_local_n, inv_asked_n;
+static int inv_why(uint64_t gpu, uint64_t size, uint64_t *guest, int *ever, int *followed) {
+    if (!g_inv || !g_qmarks || !__atomic_load_n(&g_inv->ok, __ATOMIC_ACQUIRE) ||
+        !__atomic_load_n(&g_state->quick_local, __ATOMIC_ACQUIRE))
+        return RPI_OFF;
+    if (!size || gpu >= TP_FOLLOWED || size > TP_FOLLOWED - gpu || size > (1u << 20)) return RPI_RANGE;
+    const uint64_t words = RP_QMARK_BYTES / 8;
+    if (qmark_any(g_qmarks + 2 * words, gpu >> 12, (gpu + size - 1) >> 12)) return RPI_GPU_WROTE;
+    if (!rp_g_host->gpu_guest) return RPI_NO_GUEST;
+    const uint64_t g = rp_g_host->gpu_guest(gpu);
+    if (!g) return RPI_NO_GUEST;
+    const uint64_t first = g >> 12, last = (g + size - 1) >> 12;
+    /* (the stopped queues as the renderer last stored them: set within the submit that stopped one, so before it returned) */
+    const int stopped = __atomic_load_n(&g_inv->blocked, __ATOMIC_ACQUIRE) != 0;
+    if (stopped && tp_any(gpu, size)) return RPI_TEX_STOPPED;
+    *guest = g, *ever = qmark_any(g_qmarks, first, last), *followed = qmark_any(g_qmarks + words, first, last);
+    if (*ever) {
+        if (stopped) return RPI_WB_STOPPED;
+        const uint64_t done = __atomic_load_n(&g_inv->completed, __ATOMIC_ACQUIRE);
+        for (uint64_t p = first; p <= last; p++) {
+            if (!qmark_any(g_qmarks, p, p)) continue;
+            uint64_t v = 0;
+            if (!rp_inv_wb_get(g_inv, p, &v)) return RPI_WB_UNKNOWN;
+            if (v > done) return RPI_WB_PENDING;
+        }
+    }
+    return -1;
+}
+void rpw_nvn_invalidate(uint64_t gpu, uint64_t size) {
+    static const char *const text[RPI_N] = {
+        "off (the renderer did not allow it: rp: line at its start)", "past 512 GB, or over 1 MB", "no guest address",
+        "a texture the GPU wrote", "a texture's storage with a queue stopped", "a page written back with a queue stopped",
+        "a page written back the renderer's table does not hold", "a write-back not done yet", "the notes' ring full"};
+    static uint32_t told;
+    uint64_t guest = 0;
+    int ever = 0, followed = 0;
+    int why = inv_why(gpu, size, &guest, &ever, &followed);
+    if (why < 0) {
+        INV_LOCK();
+        const uint32_t kind = (followed ? RP_INV_NOTE_READ : 0) | (ever && size <= 0x4000 ? RP_INV_NOTE_READBACK : 0);
+        const int put = !kind || rp_inv_note_put(g_inv, guest, (uint32_t)size, kind);
+        INV_UNLOCK();
+        if (put) {
+            __atomic_add_fetch(&inv_local_n, 1, __ATOMIC_RELAXED);
+            return;
+        }
+        why = RPI_RING;
+    }
+    __atomic_add_fetch(&inv_asked_n, 1, __ATOMIC_RELAXED);
+    if (!(__atomic_fetch_or(&told, 1u << why, __ATOMIC_RELAXED) & (1u << why))) {
+        char line[200];
+        snprintf(line, sizeof line, "rp: an invalidate %#llx +%#llx asks the renderer: %s (once a reason)",
+                 (unsigned long long)gpu, (unsigned long long)size, text[why]);
+        rpx_log_fn(line);
+    }
+    rpx_nvn_invalidate(gpu, size);
 }
 void rpw_nvn_texture_created(const nvn_tex *t) {
     tp_add(t, +1);
@@ -682,6 +756,7 @@ const MkwVkRenderer *rp_game_open(void *arena, size_t size, const MkwVkHost *hos
     rpx_take_batch = take_batch;
     g_state = rp_endpoint_state(ep);
     g_qmarks = (const uint64_t *)(const void *)((const uint8_t *)arena + RP_QMARKS_OFF);
+    g_inv = (rp_inval *)(void *)((uint8_t *)arena + RP_INV_OFF);
     uint8_t *base = host->guest_base ? host->guest_base() : NULL;
     const uint64_t gsize = host->guest_size ? host->guest_size() : 0;
     rp_shared_mem.guest_lo = (uint64_t)(uintptr_t)base;
@@ -1849,6 +1924,11 @@ static int dec_init(void *user, rp_rd *in, rp_wr *out, int run) {
     }
     rp_r_vk = vk;
     /* (invalidate_quick's marks copied where the game reads them: before the first mark, which comes after the start) */
+    if (vk && r_start->inval_share && r_arena) {   /* (the slow invalidate answered in the game: rp_inval.h) */
+        const int ok = r_start->inval_share((uint8_t *)r_arena + RP_INV_OFF, RP_INV_BYTES);
+        rpx_say("rp: the slow invalidate answered in the game where nothing is to be done: %s%s",
+                ok ? "yes" : "no (invalidate_quick off, the render thread, or readback diagnostics)", "");
+    }
     if (vk && r_start->marks_mirror && r_arena) {
         uint8_t *q = (uint8_t *)r_arena + RP_QMARKS_OFF;
         const int ok = r_start->marks_mirror(q, q + RP_QMARK_BYTES, q + 2 * RP_QMARK_BYTES, RP_QMARK_BYTES);
@@ -2002,7 +2082,11 @@ static volatile int pub_stop;
 #ifdef _WIN32
 static DWORD WINAPI publisher(LPVOID a) {
     (void)a;
-    for (unsigned i = 0; !pub_stop; i++) publish(), publish_pub(i % 10 == 0), Sleep(1);
+    for (unsigned i = 0; !pub_stop; i++) {
+        publish(), publish_pub(i % 10 == 0);
+        if (r_start->inval_tick && __atomic_load_n(&r_started, __ATOMIC_ACQUIRE)) r_start->inval_tick();
+        Sleep(1);
+    }
     return 0;
 }
 #else
@@ -2012,6 +2096,7 @@ static void *publisher(void *a) {
     for (unsigned i = 0; !__atomic_load_n(&pub_stop, __ATOMIC_ACQUIRE); i++) {
         publish();
         if (i % 10 == 0) publish_pub(i % 100 == 0);
+        if (i % 5 == 0 && r_start->inval_tick && __atomic_load_n(&r_started, __ATOMIC_ACQUIRE)) r_start->inval_tick();
         counts_report();
         nanosleep(&tick, NULL);
     }

@@ -372,6 +372,11 @@ void recording_wait(Recording& r) {
 uint64_t completed() {
     uint64_t v = 0;
     vkGetSemaphoreCounterValue(dev.device, timeline, &v);
+    if (rp_inval* s = memory_inv_state()) {   // (the largest read, for the game: rp_inval.h)
+        uint64_t c = __atomic_load_n(&s->completed, __ATOMIC_RELAXED);
+        while (c < v && !__atomic_compare_exchange_n(&s->completed, &c, v, true, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+        }
+    }
     return v;
 }
 // ---- (test) batch_submits=On: the replay's submits held and sent as one vkQueueSubmit2 ----
@@ -3002,6 +3007,7 @@ void update_blocked() {
         }
     }
     blocked_n = n;
+    if (rp_inval* s = memory_inv_state()) __atomic_store_n(&s->blocked, (uint64_t)n, __ATOMIC_SEQ_CST);   // (rp_inval.h)
     // (longshot, RX_VK_SYNC_WATCH_EVENT) the watch is told of what it cannot see by itself: a queue stopped where none was (its
     // hold_ms starts), or one now stopped at an event whose value is guest memory's (looked at every millisecond from now on)
     if (watched && n && (!was || (!mem_was && ev_wait_in_memory.load(std::memory_order_acquire)))) sync_watch_kick();
@@ -4670,6 +4676,19 @@ static bool invalidate_quick_on() {
 }
 /// (the renderer's own process: whether invalidate_quick may be answered from its marks' copies, mkwvk_marks_mirror)
 bool invalidate_quick_local_ok() { return invalidate_quick_on(); }
+/// (the renderer's own process) whether the game may answer a slow invalidate itself (gpu/proc/rp_inval.h): the quick one
+/// allowed, the submitting thread's replay (the render thread's waits and catch-ups differ), and none of invalidate's
+/// readback diagnostics or A/B switches, which it would leave out
+bool invalidate_local_ok() {
+    static const bool ok = [] {
+        bool v = invalidate_quick_on() && !async_on();
+        for (const char* e : {"RX_VK_LOG_READBACK_WAITS", "RX_VK_LOG_RB_WRITERS", "RX_VK_LOG_READBACK_RANGES", "RX_VK_READBACK_OFF_FILE",
+                              "RX_VK_READBACK_LATE", "RX_VK_READBACK_EXACT", "RX_VK_READBACK_NO_CATCHUP", "RX_VK_LOG_EARLY_CHECK"})
+            if (getenv(e)) v = false;
+        return v;
+    }();
+    return ok;
+}
 std::atomic<uint64_t> output_preview_retired_serial;
 
 void do_texture_released(const nvn_tex* t) {
@@ -10159,6 +10178,44 @@ uint64_t texture_marks_mirror_bytes();
 /// tex_pages the game keeps itself from its own calls. 1 when the game may answer from them: invalidate_quick is on and the
 /// note it makes of a kept range is nothing where the followed marks say so; 0: the game asks, as before. Before the first
 /// mark (the stub calls it before mkwvk_init). Looked up by name, as mkwvk_close_asked is
+extern "C"
+#ifdef _WIN32
+__declspec(dllexport)
+#else
+__attribute__((visibility("default")))
+#endif
+int mkwvk_marks_mirror(void* written_back, void* followed, void* texture_marks, uint64_t bytes);
+/// (longshot) The renderer's own process (gpu/proc/rp_custom.c): the slow invalidate's state shared with the game
+/// (gpu/proc/rp_inval.h), in the control arena: 1 when the game may answer one itself (rp_inval ok), 0 when it always
+/// asks. After mkwvk_init, before the first submit. mkwvk_inval_tick, from the stub's publisher: the GPU's completed value
+/// read again, and the game's notes taken, so neither waits for the replay to come by
+extern "C"
+#ifdef _WIN32
+__declspec(dllexport)
+#else
+__attribute__((visibility("default")))
+#endif
+int mkwvk_inval_share(void* region, uint64_t bytes) {
+    using namespace mkwvk;
+    if (!region || bytes < sizeof(rp_inval) || !memory_note_by_marks()) return 0;
+    rp_inval* s = static_cast<rp_inval*>(region);
+    const bool ok = invalidate_local_ok();
+    memory_inv_share(s);
+    __atomic_store_n(&s->ok, ok ? 1u : 0u, __ATOMIC_RELEASE);
+    return ok;
+}
+extern "C"
+#ifdef _WIN32
+__declspec(dllexport)
+#else
+__attribute__((visibility("default")))
+#endif
+void mkwvk_inval_tick() {
+    using namespace mkwvk;
+    if (!memory_inv_state() || !dev.device || !timeline) return;   // (before the start: nothing yet)
+    (void)completed();
+    memory_inv_drain();
+}
 extern "C"
 #ifdef _WIN32
 __declspec(dllexport)

@@ -127,7 +127,7 @@ CUSTOM = {"shot", "shot_full", "output_trial_publish", "nvn_read_texels", "nvn_w
 WRAPPED = {"screen_size", "scene_rgba16f", "keyboard_counts", "binding", "mic_name", "take_key_press", "ab_frame",
            "prompts_live", "bind", "sprint_layout",
            # (calls: the game's own copy of the textures' storage, and invalidate_quick answered from it and the marks)
-           "nvn_texture_created", "nvn_texture_released", "nvn_invalidate_quick",
+           "nvn_texture_created", "nvn_texture_released", "nvn_invalidate_quick", "nvn_invalidate",
            # (read in place: the renderer publishes these two, the game the present's values and its lists' generations)
            "capabilities", "renderer_status", "nvn_present", "slept_ns", "main_thread_times", "game_post_passes",
            "game_world_draws", "game_program_hooks",

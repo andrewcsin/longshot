@@ -11,7 +11,7 @@ extern "C" {
 #endif
 
 /* both sides put it in the control arena: two builds whose calls differ refuse each other */
-#define RP_CALLS_HASH 0xbaaf9639465b9e6full
+#define RP_CALLS_HASH 0xf8f97bcb8999932full
 
 /* the ops the renderer serves: the game's calls (RP_OP_INIT: mkwvk_init with the start information; then the members of MkwVkRenderer, in its order) */
 enum {
@@ -265,6 +265,7 @@ void rpg_nvn_read_texels(const nvn_tex *t, unsigned level, unsigned layer0, cons
 int rpd_nvn_read_texels(void *user, rp_rd *in, rp_wr *out, int run);
 void rpg_nvn_write_texels(const nvn_tex *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, const uint8_t *src, uint64_t row_pitch, uint64_t image_pitch);
 int rpd_nvn_write_texels(void *user, rp_rd *in, rp_wr *out, int run);
+void rpw_nvn_invalidate(uint64_t gpu, uint64_t size);
 void rpw_nvn_texture_created(const nvn_tex *t);
 void rpg_nvn_submit_q(const uint64_t *handles, int n, uint64_t queue);
 int rpd_nvn_submit_q(void *user, rp_rd *in, rp_wr *out, int run);

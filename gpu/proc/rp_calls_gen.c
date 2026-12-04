@@ -1896,7 +1896,7 @@ void rp_gen_game_renderer(MkwVkRenderer *t) {
     t->nvn_program_released = rpx_nvn_program_released;
     t->nvn_read_texels = rpg_nvn_read_texels;
     t->nvn_write_texels = rpg_nvn_write_texels;
-    t->nvn_invalidate = rpx_nvn_invalidate;
+    t->nvn_invalidate = rpw_nvn_invalidate;
     t->nvn_pool_created = rpx_nvn_pool_created;
     t->guest_imported = rpx_guest_imported;
     t->nvn_vmap_changing = rpx_nvn_vmap_changing;

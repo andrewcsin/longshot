@@ -80,6 +80,8 @@ int rp_render_serve(const rp_render_ctx *ctx) {
     st.exit_when_gone = 1;
     st.trust_copies = (void (*)(const void *, size_t))dlsym(m, "mkwvk_trust_copies");
     st.marks_mirror = (int (*)(void *, void *, void *, uint64_t))dlsym(m, "mkwvk_marks_mirror");
+    st.inval_share = (int (*)(void *, uint64_t))dlsym(m, "mkwvk_inval_share");
+    st.inval_tick = (void (*)(void))dlsym(m, "mkwvk_inval_tick");
     st.fonts = ctx->start ? ctx->start->fonts : NULL;   /* (the builder's, never the game's) */
     st.fonts_size = ctx->start ? ctx->start->fonts_size : 0;
     /* (its shots: in its own cache folder, which its sandbox lets it write; the game writes them where asked) */
@@ -153,6 +155,8 @@ int rp_render_serve(const rp_render_ctx *ctx) {
     st.exit_when_gone = 1;
     st.trust_copies = (void (*)(const void *, size_t))(void *)GetProcAddress(m, "mkwvk_trust_copies");
     st.marks_mirror = (int (*)(void *, void *, void *, uint64_t))(void *)GetProcAddress(m, "mkwvk_marks_mirror");
+    st.inval_share = (int (*)(void *, uint64_t))(void *)GetProcAddress(m, "mkwvk_inval_share");
+    st.inval_tick = (void (*)(void))(void *)GetProcAddress(m, "mkwvk_inval_tick");
     st.spool_dir = ctx->start && ctx->start->cache_dir && *ctx->start->cache_dir ? ctx->start->cache_dir
                    : ctx->start && ctx->start->log_dir ? ctx->start->log_dir : NULL;
     st.wake = &wake;

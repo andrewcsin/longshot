@@ -75,6 +75,9 @@ typedef struct rp_render_start {
     /* the menu's fonts from the builder (rp_role_start.fonts; rp_font_pack.h), which romfs_read answers from: NULL none */
     const uint8_t *fonts;
     uint64_t fonts_size;
+    /* longshot_vk's mkwvk_inval_share and mkwvk_inval_tick, or NULL: the slow invalidate answered in the game (rp_inval.h) */
+    int (*inval_share)(void *region, uint64_t bytes);
+    void (*inval_tick)(void);
 } rp_render_start;
 /* Serve the game's calls on the control arena until the game is gone (or should_end). The exit code */
 int rp_render_run(void *arena, size_t size, intptr_t peer, const rp_render_start *st);

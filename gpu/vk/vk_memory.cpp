@@ -16,6 +16,8 @@
 #include <new>
 #include <mutex>
 #include <vector>
+
+#include "../proc/rp_inval.h"   // (the renderer's own process: the slow invalidate's state the game reads, the notes it leaves)
 #include <condition_variable>
 #include "vk_menu.h"
 #include <deque>
@@ -2176,6 +2178,7 @@ void wb_pages_note(uint64_t guest_lo, uint64_t guest_hi, uint64_t value, uint64_
     wb_ever.mark(guest_lo >> kPageShift, (guest_hi - 1) >> kPageShift);
     for (uint64_t p = guest_lo >> kPageShift; p <= (guest_hi - 1) >> kPageShift; p++) {
         wb_pages.set(p, value);
+        if (rp_inval* s = memory_inv_state()) rp_inv_wb_set(s, p, value);   // (under wb_pages_mu: the table's one writer)
         if (part || !wb_parts.empty()) wb_parts.set(p, part);
         if (!part) wb_direct.set(p, value);
     }
@@ -5301,6 +5304,7 @@ PageMarks<kPages, kChunkPages> wb_followed_ever;
 // (a written binding [lo, hi): false, write it all back; true, only the guest ranges in keep, the parts the CPU has touched)
 bool wb_leave_out(uint64_t lo, uint64_t hi, std::vector<std::pair<uint64_t, uint64_t>>& keep) {
     if (!wb_cap()) return false;
+    memory_inv_drain();   // (the game's read notes first: rp_inval.h)
     std::lock_guard lk(wb_learn_mu);
     if (hi > lo && hi - lo > wb_cap() && lo < (kPages << kPageShift))
         wb_followed_ever.mark(lo >> kPageShift, (hi - 1) >> kPageShift);
@@ -5393,6 +5397,34 @@ std::atomic<int64_t> st_rb_refresh{0}, st_rb_held{0};
 // (the open submission the recording this thread is making joined; 0: none: it opens one, or comes after one's end)
 thread_local uint64_t rb_joined = 0;
 }
+// ---- (longshot) the renderer's own process: the notes the game left for the invalidates it answered (rp_inval.h) ----
+namespace {
+std::atomic<rp_inval*> inv_state{nullptr};
+std::mutex inv_take_mu;                          // (one taker of the notes at a time; a leaf but for wb_learn_mu below)
+std::mutex inv_rb_mu;                            // (a leaf: the readbacks taken, for memory_rb_refresh to put in rb_pages)
+std::vector<std::pair<uint64_t, uint64_t>> inv_rb_pending;
+struct InvTake { uint64_t limit; };
+void inv_take_one(void* ctx, uint64_t guest, uint32_t size, uint32_t kind) {
+    const uint64_t limit = static_cast<InvTake*>(ctx)->limit;   // (the guest window: a note past it is refused)
+    if (!size || guest >= limit || size > limit - guest) return;
+    if (kind & RP_INV_NOTE_READ) memory_note_cpu_access(guest, size, false);
+    if ((kind & RP_INV_NOTE_READBACK) && size <= 0x4000) {
+        std::lock_guard lk(inv_rb_mu);
+        if (inv_rb_pending.size() < (1u << 16)) inv_rb_pending.emplace_back(guest, size);
+    }
+}
+} // namespace
+rp_inval* memory_inv_state() { return inv_state.load(std::memory_order_acquire); }
+void memory_inv_share(rp_inval* s) { inv_state.store(s, std::memory_order_release); }
+/// The game's notes taken, in their order: before anything reads what they note (memory_rb_refresh, wb_leave_out), so
+/// a note the game left before its invalidate returned, before the CPU's answer, is in place as one taken in process
+void memory_inv_drain() {
+    rp_inval* s = memory_inv_state();
+    if (!s || __atomic_load_n(&s->note_tail, __ATOMIC_RELAXED) == __atomic_load_n(&s->note_head, __ATOMIC_ACQUIRE)) return;
+    InvTake t{host->guest_size ? host->guest_size() : 0};
+    std::lock_guard lk(inv_take_mu);
+    rp_inv_note_take(s, inv_take_one, &t);
+}
 void memory_note_readback(uint64_t guest, uint64_t size) {
     if (!size || size > 0x4000) return;   // (small results only: meters and counters)
     std::lock_guard lk(pools_mu);
@@ -5430,6 +5462,13 @@ void memory_rb_recording_begun() {
 }
 /// Records the refresh copies into the submission's upload command buffer; true when it recorded any
 bool memory_rb_refresh(VkCommandBuffer up) {
+    memory_inv_drain();   // (the game's readback notes first: rp_inval.h)
+    std::vector<std::pair<uint64_t, uint64_t>> noted;
+    if (memory_inv_state()) {
+        std::lock_guard lk(inv_rb_mu);
+        noted.swap(inv_rb_pending);
+    }
+    for (const auto& n : noted) memory_note_readback(n.first, n.second);
     std::lock_guard lk(pools_mu);
     static const bool follow_stores = env_on("RX_VK_FOLLOW_STORES");
     const bool joined = rb_joined && rb_joined == mirror_epoch;

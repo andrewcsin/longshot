@@ -13,6 +13,7 @@
 #ifndef RP_SHARED_H
 #define RP_SHARED_H
 
+#include "rp_inval.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -131,7 +132,10 @@ typedef struct rp_state {
 #define RP_PUB_STATUS ((size_t)40960)
 #define RP_PUB_VIEW ((size_t)45056)
 #define RP_PUB_JITTER ((size_t)49152)
-#define RP_ARENA_SIZE (RP_PUB_OFF + RP_PUB_BYTES)
+/* after them: the slow invalidate's state and the game's notes (rp_inval.h) */
+#define RP_INV_OFF (RP_PUB_OFF + RP_PUB_BYTES)
+#define RP_INV_BYTES ((size_t)2 << 20)
+#define RP_ARENA_SIZE (RP_INV_OFF + RP_INV_BYTES)
 
 _Static_assert(sizeof(rp_slot) == 128, "a slot is two cache lines");
 _Static_assert(sizeof(rp_header) <= RP_PAGE, "the header fits its page");
@@ -157,7 +161,8 @@ static inline uint64_t rp_layout_hash(void) {
         offsetof(rp_state, pub_seq), offsetof(rp_state, pub_want), offsetof(rp_state, caps_ret),
         offsetof(rp_state, status_ret), offsetof(rp_state, present_seq), offsetof(rp_state, mt_want),
         offsetof(rp_state, slept), offsetof(rp_state, mt), offsetof(rp_state, mt_ret), offsetof(rp_state, list_gen),
-        RP_PUB_OFF, RP_PUB_BYTES, RP_PUB_STATUS,
+        RP_PUB_OFF, RP_PUB_BYTES, RP_PUB_STATUS, RP_INV_OFF, RP_INV_BYTES, sizeof(rp_inval), RP_INV_NOTES, RP_INV_WB,
+        offsetof(rp_inval, notes), offsetof(rp_inval, wb), sizeof(rp_inv_note), sizeof(rp_inv_wb),
         offsetof(rp_state, mods_prompt), offsetof(rp_state, mods_changed), offsetof(rp_state, text_seq),
         offsetof(rp_state, view_ret), RP_PUB_VIEW, RP_PUB_JITTER,
         offsetof(rp_state, collect_seq), offsetof(rp_state, cap_seq), offsetof(rp_state, cap_gen),

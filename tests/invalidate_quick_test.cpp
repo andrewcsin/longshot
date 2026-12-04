@@ -11,6 +11,7 @@
 //              switches that turn it off (the test sets them in the environment)
 #include "gpu/vk/compat/longshot_env.h"
 #include "gpu/vk/page_marks.h"
+#include "gpu/proc/rp_inval.h"
 #include <algorithm>
 #include <atomic>
 #include <cstdarg>
@@ -32,6 +33,7 @@ using mkwvk::PageMarks;
 // ---- vk_memory.cpp: the write-back pages (small: 16 chunks of 64 pages) ----
 namespace wbt {
 constexpr uint64_t kPageShift = 12, kChunkPages = 64, kPages = 1024;
+rp_inval* memory_inv_state() { return nullptr; }   // (one process: nothing shared with a game)
 namespace {
 #include "quick_wb.inc"
 }   // namespace wbt

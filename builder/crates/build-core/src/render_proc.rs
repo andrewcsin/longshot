@@ -102,8 +102,12 @@ pub mod layout {
     pub const PUB_VIEW: u64 = 45056;
     /// RP_PUB_JITTER
     pub const PUB_JITTER: u64 = 49152;
+    /// RP_INV_OFF: the slow invalidate's state and the game's notes (gpu/proc/rp_inval.h)
+    pub const INV_OFF: u64 = PUB_OFF + PUB_BYTES;
+    /// RP_INV_BYTES
+    pub const INV_BYTES: u64 = 2 << 20;
     /// RP_ARENA_SIZE
-    pub const SIZE: u64 = PUB_OFF + PUB_BYTES;
+    pub const SIZE: u64 = INV_OFF + INV_BYTES;
     /// sizeof(rp_header)
     pub const HEADER_SIZE: u64 = 72;
     /// offsetof(rp_header, gone)
@@ -116,7 +120,7 @@ pub mod layout {
     /// rp_shared.h `rp_layout_hash`: FNV-1a over the layout's numbers, each as 8 little-endian bytes.
     #[must_use]
     pub fn hash() -> u64 {
-        let v: [u64; 69] = [
+        let v: [u64; 78] = [
             u64::from(MAGIC),
             u64::from(VERSION),
             PAGE,
@@ -174,6 +178,15 @@ pub mod layout {
             PUB_OFF,
             PUB_BYTES,
             PUB_STATUS,
+            INV_OFF,
+            INV_BYTES,
+            1_146_944, // sizeof(rp_inval)
+            4096,      // RP_INV_NOTES
+            65536,     // RP_INV_WB
+            64,        // notes
+            98_368,    // wb
+            24,        // sizeof(rp_inv_note)
+            16,        // sizeof(rp_inv_wb)
             61880, // mods_prompt
             61888, // mods_changed
             61896, // text_seq
@@ -1316,7 +1329,7 @@ mod tests {
         // 128 payloads of 64 KB, invalidate_quick's three mark tables, then the 64 KB of published values)
         assert_eq!(layout::INPUT_OFF, 4096 + 16 * 4096);
         assert_eq!(layout::PAYLOAD_OFF, 151552);
-        assert_eq!(layout::SIZE, 151552 + 128 * 65536 + 3 * (1 << 24) + 65536);
+        assert_eq!(layout::SIZE, 151552 + 128 * 65536 + 3 * (1 << 24) + 65536 + (2 << 20));
         assert_eq!(layout::PAYLOAD_OFF % layout::PAGE, 0);
     }
 

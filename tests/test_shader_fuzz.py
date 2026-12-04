@@ -78,6 +78,12 @@ def corpus(folder):
         for _ in range(2):
             seeds.append(program(stage, rng.randrange(256),
                                  [tuple(rng.randrange(1 << 32) for _ in range(4)) for _ in range(4)] + [EXIT], rng))
+    # (mesh programs whose registers say no vertices or primitives, or more than Vulkan's least limit, 256: each refused or
+    # held to it, never a module with OutputPrimitivesEXT 0 or an array of length 0. Found by the 60-minute run)
+    for regs in ((4, 32 << 20, 0), (4 | (0x1ff << 4) | (0x3ff << 13), 32 << 20, 0), (4 | (64 << 4), 32 << 20, 0)):
+        p = bytearray(program(4, 0, [EXIT], rng))
+        p[16:28] = struct.pack("<III", *regs)
+        seeds.append(bytes(p))
     for i, s in enumerate(seeds):
         (folder / ("seed-%03d" % i)).write_bytes(s)
     return len(seeds)

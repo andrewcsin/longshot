@@ -272,11 +272,12 @@ notify("Night falls", { seconds: 6 });
 notify(`Combo x${count}`, { key: "combo", seconds: 2 });   // the next one replaces it
 ```
 
-- **Time**: 3 seconds by default, 1 to 10; a number outside is held to that.
+- **Time**: 3 seconds by default, 1 to 10; a finite number outside is held to that.
 - **How many**: three of a mod's at once and five in all. The oldest makes way.
 - **`key`**: a notice with the key of one of yours that still shows replaces its text and starts its time again. Use it
-  for a value that changes often.
-- **Text**: shown as given (translate it with `longshot/i18n`'s `t`), cut at 200 characters.
+  for a value that changes often. It is then the newest again. A key is at most 64 bytes.
+- **Text**: shown as given (translate it with `longshot/i18n`'s `t`), cut at 200 characters and three lines; a line
+  break shows as a space. An empty text is refused.
 - It is hidden with the game's HUD, never takes input, and a mod's notices go when it stops.
 
 A built-in Rust mod posts one with `cx.api.notify(text, key, seconds)`, under the same bounds. For a message of your own

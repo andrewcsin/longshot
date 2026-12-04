@@ -2622,7 +2622,7 @@
     if (o.key !== undefined && typeof o.key !== "string")
       throw new TypeErrorC("notify()'s key is a string");
     if (o.seconds !== undefined && !finite(o.seconds))
-      throw new TypeErrorC("notify()'s seconds is a number");
+      throw new TypeErrorC("notify()'s seconds is a finite number");
     native.notify(text, o.key === undefined ? null : o.key, o.seconds === undefined ? null : o.seconds);
   }
 

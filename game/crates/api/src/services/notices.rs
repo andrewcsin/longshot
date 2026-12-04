@@ -73,10 +73,12 @@ pub fn seconds_of(asked: Option<f64>) -> f64 {
     asked.filter(|s| s.is_finite()).map_or(SECONDS_DEFAULT, |s| s.clamp(SECONDS_MIN, SECONDS_MAX))
 }
 
-/// `text` at most [`TEXT_MAX`] characters.
+/// `text` as one paragraph (a line break is a space: a notice cannot be made tall) of at most [`TEXT_MAX`] characters.
 fn cut(text: &str) -> String {
+    let text: String =
+        text.chars().map(|c| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { ' ' } else { c }).collect();
     if text.chars().count() <= TEXT_MAX {
-        return text.to_owned();
+        return text;
     }
     let mut out: String = text.chars().take(TEXT_MAX - 1).collect();
     out.push('\u{2026}');
@@ -108,11 +110,18 @@ impl Board {
         #[allow(clippy::cast_possible_truncation, reason = "at most SECONDS_MAX seconds in ns")]
         let until_ns = now_ns.saturating_add((seconds_of(seconds) * 1e9) as i64);
         let text = cut(text);
-        if let Some(n) =
-            key.and_then(|k| self.list.iter_mut().find(|n| &n.owner == owner && n.key.as_deref() == Some(k)))
+        if let Some(i) =
+            key.and_then(|k| self.list.iter().position(|n| &n.owner == owner && n.key.as_deref() == Some(k)))
         {
+            // (the newest again: first on screen, and the last to make way)
+            let mut n = self.list.remove(i);
             n.until_ns = until_ns;
-            return vec![format!("[\"text\",{},{}]", n.node + 1, js(&text))];
+            let mut ops = vec![format!("[\"text\",{},{}]", n.node + 1, js(&text))];
+            if let Some(first) = self.list.first().filter(|_| i != 0) {
+                ops.push(format!("[\"insert\",{ROOT},{},{}]", n.node, first.node));
+            }
+            self.list.insert(0, n);
+            return ops;
         }
         let mut ops = Vec::new();
         // (the oldest makes way: the mod's own first, then any's)
@@ -138,7 +147,7 @@ impl Board {
         self.last = label;
         let before = self.list.first().map_or(0, |n| n.node);
         let mut line = format!("[\"create\",{node},\"Box\",{{\"style\":{CARD}}}]");
-        let _ = write!(line, ",[\"create\",{label},\"Text\",{{}}]");
+        let _ = write!(line, ",[\"create\",{label},\"Text\",{{\"maxLines\":3}}]");
         let _ = write!(line, ",[\"text\",{label},{}]", js(&text));
         let _ = write!(line, ",[\"insert\",{node},{label},0],[\"insert\",{ROOT},{node},{before}]");
         ops.push(line);
@@ -283,7 +292,20 @@ mod tests {
     }
 
     #[test]
+    fn a_replaced_notice_is_the_newest_again() {
+        let a = ModId::new("t/a");
+        let mut board = Board::default();
+        for key in ["1", "2", "3"] {
+            board.post(&a, Some(key), "x", None, 0);
+        }
+        assert!(board.post(&a, Some("1"), "y", None, 0).iter().any(|o| o.starts_with("[\"insert\",")));
+        board.post(&a, Some("4"), "x", None, 0);
+        assert_eq!(shown(&board), [("t/a", Some("4")), ("t/a", Some("1")), ("t/a", Some("3"))]);
+    }
+
+    #[test]
     fn the_time_is_one_to_ten_seconds_and_the_text_cut() {
+        assert_eq!(cut("a\n\nb"), "a  b");
         assert_eq!(seconds_of(None), SECONDS_DEFAULT);
         assert_eq!(seconds_of(Some(0.1)), SECONDS_MIN);
         assert_eq!(seconds_of(Some(60.0)), SECONDS_MAX);

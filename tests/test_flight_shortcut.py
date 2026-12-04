@@ -31,6 +31,8 @@ static int game_setting_get(const char *key) {
 static void game_setting_set(const char *key, int v) { if (!strcmp(key, "no-clip_flight")) row = v; }
 static int game_flight_shortcut_ready(void) { return ready; }
 static int game_in_front(void) { return 1; }
+static int notes;
+static int game_note_wait(void) { return notes; }
 static int64_t hos_now_ns(void) { return now; }
 #define hos_log(...) ((void)0)
 '''
@@ -73,6 +75,11 @@ int main(void) {
     double_tap(B_X);
     CHECK(row == 0);
     ready = 1;
+
+    notes = 1;   /* the ocarina is out: X is a note */
+    double_tap(B_X);
+    CHECK(row == 0);
+    notes = 0;
 
     cheats = 0;   /* the tools off */
     double_tap(B_X);

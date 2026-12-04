@@ -483,7 +483,7 @@ declare module "longshot/ui" {
   export interface NotifyOptions {
     /** Replaces this mod's notice of the same key that still shows, and starts its time again (at most 64 bytes). */
     key?: string;
-    /** How long it shows: 1 to 10 seconds, 3 by default; a number outside is held to that. */
+    /** How long it shows: 1 to 10 seconds, 3 by default; a finite number outside is held to that. */
     seconds?: number;
   }
   /** A short message at the top of the screen, drawn by the game in the player's theme (`ui.hud`): at most 200

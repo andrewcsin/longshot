@@ -164,6 +164,7 @@ struct GROUP_AFFINITY {
 namespace fx {
 int aff_calls, ideal_calls, proc_calls, fastest_calls, cycle_calls, idle_calls, wait_sum_calls, cpuset_calls;
 int open_calls, sets_calls, game_plain, game_timed;   // (OpenThread, GetProcessDefaultCpuSets; the game threads' waits)
+bool expired_holds;   // (a timed wait whose deadline is gone by returns at once, q_mu kept: libc++'s; else it lets q_mu go)
 bool open_ok = true;
 HANDLE aff_handle;   // (the thread SetThreadAffinityMask was last asked for)
 std::vector<ULONG> proc_sets;   // (the process's default CPU sets' ids: none set when empty)
@@ -186,7 +187,7 @@ std::string log;
 int failures;
 void reset() {
     aff_calls = ideal_calls = proc_calls = fastest_calls = cycle_calls = idle_calls = wait_sum_calls = cpuset_calls = 0;
-    open_calls = sets_calls = game_plain = game_timed = 0, open_ok = true, aff_handle = nullptr, proc_sets.clear(), game_wait = nullptr;
+    open_calls = sets_calls = game_plain = game_timed = 0, expired_holds = false, open_ok = true, aff_handle = nullptr, proc_sets.clear(), game_wait = nullptr;
     on_aff = nullptr;
     aff_mask = 0, ideal = -1, log.clear(), aff_ok = true, idle_ok = true, aff_allow = ~0ull;
 }
@@ -290,11 +291,12 @@ struct FxCvGame {   // (the game's threads' q_space and q_idle: they return, but
         return p();
     }
     // (steps of 100 ms to t, until p holds; t gone by already: one step that takes no time, as a real wait lets q_mu go and
-    // takes it again (sol's review))
+    // takes it again (sol's review), or with fx::expired_holds none, p's answer at once, q_mu kept, as libc++'s (sol's third))
     template <class L, class P> bool wait_until(L& l, fx_steady::time_point t, P p) {
         fx::game_timed++;
         if (!l.owns_lock()) std::fprintf(stderr, "FAIL: a game thread's wait without q_mu\n"), std::exit(1);
         if (!fx::game_wait) std::fprintf(stderr, "FAIL: a game thread's timed wait that nothing ends\n"), std::exit(1);
+        if (fx::expired_holds && fx_steady::now() >= t) return p();
         while (!p()) {
             fx::now_ns = std::max<int64_t>(fx::now_ns, std::min<int64_t>(fx::now_ns + 100000000, t.time_since_epoch().count()));
             fx::game_wait();
@@ -1382,7 +1384,16 @@ static void rescue() {
         rearm(), fx::reset(), rt_rescue = armed;
         CHECK(starve(0, 1, false, 0, 0, 0, -1) == 0 && starve_n == 1 && starve_ok && starve_ns == 0,
               "its deadline gone by already (armed %d): one wait, done in it (%d steps, %lld ns)", armed, starve_n, (long long)starve_ns);
+        rearm(), fx::reset(), rt_rescue = armed, fx::expired_holds = true;   // (libc++: that wait returns at once, q_mu kept)
+        CHECK(starve(0, 1, false, 0, 0, 0, -1) == 0 && starve_n == 0 && !starve_ok && starve_ns == 0 && fx::game_timed == 1,
+              "its deadline gone by already, libc++'s wait (armed %d): one call, out of time at once (%d steps, %d timed)", armed,
+              starve_n, fx::game_timed);
     }
+    // (a step woken late, past its deadline: out of time then, as the one wait is; not another wait in which the job is done:
+    // sol's third review. The 2nd step, to 200 ms of a 250 ms deadline, wakes at 260 ms; the job is done in a 3rd)
+    rearm(), fx::reset();
+    CHECK(starve(0, 3, false, 0, 0, 60 * kMsNs, 250) == 0 && starve_n == 2 && !starve_ok && starve_ns == 260 * kMsNs,
+          "a step woken past its deadline (260 of 250 ms): out of time then (%d steps, %lld ns)", starve_n, (long long)starve_ns);
     rearm(), fx::reset(), rt_rescue = 0;
     starve(0, 10, false, 0, 3, 0, 2000);
     CHECK(fx::game_timed == 1 + 7 && starve_n == 10 && starve_ok, "the deadline wait armed meanwhile: steps from then, until done "
@@ -1896,8 +1907,10 @@ def main():
                "    while (!done()) {\n        if (fx_steady::now() >= end) return false;\n        if (!rt_rescue.load(std::memory_order_acquire)) {\n")]),
             ("the deadline wait's last step without its look (sol's second review)",
              [("                rt_rescue_look(r);   // (the last step's too: a hold seen at the deadline is still rescued)\n"
-               "                if (step == end) return false;",
-               "                if (step == end) return false;\n                rt_rescue_look(r);")]),
+               "                if (fx_steady::now() >= end) return false;",
+               "                if (fx_steady::now() >= end) return false;\n                rt_rescue_look(r);")]),
+            ("a step woken past its deadline waits again (sol's third review)",
+             [("                if (fx_steady::now() >= end) return false;", "                if (step == end) return false;")]),
             ("a deadline wait that the arming does not end",
              [("cv.wait_until(lk, end, [&] { return done() || rt_rescue.load(std::memory_order_acquire) != 0; })",
                "cv.wait_until(lk, end, done)")]),

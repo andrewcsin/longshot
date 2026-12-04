@@ -181,6 +181,59 @@ mod tests {
         assert_eq!(l.redact_bytes(b"/home/ana/\xff"), b"~/\xff");
     }
 
+    /// A folder in a `file://` URL has its name percent-encoded (`%20`, `%C3%A9` or `%c3%a9`, `%23`): it comes out as
+    /// it does on disk. A user's name that begins the home folder's own name (`John`, `John Doe`) leaves none of the
+    /// longer name behind, in a URL or not (#3199; the review of #3184).
+    #[test]
+    fn a_name_in_a_file_url_is_taken_out_though_it_is_percent_encoded() {
+        let john = Who {
+            home: r"C:\Users\John Doe".into(),
+            user: "John".into(),
+            folder: "John Doe".into(),
+            windows: true,
+            ..Who::default()
+        };
+        let jose = Who { home: "/home/josé".into(), user: "josé".into(), ..Who::default() };
+        let jane = Who { home: r"C:\Users\Jane#Doe".into(), user: "Jane#Doe".into(), windows: true, ..Who::default() };
+        let ana = Who { home: "/home/ana".into(), user: "ana".into(), ..Who::default() };
+        let pct = Who { home: r"C:\Users\a%41b".into(), user: "a%41b".into(), windows: true, ..Who::default() };
+        let short = Who { short: r"C:\Users\JOHNDO~1".into(), ..john.clone() };
+        let cases: &[(&Who, &str, &str)] = &[
+            (&john, "file:///C:/Users/John%20Doe/AppData/Local/Temp/x", "file:///C:/Users/<user>/AppData/Local/Temp/x"),
+            (&john, "file:///D:/games/john%20doe/x.dll", "file:///D:/games/<user>/x.dll"),
+            (&john, r"D:\Users\John Doe\x", r"D:\Users\<user>\x"),
+            (&john, "file:///D:/John/x", "file:///D:/<user>/x"),
+            (&jose, "file:///home/jos%C3%A9/x", "file:///home/<user>/x"),
+            (&jose, "file:///home/jos%c3%a9/x", "file:///home/<user>/x"),
+            // (as on disk, a space ends a name)
+            (&jose, "file:///home/jos%C3%A9%20backup/x", "file:///home/<user>%20backup/x"),
+            (&jane, "file:///C:/Users/Jane%23Doe/x", "file:///C:/Users/<user>/x"),
+            (&jane, "file:///C:/Users/jane%23doe/x", "file:///C:/Users/<user>/x"),
+            // (an escaped letter goes on with the name: anaïs is someone else)
+            (&ana, "file:///home/ana%C3%AFs/x", "file:///home/ana%C3%AFs/x"),
+            (&ana, "file:///srv/ana%2Fx", "file:///srv/<user>%2Fx"),
+            (&ana, "/xyana", "/xyana"),
+            // (Windows' 8.3 short name of the home, in a URL too)
+            (&short, r"TEMP=C:\Users\JOHNDO~1\x", r"TEMP=%USERPROFILE%\x"),
+            (&short, "file:///C:/Users/JOHNDO~1/AppData/Local/Temp/x", "file:///C:/Users/<user>/AppData/Local/Temp/x"),
+            // (a name with a `%` of its own matches as it is written)
+            (&pct, r"C:\Users\a%41b\x", r"%USERPROFILE%\x"),
+            (&pct, r"D:\x\a%41b\y", r"D:\x\<user>\y"),
+            // (a path written whole into a query: its separators escaped too)
+            (&ana, "open?path=%2Fsrv%2Fana%2Fx", "open?path=%2Fsrv%2F<user>%2Fx"),
+            (&john, "open?path=C%3A%5CUsers%5CJohn%20Doe%5Cx", "open?path=%USERPROFILE%%5Cx"),
+            (&john, "open?path=D%3A%5Cjohn%20doe%5Cx", "open?path=D%3A%5C<user>%5Cx"),
+        ];
+        let mut wrong = Vec::new();
+        for (who, input, want) in cases {
+            let got = who.redact(input);
+            if got != *want || who.redact_bytes(input.as_bytes()) != want.as_bytes() || who.redact(want) != *want {
+                wrong.push(format!("{input:?}: {got:?}, not {want:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     #[test]
     fn a_line_redacted_again_comes_out_the_same() {
         for (input, home, user, windows, _) in C_SAID {

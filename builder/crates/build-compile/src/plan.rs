@@ -295,12 +295,30 @@ pub fn plan(i: &Inputs) -> Result<Plan> {
         for rel in LIFT_C {
             let src = gen_dir.join(rel);
             let name = file_name(&src);
-            let flags = if rel.starts_with("rt/") { rt_fl.clone() } else { lift_fl.clone() };
+            let mut flags = if rel.starts_with("rt/") { rt_fl.clone() } else { lift_fl.clone() };
+            // (Linux: its write marks a common symbol, which host/a64_dirty_align.c places on a page)
+            if rel == "rt/a64_rt.c" && !tc.windows {
+                flags.push("-fcommon".to_string());
+            }
             let obj = format!("lift_{}.o", name.trim_end_matches(".c"));
             // (a64_fp.c is the game's Rust's, its site callbacks' exact float: it stays in the runtime)
             let into_module = p.split && rel != "rt/a64_fp.c";
             let flags = if into_module { in_module(&flags) } else { flags };
             p.units.push(unit(name, module_of(into_module), Kind::LiftC, &tc.cc, src, &obj, flags));
+        }
+        // (Linux: the write marks on a page of their own, for the renderer's own process to share whole, without
+        // touching builder/rt, the lifter's key: host/a64_dirty_align.c)
+        if !tc.windows {
+            let flags = if p.split { in_module(&rt_fl) } else { rt_fl.clone() };
+            p.units.push(unit(
+                "a64_dirty_align.c".into(),
+                module_of(p.split),
+                Kind::LiftC,
+                &tc.cc,
+                l.r("host/a64_dirty_align.c"),
+                "lift_a64_dirty_align.o",
+                flags,
+            ));
         }
     }
 
@@ -1138,9 +1156,13 @@ mod tests {
             assert!(host.module == Module::Game && has(&host, "-DA64_RUNTIME") && !has(&host, "-DA64_GAME_MODULE"));
             assert_eq!(
                 p.units.iter().filter(|u| u.module == Module::GameModule).count(),
-                if link == "1" { 8 } else { 7 },
-                "{link}: the lifted unit, six of the lift's C files, and the libc hooks with them"
+                if link == "1" { 9 } else { 8 },
+                "{link}: the lifted unit, six of the lift's C files, the write marks' placement, and the libc hooks with them"
             );
+            // (the write marks a common symbol, placed on a page by host/a64_dirty_align.c, in the module with it)
+            assert!(has(&named(&p, "a64_rt.c"), "-fcommon"), "{link}");
+            let align = named(&p, "a64_dirty_align.c");
+            assert!(align.module == Module::GameModule && MODULE_C_FLAGS.iter().all(|f| has(&align, f)), "{link}");
         }
         let refused = module_plan(Some("1"), true).err().map(|e| e.to_string()).unwrap_or_default();
         assert!(refused.contains("Linux only"), "{refused}");

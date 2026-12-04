@@ -1,4 +1,4 @@
-"""Look into an Ocarina of Time save and change it, outside the game: what each slot has and what it is missing, by name and
+"""Look into a save of the game and change it, outside the game: what each slot has and what it is missing, by name and
 area, and the same edits the in-game Debug tools make (flags and whole groups, items, hearts, rupees, where Link starts,
 copying a slot). The guide is docs/user/save-editor.md.
 
@@ -32,7 +32,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import longshot_saves as saves   # noqa: E402
-import oot_savefile as osf       # noqa: E402
+import game_savefile as osf       # noqa: E402
 
 Fail = osf.Fail
 murmur3 = osf.murmur3

@@ -9,7 +9,7 @@ files, where they live, how the save script works and how a save gets into the r
 | Tool | What it does |
 |---|---|
 | [`scripts/longshot_saves.py`](../../../scripts/longshot_saves.py) | `list`, `import`, `export` between Longshot, Hookshot and the emulators; `scrub` and `check-repo-saves` for the repository's saves. Standard library only |
-| [`scripts/longshot_save_editor.py`](../../../scripts/longshot_save_editor.py) | What each slot has and is missing, and edits (flags, items, hearts, rupees, where Link starts, a slot copied) outside the game, with JSON output and a reason code for each refusal; [its guide](../../user/save-editor.md). Its layer under it is [`scripts/oot_savefile.py`](../../../scripts/oot_savefile.py), the save file's format. Reads the game's own lists from your game folder (`--game`, or `LONGSHOT_GAME`) and ships none of them |
+| [`scripts/longshot_save_editor.py`](../../../scripts/longshot_save_editor.py) | What each slot has and is missing, and edits (flags, items, hearts, rupees, where Link starts, a slot copied) outside the game, with JSON output and a reason code for each refusal; [its guide](../../user/save-editor.md). Its layer under it is [`scripts/game_savefile.py`](../../../scripts/game_savefile.py), the save file's format. Reads the game's own lists from your game folder (`--game`, or `LONGSHOT_GAME`) and ships none of them |
 
 ## The files
 

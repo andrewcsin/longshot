@@ -1,4 +1,4 @@
-"""scripts/longshot_save_editor.py and scripts/oot_savefile.py, game-free: the save file format (a file read and written
+"""scripts/longshot_save_editor.py and scripts/game_savefile.py, game-free: the save file format (a file read and written
 unchanged is byte-for-byte what it was; the key table of 64-bit flags stays sorted), the catalogue read from a made-up game
 (its flag list, items, placed objects, dungeons, quests), the report, and every command on made-up saves: set and clear, give
 and its caps, start, copy, the backup, the refusals (a running game, another game version, an unknown target, a failed
@@ -19,11 +19,11 @@ import tempfile
 import unittest
 from unittest import mock
 
-RUN_ALL_MODULES = ["zstandard"]   # (the made-up game's files are zstd frames: scripts/oot_savefile.py reads them with it, or Python 3.14's own)
+RUN_ALL_MODULES = ["zstandard"]   # (the made-up game's files are zstd frames: scripts/game_savefile.py reads them with it, or Python 3.14's own)
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-import oot_savefile as osf                      # noqa: E402
+import game_savefile as osf                      # noqa: E402
 import longshot_save_editor as editor           # noqa: E402
 
 h = osf.murmur3
@@ -1553,7 +1553,7 @@ class JsonOutput(Case):
         docs = (ROOT / "docs" / "user" / "save-editor.md").read_text(encoding="utf-8")
         documented = set(re.findall(r"`([a-z0-9_]+)`", docs[docs.index("## For programs"):]))
         used = set()
-        for name in ("oot_savefile.py", "longshot_save_editor.py"):
+        for name in ("game_savefile.py", "longshot_save_editor.py"):
             source = (ROOT / "scripts" / name).read_text(encoding="utf-8")
             for node in ast.walk(ast.parse(source)):
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Fail":

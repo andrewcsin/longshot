@@ -1,6 +1,6 @@
 # The save editor: what a save has, and changing it
 
-`scripts/longshot_save_editor.py` looks into your Ocarina of Time saves **outside the game** and changes them. It says,
+`scripts/longshot_save_editor.py` looks into your game's saves **outside the game** and changes them. It says,
 slot by slot, what the slot has and what it is missing (by name and by area), and it makes the same kind of edits the
 game's Debug tools do: set or clear a flag or a whole group, give an item, hearts or rupees, put Link at a named start place,
 copy a slot. It is for finishing a save with nothing missing, for setting up a test, and for putting something right that went
@@ -135,7 +135,7 @@ refused when it is opened, so the report lists the slot as unreadable and no edi
 nothing to change writes nothing and makes no backup. `--dry-run` says what would change and writes nothing.
 
 The save file's layout (what the tool reads and writes, from the table to the list of keys at the end) is in
-[`scripts/oot_savefile.py`](../../scripts/oot_savefile.py)'s header.
+[`scripts/game_savefile.py`](../../scripts/game_savefile.py)'s header.
 
 ## When something goes wrong
 

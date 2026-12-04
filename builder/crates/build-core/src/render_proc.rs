@@ -289,7 +289,10 @@ pub fn set_font_source(f: FontSource) {
 /// The paths under the game's RomFS a [`FontSource`] gives: what gpu/vk/vk_game_font.h reads.
 #[must_use]
 pub fn is_font_file(rel: &str) -> bool {
-    rel == "Pack/ZsDic.pack.zs" || (rel.starts_with("Font2/Scalable/") && rel.ends_with(".bfotf.zs") && !rel.contains(".."))
+    rel == "Pack/ZsDic.pack.zs"
+        || (rel.starts_with("Font2/Scalable/")
+            && (rel.ends_with(".bfotf.zs") || rel.ends_with(".bfttf.zs"))
+            && !rel.contains(".."))
 }
 
 /// gpu/proc/rp_font_pack.h's [`RP_FONT_PACK_MAX`]: the most a pack holds.

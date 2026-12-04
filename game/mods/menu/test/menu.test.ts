@@ -9,7 +9,7 @@
 // questions asked first (the renderer's restart question and the Output resolution preview's countdown, from its
 // status), the Microphone level line, the bindings and what goes back to the game.
 
-import { BIND, MENU_OWN, RESOLUTION_PERCENT, UPSCALER, askingOf, isFullScaleUpscaler, laidOut,
+import { BIND, MENU_OWN, RESOLUTION_PERCENT, UPSCALER, askingOf, fitHelp, isFullScaleUpscaler, laidOut,
   resolutionChoices, snapRenderResolution, swapOf, tabShown, upscalerEngines, upscalerLabels, valuesOf } from "../src/view.ts";
 import { textsOf } from "../src/shared.ts";
 import { PAGES, TABS } from "../src/layout.ts";
@@ -1543,6 +1543,18 @@ export default {
     await reread(game);
     assert.equal(input(game, "frame_rate_cap")?.props.help, help + "\n\n" + hint,
       "in English it fits: the help and the hint as they are");
+  },
+
+  "a help box's text is cut to its bytes on a character, 3 and 4 bytes ones too, the hint whole (#3101)": async (
+    _game: Game, assert: Assert) => {
+    // (no space to cut on: the "…" (3 bytes) and the blank line before the hint (2) counted to the byte; 922 bytes
+    //  of room for the help: 306 characters of 3 bytes, then the "…")
+    assert.equal(fitHelp("界".repeat(400), ["a".repeat(100)]), "界".repeat(306) + "…\n\n" + "a".repeat(100),
+      "a help of 3-byte characters cut to the room the hint leaves");
+    assert.equal(fitHelp("😀".repeat(300), []), "😀".repeat(255) + "…", "4-byte characters (UTF-16 pairs) kept whole");
+    assert.equal(fitHelp("Help.", ["Я".repeat(600)]), "Я".repeat(510) + "…",
+      "a hint too long alone: the help left out, the hint cut at its end");
+    assert.equal(fitHelp("Help.", ["", "Locked."]), "Help.\n\nLocked.", "what fits as it is, the empty lines left out");
   },
 
   "a declaration's texts are shown in the menu's language": async (game: Game, assert: Assert) => {

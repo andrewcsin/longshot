@@ -876,10 +876,7 @@ fn options_for(profile: &Path, p: &Profile, stamp: Stamp, folder: PathBuf) -> Re
     };
     let game = GameSource::from_path(&game)?;
     let mut o = BuildOptions::new(game, crate::layout::game_folder(&folder));
-    let record = Record::read(&folder).ok();
-    o.update = record.is_some();
-    o.dlss_mfg =
-        cfg!(target_os = "linux") && (record.is_some_and(|r| r.dlss_mfg) || folder.join(crate::mfg::MARK).is_file());
+    o.update = Record::read(&folder).is_ok();
     o.language = p.language.clone();
     o.prepare_shaders = p.prepare_shaders;
     o.upscalers = p.upscalers.clone();

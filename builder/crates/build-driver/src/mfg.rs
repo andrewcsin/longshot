@@ -1,5 +1,6 @@
 //! The optional Linux DLSS-G companion built beside the game.
 
+use crate::options::Upscaler;
 use build_compile::{
     options::Settings,
     packages,
@@ -28,6 +29,11 @@ pub fn configure_launch(cmd: &mut Command) {
         preload.push(other);
     }
     cmd.env("LD_PRELOAD", preload).env("LONGSHOT_DLSSG_UNLOCK", "1").env("LONGSHOT_DLSSG_MFG_PROBE", "1");
+}
+
+/// Whether the final set of upscalers calls for the companion.
+pub(crate) fn enabled(windows: bool, upscalers: &[Upscaler], requested: Option<bool>) -> bool {
+    !windows && upscalers.contains(&Upscaler::Dlss) && requested.unwrap_or(true)
 }
 
 /// Whether a requested setting needs a full build even if the build stamp still matches.

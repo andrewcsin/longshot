@@ -523,7 +523,7 @@ fn dev_build_options(a: &Args) -> Result<BuildOptions> {
     }
     o.language = a.language.clone();
     o.upscalers = a.upscalers.clone().unwrap_or_default();
-    o.dlss_mfg = a.dlss_mfg.unwrap_or(false);
+    o.dlss_mfg = a.dlss_mfg;
     o.licenses = a.licenses.clone().unwrap_or_default();
     (o.work, o.store, o.root, o.jobs, o.log) = (a.work.clone(), a.store.clone(), a.root.clone(), a.jobs, a.log.clone());
     o.compile_shaders = a.compile_shaders;
@@ -612,7 +612,7 @@ fn build_cmd(a: &Args, exe: &Path, release: Option<&str>, builder: &str) -> Exit
     let mut build = |o: &BuildOptions, why: RebuildReason| {
         let mut o = o.clone();
         (o.jobs, o.compile_shaders) = (a.jobs, a.compile_shaders);
-        o.dlss_mfg = a.dlss_mfg.unwrap_or(o.dlss_mfg);
+        o.dlss_mfg = a.dlss_mfg;
         let kind =
             if why == RebuildReason::NotBuilt { crash::build_report::FIRST_BUILD } else { crash::build_report::UPDATE };
         after::build_began(&o, kind);

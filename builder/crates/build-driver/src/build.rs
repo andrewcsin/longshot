@@ -491,7 +491,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     // player's Play must not stop on it)
     let mut o = o.clone();
     let o = &mut o;
-    if o.dlss_mfg {
+    if o.dlss_mfg == Some(true) {
         if env_settings.windows {
             return Err(Error::player("mfg_linux_only", "Experimental DLSS MFG supports Linux builds only."));
         }
@@ -523,9 +523,6 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
             );
         }
         o.upscalers.retain(|u| !dropped.contains(u));
-        if dropped.contains(&Upscaler::Dlss) {
-            o.dlss_mfg = false;
-        }
     }
     let o = &*o;
     let needed = runtimes::vendors(&o.upscalers, env_settings.windows, env_settings.ngx_sdk.is_some());
@@ -549,6 +546,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     // (the builder's stamp, which the game says in its hello: the builder that starts it refuses another's)
     compile_opts.settings.build_stamp = o.stamp.as_ref().map(|s| s.builder.clone());
     let windows = compile_opts.settings.windows;
+    let dlss_mfg = mfg::enabled(windows, &o.upscalers, o.dlss_mfg);
     if windows {
         // (the game's own name, as the read stage kept it, as the name Windows shows for the exe: the compile links
         // `<work>/longshot_game.res` beside Longshot's icon; none, and the exe is named Longshot)
@@ -716,7 +714,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     r.stage(Stage::Finish, "Putting the game folder together");
     let (mut files, exe) = finished_files(p, &compiled, windows)?;
     files.extend(fetched.files.iter().cloned());
-    if o.dlss_mfg {
+    if dlss_mfg {
         let (lib, mark) = mfg::compile(&p.root, &p.work.build, &compile_opts.settings, r)?;
         files.push((lib, p.out.join(mfg::LIBRARY)));
         files.push((mark, p.out.join(mfg::MARK)));
@@ -751,7 +749,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     if !runtimes::streamline_stays(fetched.streamline) {
         remove.extend(runtimes::streamline_files(&p.out));
     }
-    if !o.dlss_mfg {
+    if !dlss_mfg {
         remove.extend([mfg::MARK, mfg::LIBRARY].map(|name| p.out.join(name)));
     }
     // Only the manifest can authorize removing a loose file from a previous build.
@@ -770,7 +768,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         std::fs::create_dir_all(&dir).at(&dir)?;
     }
     let n = folder::install(&p.out, &files, &fetched.pins, &remove, base)?;
-    if !o.dlss_mfg {
+    if !dlss_mfg {
         // Older Python builds did not record these files as installed.
         for name in [mfg::MARK, mfg::LIBRARY] {
             fsx::remove_file(&p.out.join(name))?;
@@ -923,7 +921,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
         r.log(format!("the note of what the builder put in the game folder could not be written ({why})"));
     }
     let mut record = Record::new(&release, &o.game, &o.upscalers);
-    record.dlss_mfg = o.dlss_mfg;
+    record.dlss_mfg = dlss_mfg;
     record.stamp = o.stamp.clone();
     record.features = folder::features(&features);
     // (the mods whose code is in this build, as the game will compare them at its start)
@@ -1029,7 +1027,6 @@ pub fn update_options(out: &Path) -> Result<BuildOptions> {
     let rec = Record::read(&out)?;
     let mut o = BuildOptions::new(rec.game, &out);
     o.upscalers = rec.upscalers;
-    o.dlss_mfg = rec.dlss_mfg || out.join(mfg::MARK).is_file();
     o.update = true;
     Ok(o)
 }
@@ -1298,7 +1295,17 @@ echo '@@done shaders'
     }
 
     #[test]
-    fn update_keeps_mfg_from_a_record_or_legacy_marker() {
+    fn mfg_defaults_to_linux_builds_with_dlss() {
+        let dlss = [Upscaler::Dlss];
+        assert!(mfg::enabled(false, &dlss, None));
+        assert!(!mfg::enabled(true, &dlss, None));
+        assert!(!mfg::enabled(false, &[], None));
+        assert!(!mfg::enabled(false, &[], Some(true)));
+        assert!(!mfg::enabled(false, &dlss, Some(false)));
+    }
+
+    #[test]
+    fn mfg_update_defaults_and_staged_files() {
         let d = std::env::temp_dir().join(format!(
             "longshot-mfg-update-{}-{}",
             std::process::id(),
@@ -1307,9 +1314,11 @@ echo '@@done shaders'
         std::fs::create_dir_all(&d).unwrap();
         let game = crate::GameSource::Nup(d.join("game.nup"));
         let mut record = Record::new("test", &game, &[Upscaler::Dlss]);
+        record.write(&d).unwrap();
+        let update = update_options(&d).unwrap();
+        assert!(mfg::enabled(false, &update.upscalers, update.dlss_mfg));
         record.dlss_mfg = true;
         record.write(&d).unwrap();
-        assert!(update_options(&d).unwrap().dlss_mfg);
         assert!(mfg::needs_change(&d, true));
         std::fs::write(d.join(mfg::MARK), []).unwrap();
         std::fs::write(d.join(mfg::LIBRARY), []).unwrap();
@@ -1317,9 +1326,7 @@ echo '@@done shaders'
         assert!(mfg::needs_change(&d, false));
         record.dlss_mfg = false;
         record.write(&d).unwrap();
-        assert!(update_options(&d).unwrap().dlss_mfg);
         std::fs::remove_file(d.join(mfg::MARK)).unwrap();
-        assert!(!update_options(&d).unwrap().dlss_mfg);
         assert!(mfg::needs_change(&d, false));
         std::fs::remove_file(d.join(mfg::LIBRARY)).unwrap();
         assert!(!mfg::needs_change(&d, false));

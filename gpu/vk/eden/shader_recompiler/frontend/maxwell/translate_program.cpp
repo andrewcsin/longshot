@@ -491,6 +491,10 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
         // (longshot) a workgroup of no invocations, or more than any device runs (its product past 2^32 wraps to a small
         // or zero LocalSize): refused, whatever the environment answered (the renderer caps it first: compute_caps)
         const u64 invocations{u64{program.workgroup_size[0]} * program.workgroup_size[1] * program.workgroup_size[2]};
+        // (and shared memory past 1 MiB, more than any device has: near 2^32 it wrapped DivCeil to an array of length 0)
+        if (program.shared_memory_size > (1U << 20)) {
+            throw NotImplementedException("Shared memory of {} bytes", program.shared_memory_size);
+        }
         if (invocations == 0 || invocations > (u64{1} << 16)) {
             throw NotImplementedException("A workgroup of {}x{}x{}", program.workgroup_size[0], program.workgroup_size[1],
                                           program.workgroup_size[2]);

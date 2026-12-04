@@ -548,9 +548,12 @@ only with inputs). A game frame without one (no copy since: a menu, a movie; a r
 removes the tag, so last frame's is not used. So do a mod's output effect on the picture (the CRT filter, Colour
 vision: the scale pass would run it twice a present), an sRGB view of the picture (read decoded), and an image not made
 at this size (tried again at the next size). While the present cannot use a copy, `framegen_hud_before` makes none
-(`hud.sl_unused`), and a copy left from before is never taken as a later frame's. Where a crop of the picture is
+(`hud.sl_unused`) but keeps the picture's size, so a size changed meanwhile (the Output resolution back to full) is seen
+when that ends; a copy left from before is never taken as a later frame's. Where a crop of the picture is
 scaled, the HUD-less copy is scaled from its crop alone, so the 1 to 3 pixels along the picture's edges can differ from
-the swapchain image's (read there as HUD). The painter's overlays (the FPS counter, mod windows) are drawn after and are not in it, so
+the swapchain image's (read there as HUD). With the blurred sides (`wide.side`), the HUD-less picture's sides are
+blurred from it, so near the hearts or the minimap they differ from the swapchain image's, which are blurred from the
+HUD too: DLSS-G keeps them in place, as the HUD. The painter's overlays (the FPS counter, mod windows) are drawn after and are not in it, so
 DLSS-G keeps them in place too. The log says
 `vk: Streamline DLSS Frame Generation: given the picture from before the HUD (HUD-less colour, ...)` once, and every
 600 game presents how many with DLSS-G on were given it. `RX_VK_DLSSG_HUDLESS=0` gives the swapchain image alone, as

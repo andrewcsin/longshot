@@ -824,6 +824,52 @@ int main(int argc, char** argv) {
             framegen_hud_before(cmd, &picture, 0);
             EXPECT(sl_hudless(cmd, false, false, full, 2560, 1440, swap).made,
                    "Streamline: no HUD-less picture once the copy is the presented picture's size again");
+            // (the picture's size changed while nothing was copied (a mod's output effect on), then the effect off: the new
+            // size is seen, and the copies and the HUD-less picture come again)
+            fx_on = true, frame_no++;
+            framegen_hud_before(cmd, &picture, 0);
+            (void)sl_hudless(cmd, false, false, full, 2560, 1440, swap);
+            picture.width = 3840, picture.height = 2160;
+            const PresentRect big{0, 0, 3840, 2160};
+            frame_no++;
+            framegen_hud_before(cmd, &picture, 0);
+            EXPECT(!sl_hudless(cmd, false, false, big, 3840, 2160, swap, src, nullptr, 3840, 2160).made,
+                   "Streamline: a HUD-less picture made while a mod's output effect is on (it would run twice a frame)");
+            fx_on = false, frame_no++;
+            framegen_hud_before(cmd, &picture, 0);
+            (void)sl_hudless(cmd, false, false, big, 3840, 2160, swap, src, nullptr, 3840, 2160);   // (no copy since)
+            before = picture_copies(), frame_no++;
+            framegen_hud_before(cmd, &picture, 0);
+            const bool copied_big = picture_copies() == before + 1;
+            const SlOut g = sl_hudless(cmd, false, false, big, 3840, 2160, swap, src, nullptr, 3840, 2160);
+            const Made_img* gb = image_of(g.view);
+            const Made_img* gcopy = g.made ? image_of(last_mask()->views[1]) : nullptr;   // (the copy before the HUD)
+            EXPECT(copied_big && g.made && gb && gb->w == 3840 && gb->h == 2160 && gcopy && gcopy->w == 3840 &&
+                       gcopy->h == 2160,
+                   "Streamline: the picture's size changed while a mod's output effect was on, and no HUD-less picture "
+                   "ever again once it is off (the copy's old size is taken as a reduced Output resolution)");
+            picture.width = 2560, picture.height = 1440;
+            frame_no++;   // (that size's present: copies again)
+            framegen_hud_before(cmd, &picture, 0);
+            (void)sl_hudless(cmd, false, false, full, 2560, 1440, swap);
+            frame_no++;
+            framegen_hud_before(cmd, &picture, 0);
+            CHECK(sl_hudless(cmd, false, false, full, 2560, 1440, swap).made);
+            // (a reduced Output resolution: the gameplay upscale's picture smaller than the presented one, so none; then the
+            // setting back: the picture's own size again, and the copies and the HUD-less picture come again)
+            picture.width = 2048, picture.height = 1152, frame_no++;
+            framegen_hud_before(cmd, &picture, 0);
+            EXPECT(!sl_hudless(cmd, false, false, full, 2560, 1440, swap).made,
+                   "Streamline: a HUD-less picture made from a copy that is not the presented picture's size");
+            picture.width = 2560, picture.height = 1440, frame_no++;
+            framegen_hud_before(cmd, &picture, 0);
+            (void)sl_hudless(cmd, false, false, full, 2560, 1440, swap);   // (no copy since)
+            before = picture_copies(), frame_no++;
+            framegen_hud_before(cmd, &picture, 0);
+            const bool copied_back = picture_copies() == before + 1;
+            EXPECT(copied_back && sl_hudless(cmd, false, false, full, 2560, 1440, swap).made,
+                   "Streamline: a reduced Output resolution turned off, and no HUD-less picture ever again (the copy's "
+                   "reduced size kept)");
         }
     }
     picture.format = VK_FORMAT_B10G11R11_UFLOAT_PACK32;

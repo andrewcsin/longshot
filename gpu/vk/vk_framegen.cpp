@@ -1914,11 +1914,15 @@ void framegen_hud_before(VkCommandBuffer cmd, Texture* picture, uint32_t level) 
         !(framegen_on() || dlssg_takes_hud()) || !framegen_hud_wanted())
         return;
     std::lock_guard lk(hud.mu);
-    if (hud.failed || (!framegen_on() && hud.sl_unused)) return;   // (Streamline's present could not use it: none)
+    if (hud.failed) return;
     if (hud.format != picture->format || hud.pw != picture->width || hud.ph != picture->height) {
         for (int i = 0; i < 2; i++) hud_retire(hud.before[i]), hud_retire(hud.after[i]);
         hud.format = picture->format, hud.pw = picture->width, hud.ph = picture->height, hud.prev = false;
     }
+    // (Streamline's present could not use it: none. The picture's size is kept above all the same, so that present sees a
+    // picture of a new size, and a size changed while nothing was copied (a mod's output effect on) holds the copies off
+    // no longer than what held them off)
+    if (!framegen_on() && hud.sl_unused) return;
     Img& before = hud.before[hud.k];   // (this frame's: the frame before's, at k ^ 1, is the HUD layer's)
     if (!hud_image(cmd, before, hud.pw, hud.ph, hud.format, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
         hud.failed = true;
@@ -1964,6 +1968,8 @@ bool framegen_hudless_for_dlssg(VkCommandBuffer cmd, VkImageView view, uint32_t 
     }
     {
         std::lock_guard lk(hud.mu);
+        hud_free_dead();   // (the copies retired by framegen_hud_before at a new size while none were used: hud_source, which
+                           // frees them too, does not run then)
         if (hud.frame_w != w || hud.frame_h != h || hud.frame_format != format) {   // (a new size: tried again)
             hud_retire(hud.frame);
             hud.frame_w = w, hud.frame_h = h, hud.frame_format = format, hud.frame_failed = false;

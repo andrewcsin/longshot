@@ -298,7 +298,7 @@ static int setup(char *dir, size_t n, int *start) { (void)dir; (void)n; (void)st
 static void texture_bin(const char *dir, int face) { (void)dir; (void)face; }
 static void live_textures(const char *dir, int face, const int *bind) { (void)dir; (void)face; (void)bind; }
 static void live_layouts(const char *dir, int face, const int *bind) { (void)dir; (void)bind; written_face = face; }
-static void live_font(const char *dir, int face) { (void)dir; (void)face; }
+static void live_font(const char *dir, int face, const int *bind) { (void)dir; (void)face; (void)bind; }
 %(parts_live)s
 %(live_update)s
 int main(void) {

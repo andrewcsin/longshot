@@ -79,6 +79,8 @@ enum { FR_WAIT = 3 };
 static bool async_on() { return false; }
 static bool sync_waits_on() { return true; }
 static bool per_queue_fences_off() { return false; }
+static struct { int wait_hold_us = 0; } settings;   // (the menu's wait hold, Auto)
+static const auto& settings_start() { return settings; }
 std::mutex sync_order_mu, rec_map_mu;
 std::map<uint64_t, uint64_t> value_rec, value_whole, value_queue;
 struct QueueRun {

@@ -48,6 +48,7 @@ _Static_assert(sizeof(HosMotionState) == sizeof(((MovieMotion *)0)->v), "a motio
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
 #include "../game/game.h"   /* (the game's hooks this file calls) */
+#include "../third_party/renhdrum/include/renhdrum.h"   /* (RENHDRUM_ITEM_*: game_trigger_state's item on ZR) */
 #include "pad_mods.h"   /* (the mods' controller: hos_pad_hook, hos_pointer_held) */
 #include "game_settings.h"   /* the game's settings snapshot */
 /* Controller in background (system/controls), off while Pause in background (system/gameplay) is on: a held game is not
@@ -1189,6 +1190,20 @@ static uint64_t oc_pad_word(uint64_t buttons) {
     return w;
 }
 
+/* (longshot #1084) Invert aiming: while ZR is held (the pads' buttons, or the Controls page's Toggle keeping it) with an
+   aiming item on it (the slingshot or bow, the hookshot or longshot), the pads' right stick's axis goes as its row
+   says: Same as camera (0) keeps the pad threads' Invert camera flip, Off (1) and On (2) give it as they say, so it is
+   flipped once more where they differ */
+static void aim_invert(uint64_t buttons, int32_t stick[4]) {
+    const int aim_x = HOS_SETTING(invert_aim_x, 0), aim_y = HOS_SETTING(invert_aim_y, 0);
+    int zr_item = RENHDRUM_ITEM_NONE;
+    if (!(aim_x || aim_y) || !((buttons | toggles.latched) >> B_ZR & 1) || !game_trigger_state(&zr_item, NULL, NULL) ||
+        (zr_item != RENHDRUM_ITEM_BOW && zr_item != RENHDRUM_ITEM_AIM_TOOL))
+        return;
+    if (aim_x && (aim_x == 2) != (HOS_SETTING(invert_camera_x, 0) != 0)) stick[2] = -stick[2];
+    if (aim_y && (aim_y == 2) != (HOS_SETTING(invert_camera_y, 0) != 0)) stick[3] = -stick[3];
+}
+
 /* (longshot) Walking on the keyboard: the sprint-walk system mod's (game/game.h game_walk_read, game_walk_stick). The
    movement keys push the left stick to its edge, or, while Link walks (the Walk control's key held, or toggled with the
    Controls tab's Walk mode on Toggle), to the Walk speed row's share of the way. Only the movement keys: the camera keys,
@@ -1255,7 +1270,11 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
         static const char *env;
         static int looked;
         if (!looked) looked = 1, env = getenv("HOS_INPUT_BACKGROUND");
-        if (pads_in_background(env, PADS_IN_BACKGROUND_SETTING)) pads_read(buttons, stick, NULL), sprint_now = pad_sprint_down();
+        if (pads_in_background(env, PADS_IN_BACKGROUND_SETTING)) {
+            pads_read(buttons, stick, NULL);
+            aim_invert(*buttons, stick);   /* (the pads alone here: the stick is theirs) */
+            sprint_now = pad_sprint_down();
+        }
         hud_shortcut(0, 0);
         game_walk_read(0, 0);   /* (behind: a toggled walk is kept) */
         goto done;
@@ -1282,6 +1301,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
         menu_was = menu;
         if (!menu) {
             *buttons |= next_after ? bound_pad_buttons(pad_raw_game & ~next_after) : pb;
+            aim_invert(*buttons, ps);   /* (the pads' only: the mouse and the keys are added after) */
             stick_max(stick, ps);
             sprint_now = pad_sprint_down();
         }

@@ -9,6 +9,7 @@ pads_read and read_input's pad block are compiled with tests/test_pads_after_men
 python -I -B tests/test_aim_invert.py [--cc gcc]
 """
 import argparse
+import re
 import subprocess
 import sys
 import tempfile
@@ -29,13 +30,16 @@ SETTINGS_FAKE = r"""int setting_value(const char *field, int otherwise) {
          : !strcmp(field, "invert_aim_x") ? aim_x : !strcmp(field, "invert_aim_y") ? aim_y
          : otherwise;
 }"""
+BASE = pads.PRELUDE.replace(pads.AIM_STUB, "")   # (the pads' item stub: this check has its own)
 OLD_FAKE = pads.PRELUDE[pads.PRELUDE.index("int setting_value("):pads.PRELUDE.index("static uint64_t pads_down;")].rstrip()
-PRELUDE = pads.PRELUDE.replace(OLD_FAKE, r"""static int cam_x, cam_y, aim_x, aim_y;   /* (Invert camera: 0/1; Invert aiming: 0 Same as camera, 1 Off, 2 On) */
+PRELUDE = BASE.replace(OLD_FAKE, r"""static int cam_x, cam_y, aim_x, aim_y;   /* (Invert camera: 0/1; Invert aiming: 0 Same as camera, 1 Off, 2 On) */
 """ + SETTINGS_FAKE) + r"""
 #define RENHDRUM_ITEM_NONE 0
 #define RENHDRUM_ITEM_BOW 1
 #define RENHDRUM_ITEM_AIM_TOOL 2
 #define RENHDRUM_ITEM_HEAVY 4
+enum { B_ZR = 9 };   /* (nn_hid.c's B_ZR, the game's ZR) */
+static struct { uint64_t latched; } toggles;   /* (the Controls page's Toggle column: what it keeps held) */
 static int zr_item = RENHDRUM_ITEM_NONE, link_in_play = 1;
 int game_trigger_state(int *item, int *ammo, int *hits) {
     if (item) *item = zr_item;
@@ -103,6 +107,16 @@ int main(void) {
         aim_x = ON, aim_y = OFF;
         cam_x = 0, cam_y = 1; RIGHT(1000, -2000, -1000, 2000);
     }
+    /* ZR kept held by the Controls page's Toggle (tapped, then let go): aiming all the same */
+    zr_item = RENHDRUM_ITEM_BOW;
+    aim_x = SAME, aim_y = ON; cam_x = 0, cam_y = 0;
+    pads_down = 0;
+    RIGHT(1000, 2000, 1000, 2000);   /* (not kept: no aim) */
+    toggles.latched = 1ULL << B_ZR;
+    RIGHT(1000, 2000, 1000, -2000);
+    toggles.latched = 0;
+    pads_down = PAD(RTRIGGER);
+
     /* The left stick never: Link still walks as the player pushes */
     aim_x = ON, aim_y = ON; cam_x = 0, cam_y = 0;
     pads_stick[0] = 3000, pads_stick[1] = 4000;
@@ -129,7 +143,6 @@ def main():
     pad_block = block(read, "{   /* (longshot) while the Insert menu is open the pads are its own")
     state = hid[hid.index("static volatile LONG pad_raw_now;"):hid.index("uint32_t hos_pad_raw(")]
     state = "static volatile LONG pad_count_now;\n" + state
-    import re
     code = "\n".join((
         block(api, "enum { HOS_SW_A") + ";", block(api, "enum { HOS_PAD_SOUTH") + ";",
         block(api, "enum { HOS_KEY_MOVE_UP") + ";",
@@ -142,7 +155,7 @@ def main():
         block(hid, "void hos_filter_stick("),
         "static volatile LONG pad_left_raw[2];", block(hid, "void hos_stick_range("),
         hid[hid.index("static volatile LONG xinput_pads_now;"):hid.index("static void pads_read(")],
-        block(hid, "static void pads_read("),
+        block(hid, "static void pads_read("), block(hid, "static void aim_invert("),
         "static void game_pads(uint64_t *buttons, int32_t stick[4]) {\n    uint64_t down = 0;\n    int deck_builtin_input = 0;\n"
         "    (void)deck_builtin_input;\n    " + pad_block + "\n    (void)down;\n}",
         MAIN))

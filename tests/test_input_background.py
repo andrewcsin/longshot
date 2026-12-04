@@ -145,6 +145,7 @@ void hos_gameplay_hud_toggle(void) { CHECK(!"unexpected HUD toggle with the shor
 static void host_stick_read(int32_t stick[4]) { (void)stick; }
 int hos_pad_touch_presses(void) { return 0; }   /* (pad_sdl.c's touchpad as Map and Pause, and R2 for the Hookshot) */
 int hos_pad_r2_pull(void) { return 0; }
+static void aim_invert(uint64_t buttons, int32_t stick[4]) { (void)buttons, (void)stick; }   /* (Invert aiming, #1084: test_aim_invert.py) */
 uint64_t game_hookshot_input(uint64_t buttons, int pull, int deep_fire, int cancel, int blocked) {
     (void)pull, (void)deep_fire, (void)cancel, (void)blocked;
     return buttons;

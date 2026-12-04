@@ -32,6 +32,10 @@ def block(text, marker):
     return text[start:end]
 
 
+# (read_input's pad block's Invert aiming, #1084: tests/test_aim_invert.py has it; nothing here)
+AIM_STUB = r"""static void aim_invert(uint64_t buttons, int32_t stick[4]) { (void)buttons, (void)stick; }   /* (Invert aiming, #1084: test_aim_invert.py) */
+"""
+
 PRELUDE = r"""#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -92,7 +96,7 @@ static volatile LONG pad_count_now;
 static int sprint_now;   /* (Sprint's gamepad input, read with the pads: tests/test_sprint.py) */
 enum { SPRINT_KEY = 1, SPRINT_PAD = 2, SPRINT_L3 = 4 };   /* (nn_hid.c's: L3, the gamepad input held is the left stick's press) */
 static int sprint_read(void) { return sprint_now; }
-"""
+""" + AIM_STUB
 
 MAIN = r"""
 /* one read of the game's: what the pads give it */

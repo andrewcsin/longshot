@@ -31,6 +31,13 @@ pub enum Kind {
     Open,
     /// A root mounted `for` seconds ran out of them: its exit plays, and the reconciler unmounts it.
     Expire,
+    /// The control whose help shows changed (the focused one, or with the pointer the one under it), to a Box of its
+    /// root that asked (`onHelp`): its label and help, both empty for none.
+    Help,
+    /// An item of a reorderable list dropped at another place (`onReorder`).
+    Reorder,
+    /// The item of a reorderable list the player holds changed (`onGrab`): its index, -1 when let go.
+    Grab,
 }
 
 impl Kind {
@@ -52,6 +59,9 @@ impl Kind {
             Kind::Range => "range",
             Kind::Open => "open",
             Kind::Expire => "expire",
+            Kind::Help => "help",
+            Kind::Reorder => "reorder",
+            Kind::Grab => "grab",
         }
     }
 }
@@ -75,6 +85,10 @@ pub enum Payload {
     Pointer(f32, f32, &'static str),
     /// `{first, last}`.
     Range(u32, u32),
+    /// `{label, help}`.
+    Help(String, String),
+    /// `{from, to}`: an item's index before and after.
+    Places(u32, u32),
 }
 
 /// One event for a mod's node.

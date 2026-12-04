@@ -151,7 +151,7 @@ that changed are made again.
 | `longshot-game` / `longshot-game.exe` | The game (`build_core::game_layout::program_name`), which the builder starts; a player never does (a folder built by the old Windows Builder had it as `bin/longshot.exe`, which `host/hos_paths.h` still reads) |
 | `longshot_vk.so` / `longshot_vk.dll` | The renderer, beside the game |
 | `longshot_nvngx.dll_nr.dll` | Windows, a build with NVIDIA's NGX SDK: DLSS 5's forwarder beside the renderer, through which it calls the community FP16 model ([DLSS 5](../../user/dlss5.md)); `gpu/vk/dlss_nr_forwarder.c`, linked by `build-compile`'s `link_forwarder` |
-| `libSDL2-2.0.so.0`, `renhdrum.so` / `SDL2.dll`, `SDL3.dll`, `renhdrum.dll` | The controllers' libraries, beside the game; on Windows a shared FFmpeg's DLLs too |
+| `libSDL2-2.0.so.0` / `SDL2.dll`, `SDL3.dll` | The controllers' library, beside the game; on Windows a shared FFmpeg's DLLs too |
 | `image.bin` | The game's image: its modules laid out, patched and relocated. Made from the dump: it never leaves the PC |
 | `longshot_romfs.idx` | The romfs's index: where each file of the romfs is in the player's .nup ([below](#the-romfs-read-in-place)) |
 | `longshot_damaged_files.txt` | Only for an incomplete dump: its damaged files and what is read in their place |
@@ -455,19 +455,20 @@ pack at the end of its file (`builder/crates/build-driver/src/sources.rs`, the p
 `longshot-packager release sources` makes the pack):
 
 - **the tree** it builds from: `host/`, `gpu/`, the `third_party/` and `assets/` the build reads, the release's name
-  (`VERSION`), the prebuilt third-party objects (`third_party_objects/`), RenHDrum's library;
+  (`VERSION`), the prebuilt third-party objects (`third_party_objects/`);
 - **the build tools**, `tools.lock`'s for its platform, each at `tools/<name>/` in the tree.
 
 In the pack's tree is **the game's Rust**, `liblongshot_rs.a` built from that tree for the program's platform, at
 `longshot-rs/prebuilt/<platform>/` (the release builds it, `scripts/longshot_builder.py game-rust`, and adds it,
-`release sources --add`; `from-source` does the same for the builder it makes): a build of the tree the program carries
+`release sources --add`; `from-source` does the same for the builder it makes; a release's has no debug info, [symbols](releases.md#symbols)): a build of the tree the program carries
 links it, and compiles no Rust; a build of any other tree, a checkout's, takes the tree's own from the object store by
 its inputs' key, or compiles it there once with cargo ([the game's Rust in the
 store](build.md#the-games-rust-in-the-store)), on a thread of its own beside the C's compile, the links waiting for it. `longshot-builder dev sources` says whether the program carries it (`the game's Rust: carried for <platform>`).
 
 The pack is made of members, each a zstd frame of its own (`tree/<part>`, `tools/<name>`), so that a release whose tools
 or most of whose sources did not change has the same bytes there, and a delta from the last release is small (about
-760 KB for a one-file change). At the first use the tree is unpacked into `<cache>/sources/<the members' hash>/`, each
+760 KB for a one-file change). The game's Rust is one library in a member of its own, `tree/longshot-rs`, which most
+changes rewrite in places: it alone is compressed with `zstd --rsyncable`, so a delta resends part of it, not all. At the first use the tree is unpacked into `<cache>/sources/<the members' hash>/`, each
 file checked against its SHA-256 and the folder renamed into place once whole; each tool once into
 `<cache>/tools/<name>-<hash>/`, linked from there, so a release with the same tool unpacks nothing of it. That takes
 about 2 s. `longshot-builder dev sources` unpacks it now and prints the folders (a launcher can do it ahead of the first
@@ -651,8 +652,8 @@ check is a NaN result or any subnormal (FZ or not: rare, and it keeps the check 
 branch weighted unlikely) the exact semantics run instead, in a helper written once per unit (`internal`, `noinline`,
 `cold`), taking the operands and FPCR. The semantics check counts both paths and fails unless both ran.
 
-By default (`LONGSHOT_FP_NAN_MID=0` turns it off: [build switches](build.md#build-switches)), the slow path of an add,
-subtract, multiply, divide, FMULX or fused multiply-add in a hot unit has a middle path (`nan_mid` in
+With `LONGSHOT_FP_NAN_MID=1` (off by default since 2026-11-29: [build switches](build.md#build-switches)), the slow
+path of an add, subtract, multiply, divide, FMULX or fused multiply-add in a hot unit has a middle path (`nan_mid` in
 `crates/sem/src/fpfast.rs`, after `simplify`): where no operand lane and no lane of the fast value is subnormal, every
 flush of the exact semantics is the identity, so their value is the NaN choice applied to the host's operation, inline;
 only a subnormal lane takes the helper. A vector with a NaN in one lane (the cloth keeps one in its fourth) so takes a

@@ -3,8 +3,11 @@
 import { styles } from "longshot/ui";
 import * as host from "longshot/settings-host";
 import type { SettingsHostDecl } from "longshot/settings-host";
+import { t } from "longshot/i18n";
 import log from "longshot/log";
-import type { Asking } from "./view.ts";
+import { laidOut } from "./view.ts";
+import type { Asking, View } from "./view.ts";
+import type { ModsPlace } from "./mods.ts";
 
 export const st = styles({
   /** (as tall as the room left, and no taller: what scrolls inside it scrolls) */
@@ -13,12 +16,19 @@ export const st = styles({
   bindLabel: { flexGrow: 1, flexShrink: 0, maxSize: { width: "50%" } },
   /** A binding's Choice or Keybind: gives way to its label. */
   bindInput: { flexShrink: 1, minSize: { width: 0 } },
+  fogSlider: { flexGrow: 1, flexShrink: 1, minSize: { width: 0 } },
+  fogValue: { minSize: { width: 112 }, flexShrink: 0, color: "$ink" },
   /** A line of a page's own (a meter), from where the rows' labels start. */
   line: { padding: { left: 14, right: 14 } },
   muted: { color: "$muted" },
   danger: { color: "$danger" },
   meter: { size: { width: 540, height: 12 } },
 });
+
+/** A page's declarations laid out with the menu's tabs and pages, in the menu's language (kept by the store with them,
+ *  once a generation: one function for every reader of a page, so they share it). */
+export const lay = (decls: SettingsHostDecl[], page: string): SettingsHostDecl[] =>
+  laidOut(decls, (english) => t(english), page);
 
 /** A change refused: said once a kind in the log (the row then shows the game's answer). */
 const told = new Set<string>();
@@ -34,7 +44,10 @@ export function settle(what: string, p: Promise<boolean>) {
 /** What the player does to the view: a tab or page shown, Back, a question asked or answered. */
 export type Go = (a: Act) => void;
 export type Act = { kind: "tab"; tab: number } | { kind: "open"; id: string; label: string } | { kind: "back" }
-  | { kind: "ask"; asking: Asking } | { kind: "answered" };
+  | { kind: "ask"; asking: Asking } | { kind: "answered" }
+  | { kind: "search"; query: string; submitted?: boolean }
+  /** A search's result: its tab and page, the control to focus there; the Mods tab's: what system/mods-tab is told. */
+  | { kind: "goto"; tab: number; page: View["page"]; target: string; mods?: ModsPlace };
 
 /** The texts of a row's values: its own choices (the text of `lo` onwards, by value: a value left out of the list,
  *  one not pickable, keeps the others' texts in place), else the game's. */

@@ -54,6 +54,7 @@ pub fn install(wiring: Wiring) {
             chain::install_engine(site, cb.handler);
         }
     }
+    crate::narration::install();
 }
 
 /// The core's engine callbacks: the host's features first, then the game's features by module.
@@ -157,6 +158,7 @@ fn features() -> Vec<EngineCallback> {
         // ---- the present and the output preview's window swap: the host's C, which keeps their state ----
         EngineCallback { site: "present.eventPoll", handler: Handler::C(host_sys::sites::present_event_poll()) },
         EngineCallback { site: "present.eventPollLoop", handler: Handler::C(host_sys::sites::present_event_poll()) },
+        EngineCallback { site: "frame.limiterWait", handler: Handler::C(host_sys::sites::frame_limiter_wait()) },
         EngineCallback { site: "present.pollSleep", handler: Handler::C(host_sys::sites::present_poll_sleep()) },
         EngineCallback { site: "present.queueWait", handler: Handler::C(host_sys::sites::present_queue_wait()) },
         EngineCallback { site: "present.preAcquire", handler: Handler::C(host_sys::sites::present_pre_acquire()) },
@@ -231,7 +233,9 @@ fn say_life(site: &str, lines: &core::sync::atomic::AtomicU32, g: &GuestCtx<'_>,
 fn on_life_hit(cx: &mut SiteCx<'_, '_>) -> i32 {
     let g = cx.guest();
     let game = g.w(crate::layout::heart_protection::NEW_REG);
-    if crate::debug::hearts_protected() {
+    if crate::heart_protection::held_hit_refused(g) {
+        host_sys::log::info("actors: a stopped mod's player.kill hit the game held was refused");
+    } else if crate::debug::hearts_protected() {
         crate::heart_protection::life_hit(g);
     }
     say_life("player.lifeHit", &LIFE_HIT_LINES, g, game);

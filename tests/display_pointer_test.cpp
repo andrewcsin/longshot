@@ -41,11 +41,17 @@ static HosPointer game_pointer = HOS_POINTER_INIT;
 static int menu_open = 1, game_menu_open;
 static LONG game_menu_mouse;   // (a game menu has the mouse, the Insert menu closed: the side buttons' rule, nn_hid.c)
 [[maybe_unused]] static LONG gm_mx, gm_my, gm_shown;
+[[maybe_unused]] static LONG64 gm_mouse_ns;   // (the idle delay restarts when the capture is let go, host/display.c)
 static LONG play_wheel;
 static LONG64 play_wheel_ns;
 static int captured_before_menu, esc_had_capture;   // (Esc's note: host/display.c)
+// (the builder's clip_cursor, asked when the window's own ClipCursor is refused: clip() here never is; host/display.c)
+[[maybe_unused]] static int builder_clip;
+[[maybe_unused]] static int game_builder_clip_cursor(int) { return -1; }
+[[maybe_unused]] static void hos_log(const char*, ...) {}
 static int64_t hos_now_ns() { return 100000000; }
 static void gm_cursor_off(HWND) {}
+[[maybe_unused]] static void cursor_shape_now(HWND) {}   // (UI's cursor shape, set as a menu opens)
 
 static bool shown = true;
 static void gm_mouse_used() { shown = true; }

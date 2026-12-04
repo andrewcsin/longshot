@@ -69,11 +69,12 @@ pub mod mods_host;
 pub mod native;
 pub mod nav;
 pub mod net;
+pub mod notices;
 pub mod ogg;
 pub mod pad_routes;
 pub mod poses;
 pub mod recordings;
-pub mod reload;
+pub mod restart_note;
 pub mod rules;
 pub mod settings_host;
 mod settings_push;
@@ -151,6 +152,8 @@ pub struct Services {
     writes: RefCell<writes::Writes>,
     timers: RefCell<time::Timers>,
     i18n: RefCell<i18n::I18n>,
+    notices: RefCell<notices::Board>,
+    notice_owners: RefCell<notices::Owners>,
     dev: RefCell<dev::Dev>,
     camera: RefCell<camera::CameraService>,
     input: RefCell<input::InputService>,
@@ -233,6 +236,8 @@ impl Services {
             writes: RefCell::default(),
             timers: RefCell::default(),
             i18n: RefCell::default(),
+            notices: RefCell::default(),
+            notice_owners: RefCell::default(),
             dev: RefCell::default(),
             camera: RefCell::default(),
             input: RefCell::default(),
@@ -400,6 +405,7 @@ impl Services {
         self.writes.get_mut().gone(id);
         self.timers.get_mut().gone(id);
         self.i18n.get_mut().gone(id);
+        self.settings_host.get_mut().gone(id);
         self.input_gone(id);
         self.items_gone(id);
         self.actors_gone(id);
@@ -470,6 +476,11 @@ impl Services {
         out
     }
 
+    /// Publish the menu's values again when the game selected a different area's fog profile.
+    pub fn refresh_menu_settings(&self) {
+        self.settings.borrow().publish_menu(&self.storage.borrow());
+    }
+
     /// The Mods tab's value of a setting of a mod's page, made on the main thread: `false` when it is not one of its
     /// values or not editable now (a save's only while a playthrough is open and its mod runs).
     pub fn menu_setting(&mut self, _main: &MainThread, id: &str, key: &str, json: Option<&str>) -> bool {
@@ -533,6 +544,12 @@ impl ModApi<'_> {
     #[must_use]
     pub fn has_permission(&self, permission: Permission) -> bool {
         self.grants.holds(permission)
+    }
+
+    /// A short message on screen (`ui.hud`): [`notices`]' bounds, `key` replacing the mod's notice of that key.
+    pub fn notify(&mut self, text: &str, key: Option<&str>, seconds: Option<f64>) -> ApiResult<()> {
+        self.require(Permission::UiHud)?;
+        self.services.notify(self.main, self.id, text, key, seconds)
     }
 
     /// Its settings (no permission: they are its own).

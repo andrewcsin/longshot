@@ -13,10 +13,11 @@
 //!
 //! Every change is the game's (a mod, the control bridge, the menu through the settings service:
 //! [`OptionsFile::set_line`]): what the engine's settings do to each other is made here ([`crate::engine_rules`]: the
-//! Quality preset's rows, Custom once a row a preset sets is changed, Auto (this PC), Set up for a weak laptop), then the
+//! Quality preset's rows, Custom once a row a preset sets is changed, Auto (this PC)), then the
 //! snapshot goes to the renderer and the host. The renderer writes nothing back: it reports facts (its capabilities and
 //! status: this PC's hardware, what it measured in play), and the game's rules take them at its frame ([`frame`]).
-//! The host's bindings are read back into the controls' lines after each snapshot (a Layout preset applied).
+//! The controls' bindings are the game's too ([`binds::Table`], read from the `pad_` and `key_` lines): every change to
+//! them is written back where it is made, Sprint's layout and a Layout preset among the rules.
 //!
 //! The file is `settings.toml` (one table per mod, only what differs from the defaults: [`crate::settings_file`]); a
 //! profile's `settings.ini` from before is read once, its old versions moved, and written as `settings.toml`.
@@ -27,7 +28,6 @@
 //! preset's) takes the layer off that setting for the rest of the run, as the renderer's `env_release` did.
 
 use std::collections::BTreeMap;
-use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -38,7 +38,7 @@ use host_sys::settings_abi::LsSettings;
 
 use crate::engine_rules::{self, AutoChoice};
 use crate::options_store::{self, OPTIONS_VERSION, OptionsDoc, Saved};
-use crate::settings_file;
+use crate::{fog_profiles, settings_file};
 
 /// How long after a change the file is written: a slider dragged writes once.
 const WRITE_AFTER: Duration = Duration::from_millis(500);
@@ -46,6 +46,8 @@ const WRITE_AFTER: Duration = Duration::from_millis(500);
 /// The options file as the game owns it.
 pub struct DocOptions {
     doc: Mutex<OptionsDoc>,
+    /// The map whose Custom fog profile the menu can edit.
+    fog_area: Mutex<String>,
     /// Where it is written; `None` (no file for this run) keeps it in memory.
     path: Option<PathBuf>,
     /// The settings the game owns for the native sides ([`options_store::area_decls`]), read once.
@@ -63,8 +65,8 @@ pub struct DocOptions {
     /// The last write failed, and said so in the log (once, until a write succeeds again).
     unwritten: AtomicBool,
     generation: AtomicU64,
-    /// The keys as the host's bindings reader last listed them (`game_options_key` hands out pointers into it).
-    listed: Mutex<Vec<CString>>,
+    /// The controls' bindings, as the `pad_` and `key_` lines hold them.
+    binds: Mutex<binds::Table>,
     /// Dynamic resolution's last fixed Render resolution, for its Off (the renderer's row kept it: #2434).
     last_fixed: std::sync::atomic::AtomicI64,
     /// The owners of the lines the built-in mods do not declare (a script mod's), by key: their tables in the file.
@@ -85,8 +87,6 @@ pub struct DocOptions {
 struct Facts {
     /// The capabilities were taken once (Auto (this PC) at the start, a new install's Output resolution).
     started: AtomicBool,
-    /// The renderer's last move of the host's bindings taken (`LsRendererStatus.binds_serial`).
-    binds_serial: std::sync::atomic::AtomicU8,
     /// A new install's Output resolution was taken ([`DocOptions::output_fact`]).
     output_taken: AtomicBool,
     /// The vendor's upscaler that ran when last seen (`LsRendererStatus.upscaler`).
@@ -95,8 +95,6 @@ struct Facts {
     load_serial: std::sync::atomic::AtomicU32,
     /// Auto (this PC)'s tuning is done for this run (settled, or the CPU holds the frame rate).
     tuned: AtomicBool,
-    /// Set up for a weak laptop was applied this run.
-    laptop: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -174,8 +172,9 @@ impl DocOptions {
             .collect();
         let doc_has_settings = doc.has_options();
         let output_chosen = doc.value_text("output_res").is_some();
-        Self {
+        let this = Self {
             doc: Mutex::new(doc),
+            fog_area: Mutex::new(String::new()),
             path,
             decls,
             optional: options_store::optional_owners(),
@@ -184,14 +183,16 @@ impl DocOptions {
             writing: Mutex::new(()),
             unwritten: AtomicBool::new(false),
             generation: AtomicU64::new(0),
-            listed: Mutex::new(Vec::new()),
+            binds: Mutex::new(binds::Table::default()),
             last_fixed: std::sync::atomic::AtomicI64::new(engine_rules::QUALITY),
             owners: Mutex::new(owners),
             schema: settings_file::Schema::native(),
             first_start: !doc_has_settings,
             output_chosen,
             facts: Facts::default(),
-        }
+        };
+        this.load_binds();
+        this
     }
 
     /// `settings.toml` at `path` read ([`Self::from_file`]); when there is none, an older Longshot's file beside it
@@ -209,6 +210,7 @@ impl DocOptions {
     ) -> Self {
         let doc = Self::open_file(path, decls, aspect, overrides);
         doc.read_launcher();
+        doc.load_binds();
         doc
     }
 
@@ -234,7 +236,8 @@ impl DocOptions {
         for key in launcher.keys() {
             let (Some(d), Some(t)) = (self.decl(key), launcher.value_text(key)) else { continue };
             let Some(text) = held_text(d, t.trim()) else { continue };
-            if before.get(key) != Some(&text) {
+            // (the record read as the line is: one an older Longshot wrote, a preset by its number, is the same choice)
+            if before.get(key).and_then(|was| held_text(d, was)).as_ref() != Some(&text) {
                 doc.set(key, &text);
                 set.push(key.to_owned());
             }
@@ -313,7 +316,15 @@ impl DocOptions {
     #[must_use]
     pub fn snapshot(&self) -> LsSettings {
         let mut doc = self.doc().clone();
-        for (k, t) in lock(&self.overrides).iter() {
+        let overrides = lock(&self.overrides);
+        if Self::fog_local(&doc, &overrides) {
+            let prefix = fog_profiles::area_prefix(&lock(&self.fog_area));
+            for field in fog_profiles::fields() {
+                let value = fog_profiles::area_value(&doc, &prefix, field);
+                doc.set(field.key, &value);
+            }
+        }
+        for (k, t) in overrides.iter() {
             doc.set(k, t);
         }
         let mut values = options_store::read_values(&doc, &self.decls);
@@ -395,9 +406,52 @@ impl DocOptions {
         }
     }
 
+    fn fog_local(doc: &OptionsDoc, overrides: &BTreeMap<String, String>) -> bool {
+        overrides.get(fog_profiles::GLOBAL).map(String::as_str).or_else(|| doc.value_text(fog_profiles::GLOBAL))
+            == Some("0")
+    }
+
+    fn set_fog_area(&self, map: &str) -> bool {
+        {
+            let mut active = lock(&self.fog_area);
+            if *active == map {
+                return false;
+            }
+            map.clone_into(&mut active);
+        }
+        if Self::fog_local(&self.doc(), &lock(&self.overrides)) {
+            self.republish();
+            return true;
+        }
+        false
+    }
+
+    fn reset_fog_layer(&self, key: &str) -> bool {
+        let fields = match key {
+            "fog_reset_ground" => fog_profiles::GROUND,
+            "fog_reset_sky" => fog_profiles::SKY,
+            _ => return false,
+        };
+        if self.line(fog_profiles::PRESET).as_deref() == Some(fog_profiles::CUSTOM) {
+            let mut changed = false;
+            for field in fields {
+                if !self.set_by_run(field.key) {
+                    changed |= self.put(field.key, field.default);
+                }
+            }
+            if changed {
+                self.changed();
+            }
+        }
+        true
+    }
+
     /// A line set: `true` when the document or the environment's layer changed. A line the environment holds at the
     /// same value is left as it is; at another, the layer comes off it and the line is set.
     fn put(&self, key: &str, text: &str) -> bool {
+        let fog_field = fog_profiles::get(key);
+        let normalized = fog_field.and_then(|field| text.trim().parse().ok().map(|value| field.normalized(value)));
+        let text = normalized.as_deref().unwrap_or(text);
         let mut changed = false;
         {
             let mut o = lock(&self.overrides);
@@ -410,6 +464,19 @@ impl DocOptions {
             }
         }
         let mut doc = self.doc();
+        if let Some(field) = fog_field {
+            if Self::fog_local(&doc, &lock(&self.overrides)) {
+                let prefix = fog_profiles::area_prefix(&lock(&self.fog_area));
+                if !prefix.is_empty() && fog_profiles::area_value(&doc, &prefix, field) != text {
+                    doc.set(&format!("{prefix}{key}"), text);
+                    changed = true;
+                }
+                return changed;
+            }
+            if doc.value_text(key).is_none() && field.default == text {
+                return changed;
+            }
+        }
         if doc.value_text(key) != Some(text) {
             doc.set(key, text);
             changed = true;
@@ -426,11 +493,6 @@ impl DocOptions {
         let facts = &self.facts;
         let status = host_sys::settings_link::status();
         let serial = status.as_ref().map_or(0, |s| s.auto_load_serial);
-        // (the host's bindings moved by the renderer, Reset to defaults: their lines read back)
-        let binds = status.as_ref().map_or(0, |s| s.binds_serial);
-        if facts.binds_serial.swap(binds, Ordering::AcqRel) != binds {
-            self.controls_changed();
-        }
         // (the vendor's upscaler that runs: a change can move Auto's Render resolution, whatever the tuning does)
         let running_family = status.as_ref().map_or(0, |s| s.upscaler);
         let started = facts.started.load(Ordering::Acquire);
@@ -590,46 +652,82 @@ impl DocOptions {
         }
     }
 
-    /// Set up for a weak laptop pressed ([`engine_rules::weak_laptop_lines`]): its rows set as one preset of the game's.
-    pub fn weak_laptop(&self) {
-        for (k, v) in engine_rules::weak_laptop_lines() {
-            self.put(k, &v.to_string());
+    /// The bindings read from the lines. Nothing is laid out here: a file's inputs are the player's, none among them
+    /// (nightlies from #2822 saved Sprint's row without its buttons, and such a file reads the same as one whose player
+    /// cleared them; turning the row off and on gives them back).
+    fn load_binds(&self) {
+        let (table, walk_taken) = binds::Table::from_lines(|k| self.file_line(k));
+        if walk_taken {
+            host_sys::log::info("game: no Walk key: the settings give its default key to another control");
         }
-        let (k, v) = engine_rules::SHADOW_RESOLUTION;
-        crate::menu::set(k, v);
-        self.facts.laptop.store(true, Ordering::Release);
-        host_sys::log::info(
-            "game: Set up for a weak laptop: the game's own upscaler at its smallest share, the plain window scale, the \
-             handheld profile (after a restart), Minimum's mip trimming",
-        );
-        self.changed();
+        *lock(&self.binds) = table;
     }
 
-    /// Whether Set up for a weak laptop was applied this run.
-    #[must_use]
-    pub fn laptop_applied(&self) -> bool {
-        self.facts.laptop.load(Ordering::Acquire)
+    /// The bindings now.
+    pub(crate) fn with_binds<R>(&self, f: impl FnOnce(&binds::Table) -> R) -> R {
+        f(&lock(&self.binds))
     }
 
-    /// The controls' lines and the Layout preset put as the host's bindings make them: true when one changed.
-    fn put_controls(&self) -> bool {
+    /// Whether Sprint is on now (the run's value over the file's).
+    pub(crate) fn sprint_on(&self) -> bool {
+        self.line("sprint").is_some_and(|t| options_store::atoi(&t) != 0)
+    }
+
+    /// The bindings' lines and the Layout preset put as `table` makes them: true when one changed. The caller holds the
+    /// table's lock, so that two changes are written in the order they were made.
+    fn write_binds(&self, table: &binds::Table) -> bool {
         let mut changed = false;
-        for (k, v) in host_sys::bindings::control_lines() {
-            changed |= self.put(&k, &v);
+        for (k, v) in table.lines() {
+            // (no line for an empty value there was none for)
+            if !v.is_empty() || self.file_line(&k).is_some() {
+                changed |= self.put(&k, &v);
+            }
         }
         let int = |k: &str| self.line(k).map_or(0, |t| options_store::atoi(&t));
-        let layout = host_sys::bindings::detect_pad_layout(int("button_prompts"), int("layout_preset"));
+        let layout = table.detect_preset(int("button_prompts"), int("layout_preset"));
         changed |= self.put("layout_preset", &layout.to_string());
         changed
     }
 
-    /// A bind made in the menu (the game's): the controls' lines and the Layout preset written.
-    pub fn controls_changed(&self) {
-        if self.put_controls() {
+    /// The bindings changed by `f` and its lines written, as one step: what `f` gave, and whether a line changed.
+    fn edit_binds<R>(&self, f: impl FnOnce(&mut binds::Table) -> R) -> (R, bool) {
+        let mut held = lock(&self.binds);
+        let r = f(&mut held);
+        let changed = self.write_binds(&held);
+        (r, changed)
+    }
+
+    /// The bindings changed by `f` and written: a change the menu or the control bridge makes.
+    pub(crate) fn change_binds<R>(&self, f: impl FnOnce(&mut binds::Table) -> R) -> R {
+        let (r, changed) = self.edit_binds(f);
+        if changed {
             self.dirty.store(true, Ordering::Release);
-            self.publish_host();
             writer_wake();
         }
+        // (the host's snapshot, and with it its copy of the bindings: nothing here is the renderer's, and a control
+        // bridge's bind comes on the thread that reads the controllers)
+        self.publish_host();
+        r
+    }
+
+    /// A change of the bindings that follows a setting's, made before its snapshot goes out.
+    fn bind_rule(&self, f: impl FnOnce(&mut binds::Table)) {
+        self.edit_binds(f);
+    }
+
+    /// The Controls page's Reset to defaults: every control's inputs and Toggle (Sprint's on, the buttons' off) back,
+    /// Sprint laid out again while it is on.
+    pub fn reset_controls(&self) {
+        for name in binds::NAMES {
+            let key = format!("bind_{name}");
+            if self.decl(&key).is_some() {
+                self.put(&key, if name == "sprint" { "1" } else { "0" });
+            }
+        }
+        self.put("layout_preset", "0");
+        let sprint = self.sprint_on();
+        self.change_binds(|t| t.reset_all(sprint));
+        self.changed();
     }
 
     /// Dynamic resolution as its row shows it: on while the Render resolution is Auto and the upscaler runs below
@@ -658,6 +756,20 @@ impl DocOptions {
         let int = |k: &str| self.line(k).map_or(0, |t| options_store::atoi(&t));
         if key == "resolution" && engine_rules::fixed_stop(int("resolution")) {
             self.last_fixed.store(int("resolution"), Ordering::Relaxed);
+        }
+        // (Sprint turned on or off: it gets Shift and the left stick's press, or gives them back)
+        if key == "sprint" {
+            let on = int("sprint") != 0;
+            self.bind_rule(|t| t.sprint_layout(on));
+        }
+        // (a Layout preset chosen: its inputs bound; Switch 2 Pro with the Switch's button icons)
+        if key == "layout_preset" {
+            let preset = int("layout_preset");
+            if preset == 3 {
+                self.put("button_prompts", "1");
+            }
+            self.bind_rule(|t| t.apply_preset(preset));
+            return;
         }
         if key == "quality_preset" {
             let caps = host_sys::settings_link::capabilities();
@@ -715,6 +827,22 @@ impl DocOptions {
         }
     }
 
+    /// The ReShade presets installed changed: the snapshot made again, so the preset chosen has its place in the new
+    /// list (0, Off, while it is not in it: its line is kept). Nothing owed to the file.
+    pub fn presets_changed(&self) {
+        let _ = self.republish();
+    }
+
+    /// The lists some settings' numbers are places in (the ReShade presets, the Menu themes, the game languages mods
+    /// add) are made: the host read the file before them (`game_settings_at_start`), so those three are worked out
+    /// again, in the snapshot and in the start's, which a restart is asked against. Once, at `game_init`.
+    pub fn lists_made(&self) {
+        if let Some(start) = AT_START.get() {
+            let _ = AT_START_LISTED.set(listed(start, &self.snapshot()));
+        }
+        let _ = self.republish();
+    }
+
     fn changed(&self) {
         self.dirty.store(true, Ordering::Release);
         if !self.republish() {
@@ -727,7 +855,8 @@ impl DocOptions {
     /// it per use (both kept for the run). Nothing owed to the file. False: the renderer did not take it.
     fn republish(&self) -> bool {
         let now = self.publish_host();
-        let at_start = AT_START.get_or_init(|| now.clone());
+        let first = AT_START.get_or_init(|| now.clone());
+        let at_start = AT_START_LISTED.get().unwrap_or(first);
         host_sys::settings_link::apply(now, at_start)
     }
 
@@ -749,6 +878,9 @@ impl DocOptions {
         NOW.store(at.cast_mut(), Ordering::Release);
         // SAFETY: `at` points into a box RING holds for the rest of the run, never freed nor moved.
         let s = unsafe { &*at };
+        // (and the host's copy of the bindings, Sprint's row and Toggle in it: still under the ring's lock, so that
+        // copies go out in their snapshots' order)
+        crate::binds::publish(self.with_binds(|t| *t.slots()), s.sprint != 0, s.bind_sprint != 0);
         // (after the snapshot is the host's: a reader that sees this revision sees the settings it stands for)
         REVISION.fetch_add(1, Ordering::Release);
         s
@@ -760,7 +892,14 @@ impl OptionsFile for DocOptions {
         if let Some(t) = lock(&self.overrides).get(key) {
             return Some(t.clone());
         }
-        self.doc().value_text(key).map(str::to_owned)
+        let doc = self.doc();
+        if let Some(field) = fog_profiles::get(key)
+            && Self::fog_local(&doc, &lock(&self.overrides))
+        {
+            let prefix = fog_profiles::area_prefix(&lock(&self.fog_area));
+            return Some(fog_profiles::area_value(&doc, &prefix, field));
+        }
+        doc.value_text(key).map(str::to_owned)
     }
 
     fn owned_by(&self, key: &str, mod_id: &str) {
@@ -808,10 +947,17 @@ fn kept_by_builder(_: Option<&Path>) -> Option<bool> {
 /// A switch's text as the file would hold the setting's value (held to its range as a line read is), `None` for one
 /// the declaration does not keep.
 fn held_text(d: &SettingDecl, text: &str) -> Option<String> {
+    if let Some(field) = fog_profiles::get(&d.key) {
+        return text.trim().parse().ok().map(|value| field.normalized(value));
+    }
     let one = OptionsDoc::parse(&format!("{}={text}\n", d.key));
     match options_store::read_values(&one, std::slice::from_ref(d)).remove(d.key.as_ref())? {
+        // (the game's language by its code)
+        Saved::Int(n) if d.native.codec == api::settings::Codec::Language => api::game_languages::row_code(n),
+        Saved::Int(n) if d.native.codec == api::settings::Codec::Theme => api::themes::line_of(n),
         Saved::Int(n) | Saved::Device(n, _) => Some(n.to_string()),
         Saved::Size(w, h) => Some(format!("{w}x{h}")),
+        Saved::Preset(_, id) => Some(id),
         Saved::Key(vk) => Some(key_names::name(vk).unwrap_or_default()),
     }
 }
@@ -955,11 +1101,18 @@ pub fn flush() {
 
 static WAKE: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
 
-/// The game's frame (the acquire phase): the renderer's facts taken by the game's rules ([`DocOptions::take_facts`]).
-pub fn frame() {
-    if let Some(doc) = opened() {
+/// The acquire phase's settings update. True if an area change also changed the menu's fog values.
+pub fn frame() -> bool {
+    opened().is_some_and(|doc| {
         doc.take_facts();
-    }
+        // (a mod's theme's place in the list moved: the Menu theme's number made again for the renderer)
+        static THEMES: AtomicU64 = AtomicU64::new(0);
+        let themes = api::themes::generation();
+        if THEMES.swap(themes, Ordering::Relaxed) != themes {
+            let _ = doc.republish();
+        }
+        doc.set_fog_area(&game_core::travel::perf_place().map)
+    })
 }
 
 /// Starts the writer (once) and tells it a write is owed: it waits [`WRITE_AFTER`] from the last change, then writes.
@@ -1003,6 +1156,23 @@ static REVISION: AtomicU64 = AtomicU64::new(0);
 #[allow(clippy::vec_box, reason = "each snapshot boxed: its address handed out stays put as the list grows")]
 static RING: Mutex<Vec<Box<LsSettings>>> = Mutex::new(Vec::new());
 static AT_START: OnceLock<LsSettings> = OnceLock::new();
+/// The start's again once the lists were made ([`DocOptions::lists_made`]); [`AT_START`] stays where it was handed out.
+static AT_START_LISTED: OnceLock<LsSettings> = OnceLock::new();
+
+/// The settings as this run started with them, `None` before the file was read.
+fn at_start() -> Option<&'static LsSettings> {
+    AT_START_LISTED.get().or_else(|| AT_START.get())
+}
+
+/// `start` with the values that are places in lists made after it taken from `now`.
+fn listed(start: &LsSettings, now: &LsSettings) -> LsSettings {
+    LsSettings {
+        reshade_preset: now.reshade_preset,
+        menu_theme: now.menu_theme,
+        game_language: now.game_language,
+        ..start.clone()
+    }
+}
 
 /// Whether the run started with the Handheld profile.
 fn started_handheld() -> bool {
@@ -1074,11 +1244,11 @@ impl api::services::host::SettingsAtStart for AtStart {
     }
 
     fn int_at_start(&self, key: &str) -> Option<i64> {
-        AT_START.get()?.int(key).map(i64::from)
+        at_start()?.int(key).map(i64::from)
     }
 
     fn changed_since_start(&self, keys: &[&str]) -> Vec<String> {
-        let Some(start) = AT_START.get() else { return Vec::new() };
+        let Some(start) = at_start() else { return Vec::new() };
         // SAFETY: game_settings's snapshot is never freed in the run.
         let Some(now) = (unsafe { game_settings().as_ref() }) else { return Vec::new() };
         let doc = opened();
@@ -1101,17 +1271,15 @@ impl api::services::host::SettingsAtStart for AtStart {
     }
 
     fn output_sizes(&self) -> Option<((u32, u32), (u32, u32))> {
-        let start = AT_START.get()?;
+        let start = at_start()?;
         // SAFETY: as changed_since_start: read at once.
         let now = unsafe { game_settings().as_ref() }?;
         let size = |(w, h): (i32, i32)| (u32::try_from(w).unwrap_or(0), u32::try_from(h).unwrap_or(0));
         Some((size(started_output(start)), size((now.output_res_w, now.output_res_h))))
     }
 
-    fn controls_changed(&self) {
-        if let Some(d) = opened() {
-            d.controls_changed();
-        }
+    fn reset_controls(&self) -> bool {
+        opened().map(|d| d.reset_controls()).is_some()
     }
 
     fn dynamic_resolution(&self) -> Option<bool> {
@@ -1126,12 +1294,12 @@ impl api::services::host::SettingsAtStart for AtStart {
         flush();
     }
 
-    fn weak_laptop(&self) -> bool {
-        opened().map(|d| d.weak_laptop()).is_some()
+    fn fog_area_loaded(&self) -> bool {
+        opened().is_some_and(|doc| !lock(&doc.fog_area).is_empty())
     }
 
-    fn laptop_applied(&self) -> bool {
-        opened().is_some_and(|d| d.laptop_applied())
+    fn reset_fog_layer(&self, key: &str) -> bool {
+        opened().is_some_and(|doc| doc.reset_fog_layer(key))
     }
 
     fn preview_held(&self) -> bool {
@@ -1155,23 +1323,12 @@ pub extern "C" fn game_settings() -> *const LsSettings {
 #[unsafe(no_mangle)]
 pub extern "C" fn game_settings_at_start() -> *const LsSettings {
     let _ = open();
-    AT_START.get().map_or(core::ptr::null(), core::ptr::from_ref)
+    at_start().map_or(core::ptr::null(), core::ptr::from_ref)
 }
 
 /// Held by a test that sets the fake renderer's capabilities or status (`fake_set`): one such test at a time.
 #[cfg(test)]
 pub(crate) static FAKE_LINK: Mutex<()> = Mutex::new(());
-
-/// The listing of the document's keys for the host's bindings reader (`game_options_key`): index 0 lists them again;
-/// NULL past the last.
-#[must_use]
-pub fn listed_key(doc: &DocOptions, i: usize) -> *const core::ffi::c_char {
-    let mut listed = lock(&doc.listed);
-    if i == 0 {
-        *listed = doc.keys().into_iter().filter_map(|k| CString::new(k).ok()).collect();
-    }
-    listed.get(i).map_or(core::ptr::null(), |k| k.as_ptr())
-}
 
 #[cfg(test)]
 mod tests {
@@ -1202,6 +1359,66 @@ mod tests {
 
     fn doc(text: &str, overrides: &[(String, String)]) -> DocOptions {
         DocOptions::from_text(text, None, options_store::area_decls(), None, overrides)
+    }
+
+    /// `settings.toml` as `d` would write it, read back as the next start reads it.
+    fn next_start(d: &DocOptions) -> DocOptions {
+        DocOptions::from_file(&d.file_text(), None, options_store::area_decls(), &[])
+    }
+
+    /// Sprint's gamepad input, its key, the left stick press's input and B's key.
+    fn sprint_buttons(d: &DocOptions) -> [i32; 4] {
+        use binds::{Set, control};
+        d.with_binds(|t| {
+            [
+                t.binding(Set::Pad, control::SPRINT, 0),
+                t.binding(Set::Key, control::SPRINT, 0),
+                t.binding(Set::Pad, control::LS, 0),
+                t.binding(Set::Key, control::B, 0),
+            ]
+        })
+    }
+
+    const SPRINT_LAID_OUT: [i32; 4] = [7, 0x10, -1, 0x56];
+    const SPRINT_UNBOUND: [i32; 4] = [-1, 0, 7, 0x10];
+
+    #[test]
+    fn sprint_turned_on_is_saved_with_its_buttons() {
+        let _one = lock(&FAKE_LINK);
+        let d = doc("", &[]);
+        assert_eq!(sprint_buttons(&d), SPRINT_UNBOUND);
+        d.set_line("sprint", "1");
+        assert_eq!(sprint_buttons(&d), SPRINT_LAID_OUT);
+        assert_eq!(sprint_buttons(&next_start(&d)), SPRINT_LAID_OUT, "after a restart");
+        let again = next_start(&d);
+        again.set_line("sprint", "0");
+        assert_eq!(sprint_buttons(&next_start(&again)), SPRINT_UNBOUND, "off after a restart puts them back");
+    }
+
+    #[test]
+    fn a_files_inputs_are_kept_and_off_and_on_gives_sprint_its_buttons() {
+        let _one = lock(&FAKE_LINK);
+        // (Sprint on with no input, as nightlies from #2822 wrote it and as a player who cleared it has it: kept)
+        let d = doc("sprint=1\npad_sprint=-1\nkey_sprint=0,0\n", &[]);
+        assert_eq!(sprint_buttons(&d), SPRINT_UNBOUND);
+        d.set_line("sprint", "0");
+        d.set_line("sprint", "1");
+        assert_eq!(sprint_buttons(&next_start(&d)), SPRINT_LAID_OUT);
+    }
+
+    #[test]
+    fn reset_to_defaults_and_a_layout_preset_are_saved() {
+        use binds::{Set, control};
+        let _one = lock(&FAKE_LINK);
+        let d = doc("sprint=1\n", &[]);
+        d.set_line("layout_preset", "1");
+        assert_eq!(next_start(&d).with_binds(|t| t.binding(Set::Pad, control::A, 0)), 0, "Xbox: A on the bottom");
+        d.change_binds(|t| t.set(Set::Key, control::A, 0, 71));
+        d.reset_controls();
+        let after = next_start(&d);
+        assert_eq!(after.with_binds(|t| t.binding(Set::Key, control::A, 0)), 69);
+        assert_eq!(after.with_binds(|t| t.binding(Set::Pad, control::A, 0)), 1);
+        assert_eq!(sprint_buttons(&after), SPRINT_LAID_OUT, "Sprint on: laid out again");
     }
 
     #[test]
@@ -1296,24 +1513,34 @@ mod tests {
     }
 
     #[test]
-    fn set_up_for_a_weak_laptop_is_a_preset_of_the_games() {
-        let _one = lock(&FAKE_LINK);
-        host_sys::fake::reset();
-        let d = doc("quality_preset=5\ndlss=1\nframe_generation=1\n", &[]);
-        assert!(!d.laptop_applied());
-        d.weak_laptop();
-        for line in [
-            "quality_preset=0",
-            "dlss=0",
-            "upscaling=0",
-            "frame_generation=0",
-            "memory_budget=1",
-            "handheld_profile=1",
-            "intel_shader_compiles=2",
-        ] {
-            assert!(has_line(&d, line), "{line}: {}", d.text());
-        }
-        assert!(d.laptop_applied(), "its row says Applied");
+    fn fog_profiles_follow_the_area_and_retain_the_global_values() {
+        let d = doc("fog_preset=5\nfog_ground_near_density=250\n", &[]);
+        let key = "fog_ground_near_density";
+        assert_eq!(d.snapshot().fog_ground_near_density, 250);
+        // Use put here: the live acquire phase publishes these changes to its renderer.
+        assert!(d.put(fog_profiles::GLOBAL, "0"));
+        assert!(!d.put(key, "900"), "no area to edit at the title screen");
+        *lock(&d.fog_area) = "Forest".into();
+        assert_eq!(d.snapshot().fog_ground_near_density, -10);
+        assert!(d.put(key, "375"));
+        assert_eq!(d.line(key).as_deref(), Some("380"));
+        assert_eq!(d.snapshot().fog_ground_near_density, 380);
+
+        *lock(&d.fog_area) = "Field".into();
+        assert_eq!(d.snapshot().fog_ground_near_density, -10);
+        assert!(d.put(key, "500"));
+        assert!(d.put(fog_profiles::GLOBAL, "1"));
+        assert_eq!(d.snapshot().fog_ground_near_density, 250);
+        assert!(d.put(fog_profiles::GLOBAL, "0"));
+
+        let reloaded = DocOptions::from_file(&d.file_text(), None, options_store::area_decls(), &[]);
+        *lock(&reloaded.fog_area) = "Forest".into();
+        assert_eq!(reloaded.snapshot().fog_ground_near_density, 380);
+        assert!(reloaded.reset_fog_layer("fog_reset_ground"));
+        assert_eq!(reloaded.snapshot().fog_ground_near_density, -10);
+        *lock(&reloaded.fog_area) = "Field".into();
+        assert_eq!(reloaded.snapshot().fog_ground_near_density, 500);
+        assert_eq!(reloaded.file_line(key).as_deref(), Some("250"));
     }
 
     fn has_line(d: &DocOptions, line: &str) -> bool {
@@ -1513,6 +1740,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A record an older Longshot made of the launcher's file holds the preset by its number: the same choice, so the
+    /// one made in the game since stays.
+    #[test]
+    fn a_launcher_s_preset_recorded_by_its_number_does_not_overwrite_the_games_choice() {
+        let _ = api::reshade::publish(api::reshade::list(crate::reshade_presets::packs(Vec::new())));
+        let dir = scratch("launcher-preset");
+        let file = dir.join("settings.toml");
+        std::fs::write(dir.join(settings_file::LAUNCHER_FILE), "reshade_preset=7\n").expect("written");
+        let d = DocOptions::open(Some(file.clone()), options_store::area_decls(), None, &[]);
+        // (as an older Longshot left it: the number recorded, another preset chosen in the game since)
+        d.set_line(settings_file::LAUNCHER_READ, "reshade_preset=7");
+        d.set_line("reshade_preset", "system/reshade-presets:cool");
+        assert!(d.flush());
+        drop(d);
+        let d = DocOptions::open(Some(file), options_store::area_decls(), None, &[]);
+        assert_eq!(d.file_line("reshade_preset").as_deref(), Some("system/reshade-presets:cool"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_settings_file_that_cannot_be_read_is_never_written_this_run() {
         let dir = scratch("unread");
@@ -1634,6 +1880,7 @@ mod tests {
                 Saved::Int(n) => text.push_str(&format!("{}={n}\n", d.key)),
                 Saved::Device(n, _) if d.native.codec.has_line() => text.push_str(&format!("{}={n}\n", d.key)),
                 Saved::Device(..) => continue,
+                Saved::Preset(_, id) => text.push_str(&format!("{}={id}\n", d.key)),
                 Saved::Key(vk) => text.push_str(&format!("{}={}\n", d.key, key_names::name(*vk).unwrap_or_default())),
             }
             held += 1;
@@ -1743,7 +1990,7 @@ mod tests {
         let d = doc("quality_preset=0\nresolution=3\nupscaling=0\nsharpness=0\n", &[]);
         d.set_line("quality_preset", "2");
         for line in
-            ["resolution=2", "upscaling=2", "sharpness=30", "frame_pacing=1", "handheld_profile=1", "memory_budget=2"]
+            ["resolution=2", "upscaling=2", "sharpness=30", "frame_pacing=1", "handheld_profile=0", "memory_budget=2"]
         {
             assert!(has_line(&d, line), "{line} in {}", d.text());
         }
@@ -1753,5 +2000,19 @@ mod tests {
         d.set_line("quality_preset", "4");
         d.set_line("vsync", "1");
         assert!(has_line(&d, "quality_preset=4"), "V-Sync is no preset's row");
+    }
+
+    #[test]
+    fn a_launchers_game_language_is_set_by_its_code() {
+        let dir = std::env::temp_dir().join(format!("longshot-launcher-language-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join("settings.toml");
+        std::fs::write(&file, "[\"system/interface\"]\ngame_language = \"ja\"\n").expect("file");
+        std::fs::write(dir.join(settings_file::LAUNCHER_FILE), "game_language=IT\n").expect("launcher's");
+        let d = DocOptions::open(Some(file), options_store::area_decls(), None, &[]);
+        assert_eq!(d.line("game_language").as_deref(), Some("it"));
+        assert_eq!(d.snapshot().game_language, 6);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

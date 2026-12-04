@@ -13,8 +13,11 @@ they loaded.
 
 - **Back up your saves.** A mod can change what gets saved, and removing it later doesn't undo progress made with it.
   See [where Longshot keeps them](saves.md#where-longshot-keeps-them).
-- **Stop the game.** Mods are found once, when the game starts: add, remove, rename or edit them with the game
-  closed, then start it again.
+- **Stop the game for some mods.** A mod of scripts, game files, ReShade presets, textures or menu themes can be added,
+  removed or switched while you play ([which ones](../modding/dev.md#mods-added-and-removed)). Changed game files may
+  not show until you restart: the game does not read again a file it already holds, and we have not yet seen a mod's
+  files change anything on screen without a restart. Any other mod (code, an emulator mod's ExeFS patches and cheats
+  among it, a save folder, a game language) applies at the next start: add, remove or change those with the game closed.
 - **Each profile has its own mods.** The game plays a profile (the launcher's, or the builder's default `profile/`)
   and loads only that profile's mods. A `mods` folder in the game folder is not read.
 
@@ -57,7 +60,7 @@ profiles share them. `mod gc` clears the versions no profile uses any more.
 
 Only add sources you trust. A mod's details (`mod details <id>`, or its page in the launcher) list its versions, its
 licences and the code it carries, and Longshot asks you before a mod's code goes into the game or reaches the network
-([below](#turn-a-mod-off)).
+([below](#turn-a-mod-on-or-off)).
 
 ## Add a mod of your own
 
@@ -80,25 +83,31 @@ hold:
   ```
 
   Most mods made for emulators already come in this layout: unpack them into `mods` as they are. Their deeper layouts
-  work too, such as `mods/contents/<title id>/<name>/romfs`. One with an `exefs` folder is imported first
-  ([below](#mods-that-change-the-games-code)).
+  work too, such as `mods/contents/<title id>/<name>/romfs`. One with an `exefs` folder changes the game's code, which
+  you are asked to accept ([below](#mods-that-change-the-games-code)).
 
-Or let Longshot copy it in: the launcher's **Add mods** (a file, a folder, or an import from an emulator), or
+**A mod you copy into `mods` yourself starts off**, whatever its layout: switch it on in the Mods tab
+([below](#turn-a-mod-on-or-off)) and it stays on. The first time Longshot goes through a profile's mods, those already
+there keep the switch they had (an emulator mod on). Longshot remembers a mod's switch by its folder (or its id), so a
+different mod put in the same place keeps that switch.
+
+Or let Longshot copy it in, switched on: the launcher's **Add mods** (a file, a folder, or an import from an emulator), or
 `Longshot.exe mod add <file.lsmod | folder>` for a Longshot mod and `Longshot.exe mod import <folder | file.zip>` for
 an emulator mod. `Longshot.exe mod emulators` lists the emulators on this PC and their mods for this game.
 
 An update of the game keeps your profile and its `mods` folder. A mod made for an older version of the game files may
 need an update of its own.
 
-## Turn a mod off
+## Turn a mod on or off
 
 Open Longshot's menu in the game (<kbd>F1</kbd>) and go to the **Mods** tab (it is there when you have mods). It
 lists your mods first, each with its state at the end of its line (On, Off, or what it needs: Needs your OK, Waits for
-permissions, Stopped, Failed, Not loaded, Cannot run, On, unsafe), and Longshot's own mods under **Built-in**, shut until
-you open it (its title says how many of them need you). Enter on a mod opens its page, whose first row switches it. The
-change applies at the next start: the list's first lines then include **Restart now**, and closing the menu offers the
-restart too. A mod's **Permissions** page lists what it may do in plain words, the ones it needs first, then the ones
-it may ask for (a checkbox each, which you can switch), the risky ones marked; the help card says more about each.
+permissions, Stopped, Failed, Not loaded, Cannot run), and Longshot's own mods under **Built-in**, shut until
+you open it. Enter on a mod opens its page, whose first row switches it. A
+mod of scripts, game files, ReShade presets, textures or menu themes switches at once. For one that applies at the next
+start, the list's first lines then include **Restart now**, and closing the menu offers the restart too. A mod's
+**Permissions** page lists what it may do in plain words, the ones it needs first, then the ones it may ask for (a
+checkbox each, which you can switch), the high-risk ones marked; the help card says more about each.
 
 **Safe start** starts the game once with none of your mods (only Longshot's own): for a mod that keeps the game from
 playing. Ask for it from your launcher (its Safe start) or with `Longshot.exe play --safe-start`; the Mods tab's last line
@@ -124,8 +133,11 @@ are not carried over. Set them again on the Mods tab once.
 
 ## When two mods change the same file
 
-The one lower in the Mods tab's list wins. On a mod's page (Enter on its line), **Move in the list** picks it up, and Up
-and Down move it; the new order applies at the next start. Until you move something, the list is in the order of the mods' paths inside
+The one lower in the Mods tab's list wins. To move one of your mods, drag it by the handle at the start of its line. With
+the keyboard or a controller, go to its line and press <kbd>Ctrl</kbd>+<kbd>Space</kbd> (the controller's Y) to grab
+it, move it with Up and Down, and drop it with <kbd>Enter</kbd> or <kbd>Space</kbd> (A or Y); <kbd>Esc</kbd> (B) puts it
+back. The new order applies at the next start. Longshot's own mods keep their place. While the focus is on one of your
+mods, the controller's Y moves it instead of making the menu compact. Until you move something, the list is in the order of the mods' paths inside
 `mods`, ignoring case, so numbering the folders (`01-...`, `02-...`) still sets it: here `02-new-music` wins over
 `01-hd-textures` for any file they both have. Files that only one mod has are used either way, and the tab says
 how many of a mod's files a lower mod takes.
@@ -165,20 +177,17 @@ Open `longshot_log.txt` in the game folder's `logs` folder after a start:
 
 Some mods have an `exefs` folder with patch files (`.ips`, `.pchtxt`): a new menu page, a gameplay change, a frame
 rate patch. Longshot builds the game's code ahead of time, so such a patch is not read at a start: it goes in when the
-game is built, and only from a Longshot mod (a folder with `mod.toml` in your profile's `mods` folder). A mod made for
-emulators is imported once, which makes it a Longshot mod:
+game is built. An emulator mod's patches need nothing converted: put its folder in your profile's `mods` folder as it
+is.
 
-```text
-Longshot.exe mod import <the mod's folder>
-```
-
-1. **Import the mod.** A mod left in an emulator's layout in your profile's `mods` folder (`romfs`, `exefs` or
-   `cheats` folders and no `mod.toml`) is left out: Longshot says so at each start, naming it, until it is imported.
-2. **Start Longshot.** It builds the patches of the mods that are on into the game. Only the game code the patches
-   change is rebuilt, so this takes seconds to a minute or two.
+1. **Switch the mod on** and **accept its code** when asked (the Mods tab, the launcher's Mods page, or
+   `Longshot.exe mod allow local/<its folder>`). You are asked again if its code files change. Its `romfs` files and
+   cheats work without this; only its code waits.
+2. **Start Longshot.** It builds the accepted patches of the mods that are on into the game. Only the game code the
+   patches change is rebuilt, so this takes seconds to a minute or two.
 3. The Mods tab says for each mod whether its patches are built into the game.
 
-A mod in a game folder's `mods` folder is not loaded at all: put it in your profile's `mods` folder, and import it.
+A mod in a game folder's `mods` folder is not loaded at all: put it in your profile's `mods` folder.
 
 The build notes which mods' code it built in, so the builder can tell when your mods need another build. When the
 builder started the game and you turn on, or accept, a mod in the Mods tab whose code waits for a build, the restart

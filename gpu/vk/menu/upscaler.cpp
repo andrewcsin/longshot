@@ -57,10 +57,10 @@ const char* const xess_no[XESS_WHY_COUNT] = {
 const char* hn_upscaler(int v, int variant) {
     static const char* const t[ur::kUpscalers] = {
         "The game's own network.",
-        "NVIDIA's, from a smaller 3D. Softer than the game's own: set Sharpness to around 80%. Things that move by "
+        "NVIDIA's, from a smaller 3D. Softer than the game's own: set Sharpness to around 40%. Things that move by "
         "themselves can trail for now.",
         "NVIDIA's, the 3D at full size with its edges smoothed; the slowest. Softer than the game's own: set Sharpness to "
-        "around 80%. Things that move by themselves can trail for now.",
+        "around 40%. Things that move by themselves can trail for now.",
         "AMD's, from a smaller 3D, on any GPU: built from AMD's own shaders. Things that move by themselves can trail for "
         "now.",
         "AMD's machine-learned upscaler, from a smaller 3D, with AMD's files beside the game. Things that move by themselves "
@@ -71,6 +71,7 @@ const char* hn_upscaler(int v, int variant) {
         "Intel's machine-learned upscaler, from a smaller 3D, with Intel's libxess.dll beside the game. Things that move by "
         "themselves can trail for now.",
         "Intel's machine-learned upscaler, the 3D at full size with its edges smoothed; the slowest.",
+        "Qualcomm's lightweight upscaler, from a smaller 3D, on any GPU. Things that move by themselves can trail for now.",
     };
     // (now: the value shown and what runs here, with every engine's reasons; every one: as said above)
     int d = 0, f = 0, x = 0;
@@ -157,13 +158,13 @@ const char* hn_resolution(int v, int variant) {
     const int p = ur::percent(ur::snap_render(up, v));
     if (up == ur::DLSS) {
         switch (p) {
-        case 0: return "The game lowers it when the GPU is busy, and DLSS follows. Set Sharpness to around 80%.";
+        case 0: return "The game lowers it when the GPU is busy, and DLSS follows. Set Sharpness to around 40%.";
         case 92: case 83: case 75: return "Between Native and Quality: sharper than Quality, a little slower.";
-        case 67: return "DLSS's Quality mode: its sharpest from a smaller 3D. Set Sharpness to around 80%.";
-        case 58: return "Between Quality and Performance. Set Sharpness to around 80%.";
-        case 50: return "Faster, and softer. Set Sharpness to around 80%.";
+        case 67: return "DLSS's Quality mode: its sharpest from a smaller 3D. Set Sharpness to around 40%.";
+        case 58: return "Between Quality and Performance. Set Sharpness to around 40%.";
+        case 50: return "Faster, and softer. Set Sharpness to around 50%.";
         case 42: return "Between Performance and Ultra Performance.";
-        case 33: return "DLSS's fastest mode, and its softest. Set Sharpness to around 80%.";
+        case 33: return "DLSS's fastest mode, and its softest. Set Sharpness to around 50%.";
         default: return nullptr;   // (not one of DLSS's steps: the row moves to one)
         }
     }
@@ -191,6 +192,7 @@ const char* hn_resolution(int v, int variant) {
         default: return nullptr;   // (not one of the slider's stops: the row moves to one)
         }
     }
+    if (up == ur::SGSR2 && p == 100) return "GSR 2's native AA: the 3D at the picture's full size. The sharpest, and the heaviest.";
     if (up == ur::OFF) {   // (no upscaler: the 3D stretched to the output as it is drawn)
         if (!p) return "The game lowers it when the GPU is busy; the 3D is stretched from whatever size it draws.";
         if (p == 100) return "The 3D at the output's full size, not stretched: the sharpest, but its edges stay jagged.";
@@ -247,7 +249,9 @@ MENU_SETTINGS(upscaler, "dlss", "dlss_model", "fsr4_model", "resolution") {
 
 // (#2434: DLAA before the bloom, held while its lock says why it cannot change, and Dynamic resolution minimum floor;
 // Sharpness is read from the snapshot where it is used)
-MENU_SETTINGS(upscaler_rows, "dlss_pre_bloom", "drs_min_scale") {
+MENU_SETTINGS(upscaler_rows, "dlss_pre_bloom", "drs_min_scale", "skip_upscaler_wait") {
+    take_setting(opts.skip_upscaler_wait, now.skip_upscaler_wait);
+    skip_tail_want.store(opts.skip_upscaler_wait, std::memory_order_relaxed);   // (the replay's and the limiter's copy)
     take_setting(opts.dlss_pre_bloom, now.dlss_pre_bloom, lock_dlss_pre_bloom);
     if (take_setting(opts.drs_min_scale, now.drs_min_scale)) {
         drs_reset();

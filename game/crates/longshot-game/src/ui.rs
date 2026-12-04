@@ -15,6 +15,7 @@ use game_ui::core::Msg;
 use game_ui::draw::{FrameC, FrameView};
 use game_ui::events::Event;
 use game_ui::input::{Input, InputC, Output, OutputC};
+use game_ui::style::SizeToken;
 use game_ui::thread::UiThread;
 
 use crate::screens::menu_frame::MenuFrame;
@@ -80,7 +81,22 @@ struct Presents {
     hosted: bool,
     /// The player's asks for the compact menu or the full one, as last acted on (`Output::compacts`).
     compacts: u32,
+    /// The C views of `asked`'s windows popped out, which the output points to.
+    popouts: AskViews,
+    /// The themes' generation the UI was last given (`api::themes::generation`).
+    themes: u64,
+    /// The menu's language the UI was last given: its text sizes and the texts' locale follow it.
+    language: String,
+    /// The player's asks for Modern dark back, as last acted on (`Output::theme_resets`).
+    theme_resets: u32,
 }
+
+/// The C views of the windows popped out, kept with the presents.
+#[derive(Default)]
+struct AskViews(Vec<game_ui::input::PopoutAskC>);
+
+// SAFETY: their titles point into `Presents::asked`, which changes only under [`Presents`]' lock, with them.
+unsafe impl Send for AskViews {}
 
 /// The one [`Presents`], locked for a whole present.
 fn presents() -> &'static Mutex<Presents> {
@@ -148,6 +164,18 @@ unsafe fn input_of(c: &InputC) -> Input {
         compose_caret: usize::try_from(c.compose_caret).ok(),
         host,
         taken: (c.flags & game_ui::input::flag::TAKEN != 0).then_some(c.taken),
+        // (version 12: the windows the host shows popped out, the one the pointer is in, the one with the focus)
+        popouts: if c.version >= 12 {
+            // SAFETY: the caller's: `npopouts` of them.
+            unsafe { slice(c.popouts, c.npopouts) }
+                .iter()
+                .map(|p| game_ui::input::Popout { key: p.key, scale: p.scale, close: p.close != 0 })
+                .collect()
+        } else {
+            Vec::new()
+        },
+        pointer_in: if c.version >= 12 { c.pointer_in } else { 0 },
+        focus_in: if c.version >= 12 { c.focus_in } else { 0 },
     }
 }
 
@@ -168,7 +196,11 @@ pub unsafe extern "C" fn game_ui_present(
 ) -> *const FrameC {
     let Some(t) = thread() else { return std::ptr::null() };
     // SAFETY: the caller's: null or a valid input.
-    let (unit, safe) = unsafe { input.as_ref() }.map_or((0.0, 0.0), |c| (c.menu_unit, c.menu_safe));
+    let (unit, safe, share) = unsafe { input.as_ref() }.map_or((0.0, 0.0, 1.0), |c| {
+        // (the Menu size's share of Medium: version 11's; 1 from an older renderer, or none given)
+        let share = if c.version >= 11 && c.menu_share > 0.0 { c.menu_share } else { 1.0 };
+        (c.menu_unit, c.menu_safe, share)
+    });
     // SAFETY: the caller's: null or a valid input.
     let inp = unsafe { input.as_ref() }.map_or_else(Input::default, |c| {
         // SAFETY: the caller's: its arrays as its counts say.
@@ -182,7 +214,20 @@ pub unsafe extern "C" fn game_ui_present(
     // (the engine's screens' messages of this present, handed over with its input at once (UiThread::present_with): the
     //  thread never applies the menu's frame's Gone with an older input that still hosts its page)
     let mut msgs = Vec::new();
+    // (the themes, when the list is another than the UI's: the mods' at the start, then each change)
+    let themes = api::themes::generation();
+    if themes != p.themes {
+        p.themes = themes;
+        msgs.push(Msg::Themes(api::themes::list()));
+    }
     p.startup.tick(startup.as_ref(), &mut |m| msgs.push(m));
+    if let Some(v) = startup.as_ref() {
+        let code = host_sys::settings_link::c_text(&v.menu_lang[..]);
+        if !code.is_empty() && code != p.language {
+            p.language.clone_from(&code);
+            msgs.push(Msg::Language(code));
+        }
+    }
     // (where the menu's page goes: in the frame's card, its tabs and its power menu in the banner, the page's room
     //  ending at the hint bar's top; compact, when the player's is)
     let mut inp = inp;
@@ -197,7 +242,8 @@ pub unsafe extern "C" fn game_ui_present(
         h.hint_bar = m.hint_bar();
         // (compact: the bar pushes the page up with its card, the frame's, instead of ending it)
         h.lift = compact;
-        h.density = m.density();
+        // (the Menu size: the page's rows at its share of Medium, as the frame around them)
+        h.density = m.density() * share;
     }
     // (the Insert menu's frame while the menu hosts its page: its help from the last tick's asks)
     let open = inp.host.as_ref().is_some_and(|h| h.surface == 1 && unit > 0.0);
@@ -224,6 +270,9 @@ pub unsafe extern "C" fn game_ui_present(
             keys,
             compact,
             theme: settings.as_ref().map_or(0, |s| s.menu_theme),
+            card_radius: Some(
+                api::themes::get(settings.as_ref().map_or(0, |s| i64::from(s.menu_theme))).size(SizeToken::RadiusCard),
+            ),
             // (the key bound as the Controls grid names it; a code with no name of its own as its name; none: 0)
             compact_key: settings
                 .as_ref()
@@ -255,8 +304,18 @@ pub unsafe extern "C" fn game_ui_present(
         crate::menu::set("compact_menu", i32::from(!compact));
     }
     p.compacts = o.compacts;
+    // (the way back from a mod's theme that cannot be read: the Menu theme at Modern dark)
+    if o.theme_resets != p.theme_resets {
+        crate::menu::set("menu_theme", 0);
+        host_sys::log::info("game: the Menu theme set back to Modern dark by the player's key");
+    }
+    p.theme_resets = o.theme_resets;
     p.asked = o;
-    let c = p.asked.c();
+    let mut c = p.asked.c();
+    // (the windows popped out: their C views kept with the output, their titles pointing into it)
+    p.popouts = AskViews(p.asked.popouts.iter().map(game_ui::input::PopoutAsk::c).collect());
+    c.popouts = if p.popouts.0.is_empty() { std::ptr::null() } else { p.popouts.0.as_ptr() };
+    c.npopouts = u32::try_from(p.popouts.0.len()).unwrap_or(0);
     if !out.is_null() {
         // SAFETY: the caller's: writable. Its texts point into `asked`, kept until the next call.
         unsafe { out.write(c) };
@@ -266,7 +325,8 @@ pub unsafe extern "C" fn game_ui_present(
     p.view.as_ref().map_or(std::ptr::null(), |v| v.0.as_ptr())
 }
 
-/// The Menu theme the tokens resolve against (0 Modern dark, 1 Classic, 2 Modern blue). Any thread.
+/// The Menu theme the tokens resolve against: its place in the themes' list (0 Modern dark, 1 Classic, 2 Modern blue,
+/// then the mods'). Any thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_ui_theme(theme: c_int) {
     if let Some(t) = thread() {

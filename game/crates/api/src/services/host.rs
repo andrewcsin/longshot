@@ -751,7 +751,7 @@ pub struct CheatLine {
     pub on: bool,
 }
 
-/// The Mods tab's side of the game (`longshot-game`): the loader's snapshot, its edits, the map's reload, the
+/// The Mods tab's side of the game (`longshot-game`): the loader's snapshot, its edits, the
 /// restart, the cheats; for `longshot/mods-host`.
 pub trait ModsTabHost: Send + Sync {
     /// The newest snapshot of the tab (`reading`: it is open, its rows built again each frame while it is).
@@ -760,14 +760,12 @@ pub trait ModsTabHost: Send + Sync {
     fn builder(&self) -> bool;
     /// The Safe start: 0 none, 1 set for the game (`HOS_NO_MODS`), 2 the builder's for this start.
     fn safe_start(&self) -> u8;
-    /// The sandbox off or partial, in words (empty: the game is confined whole), for the tab's first line.
+    /// A partial sandbox, in words (empty: confined whole, or off), for the tab's first line.
     fn sandbox(&self) -> String {
         String::new()
     }
     /// An edit queued for the loader's next acquire phase.
     fn edit(&self, e: crate::loader::Edit);
-    /// The map reloaded (the list's Reload the map): whether it was asked.
-    fn reload_map(&self) -> bool;
     /// Everything saved and the game started again now (the menu's Restart).
     fn restart(&self);
     /// The cheats the folders bring, in the list's order.
@@ -841,9 +839,10 @@ pub trait SettingsAtStart: Send + Sync {
     }
     /// The options file written now, if a write is owed (Restart now: before the game closes).
     fn save_now(&self) {}
-    /// The controls' lines (`pad_`/`key_`) and the Layout preset written as the host holds the bindings now (a bind
-    /// made in the menu).
-    fn controls_changed(&self) {}
+    /// The Controls page's Reset to defaults (`bindings_reset`): `false`, no options file.
+    fn reset_controls(&self) -> bool {
+        false
+    }
     /// Dynamic resolution as its row shows it (a view of the Render resolution and the Upscaler); `None`: no options
     /// file (the fake game's: the row's own run value).
     fn dynamic_resolution(&self) -> Option<bool> {
@@ -859,13 +858,12 @@ pub trait SettingsAtStart: Send + Sync {
     fn auto_count(&self) -> u32 {
         0
     }
-    /// Set up for a weak laptop pressed: its rows set as a preset of the game's (Minimum's and lighter still). False: no
-    /// options file.
-    fn weak_laptop(&self) -> bool {
+    /// Whether there is a loaded map whose local fog profile the player can edit.
+    fn fog_area_loaded(&self) -> bool {
         false
     }
-    /// Whether Set up for a weak laptop was applied this run (its row says so).
-    fn laptop_applied(&self) -> bool {
+    /// A fog layer's Reset pressed. True if this is a fog reset button the game owns.
+    fn reset_fog_layer(&self, _key: &str) -> bool {
         false
     }
 }

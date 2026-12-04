@@ -8,7 +8,6 @@ use std::sync::{Arc, Mutex};
 use super::{Loader, RowKind, State};
 use crate::perms::{Grants, PermissionRow, PromptView};
 use crate::services::Services;
-use crate::services::reload::Offer;
 use crate::services::shared::{HudPlace, SharedView};
 use crate::settings::SettingRow;
 
@@ -83,7 +82,7 @@ pub fn changes_text(c: &crate::journal::Counts) -> String {
         parts.push(format!("{} kept (already saved)", c.saved));
     }
     if c.unsaved > 0 {
-        parts.push(format!("{} still to undo (items wait for play)", c.unsaved));
+        parts.push(format!("{} still to undo (items and Link's magic wait for play)", c.unsaved));
     }
     if parts.is_empty() { String::new() } else { format!("Turned off: {}.", parts.join(", ")) }
 }
@@ -142,15 +141,15 @@ pub struct TabSnapshot {
     /// The mods on whose code waits for a build ([`super::Loader::rebuild_needed`]): a restart to apply the changes
     /// goes through the builder.
     pub rebuild: Vec<String>,
-    /// `profile.json` is not a list (every mod is on until the tab changes something).
+    /// `profile.json` is not a list (no switch of it is read).
     pub list_bad: bool,
     /// The last change could not be written (it is kept for the next write).
     pub unsaved: bool,
     /// Longshot's own registries as the game resolves them: the Keybinds, Commands and HUD pages.
     pub shared: SharedView,
-    /// The reload of the map after a change to its files, as the list's first line offers it
-    /// ([`crate::services::reload::MapReload::offer`]).
-    pub reload: Offer,
+    /// A change to files the game had loaded may need a restart to show
+    /// ([`crate::services::restart_note::RestartNote::due`]).
+    pub restart_later: bool,
     /// This start is a Safe start (`HOS_NO_MODS`, or the tab's Safe start asked for it): no mods but the `always` ones.
     pub safe_start: bool,
 }
@@ -171,6 +170,13 @@ pub enum Edit {
         id: String,
         /// Up (else down).
         up: bool,
+    },
+    /// A row moved to another's place, the rows between moved one toward where it was.
+    MoveTo {
+        /// The row.
+        id: String,
+        /// The row whose place it takes.
+        to: String,
     },
     /// A setting's value set (`None`: its default again).
     Setting {
@@ -386,7 +392,7 @@ pub(super) fn row_of(l: &Loader, i: usize, services: Option<&Services>) -> TabRo
     } else {
         String::new()
     };
-    let exefs_waits = r.enabled && r.exefs.as_ref().is_some_and(|e| e.waiting > 0);
+    let exefs_waits = r.enabled && !r.asks && r.exefs.as_ref().is_some_and(|e| e.waiting > 0);
     TabRow {
         id: r.id.clone(),
         detail,
@@ -429,7 +435,7 @@ mod tests {
         let c = Counts { undone: 1, left: 2, unsaved: 1, partial: true, ..Counts::default() };
         assert_eq!(
             changes_text(&c),
-            "Turned off: 1+ change undone, 2+ changes left as the game has them now, 1 still to undo (items wait for play)."
+            "Turned off: 1+ change undone, 2+ changes left as the game has them now, 1 still to undo (items and Link's magic wait for play)."
         );
     }
 }

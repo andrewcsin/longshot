@@ -40,6 +40,43 @@ pub enum Drag {
     Scroll(Key, f32, f32),
     /// The open dropdown's scrollbar thumb, likewise.
     PopupBar(f32, f32),
+    /// A reorderable list's item by its handle ([`Reorder`]).
+    Reorder,
+}
+
+/// An item of a reorderable list held by the player (the pointer or the keys), or let go and waiting for the mod to put
+/// its children in the new order. `core::reorder` moves it; the painter shows each item `shift` down from its place.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reorder {
+    /// The list: the Box with `onReorder`.
+    pub list: Key,
+    /// Its children as the item was taken: a change of them ends the hold.
+    pub children: Vec<u32>,
+    /// Those laid out, in order: the items.
+    pub items: Vec<u32>,
+    /// The held item's index.
+    pub from: usize,
+    /// The index it would take now.
+    pub to: usize,
+    /// The pointer holding it.
+    pub pointer: Option<ReorderPointer>,
+    /// Each item's offset now, virtual px down.
+    pub shift: Vec<f32>,
+    /// Let go: seconds left of the wait for the mod's new order.
+    pub released: Option<f32>,
+    /// Some item is still sliding to its place.
+    pub easing: bool,
+}
+
+/// Where the pointer took a held item.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReorderPointer {
+    /// The pointer's y then, target px.
+    pub y: f32,
+    /// The Scroll the list is in, and its offset then, virtual px.
+    pub scroll: Option<(Key, f32)>,
+    /// It moved far enough to be a drag.
+    pub moved: bool,
 }
 
 /// Every behaviour state.
@@ -73,6 +110,8 @@ pub struct Widgets {
     pub easing: HashMap<Key, crate::scroll::ScrollMotion>,
     /// The Choice open as a dropdown (the pointer's), and its list.
     pub popup: Option<Popup>,
+    /// The reorderable list's item held or just let go.
+    pub reorder: Option<Reorder>,
 }
 
 /// A Choice opened as a dropdown: its control, how far its list is scrolled (virtual px) and where that eases to, and
@@ -120,24 +159,25 @@ pub const POPUP_ROW: f32 = 48.0;
 /// down, at most these).
 pub const POPUP_ROWS: usize = 11;
 
-/// Where a dropdown of `n` options for a control at `at` (target px) goes on a screen `screen` (target px wide and
-/// high), `s` target px per virtual px: its box (under the control, or over it when there is more room above and too
-/// little below), kept inside the screen, and its row height (target px).
+/// Where a dropdown of `n` options for a control at `at` (target px) goes in the room it may take, `room` (target px:
+/// left, top, right, bottom; the screen, or the hosted page's above the host's hint bar), `s` target px per virtual
+/// px: its box under the control when its list fits there, else over it when it fits there, else on the side with
+/// more room, scrolling; kept inside the room; and its row height (target px).
 #[must_use]
-pub fn popup_rect(at: [f32; 4], n: usize, screen: [f32; 2], s: f32) -> ([f32; 4], f32) {
+pub fn popup_rect(at: [f32; 4], n: usize, room: [f32; 4], s: f32) -> ([f32; 4], f32) {
     let row = POPUP_ROW * s;
     let margin = 8.0 * s;
     #[allow(clippy::cast_precision_loss)]
     let want = n.clamp(1, POPUP_ROWS) as f32 * row;
     let gap = POPUP_GAP * s;
-    let below = screen[1] - margin - (at[3] + gap);
-    let above = at[1] - gap - margin;
-    let up = below < want.min(3.0 * row) && above > below;
-    let room = if up { above } else { below }.max(row);
-    let h = want.min(room);
+    let below = room[3] - margin - (at[3] + gap);
+    let above = at[1] - gap - (room[1] + margin);
+    let up = below < want && above > below;
+    let space = if up { above } else { below }.max(row);
+    let h = want.min(space);
     let y0 = if up { at[1] - gap - h } else { at[3] + gap };
-    let w = (at[2] - at[0]).min(screen[0] - 2.0 * margin);
-    let x0 = at[0].clamp(margin, (screen[0] - margin - w).max(margin));
+    let w = (at[2] - at[0]).min(room[2] - room[0] - 2.0 * margin);
+    let x0 = at[0].clamp(room[0] + margin, (room[2] - margin - w).max(room[0] + margin));
     ([x0, y0, x0 + w, y0 + h], row)
 }
 
@@ -146,6 +186,20 @@ pub fn popup_rect(at: [f32; 4], n: usize, screen: [f32; 2], s: f32) -> ([f32; 4]
 #[must_use]
 pub fn popup_anchor(at: [f32; 4], props: &crate::ops::NodeProps, s: f32) -> [f32; 4] {
     if props.banner { [at[2] - 260.0 * s, at[1], at[2], at[3]] } else { at }
+}
+
+/// [`popup_rect`] of the control at `at` with `props` in `room`. A banner's button is the host's, outside the hosted
+/// page its room is: the room is widened to it, so its list stays under it.
+#[must_use]
+pub fn popup_place(at: [f32; 4], props: &crate::ops::NodeProps, room: [f32; 4], s: f32) -> ([f32; 4], f32) {
+    let a = popup_anchor(at, props, s);
+    let m = 8.0 * s;
+    let room = if props.banner {
+        [room[0].min(a[0] - m), room[1].min(a[1] - m), room[2].max(a[2] + m), room[3]]
+    } else {
+        room
+    };
+    popup_rect(a, props.options.len(), room, s)
 }
 
 /// The option of a dropdown at `p` (target px), its box `r`, rows `row` high, scrolled `scroll` target px; none
@@ -196,6 +250,9 @@ impl Widgets {
         }
         if self.listening.is_some_and(|k| k.0 == serial) {
             self.listening = None;
+        }
+        if self.reorder.as_ref().is_some_and(|r| r.list.0 == serial) {
+            self.reorder = None;
         }
         self.drag = None;
     }
@@ -287,8 +344,8 @@ mod tests {
     }
 
     #[test]
-    fn a_dropdown_opens_under_its_control_or_over_it_near_the_bottom() {
-        let screen = [1920.0, 1080.0];
+    fn a_dropdown_opens_where_it_has_room_and_scrolls_when_neither_side_fits() {
+        let screen = [0.0, 0.0, 1920.0, 1080.0];
         let (r, row) = popup_rect([100.0, 100.0, 640.0, 160.0], 3, screen, 1.0);
         assert_eq!(row, POPUP_ROW);
         assert!(r[1] >= 160.0 && (r[3] - r[1] - 3.0 * row).abs() < 1e-3, "under it, three rows: {r:?}");
@@ -300,9 +357,34 @@ mod tests {
         // (kept inside the screen's edge)
         let (r, _) = popup_rect([1700.0, 100.0, 2240.0, 160.0], 3, screen, 1.0);
         assert!(r[2] <= 1920.0);
+        // (the compact menu's page: the room above its hint bar, 540 to 1000; a Choice in its lower half opens up when
+        //  its list fits above and not below, never under the bar)
+        let page = [0.0, 540.0, 960.0, 1000.0];
+        let (r, _) = popup_rect([20.0, 860.0, 560.0, 920.0], 4, page, 1.0);
+        assert!(r[3] <= 860.0 && r[1] >= 540.0 && (r[3] - r[1] - 4.0 * POPUP_ROW).abs() < 1e-3, "up, whole: {r:?}");
+        // (near its top: down)
+        let (r, _) = popup_rect([20.0, 560.0, 560.0, 620.0], 4, page, 1.0);
+        assert!(r[1] >= 620.0 && r[3] <= 1000.0, "down: {r:?}");
+        // (too long for either side: the side with more room, scrolled, inside the page)
+        let (r, _) = popup_rect([20.0, 700.0, 560.0, 760.0], 20, page, 1.0);
+        assert!(r[1] >= 540.0 && r[3] <= 1000.0 && r[3] - r[1] < 20.0 * POPUP_ROW, "inside, scrolling: {r:?}");
+        assert!(r[1] >= 760.0, "below, where there is more room: {r:?}");
         assert_eq!(popup_row_at([0.0, 0.0, 100.0, 96.0], 48.0, 0.0, 5, [10.0, 50.0]), Some(1));
         assert_eq!(popup_row_at([0.0, 0.0, 100.0, 96.0], 48.0, 48.0, 5, [10.0, 50.0]), Some(2));
         assert_eq!(popup_row_at([0.0, 0.0, 100.0, 96.0], 48.0, 0.0, 5, [10.0, 120.0]), None);
+    }
+
+    #[test]
+    fn a_banner_s_list_hangs_under_its_button_outside_the_hosted_page() {
+        // (the Insert menu's power button: in the banner above the page, past the page's right edge)
+        let page = [100.0, 200.0, 800.0, 1000.0];
+        let at = [900.0, 100.0, 960.0, 160.0];
+        let props = crate::ops::NodeProps { banner: true, ..Default::default() };
+        let (r, _) = popup_place(at, &props, page, 1.0);
+        assert!((r[2] - at[2]).abs() < 1e-3 && (r[1] - at[3] - POPUP_GAP).abs() < 1e-3, "under it: {r:?}");
+        // (any other control of the page stays inside it)
+        let (r, _) = popup_place(at, &crate::ops::NodeProps::default(), page, 1.0);
+        assert!(r[2] <= page[2], "kept in the page: {r:?}");
     }
 
     #[test]

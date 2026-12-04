@@ -164,8 +164,14 @@ fn payload(p: &Payload) -> Value {
             ("y".into(), Value::Number(f64::from(*y))),
             ("kind".into(), Value::String((*k).into())),
         ]),
+        Payload::Help(l, h) => {
+            Value::Record(vec![("label".into(), Value::String(l.clone())), ("help".into(), Value::String(h.clone()))])
+        }
         Payload::Range(f, l) => {
             Value::Record(vec![("first".into(), Value::Int(i64::from(*f))), ("last".into(), Value::Int(i64::from(*l)))])
+        }
+        Payload::Places(f, t) => {
+            Value::Record(vec![("from".into(), Value::Int(i64::from(*f))), ("to".into(), Value::Int(i64::from(*t)))])
         }
     }
 }
@@ -211,7 +217,7 @@ impl Services {
         }
     }
 
-    fn ui_made(&self, main: &MainThread, id: &ModId) -> ApiResult<()> {
+    pub(crate) fn ui_made(&self, main: &MainThread, id: &ModId) -> ApiResult<()> {
         if self.ui_sink().is_none() {
             return Err(ApiError::not_available("longshot/ui (this game build has no UI thread)"));
         }
@@ -270,7 +276,7 @@ impl Services {
 
     /// A batch checked whole for `id` (its UI made) and sent to the UI thread; `action` says whether a `closeOn`
     /// names one of its actions.
-    fn ui_commit_text(
+    pub(crate) fn ui_commit_text(
         &self,
         id: &ModId,
         grants: Grants,
@@ -459,6 +465,8 @@ impl Services {
             _ => None,
         };
         let m = g.measurer.get_or_insert_with(game_ui::text::Measurer::new);
+        // (in the menu's language, as the UI thread draws it: which font a Han letter takes)
+        m.fonts().set_language(&crate::services::i18n::menu_lang());
         let (w, h) = m.measure(text, &ts, width);
         Ok((f64::from(w), f64::from(h)))
     }

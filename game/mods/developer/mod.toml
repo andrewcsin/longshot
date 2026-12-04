@@ -136,18 +136,6 @@ verb = "Save"
 place = { tab = "debug", section = "developer" }
 
 [[settings]]
-id = "weak_laptop"
-textWhen = [
-  { when = "start.laptopApplied", text = "Applied" },
-]
-type = "button"
-label = "Set up for a weak laptop"
-help = "For integrated graphics with 4 CPU threads or fewer (an i3 laptop's UHD Graphics): Render resolution 33% with the game's own upscaler, the plain window scale without sharpening, the handheld profile, smaller textures, Intel's shaders one at a time and quick compute builds. The handheld profile applies after a restart."
-verb = "Apply"
-needs = "laptop"
-place = { tab = "debug", after = "save_pipeline_list", order = 100 }
-
-[[settings]]
 id = "descriptor_reuse"
 type = "toggle"
 default = true
@@ -177,7 +165,7 @@ hintWhen = [
 type = "choice"
 options = ["Auto", "On", "Off"]
 hints = [
-  "On with 4 or more processor cores for the game, Off with fewer or where ruled out (recorder thread alone with 6 or more when buffer pools have no mirrors).",
+  "On with 4 or more processor cores for the game, Off with fewer or where ruled out (recorder thread alone with 4 or more when buffer pools have no mirrors).",
   "The picture is drawn on threads of its own while the game goes on to its next frame. Still being tested: it can show flashes.",
   "The picture is drawn on the game's own thread, as before.",
 ]

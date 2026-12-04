@@ -132,6 +132,8 @@ static void inside(void) {
     const int builder = game_builder_started();
     /* (the game's file layer: a file of the player's folders Windows refuses the container is asked of the builder. Before
        anything opens a file of the game's: the log is opened after this) */
+    void hos_log(const char *fmt, ...);
+    hos_file_set_log(hos_log);   /* (its one line, when it answers ProgramData's path: long after the log is open) */
     const int layer = builder && hos_file_hooks_install();
     /* (what it must read, through the layer: one it cannot ends it, and the start with it) */
     static char list[SBXW_NEEDS_MAX];
@@ -184,10 +186,8 @@ int hos_sandbox_start(int argc, char **argv) {
     case SBXW_INSIDE: inside(); return 0;
     case SBXW_RUN:
         if (prepare) return 0;
-        say("sandbox: off (HOS_SANDBOX=%s): the game runs with everything its user can do, and so do a player's script mods",
-            value);
-        snprintf(note_text, sizeof note_text, "Sandbox off (HOS_SANDBOX=%s): the game and a player's script mods run with "
-                 "everything your account can do", value ? value : "");
+        say("sandbox: off (HOS_SANDBOX=%s): the game runs with everything its user can do, and so do a player's script mods "
+            "(HOS_SANDBOX=1 turns it on)", value ? value : "unset");
         return 0;
     default: break;
     }

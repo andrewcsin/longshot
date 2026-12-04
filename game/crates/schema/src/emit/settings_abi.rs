@@ -25,7 +25,7 @@ use crate::system_mods;
 pub const ID_BYTES: usize = 512;
 
 /// The area mods: the folders of `game/mods/` that declare the engine's own settings, their fields first.
-pub const AREAS: [&str; 6] = ["audio", "controls", "developer", "gameplay", "graphics", "interface"];
+pub const AREAS: [&str; 7] = ["audio", "controls", "developer", "fog", "gameplay", "graphics", "interface"];
 
 /// One setting read natively.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,7 +171,7 @@ pub fn header(fields: &[Field]) -> String {
         }
         o.push_str("    /* (end) */\n\n");
     };
-    list(&mut o, "Every setting held as its whole number", "LS_SETTINGS_INTS", &["int", "aspect"]);
+    list(&mut o, "Every setting held as its whole number", "LS_SETTINGS_INTS", &["int", "aspect", "preset", "theme"]);
     list(&mut o, "Every size, its fields <name>_w and <name>_h", "LS_SETTINGS_SIZES", &["size"]);
     list(
         &mut o,

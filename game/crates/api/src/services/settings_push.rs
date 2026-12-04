@@ -56,15 +56,15 @@ pub(crate) enum Fact {
     MicTesting,
     /// The 3D's size at each Render resolution value (a hash of `render_size`).
     RenderSize,
-    /// Set up for a weak laptop applied this run.
-    Laptop,
+    /// A map is loaded for the area fog profile.
+    FogAreaLoaded,
     /// Dynamic resolution's run value.
     DynamicResolution,
     /// The controller the gamepad's inputs are named on.
     PromptFace,
     /// The motion controls' gyro.
     Gyro,
-    /// The host's bindings moved (the renderer's serial, and the menu's binds).
+    /// The controls' bindings moved (the game's own count, and the menu's binds).
     Bindings,
     /// Something read live (the Play recording rows: the host's playback and its folder), moving on each step while the
     /// Insert menu is open and never while it is closed: its rows are built again each step they are watched with the
@@ -100,7 +100,7 @@ fn fact_of(name: &str) -> Option<Fact> {
         "status.dlssEnvPreset" => DlssEnvPreset,
         "status.micTesting" => MicTesting,
         "status.renderSize" => RenderSize,
-        "start.laptopApplied" => Laptop,
+        "fog.areaLoaded" => FogAreaLoaded,
         "start.dynamicResolution" | "start.known" => DynamicResolution,
         "gyro" => Gyro,
         _ => return None,
@@ -328,7 +328,7 @@ const ALL: [Fact; FACTS] = {
         DlssEnvPreset,
         MicTesting,
         RenderSize,
-        Laptop,
+        FogAreaLoaded,
         DynamicResolution,
         PromptFace,
         Gyro,
@@ -340,6 +340,8 @@ const ALL: [Fact; FACTS] = {
 /// The facts of the renderer's status `s` (zeros for none); the rest are the caller's.
 pub(crate) fn status_facts(s: Option<&host_sys::settings_link::LsRendererStatus>, f: &mut Facts) {
     use Fact::*;
+    // (the game's own count, with or without a status; above the bits the menu's binds are put in)
+    f[Bindings as usize] = i64::from(host_sys::bindings::generation()) << 32;
     let Some(s) = s else { return };
     let mut put = |fact: Fact, v: i64| f[fact as usize] = v;
     put(Vibration, i64::from(s.vibration));
@@ -369,7 +371,6 @@ pub(crate) fn status_facts(s: Option<&host_sys::settings_link::LsRendererStatus>
         s.render_size.hash(&mut h);
         i64::from_ne_bytes(h.finish().to_ne_bytes())
     });
-    put(Bindings, i64::from(s.binds_serial));
 }
 
 #[cfg(test)]
@@ -409,7 +410,7 @@ mod tests {
         thread_local! {
             static ALL: HashMap<String, crate::settings::NativeUse> = {
                 let mut all = HashMap::new();
-                for m in ["graphics", "audio", "controls", "developer", "gameplay", "hdr"] {
+                for m in ["graphics", "audio", "controls", "developer", "fog", "gameplay", "hdr"] {
                     let path = format!("{}/../../mods/{m}/mod.toml", env!("CARGO_MANIFEST_DIR"));
                     let man = parse_toml(&std::fs::read(path).expect("mod.toml"), Reader::System).expect(m);
                     all.extend(man.settings.into_iter().map(|s| (s.id, s.native)));
@@ -463,7 +464,7 @@ mod tests {
                 value: int(r),
                 status: Some(&st),
                 caps: None,
-                laptop: false,
+                fog_area_loaded: false,
                 dynamic_resolution: None,
                 gyro: i32::try_from(f(Fact::Gyro)).unwrap_or(0),
                 missing: false,
@@ -605,7 +606,7 @@ mod tests {
         assert_eq!(d("hdr").facts, [Fact::HdrSdrWhy]);
         assert!(d("frame_generation_by").keys.contains(&"frame_generation".to_owned()), "through fg.running");
         assert!(d("frame_generation_by").facts.contains(&Fact::DlssWhy));
-        assert_eq!(d("sharpness").keys, ["dlss"]);
+        assert_eq!(d("sharpness").keys, ["dlss", "dlss_model", "resolution"]);
         assert_eq!(d("test_microphone"), RowDeps { facts: vec![Fact::MicTesting], keys: vec!["microphone".into()] });
         assert!(d("dlss5_preset").keys.contains(&"dlss5_detail".to_owned()), "dlss5.preset by its rows");
         assert!(d("dlss5_preset").keys.contains(&"dlss5_custom".to_owned()));

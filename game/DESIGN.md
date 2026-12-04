@@ -57,6 +57,7 @@ runtime is `game-sites`, since the builder has a crate `sites` already: the tabl
 |---|---|---|---|
 | `guest` | `game/crates/guest` | `GuestCtx` (a guest thread's registers, borrowed for one call), `GuestPtr<T>` (a checked guest address of a `Pod` type), `GuestAddr`, vector registers. The only crate that touches guest memory. | yes, each block with `// SAFETY:` |
 | `host-sys` | `game/crates/host-sys` | The FFI to `host/game_host.h`: raw `extern "C"` declarations by the header's names, the `Ctx` layout, and thin safe wrappers (log, options, clocks, input, keys and input movies, the menus' mouse, RomFS and `.zs` reads, named locations, the host's features and C site callbacks on game sites, guest ranges, words and marks, a read that cannot fault, system-region allocations, word waits and virtual cores, folders and switches, the trust file's change through the builder, the mods' network engine, the run's switches set and its quit), each with a `fake` branch for tests. The mods' controller (its watch, presses, rumble and pointer capture: `hos_pad_*`, `hos_pointer_*`, `hos_rumble_mod`). The walks hot reload makes of the mods' folders, and the builder's notices' type (`host_sys::watch`, over `host/mod_watch.h`). | yes, FFI only |
+| `binds` | `game/crates/binds` | The controls' bindings: which gamepad inputs and keys press each control, what a rebind takes from the others, Sprint's layout and the Layout presets. Pure: `longshot-game` keeps the table beside the settings and the host copies it. | no |
 | `game-core` | `game/crates/game-core` | The game itself, typed: named addresses and field offsets, `#[repr(C)]` mirrors of the game's structs, `game_call` bindings, and the game services the API reads through (flags, actors, items, camera, pad, player, state, texts, pause, spawn, attach, rays, rewards, watch). Also the core fixes. No raw offset outside `game_core::layout`. | no |
 | `game-sites` | `game/crates/game-sites` | The hook-site runtime: each site's flag and slot (exported to the lifted code), handler chains, data-rule values and tables, outcome sites, retiring and reclaiming, the frame phases and the `MainThread` token. | yes: exports read by the lifted code |
 | `api` | `game/crates/api` | The mod API: the `Mod` trait, the value model, the bindings generated from the schema, every service, permissions, the undo journal, storage, settings, events, claims, the mod registry and loader, hot reload's watch. Without its `runtime` feature (default on), the manifest's reader alone, for `longshot-game`'s build. | no |
@@ -554,15 +555,21 @@ as a root group of its own until it ends; a mod stopped takes them all down at o
 
 A length is virtual px (a number, of the 1920 x 1080 screen), `"n%"`, `"auto"` where it makes sense, or a size token. A
 colour is `"#rrggbb"`, `"#rrggbbaa"` or a colour token. **Theme tokens are sent as tokens** and resolved by the UI
-thread against the theme the player chose (the Menu theme: Modern dark or Classic, `vk_ui_theme.h`'s palettes): the
+thread against the theme the player chose (the Menu theme: Modern dark, Classic, Modern blue or a mod's; each a data
+file, `theme`, docs/modding/themes.md; a `Box`'s `builtinTheme` draws it and what is under it in the compiled-in Modern
+dark): the
 colours `$ink`, `$inkBright`, `$muted`, `$accent`, `$accentInk`, `$danger`, `$warn`, `$good`, `$surface`, `$surfaceRaised`,
 `$surfaceSunken`, `$border`, `$focus`, `$shade`, `$selected`, `$hover`, `$backdrop`, `$backdropGlow`, `$wordmark`; the
 sizes `$text.small`, `$text.body`, `$text.large`, `$text.title`, `$space.0` to `$space.8`, `$radius`, `$radius.pill`,
-`$row`. A theme change resolves every style again; no mod hears of it.
+`$row`. A theme change resolves every style again (the built-in theme's resolutions are kept apart and stay); no mod
+hears of it.
 
 **Events** (`[nodeId, name, payload]` at the mod's next frame, as today): `press`, `change`, `submit`, `focus`,
 `blur`, `reset`, `close`, `move`, `resize`, `pointer`, `layout` (`{width, height}`: the node's laid-out size, when it
-changes), `range` (`{first, last}`), `expire` (a root's lifetime ran out: always posted, the reconciler unmounts it). The UI thread keeps them for the main thread (`UiSink::take_events`), each with
+changes), `range` (`{first, last}`), `reorder` (`{from, to}`) and `grab` (the held item's index, -1 none) of a list the
+player puts in order (a Box with `onReorder`, its children the items, their handles Boxes with `part: "handle"`;
+`game_ui::core`'s `reorder`: the hold is the UI thread's alone, painted as an offset an item, the layout untouched),
+`expire` (a root's lifetime ran out: always posted, the reconciler unmounts it). The UI thread keeps them for the main thread (`UiSink::take_events`), each with
 its mod's serial.
 
 **Caps** (`game_ui::caps`): 2,000 nodes, 4,096 styles and 4 KiB a style's definition a mod; 8,192 ops and 1 MiB a

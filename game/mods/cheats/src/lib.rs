@@ -37,6 +37,7 @@ pub mod debug_tab;
 pub mod error;
 pub mod key;
 pub mod memory;
+pub mod notice;
 pub mod parse;
 pub mod program;
 pub mod settings;
@@ -58,24 +59,15 @@ api::native_mod!(
         settings::DEBUG_TOOLS,
         settings::HEART_PROTECTION,
         settings::NO_CLIP_FLIGHT,
+        settings::DOUBLE_TAP_TO_FLY,
         settings::MOVEMENT_SPEED,
         settings::FREE_CAMERA,
         debug_tab::MARK_POSITION,
         debug_tab::RETURN_TO_MARK,
         debug_tab::CLOCK_HOUR,
         debug_tab::SET_TIME,
-        debug_tab::POUCH_ITEM,
-        debug_tab::POUCH_CHANGE,
-        debug_tab::CHANGE_QUANTITY,
         debug_tab::TELEPORT_TO,
         debug_tab::TELEPORT,
         debug_tab::SWITCH_AGE,
-        debug_tab::INVENTORY_SECTIONS[0],
-        debug_tab::INVENTORY_SECTIONS[1],
-        debug_tab::INVENTORY_SECTIONS[2],
-        debug_tab::INVENTORY_SECTIONS[3],
-        debug_tab::INVENTORY_SECTIONS[4],
-        debug_tab::INVENTORY_SECTIONS[5],
-        debug_tab::INVENTORY_AMOUNT,
     ],
 );

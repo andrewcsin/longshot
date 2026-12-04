@@ -52,8 +52,10 @@
 #include "vk_headset.h"
 #include "perf_report.h"
 #include "vk_menu.h"
+#include "vk_paint.h"
 #include "vk_ui.h"   // (option 1: the game's input held back while a mod window has the focus)
 #include "reshade/fx_runtime.h"
+#include "vk_sharpen.h"
 #include "vk_jobs.h"
 #include "vk_shader.h"
 #include "vk_state.h"
@@ -76,6 +78,7 @@
 #include "submit_retry.h"    // (longshot, #1879: a submit refused for want of memory made again)
 #include "shader_recompiler/backend/spirv/mma_layout.h"   // (graphics_table_loads, mesh_fallback_pages: replay_start)
 #include "menu/settings_apply.h"   // (settings_start: the hidden settings read once below)
+#include "present_pace.h"   // (the present pacer without frame generation: presenter_loop)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
@@ -1832,6 +1835,9 @@ void log_stage_bind(uint32_t op, int stage) {
 }
 
 void maybe_split(VkCommandBuffer& cmd);
+void skip_tail_before_dispatch(VkCommandBuffer& cmd, const NvnState& s);   // (below split_part: HOS_FRAME_SKIP_TAIL)
+std::atomic<uint64_t> skip_tail_serial{0}, skip_tail_code{0};   // (the gameplay upscale's program: skip_tail_note_upscale)
+std::atomic<uint64_t> skip_tail_presented{0};   // (the value of the newest present replayed: a frame's end, skip_tail_wait)
 // (longshot) A part's end that waits for the next plain draw (maybe_split, split_part): see part_ends_before_draw
 void split_part(VkCommandBuffer& cmd);
 bool part_end_wanted = false;
@@ -2402,12 +2408,18 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
         }
         case NOP_DISPATCH: {
             const auto d = payload<nvn_p_dispatch>(a, avail);
-            if (s.render_enabled) dispatch(cmd, s, (uint32_t)d.x, (uint32_t)d.y, (uint32_t)d.z, 0, turf_actor);
+            if (s.render_enabled) {
+                skip_tail_before_dispatch(cmd, s);
+                dispatch(cmd, s, (uint32_t)d.x, (uint32_t)d.y, (uint32_t)d.z, 0, turf_actor);
+            }
             break;
         }
         case NOP_DISPATCH_INDIRECT: {
             const auto d = payload<nvn_p_dispatch_indirect>(a, avail);
-            if (s.render_enabled) dispatch(cmd, s, 1, 1, 1, d.addr, turf_actor);
+            if (s.render_enabled) {
+                skip_tail_before_dispatch(cmd, s);
+                dispatch(cmd, s, 1, 1, 1, d.addr, turf_actor);
+            }
             break;
         }
         default: break;
@@ -2527,6 +2539,33 @@ std::atomic<int64_t> st_early_splits{0};   // (RX_VK_READBACK_EARLY: parts ended
 bool early_end_asked = false;   // (early_split asked for the part's end: counted in st_early_splits once it is made)
 
 /// The recording's part ends here and the submission goes on in a new one (maybe_split says when)
+// (longshot, HOS_FRAME_SKIP_TAIL) Each frame's submission value -> the part that ended right before its gameplay upscale: what
+// the game's frame limiter waits for of that frame (skip_tail_wait). The newest 64
+std::mutex skip_tail_mu;
+std::deque<std::pair<uint64_t, uint64_t>> skip_tail_parts;
+std::atomic<int64_t> st_skip_tail_splits{0};
+/// (HOS_FRAME_SKIP_TAIL) a part ends right before the gameplay upscale's dispatch (its program as the last frame's upscale had
+/// it: skip_tail_note_upscale), so the frame limiter can wait for the frame up to it. Off where a part may end only before a
+/// plain draw (skip_tail_on: part_ends_before_draw)
+void skip_tail_before_dispatch(VkCommandBuffer& cmd, const NvnState& s) {
+    if (!s.has_prog || !skip_tail_on()) return;
+    const uint64_t serial = skip_tail_serial.load(std::memory_order_relaxed);
+    if (!serial || s.prog.serial != serial || s.prog.sd[0].data != skip_tail_code.load(std::memory_order_relaxed)) return;
+    if (!rec_cur || rec_parts + 1 >= kMaxParts || dump_on()) return;
+    const uint64_t part = rec_cur->part, value = rec_cur_value;
+    split_part(cmd);
+    if (!rec_cur || rec_cur->part == part) return;
+    st_skip_tail_splits++;
+    {
+        std::lock_guard lk(skip_tail_mu);
+        skip_tail_parts.emplace_back(value, part);
+        if (skip_tail_parts.size() > 64) skip_tail_parts.pop_front();
+    }
+    // (a limiter waiting for this frame's part looks for it under rec_map_mu: taken here before the notify, the note is seen or
+    // the waiter is asleep)
+    { std::lock_guard mk(rec_map_mu); }
+    rec_map_cv.notify_all();
+}
 void split_part(VkCommandBuffer& cmd) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("split_part");
@@ -2817,6 +2856,40 @@ struct QueueRun {   // (a queue stopped at a wait)
 std::unordered_map<uint64_t, QueueRun> qruns;
 std::atomic<int> blocked_n{0};                      // (queues stopped, for the other threads)
 std::chrono::steady_clock::time_point blocked_since;
+// (longshot, RX_VK_SYNC_WATCH_EVENT) what wakes sync_watch (see there). On unless 0 (docs/dev/standards.md, Switches); not measured in play yet
+bool sync_watch_event_on() {
+    static const bool v = [] {
+        const bool on = env_on_or("RX_VK_SYNC_WATCH_EVENT", 1);
+        logf("vk: the stopped queues' watch woken by a stopped queue and by the CPU's signals, not every millisecond: %s "
+             "(RX_VK_SYNC_WATCH_EVENT=0: every millisecond)", on ? "on" : "off");
+        return on;
+    }();
+    return v;
+}
+// (its lock, taken last and held for nothing else, and its condition variable: the process's, never destroyed, so a watch
+// asleep in it at the exit meets no destructor)
+struct OrderWatch {
+    std::mutex mu;
+    std::condition_variable cv;
+};
+OrderWatch& order_watch() {
+    static OrderWatch* const w = new OrderWatch;
+    return *w;
+}
+// (the event-driven watch started: set before its thread, at the first submit with the replay on the submitting thread, and
+// only with RX_VK_SYNC_WATCH_EVENT on. Unset (Threaded rendering, or the switch 0) nothing below is stored or kicked)
+std::atomic<bool> order_watch_on{false};
+std::atomic<int64_t> blocked_since_ns{0};   // (blocked_since, for the watch's timed wait: read without sync_order_mu)
+std::atomic<uint64_t> blocked_gen{0};       // (stopped intervals begun: a timed wait for an earlier one's deadline is redone)
+// (the watch's wakes, logged with the order's stats (log_order_stats): its sleeps with nothing stopped, until a deadline or a
+// kick, and of a millisecond; its looks; the kicks)
+std::atomic<int64_t> st_watch_waits[3], st_watch_looks{0}, st_watch_kicks{0};
+void sync_watch_kick() {
+    st_watch_kicks.fetch_add(1, std::memory_order_relaxed);
+    OrderWatch& w = order_watch();
+    { std::lock_guard lk(w.mu); }   // (the watch is asleep, or has yet to test again under it: no wake-up is lost)
+    w.cv.notify_one();
+}
 uint64_t done_max = 0, signaled = 0;                // (the newest value recorded whole; the timeline's last signal)
 int64_t st_stops, st_resumed, st_forced_waits, st_forced[4], st_resume_captures;   // (made to go by: presents, releases, waits, time)
 double st_stopped_max_ms;
@@ -2886,9 +2959,21 @@ bool waits_on_memory_event() {
 void update_blocked() {
     int n = 0;
     for (const auto& [queue, q] : qruns) n += q.blocked();
+    const int was = blocked_n.load();
+    const bool mem_was = ev_wait_in_memory.load(std::memory_order_acquire);
     ev_wait_in_memory.store(n && waits_on_memory_event(), std::memory_order_release);
-    if (n && !blocked_n.load()) blocked_since = std::chrono::steady_clock::now();
+    const bool watched = order_watch_on.load(std::memory_order_acquire);   // (RX_VK_SYNC_WATCH_EVENT on, its watch started)
+    if (n && !was) {
+        blocked_since = std::chrono::steady_clock::now();
+        if (watched) {
+            blocked_since_ns.store(std::chrono::duration_cast<std::chrono::nanoseconds>(blocked_since.time_since_epoch()).count());
+            blocked_gen.fetch_add(1);
+        }
+    }
     blocked_n = n;
+    // (longshot, RX_VK_SYNC_WATCH_EVENT) the watch is told of what it cannot see by itself: a queue stopped where none was (its
+    // hold_ms starts), or one now stopped at an event whose value is guest memory's (looked at every millisecond from now on)
+    if (watched && n && (!was || (!mem_was && ev_wait_in_memory.load(std::memory_order_acquire)))) sync_watch_kick();
     if (!n) {   // (the stopped work has gone on: its releases now)
         std::vector<nvn_tex> ts;
         std::vector<nvn_prog> ps;
@@ -2909,6 +2994,11 @@ void log_order_stats() {
          (long long)st_forced_waits, (long long)st_forced[0], (long long)st_forced[1], (long long)st_forced[2], hold_ms(),
          (long long)st_forced[3], st_stopped_max_ms, (long long)st_waits_met, (long long)st_waits_unmet,
          (long long)st_resume_captures, (long long)st_met_stops);
+    if (order_watch_on.load(std::memory_order_relaxed))
+        logf("vk: the stopped queues' watch (RX_VK_SYNC_WATCH_EVENT on): slept %lld times with nothing stopped, %lld until a "
+             "deadline or a kick, %lld a millisecond; looked %lld times; kicked %lld times",
+             (long long)st_watch_waits[0].load(), (long long)st_watch_waits[1].load(), (long long)st_watch_waits[2].load(),
+             (long long)st_watch_looks.load(), (long long)st_watch_kicks.load());
 }
 
 // ---- a burst: the pieces replayed one after the other with no memory work between them (a submit's job: its own
@@ -3223,15 +3313,78 @@ bool sync_settle_met() {
     return true;
 }
 std::atomic<int> gpu_waiters{0};   // (the game's threads in a wait for the GPU on recorded work of their own queue: GpuWaiter, at wait())
+// (RX_VK_SYNC_WATCH_EVENT on: when the latest of those waits ended, steady_clock nanoseconds, stored before its count goes down:
+// the watch, which no longer looks every millisecond, sees a wait that began and ended between two of its looks)
+std::atomic<int64_t> gpu_wait_end_ns{0};
+void gpu_wait_ended() {   // (GpuWaiter's end: the latest kept)
+    const int64_t end = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    int64_t seen = gpu_wait_end_ns.load(std::memory_order_relaxed);
+    while (seen < end && !gpu_wait_end_ns.compare_exchange_weak(seen, end, std::memory_order_relaxed)) {}
+}
+std::chrono::steady_clock::time_point gpu_wait_end() {
+    return std::chrono::steady_clock::time_point(std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+        std::chrono::nanoseconds(gpu_wait_end_ns.load(std::memory_order_relaxed))));
+}
 // (how often the stopped queues were held on past hold_ms for such a wait, and how often they were then made to go at the bound)
 std::atomic<int64_t> st_hold_gpu{0}, st_hold_gpu_forced{0};
+// (longshot, RX_VK_SYNC_WATCH_EVENT on) The watch woke every millisecond for the whole run (mkw_vk order: 1.4 % of a core in a
+// CPU profile of Hyrule Field on the experiment branch; not measured on main), to find nothing stopped nearly every time.
+// With the switch it sleeps until there is something for it:
+// - nothing stopped: until update_blocked says a queue stopped (sync_watch_kick);
+// - a queue stopped: until the CPU signals an event (event_signal_queued kicks it; ev_cpu_signals past ev_cpu_settled is a
+//   look to take, the test sync_settle_met has), or until hold_ms after the queues stopped (the rule below, as before). A
+//   queue stopping anew (blocked_gen) is a new deadline: the timed wait is redone for it. A wait met by a signal in the stream
+//   needs no watch: the thread that replays the signal holds sync_order_mu and looks at the queues before it lets go
+//   (schedule after run_submit, drain at a present), as sync_settle_met's comment says;
+// - every millisecond, as before: with a queue stopped at an event whose value is guest memory's (ev_wait_in_memory: a plain
+//   store meets it, nothing signals); after a look that found sync_order_mu taken (another thread replaying); and past
+//   hold_ms (where the rule may hold the queues on while a thread waits for the GPU, hold_gpu.h, and is asked again).
+// The rule's waits for the GPU: one under way at a look is seen as before; one that began and ended since, by when it ended
+// (gpu_wait_end_ns), so the queues are held hold_ms past it as the millisecond looks held them.
+// No wake-up is lost: the kicks take the watch's lock, under which the watch tests before it sleeps. A signal made while
+// nothing was stopped kicks nobody, and is seen when a queue then stops: event_signal_queued counts the signal, then (a full
+// fence between) reads blocked_n; update_blocked stores blocked_n, then kicks, and the watch reads the count after that; one
+// of the two sees the other. A CPU signal is looked at at once, not up to a millisecond later. Not measured yet.
+// RX_VK_SYNC_WATCH_EVENT=0: every millisecond, as before (nothing of the above stored or kicked: order_watch_on)
+bool watch_look_due() {
+    return ev_wait_in_memory.load() || ev_cpu_settled.load() != ev_cpu_signals.load();
+}
+std::chrono::steady_clock::time_point watch_hold_until() {   // (a millisecond past hold_ms: the rule's `held > hold_ms` is then true)
+    const auto since = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::nanoseconds(blocked_since_ns.load()));
+    // (in milliseconds' own 64-bit count: RX_VK_HOLD_MS may be INT_MAX)
+    return std::chrono::steady_clock::time_point(since) + std::chrono::milliseconds(hold_ms()) + std::chrono::milliseconds(1);
+}
 void sync_watch() {
     SetThreadDescription(GetCurrentThread(), L"mkw_vk order");
+    const bool by_event = order_watch_on.load(std::memory_order_acquire);   // (set before this thread was made)
+    bool poll = false;   // (by_event: the next look in a millisecond, as before, not at the next kick)
     for (;;) {
-        Sleep(1);
+        if (by_event && !poll) {
+            OrderWatch& w = order_watch();
+            std::unique_lock wk(w.mu);
+            if (!blocked_n.load()) {
+                st_watch_waits[0].fetch_add(1, std::memory_order_relaxed);
+                w.cv.wait(wk, [] { return blocked_n.load() != 0; });
+            }
+            const uint64_t gen = blocked_gen.load();
+            if (!watch_look_due()) {
+                st_watch_waits[1].fetch_add(1, std::memory_order_relaxed);
+                w.cv.wait_until(wk, watch_hold_until(),
+                                [gen] { return !blocked_n.load() || watch_look_due() || blocked_gen.load() != gen; });
+                if (blocked_gen.load() != gen && !watch_look_due()) continue;   // (stopped anew: that one's deadline)
+            }
+        } else {
+            if (by_event) st_watch_waits[2].fetch_add(1, std::memory_order_relaxed);
+            Sleep(1);
+        }
+        poll = false;
         if (!blocked_n.load()) continue;
         std::unique_lock lk(sync_order_mu, std::try_to_lock);
-        if (!lk) continue;
+        if (!lk) {
+            poll = by_event;
+            continue;
+        }
+        if (by_event) st_watch_looks.fetch_add(1, std::memory_order_relaxed);
         burst_begin(0);   // (a signal from the CPU the thread that made it could not act on)
         schedule();
         burst_end();
@@ -3245,6 +3398,8 @@ void sync_watch() {
         const auto now = std::chrono::steady_clock::now();
         const bool gpu_wait = gpu_waiters.load(std::memory_order_acquire) > 0;
         if (gpu_wait) gpu_wait_seen = now;
+        // (none now: the end of the latest, stored before its count went down, which the load above saw)
+        else if (by_event) gpu_wait_seen = std::max(gpu_wait_seen, gpu_wait_end());
         if (!blocked_n.load()) {
             holding = false;
             continue;
@@ -3269,6 +3424,9 @@ void sync_watch() {
             update_blocked();
             break;
         }
+        // (RX_VK_SYNC_WATCH_EVENT on: still stopped, at a wait on guest memory's value or past hold_ms: looked at again in a
+        // millisecond)
+        poll = by_event && blocked_n.load() && (ev_wait_in_memory.load() || std::chrono::steady_clock::now() >= watch_hold_until());
     }
 }
 
@@ -3432,6 +3590,7 @@ struct GpuWaiter {
         if (counted) gpu_waiters.fetch_add(1, std::memory_order_acq_rel);
     }
     ~GpuWaiter() {
+        if (counted && order_watch_on.load(std::memory_order_relaxed)) gpu_wait_ended();   // (RX_VK_SYNC_WATCH_EVENT on: sync_watch)
         if (counted) gpu_waiters.fetch_sub(1, std::memory_order_acq_rel);
     }
 };
@@ -5660,6 +5819,11 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
                               VkFormat framegen_format = VK_FORMAT_UNDEFINED);
 
 void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation = 0) {
+    if (skip_tail_on()) {   // (HOS_FRAME_SKIP_TAIL: the frame's end; a frame presented without a part before an upscale has none)
+        skip_tail_presented.store(rec_cur_value, std::memory_order_release);
+        { std::lock_guard mk(rec_map_mu); }   // (as skip_tail_split's note)
+        rec_map_cv.notify_all();
+    }
     OutputTrialSource trial;
     trial.native_generation = native_generation;
     trial.generation = output_trial_generation.load(std::memory_order_acquire);
@@ -5676,6 +5840,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
     fx_poll();   // (longshot: script mods' screen effects, the game side's list and their GPU times; nothing with none)
     program_hooks_poll();   // (longshot: the mods' program hooks, the game side's newest list, and the watched programs told)
     world_layer_poll();   // (longshot: script mods' world layer, the game side's newest list; one generation compared with none)
+    sharpen_poll();   // (longshot: the Sharpness row's copy, let go while unused)
     status_tick();   // (the status line, and the video-memory warning)
     reflex_present_begins();
     struct ReflexSleep { ~ReflexSleep() { FpsWait fw(fps_stats::kPace); reflex_sleep(); antilag_input(); } } reflex_sleep_after;
@@ -5755,7 +5920,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
             }
         }
         direct_scale = tex && !dev.offscreen &&
-                       (opts.upscale || settings_now().sharpness || dev.hdr || wide_sides_possible() || fx_output_on());
+                       (opts.upscale || sw > dev.swap_extent.width || sh > dev.swap_extent.height || dev.hdr || wide_sides_possible() || fx_output_on());
         if (tex && !dev.offscreen && direct_scale) {
             // Keep the sampled view with the same cached image as the direct present, before advancing its age.
             VkFormat sampled_format = VK_FORMAT_UNDEFINED;
@@ -6797,7 +6962,6 @@ void probe_close() {
 int present_slots_for(int framegen, bool two_sets) {
     return two_sets && framegen >= 2 ? std::min(2 * framegen, kPresentSlotsMax) : 3;
 }
-
 // (longshot) The swapchain's image is waited for on the CPU, never on the replay's queue. A copy into it waiting on the
 // GPU for the acquire's semaphore, on the queue every submission of the game's work goes to, lets whatever holds the image
 // hold the replay. AMD's driver on Windows hands an image back from vkAcquireNextImageKHR at once and leaves the wait to the
@@ -7186,6 +7350,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
         remakes = 0;
         if (was_held && told) told = false, logf("vk: the window's image was given back: frames are shown again");
     }
+    ui::popouts_fence_done(f.done);
     if (vkResetFences(dev.device, 1, &f.done) == VK_ERROR_DEVICE_LOST) device_lost();
     if (vkResetCommandPool(dev.device, f.pool, 0) == VK_ERROR_DEVICE_LOST) device_lost();
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -7270,7 +7435,6 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
         sample.kind = src ? std::min(present_kind.load(), 1u) : 2;
         sample.route = trace_route;
         sample.filter = opts.upscale;
-        sample.sharpness = settings_now().sharpness;
         sample.framegen = framegen_running();
         const PresentTraceDecision decision = trace.note(sample);
         if (decision == PresentTraceDecision::Emit) {
@@ -7278,17 +7442,18 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
             const char* routes[] = {"direct", "scaled", "clear", "hdr", "colour vision"};
             const char* aspects[] = {"unavailable", "invalid", "valid"};
             logf("vk: present geometry: kind=%s source=%ux%u crop=%s:%d,%d %dx%d content=%ux%u output=%ux%u "
-                 "destination=%u,%u %ux%u host-aspect=%s:%.9g route=%s view=%d filter-request=%d sharpness-request=%d framegen-request=%d",
+                 "destination=%u,%u %ux%u host-aspect=%s:%.9g route=%s view=%d filter-request=%d framegen-request=%d",
                  kinds[sample.kind], sw, sh, crop ? "supplied" : "none", sample.crop[0], sample.crop[1], sample.crop[2], sample.crop[3],
                  content.w, content.h, sample.output[0], sample.output[1], rect.x, rect.y, rect.w, rect.h,
                  aspects[sample.aspect_state], sample.aspect, routes[sample.route], int(sample.sampled_view), sample.filter,
-                 sample.sharpness, sample.framegen);
+                 sample.framegen);
         } else if (decision == PresentTraceDecision::Limit) {
             logf("vk: present geometry: limit of %u changes reached; further geometry messages suppressed", PresentGeometryTrace::kLimit);
         }
     }
     // (longshot) The painter's overlays, over all of it: their own palette corrected for the Colour vision mod's mode (its
     // setting, menu_colour_vision_mode) while its output effect corrects the picture under them
+    ui::popouts_fence(f.done);
     menu_record(f.cmd, index, dev.swap_extent.width, dev.swap_extent.height,
                 fx_output_ran_of("system/colour-vision") ? menu_colour_vision_mode() : 0);
     menu_rumble_tick();   // (longshot: the Rumble strength row's own rumble, vk_menu.cpp)
@@ -7585,6 +7750,10 @@ void present_finish(VkResult res, bool on_presenter) {
 // - Acquire ahead (on by default: acquire_ahead_wanted): after a game frame's present that came back
 //   VK_SUCCESS, the next present's image is asked for here, with a timeout of 0 and presenter.mu held, before the presenter
 //   says it is done; present_image takes it after its drain.
+// - The present pacer (present_pace.h, pace_present): with Frame pacing on, at a frame rate cap and without frame
+//   generation, the present waits for its slot on an even line after the copy's fence. The next hand-over waits for it as
+//   for a present that blocks: at most a period, the game never further ahead than before.
+int display_refresh_mhz();   // (vk_main.cpp: the window's display's refresh, mHz, 0 when not known)
 namespace {
 struct Presenter {
     std::mutex mu;
@@ -7596,6 +7765,9 @@ struct Presenter {
     uint64_t reflex_id = 0;          // (NVIDIA Reflex's present id for it, 0 none: present_out)
     uint64_t antilag_id = 0;         // (AMD Anti-Lag 2's frame index for it, 0 none: present_out)
     uint64_t generation = 0;         // (dev.swapchain_generation of swapchain)
+    int64_t game_at = 0;             // (when the game's thread presented the frame, bh_now's clock, 0 not known: the pacer's)
+    int64_t game_wait = 0;           // (and how long that thread then waited in its present: the pacer's)
+    int64_t pace_period = 0;         // (the pacer's period for this frame, pace_cap_period at the hand-over: 0 none)
     bool ahead = false;              // (acquire ahead after it: present_image's present_acquire_ahead; a drain that gave up clears it)
     OutputTrialFrame trial;
     int64_t copy_done_at = 0;        // (fps_clock() when the presenter's wait for it ended: the FPS counter's Breakdown)
@@ -7619,6 +7791,56 @@ bool presenter_wait_copy(VkFence done) {
     if (told++ < 4) logf("vk: presenter thread: a frame's copy not done in 4 s: its present not made");
     return false;
 }
+/// (longshot) The present pacer's state, the presenter thread's alone: its line, and the presents' intervals against the
+/// cap's period for the log (every present at a cap, paced or not: the A/B's measure)
+struct Pace {
+    present_pace::Line line;
+    HANDLE timer = nullptr;
+    int64_t last_out = 0;
+    int gaps = 0, even = 0;   // (intervals counted, and those within 0.75 ms of the period)
+    int lag_n = 0;            // (presents whose game present is known, and their time from it to ready)
+    int64_t lag_ns = 0;
+};
+Pace pace;
+int64_t pace_clock() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+/// The cap's period, ns: 0 uncapped, with frame generation (its display thread paces its own presents) or under FIFO at a
+/// cap the display's refresh already holds (V-Sync paces there). Read at the hand-over, on the thread that presents
+/// (present_image reads framegen_on there too), and handed to the presenter with the frame: the presenter thread reads
+/// none of the settings it depends on (opts.framegen, which the settings' applier writes)
+int64_t pace_cap_period() {
+    const int cap = menu_fps_cap();
+    if (cap <= 0 || framegen_on()) return 0;
+    if (dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR) {
+        const int mhz = display_refresh_mhz();
+        if (mhz <= 0 || mhz < cap * 1050) return 0;
+    }
+    return 1000000000LL / cap;
+}
+/// Waits for the present's slot (present_pace.h): with Frame pacing on and RX_VK_PRESENT_PACE not 0 (HOS_AB may flip it),
+/// else at once. On a high-resolution timer to 1 ms before the slot, then yielding: the system timer woke up to 20 ms late
+/// (vk_framegen.cpp wait_until_near)
+void pace_present(int64_t game_at, int64_t game_wait, int64_t period) {
+    static const char* env_text = getenv("RX_VK_PRESENT_PACE");
+    static const int env = !(env_text && env_value_off(env_text));
+    const bool on = period && settings_now().frame_pacing && (host && host->ab_value ? host->ab_value("RX_VK_PRESENT_PACE", env) : env);
+    const int64_t now = pace_clock();
+    if (game_at && game_at <= now) pace.lag_n++, pace.lag_ns += now - game_at;
+    const int64_t at = present_pace::due(pace.line, now, game_at, game_wait, on ? period : 0);
+    if (at - now > 1000000) {
+        if (!pace.timer) pace.timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        LARGE_INTEGER d;
+        d.QuadPart = -std::max<int64_t>(1, (at - now - 1000000) / 100);   // (relative, 100 ns units)
+        if (pace.timer && SetWaitableTimerEx(pace.timer, &d, 0, nullptr, nullptr, nullptr, 0)) WaitForSingleObject(pace.timer, INFINITE);
+        else std::this_thread::sleep_for(std::chrono::nanoseconds(at - now - 1000000));
+    }
+    while (pace_clock() < at) SwitchToThread();
+    const int64_t out = pace_clock();
+    if (period && pace.last_out && out - pace.last_out < 4 * period)
+        pace.gaps++, pace.even += std::llabs(out - pace.last_out - period) <= 750000;
+    pace.last_out = out;
+}
 void presenter_loop() {
     SetThreadDescription(GetCurrentThread(), L"mkw_vk presenter");
     // (RX_VK_RECORDER_PARTS: its fence is the copy's, submitted before the hand-off, and its present needs no part: it never waits
@@ -7641,6 +7863,7 @@ void presenter_loop() {
         const uint64_t reflex_id = presenter.reflex_id;
         const uint64_t antilag_id = presenter.antilag_id;
         const uint64_t generation = presenter.generation;
+        const int64_t game_at = presenter.game_at, game_wait = presenter.game_wait, pace_period = presenter.pace_period;
         const OutputTrialFrame trial = presenter.trial;
         lk.unlock();
         const auto t0 = std::chrono::steady_clock::now();
@@ -7651,6 +7874,8 @@ void presenter_loop() {
             std::lock_guard g(presenter.mu);
             presenter.copy_done_at = at;
         }
+        if (copied) pace_present(game_at, game_wait, pace_period);   // (the FPS counter's Breakdown: the pacing's, after the copy's end)
+        const auto t1p = std::chrono::steady_clock::now();
         VkResult res = VK_NOT_READY;
         double shown_ms = -1;
         if (copied) {
@@ -7710,9 +7935,21 @@ void presenter_loop() {
             static int n, shown_n;
             const auto t2 = std::chrono::steady_clock::now();
             fence_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
-            present_ms += std::chrono::duration<double, std::milli>(t2 - t1).count() - std::max(shown_ms, 0.0);
+            present_ms += std::chrono::duration<double, std::milli>(t2 - t1p).count() - std::max(shown_ms, 0.0);
             if (shown_ms >= 0) shown_sum += shown_ms, shown_n++;
             if (++n % 600 == 0) {
+                present_pace::Line& l = pace.line;
+                if (pace.gaps)
+                    logf("vk: present pacer: %d of 600 paced (%d waited, %.2f ms on average), %d late (%d a period or more), "
+                         "stopped %d times%s, %d let go (the game's thread held in its present); %.1f %% of %d intervals within 0.75 ms "
+                         "of the cap's period; ready %.2f ms after "
+                         "the game's present (%d of 600 without one), the slots %.2f ms after their place (Frame pacing, "
+                         "RX_VK_PRESENT_PACE=0: off)",
+                         l.paced, l.waited, l.waited ? l.wait_ns / 1e6 / l.waited : 0.0, l.came_late, l.restarts, l.stops,
+                         l.off ? ", off now" : "", l.let_go, 100.0 * pace.even / pace.gaps, pace.gaps,
+                         pace.lag_n ? pace.lag_ns / 1e6 / pace.lag_n : 0.0, 600 - pace.lag_n, l.offset / 1e6);
+                l.paced = l.waited = l.came_late = l.restarts = l.stops = l.let_go = 0, l.wait_ns = 0;
+                pace.gaps = pace.even = pace.lag_n = 0, pace.lag_ns = 0;
                 if (shown_n)
                     logf("vk: presenter thread: the copy's fence %.2f ms, the present %.2f ms, shown %.2f ms after it (%d of 600)",
                          fence_ms / 600, present_ms / 600, shown_sum / shown_n, shown_n);
@@ -7784,6 +8021,9 @@ void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t
     presenter.generation = dev.swapchain_generation, presenter.ahead = present_acquire_ahead;
     presenter.trial = trial;
     presenter.copy_done_at = 0;
+    presenter.game_at = present_shown_at;   // (do_present's, on this thread: the game's present of this frame)
+    presenter.game_wait = present_shown_wait;
+    presenter.pace_period = pace_cap_period();
     presenter.cv.notify_all();
 }
 }  // namespace
@@ -7925,6 +8165,8 @@ std::deque<Job> q_jobs;
 int q_presents = 0;
 bool q_busy = false;
 uint64_t q_handed = 0, q_done = 0;   // (jobs handed over and done: q_mu)
+// (HOS_FRAME_SKIP_TAIL) the hand-over number of each submit and present job, by its value, the newest 256: q_mu
+std::deque<std::pair<uint64_t, uint64_t>> handed_values;
 // (longshot, the render thread) Whole frames, a test: RX_VK_FRAME_GATE=1. The render thread then starts a frame's jobs
 // when the frame's present has been handed over, not before, and the present is handed over after the main thread's
 // signal for the frame (present(): the signal the frame's work waits for): the game has then written the whole frame.
@@ -8230,7 +8472,7 @@ bool async_on() {
 }
 // (the recorder's half of the Threaded rendering row: with RX_VK_RECORDER unset, vk_recorder.h's mode_from_env asks the row
 // through this, set before anything runs; the checks that build vk_recorder.h alone leave it null, the recorder off. The
-// recorder thread's half (menu_recorder_thread: On, Auto from 4 cores with mirrored pools, or Auto alone with 6 or more cores
+// recorder thread's half (menu_recorder_thread: On, Auto from 4 cores with mirrored pools, or Auto alone with 4 or more cores
 // when only buffer-pool mirrors are absent), not the render thread's: each reader keeps its own half so the rule alone
 // decides)
 [[maybe_unused]] const bool rec_setting_hooked = (rec::g_setting_thread = menu_recorder_thread, true);
@@ -8526,6 +8768,10 @@ void enqueue(Job&& j) {
     if (j.kind == JOB_SUBMIT || j.kind == JOB_PRESENT) j.value = ++q_values;
     if (j.kind == JOB_SUBMIT) gf_note_value(j.value);
     q_handed++;
+    if ((j.kind == JOB_SUBMIT || j.kind == JOB_PRESENT) && skip_tail_on()) {
+        handed_values.emplace_back(j.value, q_handed);
+        if (handed_values.size() > 256) handed_values.pop_front();
+    }
     if ((j.kind == JOB_SUBMIT || j.kind == JOB_PRESENT) && gate_on()) {   // (a fence of it, waited for before its present: gate_need_value)
         gate_values.emplace_back(j.value, q_handed);
         if (gate_values.size() > 64) gate_values.pop_front();
@@ -8650,7 +8896,10 @@ void submit_q(const uint64_t* handles, int n, uint64_t queue) {
         }
         if (sync_waits_on()) {
             static std::once_flag watch;
-            std::call_once(watch, [] { ::mkwvk::cxx_escape::spawn_needed("order", sync_watch); });
+            std::call_once(watch, [] {
+                order_watch_on.store(sync_watch_event_on(), std::memory_order_release);   // (before the watch: sync_watch reads it)
+                ::mkwvk::cxx_escape::spawn_needed("order", sync_watch);
+            });
             std::vector<uint64_t> h(handles, handles + std::max(n, 0));
             const uint64_t value = ++q_values;
             gf_note_value(value);
@@ -8800,11 +9049,19 @@ void event_signal_queued(uint64_t gpu, uint32_t value) {
     HT_SCOPE("rx event_signal (game thread)");
 #endif
     if (!async_on()) {
-        std::lock_guard lk(ev_cpu_mu);
-        ev_cpu_pending.emplace_back(gpu, value);
-        ev_cpu_captures[gpu] = memory_captures_begun();   // (after the game's writes for it: cpu_signal_uncaptured)
-        ev_cpu_any.store(true, std::memory_order_release);
-        ev_cpu_signals.fetch_add(1, std::memory_order_release);   // (after it is in the list: schedule)
+        {
+            std::lock_guard lk(ev_cpu_mu);
+            ev_cpu_pending.emplace_back(gpu, value);
+            ev_cpu_captures[gpu] = memory_captures_begun();   // (after the game's writes for it: cpu_signal_uncaptured)
+            ev_cpu_any.store(true, std::memory_order_release);
+            ev_cpu_signals.fetch_add(1, std::memory_order_release);   // (after it is in the list: schedule)
+        }
+        // (longshot, RX_VK_SYNC_WATCH_EVENT on) with a queue stopped, the watch is woken to look (sync_watch). The count above, a
+        // full fence, then blocked_n: a queue that stops just now is either seen here, or its update_blocked sees the count
+        if (order_watch_on.load(std::memory_order_acquire)) {
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+            if (blocked_n.load()) sync_watch_kick();
+        }
         return;   // (sync_watch or the next submit lets the stopped ones on: not this thread, ~1.7 ms a frame of the critical path)
     }
     Job j{JOB_EVENT_SIGNAL};
@@ -9086,6 +9343,7 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.nvn_pushed = get_pushed;
     t.nvn_replayed = get_replayed;
     t.nvn_wait = wait;
+    t.nvn_skip_tail_wait = skip_tail_wait;
     t.wait_writebacks_reading = wait_writebacks_reading;
     t.nvn_finish = finish;
     t.nvn_present = [](const nvn_tex* tex, const int crop[4]) { present_tagged(tex, crop, 0); };
@@ -9155,4 +9413,128 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.output_trial_publish = output_trial_publish;
 }
 
+
+// ---- (longshot) HOS_FRAME_SKIP_TAIL: the game's frame limiter without the frame's tail ----
+// The game waits once a frame (the site frame.limiterWait, host/nvn_native.c) for the GPU to finish the frame before. With an
+// upscaler that frame's fence comes after the upscale and the HUD drawn on it: at 4K DLSS Quality the game waited ~3.7 ms a
+// frame there while the GPU had room. What that wait gives the game is the frame's effects on its memory. Before the upscale
+// they are the frame's: the parts up to it write their write-backs at their ends. After it the GPU draws the picture; what it
+// writes back into guest memory there was measured (Castle Town market, whole runs, the render thread on and off): 64 bytes of
+// the HUD's uniform updates (the values the game put into its command list) and about one byte in a hundred of a 23 KB storage
+// buffer the game's GPU programs keep from frame to frame. That buffer's pool is CPU-cached and the game never invalidates it:
+// on the console a CPU read there without nvnMemoryPoolInvalidateMappedRange sees the CPU's own cache, which may hold an older
+// copy, so the game cannot rely on its values at that point there either. The CPU never wrote a page while its write-back from
+// the part after the upscale was pending (the same runs). So the wait ends when:
+//   1. the frame's held-back work is let on to the render thread, as the old wait does it (wait_inner);
+//   2. the replay has recorded the frame's jobs up to its value, and noted the part before its upscale (skip_tail_split):
+//      what the GPU reads of guest memory is then copied (mirrors);
+//   3. that part is done on the GPU.
+// The old wait where that does not hold: no VRAM mirrors (the GPU reads guest memory itself), each part's uniform updates not
+// written at its end (split_ub_flush off: the last part would write the frame's all), no upscale in the frame (menus,
+// movies, loading screens: the frame presented, or a later value recorded, with no part noted), a later part reading guest memory in place
+// (memory_in_place_part), and the wait out of time (the old wait then has the call's own). The game is never more than one frame
+// ahead: the part waited for is the fence's own frame's, and the GPU's queue is in order, so the frame before it is whole
+std::atomic<int> skip_tail_want{1};   // (vk_internal.h: the row's default, On, until the menu applies it)
+bool skip_tail_on() {
+    static const char* const no = [] {   // (why this device cannot, once; nullptr: it can)
+        const bool mirrors = memory_mirrors_on(), ub = dev.policy.split_ub_flush;
+        // (the part before the upscale ends before a dispatch: where a part may end only before a plain draw, Intel's, it is off)
+        const bool draws_only = part_ends_before_draw();
+        const bool v = mirrors && ub && !draws_only;
+        return v ? nullptr : !mirrors ? "no VRAM mirrors"
+                           : !ub ? "a part's uniform updates are not written at its end (split_ub_flush)"
+                                 : "a part ends only before a plain draw here (split_before_draw)";
+    }();
+    const bool want = skip_tail_want.load(std::memory_order_relaxed) != 0;   // (the Skip Upscaler Wait row, at once; HOS_FRAME_SKIP_TAIL sets it)
+    static std::atomic<int> said{-1};
+    if (said.load(std::memory_order_relaxed) != (int)want && said.exchange((int)want) != (int)want)
+        logf("vk: Skip Upscaler Wait (HOS_FRAME_SKIP_TAIL): %s%s", !want ? "off" : no ? "off, " : "on: the frame limiter waits for the frame before up to its upscale",
+             want && no ? no : "");
+    return want && !no;
+}
+void skip_tail_note_upscale(uint64_t serial, uint64_t code) {
+    skip_tail_serial.store(serial, std::memory_order_relaxed);
+    skip_tail_code.store(code, std::memory_order_relaxed);
+}
+int vk_part_or_next_wait(uint64_t part, uint64_t timeout_ns) {
+    int ok = 0;
+    if (wait_recorded_part(part, timeout_ns, &ok)) return ok ? 1 : 0;
+    if (!rec_timeline || per_queue_fences_off() || !part) return -1;
+    uint64_t seq = 0;
+    {
+        std::lock_guard mk(rec_map_mu);
+        const auto it = part_rec.lower_bound(part);
+        if (it == part_rec.end()) return -1;
+        seq = it->second;
+    }
+    wait_rec_seq(seq, timeout_ns, &ok);
+    return ok ? 1 : 0;
+}
+/// (MkwVkRenderer::nvn_skip_tail_wait) 1: the frame of fence f done up to its upscale; 0: not yet (a poll, timeout_ns 0); -1: not
+/// for this frame, or out of time (the old wait)
+int skip_tail_wait(uint64_t f, uint64_t timeout_ns) {
+    static std::atomic<int64_t> by_part{0}, no_point{0}, in_place{0}, out_of_time{0};
+    if (!skip_tail_on()) return -1;
+    // (one deadline for all the steps below, as wait_inner takes its steps' time off the caller's: time_left)
+    const auto end = std::chrono::steady_clock::now() + std::chrono::nanoseconds(std::min<uint64_t>(timeout_ns, 3600ull * 1000000000ull));
+    const auto left = [&end] {
+        const auto t = std::chrono::steady_clock::now();
+        return t >= end ? 0ull : (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(end - t).count();
+    };
+    if (timeout_ns) gate_need_value(f);   // (1: as wait_inner)
+    queue_flush_for(FR_WAIT, timeout_ns);
+    if (async_on()) {   // (2: the last job handed over with f's value, or the first of a later one)
+        std::unique_lock lk(q_mu);
+        uint64_t number = 0;
+        for (const auto& [value, h] : handed_values) {
+            if (value > f) {
+                if (!number) number = h;
+                break;
+            }
+            number = h;
+        }
+        if (number && q_done < number) {
+            if (!timeout_ns) return 0;
+            if (gate_on() && number > gate_upto) gate_upto = number, gate_st.fences++, q_cv.notify_all();
+            const auto done = [number] { return q_done >= number; };
+            if (!q_idle.wait_until(lk, end, done)) return out_of_time++, -1;
+        }
+    }
+    uint64_t part = 0;   // (2: the part before f's upscale; none once f's present is replayed, or a later value recorded, without it)
+    uint64_t before = 0;   // (the frame before's part)
+    for (;;) {
+        std::unique_lock mk(rec_map_mu);
+        {   // (under rec_map_mu: a note or a present after this look takes it before its notify, so this wait hears of it)
+            std::lock_guard lk(skip_tail_mu);
+            for (auto it = skip_tail_parts.rbegin(); it != skip_tail_parts.rend(); ++it) {
+                if (it->first == f) part = it->second;
+                else if (it->first < f) {
+                    before = it->second;
+                    break;
+                }
+            }
+        }
+        if (part) break;
+        if (skip_tail_presented.load(std::memory_order_acquire) >= f || (!value_rec.empty() && value_rec.rbegin()->first > f))
+            return no_point++, -1;
+        if (!timeout_ns) return 0;
+        const auto t = std::chrono::steady_clock::now();
+        if (t >= end) return out_of_time++, -1;
+        rec_map_cv.wait_until(mk, std::min(end, t + std::chrono::milliseconds(1)));
+    }
+    if (memory_in_place_part() > part) return in_place++, -1;
+    // (a submission stopped at an event wait (blocked_n): the rest of its recording, the frame's tail among it, is not made yet,
+    // and what it reads of guest memory in place is not in memory_in_place_part. Where a part since the frame before's read
+    // guest memory in place, that rest may too: the old wait. Measured: ~1 % of frames, Castle Town, the render thread on and
+    // off)
+    if (blocked_n.load() && memory_in_place_part() > before) return in_place++, -1;
+    const int done = vk_part_or_next_wait(part, timeout_ns ? left() : 0);   // (3)
+    if (done < 0) return -1;
+    if (done == 0) return timeout_ns ? (out_of_time++, -1) : 0;
+    if (++by_part % 3000 == 0)
+        logf("vk: the frame limiter (HOS_FRAME_SKIP_TAIL): %lld frames waited for up to their upscale; the whole frame: %lld "
+             "without an upscale, %lld with guest memory read in place after it, %lld out of time", (long long)by_part.load(),
+             (long long)no_point.load(), (long long)in_place.load(), (long long)out_of_time.load());
+    return 1;
+}
 } // namespace mkwvk

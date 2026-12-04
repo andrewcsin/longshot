@@ -66,7 +66,6 @@ uint32_t nvn_vmap_generation(void);
 uint64_t hos_reserved_cpus(void);   /* hos_thread.c */
 extern float hos_aspect_ratio;      /* hos_main.c: the guest camera aspect applied at startup, or 0 */
 uint32_t hos_pad_raw(void);         /* nn_hid.c: the gamepads and the controls, for the Insert menu */
-int hos_binding(int set, int button, int slot);
 int hos_mic_count(void);            /* nn_audio_in.c: the microphones, for the Insert menu */
 const char *hos_mic_name(int index);
 void hos_mic_select(int mode, const char *name, int index);
@@ -83,7 +82,6 @@ int game_builder_bug_report(const char *version, const char *gpu, const char *op
                             char *dir, size_t cap);
 int hos_nfc_scan(int start);
 const char *hos_nfc_scan_name(void);
-void hos_bind(int set, int button, int slot, int code);
 int hos_prompts_face(void);         /* prompts.c */
 int hos_prompts_live_parts(void);   /* prompts.c */
 #if defined(A64_WRITE_TRACK) && !defined(__EMSCRIPTEN__)
@@ -416,6 +414,10 @@ void hos_display_paste(void);   /* display.c, posix/display_sdl.c: the clipboard
 void hos_display_text_area(void);   /* (version 66, the same files: the input method's windows placed again, hos_text_area) */
 void hos_display_clipboard(void);   /* (version 66: the clipboard written, hos_clipboard_take) */
 void hos_display_cursor(uint32_t shape);   /* (version 88, the same files: the cursor's shape, MKW_UI_CURSOR_*) */
+/* (version 94, the same files: the pop-out system windows, MkwVkHost.popouts_able, popouts, popout_show) */
+int hos_display_popouts_able(void);
+int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVkPopout *got, uint32_t max);
+void hos_display_popout_show(uint64_t key, const void *bgra, uint32_t w, uint32_t h, uint32_t stride);
 enum { TEXT_QUEUE = 256 };
 /* Private queue tag, stripped before take_text returns. Clipboard delivery is
    asynchronous: a controller's explicit paste must survive Keyboard Auto/Off. */
@@ -616,8 +618,7 @@ static const MkwVkHost vk_host = {
     .collect_written_in = host_collect_in,
     .watch_guest_writes = host_watch_guest_writes,
     .pad_raw = hos_pad_raw,
-    .binding = hos_binding,
-    .bind = hos_bind,
+    .binding = game_binding,
     .aspect_ratio = host_aspect_ratio,
     .take_key_press = host_take_key_press,
     .pointer = hos_mouse_pointer,
@@ -700,6 +701,16 @@ static const MkwVkHost vk_host = {
     .game_language = hos_game_language_chosen,   /* (version 83, #2434: the language the game plays in, host/nn_applet.c) */
     .builder_bug_report = game_builder_bug_report,   /* (version 85, longshot: the Bug report, the builder's, game/game.h) */
     .cursor = hos_display_cursor,   /* (version 88, longshot: UI's cursor shape, host/display.c, host/posix/display_sdl.c) */
+    .game_settings = game_settings,   /* (version 89: the settings, read before mkwvk_init reads any of them) */
+    .game_settings_at_start = game_settings_at_start,
+    .game_reshade_presets = game_reshade_presets,   /* (version 90, longshot: the ReShade presets installed, game/game.h) */
+    .game_reshade_release = game_reshade_release,
+    .game_reshade_generation = game_reshade_generation,
+    .game_texture_replacements_generation = game_texture_replacements_generation,   /* (version 93, longshot: texture packs while the game runs) */
+    .popouts_able = hos_display_popouts_able,
+    .popouts = hos_display_popouts,
+    .popout_show = hos_display_popout_show,   /* (version 94, longshot: the pop-out windows, the same files) */
+    .game_fog_palette_next = game_fog_palette_next,   /* (version 95: fog palette load notifications, game/game.h) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */
@@ -811,10 +822,6 @@ static const MkwVkRenderer *load_vulkan(const char *dll) {
         hos_log("rx: mkwvk_init version mismatch (%u vs %u): nothing is drawn", r->version, MKWVK_API_VERSION);
         return NULL;
     }
-    /* (#2434: the game owns the options file, read at game_init: the renderer is handed its settings before its start,
-       which reads its rows' lines from the game's and their values from this) */
-    if (r->settings_apply && game_settings() && game_settings_at_start())
-        (void)r->settings_apply(game_settings(), game_settings_at_start());
     return r;
 }
 
@@ -897,6 +904,9 @@ uint64_t rx_nvn_fence(void) { return vk ? vk->nvn_fence() : wgr_nvn_fence(); }
 uint64_t rx_nvn_fence_q(uint64_t queue) { return vk && vk->nvn_fence_q ? vk->nvn_fence_q(queue) : rx_nvn_fence(); }
 uint64_t rx_nvn_pushed(void) { return vk ? vk->nvn_pushed() : wgr_nvn_pushed(); }
 uint64_t rx_nvn_replayed(void) { return vk ? vk->nvn_replayed() : wgr_nvn_replayed(); }
+int rx_nvn_skip_tail_wait(uint64_t fence, uint64_t timeout_ns) {
+    return vk && vk->nvn_skip_tail_wait ? vk->nvn_skip_tail_wait(fence, timeout_ns) : -1;
+}
 int rx_nvn_wait(uint64_t fence, uint64_t timeout_ns) {
     return vk ? vk->nvn_wait(fence, timeout_ns) : wgr_nvn_wait(fence, timeout_ns);
 }

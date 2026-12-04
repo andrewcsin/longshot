@@ -62,7 +62,7 @@ from (`not_the_same_nup` otherwise: build again). See [the romfs, read in place]
 
 | Option | What it does |
 |---|---|
-| `--profile <id \| dir>` | (`build`) The [profile](#play-the-version-folder-and-the-profile): the settings given (`--game`, `--language`, `--accept-licenses`, `--prepare-shaders`, `--streamline`, and `--upscaler` for standalone builds) written into its `profile.json` (each kept from the file when not given; a new one needs `--game`), then its game folder beside the program (`builds/default/`) made current as play makes it (`build_driver::play::ensure_built`: [play](#play)): built, built again, its shaders alone prepared, or nothing (a `done` event, `seconds` 0), with its mods (its manifest mods; one in an emulator's layout in its `mods/` said, `mod_needs_import`, and left out), the stamp the fast check compares recorded. It holds the profile as play does ([one copy per profile](#one-copy-per-profile)) |
+| `--profile <id \| dir>` | (`build`) The [profile](#play-the-version-folder-and-the-profile): the settings given (`--game`, `--language`, `--accept-licenses`, `--prepare-shaders`, `--streamline`, and `--upscaler` for standalone builds) written into its `profile.json` (each kept from the file when not given; a new one needs `--game`), then its game folder beside the program (`builds/default/`) made current as play makes it (`build_driver::play::ensure_built`: [play](#play)): built, built again, its shaders alone prepared, or nothing (a `done` event, `seconds` 0), with its mods, the stamp the fast check compares recorded. It holds the profile as play does ([one copy per profile](#one-copy-per-profile)) |
 | `--prepare-shaders on\|off` | (`build`) The profile's `prepare_shaders`: `off` leaves the shader preparation to the game's first start |
 | `--streamline on\|off` | (`build`) The profile's `streamline`: `on`, its Windows builds with `dlss` take NVIDIA Streamline's runtime once the profile holds the receipt of NVIDIA's licenses for it ([the upscalers' runtimes](#the-upscalers-runtimes)) |
 | `--send-build-statistics` | (`build`, play) The player's yes, which a launcher passes: each build's end sent, with no log |
@@ -356,7 +356,7 @@ variable of its own.
 
 The game takes three things from `LONGSHOT_PROFILE` (`host/longshot_profile.h`, [profiles](profiles.md#playing-a-profile-longshot_profile)):
 its saves in `<profile>/saves/` (`save/`, `save-work/`), its settings in `<profile>/settings/settings.ini`, and the save slot it
-starts on, `profile.json`'s `start_slot`. These three come from the profile alone: no switch and no command line
+starts on when Skip title screen is on, `profile.json`'s `start_slot`. These three come from the profile alone: no switch and no command line
 names another place (a developer's or a test's run plays a throwaway profile of its own). The builder makes and tries the profile's folders before it starts the game (step 4 above); a saves folder the
 game cannot make or write after all is a plain fatal error of the game's. The
 shader and pipeline caches are in the builder's cache, shared by every build of the same shader translator on this
@@ -405,6 +405,18 @@ second game writing the same saves (`longshot-builder/src/single.rs`):
 
 Another profile has its own lock: two profiles play at once. A profile folder whose lock can't be made (read-only) is
 said on stderr and played without one. `longshot-builder doctor` says whether a profile is held now.
+
+### The saves held while the game runs
+
+Each run of the game, a restart's too, holds the profile's saves: an OS file lock on
+`<profile>/.longshot-save-transfer.lock` (`build_core::lock::SaveLock`), the launcher's own save lock, the same file and
+the same lock (exclusive; on Windows opened shared with no one; made when missing, never cut short; a link or a folder
+there refused, `save_lock_invalid`). The launcher holds it while it changes a save (an import, a copy, an edit of its
+progress) until the file is replaced, so no edit replaces a save under a running game, even one started without the
+launcher. The launcher also holds it from just before it starts the builder until the builder runs, then lets it go:
+play tries again every 25 ms for at most five seconds (`build_core::lock::SAVE_WAIT`). Still held after that, the game
+is not started (`saves_busy`, said as `profile_unwritable` is; exit status 121). It is taken after the update, not
+across it, so an edit can run while the game is built, and let go as the game ends.
 
 The launcher owns Steam's tiles (its non-Steam game shortcuts); the builder writes none. Play shows no window when the
 game is up to date, so the Steam Deck's Gaming mode goes straight to the game.
@@ -614,6 +626,7 @@ builder {"event":"progress","id":7,"fraction":0.4,"text":"..."}
   | `reconnect` | `slot`, `pads` or `files` | the game's connection made again (the pads': every start's; the files': a confined game's) | its end beside the reply (Linux) or `handle` (Windows); `refused` past 64 a slot a run |
   | `settings_write` | `text` alone, or `keep` `"unreadable"` alone | the profile's `settings/settings.toml` written whole and durably (at most 512 KiB, no NUL; the builder's path, never the game's), or the file copied as it is to `settings.toml.unreadable` | `{}` |
   | `message_box` | `title` (at most 128 bytes), `text` (at most 4 KiB, no control character but a line's end or a tab) | the game's warning shown by the builder's own SDL3, its title always `Longshot: ...`, on a thread of its own: the sandboxed game runs no program, and SDL's boxes on Wayland run zenity | `{"shown"}` once it is closed; `refused` past three a run |
+  | `clip_cursor` | `on` alone, true or false | the cursor held in the client area of the game's own window while it is in front (Windows; the confined game's own `ClipCursor` is refused), or the clip the builder made let go; let go too when the channel ends ([sandbox.md](sandbox.md#what-the-builder-does-for-the-game)) | `{"held"}`; `refused` when the game's window is not in front, or off Windows |
 - Every other op goes to the hook (`build_driver::modhook::serve(req, cx, events)`), which the Mod API's crate fills; here
   it answers `mod_tooling_missing` to all. A name that can't be an op (`[a-z0-9_]`, up to 32) is `unknown_op`.
 - Codes: `unknown_op`, `bad_args` (not a JSON object, no op or id, `args` not an object), `refused` (no `hello` first, a
@@ -695,7 +708,7 @@ longshot-builder from-source --self --archive <file.tar.gz> ...                 
 | `--jobs N`, `--output` | As for a build. The cache (`LONGSHOT_CACHE`) holds everything it keeps ([below](#what-it-keeps)) |
 
 It goes as the release's builds do (MagicBeanAdmin/Release's `longshot.yml`,
-`scripts/longshot_builder.py`, `scripts/renhdrum.py`), with what the source pins (`builder/crates/longshot-builder/src/from_source/`):
+`scripts/longshot_builder.py`), with what the source pins (`builder/crates/longshot-builder/src/from_source/`):
 
 1. **The source** (`stage` `source`): the archive downloaded (at most 128 MB, curl), or the file given, then read by
    the Longshot Launcher's rules for a pull request's source (its `Core/PullRequestSource.cs`): its pax `comment` names
@@ -719,10 +732,9 @@ It goes as the release's builds do (MagicBeanAdmin/Release's `longshot.yml`,
    its compile steps, its third-party list.
 5. **What the builder carries** (`pack`): the source's shaders compiled (`gen/shaders/`, first: the third-party objects
    and the game's Rust read them; [gen-shaders](../../../builder/crates/gen-shaders/README.md), with the pinned glslang);
-   RenHDrum's library compiled from `third_party/renhdrum` and libopus as `scripts/renhdrum.py` builds it (kept by the
-   hash of what it is made from); the third-party objects (`dev compile --third-party-objects`, from the source's tree and
-   its tools, into an object store kept in the cache); and `liblongshot_rs.a`, the game's Rust (`--profile game`), which
-   the builder carries beside the pack. The pack writer (`sources::write`) puts these with the source's files, `VERSION`
+   the third-party objects (`dev compile --third-party-objects`, from the source's tree and
+   its tools, into an object store kept in the cache); and `liblongshot_rs.a`, the game's Rust (`--profile game`, with
+   RenHDrum in it), which the builder carries beside the pack. The pack writer (`sources::write`) puts these with the source's files, `VERSION`
    and the carried tools; each member is compressed quickly (by a zstd program when there is one, else the builder).
 6. **The version folder** (`builder`): the program with the pack appended (`sources::attach`, as a release's). Its
    `--version` must name the pack (`pack_failed` otherwise). Then `<out>/Longshot` (`Longshot.exe`) through a `.new` file,
@@ -733,10 +745,9 @@ memory free holds at about 1 GB each (`--jobs` the most: [the memory gate](#the-
 environment's Rust or C settings reach them (`RUSTFLAGS`, `CARGO_*`, `RUSTUP_TOOLCHAIN`, `CC`, `AR`, ...; a wrapper is set
 to none), though cargo still reads a `.cargo/config.toml` above the cache (`~/.cargo/config.toml` when the cache is
 under the home folder): the environment variables win over what it sets, but not every key. The release's flags reach
-rustc one by one (`CARGO_ENCODED_RUSTFLAGS`; `RUSTFLAGS` is split at every space), and RenHDrum's
-`-ffile-prefix-map` goes shell-quoted to the cc crate (`CC_SHELL_ESCAPED_FLAGS`) when its folder has a space, so a
-cache in a path with a space builds. C is compiled and archived by the tools' clang and `llvm-ar`, which opens Windows
-paths of more than 260 characters (a MinGW `ar` does not).
+rustc one by one (`CARGO_ENCODED_RUSTFLAGS`; `RUSTFLAGS` is split at every space), so a cache in a path with a space
+builds. C is compiled and archived by the tools' clang and `llvm-ar`, which opens Windows paths of more than 260
+characters (a MinGW `ar` does not).
 
 `source.json` in the version folder:
 
@@ -761,7 +772,6 @@ last two events. The events: `stage` (`source`, `rust`, `source_tools`, `crates`
 <cache>/from-source/target/                cargo's target folder (the dependencies compiled once in the dist profile)
 <cache>/from-source/builders/<commit>/     each commit's compiled builder
 <cache>/from-source/store/                 the third-party objects' object store
-<cache>/from-source/renhdrum/<hash>/       RenHDrum's library, by what it is made from
 <cache>/from-source/longshot-builder.lock  one build at a time per cache (work_folder_busy)
 ```
 
@@ -781,7 +791,7 @@ developer's (it carries no tools, so all five Linux tools are downloaded; a nigh
 | Run | Time | Downloaded | Its steps |
 |---|---|---|---|
 | main before the Rust builder | 1 s | 23 MB | the archive, then `no_builder_in_source` |
-| first, empty cache | 218 s | 325 MB (archive 25, Rust 120, tools 106, crates 55, RenHDrum's crates) | source 1 s, Rust 14 s, tools 4 s, crates 5 s, RenHDrum 11 s, third-party objects 27 s, pack 3 s, the builder's compile 154 s |
+| first, empty cache | 218 s | 325 MB (archive 25, Rust 120, tools 106, crates 55) | source 1 s, Rust 14 s, tools 4 s, crates 5 s, third-party objects 27 s, pack 3 s, the builder's compile 154 s |
 | a new commit, Rust, crates and tools kept | 109 s | 0 (the archive given) | the builder's compile 106 s (the workspace's crates and the LTO link, fat when this was measured (thin since: about 2.5 times faster); the dependencies kept), the rest 3 s |
 
 The cache then holds about 4 GB: Rust 0.6 GB, the cargo home 0.5 GB, the tools 0.5 GB (none with a nightly that
@@ -921,7 +931,7 @@ winning over its variable. Every other variable here is a developer's or a test'
 | `LONGSHOT_HOT_SPLIT=0` | The hot units' blocks the guest profile never saw run stay where LLVM puts them, as before the splitting. On by default (unset, `1` or any word but an off one), they move out of the hot code: the lift weights each branch of the hot units that ran but was never taken 0 (1 when it goes to a block that ran through another edge; else such a branch has no weights); the compile builds the hot units with LLVM's hot-cold splitting for those regions alone ([builder](builder.md#the-guest-profile)). `LONGSHOT_HOT_SPLIT_SKIP=<entries>` (hex, comma-separated) leaves functions out, as the functions the edits change always are: they get no new zero weights (their other weights are kept from a probability that would make a block that ran cold, as every function's in a hot unit). The compile's flags are a whole hot unit's, so LLVM can still move out such a function's region at a call of a cold helper (a float's slow path). Both are in the lift's key; a `longshot-builder dev compile` on its own refuses a lift made with the switch otherwise. At `0`, the IR, the compile's flags and every key are as without the splitting |
 | `RX_A64_RT_O2=0` | The lift's runtime (`gen/rt`) at the lifted units' level instead of `-O2` |
 | `RX_GAME_MODULE=1\|runtime-libc` | (Linux, development) The lifted game linked apart as `game.so` beside the executable, the guest libc's hooks inside it (`1`) or left in the runtime (`runtime-libc`): [the game module's link](builder.md#the-runtime) |
-| `LONGSHOT_FP_NAN_MID=0` | The hot units' float slow paths without their middle path ([the lift](#the-lift-switches), below); `LONGSHOT_FP_NAN_MID_SKIP=<entries>` leaves those functions out of it |
+| `LONGSHOT_FP_NAN_MID=1` | The hot units' float slow paths with a middle path ([the lift](#the-lift-switches), below; off by default since 2026-11-29); `LONGSHOT_FP_NAN_MID_SKIP=<entries>` leaves those functions out of it |
 | `LONGSHOT_WATCH_STORES=1` | (development) Every guest store the lift writes tests the write-watch's range, for the control bridge's `watch` ([reverse engineering](reverse-engineering.md#the-write-watch); `dev.py rt --re` sets it). Off (unset, or anything but `1`), the IR and every key are as without it. Never measured |
 | `RX_MARCH=<level>` | The game's CPU level. Default: this PC's CPU (`-march=native`); `cpu_unknown` when clang cannot say what that is. A release's build (its tools' `BUILD_ORIGIN` `release`) on a CPU without x86-64-v3 (as LLVM defines it: AVX, AVX2, BMI1, BMI2, F16C, FMA, LZCNT, MOVBE, XSAVE and v2's) fails with `cpu_too_old`; a build from source (a checkout, `from-source`) on such a CPU is built at native, its third-party code too, without the prebuilt set. `RX_MARCH` is not checked |
 | `RX_VK_PGO=gen\|<file>` | The renderer counts branches for a profile, or builds with this one. Default: `assets/profiles/longshot_vk.profdata.xz` ([recording one](../developing.md#record-the-renderers-play-profile)) |
@@ -959,16 +969,18 @@ no such tool (a checkout without `tools/`), or for a developer who sets `LONGSHO
 | `LONGSHOT_SDL_DIR=<dir>` | `SDL2.dll` and `SDL3.dll` to put beside a Windows game (`tools/sdl`; else the tree's `third_party/sdl2`) |
 | `LONGSHOT_BUILDER_EXE=<path>` (`dev`: `--builder-exe`) | Given by a launcher: `longshot_version.txt` names the builder that made the folder |
 
-**The read stage** takes the profile's manifest mods' ExeFS patches (the Mod API's layer gives them; [mods](mods.md#one-mod-format)), and
-says a mod left in an emulator's layout in its `mods/` (`mod_needs_import`), never reading it. The
+**The read stage** takes the ExeFS patches of the profile's code mods (the Mod API's layer gives them;
+[mods](mods.md#two-mod-formats)). The
 shader preparation runs the game without the builder's own environment (its `LONGSHOT_*` switches, the tools'
 libraries on the search path), but with `LONGSHOT_SHADER_STORE`, so it prepares in the store the game plays with.
 
 <a id="the-lift-switches"></a>**The lift** keeps no unit's text by default: the compile has each made as it needs it ([the
 builder](builder.md#the-units-texts)). `LONGSHOT_KEEP_IR=1` writes them to gen/ (5.7 GB), to read or compare them.
-The hot units' float slow paths have a middle path for a NaN lane with no subnormal one by default ([floating
-point](builder.md#floating-point)), and the log counts them; `LONGSHOT_FP_NAN_MID=0` (or `off`, `no`, `false`, empty)
-lifts without it, as before the middle path existed (unset, `1` or any other value: on).
+The hot units' float slow paths can have a middle path for a NaN lane with no subnormal one ([floating
+point](builder.md#floating-point)): `LONGSHOT_FP_NAN_MID=1` (or `on`, `yes`, `true`) lifts with it, and the log counts
+them. It is off by default since 2026-11-29 (unset, `0`, `off`, `no`, `false`, empty or any other value: the lift as
+before the middle path existed): with the game's cloth native (#2036) it no longer paid, and it was 28 % of the hot
+units' code. Where the cloth runs lifted (`HOS_NATIVE_CLOTH=0`) it still saves about 4 % CPU time a frame.
 `LONGSHOT_FP_NAN_MID_SKIP=<entries>` (hex, `f_81c7f880,f_820e2520`) leaves those functions out of it (a developer's
 switch, for finding a function by halves; with the middle path off it is not read). On, the switch is in the lift's key
 and in each hot unit's key, with the entries of the list among that unit's functions (a hot unit whose functions are

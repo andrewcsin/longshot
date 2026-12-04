@@ -262,14 +262,12 @@ pub fn reconnect(slot: &str) -> Result<std::os::fd::OwnedFd, String> {
 /// `HOS_SANDBOX`'s value, as host/sandbox_plan.h sbx_mode_of reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
-    /// 0, off, false, no (any case): not confined.
+    /// The default: unset, empty, 0 or any word not below: not confined.
     Off,
     /// 1, on, true, yes.
     On,
     /// strict: the game does not start unconfined.
     Strict,
-    /// Unset, empty or any other word: the default, confined.
-    Auto,
 }
 
 /// Whether `args` are the builder's shader preparation (`--prepare-shaders` as the first argument, as
@@ -289,19 +287,130 @@ pub fn may_start_unconfined(cmd: &std::process::Command) -> bool {
     mode_of(var(&env_of(cmd), "HOS_SANDBOX")) != Mode::Strict || prepare_run(&args)
 }
 
-/// `HOS_SANDBOX`'s mode: a word of at most 15 characters, any case; anything else the default.
+/// Where distributions put libdecor's Cairo plugin, looked in when libdecor itself cannot be asked where it is: the
+/// 64-bit folders first (`/usr/lib` is 32-bit's on some).
+const LIBDECOR_CAIRO: [&str; 4] = [
+    "/usr/lib64/libdecor/plugins-1/libdecor-cairo.so",
+    "/usr/lib/x86_64-linux-gnu/libdecor/plugins-1/libdecor-cairo.so",
+    "/usr/lib/aarch64-linux-gnu/libdecor/plugins-1/libdecor-cairo.so",
+    "/usr/lib/libdecor/plugins-1/libdecor-cairo.so",
+];
+
+/// The folder of libdecor plugins a sandboxed game is given: the game lists it ([`rules`]) and cannot write it. Directly
+/// in the data folder, not in Longshot's: no folder between could be a link that leads the rule elsewhere.
+const LIBDECOR_DIR: &str = "longshot-libdecor";
+
+/// The one plugin's name in it.
+const CAIRO_NAME: &str = "libdecor-cairo.so";
+
+/// The 64-bit `libdecor-0.so.0`s in `ldconfig -p`'s list.
+fn libdecor_libraries(list: &str) -> impl Iterator<Item = &Path> {
+    list.lines().filter_map(|line| {
+        let (flags, path) = line.trim().strip_prefix("libdecor-0.so.0 (")?.split_once(") => ")?;
+        flags.contains("64").then(|| Path::new(path))
+    })
+}
+
+/// The Cairo plugin beside the libdecor this system loads, whatever its prefix (its plugins are in `libdecor/plugins-1`
+/// beside it, as the loader's list names it), else in one of [`LIBDECOR_CAIRO`]'s folders.
+fn cairo_plugin() -> Option<PathBuf> {
+    let list = ["/usr/bin/ldconfig", "/sbin/ldconfig", "/usr/sbin/ldconfig"]
+        .iter()
+        .find_map(|tool| std::process::Command::new(tool).arg("-p").output().ok())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    libdecor_libraries(&list)
+        .filter_map(|lib| Some(lib.parent()?.join("libdecor/plugins-1").join(CAIRO_NAME)))
+        .chain(LIBDECOR_CAIRO.map(PathBuf::from))
+        .find(|p| p.is_absolute() && p.is_file())
+}
+
+/// [`LIBDECOR_DIR`] for a game with `env`: under `XDG_DATA_HOME`, else `HOME`'s `.local/share`; a relative one of either
+/// is nothing (no rule takes it, and the game's folder is not the builder's).
+fn libdecor_dir(env: &Env) -> Option<PathBuf> {
+    let absolute = |name: &str| var(env, name).map(Path::new).filter(|p| p.is_absolute());
+    let data = absolute("XDG_DATA_HOME")
+        .map(Path::to_path_buf)
+        .or_else(|| absolute("HOME").map(|h| h.join(".local/share")))?;
+    Some(data.join(LIBDECOR_DIR))
+}
+
+/// Whether `dir` is a folder itself holding nothing but [`cairo_alone`]'s links. Only such a folder is written to, or
+/// listed by the game.
+fn holds_only_ours(dir: &Path) -> bool {
+    let ours = |e: std::io::Result<std::fs::DirEntry>| {
+        e.is_ok_and(|e| {
+            let name = e.file_name();
+            (name == CAIRO_NAME || name.as_bytes().starts_with(b".new-")) && e.file_type().is_ok_and(|t| t.is_symlink())
+        })
+    };
+    dir.symlink_metadata().is_ok_and(|m| m.is_dir()) && std::fs::read_dir(dir).is_ok_and(|mut d| d.all(ours))
+}
+
+/// A sandboxed game's title bar (GNOME draws none): libdecor is given a folder holding the Cairo plugin alone. Its GTK
+/// plugin loads icons through gdk-pixbuf, whose glycin loaders are programs the game may not start, and GTK aborts.
+/// With no Cairo plugin, or no folder, libdecor draws no title bar. Not under `HOS_SANDBOX=0` or the shader
+/// preparation (neither refuses a program), and the player's own `LIBDECOR_PLUGIN_DIR` stays. Every sandboxed start,
+/// with Landlock or not: the game adds its seccomp filter either way.
+pub fn libdecor_plugins(cmd: &mut std::process::Command) {
+    let env = env_of(cmd);
+    let args: Vec<OsString> = cmd.get_args().map(OsStr::to_owned).collect();
+    if mode_of(var(&env, "HOS_SANDBOX")) == Mode::Off
+        || prepare_run(&args)
+        || env.contains_key(OsStr::new("LIBDECOR_PLUGIN_DIR"))
+    {
+        return;
+    }
+    let plugin = cairo_plugin();
+    if plugin.is_none() {
+        tracing::warn!("sandbox: no libdecor Cairo plugin: no title bar where the compositor draws none");
+    }
+    let dir = libdecor_dir(&env).filter(|d| match cairo_alone(d, plugin.as_deref()) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!("sandbox: no title bar plugin folder at {} ({e})", d.display());
+            false
+        }
+    });
+    // (no folder: a path that holds no plugin, never libdecor's own folder with GTK's in it)
+    cmd.env("LIBDECOR_PLUGIN_DIR", dir.map_or_else(|| OsString::from("/dev/null"), PathBuf::into_os_string));
+}
+
+/// `dir`, a folder of its own, holding a link to `plugin` and nothing else (libdecor loads every `.so` in it). The link
+/// is replaced by a rename, and only when it changes: another start's game may be reading it.
+fn cairo_alone(dir: &Path, plugin: Option<&Path>) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    if !holds_only_ours(dir) {
+        return Err(std::io::Error::other("a link, or it holds something else"));
+    }
+    let link = dir.join(CAIRO_NAME);
+    let Some(plugin) = plugin else {
+        return match std::fs::remove_file(&link) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    };
+    if std::fs::read_link(&link).is_ok_and(|to| to == plugin) {
+        return Ok(());
+    }
+    let new = dir.join(format!(".new-{}", std::process::id())); // (not a `.so`: libdecor passes it by)
+    let _ = std::fs::remove_file(&new);
+    std::os::unix::fs::symlink(plugin, &new)?;
+    std::fs::rename(&new, &link)
+}
+
+/// `HOS_SANDBOX`'s mode: a word of at most 15 characters, any case; anything else off, the default.
 #[must_use]
 pub fn mode_of(v: Option<&OsStr>) -> Mode {
-    let Some(v) = v.filter(|v| !v.is_empty()) else { return Mode::Auto };
+    let Some(v) = v else { return Mode::Off };
     let v = v.as_bytes();
     if v.len() > 15 {
-        return Mode::Auto;
+        return Mode::Off;
     }
     match v.to_ascii_lowercase().as_slice() {
-        b"0" | b"off" | b"false" | b"no" => Mode::Off,
         b"1" | b"on" | b"true" | b"yes" => Mode::On,
         b"strict" => Mode::Strict,
-        _ => Mode::Auto,
+        _ => Mode::Off,
     }
 }
 
@@ -462,6 +571,8 @@ pub struct Input {
     pub openxr_manifests: Vec<PathBuf>,
     pub openxr_lib_dirs: Vec<PathBuf>,
     pub openxr_sockets: Vec<PathBuf>,
+    /// [`LIBDECOR_DIR`], when it holds only the builder's links: listed.
+    pub title_bar_dir: Option<PathBuf>,
     /// The private temporary folder (TMPDIR): written by the libraries the game loads as by the game.
     pub tmp: Option<PathBuf>,
     /// Files and folders a library the game loads reads itself (DLSS's runtime, a Vulkan driver's or layer's file the
@@ -469,6 +580,13 @@ pub struct Input {
     pub lib_read: Vec<PathBuf>,
     /// Folders a library the game loads writes itself (Steam's Fossilize dumps): rules, never served.
     pub lib_write: Vec<PathBuf>,
+    /// What the add-ons that are on read themselves (crate::addons: MAKO's settings, MangoHud's, a Steam library's
+    /// Lossless Scaling): files and folders, rules, never served.
+    pub addon_read: Vec<PathBuf>,
+    /// The folders the add-ons that are on write themselves (MAKO's caches and status): rules, never served.
+    pub addon_write: Vec<PathBuf>,
+    /// The files an add-on writes in place (a pipeline cache directly in the cache folder): rules, never served.
+    pub addon_write_files: Vec<PathBuf>,
 }
 
 /// A rule: a whole path and the rights given beneath it.
@@ -601,6 +719,9 @@ pub fn rules(input: &Input, handled: u64) -> (Vec<Rule>, usize) {
     }
     r.add_p(i.tmp.as_deref(), RW, "the private temporary folder (TMPDIR)");
     r.add_in(i.xdg_data_home.as_deref(), b"longshot/ngx", RX, "DLSS's runtime");
+    // (listed, its files not read: the plugin is a link into the system's folders, read by their own rule. Whatever a
+    // link above the folder leads to, or is put there later, stays closed)
+    r.add_p(i.title_bar_dir.as_deref(), FS_READ_DIR, "the title bar's plugin folder, listed (libdecor_plugins)");
     let base = i
         .xdg_cache_home
         .clone()
@@ -623,8 +744,15 @@ pub fn rules(input: &Input, handled: u64) -> (Vec<Rule>, usize) {
     }
     r.add_in(i.xdg_data_home.as_deref(), b"vulkan", RO, "the user's Vulkan layers and drivers");
     r.add_in(i.xdg_config_home.as_deref(), b"vulkan", RO, "the user's Vulkan layers and drivers");
-    r.add_in(i.xdg_config_home.as_deref(), b"MangoHud", RO, "MangoHud's settings");
-    r.add_in(i.xdg_config_home.as_deref(), b"vkBasalt", RO, "vkBasalt's settings");
+    for p in &i.addon_read {
+        r.add_p(Some(p), RO, "read by an add-on that is on (crate::addons)");
+    }
+    for p in &i.addon_write {
+        r.add_p(Some(p), RW, "written by an add-on that is on (crate::addons)");
+    }
+    for p in &i.addon_write_files {
+        r.add_p(Some(p), RW & FILE_RIGHTS, "a file an add-on that is on writes in place (crate::addons)");
+    }
     r.add_list(i.vk_paths.as_deref(), b":", RX, "a Vulkan driver or layer the environment names");
     for d in &i.lib_dirs {
         r.add_p(Some(d), RX, "a Vulkan driver's or layer's library (Steam's overlay, MangoHud)");
@@ -893,7 +1021,7 @@ fn prepare_file(path: &Path, text: &str) {
 
 /// A Vulkan JSON file's `library_path` (json_library).
 fn json_library(json: &Path) -> Option<Vec<u8>> {
-    let text = std::fs::read(json).ok().filter(|t| t.len() <= 64 << 10)?;
+    let text = crate::addons::read_limited(json)?;
     let at = text.windows(14).position(|w| w == b"\"library_path\"")? + 14;
     let colon = at + text[at..].iter().position(|&c| c == b':')?;
     let q = colon + text[colon..].iter().position(|&c| c == b'"')? + 1;
@@ -958,6 +1086,96 @@ fn vulkan_libs(input: &mut Input, env: &Env, cwd: &Path) {
     for one in preload.as_bytes().split(|&c| c == b':' || c == b' ') {
         if let Some(dir) = Path::new(OsStr::from_bytes(one)).parent().filter(|d| narrow(d, input.home.as_deref())) {
             input.lib_dirs.push(dir.to_path_buf());
+        }
+    }
+}
+
+// Resolve existing components even when the final directory or file has yet to be created. A dangling link or
+// an inaccessible component is not a missing directory and must not be accepted as one.
+fn addon_real_path(path: &Path) -> Option<PathBuf> {
+    let mut ancestor = path;
+    let mut missing = Vec::new();
+    loop {
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(_) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                missing.push(ancestor.file_name()?.to_owned());
+                ancestor = ancestor.parent()?;
+            }
+            Err(_) => return None,
+        }
+    }
+    let mut real = ancestor.canonicalize().ok()?;
+    for part in missing.iter().rev() {
+        real.push(part);
+    }
+    Some(real)
+}
+
+/// The add-ons that are on (crate::addons: the implicit Vulkan layers the loader will put in, the libraries
+/// `LD_PRELOAD` names) and what each asks, checked here: never the home folder or above it, a system folder, nor a base
+/// folder (the settings', data or cache folder) or above it; a written one never at or above the game's own program.
+/// What is dropped is said.
+fn addons(input: &mut Input, env: &Env, notes: &mut Vec<String>) {
+    let get = |k: &str| var(env, k).map(OsStr::to_owned);
+    let bases = crate::addons::Bases::linux(&get);
+    let layers = crate::addons::layers_on_in(&crate::addons::linux_manifests(&get, &bases), &get);
+    let found = crate::addons::find(crate::addons::Platform::Linux, &layers, &get, &bases);
+    notes.extend(found.notes);
+    let home = input.home.clone();
+    // (every layer that is on, known or not: its library's folder read and run, as ld.so maps it)
+    for dir in layers.iter().filter_map(|l| l.library.as_deref()?.parent()) {
+        if narrow(dir, home.as_deref()) && !input.lib_dirs.iter().any(|d| d == dir) {
+            input.lib_dirs.push(dir.to_path_buf());
+        }
+    }
+    let protected: Option<Vec<PathBuf>> = bases.all().into_iter().map(addon_real_path).collect();
+    let real_home = home.as_deref().and_then(addon_real_path);
+    let program: Option<Vec<PathBuf>> =
+        input.game_dir.iter().chain(input.program_files.iter()).map(|p| addon_real_path(p)).collect();
+    for g in found.grants {
+        let real = addon_real_path(&g.path);
+        let writes = g.want != crate::addons::Want::Read;
+        let safe = real.as_deref().is_some_and(|p| {
+            let Some(bases) = protected.as_ref() else { return false };
+            let Some(program) = program.as_ref() else { return false };
+            (home.is_none() || real_home.is_some())
+                && narrow(p, real_home.as_deref())
+                && !bases.iter().any(|b| b.starts_with(p))
+                && (!writes || !program.iter().any(|f| f.starts_with(p)))
+        });
+        if !safe {
+            notes.push(format!("sandbox: add-on {}: {} is not allowed: too wide", g.addon, g.path.display()));
+            continue;
+        }
+        let path = real.unwrap();
+        match g.want {
+            crate::addons::Want::Read => input.addon_read.push(path),
+            crate::addons::Want::Write => {
+                if let Err(e) = std::fs::create_dir_all(&path) {
+                    notes.push(format!("sandbox: add-on {}: cannot create {}: {e}", g.addon, path.display()));
+                } else if path.canonicalize().ok().as_deref() == Some(path.as_path()) && is_dir(&path) {
+                    input.addon_write.push(path);
+                }
+            }
+            crate::addons::Want::WriteFile => {
+                let created = path
+                    .parent()
+                    .ok_or_else(|| std::io::Error::other("no parent"))
+                    .and_then(std::fs::create_dir_all)
+                    .and_then(|()| std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map(|_| ()));
+                if let Err(e) = created
+                    && e.kind() != std::io::ErrorKind::AlreadyExists
+                {
+                    notes.push(format!("sandbox: add-on {}: cannot create {}: {e}", g.addon, path.display()));
+                    continue;
+                }
+                if path.canonicalize().ok().as_deref() == Some(path.as_path()) && path.is_file() {
+                    input.addon_write_files.push(path);
+                } else {
+                    notes.push(format!("sandbox: add-on {}: {} is not a resolved file", g.addon, path.display()));
+                }
+            }
         }
     }
 }
@@ -1178,6 +1396,7 @@ pub fn gather(
     i.xdg_data_home = var(env, "XDG_DATA_HOME").map(PathBuf::from).or_else(|| under_home(".local/share"));
     i.xdg_config_home = var(env, "XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| under_home(".config"));
     i.xdg_runtime_dir = var(env, "XDG_RUNTIME_DIR").map(PathBuf::from);
+    i.title_bar_dir = libdecor_dir(env).filter(|d| holds_only_ours(d));
     i.game_dir = Some(game.clone());
     i.program_files = program_files(&exe, &game);
     let profile = var(env, "LONGSHOT_PROFILE").map(|p| PathBuf::from(OsStr::from_bytes(trim(p.as_bytes()))));
@@ -1220,7 +1439,9 @@ pub fn gather(
     };
     i.nup = nup_named(&index).map(|n| if n.is_absolute() { n } else { index_dir.as_ref().unwrap_or(&game).join(n) });
 
-    if let Some(data) = i.xdg_data_home.as_ref().filter(|d| d.join("longshot").is_dir()) {
+    // (the default tags' folder, made only when it is the one the game uses: no LONGSHOT_NFC_DIR)
+    let default_nfc = var(env, "LONGSHOT_NFC_DIR").is_none();
+    if let Some(data) = i.xdg_data_home.as_ref().filter(|d| default_nfc && d.join("longshot").is_dir()) {
         let _ = std::fs::create_dir_all(data.join("longshot/nfc"));
     }
     // (the settings' own folder, made ready by the builder before (crate::settings_folder, once a start), read alone:
@@ -1362,6 +1583,7 @@ pub fn gather(
     i.pipewire_remote = var(env, "PIPEWIRE_REMOTE").map(OsStr::to_owned);
     i.pulse_server = var(env, "PULSE_SERVER").map(OsStr::to_owned);
     vulkan_libs(&mut i, env, cwd);
+    addons(&mut i, env, &mut notes);
     if headset_on(settings.as_deref(), env) {
         openxr_runtime(&mut i, env, cwd, &mut notes);
     }
@@ -1432,7 +1654,7 @@ pub fn landlock_abi() -> i32 {
     i32::try_from(r).unwrap_or(0).max(0)
 }
 
-/// The game started by `cmd` confined by the builder, when it should be: `HOS_SANDBOX` not off, the kernel's
+/// The game started by `cmd` confined by the builder, when it should be: `HOS_SANDBOX` on or strict, the kernel's
 /// Landlock ABI 1 or later, not the shader preparation. Its rules are made and added now; between the fork and the
 /// exec `cmd`'s child makes the private folders (below ABI 9), sets no_new_privs and restricts itself. `None`: not
 /// confined (off, no Landlock, or a failure), the reason in the log; the game then adds only its seccomp filter.
@@ -1776,8 +1998,8 @@ mod tests {
     #[test]
     fn hos_sandbox_s_words() {
         let m = |v: &str| mode_of(Some(OsStr::new(v)));
-        assert_eq!(mode_of(None), Mode::Auto);
-        assert_eq!(m(""), Mode::Auto);
+        assert_eq!(mode_of(None), Mode::Off, "off by default");
+        assert_eq!(m(""), Mode::Off);
         for off in ["0", "off", "OFF", "false", "no", "NO"] {
             assert_eq!(m(off), Mode::Off, "{off}");
         }
@@ -1786,8 +2008,8 @@ mod tests {
         }
         assert_eq!(m("strict"), Mode::Strict);
         assert_eq!(m("STRICT"), Mode::Strict);
-        assert_eq!(m("2"), Mode::Auto);
-        assert_eq!(m("a-very-long-value-indeed"), Mode::Auto);
+        assert_eq!(m("2"), Mode::Off);
+        assert_eq!(m("a-very-long-value-indeed"), Mode::Off);
     }
 
     #[test]
@@ -1966,7 +2188,7 @@ mod tests {
     }
 
     /// No rule under the home but what the system's libraries open themselves (the program folder, the drivers' shader
-    /// caches, the Vulkan, X11, PulseAudio, PipeWire, ALSA, Mesa, MangoHud and vkBasalt settings, DLSS's runtime,
+    /// caches, the Vulkan, X11, PulseAudio, PipeWire, ALSA and Mesa settings, an add-on's own places, DLSS's runtime,
     /// Steam's libraries and its Fossilize dumps, the Headset's runtime): the player's folders and files are the
     /// builder's roots.
     #[test]
@@ -1978,6 +2200,9 @@ mod tests {
         i.tmp = Some(PathBuf::from("/tmp/longshot-1000"));
         i.writable.push(PathBuf::from("/home/p/shots"));
         i.writable.push(PathBuf::from("/home/p/.cache/longshot/longshot-builder/shaders/s1/nv"));
+        i.addon_read.push(PathBuf::from("/home/p/.config/mako-render"));
+        i.addon_write.push(PathBuf::from("/home/p/.config/mako-render/runtime-state"));
+        i.addon_write_files.push(PathBuf::from("/home/p/.cache/mako_pipeline_cache.bin"));
         let (all, dropped) = rules(&i, u64::MAX);
         assert_eq!(dropped, 0);
         let named = [
@@ -1990,8 +2215,9 @@ mod tests {
             "/home/p/.nv",
             "/home/p/.local/share/vulkan",
             "/home/p/.config/vulkan",
-            "/home/p/.config/MangoHud",
-            "/home/p/.config/vkBasalt",
+            "/home/p/.config/mako-render",
+            "/home/p/.config/mako-render/runtime-state",
+            "/home/p/.cache/mako_pipeline_cache.bin",
             "/home/p/.Xauthority",
             "/home/p/.config/pulse",
             "/home/p/.config/pipewire",
@@ -2238,6 +2464,83 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// An add-on on (MAKO's layer, its manifest in the user's implicit layers, ENABLE_MAKO=1, as `mako-run` starts the
+    /// game): its settings read, its status and caches written, by rules alone; nothing of the player's served for it.
+    /// Off (no ENABLE_MAKO), none of it; the home folder itself never, whatever a variable names.
+    #[test]
+    fn an_add_on_on_is_given_its_own_places() {
+        let root = std::env::temp_dir().join(format!("l-sbx-addon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, game) = (root.join("home"), root.join("game"));
+        let layers = home.join(".local/share/vulkan/implicit_layer.d");
+        for d in [&home.join(".config/mako-render"), &game, &layers] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(home.join(".config/mako-render/conf.toml"), "[global]\n").unwrap();
+        std::fs::write(
+            layers.join("VkLayer_MAKO_render.json"),
+            r#"{"layer":{"name":"VK_LAYER_MAKO_render","library_path":"/usr/lib/libmako-render.so","enable_environment":{"ENABLE_MAKO":"1"},"disable_environment":{"DISABLE_MAKO":"1"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(game.join("image.bin"), "x").unwrap();
+        std::fs::write(game.join("longshot-game-process"), "x").unwrap();
+        let mut env = Env::new();
+        env.insert("HOME".into(), home.clone().into());
+        env.insert("XDG_DATA_DIRS".into(), root.join("none").into());
+        env.insert("XDG_CONFIG_DIRS".into(), root.join("none").into());
+        env.insert("VK_IMPLICIT_LAYER_PATH".into(), layers.clone().into());
+        let start = |env: &Env| gathered(env, &game.join("longshot-game-process"), &[], &game);
+        let (off, _) = start(&env);
+        assert!(off.addon_read.is_empty() && off.addon_write.is_empty(), "MAKO off: nothing");
+        env.insert("ENABLE_MAKO".into(), "1".into());
+        env.insert("MAKO_CONFIG".into(), home.join("conf.toml").into());
+        env.insert("MAKO_FG_PACKAGE".into(), home.clone().into());
+        std::fs::write(home.join("conf.toml"), "").unwrap();
+        std::fs::write(home.join("x"), "").unwrap();
+        let (i, notes) = start(&env);
+        let (all, dropped) = rules(&i, u64::MAX);
+        assert_eq!(dropped, 0);
+        let at = |rel: &str| home.join(rel).to_str().unwrap().to_owned();
+        assert!(allows(&all, &at(".config/mako-render/conf.toml"), FS_READ_FILE), "{:?}", i.addon_read);
+        assert!(!allows(&all, &at(".config/mako-render/conf.toml"), FS_WRITE_FILE), "its settings read alone");
+        assert!(allows(&all, &at(".config/mako-render/runtime-state/1.json"), FS_WRITE_FILE | FS_MAKE_REG));
+        assert!(allows(&all, &at(".cache/mako-render/mako-fg/x"), FS_WRITE_FILE | FS_MAKE_REG));
+        assert!(home.join(".cache/mako-render").is_dir(), "a written folder made first");
+        assert!(allows(&all, &at("conf.toml"), FS_READ_FILE), "MAKO_CONFIG's file read");
+        assert!(!allows(&all, &at("other.txt"), FS_READ_FILE), "not the home folder MAKO_CONFIG's file is in");
+        assert!(notes.iter().any(|n| n.contains("too wide") && n.ends_with(&format!("{} is not allowed: too wide", home.display()))), "{notes:?}");
+        assert!(!allows(&all, &at("x"), FS_READ_FILE), "MAKO_FG_PACKAGE naming the home folder: refused");
+        assert!(notes.iter().any(|n| n.contains("MAKO Renderer is on")), "{notes:?}");
+        assert!(!served_roots(&i).iter().any(|(_, p, _)| p.starts_with(home.join(".config/mako-render"))));
+        assert!(home.join(".cache/mako_pipeline_cache.bin").is_file(), "the individual cache is created");
+        assert!(i.addon_write_files.contains(&home.join(".cache/mako_pipeline_cache.bin")));
+        // MangoHud's output folder must not reach a protected directory through a link.
+        std::fs::write(
+            layers.join("mango.json"),
+            r#"{"layer":{"name":"VK_LAYER_MANGOHUD_overlay","disable_environment":{"DISABLE_MANGOHUD":"1"}}}"#,
+        )
+        .unwrap();
+        let config = home.join("mango.conf");
+        env.insert("MANGOHUD_CONFIGFILE".into(), config.clone().into());
+        for target in [&home, &game] {
+            let link = home.join("output-link");
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            std::fs::write(&config, format!("output_folder={}\n", link.display())).unwrap();
+            let (i, notes) = start(&env);
+            assert!(!i.addon_write.iter().any(|p| p == target || p == &target.join("new")));
+            assert!(notes.iter().any(|n| n.contains("MangoHud") && n.contains("too wide")));
+            std::fs::remove_file(link).unwrap();
+        }
+        let dangling = home.join("dangling");
+        std::os::unix::fs::symlink(home.join("absent"), &dangling).unwrap();
+        std::fs::write(&config, format!("output_folder={}/child\n", dangling.display())).unwrap();
+        let (i, notes) = start(&env);
+        assert!(!i.addon_write.contains(&home.join("absent/child")));
+        assert!(notes.iter().any(|n| n.contains("MangoHud") && n.contains("too wide")));
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     /// The user folder as the game folder's `user/`, a link to the real one (host/hos_main.c saves_dir keeps it): the
     /// game writes its saves through either spelling, and neither the user folder nor `user/` itself (the launcher's
     /// `launcher/`: its settings, builds and toolchains, code the launcher runs) is written or read past a listing.
@@ -2458,7 +2761,11 @@ mod tests {
                       grep -q '^NoNewPrivs:.*1' /proc/self/status || exit 5; cat \"$HOME/secret\" 2>/dev/null && exit 6; exit 0";
         std::fs::write(root.join("home/secret"), "k").unwrap();
         let mut c = std::process::Command::new("/bin/sh");
-        c.args(["-c", script]).current_dir(&root).env("HOME", root.join("home")).env_remove("LONGSHOT_PROFILE");
+        c.args(["-c", script])
+            .current_dir(&root)
+            .env("HOME", root.join("home"))
+            .env("HOS_SANDBOX", "1")
+            .env_remove("LONGSHOT_PROFILE");
         let start = crate::channel::SharedStart::default();
         let status = crate::run_game_with(&mut c, &mut |_| {}, None, Some(&start)).unwrap();
         let _ = std::fs::remove_dir_all(&root);
@@ -2476,6 +2783,103 @@ mod tests {
         let status = crate::run_game_with(&mut off, &mut |_| {}, None, Some(&start)).unwrap();
         assert!(status.success(), "HOS_SANDBOX=0 leaves it unconfined, its pads slot given");
         assert_eq!(start.lock().unwrap().landlock, 0, "and hello says it is not confined");
+    }
+
+    /// GNOME's title bar is libdecor's, and its GTK plugin aborts a game that may start no program: a sandboxed
+    /// game is given a plugin folder without it, which it can read, and `HOS_SANDBOX=0` is left alone.
+    #[test]
+    fn a_sandboxed_game_is_given_no_gtk_title_bar_plugin() {
+        let _one = pads_runs();
+        let root = std::env::temp_dir().join(format!("l-sbx-decor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        let run = |script: &str, mode: &str| {
+            let mut c = std::process::Command::new("/bin/sh");
+            c.args(["-c", script])
+                .current_dir(&root)
+                .env("HOME", root.join("home"))
+                .env("HOS_SANDBOX", mode)
+                .env_remove("XDG_DATA_HOME")
+                .env_remove("LONGSHOT_PROFILE")
+                .env_remove("LIBDECOR_PLUGIN_DIR");
+            crate::run_game_with(&mut c, &mut |_| {}, None, None).unwrap().code()
+        };
+        let sandboxed = run(
+            "[ -n \"$LIBDECOR_PLUGIN_DIR\" ] || exit 3; names=$(ls \"$LIBDECOR_PLUGIN_DIR\") || exit 4; \
+             case \"$names\" in *gtk*) exit 5;; esac; \
+             [ ! -e /usr/lib/libdecor/plugins-1/libdecor-cairo.so ] || head -c1 \"$LIBDECOR_PLUGIN_DIR/libdecor-cairo.so\" >/dev/null || exit 6; \
+             exit 0",
+            "1",
+        );
+        let off = run("[ -z \"$LIBDECOR_PLUGIN_DIR\" ]", "0");
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            sandboxed,
+            Some(0),
+            "3: no folder given; 4: the game cannot read it; 5: GTK's plugin in it; 6: Cairo's not in it"
+        );
+        assert_eq!(off, Some(0), "unsandboxed, libdecor keeps its own folder");
+    }
+
+    #[test]
+    fn the_title_bar_folder_holds_cairo_alone_or_nothing() {
+        let root = std::env::temp_dir().join(format!("l-sbx-cairo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (dir, plugin) = (root.join("data/plugins"), root.join("libdecor-cairo.so"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&plugin, "x").unwrap();
+        let names = || std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>();
+        super::cairo_alone(&dir, Some(&plugin)).unwrap();
+        super::cairo_alone(&dir, Some(&plugin)).unwrap(); // (a later start's)
+        assert_eq!(names(), ["libdecor-cairo.so"]);
+        assert_eq!(std::fs::read_link(dir.join("libdecor-cairo.so")).unwrap(), plugin);
+        super::cairo_alone(&dir, None).unwrap(); // (the system's plugin since removed)
+        assert!(names().is_empty());
+        for other in ["libdecor-gtk.so", "notes.txt"] {
+            std::fs::write(dir.join(other), "x").unwrap();
+            // (a folder of the player's own by that name)
+            assert!(!super::holds_only_ours(&dir), "{other}: no rule on it");
+            assert!(super::cairo_alone(&dir, Some(&plugin)).is_err(), "{other}: the folder is not given");
+            std::fs::remove_file(dir.join(other)).unwrap();
+        }
+        assert!(super::holds_only_ours(&dir));
+        // (a link where the folder would be: refused, and no rule on it)
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        assert!(super::cairo_alone(&link, Some(&plugin)).is_err());
+        assert!(!super::holds_only_ours(&link));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn libdecor_s_folder_is_the_loader_s_list_s() {
+        let list = "\tlibdecor-0.so.0 (libc6) => /usr/lib32/libdecor-0.so.0\n\
+                    \tlibdecor-0.so.0 (libc6,x86-64) => /opt/x/lib/libdecor-0.so.0\n\
+                    \tlibdecor-0.so (libc6,x86-64) => /usr/lib/libdecor-0.so\n";
+        let found = super::libdecor_libraries(list).collect::<Vec<_>>();
+        assert_eq!(found, [std::path::Path::new("/opt/x/lib/libdecor-0.so.0")]);
+    }
+
+    #[test]
+    fn the_title_bar_folder_is_listed_and_no_file_in_it_read() {
+        let input = Input { title_bar_dir: Some("/home/p/.local/share/longshot-libdecor".into()), ..Input::default() };
+        let (r, _) = rules(&input, u64::MAX);
+        assert!(allows(&r, "/home/p/.local/share/longshot-libdecor", FS_READ_DIR));
+        assert!(!allows(&r, "/home/p/.local/share/longshot-libdecor/put-there-later", FS_READ_FILE));
+    }
+
+    #[test]
+    fn the_title_bar_folder_is_never_a_relative_one_and_the_player_s_own_stays() {
+        let mut env = Env::new();
+        env.insert("HOME".into(), "/home/p".into());
+        env.insert("XDG_DATA_HOME".into(), "data".into());
+        assert_eq!(super::libdecor_dir(&env), Some("/home/p/.local/share/longshot-libdecor".into()));
+        env.insert("HOME".into(), "home".into());
+        assert_eq!(super::libdecor_dir(&env), None);
+        let mut kept = std::process::Command::new("/bin/true");
+        kept.env("LIBDECOR_PLUGIN_DIR", "/mine");
+        super::libdecor_plugins(&mut kept);
+        assert!(kept.get_envs().any(|(k, v)| k == "LIBDECOR_PLUGIN_DIR" && v.is_some_and(|v| v == "/mine")));
     }
 
     #[test]

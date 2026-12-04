@@ -32,8 +32,10 @@ def check_sources():
     dlss = (vk / "vk_dlss.cpp").read_text(encoding="utf-8")
     switches = (vk / "switches.def").read_text(encoding="utf-8")
 
-    # (every draw, after its descriptors listed what it samples and before its pass: the hook ends the open pass itself)
-    hook = "const bool pre_recorded = temporal_pre_bloom(cmd, p.key, gfx_sampled(), at.color, at.n);"
+    # (every draw while a temporal engine or frame generation can run (RX_VK_DRAW_OVERHEAD_LEAN's skin_on; every draw at
+    # =0), after its descriptors listed what it samples and before its pass: the hook ends the open pass itself)
+    hook = ("const bool pre_recorded = (lean_mode != 1 || skin_on) && "
+            "temporal_pre_bloom(cmd, p.key, gfx_sampled(), at.color, at.n);")
     assert draw.count(hook) == 1, "vk_draw.cpp: draw() gives each draw to temporal_pre_bloom once"
     assert draw.index("if (!same_desc && (!ubo_delta || !cmd_fast_on())) gfx_sampled() = draw_sampled();") < draw.index(hook) < \
         draw.index("writes = draw_hazards(cmd, p, s, at"), "draw(): the hook after the descriptors, before the pass"
@@ -111,7 +113,7 @@ def check_sources():
     assert row and row["type"] == "toggle" and row.get("store") == "options" and not row.get("default"), "the row (off by default)"
     assert row["place"]["after"] == model["place"]["after"] == res["place"]["after"] and \
         model["place"]["order"] < row["place"]["order"] < res["place"]["order"], "the row under DLSS model, with the upscaler rows"
-    assert row.get("shownIf") == "dlss" and row.get("needs") == "dlaa", "the row's shown condition"
+    assert row.get("shownIf") == "dlss" and row.get("shownIn") == [2] and row.get("needs") == "dlaa", "shown with DLAA alone"
     assert "take_setting(opts.dlss_pre_bloom, now.dlss_pre_bloom, lock_dlss_pre_bloom);" in module and \
         "ur::pre_bloom_fixed(upscaler())" in module and "RX_VK_DLSS_PRE_BLOOM" not in module, "the row's lock"
     assert "mode == ur::DLAA" in wanted, "pre_bloom_wanted: DLAA only"

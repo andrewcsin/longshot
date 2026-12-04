@@ -31,7 +31,7 @@ JSON lines, UTF-8, one object per line:
 The channel starts with `{"op": "hello", "v": 1}`. A line over 1 MiB closes the transport; past the pending requests'
 cap the answer is `busy`. An op nobody knows is `unknown_op`; arguments an op does not take are `bad_args`.
 
-The builder (#2286) answers `hello`, `profile`, `restart` (`args.build`: [build.md](build.md#building-again-for-the-game)), `cancel` and what it does for the confined game (`open`, `trust`, `perf_send`, `save_download`, `bug_report`, `mods_watch`, `net_channel`, `reconnect`, `settings_write`, `message_box`: [sandbox.md](sandbox.md#what-the-builder-does-for-the-game)) itself, and holds the profile's edit
+The builder (#2286) answers `hello`, `profile`, `restart` (`args.build`: [build.md](build.md#building-again-for-the-game)), `cancel` and what it does for the confined game (`open`, `trust`, `perf_send`, `save_download`, `bug_report`, `mods_watch`, `net_channel`, `reconnect`, `settings_write`, `message_box`, `clip_cursor`: [sandbox.md](sandbox.md#what-the-builder-does-for-the-game)) itself, and holds the profile's edit
 lock (`<profile>/.longshot-edit.lock`): every write below is made under it.
 
 ### Events
@@ -128,8 +128,8 @@ blobs have no names.
 - **`store_gc`** sweeps the cache alone: it keeps every version some profile pins, and each mod's previous version for
   14 days after it was last pinned, then the blobs no kept record uses. It runs after updates.
 
-There is one mod format: an emulator mod is converted once by `import`; the loader, the stamp and the builder read
-manifest mods only.
+An emulator mod needs no conversion ([mods](mods.md#two-mod-formats)): the loader serves its files, and the loader,
+the stamp and the builder take its `exefs/` code once accepted. `import` makes it a manifest mod for who wants one.
 
 A mod's content hash is SHA-256 over `"<path>\n<the file's SHA-256>\n"` for each shipped file in the order of the
 paths' bytes (the system mods' tree hash). A release's `sha256` is that hash, so the bytes may come from git or a

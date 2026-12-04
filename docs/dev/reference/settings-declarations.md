@@ -75,6 +75,8 @@ recording page's buttons (`api::services::recordings`).
 | `shownOrder` | a choice's values in the order its list shows them (Render resolution's Auto, then lowest to highest); empty, as declared. Display only: the values, the saved settings, `hintWhen`'s `value`s and the renderer's steps keep their numbers, and Left and Right step through the order shown |
 | `opens` | the page a link opens |
 | `verb`, `confirm` | what a press does, and the question asked first (Reset to defaults) |
+| `picks` | (a button) a choice setting of the mod: the button's row opens a page of one button an option, and a press there sets the choice to it, then presses (Teleport, Time of day). The choice has no row of its own |
+| `headings` | (such a choice) the headings of that page: `{ label, first }` each, a title before the option at `first` (Teleport's Overworld and Dungeons). The menu draws the page with the kit's `PickList` |
 | `mod` | the mod that declares it |
 | `flags` | `restart`, `presetExempt`, `stopsAtEnds`, `wraps`, `commitOnRelease` (set when the drag ends), `hints`, `game` (not an area mod's) |
 
@@ -136,8 +138,8 @@ An expression: whole numbers, strings in quotes, names, `( )`, `!`, unary `-`, `
 - `status.<field>`: the renderer's status (`vibration`, `pipelineList`, `fgMaker`, `fgUnavailable`, `fgSkip`,
   `fgMost`, `fgBits`, `fgRunning`, `fgThrough`, `dlssWhy`, `hdrSdrWhy`, `nfcScan`, `nfcScanName`, `rowBits`, `dlssEnvPreset`,
   `micTesting`); the numbers are the C side's enums, written beside their sentence;
-- `caps` (the capabilities came), `caps.<capability>`, `env.<NAME>` (set), `start.laptopApplied`,
-  `start.dynamicResolution`, `gyro`, `missing` (the row's chosen device is not connected);
+- `caps` (the capabilities came), `caps.<capability>`, `env.<NAME>` (set), `start.dynamicResolution`,
+  `start.laptopApplied` (always 0), `gyro`, `missing` (the row's chosen device is not connected);
 - `render.w`, `render.h`: the 3D's size at Render resolution value `value` under the Upscaler now, at the picture shown, as
   the renderer draws it (`LsRendererStatus.render_size`, `gpu/vk/upscaler_rows.h` `render_size`); 0 at Auto, whose size moves as it runs;
 - the computed facts, each with the names it reads (`settings::facts::COMPUTED`): `fg.running` (Frame generation as it
@@ -164,32 +166,67 @@ ready so one at a time after the one shown, and stay drawn, the menu closed too,
 rows in one `rows` call through `longshot/settings-host/store` (`useDecls`) and keeps them for the generation: the game
 pushes a row it read when it changes (`rowsChanged`) and the status with `changed`, so an open menu nothing changes
 costs nothing a frame. Each line draws its own row (`useRow`), so only a changed row's line is drawn again. It draws `Tabs` of the tabs, a
-`Section` for each heading, and for each row a `Toggle`, `Choice`, `Slider`, `Button`, `TextInput` or `Text`; a slider
+`Section` for each heading, and for each row a `Checkbox`, `Choice`, `Slider`, `Button`, `TextInput` or `Text`; a slider
 whose values are words (Native, Auto) is a `Choice`, and a choice with a `verb` a `Choice` and a `Button` on one line; a
-binding is a line of `Choice`s, `Keybind`s, a `Toggle` and a Reset button. A row with a `confirm` asks first; the
+binding is a line of `Choice`s, `Keybind`s, a `Checkbox` and a Reset button. A row with a `confirm` asks first; the
 dialogs' titles and buttons are the mod's (`view.ts` `DIALOG_WORDS`, `SWAP_WORDS`). The Mods tab's body is a `Slot`
 named `mods`.
+
+A page of `layout.ts` may hold a section of a tab (`from`): the rows whose place names that tab and section are laid out
+on it, with the rows placed after or before one of them, and the tab's link to it shows while it has a row to show.
+Graphics' HDR, Post-processing, Detail, Accessibility and GPU and memory pages and Debug's Developer page are such: the
+mods' `place`s name the tab and section as before, a player's mod's too.
+
+A link or a button's row may show what its page holds: the value of a row (`value` in `layout.ts`; `PICK_VALUES` for a
+picking button, whose page then has that value checked: Time of day shows the hour), or how many of a page's rows are on
+(`count`: the inventory's categories). Neither shows while a row it reads is locked. A page marked `checklist` (the
+inventory's) draws its rows with the kit's `Checklist`: a toggle a thing had or not, a slider a count, a choice a level.
+Those rows are the cheats mod's (`game/mods/cheats`, keys `inv_*`), which keeps each at what the game says Link holds
+and makes the game's edits for the player's changes.
 
 Its tests (`Longshot.exe mod test game/mods/menu`, run by `cargo test -p modtool` too) hold each page's layout to
 `PLACED`, check every system mod's setting is a row once (or on `NOT_ROWS` with why), and cover the texts, the
 question, the bindings and the menu's CPU cost (`menu cost:` in the log).
 
+**Search.** Above the tabs' pages is the kit's `SearchField` (focus key `@search`: a page's focus does not start on
+it). While it holds text, the chosen tab shows the results in its page's stead (`src/search.tsx`): every row and link
+shown now on a page a shown link leads to (`view.ts` `searchIndex`, over the declarations of `SEARCHED`, read through
+the store a page a frame), ranked by the kit's `searchItems` over its label, its key's words and its help. A result
+goes to its tab and page and gives its row the focus (`autoFocus`; a shut section opens). Teleport's places and the
+other values of a picker are not listed.
+
 ## The Mods tab system mod
 
 `system/mods-tab` (`game/mods/mods-tab`) draws the Mods tab in the menu's `mods` slot, from `longshot/mods-host`:
 
-- **The list**: Reload the map, Restart now, Keybinds, the player's mods (none: a line says so), then the system mods in
-  a `Section` "Built-in" shut until the player opens it (its title counts those that need the player), each mod a link
+- **The list**: the line that parts of a change may need a restart to show, Restart now, Keybinds, the player's mods (none: a line says so), then the system mods in
+  a `Section` "Built-in" shut until the player opens it, each mod a link
   to its page with its state as its value (`listStatus`: On, Off, Needs your OK, Waits for a build, Starting, Waits for
-  permissions, Stopped, Failed, Not loaded, Cannot run, "On, unsafe"; those the player acts on in `$warn`), the
+  permissions, Stopped, Failed, Not loaded, Cannot run; those the player acts on in `$warn`), the
   cheats of no mod, Commands and HUD layout, and in a safe start a line saying so.
 - **A mod's page**: its switch, its code's warning and Accept, its permissions, settings and cheats, its own settings
-  page in place (`ModPage`), its screen effects (each a `Toggle` of the player's switch, from `renderer_effects`), Open
+  page in place (`ModPage`), its screen effects (each a `Checkbox` of the player's switch, from `renderer_effects`), Open
   debug page, About, Start again and Move.
 - **Keybinds**, **Commands**, **HUD layout**, and **the permission prompt** over every page while one waits.
 
 A change heard (`profileChanged`, `stateChanged`) is read once at the next frame; what did not change keeps its objects,
 so only a changed line is drawn again.
+
+## The menu's search
+
+`system/menu` (`src/search.tsx`) searches its own rows and links (`view.ts` `searchPart`) and what the Mods tab holds
+(`mods.ts` `modEntries`, from `longshot/mods-host`'s `tab()`, for which it holds `mods.host`): each mod by name and id,
+its permissions line and settings, the cheats, keybinds, commands, HUD roots and the list's lines to those pages. A mod's
+setting or key that is a row of the menu is listed as that row alone (`searchIndex`; Longshot's own mods' once every
+page is read). The work is a step a frame: the tab read, then at most 40 of its entries made searchable a frame, then a
+page at a time; a `stateChanged` or `profileChanged` while it searches has the tab read again.
+
+A result on the Mods tab chooses that tab and emits the menu's [event](../../modding/mods-together.md#events-between-mods)
+`goto` (`system/menu:goto`), `{ page, focus }`: `page` is `system/mods-tab`'s page (`{ kind: "list" | "keybinds" |
+"commands" | "hud" }` or `{ kind: "mod", id }`) and `focus` the focus key of the control on it. Only the menu can emit
+it; any mod can hear it. `system/mods-tab` shows the page with that control's `autoFocus` set for 30 frames, opening a
+shut `Section` round it. Back then goes up the Mods tab's pages as from any of them. The focus keys are the Mods tab's
+own: `mods.ts` and `system/mods-tab`'s `main.tsx` change together.
 
 ## Hosting: the menu's frame
 

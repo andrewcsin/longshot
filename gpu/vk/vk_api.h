@@ -25,7 +25,7 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
 #ifdef __cplusplus
 #endif
 
-#define MKWVK_API_VERSION 88   /* (88, cursor last on MkwVkHost: UI's cursor shapes, the system cursor over what is under the pointer) (87, frame_samples last on MkwVkRenderer: longshot/stats history's raw frames, on the host's clock) (86, shot_full last on MkwVkRenderer: a mod's gfx.screenshot at the picture's own size) (85, builder_bug_report last on MkwVkHost: the Bug report is the builder's) (84, #2434: main_thread_times' [3], the acquire phase's CPU time) (83, #2434 area 2: no game_options_load, _key, _value or _has: the renderer reads the settings from the snapshots settings_apply hands it, valid for the run, and writes none back; game_language last on MkwVkHost: the language the game plays in, as the host chose it) (82: the old menu's members gone from MkwVkHost: tex_layout, guest_alloc, gyro_status, nfc_dir, reset_binding, rebind_control, binding_is_default, game_settings_generation, game_setting_text, game_setting_hint) (81, #2434: main's keyboard_counts (#152) and turf_actor_position (#2772) last on MkwVkHost, turf_stats last on MkwVkRenderer) (80, #2434: builder_perf_send, builder_save_download, builder_open, once broker_*: the names alone) (79, #2434: frame_stats, last: the FPS counter is the system mod fps-counter, on longshot/stats) (78, #2434: startup_view: the game side draws the start-up screen) (77, #2434: no setting, setting_set or renderer_setting_*: the game's settings own every row) (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define MKWVK_API_VERSION 95   /* (95, game_fog_palette_next last on MkwVkHost: fog palette load notifications) (94, popouts_able, popouts and popout_show last on MkwVkHost: a mod window popped out into a system window of its own, drawn by the renderer, shown by the host) (93, game_texture_replacements_generation last on MkwVkHost, an id on GameTextureReplacement and game_texture_replacement_image takes it: texture packs change while the game runs) (92, nvn_skip_tail_wait last on MkwVkRenderer: the frame limiter's wait up to the frame before's upscale, Skip Upscaler Wait) (91, no bind on MkwVkHost: the game owns the controls' bindings) (90, game_reshade_presets, _release and _generation last on MkwVkHost: the ReShade presets installed, every mod's) (89, game_settings and game_settings_at_start last on MkwVkHost: the settings before mkwvk_init reads any) (88, cursor last on MkwVkHost: UI's cursor shapes, the system cursor over what is under the pointer) (87, frame_samples last on MkwVkRenderer: longshot/stats history's raw frames, on the host's clock) (86, shot_full last on MkwVkRenderer: a mod's gfx.screenshot at the picture's own size) (85, builder_bug_report last on MkwVkHost: the Bug report is the builder's) (84, #2434: main_thread_times' [3], the acquire phase's CPU time) (83, #2434 area 2: no game_options_load, _key, _value or _has: the renderer reads the settings from the snapshots settings_apply hands it, valid for the run, and writes none back; game_language last on MkwVkHost: the language the game plays in, as the host chose it) (82: the old menu's members gone from MkwVkHost: tex_layout, guest_alloc, gyro_status, nfc_dir, reset_binding, rebind_control, binding_is_default, game_settings_generation, game_setting_text, game_setting_hint) (81, #2434: main's keyboard_counts (#152) and turf_actor_position (#2772) last on MkwVkHost, turf_stats last on MkwVkRenderer) (80, #2434: builder_perf_send, builder_save_download, builder_open, once broker_*: the names alone) (79, #2434: frame_stats, last: the FPS counter is the system mod fps-counter, on longshot/stats) (78, #2434: startup_view: the game side draws the start-up screen) (77, #2434: no setting, setting_set or renderer_setting_*: the game's settings own every row) (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
                                   after the mods_* and cheat_* members; 53: GameSettingRow's default_value; 54: texture packs,
@@ -117,18 +117,14 @@ enum { HOS_PAD_ART_N = HOS_PAD_RTRIGGER + 1 };
 /* (longshot) a DualShock 4's or DualSense's touchpad click, which opens the Insert menu as F1 does (host/pad_sdl.c,
    gpu/vk/vk_menu.cpp): its own bit past HOS_PAD_N, so it is not one of the inputs the Controls page binds */
 enum { HOS_PAD_TOUCHPAD = 31 };
-/* HOS_BIND_SPRINT_AUTO gets/sets the packed provenance of Sprint's automatic bindings (button and slot unused).
-   HOS_BIND_SPRINT_BEGIN starts a layout update, finished by HOS_BIND_SPRINT_ON setting Sprint to 1 or 0.
-   HOS_BIND_SPRINT_TOGGLE publishes the Controls page's toggle mode. Input reads these values and bindings together
-   (button and slot unused). */
-enum { HOS_BIND_PAD, HOS_BIND_KEY, HOS_BIND_SPRINT_AUTO, HOS_BIND_SPRINT_ON, HOS_BIND_SPRINT_BEGIN, HOS_BIND_SPRINT_TOGGLE };
-enum { HOS_SPRINT_AUTO_KEY = 1, HOS_SPRINT_AUTO_B = 2, HOS_SPRINT_AUTO_PAD = 4, HOS_SPRINT_AUTO_LS_SHIFT = 3 };
-/* host/nn_hid.c hos_rebind_control's approved flags (the controls' rebinds, game/crates/host-sys bindings.rs), above
-   every row's bit: a rebind applies only if the conflicting rows match approved; on a conflict it returns 0 and reports a
-   bit per affected HOS_KEY_* or HOS_SW_* row. HOS_REBIND_PROBE: only report the conflicts (1 none, 0 some), change
-   nothing. HOS_REBIND_SWAP: each conflicting row gets the slot's old input where it had the new one (cleared when the
-   slot had none). HOS_REBIND_ONE_KEY: a key binds that slot alone, else slot 0 with the second key cleared, as the
-   Controls grid's one key cell */
+/* The sets of the controls' inputs (MkwVkHost.binding; game.h game_binding, game_bind, game_rebind_control):
+   HOS_BIND_SPRINT_AUTO reads what Sprint's layout moved (button and slot unused; game/crates/binds). */
+enum { HOS_BIND_PAD, HOS_BIND_KEY, HOS_BIND_SPRINT_AUTO };
+/* game_rebind_control's approved flags, above every row's bit: a rebind applies only if the conflicting rows match
+   approved; on a conflict it returns 0 and reports a bit per affected HOS_KEY_* or HOS_SW_* row. HOS_REBIND_PROBE: only
+   report the conflicts (1 none, 0 some), change nothing. HOS_REBIND_SWAP: each conflicting row gets the slot's old input
+   where it had the new one (cleared when the slot had none). HOS_REBIND_ONE_KEY: a key binds that slot alone, else slot 0
+   with the second key cleared, as the Controls grid's one key cell */
 #define HOS_REBIND_ONE_KEY (UINT64_C(1) << 61)
 #define HOS_REBIND_PROBE (UINT64_C(1) << 62)
 #define HOS_REBIND_SWAP (UINT64_C(1) << 63)
@@ -167,6 +163,27 @@ typedef struct MkwVkPointer {
    asked (the clipboard's first line comes as typed) */
 enum { HOS_TEXT_KEY = 0x40000000 };
 enum { HOS_TEXT_OFF, HOS_TEXT_ON, HOS_TEXT_PASTE };
+
+/* (longshot, version 94) one popped-out system window as the host saw it since the last MkwVkHost.popouts call: its own
+   pointer, buttons, keys and text, apart from the game window's (the window's thread fills them in; read and cleared by
+   the call). x, y: the cursor in its client pixels; held, pressed, released: HOS_MOUSE_*; wheel: notches, away from the
+   player positive; keys: Windows key codes pressed (repeats included); text: as take_text gives it (code points,
+   HOS_TEXT_KEY | an editing key; a paste, Ctrl+V or Shift+Insert, the clipboard's first line: room for as much as the
+   game window's own queue, host/rx_backend.c's TEXT_QUEUE) */
+struct MkwUiPopoutAsk;   /* (gpu/vk/ui_draw.h) */
+enum { MKW_VK_POPOUT_KEYS = 30, MKW_VK_POPOUT_TEXT = 256 };
+typedef struct MkwVkPopout {
+    uint64_t key;                     /* its UI root's (MkwUiPopoutAsk.key) */
+    float scale;                      /* its pixels per virtual px (its monitor's: 1 at 96 dpi) */
+    uint32_t close;                   /* 1: the player closed it (UI puts the window back in the picture) */
+    uint32_t focused, pointer_in;     /* it has the keyboard; the cursor is over it */
+    float x, y;
+    uint32_t held, pressed, released;
+    int32_t wheel;
+    uint32_t nkeys, ntext;
+    uint16_t keys[MKW_VK_POPOUT_KEYS];
+    uint32_t text[MKW_VK_POPOUT_TEXT];
+} MkwVkPopout;
 
 /* what the executable gives the back end */
 typedef struct MkwVkHost {
@@ -208,14 +225,10 @@ typedef struct MkwVkHost {
     /* (longshot) the gamepads' inputs held now (1 << HOS_PAD_*), whatever they are bound to: the Insert menu's
        (host/nn_hid.c) */
     uint32_t (*pad_raw)(void);
-    /* (longshot) the controls, for the Insert menu's Controls page. button: the Switch's, HOS_SW_*; set HOS_BIND_PAD:
-       the gamepad inputs that press it (HOS_PAD_* positions, -1 none; slots 0 and 1); set HOS_BIND_KEY: the keys that
-       do (Windows key codes, 0 none; slots 0 and 1; a mouse button's too, and HOS_KEY_* past the Switch's buttons).
-       bind with button -1: all back to their defaults.
-       (version 19: HOS_BIND_PAD takes the ocarina's note rows too, HOS_KEY_OC_NOTE_*, which start unset;
-       version 37: and Sprint, HOS_KEY_SPRINT, a key and a gamepad input of its own) */
+    /* (longshot) the controls' inputs, the game's (game/crates/binds), read for the Insert menu's own keys. button: the
+       Switch's, HOS_SW_*, or HOS_KEY_*; set HOS_BIND_PAD: the gamepad inputs that press it (HOS_PAD_* positions, -1 none;
+       slots 0 and 1); set HOS_BIND_KEY: the keys that do (Windows key codes, 0 none; slots 0 and 1) */
     int (*binding)(int set, int button, int slot);
-    void (*bind)(int set, int button, int slot, int code);
     /// Display aspect of the presented picture, after crop: the camera aspect applied at startup.
     /// Zero means no override; the renderer then fits the cropped texture's pixel aspect.
     float (*aspect_ratio)(void);
@@ -387,10 +400,10 @@ typedef struct MkwVkHost {
     /* (version 54, longshot) texture packs (game/game.h's game_texture_replacement*; gpu/vk/texture_pack.h has the renderer's
        rules, docs/dev/reference/architecture.md#texture-packs-replace-at-upload the why): replacement i of the packs that are
        on, 1 with it in *out, 0 past the last (0 for i = 0: no pack, and the renderer adds nothing for them). The pack's
-       image of replacement i decoded to RGBA8, *w x *h, no side over max_side (NULL when it cannot be read, and the game
+       image of the replacement with that id decoded to RGBA8, *w x *h, no side over max_side (NULL when it cannot be read, and the game
        side's log says why), given back with game_texture_replacement_free. Any thread */
     int (*game_texture_replacement)(int i, struct GameTextureReplacement *out);
-    void *(*game_texture_replacement_image)(int i, uint32_t max_side, uint32_t *w, uint32_t *h);
+    void *(*game_texture_replacement_image)(uint32_t id, uint32_t max_side, uint32_t *w, uint32_t *h);
     void (*game_texture_replacement_free)(void *pixels);
     /* (version 55, longshot) the mods' screen effects and world layer (game/game.h; gpu/vk/vk_effects.cpp and
        vk_world_layer.cpp draw them, docs/dev/reference/architecture.md#screen-effects and #the-world-layer). A mod's effect
@@ -460,6 +473,34 @@ typedef struct MkwVkHost {
        0 the arrow, 1 a hand over what a click works, 2 an I-beam over a text field...): the window's thread sets it while the
        cursor shows over the window, the arrow otherwise. The thread that presents, only when it changed */
     void (*cursor)(uint32_t shape);
+    /* (version 89, #2434) the game's settings as they are and as the run started (game/game.h game_settings,
+       game_settings_at_start): asked by mkwvk_init before anything there reads one (Streamline's start, the device). NULL
+       before the game has them. Any thread */
+    const LsSettings *(*game_settings)(void);
+    const LsSettings *(*game_settings_at_start)(void);
+    /* (version 90, longshot) the ReShade presets installed (game/game.h game_reshade_presets): every mod's reshade/ files
+       and the presets in the preset row's order after Off and User, Longshot's own among them. The list is the caller's
+       until it releases it; the generation moves on when the list changes (a mod switched, a file edited). Any thread
+       (gpu/vk/reshade/fx_packs.h) */
+    const struct GameReshadeList *(*game_reshade_presets)(void);
+    void (*game_reshade_release)(const struct GameReshadeList *list);
+    uint64_t (*game_reshade_generation)(void);
+    /* (version 93, longshot) texture packs while the game runs (game/game.h): 0 while no pack has replaced a texture
+       in this run, else another number each time the replacements change (game_texture_replacement lists the ones on
+       now). Any thread */
+    uint64_t (*game_texture_replacements_generation)(void);
+    /* (version 94, longshot) the pop-out windows (gpu/vk/ui_draw.h's MKW_UI_IN_POPOUTS): 1 when the host can show a window
+       in a system window of its own (a desktop: not headless, not under gamescope's one window). Any thread */
+    int (*popouts_able)(void);
+    /* the system windows wanted (want: UI's MkwUiPopoutAsk, virtual px; nwant of them): a new key opened, a key no longer
+       asked closed, a size changed applied, by the window's thread; what each shown one did since the last call written to
+       got (at most max): how many. The thread that presents, once a present */
+    int (*popouts)(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVkPopout *got, uint32_t max);
+    /* a shown window's picture: w x h pixels, BGRA8 premultiplied, stride bytes a row; copied, then painted by the window's
+       thread (a key not shown: ignored). The thread that presents */
+    void (*popout_show)(uint64_t key, const void *bgra, uint32_t w, uint32_t h, uint32_t stride);
+    /* (version 95) Take a fog palette load address, 0 when empty, UINT64_MAX when the queue overflowed. */
+    uint64_t (*game_fog_palette_next)(void);
 } MkwVkHost;
 
 /* One completed temporal-upscale sample; all zero while inactive. */
@@ -583,6 +624,10 @@ typedef struct MkwVkRenderer {
        each an LsStatsColumn (game/settings_caps.h) on the host's clock: their count, out filled up to cap (the newest).
        Measured while frame_stats is asked for a graph or more. Any thread: the ring's lock */
     int (*frame_samples)(LsStatsColumn *out, int cap, int64_t since_ns);
+    /* (Skip Upscaler Wait, HOS_FRAME_SKIP_TAIL) The frame of fence value `fence` done up to its gameplay upscale: 1; not yet (a
+       poll, timeout_ns 0): 0; not for this frame, or out of time: -1, the caller waits as before. The game's frame limiter's wait
+       (frame.limiterWait, host/nvn_native.c) */
+    int (*nvn_skip_tail_wait)(uint64_t fence, uint64_t timeout_ns);
 } MkwVkRenderer;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then draws nothing) */

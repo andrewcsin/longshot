@@ -229,7 +229,7 @@ pub fn tab_json(s: &TabSnapshot, builder: bool, safe_start: u8, sandbox: &str, c
         "mods": s.rows.iter().map(row_json).collect::<Vec<_>>(),
         "changed": s.changed, "rebuild": s.rebuild, "listBad": s.list_bad, "unsaved": s.unsaved,
         "builder": builder, "safeStart": safe_start, "sandbox": sandbox,
-        "reload": { "paths": s.reload.paths, "busy": s.reload.busy, "why": s.reload.why },
+        "reload": { "later": s.restart_later },
         "keybinds": keybinds, "commands": commands, "hud": hud, "hudPlaces": places,
         "cheats": cheats.iter().enumerate().map(|(i, c)| cheat_json(i, c)).collect::<Vec<_>>(),
         "prompt": prompt,
@@ -316,7 +316,7 @@ fn command_args(v: Option<&J>) -> ApiResult<J> {
 }
 
 /// An edit of `op` with its arguments, checked against the snapshot: the loader's [`Edit`] (`None` for the tab's
-/// own: the reload of the map, a cheat's switch, which the caller makes).
+/// own: a cheat's switch, which the caller makes).
 fn edit_of(snap: &TabSnapshot, op: &str, a: &J) -> ApiResult<Option<Edit>> {
     let known = |id: &str| {
         if snap.rows.iter().any(|r| r.id == id) {
@@ -327,6 +327,7 @@ fn edit_of(snap: &TabSnapshot, op: &str, a: &J) -> ApiResult<Option<Edit>> {
     };
     Ok(Some(match op {
         "move" => Edit::Move { id: known(&text_field(a, "id", op)?)?, up: bool_field(a, "up", op)? },
+        "moveTo" => Edit::MoveTo { id: known(&text_field(a, "id", op)?)?, to: known(&text_field(a, "to", op)?)? },
         "accept" => Edit::Accept { id: known(&text_field(a, "id", op)?)? },
         "restart" => Edit::Restart { id: known(&text_field(a, "id", op)?)? },
         "setting" => {
@@ -358,7 +359,7 @@ fn edit_of(snap: &TabSnapshot, op: &str, a: &J) -> ApiResult<Option<Edit>> {
                 .ok_or_else(|| ApiError::mods_host("bad_edit", "The prompt's serial is a whole number."))?;
             Edit::Answer { serial, allow: bool_field(a, "allow", op)? }
         }
-        "cheat" | "reloadMap" | "effect" | "debug" => return Ok(None),
+        "cheat" | "effect" | "debug" => return Ok(None),
         other => {
             let shown: String = other.chars().take(40).collect();
             return Err(ApiError::mods_host("bad_edit", format!("\"{shown}\" is no edit of the Mods tab.")));
@@ -579,12 +580,6 @@ impl ModsHostApi for Services {
                     return Ok(());
                 }
             }
-            Ok(None) if op == "reloadMap" => {
-                if !host.reload_map() {
-                    promise.reject(ApiError::mods_host("refused", "No reload of the map is offered now."));
-                    return Ok(());
-                }
-            }
             Ok(None) => {
                 let index = field(&a, "index", op).ok().and_then(J::as_u64).and_then(|i| usize::try_from(i).ok());
                 let on = bool_field(&a, "on", op);
@@ -685,6 +680,10 @@ mod tests {
         };
         let e = edit_of(&snap, "move", &json!({ "id": "local/a", "up": true })).expect("ok");
         assert_eq!(e, Some(Edit::Move { id: "local/a".into(), up: true }));
+        let e = edit_of(&snap, "moveTo", &json!({ "id": "local/a", "to": "local/a" })).expect("ok");
+        assert_eq!(e, Some(Edit::MoveTo { id: "local/a".into(), to: "local/a".into() }));
+        let e = edit_of(&snap, "moveTo", &json!({ "id": "local/a", "to": "local/b" })).expect_err("unknown");
+        assert_eq!(e.fields[0].as_deref(), Some("unknown_mod"));
         let e = edit_of(&snap, "accept", &json!({ "id": "local/b" })).expect_err("unknown");
         assert_eq!(e.fields[0].as_deref(), Some("unknown_mod"));
         let e = edit_of(&snap, "fly", &json!({})).expect_err("no such op");
@@ -700,7 +699,7 @@ mod tests {
         }
         let e = edit_of(&snap, "setting", &json!({ "id": "local/a", "key": "k", "value": null })).expect("ok");
         assert_eq!(e, Some(Edit::Setting { id: "local/a".into(), key: "k".into(), json: None }));
-        assert_eq!(edit_of(&snap, "reloadMap", &json!({})).expect("the tab's own"), None);
+        assert!(edit_of(&snap, "reloadMap", &json!({})).is_err(), "no edit any more");
     }
 
     #[test]

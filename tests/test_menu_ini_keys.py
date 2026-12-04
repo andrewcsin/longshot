@@ -73,12 +73,44 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "draws_skipped_line": "&opts.fps_dev_show[5]",
     "drs_min_scale": "&opts.drs_min_scale",
     "dualsense_hd_haptics": "&opts.ds_hd_haptics",
+    "dualsense_hd_triggers": "&opts.ds_hd_triggers",
+    "dualsense_light_bar": "&opts.dualsense_light_bar",
+    "touchpad_map_pause": "&opts.touchpad_map_pause",
+    "hookshot_deep_fire": "&opts.hookshot_deep_fire",
+    "hookshot_cancel": "&opts.hookshot_cancel",
+    "dualsense_crisp_notes": "&opts.dualsense_crisp_notes",
+    "rumble_low_boost": "&opts.rumble_low_boost",
+    "xbox_rumble_direct": "&opts.xbox_rumble_direct",
+    "xbox_rumble_detail": "&opts.xbox_rumble_detail",
+    "xbox_rumble_accents": "&opts.xbox_rumble_accents",
+    "xbox_trigger_mix": "&opts.xbox_trigger_mix",
     "dynamic_resolution": "&dyn_res_ui",
+    "fast_forward_speed": "&opts.fast_forward_speed",   # (#2800: system/gameplay's Fast-forward speed, an area mod's setting)
+    "fast_forward_trigger": "&opts.fast_forward_trigger",   # (#2800: system/gameplay's Fast-forward trigger, an area mod's setting)
     "field_of_view": "&opts.fov",
     "fps_counter": "&opts.show_fps",
     "fps_counter_position": "&opts.fps_corner",
     "fps_counter_size": "&opts.fps_size",
     "fps_graph_slowmo": "game:FPS_COUNTER",   # (new: the graph's hidden slow motion, a developer's check)
+    "fog_ground_absorption": "&profiles[ground][absorption]",
+    "fog_ground_emission": "&profiles[ground][emission]",
+    "fog_ground_enabled": "&profiles[ground][enabled]",
+    "fog_ground_far_density": "&profiles[ground][far_density]",
+    "fog_ground_near_density": "&profiles[ground][near_density]",
+    "fog_ground_noise": "&profiles[ground][noise]",
+    "fog_ground_rayleigh": "&profiles[ground][rayleigh]",
+    "fog_ground_scattering": "&profiles[ground][mie]",
+    "fog_preset": "&selected_preset",
+    "fog_sky_absorption": "&profiles[sky][absorption]",
+    "fog_sky_emission": "&profiles[sky][emission]",
+    "fog_sky_enabled": "&profiles[sky][enabled]",
+    "fog_sky_far_density": "&profiles[sky][far_density]",
+    "fog_sky_near_density": "&profiles[sky][near_density]",
+    "fog_sky_noise": "&profiles[sky][noise]",
+    "fog_sky_rayleigh": "&profiles[sky][rayleigh]",
+    "fog_sky_scattering": "&profiles[sky][mie]",
+    "fog_use_global_settings": "&use_global",
+    "fog_volumetric_off": "&master",
     "frame_generation": "&opts.framegen",
     "frame_generation_by": "&opts.framegen_by",
     "dlss_fg_through": "&opts.dlss_fg_through",   # (main #2926: who runs DLSS FG, NVIDIA Streamline or NGX)
@@ -178,6 +210,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "skip_cinematics": "&opts.skip_cinematics",
     "skip_opening": "&opts.skip_opening",
     "skip_title_screen": "&opts.skip_title",
+    "skip_upscaler_wait": "&opts.skip_upscaler_wait",
     "sprint": "&opts.sprint",
     "stick_dead_zone": "&opts.stick_dead_zone",
     "stick_range": "&opts.stick_range",   # (#1349: new, the Stick range row)
@@ -419,12 +452,10 @@ MOVED = {
 RETIRED = {"discord_status": "game:DISCORD"}
 # (the system mods' rows that save no line: the cheats mod's rows, which hold for the run only (game/mods/cheats
 # settings.rs PER_RUN), and the HUD's Reset button)
-GAME_NOT_SAVED = {"heart_protection", "no-clip_flight", "free_camera", "movement_speed", "reset_hud_placement",
-                  # (the Debug tools' actions and inventory, the cheats mod's rows for the run: game/mods/cheats debug_tab.rs)
-                  "mark_position", "return_to_mark", "clock_hour", "set_time", "pouch_item", "pouch_change",
-                  "change_quantity", "teleport_to", "teleport", "switch_age", "inventory_equipment", "inventory_items",
-                  "inventory_masks", "inventory_upgrades", "inventory_quest", "inventory_more_upgrades",
-                  "inventory_amount"}
+GAME_NOT_SAVED = {"heart_protection", "no-clip_flight", "double-tap_to_fly", "free_camera", "movement_speed", "reset_hud_placement",
+                  # (the Debug tools' actions, the cheats mod's rows for the run: game/mods/cheats debug_tab.rs; its
+                  # inventory's rows, inv_*, are kept for the run and none is in FROZEN)
+                  "mark_position", "return_to_mark", "clock_hour", "set_time", "teleport_to", "teleport", "switch_age"}
 
 
 def fail(message):
@@ -447,7 +478,7 @@ def declarations():
 
 
 # (the area mods: the renderer's rows' settings since the cutover, #2434 f; their keys' values in FROZEN are "&opts.x")
-AREAS = {"audio", "controls", "developer", "gameplay", "graphics", "interface"}
+AREAS = {"audio", "controls", "developer", "fog", "gameplay", "graphics", "interface"}
 # (the system mods of the switches' hidden settings since area 2 (2026-11-30): a key whose value in FROZEN is "&env:<switch>"
 # may be theirs)
 SWITCH_SETTINGS = {"renderer-settings", "memory-settings", "thread-settings", "upscaling-settings", "host-settings"}

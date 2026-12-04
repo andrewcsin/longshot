@@ -28,6 +28,7 @@
 
 use crate::folder::{Record, Stamp};
 use crate::{BuildOptions, GameSource, Upscaler};
+use build_core::lock::SaveLock;
 use build_core::{Error, Result};
 use std::path::{Path, PathBuf};
 
@@ -814,6 +815,16 @@ pub fn ensure_built(
     checked: &mut dyn FnMut(Option<RebuildReason>, std::time::Duration),
     build: &mut dyn FnMut(&BuildOptions, RebuildReason) -> std::result::Result<(), String>,
 ) -> std::result::Result<Option<RebuildReason>, String> {
+    // (the mods copied into the profile since the last time written into its list, off: before this build writes the
+    // profile's first settings, by which a used profile is told from a new one; not at a safe start, which writes no
+    // list, nor in the game's test mode, whose list is its own)
+    let set = |k: &str| get(k).is_some_and(|v| !v.is_empty() && v != "0");
+    if !set(SAFE_START_VAR) && !set("HOS_MOD_TESTS") {
+        let cache = crate::layout::cache_root(get);
+        if let Err(e) = modtool::record_mods(profile, &cache) {
+            eprintln!("longshot: the copied mods are not written into the profile's list: {e}");
+        }
+    }
     let t = std::time::Instant::now();
     let current = stamp(profile, p, builder);
     let folder = game_folder(version, current.mods.as_deref());
@@ -923,12 +934,26 @@ pub enum Played {
     StartFailed(String),
     /// A folder of the profile the game writes in can't be used (`profile_unwritable`): its text.
     ProfileUnusable(String),
+    /// The profile's saves still held by another program after [`build_core::lock::SAVE_WAIT`] (`saves_busy`: the
+    /// launcher changing a save): its text. The game is not started.
+    SavesBusy(String),
+}
+
+/// The sentence for the player when the saves of profile `profile` stay held ([`Played::SavesBusy`]).
+fn saves_busy(profile: &Path) -> String {
+    format!(
+        "Longshot did not start the game: the launcher is changing a save of the profile in {}. Wait for it to finish, \
+         then play again.",
+        profile.display()
+    )
 }
 
 /// Plays profile `p` (at `profile`) in the version folder at `version` for builder `builder` with the game's arguments
 /// `args`: the fast check, the update only when it says so, the game (given the profile in [`PROFILE_VAR`] alone: the
 /// game keeps its saves in `<profile>/saves` and its settings in `<profile>/settings/settings.toml`; the player's earlier saves
 /// copied in first, [`carry_saves`]);
+/// each game's run with the profile's saves held ([`SaveLock`], the launcher's save lock, waited for at most
+/// [`build_core::lock::SAVE_WAIT`]: [`Played::SavesBusy`] when it stays held);
 /// after the game asked to be started again (`restart`) and exited normally (0), the game again with the same
 /// arguments, through the fast check as any start, and built first when it asked for a build (at most
 /// [`MAX_RESTARTS`] builds in a row). `get`: the environment, for the shaders' key and the earlier saves. `checked`: told
@@ -981,7 +1006,17 @@ pub fn play(
         }
         let program = game_program(&folder);
         let again = restarts_asked > 0;
-        let Started { status, restart } = match host.start(&program, &game_args, &profile, again) {
+        // (the saves held while the game runs, the launcher's save lock: no save transfer of the launcher replaces a
+        // save under it, even a game started without the launcher. Taken after the update, not across it, so a build
+        // keeps no edit out; waited for, as the launcher lets its own go once this builder runs)
+        let held = match SaveLock::take_within(&profile, build_core::lock::SAVE_WAIT) {
+            Ok(Some(held)) => held,
+            Ok(None) => return Played::SavesBusy(saves_busy(&profile)),
+            Err(e) => return Played::ProfileUnusable(e.to_string()),
+        };
+        let started = host.start(&program, &game_args, &profile, again);
+        drop(held);
+        let Started { status, restart } = match started {
             Ok(s) => s,
             Err(e) => return Played::StartFailed(format!("{}: {e}", program.display())),
         };
@@ -1252,6 +1287,22 @@ mod tests {
         let mut lang = p.clone();
         lang.language = Some("fr".into());
         assert_eq!(lang.key(&prof), p.key(&prof), "the language does not decide the build");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A build writes the mods copied into the profile into its list first; a safe start writes nothing.
+    #[test]
+    fn ensure_built_writes_the_copied_mods_down_but_not_at_a_safe_start() {
+        let d = scratch("play-copied");
+        let (prof, p) = built(&d, "b1");
+        std::fs::create_dir_all(prof.join("mods/grass/romfs")).unwrap();
+        let list = || std::fs::read_to_string(prof.join(PROFILE_FILE)).unwrap_or_default();
+        let safe = |k: &str| (k == SAFE_START_VAR).then(|| "1".to_owned()).or_else(|| no_prepare(k));
+        let mut build = |_: &BuildOptions, _: RebuildReason| Ok(());
+        ensure_built(&d, &prof, &p, "b1", None, &safe, &mut |_, _| {}, &mut build).unwrap();
+        assert!(!list().contains("local/grass"), "{}", list());
+        ensure_built(&d, &prof, &p, "b1", None, &no_prepare, &mut |_, _| {}, &mut build).unwrap();
+        assert!(list().contains("local/grass") && list().contains("mods_recorded"), "{}", list());
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -1695,6 +1746,8 @@ mod tests {
         updates: Vec<RebuildReason>,
         starts: Vec<(Vec<String>, PathBuf)>,
         again: Vec<bool>,
+        /// At each start: whether the profile's saves were held (another take of their lock refused).
+        saves_held: Vec<bool>,
         fail_update: bool,
         too_many: bool,
     }
@@ -1719,6 +1772,7 @@ mod tests {
         fn start(&mut self, _: &Path, args: &[String], profile: &Path, again: bool) -> std::io::Result<Started> {
             self.starts.push((args.to_vec(), profile.to_path_buf()));
             self.again.push(again);
+            self.saves_held.push(SaveLock::take(profile).unwrap().is_none());
             let (status, restart) = if self.statuses.is_empty() { (0, Restart::No) } else { self.statuses.remove(0) };
             Ok(Started { status, restart })
         }
@@ -1729,6 +1783,40 @@ mod tests {
 
     fn fake(statuses: &[(i32, Restart)]) -> Fake {
         Fake { statuses: statuses.to_vec(), ..Fake::default() }
+    }
+
+    #[test]
+    fn the_game_runs_with_the_saves_held_and_waits_for_an_edit_of_them() {
+        // (MagicBeanDev/LongshotLauncher#366: the launcher edits a save under the same lock, so no edit replaces a save
+        // under a running game, even one started without the launcher)
+        let d = scratch("play-save-lock");
+        let prof = d.join(PROFILE);
+        std::fs::create_dir_all(&prof).unwrap();
+        std::fs::write(d.join("g.nup"), b"nup").unwrap();
+        let p = Profile::new(d.join("g.nup"));
+        p.write(&prof).unwrap();
+        // (held at each start, a restart's too, and let go once the game has ended)
+        let mut h = fake(&[(0, Restart::Start), (0, Restart::No)]);
+        let r = play(&d, &prof, &p, "b1", &[], &no_prepare, &mut h, &mut |_, _| {});
+        assert_eq!((r, h.saves_held.as_slice()), (Played::Exited(0), &[true, true][..]));
+        assert!(SaveLock::take(&prof).unwrap().is_some(), "let go after the game");
+        // (an edit holding them as the game is to start: waited for, then the game starts with them held)
+        let edit = SaveLock::take(&prof).unwrap().expect("free");
+        let let_go = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(edit);
+        });
+        let mut h = fake(&[]);
+        let r = play(&d, &prof, &p, "b1", &[], &no_prepare, &mut h, &mut |_, _| {});
+        let_go.join().unwrap();
+        assert_eq!((r, h.saves_held.as_slice()), (Played::Exited(0), &[true][..]));
+        // (an edit that never lets go: the game is not started, and the player is told why)
+        let edit = SaveLock::take(&prof).unwrap().expect("free");
+        let mut h = fake(&[]);
+        let r = play(&d, &prof, &p, "b1", &[], &no_prepare, &mut h, &mut |_, _| {});
+        assert_eq!((r, h.starts.len()), (Played::SavesBusy(saves_busy(&prof)), 0));
+        drop(edit);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

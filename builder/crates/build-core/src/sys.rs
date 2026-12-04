@@ -205,11 +205,12 @@ mod imp {
         tie(cmd);
         // (LONGSHOT_RENDER_PROCESS: the renderer's process started first and its import self-tested; refused, the
         // game runs in-process as always, crate::render_proc)
-        let mut split = split_for(cmd);
+        // (its settings file the channel's choice, made ready once: crate::settings_folder; the renderer's box reads its
+        // Headset row too)
+        let settings = start.lock().unwrap_or_else(std::sync::PoisonError::into_inner).settings.clone();
+        let mut split = split_for(cmd, settings.clone());
         // (the game confined by the builder: crate::sandbox_linux, the private folders below Landlock ABI 9; a start
         // that fails with it is tried once more without, its files then open and the game's seccomp alone)
-        // (its settings file the channel's choice, made ready once: crate::settings_folder)
-        let settings = start.lock().unwrap_or_else(std::sync::PoisonError::into_inner).settings.clone();
         // (the pads the builder's, the Steam Deck's own sensors with them: every start, confined or not)
         let mut pads = crate::sandbox_linux::pads_slot(cmd);
         // (a sandboxed game's title bar plugin, before the rules that let it be read are made)
@@ -290,7 +291,10 @@ mod imp {
     /// The renderer's process for the game `cmd` starts, unless `LONGSHOT_RENDER_PROCESS` turns it off (the game's
     /// environment, else the builder's) and it answers ready: `cmd` given its handles. Else None, and why in the log.
     #[cfg(target_os = "linux")]
-    fn split_for(cmd: &mut std::process::Command) -> Option<crate::render_proc::Split> {
+    fn split_for(
+        cmd: &mut std::process::Command,
+        settings: Option<std::path::PathBuf>,
+    ) -> Option<crate::render_proc::Split> {
         use crate::render_proc::{SWITCH, Spec, Split, asked, set_fallback};
         let set = cmd.get_envs().find(|(k, _)| *k == SWITCH).map(|(_, v)| v.map(std::ffi::OsStr::to_owned));
         let v = match set {
@@ -300,7 +304,7 @@ mod imp {
         if !asked(v.as_deref()) || crate::sandbox_linux::prepare_run(&cmd.get_args().collect::<Vec<_>>()) {
             return None;
         }
-        match Split::start(&Spec::of(cmd)) {
+        match Split::start(&Spec { settings, ..Spec::of(cmd) }) {
             Ok(s) => {
                 s.pass(cmd);
                 Some(s)
@@ -709,7 +713,8 @@ mod imp {
         // game ends with the builder, which is the game. Confined: the builder starts it in its AppContainer, its
         // broker beside it, crate::sandbox_windows; what it decided said in hello, `start`)
         // (LONGSHOT_RENDER_PROCESS: the renderer's process first, crate::render_proc; refused, in-process)
-        let mut split = split_for(cmd);
+        let settings = start.lock().unwrap_or_else(std::sync::PoisonError::into_inner).settings.clone();
+        let mut split = split_for(cmd, settings);
         let mut started_split = |pid: u32| {
             if let Some(s) = &mut split {
                 s.game_started(pid);
@@ -724,7 +729,10 @@ mod imp {
     }
 
     /// The renderer's process for the game `cmd` starts, unless `LONGSHOT_RENDER_PROCESS` turns it off, when it answers ready.
-    fn split_for(cmd: &mut std::process::Command) -> Option<crate::render_proc::Split> {
+    fn split_for(
+        cmd: &mut std::process::Command,
+        settings: Option<std::path::PathBuf>,
+    ) -> Option<crate::render_proc::Split> {
         use crate::render_proc::{SWITCH, Spec, Split, asked, set_fallback};
         let set =
             cmd.get_envs().find(|(k, _)| k.eq_ignore_ascii_case(SWITCH)).map(|(_, v)| v.map(std::ffi::OsStr::to_owned));
@@ -736,7 +744,7 @@ mod imp {
         if !asked(v.as_deref()) || cmd.get_args().next().is_some_and(|a| a == "--prepare-shaders") {
             return None;
         }
-        match Split::start(&Spec::of(cmd)) {
+        match Split::start(&Spec { settings, ..Spec::of(cmd) }) {
             Ok(s) => {
                 s.pass(cmd);
                 Some(s)

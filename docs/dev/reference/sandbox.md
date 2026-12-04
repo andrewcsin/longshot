@@ -86,13 +86,16 @@ game folder's `cache/` and `logs/`; no player folder is served to it and none of
 files, `.nup`) are given it. If it cannot start (no `longshot_render.so`, its import self-test refuses, it dies or
 stays silent for 10 s before ready), the game starts with the renderer in the game's process and the game's usual box, the reason
 in the log's `render:` lines; `LONGSHOT_RENDER_PROCESS=0` turns the split off. `longshot_render` installs the game's seccomp filter (`host/sandbox_plan.h`) itself. No
-private folders are made for it yet: below ABI 9 its pathname sockets stay reachable.
+private folders are made for it yet: below ABI 9 its pathname sockets stay reachable. With the Headset row on, the
+headset's OpenXR runtime is the renderer's ([a headset](#a-headset)): the builder hands the role the game's settings file
+(`render_proc::Spec::settings`) for that row alone.
 
 The game started with the split (its command holds `LONGSHOT_RP_CONTROL`) is confined by `Profile::GameSplit`: the
 game's rules without the GPU and the display, which are the renderer process's. No `/dev/dri`, `/dev/dma_heap`,
 `/dev/nvidia*` or `/dev/udmabuf`; no Wayland or X11 socket and no X11 cookie (so not X11's XTEST into other windows);
 no `/dev/shm` for Steam's overlay; no driver's shader cache, Vulkan layer or driver folder, add-on's places, DLSS
-runtime or `~/.drirc`. The shader store and `LONGSHOT_SHADER_CACHE` are not served to it either
+runtime or `~/.drirc`, and no OpenXR runtime (its manifest, library, socket and add-on places: the headset is drawn by
+the renderer's process). The shader store and `LONGSHOT_SHADER_CACHE` are not served to it either
 (`split_game_input`): the renderer reads them back, so only it writes them. Its sound, its folders and its seccomp
 filter are the game's as before. The game folder's `cache/` is still written by both.
 
@@ -124,7 +127,8 @@ translator (`tests/test_fuzz_checks.py`, `tests/test_shader_fuzz.py`).
 a memory limit), writing only where the builder labels low (the shader cache, the drivers' and NGX's cache folders,
 the add-ons' write places). A renderer taken over could then still read the player's files and reach the network, but
 not write the player's files, start programs or touch medium-integrity processes. The split game's box there is to go
-to Chrome's renderer-tab level (8.4b). Neither exists in code yet.
+to Chrome's renderer-tab level (8.4b). Neither exists in code yet. With a headset, the renderer's box is not at low
+integrity ([a headset](#a-headset), Windows).
 
 ## What is confined
 
@@ -322,6 +326,9 @@ builder registers the game itself: [the session bus](#the-session-bus)), and **O
 which reaches OBS over an abstract socket that the Landlock scope closes; opening it would open every abstract socket,
 so the log says to capture the window or the screen instead.
 
+The headset's OpenXR runtimes have entries too, on by the active runtime's library rather than a layer
+(`On::XrRuntime`, only with the Headset row on): [a headset](#a-headset).
+
 **Every layer that is on loads**, known or not: Linux, its library's folder read and run (as the user's Vulkan folders
 already are); Windows, its manifest served (the loader reads it through the file layer) and its DLL given an ACE of its
 own, read and run, when it is outside Windows' and Program Files' folders (which every AppContainer reads) and not one
@@ -349,7 +356,9 @@ and a test in `addons.rs`. The table is code, reviewed as code: no file a player
 ## A headset
 
 With the **Headset** row on (`headset=1` in the settings file, read as the renderer reads it: [headset](headset.md)), the
-game reaches the active OpenXR runtime, and only it. With the row off not a rule changes. The runtime is found as the
+process that renders reaches the active OpenXR runtime, and only it: the game's when the renderer runs in-process, the
+renderer's own with `LONGSHOT_RENDER_PROCESS` (the split game's box has none of it, `Profile::GameSplit`; the builder
+reads the row for the renderer's box from the game's settings file). With the row off not a rule changes. The runtime is found as the
 OpenXR loader finds it on Linux: `XR_RUNTIME_JSON` alone when it is set; else the first of `$XDG_CONFIG_HOME` (`~/.config`),
 each folder of `$XDG_CONFIG_DIRS` (`/etc/xdg`) and `/etc` (the system loader's own; a loader built for `/usr/local` may
 look elsewhere) whose `openxr/1` has `active_runtime.<arch>.json` (newer
@@ -368,11 +377,19 @@ loaders) or `active_runtime.json` (both, when both are there). A link is followe
 | WiVRn (`libopenxr_wivrn.so`) | `$XDG_RUNTIME_DIR/wivrn/comp_ipc` | WiVRn's `server/CMakeLists.txt` (it builds Monado with `wivrn/comp_ipc`) |
 | any other | none | |
 
+What a runtime's client opens beyond these is its entry in the add-ons' table ([add-ons](#add-ons),
+`build_core::addons`, `On::XrRuntime`: on only with the row on and that runtime active):
+
+| Runtime (library) | Given | Why |
+|---|---|---|
+| Monado, WiVRn (`libopenxr_monado`, `libopenxr_wivrn`) | nothing more | the client gets everything over its socket, the service's shared memory as a file descriptor; the devices (`/dev/hidraw*`, USB) are the service's, never the client's |
+| SteamVR (`vrclient`) | read: the Steam libraries' `SteamVR` folder, `~/.config/openvr` (`openvrpaths.vrpath`), `Steam/config/steamvr.vrsettings` alone (the folder holds Steam's sign-in); written: `/dev/shm` | its client meets `vrserver` through shared memory; not read in a source (closed), unverified until run |
+
 Not given: the rest of `$XDG_RUNTIME_DIR` (not the socket's folder), `/dev/shm` (Monado's service makes its shared memory
 there and hands it to the game as a file descriptor over the socket), the OpenXR API layers' folders (an API layer in
-the home is not seen), and anything more for SteamVR: its client's source is not open, so it gets its manifest and its
-library's folder alone, and until it is run confined it needs `HOS_SANDBOX=0`. Start the runtime's service before the
-game: a socket made later is not reached. The confined game also starts no process (Linux: seccomp refuses `execve`;
+the home is not seen), `/dev/hidraw*` (the pads' and the motion sensors' are the builder's), and for SteamVR anything
+beyond its entry above (its logs folder among them; its client's source is not open: if it is still refused, the log's
+`sandbox:` lines and `HOS_SANDBOX=0` tell). Start the runtime's service before the game: a socket made later is not reached. The confined game also starts no process (Linux: seccomp refuses `execve`;
 Windows: `PROCESS_CREATION_CHILD_PROCESS_RESTRICTED`), so a runtime whose client starts its own service from the game
 does not start: SteamVR's client starts `vrstartup` when SteamVR is not running, and that start fails without a word.
 When the runtime cannot be reached the log says so (`vk: headset: with the sandbox on the game starts no process ...`).
@@ -387,7 +404,17 @@ Each grant writes its `sandbox: allowed ...` line, ending `(Headset)` (below ABI
 `sandbox: bound back` line instead); what is not given writes a `sandbox: Headset: ...` line (no runtime found, a
 manifest, a library or a socket not there, a manifest that is not a file with a `library_path`, a library in a folder too
 wide to give). `build_core::sandbox_linux` `openxr_runtime` finds them, `openxr_socket` holds the table above, and its Rust tests
-check both. On Windows nothing is given yet ([below](#windows)).
+check both; `addons.rs`'s `the_headset_s_runtimes` and `sandbox_linux.rs`'s `the_renderer_reaches_the_headset_s_runtime`
+the entries and the split.
+
+**Windows, with the renderer's process.** The runtimes' clients (SteamVR's, Meta's, Windows Mixed Reality's, Virtual
+Desktop's) reach their services through named shared memory, events and pipes made at medium integrity, which a
+low-integrity process may not open for writing. So with the row on and a runtime active
+(`HKLM\SOFTWARE\Khronos\OpenXR\1` `ActiveRuntime`, a manifest with a `library_path`), the builder starts the renderer
+with its restricted token and its job but at medium integrity, and says so (`render: Headset: the active OpenXR runtime
+... is reached from medium integrity`); `render_proc_windows::headset_runtime`. Its child-process policy stays: SteamVR
+must run before the game. Chrome does the same for its XR process. The in-process game's AppContainer still gives a
+headset nothing ([below](#windows)).
 
 ## What the builder does for the game
 
@@ -850,7 +877,8 @@ unconfined (move the game to an NTFS drive, or leave `HOS_SANDBOX` unset).
 on a drive with no permissions left unprotected. Nothing when the game is confined whole, or when the sandbox is off (the
 default: the log's `sandbox: off` line says so).
 
-**A headset is not given on Windows yet.** The OpenXR loader (`openxr_loader.dll`, shipped beside the game) and a runtime
+**A headset is not given to the in-process game on Windows** (the renderer's own process gives one, [a
+headset](#a-headset)). The OpenXR loader (`openxr_loader.dll`, shipped beside the game) and a runtime
 installed in Program Files are readable, and the active runtime is named under `HKLM`. But a runtime in a Steam library
 is not granted, and the runtimes' services (SteamVR's, Meta's, Virtual Desktop's) are reached through their own named
 objects (pipes, shared memory, events; not read in their sources here), which an AppContainer with no capability cannot

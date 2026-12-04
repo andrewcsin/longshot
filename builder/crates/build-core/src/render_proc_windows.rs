@@ -370,9 +370,45 @@ fn well_known(kind: i32) -> Option<Vec<u8>> {
     })
 }
 
+/// The headset's OpenXR runtime the renderer is to reach, when the Headset row is on (the game's settings file,
+/// [`Spec::settings`]) and a runtime is active (`HKLM\SOFTWARE\Khronos\OpenXR\1` `ActiveRuntime`, as the OpenXR
+/// loader finds it): its manifest and the library it names. `None` otherwise, said in `notes` when the row is on.
+///
+/// The runtimes' clients (SteamVR's `vrclient_x64.dll`, Meta's `LibOVRRT`, Windows Mixed Reality's, Virtual Desktop's,
+/// Pimax's) reach their services through named shared memory, events, mutexes and pipes that the service makes at
+/// medium integrity: a low-integrity process may not open them for writing (no write up), so at low integrity every
+/// runtime looks absent. With a runtime active the renderer keeps its restricted token and its job, at medium integrity
+/// (Chrome runs its XR device process unsandboxed on Windows for the same reason).
+#[must_use]
+pub fn headset_runtime(spec: &Spec, notes: &mut Vec<String>) -> Option<(std::path::PathBuf, String)> {
+    let prepare = spec.env.iter().any(|(k, v)| k.eq_ignore_ascii_case("LONGSHOT_PREPARE_ONLY") && v != "0");
+    if !crate::addons::headset_asked(spec.settings.as_deref(), prepare) {
+        return None;
+    }
+    let (values, _) = crate::sys::machine_registry(r"SOFTWARE\Khronos\OpenXR\1");
+    let Some(manifest) = values.into_iter().find(|(k, _)| k.eq_ignore_ascii_case("ActiveRuntime")).map(|(_, v)| v)
+    else {
+        notes.push(
+            "render: Headset: no active OpenXR runtime (HKLM\\SOFTWARE\\Khronos\\OpenXR\\1): nothing given".into(),
+        );
+        return None;
+    };
+    let manifest = std::path::PathBuf::from(manifest.trim());
+    let text = crate::addons::read_limited(&manifest).map(|t| String::from_utf8_lossy(&t).into_owned());
+    let Some(lib) = text.as_deref().and_then(crate::addons::xr_library) else {
+        notes.push(format!(
+            "render: Headset: {} is not an OpenXR runtime's manifest: nothing given",
+            manifest.display()
+        ));
+        return None;
+    };
+    Some((manifest, lib))
+}
+
 /// The renderer's token: this process's, restricted (the administrators deny-only; every privilege but change-notify
-/// dropped) and set to low integrity. Notes on what could not be done.
-fn renderer_token(notes: &mut Vec<String>) -> std::io::Result<OwnedHandle> {
+/// dropped) and set to low integrity, or left at medium with `low` false (a headset's runtime, [`headset_runtime`]).
+/// Notes on what could not be done.
+fn renderer_token(notes: &mut Vec<String>, low: bool) -> std::io::Result<OwnedHandle> {
     let mut tok: HANDLE = std::ptr::null_mut();
     // SAFETY: our own process's token, owned below.
     if unsafe {
@@ -408,6 +444,9 @@ fn renderer_token(notes: &mut Vec<String>) -> std::io::Result<OwnedHandle> {
         return Err(std::io::Error::last_os_error());
     }
     let restricted = owned(restricted)?;
+    if !low {
+        return Ok(restricted);
+    }
     let low = well_known(WinLowLabelSid).ok_or_else(|| std::io::Error::other("no low label SID"))?;
     let tml = TOKEN_MANDATORY_LABEL {
         Label: SID_AND_ATTRIBUTES { Sid: low.as_ptr() as *mut _, Attributes: 0x20 /* SE_GROUP_INTEGRITY */ },
@@ -746,8 +785,19 @@ impl Split {
             .map(Arc::new);
 
         let mut notes = Vec::new();
+        let headset = if spec.confine { headset_runtime(spec, &mut notes) } else { None };
+        if let Some((manifest, lib)) = &headset {
+            notes.push(format!(
+                "render: Headset: the active OpenXR runtime ({lib}, {}) is reached from medium integrity: the renderer \
+                 keeps its restricted token and its job, not low integrity (docs/dev/reference/sandbox.md, a headset)",
+                manifest.display()
+            ));
+        }
         let token = if spec.confine {
-            Some(renderer_token(&mut notes).map_err(|e| format!("the renderer's restricted token ({e})"))?)
+            Some(
+                renderer_token(&mut notes, headset.is_none())
+                    .map_err(|e| format!("the renderer's restricted token ({e})"))?,
+            )
         } else {
             tracing::info!(
                 "render: HOS_SANDBOX=0: the renderer process runs at the builder's own level (no low token)"
@@ -1333,6 +1383,7 @@ mod tests {
             log_dir: r"C:\g\logs".into(),
             env: vec![],
             confine: true,
+            settings: None,
         };
         let v = low_folders(&spec, Some(std::path::Path::new(r"C:\nowhere")));
         assert_eq!(v[0], std::path::PathBuf::from(r"C:\c"));

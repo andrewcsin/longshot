@@ -59,6 +59,8 @@ pub enum At {
     Key(&'static str),
     /// The folder of every value in the add-on's settings files that ends so (vkBasalt's effects, `name = /x/y.fx`).
     KeyEnding(&'static str),
+    /// A fixed system path (SteamVR's shared memory, `/dev/shm`).
+    Fixed(&'static str),
 }
 
 /// One place an add-on uses.
@@ -77,6 +79,9 @@ pub enum On {
     Layer(&'static str),
     /// A library whose file name starts so is in `LD_PRELOAD`.
     Preload(&'static str),
+    /// The active OpenXR runtime's library (its manifest's `library_path`) has a file name that starts so, and the
+    /// Headset row is on ([`find_with_xr`]): the headset's runtime, in the process that renders.
+    XrRuntime(&'static str),
 }
 
 /// One add-on.
@@ -219,6 +224,42 @@ pub const ADDONS: &[Addon] = &[
         windows: &[],
         closed: None,
     },
+    // (the headset's OpenXR runtimes (docs/dev/reference/headset.md): on only with the Headset row on and the runtime
+    // active, and only in the process that renders (the game's when it renders in-process, else the renderer's: the
+    // split game has no rule of crate::addons). The manifest, the runtime's library's folder and Monado's or WiVRn's
+    // socket are crate::sandbox_linux openxr_runtime's; these are what the client library opens beyond them)
+    // (Monado's and WiVRn's client (Monado src/xrt/ipc/client/ipc_client_connection.c): everything comes over its
+    // socket, the service's shared memory as a file descriptor; the devices (/dev/hidraw*, the USB nodes) are the
+    // service's, never the client's)
+    Addon {
+        name: "Headset: Monado or WiVRn (OpenXR)",
+        on: &[On::XrRuntime("libopenxr_monado"), On::XrRuntime("libopenxr_wivrn")],
+        settings: &[],
+        linux: &[],
+        windows: &[],
+        closed: None,
+    },
+    // (SteamVR's OpenXR client, vrclient.so beside steamxr_linux64.json in its SteamVR folder: closed source; its
+    // places from what it is seen to open: the SteamVR folder whole (its bin/ and resources), OpenVR's paths file
+    // (~/.config/openvr/openvrpaths.vrpath), SteamVR's settings in Steam's config folder (that file alone: the folder
+    // holds Steam's sign-in), and the shared memory it meets vrserver through (/dev/shm). It starts vrstartup when
+    // SteamVR is not running, which the confined process may not)
+    Addon {
+        name: "Headset: SteamVR (OpenXR)",
+        on: &[On::XrRuntime("vrclient")],
+        settings: &[],
+        linux: &[
+            read(At::In(Base::SteamCommon, "SteamVR")),
+            read(At::In(Base::Config, "openvr")),
+            read(At::In(Base::Data, "Steam/config/steamvr.vrsettings")),
+            write(At::Fixed("/dev/shm")),
+        ],
+        windows: &[],
+        closed: Some(
+            "its client starts SteamVR when it is not running, which the sandbox refuses: start SteamVR before the \
+             game",
+        ),
+    },
     // (layers that need nothing of their own: what they use the sandbox gives already)
     Addon {
         name: "Steam's overlay and shader pre-caching",
@@ -243,6 +284,29 @@ pub const ADDONS: &[Addon] = &[
         closed: None,
     },
 ];
+
+/// The Headset row of the settings file (`headset = true`, or a number not 0), as the renderer reads it (simplified):
+/// off for the builder's shader preparation (`LONGSHOT_PREPARE_ONLY`), and with no settings file.
+#[must_use]
+pub fn headset_asked(settings: Option<&Path>, prepare_only: bool) -> bool {
+    if prepare_only {
+        return false;
+    }
+    let Some(text) = settings.and_then(read_limited) else { return false };
+    String::from_utf8_lossy(&text).lines().any(|line| {
+        let Some((k, v)) = line.split_once('=') else { return false };
+        let v = v.trim().trim_matches('"');
+        k.trim() == "headset" && (v == "true" || v.parse::<i64>().is_ok_and(|n| n != 0))
+    })
+}
+
+/// The `library_path` of an OpenXR runtime's manifest (`{"runtime": {"library_path": ...}}`), as written.
+#[must_use]
+pub fn xr_library(manifest_text: &str) -> Option<String> {
+    let v = serde_json::from_str::<serde_json::Value>(manifest_text).ok()?;
+    let l = v.get("runtime")?.get("library_path")?.as_str()?;
+    (!l.is_empty()).then(|| l.to_owned())
+}
 
 /// A Vulkan layer that is on: its name and the manifest that names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -543,6 +607,18 @@ fn plain(p: PathBuf) -> Option<PathBuf> {
 
 /// What the add-ons that are on (`layers` on, `env` the game's environment) ask on `platform`, under `bases`.
 pub fn find(platform: Platform, layers: &[Layer], env: &dyn Fn(&str) -> Option<OsString>, bases: &Bases) -> Found {
+    find_with_xr(platform, layers, &[], env, bases)
+}
+
+/// [`find`], with the active OpenXR runtimes' libraries (`xr`: their manifests' `library_path`, empty with the
+/// Headset row off) for [`On::XrRuntime`].
+pub fn find_with_xr(
+    platform: Platform,
+    layers: &[Layer],
+    xr: &[PathBuf],
+    env: &dyn Fn(&str) -> Option<OsString>,
+    bases: &Bases,
+) -> Found {
     let mut found = Found::default();
     let preload = env("LD_PRELOAD");
     let mut known = vec![false; layers.len()];
@@ -559,6 +635,9 @@ pub fn find(platform: Platform, layers: &[Layer], env: &dyn Fn(&str) -> Option<O
                     }
                 }
                 On::Preload(lib) => on |= platform == Platform::Linux && preloaded(preload.as_ref(), lib),
+                On::XrRuntime(lib) => {
+                    on |= xr.iter().filter_map(|l| l.file_name()).any(|f| f.to_string_lossy().starts_with(lib));
+                }
             }
         }
         if !on {
@@ -620,6 +699,7 @@ fn add_places(
             At::Key(k) => {
                 settings.iter().filter(|(sk, _)| sk == k).filter_map(|(_, v)| plain(PathBuf::from(v))).collect()
             }
+            At::Fixed(p) => vec![PathBuf::from(p)],
             At::KeyEnding(end) => settings
                 .iter()
                 .filter(|(_, v)| v.ends_with(end))
@@ -780,6 +860,57 @@ mod tests {
         assert_eq!(library_of(m, r"..\x\layer.dll"), None, "a '..': never asked");
         assert_eq!(library_of(m, r"D:x\layer.dll"), None, "a drive-relative path: never asked");
         assert_eq!(library_of(m, r"\x\layer.dll"), Some(PathBuf::from(r"C:\x\layer.dll")), "the manifest's drive");
+    }
+
+    /// The headset's runtimes: on only with an active runtime's library of theirs; SteamVR's places asked (its
+    /// settings file alone, never Steam's config folder), Monado's none (its socket is sandbox_linux's); none with no
+    /// runtime, as with the Headset row off.
+    #[test]
+    fn the_headset_s_runtimes() {
+        let home = scratch("xr");
+        let h = home.to_str().unwrap();
+        for d in
+            [".local/share/Steam/steamapps/common/SteamVR/bin/linux64", ".config/openvr", ".local/share/Steam/config"]
+        {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+        }
+        std::fs::write(home.join(".local/share/Steam/config/steamvr.vrsettings"), b"{}").unwrap();
+        std::fs::write(home.join(".local/share/Steam/config/loginusers.vdf"), b"x").unwrap();
+        let env = env_of(&[("HOME", h)]);
+        let bases = Bases::linux(&env);
+        let vr = [home.join(".local/share/Steam/steamapps/common/SteamVR/bin/linux64/vrclient.so")];
+        let f = find_with_xr(Platform::Linux, &[], &vr, &env, &bases);
+        let has = |rel: &str| f.grants.iter().any(|g| g.path == home.join(rel));
+        assert!(has(".local/share/Steam/steamapps/common/SteamVR") && has(".config/openvr"), "{:?}", f.grants);
+        assert!(has(".local/share/Steam/config/steamvr.vrsettings"));
+        assert!(!has(".local/share/Steam/config"), "never Steam's config folder: its sign-in is there");
+        assert!(f.grants.iter().any(|g| g.path == Path::new("/dev/shm") && g.want == Want::Write));
+        assert!(f.notes.iter().any(|n| n.contains("SteamVR") && n.contains("start SteamVR before")), "{:?}", f.notes);
+        assert!(find_with_xr(Platform::Windows, &[], &vr, &env, &bases).grants.is_empty(), "Windows: none of these");
+        let monado = [PathBuf::from("/usr/lib/libopenxr_monado.so.25")];
+        let m = find_with_xr(Platform::Linux, &[], &monado, &env, &bases);
+        assert!(m.grants.is_empty() && m.notes.iter().any(|n| n.contains("Monado or WiVRn")));
+        let none = find(Platform::Linux, &[], &env, &bases);
+        assert!(!none.notes.iter().any(|n| n.contains("Headset")) && none.grants.is_empty());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The Headset row as the renderer reads it, and a runtime's manifest's library.
+    #[test]
+    fn the_headset_row_and_a_runtime_s_library() {
+        let d = scratch("xr-row");
+        let s = d.join("settings.toml");
+        for (text, on) in [("headset = 1\n", true), ("headset=true", true), ("headset = 0", false), ("x = 1", false)] {
+            std::fs::write(&s, text).unwrap();
+            assert_eq!(headset_asked(Some(&s), false), on, "{text}");
+        }
+        std::fs::write(&s, "headset = 1").unwrap();
+        assert!(!headset_asked(Some(&s), true), "the shader preparation: never");
+        assert!(!headset_asked(None, false));
+        let m = r#"{"file_format_version":"1.0.0","runtime":{"name":"SteamVR","library_path":"bin\\win64\\vrclient_x64.dll"}}"#;
+        assert_eq!(xr_library(m).as_deref(), Some("bin\\win64\\vrclient_x64.dll"));
+        assert_eq!(xr_library("{}"), None);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// A layer's library as the loader finds it: beside its manifest, whole, or the system's search's.

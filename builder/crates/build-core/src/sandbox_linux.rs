@@ -573,6 +573,8 @@ pub struct Input {
     pub openxr_sockets: Vec<PathBuf>,
     /// [`LIBDECOR_DIR`], when it holds only the builder's links: listed.
     pub title_bar_dir: Option<PathBuf>,
+    /// The active OpenXR runtimes' libraries as their manifests name them (crate::addons `On::XrRuntime`).
+    pub openxr_libraries: Vec<PathBuf>,
     /// The private temporary folder (TMPDIR): written by the libraries the game loads as by the game.
     pub tmp: Option<PathBuf>,
     /// Files and folders a library the game loads reads itself (DLSS's runtime, a Vulkan driver's or layer's file the
@@ -859,7 +861,8 @@ fn sockets_and_more(mut r: Rules, i: &Input, sound: bool, gpu: bool) -> (Vec<Rul
             }
         }
     }
-    for k in 0..2 {
+    // (the headset's runtime: the process that renders reaches it, never the split game, crate::addons' headset entries)
+    for k in (0..2).filter(|_| gpu) {
         r.add_p(
             i.openxr_manifests.get(k).map(PathBuf::as_path),
             FS_READ_FILE,
@@ -1192,7 +1195,8 @@ fn addons(input: &mut Input, env: &Env, notes: &mut Vec<String>) {
     let get = |k: &str| var(env, k).map(OsStr::to_owned);
     let bases = crate::addons::Bases::linux(&get);
     let layers = crate::addons::layers_on_in(&crate::addons::linux_manifests(&get, &bases), &get);
-    let found = crate::addons::find(crate::addons::Platform::Linux, &layers, &get, &bases);
+    let found =
+        crate::addons::find_with_xr(crate::addons::Platform::Linux, &layers, &input.openxr_libraries, &get, &bases);
     notes.extend(found.notes);
     let home = input.home.clone();
     // (every layer that is on, known or not: its library's folder read and run, as ld.so maps it)
@@ -1277,17 +1281,9 @@ fn steam_dirs(input: &mut Input, env: &Env, notes: &mut Vec<String>) {
     }
 }
 
-/// The Headset row of the settings file (`headset = true` or a number not 0; the renderer's reading, simplified).
+/// The Headset row of the settings file (crate::addons::headset_asked).
 fn headset_on(settings: Option<&Path>, env: &Env) -> bool {
-    if var(env, "LONGSHOT_PREPARE_ONLY").is_some_and(|v| v != "0") {
-        return false;
-    }
-    let Some(text) = settings.and_then(|s| std::fs::read_to_string(s).ok()) else { return false };
-    text.lines().any(|line| {
-        let Some((k, v)) = line.split_once('=') else { return false };
-        let v = v.trim();
-        k.trim() == "headset" && (v == "true" || v.parse::<i64>().is_ok_and(|n| n != 0))
-    })
+    crate::addons::headset_asked(settings, var(env, "LONGSHOT_PREPARE_ONLY").is_some_and(|v| v != "0"))
 }
 
 fn openxr_runtime(input: &mut Input, env: &Env, cwd: &Path, notes: &mut Vec<String>) {
@@ -1336,6 +1332,7 @@ fn openxr_runtime(input: &mut Input, env: &Env, cwd: &Path, notes: &mut Vec<Stri
             continue;
         };
         input.openxr_manifests.push(real.clone());
+        input.openxr_libraries.push(PathBuf::from(OsStr::from_bytes(&lib)));
         if let (Some(sock), Some(rt)) = (openxr_socket(&lib), input.xdg_runtime_dir.as_ref()) {
             let at = rt.join(sock);
             if at.exists() {
@@ -1523,7 +1520,8 @@ pub fn gather(
     if let Some(dir) = settings_dir.filter(|d| is_dir(d)) {
         i.read_only.push(dir);
     }
-    let settings = settings.filter(|_| profile.is_some()).map(Path::to_path_buf);
+    // (the Headset row read from the file whatever the profile: the renderer's box is gathered without one)
+    let headset = headset_on(settings, env);
     // (the profile's list, read alone: its switches, order and grants are the builder's to write (the channel's
     // set_mods), so a game taken over cannot switch a mod on for the next start behind the player)
     if let Some(list) = part("profile.json") {
@@ -1655,10 +1653,11 @@ pub fn gather(
     i.pipewire_remote = var(env, "PIPEWIRE_REMOTE").map(OsStr::to_owned);
     i.pulse_server = var(env, "PULSE_SERVER").map(OsStr::to_owned);
     vulkan_libs(&mut i, env, cwd);
-    addons(&mut i, env, &mut notes);
-    if headset_on(settings.as_deref(), env) {
+    // (the headset's runtime first: the add-ons' table has its entries, crate::addons On::XrRuntime)
+    if headset {
         openxr_runtime(&mut i, env, cwd, &mut notes);
     }
+    addons(&mut i, env, &mut notes);
     steam_dirs(&mut i, env, &mut notes);
     if let Some(r) = i.xdg_runtime_dir.clone() {
         i.runtime_entries = runtime_entries(&r);
@@ -1929,11 +1928,13 @@ pub struct RendererConfinement {
 }
 
 /// The renderer's input: the game's, gathered as for the game started from `spec`'s folder, with the role's program
-/// files (`exe`, `longshot_render`) and the renderer's written folders.
+/// files (`exe`, `longshot_render`) and the renderer's written folders. The game's settings file is read for the
+/// Headset row alone: with it on, the headset's runtime is the renderer's (it is the process that renders), not the
+/// game's.
 #[must_use]
 pub fn renderer_input(env: &Env, spec: &crate::render_proc::Spec, exe: &Path) -> (Input, Vec<String>) {
     let program = spec.game_dir.join(crate::render_proc::LIB_NAME);
-    let (mut i, notes) = gather(env, &program, &[], &spec.game_dir, None);
+    let (mut i, notes) = gather(env, &program, &[], &spec.game_dir, spec.settings.as_deref());
     for p in [exe.to_path_buf(), spec.lib.clone()] {
         let p = p.canonicalize().unwrap_or(p);
         if !i.program_files.contains(&p) {
@@ -2415,11 +2416,20 @@ mod tests {
             "/etc",
             "/dev/null",
             "/home/p/Games/Longshot/longshot-game-process",
-            "/run/user/1000/wivrn/comp_ipc",
             "/dev/log",
         ] {
             assert!(has(&split, kept), "{kept}: the split game lost it");
         }
+        // (the headset's runtime is the renderer's: the split game reaches no OpenXR service)
+        for xr in
+            ["/run/user/1000/wivrn/comp_ipc", "/home/p/.config/openxr/1/active_runtime.json", "/home/p/xr/lib/wivrn"]
+        {
+            assert!(has(&game, xr) && !has(&split, xr), "{xr}");
+        }
+        let (render, _) = rules_for(&i, u64::MAX, Profile::Renderer);
+        assert!(allows(&render, "/run/user/1000/wivrn/comp_ipc", FS_RESOLVE_UNIX));
+        assert!(allows(&render, "/home/p/.config/openxr/1/active_runtime.json", FS_READ_FILE));
+        assert!(allows(&render, "/home/p/xr/lib/wivrn/libopenxr_wivrn.so", FS_EXECUTE));
         // (nothing the split game has that the game had not)
         assert!(split.iter().all(|r| game.iter().any(|g| g.path == r.path && g.access == r.access)));
     }
@@ -2453,6 +2463,7 @@ mod tests {
             log_dir: game.join("logs"),
             env: Vec::new(),
             confine: true,
+            settings: None,
         };
         let env: Env =
             [("HOME", dir.join("home"))].into_iter().map(|(k, v)| (OsString::from(k), v.into_os_string())).collect();
@@ -2464,6 +2475,50 @@ mod tests {
         // (its logs, and its cache folder, where the stub writes a shot before sending it to the game: gpu/proc/rp_stub.c)
         assert!(i.render_write.contains(&game.join("logs")) && i.render_write.contains(&spec.log_dir));
         assert!(i.dev_nodes.contains(&PathBuf::from("/dev/udmabuf")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Headset row on in the game's settings file and a runtime active: the renderer's input has the runtime (its
+    /// manifest, its library's folder, its add-on entry), from the settings file the spec carries; without the file,
+    /// none.
+    #[test]
+    fn the_renderer_reaches_the_headset_s_runtime() {
+        let dir = std::env::temp_dir().join(format!("rp-xr-{}", std::process::id()));
+        let game = dir.join("game");
+        let vr = dir.join("home/.local/share/Steam/steamapps/common/SteamVR");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::create_dir_all(vr.join("bin/linux64")).unwrap();
+        std::fs::write(vr.join("bin/linux64/vrclient.so"), b"").unwrap();
+        let manifest = vr.join("steamxr_linux64.json");
+        std::fs::write(&manifest, r#"{"runtime":{"library_path":"bin/linux64/vrclient.so"}}"#).unwrap();
+        let settings = dir.join("settings.toml");
+        std::fs::write(&settings, "headset = 1\n").unwrap();
+        let mut spec = crate::render_proc::Spec {
+            lib: game.join(crate::render_proc::LIB_NAME),
+            game_dir: game.clone(),
+            cache_dir: None,
+            log_dir: game.join("logs"),
+            env: Vec::new(),
+            confine: true,
+            settings: Some(settings),
+        };
+        let env: Env = [("HOME", dir.join("home")), ("XR_RUNTIME_JSON", manifest.clone())]
+            .into_iter()
+            .map(|(k, v)| (OsString::from(k), v.into_os_string()))
+            .collect();
+        let (i, notes) = renderer_input(&env, &spec, Path::new("/usr/bin/true"));
+        let real = |p: &Path| p.canonicalize().unwrap();
+        assert_eq!(i.openxr_manifests, [real(&manifest)], "{notes:?}");
+        assert_eq!(i.openxr_lib_dirs, [real(&vr.join("bin/linux64"))]);
+        assert!(i.addon_read.contains(&real(&vr)), "SteamVR's entry: {:?} {notes:?}", i.addon_read);
+        assert!(i.addon_write.contains(&PathBuf::from("/dev/shm")));
+        let (render, _) = rules_for(&i, u64::MAX, Profile::Renderer);
+        assert!(allows(&render, real(&vr.join("bin/linux64/vrclient.so")).to_str().unwrap(), FS_EXECUTE));
+        let (split, _) = rules_for(&i, u64::MAX, Profile::GameSplit);
+        assert!(!split.iter().any(|r| r.path.starts_with(real(&vr)) || r.path == Path::new("/dev/shm")));
+        spec.settings = None;
+        let (off, _) = renderer_input(&env, &spec, Path::new("/usr/bin/true"));
+        assert!(off.openxr_manifests.is_empty() && off.openxr_libraries.is_empty() && off.addon_write.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

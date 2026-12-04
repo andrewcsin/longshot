@@ -21,11 +21,15 @@ instance is made, so a change takes a restart. A run with no window starts the h
 3. `start`: the session on the replay's own device and queue, then the thread.
 
 A step that fails turns the headset off for the run, with one warn line that names it (`vk: headset: ...: off this run`).
-On Linux, with the row on, the [sandbox](sandbox.md#a-headset) gives the active runtime's manifest, its library's folder
-and, for Monado and WiVRn, its socket; another runtime spoken to through a socket or shared memory (SteamVR: not run
-confined) may not be reached with it on, and then looks like no runtime. With the sandbox on, quit and start the game
-after turning the row on: a restart from the Insert menu keeps the sandbox's rules of the run before. On Windows the
-sandbox gives a headset nothing yet: leave it off (the default).
+The headset is all the renderer's: with the renderer in its own process (`LONGSHOT_RENDER_PROCESS`) it runs there, and
+the game's process has nothing of it. What it asks the game crosses as any callback of the split (`aspect_ratio`, and
+at the start `game_settings_at_start` for the row and `game_path` for the game folder: `tests/test_headset_split.py`).
+On Linux, with the row on, the [sandbox](sandbox.md#a-headset) gives the process that renders the active runtime's
+manifest, its library's folder, for Monado and WiVRn its socket, and for SteamVR its add-on entry's places (unverified
+until run); a runtime spoken to otherwise may not be reached with it on, and then looks like no runtime. With the
+sandbox on, quit and start the game after turning the row on: a restart from the Insert menu keeps the sandbox's rules
+of the run before. On Windows the renderer's own process is kept at medium integrity with a runtime active, so the
+runtime's service can be reached; the in-process game's sandbox gives a headset nothing: leave it off (the default).
 
 ## The picture
 

@@ -399,6 +399,9 @@ pub struct Spec {
     pub env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
     /// Confined (`HOS_SANDBOX` not off).
     pub confine: bool,
+    /// The game's settings file (crate::settings_folder), read for the Headset row alone: with it on, the headset's
+    /// OpenXR runtime is the renderer's box's (crate::addons' headset entries; Windows: not at low integrity).
+    pub settings: Option<PathBuf>,
 }
 
 impl Spec {
@@ -431,7 +434,7 @@ impl Spec {
         }
         let confine = !matches!(sandbox.as_deref().and_then(|s| s.to_str()).map(str::trim), Some("0"));
         let log_dir = crate::game_layout::diagnostics(&game_dir).join("logs");
-        Spec { lib, game_dir, cache_dir, log_dir, env, confine }
+        Spec { lib, game_dir, cache_dir, log_dir, env, confine, settings: None }
     }
 }
 

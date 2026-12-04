@@ -312,6 +312,56 @@ pub fn image_span(path: &Path) -> Option<u64> {
     None
 }
 
+/// A PE32+ image's exported names (its export directory's name table), in order. `None`: not a PE32+ image, or its
+/// tables out of its bytes. An image with no export directory exports nothing (`Some` of none).
+pub fn pe_exports(data: &[u8]) -> Option<Vec<String>> {
+    let u16le = |i: usize| data.get(i..i + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let u32le = |i: usize| data.get(i..i + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap_or_default()));
+    if !data.starts_with(b"MZ") {
+        return None;
+    }
+    let pe = u32le(0x3C)? as usize;
+    if data.get(pe..pe.checked_add(4)?)? != b"PE\0\0" {
+        return None;
+    }
+    let sections = u16le(pe + 6)? as usize;
+    let opt_size = u16le(pe + 20)? as usize;
+    let opt = pe + 24;
+    if u16le(opt)? != 0x20b {
+        return None; // (PE32+ alone)
+    }
+    let (dir_rva, dir_size) = (u32le(opt + 112)? as usize, u32le(opt + 116)? as usize);
+    if dir_rva == 0 || dir_size == 0 {
+        return Some(Vec::new());
+    }
+    let table = opt.checked_add(opt_size)?;
+    // an RVA as a file offset, through the section that holds it
+    let at = |rva: usize| -> Option<usize> {
+        for k in 0..sections {
+            let h = table.checked_add(k.checked_mul(40)?)?;
+            let (vsize, vaddr) = (u32le(h + 8)? as usize, u32le(h + 12)? as usize);
+            let (raw_size, raw) = (u32le(h + 16)? as usize, u32le(h + 20)? as usize);
+            if rva >= vaddr && rva < vaddr.checked_add(vsize.max(raw_size))? {
+                return raw.checked_add(rva - vaddr);
+            }
+        }
+        None
+    };
+    let dir = at(dir_rva)?;
+    let (count, names) = (u32le(dir + 24)? as usize, at(u32le(dir + 32)? as usize));
+    if count == 0 {
+        return Some(Vec::new());
+    }
+    let names = names?;
+    let mut out = Vec::with_capacity(count.min(4096));
+    for k in 0..count.min(1 << 16) {
+        let off = at(u32le(names.checked_add(k * 4)?)? as usize)?;
+        let end = off + data.get(off..)?.iter().position(|&b| b == 0)?;
+        out.push(String::from_utf8_lossy(&data[off..end]).into_owned());
+    }
+    Some(out)
+}
+
 /// The link's failure when the image is past what its code can address (the image is deleted then, so nothing
 /// starts it).
 pub fn image_too_big(exe: &Path) -> Option<String> {

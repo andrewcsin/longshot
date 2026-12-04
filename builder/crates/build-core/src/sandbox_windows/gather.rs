@@ -395,12 +395,20 @@ pub(crate) fn plan_for(cmd: &std::process::Command, settings: Option<&Path>) -> 
         .filter_map(|s| store.as_ref().map(|d| format!("{d}\\{s}")))
         .filter(|d| is_dir(Some(d)))
         .collect();
+    // (the renderer in its own process, crate::render_proc: the shader store and the builder's shader caches are the
+    // renderer's alone, which reads them back; a game taken over could otherwise hand the lighter-boxed renderer a pipeline
+    // cache of its choosing. As Linux's Profile::GameSplit, the render-process plan's 8.2)
+    let split = env.get(crate::render_proc::ENV_CONTROL).is_some();
+    if split {
+        notes.push("sandbox: the renderer runs in its own process: the shader store and caches are its alone".into());
+    }
     let shader_store = match env.get("LONGSHOT_SHADER_STORE") {
+        _ if split => None,
         Some("0") => None,
         Some(s) => whole(Some(s), &cwd),
         None => local.as_ref().map(|l| format!("{l}\\Longshot\\shaders")),
     };
-    let shader_cache = whole(env.get(crate::files_rules::SHADER_CACHE), &cwd);
+    let shader_cache = if split { None } else { whole(env.get(crate::files_rules::SHADER_CACHE), &cwd) };
     // (the diagnostic switches' folders, and the folders of the files they name: the plan guards them as the store)
     let mut switch_dirs: Vec<String> =
         crate::files_rules::SWITCH_DIRS.iter().filter_map(|v| whole(env.get(v), &cwd)).collect();

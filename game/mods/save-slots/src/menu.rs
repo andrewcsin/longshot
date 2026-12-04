@@ -24,7 +24,9 @@
 //!   `Pa_CheckButton_00` and its slot is picked (`save.listName`), X answers `Pa_CheckButton_00` with the new save's
 //!   slot and B `Pa_CheckButton_01` (`save.listBack`);
 //! - `[42]` WaitInputButtonDecideAnim (`save.listDecideAnim`) waits on the list's decide animation; `[25]` and `[23]`
-//!   wait for the confirm's Save and SaveEnd animations, which the list has not: done at once (`save.listAnimSkip`);
+//!   wait for the confirm's Save and SaveEnd animations, which the list has not (`save.listAnimSkip`): at `[25]` the
+//!   overlay's title reads "Saving…" and its guides are hidden, and `[23]`, after the save, is held until that has been
+//!   up a second, as long as the confirm's animation shows it;
 //! - `[5]` SaveGameData and `[18]` ask `[17]` for the slot: the pick; `[14]` (after the save) or `[15]` (Cancel)
 //!   closes and unloads the list (`save.listClose`), the overlay's own guide is put back, and the Save is over.
 
@@ -134,6 +136,15 @@ static OVERLAY: AtomicU64 = AtomicU64::new(0);
 /// +128 `{data, bytes, -1}`.
 static PROMPT_BUF: AtomicU64 = AtomicU64::new(0);
 
+/// The overlay's guides or title were changed for the Save under way: its own put back at the list's close.
+static GUIDES_CHANGED: AtomicBool = AtomicBool::new(false);
+/// The guide panes' array with the third guide's pane in it, made once (four pointers).
+static GUIDE_ARRAY: AtomicU64 = AtomicU64::new(0);
+/// The title's texts, made once: the pane's path at +0, "Saving…" in UTF-16 at +16, its text object at +48.
+static TITLE_BUF: AtomicU64 = AtomicU64::new(0);
+/// When "Saving…" went up for the Save under way, `None` before.
+static SAVING: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
 /// The prompt's text.
 /// (the System tab's prompt's text: one name for the one action, wherever it is offered)
 pub const NEW_SAVE: &str = crate::newsave::SAVE_AS_NEW;
@@ -227,7 +238,10 @@ fn set_name(req: u64, name: &str) -> bool {
 // guides are one: B, Back. While the list has room for a new save its guides are the pause menu's System tab's, in its
 // order: A Select, B Back, X Save as New (the overlay's own fill for each key and a label; the first's text the pause
 // overlay's own "Select" (its message Guide_Select in LayoutMsg/MenuOverlay_00, in the player's language), the third's
-// "Save as New"). The system overlay's messages have no Select: Back and ResetOption only.
+// "Save as New"). The system overlay's messages have no Select: Back and ResetOption only. The overlay shows and hides
+// its guides through an array of their panes that holds the layout's two, so the third (the copy, `THIRD_GUIDE`) is
+// put in a copy of it for each show (`show_guides`). A Save begun from the System tab's X prompt titles the confirm
+// "Save as New".
 
 /// `save.overlayGuides` (the overlay's guides for its kind; x0 the screen, its kind at +712): kept when it is the
 /// Save's (Preset 12), let go when made for another kind.
@@ -313,6 +327,114 @@ fn select_text(g: &mut GuestCtx<'_>, buf: u64) -> u64 {
     if found { msg } else { buf + 280 }
 }
 
+/// The pane named `name` among the panes of `pane`'s table (its layout's), 0 none.
+fn pane_beside(pane: u64, name: &str) -> u64 {
+    let Some(table) = mem::read_ptr(pane, l::PANE_TABLE) else { return 0 };
+    let (Some(res), Some(panes), Some(count)) = (
+        mem::read_ptr(table, l::TABLE_RES),
+        mem::read_ptr(table, l::TABLE_PANES),
+        mem::read::<u16>(table, l::TABLE_COUNT),
+    ) else {
+        return 0;
+    };
+    let Some(names) = mem::read_ptr(res, l::RES_PANE_NAMES) else { return 0 };
+    if panes == 0 || names == 0 || pane < panes || !(pane - panes).is_multiple_of(l::PANE_SIZE) {
+        return 0; // (not one of its table's panes: not a layout as read)
+    }
+    (0..u64::from(count).min(256))
+        .find(|&i| mem::read_ptr(names, 8 * i).and_then(|p| text(p, 32)).as_deref() == Some(name))
+        .map_or(0, |i| panes + l::PANE_SIZE * i)
+}
+
+/// `saves.overlayShow` (the overlay's first `n` guides shown, the others hidden), with the third guide's pane among
+/// the ones it shows and hides: the overlay's own array counts the layout's two, so for the call it is given one with
+/// the copy as its third, and its own back after. Without the copy (not made, not found), the overlay's own call.
+fn show_guides(g: &mut GuestCtx<'_>, screen: u64, n: u64) -> bool {
+    let count = mem::read::<u32>(screen, l::OVERLAY_GUIDES_N).unwrap_or(0);
+    let own = mem::read_ptr(screen, l::OVERLAY_GUIDES).unwrap_or(0);
+    let (first, second) = if count == 2 && own != 0 {
+        (mem::read_ptr(own, 0).unwrap_or(0), mem::read_ptr(own, 8).unwrap_or(0))
+    } else {
+        (0, 0)
+    };
+    let third = if first != 0 && second != 0 { pane_beside(first, l::GUIDE3_PANE) } else { 0 };
+    let arr = match GUIDE_ARRAY.load(Ordering::Acquire) {
+        0 if third != 0 => {
+            let Some(a) = host_sys::mem::sys_alloc(32, 16) else {
+                return call::at(g, Location::saves_overlayShow, &[screen, n]).is_ok();
+            };
+            match GUIDE_ARRAY.compare_exchange(0, a, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => a,
+                Err(other) => other,
+            }
+        }
+        a => a,
+    };
+    let swapped = third != 0
+        && arr != 0
+        && mem::write::<u64>(arr, 0, first)
+        && mem::write::<u64>(arr, 8, second)
+        && mem::write::<u64>(arr, 16, third)
+        && mem::write::<u64>(screen, l::OVERLAY_GUIDES, arr)
+        && mem::write::<u32>(screen, l::OVERLAY_GUIDES_N, 3);
+    if third == 0 {
+        log::once("save menu: the overlay's third guide pane (Pa_Guide_02) not found: two guides shown");
+    }
+    let shown = call::at(g, Location::saves_overlayShow, &[screen, n]).is_ok();
+    if swapped || mem::read_ptr(screen, l::OVERLAY_GUIDES) == Some(arr) {
+        // (the count first: a reader between the two sees the array with three, or its own with two)
+        let _ = mem::write::<u32>(screen, l::OVERLAY_GUIDES_N, count);
+        let _ = mem::write::<u64>(screen, l::OVERLAY_GUIDES, own);
+    }
+    shown
+}
+
+/// The title's texts in guest memory, made at their first use; 0 when the system region is full.
+fn title_buf() -> u64 {
+    let have = TITLE_BUF.load(Ordering::Acquire);
+    if have != 0 {
+        return have;
+    }
+    let Some(b) = host_sys::mem::sys_alloc(96, 16) else { return 0 };
+    let mut path = l::TITLE_PATH.as_bytes().to_vec();
+    path.push(0);
+    let saving: Vec<u8> = l::SAVING_TEXT.encode_utf16().flat_map(u16::to_le_bytes).chain([0, 0]).collect();
+    let ok = path.len() <= 16
+        && saving.len() <= 32
+        && mem::write_bytes(b, 0, &path)
+        && mem::write_bytes(b, 16, &saving)
+        && mem::write::<u64>(b, 48, b + 16)
+        && mem::write::<u64>(b, 56, 2 * l::SAVING_TEXT.encode_utf16().count() as u64)
+        && mem::write::<u64>(b, 64, u64::MAX);
+    if !ok {
+        return 0;
+    }
+    match TITLE_BUF.compare_exchange(0, b, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => b,
+        Err(other) => other,
+    }
+}
+
+/// The overlay's title set to the text object at `text` (`{data, bytes, -1}`), as the overlay sets its own.
+fn set_title(g: &mut GuestCtx<'_>, screen: u64, text: u64) -> bool {
+    let (buf, layout) = (title_buf(), mem::read_ptr(screen, l::OVERLAY_LAYOUT).unwrap_or(0));
+    buf != 0 && layout != 0 && call::at(g, Location::saves_layoutSetText, &[layout, buf, text, 1, 0]).is_ok()
+}
+
+/// The Save from the list is being written: the title "Saving…" and no guides (none answers now), as the confirm
+/// plays its Save animation.
+fn saving_shown(g: &mut GuestCtx<'_>) {
+    let screen = overlay_now();
+    let buf = title_buf();
+    if screen == 0 || buf == 0 {
+        return;
+    }
+    GUIDES_CHANGED.store(true, Ordering::Relaxed);
+    let hidden = show_guides(g, screen, 0);
+    let titled = set_title(g, screen, buf + 48);
+    log::say(format!("save menu: {} (guides hidden: {hidden}, title set: {titled})", l::SAVING_TEXT));
+}
+
 /// The guides: A Select, B Back and X Save as New, as the System tab's; or, back, the kind's own.
 fn guides(g: &mut GuestCtx<'_>, with_new: bool) {
     let screen = overlay_now();
@@ -321,13 +443,23 @@ fn guides(g: &mut GuestCtx<'_>, with_new: bool) {
     }
     if !with_new {
         let _ = call::at(g, Location::saves_overlayGuides, &[screen]);
+        // (the kind's own shows and hides its two; the third hidden with them: the shown ones are the first few)
+        let own = mem::read_ptr(screen, l::OVERLAY_GUIDES).unwrap_or(0);
+        let count = mem::read::<u32>(screen, l::OVERLAY_GUIDES_N).unwrap_or(0).min(8);
+        let shown = (0..u64::from(count))
+            .take_while(|&i| {
+                mem::read_ptr(own, 8 * i).and_then(|p| mem::read::<u32>(p, l::PANE_FLAGS)).is_some_and(|f| f & 1 != 0)
+            })
+            .count() as u64;
+        let _ = show_guides(g, screen, shown);
         return;
     }
     let buf = prompt_buf();
     if buf == 0 {
         return;
     }
-    let made = call::at(g, Location::saves_overlayShow, &[screen, 3]).is_ok()
+    GUIDES_CHANGED.store(true, Ordering::Relaxed);
+    let made = show_guides(g, screen, 3)
         && call::at(g, Location::saves_overlayGuide, &[screen, 0, l::KEY_A, l::LABEL_BACK]).is_ok()
         && call::at(g, Location::saves_overlayGuide, &[screen, 1, l::KEY_B, l::LABEL_BACK]).is_ok()
         && call::at(g, Location::saves_overlayGuide, &[screen, 2, l::KEY_X, l::LABEL_RESET]).is_ok();
@@ -354,6 +486,7 @@ pub fn on_list_begin(cx: &mut SiteCx<'_, '_>) -> i32 {
 
 fn begin(g: &mut GuestCtx<'_>) {
     set(State::Idle); // (a Save left before its close: begun again)
+    *SAVING.lock().unwrap_or_else(PoisonError::into_inner) = None;
     let new_file = crate::newsave::take_asked();
     slots::set_picked(-1); // (a pick a cancelled Save left goes)
     let node = g.x(0);
@@ -393,7 +526,11 @@ fn begin(g: &mut GuestCtx<'_>) {
         // (Save as New: the game's own confirm, into the lowest free slot)
         if new_slot >= 0 {
             slots::set_picked(new_slot);
-            log::say(format!("save as new: the confirm saves into slot {new_slot}"));
+            // (the title "Save as New" over the confirm; the overlay sets its kind's own again as it next opens)
+            let screen = overlay_now();
+            let buf = prompt_buf();
+            let titled = screen != 0 && buf != 0 && set_title(g, screen, buf + 128);
+            log::say(format!("save as new: the confirm saves into slot {new_slot} (titled: {titled})"));
         } else {
             log::say("save as new: every slot is held: the game's own Save".to_owned());
         }
@@ -615,7 +752,9 @@ fn anim_screen(node: u64) -> Option<String> {
 }
 
 /// `save.listAnimSkip` (the animation end wait's update, can return; x0 the node): a wait for the confirm's animation
-/// (Save, SaveEnd), which the list does not play, is done.
+/// (Save, SaveEnd), which the list does not play, is done. The confirm's Save animation (`[25]`'s wait, before the
+/// save) shows the save being written; for the list, the first wait puts "Saving…" up and is done, and the second
+/// (SaveEnd's, after the save) is held, its update not run, until it has been up [`l::SAVING_MS`].
 pub fn on_list_anim_skip(cx: &mut SiteCx<'_, '_>) -> i32 {
     if now() == State::Idle {
         return 0;
@@ -623,6 +762,15 @@ pub fn on_list_anim_skip(cx: &mut SiteCx<'_, '_>) -> i32 {
     let node = cx.guest().x(0);
     if anim_screen(node).as_deref() != Some(l::CONFIRM_NAME) || !in_save_module(node) {
         return 0;
+    }
+    let since = *SAVING.lock().unwrap_or_else(PoisonError::into_inner);
+    match since {
+        None => {
+            *SAVING.lock().unwrap_or_else(PoisonError::into_inner) = Some(std::time::Instant::now());
+            saving_shown(cx.guest());
+        }
+        Some(t) if t.elapsed() < std::time::Duration::from_millis(l::SAVING_MS) => return 1, // (held: still waiting)
+        Some(_) => {}
     }
     let v = mem::read::<u32>(node, l::NODE_FLAGS).unwrap_or(0);
     if !mem::write::<u32>(node, l::NODE_FLAGS, (v & 0x3fff_ffff) | 0x8000_0000) {
@@ -640,8 +788,10 @@ pub fn on_list_close(cx: &mut SiteCx<'_, '_>) -> i32 {
             let _ = mem::write::<u32>(g.x(0), l::NODE_HASH, l::H_LIST);
             set(State::Idle);
             slots::set_picked(-1);
-            if NEW_SLOT.swap(-1, Ordering::Relaxed) >= 0 {
-                guides(g, false); // (the overlay's own guide again, B Back)
+            *SAVING.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            let had_new = NEW_SLOT.swap(-1, Ordering::Relaxed) >= 0;
+            if GUIDES_CHANGED.swap(false, Ordering::Relaxed) || had_new {
+                guides(g, false); // (the overlay's own guide again, B Back, and the third hidden)
             }
         }
     }
@@ -699,6 +849,33 @@ mod caption {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_third_guide_pane_is_found_beside_the_overlays_own_by_its_name() {
+        const TABLE: u64 = 0x8460_2000;
+        const RES: u64 = 0x8460_3000;
+        const NAMES: u64 = 0x8460_4000;
+        const TEXT: u64 = 0x8460_5000;
+        const PANES: u64 = 0x8461_0000;
+        host_sys::fake::reset();
+        host_sys::fake::map(0x8460_0000, 0x2_0000);
+        let names = ["RootPane", "N_Footer_00", "Pa_Guide_00", "Pa_Guide_01", "Pa_Guide_02"];
+        assert!(mem::write::<u64>(TABLE, l::TABLE_PANES, PANES) && mem::write::<u16>(TABLE, l::TABLE_COUNT, 5));
+        assert!(mem::write::<u64>(TABLE, l::TABLE_RES, RES) && mem::write::<u64>(RES, l::RES_PANE_NAMES, NAMES));
+        for (i, n) in names.iter().enumerate() {
+            let i = i as u64;
+            let mut b = n.as_bytes().to_vec();
+            b.push(0);
+            assert!(mem::write_bytes(TEXT + 64 * i, 0, &b) && mem::write::<u64>(NAMES, 8 * i, TEXT + 64 * i));
+            assert!(mem::write::<u64>(PANES + l::PANE_SIZE * i, l::PANE_TABLE, TABLE));
+        }
+        let first = PANES + l::PANE_SIZE * 2;
+        assert_eq!(pane_beside(first, l::GUIDE3_PANE), PANES + l::PANE_SIZE * 4);
+        assert_eq!(pane_beside(first, "Pa_Guide_03"), 0, "none of that name");
+        assert_eq!(pane_beside(first + 8, l::GUIDE3_PANE), 0, "not a pane's start");
+        assert!(mem::write::<u16>(TABLE, l::TABLE_COUNT, 4));
+        assert_eq!(pane_beside(first, l::GUIDE3_PANE), 0, "past the table's count");
+    }
 
     fn r(slot: i32, usable: bool, autosave: u8) -> ListRec {
         ListRec { slot, usable, autosave }

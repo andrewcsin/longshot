@@ -169,6 +169,21 @@ pub const GUIDE3_TEXT_PATH: &str = "Pa_Guide_02/T_Guide_00";
 pub const SELECT_MESSAGE: &str = "Guide_Select";
 /// Its English, when the message is not found.
 pub const SELECT_TEXT: &str = "Select";
+/// The guide panes the overlay shows and hides (`saves.overlayShow`, `f_83424a20`: the first n shown, the rest hidden):
+/// their count (u32, 2 in SystemOverlay_00: the copy is not among them) ...
+pub const OVERLAY_GUIDES_N: u64 = 696;
+/// ... and their array (a pane's pointer each).
+pub const OVERLAY_GUIDES: u64 = 704;
+/// A pane's flags: bit 0 shown (`f_8022aea0`, the show's own).
+pub const PANE_FLAGS: u64 = 0xa8;
+/// The third guide's pane, the copy.
+pub const GUIDE3_PANE: &str = "Pa_Guide_02";
+/// The overlay's title's text pane (`f_83424980` fills it from the kind's message as the overlay opens).
+pub const TITLE_PATH: &str = "T_Title_00";
+/// The title while a save from the list is written (the confirm's own Save animation is not the list's).
+pub const SAVING_TEXT: &str = "Saving…";
+/// The least time it stays up, in milliseconds: about the confirm's Save animation.
+pub const SAVING_MS: u64 = 1000;
 
 // ---- the list's background (SystemLoadList_00's P_ListBg_00), its pane table
 

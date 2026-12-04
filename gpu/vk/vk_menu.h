@@ -152,6 +152,7 @@ void menu_note_frame(bool game_frame, int shown = 1);   // (the frame rates the 
 void menu_note_present_sizes(uint32_t picture_w, uint32_t picture_h, uint32_t window_w, uint32_t window_h);
 /// Over the window's image `index` (TRANSFER_DST_OPTIMAL before and after), w x h: the start-up screen, the menu and the FPS
 /// counter, drawn on the painter (vk_paint.h, vk_ui_theme.h). Nothing recorded while none of them shows
+void menu_test_overlay(int64_t out[4]);   // TEST latediag10
 void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, int colour_vision);
 void menu_rumble_tick();   // (once a present: the Rumble strength row's own rumble)
 /// (headless shots, RX_VK_SHOT_MENU) What menu_record draws over the window, the same way (draw_overlays): the mods' UI

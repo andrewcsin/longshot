@@ -1654,6 +1654,11 @@ void draw_overlays(ui::Ctx& c, bool ui, bool open) {
     if (ui) ui_draw(c.d);   // ((longshot) UI: over the game and the start-up screen, under the menu)
     if (open) draw_menu(c);
 }
+static std::atomic<int64_t> test_overlay_ns[3], test_overlay_n;   // TEST latediag10: built, waited for the recorder, recorded
+void menu_test_overlay(int64_t out[4]) {
+    for (int k = 0; k < 3; k++) out[k] = test_overlay_ns[k].exchange(0);
+    out[3] = test_overlay_n.exchange(0);
+}
 void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, int colour_vision) {
     const bool start = startup_on.load(std::memory_order_acquire);
     const bool open = open_now.load(std::memory_order_relaxed);
@@ -1664,9 +1669,16 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, in
     }
     if (!ui::begin(w, h)) return;
     ui::Ctx c = ui_ctx(w, h);
+    const auto test_t0 = std::chrono::steady_clock::now();   // TEST latediag10
     draw_overlays(c, ui, open);
+    const auto test_t1 = std::chrono::steady_clock::now();
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (the painter records into cmd directly: what this thread recorded through vk_work.h reaches cmd first)
+    const auto test_t2 = std::chrono::steady_clock::now();
     ui::record(cmd, index, w, h, colour_vision);
+    const auto test_t3 = std::chrono::steady_clock::now();
+    const auto test_ns = [](auto a, auto b) { return (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(b - a).count(); };
+    test_overlay_ns[0] += test_ns(test_t0, test_t1), test_overlay_ns[1] += test_ns(test_t1, test_t2), test_overlay_ns[2] += test_ns(test_t2, test_t3);
+    test_overlay_n++;
 }
 
 void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h, int colour_vision) {

@@ -16,6 +16,7 @@
 namespace mkwvk {
 
 bool gprof_on();
+void gprof_test_set(bool on);   // TEST latediag8
 /// A recording begins in slot (its earlier work is done: its timings are collected first); the upload command buffer is the
 /// recording's other one (submitted ahead of cmd, only when it has work)
 void gprof_begin_recording(int slot, VkCommandBuffer cmd, VkCommandBuffer upload);

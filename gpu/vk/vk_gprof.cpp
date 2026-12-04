@@ -1,4 +1,5 @@
 // GPU profile (vk_gprof.h): a query pool of timestamps per recording slot and command buffer (the recording's, and its upload one).
+#include <atomic>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -61,12 +62,13 @@ uint32_t stamp(Stream& st, VkCommandBuffer cmd) {
 
 } // namespace
 
+static std::atomic<int> test_live{0};   // TEST latediag8: the automatic states' pass timer
 bool gprof_on() {
     static const bool on = [] {
         const char* a = getenv("RX_VK_PASS_TIMING");   // (its second name, RX_VK_GPU_PROFILE, is gone: switches.def)
         return a && atoi(a) != 0;
     }();
-    return on;
+    return on || test_live.load(std::memory_order_relaxed) != 0;
 }
 static int level() {
     static const int v = [] {
@@ -88,7 +90,11 @@ GprofGlue::~GprofGlue() {
 }
 
 void gprof_begin_recording(int slot, VkCommandBuffer cmd, VkCommandBuffer upload) {
-    if (!gprof_on() || slot < 0 || slot >= kSlots) return;
+    if (!gprof_on()) {   // TEST latediag8: switched off while running: no recording is the timed one
+        cur = -1;
+        return;
+    }
+    if (slot < 0 || slot >= kSlots) return;
     if (!pool) {
         VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
@@ -202,10 +208,13 @@ void gprof_collect(int slot) {
     }
 }
 
+static bool test_force;   // TEST latediag8: a report of what there is, when the timer is switched off
 void gprof_report(int frames) {
     if (!pool) return;
+    if (!gprof_on() && !test_force) return;   // (off: nothing is timed, no frames counted)
     acc_frames += frames;
-    if (acc_frames < 600) return;
+    if (acc_frames < 600 && !test_force) return;
+    if (acc_frames <= 0 || (!recs[0] && !recs[1])) { acc_frames = 0; return; }
     const double f = acc_frames, mb = 1048576.0;
     logf("vk: GPU pass timing, %d presents, per frame (each timestamp waits for the GPU to finish what came before it: spans add up to "
          "more than an unprofiled frame; read the shares):", acc_frames);
@@ -265,6 +274,22 @@ void gprof_report(int frames) {
     active_ns[0] = active_ns[1] = sum_ns[0] = sum_ns[1] = 0;
     recs[0] = recs[1] = dropped = 0;
     acc_frames = 0;
+}
+/// TEST latediag8 (the thread that begins recordings and reports): on, counting from now; off, what was timed reported
+void gprof_test_set(bool on) {
+    if (on == (test_live.load() != 0)) return;
+    if (on) {
+        for (auto& t : totals) t.clear();
+        active_ns[0] = active_ns[1] = sum_ns[0] = sum_ns[1] = 0;
+        recs[0] = recs[1] = dropped = 0;
+        acc_frames = 0;
+        test_live.store(1);
+        return;
+    }
+    test_force = true;
+    gprof_report(0);
+    test_force = false;
+    test_live.store(0);
 }
 
 } // namespace mkwvk

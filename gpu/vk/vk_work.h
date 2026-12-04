@@ -44,7 +44,7 @@ struct GprofGlue {
 #include <chrono>
 #include <cstdint>
 namespace mkwvk::test_wait {
-enum { kRoles = 3, kPurposes = 8 };   // (roles: 0 another thread, 1 the render thread, 2 the frame limiter's thread)
+enum { kRoles = 4, kPurposes = 8 };   // (roles: 0 another thread, 1 the render thread, 2 the frame limiter's thread, 3 the presenter thread: TEST latediag9)
 struct Site {
     const char* file;
     int line, timeline;
@@ -76,6 +76,9 @@ struct Purpose {
 // TEST latediag3_apply.py: a frame with the gameplay upscale (set where it is drawn, taken at the present); the frame trace's
 // main columns summed for the window; the time in ending the part before the upscale
 inline std::atomic<int> upscale_seen{0};
+inline std::atomic<int64_t> fo_idle[2], fo_up, copy_ns, copy_n, reads_n, reads_taken, reads_wait_ns;   // TEST latediag8
+inline std::atomic<int64_t> present_ns[8];   // TEST latediag9: present_image's steps
+inline std::atomic<int> reader_live{0};   // (the automatic states' reader fix)
 inline std::atomic<int> row_override{-1};   // TEST latediag4: the automatic states' Skip Upscaler Wait (-1: the menu's row)
 inline std::atomic<int64_t> split_ns{0};
 enum { kFrameCols = 23 };

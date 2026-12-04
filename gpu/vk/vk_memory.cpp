@@ -1831,7 +1831,7 @@ inline SubmittedPage& submitted_page_for(uint64_t page) {   // (a page and its n
     return submitted_pages[(page + (page >> 5) * 13) & (kSubmittedPages - 1)];
 }
 
-void late_fix_cpu_read(uint32_t page, VkBuffer buffer, uint8_t* slot);   // (pools_mu held: the late pages' fix, below)
+void late_fix_cpu_read(uint32_t page, VkBuffer buffer, uint8_t* slot, uint32_t off, uint32_t len);   // (pools_mu held: the late pages' fix, below)
 // TEST latebypart_apply.py (RX_VK_TEST_LATE_BY_PART=1)
 uint64_t test_parts_done();
 std::atomic<int64_t> st_lbp_capture{0}, st_lbp_replay{0}, st_lbp_build{0};
@@ -1902,9 +1902,10 @@ int64_t submitted_read_locked(uint64_t guest, void* dst, uint64_t n) {
         if (!e.gen || e.gen != page_gen(page)) continue;
         auto b = cap_bufs.find(e.gen);
         if (b == cap_bufs.end() || !b->second.map) continue;
-        late_fix_cpu_read((uint32_t)page, b->second.buffer, (uint8_t*)b->second.map + (uint64_t)e.slot * 4096);
-        if (late_defer_any()) late_defer_cpu_read((uint32_t)page, e.gen, e.slot, b->second.alloc, (uint8_t*)b->second.map);
         const uint64_t a = std::max(page << kPageShift, guest), z = std::min((page + 1) << kPageShift, guest + n);
+        late_fix_cpu_read((uint32_t)page, b->second.buffer, (uint8_t*)b->second.map + (uint64_t)e.slot * 4096,
+                          (uint32_t)(a - (page << kPageShift)), (uint32_t)(z - a));   // TEST latediag6: the bytes read
+        if (late_defer_any()) late_defer_cpu_read((uint32_t)page, e.gen, e.slot, b->second.alloc, (uint8_t*)b->second.map);
         std::memcpy((uint8_t*)dst + (a - guest), (const uint8_t*)b->second.map + (uint64_t)e.slot * 4096 + (a - (page << kPageShift)), z - a);
         from++;
     }
@@ -1949,7 +1950,17 @@ bool memory_read_as_submitted(uint64_t gpu, void* dst, uint64_t n) {
     if (r != 2) return r != 0;
     int64_t from = 0;
     {
+        // TEST latediag8: how often the lock is taken, and how long taking it lasts (one read in 8 timed, counted 8 times)
+        static thread_local unsigned test_nth;
+        const bool test_timed = (++test_nth & 7) == 0;
+        const auto test_t0 = test_timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         std::lock_guard lk(pools_mu);
+        test_wait::reads_n.fetch_add(1, std::memory_order_relaxed);
+        if (test_timed) {
+            const int64_t ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - test_t0).count();
+            test_wait::reads_wait_ns.fetch_add(ns * 8, std::memory_order_relaxed);
+            if (ns > 20000) test_wait::reads_taken.fetch_add(8, std::memory_order_relaxed);   // (over 20 us: the lock was held)
+        }
         from = mapped_submitted_read_locked(gpu, guest, dst, n);
     }
     if (!from && live) std::memcpy(dst, live, n);
@@ -3048,14 +3059,20 @@ VkBuffer snap_buf = VK_NULL_HANDLE;
 VmaAllocation snap_alloc = nullptr;
 VkDeviceAddress snap_address = 0;
 uint32_t snap_used = 0;
+uint8_t* test_snap_map = nullptr;   // TEST latediag7
+int test_read_stamps_mode();
 void snap_pages_reclaim();
 bool snap_page_make(uint32_t pg) {
     if (snap_pages.count(pg)) return false;
     if (snap_used >= kSnapSlots && snap_free.empty()) snap_pages_reclaim();
     if (snap_used >= kSnapSlots && snap_free.empty()) return false;
     if (!snap_buf) {
-        if (!create_device_buffer((uint64_t)kSnapSlots * 4096, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                                                                VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, snap_buf, snap_alloc)) {
+        constexpr VkBufferUsageFlags test_usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+        void* test_map = nullptr;   // TEST latediag7
+        const bool test_made = test_read_stamps_mode() ? create_buffer_cached((uint64_t)kSnapSlots * 4096, test_usage, snap_buf, snap_alloc, &test_map, false)
+                                                       : create_device_buffer((uint64_t)kSnapSlots * 4096, test_usage, snap_buf, snap_alloc);
+        test_snap_map = (uint8_t*)test_map;
+        if (!test_made) {
             snap_buf = VK_NULL_HANDLE, snap_alloc = nullptr;
             return false;
         }
@@ -3169,7 +3186,18 @@ struct StampBlock {
     VkBuffer shadow = VK_NULL_HANDLE;   // (the shadow they are for: the fixes read the words there)
     uint64_t since = 0;                 // (the first recording whose write-backs stamp it; 0 until filled)
     uint64_t need = 0, made = 0;        // TEST lrufix: the recording a fix last needed it in, and the one it was made in
+    uint32_t* map = nullptr;            // TEST latediag6: the stamps on the CPU (RX_VK_TEST_READ_STAMPS)
 };
+int64_t st_rs_spared, st_rs_stamped, st_rs_whole, st_rs_nopart, st_rs_thispart, st_rs_partwait, st_rs_partfail, st_rs_noblock, st_rs_unrec;   // TEST latediag6
+int64_t st_rs_checked, st_rs_bad, st_rs_copied, st_rs_done;
+int64_t st_rs_snap, st_rs_snap_newer, st_rs_snap_gone, st_rs_snap_changed, st_rs_long;   // TEST latediag7
+int test_read_stamps_mode() {   // TEST latediag6
+    static const int mode = [] { const char* e = getenv("RX_VK_TEST_READ_STAMPS"); const int v = e ? atoi(e) : 3;   // TEST latediag8: unset = by the states
+        if (v) logf("vk: TEST RX_VK_TEST_READ_STAMPS=%d: the stamps' blocks in host memory; a read on the CPU of a page under repair "
+                    "%s", v, v == 1 ? "does not wait when no word it reads is stamped for the repair" : v == 2 ? "waits as before, the rule's verdict checked against the bytes" : "as the automatic states say");
+        return v; }();
+    return mode;
+}
 std::unordered_map<uint64_t, StampBlock> stamp_blocks;   // (guest >> kStampShift; pools_mu)
 std::unordered_map<uint64_t, int> stamp_pools;           // (a pool's lo -> its blocks)
 std::vector<uint64_t> stamp_unfilled;                    // (made: filled first in the next recording)
@@ -3229,9 +3257,12 @@ void stamp_block_make(Pool& p, uint64_t guest) {
     if (!p.shadow || stamp_blocks.count(key)) return;
     if (stamp_bytes + kStampBlock > kStampMax && !(test_stamp_lru_on() && stamp_evict_one())) return;
     StampBlock b;
-    if (!create_device_buffer(kStampBlock, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                                               VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, b.buf, b.alloc))
+    constexpr VkBufferUsageFlags test_usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+    void* test_map = nullptr;   // TEST latediag6
+    if (test_read_stamps_mode() ? !create_buffer_cached(kStampBlock, test_usage, b.buf, b.alloc, &test_map, false)
+                                : !create_device_buffer(kStampBlock, test_usage, b.buf, b.alloc))
         return;
+    b.map = (uint32_t*)test_map;
     VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
     da.buffer = b.buf;
     b.address = vkGetBufferDeviceAddress(dev.device, &da);
@@ -3283,6 +3314,8 @@ struct LatePage {   // (a page with fixes: until they are done, a read of it on 
     VmaAllocation fix_alloc = nullptr;                      // (fix_map's table)
     uint64_t fix_part = 0, fix_end = 0;                     // (fix_part: the recording part it was recorded in; fix_end: the table's bytes up to its last fix)
     bool t_split = false;                                   // TEST latequeue: its capture was queued at the split
+    uint64_t rs_wval = 0;                                   // TEST latediag7: its newest write-back's value then
+    uint64_t rs_wpart = 0, rs_dst = 0;                      // TEST latediag6: the part of its newest write-back when its fix was recorded; its page's address in the capture's buffer
     uint64_t t_after = 0, t_wpart = 0, t_wval = 0;          // TEST latediag: the fix's 'after', the page's newest write-back at the build
 };
 std::unordered_map<uint32_t, LatePage> late_pages;
@@ -3507,6 +3540,7 @@ bool late_fix_build(Capture& c) {
             lp.buffer = c.buffer, lp.alloc = c.alloc, lp.slot = (uint8_t*)c.map + (uint64_t)i * 4096, lp.nbytes = c.nbytes;
             lp.late_value = c.late_value, lp.first = first, lp.n = late_fixes.size() - first;
             lp.pool = p->lo, lp.shadow = p->shadow, lp.stamp_key = stamp_key, lp.stamp_buf = stamp_buf;
+            lp.rs_dst = dst;   // TEST latediag6
             lp.t_after = Dp, lp.t_wpart = wb_parts.get(pg), lp.t_wval = wb_pages.get(pg);   // TEST latediag
             lp.t_split = c.test_split_seen;   // TEST latequeue
             pages.push_back({(uint32_t)pg, lp});
@@ -3567,6 +3601,16 @@ void late_fix_kept(bool kept, uint64_t value) {
 constexpr uint64_t kPartWaitGuard = 5000000000ull;   // (ns)
 // ---- TEST latediag2_apply.py: the late pages in a window of 600 presents, and the rule's next state ----
 void memory_test_window(bool flip) {
+    if (test_read_stamps_mode())   // TEST latediag6
+        logf("vk: TEST read stamps (so far, mode %d): reads of a page under repair with no word stamped for it %lld (no wait); not so: "
+             "a word stamped %lld, a snapshot's range %lld, repair not recorded %lld, no part noted %lld, its part this one %lld, its part "
+             "not done after a wait %lld, stamps gone %lld; repair done already %lld; the newest write-back's part waited for %lld; the "
+             "check: %lld compared after the repair, %lld DIFFERENT, %lld copied again instead; TEST latediag7 snapshots: %lld reads built "
+             "from a snapshot (no wait; %lld of them changed bytes), not so: a write-back recorded since %lld, snapshot gone %lld; longer than 256 bytes %lld", test_read_stamps_mode(),
+             (long long)st_rs_spared, (long long)st_rs_stamped, (long long)st_rs_whole, (long long)st_rs_unrec, (long long)st_rs_nopart,
+             (long long)st_rs_thispart, (long long)st_rs_partfail, (long long)st_rs_noblock, (long long)st_rs_done, (long long)st_rs_partwait,
+             (long long)st_rs_checked, (long long)st_rs_bad, (long long)st_rs_copied, (long long)st_rs_snap, (long long)st_rs_snap_changed,
+             (long long)st_rs_snap_newer, (long long)st_rs_snap_gone, (long long)st_rs_long);
     if (!test_diag_on()) return;
     static int64_t l_capture, l_replay, l_build, l_late_ns, l_capped;
     const int64_t cap = st_lbp_capture.load(), rep = st_lbp_replay.load(), bld = st_lbp_build.load(), lw = st_late_wait_ns.load();
@@ -3801,7 +3845,53 @@ void test_read_report() {   // (pools_mu held: with the late fix's own line)
     line[at] = 0;
     logf("vk: TEST latediag stamps: %zu blocks in %zu pools:%s", stamp_blocks.size(), pv.size(), line);
 }
-void late_fix_cpu_read(uint32_t page, VkBuffer buffer, uint8_t* slot) {
+// TEST latediag6: the rule (the top of latediag6_apply.py)
+bool late_read_spared(LatePage& lp, uint32_t page, uint32_t off, uint32_t len, const uint8_t* slot, uint8_t* out) {   // (out: len bytes, as the repair leaves them)
+    bool test_snapped = false;   // TEST latediag7
+    if (!lp.fix_value || lp.fix_value == UINT64_MAX || !lp.fix_map) { st_rs_unrec++; return false; }
+    if (!lp.rs_wpart) { st_rs_nopart++; return false; }
+    if (lp.rs_wpart == rec_part()) { st_rs_thispart++; return false; }   // (not submitted: nothing to wait for)
+    static thread_local std::vector<std::pair<uint64_t, uint64_t>> parts;
+    uint64_t reached = 0;
+    test_parts_snapshot(parts, &reached);
+    if (!test_part_done(parts, reached, lp.rs_wpart)) {
+        if (vk_part_or_next_wait(lp.rs_wpart, kPartWaitGuard) != 1) { st_rs_partfail++; return false; }
+        st_rs_partwait++;
+    }
+    const uint64_t a = (uint64_t)page << kPageShift;
+    const uint32_t* stamps = nullptr;
+    for (size_t k = 0; k < lp.n; k++) {
+        const LateFix f = lp.fix_map[k];
+        if (!f.count || f.dst < lp.rs_dst) continue;
+        const uint64_t f0 = f.dst - lp.rs_dst, f1 = f0 + (uint64_t)f.count * 4;   // (its bytes of the page)
+        const uint64_t lo = std::max<uint64_t>(off, f0), hi = std::min<uint64_t>((uint64_t)off + len, f1);
+        if (lo >= hi) continue;
+        if (!f.stamps) {   // TEST latediag7: from a snapshot, every word of its range
+            const auto sp = snap_pages.find(page);
+            const uint64_t at = f.src - snap_address;   // (its place in the snapshots' buffer)
+            if (!test_snap_map || sp == snap_pages.end() || f.src < snap_address || at / 4096 != sp->second.slot || at % 4096 != f0) { st_rs_snap_gone++; return false; }
+            {
+                std::lock_guard wl(wb_pages_mu);
+                if (wb_pages.get(page) != lp.rs_wval || wb_parts.get(page) != lp.rs_wpart) { st_rs_snap_newer++; return false; }
+            }
+            if (!test_snapped) invalidate_mapped(snap_alloc, (uint64_t)kSnapSlots * 4096), test_snapped = true;
+            std::memcpy(out + (lo - off), test_snap_map + at + (lo - f0), hi - lo);
+            continue;
+        }
+        if (!stamps) {
+            const auto sb = stamp_blocks.find(lp.stamp_key);
+            if (sb == stamp_blocks.end() || sb->second.buf != lp.stamp_buf || !sb->second.map || sb->second.made >= lp.fix_value) { st_rs_noblock++; return false; }   // (TEST latediag8: made since: another block)
+            invalidate_mapped(sb->second.alloc, kStampBlock);
+            stamps = sb->second.map + (a & kStampMask) / 4;
+        }
+        for (uint64_t w = lo / 4; w < (hi + 3) / 4; w++)
+            if ((int32_t)(stamps[w - f0 / 4] - f.after) > 0) { st_rs_stamped++; return false; }
+    }
+    if (test_snapped) { st_rs_snap++; if (std::memcmp(out, slot + off, len) != 0) st_rs_snap_changed++; }
+    else st_rs_spared++;
+    return true;
+}
+void late_fix_cpu_read(uint32_t page, VkBuffer buffer, uint8_t* slot, uint32_t off, uint32_t len) {
     if (late_pages.empty()) return;
     const auto it = late_pages.find(page);
     if (it == late_pages.end() || it->second.buffer != buffer || it->second.slot != slot) return;
@@ -3813,6 +3903,22 @@ void late_fix_cpu_read(uint32_t page, VkBuffer buffer, uint8_t* slot) {
     test_now.on = false;
     if (test_diag_on()) test_read_pre(test_now, lp, page, slot, fixed);
     if (fixed) st_lfx.rd_fixed++;
+    const int test_rs_mode = test_read_stamps_mode();   // TEST latediag6
+    const int test_rs = test_rs_mode == 3 ? test_wait::reader_live.load(std::memory_order_relaxed) : test_rs_mode;   // TEST latediag8
+    bool test_rs_spared = false;
+    uint8_t test_rs_before[256];
+    if (test_rs && fixed) st_rs_done++;
+    if (test_rs && !fixed) {
+        if (len > sizeof test_rs_before) st_rs_long++;   // TEST latediag7
+        else {
+            std::memcpy(test_rs_before, slot + off, len);
+            test_rs_spared = late_read_spared(lp, page, off, len, slot, test_rs_before);
+        }
+        if (test_rs_spared && test_rs == 1) {   // (the page stays under repair for its other bytes)
+            if (std::memcmp(test_rs_before, slot + off, len) != 0) std::memcpy(slot + off, test_rs_before, len), flush_mapped(lp.alloc, lp.nbytes);
+            return;
+        }
+    }
     // TEST readpart_apply.py RX_VK_TEST_FIX_READ_PART: an earlier recording's fix waited for by its part
     static const bool test_read_part = [] { const char* e = getenv("RX_VK_TEST_FIX_READ_PART"); const bool v = e && *e && *e != '0';
         if (v) logf("vk: TEST RX_VK_TEST_FIX_READ_PART: a read waits for the fix's part, not its whole recording");
@@ -3847,6 +3953,13 @@ void late_fix_cpu_read(uint32_t page, VkBuffer buffer, uint8_t* slot) {
         vk_timeline_wait(lp.late_value);
         guarded_copy(slot, (uint8_t*)host->guest_base() + ((uint64_t)page << kPageShift), 4096);
         flush_mapped(lp.alloc, lp.nbytes);
+    }
+    if (test_rs == 2 && test_rs_spared && len <= sizeof test_rs_before) {   // TEST latediag6: the check
+        if (!fixed) st_rs_copied++;   // (its fix dropped and the page copied again from guest memory: not the repair's result)
+        else if (st_rs_checked++, std::memcmp(test_rs_before, slot + off, len) != 0) {
+            if (st_rs_bad++ < 16)
+                logf("vk: TEST read stamps: MISMATCH page %#x bytes %u+%u: the rule said no word stamped, the repair changed them", page, off, len);
+        }
     }
     test_read_post(test_now, page, slot);   // TEST latediag
     st_lf_cpu_reads++;
@@ -3967,6 +4080,11 @@ void late_fix_emit() {
                     lp.fix_value = mem_rec_value, lp.fix_map = (LateFix*)t->map + lp.first;
                     if (lp.fix_value) late_pages_min_fix = std::min(late_pages_min_fix, lp.fix_value);
                     lp.fix_alloc = t->alloc, lp.fix_part = rec_part(), lp.fix_end = (lp.first + lp.n) * sizeof(LateFix);
+                    if (test_read_stamps_mode()) {   // TEST latediag6: every write-back of the page recorded so far is in a part up to this one
+                        std::lock_guard wl(wb_pages_mu);
+                        lp.rs_wpart = wb_pages.get(pg) ? wb_parts.get(pg) : 0;
+                        lp.rs_wval = wb_pages.get(pg);   // TEST latediag7
+                    }
                     if (!snap_pages.empty())   // (its snapshot's slot read by this recording: not given back before it is done)
                         if (const auto sp = snap_pages.find(pg); sp != snap_pages.end()) sp->second.used = std::max(sp->second.used, mem_rec_value);
                     for (auto& [g, cb] : cap_bufs)   // (its buffer kept until this recording is done: it writes there)

@@ -5781,17 +5781,24 @@ void test_window_report() {
     static int64_t test_window_with;   // TEST latediag4: the window's presents with the gameplay upscale
     static int test_state = -1, test_state_age = 0;   // (-1: not begun)
     static const bool test_auto = !getenv("RX_VK_TEST_AUTO") || atoi(getenv("RX_VK_TEST_AUTO"));
-    static const char* const test_states[4] = {"1 of 4: Skip Upscaler Wait off, late rule off", "2 of 4: Skip Upscaler Wait off, late rule ON",   // TEST latediag5
-                                               "3 of 4: Skip Upscaler Wait ON, late rule ON", "4 of 4: Skip Upscaler Wait ON, late rule off"};
-    const auto test_apply = [] (int s) { test_wait::row_override.store(s >= 2), memory_test_rule_set(s == 1 || s == 2); };   // TEST latediag5
+    static int64_t test_window_draws;   // TEST latediag8: the window's draws a frame (300 or more: play)
+    static const char* const test_states[4] = {"1 of 4: main (Skip Upscaler Wait off)", "2 of 4: Skip Upscaler Wait ON + late rule",
+                                               "3 of 4: Skip Upscaler Wait ON + late rule + reader fix",
+                                               "4 of 4: as 3 with the GPU pass timer (its FPS does not count)"};
+    const auto test_apply = [] (int s) {
+        test_wait::row_override.store(s >= 1), memory_test_rule_set(s >= 1);
+        test_wait::reader_live.store(s >= 2 ? 1 : 0);
+        gprof_test_set(s == 3);
+    };
     if (test_auto && test_state < 0) test_state = 0, test_apply(0), logf("vk: TEST state %s (automatic: two windows of play each)", test_states[0]);
     static auto t_last = std::chrono::steady_clock::now();
     static bool told;
     if (!told) {
         told = true;
         logf("vk: TEST DIAGNOSTIC BUILD (late pages, Skip Upscaler Wait): not for play reports of bugs. Every 600 presents: 'TEST window' "
-             "lines. It goes through four states on its own, two windows of play each: Skip Upscaler Wait on and off (inside the renderer; "
-             "the menu's row is not followed), the late rule on and off. RX_VK_TEST_AUTO=0: no states (the menu's row, the rule on); "
+             "lines. It goes through four states on its own, two windows of play each: main (Skip Upscaler Wait off), the row with the late "
+             "rule, the same with the reader fix, and that with the GPU pass timer (the row is set inside the renderer: the menu's is not "
+             "followed). RX_VK_TEST_AUTO=0: no states (the menu's row, the rule on; RX_VK_TEST_READ_STAMPS=1 for the reader fix); "
              "RX_VK_TEST_LATE_BY_PART=0 or 1 pins the rule; RX_VK_TEST_LATE_DIAG=0 turns the counting off, RX_VK_FRAME_TRACE=0 the frame trace");
     }
     {   // TEST latediag3 (A): a frame without an upscale after 600 or more with one: the rule switches there (a menu, a load)
@@ -5803,7 +5810,12 @@ void test_window_report() {
             with_upscale = 0;
         }
         if ((presents + 1) % 600 == 0) {
-            logf("vk: TEST window presents: %lld with the gameplay upscale, %lld without (menus, loads, movies)", (long long)st_with, (long long)st_without);
+            int64_t test_d = 0, test_sk = 0, test_di = 0, test_pl = 0;   // TEST latediag8
+            static int64_t test_d_last;
+            draw_stats(&test_d, &test_sk, &test_di, &test_pl);
+            test_window_draws = (test_d - test_d_last) / 600, test_d_last = test_d;
+            logf("vk: TEST window presents: %lld draws a frame (300 or more: play); %lld presents after a temporal upscaler's dispatch, %lld without",
+                 (long long)test_window_draws, (long long)st_with, (long long)st_without);
             test_window_with = st_with;   // TEST latediag4
             st_with = st_without = 0;
         }
@@ -5829,7 +5841,7 @@ void test_window_report() {
         line[at] = 0;
         if (at) logf("vk: TEST window: the in-place fallbacks by the read noted last:%s", line);
     }
-    static const char* const roles[3] = {"another thread", "the render thread", "the limiter's thread"};
+    static const char* const roles[4] = {"another thread", "the render thread", "the limiter's thread", "the presenter thread"};   // TEST latediag9
     static const char* const purposes[8] = {"-", "the limiter, by its part", "the game's own fence wait", "a read of a page under repair",
                                            "a capture's late pages", "a repair not recorded", "the present", "the game's read of a GPU result"};
     struct Row { const char* file; int line, timeline, role, purpose; int64_t ns, n; };
@@ -5879,9 +5891,35 @@ void test_window_report() {
     }
     test_rb_report();
     memory_test_window(false);
+    {   // TEST latediag8
+        const int64_t copies = test_wait::copy_n.exchange(0);
+        logf("vk: TEST window GPU: between recordings idle %.2f ms a frame before a frame's first recording with a draw (the window's copy "
+             "runs in it) and %.2f after it, %.2f in upload command buffers; the window's copy itself %.2f ms a frame (%lld timed)",
+             test_wait::fo_idle[0].exchange(0) / 600e6, test_wait::fo_idle[1].exchange(0) / 600e6, test_wait::fo_up.exchange(0) / 600e6,
+             test_wait::copy_ns.exchange(0) / 600e6, (long long)copies);
+        {   // TEST latediag9
+            double s[8], all = 0;
+            for (int k = 0; k < 8; k++) s[k] = test_wait::present_ns[k].exchange(0) / 600e6, all += s[k];
+            logf("vk: TEST window present: the render thread in present_image %.3f ms a frame: taking in the presenter's last present "
+                 "%.3f, this slot's last copy's fence %.3f, the next image and up to the copy %.3f, recording the copy and the menu %.3f, "
+                 "taking the present's lock %.3f, sending the frame's command buffers still held %.3f, the copy's submit %.3f, the rest "
+                 "(the hand-over to the presenter, or the present itself) %.3f", all, s[0], s[1], s[2], s[6], s[7], s[3], s[4], s[5]);
+        }
+        {   // TEST latediag10
+            int64_t o[4];
+            menu_test_overlay(o);
+            logf("vk: TEST window overlay: drawn at %lld of 600 presents (a menu, the FPS counter, a mod's screen); ms a frame: building it "
+                 "%.3f, waiting for the recorder thread before recording into the command buffer directly %.3f, recording it %.3f",
+                 (long long)o[3], o[0] / 600e6, o[1] / 600e6, o[2] / 600e6);
+        }
+        logf("vk: TEST window reads: %.1f replay reads of memory as submitted a frame took the pools' lock, %.2f a frame took over 20 us to get it, "
+             "%.3f ms a frame getting it (one in 8 timed); the reader fix %s", test_wait::reads_n.exchange(0) / 600.0, test_wait::reads_taken.exchange(0) / 600.0,
+             test_wait::reads_wait_ns.exchange(0) / 600e6, test_wait::reader_live.load() ? "ON" : "off");
+    }
     if (test_auto) {   // TEST latediag4: the next state after two windows of play (500 or more presents with the upscale each)
-        if (test_window_with >= 500) test_state_age++;
-        if (test_state_age >= 2) {
+        if (test_window_draws >= 300) test_state_age++;   // TEST latediag8
+        static const int test_state_windows = [] { const char* e = getenv("RX_VK_TEST_STATE_WINDOWS"); const int v = e ? atoi(e) : 2; return v > 0 ? v : 2; }();   // TEST latediag8: a state's length in windows of play
+        if (test_state_age >= test_state_windows) {
             test_state = (test_state + 1) % 4, test_state_age = 0;
             test_apply(test_state);
             logf("vk: TEST state %s", test_states[test_state]);
@@ -6640,6 +6678,42 @@ std::atomic<uint32_t> present_kind{0};   // (vk_framegen.cpp: 1 while a made fra
 std::mutex present_image_mu;
 static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu)>& qk, OutputTrialSource trial = {}, bool preview_path = false);   // (present_image's end, below)
 thread_local PendingPresent* present_defer_into = nullptr;
+// TEST latediag9: present_image's steps by the clock (each mark closes a step; what is left at its end is the last)
+struct TestPresentSteps {
+    std::chrono::steady_clock::time_point t = std::chrono::steady_clock::now();
+    void mark(int k) {
+        const auto now = std::chrono::steady_clock::now();
+        test_wait::present_ns[k].fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(now - t).count(), std::memory_order_relaxed);
+        t = now;
+    }
+    ~TestPresentSteps() { mark(5); }
+};
+// TEST latediag8: the window's copy on the GPU, two timestamps a present slot, read when the slot comes round
+static VkQueryPool test_copy_pool = VK_NULL_HANDLE;
+static bool test_copy_pending[kPresentSlotsMax];
+static void test_copy_stamp(VkCommandBuffer cmd, uint32_t slot, int end) {
+    if (slot >= kPresentSlotsMax) return;
+    if (!test_copy_pool) {
+        VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        qi.queryCount = 2 * kPresentSlotsMax;
+        if (vkCreateQueryPool(dev.device, &qi, nullptr, &test_copy_pool) != VK_SUCCESS) test_copy_pool = VK_NULL_HANDLE;
+        if (!test_copy_pool) return;
+    }
+    if (!end) vkCmdResetQueryPool(cmd, test_copy_pool, 2 * slot, 2);
+    vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, test_copy_pool, 2 * slot + (uint32_t)end);
+    if (end) test_copy_pending[slot] = true;
+}
+static void test_copy_read(uint32_t slot) {
+    if (!test_copy_pool || slot >= kPresentSlotsMax || !test_copy_pending[slot]) return;
+    test_copy_pending[slot] = false;
+    uint64_t t[2] = {0, 0};
+    const bool ok = vkGetQueryPoolResults(dev.device, test_copy_pool, 2 * slot, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && t[1] > t[0];
+    if (dev.host_query_reset) (::vkx::vkResetQueryPool)(dev.device, test_copy_pool, 2 * slot, 2);   // (a copy not sent leaves nothing to read twice)
+    if (!ok) return;
+    test_wait::copy_ns += (int64_t)((double)(t[1] - t[0]) * (double)dev.props.limits.timestampPeriod);
+    test_wait::copy_n++;
+}
 static VkFence present_copy_done = VK_NULL_HANDLE;   // (present_image's copy, while it presents: the presenter thread may take it)
 static bool present_acquire_ahead = false;   // (present_image's present, while it presents: the presenter asks for the next image after it)
 namespace {
@@ -7324,11 +7398,15 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     // thread's at a time: vkAcquireNextImageKHR below ran beside the presenter's vkQueuePresentKHR and vkWaitForPresentKHR of
     // the frame before, which waited for it only at this frame's hand-over, after the acquire. One present out at most, as
     // before; with the presenter off or idle, nothing)
+    TestPresentSteps test_ps;   // TEST latediag9
     present_thread_drain();
+    test_ps.mark(0);
     const int64_t fence_t0 = fps_breakdown_on() ? fps_clock() : 0;   // (the FPS counter's Breakdown: this frame slot's last copy)
     const VkResult copy_ready = vkWaitForFences(dev.device, 1, &f.done, VK_TRUE, UINT64_MAX);
     if (copy_ready == VK_ERROR_DEVICE_LOST) device_lost();
     if (copy_ready != VK_SUCCESS) return;
+    test_copy_read(slot);   // TEST latediag8: this slot's last copy is done
+    test_ps.mark(1);   // TEST latediag9
     if (f.retired_acquire) {
         vkDestroySemaphore(dev.device, f.retired_acquire, nullptr);
         f.retired_acquire = VK_NULL_HANDLE;
@@ -7437,6 +7515,8 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     if (vkBeginCommandBuffer(f.cmd, &bi) == VK_ERROR_DEVICE_LOST) device_lost();
+    test_ps.mark(2);   // TEST latediag9: the next image, and what comes before the copy's recording
+    test_copy_stamp(f.cmd, slot, 0);   // TEST latediag8
     VkImage dst = dev.swap_images[index];
     full_barrier(f.cmd);   // (after the game's work for the frame: earlier submits on this queue)
     image_barrier(f.cmd, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -7542,7 +7622,9 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     // Allocate the trial backing before submitting this copy, so allocation cannot hold up its presenter hand-off.
     if (trial.generation && preview_path && present_thread_on())
         make_output_trial_frame(trial, dev.swapchain_generation, OutputPath::FifoShown);
+    test_copy_stamp(f.cmd, slot, 1);   // TEST latediag8
     if (vkEndCommandBuffer(f.cmd) == VK_ERROR_DEVICE_LOST) device_lost();
+    test_ps.mark(6);   // TEST latediag9: the copy and the menu recorded
     // The CPU fence already proved the image is free. Consume the optional binary signal on this copy.
     // The previous copy on this slot completed at f.done, so its semaphore can go back to the next acquire.
     std::swap(f.acquired, acquire_semaphore);
@@ -7569,6 +7651,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     si.signalSemaphoreInfoCount = 1;
     si.pSignalSemaphoreInfos = &signal;
     std::unique_lock qk(dev.present_mu);
+    test_ps.mark(7);   // TEST latediag9: the present's lock taken
     if (!pend.cbs.empty()) flush_reason = FR_PRESENT;
     queue_flush_locked();
     static int64_t presents_counted, st_flushes0, st_cbs0, r0[FR_COUNT];
@@ -7586,7 +7669,9 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     reflex_submit_ends();
     // (NVIDIA Reflex: the frame this present shows; with frame generation the set's game frame, none for a made frame)
     si.pNext = reflex_submit_id(nullptr, reflex_present_frame);
+    test_ps.mark(3);   // TEST latediag9: the frame's command buffers still held sent first (queue_flush_locked)
     res = submit_or_retry(si, f.done);
+    test_ps.mark(4);   // (its submit)
     if (res == VK_ERROR_DEVICE_LOST) device_lost();
     if (present_defer_into) {   // (present ahead: the copy is queued; present_commit shows it at its time)
         present_defer_into->used = true;
@@ -7865,6 +7950,7 @@ bool presenter_wait_copy(VkFence done) {
     return false;
 }
 void presenter_loop() {
+    test_wait::role = 3;   // TEST latediag9: the presenter thread
     SetThreadDescription(GetCurrentThread(), L"mkw_vk presenter");
     // (RX_VK_RECORDER_PARTS: its fence is the copy's, submitted before the hand-off, and its present needs no part: it never waits
     // for the parts handed to the recorder, at its waits or the queue's lock)
@@ -8389,6 +8475,7 @@ void fo_collect(const Recording& r, const uint64_t* t) {
         up = 0;
     const frame_overlap::Gap g = frame_overlap::gap(fo.last_end, up, t[0], period);
     fo_st.idle_ns[s.column] += g.idle_ns, fo_st.uploads_ns[s.column] += g.uploads_ns;
+    test_wait::fo_idle[s.column ? 1 : 0] += g.idle_ns, test_wait::fo_up += g.uploads_ns;   // TEST latediag8
     fo.last_end = t[1];
     const int64_t ns = (int64_t)((double)(t[1] - t[0]) * period);
     if (fo.reads.after_release(s.seq)) fo_st.read_tail_ns += ns;

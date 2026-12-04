@@ -3317,6 +3317,16 @@ impl Core {
         }
     }
 
+    /// Window `w`'s close box pressed, or Back in it: a popped-out window back in the game's picture, where and as it
+    /// was (its system window's frame has no close of its own: it is borderless); one in the picture closed.
+    fn close_box(&mut self, w: Key) {
+        if self.popped_out(w) {
+            self.toggle_pop(w);
+        } else {
+            self.close_window(w);
+        }
+    }
+
     fn close_window(&mut self, w: Key) {
         // (the hosted page's close box: its host closes it, as its "@close" control asks)
         if self.hosted.is_some_and(|h| h.0 == w) {
@@ -3822,7 +3832,7 @@ impl Core {
                 //  click at its top is its first row's)
                 let chrome = !self.hosted.is_some_and(|h| h.0 == w);
                 if chrome && inside(close, p) {
-                    self.close_window(w);
+                    self.close_box(w);
                 } else if chrome && self.pop_box(w).is_some_and(|b| inside(b, p)) {
                     self.toggle_pop(w);
                 } else if chrome
@@ -4107,7 +4117,7 @@ impl Core {
                 }
                 return;
             }
-            self.close_window(w);
+            self.close_box(w);
             return;
         }
         let cur = self.focus.and_then(|f| hits.iter().find(|h| (h.serial, h.id) == f)).cloned();

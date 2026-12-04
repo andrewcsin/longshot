@@ -2570,6 +2570,49 @@ fn the_pop_in_box_brings_a_popped_out_window_back_and_a_host_that_cannot_any_win
     assert_eq!(u.core.window_frame((1, 1)), Some(was));
 }
 
+/// Window (1, 1)'s close box, target px.
+fn close_box(u: &Ui) -> [f32; 4] {
+    let f = u.core.window_frame((1, 1)).expect("its frame");
+    [f[2] - TITLE_BAR * u.core.scale_of((1, 1)), f[1], f[2], f[1] + TITLE_BAR * u.core.scale_of((1, 1))]
+}
+
+#[test]
+fn the_close_box_or_back_of_a_popped_out_window_brings_it_back_open_and_closes_it_once_back() {
+    let mut u = Ui::new();
+    window(&mut u);
+    let can = Input { flags: flag::POPOUTS, ..Input::default() };
+    u.tick(&can);
+    let was = u.core.window_frame((1, 1)).unwrap();
+    for back_key in [false, true] {
+        pop_box_pressed(&mut u, &can);
+        let shown = Input { popouts: vec![Popout { key: POPPED, scale: 1.5, close: false }], ..can.clone() };
+        u.tick(&shown);
+        assert_eq!(u.core.window_frame((1, 1)).map(|f| [f[0], f[1]]), Some([0.0, 0.0]), "popped out");
+        u.core.take_events();
+        if back_key {
+            // (Escape, or the controller's B, in its system window that has the system's focus)
+            let focused = Input { focus_in: POPPED, ..shown.clone() };
+            u.tick(&focused);
+            u.tick(&Input { nav: navb::BACK, ..focused });
+        } else {
+            // (its close box, pressed in its system window)
+            let inside = Input { pointer_in: POPPED, ..shown.clone() };
+            let p = middle(close_box(&u));
+            click(&mut u, &inside, p);
+        }
+        assert!(!u.core.take_events().iter().any(|e| e.kind == Ev::Close), "not closed (back key: {back_key})");
+        assert!(!u.core.widgets.closed.get(&(1, 1)).copied().unwrap_or(false));
+        assert!(u.core.output().popouts.is_empty(), "asked no more: its host closes its system window");
+        assert_eq!(u.core.window_frame((1, 1)), Some(was), "back where it was in the game's picture");
+        u.tick(&can);
+    }
+    // (back in the game's picture, its close box closes it)
+    let p = middle(close_box(&u));
+    click(&mut u, &can, p);
+    assert!(u.core.take_events().iter().any(|e| e.node == 1 && e.kind == Ev::Close));
+    assert!(u.core.widgets.closed.get(&(1, 1)).copied().unwrap_or(false));
+}
+
 #[test]
 fn a_keys_block_is_the_keys_and_the_pads_mode_and_a_switch_lays_out_every_root_that_has_one() {
     let mut u = Ui::new();

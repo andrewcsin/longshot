@@ -579,7 +579,7 @@ break the order, which is the layout's.
   closes it choosing nothing, Left and Right do nothing while it is open, and any other key closes it. The pointer
   over a row moves the same cursor. A host reads the mode from its output (`MKW_UI_OUT_POINTER` for the pointer's,
   `MKW_UI_OUT_PAD` for the controller's; the Insert menu's hint bar shows with the keys and the controller, not the
-  pointer; the Insert menu starts in the keys' mode on first open and keeps its mode when reopened) and an open
+  pointer; a page the host opens starts in the keys' mode) and an open
   dropdown from `MKW_UI_OUT_DROPDOWN`.
 - **Scrolling moves as a platform's does.** The focus moved past a `Scroll`'s or a `List`'s view springs it into view
   (critically damped, about 0.25 s), a row's room past the control too (`REVEAL_MARGIN`: the next row going down, the one

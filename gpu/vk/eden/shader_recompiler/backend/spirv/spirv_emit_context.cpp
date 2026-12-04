@@ -817,7 +817,10 @@ void EmitContext::DefineSharedMemory(const IR::Program& program) {
         return;
     }
     const u32 num_elements{Common::DivCeil(program.shared_memory_size, 4U)};
-    const Id type{TypeArray(U32[1], Const(num_elements))};
+    // (longshot) its length a signed constant: a type of its own. With Const(u32) 64 KB of shared memory was u32[16384],
+    // the very type a constant buffer's array is, which carries an ArrayStride: a Workgroup variable with an explicit
+    // layout, invalid without VK_KHR_workgroup_memory_explicit_layout (spirv-val, tests/test_shader_fuzz.py)
+    const Id type{TypeArray(U32[1], SConst(static_cast<s32>(num_elements)))};
     shared_memory_u32_type = TypePointer(spv::StorageClass::Workgroup, type);
 
     shared_u32 = TypePointer(spv::StorageClass::Workgroup, U32[1]);

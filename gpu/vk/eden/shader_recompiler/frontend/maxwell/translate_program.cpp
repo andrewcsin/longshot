@@ -455,6 +455,11 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
     program.post_order_blocks = PostOrder(program.syntax_list.front());
     program.stage = env.ShaderStage();
     program.local_memory_size = env.LocalMemorySize();
+    // (longshot) a program's local memory from its header or control section, bounded: past 16 MiB a thread is no
+    // program's, and a size near 2^32 wrapped the emitter's DivCeil to an array of length 0 (tests/test_shader_fuzz.py)
+    if (program.local_memory_size > (16U << 20)) {
+        throw NotImplementedException("Local memory of {} bytes a thread", program.local_memory_size);
+    }
     switch (program.stage) {
     case Stage::TessellationControl: {
         const ProgramHeader& sph{env.SPH()};
@@ -480,10 +485,18 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
         }
         break;
     }
-    case Stage::Compute:
+    case Stage::Compute: {
         program.workgroup_size = env.WorkgroupSize();
         program.shared_memory_size = env.SharedMemorySize();
+        // (longshot) a workgroup of no invocations, or more than any device runs (its product past 2^32 wraps to a small
+        // or zero LocalSize): refused, whatever the environment answered (the renderer caps it first: compute_caps)
+        const u64 invocations{u64{program.workgroup_size[0]} * program.workgroup_size[1] * program.workgroup_size[2]};
+        if (invocations == 0 || invocations > (u64{1} << 16)) {
+            throw NotImplementedException("A workgroup of {}x{}x{}", program.workgroup_size[0], program.workgroup_size[1],
+                                          program.workgroup_size[2]);
+        }
         break;
+    }
     case Stage::Task:
     case Stage::Mesh: {
         // SET_MESH_SHADER_A: topology 3:0, max vertex 12:4, max primitive 22:13;

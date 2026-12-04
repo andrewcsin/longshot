@@ -71,23 +71,35 @@ int hos_bridge_key_held(void);   /* (posix/win32_posix.c: a key the control brid
    key, F8's inspector) must reach hos_key_down as a player's does */
 int hos_input_taken(void) {
     if (hos_input_held()) return 1;
-    HWND front = GetForegroundWindow();
-    DWORD owner = 0;
+    const int ours = hos_foreground_ours(NULL);
 #ifndef _WIN32
-    if (!front && hos_bridge_key_held()) return 0;
+    if (ours < 0 && hos_bridge_key_held()) return 0;
 #endif
-    if (!front) return 1;
-    GetWindowThreadProcessId(front, &owner);
-    return owner != GetCurrentProcessId();
+    return ours != 1;
 }
+
+#ifndef _WIN32
+/* (hos.h) win32_posix.c's GetAsyncKeyState and GetForegroundWindow, which read the window's state, split or not */
+int hos_key_async(int vk) { return hos_key_async(vk); }
+int hos_foreground_ours(int *overlay) {
+    if (overlay) *overlay = 0;
+    HWND w = GetForegroundWindow();
+    if (!w) return -1;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(w, &pid);
+    const int ours = pid == GetCurrentProcessId();
+    if (overlay) *overlay = !ours && (GetWindowLongPtrA(w, GWL_EXSTYLE) & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) != 0;
+    return ours;
+}
+#endif
 
 /* Whether the key with this Windows key code (VK_*: a letter's capital, a digit's character, VK_SHIFT...; 1 to 255) is down
    now for the game: never while hos_input_taken. GetAsyncKeyState (host/posix's on Linux: the window's keyboard) */
 int hos_key_down(int vk) {
     if (vk <= 0 || vk > 255 || hos_input_taken()) return 0;
-    return (GetAsyncKeyState(vk) & 0x8000) != 0;
+    return hos_key_async(vk);
 }
 int hos_key_held(int vk) {
     if (vk <= 0 || vk > 255) return 0;
-    return (GetAsyncKeyState(vk) & 0x8000) != 0;
+    return hos_key_async(vk);
 }

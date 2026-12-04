@@ -89,6 +89,14 @@ int hos_game_is_mkw(void);
 #define HOS_GAME_TITLE "Longshot"
 uint64_t hos_used_memory(uint64_t base);   /* (hos_mem.c) base + heap + the game's mapped pages: the used memory it is told */
 int hos_commit(uint64_t addr, uint64_t size);          /* (mkw_glue.c) guest pages made usable by host APIs: 1, or 0 if refused */
+/* (longshot) The game's window's keys and focus, read by the game (nn_hid.c, game_host.c, background_pause.c,
+   nn_audio.c). Windows: host/display.c (display_split_win.h): the renderer's process's window's, from the control arena's
+   input pages, when the renderer runs in its own process; else GetAsyncKeyState and GetForegroundWindow. Elsewhere those
+   two (host/game_host.c, through host/posix/win32_posix.c's, which read the window's state, split or not).
+   hos_key_async: the key is held. hos_foreground_ours: 1 the game's window is in front, 0 another, -1 none (no window in
+   front at all); *overlay: the one in front is a tool or no-activate window (an overlay) */
+int hos_key_async(int vk);           /* (Windows: display.c; elsewhere game_host.c) */
+int hos_foreground_ours(int *overlay);
 #ifdef _WIN32
 extern int hos_guest_section;   /* (hos_main.c) the guest window is a view of the renderer process's section */
 static inline int hos_guest_section_on(void) { return hos_guest_section; }

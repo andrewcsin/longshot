@@ -1381,10 +1381,17 @@ static void publish(void) {
     if (rp_r_vk->nvn_replayed) atomic_max(&r_state->replayed, rp_r_vk->nvn_replayed());
 }
 
-/* (phase 4: the window is this process's, gpu/proc/rp_window.c; weak, for a stub built without it) */
-void *rp_window_hwnd(void) __attribute__((weak));
-void rp_window_started(int ok, const MkwVkRenderer *vk) __attribute__((weak));
-void rp_window_host(MkwVkHost *h) __attribute__((weak));
+/* (phase 4: the window is this process's, gpu/proc/rp_window.c; weak, for a stub built without it. Windows: no weak
+   symbols (the MSVC route's linker has none to give a null): always linked, rp_window_win.c or, built with RP_NO_WINDOW,
+   rp_main.c's stand-ins) */
+#ifdef _WIN32
+#define RP_WINDOW_WEAK
+#else
+#define RP_WINDOW_WEAK __attribute__((weak))
+#endif
+void *rp_window_hwnd(void) RP_WINDOW_WEAK;
+void rp_window_started(int ok, const MkwVkRenderer *vk) RP_WINDOW_WEAK;
+void rp_window_host(MkwVkHost *h) RP_WINDOW_WEAK;
 
 /* capabilities and renderer_status, as the game asked for them, published for it to read in place (rp_state pub_seq):
    renderer_status every millisecond, capabilities every 10 (its generation moves on a card, monitor or HDR change) */

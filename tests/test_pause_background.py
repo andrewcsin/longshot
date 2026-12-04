@@ -169,6 +169,16 @@ static HWND GetForegroundWindow(void) { return &game_window; }
 static DWORD GetWindowThreadProcessId(HWND w, DWORD *pid) { (void)w; *pid = 7; return 1; }
 static DWORD GetCurrentProcessId(void) { return 7; }
 static LONG_PTR GetWindowLongPtrA(HWND w, int i) { (void)w; (void)i; return 0; }
+static int hos_foreground_ours(int *overlay) {   /* (host/hos.h, as host/game_host.c over these fakes) */
+    if (overlay) *overlay = 0;
+    HWND w = GetForegroundWindow();
+    if (!w) return -1;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(w, &pid);
+    const int ours = pid == GetCurrentProcessId();
+    if (overlay) *overlay = !ours && (GetWindowLongPtrA(w, GWL_EXSTYLE) & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) != 0;
+    return ours;
+}
 static int event_slots[8], events, wake_signalled;
 static HANDLE CreateEventA(void *a, int manual, int initial, const char *name) {
     (void)a; (void)manual; (void)initial; (void)name;

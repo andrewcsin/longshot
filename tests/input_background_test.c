@@ -129,6 +129,18 @@ short GetAsyncKeyState(int key) {
     key_queries++;
     return (controls_case ? held_keys[key & 255] : key == 'P' || key == 'D') ? (short)-32768 : 0;
 }
+/* (host/hos.h: the game's readers of the window, as host/game_host.c defines them over these fakes) */
+static int hos_key_async(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
+static int hos_foreground_ours(int *overlay) {
+    if (overlay) *overlay = 0;
+    HWND w = GetForegroundWindow();
+    if (!w) return -1;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(w, &pid);
+    const int ours = pid == GetCurrentProcessId();
+    if (overlay) *overlay = !ours && (GetWindowLongPtrA(w, GWL_EXSTYLE) & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) != 0;
+    return ours;
+}
 int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
     bootstrap_polls++; *buttons = 1ULL << B_Y; stick[0] = -31000;
     if (deck_builtin_input) *deck_builtin_input = 0;

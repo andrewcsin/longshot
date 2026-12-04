@@ -12,8 +12,8 @@
    (length-prefixed messages), the guest window a view of the builder's SEC_RESERVE section, and the self-test commits a
    64 KB page of that view and imports it as a host pointer (VK_EXT_external_memory_host: whether each vendor's Windows
    driver takes section-backed pages is the open question this answers on a real PC). No seccomp: the process's box is
-   the builder's (low integrity, a restricted token, a job). Its `ready` says window=0 until the window module is built
-   for Windows, so the builder keeps the game in-process. */
+   the builder's (low integrity, a restricted token, a job). Its `ready` says window=1 when the window module
+   (rp_window_win.c) is linked in: the builder starts the game split only then. */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -661,14 +661,27 @@ static rp_role_handles hold;
 #ifdef _WIN32
 /* (no weak symbols worth having in a DLL: RP_NO_STUB builds this stand-in, the tests' copy) */
 #ifdef RP_NO_STUB
+int rp_window_open(const rp_render_ctx *ctx);
+void *rp_window_hwnd(void);
 int rp_render_serve(const rp_render_ctx *ctx) {
     say("no renderer behind the process: the stand-in waits for the builder's end of the run");
+    /* (the window module, when linked: its window made as at a start, for the tests) */
+    if (rp_window_open(ctx) && getenv("RP_TEST_WINDOW")) say("test: the window %s", rp_window_hwnd() ? "made" : "NOT made");
     while (!ctx->builder_said_end()) Sleep(50);
     return 0;
 }
 #endif
-/* whether the window module is in this library (rp_window.c on Windows: not built yet) */
+/* whether the window module is in this library (gpu/proc/rp_window_win.c: the builder starts the game split only then).
+   RP_NO_WINDOW (the tests' copy): stand-ins, no window */
+#ifdef RP_NO_WINDOW
+int rp_window_open(const rp_render_ctx *ctx) { return (void)ctx, 0; }
+void *rp_window_hwnd(void) { return NULL; }
+void rp_window_started(int ok, const void *vk) { (void)ok, (void)vk; }
+void rp_window_host(void *h) { (void)h; }
 static int window_built(void) { return 0; }
+#else
+static int window_built(void) { return 1; }
+#endif
 #else
 __attribute__((weak)) int rp_render_serve(const rp_render_ctx *ctx) {
     say("no renderer behind the process yet: the game renders in-process (phase 3 brings the stub)");

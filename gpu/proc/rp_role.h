@@ -36,8 +36,8 @@
      length then that many bytes (the same text as on Linux);
    - the renderer runs at low integrity, with a restricted token (administrators deny-only, no privilege but
      change-notify), in a job of its own (one process, killed when the builder's handle closes): build_core::render_proc.
-     Its `ready` also says window=1 once the window module is built for Windows (not yet: the builder then starts the game
-     in-process, the reason logged). */
+     Its `ready` also says window=1 when the window module (rp_window_win.c) is in it; a role without (the tests' copy)
+     says window=0 and the builder starts the game in-process, the reason logged. */
 #ifndef RP_ROLE_H
 #define RP_ROLE_H
 

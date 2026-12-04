@@ -99,7 +99,7 @@ void hos_keyboard_note_dropped(void) {
 /* The menu shares gameplay's keyboard policy, even while the connected controller is idle. */
 int hos_keyboard_counts(int vk) { return keyboard_counts(vk); }
 /* (the Insert menu takes the keyboard while it is open) */
-static int key(int vk) { return !hos_input_held() && keyboard_counts(vk) && (GetAsyncKeyState(vk) & 0x8000) != 0; }
+static int key(int vk) { return !hos_input_held() && keyboard_counts(vk) && hos_key_async(vk); }
 
 int hos_mouse_take(int32_t *dx, int32_t *dy);   /* display.c */
 
@@ -354,29 +354,29 @@ static int mouse_stick(int32_t *rx, int32_t *ry, int pointing) {
 static int kmap_down(int vk, int (*down)(int)) { return down(vk) && !(vk == VK_RETURN && down(VK_MENU)); }
 
 static int game_in_front(void) {
+#ifdef __EMSCRIPTEN__
     DWORD pid = 0;
     HWND w = GetForegroundWindow();
     if (w) GetWindowThreadProcessId(w, &pid);
-    int front = pid == GetCurrentProcessId();
-#ifndef __EMSCRIPTEN__
+    return pid == GetCurrentProcessId();
+#else
+    /* (the renderer's process's window when the renderer runs in its own process: hos.h hos_foreground_ours) */
+    int overlay = 0;
+    const int ours = hos_foreground_ours(&overlay);
+    int front = ours == 1;
     static int last_normal_was_us = 1, was_front = 1;
-    if (w && !front) {
-        const LONG_PTR ex = GetWindowLongPtrA(w, GWL_EXSTYLE);
-        const int overlay = (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) != 0;
+    if (ours == 0) {
         if (overlay && last_normal_was_us) front = 1;
         else last_normal_was_us = 0;
     } else if (front) {
         last_normal_was_us = 1;
     }
     if (front != was_front) {
-        char cls[64] = "";
-        if (w) GetClassNameA(w, cls, sizeof cls);
-        hos_log("hid: game window %s (foreground window: process %lu, class \"%s\")", front ? "in front" : "not in front",
-                (unsigned long)pid, cls);
+        hos_log("hid: game window %s%s", front ? "in front" : "not in front", overlay ? " (an overlay in front)" : "");
         was_front = front;
     }
-#endif
     return front;
+#endif
 }
 
 /* HOS_INPUT_SCRIPT, and HOS_INPUT_LIVE=<file>: lines appended to that file while the game runs are presses in the

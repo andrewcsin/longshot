@@ -24,7 +24,14 @@ for NGX's DLSS-G calls (no GPU, no NVIDIA SDK, no game):
   - RX_VK_DLSS_FG_HUDLESS=0 (read once: a run of its own): no pHudless, and no copy for DLSS-G, as before;
   - RX_VK_DLSS_FG_UIR=1 (a run of its own): NGX's UI recomposition asked at the feature's creation and pUI given, the
     HUD alone (shaders/fg_hud_ui.comp, its maths: test_dlssg_hud_ui.py), made from this frame's mask and HUD layer;
-    without the switch, recomposition is not asked and no pUI is given.
+    without the switch, recomposition is not asked and no pUI is given;
+  - NVIDIA Streamline making DLSS FG's frames instead (vk_dlssg.cpp; frame generation here off, its frames not made): the
+    picture still copied before the HUD, and at the present the HUD-less picture made from a copy of the frame of its own
+    (framegen_hudless_for_dlssg), then taken into the swapchain image's form as the picture is (the window's scale pass,
+    the HDR pass, at the picture's place, black beside it) into an image of the swapchain's size and format, which
+    vk_replay.cpp gives Streamline (dlssg_hudless; its tag and its place in the present: test_dlssg.py); none on a present
+    without a copy since, with DLSS-G paused or not asked, or with a mod's output effect on; in Native HDR encoded as for
+    NGX (hudless_pq); RX_VK_DLSSG_HUDLESS=0 (a run of its own): nothing copied, none made, as before.
 
     python -I -B tests/test_dlssg_hudless.py --headers <Vulkan-Headers/include> [--cxx g++]
 """
@@ -42,7 +49,7 @@ from area_settings import SETTINGS_CXX  # noqa: E402
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 
 ROOT = Path(__file__).resolve().parents[1]
-SWITCHES = ("RX_VK_DLSS_FG_HUDLESS", "RX_VK_DLSS_FG_UIR", "RX_VK_DLSS_FG", "RX_VK_DLSS", "RX_VK_FSR_FG",
+SWITCHES = ("RX_VK_DLSS_FG_HUDLESS", "RX_VK_DLSS_FG_UIR", "RX_VK_DLSSG_HUDLESS", "RX_VK_DLSS_FG", "RX_VK_DLSS", "RX_VK_FSR_FG",
             "RX_VK_FSR_FG_HUDLESS", "RX_VK_FSR_FG_HUD_LAYER", "RX_VK_FG_GAME_CLOCK", "RX_VK_SHOT_MADE")
 
 PREFIX = r'''
@@ -80,7 +87,7 @@ constexpr int kMaxMult = 8;
 #define EXPECT(x, why) do { if (!(x)) { std::fprintf(stderr, "FAIL line %d: %s\n  (%s)\n", __LINE__, why, #x); \
                                          std::exit(1); } } while (0)
 struct { int framegen = 2, framegen_by = 0, hdr = 0; } opts;   // (framegen_by 0: DLSS FG; the paper white: hdr_paper_white)
-struct { bool hdr = false; std::mutex present_mu; } dev;
+struct { bool hdr = false; std::mutex present_mu; VkDevice device = VK_NULL_HANDLE; } dev;
 void logf(const char*, ...) {}
 int env_switch(const char* name) {   // (vk_dlss.cpp's: -1 unset)
     const char* e = std::getenv(name);
@@ -281,7 +288,8 @@ bool texture_alive(uint64_t gpu, const Texture* t, VkImage image) {
 }
 uint64_t vk_retirement_value() { return 1; }
 uint64_t vk_timeline_completed() { return 1; }
-bool framegen_on() { return true; }
+bool fg_on = true;   // (false: NVIDIA Streamline makes the frames, and this file's frame generation is off)
+bool framegen_on() { return fg_on; }
 int framegen_running() { return opts.framegen; }
 // (the multiplier as it runs: the row's, stopped at DLSS FG's most + 1; 0 while Streamline makes the frames)
 int fg_now = 2;
@@ -316,6 +324,57 @@ enum class FgMaker { None, BuiltIn, Dlss, Fsr3, DlssPaused, Fsr4 };
 FgMaker last_maker = FgMaker::None;
 void note_maker(FgMaker m) { last_maker = m; }
 bool dlss_fg_holds() { return false; }
+// (NVIDIA Streamline's DLSS-G, vk_dlssg.cpp: dlssg_making 1 while it makes the frames, 2 paused, 0 not asked; and its
+// RX_VK_DLSSG_HUDLESS, read once as there)
+int sl_making = 0;
+int dlssg_making() { return sl_making; }
+bool dlssg_hudless_wanted() {
+    static const bool on = env_switch("RX_VK_DLSSG_HUDLESS") != 0;
+    return on;
+}
+[[maybe_unused]] constexpr uint32_t FG_COPY_COMP_SPV[] = {8};
+#ifndef MKWVK_FX_STAGE_SDR
+#define MKWVK_FX_STAGE_SDR 1
+#define MKWVK_FX_STAGE_NITS 2
+#endif
+bool fx_on = false;   // (a mod's output effect on the picture: the CRT filter's, Colour vision's)
+bool fx_output_any(int, int) { return fx_on; }
+int fx_present(bool pq) { return pq ? 2 : dev.hdr ? 1 : 0; }
+VkResult vkCreateSampler(VkDevice, const VkSamplerCreateInfo*, const VkAllocationCallbacks*, VkSampler* s) {
+    *s = handle<VkSampler>();
+    return VK_SUCCESS;
+}
+// (the present's passes into the swapchain image's form, vk_framegen.cpp framegen_scale and framegen_hdr: what each read, at
+// what size, and its output)
+struct Taken { VkImageView src; uint32_t sw, sh, dw, dh; bool pq; VkImage out; VkImageView out_view; };
+std::vector<Taken> scales, hdrs;
+bool scale_on = true;   // (the window's scale pass runs: a filter, the sides, a shrink)
+VkImageView scaled_view = VK_NULL_HANDLE;
+VkImage framegen_scale(VkCommandBuffer, VkImageView src, VkImage, uint32_t sw, uint32_t sh, const int*, uint32_t dw,
+                       uint32_t dh, bool pq) {
+    if (!scale_on) return VK_NULL_HANDLE;
+    scales.push_back({src, sw, sh, dw, dh, pq, handle<VkImage>(), handle<VkImageView>()});
+    scaled_view = scales.back().out_view;
+    return scales.back().out;
+}
+VkImageView framegen_scaled_view() { return scaled_view; }
+VkImage framegen_hdr(VkCommandBuffer, VkImageView src, uint32_t sw, uint32_t sh, const int*, uint32_t dw, uint32_t dh,
+                     bool pq) {
+    hdrs.push_back({src, sw, sh, dw, dh, pq, handle<VkImage>(), handle<VkImageView>()});
+    return hdrs.back().out;
+}
+struct Blit { VkImage src, dst; VkImageBlit b; };
+std::vector<Blit> blits;
+void vkCmdBlitImage(VkCommandBuffer, VkImage src, VkImageLayout, VkImage dst, VkImageLayout, uint32_t n, const VkImageBlit* b,
+                    VkFilter) {
+    CHECK(n == 1);
+    blits.push_back({src, dst, *b});
+}
+std::vector<VkImage> clears;
+void vkCmdClearColorImage(VkCommandBuffer, VkImage image, VkImageLayout, const VkClearColorValue*, uint32_t,
+                          const VkImageSubresourceRange*) {
+    clears.push_back(image);
+}
 '''
 
 CASES = r'''
@@ -371,9 +430,29 @@ bool uir_of(const Made& f) {
     const auto it = f.params.find(NVSDK_NGX_DLSSG_Parameter_UserInterfaceRecompositionEnabled);
     return it != f.params.end() && it->second != 0;
 }
-// (its pass's pipeline refused by the driver: hudless_pq makes none from then on)
-template <class H> void refuse_pq(H& h) {
-    if constexpr (requires { h.pq_failed; }) h.pq_failed = true;
+// (its pass's pipeline refused by the driver: hudless_pq makes none from then on; on false, made again)
+template <class H> void refuse_pq(H& h, bool on = true) {
+    if constexpr (requires { h.pq_failed; }) h.pq_failed = on;
+}
+// (hud_source of the frame at fg.frames[cur]: given as its view and format where the source takes the frame so)
+template <class C> bool hud_source_at(C c, int cur, uint32_t sw, uint32_t sh, int x0, int y0, uint32_t w, uint32_t h,
+                                      bool pq) {
+    if constexpr (requires { hud_source(c, fg.frames[cur].view, fg.color_format, sw, sh, x0, y0, w, h, pq); })
+        return hud_source(c, fg.frames[cur].view, fg.color_format, sw, sh, x0, y0, w, h, pq);
+    else
+        return hud_source(c, cur, sw, sh, x0, y0, w, h, pq);
+}
+// (Streamline's HUD-less picture of a present of the 2560x1440 picture into rect of a full_w x full_h swapchain image, where
+// the source makes one: framegen_hudless_for_dlssg. Main has none: never made)
+struct SlOut { bool made = false; VkImage image = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE; };
+template <class C> SlOut sl_hudless(C c, bool pq, bool allow_scale, PresentRect rect, uint32_t full_w, uint32_t full_h,
+                                    VkFormat full_format) {
+    SlOut o;
+    if constexpr (requires { framegen_hudless_for_dlssg(c, src, 2560u, 1440u, nullptr, pq, allow_scale, rect, full_w, full_h,
+                                                        full_format, &o.image, &o.view); })
+        o.made = framegen_hudless_for_dlssg(c, src, 2560, 1440, nullptr, pq, allow_scale, rect, full_w, full_h, full_format,
+                                            &o.image, &o.view);
+    return o;
 }
 float pc_float(const Pass* p, int i) {
     float f;
@@ -491,7 +570,7 @@ int main(int argc, char** argv) {
         fg_now = now, fg_most = most;
         const size_t c = copies.size(), p = passes.size();
         framegen_hud_before(cmd, &picture, 0);
-        hud_source(cmd, 0, 2560, 1440, 0, 0, 2560, 1440, false);
+        hud_source_at(cmd, 0, 2560, 1440, 0, 0, 2560, 1440, false);
         EXPECT(copies.size() == c && passes.size() == p,
                "the HUD copies are made with neither FSR 3.1 nor DLSS FG making the frames: memory and GPU time for none");
     }
@@ -541,13 +620,138 @@ int main(int argc, char** argv) {
         }
     }
     picture.format = VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+
+    // (NVIDIA Streamline makes DLSS FG's frames instead (vk_dlssg.cpp): frame generation here off, its multiplier 0, NGX not
+    // asked. DLSS-G makes its frames from the swapchain image at its present, so it is given the picture from before the HUD
+    // there, in the swapchain image's form: framegen_hudless_for_dlssg, from vk_replay.cpp present_image_with_trial)
+    {
+        fg_on = false, fg_now = 0, fg_most = 0, fsr3fi::wanted = false, sl_making = 1, dev.hdr = false;
+        refuse_pq(hud, false);
+        const bool sl_off = env_switch("RX_VK_DLSSG_HUDLESS") == 0;
+        const auto picture_copies = [] {
+            return std::count_if(copies.begin(), copies.end(), [](const Copy& c) { return c.src == picture.image; });
+        };
+        const PresentRect full{0, 0, 2560, 1440};
+        const VkFormat swap = VK_FORMAT_B8G8R8A8_UNORM, swap10 = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+        // (a frame of play: the gameplay upscale's picture, then its present)
+        auto before = picture_copies();
+        frame_no++;
+        framegen_hud_before(cmd, &picture, 0);
+        const auto after_copy = picture_copies();
+        const size_t p0 = passes.size(), s0 = scales.size(), h0 = hdrs.size(), b0 = blits.size();
+        const SlOut o = sl_hudless(cmd, false, true, full, 2560, 1440, swap);
+        if (sl_off) {
+            EXPECT(after_copy == before && !o.made,
+                   "RX_VK_DLSSG_HUDLESS=0 still copies the picture, or makes a HUD-less picture, for Streamline's DLSS-G");
+        } else {
+            EXPECT(after_copy == before + 1,
+                   "Streamline's DLSS-G making the frames: the picture is not copied before the game draws its HUD, so DLSS-G "
+                   "can only be given the frame, the hearts, the minimap and the prompts in it moved with the scene (#1075)");
+            EXPECT(o.made, "Streamline's DLSS-G making the frames: no HUD-less picture for its present (#1075)");
+            const Pass* mask = last_mask();
+            CHECK(mask && mask->views.size() == 5);
+            const Made_img* frame = image_of(mask->views[0]);
+            EXPECT(frame && frame->w == 2560 && frame->h == 1440 && frame->format == VK_FORMAT_R8G8B8A8_UNORM &&
+                       mask->views[0] != fg.frames[0].view && mask->views[0] != fg.frames[1].view,
+                   "Streamline: the HUD mask does not read a copy of this present's frame of its own (frame generation's "
+                   "frames are not made while Streamline makes the frames)");
+            bool copied = false;
+            for (size_t i = p0; i < passes.size(); i++)
+                copied |= passes[i].views.size() == 2 && passes[i].views[0] == src && passes[i].views[1] == mask->views[0] &&
+                          passes[i].pc[0] == 0 && passes[i].pc[1] == 0 && passes[i].pc[2] == 2560 && passes[i].pc[3] == 1440;
+            EXPECT(copied, "Streamline: this present's picture is not copied into the frame the HUD mask reads");
+            EXPECT(scales.size() == s0 + 1 && scales.back().src == mask->views[4] && scales.back().sw == 2560 &&
+                       scales.back().sh == 1440 && scales.back().dw == 2560 && scales.back().dh == 1440 && !scales.back().pq,
+                   "Streamline: the HUD-less copy does not go through the window's scale pass as the picture does");
+            EXPECT(hdrs.size() == h0, "SDR: the HUD-less picture goes through an HDR pass the picture does not");
+            const Made_img* bb = image_of(o.view);
+            EXPECT(bb && bb->image == o.image && bb->w == 2560 && bb->h == 1440 && bb->format == swap,
+                   "Streamline: the HUD-less picture is not in an image of the swapchain's size and format");
+            EXPECT(blits.size() == b0 + 1 && blits.back().src == scales.back().out && blits.back().dst == o.image &&
+                       blits.back().b.dstOffsets[0].x == 0 && blits.back().b.dstOffsets[1].x == 2560 &&
+                       blits.back().b.dstOffsets[1].y == 1440,
+                   "Streamline: the scaled HUD-less picture is not put where the picture is in the swapchain image");
+        }
+        // (a present with no copy since: a menu, a movie. None, not last frame's)
+        frame_no++;
+        EXPECT(!sl_hudless(cmd, false, true, full, 2560, 1440, swap).made,
+               "Streamline: a present with no copy since is given last frame's HUD-less picture");
+        // (DLSS-G paused (no inputs) or not asked: nothing copied, none made)
+        for (const int making : {0, 2}) {
+            sl_making = making, before = picture_copies(), frame_no++;
+            framegen_hud_before(cmd, &picture, 0);
+            EXPECT(picture_copies() == before && !sl_hudless(cmd, false, true, full, 2560, 1440, swap).made,
+                   "Streamline's DLSS-G not making the frames: the picture still copied for a HUD-less picture");
+        }
+        sl_making = 1;
+        if (!sl_off) {
+            // (bars beside the picture: the image black there and the picture at its place, as the swapchain image)
+            frame_no++;
+            framegen_hud_before(cmd, &picture, 0);
+            const size_t c0 = clears.size();
+            const SlOut b = sl_hudless(cmd, false, true, PresentRect{320, 0, 1920, 1080}, 2560, 1080, swap);
+            const Made_img* bb = image_of(b.view);
+            EXPECT(b.made && bb && bb->w == 2560 && bb->h == 1080 && clears.size() == c0 + 1 && clears.back() == b.image &&
+                       scales.back().dw == 1920 && scales.back().dh == 1080 && blits.back().dst == b.image &&
+                       blits.back().b.dstOffsets[0].x == 320 && blits.back().b.dstOffsets[1].x == 2240 &&
+                       blits.back().b.dstOffsets[1].y == 1080,
+                   "Streamline, bars beside the picture: the HUD-less picture is not black there, or not at the picture's place");
+            // (no scale pass: the HUD-less copy blitted into place as the picture is)
+            scale_on = false, frame_no++;
+            framegen_hud_before(cmd, &picture, 0);
+            const SlOut d = sl_hudless(cmd, false, true, full, 2560, 1440, swap);
+            const Made_img* copy = image_of(last_mask()->views[4]);
+            EXPECT(d.made && copy && blits.back().src == copy->image && blits.back().dst == d.image &&
+                       blits.back().b.srcOffsets[1].x == 2560 && blits.back().b.srcOffsets[1].y == 1440,
+                   "Streamline, no scale pass: the HUD-less copy is not blitted into place as the picture is");
+            scale_on = true;
+            // (a mod's output effect on: none, as the effect would run twice a frame)
+            fx_on = true, frame_no++;
+            framegen_hud_before(cmd, &picture, 0);
+            const size_t pp = passes.size();
+            EXPECT(!sl_hudless(cmd, false, true, full, 2560, 1440, swap).made && passes.size() == pp,
+                   "Streamline: a HUD-less picture made while a mod's output effect is on (it would run twice a frame)");
+            fx_on = false;
+            // (Expanded HDR: the HDR pass after the scale pass, as the picture's, into the HDR10 swapchain's format)
+            dev.hdr = true, frame_no++;
+            framegen_hud_before(cmd, &picture, 0);
+            const SlOut x = sl_hudless(cmd, false, true, full, 2560, 1440, swap10);
+            const Made_img* xb = image_of(x.view);
+            EXPECT(x.made && hdrs.back().src == scales.back().out_view && !hdrs.back().pq && hdrs.back().dw == 2560 &&
+                       blits.back().src == hdrs.back().out && blits.back().dst == x.image && xb && xb->format == swap10,
+                   "Streamline, Expanded HDR: the HUD-less picture does not go through the HDR pass after the scale pass "
+                   "as the picture does");
+            // (Native HDR: a 10-bit copy of the frame, the scene under the HUD encoded as HDR10 (hudless_pq), then the
+            // 10-bit scale pass and the HDR pass, as the picture's)
+            picture.format = VK_FORMAT_R16G16B16A16_SFLOAT, frame_no++;
+            framegen_hud_before(cmd, &picture, 0);
+            const SlOut n = sl_hudless(cmd, true, true, full, 2560, 1440, swap10);
+            const Pass* nmask = last_mask();
+            const Pass* pq = last_pq(hud);
+            const Made_img* nframe = nmask ? image_of(nmask->views[0]) : nullptr;
+            EXPECT(n.made && pq && nframe && nframe->format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 &&
+                       pq->views[2] == nmask->views[4] && pc_float(pq, 4) == 203.0f && scales.back().pq &&
+                       scales.back().src == nmask->views[4] && hdrs.back().pq && hdrs.back().src == scales.back().out_view &&
+                       blits.back().src == hdrs.back().out && blits.back().dst == n.image,
+                   "Streamline, Native HDR: the HUD-less picture is not the 10-bit copy encoded under the HUD as HDR10, then "
+                   "scaled and through the HDR pass as the picture is");
+            // (the encode's pass not made: none, not the linear copy)
+            refuse_pq(hud), frame_no++;
+            framegen_hud_before(cmd, &picture, 0);
+            EXPECT(!sl_hudless(cmd, true, true, full, 2560, 1440, swap10).made,
+                   "Streamline, Native HDR: the linear copy is given as HUD-less when its encode was not made");
+            dev.hdr = false;
+        }
+    }
+    picture.format = VK_FORMAT_B10G11R11_UFLOAT_PACK32;
     std::printf("dlssg hudless (%s): ok\n", mode.c_str());
     return 0;
 }
 '''
 
-FG_OPTIONAL = ("bool dlss_fg_takes_hud(", "bool framegen_hud_wanted(")   # (the fix's: cut where the source has them)
-HUD_OPTIONAL = ("bool hud_ui(", "bool hudless_pq(", "const DlssFgHud* hud_for_dlss_fg(")
+FG_OPTIONAL = ("bool dlss_fg_takes_hud(", "bool dlssg_takes_hud(", "bool framegen_hud_wanted(")   # (cut where the source has them)
+HUD_OPTIONAL = ("VkSampler hud_nearest(", "bool hud_ui(", "bool hudless_pq(", "const DlssFgHud* hud_for_dlss_fg(")
+SL_OPTIONAL = ("bool framegen_hudless_for_dlssg(",)
 DLSS_OPTIONAL = ("bool dlss_fg_hudless_wanted(", "bool dlss_fg_uir(")
 
 
@@ -569,7 +773,8 @@ def fixture(source):
     hud_functions = "".join(block(fg, m) + "\n" for m in ("void hud_retire(", "void hud_free_dead(", "bool hud_image(",
                                                          "bool hud_layer_wanted(", "bool hudless_wanted(",
                                                          "VkFormat hud_layer_format(", "bool hud_layer(") + HUD_OPTIONAL
-                            + ("bool hud_source(", "void framegen_hud_before(") if m in fg or m not in HUD_OPTIONAL)
+                            + ("bool hud_source(", "void framegen_hud_before(") + SL_OPTIONAL
+                            if m in fg or m not in HUD_OPTIONAL + SL_OPTIONAL)
     record = "".join(block(fg, m) + "\n" for m in ("void fixed_dues(", "ClockPlace fixed_clock(", "int64_t pace_lead(",
                                                   "int64_t fixed_hand_due(", "bool framegen_record("))
     return (SETTINGS_CXX + PREFIX + decls + NGX + DLSS_STUBS + dlss_part + structs + FG_STUBS + gate + hud + hud_functions + record +
@@ -593,7 +798,7 @@ def main():
                         "-I" + str(a.source / "gpu/vk"), str(cpp), "-o", str(exe)], check=True)
         base = {k: v for k, v in os.environ.items() if k not in SWITCHES}
         for mode, switches in (("default", {}), ("off", {"RX_VK_DLSS_FG_HUDLESS": "0"}),
-                               ("uir", {"RX_VK_DLSS_FG_UIR": "1"})):
+                               ("uir", {"RX_VK_DLSS_FG_UIR": "1"}), ("sl-off", {"RX_VK_DLSSG_HUDLESS": "0"})):
             subprocess.run([str(exe), mode], check=True, env={**base, **switches}, timeout=60)
 
 

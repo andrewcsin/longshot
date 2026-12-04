@@ -66,11 +66,13 @@ struct Hop {
 struct Negotiated {
     Hop now, most, own_now, own_most;
     int hops = 0;
+    bool saw_gpu = false;
     const char* why = "";
     /// A hop's speeds and widths (now, at most) from the GPU up: own the first one's, and the narrowest of each kept, the
-    /// first of equals (the one nearest the GPU). A hop with neither known is not counted
+    /// first of equals (the one nearest the GPU). A hop with neither known is not counted, even for the GPU
     void add(double gts_now, unsigned width_now, double gts_most, unsigned width_most, const char* where) {
-        if (!(link_gbps(gts_now, width_now) > 0) && !(link_gbps(gts_most, width_most) > 0)) return;
+        const bool gpu = !saw_gpu;
+        saw_gpu = true;
         const auto keep = [&](Hop& h, double gts, unsigned width) {
             const double g = link_gbps(gts, width);
             if (g > 0 && (!(h.gbps() > 0) || g < h.gbps())) {
@@ -78,10 +80,12 @@ struct Negotiated {
                 snprintf(h.where, sizeof h.where, "%s", where);
             }
         };
-        if (!hops++) {
+        if (gpu) {
             keep(own_now, gts_now, width_now);
             keep(own_most, gts_most, width_most);
         }
+        if (!(link_gbps(gts_now, width_now) > 0) && !(link_gbps(gts_most, width_most) > 0)) return;
+        hops++;
         keep(now, gts_now, width_now);
         keep(most, gts_most, width_most);
     }

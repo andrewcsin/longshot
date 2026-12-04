@@ -126,44 +126,48 @@ Measured measure() {
     else {
         VkCommandBufferBeginInfo cbb{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         cbb.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        vkBeginCommandBuffer(cmd, &cbb);
-        vkCmdResetQueryPool(cmd, pool, 0, kRounds * 3);
-        const VkBufferCopy whole{0, 0, kProbeBytes};
-        for (uint32_t r = 0; r < kRounds; r++) {   // (each round: a stamp, up, a stamp, down, a stamp)
-            vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, pool, r * 3);
-            vkCmdCopyBuffer(cmd, host.buffer, vram.buffer, 1, &whole);
-            transfer_done(cmd);
-            vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, pool, r * 3 + 1);
-            vkCmdCopyBuffer(cmd, vram.buffer, host.buffer, 1, &whole);
-            transfer_done(cmd);
-            vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, pool, r * 3 + 2);
-        }
-        vkEndCommandBuffer(cmd);
-        VkCommandBufferSubmitInfo csi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
-        csi.commandBuffer = cmd;
-        VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
-        si.commandBufferInfoCount = 1, si.pCommandBufferInfos = &csi;
-        {
-            std::lock_guard lk(dev.present_mu);
-            submitted = vkQueueSubmit2(dev.queue, 1, &si, fence) == VK_SUCCESS;
-        }
-        done = submitted && vkWaitForFences(dev.device, 1, &fence, VK_TRUE, 5000000000ull) == VK_SUCCESS;
-        uint64_t t[kRounds * 3] = {};
-        if (!submitted) m.why = "the probe's submit was refused";
-        else if (!done) m.why = "the probe did not complete in 5 s";
-        else if (vkGetQueryPoolResults(dev.device, pool, 0, kRounds * 3, sizeof t, t, sizeof t[0],
-                                       VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) != VK_SUCCESS)
-            m.why = "the probe's timestamps were not read";
+        if (vkBeginCommandBuffer(cmd, &cbb) != VK_SUCCESS) m.why = "the probe's command buffer could not begin";
         else {
-            const uint64_t mask = valid_bits >= 64 ? ~0ull : (1ull << valid_bits) - 1;
-            const double ns_tick = dev.props.limits.timestampPeriod;
-            const auto gbps = [&](uint64_t a, uint64_t b) {
-                const uint64_t ticks = (b - a) & mask;
-                return ticks ? (double)kProbeBytes / (ticks * ns_tick) : 0.0;   // (bytes per ns: GB/s)
-            };
-            for (uint32_t r = 0; r < kRounds; r++) {
-                m.up = std::max(m.up, gbps(t[r * 3], t[r * 3 + 1]));
-                m.down = std::max(m.down, gbps(t[r * 3 + 1], t[r * 3 + 2]));
+            vkCmdResetQueryPool(cmd, pool, 0, kRounds * 3);
+            const VkBufferCopy whole{0, 0, kProbeBytes};
+            for (uint32_t r = 0; r < kRounds; r++) {   // (each round: a stamp, up, a stamp, down, a stamp)
+                vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, pool, r * 3);
+                vkCmdCopyBuffer(cmd, host.buffer, vram.buffer, 1, &whole);
+                transfer_done(cmd);
+                vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, pool, r * 3 + 1);
+                vkCmdCopyBuffer(cmd, vram.buffer, host.buffer, 1, &whole);
+                transfer_done(cmd);
+                vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, pool, r * 3 + 2);
+            }
+            if (vkEndCommandBuffer(cmd) != VK_SUCCESS) m.why = "the probe's command buffer could not end";
+            else {
+                VkCommandBufferSubmitInfo csi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+                csi.commandBuffer = cmd;
+                VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+                si.commandBufferInfoCount = 1, si.pCommandBufferInfos = &csi;
+                {
+                    std::lock_guard lk(dev.present_mu);
+                    submitted = vkQueueSubmit2(dev.queue, 1, &si, fence) == VK_SUCCESS;
+                }
+                done = submitted && vkWaitForFences(dev.device, 1, &fence, VK_TRUE, 5000000000ull) == VK_SUCCESS;
+                uint64_t t[kRounds * 3] = {};
+                if (!submitted) m.why = "the probe's submit was refused";
+                else if (!done) m.why = "the probe did not complete in 5 s";
+                else if (vkGetQueryPoolResults(dev.device, pool, 0, kRounds * 3, sizeof t, t, sizeof t[0],
+                                               VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) != VK_SUCCESS)
+                    m.why = "the probe's timestamps were not read";
+                else {
+                    const uint64_t mask = valid_bits >= 64 ? ~0ull : (1ull << valid_bits) - 1;
+                    const double ns_tick = dev.props.limits.timestampPeriod;
+                    const auto gbps = [&](uint64_t a, uint64_t b) {
+                        const uint64_t ticks = (b - a) & mask;
+                        return ticks ? (double)kProbeBytes / (ticks * ns_tick) : 0.0;   // (bytes per ns: GB/s)
+                    };
+                    for (uint32_t r = 0; r < kRounds; r++) {
+                        m.up = std::max(m.up, gbps(t[r * 3], t[r * 3 + 1]));
+                        m.down = std::max(m.down, gbps(t[r * 3 + 1], t[r * 3 + 2]));
+                    }
+                }
             }
         }
     }

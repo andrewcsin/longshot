@@ -2356,6 +2356,18 @@ void mkwvk_close_asked(void) {
 
 static MkwVkHost host_storage;
 
+#if defined(__linux__)
+// (host/posix/win32_posix.c's own copy here: the window's state it reads, never the executable's by name)
+extern "C" const MkwVkWindowLink* hos_posix_window_link;
+// (longshot) whoever owns the window hands it its state (vk_api.h MkwVkWindowLink): the executable in one process, the
+// renderer's own process's window module (gpu/proc/rp_window.c) in the split. Kept for the run; once, before start
+extern "C" __attribute__((visibility("default"))) void mkwvk_window_link(const MkwVkWindowLink* link) {
+    static MkwVkWindowLink kept;
+    if (!link || link->size < sizeof kept) return;
+    kept = *link;
+    __atomic_store_n(&hos_posix_window_link, &kept, __ATOMIC_RELEASE);
+}
+#endif
 static const MkwVkRenderer* init_body(const MkwVkHost* h);
 extern "C"
 #ifdef _WIN32

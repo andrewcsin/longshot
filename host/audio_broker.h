@@ -16,7 +16,7 @@
 #include <stdint.h>
 
 #define HOS_AUDIO_BLOCK_ENV "LONGSHOT_AUDIO_BLOCK"
-#define HOS_AUDIO_BLOCK_SIZE 163840
+#define HOS_AUDIO_BLOCK_SIZE 327680
 #define HOS_AUDIO_BLOCK_VERSION 1
 #define HOS_AUDIO_OUT_FRAMES 4800      /* the output ring: 100 ms at 48 kHz (waveOut's 10 blocks of 10 ms before) */
 #define HOS_AUDIO_OUT_MAX_CH 6
@@ -28,6 +28,13 @@
 #define HOS_AUDIO_NAME_CAP 128
 #define HOS_AUDIO_OUT_LIST_AT 143360   /* HosAudioDevice[HOS_AUDIO_LIST_MAX]: the outputs */
 #define HOS_AUDIO_MIC_LIST_AT 151552   /* the microphones */
+/* (longshot) The side streams: a DualSense's speaker and its HD rumble (host/pad_speaker.c, host/rumble_renhdrum.c), four
+   float channels each to the pad's own sound card, through the builder as the main output is */
+#define HOS_AUDIO_AUX_SLOTS 2
+#define HOS_AUDIO_AUX_FRAMES 4800
+#define HOS_AUDIO_AUX_MAX_CH 4
+#define HOS_AUDIO_AUX_AT 163840        /* slot k at + k * HOS_AUDIO_AUX_STRIDE: frames * channels float */
+#define HOS_AUDIO_AUX_STRIDE 81920
 
 enum { HOS_AUDIO_SERVING = 1, HOS_AUDIO_NO_LIBRARY = 2 };   /* builder_state */
 
@@ -36,7 +43,18 @@ typedef struct {
     char name[HOS_AUDIO_NAME_CAP];
     uint32_t token;                  /* the builder's number for it (a microphone's open asks by it) */
     uint32_t channels;               /* an output's speakers as the builder counts them: 2, or 6 and more for 5.1 */
+    uint8_t container[16];           /* (Windows) its device container: a pad's own sound card is found by it; 0 none */
 } HosAudioDevice;
+
+typedef struct {                     /* a side stream's: the game's half */
+    uint32_t seq, open, token, channels;   /* token: the output's index in the list */
+    uint64_t write;                  /* frames written, ever */
+    uint32_t frames, pad;            /* the device buffer asked (0: the default) */
+} HosAudioAuxGame;
+typedef struct {                     /* the builder's half */
+    uint32_t served, state;          /* 1 playing */
+    uint64_t read;
+} HosAudioAuxBuilder;
 
 typedef struct {
     char magic[8];                   /* 0: "LSAUDIO1", the builder's */
@@ -55,7 +73,8 @@ typedef struct {
     uint32_t lists_ask;              /* 120: bumped to have the lists made again */
     uint32_t mic_token;              /* 124: the microphone wanted (0: the default) */
     char out_want[HOS_AUDIO_ID_CAP]; /* 128: the output wanted ("": the default) */
-    uint8_t pad1[1024 - 128 - HOS_AUDIO_ID_CAP];
+    HosAudioAuxGame aux[HOS_AUDIO_AUX_SLOTS];   /* 320 */
+    uint8_t pad1[1024 - 320 - HOS_AUDIO_AUX_SLOTS * 32];
     /* ---- the builder's: 1024 ---- */
     uint64_t heartbeat;              /* 1024: moves every 50 ms while the builder serves */
     uint64_t out_read;               /* 1032: frames played, ever */
@@ -68,6 +87,7 @@ typedef struct {
     uint32_t lists_seq;              /* 1080: bumped once the lists below are whole */
     uint32_t out_count, mic_count;   /* 1084 */
     uint32_t default_channels;       /* 1092: the default output's speakers */
+    HosAudioAuxBuilder aux_b[HOS_AUDIO_AUX_SLOTS];   /* 1096 */
 } HosAudioBlockHead;
 
 #ifdef __cplusplus
@@ -96,7 +116,19 @@ int hos_audio_broker_mic_available(void *mic);
 int hos_audio_broker_mic_read(void *mic, void *dst, int bytes);
 void hos_audio_broker_mic_clear(void *mic);
 void hos_audio_broker_mic_close(void *mic);
-int hos_audio_broker_mic_is(void *mic);   /* whether a handle is the builder's */
+int hos_audio_broker_mic_is(void *mic);
+/* The side streams: as host/hos_sdl.h's hos_sdl_audio_open on the output `index` of the builder's list, the game's pull
+   called from a thread of the broker's ahead of the device; NULL when none is free */
+void *hos_audio_broker_aux_open(int index, int freq, int channels, int frames,
+                                void (*pull)(void *user, uint8_t *out, int len), void *user);
+void hos_audio_broker_aux_close(void *aux);
+int hos_audio_broker_aux_alive(void *aux);
+int hos_audio_broker_aux_is(void *aux);
+int hos_audio_broker_output_channels(int index);
+/* (Windows) the output whose device container is `container`: its index, -1 none or more than one */
+int hos_audio_broker_output_of_container(const uint8_t container[16]);
+/* HOS_AUDIO_DEVICE's value as the builder's list knows it (an id or a name): the id, NULL when none */
+const char *hos_audio_broker_output_named(const char *id_or_name);   /* whether a handle is the builder's */
 #ifdef __cplusplus
 }
 #endif

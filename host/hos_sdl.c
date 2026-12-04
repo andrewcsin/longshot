@@ -738,6 +738,32 @@ int hos_sdl_push_key(int scancode, int down) {
 }
 
 /* ---- sound ---- */
+/* (longshot) When the builder plays the sound (host/audio_broker.h), the outputs are its list and a side stream (a
+   DualSense's speaker, HD rumble) its own: the game opens no sound device. The renderer's process has no broker; the
+   fixtures that compile this section alone link none (weak) */
+#include "audio_broker.h"
+#if defined(LONGSHOT_RENDER_PROCESS)
+static int sdl_broker(void) { return 0; }
+static int sdl_aux(void *a) { (void)a; return 0; }
+#define BROKERED(call) 0
+#elif defined(_WIN32)
+static int sdl_broker(void) { return hos_audio_broker_on(); }
+static int sdl_aux(void *a) { return hos_audio_broker_aux_is(a); }
+#define BROKERED(call) call
+#else
+extern int hos_audio_broker_on(void) __attribute__((weak));
+extern int hos_audio_broker_aux_is(void *) __attribute__((weak));
+extern void hos_audio_broker_aux_close(void *) __attribute__((weak));
+extern int hos_audio_broker_aux_alive(void *) __attribute__((weak));
+extern int hos_audio_broker_output_count(void) __attribute__((weak));
+extern int hos_audio_broker_output_info(int, char *, int, char *, int) __attribute__((weak));
+extern int hos_audio_broker_output_channels(int) __attribute__((weak));
+extern int hos_audio_broker_output_resolve(const char *) __attribute__((weak));
+extern void *hos_audio_broker_aux_open(int, int, int, int, void (*)(void *, uint8_t *, int), void *) __attribute__((weak));
+static int sdl_broker(void) { return hos_audio_broker_on && hos_audio_broker_on(); }
+static int sdl_aux(void *a) { return hos_audio_broker_aux_is && hos_audio_broker_aux_is(a); }
+#define BROKERED(call) call
+#endif
 
 /* SDL's physical IDs and list positions are not durable identities. Intern backend-qualified names instead:
    a token never changes meaning during this process, even if enumeration reorders while a stream is opening.
@@ -835,12 +861,14 @@ static int playback_refresh(void) {   /* playback_lock held; no stream opened */
     return count;
 }
 int hos_sdl_output_count(void) {
+    if (sdl_broker()) return BROKERED(hos_audio_broker_output_count());
     AcquireSRWLockExclusive(&playback_lock);
     int count = playback_refresh();
     ReleaseSRWLockExclusive(&playback_lock);
     return count;
 }
 int hos_sdl_output_info(int index, char *id, int id_capacity, char *name, int name_capacity) {
+    if (sdl_broker()) return BROKERED(hos_audio_broker_output_info(index, id, id_capacity, name, name_capacity));
     if (index < 0 || !id || !name || id_capacity <= 0 || name_capacity <= 0) return 0;
     int ok = 0;
     AcquireSRWLockShared(&playback_lock);
@@ -855,6 +883,7 @@ int hos_sdl_output_info(int index, char *id, int id_capacity, char *name, int na
     return ok;
 }
 int hos_sdl_output_channels(int index) {
+    if (sdl_broker()) return BROKERED(hos_audio_broker_output_channels(index));
     int channels = 0;
     AcquireSRWLockShared(&playback_lock);
     for (PlaybackEndpoint *p = playback_endpoints; p; p = p->next)
@@ -863,6 +892,7 @@ int hos_sdl_output_channels(int index) {
     return channels;
 }
 int hos_sdl_output_resolve(const char *id) {
+    if (sdl_broker()) return BROKERED(hos_audio_broker_output_resolve(id));
     int token = -1;
     if (!id || !*id) return -1;
     AcquireSRWLockExclusive(&playback_lock);
@@ -912,6 +942,8 @@ static int pad_endpoint(void *pad, PadVolume *volume) {
         if (!pad || !game_builder_pad_container(pad, (uint8_t *)&pad_container) ||
             !memcmp(&pad_container, &no_container, sizeof pad_container))
             return -1;
+        /* (the builder's sound: its list carries each output's container; the game asks no sound system) */
+        if (sdl_broker()) return BROKERED(hos_audio_broker_output_of_container((const uint8_t *)&pad_container));
     } else {
         const char *path = hos_sdl_pad_path(pad);
         WCHAR wide[1024];
@@ -1064,6 +1096,9 @@ static void pull2(void *p, uint8_t *out, int len) {   /* (SDL2: a device callbac
 static SRWLOCK audio_open_lock = SRWLOCK_INIT;
 void *hos_sdl_audio_open(unsigned device, int freq, int channels, int s16, int frames,
                         void (*pull)(void *user, uint8_t *out, int len), void *user) {
+    /* (a side stream on the builder's list's output `device`: float only, as the speaker and rumble ask) */
+    if (sdl_broker() && device != UINT_MAX)
+        return s16 ? NULL : BROKERED(hos_audio_broker_aux_open((int)device, freq, channels, frames, pull, user));
     uint32_t physical = 0xFFFFFFFFu;
     const char *name = NULL;
     AcquireSRWLockExclusive(&playback_lock);
@@ -1124,6 +1159,7 @@ void *hos_sdl_audio_open(unsigned device, int freq, int channels, int s16, int f
     return p;
 }
 void hos_sdl_audio_close(void *audio) {
+    if (sdl_aux(audio)) { BROKERED(hos_audio_broker_aux_close(audio)); return; }
     Pull *p = (Pull *)audio;
     if (!p) return;
     /* Both close operations wait for an in-flight callback. Do not hold the WaveOut queue mutex here. */
@@ -1132,6 +1168,7 @@ void hos_sdl_audio_close(void *audio) {
     free(p);
 }
 int hos_sdl_audio_alive(void *audio) {
+    if (sdl_aux(audio)) return BROKERED(hos_audio_broker_aux_alive(audio));
     Pull *p = (Pull *)audio;
     if (!p) return 0;
     uint64_t now = (uint64_t)GetTickCount64();

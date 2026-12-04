@@ -64,6 +64,7 @@ struct Fake {
     refuse: Arc<Mutex<Vec<u32>>>,
     mic_bytes: Arc<Mutex<Vec<u8>>>,
     mics_opened: Arc<AtomicUsize>,
+    aux: Arc<Mutex<Option<Arc<AuxPuller>>>>,
 }
 struct FakeOut;
 impl OutStream for FakeOut {}
@@ -85,7 +86,7 @@ impl Sound for Fake {
         self.outputs.lock().unwrap().clone()
     }
     fn mics(&self) -> Vec<Dev> {
-        vec![Dev { id: String::new(), name: "Mic".into(), token: 7, channels: 1 }]
+        vec![Dev { id: String::new(), name: "Mic".into(), token: 7, channels: 1, container: [0; 16] }]
     }
     fn default_channels(&self) -> u32 {
         6
@@ -97,6 +98,11 @@ impl Sound for Fake {
         self.opened.lock().unwrap().push((token, channels));
         Some(Box::new(FakeOut))
     }
+    fn open_aux(&self, token: u32, channels: u32, _: u32, p: Arc<AuxPuller>) -> Option<Box<dyn OutStream>> {
+        self.opened.lock().unwrap().push((Some(token), channels));
+        *self.aux.lock().unwrap() = Some(p);
+        Some(Box::new(FakeOut))
+    }
     fn open_mic(&self, _: u32, _: u32, _: u32, _: u16) -> Option<Box<dyn MicStream>> {
         self.mics_opened.fetch_add(1, Ordering::Relaxed);
         Some(Box::new(FakeMic(self.mic_bytes.clone())))
@@ -104,7 +110,7 @@ impl Sound for Fake {
 }
 
 fn dev(id: &str, token: u32) -> Dev {
-    Dev { id: id.into(), name: id.into(), token, channels: 2 }
+    Dev { id: id.into(), name: id.into(), token, channels: 2, container: [0; 16] }
 }
 
 #[test]
@@ -126,6 +132,16 @@ fn the_layout_is_host_audio_broker_h_s() {
     assert_eq!(def("HOS_AUDIO_NAME_CAP"), NAME_CAP);
     assert_eq!(def("HOS_AUDIO_OUT_LIST_AT"), OUT_LIST_AT);
     assert_eq!(def("HOS_AUDIO_MIC_LIST_AT"), MIC_LIST_AT);
+    assert_eq!(def("HOS_AUDIO_AUX_SLOTS"), AUX_SLOTS);
+    assert_eq!(def("HOS_AUDIO_AUX_FRAMES") as u64, AUX_FRAMES);
+    assert_eq!(def("HOS_AUDIO_AUX_MAX_CH"), AUX_MAX_CH);
+    assert_eq!(def("HOS_AUDIO_AUX_AT"), AUX_AT);
+    assert_eq!(def("HOS_AUDIO_AUX_STRIDE"), AUX_STRIDE);
+    const _: () = assert!(MIC_LIST_AT + LIST_MAX * ENTRY <= AUX_AT);
+    const _: () = assert!(AUX_FRAMES as usize * AUX_MAX_CH * 4 <= AUX_STRIDE);
+    const _: () = assert!(AUX_AT + AUX_SLOTS * AUX_STRIDE <= SIZE);
+    assert!(h.contains("HosAudioAuxGame aux[HOS_AUDIO_AUX_SLOTS];   /* 320 */") && at::aux_game(0) == 320);
+    assert!(h.contains("aux_b[HOS_AUDIO_AUX_SLOTS];   /* 1096 */") && at::aux_builder(0) == 1096);
     // (no region over another, all inside)
     const _: () = assert!(OUT_AT + OUT_FRAMES as usize * OUT_MAX_CH * 2 <= MIC_AT);
     const _: () = assert!(MIC_AT + MIC_BYTES as usize <= OUT_LIST_AT);
@@ -421,4 +437,89 @@ fn ring_adds_no_latency() {
     // (a 10 ms device period: a frame waits at most about one period plus a scheduler's jitter; the median well under)
     assert!(q(&waits, 0.5) < 12.0, "median wait {:.2} ms", q(&waits, 0.5));
     assert!(q(&costs, 0.5) < 500.0, "handoff {:.1} us", q(&costs, 0.5));
+}
+
+#[test]
+fn a_pad_s_side_stream_plays_through_the_builder_and_its_floats_are_checked() {
+    let m = mem();
+    let fake = Fake::default();
+    let mut pad = dev("sdl:wasapi:DualSense", 9);
+    pad.container = [7; 16];
+    fake.outputs.lock().unwrap().extend([dev("sdl:wasapi:Speakers", 1), pad]);
+    let mut svc = Service::new(m.view.clone(), fake.clone());
+    let mut c = [0u8; 16];
+    m.view.read_bytes(OUT_LIST_AT + ENTRY + ID_CAP + NAME_CAP + 8, &mut c);
+    assert_eq!(c, [7; 16], "the pad's container in the list: the game finds its sound card by it");
+    let g = at::aux_game(1);
+    m.view.set32(g + 8, 1); // (the list's second: the pad's)
+    m.view.set32(g + 12, 4);
+    m.view.set32(g + 4, 1);
+    m.view.set32(g, 1);
+    svc.step();
+    assert_eq!(fake.opened.lock().unwrap().last(), Some(&(Some(9), 4)));
+    assert_eq!((m.view.get32(at::aux_builder(1)), m.view.get32(at::aux_builder(1) + 4)), (1, 1));
+    let p = fake.aux.lock().unwrap().clone().unwrap();
+    // (three frames written by the game: a NaN, a blast, a sample)
+    let base = AUX_AT + AUX_STRIDE;
+    let vals = [f32::NAN, 40.0, 0.25, -0.5, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    for (i, v) in vals.iter().enumerate() {
+        m.view.set32(base + i * 4, v.to_bits());
+    }
+    m.view.set64(g + 16, 3);
+    let mut out = [9.0f32; 16];
+    assert_eq!(p.fill(&mut out), 3);
+    assert_eq!(&out[..4], &[0.0, 1.0, 0.25, -0.5]);
+    assert!(out[12..].iter().all(|&v| v == 0.0), "the fourth frame: silence");
+    assert_eq!(m.view.get64(at::aux_builder(1) + 8), 3);
+    m.view.set64(g + 16, u64::MAX); // (hostile: resync, not 2^64 frames)
+    assert_eq!(p.fill(&mut out), 0);
+    // (an index past the list, or 9 channels: nothing opened)
+    m.view.set32(g + 8, 99);
+    m.view.set32(g, 2);
+    svc.step();
+    assert_eq!(m.view.get32(at::aux_builder(1) + 4), 0);
+}
+
+#[test]
+fn windows_outputs_keep_their_endpoint_ids_and_count_speakers_by_mask() {
+    let devs = vec![dev("Speakers (Realtek)", 1), dev("Scarlett 8i6", 2), dev("Twin", 3)];
+    let ep = |id: &str, name: &str, ch: u32, mask: u32| Endpoint {
+        id: id.into(),
+        name: name.into(),
+        container: [id.len() as u8; 16],
+        channels: ch,
+        extensible: true,
+        mask,
+    };
+    let endpoints = [
+        ep("{0.0.0.00000000}.{aaaa}", "Speakers (Realtek)", 6, 0x3f),
+        ep("{0.0.0.00000000}.{bbbb}", "Scarlett 8i6", 8, 0),
+        ep("{0.0.0.00000000}.{c1}", "Twin", 2, 3),
+        ep("{0.0.0.00000000}.{c2}", "Twin", 2, 3),
+    ];
+    let got = with_endpoints(
+        devs.into_iter().map(|mut d| {
+            d.name = d.id.clone();
+            d
+        }).collect(),
+        &endpoints,
+    );
+    assert_eq!(got[0].id, "{0.0.0.00000000}.{aaaa}", "a saved WASAPI choice is the builder's id too");
+    assert_eq!(got[0].channels, 6, "5.1 by its mask");
+    assert_eq!(got[1].channels, 2, "an interface's 8 outputs of no mask: stereo");
+    assert_eq!(got[2].id, "Twin", "two endpoints of one name: neither guessed");
+    assert_eq!(layout_channels(8, true, 0x63f), 8);
+    assert_eq!(layout_channels(4, true, 0x33), 2, "quad: no centre");
+    assert_eq!(layout_channels(6, false, 0x3f), 2);
+}
+
+#[test]
+fn a_dropped_block_is_unmapped() {
+    let b = Block::new().unwrap();
+    let v = b.view.clone();
+    drop(v);
+    drop(b); // (unmapped: a later block maps afresh)
+    let b = Block::new().unwrap();
+    b.view.set32(at::ATTACHED, 1);
+    assert_eq!(b.view.get32(at::ATTACHED), 1);
 }

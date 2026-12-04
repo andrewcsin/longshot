@@ -137,6 +137,7 @@ static int hos_audio_broker_out_open(int channels, const char *want, int mute) {
     return broker_state;
 }
 static void hos_audio_broker_out_close(void) { broker_closes++; }
+static const char *hos_audio_broker_output_named(const char *v) { return v && !strcmp(v, "Headset") ? "sdl:wasapi:Headset" : NULL; }
 static int hos_audio_broker_out_state(void) { return broker_state; }
 static int hos_audio_broker_out_write(const int16_t *pcm, int frames, int channels) {
     (void)pcm;
@@ -537,6 +538,15 @@ int main(int argc, char **argv) {
         CHECK(!broker_on && !out_via_broker && wout && open_calls > opens);
         frames(4, 1);
         CHECK(accepted >= 2);
+    } else if (!strcmp(scenario, "broker-forced")) {   /* (HOS_AUDIO_DEVICE: an output the builder lists, by name) */
+        output_close();
+        broker_on = 1, device_override = "Headset";
+        output_open();
+        CHECK(out_broker && !strcmp(broker_want, "sdl:wasapi:Headset") && (route_state & HOS_OUTPUT_OVERRIDE));
+        output_close();
+        device_override = "3";   /* (a waveOut number names none: the default, said) */
+        output_open();
+        CHECK(out_broker && !strcmp(broker_want, "") && logs > 0);
     } else if (!strcmp(scenario, "broker-unavailable")) {
         output_close();
         broker_on = 1, broker_state = HOS_OUTPUT_UNAVAILABLE;

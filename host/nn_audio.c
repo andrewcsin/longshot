@@ -1143,8 +1143,11 @@ static void output_open(void) {
     if (dump) channels = out_channels;   /* (a dump keeps one layout: no stereo fallback) */
     out_via_broker = hos_audio_broker_on();
     if (out_via_broker) {
-        if (forced) hos_log("audio: HOS_AUDIO_DEVICE names a waveOut device: the builder plays the sound on the default");
-        const int st = hos_audio_broker_out_open(channels, named && !out_force_default ? out_wanted : "", env_on("HOS_AUDIO_MUTE"));
+        /* (HOS_AUDIO_DEVICE: an output's id or name in the builder's list; a waveOut number names none there) */
+        const char *pick = forced && !out_force_default ? hos_audio_broker_output_named(override) : NULL;
+        if (forced && !pick) hos_log("audio: HOS_AUDIO_DEVICE=%s is no output the builder lists (an id or a name): the default", override);
+        const char *want = pick ? pick : named && !out_force_default ? out_wanted : "";
+        const int st = hos_audio_broker_out_open(channels, want, env_on("HOS_AUDIO_MUTE"));
         if (st >= 0) {
             out_broker = !(st & HOS_OUTPUT_UNAVAILABLE);
             out_channels = channels;

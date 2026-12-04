@@ -2,12 +2,12 @@
 #include "audio_broker.h"
 #include "audio_output_devices.h"   /* (HOS_OUTPUT_*) */
 #include "hos.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
+#include <windows.h>   /* (host/posix's on Linux: the locks and the pump's thread) */
+#ifndef _WIN32
 #include <sys/mman.h>
 #endif
 
@@ -285,4 +285,126 @@ void hos_audio_broker_mic_close(void *mic) {
     mic_live = 0;
     STORE(&head->mic_open, 0u);
     __atomic_add_fetch(&head->mic_seq, 1, __ATOMIC_ACQ_REL);
+}
+
+/* ---- the side streams: a pad's speaker and HD rumble ----------------------------------------------------------- */
+int hos_audio_broker_output_channels(int index) {
+    if (!hos_audio_broker_on() || index < 0 || index >= out_count()) return 0;
+    const uint32_t c = list_at(HOS_AUDIO_OUT_LIST_AT)[index].channels;
+    return c <= 32 ? (int)c : 0;
+}
+
+int hos_audio_broker_output_of_container(const uint8_t container[16]) {
+    static const uint8_t none[16];
+    if (!hos_audio_broker_on() || !container || !memcmp(container, none, 16)) return -1;
+    int found = -1, n = 0;
+    for (int i = 0, c = out_count(); i < c; i++)
+        if (!memcmp(list_at(HOS_AUDIO_OUT_LIST_AT)[i].container, container, 16)) found = i, n++;
+    return n == 1 ? found : -1;
+}
+
+const char *hos_audio_broker_output_named(const char *v) {
+    static char id[HOS_AUDIO_ID_CAP];
+    if (!hos_audio_broker_on() || !v || !*v) return NULL;
+    lists_fresh();
+    const int at = hos_audio_broker_output_resolve(v);
+    if (at >= 0) { snprintf(id, sizeof id, "%s", v); return id; }
+    for (int i = 0, n = out_count(); i < n; i++) {
+        char name[HOS_AUDIO_NAME_CAP];
+        if (copy_entry(list_at(HOS_AUDIO_OUT_LIST_AT) + i, id, sizeof id, name, sizeof name) && !strcmp(name, v)) return id;
+    }
+    return NULL;
+}
+
+typedef struct {
+    int slot, channels, ahead;   /* ahead: frames kept queued before the device */
+    volatile int live;
+    void (*pull)(void *user, uint8_t *out, int len);
+    void *user;
+} Aux;
+static Aux aux[HOS_AUDIO_AUX_SLOTS];
+static SRWLOCK aux_lock = SRWLOCK_INIT;   /* (the pump against open and close: a closed stream's pull never runs after) */
+static HANDLE aux_thread;
+
+/* the pulls run here, ahead of the builder's device: each live stream topped up to its `ahead` every 2 ms */
+static DWORD WINAPI aux_pump(void *p) {
+    (void)p;
+    float buf[512 * HOS_AUDIO_AUX_MAX_CH];
+    for (;;) {
+        hos_sleep_ns(2000000);
+        AcquireSRWLockShared(&aux_lock);
+        for (int k = 0; k < HOS_AUDIO_AUX_SLOTS; k++) {
+            Aux *a = &aux[k];
+            if (!a->live) continue;
+            HosAudioAuxGame *g = &head->aux[k];
+            const uint64_t w = __atomic_load_n(&g->write, __ATOMIC_RELAXED), r = LOAD(&head->aux_b[k].read);
+            uint64_t queued = w - r;
+            if (queued > HOS_AUDIO_AUX_FRAMES) queued = 0;   /* (the builder started over) */
+            int want = a->ahead - (int)queued;
+            uint64_t at = w;
+            while (want > 0) {
+                const int n = want < 512 ? want : 512;
+                a->pull(a->user, (uint8_t *)buf, n * a->channels * (int)sizeof(float));
+                float *ring = (float *)(base + HOS_AUDIO_AUX_AT + (size_t)k * HOS_AUDIO_AUX_STRIDE);
+                for (int i = 0; i < n; i++) {
+                    const size_t f = (size_t)((at + (uint64_t)i) % HOS_AUDIO_AUX_FRAMES);
+                    memcpy(ring + f * (size_t)a->channels, buf + (size_t)i * (size_t)a->channels, sizeof(float) * (size_t)a->channels);
+                }
+                at += (uint64_t)n, want -= n;
+                STORE(&g->write, at);
+            }
+        }
+        ReleaseSRWLockShared(&aux_lock);
+    }
+    return 0;
+}
+
+void *hos_audio_broker_aux_open(int index, int freq, int channels, int frames,
+                                void (*pull)(void *user, uint8_t *out, int len), void *user) {
+    if (!hos_audio_broker_on() || index < 0 || index >= out_count() || freq != 48000 || channels < 1 ||
+        channels > HOS_AUDIO_AUX_MAX_CH || !pull)
+        return NULL;
+    AcquireSRWLockExclusive(&aux_lock);
+    int k = 0;
+    while (k < HOS_AUDIO_AUX_SLOTS && aux[k].live) k++;
+    if (k == HOS_AUDIO_AUX_SLOTS) { ReleaseSRWLockExclusive(&aux_lock); return NULL; }
+    HosAudioAuxGame *g = &head->aux[k];
+    STORE(&g->token, (uint32_t)index);
+    STORE(&g->channels, (uint32_t)channels);
+    STORE(&g->frames, (uint32_t)(frames > 0 ? frames : 0));
+    STORE(&g->open, 1u);
+    const uint32_t seq = __atomic_add_fetch(&g->seq, 1, __ATOMIC_ACQ_REL);
+    ReleaseSRWLockExclusive(&aux_lock);
+    for (int i = 0; i < 1000 && LOAD(&head->aux_b[k].served) != seq; i++) hos_sleep_ns(1000000);
+    if (LOAD(&head->aux_b[k].served) != seq || LOAD(&head->aux_b[k].state) != 1) {
+        STORE(&g->open, 0u);
+        __atomic_add_fetch(&g->seq, 1, __ATOMIC_ACQ_REL);
+        return NULL;
+    }
+    AcquireSRWLockExclusive(&aux_lock);
+    /* (the device's buffer twice ahead: 10 ms by default, the low-latency speaker's 256 frames) */
+    aux[k].slot = k, aux[k].channels = channels, aux[k].ahead = 2 * (frames > 0 ? frames : 480);
+    aux[k].pull = pull, aux[k].user = user, aux[k].live = 1;
+    if (!aux_thread) aux_thread = CreateThread(NULL, 0, aux_pump, NULL, 0, NULL);
+    ReleaseSRWLockExclusive(&aux_lock);
+    return &aux[k];
+}
+
+int hos_audio_broker_aux_is(void *p) {
+    return p && (Aux *)p >= aux && (Aux *)p < aux + HOS_AUDIO_AUX_SLOTS;
+}
+
+void hos_audio_broker_aux_close(void *p) {
+    if (!hos_audio_broker_aux_is(p) || !head) return;
+    Aux *a = (Aux *)p;
+    AcquireSRWLockExclusive(&aux_lock);   /* (waits out a pump pass: no pull after this returns) */
+    a->live = 0;
+    STORE(&head->aux[a->slot].open, 0u);
+    __atomic_add_fetch(&head->aux[a->slot].seq, 1, __ATOMIC_ACQ_REL);
+    ReleaseSRWLockExclusive(&aux_lock);
+}
+
+int hos_audio_broker_aux_alive(void *p) {
+    if (!hos_audio_broker_aux_is(p) || !head || !((Aux *)p)->live) return 0;
+    return hos_audio_broker_alive() && LOAD(&head->aux_b[((Aux *)p)->slot].state) == 1;
 }

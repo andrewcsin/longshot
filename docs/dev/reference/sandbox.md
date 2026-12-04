@@ -269,13 +269,14 @@ SteamOS 3.8 runs 6.16 (ABI 7): files, devices, signals and TCP are confined ther
 bus and the other local services (SteamOS lets a user make a user namespace, and Steam's pressure-vessel lets the game
 make one inside its own), so a player's script mods run; abstract sockets are scoped too (ABI 6 and later).
 
-**Open on every kernel**, because the window and the sound need a way into a server that is not confined:
+**Open on every kernel**, because the window needs a way into a server that is not confined (and the sound, when the
+builder does not play it: [the sound](#the-sound)):
 
 - **X11**, when the game draws through it (not Wayland): XTEST can type and click into your other windows, and another
   window's picture can be read.
-- **PulseAudio**: a client can ask the server to load a module, and some modules write files or listen on the network
+- **PulseAudio** (only with `LONGSHOT_AUDIO_BROKER=0`, or a builder without SDL3): a client can ask the server to load a module, and some modules write files or listen on the network
   (PipeWire's pulse server refuses most).
-- **PipeWire**: a client sees your other streams and can record them (the microphone, a screen share).
+- **PipeWire** (the same): a client sees your other streams and can record them (the microphone, a screen share).
 - The kernel itself, through the GPU's driver and the devices above, and `/proc` (other processes' command lines; and
   written where the kernel lets your user, so the game could raise another of your processes' `oom_score_adj`, making it
   the first an out-of-memory stop ends).
@@ -603,6 +604,37 @@ that sends a malformed frame, an empty one or a descriptor beside a request lose
 way only, beside the files' reply that gives one). Co-op does not exist yet; its
 sockets will live in the builder too. The updater is the launcher's, which is not confined.
 
+### The sound
+
+The builder plays the game's sound (`build_core::audio_block`, `host/audio_broker.h`), as it reads the pads: the game opens
+no sound device and talks to no sound server, so its rules (`Profile::Game` and `Profile::GameSplit`) have no `/dev/snd`,
+no PulseAudio or PipeWire socket and none of their or ALSA's settings, and on Windows the game calls no WASAPI or
+waveOut. At each start but the shader preparation's the builder makes a shared block (Linux a memory file, Windows a
+section in the game's handle list) and names it in `LONGSHOT_AUDIO_BLOCK`; the sandbox closes sound when that variable is
+set.
+
+- **Output**: the game mixes as before, on its own clock, and writes each 5 ms frame into the block's ring (100 ms of
+  room, the waveOut queue it replaces); the builder's SDL3 device callback takes from it what the device asks for. The
+  ring adds no buffering: a frame waits for the device's next callback as it did in the waveOut queue (median 5 ms,
+  at most one 10 ms device period, `build_core::audio_block`'s `ring_adds_no_latency`); the handoff is a few
+  microseconds a callback. The builder publishes how far it read, the device's state and channels, the outputs and
+  microphones (the Output device and Microphone rows' lists) and a heartbeat.
+- **The Output device row**: on Windows each output is listed by its endpoint id, as the game saved it before, so a
+  choice keeps its device; Auto counts 5.1 by the endpoint's speaker mask (an audio interface's 8 outputs are stereo).
+  A chosen device that goes away: the default stands in, said in the row, and the builder goes back to it when it
+  returns. `HOS_AUDIO_DEVICE` names an output by its id or name; a waveOut number names none, and the default plays.
+- **The microphone** comes back in a second ring, recorded in the format the game asked for; one at a time.
+- **A DualSense's speaker and HD rumble** (`host/pad_speaker.c`, `host/rumble_renhdrum.c`) are side streams in the
+  block: the builder opens the pad's own sound card, found by its device container in the outputs' list, and the game's
+  pull runs on a thread of its own ahead of the device (twice its buffer).
+- **The game is untrusted**: the builder keeps its own read places, reads the block with atomics only, resyncs a write
+  place out of range, and takes an id only NUL-ended, UTF-8 and printable, a format only of the few the game asks for,
+  and floats only finite and within full scale.
+- **Fallback**: no block (`LONGSHOT_AUDIO_BROKER=0`), no SDL3 beside the builder or the game, or a builder that stops
+  answering for 2 s: the game opens its own device, and says so in its log (`audio: ... the game plays its own sound`).
+  With `LONGSHOT_AUDIO_BROKER=0` the sandbox keeps the sound's rules; with the builder's sound gone mid-run it does
+  not, and a confined game is then silent.
+
 ## The trust file
 
 The profile's `trust.json` (beside its `profile.json`; the only trust file, and none without a profile) keeps the unsafe tier's grants and the code a player accepted
@@ -920,7 +952,7 @@ other processes' named objects. To be checked by a run, each with the log's `san
 | **The drivers' shader caches** | a driver may put its cache under the container's own `%LOCALAPPDATA%\Packages\longshot.game\AC` instead of the folders granted | a second start compiles nothing (`vk:` cache lines); the cache folders' times |
 | **Pads through the builder's SDL3** (XInput, DualSense, Switch Pro, 8BitDo) | SDL3 must be beside the builder or the game; not yet run on Windows since the builder reads them | each pad opens and its buttons and sticks work; motion, ordinary rumble, hotplug and reconnect; `pads:` lines in the builder's log |
 | **Switch 2 Pro over USB** | the builder's driver (`build_core::switch2`) opens it through WinUSB and HID and gives it to the builder's SDL3 as a virtual pad; not yet run on Windows since it moved out of the game | the pad opens in the game, its buttons, sticks, motion and rumble; **Scan tag on controller** reads an amiibo; `switch2:` lines in the builder's log; a bridge program after `HOS_SWITCH2=0` |
-| **WASAPI output** | should work | sound plays, the output device can be changed |
+| **Sound through the builder's SDL3** (WASAPI in the builder, none in the game) | not yet run on Windows | sound plays; the Output device row lists the endpoints and a choice saved before keeps its device; Auto picks 5.1 only for a 5.1 or 7.1 speaker mask; the microphone; a DualSense's speaker and HD rumble over USB; `audio: the builder plays the sound` in the game's log |
 | **The Steam overlay, Steam Input**, other injected overlays (Discord's, RTSS, the NVIDIA overlay) | they are injected into the process Steam started (the builder), may not follow into the game, and talk to their host through named objects a container cannot see | the overlay opens; Steam Input's layout applies to the builder's pads |
 | **A crash's minidump** (`HOS_CRASH_MINIDUMP`) | the builder writes it from outside; the game's exception address is the game's | `bug-reports\local-only\<record>.dmp` and its `.outcome.txt` after `HOS_CRASH_TEST` |
 | **A restart from the Insert menu** | the builder starts the game again (the channel's `restart`): the game starts no process (`PROCESS_CREATION_CHILD_PROCESS_RESTRICTED`), and a builder that does not take it leaves the game only exiting | the restart comes back, still confined (`sandbox: in the AppContainer`) |

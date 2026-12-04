@@ -28,7 +28,7 @@ pub const ENV: &str = "LONGSHOT_AUDIO_BLOCK";
 /// The switch that turns the builder's sound off (`0`): the game opens its own device, and its sandbox keeps sound.
 pub const SWITCH: &str = "LONGSHOT_AUDIO_BROKER";
 /// The block's size (host/audio_broker.h `HOS_AUDIO_BLOCK_SIZE`).
-pub const SIZE: usize = 163_840;
+pub const SIZE: usize = 327_680;
 /// Its layout's version.
 pub const VERSION: u32 = 1;
 /// The output ring's frames (100 ms at 48 kHz: the game's waveOut queue of 10 blocks of 10 ms before).
@@ -48,7 +48,17 @@ pub const ID_CAP: usize = 192;
 /// See [`LIST_MAX`].
 pub const NAME_CAP: usize = 128;
 /// An entry's size (`HosAudioDevice`).
-pub const ENTRY: usize = ID_CAP + NAME_CAP + 8;
+pub const ENTRY: usize = ID_CAP + NAME_CAP + 8 + 16;
+/// The side streams (a DualSense's speaker, its HD rumble): how many, their frames and channels, where.
+pub const AUX_SLOTS: usize = 2;
+/// See [`AUX_SLOTS`].
+pub const AUX_FRAMES: u64 = 4800;
+/// See [`AUX_SLOTS`].
+pub const AUX_MAX_CH: usize = 4;
+/// See [`AUX_SLOTS`].
+pub const AUX_AT: usize = 163_840;
+/// See [`AUX_SLOTS`].
+pub const AUX_STRIDE: usize = 81_920;
 /// Where the outputs' list is.
 pub const OUT_LIST_AT: usize = 143_360;
 /// Where the microphones' list is.
@@ -103,6 +113,16 @@ pub mod at {
     pub const OUT_COUNT: usize = 1084;
     pub const MIC_COUNT: usize = 1088;
     pub const DEFAULT_CHANNELS: usize = 1092;
+    /// A side stream's game half (`HosAudioAuxGame`): seq, open, token, channels, write (u64), frames.
+    #[must_use]
+    pub const fn aux_game(k: usize) -> usize {
+        320 + 32 * k
+    }
+    /// Its builder half (`HosAudioAuxBuilder`): served, state, read (u64).
+    #[must_use]
+    pub const fn aux_builder(k: usize) -> usize {
+        1096 + 16 * k
+    }
 }
 
 /// Shared memory both processes write: every access a single atomic one, at an aligned place inside it (a racing
@@ -199,6 +219,8 @@ pub struct Dev {
     pub token: u32,
     /// An output's channels (0 unknown).
     pub channels: u32,
+    /// (Windows) Its device container (a pad's sound card is found by it); zeros none.
+    pub container: [u8; 16],
 }
 
 /// The output's state the builder keeps (never the block's): what the device callback reads by.
@@ -315,6 +337,54 @@ pub trait Sound: Send + Sync {
     -> Option<Box<dyn OutStream>>;
     /// A microphone opened (`token` 0 the default) at the game's format.
     fn open_mic(&self, token: u32, rate: u32, channels: u32, format: u16) -> Option<Box<dyn MicStream>>;
+    /// A side stream opened on the output `token`: `channels` float at 48 kHz, its device buffer `frames` (0 the
+    /// default), its callback `puller.fill`.
+    fn open_aux(&self, token: u32, channels: u32, frames: u32, puller: Arc<AuxPuller>) -> Option<Box<dyn OutStream>>;
+}
+
+/// A side stream's device callback side: its ring's floats (the builder's own read place, as [`Puller`]'s).
+pub struct AuxPuller {
+    view: Arc<View>,
+    slot: usize,
+    channels: usize,
+    read: Mutex<u64>,
+}
+
+impl AuxPuller {
+    /// The puller of side stream `slot` at `channels` (1..=4), from the game's write place now.
+    #[must_use]
+    pub fn new(view: Arc<View>, slot: usize, channels: usize) -> AuxPuller {
+        let read = view.get64(at::aux_game(slot) + 16);
+        view.set64(at::aux_builder(slot) + 8, read);
+        AuxPuller { view, slot: slot.min(AUX_SLOTS - 1), channels: channels.clamp(1, AUX_MAX_CH), read: Mutex::new(read) }
+    }
+
+    /// `out` (whole frames) filled from the ring, silence for what it lacks: the frames taken.
+    pub fn fill(&self, out: &mut [f32]) -> usize {
+        let mut r = self.read.lock().unwrap_or_else(PoisonError::into_inner);
+        let ch = self.channels;
+        let want = out.len() / ch;
+        let w = self.view.get64(at::aux_game(self.slot) + 16);
+        let mut queued = w.wrapping_sub(*r);
+        if queued > AUX_FRAMES {
+            *r = w;
+            queued = 0;
+        }
+        let take = want.min(usize::try_from(queued).unwrap_or(0));
+        let base = AUX_AT + self.slot * AUX_STRIDE;
+        for k in 0..take {
+            let f = usize::try_from((*r + k as u64) % AUX_FRAMES).unwrap_or(0);
+            for c in 0..ch {
+                let v = f32::from_bits(self.view.get32(base + (f * ch + c) * 4));
+                // (the game's floats: a NaN or a blast past full scale is silence or clipped, never passed on)
+                out[k * ch + c] = if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 };
+            }
+        }
+        out[take * ch..].fill(0.0);
+        *r += take as u64;
+        self.view.set64(at::aux_builder(self.slot) + 8, *r);
+        take
+    }
 }
 
 /// The formats a microphone may be asked in (SDL's numbers): U8, S8, S16, S32, F32.
@@ -340,6 +410,7 @@ pub struct Service<S: Sound> {
     outputs: Vec<Dev>,
     steps: u64,
     beat: u64,
+    aux: Vec<(u32, Option<Box<dyn OutStream>>)>,
 }
 
 impl<S: Sound> Service<S> {
@@ -366,6 +437,7 @@ impl<S: Sound> Service<S> {
             outputs: Vec::new(),
             steps: 0,
             beat: 0,
+            aux: (0..AUX_SLOTS).map(|_| (0, None)).collect(),
         };
         let ok = s.sound.available();
         if ok {
@@ -396,6 +468,7 @@ impl<S: Sound> Service<S> {
                 self.view.write_bytes(e + ID_CAP, &name);
                 self.view.set32(e + ID_CAP + NAME_CAP, d.token);
                 self.view.set32(e + ID_CAP + NAME_CAP + 4, d.channels);
+                self.view.write_bytes(e + ID_CAP + NAME_CAP + 8, &d.container);
             }
         }
         self.view.set32(at::OUT_COUNT, self.outputs.len().min(LIST_MAX) as u32);
@@ -517,6 +590,28 @@ impl<S: Sound> Service<S> {
         if self.standing_in && self.steps.is_multiple_of(400) {
             self.lists();
             self.retry_named();
+        }
+        for k in 0..AUX_SLOTS {
+            let g = at::aux_game(k);
+            let seq = self.view.get32(g);
+            if seq != self.aux[k].0 {
+                self.aux[k] = (seq, None);
+                let mut state = 0;
+                if self.view.get32(g + 4) == 1 {
+                    let index = self.view.get32(g + 8) as usize;
+                    let channels = self.view.get32(g + 12);
+                    let frames = self.view.get32(g + 24).min(4800);
+                    if let Some(d) = self.outputs.get(index)
+                        && (1..=AUX_MAX_CH as u32).contains(&channels)
+                    {
+                        let p = Arc::new(AuxPuller::new(self.view.clone(), k, channels as usize));
+                        self.aux[k].1 = self.sound.open_aux(d.token, channels, frames, p);
+                        state = u32::from(self.aux[k].1.is_some());
+                    }
+                }
+                self.view.set32(at::aux_builder(k) + 4, state);
+                self.view.set32(at::aux_builder(k), seq);
+            }
         }
         self.pump_mic();
     }
@@ -657,6 +752,30 @@ impl Block {
     }
 }
 
+impl Drop for Block {
+    /// The view unmapped once nothing else holds it (the service's thread joined first, [`Served`]'s drop); else left
+    /// mapped, said: never unmapped under a device's callback.
+    fn drop(&mut self) {
+        if Arc::strong_count(&self.view) != 1 {
+            tracing::warn!("audio: the game's sound block is still in use: left mapped");
+            return;
+        }
+        let p = self.view.ptr;
+        // SAFETY: the mapping Block::new made, SIZE bytes, used by nothing now.
+        #[cfg(unix)]
+        unsafe {
+            libc::munmap(p.cast(), SIZE);
+        }
+        // SAFETY: as above.
+        #[cfg(windows)]
+        unsafe {
+            windows_sys::Win32::System::Memory::UnmapViewOfFile(windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS {
+                Value: p.cast(),
+            });
+        }
+    }
+}
+
 /// (Windows) The section's handle `cmd` names in [`ENV`], for the confined start's handle list.
 #[must_use]
 pub fn handles_of(cmd: &std::process::Command) -> Vec<usize> {
@@ -670,6 +789,8 @@ pub fn handles_of(cmd: &std::process::Command) -> Vec<usize> {
 
 /// The builder's sound of one start of the game, served on a thread of its own until dropped (the game ended).
 pub struct Served {
+    /// (kept for the game's run; dropped after the thread, so unmapped last)
+    #[cfg_attr(not(windows), allow(dead_code))]
     block: Block,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -689,7 +810,7 @@ impl Drop for Served {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
-        let _ = &self.block;
+        // (then the block's own drop unmaps it: the thread held the last other view)
     }
 }
 
@@ -727,11 +848,263 @@ pub fn serve(cmd: &mut std::process::Command) -> Option<Served> {
     Some(Served { block, stop, thread })
 }
 
+/// A Windows output endpoint as the builder reads it (its property store; no stream opened).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Endpoint {
+    /// Its endpoint id (`{0.0.0.00000000}.{guid}`): what the game's Output device row saved before the builder played
+    /// the sound (host/audio_output_devices.c), and keeps saving.
+    pub id: String,
+    /// Its friendly name (SDL's name for it).
+    pub name: String,
+    /// Its device container.
+    pub container: [u8; 16],
+    /// Its mix format's channels, whether the format is extensible, and its speaker mask.
+    pub channels: u32,
+    /// See [`Endpoint::channels`].
+    pub extensible: bool,
+    /// See [`Endpoint::channels`].
+    pub mask: u32,
+}
+
+/// The speakers a mix format is (host/nn_audio.c's `au_layout_channels`): its channels when its mask names a centre and
+/// a pair behind or beside the player (5.1, 7.1), else 2. An audio interface's 8 outputs of mask 0, quad, or no mask
+/// at all are stereo: counted by channels, the game would mix 5.1 and put voices in outputs nobody listens to.
+#[must_use]
+pub fn layout_channels(channels: u32, extensible: bool, mask: u32) -> u32 {
+    if channels <= 2 || !extensible {
+        return 2;
+    }
+    let (front, back, side) = (0x7, 0x30, 0x600);
+    if mask & front == front && (mask & back == back || mask & side == side) { channels } else { 2 }
+}
+
+/// SDL's outputs given their Windows endpoints, matched by name (one endpoint of that name, else left as SDL's): the
+/// endpoint's id (so a choice saved before the builder played the sound is found), its container (a pad's sound card)
+/// and its speakers by mask ([`layout_channels`]).
+#[must_use]
+pub fn with_endpoints(mut devs: Vec<Dev>, endpoints: &[Endpoint]) -> Vec<Dev> {
+    for d in &mut devs {
+        let mut same = endpoints.iter().filter(|e| e.name == d.name);
+        if let (Some(e), None) = (same.next(), same.next())
+            && !e.id.is_empty()
+            && e.id.len() < ID_CAP
+        {
+            d.id.clone_from(&e.id);
+            d.container = e.container;
+            d.channels = layout_channels(e.channels, e.extensible, e.mask);
+        }
+    }
+    devs
+}
+
+#[cfg(windows)]
+mod windows {
+    //! The outputs' endpoints, read from Windows' property stores (MMDevice's enumerator: no stream opened, no
+    //! audio client). windows-sys has no COM interfaces: their few calls are laid out here.
+    use super::Endpoint;
+    use std::ffi::c_void;
+    use windows_sys::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize};
+    use windows_sys::core::{GUID, HRESULT};
+
+    type Fn0 = unsafe extern "system" fn(*mut c_void) -> u32;
+    #[repr(C)]
+    struct Unknown {
+        qi: *const c_void,
+        add_ref: Fn0,
+        release: Fn0,
+    }
+    #[repr(C)]
+    struct EnumeratorV {
+        base: Unknown,
+        enum_endpoints: unsafe extern "system" fn(*mut c_void, i32, u32, *mut *mut c_void) -> HRESULT,
+        default_endpoint: unsafe extern "system" fn(*mut c_void, i32, i32, *mut *mut c_void) -> HRESULT,
+    }
+    #[repr(C)]
+    struct CollectionV {
+        base: Unknown,
+        count: unsafe extern "system" fn(*mut c_void, *mut u32) -> HRESULT,
+        item: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> HRESULT,
+    }
+    #[repr(C)]
+    struct DeviceV {
+        base: Unknown,
+        activate: *const c_void,
+        open_store: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> HRESULT,
+        get_id: unsafe extern "system" fn(*mut c_void, *mut *mut u16) -> HRESULT,
+    }
+    #[repr(C)]
+    struct StoreV {
+        base: Unknown,
+        count: *const c_void,
+        at: *const c_void,
+        get: unsafe extern "system" fn(*mut c_void, *const Key, *mut PropVariant) -> HRESULT,
+    }
+    #[repr(C)]
+    struct Key {
+        fmtid: GUID,
+        pid: u32,
+    }
+    #[repr(C)]
+    struct PropVariant {
+        vt: u16,
+        r: [u16; 3],
+        a: usize,
+        b: usize,
+    }
+    const VT_LPWSTR: u16 = 31;
+    const VT_CLSID: u16 = 72;
+    const VT_BLOB: u16 = 65;
+
+    unsafe fn vt<T>(o: *mut c_void) -> &'static T {
+        // SAFETY: a COM object's first word is its vtable.
+        unsafe { &**o.cast::<*const T>() }
+    }
+    unsafe fn release(o: *mut c_void) {
+        if !o.is_null() {
+            // SAFETY: a live COM object.
+            unsafe { (vt::<Unknown>(o).release)(o) };
+        }
+    }
+    /// The variant's memory freed (PropVariantClear's work for the three kinds read here).
+    unsafe fn clear(v: &mut PropVariant) {
+        // SAFETY: the pointers COM gave the variant, freed with its allocator.
+        unsafe {
+            match v.vt {
+                VT_LPWSTR | VT_CLSID => CoTaskMemFree(v.a as *const c_void),
+                VT_BLOB => CoTaskMemFree(v.b as *const c_void),
+                _ => {}
+            }
+        }
+        v.vt = 0;
+    }
+    unsafe fn wide(p: *const u16) -> String {
+        let mut n = 0;
+        // SAFETY: a NUL-ended wide string.
+        unsafe {
+            while *p.add(n) != 0 {
+                n += 1;
+            }
+            String::from_utf16_lossy(std::slice::from_raw_parts(p, n))
+        }
+    }
+
+    const NAME: Key = Key { fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 14 };
+    const CONTAINER: Key = Key { fmtid: GUID::from_u128(0x8c7ed206_3f8a_4827_b3ab_ae9e1faefc6c), pid: 2 };
+    /// PKEY_AudioEngine_DeviceFormat: the shared mode's format, a WAVEFORMATEX(TENSIBLE) blob.
+    const FORMAT: Key = Key { fmtid: GUID::from_u128(0xf19f064d_082c_4e27_bc73_6882a1bb8e4c), pid: 0 };
+
+    /// One endpoint's properties.
+    unsafe fn read(d: *mut c_void) -> Option<Endpoint> {
+        let mut e = Endpoint::default();
+        // SAFETY: the device and the store live across the calls; each variant cleared after its read.
+        unsafe {
+            let mut id: *mut u16 = std::ptr::null_mut();
+            if (vt::<DeviceV>(d).get_id)(d, &raw mut id) < 0 || id.is_null() {
+                return None;
+            }
+            e.id = wide(id);
+            CoTaskMemFree(id as *const c_void);
+            let mut store: *mut c_void = std::ptr::null_mut();
+            if (vt::<DeviceV>(d).open_store)(d, 0, &raw mut store) < 0 || store.is_null() {
+                return Some(e);
+            }
+            let get = vt::<StoreV>(store).get;
+            let mut v = PropVariant { vt: 0, r: [0; 3], a: 0, b: 0 };
+            if get(store, &NAME, &raw mut v) >= 0 && v.vt == VT_LPWSTR && v.a != 0 {
+                e.name = wide(v.a as *const u16);
+            }
+            clear(&mut v);
+            if get(store, &CONTAINER, &raw mut v) >= 0 && v.vt == VT_CLSID && v.a != 0 {
+                e.container.copy_from_slice(std::slice::from_raw_parts(v.a as *const u8, 16));
+            }
+            clear(&mut v);
+            if get(store, &FORMAT, &raw mut v) >= 0 && v.vt == VT_BLOB && v.b != 0 {
+                let n = v.a & 0xffff_ffff;
+                let f = std::slice::from_raw_parts(v.b as *const u8, n);
+                if n >= 18 {
+                    e.channels = u32::from(u16::from_le_bytes([f[2], f[3]]));
+                    e.extensible = u16::from_le_bytes([f[0], f[1]]) == 0xfffe && n >= 40;
+                    if e.extensible {
+                        e.mask = u32::from_le_bytes([f[20], f[21], f[22], f[23]]);
+                    }
+                }
+            }
+            clear(&mut v);
+            release(store);
+        }
+        Some(e)
+    }
+
+    fn with_enumerator<T: Default>(f: impl FnOnce(*mut c_void) -> T) -> T {
+        let clsid = GUID::from_u128(0xbcde0395_e52f_467c_8e3d_c4579291692e);
+        let iid = GUID::from_u128(0xa95664d2_9614_4f35_a746_de8db636179e);
+        // SAFETY: COM started for the call on this thread and ended after; the enumerator released.
+        unsafe {
+            let com = CoInitializeEx(std::ptr::null(), COINIT_MULTITHREADED as u32);
+            let mut e: *mut c_void = std::ptr::null_mut();
+            let out = if CoCreateInstance(&clsid, std::ptr::null_mut(), CLSCTX_ALL, &iid, &raw mut e) >= 0 && !e.is_null()
+            {
+                let r = f(e);
+                release(e);
+                r
+            } else {
+                T::default()
+            };
+            if com >= 0 {
+                CoUninitialize();
+            }
+            out
+        }
+    }
+
+    /// The active render endpoints.
+    pub fn endpoints() -> Vec<Endpoint> {
+        with_enumerator(|e| {
+            let mut out = Vec::new();
+            // SAFETY: the enumerator's calls; the collection and each device released.
+            unsafe {
+                let mut list: *mut c_void = std::ptr::null_mut();
+                // (eRender 0, DEVICE_STATE_ACTIVE 1)
+                if (vt::<EnumeratorV>(e).enum_endpoints)(e, 0, 1, &raw mut list) < 0 || list.is_null() {
+                    return out;
+                }
+                let mut n = 0u32;
+                (vt::<CollectionV>(list).count)(list, &raw mut n);
+                for i in 0..n.min(64) {
+                    let mut d: *mut c_void = std::ptr::null_mut();
+                    if (vt::<CollectionV>(list).item)(list, i, &raw mut d) >= 0 && !d.is_null() {
+                        out.extend(read(d));
+                        release(d);
+                    }
+                }
+                release(list);
+            }
+            out
+        })
+    }
+
+    /// The default output's endpoint.
+    pub fn default_endpoint() -> Option<Endpoint> {
+        with_enumerator(|e| {
+            // SAFETY: as above. (eRender 0, eConsole 0)
+            unsafe {
+                let mut d: *mut c_void = std::ptr::null_mut();
+                if (vt::<EnumeratorV>(e).default_endpoint)(e, 0, 0, &raw mut d) < 0 || d.is_null() {
+                    return None;
+                }
+                let r = read(d);
+                release(d);
+                r
+            }
+        })
+    }
+}
+
 pub use sdl::Sdl;
 
 mod sdl {
     //! SDL3's sound, loaded as the pads' SDL3 is (crate::pads): beside the builder, else beside the game.
-    use super::{Dev, MicStream, OutStream, Puller, Sound};
+    use super::{AuxPuller, Dev, MicStream, OutStream, Puller, Sound};
     use crate::pads::sdl_lib::{FILE, open, symbol};
     use std::ffi::{CStr, c_char, c_int, c_void};
     use std::sync::Arc;
@@ -785,6 +1158,8 @@ mod sdl {
     const DEFAULT_RECORDING: u32 = 0xFFFF_FFFE;
     /// `SDL_AUDIO_S16LE`.
     const S16: u32 = 0x8010;
+    /// `SDL_AUDIO_F32LE`.
+    const F32: u32 = 0x8120;
 
     /// SDL3's sound, or none (no library, or its sound would not start).
     pub struct Sdl {
@@ -841,12 +1216,17 @@ mod sdl {
                     } else {
                         0
                     };
-                    all.push(Dev { id: format!("sdl:{driver}:{name}"), name, token: id, channels });
+                    all.push(Dev { id: format!("sdl:{driver}:{name}"), name, token: id, channels, container: [0; 16] });
                 }
                 (c.free)(ids.cast());
                 // (host/hos_sdl.c's rule: a name two devices have names neither, so neither is offered)
                 let names: Vec<String> = all.iter().map(|d| d.name.clone()).collect();
                 all.retain(|d| names.iter().filter(|n| **n == d.name).count() == 1);
+                // (Windows: each output by its endpoint's id, its container and its speakers, super::windows)
+                #[cfg(windows)]
+                if !recording {
+                    all = super::with_endpoints(all, &super::windows::endpoints());
+                }
                 all
             }
         }
@@ -887,6 +1267,38 @@ mod sdl {
     }
     static CALLS: std::sync::OnceLock<&'static Calls> = std::sync::OnceLock::new();
 
+    struct Aux {
+        c: &'static Calls,
+        stream: *mut c_void,
+        #[allow(clippy::redundant_allocation)]
+        _user: Box<Arc<AuxPuller>>,
+    }
+    // SAFETY: as Out.
+    unsafe impl Send for Aux {}
+    impl OutStream for Aux {}
+    impl Drop for Aux {
+        fn drop(&mut self) {
+            // SAFETY: the stream this opened; destroying it waits for its callback.
+            unsafe { (self.c.destroy)(self.stream) };
+        }
+    }
+    unsafe extern "C" fn pull_aux(user: *mut c_void, stream: *mut c_void, additional: c_int, _total: c_int) {
+        // SAFETY: the puller this stream was opened with, alive until the stream is destroyed.
+        let puller = unsafe { &*user.cast::<Arc<AuxPuller>>() };
+        let Some(c) = CALLS.get() else { return };
+        let ch = puller.channels;
+        let mut buf = [0f32; 2048];
+        let mut left = usize::try_from(additional).unwrap_or(0) / 4;
+        while left > 0 {
+            let n = left.min(buf.len()).max(ch);
+            let n = n - n % ch;
+            puller.fill(&mut buf[..n]);
+            // SAFETY: the stream this callback is for; n floats of the buffer.
+            unsafe { (c.put)(stream, buf.as_ptr().cast(), (n * 4) as c_int) };
+            left = left.saturating_sub(n);
+        }
+    }
+
     struct Mic {
         c: &'static Calls,
         stream: *mut c_void,
@@ -919,6 +1331,11 @@ mod sdl {
         }
         fn default_channels(&self) -> u32 {
             let Some(c) = self.calls else { return 0 };
+            // (Windows: by the default endpoint's speaker mask, super::layout_channels)
+            #[cfg(windows)]
+            if let Some(e) = super::windows::default_endpoint().filter(|e| e.channels > 0) {
+                return super::layout_channels(e.channels, e.extensible, e.mask);
+            }
             let mut spec = Spec::default();
             let mut frames: c_int = 0;
             // SAFETY: plain call into an owned spec.
@@ -971,6 +1388,45 @@ mod sdl {
                 }
             }
             Some(Box::new(out))
+        }
+        fn open_aux(
+            &self,
+            token: u32,
+            channels: u32,
+            frames: u32,
+            puller: Arc<AuxPuller>,
+        ) -> Option<Box<dyn OutStream>> {
+            let c = self.calls?;
+            let _ = CALLS.set(c);
+            let spec = Spec { format: F32, channels: channels as c_int, freq: super::RATE as c_int };
+            let user = Box::new(puller);
+            let frames = std::ffi::CString::new(if frames > 0 { frames } else { 480 }.to_string()).ok()?;
+            let set = std::env::var_os("SDL_AUDIO_DEVICE_SAMPLE_FRAMES").is_none();
+            // SAFETY: as open_output's.
+            let stream = unsafe {
+                if set {
+                    (c.set_hint)(c"SDL_AUDIO_DEVICE_SAMPLE_FRAMES".as_ptr(), frames.as_ptr());
+                }
+                let s = (c.open_stream)(
+                    token,
+                    &raw const spec,
+                    Some(pull_aux),
+                    std::ptr::from_ref::<Arc<AuxPuller>>(&user).cast_mut().cast(),
+                );
+                if set {
+                    (c.set_hint)(c"SDL_AUDIO_DEVICE_SAMPLE_FRAMES".as_ptr(), std::ptr::null());
+                }
+                s
+            };
+            if stream.is_null() {
+                return None;
+            }
+            let a = Aux { c, stream, _user: user };
+            // SAFETY: the stream just opened.
+            if !unsafe { (c.resume)(stream) } {
+                return None;
+            }
+            Some(Box::new(a))
         }
         fn open_mic(&self, token: u32, rate: u32, channels: u32, format: u16) -> Option<Box<dyn MicStream>> {
             let c = self.calls?;

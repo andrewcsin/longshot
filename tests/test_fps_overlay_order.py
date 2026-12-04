@@ -9,6 +9,7 @@ python -I -B tests/test_fps_overlay_order.py [--cxx g++] [--source path/to/vk_me
 Executes the real menu_record with recording stubs; no GPU or game data.
 """
 import argparse
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -17,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: p
 from srccut import block   # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
+RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 
 def main():
@@ -28,12 +30,15 @@ def main():
     fn = block(src, "void draw_overlays(") + "\n" + block(src, "void menu_record(") + "\n" + block(src, "void menu_record_image(")
     replay = (a.source.parent / "vk_replay.cpp").read_text(encoding="utf-8")
     # (the shot path: menu_tick (ui_tick first) each present, and menu_record_image with the window's colour mode)
-    assert "if (shot_menu && dev.offscreen) menu_tick();" in replay, "the headless shot path no longer ticks the menu and UI"
+    assert re.search(r"if \((?:shot_menu|\(shot_menu \|\| menu_test_hud\(\)\)) && dev\.offscreen\) menu_tick\(\);", replay), (
+        "the headless shot path no longer ticks the menu and UI"
+    )
     assert 'menu_record_image(r.cmd, shot_image, shot_view, kShotW, kShotH,\n' \
         '                                      fx_output_ran_of("system/colour-vision") ? menu_colour_vision_mode() : 0);' in replay, \
         "the headless shot's overlays are not drawn with the window's Colour vision mode"
     colour_mode = 2 if "int colour_vision" in fn else 0
-    fixture = f"#define EXPECTED_COLOUR_MODE {colour_mode}\n" + r'''#include <algorithm>
+    has_test_hud = "const bool test = !start && menu_test_hud();" in fn
+    fixture = f"#define EXPECTED_COLOUR_MODE {colour_mode}\n#define HAS_TEST_HUD {int(has_test_hud)}\n" + r'''#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -46,7 +51,8 @@ using VkImageView = int;
 void ui_shot_size(uint32_t w, uint32_t h) { CHECK(w == 640 && h == 360); }
 std::atomic<bool> open_now{false}, startup_on{false};
 std::string calls;
-bool can_draw = true;
+bool can_draw = true, test_hud = false;
+bool menu_test_hud() { return test_hud; }
 float ease_step = 0;
 int64_t prof_now() { return 1000; }
 namespace paint { struct List; }
@@ -71,20 +77,24 @@ void boundary(Bound) { calls += "d"; }
 }
 ui::Ctx ui_ctx(uint32_t, uint32_t) { return {}; }
 void draw_menu(ui::Ctx&) { calls += "m"; }
+void draw_test_context(ui::Ctx&) { calls += "t"; }
 bool ui_on = false;   // (vk_ui.h: UI's frame has something: drawn over the game, under the menu)
 bool ui_shown() { return ui_on; }
 void ui_draw(paint::List*) { calls += "2"; }
 ''' + fn + r'''
 int main() {
     for (bool startup : {false, true}) for (bool menu : {false, true})
-    for (bool can : {true, false}) for (bool ui : {false, true}) {
+    for (bool can : {true, false}) for (bool ui : {false, true}) for (bool test : {false, true}) {
+        if (test && !HAS_TEST_HUD) continue;
+        test_hud = test;
+        const bool banner = test && !startup;
         ui_on = ui;
         open_now = menu;
         startup_on = startup;
         can_draw = can;
         calls.clear();
         menu_record(1, 2, 640, 360);
-        if (!startup && !menu && !ui) {   // (nothing shows: no painter's frame at all, only the reaping)
+        if (!startup && !menu && !ui && !banner) {   // (nothing shows: no painter's frame at all, only the reaping)
             CHECK(calls == "i");
             continue;
         }
@@ -92,20 +102,19 @@ int main() {
         std::string want = "b";
         if (ui) want += "2";
         if (menu) want += "m";
-        want += "dr";   // (the recorder boundary right before the recording)
-        CHECK(calls == want);
+        CHECK(calls == want + (banner ? "t" : "") + "dr");
         // (a headless shot: the same overlays, in the same order, into its own image; nothing while neither shows)
         calls.clear();
         menu_record_image(1, 3, 4, 640, 360, EXPECTED_COLOUR_MODE);
         if (!menu && !ui) CHECK(calls.empty());
-        else CHECK(calls == want);
+        else CHECK(calls == want + "dr");
     }
     std::printf("PASS: one painter's frame and recording for whatever shows, in order, nothing while nothing shows; a headless shot's the same\n");
 }
 '''
     with tempfile.TemporaryDirectory(prefix="fps-overlay-") as tmp:
         cpp = Path(tmp) / "fixture.cpp"
-        exe = Path(tmp) / "fixture"
+        exe = Path(tmp) / "fixture.exe"
         if colour_mode:
             fixture = fixture.replace("menu_record(1, 2, 640, 360)", "menu_record(1, 2, 640, 360, EXPECTED_COLOUR_MODE)")
         cpp.write_text(fixture, encoding="utf-8")

@@ -93,7 +93,9 @@ def check_wiring(c):
            "draw_overlays(c, ui, open);" in record
            and 0 <= overlays.index("ui_draw(c.d);") < overlays.index("if (open) draw_menu(c);"), overlays[:400])
     c.true("vk_menu.cpp: a frame of UI's begins a painter's frame (its textures are taken each present)",
-           "!open && !ui) {" in record)
+           "if (!start && !open && !ui && !test) {" in record and
+           record.index("ui::idle();") < record.index("if (!ui::begin(w, h)) return;") <
+           record.index("draw_overlays(c, ui, open);"))
     tick = block(menu, "void menu_tick() {")
     c.true("vk_menu.cpp: UI's tick first (its window's keys before the menu reads its own)",
            tick[tick.index("{") + 1:].lstrip().startswith("ui_tick();"))

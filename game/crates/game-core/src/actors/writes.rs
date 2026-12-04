@@ -939,6 +939,13 @@ fn unregister_hit(e: &WriteEntry) -> bool {
     true
 }
 
+/// A held hit recorded as [`unregister_hit`] records one, for the life hit site's tests.
+#[cfg(test)]
+pub(crate) fn hold_hit_for_test(life: u64, hit: u32) {
+    HELD_HIT.store(hit, Ordering::Release);
+    HELD_LIFE.store(life, Ordering::Release);
+}
+
 /// At the damage's write of a life (`player.lifeHit`, on the actor's thread): whether this hit (`life` the life
 /// component, `hit` the whole hit as the game made it) is the held one taken back. Once: it is spent. (A hit taken back
 /// and never made, the actor gone, is refused at most once later on the same component, at a hit of the same amount:

@@ -126,6 +126,9 @@ def sources():
             need(-1 not in at and at == sorted(at) and sampler.count("Sleep(ring ? hos_slow_frames_every_ms() : 2);") == 1
                  and sampler.count("relist_gen") == 1,
                  path + ": the sampler reads the ask to list the threads again, or the .go file, before its wait: a sweep late")
+            # (and the ask itself moves the generation on, which the sampler compares: hos_prof_relist is no empty call)
+            need("void hos_prof_relist(void) { __atomic_add_fetch(&relist_gen, 1, __ATOMIC_RELEASE); }" in src,
+                 path + ": hos_prof_relist does not move the generation the sampler compares on")
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     present = block(backend, "static void nvn_present_with_generation(")
     need("hos_slow_frame_present();" in present, "the shared native present does not tell the recorder")

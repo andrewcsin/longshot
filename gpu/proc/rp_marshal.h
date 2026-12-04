@@ -91,6 +91,8 @@ extern rp_mem rp_shared_mem;      /* set by each side before its first call */
 int rp_mem_holds(const rp_mem *m, uint64_t p, uint64_t n);
 /* a pointer to n bytes that pass as their address when both sides map them, else as a copy */
 void rp_wr_shared(rp_wr *w, const void *p, uint64_t n);
+/* the same, always as a copy (a call the other side runs later: its bytes as they are now) */
+void rp_wr_shared_copy(rp_wr *w, const void *p, uint64_t n);
 /* the pointer back: the address once checked to lie in the guest window or the render arena, or the copy; NULL none */
 const void *rp_rd_shared(rp_rd *r, uint64_t n);
 

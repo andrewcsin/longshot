@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 API = ROOT / "gpu" / "vk" / "vk_api.h"
 DEF = ROOT / "gpu" / "vk" / "rp_calls.def"
-ROW = re.compile(r'^(RP_CALL|RP_CALLBACK)\((\w+), "([^"]*)", "([^"]*)", (BLOCKS|PROMPT), ([TSLIR]), "([^"]+)"\)$')
+ROW = re.compile(r'^(RP_CALL|RP_CALLBACK)\((\w+), "([^"]*)", "([^"]*)", (BLOCKS|PROMPT), ([TSLIRA]), "([^"]+)"\)$')
 
 
 def _code(text):

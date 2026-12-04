@@ -22,7 +22,7 @@ DEF = ROOT / "gpu" / "vk" / "rp_calls.def"
 OUT_H = ROOT / "gpu" / "proc" / "rp_calls_gen.h"
 OUT_C = ROOT / "gpu" / "proc" / "rp_calls_gen.c"
 GEN_VERSION = 2
-ROW = re.compile(r'^(RP_CALL|RP_CALLBACK)\((\w+), "([^"]*)", "([^"]*)", (BLOCKS|PROMPT), ([TSLIR]), "([^"]+)"\)$')
+ROW = re.compile(r'^(RP_CALL|RP_CALLBACK)\((\w+), "([^"]*)", "([^"]*)", (BLOCKS|PROMPT), ([TSLIRA]), "([^"]+)"\)$')
 
 WORDS = {"int", "unsigned", "uint32_t", "int32_t", "uint64_t", "int64_t", "size_t", "float", "uintptr_t"}
 
@@ -121,7 +121,11 @@ RETURNS = {
 # pointers kept as tickets, texels whose size is the texture's, page lists, files, translations returned by identity.
 CUSTOM = {"shot", "shot_full", "output_trial_publish", "nvn_read_texels", "nvn_write_texels", "nvn_wait",
           "collect_written", "collect_written_in", "romfs_read", "game_texture_replacement_image", "engine_text",
-          "ab_value"}
+          "ab_value", "mark_written"}
+# Crossing T, but the table's member is a hand-written wrapper (rpw_<name>, gpu/proc/rp_custom.c) over the generated proxy:
+# a value kept for a short time, answered locally when it can be, or taken from the state page (the plan's phase 5)
+WRAPPED = {"screen_size", "scene_rgba16f", "keyboard_counts", "binding", "mic_name", "take_key_press", "ab_frame",
+           "prompts_live", "bind", "sprint_layout"}
 
 # ---- the blobs: each struct's pointer fields, in the canonical order (the rest of a struct is copied as it is) ----
 # (str, field) a NUL-ended string; (strarr, field, count) an array of strings; (arr, field, type, count) count elements
@@ -214,8 +218,10 @@ class Member:
         self.custom = name in CUSTOM
         self.shapes = {}
         self.ret_shape = None
-        if self.crossing == "T" and not self.custom:
+        if self.crossing in ("T", "A") and not self.custom:
             self.resolve()
+        if self.crossing == "A" and (self.ret != "void" or self.kind != "RP_CALL"):
+            raise SystemExit("rp_calls.def: %s crosses as A (no answer) but returns %s or is no call" % (name, self.ret))
 
     @property
     def table(self):
@@ -262,7 +268,8 @@ def parse(text):
 def calls_hash(members):
     h = 0xcbf29ce484222325
     text = repr((GEN_VERSION, [(m.kind, m.name, m.ret, m.arglist, m.crossing) for m in members], sorted(SHAPES.items()),
-                 sorted(RETURNS.items()), sorted(CUSTOM), sorted((k, tuple(v)) for k, v in BLOBS.items())))
+                 sorted(RETURNS.items()), sorted(CUSTOM), sorted(WRAPPED),
+                 sorted((k, tuple(v)) for k, v in BLOBS.items())))
     for b in text.encode("utf-8"):
         h = ((h ^ b) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
     return h or 1
@@ -298,6 +305,9 @@ def elem_size(t):
 
 def emit_write_arg(m, name, shape, w="&w"):
     k = shape[0]
+    if k == "shared" and m.crossing == "A":   # (read later than the call: its bytes as they are now, never its address)
+        n = shape[2] if len(shape) > 2 else "1"
+        return ["rp_wr_shared_copy(%s, %s, (uint64_t)%s * %s);" % (w, name, n, elem_size(shape[1]))]
     if k == "word":
         return ["rp_wr_u64(%s, %s);" % (w, to_word(shape[1], name))]
     if k == "null":
@@ -388,6 +398,17 @@ def ret_default(m):
     if m.ret == "void":
         return ""
     return "0" if base_word(m.ret) else "NULL"
+
+
+def emit_post(m):
+    """an A member's function on the game's side: its payload put in the one-way queue, sent before the next call"""
+    L = [proto(m, "rpx_%s" % m.name) + " {", "    rp_wr w;", "    rp_wr_init(&w);"]
+    for name in wire_order(m):
+        L += ["    " + x for x in emit_write_arg(m, name, m.shapes[name])]
+    L.append("    rpx_post(%s, &w);" % m.op)
+    L.append("    rp_wr_free(&w);")
+    L.append("}")
+    return L
 
 
 def emit_proxy(m, side):
@@ -608,7 +629,8 @@ def generate(text):
          "/* the ops the renderer serves: the game's calls (RP_OP_INIT: mkwvk_init with the start information; then the"
          " members of MkwVkRenderer, in its order) */",
          "enum {", "    RP_OP_INIT_ = RP_OP_GET,", "    RP_OP_INIT,", "    RP_OP_CLOSE_ASKED,",
-         "    RP_OP_TEXTURE_DECODE,   /* mkwvk_texture_decode, the game side's upscale recipes' CPU decoder */"]
+         "    RP_OP_TEXTURE_DECODE,   /* mkwvk_texture_decode, the game side's upscale recipes' CPU decoder */",
+         "    RP_OP_BATCH,            /* the game's one-way calls (crossing A), in their order */"]
     H += ["    %s," % m.op for m in calls]
     H += ["    RP_OPS", "};", "",
           "/* the ops the game serves: the renderer's callbacks (and the completions of the calls that took a function)"
@@ -636,7 +658,7 @@ def generate(text):
     C += emit_blobs()
     C += ["#endif", ""]
     C += ["#ifndef RP_GEN_NAMES_DONE", "#define RP_GEN_NAMES_DONE",
-          "const char *const rp_op_names[RP_OPS] = {\"put\", \"get\", \"init\", \"close_asked\", \"texture_decode\", "
+          "const char *const rp_op_names[RP_OPS] = {\"put\", \"get\", \"init\", \"close_asked\", \"texture_decode\", \"batch\", "
           + ", ".join('"%s"' % m.name for m in calls) + "};",
           "const char *const rp_cb_names[RP_CBS] = {\"put\", \"get\", \"shot_done\", \"trial_apply\", "
           + ", ".join('"%s"' % m.name for m in cbs) + "};", "#endif", ""]
@@ -646,10 +668,12 @@ def generate(text):
     for m in calls:
         if m.crossing == "T" and not m.custom:
             C += emit_proxy(m, "game") + [""]
+        elif m.crossing == "A":
+            C += emit_post(m) + [""]
     C.append("void rp_gen_game_renderer(MkwVkRenderer *t) {")
     C.append("    t->version = MKWVK_API_VERSION;")
     for m in calls:
-        fn = ("rpx_" if m.crossing == "T" and not m.custom else "rpg_") + m.name
+        fn = ("rpx_" if m.crossing in ("T", "A") and not m.custom else "rpg_") + m.name
         C.append("    t->%s = %s;" % (m.name, fn))
     C.append("}")
     C += ["", "/* ---- the game: the callbacks it serves ---- */"]
@@ -678,25 +702,32 @@ def generate(text):
     C.append("void rp_gen_render_host(MkwVkHost *t) {")
     C.append("    t->version = MKWVK_API_VERSION;")
     for m in cbs:
-        fn = ("rpx_" if m.crossing == "T" and not m.custom else "rpr_") + m.name
+        fn = ("rpw_" if m.name in WRAPPED else "rpx_" if m.crossing == "T" and not m.custom else "rpr_") + m.name
         C.append("    t->%s = %s;" % (m.name, fn))
     C.append("}")
     C += ["", "/* ---- the renderer: the calls it serves ---- */"]
     for m in calls:
-        if m.crossing == "T" and not m.custom:
+        if m.crossing in ("T", "A") and not m.custom:
             C += emit_serve(m, "render") + [""]
     for m in calls:
-        if m.crossing == "T":
+        if m.crossing in ("T", "A"):
             C.append("static int rps_%s(void *u, const rp_msg *in, rp_msg *out) { return rpx_serve(u, in, out, rpd_%s); }" % (m.name, m.name))
             C.append("static int rpk_%s(const rp_msg *in) { return rpx_check(in, rpd_%s); }" % (m.name, m.name))
+    C.append("/* the one-way calls a batch may hold (RP_OP_BATCH): their decoders */")
+    C.append("const rpx_fn rp_gen_async[RP_OPS] = {")
+    for m in calls:
+        if m.crossing == "A":
+            C.append("    [%s] = rpd_%s," % (m.op, m.name))
+    C.append("};")
     C.append("const rp_op rp_gen_render_ops[RP_OPS] = {")
     C.append("    [RP_OP_PUT] = {rpx_op_put, NULL, RP_SLOT_PAYLOAD},")
     C.append("    [RP_OP_GET] = {rpx_op_get, NULL, 0},")
     C.append("    [RP_OP_INIT] = {rps_init, rpk_init, RP_SLOT_PAYLOAD},")
     C.append("    [RP_OP_CLOSE_ASKED] = {rps_close_asked, NULL, 0},")
     C.append("    [RP_OP_TEXTURE_DECODE] = {rps_texture_decode, rpk_texture_decode, RP_SLOT_PAYLOAD},")
+    C.append("    [RP_OP_BATCH] = {rps_batch, rpk_batch, RP_SLOT_PAYLOAD},")
     for m in calls:
-        if m.crossing == "T":
+        if m.crossing in ("T", "A"):
             C.append("    [%s] = {rps_%s, rpk_%s, RP_SLOT_PAYLOAD}," % (m.op, m.name, m.name))
     C += ["};", "", "#endif /* RP_GEN_RENDER */", ""]
 
@@ -708,6 +739,8 @@ def generate(text):
         if m.crossing == "T" and m.custom:
             D.append("int rpd_%s(void *user, rp_rd *in, rp_wr *out, int run);" % m.name)
     for m in cbs:
+        if m.name in WRAPPED:
+            D.append(proto(m, "rpw_" + m.name, static=False) + ";")
         if m.crossing != "T" or m.custom:
             D.append(proto(m, "rpr_" + m.name, static=False) + ";")
         if m.crossing == "T" and m.custom:

@@ -127,8 +127,122 @@ const MkwVkHost *rp_g_host;
 uint64_t (*rp_game_texels_size)(const nvn_tex *t, const NVNcopyRegion *r, uint64_t row, uint64_t img);
 static rp_state *g_state;
 
+/* ---- the one-way calls (crossing A): one queue in the game's order, sent before its next call from any thread ---- */
+#ifdef _WIN32
+static SRWLOCK post_lock = SRWLOCK_INIT;
+#define POST_LOCK() AcquireSRWLockExclusive(&post_lock)
+#define POST_UNLOCK() ReleaseSRWLockExclusive(&post_lock)
+#else
+static pthread_mutex_t post_lock;
+static pthread_once_t post_once = PTHREAD_ONCE_INIT;
+static void post_make(void) {   /* (recursive: a callback the renderer makes inside a batch may post again) */
+    pthread_mutexattr_t a;
+    pthread_mutexattr_init(&a);
+    pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&post_lock, &a);
+}
+#define POST_LOCK() (pthread_once(&post_once, post_make), pthread_mutex_lock(&post_lock))
+#define POST_UNLOCK() pthread_mutex_unlock(&post_lock)
+#endif
+static rp_wr post_q;          /* entries: the op, then its payload as bytes (post_lock) */
+static uint64_t post_n;       /* entries in it (atomic reads without the lock) */
+static _Thread_local int t_flushing;
+#define POST_FLUSH_AT (1u << 20)
+
+void rpx_post(uint32_t op, const rp_wr *payload) {
+    if (!rp_g_ep) return;
+    if (payload->bad) {
+        rpx_failed(op < RP_OPS ? rp_op_names[op] : "a one-way call", RP_E_TOO_BIG);
+        return;
+    }
+    POST_LOCK();
+    rp_wr_u64(&post_q, op);
+    rp_wr_bytes(&post_q, payload->len ? (const void *)payload->p : (const void *)"", payload->len);
+    __atomic_add_fetch(&post_n, 1, __ATOMIC_RELEASE);
+    const int big = post_q.len >= POST_FLUSH_AT;
+    POST_UNLOCK();
+    if (big) rp_game_flush();
+}
+
+/* The queue sent as one call. The lock is held across it, so batches reach the renderer in the order they were made;
+   the queue is taken away first, so what a callback inside it posts goes in the next batch, after these */
+void rp_game_flush(void) {
+    if (!rp_g_ep || t_flushing || !__atomic_load_n(&post_n, __ATOMIC_ACQUIRE)) return;
+    t_flushing = 1;
+    POST_LOCK();
+    if (post_n) {
+        rp_wr q = post_q;
+        rp_wr_init(&post_q);
+        __atomic_store_n(&post_n, 0, __ATOMIC_RELEASE);
+        rp_rd a;
+        const int st = q.bad ? RP_E_TOO_BIG : rpx_call(rp_g_ep, RP_OP_BATCH, NULL, &q, &a);
+        rp_wr_free(&q);
+        if (st) rpx_failed("the one-way calls' batch", st);
+    }
+    POST_UNLOCK();
+    t_flushing = 0;
+}
+
+void rp_game_note_key(unsigned key, int bits) {
+    if (g_state && key < 256) __atomic_fetch_or(&g_state->key_press[key], (uint8_t)bits, __ATOMIC_RELEASE);
+}
+
+/* ---- the marks the renderer's writes leave (MkwVkHost.mark_written): taken from the state page's ring ---- */
+#ifdef _WIN32
+static SRWLOCK drain_lock = SRWLOCK_INIT;
+#define DRAIN_LOCK() AcquireSRWLockExclusive(&drain_lock)
+#define DRAIN_UNLOCK() ReleaseSRWLockExclusive(&drain_lock)
+#else
+static pthread_mutex_t drain_lock = PTHREAD_MUTEX_INITIALIZER;
+#define DRAIN_LOCK() pthread_mutex_lock(&drain_lock)
+#define DRAIN_UNLOCK() pthread_mutex_unlock(&drain_lock)
+#endif
+static void mark_pages(const uint32_t *pages, int64_t n) {
+    const uint64_t limit = rp_g_host->guest_size ? rp_g_host->guest_size() >> 12 : 0;
+    uint32_t ok[256];
+    int k = 0;
+    for (int64_t i = 0; i < n; i++) {
+        if (pages[i] >= limit) continue;   /* (a page outside the window: refused) */
+        ok[k++] = pages[i];
+        if (k == 256) rp_g_host->mark_written(ok, k), k = 0;
+    }
+    if (k) rp_g_host->mark_written(ok, k);
+}
+/* Every entry written so far, up to the first one reserved and not written yet (whose writer has not called since):
+   before the host collects, so a page the renderer wrote before its call is marked by then */
+static void marks_drain(void) {
+    if (!g_state || !rp_g_host || !rp_g_host->mark_written) return;
+    DRAIN_LOCK();
+    uint64_t t = __atomic_load_n(&g_state->mark_tail, __ATOMIC_RELAXED);
+    const uint64_t h = __atomic_load_n(&g_state->mark_head, __ATOMIC_ACQUIRE);
+    uint32_t pages[256];
+    int n = 0;
+    for (uint64_t k = 0; k < RP_MARKS && t != h; k++, t++) {
+        const uint32_t v = __atomic_exchange_n(&g_state->marks[t % RP_MARKS], 0, __ATOMIC_ACQ_REL);
+        if (!v) break;
+        pages[n++] = v - 1;
+        if (n == 256) mark_pages(pages, n), n = 0;
+    }
+    if (n) mark_pages(pages, n);
+    __atomic_store_n(&g_state->mark_tail, t, __ATOMIC_RELEASE);
+    DRAIN_UNLOCK();
+}
+/* (the ring full: the renderer's pages by call, after the ring's) */
+int rpd_mark_written(void *user, rp_rd *in, rp_wr *out, int run) {
+    (void)user, (void)out;
+    const uint64_t n = rp_rd_u64(in);
+    const uint32_t *pages = (const uint32_t *)rp_rd_exact(in, rpb_mul(n, 4));
+    if (rp_rd_done(in) || n > PAGES_MAX || (n && !pages)) return RP_E_CHECK;
+    if (!run) return 0;
+    if (!rp_g_host->mark_written) return RP_E_OP;
+    marks_drain();
+    mark_pages(pages, (int64_t)n);
+    return 0;
+}
+
 void rp_game_before_call(void) {
     counts_report();
+    rp_game_flush();
     if (g_state && rp_g_host && rp_g_host->maps_generation)
         atomic_max(&g_state->maps_gen, rp_g_host->maps_generation());
 }
@@ -331,6 +445,7 @@ int rpd_collect_written(void *user, rp_rd *in, rp_wr *out, int run) {
     if (rp_rd_done(in)) return RP_E_CHECK;
     if (!run) return 0;
     if (!rp_g_host->collect_written) return RP_E_OP;
+    marks_drain();
     uint32_t *pages = NULL;
     const int64_t n = rp_g_host->collect_written(&pages);
     return write_pages(out, n, pages);
@@ -342,6 +457,7 @@ int rpd_collect_written_in(void *user, rp_rd *in, rp_wr *out, int run) {
     if (n > (1u << 20) || rp_rd_done(in)) return RP_E_CHECK;
     if (!run) return 0;
     if (!rp_g_host->collect_written_in) return RP_E_OP;
+    marks_drain();
     uint32_t *pages = NULL;
     const int64_t k = rp_g_host->collect_written_in((const uint64_t(*)[2])ranges, (int)n, &pages);
     return write_pages(out, k, pages);
@@ -451,6 +567,7 @@ const MkwVkRenderer *rp_game_open(void *arena, size_t size, const MkwVkHost *hos
 int rp_game_texture_decode(uint32_t format, uint32_t width, uint32_t height, uint32_t block_height_log2,
                            const void *data, uint64_t size, uint8_t *rgba) {
     if (!rp_g_ep) return -3;
+    rp_game_before_call();
     if (!data || !rgba || width > DECODE_SIDE || height > DECODE_SIDE || size > RP_BIG_MAX - 4096) return -1;
     rp_wr w;
     rp_wr_init(&w);
@@ -473,6 +590,7 @@ int rp_game_texture_decode(uint32_t format, uint32_t width, uint32_t height, uin
 
 void rp_game_close_asked(void) {
     if (!rp_g_ep) return;
+    rp_game_before_call();
     rp_wr w;
     rp_wr_init(&w);
     rp_rd a;
@@ -517,7 +635,6 @@ int rpr_gpu_read(uint64_t gpu, void *dst, uint64_t n) {
     }
     return 1;
 }
-static void rpx_mark_written(const uint32_t *pages, int64_t n);
 int rpr_gpu_write(uint64_t gpu, const void *src, uint64_t n) {
     const uint8_t *s = (const uint8_t *)src;
     while (n) {
@@ -530,9 +647,9 @@ int rpr_gpu_write(uint64_t gpu, const void *src, uint64_t n) {
         int np = 0;
         for (uint64_t p = g >> 12; p <= (g + k - 1) >> 12; p++) {
             pages[np++] = (uint32_t)p;
-            if (np == 64) rpx_mark_written(pages, np), np = 0;
+            if (np == 64) rpr_mark_written(pages, np), np = 0;
         }
-        if (np) rpx_mark_written(pages, np);
+        if (np) rpr_mark_written(pages, np);
         s += k, gpu += k, n -= k;
     }
     return 1;
@@ -559,6 +676,151 @@ uint32_t rpr_maps_generation(void) { return r_state ? (uint32_t)__atomic_load_n(
 /* (R) the virtual pools' table's own generation: it moves with every change the host's nvn_vmap_generation counts */
 uint32_t rpr_vmap_generation(void) { return (uint32_t)(__atomic_load_n(&RENDER_ARENA->gen, __ATOMIC_ACQUIRE) >> 1); }
 void rpr_free_pages(uint32_t *pages) { free(pages); }
+
+/* mark_written: the pages into the state page's ring, which the game takes before it collects (no call); a ring full
+   sends the rest by call */
+void rpr_mark_written(const uint32_t *pages, int64_t n) {
+    int64_t i = 0;
+    for (; r_state && i < n; i++) {
+        uint64_t h = __atomic_load_n(&r_state->mark_head, __ATOMIC_RELAXED);
+        for (;;) {
+            if (h - __atomic_load_n(&r_state->mark_tail, __ATOMIC_ACQUIRE) >= RP_MARKS) goto full;
+            if (__atomic_compare_exchange_n(&r_state->mark_head, &h, h + 1, 1, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) break;
+        }
+        __atomic_store_n(&r_state->marks[h % RP_MARKS], pages[i] + 1, __ATOMIC_RELEASE);
+    }
+    return;
+full:
+    {
+        rp_wr w;
+        rp_wr_init(&w);
+        rp_wr_u64(&w, (uint64_t)(n - i));
+        rp_wr_bytes(&w, pages + i, (uint64_t)(n - i) * 4);
+        rp_rd a;
+        const int st = rpx_call(rp_r_ep, RP_CB_MARK_WRITTEN, NULL, &w, &a);
+        rp_wr_free(&w);
+        if (st) rpx_failed("mark_written", st);
+    }
+}
+
+/* ---- the wrappers: values kept a short time (they change on a player's act, which 50 ms later is still that act),
+   answered here when nothing can differ, or read from the state page ---- */
+#define KEPT_NS 50000000ll
+typedef struct { int64_t at; int64_t v[3]; } held_value;
+static int kept_fresh(const held_value *k, int64_t now) { return k->at && now - k->at < KEPT_NS; }
+int rpw_screen_size(int *width, int *height) {
+    static held_value k;
+    const int64_t now = mono_ns();
+    KEEP_LOCK();
+    const int fresh = kept_fresh(&k, now);
+    const held_value c = k;
+    KEEP_UNLOCK();
+    int w = 0, h = 0, r;
+    if (fresh) r = (int)c.v[0], w = (int)c.v[1], h = (int)c.v[2];
+    else {
+        r = rpx_screen_size(&w, &h);
+        KEEP_LOCK();
+        k = (held_value){now, {r, w, h}};
+        KEEP_UNLOCK();
+    }
+    if (width) *width = w;
+    if (height) *height = h;
+    return r;
+}
+static int kept_int(held_value *k, int (*ask)(void)) {
+    const int64_t now = mono_ns();
+    KEEP_LOCK();
+    const int fresh = kept_fresh(k, now);
+    const int v = (int)k->v[0];
+    KEEP_UNLOCK();
+    if (fresh) return v;
+    const int r = ask();
+    KEEP_LOCK();
+    *k = (held_value){now, {r, 0, 0}};
+    KEEP_UNLOCK();
+    return r;
+}
+int rpw_scene_rgba16f(void) {
+    static held_value k;
+    return kept_int(&k, rpx_scene_rgba16f);
+}
+int rpw_prompts_live(void) {
+    static held_value k;
+    return kept_int(&k, rpx_prompts_live);
+}
+int rpw_keyboard_counts(int key) {
+    static held_value k[512];
+    if (key < 0 || key >= 512) return rpx_keyboard_counts(key);
+    const int64_t now = mono_ns();
+    KEEP_LOCK();
+    const int fresh = kept_fresh(&k[key], now);
+    const int v = (int)k[key].v[0];
+    KEEP_UNLOCK();
+    if (fresh) return v;
+    const int r = rpx_keyboard_counts(key);
+    KEEP_LOCK();
+    k[key] = (held_value){now, {r, 0, 0}};
+    KEEP_UNLOCK();
+    return r;
+}
+/* bindings: held_value by (set, button, slot); a rebind made here forgets them all */
+#define BINDS 128
+static held_value binds[BINDS];
+static int64_t binds_cleared;
+int rpw_binding(int set, int button, int slot) {
+    const uint64_t key = ((uint64_t)(uint32_t)set << 40) ^ ((uint64_t)(uint32_t)button << 16) ^ (uint32_t)slot;
+    held_value *e = &binds[(key * 0x9E3779B97F4A7C15ull) >> 57];
+    const int64_t now = mono_ns();
+    KEEP_LOCK();
+    const int fresh = kept_fresh(e, now) && (uint64_t)e->v[1] == key && e->at > binds_cleared;
+    const int v = (int)e->v[0];
+    KEEP_UNLOCK();
+    if (fresh) return v;
+    const int r = rpx_binding(set, button, slot);
+    KEEP_LOCK();
+    *e = (held_value){now, {r, (int64_t)key, 0}};
+    KEEP_UNLOCK();
+    return r;
+}
+static void binds_forget(void) {
+    KEEP_LOCK();
+    binds_cleared = mono_ns();
+    KEEP_UNLOCK();
+}
+void rpw_bind(int set, int button, int slot, int code) {
+    rpx_bind(set, button, slot, code);
+    binds_forget();
+}
+void rpw_sprint_layout(int on) {
+    rpx_sprint_layout(on);
+    binds_forget();
+}
+const char *rpw_mic_name(int index) {
+    static held_value k[16];
+    if (index < 0 || index >= 16) return rpx_mic_name(index);
+    const int64_t now = mono_ns();
+    KEEP_LOCK();
+    const int fresh = kept_fresh(&k[index], now);
+    const char *v = (const char *)(uintptr_t)k[index].v[0];
+    KEEP_UNLOCK();
+    if (fresh) return v;
+    const char *r = rpx_mic_name(index);   /* (interned: held_value for the run) */
+    KEEP_LOCK();
+    k[index] = (held_value){now, {(int64_t)(uintptr_t)r, 0, 0}};
+    KEEP_UNLOCK();
+    return r;
+}
+/* the presses the game noted in the state page (rp_game_note_key): the bridge's counts whatever had the focus */
+int rpw_take_key_press(int key) {
+    if (!r_state || key < 0 || key >= 256) return rpx_take_key_press(key);   /* (no state page: asked) */
+    const int got = __atomic_exchange_n(&r_state->key_press[key], 0, __ATOMIC_ACQ_REL);
+    return got & MKW_VK_KEY_PRESS_BRIDGE ? MKW_VK_KEY_PRESS_BRIDGE : got & MKW_VK_KEY_PRESS_OWN;
+}
+/* no A/B planned: the host answers -1 (no side) for every frame */
+int rpw_ab_frame(int64_t from_ns, int64_t to_ns) {
+    if (!r_words[INIT_AB]) return -1;
+    return rpx_ab_frame(from_ns, to_ns);
+}
 uintptr_t rpr_vulkan_loader_proc(void) { return 0; }   /* (the process loads its own Vulkan loader) */
 int rpr_guest_memfd(void) { return r_start ? r_start->guest_fd : -1; }
 /* (the renderer's files are its own process's, in its own sandbox: nothing to ask the builder through the game) */
@@ -913,6 +1175,38 @@ static int dec_texture_decode(void *user, rp_rd *in, rp_wr *out, int run) {
 }
 int rps_texture_decode(void *user, const rp_msg *in, rp_msg *out) { return rpx_serve(user, in, out, dec_texture_decode); }
 int rpk_texture_decode(const rp_msg *in) { return rpx_check(in, dec_texture_decode); }
+
+/* RP_OP_BATCH: the game's one-way calls, in its order, each checked before any runs; their structs' copies trusted
+   where the renderer asks where a struct lies (descriptor_ok), for this thread, while they run */
+static int dec_batch(void *user, rp_rd *in, rp_wr *out, int run) {
+    (void)out;
+    for (int pass = run ? 0 : 1; pass < 2; pass++) {   /* (run: checked whole first, then run) */
+        rp_rd r = *in;
+        while (r.at < r.len) {
+            const uint64_t op = rp_rd_u64(&r);
+            uint64_t n = 0;
+            const void *p = rp_rd_bytes(&r, &n, RP_BIG_MAX);
+            if (r.bad || !p || op >= RP_OPS || !rp_gen_async[op]) return RP_E_CHECK;
+            rp_rd sub;
+            rp_rd_init(&sub, p, (size_t)n);
+            if (pass == 0) {
+                if (rp_gen_async[op](user, &sub, NULL, 0)) return RP_E_CHECK;
+            } else if (run) {
+                rp_wr scratch;
+                rp_wr_init(&scratch);
+                if (r_start && r_start->trust_copies) r_start->trust_copies(in->p, in->len);
+                rp_gen_async[op](user, &sub, &scratch, 1);
+                if (r_start && r_start->trust_copies) r_start->trust_copies(NULL, 0);
+                rp_wr_free(&scratch);
+            }
+        }
+        if (r.bad) return RP_E_CHECK;
+        if (!run) return 0;
+    }
+    return 0;
+}
+int rps_batch(void *user, const rp_msg *in, rp_msg *out) { return rpx_serve(user, in, out, dec_batch); }
+int rpk_batch(const rp_msg *in) { return rpx_check(in, dec_batch); }
 
 int rps_close_asked(void *user, const rp_msg *in, rp_msg *out) {
     (void)user, (void)in, (void)out;

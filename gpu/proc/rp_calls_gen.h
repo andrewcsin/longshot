@@ -11,7 +11,7 @@ extern "C" {
 #endif
 
 /* both sides put it in the control arena: two builds whose calls differ refuse each other */
-#define RP_CALLS_HASH 0xa31288a744f92ff7ull
+#define RP_CALLS_HASH 0xfab95eade12903c5ull
 
 /* the ops the renderer serves: the game's calls (RP_OP_INIT: mkwvk_init with the start information; then the members of MkwVkRenderer, in its order) */
 enum {
@@ -19,6 +19,7 @@ enum {
     RP_OP_INIT,
     RP_OP_CLOSE_ASKED,
     RP_OP_TEXTURE_DECODE,   /* mkwvk_texture_decode, the game side's upscale recipes' CPU decoder */
+    RP_OP_BATCH,            /* the game's one-way calls (crossing A), in their order */
     RP_OP_START,
     RP_OP_RESIZE,
     RP_OP_DESCRIBE,
@@ -255,10 +256,17 @@ uint64_t rpg_nvn_replayed(void);
 int rpg_nvn_wait(uint64_t fence, uint64_t timeout_ns);
 int rpd_nvn_wait(void *user, rp_rd *in, rp_wr *out, int run);
 void rpg_wait_writebacks_reading(const void *p, uint64_t n);
+void rpg_nvn_register_texture(int id, const nvn_tex *t, const nvn_view *v);
+void rpg_nvn_register_sampler(int id, const nvn_samp_par *p);
+void rpg_nvn_texture_released(const nvn_tex *t);
+void rpg_nvn_program_released(const nvn_prog *p);
 void rpg_nvn_read_texels(const nvn_tex *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, uint8_t *dst, uint64_t row_pitch, uint64_t image_pitch);
 int rpd_nvn_read_texels(void *user, rp_rd *in, rp_wr *out, int run);
 void rpg_nvn_write_texels(const nvn_tex *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, const uint8_t *src, uint64_t row_pitch, uint64_t image_pitch);
 int rpd_nvn_write_texels(void *user, rp_rd *in, rp_wr *out, int run);
+void rpg_nvn_pool_created(uint64_t gpu, uint64_t size);
+void rpg_nvn_texture_created(const nvn_tex *t);
+void rpg_option_set(int id, int value);
 int rpg_shot(const char *path, int64_t after, void (*done)(void *ctx, int64_t present, int ok), void *ctx);
 int rpd_shot(void *user, rp_rd *in, rp_wr *out, int run);
 int rpg_output_trial_publish(uint64_t serial, void (*apply)(void *state, uint64_t generation), void *state);
@@ -274,6 +282,8 @@ int rpr_gpu_write(uint64_t gpu, const void *src, uint64_t n);
 int64_t rpr_collect_written(uint32_t **pages);
 int rpd_collect_written(void *user, rp_rd *in, rp_wr *out, int run);
 void rpr_free_pages(uint32_t *pages);
+void rpr_mark_written(const uint32_t *pages, int64_t n);
+int rpd_mark_written(void *user, rp_rd *in, rp_wr *out, int run);
 uint64_t rpr_ticks(void);
 int64_t rpr_now_ns(void);
 uint32_t rpr_maps_generation(void);
@@ -281,6 +291,13 @@ uint32_t rpr_vmap_generation(void);
 uint64_t rpr_reserved_cpus(void);
 int64_t rpr_collect_written_in(const uint64_t (*ranges)[2], int n, uint32_t **pages);
 int rpd_collect_written_in(void *user, rp_rd *in, rp_wr *out, int run);
+int rpw_binding(int set, int button, int slot);
+void rpw_bind(int set, int button, int slot, int code);
+int rpw_take_key_press(int key);
+const char * rpw_mic_name(int index);
+int rpw_prompts_live(void);
+int rpw_screen_size(int *width, int *height);
+int rpw_ab_frame(int64_t from_ns, int64_t to_ns);
 int rpr_ab_value(const char *name, int normal);
 int rpd_ab_value(void *user, rp_rd *in, rp_wr *out, int run);
 uintptr_t rpr_vulkan_loader_proc(void);
@@ -292,6 +309,9 @@ int rpd_game_texture_replacement_image(void *user, rp_rd *in, rp_wr *out, int ru
 void rpr_game_texture_replacement_free(void *pixels);
 const char * rpr_engine_text(const char *lang, const char *english);
 int rpd_engine_text(void *user, rp_rd *in, rp_wr *out, int run);
+int rpw_scene_rgba16f(void);
+int rpw_keyboard_counts(int key);
+void rpw_sprint_layout(int on);
 int rpr_guest_memfd(void);
 int rpr_builder_file_fd(int op, uint32_t flags, uint32_t mode, const char *path, const char *path2, int *err, int *fd);
 #endif

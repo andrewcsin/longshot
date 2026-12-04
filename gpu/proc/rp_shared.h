@@ -2,7 +2,7 @@
    builder that makes the arena. Everything in it is an offset from the arena's start (each side maps it at its own
    address) and every field is read as hostile: the other side may be a hijacked process writing anything at any time.
 
-   The arena:  header page | shared-state page (rp_state) | 128 call slots | 128 inline payloads of 64 KB
+   The arena:  header page | shared-state pages (rp_state) | 128 call slots | 128 inline payloads of 64 KB
 
    A slot is one logical thread split across the two processes: the thread that claimed it (its owner) and its twin on
    the other side. Its state word says who holds the turn: a sequence (for futex wake-ups), the side the message is
@@ -72,21 +72,29 @@ typedef struct rp_header {
    Each is a monotonic counter or a generation, published with an atomic max, so a torn or stale read is only an older value:
    the renderer's (rp_stub.c) after every call it serves and from its publisher thread; the game's (rp_game.c) before every
    call it makes. A hostile writer can only make a value wrong, which the reader treats as it treats a stale one. */
+#define RP_STATE_PAGES 16u
+#define RP_MARKS 15360u   /* the marks' ring: pages the renderer wrote (MkwVkHost.mark_written), page + 1 each */
 typedef struct rp_state {
     uint64_t fence;       /* renderer: MkwVkRenderer.nvn_fence (= nvn_pushed) */
     uint64_t replayed;    /* renderer: MkwVkRenderer.nvn_replayed */
     uint64_t maps_gen;    /* game: MkwVkHost.maps_generation */
     uint64_t serving;     /* renderer: nonzero once mkwvk_init answered and the calls are served */
+    /* the marks' ring: the renderer reserves at head (a compare-exchange) and writes the entry; the game takes entries
+       from tail on, each until one not written yet, before it collects the written pages (rp_custom.c) */
+    uint64_t mark_head, mark_tail;
+    /* single key presses for MkwVkHost.take_key_press: the game ORs MKW_VK_KEY_PRESS_* in, the renderer takes them */
+    uint8_t key_press[256];
+    uint32_t marks[RP_MARKS];
 } rp_state;
 
 #define RP_STATE_OFF RP_PAGE
-#define RP_SLOTS_OFF (2u * RP_PAGE)
+#define RP_SLOTS_OFF (RP_STATE_OFF + RP_STATE_PAGES * RP_PAGE)
 #define RP_PAYLOAD_OFF (RP_SLOTS_OFF + RP_SLOTS * (uint32_t)sizeof(rp_slot))
 #define RP_ARENA_SIZE ((size_t)RP_PAYLOAD_OFF + (size_t)RP_SLOTS * RP_SLOT_PAYLOAD)
 
 _Static_assert(sizeof(rp_slot) == 128, "a slot is two cache lines");
 _Static_assert(sizeof(rp_header) <= RP_PAGE, "the header fits its page");
-_Static_assert(sizeof(rp_state) <= RP_PAGE, "the shared state fits its page");
+_Static_assert(sizeof(rp_state) <= RP_STATE_PAGES * RP_PAGE, "the shared state fits its pages");
 _Static_assert((RP_SLOTS & RP_SLOT_MASK) == 0, "the slot count is a power of two");
 _Static_assert(RP_PAYLOAD_OFF % RP_PAGE == 0, "payloads start on a page");
 
@@ -101,7 +109,8 @@ static inline uint64_t rp_layout_hash(void) {
         offsetof(rp_header, gone), offsetof(rp_header, door), offsetof(rp_header, attached),
         offsetof(rp_header, calls_hash),
         sizeof(rp_state), offsetof(rp_state, fence), offsetof(rp_state, replayed), offsetof(rp_state, maps_gen),
-        offsetof(rp_state, serving),
+        offsetof(rp_state, serving), RP_STATE_PAGES, RP_MARKS, offsetof(rp_state, mark_head),
+        offsetof(rp_state, mark_tail), offsetof(rp_state, key_press), offsetof(rp_state, marks),
     };
     uint64_t h = 0xcbf29ce484222325ull;
     for (size_t i = 0; i < sizeof v / sizeof v[0]; i++)

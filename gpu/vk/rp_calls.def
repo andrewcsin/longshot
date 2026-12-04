@@ -11,6 +11,8 @@
 //   S shared state: a value the other side publishes in the control arena's state page (rp_shared.h rp_state)
 //   L answered in the caller's own process, nothing crosses
 //   I start information, sent once with the split's first call (rp_calls_gen.h RP_OP_INIT)
+//   A one-way, no answer: queued in order (its structs copied as they are at the call) and sent before the game's next
+//     call from any thread (RP_OP_BATCH), so everything the game did before a call reaches the renderer before it
 //   R the code runs in the renderer's process (gpu/proc/rp_stub.c), from what it maps itself
 // The rows are in the tables' order; `version` is neither table's call and has no row.
 #ifndef RP_CALL
@@ -32,21 +34,21 @@ RP_CALL(nvn_wait, "int", "uint64_t fence, uint64_t timeout_ns", BLOCKS, T, "game
 RP_CALL(wait_writebacks_reading, "void", "const void *p, uint64_t n", PROMPT, L, "any guest thread")
 RP_CALL(nvn_finish, "void", "void", BLOCKS, T, "game thread")
 RP_CALL(nvn_present, "void", "const nvn_tex *t, const int crop[4]", BLOCKS, T, "presenting game thread")
-RP_CALL(nvn_register_texture, "void", "int id, const nvn_tex *t, const nvn_view *v", PROMPT, T, "guest threads, bursts while loading")
-RP_CALL(nvn_register_sampler, "void", "int id, const nvn_samp_par *p", PROMPT, T, "guest threads")
-RP_CALL(nvn_texture_released, "void", "const nvn_tex *t", PROMPT, T, "finalizing guest threads")
-RP_CALL(nvn_program_released, "void", "const nvn_prog *p", PROMPT, T, "guest threads")
+RP_CALL(nvn_register_texture, "void", "int id, const nvn_tex *t, const nvn_view *v", PROMPT, A, "guest threads, bursts while loading")
+RP_CALL(nvn_register_sampler, "void", "int id, const nvn_samp_par *p", PROMPT, A, "guest threads")
+RP_CALL(nvn_texture_released, "void", "const nvn_tex *t", PROMPT, A, "finalizing guest threads")
+RP_CALL(nvn_program_released, "void", "const nvn_prog *p", PROMPT, A, "guest threads")
 RP_CALL(nvn_read_texels, "void", "const nvn_tex *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, uint8_t *dst, uint64_t row_pitch, uint64_t image_pitch", BLOCKS, T, "guest threads")
 RP_CALL(nvn_write_texels, "void", "const nvn_tex *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, const uint8_t *src, uint64_t row_pitch, uint64_t image_pitch", BLOCKS, T, "guest threads")
 RP_CALL(nvn_invalidate, "void", "uint64_t gpu, uint64_t size", BLOCKS, T, "guest threads")
-RP_CALL(nvn_pool_created, "void", "uint64_t gpu, uint64_t size", PROMPT, T, "guest threads")
+RP_CALL(nvn_pool_created, "void", "uint64_t gpu, uint64_t size", PROMPT, A, "guest threads")
 RP_CALL(guest_imported, "int", "uint64_t lo, uint64_t hi", PROMPT, T, "guest threads freeing pages")
 RP_CALL(nvn_vmap_changing, "void", "uint64_t gpu, uint64_t size", BLOCKS, T, "guest threads")
-RP_CALL(nvn_texture_created, "void", "const nvn_tex *t", PROMPT, T, "guest threads, transient targets every frame")
+RP_CALL(nvn_texture_created, "void", "const nvn_tex *t", PROMPT, A, "guest threads, transient targets every frame")
 RP_CALL(nvn_event_signal, "void", "uint64_t gpu, uint32_t value", BLOCKS, T, "game main thread")
 RP_CALL(nvn_submit_q, "void", "const uint64_t *handles, int n, uint64_t queue", BLOCKS, T, "submitting game threads")
 RP_CALL(nvn_fence_q, "uint64_t", "uint64_t queue", PROMPT, T, "guest threads")
-RP_CALL(option_set, "void", "int id, int value", PROMPT, T, "game threads, each pad poll")
+RP_CALL(option_set, "void", "int id, int value", PROMPT, A, "game threads, each pad poll")
 RP_CALL(jitter_sample, "void", "MkwVkJitter *out", PROMPT, T, "hook sites")
 RP_CALL(frame_info, "void", "int64_t *presents, int64_t *draws, int *width, int *height", PROMPT, T, "control bridge")
 RP_CALL(shot, "int", "const char *path, int64_t after, void (*done)(void *ctx, int64_t present, int ok), void *ctx", PROMPT, T, "control bridge; done on a renderer thread")

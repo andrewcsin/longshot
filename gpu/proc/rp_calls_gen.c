@@ -1264,7 +1264,7 @@ LsRendererAction *rpb_read_LsRendererAction(rp_rd *in, int run) {
 
 #ifndef RP_GEN_NAMES_DONE
 #define RP_GEN_NAMES_DONE
-const char *const rp_op_names[RP_OPS] = {"put", "get", "init", "close_asked", "texture_decode", "start", "resize", "describe", "nvn_submit", "nvn_fence", "nvn_pushed", "nvn_replayed", "nvn_wait", "wait_writebacks_reading", "nvn_finish", "nvn_present", "nvn_register_texture", "nvn_register_sampler", "nvn_texture_released", "nvn_program_released", "nvn_read_texels", "nvn_write_texels", "nvn_invalidate", "nvn_pool_created", "guest_imported", "nvn_vmap_changing", "nvn_texture_created", "nvn_event_signal", "nvn_submit_q", "nvn_fence_q", "option_set", "jitter_sample", "frame_info", "shot", "nvn_program_created", "nvn_invalidate_quick", "output_preview_stage", "output_preview_retired", "output_trial_phase", "output_trial_publish", "nvn_present_trial", "control_state", "settings_apply", "capabilities", "renderer_status", "renderer_action", "renderer_effects", "output_preview", "startup_view", "frame_stats", "turf_stats", "shot_full", "frame_samples"};
+const char *const rp_op_names[RP_OPS] = {"put", "get", "init", "close_asked", "texture_decode", "batch", "start", "resize", "describe", "nvn_submit", "nvn_fence", "nvn_pushed", "nvn_replayed", "nvn_wait", "wait_writebacks_reading", "nvn_finish", "nvn_present", "nvn_register_texture", "nvn_register_sampler", "nvn_texture_released", "nvn_program_released", "nvn_read_texels", "nvn_write_texels", "nvn_invalidate", "nvn_pool_created", "guest_imported", "nvn_vmap_changing", "nvn_texture_created", "nvn_event_signal", "nvn_submit_q", "nvn_fence_q", "option_set", "jitter_sample", "frame_info", "shot", "nvn_program_created", "nvn_invalidate_quick", "output_preview_stage", "output_preview_retired", "output_trial_phase", "output_trial_publish", "nvn_present_trial", "control_state", "settings_apply", "capabilities", "renderer_status", "renderer_action", "renderer_effects", "output_preview", "startup_view", "frame_stats", "turf_stats", "shot_full", "frame_samples"};
 const char *const rp_cb_names[RP_CBS] = {"put", "get", "shot_done", "trial_apply", "log", "guest_base", "guest_size", "gpu_ptr", "gpu_guest", "gpu_read", "gpu_write", "collect_written", "free_pages", "mark_written", "ticks", "now_ns", "depth_minus_w", "gpu_pools", "maps_generation", "vmap_generation", "reserved_cpus", "collect_written_in", "watch_guest_writes", "pad_raw", "binding", "bind", "aspect_ratio", "take_key_press", "pointer", "mic_count", "mic_name", "mic_select", "log_flush", "prompt_face", "wide_sides", "slept_ns", "fps_timing", "prompts_live", "screen_size", "take_text", "options_path", "audio_output_count", "audio_output_info", "audio_output_select", "mic_test", "perf_info", "main_thread_times", "out_of_memory", "monitor_count", "monitor_info", "monitor_select", "perf_tracking", "rumble_test", "nfc_count", "nfc_name", "nfc_tap", "nfc_state", "nfc_scan", "nfc_scan_name", "ab_frame", "mod_keys", "mods_state", "ab_value", "output_preview_request", "input_record", "input_play", "input_status", "input_recording", "vulkan_loader_proc", "romfs_read", "romfs_free", "game_setting_count", "game_setting_row", "game_setting_get", "game_setting_set", "game_post_passes", "builder_perf_send", "builder_save_download", "builder_open", "game_texture_replacement", "game_texture_replacement_image", "game_texture_replacement_free", "game_post_report", "game_world_draws", "game_world_models", "ui_present", "ui_theme", "ui_font", "engine_text", "text_compose", "text_area", "clipboard_put", "game_program_hooks", "game_programs_seen", "scene_rgba16f", "game_settings_changed", "keyboard_counts", "turf_actor_position", "game_language", "builder_bug_report", "cursor", "game_settings", "game_settings_at_start", "sprint_layout", "guest_memfd", "game_path", "builder_file_fd", "builder_message_box"};
 #endif
 
@@ -1367,66 +1367,38 @@ static void rpx_nvn_present(const nvn_tex *t, const int crop[4]) {
 }
 
 static void rpx_nvn_register_texture(int id, const nvn_tex *t, const nvn_view *v) {
-    rp_game_before_call();
     rp_wr w;
     rp_wr_init(&w);
     rp_wr_u64(&w, (uint64_t)(id));
-    rp_wr_shared(&w, t, (uint64_t)1 * sizeof(nvn_tex));
-    rp_wr_shared(&w, v, (uint64_t)1 * sizeof(nvn_view));
-    rp_rd a;
-    const int st = rpx_call(rp_g_ep, RP_OP_NVN_REGISTER_TEXTURE, NULL, &w, &a);
+    rp_wr_shared_copy(&w, t, (uint64_t)1 * sizeof(nvn_tex));
+    rp_wr_shared_copy(&w, v, (uint64_t)1 * sizeof(nvn_view));
+    rpx_post(RP_OP_NVN_REGISTER_TEXTURE, &w);
     rp_wr_free(&w);
-    if (st) {
-        rpx_failed("nvn_register_texture", st);
-        return;
-    }
-    if (rp_rd_done(&a)) rpx_failed("nvn_register_texture", RP_E_PROTO);
 }
 
 static void rpx_nvn_register_sampler(int id, const nvn_samp_par *p) {
-    rp_game_before_call();
     rp_wr w;
     rp_wr_init(&w);
     rp_wr_u64(&w, (uint64_t)(id));
-    rp_wr_shared(&w, p, (uint64_t)1 * sizeof(nvn_samp_par));
-    rp_rd a;
-    const int st = rpx_call(rp_g_ep, RP_OP_NVN_REGISTER_SAMPLER, NULL, &w, &a);
+    rp_wr_shared_copy(&w, p, (uint64_t)1 * sizeof(nvn_samp_par));
+    rpx_post(RP_OP_NVN_REGISTER_SAMPLER, &w);
     rp_wr_free(&w);
-    if (st) {
-        rpx_failed("nvn_register_sampler", st);
-        return;
-    }
-    if (rp_rd_done(&a)) rpx_failed("nvn_register_sampler", RP_E_PROTO);
 }
 
 static void rpx_nvn_texture_released(const nvn_tex *t) {
-    rp_game_before_call();
     rp_wr w;
     rp_wr_init(&w);
-    rp_wr_shared(&w, t, (uint64_t)1 * sizeof(nvn_tex));
-    rp_rd a;
-    const int st = rpx_call(rp_g_ep, RP_OP_NVN_TEXTURE_RELEASED, NULL, &w, &a);
+    rp_wr_shared_copy(&w, t, (uint64_t)1 * sizeof(nvn_tex));
+    rpx_post(RP_OP_NVN_TEXTURE_RELEASED, &w);
     rp_wr_free(&w);
-    if (st) {
-        rpx_failed("nvn_texture_released", st);
-        return;
-    }
-    if (rp_rd_done(&a)) rpx_failed("nvn_texture_released", RP_E_PROTO);
 }
 
 static void rpx_nvn_program_released(const nvn_prog *p) {
-    rp_game_before_call();
     rp_wr w;
     rp_wr_init(&w);
-    rp_wr_shared(&w, p, (uint64_t)1 * sizeof(nvn_prog));
-    rp_rd a;
-    const int st = rpx_call(rp_g_ep, RP_OP_NVN_PROGRAM_RELEASED, NULL, &w, &a);
+    rp_wr_shared_copy(&w, p, (uint64_t)1 * sizeof(nvn_prog));
+    rpx_post(RP_OP_NVN_PROGRAM_RELEASED, &w);
     rp_wr_free(&w);
-    if (st) {
-        rpx_failed("nvn_program_released", st);
-        return;
-    }
-    if (rp_rd_done(&a)) rpx_failed("nvn_program_released", RP_E_PROTO);
 }
 
 static void rpx_nvn_invalidate(uint64_t gpu, uint64_t size) {
@@ -1446,19 +1418,12 @@ static void rpx_nvn_invalidate(uint64_t gpu, uint64_t size) {
 }
 
 static void rpx_nvn_pool_created(uint64_t gpu, uint64_t size) {
-    rp_game_before_call();
     rp_wr w;
     rp_wr_init(&w);
     rp_wr_u64(&w, (uint64_t)(gpu));
     rp_wr_u64(&w, (uint64_t)(size));
-    rp_rd a;
-    const int st = rpx_call(rp_g_ep, RP_OP_NVN_POOL_CREATED, NULL, &w, &a);
+    rpx_post(RP_OP_NVN_POOL_CREATED, &w);
     rp_wr_free(&w);
-    if (st) {
-        rpx_failed("nvn_pool_created", st);
-        return;
-    }
-    if (rp_rd_done(&a)) rpx_failed("nvn_pool_created", RP_E_PROTO);
 }
 
 static int rpx_guest_imported(uint64_t lo, uint64_t hi) {
@@ -1496,18 +1461,11 @@ static void rpx_nvn_vmap_changing(uint64_t gpu, uint64_t size) {
 }
 
 static void rpx_nvn_texture_created(const nvn_tex *t) {
-    rp_game_before_call();
     rp_wr w;
     rp_wr_init(&w);
-    rp_wr_shared(&w, t, (uint64_t)1 * sizeof(nvn_tex));
-    rp_rd a;
-    const int st = rpx_call(rp_g_ep, RP_OP_NVN_TEXTURE_CREATED, NULL, &w, &a);
+    rp_wr_shared_copy(&w, t, (uint64_t)1 * sizeof(nvn_tex));
+    rpx_post(RP_OP_NVN_TEXTURE_CREATED, &w);
     rp_wr_free(&w);
-    if (st) {
-        rpx_failed("nvn_texture_created", st);
-        return;
-    }
-    if (rp_rd_done(&a)) rpx_failed("nvn_texture_created", RP_E_PROTO);
 }
 
 static void rpx_nvn_event_signal(uint64_t gpu, uint32_t value) {
@@ -1561,19 +1519,12 @@ static uint64_t rpx_nvn_fence_q(uint64_t queue) {
 }
 
 static void rpx_option_set(int id, int value) {
-    rp_game_before_call();
     rp_wr w;
     rp_wr_init(&w);
     rp_wr_u64(&w, (uint64_t)(id));
     rp_wr_u64(&w, (uint64_t)(value));
-    rp_rd a;
-    const int st = rpx_call(rp_g_ep, RP_OP_OPTION_SET, NULL, &w, &a);
+    rpx_post(RP_OP_OPTION_SET, &w);
     rp_wr_free(&w);
-    if (st) {
-        rpx_failed("option_set", st);
-        return;
-    }
-    if (rp_rd_done(&a)) rpx_failed("option_set", RP_E_PROTO);
 }
 
 static void rpx_jitter_sample(MkwVkJitter *out) {
@@ -2020,18 +1971,6 @@ static int rpd_log(void *user, rp_rd *in, rp_wr *out, int run) {
     if (!rp_g_host || !rp_g_host->log) return RP_E_OP;
     if (out->bad) return RP_E_TOO_BIG;
     rp_g_host->log(a_line);
-    return out->bad ? RP_E_TOO_BIG : RP_OK;
-}
-
-static int rpd_mark_written(void *user, rp_rd *in, rp_wr *out, int run) {
-    (void)user;
-    const int64_t a_n = (int64_t)(rp_rd_u64(in));
-    const uint32_t *a_pages = (const uint32_t *)rp_rd_exact(in, rpb_mul(rpb_count((int64_t)a_n), sizeof(uint32_t)));
-    if (rp_rd_done(in)) return RP_E_CHECK;
-    if (!run) return 0;
-    if (!rp_g_host || !rp_g_host->mark_written) return RP_E_OP;
-    if (out->bad) return RP_E_TOO_BIG;
-    rp_g_host->mark_written(a_pages, a_n);
     return out->bad ? RP_E_TOO_BIG : RP_OK;
 }
 
@@ -3416,21 +3355,6 @@ static void rpx_log(const char *line) {
         return;
     }
     if (rp_rd_done(&a)) rpx_failed("log", RP_E_PROTO);
-}
-
-static void rpx_mark_written(const uint32_t *pages, int64_t n) {
-    rp_wr w;
-    rp_wr_init(&w);
-    rp_wr_u64(&w, (uint64_t)(n));
-    rp_wr_bytes(&w, pages, rpb_mul(rpb_count((int64_t)n), sizeof(uint32_t)));
-    rp_rd a;
-    const int st = rpx_call(rp_r_ep, RP_CB_MARK_WRITTEN, NULL, &w, &a);
-    rp_wr_free(&w);
-    if (st) {
-        rpx_failed("mark_written", st);
-        return;
-    }
-    if (rp_rd_done(&a)) rpx_failed("mark_written", RP_E_PROTO);
 }
 
 static int rpx_depth_minus_w(void) {
@@ -4841,7 +4765,7 @@ void rp_gen_render_host(MkwVkHost *t) {
     t->gpu_write = rpr_gpu_write;
     t->collect_written = rpr_collect_written;
     t->free_pages = rpr_free_pages;
-    t->mark_written = rpx_mark_written;
+    t->mark_written = rpr_mark_written;
     t->ticks = rpr_ticks;
     t->now_ns = rpr_now_ns;
     t->depth_minus_w = rpx_depth_minus_w;
@@ -4852,21 +4776,21 @@ void rp_gen_render_host(MkwVkHost *t) {
     t->collect_written_in = rpr_collect_written_in;
     t->watch_guest_writes = rpx_watch_guest_writes;
     t->pad_raw = rpx_pad_raw;
-    t->binding = rpx_binding;
-    t->bind = rpx_bind;
+    t->binding = rpw_binding;
+    t->bind = rpw_bind;
     t->aspect_ratio = rpx_aspect_ratio;
-    t->take_key_press = rpx_take_key_press;
+    t->take_key_press = rpw_take_key_press;
     t->pointer = rpx_pointer;
     t->mic_count = rpx_mic_count;
-    t->mic_name = rpx_mic_name;
+    t->mic_name = rpw_mic_name;
     t->mic_select = rpx_mic_select;
     t->log_flush = rpx_log_flush;
     t->prompt_face = rpx_prompt_face;
     t->wide_sides = rpx_wide_sides;
     t->slept_ns = rpx_slept_ns;
     t->fps_timing = rpx_fps_timing;
-    t->prompts_live = rpx_prompts_live;
-    t->screen_size = rpx_screen_size;
+    t->prompts_live = rpw_prompts_live;
+    t->screen_size = rpw_screen_size;
     t->take_text = rpx_take_text;
     t->options_path = rpx_options_path;
     t->audio_output_count = rpx_audio_output_count;
@@ -4887,7 +4811,7 @@ void rp_gen_render_host(MkwVkHost *t) {
     t->nfc_state = rpx_nfc_state;
     t->nfc_scan = rpx_nfc_scan;
     t->nfc_scan_name = rpx_nfc_scan_name;
-    t->ab_frame = rpx_ab_frame;
+    t->ab_frame = rpw_ab_frame;
     t->mod_keys = rpx_mod_keys;
     t->mods_state = rpx_mods_state;
     t->ab_value = rpr_ab_value;
@@ -4922,16 +4846,16 @@ void rp_gen_render_host(MkwVkHost *t) {
     t->clipboard_put = rpx_clipboard_put;
     t->game_program_hooks = rpx_game_program_hooks;
     t->game_programs_seen = rpx_game_programs_seen;
-    t->scene_rgba16f = rpx_scene_rgba16f;
+    t->scene_rgba16f = rpw_scene_rgba16f;
     t->game_settings_changed = rpx_game_settings_changed;
-    t->keyboard_counts = rpx_keyboard_counts;
+    t->keyboard_counts = rpw_keyboard_counts;
     t->turf_actor_position = rpx_turf_actor_position;
     t->game_language = rpx_game_language;
     t->builder_bug_report = rpx_builder_bug_report;
     t->cursor = rpx_cursor;
     t->game_settings = rpx_game_settings;
     t->game_settings_at_start = rpx_game_settings_at_start;
-    t->sprint_layout = rpx_sprint_layout;
+    t->sprint_layout = rpw_sprint_layout;
     t->guest_memfd = rpr_guest_memfd;
     t->game_path = rpx_game_path;
     t->builder_file_fd = rpr_builder_file_fd;
@@ -5553,12 +5477,23 @@ static int rps_shot_full(void *u, const rp_msg *in, rp_msg *out) { return rpx_se
 static int rpk_shot_full(const rp_msg *in) { return rpx_check(in, rpd_shot_full); }
 static int rps_frame_samples(void *u, const rp_msg *in, rp_msg *out) { return rpx_serve(u, in, out, rpd_frame_samples); }
 static int rpk_frame_samples(const rp_msg *in) { return rpx_check(in, rpd_frame_samples); }
+/* the one-way calls a batch may hold (RP_OP_BATCH): their decoders */
+const rpx_fn rp_gen_async[RP_OPS] = {
+    [RP_OP_NVN_REGISTER_TEXTURE] = rpd_nvn_register_texture,
+    [RP_OP_NVN_REGISTER_SAMPLER] = rpd_nvn_register_sampler,
+    [RP_OP_NVN_TEXTURE_RELEASED] = rpd_nvn_texture_released,
+    [RP_OP_NVN_PROGRAM_RELEASED] = rpd_nvn_program_released,
+    [RP_OP_NVN_POOL_CREATED] = rpd_nvn_pool_created,
+    [RP_OP_NVN_TEXTURE_CREATED] = rpd_nvn_texture_created,
+    [RP_OP_OPTION_SET] = rpd_option_set,
+};
 const rp_op rp_gen_render_ops[RP_OPS] = {
     [RP_OP_PUT] = {rpx_op_put, NULL, RP_SLOT_PAYLOAD},
     [RP_OP_GET] = {rpx_op_get, NULL, 0},
     [RP_OP_INIT] = {rps_init, rpk_init, RP_SLOT_PAYLOAD},
     [RP_OP_CLOSE_ASKED] = {rps_close_asked, NULL, 0},
     [RP_OP_TEXTURE_DECODE] = {rps_texture_decode, rpk_texture_decode, RP_SLOT_PAYLOAD},
+    [RP_OP_BATCH] = {rps_batch, rpk_batch, RP_SLOT_PAYLOAD},
     [RP_OP_START] = {rps_start, rpk_start, RP_SLOT_PAYLOAD},
     [RP_OP_RESIZE] = {rps_resize, rpk_resize, RP_SLOT_PAYLOAD},
     [RP_OP_DESCRIBE] = {rps_describe, rpk_describe, RP_SLOT_PAYLOAD},

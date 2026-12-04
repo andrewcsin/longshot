@@ -132,8 +132,15 @@ bool seed_cs_buffer_word(uint32_t offset) {
     return in(l.ubo_at(), l.ubo) || in(l.ssbo_at(), l.ssbo);
 }
 
+// (the renderer in its own process: the copies the stub made of a batch of the game's one-way calls, in the stub's own
+// memory, checked and taken from there by the calling thread alone: gpu/proc/rp_custom.c, mkwvk_trust_copies)
+static thread_local const uint8_t* trusted_lo = nullptr;
+static thread_local size_t trusted_n = 0;
 const void* descriptor_ok(const void* p, size_t n) {
     if (!p) return nullptr;
+    if (trusted_n && (const uint8_t*)p >= trusted_lo && n <= trusted_n &&
+        (size_t)((const uint8_t*)p - trusted_lo) <= trusted_n - n)
+        return p;
     const uintptr_t q = (uintptr_t)p, base = (uintptr_t)host->guest_base(), size = host->guest_size();
     if (q >= base && q - base <= size && n <= size - (q - base)) return p;
     // (the host's own copies: registrations made before the renderer started, which host/rx_backend.c keeps in the render
@@ -144,6 +151,18 @@ const void* descriptor_ok(const void* p, size_t n) {
     static int logged;
     if (logged++ < 8) logf("vk: descriptor outside guest memory and the render arena: refused");
     return nullptr;
+}
+// (longshot) The renderer's own process (gpu/proc/rp_custom.c): while this thread runs a batch of the game's one-way calls,
+// the batch's copies of their structs, in the stub's memory, count as the guest window's for descriptor_ok (n 0: no more).
+// Looked up by name, as mkwvk_close_asked is
+extern "C"
+#ifdef _WIN32
+__declspec(dllexport)
+#else
+__attribute__((visibility("default")))
+#endif
+void mkwvk_trust_copies(const void* lo, size_t n) {
+    trusted_lo = (const uint8_t*)lo, trusted_n = lo ? n : 0;
 }
 void register_texture(int id, const nvn_tex* t, const nvn_view* v) {
     if (id < 0 || id >= (1 << 20) || !t) return;

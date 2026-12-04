@@ -30,7 +30,7 @@
 #define MAGIC_FENCE 0xFE11CE00ull
 #define MAGIC_REPLAYED 0x5E9A7ED0ull
 #define CPUS 0x30ull
-#define BIG_MARK 70000
+#define BIG_MARK 70000   /* (unused) */
 
 static int failures;
 static const char *who = "driver";
@@ -100,13 +100,19 @@ static uint64_t h_ticks(void) { return 1000000; }
 static int64_t h_now_ns(void) { return rpr_now_ns(); }
 static uint64_t h_reserved_cpus(void) { return CPUS; }
 static uint32_t h_maps_generation(void) { return maps_gen; }
+static int64_t marked_total;
+static uint8_t marked_seen[16000];
 static void h_mark_written(const uint32_t *pages, int64_t n) {
-    if (n == BIG_MARK) {   /* (the conformance call) */
-        fake_mark_written(pages, n);
-        return;
+    for (int64_t i = 0; i < n; i++) {
+        if (n_marked < 64) marked[n_marked++] = pages[i];
+        if (pages[i] >= 100 && pages[i] < 100 + 16000) marked_seen[pages[i] - 100] = 1;
     }
-    for (int64_t i = 0; i < n && n_marked < 64; i++) marked[n_marked++] = pages[i];
+    marked_total += n;
 }
+static int screen_asks, binding_asks;
+static int h_screen_size(int *w, int *h) { screen_asks++, *w = 2560, *h = 1440; return 1; }
+static int h_binding(int set, int button, int slot) { binding_asks++; return set * 100 + button * 10 + slot; }
+static void h_bind(int set, int button, int slot, int code) { (void)set, (void)button, (void)slot, (void)code; }
 static uint32_t *pages_made;
 static int64_t h_collect_written(uint32_t **pages) {
     const int64_t n = 100000;   /* (400 KB: past a slot) */
@@ -287,6 +293,12 @@ static int raw(uint32_t op, const rp_wr *w, uint64_t arg0, uint64_t arg1) {
     return r ? r : rep.status;
 }
 
+static void *describe_thread(void *out) {
+    const char *d = vk->describe();
+    snprintf((char *)out, 32, "%s", d ? d : "(none)");
+    return NULL;
+}
+
 static int game_main(void *arena) {
     who = "game";
     guest_next = 32ull << 20;
@@ -295,6 +307,7 @@ static int game_main(void *arena) {
     host.guest_base = h_guest_base, host.guest_size = h_guest_size, host.ticks = h_ticks, host.now_ns = h_now_ns;
     host.reserved_cpus = h_reserved_cpus, host.maps_generation = h_maps_generation;
     host.mark_written = h_mark_written, host.collect_written = h_collect_written;
+    host.screen_size = h_screen_size, host.binding = h_binding, host.bind = h_bind;
     host.collect_written_in = h_collect_written_in, host.free_pages = h_free_pages;
     host.romfs_read = h_romfs_read, host.romfs_free = h_romfs_free;
     host.game_texture_replacement_image = h_tex_image, host.game_texture_replacement_free = h_tex_free;
@@ -332,9 +345,17 @@ static int game_main(void *arena) {
     CHECK(twin_hits == ncbs && nested_hits == 0, "callbacks from a renderer thread: %d on a twin, %d here (of %d)",
           twin_hits, nested_hits, ncbs);
     ok("every generated callback round-trips, nested on the calling thread and from a renderer thread");
-    CHECK(n_marked == 2 && marked[0] == (20u << 20) / 4096 + 15 && marked[1] == (20u << 20) / 4096 + 16,
+    CHECK(n_marked >= 2 && marked[0] == (20u << 20) / 4096 + 15 && marked[1] == (20u << 20) / 4096 + 16,
           "gpu_write's marks: %d pages (%#x %#x)", n_marked, marked[0], marked[1]);
     ok("gpu_write through a virtual pool sends its pages' marks to the game");
+    {
+        int all = 1;
+        for (int i = 0; i < 16000; i++) all &= marked_seen[i];
+        CHECK(all && marked_total == 16002, "16000 marks past the ring's room: %lld marked", (long long)marked_total);
+    }
+    CHECK(screen_asks == 1, "screen_size asked %d times in 50 ms", screen_asks);
+    CHECK(binding_asks == 3, "binding asked %d times (two keys, then again after a bind)", binding_asks);
+    ok("marks through the state page's ring (and by call past its room); values kept 50 ms; a rebind forgets");
     CHECK(freed_pages >= 1, "collect_written's pages freed by the host");
 
     /* nesting: collect_written_in inside nvn_submit_q, on this thread */
@@ -462,6 +483,37 @@ static int game_main(void *arena) {
     rp_wr_free(&w);
     CHECK(vk->describe() && !strcmp(vk->describe(), "r1002"), "a call after the refusals");
     ok("hostile payloads refused, the renderer still serving");
+
+    /* one-way calls: queued, sent before the next call from any thread, in order */
+    vk->option_set(77777, 5);   /* (posted: the renderer sees it before the next call) */
+    pthread_t other;
+    static char seen[32];
+    pthread_create(&other, NULL, describe_thread, seen);
+    pthread_join(other, NULL);
+    CHECK(!strcmp(seen, "seen 5"), "a call from another thread came before the one-way call it follows: %s", seen);
+    /* a batch with one bad entry runs none of it */
+    rp_wr_init(&w);
+    {
+        rp_wr e;
+        rp_wr_init(&e);
+        rp_wr_u64(&e, (uint64_t)99999), rp_wr_u64(&e, 1);   /* (option_set's words: id, value) */
+        rp_wr_u64(&w, RP_OP_OPTION_SET), rp_wr_bytes(&w, e.p, e.len);
+        rp_wr_u64(&w, RP_OP_NVN_TEXTURE_CREATED), rp_wr_bytes(&w, "\x07", 1);   /* (no shared struct there) */
+        rp_wr_free(&e);
+    }
+    CHECK(raw(RP_OP_BATCH, &w, 0, 0) == RP_E_CHECK, "a batch with a bad entry");
+    rp_wr_free(&w), rp_wr_init(&w);
+    rp_wr_u64(&w, RP_OP_DESCRIBE), rp_wr_bytes(&w, "", 0);   /* (a call that is no one-way call) */
+    CHECK(raw(RP_OP_BATCH, &w, 0, 0) == RP_E_CHECK, "a batch with a two-way call");
+    rp_wr_free(&w);
+    CHECK(vk->describe() && strcmp(vk->describe(), "ran 99999") != 0, "the refused batch's first entry ran");
+    ok("one-way calls: in order before the next call from any thread; a batch refused whole");
+
+    /* take_key_press: from the state page */
+    rp_game_note_key(0x41, MKW_VK_KEY_PRESS_BRIDGE);
+    rp_game_note_key(0x42, MKW_VK_KEY_PRESS_OWN);
+    vk->nvn_event_signal(MAGIC_FENCE + 3, 0);   /* (the fake takes them and checks) */
+    ok("key presses through the state page");
     return failures ? 1 : 0;
 }
 
@@ -486,7 +538,24 @@ static int f_wait(uint64_t fence, uint64_t timeout) {
     r_waits++;
     return fence <= r_replayed;
 }
+static int option_77777 = -1, option_99999;
+static void f_option_set(int id, int value) {
+    if (id == 77777) option_77777 = value;
+    else if (id == 99999) option_99999 = 1;
+    else fake_option_set(id, value);
+}
+static const char *f_describe(void) {
+    static char s[32];
+    if (option_99999) return "ran 99999";
+    if (option_77777 >= 0) return snprintf(s, sizeof s, "seen %d", option_77777), s;
+    return fake_describe();
+}
 static void f_event_signal(uint64_t gpu, uint32_t value) {
+    if (gpu == MAGIC_FENCE + 3) {
+        CHECK(rhost->take_key_press(0x41) == MKW_VK_KEY_PRESS_BRIDGE && rhost->take_key_press(0x42) == MKW_VK_KEY_PRESS_OWN &&
+              rhost->take_key_press(0x41) == 0 && rhost->take_key_press(0x43) == 0, "take_key_press from the state page");
+        return;
+    }
     if (gpu == MAGIC_FENCE) r_fence = value;
     else if (gpu == MAGIC_REPLAYED) r_replayed = value;
     else if (gpu == MAGIC_FENCE + 1) CHECK(r_waits == 1, "nvn_wait reached the renderer %llu times", (unsigned long long)r_waits);
@@ -520,6 +589,22 @@ static void r_checks(void) {
     __atomic_add_fetch(&RENDER_ARENA->gen, 2, __ATOMIC_RELEASE);
     CHECK(rhost->vmap_generation() != g, "vmap_generation follows the table");
     __atomic_sub_fetch(&RENDER_ARENA->gen, 2, __ATOMIC_RELEASE);
+    /* marks: 16000 pages, past the ring's room (RP_MARKS), then a collect takes them all */
+    {
+        static uint32_t pages[16000];
+        for (uint32_t i = 0; i < 16000; i++) pages[i] = 100 + i;
+        rhost->mark_written(pages, 16000);
+        uint32_t *pg = NULL;
+        rhost->collect_written(&pg);
+        rhost->free_pages(pg);
+    }
+    /* kept values: asked once in 50 ms; a rebind forgets the bindings */
+    int sw = 0, sh = 0;
+    CHECK(rhost->screen_size(&sw, &sh) == 1 && sw == 2560 && sh == 1440 && rhost->screen_size(&sw, &sh) == 1,
+          "screen_size");
+    CHECK(rhost->binding(1, 2, 3) == 123 && rhost->binding(1, 2, 3) == 123 && rhost->binding(1, 2, 4) == 124, "binding");
+    rhost->bind(1, 2, 3, 9);
+    CHECK(rhost->binding(1, 2, 3) == 123, "binding after a bind");
     /* the lists, files and pictures past a slot */
     uint32_t *pg = NULL;
     const int64_t n = rhost->collect_written(&pg);
@@ -644,6 +729,7 @@ static const MkwVkRenderer *f_init(const MkwVkHost *h) {
     rvk.nvn_event_signal = f_event_signal, rvk.nvn_submit_q = f_submit_q, rvk.nvn_present = f_present;
     rvk.shot = f_shot, rvk.output_trial_publish = f_trial_publish;
     rvk.nvn_write_texels = f_write_texels, rvk.nvn_read_texels = f_read_texels, rvk.renderer_action = f_action;
+    rvk.option_set = f_option_set, rvk.describe = f_describe;
     /* (the settings mkwvk_init reads first) */
     const LsSettings *s = h->game_settings();
     CHECK(s && conf_same(s, sizeof *s, 2000 + (RP_CB_GAME_SETTINGS - RP_CB_LOG) + 200), "game_settings inside mkwvk_init");
@@ -657,14 +743,20 @@ static int f_decode(uint32_t format, uint32_t width, uint32_t height, uint32_t b
     conf_fill(rgba, (size_t)width * height * 4, 14);
     return 1;
 }
+static int trusted_calls, trust_open;
+static void f_trust(const void *lo, size_t n) {   /* (a batch's copies trusted while it runs, then no more) */
+    if (lo && n) trusted_calls++, trust_open = 1;
+    else trust_open = 0;
+}
 static int render_main(void *arena, int game_pidfd) {
     who = "renderer";
     guest_next = 48ull << 20;
-    rp_render_start st = {GUEST, GUEST_SIZE, -1, f_init, NULL, f_decode, spool_dir, NULL, 0};
+    rp_render_start st = {GUEST, GUEST_SIZE, -1, f_init, NULL, f_decode, spool_dir, NULL, 0, f_trust};
     const int r = rp_render_run(arena, RP_ARENA_SIZE, game_pidfd, &st);
     CHECK(r == 0, "rp_render_run: %d", r);
     if (seen_total < CONF_NCALLS) fail("only %d calls reached the fake renderer, of %d", seen_total, CONF_NCALLS);
     else ok("the fake renderer was called by every generated call");
+    CHECK(trusted_calls > 0 && !trust_open, "a batch's copies trusted while it ran (%d), and not after", trusted_calls);
     return failures ? 1 : 0;
 }
 

@@ -369,11 +369,14 @@ const char *hos_options_file(void);   /* options_path.c */
    (MKW_VK_KEY_PRESS_BRIDGE): the menu takes it whatever has the desktop's focus; the window's own need the focus. */
 static unsigned char menu_key_press[256];
 static unsigned char game_key_press[256];   /* (the game's own latch, the mods' actions': hos_key_take_presses) */
+void rp_game_note_key(unsigned key, int bits);   /* (host/rp_game.c: the renderer's own process reads them there) */
 void hos_vk_note_key_press(unsigned key) {
+    rp_game_note_key(key, MKW_VK_KEY_PRESS_OWN);
     if (key < sizeof menu_key_press) __atomic_fetch_or(&menu_key_press[key], MKW_VK_KEY_PRESS_OWN, __ATOMIC_RELAXED);
     if (key < sizeof game_key_press) __atomic_store_n(&game_key_press[key], 1, __ATOMIC_RELAXED);
 }
 void hos_vk_note_bridge_key_press(unsigned key) {
+    rp_game_note_key(key, MKW_VK_KEY_PRESS_BRIDGE);
     if (key < sizeof menu_key_press) __atomic_fetch_or(&menu_key_press[key], MKW_VK_KEY_PRESS_BRIDGE, __ATOMIC_RELAXED);
     if (key < sizeof game_key_press) __atomic_store_n(&game_key_press[key], 1, __ATOMIC_RELAXED);
 }

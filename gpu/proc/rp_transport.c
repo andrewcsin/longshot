@@ -230,7 +230,7 @@ int rp_arena_init(void *arena, size_t size) {
     if (!arena || size < RP_ARENA_SIZE) return RP_E_LAYOUT;
     rp_header *h = arena;
     memset(h, 0, sizeof *h);
-    memset((uint8_t *)arena + RP_STATE_OFF, 0, RP_PAGE);
+    memset((uint8_t *)arena + RP_STATE_OFF, 0, (size_t)RP_STATE_PAGES * RP_PAGE);
     memset((uint8_t *)arena + RP_SLOTS_OFF, 0, RP_SLOTS * sizeof(rp_slot));
     h->version = RP_VERSION;
     h->layout_hash = rp_layout_hash();

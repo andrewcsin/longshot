@@ -4934,6 +4934,10 @@ static bool write_png_file(const char* path, const uint8_t* rgba, uint32_t w, ui
 // feature is made for HDR colour while it is)
 std::atomic<bool> present_native_pq{false};
 
+bool write_png(const char* path, const uint8_t* rgba, uint32_t w, uint32_t h) {
+    return write_png_file(path, rgba, w, h, nullptr);
+}
+
 namespace {
 
 int64_t fps_n = 0;
@@ -5329,10 +5333,6 @@ void frame_log_present() {
                  std::chrono::duration<double, std::milli>(t - prev).count());
     prev = t;
     if (++frames % 60 == 0) std::fflush(fl);
-}
-
-bool write_png(const char* path, const uint8_t* rgba, uint32_t w, uint32_t h) {
-    return write_png_file(path, rgba, w, h, nullptr);
 }
 
 // Bridge shots own this namespace. The staged client's nonce is kept in the

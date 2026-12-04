@@ -30,6 +30,10 @@
 #include <string>
 #include <vector>
 
+#ifdef SHADER_FUZZ_SPIRV_VAL
+#include <map>
+#include <spirv-tools/libspirv.hpp>
+#endif
 #include "shader_recompiler/backend/bindings.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/environment.h"
@@ -199,6 +203,43 @@ struct Pools {
 };
 
 const bool verbose = std::getenv("SHADER_FUZZ_VERBOSE") != nullptr;   // (each input's outcome on stderr)
+#ifdef SHADER_FUZZ_SPIRV_VAL
+// (spirv-val on every module emitted: what the driver would be handed. An invalid module is counted by its message's first
+// words, the first input of each kept in SHADER_FUZZ_INVALID_DIR; SHADER_FUZZ_STRICT=1 makes it a finding. The counts are
+// printed at exit: "spirv-val: N modules, M invalid (K kinds)")
+struct ValStats {
+    uint64_t modules = 0, invalid = 0;
+    std::map<std::string, uint64_t> kinds;
+    ~ValStats() {
+        std::fprintf(stderr, "spirv-val: %llu modules, %llu invalid (%zu kinds)\n", (unsigned long long)modules,
+                     (unsigned long long)invalid, kinds.size());
+        for (const auto& [k, n] : kinds) std::fprintf(stderr, "  %6llu  %s\n", (unsigned long long)n, k.c_str());
+    }
+};
+ValStats val_stats;
+void validate(const std::vector<uint32_t>& spirv, const uint8_t* data, size_t size) {
+    static spvtools::SpirvTools tools(SPV_ENV_VULKAN_1_3);
+    static const bool strict = std::getenv("SHADER_FUZZ_STRICT") && std::getenv("SHADER_FUZZ_STRICT")[0] == '1';
+    static const char* keep = std::getenv("SHADER_FUZZ_INVALID_DIR");
+    std::string message;
+    tools.SetMessageConsumer([&](spv_message_level_t, const char*, const spv_position_t&, const char* m) {
+        if (message.empty() && m) message = m;
+    });
+    val_stats.modules++;
+    spvtools::ValidatorOptions options;
+    options.SetScalarBlockLayout(true);   // (the renderer's device has it: its buffers' layouts)
+    if (tools.Validate(spirv.data(), spirv.size(), options)) return;
+    val_stats.invalid++;
+    const std::string kind = message.substr(0, std::min<size_t>(message.find_first_of("0123456789%\n"), 90));
+    if (!val_stats.kinds[kind]++ && keep) {
+        char name[64];
+        std::snprintf(name, sizeof name, "/invalid-%zu.bin", val_stats.kinds.size());
+        if (FILE* f = std::fopen((std::string(keep) + name).c_str(), "wb")) std::fwrite(data, 1, size, f), std::fclose(f);
+    }
+    if (verbose) std::fprintf(stderr, "spirv-val: %s\n", message.c_str());
+    if (strict) __builtin_trap();
+}
+#endif
 
 void run_one(const uint8_t* data, size_t size) {
     if (size < kCodeAt + 16) return;
@@ -261,6 +302,9 @@ void run_one(const uint8_t* data, size_t size) {
     const std::vector<uint32_t> spirv = Shader::Backend::SPIRV::EmitSPIRV(make_profile(f, stage), rt, program, bindings);
     if (verbose) std::fprintf(stderr, "stage %d: %zu SPIR-V words\n", static_cast<int>(stage), spirv.size());
     if (spirv.size() < 5 || spirv[0] != 0x07230203u) __builtin_trap();   // (a module without its header: a finding too)
+#ifdef SHADER_FUZZ_SPIRV_VAL
+    validate(spirv, data, size);
+#endif
 }
 
 int run_caught(const uint8_t* data, size_t size) {

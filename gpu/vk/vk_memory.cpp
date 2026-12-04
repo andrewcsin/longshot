@@ -1434,8 +1434,9 @@ uint64_t cap_arena_bytes_wanted() {
     return v;
 }
 bool cap_arena_on() { return cap_arena_bytes_wanted() != 0; }
-std::atomic<int64_t> capb_arena_made{0}, capb_arena_back{0};
+std::atomic<int64_t> capb_arena_made{0}, capb_arena_back{0}, capb_arena_given_back{0};
 void cap_note_arena(bool made) { (made ? capb_arena_made : capb_arena_back)++; }
+void cap_note_arena_given_back(uint64_t bytes) { capb_arena_given_back += (int64_t)bytes; }
 /// Whether a spare of `size` has a place among the spares (cap_free_mu held): 12 places, the workers' buffers coming counted;
 /// with RX_VK_CAP_READY 12 for the buffers of 32 MB or more and 32 more for the smaller ones
 bool cap_spare_place(uint64_t size, int workers) {
@@ -1496,6 +1497,8 @@ void cap_buf_free(VkBuffer buffer, VmaAllocation alloc, void* map, uint64_t size
     if (cap_arena_owns(alloc)) {   // (RX_VK_CAP_ARENA_MB: back to its block; no memory freed)
         cap_note_arena(false);
         destroy_buffer(buffer, alloc);
+        // (under memory pressure, as the spares are held to 32 MB below: the blocks that hold no capture's buffer go)
+        if (linux_pressure_shortfall()) cap_note_arena_given_back(cap_arena_give_back());
         return;
     }
     // (as many as the spares can be: 12, and RX_VK_CAP_READY's 32 places for the ones under 32 MB, cap_spare_place)
@@ -2657,12 +2660,12 @@ void memory_capture_buffers_log() {
     uint64_t arena_b = 0, arena_used = 0;
     int arena_blocks = 0;
     cap_arena_usage(&arena_b, &arena_used, &arena_blocks);
-    logf("vk: capture buffers (600 presents): %lld in the arena and %lld back to it (%d blocks, %.0f of %.0f MB in use); %lld made at a "
-         "capture (%.0f MB; their pages touched there in %.1f ms, the longest %.1f), %lld made ahead (%.0f MB), %lld from the "
-         "spares, %lld let go (%.0f MB); spares %zu under 32 MB (%.0f MB), %zu larger (%.0f MB) (RX_VK_CAP_READY %s, "
-         "RX_VK_CAP_ARENA_MB %llu)",
+    logf("vk: capture buffers (600 presents): %lld in the arena and %lld back to it (%d blocks, %.0f of %.0f MB in use, %.0f MB given "
+         "back under memory pressure so far); %lld made at a capture (%.0f MB; their pages touched there in %.1f ms, the longest "
+         "%.1f), %lld made ahead (%.0f MB), %lld from the spares, %lld let go (%.0f MB); spares %zu under 32 MB (%.0f MB), %zu "
+         "larger (%.0f MB) (RX_VK_CAP_READY %s, RX_VK_CAP_ARENA_MB %llu)",
          (long long)capb_arena_made.exchange(0), (long long)capb_arena_back.exchange(0), arena_blocks, arena_used / 1048576.0,
-         arena_b / 1048576.0, (long long)made, made_b / 1048576.0, touch_us / 1000.0, longest_us / 1000.0, (long long)ahead,
+         arena_b / 1048576.0, capb_arena_given_back.load() / 1048576.0, (long long)made, made_b / 1048576.0, touch_us / 1000.0, longest_us / 1000.0, (long long)ahead,
          ahead_b / 1048576.0, (long long)taken, (long long)gone, gone_b / 1048576.0, small, small_b / 1048576.0, large,
          large_b / 1048576.0, cap_ready_on() ? "on" : "off", (unsigned long long)(cap_arena_bytes_wanted() >> 20));
 }

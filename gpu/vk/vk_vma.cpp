@@ -724,9 +724,11 @@ struct CapArena {
     VmaAllocation pin = nullptr;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     uint64_t block = 0;
+    bool gone = false;   // (given back under memory pressure, cap_arena_give_back: no buffer is made in it again)
 };
-std::vector<CapArena> cap_arenas;   // (written once, before cap_arena_ready)
+std::vector<CapArena> cap_arenas;   // (made once, before cap_arena_ready; then only a block's gone, under cap_arena_mu)
 std::atomic<bool> cap_arena_ready{false};
+std::mutex cap_arena_mu;   // (a leaf: a buffer made in a block, a buffer's block looked up, a block given back)
 }  // namespace
 bool cap_arena_make(uint64_t block, int blocks, VkBufferUsageFlags usage, const std::atomic<bool>* stop, double* touch_ms) {
     *touch_ms = 0;
@@ -778,8 +780,9 @@ bool cap_arena_buffer(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buffer,
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size = size;
     bi.usage = usage;
+    std::lock_guard lk(cap_arena_mu);
     for (const CapArena& a : cap_arenas) {
-        if (size > a.block) continue;
+        if (a.gone || size > a.block) continue;
         VmaAllocationCreateInfo ai{};
         ai.pool = a.pool;
         ai.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT | VMA_ALLOCATION_CREATE_NEVER_ALLOCATE_BIT;   // (room in its block, or none)
@@ -801,18 +804,41 @@ bool cap_arena_owns(VmaAllocation allocation) {
     if (!allocation || !cap_arena_ready.load(std::memory_order_acquire)) return false;
     VmaAllocationInfo info{};
     vmaGetAllocationInfo(vma, allocation, &info);
+    std::lock_guard lk(cap_arena_mu);
     for (const CapArena& a : cap_arenas)
-        if (info.deviceMemory == a.memory) return true;
+        if (!a.gone && info.deviceMemory == a.memory) return true;
     return false;
 }
 void cap_arena_usage(uint64_t* bytes, uint64_t* used, int* blocks) {
     *bytes = *used = 0, *blocks = 0;
     if (!cap_arena_ready.load(std::memory_order_acquire)) return;
+    std::lock_guard lk(cap_arena_mu);
     for (const CapArena& a : cap_arenas) {
+        if (a.gone) continue;
         VmaStatistics s{};
         vmaGetPoolStatistics(vma, a.pool, &s);
         *bytes += s.blockBytes, *used += s.allocationBytes, ++*blocks;
     }
+}
+/// (longshot, RX_VK_CAP_ARENA_MB) Under memory pressure (vk_memory.cpp cap_buf_free): every block that holds no capture's buffer,
+/// only the allocation that pins it, given back, its memory freed; a block still holding one stays until it holds none. A block
+/// given back is not made again: the captures past what is left take spares or buffers of their own, as before. The bytes given
+/// back
+uint64_t cap_arena_give_back() {
+    if (!cap_arena_ready.load(std::memory_order_acquire)) return 0;
+    std::lock_guard lk(cap_arena_mu);
+    uint64_t freed = 0;
+    for (CapArena& a : cap_arenas) {
+        if (a.gone) continue;
+        VmaStatistics s{};
+        vmaGetPoolStatistics(vma, a.pool, &s);
+        if (s.allocationCount > 1) continue;   // (a capture's buffer in it: the pin and that)
+        vmaFreeMemory(vma, a.pin);
+        vmaDestroyPool(vma, a.pool);
+        a.pin = nullptr, a.pool = VK_NULL_HANDLE, a.gone = true;
+        freed += a.block;
+    }
+    return freed;
 }
 bool host_cached(VmaAllocation allocation) {
     VkMemoryPropertyFlags f = 0;

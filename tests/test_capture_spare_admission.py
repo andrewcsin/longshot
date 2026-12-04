@@ -82,6 +82,8 @@ static void cap_arena_start() {}
 static bool cap_arena_buffer(uint64_t, unsigned, VkBuffer&, VmaAllocation&, void**) { return false; }
 static bool cap_arena_owns(VmaAllocation) { return false; }
 static void cap_note_arena(bool) {}
+static uint64_t cap_arena_give_back() { return 0; }
+static void cap_note_arena_given_back(uint64_t) {}
 static bool env_on(const char*) { return false; }
 struct StartSettings { int capture_min_mb = 0; };   // (the game's settings as the run started: Auto)
 static const StartSettings& settings_start() { static const StartSettings s; return s; }

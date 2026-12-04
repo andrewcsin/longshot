@@ -645,6 +645,7 @@ bool cap_arena_make(uint64_t block, int blocks, VkBufferUsageFlags usage, const 
 bool cap_arena_buffer(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buffer, VmaAllocation& allocation, void** mapped);
 bool cap_arena_owns(VmaAllocation allocation);
 void cap_arena_usage(uint64_t* bytes, uint64_t* used, int* blocks);
+uint64_t cap_arena_give_back();   // (longshot: under memory pressure, the arena's blocks that hold no capture's buffer)
 /// A buffer in VRAM only (within the driver's budget), or false
 bool create_device_buffer(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buffer, VmaAllocation& allocation, bool dedicated = false);
 // (vk_vma.cpp, RX_VK_MIRROR_SPARSE: a sparse-resident buffer, and its blocks' memory one at a time)

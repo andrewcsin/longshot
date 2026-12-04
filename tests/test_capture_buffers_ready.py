@@ -12,7 +12,8 @@ driver's allocations, the destroys and the pages touched (no clock; counts only)
     destroyed (none made again), only a few made while the spares grow to the run's mix; off: they keep being made and
     destroyed (two places left for the small ones);
   - the arena (RX_VK_CAP_ARENA_MB, a stand-in): a capture's buffer comes from it with no allocation and no touch, goes back to
-    it when retired (not a spare), and with no room there the buffer is made as before and touched where made.
+    it when retired (not a spare), and with no room there the buffer is made as before and touched where made; one retired
+    under memory pressure has the arena give back its blocks that hold no buffer, one retired without pressure does not.
 
 python -I -B tests/test_capture_buffers_ready.py [--cxx c++]
 """
@@ -51,7 +52,8 @@ int cap_prewarm_busy;
 std::atomic<bool> cap_shutting_down{false};
 static bool ready;
 static bool cap_ready_on() { return ready; }
-static uint64_t linux_pressure_shortfall() { return 0; }
+static uint64_t shortfall;
+static uint64_t linux_pressure_shortfall() { return shortfall; }
 static uint64_t cap_spare_max() { return 768 * MB; }
 static bool env_on(const char*) { return false; }
 static unsigned cap_usage() { return 1; }
@@ -87,6 +89,10 @@ static bool cap_arena_buffer(uint64_t, unsigned, VkBuffer& b, VmaAllocation& a, 
 }
 static bool cap_arena_owns(VmaAllocation a) { return arena && a == &arena_stand_in; }
 static void cap_note_arena(bool made) { (made ? arena_made : arena_back)++; }
+static unsigned give_backs;   /* (asked of the arena; it gives back a 256 MB block each time) */
+static uint64_t given_back;
+static uint64_t cap_arena_give_back() { ++give_backs; return 256 * MB; }
+static void cap_note_arena_given_back(uint64_t bytes) { given_back += bytes; }
 """
 
 MAIN = r"""
@@ -162,10 +168,18 @@ int main() {
     assert(size == 3 * MB + 64 * 1024 && arena_made == 1);   /* (in 64 KB steps) */
     cap_buf_free(b, a, m, size);
     assert(arena_back == 1 && cap_free.empty() && destroyed == 1);   /* (its buffer destroyed, its room back: no spare) */
+    assert(give_backs == 0 && given_back == 0);   /* (no memory pressure: the arena keeps its blocks) */
+    arena_room = 1;
+    assert(cap_buf_get(3 * MB, b, a, m, size) && b == 900);
+    shortfall = 64 * MB;   /* (memory pressure: the arena gives back what holds no buffer, as the spares are held to 32 MB) */
+    cap_buf_free(b, a, m, size);
+    assert(arena_back == 2 && give_backs == 1 && given_back == 256 * MB && cap_free.empty());
+    shortfall = 0;
     assert(cap_buf_get(8 * MB, b, a, m, size) && made == 1 && size == 8 * MB && touched_bytes == 8 * MB);   /* (no room) */
     arena = false;
     std::puts("PASS: capture buffers touched where made, a larger spare taken first, the small spares kept (RX_VK_CAP_READY); "
-              "the arena's buffers made and given back with no allocation (RX_VK_CAP_ARENA_MB)");
+              "the arena's buffers made and given back with no allocation, its empty blocks given back under memory pressure "
+              "(RX_VK_CAP_ARENA_MB)");
     return 0;
 }
 """

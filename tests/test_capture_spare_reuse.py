@@ -154,6 +154,8 @@ static void cap_note_let_go(uint64_t) {}
 static bool cap_arena_on() { return false; }
 static bool cap_arena_owns(VmaAllocation) { return false; }
 static void cap_note_arena(bool) {}
+static uint64_t cap_arena_give_back() { return 0; }
+static void cap_note_arena_given_back(uint64_t) {}
 static void* GetCurrentThread() { return nullptr; }
 static void SetThreadDescription(void*, const wchar_t*) {}
 static bool create_buffer_cached(uint64_t, unsigned, VkBuffer& b, VmaAllocation& a, void** m, bool) {

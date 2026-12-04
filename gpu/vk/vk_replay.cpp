@@ -8327,6 +8327,8 @@ template <class Cv, class P> void rt_held_wait(std::unique_lock<std::mutex>& lk,
 }
 /// (the same with a deadline, skip_tail_wait's wait for its job) true once done; false when end passes first. As
 /// cv.wait_until(lk, end, done), it answers only after a wait, which lets q_mu go once even when end is gone by already
+/// (where the library does). Armed, it holds q_mu between its steps: a job done in that gap and seen only after end costs
+/// skip_tail_wait's -1, the old wait, for that frame, as a job done late does
 template <class Cv, class P>
 bool rt_held_wait_until(std::unique_lock<std::mutex>& lk, Cv& cv, std::chrono::steady_clock::time_point end, P done) {
     RtRescue r;
@@ -8336,8 +8338,8 @@ bool rt_held_wait_until(std::unique_lock<std::mutex>& lk, Cv& cv, std::chrono::s
         } else {
             const auto step = std::min(end, std::chrono::steady_clock::now() + std::chrono::milliseconds(100));
             if (!cv.wait_until(lk, step, done)) {
+                rt_rescue_look(r);   // (the last step's too: a hold seen at the deadline is still rescued)
                 if (step == end) return false;
-                rt_rescue_look(r);
             }
         }
     }

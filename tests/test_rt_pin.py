@@ -1372,6 +1372,12 @@ static void rescue() {
     rearm(), fx::reset();
     CHECK(starve(0, 3, false, 0, 0, 0, 300) == 0 && starve_n == 3 && starve_ok && starve_ns == 300 * kMsNs,
           "done at its deadline, 300 ms: done (%d steps, %lld ns)", starve_n, (long long)starve_ns);
+    rearm(), fx::reset();
+    const uint64_t r_end = rt_rescues.load() >> 32;
+    CHECK(starve(0, 10, false, 0, 0, 0, 400) == 0 && starve_n == 4 && !starve_ok && starve_ns == 400 * kMsNs
+          && (rt_rescues.load() >> 32) == r_end + 1,
+          "held off up to its deadline at 400 ms: rescued at its 4th look, the last (%d steps, %llu rescues)", starve_n,
+          (unsigned long long)((rt_rescues.load() >> 32) - r_end));
     for (const int armed : {1, 0}) {
         rearm(), fx::reset(), rt_rescue = armed;
         CHECK(starve(0, 1, false, 0, 0, 0, -1) == 0 && starve_n == 1 && starve_ok && starve_ns == 0,
@@ -1888,6 +1894,10 @@ def main():
             ("the deadline wait out of time without a last wait (sol's review)",
              [("    while (!done()) {\n        if (!rt_rescue.load(std::memory_order_acquire)) {\n",
                "    while (!done()) {\n        if (fx_steady::now() >= end) return false;\n        if (!rt_rescue.load(std::memory_order_acquire)) {\n")]),
+            ("the deadline wait's last step without its look (sol's second review)",
+             [("                rt_rescue_look(r);   // (the last step's too: a hold seen at the deadline is still rescued)\n"
+               "                if (step == end) return false;",
+               "                if (step == end) return false;\n                rt_rescue_look(r);")]),
             ("a deadline wait that the arming does not end",
              [("cv.wait_until(lk, end, [&] { return done() || rt_rescue.load(std::memory_order_acquire) != 0; })",
                "cv.wait_until(lk, end, done)")]),

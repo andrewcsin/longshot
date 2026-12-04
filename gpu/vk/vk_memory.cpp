@@ -984,6 +984,10 @@ void memory_collect_written() {
             }
             if (!remark.empty()) host->mark_written(remark.data(), (int64_t)remark.size());   // (still under collect_mu)
         }
+        // (none, NULL: this collection's marks are all set again. The renderer's own process tells the game, whose own
+        // scan of the captured ranges before a submit is then sure no collection took a page of them between; a no-op in
+        // one process)
+        host->mark_written(nullptr, 0);
     }
     if (ec_gen) early_check_cpu_pages(pages, n, true, ec_gen);   // (outside collect_mu: it takes ec_mu)
     if (n > 0) {

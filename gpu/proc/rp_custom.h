@@ -84,6 +84,7 @@ int rpk_init(const rp_msg *in);
 int rps_close_asked(void *user, const rp_msg *in, rp_msg *out);
 int rps_texture_decode(void *user, const rp_msg *in, rp_msg *out);
 int rps_batch(void *user, const rp_msg *in, rp_msg *out);
+int rpd_pages(void *user, rp_rd *in, rp_wr *out, int run);   /* (RP_OP_PAGES, one-way: rp_custom.c) */
 int rpk_batch(const rp_msg *in);
 extern const rpx_fn rp_gen_async[RP_OPS];
 int rpk_texture_decode(const rp_msg *in);

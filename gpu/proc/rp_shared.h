@@ -74,6 +74,7 @@ typedef struct rp_header {
    the renderer's (rp_stub.c) after every call it serves and from its publisher thread; the game's (rp_game.c) before every
    call it makes. A hostile writer can only make a value wrong, which the reader treats as it treats a stale one. */
 #define RP_STATE_PAGES 16u
+#define RP_CAP_RANGES 64u   /* the captured ranges published (rp_state cap_ranges); more: the game does not scan first */
 #define RP_MARKS 15360u   /* the marks' ring: pages the renderer wrote (MkwVkHost.mark_written), page + 1 each */
 typedef struct rp_state {
     uint64_t fence;       /* renderer: MkwVkRenderer.nvn_fence (= nvn_pushed) */
@@ -104,6 +105,12 @@ typedef struct rp_state {
        stays). renderer: startup_view's answer, published as the rest (pub_seq, pub_want bit 2; jitter_sample bit 3) */
     uint64_t mods_prompt, mods_changed, text_seq;
     int64_t view_ret;
+    /* renderer: odd from a collection of the written pages (MkwVkHost.collect_written) until its marks are set again
+       (mark_written(NULL, 0)); the captured ranges as a submit's capture last asked for them (collect_written_in),
+       under cap_seq (a sequence lock), cap_gen moved on with each change. The game scans those ranges itself before a
+       submit and sends the pages with it (rp_custom.c precollect), unsure when collect_seq moved meanwhile */
+    uint64_t collect_seq, cap_seq, cap_gen, cap_n;
+    uint64_t cap_ranges[RP_CAP_RANGES][2];
 } rp_state;
 
 #define RP_STATE_OFF RP_PAGE
@@ -153,6 +160,8 @@ static inline uint64_t rp_layout_hash(void) {
         RP_PUB_OFF, RP_PUB_BYTES, RP_PUB_STATUS,
         offsetof(rp_state, mods_prompt), offsetof(rp_state, mods_changed), offsetof(rp_state, text_seq),
         offsetof(rp_state, view_ret), RP_PUB_VIEW, RP_PUB_JITTER,
+        offsetof(rp_state, collect_seq), offsetof(rp_state, cap_seq), offsetof(rp_state, cap_gen),
+        offsetof(rp_state, cap_n), offsetof(rp_state, cap_ranges), RP_CAP_RANGES,
     };
     uint64_t h = 0xcbf29ce484222325ull;
     for (size_t i = 0; i < sizeof v / sizeof v[0]; i++)

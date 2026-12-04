@@ -388,6 +388,9 @@ static int game_main(void *arena) {
     ok("a submit's recordings cross as arena offsets and arrive as the renderer's own checked copies");
     CHECK(nested_collect == 1, "collect_written_in ran %d times on the submitting thread", nested_collect);
     ok("collect_written_in runs on the submitting thread, inside nvn_submit_q");
+    /* the ranges published: the next submit's capture takes the pages the game scanned and sent with it */
+    vk->nvn_submit_q(&magic, 1, 99);
+    ok("a submit's capture takes the pages the game sent with it, asking nothing");
 
     /* three deep: nvn_present -> ui_present (here) -> startup_view (there) */
     t_in_call = 1;
@@ -703,6 +706,7 @@ static void r_checks(void) {
         rhost->mark_written(pages, 16000);
         uint32_t *pg = NULL;
         rhost->collect_written(&pg);
+        rhost->mark_written(NULL, 0);   /* (vk_memory.cpp: the collection's marks set again) */
         rhost->free_pages(pg);
     }
     /* kept values: asked once in 50 ms; a rebind forgets the bindings */
@@ -716,6 +720,7 @@ static void r_checks(void) {
     uint32_t *pg = NULL;
     const int64_t n = rhost->collect_written(&pg);
     CHECK(n == 100000 && pg && pg[0] == 1 && pg[99999] == 99999 * 3 + 1, "collect_written: %lld", (long long)n);
+    rhost->mark_written(NULL, 0);
     rhost->free_pages(pg);
     size_t fn = 0;
     /* (the plan's section 9, fonts: the renderer's process parses no file the game hands it. romfs_read answers from the
@@ -776,11 +781,18 @@ static int f_start(void *hwnd) {
     r_fake_started = 1;
     return 1;
 }
+static int q99_submits;
 static void f_submit_q(const uint64_t *handles, int n, uint64_t queue) {
     if (n == 1 && queue == 99) {   /* (0xC011EC7: no recording, so none here) */
         const uint64_t ranges[2][2] = {{0x1000000, 0x2000000}, {0x2800000, 0x3000000}};
         uint32_t *pages = NULL;
-        CHECK(rhost->collect_written_in(ranges, 2, &pages) == 2 && pages && pages[1] == 0x1001, "collect_written_in");
+        const uint64_t c0 = rpx_counts[RP_CB_COLLECT_WRITTEN_IN];
+        CHECK(rhost->collect_written_in(ranges, 2, &pages) == 2 && pages && pages[0] == 0x1000 && pages[1] == 0x1001,
+              "collect_written_in");
+        /* (the first asks, and publishes the ranges; the next submit's pages come with it, scanned by the game first) */
+        const uint64_t crossed = rpx_counts[RP_CB_COLLECT_WRITTEN_IN] - c0;
+        CHECK(crossed == (q99_submits++ ? 0u : 1u), "a submit's capture asked the game %llu times (submit %d)",
+              (unsigned long long)crossed, q99_submits);
         rhost->free_pages(pages);
         return;
     }

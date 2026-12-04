@@ -31,8 +31,8 @@ Checked:
    count cores; the row's help, the settings page, the developer docs and the switch table say the tiers, and nothing names
    the render thread's tier that was taken out;
  - the menu's threaded_choice, compiled from its source on stand-ins and run in made-up environments: Auto is off with the
-   capture off, RX_VK_LOW_SPEC, RX_VK_DUMP, RX_VK_BENCH, or pools with no mirrors (asked only where Auto picked the threads),
-   and logs which; On is not checked;
+   capture off, RX_VK_LOW_SPEC, RX_VK_DUMP, RX_VK_BENCH, and runs the recorder thread alone where pools have no mirrors (asked
+   only where Auto picked the threads), and logs which; On is not checked;
  - and the checks have teeth: broken copies (the recorder thread left off at 4 and 5 cores, or on below 4, the tier from
    6 or 12, SMT siblings counted as cores, the logical count back, the recorder hooked to the render thread's half, the
    mirrors not asked, the old words in the help and the docs, and others) must each fail.
@@ -184,7 +184,6 @@ int main() {
         const Choice nm = without_mirrors(base, cores);
         CHECK(!nm.render_thread);
         if (cores < kAutoCores) CHECK(same(nm, false, false, Why::AutoFewCores));
-        else if (cores < kAutoRecorderOnlyCores) CHECK(same(nm, false, false, Why::AutoUnsafe));
         else CHECK(same(nm, false, true, Why::AutoRecorderOnly));
     }
     for (const unsigned cores : {0u, 2u, 4u, 5u, 6u, 8u, 16u}) {
@@ -522,6 +521,9 @@ def check_sources(s):
     row = setting("threaded_rendering")
     if not row or row.get("options") != ["Auto", "On", "Off"] or row.get("restart") is not True or row["place"]["tab"] != "debug":
         bad.append("no Threaded rendering row (Auto, On, Off) on the Debug tab, or it no longer takes a restart")
+    elif "recorder thread alone with %d" % rec_only_cores not in " ".join(row.get("hints") or []):
+        bad.append("game/mods/developer/mod.toml: the Threaded rendering Auto hint does not say the recorder alone starts at "
+                   "%d cores without mirrors" % rec_only_cores)
     elif row.get("default"):
         bad.append("the Threaded rendering row is not Auto (0) out of the box")
     elif "after a restart" not in row.get("help", ""):
@@ -616,7 +618,8 @@ def check_sources(s):
     else:
         for where, text in (("the option table", table[0]), ("the paragraph", para)):
             if "%d or more" % auto_cores not in text or "Off with fewer" not in text or "12 or more" in text or \
-                    "render thread alone" in text or "%d or more" % rec_only_cores not in text or "mirror" not in text:
+                    "render thread alone" in text or "recorder thread alone with %d" % rec_only_cores not in text or \
+                    "mirror" not in text:
                 bad.append("docs/user/graphics-and-controls.md: %s does not say Auto's tiers (%d or more cores, recorder alone at %d or more without mirrors, Off with fewer)"
                            % (where, auto_cores, rec_only_cores))
     rows = [line for line in docs.splitlines() if line.startswith("| `threaded_rendering` |")]
@@ -624,7 +627,7 @@ def check_sources(s):
         bad.append("docs/dev/reference/switches.md: no threaded_rendering row in the options file's keys, or it does not name the gate")
     elif "%d or more cores, the render thread and the recorder thread" % auto_cores not in rows[0] or \
             "fewer, Off" not in rows[0] or "render thread alone" in rows[0] or "usable_cores" not in rows[0] or \
-            "%d or more" % rec_only_cores not in rows[0] or "kAutoRecorderOnlyCores" not in rows[0]:
+            "recorder thread alone with %d" % rec_only_cores not in rows[0] or "kAutoRecorderOnlyCores" not in rows[0]:
         bad.append("docs/dev/reference/switches.md: the threaded_rendering row does not say Auto's tiers by cores (usable_cores, kAutoRecorderOnlyCores)")
     for name, need in (("RX_VK_ASYNC", "on from %d physical cores" % auto_cores),
                        ("RX_VK_RECORDER", "Auto from %d physical cores" % auto_cores),
@@ -771,6 +774,11 @@ BROKEN = [
     ("the device policy by logical processors", "policy", "threaded::auto_picks(f.cores_usable)",
      "threaded::auto_picks(f.cpus_usable)", "source"),
     # (#2434 f: the row's per-choice help, hn_threaded, went with the rows: its broken copies with it)
+    ("the settings page's recorder tier back to six", "settings",
+     "(recorder thread alone with 4 or more when buffer pools have no mirrors)",
+     "(recorder thread alone with 6 or more when buffer pools have no mirrors)", "source"),
+    ("the switch table's recorder tier back to six", "docs", "recorder thread alone with 4 or more physical cores",
+     "recorder thread alone with 6 or more physical cores", "source"),
     ("the settings page with the render thread's tier", "settings", "both threads with 4 or more, Off with fewer",
      "both threads with 6 or more, the render thread alone with 4 or 5, Off with fewer", "source"),
     ("the switch table with the render thread's tier", "docs", "4 or more cores, the render thread and the recorder thread, as On; fewer",
@@ -793,9 +801,9 @@ BROKEN = [
     # (no-mirror recorder-only rule mutations)
     ("without_mirrors enables the render thread", "rule", "return {false, true, Why::AutoRecorderOnly};",
      "return {true, true, Why::AutoRecorderOnly};", "rule"),
-    ("without_mirrors enables recorder on 3-core non-mirrored handhelds", "rule",
+    ("without_mirrors leaves 4-core non-mirrored handhelds off (the old six)", "rule",
      "inline constexpr unsigned kAutoRecorderOnlyCores = 4;",
-     "inline constexpr unsigned kAutoRecorderOnlyCores = 3;", "rule"),
+     "inline constexpr unsigned kAutoRecorderOnlyCores = 6;", "rule"),
     ("without_mirrors leaves recorder off at 6+ cores", "rule",
      "if (cores >= kAutoRecorderOnlyCores) return {false, true, Why::AutoRecorderOnly};",
      "if (false && cores >= kAutoRecorderOnlyCores) return {false, true, Why::AutoRecorderOnly};", "rule"),

@@ -180,7 +180,7 @@ pub mod layout {
             PUB_STATUS,
             INV_OFF,
             INV_BYTES,
-            1_146_944, // sizeof(rp_inval)
+            1_151_072, // sizeof(rp_inval)
             4096,      // RP_INV_NOTES
             65536,     // RP_INV_WB
             64,        // notes

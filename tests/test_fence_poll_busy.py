@@ -113,7 +113,7 @@ static bool settle_parts(Bound, uint64_t) { return true; }   // (no recorder par
 }
 std::atomic<bool> pend_held{false};
 static struct { std::vector<int> cbs; } pend;
-static int flush_reason = 0;
+[[maybe_unused]] static int flush_reason = 0;   // (set by the code under test, read by nothing here: clang's unused-but-set-global)
 static std::atomic<int> flushes{0};
 static void queue_flush_locked() { flushes++, pend.cbs.clear(), pend_held = false; }
 

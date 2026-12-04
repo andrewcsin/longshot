@@ -631,7 +631,8 @@ def main():
     for stub in ("PFN_vkGetInstanceProcAddr dlssg_load() { return nullptr; }", "bool dlssg_loaded() { return false; }",
                  "bool dlssg_active() { return false; }", "const char* dlssg_instance_layer() { return nullptr; }",
                  "int dlssg_restart_needed() { return 0; }", "bool dlssg_toggles() { return false; }",
-                 "int dlssg_upscaler(int row) { return row; }", "bool dlssg_upscaler_keeps_out() { return false; }"):
+                 "int dlssg_upscaler(int row) { return row; }", "bool dlssg_upscaler_keeps_out() { return false; }",
+                 "bool dlssg_hudless_wanted() { return false; }"):
         need(stub in stubs, "vk_dlssg.cpp: a build without Streamline does not say it is not there (%s)" % stub)
     for stub in ("const char* dlssg_layer_prepare() { return nullptr; }", "bool dlssg_layer_toggle_wanted() { return false; }"):
         need(stub in layer_stubs, "vk_dlssg_layer.cpp: a build without Streamline has a layer (%s)" % stub)
@@ -760,6 +761,26 @@ def main():
          "present_thread_on: presents leave the render thread under Streamline's loader")
     need("if (src) dlssg_backbuffer(rect.x, rect.y, rect.w, rect.h, dev.swap_extent.width, dev.swap_extent.height);" in image,
          "present_image: DLSS-G is not told where the game's picture is in the swapchain image")
+    # (#1075) DLSS-G's HUD-less colour: the picture from before the HUD in the swapchain image's form, made after the
+    # picture's own copy (the scale and HDR passes' images used again) and before the painter's overlays and the present's
+    # word to Streamline, while it runs and its switch is on (its making: test_dlssg_hudless.py)
+    ordered(image, "blit_crop_to_rect(f.cmd, src, sw, sh, crop, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, rect);",
+            "if (src && dlssg_active() && dlssg_hudless_wanted()) {", "framegen_hudless_for_dlssg(f.cmd, view, sw, sh, crop,",
+            "dlssg_hudless(f.cmd, hudless, hudless_view, dev.swap_format, dev.swap_extent.width, dev.swap_extent.height,",
+            "menu_record(f.cmd,", "dlssg_before_present(src != VK_NULL_HANDLE);",
+            what="present_image: Streamline's HUD-less picture is not made after the picture's copy, before the overlays")
+    hudless = block(sl, "void dlssg_hudless(VkCommandBuffer cmd,")
+    need("if (!runs(s) || !dlssg_rules::asked(rows_now(s))) return;" in hudless,
+         "dlssg_hudless: goes to Streamline whether it runs, and the rows ask DLSS FG, or not")
+    ordered(hudless, "sl::ResourceTag none(nullptr, sl::kBufferTypeHUDLessColor",
+            "(void)s.set_tag(*t, viewport, &none, 1, nullptr);", "sl::ResourceTag tag(&r, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eOnlyValidNow, &extent);",
+            "s.set_tag(*t, viewport, &tag, 1, reinterpret_cast<sl::CommandBuffer*>(cmd))",
+            what="dlssg_hudless: a present without a HUD-less picture keeps the last one's, or the one given is not "
+                 "copied by Streamline in the present's command buffer (the next present writes the same image)")
+    need("const bool sub = s.rect && (w != full_w || h != full_h);" in hudless,
+         "dlssg_hudless: the HUD-less extent is not the back buffer's (RX_VK_DLSSG_RECT: the picture's place, else all)")
+    need('static const bool on = env_switch("RX_VK_DLSSG_HUDLESS") != 0;' in block(sl, "bool dlssg_hudless_wanted() {"),
+         "dlssg_hudless_wanted: RX_VK_DLSSG_HUDLESS is not its switch, read once")
     # the frame chain's depth and motion, once its engine drew them, copyable by Streamline
     temporal = read("vk_temporal.cpp")
     engine = block(temporal, "bool draw_engine(")

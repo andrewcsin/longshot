@@ -7134,6 +7134,12 @@ static VkSemaphore take_retired_acquire() {
     return semaphore;
 }
 
+/// (longshot, #1075) NVIDIA DLSS Frame Generation through Streamline's HUD-less colour for this present, in the swapchain
+/// image's form: vk_framegen.cpp's (declared here, where it is used)
+bool framegen_hudless_for_dlssg(VkCommandBuffer cmd, VkImageView view, uint32_t sw, uint32_t sh, const int crop[4],
+                                bool native_pq, bool allow_scale, const PresentRect& rect, uint32_t full_w, uint32_t full_h,
+                                VkFormat full_format, VkImage* image, VkImageView* out_view);
+
 void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkImageView view, bool source_srgb,
                    bool allow_scale, VkFormat framegen_format) {
     present_image_with_trial(src, sw, sh, crop, view, source_srgb, allow_scale, {}, framegen_format);
@@ -7406,6 +7412,18 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
         const VkClearColorValue black{};
         const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCmdClearColorImage(f.cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
+    }
+    // (longshot, #1075) DLSS Frame Generation through Streamline: the picture from before the HUD, taken into the swapchain
+    // image's form as the picture just was (vk_framegen.cpp framegen_hudless_for_dlssg), as its HUD-less colour; none (the
+    // tag removed) on a game frame without it. Before the painter's overlays below, which are not the game's picture either
+    if (src && dlssg_active() && dlssg_hudless_wanted()) {
+        VkImage hudless = VK_NULL_HANDLE;
+        VkImageView hudless_view = VK_NULL_HANDLE;
+        if (!framegen_hudless_for_dlssg(f.cmd, view, sw, sh, crop, native_pq, allow_scale, rect, dev.swap_extent.width,
+                                        dev.swap_extent.height, dev.swap_format, &hudless, &hudless_view))
+            hudless = VK_NULL_HANDLE;
+        dlssg_hudless(f.cmd, hudless, hudless_view, dev.swap_format, dev.swap_extent.width, dev.swap_extent.height, rect.x,
+                      rect.y, rect.w, rect.h);
     }
     if (src && framelog_on()) {
         static uint32_t seq;

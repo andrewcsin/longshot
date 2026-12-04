@@ -27,6 +27,13 @@ const EDGE: f32 = 56.0;
 /// How fast it scrolls at the edge itself, virtual px a second.
 const EDGE_SPEED: f32 = 900.0;
 
+impl Reorder {
+    /// Item `i`'s place among all the list's children (`items` leaves out those that do not show).
+    fn place(&self, i: usize) -> usize {
+        self.items.get(i).and_then(|item| self.children.iter().position(|c| c == item)).unwrap_or(i)
+    }
+}
+
 /// Where each item shows while item `from` takes place `to`, as an offset down from its own place: `spans` each item's
 /// top and height. The items between make way by the held one's height and the gap.
 fn offsets(spans: &[[f32; 2]], from: usize, to: usize) -> Vec<f32> {
@@ -140,11 +147,15 @@ impl Core {
         if inp.nav & navb::COMPACT == 0 || self.editor.is_some() || self.widgets.listening.is_some() {
             return false;
         }
+        // (while a drop still waits for its mod no item can be taken, but Y on one is still not the compact key)
+        let waiting = self.widgets.reorder.as_ref().is_some_and(|r| r.released.is_some() && r.from != r.to);
         self.reorder_held().is_some()
             || (inp.has(flag::PAD)
                 && self.widgets.popup.is_none()
                 && self.window_focus.is_some()
-                && self.focus.is_some_and(|f| self.reorder_of(f).is_some()))
+                && self
+                    .focus
+                    .is_some_and(|f| self.reorder_of(f).is_some() || waiting && self.reorder_item(f).is_some()))
     }
 
     /// The keys and the controller on a reorderable list: whether the hold took this input.
@@ -166,7 +177,7 @@ impl Core {
             return false;
         }
         let Some(r) = self.focus.and_then(|f| self.reorder_of(f)) else { return false };
-        let (list, from) = (r.list, r.from);
+        let (list, from) = (r.list, r.place(r.from));
         self.widgets.reorder = Some(r);
         self.reorder_tell(list, Some(from));
         true
@@ -194,16 +205,17 @@ impl Core {
         (handle(&h) && self.reorder_item((h.serial, h.id)).is_some()).then_some(h)
     }
 
-    /// The left button on a drag handle: its item held by the pointer. Whether it was one.
+    /// The left button on a drag handle: its item held by the pointer. Whether it was one (one whose item cannot be
+    /// taken now takes the click all the same: nothing under it is pressed).
     pub(super) fn reorder_press(&mut self, w: Key, p: [f32; 2]) -> bool {
         let Some(h) = self.handle_at(w, p) else { return false };
         let k = (h.serial, h.id);
-        let Some(mut r) = self.reorder_of(k) else { return false };
+        let Some(mut r) = self.reorder_of(k) else { return true };
         let mut scrollers = h.scrollers.clone();
         scrollers.extend(self.slot_scrollers(k));
         let scroll = scrollers.first().map(|s| (*s, self.scroll_now(*s)));
         r.pointer = Some(ReorderPointer { y: p[1], scroll, moved: false });
-        let (list, from) = (r.list, r.from);
+        let (list, from, place) = (r.list, r.from, r.place(r.from));
         let item = r.items.get(from).copied();
         // (the focus on the item's first control, nothing scrolled for it: the keys go on from there)
         let first = self.hits_of(w).into_iter().find(|x| {
@@ -219,7 +231,7 @@ impl Core {
         self.press = None;
         self.widgets.reorder = Some(r);
         self.widgets.drag = Some(Drag::Reorder);
-        self.reorder_tell(list, Some(from));
+        self.reorder_tell(list, Some(place));
         true
     }
 
@@ -263,7 +275,8 @@ impl Core {
         r.released = Some(if r.from == r.to { SETTLE } else { WAIT });
         r.pointer = None;
         r.easing = true;
-        let (list, from, to) = (r.list, r.from, r.to);
+        // (the mod is told places among all the list's children, hidden ones counted, as `game.ui.reorder` counts them)
+        let (list, from, to) = (r.list, r.place(r.from), r.place(r.to));
         if self.widgets.drag == Some(Drag::Reorder) {
             self.widgets.drag = None;
         }

@@ -21,9 +21,6 @@ const WELL = {
   disabled: { opacity: 0.45 },
 } as const;
 
-/** A TextInput's well: at rest its value in the middle, as a Choice's (a style's textAlign moves it) */
-const INPUT = { ...WELL, textAlign: "center" } as const;
-
 const s = styles({
   row: { flexDirection: "row", alignItems: "center", gap: "$space.3" },
   column: { flexDirection: "column", gap: "$space.3" },
@@ -196,8 +193,7 @@ const s = styles({
   helpLabel: { color: "$inkBright", fontWeight: "bold" },
   helpMuted: { color: "$muted", fontSize: "$text.small" },
   // (a multiline TextInput: three rows tall)
-  input: INPUT,
-  wellTall: { ...INPUT, minSize: { width: 0, height: 180 } },
+  wellTall: { ...WELL, minSize: { width: 0, height: 180 } },
   // (a Keybind: its key's name bold in the middle; while it waits for a key (selected), "Press a key" in the accent)
   keybind: { ...WELL, justifyContent: "center" },
   keyName: { fontWeight: "bold", textWrapMode: "noWrap", selected: { display: "none" } },
@@ -691,7 +687,7 @@ export function Keybind(p: InputProps & { value: string; pad?: boolean; onChange
  *  three rows high. Its well is the kit's; its text, caret and selection the engine's (TextInputBase) */
 export function TextInput(p: InputProps & { value: string; placeholder?: string; maxLength?: number;
   multiline?: boolean; onChange?: (text: string) => void; onSubmit?: (text: string) => void }): UiNode {
-  return <TextInputBase {...p} style={withStyle(p.multiline ? s.wellTall : s.input, p.style)} />;
+  return <TextInputBase {...p} style={withStyle(p.multiline ? s.wellTall : s.well, p.style)} />;
 }
 
 /** Tabs (longshot/ui's TabsBase: its look is still the engine's) */
@@ -1057,6 +1053,8 @@ export function ReorderList<T>(p: {
 }): UiNode {
   const [grabbed, setGrabbed] = useState(-1);
   const on = !p.disabled && p.items.length > 1;
+  // (turned off while a row is held: the engine ends the hold, and no one is left to tell)
+  useEffect(() => { if (!on) setGrabbed(-1); }, [on]);
   const idle: readonly Hint[] = [{ action: "grab", label: p.words.grab }];
   const holding: readonly Hint[] = [
     { action: "updown", label: p.words.move }, { action: "confirm", label: p.words.drop },

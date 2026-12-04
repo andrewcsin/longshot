@@ -914,7 +914,8 @@ impl Core {
             return None;
         }
         let key = inp.keys.contains(&WAY_BACK_KEY);
-        if !key && inp.nav & navb::COMPACT == 0 {
+        // (a Y a reorderable list takes, to grab or drop, is no press towards the way back)
+        if !key && (inp.nav & navb::COMPACT == 0 || self.reorder_takes_compact(inp)) {
             return None;
         }
         if !key {

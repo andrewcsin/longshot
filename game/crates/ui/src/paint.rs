@@ -682,12 +682,12 @@ impl P<'_, '_> {
                         (value, ink)
                     };
                     let t = t.to_string();
-                    // (editing, the caret's line starts at the start; at rest, where its style's textAlign says: the
-                    //  kit's TextInput centres it as a Choice's value)
-                    let align = match inh.align {
-                        Alignment::Center => TextAlign::Center,
-                        Alignment::End | Alignment::Right => TextAlign::End,
-                        _ => TextAlign::Start,
+                    // (editing, the caret's line starts at the start; at rest, centred as a Choice's value, unless its
+                    //  own style's textAlign says otherwise)
+                    let align = match c.text.align {
+                        Some(Alignment::Start | Alignment::Left) => TextAlign::Start,
+                        Some(Alignment::End | Alignment::Right) => TextAlign::End,
+                        _ => TextAlign::Center,
                     };
                     self.label(&t, tr, inh.font_size, inh.font_weight, c2, align, cut);
                 }

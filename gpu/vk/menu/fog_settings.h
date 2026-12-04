@@ -164,44 +164,66 @@ std::vector<Target> targets, discovered;
 std::unordered_set<uint64_t> shared_children;
 uint64_t scan_cursor = 0;
 
-void capture_child(const Target& root, uint64_t link, TargetKind kind) {
+void capture_child(const Target& root, uint64_t link, TargetKind kind, std::vector<Target>& found) {
     auto target = root;
     if (!read(root.root + link, target.child) || target.child < resource_start || target.child >= guest_end ||
         !read(target.child, target.child_header) || target.child_header[0] != layer_type) return;
     target.link = link;
     target.kind = kind;
-    discovered.push_back(target);
+    found.push_back(target);
 }
 
-void capture_root(uint64_t address) {
+void capture_root(uint64_t address, std::vector<Target>& found = discovered) {
+    if (address < resource_start || address >= guest_end) return;
     Target root;
     root.root = address;
     if (!read(address, root.root_header) || root.root_header[0] != palette_type ||
         root.root_header[6] != address + 0x2a8) return;
-    discovered.push_back(root);
-    capture_child(root, 0x40, TargetKind::ground);
-    capture_child(root, 0x48, TargetKind::sky);
+    found.push_back(root);
+    capture_child(root, 0x40, TargetKind::ground, found);
+    capture_child(root, 0x48, TargetKind::sky, found);
 }
 
-void finish_scan() {
+void merge_targets(std::vector<Target>& found) {
     // A scan is deliberately time-sliced and can miss a palette while the game is changing resource mappings. Keep a
     // previously found target when its complete identity still matches; dropping it for one pass would make apply() restore
     // the game's value, only to rediscover and override it again on the next pass. Relinked or reused storage still fails
     // matches() and is discarded immediately.
     for (const auto& target : targets)
-        if (target.matches() && std::ranges::find(discovered, target) == discovered.end()) discovered.push_back(target);
+        if (target.matches() && std::ranges::find(found, target) == found.end()) found.push_back(target);
 
     // Keep each live palette link as evidence of the child's lifetime, even if the child is edited only once.
     std::unordered_set<uint64_t> ground_children;
     shared_children.clear();
-    for (const auto& target : discovered)
+    for (const auto& target : found)
         if (target.kind == TargetKind::ground) ground_children.insert(target.child);
-    for (const auto& target : discovered)
+    for (const auto& target : found)
         if (target.kind == TargetKind::sky && ground_children.contains(target.child)) shared_children.insert(target.child);
-    targets.swap(discovered);
-    discovered.clear();
-    scan_cursor = 0;
+    targets.swap(found);
+    found.clear();
     apply_requested = true;
+}
+
+void finish_scan() {
+    merge_targets(discovered);
+    scan_cursor = 0;
+}
+
+bool take_loaded_palettes() {
+    if (!host || !host->game_fog_palette_next) return false;
+    std::vector<Target> found;
+    bool overflow = false;
+    for (unsigned i = 0; i < 128; ++i) {
+        const auto address = host->game_fog_palette_next();
+        if (!address) break;
+        if (address == UINT64_MAX) {
+            overflow = true;
+            break;
+        }
+        capture_root(address, found);
+    }
+    if (!found.empty()) merge_targets(found);
+    return overflow;
 }
 
 void scan_step(int64_t now) {
@@ -559,6 +581,8 @@ void tick(int64_t now) {
     // Let an active scan finish with the latest settings. Restart from the beginning when the area changes.
     const bool scan_for_options = wanted && options_changed && !scan_cursor;
     options_changed = false;
+    // Load notifications identify just the new fog palette. A burst that exhausted the queue needs one fallback pass.
+    if (wanted && take_loaded_palettes()) restart_scan = true;
     if (!restart_scan && scan_cursor) scan_step(now);
     if (apply_requested) {
         apply();

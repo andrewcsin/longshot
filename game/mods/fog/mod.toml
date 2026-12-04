@@ -7,6 +7,7 @@ author = "Longshot"
 license = "GPL-3.0-or-later"
 api = "0.1"
 permissions = []
+sites = ["fog.paletteLinked"]
 system = { enabled = "always", required = true }
 
 # Volumetric Fog. The game chooses a global or area profile; menu/fog.cpp takes the active values.

@@ -28,7 +28,7 @@ static uint64_t loaded_palette;
 
 static uint8_t* mock_base() { return memory; }
 static uint64_t mock_size() { return 0x8000000000ull; }
-[[maybe_unused]] static uint64_t mock_fog_palette_next() { return std::exchange(loaded_palette, 0); }
+static uint64_t mock_fog_palette_next() { return std::exchange(loaded_palette, 0); }
 static int64_t mock_now() { return clock_ns; }
 static const char* mock_perf(char* out, int size, int64_t[5], float[5], int* has_pose) {
     std::snprintf(out, size, "%s", test_area.c_str());
@@ -110,6 +110,7 @@ int main() {
     mock.now_ns = mock_now;
     mock.perf_info = mock_perf;
     mock.mark_written = mock_written;
+    mock.game_fog_palette_next = mock_fog_palette_next;
 #ifdef _WIN32
     memory = static_cast<uint8_t*>(VirtualAlloc(nullptr, mock_size(), MEM_RESERVE, PAGE_READWRITE));
     assert(memory);
@@ -287,7 +288,10 @@ int main() {
         tick(now);
         while (scan_cursor) tick(now);
     };
-    set_options(0, clear_ground_preset, {defaults, defaults});
+    Profiles clear_with_density{defaults, defaults};
+    clear_with_density[ground][enabled] = 0;
+    clear_with_density[ground][near_density] = 200;
+    set_options(0, custom_preset, clear_with_density);
     scan_on_tick(1'000'000'000);
     scan_on_tick(1'000'000'001);
     assert(get<uint8_t>(root + 0x24a) == 0);
@@ -304,7 +308,12 @@ int main() {
     loaded_palette = late_root;
     tick(5'000'000'001);
     assert(get<uint8_t>(late_root + 0x24a) == 0 && "a late palette load must pick up the active override");
+    assert(get<float>(late_child + fields[near_density].offset) == 1.0f && "the newly linked Ground Fog uses Custom density");
     assert(!scan_cursor && "a palette load must not launch another resource scan");
+    const unsigned writes_after_load = writes;
+    loaded_palette = late_child;
+    tick(5'000'000'002);
+    assert(writes == writes_after_load && !scan_cursor && "only an environment fog palette is a discovery target");
 
     Profiles double_density{defaults, defaults};
     double_density[ground][near_density] = 200;

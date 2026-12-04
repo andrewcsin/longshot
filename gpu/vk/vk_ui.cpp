@@ -76,7 +76,7 @@ bool told_version = false, told_room = false;
 uint32_t shot_size[2] = {1280, 720};   // (headless: the size the shots are drawn at: the replay's RX_VK_SHOT_W/H, told once they are read)
 float ime_told[4] = {-1, -1, -1, -1};   // (the caret's box last given to the host: text_area once it moves)
 uint32_t cursor_told = MKW_UI_CURSOR_DEFAULT;   // (the cursor's shape last given to the host: cursor once it changes)
-// (version 93, the pop-out windows: the windows the last present asked (UI's, alive until the next present), what the host
+// (version 94, the pop-out windows: the windows the last present asked (UI's, alive until the next present), what the host
 //  said of the shown ones at this tick's start, and each one's pixels and draw list)
 const MkwUiPopoutAsk* pop_asks = nullptr;
 uint32_t pop_nasks = 0;
@@ -643,9 +643,9 @@ void ui_tick() {
     in.dt = last_tick ? (float)std::min((now - last_tick) / 1e9, 0.25) : 1.0f / 60.0f;
     in.now_ns = host->now_ns ? host->now_ns() : 0;   // (the present on the host's clock: what a style's drift moves by)
     last_tick = now;
-    // (the pop-out windows, version 93: those the last present asked opened, closed or sized by the host, and what the
+    // (the pop-out windows, version 94: those the last present asked opened, closed or sized by the host, and what the
     //  shown ones did since; their pictures read back since shown. Not headless: no desktop)
-    const bool pop_host = !dev.offscreen && host->version >= 93 && host->popouts && host->popout_show && host->popouts_able;
+    const bool pop_host = !dev.offscreen && host->version >= 94 && host->popouts && host->popout_show && host->popouts_able;
     const MkwVkPopout *pop_ptr = nullptr, *pop_focus = nullptr;
     MkwUiPopoutIn pop_in[8];
     uint32_t npop_in = 0;

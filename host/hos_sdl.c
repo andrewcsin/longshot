@@ -257,7 +257,7 @@ void *hos_sdl_window(const char *title, int width, int height, int hidden) {
     if (w) CALL(_Bool (*)(void *, int, int), SetWindowPosition)(w, CENTRED, CENTRED);
     return w;
 }
-/* ---- (longshot, MkwVkHost version 93) the pop-out windows: plain windows, their pictures put on their surfaces ---- */
+/* ---- (longshot, MkwVkHost version 94) the pop-out windows: plain windows, their pictures put on their surfaces ---- */
 enum { WIN_BORDERLESS = 0x10 };
 void *hos_sdl_popout_window(const char *title, int width, int height, int x, int y) {
     if (!version || !f.DestroyWindow || !f.GetWindowID || !f.SetWindowSize || !f.GetWindowSurface || !f.UpdateWindowSurface)

@@ -74,7 +74,7 @@ typedef struct {
     int edit_start;         /* (edit: the composition's caret, characters in; -1 not given) */
     uint32_t window;        /* (longshot: the window's id, hos_sdl_window_id, of a window's, key's, text's or mouse's event; 0 none) */
 } HosSdlEvent;
-/* (longshot, MkwVkHost version 93: the pop-out windows, host/posix/display_sdl.c) a plain window (no Vulkan), borderless,
+/* (longshot, MkwVkHost version 94: the pop-out windows, host/posix/display_sdl.c) a plain window (no Vulkan), borderless,
    hidden, of width x height window units at x, y (where the system lets it place one); NULL none */
 void *hos_sdl_popout_window(const char *title, int width, int height, int x, int y);
 void hos_sdl_destroy_window(void *window);

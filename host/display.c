@@ -1047,7 +1047,7 @@ void hos_display_start(void) {
     CloseHandle(thread);
 }
 
-/* (longshot, MkwVkHost version 93) The pop-out windows: a mod window UI shows in a system window of its own, beside the game's
+/* (longshot, MkwVkHost version 94) The pop-out windows: a mod window UI shows in a system window of its own, beside the game's
    (a second monitor). The renderer asks for them once a present (hos_display_popouts: opened, closed, sized; what each did
    since given back) and hands each its picture (hos_display_popout_show: BGRA premultiplied, drawn by the renderer). They
    are the game window's thread's, as it is: layered windows (UpdateLayeredWindow: the picture's alpha is the window's, its

@@ -171,15 +171,15 @@ def check_cursor(c):
 
 
 def check_popouts(c):
-    """The pop-out windows (MkwVkHost version 93): the host's three members after version 90's ReShade presets, set to each
-    system's display file's; the renderer offering the pop-out box only with a host of version 93 that says it can, routing
+    """The pop-out windows (MkwVkHost version 94): the host's three members after version 93's texture packs, set to each
+    system's display file's; the renderer offering the pop-out box only with a host of version 94 that says it can, routing
     a popped-out window's pointer and keys to UI as that window's, and drawing its root into its own picture (never over
     the game's); each host routing a pop-out window's events to it, never to the game window (closing one never ends the
     game), and none under gamescope"""
     api = (VK / "vk_api.h").read_text(encoding="utf-8")
-    c.true("vk_api.h: version 93's popouts_able, popouts and popout_show after version 90's ReShade presets",
-           in_order(host_members(api), ["game_reshade_generation", "popouts_able", "popouts", "popout_show"])
-           and api_version(api) >= 93)
+    c.true("vk_api.h: version 94's popouts_able, popouts and popout_show after version 93's texture packs",
+           in_order(host_members(api), ["game_texture_replacements_generation", "popouts_able", "popouts", "popout_show"])
+           and api_version(api) >= 94)
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     for windows in (True, False):
         t = host_table(backend, windows)
@@ -188,8 +188,8 @@ def check_popouts(c):
                and t.get("popout_show") == "hos_display_popout_show")
     ui = (VK / "vk_ui.cpp").read_text(encoding="utf-8")
     tick = block(ui, "void ui_tick() {")
-    c.true("vk_ui.cpp: the pop-out box offered only by a host of version 93 that can, never headless",
-           "!dev.offscreen && host->version >= 93 && host->popouts" in tick
+    c.true("vk_ui.cpp: the pop-out box offered only by a host of version 94 that can, never headless",
+           "!dev.offscreen && host->version >= 94 && host->popouts" in tick
            and "if (pop_host && host->popouts_able()) in.flags |= MKW_UI_IN_POPOUTS;" in tick)
     c.true("vk_ui.cpp: a popped-out window's pointer and keys are its own (pointer_in, focus_in)",
            "in.pointer_in = pop_ptr->key;" in tick and "in.focus_in = pop_focus ? pop_focus->key : 0;" in tick)

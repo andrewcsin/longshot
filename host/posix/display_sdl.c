@@ -603,7 +603,7 @@ void hos_display_wait_windowless(HANDLE game) {
 }
 
 /* the main thread's loop, until the process ends: the window once asked for, then its events */
-/* ---- (longshot, MkwVkHost version 93) the pop-out windows: a mod window UI shows in a system window of its own, beside the
+/* ---- (longshot, MkwVkHost version 94) the pop-out windows: a mod window UI shows in a system window of its own, beside the
    game's (a second monitor), as host/display.c's on Windows. The renderer asks for them once a present (hos_display_popouts)
    and hands each its picture (hos_display_popout_show); this thread makes, sizes and closes them at its next turn
    (popouts_turn), puts each picture on its window's surface (over the theme's dark: SDL's windows have no see-through

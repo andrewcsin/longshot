@@ -192,6 +192,7 @@ FIXTURE = r"""
 #include "tex_desc_memo.h"
 #include "page_marks.h"
 #include "sparse_mirror.h"
+#include "msync_diff.h"
 
 namespace mkwvk {
 

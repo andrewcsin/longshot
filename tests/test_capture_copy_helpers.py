@@ -87,6 +87,9 @@ static bool guarded_copy(void* dst, const void* src, size_t n) {
 static void copy_fence() {}   // (#1619's fence after a page-by-page retry: the stub's copies are plain memcpy)
 static int GetCurrentThread() { return 0; }
 static void SetThreadDescription(int, const wchar_t*) {}
+#include "''' + (ROOT / "gpu" / "vk" / "msync_diff.h").as_posix() + r'''"
+namespace msync_diff = mkwvk::msync_diff;
+struct Capture { std::vector<uint64_t> bh; std::vector<uint8_t> bh_ok; bool buf_cached = false; };   // (copy_pages' hashes: a slow link's)
 ''' + "\n".join(parts) + r'''
 static void fill(uint8_t* p, uint32_t seed) { for (int i = 0; i < 4096; i += 4) { uint32_t v = seed * 2654435761u + i; std::memcpy(p + i, &v, 4); } }
 int main() {

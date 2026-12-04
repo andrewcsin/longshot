@@ -68,6 +68,7 @@ struct Pool {
     MState mstate = MIRROR_ON;
     VkBuffer buffer = kGuest, mirror = kMirror, shadow = kShadow;
     std::vector<uint64_t> shadow_known = std::vector<uint64_t>(1, 0);
+    struct { void forget(uint64_t, uint64_t) {} } msd;   // (a slow link's syncs by blocks: none here)
 };
 std::map<uint64_t, Pool> imported;
 uint64_t shadow_bytes = 4096;

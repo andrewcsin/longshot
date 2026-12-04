@@ -98,8 +98,9 @@ def check_source():
         raise SystemExit("FAIL: pcie_link_probe: RX_VK_PCIE_PROBE=0 is read after the probe has run")
     rows = (VK / "switches.def").read_text(encoding="utf-8")
     need("switches.def", rows, ["SW(RX_VK_PCIE_PROBE, kill, bool,"])
-    if "RX_VK_SLOW_LINK" in rows + probe or "slow_link" in (VK / "device_policy.h").read_text(encoding="utf-8"):
-        raise SystemExit("FAIL: a slow-link switch or policy flag that nothing reads is back")
+    # (the probe only logs: RX_VK_SLOW_LINK, the opt-in block syncs' switch, is read by vk_memory.cpp, not decided here)
+    if "RX_VK_SLOW_LINK" in probe or "slow_link" in (VK / "device_policy.h").read_text(encoding="utf-8"):
+        raise SystemExit("FAIL: the probe decides a slow link, or a policy flag nothing reads is back")
 
 
 def main():

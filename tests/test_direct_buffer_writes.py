@@ -52,7 +52,9 @@ def main():
         dimensions.append("constexpr uint64_t %s = %s;" % (name, value[1]))
     heat_helpers = [block(fast_src, "inline uint64_t read_span_heat_cap("),
                     block(fast_src, "inline uint64_t read_span_heat_of(")] if "read_span_heat_of(" in block(source, "struct Pool {", True) else []
-    types = "\n".join(dimensions) + "\n\n" + "\n\n".join([*heat_helpers, block(header, "struct BufferRef {", True), block(source, "struct Pool {", True),
+    # (Pool's msd: a slow link's blocks, gpu/vk/msync_diff.h)
+    msync = '#include "%s"\nnamespace msync_diff = mkwvk::msync_diff;' % (ROOT / "gpu/vk/msync_diff.h").as_posix()
+    types = "\n".join(dimensions) + "\n\n" + "\n\n".join([msync, *heat_helpers, block(header, "struct BufferRef {", True), block(source, "struct Pool {", True),
                              block(source, "struct TlPool {", True), block(source, "struct WriteBack {", True)])
     pages = source[source.index("std::mutex wb_pages_mu;"):source.index("void wb_pages_note(")]
     direct_note = block(source, "void note_direct_write(") if "void note_direct_write(" in source else ""

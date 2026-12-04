@@ -850,7 +850,19 @@ uint64_t rpr_guest_size(void) { return r_words[INIT_GUEST_SIZE]; }
 uint64_t rpr_reserved_cpus(void) { return r_words[INIT_CPUS]; }
 
 /* ---- R: answered here, from the guest window and the render arena this process maps ---- */
-uint64_t rpr_gpu_guest(uint64_t gpu) { return ra_gpu_guest(gpu, RP_SYSTEM_BASE, r_words[INIT_GUEST_SIZE]); }
+/* (a lookup gave up on the virtual pools' table: its generation left odd or never still, which the host's writer never
+   does. The game broke the protocol: the endpoint stops trusting it, and every lookup answers 0 from now on) */
+static void ra_broke(void) {
+    static int said;
+    if (!__atomic_load_n(&ra_gave_up, __ATOMIC_ACQUIRE) || __atomic_exchange_n(&said, 1, __ATOMIC_ACQ_REL)) return;
+    rpx_failed("the virtual pools' table (its generation left odd: the game broke the protocol)", RP_E_PROTO);
+    if (rp_r_ep) rp_endpoint_break(rp_r_ep);
+}
+uint64_t rpr_gpu_guest(uint64_t gpu) {
+    const uint64_t g = ra_gpu_guest(gpu, RP_SYSTEM_BASE, r_words[INIT_GUEST_SIZE]);
+    if (!g) ra_broke();
+    return g;
+}
 uint8_t *rpr_gpu_ptr(uint64_t gpu, uint64_t *avail) {
     const uint64_t size = r_words[INIT_GUEST_SIZE], g = rpr_gpu_guest(gpu);
     if (!g || g >= size) return NULL;
@@ -862,7 +874,7 @@ int rpr_gpu_read(uint64_t gpu, void *dst, uint64_t n) {
     while (n) {
         const uint64_t k = ra_gpu_contiguous(gpu, n, RP_SYSTEM_BASE, r_words[INIT_GUEST_SIZE]);
         const uint64_t g = k ? rpr_gpu_guest(gpu) : 0;
-        if (!g) return 0;
+        if (!g) return ra_broke(), 0;
         memcpy(d, rpr_guest_base() + g, k);
         d += k, gpu += k, n -= k;
     }
@@ -873,7 +885,7 @@ int rpr_gpu_write(uint64_t gpu, const void *src, uint64_t n) {
     while (n) {
         const uint64_t k = ra_gpu_contiguous(gpu, n, RP_SYSTEM_BASE, r_words[INIT_GUEST_SIZE]);
         const uint64_t g = k ? rpr_gpu_guest(gpu) : 0;
-        if (!g) return 0;
+        if (!g) return ra_broke(), 0;
         memcpy(rpr_guest_base() + g, s, k);
         /* (the marks are the game's: its pages, by call; the plan's 6.3) */
         uint32_t pages[64];
@@ -916,8 +928,8 @@ void rpr_mark_written(const uint32_t *pages, int64_t n) {
     int64_t i = 0;
     for (; r_state && i < n; i++) {
         uint64_t h = __atomic_load_n(&r_state->mark_head, __ATOMIC_RELAXED);
-        for (;;) {
-            if (h - __atomic_load_n(&r_state->mark_tail, __ATOMIC_ACQUIRE) >= RP_MARKS) goto full;
+        for (int tries = 0;; tries++) {   /* (a head the game keeps moving: sent by call, as a full ring) */
+            if (tries == SEQ_TRIES || h - __atomic_load_n(&r_state->mark_tail, __ATOMIC_ACQUIRE) >= RP_MARKS) goto full;
             if (__atomic_compare_exchange_n(&r_state->mark_head, &h, h + 1, 1, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) break;
         }
         __atomic_store_n(&r_state->marks[h % RP_MARKS], pages[i] + 1, __ATOMIC_RELEASE);

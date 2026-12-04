@@ -114,10 +114,17 @@ static inline rp_input *rp_input_of(void *arena, size_t size) {
                                                                        : NULL;
 }
 
-/* An event posted on `r`: 0 when the ring is full (counted in dropped) or the kind is not one */
+/* An event posted on `r`: 0 when the ring is full (counted in dropped) or the kind is not one. The ring is shared with
+   the other process, which may move its ends at will: a head that will not take this post within RP_IN_TRIES is a full
+   ring all the same */
+#define RP_IN_TRIES 4096
 static inline int rp_in_post(rp_in_ring *r, uint32_t kind, int32_t a, int32_t b, int32_t c, int32_t d) {
     uint32_t h = __atomic_load_n(&r->head, __ATOMIC_ACQUIRE);
-    for (;;) {
+    for (int tries = 0;; tries++) {
+        if (tries == RP_IN_TRIES) {
+            __atomic_fetch_add(&r->dropped, 1, __ATOMIC_RELAXED);
+            return 0;
+        }
         const uint32_t t = __atomic_load_n(&r->tail, __ATOMIC_ACQUIRE);
         if (h - t >= RP_IN_RING) {
             __atomic_fetch_add(&r->dropped, 1, __ATOMIC_RELAXED);

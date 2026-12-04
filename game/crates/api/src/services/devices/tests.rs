@@ -195,3 +195,53 @@ fn a_long_list_of_microphones_is_cut_and_a_long_name_kept_short() {
     d.refresh_mics();
     assert_eq!(asked(), [format!("mic 2 {} -1", d.mic_want)]);
 }
+
+#[test]
+fn the_screens_modes_are_read_only_when_the_window_comes_or_its_screen_changes() {
+    let size = Some((1920, 1080));
+    fake::with(|f| f.screens = (vec![(1920, 1080)], size, size));
+    // (made before there was a window, as at the game's start)
+    with_output(|o| *o = Some(output::Output::new(output::Start::default(), screens())));
+    let reads = || fake::with(|f| f.mode_reads);
+    let before = reads();
+    follow_screen(None);
+    follow_screen(None);
+    assert_eq!(reads(), before, "no window yet");
+    // (the window is on a bigger monitor than the one guessed: its modes are offered as sizes)
+    fake::with(|f| f.screens = (vec![(2560, 1440), (3440, 1440)], Some((3440, 1440)), size));
+    follow_screen(Some("M2".into()));
+    assert_eq!(reads(), before + 1);
+    let mut c = LsCapabilities::default();
+    with_output(|o| o.as_ref().unwrap().capabilities(&mut c));
+    assert!(c.sizes[..usize::from(c.n_sizes)].iter().any(|z| (z.w, z.h) == (3440, 1440)));
+    follow_screen(Some("M2".into()));
+    follow_screen(Some("M2".into()));
+    assert_eq!(reads(), before + 1, "nothing changed");
+    follow_screen(Some("M1".into()));
+    assert_eq!(reads(), before + 2);
+    with_output(|o| *o = None);
+}
+
+#[test]
+fn a_microphone_setting_without_a_name_is_told_once() {
+    let mut s = LsSettings::new(0);
+    s.microphone = 3;
+    let mut d = Devices::default();
+    d.frame(&s, false, true);
+    asked();
+    d.frame(&s, false, true);
+    d.frame(&s, false, true);
+    assert_eq!(asked(), Vec::<String>::new());
+}
+
+#[test]
+fn the_saved_microphone_is_told_before_any_is_listed() {
+    let mut s = LsSettings::new(0);
+    field(&mut s.microphone_id, "Webcam");
+    s.microphone = 2;
+    select_saved_mic(&s);
+    s.microphone_id.fill(0);
+    s.microphone = 0;
+    select_saved_mic(&s);
+    assert_eq!(asked(), ["mic 2 Webcam -1", "mic 0  -1"]);
+}

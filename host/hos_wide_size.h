@@ -88,4 +88,15 @@ static inline void hos_wide_picture(unsigned ow, unsigned oh, double r, double m
     if (off <= 0.02 && (uint64_t)ow * oh > (uint64_t)(*w) * (*h)) *w = ow, *h = oh;
 }
 
+/* The picture an output of ow x oh shows, worked out before or without hos_wide_out: its own shape when it has one, else
+   the screen's (sw x sh, 0 x 0 not known) where the Aspect ratio follows it (ultrawide), widened or narrowed when that is
+   more than 1 % off 16:9; otherwise the output itself. */
+static inline void hos_wide_shown(unsigned ow, unsigned oh, int ultrawide, int sw, int sh, double max_px, unsigned *w,
+                                  unsigned *h) {
+    const double game = 16.0 / 9.0;
+    const double want = hos_output_own_shape(ow, oh) ? (double)ow / oh : ultrawide && sw > 0 && sh > 0 ? (double)sw / sh : 0.0;
+    *w = ow, *h = oh;
+    if (want > game * 1.01 || (want > 1.0 && want < game * 0.99)) hos_wide_picture(ow, oh, hos_wide_clamp(want), max_px, w, h);
+}
+
 #endif

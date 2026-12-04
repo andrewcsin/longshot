@@ -79,6 +79,10 @@ pub mod vk {
     pub const F1: u16 = 0x70;
 }
 
+/// The keys besides F1, Insert and Esc that are the menu's: the arrows, Enter, Delete, Backspace, Q, E, Tab, Page Up,
+/// Page Down, Home, End and F10.
+pub const LIST_KEYS: [u16; 15] =
+    [0x26, 0x28, 0x25, 0x27, 0x0D, 0x2E, 0x08, 0x51, 0x45, 0x09, 0x21, 0x22, 0x24, 0x23, 0x79];
 /// `MKW_VK_KEY_PRESS_BRIDGE`: a press the control bridge sent, taken whatever has the desktop's focus.
 const PRESS_BRIDGE: i32 = 2;
 /// The Menu shortcut row's values that matter: F1 alone (Insert left to an overlay), and Esc too.
@@ -269,7 +273,8 @@ impl Script {
     /// Whether the run has a script (it never has the window's focus, and counts as focused for what needs it).
     #[must_use]
     pub fn env() -> Option<String> {
-        std::env::var("RX_VK_MENU_SCRIPT").ok().filter(|v| !v.is_empty())
+        static SCRIPT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        SCRIPT.get_or_init(|| std::env::var("RX_VK_MENU_SCRIPT").ok().filter(|v| !v.is_empty())).clone()
     }
 }
 
@@ -278,6 +283,9 @@ impl Script {
 pub struct Begin {
     /// A window of the game's is in front.
     pub front: bool,
+    /// The menu's other keys held now and counting ([`LIST_KEYS`], a bit each): a press of one makes the prompts name
+    /// keys, in play too.
+    pub list_keys: u32,
     /// No window: a headless run.
     pub offscreen: bool,
     /// A clock, ns.
@@ -374,6 +382,8 @@ pub struct Menu {
     close_wanted: bool,
     /// The game opens it.
     open_wanted: bool,
+    /// [`Begin::list_keys`] of the present before.
+    list_keys: u32,
     /// A debug page was asked for from it: it closes.
     close_for_debug: bool,
     /// The mod whose debug page is up in play.
@@ -519,11 +529,16 @@ impl Menu {
             insert = false;
         }
         // (Esc is the menu's when it may open it, or when the menu is open with no page of its own to hear it)
-        let esc_ours = self.debug.is_empty()
+        // (a debug page in play that is up hears Esc itself; one asked for that nothing hosts does not)
+        let debug_up = !self.open && !self.debug.is_empty() && self.hosted;
+        let esc_ours = !debug_up
             && !self.window_has_input()
             && ((!self.open && i.shortcut == SHORTCUT_ESC) || (self.open && !self.hosted));
         let mut esc = esc_ours && counts(vk::ESCAPE, take);
-        shell.keys_used = f1 || insert || esc;
+        let list_keys = if i.front { i.list_keys } else { 0 };
+        let list_pressed = list_keys & !self.list_keys != 0;
+        self.list_keys = list_keys;
+        shell.keys_used = f1 || insert || esc || list_pressed;
 
         let pads = if i.front { i.pad } else { 0 };
         let pressed = pads & !self.pad_begin;

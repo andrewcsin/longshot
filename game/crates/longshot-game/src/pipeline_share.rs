@@ -329,8 +329,11 @@ fn write_zip(path: &Path, data: &[u8]) -> std::io::Result<()> {
 /// What this run's template says, in its lines' order.
 fn values(facts: &LsPipelineList, list: &[u8], pipelines: u64) -> [String; 8] {
     let start = crate::settings_now::at_start();
-    let (chosen_w, chosen_h, handheld, ultrawide) = start
+    let (chosen_w, chosen_h, handheld, saved_ultrawide) = start
         .map_or((0, 0, false, false), |s| (s.output_res_w, s.output_res_h, s.handheld_profile != 0, s.ultrawide > 0));
+    // (Ultrawide on: the Aspect ratio is the screen's shape, as the Insert menu shows it)
+    let side = |v: i32| u32::try_from(v).unwrap_or(0);
+    let ultrawide = api::services::devices::follows_screen((side(chosen_w), side(chosen_h)), saved_ultrawide);
     // (the size chosen, 0 the game's own)
     let game_own = chosen_w <= 0 || (chosen_w, chosen_h) == (2048, 1152);
     let mut mods = Vec::new();

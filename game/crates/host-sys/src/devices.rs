@@ -29,24 +29,13 @@ pub type ScreenSize = (u32, u32);
 #[cfg(not(feature = "fake"))]
 const MODES_MOST: i32 = 4096;
 
-/// The screens now: the display modes of the monitor the window is on (none where they are not known), that monitor's
-/// size and the main one's.
+/// The monitor the window is on's size, and the main one's: cheap, asked while the game runs.
 #[must_use]
-pub fn screens() -> (Vec<ScreenSize>, Option<ScreenSize>, Option<ScreenSize>) {
+pub fn screen_sizes() -> (Option<ScreenSize>, Option<ScreenSize>) {
     #[cfg(not(feature = "fake"))]
     {
         let size =
             |w: i32, h: i32| Some((u32::try_from(w).ok()?, u32::try_from(h).ok()?)).filter(|s| s.0 > 0 && s.1 > 0);
-        let mut modes = Vec::new();
-        for i in 0..MODES_MOST {
-            let (mut w, mut h) = (0, 0);
-            // SAFETY: two writable ints.
-            if unsafe { crate::ffi::hos_screen_mode(i, &raw mut w, &raw mut h) } == 0 {
-                break;
-            }
-            modes.extend(size(w, h));
-        }
-        modes.dedup();
         let (mut w, mut h) = (0, 0);
         // SAFETY: two writable ints.
         let window = (unsafe { crate::ffi::hos_monitor_screen_size(&raw mut w, &raw mut h) } != 0).then(|| size(w, h));
@@ -54,11 +43,40 @@ pub fn screens() -> (Vec<ScreenSize>, Option<ScreenSize>, Option<ScreenSize>) {
         // SAFETY: two writable ints.
         let main = (unsafe { crate::ffi::hos_screen_primary(&raw mut pw, &raw mut ph) } != 0).then(|| size(pw, ph));
         let (window, main) = (window.flatten(), main.flatten());
-        (modes, window.or(main), main)
+        (window.or(main), main)
     }
     #[cfg(feature = "fake")]
     {
-        fake::with(|f| f.screens.clone())
+        fake::with(|f| (f.screens.1, f.screens.2))
+    }
+}
+
+/// The display modes of the monitor the window is on (none where they are not known). Slow: the system is asked once a
+/// mode, hundreds of them on Windows, so only when the screen changed.
+#[must_use]
+pub fn screen_modes() -> Vec<ScreenSize> {
+    #[cfg(not(feature = "fake"))]
+    {
+        let mut modes = Vec::new();
+        for i in 0..MODES_MOST {
+            let (mut w, mut h) = (0, 0);
+            // SAFETY: two writable ints.
+            if unsafe { crate::ffi::hos_screen_mode(i, &raw mut w, &raw mut h) } == 0 {
+                break;
+            }
+            if let (Ok(w @ 1..), Ok(h @ 1..)) = (u32::try_from(w), u32::try_from(h)) {
+                modes.push((w, h));
+            }
+        }
+        modes.dedup();
+        modes
+    }
+    #[cfg(feature = "fake")]
+    {
+        fake::with(|f| {
+            f.mode_reads += 1;
+            f.screens.0.clone()
+        })
     }
 }
 
@@ -465,6 +483,8 @@ pub mod fake {
         pub focused: bool,
         /// What was asked, in order.
         pub asked: Vec<String>,
+        /// The times the display modes were read.
+        pub mode_reads: usize,
     }
 
     thread_local! {

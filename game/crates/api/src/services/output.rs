@@ -249,6 +249,8 @@ pub struct Output {
     /// Sizes met while running: their shapes are offered too.
     extras: Vec<Size>,
     screens: Screens,
+    /// The sizes were read once the game had a window: its monitor's, not the one guessed before there was one.
+    windowed: bool,
 }
 
 /// A screen's own size among the modes, and its shape at the most pixels a picture takes when the size itself is past
@@ -326,6 +328,28 @@ impl Output {
         }
     }
 
+    /// Whether `screens`' sizes are the ones last read.
+    #[must_use]
+    pub fn same_sizes(&self, window: Option<Size>, main: Option<Size>) -> bool {
+        (self.screens.window, self.screens.main) == (window, main)
+    }
+
+    /// Whether the sizes were read once the game had a window.
+    #[must_use]
+    pub fn windowed(&self) -> bool {
+        self.windowed
+    }
+
+    /// The window is there: the sizes read again, from its monitor. The sizes chosen since stay offered.
+    pub fn relist(&mut self, screens: Screens) {
+        let mut next = Output::new(std::mem::take(&mut self.start), screens);
+        for &size in self.custom.iter().chain(&self.extras) {
+            next.chose(size);
+        }
+        next.windowed = true;
+        *self = next;
+    }
+
     /// The screens as they are now: the window moved to another monitor, or its size changed. Its sizes' shapes are
     /// offered from now on; the sizes listed stay as read.
     pub fn follow(&mut self, screens: Screens) {
@@ -358,16 +382,27 @@ impl Output {
     /// Whether a 16:9 size takes the main screen's shape, as the run's Aspect ratio stands: the shape of the size it
     /// started with (its own, else the monitor's where `ultrawide=1`, else 16:9) is the main screen's.
     fn follows_main(&self, shapes: &[String]) -> bool {
+        self.follows(self.start.size, self.start.ultrawide, shapes)
+    }
+
+    /// Whether the Aspect ratio, with the Output resolution `size` and `ultrawide=` saved, is the main screen's shape
+    /// (what the pipeline list's "Ultrawide on" says).
+    #[must_use]
+    pub fn follows_screen(&self, size: Size, ultrawide: bool) -> bool {
+        self.follows(size, ultrawide, &shapes(&self.all()))
+    }
+
+    fn follows(&self, size: Size, ultrawide: bool, shapes: &[String]) -> bool {
         let host = self.host_shape(shapes);
         let monitor = self.monitor_shape(shapes);
         let named = |name: &str| {
             if shapes.iter().any(|s| s == name) { Some(name.to_owned()) } else { Some("16:9".to_owned()) }
         };
-        let started = rounded(self.start.size);
+        let started = rounded(size);
         // (None: Monitor's shape, a value of its own where the monitor's is not known)
         let chosen = if valid(started) && own_shape(started) {
             named(&shape(started))
-        } else if !self.start.ultrawide {
+        } else if !ultrawide {
             named("16:9")
         } else {
             host.clone().or_else(|| monitor.clone())

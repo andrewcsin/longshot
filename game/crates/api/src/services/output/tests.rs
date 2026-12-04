@@ -224,3 +224,14 @@ fn a_screens_modes_become_the_sizes_the_game_takes() {
     let capped = wide_picture((7680, 2160), 32.0 / 9.0, 8_294_400.0, true);
     assert!(u64::from(capped.0) * u64::from(capped.1) <= 8_294_400);
 }
+
+#[test]
+fn ultrawide_on_is_the_screens_shape_as_the_aspect_ratio_has_it() {
+    let o = run("1920x1080,2560x1080", (1920, 1080), (1920, 1080), false, false, (0, 0));
+    assert!(o.follows_screen((0, 0), false), "16:9 on a 16:9 screen");
+    assert!(!o.follows_screen((2560, 1080), true), "21:9 chosen on a 16:9 screen");
+    let o = run("1920x1080,3440x1440", (3440, 1440), (3440, 1440), false, false, (0, 0));
+    assert!(!o.follows_screen((1920, 1080), false), "16:9 chosen on a 21:9 screen");
+    assert!(o.follows_screen((1920, 1080), true));
+    assert!(o.follows_screen((3440, 1440), false));
+}

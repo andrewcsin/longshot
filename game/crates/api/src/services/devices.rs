@@ -24,6 +24,8 @@ const MIC_NAME_KEPT: usize = 60;
 /// The bytes an endpoint ID takes at most (`HOS_OUTPUT_ID_CAP`), and a monitor's, their NUL included.
 const OUTPUT_ID_CAP: usize = 2048;
 const MONITOR_ID_CAP: usize = 512;
+/// `HOS_MONITOR_CURRENT`: the window's own screen.
+const MONITOR_CURRENT: i32 = 1;
 /// The frames between two listings of the monitors (one plugged in, or the window moved to another screen).
 const MONITORS_EVERY: u32 = 30;
 /// The microphone's row: Off, the default, then the microphones listed.
@@ -83,6 +85,8 @@ struct Devices {
     mics: Vec<String>,
     mic_want: String,
     mic: i32,
+    /// The Microphone setting as last taken (`mic` is the row's place in the list).
+    mic_setting: i32,
     mic_testing: bool,
     mic_state: i32,
     mic_levels: [i32; 2],
@@ -156,9 +160,10 @@ impl Devices {
             self.refresh_outputs();
         }
         let mic = mic_key(&c_text(&s.microphone_id));
-        if start || mic != self.mic_want || (mic.is_empty() && self.mic != s.microphone) {
+        if start || mic != self.mic_want || (mic.is_empty() && self.mic_setting != s.microphone) {
             self.mic_want = mic;
             self.mic = s.microphone;
+            self.mic_setting = s.microphone;
             // (none listed, and so SDL's audio not started for it, until one is chosen by name or the menu opens)
             if self.mic_want.is_empty() {
                 self.mic = self.mic.min(MIC_DEFAULT);
@@ -180,8 +185,9 @@ impl Devices {
     }
 
     /// A game frame: the choices told, the lists made again as the menu opens, and the microphone test run: on only
-    /// while the menu is open on its Audio tab, the window in front and the Microphone not Off.
-    fn frame(&mut self, s: &LsSettings, menu_open: bool, focused: bool) {
+    /// while the menu is open on its Audio tab, the window in front and the Microphone not Off. `true` when the
+    /// monitors were listed again: the screens are to be followed.
+    fn frame(&mut self, s: &LsSettings, menu_open: bool, focused: bool) -> bool {
         let start = !std::mem::replace(&mut self.started, true);
         self.take(s, start);
         if menu_open && !self.menu_was_open {
@@ -197,15 +203,9 @@ impl Devices {
             host::rumble_test();
         }
         self.frames = self.frames.wrapping_add(1);
-        if self.frames.is_multiple_of(MONITORS_EVERY) {
+        let listed = start || self.frames.is_multiple_of(MONITORS_EVERY);
+        if listed {
             self.refresh_monitors();
-            // (and the window's screen followed: its shapes offered)
-            let now = screens();
-            with_output(|o| {
-                if let Some(o) = o {
-                    o.follow(now);
-                }
-            });
         }
         if !focused || !menu_open || self.page != "audio" || self.mic == MIC_OFF {
             self.mic_testing = false;
@@ -214,6 +214,12 @@ impl Devices {
         if self.mic_state & 1 == 0 {
             self.mic_testing = false;
         }
+        listed
+    }
+
+    /// The monitor the window is on, by its ID: none before there is a window.
+    fn window_monitor(&self) -> Option<&str> {
+        self.monitors.iter().find(|m| m.flags & MONITOR_CURRENT != 0).map(|m| m.id.as_str())
     }
 
     /// A button of the devices': `true` when `key` is one.
@@ -337,8 +343,47 @@ fn output_start(at_start: &LsSettings) -> output::Start {
 }
 
 fn screens() -> output::Screens {
-    let (modes, window, main) = host::screens();
-    output::Screens { modes, window, main }
+    let (window, main) = host::screen_sizes();
+    output::Screens { modes: host::screen_modes(), window, main }
+}
+
+/// The window's screen followed after the monitors were listed (`monitor`: the one it is on, none before there is a
+/// window). The sizes are read again once the window is there, since they were first made before it; after that its
+/// modes are read only when a size or the monitor changed. The system is asked under neither lock.
+fn follow_screen(monitor: Option<String>) {
+    static FOLLOWED: Mutex<Option<String>> = Mutex::new(None);
+    let Some((windowed, same_sizes)) = with_output(|o| {
+        let (window, main) = host::screen_sizes();
+        o.as_ref().map(|o| (o.windowed(), o.same_sizes(window, main)))
+    }) else {
+        return;
+    };
+    let first = !windowed && monitor.is_some();
+    let moved = {
+        let mut followed = FOLLOWED.lock().unwrap_or_else(PoisonError::into_inner);
+        let moved = *followed != monitor;
+        *followed = monitor;
+        moved
+    };
+    if !first && !moved && same_sizes {
+        return;
+    }
+    let now = screens();
+    with_output(|o| {
+        let Some(o) = o else { return };
+        if first {
+            o.relist(now);
+            host_sys::log::info(&o.summary());
+        } else {
+            o.follow(now);
+        }
+    });
+}
+
+/// Whether the Aspect ratio is the main screen's shape, with the Output resolution `size` and `ultrawide=` saved.
+#[must_use]
+pub fn follows_screen(size: output::Size, ultrawide: bool) -> bool {
+    with_output(|o| o.as_ref().is_some_and(|o| o.follows_screen(size, ultrawide)))
 }
 
 /// The output sizes and shapes: made with the first snapshot (the size the run started with among them).
@@ -359,6 +404,20 @@ fn applied_part(now: &LsSettings, at_start: &LsSettings) {
         });
         o.chose((side(now.output_res_w), side(now.output_res_h)));
     });
+    // (the microphone chosen, told before the guest runs and may open it; the host reads the saved output and monitor
+    // itself. The first game frame lists the microphones and tells it again, by its whole name)
+    static TOLD: std::sync::Once = std::sync::Once::new();
+    TOLD.call_once(|| select_saved_mic(at_start));
+}
+
+/// The saved microphone told to the host without listing any: by the name the options file keeps.
+fn select_saved_mic(s: &LsSettings) {
+    let want = mic_key(&c_text(&s.microphone_id));
+    if want.is_empty() {
+        host::select_mic(if s.microphone <= MIC_OFF { 0 } else { 1 }, "", -1);
+    } else {
+        host::select_mic(2, &want, -1);
+    }
 }
 
 static DEVICES: Mutex<Option<Devices>> = Mutex::new(None);
@@ -375,7 +434,10 @@ pub fn frame(s: &LsSettings) {
     // Enter on Test microphone starts the test as a player's does)
     static SCRIPTED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| menu_input::Script::env().is_some());
     let focused = *SCRIPTED || host::window_focused();
-    with(|d| d.frame(s, menu_open, focused));
+    let listed = with(|d| d.frame(s, menu_open, focused).then(|| d.window_monitor().map(str::to_owned)));
+    if let Some(monitor) = listed {
+        follow_screen(monitor);
+    }
 }
 
 fn capabilities_part(c: &mut LsCapabilities) {

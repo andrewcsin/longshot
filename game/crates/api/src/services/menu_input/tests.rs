@@ -338,3 +338,43 @@ fn the_control_bridge_s_status() {
         serde_json::json!({"menu_open": true, "hosted": MENU_MOD, "focus": "tabs", "ui_focus": false})
     );
 }
+
+#[test]
+fn esc_still_works_with_a_debug_page_that_nothing_hosts() {
+    // (the menu closed: the key asked for a page its mod never mounts)
+    let mut r = Rig::new();
+    r.at.shortcut = SHORTCUT_ESC;
+    r.mods = "c/mod\t118\n".to_owned();
+    r.press(118);
+    assert!(r.begin().debug);
+    r.m.presented(false, 0, false, "");
+    r.press(vk::ESCAPE);
+    assert!(r.tick(), "Esc opens the menu");
+    // (and open over it with no page of the menu's: Esc closes it)
+    r.m.presented(false, 0, false, "");
+    r.press(vk::ESCAPE);
+    r.begin();
+    assert!(!r.m.is_open());
+    // (a debug page that is up hears Esc itself)
+    let mut r = Rig::new();
+    r.at.shortcut = SHORTCUT_ESC;
+    r.mods = "c/mod\t118\n".to_owned();
+    r.press(118);
+    r.tick();
+    r.press(vk::ESCAPE);
+    assert!(!r.tick());
+    assert_eq!(r.keys, [(vk::ESCAPE, 1)], "left for the page");
+}
+
+#[test]
+fn the_menus_other_keys_make_the_prompts_name_keys_in_play_too() {
+    let mut r = Rig::new();
+    r.at.list_keys = 1;
+    assert!(r.begin().keys_used);
+    assert!(!r.begin().keys_used, "held, not pressed again");
+    r.at.list_keys = 0;
+    assert!(!r.begin().keys_used);
+    r.at.front = false;
+    r.at.list_keys = 1;
+    assert!(!r.begin().keys_used);
+}

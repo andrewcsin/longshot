@@ -35,8 +35,15 @@ fn clock_ns() -> u64 {
 
 fn begin(flags: u32) -> Shell {
     let settings = link::now();
+    let front = flags & BEGIN_FRONT != 0;
+    // (polled, not taken from the window's queue: a mod's window or page reads these presses)
+    let list_keys = (0u32..)
+        .zip(menu::LIST_KEYS)
+        .filter(|&(_, k)| front && host::key_held(i32::from(k)) && host::keyboard_counts(i32::from(k)))
+        .fold(0, |all, (bit, _)| all | 1 << bit);
     let at = Begin {
-        front: flags & BEGIN_FRONT != 0,
+        front,
+        list_keys,
         offscreen: flags & BEGIN_OFFSCREEN != 0,
         now_ns: clock_ns(),
         shortcut: settings.as_ref().map_or(0, |s| s.menu_shortcut),

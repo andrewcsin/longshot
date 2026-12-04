@@ -333,27 +333,28 @@ static int host_screen_size(int *width, int *height) {
     return hos_sdl_desktop_size(width, height);
 #endif
 }
-/* (MkwVkHost.output_picture) the picture the run started with: the Output resolution's size, or the widescreen
-   picture hos_main.c made of it. The game's own (none chosen) is 2048 x 1152, widened the same way where the Aspect
-   ratio follows the screen. */
+/* (MkwVkHost.output_picture) the picture the run started with: the Handheld profile's 1536 x 864; else the widescreen
+   picture hos_main.c made, or the Output resolution's size (the game's own, none chosen, 2048 x 1152) widened here where
+   it made none: not run yet (--prepare-shaders), or the picture is 16:9 and this leaves it so. */
 static void host_output_picture(uint32_t *width, uint32_t *height) {
     extern volatile uint64_t hos_wide_out;
     int hos_output_chosen(void);   /* nn_applet.c */
     const uint64_t wide = hos_wide_out;
-    if (hos_output_chosen()) {
-        *width = wide ? (uint32_t)wide : hos_output_size(0);
-        *height = wide ? (uint32_t)(wide >> 32) : hos_output_size(1);
+    if (HOS_SETTING_START(handheld_profile, 0) != 0) {
+        *width = 1536, *height = 864;
         return;
     }
-    *width = 2048, *height = 1152;
-    int sw = 0, sh = 0;
-    if (HOS_SETTING_START(ultrawide, 1) == 0 || !host_screen_size(&sw, &sh) || sh <= 0) return;
-    const double want = (double)sw / sh, game = 16.0 / 9.0;
-    if (want > game * 1.01 || (want > 1.0 && want < game * 0.99)) {
-        unsigned w = 0, h = 0;
-        hos_wide_picture(2048, 1152, hos_wide_clamp(want), hos_wide_max_px(), &w, &h);
-        *width = w, *height = h;
+    const int chosen = hos_output_chosen();
+    if (chosen && wide) {
+        *width = (uint32_t)wide, *height = (uint32_t)(wide >> 32);
+        return;
     }
+    const uint32_t ow = chosen ? hos_output_size(0) : 2048, oh = chosen ? hos_output_size(1) : 1152;
+    int sw = 0, sh = 0;
+    if (!host_screen_size(&sw, &sh)) sw = sh = 0;
+    unsigned w = 0, h = 0;
+    hos_wide_shown(ow, oh, HOS_SETTING_START(ultrawide, 1) != 0, sw, sh, hos_wide_max_px(), &w, &h);
+    *width = w, *height = h;
 }
 static void host_wide_sides(MkwVkWideSides *out) {   /* (MkwVkHost.wide_sides: the widescreen system mod's) */
     GameWideSides g = {0.0f, 0, 0, 1};

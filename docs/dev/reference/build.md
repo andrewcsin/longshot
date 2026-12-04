@@ -687,9 +687,9 @@ the renderer process's entry (`gpu/proc/rp_main.c`, `longshot_render_main`), the
 loads `longshot_vk` (`rp_stub.c`, `rp_custom.c`, the generated `rp_calls_gen.c`), the window's module (`rp_window.c` with
 `host/posix/display_sdl.c`, `hos_sdl.c`, `fullscreen_monitor.c`, `text_queue.c` and its own `win32_posix.c`) and the
 crash record's two files, in one command. Its exports are held to `longshot_render_main` and its imports to resolved
-ones. Nothing uses it unless `LONGSHOT_RENDER_PROCESS=1` asks for the split at play ([the builder](builder.md#the-renderers-process),
-[the sandbox](sandbox.md#the-renderers-process-longshot_render_process-linux-off-by-default)); a Windows build has none
-yet. At the split's start the builder passes the renderer the menu's fonts from the game folder's RomFS index
+ones. Play uses it by default (`LONGSHOT_RENDER_PROCESS=0` turns the split off) ([the builder](builder.md#the-renderers-process),
+[the sandbox](sandbox.md#the-renderers-process-longshot_render_process-on-by-default)); a Windows build makes `longshot_render.dll`
+the same way. At the split's start the builder passes the renderer the menu's fonts from the game folder's RomFS index
 (`longshot_romfs.idx`, read by `longshot-builder`'s `renderer_fonts`), so the renderer never takes a file from the game.
 
 ## A builder from source

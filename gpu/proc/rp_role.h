@@ -3,7 +3,7 @@
    what serves the game's calls behind it (rp_render_serve: the stub, phase 3). The design: the renderer-process
    plan, sections 3, 8.1, 8.2 and 8.5.
 
-   The start, as the builder runs it (LONGSHOT_RENDER_PROCESS=1):
+   The start, as the builder runs it (LONGSHOT_RENDER_PROCESS, on unless =0):
    1. The builder makes the guest memfd (512 GB, sealed against shrinking), the render arena's memfd
       (RENDER_ARENA_SIZE), the control arena's memfd (rp_shared.h, its header written), a control channel (a
       SOCK_SEQPACKET pair) and a crash block for the renderer.

@@ -199,7 +199,7 @@ game's threads reach them through the control arena (`gpu/proc/rp_transport.h`):
   into the input pages, the game's requests taken (a ring's worth at most per tick).
 - No reader of the shared pages waits without a bound: a sequence lock's reader tries `SEQ_TRIES` times, a lookup in
   the virtual pools' table `RA_TRIES` times, and a table left torn ends the renderer's trust in the game
-  ([the sandbox](sandbox.md#the-renderers-process-longshot_render_process-linux-off-by-default)).
+  ([the sandbox](sandbox.md#the-renderers-process-longshot_render_process-on-by-default)).
 
 ## The presenter thread
 

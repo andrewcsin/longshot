@@ -53,7 +53,12 @@ struct Run {
 /// The stand-in game started as the builder starts the game, the split asked for; `env` the game's (and so the
 /// renderer's) variables.
 fn run(what: &str, env: &[(&str, &str)]) -> Option<Run> {
-    let lib = lib()?;
+    run_lib(lib()?, what, env)
+}
+
+/// As [`run`], `lib` the library the builder is given (set once, by the first run); `(SWITCH, "unset")` in `env`
+/// leaves the switch unset.
+fn run_lib(lib: &Path, what: &str, env: &[(&str, &str)]) -> Option<Run> {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     render_proc::set_role_exe(PathBuf::from(env!("CARGO_BIN_EXE_rp-stand-in")));
     render_proc::set_lib(lib.to_path_buf());
@@ -64,7 +69,11 @@ fn run(what: &str, env: &[(&str, &str)]) -> Option<Run> {
     c.current_dir(out.parent().unwrap_or(Path::new(".")));
     c.args(["game", what]).env(render_proc::SWITCH, "1").env("RP_STANDIN_OUT", &out).env("HOS_SANDBOX", "0");
     for (k, v) in env {
-        c.env(k, v);
+        if *k == render_proc::SWITCH && *v == "unset" {
+            c.env_remove(k);
+        } else {
+            c.env(k, v);
+        }
     }
     let _ = render_proc::take_end();
     let _ = render_proc::take_fallback();
@@ -87,6 +96,48 @@ fn ready_then_split_then_the_renderer_ends_with_the_game() {
     assert_eq!(r.report, "split=1\nguest=1\ncontrol=1\narena=1\n");
     let end = r.end.expect("the renderer's end");
     assert!(!end.first && end.status.is_some_and(|s| s.success()) && end.fatal.is_none(), "{end:?}");
+}
+
+#[test]
+fn the_split_is_on_by_default() {
+    let Some(r) = run("exit", &[(render_proc::SWITCH, "unset"), ("RP_TEST_IMPORT", "host")]) else { return };
+    assert!(r.status.success(), "{:?}", r.status);
+    assert!(r.fallback.is_none(), "{:?}", r.fallback);
+    assert_eq!(r.report, "split=1\nguest=1\ncontrol=1\narena=1\n");
+}
+
+#[test]
+fn zero_turns_it_off_with_no_fallback() {
+    for off in ["0", "off", "no"] {
+        let Some(r) = run("exit", &[(render_proc::SWITCH, off), ("RP_TEST_IMPORT", "host")]) else { return };
+        assert!(r.status.success(), "{off}: {:?}", r.status);
+        assert!(r.fallback.is_none() && r.end.is_none(), "{off}: {:?}", r.fallback);
+        assert_eq!(r.report, "split=0\nguest=0\ncontrol=0\narena=0\n", "{off}");
+    }
+}
+
+#[test]
+fn no_library_starts_the_game_in_process_at_once() {
+    // (on by default, a game folder with no longshot_render.so: an older build, a copy without it. In a process of its
+    // own, the builder's library being set once: rp-stand-in's `fallback`, as tests/test_rp_fallback_wine.py on Windows)
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("render_process");
+    let _ = std::fs::create_dir_all(&dir);
+    let out = dir.join("fallback-none.txt");
+    let _ = std::fs::remove_file(&out);
+    let status = Command::new(env!("CARGO_BIN_EXE_rp-stand-in"))
+        .arg("fallback")
+        .arg(dir.join("none/longshot_render.so"))
+        .arg(&out)
+        .arg("unset")
+        .current_dir(&dir)
+        .env_remove(render_proc::SWITCH)
+        .status()
+        .expect("rp-stand-in started");
+    assert!(status.success(), "{status:?}");
+    let got = std::fs::read_to_string(&out).unwrap_or_default();
+    assert!(got.contains("fallback=no longshot_render.so") && got.contains("ok=1") && got.contains("split=0"), "{got}");
+    let ms: u64 = got.lines().find_map(|l| l.strip_prefix("ms=")).and_then(|v| v.parse().ok()).unwrap_or(u64::MAX);
+    assert!(ms < 5000, "the start waited {ms} ms");
 }
 
 #[test]

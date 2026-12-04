@@ -74,16 +74,18 @@ never in the environment.
 **When something stops working only with the sandbox on**, run once without `HOS_SANDBOX`: if that fixes it, the game needs
 a folder, a file or a device the rules do not give. Report it with both logs.
 
-### The renderer's process (`LONGSHOT_RENDER_PROCESS`, Linux, off by default)
+### The renderer's process (`LONGSHOT_RENDER_PROCESS`, on by default)
 
-With the switch on, the builder starts the renderer in a process of its own before the game (`builder/crates/
+On Linux and Windows the builder starts the renderer in a process of its own before the game (`builder/crates/
 build-core/src/render_proc.rs`, the contract in `gpu/proc/rp_role.h`): its own executable as `renderer-role`, on a
 thread that waits for it (`PR_SET_PDEATHSIG`), which maps the shared guest window and the render arena (read-only)
 and loads `longshot_render.so`. It is confined by a second Landlock profile from the same rules
 (`sandbox_linux::Profile::Renderer`): the game's rules for the system, the GPU, the display and the add-ons, but no
 sound (`/dev/snd`, PulseAudio, PipeWire, ALSA), plus `/dev/udmabuf` and writes to the shader store and cache and the
 game folder's `cache/` and `logs/`; no player folder is served to it and none of the game's handles (channel, pads,
-files, `.nup`) are given it. `longshot_render` installs the game's seccomp filter (`host/sandbox_plan.h`) itself. No
+files, `.nup`) are given it. If it cannot start (no `longshot_render.so`, its import self-test refuses, it dies or
+stays silent for 10 s before ready), the game starts with the renderer in the game's process and the game's usual box, the reason
+in the log's `render:` lines; `LONGSHOT_RENDER_PROCESS=0` turns the split off. `longshot_render` installs the game's seccomp filter (`host/sandbox_plan.h`) itself. No
 private folders are made for it yet: below ABI 9 its pathname sockets stay reachable.
 
 The game started with the split (its command holds `LONGSHOT_RP_CONTROL`) is confined by `Profile::GameSplit`: the

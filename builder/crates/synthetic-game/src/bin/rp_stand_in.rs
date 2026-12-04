@@ -6,12 +6,21 @@
 //!   handles, each mapped and written), then `exit`s, `wait`s (up to 30 s, for the builder to end it) or `crash`es;
 //! - `rp-stand-in builder <lib> <out>`: the builder, starting itself as the game (`wait`) with the split asked for,
 //!   `<lib>` its longshot_render.so; once both children run it writes `game=<pid> renderer=<pid>` to `<out>` and waits
-//!   (the test kills it: both children must end with it).
+//!   (the test kills it: both children must end with it);
+//! - `rp-stand-in fallback <lib> <out> <switch>`: the builder's start of the game (`exit`, unconfined) with
+//!   `LONGSHOT_RENDER_PROCESS` as `<switch>` (`unset`: not set, the default), `<lib>` its library; it writes the
+//!   fallback's reason (`fallback=` none if none), the game's report and the start's time to `<out>`
+//!   (tests/test_rp_fallback_wine.py: a refusal never blocks the start on Windows).
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == build_core::render_proc::ROLE_ARG) {
         std::process::exit(build_core::render_proc::role_main());
+    }
+    #[cfg(any(target_os = "linux", windows))]
+    if args.first().is_some_and(|a| a == "fallback") {
+        fallback(&args[1], &args[2], &args[3]);
+        return;
     }
     #[cfg(any(target_os = "linux", windows))]
     if args.first().is_some_and(|a| a == "builder") {
@@ -135,6 +144,29 @@ fn game(what: &str) {
         },
         _ => {}
     }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn fallback(lib: &str, out: &str, switch: &str) {
+    let me = std::env::current_exe().expect("its own program");
+    build_core::render_proc::set_role_exe(me.clone());
+    build_core::render_proc::set_lib(lib.into());
+    let game_out = format!("{out}.game");
+    let mut c = std::process::Command::new(&me);
+    c.args(["game", "exit"]).env("HOS_SANDBOX", "0").env("RP_STANDIN_OUT", &game_out);
+    if switch == "unset" {
+        c.env_remove(build_core::render_proc::SWITCH);
+    } else {
+        c.env(build_core::render_proc::SWITCH, switch);
+    }
+    let _ = build_core::render_proc::take_fallback();
+    let t = std::time::Instant::now();
+    let status = build_core::run_game_with(&mut c, &mut |_| {}, None, None);
+    let took = t.elapsed().as_millis();
+    let why = build_core::render_proc::take_fallback().unwrap_or_else(|| "none".into());
+    let ok = status.as_ref().is_ok_and(std::process::ExitStatus::success);
+    let game = std::fs::read_to_string(&game_out).unwrap_or_default();
+    let _ = std::fs::write(out, format!("fallback={why}\nok={}\nms={took}\n{game}", u8::from(ok)));
 }
 
 #[cfg(any(target_os = "linux", windows))]

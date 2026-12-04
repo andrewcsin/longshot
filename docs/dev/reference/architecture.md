@@ -253,7 +253,7 @@ retranslate evicted ones as needed. Normal launches don't perform the compaction
   before the renderer started, and the virtual pools' table, which the renderer reads without the host's lock (a
   generation, then sorted entries, checked; a reader retries while a writer changes it). Both readers, the host's and
   the renderer process's, are `gpu/render/render_arena_lookup.h`.
-- **The renderer in its own process** (switch off, Linux only so far). When the builder gives the game the
+- **The renderer in its own process** (on by default, Linux and Windows; `LONGSHOT_RENDER_PROCESS=0` turns it off). When the builder gives the game the
   split's memory (`gpu/proc/rp_role.h`: the guest window's, the render arena's and the control arena's memfds),
   `host/hos_main.c` and `host/render_arena.c` map the first two from it and `rx_start` takes its renderer from
   `host/rp_game.c` instead of loading `longshot_vk` here. The calls cross over the control arena on twin threads

@@ -287,7 +287,7 @@ mod imp {
         status
     }
 
-    /// The renderer's process for the game `cmd` starts, when `LONGSHOT_RENDER_PROCESS` asks for it (the game's
+    /// The renderer's process for the game `cmd` starts, unless `LONGSHOT_RENDER_PROCESS` turns it off (the game's
     /// environment, else the builder's) and it answers ready: `cmd` given its handles. Else None, and why in the log.
     #[cfg(target_os = "linux")]
     fn split_for(cmd: &mut std::process::Command) -> Option<crate::render_proc::Split> {
@@ -723,7 +723,7 @@ mod imp {
         status
     }
 
-    /// The renderer's process for the game `cmd` starts, when `LONGSHOT_RENDER_PROCESS` asks and it answers ready.
+    /// The renderer's process for the game `cmd` starts, unless `LONGSHOT_RENDER_PROCESS` turns it off, when it answers ready.
     fn split_for(cmd: &mut std::process::Command) -> Option<crate::render_proc::Split> {
         use crate::render_proc::{SWITCH, Spec, Split, asked, set_fallback};
         let set =
@@ -732,7 +732,8 @@ mod imp {
             Some(v) => v,
             None => std::env::var_os(SWITCH),
         };
-        if !asked(v.as_deref()) {
+        // (the shader preparation runs no game: never split, as on Linux)
+        if !asked(v.as_deref()) || cmd.get_args().next().is_some_and(|a| a == "--prepare-shaders") {
             return None;
         }
         match Split::start(&Spec::of(cmd)) {

@@ -595,7 +595,8 @@ CI). The lifted game is linked apart, as `game.so` beside the executable:
 
 ## The renderer's process
 
-`LONGSHOT_RENDER_PROCESS=1` (off by default while it is built; Linux only so far) splits the renderer from the game
+The builder splits the renderer from the game by default, on Linux and Windows (`LONGSHOT_RENDER_PROCESS=0` turns it
+off; a start that fails before the game starts falls back to the renderer in the game's process, as below)
 (`build_core::render_proc`, `gpu/proc/rp_role.h`). The builder makes the guest window's memfd (512 GB, sealed), the
 render arena's (the game maps it read-write, the renderer read-only) and the control arena's (`gpu/proc/rp_shared.h`,
 its header written), a control channel and a second crash block, then starts `<builder> renderer-role`. That role is

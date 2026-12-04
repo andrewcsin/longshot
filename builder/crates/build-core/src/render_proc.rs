@@ -246,11 +246,13 @@ pub mod layout {
     }
 }
 
-/// Whether the switch asks for the split (`1`, `on`, `true`, `yes`).
+/// Whether the split is tried: on by default (Linux and Windows), off only when the switch says `0`, `off`, `false` or
+/// `no`. Tried, any refusal before the game starts (no library, the import self-test, a death or silence before ready)
+/// starts the game with the renderer in-process, the reason logged ([`take_fallback`]).
 #[must_use]
 pub fn asked(v: Option<&std::ffi::OsStr>) -> bool {
-    v.and_then(|v| v.to_str())
-        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+    !v.and_then(|v| v.to_str())
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
 }
 
 /// The renderer's end, after the run: for the log and its crash record.
@@ -1367,7 +1369,9 @@ mod tests {
     fn the_switch_s_words() {
         use std::ffi::OsStr;
         assert!(asked(Some(OsStr::new("1"))) && asked(Some(OsStr::new("On"))));
-        assert!(!asked(None) && !asked(Some(OsStr::new("0"))) && !asked(Some(OsStr::new(""))));
+        // (on by default: unset or empty tries the split; only an off word turns it off)
+        assert!(asked(None) && asked(Some(OsStr::new(""))));
+        assert!(!asked(Some(OsStr::new("0"))) && !asked(Some(OsStr::new("Off"))) && !asked(Some(OsStr::new(" no "))));
     }
 
     #[test]

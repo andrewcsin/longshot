@@ -513,18 +513,31 @@ mod tests {
         }
     }
 
+    /// The reload enters the map through an entrance, which can start a story event: never outside dev mode.
     #[test]
-    fn a_reload_offered_takes_link_back_into_the_map_and_where_he_stood() {
+    fn outside_dev_mode_no_reload_is_offered_or_made() {
         let main = MainThread::for_tests();
         let r = MapReload::new();
         let g = Fake::new();
         r.watch(false);
-        assert!(!r.now(), "nothing offered");
         r.ask(2, "Model/X.bfres.zs");
-        assert_eq!(r.offer(), Offer { paths: 2, busy: false, why: String::new() });
+        assert_eq!((r.offer().paths, r.offer().busy), (0, false), "nothing to press");
+        assert!(!r.now(), "and nothing that asks for it is taken");
+        *g.travel.borrow_mut() = Travel::Taken;
         frames(&r, &main, &g, 3);
-        assert!(!r.offer().busy, "offered, not made: the player's Reload makes it");
-        assert!(r.now());
+        assert!(!r.offer().busy);
+        assert_eq!(g.moves.get(), 0);
+    }
+
+    #[test]
+    fn a_reload_takes_link_back_into_the_map_and_where_he_stood() {
+        let main = MainThread::for_tests();
+        let r = MapReload::new();
+        let g = Fake::new();
+        r.watch(true);
+        assert!(!r.now(), "nothing asked");
+        r.ask(2, "Model/X.bfres.zs");
+        assert_eq!((r.offer().paths, r.offer().busy), (2, false));
         r.frame(&main, &g);
         assert!(r.offer().busy);
         // (the map change taken, then the map loaded again; he arrives at the map's start)

@@ -506,6 +506,9 @@ int vk_part_or_next_wait(uint64_t part, uint64_t timeout_ns);
 /// (longshot) HOS_FRAME_SKIP_TAIL=1 on a card with VRAM mirrors: the game's frame limiter waits for the frame before only up to its
 /// gameplay upscale (vk_replay.cpp skip_tail_wait), and a capture's late pages for their writer's part (vk_memory.cpp)
 bool skip_tail_on();
+/// (vk_replay.cpp) the Skip Upscaler Wait row as the menu last applied it (menu/upscaler.cpp), for the threads that wait and
+/// record: opts is the menu's own
+extern std::atomic<int> skip_tail_want;
 /// (vk_draw.cpp, a gameplay upscale's dispatch) Its program, as the game binds it: the replay ends a part right before the next
 /// dispatch of it (vk_replay.cpp)
 void skip_tail_note_upscale(uint64_t serial, uint64_t code);

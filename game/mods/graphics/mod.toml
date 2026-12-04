@@ -625,7 +625,7 @@ place = { tab = "graphics", after = "handheld_profile", order = 30 }
 id = "skip_upscaler_wait"
 switch = "HOS_FRAME_SKIP_TAIL"
 type = "toggle"
-default = false
+default = true
 label = "Skip Upscaler Wait"
 help = "The game starts its next frame while the upscaler finishes the last one. Changes at once. May increase FPS when using upscalers."
 store = "options"

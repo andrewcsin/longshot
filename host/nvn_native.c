@@ -1308,6 +1308,10 @@ int hos_site_frame_limiter_wait(Ctx *A64_NOESC c) {
                     RET(r ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED);
                     return 0;
                 }
+                /* (the wait as before after a part of it spent: the game's call gets what is left of its timeout, an
+                   endless one, as the frame limiter's, stays endless) */
+                const uint64_t t = U64(1), spent = (uint64_t)(hos_now_ns() - t0);
+                if (t != UINT64_MAX) c->x[1] = t > spent ? t - spent : 0;
             }
         }
     }

@@ -50,7 +50,7 @@ static void logf(const char* f, ...) { va_list a; va_start(a, f); printf("log: "
 // (the device: VRAM mirrors, each part's uniform updates at its end, a part's end before a plain draw only; the row)
 static bool memory_mirrors_on() { return env1("MIRRORS"); }
 static struct { struct { bool split_ub_flush, split_before_draw; } policy; } dev = {{env1("UB"), env1("DRAWS_ONLY")}};
-static struct { int skip_upscaler_wait = 0; } opts;
+std::atomic<int> skip_tail_want{0};   // (the row, as the menu publishes it)
 /* BEFORE_DRAW */
 // (the replay's state the rule reads)
 struct Prog { uint64_t serial = 0; struct { uint64_t data = 0; } sd[1]; };
@@ -116,7 +116,7 @@ int main(int argc, char** argv) {
     VkCommandBuffer cmd = 0;
     skip_tail_note_upscale(7, 9);   // (the gameplay upscale's program: serial 7, code 9)
     if (mode != "on") {   // (the row off, or a device that cannot: the old wait, and no part ended before the upscale)
-        opts.skip_upscaler_wait = mode == "row-off" ? 0 : 1;
+        skip_tail_want = mode == "row-off" ? 0 : 1;
         reset();
         frame_to_upscale(5, 10);
         CHECK(splits == 0, "no part ended before the upscale");
@@ -124,7 +124,7 @@ int main(int argc, char** argv) {
         CHECK(skip_tail_wait(5, 0) == -1 && skip_tail_wait(5, kShort) == -1, "the frame limiter waits as before");
         return fails ? 1 : 0;
     }
-    opts.skip_upscaler_wait = 1;
+    skip_tail_want = 1;
     // the part ends right before the upscale's own program, and nowhere else
     reset();
     rec_cur_value = 5, rec_one.part = 10;

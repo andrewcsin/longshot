@@ -622,11 +622,58 @@ pub(crate) fn on_frame_whole_water(cx: &mut SiteCx<'_, '_>) -> i32 {
     0
 }
 
-/// `frame.wholeTimeOfDay`: `w8`.
+/// The site the time of day's speed is set at.
+const TIME_OF_DAY_SITE: &str = "frame.wholeTimeOfDay";
+
+/// How fast the time of day runs (the mod API's `world.setTimeScale` and `holdTime`): an `f32`'s bits, 1 the game's own
+/// speed, 0 stopped.
+static CLOCK_RATE: AtomicU32 = AtomicU32::new(0x3f80_0000);
+
+/// The fastest the time of day is let run: a day of about 12 minutes of play in 12 seconds.
+pub const CLOCK_RATE_MAX: f32 = 60.0;
+
+/// Sets how fast the time of day runs from the next frame: 1 the game's own speed, 0 stopped, at most
+/// [`CLOCK_RATE_MAX`] (a value out of range or NaN is clamped, NaN to 1). Any thread.
+pub fn set_clock_rate(rate: f32) {
+    let rate = if rate.is_nan() { 1.0 } else { rate.clamp(0.0, CLOCK_RATE_MAX) };
+    CLOCK_RATE.store(rate.to_bits(), Ordering::Relaxed);
+}
+
+/// How fast the time of day runs now ([`set_clock_rate`]).
+#[must_use]
+pub fn clock_rate() -> f32 {
+    f32::from_bits(CLOCK_RATE.load(Ordering::Relaxed))
+}
+
+/// Whether this build can change how fast the time of day runs: it has the site the clock's step is cut at.
+#[must_use]
+pub fn clock_rate_settable() -> bool {
+    game_sites::SiteId::by_name(TIME_OF_DAY_SITE).is_some()
+}
+
+/// The whole game seconds the time of day takes this frame: `amount_bits` (the game's `2 * step`) at `rate`. At 1 the
+/// counters' own rule (fractions kept when `carry`); at any other rate the fractions are always kept, as a slower day's
+/// share of a frame is under a second at 60 fps (0.4 at a fifth), which the game's cut would make 0: the clock would
+/// stop.
+fn time_of_day_whole(w: &mut FrameWhole, key: u64, amount_bits: u32, rate: f32, carry: bool) -> u32 {
+    if rate == 1.0 {
+        return w.whole(key, amount_bits, carry);
+    }
+    w.whole(key, (f32::from_bits(amount_bits) * rate).to_bits(), true)
+}
+
+/// `frame.wholeTimeOfDay`: `w8`, the game seconds the time of day goes on by this frame, at the speed the mods set.
 pub(crate) fn on_frame_whole_time_of_day(cx: &mut SiteCx<'_, '_>) -> i32 {
     let g = cx.guest();
     let key = g.x(19).wrapping_add(layout::TIME_OF_DAY);
-    whole_into(g, 8, key);
+    let rate = clock_rate();
+    if rate == 1.0 {
+        whole_into(g, 8, key);
+        return 0;
+    }
+    let amount = g.vreg_u64(0) as u32;
+    let whole = time_of_day_whole(&mut lock(&WHOLE).counters, key, amount, rate, true);
+    g.set_w(8, whole);
     0
 }
 
@@ -1482,6 +1529,35 @@ mod tests {
         assert_eq!(w.whole_times(0x30, step, 4, false), 0, "the game's: all or none");
         let got: u32 = (0..108).map(|_| w.whole_times(0x30, step, 4, true)).sum();
         assert!((239..=240).contains(&got), "a second's 240 substeps: {got}");
+    }
+
+    #[test]
+    fn the_time_of_day_runs_at_the_rate_set() {
+        let two = 2.0f32.to_bits(); // (2 * step at 60 fps: 2 game seconds a frame)
+        let mut w = FrameWhole::new();
+        let normal: u32 = (0..300).map(|_| time_of_day_whole(&mut w, 0x40, two, 1.0, false)).sum();
+        assert_eq!(normal, 600, "at 1, the game's own: 2 a frame");
+        let fifth: u32 = (0..300).map(|_| time_of_day_whole(&mut w, 0x40, two, 0.2, false)).sum();
+        assert_eq!(fifth, 120, "a day 5 times as long: 0.4 a frame, carried even where the game's cut is kept");
+        let stopped: u32 = (0..300).map(|_| time_of_day_whole(&mut w, 0x40, two, 0.0, true)).sum();
+        assert_eq!(stopped, 0, "stopped");
+        let thrice: u32 = (0..300).map(|_| time_of_day_whole(&mut w, 0x40, two, 3.0, false)).sum();
+        assert_eq!(thrice, 1800, "three times as fast");
+        let step144 = (2.0f32 * 60.0 / 144.0).to_bits();
+        let at144: u32 = (0..144).map(|_| time_of_day_whole(&mut w, 0x50, step144, 0.5, false)).sum();
+        assert!((59..=60).contains(&at144), "half speed at 144 fps: 60 game seconds a second, {at144}");
+    }
+
+    #[test]
+    fn the_clock_rate_is_clamped() {
+        let was = clock_rate();
+        set_clock_rate(f32::NAN);
+        assert_eq!(clock_rate(), 1.0);
+        set_clock_rate(-2.0);
+        assert_eq!(clock_rate(), 0.0);
+        set_clock_rate(1e9);
+        assert_eq!(clock_rate(), CLOCK_RATE_MAX);
+        set_clock_rate(was);
     }
 
     #[test]

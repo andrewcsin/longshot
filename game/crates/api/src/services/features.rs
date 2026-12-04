@@ -204,7 +204,11 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "player.provideStat" => player_has(game_core::player::field::PIECES),
         "player.setAge" | "world" | "world.destinations" | "world.travel" | "world.states" | "world.state"
         | "world.setState" => true,
-        "world.setTime" | "world.holdTime" => game_core::debug::clock_settable() && state_has(st::TIME_OF_DAY),
+        "world.setTime" => game_core::debug::clock_settable() && state_has(st::TIME_OF_DAY),
+        // (the step of the time of day is cut at the site frame.wholeTimeOfDay: game_core::video::set_clock_rate)
+        "world.holdTime" | "world.setTimeScale" | "world.timeScale" => {
+            game_core::video::clock_rate_settable() && state_has(st::TIME_OF_DAY)
+        }
         "game.hourPassed" => state_has(st::TIME_OF_DAY),
         // (the closest-point call, the manager's variable and the update's site found in this build: game_core::nav)
         "nav" | "nav.closest" => game_core::nav::features() & game_core::nav::CLOSEST != 0,

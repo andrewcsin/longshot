@@ -191,6 +191,34 @@ of the `Step_Defeat_Ganon` story enum, and no mod writes an enum yet) and the ca
 named with certainty). The game's level logic may write a flag back: set the state at a new playthrough's start. What a
 run must confirm is in [the reference](../dev/reference/world.md#the-worlds-state).
 
+## The clock
+
+`longshot/world` sets the time of day and how fast it runs. Each needs `state.write`, and the game's state as
+`game.state().timeOfDay` reads it (`hasFeature("world.setTimeScale")` and the others say whether this build has them).
+
+| Function | What it does |
+|---|---|
+| `world.setTime(hours)` | Sets the time of day at once, through the game's own set of its clock (`ExecuteWmSetTime`, as the Debug tab's hour): the sky, the people's schedules and the shops follow. In play only |
+| `world.setTimeScale(scale)` | How fast the time of day runs from the next frame: 1 the game's own, 0.2 a day 5 times as long, 3 three times as fast, 0 stopped, at most 60 |
+| `world.holdTime(hold)` | Stops the clock while any mod holds it (`true`), whatever the speeds; `false` or the mod's stop lets it go |
+| `world.timeScale()` | The speed the clock runs at now, all the mods' together |
+
+```js
+import world from "longshot/world";
+
+world.setTimeScale(0.25); // a day and night of about 48 minutes of play
+world.setTime(20);        // straight to 20:00
+```
+
+The speed is the game's own step of the time of day (the 2 game seconds a frame it adds at 60 fps), multiplied at the
+site `frame.wholeTimeOfDay` with its fractions kept, so a slower day keeps its length at any frame rate cap and Game
+speed. Only the clock changes speed: Link, the people and the story keep theirs. What the game counts from the same
+step goes with it. The game's own jumps of the time (the Sun's Song, a story's place, `setTime`) are not slowed.
+
+Each mod has a speed of its own, and the clock runs at their product (0.5 and 0.4 make 0.2), so the order the mods
+start in does not matter. A mod's speed and its hold end when it stops. `game.hourPassed` tells each whole hour
+that passes, and a [content flag](content.md) can be bound to hours of the clock (`bind: { hours: [20, 6] }`).
+
 ## Not written, and why
 
 | What | Why not yet |
@@ -221,7 +249,11 @@ These need a run in the game before the writes leave preview:
 - `world.travel` and `player.setAge` from a mod (the Debug tab's and the tests' runner's are the same path): the map
   loads, the Promise settles `done` with it, a second travel asked before the first is taken settles the first
   `done: false`, and `setAge("adult")` on a new file's first frame in play (after the opening) reloads the Kokiri Forest
-  as the Market's Temple of Time for the adult (the age switch's fallback destination), with the save keeping his age.
+  as the Market's Temple of Time for the adult (the age switch's fallback destination), with the save keeping his age;
+- the clock: `setTimeScale(0.2)` makes the sun move at a fifth of its speed at caps of 30, 60 and 144, `holdTime(true)`
+  stops it, `setTime` moves it and the sky follows, and `hourPassed` tells each hour once (a jump's all at once);
+- what else the game counts from the clock's step (its second counter after the seconds of the day): whether any scene
+  timer goes slower with a slower day.
 
 ## For people working on Longshot
 

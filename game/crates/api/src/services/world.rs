@@ -88,18 +88,25 @@ struct Travel {
 pub(crate) struct WorldService {
     rays: Vec<Ray>,
     travels: Vec<Travel>,
-    /// The mods that hold the clock (`holdTime`), and the hour it is held at.
+    /// The mods that hold the clock (`holdTime`): while any does, it runs at 0.
     holders: Vec<ModId>,
-    held: Option<f64>,
+    /// Each mod's speed of the clock (`setTimeScale`), those at 1 left out: the clock runs at their product.
+    rates: Vec<(ModId, f64)>,
+}
+
+/// The speed the clock runs at for these mods' holds and speeds: 0 while one holds it, else the product of the speeds
+/// (so the order the mods ran in does not matter), at most the game side's cap.
+fn clock_rate_of(held: bool, rates: &[(ModId, f64)]) -> f64 {
+    if held {
+        return 0.0;
+    }
+    rates.iter().map(|(_, r)| r).product::<f64>().clamp(0.0, f64::from(game_core::video::CLOCK_RATE_MAX))
 }
 
 /// A time of day as the clock takes it.
 fn seconds_of(hours: f64) -> u64 {
     (hours * 3600.0).round() as u64
 }
-
-/// How far the clock may run from where it is held before it is set back, in hours: a game minute.
-const HELD_SLACK: f64 = 1.0 / 60.0;
 
 /// How far it is from `from` on to `to` by the clock, in hours: 0 up to 24.
 fn hours_on(from: f64, to: f64) -> f64 {
@@ -254,20 +261,19 @@ impl Services {
         Ok(())
     }
 
-    /// The clock: held where a mod holds it, and the mods' flags bound to its hours set as they are.
+    /// The clock's speed handed to the game side, from the mods' holds and speeds as they are now.
+    fn clock_rate_publish(&self) {
+        let w = self.world.borrow();
+        game_core::video::set_clock_rate(clock_rate_of(!w.holders.is_empty(), &w.rates) as f32);
+    }
+
+    /// The mods' flags bound to the clock's hours set as they are.
     fn clock_step(&self) {
         let binds = self.content_hour_binds();
-        let held = self.world.borrow().held;
-        if binds.is_empty() && held.is_none() {
+        if binds.is_empty() {
             return;
         }
         let Some(now) = game_core::state::hours() else { return };
-        if let Some(at) = held {
-            let off = hours_on(at, now);
-            if off.min(24.0 - off) > HELD_SLACK && self.game_mode() == GameMode::Play {
-                game_core::debug::set_clock(&mut game_core::call::OwnThread, seconds_of(at));
-            }
-        }
         let Some(mgr) = game_core::flags::GameData::current() else { return };
         for (flag, hours) in binds {
             let want = in_hours(now, hours);
@@ -341,9 +347,11 @@ impl Services {
     /// A stopped mod's rays let go.
     pub(crate) fn world_gone(&self, main: &MainThread, id: &ModId) {
         let mut w = self.world.borrow_mut();
+        let had = w.holders.len() + w.rates.len();
         w.holders.retain(|h| h != id);
-        if w.holders.is_empty() {
-            w.held = None;
+        w.rates.retain(|(m, _)| m != id);
+        if w.holders.len() + w.rates.len() != had {
+            game_core::video::set_clock_rate(clock_rate_of(!w.holders.is_empty(), &w.rates) as f32);
         }
         w.rays.retain(|r| {
             if &r.owner == id {
@@ -677,30 +685,46 @@ impl WorldApi for Services {
         if !(0.0..24.0).contains(&hours) {
             return Err(ApiError::argument(format!("a time of day is 0 up to 24 hours, not {hours}")));
         }
-        if self.game_mode() != GameMode::Play
-            || !game_core::debug::set_clock(&mut game_core::call::OwnThread, seconds_of(hours))
-        {
-            return Ok(false);
-        }
-        let mut w = self.world.borrow_mut();
-        if w.held.is_some() {
-            w.held = Some(hours);
-        }
-        Ok(true)
+        Ok(self.game_mode() == GameMode::Play
+            && game_core::debug::set_clock(&mut game_core::call::OwnThread, seconds_of(hours)))
     }
 
     fn hold_time(&self, cx: &mut CallCx<'_>, hold: bool) -> ApiResult<bool> {
-        let now = game_core::state::hours();
-        let mut w = self.world.borrow_mut();
-        w.holders.retain(|h| h != cx.mod_id);
-        if hold {
-            let Some(now) = now else { return Ok(false) };
-            w.holders.push(cx.mod_id.clone());
-            w.held.get_or_insert(now);
-        } else if w.holders.is_empty() {
-            w.held = None;
+        if !game_core::video::clock_rate_settable() {
+            return Ok(false);
         }
+        {
+            let mut w = self.world.borrow_mut();
+            w.holders.retain(|h| h != cx.mod_id);
+            if hold {
+                w.holders.push(cx.mod_id.clone());
+            }
+        }
+        self.clock_rate_publish();
         Ok(true)
+    }
+
+    fn set_time_scale(&self, cx: &mut CallCx<'_>, scale: f64) -> ApiResult<bool> {
+        let max = f64::from(game_core::video::CLOCK_RATE_MAX);
+        if !(0.0..=max).contains(&scale) {
+            return Err(ApiError::argument(format!("a speed of the clock is 0 up to {max}, not {scale}")));
+        }
+        if !game_core::video::clock_rate_settable() {
+            return Ok(false);
+        }
+        {
+            let mut w = self.world.borrow_mut();
+            w.rates.retain(|(m, _)| m != cx.mod_id);
+            if scale != 1.0 {
+                w.rates.push((cx.mod_id.clone(), scale));
+            }
+        }
+        self.clock_rate_publish();
+        Ok(true)
+    }
+
+    fn time_scale(&self, _cx: &mut CallCx<'_>) -> ApiResult<f64> {
+        Ok(f64::from(game_core::video::clock_rate()))
     }
 
     fn states(&self, _cx: &mut CallCx<'_>) -> ApiResult<Vec<String>> {
@@ -855,7 +879,7 @@ mod clock_tests {
         assert_eq!(hours_passed(6.0, 6.5), Vec::<i64>::new());
         assert_eq!(hours_passed(6.5, 7.0), [7]);
         assert_eq!(hours_passed(22.5, 1.2), [23, 0, 1]);
-        assert_eq!(hours_passed(7.02, 7.0), Vec::<i64>::new(), "held: set back a little");
+        assert_eq!(hours_passed(7.02, 7.0), Vec::<i64>::new(), "set back a little: no day gone by");
         assert_eq!(hours_passed(7.5, 6.4).len(), 23, "set to an earlier hour: the day goes by to it");
         assert_eq!(hours_passed(7.5, 7.5), Vec::<i64>::new());
     }
@@ -868,5 +892,15 @@ mod clock_tests {
         assert!(in_hours(3.0, [0.0, 0.0]), "the same hour: the whole day");
         assert_eq!((hours_on(23.0, 1.0), hours_on(1.0, 23.0)), (2.0, 22.0));
         assert_eq!(seconds_of(6.5), 23_400);
+    }
+
+    #[test]
+    fn the_mods_speeds_multiply_and_a_hold_stops_the_clock() {
+        let m = |s: &str| ModId::new(s);
+        assert_eq!(clock_rate_of(false, &[]), 1.0);
+        assert_eq!(clock_rate_of(false, &[(m("a"), 0.5), (m("b"), 0.4)]), 0.2);
+        assert_eq!(clock_rate_of(true, &[(m("a"), 3.0)]), 0.0, "held");
+        let max = f64::from(game_core::video::CLOCK_RATE_MAX);
+        assert_eq!(clock_rate_of(false, &[(m("a"), max), (m("b"), max)]), max, "capped");
     }
 }

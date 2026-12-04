@@ -258,10 +258,38 @@ name = "holdTime"
 since = "0.1"
 permission = "state.write"
 contexts = ["mod"]
-doc = """Holds the clock where it is (`true`), or lets it go (`false`, or the mod's stop): while any mod holds it, it is set back \
-as it runs a game minute on. `setTime` while it is held moves what it is held at."""
+doc = """Holds the clock where it is (`true`), or lets it go (`false`, or the mod's stop): while any mod holds it, the time \
+of day does not run (its speed is 0, whatever `setTimeScale` says), from the next frame. The game's own sets of it (the \
+Sun's Song, a story's place) and `setTime` still move it, and it stays where they put it."""
 params = [{ name = "hold", type = "bool", doc = "Held, or let go." }]
-returns = { type = "bool", doc = "True; false when there is no clock to hold (the title screen)." }
+returns = { type = "bool", doc = "True; false when this build cannot hold the clock (`hasFeature(\"world.holdTime\")`)." }
+
+# The clock's speed (game_core::video::set_clock_rate): the game's own step of the time of day, at the site
+# frame.wholeTimeOfDay, multiplied, its fractions carried.
+[[function]]
+name = "setTimeScale"
+since = "0.1"
+permission = "state.write"
+contexts = ["mod"]
+doc = """Sets how fast the time of day runs, from the next frame: 1 the game's own speed (a day and night in about 12 \
+minutes of play), 0.2 a day 5 times as long, 2 twice as fast, 0 stopped. Only the clock: Link, the people, the enemies \
+and the story keep the game's speed, and what the game counts from the clock's step goes at its speed with it. At any \
+frame rate cap and Game speed, as the game's own clock does. Each mod sets its own speed, and the clock runs at the \
+product of the running mods' (one at 0.5 and one at 0.4: 0.2), at most 60; a hold (`holdTime`) stops it whatever the \
+speeds. A mod's speed goes with its stop. The game's own sets of the time (the Sun's Song, a story's place, `setTime`) \
+are not slowed: they set it at once."""
+params = [{ name = "scale", type = "number", doc = "The speed: 0 (stopped) up to 60; 1 the game's own." }]
+returns = { type = "bool", doc = "True; false when this build cannot change the clock's speed (`hasFeature(\"world.setTimeScale\")`)." }
+throws = ["ArgumentError"]
+
+[[function]]
+name = "timeScale"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = """How fast the time of day runs now, for all the running mods' speeds and holds together (`setTimeScale`): 1 the \
+game's own, 0 held or stopped."""
+returns = { type = "number", doc = "The speed the clock runs at: 0 up to 60." }
 
 # The world's state by name (api::services::world over the game's own flags: docs/dev/reference/world.md, "The
 # world's state"): for a randomizer's settings (an open forest, the Door of Time, the card, the gate, the trials, Ganon's

@@ -1233,6 +1233,109 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// A patch mod turned off or on keeps the profile's game folder: a switch's patches (`exefs_switch.txt`) are built
+    /// in either way, so the restart is no build there; patches the build fixed in (no switch) are built again in it.
+    #[test]
+    fn turning_a_patch_mod_off_or_on_keeps_its_game_folder() {
+        let d = scratch("play-switch-folder");
+        let (prof, p) = built(&d, "b1");
+        let m = prof.join("mods/code");
+        std::fs::create_dir_all(m.join("exefs")).unwrap();
+        std::fs::write(m.join("mod.toml"), b"id = \"x/code\"\npermissions = [\"exefs\"]\n").unwrap();
+        std::fs::write(m.join("exefs/E0.ips"), b"PATCHEOF").unwrap();
+        let hash = game_files::code_mods::code_hash(&[("exefs/E0.ips".to_owned(), b"PATCHEOF".to_vec())]);
+        let from = ::code_mods::from_content(&::code_mods::InTree { tree: &::code_mods::Fs, dir: &m });
+        let trust = format!(r#"{{"mods": [{{"id": "x/code", "from": "{from}", "accepted": "{hash}"}}]}}"#);
+        std::fs::write(prof.join("trust.json"), trust).unwrap();
+        let set = |on: bool| {
+            let list = format!(r#"{{"v": 1, "mods": [{{"id": "x/code", "on": {on}}}]}}"#);
+            std::fs::write(prof.join(PROFILE_FILE), list).unwrap();
+        };
+        // (the folder as a build of the profile now leaves it, with the switch table `table`)
+        let build = |table: &str| {
+            let folder = game_folder(&d, mods_stamp(&prof).as_deref());
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(game_program(&folder), b"game").unwrap();
+            std::fs::write(folder.join(game_files::switches::FILE), table).unwrap();
+            let mut rec = Record::new("v1", &GameSource::Nup(d.join("g.nup")), &[]);
+            rec.stamp = Some(stamp(&prof, &p, "b1"));
+            rec.mods = Some(game_files::code_mods::stamp(Some(&prof), Some(&mod_store()), table));
+            rec.write(&folder).unwrap();
+        };
+        set(true);
+        let on = mods_stamp(&prof).expect("an accepted patch mod: a build of its own");
+        build("switch\t0\tx/code\nwrite\t10\t00\tgame\nwrite\t10\t01\t0\n");
+        assert_eq!(check(&d, &prof, &p, "b1", no_prepare), None, "built, on");
+        set(false);
+        assert_eq!(mods_stamp(&prof).as_deref(), Some(on.as_str()), "turned off: the same game folder");
+        assert_eq!(check(&d, &prof, &p, "b1", no_prepare), None, "its patches a switch there: no build");
+        set(true);
+        assert_eq!(check(&d, &prof, &p, "b1", no_prepare), None, "on again: no build");
+        // (built with its patches fixed in, no switch: turned off, built again in the same folder)
+        build("");
+        assert_eq!(check(&d, &prof, &p, "b1", no_prepare), None, "built fixed, on");
+        set(false);
+        assert_eq!(check(&d, &prof, &p, "b1", no_prepare), Some(RebuildReason::Mods), "fixed patches turned off");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A mod of the emulators' layout and its converted copy (the same patches, a manifest of its own), both accepted:
+    /// turning the copy off or on keeps the game folder too. The build takes the original only while the copy is off
+    /// (`game_files::code_mods::ordered`, the game's rule), so each switch is built again in that folder, as the fast
+    /// check finds from its record.
+    #[test]
+    fn turning_a_converted_copy_off_or_on_keeps_its_game_folder() {
+        let d = scratch("play-switch-copy");
+        let (prof, p) = built(&d, "b1");
+        let mods = prof.join("mods");
+        let put = |rel: &str, bytes: &[u8]| {
+            let f = mods.join(rel);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, bytes).unwrap();
+        };
+        put("My Mod/exefs/E0.ips", b"PATCHEOF");
+        put("local~my-mod/mod.toml", b"id = \"local/my-mod\"\npermissions = [\"exefs\"]\n");
+        put("local~my-mod/exefs/E0.ips", b"PATCHEOF");
+        let hash = game_files::code_mods::code_hash(&[("exefs/E0.ips".to_owned(), b"PATCHEOF".to_vec())]);
+        let from = |dir: &str| {
+            ::code_mods::from_content(&::code_mods::InTree { tree: &::code_mods::Fs, dir: &mods.join(dir) })
+        };
+        let trust = format!(
+            r#"{{"mods": [{{"id": "local/My Mod", "from": "{}", "accepted": "{hash}"}}, {{"id": "local/my-mod", "from": "{}", "accepted": "{hash}"}}]}}"#,
+            from("My Mod"),
+            from("local~my-mod")
+        );
+        std::fs::write(prof.join("trust.json"), trust).unwrap();
+        let set = |on: bool| {
+            let list = format!(r#"{{"v": 1, "mods": [{{"id": "local/my-mod", "on": {on}}}]}}"#);
+            std::fs::write(prof.join(PROFILE_FILE), list).unwrap();
+        };
+        // (the folder as a build of the profile now leaves it, each mod a switch)
+        let build = |table: &str| {
+            let folder = game_folder(&d, mods_stamp(&prof).as_deref());
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(game_program(&folder), b"game").unwrap();
+            std::fs::write(folder.join(game_files::switches::FILE), table).unwrap();
+            let mut rec = Record::new("v1", &GameSource::Nup(d.join("g.nup")), &[]);
+            rec.stamp = Some(stamp(&prof, &p, "b1"));
+            rec.mods = Some(game_files::code_mods::stamp(Some(&prof), Some(&mod_store()), table));
+            rec.write(&folder).unwrap();
+        };
+        set(true);
+        let on = mods_stamp(&prof).expect("an accepted copy: a build of its own");
+        build("switch\t0\tlocal/my-mod\nwrite\t10\t00\tgame\nwrite\t10\t01\t0\n");
+        assert_eq!(check(&d, &prof, &p, "b1", no_prepare), None, "built, the copy on");
+        set(false);
+        assert_eq!(mods_stamp(&prof).as_deref(), Some(on.as_str()), "the copy turned off: the same game folder");
+        assert_eq!(check(&d, &prof, &p, "b1", no_prepare), Some(RebuildReason::Mods), "the original comes in");
+        build("switch\t0\tlocal/My Mod\nswitch\t1\tlocal/my-mod\nwrite\t10\t00\tgame\nwrite\t10\t01\t0\n");
+        assert_eq!(check(&d, &prof, &p, "b1", no_prepare), None, "built, the copy off");
+        set(true);
+        assert_eq!(mods_stamp(&prof).as_deref(), Some(on.as_str()), "the copy on again: the same game folder");
+        assert_eq!(check(&d, &prof, &p, "b1", no_prepare), Some(RebuildReason::Mods), "the original left to it again");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     /// A version folder at `d` with its default profile of a stand-in .nup, its default game folder made by hand as a
     /// build leaves it, its record stamped for builder `b`.
     fn built(d: &Path, b: &str) -> (PathBuf, Profile) {

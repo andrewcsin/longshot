@@ -1486,9 +1486,19 @@ mod tests {
     #[test]
     fn the_cloth_keeps_the_clock_below_60_fps() {
         assert_eq!(cloth_seconds_rule(bits(1.0 / 60.0), bits(3.3), true), bits((1.0f32 / 60.0) * 3.3));
-        assert_eq!(cloth_seconds_rule(bits(1.0 / 60.0), bits(0.5), true), bits(1.0 / 60.0));
         assert_eq!(cloth_seconds_rule(bits(1.0 / 60.0), bits(9.0), true), bits(1.0 / 60.0));
         assert_eq!(cloth_seconds_rule(bits(1.0 / 60.0), bits(3.3), false), bits(1.0 / 60.0));
+    }
+
+    #[test]
+    fn the_cloth_steps_by_the_frames_own_time_above_60_fps() {
+        // A frame shorter than a 60th steps the cloth by that frame's time, not a whole 60th...
+        let half = float(cloth_seconds_rule(bits(1.0 / 60.0), bits(0.5), true));
+        assert_eq!(half, (1.0f32 / 60.0) * 0.5, "a frame of half a 60th stepped the cloth {} ms", half * 1000.0);
+        // ...so a second of frames at 130 fps, each solved, steps the cloth one second, not 130/60 of one (#2987).
+        let step = 60.0f32 / 130.0;
+        let total: f32 = (0..130).map(|_| float(cloth_seconds_rule(bits(1.0 / 60.0), bits(step), true))).sum();
+        assert!((total - 1.0).abs() < 1e-3, "130 frames at 130 fps stepped the cloth {total} s, not 1 s");
     }
 
     #[test]

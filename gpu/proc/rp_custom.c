@@ -324,7 +324,8 @@ static pthread_mutex_t inv_note_lock = PTHREAD_MUTEX_INITIALIZER;
 #endif
 static uint64_t inv_local_n, inv_asked_n;
 static int inv_why(uint64_t gpu, uint64_t size, uint64_t *guest, int *ever, int *followed) {
-    if (!g_inv || !g_qmarks || !__atomic_load_n(&g_inv->ok, __ATOMIC_ACQUIRE) ||
+    const uint64_t ok = g_inv ? __atomic_load_n(&g_inv->ok, __ATOMIC_ACQUIRE) : 0;
+    if (!g_qmarks || !(ok & RP_INV_OK) ||
         !__atomic_load_n(&g_state->quick_local, __ATOMIC_ACQUIRE))
         return RPI_OFF;
     if (!size || gpu >= TP_FOLLOWED || size > TP_FOLLOWED - gpu || size > (1u << 20)) return RPI_RANGE;
@@ -334,12 +335,21 @@ static int inv_why(uint64_t gpu, uint64_t size, uint64_t *guest, int *ever, int 
     const uint64_t g = rp_g_host->gpu_guest(gpu);
     if (!g) return RPI_NO_GUEST;
     const uint64_t first = g >> 12, last = (g + size - 1) >> 12;
-    /* (the stopped queues as the renderer last stored them: set within the submit that stopped one, so before it returned) */
+    /* (replay_behind as the renderer last stored it: a queue stopped, or with the render thread a job handed over and
+       not done. Both are stored within the call that makes them, so before it returned to the game) */
     const int stopped = __atomic_load_n(&g_inv->blocked, __ATOMIC_ACQUIRE) != 0;
-    if (stopped && tp_any(gpu, size)) return RPI_TEX_STOPPED;
+    const int async = (ok & RP_INV_ASYNC) != 0;
+    const int behind = stopped || (async && __atomic_load_n(&g_inv->q_done, __ATOMIC_ACQUIRE) !=
+                                                __atomic_load_n(&g_inv->q_handed, __ATOMIC_ACQUIRE));
+    /* (a texture's storage: invalidate catches the replay up first when it is behind, settling the stopped work, or on
+       the render thread waiting for what was handed over) */
+    if (behind && tp_any(gpu, size)) return RPI_TEX_STOPPED;
     *guest = g, *ever = qmark_any(g_qmarks, first, last), *followed = qmark_any(g_qmarks + words, first, last);
     if (*ever) {
-        if (stopped) return RPI_WB_STOPPED;
+        /* (a page written back: the submitting thread's replay settles stopped work first; the render thread's forces
+           nothing (the game is a frame ahead by design: it reads what has been written back so far, and the work still
+           queued refreshes the page from guest memory after the CPU's answer, the readback note) */
+        if (stopped && !async) return RPI_WB_STOPPED;
         const uint64_t done = __atomic_load_n(&g_inv->completed, __ATOMIC_ACQUIRE);
         for (uint64_t p = first; p <= last; p++) {
             if (!qmark_any(g_qmarks, p, p)) continue;
@@ -353,7 +363,7 @@ static int inv_why(uint64_t gpu, uint64_t size, uint64_t *guest, int *ever, int 
 void rpw_nvn_invalidate(uint64_t gpu, uint64_t size) {
     static const char *const text[RPI_N] = {
         "off (the renderer did not allow it: rp: line at its start)", "past 512 GB, or over 1 MB", "no guest address",
-        "a texture the GPU wrote", "a texture's storage with a queue stopped", "a page written back with a queue stopped",
+        "a texture the GPU wrote", "a texture's storage with the replay behind", "a page written back with a queue stopped",
         "a page written back the renderer's table does not hold", "a write-back not done yet", "the notes' ring full"};
     static uint32_t told;
     uint64_t guest = 0;
@@ -903,6 +913,10 @@ void rpw_nvn_present(const nvn_tex *t, const int crop[4]) {
         uint32_t mp = 0;
         uint64_t mc = 0;
         if (rp_g_host->mods_state) rp_g_host->mods_state(&mp, &mc);
+        const uint32_t pad = rp_g_host->pad_raw ? rp_g_host->pad_raw() : 0;
+        const float aspect = rp_g_host->aspect_ratio ? rp_g_host->aspect_ratio() : 0.0f;
+        uint32_t aspect_bits;
+        memcpy(&aspect_bits, &aspect, 4);
         static uint64_t seq;   /* (the presenting thread's: one present at a time) */
         __atomic_store_n(&g_state->present_seq, (seq + 1) | 1, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_RELEASE);
@@ -914,6 +928,8 @@ void rpw_nvn_present(const nvn_tex *t, const int crop[4]) {
         __atomic_store_n(&g_state->list_gen[2], list_key(ph, ph ? ph->generation : 0), __ATOMIC_RELAXED);
         __atomic_store_n(&g_state->mods_prompt, (uint64_t)mp, __ATOMIC_RELAXED);
         __atomic_store_n(&g_state->mods_changed, mc, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_state->pad_raw, (uint64_t)pad, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_state->aspect_bits, (uint64_t)aspect_bits, __ATOMIC_RELAXED);
         seq += 2;
         __atomic_store_n(&g_state->present_seq, seq | 2, __ATOMIC_RELEASE);   /* (bit 1: published at least once) */
     }
@@ -2195,6 +2211,35 @@ static int present_mods(uint64_t *prompt, uint64_t *changed) {
         if (__atomic_load_n(&r_state->present_seq, __ATOMIC_RELAXED) == s1) return 1;
     }
     return 0;
+}
+/* pad_raw and aspect_ratio as the game published them before the present (a frame old at most: the menu takes a press
+   as the raw state against its last one, which a frame later is still that press) */
+static int present_pad(uint64_t *pad, uint64_t *aspect) {
+    for (int i = 0; r_state && i < SEQ_TRIES; i++) {
+        const uint64_t s1 = __atomic_load_n(&r_state->present_seq, __ATOMIC_ACQUIRE);
+        if (!(s1 & 2)) return 0;
+        if (s1 & 1) {
+            seq_pause();
+            continue;
+        }
+        *pad = __atomic_load_n(&r_state->pad_raw, __ATOMIC_RELAXED);
+        *aspect = __atomic_load_n(&r_state->aspect_bits, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&r_state->present_seq, __ATOMIC_RELAXED) == s1) return 1;
+    }
+    return 0;
+}
+uint32_t rpw_pad_raw(void) {
+    uint64_t pad = 0, aspect = 0;
+    return present_pad(&pad, &aspect) ? (uint32_t)pad : rpx_pad_raw();
+}
+float rpw_aspect_ratio(void) {
+    uint64_t pad = 0, aspect = 0;
+    if (!present_pad(&pad, &aspect)) return rpx_aspect_ratio();
+    const uint32_t bits = (uint32_t)aspect;
+    float f;
+    memcpy(&f, &bits, 4);
+    return f == f ? f : 0.0f;   /* (a NaN from a hostile game: none) */
 }
 void rpw_slept_ns(int64_t out[2]) {
     if (!present_read(out, NULL, NULL, NULL)) rpx_slept_ns(out);

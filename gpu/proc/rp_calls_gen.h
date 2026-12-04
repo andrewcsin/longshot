@@ -11,7 +11,7 @@ extern "C" {
 #endif
 
 /* both sides put it in the control arena: two builds whose calls differ refuse each other */
-#define RP_CALLS_HASH 0xf8f97bcb8999932full
+#define RP_CALLS_HASH 0x58e4b9d2f0d363cbull
 
 /* the ops the renderer serves: the game's calls (RP_OP_INIT: mkwvk_init with the start information; then the members of MkwVkRenderer, in its order) */
 enum {
@@ -298,8 +298,10 @@ uint32_t rpr_vmap_generation(void);
 uint64_t rpr_reserved_cpus(void);
 int64_t rpr_collect_written_in(const uint64_t (*ranges)[2], int n, uint32_t **pages);
 int rpd_collect_written_in(void *user, rp_rd *in, rp_wr *out, int run);
+uint32_t rpw_pad_raw(void);
 int rpw_binding(int set, int button, int slot);
 void rpw_bind(int set, int button, int slot, int code);
+float rpw_aspect_ratio(void);
 int rpw_take_key_press(int key);
 const char * rpw_mic_name(int index);
 void rpw_slept_ns(int64_t out[2]);

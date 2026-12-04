@@ -132,7 +132,7 @@ WRAPPED = {"screen_size", "scene_rgba16f", "keyboard_counts", "binding", "mic_na
            "capabilities", "renderer_status", "nvn_present", "slept_ns", "main_thread_times", "game_post_passes",
            "game_world_draws", "game_program_hooks",
            # (the renderer's per-present asks: kept, skipped while nothing changed, or published)
-           "take_text", "mic_test", "mods_state", "startup_view", "jitter_sample"}
+           "take_text", "mic_test", "mods_state", "startup_view", "jitter_sample", "pad_raw", "aspect_ratio"}
 
 # ---- the blobs: each struct's pointer fields, in the canonical order (the rest of a struct is copied as it is) ----
 # (str, field) a NUL-ended string; (strarr, field, count) an array of strings; (arr, field, type, count) count elements

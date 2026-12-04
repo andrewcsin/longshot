@@ -4513,11 +4513,11 @@ static bool invalidate_quick_on() {
 /// (the renderer's own process: whether invalidate_quick may be answered from its marks' copies, mkwvk_marks_mirror)
 bool invalidate_quick_local_ok() { return invalidate_quick_on(); }
 /// (the renderer's own process) whether the game may answer a slow invalidate itself (gpu/proc/rp_inval.h): the quick one
-/// allowed, the submitting thread's replay (the render thread's waits and catch-ups differ), and none of invalidate's
-/// readback diagnostics or A/B switches, which it would leave out
+/// allowed, and none of invalidate's readback diagnostics or A/B switches, which it would leave out. Either replay: the
+/// game reads which (RP_INV_ASYNC) and decides as invalidate does for it
 bool invalidate_local_ok() {
     static const bool ok = [] {
-        bool v = invalidate_quick_on() && !async_on();
+        bool v = invalidate_quick_on();
         for (const char* e : {"RX_VK_LOG_READBACK_WAITS", "RX_VK_LOG_RB_WRITERS", "RX_VK_LOG_READBACK_RANGES", "RX_VK_READBACK_OFF_FILE",
                               "RX_VK_READBACK_LATE", "RX_VK_READBACK_EXACT", "RX_VK_READBACK_NO_CATCHUP", "RX_VK_LOG_EARLY_CHECK"})
             if (getenv(e)) v = false;
@@ -8552,6 +8552,7 @@ void replay_thread_main() {
         if (j.kind == JOB_PRESENT && !deferred) q_presents--, q_space.notify_all();
         q_busy = false;
         q_done++;
+        if (rp_inval* s = memory_inv_state()) __atomic_store_n(&s->q_done, q_done, __ATOMIC_SEQ_CST);   // (rp_inval.h)
         q_idle.notify_all();   // (wait_queue_empty: a job done)
     }
 }
@@ -8583,6 +8584,7 @@ void enqueue(Job&& j) {
     if (j.kind == JOB_SUBMIT || j.kind == JOB_PRESENT) j.value = ++q_values;
     if (j.kind == JOB_SUBMIT) gf_note_value(j.value);
     q_handed++;
+    if (rp_inval* s = memory_inv_state()) __atomic_store_n(&s->q_handed, q_handed, __ATOMIC_SEQ_CST);   // (rp_inval.h)
     if ((j.kind == JOB_SUBMIT || j.kind == JOB_PRESENT) && gate_on()) {   // (a fence of it, waited for before its present: gate_need_value)
         gate_values.emplace_back(j.value, q_handed);
         if (gate_values.size() > 64) gate_values.pop_front();
@@ -9265,7 +9267,7 @@ int mkwvk_inval_share(void* region, uint64_t bytes) {
     rp_inval* s = static_cast<rp_inval*>(region);
     const bool ok = invalidate_local_ok();
     memory_inv_share(s);
-    __atomic_store_n(&s->ok, ok ? 1u : 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&s->ok, ok ? (RP_INV_OK | (async_on() ? RP_INV_ASYNC : 0u)) : 0u, __ATOMIC_RELEASE);
     return ok;
 }
 extern "C"

@@ -129,6 +129,30 @@ fn an_older_files_memory_tier_presets_read_as_their_tiers_on_the_ladder() {
     }
 }
 
+/// A file that names a tier and none of the other mods' rows it sets (an older Longshot's memory tier, or one of the
+/// ladder's): each read at its tier's, the file's own row kept as it is.
+#[test]
+fn a_presets_other_mods_rows_are_read_at_its_tier_and_a_saved_one_kept() {
+    let s = schema();
+    for (preset, tier) in [("ultra-16gb", 7), ("minimum-4gb", 2), ("ultra", 7), ("very-high", 6), ("potato", 1)] {
+        let r = read(&format!("[\"system/graphics\"]\nquality_preset = \"{preset}\"\n"), &s).expect("TOML");
+        assert!(r.dropped.is_empty(), "{preset}: {:?}", r.dropped);
+        for (key, v) in engine_rules::mod_lines(tier) {
+            assert_eq!(r.doc.value_text(key), Some(v.to_string().as_str()), "{preset}: {key}");
+            assert!(r.from_preset.iter().any(|k| k == key), "{preset}: {key} is the preset's");
+        }
+    }
+    let ultra = engine_rules::mod_lines(7);
+    assert!(ultra.contains(&("grass_distance", 2)) && ultra.contains(&("lod_distance", 5)), "Ultra's 3x and 200%");
+    // (a row the file saves at another value than the tier's: kept; at the tier's: no line, the same read back)
+    let text = write(&lines("quality_preset=7\ngrass_distance=3\nlod_distance=5\n"), &s, &BTreeMap::new());
+    assert!(text.contains("grass_distance") && !text.contains("lod_distance"), "{text}");
+    let back = read(&text, &s).expect("read");
+    assert_eq!(back.doc.value_text("grass_distance"), Some("3"), "the file's own over the tier's");
+    assert_eq!(back.doc.value_text("lod_distance"), Some("5"));
+    assert_eq!(write(&back.doc, &s, &back.owners), text, "written again: the same bytes");
+}
+
 #[test]
 fn the_runs_settings_are_read_as_the_files_and_the_highest_wins() {
     let s = schema();

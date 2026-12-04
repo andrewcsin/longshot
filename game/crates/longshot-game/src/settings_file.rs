@@ -346,7 +346,9 @@ fn language_code(text: String) -> Option<String> {
 }
 
 /// The lines the Quality preset in `doc` sets, which the file leaves out when they are at them: a tier's rows as any
-/// PC reads them (no upscaler known, no Auto (this PC) choice), so the same lines come back at every start.
+/// PC reads them (no upscaler known, no Auto (this PC) choice), and the other mods' rows it sets (the Shadow
+/// resolution's Auto, Grass distance and the graphics detail rows: [`engine_rules::mod_lines`]), so the same lines come
+/// back at every start.
 #[must_use]
 pub fn preset_fill(doc: &OptionsDoc) -> BTreeMap<String, String> {
     let int = |k: &str| doc.value_text(k).map_or(-1, options_store::atoi);
@@ -354,8 +356,10 @@ pub fn preset_fill(doc: &OptionsDoc) -> BTreeMap<String, String> {
     if !(1..=engine_rules::TIERS).contains(&p) {
         return BTreeMap::new();
     }
+    let mods = engine_rules::mod_lines(p).into_iter().map(|(k, v)| (k, i64::from(v)));
     engine_rules::preset_lines(p, int("dlss").max(0), |_| false, AutoChoice::default())
         .into_iter()
+        .chain(mods)
         .map(|(k, v)| (k.to_owned(), v.to_string()))
         .collect()
 }

@@ -18,9 +18,8 @@
 //!   its death notice read, and the game ended after [`super::GAME_GRACE`] (terminated). The game's end ends the
 //!   renderer (`gone`, then terminated after [`super::RENDERER_GRACE`]).
 //!
-//! The renderer's `ready` says `window=1` once the window module is built into it for Windows; until then
-//! [`Split::start`] refuses after the self-test (the game makes its own window, which the split's game refuses), and
-//! the game runs in-process, the reason logged.
+//! The renderer's `ready` says `window=1` when the window module (gpu/proc/rp_window_win.c) is in it; a role without
+//! one (the tests' copy) is refused after the self-test and the game runs in-process, the reason logged.
 #![allow(unsafe_code)]
 
 use super::{ENV_ARENA, ENV_CHANNEL, ENV_CONTROL, ENV_GUEST, ENV_LIB, RendererEnd, Spec, layout};
@@ -274,8 +273,15 @@ fn pipe() -> std::io::Result<(OwnedHandle, OwnedHandle)> {
 
 /// The folders the renderer writes, which the builder labels low integrity before it starts: the shader cache
 /// (`LONGSHOT_SHADER_CACHE`), the shader store, its logs, the game folder's `cache\`, and the drivers' and NGX's
-/// caches under `%LOCALAPPDATA%` that exist. (`%ProgramData%\NVIDIA Corporation\NGX` needs an administrator to
-/// relabel: not tried; whether NGX in a low-integrity process works without it is for a real PC.)
+/// caches under `%LOCALAPPDATA%` that exist.
+///
+/// NGX's `%ProgramData%` folder is neither relabelled nor served: outside an AppContainer `SHGetKnownFolderPath`
+/// answers a low-integrity process as any other (the refusal `LONGSHOT_SANDBOX_PROGRAMDATA` works around, #3086, is the
+/// container's), and reading up is allowed at low integrity, so NGX finds its models there. Its writes are not ours to
+/// grant: the models there are updated by NVIDIA's own service, NGX's log lines come through gpu/vk/vk_dlss.cpp's
+/// callback (no log files), and its data path (the game folder's `ngx\`) stays unwritable as in the game's box, since
+/// that folder holds the DLSS runtime the renderer loads. Whether NGX's create needs to write anywhere else at low
+/// integrity is for a real NVIDIA PC.
 #[must_use]
 pub fn low_folders(spec: &Spec, local_appdata: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
     let mut v = Vec::new();
@@ -435,7 +441,69 @@ fn under_wine() -> bool {
     }
 }
 
-/// The renderer's job: one process at most, killed when the builder's handle closes, no error box.
+/// A pipe's read end copied into the builder's standard error (`err`) or output, on a thread of its own.
+fn relay(from: OwnedHandle, err: bool) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name(if err { "renderer-stderr" } else { "renderer-stdout" }.into())
+        .spawn(move || {
+            use std::io::{Read, Write};
+            let mut f = std::fs::File::from(from);
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = f.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let _ = if err {
+                    std::io::stderr().write_all(&buf[..n])
+                } else {
+                    let mut o = std::io::stdout();
+                    o.write_all(&buf[..n]).and_then(|()| o.flush())
+                };
+            }
+        })
+        .map(|_| ())
+}
+
+/// The start message's clock_base: QueryPerformanceCounter's now in nanoseconds (the game's and the renderer's clock,
+/// host/hos_time's on Windows), as Linux's is CLOCK_MONOTONIC's.
+fn clock_ns() -> u64 {
+    let (mut c, mut f) = (0i64, 0i64);
+    // SAFETY: two integers for the system to fill.
+    unsafe {
+        windows_sys::Win32::System::Performance::QueryPerformanceCounter(&mut c);
+        windows_sys::Win32::System::Performance::QueryPerformanceFrequency(&mut f);
+    }
+    if f <= 0 { 0 } else { (c as u128 * 1_000_000_000 / f as u128) as u64 }
+}
+
+/// The CPUs the builder may run on (its process's affinity), which its children inherit.
+fn allowed_cpus() -> Vec<usize> {
+    let (mut mine, mut sys) = (0usize, 0usize);
+    // SAFETY: two masks for the system to fill.
+    if unsafe {
+        windows_sys::Win32::System::Threading::GetProcessAffinityMask(GetCurrentProcess(), &mut mine, &mut sys)
+    } == 0
+    {
+        return Vec::new();
+    }
+    (0..usize::BITS as usize).filter(|&c| mine >> c & 1 == 1).collect()
+}
+
+/// The renderer job's memory limit: the PC's physical memory. Not a budget (the drivers' own commit for a big game is
+/// several GB and differs by vendor): a renderer taken over or leaking is stopped before it takes the whole PC's commit.
+/// None when Windows can't say.
+#[must_use]
+pub fn job_memory_limit() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: plain data, its size set as the call requires.
+    let mut m =
+        MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..unsafe { std::mem::zeroed() } };
+    // SAFETY: as above.
+    (unsafe { GlobalMemoryStatusEx(&mut m) } != 0 && m.ullTotalPhys >= 1 << 30).then_some(m.ullTotalPhys)
+}
+
+/// The renderer's job: one process at most, killed when the builder's handle closes, no error box, its committed
+/// memory at most [`job_memory_limit`].
 fn renderer_job() -> std::io::Result<OwnedHandle> {
     // SAFETY: a new unnamed job, owned at once.
     let job = owned(unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) })?;
@@ -445,6 +513,11 @@ fn renderer_job() -> std::io::Result<OwnedHandle> {
         | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
         | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
     info.BasicLimitInformation.ActiveProcessLimit = 1;
+    if let Some(limit) = job_memory_limit() {
+        info.BasicLimitInformation.LimitFlags |=
+            windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        info.ProcessMemoryLimit = limit as usize;
+    }
     // SAFETY: the job above; the structure lives across the call.
     if unsafe {
         SetInformationJobObject(
@@ -498,6 +571,7 @@ fn start_renderer(
     exe: &std::path::Path,
     cwd: &std::path::Path,
     env: &[u16],
+    std_out: RawHandle,
     std_err: RawHandle,
     pass: &[RawHandle],
     token: &OwnedHandle,
@@ -508,6 +582,7 @@ fn start_renderer(
     line.push(' ');
     line.push_str(super::ROLE_ARG);
     let mut pass: Vec<RawHandle> = pass.to_vec();
+    pass.push(std_out);
     pass.push(std_err);
     for &h in &pass {
         set_inherit(h, true);
@@ -548,7 +623,7 @@ fn start_renderer(
     si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
     si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     si.StartupInfo.hStdInput = std::ptr::null_mut();
-    si.StartupInfo.hStdOutput = std_err as HANDLE;
+    si.StartupInfo.hStdOutput = std_out as HANDLE;
     si.StartupInfo.hStdError = std_err as HANDLE;
     si.lpAttributeList = list;
     let program = wide(exe.as_os_str());
@@ -663,6 +738,8 @@ impl Split {
         let (their_rd, our_wr) = pipe().map_err(|e| format!("no control channel ({e})"))?;
         let (our_rd, their_wr) = pipe().map_err(|e| format!("no control channel ({e})"))?;
         let (err_rd, err_wr) = pipe().map_err(|e| format!("no pipe for the renderer's errors ({e})"))?;
+        // (its standard output: the launcher's startup stream, game_ready when the window is shown, host/launcher_startup.h)
+        let (out_rd, out_wr) = pipe().map_err(|e| format!("no pipe for the renderer's output ({e})"))?;
         let block = crate::crash_block::Block::new()
             .map_err(|e| tracing::info!("render: no crash block for the renderer ({e}): a crash is not recorded"))
             .ok()
@@ -733,24 +810,21 @@ impl Split {
                 &own_token
             }
         };
-        let s = start_renderer(&exe, &spec.game_dir, &env, err_wr.as_raw_handle(), &pass, token_ref)
-            .map_err(|e| format!("the renderer process did not start ({e})"))?;
-        drop((their_rd, their_wr, arena_ro, err_wr));
-        // (its standard error into the builder's: `render:` lines, which the game's log tees)
-        std::thread::Builder::new()
-            .name("renderer-stderr".into())
-            .spawn(move || {
-                use std::io::{Read, Write};
-                let mut f = std::fs::File::from(err_rd);
-                let mut buf = [0u8; 4096];
-                while let Ok(n) = f.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                    let _ = std::io::stderr().write_all(&buf[..n]);
-                }
-            })
-            .map_err(|e| format!("no thread for the renderer's errors ({e})"))?;
+        let s = start_renderer(
+            &exe,
+            &spec.game_dir,
+            &env,
+            out_wr.as_raw_handle(),
+            err_wr.as_raw_handle(),
+            &pass,
+            token_ref,
+        )
+        .map_err(|e| format!("the renderer process did not start ({e})"))?;
+        drop((their_rd, their_wr, arena_ro, err_wr, out_wr));
+        // (its standard error into the builder's: `render:` lines, which the game's log tees; its output into the
+        // builder's, where the launcher reads the startup stream)
+        relay(err_rd, true).map_err(|e| format!("no thread for the renderer's errors ({e})"))?;
+        relay(out_rd, false).map_err(|e| format!("no thread for the renderer's output ({e})"))?;
         if let Some(b) = &block {
             b.uninherit();
             if let Ok(p) = s.process.try_clone() {
@@ -887,11 +961,13 @@ impl Split {
         }
         let lang = std::env::var("LANG").unwrap_or_default();
         let start = format!(
-            "start\ngame_dir={}\ncache_dir={}\nlog_dir={}\nversion={}\nclock_base=0\ncpus=\nlanguage={}\n",
+            "start\ngame_dir={}\ncache_dir={}\nlog_dir={}\nversion={}\nclock_base={}\ncpus={}\nlanguage={}\n",
             one_line(&spec.game_dir.to_string_lossy()),
             one_line(&spec.cache_dir.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default()),
             one_line(&spec.log_dir.to_string_lossy()),
             env!("CARGO_PKG_VERSION"),
+            clock_ns(),
+            super::cpu_ranges(&allowed_cpus()),
             one_line(&lang),
         );
         if !send(self.to_renderer.as_raw_handle() as HANDLE, &start) {
@@ -911,10 +987,13 @@ impl Split {
                     self.pid,
                     self.device
                 );
+                // (LONGSHOT_RP_HEADLESS_OK, the builder's own environment: the tests' role without a window, accepted)
                 if value(&ready, "window") != Some("1") && std::env::var_os("LONGSHOT_RP_HEADLESS_OK").is_none() {
-                    return Err("the renderer's window is not built for Windows yet (the game keeps its own window, \
-                                which a split game refuses)"
-                        .into());
+                    return Err(
+                        "the renderer process has no window module (the game would keep its own window, which \
+                                a split game refuses)"
+                            .into(),
+                    );
                 }
                 Ok(())
             }

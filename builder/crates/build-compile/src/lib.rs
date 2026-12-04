@@ -1465,7 +1465,7 @@ fn link_renderer(
     Ok(Ok(Some(vdll)))
 }
 
-/// (longshot) The renderer's process's library, beside the renderer (Linux; Windows is phase 6): `gpu/proc/rp_main.c`
+/// (longshot) The renderer's process's library, beside the renderer (Linux; Windows: [`RENDER_PROCESS_LIB_WINDOWS`]): `gpu/proc/rp_main.c`
 /// (the role's entry, its seccomp filter, the import self-test) with the crash record's half
 /// (`host/hos_crash_record.c`, `host/hos_report_run.c`) and the stub that serves the game's calls (`gpu/proc/rp_stub.c`:
 /// the transport, the marshalling generated from `gpu/vk/rp_calls.def`, `rp_render_serve`), built and linked in one
@@ -1473,6 +1473,20 @@ fn link_renderer(
 /// (build_core::render_proc loads it when `LONGSHOT_RENDER_PROCESS` asks). Its exports are held to
 /// `longshot_render_main` alone, and no import of it may be unresolved (a symbol no library names).
 pub const RENDER_PROCESS_LIB: &str = "longshot_render.so";
+/// The same on Windows (the render-process plan's phase 6): `rp_main.c` and the stub as on Linux, the crash record's
+/// half, and the window module `rp_window_win.c`, which includes `host/display.c` whole (with `host/fullscreen_monitor.c`
+/// and `host/text_queue.c`); no copy of the POSIX Win32 calls. Its exports held to `longshot_render_main` alone.
+pub const RENDER_PROCESS_LIB_WINDOWS: &str = "longshot_render.dll";
+/// Its sources on Windows, one command.
+pub const RENDER_PROCESS_SOURCES_WINDOWS: [&str; 7] = [
+    "gpu/proc/rp_main.c",
+    "gpu/proc/rp_stub.c",
+    "host/hos_crash_record.c",
+    "host/hos_report_run.c",
+    "gpu/proc/rp_window_win.c",
+    "host/fullscreen_monitor.c",
+    "host/text_queue.c",
+];
 /// Its sources, one command (`rp_stub.c` includes the transport's and the marshalling's C whole). The window's module
 /// with them (the render-process plan's phase 4): `rp_window.c` includes `host/posix/display_sdl.c` whole, beside SDL's
 /// calls, the monitors, the text queue and its own copy of the Win32 calls on POSIX.
@@ -1514,7 +1528,7 @@ fn link_render_process(
 ) -> Result<std::result::Result<Option<PathBuf>, Failure>> {
     let Some([vkh, _, _]) = p.vk_headers.as_ref() else { return Ok(Ok(None)) };
     if tc.windows {
-        return Ok(Ok(None));
+        return link_render_process_windows(r, tc, l, vkh, cc_id);
     }
     let dst = l.out.join(RENDER_PROCESS_LIB);
     let mut cmd = vec![tc.cc.display().to_string()];
@@ -1569,6 +1583,86 @@ fn link_render_process(
         r.log(format!("linked {}: {kb} KB ({:.1}s)", dst.display(), compile::since(t)));
     }
     Ok(Ok(Some(dst)))
+}
+
+/// [`link_render_process`] on Windows: `longshot_render.dll`, its exports checked ([`render_process_exports`]).
+fn link_render_process_windows(
+    r: &Reporter,
+    tc: &toolchain::Toolchain,
+    l: &Layout,
+    vkh: &Path,
+    cc_id: &str,
+) -> Result<std::result::Result<Option<PathBuf>, Failure>> {
+    let dst = l.out.join(RENDER_PROCESS_LIB_WINDOWS);
+    let mut cmd = vec![tc.cc.display().to_string()];
+    cmd.extend(tc.native_target.iter().cloned());
+    cmd.extend(tc.cpu.iter().cloned());
+    cmd.extend(tc.native_link.iter().cloned());
+    cmd.extend(["-std=gnu11", "-O2", "-g0", "-DNDEBUG", "-shared", "-fuse-ld=lld"].map(String::from));
+    cmd.push(format!("-I{}", vkh.join("include").display()));
+    cmd.extend(
+        ["-DLONGSHOT_RENDER_PROCESS", "-DA64_RUNTIME", "-ffunction-sections", "-fdata-sections", "-Wno-everything"]
+            .map(String::from),
+    );
+    cmd.push("-mcx16".into());
+    for inc in [l.root.join("gpu/proc"), l.root.join("host"), l.rt.clone()] {
+        cmd.push(format!("-I{}", inc.display()));
+    }
+    cmd.extend(["-o".into(), dst.display().to_string()]);
+    for src in RENDER_PROCESS_SOURCES_WINDOWS {
+        cmd.push(l.root.join(src).display().to_string());
+    }
+    cmd.push(tc.link_opt("/Brepro"));
+    cmd.extend(["-luser32", "-lgdi32", "-ladvapi32"].map(String::from));
+    let _ = std::fs::remove_file(format!("{}.linkkey", dst.display()));
+    let t = Instant::now();
+    let res = link::run(&cmd, &dst, cc_id, &|t: &str| r.log(t))?;
+    let fail = |text: String| {
+        r.trace(|| {
+            tracing::error!(
+                code = "link_failed",
+                output = RENDER_PROCESS_LIB_WINDOWS,
+                "{RENDER_PROCESS_LIB_WINDOWS} link FAILED"
+            )
+        });
+        r.log(text.as_str());
+        let _ = std::fs::remove_file(format!("{}.linkkey", dst.display()));
+        Ok(Err(Failure { stopped: Stopped::RendererLink, units: Vec::new(), text, objects: Vec::new() }))
+    };
+    if !res.ok {
+        return fail(compile::short(&res.said, 3000));
+    }
+    let data = std::fs::read(&dst).at(&dst)?;
+    if let Some(why) = render_process_exports(&data) {
+        return fail(format!("{RENDER_PROCESS_LIB_WINDOWS}: {why}"));
+    }
+    if !res.skipped {
+        let kb = std::fs::metadata(&dst).map_or(0, |m| m.len() >> 10);
+        r.log(format!("linked {}: {kb} KB ({:.1}s)", dst.display(), compile::since(t)));
+    }
+    Ok(Ok(Some(dst)))
+}
+
+/// What is wrong with `longshot_render.dll`'s exports: any but `longshot_render_main`. None: right.
+pub fn render_process_exports(data: &[u8]) -> Option<String> {
+    let Some(exports) = link::pe_exports(data) else { return Some("not a PE32+ image".into()) };
+    (exports != ["longshot_render_main"]).then(|| format!("exports {exports:?}, not longshot_render_main alone"))
+}
+
+#[cfg(test)]
+mod render_process_exports_tests {
+    /// A DLL's exports read from its own bytes: `RP_TEST_DLL` names one (longshot_render.dll built by llvm-mingw), else
+    /// only the refusals are checked.
+    #[test]
+    fn the_dll_s_exports() {
+        assert!(super::render_process_exports(b"\x7fELF....").is_some());
+        assert!(super::render_process_exports(b"MZ").is_some());
+        if let Some(p) = std::env::var_os("RP_TEST_DLL") {
+            let data = std::fs::read(p).unwrap();
+            assert_eq!(super::link::pe_exports(&data).unwrap(), ["longshot_render_main"]);
+            assert_eq!(super::render_process_exports(&data), None);
+        }
+    }
 }
 
 /// What is wrong with the renderer process's library's dynamic symbols: an export but `longshot_render_main`, or an

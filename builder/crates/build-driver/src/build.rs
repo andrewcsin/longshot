@@ -295,10 +295,15 @@ fn finished_files(
         files.push((vk.clone(), game_dir.join(vk.file_name().unwrap_or_default())));
     }
     // (SDL2.dll is sdl2-compat: it loads SDL3.dll from beside the exe, else no controller works. DLSS 5's forwarder
-    // beside the renderer, which loads it from its own folder: a Windows build with NVIDIA's NGX SDK makes it. Linux:
+    // beside the renderer, which loads it from its own folder: a Windows build with NVIDIA's NGX SDK makes it. Both:
     // the renderer's process's library, which the builder loads from beside the game: build_core::render_proc)
     let beside: &[&str] = if windows {
-        &["SDL2.dll", "SDL3.dll", build_compile::NR_FORWARDER]
+        &[
+            "SDL2.dll",
+            "SDL3.dll",
+            build_compile::NR_FORWARDER,
+            build_compile::RENDER_PROCESS_LIB_WINDOWS,
+        ]
     } else {
         &["libSDL2-2.0.so.0", build_compile::RENDER_PROCESS_LIB]
     };

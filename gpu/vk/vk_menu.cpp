@@ -55,9 +55,6 @@
 #include "vk_bug_report.h"   // (the Gameplay tab's Bug report: what it writes, and how)
 #include "../../host/hos_wide_size.h"   // (the widescreen picture's size, as host/hos_main.c works it out)
 #include "../../host/fullscreen_style.h"   // (the Fullscreen row: how the framed fullscreen window is told from a window)
-#include "../../host/audio_output_devices.h"
-#include "monitor_choice.h"
-#include "settings/controller.h"   // (the host's report of what plays the controller, which Test vibration shows: #1633)
 #include "vk_fsr3.h"      // (the Upscaler row: whether AMD FSR 3.1 runs on this GPU)
 #include "vk_fsr3fi.h"    // (the Frame generation row: whether FSR 3.1 makes the frame)
 #include "vk_fsr4.h"
@@ -70,8 +67,6 @@
 #include "vk_antilag.h"
 #include "upscaler_rows.h"
 #include "menu_module.h"   // (#1633: the model, the rows modules describe and the order of every row)
-#include "settings/audio.h"   // (the Audio module's, still used here: the options file's lines, set_row, the test's meter)
-#include "settings/display.h"   // (the display module's, still used here: the options file's lines, the screen followed)
 #include "settings/preset.h"   // (the Quality preset module's, still used here: Auto at the start, its tuning, set_row)
 #include "settings/output.h"   // (the output module's, still used here: the options file, the bug report, the pipeline share)
 #include "settings/upscaler.h"   // (the upscaler module's, still used here: the pipeline share's line, the bug report)
@@ -79,7 +74,6 @@
 #include "settings/fog.h"
 #include "settings/pipeline_list.h"   // (Save my pipeline list's, still used here: its worker finished, its line measured)
 #include "settings/dlss5.h"   // (the DLSS 5 module's: the renderer told what its rows hold, at the start)
-#include "settings/nfc.h"   // (the NFC module's, still used here: its tags listed when the menu opens, a scan followed)
 #include "settings/framegen.h"   // (the frame generation module's, still used here: the pipeline share's line, set_row, row_fixed)
 #include "reshade/fx_runtime.h"   // (reshade::set_split: HOS_OPT_RESHADE_SPLIT)
 #include "auto_settings.h"
@@ -319,11 +313,6 @@ namespace {   // (#1633: the anonymous namespace again, after what the modules a
 // ---- (longshot) the mods in play: what the menu keeps of them now that the Mods tab is the mods-tab system mod's
 // (game/mods/mods-tab): each mod's keys (game.h game_mod_keys: a debug page's key opens it, a mod's keys close its focused
 // window) and the permission prompt, which opens the menu for the hosted tree to show (game_mod_prompt) ----
-/// The page the menu system mod shows, as the game told it (LS_ACTION_PAGE: the page of the rows it read last; it reads a
-/// page's rows as it shows it, and only then): menu_on_tab's. (It was the rows' reads themselves, timed, until MKWVK 77
-/// took the rows off the API: never told since, so the microphone test stopped at once)
-std::mutex page_read_mu;
-std::string page_read;
 /// The mods' keys as the game side lists them (game_mod_keys): a line a mod with a page, its UI id, its debug page's key's
 /// virtual-key code ("" none: the game names keys, key_names, and sends the renderer codes), then its keybind settings'
 /// keys' codes, tab-separated
@@ -509,94 +498,10 @@ std::string startup_text(const ProgressText& t) {
 
 } // namespace
 
-// (#1633) What modules ask the renderer (menu_module.h): the HDR row's hint, why HDR on stays SDR, which the device
-// knows; the Motion controls row's text, which asks the host about the controller; the display rows' (settings/display.cpp)
-// V-Sync switch for the run, whether the window needs scaling and a filter's name; whether the game presents Native HDR
-// (settings/crt.cpp); Test vibration's press, the host's rumble_test (as a strength change gives)
+// (#1633) What modules ask the renderer (menu_module.h)
 const char* menu_dlss_why_text(int why) { return dlss_why_text(why); }
 void menu_redraw() { menu_refresh = true; }
 const char* menu_version() { return LONGSHOT_VERSION; }
-/// (as the restart question's Restart now: the window closes, then the builder starts the game again, host/hos_close.c)
-void menu_restart_game() {
-    logf("menu: restart");
-    open_now = false;
-    PostMessageA(app_window(), WM_APP + 9, 0, 0);   // (no window, HOS_HEADLESS: the main thread's wait takes it, host/posix/display_sdl.c)
-}
-void menu_quit_game() {
-    if (const HWND window = app_window()) PostMessageA(window, WM_CLOSE, 0, 0);
-}
-bool menu_on_tab(const char* tab) {
-    // (the menu system mod's page on screen, as the game told it: LS_ACTION_PAGE)
-    if (!open_now.load() || page != 0) return false;
-    std::lock_guard lk(page_read_mu);
-    return page_read == tab;
-}
-void menu_rumble_test() {
-    if (host && host->rumble_test) host->rumble_test();
-}
-// (longshot, issue 1113) the input recordings' rows (settings/input_recording.cpp): the host's input_record, input_play and
-// input_status (host/input_movie.c)
-static const char* input_refused;
-static bool input_status_stale = true;   // (a start or a stop: asked again at once)
-MenuInputStatus menu_input_status() {
-    // (asked by many rows' cells and shown hooks each frame: the host's answer kept for 50 ms, its lock taken once)
-    static MenuInputStatus kept;
-    static std::chrono::steady_clock::time_point at;
-    const auto now = std::chrono::steady_clock::now();
-    if (!input_status_stale && now - at < std::chrono::milliseconds(50)) return kept;
-    input_status_stale = false, at = now;
-    MenuInputStatus s;
-    static char why[128];
-    if (host && host->input_status) {
-        MkwVkInputStatus h{};
-        host->input_status(&h);
-        s.mode = h.mode, s.started = h.started, s.held = h.held, s.diverged = h.diverged;
-        s.frame = h.frame, s.end = h.end, s.syncs = h.syncs, s.largest = h.largest;
-        snprintf(s.path, sizeof s.path, "%s", h.path);
-        snprintf(why, sizeof why, "%s", h.why);
-    }
-    s.refused = input_refused ? input_refused : why[0] ? why : nullptr;   // (or why the host gave the last one up)
-    kept = s;
-    return s;
-}
-void menu_input_record(int start) {
-    if (!host || !host->input_record) return;
-    input_refused = nullptr, input_status_stale = true;
-    if (!host->input_record(start) && start) input_refused = "A recording or a playback is running: stop it first.";
-}
-/// The recordings folder's files, newest first, asked of the host at most once a second (the page draws every frame)
-const char* menu_input_recording(int index) {
-    static std::vector<std::string> files;
-    static std::chrono::steady_clock::time_point at;
-    static bool have;
-    const auto now = std::chrono::steady_clock::now();
-    if (!have || now - at > std::chrono::seconds(1)) {
-        files.clear();
-        char path[1024];
-        for (int i = 0; i < 32 && host && host->input_recording && host->input_recording(i, path, sizeof path); i++)
-            files.emplace_back(path);
-        have = true, at = now;
-    }
-    return index >= 0 && index < (int)files.size() ? files[index].c_str() : nullptr;
-}
-static void input_play(int start, int index) {
-    if (!host || !host->input_play) return;
-    static const int syncs[] = {0, 1, 60, 300};   // (Drift correction: Off, every update, every second, every 5 s)
-    const char* path = index >= 0 ? menu_input_recording(index) : nullptr;
-    if (start && index >= 0 && !path) return;
-    const int r = host->input_play(start, syncs[std::clamp(settings_now().drift_correction, 0, 3)], path);
-    input_status_stale = true;
-    if (start && r == 1 && open_now.load()) {   // (the game in view while it plays: the menu closes)
-        open_now = false;
-        menu_refresh = true;
-    }
-    input_refused = !start || r == 1 ? nullptr
-                    : r == -1      ? "That recording could not be played (made from the game's start, or not a recording)."
-                    : r == -2      ? "That recording starts on a map no teleport goes to: go there first."
-                                   : "A recording or a playback is running: stop it first.";
-}
-void menu_input_play(int start) { input_play(start, -1); }
-void menu_input_play_file(int index) { input_play(1, index); }
 
 void startup_fade_to(float f) { startup_fade.store(f, std::memory_order_relaxed); }
 
@@ -717,24 +622,10 @@ void menu_init() {
     static bool done;
     if (done) return;
     done = true;
-    // (the devices by their ids, as the game keeps them: the rows' places follow them (refresh_outputs, refresh_mics,
-    // refresh_monitors), the GPU device's card the start's (menu_set_gpu_count))
+    // (the GPU device's card the start's, by its id as the game keeps it: menu_set_gpu_count)
     {
-        const LsSettings& now = settings_now();
-        mic_want = mic_key(now.microphone_id);
-        output_want = output_id_key(now.output_device_id);
-        monitor_want = monitor_choice::id_key(now.fullscreen_monitor_id);
         const char* card = settings_start().gpu_device_id;
         gpu_saved_card.assign(card, strcspn(card, " \t\r\n"));
-        refresh_outputs();
-        if (can_outputs()) host->audio_output_select(output_want.c_str());
-        refresh_monitors();
-        if (can_monitors()) host->monitor_select(monitor_want.c_str());
-        if (!mic_want.empty()) refresh_mics();
-        else {
-            if (opts.mic >= 2) opts.mic = 1;
-            mic_tell_host();
-        }
     }
     // (#2434: the game's settings, its snapshot's, every option's value: the start pass over the appliers. The first
     // start's defaults below go on them)
@@ -896,7 +787,6 @@ int menu_upscaler_family() {
     return ur::family(upscaler());
 }
 // (longshot) what plays the controller used last, as the host wrote it back (menu_option_set)
-int menu_vibration_status_option() { return vibration_status_cache.load(std::memory_order_relaxed); }
 
 void menu_note_present_sizes(uint32_t picture_w, uint32_t picture_h, uint32_t window_w, uint32_t window_h) {
     const auto c = [](uint32_t v) { return (uint64_t)std::min(v, 0xffffu); };
@@ -1176,10 +1066,6 @@ static void menu_output_rebuilt(uint32_t width, uint32_t height) {
 }
 
 void menu_option_set(int id, int value) {
-    if (id == HOS_OPT_VIBRATION_STATUS) {   // (longshot: what plays the controller used last, host/pad_sdl.c)
-        vibration_status_cache.store(value, std::memory_order_relaxed);
-        return;
-    }
     if (id == HOS_OPT_RESHADE_SPLIT) {   // (a mod's before/after line over the ReShade preset: gfx.setReShadeSplit)
         reshade::set_split(value < 0 || value > 10000 ? -1.0f : float(value) / 10000.0f);
         return;
@@ -1305,11 +1191,6 @@ int menu_renderer_action(const LsRendererAction* a) {
     case LS_ACTION_SAVE_CACHE:
         pipeline_cache_save(true);
         return 1;
-    case LS_ACTION_PAGE: {
-        std::lock_guard lk(page_read_mu);
-        page_read = key;
-        return 1;
-    }
     case LS_ACTION_OPEN:
         open_wanted.store(true, std::memory_order_release);
         return 1;
@@ -1342,6 +1223,17 @@ int menu_renderer_effects(const char* mod_id, LsEffectStatus* out, int cap) {
 
 
 
+/// The ID of the monitor the window is on (the host's list, HOS_MONITOR_CURRENT), "" not known
+static std::string window_monitor_id() {
+    const int count = host && host->monitor_count && host->monitor_info ? std::min(64, std::max(0, host->monitor_count())) : 0;
+    for (int i = 0; i < count; i++) {
+        MkwVkMonitor monitor{};
+        if (!host->monitor_info(i, &monitor) || !(monitor.flags & 1)) continue;
+        monitor.id[sizeof monitor.id - 1] = 0;
+        return monitor.id;
+    }
+    return {};
+}
 /// (longshot) The screen the window is on, followed while the game runs (every 30 presents): moved to another monitor, or its
 /// desktop size changed, the sizes it has that are not offered yet (its modes, its own size, the common sizes of their shapes)
 /// join the Output resolution's choices after the player's own, so the numbers chosen keep their sizes; the Aspect ratio row
@@ -1352,10 +1244,8 @@ void outputs_follow_screen() {
     static std::string followed_monitor;
     if (++every % 30) return;
     const std::string previous_monitor = followed_monitor;
-    const int previous_pick = monitor_pick;
-    refresh_monitors();
-    const std::string current_monitor = monitor_choice::current_id(fullscreen_monitors);
-    if (previous_pick != monitor_pick || previous_monitor != current_monitor) menu_refresh = true;
+    const std::string current_monitor = window_monitor_id();
+    if (previous_monitor != current_monitor) menu_refresh = true;
     if (getenv("HOS_DISPLAY_MODES")) return;
     uint32_t sw = 0, sh = 0;
     if (!screen_size(&sw, &sh) || (sw == outputs_screen.w && sh == outputs_screen.h && previous_monitor == current_monitor)) return;
@@ -1409,10 +1299,6 @@ void menu_tick() {
     DWORD pid = 0;
     if (fg) GetWindowThreadProcessId(fg, &pid);
     const bool mine = pid == GetCurrentProcessId();
-    // (the microphone test stops without the focus; RX_VK_MENU_SCRIPT's runs never have it (headless, or an unfocused
-    // window), so there it counts as focused: its scripted Enter on Test microphone starts the test as a player's does)
-    static const bool menu_scripted = getenv("RX_VK_MENU_SCRIPT") != nullptr;
-    struct MicTick { bool focused; ~MicTick() { mic_test_tick(focused); } } mic_tick{mine || menu_scripted};
     bool press[K_N] = {};
     bool keyboard_enabled[K_N] = {};
     for (int i = 0; i < K_N; i++) {
@@ -1602,10 +1488,6 @@ void menu_tick() {
         page = 0;
         // (whether the Upscaler row can offer DLSS, FSR and XeSS here, and Frame generation by DLSS FG: asked once)
         if (open_now.load()) dlss_probe(), dlss_fg_probe(), fsr4_probe(), xess_probe();
-        if (open_now.load()) refresh_mics();   // (the microphones as they are now)
-        if (open_now.load()) refresh_outputs();
-        if (open_now.load()) refresh_monitors();
-        if (open_now.load()) refresh_nfc();    // (and the NFC tags of the player's folder)
     }
     if (open_now.load()) {
         // (the body drawn by the mods' UI: its keys are the page's; the restart question is its "@ask", whose
@@ -1646,14 +1528,6 @@ void menu_tick() {
     stats_tick();   // (#2434: the frame statistics a mod reads, longshot/stats; the FPS counter is the fps-counter mod's)
 }
 
-/// (longshot) Once a present: the Vibration strength row changed with the menu open, and the new strength is felt at once,
-/// a short buzz, which also shows that the controller vibrates. Whatever changed it: the keys, the mouse
-void menu_rumble_tick() {
-    static int was = -1;
-    const int strength = settings_now().rumble_strength;
-    if (was >= 0 && strength != was && menu_is_open() && host && host->rumble_test) host->rumble_test();
-    was = strength;
-}
 /// (longshot) The painter's overlays of one frame, the window's (menu_record) and a headless shot's (menu_record_image)
 /// alike: the mods' UI (its HUDs, windows and world labels; the start-up screen and the FPS counter are its screens and
 /// a system mod's) over the game, then the Insert menu, its body the mods' UI's hosted page (draw_menu)
@@ -1691,10 +1565,8 @@ void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uin
 
 bool intel_compiler_row();
 int menu_pipeline_list_state();
-void menu_caps_reshade(LsCapabilities* out);    // (settings/reshade.cpp, settings/audio.cpp, settings/upscaler.cpp: #2434)
-void menu_caps_audio(LsCapabilities* out);
+void menu_caps_reshade(LsCapabilities* out);    // (settings/reshade.cpp, settings/output.cpp, settings/upscaler.cpp: #2434)
 void menu_caps_output(LsCapabilities* out);   // (settings/output.cpp: the Aspect ratio's values)
-void menu_caps_nfc(LsCapabilities* out);      // (settings/nfc.cpp: the NFC folder's tags)
 void menu_caps_upscaler(LsCapabilities* out);   // (settings/upscaler.cpp: why DLSS, FSR and XeSS are not offered)
 // ---- (longshot, #2434) the game's settings as a typed snapshot, and what the renderer alone knows ----
 // (vk_api.h version 71: settings_apply, capabilities, renderer_status; game/settings_abi.h, game/settings_caps.h). The game
@@ -1863,13 +1735,8 @@ int menu_capabilities(LsCapabilities* out) {
         z.h = z.picture_h = (uint16_t)std::min<uint32_t>(custom_output.h, UINT16_MAX);
         z.custom = 1;
     }
-    // (each list's ids beside its names: the game keeps the chosen device's id, and its name for while it is unplugged)
-    // (an id too long for its field is not listed, never cut into another id the host could not find again)
-    for (size_t i = 0; i < fullscreen_monitors.size() && out->n_monitors < LS_CAPS_NAMES; i++) {
-        if (fullscreen_monitors[i].id.size() >= LS_CAPS_ID_BYTES) continue;
-        put_name(out->monitor_ids[out->n_monitors], LS_CAPS_ID_BYTES, fullscreen_monitors[i].id);
-        put_name(out->monitors[out->n_monitors++], LS_CAPS_NAME_BYTES, fullscreen_monitors[i].name);
-    }
+    // (each list's ids beside its names: the game keeps the chosen device's id, and its name for while it is unplugged;
+    // the audio, monitor and NFC lists are the game's own, api services/devices.rs)
     for (size_t i = 0; i < gpu_device_names.size() && out->n_gpus < LS_CAPS_NAMES; i++) {
         put_name(out->gpu_ids[out->n_gpus], LS_CAPS_ID_BYTES, gpu_choice::card_id(gpu_device_cards, (int)i));
         put_name(out->gpus[out->n_gpus++], LS_CAPS_NAME_BYTES, gpu_device_names[i]);
@@ -1889,8 +1756,7 @@ int menu_capabilities(LsCapabilities* out) {
     out->dlss_fg_most = (uint8_t)std::clamp(dlss_fg_most(), 0, 255);
     out->framegen_by_fixed = framegen_by_fixed() ? 1 : 0;
     menu_caps_reshade(out);
-    menu_caps_audio(out);
-    menu_caps_output(out), menu_caps_nfc(out);
+    menu_caps_output(out);
     out->n_menu_langs = 0, out->n_game_langs = 0;   // (the languages by their own names: the Menu language's after Auto)
     for (int i = 0; i < i18n::lang_count() && out->n_menu_langs < LS_CAPS_LANGS; i++)
         caps_name(out->menu_langs[out->n_menu_langs++], LS_CAPS_NAME_BYTES, i18n::lang_name(i));
@@ -1910,13 +1776,13 @@ int menu_capabilities(LsCapabilities* out) {
     const auto mix = [&](const void* p, size_t n) {
         for (size_t i = 0; i < n; i++) lists = (lists ^ ((const unsigned char*)p)[i]) * 1099511628211ull;
     };
-    mix(out->reshade_files, sizeof out->reshade_files), mix(out->outputs, sizeof out->outputs), mix(out->mics, sizeof out->mics);
+    mix(out->reshade_files, sizeof out->reshade_files);
     mix(out->upscaler_why, sizeof out->upscaler_why), mix(out->locked, sizeof out->locked);
     mix(out->aspects, sizeof out->aspects), mix(&out->aspect_monitors, sizeof out->aspect_monitors);
-    mix(out->nfc_tags, sizeof out->nfc_tags), mix(&out->n_menu_langs, sizeof out->n_menu_langs);
+    mix(&out->n_menu_langs, sizeof out->n_menu_langs);
     mix(&out->refresh_mhz, sizeof out->refresh_mhz);
     mix(&out->has, sizeof out->has);   // (hashed: shifted into the high bits, a 25th capability fell off the end)
-    out->generation = ((uint64_t)out->n_sizes << 32 ^ (uint64_t)out->n_monitors << 16 ^ out->n_gpus) ^ lists;
+    out->generation = ((uint64_t)out->n_sizes << 32 ^ out->n_gpus) ^ lists;
 
     return 1;
 }
@@ -1933,17 +1799,13 @@ int menu_renderer_status(LsRendererStatus* out) {
     out->memory_tier = (uint8_t)std::clamp(menu_memory_tier(), 0, 5);
     out->render_thread = (uint8_t)((menu_render_thread() ? 1 : 0) | (menu_recorder_thread() ? 2 : 0));
     // (hdr_native, the rest: vk_replay.cpp renderer_status)
-    out->vibration = (uint8_t)std::clamp(menu_vibration_status_option(), 0, 255);
     out->menu_open = menu_is_open() ? 1 : 0;
     // (the menu mod's questions: the renderer still waits on them, the menu mod asks them in its words, #2434)
     // (preview_seconds and question: the game's now, settings-host's status, #2434)
-    out->mic_state = mic_test_state;
-    out->mic_levels[0] = std::clamp(mic_levels[0], 0, 1000);
-    out->mic_levels[1] = std::clamp(mic_levels[1], 0, 1000);
     snprintf(out->menu_lang, sizeof out->menu_lang, "%s", i18n::lang_code());
     out->close_asked = close_asked.load(std::memory_order_acquire) ? 1 : 0;
     out->pipeline_list = (uint8_t)menu_pipeline_list_state();
-    {   // (the rows' lines the game words: Frame generation's and its maker's, HDR's, the NFC scan's)
+    {   // (the rows' lines the game words: Frame generation's and its maker's, HDR's)
         unsigned most = 0;
         out->fg_maker = (uint8_t)framegen_maker();
         out->fg_unavailable = (uint8_t)((dlss_fg_unavailable() & 0x7f) | (dlss_fg_forced() ? 0x80 : 0));
@@ -1951,12 +1813,8 @@ int menu_renderer_status(LsRendererStatus* out) {
         out->fg_most = (uint8_t)std::min(most, 255u);
         out->dlss_why = (uint8_t)dlss_why();
         out->hdr_sdr_why = (uint8_t)dev.hdr_sdr_why;
-        out->nfc_scan = (uint8_t)std::clamp(host && host->nfc_scan ? host->nfc_scan(0) : 0, 0, 255);
-        caps_name(out->nfc_scan_name, sizeof out->nfc_scan_name,
-                  out->nfc_scan == 2 && host && host->nfc_scan_name ? host->nfc_scan_name() : "");
-        out->row_bits = (output_missing ? LS_ROW_OUTPUT_MISSING : 0u) | (monitor_missing ? LS_ROW_MONITOR_MISSING : 0u) |
-                        (mic_missing ? LS_ROW_MIC_MISSING : 0u) | (output_forced() ? LS_ROW_OUTPUT_FORCED : 0u) |
-                        (filter_needed() ? 0u : LS_ROW_FILTER_UNNEEDED) |
+        // (the devices' bits, the NFC scan, the microphone test and the vibration are the game's: api services/devices.rs)
+        out->row_bits = (filter_needed() ? 0u : LS_ROW_FILTER_UNNEEDED) |
                         (ur::cnn_for_vram(ur::MODEL_K, device_vram_bytes()) ? LS_ROW_DLSS_SMALL_VRAM : 0u) |
                         (auto_hw_handheld.load(std::memory_order_relaxed) ? LS_ROW_HANDHELD : 0u);
         if (const char* e = dlss_preset_env())

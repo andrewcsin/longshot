@@ -42,9 +42,9 @@ thread does every platform window call. No callback calls SDL.
 | Piece | Where |
 |---|---|
 | `MkwVkMonitor`: opaque `id`, UTF-8 `name`, desktop `width`/`height`, `HOS_MONITOR_CURRENT`/`HOS_MONITOR_PRIMARY` flags | [`gpu/vk/vk_api.h`](../../../gpu/vk/vk_api.h) |
-| `MkwVkHost` callbacks `monitor_count`, `monitor_info`, `monitor_select` (added in API version 29) | `gpu/vk/vk_api.h` |
+| `MkwVkHost` callbacks `monitor_count`, `monitor_info` (the Output resolution's sizes follow the window's screen) | `gpu/vk/vk_api.h` |
 | Snapshot, saved preference, lookup that refuses duplicates (`hos_monitor_find`) | [`host/fullscreen_monitor.h`](../../../host/fullscreen_monitor.h), [`host/fullscreen_monitor.c`](../../../host/fullscreen_monitor.c) |
-| The row and its saved keys | `gpu/vk/settings/display.cpp` |
+| The row's monitors listed and the choice told to the host (`hos_monitor_get`, `hos_monitor_select`) | [`api/src/services/devices.rs`](../../../game/crates/api/src/services/devices.rs) |
 
-`tests/test_fullscreen_monitor_menu.py` and `tests/test_fullscreen_monitor_platform.py` compile the menu, policy and
-transition code against stand-in window and SDL functions; they do not open a window.
+`devices.rs`'s tests run the choice, and `tests/test_fullscreen_monitor_platform.py` compiles the policy and transition
+code against stand-in window and SDL functions; neither opens a window.

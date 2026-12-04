@@ -121,6 +121,10 @@ static volatile LONG rumble_low, rumble_high;   /* 0..65535, set by the vibratio
 /* (the Insert menu's Rumble strength row, changed: a short rumble at the new strength, so the player feels what the row
    does, and that the controller rumbles at all) until when, hos_now_ns */
 static int64_t rumble_test_until;
+/* (what plays the controller used last, host/vibration.h: its VIB_PAD_* times 16 plus its VIB_SAY_*; no controller until
+   a poll says) */
+static int vibration_status_now;
+int hos_vibration_status(void) { return __atomic_load_n(&vibration_status_now, __ATOMIC_RELAXED); }
 void hos_sdl_rumble_test(void) { __atomic_store_n(&rumble_test_until, hos_now_ns() + 400000000LL, __ATOMIC_RELAXED); }
 /* (longshot) The Deck's own sensors, the builder's (game_builder_deck_imu): wanted while want (Motion controls on and no
    pad with sensors of its own; HOS_DECK_IMU=0 never), else let go, their setting put back. 1 with a reading */
@@ -976,14 +980,13 @@ static void pads_poll(void) {
             }
         }
         {   /* (longshot) the Controls page's vibration line: what plays the pad used last (host/vibration.h) */
-            void rx_option_set(int id, int value);
             int st = vibration_status(VIB_PAD_OTHER, VIB_SAY_NO_PAD);
             if (status_pad >= 0) {
                 const int k = pads[status_pad].vib_kind;
                 st = vibration_status(k, vibration_say(pads[status_pad].vib, k, pads[status_pad].wireless, vib_rh_for(k),
                                                        mode));
             }
-            rx_option_set(HOS_OPT_VIBRATION_STATUS, st);
+            __atomic_store_n(&vibration_status_now, st, __ATOMIC_RELAXED);
         }
         motion_poll(now, count);
         /* A sensor exchange can lose the session after the buttons were read. */

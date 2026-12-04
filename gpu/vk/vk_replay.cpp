@@ -7491,7 +7491,6 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     ui::popouts_fence(f.done);
     menu_record(f.cmd, index, dev.swap_extent.width, dev.swap_extent.height,
                 fx_output_ran_of("system/colour-vision") ? menu_colour_vision_mode() : 0);
-    menu_rumble_tick();   // (longshot: the Rumble strength row's own rumble, vk_menu.cpp)
     image_barrier(f.cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     probe_copy_stamp(f.cmd, index, present_defer_into != nullptr);   // (RX_VK_PRESENT_PROBE: when the copy is done)
     // Allocate the trial backing before submitting this copy, so allocation cannot hold up its presenter hand-off.

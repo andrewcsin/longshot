@@ -683,6 +683,10 @@ static void set_window_icons(HWND w, UINT dpi) {
 
 static void popouts_sync(void);   /* (the pop-out windows, at the end of the file) */
 
+/* (host/game_host.h) the Insert menu's Restart now and Quit, to the window's thread */
+void hos_window_restart(void) { if (hwnd) PostMessageA(hwnd, WM_APP + 9, 0, 0); }
+void hos_window_quit(void) { if (hwnd) PostMessageA(hwnd, WM_CLOSE, 0, 0); }
+
 static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_APP + 17:   /* (longshot: the pop-out windows asked changed, MkwVkHost.popouts) */

@@ -47,6 +47,7 @@ pub mod camera;
 pub mod content;
 pub mod curve;
 mod dev;
+pub mod devices;
 pub mod features;
 pub mod files;
 mod frame;

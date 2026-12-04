@@ -1033,9 +1033,13 @@ and each setting goes where its declaration's `place` says (`view.ts` `laidOut`)
   low-spec first start, a new install's Output resolution) and keeps every line of the file, the
   renderer's bookkeeping too (`memory_budget`, `auto_for`, `auto_tuned`, `auto_steps`: the graphics mod's hidden
   settings; the devices' ids and names, written from the capabilities' lists). The renderer writes nothing back.
-- **What only the renderer knows goes back** as its capabilities (`LsCapabilities`: the devices, the upscalers that run,
+- **The devices are the game's** (`api` `services/devices.rs`, over `host/game_host.h`): the audio output, the microphone
+  and its test, the fullscreen monitor, the NFC tags, the vibration test, Restart and Quit. It tells the host a choice as
+  the settings move, lists the devices as the menu opens, and takes their buttons; their lists and facts go into the
+  capabilities and status on the way to the game (`host_sys::settings_link::GamePart`), so the renderer never sees them.
+- **What only the renderer knows goes back** as its capabilities (`LsCapabilities`: the GPUs, the upscalers that run,
   each setting it locks and why, `MENU_LOCK`) and its status (`LsRendererStatus`, [`game/settings_caps.h`](../../../game/settings_caps.h)).
-  A button of the renderer's (Test vibration, Restart...) is pressed by its key (`MENU_PRESS`).
+  A button of the renderer's (Bug report, Save my pipeline list...) is pressed by its key (`MENU_PRESS`).
   The facts it reports (Auto's choice and this PC's fingerprint, `low_spec`, `auto_preset_off`, the start's size, the
   devices' ids; `auto_load`, what it measured in play) the game takes at
   its frame (`settings_now.rs` `take_facts`).

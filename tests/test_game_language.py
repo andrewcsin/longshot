@@ -9,8 +9,7 @@ the one chosen in the game's menu.
   snapshot as the run started, HOS_SETTING_START: the code's place in the game's languages), else language.txt, else English (US); a code any case, one the game does not
   have passed over;
 - gpu/vk/vk_menu_i18n.cpp (the Insert menu's Game language): the language the game started in by the same rule, the
-  settings' value in the game's snapshot as the run started (settings_start()); a choice (set_game_language, the game's setting taken
-  from its snapshot: gpu/vk/settings/language.cpp) is the row's, and language.txt is left as the build wrote it;
+  settings' value in the game's snapshot as the run started (settings_start()); a choice (set_game_language) is the row's, and language.txt is left as the build wrote it;
 - a profile's older settings file that holds only game_language= (a build's or the launcher's, written before the game
   ever started with that profile) is not yet the player's settings: the game folder's file from before is still copied in
   once, and the choice is kept in it. The builder does that copy before the start (build_core::settings_folder::carry,

@@ -31,7 +31,7 @@ const char* game_lang_name(int index);
 /// The index of the game's language at its next start (the settings', else a leftover language.txt's; the one it runs in until a
 /// change), 0 (English (US)) when it is none of them
 int game_lang_index();
-/// The player's choice of language set to that one: the game's setting game_language (settings/language.cpp), which the game
+/// The player's choice of language set to that one: the game's setting game_language, which the game
 /// keeps as the settings' game_language=<code> and the host reads at its next start, so an update or a rebuild keeps it.
 /// False for an index that is not a language. The menu's Auto stays on game_language() until the restart
 bool set_game_language(int index);

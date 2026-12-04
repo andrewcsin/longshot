@@ -255,7 +255,7 @@ in the replay (the game side answers those rows with the recording's), nor the r
 
 ### Starting and stopping
 
-- **In the game:** the Insert menu's Debug tab, its Input recording section (`gpu/vk/settings/input_recording.cpp`).
+- **In the game:** the Insert menu's Debug tab, its Input recording section (`game/crates/api/src/services/recordings.rs`).
   **Record input** starts a recording from Link's next update and stops it (to the player's folder,
   `recordings/<date>-<time>-<map>.jsonl`). **Play recording** opens a page: Stop playback while one plays (where it is,
   the corrections), Last recording (after a restart, the folder's newest), then the folder's recordings newest first, or

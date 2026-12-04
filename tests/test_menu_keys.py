@@ -31,7 +31,6 @@ ROOT = Path(__file__).resolve().parents[1]
 
 FIXTURE = r'''#include "gpu/vk/vk_menu_keys.h"
 #include "gpu/vk/vk_menu_hit.h"
-#include "gpu/vk/monitor_choice.h"
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -52,7 +51,6 @@ FIXTURE = r'''#include "gpu/vk/vk_menu_keys.h"
 // API_ENUMS
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
 using namespace mkwvk::menu_keys;
-namespace monitor_choice = mkwvk::monitor_choice;
 static void expect(int a, int b, int confirm, int back, int line) {
     int c = -9, k = -9;
     confirm_back(a, b, &c, &k);

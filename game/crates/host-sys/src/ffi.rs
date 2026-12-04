@@ -251,6 +251,49 @@ unsafe extern "C" {
     /// A mod's screen effects (version 74): their count, `out` filled up to `cap` of them.
     pub fn rx_renderer_effects(mod_id: *const c_char, out: *mut crate::settings_link::LsEffectStatus, cap: c_int) -> c_int;
 
+    // ---- the devices the Insert menu's settings name and its buttons drive (the game side's, api services/devices.rs). Playback devices (host/audio_output_devices.c), microphones (host/nn_audio_in.c), monitors (host/fullscreen_monitor.c), NFC tags (host/nn_nfp.c), the controller's vibration (host/pad_sdl.c) and the window (host/game_host.c, display.c, posix/display_sdl.c). Any thread's. ----
+    /// The playback devices listed now.
+    pub fn hos_audio_output_count() -> c_int;
+    /// Playback device `index`: its endpoint ID and name, NUL-ended; 1, 0 past the last.
+    pub fn hos_audio_output_info(index: c_int, id: *mut c_char, id_capacity: c_int, name: *mut c_char, name_capacity: c_int) -> c_int;
+    /// The playback device chosen by its ID (`""` the system's default), taken by the audio thread.
+    pub fn hos_audio_output_select(id: *const c_char);
+    /// The microphones, listed again by this call.
+    pub fn hos_mic_count() -> c_int;
+    /// Microphone `index`'s name as last listed (`""` past the last); the pointer's text lasts until the next call.
+    pub fn hos_mic_name(index: c_int) -> *const c_char;
+    /// The microphone chosen: 0 off, 1 the default, 2 `name` (its place `index`, -1 while unplugged).
+    pub fn hos_mic_select(mode: c_int, name: *const c_char, index: c_int);
+    /// The microphone test on or off at `gain` percent: its state, `levels` (2) its incoming and adjusted levels, 0 to
+    /// 1000.
+    pub fn hos_mic_test(enabled: c_int, gain: c_int, levels: *mut c_int) -> c_int;
+    /// The monitors listed now.
+    pub fn hos_monitor_count() -> c_int;
+    /// Monitor `index`: its preference ID and name, NUL-ended, and its HOS_MONITOR_* flags; 1, 0 past the last.
+    pub fn hos_monitor_get(index: c_int, id: *mut c_char, id_capacity: c_int, name: *mut c_char, name_capacity: c_int, flags: *mut c_int) -> c_int;
+    /// The fullscreen monitor chosen by its ID (`""` the window's own screen), taken by the window's thread.
+    pub fn hos_monitor_select(id: *const c_char);
+    /// The player's NFC tags, listed again by this call.
+    pub fn hos_nfc_count() -> c_int;
+    /// NFC tag `index`'s file name (`""` past the last); the pointer's text lasts until the next call.
+    pub fn hos_nfc_name(index: c_int) -> *const c_char;
+    /// Tag `index` held to the reader, -1 taken away: 1, 0 not an NFC tag's dump.
+    pub fn hos_nfc_tap(index: c_int) -> c_int;
+    /// A scan with a controller's reader asked for (`start` 1) and its state, host/nn_nfp.c SCAN_*.
+    pub fn hos_nfc_scan(start: c_int) -> c_int;
+    /// The scanned tag's file name; the pointer's text lasts until the next call.
+    pub fn hos_nfc_scan_name() -> *const c_char;
+    /// A short rumble on the controller used last (Test vibration).
+    pub fn hos_sdl_rumble_test();
+    /// What plays the controller used last: its VIB_PAD_* times 16 plus its VIB_SAY_* (host/vibration.h).
+    pub fn hos_vibration_status() -> c_int;
+    /// 1 while a window of the game's process is in front.
+    pub fn hos_window_focused() -> c_int;
+    /// The window closed as by the player and the game started again by the builder (Restart now).
+    pub fn hos_window_restart();
+    /// The window closed as by the player (Quit); nothing with no window.
+    pub fn hos_window_quit();
+
     // ---- input (host/nn_hid.c, host/game_host.c) ----
     /// Presses for the game, as the input movie's text writes them (`"0:A/200"`).
     pub fn hos_hid_tap(presses: *const c_char);

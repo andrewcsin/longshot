@@ -127,7 +127,7 @@ bool menu_render_resolution_auto();   // (the selected Auto row, before host DRS
 int resolution_scale();       // (the fixed path's scale in 1/10000: the Resolution row's, as a twelfth of the output)
 bool effective_resolution_auto();   // (runtime resolution Auto after host DRS)
 int effective_resolution_scale();   // (runtime scale in 1/10000 after host DRS, RX_VK_DRS=0 restores resolution_scale())
-/// (from the host: HOS_OPT_VIBRATION_STATUS, _RESHADE_SPLIT and _BACKGROUND_PAUSED)
+/// (from the host: HOS_OPT_RESHADE_SPLIT and _BACKGROUND_PAUSED)
 void menu_option_set(int id, int value);
 /// (version 71, #2434) The game's settings as it holds them: each row set as the snapshot says (one that takes a restart from
 /// at_start's), without a save. 1 taken; 0 a snapshot of another layout. Any thread
@@ -145,7 +145,6 @@ int menu_renderer_effects(const char* mod_id, LsEffectStatus* out, int cap);
 /// tier for this PC; 0 before the card is known
 int menu_memory_tier();
 int menu_upscaler_family();   // (the vendor's upscaler that runs now, HOS_UPSCALER_*: LsRendererStatus.upscaler)
-int menu_vibration_status_option();   // (longshot) what plays the controller used last (HOS_OPT_VIBRATION_STATUS)
 void menu_note_frame(bool game_frame, int shown = 1);   // (the frame rates the FPS counter shows)
 /// The game's picture's size (the Output resolution, its crop) and the window's, at each present: the Window scaling filter
 /// row says when it is not needed
@@ -153,7 +152,6 @@ void menu_note_present_sizes(uint32_t picture_w, uint32_t picture_h, uint32_t wi
 /// Over the window's image `index` (TRANSFER_DST_OPTIMAL before and after), w x h: the start-up screen, the menu and the FPS
 /// counter, drawn on the painter (vk_paint.h, vk_ui_theme.h). Nothing recorded while none of them shows
 void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, int colour_vision);
-void menu_rumble_tick();   // (once a present: the Rumble strength row's own rumble)
 /// (headless shots, RX_VK_SHOT_MENU) What menu_record draws over the window, the same way (draw_overlays): the mods' UI
 /// (HUDs, windows, world labels, the FPS counter) and the Insert menu with its hosted page, over another image:
 /// TRANSFER_DST_OPTIMAL before and after, R8G8B8A8_UNORM with colour-attachment use, view a view of it

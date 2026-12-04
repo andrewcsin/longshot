@@ -25,7 +25,7 @@ static inline int mkw_vk_key_press_counts(int taken, int focused) {
 #ifdef __cplusplus
 #endif
 
-#define MKWVK_API_VERSION 95   /* (95, game_fog_palette_next last on MkwVkHost: fog palette load notifications) (94, popouts_able, popouts and popout_show last on MkwVkHost: a mod window popped out into a system window of its own, drawn by the renderer, shown by the host) (93, game_texture_replacements_generation last on MkwVkHost, an id on GameTextureReplacement and game_texture_replacement_image takes it: texture packs change while the game runs) (92, nvn_skip_tail_wait last on MkwVkRenderer: the frame limiter's wait up to the frame before's upscale, Skip Upscaler Wait) (91, no bind on MkwVkHost: the game owns the controls' bindings) (90, game_reshade_presets, _release and _generation last on MkwVkHost: the ReShade presets installed, every mod's) (89, game_settings and game_settings_at_start last on MkwVkHost: the settings before mkwvk_init reads any) (88, cursor last on MkwVkHost: UI's cursor shapes, the system cursor over what is under the pointer) (87, frame_samples last on MkwVkRenderer: longshot/stats history's raw frames, on the host's clock) (86, shot_full last on MkwVkRenderer: a mod's gfx.screenshot at the picture's own size) (85, builder_bug_report last on MkwVkHost: the Bug report is the builder's) (84, #2434: main_thread_times' [3], the acquire phase's CPU time) (83, #2434 area 2: no game_options_load, _key, _value or _has: the renderer reads the settings from the snapshots settings_apply hands it, valid for the run, and writes none back; game_language last on MkwVkHost: the language the game plays in, as the host chose it) (82: the old menu's members gone from MkwVkHost: tex_layout, guest_alloc, gyro_status, nfc_dir, reset_binding, rebind_control, binding_is_default, game_settings_generation, game_setting_text, game_setting_hint) (81, #2434: main's keyboard_counts (#152) and turf_actor_position (#2772) last on MkwVkHost, turf_stats last on MkwVkRenderer) (80, #2434: builder_perf_send, builder_save_download, builder_open, once broker_*: the names alone) (79, #2434: frame_stats, last: the FPS counter is the system mod fps-counter, on longshot/stats) (78, #2434: startup_view: the game side draws the start-up screen) (77, #2434: no setting, setting_set or renderer_setting_*: the game's settings own every row) (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
+#define MKWVK_API_VERSION 96   /* (95, game_fog_palette_next last on MkwVkHost: fog palette load notifications) (94, popouts_able, popouts and popout_show last on MkwVkHost: a mod window popped out into a system window of its own, drawn by the renderer, shown by the host) (93, game_texture_replacements_generation last on MkwVkHost, an id on GameTextureReplacement and game_texture_replacement_image takes it: texture packs change while the game runs) (92, nvn_skip_tail_wait last on MkwVkRenderer: the frame limiter's wait up to the frame before's upscale, Skip Upscaler Wait) (91, no bind on MkwVkHost: the game owns the controls' bindings) (90, game_reshade_presets, _release and _generation last on MkwVkHost: the ReShade presets installed, every mod's) (89, game_settings and game_settings_at_start last on MkwVkHost: the settings before mkwvk_init reads any) (88, cursor last on MkwVkHost: UI's cursor shapes, the system cursor over what is under the pointer) (87, frame_samples last on MkwVkRenderer: longshot/stats history's raw frames, on the host's clock) (86, shot_full last on MkwVkRenderer: a mod's gfx.screenshot at the picture's own size) (85, builder_bug_report last on MkwVkHost: the Bug report is the builder's) (84, #2434: main_thread_times' [3], the acquire phase's CPU time) (83, #2434 area 2: no game_options_load, _key, _value or _has: the renderer reads the settings from the snapshots settings_apply hands it, valid for the run, and writes none back; game_language last on MkwVkHost: the language the game plays in, as the host chose it) (82: the old menu's members gone from MkwVkHost: tex_layout, guest_alloc, gyro_status, nfc_dir, reset_binding, rebind_control, binding_is_default, game_settings_generation, game_setting_text, game_setting_hint) (81, #2434: main's keyboard_counts (#152) and turf_actor_position (#2772) last on MkwVkHost, turf_stats last on MkwVkRenderer) (80, #2434: builder_perf_send, builder_save_download, builder_open, once broker_*: the names alone) (79, #2434: frame_stats, last: the FPS counter is the system mod fps-counter, on longshot/stats) (78, #2434: startup_view: the game side draws the start-up screen) (77, #2434: no setting, setting_set or renderer_setting_*: the game's settings own every row) (45: Windows Vulkan loader resolver; 46: romfs_read; 47: no romfs_dir; 48: game_menu_rows; 49: the game side's
                                   settings, options lines, Debug actions and post-process passes in its place; 50: the Mods
                                   tab's snapshot; 51: the sandbox broker's members; 52: the mods' UI, ui_snapshot and ui_post,
                                   after the mods_* and cheat_* members; 53: GameSettingRow's default_value; 54: texture packs,
@@ -66,15 +66,6 @@ typedef struct MkwVkWideSides {
     int32_t possible;/* 1 when the sides may show: the scale pass kept ready */
     int32_t world;   /* 1 when the frame drew the game's world (the output effects' worldDrawn and when) */
 } MkwVkWideSides;
-/* (version 42) what an input recording does now (MkwVkHost.input_status; host/input_movie.h's HosInputMovieStatus) */
-typedef struct MkwVkInputStatus {
-    int mode;   /* 0 nothing, 1 recording, 2 playing */
-    int started, held, diverged;
-    uint32_t frame, end, link_apart, syncs;
-    float largest;   /* metres: Link's largest correction */
-    char path[512];  /* the file recorded or played; with nothing, the last recording made ("" none) */
-    char why[128];   /* why the last playback was given up before its start ("" none) */
-} MkwVkInputStatus;
 typedef struct MkwVkMonitor {
     char id[512];             /* opaque persistent preference; never a runtime handle or list index */
     char name[256];           /* UTF-8 label, may collide: the UI also shows dimensions */
@@ -87,13 +78,10 @@ typedef struct MkwVkMonitor {
 enum { HOS_OPT_DLSS_JITTER_W = 24, HOS_OPT_DLSS_JITTER_H, HOS_OPT_DLSS_JITTER_PHASES };
 /* (longshot) the host's notices to the renderer, rx_option_set(id, value) (MkwVkRenderer.option_set; no setting is
    answered or set by number, the game owns them): HOS_OPT_BACKGROUND_PAUSED, the game held by Pause in background goes
-   on, so the present after it ends no frame (host/background_pause.c, gpu/vk/vk_fps.cpp); HOS_OPT_VIBRATION_STATUS,
-   what plays the controller used last, written back each poll (host/pad_sdl.c): its kind times 16 plus what it says
-   (host/vibration.h's VIB_PAD_*, VIB_SAY_*), which Test vibration's cell and help read; HOS_OPT_RESHADE_SPLIT, the ReShade preset's before/after line, the value
+   on, so the present after it ends no frame (host/background_pause.c, gpu/vk/vk_fps.cpp); HOS_OPT_RESHADE_SPLIT, the ReShade preset's before/after line, the value
    ten-thousandths of the width from the left (0 to 10000; -1 none), for longshot/gfx's gfx.setReShadeSplit
    (reshade::set_split) */
-enum { HOS_OPT_BACKGROUND_PAUSED = 171, HOS_OPT_VIBRATION_STATUS = 64,
-       HOS_OPT_RESHADE_SPLIT = 3996 };
+enum { HOS_OPT_BACKGROUND_PAUSED = 171, HOS_OPT_RESHADE_SPLIT = 3996 };
 /* (longshot) LsRendererStatus.render_state, the renderer's state now, for longshot/gfx's gfx.renderer(): an HDR10
    swapchain (the Insert menu's HDR presenting), the game's own HDR10 picture presented (Native HDR: present_native_pq),
    the Insert menu open */
@@ -239,12 +227,6 @@ typedef struct MkwVkHost {
        window and the window has the focus. The Insert menu releases the mouse while it is open: WM_APP + 8 to the
        window, wParam 1 open, 0 closed (the capture it had then comes back) */
     int (*pointer)(MkwVkPointer *out);
-    /* (longshot) the microphones for the game's input streams (host/nn_audio_in.c), for the Insert menu's Microphone row:
-       how many there are (listing them again), one's name, and the row's choice: mode 0 off, 1 the system's default, 2 the
-       microphone of that name (index: its place in the list, -1 while it is not plugged in) */
-    int (*mic_count)(void);
-    const char *(*mic_name)(int index);
-    void (*mic_select)(int mode, const char *name, int index);
     /* (longshot) the log lines queued so far written out now (host/hos_thread.c log_queue): before the back end ends
        the process itself (replay_fatal), so a device lost's report is not lost with it */
     void (*log_flush)(void);
@@ -277,17 +259,6 @@ typedef struct MkwVkHost {
        Insert menu's (gpu/vk/vk_menu.cpp ini_path) and the switches its rows read before it loads. "" when none could be chosen:
        every row at its default, and nothing saved */
     const char *(*options_path)(void);
-    /* Version 24: playback metadata and requests, appended after version 23's settings path.
-       Only the audio thread changes playback handles.
-       info copies an opaque ID and UTF-8 name. State: 1 default fallback, 2 environment override, 4 no output. */
-    int (*audio_output_count)(void);
-    int (*audio_output_info)(int index, char *id, int id_capacity, char *name, int name_capacity);
-    void (*audio_output_select)(const char *id);
-    int (*audio_output_state)(void);
-    /* Version 25: explicit microphone test; gain 0..400 percent, levels[2] pre/post gain peak permille.
-       Call every menu tick (enabled=0 releases only the test reference). Does not play or save capture.
-       Result: 1 testing, 2 capture open, 4 default fallback, 8 fresh samples, 16 clipping, 32 mic Off. */
-    int (*mic_test)(int enabled, int gain, int *levels);
     /* (version 26, longshot) the performance summary (gpu/vk/perf_report.cpp), asked about once a second while the launcher's
        Send performance statistics is ticked: the map Link is in and his age ("Kokiri Forest (child)", as the log's map: line;
        "" before a save is loaded) into map, and the movies' totals so far (host/nn_video.c): [0] pictures shown, [1] skipped to
@@ -310,32 +281,13 @@ typedef struct MkwVkHost {
        new_refused, tried again meanwhile): the host's out-of-memory line and notice, waited for, then the game stops, as for the
        host's own allocations (host/mkw_glue.c hos_alloc_gave_up). what names it in the log. Does not return */
     void (*out_of_memory)(const char *what);
-    /* Version 29: named fullscreen output selection. Snapshot metadata is copied; empty ID means the
-       current window's screen. select queues work to the window thread, never moves it here.
-       The saved preference may be unavailable; flags describe the actual current/primary screen. */
+    /* Version 29: the monitors, for the Output resolution's sizes: the window's screen followed. Snapshot metadata is
+       copied; flags describe the actual current/primary screen. */
     int (*monitor_count)(void);
     int (*monitor_info)(int index, struct MkwVkMonitor *out);
-    void (*monitor_select)(const char *id);
     /* Version 30: the opt-in performance sample is being collected (1, at the first frame with the tick on) or not (0: the
        tick undone, the exit); the host reads Link's pose only while enabled, and forgets it at 0. */
     void (*perf_tracking)(int enabled);
-    /* (version 32, longshot) a short rumble on the controllers at the Rumble strength as it is now: the Insert menu's row plays it when
-       it is changed (host/pad_sdl.c) */
-    void (*rumble_test)(void);
-    /* (version 33, longshot) the NFC tags of the player's folder (host/nn_nfp.c), for the Insert menu's NFC tab: how many there
-       are (listing them again), one's name (its file's, without the ending), one held to the reader (index; -1: taken away;
-       returns 0 when its file is not an NFC tag's), and what the reader is doing (bits: 1 the game uses NFC tags, 2 it waits for
-       one now, 4 one is held to it, 8 the game has read it), and the folder */
-    int (*nfc_count)(void);
-    const char *(*nfc_name)(int index);
-    int (*nfc_tap)(int index);
-    int (*nfc_state)(void);
-    /* (version 33) a tag on the Switch 2 Pro Controller's reader copied into that folder (host/nn_nfp.c, build_core::switch2):
-       start 1 begins a scan; returns 0 none, 1 looking for a tag, 2 saved (nfc_scan_name: its file's name), 3 no tag in ten
-       seconds, 4 the tag is not a figure's, 5 no such controller over USB, 6 it could not be read or written,
-       7 unavailable: the builder serves no pads, and the controller is the builder's */
-    int (*nfc_scan)(int start);
-    const char *(*nfc_scan_name)(void);
     /* (version 34, longshot): the A/B within one run (host/hos_ab.c, HOS_AB), for the frame trace's ab_side column: the side
        of the frame from from_ns to to_ns (the host's clock, now_ns; from_ns 0 when not known): -1 outside the A/B (none set,
        its warm-up), 0 the switch's normal value, 1 the A/B's, 2 or 3 those sides in a transition (a flip inside the frame,
@@ -355,16 +307,6 @@ typedef struct MkwVkHost {
     int (*ab_value)(const char *name, int normal);
     /* Version 41: request a live output preview. */
     int (*output_preview_request)(uint32_t width, uint32_t height);
-    /* (version 42, longshot) input recordings (host/input_movie.c), for the Insert menu's Debug tab (gpu/vk/settings/
-       input_recording.cpp). input_record: start 1 a recording to the player's recordings folder from Link's next update, 0 its
-       stop; 1 done, 0 something is recorded or played already. input_play: start 1 the recording at path (NULL: the last
-       made, or the folder's newest), put back at every sync-th update (HOS_INPUT_SYNC's; 0 never), 0 its stop; 1 started,
-       0 busy, -1 none, -2 it starts on a map no teleport goes to. input_status: what is recorded or played now.
-       input_recording: the i-th newest of the recordings folder (its path), 0 past the last */
-    int (*input_record)(int start);
-    int (*input_play)(int start, int sync, const char *path);
-    void (*input_status)(MkwVkInputStatus *out);
-    int (*input_recording)(int i, char *out, size_t cap);
     /* (version 45) Resolve vkGetInstanceProcAddr through the executable on Windows. */
     uintptr_t (*vulkan_loader_proc)(void);
     /* (version 46, longshot) a whole file of the game's RomFS (host/romfs.h: the .nup's index, or a romfs folder), by its

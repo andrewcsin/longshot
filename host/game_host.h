@@ -319,6 +319,52 @@ int rx_frame_samples(LsStatsColumn *out, int cap, int64_t since_ns);
 /* A mod's screen effects (version 74): their count, `out` filled up to `cap` of them. */
 int rx_renderer_effects(const char *mod_id, LsEffectStatus *out, int cap);
 
+/* ---- the devices the Insert menu's settings name and its buttons drive (the game side's, api services/devices.rs).
+   Playback devices (host/audio_output_devices.c), microphones (host/nn_audio_in.c), monitors
+   (host/fullscreen_monitor.c), NFC tags (host/nn_nfp.c), the controller's vibration (host/pad_sdl.c) and the window
+   (host/game_host.c, display.c, posix/display_sdl.c). Any thread's. */
+/* The playback devices listed now. */
+int hos_audio_output_count(void);
+/* Playback device `index`: its endpoint ID and name, NUL-ended; 1, 0 past the last. */
+int hos_audio_output_info(int index, char *id, int id_capacity, char *name, int name_capacity);
+/* The playback device chosen by its ID (`""` the system's default), taken by the audio thread. */
+void hos_audio_output_select(const char *id);
+/* The microphones, listed again by this call. */
+int hos_mic_count(void);
+/* Microphone `index`'s name as last listed (`""` past the last); the pointer's text lasts until the next call. */
+const char *hos_mic_name(int index);
+/* The microphone chosen: 0 off, 1 the default, 2 `name` (its place `index`, -1 while unplugged). */
+void hos_mic_select(int mode, const char *name, int index);
+/* The microphone test on or off at `gain` percent: its state, `levels` (2) its incoming and adjusted levels, 0 to
+   1000. */
+int hos_mic_test(int enabled, int gain, int *levels);
+/* The monitors listed now. */
+int hos_monitor_count(void);
+/* Monitor `index`: its preference ID and name, NUL-ended, and its HOS_MONITOR_* flags; 1, 0 past the last. */
+int hos_monitor_get(int index, char *id, int id_capacity, char *name, int name_capacity, int *flags);
+/* The fullscreen monitor chosen by its ID (`""` the window's own screen), taken by the window's thread. */
+void hos_monitor_select(const char *id);
+/* The player's NFC tags, listed again by this call. */
+int hos_nfc_count(void);
+/* NFC tag `index`'s file name (`""` past the last); the pointer's text lasts until the next call. */
+const char *hos_nfc_name(int index);
+/* Tag `index` held to the reader, -1 taken away: 1, 0 not an NFC tag's dump. */
+int hos_nfc_tap(int index);
+/* A scan with a controller's reader asked for (`start` 1) and its state, host/nn_nfp.c SCAN_*. */
+int hos_nfc_scan(int start);
+/* The scanned tag's file name; the pointer's text lasts until the next call. */
+const char *hos_nfc_scan_name(void);
+/* A short rumble on the controller used last (Test vibration). */
+void hos_sdl_rumble_test(void);
+/* What plays the controller used last: its VIB_PAD_* times 16 plus its VIB_SAY_* (host/vibration.h). */
+int hos_vibration_status(void);
+/* 1 while a window of the game's process is in front. */
+int hos_window_focused(void);
+/* The window closed as by the player and the game started again by the builder (Restart now). */
+void hos_window_restart(void);
+/* The window closed as by the player (Quit); nothing with no window. */
+void hos_window_quit(void);
+
 /* ---- input (host/nn_hid.c, host/game_host.c) */
 /* Presses for the game, as the input movie's text writes them (`"0:A/200"`). */
 void hos_hid_tap(const char *presses);

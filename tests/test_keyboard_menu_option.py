@@ -100,7 +100,6 @@ static int hos_input_held() { return 0; }   // (as main's fixture: the policy se
 // (gpu/vk/vk_api.h: a queued press counts while the window has the focus, the control bridge's always)
 static int mkw_vk_key_press_counts(int taken, int focused) { return taken == 2 || (taken != 0 && focused); }
 // POLICY
-static void mic_test_tick(bool) {}   // (menu_tick's MicTick guard)
 static int GetForegroundWindow() { return 1; }
 static DWORD GetCurrentProcessId() { return 1; }
 static void GetWindowThreadProcessId(HWND, DWORD *pid) { *pid=focused ? 1 : 2; }

@@ -1063,6 +1063,8 @@ pub fn open() -> Arc<DocOptions> {
         let _ =
             LINES_AT_START.set(doc.keys().into_iter().filter_map(|k| Some((k.clone(), doc.file_line(&k)?))).collect());
         doc.publish_host();
+        // (the devices the settings name, and their buttons, are the game's: before the renderer is asked anything)
+        api::services::devices::install();
         api::settings::on_native_switched(switched);
         if doc.dirty.load(Ordering::Acquire) {
             doc.flush();
@@ -1101,9 +1103,14 @@ pub fn flush() {
 
 static WAKE: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
 
-/// The acquire phase's settings update. True if an area change also changed the menu's fog values.
+/// The game's frame (the acquire phase): the devices the settings name told and followed, and the renderer's facts
+/// taken by the game's rules ([`DocOptions::take_facts`]). True if an area change also changed the menu's fog values.
 pub fn frame() -> bool {
     opened().is_some_and(|doc| {
+        // SAFETY: a published snapshot is never freed in the run ([`DocOptions::publish_host`]); null before the first.
+        if let Some(s) = unsafe { game_settings().as_ref() } {
+            api::services::devices::frame(s);
+        }
         doc.take_facts();
         // (a mod's theme's place in the list moved: the Menu theme's number made again for the renderer)
         static THEMES: AtomicU64 = AtomicU64::new(0);

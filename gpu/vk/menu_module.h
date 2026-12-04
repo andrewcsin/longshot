@@ -20,14 +20,6 @@
 
 namespace mkwvk {
 
-/// (an input recording now, the host's input_status: settings/input_recording.cpp's presses; refused: why the last start was not)
-struct MenuInputStatus {
-    int mode = 0, started = 0, held = 0, diverged = 0;   // (mode 0 nothing, 1 recording, 2 playing)
-    unsigned frame = 0, end = 0, syncs = 0;
-    float largest = 0;
-    char path[512] = {};
-    const char* refused = nullptr;
-};
 // ---- what modules ask the renderer: vk_menu.cpp defines these; tests/menu_model_fixture.py stands in for them ----
 const char* menu_dlss_why_text(int why);   // (why NVIDIA DLSS does not run here, for DLSS's DlssWhy: the Upscaler's and DLSS FG's lines)
 int upscaler();   // (the upscaler that runs now, upscaler_rows.h's: what the Upscaler row shows)
@@ -37,17 +29,8 @@ unsigned upscalers_available();   // (one bit per upscaler that runs here: upsca
 bool dlss5_offered();   // (DLSS 5 can run here: NVIDIA's nvngx_dlssnr.dll found, an NVIDIA GPU, a build with DLSS)
 bool dlss5_model_offered();   // (the DLSS 5 model row shows: an RTX 50 with both files, NVIDIA's and the FP16 one)
 void bug_report_save();   // (the Bug report: gathered from the whole menu, written on a thread: vk_bug_report.h)
-void menu_restart_game();   // (the game started again: its window closes, and the builder starts it, host/hos_close.c; the menu saved first)
-void menu_quit_game();      // (the game's window closed, as the player would; the menu saved first)
 const char* menu_version();   // (this build's version: builder/crates/build-compile gives it to gpu/vk/vk_version.cpp alone)
 void menu_redraw();   // (the menu drawn again at its next frame: a list it shows changed)
-bool menu_on_tab(const char* tab);   // (the menu is open on this tab (its id), not on a page of it)
-void menu_rumble_test();   // (Test vibration: a short buzz on the controller used last, the host's rumble_test)
-MenuInputStatus menu_input_status();
-void menu_input_record(int start);   // (Record input: start 1, stop 0; the host's input_record)
-void menu_input_play(int start);   // (the last recording played with Drift correction's choice, start 0 stops: input_play)
-void menu_input_play_file(int index);   // (the folder's index-th newest recording played, likewise)
-const char* menu_input_recording(int index);   // (the folder's index-th newest recording's path, nullptr past the last)
 namespace i18n {   // (vk_menu_i18n.h: the languages the language rows choose between)
 int lang_count();
 const char* lang_name(int index);

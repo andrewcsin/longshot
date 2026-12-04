@@ -1799,7 +1799,7 @@ fn set_takes(binding: bool, v: i32) -> bool {
 
 /// The page the menu shows told to the renderer (`Action::Page`) when it moved: the page of the first placed row among
 /// the keys `rows` read (the menu reads a page's rows as it shows it; a key of no row, the Play recording page's, says
-/// nothing). The renderer runs the microphone test while it is Audio (menu_on_tab).
+/// nothing). The microphone test runs while it is Audio (`devices.rs`, which takes the action).
 fn tell_page(told: &mut Option<String>, rows: &[MenuRow], keys: &[&str], act: &dyn Fn(link::Action<'_>)) {
     let page = keys.iter().find_map(|k| rows.iter().find(|r| r.key == *k && placed(r) && !r.section.tab.is_empty()));
     let Some(page) = page.map(|r| r.section.tab.as_ref()) else { return };
@@ -1868,7 +1868,7 @@ mod tests {
         assert_eq!(
             *log.borrow(),
             ["Page(\"audio\")", "Page(\"graphics\")"],
-            "Audio told once (the mic test runs there: menu_on_tab), nothing for keys of no placed row, then Graphics"
+            "Audio told once (the mic test runs there: devices.rs), nothing for keys of no placed row, then Graphics"
         );
     }
 

@@ -19,11 +19,9 @@
 #include "../gpu/vk/dlss_math.h"
 #include "control.h"
 #include "../gpu/vk/compat/longshot_env.h"   /* (env_value_off: the switches' one rule) */
-#include "audio_output_devices.h"
 #include "../game/game.h"   /* (the game's hooks this file calls) */
 int hos_monitor_count(void);
 int hos_monitor_info(int index, MkwVkMonitor *out);
-void hos_monitor_select(const char *id);
 
 /* the stand-ins when there is no Vulkan back end (host/rx_nowgpu.c, host/posix/linux_stubs.c) */
 int wgr_start(void *hwnd);
@@ -66,22 +64,11 @@ uint32_t nvn_vmap_generation(void);
 uint64_t hos_reserved_cpus(void);   /* hos_thread.c */
 extern float hos_aspect_ratio;      /* hos_main.c: the guest camera aspect applied at startup, or 0 */
 uint32_t hos_pad_raw(void);         /* nn_hid.c: the gamepads and the controls, for the Insert menu */
-int hos_mic_count(void);            /* nn_audio_in.c: the microphones, for the Insert menu */
-const char *hos_mic_name(int index);
-void hos_mic_select(int mode, const char *name, int index);
-int hos_mic_test(int enabled, int gain, int *levels);
-void hos_sdl_rumble_test(void);   /* pad_sdl.c */
-int hos_nfc_count(void);            /* nn_nfp.c: the player's NFC tags, for the Insert menu's NFC tab */
-const char *hos_nfc_name(int index);
-int hos_nfc_tap(int index);
-int hos_nfc_state(void);
 int game_builder_perf_send(const char *path);   /* (game/game.h: the builder's ops, over the game's channel) */
 int game_builder_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);
 int game_builder_open(const char *what);
 int game_builder_bug_report(const char *version, const char *gpu, const char *options, const void *picture, size_t size,
                             char *dir, size_t cap);
-int hos_nfc_scan(int start);
-const char *hos_nfc_scan_name(void);
 int hos_prompts_face(void);         /* prompts.c */
 int hos_prompts_live_parts(void);   /* prompts.c */
 #if defined(A64_WRITE_TRACK) && !defined(__EMSCRIPTEN__)
@@ -553,34 +540,6 @@ char *hos_clipboard_take(void) {
 }
 
 int nvn_output_preview_request(uint32_t width, uint32_t height);
-/* (longshot, issue 1113) MkwVkHost's input recordings (version 42): host/input_movie.c's start, stop and status, for the
-   Insert menu's Debug tab */
-#include "input_movie.h"
-int hos_input_record_start(const char *path, int route);
-void hos_input_record_stop(void);
-int hos_input_play_start(const char *path, int sync, float sync_max);
-void hos_input_play_stop(void);
-void hos_input_movie_status(HosInputMovieStatus *out);
-static int host_input_record(int start) {
-    if (start) return hos_input_record_start(NULL, 0);
-    hos_input_record_stop();
-    return 1;
-}
-int hos_input_recording_at(int i, char *out, size_t cap);
-static int host_input_play(int start, int sync, const char *path) {
-    if (start) return hos_input_play_start(path, sync, 1.0f);
-    hos_input_play_stop();
-    return 1;
-}
-static void host_input_status(MkwVkInputStatus *out) {
-    HosInputMovieStatus s;
-    hos_input_movie_status(&s);
-    memset(out, 0, sizeof *out);
-    out->mode = s.mode, out->started = s.started, out->held = s.held, out->diverged = s.diverged;
-    out->frame = s.frame, out->end = s.end, out->link_apart = s.link_apart, out->syncs = s.syncs, out->largest = s.largest;
-    snprintf(out->path, sizeof out->path, "%s", s.path);
-    snprintf(out->why, sizeof out->why, "%s", s.why);
-}
 #ifdef _WIN32
 static uintptr_t host_vulkan_loader_proc(void) {
     HMODULE loader = LoadLibraryExA("vulkan-1.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -622,9 +581,6 @@ static const MkwVkHost vk_host = {
     .aspect_ratio = host_aspect_ratio,
     .take_key_press = host_take_key_press,
     .pointer = hos_mouse_pointer,
-    .mic_count = hos_mic_count,
-    .mic_name = hos_mic_name,
-    .mic_select = hos_mic_select,
     .log_flush = hos_log_flush,
     .prompt_face = hos_prompts_face,
     .wide_sides = host_wide_sides,
@@ -634,34 +590,17 @@ static const MkwVkHost vk_host = {
     .screen_size = host_screen_size,
     .take_text = host_take_text,
     .options_path = hos_options_file,
-    .audio_output_count = hos_audio_output_count,
-    .audio_output_info = hos_audio_output_info,
-    .audio_output_select = hos_audio_output_select,
-    .audio_output_state = hos_audio_output_state,
-    .mic_test = hos_mic_test,
     .perf_info = hos_perf_info,
     .main_thread_times = host_main_thread_times,
     .out_of_memory = host_out_of_memory,
     .monitor_count = hos_monitor_count,
     .monitor_info = hos_monitor_info,
-    .monitor_select = hos_monitor_select,
     .perf_tracking = hos_perf_tracking,
-    .rumble_test = hos_sdl_rumble_test,
-    .nfc_count = hos_nfc_count,
-    .nfc_name = hos_nfc_name,
-    .nfc_tap = hos_nfc_tap,
-    .nfc_state = hos_nfc_state,
-    .nfc_scan = hos_nfc_scan,
-    .nfc_scan_name = hos_nfc_scan_name,
     .ab_frame = hos_ab_frame,   /* (version 34, longshot: the frame trace's ab_side, host/hos_ab.c) */
     .mod_keys = game_mod_keys,
     .mods_state = game_mods_state,   /* (version 63: the mods' keys and the permission prompt, game/game.h) */
     .ab_value = host_ab_value,   /* (version 36, longshot: a renderer switch's A/B value, host/hos_ab.c) */
     .output_preview_request = nvn_output_preview_request,
-    .input_record = host_input_record,
-    .input_play = host_input_play,
-    .input_status = host_input_status,   /* (version 42, longshot: input recordings, host/input_movie.c) */
-    .input_recording = hos_input_recording_at,
 #ifdef _WIN32
     .vulkan_loader_proc = host_vulkan_loader_proc,
 #else

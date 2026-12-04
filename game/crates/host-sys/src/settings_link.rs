@@ -498,7 +498,12 @@ pub fn capabilities() -> Option<LsCapabilities> {
         let mut out = LsCapabilities::default();
         // SAFETY: out is a whole LsCapabilities the renderer fills.
         let ok = unsafe { crate::ffi::rx_capabilities(&raw mut out) } == 1;
-        (ok && out.layout == CAPS_LAYOUT).then_some(out)
+        (ok && out.layout == CAPS_LAYOUT).then(|| {
+            if let Some(part) = GAME_PART.get() {
+                (part.capabilities)(&mut out);
+            }
+            out
+        })
     }
     #[cfg(feature = "fake")]
     {
@@ -568,7 +573,12 @@ pub fn status() -> Option<LsRendererStatus> {
         let mut out = LsRendererStatus::default();
         // SAFETY: out is a whole LsRendererStatus the renderer fills.
         let ok = unsafe { crate::ffi::rx_renderer_status(&raw mut out) } == 1;
-        let s = (ok && out.layout == CAPS_LAYOUT).then_some(out);
+        let s = (ok && out.layout == CAPS_LAYOUT).then(|| {
+            if let Some(part) = GAME_PART.get() {
+                (part.status)(&mut out);
+            }
+            out
+        });
         KEPT.with(|k| *k.borrow_mut() = Some((present, now, s.clone())));
         s
     }
@@ -911,10 +921,42 @@ impl LsEffectStatus {
     }
 }
 
-/// The renderer's answer to an [`Action`]: 1 done, 0 no such button, mod or question, -2 refused (also a key with a
-/// NUL in it); 0 with no renderer or one before version 74.
+/// The game's part of what the renderer's link says and does (`api::services::devices`): the capabilities' device
+/// lists and the status's device facts, which the game fills, and the actions it takes itself (its devices' buttons,
+/// Restart and Quit), which never reach the renderer.
+#[derive(Clone, Copy)]
+pub struct GamePart {
+    /// The device lists put into the renderer's capabilities.
+    pub capabilities: fn(&mut LsCapabilities),
+    /// The device facts put into the renderer's status.
+    pub status: fn(&mut LsRendererStatus),
+    /// An action looked at first: `Some` is its answer, the game's own.
+    pub action: fn(&Action<'_>) -> Option<i32>,
+}
+
+#[cfg(not(feature = "fake"))]
+static GAME_PART: std::sync::OnceLock<GamePart> = std::sync::OnceLock::new();
+
+/// The game's part, set once at the start (the stand-in renderer says what a test gives it, and takes none).
+pub fn set_game_part(part: GamePart) {
+    #[cfg(not(feature = "fake"))]
+    {
+        let _ = GAME_PART.set(part);
+    }
+    #[cfg(feature = "fake")]
+    {
+        let _ = part;
+    }
+}
+
+/// The answer to an [`Action`], the game's own first ([`GamePart`]), else the renderer's: 1 done, 0 no such button,
+/// mod or question, -2 refused (also a key with a NUL in it); 0 with no renderer or one before version 74.
 #[must_use]
 pub fn action(a: Action<'_>) -> i32 {
+    #[cfg(not(feature = "fake"))]
+    if let Some(answer) = GAME_PART.get().and_then(|p| (p.action)(&a)) {
+        return answer;
+    }
     let (kind, key, value, on) = match a {
         Action::Press(k) => (1, k, 0, false),
         Action::Answer(v) => (2, "", v, false),

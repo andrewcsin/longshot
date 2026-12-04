@@ -37,7 +37,7 @@ def main():
     dlss = applier[applier.index("if (take_setting(opts.dlss,"):applier.index("if (take_setting(opts.dlss_model,")]
     if "opts.resolution" in dlss:
         fail("the upscaler module's applier writes the Render resolution when the Upscaler changes")
-    if "take_setting(opts.resolution, now.resolution, lock_resolution)" not in applier:
+    if "take_setting(opts.resolution, now.resolution)" not in applier:
         fail("the upscaler module does not take the Render resolution from the snapshot as it is")
     now = (ROOT / "game/crates/longshot-game/src/settings_now.rs").read_text(encoding="utf-8")
     rules = block(now, "fn rules_after(&self, key: &str) {")

@@ -22,9 +22,8 @@ namespace {
 /// (Game queue priority locked while RX_VK_QUEUE_PRIORITY holds it: set to a value the device takes, device_policy_env's
 /// level name or off word, it chooses the replay's queue's level for the run over the row)
 const char* lock_game_queue_priority() {
-    return queue_priority_switch_row([](const char* name) -> const char* { return getenv(name); }) >= 0
-               ? "Set by RX_VK_QUEUE_PRIORITY (longshot_env.txt or the environment): remove that line to choose here."
-               : nullptr;
+    if (queue_priority_switch_row([](const char* name) -> const char* { return getenv(name); }) < 0) return nullptr;
+    return "queue_priority_env";   // (reason code)
 }
 } // namespace
 MENU_LOCK(lock_game_queue_priority, "game_queue_priority")

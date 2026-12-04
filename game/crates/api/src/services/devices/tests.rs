@@ -72,6 +72,27 @@ fn the_choices_are_told_to_the_host_as_they_move_and_found_by_name() {
 }
 
 #[test]
+fn a_saved_monitor_is_found_however_the_system_lists_them() {
+    fake::with(|f| f.monitors = vec![monitor("M1", 1), monitor("M2", 0), monitor("M3", 0)]);
+    let mut s = LsSettings::new(0);
+    field(&mut s.fullscreen_monitor_id, "M2");
+    let mut d = Devices::default();
+    d.frame(&s, false, true);
+    // (listed again in another order: the same monitor, by its ID, at its new place; not missing, not told again)
+    asked();
+    fake::with(|f| f.monitors = vec![monitor("M3", 0), monitor("M1", 0), monitor("M2", 1)]);
+    d.refresh_monitors();
+    d.frame(&s, false, true);
+    assert_eq!(asked(), Vec::<String>::new());
+    let mut c = LsCapabilities::default();
+    d.capabilities(&mut c);
+    assert_eq!(c.monitor_ids(), ["M3", "M1", "M2"], "the settings find the row's place by the ID");
+    let mut status = LsRendererStatus::default();
+    d.status(&mut status);
+    assert_eq!(status.row_bits & link::ROW_MONITOR_MISSING, 0);
+}
+
+#[test]
 fn the_microphone_test_runs_only_on_the_audio_page_in_front_with_a_microphone() {
     fake::with(|f| (f.mic_state, f.mic_levels) = (1, [500, 2000]));
     let mut s = LsSettings::new(0);

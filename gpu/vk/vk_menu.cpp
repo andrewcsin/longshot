@@ -147,20 +147,6 @@ int upscaler_row() { return upscaler_waits() ? opts.dlss : upscaler(); }
 bool dlss5_offered() { return dlss_nr_offered(); }   // (vk_dlss.cpp: its DLL looked for once a run)
 bool dlss5_model_offered() { return dlss_nr_model_offered(); }   // (vk_dlss.cpp: an RTX 50 with both of DLSS 5's files)
 namespace {   // (#1633: the anonymous namespace again, after what the modules ask)
-/// Why DLSS and DLAA do not run here (vk_dlss.h DlssWhy), for the Upscaler row and Frame generation by; nullptr for DLSS_OK
-const char* dlss_why_text(int why) {
-    static const char* const t[DLSS_WHY_COUNT] = {
-        nullptr,
-        "DLSS and DLAA: not in this build (built without NVIDIA's DLSS SDK, see the readme).",
-        "DLSS and DLAA: off for this run (RX_VK_DLSS=0).",
-        "DLSS and DLAA: need an NVIDIA RTX GPU.",
-        "DLSS and DLAA: need a newer NVIDIA driver.",
-        "DLSS and DLAA: DLSS's runtime was not found (the game folder's ngx folder, see the readme).",
-        "DLSS and DLAA: NVIDIA's NGX on Linux loads DLSS's runtime only from a folder named in ASCII (see the readme).",
-        "DLSS and DLAA: NVIDIA's NGX could not start DLSS (the log says why).",
-    };
-    return why > 0 && why < DLSS_WHY_COUNT ? t[why] : nullptr;
-}
 /// The Output resolution's live preview under way: the game asked the renderer for it (MkwVkRenderer.
 /// output_preview) and has not answered or seen it end. The rows that change the output's shape or the preview's path
 /// wait for it (row_fixed)
@@ -481,7 +467,6 @@ std::string startup_text(const ProgressText& t) {
 } // namespace
 
 // (#1633) What modules ask the renderer (menu_module.h)
-const char* menu_dlss_why_text(int why) { return dlss_why_text(why); }
 void menu_redraw() { menu_refresh = true; }
 const char* menu_version() { return LONGSHOT_VERSION; }
 
@@ -1481,7 +1466,7 @@ void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uin
 
 bool intel_compiler_row();
 int menu_pipeline_list_state();
-void menu_caps_reshade(LsCapabilities* out);    // (settings/reshade.cpp, settings/output.cpp, settings/upscaler.cpp: #2434)
+void menu_caps_reshade(LsCapabilities* out);    // (settings/reshade.cpp: #2434)
 void menu_caps_upscaler(LsCapabilities* out);   // (settings/upscaler.cpp: why DLSS, FSR and XeSS are not offered)
 // ---- (longshot, #2434) the game's settings as a typed snapshot, and what the renderer alone knows ----
 // (vk_api.h version 71: settings_apply, capabilities, renderer_status; game/settings_abi.h, game/settings_caps.h). The game
@@ -1711,8 +1696,8 @@ int menu_renderer_status(LsRendererStatus* out) {
 
 // (the Window scaling filter while the window is the Output resolution's size: nothing to scale, its choice kept)
 static const char* lock_upscaling() {
-    return filter_needed() ? nullptr
-                           : "The window is the Output resolution's size: nothing to scale. The choice is kept for another size.";
+    if (filter_needed()) return nullptr;
+    return "window_is_output";   // (reason code)
 }
 MENU_LOCK(lock_upscaling, "upscaling")
 

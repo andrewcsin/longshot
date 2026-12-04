@@ -67,7 +67,7 @@ typedef struct LsSize {
 #define LS_CAPS_KEY_BYTES 32
 
 /* A setting the renderer cannot change here now, and why: its .ini key and the reason, a text key the game translates
-   (the renderer's own English, as its rows said it) */
+   (the renderer gives a reason code, the game puts its text there: api services/renderer_reasons.rs) */
 typedef struct LsLocked {
     char key[LS_CAPS_KEY_BYTES];
     char why[LS_CAPS_WHY_BYTES];
@@ -106,7 +106,8 @@ typedef struct LsCapabilities {
     char reshade_files[LS_CAPS_LIST][LS_CAPS_NAME_BYTES];
     char outputs[LS_CAPS_NAMES][LS_CAPS_NAME_BYTES];
     char mics[LS_CAPS_NAMES][LS_CAPS_NAME_BYTES];
-    char upscaler_why[3][LS_CAPS_WHY_BYTES];   /* why DLSS, FSR and XeSS are not offered ("" offered): text keys */
+    char upscaler_why[3][LS_CAPS_WHY_BYTES];   /* why DLSS, FSR and XeSS are not offered ("" offered): the renderer's
+                                                  reason codes, their text keys once the game has them */
     LsLocked locked[LS_CAPS_LOCKS];            /* the settings locked now, and why */
     /* the choice lists the rows made alone: the choices' own data, which the game names */
     uint16_t n_aspects;       /* the Aspect ratio's values, in its order */

@@ -4,11 +4,10 @@
 are its appliers, presses and locks. Standard library only.
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-    from menu_model_fixture import menu_sources, output_engine
+    from menu_model_fixture import menu_sources
 
 menu_sources(root): vk_menu.cpp's text, menu_module.h's and every module's (gpu/vk/settings/*.cpp), for a check that
 looks for an applier, a tx_ text or a lock by its text.
-output_engine(root, end): gpu/vk/settings/output.cpp's output engine, for a check that compiles part of it.
 unbroken(text): text without vk_menu.cpp's breaks out of its anonymous namespace.
 """
 from pathlib import Path
@@ -22,7 +21,9 @@ def _vk(root):
 
 def menu_sources(root=None):
     vk = _vk(root)
-    return "\n".join(p.read_text(encoding="utf-8") for p in [vk / "vk_menu.cpp", vk / "menu_module.h"] +
+    # (and the game's texts for the renderer's reason codes)
+    reasons = vk.parents[1] / "game/crates/api/src/services/renderer_reasons.rs"
+    return "\n".join(p.read_text(encoding="utf-8") for p in [vk / "vk_menu.cpp", vk / "menu_module.h", reasons] +
                      sorted((vk / "settings").glob("*.cpp")))
 
 

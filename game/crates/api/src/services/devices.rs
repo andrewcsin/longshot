@@ -377,6 +377,7 @@ pub fn frame(s: &LsSettings) {
 }
 
 fn capabilities_part(c: &mut LsCapabilities) {
+    super::renderer_reasons::capabilities(c);
     with(|d| d.capabilities(c));
     with_output(|o| match o {
         Some(o) => o.capabilities(c),

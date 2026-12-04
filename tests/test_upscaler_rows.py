@@ -88,7 +88,7 @@ def main():
         raise SystemExit("the renderer's status does not give ur::family(upscaler())")
     # the help: why DLSS is not offered, the renderer's texts (the Upscaler's line and the capabilities give them, and
     # FSR 4's and XeSS's: test_menu_hooks.py)
-    reasons = function(menu, "const char* dlss_why_text(int why) {")
+    reasons = "".join(line for line in menu.split("\n") if '"DLSS and DLAA:' in line)
     for why in ("not in this build", "RX_VK_DLSS=0", "NVIDIA RTX GPU", "newer NVIDIA driver", "runtime was not found"):
         if why not in reasons:
             raise SystemExit("the help no longer says why DLSS is not offered (%s)" % why)

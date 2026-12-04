@@ -1037,8 +1037,13 @@ and each setting goes where its declaration's `place` says (`view.ts` `laidOut`)
   and its test, the fullscreen monitor, the NFC tags, the vibration test, Restart and Quit. It tells the host a choice as
   the settings move, lists the devices as the menu opens, and takes their buttons; their lists and facts go into the
   capabilities and status on the way to the game (`host_sys::settings_link::GamePart`), so the renderer never sees them.
+- **The output sizes and shapes are the game's too** (`api` `services/output.rs`): the Output resolution's sizes from
+  the screen's modes and sizes, the picture each makes, and the Aspect ratio's shapes, following the window's screen.
+  The renderer asks the host for the run's picture size (`MkwVkHost.output_picture`).
+- **The renderer says why in codes.** A setting it locks (`MENU_LOCK`) and an upscaler it does not offer come back as a
+  reason code (`not_dlss`, `fsr4:3`), which the game turns into the menu's text (`api` `services/renderer_reasons.rs`).
 - **What only the renderer knows goes back** as its capabilities (`LsCapabilities`: the GPUs, the upscalers that run,
-  each setting it locks and why, `MENU_LOCK`) and its status (`LsRendererStatus`, [`game/settings_caps.h`](../../../game/settings_caps.h)).
+  each setting it locks and why) and its status (`LsRendererStatus`, [`game/settings_caps.h`](../../../game/settings_caps.h)).
   A button of the renderer's (Bug report, Save my pipeline list...) is pressed by its key (`MENU_PRESS`).
   The facts it reports (Auto's choice and this PC's fingerprint, `low_spec`, `auto_preset_off`, the start's size, the
   devices' ids; `auto_load`, what it measured in play) the game takes at

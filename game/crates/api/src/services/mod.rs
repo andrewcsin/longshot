@@ -77,6 +77,7 @@ pub mod pad_routes;
 mod pause_menu;
 pub mod poses;
 pub mod recordings;
+pub mod renderer_reasons;
 pub mod restart_note;
 pub mod rules;
 pub mod settings_host;

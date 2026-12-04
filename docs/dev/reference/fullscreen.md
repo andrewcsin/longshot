@@ -36,13 +36,13 @@ changed.
 
 ## Interface
 
-The host publishes a copied snapshot of the screens; the renderer's menu reads it and queues a preference; the window
+The host publishes a copied snapshot of the screens; the game reads it and queues a preference; the window
 thread does every platform window call. No callback calls SDL.
 
 | Piece | Where |
 |---|---|
 | `MkwVkMonitor`: opaque `id`, UTF-8 `name`, desktop `width`/`height`, `HOS_MONITOR_CURRENT`/`HOS_MONITOR_PRIMARY` flags | [`gpu/vk/vk_api.h`](../../../gpu/vk/vk_api.h) |
-| `MkwVkHost` callbacks `monitor_count`, `monitor_info` (the Output resolution's sizes follow the window's screen) | `gpu/vk/vk_api.h` |
+| The Output resolution's sizes and the Aspect ratio's shapes, following the window's screen (`hos_screen_mode`, `hos_screen_primary`, `hos_monitor_screen_size`) | [`api/src/services/output.rs`](../../../game/crates/api/src/services/output.rs) |
 | Snapshot, saved preference, lookup that refuses duplicates (`hos_monitor_find`) | [`host/fullscreen_monitor.h`](../../../host/fullscreen_monitor.h), [`host/fullscreen_monitor.c`](../../../host/fullscreen_monitor.c) |
 | The row's monitors listed and the choice told to the host (`hos_monitor_get`, `hos_monitor_select`) | [`api/src/services/devices.rs`](../../../game/crates/api/src/services/devices.rs) |
 

@@ -85,7 +85,6 @@
   "tests/test_device_lost_exit.py": 2.3,
   "tests/test_device_policy.py": 30.9,
   "tests/test_direct_buffer_writes.py": 10.2,
-  "tests/test_display_modes.py": 13.2,
   "tests/test_display_pointer.py": 9.6,
   "tests/test_display_startup_failure.py": 3.0,
   "tests/test_dlss5_menu.py": 470.6,

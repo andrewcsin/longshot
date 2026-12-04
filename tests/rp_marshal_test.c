@@ -121,6 +121,12 @@ static int64_t h_collect_written(uint32_t **pages) {
     for (int64_t i = 0; i < n; i++) pages_made[i] = (uint32_t)(i * 3 + 1);
     return n;
 }
+#define RACE_N 1500
+static void *race_invalidates(void *a) {   /* (thread 0 the even bytes of the page, thread 1 the odd ones, rising) */
+    const int w = *(const int *)a;
+    for (int i = 0; i < RACE_N; i++) vk->nvn_invalidate(0x3900000 + (uint64_t)(2 * i + w), 1);
+    return NULL;
+}
 static int nested_collect;
 static int64_t h_collect_written_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) {
     if (t_in_call) nested_collect++;
@@ -621,6 +627,46 @@ static int game_main(void *arena) {
         vk->nvn_event_signal(MAGIC_FENCE + 14, (uint32_t)asked);
         ok("invalidate_quick answered in the game, both ways; asked only with the marks withdrawn");
     }
+    /* the slow invalidate answered here where the renderer would do nothing but note it (rp_inval.h) */
+    {
+        const uint64_t e = 0x3900000, f = 0x3a00000, tx = 0x2400000, b = 0x3000000;
+        vk->nvn_event_signal(MAGIC_FENCE + 11, (uint32_t)(e >> 12));   /* (e and f written back, e followed) */
+        vk->nvn_event_signal(MAGIC_FENCE + 11, (uint32_t)(f >> 12));
+        vk->nvn_event_signal(MAGIC_FENCE + 12, (uint32_t)(e >> 12));
+        vk->nvn_event_signal(MAGIC_FENCE + 22, (uint32_t)(e >> 12));   /* (e's newest write-back 100; f not in the table) */
+        vk->nvn_event_signal(MAGIC_FENCE + 20, 200);
+        vk->nvn_event_signal(MAGIC_FENCE + 21, 0);
+        int asked = 0;
+        vk->nvn_invalidate(e + 8, 64);   /* (done, nothing stopped: here, its two notes) */
+        vk->nvn_invalidate(f, 16), asked++;   /* (a page the table does not hold) */
+        vk->nvn_event_signal(MAGIC_FENCE + 20, 50);
+        vk->nvn_invalidate(e, 16), asked++;   /* (its write-back not done) */
+        vk->nvn_event_signal(MAGIC_FENCE + 20, 200);
+        vk->nvn_event_signal(MAGIC_FENCE + 21, 1);
+        vk->nvn_invalidate(e, 16), asked++;   /* (a queue stopped: the catch-up is the renderer's) */
+        nvn_tex *t = (nvn_tex *)guest_alloc(sizeof *t);
+        memset(t, 0, sizeof *t);
+        t->gpu = tx, t->L.size = 0x2000;
+        vk->nvn_texture_created(t);
+        vk->nvn_invalidate(tx, 16), asked++;   /* (a texture's storage, a queue stopped) */
+        vk->nvn_event_signal(MAGIC_FENCE + 21, 0);
+        vk->nvn_invalidate(tx, 16);   /* (none stopped: here, no note: nothing written back, nothing followed) */
+        vk->nvn_texture_released(t);
+        vk->nvn_invalidate(b + 8, 8), asked++;   /* (a texture the GPU wrote) */
+        vk->nvn_event_signal(MAGIC_FENCE + 24, 0);
+        vk->nvn_event_signal(MAGIC_FENCE + 25, (uint32_t)asked);
+        ok("the slow invalidate answered in the game where nothing is to be done, its notes left; asked otherwise");
+        /* two threads invalidating while the renderer takes the notes: every note, each thread's in its order */
+        vk->nvn_event_signal(MAGIC_FENCE + 26, 0);
+        const uint64_t asked0 = inv_asked_n;
+        pthread_t th[2];
+        static const int which[2] = {0, 1};
+        for (int i = 0; i < 2; i++) pthread_create(&th[i], NULL, race_invalidates, (void *)&which[i]);
+        for (int i = 0; i < 2; i++) pthread_join(th[i], NULL);
+        vk->nvn_event_signal(MAGIC_FENCE + 27, (uint32_t)(2 * RACE_N - (inv_asked_n - asked0)));
+        vk->nvn_event_signal(MAGIC_FENCE + 28, 0);
+        ok("the notes of two threads all taken, in each thread's order, a hostile head refused");
+    }
     return failures ? 1 : 0;
 }
 
@@ -659,6 +705,30 @@ static const char *f_describe(void) {
 }
 /* invalidate_quick's marks' copies, as longshot_vk's mkwvk_marks_mirror takes them; set by the game's asking (magic events) */
 static uint64_t *mirror_wb, *mirror_followed, *mirror_vw;
+/* (the slow invalidate: rp_inval.h) */
+static rp_inval *r_inv;
+static int inval_asked;
+static int f_inval_share(void *region, uint64_t bytes) {
+    if (bytes < sizeof(rp_inval)) return 0;
+    r_inv = (rp_inval *)region;
+    __atomic_store_n(&r_inv->ok, 1, __ATOMIC_RELEASE);
+    return 1;
+}
+static void f_invalidate(uint64_t gpu, uint64_t size) { (void)gpu, (void)size; inval_asked++; }
+typedef struct { uint64_t g[8192]; uint32_t z[8192], k[8192]; int n; } took_notes;
+static void note_took(void *ctx, uint64_t guest, uint32_t size, uint32_t kind) {
+    took_notes *t = (took_notes *)ctx;
+    if (t->n < 8192) t->g[t->n] = guest, t->z[t->n] = size, t->k[t->n] = kind, t->n++;
+}
+static took_notes race_took;
+static volatile int race_stop;
+static void *race_drain(void *a) {   /* (the renderer's taker, as memory_inv_drain, while the game's threads note) */
+    (void)a;
+    while (!__atomic_load_n(&race_stop, __ATOMIC_ACQUIRE) || r_inv->note_tail != r_inv->note_head)
+        rp_inv_note_take(r_inv, note_took, &race_took);
+    return NULL;
+}
+static pthread_t race_thread;
 static int quick_asked;
 static int f_quick(uint64_t gpu, uint64_t size) { (void)gpu, (void)size; quick_asked++; return 0; }
 static void f_event_signal(uint64_t gpu, uint32_t value) {
@@ -667,6 +737,41 @@ static void f_event_signal(uint64_t gpu, uint32_t value) {
     if (gpu == MAGIC_FENCE + 11) { __atomic_fetch_or(&mirror_wb[value / 64], 1ull << (value % 64), __ATOMIC_RELEASE); return; }
     if (gpu == MAGIC_FENCE + 12) { __atomic_fetch_or(&mirror_followed[value / 64], 1ull << (value % 64), __ATOMIC_RELEASE); return; }
     if (gpu == MAGIC_FENCE + 13) { __atomic_store_n(&r_state->quick_local, (uint64_t)value, __ATOMIC_RELEASE); return; }
+    if (gpu == MAGIC_FENCE + 20) { __atomic_store_n(&r_inv->completed, value, __ATOMIC_RELEASE); return; }
+    if (gpu == MAGIC_FENCE + 21) { __atomic_store_n(&r_inv->blocked, value, __ATOMIC_RELEASE); return; }
+    if (gpu == MAGIC_FENCE + 22) { rp_inv_wb_set(r_inv, value, 100); return; }
+    if (gpu == MAGIC_FENCE + 24) {   /* (the notes the game left: one, the local invalidate's, read and readback) */
+        static took_notes t;
+        t.n = 0;
+        rp_inv_note_take(r_inv, note_took, &t);
+        CHECK(t.n == 1 && t.g[0] == 0x3900008 && t.z[0] == 64 && t.k[0] == (RP_INV_NOTE_READ | RP_INV_NOTE_READBACK),
+              "the game's notes: %d, the first %#llx +%u kind %u", t.n, (unsigned long long)t.g[0], t.z[0], t.k[0]);
+        return;
+    }
+    if (gpu == MAGIC_FENCE + 25) { CHECK((int)value == inval_asked, "invalidate reached the renderer %d times, not %u", inval_asked, value); return; }
+    if (gpu == MAGIC_FENCE + 26) { race_took.n = 0, race_stop = 0; pthread_create(&race_thread, NULL, race_drain, NULL); return; }
+    if (gpu == MAGIC_FENCE + 27) {   /* (all the notes, each thread's in its order) */
+        __atomic_store_n(&race_stop, 1, __ATOMIC_RELEASE);
+        pthread_join(race_thread, NULL);
+        uint64_t last[2] = {0, 0};
+        int order = 1;
+        for (int i = 0; i < race_took.n; i++) {
+            const int th = (int)(race_took.g[i] & 1);
+            if (race_took.g[i] < 0x3900000 || race_took.g[i] <= last[th]) order = 0;
+            last[th] = race_took.g[i];
+        }
+        CHECK(race_took.n == (int)value && order, "the notes under two threads: %d taken of %u, in order %d", race_took.n, value, order);
+        return;
+    }
+    if (gpu == MAGIC_FENCE + 28) {   /* (a head the game moved past the ring: nothing taken, nothing read past it) */
+        const uint64_t h = r_inv->note_head;
+        __atomic_store_n(&r_inv->note_head, r_inv->note_tail + 100000, __ATOMIC_RELEASE);
+        static took_notes t;
+        t.n = 0;
+        CHECK(rp_inv_note_take(r_inv, note_took, &t) == 0 && t.n == 0, "a hostile head: %d taken", t.n);
+        __atomic_store_n(&r_inv->note_head, h, __ATOMIC_RELEASE);
+        return;
+    }
     if (gpu == MAGIC_FENCE + 14) { CHECK((int)value == quick_asked, "invalidate_quick reached the renderer %d times, not %u", quick_asked, value); return; }
     if (gpu == MAGIC_FENCE + 3) {
         CHECK(rhost->take_key_press(0x41) == MKW_VK_KEY_PRESS_BRIDGE && rhost->take_key_press(0x42) == MKW_VK_KEY_PRESS_OWN &&
@@ -947,6 +1052,7 @@ static const MkwVkRenderer *f_init(const MkwVkHost *h) {
     rvk.shot = f_shot, rvk.output_trial_publish = f_trial_publish;
     rvk.nvn_write_texels = f_write_texels, rvk.nvn_read_texels = f_read_texels, rvk.renderer_action = f_action;
     rvk.option_set = f_option_set, rvk.describe = f_describe, rvk.nvn_invalidate_quick = f_quick;
+    rvk.nvn_invalidate = f_invalidate;
     rvk.renderer_status = f_status, rvk.capabilities = f_caps, rvk.startup_view = f_view;
     rvk.jitter_sample = f_jitter;
     /* (the settings mkwvk_init reads first) */
@@ -982,7 +1088,8 @@ static int render_main(void *arena, int game_pidfd) {
     memcpy(pack + 8, pw, 24);
     memcpy(pack + 32, "Font/Big.bfttf\0\0", 16);
     conf_fill(pack + 48, 300000, 77);
-    rp_render_start st = {GUEST, GUEST_SIZE, -1, f_init, NULL, f_decode, spool_dir, NULL, 0, f_trust, f_mirror, NULL, pack, sizeof pack};
+    rp_render_start st = {GUEST, GUEST_SIZE, -1, f_init, NULL, f_decode, spool_dir, NULL, 0, f_trust, f_mirror, NULL, pack, sizeof pack,
+                          f_inval_share, NULL};
     const int r = rp_render_run(arena, RP_ARENA_SIZE, game_pidfd, &st);
     CHECK(r == 0, "rp_render_run: %d", r);
     if (seen_total < CONF_NCALLS) fail("only %d calls reached the fake renderer, of %d", seen_total, CONF_NCALLS);

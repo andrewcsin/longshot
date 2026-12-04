@@ -10,6 +10,7 @@
 
 #include "vk_loader.h"
 #include "vk_api.h"
+#include "../proc/rp_inval.h"
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
 #include "compat/longshot_env.h"
 #endif
@@ -430,6 +431,11 @@ void memory_drop_shadow(uint64_t guest, uint64_t size);   // (a write the captur
 uint64_t memory_writeback_value(uint64_t guest, uint64_t size, bool* ever, uint64_t* part = nullptr, uint64_t* whole = nullptr);
 bool memory_writeback_ever(uint64_t guest, uint64_t size);   // (longshot) its *ever without a lock: invalidate_quick
 void memory_note_readback(uint64_t guest, uint64_t size);   // a CPU read of GPU results: see memory_rb_refresh
+/// (longshot, the renderer's own process) the slow invalidate's state shared with the game (gpu/proc/rp_inval.h): set once,
+/// before the first submit; null in one process. memory_inv_drain takes the notes the game left
+rp_inval* memory_inv_state();
+void memory_inv_share(rp_inval* s);
+void memory_inv_drain();
 bool texture_storage_any(uint64_t gpu, uint64_t size);   // (vk_replay.cpp) a texture the game made has its storage there
 bool replay_render_thread_on();   // (vk_replay.cpp) the replay runs on the render thread (RX_VK_ASYNC, Threaded rendering)
 // (longshot, diagnostics) RX_VK_LOG_RB_WRITERS=1: what wrote the pages a readback waits for. The replay says what it is recording

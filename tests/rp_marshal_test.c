@@ -390,7 +390,14 @@ static int game_main(void *arena) {
     ok("collect_written_in runs on the submitting thread, inside nvn_submit_q");
     /* the ranges published: the next submit's capture takes the pages the game scanned and sent with it */
     vk->nvn_submit_q(&magic, 1, 99);
-    ok("a submit's capture takes the pages the game sent with it, asking nothing");
+    vk->nvn_submit_q(&magic, 1, 96);
+    ok("a submit's capture takes the pages the game sent with it, asking nothing; a capture of fewer ranges too");
+    /* every op and callback has its name at its own index (the calls-made lines name them) */
+    for (int i = 0; i < RP_OPS; i++) CHECK(rp_op_names[i] != NULL, "op %d has no name", i);
+    for (int i = 0; i < RP_CBS; i++) CHECK(rp_cb_names[i] != NULL, "callback %d has no name", i);
+    CHECK(!strcmp(rp_op_names[RP_OP_PAGES], "pages") && !strcmp(rp_op_names[RP_OP_NVN_INVALIDATE], "nvn_invalidate") &&
+          !strcmp(rp_cb_names[RP_CB_COLLECT_WRITTEN_IN], "collect_written_in"), "the names at their ops");
+    ok("each op's and callback's name at its own index");
 
     /* three deep: nvn_present -> ui_present (here) -> startup_view (there) */
     t_in_call = 1;
@@ -793,6 +800,16 @@ static void f_submit_q(const uint64_t *handles, int n, uint64_t queue) {
         const uint64_t crossed = rpx_counts[RP_CB_COLLECT_WRITTEN_IN] - c0;
         CHECK(crossed == (q99_submits++ ? 0u : 1u), "a submit's capture asked the game %llu times (submit %d)",
               (unsigned long long)crossed, q99_submits);
+        rhost->free_pages(pages);
+        return;
+    }
+    if (n == 1 && queue == 96) {   /* (a capture of one of the ranges the game scanned: its pages, none asked) */
+        const uint64_t ranges[1][2] = {{0x1000000, 0x2000000}};
+        uint32_t *pages = NULL;
+        const uint64_t c0 = rpx_counts[RP_CB_COLLECT_WRITTEN_IN];
+        CHECK(rhost->collect_written_in(ranges, 1, &pages) == 2 && pages && pages[0] == 0x1000 && pages[1] == 0x1001,
+              "collect_written_in of a range inside those scanned");
+        CHECK(rpx_counts[RP_CB_COLLECT_WRITTEN_IN] == c0, "a capture inside the scanned ranges asked the game");
         rhost->free_pages(pages);
         return;
     }

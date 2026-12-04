@@ -666,10 +666,14 @@ def generate(text):
     C += emit_blobs()
     C += ["#endif", ""]
     C += ["#ifndef RP_GEN_NAMES_DONE", "#define RP_GEN_NAMES_DONE",
-          "const char *const rp_op_names[RP_OPS] = {\"put\", \"get\", \"init\", \"close_asked\", \"texture_decode\", \"batch\", "
-          + ", ".join('"%s"' % m.name for m in calls) + "};",
-          "const char *const rp_cb_names[RP_CBS] = {\"put\", \"get\", \"shot_done\", \"trial_apply\", "
-          + ", ".join('"%s"' % m.name for m in cbs) + "};", "#endif", ""]
+          # (each name at its op's own index: an op added to the enum, and not here, leaves a hole, not a shift)
+          "const char *const rp_op_names[RP_OPS] = {[RP_OP_PUT] = \"put\", [RP_OP_GET] = \"get\", [RP_OP_INIT] = \"init\", "
+          "[RP_OP_CLOSE_ASKED] = \"close_asked\", [RP_OP_TEXTURE_DECODE] = \"texture_decode\", [RP_OP_BATCH] = \"batch\", "
+          "[RP_OP_PAGES] = \"pages\", "
+          + ", ".join('[%s] = "%s"' % (m.op, m.name) for m in calls) + "};",
+          "const char *const rp_cb_names[RP_CBS] = {[RP_OP_PUT] = \"put\", [RP_OP_GET] = \"get\", "
+          "[RP_CB_SHOT_DONE] = \"shot_done\", [RP_CB_TRIAL_APPLY] = \"trial_apply\", "
+          + ", ".join('[%s] = "%s"' % (m.op, m.name) for m in cbs) + "};", "#endif", ""]
 
     # the game's side: the proxy renderer, and the callbacks it serves
     C += ["#ifdef RP_GEN_GAME", "", "/* ---- the game: MkwVkRenderer over the transport ---- */"]

@@ -81,7 +81,8 @@ static void counts_report(void) {
                     if (d[i] && (best < 0 || d[i] > d[best])) best = i;
                 if (best < 0) break;
                 const uint32_t nn = rpx_side ? RP_CBS : RP_OPS;
-                const char *name = (uint32_t)best < nn ? (rpx_side ? rp_cb_names[best] : rp_op_names[best]) : "?";
+                const char *name = (uint32_t)best < nn ? (rpx_side ? rp_cb_names[best] : rp_op_names[best]) : NULL;
+                if (!name) name = "?";
                 n += snprintf(line + n, sizeof line - (size_t)n, " %s %llu", name, (unsigned long long)d[best]);
                 d[best] = 0;
             }
@@ -163,7 +164,7 @@ static _Thread_local int t_flushing;
 void rpx_post(uint32_t op, const rp_wr *payload) {
     if (!rp_g_ep) return;
     if (payload->bad) {
-        rpx_failed(op < RP_OPS ? rp_op_names[op] : "a one-way call", RP_E_TOO_BIG);
+        rpx_failed(op < RP_OPS && rp_op_names[op] ? rp_op_names[op] : "a one-way call", RP_E_TOO_BIG);
         return;
     }
     POST_LOCK();
@@ -849,31 +850,47 @@ void rpw_nvn_present(const nvn_tex *t, const int crop[4]) {
    with the submit (RP_OP_PAGES, one-way, carried on the submit's own message), so its capture asks nothing back. Unsure
    (the renderer then asks as well) when a collection of the renderer's ran meanwhile, which may have taken a page of
    them and not yet marked it again (rp_state collect_seq) */
+static void pre_skip(int why) {   /* (once a reason: why the game did not scan before a submit) */
+    static const char *const text[] = {"no captured ranges published yet", "the published ranges torn or too many",
+                                       "a collection of the renderer's running"};
+    static uint32_t told;
+    if (__atomic_fetch_or(&told, 1u << why, __ATOMIC_RELAXED) & (1u << why)) return;
+    char line[160];
+    snprintf(line, sizeof line, "rp: a submit's capture asks the renderer's way: %s (once a reason)", text[why]);
+    rpx_log_fn(line);
+}
 static void precollect(void) {
     if (!g_state || !rp_g_host->collect_written_in) return;
     uint64_t r[RP_CAP_RANGES][2], gen = 0, n = 0;
     int got = 0;
     for (int i = 0; i < SEQ_TRIES && !got; i++) {
         const uint64_t s1 = __atomic_load_n(&g_state->cap_seq, __ATOMIC_ACQUIRE);
-        if (!s1) return;   /* (none asked yet) */
+        if (!s1) {   /* (none asked yet) */
+            pre_skip(0);
+            return;
+        }
         if (s1 & 1) {
             seq_pause();
             continue;
         }
         n = __atomic_load_n(&g_state->cap_n, __ATOMIC_RELAXED);
         gen = __atomic_load_n(&g_state->cap_gen, __ATOMIC_RELAXED);
-        if (n > RP_CAP_RANGES) return;
+        if (n > RP_CAP_RANGES) break;
         for (uint64_t k = 0; k < n; k++)
             r[k][0] = __atomic_load_n(&g_state->cap_ranges[k][0], __ATOMIC_RELAXED),
             r[k][1] = __atomic_load_n(&g_state->cap_ranges[k][1], __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         got = __atomic_load_n(&g_state->cap_seq, __ATOMIC_RELAXED) == s1;
     }
-    if (!got || !n) return;
+    if (!got || !n || n > RP_CAP_RANGES) {
+        pre_skip(1);
+        return;
+    }
     SCAN_LOCK();
     const uint64_t c1 = __atomic_load_n(&g_state->collect_seq, __ATOMIC_ACQUIRE);
     if (c1 & 1) {   /* (a collection running: the capture asks, as in one process, under its lock) */
         SCAN_UNLOCK();
+        pre_skip(2);
         return;
     }
     marks_drain();
@@ -883,7 +900,9 @@ static void precollect(void) {
     const uint64_t c2 = __atomic_load_n(&g_state->collect_seq, __ATOMIC_ACQUIRE);
     rp_wr w;
     rp_wr_init(&w);
-    rp_wr_u64(&w, gen);
+    (void)gen;
+    rp_wr_u64(&w, n);   /* (the ranges scanned: a capture takes the pages only for ranges inside them) */
+    rp_wr_bytes(&w, r, n * 16);
     rp_wr_u64(&w, c2 != c1);
     rp_wr_u64(&w, (uint64_t)k);
     rp_wr_bytes(&w, pages ? (const void *)pages : (const void *)"", pages ? (uint64_t)k * 4 : 0);
@@ -1266,7 +1285,7 @@ static pthread_mutex_t pg_lock = PTHREAD_MUTEX_INITIALIZER;
 #endif
 typedef struct { uint32_t *p; uint64_t n, cap; } pg_list;
 static pg_list pg_kept, pg_left;   /* (the newest submit's pages, for its capture; any not taken by a capture) */
-static uint64_t pg_gen;            /* (the kept pages' ranges' generation) */
+static uint64_t pg_ranges[RP_CAP_RANGES][2], pg_nranges;   /* (the ranges the game scanned for them) */
 static int pg_has, pg_unsure;
 static uint64_t cap_published[RP_CAP_RANGES][2], cap_published_n;   /* (the publisher's copy: cap_ranges) */
 static int pg_add(pg_list *l, const uint32_t *p, uint64_t n) {
@@ -1284,9 +1303,13 @@ static int pg_add(pg_list *l, const uint32_t *p, uint64_t n) {
 }
 int rpd_pages(void *user, rp_rd *in, rp_wr *out, int run) {
     (void)user, (void)out;
-    const uint64_t gen = rp_rd_u64(in), unsure = rp_rd_u64(in), n = rp_rd_u64(in);
+    const uint64_t nr = rp_rd_u64(in);
+    uint64_t rn = 0;
+    const void *rr = rp_rd_bytes(in, &rn, RP_CAP_RANGES * 16);
+    const uint64_t unsure = rp_rd_u64(in), n = rp_rd_u64(in);
     const void *p = rp_rd_exact(in, rpb_mul(n, 4));
-    if (n > PAGES_MAX || (n && !p) || unsure > 1 || rp_rd_done(in)) return RP_E_CHECK;
+    if (nr > RP_CAP_RANGES || !rr || rn != nr * 16 || n > PAGES_MAX || (n && !p) || unsure > 1 || rp_rd_done(in))
+        return RP_E_CHECK;
     if (!run) return 0;
     const uint64_t limit = r_words[INIT_GUEST_SIZE] >> 12;
     PG_LOCK();
@@ -1295,15 +1318,53 @@ int rpd_pages(void *user, rp_rd *in, rp_wr *out, int run) {
     const uint32_t *q = (const uint32_t *)p;
     for (uint64_t i = 0; i < n; i++)
         if (q[i] < limit) pg_add(&pg_kept, q + i, 1);   /* (a page outside the window: refused) */
-    pg_gen = gen, pg_unsure = (int)unsure, pg_has = 1;
+    memcpy(pg_ranges, rr, (size_t)rn), pg_nranges = nr;
+    pg_unsure = (int)unsure, pg_has = 1;
     PG_UNLOCK();
     return 0;
 }
-/* the published ranges set to these, when they differ (the next submit's scan reads them) */
+/* whether every range of `a` lies inside one of `b` */
+static int ranges_inside(const uint64_t (*a)[2], uint64_t na, const uint64_t (*b)[2], uint64_t nb) {
+    for (uint64_t i = 0; i < na; i++) {
+        int in = 0;
+        for (uint64_t j = 0; j < nb && !in; j++) in = a[i][0] >= b[j][0] && a[i][1] <= b[j][1];
+        if (!in && a[i][0] < a[i][1]) return 0;
+    }
+    return 1;
+}
+static int range_cmp(const void *x, const void *y) {
+    const uint64_t *a = (const uint64_t *)x, *b = (const uint64_t *)y;
+    return a[0] < b[0] ? -1 : a[0] > b[0];
+}
+/* the published ranges grown to hold these as well (sorted, joined where they touch, the closest joined past
+   RP_CAP_RANGES): a submit's capture asks for its own pools' ranges, which differ from one submit to the next, so the
+   game scans the union of those asked and each capture takes the pages of its own */
 static void cap_publish(const uint64_t (*ranges)[2], int n) {
-    if (!r_state) return;
-    if (n < 0 || (uint64_t)n > RP_CAP_RANGES) n = 0;   /* (too many: none published, the capture asks) */
-    if ((uint64_t)n == cap_published_n && !memcmp(cap_published, ranges, (size_t)n * 16)) return;
+    if (!r_state || n <= 0) return;
+    if (ranges_inside(ranges, (uint64_t)n, (const uint64_t(*)[2])cap_published, cap_published_n)) return;
+    static uint64_t u[RP_CAP_RANGES * 2 + 1024][2];
+    uint64_t m = 0;
+    for (uint64_t k = 0; k < cap_published_n; k++) u[m][0] = cap_published[k][0], u[m][1] = cap_published[k][1], m++;
+    for (int k = 0; k < n && m < sizeof u / sizeof u[0]; k++)
+        if (ranges[k][0] < ranges[k][1]) u[m][0] = ranges[k][0], u[m][1] = ranges[k][1], m++;
+    qsort(u, (size_t)m, sizeof u[0], range_cmp);
+    uint64_t w = 0;
+    for (uint64_t k = 0; k < m; k++) {
+        if (w && u[k][0] <= u[w - 1][1]) {
+            if (u[k][1] > u[w - 1][1]) u[w - 1][1] = u[k][1];
+        } else {
+            u[w][0] = u[k][0], u[w][1] = u[k][1], w++;
+        }
+    }
+    while (w > RP_CAP_RANGES) {   /* (the two with the smallest gap joined) */
+        uint64_t best = 0;
+        for (uint64_t k = 1; k + 1 < w; k++)
+            if (u[k + 1][0] - u[k][1] < u[best + 1][0] - u[best][1]) best = k;
+        u[best][1] = u[best + 1][1];
+        memmove(u[best + 1], u[best + 2], (size_t)(w - best - 2) * 16);
+        w--;
+    }
+    ranges = (const uint64_t(*)[2])u, n = (int)w;
     const uint64_t s = __atomic_load_n(&r_state->cap_seq, __ATOMIC_RELAXED);
     __atomic_store_n(&r_state->cap_seq, s | 1, __ATOMIC_RELAXED);
     __atomic_thread_fence(__ATOMIC_RELEASE);
@@ -1325,16 +1386,30 @@ static int64_t pg_out(pg_list *l, uint32_t **pages) {
    these very ranges, sure; else asked, with any it sent besides */
 int64_t rpr_collect_written_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) {
     PG_LOCK();
-    const int same = r_state && n > 0 && (uint64_t)n == cap_published_n &&
-                     !memcmp(cap_published, ranges, (size_t)n * 16) &&
-                     pg_gen == __atomic_load_n(&r_state->cap_gen, __ATOMIC_RELAXED);
     pg_list mine = {0, 0, 0};
-    int sure = 0;
-    if (pg_has && same) {
-        mine = pg_kept, sure = !pg_unsure;
-        pg_kept = (pg_list){0, 0, 0}, pg_has = 0;
+    int sure = 0, why = 0;
+    if (!pg_has) why = 1;
+    else if (n <= 0 || !ranges_inside(ranges, (uint64_t)n, (const uint64_t(*)[2])pg_ranges, pg_nranges)) why = 2;
+    else {
+        /* (the pages in these ranges this capture's; the rest, in the ranges scanned besides, for the collection) */
+        for (uint64_t i = 0; i < pg_kept.n; i++) {
+            const uint64_t a = (uint64_t)pg_kept.p[i] << 12;
+            int in = 0;
+            for (int k = 0; k < n && !in; k++) in = a + 4096 > ranges[k][0] && a < ranges[k][1];
+            pg_add(in ? &mine : &pg_left, pg_kept.p + i, 1);
+        }
+        pg_kept.n = 0, pg_has = 0;
+        sure = !pg_unsure;
+        if (!sure) why = 3;
     }
     PG_UNLOCK();
+    if (why) {   /* (once a reason: why the capture asked the game) */
+        static const char *const text[] = {"", "no pages came with the submit (the game's log says why)",
+                                           "its ranges not inside those the game scanned", "a collection ran during the game's scan"};
+        static uint32_t told;
+        if (!(__atomic_fetch_or(&told, 1u << why, __ATOMIC_RELAXED) & (1u << why)))
+            rpx_say("rp: a submit's capture asked the game: %s%s (once a reason)", text[why], "");
+    }
     if (!sure) {
         uint32_t *asked = NULL;
         const int64_t k = ask_collect_written_in(ranges, n, &asked);

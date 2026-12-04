@@ -58,8 +58,14 @@ int main() {
     *k.find(3, a) = 31;   // (what find gives is the kept one: its submission value is updated there)
     expect(*k.find(3, a) == 31, "find gives the kept copy itself");
     dropped.clear();
+    k.make_room(150, dropped);   // (250 held of 300: 150 more drop the least recent, (1, b); (3, a), found last, stays)
+    expect(dropped.size() == 1 && dropped[0] == 11 && k.size() == 1 && k.bytes() == 150 && k.find(3, a),
+           "make_room drops until it fits");
+    dropped.clear();
+    k.make_room(10, dropped);
+    expect(dropped.empty(), "make_room drops nothing when it fits");
     k.clear(dropped);
-    expect(k.size() == 0 && k.bytes() == 0 && dropped.size() == 2, "clear gives every copy back");
+    expect(k.size() == 0 && k.bytes() == 0 && dropped.size() == 1 && dropped[0] == 31, "clear gives every copy back");
 
     // (the bytes a present copies: none unless the switch is set; each present starts from nothing)
     expect(bc_keep::present_bytes(nullptr) == 0 && bc_keep::present_bytes("") == 0, "budget unset: no limit");

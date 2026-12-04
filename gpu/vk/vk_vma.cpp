@@ -712,6 +712,42 @@ bool create_buffer_cached(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buf
     if (mapped) *mapped = info.pMappedData;
     return true;
 }
+/// (longshot) A pool of cached host memory with all its blocks made now (`blocks` of `block_bytes`; fewer, halving, when there
+/// is no room for them all) and no more later: a buffer taken from it (create_buffer_in) asks the driver for no memory. A new
+/// block of create_buffer_cached took up to 9 ms (PC) and 21 ms (RTX 3060 Laptop) of the replay thread at an eviction (#3183's
+/// BC images kept in system memory). Null: none made; `made`: its blocks
+VmaPool create_cached_pool(uint64_t block_bytes, size_t blocks, VkBufferUsageFlags usage, size_t& made) {
+    made = 0;
+    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bi.size = block_bytes;
+    bi.usage = usage;
+    VmaAllocationCreateInfo ai{};   // (create_buffer_cached's memory, not mapped)
+    ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
+    ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT;
+    uint32_t type = 0;
+    if (vmaFindMemoryTypeIndexForBufferInfo(vma, &bi, &ai, &type) != VK_SUCCESS) return VK_NULL_HANDLE;
+    VmaPoolCreateInfo pi{};
+    pi.memoryTypeIndex = type;
+    pi.blockSize = block_bytes;
+    pi.priority = memory_tiers().rest;
+    for (size_t n = blocks; n; n /= 2) {
+        pi.minBlockCount = pi.maxBlockCount = n;
+        VmaPool pool = VK_NULL_HANDLE;
+        if (vmaCreatePool(vma, &pi, &pool) == VK_SUCCESS) return made = n, pool;
+    }
+    return VK_NULL_HANDLE;
+}
+/// A buffer from create_cached_pool's pool: part of a block already made, false when no block has room
+bool create_buffer_in(VmaPool pool, uint64_t size, VkBufferUsageFlags usage, VkBuffer& buffer, VmaAllocation& allocation) {
+    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bi.size = size;
+    bi.usage = usage;
+    VmaAllocationCreateInfo ai{};
+    ai.pool = pool;
+    if (vmaCreateBuffer(vma, &bi, &ai, &buffer, &allocation, nullptr) != VK_SUCCESS) return false;
+    buffer_count(allocation, true);
+    return true;
+}
 bool host_cached(VmaAllocation allocation) {
     VkMemoryPropertyFlags f = 0;
     if (allocation) vmaGetAllocationMemoryProperties(vma, allocation, &f);

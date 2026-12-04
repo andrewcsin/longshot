@@ -3,7 +3,8 @@
 // it takes that copy back by a GPU copy instead of a decode and a BC encode. Only cards that evict pay anything: nothing is
 // kept before an eviction. Off unless RX_VK_BC_KEEP_MB is set (the memory kept at most; auto: the default size below): no
 // gain where measured, a few more slow frames at the evictions (the PR's Measurements), so for testers on smaller cards.
-// RX_VK_BC_KEEP_PRESENT_MB caps the bytes one present copies (PresentBudget).
+// RX_VK_BC_KEEP_PRESENT_MB caps the bytes one present copies (PresentBudget). The copies' memory is made all at once, by a
+// thread of its own, at the first eviction (vk_texture.cpp keep_memory), not by the replay thread copy by copy.
 // tests/test_bc_keep.py
 #pragma once
 #include "astc_reuse.h"
@@ -94,10 +95,14 @@ public:
     }
     /// Keeps a copy (wanted() said so): the least recently used ones go into `dropped` until it fits
     void put(uint64_t hash, const astc_reuse::Shape& shape, uint64_t bytes, T value, std::vector<T>& dropped) {
-        while (!lru.empty() && held + bytes > cap) drop_last(dropped);
+        make_room(bytes, dropped);
         lru.push_front(Entry{hash, shape, bytes, value});
         by_hash.emplace(hash, lru.begin());
         held += bytes;
+    }
+    /// The least recently used ones into `dropped` until `bytes` more fit (before their memory is taken: put then drops none)
+    void make_room(uint64_t bytes, std::vector<T>& dropped) {
+        while (!lru.empty() && held + bytes > cap) drop_last(dropped);
     }
     void clear(std::vector<T>& dropped) {
         while (!lru.empty()) drop_last(dropped);

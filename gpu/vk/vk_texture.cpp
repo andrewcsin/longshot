@@ -3290,7 +3290,34 @@ bc_keep::Kept<KeptBc> kept_bc;   // (keep_mu)
 std::vector<KeptBc> keep_dead;   // (keep_mu: dropped, destroyed once the GPU is past their value)
 bc_keep::PresentBudget keep_budget;   // (keep_mu)
 std::atomic<int64_t> st_kept{0}, st_kept_bytes{0}, st_kept_taken{0}, st_kept_taken_bytes{0}, st_kept_missed{0},
-    st_kept_failed{0}, st_kept_over_budget{0}, st_keep_ns{0}, st_keep_ns_most{0};
+    st_kept_failed{0}, st_kept_over_budget{0}, st_keep_ns{0}, st_keep_ns_most{0}, st_kept_unready{0};
+constexpr VkBufferUsageFlags kKeepUsage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+constexpr uint64_t kKeepBlock = 64ull << 20;   // (the kept copies' memory: blocks of 64 MB, one more than the cap needs)
+std::atomic<VmaPool> keep_pool{VK_NULL_HANDLE};
+std::atomic<uint64_t> keep_completed{0};   // (the last submission the GPU is done with, as keep_frame saw it)
+std::atomic_flag keep_pool_asked = ATOMIC_FLAG_INIT;
+/// The kept copies' memory, all made at once by a thread of its own at the first eviction, not on the replay thread copy by
+/// copy (create_cached_pool); null until it is there, when an evicted image is not kept
+VmaPool keep_memory(uint64_t cap) {
+    if (VmaPool p = keep_pool.load(std::memory_order_acquire)) return p;
+    if (!keep_pool_asked.test_and_set()) {
+        try {
+            std::thread([cap] {
+                const auto t0 = std::chrono::steady_clock::now();
+                size_t made = 0;
+                VmaPool p = create_cached_pool(kKeepBlock, (size_t)(cap / kKeepBlock) + 1, kKeepUsage, made);
+                logf("vk: BC images kept: their memory made, %zu blocks of %llu MB in %lld ms%s", made,
+                     (unsigned long long)(kKeepBlock >> 20),
+                     (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count(),
+                     p ? "" : ": none, no image kept");
+                keep_pool.store(p, std::memory_order_release);
+            }).detach();
+        } catch (const std::exception& e) {
+            logf("vk: BC images kept: no thread to make their memory (%s): none kept", e.what());
+        }
+    }
+    return VK_NULL_HANDLE;
+}
 uint64_t system_ram_bytes();   // (below)
 uint64_t keep_cap() {
     static const uint64_t cap = [] {
@@ -3352,12 +3379,26 @@ void keep_store(Texture& t, VkCommandBuffer& cmd) {
             return;
         }
     }
+    const VmaPool pool = keep_memory(keep_cap());
+    if (!pool) {
+        st_kept_unready++;
+        return;
+    }
+    {   // (room made first, its memory being all there is: the dropped copies the GPU is done with free theirs now)
+        std::vector<KeptBc> dropped, done;
+        {
+            std::lock_guard lk(keep_mu);
+            kept_bc.make_room(total, dropped);
+            for (const KeptBc& d : dropped) (d.value <= keep_completed.load() ? done : keep_dead).push_back(d);
+        }
+        for (const KeptBc& d : done) destroy_buffer(d.buffer, d.allocation);
+    }
     KeptBc k;
-    if (!create_buffer_cached(total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, k.buffer,
-                              k.allocation, nullptr, false)) {
+    if (!create_buffer_in(pool, total, kKeepUsage, k.buffer, k.allocation)) {
         static int logged;
         if (logged++ < 8)
-            logf("vk: no system memory for evicted texture #%u's BC image (%llu KB): not kept", t.id, (unsigned long long)(total >> 10));
+            logf("vk: no room in the kept BC images' memory for evicted texture #%u's (%llu KB): not kept", t.id,
+                 (unsigned long long)(total >> 10));
         st_kept_failed++;
         return;
     }
@@ -3414,6 +3455,7 @@ bool keep_take(Texture& tex) {
 }
 /// (each texture_frame) the dropped copies the GPU is done with, destroyed
 void keep_frame(uint64_t completed) {
+    keep_completed.store(completed);
     std::vector<KeptBc> done;
     {
         std::lock_guard lk(keep_mu);
@@ -7987,8 +8029,9 @@ void texture_frame(uint64_t completed) {
                  (long long)(st_kept_taken_bytes.load() >> 20), (long long)st_kept_missed.load(), (long long)st_kept_failed.load(),
                  kept_bc.size(), (unsigned long long)(kept_bc.bytes() >> 20), (unsigned long long)(kept_bc.cap_bytes() >> 20));
             logf("vk: BC images kept, the copies: %llu presents copied (%llu MB at most in one), %lld left over the present's "
-                 "budget; keeping took %lld ms of CPU (%lld us at most once)", (unsigned long long)keep_budget.presents_copying(),
-                 (unsigned long long)(keep_budget.most_bytes() >> 20), (long long)st_kept_over_budget.load(),
+                 "budget, %lld before their memory was made; keeping took %lld ms of CPU (%lld us at most once)",
+                 (unsigned long long)keep_budget.presents_copying(), (unsigned long long)(keep_budget.most_bytes() >> 20),
+                 (long long)st_kept_over_budget.load(), (long long)st_kept_unready.load(),
                  (long long)(st_keep_ns.load() / 1000000), (long long)(st_keep_ns_most.load() / 1000));
         }
         for (size_t i = 0; i < big.size() && i < 8; i++)

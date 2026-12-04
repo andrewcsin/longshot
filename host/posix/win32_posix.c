@@ -763,11 +763,23 @@ static struct { uintptr_t base; size_t size; } regions[256];
 static pthread_mutex_t regions_mu = PTHREAD_MUTEX_INITIALIZER;
 /* guest pages given back so that they read as zero: MADV_REMOVE when the window is the memfd's (hos_main.c), as
    MADV_DONTNEED leaves a shared mapping's pages as they were; MADV_DONTNEED elsewhere */
+#ifdef HOS_POSIX_RENDERER
+#include "../../gpu/vk/vk_window_link.h"
+/* (the Vulkan back end's copy: the window's state from whoever owns the window, gpu/vk/vk_api.h MkwVkWindowLink, set by
+   mkwvk_window_link; never the executable's symbols by name, which the renderer's own process does not have) */
+__attribute__((visibility("hidden"))) const MkwVkWindowLink *hos_posix_window_link;
+static const MkwVkWindowLink *window_link(void) { return __atomic_load_n(&hos_posix_window_link, __ATOMIC_ACQUIRE); }
+#endif
 static int discard_pages(void *p, size_t n) {
     typedef int (*DiscardFn)(void *, size_t);
     static DiscardFn fn;
     static int looked;
+#ifdef HOS_POSIX_RENDERER
+    (void)looked;
+    fn = window_link() ? window_link()->guest_discard : NULL;
+#else
     if (!looked) fn = (DiscardFn)dlsym(RTLD_DEFAULT, "hos_posix_guest_discard"), looked = 1;
+#endif
     if (fn && (uintptr_t)p >= GUEST_LO && (uintptr_t)p + n <= GUEST_HI) return fn(p, n);
     return madvise(p, n, MADV_DONTNEED);
 }
@@ -863,7 +875,18 @@ SIZE_T VirtualQuery(const void *addr, MEMORY_BASIC_INFORMATION *mbi, SIZE_T size
 }
 
 /* ---- modules ---- */
+#ifdef LONGSHOT_RENDER_PROCESS
+/* (longshot_render's copy, gpu/proc/rp_window.c: the process is the builder's executable, so the window's SDL, title
+   and icon are looked for beside the game's program, in the game folder the start message named) */
+__attribute__((visibility("hidden"))) char rp_window_exe[PATH_MAX];
+#endif
 static void exe_path(char *out, size_t cap) {
+#ifdef LONGSHOT_RENDER_PROCESS
+    if (rp_window_exe[0] && strlen(rp_window_exe) < cap) {
+        strcpy(out, rp_window_exe);
+        return;
+    }
+#endif
     const ssize_t n = readlink("/proc/self/exe", out, cap - 1);
     out[n > 0 ? n : 0] = 0;
 }
@@ -1394,23 +1417,33 @@ LPTOP_LEVEL_EXCEPTION_FILTER SetUnhandledExceptionFilter(LPTOP_LEVEL_EXCEPTION_F
 /* ---- the window's state, kept by display_sdl.c in the executable (found by name from the Vulkan back end) ---- */
 static volatile uint8_t no_keys[256];
 static volatile uint8_t *keys_table(void) {
+#ifdef HOS_POSIX_RENDERER
+    const MkwVkWindowLink *l = window_link();
+    return l && l->keys ? l->keys : no_keys;
+#else
     static volatile uint8_t *keys;
     if (!keys) {
         volatile uint8_t *k = (volatile uint8_t *)dlsym(RTLD_DEFAULT, "hos_posix_keys");
         keys = k ? k : no_keys;
     }
     return keys;
+#endif
 }
 SHORT GetAsyncKeyState(int vk) { return keys_table()[vk & 255] ? (SHORT)0x8000 : 0; }
 SHORT GetKeyState(int vk) { return GetAsyncKeyState(vk); }
 static volatile int *window_state(void) {   /* [0] focused, [1] screen width, [2] screen height, [3] fullscreen */
     static volatile int none[4];
+#ifdef HOS_POSIX_RENDERER
+    const MkwVkWindowLink *l = window_link();
+    return l && l->window ? l->window : none;
+#else
     static volatile int *s;
     if (!s) {
         volatile int *k = (volatile int *)dlsym(RTLD_DEFAULT, "hos_posix_window");
         s = k ? k : none;
     }
     return s;
+#endif
 }
 int GetSystemMetrics(int index) {
     if (index == SM_CXSCREEN) return window_state()[1];
@@ -1423,18 +1456,28 @@ HWND GetForegroundWindow(void) { return __atomic_load_n(&window_state()[0], __AT
    hos_input_taken counts the game's window as in front then, so a scripted run's keys reach what reads held keys */
 int hos_bridge_key_held(void) {
     static volatile int none;
+#ifdef HOS_POSIX_RENDERER
+    (void)none;
+    const MkwVkWindowLink *l = window_link();
+    return l && l->bridge_held && __atomic_load_n(l->bridge_held, __ATOMIC_ACQUIRE) != 0;
+#else
     static volatile int *held;
     if (!held) {
         volatile int *h = (volatile int *)dlsym(RTLD_DEFAULT, "hos_posix_bridge_held");
         held = h ? h : &none;
     }
     return __atomic_load_n(held, __ATOMIC_ACQUIRE) != 0;
+#endif
 }
 BOOL PostMessageA(HWND w, UINT msg, WPARAM wp, LPARAM lp) {   /* (to the window's thread: display_sdl.c) */
     (void)w;
     typedef void (*PostFn)(uint32_t, uintptr_t, intptr_t);
     static PostFn post;
+#ifdef HOS_POSIX_RENDERER
+    post = window_link() ? window_link()->post_message : NULL;
+#else
     if (!post) post = (PostFn)dlsym(RTLD_DEFAULT, "hos_posix_post_message");
+#endif
     if (!post) return FALSE;
     post(msg, wp, lp);
     return TRUE;

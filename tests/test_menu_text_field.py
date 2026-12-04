@@ -177,8 +177,9 @@ def main():
     # (the text queue, to its taker: what follows it in rx_backend.c, the input recordings' callbacks, is another check's)
     # (the cut holds the input method's composition buffer too, which only hos_text_compose, not cut, fills: named once
     #  here so the fixture's -Werror takes it)
-    host_cut = (between(backend, "enum { TEXT_QUEUE", "static int host_take_text(") +
-                block(backend, "static int host_take_text(") + "\n"
+    queue = (ROOT / "host/text_queue.c").read_text(encoding="utf-8")   # (out of rx_backend.c: both processes build it)
+    host_cut = (between(queue, "enum { TEXT_QUEUE", "int host_take_text(") +
+                block(queue, "int host_take_text(") + "\n"
                 + "char *const composition_not_cut = text_compose;\n")
     win = (ROOT / "host/display.c").read_text(encoding="utf-8")
     win_keys = block(win[win.index("case WM_KEYDOWN: {"):], "if (hos_text_focus()) {")

@@ -632,6 +632,8 @@ typedef struct MkwVkWindow {
     /* (version 3) the desktop's size in pixels, 0 x 0 when not known (the Quality preset Auto (this PC)) */
     void (*desktop_size)(void *window, int *width, int *height);
 } MkwVkWindow;
+
+#include "vk_window_link.h"   /* (MkwVkWindowLink, mkwvk_window_link) */
 #endif
 
 #ifdef __cplusplus

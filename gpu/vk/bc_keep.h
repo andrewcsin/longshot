@@ -89,9 +89,10 @@ public:
             if (i->second->shape == shape) return true;
         return false;
     }
-    /// Whether a copy of `bytes` would be kept: not one already kept, nor one over the whole cap
+    /// Whether a copy of `bytes` would be kept: not one already kept, nor one over a quarter of the cap (as #2273: one big
+    /// image does not push out most of the others)
     bool wanted(uint64_t hash, const astc_reuse::Shape& shape, uint64_t bytes) const {
-        return bytes && bytes <= cap && !has(hash, shape);
+        return bytes && bytes <= cap / 4 && !has(hash, shape);
     }
     /// Keeps a copy (wanted() said so): the least recently used ones go into `dropped` until it fits
     void put(uint64_t hash, const astc_reuse::Shape& shape, uint64_t bytes, T value, std::vector<T>& dropped) {

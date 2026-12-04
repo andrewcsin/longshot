@@ -12,7 +12,7 @@ use host_sys::devices::{self as host, Monitor, Named};
 use host_sys::settings_abi::LsSettings;
 use host_sys::settings_link::{self as link, Action, LsCapabilities, LsRendererStatus, c_text};
 
-use super::output;
+use super::{menu_input, output};
 
 /// The microphones listed, at most (the row's).
 const MICS_MOST: usize = 64;
@@ -366,12 +366,10 @@ fn with<R>(f: impl FnOnce(&mut Devices) -> R) -> R {
 
 /// A game frame, over the settings now (the acquire phase).
 pub fn frame(s: &LsSettings) {
-    // (the status is asked before the lock: its game's part takes it)
-    let menu_open = link::status().is_some_and(|s| s.menu_open != 0);
-    // (RX_VK_MENU_SCRIPT's runs never have the focus, headless or unfocused, and count as focused there: a scripted
+    let menu_open = menu_input::is_open();
+    // (a test's script's runs never have the focus, headless or unfocused, and count as focused there: a scripted
     // Enter on Test microphone starts the test as a player's does)
-    static SCRIPTED: std::sync::LazyLock<bool> =
-        std::sync::LazyLock::new(|| std::env::var_os("RX_VK_MENU_SCRIPT").is_some());
+    static SCRIPTED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| menu_input::Script::env().is_some());
     let focused = *SCRIPTED || host::window_focused();
     with(|d| d.frame(s, menu_open, focused));
 }
@@ -388,6 +386,10 @@ fn capabilities_part(c: &mut LsCapabilities) {
 
 fn status_part(s: &mut LsRendererStatus) {
     with(|d| d.status(s));
+    menu_input::with(|m| {
+        s.menu_open = u8::from(m.is_open());
+        s.close_asked = u8::from(m.close_asked());
+    });
     // (the scan's and the vibration's state as the host has them now)
     let scan = host::nfc_scan(false);
     s.nfc_scan = u8::try_from(scan.clamp(0, 255)).unwrap_or(0);
@@ -401,6 +403,23 @@ fn action_part(a: &Action<'_>) -> Option<i32> {
         // (the page shown: the microphone test runs on Audio's)
         Action::Page(page) => {
             with(|d| (*page).clone_into(&mut d.page));
+            Some(1)
+        }
+        // (the menu's own: the renderer has no menu)
+        Action::HoldClose(on) => {
+            menu_input::with(|m| m.hold_close(*on));
+            Some(1)
+        }
+        Action::Close => {
+            menu_input::with(menu_input::Menu::close);
+            Some(1)
+        }
+        Action::Open => {
+            menu_input::with(menu_input::Menu::open);
+            Some(1)
+        }
+        Action::Debug(mod_id) if !mod_id.is_empty() => {
+            menu_input::with(|m| m.debug_open(mod_id));
             Some(1)
         }
         _ => None,

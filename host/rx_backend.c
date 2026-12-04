@@ -363,7 +363,7 @@ static void host_wide_sides(MkwVkWideSides *out) {   /* (MkwVkHost.wide_sides: t
     out->x0 = g.x0, out->side = g.side, out->possible = g.possible, out->world = g.world;
 }
 int hos_mouse_pointer(MkwVkPointer *out);   /* display.c, posix/display_sdl.c */
-int hos_keyboard_counts(int key);   /* nn_hid.c: shared menu/gameplay keyboard policy */
+int hos_keyboard_counts(int key);   /* nn_hid.c: the keyboard acceptance policy */
 static uint8_t *host_romfs_read(const char *rel, size_t *n, size_t limit) { return hos_romfs_read(rel, n, limit); }
 static void host_romfs_free(void *p) { free(p); }
 const char *hos_options_file(void);   /* options_path.c */
@@ -618,8 +618,6 @@ static const MkwVkHost vk_host = {
     .out_of_memory = host_out_of_memory,
     .perf_tracking = hos_perf_tracking,
     .ab_frame = hos_ab_frame,   /* (version 34, longshot: the frame trace's ab_side, host/hos_ab.c) */
-    .mod_keys = game_mod_keys,
-    .mods_state = game_mods_state,   /* (version 63: the mods' keys and the permission prompt, game/game.h) */
     .ab_value = host_ab_value,   /* (version 36, longshot: a renderer switch's A/B value, host/hos_ab.c) */
     .output_preview_request = nvn_output_preview_request,
 #ifdef _WIN32
@@ -647,6 +645,7 @@ static const MkwVkHost vk_host = {
     .game_world_models = game_world_models,   /* (version 56, longshot: the world layer's models) */
     .ui_present = game_ui_present,
     .ui_theme = game_ui_theme,
+    .ui_begin = game_ui_begin,
     .ui_font = game_ui_font,   /* (version 64, longshot: UI, game/game.h over game/crates/ui) */
     .engine_text = game_engine_text,   /* (version 65, longshot: the engine's own texts, game/game.h) */
     .text_compose = host_text_compose,
@@ -656,7 +655,6 @@ static const MkwVkHost vk_host = {
     .game_programs_seen = game_programs_seen,   /* (version 72, longshot: the mods' program hooks, game/game.h) */
     .scene_rgba16f = host_scene_rgba16f,   /* (version 73, longshot: the scene buffer RGBA16F, host/nn_vi.c) */
     .game_settings_changed = game_settings_changed,   /* (version 77, #2434: the bug report's changed settings, game/game.h) */
-    .keyboard_counts = hos_keyboard_counts,   /* (version 81, longshot: the Keyboard Auto/On/Off policy, host/nn_hid.c, issue #1563) */
     .turf_actor_position = game_turf_actor_position,   /* (version 81, longshot: Link's place for the simulated turf, game/game.h, #2772) */
     .game_language = hos_game_language_chosen,   /* (version 83, #2434: the language the game plays in, host/nn_applet.c) */
     .builder_bug_report = game_builder_bug_report,   /* (version 85, longshot: the Bug report, the builder's, game/game.h) */
@@ -932,10 +930,10 @@ const LsRendererStatus *rx_status(void) {
     return have ? &kept : NULL;
 }
 
-/* (version 69) what is up in the renderer, a JSON object for the control bridge's status; 0 none */
+/* what is up (the game's menu and UI), a JSON object for the control bridge's status; 0 with no renderer */
 int rx_control_state(char *out, size_t cap) {
     if (cap) out[0] = 0;
-    return vk && vk->control_state ? vk->control_state(out, cap) : 0;
+    return vk ? game_menu_control_state(out, (int)cap) : 0;
 }
 
 int rx_control_picture(HosControlPicture *out) {

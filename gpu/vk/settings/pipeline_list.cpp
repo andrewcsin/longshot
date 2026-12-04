@@ -77,7 +77,6 @@ void share_finish() {
     if (r < 0) return;
     share_said = fmt_text("%s%s", (share_saved).c_str(), (share_done_line(r)).c_str());
     share_busy.store(false);
-    menu_redraw();
 }
 std::string game_folder() { return game_folder_path(); }
 bool is_dir(const std::string& p) {

@@ -704,6 +704,11 @@ int hos_screen_mode(int index, int *width, int *height) {
     *width = (int)m.dmPelsWidth, *height = (int)m.dmPelsHeight;
     return 1;
 }
+int hos_window_menu_mouse(int free, int esc_opened) {
+    if (!hwnd) return 0;
+    PostMessageA(hwnd, WM_APP + 8, free != 0, free && esc_opened);
+    return 1;
+}
 void hos_window_restart(void) { if (hwnd) PostMessageA(hwnd, WM_APP + 9, 0, 0); }
 void hos_window_quit(void) { if (hwnd) PostMessageA(hwnd, WM_CLOSE, 0, 0); }
 
@@ -745,7 +750,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         if (GetCapture() == w && !(wp & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON))) ReleaseCapture();
         pointer_update(w, 0, 0);
         return 0;
-    case WM_APP + 8:   /* (the Insert menu opened or closed: gpu/vk/vk_menu.cpp) */
+    case WM_APP + 8:   /* (the Insert menu opened or closed: hos_window_menu_mouse) */
         menu_mouse(w, (int)wp, wp && lp);
         return 0;
     case WM_APP + 10:   /* (a game menu opened: hos_mouse_game_menu) */

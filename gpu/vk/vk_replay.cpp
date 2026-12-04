@@ -9913,7 +9913,6 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.jitter_sample = jitter_sample;
     t.frame_info = frame_info;
     t.shot = shot_ask;
-    t.control_state = menu_control_state;
     t.settings_apply = menu_settings_apply;   // (version 71: the game's settings, #2434)
     t.capabilities = menu_capabilities;
     t.renderer_action = menu_renderer_action;   // (version 74: the game's actions typed, #2434)
@@ -9931,14 +9930,14 @@ void fill_replay_table(MkwVkRenderer& t) {
     };
     t.renderer_status = [](LsRendererStatus* out) -> int {   // (the menu's, and what the frame's code alone knows)
         if (!menu_renderer_status(out)) return 0;
-        out->input_held = menu_is_open() || ui_captures_input();
+        out->input_held = ui_modal() || ui_captures_input();
         out->hdr_native = dev.hdr && opts.hdr == 2;
         out->dynres = effective_resolution_auto() && !temporal_full_scale();
         out->dynres_scale = temporal_full_scale() ? 10000 : effective_resolution_scale();
         out->native_zstd = (uint8_t)std::clamp(native_zstd_default.load(std::memory_order_acquire), 0, 255);
         out->render_state = (uint8_t)((dev.hdr ? HOS_RENDER_HDR : 0) |
                                       (present_native_pq.load(std::memory_order_relaxed) ? HOS_RENDER_NATIVE_HDR : 0) |
-                                      (menu_is_open() ? HOS_RENDER_MENU_OPEN : 0));
+                                      (ui_modal() ? HOS_RENDER_MENU_OPEN : 0));
         for (int i = 0; i < 3; i++) out->jitter[i] = jitter_option(HOS_OPT_DLSS_JITTER_W + i);
         out->render_thread = (uint8_t)((async_on() ? 1 : 0) | (out->render_thread & 2));   // (bit 0: the present poll's)
         return 1;

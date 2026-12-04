@@ -501,6 +501,11 @@ int hos_screen_primary(int *width, int *height) {
     return hos_monitor_screen_size(width, height) || hos_sdl_desktop_size(width, height);
 }
 int hos_screen_mode(int index, int *width, int *height) { (void)index; (void)width; (void)height; return 0; }
+int hos_window_menu_mouse(int free, int esc_opened) {
+    if (!window) return 0;
+    hos_posix_post_message(WM_APP + 8, free != 0, free && esc_opened);
+    return 1;
+}
 void hos_window_restart(void) { hos_posix_post_message(WM_APP + 9, 0, 0); }
 void hos_window_quit(void) {
     if (window) hos_posix_post_message(WM_CLOSE, 0, 0);

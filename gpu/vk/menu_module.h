@@ -29,7 +29,6 @@ bool dlss5_offered();   // (DLSS 5 can run here: NVIDIA's nvngx_dlssnr.dll found
 bool dlss5_model_offered();   // (the DLSS 5 model row shows: an RTX 50 with both files, NVIDIA's and the FP16 one)
 void bug_report_save();   // (the Bug report: gathered from the whole menu, written on a thread: vk_bug_report.h)
 const char* menu_version();   // (this build's version: builder/crates/build-compile gives it to gpu/vk/vk_version.cpp alone)
-void menu_redraw();   // (the menu drawn again at its next frame: a list it shows changed)
 namespace i18n {   // (vk_menu_i18n.h: the languages the language rows choose between)
 int lang_count();
 const char* lang_name(int index);

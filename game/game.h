@@ -1196,6 +1196,23 @@ void game_setting_text(const char *key, int value, char *out, size_t cap);
 // `out` writable for `cap` bytes.
 void game_settings_changed(char *out, size_t cap);
 
+// A present's start, before the renderer takes the UI's keys: the menu's keys and buttons taken and acted on
+// (`flags`: `MKW_UI_BEGIN_*`). `MKW_UI_SHELL_*`; `reserved`: eight words, a bit a virtual-key code that is the game's
+// this present.
+//
+// # Safety
+//
+// `reserved` null or writable for eight words. The renderer's presents, one at a time.
+uint32_t game_ui_begin(uint32_t flags, uint32_t *reserved);
+
+// What is up, for the control bridge's status: a JSON object into `out` (`cap` bytes; `{}` when it does not fit), its
+// length. Any thread.
+//
+// # Safety
+//
+// `out` null or writable for `cap` bytes.
+int game_menu_control_state(char *out, int cap);
+
 // The start's own arguments (testing.c's `modrt_tests_args`, dev.c's `modrt_dev_args`): `--mod-dev` is dev mode;
 // `--mod-tests <folder>` (else `HOS_MOD_TESTS`) sets the test mode's switches ([`plan`]) and makes and empties the
 // results' folder. -1: the game starts; 2: a path too long (said on stderr), the run
@@ -1205,23 +1222,6 @@ void game_settings_changed(char *out, size_t cap);
 //
 // `argv` must be null or hold `argc` pointers, each null or a NUL-terminated string (UTF-8).
 int game_start_args(int argc, char *const *argv);
-
-// The serial of the permission prompt waiting for the player's answer (0 none: the renderer opens the menu for the Mods
-// tab system mod to show it) and a number for the mods' order and switches (0 while they are the start's: the restart
-// question names them). Any thread.
-//
-// # Safety
-//
-// Each pointer null or writable.
-void game_mods_state(uint32_t *prompt, uint64_t *changed);
-
-// [`mod_keys`] of the newest snapshot into `out` (`cap` bytes, cut at a line's end when it is too long): the bytes the
-// whole text takes, so a caller with too little room can ask again. The renderer's menu thread.
-//
-// # Safety
-//
-// `out` null or writable for `cap` bytes.
-size_t game_mod_keys(char *out, size_t cap);
 
 // `longshot --version [--json]`, `longshot --help` (and `longshot mod`, which points at the builder): the host's main
 // calls this first, with its own `argc` and `argv`. The command's exit code, or -1 when the command line is not the

@@ -230,7 +230,8 @@ enum {
     LS_ACTION_SAVE_CACHE = 7,  /* the pipeline cache saved now, whole (Restart now: before the window closes) */
     LS_ACTION_PAGE = 8,        /* the page the menu shows now: key its id (a tab's or a link's page); the mic test's, taken
                                   by the game itself (api services/devices.rs), never the renderer */
-    LS_ACTION_OPEN = 9         /* the menu opened, as its key opens it (settingsHost.open); nothing when it is open */
+    LS_ACTION_OPEN = 9         /* the menu opened, as its key opens it (settingsHost.open); nothing when it is open; taken by the
+                                  game itself, never the renderer */
 };
 /* (MkwVkRenderer.output_preview's op, version 76) the Output resolution's live preview, which the game drives */
 enum {

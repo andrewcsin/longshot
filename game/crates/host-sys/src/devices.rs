@@ -305,6 +305,92 @@ pub fn vibration_status() -> i32 {
     }
 }
 
+/// One press of the virtual key `vk` taken from the window's queue: 0 none, 1 the window's own, 2 the control bridge's.
+pub fn take_key_press(vk: u16) -> i32 {
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: a value call, any thread's.
+        unsafe { crate::ffi::hos_vk_take_key_press(i32::from(vk)) }
+    }
+    #[cfg(feature = "fake")]
+    {
+        let _ = vk;
+        0
+    }
+}
+
+/// The pads' buttons now, by position.
+#[must_use]
+pub fn pad_raw() -> u32 {
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: a value call.
+        unsafe { crate::ffi::hos_pad_raw() }
+    }
+    #[cfg(feature = "fake")]
+    {
+        0
+    }
+}
+
+/// Whether the key is down, whoever's the input is.
+#[must_use]
+pub fn key_held(vk: i32) -> bool {
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: a value call.
+        unsafe { crate::ffi::hos_key_held(vk) != 0 }
+    }
+    #[cfg(feature = "fake")]
+    {
+        let _ = vk;
+        false
+    }
+}
+
+/// Whether the Keyboard row lets this key count.
+#[must_use]
+pub fn keyboard_counts(vk: i32) -> bool {
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: a value call.
+        unsafe { crate::ffi::hos_keyboard_counts(vk) != 0 }
+    }
+    #[cfg(feature = "fake")]
+    {
+        let _ = vk;
+        true
+    }
+}
+
+/// The prompts' face in use (`HOS_PROMPT_*`; 0 the Switch's).
+#[must_use]
+pub fn prompts_face() -> i32 {
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: a value call.
+        unsafe { crate::ffi::hos_prompts_face() }
+    }
+    #[cfg(feature = "fake")]
+    {
+        -1
+    }
+}
+
+/// The window told to let the mouse go or take it back; `false` with no window yet.
+pub fn menu_mouse(free: bool, esc_opened: bool) -> bool {
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: a value call, any thread's.
+        unsafe { crate::ffi::hos_window_menu_mouse(i32::from(free), i32::from(esc_opened)) != 0 }
+    }
+    #[cfg(feature = "fake")]
+    {
+        fake::with(|f| f.asked.push(format!("mouse {free} {esc_opened}")));
+        true
+    }
+}
+
 /// Whether a window of the game's is in front.
 #[must_use]
 pub fn window_focused() -> bool {

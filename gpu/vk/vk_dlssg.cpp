@@ -63,6 +63,7 @@
 #include "vk_dlss.h"
 #include "vk_dlssg_layer.h"
 #include "vk_menu.h"
+#include "vk_ui.h"   // (ui_modal)
 #include "vk_paths.h"
 #include "vk_temporal.h"
 
@@ -902,7 +903,7 @@ void dlssg_before_present(bool game_frame) {
     if (inputs) s.missing = 0;
     else if (game_frame) s.missing++;
     const uint32_t want = (uint32_t)dlssg_rules::frames(rows_now(s), s.frames_max.load(std::memory_order_relaxed));
-    const bool menu = menu_is_open();
+    const bool menu = ui_modal();
     // (the rows ask DLSS FG for frames from a temporal Upscaler whose engine does not run here: its runtime or DLL missing,
     // NGX's answer, FSR 3.1 off the chain. DLSS-G would have no inputs for the session; given up, the renderer's own frame
     // generation makes them, as without Streamline. On a game frame with the menu closed: under it the row may be changing)

@@ -372,7 +372,21 @@ void hos_window_restart(void);
 /* The window closed as by the player (Quit); nothing with no window. */
 void hos_window_quit(void);
 
+/* The window told to let the mouse go (`free`: the Insert menu open, or a mod's window with the focus; `esc_opened`:
+   the Esc that opened the menu had let a captured mouse go already) or to take it back. 0 with no window yet. */
+int hos_window_menu_mouse(int free, int esc_opened);
+
 /* ---- input (host/nn_hid.c, host/game_host.c) */
+/* One press of `key` (a Windows virtual key) taken from the window's queue of presses, as the UI takes them: 0 none,
+   MKW_VK_KEY_PRESS_OWN a press in the window, MKW_VK_KEY_PRESS_BRIDGE one the control bridge's key command sent (a
+   test's keyboard, taken whatever has the desktop's focus). */
+int hos_vk_take_key_press(int key);
+/* The pads' and the controls' buttons now, by position (HOS_PAD_*). */
+uint32_t hos_pad_raw(void);
+/* 1 when the Keyboard row (Auto, On, Off) lets this key count. */
+int hos_keyboard_counts(int vk);
+/* The face of the prompts in use (HOS_PROMPT_*). */
+int hos_prompts_face(void);
 /* Presses for the game, as the input movie's text writes them (`"0:A/200"`). */
 void hos_hid_tap(const char *presses);
 /* 1 while the player's input is not the game's (the Insert menu is open, or another window is in front). */

@@ -99,13 +99,7 @@ std::string device_name_text();   // (vk_main.cpp: the GPU the game runs on, as 
 bool output_preview_request(uint32_t width, uint32_t height);
 int output_preview_seconds();
 bool output_preview_answer(bool keep);
-void menu_tick();             // (each frame shown: the keys, while the game's window has the focus)
-bool menu_is_open();
-/// (longshot) The Insert menu's page (system/menu's) asked of UI:
-/// UI's tick asks it while the menu is open and its draw has not (headless the menu is drawn only into a shot)
-void menu_host_ask();
-/// (longshot) MkwVkRenderer.control_state (version 69): what is up, a JSON object into out, its length
-int menu_control_state(char* out, size_t cap);
+void menu_tick();             // (each frame shown: UI's input and the renderer's own work of a present)
 /// (longshot) The scene buffer is RGBA16F now, not the game's R11G11B10F: a mod asked for it with Native HDR (the host's
 /// hos_scene_rgba16f, the hook site render.sceneFormat; MkwVkHost.scene_rgba16f, version 73). The upscalers take it then
 bool scene_rgba16f();
@@ -140,11 +134,10 @@ void menu_note_frame(bool game_frame, int shown = 1);   // (the frame rates the 
 /// The game's picture's size (the Output resolution, its crop) and the window's, at each present: the Window scaling filter
 /// row says when it is not needed
 void menu_note_present_sizes(uint32_t picture_w, uint32_t picture_h, uint32_t window_w, uint32_t window_h);
-/// Over the window's image `index` (TRANSFER_DST_OPTIMAL before and after), w x h: the start-up screen, the menu and the FPS
-/// counter, drawn on the painter (vk_paint.h, vk_ui_theme.h). Nothing recorded while none of them shows
+/// Over the window's image `index` (TRANSFER_DST_OPTIMAL before and after), w x h: UI's frame (the start-up
+/// screen, the game's settings page, the mods' UI), drawn on the painter (vk_paint.h). Nothing recorded while none shows
 void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, int colour_vision);
-/// (headless shots, RX_VK_SHOT_MENU) What menu_record draws over the window, the same way (draw_overlays): the mods' UI
-/// (HUDs, windows, world labels, the FPS counter) and the Insert menu with its hosted page, over another image:
+/// (headless shots, RX_VK_SHOT_MENU) What menu_record draws over the window, the same way, over another image:
 /// TRANSFER_DST_OPTIMAL before and after, R8G8B8A8_UNORM with colour-attachment use, view a view of it
 void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h, int colour_vision = 0);
 /// (longshot) The start-up screen while the shaders are prepared (vk_main.cpp, vk_progress.h), drawn by menu_record under the
@@ -158,9 +151,6 @@ int menu_frame_stats(LsFrameStats* out, int detail);
 /// (MkwVkRenderer.frame_samples, version 87) The frames presented after since_ns (the host's clock), oldest first, the last
 /// 4 s at most, on the host's clock: their count, out filled up to cap (the newest)
 int menu_frame_samples(LsStatsColumn* out, int cap, int64_t since_ns);
-/// The Insert menu's unit for a window h pixels high (pixels per point, at the Menu size), the edge it keeps clear, and
-/// the Menu size's share of Medium (1 at Medium)
-void menu_unit_now(uint32_t h, float* unit, float* safe, float* share);
 /// The start-up screen's fade to black as it ends: 0 none, 1 black (vk_main.cpp prepare_with_screen)
 void startup_fade_to(float f);
 /// (longshot) The Upscaler row's one-time questions (NGX's start among them) asked on a thread of their own, once a run, as the

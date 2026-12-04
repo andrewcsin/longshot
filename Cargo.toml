@@ -50,6 +50,7 @@ members = [
     "game/crates/mods-stamp",
     "game/crates/code-mods",
     "game/crates/key-names",
+    "game/crates/binds",
     "game/crates/ts-transform",
     "game/crates/profile-mods",
     "game/crates/mod-archive",
@@ -131,6 +132,7 @@ strict-json = { path = "game/crates/strict-json" }
 mods-stamp = { path = "game/crates/mods-stamp" }
 code-mods = { path = "game/crates/code-mods" }
 key-names = { path = "game/crates/key-names" }
+binds = { path = "game/crates/binds" }
 ts-transform = { path = "game/crates/ts-transform" }
 profile-mods = { path = "game/crates/profile-mods" }
 mod-store = { path = "game/crates/mod-store" }
@@ -244,6 +246,35 @@ missing_docs = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# The mod tool's tests run the system mods' scripts and lay out their UI: unoptimised, they took 11 minutes, optimised
+# in these crates under 3 (2026-12-03). These crates rebuild more slowly after an edit.
+[profile.dev.package.game-ui]
+opt-level = 2
+
+[profile.dev.package.zeno]
+opt-level = 2
+
+[profile.dev.package.lyon_tessellation]
+opt-level = 2
+
+[profile.dev.package.lyon_path]
+opt-level = 2
+
+[profile.dev.package.swash]
+opt-level = 2
+
+[profile.dev.package.script]
+opt-level = 2
+
+[profile.dev.package.api]
+opt-level = 2
+
+[profile.dev.package.modtool]
+opt-level = 2
+
+[profile.dev.package.serde_json]
+opt-level = 2
 
 [profile.release]
 debug = "line-tables-only"

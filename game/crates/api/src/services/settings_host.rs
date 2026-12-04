@@ -8,7 +8,7 @@
 //! Longshot's own area mods' and any mod's). What only this PC knows comes from the renderer's capabilities
 //! (`host_sys::settings_link`): the lists a choice goes on with (`choicesFrom`), a row a capability hides (`needs`), the
 //! settings locked here and why, an upscaler's reason. The renderer's buttons are pressed through its typed action; the
-//! Play recording page is the host's recordings (`super::recordings`), the Controls grid the host's bindings.
+//! Play recording page is the host's recordings (`super::recordings`), the Controls grid the game's bindings.
 //!
 //! Every text the mod reads is in the menu's language, looked up in the mod's own strings (its i18n, `text_for`). A
 //! change settles its Promise at once; the engine hands it to the mod at the next acquire phase. The engine pushes:
@@ -188,8 +188,8 @@ fn generation_of(rows: &[MenuRow]) -> u64 {
     // (hashed together, then cut to a whole number JavaScript holds exactly, below 2^53: the cut alone would drop a
     // change in the high bits, where the renderer's generation holds the later capabilities, DLSS 5's among them)
     let mut all = std::collections::hash_map::DefaultHasher::new();
-    // (the ReShade presets installed: the preset row's choices)
-    (caps, h, lang, crate::reshade::generation()).hash(&mut all);
+    // (the themes too, whose names are the Menu theme's choices; and the ReShade presets installed, the preset row's)
+    (caps, h, lang, crate::themes::generation(), crate::reshade::generation()).hash(&mut all);
     for (bit, name) in [
         (link::ROW_OUTPUT_MISSING, "audio_output_device_name"),
         (link::ROW_MONITOR_MISSING, "fullscreen_monitor_name"),
@@ -292,6 +292,10 @@ fn size_json(z: &host_sys::settings_link::LsSize) -> J {
 
 /// The choices a row's own go on with (`choicesFrom`), from this PC's capabilities; none for a list they do not carry.
 fn list_choices(list: &str, caps: Option<&LsCapabilities>) -> Vec<J> {
+    // (the mods' themes after the setting's own three, each by its own name: never translated)
+    if list == "menuThemes" {
+        return crate::themes::added_names().iter().map(|n| name_json(n)).collect();
+    }
     let Some(c) = caps else { return Vec::new() };
     match list {
         "outputSizes" => c.sizes().iter().map(size_json).collect(),
@@ -487,6 +491,10 @@ pub fn service_decl_json(r: &MenuRow, caps: Option<&LsCapabilities>) -> J {
         "key": r.key, "page": r.section.tab, "section": r.section.heading, "kind": kind_name_of(&r.kind),
         "label": text_json(&r.label), "help": text_json(&r.help), "lo": lo, "hi": hi, "step": step, "default": default,
         "choices": choices, "opens": "", "verb": text_of(&r.native.verb), "confirm": text_json(confirm), "unit": unit,
+        "picks": r.native.picks.as_deref().unwrap_or(""),
+        "headings": r.native.headings.iter()
+            .map(|(label, first)| json!({ "label": text_json(label), "first": first.saturating_add(r.native.first) }))
+            .collect::<Vec<_>>(),
         "displayScale": r.format.scale,
         "mod": r.mod_id, "after": r.section.after, "before": r.section.before, "order": r.section.order,
         "notPickable": not_pickable(r, caps),
@@ -569,6 +577,10 @@ fn service_decl_said(
         "key": r.key, "page": r.section.tab, "section": r.section.heading, "kind": kind_name_of(&r.kind),
         "label": label, "help": help, "lo": lo, "hi": hi, "step": step, "default": default,
         "choices": choices, "opens": "", "verb": verb, "confirm": confirm, "unit": unit,
+        "picks": r.native.picks.as_deref().unwrap_or(""),
+        "headings": r.native.headings.iter()
+            .map(|(label, first)| json!({ "label": say_lit(label), "first": first.saturating_add(r.native.first) }))
+            .collect::<Vec<_>>(),
         "displayScale": r.format.scale,
         "mod": r.mod_id, "after": r.section.after, "before": r.section.before, "order": r.section.order,
         "notPickable": not_pickable(r, caps),
@@ -1495,7 +1507,8 @@ impl SettingsHostApi for Services {
         let cache_key = (cx.mod_id.clone(), keys.clone(), pages.clone());
         {
             let sv = self.settings_host.borrow();
-            if cacheable && sv.decls_gen == generation
+            if cacheable
+                && sv.decls_gen == generation
                 && let Some(cached) = sv.decls_cache.get(&cache_key)
             {
                 return Ok(cached.clone());
@@ -1640,6 +1653,10 @@ impl SettingsHostApi for Services {
             });
             self.settings_host.borrow_mut().recordings.press(key, super::recordings::sync_of(drift));
             promise.resolve(Value::Bool(true));
+        } else if key == "bindings_reset" && self.hosts().at_start.is_some_and(|a| a.reset_controls()) {
+            // (the Controls page's Reset to defaults: the game owns the bindings)
+            self.binds_moved();
+            promise.resolve(Value::Bool(true));
         } else if let Some((row, button)) = self
             .service_row(key)
             .filter(|r| matches!(r.kind, SettingKind::Binding { .. }))
@@ -1757,15 +1774,10 @@ impl SettingsHostApi for Services {
 }
 
 impl Services {
-    /// The host's controls changed (a bind, a swap, a binding's Reset): every binding's row is built again, and the
-    /// controls' lines and the Layout preset are written as the host now holds them.
+    /// The controls' bindings changed (a bind, a swap, a Reset): every binding's row is built again.
     fn binds_moved(&self) {
         let mut sv = self.settings_host.borrow_mut();
         sv.binds = sv.binds.wrapping_add(1);
-        drop(sv);
-        if let Some(a) = self.hosts().at_start {
-            a.controls_changed();
-        }
     }
 }
 

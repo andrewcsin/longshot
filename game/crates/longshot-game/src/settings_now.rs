@@ -113,7 +113,6 @@ impl DocOptions {
         overrides: &[(String, String)],
     ) -> Self {
         let mut doc = OptionsDoc::parse(text);
-        let moved_fog = fog_profiles::legacy_lines(&mut doc);
         let mut values = options_store::read_values(&doc, &decls);
         let had = doc.has_options();
         let version = doc.value_text("options_version").map_or(0, options_store::atoi);
@@ -124,7 +123,7 @@ impl DocOptions {
         if moved {
             doc.set("options_version", &OPTIONS_VERSION.to_string());
         }
-        Self::with_doc(doc, path, decls, overrides, moved || moved_fog, BTreeMap::new())
+        Self::with_doc(doc, path, decls, overrides, moved, BTreeMap::new())
     }
 
     /// `settings.toml`'s text read (not TOML: every setting at its default, the file copied beside itself as
@@ -210,12 +209,6 @@ impl DocOptions {
         overrides: &[(String, String)],
     ) -> Self {
         let doc = Self::open_file(path, decls, aspect, overrides);
-        if let Some(dir) = doc.path.as_deref().and_then(Path::parent)
-            && fog_profiles::import(&mut doc.doc(), dir)
-        {
-            doc.dirty.store(true, Ordering::Release);
-            doc.flush();
-        }
         doc.read_launcher();
         doc.load_binds();
         doc
@@ -1520,39 +1513,6 @@ mod tests {
         *lock(&reloaded.fog_area) = "Field".into();
         assert_eq!(reloaded.snapshot().fog_ground_near_density, 500);
         assert_eq!(reloaded.file_line(key).as_deref(), Some("250"));
-    }
-
-    #[test]
-    fn fog_file_import_preserves_profiles_once() {
-        let dir = scratch("fog-version-one");
-        std::fs::create_dir_all(&dir).unwrap();
-        let legacy = dir.join("fog_settings.ini");
-        std::fs::write(
-            &legacy,
-            concat!(
-                "version 1\nmaster 0\npreset 5\nuse_global 0\n",
-                "global -1 250 -1 -1 -1 -1 -11 -1 -1 -1 -1 -1 -1 -1 -11 -1\n",
-                "area \"Forest\" -1 375 -1 -1001 51 -1 -40 -1 -1 -1 -1 -1 -1 -1 -11 -1\n",
-            ),
-        )
-        .unwrap();
-        let settings = dir.join("settings.toml");
-        let d = DocOptions::open(Some(settings.clone()), options_store::area_decls(), None, &[]);
-        assert!(settings.is_file() && legacy.is_file());
-        assert_eq!(d.file_line("fog_ground_near_density").as_deref(), Some("250"));
-        *lock(&d.fog_area) = "Forest".into();
-        assert_eq!(d.line("fog_ground_near_density").as_deref(), Some("380"));
-        assert_eq!(d.line("fog_ground_noise").as_deref(), Some("-1"));
-        assert_eq!(d.line("fog_ground_scattering").as_deref(), Some("50"));
-        assert_eq!(d.line("fog_ground_absorption").as_deref(), Some("-11"));
-        assert!(d.put("fog_ground_near_density", "0"));
-        d.dirty.store(true, Ordering::Release);
-        assert!(d.flush());
-
-        let reopened = DocOptions::open(Some(settings), options_store::area_decls(), None, &[]);
-        *lock(&reopened.fog_area) = "Forest".into();
-        assert_eq!(reopened.line("fog_ground_near_density").as_deref(), Some("0"));
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn has_line(d: &DocOptions, line: &str) -> bool {

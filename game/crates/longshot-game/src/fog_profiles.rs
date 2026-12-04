@@ -1,13 +1,12 @@
 //! Custom fog profiles in the game's settings document. Each area keeps its own values while the
 //! named presets and the master switch apply everywhere.
 
-use std::{fmt::Write as _, path::Path};
+use std::fmt::Write as _;
 
 use crate::options_store::OptionsDoc;
 
 pub(crate) const GLOBAL: &str = "fog_use_global_settings";
 pub(crate) const PRESET: &str = "fog_preset";
-const IMPORTED: &str = "fog_profiles_imported";
 pub(crate) const CUSTOM: &str = "5";
 
 #[derive(Clone, Copy)]
@@ -24,9 +23,9 @@ const fn field(key: &'static str, default: &'static str, min: i64, max: i64, ste
 }
 
 impl Field {
-    /// Old density sliders saved hundredths. Keep that encoding and round to the new tenth-multiplier stops.
+    /// Round saved values to the slider's stops. Density is stored in hundredths and displayed in tenths.
     pub(crate) fn normalized(self, value: i64) -> String {
-        // Old density defaults used -1. Absorption also allowed negative overrides above its -11 default.
+        // Negative values select the game's value, apart from absorption values between its default and zero.
         if value < 0 {
             return if self.min == -11 && value > self.min { "0" } else { self.default }.to_owned();
         }
@@ -36,7 +35,6 @@ impl Field {
     }
 }
 
-// The order is also the field order of the pre-mod-API fog settings file.
 pub(crate) const GROUND: [Field; 8] = [
     field("fog_ground_enabled", "-1", -1, 1, 1),
     field("fog_ground_near_density", "-10", -10, 2000, 10),
@@ -85,83 +83,4 @@ pub(crate) fn area_value(doc: &OptionsDoc, prefix: &str, field: Field) -> String
     doc.value_text(&format!("{prefix}{}", field.key))
         .and_then(|value| value.trim().parse().ok())
         .map_or_else(|| field.default.to_owned(), |value| field.normalized(value))
-}
-
-/// Rows in a legacy settings.ini before fog had its own file.
-pub(crate) fn legacy_lines(doc: &mut OptionsDoc) -> bool {
-    let mut changed = false;
-    let mut custom = false;
-    for field in fields() {
-        let Some(old) = doc.value_text(field.key) else { continue };
-        let legacy_default = if field.key.ends_with("_absorption") { -11 } else { -1 };
-        let value = old.trim().parse::<i64>().unwrap_or(legacy_default);
-        custom |= value != -1001 && value != legacy_default;
-        let v = field.normalized(value);
-        if old != v {
-            doc.set(field.key, &v);
-            changed = true;
-        }
-    }
-    if custom && doc.value_text(PRESET).is_none_or(|v| v == "0") {
-        doc.set(PRESET, CUSTOM);
-        doc.set(GLOBAL, "1");
-        changed = true;
-    }
-    changed
-}
-
-fn legacy_profile(doc: &mut OptionsDoc, prefix: &str, text: &str) {
-    let Some(values) = text.split_whitespace().map(|value| value.parse::<i64>().ok()).collect::<Option<Vec<_>>>()
-    else {
-        return;
-    };
-    if values.len() != GROUND.len() + SKY.len() {
-        return;
-    }
-    for (field, value) in fields().zip(values) {
-        let value = field.normalized(value);
-        if prefix.is_empty() || value != field.default {
-            doc.set(&format!("{prefix}{}", field.key), &value);
-        }
-    }
-}
-
-/// The previous branch's version 1 file. The old file is kept for older builds; the marker makes
-/// the import one-time even after every fog setting was reset to its default.
-pub(crate) fn import(doc: &mut OptionsDoc, dir: &Path) -> bool {
-    if doc.value_text(IMPORTED).is_some() {
-        return false;
-    }
-    let Ok(text) = std::fs::read_to_string(dir.join("fog_settings.ini")) else { return false };
-    let mut lines = text.lines();
-    if lines.next() != Some("version 1") {
-        return false;
-    }
-    for line in lines {
-        let Some((key, value)) = line.split_once(' ') else { continue };
-        match key {
-            "master" | "use_global" => {
-                if let Ok(value) = value.trim().parse::<i32>() {
-                    let key = if key == "master" { "fog_volumetric_off" } else { GLOBAL };
-                    doc.set(key, if value == 0 { "0" } else { "1" });
-                }
-            }
-            "preset" => {
-                if let Ok(value) = value.trim().parse::<i32>() {
-                    doc.set(PRESET, &value.clamp(0, 5).to_string());
-                }
-            }
-            "global" => legacy_profile(doc, "", value),
-            "area" => {
-                // Map names in the previous file are std::quoted and have no embedded quote or escape.
-                let Some((area, saved)) = value.strip_prefix('"').and_then(|v| v.split_once('"')) else { continue };
-                if !area.is_empty() && area.len() < 100 {
-                    legacy_profile(doc, &area_prefix(area), saved);
-                }
-            }
-            _ => {}
-        }
-    }
-    doc.set(IMPORTED, "1");
-    true
 }

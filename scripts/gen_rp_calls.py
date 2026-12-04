@@ -739,7 +739,7 @@ def generate(text):
     C.append("    [RP_OP_PUT] = {rpx_op_put, NULL, RP_SLOT_PAYLOAD},")
     C.append("    [RP_OP_GET] = {rpx_op_get, NULL, 0},")
     C.append("    [RP_OP_INIT] = {rps_init, rpk_init, RP_SLOT_PAYLOAD},")
-    C.append("    [RP_OP_CLOSE_ASKED] = {rps_close_asked, NULL, 0},")
+    C.append("    [RP_OP_CLOSE_ASKED] = {rps_close_asked, rpk_close_asked, RP_SLOT_PAYLOAD},")
     C.append("    [RP_OP_TEXTURE_DECODE] = {rps_texture_decode, rpk_texture_decode, RP_SLOT_PAYLOAD},")
     C.append("    [RP_OP_BATCH] = {rps_batch, rpk_batch, RP_SLOT_PAYLOAD},")
     for m in calls:

@@ -85,6 +85,7 @@ int rp_render_run(void *arena, size_t size, intptr_t peer, const rp_render_start
 int rps_init(void *user, const rp_msg *in, rp_msg *out);
 int rpk_init(const rp_msg *in);
 int rps_close_asked(void *user, const rp_msg *in, rp_msg *out);
+int rpk_close_asked(const rp_msg *in);
 int rps_texture_decode(void *user, const rp_msg *in, rp_msg *out);
 int rps_batch(void *user, const rp_msg *in, rp_msg *out);
 int rpd_pages(void *user, rp_rd *in, rp_wr *out, int run);   /* (RP_OP_PAGES, one-way: rp_custom.c) */

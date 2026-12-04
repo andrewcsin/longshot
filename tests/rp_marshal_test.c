@@ -523,6 +523,14 @@ static int game_main(void *arena) {
     free(tdata), free(rgba);
     ok("mkwvk_texture_decode by a call, its pixels back");
 
+    /* ---- the window's close, a one-way call queued before it: the close crosses with it and is honoured after it ---- */
+    vk->nvn_event_signal(MAGIC_FENCE + 43, 1);   /* (no flush: it rides on the close) */
+    const uint64_t closes0 = rpx_counts[RP_OP_CLOSE_ASKED];
+    rp_game_close_asked();
+    CHECK(rpx_counts[RP_OP_CLOSE_ASKED] == closes0 + 1, "close_asked never called");
+    sig(MAGIC_FENCE + 44, 1);
+    ok("mkwvk_close_asked crosses with the one-way calls queued before it");
+
     /* ---- hostile payloads: refused before any renderer code runs ---- */
     rp_wr w;
     rp_wr_init(&w);
@@ -840,7 +848,15 @@ static void *race_drain(void *a) {   /* (the renderer's taker, as memory_inv_dra
 static pthread_t race_thread;
 static int quick_asked;
 static int f_quick(uint64_t gpu, uint64_t size) { (void)gpu, (void)size; quick_asked++; return 0; }
+static int close_signalled, closes, close_after_signal;
+static void f_close_asked(void) { closes++, close_after_signal += close_signalled; }
 static void f_event_signal(uint64_t gpu, uint32_t value) {
+    if (gpu == MAGIC_FENCE + 43) { close_signalled = (int)value; return; }
+    if (gpu == MAGIC_FENCE + 44) {
+        CHECK(closes == 1 && close_after_signal == 1, "the close reached the renderer %d times (%d after the one-way call)",
+              closes, close_after_signal);
+        return;
+    }
     /* (the marks' copies set as the renderer's own marks set them: a page's bit; and the renderer's quick_local) */
     if (gpu == MAGIC_FENCE + 10) { __atomic_fetch_or(&mirror_vw[value / 64], 1ull << (value % 64), __ATOMIC_RELEASE); return; }
     if (gpu == MAGIC_FENCE + 11) { __atomic_fetch_or(&mirror_wb[value / 64], 1ull << (value % 64), __ATOMIC_RELEASE); return; }
@@ -1281,7 +1297,7 @@ static int render_main(void *arena, int game_pidfd) {
     memcpy(pack + 8, pw, 24);
     memcpy(pack + 32, "Font/Big.bfttf\0\0", 16);
     conf_fill(pack + 48, 300000, 77);
-    rp_render_start st = {GUEST, GUEST_SIZE, -1, f_init, NULL, f_decode, spool_dir, NULL, 0, f_trust, f_mirror, NULL, pack, sizeof pack,
+    rp_render_start st = {GUEST, GUEST_SIZE, -1, f_init, f_close_asked, f_decode, spool_dir, NULL, 0, f_trust, f_mirror, NULL, pack, sizeof pack,
                           f_inval_share, NULL};
     const int r = rp_render_run(arena, RP_ARENA_SIZE, game_pidfd, &st);
     CHECK(r == 0, "rp_render_run: %d", r);

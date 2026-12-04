@@ -2337,11 +2337,16 @@ static int attached(void *user, rp_rd *batch, uint64_t seq, uint64_t min, int ru
 int rps_batch(void *user, const rp_msg *in, rp_msg *out) { return rpx_serve(user, in, out, dec_batch); }
 int rpk_batch(const rp_msg *in) { return rpx_check(in, dec_batch); }
 
-int rps_close_asked(void *user, const rp_msg *in, rp_msg *out) {
-    (void)user, (void)in, (void)out;
-    if (r_start && r_start->close_asked) r_start->close_asked();
+/* (no arguments of its own, but like every call it carries the game's queued one-way calls, which run first: with
+   none allowed it was refused whenever one was waiting, as when a texture release came just before the close) */
+static int dec_close_asked(void *user, rp_rd *in, rp_wr *out, int run) {
+    (void)user, (void)out;
+    if (rp_rd_done(in)) return -1;
+    if (run && r_start && r_start->close_asked) r_start->close_asked();
     return 0;
 }
+int rps_close_asked(void *user, const rp_msg *in, rp_msg *out) { return rpx_serve(user, in, out, dec_close_asked); }
+int rpk_close_asked(const rp_msg *in) { return rpx_check(in, dec_close_asked); }
 
 /* the publisher: replayed moves on its own (the replay thread), so it is published every 100 us besides after each
    call; nvn_replayed also runs the renderer's queue_flush_poll, which the game's polls used to drive */

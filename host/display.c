@@ -94,7 +94,7 @@ static int game_menu_open;
 /* (one of them has the mouse, the Insert menu closed: read on the game's thread, where the mouse's side buttons, which no
    menu takes, stay their controls'. host/nn_hid.c mouse_buttons_arm) */
 static volatile LONG game_menu_mouse;
-int hos_mouse_in_game_menu(void) { return (int)game_menu_mouse; }
+int hos_mouse_in_game_menu(void) { return (int)game_menu_mouse; }   /* (split: copied from the renderer's, display_split_win.h) */
 static volatile LONG64 game_menu_seen_ns;
 static HosPointer game_pointer = HOS_POINTER_INIT;
 /* The cursor over the game's window, in play and in the game's menus (not the Insert menu), is shown until the pads or
@@ -482,11 +482,23 @@ static void menu_mouse(HWND w, int open, int opened_by_escape) {
 
 /* (game-core's menus.rs, the game's thread) one of the game's menus ran this frame */
 void hos_mouse_game_menu(void) {
+#ifdef HOS_DISPLAY_SPLIT_WIN_H   /* (the game's build: the renderer's own process may have the window) */
+    if (split_in) {   /* (the window is the renderer's process's: each frame told there, as its own stamp) */
+        split_request(RP_RQ_GAME_MENU, 0, 0, 0, 0);
+        return;
+    }
+#endif
     const LONG64 before = InterlockedExchange64(&game_menu_seen_ns, (LONG64)hos_now_ns());
     if (!before && hwnd) PostMessageA(hwnd, WM_APP + 10, 1, 0);
 }
 /* (game-core's menus.rs, the game's thread) frames go on with none of the game's menus holding the mouse: closed now */
 void hos_mouse_game_menu_gone(void) {
+#ifdef HOS_DISPLAY_SPLIT_WIN_H   /* (the game's build: the renderer's own process may have the window) */
+    if (split_in) {
+        split_request(RP_RQ_GAME_MENU_GONE, 0, 0, 0, 0);
+        return;
+    }
+#endif
     const LONG64 seen = InterlockedCompareExchange64(&game_menu_seen_ns, 0, 0);
     if (seen && hwnd && InterlockedCompareExchange64(&game_menu_seen_ns, 0, seen) == seen) PostMessageA(hwnd, WM_APP + 11, 0, 0);
 }
@@ -496,6 +508,13 @@ void hos_mouse_game_menu_gone(void) {
 static volatile LONG play_wheel;
 static volatile LONG64 play_wheel_ns;
 int hos_mouse_wheel_take(void) {
+#ifdef HOS_DISPLAY_SPLIT_WIN_H   /* (the game's build: the renderer's own process may have the window) */
+    if (split_in) {   /* (asked there, its notches added to the pages: this call's are the last asks') */
+        split_request(RP_RQ_WHEEL_TAKE, 0, 0, 0, 0);
+        const int32_t n = __atomic_exchange_n(&split_in->gm_wheel, 0, __ATOMIC_ACQ_REL);
+        return n > 1000 ? 1000 : n < -1000 ? -1000 : n;
+    }
+#endif
     InterlockedExchange64(&play_wheel_ns, (LONG64)hos_now_ns());
     const LONG wl = InterlockedExchange(&play_wheel, 0);
     if (!hwnd || menu_open || GetForegroundWindow() != hwnd) return 0;
@@ -503,12 +522,29 @@ int hos_mouse_wheel_take(void) {
     return wl / WHEEL_DELTA;
 }
 /* (the game side's mouse::left_held) the left mouse button held now */
-int hos_mouse_left_held(void) { return (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0; }
+int hos_mouse_left_held(void) {
+#ifdef HOS_DISPLAY_SPLIT_WIN_H   /* (the game's build: the renderer's own process may have the window) */
+    if (split_in) return hos_key_async(VK_LBUTTON);   /* (the renderer's window's button, from the pages) */
+#endif
+    return (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+}
 /* the free mouse over the game's menus: its position (client pixels) and the window's size, the buttons pressed
    (HOS_MOUSE_*) and the wheel's notches since the last call. 0 when the Insert menu has it or it is outside the window;
    2 while the cursor is hidden: the wheel only (no presses; the position is not one to point with) */
 int hos_mouse_game_pointer(int *x, int *y, int *w, int *h, uint32_t *pressed, int *wheel) {
     *pressed = 0, *wheel = 0;
+#ifdef HOS_DISPLAY_SPLIT_WIN_H   /* (the game's build: the renderer's own process may have the window) */
+    if (split_in) {   /* (taken there at this ask; the last answer read here, its presses and wheel once) */
+        static uint32_t seen;
+        int32_t a[7];
+        split_request(RP_RQ_GM_POINTER, 0, 0, 0, 0);
+        if (!rp_in_take_gm_pointer(split_in, &seen, a)) return *x = 0, *y = 0, *w = 0, *h = 0, 0;
+        *x = a[1], *y = a[2], *w = a[3], *h = a[4];
+        if (!a[0]) return 0;
+        *pressed = (uint32_t)a[5], *wheel = a[6];
+        return a[0];
+    }
+#endif
     MkwVkPointer sample = {0};
     const int active = hos_pointer_take(&game_pointer, &sample);
     *x = sample.x, *y = sample.y, *w = sample.width, *h = sample.height;
@@ -657,7 +693,7 @@ static void clipboard_write(HWND w) {
 /* The first game frame asks the window thread to reveal the window. */
 static LONG launcher_window_hidden;
 void hos_display_first_frame(void) {
-#ifndef LONGSHOT_RENDER_PROCESS
+#ifdef HOS_DISPLAY_SPLIT_WIN_H   /* (the game's build: the renderer's own process may have the window) */
     if (split_in) {   /* (the window is the renderer's process's) */
         if (split_window) split_request(RP_RQ_FIRST_FRAME, 0, 0, 0, 0);
         return;

@@ -99,6 +99,22 @@ def wiring():
     check("RP_INPUT_OFF, RP_INPUT_PAGES," in shared, "the input pages are in the layout's hash")
     rp = (ROOT / "builder/crates/build-core/src/render_proc.rs").read_text(encoding="utf-8")
     check("INPUT_OFF,\n            INPUT_PAGES,\n" in rp, "and in the builder's copy of it")
+    # (Windows' split: the game's menus' mouse and the window in front go to and come from the renderer's window)
+    win = (ROOT / "host/display.c").read_text(encoding="utf-8")
+    for fn, kind in (("void hos_mouse_game_menu(void)", "RP_RQ_GAME_MENU"),
+                     ("void hos_mouse_game_menu_gone(void)", "RP_RQ_GAME_MENU_GONE"),
+                     ("int hos_mouse_wheel_take(void)", "RP_RQ_WHEEL_TAKE"),
+                     ("int hos_mouse_game_pointer(", "RP_RQ_GM_POINTER")):
+        body = win[win.index(fn):]
+        body = body[:body.index("\n}\n")]
+        check("if (split_in)" in body and "split_request(%s," % kind in body,
+              "the split game's %s asks the renderer's window (%s)" % (fn.split("(")[0].split()[-1], kind))
+    rwin = (ROOT / "gpu/proc/rp_window_win.c").read_text(encoding="utf-8")
+    for kind in ("RP_RQ_FIRST_FRAME", "RP_RQ_GAME_MENU", "RP_RQ_GAME_MENU_GONE", "RP_RQ_WHEEL_TAKE", "RP_RQ_GM_POINTER"):
+        check("case %s:" % kind in rwin, "the renderer's window answers %s" % kind)
+    check("rp_in_publish_front(" in rwin and "rp_in_front(split_in, overlay)" in
+          (ROOT / "host/display_split_win.h").read_text(encoding="utf-8"),
+          "the window in front and an overlay over it are the renderer's to say, the game's to read")
 
 
 def main():

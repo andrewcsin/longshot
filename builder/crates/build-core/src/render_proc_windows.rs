@@ -987,8 +987,8 @@ impl Split {
                     self.pid,
                     self.device
                 );
-                // (LONGSHOT_RP_HEADLESS_OK, the builder's own environment: the tests' role without a window, accepted)
-                if value(&ready, "window") != Some("1") && std::env::var_os("LONGSHOT_RP_HEADLESS_OK").is_none() {
+                // (a role without a window module: the tests' alone, super::accept_no_window)
+                if value(&ready, "window") != Some("1") && !super::no_window_ok() {
                     return Err(
                         "the renderer process has no window module (the game would keep its own window, which \
                                 a split game refuses)"

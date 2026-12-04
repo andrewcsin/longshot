@@ -142,6 +142,7 @@ fn builder(lib: &str, out: &str) {
     let me = std::env::current_exe().expect("its own program");
     build_core::render_proc::set_role_exe(me.clone());
     build_core::render_proc::set_lib(lib.into());
+    build_core::render_proc::accept_no_window(); // (the tests' role may have no window module: rp_main.c RP_NO_WINDOW)
     let mut c = std::process::Command::new(&me);
     c.args(["game", "wait"])
         .env(build_core::render_proc::SWITCH, "1")

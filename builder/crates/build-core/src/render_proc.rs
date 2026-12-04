@@ -261,6 +261,20 @@ pub fn set_role_exe(p: PathBuf) {
     let _ = ROLE_EXE.set(p);
 }
 
+static NO_WINDOW_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// (tests) A role whose library has no window module (rp_main.c built with `RP_NO_WINDOW`) is accepted on Windows. Never
+/// from an environment variable: a program calls it, so no player's or launcher's environment can start a game split
+/// with no window.
+pub fn accept_no_window() {
+    NO_WINDOW_OK.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn no_window_ok() -> bool {
+    NO_WINDOW_OK.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 static LIB_OVERRIDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// (tests) The library every split loads, over [`Spec::of`]'s choice. Set once.

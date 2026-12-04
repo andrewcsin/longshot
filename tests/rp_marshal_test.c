@@ -718,11 +718,15 @@ static void r_checks(void) {
     CHECK(n == 100000 && pg && pg[0] == 1 && pg[99999] == 99999 * 3 + 1, "collect_written: %lld", (long long)n);
     rhost->free_pages(pg);
     size_t fn = 0;
-    /* (the plan's section 9, fonts: the renderer's process parses no file the game hands it, whose zstd, SARC and
-       stb_truetype are no parsers for hostile bytes: romfs_read answers none there, and the menu draws with Libertinus) */
-    fn = 1;
+    /* (the plan's section 9, fonts: the renderer's process parses no file the game hands it. romfs_read answers from the
+       builder's fonts' pack (rp_font_pack.h), within its limit, and never asks the game) */
     const uint64_t asked = rpx_counts[RP_CB_ROMFS_READ];
-    CHECK(!rhost->romfs_read("Font/Big.bfttf", &fn, 1 << 20) && fn == 0, "romfs_read answers none in the renderer");
+    uint8_t *font = rhost->romfs_read("Font/Big.bfttf", &fn, 1 << 20);
+    CHECK(font && fn == 300000 && conf_same(font, fn, 77), "romfs_read of 300 KB from the builder's pack");
+    rhost->romfs_free(font);
+    fn = 1;
+    CHECK(!rhost->romfs_read("Font/Big.bfttf", &fn, 1000) && fn == 0, "romfs_read over its limit");
+    CHECK(!rhost->romfs_read("Font/Other.bfttf", &fn, 1 << 20) && fn == 0, "romfs_read of a file not in the pack");
     CHECK(rpx_counts[RP_CB_ROMFS_READ] == asked, "romfs_read asks the game nothing");
     uint32_t iw, ih;
     void *px = rhost->game_texture_replacement_image(4, 512, &iw, &ih);
@@ -942,7 +946,14 @@ static void f_trust(const void *lo, size_t n) {   /* (a batch's copies trusted w
 static int render_main(void *arena, int game_pidfd) {
     who = "renderer";
     guest_next = 48ull << 20;
-    rp_render_start st = {GUEST, GUEST_SIZE, -1, f_init, NULL, f_decode, spool_dir, NULL, 0, f_trust, f_mirror, NULL};
+    /* (the builder's fonts' pack, as render_proc.rs font_pack writes one: one file of 300 KB) */
+    static uint8_t pack[16 + 16 + 16 + 300000];
+    memcpy(pack, "LSFONTS1", 8);
+    const uint64_t pw[3] = {1, 14, 300000};
+    memcpy(pack + 8, pw, 24);
+    memcpy(pack + 32, "Font/Big.bfttf\0\0", 16);
+    conf_fill(pack + 48, 300000, 77);
+    rp_render_start st = {GUEST, GUEST_SIZE, -1, f_init, NULL, f_decode, spool_dir, NULL, 0, f_trust, f_mirror, NULL, pack, sizeof pack};
     const int r = rp_render_run(arena, RP_ARENA_SIZE, game_pidfd, &st);
     CHECK(r == 0, "rp_render_run: %d", r);
     if (seen_total < CONF_NCALLS) fail("only %d calls reached the fake renderer, of %d", seen_total, CONF_NCALLS);

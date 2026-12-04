@@ -275,6 +275,53 @@ pub(crate) fn no_window_ok() -> bool {
     NO_WINDOW_OK.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// The game's RomFS files the renderer reads at its start (the menu's fonts), as the builder reads them from its own index
+/// of the .nup in the game's folder: (path in the RomFS, bytes). Set by the builder's `main` (build-core cannot read the
+/// index: game-files depends on it); none set, or none found, and the renderer draws with its own font.
+pub type FontSource = fn(&Path) -> Vec<(String, Vec<u8>)>;
+static FONT_SOURCE: std::sync::OnceLock<FontSource> = std::sync::OnceLock::new();
+
+/// The renderer's fonts' source ([`FontSource`]). Set once.
+pub fn set_font_source(f: FontSource) {
+    let _ = FONT_SOURCE.set(f);
+}
+
+/// The paths under the game's RomFS a [`FontSource`] gives: what gpu/vk/vk_game_font.h reads.
+#[must_use]
+pub fn is_font_file(rel: &str) -> bool {
+    rel == "Pack/ZsDic.pack.zs" || (rel.starts_with("Font2/Scalable/") && rel.ends_with(".bfotf.zs") && !rel.contains(".."))
+}
+
+/// gpu/proc/rp_font_pack.h's [`RP_FONT_PACK_MAX`]: the most a pack holds.
+pub const FONT_PACK_MAX: usize = 64 << 20;
+
+/// The renderer's fonts packed as gpu/proc/rp_font_pack.h reads them: "LSFONTS1", the count, then each file's name and
+/// data lengths, name and data, padded to 8 bytes. Files past 256, a name past 512 bytes or a pack past
+/// [`FONT_PACK_MAX`] are left out.
+#[must_use]
+pub fn font_pack(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let pad = |v: &mut Vec<u8>| v.resize(v.len().next_multiple_of(8), 0);
+    let mut body = Vec::new();
+    let mut count = 0u64;
+    for (name, data) in files.iter().take(256) {
+        if name.len() > 512 || body.len() + 32 + name.len() + data.len() + 16 > FONT_PACK_MAX - 16 {
+            continue;
+        }
+        body.extend_from_slice(&(name.len() as u64).to_le_bytes());
+        body.extend_from_slice(&(data.len() as u64).to_le_bytes());
+        body.extend_from_slice(name.as_bytes());
+        pad(&mut body);
+        body.extend_from_slice(data);
+        pad(&mut body);
+        count += 1;
+    }
+    let mut out = Vec::with_capacity(16 + body.len());
+    out.extend_from_slice(b"LSFONTS1");
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&body);
+    out
+}
+
 static LIB_OVERRIDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// (tests) The library every split loads, over [`Spec::of`]'s choice. Set once.
@@ -443,6 +490,26 @@ mod linux {
             unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_ADD_SEALS, libc::F_SEAL_SHRINK | libc::F_SEAL_GROW) };
         }
         Ok(fd)
+    }
+
+    /// The fonts' pack in a memfd sealed whole (no write, grow or shrink), opened again read-only: what the start message
+    /// passes. None when it cannot be made (the renderer then draws with its own font).
+    fn font_memfd(pack: &[u8]) -> Option<OwnedFd> {
+        let fd = memfd(c"longshot-render-fonts", pack.len() as u64, false).ok()?;
+        // SAFETY: the descriptor owned above, a buffer of pack.len() bytes.
+        let wrote = unsafe { libc::pwrite(fd.as_raw_fd(), pack.as_ptr().cast(), pack.len(), 0) };
+        if usize::try_from(wrote).ok() != Some(pack.len()) {
+            return None;
+        }
+        // SAFETY: fcntl on the descriptor owned above.
+        unsafe {
+            libc::fcntl(
+                fd.as_raw_fd(),
+                libc::F_ADD_SEALS,
+                libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_WRITE | libc::F_SEAL_SEAL,
+            )
+        };
+        read_only(&fd).ok()
     }
 
     /// `fd` opened again, read-only (a write mapping of it is refused).
@@ -840,7 +907,13 @@ mod linux {
                 super::cpu_ranges(&allowed_cpus()),
                 one_line(&lang),
             );
-            if !send(fd, &start, None) {
+            // (the menu's fonts from the builder's own index of the .nup, never from the game: a sealed memfd, read-only)
+            let fonts = super::FONT_SOURCE.get().map(|f| f(&spec.game_dir)).unwrap_or_default();
+            let fonts_fd = (!fonts.is_empty()).then(|| font_memfd(&super::font_pack(&fonts))).flatten();
+            if fonts.is_empty() {
+                tracing::info!("render: no game fonts for the renderer process: it draws with its own");
+            }
+            if !send(fd, &start, fonts_fd.as_ref().map(AsRawFd::as_raw_fd)) {
                 return Err("the start message could not be sent".into());
             }
             let ready = next("ready")?;
@@ -1209,6 +1282,24 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_font_pack_s_layout() {
+        // (gpu/proc/rp_font_pack.h reads it: tests/rp_font_pack_test.c reads one this wrote)
+        let p = font_pack(&[("Pack/ZsDic.pack.zs".into(), vec![1, 2, 3]), ("Font2/Scalable/A.bfotf.zs".into(), vec![9; 9])]);
+        assert_eq!(&p[..8], b"LSFONTS1");
+        assert_eq!(u64::from_le_bytes(p[8..16].try_into().unwrap()), 2);
+        assert_eq!(u64::from_le_bytes(p[16..24].try_into().unwrap()), 18);
+        assert_eq!(u64::from_le_bytes(p[24..32].try_into().unwrap()), 3);
+        assert_eq!(&p[32..50], b"Pack/ZsDic.pack.zs");
+        assert_eq!(&p[56..59], &[1, 2, 3]);
+        assert_eq!(p.len() % 8, 0);
+        assert_eq!(p.len(), 16 + 16 + 24 + 8 + 16 + 32 + 16);
+        assert!(is_font_file("Font2/Scalable/ClarimoUDPE-Regular.Nin_Ounce_NVN2.bfotf.zs"));
+        assert!(is_font_file("Pack/ZsDic.pack.zs"));
+        assert!(!is_font_file("Font2/Scalable/../../Pack/Other.bfotf.zs"));
+        assert!(!is_font_file("Pack/Actor.pack.zs"));
+    }
 
     #[test]
     fn the_layout_s_numbers() {

@@ -8,6 +8,7 @@
 
 #include "../render/render_arena_lookup.h"
 #include "rp_rec_copy.h"
+#include "rp_font_pack.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -1165,18 +1166,25 @@ int64_t rpr_collect_written_in(const uint64_t (*ranges)[2], int n, uint32_t **pa
     }
     return read_pages(&a, pages);
 }
-/* The renderer's process reads no file of the game's (the plan's section 9, fonts): what romfs_read brought it were the
-   game's menu fonts, which vk_paint.cpp and vk_ui.cpp unpack (zstd, SARC) and parse (stb_truetype, not written for hostile
-   fonts) in this process, from bytes a hijacked game answers. Split, the menu draws with Libertinus, compiled in, and the
-   UI's fallbacks have no font of the game's (rpd_romfs_read, the game's half, stays for the transport's own checks) */
+/* The renderer's process reads no file the game hands it (the plan's section 9, fonts): what romfs_read brings it are the
+   game's menu fonts, which vk_paint.cpp and vk_ui.cpp unpack (zstd, SARC) and parse (stb_truetype) in this process. They
+   come from the builder instead, which reads them from its own index of the .nup and passes them with the start message
+   (rp_font_pack.h): romfs_read answers from that pack, read with its bounds, and asks the game nothing. Without a pack the
+   answer is none, and the menu draws with Libertinus, compiled in */
 uint8_t *rpr_romfs_read(const char *rel, size_t *n, size_t limit) {
-    (void)limit;
     *n = 0;
-    static int said;
-    if (!__atomic_exchange_n(&said, 1, __ATOMIC_ACQ_REL))
-        rpx_say("rp: romfs_read %s: none in the renderer's process (it parses no font of the game's; Libertinus instead)%s",
-                rel ? rel : "", "");
-    return NULL;
+    uint64_t size = 0;
+    const uint8_t *p = r_start ? rp_font_pack_find(r_start->fonts, r_start->fonts_size, rel, &size) : NULL;
+    if (!p || (limit && size > limit)) {
+        static int said;
+        if (!__atomic_exchange_n(&said, 1, __ATOMIC_ACQ_REL))
+            rpx_say("rp: romfs_read %s: not among the builder's fonts%s (never asked of the game)", rel ? rel : "",
+                    r_start && r_start->fonts ? "" : ": none given");
+        return NULL;
+    }
+    uint8_t *copy = (uint8_t *)malloc(size ? (size_t)size : 1);
+    if (copy) memcpy(copy, p, (size_t)size), *n = (size_t)size;
+    return copy;
 }
 void *rpr_game_texture_replacement_image(int i, uint32_t max_side, uint32_t *w_, uint32_t *h_) {
     *w_ = *h_ = 0;

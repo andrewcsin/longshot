@@ -18,6 +18,7 @@
 #define _GNU_SOURCE
 #endif
 #include "rp_role.h"
+#include "rp_font_pack.h"
 #include "rp_shared.h"
 
 #include <errno.h>
@@ -39,6 +40,7 @@
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
@@ -712,8 +714,17 @@ RP_EXPORT int longshot_render_main(const rp_role_handles *h) {
                  (unsigned long long)rp_layout_hash()))
         return say("the builder's channel is closed"), 2;
     char m[RP_MSG_MAX];
-    if (recv_msg(m, sizeof m, NULL, RP_READY_TIMEOUT_MS) <= 0 || !is_kind(m, "start"))
+    int fonts_fd = -1;
+    if (recv_msg(m, sizeof m, &fonts_fd, RP_READY_TIMEOUT_MS) <= 0 || !is_kind(m, "start"))
         return say("no start message from the builder"), 2;
+    if (fonts_fd >= 0) {   /* (the menu's fonts, the builder's: a sealed memfd, read-only; rp_font_pack.h) */
+        struct stat sb;
+        if (!fstat(fonts_fd, &sb) && sb.st_size >= 16 && (uint64_t)sb.st_size <= RP_FONT_PACK_MAX) {
+            void *p = mmap(NULL, (size_t)sb.st_size, PROT_READ, MAP_PRIVATE, fonts_fd, 0);
+            if (p != MAP_FAILED) start.fonts = (const uint8_t *)p, start.fonts_size = (uint64_t)sb.st_size;
+        }
+        close(fonts_fd);
+    }
     start.game_dir = value_of(m, "game_dir");
     start.cache_dir = value_of(m, "cache_dir");
     start.log_dir = value_of(m, "log_dir");

@@ -1367,6 +1367,24 @@ fn game_channel(cmd: &mut std::process::Command) -> Result<play::GameChannel, St
     play::open_channel(cmd, &profile, &version, &builder, true).ok_or_else(|| "no channel for the game".to_owned())
 }
 
+/// The menu's fonts for the renderer's process (build_core::render_proc::FontSource): the files of the game's RomFS
+/// gpu/vk/vk_game_font.h reads, from the game folder's index of the .nup. None when there is no index.
+fn renderer_fonts(game_dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+    let Ok(index) = game_files::romfs::Index::open(&game_dir.join(game_files::romfs::INDEX_FILE)) else {
+        return Vec::new();
+    };
+    let names: Vec<String> = index
+        .entries()
+        .iter()
+        .filter(|e| build_core::render_proc::is_font_file(e.name.trim_start_matches('/')))
+        .map(|e| e.name.clone())
+        .collect();
+    names
+        .into_iter()
+        .filter_map(|n| index.read(&n).ok().map(|b| (n.trim_start_matches('/').to_owned(), b)))
+        .collect()
+}
+
 fn main() -> ExitCode {
     // (the renderer's process, LONGSHOT_RENDER_PROCESS: dispatched before anything else, so its fixed addresses are
     // free and the carried pack is never mapped into it; build_core::render_proc, gpu/proc/rp_role.h)
@@ -1374,6 +1392,8 @@ fn main() -> ExitCode {
         return ExitCode::from(u8::try_from(build_core::render_proc::role_main()).unwrap_or(1));
     }
     build_core::report::console::init("longshot", "longshot_builder");
+    // (the renderer's process takes the menu's fonts from the builder's own index of the .nup, never from the game)
+    build_core::render_proc::set_font_source(renderer_fonts);
     // (Windows: the version folder's Longshot.exe is a windowed program, release::swap::windowed: what it starts opens
     // no window; started from a terminal, it says what it does there)
     build_core::hidden_console();

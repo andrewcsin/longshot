@@ -8,7 +8,8 @@
 #include "input_constants.inc"
 #include "../host/hold_toggle.h"
 #include "../host/input_movie.h"   /* (MoviePad: npad_states hands each read to the input recording, host/input_movie.c) */
-static int toggle_flags, toggle_reset, sprint_reset_pending;
+static int toggle_flags, toggle_reset;
+static struct { unsigned sprint_resets; int sprint, sprint_toggle; } binds;
 static int controls_case, mouse_mode, native_free = 1, mouse_pointing;
 static int mouse_let_go, game_menu_mouse, side_binds;   /* (the game's menus and the mouse's side buttons: menu_side_case) */
 static int held_keys[256], walk_mode, walk_speed;
@@ -46,29 +47,25 @@ typedef long LONG;   /* (the note layer's words: production gets it from windows
 static int key_bind[HOS_KEY_N][2], pad_raw_now;   /* (the keys-only controls after the Switch's buttons) */
 typedef int SRWLOCK;   /* (host/nn_hid.c guards the pad table with these since #1990) */
 #define SRWLOCK_INIT 0
-static void AcquireSRWLockShared(SRWLOCK *p) { (void)p; }
-static void ReleaseSRWLockShared(SRWLOCK *p) { (void)p; }
 static void AcquireSRWLockExclusive(SRWLOCK *p) { (void)p; }   /* (hos_hid_tap's) */
 static void ReleaseSRWLockExclusive(SRWLOCK *p) { (void)p; }
 static int pad_bind[HOS_KEY_N][2] = { [HOS_KEY_TOGGLE_HUD] = {-1, -1}, [HOS_KEY_SPRINT] = {-1, -1} };
 static LONG hud_bind_generation;
-static SRWLOCK pad_bind_lock = SRWLOCK_INIT;
-static SRWLOCK input_bind_lock = SRWLOCK_INIT;
 static _Thread_local int sprint_frame, sprint_toggle_frame, sprint_excluded, input_in_front, input_snapshot_active;
-static _Thread_local int input_keys[HOS_KEY_N][2], input_pads[HOS_KEY_N][2];
-static int sampled_key(int i, int k) { return input_snapshot_active ? input_keys[i][k] : key_bind[i][k]; }
-static int sampled_pad(int i, int k) { return input_snapshot_active ? input_pads[i][k] : pad_bind[i][k]; }
+static int sampled_key(int i, int k) { CHECK(input_snapshot_active); return key_bind[i][k]; }   /* (a read keeps the copy it began with) */
+static int sampled_pad(int i, int k) { CHECK(input_snapshot_active); return pad_bind[i][k]; }
 static uint64_t pad_after_menu, pad_raw_game;   /* (pad_raw_now stays 0 here: no pad input waits after the menu) */
 static uint64_t bound_pad_buttons(uint64_t raw) { (void)raw; CHECK(!"a pad input waited after the menu"); return 0; }
 static LONG oc_consumed_keys[256];
 static uint64_t oc_consumed_pads;
-volatile uint64_t hos_oc_note_bits; volatile int hos_oc_wait; volatile int hos_oc_last_kind; volatile unsigned hos_oc_beat;
+volatile uint64_t hos_oc_note_bits;
+static int hos_oc_wait, hos_oc_last_kind;   /* (the game's note wait, as the fixture's game_note_wait answers it) */
 static unsigned char *memory;
 static char last_log[256];
 static int origin_logs, script_logs;
 static long long logged_origin;
 volatile int64_t hos_hid_last_read;
-volatile uint64_t hos_hid_buttons;   /* (game/cheats.c reads it) */
+volatile uint64_t hos_hid_buttons;   /* (the cheats system mod reads it) */
 volatile int hos_nvn_sync_log_on;
 static int32_t bridge_stick[4];   /* (the bridge's sticks: the stick-directions case) */
 int hos_control_input(uint64_t *buttons, int32_t stick[4]) {
@@ -90,14 +87,16 @@ static void *hos_guest_range(uint64_t a, uint64_t n) { return a <= 512 && n <= 5
 #define ARG(n) (c->x[n])
 #define RET(value) (c->x[0] = (uint64_t)(value))
 
-int rx_option(int id, int otherwise) {
-    return id == HOS_OPT_HOLD_TOGGLE ? toggle_flags : id == HOS_OPT_WALK_MODE ? walk_mode :
-           id == HOS_OPT_WALK_SPEED ? walk_speed : id == 6 ? mouse_mode : id == 4 ? menu_background : id == 1 ? menu_open : otherwise;
+static int sprint_toggle_mode;   /* (the Toggle for Sprint, bind_sprint; the Sprint row on) */
+int setting_value(const char *field, int otherwise) {
+    return !strcmp(field, "hold_toggles") ? toggle_flags : !strcmp(field, "mouse_camera") ? mouse_mode
+         : !strcmp(field, "controller_in_background") ? menu_background : !strcmp(field, "input_held") ? menu_open
+         : otherwise;
 }
 int64_t hos_now_ns(void) { return now_ns; }
 void hos_prompts_live(void) {}   /* (host/prompts.c: the button prompts follow the controls) */
 volatile int hos_prompts_row = -1;   /* (host/prompts.c: "!prompts" in the live input) */
-void hos_bind(int set, int button, int slot, int code) { (void)set, (void)button, (void)slot, (void)code; }   /* ("!bind") */
+void game_bind(int set, int button, int slot, int code) { (void)set, (void)button, (void)slot, (void)code; }   /* ("!bind") */
 void hos_log(const char *format, ...) {
     va_list args; va_start(args, format); vsnprintf(last_log, sizeof last_log, format, args); va_end(args);
     if (!strncmp(last_log, "hid: input script of ", 21)) {
@@ -138,7 +137,9 @@ void pads_read(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
     if (controls_case) { *buttons |= physical_buttons; stick[2] = physical_rstick; return; }
     pad_merges++; *buttons |= 1ULL << B_B; stick[0] = -12000; stick[2] = 8000;
 }
+static void binds_fresh(void) {}
 void binds_load(void) {
+    binds.sprint = 1, binds.sprint_toggle = sprint_toggle_mode;
     key_bind[B_X][0] = 'P';
     pad_bind[HOS_KEY_SPRINT][0] = pad_bind[HOS_KEY_SPRINT][1] = -1;
     /* (the left stick's and the camera's keys are bindings too: the defaults, WASD and the arrows) */
@@ -154,6 +155,9 @@ void binds_load(void) {
 int hos_mouse_native(void) { return controls_case ? (mouse_let_go ? 0 : native_free ? 1 : -1) : -1; }
 /* (host/display.c: one of the game's menus has the mouse, the Insert menu closed) */
 int hos_mouse_in_game_menu(void) { return game_menu_mouse; }
+/* (host/nn_hid.c, told by game-core's menus.rs: the item carousel, L or R held, shown in the last moment) */
+static int item_choice_now;
+int hos_mouse_item_choice(void) { return item_choice_now; }
 void hos_mouse_native_free(int free) { native_free = free; }
 void hos_mouse_native_stick(int held) { (void)held; }
 static void mouse_setup(void) {}
@@ -179,6 +183,7 @@ static void packet4(uint64_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_
     memset(memory + 64, 0xa5, 2 * STATE_SIZE + 8);
     npad_states(&context);
     CHECK(context.x[0] == 2);
+    CHECK(!input_snapshot_active);   /* (the report done, the copy is let go) */
     expected_sampling++;
     /* (the buttons alone, whatever the sticks: no direction bits 16-23. The game's own controllers read bits 16-19 as the
        D-pad, so a stick pushed forward with them held the D-pad and A pressed then did not roll) */
@@ -257,7 +262,7 @@ static void hold_toggle_case(void) {
     bridge_buttons = 0; packet(0, 0, 0, 0);
 }
 
-/* Sprint's input as npad_states hands it to game/oot_sprint.c (a spy here): Sprint never presses A, so the game's buttons
+/* Sprint's input as npad_states hands it to hos_sprint_input (the sprint-walk mod's; a spy here): Sprint never presses A, so the game's buttons
    are the player's own; held, toggled, a toggled sprint held (never ended) by Insert, Plus and the focus lost, a bridge's
    exclusive input keeping the player's Sprint out, and a bridge's SPRINT counted as its key, behind other windows too */
 #define SPY(on, down, toggle, reset, blocked) \
@@ -305,7 +310,7 @@ static void sprint_toggle_case(void) {
 }
 #undef SPY
 
-/* The game's menus' mouse clicks (game/oot_menu.c), through the real hos_hid_tap and host_taps: a click is a short
+/* The game's menus' mouse clicks (game_core::menus), through the real hos_hid_tap and host_taps: a click is a short
    press of the host's own, which a Toggle on that button must not latch; the player's presses of it still do. */
 static void hold_taps_case(void) {
     front = controls_case = 1;
@@ -460,6 +465,31 @@ static void deck_motion_case(void) {
     physical_deck_builtin = 0; mouse_mode = 0;
     packet(0, 0, 0, 20000);   /* (the controls go: the mouse's motion is the camera's again) */
     mouse_motion[0] = mouse_motion[1] = 0; physical_rstick = 0;
+}
+
+/* The item carousel (Q, L held, or R: a row of items, turned by the right stick too) is shown: the mouse's motion steers
+   nothing there, Mouse camera As the stick or Native (the game takes the stick while L or R is held), while the pointer
+   is still taken in. Held over, the mouse's pointing stick ran the choice to the row's end (Longshot #2672); the wheel
+   turns it (game-core's menus.rs). Through the real read_input. */
+static void item_choice_motion_case(void) {
+    const uint64_t l = 1ULL << B_L;
+    front = controls_case = 1;
+    mouse_mode = 0;   /* (As the stick) */
+    mouse_motion[0] = 20000;
+    packet(0, 0, 0, 20000);   /* in play: the mouse's motion is the right stick */
+    physical_buttons = l;
+    packet(l, 0, 0, 20000);   /* L held, the carousel not shown yet: still the stick's */
+    item_choice_now = 1;
+    int before = mouse_queries;
+    packet(l, 0, 0, 0);       /* the carousel shown: the motion steers nothing */
+    CHECK(mouse_queries > before);   /* (the pointer still taken in: captured and held at the center) */
+    mouse_mode = 1;           /* (Native: L held takes the stick from the camera hook, the same path) */
+    before = mouse_queries;
+    packet(l, 0, 0, 0);
+    CHECK(mouse_queries > before);
+    item_choice_now = 0; physical_buttons = 0; mouse_mode = 0;
+    packet(0, 0, 0, 20000);   /* (the carousel gone: the motion is the camera's again) */
+    mouse_motion[0] = 0;
 }
 
 /* The player's input hides the game menus' cursor until the mouse moves (host/display.c gm_cursor_shown), so an input
@@ -636,6 +666,11 @@ int main(int argc, char **argv) {
         puts("PASS: the Deck's built-in controls give their actions once, not twice through the mouse interface they also expose");
         free(memory); return 0;
     }
+    if (!strcmp(name, "item-choice-motion")) {
+        item_choice_motion_case();
+        puts("PASS: the item carousel shown, the mouse's motion steers nothing (Native or As the stick); the pointer is still taken in");
+        free(memory); return 0;
+    }
     if (!strcmp(name, "deck-motion")) {
         deck_motion_case();
         puts("PASS: the Deck's built-in controls' right stick is the camera once, not the mouse's motion as well; the pointer is still taken in");
@@ -704,7 +739,7 @@ int main(int argc, char **argv) {
     if (!strcmp(name, "script-background")) CHECK(strstr(last_log, "game window not in front"));
     if (front) CHECK(pad_merges > 0 && key_queries > 0 && mouse_queries > 0);
     CHECK(focus_queries > 0);
-    CHECK(oc_consumed_pads == 0);   /* hos_oc_wait stays 0: the ocarina note layer took no pad button */
+    CHECK(oc_consumed_pads == 0);   /* the note wait stays 0: the ocarina note layer took no pad button */
     printf("PASS: actual scripted parse/merge/Npad route %s\n", name);
     free(memory);
     return 0;

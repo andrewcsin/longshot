@@ -6,7 +6,7 @@ third_party/, scripts/, tests/, tools.lock and docs/dev/reference/build-events.m
 they run unless every changed file is in DOCS_ONLY, a place none of them reads. Anything unsure runs them: a push, a
 run by hand, an API that does not answer, a pull request of more files than the API lists.
 
-The renderer build check (`longshot-builder compile --only renderer`, without and with AMD FSR 4) runs when a changed
+The renderer build check (`longshot-builder dev compile --only renderer`, without and with AMD FSR 4) runs when a changed
 file is one of RENDERER: what that compile reads (build-compile's plan.rs, the renderer's part, and lib.rs's generated
 files), the builder that compiles it, the tools it compiles with, and the job itself.
 
@@ -34,10 +34,8 @@ DOCS_ONLY = (
     "docs/*",
     ".forgejo/ISSUE_TEMPLATE/*",
     ".forgejo/pull_request_template.md",
-    ".forgejo/workflows/website.yml",
     ".forgejo/workflows/pr-description.yml",
     ".forgejo/workflows/third-party.yml",
-    ".forgejo/workflows/ci-image.yml",
     "AGENTS.md",
     "CONTRIBUTING.md",
     "README.md",
@@ -47,7 +45,7 @@ DOCS_ONLY = (
 KEEP = ("docs/dev/reference/build-events.md",)
 # (what `compile --only renderer` reads: gpu/, the host and game headers it includes, the host files it compiles beside it
 # (host/posix/, pgo_rt.c, the MinGW shims), the third-party parts its plan names, the logo and its profile; the builder
-# and its Rust, tools.lock's compilers and CPM cache, the CI image's tools; and the job's own files)
+# and its Rust, tools.lock's compilers and headers, the CI image's tools; and the job's own files)
 RENDERER = (
     "gpu/*",
     "host/*.h",
@@ -57,13 +55,16 @@ RENDERER = (
     "game/*.h",
     "third_party/fidelityfx/*",
     "third_party/fonts/*",
-    "third_party/imgui/*",
     "third_party/reshade_fx/*",
     "third_party/stb_image/*",
+    "third_party/streamline/*",
     "third_party/tracy/*",
     "third_party/xess/*",
     "third_party/zbic/*",
     "assets/longshot.png",
+    "assets/longshot-window.png",
+    "assets/longshot-window.ico",
+    "assets/longshot-desktop.ico",
     "assets/profiles/longshot_vk.profdata.xz",
     "builder/*",
     "Cargo.toml",

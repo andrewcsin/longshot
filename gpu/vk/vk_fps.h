@@ -35,6 +35,10 @@ void perf_report_final(int event);
 int64_t fps_clock();   // (ns, the clock the frames are stamped with)
 /// At the game's present (vk_replay.cpp present), on the thread that presents: the frame since the last one, into the ring
 void fps_presented();
+/// (longshot) The game was held by Pause in background and goes on (the host's HOS_OPT_BACKGROUND_PAUSED, vk_menu.cpp
+/// menu_option_set; host/background_pause.c): the next present ends no frame, so the hold is neither in the frame times
+/// nor a hitch in the performance summary
+void fps_hold_gap();
 /// (longshot) The frame fps_presented measured last, its parts (the frame trace, vk_replay.cpp status_tick, at the same present)
 fps_stats::Frame fps_last_frame();
 /// A wait on this thread (fps_stats::kGpuWait, kPace, kWaitRender or kWaitGpu), ns: subtracted from the renderer's time it is
@@ -82,5 +86,8 @@ fps_stats::Summary fps_summary(int64_t now, int64_t window, int64_t low_window);
 /// count columns: per column its slowest frame (copied into frames[c], ms 0 for none) and whether it built pipelines or left
 /// draws out; returns the slowest frame time shown
 float fps_graph(int64_t now, int count, fps_stats::Frame* frames, bool* marks, double* scroll = nullptr);
+/// The frames presented after since (fps_clock's), within the graph's window back from now, oldest first: the newest cap at
+/// most into out, their count (longshot/stats history's raw frames, MkwVkRenderer.frame_samples)
+int fps_samples(int64_t since, int64_t now, int cap, fps_stats::Frame* out);
 
 } // namespace mkwvk

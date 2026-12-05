@@ -1850,6 +1850,24 @@ pub(crate) static FAKE_RENDERER: std::sync::Mutex<()> = std::sync::Mutex::new(()
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_lock_that_comes_with_the_upscaler_moves_no_declarations() {
+        use host_sys::settings_link::{LsCapabilities, fake_set};
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // (the renderer's generation is a hash that takes its locks and its upscalers' reasons in (gpu/vk/vk_menu.cpp
+        // `menu_capabilities`), so choosing DLAA moved it, and a moved generation had the Insert menu read and lay out a
+        // page again over the frames that followed, each past the 5 ms of CPU its frame listener may, until three of them
+        // stopped the menu and its rows were gone (#3230, #3232, #3185, #3229). Choosing DLAA changes no list the
+        // declarations are made of, so the generation holds and the page stays read.)
+        let with = |generation| {
+            fake_set(Some(LsCapabilities { n_sizes: 2, generation, ..LsCapabilities::default() }), None);
+            generation_of(&[])
+        };
+        let free = with(0x1234_5678_9abc_def0);
+        assert_eq!(with(0xabcd_ef12_3456_7890), free, "the locks moved with the Upscaler: the declarations kept");
+        fake_set(None, None);
+    }
+
+    #[test]
     fn restart_now_saves_before_it_restarts() {
         use std::cell::RefCell;
         let log = RefCell::new(Vec::new());

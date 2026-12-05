@@ -589,14 +589,14 @@ static bool ui_hears(int vk, bool listens) {
 }
 
 /// Key vk pressed: into keys, and as in's moves
-static void put_key(MkwUiInput& in, std::vector<uint16_t>& keys, int vk) {
+static void put_key(LsUiInput& in, std::vector<uint16_t>& keys, int vk) {
     keys.push_back((uint16_t)vk);
     pad_last = false;
     in.nav |= nav_of(vk);
     switch (vk) {
-    case VK_RETURN: in.nav |= MKW_UI_NAV_CONFIRM; break;
-    case VK_ESCAPE: in.nav |= MKW_UI_NAV_BACK; break;
-    case VK_DELETE: in.nav |= MKW_UI_NAV_RESET; break;
+    case VK_RETURN: in.nav |= LS_UI_NAV_CONFIRM; break;
+    case VK_ESCAPE: in.nav |= LS_UI_NAV_BACK; break;
+    case VK_DELETE: in.nav |= LS_UI_NAV_RESET; break;
     // (Q and E, Home and End, the menu's tab keys, W, A, S and D (Core::menu_keys), Page Up and Page Down
     //  (Core::page_keys): UI's own, not while a text field is typed into or a Keybind listens)
     default: break;
@@ -646,14 +646,14 @@ void ui_tick() {
     // (the pop-out windows, version 94: those the last present asked opened, closed or sized by the host, and what the
     //  shown ones did since; their pictures read back since shown. Not headless: no desktop)
     const bool pop_host = !dev.offscreen && host->version >= 94 && host->popouts && host->popout_show && host->popouts_able;
-    const MkwVkPopout *pop_ptr = nullptr, *pop_focus = nullptr;
-    MkwUiPopoutIn pop_in[8];
+    const LsVkPopout *pop_ptr = nullptr, *pop_focus = nullptr;
+    LsUiPopoutIn pop_in[8];
     uint32_t npop_in = 0;
     if (pop_host) {
         pop_ngot = (uint32_t)std::clamp(host->popouts(pop_asks, pop_nasks, pop_got, 8), 0, 8);
         for (uint32_t i = 0; i < pop_ngot; i++) {
-            const MkwVkPopout& g = pop_got[i];
-            pop_in[npop_in++] = MkwUiPopoutIn{g.key, g.scale, g.close};
+            const LsVkPopout& g = pop_got[i];
+            pop_in[npop_in++] = LsUiPopoutIn{g.key, g.scale, g.close};
             if (g.pointer_in && !pop_ptr) pop_ptr = &g;
             if (g.focused && !pop_focus) pop_focus = &g;
         }
@@ -858,7 +858,7 @@ void ui_tick() {
             if ((in.nav & pair) == pair) in.nav &= ~pair;
         if (pad_last) in.flags |= LS_UI_IN_PAD;
     }
-    if (pop_host && host->popouts_able()) in.flags |= MKW_UI_IN_POPOUTS;
+    if (pop_host && host->popouts_able()) in.flags |= LS_UI_IN_POPOUTS;
     in.popouts = npop_in ? pop_in : nullptr, in.npopouts = npop_in;
     in.focus_in = pop_focus ? pop_focus->key : 0;
     in.glyphs = glyphs();
@@ -1093,7 +1093,7 @@ void draw_world(paint::List* dl, const LsUiFrame* f, const LsUiRoot& g, const fl
 
 /// A popped-out window's root drawn into its own list, at its system window's pixels, and handed to the painter for its
 /// picture: only when the frame changed, or its size (a `same` frame drew it already)
-void draw_popout(const MkwUiFrame* f, const MkwUiRoot& g) {
+void draw_popout(const LsUiFrame* f, const LsUiRoot& g) {
     const auto it = pop_draws.find(g.key);
     if (it == pop_draws.end() || !it->second.w || !it->second.h) return;
     PopDraw& d = it->second;

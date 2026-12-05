@@ -1036,7 +1036,7 @@ static int sw_write(const uint8_t packet[10]) {   /* (padded to the pad's report
 }
 static DWORD WINAPI sw_main(LPVOID unused) {
     (void)unused;
-    void hos_host_thread_register_self(const char *name);   /* (mkw_glue.c) */
+    void hos_host_thread_register_self(const char *name);   /* (hos_glue.c) */
     hos_host_thread_register_self("vibration (Switch Pro)");
     HANDLE timer = rh_report_timer();
     uint8_t packet[10];

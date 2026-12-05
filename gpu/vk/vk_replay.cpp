@@ -3333,7 +3333,7 @@ std::chrono::steady_clock::time_point gpu_wait_end() {
 }
 // (how often the stopped queues were held on past hold_ms for such a wait, and how often they were then made to go at the bound)
 std::atomic<int64_t> st_hold_gpu{0}, st_hold_gpu_forced{0};
-// (longshot, RX_VK_SYNC_WATCH_EVENT on) The watch woke every millisecond for the whole run (mkw_vk order: 1.4 % of a core in a
+// (longshot, RX_VK_SYNC_WATCH_EVENT on) The watch woke every millisecond for the whole run (ls_vk order: 1.4 % of a core in a
 // CPU profile of Hyrule Field on the experiment branch; not measured on main), to find nothing stopped nearly every time.
 // With the switch it sleeps until there is something for it:
 // - nothing stopped: until update_blocked says a queue stopped (sync_watch_kick);
@@ -9114,9 +9114,9 @@ void rt_home_frame() {
 void rt_home_frame() {}   // (no guard here)
 #endif
 void replay_thread_main() {
-    SetThreadDescription(GetCurrentThread(), L"mkw_vk replay");
+    SetThreadDescription(GetCurrentThread(), L"ls_vk replay");
 #ifdef TRACY_ENABLE
-    HT_THREAD_NAME("mkw_vk replay");
+    HT_THREAD_NAME("ls_vk replay");
 #endif
     fps_render_thread();   // (the FPS counter's render lane is this thread's)
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);

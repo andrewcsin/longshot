@@ -514,7 +514,7 @@ extern std::atomic<int> skip_tail_want;
 /// (vk_draw.cpp, a gameplay upscale's dispatch) Its program, as the game binds it: the replay ends a part right before the next
 /// dispatch of it (vk_replay.cpp)
 void skip_tail_note_upscale(uint64_t serial, uint64_t code);
-/// (vk_replay.cpp, MkwVkRenderer::nvn_skip_tail_wait) the game's frame limiter's wait for the frame of fence f up to its upscale: 1
+/// (vk_replay.cpp, LsVkRenderer::nvn_skip_tail_wait) the game's frame limiter's wait for the frame of fence f up to its upscale: 1
 /// done, 0 not yet or out of time, -1 not for this frame (the old wait)
 int skip_tail_wait(uint64_t f, uint64_t timeout_ns);
 uint64_t memory_generation();

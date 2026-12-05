@@ -63,7 +63,7 @@ def main():
 #include <cstring>
 #include <initializer_list>
 #include "gpu/vk/vk_menu_keys.h"
-namespace menu_keys = mkwvk::menu_keys;
+namespace menu_keys = lsvk::menu_keys;
 using LONG = int;
 using HWND = int;
 using DWORD = unsigned;

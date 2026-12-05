@@ -22,7 +22,7 @@ void hos_input_clear_toggles(void);
 #include <windows.h>
 #include "../hos_paths.h"   /* (the game folder: its title and icon) */
 #include "../../gpu/vk/vk_api.h"
-#include "../../gpu/vk/ui_draw.h"   /* (MkwUiPopoutAsk: the pop-out windows UI asks for) */
+#include "../../gpu/vk/ui_draw.h"   /* (LsUiPopoutAsk: the pop-out windows UI asks for) */
 #include "../display_pointer.h"
 #include "../hos_video_order.h"   /* (the driver order a run asks for) */
 #include "../launcher_startup.h"
@@ -603,7 +603,7 @@ void hos_display_wait_windowless(HANDLE game) {
 }
 
 /* the main thread's loop, until the process ends: the window once asked for, then its events */
-/* ---- (longshot, MkwVkHost version 94) the pop-out windows: a mod window UI shows in a system window of its own, beside the
+/* ---- (longshot, LsVkHost version 94) the pop-out windows: a mod window UI shows in a system window of its own, beside the
    game's (a second monitor), as host/display.c's on Windows. The renderer asks for them once a present (hos_display_popouts)
    and hands each its picture (hos_display_popout_show); this thread makes, sizes and closes them at its next turn
    (popouts_turn), puts each picture on its window's surface (over the theme's dark: SDL's windows have no see-through
@@ -625,8 +625,8 @@ typedef struct Pop {
     uint32_t held, pressed, released;
     int wheel;   /* 1/120 notches */
     uint32_t nkeys, ntext;
-    uint16_t keys[MKW_VK_POPOUT_KEYS];
-    uint32_t text[MKW_VK_POPOUT_TEXT];
+    uint16_t keys[LS_VK_POPOUT_KEYS];
+    uint32_t text[LS_VK_POPOUT_TEXT];
     uint8_t *pix;
     uint32_t pw, ph, pcap;
     int fresh;
@@ -657,7 +657,7 @@ int hos_display_popouts_able(void) {
     return able && window && renderer;
 }
 
-int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVkPopout *got, uint32_t max) {
+int hos_display_popouts(const struct LsUiPopoutAsk *want, uint32_t nwant, LsVkPopout *got, uint32_t max) {
     int n = 0, sync = 0;
     AcquireSRWLockExclusive(&pop_lock);
     for (int i = 0; i < POP_MAX; i++) pops[i].wanted = 0;
@@ -686,7 +686,7 @@ int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVk
         Pop *p = &pops[i];
         if (p->made && !p->wanted) p->made = 0, sync = 1;
         if (!p->made || !p->w || (uint32_t)n >= max) continue;
-        MkwVkPopout *g = &got[n++];
+        LsVkPopout *g = &got[n++];
         memset(g, 0, sizeof *g);
         g->key = p->key, g->scale = p->scale > 0 ? p->scale : 1.0f, g->close = (uint32_t)p->close;
         /* (a button pressed or let go in it since the last report was over it, whatever came after: a leave queued
@@ -748,7 +748,7 @@ static void pop_place_keep(uint64_t key, int x, int y) {
 /* (under pop_lock) UTF-8 typed, or pasted (first_line: up to its first line break), into its text as code points; a broken
    sequence left out */
 static void pop_text_utf8(Pop *p, const char *utf8, int first_line) {
-    for (const unsigned char *s = (const unsigned char *)utf8; s && *s && p->ntext < MKW_VK_POPOUT_TEXT;) {
+    for (const unsigned char *s = (const unsigned char *)utf8; s && *s && p->ntext < LS_VK_POPOUT_TEXT;) {
         uint32_t c = *s++;
         int more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
         if (more) c &= 0x3F >> more;
@@ -789,7 +789,7 @@ static int popout_event(const HosSdlEvent *e) {
             int vk = ui_key_vk(e->key, e->scancode);
             if (vk == VK_LSHIFT || vk == VK_RSHIFT) vk = VK_SHIFT;
             if (vk == VK_LCONTROL || vk == VK_RCONTROL) vk = VK_CONTROL;
-            if (vk && !e->repeat && !(e->mod & 0x300) && p->nkeys < MKW_VK_POPOUT_KEYS) p->keys[p->nkeys++] = (uint16_t)vk;
+            if (vk && !e->repeat && !(e->mod & 0x300) && p->nkeys < LS_VK_POPOUT_KEYS) p->keys[p->nkeys++] = (uint16_t)vk;
             /* (a text field's editing keys, repeats too; UI's select all, copy, cut) */
             int edit = 0;
             if ((e->key == 'a' || e->key == 'c' || e->key == 'x') && (e->mod & 0xC0) && !(e->mod & 0x300))
@@ -797,7 +797,7 @@ static int popout_event(const HosSdlEvent *e) {
             else if (!(e->mod & 0x300) && (vk == VK_LEFT || vk == VK_RIGHT || vk == VK_HOME || vk == VK_END || vk == VK_BACK ||
                                            vk == VK_DELETE || vk == VK_RETURN || vk == VK_ESCAPE))
                 edit = vk;
-            if (edit && p->ntext < MKW_VK_POPOUT_TEXT) p->text[p->ntext++] = HOS_TEXT_KEY | (uint32_t)edit;
+            if (edit && p->ntext < LS_VK_POPOUT_TEXT) p->text[p->ntext++] = HOS_TEXT_KEY | (uint32_t)edit;
             /* (Ctrl+V, Shift+Insert: the clipboard, read once the lock is let go) */
             paste = !e->repeat && ((e->key == 'v' && (e->mod & 0xC0)) || (e->scancode == 73 && (e->mod & 3)));
             break;

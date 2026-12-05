@@ -89,7 +89,7 @@ def main():
     nav = block(src_ui, "static uint32_t nav_of(int vk)")
     # (what take_keys calls: the keys UI hears, and a key with its moves, when vk_ui.cpp has them)
     for sig in ("static bool ui_hears(int vk, bool listens)",
-                "static void put_key(MkwUiInput& in, std::vector<uint16_t>& keys, int vk)"):
+                "static void put_key(LsUiInput& in, std::vector<uint16_t>& keys, int vk)"):
         if sig in src_ui:
             nav += "\n" + block(src_ui, sig)
     # (without the drop, as before the fix, the check runs and fails on what reaches the page)

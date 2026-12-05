@@ -19,7 +19,7 @@
 
 #include "vk_api.h"
 
-namespace mkwvk {
+namespace lsvk {
 static uint8_t* memory;
 static int64_t clock_ns;
 static std::string test_area = "KokiriForest_Adult";
@@ -36,15 +36,15 @@ static const char* mock_perf(char* out, int size, int64_t[5], float[5], int* has
     return "fixture";
 }
 static void mock_written(const void*, uint64_t) { writes++; }
-static MkwVkHost mock;
-const MkwVkHost* host = &mock;
-} // namespace mkwvk
+static LsVkHost mock;
+const LsVkHost* host = &mock;
+} // namespace lsvk
 
 #include "menu/fog_settings.h"
 
 namespace {
-using namespace mkwvk;
-using namespace mkwvk::fog_settings;
+using namespace lsvk;
+using namespace lsvk::fog_settings;
 
 constexpr uint64_t root = resource_start + 0x10000;
 constexpr uint64_t ground_child = resource_start + 0x20000;
@@ -93,8 +93,8 @@ void palette_data(uint64_t root, uint64_t ground_child, uint64_t sky_child) {
 } // namespace
 
 int main() {
-    using namespace mkwvk;
-    using namespace mkwvk::fog_settings;
+    using namespace lsvk;
+    using namespace lsvk::fog_settings;
 
     assert(fields[mie].minimum == optical_loaded && fields[mie].maximum == 50);
     assert(fields[rayleigh].minimum == optical_loaded && fields[rayleigh].maximum == 50);

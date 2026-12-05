@@ -22,7 +22,7 @@ void hos_input_clear_toggles(void);
 #include "../gpu/render/rx.h"
 void rx_close_asked(void);   /* host/rx_backend.c */
 #include "../gpu/vk/vk_api.h"
-#include "../gpu/vk/ui_draw.h"   /* (MkwUiPopoutAsk: the pop-out windows UI asks for) */
+#include "../gpu/vk/ui_draw.h"   /* (LsUiPopoutAsk: the pop-out windows UI asks for) */
 #include "display_pointer.h"
 #include "launcher_startup.h"
 #include "fullscreen_monitor.h"
@@ -685,7 +685,7 @@ static void popouts_sync(void);   /* (the pop-out windows, at the end of the fil
 
 static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
-    case WM_APP + 17:   /* (longshot: the pop-out windows asked changed, MkwVkHost.popouts) */
+    case WM_APP + 17:   /* (longshot: the pop-out windows asked changed, LsVkHost.popouts) */
         popouts_sync();
         return 0;
     case WM_MOUSEMOVE: {
@@ -1054,7 +1054,7 @@ void hos_display_start(void) {
     CloseHandle(thread);
 }
 
-/* (longshot, MkwVkHost version 94) The pop-out windows: a mod window UI shows in a system window of its own, beside the game's
+/* (longshot, LsVkHost version 94) The pop-out windows: a mod window UI shows in a system window of its own, beside the game's
    (a second monitor). The renderer asks for them once a present (hos_display_popouts: opened, closed, sized; what each did
    since given back) and hands each its picture (hos_display_popout_show: BGRA premultiplied, drawn by the renderer). They
    are the game window's thread's, as it is: layered windows (UpdateLayeredWindow: the picture's alpha is the window's, its
@@ -1074,8 +1074,8 @@ typedef struct Pop {
     uint32_t held, pressed, released;
     int wheel;   /* 1/120 notches */
     uint32_t nkeys, ntext;
-    uint16_t keys[MKW_VK_POPOUT_KEYS];
-    uint32_t text[MKW_VK_POPOUT_TEXT];
+    uint16_t keys[LS_VK_POPOUT_KEYS];
+    uint32_t text[LS_VK_POPOUT_TEXT];
     int tracking;
     /* its picture: the newest the renderer gave, painted by the window's thread */
     uint8_t *pix;
@@ -1099,7 +1099,7 @@ static Pop *pop_of_window(HWND w) {
 
 static float pop_scale(HWND w) { return (float)window_dpi(w) / 96.0f; }
 
-int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVkPopout *got, uint32_t max) {
+int hos_display_popouts(const struct LsUiPopoutAsk *want, uint32_t nwant, LsVkPopout *got, uint32_t max) {
     int n = 0, sync = 0;
     AcquireSRWLockExclusive(&pop_lock);
     for (int i = 0; i < POP_MAX; i++) pops[i].wanted = 0;
@@ -1128,7 +1128,7 @@ int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVk
         Pop *p = &pops[i];
         if (p->made && !p->wanted) p->made = 0, sync = 1;   /* (no longer asked: closed by the window's thread) */
         if (!p->made || !p->w || (uint32_t)n >= max) continue;
-        MkwVkPopout *g = &got[n++];
+        LsVkPopout *g = &got[n++];
         memset(g, 0, sizeof *g);
         g->key = p->key, g->scale = pop_scale(p->w), g->close = (uint32_t)p->close;
         /* (a button pressed or let go in it since the last report was over it, whatever came after: a quick click's
@@ -1304,14 +1304,14 @@ static LRESULT CALLBACK pop_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         const int edit = wp == VK_LEFT || wp == VK_RIGHT || wp == VK_HOME || wp == VK_END || wp == VK_BACK || wp == VK_DELETE ||
                          wp == VK_RETURN || wp == VK_ESCAPE || ((wp == 'A' || wp == 'C' || wp == 'X') && GetKeyState(VK_CONTROL) < 0);
         /* (Ctrl+V, Shift+Insert: the clipboard's first line as typed, read before the lock) */
-        uint32_t paste[MKW_VK_POPOUT_TEXT];
+        uint32_t paste[LS_VK_POPOUT_TEXT];
         const uint32_t npaste = first && ((wp == 'V' && GetKeyState(VK_CONTROL) < 0) || (wp == VK_INSERT && GetKeyState(VK_SHIFT) < 0))
-                                    ? clipboard_line(w, paste, MKW_VK_POPOUT_TEXT) : 0;
+                                    ? clipboard_line(w, paste, LS_VK_POPOUT_TEXT) : 0;
         AcquireSRWLockExclusive(&pop_lock);
         Pop *p = pop_of_window(w);
-        if (p && first && p->nkeys < MKW_VK_POPOUT_KEYS) p->keys[p->nkeys++] = (uint16_t)wp;
-        if (p && edit && p->ntext < MKW_VK_POPOUT_TEXT) p->text[p->ntext++] = HOS_TEXT_KEY | (uint32_t)wp;   /* (repeats too) */
-        for (uint32_t i = 0; p && i < npaste && p->ntext < MKW_VK_POPOUT_TEXT; i++) p->text[p->ntext++] = paste[i];
+        if (p && first && p->nkeys < LS_VK_POPOUT_KEYS) p->keys[p->nkeys++] = (uint16_t)wp;
+        if (p && edit && p->ntext < LS_VK_POPOUT_TEXT) p->text[p->ntext++] = HOS_TEXT_KEY | (uint32_t)wp;   /* (repeats too) */
+        for (uint32_t i = 0; p && i < npaste && p->ntext < LS_VK_POPOUT_TEXT; i++) p->text[p->ntext++] = paste[i];
         ReleaseSRWLockExclusive(&pop_lock);
         return 0;
     }
@@ -1326,7 +1326,7 @@ static LRESULT CALLBACK pop_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         if (c < 0x20 || c == 0x7F) return 0;   /* (Backspace, Enter, Esc and Ctrl+letters: WM_KEYDOWN above) */
         AcquireSRWLockExclusive(&pop_lock);
         Pop *p = pop_of_window(w);
-        if (p && p->ntext < MKW_VK_POPOUT_TEXT) p->text[p->ntext++] = c;
+        if (p && p->ntext < LS_VK_POPOUT_TEXT) p->text[p->ntext++] = c;
         ReleaseSRWLockExclusive(&pop_lock);
         return 0;
     }

@@ -14,7 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 
-namespace mkwvk {
+namespace lsvk {
 
 /// Once, after the device is made (create_device): on a discrete GPU, the probe and the OS's link, logged (RX_VK_PCIE_PROBE=0:
 /// neither). pci_bus_info: the device has VK_EXT_pci_bus_info (its PCI address)
@@ -92,4 +92,4 @@ struct Negotiated {
 };
 
 } // namespace pcie_link
-} // namespace mkwvk
+} // namespace lsvk

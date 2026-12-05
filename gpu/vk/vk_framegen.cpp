@@ -1959,8 +1959,8 @@ bool framegen_hudless_for_dlssg(VkCommandBuffer cmd, VkImageView view, uint32_t 
     const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     const VkFormat format = native_pq ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 : VK_FORMAT_R8G8B8A8_UNORM;
     const uint32_t w = source.w, h = source.h;
-    const bool fx = fx_output_any(MKWVK_FX_STAGE_SDR, fx_present(native_pq)) ||
-                    (dev.hdr && fx_output_any(MKWVK_FX_STAGE_NITS, fx_present(native_pq)));
+    const bool fx = fx_output_any(LSVK_FX_STAGE_SDR, fx_present(native_pq)) ||
+                    (dev.hdr && fx_output_any(LSVK_FX_STAGE_NITS, fx_present(native_pq)));
     if (fx && !hud.sl_fx_told) {
         hud.sl_fx_told = true;
         logf("vk: Streamline DLSS Frame Generation: a mod's output effect is on: no HUD-less picture while it is (the "

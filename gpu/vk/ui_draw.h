@@ -223,20 +223,20 @@ typedef struct LsUiInput {
 } LsUiInput;
 
 /* A window the host shows popped out (16 bytes) */
-typedef struct MkwUiPopoutIn {
-    uint64_t key;             /* its root's (MkwUiRoot.key, MkwUiPopoutAsk.key) */
+typedef struct LsUiPopoutIn {
+    uint64_t key;             /* its root's (LsUiRoot.key, LsUiPopoutAsk.key) */
     float scale;              /* its system window's pixels per virtual px (its monitor's scale; 1 at 96 dpi) */
     uint32_t close;           /* 1: the player closed the system window (it goes back in the picture) */
-} MkwUiPopoutIn;
+} LsUiPopoutIn;
 
 /* A window the player popped out, as the UI wants it shown, every present while it is (48 bytes) */
-typedef struct MkwUiPopoutAsk {
-    uint64_t key;             /* its root's: its group is MKW_UI_ROOT_POPOUT once the host shows it */
+typedef struct LsUiPopoutAsk {
+    uint64_t key;             /* its root's: its group is LS_UI_ROOT_POPOUT once the host shows it */
     float size[2];            /* virtual px: the system window's pixels are these times its scale */
     float drag[4];            /* its title bar but for its boxes, virtual px: a press there moves the system window */
     const uint8_t *title;     /* the system window's title, UTF-8, ntitle bytes (lives until the next present) */
     uint32_t ntitle, pad;
-} MkwUiPopoutAsk;
+} LsUiPopoutAsk;
 
 /* What the UI asks of the renderer, as of the last tick done (72 bytes). Its texts are UTF-8, not NUL-terminated, and live
    until the next game_ui_present */

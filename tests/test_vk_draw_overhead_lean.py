@@ -154,7 +154,7 @@ T fake_handle(uint64_t v) {
 } // namespace
 
 // (what vk_draw.cpp's bind_descriptors_lean / bind_descriptors_ubo_delta read, faked; their bodies are vk_draw.cpp's own)
-namespace mkwvk {
+namespace lsvk {
 struct Program {
     bool push = true;
     bool fallback = false;
@@ -206,11 +206,11 @@ bool bind_descriptors(VkCommandBuffer, VkPipelineBindPoint, const Program&) {
 @BIND_LEAN@
 
 @BIND_UBO_DELTA@
-} // namespace mkwvk
+} // namespace lsvk
 
 namespace {
 static void test_parse_and_guards() {
-    using namespace mkwvk::draw_overhead_lean;
+    using namespace lsvk::draw_overhead_lean;
     CHECK(parse_mode(nullptr) == 1);
     CHECK(parse_mode("") == 1);
     CHECK(parse_mode("1") == 1);
@@ -277,7 +277,7 @@ static void test_parse_and_guards() {
 }
 
 static void test_unbindable_image() {
-    using namespace mkwvk::draw_overhead_lean;
+    using namespace lsvk::draw_overhead_lean;
     CHECK(!legacy_unbindable_image(nullptr, 0, false));
 
     VkDescriptorImageInfo imgs[4] = {
@@ -313,8 +313,8 @@ static void test_unbindable_image() {
 }
 
 static void test_words_same_store_lean() {
-    using namespace mkwvk;
-    using namespace mkwvk::draw_overhead_lean;
+    using namespace lsvk;
+    using namespace lsvk::draw_overhead_lean;
 
     VkDescriptorBufferInfo b[4]{};
     VkDescriptorImageInfo img[4]{};
@@ -380,7 +380,7 @@ static void test_words_same_store_lean() {
 struct WriteSet {
     std::vector<VkDescriptorBufferInfo> bufs;
     explicit WriteSet(size_t nw) : bufs(nw) {
-        std::vector<VkWriteDescriptorSet>& writes = mkwvk::dw().writes;
+        std::vector<VkWriteDescriptorSet>& writes = lsvk::dw().writes;
         writes.assign(nw, VkWriteDescriptorSet{});
         for (size_t i = 0; i < nw; ++i) {
             bufs[i] = {fake_handle<VkBuffer>(i + 1), i * 16ULL, 64};
@@ -391,14 +391,14 @@ struct WriteSet {
             w.descriptorCount = 1;
             w.pBufferInfo = &bufs[i];
         }
-        mkwvk::dw().unbindable_image = false;
+        lsvk::dw().unbindable_image = false;
     }
 };
 
 // (the push recorded at index at carries exactly the writes of these bindings, in order, as the DescWriter holds them)
 static bool pushed_exactly(size_t at, const WriteSet& ws, const std::vector<uint32_t>& want) {
-    if (mkwvk::g_pushes.size() <= at) return false;
-    const std::vector<VkWriteDescriptorSet>& got = mkwvk::g_pushes[at].writes;
+    if (lsvk::g_pushes.size() <= at) return false;
+    const std::vector<VkWriteDescriptorSet>& got = lsvk::g_pushes[at].writes;
     if (got.size() != want.size()) return false;
     for (size_t j = 0; j < want.size(); ++j)
         if (got[j].dstBinding != want[j] || got[j].pBufferInfo != &ws.bufs[want[j]]) return false;
@@ -406,7 +406,7 @@ static bool pushed_exactly(size_t at, const WriteSet& ws, const std::vector<uint
 }
 
 static void test_bind_descriptors_lean() {
-    using namespace mkwvk;
+    using namespace lsvk;
     const VkCommandBuffer cmd = fake_handle<VkCommandBuffer>(0x10);
     const VkPipelineBindPoint gfx = VK_PIPELINE_BIND_POINT_GRAPHICS;
     for (int mode : {1, 2}) {   // (=check selects with words_same_store's answer, and compares the two)
@@ -483,7 +483,7 @@ static void test_bind_descriptors_lean() {
 }
 
 static void test_bind_descriptors_ubo_delta() {
-    using namespace mkwvk;
+    using namespace lsvk;
     const VkCommandBuffer cmd = fake_handle<VkCommandBuffer>(0x10);
     const VkPipelineBindPoint gfx = VK_PIPELINE_BIND_POINT_GRAPHICS;
     for (int mode : {1, 2}) {
@@ -511,7 +511,7 @@ static void test_bind_descriptors_ubo_delta() {
 }
 
 static void test_pass_eq() {
-    using namespace mkwvk::draw_overhead_lean;
+    using namespace lsvk::draw_overhead_lean;
 
     // Pass target equality checks.
     VkImageView pc[8]{}, ac[8]{};
@@ -533,7 +533,7 @@ static void test_pass_eq() {
 }
 
 static void test_100k_check_summary() {
-    mkwvk::draw_overhead_lean::CheckStats st{};
+    lsvk::draw_overhead_lean::CheckStats st{};
     int summaries = 0;
     char last_line[256]{};
     for (int i = 0; i < 100000; ++i) {

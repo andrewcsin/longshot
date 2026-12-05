@@ -26,7 +26,7 @@ PROGRAM = r"""
 #include "pcie_link.h"
 #include <cmath>
 #include <cstdio>
-using namespace mkwvk::pcie_link;
+using namespace lsvk::pcie_link;
 static int failures = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL: %s (line %d)\n", #c, __LINE__); failures++; } } while (0)
 static bool near(double a, double b) { return std::fabs(a - b) < 1e-6; }

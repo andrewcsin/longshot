@@ -4,7 +4,7 @@
 #include "vk_internal.h"
 #include "menu/fog_settings.h"
 
-namespace mkwvk {
+namespace lsvk {
 
 void menu_fog_tick(int64_t now) {
     using namespace fog_settings;
@@ -23,4 +23,4 @@ void menu_fog_tick(int64_t now) {
     tick(now);
 }
 
-} // namespace mkwvk
+} // namespace lsvk

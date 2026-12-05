@@ -182,7 +182,7 @@ static uint64_t replay_pin_mask() { return reserved_now; }
 thread_local int replay_pin_depth = 0;
 thread_local DWORD_PTR replay_pin_prev = 0;
 @PIN@;
-namespace rt_pin = ::mkwvk::rt_pin;
+namespace rt_pin = ::lsvk::rt_pin;
 @RTPLACE@
 static void place() {
 @PLACE@

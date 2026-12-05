@@ -171,7 +171,7 @@ def check_cursor(c):
 
 
 def check_popouts(c):
-    """The pop-out windows (MkwVkHost version 94): the host's three members after version 93's texture packs, set to each
+    """The pop-out windows (LsVkHost version 94): the host's three members after version 93's texture packs, set to each
     system's display file's; the renderer offering the pop-out box only with a host of version 94 that says it can, routing
     a popped-out window's pointer and keys to UI as that window's, and drawing its root into its own picture (never over
     the game's); each host routing a pop-out window's events to it, never to the game window (closing one never ends the
@@ -190,11 +190,11 @@ def check_popouts(c):
     tick = block(ui, "void ui_tick() {")
     c.true("vk_ui.cpp: the pop-out box offered only by a host of version 94 that can, never headless",
            "!dev.offscreen && host->version >= 94 && host->popouts" in tick
-           and "if (pop_host && host->popouts_able()) in.flags |= MKW_UI_IN_POPOUTS;" in tick)
+           and "if (pop_host && host->popouts_able()) in.flags |= LS_UI_IN_POPOUTS;" in tick)
     c.true("vk_ui.cpp: a popped-out window's pointer and keys are its own (pointer_in, focus_in)",
            "in.pointer_in = pop_ptr->key;" in tick and "in.focus_in = pop_focus ? pop_focus->key : 0;" in tick)
     draw = block(ui, "void ui_draw(paint::List* dl) {")
-    pop = draw.find("if (g.kind == MKW_UI_ROOT_POPOUT) {")
+    pop = draw.find("if (g.kind == LS_UI_ROOT_POPOUT) {")
     c.true("vk_ui.cpp: a popped-out root drawn into its own picture, before anything draws it over the game's",
            0 <= pop < draw.find("draw_batches(dl, f, g.first, g.count);") and "draw_popout(f, g);" in draw[pop:pop + 120])
     paint = (VK / "vk_paint.cpp").read_text(encoding="utf-8")
@@ -227,7 +227,7 @@ def check_popouts(c):
            "p->close = 1" in proc and "hos_window_closed_exit" not in proc)
     # (a text field in a pop-out takes Ctrl+V and Shift+Insert as the game window's does: the clipboard's first line)
     c.true("host/display.c: a pop-out window's paste puts the clipboard's first line in its text, read before the lock",
-           0 <= proc.find("clipboard_line(w, paste, MKW_VK_POPOUT_TEXT)") < proc.find("p->text[p->ntext++] = paste[i];"))
+           0 <= proc.find("clipboard_line(w, paste, LS_VK_POPOUT_TEXT)") < proc.find("p->text[p->ntext++] = paste[i];"))
     c.true("host/posix/display_sdl.c: a pop-out window's paste puts the clipboard's first line in its text",
            "(e->key == 'v' && (e->mod & 0xC0)) || (e->scancode == 73 && (e->mod & 3))" in ev
            and "pop_text_utf8(&pops[i], t, 1);" in ev

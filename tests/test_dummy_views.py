@@ -28,7 +28,7 @@ FIXTURE = r'''
 #include <vector>
 #include <cstdlib>
 #include "draw_overhead_lean.h"   // (RX_VK_DRAW_OVERHEAD_LEAN: build_descriptors marks the images bind_descriptors refuses)
-namespace draw_overhead_lean = mkwvk::draw_overhead_lean;
+namespace draw_overhead_lean = lsvk::draw_overhead_lean;
 typedef struct VmaAllocation_T* VmaAllocation;
 struct { VkDevice device = (VkDevice)1; bool null_descriptor = false; VkPhysicalDevice physical = (VkPhysicalDevice)1; VkPhysicalDeviceFeatures features{}; } dev;
 struct Texture { bool gpu_written = false; int levels = 1; bool depth = false; };

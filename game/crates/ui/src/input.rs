@@ -231,7 +231,7 @@ pub struct InputC {
     pub focus_in: u64,
 }
 
-/// `MkwUiPopoutIn`: a window the host shows popped out ([`Popout`]).
+/// `LsUiPopoutIn`: a window the host shows popped out ([`Popout`]).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct PopoutC {
@@ -243,7 +243,7 @@ pub struct PopoutC {
     pub close: u32,
 }
 
-/// `MkwUiPopoutAsk`: a window the UI wants popped out ([`PopoutAsk`]); its title lives until the next present.
+/// `LsUiPopoutAsk`: a window the UI wants popped out ([`PopoutAsk`]); its title lives until the next present.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct PopoutAskC {

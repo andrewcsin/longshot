@@ -335,9 +335,9 @@ bool dlssg_hudless_wanted() {
     return on;
 }
 [[maybe_unused]] constexpr uint32_t FG_COPY_COMP_SPV[] = {8};
-#ifndef MKWVK_FX_STAGE_SDR
-#define MKWVK_FX_STAGE_SDR 1
-#define MKWVK_FX_STAGE_NITS 2
+#ifndef LSVK_FX_STAGE_SDR
+#define LSVK_FX_STAGE_SDR 1
+#define LSVK_FX_STAGE_NITS 2
 #endif
 bool fx_on = false;   // (a mod's output effect on the picture: the CRT filter's, Colour vision's)
 bool fx_output_any(int, int) { return fx_on; }

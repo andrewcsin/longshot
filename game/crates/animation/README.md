@@ -4,7 +4,8 @@ The skeletal animation maths on host kernels (`HOS_NATIVE_ANIMATION`, on by defa
 g3d's animation under every animated model (the two additive blends of one bone, a bone's rotation rows, a bone's
 curves at a frame, a model's skinning palette, the bones' world matrices, the bones' local matrices) run on host code
 that gives the game's results bit for bit, and the lifted code runs whatever a kernel declines. What each piece is, how
-its kernel was written and what was proven: [docs/dev/reference/native-animation](../../../docs/dev/reference/native-animation/README.md).
+its kernel was written and what was proven:
+[docs/dev/reference/native-animation](../../../docs/dev/reference/native-animation/README.md).
 
 ## Main parts
 

@@ -7,8 +7,8 @@
 //! compared + waiting). A thread's table is registered at its first call; when the thread ends its counts are added to
 //! the shared retired totals and the table is freed, so short-lived workers leave nothing behind. A snapshot (under the
 //! registry's lock, which retirements take too) is the retired totals plus every live table, each coherent; the lines
-//! are written from one snapshot. The totals go to the log at most every 10 s (asked every 256 calls of a thread), as an
-//! `animation (HOS_NATIVE_ANIMATION=...) <piece>: calls ...; ...` line, and again at the close, with an
+//! are written from one snapshot. The totals go to the log at most every 10 s (asked every 256 calls of a thread), as
+//! an `animation (HOS_NATIVE_ANIMATION=...) <piece>: calls ...; ...` line, and again at the close, with an
 //! `animation declines <piece>: ...` line a piece that puts every call left to the lifted code down to its reason
 //! (`native_hook::stats` and `native_hook::declines`: the log's clock, the first-mismatch flag, the lines' packing and
 //! form; cloth keeps its own flush-every-256 tables, unchanged).

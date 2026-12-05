@@ -771,7 +771,9 @@ Keep the geometry pools for a change to how buffers are found (`gpu_buffer_bind`
 vertex lookups): with the eight meshes a cache there hits all but every lookup, and the game's draws are spread over
 hundreds of megabytes of models. One such cache (`RX_VK_GEOM_SPAN_FAST`) found 99.9 % of its lookups in it with the
 meshes, 33 % with the pools and 40 % in the game; it measured 8 % faster a draw with every draw's indices in one small
-buffer, and no faster with the pools or in the game.
+buffer, and no faster with the pools or in the game. The mirrors are the device's: sparse where it has strict sparse
+residency for buffers (as an RX 9070 XT), whole elsewhere, where a lookup takes another path; `RX_VK_MIRROR_SPARSE=0`
+on both sides gives whole ones, for a second A/B of such a change.
 `--keep-logs DIR` keeps each run's renderer log (`A-1.log`, `census-B.log`, ...), where a switch's check mode counts.
 
 The renderer's switches come from the environment, as in the game (not `switches.def`'s `SETTING` rows or

@@ -200,7 +200,10 @@ struct Kind {
     uint64_t count = 0, hash = 0;   // (hash: the sum of each call's own: the same calls in any order)
 };
 std::vector<Kind> kinds;
-uint64_t stream_hash = 0;   // (the calls in order)
+uint64_t stream_hash = 0;   // (the calls in order: their command buffers' at each vkQueueSubmit2)
+// (each command buffer's calls as recorded since its vkBeginCommandBuffer, into stream_hash at its submit: the order is
+// the queue's whichever thread recorded which buffer, and the same calls split into other buffers hash the same)
+std::unordered_map<const void*, std::vector<uint64_t>> cb_calls;
 std::unordered_map<const void*, uint64_t> handle_ids;   // (the handles, numbered as first seen)
 
 constexpr uint64_t kFnv = 1099511628211ull, kFnvStart = 14695981039346656037ull;
@@ -388,6 +391,7 @@ template <int I, typename... A> uint64_t call_hash(const A&... a) {
     Data<I>::mix_data(h, a...);
     return h;
 }
+template <typename T, typename... R> const T& first_of(const T& t, const R&...) { return t; }
 template <int I, typename F> struct Wrap;
 template <int I, typename R, typename... A> struct Wrap<I, R(VKAPI_PTR*)(A...)> {
     static inline PFN_vkVoidFunction real = nullptr;
@@ -396,7 +400,9 @@ template <int I, typename R, typename... A> struct Wrap<I, R(VKAPI_PTR*)(A...)> 
             const std::lock_guard<std::mutex> lock(census_mu);
             const uint64_t h = call_hash<I>(a...);
             kinds[I].count++, kinds[I].hash += h;
-            stream_hash = (stream_hash ^ h) * kFnv;
+            // (a command's place is in its buffer; a descriptor set's update, made on the device, is in its kind's sum)
+            if constexpr (std::is_same_v<std::decay_t<decltype(first_of(a...))>, VkCommandBuffer>)
+                cb_calls[first_of(a...)].push_back(h);
         }
         return reinterpret_cast<R(VKAPI_PTR*)(A...)>(real)(a...);
     }
@@ -430,7 +436,36 @@ VKAPI_ATTR VkResult VKAPI_CALL census_create_template(VkDevice d, const VkDescri
     }
     return r;
 }
+PFN_vkBeginCommandBuffer real_begin = nullptr;
+PFN_vkQueueSubmit2 real_submit2 = nullptr;
+VKAPI_ATTR VkResult VKAPI_CALL census_begin(VkCommandBuffer cb, const VkCommandBufferBeginInfo* bi) {
+    if (census_on.load(std::memory_order_relaxed)) {
+        const std::lock_guard<std::mutex> lock(census_mu);
+        cb_calls[cb].clear();
+    }
+    return real_begin(cb, bi);
+}
+VKAPI_ATTR VkResult VKAPI_CALL census_submit2(VkQueue q, uint32_t n, const VkSubmitInfo2* s, VkFence f) {
+    if (census_on.load(std::memory_order_relaxed)) {   // (inside the renderer's hold on the queue: in its order)
+        const std::lock_guard<std::mutex> lock(census_mu);
+        for (uint32_t i = 0; s && i < n; i++)
+            for (uint32_t k = 0; s[i].pCommandBufferInfos && k < s[i].commandBufferInfoCount; k++) {
+                const auto it = cb_calls.find(s[i].pCommandBufferInfos[k].commandBuffer);
+                if (it != cb_calls.end())
+                    for (const uint64_t h : it->second) stream_hash = (stream_hash ^ h) * kFnv;
+            }
+    }
+    return real_submit2(q, n, s, f);
+}
 PFN_vkVoidFunction wrapped(const char* name, PFN_vkVoidFunction real) {
+    if (real && !std::strcmp(name, "vkBeginCommandBuffer")) {
+        real_begin = reinterpret_cast<PFN_vkBeginCommandBuffer>(real);
+        return reinterpret_cast<PFN_vkVoidFunction>(&census_begin);
+    }
+    if (real && (!std::strcmp(name, "vkQueueSubmit2") || !std::strcmp(name, "vkQueueSubmit2KHR"))) {
+        real_submit2 = reinterpret_cast<PFN_vkQueueSubmit2>(real);
+        return reinterpret_cast<PFN_vkVoidFunction>(&census_submit2);
+    }
     if (real && (!std::strcmp(name, "vkCreateDescriptorUpdateTemplate") ||
                  !std::strcmp(name, "vkCreateDescriptorUpdateTemplateKHR"))) {
         real_create_template = reinterpret_cast<PFN_vkCreateDescriptorUpdateTemplate>(real);
@@ -696,6 +731,11 @@ nvn_tex* new_texture(uint32_t w, uint32_t h, int format, int flags) {
     t->serial = ++g_serial;
     return t;
 }
+
+// (the self-test's Vulkan: calls that do nothing)
+VKAPI_ATTR void VKAPI_CALL nop_draw(VkCommandBuffer, uint32_t, uint32_t, uint32_t, uint32_t) {}
+VKAPI_ATTR VkResult VKAPI_CALL nop_begin(VkCommandBuffer, const VkCommandBufferBeginInfo*) { return VK_SUCCESS; }
+VKAPI_ATTR VkResult VKAPI_CALL nop_submit2(VkQueue, uint32_t, const VkSubmitInfo2*, VkFence) { return VK_SUCCESS; }
 
 // ---- the scenes ----
 struct Options {
@@ -1076,6 +1116,38 @@ int selftest() {
         uint64_t ha = kFnvStart, hb = kFnvStart;
         write_hash(ha, wa), write_hash(hb, wb);
         check(ha != hb, "a descriptor write's buffer range is in the hash");
+        {   // (the calls' order: their buffers' at the submit, whichever was recorded first)
+            kinds.assign(I_COUNT, Kind{});
+            using Draw = Wrap<I_vkCmdDraw, PFN_vkCmdDraw>;
+            Draw::real = reinterpret_cast<PFN_vkVoidFunction>(&nop_draw);
+            real_begin = nop_begin, real_submit2 = nop_submit2;
+            const auto c1 = reinterpret_cast<VkCommandBuffer>(&cb1), c2 = reinterpret_cast<VkCommandBuffer>(&cb2);
+            auto submit = [](std::initializer_list<VkCommandBuffer> cbs) {
+                std::vector<VkCommandBufferSubmitInfo> ci;
+                for (VkCommandBuffer c : cbs) ci.push_back({VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, nullptr, c, 0});
+                VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+                si.commandBufferInfoCount = static_cast<uint32_t>(ci.size()), si.pCommandBufferInfos = ci.data();
+                census_submit2(VK_NULL_HANDLE, 1, &si, VK_NULL_HANDLE);
+            };
+            census_on = true;
+            stream_hash = kFnvStart;
+            census_begin(c1, nullptr);
+            for (uint32_t v : {3u, 4u, 5u}) Draw::fn(c1, v, 1, 0, 0);
+            submit({c1});
+            const uint64_t serial = stream_hash;
+            stream_hash = kFnvStart;   // (the last draw recorded first, into a buffer of its own: a helper thread's)
+            census_begin(c1, nullptr), census_begin(c2, nullptr);
+            Draw::fn(c2, 5, 1, 0, 0);
+            Draw::fn(c1, 3, 1, 0, 0), Draw::fn(c1, 4, 1, 0, 0);
+            submit({c1, c2});
+            const uint64_t split = stream_hash;
+            stream_hash = kFnvStart;
+            submit({c2, c1});
+            census_on = false;
+            check(split == serial && stream_hash != serial,
+                  "the calls' order is their buffers' at the submit, whichever thread recorded them first");
+            kinds.clear(), cb_calls.clear(), stream_hash = 0;
+        }
     }
     std::printf("%s\n", failures ? "selftest FAILED" : "selftest passed");
     return failures ? 1 : 0;

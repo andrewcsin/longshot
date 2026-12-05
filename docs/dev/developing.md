@@ -747,7 +747,9 @@ dispatches wrote.
    that needs more runs (`--runs 10`) or a set repeated. With `--census`: how many of the scene's draws and
    dispatches reached Vulkan (fewer is a skipped draw: a program that did not translate, a missing binding), and
    whether A and B record the same commands (by kind: count and a hash of the arguments, handles numbered as first
-   seen) and the same picture. A fast path with its switch off and on must give the same census.
+   seen), in the same order and the same picture. The order is the commands' as their command buffers were submitted,
+   whichever thread recorded each buffer and however the commands were split into buffers: a path recording parts on
+   another thread compares with the serial one. A fast path with its switch off and on must give the same census.
 
 | Bench option (after `--`) | Default | What it changes |
 |---|---|---|

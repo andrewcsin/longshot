@@ -1,5 +1,6 @@
 //! The kernels' C interfaces (`kernels/anim_*.h`), field for field, by meaning. Each struct is checked against the C
-//! compiler's layout of it (`kernels/layout.c`) by the test below.
+//! compiler's layout of it (`kernels/layout.c`) by the test below, and so are the guest fields both sides name
+//! (`kernels/anim_layout.h`, [`crate::layout`]).
 
 use core::ffi::{c_int, c_void};
 
@@ -49,8 +50,9 @@ pub struct CurveLib {
 
 /// `ANIM_MAX_CURVES`.
 pub const MAX_CURVES: usize = 255;
-/// A curve's cache record (bytes).
+/// A curve's cache record (bytes), and the bytes of it a call may write (the last three are never touched).
 pub const CACHE_RECORD: usize = 32;
+pub const CACHE_TOUCHED: usize = 0x1d;
 
 /// `AnimCurvesPlan`: every write of a done call, for the hook to store in order.
 #[repr(C)]
@@ -179,15 +181,27 @@ unsafe extern "C" {
 unsafe extern "C" {
     /// `kernels/layout.c`: [`rust_layout`]'s values as the C compiler has them.
     static animation_layout: [u64; LAYOUT_N];
+    /// `kernels/layout.c`: 1 when the kernels were built with SSE4.1 and FMA.
+    static animation_kernels_fma: c_int;
+}
+
+/// Whether the rotations, curves and palette kernels can answer in this build (SSE4.1 and FMA); the world and bone
+/// kernels answer in any.
+#[cfg(test)]
+pub fn kernels_fma() -> bool {
+    // SAFETY: a constant the kernels' object defines.
+    unsafe { animation_kernels_fma != 0 }
 }
 
 #[cfg(test)]
-const LAYOUT_N: usize = 35;
+const LAYOUT_N: usize = 42;
 
 /// The structs' sizes and offsets and the headers' values, as Rust has them, in `kernels/layout.c`'s order.
 #[cfg(test)]
 fn rust_layout() -> [(&'static str, u64); LAYOUT_N] {
     use core::mem::{offset_of, size_of};
+
+    use crate::layout as L;
     let o = |v: usize| v as u64;
     [
         ("ANIM_BLEND_RESULT", o(BLEND_RESULT)),
@@ -225,6 +239,13 @@ fn rust_layout() -> [(&'static str, u64); LAYOUT_N] {
         ("sizeof AnimBonesResult", o(size_of::<BonesResult>())),
         ("bones result bytes", o(offset_of!(BonesResult, bytes))),
         ("ANIM_BONES_NREASONS", o(BONES_WHY.len())),
+        ("ANIM_PAL_OBJ_RESOURCE", L::OBJ_RESOURCE),
+        ("ANIM_PAL_RES_SMOOTH", L::RES_SMOOTH),
+        ("ANIM_PAL_RES_RIGID", L::RES_RIGID),
+        ("ANIM_PAL_ENTRY", o(L::PALETTE_MATRIX)),
+        ("ANIM_BONES_POSE_COUNT", L::BONES_COUNT),
+        ("ANIM_BONES_IN_WEIGHT", o(L::IN_WEIGHT)),
+        ("ANIM_BONES_OUT_SCALE", o(L::OUT_BODY)),
     ]
 }
 

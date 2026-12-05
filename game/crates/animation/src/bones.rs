@@ -12,7 +12,9 @@ use host_sys::ctx::Ctx;
 use native_hook::Regs;
 
 use crate::ffi::{self, BONES_MAX, BONES_RECORD, BonesCall, BonesResult};
-use crate::layout::{BONES_COUNT, BONES_FN, BONES_OUT_X, BONES_POSE_X};
+use crate::layout::{
+    BONES_COUNT, BONES_FN, BONES_OUT_X, BONES_POSE_X, IN_RECORD, IN_WEIGHT, OUT_BODY, OUT_HEADER, SKIP_BELOW,
+};
 use crate::stats::{Piece, Reason};
 use crate::whole::{self, Region, Ret, Whole, peek};
 
@@ -42,15 +44,32 @@ fn kernel() -> Kernel {
     }
 }
 
-/// The staged answer: where the records go, and their new bytes (24 KB, a thread's own).
+/// The staged answer: where the records go, their new bytes (24 KB, a thread's own), and which records the routine
+/// skips (it writes nothing of those).
 pub(crate) struct Staged {
     res: BonesResult,
     scratch: Box<[u8]>,
+    skipped: Vec<bool>,
 }
 
+/// Whether the routine skips input record `rec` (80 bytes): its weight's magnitude below the threshold, as an ordered
+/// compare (a NaN weight is not skipped; a zero or subnormal one is, flush-to-zero or not). Bones SPEC.md section 2,
+/// step 1.
+fn skipped(rec: &[u8]) -> bool {
+    let w = u32::from_le_bytes(rec[IN_WEIGHT..IN_WEIGHT + 4].try_into().unwrap_or_default());
+    w & 0x7fff_ffff < SKIP_BELOW
+}
+
+/// The bytes the routine stores in a record it does not skip: the header word, then the scale, the rows and the
+/// translation (offset, length); the 12 bytes between are never written.
+const STORED: [(usize, usize); 2] = [(0, OUT_HEADER), (OUT_BODY, BONES_RECORD - OUT_BODY)];
+
 thread_local! {
-    static STAGED: RefCell<Staged> =
-        RefCell::new(Staged { res: BonesResult::default(), scratch: vec![0; BONES_RECORD * BONES_MAX].into() });
+    static STAGED: RefCell<Staged> = RefCell::new(Staged {
+        res: BonesResult::default(),
+        scratch: vec![0; BONES_RECORD * BONES_MAX].into(),
+        skipped: Vec::with_capacity(BONES_MAX),
+    });
     static INSIDE: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -61,6 +80,8 @@ impl Whole for Bones {
     const PIECE: Piece = Piece::Bones;
     const FN: u64 = BONES_FN;
     const RET: Ret = Ret::Dead;
+    /// (its frame and the library function one of its ways calls, with room)
+    const FRAME: u64 = 0x1000;
     type Staged = Staged;
     fn staged() -> &'static LocalKey<RefCell<Staged>> {
         &STAGED
@@ -80,26 +101,60 @@ impl Whole for Bones {
         };
         let mut why: c_int = 0;
         s.res = BonesResult::default();
+        s.skipped.clear();
         if kernel()(&call, &mut s.res, &mut why) == 0 {
             return Err(Reason::Kernel(why));
+        }
+        let n = usize::try_from(s.res.bytes).unwrap_or(usize::MAX).min(s.scratch.len()) / BONES_RECORD;
+        if n != 0 {
+            // (the input records the kernel read: in the window, apart from the output, unchanged since)
+            let pose = crate::guest(call.pose, 8).ok_or(Reason::Range)?;
+            // SAFETY: 8 guest bytes resolved just above.
+            let records = u64::from_le_bytes(unsafe { core::ptr::read_unaligned(pose.cast::<[u8; 8]>()) });
+            let p = crate::guest(records, (IN_RECORD * n) as u64).ok_or(Reason::Range)?;
+            // SAFETY: the n input records' bytes, resolved just above.
+            let input = unsafe { core::slice::from_raw_parts(p, IN_RECORD * n) };
+            s.skipped.extend(input.as_chunks::<IN_RECORD>().0.iter().map(|r| skipped(r)));
         }
         Ok(())
     }
     fn writes(s: &Staged, f: &mut dyn FnMut(u64, &[u8])) {
-        let n = usize::try_from(s.res.bytes).unwrap_or(usize::MAX).min(s.scratch.len());
-        if n != 0 {
-            f(s.res.at, &s.scratch[..n]);
+        for (i, _) in s.skipped.iter().enumerate().filter(|(_, skip)| !**skip) {
+            let rec = BONES_RECORD * i;
+            for (off, len) in STORED {
+                f(s.res.at.wrapping_add((rec + off) as u64), &s.scratch[rec + off..rec + off + len]);
+            }
         }
     }
+    fn outputs(s: &Staged, f: &mut dyn FnMut(u64, u64)) {
+        f(s.res.at, (BONES_RECORD * s.skipped.len()) as u64);
+    }
     fn destinations(entry: &Regs) -> Vec<Region> {
-        let Some(count) = peek::<2>(entry.x[BONES_POSE_X].wrapping_add(BONES_COUNT)).map(u16::from_le_bytes) else {
+        let pose = entry.x[BONES_POSE_X];
+        let Some(count) = peek::<2>(pose.wrapping_add(BONES_COUNT)).map(u16::from_le_bytes) else {
             return Vec::new();
         };
-        if count == 0 {
-            return Vec::new();
+        let Some(records) = peek::<8>(pose).map(u64::from_le_bytes) else { return Vec::new() };
+        let mut v = Vec::new();
+        for i in 0..usize::from(count) {
+            let mut rec = [0u8; IN_RECORD];
+            if !host_sys::mem::copy_out(records.wrapping_add((IN_RECORD * i) as u64), &mut rec) {
+                // (the routine cannot read on: no further destination)
+                break;
+            }
+            if skipped(&rec) {
+                continue;
+            }
+            let at = entry.x[BONES_OUT_X].wrapping_add((BONES_RECORD * i) as u64);
+            v.push(Region { at, n: OUT_HEADER, what: "an output record's header word", unit: 0 });
+            v.push(Region {
+                at: at.wrapping_add(OUT_BODY as u64),
+                n: BONES_RECORD - OUT_BODY,
+                what: "an output record's scale, rows and translation",
+                unit: 0,
+            });
         }
-        let n = BONES_RECORD * usize::from(count);
-        vec![Region { at: entry.x[BONES_OUT_X], n, what: "the output records, record", unit: BONES_RECORD }]
+        v
     }
 }
 

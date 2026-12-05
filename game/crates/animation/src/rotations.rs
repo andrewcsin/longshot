@@ -17,10 +17,11 @@ use core::cell::{Cell, RefCell};
 use core::ffi::c_int;
 use std::thread::LocalKey;
 
+use crate::guest as host;
 use game_sites::SiteCx;
 use host_sys::ctx::Ctx;
 use native_hook::Regs;
-use native_hook::mem::{host, overlaps, span};
+use native_hook::mem::{Span, overlaps, span};
 
 use crate::ffi::{self, BLEND_RESULT, COEF_BYTES, RECORD_WRITTEN, ROWS_BYTES, SINCOS_BYTES};
 use crate::layout::{
@@ -80,10 +81,19 @@ fn kernels() -> Kernels {
     }
 }
 
+/// The stack below the stack pointer a blend writes (its frame) before it reads its inputs.
+const BLEND_FRAME: u64 = 0x50;
+
 /// The record a blend writes: the records' address plus the bone's index (32-bit, signed) times the stride, 64-bit.
 pub(crate) fn record_of(x: &[u64; 32]) -> u64 {
     let bone = i64::from(x[BONE_X] as u32 as i32);
     x[RECORDS_X].wrapping_add((bone as u64).wrapping_mul(RECORD_STRIDE))
+}
+
+/// A span of guest bytes as [`crate::guest`] resolves them (refused in the routine's frame).
+fn span_of(a: u64, n: u64) -> Option<Span> {
+    host(a, n)?;
+    span(a, n)
 }
 
 /// A blend's staged answer: the record's address and its new bytes.
@@ -96,11 +106,11 @@ pub(crate) struct BlendStaged {
 fn blend_answer(c: &Ctx, s: &mut BlendStaged, kernel: BlendKernel) -> Result<(), Reason> {
     let x = &c.x;
     let (blender, res, rec) = (x[BLENDER_X], x[RESULT_X], record_of(x));
-    let mode = span(blender.wrapping_add(BLENDER_MODE), 1).ok_or(Reason::Range)?;
+    let mode = span_of(blender.wrapping_add(BLENDER_MODE), 1).ok_or(Reason::Range)?;
     if mode.ld8(0) as u8 & MODE_MULTIPLY != 0 {
         return Err(Reason::Multiply);
     }
-    let table = span(SINCOS_CELL, 8).ok_or(Reason::Range)?.ld64(0);
+    let table = span_of(SINCOS_CELL, 8).ok_or(Reason::Range)?.ld64(0);
     let r = host(res, BLEND_RESULT as u64).ok_or(Reason::Range)?;
     let t = host(table, SINCOS_BYTES as u64).ok_or(Reason::Range)?;
     let d = host(rec, RECORD_WRITTEN as u64).ok_or(Reason::Range)?;
@@ -109,6 +119,7 @@ fn blend_answer(c: &Ctx, s: &mut BlendStaged, kernel: BlendKernel) -> Result<(),
         || overlaps(rec, n, blender.wrapping_add(BLENDER_MODE), 1)
         || overlaps(rec, n, table, SINCOS_BYTES as u64)
         || overlaps(rec, n, SINCOS_CELL, 8)
+        || overlaps(res, BLEND_RESULT as u64, table, SINCOS_BYTES as u64)
     {
         return Err(Reason::Overlap);
     }
@@ -142,6 +153,7 @@ impl Whole for Blend {
     const PIECE: Piece = Piece::Blend;
     const FN: u64 = BLEND_FN;
     const RET: Ret = Ret::Kept;
+    const FRAME: u64 = BLEND_FRAME;
     type Staged = BlendStaged;
     fn staged() -> &'static LocalKey<RefCell<BlendStaged>> {
         &BLEND
@@ -167,6 +179,7 @@ impl Whole for BlendQuat {
     const PIECE: Piece = Piece::BlendQuat;
     const FN: u64 = BLEND_QUAT_FN;
     const RET: Ret = Ret::Kept;
+    const FRAME: u64 = BLEND_FRAME;
     type Staged = BlendStaged;
     fn staged() -> &'static LocalKey<RefCell<BlendStaged>> {
         &BLEND
@@ -198,6 +211,8 @@ impl Whole for RotRows {
     const PIECE: Piece = Piece::RotRows;
     const FN: u64 = ROT_ROWS_FN;
     const RET: Ret = Ret::Value(ROWS_RETURNS);
+    /// (a leaf that touches no stack)
+    const FRAME: u64 = 0;
     type Staged = RowsStaged;
     fn staged() -> &'static LocalKey<RefCell<RowsStaged>> {
         &ROWS
@@ -208,7 +223,7 @@ impl Whole for RotRows {
     fn answer(c: &Ctx, s: &mut RowsStaged) -> Result<(), Reason> {
         let (out, res) = (c.x[ROWS_OUT_X], c.x[ROWS_RESULT_X]);
         let r = host(res, BLEND_RESULT as u64).ok_or(Reason::Range)?;
-        let cells = span(SIN_COEF_CELL, COS_COEF_CELL + 8 - SIN_COEF_CELL).ok_or(Reason::Range)?;
+        let cells = span_of(SIN_COEF_CELL, COS_COEF_CELL + 8 - SIN_COEF_CELL).ok_or(Reason::Range)?;
         let (sa, ca) = (cells.ld64(0), cells.ld64((COS_COEF_CELL - SIN_COEF_CELL) as usize));
         let sc = host(sa, COEF_BYTES as u64).ok_or(Reason::Range)?;
         let cc = host(ca, COEF_BYTES as u64).ok_or(Reason::Range)?;

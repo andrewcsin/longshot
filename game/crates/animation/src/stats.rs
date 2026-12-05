@@ -135,7 +135,7 @@ impl Reason {
             1 => ("HOS_AB: the switch's side off", Class::Call),
             2 => ("memory: an output in the game's image or outside the window", Class::Call),
             3 => ("memory: an input outside the window", Class::Call),
-            4 => ("memory: the record over what the routine reads after writing it", Class::Call),
+            4 => ("memory: the blend's record or result over another of its inputs", Class::Call),
             5 => ("path: the blender's multiplicative scale mode", Class::Call),
             c => {
                 let names = k.kernel_why();

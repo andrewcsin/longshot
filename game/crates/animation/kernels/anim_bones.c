@@ -1,4 +1,5 @@
 #include "anim_bones.h"
+#include "anim_layout.h"
 
 #include <immintrin.h>
 #include <math.h>
@@ -25,16 +26,16 @@ static inline void store_vector(uint8_t *p, __m128 value)
 
 static inline int is_skipped(const uint8_t *record)
 {
-    return (load_word(record + 0x44) & 0x7fffffff) < 0x3727c5ac;
+    return (load_word(record + ANIM_BONES_IN_WEIGHT) & 0x7fffffff) < 0x3727c5ac;
 }
 
 static inline void copy_transform(const uint8_t *record, uint8_t *out)
 {
     const uint32_t mask = 0x0f800000;
-    uint32_t flags = (load_word(out) & ~mask) | (~load_word(record + 0x40) & mask);
+    uint32_t flags = (load_word(out) & ~mask) | (~load_word(record + ANIM_BONES_IN_FLAGS) & mask);
     memcpy(out, &flags, sizeof flags);
-    store_vector(out + 0x10, load_vector(record));
-    store_vector(out + 0x50, load_vector(record + 0x10));
+    store_vector(out + ANIM_BONES_OUT_SCALE, load_vector(record));
+    store_vector(out + ANIM_BONES_OUT_TRANSLATION, load_vector(record + ANIM_BONES_IN_TRANSLATION));
 }
 
 /* Subtract 1 so that zero wraps past the interval, then bias for a signed
@@ -105,7 +106,7 @@ static inline __m128 flush_squares(__m128 squares, __m128 roots)
 static inline int two_row_matrix(const uint8_t *record, uint8_t *out, int fz)
 {
     const __m128 zero = _mm_setzero_ps();
-    __m128 a = load_vector(record + 0x30);
+    __m128 a = load_vector(record + ANIM_BONES_IN_ROW_A);
     if (fz && mask_lanes(small_nonzero(a)))
         return 0;
 
@@ -116,7 +117,7 @@ static inline int two_row_matrix(const uint8_t *record, uint8_t *out, int fz)
     if (is_zero_sum(sa))
         return 1;
 
-    __m128 u = load_vector(record + 0x20);
+    __m128 u = load_vector(record + ANIM_BONES_IN_ROW_U);
     __m128 ayzx = cycle_yzx(a);
     __m128 azxy = cycle_zxy(a);
     __m128 uyzx = cycle_yzx(u);
@@ -160,10 +161,10 @@ static inline int two_row_matrix(const uint8_t *record, uint8_t *out, int fz)
 
     __m128 padding = zero;
     _MM_TRANSPOSE4_PS(e, n, m, padding);
-    store_vector(out + 0x20, e);
-    store_vector(out + 0x30, n);
-    store_vector(out + 0x40, m);
-    _mm_store_ss((float *)(out + 0x5c), zero);
+    store_vector(out + ANIM_BONES_OUT_ROW0, e);
+    store_vector(out + ANIM_BONES_OUT_ROW1, n);
+    store_vector(out + ANIM_BONES_OUT_ROW2, m);
+    _mm_store_ss((float *)(out + ANIM_BONES_OUT_TRANSLATION_W), zero);
     return 1;
 }
 
@@ -176,7 +177,7 @@ static inline __m128 row_from_low_lanes(__m128 x, __m128 y, __m128 z)
 
 static inline int quaternion_matrix(const uint8_t *record, uint8_t *out, int fz)
 {
-    __m128 q = load_vector(record + 0x20);
+    __m128 q = load_vector(record + ANIM_BONES_IN_ROW_U);
     __m128 products = _mm_mul_ps(cycle_yzx(q), q);
     __m128 squares = square(q);
     __m128 w = _mm_shuffle_ps(q, q, _MM_SHUFFLE(3, 3, 3, 3));
@@ -204,13 +205,13 @@ static inline int quaternion_matrix(const uint8_t *record, uint8_t *out, int fz)
     }
 
 #ifdef __SSE4_1__
-    store_vector(out + 0x20, _mm_insert_ps(_mm_insert_ps(d, p, 0x10), m, 0xa8));
-    store_vector(out + 0x30, _mm_insert_ps(_mm_insert_ps(d, m, 0x00), p, 0x68));
-    store_vector(out + 0x40, _mm_insert_ps(_mm_insert_ps(d, p, 0x80), m, 0x58));
+    store_vector(out + ANIM_BONES_OUT_ROW0, _mm_insert_ps(_mm_insert_ps(d, p, 0x10), m, 0xa8));
+    store_vector(out + ANIM_BONES_OUT_ROW1, _mm_insert_ps(_mm_insert_ps(d, m, 0x00), p, 0x68));
+    store_vector(out + ANIM_BONES_OUT_ROW2, _mm_insert_ps(_mm_insert_ps(d, p, 0x80), m, 0x58));
 #else
-    store_vector(out + 0x20, row_from_low_lanes(d, p, cycle_zxy(m)));
-    store_vector(out + 0x30, row_from_low_lanes(m, cycle_yzx(d), cycle_yzx(p)));
-    store_vector(out + 0x40, row_from_low_lanes(cycle_zxy(p), cycle_yzx(m), cycle_zxy(d)));
+    store_vector(out + ANIM_BONES_OUT_ROW0, row_from_low_lanes(d, p, cycle_zxy(m)));
+    store_vector(out + ANIM_BONES_OUT_ROW1, row_from_low_lanes(m, cycle_yzx(d), cycle_yzx(p)));
+    store_vector(out + ANIM_BONES_OUT_ROW2, row_from_low_lanes(cycle_zxy(p), cycle_yzx(m), cycle_zxy(d)));
 #endif
     return 1;
 }
@@ -233,14 +234,14 @@ int anim_bone_matrices(const AnimBonesCall *call, AnimBonesResult *res, int *why
         return decline(why, ANIM_BONES_RANGE);
 
     uint16_t count;
-    memcpy(&count, pose + 0x0a, sizeof count);
+    memcpy(&count, pose + ANIM_BONES_POSE_COUNT, sizeof count);
     uint64_t out_at = call->out;
     uint64_t out_bytes = OUTPUT_BYTES * (uint64_t)count;
     if (count != 0) {
         uint64_t records;
         memcpy(&records, pose, sizeof records);
         uint64_t in_bytes = INPUT_BYTES * (uint64_t)count;
-        unsigned mode = pose[0x0c];
+        unsigned mode = pose[ANIM_BONES_POSE_MODE];
         if (out_bytes > call->room)
             return decline(why, ANIM_BONES_ROOM);
         if (overlaps(out_at, out_bytes, call->pose, POSE_BYTES) ||

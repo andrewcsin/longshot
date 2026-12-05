@@ -62,6 +62,9 @@ pub(crate) trait Whole {
     const FN: u64;
     /// What it leaves in x0.
     const RET: Ret;
+    /// The stack it and its callees use below the stack pointer at entry (its frame written before its inputs are
+    /// read): an input or an output there is declined. 0 for a leaf with no frame.
+    const FRAME: u64;
     /// The kernel's staged answer.
     type Staged: 'static;
 
@@ -94,15 +97,17 @@ fn answer<W: Whole>(c: &Ctx, s: &mut W::Staged) -> Result<(), Reason> {
     if !gate_open(c.fpcr) {
         return Err(Reason::Gate);
     }
-    W::answer(c, s)?;
-    if outputs_ok::<W>(s) { Ok(()) } else { Err(Reason::Output) }
+    crate::set_frame(c.x[31], W::FRAME);
+    let r = W::answer(c, s).and_then(|()| if outputs_ok::<W>(s) { Ok(()) } else { Err(Reason::Output) });
+    crate::set_frame(0, 0);
+    r
 }
 
 /// The plain path's stores: each write's bytes in order and its range marked, then x0.
 fn store<W: Whole>(s: &W::Staged, c: *mut Ctx) {
     W::writes(s, &mut |at, b| {
         // (accepted by store above: in the window)
-        if let Some(p) = native_hook::mem::host(at, b.len() as u64) {
+        if let Some(p) = crate::guest(at, b.len() as u64) {
             // SAFETY: `p` is the host pointer of the b.len() guest bytes at `at`; `b` the kernel's answer, apart.
             unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), p, b.len()) };
             mark(at, b.len() as u64);

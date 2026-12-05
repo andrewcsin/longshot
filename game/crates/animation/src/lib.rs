@@ -126,13 +126,22 @@ fn mode_at_call() -> Mode {
     mode_of(m)
 }
 
-/// The animation's engine callbacks, by site: none with `HOS_NATIVE_ANIMATION=0`; the palette loops' way out (check
-/// mode's compare) only in check mode. Called once at start (`game_core::engine::install`).
+/// The animation's engine callbacks, by site: none with `HOS_NATIVE_ANIMATION=0`, and none in a game build other than
+/// the one whose addresses `layout.rs` names (the site rows may find these routines in another build; the hooks'
+/// table cells, evaluators and entries are e0f3ccfa's); the palette loops' way out (check mode's compare) only in check
+/// mode. Called once at start (`game_core::engine::install`).
 #[must_use]
 pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
     let m = mode();
     let mut v = Vec::new();
     if m == Mode::Off {
+        return v;
+    }
+    if host_sys::info::build_id() != layout::BUILD {
+        host_sys::log::info(&format!(
+            "animation: this game build is not the one the hooks' addresses are of ({}): no animation hook installed",
+            &layout::BUILD[..8]
+        ));
         return v;
     }
     v.extend_from_slice(ENGINE);
@@ -198,8 +207,31 @@ pub(crate) const FPSR_IN: u32 = native_hook::regs::FPSR_FLAGS;
 
 /// The kernels' resolver of the ranges a routine reads: the host pointer of `[a, a + n)` by the host's range check
 /// alone, or null.
+/// The resolver refuses any range meeting the running routine's own stack frame ([`FRAME`]).
 extern "C" fn range(a: u64, n: u64) -> *mut core::ffi::c_void {
-    native_hook::mem::host(a, n).map_or(core::ptr::null_mut(), <*mut u8>::cast)
+    guest(a, n).map_or(core::ptr::null_mut(), <*mut u8>::cast)
+}
+
+thread_local! {
+    /// The stack the running whole function (and what it calls) uses below the stack pointer at its entry, as
+    /// `(start, bytes)`: the routine writes its frame there before it reads its inputs, so an input or an output in
+    /// it is declined (none in a call with no frame: `(0, 0)`).
+    static FRAME: core::cell::Cell<(u64, u64)> = const { core::cell::Cell::new((0, 0)) };
+}
+
+/// The routine's stack frame for the hook's call: below `sp`, `bytes` of it (0: none).
+pub(crate) fn set_frame(sp: u64, bytes: u64) {
+    FRAME.set((sp.wrapping_sub(bytes), bytes));
+}
+
+/// The host pointer of guest bytes `[a, a + n)` by the host's range check, or `None`; `None` too when they meet the
+/// running routine's own stack frame. Every guest range the kernels and hooks read or write is resolved here.
+pub(crate) fn guest(a: u64, n: u64) -> Option<*mut u8> {
+    let (lo, len) = FRAME.get();
+    if len != 0 && native_hook::mem::overlaps(a, n, lo, len) {
+        return None;
+    }
+    native_hook::mem::host(a, n)
 }
 
 /// The bone kernel's read resolver: [`range`], read-only.

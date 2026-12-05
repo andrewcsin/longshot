@@ -3,8 +3,7 @@
 //! The registers each routine takes its arguments in are the AArch64 calling convention's; the stretch's are the ones
 //! `f_81500200` keeps them in (the site's signature holds them to it).
 
-/// The game build these addresses and fields are of (the tests' stand-in build).
-#[cfg(test)]
+/// The game build these addresses and fields are of: the hooks are installed only in it.
 pub(crate) const BUILD: &str = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
 
 // ---- the routines, run whole from their callbacks in check mode ----
@@ -121,5 +120,13 @@ pub(crate) const POSE_WORLD: u64 = 0x20;
 /// The pose header, output record 0.
 pub(crate) const BONES_POSE_X: usize = 0;
 pub(crate) const BONES_OUT_X: usize = 1;
-/// The header's record count (u16).
+/// The header's record count (u16); its first word is the input records' address.
 pub(crate) const BONES_COUNT: u64 = 0x0a;
+/// An input record's bytes, and where its weight is (a float's bits).
+pub(crate) const IN_RECORD: usize = 80;
+pub(crate) const IN_WEIGHT: usize = 0x44;
+/// A weight whose magnitude's bits lie below this is skipped (1e-5 as a float).
+pub(crate) const SKIP_BELOW: u32 = 0x3727_c5ac;
+/// An output record's header word (4 bytes), and the start of its scale, rows and translation (to its end).
+pub(crate) const OUT_HEADER: usize = 4;
+pub(crate) const OUT_BODY: usize = 0x10;

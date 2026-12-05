@@ -2,7 +2,8 @@
 
    One call answers one whole call of the game's routine, or declines it whole. The routine writes no memory; a done call
    gives its return value (whether the model's box can be seen through the view's culling volume) and the float status
-   bits it raises. A declined call has written nothing, and the caller then runs the game's own routine. */
+   bits it raises. The Longshot hook leaves guest FPSR unchanged and uses underflow with flush-to-zero to select the
+   lifted path. A declined call has written nothing, and the caller then runs the game's own routine. */
 #pragma once
 #include <stdint.h>
 #ifdef __cplusplus

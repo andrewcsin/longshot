@@ -84,6 +84,10 @@ thread_local! {
     static LOCAL: ThreadCounts = ThreadCounts::new();
 }
 
+pub(crate) fn first_report() -> bool {
+    TOTALS.first_report()
+}
+
 pub(crate) fn count(mode: Mode, outcome: Outcome) {
     let slot = match outcome {
         Outcome::Native => NATIVE,

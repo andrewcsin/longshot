@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 host-sys.workspace = true
 game-sites.workspace = true
+guest.workspace = true
 native-hook.workspace = true
 
 [build-dependencies]

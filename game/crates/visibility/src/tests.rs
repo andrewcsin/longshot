@@ -108,16 +108,18 @@ fn declines_unsupported_calls_without_writing() {
         unchanged_except_result(&before, &raw, volume);
     }
 
-    // The seventh plane would run past the mapped prefix, unless an earlier plane culls the box.
-    raw = input(HEAP, box_at);
-    fake::write_u32(HEAP + PLANE_COUNT as u64, 7);
+    // The seventh plane crosses the end of the real guest window, unless an earlier plane culls the box.
+    let volume_at = WINDOW_END - VOLUME_BYTES;
+    fake::map(volume_at, VOLUME_BYTES as usize);
+    raw = input(volume_at, box_at);
+    fake::write_u32(volume_at + PLANE_COUNT as u64, 7);
     let before = state(&raw);
-    let bytes = fake::read(HEAP, VOLUME_BYTES as usize);
+    let bytes = fake::read(volume_at, VOLUME_BYTES as usize);
     assert_eq!(run(&mut raw), 0);
-    unchanged_except_result(&before, &raw, HEAP);
-    assert_eq!(fake::read(HEAP, VOLUME_BYTES as usize), bytes);
+    unchanged_except_result(&before, &raw, volume_at);
+    assert_eq!(fake::read(volume_at, VOLUME_BYTES as usize), bytes);
 
-    fake::write_u32(HEAP + FIRST_PLANE_END - 4, 1.0_f32.to_bits());
+    fake::write_u32(volume_at + FIRST_PLANE_END - 4, 1.0_f32.to_bits());
     assert_eq!(run(&mut raw), 1);
     unchanged_except_result(&before, &raw, 0);
     end();
@@ -125,6 +127,18 @@ fn declines_unsupported_calls_without_writing() {
     for detail in ["guest FPCR", "volume range", "box range", "plane range"] {
         assert!(log.iter().any(|(_, line)| line.starts_with("visibility declines box test") && line.contains(detail)));
     }
+}
+
+#[test]
+fn declines_a_box_in_the_null_page_when_the_lift_would_skip_it() {
+    let _guard = start(None);
+    fake::map(HEAP, VOLUME_BYTES as usize);
+    let box_at = NULL_PAGE_END - BOX_BYTES;
+    fake::map(box_at, BOX_BYTES as usize);
+    let mut raw = input(HEAP, box_at);
+    let before = state(&raw);
+    assert_eq!(run(&mut raw), 0);
+    unchanged_except_result(&before, &raw, HEAP);
 }
 
 #[test]
@@ -178,15 +192,42 @@ fn check_keeps_the_lift_and_catches_a_planted_fault() {
     assert!(!fake::log_lines().iter().any(|(_, line)| line.contains("MISMATCH")));
 
     TEST_KERNEL.set(flipped_result);
-    raw.x[VOLUME_ARG] = HEAP;
-    let before = state(&raw);
-    assert_eq!(run(&mut raw), 1);
-    assert_eq!(raw.x[VISIBLE_RESULT], 1);
-    assert_eq!(raw.fpsr, before.fpsr);
+    for _ in 0..3 {
+        raw.x[VOLUME_ARG] = HEAP;
+        let before = state(&raw);
+        assert_eq!(run(&mut raw), 1);
+        assert_eq!(raw.x[VISIBLE_RESULT], 1);
+        assert_eq!(raw.fpsr, before.fpsr);
+    }
     end();
     let log = fake::log_lines();
-    assert!(log.iter().any(|(_, line)| line.contains("MISMATCH (return): host 0, lifted 1")));
-    assert!(log.iter().any(|(_, line)| line.contains("compared 2, not compared 1, MISMATCHES 1")));
+    assert_eq!(log.iter().filter(|(_, line)| line.contains("MISMATCH (return): host 0, lifted 1")).count(), 1);
+    assert!(log.iter().any(|(_, line)| line.contains("compared 4, not compared 1, MISMATCHES 3")));
+}
+
+#[test]
+fn check_detects_preserved_and_carried_state_changes() {
+    let _guard = start(Some("check"));
+    let before = state(&input(HEAP, HEAP + 0x200));
+    let mut lifted = before.clone();
+    lifted.x[VISIBLE_RESULT] = 1;
+    lifted.v[0][0] ^= 1;
+    assert!(!compare_answer(&before, &lifted, 1));
+
+    // fake::run can change only the integer and scalar-vector results. Plant preserved-state faults in its snapshot.
+    lifted.fpsr ^= 1;
+    assert!(compare_answer(&before, &lifted, 1));
+    assert!(fake::log_lines().iter().any(|(_, line)| line.contains("MISMATCH: FPSR")));
+    lifted.fpsr = before.fpsr;
+
+    lifted.x[19] ^= 1;
+    assert!(compare_answer(&before, &lifted, 1));
+    lifted.x[19] = before.x[19];
+
+    stats::reset();
+    lifted.v[18][1] ^= 1;
+    assert!(compare_answer(&before, &lifted, 1));
+    assert!(fake::log_lines().iter().any(|(_, line)| line.contains("MISMATCH: v18")));
 }
 
 #[test]

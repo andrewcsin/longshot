@@ -30,9 +30,10 @@ inline assembly: Arm and other hosts, and a second opinion in tests). The check 
 | `fz` | 1 when flush-to-zero is on for this call, else 0 |
 | `res` | the result (below) |
 
-The caller calls the kernel only when the guest's float control is round to nearest with default-NaN off, no
-alternate handling, no traps (flush-to-zero either way, given in `fz`), and IXC is already set in the guest's float
-status: a kernel never reports IXC and never meets another rounding mode.
+The hook calls the kernel when guest FPCR selects round to nearest with default-NaN off, no alternate handling and
+no traps. It passes the guest's flush-to-zero setting as `fz`. The lift leaves cumulative FPSR flags alone, so the
+hook treats all those flags as already set for the kernel's purposes and preserves the actual guest FPSR. The
+[implementer's interface](INTERFACE-as-given.md) records the original IXC precondition and status update.
 
 **Memory.** Read only. Reading any byte of `[volume, volume + volume_n)` and of the 32 box bytes is allowed, even bytes
 the routine would not read on the path it takes. Compute range ends in unsigned 64-bit arithmetic. For each plane
@@ -50,7 +51,8 @@ cannot.
 Return **1** when the call is done:
 - `res->visible`: the routine's answer, 0 or 1 (SPEC.md sections 2 and 3);
 - `res->fpsr`: the OR of IOC, OFC, UFC and IDC raised on the path taken (SPEC.md 0 and 4). All other bits,
-  including IXC, are clear. The caller ORs the result into the guest's status;
+  including IXC, are clear. The hook checks UFC when FZ is set and leaves those calls to the lift to cover the
+  flush-to-zero rounding boundary. It leaves guest FPSR unchanged.
 - `res->why = VIS_BOX_DONE`.
 
 Return **0** when the call is declined, with `res->why` = one of

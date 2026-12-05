@@ -9,11 +9,12 @@ use core::ffi::c_int;
 use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
 use game_sites::{SiteCx, SiteFn};
+use guest::NULL_PAGE_END;
 use native_hook::{Mode, Regs, check, mem, regs};
 
 use crate::layout::{
-    BOX_ARG, BOX_BYTES, BOX_TEST, FIRST_PLANE_END, INLINE_PLANES, PLANE_COUNT, PLANE_STRIDE, VISIBLE_RESULT,
-    VOLUME_ARG, VOLUME_BYTES,
+    BOX_ARG, BOX_BYTES, BOX_TEST, CARRIED_VECTORS, FIRST_PLANE_END, INLINE_PLANES, PLANE_COUNT, PLANE_STRIDE,
+    VISIBLE_RESULT, VOLUME_ARG, VOLUME_BYTES,
 };
 use crate::stats::{Outcome, Reason};
 
@@ -124,8 +125,16 @@ fn answer(cx: &mut SiteCx<'_, '_>) -> Result<u32, Reason> {
 
     let guest = cx.guest();
     let volume_addr = guest.x(VOLUME_ARG);
+    let box_addr = guest.x(BOX_ARG);
+    if volume_addr < NULL_PAGE_END {
+        return Err(Reason::Volume);
+    }
+    // The kernel may read the box on paths the lift skips. The Windows host does not commit the null page on touch.
+    if box_addr < NULL_PAGE_END {
+        return Err(Reason::Box);
+    }
     let mut volume = mem::span(volume_addr, VOLUME_BYTES).ok_or(Reason::Volume)?;
-    let bounds = mem::host(guest.x(BOX_ARG), BOX_BYTES).ok_or(Reason::Box)?;
+    let bounds = mem::host(box_addr, BOX_BYTES).ok_or(Reason::Box)?;
     let count = volume.ld32(PLANE_COUNT) as i32;
     let mut volume_n = VOLUME_BYTES;
     if count > INLINE_PLANES {
@@ -187,38 +196,25 @@ fn compare(cx: &mut SiteCx<'_, '_>, visible: u32) -> Outcome {
         return Outcome::Unchecked;
     }
 
-    // Neither routine writes guest memory. Only the return and the preserved state can differ.
-    let lifted = Regs::of(cx);
-    let result_diff = lifted.x[VISIBLE_RESULT] != u64::from(visible);
-    if result_diff {
-        host_sys::log::info(&format!(
-            "visibility: box test MISMATCH (return): host {visible}, lifted {}",
-            lifted.x[VISIBLE_RESULT]
-        ));
-    }
-    let preserved_diff = check::seen_diff(&before, &lifted, 0).is_some();
-    if preserved_diff {
-        log_preserved_differences(before, lifted);
-    }
-    Outcome::Compared { mismatch: result_diff || preserved_diff }
+    // The return and preserved state are the only outputs of this read-only routine.
+    Outcome::Compared { mismatch: compare_answer(&before, &Regs::of(cx), visible) }
 }
 
-fn log_preserved_differences(before: Regs, mut lifted: Regs) {
-    if let Some(detail) = check::fpsr_diff(&before, &lifted) {
-        host_sys::log::info(&format!("visibility: box test MISMATCH: {detail}"));
-        lifted.fpsr = before.fpsr;
-    }
-    for reg in (19..=29).chain([31]) {
-        if let Some(detail) = check::kept_diff(&before, &lifted, 1 << reg, 0) {
+fn compare_answer(before: &Regs, lifted: &Regs, visible: u32) -> bool {
+    let result_diff = lifted.x[VISIBLE_RESULT] != u64::from(visible);
+    let preserved_diff = check::seen_diff(before, lifted, CARRIED_VECTORS);
+    let mismatch = result_diff || preserved_diff.is_some();
+    if mismatch && stats::first_report() {
+        if result_diff {
+            host_sys::log::info(&format!(
+                "visibility: box test MISMATCH (return): host {visible}, lifted {}",
+                lifted.x[VISIBLE_RESULT]
+            ));
+        } else if let Some(detail) = preserved_diff {
             host_sys::log::info(&format!("visibility: box test MISMATCH: {detail}"));
         }
     }
-    for reg in 8..16 {
-        lifted.v[reg][1] = before.v[reg][1];
-        if let Some(detail) = check::kept_diff(&before, &lifted, 0, 1 << reg) {
-            host_sys::log::info(&format!("visibility: box test MISMATCH: {detail}"));
-        }
-    }
+    mismatch
 }
 
 #[cfg(test)]

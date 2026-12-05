@@ -7242,6 +7242,7 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "game-sites",
+ "guest",
  "host-sys",
  "native-hook",
 ]

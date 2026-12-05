@@ -36,7 +36,7 @@ no alternate handling, no traps; flush-to-zero on or off (`fz`).
   signed zero, a subnormal, or the minimum normal of the same sign. A tiny result that rounds up in magnitude to
   `2^-126` therefore raises UFC in both modes. Only `fz = 0` delivers that minimum normal.
 - Overflow (OFC) accompanies a result whose rounded exponent exceeds the largest finite exponent. The result is
-  infinity of the same sign. The caller already has Inexact (IXC) set and the kernel returns bit 4 clear.
+  infinity of the same sign. The kernel returns bit 4 clear. The hook's FPSR policy is in [INTERFACE.md](INTERFACE.md).
 
 **Status bits** (the guest's float status register): IOC bit 0, DZC bit 1, OFC bit 2, UFC bit 3, IXC bit 4, IDC bit 7.
 The kernel reports exactly the OR of IOC, OFC, UFC and IDC raised along the path taken. No operation here raises DZC.

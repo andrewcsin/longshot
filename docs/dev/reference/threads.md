@@ -113,8 +113,11 @@ The barrier bookkeeping is the recording thread's own (`vk_work.h`: `work_epoch`
   submit or end goes to `device_lost` there, as on the render thread: the report, then the process ends.
 - **Who waits for what.** Nothing waits at a part's end. What needs a part *submitted* waits for that, not for the
   ring to empty:
-  - a slot's reuse waits for its own last part (`recording_wait`: `rec::wait_part`), then for its fence; its pools'
-    resets and begins are then made at once (`OwnSlot`: nothing in the ring names them);
+  - a slot's reuse waits for its own last part (`recording_wait`: `rec::wait_part`), then for its fence; its command
+    pools' resets and command buffers' begins then go into the ring as one packet (`post_slot_begin`), which the
+    recorder makes before the new recording's first packet, and the render thread goes on at once
+    (`RX_VK_RECORDER_SLOT_BEGIN=0`, or no ring: made at once on the render thread, `OwnSlot`: nothing in the ring names
+    them); its descriptor pool's reset is made at once (`OwnSlot`), as the render thread allocates sets from it next;
   - a render target that takes a pooled image's memory by size (`pool_take_memory`) destroys that image and its views
     at once when the recorder has run past the ring's position at the image's `pool_put` (`Retired`, `ring_mark`):
     every packet naming a target was written while it was alive, before it was pooled; not past it, or

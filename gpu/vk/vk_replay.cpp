@@ -454,6 +454,24 @@ void recording_wait(Recording& r) {
     vkResetFences(dev.device, 1, &r.fence);
     r.submitted = false;
 }
+/// A recording slot's own command pool resets and command buffer begins at its reuse (begin_recording), after its GPU work is
+/// done (recording_wait). With the recorder thread and parts the recorder makes them (rec::post_slot_begin): after the slot's last
+/// part in the ring, before the new recording's first packet, and the render thread goes on at once (on AMD the four calls were
+/// ~0.2 ms a frame of its driver time in the Market). Nothing the render thread does before the recording's end names these pools
+/// or buffers without a boundary, which waits for the ring: a lazy upload's begin, an upload chunk's end, a direct recording
+struct SlotBegin {
+    VkDevice device;
+    VkCommandPool pool, upload_pool;   // (upload_pool: VK_NULL_HANDLE when its reset is not wanted)
+    VkCommandBuffer cmd, upload;       // (upload: VK_NULL_HANDLE when its begin is not wanted)
+    void operator()() const {
+        vkResetCommandPool(device, pool, 0);
+        if (upload_pool) vkResetCommandPool(device, upload_pool, 0);
+        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        vkBeginCommandBuffer(cmd, &bi);
+        if (upload) vkBeginCommandBuffer(upload, &bi);
+    }
+};
 
 uint64_t completed() {
     uint64_t v = 0;
@@ -1125,16 +1143,15 @@ Recording& begin_recording(uint64_t value) {
     if (adaptive_mode == 2) part_adaptive_check.active.store(true, std::memory_order_relaxed);
     const auto up_plan = part_adaptive_fast::plan_begin_recording(r.upload_state, lazy_upload);
     rec::slot_begin(rec_end_pos[r.slot]);   // (RX_VK_RECORDER_OWN: the slot's own resets below and in draw_begin_recording)
+    r.upload_idx = 0;
+    if (!r.upload_bufs.empty()) r.upload = r.upload_bufs[0];
     {
-        rec::OwnSlot own;
-        vkResetCommandPool(dev.device, r.pool, 0);
-        if (up_plan.reset_pool) vkResetCommandPool(dev.device, r.upload_pool, 0);
-        r.upload_idx = 0;
-        if (!r.upload_bufs.empty()) r.upload = r.upload_bufs[0];
-        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        vkBeginCommandBuffer(r.cmd, &bi);
-        if (up_plan.begin_cb) vkBeginCommandBuffer(r.upload, &bi);
+        const SlotBegin sb{dev.device, r.pool, up_plan.reset_pool ? r.upload_pool : VK_NULL_HANDLE, r.cmd,
+                           up_plan.begin_cb ? r.upload : VK_NULL_HANDLE};
+        if (!rec::post_slot_begin(sb)) {   // (the recorder makes them, after the slot's last part: RX_VK_RECORDER_SLOT_BEGIN)
+            rec::OwnSlot own;
+            sb();
+        }
     }
     up_rec = &r;
     gpu_time_begin(r);

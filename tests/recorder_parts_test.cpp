@@ -13,6 +13,11 @@
 //            waits for it at a part's submit does not wait for the recorder (no deadlock), and the part goes on once it is let go
 //   slot     a slot whose part is submitted resets its pool with another packet still in flight (OwnSlot without
 //            RX_VK_RECORDER_OWN)
+//   slot_begin      vk_replay.cpp's SlotBegin posted (RX_VK_RECORDER_SLOT_BEGIN) with another packet in flight: the post does not
+//                   wait and publishes the packet; the driver sees the slot's resets and begins on the recorder, after the packet ahead and before the
+//                   recording's first command; the packet is not counted as a part
+//   slot_begin_off  =0: not posted; the fallback (OwnSlot) makes them on the producer at once
+//   env_slot_begin_on/_off  RX_VK_RECORDER_SLOT_BEGIN as mode_init reads it from the environment
 //   timeout  a wait for a part with a deadline comes back unmet in time and owes the next part's submit one flush of what is held
 //            (RX_VK_BATCH: a waiter's flush that came before its part was held); a poll does not wait, and owes none
 //   target   that flush is owed by the part the waiter waited for: the parts submitted before it do not send it
@@ -120,6 +125,16 @@ static VkResult VKAPI_CALL fake_reset_pool(VkDevice, VkCommandPool p, VkCommandP
 static void VKAPI_CALL fake_destroy_buffer(VkDevice, VkBuffer b, const VkAllocationCallbacks*) { note("destroy " + name(b)); }
 static void VKAPI_CALL fake_destroy_image(VkDevice, VkImage i, const VkAllocationCallbacks*) { note("destroy image " + name(i)); }
 static void VKAPI_CALL fake_destroy_view(VkDevice, VkImageView v, const VkAllocationCallbacks*) { note("destroy view " + name(v)); }
+static bool g_begin_on_main = false;   // (a command buffer's begin made on the main thread, the producer)
+static VkResult VKAPI_CALL fake_begin(VkCommandBuffer cb, const VkCommandBufferBeginInfo*) {
+    if (std::this_thread::get_id() == g_main_id) g_begin_on_main = true;
+    note("begin " + name(cb));
+    return VK_SUCCESS;
+}
+
+namespace mkwvk {
+#include "slot_begin.inc"   // (vk_replay.cpp's SlotBegin, cut from it by the Python side)
+} // namespace mkwvk
 
 static void gate(bool open) {
     {
@@ -244,10 +259,13 @@ int main(int argc, char** argv) {
     vkx::vkDestroyBuffer = fake_destroy_buffer;
     vkx::vkDestroyImage = fake_destroy_image;
     vkx::vkDestroyImageView = fake_destroy_view;
+    vkx::vkBeginCommandBuffer = fake_begin;
     rec::g_stats_log = false;
     rec::g_parts = c != "retired_drain";   // (retired_drain: RX_VK_RECORDER_PARTS=0's waits)
     rec::g_retired = c != "env_retired_on";   // (mode_init's on, for the cases that set the mode themselves; each env case
                                               // starts from the value it must not end with)
+    rec::g_slot_begin = c != "env_slot_begin_on";   // (on, for the cases that set the mode themselves; each env case starts
+                                                    // from the value it must not end with)
     rec::set_mode(rec::THREAD);
     mkwvk::queue_lock_hook = rec::queue_lock_event;
     warm_up();
@@ -442,6 +460,54 @@ int main(int argc, char** argv) {
             fail("a buffer's destroy within Retired made without the wait");
         if (rec::t_retired) fail("Retired's scope outlived it");
         replay_mu.unlock();
+        pass(c);
+    }
+    if (c == "env_slot_begin_on" || c == "env_slot_begin_off") {   // (the switch as the renderer reads it: the Python side sets the env)
+        if (rec::mode_init() != rec::THREAD) fail("RX_VK_RECORDER=thread not read");
+        if (rec::g_slot_begin != (c == "env_slot_begin_on")) fail("RX_VK_RECORDER_SLOT_BEGIN not read as the renderer reads it");
+        pass(c);
+    }
+    if (c == "slot_begin" || c == "slot_begin_off") {
+        watchdog("a slot's resets and begins waited for the recorder held in another packet");
+        const bool on = c == "slot_begin";
+        rec::g_slot_begin = on;
+        replay_mu.lock();
+        const uint64_t a = part(kA, {1.0f});
+        const uint64_t end_pos = rec::produced();   // (as post_part_submit keeps it)
+        rec::wait_part(a);
+        const uint64_t done0 = rec::g_rec.parts_done.load(), sent0 = rec::g_rec.parts_sent.load();
+        {
+            std::lock_guard lk(g_mu);
+            g_log.clear();
+        }
+        gate(false);
+        vkCmdSetLineWidth(kC, kGated);   // (in flight, the recorder held in it)
+        rec::t_prod->flush();
+        rec::slot_begin(end_pos);
+        const mkwvk::SlotBegin sb{kDev, (VkCommandPool)(uintptr_t)0xE0, (VkCommandPool)(uintptr_t)0xE1, kA, kB};
+        const bool posted = rec::post_slot_begin(sb);
+        if (posted != on) fail(on ? "the slot's resets and begins not posted" : "posted with RX_VK_RECORDER_SLOT_BEGIN=0");
+        if (on && rec::g_rec.W.load() != rec::produced()) fail("the slot's packet not published at its post");
+        if (!posted) {   // (begin_recording's fallback)
+            rec::OwnSlot own;
+            sb();
+        }
+        rec::slot_done();
+        vkCmdSetLineWidth(kA, 5.0f);   // (the new recording's first command)
+        rec::t_prod->flush();
+        if (on && at(log_now(), "reset 224") >= 0) fail("the slot's reset reached the driver ahead of the packet in flight");
+        gate(true);
+        if (!soon([] { return rec::g_rec.R.load() == rec::g_rec.W.load(); })) fail("the recorder did not run the packets");
+        replay_mu.unlock();
+        const std::vector<std::string> l = log_now();
+        const std::vector<std::string> want =
+            on ? std::vector<std::string>{"line 192 7", "reset 224", "reset 225", "begin 160", "begin 176", "line 160 5"}
+               : std::vector<std::string>{"reset 224", "reset 225", "begin 160", "begin 176", "line 192 7", "line 160 5"};
+        if (l != want) fail(on ? "the driver did not see the slot's resets and begins after the packet ahead and before the recording's first command"
+                               : "the fallback's resets and begins did not reach the driver at once");
+        if (g_begin_on_main == on) fail(on ? "the begins made on the producer, not the recorder" : "the fallback's begins not made on the producer");
+        if (rec::g_rec.parts_done.load() != done0) fail("the slot's packet counted as a part");
+        if (rec::g_rec.parts_sent.load() != sent0) fail("the slot's packet counted as a part sent (a wait for it never met)");
         pass(c);
     }
     if (c == "timeout") {

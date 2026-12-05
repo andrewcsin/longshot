@@ -37,6 +37,7 @@ inline void slot_begin(uint64_t) {}
 inline void slot_done() {}
 inline uint64_t produced() { return 0; }
 struct OwnSlot { OwnSlot() {} ~OwnSlot() {} };   // (a scope, as the real one)
+template <class F> bool post_slot_begin(const F&) { return false; }   // (no recorder: the slot begun here)
 enum Mode { OFF, THREAD, DEFER };
 inline Mode mode() { return OFF; }   // (RX_VK_RECORDER: no recorder)
 inline bool wait_part(uint64_t) { return true; }   // (RX_VK_RECORDER_PARTS: no recorder thread here, every part submitted by the replay)

@@ -9,6 +9,11 @@ real vk_work.h, vk_recorder.h and vk_internal.h's QueueMutex.
   - queue: a thread about to take the queue's lock waits for the parts handed over; one holding it while the recorder waits for
     it at a part's submit does not wait for the recorder, and the part goes on once the lock is let go
   - slot: a slot whose part is submitted resets its pool with another packet in flight (OwnSlot, RX_VK_RECORDER_OWN unset)
+  - slot_begin: vk_replay.cpp's SlotBegin (cut from it) posted with another packet in flight: the post does not wait; the
+    driver sees the slot's command pool resets and command buffer begins on the recorder, after the packet ahead and before the
+    recording's first command; the packet is not counted as a part. slot_begin_off: RX_VK_RECORDER_SLOT_BEGIN=0, not posted,
+    and begin_recording's fallback (OwnSlot) makes them on the producer at once; the post publishes the packet.
+    env_slot_begin_on/_off: RX_VK_RECORDER_SLOT_BEGIN as mode_init reads it from the environment
   - timeout: a wait for a part with a deadline comes back unmet in time, and owes the next part's submit a flush of what is held
     (vk_replay.cpp part_submit: a waiter's flush that came before its part was held, RX_VK_BATCH), once; a poll owes none
   - target: the flush owed is sent by the part the waiter waited for, not by the first part submitted after it gave up
@@ -48,11 +53,16 @@ from srccut import between, block  # noqa: E402
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 
 ROOT = recsync.ROOT
+POST = "    if (!g_slot_begin.load(std::memory_order_relaxed) || !parts_wanted() || t_recorder) return false;\n"   # (its switch)
+SLOT_BEGIN_DECL = "inline std::atomic<bool> g_slot_begin{false};"   # (a thread reading the mode before mode_init's store: off)
 VK = recsync.VK
-CASES = ("handoff", "settle", "queue", "slot", "timeout", "target", "retired", "retired_off", "retired_drain", "retired_unrun",
-         "retired_unpublished", "retired_no_recorder", "retired_on", "env_retired_on", "env_retired_off")
-CASE_ENV = {"env_retired_on": {"RX_VK_RECORDER": "thread"},   # (the env cases: the switch as mode_init reads it)
-            "env_retired_off": {"RX_VK_RECORDER": "thread", "RX_VK_RECORDER_RETIRED": "0"}}
+CASES = ("handoff", "settle", "queue", "slot", "slot_begin", "slot_begin_off", "timeout", "target", "retired", "retired_off",
+         "retired_drain", "retired_unrun", "retired_unpublished", "retired_no_recorder", "env_retired_on", "env_retired_off",
+         "env_slot_begin_on", "env_slot_begin_off")
+CASE_ENV = {"env_retired_on": {"RX_VK_RECORDER": "thread"},   # (the env cases: the switches as mode_init reads them)
+            "env_retired_off": {"RX_VK_RECORDER": "thread", "RX_VK_RECORDER_RETIRED": "0"},
+            "env_slot_begin_on": {"RX_VK_RECORDER": "thread"},
+            "env_slot_begin_off": {"RX_VK_RECORDER": "thread", "RX_VK_RECORDER_SLOT_BEGIN": "0"}}
 PUT = "void pool_put(Dead& d) {"
 SCOPE = ("{ rec::Retired retired(best->ring); for (auto& kv : best->views) if (kv.second) vkDestroyImageView(dev.device, "
          "kv.second, nullptr); vkDestroyImage(dev.device, best->image, nullptr); }")
@@ -376,6 +386,8 @@ def build(cxx, headers, out, recorder_text, name):
     for h in ("gpu_wait_stats.h", "vk_new.h"):
         shutil.copyfile(VK / h, d / h)
     (d / "queue_mutex.inc").write_text(queue_mutex((VK / "vk_internal.h").read_text(encoding="utf-8")), encoding="utf-8")
+    (d / "slot_begin.inc").write_text(block((VK / "vk_replay.cpp").read_text(encoding="utf-8"), "struct SlotBegin {",
+                                            where="vk_replay.cpp") + ";\n", encoding="utf-8")
     exe = d / "recorder_parts_test.exe"
     cmd = [cxx, "-std=c++20", "-include", recsync.ENV_ON_H, "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
            "-Wno-missing-field-initializers", "-DVK_NO_PROTOTYPES", "-D_CRT_SECURE_NO_WARNINGS", "-DRX_REC_TEST_HOOKS",
@@ -401,6 +413,20 @@ def run(exe, case):
         return None, out + "\nTIMEOUT"
 
 
+def strip_comments(text):
+    """the code with each comment a space, its string and character literals kept whole"""
+    return re.sub(r'"(?:\\.|[^"\\\n])*"|(?<!\w)(?:u8|[uUL])?\'(?:\\.|[^\'\\\n])+\'|/\*.*?\*/|//[^\n]*',
+                  lambda m: " " if m.group(0)[0] == "/" else m.group(0), text, flags=re.S)
+
+
+def decl_problem(recorder):
+    """RX_VK_RECORDER_SLOT_BEGIN's switch declared once, in the code (not a comment), off until mode_init reads it"""
+    code = strip_comments(recorder)
+    if code.count(SLOT_BEGIN_DECL) != 1 or len(re.findall(r"\bg_slot_begin\s*[{=(]", code)) != 1:
+        return "vk_recorder.h: RX_VK_RECORDER_SLOT_BEGIN declared once, off until mode_init reads it: " + SLOT_BEGIN_DECL
+    return None
+
+
 def broken(text, old, new, what):
     if text.count(old) != 1:
         raise SystemExit("vk_recorder.h: the control %r's anchor must appear once: %r" % (what, old))
@@ -416,6 +442,12 @@ def main():
     if not cxx:
         raise SystemExit("C++ compiler not found: " + args.cxx)
     recorder = (VK / "vk_recorder.h").read_text(encoding="utf-8")
+    if decl_problem(recorder):
+        raise SystemExit(decl_problem(recorder))
+    on_early = recorder.replace(SLOT_BEGIN_DECL, "// " + SLOT_BEGIN_DECL + "\ninline std::atomic<bool> g_slot_begin{true};", 1)
+    if on_early == recorder or not decl_problem(on_early):
+        raise SystemExit("vk_recorder.h: the control with the switch on before mode_init (the old declaration in a comment) "
+                         "passed")
     # (each control breaks one piece of the hand-off; the case it names must fail)
     controls = (
         ("the producer drains at a part's end (the part's packet run on the producer after a wait)", "handoff",
@@ -476,6 +508,21 @@ def main():
                 "g_retired.store(true, std::memory_order_relaxed);", "env")),
         ("Retired's scope not ended", "retired",
          broken(recorder, "    ~Retired() { t_retired = was; }", "    ~Retired() {}", "scope")),
+        ("a slot's resets and begins posted with RX_VK_RECORDER_SLOT_BEGIN=0", "slot_begin_off",
+         broken(recorder, POST, POST.replace("!g_slot_begin.load(std::memory_order_relaxed) || ", ""), "slot_begin switch")),
+        ("a slot's resets and begins made on the producer, ahead of the ring", "slot_begin",
+         broken(recorder, POST, POST + "    if (g_slot_begin) return f(), true;\n", "slot_begin producer")),
+        ("a slot's resets and begins not published at their post", "slot_begin",
+         broken(recorder, "    g->w += (uint64_t)(end - reinterpret_cast<uint8_t*>(hdr));\n    g->flush();\n    return true;\n",
+                "    g->w += (uint64_t)(end - reinterpret_cast<uint8_t*>(hdr));\n    return true;\n", "slot_begin flush")),
+        ("RX_VK_RECORDER_SLOT_BEGIN not read from the environment", "env_slot_begin_off",
+         broken(recorder, 'g_slot_begin.store(env_on_or("RX_VK_RECORDER_SLOT_BEGIN", 1), std::memory_order_relaxed);',
+                "g_slot_begin.store(true, std::memory_order_relaxed);", "slot_begin env")),
+        ("a slot's resets and begins counted as a part", "slot_begin",
+         broken(recorder, "hdr->op = OP_SLOT_BEGIN", "hdr->op = OP_PART", "slot_begin part")),
+        ("a slot's resets and begins counted as a part sent", "slot_begin",
+         broken(recorder, "hdr->run = &thunk_at<F>, hdr->op = OP_SLOT_BEGIN",
+                "g->parts_sent.fetch_add(1), hdr->run = &thunk_at<F>, hdr->op = OP_SLOT_BEGIN", "slot_begin sent")),
     )
     test_retired_sources()
     bad = []

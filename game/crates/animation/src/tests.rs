@@ -1,0 +1,775 @@
+//! The hooks on the stand-in host, game-free: which callbacks the switch installs, what each hook writes and hands back
+//! against its kernel run on the same bytes, the declines and their reasons, check mode's compare (and planted faults
+//! it must catch), `HOS_AB`, and the counts' lines. The data are made up (plain values: unit rows, small angles, short
+//! curves); guest memory sits at 64 GB and just below the window's top (2^39), as the game's heap and stacks do. The
+//! kernels' exactness against the game's routines is held offline, in an Arm emulator: it needs the game.
+
+use core::ffi::c_int;
+use core::sync::atomic::Ordering::Relaxed;
+
+use game_sites::{Handler, SiteId};
+use host_sys::Ctx;
+use host_sys::fake;
+
+use crate::ffi::{self, BonesCall, BonesResult, CurvesPlan, WorldCall, WorldOut};
+use crate::layout::{
+    BLEND_FN, BLEND_QUAT_FN, BONES_FN, COS_COEF_CELL, CURVES_FN, ROT_ROWS_FN, SIN_COEF_CELL, SINCOS_CELL, WORLD_FN,
+};
+use crate::stats::{self, Piece, Reason, S};
+use crate::{Mode, bones, curves, palette, rotations, test_start, world};
+
+/// The heap's start (64 GB): the data.
+const HEAP: u64 = 1 << 36;
+/// Just below the window's top (2^39): the outputs of the palette, the world and the bone matrices.
+const TOP: u64 = (1 << 39) - 0x1_0000;
+
+const BLENDER: u64 = HEAP;
+const RESULT: u64 = HEAP + 0x100;
+const RECORDS: u64 = HEAP + 0x200;
+const BONE: u64 = 2;
+const RECORD: u64 = RECORDS + 0x50 * BONE;
+const SINCOS: u64 = HEAP + 0x1000;
+const SIN_COEF: u64 = HEAP + 0x2000;
+const COS_COEF: u64 = HEAP + 0x2040;
+const ROWS: u64 = HEAP + 0x2100;
+
+const ANIM: u64 = HEAP + 0x3000;
+const CURVES: u64 = HEAP + 0x3100;
+const KEYS: u64 = HEAP + 0x3200;
+const VALUES: u64 = HEAP + 0x3300;
+const CACHE: u64 = HEAP + 0x3400;
+
+const OBJ: u64 = HEAP + 0x4000;
+const RES: u64 = HEAP + 0x4100;
+const INDICES: u64 = HEAP + 0x4200;
+const INV_BIND: u64 = HEAP + 0x4300;
+const PAL_WORLD: u64 = HEAP + 0x4400;
+const PALETTE: u64 = TOP + 0x100;
+
+const POSE: u64 = HEAP + 0x5000;
+const SKEL: u64 = HEAP + 0x5100;
+const BONE_RECS: u64 = HEAP + 0x5200;
+const LOCAL: u64 = HEAP + 0x5400;
+const WORLD: u64 = TOP + 0x1000;
+
+const HEADER: u64 = HEAP + 0x6000;
+const INPUTS: u64 = HEAP + 0x6100;
+const OUTPUTS: u64 = TOP + 0x2000;
+
+/// The site's callback run on `c`, as the hook would.
+fn run(site: &str, c: &mut Ctx) -> i32 {
+    let f = crate::callbacks().into_iter().find(|(s, _)| *s == site).unwrap_or_else(|| panic!("{site}: no callback")).1;
+    Handler::Fn(f).run_for_test(SiteId::by_name(site).expect("a site of the table"), c)
+}
+
+fn f32s(v: &[f32]) -> Vec<u8> {
+    v.iter().flat_map(|f| f.to_le_bytes()).collect()
+}
+
+/// The memory every piece reads, made up: the two data areas and the library's cells (pointing into the heap).
+fn world_of_data() {
+    if host_sys::mem::range(HEAP, 1).is_none() {
+        fake::map(HEAP, 0x1_0000);
+        fake::map(TOP, 0x1_0000);
+        fake::map(SINCOS_CELL & !0xfff, 0x1000);
+        fake::map(SIN_COEF_CELL & !0xfff, 0x1000);
+    }
+    fake::write_u64(SINCOS_CELL, SINCOS);
+    fake::write_u64(SIN_COEF_CELL, SIN_COEF);
+    fake::write_u64(COS_COEF_CELL, COS_COEF);
+    // the sine table: every entry (cosine, sine, their steps)
+    let entry = f32s(&[0.75, 0.5, -0.125, 0.25]);
+    fake::write(SINCOS, &entry.repeat(256));
+    fake::write(SIN_COEF, &f32s(&[2.5e-8, 2.75e-6, 1.98e-4, 8.33e-3, 1.67e-1]));
+    fake::write(COS_COEF, &f32s(&[2.0e-9, 2.48e-7, 2.48e-5, 1.39e-3, 4.17e-2]));
+}
+
+/// A blend's call: the result (angles, or a quaternion when `quat`), the record of bone 2, weight 0.5.
+fn blend(quat: bool) -> Ctx {
+    world_of_data();
+    fake::write(BLENDER, &[0u8; 16]);
+    let flags: u32 = if quat { 0x0010_0000 } else { 0 };
+    fake::write_u32(RESULT, flags);
+    fake::write(RESULT + 4, &f32s(&[1.0, 1.25, 1.5, 0.5, -2.0, 3.0, 0.0]));
+    let rot = if quat { [0.5, 0.5, 0.5, 0.5] } else { [0.1, 0.2, 0.3, 0.0] };
+    fake::write(RESULT + 0x20, &f32s(&rot));
+    fake::write(RECORD, &f32s(&[1.0, 2.0, 3.0, 0.0, 0.5, 0.25, 0.125, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]));
+    fake::write_u32(RECORD + 0x40, 0x00f0_0000);
+    fake::write(RECORD + 0x44, &f32s(&[0.5]));
+    let mut c = Ctx::zeroed();
+    (c.x[0], c.x[1], c.x[2], c.x[3]) = (BLENDER, RECORDS, RESULT, BONE);
+    c.vreg[0] = [u64::from(0.5f32.to_bits()), 0];
+    for r in 19..29 {
+        c.x[r] = 0x1900 + r as u64;
+    }
+    c
+}
+
+/// A blend kernel on the stand-in's bytes: the record it would leave (`None`: declined).
+fn blend_kernel(quat: bool) -> Option<Vec<u8>> {
+    let (res, mut rec, table) = (fake::read(RESULT, 0x30), fake::read(RECORD, 0x48), fake::read(SINCOS, 4096));
+    let k = if quat { ffi::anim_blend_quat } else { ffi::anim_blend_euler };
+    // SAFETY: host copies of the sizes the kernel reads and writes.
+    let done = unsafe { k(res.as_ptr(), rec.as_mut_ptr(), table.as_ptr(), 0.5) };
+    (done != 0).then_some(rec)
+}
+
+/// The rotation rows' call: the result's quaternion (or angles when `!quat`), the rows at ROWS.
+fn rows(quat: bool) -> Ctx {
+    world_of_data();
+    fake::write_u32(RESULT, if quat { 0x0020_0000 } else { 0 });
+    let rot = if quat { [0.5, -0.5, 0.5, 0.5] } else { [0.25, -0.5, 1.0, 0.0] };
+    fake::write(RESULT + 0x20, &f32s(&rot));
+    fake::write(ROWS, &[0xaa; 48]);
+    let mut c = Ctx::zeroed();
+    (c.x[0], c.x[1]) = (ROWS, RESULT);
+    c
+}
+
+fn rows_kernel() -> Option<Vec<u8>> {
+    let (res, sc, cc) = (fake::read(RESULT, 0x30), fake::read(SIN_COEF, 20), fake::read(COS_COEF, 20));
+    let mut out = vec![0u8; 48];
+    // SAFETY: host copies of the sizes the kernel reads and writes.
+    let done = unsafe { ffi::anim_rot_rows(res.as_ptr(), out.as_mut_ptr(), sc.as_ptr(), cc.as_ptr()) };
+    (done != 0).then_some(out)
+}
+
+/// One bone's curves: one curve of one key a frame (four float keys 0, 1, 2, 3 over frames 0 to 3), at `frame`.
+fn curves_call(frame: f32) -> Ctx {
+    world_of_data();
+    fake::write(ANIM, &[0u8; 0x30]);
+    fake::write_u64(ANIM + 8, CURVES);
+    fake::write(ANIM + 0x2e, &[1]);
+    let mut curve = vec![0u8; 0x30];
+    curve[0..8].copy_from_slice(&KEYS.to_le_bytes()); // (the frames: not read by a curve of one key a frame)
+    curve[8..16].copy_from_slice(&KEYS.to_le_bytes());
+    curve[0x10..0x12].copy_from_slice(&0x4020u16.to_le_bytes()); // (the generic path, one key a frame)
+    curve[0x12..0x14].copy_from_slice(&4u16.to_le_bytes());
+    curve[0x14..0x18].copy_from_slice(&8u32.to_le_bytes());
+    curve[0x18..0x20].copy_from_slice(&f32s(&[0.0, 3.0]));
+    fake::write(CURVES, &curve);
+    fake::write(KEYS, &f32s(&[0.0, 1.0, 2.0, 3.0]));
+    fake::write(VALUES, &[0x55; 16]);
+    fake::write(CACHE, &[0u8; 32]);
+    let mut c = Ctx::zeroed();
+    (c.x[0], c.x[1], c.x[2]) = (ANIM, VALUES, CACHE);
+    c.vreg[0] = [u64::from(frame.to_bits()), 0];
+    c
+}
+
+/// A model's palette: one smooth entry and one rigid one, both of bone 1; the palette's buffer near 2^39.
+fn palette_call() -> Ctx {
+    world_of_data();
+    fake::write_u64(OBJ, RES);
+    fake::write_u64(OBJ + 0x20, PAL_WORLD);
+    fake::write_u64(RES + 0x18, INDICES);
+    fake::write_u64(RES + 0x20, INV_BIND);
+    fake::write(RES + 0x3a, &[1, 0, 1, 0]);
+    fake::write(INDICES, &[1, 0, 1, 0]);
+    fake::write(INV_BIND, &f32s(&[1.0, 0.0, 0.0, -1.5, 0.0, 1.0, 0.0, 2.0, 0.0, 0.0, 1.0, 0.25]));
+    let world = [0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 4.0, 5.0, 6.0, 1.0];
+    fake::write(PAL_WORLD + 64, &f32s(&world));
+    fake::write(PALETTE, &[0xcc; 96]);
+    let mut c = Ctx::zeroed();
+    (c.x[0], c.x[19], c.x[20]) = (PALETTE, OBJ, 0xffff_fffe);
+    (c.x[29], c.x[31]) = (TOP + 0x8000, TOP + 0x7fe0);
+    c
+}
+
+fn palette_kernel() -> Option<Vec<u8>> {
+    let mut scratch = vec![0u8; 1024 * 48];
+    let mut bytes = 0u32;
+    let done = palette::real_kernel(OBJ, PALETTE, scratch.as_mut_ptr(), scratch.len(), &mut bytes);
+    (done != 0).then(|| scratch[..bytes as usize].to_vec())
+}
+
+/// A pose of two bones: bone 1's parent is bone 0 (an identity world matrix); bone 1's local record a quarter turn,
+/// a translation and unit scale. The call does bone 1 (first 1, end 2), as the game's does.
+fn world_call() -> Ctx {
+    world_of_data();
+    fake::write_u64(POSE, SKEL);
+    fake::write_u64(POSE + 0x18, LOCAL);
+    fake::write_u64(POSE + 0x20, WORLD);
+    fake::write_u64(SKEL + 0x10, BONE_RECS);
+    fake::write(BONE_RECS + 0x58 + 0x22, &[0, 0]);
+    let mut rec = vec![0u8; 0x60];
+    rec[0x10..0x20].copy_from_slice(&f32s(&[1.0, 1.0, 1.0, 0.0]));
+    rec[0x20..0x50].copy_from_slice(&f32s(&[0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]));
+    rec[0x50..0x60].copy_from_slice(&f32s(&[1.0, 2.0, 3.0, 1.0]));
+    fake::write(LOCAL + 0x60, &rec);
+    let id = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5, 0.25, 0.0, 1.0];
+    fake::write(WORLD, &f32s(&id));
+    fake::write(WORLD + 64, &[0x77; 64]);
+    let mut c = Ctx::zeroed();
+    (c.x[0], c.x[1], c.x[2]) = (POSE, 1, 2);
+    c
+}
+
+fn world_kernel(fz: c_int) -> Option<Vec<u8>> {
+    let call = WorldCall { pose: POSE, first: 1, end: 2, fz, range: crate::range, store: crate::store };
+    // SAFETY: zeroed integers and bytes: a valid answer to fill.
+    let mut o = unsafe { Box::<WorldOut>::new_zeroed().assume_init() };
+    let mut why: c_int = 0;
+    let done = world::real_kernel(&call, &raw mut *o, &mut why);
+    (done != 0).then(|| o.data[..o.bytes as usize].to_vec())
+}
+
+/// A pose header of two records, the two-row way: record 0 a unit turn (rows x and y), record 1 skipped (weight 0).
+fn bones_call() -> Ctx {
+    world_of_data();
+    fake::write_u64(HEADER, INPUTS);
+    fake::write(HEADER + 8, &[0, 0, 2, 0, 0, 0]);
+    let mut rec = vec![0u8; 80];
+    rec[0..0x10].copy_from_slice(&f32s(&[1.0, 1.0, 1.0, 0.0]));
+    rec[0x10..0x20].copy_from_slice(&f32s(&[0.5, -1.0, 2.0, 0.0]));
+    rec[0x20..0x40].copy_from_slice(&f32s(&[0.6, 0.8, 0.0, 0.0, -0.8, 0.6, 0.0, 0.0]));
+    rec[0x40..0x44].copy_from_slice(&0u32.to_le_bytes());
+    rec[0x44..0x48].copy_from_slice(&1.0f32.to_le_bytes());
+    fake::write(INPUTS, &rec);
+    rec[0x44..0x48].copy_from_slice(&0.0f32.to_le_bytes());
+    fake::write(INPUTS + 80, &rec);
+    fake::write(OUTPUTS, &[0x33; 192]);
+    let mut c = Ctx::zeroed();
+    (c.x[0], c.x[1]) = (HEADER, OUTPUTS);
+    c
+}
+
+fn bones_kernel() -> Option<Vec<u8>> {
+    let mut scratch = vec![0u8; 96 * 256];
+    let call = BonesCall {
+        pose: HEADER,
+        out: OUTPUTS,
+        fz: 0,
+        range: crate::range_const,
+        store: crate::store_ok,
+        scratch: scratch.as_mut_ptr(),
+        room: scratch.len(),
+    };
+    let mut res = BonesResult::default();
+    let mut why: c_int = 0;
+    let done = bones::real_kernel(&call, &mut res, &mut why);
+    (done != 0).then(|| scratch[..res.bytes as usize].to_vec())
+}
+
+/// What of a context a test compares (`Ctx` is no `Clone`).
+struct Snap {
+    x: [u64; 32],
+    vreg: [[u64; 2]; 32],
+    fpsr: u64,
+    n: u8,
+    z: u8,
+}
+
+fn snap(c: &Ctx) -> Snap {
+    Snap { x: c.x, vreg: c.vreg, fpsr: c.fpsr, n: c.n, z: c.z }
+}
+
+/// Nothing handed back but `x0` as given (the registers, the flags and FPSR as at entry).
+fn assert_untouched(c: &Ctx, entry: &Snap, x0: u64) {
+    assert_eq!(c.x[0], x0);
+    assert_eq!((&c.x[1..], c.vreg, c.fpsr, c.n, c.z), (&entry.x[1..], entry.vreg, entry.fpsr, entry.n, entry.z));
+}
+
+#[test]
+fn the_switch_decides_the_callbacks() {
+    let _g = test_start(Mode::Off);
+    assert!(crate::callbacks().is_empty(), "HOS_NATIVE_ANIMATION=0: no hook");
+    crate::MODE.store(Mode::On as u8, Relaxed);
+    let on: Vec<&str> = crate::callbacks().iter().map(|(s, _)| *s).collect();
+    assert!(!on.contains(&"animation.paletteEnd"), "the way out only in check mode");
+    assert_eq!(on.len(), 7);
+    crate::MODE.store(Mode::Check as u8, Relaxed);
+    let mut check: Vec<&str> = crate::callbacks().iter().map(|(s, _)| *s).collect();
+    // every animation site of the table has its callback, and every callback names a site of the table
+    let mut table: Vec<&str> = SiteId::all().map(SiteId::name).filter(|n| n.starts_with("animation.")).collect();
+    table.sort_unstable();
+    check.sort_unstable();
+    assert_eq!(table, check);
+    assert_eq!(crate::END_MISSING.load(Relaxed), 0);
+}
+
+#[test]
+fn the_mode_is_read_by_the_switches_rule() {
+    let _g = test_start(Mode::On);
+    for (v, m) in [("0", Mode::Off), ("off", Mode::Off), ("No", Mode::Off), ("", Mode::Off), ("1", Mode::On)] {
+        fake::set_switch("HOS_NATIVE_ANIMATION", v);
+        assert_eq!(crate::read_mode(), m, "{v:?}");
+    }
+    for v in ["check", "Check"] {
+        fake::set_switch("HOS_NATIVE_ANIMATION", v);
+        assert_eq!(crate::read_mode(), Mode::Check);
+    }
+}
+
+#[test]
+fn a_blend_stores_the_kernels_record_and_returns() {
+    let _g = test_start(Mode::On);
+    for (quat, site) in [(false, "animation.blend"), (true, "animation.blendQuat"), (false, "animation.blendQuat")] {
+        let mut c = blend(quat);
+        let want = blend_kernel(quat).expect("the kernel does this call");
+        let entry = snap(&c);
+        assert_eq!(run(site, &mut c), 1, "{site}: done, the routine returns at once");
+        assert_eq!(fake::read(RECORD, 0x48), want, "{site}");
+        assert_eq!(fake::read(RECORD + 0x48, 8), vec![0; 8], "the record's last 8 bytes untouched");
+        assert_untouched(&c, &entry, BLENDER);
+    }
+    assert_eq!(fake::marks(), vec![(RECORD, 0x48); 3], "stored and marked");
+    assert_eq!((stats::total(Piece::Blend, S::Native), stats::total(Piece::BlendQuat, S::Native)), (1, 2));
+}
+
+#[test]
+fn a_blend_declined_writes_nothing() {
+    let _g = test_start(Mode::On);
+    let mut c = blend(false);
+    let rec = fake::read(RECORD, 0x48);
+    let entry = snap(&c);
+    fake::write(BLENDER + 0xc, &[1]); // (the multiplicative scale mode)
+    assert_eq!(run("animation.blend", &mut c), 0);
+    fake::write(BLENDER + 0xc, &[0]);
+    c.fpcr = 1 << 22; // (round towards plus infinity)
+    assert_eq!(run("animation.blend", &mut c), 0);
+    c.fpcr = 1 << 24; // (FZ alone: open)
+    c.x[2] = RECORD + 0x40; // (the result over the record)
+    assert_eq!(run("animation.blend", &mut c), 0);
+    c.x[2] = RESULT;
+    fake::write(RESULT + 0x20, &f32s(&[f32::NAN])); // (an angle the spec declines)
+    assert_eq!(run("animation.blend", &mut c), 0);
+    fake::write(RESULT + 0x20, &f32s(&[0.1]));
+    c.x[1] = 0x7000_0000; // (records not mapped)
+    assert_eq!(run("animation.blend", &mut c), 0);
+    assert_eq!(fake::read(RECORD, 0x48), rec);
+    assert!(fake::marks().is_empty());
+    c.x[1] = RECORDS;
+    c.fpcr = 0;
+    assert_untouched(&c, &entry, BLENDER);
+    // the quaternion blend declines alike
+    let mut c = blend(true);
+    fake::write(BLENDER + 0xc, &[0x41]);
+    assert_eq!(run("animation.blendQuat", &mut c), 0);
+    assert_eq!(fake::read(RECORD, 0x48), rec);
+    assert_eq!(stats::total_why(Piece::BlendQuat, Reason::Multiply), 1);
+    let why = |r| stats::total_why(Piece::Blend, r);
+    assert_eq!(stats::total(Piece::Blend, S::Lifted), 5);
+    assert_eq!((why(Reason::Multiply), why(Reason::Gate), why(Reason::Overlap)), (1, 1, 1));
+    assert_eq!((why(Reason::Kernel(0)), why(Reason::Range)), (1, 1));
+}
+
+#[test]
+fn the_rotation_rows_store_and_return_one() {
+    let _g = test_start(Mode::On);
+    for quat in [true, false] {
+        let mut c = rows(quat);
+        let want = rows_kernel().expect("the kernel does this call");
+        let entry = snap(&c);
+        assert_eq!(run("animation.rotRows", &mut c), 1);
+        assert_eq!(fake::read(ROWS, 48), want);
+        assert_untouched(&c, &entry, 1);
+    }
+    // declined: the coefficients' cell pointing nowhere
+    let mut c = rows(false);
+    fake::write_u64(SIN_COEF_CELL, 0x7000_0000);
+    assert_eq!(run("animation.rotRows", &mut c), 0);
+    assert_eq!((c.x[0], fake::read(ROWS, 48)), (ROWS, vec![0xaa; 48]));
+    assert_eq!(stats::total_why(Piece::RotRows, Reason::Range), 1);
+}
+
+#[test]
+fn the_curves_store_the_plan_in_order() {
+    let _g = test_start(Mode::On);
+    let mut c = curves_call(1.5);
+    let mut plan = Box::new([0u8; core::mem::size_of::<CurvesPlan>()]);
+    let p = plan.as_mut_ptr().cast::<CurvesPlan>();
+    assert_eq!(curves::real_kernel(ANIM, VALUES, CACHE, 1.5, p), 1, "the kernel does this call");
+    // SAFETY: the kernel filled the plan's header and its first entry.
+    let (n, rec, val) = unsafe { ((*p).n, (*p).rec[0], (*p).val[0]) };
+    assert_eq!((n, val), (1, 1.5));
+    let entry = snap(&c);
+    assert_eq!(run("animation.curves", &mut c), 1);
+    assert_eq!(fake::read(CACHE, 32), rec.to_vec());
+    assert_eq!(fake::read(VALUES + 8, 4), 1.5f32.to_le_bytes().to_vec());
+    assert_eq!((fake::read(VALUES, 8), fake::read(VALUES + 12, 4)), (vec![0x55; 8], vec![0x55; 4]));
+    assert_eq!(fake::marks(), vec![(CACHE, 32), (VALUES + 8, 4)], "the record, then the value");
+    assert_untouched(&c, &entry, ANIM);
+    // declined: a vector curve (the kernel leaves it to the game); nothing written
+    let mut c = curves_call(2.5);
+    fake::write(CURVES + 0x10, &0x40a0u16.to_le_bytes());
+    assert_eq!(run("animation.curves", &mut c), 0);
+    assert_eq!(fake::read(CACHE, 32), vec![0; 32]);
+    assert_eq!(stats::total_why(Piece::Curves, Reason::Kernel(0)), 1);
+}
+
+#[test]
+fn the_palette_is_stored_and_x10_set() {
+    let _g = test_start(Mode::On);
+    let mut c = palette_call();
+    let want = palette_kernel().expect("the kernel does this call");
+    assert_eq!(want.len(), 96);
+    let entry = snap(&c);
+    assert_eq!(run("animation.palette", &mut c), 1, "the loops done: on at their way out");
+    assert_eq!(fake::read(PALETTE, 96), want);
+    assert_eq!(fake::marks(), vec![(PALETTE, 96)]);
+    let mut x = entry.x;
+    x[10] = 0xffff_ffff_ffff_fffe; // (w20, sign-extended)
+    assert_eq!((c.x, c.vreg, c.fpsr, c.n, c.z), (x, entry.vreg, entry.fpsr, entry.n, entry.z));
+    // declined: a palette over its own bone indices
+    let mut c = palette_call();
+    c.x[0] = INDICES;
+    let ind = fake::read(INDICES, 4);
+    assert_eq!(run("animation.palette", &mut c), 0);
+    assert_eq!((fake::read(INDICES, 4), c.x[10]), (ind, 0));
+    assert_eq!(stats::total_why(Piece::Palette, Reason::Kernel(0)), 1);
+}
+
+#[test]
+fn the_world_matrices_and_the_bone_matrices_are_stored() {
+    let _g = test_start(Mode::On);
+    let mut c = world_call();
+    let want = world_kernel(0).expect("the kernel does this call");
+    let entry = snap(&c);
+    assert_eq!(run("animation.world", &mut c), 1);
+    assert_eq!(fake::read(WORLD + 64, 64), want);
+    assert_untouched(&c, &entry, POSE);
+    let mut c = bones_call();
+    let want = bones_kernel().expect("the kernel does this call");
+    assert_eq!(want.len(), 192);
+    assert_eq!(want[96..], [0x33; 96], "a skipped record keeps its bytes");
+    let entry = snap(&c);
+    assert_eq!(run("animation.bones", &mut c), 1);
+    assert_eq!(fake::read(OUTPUTS, 192), want);
+    assert_untouched(&c, &entry, HEADER);
+    assert_eq!(fake::marks(), vec![(WORLD + 64, 64), (OUTPUTS, 192)]);
+    // declined, each by its kernel's reason: a world call of 300 bones, a bone header past the window
+    let mut c = world_call();
+    c.x[2] = 301;
+    assert_eq!(run("animation.world", &mut c), 0);
+    assert_eq!(stats::total_why(Piece::World, Reason::Kernel(4)), 1, "size");
+    let mut c = bones_call();
+    c.x[0] = 0x7000_0000;
+    assert_eq!(run("animation.bones", &mut c), 0);
+    assert_eq!(stats::total_why(Piece::Bones, Reason::Kernel(1)), 1, "range");
+}
+
+#[test]
+fn an_output_inside_the_games_image_is_declined_before_any_store() {
+    let _g = test_start(Mode::On);
+    let image = host_sys::info::MainImage { base: HEAP + 0x200, size: 0x100, code_end: HEAP + 0x280 };
+    for check in [false, true] {
+        crate::MODE.store(if check { Mode::Check } else { Mode::On } as u8, Relaxed);
+        let mut c = blend(false);
+        fake::set_main_image(image);
+        let rec = fake::read(RECORD, 0x48);
+        assert_eq!(run("animation.blend", &mut c), 0);
+        assert_eq!(fake::read(RECORD, 0x48), rec);
+        let mut c = rows(true);
+        fake::set_main_image(host_sys::info::MainImage { base: ROWS + 0x20, size: 0x10, code_end: ROWS + 0x20 });
+        assert_eq!(run("animation.rotRows", &mut c), 0);
+        assert_eq!((c.x[0], fake::read(ROWS, 48)), (ROWS, vec![0xaa; 48]));
+        let mut c = world_call();
+        fake::set_main_image(host_sys::info::MainImage { base: WORLD + 100, size: 4, code_end: WORLD + 100 });
+        assert_eq!(run("animation.world", &mut c), 0);
+        fake::set_main_image(host_sys::info::MainImage { base: 0, size: 0, code_end: 0 });
+    }
+    // a record in the loaded image but outside the main module (the image's other modules): declined too
+    crate::MODE.store(Mode::On as u8, Relaxed);
+    let mut c = blend(false);
+    let page = SINCOS_CELL & !0xfff;
+    (c.x[1], c.x[3]) = (page + 0x100, 0);
+    let before = fake::read(page + 0x100, 0x48);
+    assert_eq!(run("animation.blend", &mut c), 0);
+    assert_eq!(fake::read(page + 0x100, 0x48), before);
+    assert!(fake::marks().is_empty());
+    assert_eq!(stats::total_why(Piece::Blend, Reason::Output), 3);
+    assert_eq!(stats::total_why(Piece::RotRows, Reason::Output), 2);
+    assert_eq!(stats::total_why(Piece::World, Reason::Kernel(2)), 2, "the world kernel's store resolver");
+}
+
+#[test]
+fn hos_ab_runs_the_switchs_off_side_lifted() {
+    let _g = test_start(Mode::On);
+    fake::set_ab("HOS_NATIVE_ANIMATION", Some(0));
+    let mut c = blend(false);
+    let rec = fake::read(RECORD, 0x48);
+    assert_eq!(run("animation.blend", &mut c), 0);
+    let mut c = palette_call();
+    assert_eq!(run("animation.palette", &mut c), 0);
+    assert_eq!((fake::read(RECORD, 0x48), fake::read(PALETTE, 96)), (rec, vec![0xcc; 96]), "nothing written");
+    fake::set_ab("HOS_NATIVE_ANIMATION", None);
+    let mut c = blend(false);
+    assert_eq!(run("animation.blend", &mut c), 1);
+    assert_eq!((stats::total_why(Piece::Blend, Reason::Ab), stats::total_why(Piece::Palette, Reason::Ab)), (1, 1));
+}
+
+/// A lifted stand-in for a whole routine: writes `bytes` at `at` and returns `x0`.
+fn lifted(f: u64, at: u64, bytes: Vec<u8>, x0: u64) {
+    fake::add_function(f, move |_| {
+        fake::write(at, &bytes);
+        host_sys::call::CallResult { x0, s0: 0.0, s1: 0.0 }
+    });
+}
+
+/// A blend kernel with a planted fault: the real one, then one byte of the record off.
+fn broken_euler(res: *const u8, rec: *mut u8, sincos: *const u8, w: f32) -> c_int {
+    // SAFETY: as the real kernel's: the hook resolved each range.
+    let done = unsafe { ffi::anim_blend_euler(res, rec, sincos, w) };
+    // SAFETY: the record's 0x48 bytes.
+    unsafe { *rec.add(0x24) ^= 1 };
+    done
+}
+
+#[test]
+fn check_mode_compares_every_write_and_catches_a_planted_fault() {
+    let _g = test_start(Mode::Check);
+    let mut c = blend(false);
+    let entry_rec = fake::read(RECORD, 0x48);
+    let want = blend_kernel(false).expect("the kernel does this call");
+    lifted(BLEND_FN, RECORD, want.clone(), BLENDER);
+    assert_eq!(run("animation.blend", &mut c), 1, "check mode: the hook ran the lifted routine");
+    assert_eq!((stats::total(Piece::Blend, S::Checked), stats::total(Piece::Blend, S::Mismatch)), (1, 0));
+    // the planted fault: the kernel's answer one bit off from the lifted routine's
+    fake::write(RECORD, &entry_rec);
+    rotations::KERNELS.set(rotations::Kernels { euler: broken_euler, ..rotations::Kernels::REAL });
+    let mut c = blend(false);
+    assert_eq!(run("animation.blend", &mut c), 1);
+    assert_eq!((stats::total(Piece::Blend, S::Checked), stats::total(Piece::Blend, S::Mismatch)), (2, 1));
+    let lines = fake::log_lines();
+    assert!(
+        lines.iter().any(|(_, l)| l.contains("MISMATCH (the first) in blend f_814f6c60: the blended record byte 36")),
+        "{lines:?}"
+    );
+    // a lifted routine that leaves x0 otherwise (the blend keeps the caller's): a mismatch
+    rotations::KERNELS.set(rotations::Kernels::REAL);
+    fake::write(RECORD, &entry_rec);
+    lifted(BLEND_FN, RECORD, want, 0);
+    let mut c = blend(false);
+    assert_eq!(run("animation.blend", &mut c), 1);
+    assert_eq!(stats::total(Piece::Blend, S::Mismatch), 2);
+    // the rows: x0 must be 1 after the lifted routine too
+    let mut c = rows(true);
+    let rows_want = rows_kernel().expect("the kernel does this call");
+    lifted(ROT_ROWS_FN, ROWS, rows_want.clone(), 1);
+    assert_eq!(run("animation.rotRows", &mut c), 1);
+    fake::write(ROWS, &[0xaa; 48]);
+    lifted(ROT_ROWS_FN, ROWS, rows_want, 0);
+    let mut c = rows(true);
+    assert_eq!(run("animation.rotRows", &mut c), 1);
+    assert_eq!((stats::total(Piece::RotRows, S::Checked), stats::total(Piece::RotRows, S::Mismatch)), (2, 1));
+    // a declined call is not compared: the lifted routine runs on its own
+    let mut c = blend(false);
+    c.fpcr = 1 << 22;
+    assert_eq!(run("animation.blend", &mut c), 0);
+    // no lifted routine to run from the hook: not compared
+    let mut c = blend_quat_without_lifted();
+    assert_eq!(run("animation.blendQuat", &mut c), 0);
+    assert_eq!(stats::total(Piece::BlendQuat, S::Unchecked), 1);
+}
+
+fn blend_quat_without_lifted() -> Ctx {
+    let c = blend(true);
+    assert!(!host_sys::call::has(BLEND_QUAT_FN));
+    c
+}
+
+/// A world kernel with a planted fault: the real one, then its write dropped (it says it writes nothing).
+fn world_dropping(call: &WorldCall, o: *mut WorldOut, why: &mut c_int) -> c_int {
+    let done = world::real_kernel(call, o, why);
+    // SAFETY: the answer the kernel just filled.
+    unsafe { (*o).written = 0 };
+    done
+}
+
+/// A bone kernel with a planted fault: the real one, then the skipped record's first byte written.
+fn bones_extra(call: &BonesCall, res: &mut BonesResult, why: &mut c_int) -> c_int {
+    let done = bones::real_kernel(call, res, why);
+    // SAFETY: the kernel's scratch, of `room` bytes.
+    unsafe { *call.scratch.add(96) ^= 0x80 };
+    done
+}
+
+#[test]
+fn check_mode_catches_a_write_the_kernel_leaves_out_or_adds() {
+    let _g = test_start(Mode::Check);
+    let mut c = world_call();
+    let want = world_kernel(0).expect("the kernel does this call");
+    lifted(WORLD_FN, WORLD + 64, want.clone(), POSE);
+    assert_eq!(run("animation.world", &mut c), 1);
+    assert_eq!(stats::total(Piece::World, S::Mismatch), 0);
+    // the destinations come from the routine's arguments, not from the kernel's answer: a dropped write shows
+    fake::write(WORLD + 64, &[0x77; 64]);
+    world::KERNEL.set(world_dropping);
+    let mut c = world_call();
+    assert_eq!(run("animation.world", &mut c), 1);
+    assert_eq!(stats::total(Piece::World, S::Mismatch), 1);
+    assert!(
+        fake::log_lines().iter().any(|(_, l)| l.contains("in world f_81501180: the world matrices, bone 0 byte 0"))
+    );
+    // a byte the routine leaves as it was, written otherwise by the kernel
+    let mut c = bones_call();
+    let want = bones_kernel().expect("the kernel does this call");
+    lifted(BONES_FN, OUTPUTS, want, 0x1234);
+    bones::KERNEL.set(bones_extra);
+    assert_eq!(run("animation.bones", &mut c), 1, "(x0 dead: not compared)");
+    assert_eq!((stats::total(Piece::Bones, S::Checked), stats::total(Piece::Bones, S::Mismatch)), (1, 1));
+    // the curves: a record the lifted routine writes and the kernel's answer does not
+    let mut c = curves_call(1.5);
+    let mut rec = [0u8; 32];
+    rec[0] = 1;
+    lifted(CURVES_FN, CACHE, rec.to_vec(), 0);
+    assert_eq!(run("animation.curves", &mut c), 1);
+    assert_eq!((stats::total(Piece::Curves, S::Checked), stats::total(Piece::Curves, S::Mismatch)), (1, 1));
+}
+
+/// A palette kernel with a planted fault: the real one, then one byte of the rigid matrix off.
+fn broken_palette(obj: u64, out: u64, scratch: *mut u8, room: usize, bytes: &mut u32) -> c_int {
+    let done = palette::real_kernel(obj, out, scratch, room, bytes);
+    // SAFETY: the kernel's scratch, of `room` bytes.
+    unsafe { *scratch.add(48 + 5) ^= 2 };
+    done
+}
+
+#[test]
+fn check_mode_compares_the_palette_and_x10_at_the_way_out() {
+    let _g = test_start(Mode::Check);
+    let mut c = palette_call();
+    let want = palette_kernel().expect("the kernel does this call");
+    // the lifted loops: the palette written, x10 set (here by the test, at the way out's context)
+    assert_eq!(run("animation.palette", &mut c), 0, "check mode: the lifted loops run");
+    fake::write(PALETTE, &want);
+    c.x[10] = 0xffff_ffff_ffff_fffe;
+    assert_eq!(run("animation.paletteEnd", &mut c), 0);
+    let s = |x| stats::total(Piece::Palette, x);
+    assert_eq!((s(S::Checked), s(S::Mismatch)), (1, 0));
+    // x10 otherwise, x19 changed through the loops, the palette's byte off (a planted fault): each a mismatch
+    for r in [10, 19, 29, 31] {
+        let mut c = palette_call();
+        assert_eq!(run("animation.palette", &mut c), 0);
+        fake::write(PALETTE, &want);
+        c.x[10] = 0xffff_ffff_ffff_fffe;
+        c.x[r] ^= 8;
+        run("animation.paletteEnd", &mut c);
+    }
+    assert_eq!(s(S::Mismatch), 4);
+    palette::KERNEL.set(broken_palette);
+    let mut c = palette_call();
+    assert_eq!(run("animation.palette", &mut c), 0);
+    fake::write(PALETTE, &want);
+    c.x[10] = 0xffff_ffff_ffff_fffe;
+    run("animation.paletteEnd", &mut c);
+    assert_eq!(s(S::Mismatch), 5);
+    assert!(fake::log_lines().iter().any(|(_, l)| l.contains("in palette f_81500200: x10 host")));
+    // two entries without a way out between: the first not compared; a third left waiting at the close
+    palette::KERNEL.set(palette::real_kernel);
+    let mut c = palette_call();
+    run("animation.palette", &mut c);
+    let mut c = palette_call();
+    run("animation.palette", &mut c);
+    fake::write(PALETTE, &want);
+    c.x[10] = 0xffff_ffff_ffff_fffe;
+    run("animation.paletteEnd", &mut c);
+    let mut c = palette_call();
+    run("animation.palette", &mut c);
+    assert_eq!((s(S::Native), s(S::Checked), s(S::Unchecked), s(S::Pending)), (9, 7, 1, 1));
+    crate::end();
+    let lines: Vec<String> = fake::log_lines().into_iter().map(|(_, l)| l).collect();
+    assert!(
+        lines.iter().any(|l| l.contains("palette f_81500200: calls 9, native 9, lifted 0, compared 7, not compared 2")),
+        "answered = compared + not compared at the close: {lines:?}"
+    );
+}
+
+#[test]
+fn check_mode_compares_fpcr_at_the_palettes_way_out() {
+    let _g = test_start(Mode::Check);
+    let mut c = palette_call();
+    let want = palette_kernel().expect("the kernel does this call");
+    assert_eq!(run("animation.palette", &mut c), 0);
+    fake::write(PALETTE, &want);
+    c.x[10] = 0xffff_ffff_ffff_fffe;
+    c.fpcr = 1 << 24;
+    run("animation.paletteEnd", &mut c);
+    assert_eq!(stats::total(Piece::Palette, S::Mismatch), 1);
+    assert!(fake::log_lines().iter().any(|(_, l)| l.contains("in palette f_81500200: FPCR host 0x0 lifted 0x1000000")));
+}
+
+#[test]
+fn a_build_without_the_way_out_compares_nothing_there() {
+    let _g = test_start(Mode::Check);
+    fake::set_build("test", "0000000000000000000000000000000000000000");
+    let _ = crate::callbacks();
+    let mut c = palette_call();
+    assert_eq!(run("animation.palette", &mut c), 0);
+    let s = |x| stats::total(Piece::Palette, x);
+    assert_eq!((s(S::Native), s(S::Unchecked), s(S::Pending)), (1, 1, 0));
+    assert!(palette::PENDING.with_borrow(Option::is_none));
+}
+
+#[test]
+fn under_flush_to_zero_and_any_status_the_hooks_leave_fpsr_as_it_was() {
+    let _g = test_start(Mode::On);
+    for fpsr in [0, u64::from(crate::FPSR_IN), 0x10] {
+        let mut c = world_call();
+        (c.fpcr, c.fpsr) = (1 << 24, fpsr);
+        let want = world_kernel(1).expect("the kernel does this call under FZ");
+        assert_eq!(run("animation.world", &mut c), 1);
+        assert_eq!((fake::read(WORLD + 64, 64), c.fpsr), (want, fpsr));
+        let mut c = blend(true);
+        (c.fpcr, c.fpsr) = (1 << 24, fpsr);
+        assert_eq!(run("animation.blendQuat", &mut c), 1);
+        assert_eq!(c.fpsr, fpsr);
+    }
+}
+
+#[test]
+fn the_close_logs_the_counts_and_a_declines_line_a_piece() {
+    let _g = test_start(Mode::On);
+    let mut c = blend(false);
+    assert_eq!(run("animation.blend", &mut c), 1);
+    c.fpcr = 1 << 23;
+    assert_eq!(run("animation.blend", &mut c), 0);
+    c.fpcr = 0;
+    fake::write(BLENDER + 0xc, &[1]);
+    assert_eq!(run("animation.blend", &mut c), 0);
+    let mut c = world_call();
+    c.x[2] = 400;
+    assert_eq!(run("animation.world", &mut c), 0);
+    crate::end();
+    let lines: Vec<String> = fake::log_lines().into_iter().map(|(_, l)| l).collect();
+    let all = lines.join("\n");
+    assert!(
+        all.contains(
+            "animation (HOS_NATIVE_ANIMATION=1) blend f_814f6c60: calls 3, native 1, lifted 2; blend quat f_814f7080: calls 0"
+        ),
+        "{all}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("animation declines blend f_814f6c60: calls 3 (declined 2), records 3, lifted 2")
+                && l.contains("gate: FPCR call: calls 1")
+                && l.contains("path: the blender's multiplicative scale mode call: calls 1")),
+        "{all}"
+    );
+    assert!(
+        lines.iter().any(|l| l.starts_with("animation declines world f_81501180: calls 1 (declined 1)")
+            && l.contains("more than 256 bones (kernel): calls 1")),
+        "{all}"
+    );
+    assert!(lines.iter().any(|l| l.starts_with("animation declines bones f_814f9460: calls 0")), "{all}");
+    assert!(lines.iter().all(|l| l.len() < 1023));
+}
+
+#[test]
+fn a_workers_last_calls_reach_the_close() {
+    let _g = test_start(Mode::On);
+    std::thread::spawn(|| {
+        host_sys::fake::set_build("test", crate::layout::BUILD);
+        for _ in 0..3 {
+            let mut c = blend(false);
+            run("animation.blend", &mut c);
+        }
+    })
+    .join()
+    .expect("the worker");
+    assert_eq!((stats::total(Piece::Blend, S::Calls), stats::total(Piece::Blend, S::Native)), (3, 3));
+    crate::end();
+    assert!(fake::log_lines().iter().any(|(_, l)| l.contains("blend f_814f6c60: calls 3, native 3, lifted 0")));
+}

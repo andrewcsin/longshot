@@ -1,0 +1,242 @@
+//! The two blends and the rotation rows (`kernels/anim_rotations.c`), each a whole function hooked at its entry.
+//!
+//! - `f_814f6c60` and `f_814f7080`: one bone's animation result (48 bytes, x2), times the weight (s0), added into its
+//!   blended record (the record of bone w3, signed, in the records at x1, 0x50 bytes each; its first 0x48 written).
+//!   The blender (x0) chooses the scale's mode: the multiplicative one calls the library's power function and is left
+//!   to the game. The angle path reads the library's sine table through its cell. Neither routine writes x0 to x3 or
+//!   returns a value; the scratch registers it leaves are read by no caller.
+//! - `f_814f5430`: one bone's rotation (its result at x1) as the three rows of its local matrix (48 bytes at x0), from
+//!   its quaternion or its three angles (then through the library's sine and cosine coefficients, through their
+//!   cells). It returns 1 in x0.
+//!
+//! The game reads the result, the blender's mode byte, the table and its cell after it has written part of the record:
+//! a record over any of them is left to it (the kernel's interface takes them apart). The rows are written after
+//! everything is read: an overlap does not matter there.
+
+use core::cell::{Cell, RefCell};
+use core::ffi::c_int;
+use std::thread::LocalKey;
+
+use game_sites::SiteCx;
+use host_sys::ctx::Ctx;
+use native_hook::Regs;
+use native_hook::mem::{host, overlaps, span};
+
+use crate::ffi::{self, BLEND_RESULT, COEF_BYTES, RECORD_WRITTEN, ROWS_BYTES, SINCOS_BYTES};
+use crate::layout::{
+    BLEND_FN, BLEND_QUAT_FN, BLENDER_MODE, BLENDER_X, BONE_X, COS_COEF_CELL, MODE_MULTIPLY, RECORD_STRIDE, RECORDS_X,
+    RESULT_X, ROT_ROWS_FN, ROWS_OUT_X, ROWS_RESULT_X, ROWS_RETURNS, SIN_COEF_CELL, SINCOS_CELL, WEIGHT_V,
+};
+use crate::stats::{Piece, Reason};
+use crate::whole::{self, Region, Ret, Whole};
+
+/// A blend kernel: the result, the record (read and written), the sine table, the weight; 1 done.
+pub(crate) type BlendKernel = fn(*const u8, *mut u8, *const u8, f32) -> c_int;
+/// The rows kernel: the result, the rows out, the two coefficient tables; 1 done.
+pub(crate) type RowsKernel = fn(*const u8, *mut u8, *const u8, *const u8) -> c_int;
+
+fn euler(res: *const u8, rec: *mut u8, sincos: *const u8, w: f32) -> c_int {
+    // SAFETY: the hook resolved each range (48, 0x48, 4096 bytes), apart; the kernel touches nothing else.
+    unsafe { ffi::anim_blend_euler(res, rec, sincos, w) }
+}
+
+fn quat(res: *const u8, rec: *mut u8, sincos: *const u8, w: f32) -> c_int {
+    // SAFETY: as euler's.
+    unsafe { ffi::anim_blend_quat(res, rec, sincos, w) }
+}
+
+fn rows(res: *const u8, out: *mut u8, sin_coef: *const u8, cos_coef: *const u8) -> c_int {
+    // SAFETY: the hook resolved each range (48, 48, 20, 20 bytes); the kernel reads all before it writes.
+    unsafe { ffi::anim_rot_rows(res, out, sin_coef, cos_coef) }
+}
+
+/// The three kernels the hooks run.
+#[derive(Clone, Copy)]
+pub(crate) struct Kernels {
+    pub euler: BlendKernel,
+    pub quat: BlendKernel,
+    pub rows: RowsKernel,
+}
+
+impl Kernels {
+    /// The kernels of `kernels/anim_rotations.c`.
+    pub const REAL: Self = Self { euler, quat, rows };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The kernels the hooks run (a test plants a broken one).
+    pub(crate) static KERNELS: Cell<Kernels> = const { Cell::new(Kernels::REAL) };
+}
+
+fn kernels() -> Kernels {
+    #[cfg(test)]
+    {
+        KERNELS.get()
+    }
+    #[cfg(not(test))]
+    {
+        Kernels::REAL
+    }
+}
+
+/// The record a blend writes: the records' address plus the bone's index (32-bit, signed) times the stride, 64-bit.
+pub(crate) fn record_of(x: &[u64; 32]) -> u64 {
+    let bone = i64::from(x[BONE_X] as u32 as i32);
+    x[RECORDS_X].wrapping_add((bone as u64).wrapping_mul(RECORD_STRIDE))
+}
+
+/// A blend's staged answer: the record's address and its new bytes.
+pub(crate) struct BlendStaged {
+    at: u64,
+    rec: [u8; RECORD_WRITTEN],
+}
+
+/// A blend's kernel on the routine's arguments.
+fn blend_answer(c: &Ctx, s: &mut BlendStaged, kernel: BlendKernel) -> Result<(), Reason> {
+    let x = &c.x;
+    let (blender, res, rec) = (x[BLENDER_X], x[RESULT_X], record_of(x));
+    let mode = span(blender.wrapping_add(BLENDER_MODE), 1).ok_or(Reason::Range)?;
+    if mode.ld8(0) as u8 & MODE_MULTIPLY != 0 {
+        return Err(Reason::Multiply);
+    }
+    let table = span(SINCOS_CELL, 8).ok_or(Reason::Range)?.ld64(0);
+    let r = host(res, BLEND_RESULT as u64).ok_or(Reason::Range)?;
+    let t = host(table, SINCOS_BYTES as u64).ok_or(Reason::Range)?;
+    let d = host(rec, RECORD_WRITTEN as u64).ok_or(Reason::Range)?;
+    let n = RECORD_WRITTEN as u64;
+    if overlaps(rec, n, res, BLEND_RESULT as u64)
+        || overlaps(rec, n, blender.wrapping_add(BLENDER_MODE), 1)
+        || overlaps(rec, n, table, SINCOS_BYTES as u64)
+        || overlaps(rec, n, SINCOS_CELL, 8)
+    {
+        return Err(Reason::Overlap);
+    }
+    // SAFETY: `d` is the host pointer of the record's 0x48 guest bytes, resolved above.
+    unsafe { core::ptr::copy_nonoverlapping(d, s.rec.as_mut_ptr(), RECORD_WRITTEN) };
+    let w = f32::from_bits(c.vreg[WEIGHT_V][0] as u32);
+    if kernel(r, s.rec.as_mut_ptr(), t, w) == 0 {
+        return Err(Reason::Kernel(0));
+    }
+    s.at = rec;
+    Ok(())
+}
+
+/// The record a blend may write, from its arguments.
+fn blend_destinations(entry: &Regs) -> Vec<Region> {
+    vec![Region { at: record_of(&entry.x), n: RECORD_WRITTEN, what: "the blended record", unit: 0 }]
+}
+
+thread_local! {
+    static BLEND: RefCell<BlendStaged> = const { RefCell::new(BlendStaged { at: 0, rec: [0; RECORD_WRITTEN] }) };
+    static BLEND_INSIDE: Cell<bool> = const { Cell::new(false) };
+    static BLEND_QUAT_INSIDE: Cell<bool> = const { Cell::new(false) };
+    static ROWS: RefCell<RowsStaged> = const { RefCell::new(RowsStaged { at: 0, rows: [0; ROWS_BYTES] }) };
+    static ROWS_INSIDE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// `f_814f6c60`.
+pub(crate) struct Blend;
+
+impl Whole for Blend {
+    const PIECE: Piece = Piece::Blend;
+    const FN: u64 = BLEND_FN;
+    const RET: Ret = Ret::Kept;
+    type Staged = BlendStaged;
+    fn staged() -> &'static LocalKey<RefCell<BlendStaged>> {
+        &BLEND
+    }
+    fn inside() -> &'static LocalKey<Cell<bool>> {
+        &BLEND_INSIDE
+    }
+    fn answer(c: &Ctx, s: &mut BlendStaged) -> Result<(), Reason> {
+        blend_answer(c, s, kernels().euler)
+    }
+    fn writes(s: &BlendStaged, f: &mut dyn FnMut(u64, &[u8])) {
+        f(s.at, &s.rec);
+    }
+    fn destinations(entry: &Regs) -> Vec<Region> {
+        blend_destinations(entry)
+    }
+}
+
+/// `f_814f7080`.
+pub(crate) struct BlendQuat;
+
+impl Whole for BlendQuat {
+    const PIECE: Piece = Piece::BlendQuat;
+    const FN: u64 = BLEND_QUAT_FN;
+    const RET: Ret = Ret::Kept;
+    type Staged = BlendStaged;
+    fn staged() -> &'static LocalKey<RefCell<BlendStaged>> {
+        &BLEND
+    }
+    fn inside() -> &'static LocalKey<Cell<bool>> {
+        &BLEND_QUAT_INSIDE
+    }
+    fn answer(c: &Ctx, s: &mut BlendStaged) -> Result<(), Reason> {
+        blend_answer(c, s, kernels().quat)
+    }
+    fn writes(s: &BlendStaged, f: &mut dyn FnMut(u64, &[u8])) {
+        f(s.at, &s.rec);
+    }
+    fn destinations(entry: &Regs) -> Vec<Region> {
+        blend_destinations(entry)
+    }
+}
+
+/// The rows' staged answer: where they go, and their bytes.
+pub(crate) struct RowsStaged {
+    at: u64,
+    rows: [u8; ROWS_BYTES],
+}
+
+/// `f_814f5430`.
+pub(crate) struct RotRows;
+
+impl Whole for RotRows {
+    const PIECE: Piece = Piece::RotRows;
+    const FN: u64 = ROT_ROWS_FN;
+    const RET: Ret = Ret::Value(ROWS_RETURNS);
+    type Staged = RowsStaged;
+    fn staged() -> &'static LocalKey<RefCell<RowsStaged>> {
+        &ROWS
+    }
+    fn inside() -> &'static LocalKey<Cell<bool>> {
+        &ROWS_INSIDE
+    }
+    fn answer(c: &Ctx, s: &mut RowsStaged) -> Result<(), Reason> {
+        let (out, res) = (c.x[ROWS_OUT_X], c.x[ROWS_RESULT_X]);
+        let r = host(res, BLEND_RESULT as u64).ok_or(Reason::Range)?;
+        let cells = span(SIN_COEF_CELL, COS_COEF_CELL + 8 - SIN_COEF_CELL).ok_or(Reason::Range)?;
+        let (sa, ca) = (cells.ld64(0), cells.ld64((COS_COEF_CELL - SIN_COEF_CELL) as usize));
+        let sc = host(sa, COEF_BYTES as u64).ok_or(Reason::Range)?;
+        let cc = host(ca, COEF_BYTES as u64).ok_or(Reason::Range)?;
+        if (kernels().rows)(r, s.rows.as_mut_ptr(), sc, cc) == 0 {
+            return Err(Reason::Kernel(0));
+        }
+        s.at = out;
+        Ok(())
+    }
+    fn writes(s: &RowsStaged, f: &mut dyn FnMut(u64, &[u8])) {
+        f(s.at, &s.rows);
+    }
+    fn destinations(entry: &Regs) -> Vec<Region> {
+        vec![Region { at: entry.x[ROWS_OUT_X], n: ROWS_BYTES, what: "the rows", unit: 0 }]
+    }
+}
+
+/// `animation.blend` (entry, can return), first in `f_814f6c60`.
+pub(crate) fn on_blend(cx: &mut SiteCx<'_, '_>) -> i32 {
+    whole::hook::<Blend>(cx)
+}
+
+/// `animation.blendQuat` (entry, can return), first in `f_814f7080`.
+pub(crate) fn on_blend_quat(cx: &mut SiteCx<'_, '_>) -> i32 {
+    whole::hook::<BlendQuat>(cx)
+}
+
+/// `animation.rotRows` (entry, can return), first in `f_814f5430`.
+pub(crate) fn on_rot_rows(cx: &mut SiteCx<'_, '_>) -> i32 {
+    whole::hook::<RotRows>(cx)
+}

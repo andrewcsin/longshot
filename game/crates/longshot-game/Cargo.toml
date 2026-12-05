@@ -11,6 +11,7 @@ publish = false
 guest.workspace = true
 host-sys.workspace = true
 game-core.workspace = true
+animation.workspace = true
 cloth.workspace = true
 occ-raster.workspace = true
 game-sites.workspace = true

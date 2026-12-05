@@ -54,6 +54,7 @@
 #include "texture_budget.h"
 #include "mem_account.h"
 #include "texture_ahead.h"
+#include "astc_kinds_file.h"
 #include "texture_tiles.h"
 #include "vk_paths.h"
 
@@ -3386,6 +3387,35 @@ std::atomic<int64_t> st_bc1_reads{0}, st_bc1_read_ns{0}, st_bc1_read_most_ns{0},
 /// The same blocks met again at another address or after their pages were written (an area loaded again): what they are,
 /// by their bytes' hash, size and footprint (kinds_memo_mu)
 std::unordered_map<uint64_t, KindsMemo> kinds_by_content;
+/// kinds_by_content read from the last run's file at its first use, and written back when it has new entries
+/// (astc_kinds_file.h says why; kinds_memo_mu)
+bool kinds_file_read = false, kinds_file_dirty = false;
+void kinds_file_load() {   // (kinds_memo_mu held)
+    if (kinds_file_read) return;
+    kinds_file_read = true;
+    astc_kinds_file::Map m;
+    const bool ok = astc_kinds_file::load(cache_path("longshot_astc_kinds.bin").c_str(), &m);
+    for (const auto& [k, v] : m) kinds_by_content.emplace(k, KindsMemo{(uint8_t)v, (uint8_t)(v >> 8), 0});
+    logf("vk: ASTC blocks' kinds: %zu contents known from the last run%s", m.size(), ok ? "" : " (no file yet: this run starts it)");
+}
+/// Every 300 frames: kinds_by_content written to its file, if it has new entries (the replay thread; a few ms at most, as the
+/// textures drawn's list)
+void kinds_file_frame() {
+    static uint64_t frames = 0;
+    if (++frames % 300) return;
+    astc_kinds_file::Map m;
+    {
+        std::lock_guard lk(kinds_memo_mu);
+        if (!kinds_file_dirty) return;
+        kinds_file_dirty = false;
+        m.reserve(kinds_by_content.size());
+        for (const auto& [k, v] : kinds_by_content) m.emplace(k, (uint16_t)(v.kinds | v.asked << 8));
+    }
+    if (!astc_kinds_file::save(cache_path("longshot_astc_kinds.bin").c_str(), m)) {
+        static bool told = false;
+        if (!told) told = true, logf("vk: ASTC blocks' kinds: the file could not be written (cache/)");
+    }
+}
 /// The hash of the storage's n bytes at gpu (xxh64, ~10 GB/s: a fifth of what reading its blocks' kinds takes), from live memory
 /// or from the capture's copy, as range_kinds reads them. The blocks' hash as blocks_hash_memoized takes it (64 MB at a time),
 /// whichever way it reads them; remembered for it (raw_hash_memo)
@@ -3477,6 +3507,7 @@ uint32_t storage_kinds(uint64_t gpu, uint64_t size, uint32_t bw, uint32_t bh, ui
     if (!written) {   // (the whole read: what blocks of these bytes were found to be, if they were met before)
         content = storage_hash(gpu, size) ^ size * 0xC2B2AE3D27D4EB4Full ^ ((uint64_t)bw << 56) ^ ((uint64_t)bh << 48);
         std::lock_guard lk(kinds_memo_mu);
+        kinds_file_load();
         const auto it = kinds_by_content.find(content);
         if (it != kinds_by_content.end() && (it->second.asked & want) == want) {
             st_kinds_content_hits.fetch_add(1, std::memory_order_relaxed);
@@ -3506,6 +3537,7 @@ uint32_t storage_kinds(uint64_t gpu, uint64_t size, uint32_t bw, uint32_t bh, ui
         std::lock_guard lk(kinds_memo_mu);
         if (kinds_by_content.size() > 200000) kinds_by_content.clear();   // (a bound)
         kinds_by_content[content] = {(uint8_t)kinds, (uint8_t)want, 0};
+        kinds_file_dirty = true;
     }
     return kinds;
 }
@@ -5317,6 +5349,7 @@ void texture_ahead_gone(const nvn_tex* t) {
     ahead_queue.gone(t->gpu);
 }
 void texture_ahead_frame(int64_t draws) {
+    kinds_file_frame();
     if (!ahead_on()) return;
     // (the texture_ahead_us setting, RX_VK_TEX_AHEAD_MS in microseconds: 0 Auto, else n + 1)
     static const int64_t budget_ns =

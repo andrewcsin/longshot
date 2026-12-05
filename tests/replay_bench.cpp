@@ -2,7 +2,7 @@
 // "Benchmark the replay without the game").
 //
 // It loads the built longshot_vk.dll (longshot_vk.so) as the game does, with a host of its own: a guest memory window
-// holding one memory pool, and synthetic NVN work in it: a render target, textures, uniform, storage, index and vertex
+// holding its memory pools, and synthetic NVN work in them: a render target, textures, uniform, storage, index and vertex
 // buffers, and programs of a few hand-encoded Ampere instructions that read them (no game code or data). The renderer starts windowless
 // (start(NULL), its offscreen present) on the real Vulkan device, and each frame's command buffer, written here as the
 // op stream of gpu/render/rx_nvn.h, goes through the real replay: rx_nvn_submit_q's path to draw() and dispatch().
@@ -18,7 +18,8 @@
 //     storage buffers the dispatches wrote. Two paths' equivalence.
 //
 // Usage: replay_bench --dll <longshot_vk.dll> [--scene draws|dispatches|mixed] [--draws N] [--dispatches N]
-//        [--programs N] [--textures N] [--ubos N] [--change-every N] [--arrays] [--frames N] [--warmup N] [--census]
+//        [--programs N] [--textures N] [--ubos N] [--change-every N] [--arrays] [--geom-mb N] [--frames N] [--warmup N]
+//        [--census]
 //        replay_bench --selftest      (no GPU, no DLL: the streams and packages it writes, the census' hashing)
 // The renderer's switches come from the environment as in the game (RX_VK_*). This program sets RX_VK_ASYNC=0,
 // RX_VK_RECORDER=0, RX_VK_PRECOMPILE=0 and RX_VK_FRAMEGEN=0 when they are not set. Run it from an empty folder: the
@@ -33,6 +34,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <set>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -79,12 +81,16 @@ namespace {
     std::exit(2);
 }
 
-// ---- the guest memory: one pool at kPoolGuest (inside the renderer's guest page table windows, page_table_census.h),
-// in a window reserved from guest address 0 ----
+// ---- the guest memory: pools of 64 MB from kPoolGuest, 128 MB apart (inside the renderer's guest page table windows,
+// page_table_census.h), in a window reserved from guest address 0. Pool 0 holds the world; pools 1 and up the draws'
+// index and vertex data (--geom-mb), each imported and mirrored on its own, as a game's ----
 constexpr uint64_t kPoolGuest = 0x1000000000ull;
-constexpr uint64_t kPoolSize = 64ull << 20;
+constexpr uint64_t kPoolSize = 64ull << 20, kPoolStep = 128ull << 20;
+constexpr int kMaxPools = 33;   // (the world's and 2 GB of geometry)
 uint8_t* g_base = nullptr;   // (guest address 0)
-uint64_t g_used = 0;         // (the pool's bump allocator)
+uint64_t g_used = 0;         // (pool 0's bump allocator)
+int g_pools = 1;             // (the pools committed, reported to the renderer)
+uint64_t pool_at(int i) { return kPoolGuest + kPoolStep * static_cast<uint64_t>(i); }
 
 void* os_reserve(uint64_t n) {
 #ifdef _WIN32
@@ -102,10 +108,14 @@ bool os_commit(void* p, uint64_t n) {
 #endif
 }
 void guest_init() {
-    g_base = static_cast<uint8_t*>(os_reserve(kPoolGuest + kPoolSize));
+    g_base = static_cast<uint8_t*>(os_reserve(pool_at(kMaxPools)));
     if (!g_base || !os_commit(g_base + kPoolGuest, kPoolSize)) die("could not reserve the guest window");
 }
-// the guest (= GPU) address of n new bytes in the pool, zeroed
+void add_pools(int n) {   // (up to n pools; before the renderer starts, which reads them once)
+    for (; g_pools < n; g_pools++)
+        if (!os_commit(g_base + pool_at(g_pools), kPoolSize)) die("could not commit geometry pool %d", g_pools);
+}
+// the guest (= GPU) address of n new bytes in pool 0, zeroed
 uint64_t galloc(uint64_t n, uint64_t align = 256) {
     g_used = (g_used + align - 1) / align * align;
     if (g_used + n > kPoolSize) die("the pool is full (%llu bytes)", (unsigned long long)kPoolSize);
@@ -114,7 +124,16 @@ uint64_t galloc(uint64_t n, uint64_t align = 256) {
     return a;
 }
 template <typename T> T* gp(uint64_t a) { return reinterpret_cast<T*>(g_base + a); }
-bool in_pool(uint64_t a, uint64_t n) { return a >= kPoolGuest && n <= kPoolSize && a - kPoolGuest <= kPoolSize - n; }
+// the end of the pool a is in (0: in none)
+uint64_t pool_end(uint64_t a) {
+    if (a < kPoolGuest || (a - kPoolGuest) / kPoolStep >= static_cast<uint64_t>(g_pools)) return 0;
+    const uint64_t end = pool_at(static_cast<int>((a - kPoolGuest) / kPoolStep)) + kPoolSize;
+    return a < end ? end : 0;
+}
+bool in_pool(uint64_t a, uint64_t n) {
+    const uint64_t end = pool_end(a);
+    return end && n <= end - a;
+}
 
 // ---- the host table ----
 FILE* g_log = nullptr;
@@ -129,10 +148,11 @@ void h_log(const char* line) {
     if (g_keep_fine && std::strstr(line, "(fine)")) g_fine.push_back(line);
 }
 uint8_t* h_guest_base() { return g_base; }
-uint64_t h_guest_size() { return kPoolGuest + kPoolSize; }
+uint64_t h_guest_size() { return pool_at(g_pools - 1) + kPoolSize; }
 uint8_t* h_gpu_ptr(uint64_t gpu, uint64_t* avail) {
-    if (!in_pool(gpu, 1)) return nullptr;
-    if (avail) *avail = kPoolGuest + kPoolSize - gpu;
+    const uint64_t end = pool_end(gpu);
+    if (!end) return nullptr;
+    if (avail) *avail = end - gpu;
     return g_base + gpu;
 }
 uint64_t h_gpu_guest(uint64_t gpu) { return in_pool(gpu, 1) ? gpu : 0; }
@@ -176,9 +196,9 @@ int64_t h_now_ns() {
 uint64_t h_ticks() { return static_cast<uint64_t>(h_now_ns()) / 32; }   // (31.25 MHz)
 int h_depth_minus_w() { return 0; }
 int h_gpu_pools(uint64_t (*out)[2], int max) {
-    if (max < 1) return 0;
-    out[0][0] = kPoolGuest, out[0][1] = kPoolSize;
-    return 1;
+    const int n = std::min(max, g_pools);
+    for (int i = 0; i < n; i++) out[i][0] = pool_at(i), out[i][1] = kPoolSize;
+    return n;
 }
 uint32_t h_generation() { return 1; }
 int64_t h_collect_written_in(const uint64_t (*ranges)[2], int n, uint32_t** pages) { return take_written(ranges, n, pages); }
@@ -743,6 +763,10 @@ struct Options {
     // (the defaults: about the Market's mix a draw: a program and its bindings changed every second draw, 4 textures
     // and 2 uniform buffers a stage, each draw indexed with an index buffer of its own)
     int draws = 2000, dispatches = 150, programs = 8, textures = 4, ubos = 2, change_every = 2, frames = 60, warmup = 20;
+    // (--geom-mb: each draw's indices and each vertex buffer bound at a place of its own, spread over this many MB of
+    // geometry pools: a frame's index and vertex lookups reach that much, in pools the renderer mirrors, as the game's
+    // hundreds of MB of models do. 0: the eight meshes of pool 0, which every lookup finds again, as the game's do not)
+    int geom_mb = 256;
     bool census = false, selftest = false, indexed = true;
 };
 
@@ -785,13 +809,29 @@ World make_world(const Options& o, const MkwVkRenderer* r) {
     w.readback = galloc(1 << 20, 1 << 20);
     std::memset(gp<uint8_t>(w.readback), 0xa5, 1 << 20);   // (a pattern: a picture that did not come back shows)
     // (eight meshes of one triangle, each its own index and vertex buffer: a triangle over the target, float4 positions)
-    const uint64_t idx = galloc(8 * 64, 256), vtx = galloc(8 * 64, 256);
-    for (int i = 0; i < 8; i++) {
-        const uint16_t tri[3] = {0, 1, 2};
-        const float pos[3][4] = {{-1, -1, 0, 1}, {3, -1, 0, 1}, {-1, 3, 0, 1}};
-        std::memcpy(gp<uint8_t>(idx + 64 * i), tri, sizeof tri);
-        std::memcpy(gp<uint8_t>(vtx + 64 * i), pos, sizeof pos);
-        w.ibufs.push_back(idx + 64 * i), w.vbufs.push_back(vtx + 64 * i);
+    const uint16_t tri[3] = {0, 1, 2};
+    const float pos[3][4] = {{-1, -1, 0, 1}, {3, -1, 0, 1}, {-1, 3, 0, 1}};
+    std::vector<uint64_t> geom_pages;
+    if (!o.geom_mb) {
+        const uint64_t idx = galloc(8 * 64, 256), vtx = galloc(8 * 64, 256);
+        for (int i = 0; i < 8; i++) {
+            std::memcpy(gp<uint8_t>(idx + 64 * i), tri, sizeof tri);
+            std::memcpy(gp<uint8_t>(vtx + 64 * i), pos, sizeof pos);
+            w.ibufs.push_back(idx + 64 * i), w.vbufs.push_back(vtx + 64 * i);
+        }
+    } else {   // (--geom-mb: draw i's indices at the i-th place, its vertices 256 bytes on; bound with its program)
+        const uint64_t span = static_cast<uint64_t>(o.geom_mb) << 20;
+        const uint64_t step = std::max<uint64_t>(512, span / static_cast<uint64_t>(std::max(1, o.draws)) / 256 * 256);
+        for (int i = 0; i < o.draws; i++) {
+            const uint64_t g = static_cast<uint64_t>(i) * step % span;
+            const uint64_t a = pool_at(1 + static_cast<int>(g / kPoolSize)) + g % kPoolSize;
+            std::memcpy(gp<uint8_t>(a), tri, sizeof tri);
+            std::memcpy(gp<uint8_t>(a + 256), pos, sizeof pos);
+            w.ibufs.push_back(a);
+            if (i % std::max(1, o.change_every) == 0) w.vbufs.push_back(a + 256);
+            geom_pages.push_back(a >> 12);
+            if ((a + 256 + sizeof pos - 1) >> 12 != a >> 12) geom_pages.push_back((a + 256 + sizeof pos - 1) >> 12);
+        }
     }
     static const nvn_samp_par samp{};   // (nearest, clamp: copied by the renderer)
     r->nvn_register_sampler(0, &samp);
@@ -807,6 +847,9 @@ World make_world(const Options& o, const MkwVkRenderer* r) {
     {   // (every page written above, reported at the next collection)
         const std::lock_guard<std::mutex> lock(g_written_mu);
         for (uint64_t a = kPoolGuest; a < kPoolGuest + g_used; a += 4096) g_written.push_back(static_cast<uint32_t>(a >> 12));
+        std::sort(geom_pages.begin(), geom_pages.end());
+        geom_pages.erase(std::unique(geom_pages.begin(), geom_pages.end()), geom_pages.end());
+        for (uint64_t page : geom_pages) g_written.push_back(static_cast<uint32_t>(page));
     }
     return w;
 }
@@ -982,6 +1025,7 @@ int selftest() {
     stub.nvn_program_created = [](const nvn_prog*) {};
     Options so;
     so.textures = 2, so.programs = 3, so.ubos = 2, so.change_every = 4, so.draws = 40, so.dispatches = 10;
+    so.geom_mb = 0;   // (the eight meshes; the geometry pools below)
     const World w = make_world(so, &stub);
     for (const char* kind : {"draws", "dispatches", "mixed", "empty"}) {
         const Scene sc = make_scene(so, w, kind);
@@ -1001,6 +1045,31 @@ int selftest() {
               std::string("scene ") + kind + ": " + std::to_string(ops[NOP_DRAW_IDX]) + " indexed draws, " +
                   std::to_string(ops[NOP_DISPATCH]) + " dispatches, " + std::to_string(ops[NOP_BIND_PROGRAM]) +
                   " program binds, as asked");
+    }
+    {   // (--geom-mb: each draw's indices at a place of its own in the geometry pools, the triangle there; the vertex
+        // buffers bound at those of the draws that change the program)
+        Options go = so;
+        go.geom_mb = 8;
+        add_pools(1 + (go.geom_mb + 63) / 64);
+        const World gw = make_world(go, &stub);
+        std::set<uint64_t> mbs, places;
+        bool there = gw.ibufs.size() == static_cast<size_t>(go.draws) &&
+                     gw.vbufs.size() == static_cast<size_t>((go.draws + go.change_every - 1) / go.change_every);
+        for (size_t i = 0; there && i < gw.ibufs.size(); i++) {
+            const uint64_t a = gw.ibufs[i];
+            there = a >= pool_at(1) && in_pool(a, 6) && gp<uint16_t>(a)[2] == 2 && gp<float>(a + 256)[4] == 3 &&
+                    (i % static_cast<size_t>(go.change_every) || gw.vbufs[i / static_cast<size_t>(go.change_every)] == a + 256);
+            mbs.insert(a >> 20), places.insert(a);
+        }
+        std::map<uint32_t, int> ops;
+        const int64_t n = walk(make_scene(go, gw, "draws").stream, &ops);
+        check(there && n > 0 && places.size() == static_cast<size_t>(go.draws) && mbs.size() >= 7 &&
+                  ops[NOP_DRAW_IDX] == go.draws,
+              "--geom-mb 8: each draw's indices at a place of its own, over " + std::to_string(mbs.size()) +
+                  " MB of the geometry pool, the scene walks");
+        check(!in_pool(pool_at(1) + kPoolSize, 1) && !in_pool(pool_at(1) + kPoolSize - 4, 8) &&
+                  !in_pool(pool_at(g_pools), 1) && in_pool(pool_at(1) + kPoolSize - 4, 4),
+              "the pools end where they end: nothing between them or past the last");
     }
     {   // (--arrays: the same draws, not indexed)
         Options ao = so;
@@ -1173,6 +1242,7 @@ int main(int argc, char** argv) {
         else if (a == "--change-every") o.change_every = std::atoi(next());
         else if (a == "--frames") o.frames = std::atoi(next());
         else if (a == "--warmup") o.warmup = std::atoi(next());
+        else if (a == "--geom-mb") o.geom_mb = std::atoi(next());
         else if (a == "--census") o.census = true;
         else if (a == "--arrays") o.indexed = false;
         else if (a == "--selftest") o.selftest = true;
@@ -1180,9 +1250,11 @@ int main(int argc, char** argv) {
     }
     if (o.scene != "draws" && o.scene != "dispatches" && o.scene != "mixed") die("--scene is draws, dispatches or mixed");
     if (o.textures < 0 || o.textures > 32 || o.ubos < 0 || o.ubos > 14 || o.programs < 1 || o.frames < 1 ||
-        o.draws < 0 || o.dispatches < 0 || o.warmup < 0)
-        die("--textures 0..32, --ubos 0..14, --programs 1 or more, --frames 1 or more");
+        o.draws < 0 || o.dispatches < 0 || o.warmup < 0 || o.geom_mb < 0 || o.geom_mb > (kMaxPools - 1) * 64)
+        die("--textures 0..32, --ubos 0..14, --programs 1 or more, --frames 1 or more, --geom-mb 0..%d",
+            (kMaxPools - 1) * 64);
     guest_init();
+    add_pools(1 + (o.geom_mb + 63) / 64);
     kinds.resize(I_COUNT);
     {
         int k = 0;
@@ -1267,9 +1339,10 @@ int main(int argc, char** argv) {
     std::printf("{\"dll\": ");
     json_string(o.dll);
     std::printf(", \"api\": %u, \"scene\": \"%s\", \"draws\": %lld, \"dispatches\": %lld, \"programs\": %d, "
-                "\"textures\": %d, \"ubos\": %d, \"change_every\": %d, \"indexed\": %d, \"frames\": %d, \"async\": %d,\n",
+                "\"textures\": %d, \"ubos\": %d, \"change_every\": %d, \"indexed\": %d, \"geom_mb\": %d, \"frames\": %d, "
+                "\"async\": %d,\n",
                 r->version, o.scene.c_str(), (long long)scene.draws, (long long)scene.dispatches, o.programs, o.textures,
-                o.ubos, o.change_every, o.indexed ? 1 : 0, o.frames, g_async ? 1 : 0);
+                o.ubos, o.change_every, o.indexed ? 1 : 0, o.geom_mb, o.frames, g_async ? 1 : 0);
     std::printf(" \"scene_ms\": {\"median\": %.4f, \"min\": %.4f, \"p90\": %.4f}, \"empty_ms\": {\"median\": %.4f, "
                 "\"min\": %.4f, \"p90\": %.4f}, \"us_each\": %.4f, \"us_each_min\": %.4f, \"validation_errors\": %d",
                 s.median, s.min, s.p90, e.median, e.min, e.p90, us_each, us_each_min, g_errors.load());

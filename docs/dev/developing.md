@@ -742,14 +742,19 @@ dispatches wrote.
    (Vulkan-Headers' `include`) default to what `tests/run_all.py` finds.
 3. Read it: each side's scene and empty-frame replay times, `us each` (the replay's time per draw or dispatch: scene
    less empty, divided by their count) of the fastest frames and of the medians, and `B - A` of each. The fastest
-   frames' is the steadier: `main` against itself, 5 runs a side, came within 1.6 % with draws in four sets of runs
-   (its medians within 4 %), and within 2.5 % with dispatches alone, whose frames are short. A smaller difference than
-   that needs more runs (`--runs 10`) or a set repeated. With `--census`: how many of the scene's draws and
+   frames' is the steadier: `main` against itself, 5 runs a side, came within 2.2 % with draws in two sets of runs
+   (within 1.6 % in four with `--geom-mb 0`; the medians within 4 %), and within 2.5 % with dispatches alone, whose
+   frames are short. A smaller difference than that needs more runs (`--runs 10`) or a set repeated. With
+   `--census`: how many of the scene's draws and
    dispatches reached Vulkan (fewer is a skipped draw: a program that did not translate, a missing binding), and
    whether A and B record the same commands (by kind: count and a hash of the arguments, handles numbered as first
    seen), in the same order and the same picture. The order is the commands' as their command buffers were submitted,
    whichever thread recorded each buffer and however the commands were split into buffers: a path recording parts on
    another thread compares with the serial one. A fast path with its switch off and on must give the same census.
+   Each `us each` also comes as `us a frame`, times the scene's draws and dispatches: the default scene's 2000 draws are
+   about the Market's a frame (some 2,100), so read it against the game's frame, 10.6 ms at 94 fps in the Market center
+   on a Ryzen 7 5700X3D with an RX 9070 XT, where 3-pair A/Bs in the game have moved by 1 to 2 % from pair to pair. A
+   gain of 100 us a frame (1 %) does not show there, however large a share of a draw it is.
 
 | Bench option (after `--`) | Default | What it changes |
 |---|---|---|
@@ -759,7 +764,15 @@ dispatches wrote.
 | `--textures N`, `--ubos N` | 4, 2 | Textures the fragment stage samples, uniform buffers bound to each stage (0..32, 0..14) |
 | `--change-every N` | 2 | The program and its bindings change every N draws (about the Market's mix: 0.5 a draw) |
 | `--arrays` | indexed | Draws without an index buffer |
+| `--geom-mb N` | 256 | Each draw's indices, and each vertex buffer it binds, at a place of their own, spread over N MB of 64 MB pools that the renderer imports and mirrors as it does the game's (sparse mirrors where the device has them). 0: eight meshes in one pool, which every index and vertex lookup finds again |
 | `--frames N`, `--warmup N` | 60, 20 | Measured and warm-up frames (each measured scene frame is paired with an empty one) |
+
+Keep the geometry pools for a change to how buffers are found (`gpu_buffer_bind`, the read spans, the draws' index and
+vertex lookups): with the eight meshes a cache there hits all but every lookup, and the game's draws are spread over
+hundreds of megabytes of models. One such cache (`RX_VK_GEOM_SPAN_FAST`) found 99.9 % of its lookups in it with the
+meshes, 33 % with the pools and 40 % in the game; it measured 8 % faster a draw with every draw's indices in one small
+buffer, and no faster with the pools or in the game.
+`--keep-logs DIR` keeps each run's renderer log (`A-1.log`, `census-B.log`, ...), where a switch's check mode counts.
 
 The renderer's switches come from the environment, as in the game (not `switches.def`'s `SETTING` rows or
 `LONGSHOT_SET`: the bench's host has no settings, and refuses them); the bench sets `RX_VK_ASYNC=0` (the replay runs on the submitting thread, so the

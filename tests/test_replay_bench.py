@@ -207,7 +207,7 @@ def env_refused(pairs):
     return out
 
 
-def run_bench(exe, dll, env_pairs, bench_args, timeout=600):
+def run_bench(exe, dll, env_pairs, bench_args, timeout=600, keep_log=None):
     env = dict(os.environ)
     for pair in env_pairs:
         k, _, v = pair.partition("=")
@@ -219,6 +219,8 @@ def run_bench(exe, dll, env_pairs, bench_args, timeout=600):
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout)
         log = Path(d) / "replay_bench.log"
         tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-30:] if log.exists() else []
+        if keep_log and log.exists():
+            shutil.copy2(log, keep_log)
     if r.returncode:
         raise SystemExit("the bench failed (exit %d): %s\n%s" % (r.returncode, r.stderr.strip(), "\n".join(tail)))
     return json.loads(r.stdout)
@@ -234,6 +236,7 @@ def main():
     ap.add_argument("--env-b", action="append", default=[], metavar="K=V")
     ap.add_argument("--runs", type=int, default=5, help="processes per side, alternated (default 5)")
     ap.add_argument("--census", action="store_true", help="also compare the Vulkan commands recorded and the picture")
+    ap.add_argument("--keep-logs", metavar="DIR", help="keep each run's renderer log there (A-1.log, census-B.log, ...)")
     a, rest = ap.parse_known_args()
     bench_args = [x for x in rest if x != "--"]
     if not a.headers or not a.cxx:
@@ -249,6 +252,9 @@ def main():
     if refused:
         sys.exit("\n".join(refused))
     ab = bool(a.dll_b or a.env_b)
+    logs = Path(a.keep_logs) if a.keep_logs else None
+    if logs:
+        logs.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as t:
         exe = build(a.cxx, a.headers, Path(t))
         sides = {"A": (a.dll, a.env_a)}
@@ -257,39 +263,48 @@ def main():
         results = {s: [] for s in sides}
         for i in range(a.runs):
             for side, (dll, env) in sides.items():
-                res = run_bench(exe, dll, env, bench_args)
+                res = run_bench(exe, dll, env, bench_args, keep_log=logs and logs / ("%s-%d.log" % (side, i + 1)))
                 results[side].append(res)
                 print(side, json.dumps(res))
                 if res.get("validation_errors"):
                     print("%s: %d validation errors in the renderer's log" % (side, res["validation_errors"]))
         if a.census and ab:   # (one census run each: the timing runs above leave the census off)
-            ca = run_bench(exe, sides["A"][0], sides["A"][1], bench_args + ["--census", "--frames", "4"])
-            cb = run_bench(exe, sides["B"][0], sides["B"][1], bench_args + ["--census", "--frames", "4"])
+            ca = run_bench(exe, sides["A"][0], sides["A"][1], bench_args + ["--census", "--frames", "4"],
+                           keep_log=logs and logs / "census-A.log")
+            cb = run_bench(exe, sides["B"][0], sides["B"][1], bench_args + ["--census", "--frames", "4"],
+                           keep_log=logs and logs / "census-B.log")
             print("census A:", recorded(ca)[0])
             print("census B:", recorded(cb)[0])
             diffs = compare(ca, cb)
             print("census: A and B record the same commands and picture" if not diffs else
                   "census: A and B differ:\n  " + "\n  ".join(diffs))
         elif a.census:
-            c = run_bench(exe, a.dll, a.env_a, bench_args + ["--census", "--frames", "4"])
+            c = run_bench(exe, a.dll, a.env_a, bench_args + ["--census", "--frames", "4"],
+                          keep_log=logs and logs / "census-A.log")
             print("census", json.dumps(c))
             print("census:", recorded(c)[0])
     first = results["A"][0]
-    print("scene %s: %d draws (%s), %d dispatches, %d programs, %d textures, %d ubos, changes every %d; %d runs a side" % (
-        first["scene"], first["draws"], "indexed" if first["indexed"] else "arrays", first["dispatches"], first["programs"],
-        first["textures"], first["ubos"], first["change_every"], a.runs))
+    work = first["draws"] + first["dispatches"]   # (a frame's: us each x work = us a frame, what the game's frame sees)
+    print("scene %s: %d draws (%s), %d dispatches, %d programs, %d textures, %d ubos, changes every %d, geometry over %s; "
+          "%d runs a side" % (
+              first["scene"], first["draws"], "indexed" if first["indexed"] else "arrays", first["dispatches"],
+              first["programs"], first["textures"], first["ubos"], first["change_every"],
+              "%d MB" % first["geom_mb"] if first["geom_mb"] else "8 meshes", a.runs))
     med = {}
     for side, rs in results.items():
         med[side] = {k: statistics.median(r[k] for r in rs) for k in ("us_each_min", "us_each")}
-        print("%s: scene %.3f ms, empty %.3f ms; us each: fastest frames %.3f (runs: %s), medians %.3f (runs: %s)" % (
-            side, statistics.median(r["scene_ms"]["median"] for r in rs), statistics.median(r["empty_ms"]["median"] for r in rs),
-            med[side]["us_each_min"], ", ".join("%.3f" % r["us_each_min"] for r in rs),
-            med[side]["us_each"], ", ".join("%.3f" % r["us_each"] for r in rs)))
+        print("%s: scene %.3f ms, empty %.3f ms; us each: fastest frames %.3f (%.0f us a frame; runs: %s), medians %.3f "
+              "(runs: %s)" % (
+                  side, statistics.median(r["scene_ms"]["median"] for r in rs),
+                  statistics.median(r["empty_ms"]["median"] for r in rs), med[side]["us_each_min"],
+                  med[side]["us_each_min"] * work, ", ".join("%.3f" % r["us_each_min"] for r in rs),
+                  med[side]["us_each"], ", ".join("%.3f" % r["us_each"] for r in rs)))
     if ab:
         for k, what in (("us_each_min", "fastest frames"), ("us_each", "medians")):
             a_, b_ = med["A"][k], med["B"][k]
             if a_:
-                print("B - A, %s: %+.3f us each (%+.1f %%)" % (what, b_ - a_, 100.0 * (b_ - a_) / a_))
+                print("B - A, %s: %+.3f us each (%+.1f %%), %+.0f us a frame of %d draws and dispatches" % (
+                    what, b_ - a_, 100.0 * (b_ - a_) / a_, (b_ - a_) * work, work))
     return 0
 
 

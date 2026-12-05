@@ -1286,8 +1286,13 @@ impl Step<'_, '_, '_> {
             // (the pack's key: its bytes, and the model and animations it is checked against, by what serves them)
             let mut key = mix(mix_str(mix(SEED, b"longshot content pack 1"), &rel), &pack);
             let model = model_of(&spec);
-            if let Some((model_rel, _)) = &model {
+            if let Some((model_rel, game)) = &model {
                 key = mix(key, &self.identity(model_rel).to_le_bytes());
+                // (a game model's pack checked as only the game's own bytes skip the texture check: one made before,
+                // when a mod's file at that path skipped it too, is not taken)
+                if *game {
+                    key = mix_str(key, "game model 2");
+                }
             }
             for a in spec_lines_of(&spec, "anim ") {
                 key = mix(key, &self.identity(&a).to_le_bytes());

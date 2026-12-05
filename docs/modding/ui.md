@@ -687,7 +687,7 @@ area under its line: the same colour, less opaque; the colours are blended as th
 colour's transparent passes through a darker one); `d.text`'s `shadow` outlines a text in a colour, for a HUD's text over any ground: four copies of it a step
 off on the diagonals, the step a 28th of its size unless `shadowWidth` gives it (virtual px), eight round it with
 `shadowRing`, and `dropShadow: { color, y }` adds a copy straight down, over the outline. Its `font` (and
-`d.measure`'s) is a style's `font`, `"ui"` or `"game"`. `onDraw`
+`d.measure`'s) is a style's `font`, `"ui"` or `"game"`; its size is 6 to 96 virtual px. `onDraw`
 runs when the Canvas renders, and its list is sent only when it changed, so a still canvas costs nothing a frame. An
 element kept and given again (`const plot = <Canvas .../>` made once, then `{plot}` in each render) is not looked at
 again, nor anything under it: the cheap way to redraw one part of a HUD every frame and leave the rest. Change a kept

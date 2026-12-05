@@ -768,7 +768,7 @@ def main():
             "if (src && dlssg_active() && dlssg_hudless_wanted()) {",
             "framegen_hudless_for_dlssg(f.cmd, source_srgb ? VK_NULL_HANDLE : view, sw, sh, crop,",
             "dlssg_hudless(f.cmd, hudless, hudless_view, dev.swap_format, dev.swap_extent.width, dev.swap_extent.height,",
-            "menu_record(f.cmd,", "dlssg_before_present(src != VK_NULL_HANDLE);",
+            "record_overlays(f.cmd,", "dlssg_before_present(src != VK_NULL_HANDLE);",
             what="present_image: Streamline's HUD-less picture is not made after the picture's copy, before the overlays")
     hudless = block(sl, "void dlssg_hudless(VkCommandBuffer cmd,")
     need("if (!runs(s) || !dlssg_rules::asked(rows_now(s))) return;" in hudless,

@@ -30,6 +30,7 @@
 #include "vk_antilag.h"   // (AMD Anti-Lag 2: which game frame a set shows, antilag_frame / antilag_present_frame)
 #include "vk_dlss.h"   // (NVIDIA DLSS Frame Generation through NGX: dlss_fg_frames)
 #include "vk_reflex.h"   // (NVIDIA Reflex: which game frame a set shows, reflex_frame / reflex_present_frame)
+#include "vk_ui.h"   // (ui_modal)
 #include "vk_dlssg.h"   // (NVIDIA DLSS Frame Generation through Streamline: this file's frame generation is off while it runs)
 #include "vk_fsr3_inputs.h"   // (AMD FSR 3.1 frame interpolation's depth and motion)
 #include "vk_fsr3fi.h"
@@ -1543,7 +1544,7 @@ bool dlss_fg_takes_hud() { return dlss_fg_hudless_wanted() && dlss_fg_most() > 0
 /// picture from before the HUD too (vk_dlssg.h dlssg_hudless): its switch on (dlssg_hudless_wanted) and DLSS-G making them
 /// (dlssg_making 1: not paused, not off), the Insert menu closed (DLSS-G is off under it). Its sets are not this file's (framegen_on is false meanwhile): the HUD-less
 /// picture is made at the present, in the form the swapchain image has the picture (framegen_hudless_for_dlssg)
-bool dlssg_takes_hud() { return dlssg_hudless_wanted() && dlssg_making() == 1 && !menu_is_open(); }
+bool dlssg_takes_hud() { return dlssg_hudless_wanted() && dlssg_making() == 1 && !ui_modal(); }
 } // namespace
 
 /// (longshot, #1075; declared where it is used, vk_draw.cpp upscale_picture) Whether the HUD copies are made

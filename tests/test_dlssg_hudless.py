@@ -329,7 +329,7 @@ bool dlss_fg_holds() { return false; }
 int sl_making = 0;
 int dlssg_making() { return sl_making; }
 bool menu_open = false;   // (the Insert menu: DLSS-G off under it)
-bool menu_is_open() { return menu_open; }
+bool ui_modal() { return menu_open; }
 bool dlssg_hudless_wanted() {
     static const bool on = env_switch("RX_VK_DLSSG_HUDLESS") != 0;
     return on;

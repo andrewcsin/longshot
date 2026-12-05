@@ -66,6 +66,37 @@ int main() {
             }
         }
     std::printf("astc_opaque: %d of %d fixture blocks said opaque, each decoding so\n", said, checked);
+
+    // (gray: a block said gray decodes with red, green and blue one value in every texel; opaque and gray asked together give
+    // what each gives alone)
+    int grays = 0;
+    for (const auto& f : fp)
+        for (uint32_t c = 0; c < 6; c++) {
+            const std::vector<uint8_t> img = hand::image_blocks(f[0], f[1], 8, 8, c);
+            for (size_t at = 0; at + 16 <= img.size(); at += 16) {
+                const uint8_t* b = img.data() + at;
+                const uint32_t both = mkwvk::texdecode::astc_block_kind(b, f[0], f[1], 3);
+                expect((both & 1) == (mkwvk::texdecode::astc_block_kind(b, f[0], f[1], 1) & 1), "opaque asked alone or with gray");
+                expect((both & 2) == (mkwvk::texdecode::astc_block_kind(b, f[0], f[1], 2) & 2), "gray asked alone or with opaque");
+                if (!(both & 2)) continue;
+                grays++;
+                uint8_t out[12 * 12 * 4];
+                const bool ok = mkwvk::texdecode::astc_decode_block(b, f[0], f[1], false, out);
+                bool gray = ok;
+                for (uint32_t i = 0; ok && i < f[0] * f[1]; i++)
+                    gray = gray && out[4 * i] == out[4 * i + 1] && out[4 * i + 1] == out[4 * i + 2];
+                expect(gray, "a block said gray decodes gray");
+            }
+        }
+    std::printf("astc_opaque: %d fixture blocks said gray, each decoding so\n", grays);
+    for (uint32_t cem : {0u, 4u}) {   // (luminance, and luminance with alpha: gray whatever their values)
+        const hand::Block blk = hand::make_ldr_block(6, 6, 1, 0, false, 0, cem, true, 7 + cem);
+        expect(mkwvk::texdecode::astc_block_kind(blk.b, 6, 6, 2) == 2, "a luminance mode is gray");
+    }
+    expect(mkwvk::texdecode::astc_block_kind(hand::make_void_extent(0x1010, 0x1010, 0x1010, 0x8000).b, 6, 6, 3) == 2,
+           "a gray void extent with alpha: gray, not opaque");
+    expect(mkwvk::texdecode::astc_block_kind(hand::make_void_extent(0x1010, 0x2010, 0x1010, 0xFFFF).b, 6, 6, 3) == 1,
+           "a coloured opaque void extent: opaque, not gray");
     expect(said > 0 && said < checked, "the fixture has both");
 
     using astc_opaque::blocks_opaque;

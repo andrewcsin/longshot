@@ -4,9 +4,11 @@
 //
 // An invocation encodes one 4x4 block of a level (width x height texels a layer, packed R | G << 8 | B << 16 | A << 24 words from
 // in_offset, layer after layer: the dispatch's z), its texels past the level's last column or row repeating that column or row,
-// into 16 bytes at out_offset + (layer * rows + by) * columns + bx: the layout the copy into the image reads. With bc1 set
+// into 16 bytes at out_offset + (layer * rows + by) * columns + bx: the layout the copy into the image reads. Mode 1
 // (RX_VK_ASTC_BC1: a texture whose ASTC blocks are all opaque) only the colour half, 8 bytes a block from out_offset's 16-byte
 // unit on, packed the same way: a BC1 block that decodes as BC3's colour half does (four colours: c0 > c1, or all code 0).
+// Mode 2 (RX_VK_ASTC_BC5: one whose blocks are all gray) a BC5 block: the red as BC3's alpha half is made (BC4's block), then
+// the alpha so.
 //   Alpha: the eight-value ramp between the block's smallest and largest alpha, or, when the block holds 0 or 255, the six-value
 //   one between its other alphas (0 and 255 exact) where that errs less; each texel the nearest value.
 //   Colour (the four-colour BC1 block BC3 always decodes): one colour: that colour rounded to 5-6-5 as both endpoints. Otherwise
@@ -30,7 +32,7 @@ layout(push_constant) uniform Push {   // (vk_texture.cpp Bc3TexelsPush)
     uint width;
     uint height;
     uint out_offset;
-    uint bc1;
+    uint mode;   // (0 BC3, 1 BC1, 2 BC5)
 } pc;
 
 uint px[16];
@@ -170,7 +172,13 @@ void main() {
         px[k] = texels[base + y * pc.width + x];
     }
     const uint at = (id.z * rows + id.y) * columns + id.x;
-    if (pc.bc1 != 0u) {   // (two BC1 blocks a 16-byte unit: each lane writes its own half)
+    if (pc.mode == 2u) {   // (the alpha's block, then the red's, from the texels with their red in the alpha's place)
+        const uvec2 alpha = encode_alpha();
+        for (uint k = 0u; k < 16u; k++) px[k] = (px[k] & 0x00FFFFFFu) | (px[k] << 24u);
+        blocks[pc.out_offset + at] = uvec4(encode_alpha(), alpha);
+        return;
+    }
+    if (pc.mode == 1u) {   // (two BC1 blocks a 16-byte unit: each lane writes its own half)
         const uvec2 color = encode_color();
         if ((at & 1u) == 0u) blocks[pc.out_offset + (at >> 1u)].xy = color;
         else blocks[pc.out_offset + (at >> 1u)].zw = color;

@@ -192,8 +192,20 @@ pub extern "C" fn game_shutdown() {
     settings_now::flush();
     // (HOS_CLOTH_DECLINES: the cloth's last counts in the log)
     cloth::end();
+    longshot_libm::end();
     // (HOS_NATIVE_OCC_RASTER=check: the compares' last counts in the log)
     occ_raster::end();
+}
+
+/// An SDK maths export on its calling thread. A nonzero answer returns from the lift.
+///
+/// # Safety
+///
+/// The symbol hook supplies its current guest context and the resolved SDK entry.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_libm_call(c: *mut core::ffi::c_void, entry: u64, export: u32) -> i32 {
+    // SAFETY: the SDK hook hands through its guest context for this call.
+    unsafe { longshot_libm::call(c.cast(), entry, export) }
 }
 
 /// Frees memory the game side handed to the host or the renderer (a JSON answer of the control bridge's).

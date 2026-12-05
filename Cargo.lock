@@ -3310,6 +3310,7 @@ dependencies = [
  "host-sys",
  "key-names",
  "libc",
+ "longshot-libm",
  "occ-raster",
  "profile-mods",
  "schema",
@@ -3328,6 +3329,15 @@ dependencies = [
  "sysmod-widescreen",
  "thiserror 2.0.21",
  "toml 1.2.2+spec-1.1.0",
+]
+
+[[package]]
+name = "longshot-libm"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "host-sys",
+ "native-hook",
 ]
 
 [[package]]

@@ -642,6 +642,13 @@ int game_init(void);
 // The host is quitting: the mods' stores written. Any thread.
 void game_shutdown(void);
 
+// An SDK maths export on its calling thread. A nonzero answer returns from the lift.
+//
+// # Safety
+//
+// The symbol hook supplies its current guest context and the resolved SDK entry.
+int32_t game_libm_call(void *c, uint64_t entry, uint32_t export_);
+
 // Frees memory the game side handed to the host or the renderer (a JSON answer of the control bridge's).
 //
 // # Safety

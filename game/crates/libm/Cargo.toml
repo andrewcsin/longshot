@@ -1,0 +1,22 @@
+[package]
+name = "longshot-libm"
+description = "Native SDK maths exports"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+host-sys.workspace = true
+native-hook.workspace = true
+
+[build-dependencies]
+cc.workspace = true
+
+[dev-dependencies]
+host-sys = { workspace = true, features = ["fake"] }
+native-hook = { workspace = true, features = ["fake"] }
+
+[lints]
+workspace = true

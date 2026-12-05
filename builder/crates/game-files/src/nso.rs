@@ -452,13 +452,20 @@ impl Nso {
         if e <= s {
             return Ok(Vec::new());
         }
-        let Some(h) = self.image.get(s as usize..s as usize + 4) else { return Ok(Vec::new()) };
+        let Ok(start) = usize::try_from(s) else { return Ok(Vec::new()) };
+        let Some(h) = start.checked_add(4).and_then(|end| self.image.get(start..end)) else {
+            return Ok(Vec::new());
+        };
         let (version, ptr_enc, count_enc, table_enc) = (h[0], h[1], h[2], h[3]);
         if version != 1 || table_enc != 0x3B || count_enc != 0x03 || !matches!(ptr_enc & 0x0F, 0x0B | 0x03) {
             return Ok(Vec::new());
         }
-        let Some(count) = u32_at(&self.image, s as usize + 8) else { return Ok(Vec::new()) };
-        let room = (e.min(self.image.len() as u64) - s).saturating_sub(12) / 8;
+        let end = e.min(self.image.len() as u64);
+        if end - s < 12 {
+            return Err(format!("the .eh_frame_hdr header at {s:#x} is truncated at {end:#x}"));
+        }
+        let count = u32_at(&self.image, start + 8).ok_or("the .eh_frame_hdr count is outside the module")?;
+        let room = (end - s - 12) / 8;
         if u64::from(count) > room {
             return Err(format!(
                 "the .eh_frame_hdr table of {count} entries at {s:#x} is past its section's end {e:#x}"
@@ -734,6 +741,28 @@ pub(crate) mod tests {
         raw[0xC] &= !(8 << 1); // (.rodata's hash not checked: the edit is to be read, not refused as damage)
         let e = Nso::parse("m".into(), &raw).unwrap_err().to_string();
         assert!(e.contains(".eh_frame_hdr table of 3 entries") && e.contains("0x2e0"), "{e}");
+    }
+
+    #[test]
+    fn a_supported_frame_header_must_fit_in_its_section_and_image() {
+        let mut raw = synthetic(1, false);
+        raw[0x124..0x128].copy_from_slice(&(0x2ebi32 - 0x10).to_le_bytes());
+        raw[0x3e8..0x3ec].copy_from_slice(&0u32.to_le_bytes());
+        raw[0xC] &= !(8 << 1);
+        assert!(matches!(Nso::parse("m".into(), &raw), Err(Error::Format { detail, .. })
+            if detail.contains(".eh_frame_hdr header") && detail.contains("truncated")));
+
+        let mut n = Nso::parse("m".into(), &synthetic(1, false)).unwrap();
+        n.image[0x2e8..0x2ec].copy_from_slice(&0u32.to_le_bytes());
+        for end in 0x2e1..0x2ec {
+            let e = n.eh_frame_hdr_table(0x2e0, end).unwrap_err();
+            assert!(e.contains(".eh_frame_hdr header") && e.contains("truncated"), "{e}");
+        }
+        assert!(n.eh_frame_hdr_table(0x2e0, 0x2ec).unwrap().is_empty());
+        n.image.truncate(0x2eb);
+        assert!(n.eh_frame_hdr_table(0x2e0, 0x300).unwrap_err().contains("truncated"));
+        n.image[0x2e0] = 2; // an unsupported encoding still takes the fallback
+        assert!(n.eh_frame_hdr_table(0x2e0, 0x2e1).unwrap().is_empty());
     }
 
     #[test]

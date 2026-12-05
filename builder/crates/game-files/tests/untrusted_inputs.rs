@@ -76,12 +76,14 @@ fn a_module_whose_string_table_wraps_does_not_stop_the_build_with_a_panic() {
     // builder, from a .nup the player chose and a patch file the mod ships.
     let raw = module(0x40, &[(DT_SYMTAB, u64::MAX), (DT_STRTAB, u64::MAX), (DT_STRSZ, 0x10)], None);
     let nso = Nso::parse("main".into(), &raw).expect("the module parses: a string table it never reads");
-    let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let m = Main::new(&nso);
-        // and the tables it built are used: a write at main+0 is classified, not panicked over
-        drop(m);
-    }));
-    assert!(got.is_ok(), "a crafted .nup stopped the build with a panic instead of refusing it");
+    match Main::new(&nso) {
+        Err(build_core::Error::Format { what, detail }) => {
+            assert_eq!(what, "main");
+            assert_eq!(detail, "the strings table 0xffffffffffffffff for 0x10 bytes is outside the module");
+        }
+        Err(e) => panic!("refused for another reason: {e}"),
+        Ok(_) => panic!("a string table whose extent overflows was accepted"),
+    }
 }
 
 #[test]

@@ -191,6 +191,7 @@ pub extern "C" fn game_shutdown() {
     runtime::shutdown();
     settings_now::flush();
     // (HOS_CLOTH_DECLINES: the cloth's last counts in the log)
+    bounds::end();
     cloth::end();
     // (HOS_NATIVE_OCC_RASTER=check: the compares' last counts in the log)
     occ_raster::end();

@@ -1,0 +1,29 @@
+[package]
+name = "bounds"
+description = "Native model boxes and bounding spheres"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+build = "build.rs"
+
+[dependencies]
+host-sys.workspace = true
+game-sites.workspace = true
+native-hook.workspace = true
+
+[build-dependencies]
+cc.workspace = true
+
+[features]
+# Game-free tests of the crates above: the stand-in host.
+fake = ["host-sys/fake", "game-sites/fake", "native-hook/fake"]
+
+[dev-dependencies]
+host-sys = { workspace = true, features = ["fake"] }
+game-sites = { workspace = true, features = ["fake"] }
+native-hook = { workspace = true, features = ["fake"] }
+
+[lints]
+workspace = true

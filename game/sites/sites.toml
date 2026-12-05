@@ -3977,3 +3977,42 @@ builds.e0f3ccfa = { fn = "f_80bc7880" }
 [[location]]
 name = "saves.request"            # (an autosave asked of the save manager: (manager, reason, 0))
 builds.e0f3ccfa = { fn = "f_80bc7730" }
+
+[[site]]
+name = "bounds.modelBox"
+engine = "hos_site_bounds_modelbox"
+doc = "A model's world-space bounding box; a nonzero answer completes the call"
+can_return = true
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:model", "x1:ptr:output", "w2:u32:flags"]
+signature_offset = 0x74
+signature = "a90a87e8"
+guards = [{ offset = 0x4, signature = "a9ba7bfd" }, { offset = 0x20, signature = "d10a83ff" }, { offset = 0x40, signature = "79404808" }, { offset = 0x58, signature = "2a0203fa" }]
+builds.e0f3ccfa = { fn = "f_80ba37a0" }
+
+[[site]]
+name = "bounds.boundingSphere"
+engine = "hos_site_bounds_boundingsphere"
+doc = "A model's bounding sphere from its bone spheres; a nonzero answer completes the call"
+can_return = true
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:bounds", "x1:ptr:owner"]
+signature_offset = 0x24
+signature = "3941696c"
+guards = [{ offset = 0x0, signature = "f9401c09" }, { offset = 0xc, signature = "d10243ff" }, { offset = 0x1c, signature = "f9401028" }]
+builds.e0f3ccfa = { fn = "f_800a8400" }
+
+[[site]]
+name = "bounds.sphereMerge"
+engine = "hos_site_bounds_spheremerge"
+doc = "The sphere enclosing two bounds records; a nonzero answer completes the call"
+can_return = true
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:output", "x1:ptr:first", "x2:ptr:second"]
+signature_offset = 0x74
+signature = "1e21c0a0"
+guards = [{ offset = 0x0, signature = "3dc00040" }, { offset = 0x4, signature = "3dc00021" }, { offset = 0x58, signature = "f900040a" }]
+builds.e0f3ccfa = { fn = "f_800a8000" }

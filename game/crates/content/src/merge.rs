@@ -2743,6 +2743,36 @@ mod tests {
     }
 
     #[test]
+    fn a_game_models_textures_are_not_checked_its_bones_are() {
+        // (content.modelOf: a game model whose materials name textures that are no Tex/ file, as the game's own models
+        // do, Dark Link's among them: the game draws it, so the actor is added)
+        let mut rom = actor_game();
+        let spec = "longshot content pack 1\nname Obj_N\nfrom Obj_A\ngame-model Other Body\n";
+        let other = crate::assets::bfres::make::bfres("Body", "Other.Body", &["Body_Other_Mtl"], &["Root"], 0);
+        rom.game.insert("Model/Other.Body.bfres.zs".into(), other);
+        let (out, served) = stage_pack(&rom, spec, &[]);
+        assert_eq!((out.counts[&1].packs, out.counts[&1].packs_failed), (1, 0), "its textures are the game's");
+        assert!(served[0].is_some());
+        // (its skeleton is still held to the copied actor's: Obj_A's own model has Head, a component of it names Head)
+        rom.game.insert(
+            "Model/Game.Body.bfres.zs".into(),
+            crate::assets::bfres::make::bfres("Body", "Game.Body", &["Tex_A"], &["Root", "Head"], 0),
+        );
+        let base = rom.game["Pack/Actor/Obj_A.pack.zs"].clone();
+        let attach = byml(&[("AttachBoneName", Node::string("Head"))]);
+        let members: Vec<(String, Vec<u8>)> = sarc::members(&base)
+            .unwrap()
+            .iter()
+            .map(|m| (m.name_str().unwrap().to_owned(), m.data.to_vec()))
+            .chain([("Component/Attach/Obj_A.bgyml".to_owned(), attach)])
+            .collect();
+        let list: Vec<(&str, &[u8])> = members.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
+        rom.game.insert("Pack/Actor/Obj_A.pack.zs".into(), sarc::build(&list).unwrap());
+        let (out, _) = stage_pack(&rom, spec, &[]);
+        assert_eq!(out.counts[&1].packs_failed, 1, "its skeleton lacks Head");
+    }
+
+    #[test]
     fn the_tree_schema_is_made_of_the_games_files_once() {
         let mut defs = Dict::new();
         defs.insert("Root", Node::Dict(Dict::new()));

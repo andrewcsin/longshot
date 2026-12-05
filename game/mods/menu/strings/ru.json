@@ -609,7 +609,6 @@
  "The game lowers it when the GPU is busy, and FSR follows.": "Игра снижает его, когда GPU загружен, и FSR подстраивается.",
  "The game lowers it when the GPU is busy.": "Игра снижает его, когда GPU загружен.",
  "The game lowers it when the GPU is busy; the 3D is stretched from whatever size it draws.": "Игра снижает его, когда GPU загружен; 3D растягивается из того размера, в котором нарисовано.",
- "The game starts its next frame while the upscaler finishes the last one. Changes at once. May increase FPS when using upscalers.": "Игра начинает следующий кадр, пока апскейлер заканчивает предыдущий. Меняется сразу. Может повысить FPS при использовании апскейлеров.",
  "The game's original size.": "Исходный размер игры.",
  "The game's own language, its text. Applies after a restart.": "Язык самой игры, её тексты. Применяется после перезапуска.",
  "The game's own network.": "Собственный апскейлер игры.",

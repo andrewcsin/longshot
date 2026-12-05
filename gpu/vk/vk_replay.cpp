@@ -10003,7 +10003,7 @@ void fill_replay_table(MkwVkRenderer& t) {
 // movies, loading screens: the frame presented, or a later value recorded, with no part noted), a later part reading guest memory in place
 // (memory_in_place_part), and the wait out of time (the old wait then has the call's own). The game is never more than one frame
 // ahead: the part waited for is the fence's own frame's, and the GPU's queue is in order, so the frame before it is whole
-std::atomic<int> skip_tail_want{1};   // (vk_internal.h: the row's default, On, until the menu applies it)
+std::atomic<int> skip_tail_want{0};   // (vk_internal.h: the row's default, Off, until the menu applies it)
 bool skip_tail_on() {
     static const char* const no = [] {   // (why this device cannot, once; nullptr: it can)
         const bool mirrors = memory_mirrors_on(), ub = dev.policy.split_ub_flush;
@@ -10020,6 +10020,14 @@ bool skip_tail_on() {
         logf("vk: Skip Upscaler Wait (HOS_FRAME_SKIP_TAIL): %s%s", !want ? "off" : no ? "off, " : "on: the frame limiter waits for the frame before up to its upscale",
              want && no ? no : "");
     return want && !no;
+}
+bool skip_row_at_start() {
+    static std::atomic<int> v{-1};   // (-1: the game's start snapshot not here yet, asked again)
+    if (const int x = v.load(std::memory_order_relaxed); x >= 0) return x != 0;
+    if (!settings_start_ready()) return false;
+    const int x = settings_start().skip_upscaler_wait != 0;
+    v.store(x, std::memory_order_relaxed);
+    return x != 0;
 }
 void skip_tail_note_upscale(uint64_t serial, uint64_t code) {
     skip_tail_serial.store(serial, std::memory_order_relaxed);

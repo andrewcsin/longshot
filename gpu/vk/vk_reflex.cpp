@@ -95,7 +95,7 @@ int wanted_mode() {
 /// Whether Reflex's calls are made with the row Off: NVIDIA's Off (the file's top). RX_VK_REFLEX_OFF_PACED=0: none while Off
 bool off_paced() {
     static const bool v = env_on_or("RX_VK_REFLEX_OFF_PACED", 1);
-    return v;
+    return v && skip_row_at_start();   // (the Skip Upscaler Wait row as the run started: off by default)
 }
 /// The swapchain in latency mode and the calls made: the row on, or Off with off_paced
 bool engaged() { return wanted_mode() > 0 || off_paced(); }

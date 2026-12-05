@@ -94,6 +94,7 @@ constexpr uint64_t kPageShift = 12, kChunkPages = 512, kPages = 1u << 14;   // (
 using VkBuffer = uintptr_t;
 namespace wb_cpu_words_fast = mkwvk::wb_cpu_words_fast;
 // (RX_VK_WB_CPU_WORDS_FAST, the run's CW_MODE: 0 off, 1 on, 2 both, compared)
+bool skip_row_at_start() { return true; }   // (the Skip Upscaler Wait row on at the start: the rules as before)
 int wb_cpu_words_fast_mode() { static const int m = std::getenv("CW_MODE") ? std::atoi(std::getenv("CW_MODE")) : 0; return m; }
 using VkCommandBuffer = uintptr_t;
 using VkPipelineLayout = uintptr_t;

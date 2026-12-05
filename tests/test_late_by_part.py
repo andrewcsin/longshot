@@ -94,6 +94,7 @@ void (*wb_writers_hook)(uint64_t, uint64_t, uint64_t, uint64_t) = nullptr;
 mkwvk::PageMarks<kPages, kChunkPages> wb_ever;
 @WBNOTE@
 @CAPTURE@;
+bool skip_row_at_start() { return true; }   // (the Skip Upscaler Wait row on at the start: the rules as before)
 @BYPART@
 bool mirror_on() { return true; }
 bool mem_check_on() { return false; }

@@ -609,7 +609,6 @@
  "The game lowers it when the GPU is busy, and FSR follows.": "GPU忙碌時遊戲會降低解析度，FSR隨之調整。",
  "The game lowers it when the GPU is busy.": "GPU忙碌時遊戲會降低解析度。",
  "The game lowers it when the GPU is busy; the 3D is stretched from whatever size it draws.": "GPU忙碌時遊戲會降低解析度；3D畫面會從其繪製的尺寸拉伸。",
- "The game starts its next frame while the upscaler finishes the last one. Changes at once. May increase FPS when using upscalers.": "超解析度還在完成上一幀時，遊戲就開始下一幀。立即生效。使用超解析度時可能提高幀率。",
  "The game's original size.": "遊戲原本的尺寸。",
  "The game's own language, its text. Applies after a restart.": "遊戲本身的語言（文字）。重新啟動後生效。",
  "The game's own network.": "遊戲內建的放大技術。",

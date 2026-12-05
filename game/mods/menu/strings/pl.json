@@ -601,7 +601,6 @@
  "The game lowers it when the GPU is busy, and FSR follows.": "Gra obniża ją, gdy GPU jest obciążone, a FSR się dostosowuje.",
  "The game lowers it when the GPU is busy.": "Gra obniża ją, gdy GPU jest obciążone.",
  "The game lowers it when the GPU is busy; the 3D is stretched from whatever size it draws.": "Gra obniża ją, gdy GPU jest obciążone; obraz 3D jest rozciągany z rozmiaru, w jakim jest rysowany.",
- "The game starts its next frame while the upscaler finishes the last one. Changes at once. May increase FPS when using upscalers.": "Gra zaczyna następną klatkę, gdy upscaler kończy poprzednią. Zmienia się od razu. Może zwiększyć FPS przy użyciu upscalerów.",
  "The game's original size.": "Oryginalny rozmiar gry.",
  "The game's own language, its text. Applies after a restart.": "Język samej gry, jej teksty. Działa po ponownym uruchomieniu.",
  "The game's own network.": "Własny upscaler gry.",

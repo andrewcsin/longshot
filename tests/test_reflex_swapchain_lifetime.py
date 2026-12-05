@@ -85,6 +85,7 @@ bool dlssg_active(){return streamline;}
 void dlssg_marker(DlssgMarker){++sl_markers;}
 void dlssg_sleep(){++sl_sleeps;}
 int wanted_mode(){return wanted;}
+bool skip_row_at_start(){return true;}   // (the Skip Upscaler Wait row on at the start: RX_VK_REFLEX_OFF_PACED as before)
 void apply_mode(uint32_t){if(!state.swapchain)invalid=true;++modes;}
 uint32_t fifo_min_interval_us(){return 0;}
 void log_timings(){}

@@ -2701,7 +2701,7 @@ int64_t capture_scan(const std::vector<std::pair<uint64_t, uint64_t>>& ranges, u
 /// is judged late: the capture (capture_make), the take (capture_late_at_replay), the fix's build (late_fix_build)
 bool late_by_part_on() {
     static const bool on = env_on_or("RX_VK_LATE_BY_PART", 1);
-    return on;
+    return on && skip_row_at_start();   // (the Skip Upscaler Wait row as the run started: off by default)
 }
 /// A page's newest write-back is in guest memory by its part, the timeline's counter at `reached` (wb_pages_mu held)
 bool late_landed_by_part(uint64_t page, uint64_t done, uint64_t reached) {
@@ -3368,7 +3368,7 @@ std::unordered_map<uint32_t, LatePage> late_pages;
 // late pages' line counts the reads it let go and how many of them the fix then changed
 bool late_read_same_on() {
     static const bool on = env_on_or("RX_VK_LATE_READ_SAME", 1);
-    return on;
+    return on && skip_row_at_start();   // (the Skip Upscaler Wait row as the run started: off by default)
 }
 bool late_read_check_on() {
     static const bool on = env_on("RX_VK_TEST_LATE_READ_CHECK");

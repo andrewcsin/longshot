@@ -523,6 +523,9 @@ bool skip_tail_on();
 /// (vk_replay.cpp) the Skip Upscaler Wait row as the menu last applied it (settings/upscaler.cpp), for the threads that wait and
 /// record: opts is the menu's own
 extern std::atomic<int> skip_tail_want;
+/// (vk_replay.cpp) The Skip Upscaler Wait row as this run started (a restart's setting, off until the game's start snapshot):
+/// the late rules (RX_VK_LATE_BY_PART, RX_VK_LATE_READ_SAME) and Reflex's calls with its row Off (RX_VK_REFLEX_OFF_PACED) follow it
+bool skip_row_at_start();
 /// (vk_draw.cpp, a gameplay upscale's dispatch) Its program, as the game binds it: the replay ends a part right before the next
 /// dispatch of it (vk_replay.cpp)
 void skip_tail_note_upscale(uint64_t serial, uint64_t code);

@@ -159,7 +159,9 @@ game/DESIGN.md, "Styles"; the types say each):
   `wordSpacing`, `font`, `textAlign`, `textWrapMode`. `font` is which fonts come first: `"ui"`, the UI's own (Atkinson
   Hyperlegible Next, the default), or `"game"`, the game's menu fonts, read from the player's own files (the one
   nearest the text's weight first: its DemiBold for a bold text); where those files have none, the UI's. A letter the
-  first lacks comes from the rest, as any text's. A mod never gets the fonts themselves, only the choice;
+  first lacks comes from the rest, as any text's. A mod never gets the fonts themselves, only the choice.
+  `fontVariantNumeric: "tabular"` makes every digit as wide as the others (the font's tabular figures, where it has
+  them), so a number that changes does not shift;
 - **the visual**: `background`, `borderColor`, `borderRadius` (one length, or `{ topLeft, topRight, bottomRight,
   bottomLeft }`), `boxShadow` (`{ x, y, blur, spread, color }`: the box's shape blurred by a true Gaussian, worked out per pixel in
   closed form and dithered, so even a wide, faint one shows no bands, and any blur costs the same: cheap), `radialGradient` (`{ x, y, radius, color }`: a soft
@@ -687,7 +689,8 @@ area under its line: the same colour, less opaque; the colours are blended as th
 colour's transparent passes through a darker one); `d.text`'s `shadow` outlines a text in a colour, for a HUD's text over any ground: four copies of it a step
 off on the diagonals, the step a 28th of its size unless `shadowWidth` gives it (virtual px), eight round it with
 `shadowRing`, and `dropShadow: { color, y }` adds a copy straight down, over the outline. Its `font` (and
-`d.measure`'s) is a style's `font`, `"ui"` or `"game"`; its size is 6 to 96 virtual px. `onDraw`
+`d.measure`'s) is a style's `font`, `"ui"` or `"game"`, and `tabular: true` its `fontVariantNumeric: "tabular"`; its
+size is 6 to 96 virtual px. `onDraw`
 runs when the Canvas renders, and its list is sent only when it changed, so a still canvas costs nothing a frame. An
 element kept and given again (`const plot = <Canvas .../>` made once, then `{plot}` in each render) is not looked at
 again, nor anything under it: the cheap way to redraw one part of a HUD every frame and leave the rest. Change a kept

@@ -393,6 +393,7 @@ pub enum Prop {
     LetterSpacing(f32),
     WordSpacing(f32),
     Font(crate::text::TextFont),
+    Tabular(bool),
     TextAlign(Alignment),
     TextWrapMode(TextWrapMode),
     // ([`Visual`]'s)
@@ -785,6 +786,8 @@ fn property(k: &str, v: &Value) -> R<Prop> {
         }),
         "letterSpacing" => Prop::LetterSpacing(num(v, k, -64.0, 64.0)?),
         "wordSpacing" => Prop::WordSpacing(num(v, k, -64.0, 64.0)?),
+        // (the digits all one width: the font's tabular figures, OpenType tnum)
+        "fontVariantNumeric" => Prop::Tabular(word(v, k, &["normal", "tabular"])? == "tabular"),
         // (the fonts tried first: the UI's own, or the game's menu fonts from the player's files: text::TextFont)
         "font" => Prop::Font(if word(v, k, &["ui", "game"])? == "game" {
             crate::text::TextFont::Game
@@ -915,6 +918,7 @@ pub struct TextProps {
     pub letter_spacing: Option<f32>,
     pub word_spacing: Option<f32>,
     pub font: Option<crate::text::TextFont>,
+    pub tabular: Option<bool>,
     pub align: Option<Alignment>,
     pub wrap: Option<TextWrapMode>,
 }
@@ -1091,6 +1095,7 @@ impl Computed {
             Prop::LineHeight(l) => self.text.line_height = Some(*l),
             Prop::LetterSpacing(v) => self.text.letter_spacing = Some(*v),
             Prop::Font(f) => self.text.font = Some(*f),
+            Prop::Tabular(t) => self.text.tabular = Some(*t),
             Prop::WordSpacing(v) => self.text.word_spacing = Some(*v),
             Prop::TextAlign(a) => self.text.align = Some(*a),
             Prop::TextWrapMode(w) => self.text.wrap = Some(*w),
@@ -1149,6 +1154,8 @@ pub struct Inherited {
     pub word_spacing: f32,
     /// The fonts tried first.
     pub font: crate::text::TextFont,
+    /// Its digits one width (tabular figures).
+    pub tabular: bool,
     /// Its lines across.
     pub align: Alignment,
     /// It wraps.
@@ -1170,6 +1177,7 @@ impl Inherited {
             letter_spacing: 0.0,
             word_spacing: 0.0,
             font: crate::text::TextFont::Ui,
+            tabular: false,
             align: Alignment::Start,
             wrap: true,
             direction: Direction::Ltr,
@@ -1194,6 +1202,7 @@ impl Inherited {
             letter_spacing: t.letter_spacing.unwrap_or(self.letter_spacing),
             word_spacing: t.word_spacing.unwrap_or(self.word_spacing),
             font: t.font.unwrap_or(self.font),
+            tabular: t.tabular.unwrap_or(self.tabular),
             align: t.align.unwrap_or(self.align),
             wrap: t.wrap.map_or(self.wrap, |w| w == TextWrapMode::Wrap),
             direction: if c.direction_set {
@@ -1417,5 +1426,15 @@ mod tests {
         assert_eq!(game.font, crate::text::TextFont::Game);
         assert_eq!(game.child(&Computed::default()).font, crate::text::TextFont::Game, "inherited");
         assert_eq!(game.child(&r.resolve(&Arc::from([2]), 0, &t)).font, crate::text::TextFont::Ui);
+    }
+
+    #[test]
+    fn tabular_digits_are_a_style_s_and_inherited() {
+        let t = Theme::default();
+        let mut r = Resolver::default();
+        r.define(1, Arc::new(parse_def(&json!({ "fontVariantNumeric": "tabular" })).unwrap()));
+        assert!(parse_def(&json!({ "fontVariantNumeric": "oldstyle" })).is_err());
+        let k = Inherited::root(&t).child(&r.resolve(&Arc::from([1]), 0, &t));
+        assert!(k.tabular && k.child(&Computed::default()).tabular && !Inherited::root(&t).tabular);
     }
 }

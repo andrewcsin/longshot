@@ -136,6 +136,8 @@ pub enum Cmd {
         ring: bool,
         /// A drop shadow: a copy this many virtual px straight down, in this colour, over the outline.
         drop: Option<(Color, f32)>,
+        /// Its digits all one width (the font's tabular figures; its 15th part).
+        tabular: bool,
     },
     /// Image `src` of [`CanvasList::images`] in a box.
     Image {
@@ -190,7 +192,7 @@ const FORMS: [&str; 8] = [
     "[\"line\", x1, y1, x2, y2, color, lineWidth]",
     "[\"circle\", x, y, r, fill, stroke, lineWidth]",
     "[\"path\", [x0, y0, x1, y1, ...], fill, stroke, lineWidth, closed, fillTo]",
-    "[\"text\", x, y, text, color, size, align, bold, shadow, font, shadowWidth, shadowRing, dropColor, dropY]",
+    "[\"text\", x, y, text, color, size, align, bold, shadow, font, shadowWidth, shadowRing, dropColor, dropY, tabular]",
     "[\"image\", src, x, y, w, h, tint, fit]",
     "[\"clip\", x, y, w, h]",
     "[\"unclip\"]",
@@ -418,8 +420,8 @@ fn one(list: &mut CanvasList, c: &Value, k: usize, depth: &mut usize, blob: &[f3
         ));
     };
     let opn = NAMES[op];
-    // (a text's font, outline and drop shadow, its 10th to 14th parts, may be left out)
-    if a.len() != PARTS[op] && !(opn == "text" && a.len() > PARTS[op] && a.len() <= PARTS[op] + 5) {
+    // (a text's font, outline, drop shadow and tabular, its 10th to 15th parts, may be left out)
+    if a.len() != PARTS[op] && !(opn == "text" && a.len() > PARTS[op] && a.len() <= PARTS[op] + 6) {
         return Err(format!("command {k} ({opn}) is {}", FORMS[op]));
     }
     let c_ = DRAW_COORD;
@@ -533,9 +535,28 @@ fn one(list: &mut CanvasList, c: &Value, k: usize, depth: &mut usize, blob: &[f3
                     Some(c) => Some((c, n(13, -16.0, 16.0, "dropShadow.y")?)),
                 },
             };
+            let tabular = match a.get(14) {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(b)) => *b,
+                _ => return Err(format!("command {k} (text): tabular is true or false")),
+            };
             let first = list.text.len();
             list.text.push_str(t);
-            Cmd::Text { at, first, len: t.len(), color, size, align, bold: *bold, shadow, font, step, ring, drop }
+            Cmd::Text {
+                at,
+                first,
+                len: t.len(),
+                color,
+                size,
+                align,
+                bold: *bold,
+                shadow,
+                font,
+                step,
+                ring,
+                drop,
+                tabular,
+            }
         }
         "image" => {
             let Some(src) = a.get(1).and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= SRC_BYTES) else {
@@ -927,7 +948,7 @@ pub fn paint(
                     stroke_polyline(&pts, *closed, line * scale, c, &mut mesh);
                 }
             }
-            Cmd::Text { at, first, len, color, size, align, bold, shadow, font, step, ring, drop } => {
+            Cmd::Text { at, first, len, color, size, align, bold, shadow, font, step, ring, drop, tabular } => {
                 mesh.flush(out, cur);
                 let Some(t) = list.text.get(*first..first.saturating_add(*len)) else { continue };
                 let style = TextStyle {
@@ -935,6 +956,7 @@ pub fn paint(
                     weight: if *bold { 700.0 } else { 400.0 },
                     wrap: false,
                     font: *font,
+                    tabular: *tabular,
                     ..TextStyle::default()
                 };
                 let l = text::layout(fonts, t, &style, scale);
@@ -1075,6 +1097,15 @@ mod tests {
         assert!(parsed(r##"[["text",0,0,"a","ink",5,"start",false,null]]"##).is_err(), "under 6");
         assert!(parsed(r##"[["text",0,0,"a","ink",20,"start",false,null,null,40]]"##).is_err(), "a step past 16");
         assert!(parsed(r##"[["text",0,0,"a","ink",20,"start",false,null,null,null,"yes"]]"##).is_err());
+    }
+
+    #[test]
+    fn a_text_may_ask_for_tabular_digits() {
+        let l = parsed(r##"[["text",0,0,"12","ink",20,"start",false,null,null,null,null,null,null,true]]"##).unwrap();
+        assert!(matches!(l.cmds[0], Cmd::Text { tabular: true, .. }));
+        let l = parsed(r##"[["text",0,0,"12","ink",20,"start",false,null]]"##).unwrap();
+        assert!(matches!(l.cmds[0], Cmd::Text { tabular: false, .. }), "left out: as before");
+        assert!(parsed(r##"[["text",0,0,"1","ink",20,"start",false,null,null,null,null,null,null,1]]"##).is_err());
     }
 
     #[test]

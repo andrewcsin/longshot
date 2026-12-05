@@ -202,7 +202,7 @@
     "size", "minSize", "maxSize", "aspectRatio", "alignItems", "alignSelf", "justifyItems", "justifySelf", "alignContent",
     "justifyContent", "gap", "flexDirection", "flexWrap", "flexBasis", "flexGrow", "flexShrink", "gridTemplateRows",
     "gridTemplateColumns", "gridAutoFlow", "gridRow", "gridColumn", "color", "fontSize", "fontWeight", "fontStyle",
-    "lineHeight", "letterSpacing", "wordSpacing", "font", "textAlign", "textWrapMode", "background", "borderColor",
+    "lineHeight", "letterSpacing", "wordSpacing", "font", "fontVariantNumeric", "textAlign", "textWrapMode", "background", "borderColor",
     "borderRadius",
     "boxShadow", "opacity", "accent", "translate", "scale", "rotate", "transition", "enter", "exit", "drift"];
   const STYLE_STATES = ["hover", "focus", "press", "selected", "disabled", "keys"];
@@ -226,7 +226,7 @@
     flexDirection: ["row", "column", "rowReverse", "columnReverse"], flexWrap: ["noWrap", "wrap", "wrapReverse"],
     gridAutoFlow: ["row", "column", "rowDense", "columnDense"], fontStyle: ["normal", "italic"],
     textAlign: ["start", "end", "left", "right", "center", "justify"], textWrapMode: ["wrap", "noWrap"],
-    font: ["ui", "game"],
+    font: ["ui", "game"], fontVariantNumeric: ["normal", "tabular"],
   };
   const OVERFLOW = ["visible", "clip", "hidden", "scroll"];
   const STYLE_COLORS = ["background", "borderColor", "accent", "color"];
@@ -2397,7 +2397,8 @@
         o.color === undefined ? INK : drawColor("text", "color", o.color), textSize("text", o.size), align,
         o.weight === "bold", o.shadow === undefined ? null : drawColor("text", "shadow", o.shadow), drawFont("text", o.font),
         o.shadowWidth === undefined || o.shadowWidth === null ? null : drawNum("text", "shadowWidth", o.shadowWidth, 0, 16),
-        o.shadowRing === true, ...(o.dropShadow === undefined || o.dropShadow === null ? NO_DROP : dropShadow(o.dropShadow))]);
+        o.shadowRing === true, ...(o.dropShadow === undefined || o.dropShadow === null ? NO_DROP : dropShadow(o.dropShadow)),
+        o.tabular === true]);
     },
     image(src, o) {
       drawOpts("image", o);
@@ -2484,9 +2485,13 @@
     measure(text, o) {
       const size = textSize("measure", o && o.size);
       const t = typeof text === "string" ? text : StringC(text);
-      const font = drawFont("measure", o && o.font);
-      return measure(t, font === null ? { fontSize: size, fontWeight: o && o.weight === "bold" ? "bold" : "normal" }
-        : { fontSize: size, fontWeight: o && o.weight === "bold" ? "bold" : "normal", font });
+      const font = drawFont("measure", o && o.font), def = { fontSize: size,
+        fontWeight: o && o.weight === "bold" ? "bold" : "normal" };
+      if (font !== null)
+        def.font = font;
+      if (o && o.tabular === true)
+        def.fontVariantNumeric = "tabular";
+      return measure(t, def);
     },
   };
 

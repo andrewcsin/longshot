@@ -62,14 +62,16 @@ declare module "longshot/ui" {
       /** The outline all round the text, eight copies (the sides too), not the four diagonal ones. */
       shadowRing?: boolean;
       /** A copy `y` virtual px straight down in this colour, over the outline and under the text: a drop shadow. */
-      dropShadow?: { color: DrawColor; y: number } }): void;
+      dropShadow?: { color: DrawColor; y: number };
+      /** Its digits all one width, as a style's `fontVariantNumeric: "tabular"`. */
+      tabular?: boolean }): void;
     /** A PNG of the mod's folder: in the box x, y, w, h, or of `size` with (x, y) its middle (a marker's). */
     image(src: string, o: { x: number; y: number; w?: number; h?: number; size?: number; fit?: Fit; tint?: DrawColor }): void;
     /** What fn draws cut to the rectangle (16 deep at most). */
     clip(o: { x: number; y: number; w: number; h: number }, fn: (d: Draw) => void): void;
     /** An estimate of a text's size (the game's font is not the mod's to read): to place things beside a text, or use
      *  text's align to centre it exactly. */
-    measure(text: string | number, o?: { size?: TextSize; weight?: Weight; font?: "ui" | "game" }): Size;
+    measure(text: string | number, o?: { size?: TextSize; weight?: Weight; font?: "ui" | "game"; tabular?: boolean }): Size;
   }
   export interface PointerEvent {
     readonly x: number;
@@ -191,6 +193,9 @@ declare module "longshot/ui" {
      *  menu fonts from the player's own files (the one nearest the text's weight first; the UI's where the files have
      *  none). A letter the first lacks comes from the rest, as any text's. Inherited, as the other text properties. */
     font?: "ui" | "game";
+    /** "tabular": every digit as wide as the others, the font's tabular figures (where it has them): a number that
+     *  changes does not shift. Inherited. */
+    fontVariantNumeric?: "normal" | "tabular";
     textAlign?: "start" | "end" | "left" | "right" | "center" | "justify";
     textWrapMode?: "wrap" | "noWrap";
     // (UI's visual)

@@ -20,8 +20,8 @@ use std::sync::Arc;
 
 use parley::fontique::{Blob, Collection, CollectionOptions, FamilyId, Language, Script, SourceCache};
 use parley::{
-    Alignment, AlignmentOptions, BaseDirection, FontContext, FontFamily, FontFamilyName, FontWeight, Layout,
-    LayoutContext, LineHeight, OverflowWrap, PlainEditor, PositionedLayoutItem, StyleProperty, TextWrapMode,
+    Alignment, AlignmentOptions, BaseDirection, FontContext, FontFamily, FontFamilyName, FontFeatures, FontWeight,
+    Layout, LayoutContext, LineHeight, OverflowWrap, PlainEditor, PositionedLayoutItem, StyleProperty, TextWrapMode,
 };
 
 use crate::atlas::Atlas;
@@ -476,6 +476,8 @@ pub struct TextStyle {
     pub word_spacing: f32,
     /// Which fonts first.
     pub font: TextFont,
+    /// Its digits all one width: the font's tabular figures (OpenType `tnum`), where it has them.
+    pub tabular: bool,
 }
 
 impl Default for TextStyle {
@@ -492,12 +494,13 @@ impl Default for TextStyle {
             letter_spacing: 0.0,
             word_spacing: 0.0,
             font: TextFont::Ui,
+            tabular: false,
         }
     }
 }
 
 /// The style's properties for parley.
-fn props(fonts: &Fonts, style: &TextStyle) -> [StyleProperty<'static, ()>; 10] {
+fn props(fonts: &Fonts, style: &TextStyle) -> [StyleProperty<'static, ()>; 11] {
     let size = if style.size.is_finite() { style.size.clamp(1.0, 1024.0) } else { 27.0 };
     let weight = if style.weight.is_finite() { style.weight.clamp(1.0, 1000.0) } else { 400.0 };
     let lh = if style.line_height.is_finite() { style.line_height.clamp(0.1, 10.0) } else { 1.3 };
@@ -512,6 +515,7 @@ fn props(fonts: &Fonts, style: &TextStyle) -> [StyleProperty<'static, ()>; 10] {
         StyleProperty::LetterSpacing(if style.letter_spacing.is_finite() { style.letter_spacing } else { 0.0 }),
         StyleProperty::WordSpacing(if style.word_spacing.is_finite() { style.word_spacing } else { 0.0 }),
         StyleProperty::Locale(fonts.locale),
+        StyleProperty::FontFeatures(if style.tabular { "\"tnum\" 1".into() } else { FontFeatures::empty() }),
     ]
 }
 
@@ -1287,6 +1291,20 @@ mod tests {
         // (a letter the host's lack: from the UI's, as any text's; the rupee sign is Atkinson's alone)
         let (names, missing) = run_families(&layout(&mut f, "Tune \u{20b9}", &game(&bold), 1.0));
         assert!(!missing && names.contains(&"Atkinson Hyperlegible Next".to_string()), "{names:?}");
+    }
+
+    #[test]
+    fn tabular_digits_are_one_width() {
+        let mut f = fonts();
+        let bold = TextStyle { weight: 700.0, ..style() };
+        let tab = TextStyle { tabular: true, ..bold.clone() };
+        let w = |f: &mut Fonts, s: &TextStyle, t: &str| layout(f, t, s, 1.0).size().0;
+        // (Atkinson's proportional "1" is two thirds of its "0"; its tabular ones are one width)
+        assert!(w(&mut f, &bold, "1") < w(&mut f, &bold, "0") * 0.8);
+        let widths: Vec<f32> = (0..10).map(|k| w(&mut f, &tab, &k.to_string())).collect();
+        let (lo, hi) = widths.iter().fold((f32::MAX, 0.0f32), |(a, b), &x| (a.min(x), b.max(x)));
+        assert!(hi - lo < 0.01, "{widths:?}");
+        assert!((w(&mut f, &tab, "111") - w(&mut f, &tab, "888")).abs() < 0.01, "a number keeps its width");
     }
 
     #[test]

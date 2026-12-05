@@ -134,6 +134,12 @@ void hos_thread_name_copy(HosThread *t, char *out, size_t cap) {
     ReleaseSRWLockShared(&thread_name_lock);
 }
 uint64_t *hos_tls_slots(HosThread *t) { return t->tls_slots; }
+/* (game_host.h) The calling guest thread's nn::os TLS slot, as GetTlsValue and SetTlsValue read and write it: for the
+   game side at a hook site, on the game's own thread (0, and no write, off a guest thread or past the slots) */
+uint64_t hos_guest_tls_get(uint32_t slot) { return cur && slot < HOS_TLS_SLOTS ? cur->tls_slots[slot] : 0; }
+void hos_guest_tls_set(uint32_t slot, uint64_t value) {
+    if (cur && slot < HOS_TLS_SLOTS) cur->tls_slots[slot] = value;
+}
 /* The core a thread runs on. Most of TOTK's threads have no ideal core (-2, "use default") and a one-core affinity
    mask, so the mask decides; the engine keys per-core resources (its command memory arenas, for one) on
    GetCurrentCoreNumber, so threads pinned to different cores must report different ones. */
@@ -1946,6 +1952,16 @@ static HosFiber *fiber_of_ctx(Ctx *c) {
     while (f && &f->ctx != c) f = f->next;
     ReleaseSRWLockShared(&fibers_lock);
     return f;
+}
+/* The guest stack a context runs on, for a walk of its frames: an nn::os fiber's context runs on the stack
+   InitializeFiber gave it (its frame pointer points there, not into the thread's stack), any other on the calling
+   thread's; 0, 0 with no guest thread */
+void hos_ctx_stack(Ctx *c, uint64_t *addr, uint64_t *size) {
+    HosFiber *f = fiber_of_ctx(c);
+    HosThread *t = hos_self();
+    *addr = 0, *size = 0;
+    if (f) *addr = f->stack, *size = f->size;
+    else if (t) hos_thread_stack(t, addr, size);
 }
 static void fiber_switch(Ctx *from, HosFiber *to);
 

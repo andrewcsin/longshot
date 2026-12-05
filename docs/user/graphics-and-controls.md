@@ -8,7 +8,7 @@ starting point below, then look up any single setting in the list.
 | Input | Open or close the menu | Move around it |
 |---|---|---|
 | **Keyboard** | <kbd>F1</kbd>, <kbd>Insert</kbd> or <kbd>Esc</kbd> | <kbd>Q</kbd> and <kbd>E</kbd> (or <kbd>Tab</kbd> and <kbd>Shift</kbd>+<kbd>Tab</kbd>) switch tabs, the arrow keys choose and change, <kbd>Enter</kbd> changes too, <kbd>Esc</kbd> goes back |
-| **Controller** | **Home**, or **Select** and **Start** together (or click the touchpad on a DualShock 4 or DualSense) | LB and RB (or the triggers) switch tabs, the D-pad chooses and changes, A changes and opens a page, B goes back |
+| **Controller** | **Select** and **Start** together, or the button picked in **Controls → Controller menu button** (**Home** by default; a back button, or the touchpad's click on a DualShock 4 or DualSense) | LB and RB (or the triggers) switch tabs, the D-pad chooses and changes, A changes and opens a page, B goes back |
 | **Mouse** | | Click a tab or a row's name, click the left or right half of a value to lower or raise it, drag a slider, turn the wheel to scroll, right-click to go back |
 
 <kbd>F1</kbd> always opens the menu. **Controls → Menu shortcut** can take <kbd>Esc</kbd> or <kbd>Insert</kbd> off the
@@ -83,6 +83,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | DLSS model | Transformer (K) (CNN (E) in its place on cards with less than 7 GB of video memory), Transformer 2 (M), Transformer 2 (L), NVIDIA default, CNN (E), CNN (F) (shown where DLSS runs, with DLSS or DLAA chosen as the Upscaler) | Transformer (K); CNN (E) under 7 GB |
 | | FSR 4 model | Auto (AMD's), Lite (INT8). Shown only on AMD GPUs that run FSR 4, on Windows with FSR SDK 2.4's upscaler DLL (the one the build fetches, checked by its SHA-256). On a GPU AMD lists no FSR 4 model for, Lite stands in and the row is not shown. Linux retains a saved Lite value but uses Auto. | Auto (AMD's) |
 | | DLAA before the bloom | Off, On: where NVIDIA DLAA smooths the picture, after the game's bloom and tone map or before them (shown with DLAA only, that is NVIDIA DLSS at Render resolution 100%; changes at once) | Off |
+| | Anti-aliasing | Game's own, Off: the game's smoothing of jagged edges, after its tone map. Off leaves it out for crisper detail and harder edges; an upscaler's own anti-aliasing is not affected. While NVIDIA DLSS or DLAA draws, it is left out either way, except with DLAA before the bloom, where Game's own keeps it (changes at once) | Game's own |
 | | Skip Upscaler Wait | Off, On: the game starts its next frame while the upscaler finishes the last one (May increase FPS when using upscalers; does nothing on graphics cards without their own memory and on Intel GPUs; changes at once; `HOS_FRAME_SKIP_TAIL=0` turns it off for a run) | On |
 | | Dynamic resolution | Off, On: lets the renderer adjust the 3D resolution dynamically between the configured minimum (50% by default) and 100% (framegen-aware; `RX_VK_DRS=0` restores the game's own dynamic resolution; setting `HOS_RES_SCALE` also disables `RX_VK_DRS`; shown unless the Upscaler fixes the render size; hides the fixed Render resolution slider while On) | On; a quality preset sets it |
 | | Dynamic res. min. | 33%, 42%, 50% (default): lowest 3D render scale Dynamic resolution may step down to in heavy scenes (shown while Dynamic resolution is On; hidden on Game's own, which stays 50% to 100%; 42% is skipped on NVIDIA DLSS) | 50% (default) |
@@ -164,6 +165,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Text speed | Normal, 2x, 4x, Instant (the sages' last words on the white screen keep the game's pace, for their voice) | Normal |
 | | Text size | Original, 110%, 125%, 150%, 175% (dialogue, Navi and signs) | Original |
 | | Skip title screen | Off, On (after a restart) | Off |
+| | Autosaves to keep | 1 to 40: how many autosaves are kept before the oldest is replaced; manual saves have no limit (after a restart; [Saves](saves.md)) | 6 |
 | | Area name banner | Off, On (the place's name at the top of the screen for a few seconds as you enter a new area) | Off |
 | | Skip opening | Off, On (skips the new-game opening: the story movie and Navi waking Link; later cutscenes and the title screen stay) | Off |
 | | Discord status | Opens the Discord status page ([Discord status](#discord-status)): Status text, Picture, Picture's text, Discord application id, Let mods set my Discord status (Off, On) | |
@@ -206,7 +208,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Xbox direct: detail on main motor | 0 % to 100 % | 50 % |
 | | Xbox direct: hit accents | 0 % to 100 % | 50 % |
 | | Xbox direct: trigger rumble | 0 % to 100 % | 20 % |
-| | Controller menu button | None, Home, Back left (GL), Back right (GR) | Home |
+| | Controller menu button | None, Home, Back left (GL), Back right (GR), Touchpad | Home |
 | | Keyboard | On, Auto (ignores the keyboard while a controller is connected), Off; applies to gameplay and menu navigation; F1 and the enabled Insert shortcut remain available. A Steam Deck played in Desktop Mode outside Steam wants Auto or Off: Steam Input's Desktop layout sends its stick and buttons to the game as the arrow keys, Enter, Esc and Tab | On |
 | | Mouse camera | As the stick, Native, Off | Native |
 | | Mouse sensitivity | 0.10 to 5.00, in steps of 0.10 | 1.00 |
@@ -253,8 +255,8 @@ the page is set to where one value says it. **Gameplay**'s menu size, compact me
 To find a setting, use **Search settings** at the top of any page, which scrolls away with its rows (<kbd>Up</kbd>
 from the page's first row, or a click). Press
 <kbd>Enter</kbd> to type, or with a controller press the **ABC** button beside it for keys on the screen. Settings on
-every tab are listed by name as you type, in the menu's language, also by their help text and their English key; pick
-one to go to it. <kbd>Esc</kbd> or B ends the search. A setting that is hidden just now is not listed.
+every tab are listed by name as you type, in the menu's language, also by their options, help text, hints and English
+key (so **DLAA**, **AA** or **antialiasing** finds **Upscaler**); pick one to go to it. <kbd>Esc</kbd> or B ends the search. A setting that is hidden just now is not listed.
 
 The same search covers the **Mods** tab: your mods and the built-in ones (by name or ID), each mod's settings and
 permissions, cheats, mods' keys, commands and HUD parts. Such a result says where it is (`Mods › Plain Test`), and
@@ -293,9 +295,11 @@ helper asks you to.
   usefulness varies by player and scene.
 
 - **Quality preset** sets Render resolution, Window scaling filter, Sharpness, Frame pacing, Game speed, Profile and
-  Shadow resolution for a card with that much memory. It leaves the Upscaler and Frame generation as you chose them:
-  with DLSS, FSR 3.1 or FSR 4, the preset's resolution becomes their nearest mode. Changing most other rows yourself
-  sets it to Custom.
+  Shadow resolution for a card with that much memory. It leaves Frame generation as you chose it, and the Upscaler
+  too, except that **Auto (this PC)** picks one. DLSS, FSR 4 and XeSS reach 100% only as DLAA or native AA, which a
+  preset does not choose, so one that asks for 100% gives them 92%. A DLAA or native AA already chosen stays at full size
+  on the presets other than **Auto (this PC)**, which picks the Upscaler itself.
+  Changing most other rows yourself sets it to Custom.
 - **Simulated turf** defaults to the **Game's** renderer, which uses the original turf shaders and buffers.
   Select **Longshot** to show the **Turf preset**, **Density**, **Reach**, and **Fade start** controls. Both renderers can
   be selected during play. The first switch may pause briefly as the turf shaders are prepared.
@@ -316,7 +320,7 @@ helper asks you to.
   when the card or the screen changes; `longshot_log.txt`'s `Auto (this PC)` lines say what it chose and why.
 - **The scaling rows**, in the picture's order: **Output resolution** is the size of the whole frame, HUD included. The
   **Upscaler** fills it from the 3D, whose share is the **Render resolution**. **Off** is no upscaler at all, not even
-  the game's own: the fastest choice and the roughest edges (only the game's own anti-aliasing smooths them). For DLAA
+  the game's own: the fastest choice and the roughest edges (only what **Anti-aliasing** gives them). For DLAA
   or an upscaler's native anti-aliasing, turn **Dynamic resolution** off and set **Render resolution** to 100%.
   **Sharpness** sharpens the 3D right after the Upscaler, before the HUD is drawn, so never the HUD, menus or movies.
   The **Window scaling filter** then scales the frame to your window. For the sharpest picture, set the Output
@@ -330,7 +334,7 @@ helper asks you to.
   than a plain stretch.
   **MAKO Scaler** also leaves the game's network out and works from one frame at a time: it enlarges it with a
   sharper filter than Off's and its own sharpening, set by **Sharpness** (50 to 80% is a good start). It adds no
-  anti-aliasing of its own (only the game's own smooths edges), so edges can shimmer, more at low Render resolutions
+  anti-aliasing of its own (only what **Anti-aliasing** gives smooths edges), so edges can shimmer, more at low Render resolutions
   and in generated frames. It works with HDR, Dynamic resolution and frame generation (FSR 3.1 FG or Built-in FG), and
   does not touch the HUD.
 - **Aspect ratio** lists the shapes of your screen's resolutions, your monitor's own marked "(monitor's)", and **Output

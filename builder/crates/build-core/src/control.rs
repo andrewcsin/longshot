@@ -647,7 +647,7 @@ mod pad_switch_tests {
     #[test]
     fn only_the_pads_switches_are_taken() {
         let got = pad_switches_of(
-            &set(&[("SDL_JOYSTICK_HIDAPI", Some("0")), ("SDL_DYNAMIC_API", Some("x.dll")), ("HOS_OTHER", Some("1"))]),
+            &set(&[("SDL_JOYSTICK_HIDAPI", Some("0")), ("SDL_DYNAMIC_API", Some("x.dll")), ("PATH", Some("/usr/bin"))]),
             |_| None,
         );
         assert_eq!(got, vec![("SDL_JOYSTICK_HIDAPI".to_owned(), "0".to_owned())]);

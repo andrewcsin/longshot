@@ -33,12 +33,15 @@ FIXTURE = r"""
 #include <span>
 #include <vector>
 #include <sirit/sirit.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 using u32 = std::uint32_t;
 using Sirit::Id;
 
-int main(int argc, char** argv) {
-    if (argc < 2) return 2;
+int main() {
     Sirit::Module ctx{0x00010600};
     ctx.AddCapability(spv::Capability::Shader);
     ctx.AddCapability(spv::Capability::SparseResidency);
@@ -70,10 +73,11 @@ int main(int argc, char** argv) {
     ctx.OpReturn();
     ctx.OpFunctionEnd();
     const std::vector<u32> code{ctx.Assemble()};
-    FILE* f = std::fopen(argv[1], "wb");
-    if (!f) return 3;
-    std::fwrite(code.data(), 4, code.size(), f);
-    std::fclose(f);
+#ifdef _WIN32
+    if (_setmode(_fileno(stdout), _O_BINARY) == -1) return 3;
+#endif
+    if (std::fwrite(code.data(), sizeof(u32), code.size(), stdout) != code.size()) return 3;
+    if (std::fflush(stdout) != 0) return 3;
     return 0;
 }
 """
@@ -116,7 +120,8 @@ def main():
             print(r.stdout + r.stderr)
             raise SystemExit("FAIL: fixture did not build")
         spv = tmp / "sparse_read.spv"
-        subprocess.run([str(exe), str(spv)], check=True, timeout=30)
+        result = subprocess.run([str(exe)], stdout=subprocess.PIPE, check=True, timeout=30)
+        spv.write_bytes(result.stdout)
         found = ops(spv)
         reads = [c for op, c in found if op == OP_IMAGE_SPARSE_READ]
         residents = [c for op, c in found if op == OP_IMAGE_SPARSE_TEXELS_RESIDENT]

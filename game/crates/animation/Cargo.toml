@@ -1,0 +1,30 @@
+[package]
+name = "animation"
+description = "The skeletal animation maths on host kernels (HOS_NATIVE_ANIMATION): the kernels' C and the hooks on the animation.* sites"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+build = "build.rs"
+
+[dependencies]
+host-sys.workspace = true
+game-sites.workspace = true
+native-hook.workspace = true
+
+[build-dependencies]
+# (the kernels' C, kernels/*.c, with the compiler cargo is given for the target)
+cc.workspace = true
+
+[features]
+# Game-free tests of the crates above: the stand-in host.
+fake = ["host-sys/fake", "game-sites/fake", "native-hook/fake"]
+
+[dev-dependencies]
+host-sys = { workspace = true, features = ["fake"] }
+game-sites = { workspace = true, features = ["fake"] }
+native-hook = { workspace = true, features = ["fake"] }
+
+[lints]
+workspace = true

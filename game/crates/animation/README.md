@@ -1,0 +1,86 @@
+# animation
+
+The skeletal animation maths on host kernels (`HOS_NATIVE_ANIMATION`, on by default): seven pieces of NintendoWare
+g3d's animation under every animated model (the two additive blends of one bone, a bone's rotation rows, a bone's
+curves at a frame, a model's skinning palette, the bones' world matrices, the bones' local matrices) run on host code
+that gives the game's results bit for bit, and the lifted code runs whatever a kernel declines. What each piece is, how
+its kernel was written and what was proven: [docs/dev/reference/native-animation](../../../docs/dev/reference/native-animation/README.md).
+
+## Main parts
+
+- `kernels/`: the kernels, C written from the specs, one file a kit (`anim_rotations.c`: the two blends and the
+  rotation rows; `anim_curves.c`; `anim_palette.c`; `anim_world.c`; `anim_bones.c`), each with its interface header
+  (the calls' arguments and results by meaning). `build.rs` compiles them with `cc` (clang only, gnu11, no
+  contraction, no strict aliasing, at the game's x86-64 level) into this crate, so they reach the game inside
+  `liblongshot_rs.a`; `kernels/layout.c` measures the interfaces for `src/ffi.rs`'s test.
+- `src/lib.rs`: the switch, `HOS_AB`, the float-mode gate, the guest-memory resolvers the kernels are given, and
+  `callbacks()`, the engine callbacks `game_core::engine` installs at start (none with `HOS_NATIVE_ANIMATION=0`; the
+  palette loops' way out only in check mode); `end()` at the close.
+- `src/whole.rs`: the hook of the six whole functions (entry sites): the gate, the kernel's staged answer, its outputs
+  accepted before any write, the stores in the routine's order, check mode's compare. `src/rotations.rs` (the blends,
+  the rotation rows), `src/curves.rs`, `src/world.rs` and `src/bones.rs` are each piece's own: its arguments, its
+  writes, the regions it may write.
+- `src/palette.rs`: the palette's loops (a jump site) and check mode's compare at their way out.
+- `src/stats.rs`: the counts (a call's published whole into its thread's table; a thread's table merged into the
+  retired totals when it ends; one coherent snapshot for every line), the `animation` lines and the
+  `animation declines` lines, over `native-hook`'s clock, lines and tables.
+- `src/ffi.rs` (the kernels' interfaces), `src/layout.rs` (the supported build's addresses, and the argument
+  registers and guest fields the hooks read).
+
+## One piece out
+
+A piece is its line in `lib.rs`'s `ENGINE`, its module in `src/` (the rotation rows share theirs with the blends), its
+file in `build.rs`'s `KERNELS` (shared likewise) and its rows in `game/sites/sites.toml` and
+`builder/crates/sites/tests/site_owners.txt`. Taking those out leaves the other pieces as they are; its `Piece` in
+`stats.rs` then counts nothing (take it out too, with its name).
+
+## The compiler
+
+`build.rs` builds the kernels with clang only and stops with an error naming the compiler otherwise: they were written
+and proven with clang, and they keep each product apart from its sum by what clang honours (`-ffp-contract=off`).
+Longshot's toolchain is clang on both platforms (tools.lock's llvm-mingw on Windows, clang on Linux). The kernels need
+FMA to answer (their specs round each fused step once): a release's x86-64-v3 has it; a build without it declines every
+call and the lifted code runs.
+
+## The float status
+
+As the cloth's (`game/crates/cloth/src/lib.rs`, `gate_open` and `FPSR_IN`): the kernels run behind the float-mode gate
+(FPCR at its default but FZ), FZ as the guest thread has it (the world and bone kernels take it; the others' specs
+decline every call whose bits it could change). The lift computes the game's floats with none of FPSR's cumulative
+flags raised (`builder/crates/sem/src/fp.rs`), so a kernel is told every one of them is set already (`FPSR_IN`: the
+kernels' interfaces assume it, and they report no status) and FPSR is left as it was. Check mode compares FPSR against
+the lifted code's: both leave it as it was.
+
+## Code mods (ExeFS patches)
+
+Longshot has no way for a native hook to stand aside for a code mod that changes its routine (the cloth has the same
+gap). What a patch meets, file by file, when the build collects it (`build-driver`'s `clashes::refuse`, hooks.md
+"ExeFS patch mods"), and at run time:
+
+- A patch that writes any word an `animation.*` site is found or placed by (its signature words, its guard words, the
+  entry of a whole function, the palette site's point at +0x30 and its way out at +0x330 in `f_81500200`), or that
+  makes a signature match a second place, is refused whole: the build leaves that patch file out (the Mods tab says
+  "cannot be applied"), whatever `HOS_NATIVE_ANIMATION` is.
+- A patch that writes any other word of the seven routines, or of what their kernels absorb (the curves' evaluators
+  and key searches, which the curves kernel does itself), goes in. The hooks do not see it: with
+  `HOS_NATIVE_ANIMATION` on, the kernel answers for the routine as shipped, not as patched; `HOS_NATIVE_ANIMATION=0`
+  runs the patched code. Check mode would report its differences as mismatches.
+- Whether such a patch should make the hooks stand aside, and how, is a question for the maintainers.
+
+## Used by / uses
+
+Used by `game-core` (its engine callbacks) and `longshot-game` (`end()` at `game_shutdown`). Uses `host-sys` (guest
+memory, the log, the switches, running the lifted routine), `game-sites` (the sites) and `native-hook` (what a native
+area's hooks share: the registers, checked guest memory, check mode's compares, the counts, the declines' lines).
+
+## Tests
+
+```
+cargo test -p animation
+```
+
+On the stand-in host, game-free: which callbacks the switch installs, what each hook writes and hands back against its
+kernel on the same bytes (guest memory at 64 GB and just below 2^39), the declines and their reasons, `HOS_AB`,
+flush-to-zero, check mode's compare catching planted faults (a wrong byte, a write left out, a write added, a wrong
+x10), the counts' lines, and the interfaces' layout against the C compiler's. Exactness against the game's own
+routines is held offline in an Arm emulator: it needs the game.

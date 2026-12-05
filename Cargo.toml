@@ -35,6 +35,7 @@ members = [
     "game/crates/guest",
     "game/crates/host-sys",
     "game/crates/game-core",
+    "game/crates/animation",
     "game/crates/cloth",
     "game/crates/native-hook",
     "game/crates/native-build",
@@ -119,6 +120,7 @@ launcher-profile = { path = "builder/crates/launcher-profile" }
 guest = { path = "game/crates/guest" }
 host-sys = { path = "game/crates/host-sys" }
 game-core = { path = "game/crates/game-core" }
+animation = { path = "game/crates/animation" }
 cloth = { path = "game/crates/cloth" }
 native-hook = { path = "game/crates/native-hook" }
 native-build = { path = "game/crates/native-build" }

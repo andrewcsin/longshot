@@ -14,9 +14,11 @@ cache cut from the source too:
 - every ask is one that compiles nothing (the cold flag given), and the thread's asking is put back after.
 No game or GPU required.
 
-python -I -B tests/test_cold_check_asks_our_cache.py [--cxx g++]
+python -I -B tests/test_cold_check_asks_our_cache.py [--cxx g++]   (default: $CXX, else g++, else clang++)
 """
 import argparse
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -151,7 +153,9 @@ int main() {
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("--cxx", default="g++")
+    # (run by hand: CXX when it is set, else g++, else clang++ where only it is there; the runner passes its own)
+    p.add_argument("--cxx", default=os.environ.get("CXX") or ("clang++" if shutil.which("clang++") and not shutil.which("g++")
+                                                             else "g++"))
     a = p.parse_args()
     draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
     check = block(draw, "bool notes_lost_by_driver() {")

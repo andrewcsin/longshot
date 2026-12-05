@@ -215,12 +215,26 @@ fn generation_of(rows: &[MenuRow]) -> u64 {
 fn caps_hashes() -> (u64, i64) {
     static KEPT: std::sync::Mutex<(i64, u64, i64)> = std::sync::Mutex::new((i64::MIN, 0, 0));
     let now = host_sys::time::now_ns();
-    let mut kept = KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if host_sys::FAKE || kept.1 == 0 || now.saturating_sub(kept.0) >= CAPS_EVERY_NS {
-        let (lists, state) = link::capabilities().map_or((0, 0), |c| caps_hashes_of(&c));
-        *kept = (now, lists, state);
+    let sample = |kept: &mut (i64, u64, i64), window: bool| {
+        if !window || kept.1 == 0 || now.saturating_sub(kept.0) >= CAPS_EVERY_NS {
+            let (lists, state) = link::capabilities().map_or((0, 0), |c| caps_hashes_of(&c));
+            *kept = (now, lists, state);
+        }
+        (kept.1, kept.2)
+    };
+    #[cfg(test)]
+    if CAPS_WINDOW_HERE.with(std::cell::Cell::get) {
+        return CAPS_KEPT_HERE.with(|k| sample(&mut k.borrow_mut(), true));
     }
-    (kept.1, kept.2)
+    sample(&mut KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner), !host_sys::FAKE)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// (tests) [`caps_hashes`] keeps the renderer's answer for [`CAPS_EVERY_NS`] on this thread, by this thread's fake
+    /// clock, as the game does, where the fake renderer is otherwise asked at every call.
+    static CAPS_WINDOW_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static CAPS_KEPT_HERE: std::cell::RefCell<(i64, u64, i64)> = const { std::cell::RefCell::new((i64::MIN, 0, 0)) };
 }
 
 /// [`caps_hashes`] of capabilities `c`. The lists' hash takes in what the renderer's own `generation` does
@@ -1193,8 +1207,12 @@ impl Services {
         f: impl FnOnce(&mut crate::settings::facts::Ctx<'_>) -> R,
     ) -> R {
         let hidden = self.settings.borrow().hidden_facts(&self.storage.borrow());
-        let setting = |k: &str| index.placed(k).map(|r| int_of_value(&r.value) + r.native.first)
-            .or_else(|| hidden.iter().find(|(key, _)| key == k).map(|(_, v)| int_of_value(v)));
+        let setting = |k: &str| {
+            index
+                .placed(k)
+                .map(|r| int_of_value(&r.value) + r.native.first)
+                .or_else(|| hidden.iter().find(|(key, _)| key == k).map(|(_, v)| int_of_value(v)))
+        };
         let setting_text = |k: &str| {
             rows.iter().find(|r| r.key == k).and_then(|r| match &r.value {
                 SettingValue::Text(t) => Some(t.clone()),
@@ -2480,6 +2498,8 @@ mod tests {
     fn texts_reads_capabilities_once_across_all_values() {
         use crate::manifest::{Reader, Version, parse_toml};
         use crate::settings::decl::{SettingDecl, decl_of};
+        // (it sets the stand-in renderer, which every test of this binary shares)
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
         host_sys::fake::reset();
         let main = game_sites::MainThread::for_tests();
@@ -2597,5 +2617,120 @@ mod tests {
         assert_eq!(after["decls"][0]["choices"].as_array().unwrap().len(), 1);
         assert_eq!(before["decls"][0]["hi"], 1);
         assert_eq!(after["decls"][0]["hi"], 0);
+    }
+
+    /// The events a frame fires, kept: `settingsHost.rowsChanged`'s rows, by the mod they went to.
+    #[derive(Default)]
+    struct Told(Vec<(u16, J)>);
+
+    impl ScriptHost for Told {
+        fn start(
+            &mut self,
+            _: &MainThread,
+            _: &mut Services,
+            _: &crate::script::ScriptMod,
+        ) -> Result<(), crate::script::StartError> {
+            Ok(())
+        }
+        fn frame_begin(&mut self, _: &MainThread, _: u64) {}
+        fn fire(&mut self, _: &MainThread, _: &mut Services, event: u16, payload: &Value, _: Option<&ModId>) {
+            // (`settingsHost.rowsChanged`'s record: its `rows`, a JSON object by key)
+            if let Value::Record(fields) = payload
+                && let Some((_, Value::Json(rows))) = fields.iter().find(|(k, _)| k == "rows")
+            {
+                self.0.push((event, json!({ "rows": rows.to_value().expect("rows") })));
+            }
+        }
+        fn settle(&mut self, _: &MainThread, _: &mut Services) {}
+        fn frame_end(&mut self, _: &MainThread) {}
+        fn stop(&mut self, _: &MainThread, _: &ModId, _: &str) {}
+        fn reap(&mut self, _: &MainThread) -> Vec<(ModId, crate::script::Stop)> {
+            Vec::new()
+        }
+        fn fire_handle(&mut self, _: &MainThread, _: &mut Services, _: u16, _: crate::Handle, _: &Value) {}
+    }
+
+    /// #3277: a row read between two of the game's samples of the renderer (a quarter of a second apart) must not keep a
+    /// state that neither sample saw. The renderer locks Render resolution (DLAA) and lets it go again inside one
+    /// window; the menu reads the row in between. Both samples say "free", so the rows' state fact never moves and the
+    /// row is never pushed again: the menu must not be left showing the lock.
+    #[test]
+    fn a_lock_that_comes_and_goes_between_two_samples_does_not_stay_on_a_row_read_meanwhile() {
+        use crate::manifest::{Reader, Version, parse_toml};
+        use crate::settings::decl::{SettingDecl, decl_of};
+        use host_sys::settings_link::{LsCapabilities, fake_set};
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        host_sys::fake::reset();
+        CAPS_WINDOW_HERE.with(|w| w.set(true));
+        CAPS_KEPT_HERE.with(|k| *k.borrow_mut() = Default::default());
+        let main = MainThread::for_tests();
+        let gfx_path = format!("{}/../../mods/graphics/mod.toml", env!("CARGO_MANIFEST_DIR"));
+        let gfx_man = parse_toml(&std::fs::read(gfx_path).expect("graphics mod.toml"), Reader::System).expect("parse");
+        let gfx_decls: Vec<SettingDecl> = gfx_man.settings.iter().map(decl_of).collect();
+        let mut services = Services::for_tests(Arc::new(crate::disk::MemDisk::new()));
+        services.settings.borrow_mut().declare_native("system/graphics", Version::new(1, 0, 0), &gfx_decls);
+        services.settings.borrow_mut().fire(&main, &mut services.storage.borrow_mut(), &[]);
+        let menu = ModId::new("system/menu");
+        services.perms.get_mut().started(menu.as_str(), crate::perms::Grants::from_names(["settings.host"]));
+        services.running.get_mut().insert(menu.clone(), true);
+
+        let free = LsCapabilities { n_sizes: 2, ..LsCapabilities::default() };
+        let mut locked = free.clone();
+        locked.n_locked = 1;
+        locked.locked[0].key[..10].copy_from_slice(b"resolution");
+        locked.locked[0].why[..4].copy_from_slice(b"DLAA");
+        let mut told = Told::default();
+        let rows_changed = super::super::event_number("settingsHost.rowsChanged").expect("the event");
+
+        // (a frame: the game samples the renderer, Render resolution free)
+        fake_set(Some(free.clone()), Some(link::LsRendererStatus::default()));
+        services.settings_host_step(&main, &mut told);
+        // (inside the window the renderer locks it, and the menu reads the row)
+        fake_set(Some(locked.clone()), Some(link::LsRendererStatus::default()));
+        struct NoHost;
+        impl crate::call::CallHost for NoHost {
+            fn promise(&mut self) -> Promise {
+                unreachable!()
+            }
+            fn call_now(&mut self, _: crate::CallbackId) -> ApiResult<Value> {
+                unreachable!()
+            }
+            fn keep(&mut self, _: crate::CallbackId) {}
+            fn release(&mut self, _: crate::CallbackId) {}
+            fn charge(&mut self, _: usize) -> Option<crate::call::HeapCharge> {
+                None
+            }
+            fn fault(&mut self, _: &str, _: &str) {}
+        }
+        let mut h = NoHost;
+        let read = {
+            let mut cx = CallCx::on_main(&main, &menu, &mut h);
+            let keys = Json::from_value(&json!(["resolution"])).expect("keys");
+            SettingsHostApi::rows(&services, &mut cx, &keys).expect("rows").to_value().expect("value")
+        };
+        let mut shown = read[0]["locked"].clone();
+        // (the lock goes again, still inside the window; the next frames sample after it)
+        fake_set(Some(free), Some(link::LsRendererStatus::default()));
+        for _ in 0..3 {
+            host_sys::fake::advance(CAPS_EVERY_NS);
+            services.settings_host_step(&main, &mut told);
+        }
+        for (event, payload) in &told.0 {
+            if *event == rows_changed
+                && let Some(row) = payload["rows"].get("resolution")
+            {
+                shown = row["locked"].clone();
+            }
+        }
+        assert_eq!(shown, json!(""), "the menu's Render resolution: no lock, as the renderer has it");
+        // (a lock that stays is pushed once a sample sees it)
+        fake_set(Some(locked), Some(link::LsRendererStatus::default()));
+        told.0.clear();
+        host_sys::fake::advance(CAPS_EVERY_NS);
+        services.settings_host_step(&main, &mut told);
+        let pushed = told.0.iter().rev().find(|(e, p)| *e == rows_changed && p["rows"].get("resolution").is_some());
+        CAPS_WINDOW_HERE.with(|w| w.set(false));
+        fake_set(None, None);
+        assert_eq!(pushed.map(|(_, p)| p["rows"]["resolution"]["locked"].clone()), Some(json!("DLAA")), "locked");
     }
 }

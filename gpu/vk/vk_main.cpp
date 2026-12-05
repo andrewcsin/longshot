@@ -35,6 +35,7 @@
 #include "renderer_guard.h"
 #include "gpu_choice.h"
 #include "settings/options.h"
+#include "../../host/fullscreen_style.h"   // (the Fullscreen mode row's Exclusive: the fullscreen window told from a window)
 #include "vk_bug_report.h"
 #include "auto_settings.h"
 #include "vk_dlss.h"
@@ -131,7 +132,22 @@ std::vector<std::string> gpu_device_names;
 #ifdef _WIN32
 static bool fse_instance = false, fse_device = false;
 HWND app_window();
+/// Whether the game's window is fullscreen and in front now, from Windows itself (any thread: no shared state is read).
+/// Exclusive mode is asked only then: Windows refuses it to a window behind another
+static bool fse_window_front() {
+    const HWND w = app_window();
+    if (!w || GetForegroundWindow() != w || IsIconic(w)) return false;
+    return hos_fullscreen_shown(GetWindowLongA(w, GWL_STYLE), WS_CAPTION, GetPropA(w, HOS_FS_FRAMED_PROP) != nullptr);
+}
 #endif
+int fullscreen_mode_key() {
+#ifdef _WIN32
+    const int mode = settings_now().fullscreen_mode;
+    return mode == 2 ? 4 + (fse_window_front() ? 1 : 0) : mode;
+#else
+    return 0;   // (no such mode elsewhere: the row changes nothing, and never remakes the chain)
+#endif
+}
 std::vector<gpu_choice::Card> gpu_device_cards;
 const MkwVkHost* host;
 
@@ -1521,7 +1537,7 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     dev.swap_spare = n > caps.minImageCount ? n - caps.minImageCount : 0;
     dev.swap_slots = slots_made;
 #ifdef _WIN32
-    if (fse_device && fse_mode == 2 && opts.fullscreen) {
+    if (fse_device && fse_mode == 2 && fse_window_front()) {
         static const auto acquire_fse =
             (PFN_vkAcquireFullScreenExclusiveModeEXT)vkGetDeviceProcAddr(dev.device, "vkAcquireFullScreenExclusiveModeEXT");
         const VkResult r = acquire_fse ? acquire_fse(dev.device, sc) : VK_ERROR_EXTENSION_NOT_PRESENT;

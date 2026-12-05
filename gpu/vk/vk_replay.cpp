@@ -7157,10 +7157,10 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     // spare images takes one set's images, create_swapchain. The multiplier as it runs, framegen_now: DLSS FG's top with a
     // saved value past it)
     const int framegen = framegen_now();
-    // (and the Fullscreen mode row; with Exclusive, the window going in or out of fullscreen: taken or given back)
-    const int fse_key = settings_now().fullscreen_mode == 2 ? 4 + (opts.fullscreen ? 1 : 0) : settings_now().fullscreen_mode;
+    // (and the Fullscreen mode row; with Exclusive, the window coming fullscreen and in front, Alt+Tab back included: the
+    // chain made again takes exclusive mode, which is asked only then. Once each change, never again while nothing changes)
     const int vsync_now = vsync_row() * 16 + swapchain_framegen() * 2 + (swapchain_dlssg() ? 1 : 0) +
-                          (framegen > 4 ? framegen * 256 : 0) + fse_key * 65536;
+                          (framegen > 4 ? framegen * 256 : 0) + fullscreen_mode_key() * 65536;
     const bool vsync_changed = vsync_was >= 0 && vsync_was != vsync_now;
     if (vsync_was < 0) vsync_was = vsync_now;
     if (presenter_surface_lost.exchange(false, std::memory_order_acquire)) {   // (the presenter's present found the surface lost)

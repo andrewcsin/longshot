@@ -9,8 +9,11 @@
 //!
 //! The name goes in and comes out through the game's own function (`Location::player_lifeInvincible`, as the
 //! behaviour node OneShotLifeSetInvincible calls it with IsNoReaction), at Link's update on his own thread
-//! (`crate::debug::player_update`). It is put back after a map load (a new Link, a new list). Taking it out empties the
-//! list, as the game's own function does: a moment of the game's own invincibility running then ends early.
+//! (`crate::debug::player_update`). It is put back after a map load (a new Link, a new list). The game's function,
+//! asked to take one name out, empties the whole list (and tells his other components it is empty): it takes
+//! Longshot's out only when it is the last name. With the game's own names in the list too (a moment of its own
+//! invincibility, after a revival fairy, say), Longshot's alone is taken out by hand and the game's stay, in their
+//! order; the list stays filled, so his components have nothing new to be told.
 //!
 //! Each update reads one switch while the row is off and Longshot's name is not in the list; with it on, the list (a
 //! few hashes) is read too. The game's function is called only when the name must go in or come out.
@@ -28,24 +31,60 @@ use crate::mem;
 /// The life component Longshot's name was last put in, 0 none: whether one may need it taken out.
 static HELD: AtomicU64 = AtomicU64::new(0);
 
+/// A life component's no-reaction list, as the game reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct List {
+    /// Its storage.
+    names: u64,
+    /// How many the storage holds.
+    size: i32,
+    /// The first name's index in the storage.
+    start: i32,
+    /// The names, from the first.
+    held: Vec<u32>,
+}
+
+impl List {
+    /// The list at `life`: `None` when it is no list (unreadable, or a size or count the game never makes).
+    fn read(life: u64) -> Option<Self> {
+        let names = layout::NAMES.read(life)?;
+        let size = layout::NAMES_SIZE.read(life)?;
+        let start = layout::NAMES_START.read(life)?;
+        let count = layout::NAMES_COUNT.read(life)?;
+        if count == 0 {
+            return Some(List { names, size, start, held: Vec::new() });
+        }
+        if !(1..=layout::NAMES_MOST).contains(&size) || !(0..=size).contains(&count) || !(0..size).contains(&start) {
+            return None;
+        }
+        let held = (0..count).map(|i| mem::read::<u32>(names, Self::slot(start, size, i))).collect::<Option<_>>()?;
+        Some(List { names, size, start, held })
+    }
+
+    /// Where the `i`th name from the start is in the storage (bytes).
+    fn slot(start: i32, size: i32, i: i32) -> u64 {
+        u64::from(((start + i) % size).cast_unsigned()) * 4
+    }
+}
+
 /// Whether the list at `life` holds `name`, read as the game reads it (a ring from its start); `None` when it is no
 /// list (unreadable, or a size or count the game never makes).
 #[must_use]
 pub fn holds(life: u64, name: u32) -> Option<bool> {
-    let names = layout::NAMES.read(life)?;
-    let size = layout::NAMES_SIZE.read(life)?;
-    let start = layout::NAMES_START.read(life)?;
-    let count = layout::NAMES_COUNT.read(life)?;
-    if count == 0 {
-        return Some(false);
+    List::read(life).map(|l| l.held.contains(&name))
+}
+
+/// `name` taken out of the list at `life` by hand, the other names kept from the same start in their order and the
+/// count lowered: for a list that holds names besides it, which the game's own function would empty. Whether it was.
+fn take_out(life: u64, name: u32) -> bool {
+    let Some(l) = List::read(life) else { return false };
+    let kept: Vec<u32> = l.held.iter().copied().filter(|&n| n != name).collect();
+    if kept.len() == l.held.len() {
+        return false;
     }
-    if !(1..=layout::NAMES_MOST).contains(&size) || !(0..=size).contains(&count) || !(0..size).contains(&start) {
-        return None;
-    }
-    Some((0..count).any(|i| {
-        let at = (start + i) % size;
-        mem::read::<u32>(names, u64::from(at.cast_unsigned()) * 4) == Some(name)
-    }))
+    let Ok(count) = i32::try_from(kept.len()) else { return false };
+    (0..count).zip(&kept).all(|(i, &n)| mem::write::<u32>(l.names, List::slot(l.start, l.size, i), n))
+        && mem::write::<i32>(life, layout::NAMES_COUNT.offset(), count)
 }
 
 /// What Link's update does with Longshot's name in the list.
@@ -100,6 +139,13 @@ pub fn link_update(g: &mut GuestCtx<'_>, components: u64) {
             Ok(()) => HELD.store(life, Ordering::Relaxed),
             Err(e) => said(&format!("cheats: Invincible could not be turned on: {e}")),
         },
+        Step::Remove if List::read(life).is_some_and(|l| l.held.len() > 1) => {
+            if take_out(life, layout::NAME) {
+                HELD.store(0, Ordering::Relaxed);
+            } else {
+                said("cheats: Invincible could not be turned off: Link's list could not be written");
+            }
+        }
         Step::Remove => match set(g, life, false, layout::NAME) {
             Ok(()) => HELD.store(0, Ordering::Relaxed),
             Err(e) => said(&format!("cheats: Invincible could not be turned off: {e}")),

@@ -5,6 +5,7 @@
 import type { FakeGame, FakeStats, Tests, UiDraw } from "longshot/testing";
 import log from "longshot/log";
 import { now } from "longshot/time";
+import { measure } from "longshot/ui";
 import { baseText, lowText, msText, rateGrade, steadyRate, Steady } from "../src/counter.ts";
 import { graphTop } from "../src/graph.ts";
 
@@ -12,21 +13,67 @@ const huds = (game: FakeGame) => game.ui.tree().filter((r) => r.surface === "hud
 /** Every draw command of the counter's Canvases (its head, graph and body), in order. */
 const ops = (game: FakeGame): UiDraw[] =>
   game.ui.findAll({ kind: "Canvas" }).flatMap((c) => game.ui.canvas(c) as UiDraw[]);
-/** The texts the counter's Canvases draw (each once; the number a digit a cell, so its digits joined). */
+/** The texts the counter's Canvases draw, each once. A text with digits is drawn a piece at a time, each digit centred
+ *  in a cell as wide as the widest digit (as the old counter's: tabular): the pieces of one, on one line at one size,
+ *  each starting where the last ends (or a space after it), joined. */
 function texts(game: FakeGame): string[] {
+  const width = (t: string, size: number) => measure(t, { fontSize: size, fontWeight: "bold", font: "game" }).width;
+  const cells = new Map<number, number>();
+  const cell = (size: number) => {
+    let w = cells.get(size);
+    if (w === undefined)
+      cells.set(size, w = Math.max(...[..."0123456789"].map((k) => width(k, size))));
+    return w;
+  };
+  const span = (c: UiDraw): [number, number] => {
+    const t = String(c.text), size = Number(c.size), x = Number(c.x);
+    if (/^[0-9]$/.test(t) && c.align === "center")
+      return [x - cell(size) / 2, x + cell(size) / 2];
+    const w = width(t, size);
+    return c.align === "end" ? [x - w, x] : c.align === "center" ? [x - w / 2, x + w / 2] : [x, x + w];
+  };
   const seen = new Set<string>();
-  let digits = "";
-  for (const c of ops(game))
-    if (c.op === "text") {
-      const s = String(c.text);
-      if (/^[0-9]$/.test(s) && c.align === "center")
-        digits += s;
-      else
-        seen.add(s);
+  let line = "", last: UiDraw | null = null, end = 0;
+  for (const c of ops(game)) {
+    if (c.op !== "text")
+      continue;
+    const [a, b] = span(c), size = Number(c.size);
+    const gap = a - end, space = width(" ", size);
+    if (last && c.y === last.y && c.size === last.size && (Math.abs(gap) < 0.5 || Math.abs(gap - space) < 0.5))
+      line += (Math.abs(gap) < 0.5 ? "" : " ") + String(c.text);
+    else {
+      if (line)
+        seen.add(line);
+      line = String(c.text);
     }
-  if (digits)
-    seen.add(digits);
+    last = c;
+    end = b;
+  }
+  if (line)
+    seen.add(line);
   return [...seen];
+}
+
+/** The number's text size as drawn (virtual px), and the counter's place at the top right: `margin` from the top and
+ *  from the right edge of a screen `screenW` virtual px wide. */
+function assertSize(game: FakeGame, assert: Parameters<Tests[string]>[1], size: number, margin: number,
+  screenW: number, what: string): void {
+  const digit = ops(game).find((c) => c.op === "text" && /^[0-9]$/.test(String(c.text)) && c.align === "center");
+  assert.ok(digit !== undefined, what + ": the number drawn");
+  assert.ok(Math.abs(Number(digit!.size) - size) < 0.05, `${what}: the number at ${digit!.size}, not ${size.toFixed(2)}`);
+  // (in the game's menu font, the old counter's)
+  assert.ok(ops(game).filter((c) => c.op === "text").every((c) => c.font === "game"), what + ": every text in the game's font");
+  // (where it is on the screen: the head Canvas's right edge the margin from the screen's; the number's line its size
+  //  x 0.15 over the margin, where a Canvas text's 1.3 line puts the glyphs where the old counter's 1.0 line had them)
+  const head = game.ui.findAll({ kind: "Canvas" }).find((c) => (game.ui.canvas(c) as UiDraw[]).some((o) => o === digit
+    || (o.op === "text" && o.text === digit!.text && o.y === digit!.y)))!;
+  const box = game.ui.layout(head.id);
+  const line = box.y + Number(digit!.y);
+  assert.ok(Math.abs(line - (margin - 0.15 * size)) < 0.5, `${what}: the number's line at ${line}, not ${margin} - 0.15 em`);
+  assert.ok(Math.abs(screenW - (box.x + box.width) - margin) < 0.5,
+    `${what}: ${screenW - (box.x + box.width)} from the right edge, not ${margin}`);
+  // (its line wholly in its Canvas: nothing of it cut at the top)
+  assert.ok(Number(digit!.y) >= 0, `${what}: the number's line at ${digit!.y}, over its Canvas's top`);
 }
 
 const STATS: FakeStats = {
@@ -90,6 +137,88 @@ export default {
     await game.frames(60);
     const busy = game.scriptTime.frames.filter((ms) => ms > 0).length - before;
     assert.ok(busy <= 8, "ran in " + busy + " of 60 frames");
+  },
+
+  "the old counter's size at 1080p: Auto, and Small, Medium and Large in fixed pixels, its margin":
+    async (game, assert) => {
+      // (the renderer's counter before the mod API, d984fd704^ gpu/vk/vk_menu.cpp fps_scale and vk_ui.h unit: pixels a
+      //  point, Auto h / 720 x 0.78, 0.9 or 1.2 by the Menu size, Small, Medium and Large 1, 1.5 and 2 at most h / 720 x
+      //  1.3; the number 28 points, drawn at 28 (the game's menu font then, Atkinson now: the
+      //  closest the two come); the
+      //  margin 2.5% of the height, 5% at the Large menu size. The fake game's screen is 1920 x 1080: a virtual px a
+      //  pixel)
+      game.frameStats({ ...STATS, frameGeneration: false, detail: "fps" });
+      game.setSetting("fps_counter", 1);
+      const want = (px: number) => 28 * px;
+      for (const [size, px, what] of [[0, 1.35, "Auto"], [1, 1, "Small"], [2, 1.5, "Medium"],
+        [3, 1.95, "Large (at most 1.3 a 720th of the height)"]] as const) {
+        game.setSetting("fps_counter_size", size);
+        await game.frames(16);
+        assertSize(game, assert, want(px), 27, 1920, what);
+      }
+    },
+
+  "Auto follows the Menu size, as the old counter did; Small, Medium and Large do not": async (game, assert) => {
+    // (the Interface mod's Menu size, read through mod.toml's "reads": the unit 0.78, 0.9 or 1.2 a 720th of the height,
+    //  the margin 5% of it at Large)
+    const menu = game.systemMod("interface");
+    game.frameStats({ ...STATS, frameGeneration: false, detail: "fps" });
+    game.setSetting("fps_counter", 1);
+    const want = (px: number) => 28 * px;
+    for (const [size, menuSize, px, margin, what] of [[0, 2, 1.8, 54, "Auto, Large menu"],
+      [0, 0, 1.17, 27, "Auto, Small menu"], [2, 2, 1.5, 54, "Medium, Large menu"], [0, 1, 1.35, 27, "Auto, Medium menu"]
+    ] as const) {
+      menu.setSetting("menu_size", menuSize);
+      game.setSetting("fps_counter_size", size);
+      await game.frames(16);
+      assertSize(game, assert, want(px), margin, 1920, what);
+    }
+  },
+
+  "the old counter's size at 720p and 4K: Small, Medium and Large keep their pixels, Auto grows with the window":
+    async (game, assert) => {
+      game.frameStats({ ...STATS, frameGeneration: false, detail: "fps" });
+      game.setSetting("fps_counter", 1);
+      const want = (px: number, scale: number) => 28 * px / scale;
+      for (const [w, h, scale] of [[1280, 720, 2 / 3], [3840, 2160, 2]] as const) {
+        // (the fake game's window that size: a page hosted in it, then none)
+        game.ui.host("system/fps-counter", "settings", { width: w, height: h });
+        for (const [size, px] of [[0, h / 720 * 0.9], [1, Math.min(1, h / 720 * 1.3)], [2, Math.min(1.5, h / 720 * 1.3)],
+          [3, Math.min(2, h / 720 * 1.3)]] as const) {
+          game.setSetting("fps_counter_size", size);
+          await game.frames(16);
+          assertSize(game, assert, want(px, scale), Math.round(h * 0.025 / scale), w / scale, `${h}p, size ${size}`);
+        }
+      }
+    },
+
+  "while the Insert menu is open: at the top right under its banner, the number and frame time at most": async (game,
+    assert) => {
+    // (the old counter's, vk_menu.cpp draw_fps under_banner: corner 0, the level Frame time at most, its top the banner's
+    //  height and 10 points; at 1080p and the Medium menu size the banner is max(52, 27 / 1.35 + 36) units of 1.35 px:
+    //  76 px, and 10 points 13.5)
+    game.frameStats({ ...STATS, detail: "breakdown" });
+    game.setSetting("fps_counter", 4);
+    game.setSetting("fps_counter_position", 3);
+    await game.frames(16);
+    assert.equal(game.frameStatsAsked.detail, "breakdown");
+    game.menu.open(true);
+    await game.frames(16);
+    assert.equal(game.frameStatsAsked.detail, "frameTime", "the frame time at most");
+    const t = texts(game);
+    assert.ok(t.includes("13.9 ms") && !t.includes("Game"), JSON.stringify(t));
+    const digit = ops(game).find((c) => c.op === "text" && /^[0-9]$/.test(String(c.text)) && c.align === "center")!;
+    const head = game.ui.findAll({ kind: "Canvas" })
+      .find((c) => (game.ui.canvas(c) as UiDraw[]).some((o) => o.op === "text" && o.y === digit.y))!;
+    const box = game.ui.layout(head.id), size = 28 * 1.35;
+    assert.ok(Math.abs(1920 - (box.x + box.width) - 27) < 0.5, `at the right: ${1920 - (box.x + box.width)} from it`);
+    const line = box.y + Number(digit.y);
+    assert.ok(Math.abs(line - (76 + 13.5 - 0.15 * size)) < 1, `under the banner: the number's line at ${line}`);
+    game.menu.open(false);
+    await game.frames(16);
+    assert.equal(game.frameStatsAsked.detail, "breakdown", "shut: as it was");
+    const back = game.ui.layout(huds(game)[0].node.id);
+    assert.ok(back.x < 100 && back.y + back.height > 1000, `back at the bottom left: ${JSON.stringify(back)}`);
   },
 
   "frame generation: the game's own rate and who makes the frames": async (game, assert) => {

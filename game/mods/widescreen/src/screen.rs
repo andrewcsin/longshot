@@ -1,7 +1,8 @@
 //! The HUD screens' update (`host/hos_wide_ui.c`'s `hos_gameplay_hud_screen`, which the builder wraps around the
 //! game's 0x802f1380): the map screen tells the planner which map it draws and where the custom placement puts the
-//! minimap, and the HUD toggle hides the gameplay HUD by collapsing its draw. The minimap's draw is collapsed for a
-//! mod's `hideGameHud` too, with this mod on or off: the 2D layer that call hides does not draw the minimap.
+//! minimap, and the HUD toggle hides the gameplay HUD by collapsing its draw. The minimap's, the text boxes' and the
+//! ocarina screen's draws are collapsed for a mod's `hideGameHud` too, with this mod on or off: the 2D layer that call
+//! hides does not draw them. Their input still runs: the player advances the text and plays the ocarina.
 //!
 //! The host's wrap calls [`hud_update_begin`] before the game's update and [`hud_update_end`] after it, on the same
 //! thread. The update both draws and runs the HUD's animation and input: hidden, only its draw is collapsed, and the
@@ -11,7 +12,9 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::layout::{CANVAS_HALF, CANVAS_HALF_Y};
-use crate::wide::{collapse_projection, is_gameplay_hud_screen, is_map_screen, is_minimap, restore_projection};
+use crate::wide::{
+    collapse_projection, is_gameplay_hud_screen, is_map_screen, is_minimap, is_mod_hidden_screen, restore_projection,
+};
 
 use crate::hud::{DEFAULT_PLACEMENT, IDENTITY, hud_transform};
 use crate::panes::Scope;
@@ -91,16 +94,17 @@ pub fn hud_update_begin(screen: u64) -> HudUpdate {
         return u;
     }
     let by_a_mod = game_core::pause::hud_hidden();
+    let vtable = || game_core::mem::read::<u64>(screen, VTABLE).unwrap_or(0);
     if !RUNNING.load(Ordering::Acquire) {
-        if by_a_mod && is_map_screen(screen) && is_minimap(screen) {
+        if by_a_mod && ((is_map_screen(screen) && is_minimap(screen)) || is_mod_hidden_screen(vtable())) {
             u.collapsed = collapse_projection(screen).map(|saved| (screen, saved));
         }
         return u;
     }
     let hidden = HUD_HIDDEN.load(Ordering::Relaxed);
     if !is_map_screen(screen) {
-        let vtable = game_core::mem::read::<u64>(screen, VTABLE).unwrap_or(0);
-        if hidden && is_gameplay_hud_screen(vtable) {
+        let vtable = vtable();
+        if (hidden && is_gameplay_hud_screen(vtable)) || (by_a_mod && is_mod_hidden_screen(vtable)) {
             u.collapsed = collapse_projection(screen).map(|saved| (screen, saved));
         }
         return u;

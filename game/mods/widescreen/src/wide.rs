@@ -948,6 +948,12 @@ pub fn is_gameplay_hud_screen(vtable: u64) -> bool {
     layout::GAMEPLAY_HUD_VTABLES.contains(&vtable)
 }
 
+/// Whether a screen's vtable is one a mod's `hideGameHud` hides besides the minimap (the text boxes, the ocarina).
+#[must_use]
+pub fn is_mod_hidden_screen(vtable: u64) -> bool {
+    layout::MOD_HIDDEN_VTABLES.contains(&vtable)
+}
+
 /// Whether `screen` is UIMapMenuScreen, which runs both maps.
 #[must_use]
 pub fn is_map_screen(screen: u64) -> bool {

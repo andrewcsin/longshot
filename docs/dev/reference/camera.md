@@ -159,8 +159,14 @@ game's own `ClickPause` has it). `longshot/game`'s `paused` event reads the same
 
 `hideGameHud()` hides the game's 2D layer (`Layer2D`) through the event action `OneShotSetLayerVisible` (f_82959180),
 which takes the layer's lock and sets bit 0 of its flags; the layer's state before is put back after. It hides
-what the game draws on that layer, text boxes included; the pause menu and its Map page still show. The game has more
-2D layers, each with that name, and the action takes the first; the minimap is not drawn on it. While a hide is held
-(`game_core::pause::hud_hidden`), the HUD screens' update leaves the minimap undrawn as the HUD toggle does (the
-widescreen mod's `hud_update_begin`, which does this with the mod off too): its projection is collapsed for the update
-and put back after it, so nothing of it is kept. The pause menu's map, the same screen, is left alone.
+what the game draws on that layer; the pause menu and its Map page still show. The conversation log is drawn on it:
+opened during a hide it shows nothing, and its blurred backdrop, a picture the log takes once as it opens, stays black
+until it is opened again. The game has more 2D layers, each with that name, and the action takes the first; the
+minimap, the text boxes and the ocarina screen are not drawn on it.
+While a hide is held (`game_core::pause::hud_hidden`), the screens' update leaves them undrawn as the HUD toggle does
+the HUD (the widescreen mod's `hud_update_begin`, which does this with the mod off too): the screen's projection is
+collapsed for the update and put back after it, so nothing of it is kept, and the update's input still runs. The
+screens are told by vtable (`MOD_HIDDEN_VTABLES` in the widescreen mod's `layout.rs`): the text box
+(MessageDialogScreen) and its speaker's name (UIDemoNicknameScreen), the message screens (UIMessageInGameScreen,
+UIMessageDemoScreen, UIBalloonMessageScreen, UITalkScreen) and UIOcarinaScreen. The pause menu's map (the minimap's
+screen), the conversation log (UIMessageLogScreen01) and UISystemWindowScreen are left alone.

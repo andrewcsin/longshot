@@ -11,8 +11,8 @@
 //!   (actors stopped, the camera running).
 //! - **The HUD** is the game's 2D UI layer (`Layer2D`, one of the layers `Main`, `UI_3D`, `Layer3D` and `Layer2D` its
 //!   event action `OneShotSetLayerVisible` shows and hides): hidden through that action, and put back after as it was.
-//!   The minimap is not drawn on that layer: the HUD screens' update leaves it undrawn while [`hud_hidden`] (the
-//!   widescreen mod's `hud_update_begin`).
+//!   The minimap, the text boxes and the ocarina screen are not drawn on that layer: the screens' update leaves them
+//!   undrawn while [`hud_hidden`] (the widescreen mod's `hud_update_begin`).
 //!
 //! Both are asked for and given back on the game's main thread at the acquire phase (a call into the game needs a
 //! guest thread). With no mod holding either, nothing here runs.

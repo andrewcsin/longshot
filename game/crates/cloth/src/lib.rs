@@ -80,15 +80,7 @@ use host_sys::ctx::Ctx;
 use crate::regs::Regs;
 
 /// How the cloth runs (`HOS_NATIVE_CLOTH`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    /// Everything lifted.
-    Off,
-    /// The kernels where they give the game's bits, the rest lifted (the default).
-    On,
-    /// Both, compared; the lifted result kept.
-    Check,
-}
+pub use native_hook::Mode;
 
 /// `HOS_NATIVE_CLOTH` as read (bit 7: its start line not yet logged; 0xff: not read).
 static MODE: AtomicU8 = AtomicU8::new(0xff);
@@ -98,22 +90,10 @@ const UNLOGGED: u8 = 0x80;
 static ENDS_MISSING: Mutex<(Option<&'static str>, usize)> = Mutex::new((None, 0));
 
 /// A switch by the switches' one rule (`env_on`): unset, "", "0", "false", "off" or "no" (any case) is off.
-pub(crate) fn switch_on(name: &str) -> bool {
-    host_sys::paths::switch(name).is_some_and(|v| value_on(&v))
-}
-
-fn value_on(v: &str) -> bool {
-    let t = v.trim_matches([' ', '\t']);
-    !(t.is_empty() || ["0", "false", "off", "no"].iter().any(|w| t.eq_ignore_ascii_case(w)))
-}
+pub(crate) use native_hook::switch_on;
 
 fn read_mode() -> Mode {
-    match host_sys::paths::switch("HOS_NATIVE_CLOTH") {
-        None => Mode::On,
-        Some(v) if !value_on(&v) => Mode::Off,
-        Some(v) if v.trim_start().starts_with(['c', 'C']) => Mode::Check,
-        Some(_) => Mode::On,
-    }
+    native_hook::read_mode("HOS_NATIVE_CLOTH")
 }
 
 fn mode_bits() -> u8 {
@@ -241,13 +221,11 @@ pub fn end() {
 /// cumulative flag, so the host raises none either: each kernel is told that every one of them is set already
 /// ([`FPSR_IN`], so it has none to follow), and what it reports is not put into FPSR.
 pub(crate) fn gate_open(r: &Regs) -> bool {
-    r.fpcr & FPCR_MASK == 0
+    r.fpcr_plain()
 }
 
-const FPCR_MASK: u64 = 0x06C8_FF07 | 1 << 32;
-
 /// The float status a kernel is told is set already: IOC, DZC, OFC, UFC, IXC, IDC.
-pub(crate) const FPSR_IN: u32 = 0x9f;
+pub(crate) const FPSR_IN: u32 = native_hook::regs::FPSR_FLAGS;
 
 /// What a hook's answer was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,7 +250,7 @@ pub(crate) fn decline(what: &'static str) -> Answer {
 
 /// The context of the running hook.
 fn ctx(cx: &mut SiteCx<'_, '_>) -> *mut Ctx {
-    cx.guest().as_raw()
+    native_hook::regs::ctx(cx)
 }
 
 /// The registers of the running hook's context.

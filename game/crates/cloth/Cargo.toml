@@ -12,6 +12,7 @@ build = "build.rs"
 guest.workspace = true
 host-sys.workspace = true
 game-sites.workspace = true
+native-hook.workspace = true
 
 [build-dependencies]
 # (the kernels' C++, kernels/*.cpp, with the compiler cargo is given for the target)
@@ -19,12 +20,13 @@ cc.workspace = true
 
 [features]
 # Game-free tests of the crates above: the stand-in host.
-fake = ["guest/fake", "host-sys/fake", "game-sites/fake"]
+fake = ["guest/fake", "host-sys/fake", "game-sites/fake", "native-hook/fake"]
 
 [dev-dependencies]
 host-sys = { workspace = true, features = ["fake"] }
 guest = { workspace = true, features = ["fake"] }
 game-sites = { workspace = true, features = ["fake"] }
+native-hook = { workspace = true, features = ["fake"] }
 
 [lints]
 workspace = true

@@ -21,69 +21,20 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
+pub(crate) use native_hook::declines::Class;
+use native_hook::declines::{Noted, Table, Why};
+
 use crate::regs::Regs;
 use crate::stats::{PASSES, Pass};
 
-/// How a reason was found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Class {
-    /// The whole call (gate, memory, overlap, count; `what` says which).
-    Call,
-    /// A kernel's own reason for stopping (`what` says which).
-    Kernel,
-    /// The kernel stopped, and no reason was noted (a fault).
-    Unexplained,
-    /// The pass's reasons past what its table holds.
-    Other,
-}
-
-impl Class {
-    fn name(self) -> &'static str {
-        match self {
-            Class::Call => "call",
-            Class::Kernel => "(kernel)",
-            Class::Unexplained => "unexplained",
-            Class::Other => "order",
-        }
-    }
-}
-
-/// A reason: what, and how it was found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Why {
-    pub what: &'static str,
-    pub cls: Class,
-}
-
-impl Why {
-    /// As the log and a capture write it: `<what> <how>`.
-    fn text(self) -> String {
-        format!("{} {}", self.what, self.cls.name())
-    }
-}
-
-/// A pass's reasons kept at most; the last one takes the rest.
-const KEYS: usize = 96;
-
-#[derive(Debug, Clone)]
-struct Key {
-    why: Why,
-    calls: i64,
-    records: i64,
-    captured: i64,
-}
-
+/// A pass's counts and reasons ([`Table`]), and its capture.
 #[derive(Default)]
-struct Table {
-    calls: i64,
-    declined: i64,
-    records: i64,
-    lifted: i64,
+struct Tab {
+    t: Table,
     captured: i64,
     cap_skipped: i64,
     cap_failed: bool,
     cap: Option<File>,
-    keys: Vec<Key>,
 }
 
 struct State {
@@ -91,7 +42,7 @@ struct State {
     dir: Option<PathBuf>,
     /// `HOS_CLOTH_CAPTURE_N`.
     max: i64,
-    tabs: Mutex<Vec<Table>>,
+    tabs: Mutex<Vec<Tab>>,
 }
 
 static STATE: OnceLock<Option<State>> = OnceLock::new();
@@ -119,7 +70,7 @@ fn state() -> Option<&'static State> {
                     String::new()
                 }
             ));
-            Some(State { dir, max, tabs: Mutex::new((0..PASSES).map(|_| Table::default()).collect()) })
+            Some(State { dir, max, tabs: Mutex::new((0..PASSES).map(|_| Tab::default()).collect()) })
         })
         .as_ref()
 }
@@ -127,13 +78,6 @@ fn state() -> Option<&'static State> {
 /// Whether the declines are counted (the switches read at the first ask).
 pub(crate) fn on() -> bool {
     state().is_some()
-}
-
-/// The reason the current call's answer noted: `None`, or the reason and whether the answer counted it already.
-#[derive(Clone, Copy)]
-struct Noted {
-    why: Why,
-    counted: bool,
 }
 
 thread_local! {
@@ -152,56 +96,25 @@ pub(crate) fn forget() {
     NOTED.set(None);
 }
 
-impl Table {
-    /// The row for a reason; the last row takes what does not fit.
-    fn key(&mut self, w: Why) -> usize {
-        if let Some(i) = self.keys.iter().position(|e| e.why == w) {
-            return i;
-        }
-        if self.keys.len() == KEYS {
-            return KEYS - 1;
-        }
-        let why = if self.keys.len() == KEYS - 1 { Why { what: "(other reasons)", cls: Class::Other } } else { w };
-        self.keys.push(Key { why, calls: 0, records: 0, captured: 0 });
-        self.keys.len() - 1
-    }
-}
-
 /// After an answer: the call's records, those done natively, and whether the call was declined (whole or in part); a
 /// declined call the answer did not count is put down to the reason it noted (or to none: a fault).
 pub(crate) fn call(k: Pass, records: u64, native: u64, declined: bool) {
     let Some(st) = state() else { return };
     let noted = NOTED.take();
     let mut tabs = st.tabs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let t = &mut tabs[k as usize];
-    t.calls += 1;
-    t.records += records as i64;
-    t.lifted += (records - native) as i64;
-    if declined {
-        t.declined += 1;
-        if !noted.is_some_and(|n| n.counted) {
-            let why = noted.map_or(Why { what: "(no reason noted)", cls: Class::Unexplained }, |n| n.why);
-            let i = t.key(why);
-            t.keys[i].calls += 1;
-            t.keys[i].records += (records - native) as i64;
-        }
-    }
+    tabs[k as usize].t.call(records, native, declined, noted);
 }
 
 /// An answer whose kernel stopped at record `done` of `n`, for the reason `why` (`None`: none the hook knows): counted;
 /// the row to capture the call for, or `None`.
 pub(crate) fn record(k: Pass, why: Option<&'static str>, n: u64, done: u64) -> Option<usize> {
     let st = state()?;
-    let w = why.map_or(Why { what: "(the kernel stopped, its why found nothing)", cls: Class::Unexplained }, |what| {
-        Why { what, cls: Class::Kernel }
-    });
+    let w = Why::stopped(why);
     NOTED.set(Some(Noted { why: w, counted: true }));
     let mut tabs = st.tabs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let t = &mut tabs[k as usize];
-    let i = t.key(w);
-    t.keys[i].calls += 1;
-    t.keys[i].records += (n - done) as i64;
-    (st.dir.is_some() && t.captured < st.max && t.keys[i].captured < (st.max + 3) / 4).then_some(i)
+    let i = t.t.stop(w, n, done);
+    (st.dir.is_some() && t.captured < st.max && t.t.keys[i].captured < (st.max + 3) / 4).then_some(i)
 }
 
 /// A region of a capture: its guest address, its bytes (host), its role.
@@ -246,7 +159,7 @@ pub(crate) fn capture(k: Pass, key: usize, r: &Regs, n: u64, done: u64, meta: [u
         t.cap_skipped += 1;
         return;
     }
-    if t.captured >= st.max || t.keys[key].captured >= (st.max + 3) / 4 || t.cap_failed {
+    if t.captured >= st.max || t.t.keys[key].captured >= (st.max + 3) / 4 || t.cap_failed {
         return;
     }
     if t.cap.is_none() {
@@ -304,54 +217,14 @@ pub(crate) fn capture(k: Pass, key: usize, r: &Regs, n: u64, done: u64, meta: [u
         let _ = f.write_all(&b);
         let _ = f.flush();
         t.captured += 1;
-        t.keys[key].captured += 1;
+        t.t.keys[key].captured += 1;
     }
-}
-
-/// The lines of a pass: one or two, its reasons by records.
-fn log_pass(k: Pass, t: &Table) {
-    let mut order: Vec<&Key> = t.keys.iter().collect();
-    order.sort_by(|a, b| b.records.cmp(&a.records).then(b.calls.cmp(&a.calls)));
-    let all = if t.records > 0 { t.records as f64 } else { 1.0 };
-    let mut line = format!(
-        "cloth declines {}: calls {} (declined {}), records {}, lifted {} ({:.1} %)",
-        k.name(),
-        t.calls,
-        t.declined,
-        t.records,
-        t.lifted,
-        100.0 * t.lifted as f64 / all
-    );
-    let (mut lines, mut shown) = (1, 0);
-    for e in &order {
-        let item = format!(
-            "; {}: calls {}, records {} ({:.1} %)",
-            e.why.text(),
-            e.calls,
-            e.records,
-            100.0 * e.records as f64 / all
-        );
-        if line.len() + item.len() >= 1000 - 40 {
-            if lines == 2 {
-                break;
-            }
-            host_sys::log::info(&line);
-            lines += 1;
-            line = format!("cloth declines {} (more)", k.name());
-        }
-        line += &item;
-        shown += 1;
-    }
-    if shown < order.len() {
-        line += &format!("; +{} more reasons", order.len() - shown);
-    }
-    host_sys::log::info(&line);
 }
 
 fn log(st: &State) {
     let tabs = st.tabs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     for k in Pass::ALL {
-        log_pass(k, &tabs[k as usize]);
+        tabs[k as usize].t.log(&format!("cloth declines {}", k.name()));
     }
     if let Some(dir) = &st.dir {
         let parts: Vec<String> = Pass::ALL
@@ -388,7 +261,7 @@ pub(crate) fn end() {
 pub(crate) fn find(k: Pass, what: &str, cls: Class) -> Option<(i64, i64)> {
     let st = state()?;
     let tabs = st.tabs.lock().unwrap();
-    tabs[k as usize].keys.iter().find(|e| e.why.what == what && e.why.cls == cls).map(|e| (e.calls, e.records))
+    tabs[k as usize].t.find(what, cls)
 }
 
 /// The tables back at zero (a test's).
@@ -396,7 +269,7 @@ pub(crate) fn find(k: Pass, what: &str, cls: Class) -> Option<(i64, i64)> {
 pub(crate) fn reset() {
     if let Some(st) = state() {
         let mut tabs = st.tabs.lock().unwrap();
-        *tabs = (0..PASSES).map(|_| Table::default()).collect();
+        *tabs = (0..PASSES).map(|_| Tab::default()).collect();
     }
     NOTED.set(None);
 }

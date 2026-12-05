@@ -414,7 +414,7 @@ An Enum flag's value by its name in the game's list: a challenge's step (`Step_S
 flags.enumValues(name: string) -> list<string>
 ```
 
-An Enum flag's values' names, in the game's order: a challenge's steps from first to last, so a mod can tell whether a step is reached (`indexOf`) as the game's own "at or after" checks do. Empty in the game's first frames, while the list is read.
+An Enum flag's values' names, in the game's order: a challenge's steps from first to last, so a mod can tell whether a step is reached or passed (`indexOf`), as the game's own "after" checks (strictly after) do. Empty in the game's first frames, while the list is read.
 
 | | |
 |---|---|

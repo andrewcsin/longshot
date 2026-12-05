@@ -507,7 +507,7 @@ of flag that `get` does not answer well:
   list.
 - **Enum flags** hold one of a list of names, such as a challenge's step (`Step_SageOfForest`: `NotReady`, `Ready`,
   `Step01`, ..., `Complete`). `get` gives the value's hash; `flags.enumValue(name)` gives its name, and
-  `flags.enumValues(name)` all the names in the game's order, so "at or after a step" is an index compare.
+  `flags.enumValues(name)` all the names in the game's order, so "after a step" (the game's checks: strictly after) is an index compare.
 
 ```js
 import { flags } from "longshot/game";

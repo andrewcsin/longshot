@@ -11,7 +11,7 @@
 //! |---|---|---|
 //! | 0 | a Bool flag | its value |
 //! | 10 | a BoolExp | its rule's answer |
-//! | 1, 11, 12 | an Enum flag; then opcode 2 with a value's hash | the flag `==`, before, at or after that value (the enum's order) |
+//! | 1, 11, 12 | an Enum flag; then opcode 2 with a value's hash | the flag `==`, before or after that value (the enum's order: `<`, `>`) |
 //! | 15, 18, 19 | an Int flag; then opcode 16 with a number | the flag `==`, `<`, `!=` that number |
 //! | 3, 4 | (two answers) | and, or |
 //! | 5 | (one answer) | not |
@@ -107,7 +107,8 @@ impl Table {
                     match op.code {
                         1 => now == with.operand,
                         11 => at(now)? < at(with.operand)?,
-                        _ => at(now)? >= at(with.operand)?,
+                        // (after is strictly after: at Ready, `MiniGame_HitTarget_IsAfter_Ready_Exp` is no in game)
+                        _ => at(now)? > at(with.operand)?,
                     }
                 }
                 15 | 18 | 19 => {
@@ -158,8 +159,8 @@ mod tests {
             ["NotReady", "Ready", "Step01", "Complete"].iter().zip(100..).map(|(n, h)| (h, (*n).to_owned())).collect(),
         );
         t.add_exp(1, vec![op(1, 7), op(2, 103)]); // Step == Complete
-        t.add_exp(2, vec![op(12, 7), op(2, 102)]); // Step at or after Step01
-        t.add_exp(3, vec![op(11, 7), op(2, 101), op(5, 0), op(12, 7), op(2, 103), op(5, 0), op(3, 0)]); // Ready..Step01
+        t.add_exp(2, vec![op(12, 7), op(2, 101)]); // Step after Ready
+        t.add_exp(3, vec![op(11, 7), op(2, 101), op(5, 0), op(12, 7), op(2, 102), op(5, 0), op(3, 0)]); // Ready..Step01
         t.add_exp(4, vec![op(0, 50), op(10, 1), op(5, 0), op(3, 0)]); // a Bool and not exp 1
         t.add_exp(5, vec![op(15, 60), op(16, 15), op(18, 61), op(16, 1), op(5, 0), op(4, 0)]); // i == 15 or !(j < 1)
         t.add_exp(6, vec![op(19, 60), op(16, (-1i32) as u32)]); // i != -1
@@ -175,9 +176,11 @@ mod tests {
         let at = |v: i64| [(FlagKind::Enum, 7, v)];
         assert_eq!(t.evaluate(1, &mut reader(&at(103))), Some(true));
         assert_eq!(t.evaluate(1, &mut reader(&at(102))), Some(false));
+        // (after is strictly after: at Ready itself, no)
         assert_eq!(t.evaluate(2, &mut reader(&at(102))), Some(true));
         assert_eq!(t.evaluate(2, &mut reader(&at(103))), Some(true));
         assert_eq!(t.evaluate(2, &mut reader(&at(101))), Some(false));
+        assert_eq!(t.evaluate(2, &mut reader(&at(100))), Some(false));
         let range: Vec<_> = (100..104).map(|v| t.evaluate(3, &mut reader(&at(v))).unwrap()).collect();
         assert_eq!(range, [false, true, true, false]);
         // (a value that is not the enum's: no answer)

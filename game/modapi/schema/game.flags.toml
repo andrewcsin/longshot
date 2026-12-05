@@ -62,7 +62,7 @@ name = "enumValues"
 since = "0.1"
 permission = "state.read"
 contexts = ["mod"]
-doc = """An Enum flag's values' names, in the game's order: a challenge's steps from first to last, so a mod can tell whether a step is reached (`indexOf`) as the game's own "at or after" checks do. Empty in the game's first frames, while the list is read."""
+doc = """An Enum flag's values' names, in the game's order: a challenge's steps from first to last, so a mod can tell whether a step is reached or passed (`indexOf`), as the game's own "after" checks (strictly after) do. Empty in the game's first frames, while the list is read."""
 params = [{ name = "name", type = "string", doc = "The Enum flag's name (`\"Step_SageOfForest\"`)." }]
 returns = { type = "list<string>", doc = "Its values' names, in order." }
 throws = ["UnknownNameError"]

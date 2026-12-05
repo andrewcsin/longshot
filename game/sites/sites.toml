@@ -747,10 +747,10 @@ can_return = true
 shape = "data"
 thread = "worker"
 args = ["x0:ptr:position", "x5:ptr:candidates", "x6:ptr:scores"]
-# e0f3ccfa: hkaiCollisionAvoidance's per-capsule scoring, f_820e2520 (one caller, f_820e2350): its frame (0x90 bytes,
-# which the kernel's reads may not meet) and its first read of the candidate block (x5).
+# e0f3ccfa: hkaiCollisionAvoidance's per-capsule scoring, f_820e2520 (one caller, f_820e2350): its frame's size (the
+# kernel's reads may not meet the frame) and its first read of the candidate block; the frame's set-up between masked.
 signature_offset = 4
-signature = "d10243ff a9087bfd 910203fd a94428a9"   # (sub sp, sp, #0x90; stp x29, x30, [sp, #0x80]; add x29, sp, #0x80; ldp x9, x10, [x5, #0x40])
+signature = "d10243ff ???????? ???????? a94428a9"   # (the frame, then the candidate block's first read)
 builds.e0f3ccfa = { fn = "f_820e2520" }
 
 [[site]]
@@ -761,9 +761,12 @@ can_return = true
 shape = "data"
 thread = "worker"
 args = ["x0:ptr:character", "x1:ptr:neighbour", "x3:ptr:candidates"]
-# e0f3ccfa: hkaiCollisionAvoidance's per-neighbour scoring, f_820e1d60 (one caller, f_820def60): its test of the
-# neighbour's weight (x1 + 0xd8) and the early return.
-signature = "bd40d820 1e202008 54000001/ff00001f 2a1f03e0 d65f03c0"   # (ldr s0, [x1, #0xd8]; fcmp s0, #0.0; b.ne *; mov w0, wzr; ret)
+# e0f3ccfa: hkaiCollisionAvoidance's per-neighbour scoring, f_820e1d60 (one caller, f_820def60): its first read, the
+# neighbour's weight, and its test; the guard: the routine's own 16 bytes of frame (the kernel's reads may not meet them).
+signature = "bd40d820 1e202008"   # (the neighbour's weight read and tested)
+guards = [
+    { offset = 0x1e0, signature = "6dbf23e9" },   # (the frame below the stack pointer)
+]
 builds.e0f3ccfa = { fn = "f_820e1d60" }
 
 [[site]]
@@ -774,16 +777,16 @@ at = "jump"
 shape = "data"
 thread = "worker"
 args = ["x24:ptr:times", "x25:ptr:penalties", "x29:ptr:frame"]
-# e0f3ccfa: hkaiCollisionAvoidance's chooseBestCandidate, f_820e3140: the branch from the loop's set-up to its head,
-# which reads the frame (x29), the group count (x26), the two tables (x24, x25) and the monitor's cell (x27). The guards:
-# the way out's first reads of the two registers the callback hands back, v21 and v28.
+# e0f3ccfa: hkaiCollisionAvoidance's chooseBestCandidate, f_820e3140: the branch from the loop's set-up to its head.
+# The signature is the head's reads of the inputs the callback binds (the frame words, the two tables, the monitor's
+# cell; the group count masked); the guards, the way out's reads of the two values the callback hands back.
 signature_offset = 0x294
-signature = "f85503a8 8b1a0d08 3dc00300 fc5c83ae fc5483a3 fc5a03ad 3dc0032c f9400360"   # (ldur x8, [x29, #-0xb0]; add x8, x8, x26, lsl #3; ldr q0, [x24]; ldur d14, [x29, #-0x38]; ldur d3, [x29, #-0xb8]; ldur d13, [x29, #-0x60]; ldr q12, [x25]; ldr x0, [x27])
+signature = "f85503a8 ???????? 3dc00300 fc5c83ae fc5483a3 fc5a03ad 3dc0032c f9400360"   # (the loop head's reads of its inputs)
 guards = [
-    { offset = 0x494, signature = "6e30caa0" },   # (the way out: fmaxnmv s0, v21.4s)
-    { offset = 0x4e0, signature = "1e260389" },   # (the lane pick: fmov w9, s28)
+    { offset = 0x494, signature = "6e30caa0" },   # (the way out: the best scores read)
+    { offset = 0x4e0, signature = "1e260389" },   # (the lane pick: a best index read)
 ]
-builds.e0f3ccfa = { fn = "f_820e3140", offset = 0x1e8, to = 0x494 }   # (b to the loop's head) # (the loop's way out: fmaxnmv s0, v21.4s)
+builds.e0f3ccfa = { fn = "f_820e3140", offset = 0x1e8, to = 0x494 }   # (the branch to the loop's head) # (the loop's way out)
 
 [[site]]
 name = "crowd.chooseEnd"

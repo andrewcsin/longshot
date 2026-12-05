@@ -73,7 +73,11 @@ impl Host {
         }
         for (n, hook) in &self.entry_hooks {
             let at = if hook.pass_entry { " at" } else { "" };
-            s.push_str(&format!("hook {n} {}{at}\n", hook.least));
+            s.push_str(&format!("hook {n} {}{at}", hook.least));
+            if let Some(flag) = &hook.enable {
+                s.push_str(&format!(" if {flag}"));
+            }
+            s.push('\n');
         }
         s
     }

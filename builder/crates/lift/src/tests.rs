@@ -508,7 +508,7 @@ fn an_entry_hook_asks_the_host_first_from_its_size_on() {
     let img = image(&[ADD_X0_1, RET]);
     let p = plan(&[(BASE, 2)]);
     let mut e = Edits::new();
-    let hook = edits::entry_hooks::EntryHook { symbol: "memset".into(), least: 8, pass_entry: false };
+    let hook = edits::entry_hooks::EntryHook { symbol: "memset".into(), least: 8, pass_entry: false, enable: None };
     e.entry(BASE).or_default().entry = edits::entry_hooks::code(&hook, BASE);
     let f = lifted(&img, &p, &e, BASE).body;
     let text = f.to_string();
@@ -522,7 +522,7 @@ fn a_symbol_hook_can_receive_its_resolved_entry() {
     let img = image(&[ADD_X0_1, RET]);
     let p = plan(&[(BASE, 2)]);
     let mut edits = Edits::new();
-    let hook = edits::entry_hooks::parse("ENTRY_HOOK_SYM_AT(test_math)").pop().unwrap();
+    let hook = edits::entry_hooks::parse("ENTRY_HOOK_SYM_AT(test_math, sdk_math_on)").pop().unwrap();
     edits.entry(BASE).or_default().entry = edits::entry_hooks::code(&hook, BASE);
     let f = lifted(&img, &p, &edits, BASE).body;
     let has_entry = f.blocks().flat_map(|(_, b)| &b.insts).any(|v| {
@@ -531,6 +531,11 @@ fn a_symbol_hook_can_receive_its_resolved_entry() {
         matches!(f.inst(*addr).op, mir::Op::Const { ty: mir::Type::I64, value } if value == u128::from(BASE))
     });
     assert!(has_entry, "{f}");
+    let entry = f.block(f.start);
+    assert!(entry.insts.iter().any(
+        |v| matches!(&f.inst(*v).op, mir::Op::HostLoad { global, .. } if global == &mir::Global::new("sdk_math_on"))
+    ));
+    assert!(!entry.insts.iter().any(|v| matches!(f.inst(*v).op, mir::Op::HostCall { .. })));
 }
 
 /// The C harness of [`the_hooks_behave_as_the_old_c_did`]: the host's side of each site (flag, slot, a callback
@@ -770,6 +775,8 @@ static int cb_call(Ctx *c) { calls++; seen_callee = hos_site_callee; seen_lr = c
 static int cb_pre(Ctx *c) { (void)c; strcat(order, "p"); return 0; }
 static int cb_take(Ctx *c) { (void)c; strcat(order, "t"); return answer; }
 static int cb_flags(Ctx *c) { calls++; c->nzcv[1] = 1; return 0; }   /* (Z set: the b.eq after it is taken) */
+volatile uint8_t sdk_math_on;
+int entry_sym_test_math(Ctx *c, uint64_t entry) { hook_calls++; c->x[0] = entry; return 1; }
 int entry_sym_memset(Ctx *c) { (void)c; hook_calls++; return 1; }
 #define SITE(id, fn) volatile uint8_t hos_site_on_##id; int (*volatile hos_site_fn_##id)(Ctx *) = fn;
 SITE(t_call, cb_call) SITE(t_pre, cb_pre) SITE(t_take, cb_take) SITE(t_flags, cb_flags)
@@ -804,6 +811,10 @@ int main(void) {
     /* memset's entry hook from 8 bytes: 7 runs the function, exactly 8 asks the host (which answers: done) */
     { Ctx c = run(f_80000018, 5, 7, 1, 0); CHECK("entry hook under its size", hook_calls == 0 && c.x[0] == 6); }
     { Ctx c = run(f_80000018, 5, 8, 1, 0); CHECK("entry hook at its size", hook_calls == 1 && c.x[0] == 5); }
+    { sdk_math_on = 0; Ctx c = run(f_80000020, 5, 0, 0, 0);
+      CHECK("SDK hook off stays lifted", hook_calls == 0 && c.x[0] == 15); }
+    { sdk_math_on = 1; Ctx c = run(f_80000020, 5, 0, 0, 0);
+      CHECK("SDK hook on sees entry", hook_calls == 1 && c.x[0] == 0x80000020); }
     /* a before site and a branch site at one cbz: the before's first, then the branch's */
     { Ctx c = run(f_80000028, 5, 0, 1, 1); CHECK("before then branch, taken", !strcmp(order, "pt") && c.x[0] == 5); }
     { Ctx c = run(f_80000028, 5, 0, 1, 0); CHECK("before then branch, not", !strcmp(order, "pt") && c.x[0] == 6); }
@@ -862,8 +873,10 @@ fn more_sites_behave_as_their_contracts_say() {
         ],
         &[],
     );
-    let hook = edits::entry_hooks::EntryHook { symbol: "memset".into(), least: 8, pass_entry: false };
+    let hook = edits::entry_hooks::EntryHook { symbol: "memset".into(), least: 8, pass_entry: false, enable: None };
     e.entry(BASE + 0x18).or_default().entry = edits::entry_hooks::code(&hook, BASE + 0x18);
+    let math = edits::entry_hooks::parse("ENTRY_HOOK_SYM_AT(test_math, sdk_math_on)").pop().unwrap();
+    e.entry(BASE + 0x20).or_default().entry = edits::entry_hooks::code(&math, BASE + 0x20);
     let opts = llvm::Options { polls: false, mark_bitmap: false, dirty_pages: 4096, ..llvm::Options::default() };
     let mut m = llvm::Module::new(opts);
     for &(o, _) in &fs {

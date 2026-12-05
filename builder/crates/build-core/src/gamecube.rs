@@ -271,7 +271,7 @@ mod os {
         }
         told.busy = false;
         let file = file?;
-        let (mut ep_in, mut ep_out) = (0u8, 0u8);
+        let (mut ep_in, mut ep_out, mut in_packet) = (0u8, 0u8, 0u16);
         // SAFETY: a zeroed descriptor is the call's output.
         let mut ifd: USB_INTERFACE_DESCRIPTOR = unsafe { std::mem::zeroed() };
         // SAFETY: the interface is open.
@@ -284,7 +284,7 @@ mod os {
                     continue;
                 }
                 if pi.PipeId & 0x80 != 0 {
-                    ep_in = pi.PipeId;
+                    (ep_in, in_packet) = (pi.PipeId, pi.MaximumPacketSize);
                 } else {
                     ep_out = pi.PipeId;
                 }
@@ -313,7 +313,9 @@ mod os {
             tracing::warn!("gamecube: the adapter did not take its start command (error {})", unsafe { GetLastError() });
             return None;
         }
-        tracing::info!("gamecube: GameCube controller adapter over WinUSB: started");
+        tracing::info!(
+            "gamecube: GameCube controller adapter over WinUSB: started (its reports in packets of {in_packet} bytes)"
+        );
         Some(dev)
     }
 
@@ -376,8 +378,13 @@ mod os {
     /// rumble written when the game changes it. Why it ended.
     fn serve(sdl: &'static crate::pads::Sdl, usb: &Usb) -> String {
         let mut pads: [Option<(crate::pads::VirtualPad, Ranges)>; PORTS] = Default::default();
-        let mut buf = [0u8; 64];
+        // (one report a read, as Dolphin reads them: WinUSB keeps what a longer read would take of the next report for
+        // the read after, so a bigger buffer would leave every report after the first out of line, most of them dropped)
+        let mut buf = [0u8; super::REPORT_LEN];
         let (mut silent, mut told) = (0, false);
+        // (the first 1000 reads: how many were no report, told once, so a player's log shows whether the reports
+        // arrive whole)
+        let (mut reads, mut odd) = (0u32, 0u32);
         let (mut sent, mut tries) = ([false; PORTS], 0u8);
         loop {
             let n = match usb.read(&mut buf) {
@@ -394,7 +401,18 @@ mod os {
                 Err(false) => return format!("it was unplugged (error {})", unsafe { GetLastError() }),
             };
             silent = 0;
-            let Some(slots) = super::slots(&buf[..n]) else { continue };
+            let slots = super::slots(&buf[..n]);
+            reads += 1;
+            if slots.is_none() {
+                odd += 1;
+                if odd == 1 {
+                    tracing::info!("gamecube: a read of {n} bytes was no report (it starts {:#04x})", buf[0]);
+                }
+            }
+            if reads == 1000 {
+                tracing::info!("gamecube: of its first 1000 reads, {odd} were no report");
+            }
+            let Some(slots) = slots else { continue };
             if !told {
                 told = true;
                 tracing::info!("gamecube: its reports arrive ({n} bytes)");

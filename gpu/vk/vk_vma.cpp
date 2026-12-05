@@ -724,6 +724,7 @@ VmaPool create_cached_pool(uint64_t block_bytes, size_t blocks, VkBufferUsageFla
     VmaAllocationCreateInfo ai{};   // (create_buffer_cached's memory, not mapped)
     ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
     ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT;
+    ai.priority = memory_tiers().rest;
     uint32_t type = 0;
     if (vmaFindMemoryTypeIndexForBufferInfo(vma, &bi, &ai, &type) != VK_SUCCESS) return VK_NULL_HANDLE;
     VmaPoolCreateInfo pi{};
@@ -744,6 +745,7 @@ bool create_buffer_in(VmaPool pool, uint64_t size, VkBufferUsageFlags usage, VkB
     bi.usage = usage;
     VmaAllocationCreateInfo ai{};
     ai.pool = pool;
+    ai.priority = memory_tiers().rest;
     if (vmaCreateBuffer(vma, &bi, &ai, &buffer, &allocation, nullptr) != VK_SUCCESS) return false;
     buffer_count(allocation, true);
     return true;

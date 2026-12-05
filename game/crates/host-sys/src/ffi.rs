@@ -226,6 +226,11 @@ unsafe extern "C" {
     pub static hos_main_size: AtomicU64;
     /// The end of main's code (its read-only data starts there).
     pub static hos_main_code_end: AtomicU64;
+    /// The loaded image's first guest address: every module the build loads (rtld, main, the subsdks, the sdk) lies in
+    /// [hos_image_base, hos_image_end) (the lift's gen/image.c).
+    pub static hos_image_base: AtomicU64;
+    /// The loaded image's end.
+    pub static hos_image_end: AtomicU64;
     /// The first character of main's NSO build id, in hex, NUL-ended (`char hos_main_build_id[]`).
     pub static hos_main_build_id: c_char;
 

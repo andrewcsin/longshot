@@ -2551,9 +2551,9 @@
       return TEXT_SIZES.body;
     if (typeof v === "string" && hasOwn.call(TEXT_SIZES, v))
       return TEXT_SIZES[v];
-    if (typeof v === "number" && v >= 6 && v <= 96)
+    if (typeof v === "number" && v >= 2 && v <= 96)
       return v;
-    throw new TypeErrorC("d." + fn + ": size is \"small\", \"body\", \"large\", \"title\" or a number from 6 to 96");
+    throw new TypeErrorC("d." + fn + ": size is \"small\", \"body\", \"large\", \"title\" or a number from 2 to 96");
   }
 
   /** Canvas: its place in the layout (width, height, grow) and what it draws: onDraw(d) is called when the Canvas renders

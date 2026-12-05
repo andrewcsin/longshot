@@ -500,7 +500,7 @@ fn one(list: &mut CanvasList, c: &Value, k: usize, depth: &mut usize, blob: &[f3
                 return Err(format!("command {k} (text): a canvas's texts are at most {CANVAS_TEXT} bytes together"));
             }
             let color = col(4, "color")?;
-            let size = n(5, 6.0, 96.0, "size")?; // (6: the engine's least, caps::TEXT_PX_MIN)
+            let size = n(5, 2.0, 96.0, "size")?; // (2: a 12-pixel text on an 8K screen is 3)
             let align = match a.get(6).and_then(Value::as_str) {
                 Some("start") => TextAlign::Start,
                 Some("center") => TextAlign::Center,
@@ -1087,14 +1087,14 @@ mod tests {
     fn a_text_s_outline_has_its_step_its_ring_and_a_drop_shadow() {
         let l = parsed(
             r##"[["text",0,0,"a","ink",20,"start",false,"#000000",null,1.5,true,"#00000080",2],
-                ["text",0,0,"b","ink",6,"start",false,"#000000"]]"##,
+                ["text",0,0,"b","ink",2,"start",false,"#000000"]]"##,
         )
         .unwrap();
         let Cmd::Text { step, ring, drop, .. } = &l.cmds[0] else { panic!("{:?}", l.cmds[0]) };
         assert_eq!((*step, *ring, drop.map(|d| d.1)), (Some(1.5), true, Some(2.0)));
         let Cmd::Text { step, ring, drop, size, .. } = &l.cmds[1] else { panic!("{:?}", l.cmds[1]) };
-        assert_eq!((*step, *ring, drop.is_none(), *size), (None, false, true, 6.0), "as before; 6 px");
-        assert!(parsed(r##"[["text",0,0,"a","ink",5,"start",false,null]]"##).is_err(), "under 6");
+        assert_eq!((*step, *ring, drop.is_none(), *size), (None, false, true, 2.0), "as before; 2 px");
+        assert!(parsed(r##"[["text",0,0,"a","ink",1.5,"start",false,null]]"##).is_err(), "under 2");
         assert!(parsed(r##"[["text",0,0,"a","ink",20,"start",false,null,null,40]]"##).is_err(), "a step past 16");
         assert!(parsed(r##"[["text",0,0,"a","ink",20,"start",false,null,null,null,"yes"]]"##).is_err());
     }

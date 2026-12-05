@@ -690,7 +690,7 @@ colour's transparent passes through a darker one); `d.text`'s `shadow` outlines 
 off on the diagonals, the step a 28th of its size unless `shadowWidth` gives it (virtual px), eight round it with
 `shadowRing`, and `dropShadow: { color, y }` adds a copy straight down, over the outline. Its `font` (and
 `d.measure`'s) is a style's `font`, `"ui"` or `"game"`, and `tabular: true` its `fontVariantNumeric: "tabular"`; its
-size is 6 to 96 virtual px. `onDraw`
+size is 2 to 96 virtual px (a text kept 12 pixels high whatever the window is 3 virtual px on an 8K screen). `onDraw`
 runs when the Canvas renders, and its list is sent only when it changed, so a still canvas costs nothing a frame. An
 element kept and given again (`const plot = <Canvas .../>` made once, then `{plot}` in each render) is not looked at
 again, nor anything under it: the cheap way to redraw one part of a HUD every frame and leave the rest. Change a kept

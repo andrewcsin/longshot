@@ -58,7 +58,9 @@ A WORLD MATRIX is 64 bytes: four columns of four floats, column `c` at +16c, so 
 float at `+16c + 4j`. Bone `b`'s world matrix is at `world + 64 * b`, with `b` signed (a negative index lies before
 `world`; 64-bit arithmetic, wrapping).
 
-The palette entries are `n = smooth + rigid`; entry `i` is 48 bytes (three rows of four floats) at `out + 48 i`.
+Widen both counts to unsigned 32-bit integers before adding them. The total `n = smooth + rigid` ranges from 0 to
+131070. Use this full count for the room test, the `2 n` index bytes, the `48 n` palette span, the entry loop and the
+returned byte count. Only the `smooth` entries have inverse binds. Entry `i` occupies 48 bytes at `out + 48 i`.
 
 ## 3. What is asked of memory, and what declines before any arithmetic
 

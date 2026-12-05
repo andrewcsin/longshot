@@ -207,13 +207,13 @@ extern "C" fn range_const(a: u64, n: u64) -> *const core::ffi::c_void {
     range(a, n).cast_const()
 }
 
-/// Whether any byte of `[a, a + n)` lies in the game's loaded image (the main module as the host reports it, and the
-/// supported build's whole image: rtld, main, the subsdks, the sdk; their code and data, which these routines never
-/// write).
+/// Whether any byte of `[a, a + n)` lies in the game's loaded image (every module the host reports: rtld, main, the
+/// subsdks, the sdk; their code and data, which these routines never write), or in the main module.
 fn in_image(a: u64, n: u64) -> bool {
+    let (base, end) = host_sys::info::image_span();
     let main = host_sys::info::main_image();
-    (main.size != 0 && native_hook::mem::overlaps(a, n, main.base, main.size))
-        || native_hook::mem::overlaps(a, n, layout::IMAGE_BASE, layout::IMAGE_END - layout::IMAGE_BASE)
+    (end > base && native_hook::mem::overlaps(a, n, base, end - base))
+        || (main.size != 0 && native_hook::mem::overlaps(a, n, main.base, main.size))
 }
 
 /// The resolver of the ranges a routine writes: as [`range`], and null when any byte lies in the game's loaded image.

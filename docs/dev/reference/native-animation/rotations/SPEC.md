@@ -11,9 +11,10 @@ when a kernel may answer; sections 2 to 5 are the routines. Byte offsets are lit
 Every operation below is one binary32 operation rounded to nearest, ties to even:
 
 - `a + b`, `a - b`, `a * b`: the sum, difference or product rounded once. A product and the sum that uses it are two
-  roundings unless the text says "fused".
-- `fused(a * b + c)` (also written `fused(c - a * b)`, `fused(a * b - c)`): the exact value of `a * b + c` (resp.
-  `c - a * b`, `a * b - c`) rounded ONCE.
+  roundings unless the formula uses `fma`.
+- `fma(a, b, c)` rounds the exact product plus the addend once. Exact cancellation of nonzero terms gives `+0`.
+  If the product and addend are both zero, use the product's exclusive-or sign and the addition rule for two zeros.
+- Unary `-` flips the sign bit, including on zero.
 - Multiplying by exactly 1 or -1 and adding a number to itself (doubling) are exact.
 - Signed zeros follow IEEE: `+0 + -0 = +0`, `-0 + -0 = -0`, `x - x = +0`, the sign of a zero product is the exclusive
   or of the signs. Where a formula adds a zero on purpose (the fourth float of a row, sections 2.4 and 4.3), that
@@ -41,11 +42,6 @@ knows the call is done. (Why: under this rule the game's routine raises no float
 caller already requires set, so a done call needs no status reported.)
 
 Values that are always zero by construction (the fourth float of a vector that the text sets to zero) need no test.
-
-### 1.3 Builds without the needed instructions
-
-The kernels exist for x86-64 with SSE4.1 and FMA (both enabled at compile time, `__SSE4_1__` and `__FMA__` defined).
-In a build where either is not enabled, every entry point declines every call (returns 0, writes nothing).
 
 ## 2. The additive blend, rotation as three angles (`anim_blend_euler`)
 
@@ -87,7 +83,7 @@ For each angle `a` (k = 0, 1, 2; `a = a_k`):
    integer.
 3. The entry `e = (n >> 24) mod 256`, taking `n` as a 64-bit two's complement integer (bits 24 to 31 of `n`).
 4. The fraction `f = (n mod 2^24) / 2^24`: the low 24 bits of `n` as an unsigned integer, times 2^-24 (exact).
-5. `c_k = fused(dC[e] * f + C[e])`, `s_k = fused(dS[e] * f + S[e])`.
+5. `c_k = fma(dC[e], f, C[e])`, `s_k = fma(dS[e], f, S[e])`.
 
 ### 2.3 The two rotation rows
 
@@ -98,8 +94,8 @@ With `cos0, sin0` (from `a0`), `cos1, sin1` (from `a1`), `cos2, sin2` (from `a2`
 
 and four fused results:
 
-    U1 = fused(pA * cos2 - pD)      U2 = fused(pC * sin1 + pF)
-    V1 = fused(pA * sin2 + pC)      V2 = fused(pD * sin1 - pG)
+    U1 = fma(pA, cos2, -pD)      U2 = fma(pC, sin1, pF)
+    V1 = fma(pA, sin2, pC)      V2 = fma(pD, sin1, -pG)
 
 Row `U = (pB, U1, U2, 0)`, row `V = (pE, V1, V2, 0)`.
 
@@ -158,7 +154,8 @@ tail products, the 16 sums, the new weight sum).
 ## 4. The rotation as three rows of a local matrix (`anim_rot_rows`)
 
 Input: the result at `res` (section 2.1). Output: three rows of four floats (48 bytes) at `out`. The routine returns 1.
-`out` may overlap `res`: everything is read before anything is written.
+`res`, `out`, `sin_coef` and `cos_coef` may overlap in any combination. Every input used has its value at entry,
+including coefficients covered by the output. The quaternion path uses no coefficients.
 
 ### 4.1 From a quaternion (bits 4-5 of `res[2]` not both clear)
 
@@ -187,16 +184,17 @@ The angles `a0, a1, a2` at +0x20, +0x24, +0x28 (+0x2c not read). The library's p
 (0x3fc90fdb), `PI` = 3.14159274 (0x40490fdb).
 
 For each angle `a` (k = 0, 1, 2):
-1. `t = a * INV2PI`; `m = t` rounded to the nearest integer, ties to even (a float).
-2. `r = fused(a - TWOPI * m)` (that is `fused((-TWOPI) * m + a)`).
-3. `f1 = PI - r`. If `r > HALFPI`: `r = f1`, and the cosine below is negated.
-4. `f2 = -PI - r` (with `r` after step 3). If `r < -HALFPI`: `r = f2`, and the cosine below is negated.
+1. `t = a * INV2PI`. Round `t` to the nearest integer-valued float `m`, ties to even. A zero `m` keeps the sign of `t`.
+2. `r = fma(-TWOPI, m, a)`.
+3. `f1 = PI - r`. If `r > HALFPI`, replace `r` with `f1`.
+4. `f2 = (-PI) - r` uses the `r` from step 3. If `r < -HALFPI`, replace `r` with `f2`.
    (`f1` and `f2` are computed and CHECKED whether or not they are used.)
 5. `q = r * r`.
-6. Sine: `u1 = fused(SC[1] - q * SC[0])`, `u2 = fused(q * u1 - SC[2])`, `u3 = fused(q * u2 + SC[3])`,
-   `u4 = fused(q * u3 - SC[4])`, `u5 = fused(q * u4 + 1)`, `s_k = r * u5`.
-7. Cosine: `k1 = fused(CC[1] - q * CC[0])`, `k2 = fused(q * k1 - CC[2])`, `k3 = fused(q * k2 + CC[3])`,
-   `k4 = fused(q * k3 - CC[4])`, `k5 = fused(q * k4 + 1)`; `c_k = k5`, or `-k5` if step 3 or 4 folded the angle.
+6. Sine: `u1 = fma(-q, SC[0], SC[1])`, `u2 = fma(q, u1, -SC[2])`, `u3 = fma(q, u2, SC[3])`,
+   `u4 = fma(q, u3, -SC[4])`, `u5 = fma(q, u4, 1)`, `s_k = r * u5`.
+7. Cosine: `k1 = fma(-q, CC[0], CC[1])`, `k2 = fma(q, k1, -CC[2])`, `k3 = fma(q, k2, CC[3])`,
+   `k4 = fma(q, k3, -CC[4])`, `k5 = fma(q, k4, 1)`. If either step 3 or step 4 folded the angle, `c_k = -k5`
+   (one sign flip even when both folded). Otherwise `c_k = k5`.
 
 ### 4.3 The rows from the angles
 

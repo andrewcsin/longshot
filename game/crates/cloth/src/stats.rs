@@ -2,10 +2,12 @@
 //! the records each way, and in check mode the calls compared, not compared and the mismatches.
 //!
 //! Each thread counts in its own table and adds it to the totals every 256 calls; the totals go to the log at most
-//! every 10 s, as `cloth (HOS_NATIVE_CLOTH=...) <pass>: calls ...; ...` lines of whole passes.
+//! every 10 s, as `cloth (HOS_NATIVE_CLOTH=...) <pass>: calls ...; ...` lines of whole passes (`native_hook::stats`:
+//! the tables, the clock, the lines' packing; the passes, the counts and the lines' words are the cloth's).
 
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
+
+use native_hook::stats::{Lines, Local, Totals};
 
 /// A piece, as the counts and the log name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,57 +116,27 @@ pub(crate) enum S {
 
 const STATS: usize = 10;
 
-#[allow(clippy::declare_interior_mutable_const, reason = "the initial value of each total, copied into the array")]
-const ZERO: AtomicI64 = AtomicI64::new(0);
-#[allow(clippy::declare_interior_mutable_const, reason = "as ZERO")]
-const ZEROS: [AtomicI64; STATS] = [ZERO; STATS];
-static TOTAL: [[AtomicI64; STATS]; PASSES] = [ZEROS; PASSES];
-static LAST_LOG: AtomicI64 = AtomicI64::new(0);
-static REPORTED: AtomicBool = AtomicBool::new(false);
-
-const LOG_NS: i64 = 10_000_000_000;
-const FLUSH_CALLS: u32 = 256;
+static TOTALS: Totals<PASSES, STATS> = Totals::new();
 
 thread_local! {
-    static LOCAL: RefCell<([[i64; STATS]; PASSES], u32)> = const { RefCell::new(([[0; STATS]; PASSES], 0)) };
+    static LOCAL: RefCell<Local<PASSES, STATS>> = const { RefCell::new(Local::new()) };
 }
 
 /// `v` more of `s` for pass `k`, in this thread's table.
 pub(crate) fn count(k: Pass, s: S, v: u64) {
-    LOCAL.with_borrow_mut(|(t, _)| t[k as usize][s as usize] += v as i64);
+    LOCAL.with_borrow_mut(|t| t.count(k as usize, s as usize, v));
 }
 
 /// A call ended: the thread's table into the totals every 256 calls, and the log's line when 10 s have passed.
 pub(crate) fn call_done() {
-    let full = LOCAL.with_borrow_mut(|(_, calls)| {
-        *calls += 1;
-        *calls >= FLUSH_CALLS
-    });
-    if full {
+    if LOCAL.with_borrow_mut(Local::call_done) {
         flush();
     }
 }
 
 fn flush() {
-    LOCAL.with_borrow_mut(|(t, calls)| {
-        for (k, row) in t.iter_mut().enumerate() {
-            for (s, v) in row.iter_mut().enumerate() {
-                if *v != 0 {
-                    TOTAL[k][s].fetch_add(*v, Relaxed);
-                    *v = 0;
-                }
-            }
-        }
-        *calls = 0;
-    });
-    let now = host_sys::time::now_ns();
-    let last = LAST_LOG.load(Relaxed);
-    if last == 0 {
-        // (the first flush starts the clock)
-        let _ = LAST_LOG.compare_exchange(0, now, Relaxed, Relaxed);
-        return;
-    }
-    if now - last >= LOG_NS && LAST_LOG.compare_exchange(last, now, Relaxed, Relaxed).is_ok() {
+    LOCAL.with_borrow_mut(|t| t.flush(&TOTALS));
+    if TOTALS.log_due() {
         log_line();
         crate::declines::log_if_on();
     }
@@ -172,14 +144,13 @@ fn flush() {
 
 /// The totals of pass `k`.
 pub(crate) fn total(k: Pass, s: S) -> i64 {
-    TOTAL[k as usize][s as usize].load(Relaxed)
+    TOTALS.get(k as usize, s as usize)
 }
 
 /// The log's line (or lines: each holds whole passes and stays under the logger's 1023 characters).
 pub(crate) fn log_line() {
     let check = crate::mode() == crate::Mode::Check;
-    let head = format!("cloth (HOS_NATIVE_CLOTH={})", if check { "check" } else { "1" });
-    let mut line = head.clone();
+    let mut lines = Lines::new(format!("cloth (HOS_NATIVE_CLOTH={})", if check { "check" } else { "1" }));
     let mut mism = 0;
     for k in Pass::ALL {
         let s = |x| total(k, x);
@@ -203,26 +174,16 @@ pub(crate) fn log_line() {
                 s(S::Mismatch)
             );
         }
-        if line.len() > head.len() && line.len() + part.len() > 990 {
-            host_sys::log::info(&line);
-            line.clone_from(&head);
-        }
-        if line.len() > head.len() {
-            line.push(';');
-        }
-        line += &part;
+        lines.push(&part);
     }
-    if check {
-        line += &format!("; MISMATCHES in all {mism}");
-    }
-    host_sys::log::info(&line);
+    lines.end(&if check { format!("; MISMATCHES in all {mism}") } else { String::new() });
 }
 
 /// Check mode: a call of pass `k` (`records` its records) whose results differed: counted, and the first of the run
 /// said in the log (`what`: where).
 pub(crate) fn mismatch(k: Pass, records: u64, what: &str) {
-    TOTAL[k as usize][S::Mismatch as usize].fetch_add(1, Relaxed);
-    if REPORTED.compare_exchange(false, true, Relaxed, Relaxed).is_ok() {
+    TOTALS.add(k as usize, S::Mismatch as usize, 1);
+    if TOTALS.first_report() {
         host_sys::log::info(&format!(
             "cloth: MISMATCH (the first) in {}, a call of {records} records: {what}",
             k.name()
@@ -232,8 +193,8 @@ pub(crate) fn mismatch(k: Pass, records: u64, what: &str) {
 
 /// Check mode: the anchor pass's own mismatch (its kernel writes guest memory itself): `what` the kernel did.
 pub(crate) fn anchor_mismatch(what: &str) {
-    TOTAL[Pass::Anchor as usize][S::Mismatch as usize].fetch_add(1, Relaxed);
-    if REPORTED.compare_exchange(false, true, Relaxed, Relaxed).is_ok() {
+    TOTALS.add(Pass::Anchor as usize, S::Mismatch as usize, 1);
+    if TOTALS.first_report() {
         host_sys::log::info(&format!("cloth: MISMATCH (the first) in {}: the kernel {what}", Pass::Anchor.name()));
     }
 }
@@ -247,15 +208,6 @@ pub(crate) fn flush_now() {
 /// The totals and the first-mismatch report back at zero (a test's).
 #[cfg(test)]
 pub(crate) fn reset() {
-    LOCAL.with_borrow_mut(|(t, calls)| {
-        *t = [[0; STATS]; PASSES];
-        *calls = 0;
-    });
-    for row in &TOTAL {
-        for v in row {
-            v.store(0, Relaxed);
-        }
-    }
-    LAST_LOG.store(0, Relaxed);
-    REPORTED.store(false, Relaxed);
+    LOCAL.with_borrow_mut(Local::reset);
+    TOTALS.reset();
 }

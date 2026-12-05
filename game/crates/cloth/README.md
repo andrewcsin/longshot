@@ -17,13 +17,16 @@ lifted code runs whatever a kernel declines. What each piece is, how its kernel 
   boxes, the cull, the Verlet step, bone deform), `src/collide.rs` (the capsule and the sphere), `src/skin.rs`: each
   piece's hook: what it resolves and declines, the kernel, what it hands back.
 - `src/check.rs` (`HOS_NATIVE_CLOTH=check`'s copies and compares), `src/stats.rs` (the counts and the `cloth`
-  lines), `src/declines.rs` (`HOS_CLOTH_DECLINES`, `HOS_CLOTH_CAPTURE`).
+  lines), `src/declines.rs` (`HOS_CLOTH_DECLINES`, `HOS_CLOTH_CAPTURE`), `src/regs.rs` and `src/mem.rs` (the registers
+  and guest memory): the cloth's own parts of each, over `native-hook`'s.
 - `src/layout.rs`: the supported build's addresses the hooks read.
 
 ## Used by / uses
 
 Used by `game-core` (its engine callbacks) and `longshot-game` (`end()` at `game_shutdown`). Uses `host-sys` (guest
-memory, the log, the switches, running the lifted routine) and `game-sites` (the sites).
+memory, the log, the switches, running the lifted routine), `game-sites` (the sites) and `native-hook` (what a native
+area's hooks share: the registers, checked guest memory, the float status, check mode's copies and compares, the
+counts, the declines' reasons).
 
 ## Tests
 

@@ -575,7 +575,8 @@ uint32_t block_head(const Bits128& b, uint32_t mode, uint32_t bw, uint32_t bh, i
         no_alpha = no_alpha && (cem[p] == 0 || cem[p] == 1 || cem[p] == 6 || cem[p] == 8 || cem[p] == 9);
         luminance = luminance && (cem[p] == 0 || cem[p] == 1 || cem[p] == 4 || cem[p] == 5);
     }
-    return kHeadValid | (no_alpha ? kHeadNoAlpha : 0) | (luminance ? kHeadLuminance : 0) | (bm.dual ? kHeadDual : 0) |
+    return kHeadValid | (no_alpha ? (uint32_t)kHeadNoAlpha : 0u) | (luminance ? (uint32_t)kHeadLuminance : 0u) |
+           (bm.dual ? (uint32_t)kHeadDual : 0u) |
            (uint32_t)ccount << 4 | (uint32_t)cq << 9 | (uint32_t)below << 14;
 }
 /// One partition's header is its block's low 17 bits: what they say, remembered for the thread (a texture's blocks share a few)
@@ -599,17 +600,22 @@ uint32_t astc_block_kind(const uint8_t block[16], uint32_t bw, uint32_t bh, uint
     const int pcount = (int)(b.lo >> 11 & 3) + 1;
     int cem[4];
     uint32_t head;
-    if (pcount == 1) {
+    // (one partition: its header is the block's low 17 bits; several with one colour mode for all (its 6 bits at 23 say so,
+    // their low 2 bits 0): the mode, the count and those 6 bits, the partition index between them not part of it)
+    const bool same_cem = pcount > 1 && (b.lo >> 23 & 3) == 0;
+    if (pcount == 1 || same_cem) {
         thread_local HeadMemo memo{};
-        const uint32_t key = (uint32_t)(b.lo & 0x1FFFF) | bw << 17 | bh << 21 | 1u << 31;
+        const uint32_t key = pcount == 1 ? (uint32_t)(b.lo & 0x1FFFF) | bw << 17 | bh << 21 | 1u << 31
+                                         : (uint32_t)(b.lo & 0x1FFF) | (uint32_t)(b.lo >> 23 & 0x3F) << 13 | bw << 19 | bh << 23 | 3u << 30;
         const uint32_t slot = (key * 0x9E3779B1u) >> 22;
         if (memo.key[slot] == key) {
             head = memo.val[slot];
         } else {
-            head = block_head(b, mode, bw, bh, 1, cem);
+            head = block_head(b, mode, bw, bh, pcount, cem);
             memo.key[slot] = key, memo.val[slot] = head;
         }
-        cem[0] = (int)(b.lo >> 13 & 0xF);
+        const int c = pcount == 1 ? (int)(b.lo >> 13 & 0xF) : (int)(b.lo >> 25 & 0xF);
+        for (int i = 0; i < pcount; i++) cem[i] = c;
     } else {
         head = block_head(b, mode, bw, bh, pcount, cem);
     }

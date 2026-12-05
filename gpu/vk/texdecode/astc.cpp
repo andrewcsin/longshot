@@ -526,23 +526,14 @@ bool astc_decode_block(const uint8_t block[16], uint32_t bw, uint32_t bh, bool s
 
 // (longshot, not ported) decode_block's steps as far as the colour endpoints, the weights not read: the alpha of every texel lies
 // between its partition's two endpoint alphas, so both at 255 make the whole partition opaque
-bool astc_block_opaque(const uint8_t block[16], uint32_t bw, uint32_t bh) {
-    if (bw < 4 || bh < 4 || bw > 12 || bh > 12) return false;
-    Bits128 b = {load64(block), load64(block + 8)};
-    const uint32_t mode = (uint32_t)(b.lo & 0x7FF);
-    if ((mode & 0x1FF) == 0x1FC) {   // (a void extent: LDR, the alpha's top 8 bits; decode_block's checks of its extent)
-        if (mode & 0x200) return false;
-        if ((b.lo >> 10 & 3) != 3) return false;
-        const uint32_t s0 = rbits(&b, 12, 13), s1 = rbits(&b, 25, 13), t0 = rbits(&b, 38, 13), t1 = rbits(&b, 51, 13);
-        const bool all_ones = s0 == 0x1FFF && s1 == 0x1FFF && t0 == 0x1FFF && t1 == 0x1FFF;
-        if ((s0 >= s1 || t0 >= t1) && !all_ones) return false;
-        return block[15] == 0xFF;
-    }
+namespace {
+/// What a block's header says (its mode, partitions and colour modes; the footprint given): 0 not opaque (an error block, four
+/// partitions and two planes), 1 opaque (no mode of it has alpha: luminance 0 and 1, RGB 6, 8 and 9, alpha 255 whatever their
+/// values), else 2 | ccount << 2 | cq << 8: by its colour values. cem: each partition's colour mode
+uint32_t opaque_head(const Bits128& b, uint32_t mode, uint32_t bw, uint32_t bh, int pcount, int cem[4]) {
     BlockMode bm;
-    if (!block_mode_2d(mode, bw, bh, &bm)) return false;
-    const int pcount = (int)(b.lo >> 11 & 3) + 1;
-    if (bm.dual && pcount == 4) return false;
-    int cem[4];
+    if (!block_mode_2d(mode, bw, bh, &bm)) return 0;
+    if (bm.dual && pcount == 4) return 0;
     int below = 128 - bm.wbits, high = 0;
     if (pcount == 1) {
         cem[0] = (int)(b.lo >> 13 & 0xF);
@@ -562,7 +553,7 @@ bool astc_block_opaque(const uint8_t block[16], uint32_t bw, uint32_t bh) {
     }
     int ccount = 0;
     for (int i = 0; i < pcount; i++) ccount += ((cem[i] >> 2) + 1) * 2;
-    if (ccount > 18) return false;
+    if (ccount > 18) return 0;
     int cbits = (pcount == 1 ? 111 : 99) - bm.wbits - high - (bm.dual ? 2 : 0);
     if (cbits < 0) cbits = 0;
     int cq = -1;
@@ -571,7 +562,50 @@ bool astc_block_opaque(const uint8_t block[16], uint32_t bw, uint32_t bh) {
             cq = q;
             break;
         }
-    if (cq < QUANT_6) return false;
+    if (cq < QUANT_6) return 0;
+    bool no_alpha = true;   // (84% of the game's blocks)
+    for (int p = 0; p < pcount; p++)
+        no_alpha = no_alpha && (cem[p] == 0 || cem[p] == 1 || cem[p] == 6 || cem[p] == 8 || cem[p] == 9);
+    if (no_alpha) return 1;
+    return 2u | (uint32_t)ccount << 2 | (uint32_t)cq << 8;
+}
+/// One partition's header is its block's low 17 bits: what they say, remembered for the thread (a texture's blocks share a few)
+struct HeadMemo {
+    uint32_t key[1024], val[1024];
+};
+} // namespace
+
+bool astc_block_opaque(const uint8_t block[16], uint32_t bw, uint32_t bh) {
+    if (bw < 4 || bh < 4 || bw > 12 || bh > 12) return false;
+    Bits128 b = {load64(block), load64(block + 8)};
+    const uint32_t mode = (uint32_t)(b.lo & 0x7FF);
+    if ((mode & 0x1FF) == 0x1FC) {   // (a void extent: LDR, the alpha's top 8 bits; decode_block's checks of its extent)
+        if (mode & 0x200) return false;
+        if ((b.lo >> 10 & 3) != 3) return false;
+        const uint32_t s0 = rbits(&b, 12, 13), s1 = rbits(&b, 25, 13), t0 = rbits(&b, 38, 13), t1 = rbits(&b, 51, 13);
+        const bool all_ones = s0 == 0x1FFF && s1 == 0x1FFF && t0 == 0x1FFF && t1 == 0x1FFF;
+        if ((s0 >= s1 || t0 >= t1) && !all_ones) return false;
+        return block[15] == 0xFF;
+    }
+    const int pcount = (int)(b.lo >> 11 & 3) + 1;
+    int cem[4];
+    uint32_t head;
+    if (pcount == 1) {
+        thread_local HeadMemo memo{};
+        const uint32_t key = (uint32_t)(b.lo & 0x1FFFF) | bw << 17 | bh << 21 | 1u << 31;
+        const uint32_t slot = (key * 0x9E3779B1u) >> 22;
+        if (memo.key[slot] == key) {
+            head = memo.val[slot];
+        } else {
+            head = opaque_head(b, mode, bw, bh, 1, cem);
+            memo.key[slot] = key, memo.val[slot] = head;
+        }
+        cem[0] = (int)(b.lo >> 13 & 0xF);
+    } else {
+        head = opaque_head(b, mode, bw, bh, pcount, cem);
+    }
+    if (head < 2) return head == 1;
+    const int ccount = (int)(head >> 2 & 31), cq = (int)(head >> 8 & 31);
     uint8_t cv[18];
     ise_decode(&b, pcount == 1 ? 17 : 29, ccount, cq, cv);
     if (cq != QUANT_256) {

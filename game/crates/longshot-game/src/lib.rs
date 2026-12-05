@@ -31,6 +31,8 @@ pub mod control;
 pub mod control_mods;
 pub mod engine_rules;
 pub mod engine_text;
+mod fog_palettes;
+mod fog_profiles;
 pub mod game_language;
 pub mod host;
 pub mod hosts;
@@ -111,6 +113,7 @@ pub extern "C" fn game_init() -> c_int {
     }
     game_core::engine::install(game_core::engine::Wiring { save_request: save_notes::request });
     install_native_engine();
+    fog_palettes::install();
     // (the vslot sites: a thunk in each one's vtable slot, before the guest's first instruction)
     let hooked = game_sites::vslot::install(&host_sys::locations::resolved());
     if !hooked.is_empty() {
@@ -138,7 +141,9 @@ pub extern "C" fn game_init() -> c_int {
     // (the game owns the options file, read here before the renderer starts: the host hands the renderer
     // the first snapshot when it loads it, and the renderer reads its lines from the game's. After the game languages
     // the mods add, so the Game language row's value of one is its place after the game's, at the start too)
-    settings_now::open();
+    // (the host has read it already, at boot, before any of those lists were there: worked out again, else the preset,
+    // theme or language chosen stays as not found, ReShade off, until a setting changes)
+    settings_now::open().lists_made();
     // (the save profile before the game reads a save: a mod's own keeps the player's saves unopened)
     let saves = runtime::choose_saves(&loader);
     // (the title skip before the game reads its title graph: Skip title screen's row, or the launcher's slot)

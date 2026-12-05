@@ -76,6 +76,7 @@
 #include "menu/output.h"   // (the output module's, still used here: the options file, the bug report, the pipeline share)
 #include "menu/upscaler.h"   // (the upscaler module's, still used here: the pipeline share's line, the bug report)
 #include "menu/sim_turf.h"
+#include "menu/fog.h"
 #include "menu/pipeline_list.h"   // (Save my pipeline list's, still used here: its worker finished, its line measured)
 #include "menu/dlss5.h"   // (the DLSS 5 module's: the renderer told what its rows hold, at the start)
 #include "menu/nfc.h"   // (the NFC module's, still used here: its tags listed when the menu opens, a scan followed)
@@ -375,7 +376,7 @@ void mods_debug_keys() {
 std::atomic<bool> close_for_debug{false};
 /// The game holds the menu's close for its question (the restart's): a close the player makes sets close_asked
 /// and leaves the menu open; the game's LS_ACTION_CLOSE then closes it (close_wanted, menu_tick)
-std::atomic<bool> close_held{false}, close_asked{false}, close_wanted{false};
+std::atomic<bool> close_held{false}, close_asked{false}, close_wanted{false}, open_wanted{false};
 
 // ---- (longshot) the Insert menu's body drawn by the mods' UI: the menu system mod's tree (game/mods/menu, TypeScript: its tabs
 // and rows from the game's settings, longshot/settings-host) and, in its Mods tab's slot, the Mods tab system mod's
@@ -1309,6 +1310,9 @@ int menu_renderer_action(const LsRendererAction* a) {
         page_read = key;
         return 1;
     }
+    case LS_ACTION_OPEN:
+        open_wanted.store(true, std::memory_order_release);
+        return 1;
     case LS_ACTION_CLOSE:
         close_asked.store(false, std::memory_order_release);
         close_wanted.store(true, std::memory_order_release);
@@ -1387,6 +1391,7 @@ void menu_tick() {
     struct DropUntaken { ~DropUntaken() { ui_drop_untaken_keys(); } } drop_untaken;
     std::lock_guard lk(menu_mu);   // (the game's presses, presses_asked)
     presses_tick();
+    if (host && host->now_ns) menu_fog_tick(host->now_ns());
     if (drs_probe_dirty.exchange(false, std::memory_order_acq_rel)) drs_publish_snapshot();
     share_finish();   // (Save my pipeline list's worker, done)
     fullscreen_tick();
@@ -1584,6 +1589,8 @@ void menu_tick() {
     // below. No control can be bound to Esc, so nothing in play changes; the window gives the captured mouse back on the close)
     // (#2434: the game's question answered: the menu closes as the player closed it)
     if (close_wanted.exchange(false, std::memory_order_acq_rel) && open_now.load()) open_now = false, page = 0, changed = true;
+    // (settingsHost.open, the pause menu's button: opened as F1 opens it, below)
+    if (open_wanted.exchange(false, std::memory_order_acq_rel) && !open_now.load()) press[0] = true;
     const bool esc_opens = settings_now().menu_shortcut == 2 && press[5] && !open_now.load();
     if (esc_opens) press[5] = false;
     // (#2434: closing while the game holds the close (its restart question): the game asks it, the menu stays open)

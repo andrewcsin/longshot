@@ -16,6 +16,9 @@ never polls or counts frames. So are the CRT filter (`system/crt`) and Colour vi
 (`store = "options"` and a `"place"`, as any mod's may: [settings](settings.md#the-options-file)). A built-in mod is
 TypeScript unless it truly needs native code ([Built-in Rust mods](#built-in-rust-mods) says which do, and why).
 
+The button on the game's pause menu that opens the Insert menu is `system/menu-button`, an `"always"` mod over
+[`game.pauseMenu`](pause-menu.md) and `settingsHost.open()`; the player may switch it off.
+
 **Contents:** [What is different](#what-is-different) · [Trust](#trust-in-the-program-not-the-manifest) ·
 [System-only permissions](#system-only-permissions) · [System mods only for now](#system-mods-only-for-now) · [On, off and required](#on-off-and-required) ·
 [The longshot/mods API for system mods](#the-longshotmods-api-for-system-mods) · [System mods as libraries](#system-mods-as-libraries) ·
@@ -139,7 +142,7 @@ and played are required:
 
 | Required | Why: what breaks without it |
 |---|---|
-| `system/graphics`, `system/audio`, `system/controls`, `system/interface`, `system/gameplay`, `system/developer` | each declares one of the menu's settings areas, the engine's own settings the renderer and host read from it (`api::settings::AREA_MODS`): without it those settings have no rows and no declared values |
+| `system/graphics`, `system/fog`, `system/audio`, `system/controls`, `system/interface`, `system/gameplay`, `system/developer` | each declares one of the menu's settings areas, the engine's own settings the renderer and host read from it (`api::settings::AREA_MODS`): without it those settings have no rows and no declared values |
 | `system/prompts` | the button prompts' textures the host builds for the player's controller: it alone writes them where the game keeps them while it runs, so without it the prompts show the wrong buttons |
 | `system/reshade-presets` | holds Longshot's own [ReShade presets](reshade.md), which players' saved choices name |
 | `system/menu` | the Insert menu itself: without it there is no menu, so no way back to switch anything on again in the game |

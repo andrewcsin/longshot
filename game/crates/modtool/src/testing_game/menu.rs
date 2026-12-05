@@ -631,16 +631,6 @@ impl ModsTabHost for FakeModsTab {
         with(|t| t.edits.push(s));
     }
 
-    fn reload_map(&self) -> bool {
-        with(|t| {
-            let offered = t.snap.reload.paths > 0 && !t.snap.reload.busy;
-            if offered {
-                t.edits.push("reloadMap".to_owned());
-            }
-            offered
-        })
-    }
-
     fn restart(&self) {
         with(|t| t.edits.push("restartToApply".to_owned()));
     }
@@ -674,9 +664,9 @@ fn status_of(name: &str) -> PageStatus {
 }
 
 /// `game.modsTab.put(tab)`: the tab from now on. Each mod `{ id, name?, enabled?, system?, required?, live?, detail?,
-/// note?, listNoted?, folder? (the id's last part by default), warning?, asks?, build?, dependents?, cheatsFolder?, page?: { state?, status?, version?, author?, canRestart?,
-/// changes? } }` (a mod with a page by default); and `changed`, `rebuild`, `listBad`, `builder`, `safeStart`, `reload: { paths,
-/// busy, why }`, `cheats: [{ name, folder, note?, kind, on }]`, `keybinds: [{ modId, action, label, key?, pad?, setting? }]`,
+/// note?, listNoted?, loadsLast?, folder? (the id's last part by default), warning?, asks?, build?, dependents?, cheatsFolder?, page?: { state?, status?, version?, author?, canRestart?,
+/// changes? } }` (a mod with a page by default); and `changed`, `rebuild`, `listBad`, `builder`, `safeStart`, `reload: { later
+/// }`, `cheats: [{ name, folder, note?, kind, on }]`, `keybinds: [{ modId, action, label, key?, pad?, setting? }]`,
 /// `commands: [{ modId, id, label, help? }]` (no arguments) and `hud: [{ modId, key, label }]` (at its mod's own place). A
 /// page's `settings` are declarations as `game.menu.declare`'s (no `page`), each at its default, `editable` unless false.
 pub fn put(a: &J) -> Result<J, String> {
@@ -746,6 +736,7 @@ pub fn put(a: &J) -> Result<J, String> {
             enabled,
             live,
             system: b(m, "system").unwrap_or(false),
+            loads_last: b(m, "loadsLast").unwrap_or(false),
             required: b(m, "required").unwrap_or(false),
             asks: b(m, "asks").unwrap_or(false),
             warning: text(m, "warning"),
@@ -762,11 +753,7 @@ pub fn put(a: &J) -> Result<J, String> {
         changed: a.get("changed").and_then(J::as_u64).unwrap_or(0),
         rebuild: list(a, "rebuild"),
         list_bad: b(a, "listBad").unwrap_or(false),
-        reload: api::services::reload::Offer {
-            paths: reload.get("paths").and_then(J::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
-            busy: b(&reload, "busy").unwrap_or(false),
-            why: text(&reload, "why"),
-        },
+        restart_later: b(&reload, "later").unwrap_or(false),
         shared: api::services::shared::SharedView {
             keybinds: a
                 .get("keybinds")

@@ -108,6 +108,20 @@ export default {
     assert.equal(said("local/b"), 1, "its note does not: the tab says it");
   },
 
+  "a mod that loads last is tagged, and the order is said under the list": async (game: Game, assert: Assert) => {
+    await start(game, { mods: [{ id: "local/a", name: "A" }, { id: "local/rando", name: "Rando", loadsLast: true }] });
+    assert.equal(game.ui.text(key(game, "local/a")), "A On");
+    assert.equal(game.ui.text(key(game, "local/rando")), "Rando Loads last On");
+    const said = "Your mods load top to bottom, after the built-in ones. A lower mod wins a file two mods have. "
+      + "Mods marked Loads last stay at the bottom.";
+    assert.equal(all(game, said).length, 1);
+  },
+
+  "one mod that loads last: its tag is explained, with no order between mods to say": async (game: Game, assert: Assert) => {
+    await start(game, { mods: [{ id: "local/rando", name: "Rando", loadsLast: true }] });
+    assert.equal(all(game, "Mods marked Loads last stay at the bottom.").length, 1);
+  },
+
   "a mod without a page is named by its folder, never by a cut id": async (game: Game, assert: Assert) => {
     await start(game, { mods: [
       { id: "a/files", folder: "My Files", page: null },
@@ -135,8 +149,8 @@ export default {
 
   "a mod's long description and the lines after it fit the help card, 1024 bytes (#3101)": async (
     game: Game, assert: Assert) => {
-    // (a description is 1024 bytes at most, but its author and the line about its page come after it: the UI takes a
-    //  help of 1024 bytes at most, and the tab faulted making the mod's line; the description is cut, the rest kept)
+    // (the mod's detail, its "Has" line, made long here (a real one is short, but nothing bounds it): its author and the
+    //  line about its page come after it, and the UI takes a help of 1024 bytes at most; the detail is cut, the rest kept)
     const detail = "Мод " + "показывает сердца в журнале. ".repeat(18);
     const bytes = (s: string) => {
       let n = 0;
@@ -154,8 +168,10 @@ export default {
     assert.ok(bytes(help) <= 1024, `the help card's text is 1024 bytes at most: ${bytes(help)}`);
     assert.ok(help.startsWith("Мод показывает сердца в журнале."), `the description first: ${help}`);
     assert.ok(help.includes("… By mooki.\n\n"), `its author whole, after the description cut: ${help}`);
-    assert.ok(help.endsWith("\n\nOpens its page: its switch, permissions and settings."),
-      `the line after it whole: ${help}`);
+    // (a mod the list can move: its place's lines after its own, kept whole with them; only the description is cut)
+    assert.ok(help.includes("\n\nOpens its page: its switch, permissions and settings.\n\n"),
+      `the line about its page whole: ${help}`);
+    assert.ok(help.endsWith("The new order applies at the next start."), `its place's lines whole, last: ${help}`);
   },
 
   "a switch goes to the loader, and Off of a mod others need asks once": async (game: Game, assert: Assert) => {
@@ -176,22 +192,23 @@ export default {
     assert.deepEqual(game.modsTab.edits(), ["switch local/lib off"]);
   },
 
-  "Restart now and the reload of the map are the list's own lines": async (game: Game, assert: Assert) => {
-    await start(game, { mods: MODS, changed: 1, rebuild: ["local/heart-log"], builder: true, reload: { paths: 2 } });
+  "Restart now is the list's own line": async (game: Game, assert: Assert) => {
+    await start(game, { mods: MODS, changed: 1, rebuild: ["local/heart-log"], builder: true });
     assert.equal(game.ui.text(key(game, "@restart")), "Build, then start");
-    assert.equal(game.ui.text(key(game, "@reload")), "Reload");
-    game.ui.activate(key(game, "@reload"));
     game.ui.activate(key(game, "@restart"));
     await game.frames(2);
-    assert.deepEqual(game.modsTab.edits(), ["reloadMap", "restartToApply"]);
+    assert.deepEqual(game.modsTab.edits(), ["restartToApply"]);
+  },
+
+  "a changed file the game had loaded gets a line, with nothing to press": async (game: Game, assert: Assert) => {
+    await start(game, { mods: MODS, reload: { later: true } });
+    assert.equal(all(game, "Parts of this change may need a restart to show").length, 1);
   },
 
   "the tab speaks the menu's language: its words, and the parts filled in": async (game: Game, assert: Assert) => {
     game.menu.setLang("fr");
-    await start(game, { mods: MODS, changed: 1, rebuild: ["local/heart-log"], builder: true, reload: { paths: 2 } });
+    await start(game, { mods: MODS, changed: 1, rebuild: ["local/heart-log"], builder: true });
     assert.equal(game.ui.text(key(game, "@restart")), "Construire, puis lancer");
-    assert.equal(game.ui.text(key(game, "@reload")), "Recharger");
-    assert.match(key(game, "@reload").props.help, /^2 fichiers modifiés ont été chargés/, "a part filled in");
     assert.match(key(game, "local/heart-log").props.help, /^A script\. Par mooki\.\n\n/, "the loader's own text as it is");
     game.menu.setLang("en");
   },

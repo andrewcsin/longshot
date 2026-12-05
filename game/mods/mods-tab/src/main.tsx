@@ -5,7 +5,7 @@
 // not change keeping its objects, so a mod's line (ModLine, memo's) is drawn again only when its own row changed.
 // Its texts are the old drawing's (gpu/vk/vk_menu.cpp draw_mods) and the loader's (src/view.ts).
 //
-// Pages: the list (Reload the map, Restart now, Keybinds, the player's mods, then Longshot's own in a Built-in section
+// Pages: the list (Restart now, Keybinds, the player's mods, then Longshot's own in a Built-in section
 // shut by default, each a link to its page with its state as its value; the player's mods are put in order there, each
 // dragged by its handle or grabbed with Ctrl+Space or Y (the kit's ReorderList); the cheats of no mod's; Across mods:
 // Commands, HUD layout; in a safe start, "Started without mods (safe start)" last, nothing to press); a mod's page (its
@@ -26,7 +26,7 @@ import type { ModsHostArg, ModsHostMod, ModsHostPermission, ModsHostSetting, Mod
 import log from "longshot/log";
 import { event } from "longshot/mods";
 import { lang as langNow, t } from "longshot/i18n";
-import { LIST, about, join, listStatus, modHelp, modName, nameOf, placeLabel, reloadLine, restartLine, riskMark, rowIdOf,
+import { LIST, about, join, listStatus, modHelp, modName, nameOf, placeLabel, restartLine, riskMark, rowIdOf,
   safeLine, statusText, up } from "./view.ts";
 import type { Page } from "./view.ts";
 
@@ -48,6 +48,8 @@ const look = styles({
   muted: { color: "$muted" },
   danger: { color: "$danger" },
   attention: { color: "$warn" },
+  /** A mod that asks to load last, marked before its state. */
+  tag: { color: "$muted", fontSize: "$text.small", margin: { right: "$space.3" } },
   /** A permission's risk, beside what it lets the mod do. */
   risk: { color: "$warn", fontSize: "$text.small", padding: { left: 14, right: 14 } },
   /** A row of a page's own, from where the rows' labels start to where their controls end. */
@@ -201,10 +203,12 @@ interface ModLineProps {
 /** One mod's line: a link to its page (off, it says so). */
 function ModLineOf({ r, listBad, movable }: ModLineProps) {
   const state = listStatus(r);
-  const help = modHelp(listBad, r, null, false);
+  // (its place's lines after the mod's own, kept whole with them: only the description is cut, Longshot #3149)
+  const help = modHelp(listBad, r, null, false, movable ? [moveHelp()] : []);
   return (
-    <Link focusKey={r.id} help={movable ? join(help, moveHelp()) : help} label={modName(r)}
+    <Link focusKey={r.id} help={help} label={modName(r)}
       onPress={() => open(null, { kind: "mod", id: r.id })}>
+      {r.loadsLast ? <Text style={look.tag}>{t("Loads last")}</Text> : null}
       <Text style={state.act ? look.attention : look.muted}>{state.text}</Text>
     </Link>
   );
@@ -220,7 +224,6 @@ const moveHelp = () => join(t("Its place in the load order: a mod lower in the l
 /** The list: Keybinds, the mods, the loose cheats, the other lines across mods and the safe start. */
 function List({ cx }: { cx: Cx }) {
   const { tab } = cx;
-  const reload = reloadLine(tab);
   const restart = tab.changed !== 0 ? restartLine(tab) : null;
   const folders = new Set(tab.mods.map((m) => m.cheatsFolder).filter((f) => f !== ""));
   const loose = [...new Set(tab.cheats.map((c) => c.folder))].filter((f) => !folders.has(f));
@@ -243,8 +246,8 @@ function List({ cx }: { cx: Cx }) {
     <Column>
       {/* (the sandbox off or partial, in the host's words: turned off, not confined and why, files left unprotected) */}
       {tab.sandbox ? <BuiltinTheme><Note tone="danger">{tab.sandbox}</Note></BuiltinTheme> : null}
-      {reload ? <ActionLine cx={cx} focus="@reload" name={t("Reload the map to see the change")} value={reload.value}
-        help={reload.help} onPress={reload.offered && cx.writable ? () => edit("reloadMap", {}) : null} /> : null}
+      {/* (said, and nothing to press) */}
+      {tab.reload.later ? <Text style={look.muted}>{t("Parts of this change may need a restart to show")}</Text> : null}
       {restart ? <ActionLine cx={cx} focus="@restart" name={t("Restart now")} value={restart.value} help={restart.help}
         onPress={() => settle("restart", host.restartToApply())} /> : null}
       {tab.keybinds.length ? <OpenLine cx={cx} focus="@keybinds" name={t("Keybinds")} page={{ kind: "keybinds" }}
@@ -258,6 +261,13 @@ function List({ cx }: { cx: Cx }) {
         <Section id="@builtin" title={t("Built-in")} shut>
           {builtIn.map(line)}
         </Section>
+      ) : null}
+      {/* (under the mods: which of two wins) */}
+      {mine.length > 1 || mine.some((r) => r.loadsLast) ? (
+        <Note tone="muted" small>
+          {[mine.length > 1 ? t("Your mods load top to bottom, after the built-in ones. A lower mod wins a file two mods have.") : "",
+            mine.some((r) => r.loadsLast) ? t("Mods marked Loads last stay at the bottom.") : ""].filter(Boolean).join(" ")}
+        </Note>
       ) : null}
       {loose.map((f) => (
         <Section key={`cheats:${f}`} title={t("Cheats: {folder}", { folder: f })}

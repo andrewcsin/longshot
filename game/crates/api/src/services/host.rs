@@ -751,7 +751,7 @@ pub struct CheatLine {
     pub on: bool,
 }
 
-/// The Mods tab's side of the game (`longshot-game`): the loader's snapshot, its edits, the map's reload, the
+/// The Mods tab's side of the game (`longshot-game`): the loader's snapshot, its edits, the
 /// restart, the cheats; for `longshot/mods-host`.
 pub trait ModsTabHost: Send + Sync {
     /// The newest snapshot of the tab (`reading`: it is open, its rows built again each frame while it is).
@@ -766,8 +766,6 @@ pub trait ModsTabHost: Send + Sync {
     }
     /// An edit queued for the loader's next acquire phase.
     fn edit(&self, e: crate::loader::Edit);
-    /// The map reloaded (the list's Reload the map): whether it was asked.
-    fn reload_map(&self) -> bool;
     /// Everything saved and the game started again now (the menu's Restart).
     fn restart(&self);
     /// The cheats the folders bring, in the list's order.
@@ -859,6 +857,14 @@ pub trait SettingsAtStart: Send + Sync {
     /// rows it changed that take a restart count as the player's Later ([`super::menu_flow::MenuFlow::auto_set`]).
     fn auto_count(&self) -> u32 {
         0
+    }
+    /// Whether there is a loaded map whose local fog profile the player can edit.
+    fn fog_area_loaded(&self) -> bool {
+        false
+    }
+    /// A fog layer's Reset pressed. True if this is a fog reset button the game owns.
+    fn reset_fog_layer(&self, _key: &str) -> bool {
+        false
     }
 }
 

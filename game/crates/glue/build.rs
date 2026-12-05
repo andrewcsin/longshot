@@ -2,19 +2,19 @@
 
 fn main() {
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
-        panic!("glue's kernels need clang or GCC; use dev.py cargo for Longshot's llvm-mingw target");
+        panic!("glue's kernels need clang; use dev.py cargo for Longshot's llvm-mingw target");
     }
     println!("cargo:rerun-if-changed=kernels");
-    kernel().file("kernels/glue_kernels.c").compile("glue_kernels");
-
-    // The damping kernel changes MXCSR around its floating-point work. Keep clang's ordering of those changes.
-    let mut damping = kernel();
-    if !damping.get_compiler().is_like_clang() {
-        damping.compiler("clang");
+    let mut build = kernel();
+    if !build.get_compiler().is_like_clang() {
+        build.compiler("clang");
     }
-    assert!(damping.get_compiler().is_like_clang(), "the cloth damping kernel requires clang");
-    // The compiler's ISA-specific branches leave different static helpers unused.
-    damping.flag("-Wno-unused-function").file("kernels/glue_damping.c").compile("glue_damping");
+    assert!(build.get_compiler().is_like_clang(), "glue's kernels require clang");
+    build.clone().file("kernels/glue_kernels.c").compile("glue_kernels");
+
+    // Clang's strict FP model lowers arithmetic to constrained operations. The damping kernel changes
+    // MXCSR, and those operations must stay between the environment change and its restoration.
+    build.flag("-ffp-model=strict").flag("-Wno-unused-function").file("kernels/glue_damping.c").compile("glue_damping");
 }
 
 fn kernel() -> cc::Build {

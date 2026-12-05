@@ -24,6 +24,7 @@ const NARROW: i32 = -5;
 const DONE: i32 = 1;
 const PIECE: Piece = Piece::Damping;
 const COPY_CHUNK_BYTES: usize = 64 * 1024;
+static REPORTED: AtomicBool = AtomicBool::new(false);
 
 const STEP_POINTERS: [usize; 4] = [VELOCITY, WEIGHT, POSITION, PREVIOUS];
 // Registers that pass through the continuation, including the frame, before the epilogue restores its saved values.
@@ -101,6 +102,9 @@ impl Call {
         let fpcr = unsafe { (*guest.as_raw()).fpcr };
         if fpcr & FPCR_NOT_PLAIN != 0 {
             return Err(Decline::FloatControl);
+        }
+        if guest.vreg_u64(ONE) as u32 != UNIT_BITS {
+            return Err(Decline::UnitValue);
         }
         let count = guest.w(COUNT);
         if !(1..=i32::MAX as u32).contains(&count) {
@@ -215,13 +219,13 @@ struct Invocation {
     start: u64,
     count: u32,
     last_count: u32,
-    frame: [u8; FRAME],
+    frame: Option<[u8; FRAME]>,
+    velocity: Vec<u8>,
     predictions: Vec<Prediction>,
 }
 
 struct Prediction {
-    addr: u64,
-    bytes: Vec<u8>,
+    written: core::ops::Range<usize>,
     step: Regs,
     compared_step: bool,
     step_diff: Option<String>,
@@ -230,10 +234,10 @@ struct Prediction {
 fn copy_velocity(addr: u64, len: usize) -> Result<Vec<u8>, Decline> {
     host(addr, len as u64).ok_or(Decline::Range)?;
     let mut bytes = Vec::new();
-    bytes.try_reserve_exact(len).map_err(|_| Decline::CheckUnavailable)?;
-    // Probe the range as it is copied so an unbacked guest range doesn't cause a full-sized host allocation.
+    // Grow the copy incrementally while probing, so a short readable prefix uses a short buffer.
     for start in (0..len).step_by(COPY_CHUNK_BYTES) {
         let end = len.min(start + COPY_CHUNK_BYTES);
+        bytes.try_reserve(end - start).map_err(|_| Decline::CheckUnavailable)?;
         bytes.resize(end, 0);
         if !host_sys::mem::copy_out(addr + start as u64, &mut bytes[start..end]) {
             return Err(Decline::CheckUnavailable);
@@ -266,42 +270,59 @@ fn predict(cx: &mut SiteCx<'_, '_>) -> Result<(), Decline> {
         return Ok(());
     }
     let mut call = Call::read(cx)?;
-    let len = (u64::from(call.count) * RECORD) as usize;
-    let mut frame = [0; FRAME];
-    if !host_sys::mem::copy_out(key.stack, &mut frame) {
-        return Err(Decline::CheckUnavailable);
-    }
-    let mut bytes = copy_velocity(call.velocity, len)?;
+    let entry = Regs::of(cx);
     call.write = write_copy;
-    COPY.set(Some(CopyRange { addr: call.velocity, len: len as u64, ptr: bytes.as_mut_ptr() }));
-    let answer = call.run();
-    COPY.set(None);
-    let processed = answer?;
-    bytes.truncate((u64::from(processed) * RECORD) as usize);
-    bytes.shrink_to_fit();
-    let mut step = Regs::of(cx);
-    let (pointers, count_at_step, anchor) = call.continuation(processed);
-    for (reg, val) in STEP_POINTERS.into_iter().zip(pointers) {
-        step.x[reg] = val;
-    }
-    step.x[COUNT] = u64::from(count_at_step);
-    step.v[RESTORED_ANCHOR_X] = anchor;
-    CHECKS.with_borrow_mut(|checks| {
-        let index = checks.iter().position(|run| run.key == key).unwrap_or_else(|| {
-            checks.push(Invocation { key, start: velocity, count, last_count: count, frame, predictions: Vec::new() });
-            checks.len() - 1
-        });
-        checks[index].predictions.push(Prediction {
-            addr: call.velocity,
-            bytes,
-            step,
-            compared_step: false,
-            step_diff: None,
-        });
-    });
+    let processed = CHECKS.with_borrow_mut(|checks| {
+        let index = match checks.iter().position(|run| run.key == key) {
+            Some(index) => index,
+            None => {
+                let len = (u64::from(call.count) * RECORD) as usize;
+                let copy = copy_velocity(velocity, len)?;
+                checks.push(Invocation {
+                    key,
+                    start: velocity,
+                    count,
+                    last_count: count,
+                    frame: None,
+                    velocity: copy,
+                    predictions: Vec::new(),
+                });
+                checks.len() - 1
+            }
+        };
+        checks[index].predict(&call, entry)
+    })?;
     stats::damping_answer(processed, true);
     stats::call(PIECE, Ok(()), false, false);
     Ok(())
+}
+
+impl Invocation {
+    fn predict(&mut self, call: &Call, mut step: Regs) -> Result<u32, Decline> {
+        let mut frame = [0; FRAME];
+        if self.frame.is_none() && !host_sys::mem::copy_out(self.key.stack, &mut frame) {
+            return Err(Decline::CheckUnavailable);
+        }
+        // Each prediction starts beyond earlier ones. The lift writes the earlier records and
+        // reads the untouched tail, so the first snapshot supplies the rest of every later call.
+        let offset = (call.velocity - self.start) as usize;
+        let tail = &mut self.velocity[offset..];
+        COPY.set(Some(CopyRange { addr: call.velocity, len: tail.len() as u64, ptr: tail.as_mut_ptr() }));
+        let answer = call.run();
+        COPY.set(None);
+        let processed = answer?;
+        self.frame.get_or_insert(frame);
+
+        let (pointers, count_at_step, anchor) = call.continuation(processed);
+        for (reg, val) in STEP_POINTERS.into_iter().zip(pointers) {
+            step.x[reg] = val;
+        }
+        step.x[COUNT] = u64::from(count_at_step);
+        step.v[RESTORED_ANCHOR_X] = anchor;
+        let written = offset..offset + (u64::from(processed) * RECORD) as usize;
+        self.predictions.push(Prediction { written, step, compared_step: false, step_diff: None });
+        Ok(processed)
+    }
 }
 
 pub(crate) fn on_step(cx: &mut SiteCx<'_, '_>) -> i32 {
@@ -332,32 +353,47 @@ fn byte_diff(expect: &[u8], actual: &[u8], region: &str) -> Option<String> {
     Some(format!("{region} byte {offset}: host {:02x} lifted {:02x}", expect[offset], actual[offset]))
 }
 
+fn log_mismatch(info: &str) {
+    if !REPORTED.swap(true, Relaxed) {
+        host_sys::log::info(&format!("glue: damping check mismatch: {info}"));
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn reset_report() {
+    REPORTED.store(false, Relaxed);
+}
+
 pub(crate) fn on_end(cx: &mut SiteCx<'_, '_>) -> i32 {
-    static REPORTED: AtomicBool = AtomicBool::new(false);
     let key = FrameKey::new(cx);
     let run = CHECKS.with_borrow_mut(|checks| {
         let index = checks.iter().position(|run| run.key.context == key.context)?;
         Some(checks.swap_remove(index))
     });
     let Some(run) = run else { return 0 };
+    let Some(want_frame) = run.frame else { return 0 };
     let mut frame = [0; FRAME];
     if !host_sys::mem::copy_out(run.key.stack, &mut frame) {
         return 0;
     }
-    let frame_diff = byte_diff(&run.frame, &frame, "stack frame");
+    let frame_diff = byte_diff(&want_frame, &frame, "stack frame");
     let got = Regs::of(cx);
+    let exit_diff =
+        run.predictions.first().and_then(|prediction| kept_diff(&prediction.step, &got, (0xf << 26) | (1 << STACK), 0));
+    if let Some(info) = frame_diff.or(exit_diff) {
+        log_mismatch(&info);
+        stats::damping_frame_mismatch();
+    }
     for prediction in run.predictions {
         if !prediction.compared_step {
             continue;
         }
-        let Ok(actual) = copy_velocity(prediction.addr, prediction.bytes.len()) else { continue };
-        let bytes = byte_diff(&prediction.bytes, &actual, "velocity");
-        let exit = kept_diff(&prediction.step, &got, (0xf << 26) | (1 << STACK), 0);
-        let diff = prediction.step_diff.or(bytes).or(exit).or_else(|| frame_diff.clone());
-        if let Some(ref info) = diff
-            && !REPORTED.swap(true, Relaxed)
-        {
-            host_sys::log::info(&format!("glue: damping check mismatch: {info}"));
+        let addr = run.start + prediction.written.start as u64;
+        let Ok(actual) = copy_velocity(addr, prediction.written.len()) else { continue };
+        let bytes = byte_diff(&run.velocity[prediction.written], &actual, "velocity");
+        let diff = prediction.step_diff.or(bytes);
+        if let Some(ref info) = diff {
+            log_mismatch(info);
         }
         stats::damping_compared(diff.is_some());
     }

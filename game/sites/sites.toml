@@ -742,6 +742,7 @@ can_return = true
 shape = "data"
 thread = "worker"
 args = ["x0:ptr:transform", "x1:ptr:bounds", "x2:ptr:output"]
+# e0f3ccfa: box transform (20 direct call sites). The signature identifies the populated path's output.
 signature_offset = 0x230
 signature = "6e1c0420 ad000044"
 guards = [
@@ -761,7 +762,8 @@ can_return = true
 shape = "data"
 thread = "worker"
 args = ["x0:ptr:output", "x1:ptr:matrix"]
-# Each quaternion entry has the same body. Its signature spans the preceding code and its first instruction.
+# e0f3ccfa: matrix to quaternion (34 direct call sites). Its twin has the same body, so the signature includes
+# two words of the preceding function. An ExeFS patch to either of those words also clashes with this site.
 signature_offset = -8
 signature = "54000001/ff00001f 14000000/fc000000 3dc00833"
 guards = [
@@ -778,6 +780,7 @@ can_return = true
 shape = "data"
 thread = "worker"
 args = ["x0:ptr:output", "x1:ptr:matrix"]
+# e0f3ccfa: matrix to quaternion (15 direct call sites). Two preceding words distinguish it from its twin.
 signature_offset = -8
 signature = "f9400661 14000000/fc000000 3dc00833"
 guards = [
@@ -794,6 +797,7 @@ can_return = true
 shape = "data"
 thread = "worker"
 args = ["x0:ptr:output", "x1:ptr:transform", "x2:ptr:point"]
+# e0f3ccfa: point under a QsTransform (49 direct call sites). The entry loads identify the function.
 signature = "3dc00040 90000008/9f00001f 3dc00821"
 guards = [
     { offset = 0x14, signature = "f9434108" },
@@ -811,16 +815,19 @@ shape = "data"
 thread = "worker"
 args = [
     "x19:ptr:velocity", "x20:ptr:settings", "w21:u32:mode", "x22:ptr:weight", "x23:ptr:position",
-    "x24:ptr:previous", "w25:u32:count", "s13:f32:anchorX", "s8:f32:powerA", "s0:f32:powerB",
+    "x24:ptr:previous", "w25:u32:count", "s13:f32:anchorX", "s8:f32:powerA", "s0:f32:powerB", "s15:f32:unit",
 ]
+# e0f3ccfa: virtual cloth damping callback. The operation after the second power call is unique in this build.
 signature_offset = 0x5c4
 signature = "1f00bd00"
 guards = [
     { offset = 0x54c, signature = "91004273 910042d6 910042f7 91004318 71000739" },
     { offset = 0x598, signature = "710182bf" },
     { offset = 0x5a0, signature = "bd401e80" },
+    { offset = 0x5b4, signature = "bd4017e0" }, # negated strength
     { offset = 0x5cc, signature = "1e2041ac" },
-    { offset = 0x5dc, signature = "2d4317e4" },
+    { offset = 0x5dc, signature = "2d4317e4 bd4013e6" }, # anchor pair and inverse step
+    { offset = 0x6d8, signature = "bd400fe1" }, # radius floor
 ]
 builds.e0f3ccfa = { fn = "f_8003d320", offset = 0x5c4, to = 0x54c }
 

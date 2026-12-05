@@ -12,7 +12,7 @@ use native_hook::{
     stats::{FLUSH_CALLS, Lines, Local, Totals},
 };
 
-use crate::{GROUPS, Piece};
+use crate::{Piece, enabled_groups};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Decline {
@@ -24,10 +24,11 @@ pub(crate) enum Decline {
     Count,
     Alias,
     Narrow,
+    UnitValue,
 }
 
 impl Decline {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::FloatControl,
         Self::Range,
         Self::Image,
@@ -36,6 +37,7 @@ impl Decline {
         Self::Count,
         Self::Alias,
         Self::Narrow,
+        Self::UnitValue,
     ];
 
     fn why(self) -> Why {
@@ -48,6 +50,7 @@ impl Decline {
             Self::Count => "particle count",
             Self::Alias => "overlapping records or stack",
             Self::Narrow => "flush-to-zero rounding boundary",
+            Self::UnitValue => "damping unit value differs from one",
         };
         let cls = if matches!(self, Self::Kernel | Self::Narrow) { Class::Kernel } else { Class::Call };
         Why { what, cls }
@@ -167,6 +170,10 @@ pub(crate) fn damping_compared(mismatch: bool) {
     });
 }
 
+pub(crate) fn damping_frame_mismatch() {
+    LOCAL.with(|local| local.add(Piece::Damping, LOOP_MISMATCH, 1));
+}
+
 fn snapshot() -> Counts {
     let workers = workers();
     let mut counts = core::array::from_fn(|piece| core::array::from_fn(|count| TOTALS.get(piece, count)));
@@ -183,7 +190,8 @@ fn snapshot() -> Counts {
 fn log(counts: &Counts) {
     let mode = if crate::mode() == Mode::Check { "check" } else { "1" };
     let mut lines = Lines::new(format!("glue (HOS_NATIVE_GLUE={mode})"));
-    for &(piece, _, _) in GROUPS {
+    for group in enabled_groups() {
+        let piece = group.piece;
         let row = &counts[piece as usize];
         let answered = row[..FIRST_REASON].iter().sum::<i64>();
         let declined = row[FIRST_REASON..AFTER_REASONS].iter().sum::<i64>();
@@ -216,7 +224,8 @@ fn log(counts: &Counts) {
 pub(crate) fn end() {
     let counts = snapshot();
     log(&counts);
-    for &(piece, _, _) in GROUPS {
+    for group in enabled_groups() {
+        let piece = group.piece;
         let row = &counts[piece as usize];
         let mut table = Table::default();
         for why in Decline::ALL {

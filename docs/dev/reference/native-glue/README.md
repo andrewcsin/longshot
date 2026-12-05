@@ -5,15 +5,13 @@ loop. The [geometry kit](leaves/SPEC.md) specifies the three leaves. The two qua
 
 ## Provenance
 
-The November geometry kit and its C implementation came from separate sessions. The kit writer described the
-routines and their floating-point behavior. The implementer worked from the [brief](leaves/BRIEF.md) using the
-specification, interface and pass/fail feedback. The December exactness gate covered the FZ boundary where
-the lift rounds a result to a normal value and the guest CPU flushes it to zero. The kernel declines that case.
-The November notes and December ledger identify the kit and result by piece. Both records leave the original
-session IDs unspecified.
+The November notes describe separate kit-writing and implementation sessions. The [implementer's brief](leaves/BRIEF.md)
+specified the kit and pass/fail feedback as inputs. The November notes and December ledger identify the kit and result
+by piece and leave the original session IDs and input history unspecified. A fresh clean-room run from the
+geometry kit will replace this kernel. The port wires the kernel through the ABI of the pinned build.
 
-The C in [the glue crate](../../../../game/crates/glue/) is the spec-written result. The port takes only ABI
-information from November's closed prototype.
+The December exactness gate covered the FZ boundary where the lift rounds a result to a normal value and the
+guest CPU flushes it to zero. The kernel declines that case.
 
 The [damping kit](damping/SPEC.md) was written by a separate Opus session. The Grok implementation session
 was `01a2472d-2358-70c0-b395-f33913f44397`. The current kernel is the gated FZ amendment from
@@ -44,11 +42,22 @@ pointers and the particle count when the hook hands back control. A changed powe
 particle to the lift, including its power calls. The kernel declines at the FZ rounding boundary or stops the
 prefix before a later particle reaches it.
 
-The loop step checks the continuation registers in check mode. The loop exit compares every byte of the
-predicted velocity records, the frame and the state the epilogue still uses. Both observers are installed only
-in check mode. A prediction that never reaches its observers remains visible in the shutdown counts.
-Measure damping from outside the whole function, since a single loop can reach the hook again.
+The loop step checks the predicted continuation registers while the lift runs in check mode. The loop exit
+compares every byte of the predicted velocity records, the frame and the state the epilogue still uses.
+Both observers are installed only in check mode. The offline callback proof executes the jump and verifies
+the actual hand-back used by the continuation. An in-game check passes when both mismatch and unpaired
+prediction counts are zero.
+
+Measure damping from outside the whole function, since a single loop can reach the hook again. Include
+`HOS_NATIVE_GLUE=0` against pinned main to account for the cost of the dormant sites. Each install group in
+`game/crates/glue/src/lib.rs` can be disabled independently for timing.
 
 The skipped power calls use scratch below the damping frame. The next power call initializes its own spills
 before reading them. The loop reads its current frame and the caller resumes in its own frame. The kernel
 declines when an array or its settings span overlaps the damping frame or the reserved scratch below it.
+
+## ExeFS patches
+
+The builder protects sites, jump targets, guards, and signatures. A patch elsewhere in a replaced routine or in the
+power routine can apply, and the native kernel may bypass the patched instructions on an answered call.
+`HOS_NATIVE_GLUE=0` runs the translated code for every call.

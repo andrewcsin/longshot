@@ -1,6 +1,6 @@
 /* (longshot) Three small leaf routines of OoT's physics glue (the game's side of Havok) on host code, giving the game's
-   results bit for bit: the bytes each routine stores and the float status bits it raises. host/oot_glue.c calls them
-   (HOS_NATIVE_GLUE) at the head of each routine and, on success, returns from the routine.
+   results bit for bit: the bytes each routine stores and the modeled float status. The Rust glue hooks call them
+   at the head of each routine and return from the routine on success.
 
      glue_quat_801c0d7c  a rotation matrix (three columns) to a normalised quaternion. The game has this routine twice
                          (at 801c0d7c and at 804f8990, the same routine); this one function answers both.
@@ -12,9 +12,9 @@
 
    The float environment of a call: the caller calls a kernel only when the guest's float control is round to nearest,
    with default NaN, alternative half precision handling and input flush all off and no trap enabled; flush-to-zero (FZ)
-   may be on or off and is passed as `fz`; the inexact bit (IXC) is already set in the guest's status. A kernel reports
-   in *fpsr the other status bits the routine raises (it may leave *fpsr alone when it raises none); the caller ORs them
-   into the guest's status. Status bit values (the Arm FPSR's): */
+   may be on or off and is passed as `fz`. The hook supplies all cumulative exception flags in its local *fpsr.
+   The kernel may report modeled flags there. The hook leaves guest FPSR unchanged, as the lift does.
+   Status bit values (the Arm FPSR's): */
 #ifndef GLUE_KERNELS_H
 #define GLUE_KERNELS_H
 #include <stdint.h>

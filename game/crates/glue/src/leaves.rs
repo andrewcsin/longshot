@@ -33,7 +33,8 @@ impl Leaf {
 type QuatKernel = unsafe extern "C" fn(*const u8, *mut u8, i32, *mut u32) -> i32;
 
 unsafe extern "C" {
-    fn glue_aabb_80825860(
+    #[link_name = "glue_aabb_80825860"]
+    fn transform_box(
         transform: *const u8,
         bounds: *const u8,
         out: *mut u8,
@@ -42,8 +43,10 @@ unsafe extern "C" {
         fz: i32,
         fpsr: *mut u32,
     ) -> i32;
-    fn glue_quat_801c0d7c(matrix: *const u8, out: *mut u8, fz: i32, fpsr: *mut u32) -> i32;
-    fn glue_qst_80171890(
+    #[link_name = "glue_quat_801c0d7c"]
+    fn matrix_to_quaternion(matrix: *const u8, out: *mut u8, fz: i32, fpsr: *mut u32) -> i32;
+    #[link_name = "glue_qst_80171890"]
+    fn transform_point(
         transform: *const u8,
         point: *const u8,
         out: *mut u8,
@@ -56,14 +59,29 @@ unsafe extern "C" {
 thread_local! {
     static INSIDE: Cell<bool> = const { Cell::new(false) };
     #[cfg(test)]
-    pub(crate) static QUAT: Cell<QuatKernel> = const { Cell::new(glue_quat_801c0d7c) };
+    pub(crate) static QUAT: Cell<QuatKernel> = const { Cell::new(matrix_to_quaternion) };
+}
+
+struct CheckingLeaf;
+
+impl CheckingLeaf {
+    fn enter() -> Self {
+        INSIDE.set(true);
+        Self
+    }
+}
+
+impl Drop for CheckingLeaf {
+    fn drop(&mut self) {
+        INSIDE.set(false);
+    }
 }
 
 fn quat_kernel() -> QuatKernel {
     #[cfg(test)]
     return QUAT.get();
     #[cfg(not(test))]
-    glue_quat_801c0d7c
+    matrix_to_quaternion
 }
 
 pub(crate) fn box_transform(cx: &mut SiteCx<'_, '_>) -> i32 {
@@ -87,11 +105,12 @@ pub(crate) fn qs_point(cx: &mut SiteCx<'_, '_>) -> i32 {
 }
 
 fn entry(cx: &mut SiteCx<'_, '_>, leaf: Leaf, function: u64, reported: &AtomicBool) -> i32 {
-    if INSIDE.get() {
-        return 0;
-    }
     let mode = mode_at_call();
     if mode == Mode::Off || (mode == Mode::On && !native_enabled()) {
+        return 0;
+    }
+    if mode == Mode::Check && INSIDE.get() {
+        // The translated leg of the outer prediction is part of the same call.
         return 0;
     }
     let piece = leaf.piece();
@@ -185,18 +204,12 @@ impl Call {
         // gives the same sizes in its scratch and preserves box/output aliasing.
         let done = unsafe {
             match self.input {
-                Input::Box { transform, bounds, half, bias, .. } => glue_aabb_80825860(
-                    transform,
-                    bounds_copy.unwrap_or(bounds),
-                    out,
-                    half,
-                    bias,
-                    self.fz,
-                    &raw mut fpsr,
-                ),
+                Input::Box { transform, bounds, half, bias, .. } => {
+                    transform_box(transform, bounds_copy.unwrap_or(bounds), out, half, bias, self.fz, &raw mut fpsr)
+                }
                 Input::Matrix(matrix) => quat_kernel()(matrix, out, self.fz, &raw mut fpsr),
                 Input::Point { transform, point, half } => {
-                    glue_qst_80171890(transform, point, out, half, self.fz, &raw mut fpsr)
+                    transform_point(transform, point, out, half, self.fz, &raw mut fpsr)
                 }
             }
         };
@@ -237,10 +250,11 @@ fn compare(cx: &mut SiteCx<'_, '_>, piece: Piece, function: u64, reported: &Atom
         }
     };
     let before = Regs::of(cx);
-    INSIDE.set(true);
-    // SAFETY: the context is this thread's running site context. The re-entered callback declines while inside.
-    let ran = unsafe { host_sys::call::run_on(ctx(cx), function) };
-    INSIDE.set(false);
+    let ran = {
+        let _inside = CheckingLeaf::enter();
+        // SAFETY: this is the running site context. The re-entered callback lets the lift execute.
+        unsafe { host_sys::call::run_on(ctx(cx), function) }
+    };
     if !ran {
         stats::call(piece, Err(Decline::CheckUnavailable), false, false);
         return 0;

@@ -33,23 +33,40 @@ impl Piece {
 }
 
 type Callback = (&'static str, SiteFn);
-type Group = (Piece, &'static [Callback], &'static [Callback]);
 
-// Each piece installs on its own. The two matrix entries use the same kernel.
+struct Group {
+    enabled: bool,
+    piece: Piece,
+    entries: &'static [Callback],
+    observers: &'static [Callback],
+}
+
+// Toggle one row for an isolated timing build. Each group owns its entries and observers.
 const GROUPS: &[Group] = &[
-    (Piece::Box, &[("glue.boxTransform", leaves::box_transform)], &[]),
-    (
-        Piece::MatrixQuat,
-        &[("glue.matrixQuat", leaves::matrix_quat), ("glue.matrixQuatCopy", leaves::matrix_quat_copy)],
-        &[],
-    ),
-    (Piece::QsPoint, &[("glue.qsPoint", leaves::qs_point)], &[]),
-    (
-        Piece::Damping,
-        &[("glue.damping", damping::on_loop)],
-        &[("glue.dampingStep", damping::on_step), ("glue.dampingEnd", damping::on_end)],
-    ),
+    Group {
+        enabled: true,
+        piece: Piece::Box,
+        entries: &[("glue.boxTransform", leaves::box_transform)],
+        observers: &[],
+    },
+    Group {
+        enabled: true,
+        piece: Piece::MatrixQuat,
+        entries: &[("glue.matrixQuat", leaves::matrix_quat), ("glue.matrixQuatCopy", leaves::matrix_quat_copy)],
+        observers: &[],
+    },
+    Group { enabled: true, piece: Piece::QsPoint, entries: &[("glue.qsPoint", leaves::qs_point)], observers: &[] },
+    Group {
+        enabled: true,
+        piece: Piece::Damping,
+        entries: &[("glue.damping", damping::on_loop)],
+        observers: &[("glue.dampingStep", damping::on_step), ("glue.dampingEnd", damping::on_end)],
+    },
 ];
+
+fn enabled_groups() -> impl Iterator<Item = &'static Group> {
+    GROUPS.iter().filter(|group| group.enabled)
+}
 
 const SWITCH: &str = "HOS_NATIVE_GLUE";
 const UNREAD: u8 = 0xff;
@@ -103,10 +120,10 @@ pub fn callbacks() -> Vec<Callback> {
     let mode = mode();
     let mut callbacks = Vec::new();
     if mode != Mode::Off {
-        for &(_, entries, check_sites) in GROUPS {
-            callbacks.extend(entries);
+        for group in enabled_groups() {
+            callbacks.extend(group.entries);
             if mode == Mode::Check {
-                callbacks.extend(check_sites);
+                callbacks.extend(group.observers);
             }
         }
     }

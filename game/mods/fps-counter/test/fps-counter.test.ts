@@ -214,6 +214,19 @@ export default {
     assert.ok(Math.abs(1920 - (box.x + box.width) - 27) < 0.5, `at the right: ${1920 - (box.x + box.width)} from it`);
     const line = box.y + Number(digit.y);
     assert.ok(Math.abs(line - (76 + 13.5 - 0.15 * size)) < 1, `under the banner: the number's line at ${line}`);
+    // (the window resized while the menu is open: 1280x1024, 2/3 of a pixel a virtual px; the unit 1024 / 720 x 0.9 =
+    //  1.28 px, the banner max(52, 25.6 / 1.28 + 36) units: 72 px, 108 virtual px, and 10 points 19.2; the margin 38)
+    game.ui.host("system/fps-counter", "settings", { width: 1280, height: 1024 });
+    await game.frames(16);
+    {
+      const d = ops(game).find((c) => c.op === "text" && /^[0-9]$/.test(String(c.text)) && c.align === "center")!;
+      const h = game.ui.findAll({ kind: "Canvas" })
+        .find((c) => (game.ui.canvas(c) as UiDraw[]).some((o) => o.op === "text" && o.y === d.y))!;
+      const b = game.ui.layout(h.id), s = 1024 / 720 * 0.9 * 1.5, at = b.y + Number(d.y);
+      assert.ok(Math.abs(at - (108 + 10 * s - 0.15 * 28 * s)) < 1, `resized: the number's line at ${at}`);
+      assert.ok(Math.abs(1920 - (b.x + b.width) - 38) < 1, `resized: ${1920 - (b.x + b.width)} from the right`);
+    }
+    game.ui.host(null);
     game.menu.open(false);
     await game.frames(16);
     assert.equal(game.frameStatsAsked.detail, "breakdown", "shut: as it was");

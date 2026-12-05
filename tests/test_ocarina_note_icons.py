@@ -6,10 +6,12 @@ input for the low D and the four arrows, and none of the Switch 2's notes; the o
 that the start's file and the live writes follow the row (its key, and the live loop's compare), and that the builder
 writes the flags texture_runs reads.
 
-python -I -B tests/test_ocarina_note_icons.py [--cc gcc]
+python -I -B tests/test_ocarina_note_icons.py [--cc CC]   ($CC, else gcc, else clang)
 """
 import argparse
+import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -86,7 +88,8 @@ int main(void) {
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
+    # (run alone: $CC when set, else gcc, else clang; run_all.py passes its own with --cc)
+    p.add_argument("--cc", default=os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang") or "gcc")
     a = p.parse_args()
     src = (ROOT / "host" / "prompts.c").read_text(encoding="utf-8")
     api = (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")

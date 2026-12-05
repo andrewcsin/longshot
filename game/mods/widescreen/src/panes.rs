@@ -733,6 +733,43 @@ mod tests {
     }
 
     #[test]
+    fn a_system_overlay_built_before_the_mod_started_has_its_prompts_squeezed_from_its_root_s_first_placing() {
+        // (the mod switched off and on again while SystemOverlay_00 stays built: no ui.layoutBuilt for it, but the
+        // start's forced pass places its root, then the panes made from it)
+        const OVERLAY: u64 = 0x4000;
+        const ROOT: u64 = 0x5_ff00;
+        const FOOTER: u64 = 0x6_0000;
+        const BACKGROUND: u64 = 0x6_00b0;
+        let mut mem = FakeMem::default();
+        mem.add(ROOT, OVERLAY, ("SystemOverlay_00", "RootPane"), [0.0, 0.0, 3840.0, 2160.0]);
+        mem.add(FOOTER, OVERLAY, ("SystemOverlay_00", "N_Footer_00"), [0.0, 0.0, 3840.0, 200.0]);
+        mem.add(BACKGROUND, OVERLAY, ("SystemOverlay_00", "P_UpSh_00"), [0.0, 0.0, 3840.0, 200.0]);
+        let mut ui = Ui::new();
+        let inp = TickIn {
+            ratio: 21.0 / 9.0,
+            hud_layout: 0,
+            menus_extended: false,
+            keep_mask: 0x15,
+            keep_forced: false,
+            placements: [DEFAULT_PLACEMENT; 3],
+        };
+        ui.tick(&inp, &mem);
+        ui.placed(&mut mem, ROOT, 0, Scope::default());
+        for pane in [FOOTER, BACKGROUND] {
+            let p = mem.panes.get_mut(&pane).unwrap();
+            (p.x, p.xx, p.yy) = (960.0, 1.0, 1.0);
+            ui.placed(&mut mem, pane, ROOT, Scope::default());
+        }
+        let k = (16.0 / 9.0) / (21.0 / 9.0);
+        let (f, b) = (mem.get(FOOTER), mem.get(BACKGROUND));
+        assert_eq!((f.x, f.xx, f.yy), (960.0 * k, k, 1.0), "the prompts at their own shape in the middle 16:9");
+        assert_eq!((b.x, b.xx), (960.0, 1.0), "the overlay's background stays over the whole picture");
+        // (placed again, its root seen before: noted once, squeezed once)
+        ui.placed(&mut mem, ROOT, 0, Scope::default());
+        assert_eq!(ui.squeezed.len(), 1);
+    }
+
+    #[test]
     fn a_menus_root_is_drawn_smaller_on_a_narrower_screen() {
         let mut ui = Ui::new();
         let mut mem = FakeMem::default();

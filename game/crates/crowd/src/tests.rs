@@ -682,3 +682,158 @@ fn under_flush_to_zero_and_any_status_the_hooks_leave_fpsr_as_it_was() {
         assert_eq!(c.fpsr, fpsr);
     }
 }
+
+/// A capsule kernel double that answers as the real one but leaves every field it need not set holding garbage: an
+/// address the hook must never read unless its region is flagged written.
+fn garbage_capsule(x: &[u64; 32], fz: c_int, o: *mut Out, why: &mut c_int) -> c_int {
+    let mut real = MaybeUninit::<Out>::zeroed();
+    let done = whole::capsule_kernel(x, fz, real.as_mut_ptr(), why);
+    // SAFETY: `o` is the hook's answer, `real` this function's; the garbage is written first, then only the fields
+    // the interface says a done call sets.
+    unsafe {
+        core::ptr::write_bytes(o.cast::<u8>(), 0xa5, core::mem::size_of::<Out>());
+        let r = real.assume_init_ref();
+        (*o).result = r.result;
+        (*o).acc_written = r.acc_written;
+        (*o).pen_written = r.pen_written;
+        (*o).table_written = r.table_written;
+        if r.acc_written != 0 {
+            (*o).acc_at = r.acc_at;
+            (*o).acc = r.acc;
+        }
+        if r.table_written != 0 {
+            (*o).table_at = r.table_at;
+            (*o).table = r.table;
+        }
+    }
+    done
+}
+
+#[test]
+fn a_region_not_flagged_written_is_never_read() {
+    let _g = test_start(Mode::On);
+    whole::KERNELS.set(whole::Kernels { capsule: garbage_capsule, agent: whole::Kernels::REAL.agent });
+    // outside the capsule: the score table alone; the accumulator's and the penalty table's addresses are garbage
+    let mut c = capsule(3.0);
+    let want = kernel(whole::Kernels::REAL.capsule, &c).expect("done");
+    assert_eq!((want.acc_written, want.pen_written, want.table_written), (0, 0, 1));
+    assert_eq!(run("crowd.capsule", &mut c), 1);
+    assert_eq!(fake::read(TABLE, 512), want.table);
+    assert_eq!(fake::marks(), vec![(TABLE, 512)], "only the flagged region stored and marked");
+    // the time pair's first word zero: nothing written, every address garbage
+    let mut c = capsule(3.0);
+    fake::write(BLOCK + 0x50, &f32s(&[0.0, 1.0]));
+    assert_eq!(run("crowd.capsule", &mut c), 1);
+    assert_eq!((c.x[0], fake::marks().len()), (0, 1));
+}
+
+#[test]
+fn check_mode_compares_a_way_out_that_writes_nothing_whatever_its_unused_destinations() {
+    let _g = test_start(Mode::Check);
+    // a neighbour of weight 0 (nothing to avoid, 0 returned), its unused cells pointing outside the window
+    let mut c = agents(5.0);
+    fake::write(AGENTS + 0x100 + 0xd8, &f32s(&[0.0]));
+    fake::write_u64(CELLS, 0x7000_0000_0000);
+    fake::write_u64(CELLS + 8, 0x7000_0000_0000);
+    fake::write_u64(SP, 0x7000_0000_0000);
+    // the lifted routine, wrong on purpose: it returns 1
+    fake::add_function(AGENT_FN, |_| host_sys::call::CallResult { x0: 1, s0: 0.0, s1: 0.0 });
+    assert_eq!(run("crowd.agent", &mut c), 1);
+    let s = |x| stats::total(Piece::Agent, x);
+    assert_eq!((s(S::Native), s(S::Checked), s(S::Unchecked), s(S::Mismatch)), (1, 1, 0, 1));
+    assert!(fake::log_lines().iter().any(|(_, l)| l.contains("in agent f_820e1d60: x0 host 0x0 lifted 0x1")));
+}
+
+#[test]
+fn check_mode_compares_fpcr_at_the_loops_way_out() {
+    let _g = test_start(Mode::Check);
+    let want = loop_kernel(&choice()).expect("the kernel does this loop");
+    let mut c = choice();
+    assert_eq!(run("crowd.choose", &mut c), 0);
+    (c.vreg[21], c.vreg[28]) = (want.v[21], want.v[28]);
+    c.fpcr ^= 1 << 24;
+    run("crowd.chooseEnd", &mut c);
+    assert_eq!((stats::total(Piece::Choose, S::Checked), stats::total(Piece::Choose, S::Mismatch)), (1, 1));
+    assert!(fake::log_lines().iter().any(|(_, l)| l.contains("in choose f_820e3140: FPCR host 0x0 lifted 0x1000000")));
+}
+
+#[test]
+fn a_store_anywhere_in_the_loaded_image_is_declined() {
+    let _g = test_start(Mode::On);
+    for (what, base, end) in [
+        ("inside a module other than main", TABLE - 0x100, TABLE + 0x1000),
+        ("across the image's start", TABLE + 0x100, TABLE + 0x1000),
+        ("across the image's end", ACC - 0x1000, ACC + 8),
+    ] {
+        let mut c = capsule(0.2);
+        let (table, acc) = (fake::read(TABLE, 512), fake::read(ACC, 16));
+        // (main elsewhere: only the loaded image's span covers the destination)
+        fake::set_main_image(host_sys::info::MainImage { base: 0x9000_0000, size: 0x1000, code_end: 0x9000_0800 });
+        fake::set_image_span(base, end);
+        let before = stats::total_why(Piece::Capsule, Reason::Kernel(2));
+        assert_eq!(run("crowd.capsule", &mut c), 0, "{what}");
+        assert_eq!((fake::read(TABLE, 512), fake::read(ACC, 16)), (table, acc), "{what}: nothing stored");
+        assert_eq!(stats::total_why(Piece::Capsule, Reason::Kernel(2)), before + 1, "{what}");
+        crate::MODE.store(Mode::Check as u8, Relaxed);
+        assert_eq!(run("crowd.capsule", &mut c), 0, "{what}: check mode declines it alike");
+        crate::MODE.store(Mode::On as u8, Relaxed);
+    }
+    assert!(fake::marks().is_empty());
+}
+
+#[test]
+fn short_lived_workers_leave_exact_totals_and_no_table() {
+    let _g = test_start(Mode::On);
+    let before = stats::live_tables();
+    for _ in 0..40 {
+        std::thread::spawn(|| {
+            host_sys::fake::set_build("test", crate::layout::BUILD);
+            let mut c = capsule(0.2);
+            for _ in 0..2 {
+                run("crowd.capsule", &mut c);
+                c.x[0] = POS;
+            }
+        })
+        .join()
+        .expect("the worker");
+    }
+    assert_eq!((stats::total(Piece::Capsule, S::Calls), stats::total(Piece::Capsule, S::Native)), (80, 80));
+    assert!(stats::live_tables() <= before, "every worker's table freed at its end");
+}
+
+#[test]
+fn a_snapshot_taken_while_workers_count_is_coherent() {
+    let _g = test_start(Mode::On);
+    let stop = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
+    let workers: Vec<_> = (0..3)
+        .map(|_| {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                host_sys::fake::set_build("test", crate::layout::BUILD);
+                let mut c = capsule(0.2);
+                let mut n = 0u32;
+                while !stop.load(Relaxed) {
+                    // (answered, then declined by the gate: two outcomes interleaved)
+                    c.fpcr = if n.is_multiple_of(2) { 0 } else { 1 << 22 };
+                    run("crowd.capsule", &mut c);
+                    c.x[0] = POS;
+                    n += 1;
+                }
+            })
+        })
+        .collect();
+    let (mut n, mut seen) = (0, 0);
+    while n < 2000 || seen < 300 {
+        let t = stats::snapshot_for_test();
+        assert_eq!(t.0, t.1 + t.2, "one snapshot: calls = native + lifted");
+        (n, seen) = (n + 1, t.0);
+        assert!(n < 10_000_000, "the workers made no calls");
+    }
+    stop.store(true, Relaxed);
+    for w in workers {
+        w.join().expect("a worker");
+    }
+    let t = stats::snapshot_for_test();
+    assert_eq!(t.0, t.1 + t.2);
+    assert!(t.0 > 0);
+}

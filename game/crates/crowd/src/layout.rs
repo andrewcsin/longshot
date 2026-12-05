@@ -36,6 +36,10 @@ pub(crate) const PENALTIES_CELL_X: usize = 7;
 pub(crate) const SP: usize = 31;
 /// The stack argument, the accumulator's address: the word at this offset from SP at entry.
 pub(crate) const ACC_STACK_ARG: u64 = 0;
+/// The candidate block's time pair (its first float zero: the capsule routine returns at once, writing nothing).
+pub(crate) const BLOCK_TIME: u64 = 0x50;
+/// A character's weight (the neighbour's zero: the routine returns at once, writing nothing).
+pub(crate) const CHAR_WEIGHT: u64 = 0xd8;
 /// The score table's bytes (32 groups of four floats), and one group's.
 pub(crate) const SCORES_BYTES: usize = 512;
 pub(crate) const GROUP_BYTES: usize = 16;

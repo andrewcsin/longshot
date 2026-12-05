@@ -28,12 +28,12 @@ use game_sites::SiteCx;
 use host_sys::ctx::Ctx;
 use native_hook::Regs;
 use native_hook::check::seen_diff;
-use native_hook::mem::{mark, span};
+use native_hook::mem::mark;
 
 use crate::ffi::{self, AgentCall, CapsuleCall, Out};
 use crate::layout::{
-    ACC_BYTES, ACC_STACK_ARG, AGENT_FN, AGENT_X, CAPSULE_FN, CAPSULE_X, GROUP_BYTES, PENALTIES_BYTES, PENALTIES_CELL_X,
-    SCORES_BYTES, SCORES_CELL_X, SP,
+    ACC_BYTES, ACC_STACK_ARG, AGENT_FN, AGENT_X, BLOCK_TIME, CAPSULE_FN, CAPSULE_X, CHAR_WEIGHT, GROUP_BYTES,
+    PENALTIES_BYTES, PENALTIES_CELL_X, SCORES_BYTES, SCORES_CELL_X, SP,
 };
 use crate::stats::{self, Piece, Reason, S};
 use crate::{Mode, ab_off, gate_open};
@@ -143,19 +143,19 @@ fn answer(kernel: Kernel, c: *mut Ctx, o: &mut MaybeUninit<Out>) -> Result<Answe
         return Err(Reason::Kernel(why));
     }
     let p = o.as_ptr();
-    // SAFETY: a done call: the kernel set the result, the flags and the address and bytes of each region it flags
-    // written. Each is read through the raw pointer alone, never the whole struct (the rest is left as it was).
+    // SAFETY: a done call: the kernel set the result and the three flags, and the address and bytes of each region
+    // it flags written, nothing else (kernels/crowd_kernels.h). So the flags are read first, and a region's address
+    // only when its flag is set; each field through the raw pointer alone, never the whole struct.
     unsafe {
-        let region =
-            |w: c_int, at: u64, bytes: *const u8, n: usize, what| (w != 0).then_some((Region { at, n, what }, bytes));
-        Ok(Answer {
-            result: (*p).result,
-            writes: [
-                region((*p).acc_written, (*p).acc_at, (&raw const (*p).acc).cast(), ACC_BYTES, ACC),
-                region((*p).pen_written, (*p).pen_at, (&raw const (*p).pen).cast(), PENALTIES_BYTES, PENALTIES),
-                region((*p).table_written, (*p).table_at, (&raw const (*p).table).cast(), SCORES_BYTES, SCORES),
-            ],
-        })
+        let acc = ((*p).acc_written != 0)
+            .then(|| (Region { at: (*p).acc_at, n: ACC_BYTES, what: ACC }, (&raw const (*p).acc).cast::<u8>()));
+        let pen = ((*p).pen_written != 0).then(|| {
+            (Region { at: (*p).pen_at, n: PENALTIES_BYTES, what: PENALTIES }, (&raw const (*p).pen).cast::<u8>())
+        });
+        let table = ((*p).table_written != 0).then(|| {
+            (Region { at: (*p).table_at, n: SCORES_BYTES, what: SCORES }, (&raw const (*p).table).cast::<u8>())
+        });
+        Ok(Answer { result: (*p).result, writes: [acc, pen, table] })
     }
 }
 
@@ -195,7 +195,25 @@ fn store(a: &Answer, to: [*mut u8; 3], c: *mut Ctx) {
 /// score table through its cell, the penalty table through its cell (the neighbour routine), the accumulator through
 /// the stack argument. A cell that cannot be read is left out (the routine would not get past it either).
 fn destinations(k: Piece, entry: &Regs) -> Vec<Region> {
-    let cell = |a: u64| span(a, 8).map(|s| s.ld64(0));
+    // (every probe a copy that never faults: a cell the path does not read may be on a page with nothing behind it)
+    let word = |a: u64| {
+        let mut b = [0u8; 8];
+        host_sys::mem::copy_out(a, &mut b).then(|| u64::from_le_bytes(b))
+    };
+    let float_zero = |a: u64| {
+        let mut b = [0u8; 4];
+        host_sys::mem::copy_out(a, &mut b) && u32::from_le_bytes(b) & 0x7fff_ffff == 0
+    };
+    // the ways out that write nothing, told by the first value each routine reads: the capsule's first time (zero: it
+    // returns at once), the neighbour's weight (zero: nothing to avoid)
+    let nothing = match k {
+        Piece::Capsule => float_zero(entry.x[CAPSULE_X[5]].wrapping_add(BLOCK_TIME)),
+        _ => float_zero(entry.x[AGENT_X[1]].wrapping_add(CHAR_WEIGHT)),
+    };
+    if nothing {
+        return Vec::new();
+    }
+    let cell = word;
     let mut v = Vec::with_capacity(3);
     if let Some(at) = cell(entry.x[SP].wrapping_add(ACC_STACK_ARG)) {
         v.push(Region { at, n: ACC_BYTES, what: ACC });
@@ -218,20 +236,25 @@ struct Expected {
 
 impl Expected {
     /// The destinations (with every region the answer writes, should one fall outside them) copied now, before the
-    /// lifted routine runs, then the answer's bytes laid over them. `None`: a destination cannot be read (not
-    /// compared).
+    /// lifted routine runs, then the answer's bytes laid over them. A destination of the inputs that cannot be read is
+    /// left out (the routine cannot write it either); `None` (not compared) only when a region the answer writes
+    /// cannot be read.
     fn new(k: Piece, entry: &Regs, a: &Answer) -> Option<Self> {
-        let mut all = destinations(k, entry);
+        let mut all: Vec<(Region, bool)> = destinations(k, entry).into_iter().map(|d| (d, false)).collect();
         for (r, _) in a.writes.iter().flatten() {
-            if !all.iter().any(|d| d.at == r.at && d.n == r.n) {
-                all.push(*r);
+            match all.iter_mut().find(|(d, _)| d.at == r.at && d.n == r.n) {
+                Some(d) => d.1 = true,
+                None => all.push((*r, true)),
             }
         }
         let mut regions = Vec::with_capacity(all.len());
-        for d in all {
+        for (d, written) in all {
             let mut b = vec![0u8; d.n];
             if !host_sys::mem::copy_out(d.at, &mut b) {
-                return None;
+                if written {
+                    return None;
+                }
+                continue;
             }
             for (w, bytes) in a.writes.iter().flatten() {
                 let (lo, hi) = (d.at.max(w.at), (d.at + d.n as u64).min(w.at + w.n as u64));

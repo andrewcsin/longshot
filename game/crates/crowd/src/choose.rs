@@ -174,6 +174,8 @@ pub(crate) fn on_choose(cx: &mut SiteCx<'_, '_>) -> i32 {
                 } else {
                     stats::count(Piece::Choose, S::Pending, 1);
                     PENDING.set(Some(want));
+                    // (published now: the call is whole, its answer waiting; the way out counts its compare)
+                    stats::commit();
                 }
             }
             Err(r) => {
@@ -211,7 +213,8 @@ pub(crate) fn on_choose_end(cx: &mut SiteCx<'_, '_>) -> i32 {
     let got = Regs::of(cx);
     stats::count(Piece::Choose, S::Pending, -1);
     stats::count(Piece::Choose, S::Checked, 1);
-    if let Some(what) = kept_diff(&want, &got, KEPT_X, KEPT_V) {
+    let fpcr = || (want.fpcr != got.fpcr).then(|| format!("FPCR host {:#x} lifted {:#x}", want.fpcr, got.fpcr));
+    if let Some(what) = kept_diff(&want, &got, KEPT_X, KEPT_V).or_else(fpcr) {
         stats::mismatch(Piece::Choose, &what);
     }
     stats::call_done();

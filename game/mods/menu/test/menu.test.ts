@@ -391,11 +391,11 @@ function tableRows(page: string, decls: ReadonlyMap<string, Decl>): string[] {
 const PLACED: Record<string, readonly string[]> = {
   graphics: [
     "quality_preset", "# resolution", "ultrawide", "output_res", "custom_output_size", "handheld_profile", "dlss",
-    "dlss_model", "fsr4_model", "dlss_pre_bloom", "skip_upscaler_wait", "dynamic_resolution", "drs_min_scale", "resolution", "sharpness", "dlss5",
+    "dlss_model", "fsr4_model", "dlss_pre_bloom", "game_aa", "skip_upscaler_wait", "dynamic_resolution", "drs_min_scale", "resolution", "sharpness", "dlss5",
     "> dlss5_settings", "# framegen", "frame_generation", "frame_generation_multiplier", "frame_generation_target",
     "frame_generation_by", "dlss_fg_through", "frame_rate_cap", "frame_rate_cap_custom", "nvidia_reflex", "amd_anti-lag_2", "# screen",
     "fullscreen",
-    "fullscreen_monitor", "crt_filter", "crt_lines", "ultrawide_menus", "hud_layout", "hud_health_x", "hud_health_y",
+    "fullscreen_monitor", "crt_filter", "crt_lines", "ultrawide_menus", "fill_title_screen", "hud_layout", "hud_health_x", "hud_health_y",
     "hud_health_scale", "hud_buttons_x", "hud_buttons_y", "hud_buttons_scale", "hud_minimap_x", "hud_minimap_y",
     "hud_minimap_scale", "reset_hud_placement", "vsync", "upscaling", "# more", "> graphics_hdr", "> graphics_post",
     "> graphics_detail", "> graphics_accessibility", "> graphics_gpu",
@@ -476,7 +476,7 @@ const PLACED: Record<string, readonly string[]> = {
     "inv_mask_gerudo", "inv_mask_truth",
   ],
   inv_upgrades: [
-    "inv_gauntlets", "inv_scale", "inv_wallet", "inv_quiver", "inv_bullet_bag", "inv_bomb_bag", "inv_stick_bag",
+    "inv_gauntlets", "inv_scale", "inv_wallet", "inv_rupees", "inv_quiver", "inv_bullet_bag", "inv_bomb_bag", "inv_stick_bag",
     "inv_nut_bag", "inv_magic_meter", "inv_double_defense",
   ],
   inv_quest: [
@@ -1262,9 +1262,9 @@ export default {
     assert.notEqual(focusedKey(game), "@search", "the menu's focus starts on a row, not the search");
     const type = async (text: string) => {
       game.ui.change(input(game, "@search"), text);
-      // (the pages are read and made searchable one at a time, a few frames each)
-      for (let i = 0; i < 300 && (shows(game, "Searching…") || i < 3); i++)
-        await game.frames(1);
+      // (the pages are read and made searchable one at a time, a few frames each, results listed from those done: every
+      //  page's before they are looked at)
+      await game.frames(300);
       await drawn(game);
     };
     const results = () => drawnKeys(game).filter((k) => k.startsWith("@result:")).map((k) => k.slice(8));
@@ -1286,6 +1286,30 @@ export default {
     await drawn(game);
     assert.equal(input(game, "@search").value, "", "Back: the search over");
     assert.ok(drawnKeys(game).includes("frame_pacing"), "and the page as it was");
+  },
+
+  "search: finds a choice by its options' names and hints, and a word with or without its hyphen": async (
+    game: Game, assert: Assert) => {
+    await started(game, menuDecls(game));
+    const results = () => drawnKeys(game).filter((k) => k.startsWith("@result:")).map((k) => k.slice(8));
+    const type = async (text: string) => {
+      game.ui.change(input(game, "@search"), text);
+      await game.frames(300);   // (every page read and made searchable)
+      await drawn(game);
+    };
+    const upscaler = declOf("dlss")!;
+    const only = (word: string, where: readonly string[]) => {
+      assert.ok(where.some((t) => t.includes(word)), `${word} is the Upscaler's`);
+      assert.ok(!upscaler.label.includes(word) && !String(upscaler.help).includes(word), `${word}: not its label or help`);
+    };
+    only("MAKO", upscaler.choices as string[]);
+    await type("mako");
+    assert.ok(results().includes("dlss"), `an option's name: ${results()}`);
+    only("Qualcomm", upscaler.choiceHints as string[]);
+    await type("qualcomm");
+    assert.ok(results().includes("dlss"), `an option's hint: ${results()}`);
+    await type("antialiasing");
+    assert.ok(results().includes("dlss"), `written without the hyphen: ${results()}`);
   },
 
   "search: the field scrolls away with its page, and keeps the focus as results take the rows' place": async (

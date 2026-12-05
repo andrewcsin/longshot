@@ -227,10 +227,10 @@ retranslate evicted ones as needed. Normal launches don't perform the compaction
   only), where it compiles and draws right. On AMD's Windows driver on GCN, whose compiler took minutes over each such
   stage, and on Mesa's Intel driver, a 32-invocation stage with no warp operation in a loop has its ballots, votes and
   shuffles go through workgroup memory instead (`device_policy.h` `mesh_shared_warp`, `RX_VK_MESH_SHARED_WARP`).
-- Its threads: the game's own, one render thread that replays every command buffer, from 4 cores (where Auto's mode is
-  safe; or alone with serial replay at 4 or more cores when only buffer-pool mirrors are absent on integrated GPUs or
-  `buffer_mirrors=Off`) a recorder thread that makes the driver's calls for it and ends and submits each part the replay hands
-  it, and a presenter thread ([threads.md](threads.md)).
+- Its threads: the game's own; a render thread that replays every command buffer (under Auto from 4 cores with mirrored
+  buffer pools, otherwise the game's submitting thread replays); a recorder thread, wherever Auto's mode is safe, that
+  makes the driver's calls for the replay and ends and submits each part it hands over; and a presenter thread
+  ([threads.md](threads.md)).
 - `gpu/vk` is the only renderer. Without a usable Vulkan nothing is drawn, and the log says "no renderer".
 - The interface between the host and the renderer is `MkwVkHost` / `MkwVkRenderer` in
   [`gpu/vk/vk_api.h`](../../../gpu/vk/vk_api.h). Any change to it bumps `MKWVK_API_VERSION`, and both binaries are rebuilt
@@ -353,6 +353,12 @@ again on every submission. Prewarm workers' byte and slot reservations remain
 protected; a speculative prewarm never displaces a returned spare. Displaced
 buffers are destroyed outside the spare-pool mutex, using the usual asynchronous
 release path unless `RX_VK_CAP_FREE_ASYNC=0` is set.
+
+With `RX_VK_CAP_READY` (on on Linux) the places are by size: the twelve are for the spares of 32 MB and more, and the
+smaller ones have 32 of their own, within the same byte allowance. A completed capture that finds its kind's places
+full replaces a spare of that kind (the most represented size among them first, as above), so a small return never
+lets a large spare go for a place; one that finds the bytes short replaces any spare, as above. With
+`RX_VK_CAP_ARENA_MB` a capture's buffer made in the arena goes back to it and is no spare.
 
 `unaccounted` is the driver's count less the VRAM sum. It is the memory the renderer did not allocate itself: the
 swapchain, the driver's pipelines and its own objects, memory the upscaler libraries allocate internally, two small

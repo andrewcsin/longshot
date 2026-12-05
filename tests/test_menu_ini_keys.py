@@ -88,6 +88,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "fast_forward_speed": "&opts.fast_forward_speed",   # (#2800: system/gameplay's Fast-forward speed, an area mod's setting)
     "fast_forward_trigger": "&opts.fast_forward_trigger",   # (#2800: system/gameplay's Fast-forward trigger, an area mod's setting)
     "field_of_view": "&opts.fov",
+    "fill_title_screen": "game:WIDESCREEN",   # (new with the widescreen system mod's Fill title screen)
     "fps_counter": "&opts.show_fps",
     "fps_counter_position": "&opts.fps_corner",
     "fps_counter_size": "&opts.fps_size",
@@ -127,6 +128,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "fullscreen": "&opts.fullscreen",
     "fullscreen_monitor": "&monitor_pick",
     "fullscreen_mode": "&opts.fullscreen_mode",   # (new with the Fullscreen mode row, 2026-12-05)
+    "game_aa": "&opts.game_aa",   # (new with the Anti-aliasing row, 2026-12-05)
     "game_language": "&opts.game_lang",
     "game_queue_priority": "&opts.game_queue_priority",
     "game_speed": "&opts.realtime",

@@ -8,7 +8,7 @@ starting point below, then look up any single setting in the list.
 | Input | Open or close the menu | Move around it |
 |---|---|---|
 | **Keyboard** | <kbd>F1</kbd>, <kbd>Insert</kbd> or <kbd>Esc</kbd> | <kbd>Q</kbd> and <kbd>E</kbd> (or <kbd>Tab</kbd> and <kbd>Shift</kbd>+<kbd>Tab</kbd>) switch tabs, the arrow keys choose and change, <kbd>Enter</kbd> changes too, <kbd>Esc</kbd> goes back |
-| **Controller** | **Home**, or **Select** and **Start** together (or click the touchpad on a DualShock 4 or DualSense) | LB and RB (or the triggers) switch tabs, the D-pad chooses and changes, A changes and opens a page, B goes back |
+| **Controller** | **Select** and **Start** together, or the button picked in **Controls → Controller menu button** (**Home** by default; a back button, or the touchpad's click on a DualShock 4 or DualSense) | LB and RB (or the triggers) switch tabs, the D-pad chooses and changes, A changes and opens a page, B goes back |
 | **Mouse** | | Click a tab or a row's name, click the left or right half of a value to lower or raise it, drag a slider, turn the wheel to scroll, right-click to go back |
 
 <kbd>F1</kbd> always opens the menu. **Controls → Menu shortcut** can take <kbd>Esc</kbd> or <kbd>Insert</kbd> off the
@@ -56,8 +56,9 @@ previous resolution. Other mode changes apply after a restart.
 - **Ultrawide and 4:3:** leave **Aspect ratio** on your monitor's shape (the default). The 3D fills the screen and always
   shows at least what a 16:9 screen does: a wider screen adds more at the sides, a narrower one (16:10, 4:3) adds more
   above and below. The HUD keeps its 16:9 size with its corners at the screen's edges (or in the middle, with **HUD layout**). Movies keep
-  their 16:9 shape, with bars at the sides on wider screens and above and below on narrower screens like 16:10 and 4:3.
-  **Ultrawide menus** at Extended does the same for the menus: they keep their own size, and what sits at
+  their 16:9 shape, with bars at the sides on wider screens and above and below on narrower screens like 16:10 and 4:3,
+  except the title screen's, which **Fill title screen** zooms to a wider screen's width. **Ultrawide menus** at Extended
+  does the same for the menus: they keep their own size, and what sits at
   their sides (the pause menu's panels, its pages, the item and map screens' side panes) moves out to the screen's edges.
 - **HDR:** turn on **HDR** (Expanded or Native), then set **HDR peak brightness** to your monitor's.
 
@@ -82,6 +83,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | DLSS model | Transformer (K) (CNN (E) in its place on cards with less than 7 GB of video memory), Transformer 2 (M), Transformer 2 (L), NVIDIA default, CNN (E), CNN (F) (shown where DLSS runs, with DLSS or DLAA chosen as the Upscaler) | Transformer (K); CNN (E) under 7 GB |
 | | FSR 4 model | Auto (AMD's), Lite (INT8). Shown only on AMD GPUs that run FSR 4, on Windows with FSR SDK 2.4's upscaler DLL (the one the build fetches, checked by its SHA-256). On a GPU AMD lists no FSR 4 model for, Lite stands in and the row is not shown. Linux retains a saved Lite value but uses Auto. | Auto (AMD's) |
 | | DLAA before the bloom | Off, On: where NVIDIA DLAA smooths the picture, after the game's bloom and tone map or before them (shown with DLAA only, that is NVIDIA DLSS at Render resolution 100%; changes at once) | Off |
+| | Anti-aliasing | Game's own, Off: the game's smoothing of jagged edges, after its tone map. Off leaves it out for crisper detail and harder edges; an upscaler's own anti-aliasing is not affected. While NVIDIA DLSS or DLAA draws, it is left out either way, except with DLAA before the bloom, where Game's own keeps it (changes at once) | Game's own |
 | | Skip Upscaler Wait | Off, On: the game starts its next frame while the upscaler finishes the last one (May increase FPS when using upscalers; does nothing on graphics cards without their own memory and on Intel GPUs; changes at once; `HOS_FRAME_SKIP_TAIL=0` turns it off for a run) | On |
 | | Dynamic resolution | Off, On: lets the renderer adjust the 3D resolution dynamically between the configured minimum (50% by default) and 100% (framegen-aware; `RX_VK_DRS=0` restores the game's own dynamic resolution; setting `HOS_RES_SCALE` also disables `RX_VK_DRS`; shown unless the Upscaler fixes the render size; hides the fixed Render resolution slider while On) | On; a quality preset sets it |
 | | Dynamic res. min. | 33%, 42%, 50% (default): lowest 3D render scale Dynamic resolution may step down to in heavy scenes (shown while Dynamic resolution is On; hidden on Game's own, which stays 50% to 100%; 42% is skipped on NVIDIA DLSS) | 50% (default) |
@@ -104,6 +106,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | CRT filter | Off, Lottes aperture grille, Lottes consumer TV, Hyllian Fast, zfast CRT (changes at once; Native HDR bypasses it) | Off |
 | | CRT lines | 240, 480, 720 virtual lines (shown with a CRT filter on; changes at once; capped at half the destination height) | 240 |
 | | Ultrawide menus | Full width; Centred, blurred sides; Centred, black bars; Extended (with the Aspect ratio at the monitor's shape) | Centred, blurred sides |
+| | Fill title screen | Off, On: on a screen wider than 16:9, with the Aspect ratio at the monitor's shape, the title screen's movies are zoomed to the screen's width, a little of their top and bottom cut off; Off keeps them in the middle 16:9 like the story movies (changes at once) | On |
 | | HUD layout | Screen's edges, Middle 16:9 or Custom | Screen's edges |
 | | Hearts and magic X | From −15% to +15% of the picture's width (used with HUD layout set to Custom; listed from Middle 16:9 on) | 0% |
 | | Hearts and magic Y | From −15% to +15% of the picture's height (used with HUD layout set to Custom; listed from Middle 16:9 on) | 0% |
@@ -205,7 +208,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Xbox direct: detail on main motor | 0 % to 100 % | 50 % |
 | | Xbox direct: hit accents | 0 % to 100 % | 50 % |
 | | Xbox direct: trigger rumble | 0 % to 100 % | 20 % |
-| | Controller menu button | None, Home, Back left (GL), Back right (GR) | Home |
+| | Controller menu button | None, Home, Back left (GL), Back right (GR), Touchpad | Home |
 | | Keyboard | On, Auto (ignores the keyboard while a controller is connected), Off; applies to gameplay and menu navigation; F1 and the enabled Insert shortcut remain available. A Steam Deck played in Desktop Mode outside Steam wants Auto or Off: Steam Input's Desktop layout sends its stick and buttons to the game as the arrow keys, Enter, Esc and Tab | On |
 | | Mouse camera | As the stick, Native, Off | Native |
 | | Mouse sensitivity | 0.10 to 5.00, in steps of 0.10 | 1.00 |
@@ -230,7 +233,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Player: Damage taken | Half, Normal, Double, Quadruple (on the Cheats page, live, while Enable cheats is on; Half rounds damage up to a quarter heart; Heart protection wins) | Normal |
 | | Developer: Save my pipeline list | Saves a zip of the pipelines your play built into Downloads ([send your pipeline list](reporting-and-contributing.md#send-your-pipeline-list)) | |
 | | Developer: Frame pacing | Off, On | Off; a quality preset turns it on |
-| | Developer: Threaded rendering | Auto, On, Off (after a restart). Auto is On with 4 or more processor cores for the game, Off with fewer or where it is not safe (recorder thread alone with 4 or more when buffer pools have no mirrors) | Auto |
+| | Developer: Threaded rendering | Auto, On, Off (after a restart). Auto is On with 4 or more processor cores for the game, the recorder thread alone with fewer or when buffer pools have no mirrors, Off where it is not safe | Auto |
 | | Developer: Descriptor reuse | Off, On (changes at once) | On |
 | | Developer: Sampler cache | Off, On (changes at once) | Off |
 | | Developer: Robust buffers | Auto, Off, On (after a restart) | Auto |
@@ -252,8 +255,8 @@ the page is set to where one value says it. **Gameplay**'s menu size, compact me
 To find a setting, use **Search settings** at the top of any page, which scrolls away with its rows (<kbd>Up</kbd>
 from the page's first row, or a click). Press
 <kbd>Enter</kbd> to type, or with a controller press the **ABC** button beside it for keys on the screen. Settings on
-every tab are listed by name as you type, in the menu's language, also by their help text and their English key; pick
-one to go to it. <kbd>Esc</kbd> or B ends the search. A setting that is hidden just now is not listed.
+every tab are listed by name as you type, in the menu's language, also by their options, help text, hints and English
+key (so **DLAA**, **AA** or **antialiasing** finds **Upscaler**); pick one to go to it. <kbd>Esc</kbd> or B ends the search. A setting that is hidden just now is not listed.
 
 The same search covers the **Mods** tab: your mods and the built-in ones (by name or ID), each mod's settings and
 permissions, cheats, mods' keys, commands and HUD parts. Such a result says where it is (`Mods › Plain Test`), and
@@ -315,7 +318,7 @@ helper asks you to.
   when the card or the screen changes; `longshot_log.txt`'s `Auto (this PC)` lines say what it chose and why.
 - **The scaling rows**, in the picture's order: **Output resolution** is the size of the whole frame, HUD included. The
   **Upscaler** fills it from the 3D, whose share is the **Render resolution**. **Off** is no upscaler at all, not even
-  the game's own: the fastest choice and the roughest edges (only the game's own anti-aliasing smooths them). For DLAA
+  the game's own: the fastest choice and the roughest edges (only what **Anti-aliasing** gives them). For DLAA
   or an upscaler's native anti-aliasing, turn **Dynamic resolution** off and set **Render resolution** to 100%.
   **Sharpness** sharpens the 3D right after the Upscaler, before the HUD is drawn, so never the HUD, menus or movies.
   The **Window scaling filter** then scales the frame to your window. For the sharpest picture, set the Output
@@ -329,7 +332,7 @@ helper asks you to.
   than a plain stretch.
   **MAKO Scaler** also leaves the game's network out and works from one frame at a time: it enlarges it with a
   sharper filter than Off's and its own sharpening, set by **Sharpness** (50 to 80% is a good start). It adds no
-  anti-aliasing of its own (only the game's own smooths edges), so edges can shimmer, more at low Render resolutions
+  anti-aliasing of its own (only what **Anti-aliasing** gives smooths edges), so edges can shimmer, more at low Render resolutions
   and in generated frames. It works with HDR, Dynamic resolution and frame generation (FSR 3.1 FG or Built-in FG), and
   does not touch the HUD.
 - **Aspect ratio** lists the shapes of your screen's resolutions, your monitor's own marked "(monitor's)", and **Output
@@ -438,9 +441,9 @@ helper asks you to.
   remembered as that card, not its place in the list.
 - **Threaded rendering:** On draws the picture on threads of its own (a render thread and a recorder thread) while the
   game goes on to its next frame, for a higher frame rate on a processor with cores to spare; it can still show
-  flashes. Auto counts the processor's cores for the game: both threads with 4 or more, Off with fewer or where it is
-  not safe. On integrated GPUs (whose buffer pools are not mirrored by default), Auto keeps the render thread off and
-  runs the recorder thread alone with 4 or more cores (such as a 4-core Steam Deck), staying Off with fewer. The count is
+  flashes. Auto counts the processor's cores for the game: both threads with 4 or more, the recorder thread alone with
+  fewer, Off where it is not safe. On integrated GPUs (whose buffer pools are not mirrored by default), Auto keeps the
+  render thread off and runs the recorder thread alone. The count is
   of the cores the game may run on: a launcher or tool that limits the game to some logical processors limits it too (two
   cores' four threads count as 2). Where the cores can't be read, it counts logical processors. It applies after a restart.
 - **Robust buffers** drops a read past a buffer's end instead of stopping the GPU: Auto is on, on every card.
@@ -521,7 +524,11 @@ helper asks you to.
 - **Lift weak rumble** makes faint vibration easier to feel, and **Xbox direct rumble** (off) mixes the game's vibration
   straight onto an Xbox pad's four motors.
 - **Motion** (a page on the Controls tab): the gyroscope aims where the game uses motion, with Switch Pro controllers,
-  pads in Switch mode, DualSense and DualShock 4. Set the pad down for a second if the aim creeps.
+  pads in Switch mode, DualSense and DualShock 4. With Steam Input on, also the Steam Controller (2026), the DualSense
+  (and Edge) and the Steam Deck's own controls (Windows, Linux and SteamOS), whose motion Longshot reads beside Steam:
+  Steam keeps your layout for the buttons and sticks, and Longshot turns the controller's gyro on even when that layout
+  doesn't use it. With several of them on, the one whose buttons or sticks you used last aims. Set the pad down for a
+  second if the aim creeps.
 - **Walk mode** and **Walk speed:** while the Walk key is held (<kbd>Caps Lock</kbd> unless you change it), the movement
   keys tilt the stick only Walk speed of the way. With Toggle, one press walks and the next runs.
 - **Sprint** (Controls tab, off by default): Link runs the game's own run, the one after a roll, without the roll.

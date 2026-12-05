@@ -230,6 +230,9 @@ static const char *hos_thread_name(HosThread *t) {
     CHECK(!__atomic_load_n(&t->dead, __ATOMIC_SEQ_CST));   /* (a freed record read) */
     return t->name ? t->name : "thread";
 }
+static void hos_thread_name_copy(HosThread *t, char *out, size_t cap) {
+    snprintf(out, cap, "%s", hos_thread_name(t));
+}
 static void hos_log(const char *fmt, ...) { va_list a; va_start(a, fmt); vfprintf(stderr, fmt, a); va_end(a); fputc('\n', stderr); }
 static int hos_chain_on;
 static void hos_chain_note(int kind, uint64_t key, uint64_t lr) { (void)kind, (void)key, (void)lr; }

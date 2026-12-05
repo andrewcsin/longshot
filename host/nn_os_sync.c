@@ -1007,11 +1007,11 @@ static void mutex_lock(Obj *m, uint64_t guest, Ctx *c) {
        waits for m->lk, so it cannot unlock, end and be freed while it is read; after the wait it may have. The owner
        load is seq_cst: with the mwait increment above it pairs with mutex_give's owner exchange and mwait load (each
        side stores, then loads what the other stored), which C11 orders only when all four are seq_cst. The same holds
-       for the 10 s log below, which reads it with m->lk held again */
+       for the 10 s log below, which reads it with m->lk held again. The name copy also synchronizes with renaming */
     char held_by[48] = "nobody";
     if (name_holder) {
         HosThread *h = __atomic_load_n(&m->owner, __ATOMIC_SEQ_CST);
-        if (h) snprintf(held_by, sizeof held_by, "%s", hos_thread_name(h));
+        if (h) hos_thread_name_copy(h, held_by, sizeof held_by);
     }
 #ifdef TRACY_ENABLE
     HT_ZONE_TEXTF(tz, "%#llx, lr %#llx, held by %s", (unsigned long long)m->key, (unsigned long long)(c ? c->x[30] : 0),
@@ -1024,8 +1024,11 @@ static void mutex_lock(Obj *m, uint64_t guest, Ctx *c) {
             hos_cv_sleep(&m->cv, &m->lk, 2000);
             if (told_at && hos_now_ns() > told_at) {
                 HosThread *h = __atomic_load_n(&m->owner, __ATOMIC_SEQ_CST);
+                char holder[48] = "nobody", waiter[48];
+                if (h) hos_thread_name_copy(h, holder, sizeof holder);
+                hos_thread_name_copy(self, waiter, sizeof waiter);
                 hos_log("mutex %#llx (obj %p): %s waiting 10 s; held by %s (%d waiting)", (unsigned long long)guest, (void *)m,
-                        hos_thread_name(self), h ? hos_thread_name(h) : "nobody", (int)__atomic_load_n(&m->mwait, __ATOMIC_RELAXED));
+                        waiter, holder, (int)__atomic_load_n(&m->mwait, __ATOMIC_RELAXED));
                 told_at = 0;
             }
         }

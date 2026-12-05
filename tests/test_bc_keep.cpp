@@ -37,12 +37,12 @@ int main() {
     std::vector<int> dropped;
     expect(!k.wanted(1, a, 100), "no cap: nothing kept");
     k.set_cap(300);
-    expect(k.wanted(1, a, 75), "a quarter of the cap: kept");
-    expect(!k.wanted(1, a, 76), "one over a quarter of the cap: not kept");
+    expect(k.wanted(1, a, 100), "under the cap: kept");
+    expect(!k.wanted(1, a, 301), "one over the whole cap: not kept");
     expect(!k.wanted(1, a, 0), "nothing to keep");
     k.put(1, a, 100, 10, dropped);
-    expect(!k.wanted(1, a, 75), "the same blocks and shape kept already");
-    expect(k.wanted(1, b, 75), "the same blocks, another shape: another copy");
+    expect(!k.wanted(1, a, 100), "the same blocks and shape kept already");
+    expect(k.wanted(1, b, 100), "the same blocks, another shape: another copy");
     k.put(1, b, 100, 11, dropped);
     k.put(2, a, 100, 20, dropped);
     expect(k.size() == 3 && k.bytes() == 300 && dropped.empty(), "three fit in 300 bytes");

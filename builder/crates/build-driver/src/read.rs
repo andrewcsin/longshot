@@ -237,7 +237,12 @@ impl Patches {
     /// Describe the same selection to the image stage, the Mods tab and the game's switch loader.
     pub(crate) fn update_lists(&mut self, main: &nso::Nso) {
         self.applied = self.files.iter().filter(|f| f.takes()).count();
-        self.list = if self.files.is_empty() { String::new() } else { patches::list_text(&self.files) };
+        let mut list = patches::list_text(&self.files);
+        // Even a build with no patches attests to the empty set. Older builds lack the marker.
+        let ranges = patches::write_ranges(&self.files);
+        let encoded = serde_json::to_string(&ranges).expect("integer range list");
+        list.push_str(&format!("# patch-ranges-v1 {encoded}\n"));
+        self.list = list;
         self.switches = game_files::switches::table_text(main, &self.files).unwrap_or_default();
     }
 }

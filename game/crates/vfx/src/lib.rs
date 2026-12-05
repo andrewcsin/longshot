@@ -301,50 +301,64 @@ tail!(count_end, Count);
 tail!(packet_end, Packet);
 tail!(time_end, Reschedule, Advance);
 
+enum Install {
+    Translated,
+    AllBuilds,
+    V3,
+}
+
 struct Piece {
     name: &'static str,
     heads: &'static [(&'static str, SiteFn)],
     ends: &'static [(&'static str, SiteFn)],
-    enabled: bool,
+    install: Install,
     returns: &'static [&'static str],
 }
 impl Piece {
     fn installed(&self) -> bool {
-        // SAFETY: returns a constant determined by the game's C compiler flags.
-        self.enabled
-            && (!matches!(self.name, "gravity" | "pemit" | "erows" | "velocity")
-                || unsafe { ffi::vfx_fast_build() } != 0)
+        match self.install {
+            Install::Translated => false,
+            Install::AllBuilds => true,
+            // SAFETY: reports the CPU features used to compile the game's C kernels.
+            Install::V3 => unsafe { ffi::vfx_fast_build() != 0 },
+        }
     }
 }
 const PIECES: [Piece; 7] = [
-    Piece { name: "gravity", heads: &[("vfx.gravity", gravity)], ends: &[], returns: &[], enabled: false },
+    Piece {
+        name: "gravity",
+        heads: &[("vfx.gravity", gravity)],
+        ends: &[],
+        returns: &[],
+        install: Install::Translated,
+    },
     Piece {
         name: "pemit",
         heads: &[("vfx.pemit", pemit)],
         ends: &[("vfx.pemitEnd", pemit_end)],
         returns: &["vfx.pemitReturn"],
-        enabled: false,
+        install: Install::Translated,
     },
     Piece {
         name: "ecalc",
         heads: &[("vfx.clocks", clocks), ("vfx.liveList", live)],
         ends: &[("vfx.clocksEnd", clocks_end), ("vfx.liveListEnd", live_end)],
         returns: &["vfx.updateReturn"],
-        enabled: true,
+        install: Install::AllBuilds,
     },
     Piece {
         name: "erows",
         heads: &[("vfx.rows1", rows1), ("vfx.rows2", rows2)],
         ends: &[("vfx.rowsEnd", rows_end)],
         returns: &["vfx.updateReturn"],
-        enabled: true,
+        install: Install::V3,
     },
     Piece {
         name: "create",
         heads: &[("vfx.createIndex", index), ("vfx.createEntries", entries)],
         ends: &[("vfx.createIndexEnd", index_end), ("vfx.createEntriesEnd", entries_end)],
         returns: &["vfx.indexReturn", "vfx.entriesReturn"],
-        enabled: false,
+        install: Install::Translated,
     },
     Piece {
         name: "emission",
@@ -356,14 +370,14 @@ const PIECES: [Piece; 7] = [
         ],
         ends: &[("vfx.countEnd", count_end), ("vfx.packetEnd", packet_end), ("vfx.timeEnd", time_end)],
         returns: &["vfx.emissionReturn"],
-        enabled: true,
+        install: Install::V3,
     },
     Piece {
         name: "velocity",
         heads: &[("vfx.velocity", velocity)],
         ends: &[("vfx.velocityEnd", velocity_end)],
         returns: &["vfx.velocityReturn"],
-        enabled: false,
+        install: Install::Translated,
     },
 ];
 /// Installed engine callbacks in the configured mode.

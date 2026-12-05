@@ -142,7 +142,8 @@ fn callbacks_and_comparison_on_high_guest_memory() {
         for &(name, _) in piece.heads {
             assert_eq!(
                 installed.iter().any(|(s, _)| *s == name),
-                matches!(piece.name, "ecalc" | "emission") || (piece.name == "erows" && fast())
+                piece.name == "ecalc" || (matches!(piece.name, "erows" | "emission") && fast()),
+                "{name}"
             );
         }
     }
@@ -209,6 +210,10 @@ fn callbacks_and_comparison_on_high_guest_memory() {
         callbacks().len() - returns.len(),
         PIECES.iter().filter(|p| p.installed()).map(|p| p.heads.len() + p.ends.len()).sum::<usize>()
     );
+    if !fast() {
+        let names: Vec<_> = callbacks().into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["vfx.clocks", "vfx.liveList", "vfx.clocksEnd", "vfx.liveListEnd", "vfx.updateReturn"]);
+    }
     fake::write_u64(base + MASK, u64::MAX);
     ECALC.set(Some(missing_stores));
     assert_eq!(run("vfx.clocks", &mut c), 0);
@@ -427,6 +432,29 @@ fn emission_declines_and_flush_boundary() {
     boundary(&mut c);
     c.fpcr = 0;
     assert_eq!(run(name, &mut c), 1);
+}
+
+#[test]
+fn check_detects_a_missing_write_in_each_rotation_block() {
+    let _guard = locked();
+    for (head, omitted) in [("vfx.rows1", layout::ROWS), ("vfx.rows2", layout::MATRIX_COPY)] {
+        let mut c = at_site(head, BASE);
+        fake::write(BASE + omitted, &[0x55; 64]);
+        MODE.store(Mode::On as u8, Relaxed);
+        assert_eq!(run(head, &mut c), 1);
+        let published = fake::read(BASE, 0x8000);
+        assert_ne!(fake::read(BASE + omitted, 64), [0x55; 64]);
+
+        let mut c = at_site(head, BASE);
+        fake::write(BASE + omitted, &[0x55; 64]);
+        MODE.store(Mode::Check as u8, Relaxed);
+        run(head, &mut c);
+        fake::write(BASE, &published);
+        fake::write(BASE + omitted, &[0x55; 64]);
+        let before = STATS.get(Site::Rows1.piece(), MISMATCH);
+        run("vfx.rowsEnd", &mut c);
+        assert_eq!(STATS.get(Site::Rows1.piece(), MISMATCH), before + 1, "{head}");
+    }
 }
 
 #[test]

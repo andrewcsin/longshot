@@ -1,6 +1,6 @@
 # Native particle effects
 
-The engine installs the particle hooks from `callbacks()`. The `PIECES` table in `src/lib.rs` keeps each piece's entry points and comparisons together. Its `enabled` field controls installation for that piece. Setting `HOS_NATIVE_VFX=0` leaves all particle sites translated. The default installs the native paths. `HOS_AB` can select the translated path on each call in that mode.
+The engine installs the particle hooks from `callbacks()`. The `PIECES` table in `src/lib.rs` keeps each piece's entry points, comparison sites and installation policy together. Setting `HOS_NATIVE_VFX=0` leaves all particle sites translated. The default installs the native paths. `HOS_AB` can select the translated path on each call in that mode.
 
 | Piece | Sites | Work covered |
 |---|---|---|
@@ -12,7 +12,7 @@ The engine installs the particle hooks from `callbacks()`. The `PIECES` table in
 | Velocity | `velocity` | Particle random state, velocity attribute and optional stream bounds |
 | Emission | `count`, `packet`, `reschedule`, `advance` | Particle count, submission packet, interval and elapsed time |
 
-The site names have the `vfx.` prefix. Gravity, particle buffers, velocity and both creation stretches stay translated on every build until their specifications account for observable stack writes. The fresh gravity, buffer, rotation and emission kernels can all answer on plain x86-64. Rotation hooks currently install only on x86-64-v3. The closing log gives the answered calls, decline reasons, comparisons, mismatches and outstanding comparisons for each piece.
+The site names have the `vfx.` prefix. Gravity, particle buffers, velocity and both creation stretches stay translated on every build until their specifications account for observable stack writes. Emitter bookkeeping runs on both CPU targets. Rotation and emission hooks install only on x86-64-v3. The fresh gravity, buffer, rotation and emission kernels can all answer on plain x86-64, where the translated paths measured faster. The closing log gives the answered calls, decline reasons, comparisons, mismatches and outstanding comparisons for each piece.
 
 ## Guest state
 

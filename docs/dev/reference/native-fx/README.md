@@ -97,7 +97,16 @@ received.
 | `reverb_kernel.c` | Codex gpt-6.2-sol, `2026-12-05_092150_codex_reverb-sol-807b59e9` | `01a246cc-1a4f-7803-9ce8-75f62e4cd24c` | 23 min | pass: four seeds of 20,000 calls, FPCR 0 and FZ, data at 64 GB and below 2^39, the x86-64-v3 and plain builds (the plain build declines every call) |
 | `fxt_kernels.c` | Codex gpt-6.2-sol, `2026-12-05_085846_codex_triggers-sol-e57b9fc4` | `01a246b6-fa97-7700-95b1-96722f7e9e37` | 14 min | pass: four seeds of 20,000 cases a routine, FPCR 0 and FZ, the x86-64-v3, v2 and plain builds |
 
-The kernels went into this crate as the runs left them. The specs here are the ones the runs were given.
+The kernels went into this crate as the runs left them; the only change is the header `fxt_kernels.h`'s first comment,
+which named the November hook file and switch (the object code is the same).
+
+Each folder holds the kit as it stands (`SPEC.md`, `INTERFACE.md`) and, beside it, the wording the kernel's writer was
+given (`SPEC-as-given.md`, `INTERFACE-as-given.md`). After the kernels were written, spec reviews clarified the kits'
+wording (the reverb's on 2026-12-05 at 10:21: the read position's 32-bit arithmetic, where flush-to-zero's boundary test
+applies to a fused operation, how a decline may report its reasons; the triggers' later that morning: the angle
+constants named, the input ranges an ordinary call needs, which inputs may overlap and which outputs are separate).
+Those edits change no behaviour and no check: the kernels pass the same checks against the game's routines under
+either wording.
 
 ## What was proven
 

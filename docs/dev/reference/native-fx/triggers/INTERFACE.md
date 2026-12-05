@@ -22,8 +22,8 @@ slow library routine). No other files, no build files, no `-ffast-math`-style sh
 |---|---|
 | `matrix` | the 64 input bytes (four rows of four floats), readable, 4-byte aligned at least |
 | `fz` | 1 when flush-to-zero is on for this call, else 0 |
-| `out` | 80 bytes to fill: SPEC.md 1's output table |
-| `fpsr` | where to put the status bits the routine raises |
+| `out` | 80 bytes to fill, disjoint from `matrix` and `fpsr` |
+| `fpsr` | separate output word for the status bits, disjoint from `matrix` and `out` |
 
 Return **1** when done: all 80 bytes of `out` written, `*fpsr` = the status bits raised other than IXC (0 in the
 ordinary domain). Return **0** when declined: `out` and `*fpsr` not written.
@@ -34,7 +34,8 @@ ordinary domain). Return **0** when declined: `out` and `*fpsr` not written.
 48 and 1,032 bytes; floats are passed as their bits): SPEC.md 2, "Inputs". Return **1** when done: `*answer` = the
 result's float bits, `*fpsr` = the status bits raised other than IXC (0 in the ordinary domain). Return **0** when
 declined: `*answer` and `*fpsr` not written. A call SPEC.md 2 says must be declined (an axis number above 2, a zero
-determinant) must return 0.
+determinant) must return 0. The caller provides two distinct output words, each disjoint from `call` and all three
+input ranges. The three input ranges may overlap one another. Read their entry values, including the selected table row.
 
 ## Both
 

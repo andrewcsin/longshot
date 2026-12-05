@@ -18,9 +18,10 @@ queues a sound or an effect. The C interface is `fxt_kernels.h` with `INTERFACE.
   contracted into a fused operation, or split. A value written once and used several times is computed once.
 - Conversions: `u2f(n)` an unsigned 32-bit integer to float, rounded to nearest-even; `i2f(n)` a signed 32-bit integer
   to float (all used here are small, exact); `trunc_i(x)` and `trunc_u(x)` a float to a signed / unsigned 32-bit
-  integer, rounding toward zero (the inputs used here are in range).
+  integer, rounding toward zero. Section 2.6 gives the input ranges required for an ordinary call. Section 3.3 covers
+  other inputs.
 - Integer arithmetic on angles is unsigned 32-bit and wraps modulo 2^32. The engine's angle unit: 2^32 is one turn,
-  so 2^30 = 0x40000000 is a quarter turn and 2^31 = 0x80000000 a half turn.
+  so `quarter = 2^30` and `half = 2^31`.
 - **The float context.** The caller calls a kernel only with round-to-nearest, no default-NaN mode, and the status
   bit Inexact (IXC) already set; flush-to-zero may be on or off (given as `fz`). Inexact therefore never needs
   reporting. Every other status bit the routine raises (invalid operation, division by zero, overflow, underflow,
@@ -64,7 +65,8 @@ position (four floats; it is only copied, its bits whatever they are).
 | 0x30-0x3f | row 3 of the input, unchanged |
 | 0x40-0x4f | `S` of axis 0, `S` of axis 1, `S` of axis 2, then `+0` (four zero bytes) |
 
-(The routine also stores a plain copy of the 64 input bytes elsewhere in the object; the caller does that copy.)
+The matrix values are those at kernel entry. The caller supplies separate output storage and performs the plain
+64-byte matrix copy into the object.
 
 **The ordinary domain**: every lane of the three axes (12 floats) is `+-0` or has magnitude in `[2^-31, 2^31)`. Row 3
 does not matter. In it every square is zero or in `[2^-62, 2^62)`, `L` is zero or in `[2^-62, 2^64)`, the estimate's
@@ -80,7 +82,8 @@ input is a positive normal number, and each Newton step's product `e*(L*e)` lies
   as below.
 - `table`: 129 rows of 8 bytes; row `r` holds `T[r]` (an unsigned 32-bit angle) at byte `8*r` and `slope[r]` (a
   float) at byte `8*r + 4`. It is the engine's arctangent table (`T[r]` is about the angle whose tangent is `r/128`).
-  Read only the row the computation selects; do not assume its values.
+  Read only the row the computation selects. Its values are caller data. The position, matrix and table may overlap,
+  and each supplies its bytes as they stood at kernel entry.
 - `near_limit`: a float (a small length).
 - `spread`: a float `s`.
 - `lo`, `hi`: two angle limits (unsigned 32-bit).
@@ -147,15 +150,15 @@ the table:
 
   | Case | Condition | `rho` | `A` from `R = T[row]` and `P` (below) |
   |---|---|---|---|
-  | behind, near the axis | `x < 0` and `y <= -x` | `y / (-x)` | `(0x80000000 - R) - P` |
-  | behind, far from it | `x < 0` and `y > -x` | `(-x) / y` | `(R + 0x40000000) + P` |
-  | in front, far | `x >= 0` (not `< 0`; `-0` counts here) and `x < y` | `x / y` | `(0x40000000 - R) - P` |
+  | behind, near the axis | `x < 0` and `y <= -x` | `y / (-x)` | `(half - R) - P` |
+  | behind, far from it | `x < 0` and `y > -x` | `(-x) / y` | `(R + quarter) + P` |
+  | in front, far | `x >= 0` (not `< 0`; `-0` counts here) and `x < y` | `x / y` | `(quarter - R) - P` |
   | in front, near | `x >= 0` and `x >= y` | `y / x` | `R + P` |
 
   `-x` is the sign-flipped `x`. In the table: `tt = rho * 128` (exact), `row = trunc_i(tt)` (0..128),
   `frac = tt - i2f(row)`, `part = slope[row] * frac`, `P = trunc_u(part)`, `R = T[row]`; all angle sums and
   differences wrap modulo 2^32.
-- Then the fold: if `A >= 0x80000001`, `A = 0 - A` (modulo 2^32).
+- Then the fold: if `A > half`, `A = 0 - A` (modulo 2^32).
 
 ### 2.4 The spread
 
@@ -186,9 +189,14 @@ Otherwise (`s` is not below 1, or the two axis numbers are equal) `A` stays as i
 
 `axis` and `side_axis` are 0..2, `det` is not zero, and every float read (the three of `position`, all twelve of
 `matrix`, `s`, `near_limit`, `slope[row]`) and every float result named in 2.1 to 2.4 (each rounded operation,
-`inv`, `Q` too) is `+-0` or has magnitude in `[2^-63, 2^63)`, and the spread's `Q` is not negative (`-0` is not
-negative). In it `rho` is in `[0, 1]`, `row` in 0..128, `part` in `[0, 2^32)`, `Q` at most `2^31` after its cap, every
-conversion in range, and the only division by zero that could occur, `1 / det`, is excluded.
+`inv`, `Q` too) is `+-0` or has magnitude in `[2^-63, 2^63)`. The following conditions also apply on paths that use
+these quantities:
+
+- A table lookup requires `tt` in `[-2^31, 2^31)`, `row` in 0..128 and `0 <= part < 2^32`. The last condition
+  applies to the rounded product of the selected slope and `frac`. The slope's magnitude alone cannot guarantee it.
+- The spread requires nonnegative `Q` (`-0` qualifies). After the cap its unsigned conversion input is in `[0, 2^31]`.
+
+A call outside these ranges may decline under section 0. An answered call uses the conversion rules below.
 
 Callers pass `s` in `[0, 1]` (1 when there is no spread), limits with `lo < hi <= 2^31`, axis numbers 0..2, and a
 matrix that is a rotation (possibly scaled) with a translation of a few thousand units.
@@ -222,6 +230,9 @@ float; neither is infinite or zero in the ordinary domain.
 - NaNs: a signaling NaN operand raises invalid operation (IOC, 0x01) and is returned quieted; with two NaN operands the
   first operand's NaN is returned (signaling NaNs before quiet ones); `fma(a, b, c)` checks `c` first. The square root
   of a negative number is the default NaN (0x7fc00000) with IOC.
-- Float to integer conversions out of range saturate and raise IOC instead of inexact.
+- For a finite input, truncate toward zero first. If the resulting integer fits, return it. In particular,
+  `trunc_u(x)` is zero for `-1 < x < 0`, with Inexact and no Invalid from the conversion. An integer outside its
+  destination range saturates to the nearer endpoint and raises Invalid (IOC) in place of Inexact. For an unsigned
+  result the endpoints are 0 and `2^32 - 1`. An answered call reports IOC if any conversion saturates.
 
 None of this occurs in the ordinary domain.

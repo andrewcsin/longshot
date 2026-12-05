@@ -29,8 +29,10 @@ One piece can be left out alone: its row in `lib.rs`'s `ENGINE` and its site's r
 `build.rs` builds the kernels with clang only and stops with an error naming the compiler otherwise. The kernels set
 the x86 float environment (flush-to-zero, denormals-are-zero, and the exception flags they read back) around their
 float operations and were proven exact as clang builds them. Longshot's toolchain is clang on both platforms
-(tools.lock's llvm-mingw on Windows, clang on Linux). The reverb's kernel needs AVX2 and FMA (x86-64-v3, a release's
-level): built below that it declines every call, and the lifted routine runs.
+(tools.lock's llvm-mingw on Windows, clang on Linux). The reverb's kernel is written for AVX2 and FMA only: a release is
+built at x86-64-v3, which has both, so a release answers its calls; a build from source for a CPU below that compiles a
+kernel that declines every call (its reason, "kernel: this build has no AVX2 and FMA", in the `fx declines` line), and the
+lifted routine runs. The trigger kernels have plain x86-64 forms beside their AVX and FMA ones and answer at every level.
 
 ## The float status
 

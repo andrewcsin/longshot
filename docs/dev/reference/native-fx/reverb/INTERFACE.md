@@ -27,7 +27,8 @@ int reverb_process(const ReverbConstants *k, ReverbEffect *e, uintptr_t bias, in
 | `flags_set` | the six cumulative exception bits, always `0x9f` |
 | `raised` | on success write 0, including for a muted call. On decline preserve the entry word |
 
-Returns `REVERB_DONE` (0) or a nonzero OR of `REVERB_*` reasons.
+Returns `REVERB_DONE` (0) on success. On decline the kernel may stop at the first detected reason
+and return its bit, or return the bitwise OR of multiple detected reasons. Either form triggers fallback.
 
 ## What the caller guarantees (the kernel need not check)
 

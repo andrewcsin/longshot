@@ -110,8 +110,10 @@ For each line `j = 0, 1, 2, 3`:
 1. The delay moves at most 16 toward its target: with `D = e.s1_delay[j]`, `T = e.s1_target[j]`:
    if `D >= T`, `D' = max(T, D - 16)`; else `D' = min(T, D + 16)` (32-bit wrapping `D - 16`, `D + 16`; signed
    comparisons). `e.s1_delay[j] = D'` (state).
-2. The read position, in 1/1024 cell: `r = (p << 10) - D'` (32-bit, wrapping); if `r < 0`, `r = r + W` (wrapping).
-3. The cell index `i = r >> 10` (arithmetic shift) and the table row `f = (r >> 3) & 127` (bits 3 to 9 of `r`).
+2. To express `p` in units of 1/1024 cell, shift its unsigned 32-bit representation left by 10 and keep the low
+   32 bits. For example, `p = 2^22` gives zero at this step. Subtract `D'` modulo 2^32 and interpret the result
+   as signed 32-bit `r`. If `r < 0`, add `W` once, again wrapping to signed 32 bits.
+3. The cell index is `i = r >> 10` and the table row is `f = (r >> 3) & 127`. Both right shifts copy the sign of `r`.
    `w = k.table[f]` (four weights).
 4. If `i < 0` or `i >= N` decline the call (`REVERB_OUTSIDE`; reading outside the line is not specified).
    Otherwise, with `a0 = line_j[i]`, `a1 = line_j[(i - 1) mod N]`, `a2 = line_j[(i - 2) mod N]`,
@@ -180,7 +182,7 @@ lines of floats: `A_j` at `e.s2_a_line[j]` with length `e.s2_a_len[j]` and place
 4. The places move on (each as in 4.5, against its own length): the four `B` places, the four `A` places, then the
    cell line's place. (State.)
 5. Stage 2's output: `m = fms(b, e.s2_b_gain, v)` (`m[k] = b[k] - b_gain[k] * v[k]`, rounded once), then
-   `o2 = m ⊗ e.s2_wet`.
+   `o2 = m ⊗ e.s2_wet`. Under FZ, apply section 7's boundary test to the complete fused difference in each lane.
 
 ## 6. The way out
 
@@ -220,10 +222,12 @@ out-of-range integer conversion takes the decline in section 8. A nonfinite inpu
 can be declined before its payload or signalling status affects later operations.
 
 **FZ at the smallest normal.** Longshot flushes the rounded result. Arm flushes the exact tiny result
-before rounding. When a product or a fused sum has exact magnitude below `2^-126` but rounds to
-`2^-126` in magnitude, decline with `REVERB_BOUNDARY`. This applies to either sign, including the
+before rounding. For each standalone product, fused multiply-add (`fma`) and fused multiply-subtract
+(`fms`), consider the exact result after applying the FZ operand rule. For a fused operation this is
+the value of the whole expression. If its magnitude is below `2^-126` but nearest-even binary32 rounding
+gives magnitude `2^-126`, decline with `REVERB_BOUNDARY`. This applies to either sign, including the
 halfway tie. An exact smallest normal, and an exact magnitude above it rounding down to it, are normal
-answers. Additions and subtractions of binary32 numbers cannot straddle this rounding boundary:
+answers. Standalone additions and subtractions of binary32 numbers cannot straddle this rounding boundary:
 their tiny differences are exactly representable. With FZ clear both models retain the rounded value.
 
 **Where tiny values matter.**
@@ -260,7 +264,8 @@ The kernel answers a call only when its result is the routine's exactly. It must
 "Declining" of INTERFACE.md) when, during the call:
 
 - a float it reads and uses is a NaN or an infinity (a parameter, a state field, a delay line cell, a constant)
-  (`REVERB_NONFINITE`; declining on any NaN or infinity read is allowed);
+  (`REVERB_NONFINITE`; declining on any NaN or infinity actually read is allowed). A muted sample
+  reads no floats, so a NaN in its delay line supplies no reason to decline;
 - any operation of sections 3 to 7 (the discarded ones of section 7 included) is invalid or overflows, or a `trunc`
   is out of the s32 range (`REVERB_INVALID`);
 - the FZ smallest-normal boundary in section 7 is reached (`REVERB_BOUNDARY`);

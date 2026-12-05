@@ -1,5 +1,5 @@
 /* (longshot) Native versions of two routines of the game's effect and sound trigger code, bit for bit
-   (host/oot_fxtriggers.c answers the game's routines with them, HOS_NATIVE_FXTRIGGERS). Plain C. What each computes:
+   (game/crates/fx answers the game's routines with them, HOS_NATIVE_FX). Plain C. What each computes:
    SPEC.md; the contract: INTERFACE.md. Neither routine calls anything, takes a lock, or starts, stops or queues a sound
    or an effect: each computes values from its inputs. */
 #ifndef FXT_KERNELS_H

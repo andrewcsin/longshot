@@ -2000,11 +2000,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "fx"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "game-sites",
+ "host-sys",
+ "native-hook",
+]
+
+[[package]]
 name = "game-core"
 version = "0.1.0"
 dependencies = [
  "build-assets",
  "cloth",
+ "fx",
  "game-sites",
  "guest",
  "host-sys",
@@ -3303,6 +3314,7 @@ dependencies = [
  "cloth",
  "content",
  "effect-compiler",
+ "fx",
  "game-core",
  "game-sites",
  "game-ui",

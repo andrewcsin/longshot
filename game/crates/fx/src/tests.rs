@@ -1,0 +1,697 @@
+//! The hooks on the stand-in host, game-free: which callbacks the switch installs, what each hook writes and hands back
+//! against its kernel run on the same bytes, the declines and their reasons, check mode's compare (and planted faults
+//! it must catch), `HOS_AB`, the float status, and the counts' lines. The data are made up (none is the game's: the
+//! constants, the table and the effect's parameters are round numbers); guest memory sits at 64 GB and just below the
+//! window's top (2^39), as the game's heap and stacks do. The kernels' exactness against the game's routines is held
+//! offline, in an Arm emulator: it needs the game.
+
+use game_sites::{Handler, SiteId};
+use host_sys::Ctx;
+use host_sys::call::CallResult;
+use host_sys::fake;
+
+use crate::ffi::{self, AngleCall, ReverbConstants};
+use crate::layout::{
+    ANGLE_FN, ATAN_TABLE_CELL, EMITTER_FN, FOLD_AT, MIX_AT, MONO_AT, NEAR_LIMIT_AT, REVERB_FN, TABLE_AT,
+};
+use crate::stats::{self, Piece, Reason, S};
+use crate::{Mode, reverb, test_start, triggers};
+
+/// The heap's start (64 GB): the data.
+const HEAP: u64 = 1 << 36;
+/// Just below the window's top (2^39): the stack.
+const TOP: u64 = (1 << 39) - 0x1_0000;
+const SP: u64 = TOP + 0x8000;
+
+/// The site's callback run on `c`, as the hook would.
+fn run(site: &str, c: &mut Ctx) -> i32 {
+    let f = crate::callbacks().into_iter().find(|(s, _)| *s == site).unwrap_or_else(|| panic!("{site}: no callback")).1;
+    Handler::Fn(f).run_for_test(SiteId::by_name(site).expect("a site of the table"), c)
+}
+
+fn f32s(v: &[f32]) -> Vec<u8> {
+    v.iter().flat_map(|f| f.to_le_bytes()).collect()
+}
+
+fn i32s(v: &[i32]) -> Vec<u8> {
+    v.iter().flat_map(|f| f.to_le_bytes()).collect()
+}
+
+/// What of a context a test compares (`Ctx` is no `Clone`).
+#[derive(Debug, PartialEq)]
+struct Snap {
+    x: [u64; 32],
+    vreg: [[u64; 2]; 32],
+    fpcr: u64,
+    fpsr: u64,
+}
+
+fn snap(c: &Ctx) -> Snap {
+    Snap { x: c.x, vreg: c.vreg, fpcr: c.fpcr, fpsr: c.fpsr }
+}
+
+/// A context with recognisable callee-saved and scratch registers.
+fn ctx() -> Ctx {
+    let mut c = Ctx::zeroed();
+    for r in 8..30 {
+        c.x[r] = 0x1900 + r as u64;
+    }
+    for r in 0..32 {
+        c.vreg[r] = [0x8800 + r as u64, 0x8900 + r as u64];
+    }
+    c.x[31] = SP;
+    c
+}
+
+/// The image's pages these routines read (their constants, the table's cell) and the data's.
+fn memory() {
+    if host_sys::mem::range(HEAP, 1).is_none() {
+        fake::map(HEAP, 0x4_0000);
+        fake::map(TOP, 0x1_0000);
+        fake::map(0x83e4_0000, 0x2000);
+        fake::map(0x83e6_0000, 0x1000);
+        fake::map(0x83f8_3000, 0x2000);
+        fake::map(ATAN_TABLE_CELL & !0xfff, 0x1000);
+    }
+}
+
+// ---- the emitter axes ----
+
+const LINK: u64 = HEAP + 0x1_0000;
+const MATRIX: u64 = HEAP + 0x1_1000;
+
+fn emitter() -> Ctx {
+    memory();
+    fake::write(MATRIX, &f32s(&[2.0, 0.0, 0.0, 0.0, 0.0, 3.0, 4.0, 0.0, 0.5, 0.5, 0.5, 0.5, 10.0, 20.0, 30.0, 1.0]));
+    let mut c = ctx();
+    (c.x[0], c.x[1]) = (LINK, MATRIX);
+    c
+}
+
+fn emitter_want() -> ([u8; 64], [u8; 80]) {
+    let m: [u8; 64] = fake::read(MATRIX, 64).try_into().unwrap();
+    (m, triggers::emitter_kernel(&m, 0).expect("the kernel answers"))
+}
+
+#[test]
+fn the_switch_decides_the_callbacks() {
+    let _g = test_start(Mode::Off);
+    assert!(crate::callbacks().is_empty());
+    for m in [Mode::On, Mode::Check] {
+        crate::MODE.store(m as u8, core::sync::atomic::Ordering::Relaxed);
+        let sites: Vec<_> = crate::callbacks().into_iter().map(|(s, _)| s).collect();
+        assert_eq!(sites, ["fx.reverb", "fx.emitterAxes", "fx.angle"]);
+        for s in sites {
+            assert!(SiteId::by_name(s).is_some(), "{s} is a row of the table");
+        }
+    }
+}
+
+#[test]
+fn the_mode_is_read_by_the_switches_rule() {
+    let _g = test_start(Mode::On);
+    for (v, m) in [("0", Mode::Off), ("off", Mode::Off), ("1", Mode::On), ("check", Mode::Check)] {
+        fake::set_switch("HOS_NATIVE_FX", v);
+        assert_eq!(crate::read_mode(), m, "{v}");
+    }
+}
+
+#[test]
+fn an_emitter_call_stores_the_copy_and_the_kernels_axes_and_returns() {
+    let _g = test_start(Mode::On);
+    let mut c = emitter();
+    let before = snap(&c);
+    let (m, out) = emitter_want();
+    assert_eq!(run("fx.emitterAxes", &mut c), 1);
+    assert_eq!(fake::read(LINK + 0x70, 64), m);
+    assert_eq!(fake::read(LINK + 0x270, 80), out);
+    assert_eq!(snap(&c), before, "every register as it was");
+    assert_eq!(fake::marks(), [(LINK + 0x70, 64), (LINK + 0x270, 80)]);
+    assert_eq!((stats::total(Piece::Emitter, S::Calls), stats::total(Piece::Emitter, S::Native)), (1, 1));
+}
+
+#[test]
+fn an_emitter_call_over_the_early_word_or_declined_writes_nothing() {
+    let _g = test_start(Mode::On);
+    // (the matrix over the copy's word the routine stores early: read changed, declined)
+    let mut c = emitter();
+    let m = fake::read(MATRIX, 64);
+    fake::write(LINK + 0x60, &m);
+    c.x[1] = LINK + 0x60;
+    let link = fake::read(LINK, 0x300);
+    assert_eq!(run("fx.emitterAxes", &mut c), 0);
+    assert_eq!(fake::read(LINK, 0x300), link);
+    assert_eq!(stats::total_why(Piece::Emitter, Reason::Overlap), 1);
+    // (the matrix at the copy's own place is read as it is: answered)
+    c.x[1] = LINK + 0x70;
+    fake::write(LINK + 0x70, &m);
+    assert_eq!(run("fx.emitterAxes", &mut c), 1);
+    // (the kernel's decline)
+    triggers::KERNELS.set(triggers::Kernels { emitter: |_, _| None, ..triggers::Kernels::REAL });
+    let mut c = emitter();
+    let link = fake::read(LINK, 0x300);
+    assert_eq!(run("fx.emitterAxes", &mut c), 0);
+    assert_eq!(fake::read(LINK, 0x300), link);
+    assert_eq!(stats::total_why(Piece::Emitter, Reason::Declined), 1);
+    // (a matrix outside the window)
+    c.x[1] = 1 << 39;
+    assert_eq!(run("fx.emitterAxes", &mut c), 0);
+    assert_eq!(stats::total_why(Piece::Emitter, Reason::Memory), 1);
+}
+
+#[test]
+fn an_output_in_the_games_image_is_declined_before_any_store() {
+    let _g = test_start(Mode::On);
+    let mut c = emitter();
+    let link = fake::read(LINK, 0x300);
+    fake::set_image_span(LINK + 0x280, LINK + 0x284);
+    assert_eq!(run("fx.emitterAxes", &mut c), 0);
+    assert_eq!(fake::read(LINK, 0x300), link);
+    assert_eq!(stats::total_why(Piece::Emitter, Reason::Image), 1);
+    fake::set_image_span(0, 0);
+    fake::set_main_image(host_sys::info::MainImage { base: LINK + 0x70, size: 4, code_end: LINK + 0x70 });
+    assert_eq!(run("fx.emitterAxes", &mut c), 0);
+    assert_eq!(fake::read(LINK, 0x300), link);
+    assert_eq!(stats::total_why(Piece::Emitter, Reason::Image), 2);
+    assert!(fake::marks().is_empty());
+}
+
+// ---- the angle fraction ----
+
+const POINT: u64 = HEAP + 0x2_0000;
+const FRAME: u64 = HEAP + 0x2_0100;
+const ATAN: u64 = HEAP + 0x2_1000;
+
+/// A listener at (1, 2, 3) turned a quarter round y, a point in front, a made-up arctangent table (each row's angle
+/// and slope round numbers: not the engine's).
+fn angle(axis: u32, side: u32, spread: f32) -> Ctx {
+    memory();
+    fake::write(POINT, &f32s(&[4.0, 2.5, 7.0]));
+    fake::write(FRAME, &f32s(&[0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 2.0, -1.0, 0.0, 0.0, 3.0]));
+    let rows: Vec<u8> = (0..129u32)
+        .flat_map(|r| [(r * 0x0028_0000).to_le_bytes(), (40_000.0f32 + r as f32).to_le_bytes()].concat())
+        .collect();
+    fake::write(ATAN, &rows);
+    fake::write_u64(ATAN_TABLE_CELL, ATAN);
+    fake::write(NEAR_LIMIT_AT, &f32s(&[0.001]));
+    let mut c = ctx();
+    (c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5]) =
+        (POINT, FRAME, 0x0800_0000, 0x3000_0000, u64::from(axis), u64::from(side));
+    c.vreg[0] = [u64::from(spread.to_bits()) | 0xdead_0000_0000, 0x77];
+    c
+}
+
+fn angle_want(c: &Ctx) -> Option<u32> {
+    let p = |a| host_sys::mem::range(a, 1).unwrap().as_ptr().cast_const();
+    let call = AngleCall {
+        position: p(POINT),
+        matrix: p(FRAME),
+        table: p(ATAN),
+        near_limit: 0.001f32.to_bits(),
+        spread: c.vreg[0][0] as u32,
+        lo: c.x[2] as u32,
+        hi: c.x[3] as u32,
+        axis: c.x[4] as u32,
+        side_axis: c.x[5] as u32,
+        fz: 0,
+    };
+    triggers::angle_kernel(&call)
+}
+
+#[test]
+fn an_angle_call_sets_the_fraction_and_leaves_every_other_register() {
+    let _g = test_start(Mode::On);
+    for (axis, side, spread) in [(2, 2, 1.0), (0, 1, 0.5), (1, 2, 0.25)] {
+        let mut c = angle(axis, side, spread);
+        let want = angle_want(&c).expect("the kernel answers");
+        let mut before = snap(&c);
+        before.vreg[0] = [u64::from(want), 0];
+        assert_eq!(run("fx.angle", &mut c), 1);
+        assert_eq!(snap(&c), before, "v0 the fraction (the rest zero), every other register as it was");
+    }
+    assert!(fake::marks().is_empty(), "nothing a caller can see is written");
+    assert_eq!(stats::total(Piece::Angle, S::Native), 3);
+}
+
+#[test]
+fn an_angle_call_declined_writes_nothing() {
+    let _g = test_start(Mode::On);
+    // (an axis number above 2: the kernel declines)
+    let mut c = angle(3, 0, 0.5);
+    let before = snap(&c);
+    assert_eq!(run("fx.angle", &mut c), 0);
+    assert_eq!(snap(&c), before);
+    assert_eq!(stats::total_why(Piece::Angle, Reason::Declined), 1);
+    // (the point in the routine's frame below the stack pointer)
+    let mut c = angle(2, 2, 1.0);
+    fake::write(SP - 0x20, &f32s(&[4.0, 2.5, 7.0]));
+    c.x[0] = SP - 0x20;
+    let before = snap(&c);
+    assert_eq!(run("fx.angle", &mut c), 0);
+    assert_eq!(snap(&c), before);
+    assert_eq!(stats::total_why(Piece::Angle, Reason::Overlap), 1);
+    // (the table's cell pointing outside the window)
+    let mut c = angle(2, 2, 1.0);
+    fake::write_u64(ATAN_TABLE_CELL, 1 << 40);
+    assert_eq!(run("fx.angle", &mut c), 0);
+    assert_eq!(stats::total_why(Piece::Angle, Reason::Memory), 1);
+}
+
+// ---- the reverb ----
+
+const EFFECT: u64 = HEAP + 0x3_0000;
+const BLOCK: u64 = HEAP + 0x3_1000;
+const BUFFERS: u64 = HEAP + 0x3_2000;
+const LINES: u64 = HEAP + 0x3_8000;
+const COUNT: u32 = 48;
+
+/// The routine's constants at their places in the image (made up: round mixing and fold vectors, a linear
+/// interpolation table, a mono scale of a half).
+fn constants() {
+    for (i, &a) in MIX_AT.iter().enumerate() {
+        let r: Vec<f32> = (0..4).map(|k| if k == i { 0.5 } else { 0.125 }).collect();
+        fake::write(a, &f32s(&r));
+    }
+    fake::write(FOLD_AT[0], &f32s(&[1.0, 0.0, 0.5, 0.0]));
+    fake::write(FOLD_AT[1], &f32s(&[0.0, 1.0, 0.0, 0.5]));
+    let table: Vec<f32> = (0..128)
+        .flat_map(|f| {
+            let t = f as f32 / 128.0;
+            [1.0 - t, t, 0.0, 0.0]
+        })
+        .collect();
+    fake::write(TABLE_AT, &f32s(&table));
+    fake::write(MONO_AT, &f32s(&[0.5]));
+}
+
+/// An effect of `channels` channels with both stages on, its lines in one block of memory, `COUNT` samples a buffer.
+fn reverb(channels: u32) -> Ctx {
+    memory();
+    constants();
+    let e = EFFECT;
+    fake::write(e, &[0u8; 0x610]);
+    fake::write(e + 0x2a0, &[1, 0]);
+    fake::write_u32(e + 0x2a4, 2);
+    fake::write(e + 0x2f8, &f32s(&[0.75]));
+    fake::write(e + 0x300, &[1]);
+    fake::write(e + 0x450, &[1]);
+    // stage 1: four lines of 64 floats, a cell line of 32 cells
+    let mut next = LINES;
+    let mut take = |n: u64| {
+        let a = next;
+        next += n;
+        a
+    };
+    for j in 0..4u64 {
+        let a = take(64 * 4);
+        fake::write(a, &f32s(&(0..64).map(|i| (i as f32 - 20.0) * 0.25 + j as f32).collect::<Vec<_>>()));
+        fake::write_u64(e + 0x350 + 8 * j, a);
+    }
+    fake::write(e + 0x370, &i32s(&[64, 64 * 1024]));
+    fake::write(e + 0x378, &i32s(&[10 * 1024 + 100, 20 * 1024, 30 * 1024 + 512, 40 * 1024]));
+    fake::write(e + 0x388, &i32s(&[5, 10 * 1024 + 100, 20 * 1024, 30 * 1024 + 512, 40 * 1024]));
+    let cells = take(32 * 16);
+    fake::write(cells, &f32s(&(0..128).map(|i| (i % 7) as f32 - 3.0).collect::<Vec<_>>()));
+    fake::write_u64(e + 0x3a0, cells);
+    fake::write(e + 0x3b0, &f32s(&[0.25, 0.25, 0.25, 0.25, 0.5, 0.5, 0.5, 0.5]));
+    fake::write(e + 0x3d0, &i32s(&[32, 3, 17]));
+    fake::write(e + 0x3e0, &f32s(&[0.5; 12]));
+    fake::write(e + 0x410, &f32s(&[0.125; 16]));
+    // stage 2: a cell line of 32 cells, two sets of four lines
+    let cells2 = take(32 * 16);
+    fake::write(cells2, &f32s(&(0..128).map(|i| (i % 5) as f32 * 0.5).collect::<Vec<_>>()));
+    fake::write_u64(e + 0x490, cells2);
+    fake::write(e + 0x49c, &i32s(&[32, 9]));
+    for j in 0..4u64 {
+        let (la, lb) = (take(40 * 4), take(56 * 4));
+        fake::write(la, &f32s(&[0.5; 40]));
+        fake::write(lb, &f32s(&[-0.25; 56]));
+        fake::write_u64(e + 0x4a8 + 8 * j, la);
+        fake::write_u64(e + 0x520 + 8 * j, lb);
+    }
+    fake::write(e + 0x4c8, &i32s(&[40, 40, 40, 40, 1, 7, 13, 39]));
+    fake::write(e + 0x4f0, &f32s(&[0.5; 12]));
+    fake::write(e + 0x540, &i32s(&[0, 11, 30, 55, 56, 56, 56, 56]));
+    fake::write(e + 0x560, &f32s(&[0.25, 0.25, 0.25, 0.25, 0.5]));
+    fake::write(e + 0x580, &f32s(&[0.25; 32]));
+    fake::write(e + 0x600, &f32s(&[0.5, 0.25, 0.75]));
+    // the buffers
+    for i in 0..6u64 {
+        let a = BUFFERS + i * 0x400;
+        fake::write(a, &i32s(&(0..COUNT as i32).map(|n| (n - 24) * 1000 + i as i32 * 77).collect::<Vec<_>>()));
+        fake::write_u64(BLOCK + 8 * i, a);
+    }
+    let mut c = ctx();
+    (c.x[0], c.x[1], c.x[2], c.x[3]) = (EFFECT, u64::from(channels), BLOCK, u64::from(COUNT));
+    c
+}
+
+/// Everything the reverb may write: the object, the buffers, the lines.
+fn reverb_bytes() -> Vec<u8> {
+    [fake::read(EFFECT, 0x610), fake::read(BUFFERS, 0x1800), fake::read(LINES, 0x2000)].concat()
+}
+
+/// The kernel run directly on the bytes of `reverb(channels)` (the hook's binding not used): what the routine leaves.
+fn reverb_want(channels: u32) -> Vec<u8> {
+    let c = reverb(channels);
+    let h = |a: u64| host_sys::mem::range(a, 1).unwrap().as_ptr();
+    let mut k = ReverbConstants { mix: [[0.0; 4]; 4], fold: [[0.0; 4]; 2], table: [[0.0; 4]; 128], mono: 0.0 };
+    // SAFETY: the stand-in's mapped bytes, each field's size.
+    unsafe {
+        for (row, &a) in k.mix.iter_mut().zip(&MIX_AT) {
+            core::ptr::copy_nonoverlapping(h(a), row.as_mut_ptr().cast(), 16);
+        }
+        for (row, &a) in k.fold.iter_mut().zip(&FOLD_AT) {
+            core::ptr::copy_nonoverlapping(h(a), row.as_mut_ptr().cast(), 16);
+        }
+        core::ptr::copy_nonoverlapping(h(TABLE_AT), k.table.as_mut_ptr().cast(), 2048);
+        core::ptr::copy_nonoverlapping(h(MONO_AT), (&raw mut k.mono).cast(), 4);
+    }
+    let used: &[usize] = match channels {
+        2 => &[0, 1],
+        4 => &[0, 1, 4, 5],
+        _ => &[0, 1, 2, 3, 4, 5],
+    };
+    let mut io = [core::ptr::null_mut::<i32>(); 6];
+    for &i in used {
+        io[i] = h(BUFFERS + i as u64 * 0x400).cast();
+    }
+    let bias = (h(LINES) as usize).wrapping_sub(LINES as usize);
+    let mut raised = 7;
+    // SAFETY: the stand-in's bytes, every range the kernel touches mapped (one block for the lines: one bias).
+    let r = unsafe {
+        ffi::reverb_process(
+            &k,
+            h(EFFECT).cast(),
+            bias,
+            io.as_ptr(),
+            channels,
+            COUNT,
+            (c.fpcr >> 24 & 1) as u32,
+            0x9f,
+            &mut raised,
+        )
+    };
+    assert_eq!((r, raised), (0, 0), "the kernel answers the made-up effect");
+    reverb_bytes()
+}
+
+#[test]
+fn a_reverb_call_runs_the_kernel_on_the_routines_arguments_and_returns() {
+    let _g = test_start(Mode::On);
+    for channels in [2, 4, 6] {
+        fake::reset();
+        let want = reverb_want(channels);
+        fake::reset();
+        let mut c = reverb(channels);
+        let entry = reverb_bytes();
+        let before = snap(&c);
+        assert_eq!(run("fx.reverb", &mut c), 1, "{channels} channels");
+        let got = reverb_bytes();
+        assert_ne!(got, entry, "the call wrote");
+        assert_eq!(got, want, "{channels} channels: the kernel's bytes");
+        assert_eq!(snap(&c), before, "every register as it was");
+        let marks = fake::marks();
+        assert!(marks.contains(&(BUFFERS, 4 * u64::from(COUNT))), "the buffers marked");
+        assert!(marks.contains(&(EFFECT + 0x388, 20)), "the state marked");
+    }
+    assert_eq!(stats::total(Piece::Reverb, S::Native), 3);
+}
+
+#[test]
+fn a_reverb_call_that_does_nothing_is_answered_and_writes_nothing() {
+    let _g = test_start(Mode::On);
+    for (on, channels, count) in [(0u8, 6u32, COUNT), (1, 3, COUNT), (1, 6, 0), (1, 6, u32::MAX)] {
+        let mut c = reverb(channels);
+        fake::write(EFFECT + 0x2a0, &[on]);
+        c.x[3] = u64::from(count);
+        let entry = reverb_bytes();
+        assert_eq!(run("fx.reverb", &mut c), 1);
+        assert_eq!(reverb_bytes(), entry);
+    }
+    assert_eq!(stats::total(Piece::Reverb, S::Noop), 4);
+    // (the effect on and its buffer block outside the window: the routine would read it: lifted)
+    let mut c = reverb(3);
+    c.x[2] = 1 << 39;
+    assert_eq!(run("fx.reverb", &mut c), 0);
+    assert_eq!(stats::total_why(Piece::Reverb, Reason::Memory), 1);
+}
+
+/// A case of a call the hook declines: what it is, how it is made, the reason counted.
+type Case = (&'static str, fn(&mut Ctx), Reason);
+
+#[test]
+fn a_reverb_call_the_hook_cannot_prove_runs_lifted_and_writes_nothing() {
+    let _g = test_start(Mode::On);
+    let cases: [Case; 6] = [
+        ("more than 4096 samples", |c| c.x[3] = 4097, Reason::Count),
+        ("a place outside its line", |_| fake::write(EFFECT + 0x388, &i32s(&[64])), Reason::Line),
+        ("a buffer over a line", |_| fake::write_u64(BLOCK + 8, LINES + 16), Reason::Overlap),
+        ("a buffer in the routine's frame", |c| c.x[31] = BUFFERS + 0x420, Reason::Overlap),
+        ("the object unaligned", |c| c.x[0] = EFFECT + 4, Reason::Align),
+        ("a NaN in the level", |_| fake::write(EFFECT + 0x2f8, &f32s(&[f32::NAN])), Reason::Kernel(ffi_bit(0))),
+    ];
+    for (what, set, why) in cases {
+        let mut c = reverb(6);
+        if why == Reason::Align {
+            fake::write(EFFECT + 4, &fake::read(EFFECT, 0x610));
+        }
+        set(&mut c);
+        let entry = reverb_bytes();
+        let regs = snap(&c);
+        let had = stats::total_why(Piece::Reverb, why);
+        assert_eq!(run("fx.reverb", &mut c), 0, "{what}");
+        assert_eq!(reverb_bytes(), entry, "{what}: nothing written");
+        assert_eq!(snap(&c), regs);
+        assert_eq!(stats::total_why(Piece::Reverb, why), had + 1, "{what}");
+    }
+    assert!(fake::marks().is_empty());
+}
+
+fn ffi_bit(i: u32) -> u32 {
+    1 << i
+}
+
+// ---- HOS_AB, the float status ----
+
+#[test]
+fn hos_ab_runs_the_switchs_off_side_lifted() {
+    let _g = test_start(Mode::On);
+    fake::set_ab("HOS_NATIVE_FX", Some(0));
+    let mut c = emitter();
+    assert_eq!(run("fx.emitterAxes", &mut c), 0);
+    let mut c = angle(2, 2, 1.0);
+    assert_eq!(run("fx.angle", &mut c), 0);
+    let mut c = reverb(6);
+    let entry = reverb_bytes();
+    assert_eq!(run("fx.reverb", &mut c), 0);
+    assert_eq!(reverb_bytes(), entry);
+    for k in Piece::ALL {
+        assert_eq!(stats::total_why(k, Reason::Ab), 1);
+    }
+    fake::set_ab("HOS_NATIVE_FX", None);
+    assert_eq!(run("fx.emitterAxes", &mut emitter()), 1);
+}
+
+#[test]
+fn under_flush_to_zero_and_any_status_the_hooks_leave_fpsr_as_it_was_and_the_gate_holds() {
+    let _g = test_start(Mode::On);
+    for fpsr in [0u64, 0x9f, 0x0800_0010] {
+        let mut c = emitter();
+        (c.fpcr, c.fpsr) = (1 << 24, fpsr);
+        assert_eq!(run("fx.emitterAxes", &mut c), 1);
+        assert_eq!(c.fpsr, fpsr);
+        let mut c = angle(0, 1, 0.5);
+        (c.fpcr, c.fpsr) = (1 << 24, fpsr);
+        assert_eq!(run("fx.angle", &mut c), 1);
+        assert_eq!(c.fpsr, fpsr);
+        let mut c = reverb(6);
+        (c.fpcr, c.fpsr) = (1 << 24, fpsr);
+        assert_eq!(run("fx.reverb", &mut c), 1);
+        assert_eq!(c.fpsr, fpsr);
+    }
+    assert_eq!(stats::total(Piece::Reverb, S::Fz), 3);
+    // (default NaN, a rounding mode: the gate)
+    for fpcr in [1u64 << 25, 1 << 22] {
+        let mut c = emitter();
+        c.fpcr = fpcr;
+        assert_eq!(run("fx.emitterAxes", &mut c), 0);
+        let mut c = angle(0, 1, 0.5);
+        c.fpcr = fpcr;
+        assert_eq!(run("fx.angle", &mut c), 0);
+        let mut c = reverb(6);
+        c.fpcr = fpcr;
+        assert_eq!(run("fx.reverb", &mut c), 0);
+    }
+    for k in Piece::ALL {
+        assert_eq!(stats::total_why(k, Reason::Gate), 2);
+    }
+}
+
+// ---- check mode ----
+
+/// The lifted emitter axes, as the stand-in host runs it: the copy and the axes stored, as `want` says.
+fn lifted_emitter(want: ([u8; 64], [u8; 80])) {
+    fake::add_function(EMITTER_FN, move |_| {
+        fake::write(LINK + 0x70, &want.0);
+        fake::write(LINK + 0x270, &want.1);
+        CallResult { x0: LINK, s0: 0.0, s1: 0.0 }
+    });
+}
+
+#[test]
+fn check_mode_compares_the_emitters_writes_and_catches_a_planted_fault() {
+    let _g = test_start(Mode::Check);
+    let mut c = emitter();
+    let want = emitter_want();
+    lifted_emitter(want);
+    assert_eq!(run("fx.emitterAxes", &mut c), 1, "the lifted routine ran");
+    assert_eq!((stats::total(Piece::Emitter, S::Checked), stats::total(Piece::Emitter, S::Mismatch)), (1, 0));
+    // (a kernel with one bit wrong)
+    triggers::KERNELS.set(triggers::Kernels {
+        emitter: |m, fz| {
+            let mut o = triggers::emitter_kernel(m, fz)?;
+            o[0x44] ^= 1;
+            Some(o)
+        },
+        ..triggers::Kernels::REAL
+    });
+    let mut c = emitter();
+    fake::write(LINK, &[0u8; 0x300]);
+    assert_eq!(run("fx.emitterAxes", &mut c), 1);
+    assert_eq!(stats::total(Piece::Emitter, S::Mismatch), 1);
+    assert!(
+        fake::log_lines().iter().any(|(_, l)| l.contains("MISMATCH") && l.contains("the axes and lengths byte 68"))
+    );
+    // (a lifted routine that leaves the copy unwritten: a destination from the arguments, compared whatever the answer)
+    fake::add_function(EMITTER_FN, move |_| {
+        fake::write(LINK + 0x270, &want.1);
+        CallResult { x0: LINK, s0: 0.0, s1: 0.0 }
+    });
+    triggers::KERNELS.set(triggers::Kernels::REAL);
+    let mut c = emitter();
+    fake::write(LINK, &[0u8; 0x300]);
+    assert_eq!(run("fx.emitterAxes", &mut c), 1);
+    assert_eq!(stats::total(Piece::Emitter, S::Mismatch), 2);
+}
+
+#[test]
+fn check_mode_compares_the_fraction_and_the_callee_saved_registers() {
+    let _g = test_start(Mode::Check);
+    let c0 = angle(0, 1, 0.5);
+    let want = angle_want(&c0).unwrap();
+    fake::add_function(ANGLE_FN, move |_| CallResult { x0: POINT, s0: f32::from_bits(want), s1: 0.0 });
+    let mut c = angle(0, 1, 0.5);
+    assert_eq!(run("fx.angle", &mut c), 1);
+    assert_eq!((stats::total(Piece::Angle, S::Checked), stats::total(Piece::Angle, S::Mismatch)), (1, 0));
+    // (a kernel one ulp off)
+    triggers::KERNELS.set(triggers::Kernels {
+        angle: |call| triggers::angle_kernel(call).map(|b| b + 1),
+        ..triggers::Kernels::REAL
+    });
+    let mut c = angle(0, 1, 0.5);
+    assert_eq!(run("fx.angle", &mut c), 1);
+    assert_eq!(stats::total(Piece::Angle, S::Mismatch), 1);
+    // (the fraction's register compared whole: a lifted routine leaving its upper half otherwise shows)
+    triggers::KERNELS.set(triggers::Kernels::REAL);
+    let mut c = angle(0, 1, 0.5);
+    assert_eq!(run("fx.angle", &mut c), 1);
+    assert_eq!(stats::total(Piece::Angle, S::Mismatch), 1, "the real kernel: no new mismatch");
+}
+
+/// A reverb kernel that does the work but drops one write: stage 2's filter state left as it was.
+fn reverb_dropping_a_write(k: &ReverbConstants, p: &reverb::Plan) -> u32 {
+    let keep = fake::read(EFFECT + 0x500, 16);
+    let r = reverb::real_kernel(k, p);
+    fake::write(EFFECT + 0x500, &keep);
+    r
+}
+
+#[test]
+fn check_mode_compares_every_region_the_reverb_may_write_and_catches_a_dropped_write() {
+    let _g = test_start(Mode::Check);
+    let want = reverb_want(6);
+    fake::reset();
+    let w = want.clone();
+    let lifted = move |_: &[u64]| {
+        fake::write(EFFECT, &w[..0x610]);
+        fake::write(BUFFERS, &w[0x610..0x610 + 0x1800]);
+        fake::write(LINES, &w[0x610 + 0x1800..]);
+        CallResult { x0: 0, s0: 0.0, s1: 0.0 }
+    };
+    let mut c = reverb(6);
+    fake::add_function(REVERB_FN, lifted);
+    assert_eq!(run("fx.reverb", &mut c), 1);
+    assert_eq!(reverb_bytes(), want, "the lifted result kept");
+    assert_eq!((stats::total(Piece::Reverb, S::Checked), stats::total(Piece::Reverb, S::Mismatch)), (1, 0));
+    reverb::KERNEL.set(reverb_dropping_a_write);
+    let mut c = reverb(6);
+    assert_eq!(run("fx.reverb", &mut c), 1);
+    assert_eq!(stats::total(Piece::Reverb, S::Mismatch), 1);
+    assert!(fake::log_lines().iter().any(|(_, l)| l.contains("MISMATCH") && l.contains("the effect object")));
+    // (a no-op compared too: the lifted routine must leave the object as it was)
+    reverb::KERNEL.set(reverb::real_kernel);
+    let mut c = reverb(6);
+    fake::write(EFFECT + 0x2a0, &[0]);
+    fake::add_function(REVERB_FN, |_| {
+        fake::write(EFFECT + 0x300, &[9]);
+        CallResult { x0: 0, s0: 0.0, s1: 0.0 }
+    });
+    assert_eq!(run("fx.reverb", &mut c), 1);
+    assert_eq!(stats::total(Piece::Reverb, S::Mismatch), 2);
+}
+
+#[test]
+fn check_mode_does_not_compare_without_a_lifted_routine() {
+    let _g = test_start(Mode::Check);
+    let mut c = emitter();
+    let link = fake::read(LINK, 0x300);
+    assert_eq!(run("fx.emitterAxes", &mut c), 0, "the lifted routine runs on its own");
+    assert_eq!(fake::read(LINK, 0x300), link);
+    let mut c = reverb(6);
+    let entry = reverb_bytes();
+    assert_eq!(run("fx.reverb", &mut c), 0);
+    assert_eq!(reverb_bytes(), entry, "the kernel's bytes taken back");
+    assert_eq!(stats::total(Piece::Emitter, S::Unchecked), 1);
+    assert_eq!(stats::total(Piece::Reverb, S::Unchecked), 1);
+}
+
+// ---- the counts ----
+
+#[test]
+fn the_close_logs_the_counts_and_a_declines_line_a_piece() {
+    let _g = test_start(Mode::On);
+    assert_eq!(run("fx.emitterAxes", &mut emitter()), 1);
+    assert_eq!(run("fx.angle", &mut angle(3, 0, 0.5)), 0);
+    crate::end();
+    let lines: Vec<String> = fake::log_lines().into_iter().map(|(_, l)| l).collect();
+    let counts = lines.iter().find(|l| l.starts_with("fx (HOS_NATIVE_FX=1)")).expect("the count line");
+    assert!(counts.contains("emitter axes f_8012ba70: calls 1, native 1"), "{counts}");
+    assert!(counts.contains("angle fraction f_806fe5f0: calls 1, native 0"), "{counts}");
+    assert!(
+        lines.iter().any(|l| l.starts_with("fx declines angle fraction f_806fe5f0") && l.contains("kernel: declined"))
+    );
+    assert!(lines.iter().any(|l| l.starts_with("fx declines reverb f_8372a5a0")));
+}
+
+#[test]
+fn short_lived_workers_leave_exact_totals_and_no_table() {
+    let _g = test_start(Mode::On);
+    let tables = stats::live_tables();
+    let threads: Vec<_> = (0..8)
+        .map(|_| {
+            std::thread::spawn(|| {
+                for _ in 0..3 {
+                    stats::count(Piece::Angle, S::Calls, 1);
+                    stats::count(Piece::Angle, S::Native, 1);
+                    stats::call_done();
+                }
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+    assert_eq!(stats::total(Piece::Angle, S::Calls), 24);
+    assert_eq!(stats::live_tables(), tables);
+}

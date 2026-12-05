@@ -1295,12 +1295,12 @@ impl Step<'_, '_, '_> {
             let path = self.made_path(&rel, key);
             let record = record_path(&path);
             let existed = self.rom.exists(&path);
-            let note = if existed {
-                // (checked when it was made: its note said again)
+            let (note, warn) = if existed {
+                // (checked when it was made: its note and its warning said again)
                 self.rom.host(&record, false).and_then(|t| check_note(&t)).unwrap_or_default()
             } else {
                 match self.pack_checks(&spec, &name, &from, &base, &pack, model.as_ref()) {
-                    Ok(note) => note,
+                    Ok(said) => said,
                     Err(why) => {
                         self.count(np.layer).packs_failed += 1;
                         let line = format!(
@@ -1316,11 +1316,19 @@ impl Step<'_, '_, '_> {
                 let line = format!("{}: content: {name}: {note}", (self.names)(np.layer));
                 self.say(&line);
             }
+            if !warn.is_empty() {
+                host_sys::log::warn(&format!("mods: {}: content: {name}: {warn}", (self.names)(np.layer)));
+            }
             if !self.serve(&rel, key, &pack) {
                 self.count(np.layer).packs_failed += 1;
                 continue;
             }
-            if existed || self.rom.write(&record, format!("{CHECK_RECORD}\nnote {note}\n").as_bytes(), false) {
+            let text = if warn.is_empty() {
+                format!("{CHECK_RECORD}\nnote {note}\n")
+            } else {
+                format!("{CHECK_RECORD}\nnote {note}\nwarn {warn}\n")
+            };
+            if existed || self.rom.write(&record, text.as_bytes(), false) {
                 self.out.used.insert(record);
             }
             self.count(np.layer).packs += 1;
@@ -1350,7 +1358,8 @@ impl Step<'_, '_, '_> {
 
     /// The checks of a new pack's model of the mod's (or a game model of `content.modelOf`'s) and its animations
     /// (the C's `content_model_check`, `content_skeleton_check` and `content_anim_check`): `Ok` with what to say of
-    /// them ("" nothing), or why the actor is not added.
+    /// them and what to warn of ("" nothing: a game model's texture that is no `Tex/` file), or why the actor is not
+    /// added.
     fn pack_checks(
         &self,
         spec: &[u8],
@@ -1359,8 +1368,9 @@ impl Step<'_, '_, '_> {
         base: &[u8],
         pack: &[u8],
         model: Option<&(String, bool)>,
-    ) -> Result<String, String> {
+    ) -> Result<(String, String), String> {
         let mut notes: Vec<String> = Vec::new();
+        let mut warn = String::new();
         if let Some((rel, game)) = model {
             let bytes = if self.is_file(rel) { self.served(rel).map(|(d, _)| d) } else { None };
             match bytes {
@@ -1376,9 +1386,18 @@ impl Step<'_, '_, '_> {
                 None => return Err(format!("its model {rel} is not a file of the mod's")),
                 Some(m) => {
                     let fmdb = leaf(rel).split_once('.').map(|(_, f)| f.strip_suffix(".bfres.zs").unwrap_or(f));
-                    // (a game model's textures are not checked: the game draws it, and its materials may name
-                    // textures that are no Tex/ file, as Dark Link's do)
+                    // (a game model's textures do not refuse it: the game draws it, and its materials may name
+                    // textures that are no Tex/ file, as Dark Link's do; the first such one is warned of, so the
+                    // mod's author looks at the actor in the game)
                     let mut has = |t: &str| self.is_file(&format!("Tex/{t}.bntx.zs"));
+                    if *game && let Some(t) = crate::assets::bfres::first_texture_without(&m, &mut has) {
+                        warn = format!(
+                            "its game model {rel}'s materials name the texture {}, which is no Tex/ file of the \
+                             game's: the actor is added, as the game finds some of its own models' textures \
+                             otherwise; if it is drawn without that texture, the model is not one to give it",
+                            clash_name(t.as_bytes())
+                        );
+                    }
                     let has: Option<&mut dyn FnMut(&str) -> bool> = if *game { None } else { Some(&mut has) };
                     let missing = crate::assets::model_check(&m, fmdb, has, Some(pack))
                         .map_err(|e| format!("its model {rel}: {e}"))?;
@@ -1434,7 +1453,7 @@ impl Step<'_, '_, '_> {
                 notes.push(said);
             }
         }
-        Ok(notes.join("; "))
+        Ok((notes.join("; "), warn))
     }
 
     /// The model a pack's actor names (its ModelInfo's ModelProjectName and FmdbName) as its RomFS path.
@@ -1593,12 +1612,14 @@ fn rel_ok(rel: &str) -> bool {
 /// The first line of the record beside a new pack: what its checks said when it was made.
 const CHECK_RECORD: &str = "longshot content pack check 1";
 
-/// A new pack's record's note ("" none), `None` when it is not one.
-fn check_note(text: &[u8]) -> Option<String> {
+/// A new pack's record's note and warning ("" none), `None` when it is not one.
+fn check_note(text: &[u8]) -> Option<(String, String)> {
     let text = std::str::from_utf8(text).ok()?;
     let mut lines = text.lines();
     (lines.next()? == CHECK_RECORD).then_some(())?;
-    Some(lines.next()?.strip_prefix("note")?.trim_start().to_owned())
+    let note = lines.next()?.strip_prefix("note")?.trim_start().to_owned();
+    let warn = lines.next().and_then(|l| l.strip_prefix("warn")).map_or("", str::trim_start).to_owned();
+    Some((note, warn))
 }
 
 /// A pack spec's model (`model <project> <fmdb>`, a model of the mod's; `game-model <project> <fmdb>`, a game model
@@ -2749,6 +2770,7 @@ mod tests {
     fn a_game_models_textures_are_not_checked_its_bones_are() {
         // (content.modelOf: a game model whose materials name textures that are no Tex/ file, as the game's own models
         // do, Dark Link's among them: the game draws it, so the actor is added)
+        host_sys::fake::reset();
         let mut rom = actor_game();
         let spec = "longshot content pack 1\nname Obj_N\nfrom Obj_A\ngame-model Other Body\n";
         let other = crate::assets::bfres::make::bfres("Body", "Other.Body", &["Body_Other_Mtl"], &["Root"], 0);
@@ -2756,6 +2778,29 @@ mod tests {
         let (out, served) = stage_pack(&rom, spec, &[]);
         assert_eq!((out.counts[&1].packs, out.counts[&1].packs_failed), (1, 0), "its textures are the game's");
         assert!(served[0].is_some());
+        // (the texture that is no Tex/ file is warned of, for the mod's author to look at; again when the pack is the
+        // one made before)
+        let warned = || {
+            host_sys::fake::log_lines()
+                .iter()
+                .filter(|(level, l)| {
+                    matches!(level, host_sys::log::Level::Warn)
+                        && l.contains(
+                            "Obj_N: its game model Model/Other.Body.bfres.zs's materials name the texture \
+                                       Body_Other_Mtl, which is no Tex/ file",
+                        )
+                })
+                .count()
+        };
+        assert_eq!(warned(), 1);
+        let (out, _) = stage_pack(&rom, spec, &[]);
+        assert_eq!((out.counts[&1].packs, warned()), (1, 2), "the pack made before: its warning said again");
+        // (a game model whose textures are all Tex/ files: no warning)
+        rom.game.insert("Tex/Body_Other_Mtl.bntx.zs".into(), b"BNTX".to_vec());
+        host_sys::fake::reset();
+        let (out, _) = stage_pack(&MemRom { game: rom.game.clone(), ..MemRom::default() }, spec, &[]);
+        assert_eq!(out.counts[&1].packs, 1);
+        assert!(!host_sys::fake::log_lines().iter().any(|(_, l)| l.contains("no Tex/ file")));
         // (its skeleton is still held to the copied actor's: Obj_A's own model has Head, a component of it names Head)
         rom.game.insert(
             "Model/Game.Body.bfres.zs".into(),

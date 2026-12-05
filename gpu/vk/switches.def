@@ -633,6 +633,7 @@ SW(RX_VK_RECORDER_OWN, attempt, bool, "off", "A recording slot resets its own co
 SW(RX_VK_RECORDER_PARTS, kill, bool, "on with the recorder thread: a part's packets handed over at its end, and its end and submit made by the recorder", "=0: the render thread waits for the recorder at each part's end and submit and at replay_mu's release, as before: an A/B in one build.")
 SW(RX_VK_RECORDER_PIN, attempt, string, "the recorder thread is not pinned", "Pins the recorder thread to a core: next, sibling (the replay thread's core) or a hex CPU mask.")
 SW(RX_VK_RECORDER_POISON, diag, bool, "off", "Poisons the recorder's packet arena after each drain, to catch packets used after they ran.")
+SW(RX_VK_RECORDER_RETIRED, kill, bool, "on with the recorder thread: a pooled render target's image and views, destroyed when a new target takes its memory by size, go to the driver without the wait for the recorder once it has run past the ring as it was when the image was pooled (every packet naming it came before)", "=0: those destroys wait for the recorder, as every other destroy does: an A/B in one build.")
 SW(RX_VK_RECORDER_RING_MB, tune, int, "8 MB", "Size of the recorder thread's packet ring in MB (at most 1024).")
 SW(RX_VK_RECORDER_SPIN_US, tune, int, "adaptive, between 20 and 200 us", "Fixes how long the recorder thread spins with nothing to run before it sleeps, in microseconds.")
 SW(RX_VK_RECORDER_STATS, diag, bool, "on: a stats line every 10 s while the recorder thread runs", "=0 turns off the recorder thread's stats log line every 10 seconds.")

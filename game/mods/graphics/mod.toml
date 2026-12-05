@@ -657,15 +657,15 @@ id = "skip_upscaler_wait"
 switch = "HOS_FRAME_SKIP_TAIL"
 type = "toggle"
 default = true
-# (every upscaler but Off, 6: with none there is no upscale to leave behind; "Game's own", 0, is one)
-shownIf = "dlss"
-shownIn = [1, 2, 3, 4, 5, 7, 8, 9, 10, 0]
+# (on the Debug tab, for every Upscaler: the frame limiter notes the gameplay upscale's dispatch before whatever draws
+# it, so with the Upscaler Off (6) it waits up to the linear stretch that stands in for the game's network, as up to an
+# upscaler's or the game's own)
 label = "Skip Upscaler Wait"
 help = "The game starts its next frame while the upscaler finishes the last one. Changes at once. May increase FPS when using upscalers."
 store = "options"
 presetExempt = true
 abi = ["renderer"]
-place = { tab = "graphics", after = "handheld_profile", order = 34 }
+place = { tab = "debug", after = "save_pipeline_list", order = 65 }
 
 [[settings]]
 id = "dynamic_resolution"

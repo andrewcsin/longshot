@@ -1262,9 +1262,9 @@ export default {
     assert.notEqual(focusedKey(game), "@search", "the menu's focus starts on a row, not the search");
     const type = async (text: string) => {
       game.ui.change(input(game, "@search"), text);
-      // (the pages are read and made searchable one at a time, a few frames each)
-      for (let i = 0; i < 300 && (shows(game, "Searching…") || i < 3); i++)
-        await game.frames(1);
+      // (the pages are read and made searchable one at a time, a few frames each, results listed from those done: every
+      //  page's before they are looked at)
+      await game.frames(300);
       await drawn(game);
     };
     const results = () => drawnKeys(game).filter((k) => k.startsWith("@result:")).map((k) => k.slice(8));
@@ -1294,8 +1294,7 @@ export default {
     const results = () => drawnKeys(game).filter((k) => k.startsWith("@result:")).map((k) => k.slice(8));
     const type = async (text: string) => {
       game.ui.change(input(game, "@search"), text);
-      for (let i = 0; i < 300 && (shows(game, "Searching…") || i < 3); i++)
-        await game.frames(1);
+      await game.frames(300);   // (every page read and made searchable)
       await drawn(game);
     };
     const upscaler = declOf("dlss")!;

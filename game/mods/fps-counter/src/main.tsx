@@ -72,7 +72,10 @@ const runWidth = (t: string, size: number): number => {
   if (w === undefined) {
     if (runs.size >= 256)
       runs.clear();
-    w = measureText(t, { fontSize: size, fontWeight: "bold", font: "game", fontVariantNumeric: "tabular" }).width;
+    // (a style's fontSize is 6 at the least: a smaller size, a Small counter's on an 8K screen, measured at 6, scaled)
+    const at = Math.max(6, size);
+    w = measureText(t, { fontSize: at, fontWeight: "bold", font: "game", fontVariantNumeric: "tabular" }).width
+      * size / at;
     runs.set(k, w);
   }
   return w;

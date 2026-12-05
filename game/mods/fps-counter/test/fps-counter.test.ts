@@ -175,6 +175,27 @@ export default {
     }
   },
 
+  "Small at 8K: its frame time line a quarter as wide in virtual px as at 1080p, the same in pixels": async (game,
+    assert) => {
+    // (texts under a style's least fontSize, 6: measured at 6 and scaled, not at the default size, which spread a
+    //  text's digits and pushed its values over the names)
+    game.frameStats({ ...STATS, frameGeneration: false, detail: "frameTime" });
+    game.setSetting("fps_counter", 2);
+    game.setSetting("fps_counter_size", 1);
+    const span = () => {
+      const ms = ops(game).find((c) => c.op === "text" && String(c.text).endsWith("ms"))!;
+      const xs = ops(game).filter((c) => c.op === "text" && c.y === ms.y && c.size === ms.size).map((c) => Number(c.x));
+      return Math.max(...xs) - Math.min(...xs);
+    };
+    await game.frames(16);
+    const at1080 = span();
+    game.ui.host("system/fps-counter", "settings", { width: 7680, height: 4320 });
+    await game.frames(16);
+    const at8k = span();
+    game.ui.host(null);
+    assert.ok(at1080 > 20 && Math.abs(at8k - at1080 / 4) < at1080 / 40, `1080p ${at1080}, 8K ${at8k} (a quarter: ${at1080 / 4})`);
+  },
+
   "the old counter's size at 720p, 4K and 8K: Small, Medium and Large keep their pixels, Auto grows with the window":
     async (game, assert) => {
       game.frameStats({ ...STATS, frameGeneration: false, detail: "fps" });

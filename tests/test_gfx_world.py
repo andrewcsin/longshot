@@ -133,6 +133,34 @@ def check_wiring(c):
            % (read.group(1) if read else "?", ", ".join(sorted(taken))), read is not None and read.group(1) not in taken, scene)
     c.true("renderer: that camera is the frame's scene camera, kept as temporal_note_scene_draw takes it",
            read is not None and re.search(r"\bs\.%s = k;" % read.group(1), note) is not None, note)
+    # (draw() hands its scene draws to temporal_note_scene_draw only while one of that function's takers is on
+    # (RX_VK_DRAW_OVERHEAD_LEAN, on by default: temporal_scene_on). The upscalers' and frame generation's come in through
+    # temporal_note_scene_needed's own arguments (the switches, the Upscaler and Frame generation rows, ReShade's depth); each
+    # other taker is asked by name. One left out never gets its scene with the game's own upscaler: the mods' world layer
+    # drew nothing, temporal_world_scene finding no camera)
+    gate = re.search(r"if \(!sharpen_only && (.*?)\)\s*return;", note, re.S)
+    takers = set(re.findall(r"!(\w+)\(\)", gate.group(1))) if gate else set()
+    by_rows = {"temporal_wanted", "temporal_off", "temporal_fg_inputs"}
+    draw_fn = block(draw, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
+    on = re.search(r"const bool temporal_scene_on =(.*?);", draw_fn, re.S)
+    asked = set(re.findall(r"(\w+)\(\)", on.group(1))) if on else set()
+    left = sorted(takers - by_rows - asked)
+    c.true("renderer: draw() asks for the scene for each taker temporal_note_scene_draw keeps it for (%s; left out: %s)"
+           % (", ".join(sorted(takers)) or "?", ", ".join(left) or "none"),
+           bool(takers) and on is not None and "world_layer_any" in takers and not left, on.group(0) if on else draw_fn[:400])
+    # (and temporal_note_scene_draw keeps only a scene of a size the upscale's picture comes from (temporal_scene_size),
+    # sizes noted from that picture: wherever the picture is noted, it is noted for each taker temporal_world_scene serves)
+    first = scene[scene.index("{") + 1:].lstrip().split("\n", 1)[0]
+    served = set(re.findall(r"!(\w+)\(\)", first))
+    for fn, call in (("bool upscale_stub(", "temporal_note_picture(dst, 0)"),
+                     ("void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x", "temporal_note_picture(picture, picture_level)")):
+        body = block(draw, fn)
+        at = body.find(call)
+        cond = body[body.rfind("if (", 0, at):at] if at >= 0 else ""
+        noted = set(re.findall(r"(\w+)\(\)", cond))
+        c.true("renderer: %s notes the picture's size for each of temporal_world_scene's takers (%s; left out: %s)"
+               % (fn.split("(")[0].split()[-1], ", ".join(sorted(served)) or "?", ", ".join(sorted(served - noted)) or "none"),
+               bool(served) and at >= 0 and served <= noted, cond or body[:400])
     vert = (vk / "shaders/world.vert").read_text(encoding="utf-8")
     frag = (vk / "shaders/world.frag").read_text(encoding="utf-8")
     c.true("shaders: the near plane, the bias and the fade's third as world_layer.h's",

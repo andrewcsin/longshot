@@ -32,8 +32,9 @@ def block(text, marker):
     return text[start:end]
 
 
-# (read_input's pad block's Invert aiming, #1084: tests/test_aim_invert.py has it; nothing here)
-AIM_STUB = r"""static void aim_invert(uint64_t buttons, int32_t stick[4]) { (void)buttons, (void)stick; }   /* (Invert aiming, #1084: test_aim_invert.py) */
+# (read_input's pad block keeps the pads' right stick for Invert aiming, #1084: tests/test_aim_invert.py checks it)
+AIM_STUB = r"""static int32_t pad_aim[2];   /* (Invert aiming's record of the pads' right stick, #1084: test_aim_invert.py) */
+static void pads_stick_in(int32_t stick[4], const int32_t ps[4]);
 """
 
 PRELUDE = r"""#include <stdint.h>
@@ -180,7 +181,7 @@ def main():
         re.search(r"^enum \{ HOS_PAD_TOUCHPAD = \d+ \};", api, re.M).group(0),
         PRELUDE, HOS_SETTING_C,   # (#2434: the host reads the game's snapshot by field)
         "static const signed char pad_default[HOS_SW_N] = {1, 0, 3, 2, 7, 8, 9, 10, 15, 16, 6, 4, 13, 11, 14, 12};",
-        block(hid, "static void stick_max("), block(hid, "static uint64_t hud_pad_mask("),
+        block(hid, "static void stick_max("), block(hid, "static void pads_stick_in("), block(hid, "static uint64_t hud_pad_mask("),
         block(hid, "static uint64_t bound_pad_buttons("), state,
         block(hid, "static int pad_sprint_down("),
         block(hid, "void hos_filter_stick("),

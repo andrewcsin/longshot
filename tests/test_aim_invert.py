@@ -3,12 +3,16 @@
 While ZR is held with an aiming item on it (the slingshot or bow, the hookshot or longshot: game_trigger_state's
 RENHDRUM_ITEM_BOW and RENHDRUM_ITEM_AIM_TOOL), each Invert aiming row says how the right stick's axis goes: Same as
 camera (0) leaves Invert camera's flip, which the pad threads already made; Off (1) and On (2) give that axis as they
-say, whatever Invert camera is. Not aiming, or another item on ZR, the stick is as Invert camera made it. Production's
-pads_read and read_input's pad block are compiled with tests/test_pads_after_menu.py's fakes; no device is read.
+say, whatever Invert camera is. Not aiming, or another item on ZR, the stick is as Invert camera made it. ZR is the
+one the game is given: the Controls page's Toggle keeps it from a press to the next, and a press that ends the aim ends
+it though the button stays held. Only the axes the pads give are turned: a scripted or control-bridge tilt is left as
+it is. Production's pads_read, read_input's pad block, hold_toggle_apply and aim_invert are compiled with
+tests/test_pads_after_menu.py's fakes; no device is read.
 
-python -I -B tests/test_aim_invert.py [--cc gcc]
+python -I -B tests/test_aim_invert.py [--cc gcc]   (CC, else gcc)
 """
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -18,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves t
 import test_pads_after_menu as pads   # noqa: E402
 from area_settings import HOS_SETTING_C   # noqa: E402
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{cc}"]
 
 ROOT = pads.ROOT
 
@@ -39,7 +43,11 @@ PRELUDE = BASE.replace(OLD_FAKE, r"""static int cam_x, cam_y, aim_x, aim_y;   /*
 #define RENHDRUM_ITEM_AIM_TOOL 2
 #define RENHDRUM_ITEM_HEAVY 4
 enum { B_ZR = 9 };   /* (nn_hid.c's B_ZR, the game's ZR) */
-static struct { uint64_t latched; } toggles;   /* (the Controls page's Toggle column: what it keeps held) */
+""" + (pads.ROOT / "host" / "hold_toggle.h").read_text(encoding="utf-8").replace("#pragma once", "") + r"""
+static HoldToggle toggles;   /* (the Controls page's Toggle column: what it keeps held) */
+static uint64_t toggle_on;   /* (the Toggle column's buttons: B_ZR's bit, or none) */
+static int32_t scripted[4];   /* (a scripted or control-bridge tilt, in the stick before the pads: scripted_input) */
+static int32_t later[4];   /* (the mouse's and the camera keys' tilt, put in after the pads: read_input's stick_max) */
 static int zr_item = RENHDRUM_ITEM_NONE, link_in_play = 1;
 int game_trigger_state(int *item, int *ammo, int *hits) {
     if (item) *item = zr_item;
@@ -53,9 +61,13 @@ MAIN = r"""
 static uint64_t game(int32_t stick[4]) {
     now_ns += 16000000;   /* (past pads_read's 2 ms cache) */
     uint64_t buttons = 0;
-    memset(stick, 0, 4 * sizeof *stick);
+    memcpy(stick, scripted, 4 * sizeof *stick);
     sprint_now = 0;
+    pad_aim[0] = pad_aim[1] = 0;   /* (read_input's start) */
     game_pads(&buttons, stick);
+    stick_max(stick, later);
+    buttons = hold_toggle_apply(&toggles, buttons, toggle_on, 0);   /* (npad_states: the toggles, then Invert aiming) */
+    aim_invert(buttons, stick);
     return buttons;
 }
 #define PAD(p) (1ULL << HOS_PAD_##p)
@@ -107,15 +119,39 @@ int main(void) {
         aim_x = ON, aim_y = OFF;
         cam_x = 0, cam_y = 1; RIGHT(1000, -2000, -1000, 2000);
     }
-    /* ZR kept held by the Controls page's Toggle (tapped, then let go): aiming all the same */
+    /* ZR on the Controls page's Toggle: a press keeps it to the next press, which ends the aim though it stays held */
     zr_item = RENHDRUM_ITEM_BOW;
     aim_x = SAME, aim_y = ON; cam_x = 0, cam_y = 0;
+    toggle_on = 1ULL << B_ZR;
     pads_down = 0;
-    RIGHT(1000, 2000, 1000, 2000);   /* (not kept: no aim) */
-    toggles.latched = 1ULL << B_ZR;
-    RIGHT(1000, 2000, 1000, -2000);
-    toggles.latched = 0;
+    RIGHT(1000, 2000, 1000, 2000);    /* (not kept: no aim) */
     pads_down = PAD(RTRIGGER);
+    RIGHT(1000, 2000, 1000, -2000);   /* pressed: kept, aiming */
+    pads_down = 0;
+    RIGHT(1000, 2000, 1000, -2000);   /* let go: still kept */
+    pads_down = PAD(RTRIGGER);
+    RIGHT(1000, 2000, 1000, 2000);    /* pressed again and held: the game lets go of ZR, the aim ends */
+    RIGHT(1000, 2000, 1000, 2000);    /* (for the whole press) */
+    pads_down = 0;
+    RIGHT(1000, 2000, 1000, 2000);
+    pads_down = PAD(RTRIGGER);
+    RIGHT(1000, 2000, 1000, -2000);   /* kept again, while still held */
+    RIGHT(1000, 2000, 1000, -2000);
+    toggle_on = 0;
+    pads_down = 0;
+    RIGHT(1000, 2000, 1000, 2000);    /* (the Toggle off: nothing kept) */
+    pads_down = PAD(RTRIGGER);
+
+    /* A scripted or control-bridge tilt is never turned: only the axes the pads give the game */
+    aim_x = ON, aim_y = ON; cam_x = 0, cam_y = 0;
+    scripted[2] = 5000, scripted[3] = 6000;
+    RIGHT(0, 0, 5000, 6000);           /* (the pads give none) */
+    RIGHT(1000, 2000, 5000, 6000);     /* (the script's goes past theirs) */
+    RIGHT(7000, 2000, -7000, 6000);    /* (theirs past the script's on X only) */
+    scripted[2] = scripted[3] = 0;
+    later[2] = 32767;                  /* (a camera key held: its tilt goes past the pads' on X) */
+    RIGHT(1000, 2000, 32767, -2000);
+    later[2] = 0;
 
     /* The left stick never: Link still walks as the player pushes */
     aim_x = ON, aim_y = ON; cam_x = 0, cam_y = 0;
@@ -134,13 +170,22 @@ int main(void) {
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc", default=os.environ.get("CC") or "gcc")
     a = p.parse_args()
     hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
     api = (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")
     block = pads.block
     read = block(hid, "static void read_input(")
     pad_block = block(read, "{   /* (longshot) while the Insert menu is open the pads are its own")
+    # (where production calls them: after the toggles, before the free camera takes the stick; behind other windows the
+    # pads merged as in front, so a scripted tilt already in the stick is never theirs)
+    npad = block(hid, "static void npad_states(")
+    toggled, turned = npad.index("hold_toggle_apply(&toggles,"), npad.index("aim_invert(buttons, stick);")
+    if not toggled < turned < npad.index("free_camera_on()") or read.count("aim_invert(") or npad.count("aim_invert(") != 1:
+        raise SystemExit("FAIL: aim_invert is called once, in npad_states, after hold_toggle_apply and before the free camera")
+    behind = block(read, "if (!input_in_front) {")
+    if "pads_stick_in(stick, ps);" not in behind or "pads_read(buttons, stick" in behind or "pads_stick_in(stick, ps);" not in pad_block:
+        raise SystemExit("FAIL: the pads' stick goes in through pads_stick_in, in front and behind other windows")
     state = hid[hid.index("static volatile LONG pad_raw_now;"):hid.index("uint32_t hos_pad_raw(")]
     state = "static volatile LONG pad_count_now;\n" + state
     code = "\n".join((
@@ -155,6 +200,7 @@ def main():
         block(hid, "void hos_filter_stick("),
         "static volatile LONG pad_left_raw[2];", block(hid, "void hos_stick_range("),
         hid[hid.index("static volatile LONG xinput_pads_now;"):hid.index("static void pads_read(")],
+        "static int32_t pad_aim[2];", block(hid, "static void pads_stick_in("),
         block(hid, "static void pads_read("), block(hid, "static void aim_invert("),
         "static void game_pads(uint64_t *buttons, int32_t stick[4]) {\n    uint64_t down = 0;\n    int deck_builtin_input = 0;\n"
         "    (void)deck_builtin_input;\n    " + pad_block + "\n    (void)down;\n}",

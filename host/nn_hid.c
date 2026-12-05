@@ -1190,18 +1190,31 @@ static uint64_t oc_pad_word(uint64_t buttons) {
     return w;
 }
 
-/* (longshot #1084) Invert aiming: while ZR is held (the pads' buttons, or the Controls page's Toggle keeping it) with an
-   aiming item on it (the slingshot or bow, the hookshot or longshot), the pads' right stick's axis goes as its row
-   says: Same as camera (0) keeps the pad threads' Invert camera flip, Off (1) and On (2) give it as they say, so it is
-   flipped once more where they differ */
+/* (longshot #1084) The pads' right stick as read_input took it in (0: none, or the pads not read): aim_invert turns an
+   axis only while the game is given just that, never a scripted, bridge, mouse or key tilt that went past it */
+static int32_t pad_aim[2];
+
+/* The pads' stick ps into stick (stick_max), their right stick kept in pad_aim */
+static void pads_stick_in(int32_t stick[4], const int32_t ps[4]) {
+    pad_aim[0] = ps[2], pad_aim[1] = ps[3];
+    stick_max(stick, ps);
+}
+
+/* (longshot #1084) Invert aiming: while the game is given ZR (held, or kept by the Controls page's Toggle: buttons is
+   after hold_toggle_apply) with an aiming item on it (the slingshot or bow, the hookshot or longshot), the pads' right
+   stick's axis goes as its row says: Same as camera (0) keeps the pad threads' Invert camera flip, Off (1) and On (2)
+   give it as they say, so it is flipped once more where they differ. Only an axis still the pads' (pad_aim): a mouse or
+   key tilt that went past theirs is left as it is */
 static void aim_invert(uint64_t buttons, int32_t stick[4]) {
     const int aim_x = HOS_SETTING(invert_aim_x, 0), aim_y = HOS_SETTING(invert_aim_y, 0);
     int zr_item = RENHDRUM_ITEM_NONE;
-    if (!(aim_x || aim_y) || !((buttons | toggles.latched) >> B_ZR & 1) || !game_trigger_state(&zr_item, NULL, NULL) ||
+    if (!(aim_x || aim_y) || !(buttons >> B_ZR & 1) || !game_trigger_state(&zr_item, NULL, NULL) ||
         (zr_item != RENHDRUM_ITEM_BOW && zr_item != RENHDRUM_ITEM_AIM_TOOL))
         return;
-    if (aim_x && (aim_x == 2) != (HOS_SETTING(invert_camera_x, 0) != 0)) stick[2] = -stick[2];
-    if (aim_y && (aim_y == 2) != (HOS_SETTING(invert_camera_y, 0) != 0)) stick[3] = -stick[3];
+    const int flip[2] = {aim_x && (aim_x == 2) != (HOS_SETTING(invert_camera_x, 0) != 0),
+                         aim_y && (aim_y == 2) != (HOS_SETTING(invert_camera_y, 0) != 0)};
+    for (int i = 0; i < 2; i++)
+        if (flip[i] && pad_aim[i] && stick[2 + i] == pad_aim[i]) stick[2 + i] = -stick[2 + i];
 }
 
 /* (longshot) Walking on the keyboard: the sprint-walk system mod's (game/game.h game_walk_read, game_walk_stick). The
@@ -1216,6 +1229,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     sprint_now = 0;
     sprint_excluded = 0;
     input_in_front = 0;
+    pad_aim[0] = pad_aim[1] = 0;
     scripted_input(buttons, taps, stick);
     input_snapshot_active = 0;
     binds_load();
@@ -1271,8 +1285,11 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
         static int looked;
         if (!looked) looked = 1, env = getenv("HOS_INPUT_BACKGROUND");
         if (pads_in_background(env, PADS_IN_BACKGROUND_SETTING)) {
-            pads_read(buttons, stick, NULL);
-            aim_invert(*buttons, stick);   /* (the pads alone here: the stick is theirs) */
+            uint64_t pb = 0;
+            int32_t ps[4] = {0};
+            pads_read(&pb, ps, NULL);
+            *buttons |= pb;
+            pads_stick_in(stick, ps);   /* (as in front: a scripted or bridge tilt already in stick stays as it is) */
             sprint_now = pad_sprint_down();
         }
         hud_shortcut(0, 0);
@@ -1301,8 +1318,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
         menu_was = menu;
         if (!menu) {
             *buttons |= next_after ? bound_pad_buttons(pad_raw_game & ~next_after) : pb;
-            aim_invert(*buttons, ps);   /* (the pads' only: the mouse and the keys are added after) */
-            stick_max(stick, ps);
+            pads_stick_in(stick, ps);   /* (the axes the pads win: Invert aiming's, once the toggles are applied) */
             sprint_now = pad_sprint_down();
         }
         if (ps[0] > 12000 || ps[0] < -12000 || ps[1] > 12000 || ps[1] < -12000 || ps[2] > 12000 || ps[2] < -12000 ||
@@ -1462,6 +1478,7 @@ static void npad_states(Ctx *c) {
         /* Pause/map must release shield/aim before the game's menu reads input. */
         const uint64_t pause = buttons & ~toggles.previous & ((1ULL << B_PLUS) | (1ULL << B_MINUS));
         buttons = hold_toggle_apply(&toggles, buttons, enabled, reset || pause) | taps;
+        aim_invert(buttons, stick);   /* (#1084: the ZR the game is given, a Toggle's latch and its release included) */
         const int free_camera = free_camera_on();
         const int flying = flight_jump_shortcut(&buttons, flight_mode(), menu_open, free_camera);
         if (free_camera && !menu_open) {

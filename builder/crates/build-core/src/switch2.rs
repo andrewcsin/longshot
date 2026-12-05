@@ -1272,7 +1272,9 @@ mod tests {
         let mut r = Rumble::new();
         let Play::Report(first) = r.tick(0, 0xffff, 0xffff, true, 64) else { panic!("a report") };
         assert_eq!((first.len(), first[0], first[1], first[17]), (64, 0x02, 0x50, 0x50));
-        assert_eq!(&first[2..7], &rumble_frame(380, 130), "the frame: 511 together at the most");
+        assert_eq!(&first[2..7], &rumble_frame(511, 511), "the frame: 1023 together at the most");
+        let light = rumble_report(0x147a, 0, 0, 64);
+        assert_eq!(&light[2..7], &rumble_frame(81, 0), "0.08 on the low motor: 8% of the controller's range");
         let Play::Report(second) = r.tick(12, 0xffff, 0xffff, false, 64) else { panic!() };
         assert_eq!(second[1], 0x51, "the count");
         // (a stop said three times, then nothing)
@@ -1386,7 +1388,7 @@ mod tests {
         let mut loud = quiet;
         loud[2..7].copy_from_slice(&super::rumble_frame(900, 900));
         let kept = super::game_report(&loud, 64).unwrap();
-        assert_eq!(&kept[2..7], &super::rumble_frame(255, 255));
+        assert_eq!(&kept[2..7], &super::rumble_frame(511, 511));
         own[0] = 0x80;
         assert_eq!(super::game_report(&own, 64), None);
     }

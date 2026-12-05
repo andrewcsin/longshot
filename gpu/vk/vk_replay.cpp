@@ -1430,6 +1430,61 @@ void use_queue_state(uint64_t queue) {
 /// copy at the type's size into one call of memcpy with a chosen size (clang 23 does, at -O2)
 [[gnu::noinline, gnu::cold]] void payload_short(void* v, const uint8_t* a, uint32_t bytes) { std::memcpy(v, a, bytes); }
 
+/// (longshot) RX_VK_PROG_CHECK=1 (diagnostic: it reads the game's memory at the replay): a program bind's copy from the bind
+/// (HOS_NVN_PROG_COPY) against the program object as the replay finds it. A difference is a draw that, without the copy, would use
+/// what the game set later (nvnProgramSetShaders, or a finalized object). Counted and logged: 40 lines, then every 1000th
+void prog_check(const nvn_prog& at, const nvn_prog* now) {
+    static const bool on = env_on("RX_VK_PROG_CHECK");
+    if (!on) return;
+    static std::atomic<int64_t> binds{0}, differ{0};
+    const int64_t k = ++binds;
+    if (now->nstage == at.nstage && now->serial == at.serial && std::memcmp(now->sd, at.sd, sizeof at.sd) == 0) {
+        if (k % 100000 == 0) logf("vk: program binds checked: %lld, %lld differ from the object now (RX_VK_PROG_CHECK)", (long long)k,
+                                  (long long)differ.load());
+        return;
+    }
+    const int64_t d = ++differ;
+    if (d <= 40 || d % 1000 == 0)
+        logf("vk: program bind %p: the bind's copy is serial %llx (%u stages), the object now serial %llx (%u stages): without the "
+             "copy this replay would draw with the object's (RX_VK_PROG_CHECK, %lld of %lld binds)", (const void*)now,
+             (unsigned long long)at.serial, at.nstage, (unsigned long long)now->serial, now->nstage, (long long)d, (long long)k);
+}
+/// (longshot) A released program (nvnProgramSetShaders, nvnProgramFinalize) whose code the replay may read again: a bind's copy
+/// names it (a recording made before the release, submitted after it), or a queue's state still has it bound at the release (its
+/// later draws need no bind). The release let the code go (program_released, in submit order) and such a draw makes it again; no
+/// later release names it, so a present releases it again, the first at which no queue's state has it bound. ponytail: the last
+/// 4096 releases remembered: a bind of a program released before those keeps its code (one entry for each such program, again
+/// whenever another recording binds one), and a finalized queue's state keeps its last program bound (one entry each). All under
+/// replay_mu
+std::unordered_set<uint64_t> released_serials;
+std::deque<uint64_t> released_order;
+std::unordered_map<uint64_t, nvn_prog> rebound;
+bool bound_now(uint64_t serial) {
+    const auto names = [serial](const auto& s) { return s.has_prog && s.prog.serial == serial; };
+    if (names(state)) return true;
+    for (const auto& kv : qstates)
+        if (names(kv.second)) return true;
+    return false;
+}
+void note_released(const nvn_prog& p) {
+    if (!p.serial) return;
+    if (bound_now(p.serial)) rebound.emplace(p.serial, p);
+    if (!released_serials.insert(p.serial).second) return;
+    released_order.push_back(p.serial);
+    if (released_order.size() > 4096) released_serials.erase(released_order.front()), released_order.pop_front();
+}
+void note_rebound(const nvn_prog& at) {
+    if (!released_serials.count(at.serial) || !rebound.emplace(at.serial, at).second) return;
+    static int64_t n = 0;
+    if (++n <= 20 || n % 1000 == 0)
+        logf("vk: program serial %llx bound after its release (a recording made before it, submitted after): released again at "
+             "the present (%lld)", (unsigned long long)at.serial, (long long)n);
+}
+void release_rebound() {
+    for (auto it = rebound.begin(); it != rebound.end();)
+        if (bound_now(it->first)) ++it;
+        else program_released(&it->second), it = rebound.erase(it);
+}
 template <class T>
 T payload(const uint8_t* a, uint32_t bytes) {
     // (a payload at least as long as T, nearly every one, is copied at T's size: a copy the compiler makes inline. A variable size
@@ -2233,11 +2288,21 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
         }
         case NOP_BIND_PROGRAM: {
             const auto b = payload<nvn_p_bind_program>(a, avail);
+            // (longshot) the program as it was at the bind when the record carries it (nvn_native.c, HOS_NVN_PROG_COPY): the game
+            // may have set the program object again since; else the object as it is now
+            nvn_prog at;
+            const nvn_prog* prog = b.prog;
+            if (prog && avail >= sizeof(nvn_p_bind_program_at)) {
+                std::memcpy(&at, a + offsetof(nvn_p_bind_program_at, prog), sizeof at);
+                prog_check(at, prog);
+                note_rebound(at);
+                prog = &at;
+            }
             // (the same program bound again: its descriptors already stand)
-            const bool same = b.prog && s.has_prog ? std::memcmp(&s.prog, b.prog, sizeof s.prog) == 0 : !b.prog && !s.has_prog;
+            const bool same = prog && s.has_prog ? std::memcmp(&s.prog, prog, sizeof s.prog) == 0 : !prog && !s.has_prog;
             if (!same) s.bind_gen++;
-            if (b.prog) s.prog = *b.prog;
-            s.has_prog = b.prog != nullptr && b.prog->nstage > 0;
+            if (prog) s.prog = *prog;
+            s.has_prog = prog != nullptr && prog->nstage > 0;
             break;
         }
         case NOP_BIND_STATE: {
@@ -5956,6 +6021,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         bench_frame(presents);
         SlowWatch slow("present");
         frame_submits.clear();
+        release_rebound();   // (the programs this frame's binds named after their release: note_rebound)
         PROF(PROF_PRESENT);
         const uint64_t value = present_value ? present_value : ++q_values;
         present_value = 0;
@@ -8259,6 +8325,7 @@ void register_texture_locked(int id, const nvn_tex* t, const nvn_view* v) { regi
 void do_program_released(const nvn_prog* p) {
     std::lock_guard lk(replay_mu);   // (the replay may be translating it)
     program_released(p);
+    note_released(*p);
 }
 
 // ---- the render thread (RX_VK_ASYNC=1; unset or 0, the default: none, the replay on the submitting thread) ----

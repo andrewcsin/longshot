@@ -1,0 +1,733 @@
+"""A submission replays what was bound at its own submit, game-free: a recording submitted again while an earlier submission
+of it still waits for the replay, and a program the game sets again after its bind.
+
+Two pieces of the real source, linked into one program: host/nvn_native.c's submit (nvnQueueSubmitCommands, resolve_deferred,
+submit_handle, submitted, the held submits, flatten and the dead copies' list), the recording (BeginRecording, the deferred
+texture and uniform buffer binds as the build records them, short records, nvnCommandBufferBindProgram, inline_recording)
+with the command buffer's allocator, compiled as C; gpu/vk/vk_replay.cpp's NOP_BIND_PROGRAM and NOP_BIND_TEX cases (with
+payload, prog_check and handles_unchanged), compiled as C++. The back end is the fixture's: a submit is queued, and the
+fixture replays the queue when a case says, as the render thread does behind the game. Cases, one child process each:
+
+  - resubmit: a recording with deferred texture and buffer binds is submitted, the game rewrites the arrays, and submits the
+    same recording again before the replay reached the first submission. Each submission must replay its own submit's
+    handles and ranges; the copy made for the second is let go once the replay passed it, not before, and the game's
+    recording stays. HOS_NVN_DEFER_COPY=0 (the old path, rewritten in place) must fail: the first submission replays the
+    second's handles. Both log the "submitted again" line.
+  - held: the same with HOS_NVN_HOLD=1 (the submits held until a flush); HOS_NVN_DEFER_COPY=0 must fail too.
+  - held-late: held, and another push (a present) comes before the flush: the copy is let go only once the replay passed the
+    submission that names it, which the flush pushed after the present.
+  - held-settle: held; after a flush the replay finished, the arrays change once, and each frame submits another recording
+    before this one, then flushes: the recording is resolved in place (its own flush is gone and replayed), not copied in every
+    frame because something else is held at its submit.
+  - held-behind: held; the recording's flush replayed, another flush pushed and not replayed yet, then the arrays change and
+    the recording is submitted again: in place (its own flush was replayed), not a copy because the last flush waits.
+  - held-release: held; the flush does not write the game's recording (the game may have released it since its submit): its
+    prefix is zeroed after the submit, so a flush that raised its mark would write it.
+  - order: the first of two submits of a recording marks it after the second did (two threads): the mark must stay the
+    second's, so a third submit with new arrays still gets a copy while the second waits.
+  - first: the game rewrites the arrays between the recording and its first submit: that submit's binds, with the switch on
+    or off.
+  - settle: a copy for the second submission; once the replay passed the first (the last that replays the recording itself),
+    the third submit resolves the recording in place, no copy, and a fourth with the same arrays needs none either.
+  - replayed, same (negative controls): the replay passed the first submission before the second, or the arrays did not
+    change: no copy, no line, each submission its own binds, with the switch on or off.
+  - program: a program is bound, the game sets the object's shaders again (a new serial and code), then the replay: the draw
+    must use the program as it was at the bind, and the bind's size for GetCommandMemoryUsed stays the pointer record's.
+    RX_VK_PROG_CHECK=1 logs the difference. HOS_NVN_PROG_COPY=0 (the old path, the pointer alone) must fail.
+  - program-same (negative control): nothing set again: the same program either way, no line.
+  - program-released: the game sets the shaders again before the submission's replay, its release first (as
+    nvnProgramSetShaders): the draw makes the old program's code again, so a present lets it go again, once, with a line; not
+    while the queue's state has it bound (its next submission may draw with it, unbound again), and once a null bind let it
+    go. In "program" (its release after the replay, as the game's would come) there is no such line, but the queue's state has
+    the program bound at its release: that too is let go again once a null bind took it. The null bind is recorded through
+    nvnCommandBufferBindProgram(nullptr).
+  - program-queue: "program" on a game queue's state (qstates) rather than the replay's.
+  - inline: a recording with a program bind called by another (CallCommands, CopyCommands): the call adds the bind's
+    pointer record to GetCommandMemoryUsed, as the bind did, with the switch on or off.
+
+Broken builds, one per change, each must fail its case: the mark stored, not raised (order); the inlined bind charged its
+whole record (inline); a first submit's binds not resolved (first); a copy's submission marking the recording (settle); a held mark read as outstanding while anything is held (held-settle) or as the last flush's (held-behind); the bind after a release not noted, let go while still
+bound, or kept after a null bind (program-released); a program bound at its release not noted, or a null bind not recorded
+(program); a program bound on a game queue's state not counted (program-queue). The present's call of release_rebound is checked in the source.
+
+python -I -B tests/test_nvn_submit_own.py [--cxx clang++]   (the C part is compiled by the same driver, -x c)
+"""
+import argparse
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+from compiler_command import parse_compiler  # noqa: E402
+from srccut import between, block  # noqa: E402
+
+RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+
+ROOT = Path(__file__).resolve().parents[1]
+
+HOST = r'''#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <windows.h>   /* (Linux: host/posix's) */
+#include "rx_nvn.h"
+#include "longshot_env.h"
+#ifndef _WIN32   /* (host/posix/win32_posix.c's: the one function of it the cut code calls, not inline in its windows.h) */
+@POSIX@
+#endif
+
+typedef struct { uint64_t x[32]; } Ctx;
+#define WINDOW 0x100000ull
+uint8_t *fx_mem;
+#define A64_MEM fx_mem
+static void *hos_guest_range(uint64_t a, uint64_t n) { return a < WINDOW && n <= WINDOW - a ? fx_mem + a : NULL; }
+static void die(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    printf("FAIL: stopped: ");
+    vprintf(fmt, ap);
+    printf("\n");
+    va_end(ap);
+    exit(3);
+}
+static void hos_log(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    printf("log: ");
+    vprintf(fmt, ap);
+    printf("\n");
+    va_end(ap);
+}
+static void *hos_xrealloc(void *p, size_t n, const char *what) { (void)what; p = realloc(p, n); if (!p) exit(4); return p; }
+
+/* ---- the back end: submits queued; the fixture replays them when a case says (the render thread behind the game) ---- */
+typedef struct { int n; uint64_t h[64]; } fx_job_t;
+static fx_job_t fx_jobs[64];
+uint64_t fx_pushed, fx_replayed;
+void rx_nvn_submit(const uint64_t *h, int n) {
+    if (fx_pushed == 64) exit(4);
+    fx_jobs[fx_pushed].n = n;
+    memcpy(fx_jobs[fx_pushed].h, h, 8 * (size_t)n);
+    fx_pushed++;
+}
+void rx_nvn_submit_q(const uint64_t *h, int n, uint64_t queue) { (void)queue; rx_nvn_submit(h, n); }
+uint64_t rx_nvn_pushed(void) { return fx_pushed; }
+uint64_t rx_nvn_replayed(void) { return fx_replayed; }
+static int hos_vcore_away(void) { return 0; }
+static void hos_vcore_back(void) {}
+void hos_renderer_wait(void) {}
+
+/* ---- the pool: malloc'd blocks, frees counted ---- */
+#define POOL_MAX 26
+int fx_frees;
+static volatile LONG64 seg_bytes, seg_count;
+static int pool_off(void) { return 0; }
+static unsigned pool_class(size_t n) { (void)n; return 0; }
+static void *pool_get(size_t n, unsigned *cls, const char *what) {
+    (void)what;
+    *cls = 0;
+    void *b = malloc(n);
+    if (!b) exit(4);
+    return b;
+}
+static void pool_put(void *b, unsigned cls) { (void)cls; fx_frees++; free(b); }
+@TYPES@
+static cmd_rec host_rec;
+static cmd_rec *cmd_host(nvn_cmd *o) { (void)o; return &host_rec; }
+@NVN@
+static void check_handle(uint64_t h) {
+    if (((const copy_prefix *)(uintptr_t)h - 1)->magic != COPY_MAGIC) die("command handle %#llx is not a live recording", (unsigned long long)h);
+}
+
+/* ---- for the replay's side ---- */
+#define CMD_G 0x1000ull    /* (the command buffer object) */
+#define QUEUE_G 0x2000ull  /* (the queue) */
+#define LIST_G 0x3000ull   /* (the submit's handle array) */
+#define TEX_G 0x4000ull    /* (the deferred binds' arrays) */
+#define BUFS_G 0x5000ull
+#define PROG_G 0x6000ull   /* (the program object) */
+void fx_open(void) {
+    fx_mem = (uint8_t *)calloc(1, WINDOW);
+    if (!fx_mem) exit(4);
+}
+nvn_prog *fx_prog(void) { return (nvn_prog *)(fx_mem + PROG_G); }
+void fx_arrays(uint64_t k) {   /* (the game fills its arrays: two handles and two ranges, of the value k) */
+    uint64_t *t = (uint64_t *)(fx_mem + TEX_G);
+    NVNbufferRange *r = (NVNbufferRange *)(fx_mem + BUFS_G);
+    t[0] = 0x100 * k + 1, t[1] = 0x100 * k + 2;
+    r[0].address = 0x10000 * k, r[0].size = 0x40 * k, r[1].address = 0x10000 * k + 0x100, r[1].size = 0x80 * k;
+}
+static uint64_t fx_end(nvn_cmd *o) {   /* (EndRecording's END and copy; the live set and control memory are not the case's) */
+    put_hdr(cmd_alloc(o, 8), NOP_END, 8);
+    o->hw_used -= 8;
+    o->recording = 0;
+    return (uint64_t)(uintptr_t)flatten(host_rec.seg, (size_t)(host_rec.cur - host_rec.seg));
+}
+uint64_t fx_recording(void) {   /* (the game's: deferred texture binds of stage 1 and deferred uniform buffers of stage 1, two each) */
+    Ctx c;
+    memset(&c, 0, sizeof c);
+    c.x[0] = CMD_G;
+    n_nvnCommandBufferBeginRecording(&c, NULL);
+    c.x[1] = 1, c.x[2] = 0, c.x[3] = 2, c.x[4] = TEX_G;
+    n_nvnCommandBufferBindSeparateTexturesDeferred(&c, NULL);
+    c.x[4] = BUFS_G;
+    n_nvnCommandBufferBindUniformBuffersDeferred(&c, NULL);
+    return fx_end((nvn_cmd *)(fx_mem + CMD_G));
+}
+void fx_late_mark(uint64_t h, uint64_t after) { int made = 0; submitted(&h, &h, &made, 1, after); }
+void fx_present(void) { const uint64_t none = 0; rx_nvn_submit(&none, 0); }
+uint64_t fx_inline_hw(void) {   /* (a recording with a program bind, called by another: what the call adds to GetCommandMemoryUsed) */
+    Ctx c;
+    memset(&c, 0, sizeof c);
+    nvn_cmd *o = (nvn_cmd *)(fx_mem + CMD_G);
+    c.x[0] = CMD_G;
+    n_nvnCommandBufferBeginRecording(&c, NULL);
+    c.x[1] = PROG_G, c.x[2] = 0x1f;
+    n_nvnCommandBufferBindProgram(&c, NULL);
+    const uint64_t called = fx_end(o);
+    c.x[1] = c.x[2] = 0;
+    n_nvnCommandBufferBeginRecording(&c, NULL);
+    const uint64_t hw0 = o->hw_used;
+    inline_recording(o, called);
+    return o->hw_used - hw0;
+}
+void fx_submit(uint64_t h) {   /* (the game's nvnQueueSubmitCommands of one handle) */
+    Ctx c;
+    memset(&c, 0, sizeof c);
+    memcpy(fx_mem + LIST_G, &h, 8);
+    c.x[0] = QUEUE_G, c.x[1] = 1, c.x[2] = LIST_G;
+    n_nvnQueueSubmitCommands(&c, NULL);
+}
+void fx_flush(void) { held_flush(); }
+const uint64_t *fx_job(uint64_t i, int *n) { *n = i < fx_pushed ? fx_jobs[i].n : 0; return fx_jobs[i].h; }
+void fx_free_dead(void) {
+    AcquireSRWLockExclusive(&copy_lock);
+    free_dead_copies();
+    ReleaseSRWLockExclusive(&copy_lock);
+}
+int fx_live(uint64_t h) { return ((const copy_prefix *)(uintptr_t)h - 1)->magic == COPY_MAGIC; }
+const uint8_t *fx_bind_program(uint64_t *hw, int null_prog) {   /* (the game's nvnCommandBufferBindProgram: the record, its size) */
+    Ctx c;
+    memset(&c, 0, sizeof c);
+    nvn_cmd *o = (nvn_cmd *)(fx_mem + CMD_G);
+    const size_t at = host_rec.seg ? (size_t)(host_rec.cur - host_rec.seg) : 0;
+    const uint64_t hw0 = o->hw_used;
+    const uint8_t *cur0 = host_rec.cur;
+    c.x[0] = CMD_G, c.x[1] = null_prog ? 0 : PROG_G, c.x[2] = 0x1f;
+    n_nvnCommandBufferBindProgram(&c, NULL);
+    *hw = o->hw_used - hw0;
+    if (host_rec.cur == cur0) return NULL;   /* (nothing recorded: not the bytes at the cursor, an older record's maybe) */
+    return host_rec.seg + at;
+}
+'''
+
+REPLAY = r'''#include <algorithm>
+#include <atomic>
+#include <cstdarg>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <mutex>
+#include <unordered_map>
+#include <unordered_set>
+#include "rx_nvn.h"
+#include "longshot_env.h"
+
+extern "C" {
+void fx_open(void);
+nvn_prog *fx_prog(void);
+void fx_arrays(uint64_t k);
+uint64_t fx_recording(void);
+void fx_submit(uint64_t h);
+void fx_flush(void);
+const uint64_t *fx_job(uint64_t i, int *n);
+void fx_free_dead(void);
+int fx_live(uint64_t h);
+const uint8_t *fx_bind_program(uint64_t *hw, int null_prog);
+void fx_late_mark(uint64_t h, uint64_t after);
+void fx_present(void);
+uint64_t fx_inline_hw(void);
+extern uint64_t fx_pushed, fx_replayed;
+extern int fx_frees;
+}
+
+constexpr int kNvnStages = 8;
+static void logf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void logf(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    std::printf("log: ");
+    std::vprintf(fmt, ap);
+    std::printf("\n");
+    va_end(ap);
+}
+static void log_stage_bind(uint32_t op, int stage) { (void)op, (void)stage; }
+static std::mutex replay_mu;
+static int fx_erased;   // (program_released's: the program codes let go)
+static uint64_t fx_erased_serial;
+static void program_released(const nvn_prog *p) { fx_erased++, fx_erased_serial = p->serial; }
+struct State {
+    nvn_prog prog{};
+    bool has_prog = false;
+    uint64_t bind_gen = 0;
+    uint64_t tex[kNvnStages][128]{}, samp[kNvnStages][128]{}, img[kNvnStages][32]{};
+    uint64_t tex_gen[kNvnStages]{};
+    NVNbufferRange bufs[2]{};   // (the fixture's: the deferred ranges as the replay found them in the record)
+};
+static State state;   // (the replay's: the default queue's state and the others')
+static std::unordered_map<uint64_t, State> qstates;
+@PAYLOAD@
+@RELEASED@
+@HANDLES@
+static void replay(const uint8_t *p, State &s) {
+    for (;;) {
+        nvn_op_hdr h;
+        std::memcpy(&h, p, sizeof h);
+        if (h.op == NOP_END) return;
+        const uint8_t *a = p + 8;
+        const uint32_t avail = h.size - 8;
+        switch (h.op) {
+        @PROGRAM@
+        @TEX@
+        case NOP_BIND_BUFS: {   // (the fixture's: the replay's own case needs its whole state; the ranges are what it reads)
+            const auto b = payload<nvn_p_bind_bufs>(a, avail);
+            std::memcpy(s.bufs, b.r, sizeof s.bufs);
+            break;
+        }
+        default: break;
+        }
+        p += h.size;
+    }
+}
+static int fails;
+#define CHECK(x, ...) do { if (!(x)) { std::printf(__VA_ARGS__); std::printf("\n"); fails++; } } while (0)
+static State replay_job(uint64_t i) {   // (the render thread reaches submission i)
+    int n = 0;
+    const uint64_t *h = fx_job(i, &n);
+    State s;
+    for (int k = 0; k < n; k++) replay(reinterpret_cast<const uint8_t *>(h[k]), s);
+    fx_replayed = i + 1;
+    return s;
+}
+static void own(const State &s, uint64_t k, const char *which) {   // (the handles and ranges of fx_arrays(k))
+    CHECK(s.tex[1][0] == 0x100 * k + 1 && s.tex[1][1] == 0x100 * k + 2,
+          "FAIL: own: %s replays texture handles %#llx %#llx, its submit's were %#llx %#llx", which,
+          (unsigned long long)s.tex[1][0], (unsigned long long)s.tex[1][1], (unsigned long long)(0x100 * k + 1),
+          (unsigned long long)(0x100 * k + 2));
+    CHECK(s.bufs[0].address == 0x10000 * k && s.bufs[1].address == 0x10000 * k + 0x100 && s.bufs[0].size == 0x40 * k &&
+          s.bufs[1].size == 0x80 * k,
+          "FAIL: own: %s replays buffer ranges %#llx+%#llx %#llx+%#llx, its submit's were %#llx+%#llx %#llx+%#llx", which,
+          (unsigned long long)s.bufs[0].address, (unsigned long long)s.bufs[0].size, (unsigned long long)s.bufs[1].address,
+          (unsigned long long)s.bufs[1].size, (unsigned long long)(0x10000 * k), (unsigned long long)(0x40 * k),
+          (unsigned long long)(0x10000 * k + 0x100), (unsigned long long)(0x80 * k));
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    const char *k = argv[1];
+    fx_open();
+    if (!std::strcmp(k, "resubmit") || !std::strcmp(k, "held") || !std::strcmp(k, "replayed") || !std::strcmp(k, "same")) {
+        const bool held = !std::strcmp(k, "held"), between = !std::strcmp(k, "replayed"), same = !std::strcmp(k, "same");
+        fx_arrays(1);
+        const uint64_t r = fx_recording();
+        fx_submit(r);
+        if (between) {
+            if (held) fx_flush();
+            const State s0 = replay_job(0);
+            own(s0, 1, "the first submission");
+        }
+        if (!same) fx_arrays(2);   // (the game fills the arrays for its next frame)
+        fx_submit(r);
+        if (held) fx_flush();
+        CHECK(fx_pushed == 2, "FAIL: %llu submissions pushed, not 2", (unsigned long long)fx_pushed);
+        if (!between) own(replay_job(0), 1, "the first submission");
+        int n = 0;
+        const uint64_t second = fx_job(1, &n)[0];
+        const bool copied = second != r;
+        const bool want_copy = !between && !same && env_on_or("HOS_NVN_DEFER_COPY", 1);
+        CHECK(copied == want_copy, "FAIL: the second submission %s a copy of the recording", copied ? "replays" : "does not replay");
+        if (copied) {   // (the copy goes once the replay passes the second submission, not before)
+            fx_free_dead();
+            CHECK(fx_frees == 0, "FAIL: the copy was let go before the replay passed its submission");
+        }
+        own(replay_job(1), same ? 1 : 2, "the second submission");
+        fx_free_dead();
+        CHECK(fx_frees == (copied ? 1 : 0), "FAIL: %d blocks let go after the replay, %d wanted", fx_frees, copied ? 1 : 0);
+        CHECK(fx_live(r), "FAIL: the game's recording was let go");
+        if (!fails) std::printf("PASS: %s: each submission replays its own submit's binds%s\n", k, copied ? " (the second from a copy, let go after it)" : "");
+        return fails ? 1 : 0;
+    }
+    if (!std::strcmp(k, "first")) {
+        fx_arrays(1);
+        const uint64_t r = fx_recording();
+        fx_arrays(2);   // (rewritten before the first submit)
+        fx_submit(r);
+        own(replay_job(0), 2, "the first submission");
+        if (!fails) std::printf("PASS: %s: the first submit's binds\n", k);
+        return fails ? 1 : 0;
+    }
+    if (!std::strcmp(k, "settle")) {
+        fx_arrays(1);
+        const uint64_t r = fx_recording();
+        fx_submit(r);   // (the recording itself)
+        fx_arrays(2);
+        fx_submit(r);   // (a copy: the first waits)
+        own(replay_job(0), 1, "the first submission");
+        fx_submit(r);   // (the replay passed the recording's own submission: in place; the copy's still waits)
+        fx_submit(r);   // (the arrays as the recording has them now)
+        int n = 0;
+        CHECK(fx_job(1, &n)[0] != r, "FAIL: the second submission does not replay a copy");
+        CHECK(fx_job(2, &n)[0] == r, "FAIL: own copy: the third submission replays a copy, though the replay passed every "
+              "submission that replays the recording itself");
+        CHECK(fx_job(3, &n)[0] == r, "FAIL: own copy: the fourth submission replays a copy, its arrays unchanged");
+        for (uint64_t i = 1; i < 4; i++) own(replay_job(i), 2, "a later submission");
+        CHECK(fx_live(r), "FAIL: the game's recording was let go");
+        if (!fails) std::printf("PASS: %s: the recording is resolved in place again once its own submission was replayed\n", k);
+        return fails ? 1 : 0;
+    }
+    if (!std::strcmp(k, "held-settle")) {   // (HOS_NVN_HOLD=1)
+        fx_arrays(1);
+        const uint64_t r = fx_recording();
+        fx_submit(r);
+        fx_flush();
+        own(replay_job(0), 1, "the first submission");
+        fx_arrays(2);
+        const uint64_t other = fx_recording();
+        for (uint64_t frame = 0; frame < 2; frame++) {   // (another recording held first, then this one, a flush, the replay)
+            fx_submit(other);
+            fx_submit(r);
+            fx_flush();
+            int n = 0;
+            CHECK(fx_job(2 + 2 * frame, &n)[0] == r, "FAIL: own copy: frame %llu's submission replays a copy, though the replay "
+                  "passed the recording's own flush", (unsigned long long)frame);
+            for (uint64_t i = 1 + 2 * frame; i < 3 + 2 * frame; i++) own(replay_job(i), 2, "a later submission");
+        }
+        CHECK(fx_live(r), "FAIL: the game's recording was let go");
+        if (!fails) std::printf("PASS: %s: a held recording is resolved in place once its flush was replayed\n", k);
+        return fails ? 1 : 0;
+    }
+    if (!std::strcmp(k, "held-behind")) {   // (HOS_NVN_HOLD=1)
+        fx_arrays(1);
+        const uint64_t r = fx_recording();
+        fx_submit(r);
+        fx_flush();
+        own(replay_job(0), 1, "the first submission");
+        const uint64_t other = fx_recording();
+        fx_submit(other);
+        fx_flush();   // (another flush, not replayed yet)
+        fx_arrays(2);
+        fx_submit(r);
+        fx_flush();
+        int n = 0;
+        CHECK(fx_job(2, &n)[0] == r, "FAIL: own copy: the recording's second submission replays a copy, though the replay "
+              "passed its own flush (only a later one waits)");
+        own(replay_job(1), 1, "the other recording's submission");
+        own(replay_job(2), 2, "the second submission");
+        if (!fails) std::printf("PASS: %s: a held recording is read against its own flush\n", k);
+        return fails ? 1 : 0;
+    }
+    if (!std::strcmp(k, "held-late")) {   // (HOS_NVN_HOLD=1)
+        fx_arrays(1);
+        const uint64_t r = fx_recording();
+        fx_submit(r);
+        fx_arrays(2);
+        fx_submit(r);   // (a copy: the first is held)
+        fx_present();   // (another thread's push before the flush: the held ones come after it)
+        fx_flush();
+        CHECK(fx_pushed == 3, "FAIL: %llu submissions pushed, not 3", (unsigned long long)fx_pushed);
+        int n = 0;
+        CHECK(fx_job(2, &n)[0] != r, "FAIL: own: the second submission does not replay a copy");
+        if (fails) return 1;
+        for (uint64_t i = 0; i < 2; i++) {
+            const State s = replay_job(i);
+            if (i == 1) own(s, 1, "the first submission");
+            fx_free_dead();
+            CHECK(fx_frees == 0, "FAIL: own copy: let go when the replay had passed %llu submissions, its own is the third",
+                  (unsigned long long)fx_replayed);
+        }
+        own(replay_job(2), 2, "the second submission");
+        fx_free_dead();
+        CHECK(fx_frees == 1, "FAIL: %d blocks let go after the replay, 1 wanted", fx_frees);
+        if (!fails) std::printf("PASS: %s: the copy is let go after its own submission\n", k);
+        return fails ? 1 : 0;
+    }
+    if (!std::strcmp(k, "held-release")) {   // (HOS_NVN_HOLD=1)
+        fx_arrays(1);
+        const uint64_t r = fx_recording();
+        fx_submit(r);
+        unsigned char *pre = reinterpret_cast<unsigned char *>(r) - 32, zero[32] = {};   // (copy_prefix, before the handle)
+        std::memset(pre, 0, sizeof zero);   // (released and gone on since the submit: a mark raised by the flush would show)
+        fx_flush();
+        own(replay_job(0), 1, "the submission");
+        CHECK(!std::memcmp(zero, pre, sizeof zero),
+              "FAIL: own: the flush wrote the game's recording, which the game may have released since its submit");
+        if (!fails) std::printf("PASS: %s: the flush leaves the game's recording alone\n", k);
+        return fails ? 1 : 0;
+    }
+    if (!std::strcmp(k, "order")) {
+        fx_arrays(1);
+        const uint64_t r = fx_recording();
+        fx_submit(r);
+        fx_submit(r);   // (the arrays as they were: no copy)
+        fx_late_mark(r, 1);   // (the first submit's thread marks it now, after the second's: two threads)
+        own(replay_job(0), 1, "the first submission");
+        fx_arrays(2);
+        fx_submit(r);   // (the second still waits: a copy)
+        own(replay_job(1), 1, "the second submission");
+        own(replay_job(2), 2, "the third submission");
+        CHECK(fx_live(r), "FAIL: the game's recording was let go");
+        if (!fails) std::printf("PASS: %s: a late mark does not lower the recording's\n", k);
+        return fails ? 1 : 0;
+    }
+    const bool on_queue = !std::strcmp(k, "program-queue");   // (the program case on a game queue's state, not the replay's)
+    if (on_queue) k = "program";
+    if (!std::strcmp(k, "program") || !std::strcmp(k, "program-same") || !std::strcmp(k, "program-released") ||
+        !std::strcmp(k, "inline")) {
+        const bool released = !std::strcmp(k, "program-released");
+        nvn_prog *p = fx_prog();
+        p->magic = 0x474f5250, p->nstage = 2, p->serial = 0x11, p->sd[0] = {0x7000, 0x8000}, p->sd[1] = {0x7100, 0x8100};
+        if (!std::strcmp(k, "inline")) {
+            const uint64_t hw = fx_inline_hw();
+            CHECK(hw == 8 + sizeof(nvn_p_bind_program), "FAIL: own size: the called recording's program bind adds %llu bytes "
+                  "to GetCommandMemoryUsed, %zu wanted (as at the bind)", (unsigned long long)hw, 8 + sizeof(nvn_p_bind_program));
+            if (!fails) std::printf("PASS: %s: a called program bind counts as at the bind\n", k);
+            return fails ? 1 : 0;
+        }
+        uint64_t hw = 0;
+        const uint8_t *rec = fx_bind_program(&hw, 0);
+        uint8_t stream[512];
+        nvn_op_hdr hd;
+        std::memcpy(&hd, rec, sizeof hd);
+        CHECK(hd.op == NOP_BIND_PROGRAM && hd.size + 8 <= sizeof stream, "FAIL: the bind's record is op %u size %u", hd.op, hd.size);
+        if (fails) return 1;
+        std::memcpy(stream, rec, hd.size);
+        const nvn_op_hdr end{NOP_END, 8};
+        std::memcpy(stream + hd.size, &end, sizeof end);
+        CHECK(hw == 8 + sizeof(nvn_p_bind_program), "FAIL: the bind counts %llu bytes of command memory, %zu wanted",
+              (unsigned long long)hw, 8 + sizeof(nvn_p_bind_program));
+        const nvn_prog old = *p;   // (set_shaders releases the old serial before it sets the new; the release runs in submit order)
+        if (released) do_program_released(&old);   // (its job before this submission's replay)
+        if (!std::strcmp(k, "program") || released)   // (nvnProgramSetShaders on the same object after the bind: new code, a new serial)
+            p->serial = 0x12, p->sd[0] = {0x9000, 0xa000}, p->sd[1] = {0x9100, 0xa100};
+        State &s = on_queue ? qstates[7] : state;   // (the program stays bound after the submission)
+        replay(stream, s);
+        CHECK(s.has_prog && s.prog.serial == 0x11 && s.prog.sd[0].data == 0x7000 && s.prog.sd[1].control == 0x8100,
+              "FAIL: own program: the draw uses serial %#llx (code %#llx), the bind's was serial 0x11 (code 0x7000)",
+              (unsigned long long)s.prog.serial, (unsigned long long)s.prog.sd[0].data);
+        if (!std::strcmp(k, "program")) do_program_released(&old);   // (its job after the replay: the draw had its code)
+        release_rebound();   // (a present, do_present under replay_mu: still the queue's program)
+        CHECK(fx_erased == (released ? 1 : !std::strcmp(k, "program") ? 1 : 0),
+              "FAIL: own program code: let go at a present while the queue's state still names it (%d releases)", fx_erased);
+        uint8_t nobind[512];   // (the queue's next submission: nvnCommandBufferBindProgram(nullptr), recorded)
+        uint64_t nb_hw = 0;
+        const uint8_t *nb_rec = fx_bind_program(&nb_hw, 1);
+        nvn_op_hdr nb{};
+        if (nb_rec) std::memcpy(&nb, nb_rec, sizeof nb);
+        CHECK(nb_rec && nb.op == NOP_BIND_PROGRAM && nb.size + 8 <= sizeof nobind, "FAIL: own program: the null bind "
+              "(nvnCommandBufferBindProgram(nullptr)) recorded %s op %u size %u, not a bind", nb_rec ? "" : "nothing:", nb.op,
+              nb.size);
+        if (fails) return 1;
+        std::memcpy(nobind, nb_rec, nb.size);
+        std::memcpy(nobind + nb.size, &end, sizeof end);
+        replay(nobind, s);
+        CHECK(!s.has_prog, "FAIL: the null bind left a program bound");
+        for (int present = 0; present < 2; present++) release_rebound();
+        const int want = released || !std::strcmp(k, "program") ? 2 : 0;
+        CHECK(fx_erased == want && (!want || fx_erased_serial == 0x11),
+              "FAIL: own program code: %d releases (the last serial %#llx), %d wanted: %s", fx_erased,
+              (unsigned long long)fx_erased_serial, want, released ? "serial 0x11's at its release, and once again at a present "
+              "once the null bind let it go" : want ? "the game's release, and once again at a present once the null bind let it go "
+              "(the queue's state had it bound at the release)" : "none");
+        if (!fails) std::printf("PASS: %s: the draw uses the program as it was at its bind\n", k);
+        return fails ? 1 : 0;
+    }
+    std::fprintf(stderr, "unknown case %s\n", k);
+    return 2;
+}
+'''
+
+# (case, environment, passes, a line its output must have, a line it must not)
+CASES = [
+    ("resubmit", {}, True, "submitted again", None),
+    ("resubmit", {"HOS_NVN_DEFER_COPY": "0"}, False, "submitted again", None),
+    ("held", {"HOS_NVN_HOLD": "1"}, True, "submitted again", None),
+    ("held", {"HOS_NVN_HOLD": "1", "HOS_NVN_DEFER_COPY": "0"}, False, "submitted again", None),
+    ("replayed", {}, True, None, "submitted again"),
+    ("replayed", {"HOS_NVN_DEFER_COPY": "0"}, True, None, "submitted again"),
+    ("same", {}, True, None, "submitted again"),
+    ("same", {"HOS_NVN_DEFER_COPY": "0"}, True, None, "submitted again"),
+    ("program", {"RX_VK_PROG_CHECK": "1"}, True, "vk: program bind", "bound after its release"),
+    ("program", {"HOS_NVN_PROG_COPY": "0"}, False, "FAIL: own program", None),
+    ("program-same", {"RX_VK_PROG_CHECK": "1"}, True, None, "vk: program bind"),
+    ("program-same", {"HOS_NVN_PROG_COPY": "0"}, True, None, "vk: program bind"),
+    ("program-released", {}, True, "bound after its release", None),
+    ("program-queue", {}, True, None, "bound after its release"),
+    ("settle", {}, True, "submitted again", None),
+    ("first", {}, True, None, "submitted again"),
+    ("first", {"HOS_NVN_DEFER_COPY": "0"}, True, None, "submitted again"),
+    ("held-late", {"HOS_NVN_HOLD": "1"}, True, "submitted again", None),
+    ("held-release", {"HOS_NVN_HOLD": "1"}, True, None, None),
+    ("held-settle", {"HOS_NVN_HOLD": "1"}, True, None, "submitted again"),
+    ("held-behind", {"HOS_NVN_HOLD": "1"}, True, None, "submitted again"),
+    ("order", {}, True, "submitted again", None),
+    ("inline", {}, True, None, None),
+    ("inline", {"HOS_NVN_PROG_COPY": "0"}, True, None, None),
+]
+SWITCHES = ("HOS_NVN_DEFER_COPY", "HOS_NVN_HOLD", "HOS_NVN_PROG_COPY", "RX_VK_PROG_CHECK")
+# (the broken builds, one per change: an anchor of the cut sources, the host's or the replay's, what replaces it, and the cases
+# that must fail on that build)
+BROKEN = [
+    ("while (o < after && !__atomic_compare_exchange_n(q, &o, after, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {}",
+     "__atomic_store_n(q, after, __ATOMIC_RELEASE);", ["order"]),
+    ("if (hd.op == NOP_BIND_PROGRAM) hw -=", "if (0) hw -=", ["inline"]),
+    ("if (queued && !resolve_deferred(p, 0)) return h;", "if (!queued || !resolve_deferred(p, 0)) return h;", ["first"]),
+    ("        if (made[i]) continue;\n", "", ["settle"]),
+    ("queued = g < done ?", "queued = 0 ?", ["held-settle"]),
+    ("const uint64_t at = done - g > HELD_RING ? done - HELD_RING : g;", "const uint64_t at = done - 1;", ["held-behind"]),
+    ("note_rebound(at);", "(void)at;", ["program-released"]),
+    ("if (bound_now(it->first)) ++it;", "if (0) ++it;", ["program-released"]),
+    ("return s.has_prog && s.prog.serial == serial;", "return s.prog.serial == serial;", ["program-released"]),
+    ("if (bound_now(p.serial)) rebound.emplace(p.serial, p);", "(void)0;", ["program"]),
+    ("    for (const auto& kv : qstates)\n        if (names(kv.second)) return true;\n", "", ["program-queue"]),
+    ("    nvn_cmd *o = CB(P(0));\n    if (copy_on && c->x[1]) {", "    nvn_cmd *o = CB(P(0));\n    if (!c->x[1]) return;\n"
+     "    if (copy_on && c->x[1]) {", ["program"]),
+]
+
+
+def sources():
+    nvn = (ROOT / "host" / "nvn_native.c").read_text(encoding="utf-8")
+    vk = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
+    types = "\n".join((between(nvn, "#define OP_RESERVE", "\n"), between(nvn, "typedef struct { uint64_t owner;", "\n")))
+    parts = [
+        between(nvn, "#define NV(name)", "\n"),
+        between(nvn, "#define NVN_OBJ_MIN", "\n"),
+        block(nvn, "static void *gw(uint64_t a, uint64_t n) {"),
+        between(nvn, "#define P(i) ", "#define BOOL(i)"),   # (P, PN, I, U32, U64)
+        between(nvn, "#define CB(p) ", "\n"),
+        # (the copies: their lock, prefix and the dead list; flatten; the held submits)
+        between(nvn, "static SRWLOCK copy_lock", "/* (longshot) The live handles"),
+        between(nvn, "static uint64_t dead_first", "static void release_copies("),   # (free_dead_copies, dead_copy_add)
+        block(nvn, "static void put_hdr("),
+        block(nvn, "static void cmd_reserve_rec("),
+        block(nvn, "static uint8_t *cmd_alloc("),
+        block(nvn, "static void hw_fix("),
+        block(nvn, "static uint8_t *flatten("),
+        "static void check_handle(uint64_t h);",
+        between(nvn, "typedef struct { int n; uint64_t h[64]", "NV(nvnQueueFenceSync)"),   # (the held submits)
+        block(nvn, "NV(nvnCommandBufferBeginRecording) {"),
+        block(nvn, "static void inline_recording(nvn_cmd *o, uint64_t h) {"),
+        block(nvn, "static void *rec(nvn_cmd *o, uint32_t op, size_t payload) {"),
+        between(nvn, "#define REC(o, OP, T)", "\n"),
+        between(nvn, "#define RECN(o, OP, T, ARR, N)", "\n"),
+        block(nvn, "NV(nvnCommandBufferBindProgram) {"),
+        block(nvn, "static const void *bind_span(Ctx *c, int i, int n, size_t elem) {"),
+        block(nvn, "static void bind_bufs_deferred(Ctx *c, int ssbo) {"),
+        between(nvn, "NV(nvnCommandBufferBindUniformBuffersDeferred)", "\n"),
+        block(nvn, "static void bind_handles("),
+        block(nvn, "static const uint64_t *bind_array(Ctx *c) {"),
+        between(nvn, "NV(nvnCommandBufferBindSeparateTexturesDeferred)", "\n"),
+        between(nvn, "/* ---- submit ---- */", "/* ---- window ---- */"),   # (resolve_deferred to nvnQueueSubmitCommands)
+    ]
+    posix = (ROOT / "host" / "posix" / "win32_posix.c").read_text(encoding="utf-8")
+    host = (HOST.replace("@TYPES@", types).replace("@NVN@", "\n".join(parts))
+            .replace("@POSIX@", block(posix, "void InitializeCriticalSection(CRITICAL_SECTION *cs) {")))
+    # (the present lets the programs go that binds named after their release: the source, as the behaviour is release_rebound's)
+    present = block(vk, "void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation = 0) {")
+    # (the plain block that takes replay_mu, its lines in this order at one indent: a condition, a line between, an #if fails)
+    call = re.search(r"[;}][ \t]*(?://[^\n]*)?\n\s*\{\n(\s*)std::lock_guard lk\(replay_mu\);\n\1bench_frame\(presents\);"
+                     r"\n\1SlowWatch slow\(\"present\"\);\n\1frame_submits\.clear\(\);\n\1release_rebound\(\);[^\n]*"
+                     r"\n\1PROF\(PROF_PRESENT\);", present)
+    # (the block at the function's own level: the braces open before it, comments and literals left out, are the function's;
+    # the line before it, without its comment, ends a statement)
+    code = re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', "", present[:call.start() + 1] if call else "",
+                  flags=re.S)
+    open_ifs = 0   # (the #if blocks open at the call: none)
+    for line in present[:call.start()].splitlines() if call else []:
+        word = (line.split() or [""])[0]
+        open_ifs += 1 if word.startswith("#if") else -1 if word == "#endif" else 0
+    if not call or open_ifs or code.count("{") - code.count("}") != 1 or code.rstrip()[-1:] not in (";", "}"):
+        raise SystemExit("test_nvn_submit_own: do_present does not call release_rebound() under replay_mu: the plain block "
+                         "'{ std::lock_guard lk(replay_mu); bench_frame(presents); SlowWatch slow(\"present\"); "
+                         "frame_submits.clear(); release_rebound(); PROF(PROF_PRESENT);', a line each at one indent, after a "
+                         "finished statement at the function's own level, in no #if")
+    replay = (REPLAY.replace("@PAYLOAD@", between(vk, "[[gnu::noinline, gnu::cold]] void payload_short(", "int64_t st_barriers"))
+              .replace("@RELEASED@", block(vk, "void do_program_released(const nvn_prog* p) {"))
+              .replace("@HANDLES@", block(vk, "bool handles_unchanged("))
+              .replace("@PROGRAM@", block(vk, "case NOP_BIND_PROGRAM: {"))
+              .replace("@TEX@", block(vk, "case NOP_BIND_TEX: case NOP_BIND_SAMP: case NOP_BIND_IMG: {")))
+    return host, replay
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--cxx", default=os.environ.get("CXX") or "clang++")
+    a = p.parse_args()
+    cxx = parse_compiler(a.cxx)
+    host, replay = sources()
+    inc = ["-I", str(ROOT / "gpu" / "render"), "-I", str(ROOT / "gpu" / "vk" / "compat")]
+    if os.name != "nt":
+        inc += ["-I", str(ROOT / "host" / "posix")]
+    warn = ["-Wall", "-Wextra", "-Wno-unused-function", "-Wno-unused-parameter", "-Wno-unused-variable"]
+    failed = []
+    with tempfile.TemporaryDirectory(prefix="nvn-submit-own-") as tmp:
+        t = Path(tmp)
+        def cc(name, text):   # (.c or .cpp)
+            (t / name).write_text(text, encoding="utf-8")
+            lang = ["-x", "c++", "-std=c++20"] if name.endswith(".cpp") else ["-x", "c", "-std=gnu11", "-fno-strict-aliasing"]
+            subprocess.run(cxx + lang + ["-O1"] + warn + inc + ["-c", str(t / name), "-o", str(t / (name + ".o"))], check=True)
+            return t / (name + ".o")
+
+        def link(name, objs):
+            subprocess.run(cxx + [str(o) for o in objs] + ["-o", str(t / (name + ".exe"))]
+                           + ([] if os.name == "nt" else ["-pthread"]), check=True)
+            return t / (name + ".exe")
+
+        host_o, replay_o = cc("host.c", host), cc("replay.cpp", replay)
+        exes = {"host": link("host", [host_o, replay_o])}
+        runs = [(c, e, p, n, v, "host") for c, e, p, n, v in CASES]
+        for i, (old, new, cases) in enumerate(BROKEN):
+            if host.count(old) + replay.count(old) != 1:
+                raise SystemExit("test_nvn_submit_own: a broken build's anchor is not in the cut sources once: %r" % old)
+            name = "broken build %d (%s)" % (i + 1, old.strip()[:48])
+            objs = ([cc("broken%d.c" % i, host.replace(old, new)), replay_o] if old in host
+                    else [host_o, cc("broken%d.cpp" % i, replay.replace(old, new))])
+            exes[name] = link("broken%d" % i, objs)
+            runs += [(c, {"HOS_NVN_HOLD": "1"} if c.startswith("held") else {}, False, None, None, name) for c in cases]
+        for case, env_set, passes, need, never, build in runs:
+            env = {k: v for k, v in os.environ.items() if k not in SWITCHES}
+            env.update(env_set)
+            r = subprocess.run([str(exes[build]), case], env=env, capture_output=True, text=True, timeout=60)
+            out = (r.stdout + r.stderr).strip()
+            tag = case + "".join(" %s=%s" % kv for kv in env_set.items()) + ("" if build == "host" else " " + build)
+            bad = []
+            if passes and r.returncode:
+                bad.append("failed (exit %d)" % r.returncode)
+            if not passes and r.returncode != 1:
+                bad.append("the broken path passed (exit %d): the case does not see it" % r.returncode)
+            if not passes and "FAIL: own" not in out:
+                bad.append("the broken path failed, but not on a submission's own binds")
+            if need and need not in out:
+                bad.append("no line with %r" % need)
+            if never and never in out:
+                bad.append("a line with %r" % never)
+            if bad:
+                failed.append(tag)
+                print("FAIL: %s: %s\n%s" % (tag, "; ".join(bad), out))
+            else:
+                print("%s: %s" % (tag, "passes" if passes else "fails as it must") + ("" if passes else ": " + next(
+                    (line for line in out.splitlines() if "FAIL: own" in line), "")))
+    if failed:
+        raise SystemExit("test_nvn_submit_own: FAILED %d of %d: %s" % (len(failed), len(runs), ", ".join(failed)))
+    print("PASS: a submission replays the deferred binds and the programs of its own submit (%d cases)" % len(runs))
+
+
+if __name__ == "__main__":
+    main()

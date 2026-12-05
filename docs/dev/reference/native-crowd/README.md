@@ -24,32 +24,34 @@ stores), and any call a kernel declines.
 The rule, from the review of #2036: memory, the return value and the callee-saved registers are what a caller can see.
 A hook writes those and what the rest of its own routine reads, and no other register and no flags.
 
-- **The two whole functions** store what the routine stores, in its order (the accumulator, the penalty table, the
-  score table), and set x0. Everything else the routine leaves (its scratch registers, the flags) is dead at its
-  return: the capsule routine's one caller (f_820e2350) masks w0 and returns to f_820def60, which writes them before
-  it reads them; the neighbour routine's one caller (f_820def60) does the same right after the call. The kernel
-  computes none of it. A region the kernel would write must be accepted by the hook's `store` resolver (in the guest
-  window, no byte in the game's main module), or the call is declined before anything is written. Check mode compares
+- **The two whole functions** store what the routine stores, in its order (the accumulator, the penalty table, the score
+  table), and set x0. Everything else the routine leaves (its scratch registers, the flags) is dead at its return: the
+  capsule routine's one caller (f_820e2350) masks w0 and returns to f_820def60, which writes them before it reads them;
+  the neighbour routine's one caller (f_820def60) does the same right after the call. The kernel computes none of it. A
+  region the kernel would write must be accepted by the hook's `store` resolver (in the guest window, no byte in the
+  game's loaded image: any of its modules), or the call is declined before anything is written. Check mode compares
   every destination the routine may write, found from its arguments (the two tables' cells, the stack argument), not
-  from the kernel's answer: a store the kernel leaves out shows.
+  from the kernel's answer, and only on a way out that can write (a zero first time, a neighbour of zero weight: none);
+  a destination it cannot read is left out, never the compare of x0 and the registers. A store the kernel leaves out
+  shows.
 - **The loop** is entered from the end of its set-up, with nothing done. The hook binds the loop's inputs (vector
   registers, x24, x25, x27 and the frame words below x29: `game/crates/crowd/src/layout.rs`) to the kernel's call by
   meaning; the kernel returns the best score of each lane and its group's index word. After the loop, f_820e3140
   reads them in v21 and v28 (the lane with the best score, then that lane's index) and calls a leaf with the frame and
   that index; the leaf reads only its arguments and memory. The loop writes no memory while the monitor is off, and
   every other register it leaves is written again before it is read, or is callee-saved and restored at the
-  routine's return. So the hook sets v21 and v28 and jumps to the way out. Check mode compares v21, v28 and what lives
-  through the loop and is read after it (x19, x29, SP), and FPSR; an answer whose way out never comes is counted as
-  not compared.
+  routine's return. So the hook sets v21 and v28 and jumps to the way out. Check mode compares v21, v28 and what
+  lives through the loop and is read after it (x19, x29, SP, FPCR), and FPSR; an answer whose way out never comes is
+  counted as not compared.
 
 ## The hooks are hook sites
 
 [hooks.md](../hooks.md) defines the forms. The four `crowd.*` rows of `game/sites/sites.toml` say what each is and where
 it is in the supported build.
 
-- `crowd.capsule` and `crowd.agent` are `entry` sites that can return: their signatures are words of each routine's
-  start (the capsule's frame size, whose stack bytes the kernel's reads may not meet; the neighbour's test of its
-  weight).
+- `crowd.capsule` and `crowd.agent` are `entry` sites that can return. The capsule's signature is its frame's size
+  (the kernel's reads may not meet the frame) and its first read of the candidate block, the frame's set-up between
+  masked; the neighbour's is its read and test of the neighbour's weight, with one guard word for its own frame.
 - `crowd.choose` is a `jump` at the branch from the loop's set-up to its head (the loop's first entry: no group done),
   to the loop's way out. Its signature is the loop head's reads of the frame, the group count, the tables and the
   monitor's cell; its two guards are the way out's first reads of v21 and v28, the registers the hook hands back. What
@@ -77,7 +79,10 @@ flush-to-zero at every point a subnormal can arise). Which registers and frame w
 (`layout.rs`), not the kit's.
 
 The kernel was then written on 2026-12-05 by a separate, fresh run given only the amended kit (`SPEC.md`,
-`INTERFACE.md`, the header, the check's description) and the check's pass / fail output: Codex with gpt-6.2-astra,
+`INTERFACE.md`, the header, the check's description) and the check's output: pass or fail, and for a mismatch the
+case's inputs, the expected bytes and the kernel's, the same feedback the cloth's kernels were written with (#2036) and
+the one the project's rules name. It was given no game code and no dump; the expected bytes of a failed case are the
+only game results it could see, and only through that output. The run: Codex with gpt-6.2-astra,
 run `2026-12-05_083750_codex_crowd-astra-c81898cc`, session `01a246a3-d144-7421-80da-3fe35f57e2fa`. It never saw the
 earlier kernels, the game's code or its disassembly. `BRIEF.md` is the prompt it received; it took about 20 minutes
 and passed the check (four seeds of 20,000 cases a routine, flush-to-zero off and on, both builds, data at 64 GB and

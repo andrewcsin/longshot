@@ -117,10 +117,10 @@ static bool ask(bool driver, bool ours_holds) {
     scratch_made = scratch_let_go = made = let_go = asked_compiling = 0;
     const bool lost = notes_lost_by_driver();
     CHECK(!asked_with.empty());
-    CHECK(asked_compiling == 0);                                  // (the cold flag on every ask: nothing compiled)
+    CHECK(asked_compiling == 0);                                       // (the cold flag on every ask: nothing compiled)
     CHECK(!driver_cache_only && driver_ask_cache == VK_NULL_HANDLE);   // (the thread's asking put back)
-    CHECK(scratch_made == scratch_let_go);                        // (any cache it made, let go)
-    CHECK(made == let_go);                                        // (every pipeline it got, let go)
+    CHECK(scratch_made == scratch_let_go);                             // (any cache it made, let go)
+    CHECK(made == let_go);                                             // (every pipeline it got, let go)
     CHECK(logged.find("noted pipelines asked") != std::string::npos);
     return lost;
 }

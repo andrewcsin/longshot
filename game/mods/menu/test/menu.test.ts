@@ -1288,6 +1288,31 @@ export default {
     assert.ok(drawnKeys(game).includes("frame_pacing"), "and the page as it was");
   },
 
+  "search: finds a choice by its options' names and hints, and a word with or without its hyphen": async (
+    game: Game, assert: Assert) => {
+    await started(game, menuDecls(game));
+    const results = () => drawnKeys(game).filter((k) => k.startsWith("@result:")).map((k) => k.slice(8));
+    const type = async (text: string) => {
+      game.ui.change(input(game, "@search"), text);
+      for (let i = 0; i < 300 && (shows(game, "Searching…") || i < 3); i++)
+        await game.frames(1);
+      await drawn(game);
+    };
+    const upscaler = declOf("dlss")!;
+    const only = (word: string, where: readonly string[]) => {
+      assert.ok(where.some((t) => t.includes(word)), `${word} is the Upscaler's`);
+      assert.ok(!upscaler.label.includes(word) && !String(upscaler.help).includes(word), `${word}: not its label or help`);
+    };
+    only("MAKO", upscaler.choices as string[]);
+    await type("mako");
+    assert.ok(results().includes("dlss"), `an option's name: ${results()}`);
+    only("Qualcomm", upscaler.choiceHints as string[]);
+    await type("qualcomm");
+    assert.ok(results().includes("dlss"), `an option's hint: ${results()}`);
+    await type("antialiasing");
+    assert.ok(results().includes("dlss"), `written without the hyphen: ${results()}`);
+  },
+
   "search: the field scrolls away with its page, and keeps the focus as results take the rows' place": async (
     game: Game, assert: Assert) => {
     await started(game, menuDecls(game));

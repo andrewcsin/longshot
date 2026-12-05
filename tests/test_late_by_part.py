@@ -32,7 +32,7 @@ Then the source (each place is where the rule must be, in the order it needs):
     So a page's earlier notes have earlier places, and the newest one's part being done means all of them are;
   - the switch has its row.
 
-python -I -B tests/test_late_by_part.py [--cxx g++]
+python -I -B tests/test_late_by_part.py [--cxx g++ / clang++ / cl] (default: $CXX, else g++)
 """
 import argparse
 import os
@@ -238,9 +238,18 @@ def check_source(memory, replay, switches):
     need("switches.def", switches, ["SW(RX_VK_LATE_BY_PART, kill, bool,"])
 
 
+def compile_command(cxx, src, exe, tmp):
+    """The compile of the fixture with cxx: MSVC's command line for cl and clang-cl, GCC's for the others"""
+    if Path(cxx).name.lower() in ("cl", "cl.exe", "clang-cl", "clang-cl.exe"):
+        return [cxx, "/nologo", "/std:c++20", "/EHsc", "/O1", "/W3", "/I", str(ROOT), str(src), "/Fo" + str(Path(tmp) / "late_by_part.obj"),
+                "/Fe" + str(exe)]
+    command = [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT), str(src), "-o", str(exe)]
+    return command + ([] if os.name == "nt" else ["-pthread"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cxx", default="g++")
+    parser.add_argument("--cxx", default=os.environ.get("CXX") or "g++", help="the C++ compiler (default: $CXX, else g++); cl and clang-cl too")
     args = parser.parse_args()
     memory = (ROOT / "gpu/vk/vk_memory.cpp").read_text(encoding="utf-8")
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
@@ -262,8 +271,7 @@ def main():
         src = Path(tmp) / "late_by_part.cpp"
         exe = Path(tmp) / ("late_by_part" + (".exe" if os.name == "nt" else ""))
         src.write_text(fixture, encoding="utf-8")
-        subprocess.run([args.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT), str(src), "-o", str(exe)],
-                       check=True)
+        subprocess.run(compile_command(args.cxx, src, exe, tmp), check=True, cwd=tmp)
         for value in (None, "0"):   # (on, its default; and off)
             run_env = dict(env)
             if value is not None:

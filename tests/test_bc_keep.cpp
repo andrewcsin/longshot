@@ -21,6 +21,8 @@ int main() {
     expect(bc_keep::cap_bytes(0, false, 11 * GB, 0) == 0, "Auto, 11 GB of RAM: none");
     expect(bc_keep::cap_bytes(0, false, 12 * GB, 0) == 256 * MB, "Auto, 12 GB of RAM: 256 MB");
     expect(bc_keep::cap_bytes(0, false, 16 * GB - 300 * MB, 0) == 512 * MB, "Auto, a 16 GB PC that reports a little under: 512 MB");
+    expect(bc_keep::cap_bytes(0, false, 15832 * MB, 0) == 512 * MB, "Auto, a 16 GB laptop that reports 15832 MB: 512 MB");
+    expect(bc_keep::cap_bytes(0, false, 12 * GB + MB, 0) == 320 * MB, "Auto, a little over 12 GB: counted as 13");
     expect(bc_keep::cap_bytes(0, false, 24 * GB, 0) == 1024 * MB, "Auto, 24 GB of RAM: 1 GB");
     expect(bc_keep::cap_bytes(0, false, 64 * GB, 0) == 1024 * MB, "Auto, 64 GB of RAM: 1 GB");
     expect(bc_keep::cap_bytes(0, false, 0, 0) == 0, "Auto, RAM unknown: none");

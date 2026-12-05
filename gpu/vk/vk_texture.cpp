@@ -3512,7 +3512,7 @@ void keep_frame(uint64_t completed) {
 /// dropped and its memory given back once the GPU is done with them (keep_frame); nothing is kept again this run, as the
 /// capture arena's blocks given back (cap_arena_give_back)
 void keep_give_back() {
-    if (keep_gone.exchange(true)) return;
+    if (!keep_cap() || keep_gone.exchange(true)) return;   // (Off, or given back already: nothing to give, no line)
     std::vector<KeptBc> dropped;
     {
         std::lock_guard lk(keep_mu);

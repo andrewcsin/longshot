@@ -24,11 +24,11 @@ constexpr uint64_t kMinUseful = 64ull << 20;      // (one block of the copies' m
 
 /// Auto's cap (HumanBean's scale, #3183): none on an integrated GPU (its VRAM is the system memory: the copy would hold the
 /// same bytes twice) or under 12 GB of RAM; 256 MB at 12 GB up to 1 GB at 24 GB and more, in a straight line (16 GB: 512 MB).
-/// The RAM is counted in whole GB, rounded, as a "16 GB" PC reports a little under. Never over a quarter of `avail`, the
+/// The RAM is counted in whole GB, rounded up, as a "16 GB" PC reports under it (a 16 GB laptop: 15832 MB). Never over a quarter of `avail`, the
 /// memory available as the first eviction makes the copies' memory (0: not known, not counted); none under kMinUseful
 inline uint64_t auto_bytes(bool integrated, uint64_t ram, uint64_t avail) {
     constexpr uint64_t GB = 1ull << 30;
-    const uint64_t gb = (ram + GB / 2) / GB;
+    const uint64_t gb = (ram + GB - 1) / GB;
     if (integrated || gb < 12) return 0;
     uint64_t c = gb >= 24 ? kMaxDefault : (256ull << 20) + (gb - 12) * (768ull << 20) / 12;
     if (avail) c = std::min(c, avail / 4);

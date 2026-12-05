@@ -30,10 +30,12 @@ A hook writes those and what the rest of its own routine reads, and no other reg
   the neighbour routine's one caller (f_820def60) does the same right after the call. The kernel computes none of it. A
   region the kernel would write must be accepted by the hook's `store` resolver (in the guest window, no byte in the
   game's loaded image: any of its modules), or the call is declined before anything is written. Check mode compares
-  every destination the routine may write, found from its arguments (the two tables' cells, the stack argument), not
-  from the kernel's answer, and only on a way out that can write (a zero first time, a neighbour of zero weight: none);
-  a destination it cannot read is left out, never the compare of x0 and the registers. A store the kernel leaves out
-  shows.
+  x0 first, then what the routine writes on the call's path, found from its arguments (the two tables' cells, the
+  stack argument) and the return value, not from the kernel's flags: the score table; the accumulator when it returns
+  1; the neighbour's penalty table when it returns 0; nothing on a way out that writes nothing (a zero first time, a
+  neighbour of zero weight). A destination it cannot read is left out, never the compare of x0 and the registers, and
+  so are the bytes of a destination the answer does not write that lie in the routine's own frame (dead at its
+  return; the kernel declines a region it writes there). A store the kernel leaves out shows.
 - **The loop** is entered from the end of its set-up, with nothing done. The hook binds the loop's inputs (vector
   registers, x24, x25, x27 and the frame words below x29: `game/crates/crowd/src/layout.rs`) to the kernel's call by
   meaning; the kernel returns the best score of each lane and its group's index word. After the loop, f_820e3140
@@ -53,8 +55,11 @@ it is in the supported build.
   (the kernel's reads may not meet the frame) and its first read of the candidate block, the frame's set-up between
   masked; the neighbour's is its read and test of the neighbour's weight, with one guard word for its own frame.
 - `crowd.choose` is a `jump` at the branch from the loop's set-up to its head (the loop's first entry: no group done),
-  to the loop's way out. Its signature is the loop head's reads of the frame, the group count, the tables and the
-  monitor's cell; its two guards are the way out's first reads of v21 and v28, the registers the hook hands back. What
+  to the loop's way out. Its signature is the loop head's first reads (two frame words and the times table; the word
+  between, which reads the group count, masked): enough to find it once. Its guards are the head's other reads of the
+  inputs the callback binds (two frame words, the penalty table, the monitor's cell), with the base register and the
+  offset kept and the register loaded masked (but in the first word: a guard keeps one whole word, which the check
+  starts from), and the way out's reads of v21 and v28, the registers the hook hands back (one whole word each). What
   the vector registers of the set-up hold is not checked by the site: it is the supported build's, as `layout.rs`
   binds it. A code mod and these sites: the crate's README.
 - `crowd.chooseEnd`, a `before` site at the way out, is check mode's compare. Its callback is installed only with

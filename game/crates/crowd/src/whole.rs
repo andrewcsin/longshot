@@ -32,8 +32,8 @@ use native_hook::mem::mark;
 
 use crate::ffi::{self, AgentCall, CapsuleCall, Out};
 use crate::layout::{
-    ACC_BYTES, ACC_STACK_ARG, AGENT_FN, AGENT_X, BLOCK_TIME, CAPSULE_FN, CAPSULE_X, CHAR_WEIGHT, GROUP_BYTES,
-    PENALTIES_BYTES, PENALTIES_CELL_X, SCORES_BYTES, SCORES_CELL_X, SP,
+    ACC_BYTES, ACC_STACK_ARG, AGENT_FN, AGENT_FRAME, AGENT_X, BLOCK_TIME, CAPSULE_FN, CAPSULE_FRAME, CAPSULE_X,
+    CHAR_WEIGHT, GROUP_BYTES, PENALTIES_BYTES, PENALTIES_CELL_X, SCORES_BYTES, SCORES_CELL_X, SP,
 };
 use crate::stats::{self, Piece, Reason, S};
 use crate::{Mode, ab_off, gate_open};
@@ -145,18 +145,41 @@ fn answer(kernel: Kernel, c: *mut Ctx, o: &mut MaybeUninit<Out>) -> Result<Answe
     let p = o.as_ptr();
     // SAFETY: a done call: the kernel set the result and the three flags, and the address and bytes of each region
     // it flags written, nothing else (kernels/crowd_kernels.h). So the flags are read first, and a region's address
-    // only when its flag is set; each field through the raw pointer alone, never the whole struct.
+    // only when its flag is set ([`written`]); each field through the raw pointer alone, never the whole struct.
     unsafe {
-        let acc = ((*p).acc_written != 0)
-            .then(|| (Region { at: (*p).acc_at, n: ACC_BYTES, what: ACC }, (&raw const (*p).acc).cast::<u8>()));
-        let pen = ((*p).pen_written != 0).then(|| {
-            (Region { at: (*p).pen_at, n: PENALTIES_BYTES, what: PENALTIES }, (&raw const (*p).pen).cast::<u8>())
-        });
-        let table = ((*p).table_written != 0).then(|| {
-            (Region { at: (*p).table_at, n: SCORES_BYTES, what: SCORES }, (&raw const (*p).table).cast::<u8>())
-        });
-        Ok(Answer { result: (*p).result, writes: [acc, pen, table] })
+        let flags = [(*p).acc_written, (*p).pen_written, (*p).table_written];
+        let mut writes = [None; 3];
+        for (i, w) in writes.iter_mut().enumerate() {
+            if flags[i] != 0 {
+                *w = Some(written(p, i));
+            }
+        }
+        Ok(Answer { result: (*p).result, writes })
     }
+}
+
+/// Region `i` of a done answer, in the routine's store order (0 the accumulator, 1 the penalty table, 2 the score
+/// table): its address and its bytes. The only read of a region's address.
+///
+/// # Safety
+/// `p` is a done answer that flags region `i` written (the kernel set its address and bytes).
+unsafe fn written(p: *const Out, i: usize) -> (Region, *const u8) {
+    #[cfg(test)]
+    ADDRESSES_READ.with(|r| r.set(r.get() | 1 << i));
+    // SAFETY: as the caller promises; each field through the raw pointer.
+    unsafe {
+        match i {
+            0 => (Region { at: (*p).acc_at, n: ACC_BYTES, what: ACC }, (&raw const (*p).acc).cast::<u8>()),
+            1 => (Region { at: (*p).pen_at, n: PENALTIES_BYTES, what: PENALTIES }, (&raw const (*p).pen).cast::<u8>()),
+            _ => (Region { at: (*p).table_at, n: SCORES_BYTES, what: SCORES }, (&raw const (*p).table).cast::<u8>()),
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// (tests) The regions whose address [`written`] read on this thread: bit `i` for region `i`.
+    pub(crate) static ADDRESSES_READ: Cell<u8> = const { Cell::new(0) };
 }
 
 const ACC: &str = "the accumulator";
@@ -191,10 +214,15 @@ fn store(a: &Answer, to: [*mut u8; 3], c: *mut Ctx) {
     unsafe { (*c).x[0] = u64::from(a.result) };
 }
 
-/// The routine's possible destinations, from its arguments as given at entry (not from the kernel's answer): the
-/// score table through its cell, the penalty table through its cell (the neighbour routine), the accumulator through
-/// the stack argument. A cell that cannot be read is left out (the routine would not get past it either).
-fn destinations(k: Piece, entry: &Regs) -> Vec<Region> {
+/// What the routine writes on the call's path, from its arguments at entry and the return value (which check mode
+/// compares with the lifted routine's before anything else), never from the kernel's flags: the score table on every
+/// way out that does arithmetic; the capsule's accumulator and the neighbour's when the routine returns 1 (inside the
+/// capsule, the characters overlapping); the neighbour's penalty table when it returns 0 (apart). The ways out that
+/// write nothing come first, told by the first value each routine reads: the capsule's first time zero, the
+/// neighbour's weight zero. A cell that cannot be read is left out (the routine would not get past it either). The
+/// ways out that return 0 having written nothing (behind the capsule, a zero share) are among these: the routine
+/// leaves the table as it was there, which is what is compared.
+fn destinations(k: Piece, entry: &Regs, result: u32) -> Vec<Region> {
     // (every probe a copy that never faults: a cell the path does not read may be on a page with nothing behind it)
     let word = |a: u64| {
         let mut b = [0u8; 8];
@@ -204,8 +232,6 @@ fn destinations(k: Piece, entry: &Regs) -> Vec<Region> {
         let mut b = [0u8; 4];
         host_sys::mem::copy_out(a, &mut b) && u32::from_le_bytes(b) & 0x7fff_ffff == 0
     };
-    // the ways out that write nothing, told by the first value each routine reads: the capsule's first time (zero: it
-    // returns at once), the neighbour's weight (zero: nothing to avoid)
     let nothing = match k {
         Piece::Capsule => float_zero(entry.x[CAPSULE_X[5]].wrapping_add(BLOCK_TIME)),
         _ => float_zero(entry.x[AGENT_X[1]].wrapping_add(CHAR_WEIGHT)),
@@ -213,34 +239,48 @@ fn destinations(k: Piece, entry: &Regs) -> Vec<Region> {
     if nothing {
         return Vec::new();
     }
-    let cell = word;
-    let mut v = Vec::with_capacity(3);
-    if let Some(at) = cell(entry.x[SP].wrapping_add(ACC_STACK_ARG)) {
+    let mut v = Vec::with_capacity(2);
+    if result == 1
+        && let Some(at) = word(entry.x[SP].wrapping_add(ACC_STACK_ARG))
+    {
         v.push(Region { at, n: ACC_BYTES, what: ACC });
     }
     if k == Piece::Agent
-        && let Some(at) = cell(entry.x[PENALTIES_CELL_X])
+        && result == 0
+        && let Some(at) = word(entry.x[PENALTIES_CELL_X])
     {
         v.push(Region { at, n: PENALTIES_BYTES, what: PENALTIES });
     }
-    if let Some(at) = cell(entry.x[SCORES_CELL_X]) {
+    if let Some(at) = word(entry.x[SCORES_CELL_X]) {
         v.push(Region { at, n: SCORES_BYTES, what: SCORES });
     }
     v
 }
 
+/// The routine's own stack frame, `[SP - frame, SP)` at entry: what it leaves there is dead at its return (the
+/// kernels' interface), so check mode never compares those bytes of a region the answer does not write. (A region it
+/// writes never meets the frame: the kernel reads every region it stores first, and declines a read in its frame.)
+fn frame(k: Piece, entry: &Regs) -> (u64, u64) {
+    let n = if k == Piece::Capsule { CAPSULE_FRAME } else { AGENT_FRAME };
+    let sp = entry.x[SP];
+    (sp.wrapping_sub(n), sp)
+}
+
 /// Check mode's expected bytes: each destination's entry bytes with the answer's stores laid over them in order.
 struct Expected {
-    regions: Vec<(Region, Vec<u8>)>,
+    /// Each region, its expected bytes, and the guest bytes of it not compared (the routine's dead frame, for a
+    /// region the answer does not write).
+    regions: Vec<(Region, Vec<u8>, (u64, u64))>,
 }
 
 impl Expected {
-    /// The destinations (with every region the answer writes, should one fall outside them) copied now, before the
-    /// lifted routine runs, then the answer's bytes laid over them. A destination of the inputs that cannot be read is
-    /// left out (the routine cannot write it either); `None` (not compared) only when a region the answer writes
+    /// The path's destinations (with every region the answer writes, should one fall outside them) copied now, before
+    /// the lifted routine runs, then the answer's bytes laid over them. A destination of the inputs that cannot be read
+    /// is left out (the routine cannot write it either); `None` (not compared) only when a region the answer writes
     /// cannot be read.
     fn new(k: Piece, entry: &Regs, a: &Answer) -> Option<Self> {
-        let mut all: Vec<(Region, bool)> = destinations(k, entry).into_iter().map(|d| (d, false)).collect();
+        let dead = frame(k, entry);
+        let mut all: Vec<(Region, bool)> = destinations(k, entry, a.result).into_iter().map(|d| (d, false)).collect();
         for (r, _) in a.writes.iter().flatten() {
             match all.iter_mut().find(|(d, _)| d.at == r.at && d.n == r.n) {
                 Some(d) => d.1 = true,
@@ -265,19 +305,20 @@ impl Expected {
                     b[to..to + n].copy_from_slice(src);
                 }
             }
-            regions.push((d, b));
+            regions.push((d, b, if written { (0, 0) } else { dead }));
         }
         Some(Self { regions })
     }
 
     /// The first destination byte the lifted routine left otherwise, in words.
     fn diff(&self) -> Option<String> {
-        for (d, want) in &self.regions {
+        for (d, want, (lo, hi)) in &self.regions {
             let mut got = vec![0u8; d.n];
             if !host_sys::mem::copy_out(d.at, &mut got) {
                 return Some(format!("{}: unreadable after the lifted routine", d.what));
             }
-            if let Some(i) = (0..d.n).find(|&i| want[i] != got[i]) {
+            let dead = |i: usize| (*lo..*hi).contains(&d.at.wrapping_add(i as u64));
+            if let Some(i) = (0..d.n).find(|&i| want[i] != got[i] && !dead(i)) {
                 return Some(if d.n == ACC_BYTES {
                     format!("{} byte {i}: host {:02x} lifted {:02x}", d.what, want[i], got[i])
                 } else {

@@ -142,7 +142,7 @@ unsafe extern "C" {
 }
 
 #[cfg(test)]
-const LAYOUT_N: usize = 37;
+const LAYOUT_N: usize = 41;
 
 /// The structs' sizes and offsets and the header's values, as Rust has them, in `kernels/layout.c`'s order.
 #[cfg(test)]
@@ -187,6 +187,10 @@ fn rust_layout() -> [(&'static str, u64); LAYOUT_N] {
         ("CROWD_CONST_OFFSET_ROW", crate::layout::CONST_OFFSET_ROW),
         ("CROWD_CONST_STEP_ROW", crate::layout::CONST_STEP_ROW),
         ("CROWD_NREASONS", o(WHY.len())),
+        ("CROWD_CAPSULE_FRAME", crate::layout::CAPSULE_FRAME),
+        ("CROWD_AGENT_FRAME", crate::layout::AGENT_FRAME),
+        ("CROWD_BLOCK_TIME", crate::layout::BLOCK_TIME),
+        ("CROWD_CHAR_WEIGHT", crate::layout::CHAR_WEIGHT),
     ]
 }
 

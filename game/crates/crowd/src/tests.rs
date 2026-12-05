@@ -717,14 +717,25 @@ fn a_region_not_flagged_written_is_never_read() {
     let mut c = capsule(3.0);
     let want = kernel(whole::Kernels::REAL.capsule, &c).expect("done");
     assert_eq!((want.acc_written, want.pen_written, want.table_written), (0, 0, 1));
+    whole::ADDRESSES_READ.set(0);
     assert_eq!(run("crowd.capsule", &mut c), 1);
+    assert_eq!(whole::ADDRESSES_READ.get(), 0b100, "the score table's address read, no other");
     assert_eq!(fake::read(TABLE, 512), want.table);
     assert_eq!(fake::marks(), vec![(TABLE, 512)], "only the flagged region stored and marked");
-    // the time pair's first word zero: nothing written, every address garbage
+    // the time pair's first word zero: nothing written, every address garbage, none read
     let mut c = capsule(3.0);
     fake::write(BLOCK + 0x50, &f32s(&[0.0, 1.0]));
+    whole::ADDRESSES_READ.set(0);
     assert_eq!(run("crowd.capsule", &mut c), 1);
+    assert_eq!(whole::ADDRESSES_READ.get(), 0, "no address read");
     assert_eq!((c.x[0], fake::marks().len()), (0, 1));
+    // and in check mode alike (the answer read once, before the destinations are copied)
+    crate::MODE.store(Mode::Check as u8, Relaxed);
+    let mut c = capsule(3.0);
+    lifted_capsule(&want);
+    whole::ADDRESSES_READ.set(0);
+    assert_eq!(run("crowd.capsule", &mut c), 1);
+    assert_eq!(whole::ADDRESSES_READ.get(), 0b100);
 }
 
 #[test]
@@ -742,6 +753,41 @@ fn check_mode_compares_a_way_out_that_writes_nothing_whatever_its_unused_destina
     let s = |x| stats::total(Piece::Agent, x);
     assert_eq!((s(S::Native), s(S::Checked), s(S::Unchecked), s(S::Mismatch)), (1, 1, 0, 1));
     assert!(fake::log_lines().iter().any(|(_, l)| l.contains("in agent f_820e1d60: x0 host 0x0 lifted 0x1")));
+}
+
+#[test]
+fn check_mode_leaves_out_what_the_path_does_not_write_and_the_routines_dead_frame() {
+    let _g = test_start(Mode::Check);
+    // outside the capsule (the score table alone, 0 returned), its unused accumulator pointing into the routine's own
+    // frame, where the lifted routine spills a scratch value: compared, no mismatch
+    let mut c = capsule(3.0);
+    let spill = SP - 0x40;
+    fake::write_u64(SP, spill);
+    let want = kernel(whole::Kernels::REAL.capsule, &c).expect("done");
+    assert_eq!((want.acc_written, want.table_written, want.result), (0, 1, 0));
+    let table = want.table;
+    fake::add_function(CAPSULE_FN, move |_| {
+        fake::write_u64(spill, 0x5555_5555_5555_5555);
+        fake::write(TABLE, &table);
+        host_sys::call::CallResult::default()
+    });
+    assert_eq!(run("crowd.capsule", &mut c), 1);
+    // the neighbours apart (both tables, 0 returned), the unused stack argument pointing into the routine's frame
+    let mut c = agents(5.0);
+    let spill = SP - 0x10;
+    fake::write_u64(SP, spill);
+    let want = kernel(whole::Kernels::REAL.agent, &c).expect("done");
+    assert_eq!((want.acc_written, want.pen_written, want.result), (0, 1, 0));
+    let (pen, table) = (want.pen, want.table);
+    fake::add_function(AGENT_FN, move |_| {
+        fake::write_u64(spill, 0x5555_5555_5555_5555);
+        fake::write(PEN, &pen);
+        fake::write(TABLE, &table);
+        host_sys::call::CallResult::default()
+    });
+    assert_eq!(run("crowd.agent", &mut c), 1);
+    let (cap, agent) = (|x| stats::total(Piece::Capsule, x), |x| stats::total(Piece::Agent, x));
+    assert_eq!((cap(S::Checked), cap(S::Mismatch), agent(S::Checked), agent(S::Mismatch)), (1, 0, 1, 0));
 }
 
 #[test]
@@ -801,39 +847,81 @@ fn short_lived_workers_leave_exact_totals_and_no_table() {
     assert!(stats::live_tables() <= before, "every worker's table freed at its end");
 }
 
-#[test]
-fn a_snapshot_taken_while_workers_count_is_coherent() {
-    let _g = test_start(Mode::On);
-    let stop = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
-    let workers: Vec<_> = (0..3)
-        .map(|_| {
-            let stop = stop.clone();
-            std::thread::spawn(move || {
-                host_sys::fake::set_build("test", crate::layout::BUILD);
-                let mut c = capsule(0.2);
-                let mut n = 0u32;
-                while !stop.load(Relaxed) {
-                    // (answered, then declined by the gate: two outcomes interleaved)
-                    c.fpcr = if n.is_multiple_of(2) { 0 } else { 1 << 22 };
-                    run("crowd.capsule", &mut c);
-                    c.x[0] = POS;
-                    n += 1;
-                }
+/// Workers calling the capsule hook until dropped: the drop stops and joins them all, so a test that fails (unwinds)
+/// with workers running leaves none behind to count into the next test's registry. `live` counts the running ones.
+struct Workers {
+    stop: std::sync::Arc<core::sync::atomic::AtomicBool>,
+    handles: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Workers {
+    fn start(n: usize, live: &std::sync::Arc<core::sync::atomic::AtomicUsize>) -> Self {
+        let stop = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
+        let handles = (0..n)
+            .map(|_| {
+                let (stop, live) = (stop.clone(), live.clone());
+                live.fetch_add(1, Relaxed);
+                std::thread::spawn(move || {
+                    host_sys::fake::set_build("test", crate::layout::BUILD);
+                    let mut c = capsule(0.2);
+                    let mut n = 0u32;
+                    while !stop.load(Relaxed) {
+                        // (answered, then declined by the gate: two outcomes interleaved)
+                        c.fpcr = if n.is_multiple_of(2) { 0 } else { 1 << 22 };
+                        run("crowd.capsule", &mut c);
+                        c.x[0] = POS;
+                        n += 1;
+                    }
+                    live.fetch_sub(1, Relaxed);
+                })
             })
-        })
-        .collect();
+            .collect();
+        Self { stop, handles }
+    }
+}
+
+impl Drop for Workers {
+    fn drop(&mut self) {
+        self.stop.store(true, Relaxed);
+        for h in self.handles.drain(..) {
+            let _ = h.join();
+        }
+    }
+}
+
+/// Snapshots taken while the workers count, until `calls` calls are seen: each coherent.
+fn coherent_snapshots(calls: i64) {
     let (mut n, mut seen) = (0, 0);
-    while n < 2000 || seen < 300 {
+    while n < 2000 || seen < calls {
         let t = stats::snapshot_for_test();
         assert_eq!(t.0, t.1 + t.2, "one snapshot: calls = native + lifted");
         (n, seen) = (n + 1, t.0);
         assert!(n < 10_000_000, "the workers made no calls");
     }
-    stop.store(true, Relaxed);
-    for w in workers {
-        w.join().expect("a worker");
-    }
+}
+
+#[test]
+fn a_snapshot_taken_while_workers_count_is_coherent() {
+    let _g = test_start(Mode::On);
+    let live = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
+    let workers = Workers::start(3, &live);
+    coherent_snapshots(300);
+    drop(workers);
+    assert_eq!(live.load(Relaxed), 0);
     let t = stats::snapshot_for_test();
     assert_eq!(t.0, t.1 + t.2);
     assert!(t.0 > 0);
+}
+
+#[test]
+fn a_failed_snapshot_test_leaves_no_worker_running() {
+    let _g = test_start(Mode::On);
+    let live = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _workers = Workers::start(3, &live);
+        coherent_snapshots(30);
+        panic!("an invariant failing early, on purpose");
+    }));
+    assert!(failed.is_err());
+    assert_eq!(live.load(Relaxed), 0, "every worker stopped and joined while the failure unwound");
 }

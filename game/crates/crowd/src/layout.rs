@@ -36,6 +36,10 @@ pub(crate) const PENALTIES_CELL_X: usize = 7;
 pub(crate) const SP: usize = 31;
 /// The stack argument, the accumulator's address: the word at this offset from SP at entry.
 pub(crate) const ACC_STACK_ARG: u64 = 0;
+/// The routines' own stack frames, the bytes below SP at entry that each uses (and whatever it leaves there is dead at
+/// its return: kernels/crowd_kernels.h's `stack`).
+pub(crate) const CAPSULE_FRAME: u64 = 0x90;
+pub(crate) const AGENT_FRAME: u64 = 0x10;
 /// The candidate block's time pair (its first float zero: the capsule routine returns at once, writing nothing).
 pub(crate) const BLOCK_TIME: u64 = 0x50;
 /// A character's weight (the neighbour's zero: the routine returns at once, writing nothing).

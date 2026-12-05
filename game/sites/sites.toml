@@ -778,11 +778,13 @@ shape = "data"
 thread = "worker"
 args = ["x24:ptr:times", "x25:ptr:penalties", "x29:ptr:frame"]
 # e0f3ccfa: hkaiCollisionAvoidance's chooseBestCandidate, f_820e3140: the branch from the loop's set-up to its head.
-# The signature is the head's reads of the inputs the callback binds (the frame words, the two tables, the monitor's
-# cell; the group count masked); the guards, the way out's reads of the two values the callback hands back.
+# The signature: the head's first reads (the group count masked), enough to find it once. The guards: the head's other
+# reads of the inputs the callback binds (base register and offset kept; the register loaded masked but in the first,
+# kept whole for the search), then the way out's reads of the two values it hands back (one word each: whole).
 signature_offset = 0x294
-signature = "f85503a8 ???????? 3dc00300 fc5c83ae fc5483a3 fc5a03ad 3dc0032c f9400360"   # (the loop head's reads of its inputs)
+signature = "f85503a8 ???????? 3dc00300 fc5c83ae"   # (the loop head's first reads)
 guards = [
+    { offset = 0x2a4, signature = "fc5483a3 fc5a03a0/ffffffe0 3dc00320/ffffffe0 f9400360/ffffffe0" },   # (the other frame words, the penalty table, the monitor's cell)
     { offset = 0x494, signature = "6e30caa0" },   # (the way out: the best scores read)
     { offset = 0x4e0, signature = "1e260389" },   # (the lane pick: a best index read)
 ]

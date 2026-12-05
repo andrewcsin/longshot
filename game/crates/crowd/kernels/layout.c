@@ -1,8 +1,10 @@
-/* The kernels' interface structs as this compiler lays them out, and the header's three guest addresses: what
-   src/ffi.rs's test holds the Rust side to, in the order of its rust_layout. */
+/* The kernels' interface structs as this compiler lays them out, the header's three guest addresses, and the layout
+   header's two frames and the two fields check mode reads first: what src/ffi.rs's test holds the Rust side to, in the
+   order of its rust_layout. */
 #include <stddef.h>
 #include <stdint.h>
 #include "crowd_kernels.h"
+#include "crowd_layout.h"
 
 #define F(t, f) (uint64_t)offsetof(t, f)
 
@@ -18,4 +20,5 @@ const uint64_t crowd_layout[] = {
     F(CrowdChooseCall, lane_mask), F(CrowdChooseCall, index_step), F(CrowdChooseCall, fz), F(CrowdChooseCall, range),
     sizeof(CrowdChooseOut), F(CrowdChooseOut, best_index),
     CROWD_CONSTANTS_CELL, CROWD_CONST_OFFSET_ROW, CROWD_CONST_STEP_ROW, CROWD_NREASONS,
+    CROWD_CAPSULE_FRAME, CROWD_AGENT_FRAME, CROWD_BLOCK_TIME, CROWD_CHAR_WEIGHT,
 };

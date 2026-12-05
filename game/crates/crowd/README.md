@@ -29,7 +29,10 @@ declines. What each piece is, how its kernel was written and what was proven:
 the x86 float environment (flush-to-zero, and its read-back of the exception flags) around their float operations, and
 `#pragma STDC FENV_ACCESS ON` is what keeps the compiler from moving an operation across those changes: clang honours
 it, GCC ignores it. Longshot's toolchain is clang on both platforms (tools.lock's llvm-mingw on Windows, clang on
-Linux), so no supported build loses anything.
+Linux), so no supported build loses anything. Which clang: the compiler the build names (the builder's `CC_<target>`
+with its sysroot, or `TARGET_CC`, `CC`), kept as given; with none named, cc's default when it is clang, else `clang`
+from PATH, so a plain `cargo test` on Linux, where cc's default is GCC, builds with the clang installed beside it. A
+named compiler that is not clang, or no clang at all, stops the build.
 
 ## The float status
 
@@ -45,9 +48,10 @@ Longshot has no way for a native hook to stand aside for a code mod that changes
 gap). What a patch meets, file by file, when the build collects it (`build-driver`'s `clashes::refuse`, hooks.md "ExeFS
 patch mods"), and at run time:
 
-- A patch that writes any word a `crowd.*` site is found or placed by (`crowd.capsule`'s 4 signature words at +0x4 and
-  its entry; `crowd.agent`'s 5 at its entry; `crowd.choose`'s 8 at +0x294, its two guard words at +0x494 and +0x4e0
-  and its point at +0x1e8; `crowd.chooseEnd`'s point at +0x494), or that makes a signature match a second place, is
+- A patch that writes any word a `crowd.*` site is found or placed by, masked words included (`crowd.capsule`'s 4
+  signature words at +0x4 and its entry; `crowd.agent`'s 2 at its entry and its guard word at +0x1e0; `crowd.choose`'s
+  4 at +0x294, its guard words, 4 at +0x2a4, 1 at +0x494 and 1 at +0x4e0, and its point at +0x1e8; `crowd.chooseEnd`'s
+  point at +0x494), or that makes a signature match a second place, is
   refused whole: the build leaves that patch file out (the Mods tab says "cannot be applied"), whatever
   `HOS_NATIVE_CROWD` is. Several files that only together stop a site stop the lift.
 - A patch that writes any other word of the capsule or neighbour routine, or of `f_820e3140` (its loop included), goes

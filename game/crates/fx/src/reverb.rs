@@ -6,10 +6,12 @@
 //! (INTERFACE.md): every buffer in use and, for each stage that runs, every delay line's whole extent in the guest
 //! window, each length and place in range; the object, the block, the buffers and the lines apart from each other and
 //! from the routine's frame; nothing it writes in the game's image; the lines at one bias from guest to host. The
-//! constants (SPEC.md section 10) are copied from the image at each call, so a mod that changes them is followed. Then
-//! the kernel runs in place: done, it has written the buffers, the object's state and the lines (SPEC.md section 9),
-//! and the hook marks them for the renderer's write watch and answers non-zero: the routine returns at once. Declined,
-//! it has written nothing, and the call is answered 0: the lifted routine runs.
+//! constants (SPEC.md section 10) are copied from the image at each call, so a mod that changes them is followed. The
+//! object is read once, into an aligned copy the checks and the kernel use (a field another thread changes meanwhile
+//! cannot reach the kernel unchecked). Then the kernel runs: done, it has written the buffers and the lines in place and
+//! the object's state in the copy (SPEC.md section 9); the hook puts the state fields into the guest's object, marks
+//! what was written for the renderer's write watch and answers non-zero: the routine returns at once. Declined, it has
+//! written nothing, and the call is answered 0: the lifted routine runs.
 //!
 //! A call that does nothing is answered by the hook itself, as the routine does it: an effect that is off (nothing
 //! read past its flag), a channel count other than 2, 4 or 6, a count below 1 (the block read first, so it must be in
@@ -21,8 +23,8 @@
 //! it (docs/dev/reference/native-fx/README.md). FPSR: [`crate::gate_open`].
 //!
 //! Check mode: the regions the routine may write, from its arguments (the object's reverb part, the buffers in use,
-//! and unless muted every line of each stage that runs, whole), copied; the kernel run in place and its bytes kept
-//! aside; the entry bytes put back; the lifted routine run from the hook (its own hook answering 0 meanwhile); the
+//! and unless muted every line of each stage that runs, whole), copied; the kernel run and its bytes kept aside; the
+//! entry bytes put back; the lifted routine run from the hook (its own hook answering 0 meanwhile); the
 //! lifted bytes compared with the kernel's, then the callee-saved registers, FPCR and FPSR. A declined call's regions
 //! are compared with their entry bytes too (a decline writes nothing).
 
@@ -79,10 +81,17 @@ impl Line {
     }
 }
 
+/// The effect object's bytes as the kernel takes them (`ReverbEffect`: 8-byte aligned).
+#[repr(C, align(8))]
+pub(crate) struct Object(pub [u8; EFFECT_BYTES as usize]);
+
 /// A call the kernel can be asked: everything checked.
 pub(crate) struct Plan {
     effect: u64,
-    e: *mut u8,
+    /// The object as read once at the call's start: the kernel reads it and writes its state here, the hook checks
+    /// the lines from it, and the state goes back to the guest's object when the kernel is done ([`commit`]). So a
+    /// field another thread changes meanwhile cannot reach the kernel unchecked.
+    pub(crate) obj: Box<Object>,
     io: [*mut i32; CHANNELS],
     buffers: Vec<u64>,
     channels: u32,
@@ -103,19 +112,53 @@ enum Call {
     Run(Plan),
 }
 
-/// The reverb kernel: the constants and a checked call to 0 (done, written in place) or the kernel's reasons.
-pub(crate) type Kernel = fn(&ReverbConstants, &Plan) -> u32;
+/// The reverb kernel: the constants and a checked call to 0 (done: the buffers and the lines written in place, the
+/// object's state in the plan's copy) or the kernel's reasons.
+pub(crate) type Kernel = fn(&ReverbConstants, &mut Plan) -> u32;
 
 /// The reverb of `kernels/reverb_kernel.c`.
-pub(crate) fn real_kernel(k: &ReverbConstants, p: &Plan) -> u32 {
+pub(crate) fn real_kernel(k: &ReverbConstants, p: &mut Plan) -> u32 {
     let mut raised = u32::MAX;
-    // SAFETY: the plan's pointers are the host pointers of the ranges the hook checked (INTERFACE.md, "What the caller
-    // guarantees"): the object, the buffers in use for `count` samples, each line of each stage that runs at
-    // `bias + its address`. The kernel reads and writes nothing else; `raised` is not used (crate::gate_open).
+    let e = p.obj.0.as_mut_ptr();
+    // SAFETY: the object is the plan's own aligned copy; the plan's other pointers are the host pointers of the ranges
+    // the hook checked (INTERFACE.md, "What the caller guarantees"): the buffers in use for `count` samples, each line
+    // of each stage that runs at `bias + its address`, as the copy names them. The kernel reads and writes nothing
+    // else; `raised` is not used (crate::gate_open).
     let r = unsafe {
-        ffi::reverb_process(k, p.e.cast(), p.bias, p.io.as_ptr(), p.channels, p.count, p.fz, FLAGS_SET, &raw mut raised)
+        ffi::reverb_process(k, e.cast(), p.bias, p.io.as_ptr(), p.channels, p.count, p.fz, FLAGS_SET, &raw mut raised)
     };
     r as u32
+}
+
+/// The state fields a done call wrote (SPEC.md section 9): none when muted, else those of each stage that runs.
+fn state(p: &Plan) -> &'static [(u64, u64)] {
+    match (p.muted, p.stage1, p.stage2) {
+        (false, true, true) => {
+            &[S1_STATE[0], S1_STATE[1], S1_STATE[2], S2_STATE[0], S2_STATE[1], S2_STATE[2], S2_STATE[3]]
+        }
+        (false, true, false) => &S1_STATE,
+        (false, false, true) => &S2_STATE,
+        _ => &[],
+    }
+}
+
+/// A done call's object state put into the guest's object.
+fn commit(p: &Plan) {
+    for &(off, n) in state(p) {
+        if let Some(t) = host(p.effect + off, n) {
+            // SAFETY: `t` is the host pointer of the n guest bytes of the field; the copy holds them at `off`.
+            unsafe { core::ptr::copy_nonoverlapping(p.obj.0.as_ptr().add(off as usize), t, n as usize) };
+        }
+    }
+}
+
+/// The kernel on a checked call, its state put back into the guest's object when done: 0, or its reasons.
+fn run(k: &ReverbConstants, p: &mut Plan) -> u32 {
+    let why = kernel()(k, p);
+    if why == 0 {
+        commit(p);
+    }
+    why
 }
 
 #[cfg(test)]
@@ -139,19 +182,17 @@ thread_local! {
     static INSIDE: Cell<bool> = const { Cell::new(false) };
 }
 
-/// A field of the object: `n` bytes at `off` (inside its resolved extent).
-fn field<const N: usize>(e: *const u8, off: u64) -> [u8; N] {
-    let mut b = [0u8; N];
-    // SAFETY: `e` is the host pointer of the object's EFFECT_BYTES, and every offset read is below it.
-    unsafe { core::ptr::copy_nonoverlapping(e.add(off as usize), b.as_mut_ptr(), N) };
-    b
+/// A field of the object's copy: `N` bytes at `off`.
+fn field<const N: usize>(e: &Object, off: u64) -> [u8; N] {
+    let off = off as usize;
+    e.0[off..off + N].try_into().unwrap_or([0; N])
 }
 
-fn i32_at(e: *const u8, off: u64) -> i32 {
+fn i32_at(e: &Object, off: u64) -> i32 {
     i32::from_le_bytes(field(e, off))
 }
 
-fn u64_at(e: *const u8, off: u64) -> u64 {
+fn u64_at(e: &Object, off: u64) -> u64 {
     u64::from_le_bytes(field(e, off))
 }
 
@@ -161,7 +202,11 @@ fn plan(r: &Regs) -> Result<Call, Reason> {
         return Err(Reason::Gate);
     }
     let effect = r.x[REVERB_EFFECT_X];
-    let e = host(effect, EFFECT_BYTES).ok_or(Reason::Memory)?;
+    let src = host(effect, EFFECT_BYTES).ok_or(Reason::Memory)?;
+    let mut obj = Box::new(Object([0; EFFECT_BYTES as usize]));
+    // SAFETY: `src` is the host pointer of the object's EFFECT_BYTES, resolved above.
+    unsafe { core::ptr::copy_nonoverlapping(src, obj.0.as_mut_ptr(), EFFECT_BYTES as usize) };
+    let e = &*obj;
     if field::<1>(e, ON)[0] == 0 {
         return Ok(Call::Noop);
     }
@@ -174,9 +219,6 @@ fn plan(r: &Regs) -> Result<Call, Reason> {
     }
     if count > COUNT_MAX {
         return Err(Reason::Count);
-    }
-    if !(e as usize).is_multiple_of(8) {
-        return Err(Reason::Align);
     }
     let count = count as u32;
     let mut io = [core::ptr::null_mut(); CHANNELS];
@@ -242,7 +284,7 @@ fn plan(r: &Regs) -> Result<Call, Reason> {
     }
     Ok(Call::Run(Plan {
         effect,
-        e,
+        obj,
         io,
         buffers,
         channels,
@@ -285,13 +327,7 @@ fn mark_written(p: &Plan) {
     if p.muted {
         return;
     }
-    let state: &[(u64, u64)] = match (p.stage1, p.stage2) {
-        (true, true) => &[S1_STATE[0], S1_STATE[1], S1_STATE[2], S2_STATE[0], S2_STATE[1], S2_STATE[2], S2_STATE[3]],
-        (true, false) => &S1_STATE,
-        (false, true) => &S2_STATE,
-        (false, false) => &[],
-    };
-    for &(off, n) in state {
+    for &(off, n) in state(p) {
         mark(p.effect + off, n);
     }
     for l in &p.lines {
@@ -370,9 +406,9 @@ pub(crate) fn on_reverb(cx: &mut SiteCx<'_, '_>) -> i32 {
     }
     let done = plan(&entry).and_then(|call| match call {
         Call::Noop => Ok(true),
-        Call::Run(p) => {
+        Call::Run(mut p) => {
             let consts = constants()?;
-            match kernel()(&consts, &p) {
+            match run(&consts, &mut p) {
                 0 => {
                     mark_written(&p);
                     Ok(false)
@@ -402,7 +438,7 @@ fn check(c: *mut Ctx, entry: &Regs) -> i32 {
         stats::call_done();
         0
     };
-    let call = match plan(entry) {
+    let mut call = match plan(entry) {
         Ok(call) => call,
         Err(r) => return lifted(r),
     };
@@ -419,8 +455,8 @@ fn check(c: *mut Ctx, entry: &Regs) -> i32 {
     };
     let Some(before) = copy(&regions) else { return lifted(Reason::Memory) };
     let noop = matches!(call, Call::Noop);
-    if let (Call::Run(p), Some(consts)) = (&call, &consts) {
-        let why = kernel()(consts, p);
+    if let (Call::Run(p), Some(consts)) = (&mut call, &consts) {
+        let why = run(consts, p);
         if why != 0 {
             // (a decline writes nothing: what it left is compared with the entry bytes, and put back)
             if let Some(what) = diff(&regions, &before, "entry") {

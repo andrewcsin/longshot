@@ -419,6 +419,21 @@ fn a_reverb_call_runs_the_kernel_on_the_routines_arguments_and_returns() {
 }
 
 #[test]
+fn an_unaligned_effect_object_is_answered_through_its_copy() {
+    let _g = test_start(Mode::On);
+    let want = reverb_want(6);
+    fake::reset();
+    let mut c = reverb(6);
+    let obj = fake::read(EFFECT, 0x610);
+    fake::write(EFFECT + 4, &obj);
+    c.x[0] = EFFECT + 4;
+    assert_eq!(run("fx.reverb", &mut c), 1);
+    assert_eq!(fake::read(EFFECT + 4, 0x610), want[..0x610], "the state put back where the object is");
+    assert_eq!(fake::read(BUFFERS, 0x1800), want[0x610..0x610 + 0x1800]);
+    assert_eq!(fake::read(LINES, 0x2000), want[0x610 + 0x1800..]);
+}
+
+#[test]
 fn a_reverb_call_that_does_nothing_is_answered_and_writes_nothing() {
     let _g = test_start(Mode::On);
     for (on, channels, count) in [(0u8, 6u32, COUNT), (1, 3, COUNT), (1, 6, 0), (1, 6, u32::MAX)] {
@@ -443,19 +458,15 @@ type Case = (&'static str, fn(&mut Ctx), Reason);
 #[test]
 fn a_reverb_call_the_hook_cannot_prove_runs_lifted_and_writes_nothing() {
     let _g = test_start(Mode::On);
-    let cases: [Case; 6] = [
+    let cases: [Case; 5] = [
         ("more than 4096 samples", |c| c.x[3] = 4097, Reason::Count),
         ("a place outside its line", |_| fake::write(EFFECT + 0x388, &i32s(&[64])), Reason::Line),
         ("a buffer over a line", |_| fake::write_u64(BLOCK + 8, LINES + 16), Reason::Overlap),
         ("a buffer in the routine's frame", |c| c.x[31] = BUFFERS + 0x420, Reason::Overlap),
-        ("the object unaligned", |c| c.x[0] = EFFECT + 4, Reason::Align),
         ("a NaN in the level", |_| fake::write(EFFECT + 0x2f8, &f32s(&[f32::NAN])), Reason::Kernel(ffi_bit(0))),
     ];
     for (what, set, why) in cases {
         let mut c = reverb(6);
-        if why == Reason::Align {
-            fake::write(EFFECT + 4, &fake::read(EFFECT, 0x610));
-        }
         set(&mut c);
         let entry = reverb_bytes();
         let regs = snap(&c);
@@ -600,10 +611,10 @@ fn check_mode_compares_the_fraction_and_the_callee_saved_registers() {
 }
 
 /// A reverb kernel that does the work but drops one write: stage 2's filter state left as it was.
-fn reverb_dropping_a_write(k: &ReverbConstants, p: &reverb::Plan) -> u32 {
-    let keep = fake::read(EFFECT + 0x500, 16);
+fn reverb_dropping_a_write(k: &ReverbConstants, p: &mut reverb::Plan) -> u32 {
+    let keep: [u8; 16] = p.obj.0[0x500..0x510].try_into().unwrap();
     let r = reverb::real_kernel(k, p);
-    fake::write(EFFECT + 0x500, &keep);
+    p.obj.0[0x500..0x510].copy_from_slice(&keep);
     r
 }
 

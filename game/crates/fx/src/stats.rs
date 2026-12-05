@@ -78,8 +78,6 @@ pub(crate) enum Reason {
     Image,
     /// The reverb: more than 4096 samples.
     Count,
-    /// The reverb: the effect object not 8-byte aligned.
-    Align,
     /// The reverb: a delay line's length or place outside what the kernel takes, or a line not at the window's bias.
     Line,
     /// Check mode: more to copy than the compare's limit.
@@ -92,7 +90,7 @@ pub(crate) enum Reason {
 
 const NAMED: usize = 8;
 /// The hook's reasons, then one a reverb kernel bit, then the trigger kernels' decline.
-const REASONS: usize = 9 + REVERB_WHY.len() + 1;
+const REASONS: usize = 8 + REVERB_WHY.len() + 1;
 const COUNTS: usize = NAMED + REASONS;
 
 impl Reason {
@@ -105,11 +103,10 @@ impl Reason {
                 Reason::Overlap => 3,
                 Reason::Image => 4,
                 Reason::Count => 5,
-                Reason::Align => 6,
-                Reason::Line => 7,
-                Reason::TooBig => 8,
-                Reason::Kernel(bits) => 9 + (bits.trailing_zeros() as usize).min(REVERB_WHY.len() - 1),
-                Reason::Declined => 9 + REVERB_WHY.len(),
+                Reason::Line => 6,
+                Reason::TooBig => 7,
+                Reason::Kernel(bits) => 8 + (bits.trailing_zeros() as usize).min(REVERB_WHY.len() - 1),
+                Reason::Declined => 8 + REVERB_WHY.len(),
             }
     }
 
@@ -121,10 +118,9 @@ impl Reason {
             3 => ("memory: inputs and outputs overlap, or meet the routine's frame", Class::Call),
             4 => ("memory: an output in the game's image", Class::Call),
             5 => ("call: more than 4096 samples", Class::Call),
-            6 => ("call: the effect object not 8-byte aligned", Class::Call),
-            7 => ("call: a delay line's length or place", Class::Call),
-            8 => ("check: more to copy than the compare's limit", Class::Call),
-            k if k - 9 < REVERB_WHY.len() => (REVERB_WHY[k - 9], Class::Kernel),
+            6 => ("call: a delay line's length or place", Class::Call),
+            7 => ("check: more to copy than the compare's limit", Class::Call),
+            k if k - 8 < REVERB_WHY.len() => (REVERB_WHY[k - 8], Class::Kernel),
             _ => ("kernel: declined", Class::Kernel),
         };
         Why { what, cls }

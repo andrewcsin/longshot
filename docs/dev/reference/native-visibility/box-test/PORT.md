@@ -12,9 +12,10 @@ preserving those vectors as well as callee-saved state. The leaf calls no other 
 
 The hook resolves the box and volume with the host's 64-bit guest range check and requires both above the null page.
 A count greater than six extends the checked volume through the last plane if that range is readable. With a shorter
-readable prefix, the kernel can answer if it exits within that prefix. The kernel receives flush-to-zero from guest FPCR. The lift leaves FPSR unchanged,
-so the hook also preserves it. With flush-to-zero on, an underflow from the kernel can mark a borderline result
-that the Arm flushes before rounding and the lift keeps after rounding. The hook leaves such calls to the lift.
+readable prefix, the kernel can answer if it exits within that prefix. The kernel receives flush-to-zero from guest
+FPCR and declines products that round up to the minimum normal while the Arm would flush them. The hook counts
+`VIS_BOX_BOUNDARY` separately and preserves guest FPSR. Underflow below the rounding boundary can be answered
+by the kernel because the lift and the Arm both flush the product.
 
 In check mode the kernel result stays in a local variable while the lifted routine runs on the current context.
 The same entry callback lets the nested lifted call through. Check mode compares the Boolean, FPSR, the callee-saved

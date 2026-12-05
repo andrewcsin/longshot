@@ -159,7 +159,27 @@ fn defers_a_product_that_rounds_up_to_the_minimum_normal_with_fz() {
     assert_eq!(run(&mut raw), 0);
     unchanged_except_result(&before, &raw, HEAP);
     end();
-    assert!(fake::log_lines().iter().any(|(_, line)| line.contains("possible FZ rounding difference")));
+    assert!(fake::log_lines().iter().any(|(_, line)| line.contains("FZ rounding boundary (kernel): calls 1")));
+}
+
+#[test]
+fn answers_an_fz_underflow_below_the_rounding_boundary() {
+    let _guard = start(None);
+    fake::map(HEAP, 0x1000);
+    let box_at = HEAP + 0x200;
+    fake::write_u32(HEAP + PLANE_COUNT as u64, 1);
+    fake::write_u32(HEAP + FIRST_PLANE, f32::MIN_POSITIVE.to_bits());
+    fake::write_u32(box_at, 0.5_f32.to_bits());
+    let mut raw = input(HEAP, box_at);
+    let before = state(&raw);
+    assert_eq!(run(&mut raw), 1);
+    unchanged_except_result(&before, &raw, 0);
+
+    raw.x[VOLUME_ARG] = HEAP;
+    raw.fpcr = FPCR_FZ;
+    let before = state(&raw);
+    assert_eq!(run(&mut raw), 1);
+    unchanged_except_result(&before, &raw, 1);
 }
 
 unsafe extern "C" fn flipped_result(v: *const u8, n: u64, b: *const u8, fz: c_int, out: *mut BoxResult) -> c_int {

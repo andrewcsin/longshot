@@ -2,8 +2,7 @@
 
    One call answers one whole call of the game's routine, or declines it whole. The routine writes no memory; a done call
    gives its return value (whether the model's box can be seen through the view's culling volume) and the float status
-   bits it raises. The Longshot hook leaves guest FPSR unchanged and uses underflow with flush-to-zero to select the
-   lifted path. A declined call has written nothing, and the caller then runs the game's own routine. */
+   bits it raises. A declined call has written nothing, and the caller then runs the game's own routine. */
 #pragma once
 #include <stdint.h>
 #ifdef __cplusplus
@@ -15,7 +14,10 @@ enum {
     VIS_BOX_DONE = 0,    /* (not declined) */
     VIS_BOX_RANGE = 1,   /* the routine would read volume bytes at or past volume_n */
     VIS_BOX_VALUE = 2,   /* a value for which the kernel cannot give the routine's exact answer and status bits */
-    VIS_BOX_OTHER = 3
+    VIS_BOX_OTHER = 3,
+    VIS_BOX_BOUNDARY = 4 /* MUST: under flush-to-zero, a plane product the routine computes has an exact value in
+                            the flush boundary class (SPEC.md 0, "The flush boundary class"): the Arm gives a zero,
+                            Longshot's lift gives 2^-126, so the call is left to the translated code */
 };
 
 typedef struct VisBoxResult {

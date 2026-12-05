@@ -38,6 +38,20 @@ no alternate handling, no traps; flush-to-zero on or off (`fz`).
 - Overflow (OFC) accompanies a result whose rounded exponent exceeds the largest finite exponent. The result is
   infinity of the same sign. The kernel returns bit 4 clear. The hook's FPSR policy is in [INTERFACE.md](INTERFACE.md).
 
+**The flush boundary class (declined).** Longshot's lift, which the translated code runs, does not flush as the Arm
+does at one boundary. The Arm decides flush-to-zero on the exact value, before rounding (the rule above); the lift
+rounds first and flushes only a result that is subnormal once rounded. They differ for an operation, under `fz` = 1,
+whose exact value is nonzero with a magnitude in `[2^-126 - 2^-150, 2^-126)`: below the smallest normal, but rounding
+(to nearest, ties to even) up to it. There the Arm's result is a zero of the value's sign and the lift's is `2^-126`
+of that sign. With `fz` = 0 both give `2^-126`. In this routine only a product of 3.2 can meet the class: its two
+factors are zeros or normal floats after the flush, and two normal floats whose product is this small exist (for
+example `2^-126` times `1 - 2^-24`, exactly the interval's lower end). A sum of two floats cannot (its exact value is a
+multiple of `2^-149`, and the interval holds none), and a comparison does not round. Since `t`'s sign decides the
+answer, such a product can change it (a lone product of `+0` against `+2^-126` decides `t > 0` when the rest of `t` is
+zero). A call in which a product of a plane the routine computes (section 3, every plane up to the one that ends the
+routine) meets the class under `fz` = 1 is not answered: the kernel declines it (INTERFACE.md, `VIS_BOX_BOUNDARY`) and
+the translated code gives the lift's answer.
+
 **Status bits** (the guest's float status register): IOC bit 0, DZC bit 1, OFC bit 2, UFC bit 3, IXC bit 4, IDC bit 7.
 The kernel reports exactly the OR of IOC, OFC, UFC and IDC raised along the path taken. No operation here raises DZC.
 All other bits in the reported word are zero. Flags accumulate across the performed operations. An early exit
@@ -107,6 +121,8 @@ the box's value itself, bit for bit (no operation, no flush, no flag in the choi
 For each lane, `q_k = P[k] * C[k]`. The plane value is `t = ((q_2 + q_0) + (q_3 + q_1)) + d`.
 Round each of the four products separately, each pair sum separately, then the sum of the pairs and the final sum
 with the distance. This grouping determines both the sign of `t` and the status bits under the rules in section 0.
+Under `fz` = 1, a product whose exact value lies in the flush boundary class (section 0) ends the call with a decline
+(`VIS_BOX_BOUNDARY`), whatever the rest of the plane gives.
 
 3.3 **The plane's verdict.** If `t > 0` (the quiet comparison; a NaN `t` is not greater), the whole box lies on the
 plane's positive (outer) side: the answer is **0** and the routine ends; no later plane is read or computed.
@@ -121,7 +137,8 @@ raises its status bits.
 
 ## 4. What a kernel returns
 
-- The answer (0 or 1).
+- The answer (0 or 1); or, under `fz` = 1, the `VIS_BOX_BOUNDARY` decline when a product of a computed plane meets
+  the flush boundary class (section 0).
 - The status word includes IOC and IDC from the comparisons in sections 2 and 3.1, plus IOC, OFC, UFC and IDC from
   the arithmetic in 3.2, whenever the performed operations raise them. Bit 4 is clear. The quiet comparison in 3.3
   raises nothing.

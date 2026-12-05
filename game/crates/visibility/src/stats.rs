@@ -24,10 +24,10 @@ pub(crate) enum Reason {
     HostFloat,
     Volume,
     Box,
-    FlushUnderflow,
     KernelRange,
     KernelValue,
     KernelOther,
+    KernelBoundary,
     Unknown,
 }
 
@@ -36,10 +36,10 @@ const REASONS: [(Reason, &str, Class); 9] = [
     (Reason::HostFloat, "host float mode", Class::Call),
     (Reason::Volume, "volume range", Class::Call),
     (Reason::Box, "box range", Class::Call),
-    (Reason::FlushUnderflow, "possible FZ rounding difference", Class::Call),
     (Reason::KernelRange, "plane range", Class::Kernel),
     (Reason::KernelValue, "value outside exactness class", Class::Kernel),
     (Reason::KernelOther, "other reason", Class::Kernel),
+    (Reason::KernelBoundary, "FZ rounding boundary", Class::Kernel),
     (Reason::Unknown, "unknown decline reason", Class::Unexplained),
 ];
 

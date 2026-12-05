@@ -22,7 +22,6 @@ const SWITCH: &str = "HOS_NATIVE_VISIBILITY";
 const SITE: &str = "visibility.boxTest";
 const UNREAD: u8 = 0xff;
 const UNLOGGED: u8 = 0x80;
-const UNDERFLOW: u32 = 1 << 3;
 static MODE: AtomicU8 = AtomicU8::new(UNREAD);
 
 thread_local! {
@@ -161,13 +160,9 @@ fn answer(cx: &mut SiteCx<'_, '_>) -> Result<u32, Reason> {
             1 => Reason::KernelRange,
             2 => Reason::KernelValue,
             3 => Reason::KernelOther,
+            4 => Reason::KernelBoundary,
             _ => Reason::Unknown,
         });
-    }
-    // The Arm flushes tiny results before rounding. The lift can keep a result that rounds up to the
-    // minimum normal. A reported underflow with FZ on leaves that possibility open, so run the lift.
-    if fz != 0 && result.fpsr & UNDERFLOW != 0 {
-        return Err(Reason::FlushUnderflow);
     }
     Ok(result.visible)
 }

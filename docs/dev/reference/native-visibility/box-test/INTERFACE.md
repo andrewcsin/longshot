@@ -33,7 +33,7 @@ inline assembly: Arm and other hosts, and a second opinion in tests). The check 
 The hook calls the kernel when guest FPCR selects round to nearest with default-NaN off, no alternate handling and
 no traps. It passes the guest's flush-to-zero setting as `fz`. The lift leaves cumulative FPSR flags alone, so the
 hook treats all those flags as already set for the kernel's purposes and preserves the actual guest FPSR. The
-[implementer's interface](INTERFACE-as-given.md) records the original IXC precondition and status update.
+[implementer's interface](INTERFACE-as-given-fresh.md) records the kit's original IXC precondition and status update.
 
 **Memory.** Read only. Reading any byte of `[volume, volume + volume_n)` and of the 32 box bytes is allowed, even bytes
 the routine would not read on the path it takes. Compute range ends in unsigned 64-bit arithmetic. For each plane
@@ -51,8 +51,7 @@ cannot.
 Return **1** when the call is done:
 - `res->visible`: the routine's answer, 0 or 1 (SPEC.md sections 2 and 3);
 - `res->fpsr`: the OR of IOC, OFC, UFC and IDC raised on the path taken (SPEC.md 0 and 4). All other bits,
-  including IXC, are clear. The hook checks UFC when FZ is set and leaves those calls to the lift to cover the
-  flush-to-zero rounding boundary. It leaves guest FPSR unchanged.
+  including IXC, are clear. The hook preserves guest FPSR.
 - `res->why = VIS_BOX_DONE`.
 
 Return **0** when the call is declined, with `res->why` = one of
@@ -62,8 +61,14 @@ Return **0** when the call is declined, with `res->why` = one of
 | `VIS_BOX_RANGE` | the routine would read volume bytes at or past `volume_n` |
 | `VIS_BOX_VALUE` | a value for which the kernel cannot give the routine's exact answer and status bits |
 | `VIS_BOX_OTHER` | anything else |
+| `VIS_BOX_BOUNDARY` | under `fz` = 1, a product of a plane the routine computes has an exact value in SPEC.md's flush boundary class (section 0): **must** decline (another reason is fine when the kernel declines for it first) |
 
-(`res->visible` and `res->fpsr` are then not looked at.) The caller then runs the game's own routine. Declines cost
+(`res->visible` and `res->fpsr` are then not looked at.) The caller then runs the game's own routine.
+
+`VIS_BOX_BOUNDARY` is required, not optional: in that class the Arm and Longshot's lift give different products (a zero
+against `2^-126`), and the native path must give what the translated code gives. A kernel may decline more widely (for
+example on any product of two finite nonzero factors whose exponents add to below -125), but it must never answer a call
+in the class. The check fails a done call in the class and prints how many of its cases fall in it. Declines cost
 speed, not correctness: a kernel that declines ordinary view tests does not do its job (HARNESS.md gives the share the
 reference kernel answers).
 

@@ -4,6 +4,14 @@ use crate::tests::{TEST, setup};
 use game_sites::{Handler, SiteId};
 use host_sys::{ctx::Ctx, fake};
 
+unsafe extern "C" {
+    fn bounds_has_native_rotation() -> i32;
+}
+fn has_fma_kernel() -> bool {
+    // SAFETY: reports a build-time constant and takes no arguments.
+    unsafe { bounds_has_native_rotation() != 0 }
+}
+
 fn fire(name: &str, ctx: &mut Ctx) -> i32 {
     let (_, callback) = crate::callbacks().into_iter().find(|(site, _)| *site == name).unwrap();
     Handler::Fn(callback).run_for_test(SiteId::by_name(name).unwrap(), ctx)
@@ -21,9 +29,9 @@ fn sample(base: u64, mode: &str, zero_angle: bool) -> Ctx {
     c.fpcr = 1 << 24;
     c.fpsr = 0x80;
     let diagonal: f32 = if zero_angle { 4.0 } else { 1.0 };
-    for i in [0, 4, 8] {
-        c.vreg[PREVIOUS[i]][0] = u64::from(diagonal.to_bits());
-        c.vreg[LATEST[i]][0] = u64::from(1.0f32.to_bits());
+    for i in [0, 20, 40] {
+        fake::write(c.x[24] + ROT_PREVIOUS as u64 + i, &diagonal.to_le_bytes());
+        fake::write(c.x[24] + ROT_LATEST as u64 + i, &1.0f32.to_le_bytes());
     }
     for (offset, source) in ROT_SPILLS {
         fake::write(base + offset as u64, &[0xa5; 4]);
@@ -37,23 +45,31 @@ fn translated(c: &mut Ctx, zero_angle: bool) {
     for (offset, source) in ROT_SPILLS {
         fake::write(c.x[31] + offset as u64, &(c.vreg[source][0] as u32).to_le_bytes());
     }
-    for i in 8..=10 {
-        c.vreg[i] = [0; 2];
+    let comparison_word = c.vreg[11][0] as u32;
+    c.vreg[..18].fill([0; 2]);
+    c.vreg[24..28].fill([0; 2]);
+    let relative_w = if zero_angle { (13.0f64 / 4.0).sqrt() } else { 1.0 };
+    c.vreg[0][0] = relative_w.to_bits();
+    c.vreg[5][0] = if zero_angle { 100.0f64.to_bits() } else { 0 };
+    c.vreg[7][0] = 1.0f64.to_bits();
+    c.vreg[11][0] = comparison_word.into();
+    c.vreg[12][0] = 0.25f64.to_bits();
+    c.vreg[15][0] = 7;
+    for (i, word) in THRESHOLDS {
+        c.x[i] = word.into();
     }
-    c.vreg[15] = [7, 0];
-    if zero_angle {
-        c.vreg[4] = [0, 0];
-        for (i, word) in THRESHOLDS {
-            c.x[i] = word.into();
-        }
-    } else {
-        c.vreg[0] = [1.0f64.to_bits(), 0];
-    }
+    c.x[10] = if zero_angle { ROT_EPSILON_PAGE } else { f64::INFINITY.to_bits() };
+    c.n = 0;
+    c.z = u8::from(!zero_angle);
+    c.c = 1;
+    c.v = 0;
 }
 
 #[test]
-#[cfg_attr(bounds_rotation_without_fma, ignore = "this kernel build always declines")]
 fn answers_both_exits_and_compares_all_three_spills() {
+    if !has_fma_kernel() {
+        return;
+    }
     let _lock = TEST.lock().unwrap();
     for base in [1 << 36, WINDOW - 4096] {
         for zero_angle in [false, true] {
@@ -76,7 +92,7 @@ fn answers_both_exits_and_compares_all_three_spills() {
             }
             assert_eq!(fake::marks().len(), 3);
             assert_eq!(c.fpsr, 0x80);
-            assert_eq!(c.vreg[8][1], u64::MAX);
+            assert_eq!(c.vreg[8][1], 0);
             let mut c = sample(base, "check", zero_angle);
             let before = stats::rotation_checks();
             assert_eq!(fire(COUNTER.1, &mut c), 0);
@@ -92,8 +108,10 @@ fn answers_both_exits_and_compares_all_three_spills() {
 }
 
 #[test]
-#[cfg(bounds_rotation_without_fma)]
 fn a_build_without_fma_leaves_an_ordinary_rotation_to_translation() {
+    if has_fma_kernel() {
+        return;
+    }
     let _lock = TEST.lock().unwrap();
     let mut c = sample(1 << 36, "1", false);
     assert_eq!(fire(COUNTER.1, &mut c), 0);
@@ -105,14 +123,15 @@ fn a_build_without_fma_leaves_an_ordinary_rotation_to_translation() {
 fn unsupported_inputs_and_image_outputs_decline_before_writing_anything() {
     let _lock = TEST.lock().unwrap();
     let base = 1 << 36;
-    for reason in 0..6 {
+    for reason in 0..7 {
         let mut c = sample(base, "1", true);
         match reason {
             0 => c.fpcr = 1 << 25,
             1 => c.x[9] |= 1,
             2 => c.x[24] = u64::MAX,
             3 => fake::write(c.x[24] + ROT_OBJECT_WORD as u64, &f32::NAN.to_le_bytes()),
-            4 => c.vreg[PREVIOUS[0]][0] = f32::INFINITY.to_bits().into(),
+            4 => fake::write(c.x[24] + ROT_PREVIOUS as u64, &f32::INFINITY.to_le_bytes()),
+            5 => c.x[24] = c.x[31] + ROT_SPILLS[0].0 as u64 - ROT_OBJECT_WORD as u64,
             _ => {
                 let last = base + ROT_SPILLS[2].0 as u64;
                 fake::set_image_span(last + 3, last + 4);
@@ -134,30 +153,37 @@ unsafe extern "C" fn broken_axis(args: &Args, result: &mut ResultBits) -> i32 {
 }
 
 #[test]
-#[cfg_attr(bounds_rotation_without_fma, ignore = "the planted fault needs an answered call")]
 fn planted_axis_fault_and_independent_lifted_differences_are_logged() {
+    if !has_fma_kernel() {
+        return;
+    }
     let _lock = TEST.lock().unwrap();
     let base = 1 << 36;
     let mut c = sample(base, "check", false);
+    CORRUPT_UPPER.set(true);
     KERNEL.set(broken_axis);
     fire(COUNTER.1, &mut c);
     KERNEL.set(bounds_rot_80021ca0);
+    CORRUPT_UPPER.set(false);
     translated(&mut c, false);
     fake::write(base + ROT_SPILLS[1].0 as u64, &[0x76; 4]);
     c.vreg[18][0] ^= 1;
+    c.x[25] ^= 1;
     c.x[29] ^= 1;
     c.fpsr ^= 1;
     fire("bounds.rotationAcosEnd", &mut c);
     let logs = fake::log_lines();
     for name in [
-        "axis[2]",
+        "v10 host",
+        "v8 host",
         "frame byte[4]",
         "frame byte[5]",
         "frame byte[6]",
         "frame byte[7]",
-        "word[18]",
-        "preserved[29]",
-        "FPSR[0]",
+        "v18 host",
+        "x25 host",
+        "x29 host",
+        "FPSR host",
     ] {
         assert!(logs.iter().any(|(_, msg)| msg.contains(&format!("MISMATCH {name}"))), "{name}");
     }
@@ -166,20 +192,22 @@ fn planted_axis_fault_and_independent_lifted_differences_are_logged() {
 }
 
 #[test]
-#[cfg_attr(bounds_rotation_without_fma, ignore = "predictions require an answered call")]
 fn wrong_exit_is_compared_once_and_abandoned_predictions_remain_counted() {
+    if !has_fma_kernel() {
+        return;
+    }
     let _lock = TEST.lock().unwrap();
     let before = stats::rotation_checks();
     std::thread::spawn(|| {
         let mut c = sample(1 << 36, "check", false);
         fire(COUNTER.1, &mut c);
         fire(COUNTER.1, &mut c);
-        let initial = c.vreg;
+        let initial = (c.vreg, c.x);
         translated(&mut c, false);
         fire("bounds.rotationZeroEnd", &mut c);
         fire("bounds.rotationAcosEnd", &mut c);
         assert!(fake::log_lines().iter().any(|(_, msg)| msg.contains("MISMATCH exit")));
-        c.vreg = initial;
+        (c.vreg, c.x) = initial;
         fire(COUNTER.1, &mut c);
     })
     .join()

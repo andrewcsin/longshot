@@ -25,8 +25,9 @@ enum Error {
     Path,
     Other,
     NoLift,
+    PrivateFrame,
 }
-const ERRORS: [Error; 10] = [
+const ERRORS: [Error; 11] = [
     Error::Gate,
     Error::Range,
     Error::Image,
@@ -37,6 +38,7 @@ const ERRORS: [Error; 10] = [
     Error::Path,
     Error::Other,
     Error::NoLift,
+    Error::PrivateFrame,
 ];
 
 #[derive(Default)]
@@ -80,7 +82,7 @@ struct Piece {
     site: &'static str,
     entry: u64,
     callback: SiteFn,
-    answer: fn(&mut SiteCx<'_, '_>, i32, bool) -> Result<Output, Error>,
+    answer: fn(&mut SiteCx<'_, '_>, i32, bool, &mut [Output; 3]) -> Result<Output, Error>,
 }
 const MODEL_BOX: Piece = Piece {
     slot: 0,
@@ -139,12 +141,13 @@ fn run(piece: &Piece, cx: &mut SiteCx<'_, '_>) -> i32 {
     let id = piece.slot;
     // SAFETY: only the calling guest thread accesses its FPCR. The plain path needs no register-file copy.
     let fpcr = unsafe { (*native_hook::regs::ctx(cx)).fpcr };
+    let mut frame = core::array::from_fn(|_| Output::default());
     let result = if fpcr & native_hook::regs::FPCR_NOT_PLAIN != 0 {
         Err(Error::Gate)
     } else if checking && !host_sys::call::has(piece.entry) {
         Err(Error::NoLift)
     } else {
-        (piece.answer)(cx, ((fpcr >> 24) & 1) as i32, checking)
+        (piece.answer)(cx, ((fpcr >> 24) & 1) as i32, checking, &mut frame)
     };
     let out = match result {
         Ok(out) => out,
@@ -163,32 +166,35 @@ fn run(piece: &Piece, cx: &mut SiteCx<'_, '_>) -> i32 {
             stats::call(id, Some(Error::NoLift));
             return 0;
         }
-        let actual = out.read();
         let got = Regs::of(cx);
         let mut differs = false;
         let mut mismatch = |message: String| {
             host_sys::log::info(&format!("{} MISMATCH {message}", piece.site));
             differs = true;
         };
-        for (i, (&want, &have)) in out.expected[..out.len].iter().zip(&actual).enumerate() {
-            if want != have {
-                mismatch(format!("output byte {i} native {want:02x} lifted {have:02x}"));
+        for (name, part) in core::iter::once(("output", &out)).chain(frame.iter().map(|p| ("frame", p))) {
+            if part.len == 0 {
+                continue;
+            }
+            for (i, (&want, have)) in part.expected[..part.len].iter().zip(part.read()).enumerate() {
+                if want != have {
+                    mismatch(format!("{name} byte {i} at {:#x} native {want:02x} lifted {have:02x}", part.at));
+                }
             }
         }
-        for i in (19..=29).chain([31]) {
+        for difference in native_hook::check::seen_differences(&r, &got, 0) {
+            mismatch(difference);
+        }
+        for i in 0..if id == BOUNDING_SPHERE.slot { 2 } else { 1 } {
             if r.x[i] != got.x[i] {
                 mismatch(format!("x{i} native {:x} lifted {:x}", r.x[i], got.x[i]));
             }
         }
-        for i in 8..=15 {
-            if r.v[i][0] != got.v[i][0] {
-                mismatch(format!("v{i} low native {:x} lifted {:x}", r.v[i][0], got.v[i][0]));
-            }
-        }
-        if let Some(d) = native_hook::check::fpsr_diff(&r, &got) {
-            mismatch(d);
-        }
         stats::compare(id, differs);
+    } else {
+        for part in frame.iter().filter(|p| p.len != 0) {
+            part.store();
+        }
     }
     stats::call(id, None);
     1

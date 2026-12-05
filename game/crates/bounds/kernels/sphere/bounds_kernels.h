@@ -1,5 +1,5 @@
 /* (longshot) Native versions of the game's model bounds routines, bit for bit. Plain C: no Ctx, no Longshot headers;
-   host/oot_bounds.c wires them to the lifted functions (HOS_NATIVE_BOUNDS).
+   game/crates/bounds wires them to the lifted functions (HOS_NATIVE_BOUNDS).
 
    This copy carries the part the sphere merge needs (the reasons and the sphere merge's interface). The model box and
    the rotation step of the same file are not part of it. */

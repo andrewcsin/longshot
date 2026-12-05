@@ -47,11 +47,12 @@ fn every_callback_answers_at_both_ends_of_the_heap_and_declines_before_an_image_
             let mut c = arguments(id, base);
             assert_eq!(fire(id, &mut c), 1);
             assert_eq!(c.fpsr, 0x80);
-            let (at, n) = fake::marks()[0];
+            let marks = fake::marks();
+            let (at, n) = marks[0];
             let mut c = arguments(id, base);
             fake::set_image_span(at + n - 1, at + n + 1);
             assert_eq!(fire(id, &mut c), 0);
-            assert_eq!(fake::marks().len(), 1);
+            assert_eq!(fake::marks(), marks);
             c.fpcr = 1 << 25;
             assert_eq!(fire(id, &mut c), 0);
         }
@@ -113,6 +114,9 @@ fn check_logs_the_planted_missing_write_and_keeps_the_translated_answer() {
         fake::write(out, &fake::read(b, 32));
         host_sys::call::CallResult { x0: args[0], ..Default::default() }
     });
+    assert_eq!(fire(2, &mut c), 1);
+    assert!(fake::log_lines().iter().all(|(_, s)| !s.contains(" MISMATCH ")));
+    fake::write(out, &[0; 32]);
     MERGE_KERNEL.set(missing_tail);
     assert_eq!(fire(2, &mut c), 1);
     MERGE_KERNEL.set(ffi::bounds_sphere_800a8000);
@@ -166,6 +170,7 @@ fn bounding_sphere_check_reads_the_selected_matrix_and_the_replacement_tail() {
         record[12..16].copy_from_slice(&1f32.to_le_bytes());
         record[16..20].copy_from_slice(&2f32.to_le_bytes());
         record[20..].copy_from_slice(&residue);
+        fake::write(base + SIZE as u64 - layout::LAST_PROJECTION, &record[..20]);
         fake::write(out, &record);
         host_sys::call::CallResult { x0: args[0], ..Default::default() }
     });
@@ -199,5 +204,33 @@ fn kernel_declines_keep_all_destination_bytes() {
         assert_eq!(fire(id, &mut c), 0);
         assert_eq!(fake::read(out, 32), original);
         assert!(fake::marks().is_empty());
+    }
+}
+
+#[test]
+fn a_later_whole_sphere_copy_observes_the_previous_box_frame() {
+    let _lock = TEST.lock().unwrap();
+    let base = 1 << 36;
+    for deeper in [0, 16, 32] {
+        setup("1", base);
+        let mut c = arguments(0, base);
+        for i in 19..=30 {
+            c.x[i] = 0xa1b2c3d400000000 | (i as u64 * 0x10101);
+        }
+        let mut saved = Vec::new();
+        for i in [29, 30].into_iter().chain((19..=28).rev()) {
+            saved.extend_from_slice(&c.x[i].to_le_bytes());
+        }
+        assert_eq!(fire(0, &mut c), 1);
+        let mut c = arguments(1, base);
+        c.x[31] -= deeper;
+        let desc = base + 768;
+        let indices = base + 1480;
+        fake::write(desc + layout::SEVERAL as u64, &[1]);
+        fake::write(desc + layout::COUNT as u64, &2u16.to_le_bytes());
+        fake::write(desc + layout::INDICES as u64, &indices.to_le_bytes());
+        assert_eq!(fire(1, &mut c), 1);
+        let at = (layout::BOX_SAVED - deeper - layout::STACK_RESIDUE) as usize;
+        assert_eq!(fake::read(base + 256 + 20, 12), saved[at..at + 12]);
     }
 }

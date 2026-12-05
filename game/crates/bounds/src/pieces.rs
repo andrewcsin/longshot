@@ -6,8 +6,22 @@ fn window() -> Result<*mut u8, Error> {
     host_sys::mem::kernel_window(WINDOW).map(core::ptr::NonNull::as_ptr).ok_or(Error::Range)
 }
 
-pub fn model_box(cx: &mut SiteCx, fz: i32, check: bool) -> Result<Output, Error> {
+pub fn model_box(cx: &mut SiteCx, fz: i32, check: bool, frame: &mut [Output; 3]) -> Result<Output, Error> {
     let guest = cx.guest();
+    // A later bounding-sphere call may expose bytes left anywhere in this frame at a different stack depth.
+    // The gated box has no output for the mesh-dependent scratch. Keep those producers translated.
+    if field(guest.x(0), MODEL_MESH_COUNT, 2)?.u16s(0, 1, 2).next() != Some(0) {
+        return Err(Error::PrivateFrame);
+    }
+    let bottom = guest.sp().checked_sub(BOX_SAVED).ok_or(Error::Range)?;
+    let mut saved = [0u8; BOX_SAVED as usize];
+    for (word, register) in saved.as_chunks_mut::<8>().0.iter_mut().zip([29, 30].into_iter().chain((19..=28).rev())) {
+        *word = guest.x(register).to_le_bytes();
+    }
+    for (i, slot) in frame.iter_mut().enumerate() {
+        *slot = Output::new(bottom + 32 * i as u64, 32)?;
+        slot.expected.copy_from_slice(&saved[32 * i..32 * i + 32]);
+    }
     let mut out = Output::new(guest.x(1), BOX_SIZE)?;
     let call = ffi::BoxCall {
         mem: window()?,
@@ -42,7 +56,7 @@ pub fn model_box(cx: &mut SiteCx, fz: i32, check: bool) -> Result<Output, Error>
     Ok(out)
 }
 
-pub fn bounding_sphere(cx: &mut SiteCx, fz: i32, check: bool) -> Result<Output, Error> {
+pub fn bounding_sphere(cx: &mut SiteCx, fz: i32, check: bool, frame: &mut [Output; 3]) -> Result<Output, Error> {
     let guest = cx.guest();
     let bounds = guest.x(0);
     let record = field(bounds, RECORD, 8)?.ld64(0);
@@ -58,6 +72,36 @@ pub fn bounding_sphere(cx: &mut SiteCx, fz: i32, check: bool) -> Result<Output, 
         merged: 0,
         replaced: 0,
     };
+    if record != 0 {
+        let sp = call.stack;
+        if !(FRAME..=WINDOW).contains(&sp) {
+            return Err(Error::Range);
+        }
+        frame[0] = Output::new(sp - SPHERE_SAVED, 16)?;
+        frame[0].expected[..8].copy_from_slice(&guest.x(29).to_le_bytes());
+        frame[0].expected[8..16].copy_from_slice(&guest.x(30).to_le_bytes());
+        let desc = field(bounds, DESCRIPTOR, 8)?.ld64(0);
+        if field(desc, SEVERAL, 1)?.ld8(0) != 0 {
+            let count = field(desc, COUNT, 2)?.u16s(0, 1, 2).next().unwrap();
+            if count > 1 {
+                let last = count as usize - 1;
+                let indices = field(desc, INDICES, 8)?.ld64(0);
+                let idx = field(indices, last * 2, 2)?.u16s(0, 1, 2).next().unwrap() as usize;
+                let palette = field(call.owner, PALETTE, 8)?.ld64(0);
+                let spheres = field(desc, SPHERES, 8)?.ld64(0);
+                let sphere = field(spheres, last * SPHERE_SIZE, SPHERE_SIZE as u64)?;
+                let matrix = field(palette, idx * MATRIX_SIZE, MATRIX_SIZE as u64)?;
+                frame[1] = Output::new(sp - LAST_PROJECTION, 20)?;
+                // SAFETY: both inputs are complete checked records. Only this local 20-byte result is written.
+                if unsafe {
+                    ffi::bounds_project_frame_sphere(sphere.ptr(), matrix.ptr(), fz, frame[1].expected.as_mut_ptr())
+                } == 0
+                {
+                    return Err(Error::Float);
+                }
+            }
+        }
+    }
     let mut shadow;
     if check && record != 0 {
         shadow = crate::shadow::bounding(&call, record)?;
@@ -97,7 +141,7 @@ pub fn field(base: u64, offset: usize, n: u64) -> Result<mem::Span, Error> {
     mem::span(at, n).ok_or(Error::Range)
 }
 
-pub fn merge(cx: &mut SiteCx, fz: i32, check: bool) -> Result<Output, Error> {
+pub fn merge(cx: &mut SiteCx, fz: i32, check: bool, _frame: &mut [Output; 3]) -> Result<Output, Error> {
     let guest = cx.guest();
     let [dest, a, b] = [guest.x(0), guest.x(1), guest.x(2)];
     let mut out = Output::new(dest, RECORD_SIZE)?;

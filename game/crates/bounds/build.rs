@@ -1,6 +1,7 @@
 //! Compile the specification kernels with the game's floating-point and CPU settings.
 fn main() {
-    println!("cargo:rustc-check-cfg=cfg(bounds_rotation_without_fma)");
+    assert_ne!(std::env::var("CARGO_CFG_TARGET_ENV").as_deref(), Ok("msvc"), "bounds requires llvm-mingw on Windows");
+    // The model box and rotation kernels save and restore MXCSR. Use their gated Clang build.
     let mut build = cc::Build::new();
     let tool = build.get_compiler();
     if !tool.is_like_clang() {
@@ -15,11 +16,8 @@ fn main() {
         let cpu =
             flags.split('\x1f').filter_map(|f| f.strip_prefix("-Ctarget-cpu=")).next_back().unwrap_or("x86-64-v3");
         build.flag(format!("-march={cpu}"));
-        if matches!(cpu, "x86-64" | "x86-64-v2") {
-            println!("cargo:rustc-cfg=bounds_rotation_without_fma");
-        }
     }
-    for file in ["box/bounds_kernels.c", "bsphere/bounds_bsphere.c", "sphere/bounds_sphere.c"] {
+    for file in ["box/bounds_kernels.c", "bsphere/frame.c", "sphere/bounds_sphere.c"] {
         build.file(format!("kernels/{file}"));
     }
     if std::env::var_os("CARGO_FEATURE_ROTATION").is_some() {
@@ -27,5 +25,6 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=kernels");
     println!("cargo:rerun-if-env-changed=CARGO_ENCODED_RUSTFLAGS");
+    build.file("kernels/layout.c");
     build.compile("bounds_kernels");
 }

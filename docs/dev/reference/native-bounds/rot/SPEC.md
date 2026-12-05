@@ -114,10 +114,7 @@ rule (section 2: every operation on the way counts, so both quaternions are alwa
 ### 3.2 The inverse of `qL`
 
 ```
-n = lx * lx
-n = fma(lw, lw, n)
-n = fma(ly, ly, n)
-n = fma(lz, lz, n)
+n = fma(lz, lz, fma(ly, ly, fma(lw, lw, lx * lx)))
 ```
 
 If `n <= TINY`: `(iw, ix, iy, iz) = (lw, -lx, -ly, -lz)` (no division).
@@ -127,13 +124,13 @@ Otherwise: `s = 1.0 / n`, `iw = lw * s`, `ix = -(lx * s)`, `iy = -(ly * s)`, `iz
 
 ### 3.3 The relative rotation `q = qP * inverse`
 
-Four chains, each evaluated in the order written (each `fma` rounds once; `u`, `v`, `g`, `h` are running values):
+Evaluate each expression from the inside out. Each fused operation rounds once.
 
 ```
-u = -(ix * px);   u = fma(pw, iw, u);   u = fma(-py, iy, u);   w = fma(-pz, iz, u)
-v = px * iw;      v = fma(pw, ix, v);   v = fma(py, iz, v);    x = fma(-pz, iy, v)
-g = -(iz * px);   g = fma(pw, iy, g);   g = fma(py, iw, g);    y = fma(pz, ix, g)
-h = px * iy;      h = fma(pw, iz, h);   h = fma(-py, ix, h);   z = fma(pz, iw, h)
+w = fma(-pz, iz, fma(-py, iy, fma(pw, iw, -(ix * px))))
+x = fma(-pz, iy, fma(py, iz, fma(pw, ix, px * iw)))
+y = fma(pz, ix, fma(py, iw, fma(pw, iy, -(iz * px))))
+z = fma(pz, iw, fma(-py, ix, fma(pw, iz, px * iy)))
 ```
 
 `q = (w, x, y, z)`.
@@ -141,11 +138,7 @@ h = px * iy;      h = fma(pw, iz, h);   h = fma(-py, ix, h);   z = fma(pz, iw, h
 ### 3.4 Normalising `q`
 
 ```
-n = x * x
-n = fma(w, w, n)
-n = fma(y, y, n)
-n = fma(z, z, n)
-len = sqrt(n)
+len = sqrt(fma(z, z, fma(y, y, fma(w, w, x * x))))
 ```
 
 If `len <= eps`: `q` stays as it is (`q_scaled = 0`).
@@ -159,10 +152,7 @@ From here on `w, x, y, z` mean these values (scaled or not).
 `negative = 1` if `w < 0`, else `0` (`-0` is not below zero).
 
 ```
-a = y * y
-a = fma(x, x, a)
-a = fma(z, z, a)
-axis_len = sqrt(a)
+axis_len = sqrt(fma(z, z, fma(x, x, y * y)))
 ```
 
 If `axis_len <= eps`: `axis = (+0, +0, +0)`, `axis_scaled = 0`.

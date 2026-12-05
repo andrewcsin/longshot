@@ -1,34 +1,12 @@
 //! Relative rotation of two transform-history samples.
 use super::{Error, ROTATION_COUNTER as COUNTER, checking, layout::rotation::*, pieces::field, stats};
+use crate::ffi::{RotationArgs as Args, RotationResult as ResultBits};
 use core::cell::Cell;
 use game_sites::{SiteCx, SiteFn};
 use native_hook::{Mode, Regs, mem, regs};
 
 const ACOS: u32 = 1;
 const ZERO: u32 = 2;
-const PREVIOUS: [usize; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 16];
-const LATEST: [usize; 9] = [19, 20, 21, 22, 23, 15, 13, 14, 12];
-
-#[repr(C)]
-struct Args {
-    previous: [u32; 9],
-    latest: [u32; 9],
-    epsilon: u64,
-    fz: i32,
-}
-#[derive(Default)]
-#[repr(C)]
-struct ResultBits {
-    w: u64,
-    xyz: [u64; 3],
-    axis: [u64; 3],
-    axis_len: u64,
-    axis_inv: u64,
-    q_scaled: u32,
-    axis_scaled: u32,
-    negative: u32,
-    ends: u32,
-}
 unsafe extern "C" {
     fn bounds_rot_80021ca0(args: &Args, result: &mut ResultBits) -> i32;
 }
@@ -36,14 +14,16 @@ unsafe extern "C" {
 type Kernel = unsafe extern "C" fn(&Args, &mut ResultBits) -> i32;
 #[cfg(test)]
 thread_local! {
+    static CORRUPT_UPPER: Cell<bool> = const { Cell::new(false) };
     static KERNEL: Cell<Kernel> = const { Cell::new(bounds_rot_80021ca0) };
 }
 
 struct Answer {
     exit: u32,
-    scalar: u64,
-    axis: [u64; 3],
-    frame_word: u32,
+    lanes: [u64; 18],
+    converted: [u64; 4],
+    scale_source: u64,
+    nzcv: u32,
     stores: [(u64, u32); 3],
 }
 impl Answer {
@@ -66,12 +46,18 @@ impl Answer {
             if end > base && mem::overlaps(at, 4, base, end - base) || mem::overlaps(at, 4, ROT_EPSILON, 8) {
                 return Err(Error::Image);
             }
+            if mem::overlaps(at, 4, object + ROT_PREVIOUS as u64, (ROT_OBJECT_WORD + 4 - ROT_PREVIOUS) as u64) {
+                return Err(Error::Alias);
+            }
             *store = (at, lanes[source][0] as u32);
         }
-        let word = |i: usize| lanes[i][0] as u32;
+        let matrix = |offset| {
+            let span = field(object, offset, ROT_MATRIX_BYTES)?;
+            Ok::<_, Error>(core::array::from_fn(|i| span.ld32((i / 3 * 4 + i % 3) * 4)))
+        };
         let args = Args {
-            previous: PREVIOUS.map(word),
-            latest: LATEST.map(word),
+            previous: matrix(ROT_PREVIOUS)?,
+            latest: matrix(ROT_LATEST)?,
             epsilon: field(ROT_EPSILON, 0, 8)?.ld64(0),
             fz: ((fpcr >> 24) & 1) as i32,
         };
@@ -84,12 +70,76 @@ impl Answer {
         if unsafe { kernel(&args, &mut result) } == 0 {
             return Err(Error::Float);
         }
-        let scalar = match result.ends {
-            ACOS => result.w ^ (u64::from(result.negative != 0) << 63),
-            ZERO => 0,
-            _ => return Err(Error::Other),
+        if !matches!(result.ends, ACOS | ZERO) {
+            return Err(Error::Other);
+        }
+        let neg = result.negative != 0;
+        let scaled = result.axis_scaled != 0;
+        let one = 1.0f64.to_bits();
+        let inf = f64::INFINITY.to_bits();
+        let widen = |bits| f64::from(f32::from_bits(bits)).to_bits();
+        let [x, y, z] = [result.x, result.y, result.z];
+        let axis_scale = if scaled { result.axis_inv } else { result.axis_len };
+        let cosine = if neg && result.ends == ACOS { result.w ^ (1 << 63) } else { result.w };
+        let saved = stores[1].1;
+        let mut working = [0; 18];
+        working[..8].copy_from_slice(&[
+            cosine,
+            if neg { (-1.0f64).to_bits() } else { z },
+            if neg && scaled { y ^ (1 << 63) } else { y },
+            if neg { one } else { x },
+            if neg && result.ends == ACOS { axis_scale } else { 0 },
+            match (neg, scaled) {
+                (_, false) => args.epsilon,
+                (true, true) => inf,
+                (false, true) => result.axis_inv,
+            },
+            if neg { one } else { result.axis_len },
+            if neg { widen(args.latest[1]) } else { one },
+        ]);
+        working[8..11].copy_from_slice(&result.axis);
+        working[11..].copy_from_slice(&[
+            saved.into(),
+            0.25f64.to_bits(),
+            widen(args.latest[6]),
+            widen(args.latest[7]),
+            frame_word.into(),
+            widen(args.latest[3]),
+            widen(args.latest[2]),
+        ]);
+        let w = f64::from_bits(result.w);
+        let bound = if neg { -1.0 } else { 1.0 };
+        let nzcv = if w == bound {
+            6
+        } else if w < bound {
+            8
+        } else {
+            2
         };
-        Ok(Self { exit: result.ends, scalar, axis: result.axis, frame_word, stores })
+        Ok(Self {
+            exit: result.ends,
+            lanes: working,
+            stores,
+            nzcv,
+            converted: [3, 2, 6, 5].map(|i| widen(args.previous[i])),
+            scale_source: if result.q_scaled != 0 || scaled { inf } else { ROT_EPSILON_PAGE },
+        })
+    }
+    fn registers(&self, x: &mut [u64; 32], v: &mut [[u64; 2]; 32]) {
+        for (dest, bits) in v[..18].iter_mut().zip(self.lanes) {
+            *dest = [bits, 0];
+        }
+        for (dest, bits) in v[24..28].iter_mut().zip(self.converted) {
+            *dest = [bits, 0];
+        }
+        #[cfg(test)]
+        if CORRUPT_UPPER.get() {
+            v[8][1] ^= 1;
+        }
+        for (i, word) in THRESHOLDS {
+            x[i] = word.into();
+        }
+        x[10] = self.scale_source;
     }
     fn store(&self, cx: &mut SiteCx) {
         let c = regs::ctx(cx);
@@ -99,29 +149,21 @@ impl Answer {
             unsafe { ptr.cast::<u32>().write_unaligned(word) };
             mem::mark(at, 4);
         }
-        // SAFETY: only the executing thread accesses these fields. Update just the lanes the continuation reads.
+        // SAFETY: only these register fields of the current guest thread are borrowed.
         unsafe {
-            for (i, &value) in self.axis.iter().enumerate() {
-                (*c).vreg[8 + i][0] = value;
-            }
-            low_word(&mut (*c).vreg[15][0], self.frame_word);
-            (*c).vreg[if self.exit == ACOS { 0 } else { 4 }][0] = self.scalar;
-            if self.exit == ZERO {
-                for (i, word) in THRESHOLDS {
-                    low_word(&mut (*c).x[i], word);
-                }
-            }
+            self.registers(&mut (*c).x, &mut (*c).vreg);
+            (*c).n = (self.nzcv >> 3 & 1) as u8;
+            (*c).z = (self.nzcv >> 2 & 1) as u8;
+            (*c).c = (self.nzcv >> 1 & 1) as u8;
+            (*c).v = (self.nzcv & 1) as u8;
         }
     }
-}
-fn low_word(lane: &mut u64, word: u32) {
-    *lane = (*lane & !u64::from(u32::MAX)) | u64::from(word);
 }
 
 struct Expected {
     owner: usize,
     answer: Answer,
-    entry: Regs,
+    regs: Regs,
 }
 thread_local! {
     static EXPECTED: Cell<Option<Expected>> = const { Cell::new(None) };
@@ -141,7 +183,10 @@ fn start(cx: &mut SiteCx) -> i32 {
     let owner = regs::ctx(cx) as usize;
     if check {
         stats::expect_exit(COUNTER.0);
-        EXPECTED.set(Some(Expected { owner, answer, entry: Regs::of(cx) }));
+        let mut regs = Regs::of(cx);
+        answer.registers(&mut regs.x, &mut regs.v);
+        regs.nzcv = answer.nzcv;
+        EXPECTED.set(Some(Expected { owner, answer, regs }));
         stats::call(COUNTER.0, None);
         return 0;
     }
@@ -171,7 +216,7 @@ fn compare(cx: &mut SiteCx, exit: u32) -> i32 {
         EXPECTED.set(Some(expected));
         return 0;
     }
-    let Expected { answer, entry, .. } = expected;
+    let Expected { answer, regs, .. } = expected;
     let got = Regs::of(cx);
     let mut differs = false;
     let mut check = |field: &str, i: usize, want: u64, actual: u64| {
@@ -181,29 +226,16 @@ fn compare(cx: &mut SiteCx, exit: u32) -> i32 {
         }
     };
     check("exit", 0, answer.exit.into(), exit.into());
-    for (i, axis) in answer.axis.into_iter().enumerate() {
-        check("axis", i, axis, got.v[8 + i][0]);
-    }
-    if answer.exit == exit {
-        check("scalar", 0, answer.scalar, got.v[if exit == ACOS { 0 } else { 4 }][0]);
-        if exit == ZERO {
-            for (i, word) in THRESHOLDS {
-                check("threshold", i, word.into(), got.w(i).into());
-            }
-        }
-    }
-    for (i, word) in [(11, entry.v[11][0] as u32), (15, answer.frame_word), (18, entry.v[18][0] as u32)] {
-        check("word", i, word.into(), (got.v[i][0] as u32).into());
-    }
-    for i in (19..=24).chain(26..=29).chain([31]) {
-        check("preserved", i, entry.x[i], got.x[i]);
-    }
-    check("FPSR", 0, entry.fpsr, got.fpsr);
+    check("NZCV", 0, regs.nzcv.into(), got.nzcv.into());
     for (slot, (at, word)) in answer.stores.into_iter().enumerate() {
         let actual = mem::span(at, 4).expect("resolved rotation spill").ld32(0).to_le_bytes();
         for (byte, (want, have)) in word.to_le_bytes().into_iter().zip(actual).enumerate() {
             check("frame byte", slot * 4 + byte, want.into(), have.into());
         }
+    }
+    for difference in native_hook::check::kept_differences(&regs, &got, u32::MAX, u32::MAX) {
+        differs = true;
+        host_sys::log::info(&format!("bounds.rotation MISMATCH {difference}"));
     }
     stats::compare(COUNTER.0, differs);
     0

@@ -19,12 +19,20 @@ pub const STACK_RESIDUE: u64 = 28;
 pub const RECORD_SIZE: usize = 32;
 pub const MATRIX_SIZE: usize = 64;
 pub const SPHERE_SIZE: usize = 16;
+pub const MODEL_MESH_COUNT: usize = 36;
+pub const BOX_SAVED: u64 = 96;
+pub const SPHERE_SAVED: u64 = 16;
+pub const LAST_PROJECTION: u64 = 48;
 pub const BOX_SIZE: usize = 24;
 
 #[cfg(feature = "rotation")]
 pub mod rotation {
     pub const THRESHOLDS: [(usize, u32); 2] = [(8, 0.005f32.to_bits()), (9, 0.03f32.to_bits())];
     pub const ROT_EPSILON: u64 = 0x83ca_3340;
+    pub const ROT_EPSILON_PAGE: u64 = ROT_EPSILON & !0xfff;
+    pub const ROT_PREVIOUS: usize = 0x80;
+    pub const ROT_LATEST: usize = 0xb0;
+    pub const ROT_MATRIX_BYTES: u64 = 44;
     pub const ROT_OBJECT_WORD: usize = 0xdc;
     pub const ROT_FRAME_WORD: usize = 0x10c;
     /// Frame offsets and source lanes of the three words saved by the rotation step.

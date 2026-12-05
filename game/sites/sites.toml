@@ -4028,21 +4028,6 @@ args = ["x24:ptr:object", "w9:u32:errorFlag"]
 signature_offset = 0x14fc
 signature = "bd409303"
 guards = [
-    { offset = 0x14bc, signature = "2d500700" },
-    { offset = 0x14dc, signature = "bd408b02" },
-    { offset = 0x150c, signature = "bd409704" },
-    { offset = 0x151c, signature = "bd409b05" },
-    { offset = 0x153c, signature = "bd40a306" },
-    { offset = 0x154c, signature = "bd40a707" },
-    { offset = 0x155c, signature = "bd40ab10" },
-    { offset = 0x157c, signature = "2d565313" },
-    { offset = 0x1590, signature = "bd40bb15" },
-    { offset = 0x15b0, signature = "bd40c316" },
-    { offset = 0x15c0, signature = "bd40c717" },
-    { offset = 0x15d0, signature = "bd40cb0f" },
-    { offset = 0x15f0, signature = "bd40d30d" },
-    { offset = 0x1600, signature = "bd40d70e" },
-    { offset = 0x1610, signature = "bd40db0c" },
     { offset = 0x1620, signature = "37000009/fff8001f bd40df11" },
     { offset = 0x1638, signature = "bd0107e8 2d1d2beb" },
     { offset = 0x177c, signature = "bd410fef" },

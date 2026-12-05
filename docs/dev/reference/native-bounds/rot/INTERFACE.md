@@ -45,12 +45,7 @@ speed (the check's count of answered calls must reach the number in `HARNESS.md`
 every fused multiply-add exactly another way (for instance in software, exact in every case the kernel answers). The
 check runs those builds too: their answers must be exact as well; their count is not held to the number in HARNESS.md.
 
-**The hook does the rest** (Longshot's `host/oot_bounds.c`, and the check's own shim): it declines before calling the
-kernel when the float mode is not round to nearest with no special mode but flush-to-zero or the inexact flag IXC is
-not yet set, when the object's error flag is set or another of its values is a NaN (the game's error report), and when
-a memory range it needs is not mapped. When the kernel answers, the hook puts each handed-back value where the game's
-code after the step reads it, sets the other values the step leaves (the converted entries, constants, the words the
-step stores) itself, and goes on at the right place for `ends`.
+**The hook in `game/crates/bounds`** reads both matrices and the threshold from guest memory. It checks the guest float mode, object error state, input ranges and stack destinations before calling the kernel. On an answer it restores the full register values left by the stretch, including the scalar results’ cleared upper lanes, saves the three frame words, and resumes at the exit selected by `ends`. The target lift preserves incoming FPSR regardless of its cumulative flags.
 
 **Float environment on the host:** the kernel runs with the host's default float environment (MXCSR on x86: round to
 nearest, exceptions masked, no flush-to-zero, no denormals-are-zero) and must leave it as it found it. The host's
@@ -58,8 +53,8 @@ status bits are not looked at: decide declines from the values (SPEC.md 2 and 6)
 
 ## What is checked of a call
 
-The step is a stretch inside a larger routine; the routine's code after it reads the values SPEC.md 5 lists. `check.py`
-compares, where the hook answered, every byte of the case's memory, the float status, and the whole state at the
-step's end against the game's own code run in an emulator; a mismatch is reported by the field's name. Where the hook
-or the kernel declined, the state must be the case's own (the game's code then runs). The kernel's own answer is also
-checked for its form: the four facts in range, nothing written past `*r`.
+The kernel reports the values listed in SPEC.md 5. In check mode the hook compares every register bit, the condition
+flags, float status, frame stores and exit selection before the continuation runs. The offline check compares each
+answered case with the game's routine in an emulator, including memory and the whole state at the step's end.
+A decline must preserve the input state. The kit also checks the four result facts for their allowed ranges and
+checks the bounds of writes to `*r`.

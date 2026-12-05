@@ -309,6 +309,79 @@ mod tests {
     }
 
     #[test]
+    fn a_conversation_during_a_hide_keeps_the_log_s_backdrop_and_its_guide_hidden() {
+        // (make_map_screen's 2D layer; the conversation log's screen, UIMessageLogScreen01, at OTHER: its flags word at
+        // +0x1b0, 0x9 closed and 0x29 open, and its state at +0x384, 0 closed, 2 open, 3 closing)
+        const DRAWN: [f32; 4] = [0.5, 0.9, 0.5, -0.9];
+        const LAYER: u64 = 0x9200_1000;
+        const HEARTS: u64 = 0x9600_0000;
+        const LOCK_ON: u64 = 0x9700_0000;
+        let shown = || fake::read(LAYER + lp::LAYER_FLAGS.offset(), 1)[0] & 1 != 0;
+        // (whether a screen's update draws it: its first scale not collapsed during the update)
+        let drawn = |screen: u64| {
+            let u = hud_update_begin(screen);
+            let drawn = fake::read(screen + layout::HUD_PROJECTION, 4) != 0f32.to_bits().to_le_bytes();
+            hud_update_end(u);
+            drawn
+        };
+        // (one frame: the log's screen updates, as it does through the whole conversation, then the acquire phase:
+        // whether the log's screen was drawn, and whether the layer is shown after)
+        let frame = |main: &MainThread, flags: u32, state: u32| {
+            fake::write_u32(OTHER + 0x1b0, flags);
+            fake::write_u32(OTHER + 0x384, state);
+            let (during, _) = update_other();
+            game_core::pause::hud_frame(main);
+            fake::advance(16_000_000);
+            (during == DRAWN, shown())
+        };
+        let _switch = MOD_SWITCH.lock().unwrap_or_else(PoisonError::into_inner);
+        let main = MainThread::for_tests();
+        for (i, running) in [false, true].into_iter().enumerate() {
+            RUNNING.store(running, Ordering::Release);
+            make_map_screen(true);
+            make_other_screen(0x84c0_9a10);
+            // (the hearts' screen, UIPlayerStatusScreen, and the lock-on's, UIAttentionLockOnScreen, with the game's
+            // projections)
+            for (at, vtable) in [(HEARTS, 0x84c0_b710), (LOCK_ON, 0x84c0_3f50)] {
+                fake::map(at, 0x1000);
+                fake::write_u64(at, vtable);
+                for (i, v) in layout::HUD_PROJECTION_SCALES.into_iter().zip(DRAWN) {
+                    fake::write_u32(at + layout::HUD_PROJECTION + 4 * i, v.to_bits());
+                }
+            }
+            // (the host's clock goes on between the runs, as it does in the game)
+            fake::set_now(10_000_000_000 * (i as i64 + 1));
+            assert!(game_core::pause::hud_hide(&main, true));
+            let before = shown();
+            let lock_on_before = drawn(LOCK_ON);
+            let talking = [frame(&main, 0x9, 0), frame(&main, 0x9, 0)];
+            let hearts = !drawn(HEARTS);
+            let lock_on = !drawn(LOCK_ON);
+            let open = [frame(&main, 0x29, 2), frame(&main, 0x29, 2)];
+            let closing = frame(&main, 0x29, 3);
+            let closed = frame(&main, 0x9, 0);
+            // (the conversation over: no update of the log's screen for 300 ms)
+            fake::advance(300_000_000);
+            game_core::pause::hud_frame(&main);
+            let after = shown();
+            let lock_on_after = drawn(LOCK_ON);
+            assert!(game_core::pause::hud_hide(&main, false));
+            let given_back = shown();
+            RUNNING.store(false, Ordering::Release);
+            let m = format!("(the mod on: {running})");
+            assert!(!before, "hidden before the conversation {m}");
+            assert_eq!(talking, [(false, true); 2], "the layer let go, the log's button guide undrawn {m}");
+            assert!(hearts && lock_on, "the HUD undrawn screen by screen meanwhile {m}");
+            assert!(lock_on_before && lock_on_after, "the lock-on left to the layer outside a conversation {m}");
+            assert_eq!(open, [(true, true); 2], "the open log drawn, its backdrop on the layer {m}");
+            assert_eq!(closing, (false, true), "undrawn as it closes: no flash of the guide {m}");
+            assert_eq!(closed, (false, true), "closed again: the guide undrawn {m}");
+            assert!(!after, "the layer hidden again once the conversation is over {m}");
+            assert!(given_back, "shown after the release {m}");
+        }
+    }
+
+    #[test]
     fn while_the_mod_is_off_an_update_changes_nothing() {
         let _switch = MOD_SWITCH.lock().unwrap_or_else(PoisonError::into_inner);
         let u = hud_update_begin(0x9000_0000);

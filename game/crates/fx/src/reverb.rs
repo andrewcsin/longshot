@@ -467,7 +467,10 @@ fn check(c: *mut Ctx, entry: &Regs) -> i32 {
         }
     }
     // (the kernel's bytes kept aside, the entry bytes put back for the lifted routine)
-    let Some(host_bytes) = copy(&regions) else { return lifted(Reason::Memory) };
+    let Some(host_bytes) = copy(&regions) else {
+        put_back(&regions, &before);
+        return lifted(Reason::Memory);
+    };
     put_back(&regions, &before);
     stats::count(k, S::Native, 1);
     stats::count(k, S::Noop, i64::from(noop));

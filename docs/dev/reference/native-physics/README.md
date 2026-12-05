@@ -1,10 +1,12 @@
-# Native physics: eight routines of the narrow phase, the solver and the broadphase boxes
+# Native physics: routines of the narrow phase, the solver and the broadphase boxes
 
 Eight routines of the game's physics run on host kernels behind `HOS_NATIVE_PHYSICS`: the box of a convex vertex set,
 an oriented box's world box, a body's box update at the solver's last substep, the contact set-up of the solver, the
 box of the EPA's points, a small convex shape's support point, the relative placement of two transforms, and the
 narrow phase's triangle set-up. Each is a whole function, each kernel was written from a behavioural spec, and each
-hook hands back only what a caller can see. This page says how the kernels were made, how they are hooked, what was
+hook hands back only what a caller can see. Seven are installed; the support point's hook is written and tested but
+not installed (`lib.rs`'s `UNWIRED`) until a support kernel passes its kit's check as extended for ties of subnormal
+products under flush to zero. This page says how the kernels were made, how they are hooked, what was
 proven, and how to test a change. The kernels are `game/crates/physics/kernels/`, C compiled into the game's Rust by the
 crate's `build.rs`; the hooks are the Rust of `game/crates/physics/src/` (`lib.rs`'s top comment is the short version).
 
@@ -47,13 +49,16 @@ What the routines leave below the stack pointer, and whether anything reads it:
 
 - the vertex box, the EPA box, the support point, the relative placement and the triangle set-up are leaves with no
   frame: they leave nothing there;
-- the body box update (a 304-byte frame, its callees' below) and the contact set-up (0x1e0 bytes): the kits say the
-  frames are dead at the return and no input of a real call lies in them; the hooks decline a call whose input or
-  output meets them (the body box's hook through its resolvers over 416 bytes below the stack pointer, its frame and
-  the deepest callee it absorbs; the contact kernel itself, given the stack pointer);
-- the world box (112 bytes: its composed transform and saved registers): its kernel declines an input or an output
-  there; its kit does not say whether a later routine reads what the frame leaves, and no caller audit followed the
-  stack below the return. The hook leaves those bytes as they were.
+- the world box (112 bytes: its composed transform and saved registers), the body box update (a 304-byte frame, its
+  callees' below) and the contact set-up (0x1e0 bytes): a probe that ran each routine from its kit's cases and then
+  the code after its return (its callers and theirs), recording every load of a byte the frame left before something
+  wrote it again, found no reader that the game's code makes (each lead it raised was checked by hand and came from
+  the probe's own stand-in state); the hooks leave those bytes as they were;
+- the hooks with a frame check it before anything: the stack pointer 16-byte aligned, the frame wholly in the window
+  and outside the game's image (else the routine runs lifted, faulting where the Arm would), and decline a call whose
+  input or output meets it (the body box's hook through its resolvers over 416 bytes below the stack pointer, its frame
+  and the deepest callee it absorbs; the world box's and the contact set-up's kernels themselves, given the stack
+  pointer).
 
 The hooks check, before anything is written, what each kernel's interface leaves to its caller: every range read or
 written in the guest window (64-bit addresses, by the host's range check), nothing written in the game's loaded image
@@ -120,38 +125,40 @@ None was given game code, its disassembly or a dump; the expected bytes of a fai
 run could see, and only through that output. `BRIEF.md` in each folder holds the prompt of every pass that wrote the
 kernel, first pass first.
 
-Four kernels here (the body box's, the support point's, the relative placement's, the triangle set-up's) are, for
-now, amendment passes: where a kit was amended after its kernel was written, a separate run given the amended kit was
-also handed the kernel the pass before had written (no other kernel), to make it follow the amendment. That is not
-the method (a kernel's writer is given the kit alone), so fresh single-pass runs from the amended kits are under way
-and replace them as each passes its gate, as the vertex box's did.
+Two kernels here (the support point's, the relative placement's) are, for now, amendment passes: where a kit was
+amended after its kernel was written, a separate run given the amended kit was also handed the kernel the pass before
+had written (no other kernel), to make it follow the amendment. That is not the method (a kernel's writer is given the
+kit alone), so fresh single-pass runs from the amended kits are under way and replace them as each passes its gate, as
+the vertex box's, the body box's and the triangle set-up's did.
 
 | Kernel | Runs (first pass, then amendments) | Sessions |
 |---|---|---|
 | `physics_vbox.c` | Codex gpt-6.2-sol: `vbox-fresh-sol-189c3e94`, a single fresh pass from the amended kit | `01a24828-3d4a-7682-b8ca-a13a0b236777` |
 | `physics_worldbox.c` | Codex gpt-6.2-sol: `worldbox-sol-2204fdd8` (it already declined the class the later amendment requires: it passes the amended check) | `01a2471d-da20-7623-841f-a7b002fa209a` |
-| `physics_bodybox.c` | Codex gpt-6.2-sol: `bodybox-sol-8e4c07c8`; Grok grok-4.7: `bodybox-amend-grok-99c0a0c5` (QC) | `01a24700-02ec-7373-a0a7-3e9e00acc723`, `01a24750-67d7-7493-8a14-d93502d92103` |
+| `physics_bodybox.c` | Codex gpt-6.2-astra: `bodybox-fresh-astra-b3fa7387`, a single fresh pass from the amended kit | `01a24828-3d05-7fa2-9b31-0a369843cd3b` |
 | `physics_contact.c` | Codex gpt-6.2-astra: `contact-astra-b4e194c8` | `01a246f2-d6c3-70d2-abfa-d93db23e415c` |
 | `physics_epabox.c` | Codex gpt-6.2-sol: `epabox-sol-45dbf2ff` (a fresh run after the first, `epabox-sol-57804b68`, met an error in the kit, since fixed) | `01a24755-c0f5-7562-b26a-112fe034e681` |
 | `physics_support.c` | Grok grok-4.7: `support-grok-06a5f1a7`, `support-amend-grok-a1d04731` | `01a24712-ff40-7020-872a-f450a4e232a2`, `01a247b7-696a-7641-90a2-33b283dc4ffb` |
 | `physics_relxf.c` | Grok grok-4.7: `relxf-grok-ba57f375`, `relxf-amend-grok-7d2de32b` | `01a24718-3f4a-7a41-a868-5e90087d335a`, `01a247b7-6dcc-7ef1-953c-f08d9f8ae3f4` |
-| `physics_triangle.c` | Codex gpt-6.2-sol: `triangle-sol-3f7c1e96`, `triangle-amend-sol-69589c0f` | `01a24758-6a0c-7681-89a6-382847aac903`, `01a247b9-1b57-7de3-a926-783b62437b48` |
+| `physics_triangle.c` | Codex gpt-6.2-sol: `triangle-fresh-sol-76d908a2`, a single fresh pass from the amended kit | `01a2483e-2ad8-7bb1-806b-c53e74b930a2` |
 
 Kit writer and kernel writer were never the same session. The kernels went into this crate as the runs left them (the
 headers are the kits' current ones, whose comments name each decline's class; line ends made LF).
 
 Each folder holds the kit as it stands (`SPEC.md`, `INTERFACE.md`) and, where it differs, the wording the kernel's
 last writer was given (`SPEC-as-given.md`, `INTERFACE-as-given.md`): for the world box, the wording before the
-flush-to-zero amendment (its kernel already declined the class: it passes the amended check); for the body box and the contact set-up, wording edits after spec reviews
-(text only: the kernels pass the same checks against the game's routines under either wording).
+flush-to-zero amendment (its kernel already declined the class: it passes the amended check); for the contact set-up,
+wording edits after a spec review (text only: the kernel passes the same check against the game's routine under
+either wording).
 
 ## What was proven
 
 1. **The kernels against the game's routines** (2026-12-05): each kernel's exact gate, four seeds of 20,000 cases,
    FPCR 0 and FZ, data at 64 GB and just below 2^39, the x86-64-v3 and plain x86-64 builds: 0 mismatches (the world box
-   and the body box on their checks as they stood, then no answer to the flush-to-zero class on the amended ones), and
-   each kit's planted faults caught by its check.
-2. **The hooks against the game's routines**: the crate's own callbacks (on the stand-in host, through
+   on its check as it stood, then no answer to the flush-to-zero class on the amended one), and each kit's planted
+   faults caught by its check. The support point's kernel fails its kit's extended check (ties of subnormal products
+   under flush to zero): its hook is not installed.
+2. **The installed hooks against the game's routines**: the crate's own callbacks (on the stand-in host, through
    `game_sites::Handler`), started from every state the kits' checks start the game's routine from (their case
    generators and probes, both float modes, both placements), against Unicorn running the game's routine from the
    user's dump; seeds 11 and 31, 20,000 cases a setting: 0 mismatches. Answered: every compared byte of memory (the
@@ -167,9 +174,11 @@ The checks are not in this repository: they need a dump of the game.
 
 1. `cargo test -p physics`: the hooks on the stand-in host (what each stores and hands back against its kernel on the
    same bytes, the declines and their reasons, an output in the game's image, the float-mode gate, `HOS_AB`,
-   flush-to-zero, the body box's QC and its frame, the support point's policy changed during a run, check mode's compare
-   on every piece and the planted faults it must catch: a wrong byte, a dropped write, a lifted routine that differs, a
-   wrong x0, a missing QC; another game build, the counts' lines, the interfaces' layout). Where a site is placed is
+   flush-to-zero, the body box's QC and its frame, the frames' alignment and reach, the support point's patched policy,
+   the marks of what each call wrote, check mode's compare on every piece and the planted faults it must catch: a wrong
+   byte, a dropped write, a lifted routine that differs or that finds its memory touched, a wrong x0, a missing QC; a
+   call it could not copy left uncompared, one detailed line for two mismatches, a nested call's counts; another game
+   build, the counts' lines, the interfaces' layout). Where a site is placed is
    checked by `cargo test -p sites` and `longshot-builder dev sites`.
 2. A build, then the game with `HOS_NATIVE_PHYSICS=check` where bodies collide (the child Market: its crowd, the
    player against walls and the ground): every `MISMATCHES` count in the `physics` lines must be 0; the
@@ -182,5 +191,10 @@ The checks are not in this repository: they need a dump of the game.
 
 - A code mod that changes these routines away from the words the sites check is not seen at run time: the kernels
   would still answer for them (the crate's README says what an ExeFS patch meets). The support point's grouping
-  policy is checked against its bytes at the run's first call, not against the game as shipped.
+  policy is the exception: its hook runs the routine lifted when the host reports an ExeFS patch over those bytes, or
+  cannot tell.
+- Check mode runs each kernel on private copies of the memory it is given (`src/shadow.rs`), so the lifted routine
+  always runs on memory as the call found it; a call whose regions cannot all be copied is not counted as compared.
+- The support point is not installed (above); the relative placement's and the support point's kernels are to be
+  replaced by single-pass runs.
 - Not yet run in the game, measured, or built whole on Linux.

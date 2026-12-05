@@ -23,20 +23,25 @@ pub struct EntryHook {
     pub symbol: String,
     /// The smallest size (X2) it is asked for; 0 for any.
     pub least: u64,
+    /// Also pass the resolved guest entry, for a hook that runs the lift in check mode.
+    pub pass_entry: bool,
 }
 
-/// The hooks one C file's text defines: lines that start `ENTRY_HOOK_SYM(sym)` or `ENTRY_HOOK_SYM_FROM(sym, min)`.
+/// SDK entry hooks defined at the start of a C source line. The plain form passes the context;
+/// the FROM form has a size floor and the AT form also passes the resolved guest entry.
 pub fn parse(text: &str) -> Vec<EntryHook> {
     let mut out = Vec::new();
     for line in text.lines() {
-        let (rest, from) = if let Some(r) = line.strip_prefix("ENTRY_HOOK_SYM_FROM(") {
-            (r, true)
+        let (rest, from, pass_entry) = if let Some(r) = line.strip_prefix("ENTRY_HOOK_SYM_FROM(") {
+            (r, true, false)
+        } else if let Some(r) = line.strip_prefix("ENTRY_HOOK_SYM_AT(") {
+            (r, false, true)
         } else if let Some(r) = line.strip_prefix("ENTRY_HOOK_SYM(") {
-            (r, false)
+            (r, false, false)
         } else {
             continue;
         };
-        let Some(inside) = rest.split(')').next() else { continue };
+        let Some((inside, _)) = rest.split_once(')') else { continue };
         let mut parts = inside.split(',').map(str::trim);
         let symbol = parts.next().unwrap_or_default();
         if symbol.is_empty() || !symbol.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
@@ -50,7 +55,10 @@ pub fn parse(text: &str) -> Vec<EntryHook> {
         } else {
             0
         };
-        out.push(EntryHook { symbol: symbol.to_string(), least });
+        if parts.next().is_some() {
+            continue;
+        }
+        out.push(EntryHook { symbol: symbol.to_string(), least, pass_entry });
     }
     out
 }
@@ -105,9 +113,12 @@ pub fn place(hooks: &[EntryHook], image: &Image, plan: &Plan) -> (Vec<(u64, Entr
 }
 
 /// The hook's code at its function's entry: `if ([x2 >= least &&] entry_sym_<sym>(c)) return;`.
-pub fn code(h: &EntryHook) -> Vec<Stmt> {
-    let asked =
-        Cond::test(Pred::Ne, Expr::call(&format!("entry_sym_{}", h.symbol), vec![Arg::Ctx], Type::I32), Expr::k32(0));
+pub fn code(h: &EntryHook, entry: u64) -> Vec<Stmt> {
+    let mut args = vec![Arg::Ctx];
+    if h.pass_entry {
+        args.push(Arg::Value(Expr::k64(entry)));
+    }
+    let asked = Cond::test(Pred::Ne, Expr::call(&format!("entry_sym_{}", h.symbol), args, Type::I32), Expr::k32(0));
     let cond = if h.least > 0 { Cond::test(Pred::Uge, Expr::x(2), Expr::k64(h.least)).and(asked) } else { asked };
     vec![Stmt::If(cond, vec![Stmt::Return], vec![])]
 }

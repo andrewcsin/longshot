@@ -142,7 +142,7 @@ pub fn plan_edits(inputs: &Inputs<'_>) -> Result<Planned, EditError> {
     for (entry, h) in found {
         let e = edits.entry(entry).or_default();
         e.why.push(format!("entry hook: {}", h.symbol));
-        e.entry.extend(entry_hooks::code(&h));
+        e.entry.extend(entry_hooks::code(&h, entry));
     }
 
     let is_call = |pc: u64| {

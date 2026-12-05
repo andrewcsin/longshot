@@ -1,6 +1,6 @@
 //! What the lift reads from the host's sources (`host/*.c` and the game's `game/*.c` beside it, the files every game build compiles):
 //! the HLE functions it defines (`void imp_<symbol>(Ctx` and `HLE(<symbol>)` at the start of a line) and the entry hooks
-//! (`ENTRY_HOOK_SYM(<symbol>)`, `ENTRY_HOOK_SYM_FROM(<symbol>, <least size>)`).
+//! (the symbol forms read by [`edits::entry_hooks::parse`]).
 
 use build_core::{IoContext, Result};
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,7 +12,7 @@ pub struct Host {
     /// The C names of the HLE functions it defines (`imp_<symbol>`).
     pub implemented: BTreeSet<String>,
     /// The symbols it hooks at their entry, with the smallest size (X2) the hook is called for (0: any).
-    pub entry_hooks: BTreeMap<String, u64>,
+    pub entry_hooks: BTreeMap<String, edits::entry_hooks::EntryHook>,
 }
 
 /// The C identifier at the start of `s`.
@@ -57,21 +57,10 @@ impl Host {
                 if !name.is_empty() && rest[name.len()..].starts_with(')') {
                     self.implemented.insert(format!("imp_{name}"));
                 }
-            } else if let Some(rest) = line.strip_prefix("ENTRY_HOOK_SYM_FROM(") {
-                let name = ident(rest);
-                let least = rest[name.len()..].strip_prefix(',').map(str::trim_start).and_then(|r| {
-                    let digits = &r[..r.find(|c: char| !c.is_ascii_digit()).unwrap_or(r.len())];
-                    r[digits.len()..].starts_with(')').then(|| digits.parse::<u64>().ok()).flatten()
-                });
-                if let (false, Some(least)) = (name.is_empty(), least) {
-                    self.entry_hooks.insert(name.to_string(), least);
-                }
-            } else if let Some(rest) = line.strip_prefix("ENTRY_HOOK_SYM(") {
-                let name = ident(rest);
-                if !name.is_empty() && rest[name.len()..].starts_with(')') {
-                    self.entry_hooks.insert(name.to_string(), 0);
-                }
             }
+        }
+        for hook in edits::entry_hooks::parse(text) {
+            self.entry_hooks.insert(hook.symbol.clone(), hook);
         }
     }
 
@@ -82,8 +71,9 @@ impl Host {
             s.push_str(n);
             s.push('\n');
         }
-        for (n, least) in &self.entry_hooks {
-            s.push_str(&format!("hook {n} {least}\n"));
+        for (n, hook) in &self.entry_hooks {
+            let at = if hook.pass_entry { " at" } else { "" };
+            s.push_str(&format!("hook {n} {}{at}\n", hook.least));
         }
         s
     }
@@ -114,7 +104,9 @@ mod tests {
              ENTRY_HOOK_SYM(memcpy)\nENTRY_HOOK_SYM_FROM(memset, 8)\nENTRY_HOOK_SYM_FROM(bad, x)\n",
         );
         assert_eq!(h.implemented.iter().map(String::as_str).collect::<Vec<_>>(), ["imp__ZN2nn3barEv", "imp_nnFoo"]);
-        assert_eq!(h.entry_hooks, BTreeMap::from([("memcpy".into(), 0), ("memset".into(), 8)]));
+        assert_eq!(h.entry_hooks.len(), 2);
+        assert_eq!(h.entry_hooks["memcpy"].least, 0);
+        assert_eq!(h.entry_hooks["memset"].least, 8);
     }
 
     #[test]

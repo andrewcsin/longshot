@@ -24,11 +24,7 @@ pub struct Edits {
 impl Edits {
     /// The edits of this lift: the placement's sites, the host's entry hooks, the patches for the image's build.
     pub fn new(image: &image::Image, plan: &Plan, placement: Option<sites::Placement>, host: &Host) -> Result<Edits> {
-        let hooks: Vec<edits::entry_hooks::EntryHook> = host
-            .entry_hooks
-            .iter()
-            .map(|(symbol, &least)| edits::entry_hooks::EntryHook { symbol: symbol.clone(), least })
-            .collect();
+        let hooks: Vec<_> = host.entry_hooks.values().cloned().collect();
         let inputs = edits::Inputs { image, plan, placement: placement.as_ref(), entry_hooks: &hooks };
         let planned = edits::plan_edits(&inputs).map_err(|e| Error::format("the game's edits", e.to_string()))?;
         Ok(Edits { functions: planned.edits, placement, notes: planned.notes, mod_list: None })

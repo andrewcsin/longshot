@@ -45,6 +45,8 @@ void hos_hle_counted(HleCount *h, void (*fn)(Ctx *c), Ctx *c);
 /* ENTRY_HOOK_SYM(sym) { ... }: the same at the entry of the SDK's definition of the symbol (found in the image's symbol table),
    spliced in by the lift (builder/crates/edits/src/entry_hooks.rs; a new one lifts again) */
 #define ENTRY_HOOK_SYM(sym) int entry_sym_##sym(Ctx *c)
+/* Also receives the resolved guest entry so check mode can run the lifted function on this context. */
+#define ENTRY_HOOK_SYM_AT(sym) int entry_sym_##sym(Ctx *c, uint64_t entry)
 /* ENTRY_HOOK_SYM_FROM(sym, min) { ... }: the same, called only when x2 (the size argument) is min or more: the spliced line
    tests it, so smaller calls stay in the lifted code without a call (the hook declines them too) */
 #define ENTRY_HOOK_SYM_FROM(sym, min) int entry_sym_##sym(Ctx *c)

@@ -508,13 +508,29 @@ fn an_entry_hook_asks_the_host_first_from_its_size_on() {
     let img = image(&[ADD_X0_1, RET]);
     let p = plan(&[(BASE, 2)]);
     let mut e = Edits::new();
-    let hook = edits::entry_hooks::EntryHook { symbol: "memset".into(), least: 8 };
-    e.entry(BASE).or_default().entry = edits::entry_hooks::code(&hook);
+    let hook = edits::entry_hooks::EntryHook { symbol: "memset".into(), least: 8, pass_entry: false };
+    e.entry(BASE).or_default().entry = edits::entry_hooks::code(&hook, BASE);
     let f = lifted(&img, &p, &e, BASE).body;
     let text = f.to_string();
     let gate = text.find("cmp uge").expect("the size gate");
     let call = text.find("host call entry_sym_memset(ctx)").expect("the hook");
     assert!(gate < call, "{f}");
+}
+
+#[test]
+fn a_symbol_hook_can_receive_its_resolved_entry() {
+    let img = image(&[ADD_X0_1, RET]);
+    let p = plan(&[(BASE, 2)]);
+    let mut edits = Edits::new();
+    let hook = edits::entry_hooks::parse("ENTRY_HOOK_SYM_AT(test_math)").pop().unwrap();
+    edits.entry(BASE).or_default().entry = edits::entry_hooks::code(&hook, BASE);
+    let f = lifted(&img, &p, &edits, BASE).body;
+    let has_entry = f.blocks().flat_map(|(_, b)| &b.insts).any(|v| {
+        let mir::Op::HostCall { args, .. } = &f.inst(*v).op else { return false };
+        let [mir::HostArg::Ctx, mir::HostArg::Value(addr)] = args.as_slice() else { return false };
+        matches!(f.inst(*addr).op, mir::Op::Const { ty: mir::Type::I64, value } if value == u128::from(BASE))
+    });
+    assert!(has_entry, "{f}");
 }
 
 /// The C harness of [`the_hooks_behave_as_the_old_c_did`]: the host's side of each site (flag, slot, a callback
@@ -846,8 +862,8 @@ fn more_sites_behave_as_their_contracts_say() {
         ],
         &[],
     );
-    let hook = edits::entry_hooks::EntryHook { symbol: "memset".into(), least: 8 };
-    e.entry(BASE + 0x18).or_default().entry = edits::entry_hooks::code(&hook);
+    let hook = edits::entry_hooks::EntryHook { symbol: "memset".into(), least: 8, pass_entry: false };
+    e.entry(BASE + 0x18).or_default().entry = edits::entry_hooks::code(&hook, BASE + 0x18);
     let opts = llvm::Options { polls: false, mark_bitmap: false, dirty_pages: 4096, ..llvm::Options::default() };
     let mut m = llvm::Module::new(opts);
     for &(o, _) in &fs {

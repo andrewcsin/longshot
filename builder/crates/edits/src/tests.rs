@@ -52,13 +52,14 @@ fn planned(img: &Image, p: &Plan, sites: Vec<Placed>) -> Planned {
 #[test]
 fn entry_hooks_are_read_from_the_host_s_lines() {
     let text = "#include \"hos.h\"\nENTRY_HOOK_SYM(memcpy) {\n  ENTRY_HOOK_SYM(nested)\nENTRY_HOOK_SYM_FROM(memset, 8) {\n\
-                #define ENTRY_HOOK_SYM(sym) int entry_sym_##sym(Ctx *c)\nENTRY_HOOK_SYM_FROM(bad, x)\n";
+                #define ENTRY_HOOK_SYM(sym) int entry_sym_##sym(Ctx *c)\nENTRY_HOOK_SYM_FROM(bad, x)\nENTRY_HOOK_SYM_AT(expf) {\n";
     let hooks = entry_hooks::parse(text);
     assert_eq!(
         hooks,
         vec![
-            entry_hooks::EntryHook { symbol: "memcpy".into(), least: 0 },
-            entry_hooks::EntryHook { symbol: "memset".into(), least: 8 },
+            entry_hooks::EntryHook { symbol: "memcpy".into(), least: 0, pass_entry: false },
+            entry_hooks::EntryHook { symbol: "memset".into(), least: 8, pass_entry: false },
+            entry_hooks::EntryHook { symbol: "expf".into(), least: 0, pass_entry: true },
         ]
     );
 }
@@ -67,7 +68,11 @@ fn entry_hooks_are_read_from_the_host_s_lines() {
 fn an_entry_hook_needs_the_sdk_s_function() {
     let img = image(&[ADD_X0_1, RET], "");
     let p = plan(&[(BASE, 2)]);
-    let (found, notes) = entry_hooks::place(&[entry_hooks::EntryHook { symbol: "memcpy".into(), least: 0 }], &img, &p);
+    let (found, notes) = entry_hooks::place(
+        &[entry_hooks::EntryHook { symbol: "memcpy".into(), least: 0, pass_entry: false }],
+        &img,
+        &p,
+    );
     assert!(found.is_empty());
     assert_eq!(notes, vec!["memcpy: no module defines it".to_string()]);
 }

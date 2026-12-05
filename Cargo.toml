@@ -39,6 +39,7 @@ members = [
     "game/crates/native-hook",
     "game/crates/native-build",
     "game/crates/occ-raster",
+    "game/crates/physics",
     "game/crates/site-table",
     "game/crates/game-sites",
     "game/crates/schema",
@@ -123,6 +124,7 @@ cloth = { path = "game/crates/cloth" }
 native-hook = { path = "game/crates/native-hook" }
 native-build = { path = "game/crates/native-build" }
 occ-raster = { path = "game/crates/occ-raster" }
+physics = { path = "game/crates/physics" }
 game-sites = { path = "game/crates/game-sites" }
 schema = { path = "game/crates/schema" }
 content = { path = "game/crates/content" }

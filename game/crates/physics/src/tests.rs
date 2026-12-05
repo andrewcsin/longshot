@@ -1,0 +1,803 @@
+//! The hooks on the stand-in host, game-free: which callbacks the switch installs, what each hook writes and hands back
+//! against its kernel run on the same bytes, the declines and their reasons, check mode's compare (and planted faults
+//! it must catch: a byte wrong, a write dropped, a lifted routine that differs), `HOS_AB`, the counts' lines. The data
+//! are made up (unit rotations, small boxes and points); guest memory sits at 64 GB and just below the window's top
+//! (2^39), as the game's heap and stacks do, and the module's data cells at their guest addresses. The kernels'
+//! exactness against the game's routines is held offline, in an Arm emulator: it needs the game.
+
+use core::ffi::{c_int, c_void};
+
+use game_sites::{Handler, SiteId};
+use host_sys::Ctx;
+use host_sys::call::CallResult;
+use host_sys::fake;
+
+use crate::ffi::{self, BODYBOX_QC};
+use crate::layout::{
+    BODYBOX_FN, CONSTANTS_CELL, CONTACT_FN, EPABOX_FN, INITIAL_BOUND, RELXF_FN, SHAPE_TABLE_CELL, SUPPORT_FN,
+    SUPPORT_GROUPING, SUPPORT_LABELS, SUPPORT_ROUND_CELL, SUPPORT_THREE_WAY, TRIANGLE_FN, TRIANGLE_UNIT, VBOX_FN,
+    WORLDBOX_FN,
+};
+use crate::stats::{self, Piece, Reason, S};
+use crate::whole::{FAULT, Fault};
+use crate::{Mode, test_start};
+
+/// The heap's start (64 GB): the inputs.
+const HEAP: u64 = 1 << 36;
+/// Just below the window's top (2^39): the outputs and the stack.
+const TOP: u64 = (1 << 39) - 0x1_0000;
+/// The stack pointer at a call (the routines' frames below it).
+const SP: u64 = TOP + 0x8000;
+/// The first address outside the guest window (2^39), where nothing can be mapped.
+const OUTSIDE: u64 = 1 << 39;
+
+/// The module's data pages (the stand-in's image: its cells at their guest addresses).
+const DATA_PAGE: u64 = 0x83eb_0000;
+const CELLS_PAGE: u64 = 0x84ca_0000;
+const ROUND_PAGE: u64 = 0x84cb_8000;
+
+const CONSTANTS: u64 = HEAP + 0x600;
+const TRANSFORM: u64 = HEAP + 0x200;
+const SHAPE_TABLE: u64 = HEAP + 0x3000;
+const ROUND: u64 = HEAP + 0xc000;
+
+fn f32s(v: &[f32]) -> Vec<u8> {
+    v.iter().flat_map(|f| f.to_le_bytes()).collect()
+}
+
+/// The memory every piece reads: the heap, the top, the module's data (made up).
+fn world() {
+    if host_sys::mem::range(HEAP, 1).is_none() {
+        fake::map(HEAP, 0x1_0000);
+        fake::map(TOP, 0x1_0000);
+        fake::map(DATA_PAGE, 0x1_0000);
+        fake::map(CELLS_PAGE, 0x1_0000);
+        fake::map(ROUND_PAGE, 0x1000);
+    }
+    // (the game's image as the host reports it: the module's data in it, the heap and the stacks outside)
+    fake::set_image_span(0x8000_0000, 0x8500_0000);
+    fake::write(INITIAL_BOUND, &f32s(&[1.0e30, 1.0e30, 1.0e30, 1.0e30]));
+    fake::write_u64(CONSTANTS_CELL, CONSTANTS);
+    // the constants block: the bias pair, the speed caps, the padding score (+48), the margins' factors, the inline
+    // extents' factors, an added speed
+    fake::write(CONSTANTS + 48, &f32s(&[-1.0e30, 0.0]));
+    fake::write(CONSTANTS + 80, &f32s(&[0.015625, 0.03125, 0.0, 0.0, 10.0, 10.0]));
+    fake::write(CONSTANTS + 336, &f32s(&[0.125, 0.25]));
+    fake::write(CONSTANTS + 512, &f32s(&[0.5, 0.5]));
+    fake::write(CONSTANTS + 640, &f32s(&[0.0]));
+    // a transform: unit rows, a high and a low translation
+    fake::write(TRANSFORM, &f32s(&[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]));
+    fake::write(TRANSFORM + 48, &f32s(&[10.0, 20.0, 30.0, 0.0, 0.5, 0.25, 0.125, 0.0]));
+    // the support point's tables
+    fake::write(SUPPORT_GROUPING, &[1, 2, 3, 4]);
+    fake::write(SUPPORT_LABELS, &[0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0]);
+    fake::write(SUPPORT_THREE_WAY, &[0, 0, 1, 1, 2, 2, 2, 2]);
+    fake::write_u64(SUPPORT_ROUND_CELL, ROUND);
+    fake::write(
+        ROUND + 64,
+        &[4, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0],
+    );
+    fake::write(TRIANGLE_UNIT, &f32s(&[1.0, 1.0]));
+    fake::write_u64(SHAPE_TABLE_CELL, SHAPE_TABLE);
+}
+
+/// A call's context: the stack pointer, made-up callee-saved registers.
+fn ctx() -> Ctx {
+    let mut c = Ctx::zeroed();
+    c.x[31] = SP;
+    for r in 19..30 {
+        c.x[r] = 0x1900 + r as u64;
+    }
+    for r in 8..16 {
+        c.vreg[r] = [0x0808_0000 + r as u64, 0xdead_0000 + r as u64];
+    }
+    c
+}
+
+/// The site's callback run on `c`, as the hook would.
+fn run(site: &str, c: &mut Ctx) -> i32 {
+    let f = crate::callbacks().into_iter().find(|(s, _)| *s == site).unwrap_or_else(|| panic!("{site}: no callback")).1;
+    Handler::Fn(f).run_for_test(SiteId::by_name(site).expect("a site of the table"), c)
+}
+
+/// A resolver for the tests' own kernel calls: the stand-in's range check.
+extern "C" fn resolve(a: u64, n: u64) -> *mut c_void {
+    host_sys::mem::range(a, n).map_or(core::ptr::null_mut(), |p| p.as_ptr().cast())
+}
+
+// ---- the pieces' calls, made up ----
+
+const BOX: u64 = TOP + 0x100;
+
+fn vbox_call() -> Ctx {
+    world();
+    let desc = HEAP + 0x100;
+    fake::write(desc, &[16, 0, 0, 0, 2, 0, 0, 0]);
+    fake::write(desc + 16, &f32s(&[1.0, 2.0, 3.0, -1.0, 0.5, 2.0]));
+    fake::write(BOX, &[0xaa; 32]);
+    let mut c = ctx();
+    (c.x[0], c.x[1], c.x[2]) = (desc, TRANSFORM, BOX);
+    c
+}
+
+fn vbox_kernel(c: &Ctx) -> c_int {
+    let init: [u32; 4] = core::array::from_fn(|i| {
+        f32::to_bits(f32::from_le_bytes(fake::read(INITIAL_BOUND + 4 * i as u64, 4).try_into().unwrap()))
+    });
+    let call = ffi::VBoxCall {
+        descriptor: c.x[0],
+        transform: c.x[1],
+        box_: c.x[2],
+        initial: init,
+        flush_to_zero: 0,
+        status_already_set: 0x9f,
+        range: resolve,
+    };
+    let mut raised = 0;
+    // SAFETY: the stand-in's resolver.
+    unsafe { ffi::physics_vbox(&call, &mut raised) }
+}
+
+const SHAPE: u64 = HEAP + 0x400;
+
+fn worldbox_call() -> Ctx {
+    world();
+    fake::write(SHAPE + 104, &f32s(&[0.0625]));
+    fake::write(
+        SHAPE + 128,
+        &f32s(&[1.0, 0.0, 0.0, 0.5, 0.0, 1.0, 0.0, 0.75, 0.0, 0.0, 1.0, 1.25, 0.25, -0.5, 1.0, 0.0]),
+    );
+    fake::write(BOX, &[0xaa; 32]);
+    let mut c = ctx();
+    (c.x[0], c.x[1], c.x[2]) = (SHAPE, TRANSFORM, BOX);
+    c
+}
+
+fn worldbox_kernel(c: &Ctx) -> c_int {
+    let call = ffi::WorldBoxCall {
+        shape: c.x[0],
+        transform: c.x[1],
+        box_: c.x[2],
+        constants: CONSTANTS,
+        stack_top: c.x[31],
+        flush_to_zero: 0,
+        status_already_set: 0x9f,
+        range: resolve,
+        writable: resolve,
+    };
+    let mut raised = 0;
+    // SAFETY: the stand-in's resolver.
+    unsafe { ffi::physics_worldbox(&call, &mut raised) }
+}
+
+fn epabox_call() -> Ctx {
+    world();
+    let points = HEAP + 0x800;
+    fake::write(points, &f32s(&[1.0, 2.0, 3.0, -1.0, 0.5, 2.0, 0.25, -4.0, 1.5]));
+    fake::write(BOX, &[0xaa; 32]);
+    let mut c = ctx();
+    (c.x[0], c.x[1], c.x[2], c.x[3]) = (points, 3, TRANSFORM, BOX);
+    c
+}
+
+fn epabox_kernel(c: &Ctx) -> c_int {
+    let init: [u32; 4] =
+        core::array::from_fn(|i| u32::from_le_bytes(fake::read(INITIAL_BOUND + 4 * i as u64, 4).try_into().unwrap()));
+    let call = ffi::EpaBoxCall {
+        points: c.x[0],
+        transform: c.x[2],
+        box_: c.x[3],
+        count: c.x[1] as i32,
+        initial: init,
+        flush_to_zero: 0,
+        status_already_set: 0x9f,
+        range: resolve,
+    };
+    let mut raised = 0;
+    // SAFETY: the stand-in's resolver.
+    unsafe { ffi::physics_epabox(&call, &mut raised) }
+}
+
+const PLACEMENT: u64 = TOP + 0x200;
+
+fn relxf_call() -> Ctx {
+    world();
+    let subject = HEAP + 0x900;
+    fake::write(subject, &f32s(&[0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]));
+    fake::write(subject + 48, &f32s(&[12.0, 18.0, 33.0, 0.0, 0.75, -0.25, 0.5]));
+    fake::write(PLACEMENT, &[0xaa; 80]);
+    let mut c = ctx();
+    (c.x[0], c.x[1], c.x[2]) = (PLACEMENT, TRANSFORM, subject);
+    c
+}
+
+fn relxf_kernel(c: &Ctx) -> c_int {
+    let call = ffi::RelXfCall {
+        result: c.x[0],
+        reference: c.x[1],
+        subject: c.x[2],
+        flush_to_zero: 0,
+        status_already_set: 0x9f,
+        range: resolve,
+    };
+    let mut raised = 0;
+    // SAFETY: the stand-in's resolver.
+    unsafe { ffi::physics_relxf(&call, &mut raised) }
+}
+
+const POINT: u64 = TOP + 0x300;
+
+fn support_call() -> Ctx {
+    world();
+    let desc = HEAP + 0xa00;
+    fake::write(desc, &[16, 0, 0, 0, 6, 0, 0, 0]);
+    fake::write(
+        desc + 16,
+        &f32s(&[1.0, 2.0, 3.0, -1.0, 0.5, 2.0, 0.25, -4.0, 1.5, 2.0, 2.0, 2.0, -3.0, 1.0, 0.5, 0.5, 0.5, 4.0]),
+    );
+    let dir = HEAP + 0xb00;
+    fake::write(dir, &f32s(&[0.5, 1.0, -0.25, 0.0]));
+    fake::write(POINT, &[0xaa; 16]);
+    let mut c = ctx();
+    (c.x[0], c.x[1], c.x[2]) = (desc, dir, POINT);
+    c
+}
+
+fn support_kernel(c: &Ctx) -> c_int {
+    let labels = fake::read(SUPPORT_LABELS, 16);
+    let three = fake::read(SUPPORT_THREE_WAY, 8);
+    let call = ffi::SupportCall {
+        descriptor: c.x[0],
+        direction: c.x[1],
+        result: c.x[2],
+        tables: ffi::SupportTables {
+            padding_block: CONSTANTS,
+            round_block: ROUND,
+            first_label: core::array::from_fn(|i| u32::from_le_bytes(labels[4 * i..4 * i + 4].try_into().unwrap())),
+            three_way: core::array::from_fn(|i| three[i] as i8),
+            grouping_verified: 1,
+        },
+        flush_to_zero: 0,
+        status_already_set: 0x9f,
+        range: resolve,
+    };
+    let mut raised = 0;
+    // SAFETY: the stand-in's resolver.
+    unsafe { ffi::physics_support(&call, &mut raised) }
+}
+
+const WORK: u64 = HEAP + 0x1000;
+const TRI: u64 = HEAP + 0x2000;
+// (the arrays within a signed 32-bit displacement of the shape)
+const VERTS: u64 = HEAP + 0x2400;
+const PLANES: u64 = HEAP + 0x2500;
+const MARKS: u64 = HEAP + 0x2600;
+
+fn triangle_call() -> Ctx {
+    world();
+    fake::write(WORK + 2384, &f32s(&[0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0, 0.0, 9.0, 9.0, 9.0]));
+    fake::write_u64(WORK + 2432, 0x1234_5678_9abc_def0);
+    fake::write_u32(WORK + 2440, 0x0bad_f00d);
+    fake::write(WORK + 2444, &[0x00, 0x00]);
+    let disp = |field: u64, to: u64| fake::write_u32(field, (to.wrapping_sub(field)) as u32);
+    disp(TRI + 56, VERTS);
+    disp(TRI + 64, PLANES);
+    disp(TRI + 80, MARKS);
+    let mut c = ctx();
+    (c.x[0], c.x[1]) = (WORK, TRI);
+    c
+}
+
+fn triangle_kernel(c: &Ctx) -> c_int {
+    let call = ffi::TriangleCall {
+        work: c.x[0],
+        shape: c.x[1],
+        unit: TRIANGLE_UNIT,
+        flush_to_zero: 0,
+        status_already_set: 0x9f,
+        range: resolve,
+        writable: resolve,
+    };
+    let mut raised = 0;
+    // SAFETY: the stand-in's resolver.
+    unsafe { ffi::physics_triangle(&call, &mut raised) }
+}
+
+const BODY: u64 = HEAP + 0x4000;
+const MOTION: u64 = HEAP + 0x4100;
+const RECORD: u64 = HEAP + 0x4200;
+const GIVEN: u64 = HEAP + 0x4300;
+const STATE: u64 = HEAP + 0x4400;
+const THREAD: u64 = HEAP + 0x5000;
+const BLOCK: u64 = TOP + 0x1000;
+
+/// A still body with an inline box, its stored box empty (so the first stream gets a record), at `time_scale`.
+fn bodybox_call(time_scale: f32) -> Ctx {
+    world();
+    fake::write(BODY, &f32s(&[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 10.0, 20.0, 30.0, 0.5]));
+    fake::write(BODY + 64, &f32s(&[0.0, 0.0, 0.0]));
+    fake::write_u32(BODY + 88, 77);
+    fake::write(BODY + 92, &[0, 0]);
+    fake::write(BODY + 140, &[1 << 3]);
+    fake::write(BODY + 154, &[0x80, 0x3f, 0, 2, 3, 4]); // (the scale 1.0, its upper half)
+    fake::write(BODY + 160, &f32s(&[0.0, 0.0, 0.0, 1.0]));
+    fake::write_u64(BODY + 176, 0x5151_5151_5151_5151);
+    fake::write(MOTION + 48, &f32s(&[1.0, 1.0]));
+    fake::write(MOTION + 64, &f32s(&[time_scale, time_scale, 0.0, 0.0, 0.0]));
+    fake::write(MOTION + 96, &f32s(&[1.0, 1.0, 1.0, 1.0]));
+    fake::write(MOTION + 120, &f32s(&[1.0, 1.0]));
+    fake::write(RECORD + 76, &f32s(&[0.0625]));
+    fake::write(GIVEN, &f32s(&[-1000.0, -1000.0, -1000.0, 0.0, 1000.0, 1000.0, 1000.0, 0.0]));
+    fake::write(STATE, &f32s(&[0.0, 0.0, 0.0, 1.0]));
+    // the thread's context: the first stream's block; the second stream's index minus one
+    fake::write_u64(THREAD + 1568, BLOCK);
+    fake::write_u64(THREAD + 1888, THREAD + 0x800);
+    fake::write(THREAD + 0x800 + 677, &[0xff]);
+    fake::write_u64(THREAD + 1896, THREAD + 0x900);
+    fake::write_u32(BLOCK, 0x0002_0020);
+    let mut c = ctx();
+    (c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5]) = (THREAD, MOTION, RECORD, GIVEN, BODY, STATE);
+    c
+}
+
+fn bodybox_kernel(c: &Ctx) -> (c_int, u32) {
+    let init: [u32; 3] =
+        core::array::from_fn(|i| u32::from_le_bytes(fake::read(INITIAL_BOUND + 4 * i as u64, 4).try_into().unwrap()));
+    let call = ffi::BodyBoxCall {
+        context: c.x[0],
+        motion: c.x[1],
+        record: c.x[2],
+        previous: c.x[3],
+        body: c.x[4],
+        state: c.x[5],
+        constants: CONSTANTS,
+        vertex_initial: init,
+        shape_box: ffi::SHAPE_OTHER,
+        flush_to_zero: 0,
+        status_already_set: 0x9f,
+        range: resolve,
+    };
+    let mut raised = 0;
+    // SAFETY: the stand-in's resolver.
+    let r = unsafe { ffi::physics_bodybox(&call, &mut raised) };
+    (r, raised)
+}
+
+const STEP: u64 = HEAP + 0x6000;
+const MANIFOLD: u64 = HEAP + 0x6200;
+const PAIR: u64 = HEAP + 0x6400;
+const MASSES: u64 = HEAP + 0x6600;
+const CACHE: u64 = HEAP + 0x6700;
+const BODIES: u64 = HEAP + 0x6800;
+const WORLD_OBJ: u64 = HEAP + 0x7000;
+const SOLVER_RECORD: u64 = TOP + 0x2000;
+
+/// One moving body's contact of one point, no friction, no extras.
+fn contact_call() -> Ctx {
+    world();
+    fake::write(STEP + 0x10, &f32s(&[1.0, 1.0]));
+    fake::write(STEP + 0x58, &f32s(&[0.5, 0.0, 0.25, 0.25, 0.0, 0.0, 0.125, 0.125]));
+    fake::write(STEP + 0x80, &f32s(&[0.75, 0.0, 0.5, 0.25]));
+    fake::write(STEP + 0xe0, &f32s(&[0.25, 0.25, 0.5, 0.5]));
+    fake::write(MANIFOLD + 0x30, &f32s(&[0.0625, 0.0, 0.0, 0.0]));
+    for (i, d) in [1.0f64, 2.0, 3.0].iter().enumerate() {
+        fake::write(MANIFOLD + 0x40 + 8 * i as u64, &d.to_le_bytes());
+    }
+    fake::write_u32(MANIFOLD + 0x58, 1);
+    fake::write(MANIFOLD + 0x60, &f32s(&[0.0, 1.0, 0.0, 0.0]));
+    for (i, d) in [1.5f64, 2.5, 3.5, 0.5, 1.5, 2.5].iter().enumerate() {
+        fake::write(PAIR + 0x10 + 8 * i as u64, &d.to_le_bytes());
+    }
+    fake::write(PAIR + 0x40, &f32s(&[0.25, 0.5, 0.75, 0.0, 0.25, 0.5, 0.75, 0.0]));
+    fake::write(PAIR + 0x60, &f32s(&[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]));
+    fake::write(PAIR + 0x90, &f32s(&[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]));
+    fake::write(PAIR + 0xc0, &f32s(&[1.0, 1.0, 0.0625, 0.0625, 1.0, 0.0, 0.5]));
+    fake::write_u64(PAIR + 0xf8, WORLD_OBJ);
+    fake::write(MASSES, &f32s(&[1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]));
+    fake::write_u64(MASSES + 0x20, CACHE);
+    fake::write(CACHE + 0x10, &f32s(&[0.0; 12]));
+    // the bodies' pointer pairs: each body and its motion
+    for b in 0..2u64 {
+        let (pp, body, motion) = (BODIES + 0x10 * b, BODIES + 0x100 + 0x100 * b, BODIES + 0x400 + 0x100 * b);
+        fake::write_u64(pp, body);
+        fake::write_u64(pp + 8, motion);
+        fake::write_u32(body + 0x58, 5 + b as u32);
+        fake::write(motion + 0x28, &f32s(&[0.125, 0.25, 0.5, 0.25, 0.5, 0.75]));
+        fake::write(motion + 0x48, &f32s(&[1.0, 1.0, 1.0, 1.0]));
+        fake::write_u32(motion + 0x58, 9 + b as u32);
+    }
+    // the stack arguments: the four bytes, the record's size, the record's address
+    fake::write(SP, &[0u8; 0x30]);
+    fake::write_u32(SP + 0x20, 0x60);
+    fake::write_u64(SP + 0x28, SOLVER_RECORD);
+    fake::write(SOLVER_RECORD, &[0xaa; 0x60]);
+    let mut c = ctx();
+    (c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5], c.x[6], c.x[7]) =
+        (1, STEP, MANIFOLD, PAIR, MASSES, 2, BODIES, BODIES + 0x10);
+    c.vreg[0] = [u64::from(0.5f32.to_bits()), 0];
+    c
+}
+
+fn contact_kernel(c: &Ctx) -> (c_int, c_int) {
+    let call = ffi::ContactCall {
+        step: c.x[1],
+        manifold: c.x[2],
+        pair: c.x[3],
+        masses: c.x[4],
+        body_a: c.x[6],
+        body_b: c.x[7],
+        out: SOLVER_RECORD,
+        stack: c.x[31],
+        one_body: 1,
+        solver_bits: 2,
+        impulse_sum: 0.5f32.to_bits(),
+        record_flag: 0,
+        extras: 0,
+        friction: 0,
+        flag_12: 0,
+        block_size: 0x60,
+        fz: 0,
+        range: resolve,
+        store: resolve,
+    };
+    // SAFETY: zero bytes are a valid answer.
+    let mut o: Box<ffi::ContactOut> = unsafe { Box::new_zeroed().assume_init() };
+    let mut why = 0;
+    // SAFETY: the stand-in's resolver; the kernel writes only `o` and `why`.
+    let r = unsafe { ffi::physics_contact(&call, &raw mut *o, &mut why) };
+    if r == 1 {
+        for s in &o.store[..o.nstores as usize] {
+            fake::write(s.at, &o.bytes[s.off as usize..(s.off + s.len) as usize]);
+        }
+    }
+    (r, why)
+}
+
+// ---- the regions each call may write (for the comparisons here) ----
+
+fn regions_of(site: &str) -> Vec<(u64, usize)> {
+    match site {
+        "physics.vertexBox" | "physics.worldBox" | "physics.epaBox" => vec![(BOX, 32)],
+        "physics.relXf" => vec![(PLACEMENT, 80)],
+        "physics.support" => vec![(POINT, 16)],
+        "physics.triangle" => vec![(TRI + 26, 82), (VERTS, 48), (PLANES, 64), (MARKS + 3, 5)],
+        "physics.bodyBox" => vec![(BODY, 192), (BLOCK, 4), (BLOCK + 32 + 0x20, 32)],
+        "physics.contact" => vec![(SOLVER_RECORD, 0x60), (CACHE + 0x10, 0x30)],
+        _ => unreachable!(),
+    }
+}
+
+fn snapshot(r: &[(u64, usize)]) -> Vec<Vec<u8>> {
+    r.iter().map(|&(a, n)| fake::read(a, n)).collect()
+}
+
+fn restore(r: &[(u64, usize)], b: &[Vec<u8>]) {
+    for (&(a, _), b) in r.iter().zip(b) {
+        fake::write(a, b);
+    }
+}
+
+/// The site's call made by `make`, its kernel run directly on it (`kernel`: 1 done): the bytes it leaves, then the
+/// memory as it was.
+fn kernel_bytes(site: &str, c: &Ctx, kernel: impl Fn(&Ctx) -> c_int) -> Vec<Vec<u8>> {
+    let r = regions_of(site);
+    let before = snapshot(&r);
+    assert_eq!(kernel(c), 1, "{site}: the kernel declines the made-up call");
+    let after = snapshot(&r);
+    restore(&r, &before);
+    assert_ne!(before, after, "{site}: the kernel wrote nothing");
+    after
+}
+
+/// Each piece's site, call and kernel.
+type Case = (&'static str, Piece, fn() -> Ctx, fn(&Ctx) -> c_int);
+
+const CASES: [Case; 8] = [
+    ("physics.vertexBox", Piece::VertexBox, vbox_call, vbox_kernel),
+    ("physics.worldBox", Piece::WorldBox, worldbox_call, worldbox_kernel),
+    ("physics.bodyBox", Piece::BodyBox, || bodybox_call(100.0), |c| bodybox_kernel(c).0),
+    ("physics.contact", Piece::Contact, contact_call, |c| contact_kernel(c).0),
+    ("physics.epaBox", Piece::EpaBox, epabox_call, epabox_kernel),
+    ("physics.support", Piece::Support, support_call, support_kernel),
+    ("physics.relXf", Piece::RelXf, relxf_call, relxf_kernel),
+    ("physics.triangle", Piece::Triangle, triangle_call, triangle_kernel),
+];
+
+/// The registers a hook may change: x0 (the triangle's result) and FPSR (QC); the rest as given.
+fn same_but_result(site: &str, a: &Ctx, b: &Ctx) {
+    for r in 1..32 {
+        assert_eq!(a.x[r], b.x[r], "{site}: x{r} changed");
+    }
+    assert_eq!(a.vreg, b.vreg, "{site}: a vector register changed");
+    assert_eq!((a.n, a.z, a.c, a.v, a.fpcr), (b.n, b.z, b.c, b.v, b.fpcr), "{site}: flags or FPCR changed");
+}
+
+#[test]
+fn the_switch_installs_every_callback_or_none() {
+    let _g = test_start(Mode::Off);
+    assert!(crate::callbacks().is_empty());
+    let _g2 = {
+        drop(_g);
+        test_start(Mode::On)
+    };
+    let names: Vec<&str> = crate::callbacks().iter().map(|(s, _)| *s).collect();
+    assert_eq!(names, CASES.map(|c| c.0));
+    for n in names {
+        assert!(SiteId::by_name(n).is_some(), "{n}: no row in sites.toml");
+    }
+    fake::set_build("test", "0000000000000000000000000000000000000000");
+    assert!(crate::callbacks().is_empty(), "another build: no hook");
+}
+
+#[test]
+fn each_hook_writes_its_kernels_bytes_and_hands_back_only_its_result() {
+    for (site, piece, make, kernel) in CASES {
+        let _g = test_start(Mode::On);
+        let mut c = make();
+        let want = kernel_bytes(site, &c, kernel);
+        let given = c.clone_regs();
+        assert_eq!(run(site, &mut c), 1, "{site}: declined");
+        assert_eq!(snapshot(&regions_of(site)), want, "{site}: the bytes differ from its kernel's");
+        same_but_result(site, &given, &c);
+        let x0 = if site == "physics.triangle" { TRI } else { given.x[0] };
+        assert_eq!(c.x[0], x0, "{site}: x0");
+        assert_eq!(c.fpsr, given.fpsr, "{site}: FPSR");
+        let marks = fake::marks();
+        for &(a, n) in regions_of(site).iter().take(1) {
+            assert!(marks.iter().any(|&(m, l)| m <= a && a + n as u64 <= m + l), "{site}: {a:#x} not marked");
+        }
+        stats::commit();
+        assert_eq!((stats::total(piece, S::Calls), stats::total(piece, S::Native)), (1, 1), "{site}");
+    }
+}
+
+/// `Ctx` is not `Clone`: the registers a hook could change, copied.
+trait CloneRegs {
+    fn clone_regs(&self) -> Ctx;
+}
+
+impl CloneRegs for Ctx {
+    fn clone_regs(&self) -> Ctx {
+        let mut c = Ctx::zeroed();
+        c.x = self.x;
+        c.vreg = self.vreg;
+        (c.n, c.z, c.c, c.v, c.fpcr, c.fpsr) = (self.n, self.z, self.c, self.v, self.fpcr, self.fpsr);
+        c
+    }
+}
+
+#[test]
+fn each_hook_declines_an_input_outside_the_window_and_writes_nothing() {
+    // (the call's first input argument moved to 2^39, where nothing can be mapped)
+    let input = |site: &str| match site {
+        "physics.vertexBox" | "physics.worldBox" | "physics.epaBox" | "physics.support" | "physics.triangle" => 0,
+        "physics.relXf" => 1,
+        "physics.bodyBox" => 1,
+        "physics.contact" => 1,
+        _ => unreachable!(),
+    };
+    for (site, piece, make, _) in CASES {
+        let _g = test_start(Mode::On);
+        let mut c = make();
+        c.x[input(site)] = OUTSIDE;
+        let r = regions_of(site);
+        let before = snapshot(&r);
+        let given = c.clone_regs();
+        assert_eq!(run(site, &mut c), 0, "{site}: answered");
+        assert_eq!(snapshot(&r), before, "{site}: a declined call wrote");
+        same_but_result(site, &given, &c);
+        assert_eq!(c.x[0], given.x[0]);
+        stats::commit();
+        assert_eq!(stats::total(piece, S::Lifted), 1, "{site}");
+        let range = match piece {
+            Piece::Contact => 1,
+            _ => 1,
+        };
+        assert_eq!(stats::total_why(piece, Reason::Kernel(range)), 1, "{site}: not the kernel's range reason");
+    }
+}
+
+#[test]
+fn an_output_in_the_games_image_is_declined_before_any_store() {
+    let _g = test_start(Mode::On);
+    let mut c = vbox_call();
+    let in_image = DATA_PAGE + 0x8000;
+    fake::write(in_image, &[0x55; 32]);
+    c.x[2] = in_image;
+    assert_eq!(run("physics.vertexBox", &mut c), 0);
+    assert_eq!(fake::read(in_image, 32), vec![0x55; 32]);
+    stats::commit();
+    assert_eq!(stats::total_why(Piece::VertexBox, Reason::Output), 1);
+}
+
+#[test]
+fn the_float_mode_gate_and_hos_ab_run_the_lifted_code() {
+    let _g = test_start(Mode::On);
+    let mut c = relxf_call();
+    c.fpcr = 1 << 25; // (default NaN)
+    assert_eq!(run("physics.relXf", &mut c), 0);
+    c.fpcr = 0;
+    fake::set_ab("HOS_NATIVE_PHYSICS", Some(0));
+    assert_eq!(run("physics.relXf", &mut c), 0);
+    fake::set_ab("HOS_NATIVE_PHYSICS", None);
+    assert_eq!(run("physics.relXf", &mut c), 1);
+    stats::commit();
+    assert_eq!(stats::total_why(Piece::RelXf, Reason::Gate), 1);
+    assert_eq!(stats::total_why(Piece::RelXf, Reason::Ab), 1);
+    assert_eq!(stats::total(Piece::RelXf, S::Native), 1);
+}
+
+#[test]
+fn flush_to_zero_is_the_guests() {
+    let _g = test_start(Mode::On);
+    let mut c = vbox_call();
+    c.fpcr = 1 << 24;
+    assert_eq!(run("physics.vertexBox", &mut c), 1, "an ordinary call answers under FZ");
+}
+
+#[test]
+fn the_body_box_ors_its_saturation_into_fpsr() {
+    let _g = test_start(Mode::On);
+    let mut c = bodybox_call(1.0e9);
+    let (r, raised) = bodybox_kernel(&c);
+    assert_eq!((r, raised), (1, BODYBOX_QC), "the made-up call saturates");
+    restore(&regions_of("physics.bodyBox"), &snapshot(&regions_of("physics.bodyBox")));
+    let mut c2 = bodybox_call(1.0e9);
+    c2.fpsr = 0x10;
+    assert_eq!(run("physics.bodyBox", &mut c2), 1);
+    assert_eq!(c2.fpsr, 0x10 | u64::from(BODYBOX_QC));
+    c.fpsr = 0;
+    let _ = c;
+}
+
+#[test]
+fn the_body_box_declines_an_input_in_its_frame() {
+    let _g = test_start(Mode::On);
+    let mut c = bodybox_call(100.0);
+    // (the given box copied into the 416 bytes below the stack pointer, which the routine's frames take)
+    let in_frame = SP - 0x100;
+    fake::write(in_frame, &fake::read(GIVEN, 32));
+    c.x[3] = in_frame;
+    assert_eq!(run("physics.bodyBox", &mut c), 0);
+    c.x[3] = SP - 0x200;
+    fake::write(SP - 0x200, &fake::read(GIVEN, 32));
+    assert_eq!(run("physics.bodyBox", &mut c), 1, "below the frames: answered");
+}
+
+/// A stand-in lifted routine for `f`: it writes `bytes` over the call's regions and returns `x0`.
+fn lifted(f: u64, regions: Vec<(u64, usize)>, bytes: Vec<Vec<u8>>, x0: u64) {
+    fake::add_function(f, move |_| {
+        for (&(a, _), b) in regions.iter().zip(&bytes) {
+            fake::write(a, b);
+        }
+        CallResult { x0, s0: 0.0, s1: 0.0 }
+    });
+}
+
+fn routine(site: &str) -> u64 {
+    match site {
+        "physics.vertexBox" => VBOX_FN,
+        "physics.worldBox" => WORLDBOX_FN,
+        "physics.bodyBox" => BODYBOX_FN,
+        "physics.contact" => CONTACT_FN,
+        "physics.epaBox" => EPABOX_FN,
+        "physics.support" => SUPPORT_FN,
+        "physics.relXf" => RELXF_FN,
+        "physics.triangle" => TRIANGLE_FN,
+        _ => unreachable!(),
+    }
+}
+
+/// Check mode on each piece: the lifted routine giving the kernel's bytes, compared, no mismatch; then a planted fault.
+fn check_each(fault: Option<fn(Piece) -> Fault>, lifted_off: bool) -> Vec<(Piece, i64, i64)> {
+    let mut out = Vec::new();
+    for (site, piece, make, kernel) in CASES {
+        let _g = test_start(Mode::Check);
+        let c0 = make();
+        let mut want = kernel_bytes(site, &c0, kernel);
+        if lifted_off {
+            // (the lifted routine leaves one byte otherwise)
+            want[0][0] ^= 1;
+        }
+        let x0 = if site == "physics.triangle" { TRI } else { 0x77 };
+        lifted(routine(site), regions_of(site), want.clone(), x0);
+        FAULT.set(fault.map(|f| f(piece)));
+        let mut c = make();
+        let before = snapshot(&regions_of(site));
+        assert_eq!(run(site, &mut c), 1, "{site}: the lifted routine did not run");
+        assert_eq!(snapshot(&regions_of(site)), want, "{site}: the lifted bytes are not the ones kept");
+        assert_ne!(before, want);
+        stats::commit();
+        assert_eq!(stats::total(piece, S::Checked), 1, "{site}: not compared");
+        out.push((piece, stats::total(piece, S::Mismatch), stats::total(piece, S::Native)));
+    }
+    out
+}
+
+#[test]
+fn check_mode_compares_and_finds_no_difference_where_there_is_none() {
+    for (p, mism, native) in check_each(None, false) {
+        assert_eq!((mism, native), (0, 1), "{p:?}");
+    }
+}
+
+#[test]
+fn check_mode_catches_a_wrong_byte() {
+    for (p, mism, _) in check_each(Some(Fault::Byte), false) {
+        assert_eq!(mism, 1, "{p:?}: a wrong byte not caught");
+    }
+}
+
+#[test]
+fn check_mode_catches_a_dropped_write() {
+    for (p, mism, _) in check_each(Some(Fault::Drop), false) {
+        assert_eq!(mism, 1, "{p:?}: a dropped write not caught");
+    }
+}
+
+#[test]
+fn check_mode_catches_a_lifted_routine_that_differs() {
+    for (p, mism, _) in check_each(None, true) {
+        assert_eq!(mism, 1, "{p:?}: the difference not caught");
+    }
+    let lines: Vec<String> = fake::log_lines().into_iter().map(|(_, l)| l).collect();
+    assert!(lines.iter().any(|l| l.contains("physics: MISMATCH (the first)")), "{lines:?}");
+}
+
+#[test]
+fn check_mode_compares_the_triangles_result_and_the_body_boxs_status() {
+    let _g = test_start(Mode::Check);
+    let c0 = triangle_call();
+    let want = kernel_bytes("physics.triangle", &c0, triangle_kernel);
+    lifted(TRIANGLE_FN, regions_of("physics.triangle"), want, TRI + 8);
+    let mut c = triangle_call();
+    assert_eq!(run("physics.triangle", &mut c), 1);
+    stats::commit();
+    assert_eq!(stats::total(Piece::Triangle, S::Mismatch), 1, "x0 left otherwise: not caught");
+
+    let _g = {
+        drop(_g);
+        test_start(Mode::Check)
+    };
+    let c0 = bodybox_call(1.0e9);
+    let r = regions_of("physics.bodyBox");
+    let before = snapshot(&r);
+    assert_eq!(bodybox_kernel(&c0).0, 1);
+    let want = snapshot(&r);
+    restore(&r, &before);
+    // (the lifted routine raises QC as the kernel does: no difference; then one that does not)
+    lifted(BODYBOX_FN, r.clone(), want.clone(), 0);
+    let mut c = bodybox_call(1.0e9);
+    assert_eq!(run("physics.bodyBox", &mut c), 1);
+    stats::commit();
+    assert_eq!(stats::total(Piece::BodyBox, S::Mismatch), 1, "FPSR without QC from the stand-in: a difference");
+}
+
+#[test]
+fn check_mode_leaves_a_declined_call_to_the_lifted_code_uncompared() {
+    let _g = test_start(Mode::Check);
+    let mut c = vbox_call();
+    c.x[0] = OUTSIDE;
+    lifted(VBOX_FN, vec![(BOX, 32)], vec![vec![0x11; 32]], 0);
+    assert_eq!(run("physics.vertexBox", &mut c), 0, "the lifted routine runs on its own");
+    assert_eq!(fake::read(BOX, 32), vec![0xaa; 32]);
+    stats::commit();
+    assert_eq!((stats::total(Piece::VertexBox, S::Checked), stats::total(Piece::VertexBox, S::Lifted)), (0, 1));
+}
+
+#[test]
+fn the_counts_lines_name_every_piece_and_each_reason() {
+    let _g = test_start(Mode::On);
+    let mut c = vbox_call();
+    assert_eq!(run("physics.vertexBox", &mut c), 1);
+    c.x[0] = OUTSIDE;
+    assert_eq!(run("physics.vertexBox", &mut c), 0);
+    crate::end();
+    let lines: Vec<String> = fake::log_lines().into_iter().map(|(_, l)| l).collect();
+    let all = lines.join("\n");
+    assert!(all.contains("physics (HOS_NATIVE_PHYSICS=1) vertex box f_81746440: calls 2, native 1, lifted 1"), "{all}");
+    for (_, p, _, _) in CASES {
+        assert!(all.contains(&format!("physics declines {}", p.name())), "{all}");
+    }
+    assert!(all.contains("a range it reads or writes not available (kernel): calls 1"), "{all}");
+}

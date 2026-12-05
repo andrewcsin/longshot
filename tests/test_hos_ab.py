@@ -351,6 +351,9 @@ WIRED = {
     # (read at each f_808226e0 call's first entry (x9, the row, 0); the host kernel writes the exact same heightfield
     # tiles and Hi-Z pyramid bits as the lifted loop and keeps no state across calls)
     "HOS_NATIVE_OCC_RASTER": "game/crates/occ-raster/src/lib.rs",
+    # (read at each call of the physics hooks on the plain path; a call is answered alone, the host kernel giving the
+    # lifted routine's exact bytes, and nothing is kept between two calls)
+    "HOS_NATIVE_PHYSICS": "game/crates/physics/src/lib.rs",
     # (read at each nn::os::YieldThread; nothing is kept between two yields)
     "HOS_OS_YIELD": "host/hos_thread.c",
     # (read at each present: the frame's step from its place in the display queue or from the call's time; the 5-frame mean

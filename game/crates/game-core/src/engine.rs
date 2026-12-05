@@ -203,6 +203,8 @@ fn features() -> Vec<EngineCallback> {
     v.extend(cloth::callbacks().into_iter().map(|(site, f)| rust(site, f)));
     // ---- the software occlusion rasterizer on host code (HOS_NATIVE_OCC_RASTER: none when it is 0) ----
     v.extend(occ_raster::callbacks().into_iter().map(|(site, f)| rust(site, f)));
+    // ---- the physics boxes, contacts and shape set-ups on host kernels (HOS_NATIVE_PHYSICS: none when it is 0) ----
+    v.extend(physics::callbacks().into_iter().map(|(site, f)| rust(site, f)));
     v
 }
 

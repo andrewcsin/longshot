@@ -760,6 +760,146 @@ shape = "event"
 thread = "worker"
 builds.e0f3ccfa = { fn = "f_808226e0", within = "occ.raster", offset = 0x117c }   # (the way on)
 
+# The physics boxes, contacts and shape set-ups on host kernels with HOS_NATIVE_PHYSICS (game/crates/physics: its
+# kernels/physics_*.c, and the hooks in src/): a kernel does a routine of the game's physics with the game's exact
+# results, or declines and the lifted code runs it. Eight whole functions, each an entry site.
+
+[[site]]
+name = "physics.vertexBox"
+engine = "hos_site_physics_vertex_box"
+doc = "A convex vertex set's box is about to be computed (x0 the vertex array's descriptor, x1 the transform, x2 the box); a callback that answers non-zero has done it"
+can_return = true
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:descriptor", "x1:ptr:transform", "x2:ptr:box"]
+# e0f3ccfa: the convex vertex set's box, f_81746440 (two calls, from the convex shape's box routines). The signature is
+# its reads of the initial bound and the descriptor; the guard, the bound's address formed (the hook reads it).
+signature_offset = 0x8
+signature = "3dc09501 69402408"   # (the initial bound read; the descriptor read)
+guards = [
+    { offset = 0x0, signature = "90000008/9f00001f 91274108" },   # (the initial bound's address)
+]
+builds.e0f3ccfa = { fn = "f_81746440" }
+
+[[site]]
+name = "physics.worldBox"
+engine = "hos_site_physics_world_box"
+doc = "An oriented box shape's world box is about to be computed (x0 the shape, x1 the transform, x2 the box); a callback that answers non-zero has done it"
+can_return = true
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:shape", "x1:ptr:transform", "x2:ptr:box"]
+# e0f3ccfa: the oriented box's world box, f_81a040bc (the shape registry's box slot and two collision adapters). The
+# signature is its read of the physics constants' cell, which the hook reads too.
+signature_offset = 0x40
+signature = "f9434108 3dc00be4"   # (the constants' cell read; the composed transform read)
+builds.e0f3ccfa = { fn = "f_81a040bc" }
+
+[[site]]
+name = "physics.bodyBox"
+engine = "hos_site_physics_body_box"
+doc = "A body's box is about to be updated at the solver's last substep (x0 the thread context, x1 the motion, x2 the record, x3 the given box, x4 the body, x5 the state); a callback that answers non-zero has done it"
+can_return = true
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:context", "x1:ptr:motion", "x2:ptr:record", "x3:ptr:given", "x4:ptr:body", "x5:ptr:state"]
+# e0f3ccfa: the body box update, f_817d9d80 (one call, the last substep's integration loop). The signature is its read
+# of the body's flags; the guards, its reads of the physics constants' cell and of the shape registry's cell and the
+# shape's type (the hook reads them too).
+signature_offset = 0x2c
+signature = "7940b888"   # (the body's flags read)
+guards = [
+    { offset = 0x34, signature = "f943435a" },                     # (the constants' cell read)
+    { offset = 0x2dc, signature = "f9446508 aa1303e1 39406009" },  # (the registry's cell read; the shape's type read)
+]
+builds.e0f3ccfa = { fn = "f_817d9d80" }
+
+[[site]]
+name = "physics.contact"
+engine = "hos_site_physics_contact"
+doc = "A contact manifold's solver record is about to be set up (x1 the step, x2 the manifold, x3 the pair, x4 the masses, x6 and x7 the bodies, the record's address on the stack); a callback that answers non-zero has done it"
+can_return = true
+shape = "data"
+thread = "worker"
+args = ["x0:u64:oneBody", "x1:ptr:step", "x2:ptr:manifold", "x3:ptr:pair", "x4:ptr:masses", "w5:u32:solverBits", "x6:ptr:bodyA", "x7:ptr:bodyB", "s0:f32:impulseSum"]
+# e0f3ccfa: the contact set-up, f_81779980 (two calls, the solver's narrow phase and its second round). The signature
+# is its read of the pair's body offset; the guards, its frame pointer set where it reads the stack arguments from, and
+# its read of the record's address among them (the hook reads the six stack arguments at entry).
+signature_offset = 0x3c
+signature = "2d480460"   # (the pair's body offset read)
+guards = [
+    { offset = 0x1c, signature = "910103fd" },   # (the frame pointer the stack arguments are read through)
+    { offset = 0x88, signature = "f94047b3" },   # (the record's address read)
+]
+builds.e0f3ccfa = { fn = "f_81779980" }
+
+[[site]]
+name = "physics.epaBox"
+engine = "hos_site_physics_epa_box"
+doc = "A set of points' box is about to be computed (x0 the points, w1 the count, x2 the transform, x3 the box); a callback that answers non-zero has done it"
+can_return = true
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:points", "w1:i32:count", "x2:ptr:transform", "x3:ptr:box"]
+# e0f3ccfa: the EPA points' box, f_8170a4e0 (one call). The signature is its read of the initial bound and its test of
+# the count; the guard, the bound's address formed (the hook reads it).
+signature_offset = 0x8
+signature = "3dc09501 6ea0f820 7100003f"   # (the initial bound read; the count tested)
+guards = [
+    { offset = 0x0, signature = "90000008/9f00001f 91274108" },   # (the initial bound's address)
+]
+builds.e0f3ccfa = { fn = "f_8170a4e0" }
+
+[[site]]
+name = "physics.support"
+engine = "hos_site_physics_support"
+doc = "A small convex shape's support point is about to be found (x0 the vertex array's descriptor, x1 the direction, x2 the result); a callback that answers non-zero has done it"
+can_return = true
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:descriptor", "x1:ptr:direction", "x2:ptr:result"]
+# e0f3ccfa: the support point, f_817472e0 (a tail branch of the shape's support thunk). The signature is its read of
+# the descriptor; the guards, its reads of the tables the hook reads too: the grouping policy's address, the padding
+# block's cell, the triangle choices' address, the round block's cell.
+signature = "29402c08"   # (the descriptor read)
+guards = [
+    { offset = 0xc, signature = "9000000c/9f00001f 9115818c" },   # (the grouping policy's address)
+    { offset = 0x8c, signature = "f943414a" },                    # (the padding block's cell read)
+    { offset = 0x188, signature = "9126c14a" },                   # (the triangle choices' address)
+    { offset = 0x210, signature = "f940916b" },                   # (the round block's cell read)
+]
+builds.e0f3ccfa = { fn = "f_817472e0" }
+
+[[site]]
+name = "physics.relXf"
+engine = "hos_site_physics_rel_xf"
+doc = "One transform is about to be expressed in another's frame (x0 the result, x1 the reference, x2 the subject); a callback that answers non-zero has done it"
+can_return = true
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:result", "x1:ptr:reference", "x2:ptr:subject"]
+# e0f3ccfa: the relative placement, f_817036a0 (five calls in the convex shapes' collision routines). The signature is
+# its first reads of the subject and its clearing of the result's last word.
+signature = "fd402040 b9004c1f"   # (the subject's low translation read; the result's last word cleared)
+builds.e0f3ccfa = { fn = "f_817036a0" }
+
+[[site]]
+name = "physics.triangle"
+engine = "hos_site_physics_triangle"
+doc = "A mesh face is about to be set up as a triangle shape (x0 the work buffer, x1 the shape); a callback that answers non-zero has done it (x0 = the shape)"
+can_return = true
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:work", "x1:ptr:shape"]
+# e0f3ccfa: the triangle set-up, f_80171a90 (40 calls in the narrow phase). The signature is its read of the face's
+# vertices; the guards, the unit pair's address formed and read (the hook names it).
+signature = "fd44a801"   # (the face's first vertex read)
+guards = [
+    { offset = 0xc4, signature = "9000000c/9f00001f 9127418c" },   # (the unit pair's base)
+    { offset = 0xcc, signature = "fd403193" },                    # (the unit pair read)
+]
+builds.e0f3ccfa = { fn = "f_80171a90" }
+
 # A movie's frame count above a 60 cap (issue 1742; game_core::video).
 [[site]]
 name = "movie.frameCount"

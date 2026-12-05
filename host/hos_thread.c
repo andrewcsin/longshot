@@ -41,8 +41,10 @@
    code's float add, subtract, multiply, divide, multiply-add and square root run as the host's operation without their
    check for a subnormal, so the host thread's MXCSR flushes as FPCR.FZ says: FTZ and DAZ with FZ, neither without (the
    host's own code that a game thread runs, its host calls, runs under it too). A lift made so calls this after each MSR
-   FPCR with the value written (without the context: it touches no guest state); a fiber's start calls it with the FPCR
-   it inherits once a lifted write has (hos_fp_native). A lift without it never calls it, and nothing here runs. */
+   FPCR with the value written (without the context: it touches no guest state); a guest thread's start and a fiber's
+   call it with the FPCR they start with once a lifted write has (hos_fp_native), so neither runs under its maker's
+   flush (Linux's pthread_create passes the maker's MXCSR on). A lift without it never calls it, and nothing here
+   runs. */
 volatile int hos_fp_native;
 void a64_fpn_mxcsr(uint64_t fpcr);
 void a64_fpn_mxcsr(uint64_t fpcr) {
@@ -649,6 +651,9 @@ static DWORD WINAPI thread_main(void *p) {
     c->x[0] = t->arg;
     c->x[30] = 0;
     c->x[31] = (t->stack + t->stack_size) & ~15ULL;
+    /* (LONGSHOT_FP_NATIVE: the thread's MXCSR follows its own FPCR from its first instruction, not its maker's, which
+       a thread made on Linux inherits) */
+    if (hos_fp_native) a64_fpn_mxcsr(c->fpcr);
     A64Fn f = hos_game_lookup(t->entry);
     if (!f) hos_fatal(c, "thread %s: entry %#llx is not a function", t->name, (unsigned long long)t->entry);
     hos_vcore_back();   /* (virtual cores: before any guest code) */

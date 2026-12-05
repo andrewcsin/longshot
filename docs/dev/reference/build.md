@@ -991,8 +991,8 @@ Every float add, subtract, multiply, divide, fused multiply-add and square root 
 its check for a NaN or a subnormal ([floating point](builder.md#floating-point)), and the game threads' MXCSR follows
 FPCR.FZ; `LONGSHOT_FP_NATIVE=0` (or `off`, `no`, `false`, empty) lifts them with their check, as before. The switch is
 in the lift's key and every function's: turning it on or off lifts every unit again. On main (Ryzen 9 3900X, RTX 3080)
-the game's loop is about 10 % shorter at Lake Hylia and the same in the Market; the Steam Deck spent 12 to 20 % less
-CPU time a frame with its first form (#2235).
+the game's loop is 8 to 9 % shorter in the Market, Hyrule Field and Lake Hylia; the Steam Deck spends 7 to 9 % less CPU
+time a frame (#2235).
 A function of more than 60,000 mid IR instructions is split into pieces of
 about 20,000 for the compiler (`longshot-builder dev lift --split-over N --split-piece N`; `0`: no split), and lifted units are
 compiled with two caps on LLVM's slowest passes (`-mllvm -cgpp-huge-func=1000 -grow-region-complexity-budget=1000`).

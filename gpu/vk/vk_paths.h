@@ -27,7 +27,7 @@ namespace mkwvk {
 /// MAX_PATH's UTF-16 units, and the manifest's longPathAware lets a path be longer still): never MAX_PATH, which cut the
 /// host's longer game folder paths short here
 constexpr DWORD kPathCap = 4096;
-/// The game's executable path as the host gave it (MkwVkHost.game_path, version 90: host/hos_paths.h hos_game_path_a's,
+/// The game's executable path as the host gave it (MkwVkHost.game_path, version 96: host/hos_paths.h hos_game_path_a's,
 /// UTF-8, the bin/ rule applied), set by mkwvk_init; empty without one (a tool): the module's own GetModuleFileName then
 inline std::string host_game_module;
 inline DWORD game_module_path(char* buf, DWORD size) {

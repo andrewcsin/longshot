@@ -165,7 +165,7 @@ int hos_ab_value_at(const char *name, int normal, int side) {
     }
     return (e & 1) && side == 1 ? ab.value : normal;
 }
-/* (MkwVkHost.ab_value, version 90) the same by the name's text alone: the renderer's names may come from a buffer that
+/* (MkwVkHost.ab_value, version 96) the same by the name's text alone: the renderer's names may come from a buffer that
    holds one name now and another later (a copy made for each call, in another process), so its address says nothing.
    Outside an A/B one load, as hos_ab_value; inside one a strcmp on every call, on both sides alike */
 int hos_ab_value_text(const char *name, int normal) {

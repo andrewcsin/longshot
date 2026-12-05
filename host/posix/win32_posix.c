@@ -1495,7 +1495,7 @@ DWORD GetWindowThreadProcessId(HWND w, DWORD *pid) {
     return w ? GetCurrentThreadId() : 0;
 }
 /* (longshot) game/crates/longshot-game/src/builder_link.rs: the builder shows it (1 shown, 0 not, -1 no builder). The Vulkan
-   back end's copy (HOS_POSIX_RENDERER) has it through MkwVkHost.builder_message_box, which mkwvk_init sets (version 90),
+   back end's copy (HOS_POSIX_RENDERER) has it through MkwVkHost.builder_message_box, which mkwvk_init sets (version 96),
    never the executable's symbol by name; weak elsewhere, for a link without the game side */
 #ifdef HOS_POSIX_RENDERER
 __attribute__((visibility("hidden"))) int (*hos_posix_message_box)(const char *title, const char *text);

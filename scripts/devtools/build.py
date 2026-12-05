@@ -526,7 +526,7 @@ def cmd_vk(a):
         bad = [l for l in nm.stdout.splitlines() if not l.lstrip().startswith("w ")]
         if bad:
             die("longshot_vk.so has undefined mkwvk symbols:\n" + "\n".join(bad))
-        # (and none of the executable's: the renderer reaches the host through MkwVkHost alone, MKWVK_API_VERSION 90)
+        # (and none of the executable's: the renderer reaches the host through MkwVkHost alone, MKWVK_API_VERSION 96)
         nm = subprocess.run(["nm", "-D", "--undefined-only", so], capture_output=True, text=True)
         host = host_symbols(nm.stdout)
         if host:

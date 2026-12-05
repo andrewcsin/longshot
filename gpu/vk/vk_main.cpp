@@ -2399,7 +2399,7 @@ static const MkwVkRenderer* init_body(const MkwVkHost* h) {
     }
     host_storage = *h;
     host = &host_storage;
-    // (version 90: the game's path and the builder's brokers from the table, never looked up in the executable by name)
+    // (version 96: the game's path and the builder's brokers from the table, never looked up in the executable by name)
     if (host->game_path) {
         if (const char* p = host->game_path()) host_game_module = p;
     }

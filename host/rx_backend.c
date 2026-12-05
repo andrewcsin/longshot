@@ -320,7 +320,7 @@ static int64_t host_collect(uint32_t **pages) {
 static int64_t host_collect_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) { (void)ranges, (void)n; *pages = 0; return 0; }
 #endif
 static void host_free_pages(uint32_t *pages) { free(pages); }
-/* (version 90) a page list, guest page numbers as collect_written gives them: hos_mark_written bounds each to the window */
+/* (version 96) a page list, guest page numbers as collect_written gives them: hos_mark_written bounds each to the window */
 static void host_mark_written(const uint32_t *pages, int64_t n) {
 #if defined(A64_WRITE_TRACK) && !defined(__EMSCRIPTEN__)
     uint8_t *const base = hos_guest_base();
@@ -412,7 +412,7 @@ static void host_slept_ns(int64_t out[2]) {
     out[1] = hos_slept_ns[1] + __atomic_load_n(&hos_acquire_slept_ns, __ATOMIC_RELAXED);
 }
 
-/* (longshot) MkwVkHost.ab_value (version 36): the switch's value under the A/B by the name's text (version 90:
+/* (longshot) MkwVkHost.ab_value (version 36): the switch's value under the A/B by the name's text (version 96:
    hos_ab_value_text, not hos_ab_value's table of addresses, which a name copied into one buffer for each call would
    fool). Its cost outside an A/B is one load, as for the host's own readers */
 static int host_ab_value(const char *name, int normal) { return hos_ab_value_text(name, normal); }
@@ -474,7 +474,7 @@ static uintptr_t host_vulkan_loader_proc(void) {
 }
 #endif
 
-/* (version 90) the guest window's memfd (hos_main.c's, Linux; -1 anonymous memory or Windows) and the game's executable
+/* (version 96) the guest window's memfd (hos_main.c's, Linux; -1 anonymous memory or Windows) and the game's executable
    path (host/hos_paths.h's rule, UTF-8, made once) for the renderer, which looked both up in the executable by name before */
 #if !defined(_WIN32) && !defined(A64_MEM_ZERO)
 int hos_posix_guest_memfd(void);
@@ -883,7 +883,7 @@ int rx_capabilities(LsCapabilities *out) {
     return vk && vk->version >= 71 && vk->capabilities ? vk->capabilities(out) : 0;
 }
 /* (the NFC Scan row's state is the host's: filled here, not by the renderer calling nfc_scan back from inside the call,
-   version 90) */
+   version 96) */
 int rx_renderer_status(LsRendererStatus *out) {
     if (!(vk && vk->version >= 71 && vk->renderer_status ? vk->renderer_status(out) : 0)) return 0;
     const int scan = hos_nfc_scan(0);

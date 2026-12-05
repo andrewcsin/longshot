@@ -200,13 +200,13 @@ typedef struct MkwVkHost {
        free_pages) */
     int64_t (*collect_written)(uint32_t **pages);
     void (*free_pages)(uint32_t *pages);
-    /* (version 90) the soft write watch's marks set again on n guest pages (page numbers as collect_written gives them:
+    /* (version 96) the soft write watch's marks set again on n guest pages (page numbers as collect_written gives them:
        (guest address - guest_base) >> 12), one call for a batch: the renderer's own writes the next collection reports */
     void (*mark_written)(const uint32_t *pages, int64_t n);
     /* clocks: the guest tick (31.25 MHz from the start), host ns */
     uint64_t (*ticks)(void);
     int64_t (*now_ns)(void);
-    /* (NVN texture layouts: the renderer's own copy of host/nvn_layout.c since version 90, gpu/vk/nvn_layout.cpp) */
+    /* (NVN texture layouts: the renderer's own copy of host/nvn_layout.c since version 96, gpu/vk/nvn_layout.cpp) */
     int (*depth_minus_w)(void);
     /* the memory pools ({guest start, size} each; returns the count, at most max) and a number that changes with
        them (host/nvdrv.c) */
@@ -347,7 +347,7 @@ typedef struct MkwVkHost {
     void (*mods_state)(uint32_t *prompt, uint64_t *changed);
     /* (version 36, longshot) a renderer switch's value under that A/B (host/hos_ab.c hos_ab_value): normal outside the A/B, on
        side 0 and for any other name; the A/B's value on side 1 when name is its switch. name is any NUL-ended string, read
-       at the call alone (version 90: the host compares its text, never its address). gpu/vk/vk_draw.cpp asks for RX_VK_MESH_CONV at each recording's start,
+       at the call alone (version 96: the host compares its text, never its address). gpu/vk/vk_draw.cpp asks for RX_VK_MESH_CONV at each recording's start,
        so HOS_AB=RX_VK_MESH_CONV=<v> measures the indirect mesh draws' conversion one way against the other */
     int (*ab_value)(const char *name, int normal);
     /* Version 41: request a live output preview. */

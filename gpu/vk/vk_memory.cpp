@@ -369,7 +369,7 @@ bool import_dma_buf(uint64_t lo, uint64_t hi, Pool& p) {
     static uint64_t piece = 0;
     if (dmabuf_memfd == -2) {
         dmabuf_memfd = -1;
-        const bool asked = !env_on("RX_VK_NO_DMABUF") && host->guest_memfd;   // (MkwVkHost.guest_memfd, version 90)
+        const bool asked = !env_on("RX_VK_NO_DMABUF") && host->guest_memfd;   // (MkwVkHost.guest_memfd, version 96)
         const int fd = asked ? host->guest_memfd() : -1;
         // (NVIDIA's driver offers a dma-buf of the window two memory types, host visible and coherent (dma_buf_memory's choice)
         // and one with no flags, and refuses the first: VK_ERROR_OUT_OF_DEVICE_MEMORY for every pool, the sparse ones unbound,

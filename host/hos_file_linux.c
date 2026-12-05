@@ -38,7 +38,7 @@
 #include "../game/game.h"
 
 /* (the renderer's module, its own copy (HOS_FILE_RENDERER, build-compile's plan.rs): the executable's client through
-   MkwVkHost.builder_file_fd, which mkwvk_init sets (gpu/vk/vk_main.cpp; version 90), never the executable's symbol by
+   MkwVkHost.builder_file_fd, which mkwvk_init sets (gpu/vk/vk_main.cpp; version 96), never the executable's symbol by
    name; null before then or without a game side. The executable's link needs it: a strong reference there) */
 #ifdef HOS_FILE_RENDERER
 int (*hos_file_renderer_broker)(int op, uint32_t flags, uint32_t mode, const char *path, const char *path2, int *err,

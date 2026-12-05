@@ -3307,7 +3307,7 @@ bool upload_all_zero(Texture& tex, uint64_t total, const Ranges* dirty, bool wid
     bool holes_used = false;
 #if defined(__linux__)
     {
-        static const int memfd = host->guest_memfd ? host->guest_memfd() : -1;   // (MkwVkHost.guest_memfd, version 90)
+        static const int memfd = host->guest_memfd ? host->guest_memfd() : -1;   // (MkwVkHost.guest_memfd, version 96)
         const uint8_t* base = host->guest_base();
         const uint64_t window = host->guest_size();
         const bool in_window = base && p >= base && (uint64_t)(p - base) <= window && total <= window - (uint64_t)(p - base);

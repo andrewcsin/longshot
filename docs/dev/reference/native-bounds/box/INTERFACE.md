@@ -52,6 +52,7 @@ Return **1** when the call is done:
   stores them at `out` (and marks the page written);
 - `res->fpsr`: the status bits the routine raises (SPEC.md section 0; bits already set in `call->fpsr` may be left out,
   IXC never needs reporting). The caller ORs them into the guest's;
+- `res->left`: what the call leaves below the stack top (SPEC.md 4.1; below);
 - `res->meshes`: the model's mesh count `n`; `res->boxes`: how many local boxes were put under a matrix (one a
   single-bone mesh, `count` a multi-bone mesh). Both are for the caller's statistics only;
 - `res->why = BOUNDS_BOX_DONE`.
@@ -64,15 +65,28 @@ Return **0** when the call is declined: nothing written anywhere, `res->why` = o
 | `BOUNDS_BOX_ALIAS` | a read overlaps the output box or the working area, or the output box overlaps the working area |
 | `BOUNDS_BOX_CLASS_FN` | a class table entry the routine asks is not the known function (SPEC.md 1.2) |
 | `BOUNDS_BOX_PER_VERTEX` | a mesh takes the per-vertex form (SPEC.md 3.3) |
-| `BOUNDS_BOX_VALUE` | a value for which the kernel cannot give the routine's exact bits or status bits |
+| `BOUNDS_BOX_VALUE` | a value for which the kernel cannot give the routine's exact bits or status bits; and, required, under `fz` = 1 a product or fused multiply-add of SPEC.md 2.1 whose exact value lies in the flush boundary class (SPEC.md section 0), in lanes 0 to 2 of any box under a matrix or in lane 3 of the last one (left below the stack top, SPEC.md 4.1) |
 | `BOUNDS_BOX_OTHER` | anything else |
+
+`VALUE` is optional except for the flush boundary class: there the Arm and Longshot's lift give different values (a zero
+against `2^-126`), and the native path must give what the translated code gives, so a kernel must never answer such a
+call, even with the Arm's exact bits. It may decline more widely (for example on any product or fused multiply-add of
+lanes 0 to 2 whose host result is nonzero with a magnitude of at most `2^-126`). The check fails a done call in the
+class and prints how many of its cases fall in it.
 
 The caller then runs the game's own routine on the unchanged memory. Declines cost speed, not correctness: a kernel
 that declines ordinary model boxes does not do its job (HARNESS.md gives the share the reference kernel answers).
 
-There is no exit register state: the routine returns no value and leaves nothing else a caller can see (its working
-area below the stack top is dead after the return), so the kernel reports nothing but the six words and the status
-bits.
+**What the routine leaves below the stack top** (SPEC.md 4.1) is an output: a done call also fills `res->left`
+(`BoundsBoxLeft`, `bounds_kernels.h`), and the caller writes it into the working area at the offsets SPEC.md 4.1 lists:
+`left.parts` says which groups the call leaves (`BOUNDS_BOX_LEFT_MESHES` when `n` >= 1: the addresses, the last mesh's
+key, entry, local box and box; `BOUNDS_BOX_LEFT_CORNERS` when a box under a matrix was computed: `left.lo`, `left.hi`).
+The caller writes the register save area (`[stack - 0x60, stack)`) itself, from the state it handed the call; the
+kernel does not. Bytes of the working area that the call does not leave keep their values. A kernel that omits these
+fails the check.
+
+There is no exit register state: the routine returns no value and leaves nothing else a caller can see, so the kernel
+reports nothing but the six words, the status bits and what it leaves below the stack top (`res->left`).
 
 Threads: the game computes boxes on several threads; the kernel must be reentrant (no writable globals shared between
 calls).

@@ -3,7 +3,8 @@
 One routine of the game's model bounds code. A model part carries a few local spheres, each tied to one bone of the
 model's skeleton. The routine places each local sphere in the model's space with its bone's matrix and folds them, one
 after another, into one bounding sphere, which it stores in the part's sphere record. It is a whole function with no
-return value: what a caller can see afterwards is the memory it wrote and the float status. This file says what it
+return value: what a caller can see afterwards is the memory it wrote (the record, and what it leaves below the stack
+pointer: 5.1) and the float status. This file says what it
 computes, precisely enough for identical bytes. `INTERFACE.md` gives the C interface; `HARNESS.md` says how a candidate
 is checked against the game's own routine.
 
@@ -218,7 +219,23 @@ a record over its own inputs would change what it reads: that is why those calls
 **Read.** An answered call may read any byte of the ranges above except the working area, of which it may read only
 the 12 leftover bytes (they are needed only when a sphere replaces the record whole, 3.4). All those bytes are mapped.
 
-**Written.** Only the record: its first 20 bytes on every answered call that has a record, and its 12 other bytes only
-when a sphere replaced it whole (3.4); otherwise they are not written at all. Nothing else, and nothing in the working
-area: the routine's own writes there are not part of the result (nothing reads them after the call, and the check does
-not compare them). A declined call writes nothing.
+**Written.** The record: its first 20 bytes on every answered call that has a record, and its 12 other bytes only
+when a sphere replaced it whole (3.4); otherwise they are not written at all. And what the routine leaves below the
+stack pointer (5.1). Nothing else. A declined call writes nothing.
+
+### 5.1 What the routine leaves below the stack pointer
+
+The routine's working values stay in the working area after it returns, and later code that runs with the same or a
+lower stack pointer may read them before writing them (this routine itself does: its 12 leftover bytes are such
+bytes). So they are an output of the call. An answered call leaves exactly the following (offsets below the stack
+pointer `top`, little-endian; every other byte below `top` keeps the value it had at the call):
+
+| Bytes | When | What |
+|---|---|---|
+| `[top - 16, top)` | a record (the field at 56 is not 0) | the routine's register save area: the 16 bytes of the caller's state the routine saves on entry and restores on return (two 64-bit values: the caller's frame record). They are the caller's, not computed here: INTERFACE.md says who writes them |
+| `[top - 48, top - 32)` | `n` >= 2 | the centre `c[0..3]` of the last sphere placed, sphere `n - 1` (3.1), four floats |
+| `[top - 32, top - 28)` | `n` >= 2 | its radius `r` (3.1), a float |
+
+These are the parts of a working sphere record at `[top - 48, top - 16)` that the routine fills: every later sphere
+(`i` >= 1) is placed there in turn, so the last one stays; its 12 other bytes are the leftover bytes (section 1),
+which the routine never writes. Sphere 0 is not placed there. With no record nothing is written below `top`.

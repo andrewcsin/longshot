@@ -1,10 +1,3 @@
-# Brief for the session that writes the bounding-sphere kernel
-
-The complete prompt for the implementing session, from `run\briefs\implementer.md`. The run's `dispatch` tool makes its
-folder with `SPEC.md`, `INTERFACE.md`, `HARNESS.md`, `bounds_bsphere.h` and `run_check.py`.
-
----
-
 Write `bounds_bsphere.c`, the host kernel for **a model's bounding sphere from its bones' spheres** (one routine of a
 game's model bounds code: each local sphere placed with its bone's matrix, and all of them folded into one bounding
 sphere record), from the specification in this folder. Time box: 90 minutes; at the end of it, stop and report where
@@ -17,7 +10,8 @@ feedback is its output: pass or fail, and for a mismatch the case's inputs, the 
 
 Write the file in this folder, in your own structure and names, implementing the interface in `bounds_bsphere.h` exactly
 as `INTERFACE.md` describes. Follow `SPEC.md`'s formulas and its order of float operations exactly: the results must be
-bit-identical, including the float status bits and the declines. Where the spec computes several lanes together, you may
+bit-identical, including the float status bits, the declines, and what the routine leaves below the stack pointer
+(SPEC.md 5.1: `left` and `last`). Where the spec computes several lanes together, you may
 compute them together with SSE or AVX2 vectors (SSE2 on every build; AVX2 and FMA3 only where the build has them,
 `-march=x86-64-v3`, behind the compiler's feature macros, with a portable C path beside them for the AArch64 compile);
 keep `-ffp-contract=off` semantics (no fused multiply-add unless the spec says the result is fused).

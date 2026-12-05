@@ -9,8 +9,8 @@ This file says what the routine computes, precisely enough for identical float b
 own routine.
 
 What a caller of the routine can observe, and so all a kernel has to produce: the 24 bytes it leaves in the output box
-and the float status bits it raises. It returns no value. (It also writes its own working area below the stack top,
-which is dead after the call; see 4.)
+and the float status bits it raises, and the bytes it leaves in its working area below the stack top (4.1): a later
+call of other code at the same or a lower stack top can read them before writing them. It returns no value.
 
 ## 0. Conventions
 
@@ -18,8 +18,8 @@ which is dead after the call; see 4.)
 the largest finite float (`0x7f7fffff`), `-FLT_MAX` its negation (`0xff7fffff`).
 
 **Vectors.** A vector is four floats, lanes 0 to 3 in memory order (`x, y, z, w`). An operation on vectors is done lane
-by lane on all four lanes, lane 3 included: lane 3 feeds nothing that is kept, but its operations are performed and
-their status flags count. `v * s` with a scalar `s` multiplies every lane of `v` by the same `s` (`v`'s lane is the
+by lane on all four lanes, lane 3 included: lane 3 never reaches the output box, but its operations are performed,
+their status flags count, and lane 3 of the last box under a matrix is left below the stack top (4.1). `v * s` with a scalar `s` multiplies every lane of `v` by the same `s` (`v`'s lane is the
 first operand).
 
 **One operation = one Arm single-precision operation.** Addition, subtraction, multiplication: the exact result rounded
@@ -50,6 +50,21 @@ alternate handling, no traps; flush-to-zero on or off (`fz`).
   its sign with Overflow (OFC).
 - Inexact (IXC) is raised by every inexact result, but the caller only calls a kernel when IXC is already set in the
   guest's float status, so it need not be reported.
+
+**The flush boundary class (declined).** Longshot's lift, which the translated code runs, does not flush as the Arm
+does at one boundary. The Arm decides flush-to-zero on the exact value, before rounding (the rule above); the lift
+rounds first and flushes only a result that is subnormal once rounded. They differ for an operation, under `fz` = 1,
+whose exact value is nonzero with a magnitude in `[2^-126 - 2^-150, 2^-126)`: below the smallest normal, but rounding
+(to nearest, ties to even) up to it. There the Arm's result is a zero of the value's sign (with UFC) and the lift's is
+`2^-126` of that sign. With `fz` = 0 both give `2^-126`. In this routine the class can be met by a product or a fused
+multiply-add of 2.1: `p`, `t1`, `t2`, `e0`, `e1`, `e2` (for example a column lane of `2^-126` times a centre or half
+extent of `1 - 2^-24`, or `t1` from `C0 * cx = 2^-125` and `C1 * cy` just above `-2^-126`). A sum or difference of two
+floats cannot meet it (its exact value is a multiple of `2^-149`, and the interval holds none), and a comparison does
+not round. A call in which, under `fz` = 1, an operation of 2.1 meets the class in lanes 0 to 2 of any box under a
+matrix the call computes, or in lane 3 of the last one (its `lo` and `hi` are left below the stack top, all four lanes:
+4.1), is not answered: the kernel declines it (`VALUE`, section 4) and the translated code gives the lift's bytes. Lane 3
+of an earlier box reaches nothing the call leaves (the next box's corners replace it), so a kernel may answer or decline
+there.
 
 **Status bits** (the guest's float status register): IOC bit 0, DZC bit 1, OFC bit 2, UFC bit 3, IXC bit 4, IDC bit 7.
 The routine's status result is the OR of the bits raised by every operation it performs on the way it takes (an
@@ -126,7 +141,8 @@ all four lanes:
 - `e0 = |C0| * hx`, `e1 = |C1| * hy`, `e01 = e0 + e1`, `e2 = |C2| * hz`, `ext = e01 + e2` (`|C|` is the absolute value,
   lane by lane: the sign bit cleared);
 - `lo = ctr - ext`, `hi = ctr + ext`.
-Lanes 0 to 2 of `lo` and `hi` are the corners used below; lane 3 is computed (its status bits count) and not used.
+Lanes 0 to 2 of `lo` and `hi` are the corners used below; lane 3 is computed (its status bits count) and enters no
+box, but the last box under a matrix the call computes is left below the stack top with all four lanes (4.1).
 
 2.2 **A single-bone mesh** (record +0x5a zero): the mesh's box is `acc = (lo.x, lo.y, lo.z, hi.x, hi.y, hi.z)` of the
 box under the matrix of the one bone (record +0x54).
@@ -182,6 +198,9 @@ A kernel answers a call whole or not at all (`INTERFACE.md`):
   - **PER_VERTEX**: a mesh takes the per-vertex form (3.3);
   - **RANGE**: a byte the routine reads, or one of the 24 output bytes, is not inside the guest window `[0, end)`, or
     the working area (below) is not;
+  - **VALUE, the flush boundary class**: with `fz` = 1, an operation of 2.1 has an exact value in the flush boundary
+    class (section 0) in lanes 0 to 2, or in lane 3 of the last box under a matrix, where the Arm and Longshot's lift give different values (a zero against
+    `2^-126`): the native path must give what the translated code gives;
   - **ALIAS**: a byte the routine reads lies in the output box (the routine writes the output box during the call and
     would read its own values back), or in the routine's **working area**, the 0x300 bytes `[stack - 0x300, stack)`
     below the stack top at the call (the routine writes there during the call); or the output box overlaps the
@@ -197,10 +216,38 @@ A kernel answers a call whole or not at all (`INTERFACE.md`):
 - The output box's words that the routine stores and later reads are only its own (3.4): no other read sees them
   unless it overlaps the output box (ALIAS above).
 
+### 4.1 What the routine leaves below the stack top
+
+The working area is the 0x300 bytes `[stack - 0x300, stack)`. The routine's working values stay there after it
+returns, and later code that runs with the same or a lower stack top may read them before writing them (the bounding
+sphere routine does: it copies twelve such bytes into a record). So these bytes are an output of the call. A done call
+leaves exactly the following (offsets below `stack`, little-endian; every byte not listed keeps the value it had at
+the call):
+
+| Bytes | When | What |
+|---|---|---|
+| `[stack - 0x60, stack)` | always | the routine's register save area: the 96 bytes of the caller's state the routine saves on entry and restores on return (twelve 64-bit values: the caller's frame record and its callee-saved general registers). They are the caller's, not computed here: INTERFACE.md says who writes them |
+| `[stack - 0x258, stack - 0x250)` | `n` >= 1 | the 64-bit address `stack - 0x98` |
+| `[stack - 0x250, stack - 0x248)` | `n` >= 1 | `out` (64-bit) |
+| `[stack - 0x248, stack - 0x240)` | `n` >= 1 | `model` (64-bit) |
+| `[stack - 0x240, stack - 0x238)` | `n` >= 1 | the matrix holder's address (model +0xf8, 64-bit) |
+| `[stack - 0x1f8, stack - 0x1f0)` | `n` >= 1 | the last mesh's entry address, `entries + 0x70 key` (1.3; 64-bit) |
+| `[stack - 0x1f0, stack - 0x1e8)` | `n` >= 1 | the last mesh's local box address, `boxes + 24 sel` (1.5; 64-bit) |
+| `[stack - 0x1e8, stack - 0x1d0)` | `n` >= 1 | the last mesh's box as 2.4 leaves it (`amin.x, amin.y, amin.z, amax.x, amax.y, amax.z`: six floats, after the offset when it is used) |
+| `[stack - 0x180, stack - 0x170)` | a box under a matrix was computed in the call | `lo` of the last box under a matrix the call computed (2.1: all four lanes, lane 3 included, as 2.1 computes it) |
+| `[stack - 0x170, stack - 0x160)` | the same | `hi` of that box (four lanes) |
+| `[stack - 0xb8, stack - 0xb0)` | `n` >= 1 | `model` (64-bit) |
+| `[stack - 0xb0, stack - 0xac)` | `n` >= 1 | the last mesh's shape `key` (1.3), as a 32-bit integer (zero-extended) |
+
+"The last mesh" is mesh `n - 1`; "the last box under a matrix" is the one of the last bone the call put a box under,
+which belongs to the last mesh with at least one bone (a multi-bone mesh with `count` = 0 computes none). With `n` = 0
+only the save area is written. A declined call writes none of this (the translated routine then writes it).
+
 ## 5. How exactness can be reached on x86 (guidance; the rules above are what counts)
 
 These are properties of IEEE and Arm arithmetic:
-- **The class.** When, for every arithmetic operation of the call (all four lanes of 2.1 included): every product and
+- **The class.** (The flush boundary class of section 0 lies outside it: an operation in it has a host result of
+  exactly `2^-126`, which is not above `2^-126`.) When, for every arithmetic operation of the call (all four lanes of 2.1 included): every product and
   every fused multiply-add gives a finite result of magnitude above `2^-126` (strictly), or is finite with a zero
   multiplicand; every sum is finite; and, with `fz` = 1, no operand of any arithmetic operation is a nonzero subnormal
   and every sum is zero or of magnitude above `2^-126` — then nothing is NaN, infinite or tiny, the host's IEEE

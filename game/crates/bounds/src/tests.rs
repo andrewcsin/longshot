@@ -4,14 +4,20 @@ use game_sites::{Handler, SiteId};
 use host_sys::{ctx::Ctx, fake};
 use std::sync::Mutex;
 
+type BoxFn = unsafe extern "C" fn(&ffi::BoxCall, &mut ffi::BoxResult) -> i32;
+type BsphereFn = unsafe extern "C" fn(&mut ffi::BoundingSphere) -> i32;
 type MergeFn = unsafe extern "C" fn(&mut ffi::Merge) -> i32;
 thread_local! {
+    pub(super) static BOX_KERNEL: Cell<BoxFn> = const { Cell::new(ffi::bounds_model_box_80ba37a0) };
+    pub(super) static BSPHERE_KERNEL: Cell<BsphereFn> = const { Cell::new(ffi::bounds_bsphere_800a8400) };
     pub(super) static MERGE_KERNEL: Cell<MergeFn> = const { Cell::new(ffi::bounds_sphere_800a8000) };
 }
 pub(super) static TEST: Mutex<()> = Mutex::new(());
 const SIZE: usize = 4096;
 pub(super) fn setup(mode: &str, base: u64) {
     fake::reset();
+    host_sys::info::set_exefs_writes(Some(Vec::new()));
+    refresh_patch_ranges();
     fake::reserve_window(layout::WINDOW as usize);
     fake::map(base, SIZE);
     fake::set_switch("HOS_NATIVE_BOUNDS", mode);
@@ -177,6 +183,11 @@ fn bounding_sphere_check_reads_the_selected_matrix_and_the_replacement_tail() {
     assert_eq!(fire(1, &mut c), 1);
     assert!(fake::log_lines().iter().all(|(_, s)| !s.contains(" MISMATCH ")));
     assert_eq!(fake::read(out + 20, 12), residue);
+    fake::write(out, &[0xb7; 32]);
+    BSPHERE_KERNEL.set(missing_last_radius);
+    assert_eq!(fire(1, &mut c), 1);
+    BSPHERE_KERNEL.set(ffi::bounds_bsphere_800a8400);
+    assert!(fake::log_lines().iter().any(|(_, msg)| msg.contains("MISMATCH frame byte")));
 }
 
 #[test]
@@ -233,4 +244,119 @@ fn a_later_whole_sphere_copy_observes_the_previous_box_frame() {
         let at = (layout::BOX_SAVED - deeper - layout::STACK_RESIDUE) as usize;
         assert_eq!(fake::read(base + 256 + 20, 12), saved[at..at + 12]);
     }
+}
+
+unsafe extern "C" fn missing_last_radius(call: &mut ffi::BoundingSphere) -> i32 {
+    // SAFETY: the callback supplies the ordinary resolved sphere call.
+    let answer = unsafe { ffi::bounds_bsphere_800a8400(call) };
+    call.left = 0;
+    call.last[4] = 0;
+    answer
+}
+unsafe extern "C" fn missing_corners(call: &ffi::BoxCall, result: &mut ffi::BoxResult) -> i32 {
+    // SAFETY: the original kernel receives the callback's checked arguments.
+    let answer = unsafe { ffi::bounds_model_box_80ba37a0(call, result) };
+    result.left.parts &= !2;
+    answer
+}
+
+fn populated_box(base: u64) -> Ctx {
+    let mut c = arguments(0, base);
+    c.x[1] = base + 2800;
+    c.x[2] = 0;
+    let ptr = |at: u64, value: u64| fake::write(base + at, &(base + value).to_le_bytes());
+    ptr(0, 768);
+    fake::write(base + layout::MODEL_MESH_COUNT as u64, &1u16.to_le_bytes());
+    ptr(layout::MODEL_INDICES as u64, 1540);
+    ptr(layout::MODEL_ENTRIES as u64, 1600);
+    ptr(layout::MODEL_SHAPES as u64, 1752);
+    ptr(layout::MODEL_HOLDER, 2200);
+    fake::write(base + 768 + layout::CLASS_SHAPE, &layout::SHAPE_FN.to_le_bytes());
+    fake::write(base + 768 + layout::CLASS_MESH_BOX, &layout::MESH_BOX_FN.to_le_bytes());
+    ptr(1752, 1800);
+    ptr(1600, 1900);
+    ptr(1900 + layout::MESH_LOCAL_BOXES, 2020);
+    ptr(2200 + layout::PALETTE as u64, 2300);
+    fake::write(base + 2300 + 48, [1f32, 2., 3., 4.].map(f32::to_le_bytes).as_flattened());
+    c
+}
+
+#[test]
+fn populated_model_leaves_only_the_groups_its_meshes_used_and_detects_a_lost_group() {
+    let _lock = TEST.lock().unwrap();
+    let base = 1 << 36;
+    setup("1", base);
+    let mut c = populated_box(base);
+    let sp = c.x[31];
+    let corners = [1f32, 2., 3., 4., 1., 2., 3., 4.].map(f32::to_le_bytes);
+    let finished = [1f32, 2., 3., 1., 2., 3.].map(f32::to_le_bytes);
+    assert_eq!(fire(0, &mut c), 1);
+    assert_eq!(fake::read(sp - layout::BOX_CORNERS, 32), corners.as_flattened());
+    assert_eq!(fake::read(c.x[1], 24), finished.as_flattened());
+
+    fake::write(base + 1900 + layout::MESH_MULTI as u64, &[1]);
+    fake::write(sp - layout::BOX_CORNERS, &[0x5a; 32]);
+    assert_eq!(fire(0, &mut c), 1);
+    assert_eq!(fake::read(sp - layout::BOX_CORNERS, 32), [0x5a; 32]);
+
+    setup("check", base);
+    let mut c = populated_box(base);
+    fake::add_function(layout::BOX, move |args| {
+        fake::write(args[1], finished.as_flattened());
+        fake::write(
+            sp - layout::BOX_ARGUMENTS,
+            [sp - layout::BOX_LOCAL, args[1], base, base + 2200].map(u64::to_le_bytes).as_flattened(),
+        );
+        fake::write(sp - layout::BOX_ENTRY, [base + 1600, base + 2020].map(u64::to_le_bytes).as_flattened());
+        fake::write(sp - layout::BOX_FINISHED, finished.as_flattened());
+        fake::write(sp - layout::BOX_MODEL_KEY, &base.to_le_bytes());
+        fake::write(sp - layout::BOX_CORNERS, corners.as_flattened());
+        host_sys::call::CallResult::default()
+    });
+    assert_eq!(fire(0, &mut c), 1);
+    assert!(fake::log_lines().iter().all(|(_, msg)| !msg.contains("MISMATCH")));
+    c.x[0] = base;
+    fake::write(sp - layout::BOX_CORNERS, &[0x5a; 32]);
+    BOX_KERNEL.set(missing_corners);
+    assert_eq!(fire(0, &mut c), 1);
+    BOX_KERNEL.set(ffi::bounds_model_box_80ba37a0);
+    assert!(fake::log_lines().iter().any(|(_, msg)| msg.contains("MISMATCH frame byte")));
+}
+
+#[test]
+fn both_fresh_kernels_decline_a_product_that_rounds_up_under_fz() {
+    let _lock = TEST.lock().unwrap();
+    let base = 1 << 36;
+    let near_one = f32::from_bits(1f32.to_bits() - 1);
+    setup("1", base);
+    let mut c = populated_box(base);
+    fake::write(base + 2300, &f32::MIN_POSITIVE.to_le_bytes());
+    fake::write(base + 2020, &near_one.to_le_bytes());
+    assert_eq!(fire(0, &mut c), 0);
+    assert!(fake::marks().is_empty());
+
+    setup("1", base);
+    let mut c = arguments(1, base);
+    fake::write(base + 1024, &f32::MIN_POSITIVE.to_le_bytes());
+    fake::write(base + 1280, &near_one.to_le_bytes());
+    assert_eq!(fire(1, &mut c), 0);
+    assert!(fake::marks().is_empty());
+}
+
+#[test]
+fn patched_code_and_unknown_coverage_leave_each_affected_piece_translated() {
+    let _lock = TEST.lock().unwrap();
+    let base = 1 << 36;
+    setup("1", base);
+    let mut c = arguments(0, base);
+    for &(at, len) in layout::BOX_CODE {
+        host_sys::info::set_exefs_writes(Some(vec![(at + len - 1, at + len)]));
+        refresh_patch_ranges();
+        assert_eq!(fire(0, &mut c), 0);
+        assert!(stock(BOUNDING_SPHERE.slot) && stock(SPHERE_MERGE.slot));
+    }
+    host_sys::info::set_exefs_writes(None);
+    refresh_patch_ranges();
+    assert!((0..4).all(|slot| !stock(slot)));
+    assert!(fake::marks().is_empty());
 }

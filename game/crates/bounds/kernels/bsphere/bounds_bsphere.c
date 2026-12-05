@@ -1,588 +1,498 @@
 #include "bounds_bsphere.h"
 
 #include <math.h>
+#include <stdbool.h>
 #include <string.h>
 
 #if defined(__SSE2__)
 #include <immintrin.h>
 #endif
 
-#define MIN_NORMAL_BITS UINT32_C(0x00800000)
-#define INFINITY_BITS UINT32_C(0x7f800000)
-#define SQUARE_CUTOFF UINT32_C(0x20000000)
-#define DISTANCE_EPS 0x1.a36e2ep-14f
-
-static inline uint32_t magnitude(float x)
-{
-    uint32_t bits;
-    memcpy(&bits, &x, sizeof(bits));
-    return bits & UINT32_C(0x7fffffff);
-}
-
-static inline int tiny_nonzero(uint32_t bits, uint32_t cutoff)
-{
-    return bits - 1 < cutoff;
-}
-
-static inline int finite_float(float x)
-{
-    return magnitude(x) < INFINITY_BITS;
-}
-
-static inline int valid_sum(float result, int fz)
-{
-    uint32_t bits = magnitude(result);
-    return bits < INFINITY_BITS && !(fz && tiny_nonzero(bits, MIN_NORMAL_BITS));
-}
-
-static inline int valid_product(float result, float a, float b)
-{
-    uint32_t bits = magnitude(result);
-    if (bits > MIN_NORMAL_BITS)
-        return bits < INFINITY_BITS;
-    return bits == 0 && (magnitude(a) == 0 || magnitude(b) == 0);
-}
-
-static inline int valid_fused(float result, float a, float b, float w)
-{
-    uint32_t bits = magnitude(result);
-    if (bits > MIN_NORMAL_BITS)
-        return bits < INFINITY_BITS;
-    return bits == 0 && (double)a * (double)b == -(double)w;
-}
-
-#if !defined(__SSE2__) || !defined(__FMA__)
-static inline float fused_float(float a, float b, float w)
-{
-    double product = (double)a * (double)b;
-    double sum = product + (double)w;
-    uint64_t bits;
-    memcpy(&bits, &sum, sizeof(bits));
-    uint64_t exponent = (bits >> 52) & UINT64_C(0x7ff);
-
-    /* Only a float midpoint can double-round. This range starts at
-       half the least subnormal and ends with the overflow midpoint. */
-    if (exponent >= 873 && exponent <= 1150) {
-        unsigned low_bits = 29 + (exponent < 897 ? 897 - (unsigned)exponent : 0);
-        uint64_t halfway = UINT64_C(1) << (low_bits - 1);
-        uint64_t significand = (bits & UINT64_C(0x000fffffffffffff)) |
-                               UINT64_C(0x0010000000000000);
-        if ((significand & (2 * halfway - 1)) == halfway) {
-            /* FastTwoSum with the larger term first gives the exact residual. */
-            double residual = fabs(product) >= fabs((double)w)
-                ? (product - sum) + (double)w
-                : ((double)w - sum) + product;
-            if (residual != 0.0) {
-                if ((residual < 0.0) == (bits >> 63))
-                    ++bits;
-                else
-                    --bits;
-                memcpy(&sum, &bits, sizeof(sum));
-            }
-        }
-    }
-    return (float)sum;
-}
+#if defined(__AVX2__) && defined(__FMA__)
+#define VECTOR_KERNEL 1
+#else
+#define VECTOR_KERNEL 0
 #endif
 
-#if defined(__SSE2__)
-
-typedef __m128 Centre;
-
-static inline __m128i abs_lanes(__m128 v)
-{
-    return _mm_and_si128(_mm_castps_si128(v), _mm_set1_epi32(0x7fffffff));
-}
-
-static inline __m128i zero_lanes(__m128i magnitude_bits)
-{
-    return _mm_cmpeq_epi32(magnitude_bits, _mm_setzero_si128());
-}
-
-static inline __m128i tiny_lanes(__m128i bits, int cutoff)
-{
-    /* Bias positive magnitudes into signed order, leaving zero at INT_MAX. */
-    return _mm_cmpgt_epi32(_mm_set1_epi32(INT32_MIN + cutoff),
-                          _mm_add_epi32(bits, _mm_set1_epi32(INT32_MAX)));
-}
-
-static inline __m128i nonfinite_lanes(__m128i bits)
-{
-    return _mm_cmpgt_epi32(bits, _mm_set1_epi32(INFINITY_BITS - 1));
-}
-
-static inline int any_lanes(__m128i mask)
-{
-    return _mm_movemask_ps(_mm_castsi128_ps(mask));
-}
-
-static inline __m128i bad_sum_lanes(__m128 value, int fz)
-{
-    __m128i bits = abs_lanes(value);
-    __m128i bad = nonfinite_lanes(bits);
-    if (fz)
-        bad = _mm_or_si128(bad, tiny_lanes(bits, MIN_NORMAL_BITS));
-    return bad;
-}
-
-static inline __m128i low_product_lanes(__m128i result, __m128i zero_operand)
-{
-    return _mm_cmpgt_epi32(_mm_set1_epi32(MIN_NORMAL_BITS + 1),
-                           _mm_or_si128(result, _mm_and_si128(zero_operand,
-                                                            _mm_set1_epi32(INT32_MAX))));
-}
-
-static inline __m128 lane1(__m128 v)
-{
-    return _mm_shuffle_ps(v, v, _MM_SHUFFLE(1, 1, 1, 1));
-}
-
-static inline __m128 lane2(__m128 v)
-{
-    return _mm_shuffle_ps(v, v, _MM_SHUFFLE(2, 2, 2, 2));
-}
-
-static inline __m128 lane3(__m128 v)
-{
-    return _mm_shuffle_ps(v, v, _MM_SHUFFLE(3, 3, 3, 3));
-}
-
-static inline __m128 sum_square_pairs(__m128 v)
-{
-    __m128 squares = _mm_mul_ps(v, v);
-    return _mm_add_ps(_mm_movehl_ps(squares, squares), squares);
-}
-
-static inline __m128 square_sum(__m128 v)
-{
-    __m128 pairs = sum_square_pairs(v);
-    return _mm_add_ss(pairs, lane1(pairs));
-}
-
-static inline __m128 row_norms_squared(__m128 a, __m128 b, __m128 c)
-{
-    __m128 ab = _mm_movelh_ps(sum_square_pairs(a), sum_square_pairs(b));
-    __m128 cc = sum_square_pairs(c);
-    __m128 even = _mm_shuffle_ps(ab, cc, _MM_SHUFFLE(0, 0, 2, 0));
-    __m128 odd = _mm_shuffle_ps(ab, cc, _MM_SHUFFLE(1, 1, 3, 1));
-    return _mm_add_ps(even, odd);
-}
-
-static inline __m128 fused_lanes(__m128 a, __m128 b, __m128 w)
-{
-#if defined(__FMA__)
-    return _mm_fmadd_ps(a, b, w);
-#else
-    float av[4], bv[4], wv[4], result[4];
-    _mm_storeu_ps(av, a);
-    _mm_storeu_ps(bv, b);
-    _mm_storeu_ps(wv, w);
-    for (int i = 0; i < 4; ++i)
-        result[i] = fused_float(av[i], bv[i], wv[i]);
-    return _mm_loadu_ps(result);
-#endif
-}
-
-static int check_centre_products(__m128 a, __m128 b, __m128 c, __m128 local,
-                                 __m128 p, __m128 q, __m128 u)
-{
-    float av[4], bv[4], cv[4], lv[4], pv[4], qv[4], uv[4];
-    _mm_storeu_ps(av, a);
-    _mm_storeu_ps(bv, b);
-    _mm_storeu_ps(cv, c);
-    _mm_storeu_ps(lv, local);
-    _mm_storeu_ps(pv, p);
-    _mm_storeu_ps(qv, q);
-    _mm_storeu_ps(uv, u);
-    for (int i = 0; i < 4; ++i) {
-        if (!valid_product(pv[i], av[i], lv[0]) ||
-            !valid_fused(qv[i], bv[i], lv[1], pv[i]) ||
-            !valid_fused(uv[i], cv[i], lv[2], qv[i]))
-            return 0;
-    }
-    return 1;
-}
-
-static inline int place_sphere(const uint8_t *sphere, const uint8_t *matrix,
-                               int fz, Centre *centre, float *radius)
-{
-    __m128 local = _mm_loadu_ps((const float *)sphere);
-    __m128 a = _mm_loadu_ps((const float *)matrix);
-    __m128 b = _mm_loadu_ps((const float *)(matrix + 16));
-    __m128 c = _mm_loadu_ps((const float *)(matrix + 32));
-    __m128 position = _mm_loadu_ps((const float *)(matrix + 48));
-
-    __m128 p = _mm_mul_ps(a, _mm_shuffle_ps(local, local, _MM_SHUFFLE(0, 0, 0, 0)));
-    __m128 q = fused_lanes(b, lane1(local), p);
-    __m128 u = fused_lanes(c, lane2(local), q);
-    __m128 placed = _mm_add_ps(u, position);
-    __m128 rows = row_norms_squared(a, b, c);
-    __m128 lengths = _mm_sqrt_ps(rows);
-    __m128 scale = _mm_max_ss(_mm_max_ss(lengths, lane1(lengths)), lane2(lengths));
-    float rho = _mm_cvtss_f32(lane3(local));
-    float r = _mm_cvtss_f32(_mm_mul_ss(scale, lane3(local)));
-
-    /* Squares of these magnitudes are either zero or large. Their positive
-       sums all stay in range if the final row sums are finite. */
-    __m128i am = abs_lanes(a), bm = abs_lanes(b), cm = abs_lanes(c);
-    __m128i bad_squares = _mm_or_si128(tiny_lanes(am, SQUARE_CUTOFF),
-                                      tiny_lanes(bm, SQUARE_CUTOFF));
-    bad_squares = _mm_or_si128(bad_squares, tiny_lanes(cm, SQUARE_CUTOFF));
-    __m128i bad = _mm_or_si128(bad_squares, nonfinite_lanes(abs_lanes(rows)));
-    bad = _mm_or_si128(bad, bad_sum_lanes(placed, fz));
-    if (fz) {
-        bad = _mm_or_si128(bad, tiny_lanes(abs_lanes(local), MIN_NORMAL_BITS - 1));
-        bad = _mm_or_si128(bad, tiny_lanes(abs_lanes(position), MIN_NORMAL_BITS - 1));
-    }
-    if (any_lanes(bad) || !valid_product(r, rho, _mm_cvtss_f32(scale)))
-        return 0;
-
-    /* A finite placed centre implies finite operands and intermediates.
-       Zero products with a zero factor need no exact cancellation check. */
-    __m128i local_zero = zero_lanes(abs_lanes(local));
-    __m128i xz = _mm_shuffle_epi32(local_zero, _MM_SHUFFLE(0, 0, 0, 0));
-    __m128i yz = _mm_shuffle_epi32(local_zero, _MM_SHUFFLE(1, 1, 1, 1));
-    __m128i zz = _mm_shuffle_epi32(local_zero, _MM_SHUFFLE(2, 2, 2, 2));
-    __m128i pm = abs_lanes(p), qm = abs_lanes(q), um = abs_lanes(u);
-    __m128i p_zero = _mm_or_si128(zero_lanes(am), xz);
-    __m128i q_zero = _mm_and_si128(zero_lanes(pm), _mm_or_si128(zero_lanes(bm), yz));
-    __m128i u_zero = _mm_and_si128(zero_lanes(qm), _mm_or_si128(zero_lanes(cm), zz));
-    __m128i low = _mm_or_si128(low_product_lanes(pm, p_zero), low_product_lanes(qm, q_zero));
-    low = _mm_or_si128(low, low_product_lanes(um, u_zero));
-    if (any_lanes(low) && !check_centre_products(a, b, c, local, p, q, u))
-        return 0;
-
-    *centre = placed;
-    *radius = r;
-    return 1;
-}
-
-static inline Centre centre_delta(Centre a, Centre b)
-{
-    return _mm_sub_ps(a, b);
-}
-
-static inline int squared_distance(Centre delta, float *distance)
-{
-    if (any_lanes(tiny_lanes(abs_lanes(delta), SQUARE_CUTOFF)))
-        return 0;
-    *distance = _mm_cvtss_f32(square_sum(delta));
-    return finite_float(*distance);
-}
-
-static inline float distance_root(float d)
-{
-    __m128 v = _mm_set_ss(d);
-    return _mm_cvtss_f32(_mm_sqrt_ss(v));
-}
-
-static inline int move_centre(Centre *centre, Centre delta, float fraction, int fz)
-{
-    __m128 moved = _mm_mul_ps(delta, _mm_set1_ps(fraction));
-    __m128 result = _mm_add_ps(*centre, moved);
-    __m128i delta_zero = zero_lanes(abs_lanes(delta));
-    __m128i fraction_zero = _mm_set1_epi32(-(magnitude(fraction) == 0));
-    __m128i low = low_product_lanes(abs_lanes(moved), _mm_or_si128(delta_zero, fraction_zero));
-    if (any_lanes(_mm_or_si128(low, bad_sum_lanes(result, fz))))
-        return 0;
-    *centre = result;
-    return 1;
-}
-
-static inline void store_centre(uint8_t *record, Centre centre)
-{
-    _mm_storeu_ps((float *)record, centre);
-}
-
-#else
-
-typedef struct {
+typedef union {
     float lane[4];
+#if VECTOR_KERNEL
+    __m128 vector;
+#endif
 } Centre;
 
-static inline float square_sum(Centre a)
-{
-    float p0 = a.lane[0] * a.lane[0];
-    float p1 = a.lane[1] * a.lane[1];
-    float p2 = a.lane[2] * a.lane[2];
-    float p3 = a.lane[3] * a.lane[3];
-    return (p2 + p0) + (p3 + p1);
-}
+typedef struct {
+    Centre centre;
+    float radius;
+} Sphere;
 
-static inline int squared_distance(Centre delta, float *distance)
-{
-    for (int k = 0; k < 4; ++k) {
-        if (tiny_nonzero(magnitude(delta.lane[k]), SQUARE_CUTOFF))
-            return 0;
-    }
-    *distance = square_sum(delta);
-    return finite_float(*distance);
-}
-
-static inline int place_sphere(const uint8_t *sphere, const uint8_t *matrix,
-                               int fz, Centre *centre, float *radius)
-{
-    Centre local, rows[4];
-    memcpy(&local, sphere, sizeof(local));
-    memcpy(rows, matrix, sizeof(rows));
-
-    float lengths[3];
-    for (int j = 0; j < 3; ++j) {
-        float squared;
-        if (!squared_distance(rows[j], &squared))
-            return 0;
-        lengths[j] = sqrtf(squared);
-    }
-    float scale = lengths[0];
-    if (scale < lengths[1])
-        scale = lengths[1];
-    if (scale < lengths[2])
-        scale = lengths[2];
-
-    if (fz) {
-        for (int k = 0; k < 4; ++k) {
-            if (tiny_nonzero(magnitude(local.lane[k]), MIN_NORMAL_BITS - 1) ||
-                tiny_nonzero(magnitude(rows[3].lane[k]), MIN_NORMAL_BITS - 1))
-                return 0;
-        }
-    }
-
-    for (int k = 0; k < 4; ++k) {
-        float p = rows[0].lane[k] * local.lane[0];
-        if (!valid_product(p, rows[0].lane[k], local.lane[0]))
-            return 0;
-        float q = fused_float(rows[1].lane[k], local.lane[1], p);
-        if (!valid_fused(q, rows[1].lane[k], local.lane[1], p))
-            return 0;
-        float u = fused_float(rows[2].lane[k], local.lane[2], q);
-        if (!valid_fused(u, rows[2].lane[k], local.lane[2], q))
-            return 0;
-        centre->lane[k] = u + rows[3].lane[k];
-        if (!valid_sum(centre->lane[k], fz))
-            return 0;
-    }
-
-    *radius = local.lane[3] * scale;
-    return valid_product(*radius, local.lane[3], scale);
-}
-
-static inline Centre centre_delta(Centre a, Centre b)
-{
-    Centre delta;
-    for (int k = 0; k < 4; ++k)
-        delta.lane[k] = a.lane[k] - b.lane[k];
-    return delta;
-}
-
-static inline float distance_root(float d)
-{
-    return sqrtf(d);
-}
-
-static inline int move_centre(Centre *centre, Centre delta, float fraction, int fz)
-{
-    for (int k = 0; k < 4; ++k) {
-        float moved = delta.lane[k] * fraction;
-        if (!valid_product(moved, delta.lane[k], fraction))
-            return 0;
-        centre->lane[k] += moved;
-        if (!valid_sum(centre->lane[k], fz))
-            return 0;
-    }
-    return 1;
-}
-
-static inline void store_centre(uint8_t *record, Centre centre)
-{
-    memcpy(record, &centre, sizeof(centre));
-}
-
-#endif
-
-static inline uint64_t read_u64(const uint8_t *p)
+static uint64_t read_u64(const uint8_t *p)
 {
     uint64_t value;
     memcpy(&value, p, sizeof(value));
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    value = __builtin_bswap64(value);
-#endif
     return value;
 }
 
-static inline uint16_t read_u16(const uint8_t *p)
+static unsigned read_index(const uint8_t *p)
 {
     uint16_t value;
     memcpy(&value, p, sizeof(value));
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    value = __builtin_bswap16(value);
-#endif
     return value;
 }
 
-static inline int valid_range(uint64_t base, uint64_t offset, uint64_t size)
+static bool touches_output(uint64_t start, uint64_t length,
+                           uint64_t record, uint64_t frame)
 {
-    return base <= BSPHERE_WINDOW - offset - size;
+    /* The unsigned differences also work for ranges starting at address zero. */
+    return record - (start - 31) < length + 31 ||
+           frame - (start - 143) < length + 143;
 }
 
-static inline int overlaps(uint64_t end_minus_one, uint64_t size,
-                           uint64_t start, uint64_t length)
+static uint32_t magnitude(float value)
 {
-    return end_minus_one - start < size + length - 1;
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    return bits & UINT32_C(0x7fffffff);
 }
 
-static inline int touches_output(uint64_t record, uint64_t stack,
-                                 uint64_t start, uint64_t length)
+#define MIN_NORMAL UINT32_C(0x00800000)
+#define INFINITY_BITS UINT32_C(0x7f800000)
+#define DISTANCE_FLOOR 0x1.a36e2ep-14f
+
+static bool subnormal(uint32_t mag)
 {
-    return overlaps(record + 31, 32, start, length) |
-           overlaps(stack - 1, 144, start, length);
+    return mag != 0 && mag < MIN_NORMAL;
 }
 
-static inline int done(BoundsBsphere *s, unsigned n, int merged, int replaced)
+static bool operand_ok(float value, bool fz)
 {
+    uint32_t mag = magnitude(value);
+    return mag < INFINITY_BITS && (!fz || !subnormal(mag));
+}
+
+static bool large(uint32_t mag)
+{
+    return mag > MIN_NORMAL && mag < INFINITY_BITS;
+}
+
+static bool sum_ok(float value, bool fz)
+{
+    uint32_t mag = magnitude(value);
+    return mag < INFINITY_BITS && (!fz || mag == 0 || mag > MIN_NORMAL);
+}
+
+/* The caller has established that the operands of each of these are finite
+   and, in FZ mode, free of subnormals. */
+static bool product_ok(float a, float b, float value)
+{
+    return large(magnitude(value)) || magnitude(a) == 0 || magnitude(b) == 0;
+}
+
+static bool quotient_ok(float a, float b, float value)
+{
+    return magnitude(b) != 0 && (large(magnitude(value)) || magnitude(a) == 0);
+}
+
+static float root(float x)
+{
+#if defined(__SSE2__)
+    return _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(x)));
+#else
+    return sqrtf(x);
+#endif
+}
+
+/* All operands here are finite. The product is exact in binary64. Round an
+   inexact binary64 sum to odd so the final conversion rounds only once. */
+static float fused(float a, float b, float w)
+{
+#if defined(__FMA__)
+    return _mm_cvtss_f32(_mm_fmadd_ss(_mm_set_ss(a), _mm_set_ss(b), _mm_set_ss(w)));
+#else
+    double product = (double)a * (double)b;
+    double addend = w;
+    double sum = product + addend;
+    uint64_t bits;
+    memcpy(&bits, &sum, sizeof(bits));
+    if ((bits & 1) == 0) {
+        double larger = product, smaller = addend;
+        if (fabs(product) < fabs(addend)) {
+            larger = addend;
+            smaller = product;
+        }
+        double residual = smaller - (sum - larger);
+        if (residual != 0.0) {
+            if ((residual < 0.0) == (sum < 0.0))
+                ++bits;
+            else
+                --bits;
+            memcpy(&sum, &bits, sizeof(sum));
+        }
+    }
+    return (float)sum;
+#endif
+}
+
+static bool fused_ok(float a, float b, float w, float value)
+{
+    uint32_t mag = magnitude(value);
+    return large(mag) || (mag == 0 && (double)a * (double)b == -(double)w);
+}
+
+static bool squared_length(const float v[4], float *length)
+{
+    float q[4];
+    for (unsigned k = 0; k < 4; ++k) {
+        q[k] = v[k] * v[k];
+        if (!product_ok(v[k], v[k], q[k]))
+            return false;
+    }
+    /* The squares are nonnegative and are each zero or large. The final
+       finite sum establishes the class of the two partial sums too. */
+    *length = (q[2] + q[0]) + (q[3] + q[1]);
+    return magnitude(*length) < INFINITY_BITS;
+}
+
+static bool __attribute__((noinline))
+place_checked(const uint8_t *local, const uint8_t *matrix, bool fz, Sphere *out)
+{
+    float input[4], m[4][4];
+    memcpy(input, local, sizeof(input));
+    memcpy(m, matrix, sizeof(m));
+    for (unsigned k = 0; k < 4; ++k) {
+        if (!operand_ok(input[k], fz))
+            return false;
+    }
+    for (unsigned k = 0; k < 4; ++k) {
+        if (!operand_ok(m[0][k], fz) || !operand_ok(m[1][k], fz) ||
+            !operand_ok(m[2][k], fz) || !operand_ok(m[3][k], fz))
+            return false;
+        float p = m[0][k] * input[0];
+        if (!product_ok(m[0][k], input[0], p))
+            return false;
+        float q = fused(m[1][k], input[1], p);
+        if (!fused_ok(m[1][k], input[1], p, q))
+            return false;
+        float w = fused(m[2][k], input[2], q);
+        if (!fused_ok(m[2][k], input[2], q, w))
+            return false;
+        out->centre.lane[k] = w + m[3][k];
+        if (!sum_ok(out->centre.lane[k], fz))
+            return false;
+    }
+
+    float length[3];
+    for (unsigned j = 0; j < 3; ++j) {
+        if (!squared_length(m[j], &length[j]))
+            return false;
+        length[j] = root(length[j]);
+    }
+    float scale = length[0];
+    if (scale < length[1])
+        scale = length[1];
+    if (scale < length[2])
+        scale = length[2];
+    out->radius = input[3] * scale;
+    return product_ok(input[3], scale, out->radius);
+}
+
+enum { KEEP, REPLACE, MERGE, OUTSIDE_CLASS };
+
+static int __attribute__((noinline))
+fold_checked(Sphere *current, const Sphere *incoming, bool fz)
+{
+    float d[4], dist2;
+    for (unsigned k = 0; k < 4; ++k) {
+        d[k] = incoming->centre.lane[k] - current->centre.lane[k];
+        if (!sum_ok(d[k], fz))
+            return OUTSIDE_CLASS;
+    }
+    if (!squared_length(d, &dist2))
+        return OUTSIDE_CLASS;
+    float r = incoming->radius, R = current->radius;
+    float gap = r - R;
+    float gap2 = gap * gap;
+    if (!sum_ok(gap, fz) || !product_ok(gap, gap, gap2))
+        return OUTSIDE_CLASS;
+    float limit = gap2 < DISTANCE_FLOOR ? DISTANCE_FLOOR : gap2;
+    if (dist2 < limit)
+        return R > r ? KEEP : REPLACE;
+
+    /* dist2 is finite and at least DISTANCE_FLOOR. The root, reciprocal,
+       and product below are therefore all large. */
+    float distance = root(dist2);
+    float inv = 1.0f / distance;
+    float dd = dist2 * inv;
+    float radii = r + R;
+    float diameter = dd + radii;
+    if (!sum_ok(radii, fz) || !sum_ok(diameter, fz))
+        return OUTSIDE_CLASS;
+    float radius = diameter * 0.5f;
+    if (!product_ok(diameter, 0.5f, radius))
+        return OUTSIDE_CLASS;
+    float growth = radius - R;
+    if (!sum_ok(growth, fz))
+        return OUTSIDE_CLASS;
+    float t = growth / dd;
+    if (!quotient_ok(growth, dd, t))
+        return OUTSIDE_CLASS;
+    for (unsigned k = 0; k < 4; ++k) {
+        float shift = d[k] * t;
+        float centre = current->centre.lane[k] + shift;
+        if (!product_ok(d[k], t, shift) || !sum_ok(centre, fz))
+            return OUTSIDE_CLASS;
+        current->centre.lane[k] = centre;
+    }
+    current->radius = radius;
+    return MERGE;
+}
+
+#if VECTOR_KERNEL
+/* Zero is allowed as well as the inclusive interval of magnitudes. Flipping
+   the sign bit of the unsigned interval test gives a signed comparison. */
+static __m128i outside4(__m128 v, uint32_t low, uint32_t high)
+{
+    __m128i mag = _mm_and_si128(_mm_castps_si128(v), _mm_set1_epi32(INT32_MAX));
+    __m128i shifted = _mm_add_epi32(mag, _mm_set1_epi32((int)(UINT32_C(0x80000000) - low)));
+    __m128i limit = _mm_set1_epi32((int)(UINT32_C(0x80000000) + high - low));
+    __m128i outside = _mm_cmpgt_epi32(shifted, limit);
+    return _mm_andnot_si128(_mm_cmpeq_epi32(mag, _mm_setzero_si128()), outside);
+}
+
+static __m256i outside8(__m256 v, uint32_t low, uint32_t high)
+{
+    __m256i mag = _mm256_and_si256(_mm256_castps_si256(v), _mm256_set1_epi32(INT32_MAX));
+    __m256i shifted = _mm256_add_epi32(mag, _mm256_set1_epi32((int)(UINT32_C(0x80000000) - low)));
+    __m256i limit = _mm256_set1_epi32((int)(UINT32_C(0x80000000) + high - low));
+    __m256i outside = _mm256_cmpgt_epi32(shifted, limit);
+    return _mm256_andnot_si256(_mm256_cmpeq_epi32(mag, _mm256_setzero_si256()), outside);
+}
+
+static bool within(float value, uint32_t low, uint32_t high)
+{
+    uint32_t mag = magnitude(value);
+    return mag - low <= high - low || mag == 0;
+}
+
+static bool place(const uint8_t *local, const uint8_t *matrix, bool fz, Sphere *out)
+{
+    const uint32_t low = 97u << 23, high = 157u << 23; /* 2^-30, 2^30 */
+    __m128 input = _mm_loadu_ps((const float *)local);
+    __m256 first = _mm256_loadu_ps((const float *)matrix);
+    __m256 second = _mm256_loadu_ps((const float *)(matrix + 32));
+    __m256i bad_axes = _mm256_or_si256(outside8(first, low, high), outside8(second, low, high));
+    __m128i bad_local = outside4(input, low, high);
+    if (__builtin_expect(!_mm256_testz_si256(bad_axes, bad_axes) ||
+                         !_mm_testz_si128(bad_local, bad_local), 0))
+        return place_checked(local, matrix, fz, out);
+
+    /* Each input is a multiple of 2^-53. The products and all cancellations
+       in the centre are multiples of 2^-106, also after rounding. The upper
+       bound leaves headroom for every product, sum and root. */
+    __m128 row0 = _mm256_castps256_ps128(first);
+    __m128 row1 = _mm256_extractf128_ps(first, 1);
+    __m128 row2 = _mm256_castps256_ps128(second);
+    __m128 row3 = _mm256_extractf128_ps(second, 1);
+    __m128 x = _mm_shuffle_ps(input, input, _MM_SHUFFLE(0, 0, 0, 0));
+    __m128 y = _mm_shuffle_ps(input, input, _MM_SHUFFLE(1, 1, 1, 1));
+    __m128 z = _mm_shuffle_ps(input, input, _MM_SHUFFLE(2, 2, 2, 2));
+    __m128 rho = _mm_shuffle_ps(input, input, _MM_SHUFFLE(3, 3, 3, 3));
+    __m128 c = _mm_mul_ps(row0, x);
+    c = _mm_fmadd_ps(row1, y, c);
+    c = _mm_fmadd_ps(row2, z, c);
+    out->centre.vector = _mm_add_ps(c, row3);
+
+    __m256 squares01 = _mm256_mul_ps(first, first);
+    __m256 pairs01 = _mm256_add_ps(_mm256_permute_ps(squares01, 0x4e), squares01);
+    __m128 squares2 = _mm_mul_ps(row2, row2);
+    __m128 pairs2 = _mm_add_ps(_mm_movehl_ps(squares2, squares2), squares2);
+    __m128 pairs = _mm_unpacklo_ps(_mm256_castps256_ps128(pairs01),
+                                   _mm256_extractf128_ps(pairs01, 1));
+    __m128 even = _mm_shuffle_ps(pairs, pairs2, _MM_SHUFFLE(0, 0, 1, 0));
+    __m128 odd = _mm_shuffle_ps(pairs, pairs2, _MM_SHUFFLE(1, 1, 3, 2));
+    __m128 lengths = _mm_sqrt_ps(_mm_add_ps(even, odd));
+    __m128 scale = _mm_max_ss(lengths, _mm_shuffle_ps(lengths, lengths, 0x55));
+    scale = _mm_max_ss(scale, _mm_shuffle_ps(lengths, lengths, 0xaa));
+    out->radius = _mm_cvtss_f32(_mm_mul_ss(rho, scale));
+    return true;
+}
+
+static int fold(Sphere *current, const Sphere *incoming, bool fz)
+{
+    const uint32_t low = 77u << 23, high = 177u << 23; /* 2^-50, 2^50 */
+    __m128 d = _mm_sub_ps(incoming->centre.vector, current->centre.vector);
+    float r = incoming->radius, R = current->radius;
+    float gap = r - R;
+    __m128i bad_delta = outside4(d, low, high);
+    if (__builtin_expect(!_mm_testz_si128(bad_delta, bad_delta) || !within(gap, low, high), 0))
+        return fold_checked(current, incoming, fz);
+
+    __m128 squares = _mm_mul_ps(d, d);
+    __m128 pairs = _mm_add_ps(_mm_movehl_ps(squares, squares), squares);
+    __m128 norm = _mm_add_ss(pairs, _mm_shuffle_ps(pairs, pairs, 0x55));
+    float gap2 = gap * gap;
+    float limit = gap2 < DISTANCE_FLOOR ? DISTANCE_FLOOR : gap2;
+    if (_mm_cvtss_f32(norm) < limit)
+        return R > r ? KEEP : REPLACE;
+
+    if (__builtin_expect(!(r >= 0.0f && R >= 0.0f && r <= 0x1p100f && R <= 0x1p100f), 0))
+        return fold_checked(current, incoming, fz);
+
+    /* Bounded deltas make their squares and the distance operations safe.
+       With nonnegative radii the new radius is at least half the distance.
+       Its difference with R is then either zero or at least 2^-32 in
+       magnitude, enough to keep the division away from underflow. */
+    float distance = _mm_cvtss_f32(_mm_sqrt_ss(norm));
+    float inv = 1.0f / distance;
+    float dd = _mm_cvtss_f32(norm) * inv;
+    float radius = (dd + (r + R)) * 0.5f;
+    float t = (radius - R) / dd;
+    if (__builtin_expect(!within(t, 87u << 23, 167u << 23), 0))
+        return fold_checked(current, incoming, fz);
+
+    /* A nonzero shift is between 2^-90 and 2^90. Cancellation with
+       a binary32 centre cannot give a tiny nonzero sum, and this shift
+       is too small to push even the largest finite centre to infinity. */
+    __m128 shift = _mm_mul_ps(d, _mm_set1_ps(t));
+    current->centre.vector = _mm_add_ps(current->centre.vector, shift);
+    current->radius = radius;
+    return MERGE;
+}
+#else
+#define place place_checked
+#define fold fold_checked
+#endif
+
+static int __attribute__((noinline)) compute_record(BoundsBsphere *s, uint64_t record)
+{
+    const uint64_t window = BSPHERE_WINDOW;
+    uint8_t *mem = s->mem;
+    uint64_t bounds = s->bounds;
+    uint64_t owner = s->owner, top = s->stack;
+    if (owner > window - 40 || record > window - 32 || top < 144 || top > window)
+        goto range;
+    uint64_t frame = top - 144;
+    uint64_t desc = read_u64(mem + bounds);
+    if (desc > window - 91)
+        goto range;
+
+    uint64_t local = read_u64(mem + desc + 64);
+    bool several = mem[desc + 90] != 0;
+    unsigned n = 1;
+    uint64_t indices = 0;
+    if (several) {
+        indices = read_u64(mem + desc + 32);
+        unsigned count = read_index(mem + desc + 88);
+        if (count != 0)
+            n = count;
+        if (indices > window - 2 * n)
+            goto range;
+    }
+    if (local > window - 16 * n)
+        goto range;
+
+    uint64_t palette = read_u64(mem + owner + 32);
+    unsigned first = read_index(mem + (several ? indices : desc + 84));
+    if (palette > window - 64)
+        goto range;
+    uint64_t max_index = (window - 64 - palette) / 64;
+    if (first > max_index)
+        goto range;
+    if (max_index < UINT16_MAX) {
+        for (unsigned i = 1; i < n; ++i) {
+            if (read_index(mem + indices + 2 * i) > max_index)
+                goto range;
+        }
+    }
+
+    if (record - (frame - 31) < 175 ||
+        touches_output(owner + 32, 8, record, frame) ||
+        touches_output(local, 16 * n, record, frame) ||
+        (several && touches_output(indices, 2 * n, record, frame)))
+        goto alias;
+    if (touches_output(bounds, 64, record, frame) &&
+        (touches_output(bounds, 8, record, frame) ||
+         touches_output(bounds + 56, 8, record, frame)))
+        goto alias;
+    if (touches_output(desc + (several ? 32 : 64), several ? 59 : 27, record, frame) &&
+        (touches_output(desc + 64, 8, record, frame) ||
+         touches_output(desc + 90, 1, record, frame) ||
+         (several ? touches_output(desc + 32, 8, record, frame) ||
+                    touches_output(desc + 88, 2, record, frame)
+                  : touches_output(desc + 84, 2, record, frame))))
+        goto alias;
+
+    uint64_t matrix = palette + 64 * first;
+    if (touches_output(matrix, 64, record, frame))
+        goto alias;
+    uint64_t slots = max_index < UINT16_MAX ? max_index + 1 : UINT16_MAX + 1u;
+    if (n > 1 && touches_output(palette, 64 * slots, record, frame)) {
+        for (unsigned i = 1; i < n; ++i) {
+            uint64_t address = palette + 64 * read_index(mem + indices + 2 * i);
+            if (touches_output(address, 64, record, frame))
+                goto alias;
+        }
+    }
+
+    bool fz = s->fz != 0;
+    Sphere current, incoming;
+    unsigned merged = 0, replaced = 0;
+    if (!place(mem + local, mem + matrix, fz, &current))
+        goto outside_class;
+    for (unsigned i = 1; i < n; ++i) {
+        matrix = palette + 64 * read_index(mem + indices + 2 * i);
+        if (!place(mem + local + 16 * i, mem + matrix, fz, &incoming))
+            goto outside_class;
+        int action = fold(&current, &incoming, fz);
+        if (action == OUTSIDE_CLASS)
+            goto outside_class;
+        if (action == REPLACE) {
+            current = incoming;
+            ++replaced;
+        }
+        merged += action == MERGE;
+    }
+
+    memcpy(mem + record, current.centre.lane, 16);
+    memcpy(mem + record + 16, &current.radius, 4);
+    if (replaced != 0)
+        memcpy(mem + record + 20, mem + top - 28, 12);
+    s->left = BSPHERE_LEFT_SAVED;
+    if (n > 1) {
+        memcpy(s->last, incoming.centre.lane, 16);
+        memcpy(s->last + 4, &incoming.radius, 4);
+        s->left |= BSPHERE_LEFT_LAST;
+    }
     s->why = BSPHERE_OK;
-    s->spheres = (int)n;
+    s->spheres = n;
     s->merged = merged;
     s->replaced = replaced;
     return 1;
+
+range:
+    s->why = BSPHERE_RANGE;
+    return 0;
+alias:
+    s->why = BSPHERE_ALIAS;
+    return 0;
+outside_class:
+    s->why = BSPHERE_CLASS;
+    return 0;
 }
 
 int bounds_bsphere_800a8400(BoundsBsphere *s)
 {
-    uint8_t *mem = s->mem;
     uint64_t bounds = s->bounds;
-    if (!valid_range(bounds, 56, 8))
-        goto range_error;
-    uint64_t record = read_u64(mem + bounds + 56);
-    if (!record)
-        return done(s, 0, 0, 0);
-
-    uint64_t owner = s->owner;
-    uint64_t stack = s->stack;
-    if (!valid_range(owner, 32, 8) || !valid_range(record, 0, 32) ||
-        stack < 144 || stack > BSPHERE_WINDOW)
-        goto range_error;
-
-    uint64_t descriptor = read_u64(mem + bounds);
-    uint64_t palette = read_u64(mem + owner + 32);
-    if (!valid_range(descriptor, 90, 1))
-        goto range_error;
-    uint64_t spheres = read_u64(mem + descriptor + 64);
-    unsigned several = mem[descriptor + 90];
-    uint64_t indices = 0;
-    unsigned n = 1;
-    uint16_t first_index;
-
-    int alias = touches_output(record, stack, bounds + 56, 8) |
-                touches_output(record, stack, bounds, 8) |
-                touches_output(record, stack, owner + 32, 8) |
-                touches_output(record, stack, descriptor + 64, 8) |
-                touches_output(record, stack, descriptor + 90, 1) |
-                overlaps(stack - 1, 144, record, 32);
-    if (several) {
-        indices = read_u64(mem + descriptor + 32);
-        unsigned count = read_u16(mem + descriptor + 88);
-        n = count >= 2 ? count : 1;
-        if (!valid_range(indices, 0, 2 * n))
-            goto range_error;
-        first_index = read_u16(mem + indices);
-        alias |= touches_output(record, stack, descriptor + 32, 8) |
-                 touches_output(record, stack, descriptor + 88, 2) |
-                 touches_output(record, stack, indices, 2 * n);
-    } else {
-        first_index = read_u16(mem + descriptor + 84);
-        alias |= touches_output(record, stack, descriptor + 84, 2);
-    }
-
-    if (!valid_range(spheres, 0, 16 * n))
-        goto range_error;
-    alias |= touches_output(record, stack, spheres, 16 * n);
-
-    uint64_t first_offset = (uint64_t)first_index << 6;
-    if (!valid_range(palette, first_offset, 64))
-        goto range_error;
-    alias |= touches_output(record, stack, palette + first_offset, 64);
-
-    const uint64_t palette_size = UINT64_C(65536) * 64;
-    if (n > 1 && (!valid_range(palette, 0, palette_size) ||
-                  touches_output(record, stack, palette, palette_size))) {
-        for (unsigned i = 1; i < n; ++i) {
-            uint64_t offset = (uint64_t)read_u16(mem + indices + 2 * i) << 6;
-            if (!valid_range(palette, offset, 64))
-                goto range_error;
-            alias |= touches_output(record, stack, palette + offset, 64);
-        }
-    }
-    if (alias) {
-        s->why = BSPHERE_ALIAS;
+    if (bounds > BSPHERE_WINDOW - 64) {
+        s->why = BSPHERE_RANGE;
         return 0;
     }
+    uint64_t record = read_u64(s->mem + bounds + 56);
+    if (record != 0)
+        return compute_record(s, record);
 
-    Centre centre;
-    float radius;
-    int fz = s->fz;
-    if (!place_sphere(mem + spheres, mem + palette + first_offset, fz, &centre, &radius))
-        goto class_error;
-
-    int merged = 0;
-    int replaced = 0;
-    for (unsigned i = 1; i < n; ++i) {
-        uint64_t offset = (uint64_t)read_u16(mem + indices + 2 * i) << 6;
-        Centre next;
-        float r;
-        if (!place_sphere(mem + spheres + 16 * i, mem + palette + offset, fz, &next, &r))
-            goto class_error;
-
-        Centre delta = centre_delta(next, centre);
-        float dist2;
-        if (!squared_distance(delta, &dist2))
-            goto class_error;
-
-        float gap = r - radius;
-        float e = gap * gap;
-        if (tiny_nonzero(magnitude(gap), SQUARE_CUTOFF) || !finite_float(e))
-            goto class_error;
-        float limit = e < DISTANCE_EPS ? DISTANCE_EPS : e;
-        if (dist2 < limit) {
-            if (radius <= r) {
-                centre = next;
-                radius = r;
-                ++replaced;
-            }
-            continue;
-        }
-
-        /* The squared distance is finite and at least EPS, so
-           its root, reciprocal and reconstructed distance are all large. */
-        float d = distance_root(dist2);
-        float inv = 1.0f / d;
-        float dd = dist2 * inv;
-        float sum = r + radius;
-        float diameter = dd + sum;
-        float new_radius = diameter * 0.5f;
-        float step = new_radius - radius;
-        float fraction = step / dd;
-
-        if (!valid_product(new_radius, diameter, 0.5f) ||
-            !valid_product(fraction, step, 1.0f) ||
-            (fz && (!valid_sum(sum, fz) || !valid_sum(step, fz))) ||
-            !move_centre(&centre, delta, fraction, fz))
-            goto class_error;
-
-        radius = new_radius;
-        ++merged;
-    }
-
-    store_centre(mem + record, centre);
-    memcpy(mem + record + 16, &radius, sizeof(radius));
-    if (replaced)
-        memcpy(mem + record + 20, mem + stack - 28, 12);
-    return done(s, n, merged, replaced);
-
-range_error:
-    s->why = BSPHERE_RANGE;
-    return 0;
-
-class_error:
-    s->why = BSPHERE_CLASS;
-    return 0;
+    s->why = BSPHERE_OK;
+    s->spheres = s->merged = s->replaced = 0;
+    s->left = 0;
+    return 1;
 }

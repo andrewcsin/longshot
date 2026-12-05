@@ -14,11 +14,24 @@ pub struct BoxCall {
 }
 #[derive(Default)]
 #[repr(C)]
+pub struct BoxLeft {
+    pub parts: u32,
+    pub key: u32,
+    pub holder: u64,
+    pub entry: u64,
+    pub local_box: u64,
+    pub mesh_box: [u32; 6],
+    pub lo: [u32; 4],
+    pub hi: [u32; 4],
+}
+#[derive(Default)]
+#[repr(C)]
 pub struct BoxResult {
     pub bounds: [u32; 6],
     pub fpsr: u32,
     pub meshes: u32,
     pub boxes: u32,
+    pub left: BoxLeft,
     pub why: i32,
 }
 #[repr(C)]
@@ -32,6 +45,8 @@ pub struct BoundingSphere {
     pub spheres: i32,
     pub merged: i32,
     pub replaced: i32,
+    pub left: u32,
+    pub last: [u32; 5],
 }
 #[repr(C)]
 pub struct Merge {
@@ -45,7 +60,6 @@ pub struct Merge {
 }
 unsafe extern "C" {
     pub fn bounds_model_box_80ba37a0(c: &BoxCall, r: &mut BoxResult) -> i32;
-    pub fn bounds_project_frame_sphere(sphere: *const u8, matrix: *const u8, fz: i32, output: *mut u8) -> i32;
     pub fn bounds_bsphere_800a8400(c: &mut BoundingSphere) -> i32;
     pub fn bounds_sphere_800a8000(c: &mut Merge) -> i32;
 }
@@ -105,7 +119,8 @@ mod tests {
             fz,
             fpsr
         );
-        check_layout!(BoxResult, bounds_layout_BoxResult, bounds, fpsr, meshes, boxes, why);
+        check_layout!(BoxLeft, bounds_layout_BoxLeft, parts, key, holder, entry, local_box, mesh_box, lo, hi);
+        check_layout!(BoxResult, bounds_layout_BoxResult, bounds, fpsr, meshes, boxes, left, why);
         check_layout!(
             BoundingSphere,
             bounds_layout_BoundingSphere,
@@ -117,7 +132,9 @@ mod tests {
             why,
             spheres,
             merged,
-            replaced
+            replaced,
+            left,
+            last
         );
         check_layout!(Merge, bounds_layout_Merge, mem, out, a, b, fz, why, path);
         check_layout!(RotationArgs, bounds_layout_RotationArgs, previous, latest, epsilon, fz);

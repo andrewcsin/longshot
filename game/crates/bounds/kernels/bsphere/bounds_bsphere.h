@@ -28,12 +28,21 @@ enum {   /* why a call was declined (BSPHERE_OK: done); when several apply, the 
    sphere (SPEC.md 3.5); replaced = how many replaced the record whole (3.4). The float status is left as it was.
    Returned 0 (declined): nothing written anywhere in guest memory; why = the reason; the three counts are unspecified.
    The caller keeps *s outside guest memory and no other thread writes the guest bytes the call uses during the call. */
+/* What a done call leaves below the stack pointer (SPEC.md 5.1), for the caller to write there (left's bits) */
+enum {
+    BSPHERE_LEFT_SAVED = 1,   /* a record: the 16-byte save area just below the stack pointer (the caller writes it) */
+    BSPHERE_LEFT_LAST = 2     /* n >= 2: last[] at 48 to 29 bytes below the stack pointer */
+};
+
 typedef struct BoundsBsphere {
     uint8_t *mem;
     uint64_t bounds, owner, stack;
     int fz;
     /* out */
     int why, spheres, merged, replaced;
+    uint32_t left;      /* when done: BSPHERE_LEFT_* bits */
+    uint32_t last[5];   /* when done and left has BSPHERE_LEFT_LAST: the last sphere placed (SPEC.md 3.1, sphere n - 1): its
+                           centre c[0..3] and radius r, as float bit patterns */
 } BoundsBsphere;
 int bounds_bsphere_800a8400(BoundsBsphere *s);
 

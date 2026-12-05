@@ -28,6 +28,9 @@ struct Answer {
 }
 impl Answer {
     fn compute(cx: &mut SiteCx) -> Result<Self, Error> {
+        if !super::stock(COUNTER.0) {
+            return Err(Error::Patch);
+        }
         let c = regs::ctx(cx);
         // SAFETY: these guest register fields belong to the executing thread throughout the site.
         let (fpcr, sp, object, error, lanes) = unsafe { ((*c).fpcr, (*c).x[31], (*c).x[24], (*c).x[9], &(*c).vreg) };

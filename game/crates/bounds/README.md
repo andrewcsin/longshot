@@ -2,7 +2,7 @@
 
 The engine registers three whole-function entries and the transform-history rotation step. The C kernels in `kernels/` were written from the [behavioural kits](../../../docs/dev/reference/native-bounds/README.md). `HOS_NATIVE_BOUNDS` selects native execution, translation (`0`), or comparison (`check`).
 
-An ExeFS patch that touches a site's signature, guard or site point can prevent placement or be refused. Other patches apply normally. While a kernel answers, it bypasses changes in the replaced routine and any operations it absorbs, including the model box's shape-of-mesh class function, mesh-box class function and matrix transform. Use `HOS_NATIVE_BOUNDS=0` to run those patches through the translated code.
+An ExeFS patch that touches a signature, guard or site point can prevent placement. At game initialization the build's patch manifest identifies affected routines. Each hook leaves its work to translation if the manifest is unavailable or a patch intersects its code. The model-box check also covers the shape-of-mesh class function, the mesh-box class function and the matrix transform. Other bounds hooks can continue to answer.
 
 ## Transform-history rotation
 
@@ -16,6 +16,6 @@ The engine supports one destination per jump. The rotation entry jumps to the ar
 
 ## Working stack and bounding-sphere padding
 
-When a later bone sphere replaces the record, its last twelve bytes come from the incoming guest stack. A previous model-box call can supply those bytes, even if the two calls have different stack depths. An empty model saves its complete register frame. Populated models run translated because the box kernel does not supply their mesh-dependent working bytes.
+When a later bone sphere replaces the record, its last twelve bytes come from the incoming guest stack. A previous model-box call can supply those bytes, even if the two calls have different stack depths. Every answered model box writes its caller’s 96-byte save area. For populated models the kernel supplies the holder, last mesh key, entry and local box addresses, and finished mesh box. The hook also leaves the model, output and frame-local addresses at their specified offsets. A call that transformed a box leaves the last pair of four-lane corners. All gaps keep their incoming bytes.
 
-A nonempty bounding-sphere call saves the incoming frame pointer and return address. Folding multiple spheres also leaves the last individually transformed centre and radius in the frame. The hook uses the gated sphere projection for those twenty bytes. The incoming padding beside them survives. Check mode compares the frame destinations as well as the output record. Sphere merge’s answered paths are frameless.
+A bounding-sphere call with a record saves the incoming frame pointer and return address. With two or more spheres, the kernel supplies the last individually placed centre and radius, including the fourth centre lane. The hook writes these twenty bytes and preserves the twelve adjacent bytes. Check mode compares the frame destinations and the output record. Both kernels decline the FZ round-up class. Sphere merge’s answered paths are frameless.

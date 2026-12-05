@@ -55,8 +55,15 @@ guest's status as it was (SPEC.md section 4).
 ## The result
 
 Return **1** when the call is done: the record written exactly as SPEC.md section 3 says (or nothing at all when the
-bounds object has no record), `why = BSPHERE_OK`, the three counts set. Nothing else is written: no other guest byte,
-and nothing in the working area below the stack pointer.
+bounds object has no record), `why = BSPHERE_OK`, the three counts set, and `left` and `last` set (below). Nothing else
+is written: no other guest byte, and nothing in the working area below the stack pointer (the caller writes what the
+routine leaves there).
+
+**What the routine leaves below the stack pointer** (SPEC.md 5.1) is an output: `left` says which parts the call leaves
+(`BSPHERE_LEFT_SAVED` when the bounds object has a record; `BSPHERE_LEFT_LAST` when `n` >= 2), and `last[0..4]` holds
+the last sphere placed (centre, then radius, as float bit patterns). The caller writes `last` at 48 to 29 bytes below
+the stack pointer, and the save area (16 bytes just below it) itself, from the state it handed the call; the kernel
+does not. A kernel that omits these fails the check.
 
 Return **0** when the call is declined: no guest byte written and the guest's float status untouched; `why` set to the
 first of these that applies, in this order (a call that fails several checks gets the first); the three counts are
@@ -73,6 +80,6 @@ each call's outcome (done, or the reason) with the reference kernel's, case by c
 own routine on the unchanged memory.
 
 There is no exit register state: the routine returns no value and leaves nothing else a caller can see, so the kernel
-reports nothing but memory.
+reports nothing but memory and what the routine leaves below the stack pointer (`left`, `last`).
 
 Threads: the game runs this on several threads; the kernel must be reentrant (no writable globals shared between calls).

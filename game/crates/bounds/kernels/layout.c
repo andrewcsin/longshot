@@ -18,12 +18,24 @@ const size_t bounds_layout_BoxCall[] = {
     offsetof(BoundsBoxCall, fz),
     offsetof(BoundsBoxCall, fpsr),
 };
+const size_t bounds_layout_BoxLeft[] = {
+    sizeof(BoundsBoxLeft), _Alignof(BoundsBoxLeft),
+    offsetof(BoundsBoxLeft, parts),
+    offsetof(BoundsBoxLeft, key),
+    offsetof(BoundsBoxLeft, holder),
+    offsetof(BoundsBoxLeft, entry),
+    offsetof(BoundsBoxLeft, local_box),
+    offsetof(BoundsBoxLeft, mesh_box),
+    offsetof(BoundsBoxLeft, lo),
+    offsetof(BoundsBoxLeft, hi),
+};
 const size_t bounds_layout_BoxResult[] = {
     sizeof(BoundsBoxResult), _Alignof(BoundsBoxResult),
     offsetof(BoundsBoxResult, box),
     offsetof(BoundsBoxResult, fpsr),
     offsetof(BoundsBoxResult, meshes),
     offsetof(BoundsBoxResult, boxes),
+    offsetof(BoundsBoxResult, left),
     offsetof(BoundsBoxResult, why),
 };
 const size_t bounds_layout_BoundingSphere[] = {
@@ -37,6 +49,8 @@ const size_t bounds_layout_BoundingSphere[] = {
     offsetof(BoundsBsphere, spheres),
     offsetof(BoundsBsphere, merged),
     offsetof(BoundsBsphere, replaced),
+    offsetof(BoundsBsphere, left),
+    offsetof(BoundsBsphere, last),
 };
 const size_t bounds_layout_Merge[] = {
     sizeof(BoundsSphere), _Alignof(BoundsSphere),

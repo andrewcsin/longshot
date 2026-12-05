@@ -66,8 +66,8 @@ pub fn log(final_counts: bool) {
                 Error::Float => "float class",
                 Error::Path => "math path",
                 Error::Other => "other",
+                Error::Patch => "patched or unknown code",
                 Error::NoLift => "lift unavailable",
-                Error::PrivateFrame => "private frame",
             };
             table.keys.push(Key { why: Why { what, cls: Class::Call }, calls, records: calls, captured: 0 });
             table.declined += calls;

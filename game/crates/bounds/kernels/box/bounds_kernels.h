@@ -19,7 +19,8 @@ enum {
     BOUNDS_BOX_ALIAS = 2,        /* something the routine reads overlaps the output box or the routine's working area */
     BOUNDS_BOX_CLASS_FN = 3,     /* one of the two class functions the routine asks is not the known one */
     BOUNDS_BOX_PER_VERTEX = 4,   /* a mesh takes the per-vertex form (SPEC.md 3.3) */
-    BOUNDS_BOX_VALUE = 5,        /* a value for which the kernel cannot give the routine's exact bits and status bits */
+    BOUNDS_BOX_VALUE = 5,        /* a value for which the kernel cannot give the routine's exact bits and status bits;
+                                    required under flush-to-zero for SPEC.md's flush boundary class (section 0) */
     BOUNDS_BOX_OTHER = 6,
     BOUNDS_BOX_NREASONS = 7
 };
@@ -37,12 +38,29 @@ typedef struct BoundsBoxCall {
     uint32_t fpsr;         /* the guest's float status bits at the call (Inexact, bit 4, is always set) */
 } BoundsBoxCall;
 
+/* What the routine leaves in its working area below the stack top (SPEC.md 4.1); the caller writes it there. */
+enum {
+    BOUNDS_BOX_LEFT_MESHES = 1,    /* n >= 1: holder, entry, local_box, mesh_box and key are left (with the addresses
+                                      the caller knows: stack - 0x98, out, model) */
+    BOUNDS_BOX_LEFT_CORNERS = 2    /* a box under a matrix was computed: lo and hi are left */
+};
+typedef struct BoundsBoxLeft {
+    uint32_t parts;        /* BOUNDS_BOX_LEFT_* bits */
+    uint32_t key;          /* the last mesh's shape key (SPEC.md 1.3), zero-extended */
+    uint64_t holder;       /* the matrix holder's address (model +0xf8) */
+    uint64_t entry;        /* the last mesh's entry address (entries + 0x70 key) */
+    uint64_t local_box;    /* the last mesh's local box address (boxes + 24 sel) */
+    uint32_t mesh_box[6];  /* the last mesh's box after SPEC.md 2.4: min x, y, z, max x, y, z (bit patterns) */
+    uint32_t lo[4], hi[4]; /* the last box under a matrix the call computed (SPEC.md 2.1), all four lanes */
+} BoundsBoxLeft;
+
 typedef struct BoundsBoxResult {
     uint32_t box[6];       /* the six words the routine leaves at `out` (bit patterns): min x, y, z, max x, y, z */
     uint32_t fpsr;         /* status bits the call raised, ORed into the guest's by the caller (a bit already set in
                               call->fpsr may be left out) */
     uint32_t meshes;       /* meshes done (the model's mesh count) */
     uint32_t boxes;        /* local boxes put under a matrix (for the caller's statistics) */
+    BoundsBoxLeft left;    /* what the call leaves below the stack top (SPEC.md 4.1), for the caller to write */
     int why;               /* BOUNDS_BOX_DONE, or the reason of a decline */
 } BoundsBoxResult;
 

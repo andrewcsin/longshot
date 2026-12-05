@@ -1,905 +1,534 @@
-/* Model box host kernel. Guest access and arithmetic follow SPEC.md. */
-#pragma STDC FP_CONTRACT OFF
-#ifdef __clang__
-#pragma clang fp contract(off)
-#endif
-
 #include "bounds_kernels.h"
-
-#include <stdint.h>
 #include <string.h>
 
-#if defined(__x86_64__) || defined(_M_X64)
-#include <immintrin.h>
-#define BOX_X86 1
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#elif defined(__GNUC__)
+#pragma GCC optimize ("fp-contract=off")
 #else
-#define BOX_X86 0
+#pragma STDC FP_CONTRACT OFF
+#endif
+
+#if defined(__SSE2__)
+#include <immintrin.h>
 #endif
 
 #define INLINE static inline __attribute__((always_inline))
-#define NOINLINE __attribute__((noinline))
+typedef uint32_t Words __attribute__((vector_size(16)));
+typedef struct { Words low, high; } Corners;
+typedef struct { unsigned flags; int flush, boundary; } Arithmetic;
 
-#define BOX_FLT_MAX 0x7f7fffffu
-#define BOX_NEG_FLT_MAX 0xff7fffffu
-#define BOX_DEF_NAN 0x7fc00000u
-#define BOX_IDC 0x80u
-#define BOX_UFC 0x8u
-#define BOX_OFC 0x4u
-#define BOX_IOC 0x1u
+#define SIGN UINT32_C(0x80000000)
+#define INF  UINT32_C(0x7f800000)
+#define MAXF UINT32_C(0x7f7fffff)
+#define QUIET UINT32_C(0x00400000)
+#define NORMAL UINT32_C(0x00800000)
+enum { Invalid = 1, Overflow = 4, Underflow = 8, InputDenormal = 128 };
 
-typedef struct GuestReads {
-    const uint8_t *mem;
-    uint64_t end, out, work;
-    uint64_t first, size;
-} GuestReads;
+INLINE Words repeat(uint32_t x) { return (Words){x, x, x, x}; }
 
-typedef struct ModelData {
-    uint64_t indices, entries, shapes, palette;
-    const uint8_t *offset;
-    unsigned count;
-    int per_vertex;
-} ModelData;
-
-typedef struct MeshData {
-    const uint8_t *local;
-    uint64_t bones;
-    unsigned bone, count;
-    int multi;
-} MeshData;
-
-static uint16_t read_u16(const uint8_t *p)
+static uint32_t operand(Arithmetic *s, uint32_t x)
 {
-    uint16_t word;
-    memcpy(&word, p, sizeof word);
-    return word;
-}
-
-static uint32_t read_u32(const uint8_t *p)
-{
-    uint32_t word;
-    memcpy(&word, p, sizeof word);
-    return word;
-}
-
-static uint64_t read_u64(const uint8_t *p)
-{
-    uint64_t word;
-    memcpy(&word, p, sizeof word);
-    return word;
-}
-
-/* For a nonempty object, aliasing is exactly the interval of starting
-   addresses from protected_start - (size - 1) through protected_end - 1.
-   Unsigned subtraction also handles intervals clipped at guest address zero. */
-INLINE int overlaps(uint64_t address, uint64_t size, uint64_t protected_start, uint64_t protected_size)
-{
-    return address - protected_start + size - 1 < protected_size + size - 1;
-}
-
-INLINE int check_read(const GuestReads *g, uint64_t address, uint64_t size)
-{
-    if (size > g->end || address > g->end - size)
-        return BOUNDS_BOX_RANGE;
-    if (size && (overlaps(address, size, g->out, 24) || overlaps(address, size, g->work, 0x300)))
-        return BOUNDS_BOX_ALIAS;
-    return BOUNDS_BOX_DONE;
-}
-
-static NOINLINE int check_unusual_read(const GuestReads *g, uint64_t address, uint64_t size)
-{
-    return check_read(g, address, size);
-}
-
-/* first..first+size is the unprotected interval containing the model.
-   It can certify objects nearby in one test. Objects elsewhere get the full
-   check. Only use this for fixed sizes up to the validated model size. */
-INLINE int check_object(const GuestReads *g, uint64_t address, unsigned size)
-{
-    if (address - g->first <= g->size - size)
-        return BOUNDS_BOX_DONE;
-    return check_unusual_read(g, address, size);
-}
-
-static int read_model(const BoundsBoxCall *call, GuestReads *g, ModelData *m)
-{
-    uint64_t address = call->model;
-    uint64_t end = call->end;
-    g->mem = call->mem;
-    g->end = end;
-    g->out = call->out;
-    if (call->stack < 0x300 || call->stack > end || end < 24 || g->out > end - 24)
-        return BOUNDS_BOX_RANGE;
-    g->work = call->stack - 0x300;
-    if (overlaps(g->out, 24, g->work, 0x300))
-        return BOUNDS_BOX_ALIAS;
-
-    int why = check_read(g, address + 0x24, 2);
-    if (why)
-        return why;
-    m->count = read_u16(g->mem + (address + 0x24));
-    if (!m->count)
-        return BOUNDS_BOX_DONE;
-    why = check_read(g, address, 0x300);
-    if (why)
-        return why;
-
-    uint64_t first = 0, limit = end;
-    if (g->out < address)
-        first = g->out + 24;
-    else
-        limit = g->out;
-    if (g->work < address) {
-        if (call->stack > first)
-            first = call->stack;
-    } else if (g->work < limit) {
-        limit = g->work;
+    unsigned magnitude = x & ~SIGN;
+    if (s->flush && magnitude && magnitude < NORMAL) {
+        s->flags |= InputDenormal;
+        return x & SIGN;
     }
-    g->first = first;
-    g->size = limit - first;
-
-    const uint8_t *p = g->mem + address;
-    uint64_t table = read_u64(p) + 0x1f8;
-    why = check_object(g, table, 0x108);
-    if (why)
-        return why;
-    if (read_u64(g->mem + table) != call->shape_fn || read_u64(g->mem + table + 0x100) != call->mesh_box_fn)
-        return BOUNDS_BOX_CLASS_FN;
-
-    m->indices = read_u64(p + 0x30);
-    why = check_read(g, m->indices, 2u * m->count);
-    if (why)
-        return why;
-
-    uint64_t holder = read_u64(p + 0xf8);
-    why = check_object(g, holder, 0x28);
-    if (why)
-        return why;
-    m->palette = read_u64(g->mem + holder + 0x20);
-    m->entries = read_u64(p + 0x100);
-    m->shapes = read_u64(p + 0x158);
-    m->offset = (read_u16(p + 0x2fc) & 0x100) ? p + 0x2d0 : NULL;
-    m->per_vertex = (call->flags & 1u) != 0;
-    return BOUNDS_BOX_DONE;
+    return x;
 }
 
-INLINE int read_mesh(const GuestReads *g, const ModelData *m, unsigned idx, MeshData *mesh)
+static int is_nan_word(uint32_t x) { return (x & ~SIGN) > INF; }
+static int signals(uint32_t x) { return is_nan_word(x) && !(x & QUIET); }
+
+static uint32_t nan_result(Arithmetic *s, uint32_t first, uint32_t second, uint32_t third)
 {
-    const uint8_t *mem = g->mem;
-    uint64_t a = m->shapes + 8u * idx;
-    int why = check_object(g, a, 8);
-    if (why)
-        return why;
-    a = read_u64(mem + a) + 0x18;
-    why = check_object(g, a, 2);
-    if (why)
-        return why;
-    a = m->entries + 0x70u * read_u16(mem + a);
-    why = check_object(g, a, 8);
-    if (why)
-        return why;
-    uint64_t record = read_u64(mem + a);
-    why = check_object(g, record, 0x5c);
-    if (why)
-        return why;
-    const uint8_t *r = mem + record;
-    if (m->per_vertex && !(read_u32(r + 4) & 0x10u))
-        return BOUNDS_BOX_PER_VERTEX;
-
-    a = read_u64(r + 0x38);
-    if (r[0x5b]) {
-        uint64_t selector = read_u64(r + 0x18) + 0x34;
-        why = check_object(g, selector, 2);
-        if (why)
-            return why;
-        a += 24u * read_u16(mem + selector);
-    }
-    why = check_object(g, a, 24);
-    if (why)
-        return why;
-    mesh->local = mem + a;
-    mesh->multi = r[0x5a] != 0;
-    if (mesh->multi) {
-        mesh->bones = read_u64(r + 0x20);
-        mesh->count = read_u16(r + 0x58);
-        return check_read(g, mesh->bones, 2u * mesh->count);
-    }
-    mesh->bone = read_u16(r + 0x54);
-    mesh->count = 1;
-    return BOUNDS_BOX_DONE;
-}
-
-static int decline(BoundsBoxResult *res, int reason)
-{
-    res->why = reason;
-    return 0;
-}
-
-static int finish(BoundsBoxResult *res, unsigned meshes, unsigned boxes, uint32_t fpsr)
-{
-    res->fpsr = fpsr;
-    res->meshes = meshes;
-    res->boxes = boxes;
-    res->why = BOUNDS_BOX_DONE;
-    return 1;
-}
-
-static void empty_box(uint32_t box[6])
-{
-    box[0] = box[1] = box[2] = BOX_FLT_MAX;
-    box[3] = box[4] = box[5] = BOX_NEG_FLT_MAX;
-}
-
-/* ---------- bit patterns ---------- */
-
-static float u2f(uint32_t u)
-{
-    float f;
-    memcpy(&f, &u, 4);
-    return f;
-}
-
-static uint32_t f2u(float f)
-{
-    uint32_t u;
-    memcpy(&u, &f, 4);
-    return u;
-}
-
-static uint64_t d2b(double d)
-{
-    uint64_t b;
-    memcpy(&b, &d, 8);
-    return b;
-}
-
-static double b2d(uint64_t b)
-{
-    double d;
-    memcpy(&d, &b, 8);
-    return d;
-}
-
-static int is_snan(uint32_t u)
-{
-    return (u & 0x7fffffffu) > 0x7f800000u && (u & 0x00400000u) == 0;
-}
-
-static int is_nan(uint32_t u)
-{
-    return (u & 0x7fffffffu) > 0x7f800000u;
-}
-
-static int is_inf(uint32_t u)
-{
-    return (u & 0x7fffffffu) == 0x7f800000u;
-}
-
-static int is_zero(uint32_t u)
-{
-    return (u & 0x7fffffffu) == 0;
-}
-
-static uint32_t flush_in(uint32_t u, int fz, uint32_t *fpsr)
-{
-    uint32_t a;
-    if (!fz)
-        return u;
-    a = u & 0x7fffffffu;
-    if (a - 1u < 0x007fffffu) {
-        *fpsr |= BOX_IDC;
-        return u & 0x80000000u;
-    }
-    return u;
-}
-
-/* The binary64 product of two binary32s is exact. The following sum can
-   round in binary64, but its error only matters at a binary32 midpoint
-   or at the boundary for tininess before rounding. */
-static double two_sum_error(double a, double b, double sum)
-{
-    double b_virtual = sum - a;
-    return (a - (sum - b_virtual)) + (b - b_virtual);
-}
-
-static int f32_midpoint_shift(uint64_t bits)
-{
-    int exponent = (int)((bits >> 52) & 0x7ff) - 1023;
-    if (exponent < -150 || exponent >= 128)
-        return 0;
-    return exponent < -126 ? 29 + (-126 - exponent) : 29;
-}
-
-static uint32_t finish_number(double value, double error, int fz, uint32_t *fpsr)
-{
-    uint64_t bits = d2b(value);
-    uint32_t sign = (uint32_t)(bits >> 32) & 0x80000000u;
-    double magnitude = b2d(bits & 0x7fffffffffffffffull);
-    int away = sign ? error < 0.0 : error > 0.0;
-    int tiny = magnitude != 0.0 &&
-               (magnitude < 0x1p-126 || (magnitude == 0x1p-126 && error != 0.0 && !away));
-    if (tiny && fz) {
-        *fpsr |= BOX_UFC;
-        return sign;
-    }
-
-    uint32_t result = f2u((float)value);
-    if (error != 0.0) {
-        int shift = f32_midpoint_shift(bits);
-        uint64_t sig = (bits & 0xfffffffffffffull) | 0x10000000000000ull;
-        if (shift && (sig & ((1ull << shift) - 1)) == (1ull << (shift - 1))) {
-            uint32_t toward_zero = (uint32_t)(sig >> shift);
-            if (shift == 29) {
-                unsigned exponent = (unsigned)((bits >> 52) & 0x7ff) - 1023 + 127;
-                toward_zero = (exponent << 23) | (toward_zero & 0x7fffffu);
-            }
-            result = sign | (toward_zero + (uint32_t)away);
+    uint32_t words[3] = {first, second, third};
+    for (unsigned i = 0; i < 3; ++i) {
+        if (signals(words[i])) {
+            s->flags |= Invalid;
+            return words[i] | QUIET;
         }
     }
-    if (tiny && (error != 0.0 || (double)u2f(result) != value))
-        *fpsr |= BOX_UFC;
-    if (is_inf(result))
-        *fpsr |= BOX_OFC;
+    for (unsigned i = 0; i < 3; ++i)
+        if (is_nan_word(words[i])) return words[i];
+    s->flags |= Invalid;
+    return INF | QUIET;
+}
+
+/* An exact finite term is significand * 2^power. A product needs at most
+   48 bits. Bit 62 leaves room for a carry when two terms are aligned. */
+typedef struct {
+    uint64_t significand;
+    int power;
+    uint32_t sign;
+} Term;
+
+static Term finite_term(uint32_t word)
+{
+    unsigned exponent = (word & ~SIGN) >> 23;
+    Term t = {word & (NORMAL - 1), -149, word & SIGN};
+    if (exponent) {
+        t.significand |= NORMAL;
+        t.power = (int)exponent - 150;
+    }
+    return t;
+}
+
+static uint64_t shift_sticky(uint64_t x, unsigned shift)
+{
+    if (!shift) return x;
+    if (shift >= 64) return x != 0;
+    return (x >> shift) | ((x << (64 - shift)) != 0);
+}
+
+static Term normalize(Term t)
+{
+    int shift = __builtin_clzll(t.significand) - 1;
+    t.significand <<= shift;
+    t.power -= shift;
+    return t;
+}
+
+/* Round a nonzero magnitude. Cancellation may move the leading bit down;
+   the low bit includes any discarded alignment tail. */
+static uint32_t rounded(Arithmetic *s, Term t)
+{
+    int lead = 63 - __builtin_clzll(t.significand);
+    int exponent = t.power + lead;
+    int tiny = exponent < -126;
+    int quantum = tiny ? -149 : exponent - 23;
+    int shift = quantum - t.power;
+    uint64_t kept = 0;
+    int inexact = 0;
+    if (shift <= 0) {
+        kept = t.significand << -shift;
+    } else if (shift > 64) {
+        inexact = 1;
+    } else {
+        uint64_t half = UINT64_C(1) << (shift - 1);
+        uint64_t tail = t.significand & (half | (half - 1));
+        kept = shift == 64 ? 0 : t.significand >> shift;
+        kept += tail > half || (tail == half && (kept & 1));
+        inexact = tail != 0;
+    }
+    if (tiny) {
+        if (s->flush) {
+            s->flags |= Underflow;
+            if (kept == NORMAL) s->boundary = 1;
+            return t.sign;
+        }
+        if (inexact) s->flags |= Underflow;
+        return t.sign | (uint32_t)kept;
+    }
+    if (kept == 2 * NORMAL) {
+        kept >>= 1;
+        ++exponent;
+    }
+    if (exponent > 127) {
+        s->flags |= Overflow;
+        return t.sign | INF;
+    }
+    return t.sign | ((uint32_t)(exponent + 127) << 23) | ((uint32_t)kept - NORMAL);
+}
+
+static uint32_t sum_terms(Arithmetic *s, Term a, Term b)
+{
+    if (!a.significand && !b.significand) return a.sign & b.sign;
+    if (!a.significand) return rounded(s, normalize(b));
+    if (!b.significand) return rounded(s, normalize(a));
+    a = normalize(a);
+    b = normalize(b);
+    if (a.power < b.power || (a.power == b.power && a.significand < b.significand)) {
+        Term swap = a;
+        a = b;
+        b = swap;
+    }
+    uint64_t smaller = shift_sticky(b.significand, (unsigned)(a.power - b.power));
+    if (a.sign == b.sign) a.significand += smaller;
+    else a.significand -= smaller;
+    return a.significand ? rounded(s, a) : 0;
+}
+
+static uint32_t add_words(Arithmetic *s, uint32_t a, uint32_t b, int subtract)
+{
+    a = operand(s, a);
+    b = operand(s, b);
+    if (is_nan_word(a) || is_nan_word(b)) return nan_result(s, a, b, 0);
+    if (subtract) b ^= SIGN;
+    if ((a & ~SIGN) == INF) {
+        if ((a ^ b) == SIGN) return nan_result(s, 0, 0, 0);
+        return a;
+    }
+    if ((b & ~SIGN) == INF) return b;
+    return sum_terms(s, finite_term(a), finite_term(b));
+}
+
+static uint32_t product(Arithmetic *s, uint32_t a, uint32_t b, uint32_t z, int fused)
+{
+    a = operand(s, a);
+    b = operand(s, b);
+    z = operand(s, z);
+    uint32_t ma = a & ~SIGN, mb = b & ~SIGN, mz = z & ~SIGN;
+    int invalid_pair = (ma == 0 && mb == INF) || (mb == 0 && ma == INF);
+    if (invalid_pair && !signals(z)) return nan_result(s, 0, 0, 0);
+    if (ma > INF || mb > INF || mz > INF) return nan_result(s, z, a, b);
+    uint32_t sign = (a ^ b) & SIGN;
+    if (ma == INF || mb == INF) {
+        if (mz == INF && (z & SIGN) != sign) return nan_result(s, 0, 0, 0);
+        return sign | INF;
+    }
+    if (mz == INF) return z;
+    Term p = finite_term(a), q = finite_term(b);
+    p.significand *= q.significand;
+    p.power += q.power;
+    p.sign = sign;
+    if (fused) return sum_terms(s, p, finite_term(z));
+    return p.significand ? rounded(s, normalize(p)) : sign;
+}
+
+static uint32_t select_word(Arithmetic *s, uint32_t old, uint32_t next, int maximum)
+{
+    uint32_t a = operand(s, old), b = operand(s, next);
+    if (is_nan_word(a) || is_nan_word(b)) {
+        if (signals(a) || signals(b)) s->flags |= Invalid;
+        return old;
+    }
+    if (!((a | b) & ~SIGN)) return old;
+    /* Monotone unsigned keys, with negative magnitudes in reverse order. */
+    a ^= a & SIGN ? UINT32_MAX : SIGN;
+    b ^= b & SIGN ? UINT32_MAX : SIGN;
+    return (maximum ? b > a : b < a) ? next : old;
+}
+
+static Corners exact_transform(const uint8_t *matrix, const uint32_t box[6], Arithmetic *s)
+{
+    Words columns[4];
+    Corners result;
+    memcpy(columns, matrix, sizeof(columns));
+    for (int k = 0; k < 4; ++k) {
+        uint32_t a = columns[0][k], b = columns[1][k], c = columns[2][k];
+        uint32_t p = product(s, a, box[0], 0, 0);
+        p = product(s, b, box[1], p, 1);
+        p = product(s, c, box[2], p, 1);
+        uint32_t center = add_words(s, p, columns[3][k], 0);
+        uint32_t ex = product(s, a & ~SIGN, box[3], 0, 0);
+        uint32_t ey = product(s, b & ~SIGN, box[4], 0, 0);
+        uint32_t ez = product(s, c & ~SIGN, box[5], 0, 0);
+        uint32_t extent = add_words(s, add_words(s, ex, ey, 0), ez, 0);
+        result.low[k] = add_words(s, center, extent, 1);
+        result.high[k] = add_words(s, center, extent, 0);
+    }
     return result;
 }
 
-static uint32_t soft_add(uint32_t a, uint32_t b, int fz, uint32_t *fpsr)
+#if defined(__SSE2__)
+typedef struct { __m128 v[6]; } Factors;
+
+/* On this path all nonzero box inputs are at least 2^-26 and all
+   matrix inputs at least 2^-54. Their products are integral multiples
+   of 2^-126, including the exact product inside either FMA. Rounding
+   and subsequent sums preserve that lattice. The upper limit of 2^58
+   also leaves ample headroom for every product and sum. */
+INLINE __m128i outside(__m128 x, unsigned least)
 {
-    a = flush_in(a, fz, fpsr);
-    b = flush_in(b, fz, fpsr);
-    if (is_snan(a)) {
-        *fpsr |= BOX_IOC;
-        return a | 0x00400000u;
-    }
-    if (is_snan(b)) {
-        *fpsr |= BOX_IOC;
-        return b | 0x00400000u;
-    }
-    if (is_nan(a))
-        return a;
-    if (is_nan(b))
-        return b;
-    if (is_inf(a) && is_inf(b) && ((a ^ b) & 0x80000000u)) {
-        *fpsr |= BOX_IOC;
-        return BOX_DEF_NAN;
-    }
-    if (is_inf(a))
-        return a;
-    if (is_inf(b))
-        return b;
-    return finish_number((double)u2f(a) + (double)u2f(b), 0.0, fz, fpsr);
+    const unsigned greatest = (127 + 58) << 23;
+    __m128i mag = _mm_and_si128(_mm_castps_si128(x), _mm_set1_epi32(0x7fffffff));
+    __m128i shifted = _mm_add_epi32(mag, _mm_set1_epi32((int)(SIGN - least)));
+    __m128i bad = _mm_cmpgt_epi32(shifted, _mm_set1_epi32((int)(SIGN + greatest - least)));
+    return _mm_andnot_si128(_mm_cmpeq_epi32(mag, _mm_setzero_si128()), bad);
 }
 
-static uint32_t soft_sub(uint32_t a, uint32_t b, int fz, uint32_t *fpsr)
+#ifndef __FMA__
+/* A widened product is exact. A widened sum can double-round only
+   at a binary32 midpoint in our normal-range class. Replay those calls
+   with integer arithmetic, which also resolves the direction of a tie. */
+INLINE __m128 fused(__m128 a, __m128 b, __m128 z, __m128i *ambiguous)
 {
-    return soft_add(a, is_nan(b) ? b : b ^ 0x80000000u, fz, fpsr);
+    __m128d low = _mm_add_pd(_mm_mul_pd(_mm_cvtps_pd(a), _mm_cvtps_pd(b)), _mm_cvtps_pd(z));
+    __m128d high = _mm_add_pd(_mm_mul_pd(_mm_cvtps_pd(_mm_movehl_ps(a, a)),
+                                          _mm_cvtps_pd(_mm_movehl_ps(b, b))),
+                              _mm_cvtps_pd(_mm_movehl_ps(z, z)));
+    __m128i low_words = _mm_shuffle_epi32(_mm_castpd_si128(low), _MM_SHUFFLE(2,0,2,0));
+    __m128i high_words = _mm_shuffle_epi32(_mm_castpd_si128(high), _MM_SHUFFLE(2,0,2,0));
+    __m128i bits = _mm_unpacklo_epi64(low_words, high_words);
+    bits = _mm_and_si128(bits, _mm_set1_epi32(0x1fffffff));
+    *ambiguous = _mm_or_si128(*ambiguous, _mm_cmpeq_epi32(bits, _mm_set1_epi32(0x10000000)));
+    return _mm_movelh_ps(_mm_cvtpd_ps(low), _mm_cvtpd_ps(high));
 }
-
-static uint32_t soft_mul(uint32_t a, uint32_t b, int fz, uint32_t *fpsr)
-{
-    uint32_t sign;
-    a = flush_in(a, fz, fpsr);
-    b = flush_in(b, fz, fpsr);
-    if (is_snan(a)) {
-        *fpsr |= BOX_IOC;
-        return a | 0x00400000u;
-    }
-    if (is_snan(b)) {
-        *fpsr |= BOX_IOC;
-        return b | 0x00400000u;
-    }
-    if (is_nan(a))
-        return a;
-    if (is_nan(b))
-        return b;
-    if ((is_zero(a) && is_inf(b)) || (is_zero(b) && is_inf(a))) {
-        *fpsr |= BOX_IOC;
-        return BOX_DEF_NAN;
-    }
-    sign = (a ^ b) & 0x80000000u;
-    if (is_zero(a) || is_zero(b))
-        return sign;
-    if (is_inf(a) || is_inf(b))
-        return sign | 0x7f800000u;
-    return finish_number((double)u2f(a) * (double)u2f(b), 0.0, fz, fpsr);
-}
-
-static int prod_is_zero_inf(uint32_t a, uint32_t b)
-{
-    return (is_zero(a) && is_inf(b)) || (is_zero(b) && is_inf(a));
-}
-
-static uint32_t soft_fma(uint32_t a, uint32_t b, uint32_t z, int fz, uint32_t *fpsr)
-{
-    uint32_t psign;
-    double prod, zv, s;
-    a = flush_in(a, fz, fpsr);
-    b = flush_in(b, fz, fpsr);
-    z = flush_in(z, fz, fpsr);
-    if (is_snan(z)) {
-        *fpsr |= BOX_IOC;
-        return z | 0x00400000u;
-    }
-    if (is_snan(a)) {
-        *fpsr |= BOX_IOC;
-        return a | 0x00400000u;
-    }
-    if (is_snan(b)) {
-        *fpsr |= BOX_IOC;
-        return b | 0x00400000u;
-    }
-    if (is_nan(z) && prod_is_zero_inf(a, b)) {
-        *fpsr |= BOX_IOC;
-        return BOX_DEF_NAN;
-    }
-    if (is_nan(z))
-        return z;
-    if (is_nan(a))
-        return a;
-    if (is_nan(b))
-        return b;
-    if (prod_is_zero_inf(a, b)) {
-        *fpsr |= BOX_IOC;
-        return BOX_DEF_NAN;
-    }
-    psign = (a ^ b) & 0x80000000u;
-    if ((is_inf(a) || is_inf(b)) && is_inf(z) && psign != (z & 0x80000000u)) {
-        *fpsr |= BOX_IOC;
-        return BOX_DEF_NAN;
-    }
-    if (is_inf(a) || is_inf(b))
-        return psign | 0x7f800000u;
-    if (is_inf(z))
-        return z;
-    prod = (double)u2f(a) * (double)u2f(b);
-    zv = (double)u2f(z);
-    s = prod + zv;
-    return finish_number(s, two_sum_error(prod, zv, s), fz, fpsr);
-}
-
-static uint32_t soft_abs(uint32_t u)
-{
-    return u & 0x7fffffffu;
-}
-
-/* Quiet compare. Flushed values decide; the caller stores the original bits. */
-static int qgt(uint32_t a, uint32_t b, int fz, uint32_t *fpsr)
-{
-    uint32_t af = flush_in(a, fz, fpsr);
-    uint32_t bf = flush_in(b, fz, fpsr);
-    int as, bs;
-    if (is_snan(af) || is_snan(bf)) {
-        *fpsr |= BOX_IOC;
-        return 0;
-    }
-    if (is_nan(af) || is_nan(bf))
-        return 0;
-    if (((af | bf) & 0x7fffffffu) == 0)
-        return 0;
-    as = (int)(af >> 31);
-    bs = (int)(bf >> 31);
-    if (as != bs)
-        return as < bs;
-    if (as == 0)
-        return af > bf;
-    return af < bf;
-}
-
-static int qlt(uint32_t a, uint32_t b, int fz, uint32_t *fpsr)
-{
-    return qgt(b, a, fz, fpsr);
-}
-
-static void box_under_soft(const uint8_t *matrix, const uint32_t box[6], int fz, uint32_t *fpsr,
-                           uint32_t lo[4], uint32_t hi[4])
-{
-    uint32_t c[4][4];
-    memcpy(c, matrix, sizeof c);
-    uint32_t cx = box[0], cy = box[1], cz = box[2];
-    uint32_t hx = box[3], hy = box[4], hz = box[5];
-    int l;
-    for (l = 0; l < 4; l++) {
-        uint32_t p = soft_mul(c[0][l], cx, fz, fpsr);
-        uint32_t t1 = soft_fma(c[1][l], cy, p, fz, fpsr);
-        uint32_t t2 = soft_fma(c[2][l], cz, t1, fz, fpsr);
-        uint32_t ctr = soft_add(t2, c[3][l], fz, fpsr);
-        uint32_t e0 = soft_mul(soft_abs(c[0][l]), hx, fz, fpsr);
-        uint32_t e1 = soft_mul(soft_abs(c[1][l]), hy, fz, fpsr);
-        uint32_t e01 = soft_add(e0, e1, fz, fpsr);
-        uint32_t e2 = soft_mul(soft_abs(c[2][l]), hz, fz, fpsr);
-        uint32_t ext = soft_add(e01, e2, fz, fpsr);
-        lo[l] = soft_sub(ctr, ext, fz, fpsr);
-        hi[l] = soft_add(ctr, ext, fz, fpsr);
-    }
-}
-
-static void acc_multi(uint32_t amin[3], uint32_t amax[3], const uint32_t lo[4], const uint32_t hi[4], int fz,
-                      uint32_t *fpsr)
-{
-    int k;
-    for (k = 0; k < 3; k++) {
-        if (qgt(amin[k], lo[k], fz, fpsr))
-            amin[k] = lo[k];
-    }
-    for (k = 0; k < 3; k++) {
-        if (qlt(amax[k], lo[k], fz, fpsr))
-            amax[k] = lo[k];
-    }
-    for (k = 0; k < 3; k++) {
-        if (qgt(amin[k], hi[k], fz, fpsr))
-            amin[k] = hi[k];
-    }
-    for (k = 0; k < 3; k++) {
-        if (qlt(amax[k], hi[k], fz, fpsr))
-            amax[k] = hi[k];
-    }
-}
-
-static void apply_offset(uint32_t amin[3], uint32_t amax[3], uint32_t o0, uint32_t o1, uint32_t o2, int fz,
-                         uint32_t *fpsr)
-{
-    amin[0] = soft_add(amin[0], o0, fz, fpsr);
-    amin[1] = soft_add(amin[1], o1, fz, fpsr);
-    amin[2] = soft_add(amin[2], o2, fz, fpsr);
-    amax[0] = soft_add(amax[0], o0, fz, fpsr);
-    amax[1] = soft_add(amax[1], o1, fz, fpsr);
-    amax[2] = soft_add(amax[2], o2, fz, fpsr);
-}
-
-static void grow_box(uint32_t box[6], const uint32_t amin[3], const uint32_t amax[3], int fz, uint32_t *fpsr)
-{
-    int k;
-    for (k = 0; k < 3; k++) {
-        if (qgt(box[k], amin[k], fz, fpsr))
-            box[k] = amin[k];
-    }
-    for (k = 0; k < 3; k++) {
-        if (qlt(box[3 + k], amax[k], fz, fpsr))
-            box[3 + k] = amax[k];
-    }
-}
-
-static NOINLINE int evaluate_exact(const GuestReads *g, const ModelData *m, int fz, BoundsBoxResult *res)
-{
-    uint32_t box[6];
-    uint32_t status = 0;
-    unsigned boxes_done = 0;
-    uint32_t offset[3] = {0};
-    if (m->offset)
-        memcpy(offset, m->offset, sizeof offset);
-    empty_box(box);
-
-    for (unsigned i = 0; i < m->count; i++) {
-        MeshData mesh;
-        int why = read_mesh(g, m, read_u16(g->mem + m->indices + 2u * i), &mesh);
-        if (why)
-            return decline(res, why);
-
-        uint32_t local[6], corners[6];
-        memcpy(local, mesh.local, sizeof local);
-        empty_box(corners);
-        for (unsigned j = 0; j < mesh.count; j++) {
-            unsigned bone = mesh.multi ? read_u16(g->mem + mesh.bones + 2u * j) : mesh.bone;
-            uint64_t address = m->palette + 64u * bone;
-            why = check_object(g, address, 64);
-            if (why)
-                return decline(res, why);
-            uint32_t lo[4], hi[4];
-            box_under_soft(g->mem + address, local, fz, &status, lo, hi);
-            if (mesh.multi) {
-                acc_multi(corners, corners + 3, lo, hi, fz, &status);
-            } else {
-                memcpy(corners, lo, 3 * sizeof(uint32_t));
-                memcpy(corners + 3, hi, 3 * sizeof(uint32_t));
-            }
-        }
-        boxes_done += mesh.count;
-        if (m->offset)
-            apply_offset(corners, corners + 3, offset[0], offset[1], offset[2], fz, &status);
-        grow_box(box, corners, corners + 3, fz, &status);
-    }
-    memcpy(res->box, box, sizeof box);
-    return finish(res, m->count, boxes_done, status);
-}
-
-#if BOX_X86
-
-/* The common path proves that all products and sums lie on the binary grid
-   with spacing 2^-125. A binary32 of exponent e lies on the grid of spacing
-   2^(e-23), so the two factors need exponents summing to at least -79.
-   Translation and offset inputs need exponent >= -102. The upper bound
-   of 2^60 on each input also keeps all intermediates finite. This proof
-   includes the fourth lane and works with either setting of guest FZ. */
-#define GRID_MIN 0x0c800000
-#define INPUT_LIMIT 0x5d800000
-
-INLINE __m128i min_i32(__m128i a, __m128i b)
-{
-#if defined(__SSE4_1__)
-    return _mm_min_epi32(a, b);
 #else
-    __m128i take_b = _mm_cmpgt_epi32(a, b);
-    return _mm_xor_si128(a, _mm_and_si128(take_b, _mm_xor_si128(a, b)));
-#endif
-}
-
-INLINE __m128i max_i32(__m128i a, __m128i b)
+INLINE __m128 fused(__m128 a, __m128 b, __m128 z, __m128i *ambiguous)
 {
-#if defined(__SSE4_1__)
-    return _mm_max_epi32(a, b);
-#else
-    __m128i take_a = _mm_cmpgt_epi32(a, b);
-    return _mm_xor_si128(b, _mm_and_si128(take_a, _mm_xor_si128(a, b)));
-#endif
-}
-
-INLINE int any_negative_i32(__m128i mask)
-{
-    return _mm_movemask_ps(_mm_castsi128_ps(mask)) != 0;
-}
-
-#if !defined(__FMA__)
-/* Correct the side of the float midpoint using the exact TwoSum error.
-   Incrementing or decrementing the binary64 magnitude by one bit then
-   puts it on the same side as the exact fused result. */
-static NOINLINE __m128d correct_midpoints(__m128d product, __m128d addend, __m128d sum, __m128i match)
-{
-    __m128d b_virtual = _mm_sub_pd(sum, product);
-    __m128d a_error = _mm_sub_pd(product, _mm_sub_pd(sum, b_virtual));
-    __m128d b_error = _mm_sub_pd(addend, b_virtual);
-    __m128d error = _mm_add_pd(a_error, b_error);
-    __m128d sign = _mm_and_pd(sum, _mm_castsi128_pd(_mm_set1_epi64x(INT64_MIN)));
-    __m128d outward = _mm_xor_pd(error, sign);
-    __m128i up = _mm_castpd_si128(_mm_cmpgt_pd(outward, _mm_setzero_pd()));
-    __m128i down = _mm_castpd_si128(_mm_cmplt_pd(outward, _mm_setzero_pd()));
-    __m128i mask = _mm_shuffle_epi32(match, _MM_SHUFFLE(2, 2, 0, 0));
-    __m128i step = _mm_sub_epi64(_mm_and_si128(down, mask), _mm_and_si128(up, mask));
-    return _mm_castsi128_pd(_mm_add_epi64(_mm_castpd_si128(sum), step));
-}
-
-INLINE __m128 fuse_pair(__m128 a, __m128 b, __m128 z)
-{
-    __m128d product = _mm_mul_pd(_mm_cvtps_pd(a), _mm_cvtps_pd(b));
-    __m128d addend = _mm_cvtps_pd(z);
-    __m128d sum = _mm_add_pd(product, addend);
-    __m128i tail = _mm_and_si128(_mm_castpd_si128(sum), _mm_set1_epi32(0x1fffffff));
-    __m128i match = _mm_cmpeq_epi32(tail, _mm_set1_epi32(0x10000000));
-    if (_mm_movemask_ps(_mm_castsi128_ps(match)) & 5)
-        sum = correct_midpoints(product, addend, sum, match);
-    return _mm_cvtpd_ps(sum);
-}
-#endif
-
-INLINE __m128 fused_four(__m128 a, __m128 b, __m128 z)
-{
-#if defined(__FMA__)
+    (void)ambiguous;
     return _mm_fmadd_ps(a, b, z);
-#else
-    __m128 lo = fuse_pair(a, b, z);
-    __m128 hi = fuse_pair(_mm_movehl_ps(a, a), _mm_movehl_ps(b, b), _mm_movehl_ps(z, z));
-    return _mm_movelh_ps(lo, hi);
-#endif
-}
-
-INLINE __m128 load_three(const uint8_t *p)
-{
-    __m128 xy = _mm_castsi128_ps(_mm_loadl_epi64((const __m128i *)p));
-    return _mm_movelh_ps(xy, _mm_load_ss((const float *)(p + 8)));
-}
-
-INLINE int offset_certified(__m128 v)
-{
-    __m128i mag = _mm_and_si128(_mm_castps_si128(v), _mm_set1_epi32(0x7fffffff));
-    __m128i low = _mm_cmpgt_epi32(_mm_set1_epi32(GRID_MIN - 1), mag);
-    __m128i high = _mm_cmpgt_epi32(mag, _mm_set1_epi32(INPUT_LIMIT - 1));
-    __m128i nonzero = _mm_cmpgt_epi32(mag, _mm_setzero_si128());
-    return !any_negative_i32(_mm_and_si128(_mm_or_si128(low, high), nonzero));
-}
-
-/* The two overlapping loads stay inside the 24-byte local box. Adding
-   INT32_MAX maps zero to the largest signed word and positive magnitudes
-   to increasing negative words, ready for a minimum over nonzero inputs. */
-INLINE int matrix_floor(__m128 a, __m128 b)
-{
-    __m128i mask = _mm_set1_epi32(0x7fffffff);
-    __m128i x = _mm_and_si128(_mm_castps_si128(a), mask);
-    __m128i y = _mm_and_si128(_mm_castps_si128(b), mask);
-    __m128i largest = max_i32(x, y);
-    if (any_negative_i32(_mm_cmpgt_epi32(largest, _mm_set1_epi32(INPUT_LIMIT - 1))))
-        return 0;
-    __m128i smallest = min_i32(_mm_add_epi32(x, mask), _mm_add_epi32(y, mask));
-    smallest = min_i32(smallest, _mm_shuffle_epi32(smallest, _MM_SHUFFLE(1, 0, 3, 2)));
-    smallest = min_i32(smallest, _mm_shuffle_epi32(smallest, _MM_SHUFFLE(2, 3, 0, 1)));
-    uint32_t magnitude = (uint32_t)_mm_cvtsi128_si32(smallest) - 0x7fffffffu;
-    if (magnitude && magnitude < GRID_MIN)
-        return 0;
-    int exponent = magnitude ? (int)(magnitude >> 23) : 187;
-    int floor = 175 - exponent;
-    return (floor > 25 ? floor : 25) << 23;
-}
-
-#if defined(__AVX2__)
-INLINE int matrix_certified(__m256i a, __m256i b, __m256i floor)
-{
-    __m256i signless = _mm256_set1_epi32(0x7fffffff);
-    a = _mm256_and_si256(a, signless);
-    b = _mm256_and_si256(b, signless);
-    __m256i smallest = _mm256_min_epi32(_mm256_add_epi32(a, signless), _mm256_add_epi32(b, signless));
-    __m256i largest = _mm256_max_epi32(a, b);
-    __m256i low = _mm256_cmpgt_epi32(floor, smallest);
-    __m256i high = _mm256_cmpgt_epi32(largest, _mm256_set1_epi32(INPUT_LIMIT - 1));
-    __m256i bad = _mm256_or_si256(low, high);
-    return _mm256_testz_si256(bad, bad);
-}
-
-#else
-INLINE __m128i column_invalid(__m128 v, __m128i floor)
-{
-    __m128i signless = _mm_set1_epi32(0x7fffffff);
-    __m128i magnitude = _mm_and_si128(_mm_castps_si128(v), signless);
-    __m128i low = _mm_cmpgt_epi32(floor, _mm_add_epi32(magnitude, signless));
-    __m128i high = _mm_cmpgt_epi32(magnitude, _mm_set1_epi32(INPUT_LIMIT - 1));
-    return _mm_or_si128(low, high);
 }
 #endif
 
-typedef struct BoxFactors {
-    __m128 cx, cy, cz, hx, hy, hz;
-#if defined(__AVX2__)
-    __m256i lower;
-#else
-    __m128i lower;
-#endif
-} BoxFactors;
-
-INLINE int transform(const uint8_t *p, const BoxFactors *b, __m128 *lo, __m128 *hi)
+INLINE Corners fast_transform(const uint8_t *matrix, const Factors *f, __m128i *bad)
 {
-#if defined(__AVX2__)
-    __m256 a01 = _mm256_loadu_ps((const float *)p);
-    __m256 a23 = _mm256_loadu_ps((const float *)(p + 32));
-    if (!matrix_certified(_mm256_castps_si256(a01), _mm256_castps_si256(a23), b->lower))
-        return 0;
+    __m128 a, b, c, d;
+    memcpy(&a, matrix, 16);
+    memcpy(&b, matrix + 16, 16);
+    memcpy(&c, matrix + 32, 16);
+    memcpy(&d, matrix + 48, 16);
+    const unsigned least = (127 - 54) << 23;
+    __m128i ab = _mm_or_si128(outside(a, least), outside(b, least));
+    __m128i cd = _mm_or_si128(outside(c, least), outside(d, least));
+    *bad = _mm_or_si128(*bad, _mm_or_si128(ab, cd));
 
-    __m128 c0 = _mm256_castps256_ps128(a01);
-    __m128 c1 = _mm256_extractf128_ps(a01, 1);
-    __m128 c2 = _mm256_castps256_ps128(a23);
-    __m128 c3 = _mm256_extractf128_ps(a23, 1);
-#else
-    __m128 c0 = _mm_loadu_ps((const float *)p);
-    __m128 c1 = _mm_loadu_ps((const float *)(p + 16));
-    __m128 c2 = _mm_loadu_ps((const float *)(p + 32));
-    __m128 c3 = _mm_loadu_ps((const float *)(p + 48));
-    __m128i bad01 = _mm_or_si128(column_invalid(c0, b->lower), column_invalid(c1, b->lower));
-    __m128i bad23 = _mm_or_si128(column_invalid(c2, b->lower), column_invalid(c3, b->lower));
-    if (any_negative_i32(_mm_or_si128(bad01, bad23)))
-        return 0;
+    __m128 center = _mm_mul_ps(a, f->v[0]);
+    center = fused(b, f->v[1], center, bad);
+    center = fused(c, f->v[2], center, bad);
+    center = _mm_add_ps(center, d);
+    __m128 sign = _mm_set1_ps(-0.0f);
+    __m128 ex = _mm_mul_ps(_mm_andnot_ps(sign, a), f->v[3]);
+    __m128 ey = _mm_mul_ps(_mm_andnot_ps(sign, b), f->v[4]);
+    __m128 ez = _mm_mul_ps(_mm_andnot_ps(sign, c), f->v[5]);
+    __m128 extent = _mm_add_ps(_mm_add_ps(ex, ey), ez);
+    return (Corners){(Words)_mm_sub_ps(center, extent), (Words)_mm_add_ps(center, extent)};
+}
 #endif
-    const __m128 magnitude = _mm_castsi128_ps(_mm_set1_epi32(0x7fffffff));
-    __m128 p0 = _mm_mul_ps(c0, b->cx);
-    __m128 t1 = fused_four(c1, b->cy, p0);
-    __m128 t2 = fused_four(c2, b->cz, t1);
-    __m128 center = _mm_add_ps(t2, c3);
-    __m128 e0 = _mm_mul_ps(_mm_and_ps(c0, magnitude), b->hx);
-    __m128 e1 = _mm_mul_ps(_mm_and_ps(c1, magnitude), b->hy);
-    __m128 e2 = _mm_mul_ps(_mm_and_ps(c2, magnitude), b->hz);
-    __m128 extent = _mm_add_ps(_mm_add_ps(e0, e1), e2);
-    *lo = _mm_sub_ps(center, extent);
-    *hi = _mm_add_ps(center, extent);
-    return 1;
+
+INLINE Corners initial_corners(void)
+{
+    return (Corners){repeat(MAXF), repeat(SIGN | MAXF)};
 }
 
-INLINE void store_three(uint32_t *p, __m128 v)
+INLINE Words take(Words old, Words next, int maximum, int exact, Arithmetic *s)
 {
-    __m128i bits = _mm_castps_si128(v);
-    _mm_storel_epi64((__m128i *)p, bits);
-    p[2] = (uint32_t)_mm_cvtsi128_si32(_mm_srli_si128(bits, 8));
-}
-
-/* MINPS/MAXPS keep the second argument on a tie, including opposite
-   signed zeros. The certified inputs exclude unordered operands. */
-static NOINLINE int evaluate_vector(const GuestReads *g, const ModelData *m, BoundsBoxResult *res)
-{
-    const __m128 min_start = _mm_castsi128_ps(_mm_set1_epi32((int)BOX_FLT_MAX));
-    const __m128 max_start = _mm_castsi128_ps(_mm_set1_epi32((int)BOX_NEG_FLT_MAX));
-    __m128 min_model = min_start, max_model = max_start;
-    __m128 offset = _mm_setzero_ps();
-    if (m->offset) {
-        offset = load_three(m->offset);
-        if (!offset_certified(offset))
-            return -1;
+#if defined(__SSE2__)
+    if (!exact) {
+        /* MINPS/MAXPS return their second input for an equal pair. */
+        return maximum ? (Words)_mm_max_ps((__m128)next, (__m128)old)
+                       : (Words)_mm_min_ps((__m128)next, (__m128)old);
     }
-    unsigned boxes_done = 0;
-    for (unsigned i = 0; i < m->count; i++) {
-        MeshData mesh;
-        int why = read_mesh(g, m, read_u16(g->mem + m->indices + 2u * i), &mesh);
-        if (why)
-            return decline(res, why);
-
-        __m128 a = _mm_loadu_ps((const float *)mesh.local);
-        __m128 b = _mm_loadu_ps((const float *)(mesh.local + 8));
-        int low = matrix_floor(a, b);
-        if (!low)
-            return -1;
-        BoxFactors factors = {
-            _mm_shuffle_ps(a, a, _MM_SHUFFLE(0, 0, 0, 0)),
-            _mm_shuffle_ps(a, a, _MM_SHUFFLE(1, 1, 1, 1)),
-            _mm_shuffle_ps(a, a, _MM_SHUFFLE(2, 2, 2, 2)),
-            _mm_shuffle_ps(b, b, _MM_SHUFFLE(1, 1, 1, 1)),
-            _mm_shuffle_ps(b, b, _MM_SHUFFLE(2, 2, 2, 2)),
-            _mm_shuffle_ps(b, b, _MM_SHUFFLE(3, 3, 3, 3)),
-#if defined(__AVX2__)
-            _mm256_set1_epi32((int)((uint32_t)low + 0x7fffffffu))
 #else
-            _mm_set1_epi32((int)((uint32_t)low + 0x7fffffffu))
+    (void)exact;
 #endif
-        };
+    for (int k = 0; k < 3; ++k) old[k] = select_word(s, old[k], next[k], maximum);
+    return old;
+}
 
-        __m128 min_mesh, max_mesh;
-        if (!mesh.multi) {
-            uint64_t address = m->palette + 64u * mesh.bone;
-            why = check_object(g, address, 64);
-            if (why)
-                return decline(res, why);
-            if (!transform(g->mem + address, &factors, &min_mesh, &max_mesh))
-                return -1;
-        } else {
-            min_mesh = min_start;
-            max_mesh = max_start;
-            for (unsigned j = 0; j < mesh.count; j++) {
-                uint64_t address = m->palette + 64u * read_u16(g->mem + mesh.bones + 2u * j);
-                why = check_object(g, address, 64);
-                if (why)
-                    return decline(res, why);
-                __m128 lo, hi;
-                if (!transform(g->mem + address, &factors, &lo, &hi))
-                    return -1;
-                min_mesh = _mm_min_ps(hi, _mm_min_ps(lo, min_mesh));
-                max_mesh = _mm_max_ps(hi, _mm_max_ps(lo, max_mesh));
+INLINE Words translate(Words v, Words offset, int exact, Arithmetic *s)
+{
+#if defined(__SSE2__)
+    if (!exact) return (Words)_mm_add_ps((__m128)v, (__m128)offset);
+#else
+    (void)exact;
+#endif
+    for (int k = 0; k < 3; ++k) v[k] = add_words(s, v[k], offset[k], 0);
+    return v;
+}
+
+INLINE void pack_corners(uint32_t dest[6], Corners value)
+{
+    memcpy(dest, &value.low, 12);
+    memcpy(dest + 3, &value.high, 12);
+}
+
+INLINE uint16_t read16(const uint8_t *p)
+{
+    uint16_t x;
+    memcpy(&x, p, sizeof(x));
+    return x;
+}
+
+INLINE uint64_t read64(const uint8_t *p)
+{
+    uint64_t x;
+    memcpy(&x, p, sizeof(x));
+    return x;
+}
+
+/* Valid spans have nonwrapping endpoints. This unsigned distance tests
+   both sides of an overlap, including a read starting before a write. */
+INLINE int overlaps(uint64_t addr, unsigned len, uint64_t write, unsigned size)
+{
+    return addr - write + (len - 1u) < (uint64_t)size + len - 1u;
+}
+
+INLINE int readable(const BoundsBoxCall *call, uint64_t base, uint64_t displacement,
+                    unsigned size, uint64_t *address)
+{
+    uint64_t addr;
+    if (__builtin_add_overflow(base, displacement, &addr) ||
+        size > call->end || addr > call->end - size) return BOUNDS_BOX_RANGE;
+    if (overlaps(addr, size, call->out, 24) ||
+        overlaps(addr, size, call->stack - 0x300, 0x300)) return BOUNDS_BOX_ALIAS;
+    *address = addr;
+    return BOUNDS_BOX_DONE;
+}
+
+/* How many whole matrices fit from the palette to the next forbidden
+   byte? Indices outside that prefix take the full check: some matrices
+   beyond an intervening output/working area can still be readable. */
+INLINE uint64_t matrix_prefix(const BoundsBoxCall *call, uint64_t palette)
+{
+    uint64_t limit = call->end;
+    if (call->out + 24 > palette) limit = call->out;
+    if (call->stack > palette && call->stack - 0x300 < limit) limit = call->stack - 0x300;
+    return limit > palette ? (limit - palette) >> 6 : 0;
+}
+
+#define READ_AT(base, offset, length, address) do {                         \
+    int error = readable(call, (base), (offset), (length), &(address));     \
+    if (error) return error;                                               \
+} while (0)
+
+enum { Replay = -1 };
+
+/* The fast and exact traversals share every address check and reduction.
+   Only a completed traversal commits to res. */
+INLINE int traverse(const BoundsBoxCall *call, BoundsBoxResult *res, int exact)
+{
+    if (call->stack < 0x300 || call->stack > call->end ||
+        call->end < 24 || call->out > call->end - 24) return BOUNDS_BOX_RANGE;
+    if (overlaps(call->out, 24, call->stack - 0x300, 0x300)) return BOUNDS_BOX_ALIAS;
+
+    const uint8_t *mem = call->mem;
+    uint64_t address;
+    READ_AT(call->model, 0x24, 2, address);
+    unsigned n = read16(mem + address);
+    Corners total = initial_corners();
+    if (!n) {
+        pack_corners(res->box, total);
+        res->meshes = res->boxes = res->fpsr = res->left.parts = 0;
+        return BOUNDS_BOX_DONE;
+    }
+    READ_AT(call->model, 0, 0x300, address);
+    const uint8_t *model = mem + address;
+    READ_AT(read64(model), 0x1f8, 0x108, address);
+    const uint8_t *table = mem + address;
+    if (read64(table) != call->shape_fn || read64(table + 0x100) != call->mesh_box_fn)
+        return BOUNDS_BOX_CLASS_FN;
+
+    READ_AT(read64(model + 0x30), 0, 2 * n, address);
+    const uint8_t *indices = mem + address;
+    uint64_t shapes = read64(model + 0x158), entries = read64(model + 0x100);
+    uint64_t holder = read64(model + 0xf8);
+    uint64_t palette = 0, prefix = 0;
+    int shifted = read16(model + 0x2fc) & 0x100;
+    Words offset = {0};
+    if (shifted) memcpy(&offset, model + 0x2d0, 12);
+
+    Arithmetic state = {0, call->fz, 0};
+#if defined(__SSE2__)
+    __m128i bad = _mm_setzero_si128();
+    if (!exact && shifted) bad = outside((__m128)offset, (127 - 32) << 23);
+#endif
+    unsigned boxes = 0, key = 0;
+    uint64_t entry = 0, local = 0;
+    Corners mesh = total, last = total;
+    for (unsigned i = 0; i < n; ++i) {
+        unsigned idx = read16(indices + 2 * i);
+        READ_AT(shapes, 8 * idx, 8, address);
+        READ_AT(read64(mem + address), 0x18, 2, address);
+        key = read16(mem + address);
+        READ_AT(entries, 0x70 * key, 8, entry);
+        READ_AT(read64(mem + entry), 0, 0x5c, address);
+        const uint8_t *record = mem + address;
+        if ((call->flags & 1) && !(record[4] & 0x10)) return BOUNDS_BOX_PER_VERTEX;
+        if (i == 0) READ_AT(holder, 0, 0x28, address);
+        unsigned selector = 0;
+        if (record[0x5b]) {
+            READ_AT(read64(record + 0x18), 0x34, 2, address);
+            selector = read16(mem + address);
+        }
+        READ_AT(read64(record + 0x38), selector * 24, 24, local);
+        int multi = record[0x5a];
+        unsigned count = 1;
+        const uint8_t *bones = record + 0x54;
+        if (multi) {
+            count = read16(record + 0x58);
+            if (count) {
+                READ_AT(read64(record + 0x20), 0, count * 2, address);
+                bones = mem + address;
             }
         }
-        boxes_done += mesh.count;
-        if (m->offset) {
-            min_mesh = _mm_add_ps(min_mesh, offset);
-            max_mesh = _mm_add_ps(max_mesh, offset);
-        }
-        min_model = _mm_min_ps(min_mesh, min_model);
-        max_model = _mm_max_ps(max_mesh, max_model);
-    }
-    store_three(res->box, min_model);
-    store_three(res->box + 3, max_model);
-    return finish(res, m->count, boxes_done, 0);
-}
+        mesh = initial_corners();
+        if (count) {
+            if (!boxes) {
+                palette = read64(mem + holder + 0x20);
+                prefix = matrix_prefix(call, palette);
+            }
+            uint32_t box[6];
+            memcpy(box, mem + local, sizeof(box));
+#if defined(__SSE2__)
+            Factors f;
+            if (!exact) {
+                Words first, final;
+                memcpy(&first, box, 16);
+                memcpy(&final, box + 2, 16);
+                const unsigned least = (127 - 26) << 23;
+                bad = _mm_or_si128(bad, _mm_or_si128(outside((__m128)first, least),
+                                                      outside((__m128)final, least)));
+                for (unsigned k = 0; k < 6; ++k) f.v[k] = (__m128)repeat(box[k]);
+            }
 #endif
+            for (unsigned j = 0; j < count; ++j) {
+                unsigned bone = read16(bones + 2 * j);
+                if (bone < prefix) address = palette + 64 * bone;
+                else READ_AT(palette, 64 * bone, 64, address);
+#if defined(__SSE2__)
+                if (!exact) last = fast_transform(mem + address, &f, &bad);
+                else
+#endif
+                    last = exact_transform(mem + address, box, &state);
+                if (multi) {
+                    mesh.low = take(mesh.low, last.low, 0, exact, &state);
+                    mesh.high = take(mesh.high, last.low, 1, exact, &state);
+                    mesh.low = take(mesh.low, last.high, 0, exact, &state);
+                    mesh.high = take(mesh.high, last.high, 1, exact, &state);
+                } else {
+                    mesh = last;
+                }
+            }
+            boxes += count;
+        }
+        if (shifted) {
+            mesh.low = translate(mesh.low, offset, exact, &state);
+            mesh.high = translate(mesh.high, offset, exact, &state);
+        }
+        total.low = take(total.low, mesh.low, 0, exact, &state);
+        total.high = take(total.high, mesh.high, 1, exact, &state);
+    }
+#if defined(__SSE2__)
+    if (!exact && _mm_movemask_epi8(bad)) return Replay;
+#endif
+    if (state.boundary) return BOUNDS_BOX_VALUE;
+    pack_corners(res->box, total);
+    res->fpsr = state.flags;
+    res->meshes = n;
+    res->boxes = boxes;
+    res->left.parts = BOUNDS_BOX_LEFT_MESHES;
+    res->left.key = key;
+    res->left.holder = holder;
+    res->left.entry = entry;
+    res->left.local_box = local;
+    pack_corners(res->left.mesh_box, mesh);
+    if (boxes) {
+        res->left.parts |= BOUNDS_BOX_LEFT_CORNERS;
+        memcpy(res->left.lo, &last.low, 16);
+        memcpy(res->left.hi, &last.high, 16);
+    }
+    return BOUNDS_BOX_DONE;
+}
+
+static int exact_call(const BoundsBoxCall *call, BoundsBoxResult *res)
+{
+    return traverse(call, res, 1);
+}
 
 int bounds_model_box_80ba37a0(const BoundsBoxCall *call, BoundsBoxResult *res)
 {
-    GuestReads guest;
-    ModelData model;
-    int why = read_model(call, &guest, &model);
-    if (why)
-        return decline(res, why);
-    if (!model.count) {
-        empty_box(res->box);
-        return finish(res, 0, 0, 0);
-    }
-
-#if BOX_X86
-    unsigned mxcsr = _mm_getcsr();
-#elif defined(__aarch64__)
-    uint64_t fpsr;
-    __asm__ volatile("mrs %0, fpsr" : "=r"(fpsr) : : "memory");
+    int reason;
+#if defined(__SSE2__)
+    unsigned saved = _mm_getcsr();
+    reason = traverse(call, res, 0);
+    __asm__ volatile ("" : : "m"(*res) : "memory");
+    _mm_setcsr(saved);
+    if (reason == Replay)
 #endif
-
-    int answer;
-#if BOX_X86
-    answer = evaluate_vector(&guest, &model, res);
-    if (answer < 0)
-#endif
-        answer = evaluate_exact(&guest, &model, call->fz, res);
-
-#if BOX_X86
-    _mm_setcsr(mxcsr);
-#elif defined(__aarch64__)
-    __asm__ volatile("msr fpsr, %0" : : "r"(fpsr) : "memory");
-#endif
-    return answer;
+        reason = exact_call(call, res);
+    res->why = reason;
+    return reason == BOUNDS_BOX_DONE;
 }

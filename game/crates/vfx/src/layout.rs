@@ -1,51 +1,151 @@
+/// Whole gravity routine for the translated comparison.
 pub const GRAVITY: u64 = 0x8128_1850;
+/// The four words of gravity output.
 pub const FORCE: u64 = 0x98;
+/// Emitter matrix address expected at a rotation site.
 pub const MATRIX: u64 = 0xac0;
+/// First computed rotation matrix.
 pub const ROWS: u64 = 0xa80;
+/// Second published matrix.
 pub const MATRIX_COPY: u64 = 0xb00;
+/// Module mask cleared by the clock pass.
 pub const MASK: u64 = 0x28;
+/// Primary elapsed clock.
 pub const PRIMARY: u64 = 0xe4;
+/// Secondary elapsed clock.
 pub const SECONDARY: u64 = 0xdc;
+/// Emitter mode selecting the secondary clock and optional buffer work.
 pub const MODE: u64 = 0x20;
+/// First live particle cursor.
 pub const FIRST: u64 = 0xcc;
+/// End cursor of the particle ring.
 pub const LAST: u64 = 0xc8;
+/// Published particle count.
 pub const COUNT: u64 = 0xd0;
+/// Number of slots in the ring.
 pub const CAPACITY: u64 = 0x7c;
+/// Pointer to published particle records.
 pub const LIST: u64 = 0x2c8;
+/// Number of old records to clear.
 pub const CLEAR_COUNT: u64 = 0x2d0;
+/// Pointer to pairs of birth time and lifetime.
+pub const TIME_TABLE: u64 = 0x970;
+/// Emitter time used by the live-list predicate.
+pub const PARTICLE_TIME: u64 = 0xe8;
 
+/// Number of items in a creation input list.
 pub const ITEMS: u64 = 8;
+/// Distance between item slots.
 pub const STRIDE: u64 = 12;
+/// Size of a placement or entry record.
 pub const RECORD_BYTES: u64 = 48;
+/// Pointer to the entry records.
 pub const ENTRY_TABLE: u64 = 88;
+/// Number of allocated entry records.
 pub const ENTRY_CAPACITY: u64 = 96;
+/// Published ready word.
 pub const ENTRY_READY: u64 = 104;
+/// Number of retained entries.
 pub const ENTRY_KEPT: u64 = 112;
+/// Busy byte cleared on completion.
 pub const ENTRY_BUSY: u64 = 116;
 
+/// Three low dirty-index bounds followed by three high bounds.
 pub const MARKS: u64 = 0x110;
+/// First high dirty-index bound.
 pub const HIGH_MARKS: u64 = 0x11c;
+/// Number of mark slots in the system.
 pub const MARK_COUNT: u64 = 0x568;
+/// New low mark.
 pub const NEW_LOW: u64 = 0x218;
+/// New high mark.
 pub const NEW_HIGH: u64 = 0x21c;
+/// Whether the second buffer copies its full or marked extent.
 pub const COPY_MODE: u64 = 0x220;
+/// Optional pointer to the published word.
 pub const WORD_AT: u64 = 0x108;
+/// First byte in the first buffer's dirty interval.
 pub const DIRTY_START: u64 = 0x140;
+/// Exclusive end of that dirty interval.
 pub const DIRTY_END: u64 = 0x144;
+/// Per-buffer dirty or publication flag.
 pub const FLAG: [u64; 4] = [0x1b8, 0x288, 0x2e0, 0x4f0];
+/// Base pointers for the three copy destinations and draw constants.
 pub const BUFFER: [u64; 4] = [0x1d8, 0x2a8, 0x300, 0x508];
+/// Per-slot strides for those buffers.
 pub const SLOT_BYTES: [u64; 4] = [0x1c0, 0x290, 0x2e8, 0x520];
+/// Length of the second buffer for a full copy.
 pub const ARRAY_BYTES: u64 = 0x200;
+/// Size of an element in a marked copy.
 pub const ELEMENT_BYTES: u64 = 0x208;
+/// Size of the published draw constants.
 pub const DRAW_BYTES: usize = 0x1d0;
 
+/// Current emission interval.
 pub const INTERVAL: u64 = 0x5c;
+/// Accumulated emission credit.
 pub const CREDIT: u64 = 0x60;
+/// Elapsed emission time.
 pub const TIME: u64 = 0x64;
+/// Emission-started flag.
 pub const STARTED: u64 = 0x68;
+/// Submission packet in the established frame.
 pub const PACKET: u64 = 0x70;
+/// Emitter pointer within the packet prefix.
 pub const PREFIX_EMITTER: usize = 16;
+/// Four basis rows in the packet.
 pub const BASIS: u64 = 48;
+/// Three rotation rows in the packet.
 pub const ROTATION: u64 = 112;
+/// Translation row in the packet.
 pub const TRANSLATION: u64 = 160;
-pub const NUMERIC: [u64; 6] = [0x84ca2be8, 0x84ca2bf0, 0x83ca33e0, 0x83ca3138, 0x83e3ff70, 0x83e412b0];
+
+// The builder writes the C kernels' address macros from this same block.
+/// Pointer cell for the origin.
+pub const ORIGIN_CELL: u64 = 0x84ca_d728;
+/// Pointer cell for sine coefficients.
+pub const SINE_CELL: u64 = 0x84ca_2be8;
+/// Pointer cell for cosine coefficients.
+pub const COSINE_CELL: u64 = 0x84ca_2bf0;
+/// Cycle low coefficient row.
+pub const CYCLE_LOW: u64 = 0x83ca_3040;
+/// Cycle high coefficient row.
+pub const CYCLE_HIGH: u64 = 0x83ca_3180;
+/// Reverse low coefficient row.
+pub const REVERSE_LOW: u64 = 0x83ca_30f8;
+/// Reverse high coefficient row.
+pub const REVERSE_HIGH: u64 = 0x83ca_35d8;
+/// Rotation p coefficient row.
+pub const ROTATION_P: u64 = 0x83ca_33e0;
+/// Rotation q coefficient row.
+pub const ROTATION_Q: u64 = 0x83ca_3138;
+/// Rotation c coefficient row.
+pub const ROTATION_C: u64 = 0x83e3_ff70;
+/// Rotation d coefficient row.
+pub const ROTATION_D: u64 = 0x83e4_12b0;
+/// Power logarithm table.
+pub const POWER_LOG: u64 = 0x85c7_f808;
+/// Power exponential table.
+pub const POWER_EXP: u64 = 0x85c8_0a10;
+/// Power overflow threshold.
+pub const POWER_LIMIT: u64 = 0x85b5_8070;
+/// Image inputs in the emission packet ABI order.
+pub const NUMERIC: [u64; 6] = [SINE_CELL, COSINE_CELL, ROTATION_P, ROTATION_Q, ROTATION_C, ROTATION_D];
+/// Names exported to the approved C headers by the build script.
+#[allow(dead_code)]
+pub const IMAGE_LAYOUT: &[(&str, u64)] = &[
+    ("ORIGIN_CELL", ORIGIN_CELL),
+    ("SINE_CELL", SINE_CELL),
+    ("COSINE_CELL", COSINE_CELL),
+    ("CYCLE_LOW", CYCLE_LOW),
+    ("CYCLE_HIGH", CYCLE_HIGH),
+    ("REVERSE_LOW", REVERSE_LOW),
+    ("REVERSE_HIGH", REVERSE_HIGH),
+    ("ROTATION_P", ROTATION_P),
+    ("ROTATION_Q", ROTATION_Q),
+    ("ROTATION_C", ROTATION_C),
+    ("ROTATION_D", ROTATION_D),
+    ("POWER_LOG", POWER_LOG),
+    ("POWER_EXP", POWER_EXP),
+    ("POWER_LIMIT", POWER_LIMIT),
+];

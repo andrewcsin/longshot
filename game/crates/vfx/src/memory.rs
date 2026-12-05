@@ -21,16 +21,17 @@ pub fn addr(a: u64, off: u64) -> Outcome<u64> {
     Ok(mem::span(plus(a, off)?, 8).ok_or("range")?.ld64(0))
 }
 pub extern "C" fn range(a: u64, n: u64) -> *mut c_void {
-    mem::host(a, n).unwrap_or(ptr::null_mut()).cast()
+    copied(a, n).filter(|p| !p.is_null()).unwrap_or_else(|| mem::host(a, n).unwrap_or(ptr::null_mut()).cast())
 }
 pub extern "C" fn read(a: u64, n: u64) -> *const c_void {
     range(a, n).cast_const()
 }
 
 thread_local! {
-    static IMAGE_REFUSED: Cell<bool> = const {Cell::new(false)};
-    static MARKS: RefCell<Regions> = const {RefCell::new(Vec::new())};
-    static COPIES: RefCell<Option<Vec<CopyRegion>>> = const {RefCell::new(None)};
+    static MISSED_COPY: Cell<bool> = const { Cell::new(false) };
+    static IMAGE_REFUSED: Cell<bool> = const { Cell::new(false) };
+    static MARKS: RefCell<Regions> = const { RefCell::new(Vec::new()) };
+    static COPIES: RefCell<Option<Vec<CopyRegion>>> = const { RefCell::new(None) };
 }
 
 pub extern "C" fn output(a: u64, n: u64) -> *mut c_void {
@@ -51,7 +52,18 @@ pub extern "C" fn store(a: u64, n: u64) -> *mut c_void {
     if real.is_null() {
         return real;
     }
-    if let Some(p) = COPIES.with_borrow_mut(|copies| {
+    if let Some(p) = copied(a, n) {
+        if p.is_null() {
+            MISSED_COPY.set(true);
+        }
+        return p;
+    }
+    MARKS.with_borrow_mut(|v| v.push((a, n)));
+    real
+}
+
+fn copied(a: u64, n: u64) -> Option<*mut c_void> {
+    COPIES.with_borrow_mut(|copies| {
         copies.as_mut().map(|parts| {
             for part in parts {
                 if let Some(i) = a.checked_sub(part.a)
@@ -62,14 +74,14 @@ pub extern "C" fn store(a: u64, n: u64) -> *mut c_void {
             }
             ptr::null_mut()
         })
-    }) {
-        return p;
-    }
-    MARKS.with_borrow_mut(|v| v.push((a, n)));
-    real
+    })
 }
 
+pub fn missed_copy() -> bool {
+    MISSED_COPY.get()
+}
 pub fn begin() {
+    MISSED_COPY.set(false);
     IMAGE_REFUSED.set(false);
     MARKS.with_borrow_mut(Vec::clear)
 }
@@ -113,11 +125,11 @@ pub fn copies(mut ranges: Regions) -> Outcome {
     }
     let mut parts = Vec::new();
     for (a, n) in merged {
-        let real = mem::host(a, n).ok_or("range")?;
         // Keep a corrupt count from committing the entire host to a diagnostic copy.
         if n > 64 * 1024 * 1024 {
             return Err("check span");
         }
+        let real = mem::host(a, n).ok_or("range")?;
         let mut bytes = vec![0; n as usize];
         if !host_sys::mem::copy_out(a, &mut bytes) {
             return Err("range");

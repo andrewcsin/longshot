@@ -117,7 +117,9 @@ pub struct Schedule {
 }
 unsafe extern "C" {
     pub fn gravity_with_environment(c: &Gravity, out: &mut [u32; 4], why: &mut i32) -> i32;
-    pub fn gravity_power_data_matches(read: Read) -> i32;
+    pub fn gravity_visit_power_data(visit: extern "C" fn(u64, *const c_void, u64) -> i32) -> i32;
+    pub fn vfx_live_count(rows: *const u8, capacity: i32, first: i32, last: i32, clock: u32, flush: i32) -> i32;
+    pub fn vfx_host_fp_plain() -> i32;
     pub fn vfx_fast_build() -> i32;
     pub fn vfx_ecalc(c: &Clocks, why: &mut i32) -> i32;
     pub fn vfx_erows(c: &Rows, why: &mut i32) -> i32;

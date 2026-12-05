@@ -11,7 +11,7 @@ The engine installs the particle hooks from `callbacks()`. The `PIECES` table in
 | Creation | `createIndex`, `createEntries` | Placement and entry tables after allocation and before release or completion |
 | Emission | `count`, `packet`, `reschedule`, `advance` | Particle count, submission packet, interval and elapsed time |
 
-The site names have the `vfx.` prefix. Gravity, particle buffers and emitter rotation require an x86-64-v3 build. The closing log gives the answered calls, decline reasons, comparisons, mismatches and outstanding comparisons for each piece.
+The site names have the `vfx.` prefix. Gravity, particle buffers and emitter rotation require an x86-64-v3 build. The plain build omits all three from installation. Pemit measured 2,056 ns against 1,566 ns and erows measured 833 ns against 534 ns there. Gravity, pemit and both creation stretches currently stay translated on every build because the stack-residue proof found observable differences. The closing log gives the answered calls, decline reasons, comparisons, mismatches and outstanding comparisons for each piece.
 
 ## Guest state
 
@@ -21,7 +21,7 @@ Each kernel checks its inputs and destinations before publication. Stores exclud
 
 ## Comparison
 
-With `HOS_NATIVE_VFX=check`, the callback derives possible destinations from the entry inputs and initializes copies of those bytes. The candidate writes into the copies. The game writes into its own memory. For a stretch the callback at its continuation compares those bytes, FPSR and the register state consumed there. The two rotation paths share a comparison, as do the two clock-advance paths in emission. For gravity the hook runs the translated routine once with its own entry suppressed and compares at return. Each mismatch increments the piece's total and logs its first difference. An answer superseded before comparison stays in the outstanding count.
+With `HOS_NATIVE_VFX=check`, the callback derives possible destinations from the entry inputs and initializes copies of those bytes. The candidate writes into the copies. The game writes into its own memory. For a stretch the callback at its continuation compares those bytes, FPSR and the register state consumed there. The two rotation paths share a comparison, as do the two clock-advance paths in emission. For gravity the hook runs the translated routine once with its own entry suppressed and compares at return. Each mismatch increments the piece's total and logs its first difference. Comparisons are paired by thread, site and guest SP. A return discards unmatched answers from the completed frame and leaves them counted as unpaired.
 
 ## Code mods
 

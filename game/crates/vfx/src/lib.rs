@@ -55,8 +55,8 @@ impl Site {
         }
         let (x, v) = match self {
             Self::Pemit => (mask(&[19, 20, 21, 22, 23, 25, 29, 31]), 0),
-            Self::CreateIndex => (mask(&[19, 22, 29, 31]), 0),
-            Self::CreateEntries => (mask(&[19, 29, 31]), 0),
+            Self::CreateIndex => (mask(&[19, 22, 28, 29, 31]), 0),
+            Self::CreateEntries => (mask(&[19, 26, 27, 28, 29, 31]), 0),
             Self::Count => (mask(&[8, 19]), mask(&[1, 8, 11])),
             Self::Packet => (mask(&[0, 1, 2]), 0),
             Self::Advance | Self::Reschedule => (mask(&[29, 31]), 0),
@@ -66,7 +66,9 @@ impl Site {
             return Some(format!("FPCR host {:#x} lifted {:#x}", w.fpcr, g.fpcr));
         }
         let extra = check::kept_diff(w, g, x, v);
-        if matches!(self, Self::CreateEntries | Self::CreateIndex | Self::Pemit) {
+        if matches!(self, Self::CreateEntries | Self::CreateIndex) {
+            extra.or_else(|| (8..16).find(|&n| w.v[n][0] != g.v[n][0]).map(|n| format!("v{n} preserved low half differs")))
+        } else if self == Self::Pemit {
             extra
         } else {
             extra.or_else(|| check::seen_diff(w, g, 0))
@@ -74,7 +76,7 @@ impl Site {
     }
 }
 
-const REASONS: [&str; 19] = [
+const REASONS: [&str; 22] = [
     "fpcr",
     "isa",
     "range",
@@ -92,6 +94,9 @@ const REASONS: [&str; 19] = [
     "fz round-up",
     "limit",
     "check span",
+    "mxcsr",
+    "check range",
+    "check store",
     "unknown",
     "lift",
 ];
@@ -140,9 +145,9 @@ impl Pending {
     }
 }
 thread_local! {
-    static CALLS_SINCE_CLOCK: Cell<u32> = const {Cell::new(0)};
-    static INSIDE:Cell<bool>=const{Cell::new(false)};
-    static PENDING:RefCell<Vec<Pending>>=const{RefCell::new(Vec::new())};
+    static CALLS_SINCE_CLOCK: Cell<u32> = const { Cell::new(0) };
+    static INSIDE: Cell<bool> = const { Cell::new(false) };
+    static PENDING: RefCell<Vec<Pending>> = const { RefCell::new(Vec::new()) };
 }
 fn decline(site: Site, why: &str) -> i32 {
     let i = REASONS.iter().position(|&s| s == why).unwrap_or(REASONS.len() - 2);
@@ -168,12 +173,8 @@ fn enter(site: Site, cx: &mut SiteCx<'_, '_>) -> i32 {
     }
     let mut r = Regs::of(cx);
     if m == Mode::Check {
-        // A repeated entry supersedes an earlier unmatched answer, even if this call declines.
         PENDING.with_borrow_mut(|p| {
-            p.retain(|old| {
-                old.site != site
-                    && !(matches!(site, Site::Rows1 | Site::Rows2) && matches!(old.site, Site::Rows1 | Site::Rows2))
-            })
+            p.retain(|old| old.regs.x[31] > r.x[31] || (old.regs.x[31] == r.x[31] && old.site != site));
         });
     }
     if let Err(w) = kernels::gate(site, &r) {
@@ -183,12 +184,21 @@ fn enter(site: Site, cx: &mut SiteCx<'_, '_>) -> i32 {
     if m == Mode::Check
         && let Err(w) = regions::regions(site, &r).and_then(memory::copies)
     {
-        return decline(site, w);
+        return decline(site, if matches!(w, "range" | "store") { "check range" } else { w });
     }
     let answer = kernels::run(site, &mut r);
     let copies = if m == Mode::Check { memory::take() } else { Vec::new() };
     if let Err(w) = answer {
-        return decline(site, if memory::refused_image() { "image" } else { w });
+        return decline(
+            site,
+            if memory::refused_image() {
+                "image"
+            } else if memory::missed_copy() {
+                "check store"
+            } else {
+                w
+            },
+        );
     }
     let p = site.piece();
     STATS.add(p, ANSWER, 1);
@@ -227,11 +237,19 @@ fn enter(site: Site, cx: &mut SiteCx<'_, '_>) -> i32 {
     PENDING.with_borrow_mut(|v| v.push(pending));
     0
 }
+// A return event runs even when the translated activation bypassed every comparison.
+fn left(cx: &mut SiteCx<'_, '_>) -> i32 {
+    let caller_sp = Regs::of(cx).x[31];
+    PENDING.with_borrow_mut(|pending| pending.retain(|p| p.regs.x[31] >= caller_sp));
+    0
+}
 fn finish(cx: &mut SiteCx<'_, '_>, sites: &[Site]) -> i32 {
     PENDING.with_borrow_mut(|v| {
+        let regs = Regs::of(cx);
+        v.retain(|p| p.regs.x[31] >= regs.x[31]);
         for site in sites {
-            if let Some(i) = v.iter().position(|p| p.site == *site) {
-                v.remove(i).compare(&Regs::of(cx))
+            if let Some(i) = v.iter().position(|p| p.site == *site && p.regs.x[31] == regs.x[31]) {
+                v.remove(i).compare(&regs)
             }
         }
     });
@@ -278,27 +296,43 @@ struct Piece {
     heads: &'static [(&'static str, SiteFn)],
     ends: &'static [(&'static str, SiteFn)],
     enabled: bool,
+    returns: &'static [&'static str],
+}
+impl Piece {
+    fn installed(&self) -> bool {
+        // SAFETY: returns a constant determined by the game's C compiler flags.
+        self.enabled && (!matches!(self.name, "gravity" | "pemit" | "erows") || unsafe { ffi::vfx_fast_build() } != 0)
+    }
 }
 const PIECES: [Piece; 6] = [
-    Piece { name: "gravity", heads: &[("vfx.gravity", gravity)], ends: &[], enabled: true },
-    Piece { name: "pemit", heads: &[("vfx.pemit", pemit)], ends: &[("vfx.pemitEnd", pemit_end)], enabled: true },
+    Piece { name: "gravity", heads: &[("vfx.gravity", gravity)], ends: &[], returns: &[], enabled: false },
+    Piece {
+        name: "pemit",
+        heads: &[("vfx.pemit", pemit)],
+        ends: &[("vfx.pemitEnd", pemit_end)],
+        returns: &["vfx.pemitReturn"],
+        enabled: false,
+    },
     Piece {
         name: "ecalc",
         heads: &[("vfx.clocks", clocks), ("vfx.liveList", live)],
         ends: &[("vfx.clocksEnd", clocks_end), ("vfx.liveListEnd", live_end)],
+        returns: &["vfx.updateReturn"],
         enabled: true,
     },
     Piece {
         name: "erows",
         heads: &[("vfx.rows1", rows1), ("vfx.rows2", rows2)],
         ends: &[("vfx.rowsEnd", rows_end)],
+        returns: &["vfx.updateReturn"],
         enabled: true,
     },
     Piece {
         name: "create",
         heads: &[("vfx.createIndex", index), ("vfx.createEntries", entries)],
         ends: &[("vfx.createIndexEnd", index_end), ("vfx.createEntriesEnd", entries_end)],
-        enabled: true,
+        returns: &["vfx.indexReturn", "vfx.entriesReturn"],
+        enabled: false,
     },
     Piece {
         name: "emission",
@@ -309,6 +343,7 @@ const PIECES: [Piece; 6] = [
             ("vfx.advance", advance),
         ],
         ends: &[("vfx.countEnd", count_end), ("vfx.packetEnd", packet_end), ("vfx.timeEnd", time_end)],
+        returns: &["vfx.emissionReturn"],
         enabled: true,
     },
 ];
@@ -318,10 +353,15 @@ pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
     let mode = mode(false);
     let mut result = Vec::new();
     if mode != Mode::Off {
-        for piece in PIECES.iter().filter(|p| p.enabled) {
+        for piece in PIECES.iter().filter(|p| p.installed()) {
             result.extend_from_slice(piece.heads);
             if mode == Mode::Check {
                 result.extend_from_slice(piece.ends);
+                for &name in piece.returns {
+                    if !result.iter().any(|(s, _)| *s == name) {
+                        result.push((name, left));
+                    }
+                }
             }
         }
     }
@@ -335,7 +375,7 @@ pub fn end() {
     log_totals();
 }
 fn log_totals() {
-    for (p, piece) in PIECES.iter().enumerate().filter(|(_, piece)| piece.enabled) {
+    for (p, piece) in PIECES.iter().enumerate().filter(|(_, piece)| piece.installed()) {
         let name = piece.name;
         let answered = STATS.get(p, ANSWER);
         let mut t = Table::default();

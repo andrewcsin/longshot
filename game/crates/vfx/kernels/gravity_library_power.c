@@ -957,15 +957,10 @@ hidden_alias (powf, __ieee754_powf)
 
 /* The caller validates the read-only tables before offering the ordinary
    power path. The expected data are Arm's licensed library objects above. */
-int gravity_power_data_matches(GravityRead resolve) {
+int gravity_visit_power_data(int (*visit)(uint64_t, const void *, uint64_t)) {
     const double limit = 0x1.fffffffd1d571p+6 * POWF_SCALE;
-    const void *log = resolve(GRAVITY_POWER_LOG, sizeof __powf_log2_data);
-    const void *exp = resolve(GRAVITY_POWER_EXP, sizeof __exp2f_data.tab);
-    const void *poly = resolve(GRAVITY_POWER_EXP + 0x130, sizeof __exp2f_data.poly_scaled);
-    const void *edge = resolve(GRAVITY_POWER_LIMIT, sizeof limit);
-    return log && exp && poly && edge &&
-           !memcmp(log, &__powf_log2_data, sizeof __powf_log2_data) &&
-           !memcmp(exp, __exp2f_data.tab, sizeof __exp2f_data.tab) &&
-           !memcmp(poly, __exp2f_data.poly_scaled, sizeof __exp2f_data.poly_scaled) &&
-           !memcmp(edge, &limit, sizeof limit);
+    return visit(GRAVITY_POWER_LOG, &__powf_log2_data, sizeof __powf_log2_data) &&
+           visit(GRAVITY_POWER_EXP, __exp2f_data.tab, sizeof __exp2f_data.tab) &&
+           visit(GRAVITY_POWER_EXP + 0x130, __exp2f_data.poly_scaled, sizeof __exp2f_data.poly_scaled) &&
+           visit(GRAVITY_POWER_LIMIT, &limit, sizeof limit);
 }

@@ -11,9 +11,22 @@ const EMISSION_REASONS: &[&str] = &["done", "range", "store", "alias", "limit", 
 fn answer(ok: i32, why: i32, reasons: &[&'static str]) -> Outcome {
     if ok != 0 { Ok(()) } else { Err(reasons.get(why as usize).copied().unwrap_or("unknown")) }
 }
+extern "C" fn power_table_matches(addr: u64, table: *const std::ffi::c_void, len: u64) -> i32 {
+    let current = read(addr, len);
+    if current.is_null() {
+        return 0;
+    }
+    // SAFETY: the visitor supplies the Arm library object of this length; read checked the other span.
+    let bytes = |p: *const std::ffi::c_void| unsafe { std::slice::from_raw_parts(p.cast::<u8>(), len as usize) };
+    i32::from(bytes(current) == bytes(table))
+}
 pub fn gate(site: Site, r: &Regs) -> Outcome {
     if !matches!(site, Site::CreateIndex | Site::CreateEntries) && !r.fpcr_plain() {
         return Err("fpcr");
+    }
+    // SAFETY: reads only the calling threadÃ¢â‚¬â„¢s host FP control bits.
+    if !matches!(site, Site::CreateIndex | Site::CreateEntries) && unsafe { vfx_host_fp_plain() } == 0 {
+        return Err("mxcsr");
     }
     // SAFETY: compile-time CPU features of these same C translation units.
     if matches!(site, Site::Rows1 | Site::Rows2 | Site::Pemit | Site::Gravity) && unsafe { vfx_fast_build() } == 0 {
@@ -50,7 +63,7 @@ pub fn run(site: Site, r: &mut Regs) -> Outcome {
                     read,
                     writable,
                 };
-                if c.time & 0x7fffffff != 0x3f800000 && gravity_power_data_matches(read) == 0 {
+                if c.time & 0x7fffffff != 0x3f800000 && gravity_visit_power_data(power_table_matches) == 0 {
                     return Err("constant");
                 }
                 let mut force = [0; 4];
@@ -148,29 +161,56 @@ fn emission(site: Site, r: &mut Regs) -> Outcome {
         Site::Advance => 3,
         _ => unreachable!(),
     };
-    let c = Emission {
+    let mut c = Emission {
         pass,
-        module: if site == Site::Reschedule { r.x[22] } else { r.x[8] },
-        context: r.x[23],
-        frame: r.x[31],
         fz: r.fz() as u32,
-        end_mode: r.w(21),
-        step: if site == Site::Advance { s(1) } else { s(14) },
-        clock: s(12),
-        start: s(10),
-        end: s(13),
-        carry: s(8),
-        rate: s(15),
-        rate_multiplier: s(9),
-        sample: s(0),
-        interval_base: s(9),
-        emitted: r.w(19),
-        angle: [s(9), s(10), s(11)],
-        translation: [s(0), s(1), s(2)],
-        numeric: NUMERIC.as_ptr(),
         read,
         writable,
+        numeric: NUMERIC.as_ptr(),
+        module: 0,
+        context: 0,
+        frame: 0,
+        end_mode: 0,
+        step: 0,
+        clock: 0,
+        start: 0,
+        end: 0,
+        carry: 0,
+        rate: 0,
+        rate_multiplier: 0,
+        sample: 0,
+        interval_base: 0,
+        emitted: 0,
+        angle: [0; 3],
+        translation: [0; 3],
     };
+    if site == Site::Packet {
+        c.frame = r.x[31];
+        c.context = r.x[23];
+        c.emitted = r.w(19);
+        c.angle = [s(9), s(10), s(11)];
+        c.translation = [s(0), s(1), s(2)];
+    } else {
+        // The guest captured these values before a generator or submission call.
+        // User code in either call can change the original memory.
+        c.end_mode = r.w(21);
+        c.clock = s(12);
+        c.end = s(13);
+        c.carry = s(8);
+        c.step = if site == Site::Advance { s(1) } else { s(14) };
+        c.module = if site == Site::Reschedule { r.x[22] } else { r.x[8] };
+        if site == Site::Count {
+            c.start = s(10);
+            c.rate = s(15);
+            c.rate_multiplier = s(9);
+            c.sample = s(0);
+        } else if site == Site::Reschedule {
+            c.context = r.x[23];
+            c.emitted = r.w(19);
+            c.interval_base = s(9);
+            c.sample = s(0);
+        }
+    }
     // SAFETY: Schedule contains only integer fields. Guest output is committed only on success.
     let mut out: Schedule = unsafe { std::mem::zeroed() };
     let mut why = 0;

@@ -199,6 +199,8 @@ pub fn write_u32(addr: u64, v: u32) {
 }
 
 pub(crate) fn range(addr: u64, len: u64) -> Option<NonNull<u8>> {
+    // A mock allocation may straddle the architectural boundary. Match the real host’s range test.
+    crate::mem::window_ptr(0, 1 << 39, addr, len)?;
     with(|h| {
         for r in &mut h.regions {
             if addr >= r.at && addr.checked_add(len)? <= r.at + r.len as u64 {

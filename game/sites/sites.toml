@@ -4039,10 +4039,10 @@ doc = "Emitter live particle list"
 at = "jump"
 shape = "data"
 thread = "worker"
-signature_offset = 0x510
-signature = "b982d288 f9416680"
-guards = [{ offset = 0x30, signature = "aa0003f4" }, { offset = 0x4d0, signature = "2a0003f7" }]
-builds.e0f3ccfa = { fn = "f_8125f0e0", offset = 0x510, to = 0x654 }
+guards = [
+    { offset = 0x4d0, signature = "2a0003f7" },
+]
+builds.e0f3ccfa = { fn = "f_8125f0e0", within = "vfx.clocks", offset = 0x510, to = 0x654 }
 
 [[site]]
 name = "vfx.liveListEnd"
@@ -4060,10 +4060,10 @@ doc = "Emitter rotation rows after the module call"
 at = "jump"
 shape = "data"
 thread = "worker"
-signature_offset = 0x72c
-signature = "91000298/ffc003ff 39406408"
-guards = [{ offset = 0x30, signature = "aa0003f4" }]
-builds.e0f3ccfa = { fn = "f_8125f0e0", offset = 0x760, to = 0xe48 }
+guards = [
+    { offset = 0x72c, signature = "91000298/ffc003ff 39406408" },
+]
+builds.e0f3ccfa = { fn = "f_8125f0e0", within = "vfx.clocks", offset = 0x760, to = 0xe48 }
 
 [[site]]
 name = "vfx.rowsEnd"
@@ -4081,10 +4081,11 @@ doc = "Emitter rotation rows on the alternate path"
 at = "jump"
 shape = "data"
 thread = "worker"
-signature_offset = 0x72c
-signature = "91000298/ffc003ff 39406408"
-guards = [{ offset = 0x30, signature = "aa0003f4" }, { offset = 0xb94, signature = "0a0002f7" }]
-builds.e0f3ccfa = { fn = "f_8125f0e0", offset = 0xb9c, to = 0xe48 }
+guards = [
+    { offset = 0x72c, signature = "91000298/ffc003ff 39406408" },
+    { offset = 0xb94, signature = "0a0002f7" },
+]
+builds.e0f3ccfa = { fn = "f_8125f0e0", within = "vfx.clocks", offset = 0xb9c, to = 0xe48 }
 
 [[site]]
 name = "vfx.createIndex"
@@ -4135,13 +4136,7 @@ doc = "Particle emission count"
 at = "jump"
 shape = "data"
 thread = "worker"
-signature_offset = 0x40
-signature = "bd406c0a"
 guards = [
-    { offset = 0x44, signature = "bd40e90c" },
-    { offset = 0x50, signature = "bd40700d 39412015" },
-    { offset = 0x6c, signature = "1e20400e" },
-    { offset = 0x78, signature = "aa0003f6" },
     { offset = 0x8c, signature = "1e204008" },
     { offset = 0x94, signature = "bd40010f" },
     { offset = 0x9c, signature = "1e204009" },
@@ -4149,7 +4144,7 @@ guards = [
     { offset = 0xb0, signature = "2f00e400" },
     { offset = 0xc4, signature = "d63f0100 aa1603e8" },
 ]
-builds.e0f3ccfa = { fn = "f_8128b800", offset = 0xcc, to = 0x1d8 }
+builds.e0f3ccfa = { fn = "f_8128b800", within = "vfx.emissionReturn", offset = 0xcc, to = 0x1d8 }
 
 [[site]]
 name = "vfx.countEnd"
@@ -4167,8 +4162,6 @@ doc = "Particle submission packet"
 at = "jump"
 shape = "data"
 thread = "worker"
-signature_offset = 0xd4
-signature = "1e2909e2"
 guards = [
     { offset = 0x4, signature = "d10683ff" },
     { offset = 0x90, signature = "aa1303f7" },
@@ -4176,7 +4169,7 @@ guards = [
     { offset = 0x20c, signature = "1e204009 1e20402a" },
     { offset = 0x218, signature = "1e20404b 94000000/fc000000" },
 ]
-builds.e0f3ccfa = { fn = "f_8128b800", offset = 0x220, to = 0x458 }
+builds.e0f3ccfa = { fn = "f_8128b800", within = "vfx.emissionReturn", offset = 0x220, to = 0x458 }
 
 [[site]]
 name = "vfx.packetEnd"
@@ -4194,19 +4187,14 @@ doc = "Emitter interval reschedule"
 at = "jump"
 shape = "data"
 thread = "worker"
-signature_offset = 0x44
-signature = "bd40e90c"
 guards = [
-    { offset = 0x50, signature = "bd40700d 39412015" },
-    { offset = 0x6c, signature = "1e20400e" },
-    { offset = 0x78, signature = "aa0003f6" },
     { offset = 0x90, signature = "aa1303f7" },
     { offset = 0x1bc, signature = "1e232908" },
     { offset = 0x1d8, signature = "7100067f" },
     { offset = 0x460, signature = "bd4052c9" },
     { offset = 0x46c, signature = "d63f0100" },
 ]
-builds.e0f3ccfa = { fn = "f_8128b800", offset = 0x470, to = 0x4d0 }
+builds.e0f3ccfa = { fn = "f_8128b800", within = "vfx.emissionReturn", offset = 0x470, to = 0x4d0 }
 
 [[site]]
 name = "vfx.timeEnd"
@@ -4224,12 +4212,61 @@ doc = "Emitter clock advance"
 at = "jump"
 shape = "data"
 thread = "worker"
-signature_offset = 0x44
-signature = "bd40e90c"
 guards = [
-    { offset = 0x50, signature = "bd40700d 39412015" },
-    { offset = 0xc8, signature = "aa1603e8" },
     { offset = 0x1bc, signature = "1e232908" },
     { offset = 0x490, signature = "1e2041c1 aa1603e8" },
 ]
-builds.e0f3ccfa = { fn = "f_8128b800", offset = 0x4a8, to = 0x4d0 }
+builds.e0f3ccfa = { fn = "f_8128b800", within = "vfx.emissionReturn", offset = 0x4a8, to = 0x4d0 }
+
+[[site]]
+name = "vfx.pemitReturn"
+engine = "hos_site_vfx_pemit_return"
+doc = "Discard unmatched particle comparisons when the activation returns"
+at = "return"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_81260600", within = "vfx.pemit" }
+
+[[site]]
+name = "vfx.updateReturn"
+engine = "hos_site_vfx_update_return"
+doc = "Discard unmatched particle comparisons when the activation returns"
+at = "return"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_8125f0e0", within = "vfx.clocks" }
+
+[[site]]
+name = "vfx.indexReturn"
+engine = "hos_site_vfx_index_return"
+doc = "Discard unmatched particle comparisons when the activation returns"
+at = "return"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_812eed00", within = "vfx.createIndex" }
+
+[[site]]
+name = "vfx.entriesReturn"
+engine = "hos_site_vfx_entries_return"
+doc = "Discard unmatched particle comparisons when the activation returns"
+at = "return"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_812ef8c0", within = "vfx.createEntries" }
+
+[[site]]
+name = "vfx.emissionReturn"
+engine = "hos_site_vfx_emission_return"
+doc = "Discard unmatched particle comparisons when the activation returns"
+at = "return"
+shape = "event"
+thread = "worker"
+signature_offset = 0x40
+signature = "bd406c0a"
+guards = [
+    { offset = 0x44, signature = "bd40e90c" },
+    { offset = 0x50, signature = "bd40700d 39412015" },
+    { offset = 0x6c, signature = "1e20400e" },
+    { offset = 0x78, signature = "aa0003f6" },
+]
+builds.e0f3ccfa = { fn = "f_8128b800" }

@@ -8,6 +8,7 @@
 #ifndef VFX_PEMIT_H
 #define VFX_PEMIT_H
 #include <stdint.h>
+#include "vfx_image_layout.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -19,12 +20,12 @@ typedef void *(*PemitRange)(uint64_t a, uint64_t n);
 
 /* Read-only data of the game the draw constants use (SPEC.md 3.1); the kernel reads them through `range`, never
    from a copy of its own (the check changes them) */
-#define PEMIT_SINE_CELL 0x84ca2be8ull     /* 8 bytes: the address of the sine coefficients (5 floats) */
-#define PEMIT_COSINE_CELL 0x84ca2bf0ull   /* 8 bytes: the address of the cosine coefficients (5 floats) */
-#define PEMIT_ROW_P 0x83ca33e0ull         /* 2 floats: P */
-#define PEMIT_ROW_Q 0x83ca3138ull         /* 2 floats: Q */
-#define PEMIT_ROW_C 0x83e3ff70ull         /* 4 floats: C */
-#define PEMIT_ROW_D 0x83e412b0ull         /* 4 floats: D */
+#define PEMIT_SINE_CELL VFX_SINE_CELL     /* 8 bytes: the address of the sine coefficients (5 floats) */
+#define PEMIT_COSINE_CELL VFX_COSINE_CELL   /* 8 bytes: the address of the cosine coefficients (5 floats) */
+#define PEMIT_ROW_P VFX_ROTATION_P         /* 2 floats: P */
+#define PEMIT_ROW_Q VFX_ROTATION_Q         /* 2 floats: Q */
+#define PEMIT_ROW_C VFX_ROTATION_C         /* 4 floats: C */
+#define PEMIT_ROW_D VFX_ROTATION_D         /* 4 floats: D */
 
 /* Sizes */
 #define PEMIT_BLOCK_SIZE 0x1d0   /* the draw-constant block */

@@ -1,15 +1,27 @@
 //! The kernels use MXCSR across floating-point operations. Use clang for its ordering of those operations.
+#[allow(dead_code)]
+#[path = "src/layout.rs"]
+mod layout;
+
 fn main() {
     let target = std::env::var("TARGET").unwrap();
     assert!(!target.ends_with("msvc"), "vfx needs the game's clang toolchain");
     let mut build = cc::Build::new();
-    let named = [format!("CC_{target}"), format!("CC_{}", target.replace('-', "_")), "TARGET_CC".into(), "CC".into()]
-        .iter()
-        .any(|key| std::env::var_os(key).is_some());
-    if !named && !build.try_get_compiler().is_ok_and(|tool| tool.is_like_clang()) {
+    // GCC may move floating operations across MXCSR changes. Use the target clang
+    // supplied by the builder, or the clang on PATH when cc selected GCC.
+    if !build.try_get_compiler().is_ok_and(|tool| tool.is_like_clang()) {
+        println!("cargo:warning=vfx needs clang for MXCSR ordering; trying clang on PATH");
         build.compiler("clang");
     }
     assert!(build.get_compiler().is_like_clang(), "vfx needs clang for MXCSR ordering");
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let header: String = layout::IMAGE_LAYOUT
+        .iter()
+        .map(|(name, address)| format!("#define VFX_{name} UINT64_C({address:#x})\n"))
+        .collect();
+    std::fs::write(out.join("vfx_image_layout.h"), header).unwrap();
+    println!("cargo:rerun-if-changed=src/layout.rs");
+    build.include(out);
     build.std("gnu11").flag("-ffp-contract=off").flag("-fno-strict-aliasing").opt_level(2).warnings(false);
     if target.starts_with("x86_64") {
         build.flag(format!("-march={}", target_cpu()));

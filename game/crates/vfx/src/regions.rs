@@ -28,8 +28,14 @@ pub fn regions(site: Site, r: &Regs) -> Outcome<Regions> {
                 if first >= cap || last < 0 || last >= cap {
                     return Err("ring");
                 }
-                let distance = if last >= first { last - first } else { cap - first + last };
-                n = n.max(16 * distance as u64 + 4);
+                let table = addr(e, TIME_TABLE)?;
+                let times = native_hook::mem::span(table, cap as u64 * 8).ok_or("check range")?;
+                let clock = word(e, PARTICLE_TIME)?;
+                // SAFETY: both indices were checked above. The whole table is readable.
+                let count = unsafe { crate::ffi::vfx_live_count(times.ptr(), cap, first, last, clock, r.fz()) };
+                if count != 0 {
+                    n = n.max(16 * (count as u64 - 1) + 4);
+                }
                 v.push((plus(e, FIRST)?, 4));
             }
             if n != 0 {
@@ -39,20 +45,20 @@ pub fn regions(site: Site, r: &Regs) -> Outcome<Regions> {
         }
         Site::Rows1 | Site::Rows2 => vec![(plus(e, ROWS)?, 64), (plus(e, MATRIX_COPY)?, 64)],
         Site::CreateIndex => {
-            if word(r.x[21], ITEMS)? == 0 || word(r.x[21], STRIDE)? == 0 {
-                vec![]
-            } else {
-                let n = u64::from(r.w(27));
-                vec![(r.x[22], n * RECORD_BYTES), (addr(e, 0)?, 2 * n)]
-            }
+            let n = unique_items(r.x[21])?;
+            if n == 0 { vec![] } else { vec![(r.x[22], n * RECORD_BYTES), (addr(e, 0)?, 2 * n)] }
         }
         Site::CreateEntries => {
             let owner = r.x[19];
-            let mut v =
-                vec![(plus(owner, ENTRY_READY)?, 2), (plus(owner, ENTRY_BUSY)?, 1), (plus(owner, ENTRY_KEPT)?, 4)];
-            let cap = u64::from(word(owner, ENTRY_CAPACITY)?);
-            if cap != 0 {
-                v.push((addr(owner, ENTRY_TABLE)?, cap * RECORD_BYTES))
+            let mut v = vec![(plus(owner, ENTRY_READY)?, 2), (plus(owner, ENTRY_BUSY)?, 1)];
+            let fresh = unique_items(e)?;
+            if fresh != 0 {
+                let total = u64::from(word(owner, ENTRY_KEPT)?) + fresh;
+                if total > u64::from(word(owner, ENTRY_CAPACITY)?) {
+                    return Err("shape");
+                }
+                v.push((plus(owner, ENTRY_KEPT)?, 4));
+                v.push((addr(owner, ENTRY_TABLE)?, total * RECORD_BYTES));
             }
             v
         }
@@ -72,6 +78,25 @@ pub fn regions(site: Site, r: &Regs) -> Outcome<Regions> {
         Site::Reschedule => vec![(plus(r.x[22], INTERVAL)?, 12)],
         Site::Advance => vec![(plus(r.x[8], TIME)?, 4)],
     })
+}
+fn unique_items(list: u64) -> Outcome<u64> {
+    let count = word(list, ITEMS)? as i32;
+    let stride = word(list, STRIDE)?;
+    if count == 0 || stride == 0 {
+        return Ok(0);
+    }
+    if !(1..=512).contains(&count) || stride != 8 {
+        return Err("shape");
+    }
+    let slots = addr(list, 0)?;
+    let mut keys = std::collections::BTreeSet::new();
+    for i in 0..count as u64 {
+        let key = addr(addr(slots, 8 * i)?, 0)?;
+        if key != 0 {
+            keys.insert(key);
+        }
+    }
+    Ok(keys.len() as u64)
 }
 fn buffers(r: &Regs) -> Outcome<Regions> {
     let mut v = Vec::new();
@@ -97,7 +122,10 @@ fn buffers(r: &Regs) -> Outcome<Regions> {
         }
         v.push((plus(e, MARKS)?, 24));
         if word(e, COPY_MODE)? as i32 <= 1 {
-            v.push((dest(1)?, addr(e, ARRAY_BYTES)?));
+            let n = addr(e, ARRAY_BYTES)?;
+            if n != 0 {
+                v.push((dest(1)?, n));
+            }
         } else {
             let mut low = word(e, MARKS + 4 * slot)? as i32;
             let mut high = word(e, HIGH_MARKS + 4 * slot)? as i32;

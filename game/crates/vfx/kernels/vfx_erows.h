@@ -8,6 +8,7 @@
 #define VFX_EROWS_H
 
 #include <stdint.h>
+#include "vfx_image_layout.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -20,12 +21,12 @@ typedef void *(*ErowsRange)(uint64_t address, uint64_t bytes);
 
 /* Read-only data of the game the rows use (SPEC.md 1.3). Read them through read_range at these addresses on every
    call, never from a copy the kernel keeps: the check changes them between calls. */
-#define EROWS_SINE_CELL 0x84ca2be8ull     /* 8 bytes: the address of the sine coefficients (5 floats) */
-#define EROWS_COSINE_CELL 0x84ca2bf0ull   /* 8 bytes: the address of the cosine coefficients (5 floats) */
-#define EROWS_ROW_P 0x83ca33e0ull         /* 2 floats: P */
-#define EROWS_ROW_Q 0x83ca3138ull         /* 2 floats: Q */
-#define EROWS_ROW_C 0x83e3ff70ull         /* 4 floats: C */
-#define EROWS_ROW_D 0x83e412b0ull         /* 4 floats: D */
+#define EROWS_SINE_CELL VFX_SINE_CELL     /* 8 bytes: the address of the sine coefficients (5 floats) */
+#define EROWS_COSINE_CELL VFX_COSINE_CELL   /* 8 bytes: the address of the cosine coefficients (5 floats) */
+#define EROWS_ROW_P VFX_ROTATION_P         /* 2 floats: P */
+#define EROWS_ROW_Q VFX_ROTATION_Q         /* 2 floats: Q */
+#define EROWS_ROW_C VFX_ROTATION_C         /* 4 floats: C */
+#define EROWS_ROW_D VFX_ROTATION_D         /* 4 floats: D */
 
 /* Why a call ended. */
 enum ErowsReason {

@@ -333,3 +333,8 @@ vfx.packetEnd	core
 vfx.reschedule	core
 vfx.timeEnd	core
 vfx.advance	core
+vfx.pemitReturn	core
+vfx.updateReturn	core
+vfx.indexReturn	core
+vfx.entriesReturn	core
+vfx.emissionReturn	core

@@ -16,7 +16,8 @@
 //           longshot/settings' get and set, fn subscribed to its changed event, called with its payload { id, by }, and
 //           a declared setting's description as JSON text for <SettingRow>, "null" for an id its manifest does not
 //           declare), measure(text, style, def), hideGameHud(), project(x, y, z) -> { x, y, visible, depth } or null
-//           (ui.project's: the host's projection of this frame's view) and actorRef(v) -> [id, generation] or null (an
+//           (ui.project's: the host's projection of this frame's view), screen() -> { width, height, scale } or null
+//           (the picture UI last laid out) and actorRef(v) -> [id, generation] or null (an
 //           Actor handle's, for a World's at)
 //   api     { game, longshot, permissions }: the mod's own (frozen) objects of the modules "longshot/game", "longshot"
 //           and "longshot/permissions" (its has(): a surface's permission is asked before a root is mounted)
@@ -2694,6 +2695,16 @@
     return freezeOne({ x: r.x, y: r.y, visible: !!r.visible, behind: !!r.behind });
   }
 
+  /** screen(): the game's picture as the UI last laid it out, { width, height } in pixels and scale, its pixels a
+   *  virtual px (h / 1080, or w / 1920 on a picture narrower than 16:9); null before its first present. For what is
+   *  drawn at a size of pixels, not of the virtual screen (the FPS counter's fixed sizes). */
+  function screen() {
+    const r = native.screen();
+    if (r === null || r === undefined)
+      return null;
+    return freezeOne({ width: r.width, height: r.height, scale: r.scale });
+  }
+
   // ---- the modules ----
 
   const seen = new SetC();
@@ -2715,7 +2726,7 @@
     useCanvas, createCanvas, Box: E.Box, Text: E.Text, Image: E.Image, Icon: E.Icon, Pressable: E.Pressable, List: VirtualList,
     SliderBase: E.Slider, ChoiceBase: E.Choice, KeybindBase: E.Keybind, TextInputBase: E.TextInput, Scroll: E.Scroll,
     Canvas, ButtonPrompt: E.ButtonPrompt, Window: E.Window, TabsBase: Tabs, World, Slot: NextSlot, ModPage: NextModPage, Compare: E.Compare,
-    hideGameHud, project, notify,
+    hideGameHud, project, screen, notify,
   };
   for (const k of keysOf(ui))
     freeze(ui[k]);

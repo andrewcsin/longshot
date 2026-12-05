@@ -581,6 +581,12 @@ shaping (a ligature, an Arabic word's joined letters), its line height, one line
 node gives its laid-out size, from the game's own layout, when it changes. A `Canvas`'s `d.measure` is the same
 measure.
 
+`screen()` is the game's picture as the UI last laid it out: `{ width, height }` in pixels and `scale`, its pixels a
+virtual px (the height over 1080, or the width over 1920 on a picture narrower than 16:9); null before the first frame.
+Virtual px grow with the window; `screen()` is for what keeps one size in pixels whatever the window (the FPS
+counter's Small, Medium and Large): `size / scale` virtual px is `size` pixels. No event says the window changed: read it
+again when you draw.
+
 ## The focus: the controller's navigation
 
 There is one focus model, the Insert menu's: the arrows and the D-pad move the focus to the nearest control that way on

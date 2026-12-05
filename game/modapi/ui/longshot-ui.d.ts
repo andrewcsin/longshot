@@ -492,6 +492,11 @@ declare module "longshot/ui" {
   export function notify(text: string, options?: NotifyOptions): void;
   export function hideGameHud(): Handle;
   export function project(position: WorldPoint): Projected | null;
+  /** The game's picture as the UI last laid it out: its width and height in pixels, and `scale`, its pixels a virtual
+   *  px (height / 1080, or width / 1920 on a picture narrower than 16:9); null before the first present. For what is
+   *  drawn at a size of pixels rather than of the virtual screen (the FPS counter's fixed sizes). Read it again when
+   *  drawing: the player may resize the window. */
+  export function screen(): { readonly width: number; readonly height: number; readonly scale: number } | null;
   /** A declared setting as its row takes it (null: its manifest declares none of that id): the kit's SettingRow's. */
   export function settingSpec(id: string): {
     readonly id: string; readonly type: "toggle" | "choice" | "slider" | "number" | "text" | "keybind" | "color";

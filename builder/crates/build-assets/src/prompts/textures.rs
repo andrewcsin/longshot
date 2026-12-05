@@ -476,7 +476,7 @@ mod tests {
                     .iter()
                     .find(|l| l.texture == name && l.sw == sw(button) as u8 && l.pad == key)
                     .expect("each bound key has a texture for each note");
-                assert!(layer.im.data.chunks_exact(4).any(|p| p[3] != 0));
+                assert!(layer.im.data.as_chunks::<4>().0.iter().any(|p| p[3] != 0));
                 &layer.im.data
             };
             assert_ne!(glyph(b'E'), glyph(b'Q'), "{name} must distinguish E from Q");

@@ -89,13 +89,16 @@ const SLOT_BYTES: u64 = 0x80;
 struct Button {
     key: u64,
     label: String,
+    /// Shown on the page, or hidden there ([`show`]).
+    visible: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
 struct Page {
     screen: u64,
-    /// Each slot's part and the button whose it is (0, none).
+    /// Each slot's part and the button whose it is (0, none), and the pane that shows the part.
     parts: [u64; SLOTS],
+    panes: [u64; SLOTS],
     keys: [u64; SLOTS],
     /// Whether the cursor is on each, as its control's state last changed.
     cursor: [bool; SLOTS],
@@ -120,7 +123,14 @@ struct State {
 
 static STATE: Mutex<State> = Mutex::new(State {
     buttons: [None, None],
-    page: Page { screen: 0, parts: [0; SLOTS], keys: [0; SLOTS], cursor: [false; SLOTS], relabel: false },
+    page: Page {
+        screen: 0,
+        parts: [0; SLOTS],
+        panes: [0; SLOTS],
+        keys: [0; SLOTS],
+        cursor: [false; SLOTS],
+        relabel: false,
+    },
     counted: [0; SLOTS],
     playing: 0,
     memory: 0,
@@ -156,8 +166,41 @@ pub fn relabel(key: u64, label: &str) {
 pub fn add(key: u64, label: &str) -> bool {
     let mut s = state();
     let Some(free) = s.buttons.iter_mut().find(|b| b.is_none()) else { return false };
-    *free = Some(Button { key, label: cut(label) });
+    *free = Some(Button { key, label: cut(label), visible: true });
     true
+}
+
+/// Shows `key`'s button or hides it, at once on a page that has it.
+pub fn show(key: u64, visible: bool) {
+    let mut s = state();
+    for b in s.buttons.iter_mut().flatten().filter(|b| b.key == key) {
+        b.visible = visible;
+    }
+    draw(&s);
+}
+
+/// Whether `key` is a button's, and one shown.
+fn shown(s: &State, key: u64) -> bool {
+    s.buttons.iter().flatten().any(|b| b.key == key && b.visible)
+}
+
+/// A pane's flags written to show it or not (its visibility alone: the game reads it as it draws).
+fn draw_pane(pane: u64, visible: bool) {
+    let Some(flags) = mem::read::<u32>(pane, PANE_FLAGS) else { return };
+    let to = if visible { flags | VISIBLE } else { flags & !VISIBLE };
+    if to != flags {
+        let _ = mem::write::<u32>(pane, PANE_FLAGS, to);
+    }
+}
+
+/// Each slot's pane on the page shown as its button is (hidden once it is taken out). Memory writes alone, under the
+/// lock, which [`on_gone`] takes before the page goes.
+fn draw(s: &State) {
+    for (&pane, &key) in s.page.panes.iter().zip(&s.page.keys) {
+        if pane != 0 {
+            draw_pane(pane, shown(s, key));
+        }
+    }
 }
 
 /// Takes `key`'s button out. A press of it not yet taken is dropped.
@@ -168,6 +211,7 @@ pub fn remove(key: u64) {
             *b = None;
         }
     }
+    draw(&s);
 }
 
 /// Where the cursor is among the buttons, as the host is told it.
@@ -196,7 +240,7 @@ pub fn frame(playing: bool) -> Vec<u64> {
         let new = count.wrapping_sub(s.counted[slot]);
         s.counted[slot] = count;
         let key = s.page.keys[slot];
-        if new != 0 && s.buttons.iter().flatten().any(|b| b.key == key) {
+        if new != 0 && shown(&s, key) {
             pressed.push(key);
         }
     }
@@ -206,6 +250,7 @@ pub fn frame(playing: bool) -> Vec<u64> {
     if s.playing >= PLAY_FRAMES {
         s.page.cursor = [false; SLOTS];
     }
+    draw(&s);
     publish(&s);
     pressed
 }
@@ -316,7 +361,9 @@ fn make(c: &mut impl Caller, system: u64, heap: u64) -> Result<(), GameCallError
         let Some(button) = button else { continue };
         let tree = call1(c, PART_LAYOUT, "a part's layout", &[page + PART_BODY])?;
         let pane = call1(c, LAYOUT_PANE, "a layout's pane", &[tree, (layout::FIRST_PANE + slot) as u64])?;
-        let Some(flags) = mem::read::<u32>(pane, PANE_FLAGS).filter(|_| pane != 0) else { return Ok(()) };
+        if pane == 0 {
+            return Ok(());
+        }
         let object = call1(c, ALLOC, "the game's allocation", &[BUTTON_SIZE, heap, 8])?;
         if object == 0 {
             return Ok(());
@@ -335,9 +382,12 @@ fn make(c: &mut impl Caller, system: u64, heap: u64) -> Result<(), GameCallError
             s.page.keys[slot] = 0;
             return Err(e);
         }
-        // (shown only now that there is a button behind it. Written as the page is made, before it is first laid out
-        // and drawn: its panes are all to be worked out yet)
-        let _ = mem::write::<u32>(pane, PANE_FLAGS, flags | VISIBLE);
+        // (shown only now that there is a button behind it)
+        {
+            let mut s = state();
+            s.page.panes[slot] = pane;
+            draw(&s);
+        }
         set_label(c, part, at, &button.label)?;
     }
     Ok(())
@@ -494,6 +544,21 @@ mod tests {
             let _ = frame(true);
         }
         assert!(!host_sys::fake::press_menu_button(), "no menu is up in play");
+    }
+
+    #[test]
+    fn a_hidden_button_s_pane_follows_at_once() {
+        let _one = two_on_a_page();
+        host_sys::fake::map(0x80_0000, 0x100);
+        host_sys::fake::write_u32(0x80_0000 + PANE_FLAGS, 0x4b);
+        state().page.panes = [0x80_0000, 0];
+        show(5, false);
+        assert_eq!(mem::read::<u32>(0x80_0000, PANE_FLAGS), Some(0x4a));
+        note(0x10, true);
+        assert!(host_sys::fake::press_menu_button());
+        assert!(frame(false).is_empty(), "a hidden button is not pressed");
+        show(5, true);
+        assert_eq!(mem::read::<u32>(0x80_0000, PANE_FLAGS), Some(0x4b));
     }
 
     #[test]

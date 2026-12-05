@@ -109,6 +109,14 @@ impl GamePauseMenuApi for Services {
 }
 
 impl PauseMenuButtonApi for Services {
+    fn set_visible(&self, cx: &mut CallCx<'_>, button: Handle, visible: bool) -> ApiResult<()> {
+        cx.main()?;
+        if self.pause_menu.borrow().buttons.get(cx.mod_id, button).is_some() {
+            pause_buttons::show(key_of(button), visible);
+        }
+        Ok(())
+    }
+
     fn set_label(&self, cx: &mut CallCx<'_>, button: Handle, label: &str) -> ApiResult<()> {
         cx.main()?;
         label_ok(label)?;

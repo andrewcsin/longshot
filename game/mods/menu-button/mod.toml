@@ -14,3 +14,11 @@ system = { enabled = "always" }
 
 [game]
 builds = ["*"]
+
+[[settings]]
+id = "pause_menu_button"
+type = "toggle"
+label = "Pause menu button"
+default = true
+help = "The Longshot Options button on the game's pause menu, below Title Screen."
+place = { tab = "debug", section = "developer", order = 910 }

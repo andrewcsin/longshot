@@ -24,6 +24,7 @@ It needs the permission `ui.pausemenu` ("Can add a button to the game's pause me
 - **Its text** is 1 to 48 bytes of UTF-8, shown as given. The game's own font draws it, so a language's letters show
   only where that font has them. When the language changes, give it its new text with
   `button.setLabel(...)`: it shows from the next time the menu is opened or its cursor moves.
+- **Hiding it** (`button.setVisible(false)`) takes it off the page at once and keeps its place; `true` brings it back.
 - **Releasing it** (`release()`, or the mod stopping) stops `pressed` at once; the button leaves the page the next time
   the game makes the menu, and until then choosing it does nothing.
 - `longshot.has("game.pauseMenu")` is false in a game build whose hook sites for it are not placed.

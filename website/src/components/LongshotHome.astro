@@ -35,7 +35,7 @@ const steps = [
       <p data-launcher-status><a href="https://git.magicbean.dev/MagicBeanDev/LongshotLauncher/releases">Latest launcher releases</a></p></div>
     <a class="button primary" href="/download">Download launcher <span aria-hidden="true">↓</span></a>
 </aside>
-<div class="home not-content">
+<div class="home longshot-home not-content">
   <section class="section" id="features" aria-labelledby="features-title">
     <p class="eyebrow">WHAT YOU GET</p>
     <h2 id="features-title">The whole adventure, on your PC.</h2>
@@ -100,7 +100,7 @@ const steps = [
 
   <a class="team" href="/about/team/" aria-labelledby="team-title">
     <img src="/branding/magicbean-team-logo.webp" alt="" width="512" height="512" loading="lazy" />
-    <div><p class="eyebrow">THE PEOPLE BEHIND THE BEANS</p><h2 id="team-title">Made by Team MagicBean.</h2><p>Serious about the details. Less serious about ourselves.</p></div>
+    <div><p class="eyebrow">THE PEOPLE BEHIND THE BEANS</p><h2 id="team-title">Made by Team Magic<span class="brand-bean">Bean</span>.</h2><p>Serious about the details. Less serious about ourselves.</p></div>
     <span class="button primary">Meet the team <span aria-hidden="true">→</span></span>
   </a>
 </div>
@@ -127,7 +127,7 @@ const steps = [
   .brand-icon :global(img) { display: block; width: 100%; height: auto; }
   .home { font-size: var(--text-base); line-height: 1.65; }
   .home * { box-sizing: border-box; }
-  h2 { font-size: var(--text-heading); color: var(--sl-color-white); letter-spacing: -.025em; line-height: 1.15; margin: .6rem 0 0; }
+  h2 { font-size: var(--text-heading); color: var(--sl-color-white); font-family: var(--brand-display); font-weight: var(--brand-weight); letter-spacing: var(--brand-tracking); line-height: 1.15; margin: .6rem 0 0; }
   h3 { font-family: var(--sl-font); font-weight: 700; color: var(--sl-color-white); margin: 0; }
   p { color: var(--sl-color-gray-2); }
   [id] { scroll-margin-top: calc(var(--sl-nav-height) + 1.5rem); }
@@ -144,7 +144,12 @@ const steps = [
 
   .release, .team {
     display: grid; grid-template-columns: 88px minmax(0, 1fr) auto; gap: 1.8rem; align-items: center; margin-top: 4rem; padding: 2rem;
-    border: 1px solid var(--sl-color-gray-4); border-left: 4px solid var(--sl-color-text-accent); border-radius: 12px; background: var(--panel);
+    border: 1px solid var(--border); border-radius: 0 0 12px 12px; background: var(--panel);
+  }
+  .release, .team { position: relative; padding-block-end: calc(2rem + var(--recovery-band)); }
+  .release::after, .team::after {
+    content: ""; position: absolute; inset: auto 0 0; height: var(--recovery-band); border-radius: 0 0 11px 11px;
+    background: linear-gradient(#a24628 0 33.33%, #f6c453 33.33% 66.66%, #7cc243 66.66%); pointer-events: none;
   }
   .release .brand-icon, .team img { display: block; width: 88px; height: auto; }
   .release h2, .team h2 { font-size: var(--text-heading); margin: .4rem 0 .5rem; }
@@ -184,7 +189,7 @@ const steps = [
   .steps strong { color: var(--sl-color-white); }
   .links { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; }
   .feed { min-width: 0; padding: 1.6rem 1.8rem; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
-  .feed h3 { font-size: var(--text-xl); }
+  .feed h3 { color: var(--sl-color-text-accent); font: var(--brand-weight) var(--text-xl)/var(--brand-leading) var(--brand-display); letter-spacing: var(--brand-tracking); }
   .feed-note { font-size: var(--text-xs); margin: .4rem 0 1rem; }
   .activity { margin: 0; padding: 0; list-style: none; }
   .activity li { padding: 1.1rem 0; border-top: 1px solid var(--border); }
@@ -212,7 +217,7 @@ const steps = [
   }
   @media (max-width: 38rem) {
     .features { grid-template-columns: 1fr; }
-    .release, .team { grid-template-columns: minmax(0, 1fr); gap: 1rem; padding: 1.5rem; }
+    .release, .team { grid-template-columns: minmax(0, 1fr); gap: 1rem; padding: 1.5rem; padding-block-end: calc(1.5rem + var(--recovery-band)); }
     .release .brand-icon, .team img { width: 56px; }
     .release-actions, .team .button { grid-column: 1; justify-self: stretch; }
   }

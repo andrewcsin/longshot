@@ -4,9 +4,9 @@ import { beanBites } from '../lib/bean-bites.ts';
 const isHome = Astro.url.pathname === '/';
 ---
 {isHome ? (
-<section class="hero" aria-labelledby="_top">
+<section class="hero longshot-hero" aria-labelledby="_top">
   <div class="copy">
-    <h1 id="_top" data-page-title>Longshot,<br /><em>native on your PC.</em></h1>
+    <h1 id="_top" data-page-title><span class="hero-name">Longshot,</span> <em>native on your PC.</em></h1>
     <p class="intro">
       Your supported game, running natively on <strong>Windows and Linux</strong>,
       with no emulator. Longshot recompiles the game into a PC program, <strong>on your PC, from your own copy</strong>.
@@ -14,14 +14,16 @@ const isHome = Astro.url.pathname === '/';
     <div class="actions">
       <a class="button primary" href="/install/">Get started <span aria-hidden="true">→</span></a>
       <a class="button" href="/contributing/">Contribute <span aria-hidden="true">→</span></a>
-      <a class="button discord" href="https://discord.gg/magicbean"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20 11.5a8 8 0 0 1-8 8H5l-3 2v-10a9 9 0 0 1 18 0Z"/><path d="M7 11h.01M12 11h.01M17 11h.01" stroke-width="3" stroke-linecap="round"/></svg>Join Discord <span aria-hidden="true">↗</span></a>
+      <a class="button discord" href="https://discord.gg/magicbean">
+        <svg width="20" height="20" fill="currentColor" focusable="false" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg>
+        Join Discord
+      </a>
     </div>
     <p class="note">Bring your own copy of the game: Longshot never includes the game, its keys or an executable.</p>
   </div>
   <figure class="art">
-    <div class="halo" aria-hidden="true"></div>
     <button class="bean" type="button" aria-label="Poke the bean" data-bean-secret data-fairy-src="/branding/glowing-fairy-bean.png">
-      <img src="/branding/grappling-hook-bean.png" alt="A delighted blue bean adventurer swinging a grappling hook." width="1254" height="1254" fetchpriority="high" decoding="async" />
+      <img src="/brand/longshot-hero.svg" alt="The Longshot grappling hook over a curved striped badge." width="619" height="619" fetchpriority="high" decoding="async" />
     </button>
     <span class="bean-status" data-bean-status role="status" aria-live="polite"></span>
     <figcaption><span aria-hidden="true">↳</span> <span data-bean-bite>{beanBites[0]}</span></figcaption>
@@ -65,19 +67,22 @@ const isHome = Astro.url.pathname === '/';
   .hero { display: grid; grid-template-columns: 1.05fr 1fr; gap: 2rem; align-items: center; padding: 3.2rem 0 2.6rem; color: var(--sl-color-white); font-size: var(--text-base); line-height: 1.65; }
   .hero * { box-sizing: border-box; }
 
-  h1 { color: var(--sl-color-white); font-size: var(--text-display); line-height: 1.04; letter-spacing: -.045em; margin: 0 0 1.5rem; }
-  h1 em { color: var(--sl-color-text-accent); font-style: normal; }
+  h1#_top { color: var(--sl-color-white); font: var(--brand-weight) var(--text-display)/var(--brand-leading) var(--brand-display); letter-spacing: var(--brand-tracking); text-wrap: wrap; margin: 0 0 1.5rem; }
+  .hero-name { display: block; font-size: 1.08em; }
+  h1 em { display: block; margin-top: .14em; color: var(--hero-action); font-style: normal; text-wrap: balance; }
   .intro { font-size: var(--text-lg); max-width: 32rem; color: var(--sl-color-gray-2); margin: 0; }
   .intro strong { font-weight: 700; color: var(--sl-color-white); }
   .actions { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1.8rem; }
+  .longshot-hero .actions .button.discord { background: var(--hero-control); border-color: var(--hero-border); color: var(--sl-color-white); }
+  .longshot-hero .actions .button.discord:hover { background: var(--hero-control-hover); border-color: var(--hero-gold); }
+  .discord svg { color: var(--hero-gold); }
   .note { color: var(--sl-color-gray-2); font-size: var(--text-label); margin: 1.15rem 0 0; }
 
   .art { position: relative; margin: 0; display: grid; justify-items: center; isolation: isolate; min-width: 0; }
-  .halo { position: absolute; inset: 10% -5% 12%; z-index: -1; background: radial-gradient(ellipse, #a6d95820, transparent 68%); }
   .bean { display: grid; place-items: center; width: 100%; padding: 0; border: 0; border-radius: 24px; background: transparent; cursor: pointer; -webkit-tap-highlight-color: transparent; }
   .bean:focus-visible { outline: 3px solid var(--sl-color-text-accent); outline-offset: 6px; }
   .bean[aria-disabled='true'] { cursor: default; }
-  .bean img { width: 100%; max-width: 520px; height: auto; object-fit: contain; filter: drop-shadow(0 22px 22px #0003); }
+  .bean img { width: 100%; max-width: 520px; height: auto; object-fit: contain; }
   /* Match the main MagicBean site's gentle bob; the button and focus ring stay still. */
   @media (prefers-reduced-motion: no-preference) {
     .bean img { animation: sway 6s ease-in-out infinite; }
@@ -92,6 +97,7 @@ const isHome = Astro.url.pathname === '/';
   figcaption > span:first-child { color: var(--sl-color-text-accent); font-size: var(--text-sm); }
 
   @media (max-width: 49.99rem) {
+    .hero-name { font-size: 1.06em; }
     .hero { grid-template-columns: 1fr; gap: 1.2rem; padding: 1.7rem 0 2rem; }
     .bean img { max-width: 340px; }
   }

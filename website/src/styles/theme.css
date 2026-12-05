@@ -18,8 +18,18 @@
   font-style: normal; font-weight: 600; font-display: swap;
 }
 
+@font-face {
+  font-family: 'Longshot Display';
+  src: url('../assets/fonts/longshot/LongshotDisplay-Black.ttf') format('truetype');
+  font-style: normal; font-weight: 900; font-display: swap;
+}
+
 :root {
   --sl-font: 'Atkinson Hyperlegible Next', 'Segoe UI', ui-sans-serif, system-ui, sans-serif;
+  --brand-display: 'Longshot Display', var(--sl-font);
+  --brand-weight: 900;
+  --brand-tracking: -.015em;
+  --brand-leading: .92;
   --heading-font: 'Libertinus Serif', Georgia, 'Times New Roman', serif;
   /* The type scale: every font size on the site is one of these. */
   --text-label: .8125rem;  /* uppercase labels only */
@@ -30,7 +40,7 @@
   --text-xl: 1.5rem;       /* small headings */
   --text-2xl: 2rem;        /* section headings on narrow screens */
   --text-heading: clamp(2rem, 1.5rem + 1.5vw, 2.75rem);  /* section headings */
-  --text-display: clamp(2.5rem, 1.6rem + 3.4vw, 4.5rem); /* the front page's heading */
+  --text-display: clamp(2.5rem, 1.6rem + 3vw, 4rem); /* the front page's heading */
   --sl-text-body: var(--text-base);
   --sl-text-sm: var(--text-xs);
   --sl-text-h1: 2.65rem;

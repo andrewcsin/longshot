@@ -19,8 +19,8 @@ export default defineConfig({
     }] },
     title: 'Longshot',
     description: 'Longshot by Team MagicBean. Guides, project updates, and practical help for your PC adventure.',
-    favicon: '/branding/longshot.png',
-    customCss: ['./src/styles/theme.css', './src/styles/content.css'],
+    favicon: '/brand/longshot-stand-alone.svg',
+    customCss: ['./src/styles/theme.css', './src/styles/content.css', './src/styles/homepage.css'],
     components: {
       Header: './src/components/Header.astro',
       Sidebar: './src/components/Sidebar.astro',

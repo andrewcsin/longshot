@@ -14,10 +14,10 @@ const links = [
 <div class:list={['header', { 'has-mobile-nav': !hasSidebar }]}>
   <div class="brand">
     <a class="brand-home" href="/" aria-label="Longshot home">
-      <img src="/branding/longshot.png" alt="" width="512" height="512" decoding="async" />
+      <img src="/brand/longshot-stand-alone.svg" alt="" width="619" height="619" decoding="async" />
       <span>Longshot</span>
     </a>
-    <small>by <a href="https://magicbean.dev/">Team MagicBean</a></small>
+    <small>by <a href="https://magicbean.dev/">Team Magic<span class="brand-bean">Bean</span></a></small>
   </div>
   <nav class="links" aria-label="Main navigation">{links.map(([label, href]) => <a href={href}>{label}</a>)}</nav>
   {!hasSidebar && <details class="mobile-menu">
@@ -56,7 +56,7 @@ const links = [
   .brand { display: flex; align-items: center; gap: .5rem; flex-shrink: 0; }
   .brand-home { display: inline-flex; align-items: center; gap: .7rem; color: var(--sl-color-white); text-decoration: none; }
   .brand-home img { display: block; width: 40px; height: 40px; object-fit: contain; }
-  .brand-home span { font-family: var(--heading-font); font-weight: 600; font-size: var(--text-xl); line-height: 1; letter-spacing: -.035em; }
+  .brand-home span { font: var(--brand-weight) var(--text-xl)/var(--brand-leading) var(--brand-display); letter-spacing: var(--brand-tracking); }
   /* On the line of "Longshot": its baseline sits a little below the centre of the logo. */
   .brand small { margin-top: .45rem; font-size: var(--text-label); color: var(--sl-color-gray-2); white-space: nowrap; }
   .brand small a { color: inherit; text-decoration: none; }

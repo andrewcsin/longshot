@@ -24,7 +24,10 @@ neither supplies the Worker's download metadata. Project URLs and the canonical
 ## Design and interaction
 
 The front page has Guides, Help, Development, Team and About navigation, site search, light/dark
-controls, and team credits. The main Grappling Hook Bean becomes the Glowing Fairy
+controls, and team credits. The hero uses the striped Longshot mark with an orange hero and cream content in light mode,
+and an olive hero and brown content in dark mode. The wordmark and branded headings use
+Longshot Display Black. Atkinson Hyperlegible Next remains the interface and body face.
+The hero mark becomes the Glowing Fairy
 Bean after three clicks, taps or keyboard button activations. Reload resets it.
 A failed image load keeps the original artwork and allows a retry.
 The hero artwork gently bobs over six seconds, matching the main MagicBean homepage.

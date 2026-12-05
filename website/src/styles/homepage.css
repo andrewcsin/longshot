@@ -1,0 +1,105 @@
+/* The Longshot homepage uses separate surfaces for the hero, content and chrome. */
+:root:has(.longshot-hero) {
+  --brand-brown: #140501;
+  --brand-green: #7cc243;
+  --hero-surface: #34451f;
+  --hero-control: #263718;
+  --hero-control-hover: #1e2c13;
+  --hero-border: #90aa68;
+  --hero-action: #d9f0af;
+  --hero-gold: #ffe09a;
+  --content-surface: var(--brand-brown);
+  --content-panel: #2d150b;
+  --content-hover: #3b2012;
+  --content-border: #7b563c;
+  --content-ink: #fbe9c8;
+  --content-muted: #e3c59e;
+  --content-subtle: #c3a785;
+  --content-accent: var(--brand-green);
+  --sl-color-bg: var(--hero-surface);
+}
+
+:root[data-theme='light']:has(.longshot-hero) {
+  --hero-surface: #a24628;
+  --hero-control: #81321e;
+  --hero-control-hover: #702b1b;
+  --hero-border: #e2a376;
+  --content-surface: #f9edda;
+  --content-panel: #fff6e5;
+  --content-hover: #f1e2c9;
+  --content-border: #cbb390;
+  --content-ink: var(--brand-brown);
+  --content-muted: #452d19;
+  --content-subtle: #725238;
+  --content-accent: #385c1b;
+}
+
+.longshot-hero {
+  color-scheme: dark;
+  --sl-color-white: #fff1db;
+  --sl-color-gray-2: #fbe9c8;
+  --sl-color-gray-4: var(--hero-border);
+  --sl-color-text-accent: var(--hero-gold);
+  --panel: var(--hero-control);
+  --button: var(--hero-action);
+  --button-hover: #e7f6c8;
+  --button-text: #18220f;
+}
+
+:root:has(.longshot-hero) :is(header.header, footer.footer) {
+  color-scheme: dark;
+  --sl-color-bg-nav: var(--brand-brown);
+  --sl-color-black: var(--brand-brown);
+  --sl-color-white: #fbe9c8;
+  --sl-color-gray-1: #f0d8b5;
+  --sl-color-gray-2: #e3c59e;
+  --sl-color-gray-3: #c3a785;
+  --sl-color-gray-5: #3b2012;
+  --sl-color-text-accent: var(--brand-green);
+  --panel: #2d150b;
+  --panel-hover: #3b2012;
+  --border: #7b563c;
+  background-color: var(--brand-brown);
+}
+
+:root:has(.longshot-hero) header.header {
+  border-bottom: 2px solid transparent;
+  border-image: linear-gradient(to right, #a24628 0 20%, #f6c453 20% 40%, #e3c59e 40% 60%, #7cc243 60% 80%, #4d612f 80%) 1;
+}
+
+:root:has(.longshot-hero) .brand-bean { color: var(--sl-color-text-accent); }
+
+.longshot-home,
+:root:has(.longshot-hero) .launcher-start {
+  --sl-color-bg: var(--content-surface);
+  --sl-color-white: var(--content-ink);
+  --sl-color-gray-2: var(--content-muted);
+  --sl-color-gray-3: var(--content-subtle);
+  --sl-color-gray-4: var(--content-border);
+  --sl-color-text-accent: var(--content-accent);
+  --panel: var(--content-panel);
+  --panel-hover: var(--content-hover);
+  --button: var(--brand-green);
+  --button-hover: #a1d36e;
+  --button-text: #18220f;
+  --border: var(--content-border);
+  color: var(--content-ink);
+}
+
+:root[data-theme='light']:has(.longshot-hero) .launcher-start { --panel: #f1e2c9; }
+.longshot-home {
+  --recovery-band: 20px;
+  margin-top: clamp(2.25rem, 5vw, 4.5rem);
+  padding-block: clamp(2.5rem, 6vw, 5rem);
+  background: var(--content-surface);
+  box-shadow: 0 0 0 100vmax var(--content-surface);
+  clip-path: inset(0 -100vmax);
+}
+
+.longshot-home #features { margin-top: 0; }
+
+:root:has(.longshot-hero) footer.footer {
+  margin-top: 0;
+  box-shadow: 0 0 0 100vmax var(--brand-brown);
+  clip-path: inset(0 -100vmax -100vmax);
+}

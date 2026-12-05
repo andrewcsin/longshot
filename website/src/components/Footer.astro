@@ -10,7 +10,7 @@ import DefaultFooter from '@astrojs/starlight/components/Footer.astro';
   <div class="row">
     <p class="credit">
       <span class="brand-icon"><BrandIcon size={24} loading="lazy" /></span>
-      <span><strong>Longshot</strong> by <a href="https://magicbean.dev/">Team MagicBean</a></span>
+      <span><strong>Longshot</strong> by <a href="https://magicbean.dev/">Team Magic<span class="brand-bean">Bean</span></a></span>
     </p>
     <nav aria-label="Footer">
       <a href="/about/team/">Team</a>
@@ -39,7 +39,7 @@ import DefaultFooter from '@astrojs/starlight/components/Footer.astro';
   .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1.5rem; }
   .credit { display: flex; align-items: center; gap: .5rem; margin: 0; }
   .credit img { display: block; width: 24px; height: 24px; object-fit: contain; }
-  .credit strong { color: var(--sl-color-white); font-family: var(--heading-font); font-weight: 600; font-size: var(--text-sm); }
+  .credit strong { color: var(--sl-color-white); font: var(--brand-weight) var(--text-sm)/var(--brand-leading) var(--brand-display); letter-spacing: var(--brand-tracking); }
   nav { display: flex; flex-wrap: wrap; gap: .25rem 1.1rem; }
   a { color: var(--sl-color-gray-2); text-decoration: none; }
   a:hover { color: var(--sl-color-white); text-decoration: underline; }

@@ -1,13 +1,13 @@
 //! The crowd kernels (`kernels/crowd_kernels.c`, C written from the specs in docs/dev/reference/native-crowd/) compiled
 //! into this crate, so they reach the game inside `liblongshot_rs.a` with the Rust that calls them.
 //!
-//! Plain C (gnu11) that needs no runtime: SSE2 intrinsics, the float environment read and set with inline asm, the
-//! signalling compares in inline asm. No contraction of products into sums (`-ffp-contract=fast` would override the
-//! kernel's own pragma), no strict aliasing (the kernel reads guest bytes through casts). x86-64 at the level the rest
-//! of the game is built for ([`target_cpu`]: x86-64-v3 for a release, this CPU's for a build from source,
-//! builder/crates/build-compile/src/toolchain.rs), the kernel's AVX and SSE4.1 forms where it has them, its SSE2 ones
-//! otherwise. The compiler is the one the builder hands cargo for the game's target (`CC_<target>`, `build-compile`'s
-//! `cc_env`), else cc's default.
+//! Clang only ([`refuse_other_than_clang`]). Plain C (gnu11) that needs no runtime: SSE2 intrinsics, the float
+//! environment read and set with inline asm, the signalling compares in inline asm. No contraction of products into
+//! sums (`-ffp-contract=fast` would override the kernel's own pragma), no strict aliasing (the kernel reads guest
+//! bytes through casts). x86-64 at the level the rest of the game is built for ([`target_cpu`]: x86-64-v3 for a
+//! release, this CPU's for a build from source, builder/crates/build-compile/src/toolchain.rs), the kernel's AVX and
+//! SSE4.1 forms where it has them, its SSE2 ones otherwise. The compiler is the one the builder hands cargo for the
+//! game's target (`CC_<target>`, `build-compile`'s `cc_env`), else cc's default.
 
 fn main() {
     refuse_msvc();
@@ -16,6 +16,7 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
         b.flag(format!("-march={}", target_cpu()));
     }
+    refuse_other_than_clang(&b);
     b.file("kernels/crowd_kernels.c");
     // (the interface's sizes and offsets and the header's addresses, which the Rust side is checked against: src/ffi.rs)
     b.file("kernels/layout.c");
@@ -43,11 +44,28 @@ fn target_cpu() -> String {
     cpu.unwrap_or_else(|| "x86-64-v3".to_string())
 }
 
+/// Only clang: the kernels' float operations are kept in order around their changes of the x86 float environment by
+/// `#pragma STDC FENV_ACCESS ON`, which clang honours and GCC does not (it would be free to move a float operation
+/// across the change of flush-to-zero or the read of the exception flags). Longshot's toolchain is clang on both
+/// platforms (tools.lock's llvm-mingw on Windows, clang on Linux), so a build with any other compiler is a mistake.
+fn refuse_other_than_clang(b: &cc::Build) {
+    let cc = b.get_compiler();
+    if !cc.is_like_clang() {
+        panic!(
+            "the crowd's kernels need clang, not {}: their float operations are ordered around the x86 float \
+             environment's changes by #pragma STDC FENV_ACCESS ON, which only clang honours. Longshot builds with \
+             clang (tools.lock's llvm-mingw on Windows, clang on Linux): `python -I scripts/dev.py cargo -- ...` gives \
+             cargo the right one (docs/dev/setup.md); elsewhere set CC_<target> to clang",
+            cc.path().display()
+        );
+    }
+}
+
 /// No build for MSVC: the builder and the game are built for `x86_64-pc-windows-gnullvm` with llvm-mingw, on Windows too.
 fn refuse_msvc() {
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         panic!(
-            "the crowd's kernels need clang or GCC, not MSVC's compiler (inline asm, GNU C): Longshot is built for \
+            "the crowd's kernels need clang, not MSVC's compiler (inline asm, GNU C): Longshot is built for \
              x86_64-pc-windows-gnullvm with tools.lock's llvm-mingw, which `python -I scripts/dev.py cargo -- ...` gives \
              cargo (docs/dev/setup.md, \"Windows\")"
         );

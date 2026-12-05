@@ -9,17 +9,27 @@ declines. What each piece is, how its kernel was written and what was proven:
 ## Main parts
 
 - `kernels/`: the kernels, C written from the spec (`crowd_kernels.c`, its interface `crowd_kernels.h`: the calls'
-  arguments and results by meaning; `src/whole.rs` and `src/choose.rs` bind them to the routines' registers). `build.rs`
-  compiles them with `cc` (gnu11, no contraction, no strict aliasing, at the game's x86-64 level) into this crate, so
-  they reach the game inside `liblongshot_rs.a`; `kernels/layout.c` measures the interface for `src/ffi.rs`'s test.
+  arguments and results by meaning; `src/whole.rs` and `src/choose.rs` bind them to the routines' registers;
+  `crowd_layout.h` names the guest layouts the kernel reads). `build.rs` compiles them with `cc` (clang only, gnu11, no
+  contraction, no strict aliasing, at the game's x86-64 level) into this crate, so they reach the game inside
+  `liblongshot_rs.a`; `kernels/layout.c` measures the interface for `src/ffi.rs`'s test.
 - `src/lib.rs`: the switch, `HOS_AB`, and `callbacks()`, the engine callbacks `game_core::engine` installs at start
   (none with `HOS_NATIVE_CROWD=0`; the loop's way out only in check mode); `end()` at the close.
 - `src/whole.rs` (the capsule and neighbour routines, entry sites) and `src/choose.rs` (the choice loop, a jump site):
   each piece's hook: the gate, the kernel, what it stores and hands back, check mode's compare.
-- `src/stats.rs`: the counts (a table a thread, which the close reads whole), the `crowd` lines and the `crowd declines`
+- `src/stats.rs`: the counts (a call's published whole into its thread's table; a thread's table merged into the
+  retired totals and freed when it ends; one coherent snapshot for every line), the `crowd` lines and the `crowd declines`
   lines, over `native-hook`'s clock, lines and tables.
 - `src/ffi.rs` (the kernels' interface), `src/layout.rs` (the supported build's addresses, and the argument and
   register fields the hooks read).
+
+## The compiler
+
+`build.rs` builds the kernels with clang only and stops with an error naming the compiler otherwise. The kernels change
+the x86 float environment (flush-to-zero, and its read-back of the exception flags) around their float operations, and
+`#pragma STDC FENV_ACCESS ON` is what keeps the compiler from moving an operation across those changes: clang honours
+it, GCC ignores it. Longshot's toolchain is clang on both platforms (tools.lock's llvm-mingw on Windows, clang on
+Linux), so no supported build loses anything.
 
 ## The float status
 

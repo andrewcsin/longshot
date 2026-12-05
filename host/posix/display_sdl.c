@@ -296,7 +296,7 @@ static void keys_update(void) {
     }
     v[VK_CONTROL] |= v[VK_LCONTROL] || v[VK_RCONTROL];
     v[VK_SHIFT] |= v[VK_LSHIFT] || v[VK_RSHIFT];
-    for (int i = 0; i < 256; i++) hos_posix_keys[i] = v[i];
+    for (int i = 0; i < 256; i++) __atomic_store_n(&hos_posix_keys[i], v[i], __ATOMIC_RELAXED);
     __atomic_store_n(&hos_posix_bridge_held, bridge, __ATOMIC_RELEASE);
 }
 /* a key pressed, for the renderer's single presses (host/rx_backend.c hos_vk_note_key_press, MkwVkHost.take_key_press),

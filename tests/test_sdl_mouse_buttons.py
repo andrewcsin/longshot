@@ -3,15 +3,19 @@ the Controls page can bind Mouse 4 and Mouse 5 there as on Windows: SDL's mask 1
 VK_RBUTTON, VK_XBUTTON1 (5), VK_XBUTTON2 (6); nothing while the game has no window. keys_update and host/posix/windows.h's
 virtual keys are cut from the sources and built with stand-ins for SDL. No SDL, window or game required.
 
-python -I -B tests/test_sdl_mouse_buttons.py [--cc gcc]
+python -I -B tests/test_sdl_mouse_buttons.py [--cc COMPILER]
 """
 import argparse
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+from compiler_command import compiler_command, parse_compiler  # noqa: E402
+
+RUN_ALL_ARGS = ["--cc", "{cc}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -25,10 +29,16 @@ static const uint8_t *hos_sdl_keys(int *n) { *n = (int)sizeof sdl_keys; return s
 static uint32_t hos_sdl_mouse_buttons(void) { return sdl_buttons; }
 static void *hos_posix_window[1];
 static volatile uint8_t hos_posix_keys[256];
+typedef int32_t LONG;
+typedef uint32_t DWORD;
+static volatile LONG bridge_until[256];
+static volatile int hos_posix_bridge_held;
+static DWORD GetTickCount(void) { return 0; }
+static int scancode_vk(int sc) { (void)sc; return 0; }
 /* KEYS_UPDATE */
 static int fails;
 #define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); fails++; } } while (0)
-static int held(int vk) { return hos_posix_keys[vk] != 0; }
+static int held(int vk) { return __atomic_load_n(&hos_posix_keys[vk], __ATOMIC_RELAXED) != 0; }
 
 int main(void) {
     static const int vk[5] = {0x01, 0x04, 0x02, 0x05, 0x06};   /* (left, middle, right, Mouse 4, Mouse 5) */
@@ -63,8 +73,11 @@ def block(source, marker):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc")
     a = p.parse_args()
+    cc = parse_compiler(a.cc) if a.cc else compiler_command("CC", "gcc", "clang")
+    if not cc or not cc[0]:
+        raise SystemExit("missing C compiler (set CC or install gcc or clang)")
     sdl = (ROOT / "host/posix/display_sdl.c").read_text(encoding="utf-8")
     win = (ROOT / "host/posix/windows.h").read_text(encoding="utf-8")
     vk = "\n".join(m.group(0) for m in re.finditer(r"^#define VK_\w+ 0x[0-9A-Fa-f]+", win, re.M))
@@ -72,7 +85,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="sdl-mouse-buttons-") as tmp:
         src, exe = Path(tmp) / "keys.c", Path(tmp) / "keys.exe"
         src.write_text(code, encoding="utf-8")
-        subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(exe)], check=True)
+        subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(exe)], check=True)
         r = subprocess.run([str(exe)], capture_output=True, text=True)
         if r.returncode:
             raise SystemExit("FAIL: Linux's mouse buttons as virtual keys:\n" + r.stdout + r.stderr)

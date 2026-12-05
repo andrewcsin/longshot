@@ -768,6 +768,37 @@ pub fn list_text(files: &[PatchFile]) -> String {
     lines.join("\n") + "\n"
 }
 
+/// The half-open offsets in main covered by any patch taken into this build.
+/// Switched files are included regardless of their current setting.
+pub fn write_ranges(files: &[PatchFile]) -> Vec<(u64, u64)> {
+    let mut spans = Vec::new();
+    for f in files.iter().filter(|f| f.takes()) {
+        let mut run: Option<(u64, u64)> = None;
+        for &(offset, _) in &f.writes {
+            if let Some((_, end)) = run.as_mut()
+                && *end == offset
+            {
+                *end += 1;
+            } else {
+                spans.extend(run.replace((offset, offset + 1)));
+            }
+        }
+        spans.extend(run);
+    }
+    spans.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::new();
+    for (start, end) in spans {
+        if let Some((_, last)) = merged.last_mut()
+            && *last >= start
+        {
+            *last = (*last).max(end);
+        } else {
+            merged.push((start, end));
+        }
+    }
+    merged
+}
+
 /// The list written (only when it changed).
 pub fn write_list(files: &[PatchFile], path: &Path) -> Result<()> {
     build_core::fsx::write_if_changed(path, list_text(files).as_bytes()).map(|_| ())
@@ -1159,5 +1190,28 @@ mod tests {
         assert_eq!((n.image[0xf4], n.segments[0].size), (0xaa, 0xf8));
         assert_eq!(from_json(&to_json(&files)).unwrap(), files);
         assert!(list_text(&files).ends_with("m\tE0.ips\t0\tcode\t\n"));
+    }
+}
+
+#[cfg(test)]
+mod patch_ranges_tests {
+    use super::*;
+    #[test]
+    fn manifest_covers_applied_and_switchable_files() {
+        let file = |on, switch, offsets: &[u64]| PatchFile {
+            mod_name: String::new(),
+            file: String::new(),
+            hash: String::new(),
+            kind: Kind::Data,
+            note: String::new(),
+            on,
+            switch,
+            writes: offsets.iter().map(|&a| (a, 42)).collect(),
+        };
+        assert!(write_ranges(&[]).is_empty());
+        assert_eq!(
+            write_ranges(&[file(true, None, &[4, 5, 17]), file(false, Some(0), &[5, 6, 7]), file(false, None, &[8])]),
+            vec![(4, 8), (17, 18)]
+        );
     }
 }

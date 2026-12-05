@@ -1,0 +1,133 @@
+# Native fx: the reverb and two trigger routines
+
+Three routines of the game's effect and sound code run on host kernels behind `HOS_NATIVE_FX`: the audio engine's
+reverb over a buffer, and two routines of the effect and sound triggers (an effect's matrix split into unit axes and
+lengths, and a sound's angle against an axis of the listener as a fraction between two limits). Each is a whole
+function, each kernel was written from a behavioural spec, and each hook hands back only what a caller can see. This
+page says how the kernels were made, how they are hooked, what was proven, and how to test a change. The kernels are
+`game/crates/fx/kernels/`, C compiled into the game's Rust by the crate's `build.rs`; the hooks are the Rust of
+`game/crates/fx/src/` (`lib.rs`'s top comment is the short version).
+
+## The pieces
+
+| Piece (folder) | Game routine | Site | What the hook hands back |
+|---|---|---|---|
+| Reverb (`reverb`) | f_8372a5a0 with its sample helper f_8372af30, whole | `fx.reverb` (entry, can return) | the six (or four, or two) sample buffers, the effect object's state, the delay lines |
+| Emitter axes (`triggers`, section 1) | f_8012ba70, whole | `fx.emitterAxes` (entry, can return) | the matrix's copy and the 80 bytes of axes and lengths in the effect link |
+| Angle fraction (`triggers`, section 2) | f_806fe5f0, whole | `fx.angle` (entry, can return) | the fraction in v0 (its low float; the rest of the register zero) |
+
+The reverb runs on the audio engine's workers; the two trigger routines on the game's workers. What stays translated:
+every call a kernel or its hook declines (the hooks' reasons are in the `fx declines` lines).
+
+Each piece stands alone: its own kernel file (the two trigger routines share `fxt_kernels.c`), its own module in
+`src/` and its own row in `lib.rs`'s `ENGINE`, so one can be left out (its row there and its site's row in
+`game/sites/sites.toml`) without touching the others.
+
+## What a hook hands back
+
+The rule, from the review of #2036: memory, the return value and the callee-saved registers are what a caller can see.
+A hook writes those, and no other register and no flags.
+
+- **The reverb** writes, in place, what the routine writes (SPEC.md section 9): the buffers in use, and unless the
+  effect is muted the object's state fields and the delay lines of each stage that runs. It returns nothing. Its
+  callers reach it through the audio effect table (four call sites, in the audio engine's workers), and each reads
+  memory and its own preserved registers after it; the two calls of the sample helper are inside the routine and go
+  with it. A call that does nothing (an effect that is off, a channel count other than 2, 4 or 6, a count below 1) is
+  answered by the hook itself, as the routine does it: nothing written.
+- **The emitter axes** stores the matrix's plain copy and the kernel's 80 bytes (three unit axes, the position row,
+  the three lengths and a zero word) where the routine does, and returns nothing.
+- **The angle fraction** sets v0 to the result. The routine also writes its own frame below the stack pointer, which
+  no code may read after it returns; the hook does not.
+
+Everything else the routines leave (their scratch registers, the flags) is dead at their return. The emitter axes has
+nine callers, the angle fraction six, all direct calls (no pointer to either is stored anywhere in the image). A
+forward walk from each return address over the caller's code (both ways of every branch, through the caller's own
+return into its callers, a call ending the walk as AAPCS64 lets a callee change every caller-saved register) finds no
+read of a register either routine changes, or of the flags, before it is written, but for reads a compiler cannot
+mean: write-only instructions a disassembler lists as reading their destination, a variadic callee saving its
+argument registers into its own frame, and a path through the angle fraction's caller's loop that passes another call
+first (the caller cannot rely on a scratch register across that call). The reverb's continuations were traced the
+same way by the kit's writer.
+
+The hooks check, before anything is written, what each kernel's interface leaves to its caller: every range read or
+written in the guest window (64-bit addresses, by the host's range check), nothing written in the game's loaded
+image, inputs that the routine would read after its own first stores apart from those stores (the emitter's matrix and
+the copy's early word; the angle routine's inputs and its frame; the reverb's object, buffer block, buffers and lines
+apart from each other and from its frame), and for the reverb each line's length and places in range and the lines at
+one bias from guest to host. A call that fails a check runs lifted.
+
+## The hooks are hook sites
+
+[hooks.md](../hooks.md) defines the forms. The three `fx.*` rows of `game/sites/sites.toml` say what each is and where
+it is in the supported build; each is an `entry` site that can return. The reverb's signature is its test of the
+effect's flag and its first read of the buffer block, with one guard word each for its tests of the channel count and
+the sample count; the emitter's, its first read of the matrix and the copy's first store; the angle's, its first reads
+of the listener's frame, with guards on its frame's size and first read of the point, and on its reads of the spread,
+the axis numbers and the limits. With `HOS_NATIVE_FX=0` no fx callback is installed: every site costs a flag's load.
+
+## The float status
+
+As the cloth's: the kernels run with flush to zero as the guest thread has it (FPCR.FZ), behind the float-mode gate
+(FPCR at its default but FZ). The lift computes the game's floats with none of FPSR's cumulative flags raised
+(`builder/crates/sem/src/fp.rs`), so the reverb's kernel is told every flag is set already and reports none, the
+trigger kernels' report of the flags they raise is not used, and FPSR is left as it was. Check mode compares FPSR and
+FPCR against the lifted code's (both unchanged).
+
+## How the kernels were made
+
+A kit was written first for each: `SPEC.md` (what the routine computes: the data, every case, every formula, the
+order of the float operations where the bits depend on it; no instruction names, registers, addresses or branch
+layout), `INTERFACE.md` and a header (arguments and results by meaning, no register of the game's), and a pass / fail
+check that runs the game's own routine from the user's dump under Unicorn. Both kits were written in November 2026 by
+the November effect-triggers session, which had read the routines and written earlier kernels (no id of that session
+was recorded). The reverb's kit was amended on 2026-12-05 by a separate run to answer calls under flush-to-zero,
+which the game's worker threads always use (the earlier kernel declined every one): Codex with gpt-6.2-astra, run
+`2026-12-05_085936_codex_reverb-fz-astra-7554f930`, session `01a246b7-bcea-7971-bf8e-7da723e1b798`. Which registers
+carry each input is the hooks' (`src/layout.rs`), not the kits'.
+
+The kernels were then written on 2026-12-05, each by a separate, fresh run given only its kit (`SPEC.md`,
+`INTERFACE.md`, the header, the check's description) and the check's output: pass or fail, and for a mismatch the
+case's inputs, the expected bytes and the kernel's, the same feedback the cloth's kernels were written with (#2036).
+Neither was given game code, its disassembly, a dump or an earlier kernel; the expected bytes of a failed case are the
+only game results either could see, and only through that output. `BRIEF.md` in each folder is the prompt the run
+received.
+
+| Kernel | Run | Session | Time | The check |
+|---|---|---|---|---|
+| `reverb_kernel.c` | Codex gpt-6.2-sol, `2026-12-05_092150_codex_reverb-sol-807b59e9` | `01a246cc-1a4f-7803-9ce8-75f62e4cd24c` | 23 min | pass: four seeds of 20,000 calls, FPCR 0 and FZ, data at 64 GB and below 2^39, the x86-64-v3 and plain builds (the plain build declines every call) |
+| `fxt_kernels.c` | Codex gpt-6.2-sol, `2026-12-05_085846_codex_triggers-sol-e57b9fc4` | `01a246b6-fa97-7700-95b1-96722f7e9e37` | 14 min | pass: four seeds of 20,000 cases a routine, FPCR 0 and FZ, the x86-64-v3, v2 and plain builds |
+
+The kernels went into this crate as the runs left them. The specs here are the ones the runs were given.
+
+## What was proven
+
+1. **The kernels against the game's routines** (2026-12-05): 0 mismatches in the kits' checks (above).
+2. **The hooks against the game's routines**: the crate's own callbacks (on the stand-in host, through
+   `game_sites::Handler`), fed the kits' cases, against Unicorn running the game's routine from the user's dump; seeds
+   11 (guest data at 64 GB) and 31 (just below 2^39), 20,000 cases a piece and seed (the reverb's at FPCR 0 and at FZ;
+   the triggers' with the generators' mix of FPCR 0, FZ and other modes): 0 mismatches. Answered: every compared byte
+   of memory, x19-x30, SP, the low halves of v8-v15 and the angle's v0, every other register and FPSR as given.
+   Declined: nothing written.
+3. **In the game**: not run yet (`HOS_NATIVE_FX=check`, below).
+
+The checks are not in this repository: they need a dump of the game.
+
+## Testing
+
+1. `cargo test -p fx`: the hooks on the stand-in host (what each stores and hands back against its kernel on the same
+   bytes, the declines and their reasons, `HOS_AB`, flush-to-zero and FPSR, check mode's compare and the planted
+   faults it must catch (a wrong byte of the axes, a fraction one unit off, a reverb kernel that drops a state write, a
+   lifted routine that leaves a destination unwritten), the counts' lines, the interface's layout). Where a site is
+   placed is checked by `cargo test -p sites` and `longshot-builder dev sites`.
+2. A build, then the game with `HOS_NATIVE_FX=check` where sounds and effects play (the child Market: its crowd, its
+   torches, its music): every `MISMATCHES` count in the `fx` lines must be 0; the `fx declines` lines at the close say
+   why calls ran lifted, and the reverb's `under FZ` count shows the workers' calls answered under flush-to-zero.
+3. Speed: main against the change, and the change with `HOS_NATIVE_FX=0` against main; `HOS_AB=HOS_NATIVE_FX=0` flips
+   it within one run.
+
+## Open points
+
+- A code mod that changes these routines away from the words the sites check is not seen at run time: the kernels
+  would still answer for them (the crate's README says what an ExeFS patch meets).
+- The reverb kernel needs AVX2 and FMA: a build below x86-64-v3 declines every reverb call (the lifted routine runs).
+- Not yet run in the game or on Linux.

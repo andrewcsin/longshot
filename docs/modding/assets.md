@@ -85,7 +85,8 @@ Before an actor uses it, the game's start checks it, and leaves the actor out (t
   already); when that model is not known (the game keeps it in another form) the check says so and lets the model through.
 
 The same check holds a game model you give an actor ([`modelOf`](content.md#a-game-model)) and a changed game actor's
-model ([`changeActor`](content.md#changing-the-games-actors)). Keep the copied actor's bone names where your model has
+model ([`changeActor`](content.md#changing-the-games-actors)), but for its textures: the game draws its own models, and
+some name textures that are no `Tex/` file (Dark Link's). Keep the copied actor's bone names where your model has
 the same parts. The bones the copied actor's components name that its own model lacks too are said in the log.
 
 **No tool writes this game's models yet.** The game's models are BFRES 10.4 with data the community's tools do not write

@@ -1376,8 +1376,11 @@ impl Step<'_, '_, '_> {
                 None => return Err(format!("its model {rel} is not a file of the mod's")),
                 Some(m) => {
                     let fmdb = leaf(rel).split_once('.').map(|(_, f)| f.strip_suffix(".bfres.zs").unwrap_or(f));
+                    // (a game model's textures are not checked: the game draws it, and its materials may name
+                    // textures that are no Tex/ file, as Dark Link's do)
                     let mut has = |t: &str| self.is_file(&format!("Tex/{t}.bntx.zs"));
-                    let missing = crate::assets::model_check(&m, fmdb, Some(&mut has), Some(pack))
+                    let has: Option<&mut dyn FnMut(&str) -> bool> = if *game { None } else { Some(&mut has) };
+                    let missing = crate::assets::model_check(&m, fmdb, has, Some(pack))
                         .map_err(|e| format!("its model {rel}: {e}"))?;
                     if !missing.is_empty() {
                         notes.push(format!(

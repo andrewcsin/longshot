@@ -1,0 +1,23 @@
+[package]
+name = "native-hook"
+description = "What a native area's hooks share (cloth's, and the areas after it): the registers, checked guest memory, the float status, check mode's copies and compares, the counts and the declines' reasons"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+host-sys.workspace = true
+game-sites.workspace = true
+
+[features]
+# Game-free tests of the crates above: the stand-in host.
+fake = ["host-sys/fake", "game-sites/fake"]
+
+[dev-dependencies]
+host-sys = { workspace = true, features = ["fake"] }
+game-sites = { workspace = true, features = ["fake"] }
+
+[lints]
+workspace = true

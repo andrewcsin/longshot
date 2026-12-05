@@ -2,6 +2,9 @@
 :root:has(.longshot-hero) {
   --brand-brown: #140501;
   --brand-green: #7cc243;
+  --brand-ribbon: linear-gradient(to right,
+    #a24628 0 20%, #f6c453 20% 40%, #e3c59e 40% 60%,
+    var(--brand-green) 60% 80%, #4d612f 80%);
   --hero-surface: #34451f;
   --hero-control: #263718;
   --hero-control-hover: #1e2c13;
@@ -64,7 +67,7 @@
 
 :root:has(.longshot-hero) header.header {
   border-bottom: 2px solid transparent;
-  border-image: linear-gradient(to right, #a24628 0 20%, #f6c453 20% 40%, #e3c59e 40% 60%, #7cc243 60% 80%, #4d612f 80%) 1;
+  border-image: var(--brand-ribbon) 1;
 }
 
 :root:has(.longshot-hero) .brand-bean { color: var(--sl-color-text-accent); }
@@ -88,7 +91,7 @@
 
 :root[data-theme='light']:has(.longshot-hero) .launcher-start { --panel: #f1e2c9; }
 .longshot-home {
-  --recovery-band: 20px;
+  --recovery-band-space: 20px;
   margin-top: clamp(2.25rem, 5vw, 4.5rem);
   padding-block: clamp(2.5rem, 6vw, 5rem);
   background: var(--content-surface);

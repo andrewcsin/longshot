@@ -146,10 +146,10 @@ const steps = [
     display: grid; grid-template-columns: 88px minmax(0, 1fr) auto; gap: 1.8rem; align-items: center; margin-top: 4rem; padding: 2rem;
     border: 1px solid var(--border); border-radius: 0 0 12px 12px; background: var(--panel);
   }
-  .release, .team { position: relative; padding-block-end: calc(2rem + var(--recovery-band)); }
+  .release, .team { position: relative; padding-block-end: calc(2rem + var(--recovery-band-space)); }
   .release::after, .team::after {
-    content: ""; position: absolute; inset: auto 0 0; height: var(--recovery-band); border-radius: 0 0 11px 11px;
-    background: linear-gradient(#a24628 0 33.33%, #f6c453 33.33% 66.66%, #7cc243 66.66%); pointer-events: none;
+    content: ""; position: absolute; inset: auto 0 0; height: 13px; border-radius: 0 0 11px 11px;
+    background: var(--brand-ribbon); pointer-events: none;
   }
   .release .brand-icon, .team img { display: block; width: 88px; height: auto; }
   .release h2, .team h2 { font-size: var(--text-heading); margin: .4rem 0 .5rem; }
@@ -217,7 +217,7 @@ const steps = [
   }
   @media (max-width: 38rem) {
     .features { grid-template-columns: 1fr; }
-    .release, .team { grid-template-columns: minmax(0, 1fr); gap: 1rem; padding: 1.5rem; padding-block-end: calc(1.5rem + var(--recovery-band)); }
+    .release, .team { grid-template-columns: minmax(0, 1fr); gap: 1rem; padding: 1.5rem; padding-block-end: calc(1.5rem + var(--recovery-band-space)); }
     .release .brand-icon, .team img { width: 56px; }
     .release-actions, .team .button { grid-column: 1; justify-self: stretch; }
   }

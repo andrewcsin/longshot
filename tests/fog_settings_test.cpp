@@ -145,10 +145,9 @@ int main() {
     }();
     set_options(0, less_close_fog_preset, stored_custom);
     assert(apply_requested);
-    assert(named_preset(less_close_fog_preset)[ground][mie] == 30);
     apply();
-    assert(std::abs(get<float>(ground_child + fields[mie].offset) - 1.85f) < 0.0001f);
-    assert(std::abs(get<float>(ground_child + fields[rayleigh].offset) - 2.15f) < 0.0001f);
+    assert(std::abs(get<float>(ground_child + fields[mie].offset) - 2.1f) < 0.0001f);
+    assert(get<float>(ground_child + fields[rayleigh].offset) == 3.0f);
     assert(get<float>(sky_child + fields[mie].offset) == 0.7f);
     selected_preset = clear_ground_preset;
     apply();

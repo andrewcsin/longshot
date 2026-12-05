@@ -16,7 +16,7 @@ use game_sites::SiteCx;
 use host_sys::ctx::Ctx;
 use native_hook::Regs;
 
-use crate::ffi::{self, CACHE_RECORD, CurvesPlan};
+use crate::ffi::{self, CACHE_RECORD, CACHE_TOUCHED, CurvesPlan};
 use crate::layout::{
     ANIM_X, CACHE_X, CURVE_BYTES, CURVE_LIB, CURVE_OFF, CURVES_FN, CURVES_RESULT_X, FRAME_V, HEADER_COUNT,
     HEADER_CURVES,
@@ -67,10 +67,6 @@ thread_local! {
     static INSIDE: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Check mode compares the result as one region from its smallest offset to its largest when they lie closer than
-/// this, else each value's own bytes.
-const RESULT_SPAN: u32 = 0x1_0000;
-
 /// `f_814f0620`.
 pub(crate) struct Curves;
 
@@ -78,6 +74,8 @@ impl Whole for Curves {
     const PIECE: Piece = Piece::Curves;
     const FN: u64 = CURVES_FN;
     const RET: Ret = Ret::Dead;
+    /// (its frame and the evaluators' it calls, with room)
+    const FRAME: u64 = 0x1000;
     type Staged = Staged;
     fn staged() -> &'static LocalKey<RefCell<Staged>> {
         &STAGED
@@ -98,7 +96,8 @@ impl Whole for Curves {
         let p = &*s.plan;
         for i in 0..(p.n as usize).min(ffi::MAX_CURVES) {
             if p.changed[i] != 0 {
-                f(s.cache.wrapping_add((CACHE_RECORD * i) as u64), &p.rec[i]);
+                // (a record's last three bytes are never touched: SPEC.md section 2)
+                f(s.cache.wrapping_add((CACHE_RECORD * i) as u64), &p.rec[i][..CACHE_TOUCHED]);
             }
             f(s.result.wrapping_add(u64::from(p.off[i])), &p.val[i].to_le_bytes());
         }
@@ -117,35 +116,38 @@ impl Whole for Curves {
     fn destinations(entry: &Regs) -> Vec<Region> {
         let (anim, result, cache) = (entry.x[ANIM_X], entry.x[CURVES_RESULT_X], entry.x[CACHE_X]);
         let Some([n]) = peek::<1>(anim.wrapping_add(HEADER_COUNT)) else { return Vec::new() };
-        if n == 0 {
-            return Vec::new();
-        }
         let n = u64::from(n);
-        let mut v = vec![Region {
-            at: cache,
-            n: (CACHE_RECORD as u64 * n) as usize,
-            what: "the cache records, curve",
-            unit: CACHE_RECORD,
-        }];
+        // each curve's record (but its untouched last bytes), and each value's four bytes, those that meet or touch
+        // merged: never the bytes between two values
+        let mut v: Vec<Region> = (0..n)
+            .map(|i| Region {
+                at: cache.wrapping_add(CACHE_RECORD as u64 * i),
+                n: CACHE_TOUCHED,
+                what: "a curve's cache record",
+                unit: 0,
+            })
+            .collect();
         let curves = peek::<8>(anim.wrapping_add(HEADER_CURVES)).map(u64::from_le_bytes);
         let offs: Option<Vec<u32>> = curves.and_then(|cv| {
             (0..n).map(|i| peek::<4>(cv.wrapping_add(i * CURVE_BYTES + CURVE_OFF)).map(u32::from_le_bytes)).collect()
         });
-        if let Some(offs) = offs {
-            let (lo, hi) = offs.iter().fold((u32::MAX, 0), |(lo, hi), &o| (lo.min(o), hi.max(o)));
-            if hi - lo < RESULT_SPAN {
-                let at = result.wrapping_add(u64::from(lo));
-                v.push(Region { at, n: (u64::from(hi - lo) + 4) as usize, what: "the result", unit: 0 });
-            } else {
-                // (offsets far apart: each value's own four bytes)
-                v.extend(offs.iter().map(|&o| Region {
-                    at: result.wrapping_add(u64::from(o)),
-                    n: 4,
-                    what: "a curve's value",
-                    unit: 0,
-                }));
+        let mut offs = offs.unwrap_or_default();
+        offs.sort_unstable();
+        offs.dedup();
+        let mut runs: Vec<(u64, u64)> = Vec::new();
+        for o in offs {
+            let (lo, hi) = (u64::from(o), u64::from(o) + 4);
+            match runs.last_mut() {
+                Some(r) if lo <= r.1 => r.1 = r.1.max(hi),
+                _ => runs.push((lo, hi)),
             }
         }
+        v.extend(runs.into_iter().map(|(lo, hi)| Region {
+            at: result.wrapping_add(lo),
+            n: (hi - lo) as usize,
+            what: "a curve's value",
+            unit: 0,
+        }));
         v
     }
 }

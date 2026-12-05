@@ -1,4 +1,4 @@
-/* The kernels' interface structs as this compiler lays them out, and the headers' sizes: what src/ffi.rs's test holds the
+/* The kernels' interface structs as this compiler lays them out, the headers' sizes and the named guest fields: what src/ffi.rs's test holds the
    Rust side to, in the order of its rust_layout. */
 #include <stddef.h>
 #include <stdint.h>
@@ -7,6 +7,7 @@
 #include "anim_palette.h"
 #include "anim_world.h"
 #include "anim_bones.h"
+#include "anim_layout.h"
 
 #define F(t, f) (uint64_t)offsetof(t, f)
 
@@ -21,4 +22,14 @@ const uint64_t animation_layout[] = {
     sizeof(AnimBonesCall), F(AnimBonesCall, out), F(AnimBonesCall, fz), F(AnimBonesCall, range), F(AnimBonesCall, store),
     F(AnimBonesCall, scratch), F(AnimBonesCall, room), sizeof(AnimBonesResult), F(AnimBonesResult, bytes),
     ANIM_BONES_NREASONS,
+    ANIM_PAL_OBJ_RESOURCE, ANIM_PAL_RES_SMOOTH, ANIM_PAL_RES_RIGID, ANIM_PAL_ENTRY, ANIM_BONES_POSE_COUNT,
+    ANIM_BONES_IN_WEIGHT, ANIM_BONES_OUT_SCALE,
 };
+
+/* Whether this build of the kernels has the instructions the rotations, curves and palette kernels need to answer
+   (the tests expect their declines otherwise). */
+#if defined(__SSE4_1__) && defined(__FMA__)
+const int animation_kernels_fma = 1;
+#else
+const int animation_kernels_fma = 0;
+#endif

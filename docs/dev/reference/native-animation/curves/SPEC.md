@@ -115,7 +115,7 @@ The bone's RESULT at `result`: each curve's value is a float at `result + off`.
    same offset overwrites an earlier one).
 
 The kernel may keep a list of the ranges it read for step 7 and may decline a call whose list would grow past what it
-keeps (the reference keeps 526 ranges); bones in play have at most a few dozen curves.
+keeps; how many it keeps is the kernel's choice. Bones in play have at most a few dozen curves.
 
 ## 4. One curve: the frame wrapped, the segment found
 

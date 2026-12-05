@@ -775,10 +775,10 @@ shape = "data"
 thread = "worker"
 args = ["x0:ptr:blender", "x1:ptr:records", "x2:ptr:result", "w3:i32:bone", "s0:f32:weight"]
 # e0f3ccfa: g3d's additive blend of one bone, its rotation as three angles, f_814f6c60 (two callers and the blend table).
-# The signature is its reads of the record's stride, the result, the weight and the record by bone; the guards, its
-# read of the sine table's cell and of the blender's mode bit.
-signature_offset = 0x14
-signature = "52800a08 2d440841 1e204015 aa0203f3 9b280474"   # (the record's stride; the result, the weight, the record read)
+# The signature is its reads of the weight, the result and the record by bone; the guards, its read of the sine
+# table's cell and of the blender's mode bit.
+signature_offset = 0x1c
+signature = "1e204015 aa0203f3 9b280474 529f3068"   # (the weight, the result, the record by bone; the angle path begins)
 guards = [
     { offset = 0x50, signature = "f946e508" },            # (the sine table's cell read)
     { offset = 0x11c, signature = "39403008 370002c8" },  # (the blender's mode bit read and tested)
@@ -794,10 +794,10 @@ shape = "data"
 thread = "worker"
 args = ["x0:ptr:blender", "x1:ptr:records", "x2:ptr:result", "w3:i32:bone", "s0:f32:weight"]
 # e0f3ccfa: the same blend for results whose rotation may be a quaternion, f_814f7080 (two callers and the blend
-# table). The signature is its reads of the record's stride, the weight, the result, the record by bone and the
-# result's rotation kind; the guards, as the blend's.
-signature_offset = 0x14
-signature = "52800a08 1e204015 aa0203f3 9b280474 39400848 721c051f"   # (the record's stride; the weight, the result, the record; the rotation's kind)
+# table). The signature is its reads of the weight, the result, the record by bone and the result's rotation kind; the
+# guards, as the blend's.
+signature_offset = 0x18
+signature = "1e204015 aa0203f3 9b280474 39400848"   # (the weight, the result, the record by bone; the rotation's kind)
 guards = [
     { offset = 0xb4, signature = "f946e54a" },            # (the sine table's cell read)
     { offset = 0x19c, signature = "39403008 370002c8" },  # (the blender's mode bit read and tested)
@@ -813,9 +813,10 @@ shape = "data"
 thread = "worker"
 args = ["x0:ptr:rows", "x1:ptr:result"]
 # e0f3ccfa: one bone's rotation to the rows of its local matrix, f_814f5430 (through the converter slot from two
-# callers). The signature is its read of the rotation's kind and of the quaternion; the guards, its reads of the two
-# coefficient cells and its first store of the rows.
-signature = "39400828 721c051f 54000000/ff00001f 3dc00822"   # (the rotation's kind read and tested; the quaternion read)
+# callers). The signature is its branch on the rotation's kind and its read of the quaternion; the guards, its reads of
+# the two coefficient cells and its first store of the rows.
+signature_offset = 0x8
+signature = "54000000/ff00001f 3dc00822"   # (the branch on the rotation's kind; the quaternion read)
 guards = [
     { offset = 0x128, signature = "ad001404" },   # (the rows stored)
     { offset = 0x1b8, signature = "f945f508" },   # (the sine coefficients' cell read)
@@ -832,12 +833,12 @@ shape = "data"
 thread = "worker"
 args = ["x0:ptr:animation", "x1:ptr:result", "x2:ptr:cache", "s0:f32:frame"]
 # e0f3ccfa: g3d's curves of one bone at a frame, f_814f0620 (twelve calls in the skeletal animation's calc routines).
-# The signature is its reads of the curve count, the curves, the frame and the result; the guard, its read of the
-# cache records.
+# The signature is its read of the curve count; the guards, its reads of the frame, the result and the cache records.
 signature_offset = 0x1c
-signature = "3940b816 34000016/ff00001f aa0003f4 f9400400 1e204008 aa0103f3"   # (the count read and tested; the curves, the frame, the result)
+signature = "3940b816"   # (the curve count read)
 guards = [
-    { offset = 0x80, signature = "8b080055" },   # (the cache records read)
+    { offset = 0x2c, signature = "1e204008 aa0103f3" },   # (the frame and the result kept)
+    { offset = 0x80, signature = "8b080055" },            # (the cache records read)
 ]
 builds.e0f3ccfa = { fn = "f_814f0620" }
 
@@ -851,10 +852,10 @@ thread = "worker"
 args = ["x0:ptr:palette", "x19:ptr:model", "w20:i32:index"]
 # e0f3ccfa: the skinning matrix palette of f_81500200 (the render calc's model step): the site is right after the call
 # that returns the palette's buffer, before the two loops; the way on is their way out. The signature is the set-up's
-# reads of the model and its index and the call; the guard, the way out's read of x10, the one value the loops leave
-# that the routine reads.
-signature_offset = 0x18
-signature = "f9401c08 52800909 aa0003f3 2a0103f4 9b292020 94000000/fc000000 f940026b"   # (the model and its index kept; the call; the model read)
+# keeping of the model and its index and the call just before the site (its result is the buffer); the guard, the way
+# out's read of x10, the one value the loops leave that the routine reads.
+signature_offset = 0x20
+signature = "aa0003f3 2a0103f4 9b292020 94000000/fc000000"   # (the model and its index kept; the call)
 guards = [
     { offset = 0x334, signature = "8b0a0d54" },   # (the way out reads x10)
 ]
@@ -879,7 +880,7 @@ thread = "worker"
 args = ["x0:ptr:pose", "w1:i32:first", "w2:i32:end"]
 # e0f3ccfa: g3d's world matrices of a pose's bones, f_81501180 (a tail branch of f_81500960). The signature is its
 # reads of the two bone indices; the guards, its reads of the pose.
-signature = "6b02003f 5400000a/ff00001f 52800c08 52800b0b 93407c2c 93407c4d"   # (the two indices compared and read)
+signature = "6b02003f 5400000a/ff00001f 52800c08"   # (the two indices compared)
 guards = [
     { offset = 0x54, signature = "f940000f" },   # (the pose's skeleton read)
     { offset = 0x60, signature = "a941c00f" },   # (the pose's records and matrices read)
@@ -897,7 +898,7 @@ args = ["x0:ptr:pose", "x1:ptr:out"]
 # e0f3ccfa: g3d's bone records to matrices, f_814f9460 (a tail branch of f_802c8380). The signature is its reads of the
 # pose header; the guard, the two-row way's read of the output records.
 signature_offset = 0x10
-signature = "f9400009 7940140a 39403008 721f051f"   # (the records, the count and the mode read; the mode tested)
+signature = "f9400009 7940140a"   # (the records and the count read)
 guards = [
     { offset = 0x1dc, signature = "9101402a" },   # (the output records read)
 ]

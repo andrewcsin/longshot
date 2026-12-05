@@ -12,8 +12,8 @@
 //!
 //! Check mode: the answer waits ([`PENDING`]), the lifted loops run, and at the way out (`animation.paletteEnd`, a
 //! `before` site installed only in check mode) everything the rest of the routine reads is compared with it: the
-//! palette's bytes (the region from the object's matrix counts, at the call's buffer), x10, the integer registers
-//! that live through the loops unchanged (x19, x29, SP), FPCR and FPSR. An answer whose way out never comes (a
+//! palette's bytes (the region from the object's matrix counts, at the call's buffer), x10, the callee-saved registers
+//! that pass through the loops unchanged (x19-x29, SP, the low halves of v8-v15), FPCR and FPSR. An answer whose way out never comes (a
 //! second entry first), or that has no way out to wait for (the build places no `animation.paletteEnd`), is counted as
 //! not compared.
 
@@ -34,8 +34,17 @@ use crate::stats::{self, Piece, Reason, S};
 use crate::whole::peek;
 use crate::{Mode, ab_off, gate_open};
 
-/// What check mode compares at the way out of the registers: x10, and those that live through the loops.
-const KEPT_X: u32 = 1 << WAY_OUT_X | 1 << LIVE_THROUGH_X[0] | 1 << LIVE_THROUGH_X[1] | 1 << LIVE_THROUGH_X[2];
+/// What check mode compares at the way out of the integer registers: x10, the callee-saved ones (x19-x28, the frame
+/// x29: the rest of the routine reads x19 and x29 and restores the others, which must reach its caller as they came)
+/// and SP. With them the low halves of v8-v15 (callee-saved; their upper halves are the caller's to lose).
+const KEPT_X: u32 = 1 << WAY_OUT_X | 0x3ff << 19 | 1 << LIVE_THROUGH_X[1] | 1 << LIVE_THROUGH_X[2];
+
+/// The first low half of v8-v15 the lifted loops left otherwise, in words.
+fn low_v_diff(want: &Regs, got: &Regs) -> Option<String> {
+    (8..16)
+        .find(|&r| want.v[r][0] != got.v[r][0])
+        .map(|r| format!("the low half of v{r} host {:016x} lifted {:016x}", want.v[r][0], got.v[r][0]))
+}
 
 /// The palette's kernel: the object, the buffer, the thread's matrices, their room, their bytes; 1 done.
 pub(crate) type Kernel = fn(u64, u64, *mut u8, usize, &mut u32) -> core::ffi::c_int;
@@ -136,7 +145,7 @@ pub(crate) fn on_palette(cx: &mut SiteCx<'_, '_>) -> i32 {
         let c = unsafe { &mut *c };
         let n = answer(c, s)?;
         if n != 0
-            && let Some(p) = native_hook::mem::host(c.x[PALETTE_OUT_X], n as u64)
+            && let Some(p) = crate::guest(c.x[PALETTE_OUT_X], n as u64)
         {
             // SAFETY: `p` holds the n guest bytes at the buffer (accepted by store above); `s` the kernel's.
             unsafe { core::ptr::copy_nonoverlapping(s.as_ptr(), p, n) };
@@ -224,7 +233,8 @@ pub(crate) fn on_palette_end(cx: &mut SiteCx<'_, '_>) -> i32 {
             )
         })
     };
-    if let Some(what) = memory().or_else(|| kept_diff(w, &got, KEPT_X, 0)).or_else(fpcr) {
+    if let Some(what) = memory().or_else(|| kept_diff(w, &got, KEPT_X, 0)).or_else(|| low_v_diff(w, &got)).or_else(fpcr)
+    {
         stats::mismatch(k, &what);
     }
     stats::call_done();

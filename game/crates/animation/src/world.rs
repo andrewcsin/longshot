@@ -60,6 +60,8 @@ impl Whole for World {
     const PIECE: Piece = Piece::World;
     const FN: u64 = WORLD_FN;
     const RET: Ret = Ret::Kept;
+    /// (a leaf with no frame)
+    const FRAME: u64 = 0;
     type Staged = Box<WorldOut>;
     fn staged() -> &'static LocalKey<RefCell<Box<WorldOut>>> {
         &STAGED

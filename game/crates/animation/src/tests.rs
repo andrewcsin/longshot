@@ -473,6 +473,7 @@ fn an_output_inside_the_games_image_is_declined_before_any_store() {
     crate::MODE.store(Mode::On as u8, Relaxed);
     let mut c = blend(false);
     let page = SINCOS_CELL & !0xfff;
+    fake::set_image_span(page, page + 0x1000);
     (c.x[1], c.x[3]) = (page + 0x100, 0);
     let before = fake::read(page + 0x100, 0x48);
     assert_eq!(run("animation.blend", &mut c), 0);

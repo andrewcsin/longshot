@@ -17,8 +17,8 @@ for `-march=x86-64-v3` (the build that counts: SSE4.1 and FMA), `-march=x86-64-v
 - the two x86-64-v3 builds must give the same bits. Note: `-ffp-contract=fast` lets the compiler fuse a product written
   in C into the sum that uses it, even under `#pragma clang fp contract(off)`. Products that the spec rounds apart from
   their sum must stay apart in that build too;
-- the x86-64-v2 and x86-64 builds (no FMA) must decline every call (SPEC.md 1.3); unused parameters and unused static
-  functions are errors under `-Werror` in those builds too.
+- each entry point returns 0 and writes nothing on every call unless both `__SSE4_1__` and `__FMA__` are defined.
+  This applies to the x86-64-v2 and x86-64 builds. Unused parameters and unused static functions are errors under `-Werror`.
 
 The file must not be built with `-ffast-math` (it may `#error` if `__FAST_MATH__` is defined).
 
@@ -47,5 +47,5 @@ declines included), else the quaternion form, which does not read `sincos`. Same
 
 ## `int anim_rot_rows(const uint8_t *res, uint8_t *out, const uint8_t *sin_coef, const uint8_t *cos_coef)`
 
-SPEC.md section 4. `out` may overlap `res` (read everything first). `sin_coef` / `cos_coef`: five floats each, read
-only on the angle path. The game's routine returns 1; the caller sets that itself when the kernel returns 1.
+SPEC.md section 4. The four ranges may overlap in any combination. Use the entry values of all required inputs before
+writing `out`. The angle path reads five floats from each coefficient range. The quaternion path reads neither. The game's routine returns 1; the caller sets that itself when the kernel returns 1.

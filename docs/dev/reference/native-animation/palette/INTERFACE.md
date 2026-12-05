@@ -29,6 +29,7 @@ Not built with `-ffast-math` (it may `#error` if `__FAST_MATH__` is defined).
 - `obj`: the model object's guest address. `out`: the palette buffer's guest address (only compared with the ranges
   read, never asked for or written by the kernel).
 - `scratch`, `room`: a host buffer of `room` bytes (the caller gives 1024 x 48) for the matrices.
+- `n` is the full 32-bit sum of the two unsigned 16-bit counts. Decline when `48 n > room`.
 - Return 1 and `*bytes = 48 n` with entry `i` at `scratch + 48 i` (SPEC.md 5): the caller copies `*bytes` bytes to
   `out`. Return 0: declined; the caller copies nothing and runs the game's loops (`*bytes` and `scratch` may hold
   anything then).

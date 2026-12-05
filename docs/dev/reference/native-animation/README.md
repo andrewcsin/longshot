@@ -90,12 +90,17 @@ repository: they need the game).
   the animation session (Claude Opus), which had read the routines and written kernels for them before; they were
   cleaned in December (everything about an earlier kernel taken out), and those earlier kernels are gone. The world
   and bone matrices' kits were written on 2026-12-05 by Opus agents of the project's run, each from the routine alone,
-  and reviewed by a second model (Grok), whose findings changed their text after the kernels were written (wording
-  only: the behaviour they specify and their checks unchanged). The session ids of the kit writers were not recorded.
+  and reviewed by a second model (Grok). The session ids of the kit writers were not recorded.
 - Each kernel was then written on 2026-12-05 by a separate, fresh run given only its kit (`SPEC.md`, `INTERFACE.md`,
   the header, the check's description) and the check's output: pass or fail, and for a mismatch the case's inputs, the
   expected bytes and the kernel's, the same feedback the cloth's kernels were written with (#2036). It was given no
   game code, no dump, no earlier kernel. `BRIEF.md` in each folder is the prompt it received.
+- Each folder holds the kit as it stands (`SPEC.md`, `INTERFACE.md`) and, beside it, the wording the kernel's writer
+  was given (`SPEC-as-given.md`, `INTERFACE-as-given.md`). After the kernels were written, spec reviews clarified every
+  kit's wording on 2026-12-05 (and the headers' comments, in the kits; the crate keeps the headers the kernels were
+  built with, whose declarations are the same). The rotations' check also gained a case it had missed (both of the
+  angle path's cosine folds on one angle, where the game flips the sign once); the kernel passes it. Those edits change
+  no behaviour: the kernels pass their kits' checks under either wording.
 
 | Folder | Kernel | Run (model) | Session |
 |---|---|---|---|

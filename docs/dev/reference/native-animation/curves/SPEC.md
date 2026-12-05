@@ -86,6 +86,9 @@ A CACHE RECORD is 32 bytes (curve `i`'s at `cache + 32 i`):
 | +0x1c | u8 | `valid`: the values at +0x0c are the segment's |
 | +0x1d .. +0x1f | | never touched |
 
+Only assignments named in the search or evaluation change a byte of the record copy. Linear preserves +0x14..+0x1b,
+and step preserves +0x10..+0x1b. Bytes +0x1d..+0x1f retain their entry values on every path.
+
 The bone's RESULT at `result`: each curve's value is a float at `result + off`.
 
 ## 3. The call
@@ -130,8 +133,9 @@ keeps (the reference keeps 526 ranges); bones in play have at most a few dozen c
      - 2 mirror: `fa = start + rem` and `fb = end - rem` (both computed, both CHECKED); `fw = fb` if `p` is odd, else
        `fa` (the same for after and before);
      - 3 relative repeat: CHECK `delta` (read); `fw = start + rem` (after) or `end - rem` (before);
-       `acc = (delta * k) + (+0)` with `k = pf` (after) or `k` = `(-p - 1)` converted to float (before) (the product
-       rounded, then the addition of `+0`, which turns a `-0` into `+0`).
+       after the span, `k = pf`. Before the span, form the signed 32-bit integer `-p - 1`, then convert that integer
+       to binary32, rounding to nearest, ties to even. In both cases `acc = (delta * k) + (+0)` with a rounded
+       product followed by the addition of `+0`.
    Otherwise (inside the span) `fw = frame`.
    All of `len`, `d`, `q`, `rem` and the mode's results are CHECKED (the rule's quotient and fused zero tests apply).
 4. Is the cached segment current? CHECK `r.f1`. If `r.f1 > fw`: CHECK `r.f0`; current when `fw >= r.f0` (else not).
@@ -150,7 +154,8 @@ The value is section 5, with `fw`, `acc` and the record `r` as the search left i
 
 `E(i)` is element `i` as a signed 32-bit integer (i16 sign-extended, or the u8's value). `LE(a, b)` compares two such
 integers: SIGNED `a <= b` for i16; for u8, UNSIGNED: both taken as unsigned 32-bit integers (so a negative frame number
-compares above every key). `FR(v)` is the frame of integer `v`: `v / 32` (i16; exact) or `v` (u8), as a float.
+compares above every key). For an i16 key, `FR(v) = binary32(v) / 32.0`. For a u8 key,
+`FR(v) = binary32(v)`. Both conversions and the division are exact, including fractional i16 frames.
 
 1. If `nk = 0`: decline.
 2. `x = fw * 32` (i16) or `x = fw` (u8); `w = floor32(x)`.
@@ -198,8 +203,12 @@ compares above every key). `FR(v)` is the frame of integer `v`: `v / 32` (i16; e
 The evaluator: for `ctype = 2` it is `linear_f32` (no table read). Otherwise the function found in the table of the
 curve type (cubic table for `ctype` 0, linear table for 1, step table for 3; section 6) at entry `ktype` (byte offset
 `16 ktype`). The evaluator found decides the layout and the formula, whichever table it came from (an entry may hold
-another family's function: it is evaluated as that function). Any function word that is not one of the nine
-evaluators (the three searches included) declines.
+another family's function: it is evaluated as that function). Only the nine cubic, linear and step value words are
+accepted here. A search word or an unknown word in an evaluator slot declines.
+
+For every key-value read, `last` is the signed integer `nk - 1`. Decline before reading keys if `r.idx < 0` or
+`r.idx > last`. An empty array has `last = -1`, so every such read declines, including for one key a frame.
+An evaluator using valid cached values reads no keys and makes no key-index test.
 
 ### 5.1 Cubic (`cubic_f32`, `cubic_u16`, `cubic_u8`)
 
@@ -252,10 +261,10 @@ The curve's value is `v + acc` (one rounded addition, also when `acc` is `+0`: a
 `AnimCurveLib` gives the guest addresses of four TABLE WORDS (search, cubic, linear, step). Looking up entry byte
 offset `o` of a table: read the u64 at the table word's address (an 8-byte read range): the table's address `T`; read
 the u64 at `T + o` (an 8-byte read range): the FUNCTION WORD. (The entry's second 8 bytes are not read.) A read that
-`mem` refuses declines. The function word is compared with the twelve identifiers in `AnimCurveLib`; a word equal to
-none of them declines. Entries of the search table: `16 ftype + 0x30 * bit10` (so entries 0 to 6); of the other
-tables: `16 ktype` (0 to 3; entry 3 lies past the table's three entries, on the next table's first, and is used as
-whatever it holds).
+`mem` refuses declines. The search table accepts the three search words in `AnimCurveLib` at byte offsets
+`16 ftype + 0x30 * bit10` (entries 0 to 6). The other tables accept the nine value words at byte offset `16 ktype`.
+For `ktype = 3`, read the eight bytes at `T + 48` for the selected cubic, linear or step table. This address depends
+only on that table's base.
 
 The game reads the same table words and entries again for every curve; nothing the call writes may land on them (step
 7), so a kernel may look each one up once per call and keep it.

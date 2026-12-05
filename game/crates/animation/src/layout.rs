@@ -7,11 +7,6 @@
 #[cfg(test)]
 pub(crate) const BUILD: &str = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
 
-/// The loaded image of the supported build, every module (rtld, main, the subsdks, the sdk): no output of a routine
-/// here lies in it (a hook declines one that does).
-pub(crate) const IMAGE_BASE: u64 = 0x8000_0000;
-pub(crate) const IMAGE_END: u64 = 0x8601_0000;
-
 // ---- the routines, run whole from their callbacks in check mode ----
 
 /// The additive blend, rotation as three angles: `animation.blend`'s function.

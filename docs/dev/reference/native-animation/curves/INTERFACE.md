@@ -28,8 +28,9 @@ Not built with `-ffast-math` (it may `#error` if `__FAST_MATH__` is defined).
   where it reads them (a NULL answer declines; asking for more, or earlier, could decline a call the game's routine
   does); a pointer from one ask may be used for any part of its range. The overlap test of SPEC.md 3 step 7 uses
   exactly the ranges SPEC.md names on the paths the call took.
-- `lib`: the library's table words and the twelve function words of the known evaluators (SPEC.md 6). The kernel must
-  not assume any particular values.
+- `lib`: the library's table words and twelve function words (SPEC.md 6). A search slot accepts the three search words. An evaluator
+  slot accepts any of the nine value words across families. Each table word independently supplies its table base.
+  Use the identifiers supplied by `lib` for these comparisons.
 - `anim`, `result`, `cache`: guest addresses; `frame`: the frame.
 - `plan`: output. On a done call: `plan->n` and, for each curve `i < n`, `plan->rec[i]` (all 32 bytes of the record
   after the call: bytes the call does not change are the record's own), `plan->changed[i]` (1 if any of the 32 bytes

@@ -75,11 +75,14 @@ pub(crate) struct SettingsHostService {
     /// `(mod_id, keys, pages)`. Since `Json::tree` wraps an `Arc<serde_json::Value>`, cache hits are an `Arc::clone`.
     decls_gen: u64,
     decls_cache: BTreeMap<(ModId, Vec<String>, Vec<String>), Json>,
+    /// Capabilities used for each mod's last declared device choices.
+    device_choices: BTreeMap<(ModId, String), Arc<LsCapabilities>>,
 }
 
 impl SettingsHostService {
     pub(crate) fn gone(&mut self, id: &ModId) {
         self.decls_cache.retain(|(owner, _, _), _| owner != id);
+        self.device_choices.retain(|(owner, _), _| owner != id);
     }
 }
 
@@ -685,17 +688,17 @@ fn read_decls_said(
     rows: &[MenuRow],
     keys: &[String],
     pages: &[String],
+    caps: Option<&LsCapabilities>,
     say_lit: impl Fn(&str) -> String,
     say_j: impl Fn(&J) -> String,
     said_rec: impl Fn(J) -> J,
 ) -> Vec<J> {
     let wanted = |key: &str, page: &str| keys.iter().any(|k| k == key) || pages.iter().any(|p| p == page);
-    let caps = caps();
     let status = link::status();
     let mut list: Vec<J> = rows
         .iter()
         .filter(|r| placed(r) && wanted(&r.key, &r.section.tab))
-        .map(|r| service_decl_said(r, caps.as_deref(), status.as_ref(), &say_lit, &say_j))
+        .map(|r| service_decl_said(r, caps, status.as_ref(), &say_lit, &say_j))
         .collect();
     if pages.iter().any(|p| p == "recordings") || keys.iter().any(|k| super::recordings::owns(k)) {
         list.extend(
@@ -1363,6 +1366,17 @@ impl Services {
         true
     }
 
+    fn set_device_service(&self, row: &MenuRow, v: i64, sampled: Option<Arc<LsCapabilities>>) -> bool {
+        let SettingKind::Choice { .. } = &row.kind else { return false };
+        let Some(i) = v.checked_sub(row.native.first) else { return false };
+        let n = choices_of_in(row, sampled.as_deref(), None).len();
+        if !(0..i64::try_from(n).unwrap_or(0)).contains(&i) {
+            return false;
+        }
+        self.settings.borrow().menu().set_sampled(&row.mod_id, &row.key, SettingValue::Int(i), sampled);
+        true
+    }
+
     /// The settings service's text row of `key` set to `text`, or its keybind row to the key `text` names (`""`: none):
     /// true when it is one and takes it.
     fn put_service(&self, key: &str, text: &str) -> bool {
@@ -1622,16 +1636,30 @@ impl SettingsHostApi for Services {
                 return Ok(cached.clone());
             }
         }
+        let sampled = caps();
         let decls = read_decls_said(
             &rows,
             &keys,
             &pages,
+            sampled.as_deref(),
             |s| self.text_for(cx.mod_id, s, None),
             |j| self.say(cx.mod_id, j),
             |d| self.said(cx.mod_id, d, &["label", "help", "verb", "confirm", "choices", "choiceHints"]),
         );
         let out = Json::tree(json!({ "generation": generation, "decls": decls }))?;
         let mut sv = self.settings_host.borrow_mut();
+        for r in rows.iter().filter(|r| {
+            placed(r) && (keys.contains(&r.key) || pages.iter().any(|page| page == r.section.tab.as_ref()))
+        }) {
+            if matches!(r.native.choices_from.as_deref(), Some("audioOutputs" | "monitors" | "microphones" | "gpus")) {
+                let key = (cx.mod_id.clone(), r.key.clone());
+                if let Some(c) = &sampled {
+                    sv.device_choices.insert(key, Arc::clone(c));
+                } else {
+                    sv.device_choices.remove(&key);
+                }
+            }
+        }
         if sv.decls_gen != generation {
             sv.decls_cache.clear();
             sv.decls_gen = generation;
@@ -1705,7 +1733,7 @@ impl SettingsHostApi for Services {
         Json::from_value(&J::Array(out))
     }
 
-    fn set(&self, _cx: &mut CallCx<'_>, key: &str, value: i64, promise: Promise) -> ApiResult<()> {
+    fn set(&self, cx: &mut CallCx<'_>, key: &str, value: i64, promise: Promise) -> ApiResult<()> {
         let Ok(v) = i32::try_from(value) else {
             promise.reject(ApiError::settings_host("off_step", "No step of this setting reaches that value."));
             return Ok(());
@@ -1740,7 +1768,14 @@ impl SettingsHostApi for Services {
             let _ = self.set_service("quality_preset", 0);
             self.dynamic_resolution_follow();
             promise.resolve(Value::Bool(true));
-        } else if self.set_service(key, i64::from(v)) {
+        } else if self.service_row(key).is_some_and(|r| {
+            if matches!(r.native.choices_from.as_deref(), Some("audioOutputs" | "monitors" | "microphones" | "gpus")) {
+                let sampled = self.settings_host.borrow().device_choices.get(&(cx.mod_id.clone(), key.to_owned())).cloned();
+                self.set_device_service(&r, i64::from(v), sampled)
+            } else {
+                self.set_service(key, i64::from(v))
+            }
+        }) {
             promise.resolve(Value::Bool(true));
         } else if self.service_row(key).is_some() {
             promise.reject(ApiError::settings_host("off_step", "No step of this setting reaches that value."));
@@ -1923,6 +1958,65 @@ pub(crate) static FAKE_RENDERER: std::sync::Mutex<()> = std::sync::Mutex::new(()
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn device_selection_keeps_the_displayed_device_when_the_list_changes() {
+        use crate::manifest::{Reader, Version, parse_toml};
+        use crate::settings::decl::{SettingDecl, decl_of};
+        use crate::settings::options::{MemOptions, OptionsFile};
+        use host_sys::settings_link::fake_set;
+
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        host_sys::fake::reset();
+        CAPS_WINDOW_HERE.with(|w| w.set(true));
+        CAPS_KEPT_HERE.with(|k| *k.borrow_mut() = Default::default());
+        let main = MainThread::for_tests();
+        let path = format!("{}/../../mods/audio/mod.toml", env!("CARGO_MANIFEST_DIR"));
+        let man = parse_toml(&std::fs::read(path).expect("audio mod.toml"), Reader::System).expect("parse");
+        let decls: Vec<SettingDecl> = man.settings.iter().map(decl_of).collect();
+        let options = Arc::new(MemOptions::default());
+        let services = Services::for_tests(Arc::new(crate::disk::MemDisk::new()));
+        *services.settings.borrow_mut() = crate::settings::service::Settings::new(options.clone(), Box::new(|_, _| None));
+        services.settings.borrow_mut().declare_native("system/audio", Version::new(1, 0, 0), &decls);
+        services.settings.borrow_mut().fire(&main, &mut services.storage.borrow_mut(), &[]);
+
+        let mut before = LsCapabilities { n_outputs: 2, ..LsCapabilities::default() };
+        before.outputs[0][0] = b'A';
+        before.outputs[1][0] = b'B';
+        before.output_ids[0][0] = b'a';
+        before.output_ids[1][0] = b'b';
+        fake_set(Some(before), None);
+        struct NoHost;
+        impl crate::call::CallHost for NoHost {
+            fn promise(&mut self) -> Promise { unreachable!() }
+            fn call_now(&mut self, _: crate::CallbackId) -> ApiResult<Value> { unreachable!() }
+            fn keep(&mut self, _: crate::CallbackId) {}
+            fn release(&mut self, _: crate::CallbackId) {}
+            fn charge(&mut self, _: usize) -> Option<crate::call::HeapCharge> { None }
+            fn fault(&mut self, _: &str, _: &str) {}
+        }
+        let menu = ModId::new("system/menu");
+        let mut host = NoHost;
+        let mut cx = CallCx::on_main(&main, &menu, &mut host);
+        let keys = Json::from_value(&json!(["output_device"])).expect("keys");
+        let pages = Json::from_value(&json!([])).expect("pages");
+        let shown = SettingsHostApi::decls(&services, &mut cx, &keys, &pages).expect("decls").to_value().expect("value");
+        assert_eq!(shown["decls"][0]["choices"][1], json!("A"));
+
+        let mut after = LsCapabilities { n_outputs: 1, ..LsCapabilities::default() };
+        after.outputs[0][0] = b'B';
+        after.output_ids[0][0] = b'b';
+        fake_set(Some(after), None);
+        let settlements = Arc::new(crate::call::Settlements::default());
+        SettingsHostApi::set(&services, &mut cx, "output_device", 1, settlements.promise(1)).expect("set");
+        // The renderer can change again before the queued edit is applied.
+        host_sys::fake::advance(CAPS_EVERY_NS);
+        services.settings.borrow_mut().fire(&main, &mut services.storage.borrow_mut(), &[]);
+        assert_eq!(options.line("audio_output_device_id").as_deref(), Some("a"));
+        assert_eq!(options.line("audio_output_device_name").as_deref(), Some("A"));
+        CAPS_WINDOW_HERE.with(|w| w.set(false));
+        fake_set(None, None);
+    }
+
     #[test]
     fn a_lock_that_comes_with_the_upscaler_moves_no_declarations() {
         use host_sys::settings_link::{LsCapabilities, fake_set};

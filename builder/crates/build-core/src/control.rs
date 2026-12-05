@@ -40,16 +40,16 @@ pub fn path_for(cmd: &std::process::Command) -> Option<std::path::PathBuf> {
 }
 
 /// The switches the builder's pads take from the game's (the game's pads are the builder's, crate::pads): the `SDL_*`
-/// ones the game's SDL would have, never `SDL_DYNAMIC_API`, which loads code, and the Switch 2 Pro Controller's driver's
-/// (`HOS_SWITCH2`, `HOS_SWITCH2_RUMBLE_TEST`: crate::switch2). Those the command sets (its file of switches' among
-/// them, [`crate::game_env::apply`]).
+/// ones the game's SDL would have, never `SDL_DYNAMIC_API`, which loads code, and the builder's own controller drivers'
+/// (`HOS_SWITCH2`, `HOS_SWITCH2_RUMBLE_TEST`: crate::switch2; `HOS_GAMECUBE`: crate::gamecube). Those the command sets
+/// (its file of switches' among them, [`crate::game_env::apply`]).
 #[must_use]
 pub fn pad_switches(cmd: &std::process::Command) -> Vec<(String, String)> {
     cmd.get_envs()
         .filter_map(|(k, v)| Some((k.to_str()?, v?.to_str()?)))
         .filter(|(k, _)| {
             (k.starts_with("SDL_") && *k != "SDL_DYNAMIC_API")
-                || matches!(*k, "HOS_SWITCH2" | "HOS_SWITCH2_RUMBLE_TEST")
+                || matches!(*k, "HOS_SWITCH2" | "HOS_SWITCH2_RUMBLE_TEST" | "HOS_GAMECUBE")
         })
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect()

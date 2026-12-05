@@ -3294,7 +3294,7 @@ impl Loader {
             } else if exefs && unconverted_patch_set(&r.path) {
                 // (no exefs/ of its own: the build does not read the folder; import copies the files into a mod's)
                 all.push_str(if r.copied {
-                    "Imported: another mod has these patch files (its converted copy), and they are built in from that one. This folder can be removed."
+                    "Imported: another mod has these patch files (its converted copy). Check that mod's row for acceptance and build status. This folder can be removed."
                 } else {
                     "Import this folder once with `Longshot.exe mod import <folder>`: its code patches are not built in until then."
                 });

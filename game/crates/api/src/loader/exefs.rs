@@ -542,7 +542,7 @@ mod tests {
         };
         assert_eq!(
             note(&disk),
-            "Imported: another mod has these patch files (its converted copy), and they are built in from that one. This folder can be removed."
+            "Imported: another mod has these patch files (its converted copy). Check that mod's row for acceptance and build status. This folder can be removed."
         );
         disk.put("/p/mods/local~fps/exefs/e0.ips", "PATCHED2");
         assert!(note(&disk).starts_with("Import this folder once"), "another patch: not its copy");

@@ -29,6 +29,8 @@ impl Whole for WorldBox {
     const FN: u64 = WORLDBOX_FN;
     /// (the kernel is given the stack pointer: it declines the frame's overlaps itself)
     const FRAME: u64 = 0;
+    /// (its stores through [`crate::store`])
+    const STORES_CHECKED: bool = true;
     fn inside() -> &'static LocalKey<Cell<bool>> {
         &INSIDE
     }

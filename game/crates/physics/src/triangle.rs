@@ -37,6 +37,8 @@ impl Whole for Triangle {
     const FN: u64 = TRIANGLE_FN;
     /// (a leaf with no frame)
     const FRAME: u64 = 0;
+    /// (its stores through [`crate::store`])
+    const STORES_CHECKED: bool = true;
     fn inside() -> &'static LocalKey<Cell<bool>> {
         &INSIDE
     }

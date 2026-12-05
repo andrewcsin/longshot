@@ -817,3 +817,17 @@ fn the_support_point_falls_through_when_its_grouping_policy_changes_during_the_r
     stats::commit();
     assert_eq!(stats::total_why(Piece::Support, Reason::Kernel(4)), 1);
 }
+
+#[test]
+fn a_kernel_given_the_store_resolver_refuses_an_output_in_the_image_itself() {
+    let _g = test_start(Mode::On);
+    let mut c = worldbox_call();
+    let in_image = DATA_PAGE + 0x8000;
+    fake::write(in_image, &[0x55; 32]);
+    c.x[2] = in_image;
+    assert_eq!(run("physics.worldBox", &mut c), 0);
+    assert_eq!(fake::read(in_image, 32), vec![0x55; 32]);
+    stats::commit();
+    assert_eq!(stats::total_why(Piece::WorldBox, Reason::Output), 0, "not the hook's");
+    assert_eq!(stats::total_why(Piece::WorldBox, Reason::Kernel(1)), 1, "the kernel's range reason");
+}

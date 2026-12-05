@@ -2,8 +2,9 @@
 //! is its own ([`Whole`]): how its kernel is called on the routine's arguments, what the routine returns, and which
 //! regions the routine may write, found from its arguments.
 //!
-//! The plain path: the float-mode gate; every region the routine may write accepted by [`crate::in_image`] (none of it
-//! in the game's loaded image) or the call is declined before anything is written; then the kernel, which reads what
+//! The plain path: the float-mode gate; every region the routine may write outside the game's loaded image
+//! ([`crate::in_image`]) or the call is declined before anything is written (a kernel given [`crate::store`] for its
+//! stores refuses them there itself); then the kernel, which reads what
 //! the routine reads and, done, makes the routine's stores itself (the contact set-up's kernel hands them to its hook,
 //! which makes them in order); the regions are marked for the renderer's write watch, x0 is set where the routine
 //! returns a value, a status flag the kernel reports that the lift keeps (QC) is ORed into FPSR, and the hook answers
@@ -59,6 +60,9 @@ pub(crate) trait Whole {
     /// its inputs are read): an input or an output there is declined by the resolvers. 0 for a leaf with no frame, or
     /// a kernel that is given the stack pointer and declines the overlap itself.
     const FRAME: u64;
+    /// Whether the kernel refuses its own stores in the game's image (it is given [`crate::store`] for them): then
+    /// the hook does not refuse the call for a region the routine writes only on some paths.
+    const STORES_CHECKED: bool = false;
 
     /// Whether the hook is running the lifted routine on this thread (its own call then runs lifted).
     fn inside() -> &'static LocalKey<Cell<bool>>;
@@ -111,7 +115,7 @@ fn answer<W: Whole>(c: &Ctx, regions: &[Region]) -> Result<Done, Reason> {
     if !gate_open(c.fpcr) {
         return Err(Reason::Gate);
     }
-    if regions.iter().any(|r| r.n != 0 && crate::in_image(r.at, r.n as u64)) {
+    if !W::STORES_CHECKED && regions.iter().any(|r| r.n != 0 && crate::in_image(r.at, r.n as u64)) {
         return Err(Reason::Output);
     }
     crate::set_frame(c.x[31], W::FRAME);

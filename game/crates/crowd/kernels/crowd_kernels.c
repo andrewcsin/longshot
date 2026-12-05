@@ -1,4 +1,5 @@
 #include "crowd_kernels.h"
+#include "crowd_layout.h"
 #include <immintrin.h>
 #include <string.h>
 
@@ -367,16 +368,16 @@ INLINE void end_capsule(CrowdOut *o,Checks *ch,const Candidates *v,Bytes table,
 }
 
 int crowd_capsule(const CrowdCapsuleCall *call,CrowdOut *o,int *why) {
-    Memory mem={call->range,call->stack,0x90,0};
+    Memory mem={call->range,call->stack,CROWD_CAPSULE_FRAME,0};
     Guard guard={Z,Z,call->fz,Z};
     Checks checks={BZERO,BZERO,BZERO,BZERO};
     Tables tables={0};
     unsigned saved=status();
     set_status(0x1f80);
     Bytes block,p,raw;
-    READ(block,call->block,0x60);
-    Row U=INPUT(load(block+0x10)), W=INPUT(load(block+0x20));
-    Row cu=INPUT(load(block+0x30)), cw=INPUT(load(block+0x40)), T=INPUT(pair(block+0x50));
+    READ(block,call->block,CROWD_CAPSULE_BLOCK_BYTES);
+    Row U=INPUT(load(block+CROWD_BLOCK_AXIS_U)), W=INPUT(load(block+CROWD_BLOCK_AXIS_W));
+    Row cu=INPUT(load(block+CROWD_BLOCK_CAND_U)), cw=INPUT(load(block+CROWD_BLOCK_CAND_W)), T=INPUT(pair(block+CROWD_BLOCK_TIME));
     ORDER(T);
     if (_mm_cvtss_f32(T)==0) goto finish;
     READ(p,call->end1,16);
@@ -396,7 +397,7 @@ int crowd_capsule(const CrowdCapsuleCall *call,CrowdOut *o,int *why) {
     Row pos=INPUT(load(p)), rel=SUB(pos,e1);
     READ(p,CROWD_CONSTANTS_CELL,8);
     uint64_t constants=address(p);
-    READ(p,constants+0x60,16);
+    READ(p,constants+CROWD_CONST_ONES,16);
     Row ones=INPUT(load(p));
     READ(p,call->table_cell,8);
     tables.score_at=address(p);
@@ -435,12 +436,12 @@ int crowd_capsule(const CrowdCapsuleCall *call,CrowdOut *o,int *why) {
     }
     READ(tables.score,tables.score_at,512);
     check_table(&checks,tables.score,guard.fz);
-    tables.bytes_at=address(block)+8;
+    tables.bytes_at=address(block)+CROWD_BYTES_FIRST_GROUP;
     READ(raw,tables.bytes_at,256);
     if (overlap(tables.score_at,512,tables.bytes_at,256)) FAIL(CROWD_ALIAS);
-    READ(p,constants+0x40,16);
+    READ(p,constants+CROWD_CONST_OFFSET,16);
     Row offset=INPUT(load(p));
-    READ(p,constants+0x1e0,8);
+    READ(p,constants+CROWD_CONST_STEP,8);
     Row step=twice(INPUT(pair(p)));
     if (path==BESIDE || path==END_IN) {
         READ(p,call->push,8);
@@ -540,28 +541,28 @@ static void overlap_loop(CrowdOut *o,Checks *ch,const Candidates *v,Bytes table,
 }
 
 int crowd_agent(const CrowdAgentCall *call,CrowdOut *o,int *why) {
-    Memory mem={call->range,call->stack,0x10,0};
+    Memory mem={call->range,call->stack,CROWD_AGENT_FRAME,0};
     Guard guard={Z,Z,call->fz,Z};
     Checks checks={BZERO,BZERO,BZERO,BZERO};
     Tables tables={0};
     unsigned saved=status();
     set_status(0x1f80);
     Bytes p,a,b,block,raw;
-    READ(p,call->other+0xd8,4);
+    READ(p,call->other+CROWD_CHAR_WEIGHT,4);
     Row weight=scalar(p);
     ORDER(weight);
     INPUT(weight);
     if (_mm_cvtss_f32(weight)==0) goto finish;
-    READ(a,call->self+0x30,0xb0);
-    READ(b,call->other+0x30,0xb0);
+    READ(a,call->self+CROWD_CHAR_POSITION,CROWD_CHAR_READ_BYTES);
+    READ(b,call->other+CROWD_CHAR_POSITION,CROWD_CHAR_READ_BYTES);
     READ(p,call->normal,16);
     Row n=INPUT(load(p));
     Row pos_a=INPUT(load(a)), pos_b=INPUT(load(b));
-    Row vel_a=INPUT(load(a+0x10)), vel_b=INPUT(load(b+0x10));
-    Row drift=SUB(INPUT(load(a+0x20)),INPUT(load(b+0x20)));
-    Row rad_a=INPUT(scalar(a+0x70)), rad_b=INPUT(scalar(b+0x70));
+    Row vel_a=INPUT(load(a+(CROWD_CHAR_VELOCITY-CROWD_CHAR_POSITION))), vel_b=INPUT(load(b+(CROWD_CHAR_VELOCITY-CROWD_CHAR_POSITION)));
+    Row drift=SUB(INPUT(load(a+(CROWD_CHAR_DRIFT-CROWD_CHAR_POSITION))),INPUT(load(b+(CROWD_CHAR_DRIFT-CROWD_CHAR_POSITION))));
+    Row rad_a=INPUT(scalar(a+(CROWD_CHAR_RADIUS-CROWD_CHAR_POSITION))), rad_b=INPUT(scalar(b+(CROWD_CHAR_RADIUS-CROWD_CHAR_POSITION)));
     Row va=plane(&guard,vel_a,n), vb=plane(&guard,SUB(vel_b,drift),n);
-    int lower=priority(a+0xac)<priority(b+0xac);
+    int lower=priority(a+(CROWD_CHAR_PRIORITY-CROWD_CHAR_POSITION))<priority(b+(CROWD_CHAR_PRIORITY-CROWD_CHAR_POSITION));
     Row share=Z, ishare=Z, sb=Z;
     int faster=0;
     Row unit=lo(_mm_set1_ps(1)), wt=dup0(weight);
@@ -576,7 +577,7 @@ int crowd_agent(const CrowdAgentCall *call,CrowdOut *o,int *why) {
     }
     READ(p,CROWD_CONSTANTS_CELL,8);
     uint64_t constants=address(p);
-    READ(p,constants+0x60,16);
+    READ(p,constants+CROWD_CONST_ONES,16);
     Row ones=INPUT(load(p));
     if (lower) share=lo(ones);
     else {
@@ -585,11 +586,11 @@ int crowd_agent(const CrowdAgentCall *call,CrowdOut *o,int *why) {
         share=PDIV(ADD(other,share),share);
         ishare=PDIV(ones,share);
     }
-    READ(block,call->block,0x58);
+    READ(block,call->block,CROWD_AGENT_BLOCK_BYTES);
     READ(p,call->table_cell,8);
     tables.score_at=address(p);
-    Row U=INPUT(load(block+0x10)), W=INPUT(load(block+0x20));
-    Row cu=INPUT(load(block+0x30)), cw=INPUT(load(block+0x40)), T=INPUT(pair(block+0x50));
+    Row U=INPUT(load(block+CROWD_BLOCK_AXIS_U)), W=INPUT(load(block+CROWD_BLOCK_AXIS_W));
+    Row cu=INPUT(load(block+CROWD_BLOCK_CAND_U)), cw=INPUT(load(block+CROWD_BLOCK_CAND_W)), T=INPUT(pair(block+CROWD_BLOCK_TIME));
     Row off=plane(&guard,SUB(pos_a,pos_b),n);
     Row dist2=DOT(off,off), rs=ADD(rad_a,rad_b), rv=SUB(va,vb);
     Row gap=SUB(dist2,dup0(MUL(rs,rs)));
@@ -607,7 +608,7 @@ int crowd_agent(const CrowdAgentCall *call,CrowdOut *o,int *why) {
     int apart=_mm_cvtss_f32(gap)>0;
     READ(tables.score,tables.score_at,512);
     check_table(&checks,tables.score,guard.fz);
-    tables.bytes_at=address(block)+8;
+    tables.bytes_at=address(block)+CROWD_BYTES_FIRST_GROUP;
     READ(raw,tables.bytes_at,256);
     if (overlap(tables.score_at,512,tables.bytes_at,256)) FAIL(CROWD_ALIAS);
     Row k=Z;
@@ -617,16 +618,16 @@ int crowd_agent(const CrowdAgentCall *call,CrowdOut *o,int *why) {
         READ(p,call->stack,8);
         tables.acc_at=address(p);
     }
-    READ(p,apart ? constants+0x40 : CROWD_CONST_OFFSET_ROW,16);
+    READ(p,apart ? constants+CROWD_CONST_OFFSET : CROWD_CONST_OFFSET_ROW,16);
     Row offset=INPUT(load(p));
-    READ(p,apart ? constants+0x1e0 : CROWD_CONST_STEP_ROW,8);
+    READ(p,apart ? constants+CROWD_CONST_STEP : CROWD_CONST_STEP_ROW,8);
     Row step=twice(INPUT(pair(p)));
     Candidates candidates;
     decode(&candidates,raw,cu,cw,offset,step,&checks);
     if (apart) {
-        READ(p,constants+0x250,16);
+        READ(p,constants+CROWD_CONST_NEVER,16);
         Row never=INPUT(load(p));
-        READ(p,constants+0x2a0,8);
+        READ(p,constants+CROWD_CONST_PENALTY,8);
         Row penalty=INPUT(pair(p));
         READ(p,call->pen_cell,8);
         tables.pen_at=address(p);
@@ -693,17 +694,17 @@ int crowd_choose(const CrowdChooseCall *call,CrowdChooseOut *o,int *why) {
     unsigned saved=status();
     READ(p,call->monitor_cell,8);
     Bytes cell=p;
-    READ(raw,call->bytes_base+8,256);
+    READ(raw,call->bytes_base+CROWD_BYTES_FIRST_GROUP,256);
     READ(times,call->times,512);
     READ(pen,call->pen,512);
     uint64_t monitor=address(cell);
     if (!monitor) FAIL(CROWD_MONITOR);
-    READ(p,monitor+0x3e8,8);
+    READ(p,monitor+CROWD_MONITOR_STREAM,8);
     uint64_t stream=address(p);
     if (stream) {
-        READ(p,stream+0x30,8);
+        READ(p,stream+CROWD_STREAM_STATE,8);
         uint64_t q=address(p);
-        READ(p,q+8,1);
+        READ(p,q+CROWD_STATE_RECORDING,1);
         if (*p) FAIL(CROWD_MONITOR);
     }
     int fz=call->fz;

@@ -7,8 +7,10 @@ Compiles gpu/vk/part_adaptive_fast.h verbatim in C++20 and tests:
   across multi-slot ring reuse, dirty pool reset vs clean skip, late mid-recording upload, empty upload skip, chunk flush/reset,
   and eager fallback under gprof / frame-overlap / RX_VK_RECORDER=thread|defer + HOS_AB flips;
 - verify_part_thresholds and verify_upload_submit invariants;
+- maybe_split, cut from gpu/vk/vk_replay.cpp and compiled with stubs: where a submission's parts end with the render pass
+  closed, open, and ended every 100 draws, the legacy thresholds unset/0/1/2/check/on and the ramp only with ramp/3;
 - source wiring checks across switches.def, vk_internal.h, vk_main.cpp, vk_replay.cpp, vk_texture.cpp, vk_memory.cpp, test_hos_ab.py;
-- 13 MUST_FAIL broken variants of gpu/vk/part_adaptive_fast.h.
+- 14 MUST_FAIL broken variants of gpu/vk/part_adaptive_fast.h and maybe_split.
 
     python -I -B tests/test_vk_part_adaptive.py [--cxx clang++]
 """
@@ -41,6 +43,7 @@ MUST_FAIL = (
     "end_skips_begun",
     "allow_lazy_in_thread",
     "ignore_ramp_switch",
+    "ramp_by_default",
 )
 
 HARNESS = r"""#include <cassert>
@@ -219,6 +222,73 @@ int main() {
 }
 """
 
+# (vk_replay.cpp's maybe_split, cut verbatim, with what it reads stubbed: the run's RX_VK_PART_ADAPTIVE as begin_recording
+# takes it, every RX_VK_PART_* Auto, a GPU whose parts end where maybe_split says (not Intel's before a draw), and split_part
+# noting each part's draws. Prints a line of part sizes per submission of 1,200 draws)
+SPLIT_FIXTURE = r"""#include <algorithm>
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+#include "part_adaptive_fast.h"
+namespace part_adaptive_fast = mkwvk::part_adaptive_fast;
+struct {
+    std::atomic<uint64_t> parts{0}, lazy_skips{0}, mismatches{0};
+    std::atomic<bool> active{false};
+} part_adaptive_check;
+typedef int VkCommandBuffer;
+struct FixtureSettings { int32_t part_min_draws = 0, part_max_draws = 0, part_first_draws = 0; };
+static const FixtureSettings& settings_start() { static const FixtureSettings s; return s; }
+static int part_adaptive_mode() { return part_adaptive_fast::parse_part_adaptive_mode(getenv("RX_VK_PART_ADAPTIVE")); }
+struct Recording { int adaptive_mode = 1; };
+static bool dump_on() { return false; }
+static bool pass_open = false;   // (the game's render pass, after the draw maybe_split counts)
+static bool draw_pass_open() { return pass_open; }
+static struct { int64_t at_pass_end = 0, ceiling = 0; } part_st;
+static void logf(const char*, ...) {}
+static bool part_ends_before_draw() { return false; }
+Recording* rec_cur = nullptr;
+int rec_parts = 0;
+int64_t part_work = 0;
+constexpr int kMaxParts = 32;
+bool part_end_wanted = false;
+static std::vector<int64_t> part_sizes;
+static void split_part(VkCommandBuffer&) { part_sizes.push_back(part_work), part_work = 0, rec_parts++; }
+/* MAYBE_SPLIT */
+// (a submission of 1,200 draws; the game ends its render pass after every pass_every-th: 1 after each, 0 never)
+static void submission(const char* name, int pass_every) {
+    Recording r;
+    r.adaptive_mode = part_adaptive_mode();   // (begin_recording)
+    rec_cur = &r, rec_parts = 0, part_work = 0, part_sizes.clear();
+    VkCommandBuffer cmd = 0;
+    for (int i = 1; i <= 1200; i++) {
+        pass_open = pass_every == 0 || i % pass_every != 0;
+        maybe_split(cmd);
+    }
+    part_sizes.push_back(part_work);   // (the submission's end ends its last part)
+    printf("%s", name);
+    for (int64_t n : part_sizes) printf(" %lld", (long long)n);
+    printf("\n");
+}
+int main() {
+    submission("closed", 1);
+    submission("every100", 100);
+    submission("open", 0);
+    return part_adaptive_check.mismatches ? 1 : 0;
+}
+"""
+
+# (the parts maybe_split makes of SPLIT_FIXTURE's submissions. legacy: 32 draws, then 120, at the first pass end past them;
+# ramp: 32 -> 120 -> 240 -> 512. Either way 512 ends a part inside a pass)
+SPLIT_EXPECTED = {
+    "legacy": "closed 32" + " 120" * 9 + " 88\nevery100 100" + " 200" * 5 + " 100\nopen 512 512 176\n",
+    "ramp": "closed 32 120 240 512 296\nevery100 100 200 300 512 88\nopen 512 512 176\n",
+}
+# (the ramp only when asked for, RX_VK_PART_ADAPTIVE=ramp: its longer later parts made frame-time tails worse, #3004)
+SPLIT_RUNS = ((None, "legacy"), ("", "legacy"), ("1", "legacy"), ("on", "legacy"), ("0", "legacy"), ("2", "legacy"),
+              ("check", "legacy"), ("ramp", "ramp"), ("3", "ramp"), (" Ramp ", "ramp"))
+
 
 def fail(msg):
     raise SystemExit("FAIL: " + msg)
@@ -248,9 +318,6 @@ def source_checks(src):
     ms = block(replay, "void maybe_split(VkCommandBuffer& cmd) {")
     if "part_adaptive_fast::part_threshold(" not in ms or "part_adaptive_fast::verify_part_thresholds(" not in ms:
         fail("maybe_split does not call part_threshold and verify_part_thresholds")
-    # (the ramp only when asked for, RX_VK_PART_ADAPTIVE=ramp: its longer later parts made frame-time tails worse, #3004)
-    if "part_threshold(rec_parts, kPartFirst, kPartMin, kPartMax, mode == 3)" not in ms:
-        fail("maybe_split ramps the part thresholds in a mode other than RX_VK_PART_ADAPTIVE=ramp (3)")
     br = block(replay, "Recording& begin_recording(uint64_t value) {")
     if "part_adaptive_fast::lazy_upload_allowed(" not in br or "part_adaptive_fast::plan_begin_recording(" not in br:
         fail("begin_recording does not use lazy_upload_allowed and plan_begin_recording")
@@ -275,8 +342,27 @@ def source_checks(src):
         fail('tests/test_hos_ab.py WIRED does not list "RX_VK_PART_ADAPTIVE"')
 
 
+# (broken variants of vk_replay.cpp's maybe_split, run in SPLIT_FIXTURE)
+REPLAY_MUTATIONS = {
+    # (the ramp on by default again, as #3004 shipped it)
+    "ramp_by_default": (
+        "part_threshold(rec_parts, kPartFirst, kPartMin, kPartMax, mode == 3)",
+        "part_threshold(rec_parts, kPartFirst, kPartMin, kPartMax, mode == 1 || mode == 3)",
+    ),
+}
+
+
+def mutate_replay(text, variant):
+    if variant not in REPLAY_MUTATIONS:
+        return text
+    old, new = REPLAY_MUTATIONS[variant]
+    if text.count(old) != 1:
+        fail("mutation anchor not unique for %s" % variant)
+    return text.replace(old, new, 1)
+
+
 def mutate_header(text, variant):
-    if variant is None:
+    if variant is None or variant in REPLAY_MUTATIONS:
         return text
     mutations = {
         "ignore_off_switch": (
@@ -353,24 +439,45 @@ def mutate_header(text, variant):
     return text.replace(old, new, 1)
 
 
+NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+
+
+def compile_cpp(cxx_cmd, vdir, name, text, variant):
+    cpp = vdir / (name + ".cpp")
+    cpp.write_text(text, encoding="utf-8")
+    exe = vdir / (name + ".exe" if os.name == "nt" else name)
+    extra_warn = ["-Wno-unused-but-set-variable"] if variant else []
+    cmd = cxx_cmd + ["-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror"] + extra_warn + [
+        "-I" + str(vdir), str(cpp), "-o", str(exe)]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=120, creationflags=NO_WINDOW)
+    if r.returncode:
+        print(r.stdout + r.stderr)
+        fail("compile failed for %s (%s)" % (variant or "good", name))
+    return exe
+
+
 def build_and_run(cxx_cmd, src, tmp, variant=None):
     vdir = tmp / (variant or "good")
     vdir.mkdir(parents=True, exist_ok=True)
     header_text = (src / "gpu/vk/part_adaptive_fast.h").read_text(encoding="utf-8")
     (vdir / "part_adaptive_fast.h").write_text(mutate_header(header_text, variant), encoding="utf-8")
-    cpp = vdir / "test.cpp"
-    cpp.write_text(HARNESS, encoding="utf-8")
-    exe = vdir / ("part_adaptive_test.exe" if os.name == "nt" else "part_adaptive_test")
-    extra_warn = ["-Wno-unused-but-set-variable"] if variant else []
-    cmd = cxx_cmd + ["-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror"] + extra_warn + [
-        "-I" + str(vdir), str(cpp), "-o", str(exe)]
-    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=120, creationflags=flags)
+    exe = compile_cpp(cxx_cmd, vdir, "part_adaptive_test", HARNESS, variant)
+    r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, creationflags=NO_WINDOW)
+    out = (r.stdout + r.stderr).strip()
     if r.returncode:
-        print(r.stdout + r.stderr)
-        fail("compile failed for " + (variant or "good"))
-    r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, creationflags=flags)
-    return r.returncode, (r.stdout + r.stderr).strip()
+        return r.returncode, out
+    # (maybe_split itself: where the parts of a submission end in each RX_VK_PART_ADAPTIVE mode)
+    replay = (src / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
+    ms = mutate_replay(block(replay, "void maybe_split(VkCommandBuffer& cmd) {"), variant)
+    exe = compile_cpp(cxx_cmd, vdir, "maybe_split_test", SPLIT_FIXTURE.replace("/* MAYBE_SPLIT */", ms), variant)
+    base = {k: v for k, v in os.environ.items() if not k.startswith("RX_VK_")}
+    for value, kind in SPLIT_RUNS:
+        env = base if value is None else dict(base, RX_VK_PART_ADAPTIVE=value)
+        r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, env=env, creationflags=NO_WINDOW)
+        if r.returncode or r.stdout != SPLIT_EXPECTED[kind]:
+            return 1, "%s\nFAIL: maybe_split with RX_VK_PART_ADAPTIVE=%r (exit %d) made the parts\n%sand not the %s ones\n%s%s" % (
+                out, value, r.returncode, r.stdout, kind, SPLIT_EXPECTED[kind], r.stderr)
+    return 0, out + "\nPASS: maybe_split's parts: the legacy thresholds by default, the ramp only with RX_VK_PART_ADAPTIVE=ramp"
 
 
 def resolve_cxx(cxx_arg, cc_arg):

@@ -24,11 +24,15 @@ struct VkImageCopy {
 };
 struct Texture {
     bool bc = false, astc = false, bc_resized = false;
-    uint32_t width = 0, height = 0, skip = 0;
+    uint32_t id = 0, width = 0, height = 0, skip = 0;
     uint64_t gpu = 0;
     VkImage image = nullptr;
     struct { uint32_t width = 0, height = 0; } d;
 };
+
+// (the BC1 and BC5 variants are not made here: this fixture only meets BC3 textures)
+bool is_bc1(const Texture&) { return false; }
+bool is_bc5(const Texture&) { return false; }
 
 constexpr uint32_t kBcDim = 2048;
 static uint32_t capacity = 1;

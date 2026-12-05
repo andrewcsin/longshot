@@ -344,7 +344,7 @@ fn output_start(at_start: &LsSettings) -> output::Start {
 }
 
 fn screens() -> output::Screens {
-    let (window, main) = host::screen_sizes();
+    let (window, main) = host::screen_sizes_fresh();
     output::Screens { modes: host::screen_modes(), window, main }
 }
 

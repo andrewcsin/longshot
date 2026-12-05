@@ -1468,7 +1468,7 @@ static void npad_states(Ctx *c) {
     }
     if (connected) oc_track(word);   /* (the note buttons of the try, for the songs: game-core's ocarina) */
     game_menu_input(word);
-    if (connected) hos_hid_given = word;
+    if (connected) __atomic_store_n(&hos_hid_given, word, __ATOMIC_RELAXED);   /* (read as an AtomicU64: host-sys's buttons_given) */
     int64_t s = ++sampling;
     for (int i = 0; i < count; i++) {
         uint64_t e = out + (uint64_t)i * STATE_SIZE;

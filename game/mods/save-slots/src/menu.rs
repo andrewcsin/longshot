@@ -425,13 +425,25 @@ fn set_title(g: &mut GuestCtx<'_>, screen: u64, text: u64) -> bool {
     buf != 0 && layout != 0 && call::at(g, Location::saves_layoutSetText, &[layout, buf, text, 1, 0]).is_ok()
 }
 
-/// The guides: A Select, B Back and X Save as New, as the System tab's; or, back, the kind's own.
-fn guides(g: &mut GuestCtx<'_>, with_new: bool) {
+/// The overlay's prompts a Save shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Prompts {
+    /// The overlay kind's own (the confirm's).
+    Own,
+    /// The list's: A Select and B Back, and X Save as New when a new save has a slot (`new`).
+    List {
+        /// X Save as New shown.
+        new: bool,
+    },
+}
+
+/// The guides: the list's (A Select, B Back, and X Save as New with room for one); or, back, the kind's own.
+fn guides(g: &mut GuestCtx<'_>, prompts: Prompts) {
     let screen = overlay_now();
     if screen == 0 {
         return;
     }
-    if !with_new {
+    let Prompts::List { new } = prompts else {
         let _ = call::at(g, Location::saves_overlayGuides, &[screen]);
         // (the kind's own shows and hides its two; the third hidden with them: the shown ones are the first few)
         let own = mem::read_ptr(screen, l::OVERLAY_GUIDES).unwrap_or(0);
@@ -443,23 +455,26 @@ fn guides(g: &mut GuestCtx<'_>, with_new: bool) {
             .count() as u64;
         let _ = show_guides(g, screen, shown);
         return;
-    }
+    };
     let buf = prompt_buf();
     if buf == 0 {
         return;
     }
     GUIDES_CHANGED.store(true, Ordering::Relaxed);
-    let made = show_guides(g, screen, 3)
+    let made = show_guides(g, screen, if new { 3 } else { 2 })
         && call::at(g, Location::saves_overlayGuide, &[screen, 0, l::KEY_A, l::LABEL_BACK]).is_ok()
         && call::at(g, Location::saves_overlayGuide, &[screen, 1, l::KEY_B, l::LABEL_BACK]).is_ok()
-        && call::at(g, Location::saves_overlayGuide, &[screen, 2, l::KEY_X, l::LABEL_RESET]).is_ok();
+        && (!new || call::at(g, Location::saves_overlayGuide, &[screen, 2, l::KEY_X, l::LABEL_RESET]).is_ok());
     let layout = mem::read_ptr(screen, l::OVERLAY_LAYOUT).unwrap_or(0);
     if made && layout != 0 {
         let select = select_text(g, buf);
         let _ = call::at(g, Location::saves_layoutSetText, &[layout, buf + 160, select, 1, 0]);
-        let _ = call::at(g, Location::saves_layoutSetText, &[layout, buf, buf + 128, 1, 0]);
+        if new {
+            let _ = call::at(g, Location::saves_layoutSetText, &[layout, buf, buf + 128, 1, 0]);
+        }
         let which = if select == buf + 280 { " (Select in English: the pause menu's message not found)" } else { "" };
-        log::say(format!("save menu: the prompts: A Select, B Back, X {NEW_SAVE}{which}"));
+        let x = if new { format!(", X {NEW_SAVE}") } else { " (every slot held: no Save as New)".to_owned() };
+        log::say(format!("save menu: the prompts: A Select, B Back{x}{which}"));
     }
 }
 
@@ -521,10 +536,10 @@ fn begin(g: &mut GuestCtx<'_>) {
             let buf = prompt_buf();
             let titled = screen != 0 && buf != 0 && set_title(g, screen, buf + 128);
             log::say(format!("save as new: the confirm saves into slot {new_slot} (titled: {titled})"));
-        } else {
-            log::say("save as new: every slot is held: the game's own Save".to_owned());
+            return;
         }
-        return;
+        // (every slot held since the X: no new save, the Save as Save makes it, the list with two or more)
+        log::say("save as new: every slot is held: the Save goes on as Save".to_owned());
     }
     if list.len() < 2 {
         return; // (none or one manual save: the game's own confirm, the one save overwritten; Save as New adds more)
@@ -539,9 +554,7 @@ fn begin(g: &mut GuestCtx<'_>) {
     B_BEFORE.store(pad(l::PAD_B), Ordering::Relaxed);
     X_BEFORE.store(pad(l::PAD_X), Ordering::Relaxed);
     set(State::Begun);
-    if new_slot >= 0 {
-        guides(g, true);
-    }
+    guides(g, Prompts::List { new: new_slot >= 0 });
     log::say(format!(
         "save menu: the list for the save: {} entries (a new save: slot {new_slot}; first slot {})",
         list.len(),
@@ -778,7 +791,7 @@ pub fn on_list_close(cx: &mut SiteCx<'_, '_>) -> i32 {
         slots::set_picked(-1);
         let had_new = NEW_SLOT.swap(-1, Ordering::Relaxed) >= 0;
         if GUIDES_CHANGED.swap(false, Ordering::Relaxed) || had_new {
-            guides(g, false); // (the overlay's own guide again, B Back, and the third hidden)
+            guides(g, Prompts::Own); // (the overlay's own guide again, B Back, and the third hidden)
         }
     }
     cx.next()
@@ -839,7 +852,7 @@ fn entered(g: &mut GuestCtx<'_>, node: u64, to_confirm: bool) {
     let screen = overlay_now();
     if to_confirm {
         set(State::Confirm);
-        guides(g, false);
+        guides(g, Prompts::Own);
         if screen != 0 {
             let _ = call::at(g, Location::saves_overlayTitle, &[screen]);
         }
@@ -853,9 +866,7 @@ fn entered(g: &mut GuestCtx<'_>, node: u64, to_confirm: bool) {
         if screen != 0 {
             let _ = call::at(g, Location::saves_overlayTitle, &[screen]);
         }
-        if NEW_SLOT.load(Ordering::Relaxed) >= 0 {
-            guides(g, true);
-        }
+        guides(g, Prompts::List { new: NEW_SLOT.load(Ordering::Relaxed) >= 0 });
         // (B or X still held from the confirm is not a press on the list)
         B_BEFORE.store(pad(l::PAD_B), Ordering::Relaxed);
         X_BEFORE.store(pad(l::PAD_X), Ordering::Relaxed);

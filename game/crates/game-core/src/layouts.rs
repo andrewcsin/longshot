@@ -327,34 +327,21 @@ pub(crate) const ENGINE_CALLBACKS: &[(&str, SiteFn)] = &[("layout.build", on_lay
 mod tests {
     use super::*;
 
-    /// The system overlay's tree as the game's resource has it: (parent, subtree end) of its 13 panes.
-    const OVERLAY: [(i32, u32); 13] = [
-        (-1, 13),
-        (0, 7),
-        (1, 3),
-        (1, 4),
-        (1, 7),
-        (4, 6),
-        (4, 7),
-        (0, 13),
-        (7, 9),
-        (7, 10),
-        (7, 13),
-        (10, 12),
-        (10, 13),
-    ];
+    /// A made-up layout's tree in pre-order, (parent, subtree end) of its 8 panes: a root (0) with a header (1: panes
+    /// 2 and 3) and a footer (4: pane 5, and a row 6 holding a guide, 7) after it.
+    const TREE: [(i32, u32); 8] = [(-1, 8), (0, 4), (1, 3), (1, 4), (0, 8), (4, 6), (4, 8), (6, 8)];
 
     #[test]
-    fn a_guide_appended_under_the_alignment_pane_raises_it_and_its_ancestors() {
-        // (A_FirstGuide_00, 10, under N_Footer_00, 7, under the root)
-        assert_eq!(ends_to_raise(&OVERLAY, 10), Some(vec![10, 7, 0]));
+    fn a_guide_appended_under_the_last_row_raises_it_and_its_ancestors() {
+        // (under the row, 6, under the footer, 4, under the root)
+        assert_eq!(ends_to_raise(&TREE, 6), Some(vec![6, 4, 0]));
     }
 
     #[test]
     fn a_parent_whose_panes_are_not_the_last_is_refused() {
-        // (N_Header_00, 4: the footer's panes come after its own)
-        assert_eq!(ends_to_raise(&OVERLAY, 4), None);
-        assert_eq!(ends_to_raise(&OVERLAY, 99), None);
+        // (the header, 1: the footer's panes come after its own)
+        assert_eq!(ends_to_raise(&TREE, 1), None);
+        assert_eq!(ends_to_raise(&TREE, 99), None);
     }
 
     #[test]

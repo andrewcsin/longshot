@@ -88,6 +88,14 @@ pub fn saves_held(mgr: u64) -> Option<u32> {
     )
 }
 
+/// Whether the active array has a record with no save in it, a slot a new save can take; `None` when the manager
+/// cannot be read.
+#[must_use]
+pub fn has_free(mgr: u64) -> Option<bool> {
+    let (num, _) = active_array(mgr)?;
+    Some(saves_held(mgr)? < num)
+}
+
 /// The active array of the manager: `(num, ptrs)`.
 fn active_array(mgr: u64) -> Option<(u32, u64)> {
     let mq = mem::read::<u8>(mgr, l::MGR_MQ_MODE)? != 0;

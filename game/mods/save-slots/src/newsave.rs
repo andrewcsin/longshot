@@ -13,6 +13,9 @@
 //! (Save), `01` (Load), ... 0x2c8 bytes apart, and none of them is in the pause menu's list of entries: the Save button
 //! is found from the one the pause menu focuses on the System tab (`menu.focus`, the core's), by its name. At its start ([`crate::menu`]'s
 //! `save.listBegin`) the flag skips the list and picks the lowest free slot for the confirm to save into.
+//!
+//! With every slot of the quest held there is no new save to make: the prompt is not shown and X does nothing (Save,
+//! with its list, saves over one).
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
@@ -95,6 +98,11 @@ fn prompt_buf() -> u64 {
     }
 }
 
+/// Whether a new save has a slot to go in (`true` when the slots cannot be read: the Save's start checks again).
+fn room() -> bool {
+    crate::slots::has_free(crate::slots::caption_manager()) != Some(false)
+}
+
 /// Whether the overlay's third guide is shown (its pane's flags, bit 0).
 fn prompt_shown(overlay: u64) -> bool {
     mem::read_ptr(overlay, OVERLAY_GUIDES)
@@ -162,7 +170,7 @@ pub fn on_menu_update(cx: &mut SiteCx<'_, '_>) -> i32 {
             Some(vt) if vt == Location::saves_pauseOverlayVtable.addr() && vt != 0 => {
                 let state = mem::read::<u32>(screen, OVERLAY_STATE).unwrap_or(u32::MAX);
                 STATE.store(state, Ordering::Relaxed);
-                if state == STATE_SYSTEM && !prompt_shown(screen) {
+                if state == STATE_SYSTEM && !prompt_shown(screen) && room() {
                     show_prompt(g, screen);
                 }
             }
@@ -180,6 +188,10 @@ fn x_on_tab(g: &mut GuestCtx<'_>, menu: u64) {
         X_BEFORE.store(false, Ordering::Relaxed);
     }
     if !pressed || STATE.load(Ordering::Relaxed) != STATE_SYSTEM {
+        return;
+    }
+    if !room() {
+        log::say("save as new: every slot is held: no new save (Save saves over one)".to_owned());
         return;
     }
     let button = save_button();

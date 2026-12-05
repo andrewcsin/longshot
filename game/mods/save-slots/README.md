@@ -8,7 +8,8 @@ script may. A player who keeps one save sees nothing change.
 ## What the player sees
 
 - **Pause > System tab**: beside the game's prompts, **X Save as New** (Space on the keyboard), shown whenever the tab
-  is open. X saves the game into a new slot through the game's own Save (its confirm, its picture).
+  is open and a slot is free. X saves the game into a new slot through the game's own Save (its confirm, its picture).
+  With all 50 slots of the quest held there is no prompt and X does nothing: Save, with its list, saves over one.
 - **Pause > Save** with none or one manual save is the game's own: the confirm, the one save overwritten. With two or
   more it opens the save list: the manual saves, newest first, the cursor on the newest. Its prompts are the System
   tab's, in its order: **A Select** on a save, **B Back**, **X Save as New** while a slot is free. A and X open the

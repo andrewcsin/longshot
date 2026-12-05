@@ -2,7 +2,6 @@
 #include <string.h>
 #include <emmintrin.h>
 
-
 /* Guest addresses live in a 39-bit window: [0, 2^39). */
 #define GUEST_LIM (1ULL << 39)
 
@@ -22,14 +21,14 @@ static int span_ok(uint64_t addr, uint64_t len)
     return 1;
 }
 
-static uint32_t fbits(float f)
+static inline __attribute__((always_inline)) uint32_t fbits(float f)
 {
     uint32_t u;
     memcpy(&u, &f, 4);
     return u;
 }
 
-static float ffrom(uint32_t u)
+static inline __attribute__((always_inline)) float ffrom(uint32_t u)
 {
     float f;
     memcpy(&f, &u, 4);
@@ -77,8 +76,23 @@ static void load3(const char *p, float *x, float *y, float *z,
     *z = ffrom(uz);
 }
 
+/* Rounded magnitude is the smallest normal. Host gradual rounding maps the
+ * required flush-to-zero interval onto these two bit patterns, and also the
+ * next half-ulp above, which is not a required answer. */
+static inline __attribute__((always_inline)) int min3(float px, float py, float pz)
+{
+    uint32_t ux, uy, uz;
+    __asm__("movd %3, %0\n\tmovd %4, %1\n\tmovd %5, %2"
+            : "=r"(ux), "=r"(uy), "=r"(uz)
+            : "x"(px), "x"(py), "x"(pz));
+    return ((ux & 0x7fffffffu) == 0x00800000u) |
+           ((uy & 0x7fffffffu) == 0x00800000u) |
+           ((uz & 0x7fffffffu) == 0x00800000u);
+}
+
 /* Direction is the first factor. Final add is horizontal + z. */
-static float proj_dh(float x, float y, float z, float dx, float dy, float dz)
+static inline __attribute__((always_inline)) float
+proj_dh(float x, float y, float z, float dx, float dy, float dz)
 {
     float px = dx * x;
     float py = dy * y;
@@ -88,13 +102,38 @@ static float proj_dh(float x, float y, float z, float dx, float dy, float dz)
 }
 
 /* Direction is the first factor. Final add is z + horizontal. */
-static float proj_dz(float x, float y, float z, float dx, float dy, float dz)
+static inline __attribute__((always_inline)) float
+proj_dz(float x, float y, float z, float dx, float dy, float dz)
 {
     float px = dx * x;
     float py = dy * y;
     float pz = dz * z;
     float h = px + py;
     return pz + h;
+}
+
+static inline __attribute__((always_inline)) float
+proj_dh_hit(float x, float y, float z, float dx, float dy, float dz, int *hit)
+{
+    float px = dx * x;
+    float py = dy * y;
+    float pz = dz * z;
+    float h = px + py;
+    float r = h + pz;
+    *hit |= min3(px, py, pz);
+    return r;
+}
+
+static inline __attribute__((always_inline)) float
+proj_dz_hit(float x, float y, float z, float dx, float dy, float dz, int *hit)
+{
+    float px = dx * x;
+    float py = dy * y;
+    float pz = dz * z;
+    float h = px + py;
+    float r = pz + h;
+    *hit |= min3(px, py, pz);
+    return r;
 }
 
 /* Vertex coordinate is the first factor. Final add is horizontal + z. */
@@ -188,15 +227,34 @@ static uint32_t tri_label(float p0, float p1, float p2, const int8_t *three_way,
     return (uint32_t)(int32_t)three_way[mask];
 }
 
-/* Zero, or a normal whose product with a subnormal cannot move a healthy score. */
-/* Infinity and NaN need the careful comparison. Subnormals are flushed
- * by the caller when flush-to-zero is set, and are exact in gradual mode. */
+/* Zero, or any value that is not an infinity or a NaN. */
 static int dir_fast(float d)
 {
     uint32_t a = fbits(d) & 0x7fffffffu;
     if (a == 0)
         return 1;
     return (a >> 23) != 255u;
+}
+
+/*
+ * Exact |a*b| in [2^-126 - 2^-150, 2^-126).
+ * Both factors are normals and the biased exponents sum to 127.
+ * The 24-bit significands A, B then satisfy 2^47 - 2^23 <= A*B < 2^47.
+ */
+static inline __attribute__((always_inline)) int class_product(uint32_t a, uint32_t b)
+{
+    uint32_t ea = (a >> 23) & 0xffu;
+    uint32_t eb = (b >> 23) & 0xffu;
+    uint32_t ma, mb;
+    uint64_t p;
+    if (ea + eb != 127u)
+        return 0;
+    if (ea - 1u >= 126u || eb - 1u >= 126u)
+        return 0;
+    ma = (a & 0x7fffffu) | 0x800000u;
+    mb = (b & 0x7fffffu) | 0x800000u;
+    p = (uint64_t)ma * (uint64_t)mb;
+    return p >= ((1ULL << 47) - (1ULL << 23)) && p < (1ULL << 47);
 }
 
 typedef float __attribute__((__may_alias__)) afloat;
@@ -206,7 +264,8 @@ typedef float __attribute__((__may_alias__)) afloat;
  * Lanes are positions 0, 1, 2, 3. */
 static inline __attribute__((always_inline)) __m128 dots4(__m128 dx4, __m128 dy4,
                                                          __m128 dz4,
-                                                         const char *p, int *nan)
+                                                         const char *p, int *nan,
+                                                         int *cls)
 {
     const afloat *fp = (const afloat *)p;
     __m128 a = _mm_loadu_ps(fp);
@@ -220,8 +279,16 @@ static inline __attribute__((always_inline)) __m128 dots4(__m128 dx4, __m128 dy4
     __m128 px = _mm_mul_ps(x, dx4);
     __m128 py = _mm_mul_ps(y, dy4);
     __m128 pz = _mm_mul_ps(z, dz4);
-    __m128 h = _mm_add_ps(px, py);
-    __m128 ns = _mm_add_ps(h, pz);
+    {
+        __m128i keep = _mm_set1_epi32(0x7fffffff);
+        __m128i tinyv = _mm_set1_epi32(0x00800000);
+        __m128i bit = _mm_cmpeq_epi32(_mm_and_si128(_mm_castps_si128(px), keep), tinyv);
+        bit = _mm_or_si128(bit, _mm_cmpeq_epi32(_mm_and_si128(_mm_castps_si128(py), keep), tinyv));
+        bit = _mm_or_si128(bit, _mm_cmpeq_epi32(_mm_and_si128(_mm_castps_si128(pz), keep), tinyv));
+        *cls |= _mm_movemask_epi8(bit);
+    }
+    __m128 s = _mm_add_ps(px, py);
+    __m128 ns = _mm_add_ps(s, pz);
     *nan = _mm_movemask_ps(_mm_cmpunord_ps(ns, ns));
     return ns;
 }
@@ -236,55 +303,79 @@ static int tiny_score(float s)
     return (a >> 23) < 64u;
 }
 
-/* Fast path. *redo selects the careful routine. */
+/* Infinity or NaN in the direction: groups are not scored here. */
+static int __attribute__((noinline)) scalar_class(const char *verts, int nvert,
+                                                 float dx, float dy, float dz)
+{
+    int i;
+    for (i = 0; i < nvert; i++) {
+        float x, y, z, px, py, pz;
+        load3(verts + (size_t)i * 12u, &x, &y, &z, 0, 0);
+        px = dx * x;
+        py = dy * y;
+        pz = dz * z;
+        if (min3(px, py, pz))
+            return 1;
+    }
+    return 0;
+}
+
+/* Fast path. *redo selects the careful routine. *cls is the flush-to-zero class. */
 static uint32_t select_fast(const char *verts, uint32_t n, float dx, float dy,
                             float dz, int mode, uint32_t start,
                             const uint32_t *lab, const uint32_t *off,
                             const uint32_t *inc, const int8_t *three_way,
-                            float pad, int ftz, int *redo)
+                            float pad, int ftz, int *redo, int *cls)
 {
     uint32_t bad = 0;
     float s0, s1, s2, s3;
     uint32_t l0, l1, l2, l3;
     uint32_t win;
-
     __m128 dx4, dy4, dz4;
+    int hit = 0;
+
+    *cls = 0;
     if (!(dir_fast(dx) && dir_fast(dy) && dir_fast(dz))) {
         *redo = 1;
+        if (ftz && n > 1)
+            *cls = scalar_class(verts, (int)n, dx, dy, dz);
         return 0;
     }
 
     if (mode == MODE_TRI) {
         float x, y, z, p0, p1, p2;
         load3(verts, &x, &y, &z, 0, 0);
-        p0 = proj_dz(x, y, z, dx, dy, dz);
+        p0 = proj_dz_hit(x, y, z, dx, dy, dz, &hit);
         load3(verts + 12, &x, &y, &z, 0, 0);
-        p1 = proj_dz(x, y, z, dx, dy, dz);
+        p1 = proj_dz_hit(x, y, z, dx, dy, dz, &hit);
         load3(verts + 24, &x, &y, &z, 0, 0);
-        p2 = proj_dz(x, y, z, dx, dy, dz);
+        p2 = proj_dz_hit(x, y, z, dx, dy, dz, &hit);
         bad = (uint32_t)((p0 != p0) | (p1 != p1) | (p2 != p2));
         win = tri_label(p0, p1, p2, three_way, 0);
         *redo = bad || (ftz && (tiny_score(p0) || tiny_score(p1) || tiny_score(p2)));
+        *cls = hit;
         return win;
     }
 
-    dx4 = _mm_set1_ps(dx);
-    dy4 = _mm_set1_ps(dy);
-    dz4 = _mm_set1_ps(dz);
-
     if (mode == MODE_REM1) {
         float x, y, z, p;
+        dx4 = _mm_set1_ps(dx);
+        dy4 = _mm_set1_ps(dy);
+        dz4 = _mm_set1_ps(dz);
         load3(verts, &x, &y, &z, 0, 0);
-        p = proj_dh(x, y, z, dx, dy, dz);
+        p = proj_dh_hit(x, y, z, dx, dy, dz, &hit);
         bad = (uint32_t)(p != p);
         s0 = s1 = s2 = s3 = p;
         l0 = l1 = l2 = l3 = 0;
     } else if (mode == MODE_REM2) {
         float x, y, z;
+        dx4 = _mm_set1_ps(dx);
+        dy4 = _mm_set1_ps(dy);
+        dz4 = _mm_set1_ps(dz);
         load3(verts, &x, &y, &z, 0, 0);
-        s0 = proj_dz(x, y, z, dx, dy, dz);
+        s0 = proj_dz_hit(x, y, z, dx, dy, dz, &hit);
         load3(verts + 12, &x, &y, &z, 0, 0);
-        s1 = proj_dh(x, y, z, dx, dy, dz);
+        s1 = proj_dh_hit(x, y, z, dx, dy, dz, &hit);
         bad = (uint32_t)((s0 != s0) | (s1 != s1) | is_nan_u(fbits(pad)));
         s2 = s3 = pad;
         l0 = lab[0];
@@ -294,7 +385,10 @@ static uint32_t select_fast(const char *verts, uint32_t n, float dx, float dy,
     } else {
         int nan = 0;
         float o[4];
-        _mm_storeu_ps(o, dots4(dx4, dy4, dz4, verts, &nan));
+        dx4 = _mm_set1_ps(dx);
+        dy4 = _mm_set1_ps(dy);
+        dz4 = _mm_set1_ps(dz);
+        _mm_storeu_ps(o, dots4(dx4, dy4, dz4, verts, &nan, &hit));
         bad = (uint32_t)nan;
         s0 = o[0];
         s1 = o[1];
@@ -319,7 +413,7 @@ static uint32_t select_fast(const char *verts, uint32_t n, float dx, float dy,
         const char *vend = verts + (size_t)n * 12u;
         while (vp < vend) {
             int nan = 0;
-            __m128 ns = dots4(dx4, dy4, dz4, vp, &nan);
+            __m128 ns = dots4(dx4, dy4, dz4, vp, &nan, &hit);
             float n0 = _mm_cvtss_f32(ns);
             float n1 = _mm_cvtss_f32(_mm_shuffle_ps(ns, ns, 1));
             float n2 = _mm_cvtss_f32(_mm_shuffle_ps(ns, ns, 2));
@@ -352,6 +446,7 @@ static uint32_t select_fast(const char *verts, uint32_t n, float dx, float dy,
     win = reduce_simple(s0, s1, s2, s3, l0, l1, l2, l3);
     *redo = bad || (ftz && (tiny_score(s0) || tiny_score(s1) || tiny_score(s2) ||
                             tiny_score(s3)));
+    *cls = hit;
     return win;
 }
 
@@ -435,6 +530,132 @@ static uint32_t select_aware(const char *verts, uint32_t n, float dx, float dy,
     return reduce_aware(s0, s1, s2, s3, l0, l1, l2, l3);
 }
 
+/* Arm flush-to-zero product: the class interval becomes a signed zero. */
+static float __attribute__((noinline)) arm_mul(float first, float second)
+{
+    uint32_t u0 = fbits(first);
+    uint32_t u1 = fbits(second);
+    if (is_sub_u(u0)) {
+        u0 &= 0x80000000u;
+        first = ffrom(u0);
+    }
+    if (is_sub_u(u1)) {
+        u1 &= 0x80000000u;
+        second = ffrom(u1);
+    }
+    if (class_product(u0, u1))
+        return ffrom((u0 ^ u1) & 0x80000000u);
+    return first * second;
+}
+
+static float proj_dh_arm(float x, float y, float z, float dx, float dy, float dz)
+{
+    float px = arm_mul(dx, x);
+    float py = arm_mul(dy, y);
+    float pz = arm_mul(dz, z);
+    float h = px + py;
+    return h + pz;
+}
+
+static float proj_dz_arm(float x, float y, float z, float dx, float dy, float dz)
+{
+    float px = arm_mul(dx, x);
+    float py = arm_mul(dy, y);
+    float pz = arm_mul(dz, z);
+    float h = px + py;
+    return pz + h;
+}
+
+static float proj_vh_arm(float x, float y, float z, float dx, float dy, float dz)
+{
+    float px = arm_mul(x, dx);
+    float py = arm_mul(y, dy);
+    float pz = arm_mul(z, dz);
+    float h = px + py;
+    return h + pz;
+}
+
+/* Label the guest would pick, with class products flushed to zero. */
+static uint32_t select_arm(const char *verts, uint32_t n, float dx, float dy,
+                           float dz, int mode, uint32_t start,
+                           const uint32_t *lab, const uint32_t *off,
+                           const uint32_t *inc, const int8_t *three_way,
+                           float pad)
+{
+    float s0, s1, s2, s3;
+    uint32_t l0, l1, l2, l3;
+
+    if (mode == MODE_TRI) {
+        float x, y, z, p0, p1, p2;
+        load3(verts, &x, &y, &z, 0, 0);
+        p0 = proj_dz_arm(x, y, z, dx, dy, dz);
+        load3(verts + 12, &x, &y, &z, 0, 0);
+        p1 = proj_dz_arm(x, y, z, dx, dy, dz);
+        load3(verts + 24, &x, &y, &z, 0, 0);
+        p2 = proj_dz_arm(x, y, z, dx, dy, dz);
+        return tri_label(p0, p1, p2, three_way, 1);
+    }
+
+    if (mode == MODE_REM1) {
+        float x, y, z, p;
+        load3(verts, &x, &y, &z, 0, 0);
+        p = proj_dh_arm(x, y, z, dx, dy, dz);
+        s0 = s1 = s2 = s3 = p;
+        l0 = l1 = l2 = l3 = 0;
+    } else if (mode == MODE_REM2) {
+        float x, y, z;
+        load3(verts, &x, &y, &z, 0, 0);
+        s0 = proj_dz_arm(x, y, z, dx, dy, dz);
+        load3(verts + 12, &x, &y, &z, 0, 0);
+        s1 = proj_dh_arm(x, y, z, dx, dy, dz);
+        s2 = s3 = pad;
+        l0 = lab[0];
+        l1 = lab[1];
+        l2 = lab[2];
+        l3 = lab[3];
+    } else {
+        float x, y, z;
+        const char *p = verts;
+        load3(p, &x, &y, &z, 0, 0);
+        s0 = proj_vh_arm(x, y, z, dx, dy, dz);
+        load3(p + 12, &x, &y, &z, 0, 0);
+        s1 = proj_vh_arm(x, y, z, dx, dy, dz);
+        load3(p + 24, &x, &y, &z, 0, 0);
+        s2 = proj_vh_arm(x, y, z, dx, dy, dz);
+        load3(p + 36, &x, &y, &z, 0, 0);
+        s3 = proj_vh_arm(x, y, z, dx, dy, dz);
+        l0 = lab[0];
+        l1 = lab[1];
+        l2 = lab[2];
+        l3 = lab[3];
+    }
+
+    if (start < n) {
+        uint32_t g = 0;
+        uint32_t first = start;
+        const char *vp = verts + (size_t)start * 12u;
+        while (first < n) {
+            float x, y, z, ns;
+            load3(vp, &x, &y, &z, 0, 0);
+            ns = proj_vh_arm(x, y, z, dx, dy, dz);
+            consider(ns, start + off[0] + g * inc[0], &s0, &l0);
+            load3(vp + 12, &x, &y, &z, 0, 0);
+            ns = proj_vh_arm(x, y, z, dx, dy, dz);
+            consider(ns, start + off[1] + g * inc[1], &s1, &l1);
+            load3(vp + 24, &x, &y, &z, 0, 0);
+            ns = proj_vh_arm(x, y, z, dx, dy, dz);
+            consider(ns, start + off[2] + g * inc[2], &s2, &l2);
+            load3(vp + 36, &x, &y, &z, 0, 0);
+            ns = proj_vh_arm(x, y, z, dx, dy, dz);
+            consider(ns, start + off[3] + g * inc[3], &s3, &l3);
+            g++;
+            first = start + (g << 2);
+            vp += 48;
+        }
+    }
+    return reduce_aware(s0, s1, s2, s3, l0, l1, l2, l3);
+}
+
 int physics_support(const PhysicsSupportCall *call, uint32_t *raised)
 {
     int32_t disp, count;
@@ -444,7 +665,7 @@ int physics_support(const PhysicsSupportCall *call, uint32_t *raised)
     const char *dirmem;
     char *rmem;
     void *raw;
-    int ftz, mode, need_pad, redo;
+    int ftz, mode, need_pad, redo, danger;
     uint32_t n, start, win;
     uint32_t off[4], inc[4];
     float dx, dy, dz, pad;
@@ -562,17 +783,25 @@ int physics_support(const PhysicsSupportCall *call, uint32_t *raised)
     }
 
     redo = 0;
+    danger = 0;
     win = select_fast(vmem, n, dx, dy, dz, mode, start, call->tables.first_label,
-                      off, inc, call->tables.three_way, pad, ftz, &redo);
-    if (redo) {
+                      off, inc, call->tables.three_way, pad, ftz, &redo, &danger);
+    if (!(ftz && n > 1))
+        danger = 0;
+    if (danger || redo) {
         if (ftz) {
             mxcsr = _mm_getcsr();
             _mm_setcsr(mxcsr | 0x8040u);
             mx_set = 1;
         }
-        win = select_aware(vmem, n, dx, dy, dz, mode, start,
-                           call->tables.first_label, off, inc,
-                           call->tables.three_way, pad);
+        if (danger)
+            win = select_arm(vmem, n, dx, dy, dz, mode, start,
+                             call->tables.first_label, off, inc,
+                             call->tables.three_way, pad);
+        else
+            win = select_aware(vmem, n, dx, dy, dz, mode, start,
+                               call->tables.first_label, off, inc,
+                               call->tables.three_way, pad);
         if (mx_set)
             _mm_setcsr(mxcsr);
     }
@@ -594,6 +823,8 @@ int physics_support(const PhysicsSupportCall *call, uint32_t *raised)
                 return PHYSICS_SUPPORT_RANGE;
             memcpy(coords, raw, 12);
         }
+        if (danger)
+            return PHYSICS_SUPPORT_FLOAT;
         word = win | 0x3f000000u;
         memcpy(out, coords, 12);
         memcpy(out + 12, &word, 4);

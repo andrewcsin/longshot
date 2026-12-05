@@ -128,7 +128,7 @@ the amendment; it saw no other kernel. `BRIEF.md` in each folder holds the promp
 | `physics_bodybox.c` | Codex gpt-6.2-sol: `bodybox-sol-8e4c07c8`; Grok grok-4.7: `bodybox-amend-grok-99c0a0c5` (QC) | `01a24700-02ec-7373-a0a7-3e9e00acc723`, `01a24750-67d7-7493-8a14-d93502d92103` |
 | `physics_contact.c` | Codex gpt-6.2-astra: `contact-astra-b4e194c8` | `01a246f2-d6c3-70d2-abfa-d93db23e415c` |
 | `physics_epabox.c` | Codex gpt-6.2-sol: `epabox-sol-45dbf2ff` (a fresh run after the first, `epabox-sol-57804b68`, met an error in the kit, since fixed) | `01a24755-c0f5-7562-b26a-112fe034e681` |
-| `physics_support.c` | Grok grok-4.7: `support-grok-06a5f1a7` | `01a24712-ff40-7020-872a-f450a4e232a2` |
+| `physics_support.c` | Grok grok-4.7: `support-grok-06a5f1a7`, `support-amend-grok-a1d04731` | `01a24712-ff40-7020-872a-f450a4e232a2`, `01a247b7-696a-7641-90a2-33b283dc4ffb` |
 | `physics_relxf.c` | Grok grok-4.7: `relxf-grok-ba57f375`, `relxf-amend-grok-7d2de32b` | `01a24718-3f4a-7a41-a868-5e90087d335a`, `01a247b7-6dcc-7ef1-953c-f08d9f8ae3f4` |
 | `physics_triangle.c` | Codex gpt-6.2-sol: `triangle-sol-3f7c1e96`, `triangle-amend-sol-69589c0f` | `01a24758-6a0c-7681-89a6-382847aac903`, `01a247b9-1b57-7de3-a926-783b62437b48` |
 
@@ -136,8 +136,8 @@ Kit writer and kernel writer were never the same session. The kernels went into 
 headers are the kits' current ones, whose comments name each decline's class; line ends made LF).
 
 Each folder holds the kit as it stands (`SPEC.md`, `INTERFACE.md`) and, where it differs, the wording the kernel's
-last writer was given (`SPEC-as-given.md`, `INTERFACE-as-given.md`): for the world box and the support point, the
-wording before the flush-to-zero amendment; for the body box and the contact set-up, wording edits after spec reviews
+last writer was given (`SPEC-as-given.md`, `INTERFACE-as-given.md`): for the world box, the wording before the
+flush-to-zero amendment (its kernel already declined the class: it passes the amended check); for the body box and the contact set-up, wording edits after spec reviews
 (text only: the kernels pass the same checks against the game's routines under either wording).
 
 ## What was proven

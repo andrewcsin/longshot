@@ -6755,7 +6755,7 @@ bool bind_descriptors(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program
 
 // (longshot) RX_VK_PUSH_WORDS_BULK (1, the default): a full push's words are sized once and filled (draw_key.h words_store_all),
 // where words_append grew them one push_back at a time (~19k a frame at Market center, each out of line). =0: words_append;
-// =check: both, compared (HOS_AB may flip between recordings)
+// =check: both, compared; the first 20 differences logged, and the counts every 100,000 checks (HOS_AB may flip between recordings)
 thread_local int push_words_bulk_mode = 1;
 thread_local uint64_t push_words_checks = 0, push_words_mismatches = 0;
 void push_words_bulk_begin_recording() {

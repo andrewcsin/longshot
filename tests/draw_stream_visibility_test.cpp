@@ -87,6 +87,7 @@ void cmd_fast_begin_recording() {}
 void desc_span_fast_begin_recording() {}
 void ubo_ssbo_fast_begin_recording() {}
 void draw_overhead_lean_begin_recording() {}
+void push_words_bulk_begin_recording() {}
 void mesh_conv_begin_recording() {}   // (vk_draw.cpp: no indirect mesh draws converted here)
 /* FLUSH */
 /* BEGIN */

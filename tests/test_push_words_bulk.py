@@ -1,15 +1,21 @@
 """RX_VK_PUSH_WORDS_BULK: a full descriptor push's remembered words, sized once and filled (gpu/vk/draw_key.h words_store_all)
 instead of grown one word at a time (words_append).
 
-Compiles draw_key.h as it is, with vk_draw.cpp's own Pushed, push_words_bulk_check and pushed_words_store cut out of the source
-(srccut), and runs them against the reference (words_append over each write, the code before the switch):
+Compiles draw_key.h as it is, with vk_draw.cpp's own Pushed, push_words_bulk_begin_recording, push_words_bulk_check and
+pushed_words_store cut out of the source (srccut), and runs them against the reference (words_append over each write, the
+code before the switch):
 - a fixed push whose words are written out by hand (as tests/test_push_state.py has them)
-- 20,000 randomized pushes (buffers, images, texel views, writes with no descriptors, writes with two info pointers, counts
-  0-40, up to 80 writes), each over words left from a different push: the words and where each write begins, bit for bit
+- 20,000 randomized pushes (buffers, images, texel views, writes with no descriptors, every mix of the three info pointers,
+  counts 0-40 with a zero count's pointers set or not, up to 80 writes), each over words left from a different push: the
+  words and where each write begins, bit for bit
 - words_same_store over the bulk words: every write is kept (1), nothing touched
 - pushed_words_store at 0, 1 and =check, flipped between pushes on one Pushed (HOS_AB): the same words; =check counts every
   push, no difference, and counts a difference made on purpose
-- MUST_FAIL broken variants of words_store_all and of the cut functions, each of which must run and fail
+- push_words_bulk_begin_recording: no host, the environment's mode; a host, HOS_AB's value for the switch, clamped to 0-2
+- built again with words_store_all broken on purpose (each header word's low bit flipped): =0 and =check keep words_append's
+  words and =check counts each difference, while =1 shows the broken words (each mode takes the path it names)
+- MUST_FAIL broken variants of words_store_all and of the cut functions: each must run and fail on a check (a crash or a
+  build error does not count)
 - a timing loop over Market-center-like pushes (~8.8 writes): ns a push, reference and bulk (printed, not judged)
 and the wiring: the switch's row, test_hos_ab.py, draw_begin_recording, bind_descriptors_lean's full push.
 
@@ -29,6 +35,10 @@ from srccut import block  # noqa: E402
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# (words_store_all broken on purpose for the second build: each write's header word with its low bit flipped)
+BROKEN_BULK = ("*o++ = (uint64_t)x.descriptorType << 32 | x.dstBinding;",
+               "*o++ = ((uint64_t)x.descriptorType << 32 | x.dstBinding) ^ 1;")
 
 # (label, where: "h" draw_key.h or "cpp" the functions cut from vk_draw.cpp, anchor, replacement)
 MUST_FAIL = [
@@ -52,6 +62,11 @@ MUST_FAIL = [
      "        if (x.pImageInfo && !x.pBufferInfo) {\n"
      "            for (uint32_t k = 0; k < c; k++) *o++ = (uint64_t)x.pImageInfo[k].sampler, *o++ = (uint64_t)x.pImageInfo[k].imageView;\n"
      "        } else if (x.pBufferInfo && !x.pImageInfo) {\n            std::memcpy(o, x.pBufferInfo,"),
+    ("texel_before_image", "h",
+     "        } else if (x.pImageInfo) {\n",
+     "        } else if (x.pTexelBufferView && x.pImageInfo) {\n"
+     "            std::memcpy(o, x.pTexelBufferView, (size_t)c * sizeof *x.pTexelBufferView), o += c;\n"
+     "        } else if (x.pImageInfo) {\n"),
     ("check_mode_not_checked", "cpp",
      "if (push_words_bulk_mode == 2) push_words_bulk_check(ps, ws);",
      "(void)0;"),
@@ -61,6 +76,21 @@ MUST_FAIL = [
     ("bulk_mode_stores_nothing", "cpp",
      "if (push_words_bulk_mode == 1) return words_store_all(ws.data(), ws.size(), ps.words, ps.at);",
      "if (push_words_bulk_mode == 1) return;"),
+    # (=0 takes the bulk path too: only the build with a broken words_store_all tells)
+    ("off_mode_takes_bulk", "cpp",
+     "if (push_words_bulk_mode == 1) return words_store_all(ws.data(), ws.size(), ps.words, ps.at);",
+     "if (push_words_bulk_mode != 2) return words_store_all(ws.data(), ws.size(), ps.words, ps.at);"),
+    # (=check keeps the bulk words and compares them with themselves)
+    ("check_compares_bulk_with_itself", "cpp",
+     "if (push_words_bulk_mode == 1) return words_store_all(ws.data(), ws.size(), ps.words, ps.at);",
+     "if (push_words_bulk_mode >= 1) {\n"
+     "        words_store_all(ws.data(), ws.size(), ps.words, ps.at);\n"
+     "        if (push_words_bulk_mode == 2) push_words_bulk_check(ps, ws);\n"
+     "        return;\n"
+     "    }"),
+    ("begin_recording_ignores_hos_ab", "cpp",
+     "push_words_bulk_mode = std::clamp(v, 0, 2);",
+     "push_words_bulk_mode = std::clamp(env, 0, 2), (void)v;"),
 ]
 
 
@@ -71,19 +101,21 @@ def fail(what):
 HARNESS = r"""
 #include <algorithm>
 #include <chrono>
-#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <random>
 #include <vector>
 
 #include "draw_key.h"
+#include "draw_overhead_lean.h"   // (parse_mode, which the switch's reading shares)
 
 namespace {
 int g_fail = 0;
 #define CHECK(cond) do { if (!(cond)) { std::printf("FAIL(%d): %s\n", __LINE__, #cond); ++g_fail; } } while (0)
-template <typename T> T handle(uint64_t v) { return reinterpret_cast<T>(static_cast<uintptr_t>(v)); }
+// (a made-up handle: a pointer on 64-bit, uint64_t on 32-bit, never handed to a driver)
+template <typename T> T handle(uint64_t v) { return (T)(uintptr_t)v; }
 } // namespace
 
 namespace mkwvk {
@@ -91,9 +123,17 @@ int g_logged_mismatch = 0;
 void logf(const char* f, ...) {
     if (std::strstr(f, "mismatch:")) ++g_logged_mismatch;
 }
+// (HOS_AB's reader, faked: what push_words_bulk_begin_recording asks it)
+int g_ab = 1, g_ab_env = -1;
+const char* g_ab_name = nullptr;
+struct Host {
+    int (*ab_value)(const char* name, int env);
+};
+Host* host = nullptr;
 int push_words_bulk_mode = 1;
 uint64_t push_words_checks = 0, push_words_mismatches = 0;
 @PUSHED@;
+@BEGIN@
 @CHECK@
 @STORE@
 } // namespace mkwvk
@@ -128,20 +168,19 @@ Push random_push(std::mt19937_64& rng) {
         w.descriptorType = (VkDescriptorType)(rng() % 11);
         const uint32_t c = rng() % 10 == 0 ? (uint32_t)(rng() % 41) : (uint32_t)(rng() % 4);
         w.descriptorCount = c;
-        const int kind = (int)(rng() % 6);   // 0-1 buffers, 2 images, 3 texel views, 4 none, 5 buffers and images both
-        if (kind <= 1 || kind == 5) {
-            for (uint32_t k = 0; k < c; k++) p.bufs[(size_t)i].push_back({handle<VkBuffer>(rng() | 1), rng(), rng()});
-            w.pBufferInfo = p.bufs[(size_t)i].data();
+        // (which info pointers are set: 1 buffers, 2 images, 4 texel views; mostly one, sometimes none or any mix)
+        const int r = (int)(rng() % 10);
+        const int mask = r < 6 ? 1 << (r % 3) : r == 6 ? 0 : (int)(rng() % 8);
+        // (each array has room for one at least, so a zero count's pointer is set too)
+        const size_t room = std::max<size_t>(c, 1);
+        for (size_t k = 0; k < room; k++) {
+            p.bufs[(size_t)i].push_back({handle<VkBuffer>(rng() | 1), rng(), rng()});
+            p.imgs[(size_t)i].push_back({handle<VkSampler>(rng()), handle<VkImageView>(rng()), (VkImageLayout)(rng() % 8)});
+            p.views[(size_t)i].push_back(handle<VkBufferView>(rng()));
         }
-        if (kind == 2 || kind == 5) {
-            for (uint32_t k = 0; k < c; k++)
-                p.imgs[(size_t)i].push_back({handle<VkSampler>(rng()), handle<VkImageView>(rng()), (VkImageLayout)(rng() % 8)});
-            w.pImageInfo = p.imgs[(size_t)i].data();
-        }
-        if (kind == 3) {
-            for (uint32_t k = 0; k < c; k++) p.views[(size_t)i].push_back(handle<VkBufferView>(rng()));
-            w.pTexelBufferView = p.views[(size_t)i].data();
-        }
+        if (mask & 1) w.pBufferInfo = p.bufs[(size_t)i].data();
+        if (mask & 2) w.pImageInfo = p.imgs[(size_t)i].data();
+        if (mask & 4) w.pTexelBufferView = p.views[(size_t)i].data();
         if (c == 0 && rng() % 2) w.pBufferInfo = nullptr, w.pImageInfo = nullptr, w.pTexelBufferView = nullptr;
     }
     return p;
@@ -211,8 +250,7 @@ void test_modes() {
     CHECK(push_words_checks - checks0 == (uint64_t)checked);
     CHECK(push_words_mismatches == 0 && g_logged_mismatch == 0);
     // (=check sees a difference: the remembered words or where a write begins, not what the writes give)
-    const Push p = random_push(rng);
-    Push q = p;
+    Push q = random_push(rng);
     while (q.ws.size() < 2) q = random_push(rng);
     push_words_bulk_mode = 0;
     pushed_words_store(ps, q.ws);
@@ -223,6 +261,50 @@ void test_modes() {
     ps.at[1]++;
     push_words_bulk_check(ps, q.ws);
     CHECK(push_words_mismatches == 2 && g_logged_mismatch == 2);
+    push_words_bulk_mode = 1;
+}
+
+void test_begin_recording() {
+    const int env = draw_overhead_lean::parse_mode(std::getenv("RX_VK_PUSH_WORDS_BULK"));
+    host = nullptr, push_words_bulk_mode = -1;
+    push_words_bulk_begin_recording();
+    CHECK(push_words_bulk_mode == env);
+    Host h{[](const char* name, int e) { return g_ab_name = name, g_ab_env = e, g_ab; }};
+    host = &h;
+    for (int v : {0, 1, 2, 0, 7, -3}) {
+        g_ab = v;
+        push_words_bulk_begin_recording();
+        CHECK(push_words_bulk_mode == std::clamp(v, 0, 2));
+    }
+    CHECK(g_ab_name && std::strcmp(g_ab_name, "RX_VK_PUSH_WORDS_BULK") == 0 && g_ab_env == env);
+    host = nullptr, push_words_bulk_mode = 1;
+}
+
+// (built with BROKEN_BULK: words_store_all's header words wrong on purpose)
+void test_modes_with_broken_bulk() {
+    std::mt19937_64 rng(99);
+    Pushed ps;
+    std::vector<uint64_t> ref_words;
+    std::vector<uint32_t> ref_at;
+    int pushes = 0;
+    for (int it = 0; it < 500; it++) {
+        const Push p = random_push(rng);
+        if (p.ws.empty()) continue;
+        pushes++;
+        reference(p.ws, ref_words, ref_at);
+        push_words_bulk_mode = 0;   // (words_append's words)
+        pushed_words_store(ps, p.ws);
+        CHECK(ps.words == ref_words && ps.at == ref_at);
+        const uint64_t before = push_words_mismatches;
+        push_words_bulk_mode = 2;   // (words_append's words kept, and the broken bulk's seen to differ)
+        pushed_words_store(ps, p.ws);
+        CHECK(ps.words == ref_words && ps.at == ref_at);
+        CHECK(push_words_mismatches == before + 1);
+        push_words_bulk_mode = 1;   // (the bulk words: here the broken ones)
+        pushed_words_store(ps, p.ws);
+        CHECK(ps.words != ref_words);
+    }
+    CHECK(pushes > 400);
     push_words_bulk_mode = 1;
 }
 
@@ -274,15 +356,19 @@ void timing() {
 } // namespace
 
 int main() {
+#ifdef BROKEN_BULK
+    test_modes_with_broken_bulk();
+    if (g_fail) return std::printf("%d failure(s)\n", g_fail), 1;
+    std::printf("PASS: with words_store_all broken, =0 and =check keep words_append's words and =check sees each difference\n");
+#else
     test_fixed();
     test_random();
     test_modes();
-    if (g_fail) {
-        std::printf("%d failure(s)\n", g_fail);
-        return 1;
-    }
+    test_begin_recording();
+    if (g_fail) return std::printf("%d failure(s)\n", g_fail), 1;
     timing();
     std::printf("PASS: words_store_all and pushed_words_store keep words_append's words\n");
+#endif
     return 0;
 }
 """
@@ -303,8 +389,6 @@ def check_source_wiring():
         fail("draw_key.h is not the one place that defines words_store_all")
     if "push_words_bulk_begin_recording();" not in block(vk_draw, "void draw_begin_recording("):
         fail("draw_begin_recording() does not call push_words_bulk_begin_recording()")
-    if 'host->ab_value("RX_VK_PUSH_WORDS_BULK", env)' not in block(vk_draw, "void push_words_bulk_begin_recording("):
-        fail("push_words_bulk_begin_recording() does not read RX_VK_PUSH_WORDS_BULK through host->ab_value")
     lean = block(vk_draw, "bool bind_descriptors_lean(")
     full = lean[: lean.index("static const bool ub_every")]
     if "pushed_words_store(ps, wr.writes);" not in full or "words_append(" in full:
@@ -318,12 +402,13 @@ def cut_pieces():
     vk_draw = (ROOT / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
     return {
         "@PUSHED@": block(vk_draw, "struct Pushed {"),
+        "@BEGIN@": block(vk_draw, "void push_words_bulk_begin_recording("),
         "@CHECK@": block(vk_draw, "void push_words_bulk_check("),
         "@STORE@": block(vk_draw, "inline void pushed_words_store("),
     }
 
 
-def compile_and_run(cxx, headers, hdr_dir, tmp, name, pieces):
+def compile_and_run(cxx, headers, hdr_dir, tmp, name, pieces, broken=False):
     text = HARNESS
     for k, v in pieces.items():
         text = text.replace(k, v)
@@ -331,15 +416,36 @@ def compile_and_run(cxx, headers, hdr_dir, tmp, name, pieces):
     exe = Path(tmp) / (f"{name}.exe" if os.name == "nt" else name)
     cpp.write_text(text, encoding="utf-8")
     # (hdr_dir first: the draw_key.h under test; gpu/vk then holds what it includes, ../render/nvn_api.h)
-    cmd = [cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
+    cmd = [cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers", "-Wno-unused-function",
+           *(["-DBROKEN_BULK"] if broken else []),
            "-I", str(hdr_dir), "-I", str(ROOT / "gpu" / "vk"), "-I", str(headers), str(cpp), "-o", str(exe)]
     c = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
     if c.returncode != 0:
         return "compile", f"compile failed ({cxx}):\n{c.stdout}\n{c.stderr}"
     r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
     if r.returncode != 0:
-        return "run", f"run failed:\n{r.stdout}\n{r.stderr}"
+        return "run", f"run failed (status {r.returncode}):\n{r.stdout}\n{r.stderr}"
     return "pass", r.stdout.strip()
+
+
+def write_header(d, text):
+    d.mkdir()
+    (d / "draw_key.h").write_text(text, encoding="utf-8")
+    return d
+
+
+def both_builds(cxx, headers, tmp, name, key, pieces, broken_too):
+    """The plain build over key, then (broken_too) the one over key with words_store_all broken: the first that does not
+    pass, or the plain build's output"""
+    plain = compile_and_run(cxx, headers, write_header(Path(tmp) / name, key), tmp, name, pieces)
+    if plain[0] != "pass" or not broken_too:
+        return plain
+    if key.count(BROKEN_BULK[0]) != 1:
+        fail("BROKEN_BULK's anchor is not in gpu/vk/draw_key.h once")
+    broken = key.replace(*BROKEN_BULK)
+    res = compile_and_run(cxx, headers, write_header(Path(tmp) / (name + "_broken"), broken), tmp, name + "_broken", pieces,
+                          broken=True)
+    return res if res[0] != "pass" else plain
 
 
 def main():
@@ -352,16 +458,11 @@ def main():
     key = (ROOT / "gpu" / "vk" / "draw_key.h").read_text(encoding="utf-8")
     pieces = cut_pieces()
     with tempfile.TemporaryDirectory(prefix="push-words-bulk-") as tmp:
-        good = Path(tmp) / "good"
-        good.mkdir()
-        (good / "draw_key.h").write_text(key, encoding="utf-8")
-        status, msg = compile_and_run(cxx, a.headers, good, tmp, "good", pieces)
+        status, msg = both_builds(cxx, a.headers, tmp, "good", key, pieces, True)
         if status != "pass":
             fail(msg)
         print(msg)
         for i, (label, where, old, new) in enumerate(MUST_FAIL):
-            d = Path(tmp) / f"mut_{i}"
-            d.mkdir()
             hdr, mut = key, dict(pieces)
             if where == "h":
                 if key.count(old) != 1:
@@ -372,12 +473,14 @@ def main():
                 if len(holding) != 1:
                     fail(f"MUST_FAIL '{label}': anchor not found once in the functions cut from gpu/vk/vk_draw.cpp")
                 mut[holding[0]] = pieces[holding[0]].replace(old, new, 1)
-            (d / "draw_key.h").write_text(hdr, encoding="utf-8")
-            m_status, m_msg = compile_and_run(cxx, a.headers, d, tmp, f"mut_{i}", mut)
+            # (a broken header is run plainly; a broken function also over the broken bulk, where a mode's path shows)
+            m_status, m_msg = both_builds(cxx, a.headers, tmp, f"mut_{i}", hdr, mut, where == "cpp")
             if m_status == "pass":
                 fail(f"MUST_FAIL '{label}' passed: no check caught it")
             if m_status == "compile":   # (a variant that does not build proves nothing about the checks)
                 fail(f"MUST_FAIL '{label}' does not compile:\n{m_msg}")
+            if "FAIL(" not in m_msg:   # (a crash is not a check catching it)
+                fail(f"MUST_FAIL '{label}' stopped without a failed check:\n{m_msg}")
         print(f"all {len(MUST_FAIL)} MUST_FAIL variants caught")
     print("PASS: RX_VK_PUSH_WORDS_BULK verified")
 

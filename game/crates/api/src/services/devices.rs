@@ -160,7 +160,8 @@ impl Devices {
             self.refresh_outputs();
         }
         let mic = mic_key(&c_text(&s.microphone_id));
-        if start || mic != self.mic_want || (mic.is_empty() && self.mic_setting != s.microphone) {
+        // (the row moved with the name kept: another microphone of the same name, told apart by its place alone)
+        if start || mic != self.mic_want || self.mic_setting != s.microphone {
             self.mic_want = mic;
             self.mic = s.microphone;
             self.mic_setting = s.microphone;

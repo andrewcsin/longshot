@@ -235,6 +235,29 @@ fn a_microphone_setting_without_a_name_is_told_once() {
 }
 
 #[test]
+fn another_microphone_of_the_same_name_is_chosen_by_its_place() {
+    fake::with(|f| f.mics = vec!["A".into(), "B".into(), "B".into()]);
+    let mut s = LsSettings::new(0);
+    field(&mut s.microphone_id, "B");
+    s.microphone = MIC_LISTED + 1;
+    let mut d = Devices::default();
+    d.frame(&s, false, true);
+    asked();
+    s.microphone = MIC_LISTED + 2;
+    d.frame(&s, false, true);
+    assert_eq!((d.mic, asked()), (MIC_LISTED + 2, vec!["mic 2 B 2".to_owned()]));
+    // (unchanged settings select nothing again)
+    d.frame(&s, false, true);
+    d.frame(&s, false, true);
+    assert_eq!(asked(), Vec::<String>::new());
+    s.microphone = MIC_LISTED + 1;
+    d.frame(&s, false, true);
+    assert_eq!((d.mic, asked()), (MIC_LISTED + 1, vec!["mic 2 B 1".to_owned()]));
+    d.frame(&s, false, true);
+    assert_eq!(asked(), Vec::<String>::new());
+}
+
+#[test]
 fn the_saved_microphone_is_told_before_any_is_listed() {
     let mut s = LsSettings::new(0);
     field(&mut s.microphone_id, "Webcam");

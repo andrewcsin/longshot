@@ -403,6 +403,7 @@ static uint64_t g_reg_gen = 1, g_dgen = 1, g_sgen = 1;
 static uint32_t g_tex_epoch = 1;
 static int tex_desc_memo_mode = 0;
 static int ubo_ssbo_fast_mode = 1;
+static thread_local int draw_overhead_lean_mode = 1;
 [[maybe_unused]] static uint64_t ubo_ssbo_fast_checks = 0, ubo_ssbo_fast_mismatches = 0;
 static void ubo_ssbo_fast_log_summary_if_due() {}
 static bool tex_desc_exact_stale = true;
@@ -456,6 +457,7 @@ static void slow_descriptor(std::chrono::steady_clock::time_point, const char*, 
 static uint64_t storage_binding_align() { return 16; }
 static uint64_t ub_generation() { return g_ub_gen; }
 static uint64_t gpu_bind_stamp() { return g_bind_stamp; }
+static uint64_t lean_bind_stamp() { return gpu_bind_stamp(); }
 static uint64_t memory_capture_view() { return g_cap_view; }
 static bool desc_span_fast_on() { return true; }
 static VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_t index) {
@@ -494,6 +496,12 @@ static bool log_img_wanted(uint64_t) { return false; }
 static bool dump_sampled_wanted(uint64_t) { return false; }
 static std::vector<Texture*> g_dump_sampled;
 static std::vector<Texture*>& dump_sampled() { return g_dump_sampled; }
+
+namespace draw_overhead_lean {   // (gpu/vk/draw_overhead_lean.h's, over this file's Vk stubs)
+static inline bool image_unbindable(const VkDescriptorImageInfo& img, bool null_descriptor) {
+    return !img.sampler || (!null_descriptor && !img.imageView);
+}
+} // namespace draw_overhead_lean
 
 namespace tex_desc_memo {
 struct Entry {};
@@ -674,7 +682,10 @@ static void check_parity(const NvnState& s, Program& p) {
     const VkDescriptorBufferInfo* leg_bufs_base = g_dw.bufs.data();
     const VkDescriptorImageInfo* leg_imgs_base = g_dw.imgs.data();
     const VkBufferView* leg_views_base = g_dw.views.data();
-    DescWriter leg = g_dw;
+    // (made as the renderer's own writer is, its reserved capacity and all, then assigned: a copy-constructed empty vector
+    // has no storage, so a count-0 write's pointer into it would rebase to null where g_dw's points into reserved storage)
+    DescWriter leg;
+    leg = g_dw;
     for (auto& w : leg.writes) {
         if (w.pBufferInfo) w.pBufferInfo = leg.bufs.data() + (w.pBufferInfo - leg_bufs_base);
         if (w.pImageInfo) w.pImageInfo = leg.imgs.data() + (w.pImageInfo - leg_imgs_base);

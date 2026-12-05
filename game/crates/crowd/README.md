@@ -8,7 +8,8 @@ declines. What each piece is, how its kernel was written and what was proven:
 
 ## Main parts
 
-- `kernels/`: the kernels, C written from the spec (`crowd_kernels.c`, its interface `crowd_kernels.h`). `build.rs`
+- `kernels/`: the kernels, C written from the spec (`crowd_kernels.c`, its interface `crowd_kernels.h`: the calls'
+  arguments and results by meaning; `src/whole.rs` and `src/choose.rs` bind them to the routines' registers). `build.rs`
   compiles them with `cc` (gnu11, no contraction, no strict aliasing, at the game's x86-64 level) into this crate, so
   they reach the game inside `liblongshot_rs.a`; `kernels/layout.c` measures the interface for `src/ffi.rs`'s test.
 - `src/lib.rs`: the switch, `HOS_AB`, and `callbacks()`, the engine callbacks `game_core::engine` installs at start
@@ -24,10 +25,9 @@ declines. What each piece is, how its kernel was written and what was proven:
 
 As the cloth's (`game/crates/cloth/src/lib.rs`, `gate_open` and `FPSR_IN`): the kernels run with flush to zero as the
 guest thread has it, behind the float-mode gate (FPCR at its default but FZ). The lift computes the game's floats with
-none of FPSR's cumulative flags raised (`builder/crates/sem/src/fp.rs`), so a kernel is taken to start with every one of
-them set already (`FPSR_IN`, IOC DZC OFC UFC IXC IDC) and nothing it reports goes into FPSR. Check mode compares FPSR
-against the lifted code's: both leave it as it was. (The kernels' present interface has no FPSR input; every flag they
-report is among `FPSR_IN`, so none is new.)
+none of FPSR's cumulative flags raised (`builder/crates/sem/src/fp.rs`), so a kernel is told every one of them is set
+already (`FPSR_IN`, IOC DZC OFC UFC IXC IDC: the kernels' interface assumes it, and they report no status) and FPSR is
+left as it was. Check mode compares FPSR against the lifted code's: both leave it as it was.
 
 ## Code mods (ExeFS patches)
 

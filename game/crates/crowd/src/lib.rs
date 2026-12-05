@@ -11,8 +11,8 @@
 //! | choose | the loop of `f_820e3140` | the 128 candidates scored, the best score of each lane kept with its group's index | a jump at the loop's set-up to its way out ([`choose`]) |
 //!
 //! What a hook hands back: what is read after it, and nothing else. A whole function: the memory it writes and its
-//! return value (x0); its flags and the upper halves of v8 and v9 the neighbour routine clears are dead at its return
-//! (its one caller writes the flags before it reads them and reads no vector register of the routine's). The loop: the
+//! return value (x0); everything else it leaves (its scratch registers, the flags) is dead at its return (its one caller
+//! writes them before it reads them). The loop: the
 //! best scores (v21) and their indices (v28), the two registers the rest of `f_820e3140` reads (the loop writes no
 //! memory, and every other register it leaves is written again before it is read, or restored at the routine's
 //! return).
@@ -31,8 +31,8 @@
 //!
 //! The float status, as the cloth's ([`gate_open`], [`FPSR_IN`]): the kernels run with flush to zero as the guest thread
 //! has it (FPCR.FZ), behind the float-mode gate (FPCR at its default but FZ). The lift raises none of FPSR's cumulative
-//! flags, so a kernel is taken to start with every one of them set, and nothing it reports goes into FPSR; check mode
-//! compares FPSR against the lifted code's (both left as they were).
+//! flags, so a kernel is told every one of them is set already and reports none; FPSR is left as it was, and check mode
+//! compares it against the lifted code's (both left as they were).
 //!
 //! The log: a `crowd` line at most every 10 s while calls come, and at the close with a `crowd declines` line a piece
 //! ([`stats`]); in check mode the first mismatch's detail.
@@ -163,18 +163,30 @@ fn ab_off() -> bool {
 /// (IOC, DZC, OFC, UFC, IXC, IDC) is raised. A kernel is written for FPCR at its default but FZ (round to nearest, no
 /// DN, AHP, FZ16, trap enables or FEAT_AFP bits): that is the gate, whatever FPSR holds. The lifted code raises no
 /// cumulative flag, so the host raises none either: each kernel is taken to start with every one of them set already
-/// ([`FPSR_IN`], so it has none to add), and what it reports is not put into FPSR.
+/// ([`FPSR_IN`], so it has none to add: the kernels' interface has no status result), and FPSR is left as it was.
 pub(crate) fn gate_open(fpcr: u64) -> bool {
     fpcr & native_hook::regs::FPCR_NOT_PLAIN == 0
 }
 
-/// The float status a kernel is taken to start with: IOC, DZC, OFC, UFC, IXC, IDC. (The kernels' present interface has
-/// no input for it; every flag they report is among these, so none is new.)
+/// The float status a kernel is told is set already: IOC, DZC, OFC, UFC, IXC, IDC. (The kernels' interface says so
+/// itself: they report no status, and the guest's is left as it was.)
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const FPSR_IN: u32 = native_hook::regs::FPSR_FLAGS;
 
-/// The kernels' guest range resolver: the host pointer of `[a, a + n)` by the host's range check alone, or null.
+/// The kernels' resolver of the ranges a routine reads: the host pointer of `[a, a + n)` by the host's range check
+/// alone, or null.
 extern "C" fn range(a: u64, n: u64) -> *mut core::ffi::c_void {
     native_hook::mem::host(a, n).map_or(core::ptr::null_mut(), <*mut u8>::cast)
+}
+
+/// The kernels' resolver of the ranges a routine writes: as [`range`], and null when any byte lies in the game's main
+/// module (its code and read-only data, which the routine never writes). The same on the plain path and in check mode.
+extern "C" fn store(a: u64, n: u64) -> *mut core::ffi::c_void {
+    let image = host_sys::info::main_image();
+    if image.size != 0 && native_hook::mem::overlaps(a, n, image.base, image.size) {
+        return core::ptr::null_mut();
+    }
+    range(a, n)
 }
 
 /// The context of the running hook.
@@ -197,6 +209,7 @@ pub(crate) fn test_start(m: Mode) -> std::sync::MutexGuard<'static, ()> {
     stats::reset();
     choose::PENDING.set(None);
     whole::KERNELS.set(whole::Kernels::REAL);
+    choose::KERNEL.set(choose::real_kernel);
     g
 }
 

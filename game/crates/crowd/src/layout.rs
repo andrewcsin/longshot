@@ -21,12 +21,19 @@ pub(crate) const CONST_STEP_ROW: u64 = 0x83eb_0bb0;
 #[cfg(test)]
 pub(crate) const BUILD: &str = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
 
-// ---- what the hooks read of the two whole functions' arguments (SPEC.md sections 1 and 2) ----
+// ---- the two whole functions' arguments at their entry (kernels/crowd_kernels.h's calls; SPEC.md sections 1, 2) ----
 
-/// The argument register holding the cell with the score table's address (both routines).
+/// The capsule routine's: position, end 1, end 2, radius pair, push pair, candidate block, the score table's cell.
+pub(crate) const CAPSULE_X: [usize; 7] = [0, 1, 2, 3, 4, 5, 6];
+/// The neighbour routine's: the character, the neighbour, the plane's normal, the candidate block, the pair G, the push
+/// pair, the score table's cell, the penalty table's cell.
+pub(crate) const AGENT_X: [usize; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
+/// The argument register holding the score table's cell (both routines).
 pub(crate) const SCORES_CELL_X: usize = 6;
-/// The argument register holding the cell with the penalty table's address (the neighbour routine).
+/// The argument register holding the penalty table's cell (the neighbour routine).
 pub(crate) const PENALTIES_CELL_X: usize = 7;
+/// The stack pointer.
+pub(crate) const SP: usize = 31;
 /// The stack argument, the accumulator's address: the word at this offset from SP at entry.
 pub(crate) const ACC_STACK_ARG: u64 = 0;
 /// The score table's bytes (32 groups of four floats), and one group's.
@@ -37,12 +44,47 @@ pub(crate) const PENALTIES_BYTES: usize = 512;
 /// The accumulator's bytes (four floats).
 pub(crate) const ACC_BYTES: usize = 16;
 
-// ---- the choice loop's registers at its way out ----
+// ---- the choice loop of f_820e3140 at the end of its set-up (its inputs) and at its way out ----
 
-/// The best score of each lane (the kernel's BEST slot).
+/// The time-to-impact table, the penalty table.
+pub(crate) const TIMES_X: usize = 24;
+pub(crate) const PEN_X: usize = 25;
+/// The cell holding the thread's Havok monitor.
+pub(crate) const MONITOR_CELL_X: usize = 27;
+/// The routine's frame.
+pub(crate) const FRAME_X: usize = 29;
+/// The frame words below it: the candidates' byte block's address, the desired-u, desired-w and scale pairs.
+pub(crate) const FRAME_BYTES_BASE: u64 = 0xb0;
+pub(crate) const FRAME_DESIRE_U: u64 = 0x38;
+pub(crate) const FRAME_DESIRE_W: u64 = 0xb8;
+pub(crate) const FRAME_SCALE: u64 = 0x60;
+/// The vector registers holding the loop's rows.
+pub(crate) const THRESHOLD_V: usize = 4;
+pub(crate) const AXIS_U_V: usize = 5;
+pub(crate) const AXIS_W_V: usize = 6;
+pub(crate) const W_FAR_V: usize = 7;
+pub(crate) const INDEX_V: usize = 8;
+pub(crate) const CAND_W_V: usize = 10;
+pub(crate) const CAND_U_V: usize = 11;
+pub(crate) const REACH_V: usize = 16;
+pub(crate) const BIAS_V: usize = 17;
+pub(crate) const SHAPE_V: usize = 18;
+pub(crate) const K_W_V: usize = 19;
+pub(crate) const STEP_V: usize = 20;
+/// The best score of each lane (in and out).
 pub(crate) const BEST_V: usize = 21;
-/// The index word of each lane's best group (BEST_INDEX).
+pub(crate) const SIDE_U_V: usize = 22;
+pub(crate) const W_NEAR_V: usize = 23;
+pub(crate) const GAIN_V: usize = 24;
+pub(crate) const SIDE_W_V: usize = 25;
+pub(crate) const K_U_V: usize = 26;
+pub(crate) const LANE_MASK_V: usize = 27;
+/// The index word of each lane's best group (in and out).
 pub(crate) const BEST_INDEX_V: usize = 28;
-/// The integer registers the rest of the routine reads that the loop leaves as they were: x19 (the leaf's third
+pub(crate) const OFFSET_V: usize = 29;
+pub(crate) const INDEX_STEP_V: usize = 30;
+/// The zero the loop unpacks the candidate bytes with (the set-up clears it).
+pub(crate) const ZERO_V: usize = 31;
+/// The integer registers the rest of the routine reads that the loop leaves as they were: x19 (the next call's third
 /// argument), x29 (the frame), SP (the epilogue's).
-pub(crate) const LIVE_THROUGH_X: [usize; 3] = [19, 29, 31];
+pub(crate) const LIVE_THROUGH_X: [usize; 3] = [19, FRAME_X, SP];

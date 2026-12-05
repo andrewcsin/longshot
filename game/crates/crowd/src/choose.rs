@@ -1,9 +1,10 @@
 //! The best candidate's choice loop of `f_820e3140`, hooked at the end of its set-up (a `jump` site to the loop's way
 //! out).
 //!
-//! At the site the set-up has put the loop's state in registers (the tables, the frame, the monitor's cell, the
-//! candidates of the first group, the vector constants; none of its groups done). The kernel runs the 32 groups and
-//! gives the state the loop leaves at its way out. After the loop `f_820e3140` reads only two registers of it before
+//! At the site the set-up has put the loop's inputs in registers and frame words (the tables, the frame, the monitor's
+//! cell, the candidates of the first group, the vector rows; none of its groups done). The hook binds them to the
+//! kernel's call by meaning ([`call_of`], layout.rs's registers and frame words), and the kernel runs the 32 groups and
+//! gives the best score of each lane and its group's index word. After the loop `f_820e3140` reads only two registers of it before
 //! writing them: v21, the best score of each lane, and v28, the index of the group each came from (it picks the lane
 //! of the best score, and calls a leaf with the frame and that index). The loop writes no memory while the Havok
 //! monitor is off (the kernel declines when it is on). Every other register the loop leaves is written again before it
@@ -18,17 +19,21 @@
 
 use core::cell::RefCell;
 use core::ffi::c_int;
-use core::mem::MaybeUninit;
 
 use game_sites::SiteCx;
 use host_sys::ctx::Ctx;
 use native_hook::Regs;
 use native_hook::check::kept_diff;
 
-use crate::ffi::{self, Loop};
-use crate::layout::{BEST_INDEX_V as BEST_INDEX, BEST_V as BEST, LIVE_THROUGH_X};
+use crate::ffi::{self, ChooseCall, ChooseOut};
+use crate::layout::{
+    AXIS_U_V, AXIS_W_V, BEST_INDEX_V as BEST_INDEX, BEST_V as BEST, BIAS_V, CAND_U_V, CAND_W_V, FRAME_BYTES_BASE,
+    FRAME_DESIRE_U, FRAME_DESIRE_W, FRAME_SCALE, FRAME_X, GAIN_V, INDEX_STEP_V, INDEX_V, K_U_V, K_W_V, LANE_MASK_V,
+    LIVE_THROUGH_X, MONITOR_CELL_X, OFFSET_V, PEN_X, REACH_V, SHAPE_V, SIDE_U_V, SIDE_W_V, STEP_V, THRESHOLD_V,
+    TIMES_X, W_FAR_V, W_NEAR_V, ZERO_V,
+};
 use crate::stats::{self, Piece, Reason, S};
-use crate::{FPSR_IN, Mode, ab_off, gate_open};
+use crate::{Mode, ab_off, gate_open};
 
 /// What check mode compares at the way out: the registers the hook hands back, the best scores and their indices, and
 /// the integer registers that live through the loop.
@@ -40,39 +45,105 @@ thread_local! {
     pub(crate) static PENDING: RefCell<Option<Regs>> = const { RefCell::new(None) };
 }
 
+/// A vector register's four 32-bit lanes, lane 0 first.
+fn lanes(q: [u64; 2]) -> [u32; 4] {
+    [q[0] as u32, (q[0] >> 32) as u32, q[1] as u32, (q[1] >> 32) as u32]
+}
+
+/// Four 32-bit lanes as a vector register.
+fn reg(l: [u32; 4]) -> [u64; 2] {
+    [native_hook::regs::lo64(l[0], l[1]), native_hook::regs::lo64(l[2], l[3])]
+}
+
+/// A frame word below x29 (`off` bytes), `None` when it is not in the window.
+fn frame_word(x29: u64, off: u64) -> Option<u64> {
+    native_hook::mem::span(x29.wrapping_sub(off), 8).map(|s| s.ld64(0))
+}
+
+/// The kernel's call from the registers at the site (FPCR.FZ `fz`), or why the loop runs lifted.
+pub(crate) fn call_of(x: &[u64; 32], v: &[[u64; 2]; 32], fz: c_int) -> Result<ChooseCall, Reason> {
+    if v[ZERO_V] != [0, 0] {
+        return Err(Reason::Zero);
+    }
+    let f = x[FRAME_X];
+    let words = [FRAME_BYTES_BASE, FRAME_DESIRE_U, FRAME_DESIRE_W, FRAME_SCALE].map(|o| frame_word(f, o));
+    let [Some(bytes_base), Some(du), Some(dw), Some(sc)] = words else { return Err(Reason::Frame) };
+    let pair = |w: u64| [w as u32, (w >> 32) as u32];
+    let row = |r: usize| lanes(v[r]);
+    Ok(ChooseCall {
+        times: x[TIMES_X],
+        pen: x[PEN_X],
+        bytes_base,
+        monitor_cell: x[MONITOR_CELL_X],
+        desire_u: pair(du),
+        desire_w: pair(dw),
+        scale: pair(sc),
+        cand_u: row(CAND_U_V),
+        cand_w: row(CAND_W_V),
+        offset: row(OFFSET_V),
+        step: row(STEP_V),
+        threshold: row(THRESHOLD_V),
+        reach: row(REACH_V),
+        bias: row(BIAS_V),
+        shape: row(SHAPE_V),
+        gain: row(GAIN_V),
+        axis_u: row(AXIS_U_V),
+        axis_w: row(AXIS_W_V),
+        side_u: row(SIDE_U_V),
+        side_w: row(SIDE_W_V),
+        k_u: row(K_U_V),
+        k_w: row(K_W_V),
+        w_far: row(W_FAR_V),
+        w_near: row(W_NEAR_V),
+        lane_mask: row(LANE_MASK_V),
+        best: row(BEST),
+        best_index: row(BEST_INDEX),
+        index: row(INDEX_V),
+        index_step: row(INDEX_STEP_V),
+        fz,
+        range: crate::range,
+    })
+}
+
+/// The loop's kernel on its call (a test plants a broken one through [`KERNEL`]).
+pub(crate) type Kernel = fn(&ChooseCall, &mut ChooseOut, &mut c_int) -> c_int;
+
+/// `kernels/crowd_kernels.c`'s loop.
+pub(crate) fn real_kernel(call: &ChooseCall, o: &mut ChooseOut, why: &mut c_int) -> c_int {
+    // SAFETY: the call's resolver checks every guest range the kernel reads; it writes only `o` and `why`.
+    unsafe { ffi::crowd_choose(call, o, why) }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static KERNEL: core::cell::Cell<Kernel> = const { core::cell::Cell::new(real_kernel) };
+}
+
+fn kernel() -> Kernel {
+    #[cfg(test)]
+    {
+        KERNEL.get()
+    }
+    #[cfg(not(test))]
+    {
+        real_kernel
+    }
+}
+
 /// The kernel on the registers of `c`: v21 and v28 at the loop's way out, or why the loop runs lifted.
 fn answer(c: *mut Ctx) -> Result<[[u64; 2]; 2], Reason> {
-    // SAFETY: the running hook's context; a plain read.
-    let fpcr = unsafe { (*c).fpcr };
+    // SAFETY: the running hook's context; plain reads (nothing writes it while the hook runs).
+    let (x, v, fpcr) = unsafe { (&(*c).x, &(*c).vreg, (*c).fpcr) };
     if !gate_open(fpcr) {
         return Err(Reason::Gate);
     }
-    let fz = ((fpcr >> 24) & 1) as c_int;
-    let mut o = MaybeUninit::<Loop>::uninit();
+    let call = call_of(x, v, ((fpcr >> 24) & 1) as c_int)?;
+    let mut o = ChooseOut::default();
     let mut why: c_int = 0;
-    // SAFETY: the kernel reads the context's 32 X and 32 V registers (nothing writes them while it runs), resolves
-    // every guest range it reads through `range`, and writes only `o` and `why`.
-    let done = unsafe {
-        ffi::crowd_choose_820e3140(
-            (&raw const (*c).x).cast(),
-            (&raw const (*c).vreg).cast(),
-            fz,
-            crate::range,
-            o.as_mut_ptr(),
-            &raw mut why,
-        )
-    };
-    if done == 0 {
+    if kernel()(&call, &mut o, &mut why) == 0 {
         return Err(Reason::Kernel(why));
     }
-    let p = o.as_ptr();
-    // SAFETY: a done call: the kernel wrote both slots (SPEC.md 3.4: BEST and BEST_INDEX are among the loop's
-    // outputs) and its status; each read alone through the raw pointer.
-    unsafe {
-        // (every flag it reports is one the kernel is taken to start with: nothing goes into FPSR)
-        debug_assert_eq!((*p).fpsr_or & !FPSR_IN, 0);
-        Ok([(*p).v[BEST], (*p).v[BEST_INDEX]])
-    }
+    Ok([reg(o.best), reg(o.best_index)])
 }
 
 /// `crowd.choose` (a jump to the loop's way out: non-zero, the loop done).

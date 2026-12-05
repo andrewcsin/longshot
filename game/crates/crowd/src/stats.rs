@@ -67,15 +67,17 @@ pub(crate) enum Reason {
     Ab,
     /// A range the call writes outside the guest window (the kernel resolved it: never seen).
     Output,
-    /// A range the call writes inside the game's main module (its code and read-only data).
-    Image,
+    /// The choice loop: the zero register its set-up clears is not zero.
+    Zero,
+    /// The choice loop: a frame word it reads is not in the window.
+    Frame,
     /// The kernel's reason, by its code.
     Kernel(i32),
 }
 
 const NAMED: usize = 7;
 /// The hook's reasons, then one a kernel code, then the codes outside [`ffi::WHY`].
-const REASONS: usize = 4 + ffi::WHY.len() + 1;
+const REASONS: usize = 5 + ffi::WHY.len() + 1;
 const COUNTS: usize = NAMED + REASONS;
 
 impl Reason {
@@ -85,9 +87,10 @@ impl Reason {
                 Reason::Gate => 0,
                 Reason::Ab => 1,
                 Reason::Output => 2,
-                Reason::Image => 3,
+                Reason::Zero => 3,
+                Reason::Frame => 4,
                 Reason::Kernel(k) => {
-                    4 + usize::try_from(k).ok().filter(|&k| k < ffi::WHY.len()).unwrap_or(ffi::WHY.len())
+                    5 + usize::try_from(k).ok().filter(|&k| k < ffi::WHY.len()).unwrap_or(ffi::WHY.len())
                 }
             }
     }
@@ -97,8 +100,9 @@ impl Reason {
             0 => ("gate: FPCR", Class::Call),
             1 => ("HOS_AB: the switch's side off", Class::Call),
             2 => ("memory: an output outside the window", Class::Call),
-            3 => ("memory: an output inside the game's image", Class::Call),
-            k if k - 4 < ffi::WHY.len() => (ffi::WHY[k - 4], Class::Kernel),
+            3 => ("value: the loop's zero register not zero", Class::Call),
+            4 => ("memory: the loop's frame words", Class::Call),
+            k if k - 5 < ffi::WHY.len() => (ffi::WHY[k - 5], Class::Kernel),
             _ => (ffi::NO_REASON, Class::Kernel),
         };
         Why { what, cls }

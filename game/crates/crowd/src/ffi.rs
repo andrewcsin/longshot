@@ -1,109 +1,135 @@
-//! The kernels' C interface (`kernels/crowd_kernels.h`), field for field. Each struct is checked against the C
-//! compiler's layout of it (`kernels/layout.c`) by the test below, and so are the header's guest addresses against
+//! The kernels' C interface (`kernels/crowd_kernels.h`), field for field, by meaning. Each struct is checked against the
+//! C compiler's layout of it (`kernels/layout.c`) by the test below, and so are the header's guest addresses against
 //! [`crate::layout`].
 
 use core::ffi::{c_int, c_void};
 
-/// The kernel's guest range resolver: the host pointer of `[a, a + n)`, or null when it is not wholly in the window.
+/// A guest range resolver: the host pointer of `[a, a + n)`, or null.
 pub type Range = unsafe extern "C" fn(a: u64, n: u64) -> *mut c_void;
 
-/// `CrowdOut`: what a whole function's kernel leaves when it did the call.
+/// `CrowdCapsuleCall`: the capsule obstacle routine's arguments (guest addresses but `fz`).
 #[repr(C)]
-pub struct Out {
-    /// The score table's guest address (512 bytes).
-    pub table_at: u64,
-    /// The accumulator's guest address (16 bytes).
-    pub acc_at: u64,
-    /// Whether the call writes the score table.
-    pub table_w: c_int,
-    /// Whether the call writes the accumulator.
-    pub acc_w: c_int,
-    /// The return value.
-    pub result: u32,
-    /// N Z C V as bits 3..0 (not handed back: the flags are dead at the routine's return).
-    pub nzcv: u32,
-    /// The float status bits the Arm raises (not put into FPSR: the lift raises none, `crate`'s float status).
-    pub fpsr_or: u32,
-    /// The way out (the kernel's tests').
-    pub path: c_int,
-    /// The score table's bytes.
-    pub table: [u8; 512],
-    /// The accumulator's bytes.
-    pub acc: [u8; 16],
-    /// The penalty table's guest address (512 bytes; the neighbour routine's).
-    pub pen_at: u64,
-    /// Whether the call writes the penalty table.
-    pub pen_w: c_int,
-    /// The neighbour routine's: the upper halves of v8 and v9 end zero (not handed back: dead at its return).
-    pub clear_v89: c_int,
-    /// The penalty table's bytes.
-    pub pen: [u8; 512],
+pub struct CapsuleCall {
+    pub position: u64,
+    pub end1: u64,
+    pub end2: u64,
+    pub radius: u64,
+    pub push: u64,
+    pub block: u64,
+    pub table_cell: u64,
+    /// The stack pointer at entry (the accumulator's address is the word there).
+    pub stack: u64,
+    pub fz: c_int,
+    /// Ranges the routine reads.
+    pub range: Range,
+    /// Ranges it writes: null when not all mapped or when any byte lies in the game's image.
+    pub store: Range,
 }
 
-/// `CrowdLoop`: the loop's state at its way out.
+/// `CrowdAgentCall`: the neighbour routine's arguments.
 #[repr(C)]
-pub struct Loop {
-    /// The thread's Havok monitor.
-    pub monitor: u64,
-    /// The scratch word.
-    pub scratch: u64,
-    /// The monitor's stream.
-    pub stream: u64,
-    /// The time table's end.
-    pub times_end: u64,
-    /// The penalty table's end.
-    pub pen_end: u64,
-    /// The groups done (32).
-    pub groups: u64,
-    /// The vector state, by slot (INTERFACE.md's table).
-    pub v: [[u64; 2]; 32],
-    /// The float status bits the Arm raises.
-    pub fpsr_or: u32,
+pub struct AgentCall {
+    /// The character (`self` in C).
+    pub this: u64,
+    pub other: u64,
+    pub normal: u64,
+    pub block: u64,
+    pub pair: u64,
+    pub push: u64,
+    pub table_cell: u64,
+    pub pen_cell: u64,
+    pub stack: u64,
+    pub fz: c_int,
+    pub range: Range,
+    pub store: Range,
+}
+
+/// `CrowdOut`: what a done whole call leaves.
+#[repr(C)]
+pub struct Out {
+    /// The return value.
+    pub result: u32,
+    pub acc_written: c_int,
+    pub pen_written: c_int,
+    pub table_written: c_int,
+    pub acc_at: u64,
+    pub pen_at: u64,
+    pub table_at: u64,
+    /// The accumulator: 4 floats.
+    pub acc: [u8; 16],
+    /// The penalty table: 32 groups of 4 floats.
+    pub pen: [u8; 512],
+    /// The score table: 32 groups of 4 floats.
+    pub table: [u8; 512],
+}
+
+/// `CrowdChooseCall`: the choice loop's inputs (floats as their bits, rows as lanes 0 to 3).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ChooseCall {
+    pub times: u64,
+    pub pen: u64,
+    pub bytes_base: u64,
+    pub monitor_cell: u64,
+    pub desire_u: [u32; 2],
+    pub desire_w: [u32; 2],
+    pub scale: [u32; 2],
+    pub cand_u: [u32; 4],
+    pub cand_w: [u32; 4],
+    pub offset: [u32; 4],
+    pub step: [u32; 4],
+    pub threshold: [u32; 4],
+    pub reach: [u32; 4],
+    pub bias: [u32; 4],
+    pub shape: [u32; 4],
+    pub gain: [u32; 4],
+    pub axis_u: [u32; 4],
+    pub axis_w: [u32; 4],
+    pub side_u: [u32; 4],
+    pub side_w: [u32; 4],
+    pub k_u: [u32; 4],
+    pub k_w: [u32; 4],
+    pub w_far: [u32; 4],
+    pub w_near: [u32; 4],
+    pub lane_mask: [u32; 4],
+    pub best: [u32; 4],
+    pub best_index: [u32; 4],
+    pub index: [u32; 4],
+    pub index_step: [u32; 4],
+    pub fz: c_int,
+    pub range: Range,
+}
+
+/// `CrowdChooseOut`: what the loop hands to the rest of the routine.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct ChooseOut {
+    /// The best score per lane.
+    pub best: [u32; 4],
+    /// The index word of its group.
+    pub best_index: [u32; 4],
 }
 
 unsafe extern "C" {
     /// The capsule obstacle routine (SPEC.md section 1).
-    pub fn crowd_capsule_820e2520(
-        x: *const u64,
-        stack: u64,
-        fz: c_int,
-        range: Range,
-        o: *mut Out,
-        why: *mut c_int,
-    ) -> c_int;
+    pub fn crowd_capsule(call: *const CapsuleCall, o: *mut Out, why: *mut c_int) -> c_int;
     /// The neighbour routine (SPEC.md section 2).
-    pub fn crowd_agent_820e1d60(
-        x: *const u64,
-        stack: u64,
-        fz: c_int,
-        range: Range,
-        o: *mut Out,
-        why: *mut c_int,
-    ) -> c_int;
+    pub fn crowd_agent(call: *const AgentCall, o: *mut Out, why: *mut c_int) -> c_int;
     /// The best candidate's choice loop (SPEC.md section 3).
-    pub fn crowd_choose_820e3140(
-        x: *const u64,
-        v: *const [u64; 2],
-        fz: c_int,
-        range: Range,
-        o: *mut Loop,
-        why: *mut c_int,
-    ) -> c_int;
+    pub fn crowd_choose(call: *const ChooseCall, o: *mut ChooseOut, why: *mut c_int) -> c_int;
 }
 
 /// A kernel's reasons for declining (`CROWD_*`, by code), as the log names them; [`NO_REASON`] for a code outside them.
-pub const WHY: [&str; 11] = [
+pub const WHY: [&str; 9] = [
     "(none)",
-    "no SSE2",
-    "a range not mapped",
-    "a range over the routine's own stack bytes, or tables that meet",
+    "a range it reads not mapped",
+    "a range it writes not mapped, or in the game's image",
+    "ranges that meet where the routine forbids it",
     "a zero-length capsule",
-    "a float it cannot answer with the game's bits",
+    "a value outside the class it answers",
     "a NaN or a subnormal to store",
     "a compare of a NaN or a subnormal",
-    "the float mode",
-    "the Havok monitor on",
-    "the loop's state at its head",
+    "the Havok monitor absent or recording",
 ];
 
 /// The row of a code outside [`WHY`].
@@ -116,38 +142,47 @@ unsafe extern "C" {
 }
 
 #[cfg(test)]
-const LAYOUT_N: usize = 28;
+const LAYOUT_N: usize = 37;
 
-/// The structs' sizes and offsets and the header's addresses, as Rust has them, in `kernels/layout.c`'s order.
+/// The structs' sizes and offsets and the header's values, as Rust has them, in `kernels/layout.c`'s order.
 #[cfg(test)]
 fn rust_layout() -> [(&'static str, u64); LAYOUT_N] {
     use core::mem::{offset_of, size_of};
     let o = |v: usize| v as u64;
     [
+        ("sizeof CrowdCapsuleCall", o(size_of::<CapsuleCall>())),
+        ("capsule table_cell", o(offset_of!(CapsuleCall, table_cell))),
+        ("capsule stack", o(offset_of!(CapsuleCall, stack))),
+        ("capsule fz", o(offset_of!(CapsuleCall, fz))),
+        ("capsule range", o(offset_of!(CapsuleCall, range))),
+        ("capsule store", o(offset_of!(CapsuleCall, store))),
+        ("sizeof CrowdAgentCall", o(size_of::<AgentCall>())),
+        ("agent pen_cell", o(offset_of!(AgentCall, pen_cell))),
+        ("agent stack", o(offset_of!(AgentCall, stack))),
+        ("agent fz", o(offset_of!(AgentCall, fz))),
+        ("agent range", o(offset_of!(AgentCall, range))),
+        ("agent store", o(offset_of!(AgentCall, store))),
         ("sizeof CrowdOut", o(size_of::<Out>())),
-        ("table_at", o(offset_of!(Out, table_at))),
-        ("acc_at", o(offset_of!(Out, acc_at))),
-        ("table_w", o(offset_of!(Out, table_w))),
-        ("acc_w", o(offset_of!(Out, acc_w))),
         ("result", o(offset_of!(Out, result))),
-        ("nzcv", o(offset_of!(Out, nzcv))),
-        ("fpsr_or", o(offset_of!(Out, fpsr_or))),
-        ("path", o(offset_of!(Out, path))),
-        ("table", o(offset_of!(Out, table))),
-        ("acc", o(offset_of!(Out, acc))),
+        ("acc_written", o(offset_of!(Out, acc_written))),
+        ("pen_written", o(offset_of!(Out, pen_written))),
+        ("table_written", o(offset_of!(Out, table_written))),
+        ("acc_at", o(offset_of!(Out, acc_at))),
         ("pen_at", o(offset_of!(Out, pen_at))),
-        ("pen_w", o(offset_of!(Out, pen_w))),
-        ("clear_v89", o(offset_of!(Out, clear_v89))),
+        ("table_at", o(offset_of!(Out, table_at))),
+        ("acc", o(offset_of!(Out, acc))),
         ("pen", o(offset_of!(Out, pen))),
-        ("sizeof CrowdLoop", o(size_of::<Loop>())),
-        ("monitor", o(offset_of!(Loop, monitor))),
-        ("scratch", o(offset_of!(Loop, scratch))),
-        ("stream", o(offset_of!(Loop, stream))),
-        ("times_end", o(offset_of!(Loop, times_end))),
-        ("pen_end", o(offset_of!(Loop, pen_end))),
-        ("groups", o(offset_of!(Loop, groups))),
-        ("v", o(offset_of!(Loop, v))),
-        ("fpsr_or (loop)", o(offset_of!(Loop, fpsr_or))),
+        ("table", o(offset_of!(Out, table))),
+        ("sizeof CrowdChooseCall", o(size_of::<ChooseCall>())),
+        ("monitor_cell", o(offset_of!(ChooseCall, monitor_cell))),
+        ("desire_u", o(offset_of!(ChooseCall, desire_u))),
+        ("cand_u", o(offset_of!(ChooseCall, cand_u))),
+        ("lane_mask", o(offset_of!(ChooseCall, lane_mask))),
+        ("index_step", o(offset_of!(ChooseCall, index_step))),
+        ("choose fz", o(offset_of!(ChooseCall, fz))),
+        ("choose range", o(offset_of!(ChooseCall, range))),
+        ("sizeof CrowdChooseOut", o(size_of::<ChooseOut>())),
+        ("best_index", o(offset_of!(ChooseOut, best_index))),
         ("CROWD_CONSTANTS_CELL", crate::layout::CONSTANTS_CELL),
         ("CROWD_CONST_OFFSET_ROW", crate::layout::CONST_OFFSET_ROW),
         ("CROWD_CONST_STEP_ROW", crate::layout::CONST_STEP_ROW),

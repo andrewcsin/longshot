@@ -13,7 +13,7 @@ use game_sites::{Handler, SiteId};
 use host_sys::Ctx;
 use host_sys::fake;
 
-use crate::ffi::{self, Loop, Out};
+use crate::ffi::{self, Out};
 use crate::layout::{AGENT_FN, CAPSULE_FN, CONST_OFFSET_ROW, CONST_STEP_ROW, CONSTANTS_CELL};
 use crate::stats::{self, Piece, Reason, S};
 use crate::{Mode, choose, test_start, whole};
@@ -144,8 +144,7 @@ fn snap(c: &Ctx) -> Snap {
 fn kernel(k: whole::Kernel, c: &Ctx) -> Option<Box<Out>> {
     let mut o = Box::new(MaybeUninit::<Out>::zeroed());
     let mut why: c_int = 0;
-    // SAFETY: the kernel's interface: eight argument registers, the stack pointer, the resolver, the answer.
-    let done = unsafe { k(c.x.as_ptr(), c.x[31], 0, crate::range, o.as_mut_ptr(), &raw mut why) };
+    let done = k(&c.x, 0, o.as_mut_ptr(), &mut why);
     // SAFETY: zeroed, then written by the kernel: every byte initialised.
     (done != 0).then(|| unsafe { Box::from_raw(Box::into_raw(o).cast::<Out>()) })
 }
@@ -186,7 +185,7 @@ fn a_capsule_call_stores_the_kernels_bytes_and_returns() {
     // inside the capsule beside the segment: the accumulator and the score table written, 1 returned
     let mut c = capsule(0.2);
     let want = kernel(whole::Kernels::REAL.capsule, &c).expect("the kernel does this call");
-    assert_eq!((want.acc_w, want.table_w, want.result, want.path), (1, 1, 1, 4));
+    assert_eq!((want.acc_written, want.table_written, want.result), (1, 1, 1));
     let entry = snap(&c);
     assert_eq!(run("crowd.capsule", &mut c), 1, "done: the routine returns at once");
     assert_eq!(fake::read(ACC, 16), want.acc);
@@ -198,7 +197,7 @@ fn a_capsule_call_stores_the_kernels_bytes_and_returns() {
     // outside it, a round capsule: the score table alone, 0 returned
     let mut c = capsule(3.0);
     let want = kernel(whole::Kernels::REAL.capsule, &c).expect("the kernel does this call");
-    assert_eq!((want.acc_w, want.table_w, want.result, want.path), (0, 1, 0, 3));
+    assert_eq!((want.acc_written, want.table_written, want.result), (0, 1, 0));
     assert_eq!(run("crowd.capsule", &mut c), 1);
     assert_eq!(fake::read(TABLE, 512), want.table);
     assert_eq!(c.x[0], 0, "the return value, the position's pointer before");
@@ -216,7 +215,8 @@ fn a_capsule_call_declined_writes_nothing() {
     c.fpcr = 1 << 24; // (FZ alone: open)
     fake::write(POS + 0x20, &f32s(&[0.0; 4])); // (a zero-length capsule)
     assert_eq!(run("crowd.capsule", &mut c), 0, "the kernel declines it");
-    c.x[6] = 0x7000_0000; // (no score table cell there)
+    fake::write(POS + 0x20, &f32s(&[4.0, 0.0, 0.0, 0.0])); // (the capsule again, ...)
+    c.x[6] = 0x7000_0000; // (... with no score table cell there)
     assert_eq!(run("crowd.capsule", &mut c), 0);
     assert_eq!((fake::read(TABLE, 512), fake::read(ACC, 16)), (table, f32s(&[0.25, -0.5, 1.0, 0.0])));
     assert!(fake::marks().is_empty());
@@ -225,7 +225,7 @@ fn a_capsule_call_declined_writes_nothing() {
     assert_eq!(stats::total(Piece::Capsule, S::Lifted), 3);
     assert_eq!(stats::total_why(Piece::Capsule, Reason::Gate), 1);
     assert_eq!(stats::total_why(Piece::Capsule, Reason::Kernel(4)), 1, "a zero-length capsule");
-    assert_eq!(stats::total_why(Piece::Capsule, Reason::Kernel(2)), 1, "a range not mapped");
+    assert_eq!(stats::total_why(Piece::Capsule, Reason::Kernel(1)), 1, "a range not mapped");
 }
 
 #[test]
@@ -234,16 +234,16 @@ fn a_neighbour_call_stores_its_tables_in_order() {
     // apart: the penalty table and the score table, 0 returned
     let mut c = agents(5.0);
     let want = kernel(whole::Kernels::REAL.agent, &c).expect("the kernel does this call");
-    assert_eq!((want.acc_w, want.pen_w, want.table_w, want.result, want.path), (0, 1, 1, 0, 7));
-    let v89 = c.vreg[8..10].to_vec();
+    assert_eq!((want.acc_written, want.pen_written, want.table_written, want.result), (0, 1, 1, 0));
+    let vregs = c.vreg;
     assert_eq!(run("crowd.agent", &mut c), 1);
     assert_eq!((fake::read(PEN, 512), fake::read(TABLE, 512)), (want.pen.to_vec(), want.table.to_vec()));
     assert_eq!(fake::marks(), vec![(PEN, 512), (TABLE, 512)]);
-    assert_eq!(c.vreg[8..10], v89[..], "v8 and v9's upper halves are dead at the return: not handed back");
+    assert_eq!(c.vreg, vregs, "no vector register handed back");
     // overlapping: the accumulator and the score table, 1 returned
     let mut c = agents(0.5);
     let want = kernel(whole::Kernels::REAL.agent, &c).expect("the kernel does this call");
-    assert_eq!((want.acc_w, want.pen_w, want.table_w, want.result, want.path), (1, 0, 1, 1, 8));
+    assert_eq!((want.acc_written, want.pen_written, want.table_written, want.result), (1, 0, 1, 1));
     assert_eq!(run("crowd.agent", &mut c), 1);
     assert_eq!((fake::read(ACC, 16), fake::read(TABLE, 512)), (want.acc.to_vec(), want.table.to_vec()));
     assert_eq!(c.x[0], 1);
@@ -269,7 +269,7 @@ fn choice() -> Ctx {
     let times: Vec<f32> = (0..128).map(|i| if i % 3 == 0 { 3.0e38 } else { 0.5 + i as f32 / 16.0 }).collect();
     fake::write(TABLE, &f32s(&times));
     let mut c = Ctx::zeroed();
-    (c.x[24], c.x[25], c.x[26], c.x[27], c.x[29], c.x[31]) = (TABLE, PEN, 0, cell, frame, frame - 0x300);
+    (c.x[24], c.x[25], c.x[27], c.x[29], c.x[31]) = (TABLE, PEN, cell, frame, frame - 0x300);
     let step = 1.0f32 / 127.0;
     for (r, l) in [
         (4, [0.1; 4]),
@@ -300,16 +300,26 @@ fn choice() -> Ctx {
     c
 }
 
-/// The choice loop's kernel on the stand-in's bytes.
-fn loop_kernel(c: &Ctx) -> Option<Box<Loop>> {
-    let mut o = Box::new(MaybeUninit::<Loop>::zeroed());
+/// The choice loop's answer, as the registers it hands back.
+struct LoopWant {
+    v: [[u64; 2]; 32],
+}
+
+/// The choice loop's kernel on the stand-in's bytes, its call bound from the context as the hook binds it.
+fn loop_kernel(c: &Ctx) -> Option<LoopWant> {
+    let call = choose::call_of(&c.x, &c.vreg, 0).ok()?;
+    let mut o = ffi::ChooseOut::default();
     let mut why: c_int = 0;
-    // SAFETY: the kernel's interface: 32 X and 32 V registers, the resolver, the answer.
-    let done = unsafe {
-        ffi::crowd_choose_820e3140(c.x.as_ptr(), c.vreg.as_ptr(), 0, crate::range, o.as_mut_ptr(), &raw mut why)
-    };
-    // SAFETY: zeroed, then written by the kernel.
-    (done != 0).then(|| unsafe { Box::from_raw(Box::into_raw(o).cast::<Loop>()) })
+    (choose::real_kernel(&call, &mut o, &mut why) != 0).then(|| {
+        let mut v = [[0; 2]; 32];
+        v[21] = q_bits(o.best);
+        v[28] = q_bits(o.best_index);
+        LoopWant { v }
+    })
+}
+
+fn q_bits(l: [u32; 4]) -> [u64; 2] {
+    [native_hook::regs::lo64(l[0], l[1]), native_hook::regs::lo64(l[2], l[3])]
 }
 
 #[test]
@@ -326,19 +336,22 @@ fn the_choice_loop_hands_back_the_best_scores_and_their_indices() {
     }
     assert_eq!((c.x, c.fpsr), (entry.x, entry.fpsr));
     assert!(fake::marks().is_empty(), "the loop writes no memory");
-    // declined: a loop already under way, the monitor not made yet, a NaN read
-    for (what, why) in [("groups", 10), ("monitor", 9), ("nan", 5)] {
+    // declined: the unpack's zero register not zero, a frame word outside the window, the monitor not made yet, a
+    // NaN read
+    for (what, why) in
+        [("zero", Reason::Zero), ("frame", Reason::Frame), ("monitor", Reason::Kernel(8)), ("nan", Reason::Kernel(5))]
+    {
         let mut c = choice();
         match what {
-            "groups" => c.x[26] = 3,
+            "zero" => c.vreg[31] = [0, 1],
+            "frame" => c.x[29] = 0x7000_0000,
             "monitor" => fake::write_u64(HEAP + 0x6000, 0),
             _ => c.vreg[17] = q([f32::NAN; 4]),
         }
         let entry = snap(&c);
         assert_eq!(run("crowd.choose", &mut c), 0, "{what}");
         assert_eq!((c.x, c.vreg), (entry.x, entry.vreg), "{what}: nothing handed back");
-        stats::flush_now();
-        assert!(stats::total_why(Piece::Choose, Reason::Kernel(why)) >= 1, "{what}");
+        assert_eq!(stats::total_why(Piece::Choose, why), 1, "{what}");
     }
 }
 
@@ -361,22 +374,15 @@ fn hos_ab_runs_the_switchs_off_side_lifted() {
 }
 
 /// A capsule kernel with a planted fault: the real one, then one bit of its score table's last group flipped.
-unsafe extern "C" fn broken_capsule(
-    x: *const u64,
-    stack: u64,
-    fz: c_int,
-    range: ffi::Range,
-    o: *mut Out,
-    why: *mut c_int,
-) -> c_int {
-    // SAFETY: the caller's, passed on.
+fn broken_capsule(x: &[u64; 32], fz: c_int, o: *mut Out, why: &mut c_int) -> c_int {
+    let done = whole::capsule_kernel(x, fz, o, why);
+    // SAFETY: the answer the kernel just filled.
     unsafe {
-        let done = ffi::crowd_capsule_820e2520(x, stack, fz, range, o, why);
-        if done != 0 && (*o).table_w != 0 {
+        if done != 0 && (*o).table_written != 0 {
             (*o).table[500] ^= 1;
         }
-        done
     }
+    done
 }
 
 /// The lifted capsule routine in the stand-in: as exact as the kernel (it stores the kernel's bytes, `want`, and
@@ -516,38 +522,31 @@ fn an_output_inside_the_games_image_is_declined_before_any_store() {
     let _g = test_start(Mode::On);
     // inside the capsule: the accumulator (outside the image) then the score table, which crosses into the image
     let mut c = capsule(0.2);
-    assert!(kernel(whole::Kernels::REAL.capsule, &c).is_some_and(|o| o.acc_w == 1 && o.table_w == 1));
+    assert!(kernel(whole::Kernels::REAL.capsule, &c).is_some_and(|o| o.acc_written == 1 && o.table_written == 1));
     fake::set_main_image(host_sys::info::MainImage { base: TABLE + 0x100, size: 0x1000, code_end: TABLE + 0x200 });
     let (table, acc) = (fake::read(TABLE, 512), fake::read(ACC, 16));
     assert_eq!(run("crowd.capsule", &mut c), 0);
     assert_eq!((fake::read(TABLE, 512), fake::read(ACC, 16)), (table, acc), "not even the earlier, valid store");
     assert!(fake::marks().is_empty());
     assert_eq!(c.x[0], POS);
-    assert_eq!(stats::total_why(Piece::Capsule, Reason::Image), 1);
+    assert_eq!(stats::total_why(Piece::Capsule, Reason::Kernel(2)), 1, "the store resolver refused it");
     // check mode declines it the same way
     crate::MODE.store(Mode::Check as u8, Relaxed);
     assert_eq!(run("crowd.capsule", &mut c), 0);
-    assert_eq!(stats::total_why(Piece::Capsule, Reason::Image), 2);
+    assert_eq!(stats::total_why(Piece::Capsule, Reason::Kernel(2)), 2);
 }
 
 /// A neighbour kernel with a planted fault: the real one, but on the apart way it says it does not write the penalty
 /// table (its bytes still computed).
-unsafe extern "C" fn broken_agent(
-    x: *const u64,
-    stack: u64,
-    fz: c_int,
-    range: ffi::Range,
-    o: *mut Out,
-    why: *mut c_int,
-) -> c_int {
-    // SAFETY: the caller's, passed on.
+fn broken_agent(x: &[u64; 32], fz: c_int, o: *mut Out, why: &mut c_int) -> c_int {
+    let done = whole::agent_kernel(x, fz, o, why);
+    // SAFETY: the answer the kernel just filled.
     unsafe {
-        let done = ffi::crowd_agent_820e1d60(x, stack, fz, range, o, why);
-        if done != 0 && (*o).path == 7 {
-            (*o).pen_w = 0;
+        if done != 0 && (*o).result == 0 && (*o).pen_written != 0 {
+            (*o).pen_written = 0;
         }
-        done
     }
+    done
 }
 
 #[test]
@@ -642,4 +641,44 @@ fn a_workers_last_calls_reach_the_close() {
     assert_eq!((stats::total(Piece::Capsule, S::Calls), stats::total(Piece::Capsule, S::Native)), (3, 3));
     crate::end();
     assert!(fake::log_lines().iter().any(|(_, l)| l.contains("capsule f_820e2520: calls 3, native 3, lifted 0")));
+}
+
+/// A loop kernel with a planted fault: the real one, then lane 2's best index one group off.
+fn broken_loop(call: &ffi::ChooseCall, o: &mut ffi::ChooseOut, why: &mut c_int) -> c_int {
+    let done = choose::real_kernel(call, o, why);
+    o.best_index[2] = o.best_index[2].wrapping_add(4);
+    done
+}
+
+#[test]
+fn check_mode_catches_a_planted_fault_in_the_loops_kernel() {
+    let _g = test_start(Mode::Check);
+    let want = loop_kernel(&choice()).expect("the kernel does this loop");
+    choose::KERNEL.set(broken_loop);
+    let mut c = choice();
+    assert_eq!(run("crowd.choose", &mut c), 0);
+    // (the lifted loop, as exact as the real kernel)
+    (c.vreg[21], c.vreg[28]) = (want.v[21], want.v[28]);
+    run("crowd.chooseEnd", &mut c);
+    assert_eq!((stats::total(Piece::Choose, S::Checked), stats::total(Piece::Choose, S::Mismatch)), (1, 1));
+    assert!(fake::log_lines().iter().any(|(_, l)| l.contains("MISMATCH (the first) in choose f_820e3140: v28")));
+}
+
+#[test]
+fn under_flush_to_zero_and_any_status_the_hooks_leave_fpsr_as_it_was() {
+    let _g = test_start(Mode::On);
+    for (fpcr, fpsr) in [(1u64 << 24, 0u64), (1 << 24, u64::from(crate::FPSR_IN)), (0, 0x10)] {
+        let mut c = capsule(0.2);
+        (c.fpcr, c.fpsr) = (fpcr, fpsr);
+        assert_eq!(run("crowd.capsule", &mut c), 1, "FPCR {fpcr:#x}: FZ alone is open");
+        assert_eq!(c.fpsr, fpsr);
+        let mut c = agents(5.0);
+        (c.fpcr, c.fpsr) = (fpcr, fpsr);
+        assert_eq!(run("crowd.agent", &mut c), 1);
+        assert_eq!(c.fpsr, fpsr);
+        let mut c = choice();
+        (c.fpcr, c.fpsr) = (fpcr, fpsr);
+        assert_eq!(run("crowd.choose", &mut c), 1);
+        assert_eq!(c.fpsr, fpsr);
+    }
 }

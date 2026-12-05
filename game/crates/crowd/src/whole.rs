@@ -1,17 +1,17 @@
 //! The two whole functions, hooked at their entry (`entry` sites that can return): the capsule obstacle's time to
 //! impact (`f_820e2520`) and the neighbour's time to collision and penalty (`f_820e1d60`).
 //!
-//! The kernel reads what the routine reads (through [`crate::range`]) and fills an answer, writing nothing; the hook
-//! then checks every range the answer stores to (in the guest window, and outside the game's main module: a store there
-//! is declined), stores the bytes in the routine's order (the accumulator, the penalty table, the score table), marks
-//! them for the renderer's write watch, sets x0 and answers non-zero: the routine returns at once. A call the kernel or
-//! the range check declines is answered 0, nothing written: the lifted routine runs.
+//! The hook binds the routine's arguments (layout.rs: the argument registers, the stack pointer) to the kernel's call
+//! by meaning. The kernel reads what the routine reads (through [`crate::range`]), accepts every region it would write
+//! through [`crate::store`] (in the guest window, and outside the game's main module) or declines, and fills an answer,
+//! writing nothing; the hook stores the bytes in the routine's order (the accumulator, the penalty table, the score
+//! table), marks them for the renderer's write watch, sets x0 and answers non-zero: the routine returns at once. A
+//! call the kernel declines is answered 0, nothing written: the lifted routine runs.
 //!
 //! What a caller can see of either routine is the memory it writes, its return value and the callee-saved registers
-//! (which it leaves as they were, as the hook does). Its flags and, for the neighbour routine, the upper halves of v8
-//! and v9 (cleared by its restore of their lower halves) are dead at its return: its one caller (`f_820e2350` for the
-//! capsule, which returns at once to `f_820def60`; `f_820def60` for the neighbour) writes the flags before it reads
-//! them, and reads no vector register of the routine's. So neither is handed back. FPSR: [`crate::gate_open`].
+//! (which it leaves as they were, as the hook does). Everything else it leaves (its scratch registers, the flags) is
+//! dead at its return: its one caller (`f_820e2350` for the capsule, which returns at once to `f_820def60`;
+//! `f_820def60` for the neighbour) writes them before it reads them. FPSR: [`crate::gate_open`].
 //!
 //! Check mode: the kernel's answer is kept aside, the routine's possible destinations (from its arguments: the score
 //! table through its cell, the penalty table through its cell, the accumulator through the stack argument) copied, the
@@ -28,18 +28,59 @@ use game_sites::SiteCx;
 use host_sys::ctx::Ctx;
 use native_hook::Regs;
 use native_hook::check::seen_diff;
-use native_hook::mem::{host, mark, overlaps, span};
+use native_hook::mem::{mark, span};
 
-use crate::ffi::{self, Out, Range};
+use crate::ffi::{self, AgentCall, CapsuleCall, Out};
 use crate::layout::{
-    ACC_BYTES, ACC_STACK_ARG, AGENT_FN, CAPSULE_FN, GROUP_BYTES, PENALTIES_BYTES, PENALTIES_CELL_X, SCORES_BYTES,
-    SCORES_CELL_X,
+    ACC_BYTES, ACC_STACK_ARG, AGENT_FN, AGENT_X, CAPSULE_FN, CAPSULE_X, GROUP_BYTES, PENALTIES_BYTES, PENALTIES_CELL_X,
+    SCORES_BYTES, SCORES_CELL_X, SP,
 };
 use crate::stats::{self, Piece, Reason, S};
-use crate::{FPSR_IN, Mode, ab_off, gate_open};
+use crate::{Mode, ab_off, gate_open};
 
-/// A whole function's kernel.
-pub(crate) type Kernel = unsafe extern "C" fn(*const u64, u64, c_int, Range, *mut Out, *mut c_int) -> c_int;
+/// A whole function's kernel: its routine's registers at entry and FPCR.FZ to its answer (1 done, 0 declined).
+pub(crate) type Kernel = fn(&[u64; 32], c_int, *mut Out, &mut c_int) -> c_int;
+
+/// The capsule routine's kernel on the registers at its entry.
+pub(crate) fn capsule_kernel(x: &[u64; 32], fz: c_int, o: *mut Out, why: &mut c_int) -> c_int {
+    let [position, end1, end2, radius, push, block, table_cell] = CAPSULE_X.map(|r| x[r]);
+    let call = CapsuleCall {
+        position,
+        end1,
+        end2,
+        radius,
+        push,
+        block,
+        table_cell,
+        stack: x[SP],
+        fz,
+        range: crate::range,
+        store: crate::store,
+    };
+    // SAFETY: the call's resolvers check every guest range the kernel touches; it writes only `o` and `why`.
+    unsafe { ffi::crowd_capsule(&raw const call, o, why) }
+}
+
+/// The neighbour routine's kernel on the registers at its entry.
+pub(crate) fn agent_kernel(x: &[u64; 32], fz: c_int, o: *mut Out, why: &mut c_int) -> c_int {
+    let [this, other, normal, block, pair, push, table_cell, pen_cell] = AGENT_X.map(|r| x[r]);
+    let call = AgentCall {
+        this,
+        other,
+        normal,
+        block,
+        pair,
+        push,
+        table_cell,
+        pen_cell,
+        stack: x[SP],
+        fz,
+        range: crate::range,
+        store: crate::store,
+    };
+    // SAFETY: as capsule_kernel's.
+    unsafe { ffi::crowd_agent(&raw const call, o, why) }
+}
 
 /// The two kernels the hooks run.
 #[derive(Clone, Copy)]
@@ -50,7 +91,7 @@ pub(crate) struct Kernels {
 
 impl Kernels {
     /// The kernels of `kernels/crowd_kernels.c`.
-    pub const REAL: Self = Self { capsule: ffi::crowd_capsule_820e2520, agent: ffi::crowd_agent_820e1d60 };
+    pub const REAL: Self = Self { capsule: capsule_kernel, agent: agent_kernel };
 }
 
 #[cfg(test)]
@@ -92,31 +133,27 @@ struct Answer {
 /// The kernel `kernel` on the registers of `c`: the answer, or why the call runs lifted.
 fn answer(kernel: Kernel, c: *mut Ctx, o: &mut MaybeUninit<Out>) -> Result<Answer, Reason> {
     // SAFETY: `c` is the running hook's context; plain reads of its fields.
-    let (x, stack, fpcr) = unsafe { ((*c).x, (*c).x[31], (*c).fpcr) };
+    let (x, fpcr) = unsafe { ((*c).x, (*c).fpcr) };
     if !gate_open(fpcr) {
         return Err(Reason::Gate);
     }
     let fz = ((fpcr >> 24) & 1) as c_int;
     let mut why: c_int = 0;
-    // SAFETY: x holds the eight argument registers the kernel reads; the kernel resolves every guest range it reads
-    // through `range` and writes only `o` and `why`.
-    if unsafe { kernel(x.as_ptr(), stack, fz, crate::range, o.as_mut_ptr(), &raw mut why) } == 0 {
+    if kernel(&x, fz, o.as_mut_ptr(), &mut why) == 0 {
         return Err(Reason::Kernel(why));
     }
     let p = o.as_ptr();
-    // SAFETY: a done call: the kernel set every scalar field, and the bytes of each region it flags written. Each is
-    // read through the raw pointer alone, never the whole struct (the regions it did not write are left as they were).
+    // SAFETY: a done call: the kernel set the result, the flags and the address and bytes of each region it flags
+    // written. Each is read through the raw pointer alone, never the whole struct (the rest is left as it was).
     unsafe {
-        // (every flag it reports is one the kernel is taken to start with: nothing goes into FPSR)
-        debug_assert_eq!((*p).fpsr_or & !FPSR_IN, 0);
         let region =
             |w: c_int, at: u64, bytes: *const u8, n: usize, what| (w != 0).then_some((Region { at, n, what }, bytes));
         Ok(Answer {
             result: (*p).result,
             writes: [
-                region((*p).acc_w, (*p).acc_at, (&raw const (*p).acc).cast(), ACC_BYTES, ACC),
-                region((*p).pen_w, (*p).pen_at, (&raw const (*p).pen).cast(), PENALTIES_BYTES, PENALTIES),
-                region((*p).table_w, (*p).table_at, (&raw const (*p).table).cast(), SCORES_BYTES, SCORES),
+                region((*p).acc_written, (*p).acc_at, (&raw const (*p).acc).cast(), ACC_BYTES, ACC),
+                region((*p).pen_written, (*p).pen_at, (&raw const (*p).pen).cast(), PENALTIES_BYTES, PENALTIES),
+                region((*p).table_written, (*p).table_at, (&raw const (*p).table).cast(), SCORES_BYTES, SCORES),
             ],
         })
     }
@@ -126,18 +163,16 @@ const ACC: &str = "the accumulator";
 const PENALTIES: &str = "the penalty table, group";
 const SCORES: &str = "the score table, group";
 
-/// The host pointers of the answer's regions, in order, when every one may be stored to: in the guest window and
-/// outside the game's main module (its code and read-only data, which the routine never writes). Asked before any
-/// store, on the plain path and in check mode alike.
+/// The host pointers of the answer's regions, in order (the kernel had each accepted by [`crate::store`]: a region
+/// it did not is a decline, never seen).
 fn destinations_ok(a: &Answer) -> Result<[*mut u8; 3], Reason> {
-    let image = host_sys::info::main_image();
     let mut to = [core::ptr::null_mut(); 3];
     for (t, w) in to.iter_mut().zip(&a.writes) {
         if let Some((r, _)) = *w {
-            if image.size != 0 && overlaps(r.at, r.n as u64, image.base, image.size) {
-                return Err(Reason::Image);
+            *t = (crate::store(r.at, r.n as u64)).cast::<u8>();
+            if t.is_null() {
+                return Err(Reason::Output);
             }
-            *t = host(r.at, r.n as u64).ok_or(Reason::Output)?;
         }
     }
     Ok(to)
@@ -162,7 +197,7 @@ fn store(a: &Answer, to: [*mut u8; 3], c: *mut Ctx) {
 fn destinations(k: Piece, entry: &Regs) -> Vec<Region> {
     let cell = |a: u64| span(a, 8).map(|s| s.ld64(0));
     let mut v = Vec::with_capacity(3);
-    if let Some(at) = cell(entry.x[31].wrapping_add(ACC_STACK_ARG)) {
+    if let Some(at) = cell(entry.x[SP].wrapping_add(ACC_STACK_ARG)) {
         v.push(Region { at, n: ACC_BYTES, what: ACC });
     }
     if k == Piece::Agent

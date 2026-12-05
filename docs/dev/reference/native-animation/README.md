@@ -102,6 +102,13 @@ repository: they need the game).
   implementation's detail, not the routine's, and that first kernel took the same capacity. The detail was taken out
   of the kit, the first kernel retired, and the curves kernel written again on 2026-12-05 by a second fresh run that
   saw only the corrected kit (`curves/SPEC.md` and `INTERFACE.md` as they stand, so the folder has no as-given copy).
+- The world kit was amended on 2026-12-05 after a review found a class where the lift and the Arm differ: under
+  flush-to-zero the Arm flushes an operation whose exact value lies below the smallest normal, the lift rounds first
+  and flushes only a subnormal result (`builder/crates/sem/src/fp.rs`), so an exact value in [2^-126 - 2^-150, 2^-126)
+  gives zero on the Arm and 2^-126 in the lift (a copied parent column of 2^-126 times a scale of 1 - 2^-24). The hook
+  must give the lift's bytes, so the kit now declines that class (`world/SPEC.md` 0.5, `ANIM_WORLD_NARROW`), and a
+  separate session amended the kernel to it, given the amended kit and the first kernel (`world/BRIEF-amendment.md`);
+  it passed the amended check. `world/SPEC-as-given.md` and `INTERFACE-as-given.md` keep what the first run was given.
 - Each other folder holds the kit as it stands (`SPEC.md`, `INTERFACE.md`) and, beside it, the wording the kernel's
   writer was given (`SPEC-as-given.md`, `INTERFACE-as-given.md`). After those kernels were written, spec reviews
   clarified their kits' wording on 2026-12-05 (and the headers' comments, in the kits; the crate keeps the headers the
@@ -114,7 +121,7 @@ repository: they need the game).
 | `rotations` | `anim_rotations.c` | `2026-12-05_071838_codex_anim-a-astra-e5a7113c` (Codex, gpt-6.2-astra) | `01a2465b-4e87-7851-a05f-0d11d22ec980` |
 | `curves` | `anim_curves.c` | `2026-12-05_112702_codex_anim-b-2-sol-d19e58db` (Codex, gpt-6.2-sol) | `01a2473e-b6dd-76a2-a32c-3607ab3f74da` |
 | `palette` | `anim_palette.c` | `2026-12-05_084726_codex_anim-c-sol-1e39916f` (Codex, gpt-6.2-sol) | `01a246ac-99c6-7352-aa22-3ab29ec457c1` |
-| `world` | `anim_world.c` | `2026-12-05_094234_codex_world-astra-3d10accc` (Codex, gpt-6.2-astra) | `01a246df-1574-7a11-a983-f541794ed186` |
+| `world` | `anim_world.c` | `2026-12-05_094234_codex_world-astra-3d10accc` (Codex, gpt-6.2-astra), amended by `2026-12-05_121137_codex_world-amend-astra-7aa73a94` (Codex, gpt-6.2-astra) | `01a246df-1574-7a11-a983-f541794ed186`, amendment `01a24767-89c2-7fb1-9ea2-223301fe039a` |
 | `bones` | `anim_bones.c` | `2026-12-05_093205_codex_bones-sol-9a6a2dda` (Codex, gpt-6.2-sol) | `01a246d5-7ba9-7a62-a066-232f8fa5d77f` |
 
 Each took 8 to 21 minutes and passed its check (four seeds of 20,000 cases a routine, flush-to-zero off and on, every
@@ -154,10 +161,6 @@ The checks are not in this repository: they need a dump of the game.
 
 - A code mod that changes these routines away from the words the sites check is not seen at run time: the kernels
   would still answer for them.
-- The world kernel flushes a result to zero under FZ where the exact value is below the smallest normal, as the Arm
-  does; the lift flushes after rounding (`builder/crates/sem/src/fp.rs`), so a product exactly at the boundary (a
-  copied column's 2^-126 times a scale of 1 - 2^-24) gives the smallest normal in the lift and zero in the kernel. The
-  world kit is being amended to decline that class, and the kernel after it.
 - On by default, as the cloth: the in-game check (`HOS_NATIVE_ANIMATION=check`: comparisons for every piece, 0
   mismatches) and the CPU timing against main (main, `=0` and on, interleaved; the switch off at start apart from the
   in-process A/B) are owed before the default stands (Phase 4).

@@ -182,6 +182,8 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "game.mapLoading" | "game.mapLoaded" => state_has(st::LOADING | st::MAP),
         "game.flags.set" => game_core::locations::Location::flags_setBool.func().is_some(),
         "game.pause" => state_has(st::MODE) && game_core::pause::features() & game_core::pause::feature::HOLD != 0,
+        "game.fadeOut" | "game.fadeIn" => state_has(st::MODE) && game_core::call::fade::available(),
+        "game.fadeState" => game_core::call::fade::available(),
         "player" | "player.state" => player_has(game_core::player::field::PRESENT),
         "player.state.position" => player_has(game_core::player::field::POS),
         "player.state.velocity" => player_has(game_core::player::field::VEL),

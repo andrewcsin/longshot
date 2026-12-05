@@ -422,6 +422,51 @@ flag({ id: "Sung", kind: "bool", bind: "ocarina.sung" });"#,
 }
 
 #[test]
+fn the_screen_fade_in_play_only() {
+    let s = Scratch::new("fade");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read", "camera.write"] }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"import { fadeIn, fadeOut, fadeState, state, update } from "longshot/game";
+import log from "longshot/log";
+let n = 0;
+update.on(() => {
+  if (state().mode !== "play") {
+    if (n > 0) log.info(`title ${fadeOut()} ${fadeState()}`);
+    return;
+  }
+  n += 1;
+  if (n === 1) log.info(`out ${fadeOut({ color: "white", speed: 3 })} ${fadeState()}`);
+  if (n === 2) log.info(`in ${fadeIn({ instant: true })} ${fadeState()}`);
+  if (n === 3) {
+    try { fadeOut({ speed: 5 }); } catch (e) { log.info(`speed ${e.name}`); }
+  }
+});"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "fade": async (game, assert) => {
+    game.enterMap("test-field");
+    await game.frames(4);
+    game.toTitle();
+    await game.frames(1);
+    const said = game.logs.map((l) => l.text).filter((t) => /^(title|out|in|speed) /.test(t));
+    assert.deepEqual(said.slice(0, 4), ["out true out", "in true clear", "speed ArgumentError", "title false clear"]);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "fade").status, Status::Passed, "{r:#?}");
+}
+
+#[test]
 fn flags_settings_and_the_ui_as_the_mod_wrote_it() {
     let s = a_mod(
         "ui",

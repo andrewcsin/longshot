@@ -8,7 +8,7 @@ member; [`photo-mode`](examples/photo-mode) is a worked example. How it works in
 | Permission | Allows |
 |---|---|
 | `state.read` | `camera.state()` |
-| `camera.write` | `camera.override()` and its handle's setters, `camera.setFovScale()`, `game.pause()`, `longshot/ui`'s `hideGameHud()` |
+| `camera.write` | `camera.override()` and its handle's setters, `camera.setFovScale()`, `game.pause()`, `game.fadeOut()` / `fadeIn()`, `longshot/ui`'s `hideGameHud()` |
 
 ## Reading the camera
 
@@ -231,6 +231,31 @@ A game build without them says so: `has("game.pause")` is false and `game.pause(
 does `hideGameHud()` (Longshot gives both only on the game build whose pause and layers it knows,
 [docs/dev/reference/camera.md](../dev/reference/camera.md)). Guard them as above, as the example does, and the photo mode
 works there too, flying over a world that goes on.
+
+## The game's screen fade: game.fadeOut and fadeIn
+
+The game fades the screen to black (or white) and back with one fade of its own: its cutscenes, doors and warps play it
+(their flows' `EventEventFadeOut` and `EventEventFadeIn` steps). A mod plays the same fade:
+
+```js
+import game from "longshot/game";
+
+if (game.fadeOut({ color: "black" })) {
+  // ... the screen goes black over about a second: fadeState() reads "fadingOut", then "out"
+  game.fadeIn();   // and comes back: "fadingIn", then "clear"
+}
+```
+
+- **Options**: `color` `"black"` (the default) or `"white"`; `speed` the game's preset, 0 (fastest) to 4, 1 (the
+  default) about a second, 3 slower (the game's flows use 0, 1 and 3); `instant: true` at once, with no fade.
+- **In play only**: elsewhere (the title screen, a map's load, an event, the pause menu) both answer false and nothing
+  fades. They need `camera.write`; `fadeState()` needs `state.read`.
+- **One fade for everyone**: the game's own events use the same fade, so an event that fades in brings the screen back
+  from a mod's fade too, and two mods' fades replace each other. `game.fadeState()` says where it is now: `"clear"`,
+  `"fadingOut"`, `"out"` or `"fadingIn"`, null before the game's UI is made.
+- **The fake game** has a fade of its own that takes each fade at once (`fadeOut` → `"out"`, `fadeIn` → `"clear"`).
+
+A game build without the fade says so: `has("game.fadeOut")` is false and the calls throw `NotAvailableError`.
 
 ## Testing a camera mod in the fake game
 

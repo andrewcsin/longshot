@@ -11,6 +11,7 @@ sees is [Camera](../../modding/camera.md) in the modding docs.
 | The gameplay lens (`camera.lens`'s engine callback: the mods' field-of-view factor, events, camera zero's view) | `game/crates/game-core/src/camera/lens.rs` |
 | The fields a rig writes (the player camera's angles and state, the projection's near plane), the lens's links | `game/crates/game-core/src/layout/camera.rs` |
 | The pause manager and the 2D layer | `game/crates/game-core/src/pause.rs`, `game/crates/game-core/src/layout/pause.rs` |
+| The screen fade (`game.fadeOut` / `fadeIn` / `fadeState`) | `game/crates/game-core/src/call/fade.rs` ([below](#the-screen-fade)) |
 | The mouse turning the player camera (Mouse camera: Native) | [`game/crates/game-core/src/camera/mouse.rs`](../../../game/crates/game-core/src/camera/mouse.rs) (its host half: [`host/mouse_native.c`](../../../host/mouse_native.c)) |
 | The sites | `camera.view`, `camera.lens`, `camera.update` in `game/sites/sites.toml` |
 | Disable camera centering (`camera.followYaw`, an outcome site: the follow camera's movement yaw skipped) | the camera-centering system mod, [`game/mods/camera-centering`](../../../game/mods/camera-centering) |
@@ -182,3 +183,21 @@ go (`CONVERSATION_HIDDEN_VTABLES`: the lock-on, the counters, the timer, the ite
 enemy's name, the cutscene's skip prompt), and the log's screen itself while it is closed or closing
 (`MESSAGE_LOG_FLAGS`' `MESSAGE_LOG_SHOWN` bit clear, or `MESSAGE_LOG_STATE` closing): it draws the text box's button
 guide ("Hide", "Conversation Log") then.
+
+## The screen fade
+
+`game.fadeOut` / `fadeIn` play the game's own fade as its flows' fade steps do (build e0f3ccfa; `game_core::call::fade`),
+called on the main thread at the mod's call, in play only:
+
+| Step | What the code does |
+|---|---|
+| The fade layout | the UI manager `[[0x84c9e098]]`'s lookup `f_826caf30(manager, 0xf7450aa2)`; 0: no fade now (false) |
+| Colour and speed | `f_833fb780(layout, color, speed, 0, 0)`: sets the layout's "Color" animation frame (0 black, 1 white) and its speed preset (0 to 4, from tables at +0x2b0 / +0x2d8); only field writes, which the layout's update reads |
+| Out | the layout's vtable +0x28 (open) with 1 (played) or 3 (at once), as `ExecuteEventFadeOut*` / `SeqExecuteEventFadeOut` |
+| In | vtable +0x30 (close) with -1 (played) or -4 (at once), as `ExecuteEventFadeIn` |
+| `fadeState` | the layout's byte +0x1a6: 0 clear, 1 opening, 2 shown, 3 closing |
+
+Seen in game (`dev.py game-tests`, a save in play, the calls made on `sead::MainThread`): out with speed 1 went 0 → 1
+(opening) → 2 (shown) in about 64 frames; a played in went 3 (closing) → 0 (clear); in at once went to 0 the next frame. The game's flows call the
+same functions from their worker threads (`ModuleSystemWorker*`); a call on the main thread between frames' updates
+leaves the request (+0x1a5) that the layout's next update takes.

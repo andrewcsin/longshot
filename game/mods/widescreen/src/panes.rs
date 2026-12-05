@@ -775,6 +775,44 @@ mod tests {
     }
 
     #[test]
+    fn the_mod_stopped_has_the_squeezed_overlay_s_panes_remade_at_the_game_s_shape() {
+        // (the header and prompt bar are no noted panes: marking the noted root alone left them squeezed in game)
+        const OVERLAY: u64 = 0x4000;
+        const OTHER: u64 = 0x8000;
+        const ROOT: u64 = 0x5_ff00;
+        const FOOTER: u64 = 0x6_0000;
+        const PROMPT: u64 = 0x6_0060;
+        const ELSEWHERE: u64 = 0x9_0000;
+        let mut mem = FakeMem::default();
+        mem.add(ROOT, OVERLAY, ("SystemOverlay_00", "RootPane"), [0.0, 0.0, 3840.0, 2160.0]);
+        mem.add(FOOTER, OVERLAY, ("SystemOverlay_00", "N_Footer_00"), [0.0, 0.0, 3840.0, 200.0]);
+        mem.add(PROMPT, OVERLAY, ("SystemOverlay_00", "Pa_Guide_00"), [0.0, 0.0, 200.0, 60.0]);
+        mem.add(ELSEWHERE, OTHER, ("PaShortCutSlideList_00", "N_SlideList_00"), [0.0, 0.0, 1000.0, 100.0]);
+        let mut ui = Ui::new();
+        let inp = TickIn {
+            ratio: 21.0 / 9.0,
+            hud_layout: 0,
+            menus_extended: false,
+            keep_mask: 0x15,
+            keep_forced: false,
+            placements: [DEFAULT_PLACEMENT; 3],
+        };
+        ui.tick(&inp, &mem);
+        ui.note_squeezed(&mem, OVERLAY);
+        ui.placed(&mut mem, FOOTER, ROOT, Scope::default());
+        assert!(mem.get(FOOTER).xx < 1.0, "squeezed while the mod runs");
+        for p in mem.panes.values_mut() {
+            p.dirty = false;
+        }
+        ui.release(&mut mem);
+        for pane in [ROOT, FOOTER, PROMPT] {
+            assert!(mem.get(pane).dirty, "{pane:#x}: its transform made again by the game");
+        }
+        assert!(!mem.get(ELSEWHERE).dirty, "another layout's pane, not noted: left alone");
+        assert!(ui.squeezed.is_empty());
+    }
+
+    #[test]
     fn a_menus_root_is_drawn_smaller_on_a_narrower_screen() {
         let mut ui = Ui::new();
         let mut mem = FakeMem::default();

@@ -29,9 +29,7 @@ pub fn gate(site: Site, r: &Regs) -> Outcome {
         return Err("mxcsr");
     }
     // SAFETY: compile-time CPU features of these same C translation units.
-    if matches!(site, Site::Rows1 | Site::Rows2 | Site::Pemit | Site::Gravity | Site::Velocity)
-        && unsafe { vfx_fast_build() } == 0
-    {
+    if site == Site::Velocity && unsafe { vfx_fast_build() } == 0 {
         return Err("isa");
     }
     if matches!(site, Site::Rows1 | Site::Rows2) && plus(r.x[20], MATRIX)? != r.x[24] {

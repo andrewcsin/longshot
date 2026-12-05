@@ -153,14 +153,12 @@ fn callbacks_and_comparison_on_high_guest_memory() {
                 let mut c = at_site(name, base);
                 c.fpcr = fpcr;
                 MODE.store(Mode::On as u8, Relaxed);
-                let fast = unsafe { ffi::vfx_fast_build() } != 0;
-                let gated = matches!(name, "vfx.rows1" | "vfx.rows2" | "vfx.gravity" | "vfx.pemit" | "vfx.velocity");
-                assert_eq!(run(name, &mut c), i32::from(fast || !gated), "{name}");
+                let answered = name != "vfx.velocity" || fast();
+                assert_eq!(run(name, &mut c), i32::from(answered), "{name}");
                 assert_eq!(c.fpsr, 1 << 27);
                 let expected = fake::read(base, 0x8000);
                 let expected_x = c.x;
                 let expected_v = c.vreg;
-                let answered = fast || !gated;
                 c = at_site(name, base);
                 c.fpcr = fpcr;
                 MODE.store(Mode::Check as u8, Relaxed);
@@ -254,10 +252,6 @@ fn gravity_declines_and_guest_flush_control() {
     let _guard = locked();
     let name = "vfx.gravity";
     declined(name, "fpcr", |c| c.fpcr = 1 << 22);
-    if !fast() {
-        declined(name, "isa", |_| {});
-        return;
-    }
     declined(name, "range", |c| c.x[31] = 8);
     declined(name, "store", |c| c.x[0] = LIMIT - 0x200);
     declined(name, "image", |_| fake::set_image_span(BASE + layout::FORCE, BASE + layout::FORCE + 1));
@@ -274,9 +268,22 @@ fn gravity_declines_and_guest_flush_control() {
         unsafe {
             ffi::gravity_visit_power_data(install);
         }
+        c.fpcr = 0;
+        fake::write_u32(BASE + 0x1700, 1); // Subnormal base on the ordinary power path.
         c.vreg[0][0] = 2.0f32.to_bits().into();
     });
-    declined(name, "value", |_| fake::write_u32(BASE + 0x1700, f32::NAN.to_bits()));
+    declined(name, "value", |c| {
+        // SAFETY: the visitor copies only the supplied licensed library entries.
+        unsafe {
+            ffi::gravity_visit_power_data(install);
+        }
+        c.vreg[0][0] = (1.0f32.to_bits() - 1).into();
+        fake::write_u32(BASE + 0x1700, f32::MIN_POSITIVE.to_bits());
+        fake::write_u64(BASE + 0x38, BASE + 0x1780);
+        fake::write_u32(BASE + 0x1780, 100.0f32.to_bits());
+        fake::write_u64(BASE + 0x40, BASE + 0x1790);
+        fake::write_u32(BASE + 0x1790, 1.0f32.to_bits());
+    });
     for fz in [false, true] {
         let mut c = at_site(name, BASE);
         c.fpcr = if fz { 1 << 24 } else { 0 };
@@ -303,10 +310,6 @@ fn rows_declines_and_flush_boundary() {
     let _guard = locked();
     let name = "vfx.rows2";
     declined(name, "fpcr", |c| c.fpcr = 1 << 25);
-    if !fast() {
-        declined(name, "isa", |_| {});
-        return;
-    }
     declined(name, "matrix", |c| c.x[24] += 1);
     declined(name, "finishing", |c| c.x[23] |= 1);
     declined(name, "range", |c| {
@@ -327,10 +330,6 @@ fn buffers_decline_before_publication() {
     let _guard = locked();
     let name = "vfx.pemit";
     declined(name, "fpcr", |c| c.fpcr = 1 << 22);
-    if !fast() {
-        declined(name, "isa", |_| {});
-        return;
-    }
     declined(name, "alias", |_| fake::write_u64(BASE + layout::WORD_AT, BASE + 0x100));
     declined(name, "slot", |c| {
         fake::write_u32(BASE + layout::MODE, 1);
@@ -486,25 +485,23 @@ fn check_detects_live_register_status_and_publication_faults() {
             assert!(site.diff(&candidate, &lifted).is_some());
         }
     }
-    if fast() {
-        for (name, tail, addr, p) in
-            [("vfx.pemit", "vfx.pemitEnd", BASE + 0x6000, 1), ("vfx.gravity", "", BASE + layout::FORCE, 0)]
-        {
-            let mut c = at_site(name, BASE);
-            let before = STATS.get(p, MISMATCH);
-            if tail.is_empty() {
-                fake::add_function(layout::GRAVITY, move |_| {
-                    fake::write(addr, &[0x55; 16]);
-                    host_sys::call::CallResult::default()
-                });
-                assert_eq!(run(name, &mut c), 1);
-            } else {
-                run(name, &mut c);
-                fake::write(addr, &[0x55; 4]);
-                run(tail, &mut c);
-            }
-            assert_eq!(STATS.get(p, MISMATCH), before + 1);
+    for (name, tail, addr, p) in
+        [("vfx.pemit", "vfx.pemitEnd", BASE + 0x6000, 1), ("vfx.gravity", "", BASE + layout::FORCE, 0)]
+    {
+        let mut c = at_site(name, BASE);
+        let before = STATS.get(p, MISMATCH);
+        if tail.is_empty() {
+            fake::add_function(layout::GRAVITY, move |_| {
+                fake::write(addr, &[0x55; 16]);
+                host_sys::call::CallResult::default()
+            });
+            assert_eq!(run(name, &mut c), 1);
+        } else {
+            run(name, &mut c);
+            fake::write(addr, &[0x55; 4]);
+            run(tail, &mut c);
         }
+        assert_eq!(STATS.get(p, MISMATCH), before + 1);
     }
 }
 
@@ -535,15 +532,13 @@ fn check_pairs_recursion_shared_exits_and_abandoned_frames() {
     run("vfx.clocksEnd", &mut c);
     assert_eq!(STATS.get(2, COMPARE), before + 1);
 
-    if fast() {
-        let mut c = at_site("vfx.rows1", BASE);
-        let before = STATS.get(3, COMPARE);
-        run("vfx.rows1", &mut c);
-        run("vfx.rows2", &mut c);
-        assert_eq!(PENDING.with_borrow(Vec::len), 2);
-        run("vfx.rowsEnd", &mut c);
-        assert_eq!(STATS.get(3, COMPARE), before + 2);
-    }
+    let mut c = at_site("vfx.rows1", BASE);
+    let before = STATS.get(3, COMPARE);
+    run("vfx.rows1", &mut c);
+    run("vfx.rows2", &mut c);
+    assert_eq!(PENDING.with_borrow(Vec::len), 2);
+    run("vfx.rowsEnd", &mut c);
+    assert_eq!(STATS.get(3, COMPARE), before + 2);
     let mut c = at_site("vfx.reschedule", BASE);
     c.x[8] = c.x[22];
     let before = STATS.get(5, COMPARE);

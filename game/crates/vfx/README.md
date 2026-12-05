@@ -12,7 +12,7 @@ The engine installs the particle hooks from `callbacks()`. The `PIECES` table in
 | Velocity | `velocity` | Particle random state, velocity attribute and optional stream bounds |
 | Emission | `count`, `packet`, `reschedule`, `advance` | Particle count, submission packet, interval and elapsed time |
 
-The site names have the `vfx.` prefix. Gravity, particle buffers, emitter rotation and velocity require an x86-64-v3 build. The plain build omits all four from installation. Pemit measured 2,056 ns against 1,566 ns and erows measured 833 ns against 534 ns there. Gravity, pemit, velocity and both creation stretches currently stay translated on every build because the stack-residue proof found observable differences. The closing log gives the answered calls, decline reasons, comparisons, mismatches and outstanding comparisons for each piece.
+The site names have the `vfx.` prefix. Gravity, particle buffers, velocity and both creation stretches stay translated on every build until their specifications account for observable stack writes. The fresh gravity, buffer, rotation and emission kernels can all answer on plain x86-64. Rotation hooks currently install only on x86-64-v3. The closing log gives the answered calls, decline reasons, comparisons, mismatches and outstanding comparisons for each piece.
 
 ## Guest state
 

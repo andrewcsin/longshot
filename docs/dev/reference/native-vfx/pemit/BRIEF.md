@@ -1,3 +1,5 @@
+# Implementer brief
+
 Write `vfx_pemit.c`, the host kernel for **a particle emitter's per-frame buffer update and draw constants (the
 published word, the three buffer copies and the per-slot marks, and the 0x1d0-byte block of draw constants built from
 three animated angles and the emitter set's matrix); implement `vfx_pemit`**, from the specification in this folder.
@@ -39,5 +41,3 @@ counts; the bench against the target; the kernel's line count; the time taken; a
 ambiguous, quoted, with what you assumed.
 
 The flush-to-zero boundary in SPEC.md requires an untouched decline even when the eventual outputs would agree. The check counts calls in this class and fails an answer.
-
-**This is an amendment pass.** The kernel source in this folder was written by another session from the previous version of this spec; it was exact on everything the old check compared. The spec now makes one class a **required decline**: under flush-to-zero, calls whose results can land just below the smallest normal and round up to it (see SPEC.md and INTERFACE.md for the class and its reason). The check generates that class and fails any answer to it. Make the kernel follow the amended spec and keep it exact and fast; a conservative test (declining a little more widely) is allowed, answering the class is not. You may restructure it as you like. You may read that file as well as the four kit files.

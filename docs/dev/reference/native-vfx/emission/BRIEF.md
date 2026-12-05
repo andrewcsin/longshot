@@ -1,3 +1,5 @@
+# Implementer brief
+
 Write `vfx_emission.c`, the host kernel for the four arithmetic passes of the emitter's emission step, from the specification in this folder. Your time box is three hours. At the end, stop and report where you are.
 
 You may read only `SPEC.md`, `INTERFACE.md`, `HARNESS.md` and `vfx_emission.h`, all in your working folder. Do not open, list or search anything outside this folder, including repositories, notes, game files, earlier kernels or the web. Do not open `run_check.py` or what it runs. Only run it. Its output is your feedback, including the case inputs and expected and actual bytes for mismatches.
@@ -18,5 +20,3 @@ Done means `OVERALL: PASS` at the default size (four seeds of 20,000 cases for e
 Report in at most 300 words. Include completion status, the checker summary and answered/declined counts, the bench results against target, the kernel's line count and elapsed time. Quote anything ambiguous in the specification and say what you assumed.
 
 Implement EMISSION_FZ_ROUNDUP for the count, packet and reschedule operations as specified. The required decline precedes publication even when a subsequent rounding or selection absorbs the difference.
-
-**This is an amendment pass.** The kernel source in this folder was written by another session from the previous version of this spec; it was exact on everything the old check compared. The spec now makes one class a **required decline**: under flush-to-zero, calls whose results can land just below the smallest normal and round up to it (see SPEC.md and INTERFACE.md for the class and its reason). The check generates that class and fails any answer to it. Make the kernel follow the amended spec and keep it exact and fast; a conservative test (declining a little more widely) is allowed, answering the class is not. You may restructure it as you like. You may read that file as well as the four kit files.

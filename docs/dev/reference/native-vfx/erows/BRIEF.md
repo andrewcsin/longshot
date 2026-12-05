@@ -1,3 +1,5 @@
+# Implementer brief
+
 Write `vfx_erows.c`, the host kernel for **the particle emitter's rotation rows (three rows of rotation and scale built
 from three animated angles, an animated offset row, and a copy of the emitter's matrix, written into the emitter
 record); implement `vfx_erows`**, from the specification in this folder. Time box: 90 minutes; at the end of it, stop
@@ -38,5 +40,3 @@ counts; the bench against the target; the kernel's line count; the time taken; a
 ambiguous, quoted, with what you assumed.
 
 The new EROWS_FZ_ROUNDUP reason is mandatory for the exact interval in SPEC.md. Check the whole step before publishing either write.
-
-**This is an amendment pass.** The kernel source in this folder was written by another session from the previous version of this spec; it was exact on everything the old check compared. The spec now makes one class a **required decline**: under flush-to-zero, calls whose results can land just below the smallest normal and round up to it (see SPEC.md and INTERFACE.md for the class and its reason). The check generates that class and fails any answer to it. Make the kernel follow the amended spec and keep it exact and fast; a conservative test (declining a little more widely) is allowed, answering the class is not. You may restructure it as you like. You may read that file as well as the four kit files.

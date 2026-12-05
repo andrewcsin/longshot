@@ -1,3 +1,5 @@
+# Implementer brief
+
 Write `vfx_gravity.c`, the host kernel for **the particles' gravity and air-resistance step**, from the specification in this folder. Time box: one hour. At the end of it, stop and report where you are.
 
 **You may read only these files, all in your working folder:** `SPEC.md`, `INTERFACE.md`, `HARNESS.md` and `vfx_gravity.h`. Do not open, list or search anything outside this folder: no other folder on this PC, no repository, no notes, no game files, no earlier kernel, no web. Do not open `run_check.py` or what it runs. Only run it. Your feedback is its output: pass or fail, and for a mismatch the case's inputs, the expected bytes and yours.
@@ -19,5 +21,3 @@ Use the Python on your PATH. The runner locates the kit Python and writes `check
 
 
 The flush-to-zero boundary in SPEC.md requires an untouched decline even when the eventual outputs would agree. The check counts calls in this class and fails an answer.
-
-**This is an amendment pass.** The kernel source in this folder was written by another session from the previous version of this spec; it was exact on everything the old check compared. The spec now makes one class a **required decline**: under flush-to-zero, calls whose results can land just below the smallest normal and round up to it (see SPEC.md and INTERFACE.md for the class and its reason). The check generates that class and fails any answer to it. Make the kernel follow the amended spec and keep it exact and fast; a conservative test (declining a little more widely) is allowed, answering the class is not. You may restructure it as you like. You may read that file as well as the four kit files.

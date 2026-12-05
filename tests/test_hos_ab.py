@@ -398,6 +398,9 @@ WIRED = {
     # ub_overlay/gpu_buffer_bind paths; when on, inline active-UB envelope bypass,
     # cached SSBO addr/size reuse, and O(1) 64x2-way L1 ReadSpanTable run)
     "RX_VK_UBO_SSBO_FAST": "gpu/vk/vk_draw.cpp",
+    # (read at each recording's start: on, a read span's hit adds its pool's heat with a relaxed load and store; off, the
+    # locked add)
+    "RX_VK_SPAN_HEAT_PLAIN": "gpu/vk/vk_draw.cpp",
 }
 
 

@@ -258,6 +258,10 @@ mod tests {
             // (a name with a `%` of its own matches as it is written)
             (&pct, r"C:\Users\a%41b\x", r"%USERPROFILE%\x"),
             (&pct, r"D:\x\a%41b\y", r"D:\x\<user>\y"),
+            // (and in a URL, where its `%` is written `%25`)
+            (&pct, "file:///C:/Users/a%2541b/x", "file:///C:/Users/<user>/x"),
+            (&pct, "file:///D:/x/a%2541b/y", "file:///D:/x/<user>/y"),
+            (&pct, "open?path=C%3A%5CUsers%5Ca%2541b%5Cx", "open?path=%USERPROFILE%%5Cx"),
             // (a path written whole into a query: its separators escaped too)
             (&ana, "open?path=%2Fsrv%2Fana%2Fx", "open?path=%2Fsrv%2F<user>%2Fx"),
             (&john, "open?path=C%3A%5CUsers%5CJohn%20Doe%5Cx", "open?path=%USERPROFILE%%5Cx"),

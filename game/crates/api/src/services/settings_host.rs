@@ -206,21 +206,48 @@ fn generation_of(rows: &[MenuRow]) -> u64 {
 
 /// The renderer's capabilities' two hashes, each plus 1 (0: none yet): their lists' (what the declarations' choices are
 /// made of: the generation's) and their state's (the locks and the upscalers' reasons: [`Fact::CapsState`], row
-/// state), asked of the renderer at most every [`CAPS_EVERY_NS`]: `fill_capabilities` probes the upscalers and hashes
-/// every list each call, and this ran at every frame on the main thread (0.18 % of its samples, Hyrule Field) for a
-/// value that moves when a card, a monitor or a list changes. A change is seen within a quarter of a second; none yet
-/// is asked again at once (the fake renderer of the tests at every call).
+/// state), of [`caps`]'s sample.
 ///
 /// [`Fact::CapsState`]: super::settings_push::Fact::CapsState
 fn caps_hashes() -> (u64, i64) {
-    static KEPT: std::sync::Mutex<(i64, u64, i64)> = std::sync::Mutex::new((i64::MIN, 0, 0));
+    let kept = caps_sample();
+    (kept.lists, kept.state)
+}
+
+/// The renderer's capabilities as [`caps_hashes`] took them: what every row and declaration is built from, so a row's
+/// state and the fact that sends it again ([`Fact::CapsState`]) come from one answer. A row read live between two
+/// samples could show a lock (or an upscaler's reason, a ceiling, a choice) that came and went inside one window: both
+/// samples the same, the fact never moved and the row kept it (#3277). `None` with no renderer.
+///
+/// [`Fact::CapsState`]: super::settings_push::Fact::CapsState
+fn caps() -> Option<Arc<LsCapabilities>> {
+    caps_sample().caps
+}
+
+/// The renderer's answer and its two hashes, as [`caps_sample`] keeps them.
+#[derive(Clone, Default)]
+struct CapsKept {
+    /// When it was asked (the host's clock).
+    at: i64,
+    lists: u64,
+    state: i64,
+    caps: Option<Arc<LsCapabilities>>,
+}
+
+/// The renderer's capabilities, asked at most every [`CAPS_EVERY_NS`]: `fill_capabilities` probes the upscalers and
+/// hashes every list each call, and this ran at every frame on the main thread (0.18 % of its samples, Hyrule Field)
+/// for a value that moves when a card, a monitor or a list changes. A change is seen within a quarter of a second;
+/// none yet is asked again at once (the fake renderer of the tests at every call).
+fn caps_sample() -> CapsKept {
+    static KEPT: std::sync::Mutex<CapsKept> = std::sync::Mutex::new(CapsKept { at: 0, lists: 0, state: 0, caps: None });
     let now = host_sys::time::now_ns();
-    let sample = |kept: &mut (i64, u64, i64), window: bool| {
-        if !window || kept.1 == 0 || now.saturating_sub(kept.0) >= CAPS_EVERY_NS {
-            let (lists, state) = link::capabilities().map_or((0, 0), |c| caps_hashes_of(&c));
-            *kept = (now, lists, state);
+    let sample = |kept: &mut CapsKept, window: bool| {
+        if !window || kept.lists == 0 || now.saturating_sub(kept.at) >= CAPS_EVERY_NS {
+            let caps = link::capabilities().map(Arc::new);
+            let (lists, state) = caps.as_deref().map_or((0, 0), caps_hashes_of);
+            *kept = CapsKept { at: now, lists, state, caps };
         }
-        (kept.1, kept.2)
+        kept.clone()
     };
     #[cfg(test)]
     if CAPS_WINDOW_HERE.with(std::cell::Cell::get) {
@@ -231,10 +258,10 @@ fn caps_hashes() -> (u64, i64) {
 
 #[cfg(test)]
 thread_local! {
-    /// (tests) [`caps_hashes`] keeps the renderer's answer for [`CAPS_EVERY_NS`] on this thread, by this thread's fake
+    /// (tests) [`caps_sample`] keeps the renderer's answer for [`CAPS_EVERY_NS`] on this thread, by this thread's fake
     /// clock, as the game does, where the fake renderer is otherwise asked at every call.
     static CAPS_WINDOW_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static CAPS_KEPT_HERE: std::cell::RefCell<(i64, u64, i64)> = const { std::cell::RefCell::new((i64::MIN, 0, 0)) };
+    static CAPS_KEPT_HERE: std::cell::RefCell<CapsKept> = std::cell::RefCell::default();
 }
 
 /// [`caps_hashes`] of capabilities `c`. The lists' hash takes in what the renderer's own `generation` does
@@ -267,7 +294,7 @@ fn caps_hashes_of(c: &LsCapabilities) -> (u64, i64) {
     (lists.finish().wrapping_add(1).max(1), i64::from_ne_bytes(state.finish().to_ne_bytes()) | 1)
 }
 
-/// How long [`caps_hashes`] keeps the renderer's answer.
+/// How long [`caps_sample`] keeps the renderer's answer.
 const CAPS_EVERY_NS: i64 = 250_000_000;
 
 /// A service row's kind as `SettingsHostDecl.kind` says it.
@@ -396,6 +423,8 @@ fn list_choices(list: &str, caps: Option<&LsCapabilities>) -> Vec<J> {
 /// the control bridge's rows (longshot-game's menu.rs), which name a choice by its text.
 #[must_use]
 pub fn list_choice_texts(list: &str) -> Vec<String> {
+    // (asked live: the bridge makes its lists again by the renderer's own generation, longshot-game's menu.rs
+    // caps_generation, so a list a sample had not seen yet would be kept until the next change)
     list_choices(list, link::capabilities().as_ref()).iter().map(plain_text).collect()
 }
 
@@ -563,7 +592,7 @@ pub fn service_decl_json(r: &MenuRow, caps: Option<&LsCapabilities>) -> J {
 /// The top a row's values stop at on this PC (`"choiceTop"`), `None` for none.
 fn top_of(r: &MenuRow) -> Option<i64> {
     r.native.choice_top.as_ref()?;
-    top_in(r, link::capabilities().as_ref())
+    top_in(r, caps().as_deref())
 }
 
 /// [`top_of`] from capabilities read already (the declarations' read: one capabilities read for all its rows).
@@ -592,7 +621,7 @@ fn not_pickable(r: &MenuRow, caps: Option<&LsCapabilities>) -> Vec<i64> {
 
 /// Whether a row takes `v` from a set: not one of its values shown only ([`not_pickable`]), nor past its top.
 fn pickable(r: &MenuRow, v: i64) -> bool {
-    !not_pickable(r, link::capabilities().as_ref()).contains(&v) && top_of(r).is_none_or(|t| v <= t)
+    !not_pickable(r, caps().as_deref()).contains(&v) && top_of(r).is_none_or(|t| v <= t)
 }
 
 /// A settings service's row as the mod reads its declaration, already translated into `id`'s words (`say_lit` for a
@@ -661,12 +690,12 @@ fn read_decls_said(
     said_rec: impl Fn(J) -> J,
 ) -> Vec<J> {
     let wanted = |key: &str, page: &str| keys.iter().any(|k| k == key) || pages.iter().any(|p| p == page);
-    let caps = link::capabilities();
+    let caps = caps();
     let status = link::status();
     let mut list: Vec<J> = rows
         .iter()
         .filter(|r| placed(r) && wanted(&r.key, &r.section.tab))
-        .map(|r| service_decl_said(r, caps.as_ref(), status.as_ref(), &say_lit, &say_j))
+        .map(|r| service_decl_said(r, caps.as_deref(), status.as_ref(), &say_lit, &say_j))
         .collect();
     if pages.iter().any(|p| p == "recordings") || keys.iter().any(|k| super::recordings::owns(k)) {
         list.extend(
@@ -903,7 +932,7 @@ fn service_value(r: &MenuRow, v: i64) -> Option<SettingValue> {
         SettingKind::Toggle | SettingKind::Binding { .. } => SettingValue::Bool(v != 0),
         SettingKind::Choice { .. } => {
             let i = v.checked_sub(r.native.first)?;
-            let n = choices_of(r, link::capabilities().as_ref()).len();
+            let n = choices_of(r, caps().as_deref()).len();
             (0..i64::try_from(n).ok()?).contains(&i).then_some(SettingValue::Int(i))?
         }
         SettingKind::Slider { .. } => SettingValue::Int(v),
@@ -947,7 +976,7 @@ fn size_of_value(r: &MenuRow, v: i64) -> Option<(u32, u32)> {
         _ => return None,
     };
     let i = usize::try_from(v.checked_sub(r.native.first)?.checked_sub(own)?).ok()?;
-    let caps = link::capabilities()?;
+    let caps = caps()?;
     let z = caps.sizes().get(i)?;
     Some((u32::from(z.w), u32::from(z.h)))
 }
@@ -1068,12 +1097,12 @@ impl Services {
         // priority follows it, Frame generation by where NVIDIA Streamline would start or stop, before Vulkan)
         let index = RowIndex::of(&rows);
         let status = link::status();
-        let caps = link::capabilities();
+        let caps = caps();
         let gyro = host_sys::input::gyro_status();
         for r in index.restart_when.iter().filter_map(|&i| index.rows.get(i)) {
             let value = int_of_value(&r.value) + r.native.first;
             let holds = r.native.restart_when.as_ref().is_some_and(|e| {
-                self.with_facts_in(&rows, &index, value, J::Null, false, status.as_ref(), caps.as_ref(), gyro, |n| {
+                self.with_facts_in(&rows, &index, value, J::Null, false, status.as_ref(), caps.as_deref(), gyro, |n| {
                     e.eval(n).truth()
                 })
             });
@@ -1485,7 +1514,7 @@ impl Services {
 
     /// The rows of `keys` now, before their words are looked up (null for a key with none).
     fn rows_raw<K: AsRef<str>>(&self, rows: &[MenuRow], index: &RowIndex, keys: &[K]) -> Vec<J> {
-        let caps = link::capabilities();
+        let caps = caps();
         let status = link::status();
         let pending = self.restart_pending();
         let gyro = host_sys::input::gyro_status();
@@ -1496,8 +1525,8 @@ impl Services {
                     return self.settings_host.borrow_mut().recordings.state(k).unwrap_or(J::Null);
                 }
                 let Some(r) = index.placed(k) else { return J::Null };
-                let mut j = service_state_json_in(r, caps.as_ref(), status.as_ref(), pending.iter().any(|p| p == k));
-                self.rules_state(rows, index, r, &mut j, status.as_ref(), caps.as_ref(), gyro);
+                let mut j = service_state_json_in(r, caps.as_deref(), status.as_ref(), pending.iter().any(|p| p == k));
+                self.rules_state(rows, index, r, &mut j, status.as_ref(), caps.as_deref(), gyro);
                 j
             })
             .collect()
@@ -1653,13 +1682,13 @@ impl SettingsHostApi for Services {
         let is_choice = matches!(r.kind, SettingKind::Choice { .. });
         let needs_caps =
             has_rules || (is_choice && (r.native.choices_from.is_some() || r.key == "frame_generation_target"));
-        let caps = needs_caps.then(link::capabilities).flatten();
+        let caps = needs_caps.then(caps).flatten();
         let status = (has_rules || (is_choice && r.native.choices_from.is_some())).then(link::status).flatten();
-        let choices = is_choice.then(|| choices_of_in(r, caps.as_ref(), status.as_ref()));
+        let choices = is_choice.then(|| choices_of_in(r, caps.as_deref(), status.as_ref()));
         let mut out = Vec::with_capacity(vals.len());
         if has_rules {
             let gyro = host_sys::input::gyro_status();
-            self.with_facts_in(&rows, &index, 0, J::Null, false, status.as_ref(), caps.as_ref(), gyro, |ctx| {
+            self.with_facts_in(&rows, &index, 0, J::Null, false, status.as_ref(), caps.as_deref(), gyro, |ctx| {
                 for v in vals {
                     ctx.value = i64::from(v);
                     let t = crate::settings::when::Rule::first(&r.native.text_when, &*ctx)

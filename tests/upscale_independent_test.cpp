@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdarg>
+#include <map>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -46,7 +47,24 @@ struct VkImageBlit { Layers srcSubresource, dstSubresource; Offset srcOffsets[2]
 struct Extent { uint32_t width = 0, height = 0, depth = 0; };
 struct VkImageCopy { Layers srcSubresource; Offset srcOffset; Layers dstSubresource; Offset dstOffset; Extent extent; };
 // (fx: a mod's output effect of the SDR picture on, the CRT filter's for one, as vk_effects.cpp says, set here as the test's own)
-struct { int upscale = 0, framegen = 0, fx = 0; } opts;
+// (the menu's Window scaling filter as framegen_scale reads it: an int, or one the menu changes meanwhile (change: 0 at
+// each reading, k once after the k-th, then held): the pass's mode and its log line must still name the same filter. A
+// copy is one reading, held, as an int's copy is)
+struct Upscale {
+    mutable int v = 0, count = 0;
+    int change = -1;
+    Upscale() = default;
+    Upscale(const Upscale& o) : v(int(o)) {}
+    Upscale& operator=(const Upscale& o) { v = int(o), count = 0, change = -1; return *this; }
+    Upscale& operator=(int x) { v = x; return *this; }
+    operator int() const {
+        const int r = v;
+        count++;
+        if (change == 0 || count == change) v = v == 1 ? 2 : 1;
+        return r;
+    }
+};
+struct { Upscale upscale; int framegen = 0, fx = 0; } opts;
 struct LsSettings { int sharpness = 0; } now_settings;   // (the game's snapshot)
 const LsSettings& settings_now() { return now_settings; }
 int framegen_running() { return opts.framegen; }   // (vk_framegen.cpp: the row's value, no change waiting for a restart)
@@ -76,7 +94,8 @@ int pipe_calls = 0, sampler_calls = 0, image_calls = 0, dispatches = 0, blits = 
 int destroyed_pipes = 0, destroyed_layouts = 0, destroyed_sets = 0, waits = 0, flushes = 0;
 bool pipe_fail = false, sampler_fail = false, image_fail = false, pq_pipe_fail = false;
 uint64_t next_handle = 100;
-uint32_t made_w = 0, made_h = 0, dispatched_w = 0, dispatched_h = 0;
+std::map<VkImageView, std::pair<uint32_t, uint32_t>> view_size;   // (each image made, by its view)
+uint32_t made_w = 0, made_h = 0, dispatched_w = 0, dispatched_h = 0, dst_w = 0, dst_h = 0;
 int made_usage = 0, made_format = 0, dispatched_mode = -1;
 uint64_t dispatched_pipe = 0;
 float dispatched_x0 = -1, dispatched_x1 = -1;
@@ -114,7 +133,7 @@ bool make_img(Img& i, uint32_t w, uint32_t h, int format, int usage) {
     CHECK(w && h && (format == VK_FORMAT_R8G8B8A8_UNORM || format == VK_FORMAT_A2B10G10R10_UNORM_PACK32));
     ++image_calls; made_w = w; made_h = h; made_usage = usage; made_format = format;
     if (image_fail) { image_fail = false; i.image = ++next_handle; return false; } // image made, view failed
-    i.image = ++next_handle; i.view = ++next_handle; return true;
+    i.image = ++next_handle; i.view = ++next_handle; view_size[i.view] = {w, h}; return true;
 }
 void to_general(int, VkImage image) { CHECK(image); }
 void full_barrier(int) {}
@@ -137,11 +156,17 @@ void pass(int, const Pipe& p, std::initializer_list<std::pair<VkImageView, VkSam
     dispatched_side = pc.side; dispatched_x0 = pc.x0; dispatched_x1 = pc.x1;
     std::memcpy(dispatched_crop, pc.crop, sizeof dispatched_crop);
     dispatched_w = w; dispatched_h = h; sampled_view = b.begin()->first; dispatched_pipe = p.pipe;
+    const auto out = view_size.find((b.begin() + 1)->first);   // (the image the pass stores into, when this fixture made it)
+    dst_w = out == view_size.end() ? 0 : out->second.first, dst_h = out == view_size.end() ? 0 : out->second.second;
 }
 char log_text[512];   // (the last line logged)
-void logf(const char* format, ...) {
+// (its arguments as logf's: the filter, read once into whatever type the scaler keeps it in, an int)
+template <class T> T log_arg(T v) { return v; }
+int log_arg(const Upscale& u) { return int(u); }
+template <class... A> void logf(const char* format, A... a) {
     CHECK(dispatches > 0); ++logs;
-    va_list ap; va_start(ap, format); std::vsnprintf(log_text, sizeof log_text, format, ap); va_end(ap);
+    if constexpr (sizeof...(a) == 0) std::snprintf(log_text, sizeof log_text, "%s", format);
+    else std::snprintf(log_text, sizeof log_text, format, log_arg(a)...);
 }
 // This spy covers the production scaler's routing into the output effects, not their pixels/resources.
 int fx_calls = 0, fx_after_dispatches = 0;
@@ -167,15 +192,61 @@ void reset() {
     pipe_fail = sampler_fail = image_fail = pq_pipe_fail = false;
     fx_calls = fx_after_dispatches = 0; fx_available = true;
 }
+// (the matrix's three states, which the scaler is called in: as played; frame generation on, its made frames' pass (on
+// when RX_VK_FRAMEGEN allows it: the fixture's second run); headless (a shot's or a test's pass))
+void in_state(int state) {
+    opts.framegen = state == 1 ? 2 : 0;
+    dev.offscreen = state == 2;
+    const char* allow = std::getenv("RX_VK_FRAMEGEN");
+    CHECK(framegen_on() == (state == 1 && allow && std::atoi(allow) != 0));
+}
 VkImage draw(const int* crop = nullptr, uint32_t dw = 2560, uint32_t dh = 1440, bool pq = false) {
     return framegen_scale(1, 12, 11, 2560, 1440, crop, dw, dh, pq);
 }
 // (the window larger than the picture: where the Window scaling filter does something)
 VkImage up(bool pq = false) { return draw(nullptr, 3840, 2160, pq); }
 int main() {
-    // (RX_VK_UPSCALE_LOG's line, the first dispatch's only: the mode the pass ran and the filter chosen, here Lanczos at
-    // the window's own size)
-    reset(); opts.upscale = 2; CHECK(draw() && dispatched_mode == 3);
+    // (a filter the menu changes meanwhile (UPSCALE_FLIP: 0 at each reading, k once after the k-th), read for the first
+    // dispatch, the one RX_VK_UPSCALE_LOG logs, the SDR picture's or Native HDR's (UPSCALE_PQ): the mode the pass ran
+    // and the filter its line names are one reading's, whatever the readings and their number)
+    const bool pq_first = std::getenv("UPSCALE_PQ") != nullptr;
+    if (const char* flip = std::getenv("UPSCALE_FLIP")) {
+        reset(); opts.upscale = 1; opts.upscale.change = std::atoi(flip);
+        CHECK(draw(nullptr, 3840, 2160, pq_first) && (dispatched_mode == 1 || dispatched_mode == 2));
+        char want[48];
+        std::snprintf(want, sizeof want, "mode %d (the filter %d), ", dispatched_mode, dispatched_mode);
+        if (!std::strstr(log_text, want)) std::fprintf(stderr, "dispatched mode %d, logged: %s\n", dispatched_mode, log_text);
+        CHECK(logs == 1 && std::strstr(log_text, want));
+        std::puts("PASS: the pass's mode and its log line take one reading of a filter the menu changes meanwhile");
+        return 0;
+    }
+    // (RX_VK_UPSCALE_LOG's line, the first dispatch's only, for a process's first call of each kind (UPSCALE_FIRST:
+    // "filter side sw sh dw dh crop_y", the crop sw x (sh - 2 crop_y) at 0,crop_y, or none for 0): a pass where the window
+    // takes one, the mode a pass runs, and the line naming that very mode and the filter chosen)
+    if (const char* first = std::getenv("UPSCALE_FIRST")) {
+        int f = 0, side = 0, cy = 0;
+        uint32_t sw = 0, sh = 0, dw = 0, dh = 0;
+        CHECK(std::sscanf(first, "%d %d %u %u %u %u %d", &f, &side, &sw, &sh, &dw, &dh, &cy) == 7);
+        reset(); opts.upscale = f;
+        if (side) wide_now = WideSides{0.125f, side};
+        const int crop[] = {0, cy, int(sw), int(sh) - 2 * cy};
+        framegen_scale(1, 12, 11, sw, sh, cy ? crop : nullptr, dw, dh, pq_first);
+        const uint32_t cw = sw, ch = sh - 2 * uint32_t(cy);
+        const bool shrink = cw > dw || ch > dh, one = cw == dw && ch == dh;
+        CHECK(dispatches == (f || side || shrink ? 1 : 0) + (side == 1 ? 1 : 0));   // (blurred sides: the 1/8 picture first)
+        if (dispatches) CHECK(dispatched_mode == (one && !side ? 3 : f));
+        if (std::getenv("RX_VK_UPSCALE_LOG")) {
+            char want[64];
+            std::snprintf(want, sizeof want, "upscale dispatched: mode %d (the filter %d), source %ux%u", dispatched_mode, f, sw, sh);
+            if (dispatches && !std::strstr(log_text, want)) std::fprintf(stderr, "%s: want \"%s\", logged: %s\n", first, want, log_text);
+            CHECK(dispatches ? logs == 1 && std::strstr(log_text, want) : logs == 0);
+        }
+        std::printf("PASS: the first call (%s) dispatches as the window needs and logs the mode it ran\n", first);
+        return 0;
+    }
+    // (and Lanczos at the window's own size, the SDR picture's or Native HDR's (UPSCALE_PQ): mode 3, and so logged)
+    reset(); opts.upscale = 2;
+    CHECK(draw(nullptr, 2560, 1440, pq_first) && dispatched_mode == 3);
     if (std::getenv("RX_VK_UPSCALE_LOG"))
         CHECK(logs == 1 && std::strstr(log_text, "upscale dispatched: mode 3 (the filter 2), source 2560x1440") &&
               std::strstr(log_text, "destination 2560x1440"));
@@ -347,7 +418,8 @@ int main() {
     opts.upscale = 2;
     CHECK(draw(nullptr, 1920, 1080, true) && fx_calls == 0 && made_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32);
     CHECK(dispatched_mode == 2 && dispatched_pipe == 5);   // (shrinking Native HDR's picture with Lanczos: Lanczos)
-    // (the whole matrix: the SDR picture and Native HDR's, no menu sides, blurred or black, Catmull-Rom and Lanczos, and
+    // (the whole matrix: the SDR picture and Native HDR's, no menu sides, blurred or black (the middle 16:9 of a 16:9-wide
+    // window's fourth, of 21:9's 0.119 and of a sliver's), Catmull-Rom and Lanczos, and
     // the picture's size: the pass reads the picture's own pixel (mode 3) exactly where the checked crop has the
     // window's size and no sides are drawn, the filter everywhere else, and mode 3 at the checked crop's own corner)
     {
@@ -358,17 +430,28 @@ int main() {
             {2560, 1440, odd, 1281, 719, true, {7, 3, 1281, 719}}, {2560, 1440, past_edge, 2552, 1432, true, {8, 8, 2552, 1432}},
             {1280, 720, nullptr, 1280, 720, true, {0, 0, 1280, 720}}, {3840, 2160, nullptr, 3840, 2160, true, {0, 0, 3840, 2160}},
             {5120, 2880, nullptr, 5120, 2880, true, {0, 0, 5120, 2880}}, {7680, 2160, nullptr, 7680, 2160, true, {0, 0, 7680, 2160}},
-            {8192, 1536, nullptr, 8192, 1536, true, {0, 0, 8192, 1536}}, {9400, 1763, nullptr, 9400, 1763, true, {0, 0, 9400, 1763}},
+            {648, 360, nullptr, 648, 360, true, {0, 0, 648, 360}}, {8192, 1536, nullptr, 8192, 1536, true, {0, 0, 8192, 1536}}, {9400, 1763, nullptr, 9400, 1763, true, {0, 0, 9400, 1763}},
             {2560, 1440, nullptr, 2304, 1600, false, {}},   // (as many pixels, another shape: the filter)
             {2560, 1440, nullptr, 2559, 1439, false, {}}, {2560, 1440, nullptr, 2561, 1441, false, {}},
             {2560, 1440, nullptr, 2560, 1600, false, {}}, {2560, 1440, nullptr, 2600, 1440, false, {}},
             {2560, 1440, nullptr, 3840, 2160, false, {}}, {2560, 1440, nullptr, 1920, 1080, false, {}},
             {2560, 1600, c80, 2560, 1600, false, {}}, {2560, 1440, past_edge, 2560, 1440, false, {}}};
+        for (int state : {0, 1, 2})
         for (bool pq : {false, true})
             for (int side : {0, 1, 2})
-                for (int filter : {1, 2})
+            for (float x0 : {0.25f, 0.119f, 0.004f})
+                for (int filter : {0, 1, 2})
                     for (const G& g : gs) {
-                        reset(); opts.upscale = filter; wide_now = WideSides{side ? 0.25f : 0.0f, side};
+                        if (!side && x0 != 0.25f) continue;
+                        reset(); opts.upscale = filter; wide_now = WideSides{side ? x0 : 0.0f, side};
+                        in_state(state);
+                        if (filter == 0) {   // (Off: beside sides a pass, the plain filter's, mode 0, never mode 3; else none at 1:1)
+                            framegen_scale(1, 12, 11, g.sw, g.sh, g.crop, g.dw, g.dh, pq);
+                            CHECK(dispatches ? dispatched_mode == 0 && dispatched_side == side : !side);
+                            if (!side && g.one) CHECK(dispatches == 0);
+                            dev.offscreen = false;
+                            continue;
+                        }
                         CHECK(framegen_scale(1, 12, 11, g.sw, g.sh, g.crop, g.dw, g.dh, pq) && dispatches >= 1);
                         const bool one = g.one && !side;
                         if (dispatched_mode != (one ? 3 : filter) || dispatched_side != side || dispatched_pipe != (pq ? 5u : 3u))
@@ -377,16 +460,31 @@ int main() {
                                          dispatched_side, (int)dispatched_pipe);
                         CHECK(dispatched_mode == (one ? 3 : filter) && dispatched_side == side && dispatched_pipe == (pq ? 5u : 3u));
                         if (one) CHECK(crop_is_now(g.at[0], g.at[1], g.at[2], g.at[3]));
+                        CHECK(dispatched_w == g.dw && dispatched_h == g.dh && dst_w == g.dw && dst_h == g.dh);   // (the whole window)
+                        dev.offscreen = false;
                     }
+        // (one call after another, the window resized on one axis, then on the other: each pass into an image of its window's
+        // size, never the last one's reused)
+        reset(); opts.upscale = 2;
+        for (const auto& [w, h] : {std::pair{1280u, 720u}, std::pair{1280u, 800u}, std::pair{1440u, 800u}, std::pair{1280u, 720u}}) {
+            CHECK(framegen_scale(1, 12, 11, w, h, nullptr, w, h, false) && dispatched_mode == 3);
+            CHECK(dispatched_w == w && dispatched_h == h && dst_w == w && dst_h == h);
+        }
         // (and every window within two pixels of the picture's size, either axis or both: mode 3 at the size alone)
+        for (int state : {0, 1, 2})
         for (bool pq : {false, true})
             for (int side : {0, 1, 2})
+            for (float x0 : {0.25f, 0.119f, 0.004f})
                 for (int filter : {1, 2})
                     for (int dx = -2; dx <= 2; dx++)
                         for (int dy = -2; dy <= 2; dy++) {
-                            reset(); opts.upscale = filter; wide_now = WideSides{side ? 0.25f : 0.0f, side};
+                            if (!side && x0 != 0.25f) continue;
+                            reset(); opts.upscale = filter; wide_now = WideSides{side ? x0 : 0.0f, side};
+                            in_state(state);
                             CHECK(framegen_scale(1, 12, 11, 5120, 1440, nullptr, 5120 + dx, 1440 + dy, pq) && dispatches >= 1);
                             CHECK(dispatched_mode == (dx == 0 && dy == 0 && !side ? 3 : filter));
+                            CHECK(dispatched_w == 5120u + dx && dispatched_h == 1440u + dy && dst_w == dispatched_w && dst_h == dispatched_h);
+                            dev.offscreen = false;
                         }
     }
     std::puts("PASS: production scaler works independently, caches/retries safely, scales Native HDR's picture in 10 bits, "

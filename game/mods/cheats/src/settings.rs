@@ -84,6 +84,7 @@ mod tests {
             [
                 ("debug_tools".to_owned(), None),
                 ("heart_protection".to_owned(), Some(32)),
+                ("invincible".to_owned(), None),
                 ("movement_speed".to_owned(), Some(36)),
                 ("no-clip_flight".to_owned(), Some(33)),
                 ("double-tap_to_fly".to_owned(), None),

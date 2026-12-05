@@ -801,3 +801,19 @@ fn the_counts_lines_name_every_piece_and_each_reason() {
     }
     assert!(all.contains("a range it reads or writes not available (kernel): calls 1"), "{all}");
 }
+
+#[test]
+fn the_support_point_falls_through_when_its_grouping_policy_changes_during_the_run() {
+    let _g = test_start(Mode::On);
+    let mut c = support_call();
+    assert_eq!(run("physics.support", &mut c), 1, "the run's first call: its policy is the one");
+    let mut c = support_call();
+    fake::write(SUPPORT_GROUPING, &[1, 2, 2, 4]);
+    let before = fake::read(POINT, 16);
+    assert_eq!(run("physics.support", &mut c), 0);
+    assert_eq!(fake::read(POINT, 16), before);
+    fake::write(SUPPORT_GROUPING, &[1, 2, 3, 4]);
+    assert_eq!(run("physics.support", &mut c), 1, "the policy back as it was");
+    stats::commit();
+    assert_eq!(stats::total_why(Piece::Support, Reason::Kernel(4)), 1);
+}

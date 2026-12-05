@@ -265,6 +265,7 @@ pub(crate) fn test_start(m: Mode) -> std::sync::MutexGuard<'static, ()> {
     MODE.store(m as u8, Relaxed);
     stats::reset();
     whole::FAULT.set(None);
+    support::GROUPING_SEEN.store(support::UNSEEN, Relaxed);
     g
 }
 

@@ -6,10 +6,13 @@
 //! The kernel is given the module's tables as they are at the call: the four initial labels and the eight triangle
 //! choices (copied), the padding and round blocks (through their cells). The grouping policy (four bytes, by the
 //! count's low two bits) is the module's read-only data, which no code of the game writes: the kernel does the policy
-//! the game ships, and the hook tells it so (`grouping_verified`) when the four bytes can be read. A code mod that
-//! patches them is a code mod that patches the routine (the crate's README: what a code mod meets).
+//! the game ships. The hook tells it the policy is that one (`grouping_verified`) when the four bytes are as they were
+//! at the run's first support call, so a policy changed while the game runs falls through to the lifted routine. The
+//! hook holds no copy of the game's bytes: a code mod (an ExeFS patch) that changes them before the run is a code mod
+//! that patches the routine (the crate's README: what a code mod meets).
 
 use core::cell::Cell;
+use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::thread::LocalKey;
 
 use game_sites::SiteCx;
@@ -28,11 +31,24 @@ thread_local! {
     static INSIDE: Cell<bool> = const { Cell::new(false) };
 }
 
+/// The grouping policy's four bytes at the run's first support call ([`UNSEEN`] until then).
+pub(crate) static GROUPING_SEEN: AtomicU64 = AtomicU64::new(UNSEEN);
+pub(crate) const UNSEEN: u64 = u64::MAX;
+
+/// Whether the policy's bytes `live` are those of the run's first call (the first call's are).
+fn grouping_unchanged(live: [u8; 4]) -> bool {
+    let live = u64::from(u32::from_le_bytes(live));
+    match GROUPING_SEEN.compare_exchange(UNSEEN, live, Relaxed, Relaxed) {
+        Ok(_) => true,
+        Err(first) => first == live,
+    }
+}
+
 /// The tables the kernel is given, read now; `None` when one cannot be read.
 fn tables() -> Option<SupportTables> {
     let labels = crate::peek::<16>(SUPPORT_LABELS)?;
     let three = crate::peek::<8>(SUPPORT_THREE_WAY)?;
-    crate::peek::<4>(SUPPORT_GROUPING)?;
+    let grouping = crate::peek::<4>(SUPPORT_GROUPING)?;
     Some(SupportTables {
         padding_block: crate::peek64(CONSTANTS_CELL)?,
         round_block: crate::peek64(SUPPORT_ROUND_CELL)?,
@@ -40,7 +56,7 @@ fn tables() -> Option<SupportTables> {
             u32::from_le_bytes([labels[4 * i], labels[4 * i + 1], labels[4 * i + 2], labels[4 * i + 3]])
         }),
         three_way: three.map(|b| b as i8),
-        grouping_verified: 1,
+        grouping_verified: u32::from(grouping_unchanged(grouping)),
     })
 }
 

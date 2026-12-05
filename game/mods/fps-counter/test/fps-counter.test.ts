@@ -175,12 +175,12 @@ export default {
     }
   },
 
-  "the old counter's size at 720p and 4K: Small, Medium and Large keep their pixels, Auto grows with the window":
+  "the old counter's size at 720p, 4K and 8K: Small, Medium and Large keep their pixels, Auto grows with the window":
     async (game, assert) => {
       game.frameStats({ ...STATS, frameGeneration: false, detail: "fps" });
       game.setSetting("fps_counter", 1);
       const want = (px: number, scale: number) => 28 * px / scale;
-      for (const [w, h, scale] of [[1280, 720, 2 / 3], [3840, 2160, 2]] as const) {
+      for (const [w, h, scale] of [[1280, 720, 2 / 3], [3840, 2160, 2], [7680, 4320, 4]] as const) {
         // (the fake game's window that size: a page hosted in it, then none)
         game.ui.host("system/fps-counter", "settings", { width: w, height: h });
         for (const [size, px] of [[0, h / 720 * 0.9], [1, Math.min(1, h / 720 * 1.3)], [2, Math.min(1.5, h / 720 * 1.3)],
@@ -188,6 +188,11 @@ export default {
           game.setSetting("fps_counter_size", size);
           await game.frames(16);
           assertSize(game, assert, want(px, scale), Math.round(h * 0.025 / scale), w / scale, `${h}p, size ${size}`);
+          // (Small's "FPS", 13 points, is 13 pixels whatever the window: 3.25 virtual px at 8K, none held larger)
+          if (size === 1) {
+            const fps = ops(game).find((c) => c.op === "text" && c.text === "FPS")!;
+            assert.ok(Math.abs(Number(fps.size) - 13 / scale) < 0.01, `${h}p, Small: "FPS" at ${fps.size}`);
+          }
         }
       }
     },

@@ -207,8 +207,8 @@ function tabWidth(d: Draw, text: string, size: number): number {
   }
   return w;
 }
-/** A text's size, virtual px, for `pt` points at `t` (Plan's): within a Canvas text's 6 to 96. */
-export const textPx = (pt: number, t: number): number => Math.min(96, Math.max(6, pt * t));
+/** A text's size, virtual px, for `pt` points at `t` (Plan's): within a Canvas text's 2 to 96. */
+export const textPx = (pt: number, t: number): number => Math.min(96, Math.max(2, pt * t));
 
 // (the old counter's colours: its green, amber and red, its soft white texts, their dark outline)
 const GREEN: DrawColor = "#48ff6e", AMBER: DrawColor = "#ffc83c", RED: DrawColor = "#ff5f50";

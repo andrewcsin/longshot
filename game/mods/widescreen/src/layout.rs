@@ -232,6 +232,24 @@ pub const GAMEPLAY_HUD_VTABLES: [u64; 6] =
 /// by the player as the pause menu) and UISystemWindowScreen are left alone.
 pub const MOD_HIDDEN_VTABLES: [u64; 7] =
     [0x84c0_91f8, 0x84c0_56b8, 0x84c0_9678, 0x84c0_8e60, 0x84c0_42e8, 0x84c0_ffb0, 0x84c0_a4f8];
+/// The HUD's other screens a mod's `hideGameHud` hides while a conversation has the 2D layer let go for its log (as
+/// the layer hides them otherwise, those drawn on it), by vtable as [`MOD_HIDDEN_VTABLES`]: UIAttentionLockOnScreen,
+/// UINumDisplayScreen, UINumDisplayMiniGameScreen, UIPlayerStatusMiniGameScreen, UITimerScreen, UIPickUpScreen,
+/// UIActionGuideTipsScreen, UIActionGuideTutorialScreen, UIEventSkipScreen, UIPointerScreen, UIEnemyInfoScreen. Menus,
+/// fades and the system's screens are left alone.
+pub const CONVERSATION_HIDDEN_VTABLES: [u64; 11] = [
+    0x84c0_3f50,
+    0x84c0_a140,
+    0x84c0_9da8,
+    0x84c0_b378,
+    0x84c1_0348,
+    0x84c0_ac28,
+    0x84c0_30e0,
+    0x84c0_3478,
+    0x84c0_68f8,
+    0x84c0_bea0,
+    0x84c0_5e30,
+];
 
 #[cfg(test)]
 mod tests {

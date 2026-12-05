@@ -78,7 +78,8 @@ typedef struct rp_input {
     uint32_t wake;           /* renderer: bumped (a futex word) when it published or posted */
     /* ---- renderer -> game ---- */
     uint8_t keys[256];       /* hos_posix_keys: 1 held */
-    int32_t win[4];          /* hos_posix_window: focused, screen width, screen height, fullscreen */
+    int32_t win[5];          /* hos_posix_window: focused, screen width, screen height, fullscreen, a pop-out focused */
+    int32_t pad_win_;
     int32_t bridge_held;     /* hos_posix_bridge_held */
     int32_t mouse_dx, mouse_dy, mouse_captured;   /* the captured mouse (display_sdl.c's): the game takes dx and dy */
     /* the window in front, as the game's readers see it (host/hos.h hos_foreground_ours): -1 none, 0 another's, 1 this
@@ -161,20 +162,20 @@ static inline int rp_in_take(rp_in_ring *r, rp_in_event *out) {
 /* ---- the window's state ---- */
 
 /* renderer: the window's state as display_sdl.c keeps it */
-static inline void rp_in_publish_state(rp_input *in, const volatile uint8_t keys[256], const volatile int win[4],
+static inline void rp_in_publish_state(rp_input *in, const volatile uint8_t keys[256], const volatile int win[5],
                                        int bridge_held) {
     for (int i = 0; i < 256; i++) __atomic_store_n(&in->keys[i], keys[i] ? 1 : 0, __ATOMIC_RELAXED);
-    for (int i = 0; i < 4; i++) __atomic_store_n(&in->win[i], (int32_t)win[i], __ATOMIC_RELAXED);
+    for (int i = 0; i < 5; i++) __atomic_store_n(&in->win[i], (int32_t)win[i], __ATOMIC_RELAXED);
     __atomic_store_n(&in->bridge_held, bridge_held ? 1 : 0, __ATOMIC_RELEASE);
 }
 
 /* game: the same, read into its own copies (host/posix/display_sdl.c's arrays, which win32_posix.c and nn_hid.c read) */
-static inline void rp_in_read_state(rp_input *in, volatile uint8_t keys[256], volatile int win[4],
+static inline void rp_in_read_state(rp_input *in, volatile uint8_t keys[256], volatile int win[5],
                                     volatile int *bridge_held) {
     for (int i = 0; i < 256; i++) keys[i] = __atomic_load_n(&in->keys[i], __ATOMIC_RELAXED) ? 1 : 0;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 5; i++) {
         int32_t v = __atomic_load_n(&in->win[i], __ATOMIC_RELAXED);
-        if (i == 0 || i == 3) v = v != 0;
+        if (i == 0 || i == 3 || i == 4) v = v != 0;
         else if (v < 0 || v > 65536) v = 0;   /* (a screen's size: bounded) */
         __atomic_store_n(&win[i], v, __ATOMIC_RELAXED);
     }

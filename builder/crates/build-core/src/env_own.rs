@@ -11,7 +11,7 @@
 //! ([`own`]): the game reads no file of switches, so it has no copy.
 
 /// The names, each whole.
-pub const OWN: [&str; 14] = [
+pub const OWN: [&str; 15] = [
     "HOS_SANDBOX",
     crate::render_proc::ENV_CHANNEL,
     crate::render_proc::ENV_GUEST,
@@ -24,6 +24,7 @@ pub const OWN: [&str; 14] = [
     "LONGSHOT_PADS_FD",
     "LONGSHOT_FILES_FD",
     "LONGSHOT_CRASH_BLOCK",
+    crate::audio_block::ENV,
     "LONGSHOT_NUP_HANDLE",
     crate::portable::DATA_VAR,
 ];
@@ -105,6 +106,7 @@ mod tests {
     #[test]
     fn the_names() {
         assert!(own("HOS_SANDBOX") && own("LONGSHOT_SANDBOX_ANYTHING") && own("LONGSHOT_PADS_FD"));
+        assert!(own("LONGSHOT_AUDIO_BLOCK"), "the sound block's handle is the builder's alone");
         assert!(!own("HOS_CONTROL") && !own("RX_VK_NOOPT") && !own("LONGSHOT_PROFILE"));
         assert!(names_path("RX_VK_DLSS_DIR") && names_path("HOS_PRESENT_TRACE") && names_path("LONGSHOT_SHADER_STORE"));
         assert!(!names_path("_DIR") && !names_path("RX_VK_NOOPT"));

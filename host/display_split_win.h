@@ -32,7 +32,7 @@ static volatile LONG game_menu_mouse;   /* (display.c's: one of the game's menus
 static rp_input *split_in;   /* the renderer's process has the window: its input pages (NULL: no split) */
 static int split_window;     /* and it made one (RP_WINDOW_UP) */
 static volatile uint8_t split_keys[256];
-static volatile int split_win[4];   /* focused, screen width, screen height, fullscreen */
+static volatile int split_win[5];   /* focused, screen width, screen height, fullscreen, a pop-out focused */
 static volatile int split_bridge;
 
 static int split_request(uint32_t kind, int32_t a, int32_t b, int32_t c, int32_t d) {

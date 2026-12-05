@@ -55,7 +55,7 @@ typedef struct MkwVkMonitor {   /* (gpu/vk/vk_api.h's) */
 } MkwVkMonitor;
 enum { MKW_VK_KEY_PRESS_OWN = 1, MKW_VK_KEY_PRESS_BRIDGE = 2 };   /* (vk_api.h's) */
 volatile uint8_t hos_posix_keys[256];
-volatile int hos_posix_window[4], hos_posix_bridge_held;
+volatile int hos_posix_window[5], hos_posix_bridge_held;
 static char game_log[8192];
 static size_t game_log_n;
 static void say(const char *fmt, ...) {
@@ -148,7 +148,7 @@ static void wait_events_taken(void) {   /* the game has taken every event posted
 }
 
 static volatile uint8_t win_keys[256];
-static volatile int win_win[4];
+static volatile int win_win[5];
 static void window_role(void *arena) {
     am_window = 1;
     win_in = rp_input_of(arena, RP_ARENA_SIZE);
@@ -159,6 +159,7 @@ static void window_role(void *arena) {
     mons[1].width = -5, mons[1].height = 1 << 30, mons[1].flags = 0;
     rp_in_publish_monitors(win_in, mons, 2, 16.0f / 9.0f);
     win_keys['W'] = 1, win_win[0] = 1, win_win[1] = 2560, win_win[2] = 1440, win_win[3] = 1;
+    win_win[4] = 1;   /* (a pop-out window focused: the game reads its window in front, win32_posix.c GetForegroundWindow) */
     rp_in_publish_state(win_in, win_keys, win_win, 1);
     __atomic_store_n(&win_in->size, (uint32_t)sizeof(rp_input), __ATOMIC_RELAXED);
     __atomic_store_n(&win_in->magic, RP_INPUT_MAGIC, __ATOMIC_RELEASE);
@@ -239,7 +240,7 @@ static void game_role(void *arena) {
     CHECK(game_monitors[1].width == 0 && game_monitors[1].height == 0);   /* (out of bounds: none) */
     CHECK(hos_screen_ratio > 1.77f && hos_screen_ratio < 1.78f);
     CHECK(hos_posix_keys['W'] == 1 && hos_posix_window[0] == 1 && hos_posix_window[1] == 2560 &&
-          hos_posix_window[3] == 1 && hos_posix_bridge_held == 1);
+          hos_posix_window[3] == 1 && hos_posix_window[4] == 1 && hos_posix_bridge_held == 1);
     CHECK(split_request(RP_RQ_KEY, 30, 0, 0, 0));
     CHECK(split_request(RP_RQ_POINTER, 1, 10, 20, 1));
     CHECK(split_request(RP_RQ_FIRST_FRAME, 0, 0, 0, 0));
@@ -302,12 +303,12 @@ static void rings(void) {
 static void bounds(void) {
     static rp_input in;
     memset(&in, 0, sizeof in);
-    in.win[0] = 7, in.win[1] = -1, in.win[2] = 1 << 20, in.win[3] = -9, in.bridge_held = 5;
+    in.win[0] = 7, in.win[1] = -1, in.win[2] = 1 << 20, in.win[3] = -9, in.win[4] = 42, in.bridge_held = 5;
     for (int i = 0; i < 256; i++) in.keys[i] = (uint8_t)i;
     volatile uint8_t keys[256];
-    volatile int win[4], held;
+    volatile int win[5], held;
     rp_in_read_state(&in, keys, win, &held);
-    CHECK(win[0] == 1 && win[1] == 0 && win[2] == 0 && win[3] == 1 && held == 1);
+    CHECK(win[0] == 1 && win[1] == 0 && win[2] == 0 && win[3] == 1 && win[4] == 1 && held == 1);
     CHECK(keys[0] == 0 && keys[1] == 1 && keys[255] == 1);
     rp_in_monitor out[RP_IN_MONITORS];
     in.mon_count = 1000;

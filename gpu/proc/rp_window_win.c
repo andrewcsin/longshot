@@ -141,7 +141,7 @@ static void rpw_publish_monitors(void) {
 }
 static void rpw_publish_state(void) {
     static uint8_t keys[256];
-    static int win[4];
+    static int win[5];   /* ([4] 0: a pop-out window is this process's, so front covers it) */
     const int front = rpw_front();
     for (int k = 1; k < 256; k++) keys[k] = front && (GetAsyncKeyState(k) & 0x8000) ? 1 : 0;
     win[0] = front;

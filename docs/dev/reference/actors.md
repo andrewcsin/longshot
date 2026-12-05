@@ -376,7 +376,8 @@ Read from the code, except where Invincible's runs below saw it.
 
 The Debug tab's **Invincible** (`game_core::invincible`) keeps Longshot's own name in Link's no-reaction list, through
 the game's own function (the location `player.lifeInvincible`) at his update (`player.update`), and takes it out when
-the row goes off. Seen in the game (child Link standing in Kokiri Forest, three Keese and an Octorok spawned around him):
+the row goes off: through that function when it is the last name, else by hand, the game's own names kept in their
+order (the function, asked to take one name out, empties the list). Seen in the game (child Link standing in Kokiri Forest, three Keese and an Octorok spawned around him):
 with it off, Keese hits took his hearts and moved him up to a metre; with it on, no hit reached him and he did not move,
 also after a map change; turned off in play, the next hit landed.
 

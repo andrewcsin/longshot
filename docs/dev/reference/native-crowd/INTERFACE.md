@@ -1,118 +1,116 @@
 # Crowd kernels: the C interface
 
-The candidate is one file, `crowd_kernels.c`, implementing the three functions of `crowd_kernels.h` (this folder; it
-is `game/crates/crowd/kernels/crowd_kernels.h`, its comments written by meaning). Plain C (gnu11), x86-64, SSE2 intrinsics
-allowed, built with `-O2 -ffp-contract=off -fno-strict-aliasing` for both `-march=x86-64` and `-march=x86-64-v3`, no
-C++ and no new build files. It must not write guest memory: it fills the output struct and the hook stores it.
+The candidate is one file, `crowd_kernels.c`, implementing the three functions of `crowd_kernels.h` (this folder):
 
-Names of this interface are fixed by the hooks (`game/crates/crowd/src`) and the harness: the function names carry the
-routines' identifiers, the loop's state is passed as the routine's register file (the slot tables below give each
-slot's meaning), and the three data addresses are macros in the header.
+```c
+int crowd_capsule(const CrowdCapsuleCall *call, CrowdOut *o, int *why);     /* SPEC.md section 1 */
+int crowd_agent(const CrowdAgentCall *call, CrowdOut *o, int *why);         /* SPEC.md section 2 */
+int crowd_choose(const CrowdChooseCall *call, CrowdChooseOut *o, int *why); /* SPEC.md section 3 */
+```
+
+Plain C (gnu11), x86-64, SSE2 intrinsics allowed (SSE4.1 / AVX2 behind the compiler's own `__SSE4_1__` / `__AVX2__`),
+built with `-std=gnu11 -O2 -ffp-contract=off -fno-strict-aliasing -Wall -Wextra -Werror` for both `-march=x86-64-v3` and
+`-march=x86-64`, and exact in both. No C++, no other source files, no build files. It may include `crowd_kernels.h`
+and the standard C headers and intrinsics headers.
 
 ## Common rules
 
-- `range(a, n)`: the host pointer of guest `[a, a + n)`, or NULL when not wholly mapped. Ask only on the path where the
-  routine reads that range, in the order SPEC.md gives; asking reads nothing. NULL: decline `CROWD_RANGE`.
-- `fz` = FPCR.FZ (flush to zero) of the call. The hook calls a kernel only when FPCR is 0 or FZ alone and FPSR.IXC is
-  already set.
-- The kernel must leave the x86 MXCSR as it found it (set its own value for the call, put the old one back).
-- Return 1 with the output filled, or 0 with `*why` = a `CROWD_*` reason (then nothing may have been written anywhere
-  the hook could see; the lifted routine runs).
-- A file compiled with `#pragma STDC FENV_ACCESS ON` and MXCSR read and written with volatile asm keeps the compiler
-  from moving or dropping float operations; signalling ordered compares must be inline asm (see SPEC.md 0, Compares).
+- **Reads.** `call->range(a, n)` gives the host pointer of guest bytes `[a, a + n)`, or NULL when they are not all
+  mapped. Ask for a range only on the path where the routine reads it, in the order SPEC.md gives; asking reads
+  nothing and may be repeated. NULL: decline `CROWD_RANGE`. Guest memory is one flat mapping: within a range `range`
+  returned, host and guest addresses differ by the same amount.
+- **Writes.** A kernel never writes guest memory. It returns the bytes to store in `CrowdOut`, and the caller stores
+  them (or, in Longshot's check mode, compares them with what the game's code wrote). Before answering, every region
+  it reports written must be accepted by `call->store(a, n)` (non-NULL: all mapped, no byte in the game image); else
+  decline `CROWD_STORE`.
+- **Float control.** `call->fz` is 1 when the call runs with flush-to-zero on, else 0. The caller calls a kernel only
+  when the guest's float control is at its default (round to nearest, no default NaN, no traps) apart from
+  flush-to-zero.
+- **Float status: none.** Longshot's lift raises none of the Arm's cumulative status flags (IOC, DZC, OFC, UFC, IXC,
+  IDC), so a kernel is told every one of them is set already and reports none: there is no status result, and the
+  guest's status is left as it was. SPEC.md 0.3 says where the flags an operation would raise still decide a decline.
+- **The host's float environment.** A kernel is entered with the x86 MXCSR at round to nearest, flush-to-zero and
+  denormals-are-zero off, all exceptions masked (status flags: anything). If it changes MXCSR it puts it back before
+  returning. A file compiled with `#pragma STDC FENV_ACCESS ON`, with MXCSR read and written by volatile asm, keeps the
+  compiler from moving or dropping float operations; the signalling ordered compares must be inline asm (SPEC.md 0,
+  "Compares").
+- **Result.** Return 1 with the output filled and `*why = CROWD_DONE`, or 0 with `*why` set to a reason below: then
+  nothing is to be stored, and the caller runs the game's own code. Declines cost speed, not correctness, but a kernel
+  that declines ordinary calls does not do its job (the kit's HARNESS.md gives the share the reference answers).
+- **Threads.** The game runs these routines on several worker threads: no writable globals shared between calls.
 
-## `crowd_capsule_820e2520(x, stack, fz, range, o, why)` and `crowd_agent_820e1d60(...)`
-
-`x[k]` = argument `k` of the routine (SPEC.md sections 1 and 2 say what each carries), `stack` = the stack pointer at
-entry (the stack argument is the 8-byte word at `stack`).
-
-What the hook (`game/crates/crowd/src/whole.rs`) does with a done call's `CrowdOut`:
-- resolves every range to be written (`acc_w` 16 bytes at `acc_at`, `pen_w` 512 at `pen_at`, `table_w` 512 at
-  `table_at`) in the guest window (else the call runs lifted);
-- stores, in this order: `acc`, `pen`, `table` (only those flagged written), each marked for the write watch;
-- sets the return register to the `result` field (zero-extended) and answers: the routine returns at once;
-- in check mode runs the lifted routine instead and compares every byte the kernel would store, the return value,
-  the callee-saved registers and FPSR (a difference is a MISMATCH).
-
-The kernel also reports `nzcv`, `clear_v89` and `fpsr_or`, which the hook does not hand back: the flags and the upper
-halves of vector registers 8 and 9 are dead at the routine's return (its one caller writes the flags before it reads
-them and reads no vector register of the routine's), and the lift raises none of FPSR's cumulative flags, so FPSR stays
-as the lifted routine leaves it. (The kit's earlier C hook set all three; the README says why they changed.)
-
-Fields the kernel fills: `table_at`, `acc_at`, `pen_at` (addresses read from the cells, set when known), the three
-`*_w` flags, `result`, `nzcv`, `fpsr_or`, `path`, `clear_v89`, and the buffers written.
-
-`path` (for the tests only):
-
-| Routine | path | Way out |
-|---|---|---|
-| capsule | 1 | time pair's first word is zero |
-| capsule | 0 | behind the capsule (outside the slab, or inside it but beyond an end, with the side negative) |
-| capsule | 2 / 3 | outside the slab: thin capsule (segment crossing) / round capsule |
-| capsule | 4 | inside the capsule beside the segment (accumulator + table, returns 1) |
-| capsule | 5 / 6 | beyond an end: outside the end's sphere / inside it (accumulator + table, returns 1) |
-| neighbour | 1 | the neighbour's weight is zero, or the share is zero |
-| neighbour | 7 | apart (penalty table + score table) |
-| neighbour | 8 | overlapping (accumulator + score table, returns 1) |
-
-`nzcv`: capsule path 1 = Z C (0x6), path 0 = N (0x8), the rest Z C; neighbour always Z C.
-
-## `crowd_choose_820e3140(x, v, fz, range, o, why)`
-
-`x[32]` = the routine's integer registers at the loop's head, `v[32][2]` its vector registers (each 16 bytes, lane 0
-first). The hook (`game/crates/crowd/src/choose.rs`) calls it at the end of the loop's set-up, where the loop's head
-is next; when it returns 1 the hook sets BEST and BEST_INDEX (slots 21 and 28), the two values the rest of the routine
-reads after the loop, and jumps to the loop's exit. Check mode instead lets the lifted loop run and compares those two
-and FPSR at the exit. The rest of the answer (the other slots, the integer state, `fpsr_or`) is the loop's whole exit
-state, as the kernel was written to give it; the hook does not hand it back.
-
-Integer state read (index into `x`):
-
-| Index | Meaning |
+| Reason | When |
 |---|---|
-| 24 | TIMES: the time-to-impact table's address (32 x 16 bytes) |
-| 25 | PEN: the penalty table's address (32 x 16 bytes) |
-| 26 | groups done (0 on the first entry; anything else: decline `CROWD_STATE`) |
-| 27 | the address of the cell holding the thread's Havok monitor |
-| 29 | F, the routine's frame address (the frame words of SPEC.md 3.1 are below it) |
+| `CROWD_RANGE` | a range the routine reads is not mapped |
+| `CROWD_STORE` | a region the call writes is not mapped, or lies (in part) in the game image |
+| `CROWD_ALIAS` | two ranges overlap where SPEC.md 0.4 forbids it (the routine's own stack frame, tables read while stored) |
+| `CROWD_POINT` | (capsule) a zero-length capsule |
+| `CROWD_VALUE` | a value outside the class SPEC.md allows: a tiny product or quotient, a tiny float read under flush-to-zero, a subnormal operand or tiny inexact result (0.4); Arm's maximum of a NaN; a NaN read by the choice loop, or its product or quotient of exactly `2^-126` (3.5) |
+| `CROWD_OUT` | a lane to be stored would be a NaN or a subnormal |
+| `CROWD_ORDER` | a scalar comparison meets a NaN or a subnormal |
+| `CROWD_MONITOR` | (choice) the thread's Havok monitor is absent or recording |
 
-Integer state written (`CrowdLoop` members): `monitor` the monitor value, `scratch` the scratch word, `stream` the stream
-value, `times_end` TIMES + 512, `pen_end` PEN + 512, `groups` 32.
+## The two whole routines: `crowd_capsule` and `crowd_agent`
 
-Vector slots (`v[k]`):
+Each answers one whole call of its routine or declines it whole. The arguments, by meaning (all guest addresses but
+`fz`; layouts in SPEC.md sections 1 and 2):
 
-| Slot | Meaning | In / out |
-|---|---|---|
-| 0 | BETTER: the last group's "better than the best" mask | out |
-| 1 | SCALED_U: the last decode's `STEP * byte_u` | out |
-| 2 | SCORE: the last group's scores | out |
-| 3 | URGENCY: the last group's urgency | out |
-| 4 | THRESHOLD | in |
-| 5 | AXIS_U | in |
-| 6 | AXIS_W | in |
-| 7 | W_FAR | in |
-| 8 | INDEX: the group's index word per lane (u32) | in / out |
-| 9 | RAW_BYTES: the last decode's 8 bytes (low half; upper half zero) | out |
-| 10 | CAND_W: the current group's `w`; at the exit the group after the last | in / out |
-| 11 | CAND_U: likewise for `u` | in / out |
-| 12 | PENALTY: the last group's penalties | out |
-| 13 | SCALE: the scale pair as `P4` | out |
-| 14 | DESIRE_U: the desired-u pair as `P4` | out |
-| 16 | REACH | in |
-| 17 | BIAS | in |
-| 18 | SHAPE | in |
-| 19 | K_W | in |
-| 20 | STEP (4 lanes) | in |
-| 21 | BEST: the best score per lane | in / out |
-| 22 | SIDE_U | in |
-| 23 | W_NEAR | in |
-| 24 | GAIN | in |
-| 25 | SIDE_W | in |
-| 26 | K_U | in |
-| 27 | LANE_MASK (bits) | in |
-| 28 | BEST_INDEX: the best score's index word per lane | in / out |
-| 29 | OFFSET | in |
-| 30 | INDEX_STEP (u32) | in |
-| 31 | ZERO (must be all zero) | in |
+| `CrowdCapsuleCall` | Meaning |
+|---|---|
+| `position` | the character's position |
+| `end1`, `end2` | the capsule's two ends |
+| `radius` | the radius pair |
+| `push` | the push pair |
+| `block` | the candidate block |
+| `table_cell` | the cell holding the score table's address |
+| `stack` | the stack address at entry: the 8-byte word at it holds the accumulator's address; the routine's own frame is the 0x90 bytes below it (SPEC.md 0.4, "Memory") |
+| `fz`, `range`, `store` | as above |
 
-Slot 15 and any slot not marked "out" are returned exactly as given.
+| `CrowdAgentCall` | Meaning |
+|---|---|
+| `self`, `other` | the character and its neighbour |
+| `normal` | the plane's normal |
+| `block` | the candidate block |
+| `pair` | the pair G |
+| `push` | the push pair K |
+| `table_cell`, `pen_cell` | the cells holding the score table's and the penalty table's addresses |
+| `stack` | the stack address at entry: the word at it holds the accumulator's address; the routine's own frame is the 0x10 bytes below it |
+| `fz`, `range`, `store` | as above |
+
+What a done call leaves, `CrowdOut`: everything a caller can see after the routine returns.
+
+| Field | Meaning |
+|---|---|
+| `result` | the routine's return value, 0 or 1 |
+| `acc_written`, `acc_at`, `acc` | the accumulator (16 bytes: 4 floats) and its guest address, when the call writes it |
+| `pen_written`, `pen_at`, `pen` | (neighbour) the penalty table (512 bytes) and its address, when written |
+| `table_written`, `table_at`, `table` | the score table (512 bytes) and its address, when written |
+
+The caller stores the regions flagged written, in this order: accumulator, penalty table, score table, and sets the
+return value. Nothing else: the routines' other effects (their own stack frame below `stack`, scratch registers,
+condition flags) are dead when they return, so a kernel computes none of them.
+
+## The choice loop: `crowd_choose`
+
+The kernel answers the scoring loop of the choice routine, from its first entry to its way out, or declines it whole
+(the caller then lets the game's loop run). `CrowdChooseCall` carries the loop's inputs by meaning (SPEC.md 3.1); each
+float is passed as its binary32 bits, each row as lanes 0 to 3:
+
+| Field | Meaning |
+|---|---|
+| `times`, `pen` | guest addresses of the time-to-impact table and the penalty table (32 groups of 4 floats each) |
+| `bytes_base` | the candidates' byte block: group `g + 1`'s 8 bytes at `bytes_base + 8 + 8 g` |
+| `monitor_cell` | guest address of the cell holding the thread's Havok monitor (SPEC.md 3.2) |
+| `desire_u`, `desire_w`, `scale` | the desired-u, desired-w and scale pairs (2 floats each) |
+| `cand_u`, `cand_w` | group 0's candidates, decoded |
+| `offset`, `step` | the decoding rows OFFSET and STEP |
+| `threshold`, `reach`, `bias`, `shape`, `gain` | THRESHOLD, REACH, BIAS, SHAPE, GAIN |
+| `axis_u`, `axis_w`, `side_u`, `side_w`, `k_u`, `k_w`, `w_far`, `w_near` | AXIS_U, AXIS_W, SIDE_U, SIDE_W, K_U, K_W, W_FAR, W_NEAR |
+| `lane_mask` | LANE_MASK (bits) |
+| `best`, `best_index` | BEST and BEST_INDEX as the loop starts |
+| `index`, `index_step` | group 0's index word and the step added per group (u32, wrapping) |
+| `fz`, `range` | as above (the loop stores nothing: no `store`) |
+
+`CrowdChooseOut` is what the rest of the routine reads after the loop: `best` (the best score per lane) and
+`best_index` (the index word of its group), as the loop leaves them (SPEC.md 3.4). The caller puts these two values
+where the routine keeps them and continues after the loop.

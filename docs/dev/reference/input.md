@@ -23,8 +23,10 @@ they go with. The renderer and the button prompts ask for single slots
 | SDL controllers | [`host/pad_sdl.c`](../../../host/pad_sdl.c) | Read by the builder (`build_core::pads`, SDL3 in the builder) for every start it makes, confined or not, over the pads slot; the game's own SDL opens none then, so no pad is read twice. Its own thread polls every 4 ms (on Linux, the window's thread). Also motion and rumble |
 | XInput | `nn_hid.c` | Polled only while SDL has no controller open (`HOS_XINPUT=1` polls it always), on a thread of its own (`xinput_main`): every 2 ms while a pad is there, every 100 ms while none is. Never on the game's thread: asking an empty slot is slow, and the game hitched once a second for players with no controller |
 | Switch 2 Pro Controller | [`build_core::switch2`](../../../builder/crates/build-core/src/switch2.rs) | Windows, USB only. Read by the builder through WinUSB (its vendor interface: start-up, calibration, the NFC reader) and HID (its reports, rumble), and given to the builder's SDL3 as a virtual gamepad with an accelerometer and a gyroscope, so it reaches the game as any of the builder's pads, motion and rumble with it. `HOS_SWITCH2=0` leaves it to a bridge program |
-| Steam Input | [`host/steam_pads.h`](../../../host/steam_pads.h) | Under Steam, Valve's pads are opened too; while Steam's stand-in pad is open they give only their motion. The Steam Deck's built-in controls stay ignored: their gyroscope and accelerometer are read by the builder ([`build_core::deck_imu`](../../../builder/crates/build-core/src/deck_imu.rs)), confined or not, when no open pad has sensors |
-| Keyboard, captured mouse | `nn_hid.c`, [`host/mouse_native.c`](../../../host/mouse_native.c) | Only while the window has the focus. Mouse motion drives the right stick, or the camera directly with Mouse camera set to Native |
+| GameCube controllers, through Nintendo's adapter (WUP-028) | [`build_core::gamecube`](../../../builder/crates/build-core/src/gamecube.rs) | Windows, the adapter on WinUSB (Zadig) only. SDL reads the adapter through libusb alone, which the SDL3 we ship has not, so the builder reads it through WinUSB itself (found as libusb's WinUSB backend finds a device: `build_core::winusb`), starts it, and gives each controller plugged into its four ports to the builder's SDL3 as a virtual gamepad named "Nintendo GameCube Controller" (no motion; rumble on a wired one with the adapter's grey plug in). The face buttons keep Nintendo's names (A is the game's A), Z is R, the triggers ZL and ZR; it has no L and no Minus. Its `longshot: gamecube:` lines are in the game's `longshot_log.txt`, and one says so when the adapter is still on Windows' own driver. `HOS_GAMECUBE=0` leaves the adapter to Dolphin or Delfinovin |
+| Steam Input | [`host/steam_pads.h`](../../../host/steam_pads.h) | Under Steam, Valve's pads are opened too; while Steam's stand-in pad (one with a Steam Input handle, or 28de:11ff without one) is open they give only their motion. The Steam Deck's built-in controls stay ignored |
+| Motion behind Steam Input | [`build_core::hid_imu`](../../../builder/crates/build-core/src/hid_imu.rs), [`host/hid_imu.h`](../../../host/hid_imu.h) | Linux and Windows, confined or not. While Motion controls is on, the builder reads the controller behind Steam's stand-in pad from its own HID node (Linux: hidraw; Windows: cfgmgr32 and the HID class driver's ioctls, which Steam's overlay doesn't hide), beside Steam, and hands its motion to the game in each pads snapshot (`game_builder_hid_imu`): the Steam Deck's built-in controls (their sensors turned on, the setting put back), the Steam Controller (2026) on a cable, over Bluetooth or through its receiver (its sensors turned on when Steam's layout leaves them off, the IMU mode setting alone, and never turned off again, since Steam sets that setting with each layout it applies; `HOS_STEAM_CONTROLLER_IMU_ON=0` leaves them), and the DualSense (and Edge) on a cable or over Bluetooth (read only). Up to four such controllers are watched at once, and the one whose own buttons or sticks moved last is read; the stand-in pad's ids, which drift from their controllers after a reconnect, decide only before any has moved. Beside a pad SDL reads the sensors of, the reader's controller is read when its own input is the newer and it is not a pad SDL reads too: the builder names the pad SDL opened on the reader's node, so a second controller of one kind is told apart by its node (`hid_imu_over_pad`). The game keeps each controller's learned gyroscope bias by the builder's device id, which changes when another device is given the node (Linux reuses `/dev/hidrawN`). A family is its ids, its report's parser and its kill switch (`HOS_DECK_IMU`, `HOS_STEAM_CONTROLLER_IMU`, `HOS_DUALSENSE_IMU`) |
+| Keyboard, captured mouse | `nn_hid.c`, [`host/mouse_native.c`](../../../host/mouse_native.c) | Only while the window has the focus. Mouse motion drives the right stick, or with Mouse camera set to Native turns the cameras' own angles: the camera that follows Link, the aim, the locked-on aim, Z-targeting and the stick-turned cameras ([below](#the-native-mouse)) |
 
 Controllers also count while the window is in the background when Controller in background is on
 (`HOS_INPUT_BACKGROUND`).
@@ -117,8 +119,8 @@ let go to cancel: ZR held 250 ms or more, never squeezed to fire, then let go, g
 alone for 50 ms more.
 
 **Touchpad as Map and Pause** (`touchpad_map_pause=`, off): a click's half, by where the finger is as it begins, holds
-Minus (left) or Plus (right) while the click does; that click then opens no menu (one whose finger cannot be read still
-does).
+Minus (left) or Plus (right) while the click does; that click then opens no menu. A click whose finger cannot be read opens
+the menu only when Controller menu button is set to Touchpad.
 
 **RenHDrum's options:** *DualSense: accent each note* (`dualsense_crisp_notes=`, on, a USB cable only: RenHDrum's C ABI has no
 setting for its Bluetooth accents, which stay off), *Lift weak
@@ -138,9 +140,11 @@ weaker ones grow. Writes that keep failing, or none taken for 2 s, put the pad b
 coils play, then puts the player's volume back (after an unplug, at the next close of a pinned pad in the same run).
 
 **A Switch 2 Pro Controller on USB** gets its rumble from the builder's own driver (`build_core::switch2`), from the two
-motor strengths. `HOS_SWITCH2_HD=1` (experimental) plays RenHDrum's HD Rumble 2 reports instead, at the game's own
-pitches: `host/pad_sdl.c` sends each 64-byte report `0x02` through SDL's effect call, which the builder's virtual pad
-takes and its driver writes. The Vibration strength is the encoder's ceiling, so above 100 % it plays as at 100 %.
+motor strengths. Each motor's strength is its share of the controller's whole range (1023 for the two bands together),
+as SDL plays a Switch Pro Controller's or a Joy-Con's motors, so a light rumble feels as light as on them.
+`HOS_SWITCH2_HD=1` (experimental) plays RenHDrum's HD Rumble 2 reports instead, at the game's own pitches:
+`host/pad_sdl.c` sends each 64-byte report `0x02` through SDL's effect call, which the builder's virtual pad takes and
+its driver writes. The Vibration strength is the encoder's ceiling, so above 100 % it plays as at 100 %.
 
 Vibration strength (`rumble_strength=`, 25 to 200 %) applies to every backend. On a DualSense over Bluetooth and a
 Steam Controller (2026) it is RenHDrum's own volume up to 100 %; above that, where the volume stops, it goes into the
@@ -187,7 +191,8 @@ opened`. They show how a device's trigger reads as it opens.
 
 ## The free pointer
 
-While the Insert menu (or, on Windows, one of the game's own menus) is open, the mouse is released and the renderer
+While the Insert menu (or, on Windows, one of the game's own menus) is open, the mouse is released (the game asks the
+window: `hos_window_menu_mouse`) and the renderer
 reads a pointer sample instead of the window system. [`host/display_pointer.h`](../../../host/display_pointer.h) holds
 it: position and window size in physical pixels, held buttons, pending presses and wheel motion.
 
@@ -203,7 +208,7 @@ it: position and window size in physical pixels, held buttons, pending presses a
   cursor on the main thread only. Coordinates are scaled to pixels before rounding down, so fractional and negative
   positions survive. A zero or invalid size accepts no input. Linux has no game-menu pointer.
 
-The Insert menu works in swapchain coordinates, independent of the game's letterbox (`vk_menu_hit.h`).
+The UI works in swapchain coordinates, independent of the game's letterbox (`vk_ui.cpp` `to_image`).
 
 ## The mods' controller
 
@@ -227,6 +232,30 @@ reaches the host through `host/game_host.h`'s `hos_pad_*`, `hos_pointer_*` and `
   button prompts face of the first controller (an XInput pad's the Xbox's, none the keyboard's), whatever the Button
   prompts row shows. A filter cannot change either.
 
+## The native mouse
+
+With Mouse camera on Native, the game side's mouse look ([`game_core::camera::mouse`](../../../game/crates/game-core/src/camera/mouse.rs)
+and its [`nodes`](../../../game/crates/game-core/src/camera/mouse/nodes.rs)) turns each of the player camera's nodes by the
+mouse's counts, in degrees (0.1 a count at Mouse sensitivity 1.00), where the game keeps its angles: no dead zone, curve,
+smoothing or top speed. A hook site hands it each node (`game/sites/sites.toml`, the core's engine callbacks in
+`game/crates/game-core/src/engine.rs`):
+
+| Site | The game's | What the mouse turns |
+|---|---|---|
+| `camera.update` | The camera that follows Link (`f_80644c80`) | Its yaw and pitch, put back each frame so the game's follow does not drift it |
+| `camera.aim` | The aiming node (`f_827c0470`): bow, slingshot, hookshot, first person | Its pitch and goals and the shared yaw; the aim starts at the view's pitch |
+| `camera.turnYaw`, `camera.turnPitch` | The stick's turn of a frame (`f_80643e70`, `f_80643ac0`): riding, the tail, fixed and event cameras | The degrees each returns |
+| `camera.lockOnAim` | The aim while locked on (`f_827de2a0`) | Its offsets and the view's angles |
+| `camera.lockOn`, `camera.lockOnYaw`, `camera.lockOnPitch` | Z-targeting (`f_8072da10`), in its player's mode | The yaw offset and the pitch, and the frame's turn |
+
+[`host/mouse_native.c`](../../../host/mouse_native.c) keeps the host's half: whose the motion is at each read of the
+controller (a node's, the follow camera's or the stick's), ZR and the item wheel, after ZR goes down a wait of up to 250 ms
+for the aim's first update. The aims turn by Mouse aim sensitivity (the Controls system mod's `mouse_aim_sensitivity`)
+times Mouse sensitivity. A controller's right stick keeps turning every camera as the game has it: the mouse adds to the
+game's own angles and turns. The item wheel (L) and R leave the motion to the stick, as As the stick has it. With Disable
+camera centering, the follow camera keeps the aim's view when an aim ends. `HOS_MOUSE_DEBUG=1` logs whose the mouse is,
+the lock-on node's mode, the aims' starts and the follow camera after each aim.
+
 ## Input recordings
 
 An input recording writes down what the player's input does to the game, where it reaches it, and gives it back: the
@@ -249,13 +278,17 @@ the switches, the controls and the file). It holds:
   taken), at the start and at each change;
 - the loads (anchors), Link's positions and the camera's state (the fingerprints, below).
 
+While a recording is made or played the aims, the locked-on aim, Z-targeting and the turned cameras take the native mouse
+as the right stick, and ZR leaves the follow camera to the game, as before they took it natively: the recording holds the
+stick the mouse made (the follow camera's own turns are its camera lines).
+
 While a recording plays, the game gets it all in place of the player's devices, the script, the bridge, the mouse and the
 the cheats' own actions and rows until it ends; then the input is the player's again. The player's menu changes nothing
 in the replay (the game side answers those rows with the recording's), nor the replay the player's menu.
 
 ### Starting and stopping
 
-- **In the game:** the Insert menu's Debug tab, its Input recording section (`gpu/vk/menu/input_recording.cpp`).
+- **In the game:** the Insert menu's Debug tab, its Input recording section (`game/crates/api/src/services/recordings.rs`).
   **Record input** starts a recording from Link's next update and stops it (to the player's folder,
   `recordings/<date>-<time>-<map>.jsonl`). **Play recording** opens a page: Stop playback while one plays (where it is,
   the corrections), Last recording (after a restart, the folder's newest), then the folder's recordings newest first, or
@@ -341,6 +374,7 @@ the game or copied for a recording.
 | `HOS_NO_SDL=1` | No SDL controllers, XInput only |
 | `HOS_XINPUT=1` | Poll XInput as well as SDL |
 | `HOS_SWITCH2=0` | Leave a Switch 2 Pro Controller to a bridge program |
+| `HOS_GAMECUBE=0` | Leave the GameCube controller adapter to another program (Dolphin, Delfinovin) |
 | `HOS_STICK_LOG=1` | Log each press of Action with the left stick held (the first 300): the stick as the game got it and as the pad gave it, and the Stick range row. For reports of a roll that became a run (#88) |
 | `HOS_INPUT_BACKGROUND` | Controllers count in the background (1) or never (0), over the menu |
 | `HOS_PAD_VOLUME_PIN` | `1`: Windows holds a cabled DualSense's audio device at full volume while its voice coils play |
@@ -360,11 +394,13 @@ Scripted input for test runs (`HOS_INPUT_SCRIPT`, `HOS_INPUT_LIVE`) is in [devel
 | `tests/test_trigger_rest.py` | A trigger presses only once seen let go; one held for good never does |
 | `tests/test_stick_range.py` | The Stick range row and its scaling, its option number against the enums' values |
 | `tests/test_display_pointer.py` | Pointer sampling and consumption on both hosts, DPI ratios, concurrent samples |
-| `tests/test_menu_hit.py`, `tests/test_game_menu_mouse_buttons.py` | Menu hit regions and the game-menu mailbox |
-| `tests/test_steam_pads.py` | Steam's ignore list |
+| `tests/test_menu_hit.py`, `tests/test_game_menu_mouse_buttons.py` | The menu's mouse and the game-menu mailbox |
+| `tests/test_steam_pads.py` | Steam's ignore list, and which pad is Steam's stand-in |
+| `tests/test_hid_imu.py`, `cargo test -p build-core hid_imu` | The motion read from a controller's HID device: what `host/pad_sdl.c` asks and when, SDL's pad or the reader's controller; the reports, the controller in use, the settings written and put back |
 | `tests/test_plus_binding.py` | Plus's default keys and a pad's A: Enter (Steam Input's Desktop layout key for A) does not open the pause, the pad still maps by position |
 | `tests/test_input_movie.py` | Input recordings: the format, the recorder, playback, the frame alignment, loads, actions and rows, drift correction and divergence, starting and stopping at run time, routes |
 | `tests/test_routes.py` | Routes hold only what a route may (`assets/routes/`) |
 | `tests/test_mouse_stick.py` | The mouse as the right stick, and a mod's pointer capture leaving it the mouse's motion |
+| `tests/test_mouse_native.py`, `cargo test -p game-core camera::mouse` | The native mouse in every camera node, its hook sites, the aim's sensitivity, and the recordings' rule |
 
 None of these needs a controller; check a physical device in the game.

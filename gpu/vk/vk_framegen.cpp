@@ -30,11 +30,12 @@
 #include "vk_antilag.h"   // (AMD Anti-Lag 2: which game frame a set shows, antilag_frame / antilag_present_frame)
 #include "vk_dlss.h"   // (NVIDIA DLSS Frame Generation through NGX: dlss_fg_frames)
 #include "vk_reflex.h"   // (NVIDIA Reflex: which game frame a set shows, reflex_frame / reflex_present_frame)
+#include "vk_ui.h"   // (ui_modal)
 #include "vk_dlssg.h"   // (NVIDIA DLSS Frame Generation through Streamline: this file's frame generation is off while it runs)
 #include "vk_fsr3_inputs.h"   // (AMD FSR 3.1 frame interpolation's depth and motion)
 #include "vk_fsr3fi.h"
 #include "vk_headset.h"
-#include "vk_menu.h"
+#include "settings/options.h"
 #include "vk_present_rect.h"
 #include "vk_gprof.h"
 #include "vk_texture.h"
@@ -934,7 +935,7 @@ void display_main() {
             (s.first = fifo_catch_up(j.set->made, j.set->due, slot, left, fifo_refresh, now_ns(), j.set->hand_due_ns)))
             s.shown -= s.first, stat.caught += s.first;
         s.step = interval / std::max(s.shown, 1);
-        if (s.auto_timed) menu_note_frame(true, 0);   // (the overlay's game rate: Auto counts each game frame, given a refresh or not)
+        if (s.auto_timed) note_shown_frame(true, 0);   // (the overlay's game rate: Auto counts each game frame, given a refresh or not)
         // (longshot) Present ahead. A frame's copy into the window submitted at its time sits behind the game's next frame on
         // the same queue, and is shown only once that frame's rendering is done: at 2x the game's own frames reach the screen
         // ~3 ms after the made ones, unevenly apart, and a VRR display's refresh changes every frame (flicker on OLED).
@@ -1080,7 +1081,7 @@ void display_main() {
             }
             fg_latency_note(j.at, t, timed ? j.set->game[f] : f == j.set->made, j.set->reflex_id,
                             s.ahead ? s.pending[k].swapchain : VK_NULL_HANDLE, s.ahead ? s.pending[k].swapchain_generation : 0);   // (RX_VK_FG_LATENCY_LOG)
-            menu_note_frame(!s.auto_timed && f == j.set->made);
+            note_shown_frame(!s.auto_timed && f == j.set->made);
             if (timed ? j.set->game[f] : f == j.set->made) stat.games++, stat.game_ns += t - j.at;   // (the set's game frame)
             const int64_t bunch_ns = std::min<int64_t>(2000000LL, std::max<int64_t>(500000LL, s.step / 2));
             if (shown_at) {
@@ -1181,9 +1182,9 @@ void framegen_auto_dlss_update() {
     int rule = -1;   // (not Auto: none)
     int refresh = 0, cap = 0;   // (read at Auto alone: display_refresh_mhz asks Windows once a second)
     if (framegen_running() == 1) {   // (Streamline makes its own frames, framegen_now: none of this file's then)
-        refresh = display_refresh_mhz(), cap = menu_fps_cap();
+        refresh = display_refresh_mhz(), cap = frame_rate_cap_now();
         // (the Visual FPS target, where it is below the display's refresh: the frames a second Auto aims for)
-        if (const int target = framegen_auto::target_fps_of(menu_framegen_target()) * 1000)
+        if (const int target = framegen_auto::target_fps_of(framegen_target_row()) * 1000)
             refresh = std::min(refresh > 0 ? refresh : 60000, target);
         rule = off || dlssg_active() ? 0 : framegen_rows::auto_dlss_multiplier(refresh, cap, dlss_fg_most());
     }
@@ -1394,8 +1395,14 @@ VkImage framegen_scale(VkCommandBuffer cmd, VkImageView src, VkImage image, uint
         scale.scaled_w = dw, scale.scaled_h = dh;
         to_general(cmd, scale.scaled.image);
     }
+    // (the window at the checked picture's own size, one picture pixel a window pixel: Catmull-Rom's and Lanczos' weights
+    // are 0 at every other pixel there, so their 16 taps and weights a pixel came to the picture's own pixel, within less
+    // than half an 8-bit step (tests/test_fg_scale_sharpen.py): the pass reads that pixel instead, exactly (fg_scale.comp's
+    // mode 3, one texelFetch). Not beside an ultrawide menu, either side: its soft edge mixes the filter's own result)
+    const bool one_to_one = source.w == dw && source.h == dh && !wide.side;
+    const int filter = opts.upscale;   // (read once: the pass's mode and its log line, as the menu may change it meanwhile)
     struct { int mode; float x0, x1; int side; int crop[4]; } pc{
-        opts.upscale, wide.x0, 1.0f - wide.x0, wide.side,
+        one_to_one ? 3 : filter, wide.x0, 1.0f - wide.x0, wide.side,
         {(int)source.x, (int)source.y, (int)source.w, (int)source.h}};
     if (wide.side == 1) {   // (the blurred sides: first the picture at 1/8, each pixel the mean of its 8 x 8, which they blur)
         // (the checked source rectangle, as the crop above: the picture src now holds)
@@ -1425,9 +1432,9 @@ VkImage framegen_scale(VkCommandBuffer cmd, VkImageView src, VkImage image, uint
     static bool reported = false;
     if (report && !reported) {
         reported = true;
-        logf("vk: upscale dispatched: mode %d, source %ux%u, "
+        logf("vk: upscale dispatched: mode %d (the filter %d), source %ux%u, "
              "crop request %d,%d %dx%d, destination %ux%u",
-             opts.upscale, sw, sh, crop ? crop[0] : 0, crop ? crop[1] : 0,
+             pc.mode, filter, sw, sh, crop ? crop[0] : 0, crop ? crop[1] : 0,
              crop ? crop[2] : (int)sw, crop ? crop[3] : (int)sh, dw, dh);
     }
     if (outfx)
@@ -1543,7 +1550,7 @@ bool dlss_fg_takes_hud() { return dlss_fg_hudless_wanted() && dlss_fg_most() > 0
 /// picture from before the HUD too (vk_dlssg.h dlssg_hudless): its switch on (dlssg_hudless_wanted) and DLSS-G making them
 /// (dlssg_making 1: not paused, not off), the Insert menu closed (DLSS-G is off under it). Its sets are not this file's (framegen_on is false meanwhile): the HUD-less
 /// picture is made at the present, in the form the swapchain image has the picture (framegen_hudless_for_dlssg)
-bool dlssg_takes_hud() { return dlssg_hudless_wanted() && dlssg_making() == 1 && !menu_is_open(); }
+bool dlssg_takes_hud() { return dlssg_hudless_wanted() && dlssg_making() == 1 && !ui_modal(); }
 } // namespace
 
 /// (longshot, #1075; declared where it is used, vk_draw.cpp upscale_picture) Whether the HUD copies are made
@@ -2185,7 +2192,7 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     set->by_time = false;   // (a reused set: only a fixed multiplier's below sets it)
     if (auto_rate) {   // (Auto: a frame for each of the display's refreshes or Visual FPS target, with overload guard)
         const int mhz = display_refresh_mhz();
-        const int target_choice = menu_framegen_target();
+        const int target_choice = framegen_target_row();
         const int64_t base_period = framegen_auto::target_period_ns(mhz, target_choice);
         const int eff_cap = std::min({fg.mult, kMaxMult, framegen_auto::target_cap(mhz, target_choice)});
         const int cap_made = std::max(0, eff_cap - 1);

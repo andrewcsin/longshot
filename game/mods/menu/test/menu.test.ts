@@ -144,7 +144,7 @@ function wantKeys(page: string): string[] {
       const d = declOf(e);
       if (d)
         out.push(...keysOfRow(d));
-    } else if ("link" in e && !e.shownWith) {   // (a link shown with a row: its own test, DLSS 5's)
+    } else if ("link" in e && (!e.shownWith || e.whateverValue)) {   // (a link shown with a row on: its own test, DLSS 5's)
       out.push(e.link);
     }
   }
@@ -391,11 +391,11 @@ function tableRows(page: string, decls: ReadonlyMap<string, Decl>): string[] {
 const PLACED: Record<string, readonly string[]> = {
   graphics: [
     "quality_preset", "# resolution", "ultrawide", "output_res", "custom_output_size", "handheld_profile", "dlss",
-    "dlss_model", "fsr4_model", "dlss_pre_bloom", "skip_upscaler_wait", "dynamic_resolution", "drs_min_scale", "resolution", "sharpness", "dlss5",
+    "dlss_model", "fsr4_model", "dlss_pre_bloom", "game_aa", "skip_upscaler_wait", "dynamic_resolution", "drs_min_scale", "resolution", "sharpness", "dlss5",
     "> dlss5_settings", "# framegen", "frame_generation", "frame_generation_multiplier", "frame_generation_target",
     "frame_generation_by", "dlss_fg_through", "frame_rate_cap", "frame_rate_cap_custom", "nvidia_reflex", "amd_anti-lag_2", "# screen",
     "fullscreen",
-    "fullscreen_monitor", "crt_filter", "crt_lines", "ultrawide_menus", "hud_layout", "hud_health_x", "hud_health_y",
+    "fullscreen_monitor", "crt_filter", "crt_lines", "ultrawide_menus", "fill_title_screen", "hud_layout", "hud_health_x", "hud_health_y",
     "hud_health_scale", "hud_buttons_x", "hud_buttons_y", "hud_buttons_scale", "hud_minimap_x", "hud_minimap_y",
     "hud_minimap_scale", "reset_hud_placement", "vsync", "upscaling", "# more", "> graphics_hdr", "> graphics_post",
     "> graphics_detail", "> graphics_accessibility", "> graphics_gpu",
@@ -409,7 +409,8 @@ const PLACED: Record<string, readonly string[]> = {
   ],
   graphics_detail: [
     "anisotropic_filtering", "grass_distance", "shadow_resolution", "shadow_steady_fit", "tree_shadow_smoothing",
-    "tree_shadow_radius", "character_shadow_bias", "sun_shadow_bias", "> sim_turf_settings", "> fog_settings",
+    "tree_shadow_radius", "character_shadow_bias", "sun_shadow_bias", "> sim_turf_settings", "> fog_settings", "ray_tracing_preset",
+    "> ray_tracing_settings",
   ],
   graphics_accessibility: [
     "colour_vision",
@@ -423,17 +424,19 @@ const PLACED: Record<string, readonly string[]> = {
   ],
   gameplay: [
     "game_speed", "fast_forward_trigger", "fast_forward_speed",
-    "pause_in_background", "field_of_view", "text_speed", "text_size", "skip_title_screen",
+    "pause_in_background", "field_of_view", "text_speed", "text_size", "skip_title_screen", "save_autosaves",
     "area_name_banner", "skip_opening", "> discord_settings", "bug_report", "restart", "quit", "# interface",
     "menu_size", "compact_menu", "menu_theme", "game_language", "menu_language",
     "# progress", "progress_open", "progress_corner", "progress_marks", "progress_marks_distance",
   ],
   controls: [
     "# general", "> controls_page", "camera_speed", "disable_camera_centering", "sprint", "# controller",
-    "controller_in_background", "stick_dead_zone", "stick_range", "invert_camera_x", "invert_camera_y", "vibration",
+    "controller_in_background", "stick_dead_zone", "stick_range", "invert_camera_x", "invert_camera_y", "invert_aim_x",
+    "invert_aim_y", "ocarina_controls", "vibration",
     "rumble_strength", "test_vibration", "dualsense_hd_haptics", "dualsense_hd_triggers", "dualsense_light_bar", "touchpad_map_pause", "hookshot_deep_fire", "hookshot_cancel", "> motion", "dualsense_crisp_notes", "rumble_low_boost", "xbox_rumble_direct", "xbox_rumble_detail", "xbox_rumble_accents", "xbox_trigger_mix",
     "controller_menu_button",
-    "# keyboard_mouse", "keyboard", "mouse_camera", "mouse_sensitivity", "invert_mouse_vertical",
+    "# keyboard_mouse", "keyboard", "mouse_camera", "mouse_sensitivity", "mouse_aim_sensitivity",
+    "invert_mouse_vertical",
     "invert_mouse_horizontal", "walk_mode", "walk_speed", "menu_shortcut", "compact_menu_key", "command_palette_key",
   ],
   nfc: [
@@ -446,7 +449,7 @@ const PLACED: Record<string, readonly string[]> = {
   developer: [
     "save_pipeline_list", "game_queue_priority", "frame_pacing", "threaded_rendering", "descriptor_reuse",
     "sampler_cache", "robust_buffers", "present_queue", "astc_as_rgba8", "intel_shader_compiles",
-    "intel_quick_compute_builds", "overlay",
+    "intel_quick_compute_builds", "overlay", "pause_menu_button",
   ],
   // (the cheats, on Debug's Cheats page, grouped; the inventory's pages after it)
   cheats: [
@@ -474,7 +477,7 @@ const PLACED: Record<string, readonly string[]> = {
     "inv_mask_gerudo", "inv_mask_truth",
   ],
   inv_upgrades: [
-    "inv_gauntlets", "inv_scale", "inv_wallet", "inv_quiver", "inv_bullet_bag", "inv_bomb_bag", "inv_stick_bag",
+    "inv_gauntlets", "inv_scale", "inv_wallet", "inv_rupees", "inv_quiver", "inv_bullet_bag", "inv_bomb_bag", "inv_stick_bag",
     "inv_nut_bag", "inv_magic_meter", "inv_double_defense",
   ],
   inv_quest: [
@@ -515,9 +518,13 @@ const PLACED: Record<string, readonly string[]> = {
   fog_settings: [
     "fog_volumetric_off", "fog_preset", "fog_use_global_settings", "# fog_ground",
     "fog_ground_enabled", "fog_ground_near_density", "fog_ground_far_density", "fog_ground_noise",
-    "fog_ground_scattering", "fog_ground_absorption", "fog_ground_emission", "fog_reset_ground", "# fog_sky",
+    "fog_ground_scattering_percent", "fog_ground_absorption", "fog_ground_emission_percent", "fog_reset_ground", "# fog_sky",
     "fog_sky_enabled", "fog_sky_near_density", "fog_sky_far_density", "fog_sky_noise",
-    "fog_sky_scattering", "fog_sky_absorption", "fog_sky_emission", "fog_reset_sky",
+    "fog_sky_scattering_percent", "fog_sky_absorption", "fog_sky_emission_percent", "fog_reset_sky",
+  ],
+  ray_tracing_settings: [
+    "rt_ambient_occlusion", "rt_sun_shadows", "rt_lamp_shadows", "rt_global_illumination", "rt_lantern_lights",
+    "rt_reflections", "rt_reflections_roughness",
   ],
   discord_settings: [
     "text", "image", "imageText", "appId", "modsMaySet",
@@ -724,9 +731,10 @@ export default {
       const density = d.key.endsWith("_density");
       const noise = d.key.endsWith("_noise");
       const absorption = d.key.endsWith("_absorption");
-      const lo = density ? -10 : absorption ? -11 : -1;
-      return { ...d, lo, hi: density ? 2000 : noise ? 300 : absorption ? 30 : 50,
-        step: density ? 10 : 1, default: lo, unit: density ? "x" : noise ? "%" : undefined };
+      const step = noise || absorption ? 1 : 10;
+      const lo = absorption ? -11 : -step;
+      return { ...d, lo, hi: density ? 2000 : noise ? 300 : absorption ? 30 : 500,
+        step, default: lo, defaultText: "Game's", unit: density ? "x" : absorption ? undefined : "%" };
     });
     const sliders = decls.filter((d) => d.page === "fog_settings" && d.kind === "slider");
     assert.equal(sliders.length, 12);
@@ -744,7 +752,8 @@ export default {
     assert.ok(texts(game).filter((value) => value === "Game's").length >= sliders.length);
 
     for (const [key, step, zero] of [["fog_ground_near_density", 10, "x0.0"], ["fog_ground_noise", 1, "0.0%"],
-      ["fog_ground_absorption", 1, "0.0"]] as const) {
+      ["fog_ground_scattering_percent", 10, "0.0%"], ["fog_ground_absorption", 1, "0.0"],
+      ["fog_ground_emission_percent", 10, "0.0%"]] as const) {
       await focusOn(game, key);
       game.ui.nav("right");
       await drawn(game);
@@ -753,6 +762,37 @@ export default {
       game.ui.nav("right");
       await drawn(game);
       assert.equal(input(game, key).value, step, `a second step on ${key} sets ${step}`);
+    }
+  },
+
+  "layout: old Custom fog overrides show their previous value": async (game: Game, assert: Assert) => {
+    const legacy = ["fog_ground_scattering", "fog_ground_emission", "fog_sky_scattering", "fog_sky_emission"];
+    const decls = menuDecls(game).map((d) => legacy.some((key) => d.key === `${key}_percent`)
+      ? { ...d, lo: -10, hi: 500, step: 10, default: -10, defaultText: "Game's", unit: "%" } : d);
+    // The old profile's hidden absolute settings are facts for the percentage rows' real textWhen rules.
+    await started(game, [...decls, ...legacy.map((key) => ({ key, page: "", kind: "slider", label: key,
+      lo: -1, hi: 50, step: 1, default: -1, hidden: true }))]);
+    game.menu.setRow("fog_preset", { value: 5 }).setRow("fog_use_global_settings", { value: 1 });
+    for (const key of legacy) game.menu.setRow(key, { value: 20 });
+    await showTabOf(game, "graphics");
+    await openLink(game, "graphics_detail");
+    await openLink(game, "fog_settings");
+
+    assert.equal(texts(game).filter((text) => text === "Previous value").length, 4);
+    game.menu.setRow(legacy[0]!, { value: -1 });
+    await reread(game);
+    await drawn(game);
+    assert.equal(texts(game).filter((text) => text === "Previous value").length, 3);
+    game.menu.setRow(legacy[0]!, { value: 20 });
+    await reread(game);
+    await drawn(game);
+    assert.equal(texts(game).filter((text) => text === "Previous value").length, 4);
+    for (const [index, key] of legacy.entries()) {
+      await focusOn(game, `${key}_percent`);
+      game.ui.nav("right");
+      await drawn(game);
+      assert.equal(input(game, `${key}_percent`).value, 0);
+      assert.equal(texts(game).filter((text) => text === "Previous value").length, 3 - index);
     }
   },
 
@@ -1083,7 +1123,7 @@ export default {
 
   "DLSS 5: its settings link shows while DLSS 5 is shown and On, and opens its page, the preset at the top": async (
     game: Game, assert: Assert) => {
-    // (main's gpu/vk/menu/dlss5.cpp rows, the graphics mod's settings now: DLSS 5 on the Graphics tab after Sharpness,
+    // (main's gpu/vk/settings/dlss5.cpp rows, the graphics mod's settings now: DLSS 5 on the Graphics tab after Sharpness,
     // the rest on the DLSS 5 settings page; settings_host hides them where DLSS 5 cannot run, and locks the preset
     // while there is no Custom set and the strengths away from Applied)
     const decls = [
@@ -1223,9 +1263,9 @@ export default {
     assert.notEqual(focusedKey(game), "@search", "the menu's focus starts on a row, not the search");
     const type = async (text: string) => {
       game.ui.change(input(game, "@search"), text);
-      // (the pages are read and made searchable one at a time, a few frames each)
-      for (let i = 0; i < 300 && (shows(game, "Searching…") || i < 3); i++)
-        await game.frames(1);
+      // (the pages are read and made searchable one at a time, a few frames each, results listed from those done: every
+      //  page's before they are looked at)
+      await game.frames(300);
       await drawn(game);
     };
     const results = () => drawnKeys(game).filter((k) => k.startsWith("@result:")).map((k) => k.slice(8));
@@ -1247,6 +1287,30 @@ export default {
     await drawn(game);
     assert.equal(input(game, "@search").value, "", "Back: the search over");
     assert.ok(drawnKeys(game).includes("frame_pacing"), "and the page as it was");
+  },
+
+  "search: finds a choice by its options' names and hints, and a word with or without its hyphen": async (
+    game: Game, assert: Assert) => {
+    await started(game, menuDecls(game));
+    const results = () => drawnKeys(game).filter((k) => k.startsWith("@result:")).map((k) => k.slice(8));
+    const type = async (text: string) => {
+      game.ui.change(input(game, "@search"), text);
+      await game.frames(300);   // (every page read and made searchable)
+      await drawn(game);
+    };
+    const upscaler = declOf("dlss")!;
+    const only = (word: string, where: readonly string[]) => {
+      assert.ok(where.some((t) => t.includes(word)), `${word} is the Upscaler's`);
+      assert.ok(!upscaler.label.includes(word) && !String(upscaler.help).includes(word), `${word}: not its label or help`);
+    };
+    only("MAKO", upscaler.choices as string[]);
+    await type("mako");
+    assert.ok(results().includes("dlss"), `an option's name: ${results()}`);
+    only("Qualcomm", upscaler.choiceHints as string[]);
+    await type("qualcomm");
+    assert.ok(results().includes("dlss"), `an option's hint: ${results()}`);
+    await type("antialiasing");
+    assert.ok(results().includes("dlss"), `written without the hyphen: ${results()}`);
   },
 
   "search: the field scrolls away with its page, and keeps the focus as results take the rows' place": async (
@@ -1428,6 +1492,24 @@ export default {
     await type("paper white");
     assert.ok(results().includes("hdr_paper_white"), `${results()}`);
     assert.ok(!results().includes("@mods:setting:system/menu-test:hdr_paper_white"), `once: ${results()}`);
+  },
+
+  "Ray tracing settings shows with the Ray tracing row at Off too, and opens its page": async (game: Game,
+    assert: Assert) => {
+    const decls = [
+      { page: "graphics", section: "detail", kind: "choice", key: "ray_tracing_preset", label: "Ray tracing", opens: "",
+        lo: 0, hi: 4, step: 1, choices: ["Off", "Low", "Medium", "High", "Custom"] },
+      { page: "graphics", kind: "toggle", key: "vsync", label: "V-Sync", opens: "" },
+      { page: "ray_tracing_settings", kind: "toggle", key: "rt_sun_shadows", label: "Ray-traced sun shadows", opens: "" },
+    ];
+    await started(game, decls);
+    // (the Detail section is a page of its own, the Graphics tab's link to it)
+    await press(game, "graphics_detail");
+    assert.ok(inOrder(drawnKeys(game), ["ray_tracing_preset", "ray_tracing_settings"]),
+      `Off: its link after it all the same: ${drawnKeys(game)}`);
+    await press(game, "ray_tracing_settings");
+    assert.ok(shows(game, "Ray tracing settings"), "the page's title");
+    assert.ok(drawnKeys(game).includes("rt_sun_shadows"), "the page's rows");
   },
 
   "the Play recording page says none yet while there is none, and its press records one": async (game: Game,
@@ -2782,6 +2864,24 @@ export default {
     game.ui.reset(key());
     await reread(game);
     assert.equal(key().value, "RShift", "Delete on it: its default again");
+  },
+
+  "the Upscaler row lists the engines, Off first and no native AA, however many upscalers are declared":
+  async (game: Game, assert: Assert) => {
+    // (the graphics mod's list, then one more: an upscaler added after must not turn the row back into the plain list)
+    const choices = ["Game's own", "NVIDIA DLSS", "NVIDIA DLAA", "AMD FSR 3.1", "AMD FSR 4", "AMD FSR 4 Native AA",
+      "Off (no upscaling)", "Intel XeSS", "Intel XeSS Native AA", "Snapdragon GSR 2"];
+    for (const list of [choices, [...choices, "One more"]]) {
+      await started(game, [
+        { page: "", kind: "tab", key: "graphics", label: "Graphics", opens: "" },
+        { page: "graphics", kind: "choice", key: "dlss", label: "Upscaler", opens: "", lo: 0, hi: list.length - 1, step: 1,
+          default: 0, choices: list, notPickable: [] },
+      ]);
+      await showTabOf(game, "graphics");
+      const options = input(game, "dlss").props.options as string[];
+      assert.deepEqual(options, ["Off (no upscaling)", "Game's own", "NVIDIA DLSS", "AMD FSR 3.1", "AMD FSR 4",
+        "Intel XeSS", "Snapdragon GSR 2", ...list.slice(10)], `${list.length} upscalers declared`);
+    }
   },
 
   "Render resolution displayed choices and actions match renderer snap_render across all upscalers": async (game: Game, assert: Assert) => {

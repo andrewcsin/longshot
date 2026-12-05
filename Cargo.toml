@@ -72,6 +72,7 @@ members = [
     "game/mods/prompts",
     "game/mods/sprint-walk",
     "game/mods/camera-centering",
+    "game/mods/save-slots",
     "game/mods/voice-language",
     "game/mods/widescreen",
 ]
@@ -153,6 +154,7 @@ sysmod-scene = { path = "game/mods/scene" }
 sysmod-shadows = { path = "game/mods/shadows" }
 sysmod-prompts = { path = "game/mods/prompts" }
 sysmod-sprint-walk = { path = "game/mods/sprint-walk" }
+sysmod-save-slots = { path = "game/mods/save-slots" }
 sysmod-voice-language = { path = "game/mods/voice-language" }
 sysmod-widescreen = { path = "game/mods/widescreen" }
 serde = { version = "1.0", features = ["derive"] }
@@ -243,8 +245,9 @@ lyon_tessellation = "=1.0.20"
 cbindgen = { version = "=0.29.4", default-features = false }
 
 [workspace.lints.rust]
-# (deny, not forbid: build-core/src/sys.rs's Windows module (Win32), build-core/src/vulkan.rs (the Vulkan loader's queries,
-# doctor's) and game-files/src/disk.rs's statvfs allow it)
+# (deny, not forbid: a module or function that reaches the system itself (a system or C library call, a raw handle or
+# descriptor, a mapped file) allows it, each unsafe block with a SAFETY comment: docs/dev/standards.md, "The builder is
+# Rust")
 unsafe_code = "deny"
 missing_docs = "warn"
 

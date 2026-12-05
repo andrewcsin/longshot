@@ -99,6 +99,12 @@ pub struct LiftOptions {
     /// (with the entries left out among each one's functions) and in the lift's whole key, not in the other units'
     /// keys: their IR is the same.
     pub fp_nan_mid: Option<BTreeSet<u64>>,
+    /// The float fast paths of FPAdd, FPSub, FPMul, FPDiv, FPMulAdd and FPSqrt without their check, and MXCSR following
+    /// FPCR.FZ ([`sem::native`]). A build has it unless `LONGSHOT_FP_NATIVE` is an off word (build-driver's
+    /// `fp_native_on`), as `dev lift` does unless `--no-fp-native`; [`LiftOptions::new`] starts without it, the exact
+    /// model the lift's tests and `dev words` check. On, it is in every function's key and the lift's whole key; off
+    /// adds nothing to either.
+    pub fp_native: bool,
     /// Which functions are split into pieces for the compiler, and how ([`passes::split`]).
     pub split: passes::SplitOptions,
     /// How big units are.
@@ -137,6 +143,7 @@ impl LiftOptions {
             mark_each: false,
             no_simplify: false,
             fp_nan_mid: None,
+            fp_native: false,
             split: passes::SplitOptions::default(),
             sizing: Sizing::default(),
             jobs: build_core::jobs::default_jobs(),
@@ -246,6 +253,9 @@ fn whole_key(o: &LiftOptions, host: &Host, base: &str) -> Result<String> {
     // taken for this one: off adds nothing)
     if let Some(skip) = &o.fp_nan_mid {
         k.text("fp_nan_mid", &format!("{skip:x?}"));
+    }
+    if o.fp_native {
+        k.text("fp_native", "1");
     }
     // (the hot units made for hot-cold splitting: only when on, so that off the key is what it was. Each hot function's
     // own key holds it too, so that a change of it lifts the hot units alone: Session::new)
@@ -400,25 +410,25 @@ fn discover_switched(
     if o.switches.is_empty() {
         return Ok((discover(o, image)?, BTreeMap::new()));
     }
-    let mut more = switches::entries(image, &o.switches);
+    let mut more = switches::entries(image, &o.switches)
+        .map_err(|e| Error::format("the unpatched image's modules", e.to_string()))?;
     for round in 0.. {
         let (plan, eh_starts) = discover_with(o, image, &more)?;
         let planned = switches::plan(image, &plan, &eh_starts, &o.switches)
             .map_err(|e| Error::format("the mods' switches", e))?;
-        let new: BTreeSet<u64> = planned.entries.difference(&more).copied().collect();
-        if new.is_empty() || round + 1 >= SWITCH_ROUNDS {
+        if planned.missing.is_empty() {
             let versions: usize = planned.functions.values().map(|f| f.versions.len()).sum();
             r.log(format!(
                 "lift: the mods' switches change {} functions: {versions} more versions of them lifted (one a state \
-                 of their switches){}",
+                 of their switches)",
                 planned.functions.len(),
-                if new.is_empty() {
-                    String::new()
-                } else {
-                    format!("; {} places a version calls are no function (a trap there)", new.len())
-                }
             ));
             return Ok((plan, planned.functions));
+        }
+        let new: BTreeSet<_> =
+            planned.missing.iter().map(|&(_, _, t)| t).filter(|t| image.in_code(*t) && !more.contains(t)).collect();
+        if round + 1 >= SWITCH_ROUNDS || new.is_empty() {
+            return Err(planned.fix_switches(image, &o.switches));
         }
         more.extend(new);
     }
@@ -501,6 +511,8 @@ pub struct Session {
     /// out; the others have no middle path), and the units made (cached ones are not; one made again, for a retry of
     /// its compile, counts once).
     fp_nan_mid: Mutex<(sem::NanMidStats, BTreeSet<String>)>,
+    /// What [`sem::native`] did in the units made so far, and those units (as `fp_nan_mid`).
+    fp_native: Mutex<(sem::NativeStats, BTreeSet<String>)>,
 }
 
 impl Session {
@@ -564,6 +576,7 @@ impl Session {
             planned: Vec::new(),
             key,
             fp_nan_mid: Mutex::new(Default::default()),
+            fp_native: Mutex::new(Default::default()),
         };
         let program = s.program();
         let key_of = |entry: u64| -> String {
@@ -579,6 +592,11 @@ impl Session {
             }
             // (a hot function's unit is made for hot-cold splitting with the switch: its key says so, and whether the
             // skip list names it; the other units' texts, and so their keys, are the same either way)
+            // (LONGSHOT_FP_NATIVE changes every function with a float operation: in every key, so that no unit of a lift
+            // without it is taken for one with it)
+            if s.o.fp_native {
+                text.push_str("\nfp_native");
+            }
             if let Some(skip) = s.o.hot_split.as_ref().filter(|_| hot.contains(&entry)) {
                 text.push_str(if skip.contains(&entry) { "\nhot_split left out" } else { "\nhot_split" });
             }
@@ -648,6 +666,22 @@ impl Session {
         ))
     }
 
+    /// What [`sem::native`] did in the units made so far, as the log says it (None: it is off).
+    fn fp_native_note(&self) -> Option<String> {
+        if !self.o.fp_native {
+            return None;
+        }
+        let sums = self.fp_native.lock().unwrap_or_else(|p| p.into_inner());
+        Some(format!(
+            "lift: LONGSHOT_FP_NATIVE, in the {} units made now (not those kept from before): {} float fast paths left without \
+             their check, {} FPCR writes followed by {}",
+            sums.1.len(),
+            sums.0.plain,
+            sums.0.fpcr_writes,
+            sem::NATIVE_FPCR_HOOK
+        ))
+    }
+
     /// One unit's text.
     fn make(&self, unit: &Unit) -> Result<Made> {
         let program = self.program();
@@ -680,6 +714,7 @@ impl Session {
             })
         };
         let mut nan_mid = sem::NanMidStats::default();
+        let mut native = sem::NativeStats::default();
         let hot = unit.name.starts_with("lifted_hot_");
         for &entry in &unit.functions {
             let mid = hot && self.o.fp_nan_mid.as_ref().is_some_and(|skip| !skip.contains(&entry));
@@ -700,6 +735,9 @@ impl Session {
                 *unsupported.entry(form).or_default() += 1;
             }
             for f in lifted.functions_mut().chain(&mut versions) {
+                if self.o.fp_native {
+                    native += sem::native(f);
+                }
                 if !self.o.mark_each {
                     marks += passes::share_marks(f);
                 }
@@ -743,6 +781,12 @@ impl Session {
             let mut sums = self.fp_nan_mid.lock().unwrap_or_else(|p| p.into_inner());
             if sums.1.insert(unit.name.clone()) {
                 sums.0 += nan_mid;
+            }
+        }
+        if self.o.fp_native {
+            let mut sums = self.fp_native.lock().unwrap_or_else(|p| p.into_inner());
+            if sums.1.insert(unit.name.clone()) {
+                sums.0 += native;
             }
         }
         let counted = m.counted().to_vec();
@@ -821,6 +865,11 @@ impl Texts {
     /// was made).
     pub fn fp_nan_mid_note(&self) -> Option<String> {
         self.session.get()?.as_ref().ok()?.fp_nan_mid_note()
+    }
+
+    /// What [`sem::native`] did in the units whose texts were made, for the build's log (None: it is off).
+    pub fn fp_native_note(&self) -> Option<String> {
+        self.session.get()?.as_ref().ok()?.fp_native_note()
     }
 
     /// `units.txt` with the units made since noted: their content keys, sizes and costs (nothing when none were made).

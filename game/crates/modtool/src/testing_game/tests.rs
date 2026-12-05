@@ -465,6 +465,38 @@ flag({ id: "Sung", kind: "bool", bind: "ocarina.sung" });"#,
 }
 
 #[test]
+fn boolexp_flags_and_enum_values_by_name() {
+    let s = a_mod(
+        "exps",
+        r#"import { flags, update } from "longshot/game";
+import log from "longshot/log";
+update.on(() => log.info(`exp ${flags.evaluate("Door_IsAfter_Step01_Exp")} ${flags.enumValue("Step_Door")}`));"#,
+        r#"export default {
+  "exps": async (game, assert) => {
+    game.setGameDataList({
+      enums: { Step_Door: ["NotReady", "Ready", "Step01", "Complete"] },
+      boolExps: {
+        Door_IsAfter_Step01_Exp: [[12, "Step_Door"], [2, "Step01"], [0, "Door_Locked"], [5], [3]],
+        Door_IsBefore_Exp: [[11, "Step_Door"], [2, "Ready"]],
+        Odd_Exp: [[13, "Count"], [16, 0]],
+      },
+    });
+    game.enterMap("test-field").setFlag("Step_Door", "Ready", { kind: "enum" }).setFlag("Door_Locked", false, { kind: "bool" });
+    await game.frames(1);
+    game.setFlag("Step_Door", "Complete", { kind: "enum" });
+    await game.frames(1);
+    game.setFlag("Door_Locked", true, { kind: "bool" });
+    await game.frames(1);
+    const said = game.logs.map((l) => l.text).filter((t) => t.startsWith("exp "));
+    assert.deepEqual(said.slice(-3), ["exp false Ready", "exp true Complete", "exp false Complete"]);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "exps").status, Status::Passed, "{r:#?}");
+}
+
+#[test]
 fn flags_settings_and_the_ui_as_the_mod_wrote_it() {
     let s = a_mod(
         "ui",
@@ -1402,4 +1434,52 @@ stopping.on((e) => log.info("needs " + e.reason + " " + e.mod));"#,
     for name in ["turnOff: stopping to the mod and its dependent, then both stop", "stop(): no stopping"] {
         assert_eq!(status_of(&r, name).status, Status::Passed, "{name}: {r:#?}");
     }
+}
+
+/// What a hit was dealt with and who dealt it, as the game records them: a damage rule for one kind of damage applies
+/// to that kind's hits alone, and `actors.damaged` names the kind and Link (his seed, his blow) or another (an
+/// Octorok's, a fall).
+#[test]
+fn a_hits_kind_of_damage_and_whether_link_dealt_it() {
+    let s = Scratch::new("hit-kind");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/k", "name": "K", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["actors.read", "state.write"], "multiplayer": "all",
+  "requires": ["rules.damageDealt.add", "actors.damaged"] }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"
+import { damageDealt } from "longshot/rules";
+import actors from "longshot/actors";
+import log from "longshot/log";
+damageDealt.add({ scale: 2, where: { damageType: "slingshotBullet" } });
+actors.damaged.on((e) => log.info(`${e.sourceKind} ${e.damageType} ${e.amount}`));
+"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "a seed is doubled, a blow is not; each hit is named": async (game, assert) => {
+    game.enterMap("test-field").setPlayer({ life: 12, maxLife: 12 });
+    game.setActor("o", { type: "Enemy_Octorok", life: 20, maxLife: 20 });
+    await game.frames(2);
+    assert.throws(() => game.damage({ hit: 1, damageType: "é" }), /no kind of damage/);
+    assert.equal(game.damage({ target: "o", hit: 1, sourceKind: "player", damageType: "slingshotBullet" }).life, 18);
+    assert.equal(game.damage({ target: "o", hit: 1, sourceKind: "player", damageType: "smallWeapon" }).life, 17);
+    game.damage({ hit: 2, source: "o", damageType: "body" });
+    game.damage({ hit: 1, sourceKind: "other" });
+    await game.frames(1);
+    assert.deepEqual(game.logs.map((l) => l.text), [
+      "player slingshotBullet 2", "player smallWeapon 1", "other body 2", "other null 1",
+    ]);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "a seed is doubled, a blow is not; each hit is named");
+    assert_eq!(t.status, Status::Passed, "{r:#?}");
 }

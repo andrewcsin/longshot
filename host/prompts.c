@@ -335,19 +335,25 @@ static void add_run(Run **runs, size_t *nruns, size_t *cap, uint32_t off, uint32
 
 /* cache/prompts/Common.bntx.zs: the game's textures (the RomFS's, as they stream) with the blocks of
    prompts/<face>/textures.bin that this pad's controls choose (builder/crates/build-assets/src/prompts, build-assets: "HPTX", u32 count;
-   each: u8 Switch button (0xff: always), u8 pad input, u16, u32 runs; each run: u32 offset, u32 length, the bytes; a later
+   each: u8 Switch button (0xff: always), u8 pad input, u16 flags (texture_runs), u32 runs; each run: u32 offset, u32 length, the bytes; a later
    entry over an earlier). Written again only when the face, the controls or the blocks changed (cache/prompts/Common.key) */
+/* (longshot) the Ocarina controls row's N64 / GameCube (kingo's, #1303): the ocarina's notes drawn as it plays them, A and
+   the right stick's arrows (texture_runs). Apart from BINDS (game.h's count): the textures alone follow it */
+static int ocarina_n64(void) { return HOS_SETTING(ocarina_controls, 0) == 1; }
+
 /* the runs of a face's textures.bin (t, tn bytes) that the controls (bind: each Switch button's pad input or key) choose, in the
-   file's order; *nruns of them */
-static Run *texture_runs(const uint8_t *t, long tn, const int *bind, size_t *nruns) {
+   file's order; *nruns of them. An entry's flags (build-assets textures.rs TEX_*): 1 a note as the Switch 2 plays it, left
+   out with the Ocarina controls row on N64 / GameCube (n64), 2 a note as that row plays it, only then */
+static Run *texture_runs(const uint8_t *t, long tn, const int *bind, int n64, size_t *nruns) {
     const uint32_t count = rd32le(t + 4);
     size_t at = 8, cap_runs = 256;
     Run *runs = (Run *)malloc(cap_runs * sizeof *runs);
     *nruns = 0;
     for (uint32_t e = 0; e < count && at + 8 <= (size_t)tn; e++) {
-        const int sw = t[at], input = t[at + 1];
+        const int sw = t[at], input = t[at + 1], flags = t[at + 2] | t[at + 3] << 8;
         const uint32_t nr = rd32le(t + at + 4);
-        const int on = sw == 0xff || (sw < HOS_SW_N && bind[sw] == input);
+        const int row = flags & 1 ? !n64 : flags & 2 ? n64 : 1;
+        const int on = row && (sw == 0xff || (sw < HOS_SW_N && bind[sw] == input));
         at += 8;
         for (uint32_t r = 0; r < nr && at + 8 <= (size_t)tn; r++) {
             const uint32_t off = rd32le(t + at), len = rd32le(t + at + 4);
@@ -371,6 +377,7 @@ static const int *texture_bind(int face, const int *bind, int *own) {
 static void live_textures_start(const void *base, const Run *runs, size_t nruns);
 static void part_served(int p, int face, const int *bind);
 enum { PART_TEXTURES, PART_LAYOUTS, PART_FONT, PARTS };
+static int tex_n64_part, tex_n64_served;   /* (the Ocarina controls row the textures show, and their file as served) */
 
 /* what the build kept of a game file (prompts/<name>.base: game/mods/prompts/src/base.rs) into *b, read once: 1 when it is there and made
    from the RomFS's file (rel, its size unpacked the same; its bytes are checked as it streams); else the game's own file
@@ -413,9 +420,11 @@ static int build_textures(char *out, size_t cap) {
     }
     int bind[BINDS], own[HOS_SW_N];
     hos_prompts_current_binds(bind);
-    uint64_t h = fnv(fnv(fnv(0xcbf29ce484222325ull, &face, sizeof face), bind, BUTTON_BINDS * sizeof *bind), t, (size_t)tn);
+    const int n64 = ocarina_n64();
+    uint64_t h = fnv(fnv(fnv(fnv(0xcbf29ce484222325ull, &face, sizeof face), bind, BUTTON_BINDS * sizeof *bind), &n64, sizeof n64),
+                     t, (size_t)tn);
     size_t nruns;
-    Run *runs = texture_runs(t, tn, texture_bind(face, bind, own), &nruns);
+    Run *runs = texture_runs(t, tn, texture_bind(face, bind, own), n64, &nruns);
     live_textures_start(tex_base, runs, nruns);   /* (before write_patched sorts them: the ranges only) */
     char keypath[MAX_PATH], made[MAX_PATH];
     const int have = made_dir(made, sizeof made);
@@ -424,7 +433,7 @@ static int build_textures(char *out, size_t cap) {
     const int ok = have && hos_prompts_write_patched(TEXTURES_ROMFS, tex_base, out, keypath, h, runs, nruns);
     hos_log("prompts: %s textures, %zu runs for this pad's controls%s", faces[face], nruns,
             ok ? "" : ": could not be written");
-    if (ok) part_served(PART_TEXTURES, face, bind);
+    if (ok) part_served(PART_TEXTURES, face, bind), tex_n64_served = tex_n64_part = n64;
     free(runs);
     free(t);
     return ok;
@@ -457,8 +466,8 @@ static struct {
 } tex;
 
 /* what the game is to show now (the start's, then each change's): the face and the controls; and what each part it loaded
-   shows (PART_*: the start's until written over, so a part found after a change catches up). The game side's texts read
-   the face and the controls too (game_prompts_now) */
+   shows (PART_*: the start's until written over, so a part found after a change catches up). The installed font
+   publishes its own snapshot on a successful write. */
 static int live_face_now = -1, live_bind_now[BINDS];
 static int part_face[PARTS], part_bind[PARTS][BINDS];
 static int served_face[PARTS], served_bind[PARTS][BINDS];   /* (each part's file as served: what the game loads again) */
@@ -466,7 +475,6 @@ static void live_start(int face, const int *bind) {   /* (the first file served:
     if (live_face_now >= 0) return;
     memcpy(live_bind_now, bind, sizeof live_bind_now);
     live_face_now = face;
-    game_prompts_now(face, bind);
 }
 static void part_served(int p, int face, const int *bind) {   /* (its file written for this face and these controls) */
     served_face[p] = part_face[p] = face;
@@ -492,11 +500,12 @@ static int texture_bin(const char *dir, int face) {
 }
 
 /* the pool's textures as this face and these controls choose them; 0 when they could not be */
-static int live_textures(const char *dir, int face, const int *bind) {
+static int live_textures(const char *dir, int face, const int *bind, int n64) {
     if (!texture_bin(dir, face)) return 0;
     size_t nruns, written = 0, put_back = 0, outside = 0;
     int own[HOS_SW_N];
-    Run *runs = texture_runs(tex.bins[texture_face(face)], tex.nbins[texture_face(face)], texture_bind(face, bind, own), &nruns);
+    Run *runs = texture_runs(tex.bins[texture_face(face)], tex.nbins[texture_face(face)], texture_bind(face, bind, own), n64,
+                             &nruns);
     const int here = game_prompts_textures_write(runs, nruns, &written, &put_back, &outside);   /* (0: finalized since) */
     free(runs);
     if (here)
@@ -654,9 +663,8 @@ static int live_layouts(const char *dir, int face, const int *bind) {
 }
 
 /* the font with the face's icons on these controls (prompts/External.bfotf, its cmap bound by the game side's
-   game_prompts_font_bind to game_binding's controls now), decrypted behind its header (key: the XOR key); bound: how many
-   buttons. NULL none */
-static uint8_t *font_bound(const char *dir, int face, long *n, uint32_t *key, int *bound) {
+   game_prompts_font_bind), decrypted behind its header (key: the XOR key); bound: how many buttons. NULL none */
+static uint8_t *font_bound(const char *dir, int face, const int *bind, long *n, uint32_t *key, int *bound) {
     char path[MAX_PATH];
     snprintf(path, sizeof path, "%sprompts/External.bfotf", dir);
     uint8_t *b = read_all(path, NULL, n);
@@ -667,20 +675,18 @@ static uint8_t *font_bound(const char *dir, int face, long *n, uint32_t *key, in
     }
     *key = rd32le(b) ^ MAGIC;
     for (long i = 8; i < *n; i += 4) wr32le(b + i, rd32le(b + i) ^ *key);
-    int bind[BINDS];
-    hos_prompts_current_binds(bind);
     *bound = game_prompts_font_bind(b + 8, (size_t)*n - 8, face, bind);
     return b;
 }
 
 /* the font where the game keeps it, for this face and these controls: the texts' icons follow from then on (the game side
    rewrites their codes, keeping the keys' codes it gave out on their keys) */
-static int live_font(const char *dir, int face) {
+static int live_font(const char *dir, int face, const int *bind) {
     long n;
     uint32_t key;
     int bound;
-    uint8_t *b = font_bound(dir, face, &n, &key, &bound);
-    const int r = b ? game_prompts_font_write(b + 8, (size_t)n - 8) : -1;
+    uint8_t *b = font_bound(dir, face, bind, &n, &key, &bound);
+    const int r = b ? game_prompts_font_write(b + 8, (size_t)n - 8, face, bind) : -1;
     if (r > 0)
         hos_log("prompts: now the %s icons in texts, %d buttons on these controls", faces[face], bound);
     else if (r == 0)
@@ -729,27 +735,30 @@ void hos_prompts_live(void) {
         }
         live_face_now = face;
         memcpy(live_bind_now, bind, sizeof live_bind_now);
-        game_prompts_now(face, bind);
         if (found_times != tex.found) {   /* (the pool made again since: it holds the file as served; a change since is
             written now) */
             tex.found = found_times;
             part_face[PART_TEXTURES] = served_face[PART_TEXTURES];
             memcpy(part_bind[PART_TEXTURES], served_bind[PART_TEXTURES], sizeof part_bind[PART_TEXTURES]);
+            tex_n64_part = tex_n64_served;
         }
+        const int n64 = ocarina_n64();   /* (the textures follow the Ocarina controls row too) */
         const int found[PARTS] = {pool, game_prompts_layouts_at() != 0, game_prompts_font_at() != 0};
         char dir[MAX_PATH];
         int start, ready = -1;
-        if (pool && (part_face[PART_TEXTURES] != face || memcmp(part_bind[PART_TEXTURES], bind, BUTTON_BINDS * sizeof *bind)) &&
+        if (pool && (part_face[PART_TEXTURES] != face || memcmp(part_bind[PART_TEXTURES], bind, BUTTON_BINDS * sizeof *bind) ||
+                     tex_n64_part != n64) &&
             (ready = setup(dir, sizeof dir, &start)))
             texture_bin(dir, face);   /* (read before the mod's writes take its lock) */
         for (int p = 0; p < PARTS; p++) {
             const int here = found[p];   /* (the textures' pool finalized since: the mod writes nothing, live_textures 0) */
             const size_t follows = (p == PART_FONT ? BINDS : BUTTON_BINDS) * sizeof *bind;   /* (the movement keys: the font alone) */
-            if (here && (part_face[p] != face || memcmp(part_bind[p], bind, follows))) {
+            if (here && (part_face[p] != face || memcmp(part_bind[p], bind, follows) || (p == PART_TEXTURES && tex_n64_part != n64))) {
                 if (ready < 0) ready = setup(dir, sizeof dir, &start);
-                if (ready && p == PART_TEXTURES) live_textures(dir, face, bind);
+                if (ready && p == PART_TEXTURES) live_textures(dir, face, bind, n64);
+                if (p == PART_TEXTURES) tex_n64_part = n64;
                 if (ready && p == PART_LAYOUTS) live_layouts(dir, face, bind);
-                if (ready && p == PART_FONT) live_font(dir, face);
+                if (ready && p == PART_FONT) live_font(dir, face, bind);
                 part_face[p] = face;   /* (also when it failed: not tried again until the next change) */
                 memcpy(part_bind[p], bind, sizeof part_bind[p]);
             }
@@ -945,7 +954,9 @@ static int build(char *out, size_t cap) {
     long n;
     uint32_t key;
     int bound;
-    uint8_t *b = font_bound(dir, face, &n, &key, &bound);
+    int bind[BINDS];
+    hos_prompts_current_binds(bind);
+    uint8_t *b = font_bound(dir, face, bind, &n, &key, &bound);
     if (!b) return 0;
     uint8_t head[64];   /* (decrypted: the font's tables' directory, which the game side knows the font by) */
     if (n >= 8 + 64) memcpy(head, b + 8, sizeof head);
@@ -955,8 +966,6 @@ static int build(char *out, size_t cap) {
     snprintf(out, cap, "%sExternal.bfotf.zs", made);
     const int ok = have && hos_zs_write(out, b, (size_t)n);
     if (ok) {
-        int bind[BINDS];
-        hos_prompts_current_binds(bind);
         part_served(PART_FONT, face, bind);
         if (n >= 8 + 64) game_prompts_font_served((uint32_t)n, head);   /* (font.glyphRender looks for it from now on) */
     }

@@ -177,7 +177,7 @@ fn generation_of(rows: &[MenuRow]) -> u64 {
     }
     let h = kept.2;
     drop(kept);
-    let caps = caps_generation();
+    let caps = caps_hashes().0;
     // (none said, or no status yet: 0, so a status that comes or goes with no language moves nothing)
     let status = link::status();
     let lang = status.as_ref().map(|s| s.menu_lang()).filter(|l| !l.is_empty()).map_or(0, |l| {
@@ -204,22 +204,56 @@ fn generation_of(rows: &[MenuRow]) -> u64 {
     all.finish() & ((1 << 53) - 1) | 1
 }
 
-/// The renderer's capabilities' generation plus 1 (0: none yet), asked of the renderer at most every
-/// [`CAPS_EVERY_NS`]: `menu_capabilities` probes the upscalers and hashes every list each call, and this ran at every
-/// frame on the main thread (0.18 % of its samples, Hyrule Field) for a value that moves when a card, a monitor or a
-/// list changes. A change is seen within a quarter of a second; none yet is asked again at once (the fake renderer
-/// of the tests at every call).
-fn caps_generation() -> u64 {
-    static KEPT: std::sync::Mutex<(i64, u64)> = std::sync::Mutex::new((i64::MIN, 0));
+/// The renderer's capabilities' two hashes, each plus 1 (0: none yet): their lists' (what the declarations' choices are
+/// made of: the generation's) and their state's (the locks and the upscalers' reasons: [`Fact::CapsState`], row
+/// state), asked of the renderer at most every [`CAPS_EVERY_NS`]: `fill_capabilities` probes the upscalers and hashes
+/// every list each call, and this ran at every frame on the main thread (0.18 % of its samples, Hyrule Field) for a
+/// value that moves when a card, a monitor or a list changes. A change is seen within a quarter of a second; none yet
+/// is asked again at once (the fake renderer of the tests at every call).
+///
+/// [`Fact::CapsState`]: super::settings_push::Fact::CapsState
+fn caps_hashes() -> (u64, i64) {
+    static KEPT: std::sync::Mutex<(i64, u64, i64)> = std::sync::Mutex::new((i64::MIN, 0, 0));
     let now = host_sys::time::now_ns();
     let mut kept = KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if host_sys::FAKE || kept.1 == 0 || now.saturating_sub(kept.0) >= CAPS_EVERY_NS {
-        *kept = (now, link::capabilities().map_or(0, |c| c.generation.wrapping_add(1)));
+        let (lists, state) = link::capabilities().map_or((0, 0), |c| caps_hashes_of(&c));
+        *kept = (now, lists, state);
     }
-    kept.1
+    (kept.1, kept.2)
 }
 
-/// How long [`caps_generation`] keeps the renderer's answer.
+/// [`caps_hashes`] of capabilities `c`. The lists' hash takes in what the renderer's own `generation` does
+/// (gpu/vk/settings/caps.cpp `fill_capabilities`) but its locks and its upscalers' reasons: those move with the Upscaler
+/// (Render resolution is fixed by DLAA, the FSR 4 model by FSR 4, ...), and moving the generation on with them had the
+/// menu read and lay out every tab again over the next frames, each past the 5 ms its frame listener may, until it
+/// was stopped (its rows gone, the Sharpness slider with them, for 5 s).
+///
+/// What a declaration is made of stays in, locks or no locks: the lists a choice row fills from, the capabilities a
+/// choice needs to be offered, and the two numbers a slider's values stop at ([`CHOICE_TOPS`]: the display's refresh,
+/// and the most frames this PC's frame engine makes). A declaration keeps its `hi`, so the ceiling has to move the
+/// generation or the row keeps the stop of the engine it left: the Frame generation multiplier of a PC that switched
+/// from NVIDIA DLSS Frame Generation (2x on an RTX 40) to Built-in (no stop) would stay at 2x forever.
+///
+/// [`CHOICE_TOPS`]: crate::settings::decl::CHOICE_TOPS
+fn caps_hashes_of(c: &LsCapabilities) -> (u64, i64) {
+    use std::hash::{Hash, Hasher};
+    let mut lists = std::collections::hash_map::DefaultHasher::new();
+    (c.n_sizes, c.n_monitors, c.n_gpus, c.n_menu_langs, c.n_game_langs, c.refresh_mhz, c.dlss_fg_most, c.has)
+        .hash(&mut lists);
+    (c.n_reshade_files, c.n_outputs, c.n_mics, c.n_aspects, c.n_nfc_tags).hash(&mut lists);
+    for size in &c.sizes {
+        (size.w, size.h, size.picture_w, size.picture_h, size.native, size.reduced, size.custom).hash(&mut lists);
+    }
+    (&c.monitors, &c.gpus, &c.menu_langs, &c.game_langs).hash(&mut lists);
+    (&c.output_ids, &c.monitor_ids, &c.gpu_ids).hash(&mut lists);
+    (&c.reshade_files, &c.outputs, &c.mics, &c.aspects, c.aspect_monitors, &c.nfc_tags).hash(&mut lists);
+    let mut state = std::collections::hash_map::DefaultHasher::new();
+    (c.locked(), c.upscaler_why()).hash(&mut state);
+    (lists.finish().wrapping_add(1).max(1), i64::from_ne_bytes(state.finish().to_ne_bytes()) | 1)
+}
+
+/// How long [`caps_hashes`] keeps the renderer's answer.
 const CAPS_EVERY_NS: i64 = 250_000_000;
 
 /// A service row's kind as `SettingsHostDecl.kind` says it.
@@ -487,10 +521,15 @@ pub fn service_decl_json(r: &MenuRow, caps: Option<&LsCapabilities>) -> J {
     let text_of = |t: &Option<String>| text_json(t.as_deref().unwrap_or(""));
     let confirm = r.native.confirm.as_deref().unwrap_or("");
     let hints = matches!(&r.kind, SettingKind::Choice { hints, .. } if !hints.is_empty()) || r.restart;
+    let choice_hints: Vec<J> = match &r.kind {
+        SettingKind::Choice { hints, .. } => hints.iter().map(|h| text_json(h)).collect(),
+        _ => Vec::new(),
+    };
     json!({
         "key": r.key, "page": r.section.tab, "section": r.section.heading, "kind": kind_name_of(&r.kind),
         "label": text_json(&r.label), "help": text_json(&r.help), "lo": lo, "hi": hi, "step": step, "default": default,
-        "choices": choices, "opens": "", "verb": text_of(&r.native.verb), "confirm": text_json(confirm), "unit": unit,
+        "choices": choices, "choiceHints": choice_hints, "opens": "", "verb": text_of(&r.native.verb),
+        "confirm": text_json(confirm), "unit": unit,
         "picks": r.native.picks.as_deref().unwrap_or(""),
         "headings": r.native.headings.iter()
             .map(|(label, first)| json!({ "label": text_json(label), "first": first.saturating_add(r.native.first) }))
@@ -573,10 +612,14 @@ fn service_decl_said(
     let verb = r.native.verb.as_deref().map_or_else(String::new, say_lit);
     let confirm = r.native.confirm.as_deref().map_or_else(String::new, say_lit);
     let hints = matches!(&r.kind, SettingKind::Choice { hints, .. } if !hints.is_empty()) || r.restart;
+    let choice_hints: Vec<J> = match &r.kind {
+        SettingKind::Choice { hints, .. } => hints.iter().map(|h| J::String(say_lit(h))).collect(),
+        _ => Vec::new(),
+    };
     json!({
         "key": r.key, "page": r.section.tab, "section": r.section.heading, "kind": kind_name_of(&r.kind),
         "label": label, "help": help, "lo": lo, "hi": hi, "step": step, "default": default,
-        "choices": choices, "opens": "", "verb": verb, "confirm": confirm, "unit": unit,
+        "choices": choices, "choiceHints": choice_hints, "opens": "", "verb": verb, "confirm": confirm, "unit": unit,
         "picks": r.native.picks.as_deref().unwrap_or(""),
         "headings": r.native.headings.iter()
             .map(|(label, first)| json!({ "label": say_lit(label), "first": first.saturating_add(r.native.first) }))
@@ -1149,7 +1192,9 @@ impl Services {
         gyro: i32,
         f: impl FnOnce(&mut crate::settings::facts::Ctx<'_>) -> R,
     ) -> R {
-        let setting = |k: &str| index.placed(k).map(|r| int_of_value(&r.value) + r.native.first);
+        let hidden = self.settings.borrow().hidden_facts(&self.storage.borrow());
+        let setting = |k: &str| index.placed(k).map(|r| int_of_value(&r.value) + r.native.first)
+            .or_else(|| hidden.iter().find(|(key, _)| key == k).map(|(_, v)| int_of_value(v)));
         let setting_text = |k: &str| {
             rows.iter().find(|r| r.key == k).and_then(|r| match &r.value {
                 SettingValue::Text(t) => Some(t.clone()),
@@ -1309,6 +1354,14 @@ impl Services {
         f[Fact::DynamicResolution as usize] = at.and_then(|a| a.dynamic_resolution()).map_or(-1, i64::from);
         f[Fact::PromptFace as usize] = i64::from(self.prompt_face());
         f[Fact::Gyro as usize] = i64::from(host_sys::input::gyro_status());
+        f[Fact::CapsState as usize] = caps_hashes().1;
+        use std::hash::{Hash, Hasher};
+        let mut hidden = std::collections::hash_map::DefaultHasher::new();
+        for (key, value) in self.settings.borrow().hidden_facts(&self.storage.borrow()) {
+            key.hash(&mut hidden);
+            format!("{value:?}").hash(&mut hidden);
+        }
+        f[Fact::HiddenSettings as usize] = i64::from_ne_bytes(hidden.finish().to_ne_bytes());
         f
     }
 
@@ -1407,7 +1460,7 @@ impl Services {
         j["previewSeconds"] = json!(seconds);
         j["restart"] = json!(if question == "restart" { pending } else { Vec::new() });
         // (a mod's permission prompt waits: the menu shows the Mods tab, which draws it, whatever tab was chosen; the
-        //  renderer opens the menu for it once, game_mods_state)
+        //  menu opens for it once, menu_input.rs PromptOpens)
         j["prompt"] = json!(self.perms.borrow().menu().waiting() != 0);
         j
     }
@@ -1472,6 +1525,11 @@ impl Services {
 }
 
 impl SettingsHostApi for Services {
+    fn open(&self, _cx: &mut CallCx<'_>) -> ApiResult<()> {
+        let _ = link::action(link::Action::Open);
+        Ok(())
+    }
+
     fn state(&self, _cx: &mut CallCx<'_>) -> ApiResult<Json> {
         let why: Option<&str> = None;
         let ops: &[&str] = {
@@ -1487,6 +1545,7 @@ impl SettingsHostApi for Services {
                 "bind",
                 "status",
                 "answer",
+                "open",
             ]
         };
         Json::from_value(&json!({
@@ -1522,7 +1581,7 @@ impl SettingsHostApi for Services {
             &pages,
             |s| self.text_for(cx.mod_id, s, None),
             |j| self.say(cx.mod_id, j),
-            |d| self.said(cx.mod_id, d, &["label", "help", "verb", "confirm", "choices"]),
+            |d| self.said(cx.mod_id, d, &["label", "help", "verb", "confirm", "choices", "choiceHints"]),
         );
         let out = Json::tree(json!({ "generation": generation, "decls": decls }))?;
         let mut sv = self.settings_host.borrow_mut();
@@ -1667,14 +1726,14 @@ impl SettingsHostApi for Services {
             .filter(|r| matches!(r.kind, SettingKind::Binding { .. }))
             .and_then(|r| Some((r, hb::button_of(key)?)))
         {
-            // (a binding's Reset: the host's, not the renderer's (its MENU_PRESS has none: unknown_row): its inputs, and
+            // (a binding's Reset: the host's, not the renderer's (its RENDERER_ACTION has none: unknown_row): its inputs, and
             // its Toggle (its own setting), back to their defaults)
             hb::reset(button);
             self.settings.borrow().menu().set(&row.mod_id, &row.key, row.default.clone());
             self.binds_moved();
             promise.resolve(Value::Bool(true));
         } else if link::action(link::Action::Press(key)) == 1 {
-            // (the renderer's buttons: its MENU_PRESS table)
+            // (the renderer's buttons: its RENDERER_ACTION table)
             promise.resolve(Value::Bool(true));
         } else if let Some(row) = self.service_row(key).filter(|r| r.kind == SettingKind::Button) {
             self.settings.borrow().menu().set(&row.mod_id, &row.key, SettingValue::None);
@@ -1793,7 +1852,7 @@ fn set_takes(binding: bool, v: i32) -> bool {
 
 /// The page the menu shows told to the renderer (`Action::Page`) when it moved: the page of the first placed row among
 /// the keys `rows` read (the menu reads a page's rows as it shows it; a key of no row, the Play recording page's, says
-/// nothing). The renderer runs the microphone test while it is Audio (menu_on_tab).
+/// nothing). The microphone test runs while it is Audio (`devices.rs`, which takes the action).
 fn tell_page(told: &mut Option<String>, rows: &[MenuRow], keys: &[&str], act: &dyn Fn(link::Action<'_>)) {
     let page = keys.iter().find_map(|k| rows.iter().find(|r| r.key == *k && placed(r) && !r.section.tab.is_empty()));
     let Some(page) = page.map(|r| r.section.tab.as_ref()) else { return };
@@ -1817,6 +1876,24 @@ pub(crate) static FAKE_RENDERER: std::sync::Mutex<()> = std::sync::Mutex::new(()
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_lock_that_comes_with_the_upscaler_moves_no_declarations() {
+        use host_sys::settings_link::{LsCapabilities, fake_set};
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // (the renderer's generation is a hash that takes its locks and its upscalers' reasons in (gpu/vk/vk_menu.cpp
+        // `menu_capabilities`), so choosing DLAA moved it, and a moved generation had the Insert menu read and lay out a
+        // page again over the frames that followed, each past the 5 ms of CPU its frame listener may, until three of them
+        // stopped the menu and its rows were gone (#3230, #3232, #3185, #3229). Choosing DLAA changes no list the
+        // declarations are made of, so the generation holds and the page stays read.)
+        let with = |generation| {
+            fake_set(Some(LsCapabilities { n_sizes: 2, generation, ..LsCapabilities::default() }), None);
+            generation_of(&[])
+        };
+        let free = with(0x1234_5678_9abc_def0);
+        assert_eq!(with(0xabcd_ef12_3456_7890), free, "the locks moved with the Upscaler: the declarations kept");
+        fake_set(None, None);
+    }
+
     #[test]
     fn restart_now_saves_before_it_restarts() {
         use std::cell::RefCell;
@@ -1862,7 +1939,7 @@ mod tests {
         assert_eq!(
             *log.borrow(),
             ["Page(\"audio\")", "Page(\"graphics\")"],
-            "Audio told once (the mic test runs there: menu_on_tab), nothing for keys of no placed row, then Graphics"
+            "Audio told once (the mic test runs there: devices.rs), nothing for keys of no placed row, then Graphics"
         );
     }
 
@@ -2044,22 +2121,127 @@ mod tests {
     }
 
     #[test]
-    fn every_capability_moves_the_generation_on() {
+    fn every_capability_list_moves_the_generation_on() {
         use host_sys::settings_link::{LsCapabilities, fake_set};
         let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        // (the renderer's generation is a hash that takes its capabilities in, gpu/vk/vk_menu.cpp menu_capabilities: a
-        // change in any of its 64 bits moves the declarations' on)
-        let lists = 0x1234_5678_9abc_def0_u64;
-        let with = |generation| {
-            fake_set(Some(LsCapabilities { generation, ..LsCapabilities::default() }), None);
+        // (what the declarations' choices are made of, as the renderer's own generation takes them in,
+        // gpu/vk/settings/caps.cpp fill_capabilities: each change has the menu read its declarations again)
+        let with = |caps: LsCapabilities| {
+            fake_set(Some(caps), None);
             generation_of(&[])
         };
-        let without = with(lists);
-        for bit in 0..64 {
-            let g = with(lists ^ (1 << bit));
-            assert_ne!(g, without, "bit {bit} arrives after the menu read its rows: they are read again");
+        let base = with(LsCapabilities::default());
+        let mut changed: Vec<(&str, LsCapabilities)> = Vec::new();
+        let mut c = LsCapabilities::default();
+        c.n_sizes = 3;
+        changed.push(("an output size", c));
+        let mut c = LsCapabilities::default();
+        c.n_monitors = 2;
+        changed.push(("a monitor", c));
+        let mut c = LsCapabilities::default();
+        c.n_gpus = 2;
+        changed.push(("a GPU", c));
+        let mut c = LsCapabilities::default();
+        c.sizes[0].w = 1920;
+        changed.push(("an output size's contents", c));
+        let mut c = LsCapabilities::default();
+        c.monitors[0][0] = b'a';
+        changed.push(("a monitor's contents", c));
+        let mut c = LsCapabilities::default();
+        c.gpus[0][0] = b'a';
+        changed.push(("a GPU's contents", c));
+        let mut c = LsCapabilities::default();
+        c.menu_langs[0][0] = b'a';
+        changed.push(("a menu language", c));
+        let mut c = LsCapabilities::default();
+        c.game_langs[0][0] = b'a';
+        changed.push(("a game language", c));
+        for (what, set_count) in [
+            ("menu languages", (|c: &mut LsCapabilities| c.n_menu_langs = 1) as fn(&mut LsCapabilities)),
+            ("game languages", |c: &mut LsCapabilities| c.n_game_langs = 1),
+            ("ReShade presets", |c: &mut LsCapabilities| c.n_reshade_files = 1),
+            ("audio outputs", |c: &mut LsCapabilities| c.n_outputs = 1),
+            ("microphones", |c: &mut LsCapabilities| c.n_mics = 1),
+            ("aspects", |c: &mut LsCapabilities| c.n_aspects = 1),
+            ("NFC tags", |c: &mut LsCapabilities| c.n_nfc_tags = 1),
+            ("the frame generation ceiling", |c: &mut LsCapabilities| c.dlss_fg_most = 1),
+        ] {
+            let mut c = LsCapabilities::default();
+            set_count(&mut c);
+            changed.push((what, c));
+        }
+        let mut c = LsCapabilities::default();
+        c.has = 1;
+        changed.push(("a capability", c));
+        let mut c = LsCapabilities::default();
+        c.refresh_mhz = 120_000;
+        changed.push(("the refresh rate", c));
+        let mut c = LsCapabilities::default();
+        c.reshade_files[0][0] = b'a';
+        changed.push(("a ReShade preset", c));
+        let mut c = LsCapabilities::default();
+        c.outputs[0][0] = b'a';
+        changed.push(("an audio output", c));
+        let mut c = LsCapabilities::default();
+        c.mics[0][0] = b'a';
+        changed.push(("a microphone", c));
+        let mut c = LsCapabilities::default();
+        c.nfc_tags[0][0] = b'a';
+        changed.push(("an NFC tag", c));
+        for (what, caps) in changed {
+            let g = with(caps);
+            assert_ne!(g, base, "{what}: the declarations read again");
             assert!(g < 1 << 53, "a number JavaScript holds exactly");
         }
+        fake_set(None, None);
+    }
+
+    #[test]
+    fn a_lock_or_an_upscalers_reason_moves_the_rows_not_the_generation() {
+        use host_sys::settings_link::{LsCapabilities, fake_set};
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // (the Upscaler changed to DLAA: the renderer locks Render resolution, and says why; nothing the declarations
+        // are made of changed, so the menu must not read and lay out every tab again, past its 5 ms a frame)
+        let free = LsCapabilities { n_sizes: 2, ..LsCapabilities::default() };
+        let mut locked = free.clone();
+        locked.n_locked = 1;
+        locked.locked[0].key[..10].copy_from_slice(b"resolution");
+        locked.locked[0].why[..4].copy_from_slice(b"DLAA");
+        let mut why = free.clone();
+        why.upscaler_why[1][..5].copy_from_slice(b"No FP");
+        fake_set(Some(free.clone()), None);
+        let (g, state) = (generation_of(&[]), caps_hashes().1);
+        for (what, caps) in [("a lock", locked), ("an upscaler's reason", why)] {
+            fake_set(Some(caps), None);
+            assert_eq!(generation_of(&[]), g, "{what}: the same generation, the declarations kept");
+            assert_ne!(caps_hashes().1, state, "{what}: the rows' state moved, so they are pushed again");
+        }
+        fake_set(Some(free), None);
+        assert_eq!(caps_hashes().1, state, "back as it was");
+        fake_set(None, None);
+    }
+
+    #[test]
+    fn the_ceiling_the_frame_engine_reports_moves_the_declarations_on() {
+        use host_sys::settings_link::{LsCapabilities, fake_set};
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // (Frame gen. multiplier stops at the most frames this PC's engine makes: 2x on an RTX 40 at NVIDIA DLSS
+        // Frame Generation, 6x on an RTX 50, and nothing stops it at Built-in (#1486). The declaration keeps that
+        // stop, and the locks that come and go with the engine no longer move the generation (#3223), so the
+        // ceiling itself has to: a PC that leaves DLSS FG would keep its slider capped at 2x for good.)
+        let mut r = choice("frame_generation_multiplier", &[], None, 2);
+        r.kind = SettingKind::Slider { lo: 2, hi: 8, step: 1 };
+        r.default = SettingValue::Int(2);
+        r.native.choice_top = Some("dlssFgMost".into());
+        let mut gens = Vec::new();
+        for (most, want) in [(1u8, 2), (5, 6), (0, 8)] {
+            let caps = LsCapabilities { dlss_fg_most: most, ..LsCapabilities::default() };
+            fake_set(Some(caps.clone()), None);
+            assert_eq!(service_decl_json(&r, Some(&caps))["hi"], json!(want), "{want}x at dlss_fg_most {most}");
+            gens.push(generation_of(&[]));
+        }
+        assert_ne!(gens[0], gens[1], "a higher ceiling: the declarations read again, the slider stops at 6x");
+        assert_ne!(gens[1], gens[2], "and as it goes away, they read again for the full 8x");
         fake_set(None, None);
     }
 
@@ -2292,7 +2474,7 @@ mod tests {
     }
 
     /// `settingsHost.texts` for a `textWhen` slider (like `pad_speaker_sync`, 51 stops) or a `choicesFrom` choice
-    /// must resolve capabilities at most once per call rather than once or twice per value (each `menu_capabilities`
+    /// must resolve capabilities at most once per call rather than once or twice per value (each `fill_capabilities`
     /// FFI call probes upscalers and hashes lists on the main thread, exceeding the 5 ms script budget on 51 stops).
     #[test]
     fn texts_reads_capabilities_once_across_all_values() {

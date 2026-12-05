@@ -13,13 +13,14 @@ so new engines are added at the end.
 
 | Value | Upscaler | Code | Needs |
 |---|---|---|---|
-| 0 | The game's own network | — | Nothing. The TAAU stand-in replaces it where the network would run on software multiplies (`RX_VK_TAAU_KEYS`) |
+| 0 | The game's own network | — | Nothing. The TAAU stand-in replaces it where the network would run on software multiplies (`RX_VK_TAAU_KEYS`). Where a fixed share's network is left out, [its fallback](#where-a-fixed-shares-network-is-left-out) draws |
 | 1, 2 | NVIDIA DLSS, DLAA | [`vk_dlss.cpp`](../../../gpu/vk/vk_dlss.cpp) | A build with NVIDIA's NGX SDK (`LONGSHOT_NGX`), an RTX GPU, NGX's runtime |
 | 3 | AMD FSR 3.1 | [`vk_fsr3.cpp`](../../../gpu/vk/vk_fsr3.cpp) | Nothing extra. AMD's shaders are compiled into every build (the `gen-shaders` crate) |
 | 4, 5 | AMD FSR 4, its native AA | [`vk_fsr4.cpp`](../../../gpu/vk/vk_fsr4.cpp) | A build with `--upscaler fsr4` and AMD's FSR 4 library on the player's PC |
-| 6 | Off | `temporal_off` in [`vk_temporal.cpp`](../../../gpu/vk/vk_temporal.cpp) | Nothing. The network is skipped and its input is stretched with a linear filter |
+| 6 | Off | `temporal_spatial` in [`vk_temporal.cpp`](../../../gpu/vk/vk_temporal.cpp) | Nothing. The network is skipped and its input is stretched with a linear filter |
 | 9 | Snapdragon GSR 2 | [`vk_sgsr2.cpp`](../../../gpu/vk/vk_sgsr2.cpp) | Push descriptors. Built into every build |
 | 7, 8 | Intel XeSS, its Native AA | [`vk_xess.cpp`](../../../gpu/vk/vk_xess.cpp) | Windows, and Intel's `libxess.dll` beside the game |
+| 10 | MAKO Scaler | [`mako_scale.comp`](../../../gpu/vk/shaders/mako_scale.comp), `temporal_spatial` | Nothing. Built into every build |
 
 No vendor library ships with Longshot. Each engine reports why it cannot run (`dlss_why`, `fsr4_why`, `xess_why`), and
 the menu offers only the engines that can.
@@ -40,6 +41,30 @@ DLSS, FSR 4, XeSS, FSR 3.1 and GSR 2 are engines of one **temporal chain** (`vk_
 the inputs, keeps the history and writes the result into the network's output. An engine only turns the inputs into a
 picture (`TemporalEngine`: `start`, `prepare`, `evaluate`, `release`, `memory`, `hdr`). With `RX_VK_FSR3_CHAIN=0`, FSR 3.1
 instead runs on its own inputs (`vk_fsr3_inputs.cpp`), which carry the camera's motion only.
+
+### MAKO Scaler
+
+[MAKO](https://github.com/eugeniosegala/MAKO)'s open spatial upscaler (GPL-3.0-or-later; the pinned original is in
+[`third_party/mako`](../../../third_party/mako/PROVENANCE.md)). It is not an engine of the temporal chain: it is the
+second spatial choice, beside Off, and goes everywhere Off does (`temporal_spatial` in
+[`vk_temporal.cpp`](../../../gpu/vk/vk_temporal.cpp)). The game's network is left out and `stretch_record` runs MAKO's
+shader on its input instead, one dispatch, from one frame: no depth, motion, jitter, history or texture LOD bias, and no
+anti-aliasing of its own ([the game's](#the-games-own-anti-aliasing) still runs). So:
+
+- **HUD:** it runs before the HUD is drawn, so the HUD is never scaled by it, and frame generation takes its HUD-less
+  copy right after it, as after any upscaler.
+- **Frame generation:** Fixed and Auto work with AMD FSR 3.1 FG (its depth and motion are the chain's,
+  `temporal_fg_inputs`) or the built-in maker. DLSS FG needs a temporal upscaler.
+- **Resolution:** Dynamic resolution and the fixed shares of FSR 3.1 (33% to 100%, and Dynamic resolution's 42%). At
+  100% it only sharpens.
+- **HDR:** under Expanded the picture at this point is the SDR one (expanded at present). Under Native HDR, and with
+  PsychoV35's RGBA16F scene, highlights are past 1: the contrast and the sharpening are measured against the light 1
+  stands for around the pixel, and no light goes past the brightest of the four nearest texels.
+- **Sharpness:** the row drives MAKO's own sharpening, and Longshot's RCAS pass is not run over its picture
+  (`temporal_mako_drew`). At 0 it is a sharpened-cubic reconstruction with anti-ringing and no sharpening pass.
+
+If its shader cannot be made, the log says so and the input is stretched linearly, as with Off (and the Sharpness row's
+pass sharpens it).
 
 ### Snapdragon GSR 2
 
@@ -101,6 +126,22 @@ players turn them on is in [advanced setup](../../user/advanced.md#optional-upsc
 - Never put NGX's core, `_nvngx.dll`, beside the game: it comes with NVIDIA's driver. Without `nvngx_dlssg.dll` in a
   folder above, frame generation takes the driver's own copy, which may be older (one that makes 1 frame at most, or
   refuses every set).
+
+## Where a fixed share's network is left out
+
+The game's own upscaler has a network for each fixed Render resolution: 67%, 58%, 50% and 33% (`fixed_share_network` in
+`vk_draw.cpp`). They need cooperative matrices, so `vk_shader.cpp` leaves them out on a GPU that is not NVIDIA's (unless
+its 16x16x16 tiles run them), on software multiplies and without f16 shaders. `upscale_stub` then draws their output with
+`fixed_share_upscale` (`shaders/fixed_share_upscale.comp`): AMD's FSR 1 EASU to the output's size, up to 2x a side. 33%
+is 3x: it is stretched linearly, as is any other program in that fallback. There is no edge smoothing of its own: the
+game runs its own morphological anti-aliasing before the upscale (programs `26fe0c70`, `685adb41` and `6637ac1d`, after
+the tone map), so the input is already smoothed.
+
+EASU takes the packed formats the game's scene uses. With the RGBA16F scene (Native HDR with PsychoV35) a fixed share
+does not reach it and is blitted, as before.
+
+`RX_VK_FIXED_SHARE_EASU=0` gives the plain linear stretch. A pipeline that cannot be made does too. The log says
+`vk: fixed shares' upscale: ...`.
 
 ## What an engine gets
 
@@ -201,7 +242,7 @@ it draws, and `vk: over the driver's video-memory allowance` says when the game 
 ### The RGBA16F scene
 
 While the scene buffer is RGBA16F (a mod asks for it with Native HDR: the hdr system mod with its PsychoV35 tone mapper;
-`vk_menu.h scene_rgba16f`, the host's answer), the network's input and output are RGBA16F instead of packed B10G11R11.
+`settings/options.h scene_rgba16f`, the host's answer), the network's input and output are RGBA16F instead of packed B10G11R11.
 DLSS/DLAA, FSR 4 and its native AA, XeSS and its Native AA, FSR 3.1 on the chain and GSR 2 take that scene
 (`takes_rgba16f_scene`), and so does FSR 3.1 interpolation's admission. (`RX_VK_PSYCHOV35_DLSS` is gone: the route is
 the scene's format, nothing else.)
@@ -262,6 +303,22 @@ a fast turn of the camera are not cuts.
 
 After 120 frames with no engine evaluation (menus, Off), `temporal_idle` releases the engine's feature or context and the
 chain's images.
+
+## The game's own anti-aliasing
+
+The game anti-aliases the 3D itself, after its tone map and before the upscale: `26fe0c70ab9fc547` finds the edges,
+`685adb41edc19de7` makes blend weights from them, and `6637ac1d052d22d4` blends and encodes the picture the upscale takes.
+It runs with the game's own upscaler, with Off, with MAKO Scaler, and at 100%, while the **Anti-aliasing** row
+(`system/graphics:game_aa`) is Game's own.
+
+With the row Off, or while NVIDIA DLSS or DLAA draws that upscale (`temporal_dlss_drawing`: in this frame or the one or two before), the
+weights dispatch is replaced by a clear of the weights image, so the third program passes the picture through
+(`game_aa_left_out` in `vk_draw.cpp`). The edge dispatch still runs: a weights dispatch that is not replaced then always
+has this frame's edges. The row takes effect at once. DLAA before the bloom runs before the tone map, so with Game's own
+the pass stays there. In stills at the Market, DLAA given the unsmoothed picture kept more texture detail with edges as
+clean. The other engines keep the pass: how they hold up in motion without it has not been judged.
+`RX_VK_DLSS_GAME_AA=1` runs the pass under DLSS too; the row's Off holds over it. The row is the game's pass alone: an
+upscaler's own smoothing stays, the FXAA of the gameplay network's stand-in with it (`RX_VK_TAAU_FXAA`).
 
 ## Camera jitter
 
@@ -331,7 +388,7 @@ V-Sync Auto's FIFO (`swapchain_dlssg`) are a fixed multiplier's.
 
 - **The rule** (`framegen_rows.h` `auto_dlss_multiplier`): the highest M from 2 to the runtime's most + 1 with
   cap × M ≤ refresh × 1.005, the refresh from `display_refresh_mhz` (60 Hz when not known; the Visual FPS target,
-  `menu_framegen_target`, where that is lower) and the cap from `menu_fps_cap`. The slack takes a /1.001 mode (119.88 Hz) as its round rate. Uncapped takes 2x from 120 Hz. Where 2x
+  `framegen_target_row`, where that is lower) and the cap from `frame_rate_cap_now`. The slack takes a /1.001 mode (119.88 Hz) as its round rate. Uncapped takes 2x from 120 Hz. Where 2x
   does not fit (the rule's 1), Auto stays the renderer's own: a frame for each refresh, by FSR 3.1 or the built-in one.
 - **When it is taken** (`auto_settle`, in `framegen_auto_dlss_update`, once a present on the replay's thread before
   `framegen_record`): the rule's value once it has held for 2 s, so a refresh that comes and goes does not make the sets
@@ -564,7 +621,7 @@ pass, the mask pass, the scale and HDR passes again, a blit and Streamline's own
 **Reflex's frame limit.** While DLSS-G makes frames, Streamline's Reflex holds the frames shown, the made ones with the
 game's, to `refresh - refresh² / 3600` (`frame_limit_us`, from the display's refresh): 116 fps at 120 Hz, 138 at 144,
 224 at 240, as NVIDIA's driver caps them under G-SYNC with V-Sync. It is set with V-Sync On and Auto, and none with the
-menu's V-Sync Off (`menu_vsync() == 2`), as the driver sets none without V-Sync: the renderer cannot tell a G-SYNC or
+menu's V-Sync Off (`vsync_row() == 2`), as the driver sets none without V-Sync: the renderer cannot tell a G-SYNC or
 FreeSync display from one that is not (`vk_reflex.cpp` `fifo_min_interval_us`), so the menu decides, not VRR. The
 game's frames are that divided by the multiplier: at 2x, 58 fps at 120 Hz, 29.5 at 60 Hz; under the game's 60 fps cap
 from about 124 Hz down at 2x, and at 165 Hz at 3x (52 fps). Measured at 2x on a 48-240 Hz VRR display: at 240 Hz the

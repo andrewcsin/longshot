@@ -88,7 +88,7 @@ FIXTURE = r"""
 int mhz = 0;
 int display_refresh_mhz() { return mhz; }
 int vsync = 0;   /* the menu's V-Sync: 0 Auto, 1 On, 2 Off */
-int menu_vsync() { return vsync; }
+int vsync_row() { return vsync; }
 /* FRAME_LIMIT */
 int main() {
     /* the frames shown held below the refresh as NVIDIA's driver holds them with G-SYNC: refresh - refresh^2 / 3600 */
@@ -260,7 +260,7 @@ struct { int dlss_fg_through = 0; } settings_snapshot;
 const auto& settings_now() { return settings_snapshot; }
 bool menu_open = false, engine_runs = true;
 bool menu_is_open() { return menu_open; }
-void menu_note_frame(bool, int) {}
+void note_shown_frame(bool, int) {}
 // (the temporal chain's engines on an NVIDIA RTX GPU: DLSS and DLAA while engine_runs, AMD FSR 3.1 and Intel XeSS, not FSR 4.
 // vk_temporal.cpp's temporal_mode and vk_fsr3.cpp's choice of FSR 3.1 are their own, cut below)
 namespace upscaler_rows = ::mkwvk::upscaler_rows;
@@ -477,7 +477,7 @@ int main(int argc, char** argv) {
         for (int to : {ur::FSR4, ur::FSR3, ur::FSR4_AA, ur::XESS, ur::XESS_AA, ur::GAME, ur::OFF}) {
             opts.dlss = to;
             dlssg_before_present(true);   /* a game frame, the menu closed */
-            CHECK(temporal_mode() == ur::DLSS && temporal_wanted() && !temporal_off() && !fsr3_chosen() && !fsr3_wanted());
+            CHECK(temporal_mode() == ur::DLSS && temporal_wanted() && !temporal_spatial() && !fsr3_chosen() && !fsr3_wanted());
             CHECK(s.active && s.mode == sl::DLSSGMode::eOn && s.frames == 1);   /* DLSS-G on, at 2x */
         }
         opts.dlss = ur::DLAA;   /* back to DLAA: at once */
@@ -489,7 +489,9 @@ int main(int argc, char** argv) {
         opts.dlss = ur::FSR3;
         CHECK(fsr3_chosen() && temporal_mode() == ur::FSR3);
         opts.dlss = ur::OFF;
-        CHECK(temporal_off());
+        CHECK(temporal_spatial());
+        opts.dlss = ur::MAKO;
+        CHECK(temporal_spatial());
         std::printf("PASS: under Streamline an Upscaler other than DLSS or DLAA waits for the restart, DLSS and DLSS-G going on; "
                     "DLSS to DLAA, and without Streamline any change, at once\n");
     } else {
@@ -768,7 +770,7 @@ def main():
             "if (src && dlssg_active() && dlssg_hudless_wanted()) {",
             "framegen_hudless_for_dlssg(f.cmd, source_srgb ? VK_NULL_HANDLE : view, sw, sh, crop,",
             "dlssg_hudless(f.cmd, hudless, hudless_view, dev.swap_format, dev.swap_extent.width, dev.swap_extent.height,",
-            "menu_record(f.cmd,", "dlssg_before_present(src != VK_NULL_HANDLE);",
+            "record_overlays(f.cmd,", "dlssg_before_present(src != VK_NULL_HANDLE);",
             what="present_image: Streamline's HUD-less picture is not made after the picture's copy, before the overlays")
     hudless = block(sl, "void dlssg_hudless(VkCommandBuffer cmd,")
     need("if (!runs(s) || !dlssg_rules::asked(rows_now(s))) return;" in hudless,
@@ -834,7 +836,7 @@ def main():
     need("s.signature.load(std::memory_order_acquire) != 0" in pending and
          "dlss_fg_unavailable() == FG_SKIP_NONE" in pending and "dev.props.vendorID == 0x10DE" in pending,
          "restart: a pending signature must remain possible, while a failed signature must not")
-    for name in ("vk_menu.cpp", "vk_menu.h"):
+    for name in ("settings/settings.cpp", "settings/caps.cpp", "settings/options.h"):
         need("dlssg" not in read(name), "%s: a row or an option of Streamline's own (the Frame generation rows choose it)" % name)
     need("now.upscaler = dlssg_upscaler(opts.dlss);" in block(sl, "dlssg_rules::Start rows_now(const State& s) {"),
          "rows_now: the frames asked of DLSS-G and the Frame generation by row's restart read the Upscaler as set, not as it runs")
@@ -842,7 +844,7 @@ def main():
     # the pipeline list read and write the setting)
     for path in sorted(VK.rglob("*.cpp")):
         rel = path.relative_to(VK).as_posix()
-        if rel in ("vk_menu.cpp", "vk_temporal.cpp", "vk_dlssg.cpp") or rel.startswith("menu/"):
+        if rel in ("vk_drs.cpp", "vk_auto.cpp", "vk_temporal.cpp", "vk_dlssg.cpp") or rel.startswith("settings/"):
             continue
         need(not re.search(r"\bopts\.dlss\b(?!_)", path.read_text(encoding="utf-8")),
              "%s reads the Upscaler row's setting: what runs is vk_temporal.h temporal_row" % rel)

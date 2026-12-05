@@ -334,8 +334,10 @@ pub fn rumble_frame(lf_amp: u32, hf_amp: u32) -> [u8; 5] {
 /// How long the game's own report ([`game_report`]) stands: past it, the motors' strengths make the reports again.
 pub const GAME_REPORT_NS: u64 = 100_000_000;
 
-/// The most a motor's two amplitudes may be together, wired (as [`rumble_report`] keeps them).
-pub const AMP_SUM_MAX: u64 = 511;
+/// The most a motor's two amplitudes may be together (as [`rumble_report`] keeps them). On a Pro Controller 2 over
+/// USB, 1023 together shook clearly harder than 511 and still started and stopped cleanly, while both fields at their
+/// full 1023 felt no stronger than 1023 together (measured by hand).
+pub const AMP_SUM_MAX: u64 = 1023;
 
 /// A frame's two amplitudes (bits 10 to 19 and 30 to 39 of its 40) scaled down together when they pass
 /// [`AMP_SUM_MAX`].
@@ -373,21 +375,25 @@ pub fn game_report(data: &[u8], len: usize) -> Option<Vec<u8>> {
 }
 
 /// The rumble's output report 0x02 on the HID interface (`len` bytes, at most 64): for each of the two motors, a byte
-/// 0x50 + a count, then three frames. Wired, the two amplitudes of a motor are kept to 511 together, as the
-/// Switch2Connect bridge keeps them, for what a USB port can power. (Laid out so by that bridge's source, and measured
-/// with the controller lying still, by its own accelerometer: 5 at rest, 300 to 500 while it plays; SDL's driver packs
-/// the fields otherwise, and that did not vibrate.)
+/// 0x50 + a count, then three frames. Each motor's strength is its band's share of the whole [`AMP_SUM_MAX`], as SDL
+/// plays the motors on a Switch Pro Controller or a Joy-Con, so a light rumble is as strong a part of the controller's
+/// range as it is there; both bands come down together when they pass it. (Laid out so by the Switch2Connect bridge's
+/// source, and measured with the controller lying still, by its own accelerometer: 5 at rest, 300 to 500 while it
+/// plays at 511 together; SDL's driver packs the fields otherwise, and that did not vibrate. The bridge kept 511
+/// together, the low band to 380 and the high to 130, for what it took a USB port to power; that was never measured,
+/// and the game's fall, 0.08 on the low motor, was then barely felt where a Joy-Con beside it shook clearly.)
 #[must_use]
 pub fn rumble_report(low: u16, high: u16, count: u8, len: usize) -> Vec<u8> {
     let mut out = [0u8; 64];
-    let lf = u32::from(low) * 380 / 0xffff;
-    let hf = u32::from(high) * 130 / 0xffff;
+    let full = AMP_SUM_MAX as u32;
+    let mut frame = rumble_frame(u32::from(low) * full / 0xffff, u32::from(high) * full / 0xffff);
+    limit_frame(&mut frame);
     out[0] = 0x02;
     for motor in 0..2 {
         let m = 1 + motor * 16;
         out[m] = 0x50 | (count & 0x0f);
         for f in 0..3 {
-            out[m + 1 + f * 5..m + 6 + f * 5].copy_from_slice(&rumble_frame(lf, hf));
+            out[m + 1 + f * 5..m + 6 + f * 5].copy_from_slice(&frame);
         }
     }
     out[..len.min(64)].to_vec()
@@ -652,14 +658,9 @@ pub use os::start as start_driver;
 #[allow(unsafe_code)]
 mod os {
     use super::{Calibration, Fail, Pipe, Play, Rumble, RumbleTest};
+    use crate::winusb::{find_path, interface_class, open_file};
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::{Arc, Mutex, PoisonError};
-    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
-        DICS_FLAG_GLOBAL, DIGCF_ALLCLASSES, DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, DIREG_DEV, HDEVINFO,
-        SP_DEVICE_INTERFACE_DATA, SP_DEVINFO_DATA, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo,
-        SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW, SetupDiGetDeviceInstanceIdW,
-        SetupDiGetDeviceInterfaceDetailW, SetupDiOpenDevRegKey,
-    };
     use windows_sys::Win32::Devices::HumanInterfaceDevice::{
         HIDP_CAPS, HIDP_STATUS_SUCCESS, HidD_FreePreparsedData, HidD_GetHidGuid, HidD_GetPreparsedData, HidP_GetCaps,
     };
@@ -669,14 +670,10 @@ mod os {
         WinUsb_QueryPipe, WinUsb_ReadPipe, WinUsb_SetPipePolicy, WinUsb_WritePipe,
     };
     use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_IO_PENDING, ERROR_SEM_TIMEOUT, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE,
-        INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+        CloseHandle, ERROR_IO_PENDING, ERROR_SEM_TIMEOUT, GetLastError, HANDLE, WAIT_OBJECT_0,
     };
-    use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, ReadFile, WriteFile,
-    };
+    use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
     use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
-    use windows_sys::Win32::System::Registry::{KEY_READ, RegCloseKey, RegQueryValueExW};
     use windows_sys::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
     use windows_sys::core::GUID;
 
@@ -738,177 +735,14 @@ mod os {
         super::ask(usb.as_deref(), cmd)
     }
 
-    fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain([0]).collect()
-    }
-
-    /// The device path of interface `mi` of the controller, by the interface class `guid`.
-    fn find_path(guid: &GUID, mi: u8) -> Option<Vec<u16>> {
-        let want = format!("vid_{:04x}&pid_{:04x}&mi_{mi:02x}", super::VID, super::PID_PRO);
-        // SAFETY: a class's present interfaces listed, the list destroyed below.
-        let set: HDEVINFO = unsafe {
-            SetupDiGetClassDevsW(guid, std::ptr::null(), std::ptr::null_mut(), DIGCF_PRESENT | DIGCF_DEVICEINTERFACE)
-        };
-        if set == INVALID_HANDLE_VALUE as HDEVINFO {
-            return None;
-        }
-        let mut found = None;
-        let mut i = 0u32;
-        loop {
-            // SAFETY: a zeroed SP_DEVICE_INTERFACE_DATA with its size set is the call's input.
-            let mut ifc: SP_DEVICE_INTERFACE_DATA = unsafe { std::mem::zeroed() };
-            ifc.cbSize = std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32;
-            // SAFETY: the set is open; ifc's size set.
-            if unsafe { SetupDiEnumDeviceInterfaces(set, std::ptr::null(), guid, i, &mut ifc) } == 0 {
-                break;
-            }
-            i += 1;
-            // (the detail: its size, then the path in UTF-16 after it)
-            let mut room = vec![0u64; 160];
-            let detail = room
-                .as_mut_ptr()
-                .cast::<windows_sys::Win32::Devices::DeviceAndDriverInstallation::SP_DEVICE_INTERFACE_DETAIL_DATA_W>(
-            );
-            // SAFETY: room is large and aligned enough; its cbSize is the structure's own, as the call requires.
-            unsafe {
-                (*detail).cbSize = std::mem::size_of::<
-                    windows_sys::Win32::Devices::DeviceAndDriverInstallation::SP_DEVICE_INTERFACE_DETAIL_DATA_W,
-                >() as u32
-            };
-            // SAFETY: as above; the size passed is room's.
-            let ok = unsafe {
-                SetupDiGetDeviceInterfaceDetailW(
-                    set,
-                    &ifc,
-                    detail,
-                    (room.len() * 8) as u32,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                )
-            };
-            if ok == 0 {
-                continue;
-            }
-            // SAFETY: the path follows the size field, NUL-ended, inside room.
-            let path: Vec<u16> = unsafe {
-                let p = std::ptr::addr_of!((*detail).DevicePath).cast::<u16>();
-                let max = (room.len() * 8 - 4) / 2;
-                let n = (0..max).take_while(|&k| *p.add(k) != 0).count();
-                std::slice::from_raw_parts(p, n).to_vec()
-            };
-            if String::from_utf16_lossy(&path).to_lowercase().contains(&want) {
-                found = Some(path.into_iter().chain([0]).collect());
-                break;
-            }
-        }
-        // SAFETY: the set made above, destroyed once.
-        unsafe { SetupDiDestroyDeviceInfoList(set) };
-        found
-    }
-
-    /// The WinUSB interface's own class GUID: the controller's descriptors name it (DeviceInterfaceGUIDs in its
-    /// registry key), so it is read from there, not assumed.
-    fn usb_guid() -> Option<GUID> {
-        let want = format!("VID_{:04X}&PID_{:04X}&MI_01", super::VID, super::PID_PRO);
-        let usb = wide("USB");
-        // SAFETY: every present USB device listed, the list destroyed below.
-        let set: HDEVINFO = unsafe {
-            SetupDiGetClassDevsW(std::ptr::null(), usb.as_ptr(), std::ptr::null_mut(), DIGCF_PRESENT | DIGCF_ALLCLASSES)
-        };
-        if set == INVALID_HANDLE_VALUE as HDEVINFO {
-            return None;
-        }
-        let mut found = None;
-        let mut i = 0u32;
-        loop {
-            // SAFETY: a zeroed SP_DEVINFO_DATA with its size set.
-            let mut dev: SP_DEVINFO_DATA = unsafe { std::mem::zeroed() };
-            dev.cbSize = std::mem::size_of::<SP_DEVINFO_DATA>() as u32;
-            // SAFETY: the set is open.
-            if unsafe { SetupDiEnumDeviceInfo(set, i, &mut dev) } == 0 {
-                break;
-            }
-            i += 1;
-            let mut id = [0u16; 400];
-            // SAFETY: id's room passed.
-            if unsafe { SetupDiGetDeviceInstanceIdW(set, &dev, id.as_mut_ptr(), 400, std::ptr::null_mut()) } == 0 {
-                continue;
-            }
-            let n = id.iter().position(|&c| c == 0).unwrap_or(400);
-            if !String::from_utf16_lossy(&id[..n]).contains(&want) {
-                continue;
-            }
-            // SAFETY: the device's own registry key, closed below.
-            let key = unsafe { SetupDiOpenDevRegKey(set, &dev, DICS_FLAG_GLOBAL, 0, DIREG_DEV, KEY_READ) };
-            if key.is_null() || std::ptr::eq(key, INVALID_HANDLE_VALUE) {
-                continue;
-            }
-            let mut text = [0u16; 256];
-            for name in ["DeviceInterfaceGUIDs", "DeviceInterfaceGUID"] {
-                let n = wide(name);
-                let mut size = (text.len() as u32 - 1) * 2;
-                let mut ty = 0u32;
-                // SAFETY: the key is open; text's room passed in bytes.
-                let r = unsafe {
-                    RegQueryValueExW(key, n.as_ptr(), std::ptr::null(), &mut ty, text.as_mut_ptr().cast(), &mut size)
-                };
-                if r == 0 {
-                    break;
-                }
-            }
-            // SAFETY: the key opened above.
-            unsafe { RegCloseKey(key) };
-            let n = text.iter().position(|&c| c == 0).unwrap_or(text.len());
-            found = guid_of(&String::from_utf16_lossy(&text[..n]));
-            if found.is_some() {
-                break;
-            }
-        }
-        // SAFETY: the set made above.
-        unsafe { SetupDiDestroyDeviceInfoList(set) };
-        found
-    }
-
-    /// `{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}` read.
-    fn guid_of(s: &str) -> Option<GUID> {
-        let h = s.trim().trim_start_matches('{');
-        let h: String = h.chars().take_while(|&c| c != '}').filter(|&c| c != '-').collect();
-        if h.len() != 32 {
-            return None;
-        }
-        let byte = |k: usize| u8::from_str_radix(&h[2 * k..2 * k + 2], 16).ok();
-        Some(GUID {
-            data1: u32::from_str_radix(&h[0..8], 16).ok()?,
-            data2: u16::from_str_radix(&h[8..12], 16).ok()?,
-            data3: u16::from_str_radix(&h[12..16], 16).ok()?,
-            data4: [byte(8)?, byte(9)?, byte(10)?, byte(11)?, byte(12)?, byte(13)?, byte(14)?, byte(15)?],
-        })
-    }
-
-    fn open_file(path: &[u16]) -> Option<HANDLE> {
-        // SAFETY: a NUL-ended path; the handle is owned by the caller.
-        let h = unsafe {
-            CreateFileW(
-                path.as_ptr(),
-                GENERIC_READ | GENERIC_WRITE,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                std::ptr::null(),
-                OPEN_EXISTING,
-                FILE_FLAG_OVERLAPPED,
-                std::ptr::null_mut(),
-            )
-        };
-        (h != INVALID_HANDLE_VALUE).then_some(h)
-    }
-
     /// The controller found, its vendor interface opened and started, its calibration read, its HID interface opened.
     fn open(told_busy: &mut bool) -> Option<(Arc<Usb>, Hid, Calibration)> {
         let mut hid_class: GUID = GUID { data1: 0, data2: 0, data3: 0, data4: [0; 8] };
         // SAFETY: writes the GUID.
         unsafe { HidD_GetHidGuid(&mut hid_class) };
-        let usb_class = usb_guid()?;
-        let usb_path = find_path(&usb_class, 1)?;
-        let hid_path = find_path(&hid_class, 0)?;
+        let usb_class = interface_class(super::VID, super::PID_PRO, Some(1))?;
+        let usb_path = find_path(&usb_class, super::VID, super::PID_PRO, Some(1))?;
+        let hid_path = find_path(&hid_class, super::VID, super::PID_PRO, Some(0))?;
         let file = open_file(&usb_path);
         let mut usb: WINUSB_INTERFACE_HANDLE = std::ptr::null_mut();
         // SAFETY: an open device handle; usb written.
@@ -1162,6 +996,7 @@ mod os {
                 c"Nintendo Switch 2 Pro Controller",
                 super::button::COUNT,
                 super::AXES,
+                true,
                 v_rumble,
                 v_effect,
                 v_sensors,
@@ -1443,7 +1278,9 @@ mod tests {
         let mut r = Rumble::new();
         let Play::Report(first) = r.tick(0, 0xffff, 0xffff, true, 64) else { panic!("a report") };
         assert_eq!((first.len(), first[0], first[1], first[17]), (64, 0x02, 0x50, 0x50));
-        assert_eq!(&first[2..7], &rumble_frame(380, 130), "the frame: 511 together at the most");
+        assert_eq!(&first[2..7], &rumble_frame(511, 511), "the frame: 1023 together at the most");
+        let light = rumble_report(0x147a, 0, 0, 64);
+        assert_eq!(&light[2..7], &rumble_frame(81, 0), "0.08 on the low motor: 8% of the controller's range");
         let Play::Report(second) = r.tick(12, 0xffff, 0xffff, false, 64) else { panic!() };
         assert_eq!(second[1], 0x51, "the count");
         // (a stop said three times, then nothing)
@@ -1557,7 +1394,7 @@ mod tests {
         let mut loud = quiet;
         loud[2..7].copy_from_slice(&super::rumble_frame(900, 900));
         let kept = super::game_report(&loud, 64).unwrap();
-        assert_eq!(&kept[2..7], &super::rumble_frame(255, 255));
+        assert_eq!(&kept[2..7], &super::rumble_frame(511, 511));
         own[0] = 0x80;
         assert_eq!(super::game_report(&own, 64), None);
     }

@@ -52,6 +52,9 @@ export interface SettingsHostDecl {
   readonly shownOrder: readonly number[];
   /** The texts of `lo` onwards when they never change (a toggle's Off and On); else empty, and `texts` gives each. */
   readonly choices: readonly string[];
+  /** A choice's hint for each of its values from `lo` (`""` none), whatever the value is now: what a search reads.
+   *  Empty when it declares none. */
+  readonly choiceHints: readonly string[];
   /** The page a link opens. */
   readonly opens: string;
   /** What a button's press does; on a choice, the press beside it acting on the value chosen (`""` none). */
@@ -232,6 +235,13 @@ changes and its seconds left), the microphone test's state and levels, the upsca
 open, whether a mod's permission prompt waits. `changed` fires when any of it moves on."""
 returns = { type = "value", doc = "`{ question, previewSeconds, restart, mic: { state, levels }, upscaler, menuOpen, prompt }`: `restart` the labels of the settings a restart applies, while the question is Restart Needed; `prompt` true while a mod's permission prompt waits (the Mods tab draws it)." }
 ts = "status(): SettingsHostStatus"
+
+[[function]]
+name = "open"
+since = "0.1"
+permission = "settings.host"
+contexts = ["mod"]
+doc = """Opens the Insert menu, as its key does. Nothing when it is open already."""
 
 [[function]]
 name = "answer"

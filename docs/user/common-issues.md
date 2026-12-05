@@ -279,8 +279,8 @@ the game folder: it turns off the culling pass that runs for seconds there, and 
 ### The menu won't open
 
 Press <kbd>F1</kbd>: it always works. <kbd>Insert</kbd> and <kbd>Esc</kbd> do too, unless **Controls → Menu shortcut**
-was changed. On a controller, press Home, or Select and Start together; on a DualShock 4 or DualSense, click the
-touchpad.
+was changed. On a controller, press Select and Start together, or Home (the default **Controls → Controller menu
+button**). To open it with a DualShock 4's or DualSense's touchpad click, set that row to Touchpad.
 
 [Search menu reports](https://longshot.magicbean.dev/progress/#problem-search?q=menu)
 

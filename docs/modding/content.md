@@ -313,7 +313,7 @@ is not added, and the log says which name.
 The copy keeps its own animations and components, and those name bones: the model is checked against them before the
 actor is added ([Assets](assets.md#models)). `modelOf` names the game's own models only, never a mod's (a mod's model is
 `content.model`'s). It is **Preview** with the rest of this page: a game run has drawn a changed game actor with
-another actor's model (adult Link with Dark Link's, `changeActor`), not yet a copied actor.
+another actor's model (adult Link with Dark Link's, `changeActor`) and a copied one (the pot above, with the Octorok's).
 
 ## Placements
 

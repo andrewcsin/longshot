@@ -64,6 +64,7 @@ struct Host {
     sys_next: u64,
     sys_fail: bool,
     main_image: crate::info::MainImage,
+    image_span: (u64, u64),
     romfs_dir: Option<String>,
     resolved: HashMap<String, String>,
     input: InputState,
@@ -329,6 +330,15 @@ pub fn set_main_image(image: crate::info::MainImage) {
 
 pub(crate) fn main_image() -> crate::info::MainImage {
     with(|h| h.main_image)
+}
+
+/// Sets the loaded image's span (`info::image_span`): `(base, end)`.
+pub fn set_image_span(base: u64, end: u64) {
+    with(|h| h.image_span = (base, end));
+}
+
+pub(crate) fn image_span() -> (u64, u64) {
+    with(|h| h.image_span)
 }
 
 /// Sets the host folder the RomFS is served from, for `files::romfs_rel` (`None`: no folder, a .nup).

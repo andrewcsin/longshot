@@ -59,7 +59,9 @@ fn mic_key(name: &str) -> String {
 
 /// Whether `HOS_AUDIO_DEVICE` chooses the audio output for this run: the row is not changed.
 fn output_forced() -> bool {
-    std::env::var_os("HOS_AUDIO_DEVICE").is_some_and(|v| !v.is_empty())
+    // The environment is set before the game starts; status reads this each frame.
+    static FORCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FORCED.get_or_init(|| std::env::var_os("HOS_AUDIO_DEVICE").is_some_and(|v| !v.is_empty()))
 }
 
 /// Whether the chosen device `want` (`""`: none) is not one of `ids` (two monitors of one ID: not known which).

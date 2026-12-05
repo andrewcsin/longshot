@@ -892,6 +892,7 @@ dependencies = [
  "game-sites",
  "guest",
  "host-sys",
+ "native-hook",
 ]
 
 [[package]]

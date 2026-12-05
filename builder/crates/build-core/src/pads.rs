@@ -1608,6 +1608,8 @@ mod tests {
         outs: RefCell<Vec<(usize, &'static str, Vec<u8>)>>,
         refuse: bool,
         queue_full: bool,
+        /// SDL3 there, but its gamepads do not start.
+        no_start: bool,
     }
     impl Devices for Fake {
         fn effect(&self, pad: usize, data: &[u8]) -> bool {
@@ -1650,7 +1652,7 @@ mod tests {
             want.then_some([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
         }
         fn start(&self) -> bool {
-            true
+            !self.no_start
         }
         fn update(&self) {}
         fn list(&self) -> Vec<u32> {
@@ -2164,5 +2166,62 @@ mod tests {
             Messages { to_read: [msg(1, &hello), msg(crate::switch2::T_SWITCH2, &state)].into(), written: Vec::new() };
         serve_connection(&mut c, &none, std::time::Instant::now());
         assert_eq!(result(&c.written[1]), crate::files_rules::result::POLICY);
+    }
+
+    /// The `pads:` lines said while `run` runs (on this thread), as the builder's sink gets them.
+    fn pads_lines(run: impl FnOnce()) -> Vec<String> {
+        use tracing_subscriber::prelude::*;
+        let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let l = lines.clone();
+        let sink = crate::report::Diagnostics(move |e| {
+            if let crate::report::Event::Log { text, target, .. } = e
+                && target.starts_with(TARGET)
+            {
+                l.lock().unwrap().push(text);
+            }
+        });
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(sink), run);
+        let said = lines.lock().unwrap().clone();
+        said
+    }
+
+    /// Every game run's log says whether the builder serves its pads, not only the first run of a builder's life: a
+    /// game restarted by the builder (play's restarts) gets a new `longshot_log.txt`, and the SDL3 the builder holds
+    /// started in the run before. Each run here is one pads connection over the same devices, as the builder's are.
+    #[test]
+    fn every_run_s_log_says_whether_the_builder_serves_its_pads() {
+        let _one = serial();
+        let msg = |ty: u16, p: &[u8]| crate::frame::put(ty, 0, p).unwrap();
+        let mut hello = 1u32.to_le_bytes().to_vec();
+        hello.extend_from_slice(&12u32.to_le_bytes());
+        let run = |dev: &Fake| {
+            let req = Request::default().put();
+            let mut c =
+                Messages { to_read: [msg(1, &hello), msg(12, &req), msg(12, &req)].into(), written: Vec::new() };
+            pads_lines(|| serve_connection(&mut c, dev, std::time::Instant::now()))
+        };
+        let sdl = Fake::default();
+        for k in 1..=2 {
+            let said = run(&sdl);
+            assert_eq!(
+                said.iter().filter(|l| l.starts_with("pads: SDL3's gamepads started")).count(),
+                1,
+                "run {k}: {said:?}"
+            );
+        }
+        let none = Fake { no_sdl: true, ..Fake::default() };
+        for k in 1..=2 {
+            let said = run(&none);
+            assert_eq!(said.iter().filter(|l| l.starts_with("pads: no SDL3")).count(), 1, "run {k}: {said:?}");
+        }
+        let stuck = Fake { no_start: true, ..Fake::default() };
+        for k in 1..=2 {
+            let said = run(&stuck);
+            assert_eq!(
+                said.iter().filter(|l| l.starts_with("pads: SDL3's gamepads could not be started")).count(),
+                1,
+                "run {k}, once however often the game asks: {said:?}"
+            );
+        }
     }
 }

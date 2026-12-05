@@ -750,6 +750,8 @@ bool create_buffer_in(VmaPool pool, uint64_t size, VkBufferUsageFlags usage, VkB
     buffer_count(allocation, true);
     return true;
 }
+/// create_cached_pool's pool given back, its blocks freed: every buffer of it destroyed before
+void destroy_cached_pool(VmaPool pool) { vmaDestroyPool(vma, pool); }
 // (longshot, RX_VK_CAP_ARENA_MB) The capture arena: host-cached memory for the captures' buffers made once, in blocks of a pool
 // each (one block, never more), each block kept mapped for good by a small allocation pinned in it and its pages touched once.
 // A capture's buffer is then a buffer bound inside a block (VMA's suballocation: its own allocation and offset, flushed and

@@ -237,6 +237,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "stick_range": "&opts.stick_range",   # (#1349: new, the Stick range row)
     "text_size": "&opts.text_size",
     "text_speed": "&opts.text_speed",
+    "texture_ram_cache": "&opts.texture_ram_cache",   # (new with the Texture RAM cache row, 2026-12-06)
     "texture_uploads_line": "&opts.fps_dev_show[6]",
     "textures_line": "&opts.fps_dev_show[1]",
     "threaded_rendering": "&opts.threaded_rendering",

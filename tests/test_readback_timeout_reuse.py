@@ -136,7 +136,7 @@ struct Texture {
     uint64_t gpu = 0, guest_size = 4096, bytes = 1 << 20, last_frame = 0, last_value = 0;
     uint32_t id = 0, width = 64, height = 64, depth = 1, layers = 1;
     int nvn_format = 0x25;
-    bool gpu_written = true, released = false, uploaded = true;
+    bool gpu_written = true, released = false, uploaded = true, retiring = false;
     std::atomic<uint8_t> sieve_visited{0};
 };
 // (texture_frame's: the pass is the budget's, not a sweep, and a texture unused for so many presents is cold)
@@ -163,7 +163,12 @@ static std::unordered_map<const Texture*, uint64_t> remade;
 static std::set<const Texture*> destroyed, written;
 static void destroy_later(Texture& t, uint64_t) { destroyed.insert(&t); }
 static void forget_gpu(Texture*) {}
-static void keep_store(Texture&, VkCommandBuffer&) {}   // (an evicted BC image kept in system memory: tests/test_bc_keep.py)
+// (an evicted BC image kept in system memory, and the copies ahead of an eviction, none here: tests/test_bc_keep.py)
+static uint64_t keep_store(Texture&, VkCommandBuffer&, bool = false) { return 0; }
+static uint64_t keep_ahead_bytes() { return 0; }
+static std::atomic<void*> keep_pool{nullptr};
+static std::vector<std::pair<uint64_t, Texture*>> order;   // (texture_frame's: by last use, read by the copies ahead)
+static uint64_t need_unused = 0;
 static std::map<uint64_t, std::unique_ptr<Texture>> textures;
 // (vk_texture.cpp's list of the rendered textures and what takes a texture out of it before the table lets it go)
 static std::vector<Texture*> rendered_targets;

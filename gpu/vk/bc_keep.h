@@ -1,8 +1,8 @@
 // BC images kept in system memory (vk_texture.cpp): an ASTC texture kept as BC3 or BC7 that the budget evicts has its image
 // copied into a buffer in system memory first, by its blocks' hash and shape (astc_reuse.h); made again with the same blocks,
 // it takes that copy back by a GPU copy instead of a decode and a BC encode. Only cards that evict pay anything: nothing is
-// kept before an eviction. Off unless RX_VK_BC_KEEP_MB is set (the memory kept at most; auto: the default size below): no
-// gain where measured, a few more slow frames at the evictions (the PR's Measurements), so for testers on smaller cards.
+// kept before an eviction. The memory kept at most is the Texture RAM cache setting's (Auto, Max, Off: cap_bytes; Auto by
+// default, as HumanBean asked in #3183), and it is all given back under memory pressure (vk_texture.cpp keep_give_back).
 // RX_VK_BC_KEEP_PRESENT_MB caps the bytes one present copies (PresentBudget). The copies' memory is made all at once, by a
 // thread of its own, at the first eviction (vk_texture.cpp keep_memory), not by the replay thread copy by copy.
 // RX_VK_BC_KEEP_AHEAD_MB copies the long-unused ones a few MB a pass before they are evicted (keep_ahead_bytes).
@@ -14,22 +14,33 @@
 #include <cstdint>
 #include <cstdlib>
 #include <list>
-#include <string_view>
 #include <unordered_map>
 #include <vector>
 
 namespace bc_keep {
 
-constexpr uint64_t kMaxDefault = 1024ull << 20;   // (1 GB at most unless RX_VK_BC_KEEP_MB says otherwise)
+constexpr uint64_t kMaxDefault = 1024ull << 20;   // (Max, and Auto at 24 GB of RAM and more)
+constexpr uint64_t kMinUseful = 64ull << 20;      // (one block of the copies' memory: Auto keeps none below it)
 
-/// The memory kept at most: none unless RX_VK_BC_KEEP_MB is set; its MB when a number (0: none); "auto": none on an
-/// integrated GPU (its VRAM is the system memory: the copy would hold the same bytes twice), else a sixteenth of the system
-/// memory, 1 GB at most
-inline uint64_t cap_bytes(const char* env, bool integrated, uint64_t ram) {
-    if (!env || !*env) return 0;
-    if (std::string_view(env) != "auto") return (uint64_t)std::strtoull(env, nullptr, 10) << 20;
-    if (integrated) return 0;
-    return std::min(kMaxDefault, ram / 16);
+/// Auto's cap (HumanBean's scale, #3183): none on an integrated GPU (its VRAM is the system memory: the copy would hold the
+/// same bytes twice) or under 12 GB of RAM; 256 MB at 12 GB up to 1 GB at 24 GB and more, in a straight line (16 GB: 512 MB).
+/// The RAM is counted in whole GB, rounded, as a "16 GB" PC reports a little under. Never over a quarter of `avail`, the
+/// memory available as the first eviction makes the copies' memory (0: not known, not counted); none under kMinUseful
+inline uint64_t auto_bytes(bool integrated, uint64_t ram, uint64_t avail) {
+    constexpr uint64_t GB = 1ull << 30;
+    const uint64_t gb = (ram + GB / 2) / GB;
+    if (integrated || gb < 12) return 0;
+    uint64_t c = gb >= 24 ? kMaxDefault : (256ull << 20) + (gb - 12) * (768ull << 20) / 12;
+    if (avail) c = std::min(c, avail / 4);
+    return c < kMinUseful ? 0 : c;
+}
+
+/// The memory kept at most, by the Texture RAM cache setting (system/graphics:texture_ram_cache; RX_VK_BC_KEEP_MB sets it for
+/// a run): 0 Auto (auto_bytes), 1 Max (kMaxDefault, whatever the PC), 2 Off (none)
+inline uint64_t cap_bytes(int32_t setting, bool integrated, uint64_t ram, uint64_t avail) {
+    if (setting == 1) return kMaxDefault;
+    if (setting == 2) return 0;
+    return auto_bytes(integrated, ram, avail);
 }
 
 /// The bytes of one level of a BC3 or BC7 image (16-byte blocks of 4 x 4), all its layers

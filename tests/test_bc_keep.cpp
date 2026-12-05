@@ -15,15 +15,21 @@ static void expect(bool ok, const char* what) {
 
 int main() {
     constexpr uint64_t MB = 1ull << 20, GB = 1ull << 30;
-    // (the cap: none unless the switch is set; its MB; auto: none on an integrated GPU, else RAM / 16 up to 1 GB)
-    expect(bc_keep::cap_bytes(nullptr, false, 32 * GB) == 0, "unset: none");
-    expect(bc_keep::cap_bytes("", false, 32 * GB) == 0, "set empty: none");
-    expect(bc_keep::cap_bytes("auto", false, 32 * GB) == 1024 * MB, "auto, 32 GB of RAM: 1 GB");
-    expect(bc_keep::cap_bytes("auto", false, 8 * GB) == 512 * MB, "auto, 8 GB of RAM: 512 MB");
-    expect(bc_keep::cap_bytes("auto", false, 0) == 0, "auto, RAM unknown: none");
-    expect(bc_keep::cap_bytes("auto", true, 32 * GB) == 0, "auto on an integrated GPU: none");
-    expect(bc_keep::cap_bytes("0", false, 32 * GB) == 0, "RX_VK_BC_KEEP_MB=0: none");
-    expect(bc_keep::cap_bytes("256", true, 32 * GB) == 256 * MB, "RX_VK_BC_KEEP_MB=256 even on an integrated GPU");
+    // (the cap, by the Texture RAM cache setting: 0 Auto, 1 Max, 2 Off; Auto by the RAM in whole GB, HumanBean's scale in
+    // #3183, never over a quarter of the memory available, none on an integrated GPU)
+    expect(bc_keep::cap_bytes(0, false, 8 * GB, 0) == 0, "Auto, 8 GB of RAM: none");
+    expect(bc_keep::cap_bytes(0, false, 11 * GB, 0) == 0, "Auto, 11 GB of RAM: none");
+    expect(bc_keep::cap_bytes(0, false, 12 * GB, 0) == 256 * MB, "Auto, 12 GB of RAM: 256 MB");
+    expect(bc_keep::cap_bytes(0, false, 16 * GB - 300 * MB, 0) == 512 * MB, "Auto, a 16 GB PC that reports a little under: 512 MB");
+    expect(bc_keep::cap_bytes(0, false, 24 * GB, 0) == 1024 * MB, "Auto, 24 GB of RAM: 1 GB");
+    expect(bc_keep::cap_bytes(0, false, 64 * GB, 0) == 1024 * MB, "Auto, 64 GB of RAM: 1 GB");
+    expect(bc_keep::cap_bytes(0, false, 0, 0) == 0, "Auto, RAM unknown: none");
+    expect(bc_keep::cap_bytes(0, true, 32 * GB, 0) == 0, "Auto on an integrated GPU: none");
+    expect(bc_keep::cap_bytes(0, false, 32 * GB, 2 * GB) == 512 * MB, "Auto, 2 GB available: a quarter of it");
+    expect(bc_keep::cap_bytes(0, false, 32 * GB, 200 * MB) == 0, "Auto, 200 MB available: under one 64 MB block, none");
+    expect(bc_keep::cap_bytes(1, false, 8 * GB, 200 * MB) == 1024 * MB, "Max: 1 GB whatever the PC");
+    expect(bc_keep::cap_bytes(1, true, 32 * GB, 0) == 1024 * MB, "Max even on an integrated GPU");
+    expect(bc_keep::cap_bytes(2, false, 32 * GB, 0) == 0, "Off: none");
 
     // (16-byte blocks of 4 x 4, partial blocks counted whole)
     expect(bc_keep::level_bytes(1024, 1024, 1) == 1024 * 1024, "1024 x 1024: a byte a texel");

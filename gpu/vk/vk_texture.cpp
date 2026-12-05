@@ -3319,15 +3319,22 @@ VmaPool keep_memory(uint64_t cap) {
     }
     return VK_NULL_HANDLE;
 }
-uint64_t system_ram_bytes();   // (below)
+uint64_t system_ram_bytes(), available_ram_bytes();   // (below)
+std::atomic<bool> keep_gone{false};   // (given back under memory pressure, keep_give_back: nothing kept again this run)
+/// The memory kept at most, decided at the first eviction (its first call: keep_store), so Auto's quarter of the memory
+/// available is the memory available then
 uint64_t keep_cap() {
     static const uint64_t cap = [] {
-        const uint64_t c = bc_keep::cap_bytes(getenv("RX_VK_BC_KEEP_MB"),
-                                              dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, system_ram_bytes());
-        if (c) logf("vk: BC images kept in system memory when evicted: %llu MB at most (RX_VK_BC_KEEP_MB)", (unsigned long long)(c >> 20));
+        const int32_t setting = settings_start().texture_ram_cache;
+        const uint64_t ram = system_ram_bytes(), avail = available_ram_bytes();
+        const uint64_t c = bc_keep::cap_bytes(setting, dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, ram, avail);
+        static const char* const names[] = {"Auto", "Max", "Off"};
+        logf("vk: Texture RAM cache %s: %llu MB at most for evicted BC images (%llu MB of RAM, %llu MB available)",
+             names[setting >= 0 && setting <= 2 ? setting : 0], (unsigned long long)(c >> 20),
+             (unsigned long long)(ram >> 20), (unsigned long long)(avail >> 20));
         return c;
     }();
-    return cap;
+    return keep_gone.load(std::memory_order_acquire) ? 0 : cap;
 }
 /// Whether `t`'s image is one a copy can stand for: decoded ASTC kept as BC3 or BC7, from its blocks as hashed (a whole upload,
 /// nothing the GPU drew), one plain 2D image
@@ -3480,19 +3487,40 @@ bool keep_take(Texture& tex) {
              (long long)n, (long long)(st_kept_taken_bytes.load() >> 20));
     return true;
 }
-/// (each texture_frame) the dropped copies the GPU is done with, destroyed
+/// (each texture_frame) the dropped copies the GPU is done with, destroyed; once all are and the memory was given back
+/// (keep_give_back), their memory freed
 void keep_frame(uint64_t completed) {
     keep_completed.store(completed);
     std::vector<KeptBc> done;
+    bool none_left;
     {
         std::lock_guard lk(keep_mu);
-        if (keep_dead.empty()) return;
         for (auto it = keep_dead.begin(); it != keep_dead.end();) {
             if (it->value <= completed) done.push_back(*it), it = keep_dead.erase(it);
             else ++it;
         }
+        none_left = keep_dead.empty();
     }
     for (const KeptBc& k : done) destroy_buffer(k.buffer, k.allocation);
+    if (none_left && keep_gone.load(std::memory_order_acquire))
+        if (VmaPool p = keep_pool.exchange(VK_NULL_HANDLE, std::memory_order_acq_rel)) {
+            destroy_cached_pool(p);
+            logf("vk: Texture RAM cache: its memory given back");
+        }
+}
+/// (longshot) Under memory pressure (texture_frame: Windows' commit reserve, Linux's MemAvailable reserves): every kept copy
+/// dropped and its memory given back once the GPU is done with them (keep_frame); nothing is kept again this run, as the
+/// capture arena's blocks given back (cap_arena_give_back)
+void keep_give_back() {
+    if (keep_gone.exchange(true)) return;
+    std::vector<KeptBc> dropped;
+    {
+        std::lock_guard lk(keep_mu);
+        kept_bc.clear(dropped);
+        keep_dead.insert(keep_dead.end(), dropped.begin(), dropped.end());
+    }
+    logf("vk: Texture RAM cache: memory pressure, its %zu kept images dropped and its memory given back; none kept again this run",
+         dropped.size());
 }
 
 /// (longshot) A big texture whose whole storage is zero: the image cleared to zero on the GPU, not unswizzled on the CPU. All-zero
@@ -4135,6 +4163,18 @@ uint64_t system_ram_bytes() {
         return ram;
     }();
     return v;
+}
+/// (longshot) the memory available now in bytes (Windows: the physical memory available; Linux: MemAvailable); 0 when it
+/// cannot be read
+uint64_t available_ram_bytes() {
+#if defined(_WIN32)
+    MEMORYSTATUSEX m{};
+    m.dwLength = sizeof m;
+    return GlobalMemoryStatusEx(&m) ? m.ullAvailPhys : 0;
+#else
+    uint64_t avail = 0, swap = 0;
+    return linux_pressure::read_meminfo(&avail, &swap, nullptr, nullptr, nullptr) ? avail : 0;
+#endif
 }
 bool low_vram_texture_mips() {
     static const bool disabled = settings_start().low_vram_mips == 1;   // (low_vram_mips Off, RX_VK_LOW_VRAM_MIPS=0)
@@ -7882,6 +7922,7 @@ void texture_frame(uint64_t completed) {
         const uint64_t reserve = commit_reserve();
         if (reserve && commit_headroom(&commit_free) && commit_free < reserve) {
             const uint64_t over = reserve - commit_free;
+            keep_give_back();   // (the Texture RAM cache's memory first: it only saves decodes)
             budget = std::min(budget, total_bytes > over ? total_bytes - over : 0);
             rule_budget = std::min(rule_budget, total_bytes > over ? total_bytes - over : 0);
             static uint64_t said_at;
@@ -7924,6 +7965,7 @@ void texture_frame(uint64_t completed) {
                     linux_shortfall_bytes.store(over, std::memory_order_relaxed);
                     linux_shortfall_seq.fetch_add(1, std::memory_order_release);
                     if (over) memory_capture_arena_pressure();   // (empty capture blocks, including those idle before pressure)
+                    if (over) keep_give_back();                  // (the Texture RAM cache's memory: it only saves decodes)
                     held_cached = hold.step(total_bytes, cached_avail, cached_swap, avail_res, commit_res,
                                             linux_pressure::kClearMargin, linux_pressure::kBudgetFloor, cached_has_swap);
                 }
@@ -8055,7 +8097,8 @@ void texture_frame(uint64_t completed) {
              (long long)(st_reused_bytes.load() >> 20), (long long)st_reuse_retired.load(), freed.size(),
              (long long)(st_reuse_hash_bytes.load() >> 20), (long long)(st_reuse_hash_ns.load() / 1000000),
              (long long)(hash_memo_hit_bytes.load() >> 20), (long long)hash_memo_hits.load(), (long long)hash_memo_misses.load());
-        if (keep_cap()) {   // (RX_VK_BC_KEEP_MB set)
+        if (st_kept.load() || st_kept_failed.load() || st_kept_unready.load()) {   // (once an eviction tried to keep: not keep_cap,
+                                                                                   // which an eviction decides first)
             std::lock_guard lk(keep_mu);
             logf("vk: BC images kept in system memory: %lld evicted ones kept (%lld MB), %lld taken back (%lld MB), %lld not "
                  "found, %lld without memory; %zu held (%llu of %llu MB)", (long long)st_kept.load(),

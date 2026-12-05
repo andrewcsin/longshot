@@ -1034,5 +1034,10 @@
  "[EXPERIMENTAL] With Ray-traced reflections on: the roughest surface that still reflects the scene itself; rougher ones keep the game's environment map. Higher reflects on more surfaces (duller metal, stone, wet ground) for more GPU time: High and Max also trace rough metal with several rays. Low keeps them to water, glass and polished metal. Applies at once.": "[实验性] 开启光线追踪反射时：仍反射场景本身的最粗糙表面；更粗糙的表面保留游戏的环境贴图。越高则越多表面（哑光金属、石头、湿地）产生反射，更耗 GPU 时间：高和最高还会用多条光线追踪粗糙金属。低仅限水、玻璃和抛光金属。立即生效。",
  "Ultra": "极高",
  "Ray tracing settings": "光线追踪设置",
- "[EXPERIMENTAL] Opens the Ray tracing settings page: ambient occlusion, sun and lamp shadows, global illumination, lantern lights and reflections, each set on its own.": "[实验性] 打开“光线追踪设置”页面：环境光遮蔽、太阳和灯光阴影、全局光照、灯笼光照和反射，各自单独设置。"
+ "[EXPERIMENTAL] Opens the Ray tracing settings page: ambient occlusion, sun and lamp shadows, global illumination, lantern lights and reflections, each set on its own.": "[实验性] 打开“光线追踪设置”页面：环境光遮蔽、太阳和灯光阴影、全局光照、灯笼光照和反射，各自单独设置。",
+ "Texture RAM cache": "纹理内存缓存",
+ "When the graphics card runs out of room for textures, keeps the ones it lets go in the PC's memory, so that coming back to an area takes them back instead of decoding them again. Given back if the PC runs short of memory. Applies after a restart.": "当显卡的纹理空间不足时，将其释放的纹理保留在电脑内存中，回到某个区域时直接取回，而不必重新解码。电脑内存不足时会释放。重启后生效。",
+ "Up to 1 GB by the PC's memory: none under 12 GB, 256 MB at 12 GB, 512 MB at 16 GB, 1 GB from 24 GB; none on integrated graphics.": "根据电脑内存最多 1 GB：低于 12 GB 时不使用，12 GB 时 256 MB，16 GB 时 512 MB，24 GB 及以上 1 GB；集成显卡不使用。",
+ "1 GB, whatever the PC's memory.": "1 GB，不论电脑内存多少。",
+ "Nothing kept: a texture is decoded again when it comes back.": "不保留任何内容：纹理回来时会重新解码。"
 }

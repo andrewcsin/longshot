@@ -423,6 +423,7 @@ bool create_buffer_cached(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buf
                           void** mapped, bool dedicated = false);   // (vk_vma.cpp: cached host memory, mapped)
 VmaPool create_cached_pool(uint64_t block_bytes, size_t blocks, VkBufferUsageFlags usage, size_t& made);   // (vk_vma.cpp: its blocks made now)
 bool create_buffer_in(VmaPool pool, uint64_t size, VkBufferUsageFlags usage, VkBuffer& buffer, VmaAllocation& allocation);
+void destroy_cached_pool(VmaPool pool);   // (vk_vma.cpp: its blocks freed; no buffer of it left)
 void flush_mapped(VmaAllocation allocation, uint64_t size);
 bool host_cached(VmaAllocation allocation);   // (its memory type has VK_MEMORY_PROPERTY_HOST_CACHED_BIT)
 bool host_coherent(VmaAllocation allocation);   // (its memory type has VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)

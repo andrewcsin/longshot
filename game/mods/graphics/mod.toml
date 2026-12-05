@@ -360,6 +360,25 @@ abi = ["renderer"]
 place = { tab = "graphics", section = "gpu" }
 
 [[settings]]
+id = "texture_ram_cache"
+switch = "RX_VK_BC_KEEP_MB"
+switchValues = ["auto", "1024", "0"]
+type = "choice"
+options = ["Auto", "Max", "Off"]
+hints = [
+  "Up to 1 GB by the PC's memory: none under 12 GB, 256 MB at 12 GB, 512 MB at 16 GB, 1 GB from 24 GB; none on integrated graphics.",
+  "1 GB, whatever the PC's memory.",
+  "Nothing kept: a texture is decoded again when it comes back.",
+]
+label = "Texture RAM cache"
+help = "When the graphics card runs out of room for textures, keeps the ones it lets go in the PC's memory, so that coming back to an area takes them back instead of decoding them again. Given back if the PC runs short of memory. Applies after a restart."
+store = "options"
+restart = true
+presetExempt = true
+abi = ["renderer"]
+place = { tab = "graphics", section = "gpu", after = "headset" }
+
+[[settings]]
 id = "headset"
 type = "toggle"
 label = "Headset"

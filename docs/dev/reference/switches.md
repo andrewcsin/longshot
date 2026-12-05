@@ -258,6 +258,7 @@ Each, and the setting it sets:
 | `RX_VK_BATCH_POLL_US` | `system/renderer-settings:batch_poll_us` |
 | `RX_VK_BC_COPY_PER_LAYER` | `system/renderer-settings:bc_copy_per_layer` |
 | `RX_VK_BC_IDLE_S` | `system/memory-settings:bc_idle_seconds` |
+| `RX_VK_BC_KEEP_MB` | `system/graphics:texture_ram_cache` |
 | `RX_VK_BC_LAYERS` | `system/memory-settings:bc_layers` |
 | `RX_VK_BC_SMALL_LAYERS` | `system/memory-settings:bc_small_layers` |
 | `RX_VK_CAPTURE_EAGER` | `system/memory-settings:capture_eager_captures` |

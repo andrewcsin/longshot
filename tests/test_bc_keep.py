@@ -1,5 +1,6 @@
 """Compile and run the rules of the BC images kept in system memory (gpu/vk/bc_keep.h: the cap, the bytes, the kept copies;
-no game/GPU), and check that vk_texture.cpp still keeps an evicted one before its end and takes it back at a first upload."""
+no game/GPU), and check that vk_texture.cpp still keeps an evicted one before its end, takes it back at a first upload, takes
+its cap from the Texture RAM cache setting and gives its memory back under memory pressure."""
 import argparse
 import subprocess
 import tempfile
@@ -30,6 +31,21 @@ def check_source():
     for needle in ("t.blocks_hash", "!t.gpu_written", "t.bc"):
         if needle not in shape:
             raise SystemExit("keep_shape no longer checks " + needle)
+    cap = block(src, "uint64_t keep_cap() {")
+    if "settings_start().texture_ram_cache" not in cap or "getenv" in cap:
+        raise SystemExit("keep_cap no longer reads the Texture RAM cache setting (the renderer reads the setting, not the switch)")
+    if "keep_gone.load(std::memory_order_acquire) ? 0 : cap" not in cap:
+        raise SystemExit("keep_cap still keeps after the memory was given back")
+    give = block(src, "void keep_give_back() {")
+    if "kept_bc.clear(dropped);" not in give or "keep_dead.insert" not in give:
+        raise SystemExit("keep_give_back no longer drops every kept copy")
+    frame = block(src, "void keep_frame(uint64_t completed) {")
+    if "none_left && keep_gone.load" not in frame or "destroy_cached_pool(p);" not in frame:
+        raise SystemExit("keep_frame no longer frees the copies' memory once they are all gone")
+    for needle in ("keep_give_back();   // (the Texture RAM cache's memory first", "if (over) keep_give_back();"):
+        if needle not in src:
+            raise SystemExit("the memory pressure (Windows' commit, Linux's MemAvailable) no longer gives the Texture RAM "
+                             "cache's memory back: " + needle)
     evict = src[src.index("keep_store(*tex, keep_cmd);"):]
     if evict.index("keep_store(*tex, keep_cmd);") > evict.index("destroy_later(*tex, completed);"):
         raise SystemExit("an evicted texture's BC image is no longer kept before its end")

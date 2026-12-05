@@ -152,6 +152,22 @@ pub fn main_image() -> MainImage {
     }
 }
 
+/// The loaded image's span, every module the build loads (rtld, main, the subsdks, the sdk): `(base, end)`, `(0, 0)`
+/// before the game module loads.
+#[must_use]
+pub fn image_span() -> (u64, u64) {
+    #[cfg(not(feature = "fake"))]
+    {
+        use core::sync::atomic::Ordering::Relaxed;
+        // SAFETY: the host's globals, set when the game module loads (before the game side starts), read as atomics.
+        unsafe { (crate::ffi::hos_image_base.load(Relaxed), crate::ffi::hos_image_end.load(Relaxed)) }
+    }
+    #[cfg(feature = "fake")]
+    {
+        crate::fake::image_span()
+    }
+}
+
 /// The game's main build id, in hex.
 #[must_use]
 pub fn build_id() -> String {

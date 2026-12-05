@@ -314,7 +314,9 @@ void copy_t2t(VkCommandBuffer cmd, NvnState& st, const nvn_p_copy_tt& p) {
     GprofSpan gp(cmd, "xfer copy texture->texture (with its barriers)");
     full_barrier(cmd);
     const bool same_size = s.w == d.w && s.h == d.h && s.d == d.d;
-    if (s.tex->bc != d.tex->bc || (s.tex->bc && !same_size)) {   // (big ASTC kept as BC3 on one side: vk_texture.cpp)
+    // (RX_VK_ASTC_BC1: kept as BC1 on one side, BC3 or BC7 on the other: no raw copy between them; texture_copy_into_bc leaves it out)
+    const bool unlike_bc = s.tex->bc && d.tex->bc && s.tex->format != d.tex->format;
+    if (s.tex->bc != d.tex->bc || (s.tex->bc && !same_size) || unlike_bc) {   // (big ASTC kept as BC3 on one side: vk_texture.cpp)
         bool done = false;
         if (d.tex->bc && same_size) {
             done = texture_copy_into_bc(cmd, s.tex, s.level, s.layer, s.x, s.y, d.tex, d.level, d.layer, d.x, d.y, s.w, s.h,

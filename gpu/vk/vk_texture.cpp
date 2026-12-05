@@ -69,6 +69,7 @@
 #include "host_shaders/bc7_encoder_comp_spv.h"
 #include "bc_levels.h"
 #include "astc_bc_policy.h"
+#include "astc_opaque.h"
 #include "astc_reuse.h"
 #include "texture_pack.h"   // (longshot: texture packs replaced at upload)
 #include "drawn_writeback.h"
@@ -193,6 +194,8 @@ VkFormat view_format_of(VkFormat image, bool astc_decoded, bool bc, int view_nvn
         const bool srgb = f == VK_FORMAT_R8G8B8A8_SRGB;
         if (linear_twin(image) == VK_FORMAT_BC7_UNORM_BLOCK)
             f = srgb ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_BC7_UNORM_BLOCK;
+        else if (linear_twin(image) == VK_FORMAT_BC1_RGBA_UNORM_BLOCK)   // (RX_VK_ASTC_BC1: all its blocks opaque)
+            f = srgb ? VK_FORMAT_BC1_RGBA_SRGB_BLOCK : VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
         else
             f = srgb ? VK_FORMAT_BC3_SRGB_BLOCK : VK_FORMAT_BC3_UNORM_BLOCK;
     }
@@ -1566,9 +1569,19 @@ struct Bc3TexelsPush {   // (the decoder's: its eleven words, then the texel buf
     AstcPush astc;
     uint32_t level_w, level_h, out_offset;
 };
-struct Bc3EncodePush {   // (bc3_from_texels.comp's)
-    uint32_t in_offset, width, height, out_offset;
+struct Bc3EncodePush {   // (bc3_from_texels.comp's; bc1: the colour half alone, 8 bytes a block, out_offset still in 16-byte units)
+    uint32_t in_offset, width, height, out_offset, bc1;
 };
+// (longshot, RX_VK_ASTC_BC1=1) A big ASTC texture whose blocks are all opaque (astc_opaque.h, read at create()) kept as BC1, not
+// BC3: 4 bits a texel, half the VRAM. The texel route's encoder writes BC3's colour half alone, a four-colour block (c0 > c1, or
+// every texel code 0), which BC1 decodes as BC3 does; alpha is 255 everywhere, as the ASTC's. Only where BC3 goes by the texel
+// route: not BC7, not resized for AMD, not sparse. An upload whose blocks are no longer all opaque makes the image BC3 again
+// first (bc1_to_bc3), and uploads the texture whole. A copy between a BC1 image and one not BC1 is skipped (logged). Off unless =1
+bool astc_bc1_on() {
+    static const bool on = env_on("RX_VK_ASTC_BC1");
+    return on;
+}
+bool is_bc1(const Texture& t) { return t.bc && t.format == VK_FORMAT_BC1_RGBA_UNORM_BLOCK; }
 constexpr uint64_t kBc3tTexelWords = (uint64_t)kBcDim * kBcDim;   // (16 MB: a 2048 x 2048 level, the largest a BC3 texture has)
 constexpr uint64_t kBc3tOutBlocks = 1ull << 20;                     // (16 MB of 16-byte blocks)
 VkDescriptorSetLayout bc3t_set = VK_NULL_HANDLE;
@@ -1689,7 +1702,7 @@ VkPipeline bc3t_dec_for(uint32_t bw, uint32_t bh) {
 
 struct Bc3Group {
     struct Encode {
-        uint32_t texels_at, blocks_at, w, h, n;
+        uint32_t texels_at, blocks_at, w, h, n, bc1;
     };
     struct Copy {
         VkImage image;
@@ -1721,7 +1734,7 @@ void bc3_group_flush() {
             w[i].dstBinding = i, w[i].descriptorCount = 1, w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[i].pBufferInfo = &bufs[i];
         vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, bc3t_layout, 0, 2, w);
         for (const Bc3Group::Encode& e : g.encodes) {
-            const Bc3EncodePush ep{e.texels_at, e.w, e.h, e.blocks_at};
+            const Bc3EncodePush ep{e.texels_at, e.w, e.h, e.blocks_at, e.bc1};
             vkCmdPushConstants(cmd, bc3t_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof ep, &ep);
             vkCmdDispatch(cmd, ((e.w + 3) / 4 + 7) / 8, ((e.h + 3) / 4 + bc3t_rows() - 1) / bc3t_rows(), e.n);
         }
@@ -1757,6 +1770,7 @@ bool upload_texel_route(Texture& tex, VkCommandBuffer& cmd, const Staging& s, ui
         }
     std::vector<VkBufferImageCopy> regions;
     std::vector<Bc3Group::Encode> encodes;
+    const bool bc1 = is_bc1(tex);
     const auto join = [&] {
         group.encodes.insert(group.encodes.end(), encodes.begin(), encodes.end());
         if (!regions.empty()) group.copies.push_back({tex.image, std::move(regions)});
@@ -1848,19 +1862,20 @@ bool upload_texel_route(Texture& tex, VkCommandBuffer& cmd, const Staging& s, ui
             descriptors_disturbed();
             vkCmdPushConstants(cmd, bc3t_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof tp, &tp);
             vkCmdDispatch(cmd, (g.tw + 7) / 8, (g.th + 7) / 8, n);
-            encodes.push_back({(uint32_t)group.texels_at, (uint32_t)group.blocks_at, iw, ih, n});
+            encodes.push_back({(uint32_t)group.texels_at, (uint32_t)group.blocks_at, iw, ih, n, bc1 ? 1u : 0u});
             // (the buffer's rows and layers in whole blocks (#2015); AMD's Windows driver: one region a layer where the level
             // is not a multiple of 4, as bc_encode_into's copy, #2006)
-            const uint64_t at = group.blocks_at * 16;
+            // (BC1: 8 bytes a block, a layer's blocks right after the one before's, the run from a 16-byte unit)
+            const uint64_t at = group.blocks_at * 16, block_bytes = bc1 ? 8 : 16;
             if (dev.policy.bc_copy_per_layer && n > 1 && ((iw & 3) || (ih & 3))) {
                 for (uint32_t j = 0; j < n; ++j)
-                    regions.push_back({at + (uint64_t)j * blocks * 16, cols * 4, rows * 4,
+                    regions.push_back({at + (uint64_t)j * blocks * block_bytes, cols * 4, rows * 4,
                                        {VK_IMAGE_ASPECT_COLOR_BIT, level, layers[k0] + j, 1}, {0, 0, 0}, {iw, ih, 1}});
             } else {
                 regions.push_back({at, cols * 4, rows * 4, {VK_IMAGE_ASPECT_COLOR_BIT, level, layers[k0], n}, {0, 0, 0}, {iw, ih, 1}});
             }
             group.texels_at += words * n;
-            group.blocks_at += blocks * n;
+            group.blocks_at += bc1 ? (blocks * n + 1) / 2 : blocks * n;
             up_astc_texels += step_texels;
             k0 = k1;
         }
@@ -3236,6 +3251,142 @@ uint64_t blocks_hash_memoized(const Texture& tex, uint64_t total) {   // (the st
     }
     return v;
 }
+// (RX_VK_ASTC_BC1) Whether a storage's ASTC blocks are all opaque, remembered by the storage and the footprint with the memory
+// generation it was read at, as the blocks' hash is: the texture's first upload, right after create() read it, reads nothing
+// again, and one made again over storage nothing wrote since neither
+struct OpaqueMemo { bool opaque; uint64_t gen; };
+std::mutex opaque_memo_mu;
+std::unordered_map<uint64_t, OpaqueMemo> opaque_memo;   // (opaque_memo_mu)
+std::atomic<int64_t> st_bc1_reads{0}, st_bc1_read_ns{0}, st_bc1_read_most_ns{0}, st_bc1_read_bytes{0}, st_bc1_memo_hits{0},
+    st_bc1_made{0}, st_bc1_made_bytes{0}, st_bc1_back{0};
+/// [at, at + n) of the storage at gpu, n a multiple of 16 (whole blocks from the storage's start): no block that is not opaque,
+/// `any` set where one opaque was seen. Live memory on helper threads where it is large (as upload_all_zero reads it); where the
+/// capture kept the storage as it was at its submit, that copy (guest_bytes), as the upload reads it
+bool range_opaque(uint64_t gpu, uint64_t at, uint64_t n, uint32_t bw, uint32_t bh, bool& any) {
+    std::atomic<bool> bad{false}, seen{false};
+    uint64_t avail = 0;
+    const uint8_t* p = gpu < (1ull << 40) && !memory_has_shadow(gpu + at, n) ? host->gpu_ptr(gpu + at, &avail) : nullptr;
+    if (p && avail >= n) {
+        const uint32_t nthreads = n >= (4ull << 20) ? std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u) : 1u;
+        auto part = [&](uint32_t t) {
+            const uint64_t blocks = n / 16, lo = blocks * t / nthreads * 16, hi = blocks * (t + 1) / nthreads * 16;
+            bool mine = false;
+            for (uint64_t c = lo; c < hi && !bad.load(std::memory_order_relaxed); c += 65536)
+                if (!astc_opaque::blocks_scan(p + c, std::min<uint64_t>(65536, hi - c), bw, bh, mine))
+                    bad.store(true, std::memory_order_relaxed);
+            if (mine) seen.store(true, std::memory_order_relaxed);
+        };
+        if (nthreads > 1) ::mkwvk::cxx_escape::fork_join("texture opaque check", nthreads, part, helper_thread_start);
+        else part(0);
+    } else {
+        static thread_local std::vector<uint8_t> scratch;
+        bool mine = false;
+        for (uint64_t c = 0; c < n && !bad.load(); c += 16ull << 20) {
+            const uint64_t k = std::min<uint64_t>(16ull << 20, n - c);
+            if (!astc_opaque::blocks_scan(guest_bytes(gpu + at + c, k, scratch), k, bw, bh, mine)) bad.store(true);
+        }
+        if (mine) seen.store(true);
+    }
+    if (seen.load()) any = true;
+    return !bad.load();
+}
+/// The storage of `size` bytes at gpu: every ASTC block of footprint bw x bh opaque, and one at least. `written`: the parts of
+/// it written since it was last read opaque (an upload's), the only ones read again then; the whole where it was not
+bool storage_opaque(uint64_t gpu, uint64_t size, uint32_t bw, uint32_t bh, const Ranges* written = nullptr) {
+    const bool memo = gpu < (1ull << 40);
+    const uint64_t key = gpu * 0x9E3779B97F4A7C15ull ^ size * 0xC2B2AE3D27D4EB4Full ^ ((uint64_t)bw << 56) ^ ((uint64_t)bh << 48);
+    const uint64_t gen0 = memo ? memory_generation() : 0;
+    if (memo) {
+        std::lock_guard lk(opaque_memo_mu);
+        const auto it = opaque_memo.find(key);
+        if (it != opaque_memo.end() && !memory_written_since(gpu, size, it->second.gen)) {
+            st_bc1_memo_hits.fetch_add(1, std::memory_order_relaxed);
+            return it->second.opaque;
+        }
+        if (it == opaque_memo.end() || !it->second.opaque) written = nullptr;   // (the rest not known opaque: all of it read)
+    } else {
+        written = nullptr;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    bool ok = true, any = written != nullptr;
+    uint64_t read = 0;
+    if (written) {
+        for (const auto& r : *written) {
+            const uint64_t a = std::min(r.first, size) & ~15ull, b = std::min((std::min(r.second, size) + 15) & ~15ull, size & ~15ull);
+            if (ok && a < b) ok = range_opaque(gpu, a, b - a, bw, bh, any), read += b - a;
+        }
+    } else {
+        ok = range_opaque(gpu, 0, size & ~15ull, bw, bh, any), read = size;
+    }
+    const bool v = ok && any;
+    const int64_t ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    st_bc1_reads.fetch_add(1, std::memory_order_relaxed), st_bc1_read_ns.fetch_add(ns, std::memory_order_relaxed);
+    st_bc1_read_bytes.fetch_add((int64_t)read, std::memory_order_relaxed);
+    for (int64_t most = st_bc1_read_most_ns.load(); ns > most && !st_bc1_read_most_ns.compare_exchange_weak(most, ns);) {}
+    if (memo) {
+        std::lock_guard lk(opaque_memo_mu);
+        if (opaque_memo.size() > 200000) opaque_memo.clear();   // (a bound)
+        opaque_memo[key] = {v, gen0};
+    }
+    return v;
+}
+void gone_note(uint32_t id);   // (below)
+/// A BC1 texture whose blocks are no longer all opaque: its image made again as BC3, as create() made it (the old one and its
+/// views go once the GPU is done with them, as compaction moves one), to be uploaded whole. false: no image made, it stays BC1
+bool bc1_to_bc3(Texture& t) {
+    if (!is_bc1(t) || !t.image || t.sparse || !t.block_attachments.empty()) return false;
+    VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ci.flags = t.create_flags;
+    ci.imageType = t.type;
+    ci.format = VK_FORMAT_BC3_UNORM_BLOCK;
+    ci.extent = {t.width, t.height, t.depth};
+    ci.mipLevels = t.levels;
+    ci.arrayLayers = t.layers;
+    ci.samples = t.samples;
+    ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ci.usage = t.usage;
+    ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImage image = VK_NULL_HANDLE;
+    VmaAllocation allocation = nullptr;
+    if (!(compact_on() && create_image(ci, image, allocation, false, false, true)) && !create_image(ci, image, allocation)) {
+        static int told;
+        if (told++ < 8)
+            logf("vk: BC1 texture #%u %#llx: blocks not all opaque now, but no BC3 image could be made: it stays BC1", t.id,
+                 (unsigned long long)t.gpu);
+        return false;
+    }
+    reuse_drop(t);
+    Dead d{std::max(t.last_value, rec_value), t.image, t.allocation, {}, {}};
+    for (auto& kv : t.views)
+        if (kv.second) d.views.push_back(kv.second);
+    t.views.clear();   // (made again when next asked for)
+    dead.push_back(std::move(d));
+    gone_note(t.id);   // (what was resolved to its views is stale)
+    total_bytes -= std::min(total_bytes, t.bytes + t.pad);
+    t.image = image, t.allocation = allocation, t.format = VK_FORMAT_BC3_UNORM_BLOCK;
+    t.bytes *= 2;
+    t.pad = std::max(t.bytes, allocation_size(allocation)) - t.bytes;
+    total_bytes += t.bytes + t.pad;
+    VkCommandBuffer cmd = upload_cmd();
+    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    b.srcStageMask = b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = image;
+    b.subresourceRange = {t.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.imageMemoryBarrierCount = 1;
+    di.pImageMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(cmd, &di);
+    t.layout = VK_IMAGE_LAYOUT_GENERAL;
+    const int64_t n = ++st_bc1_back;
+    if (n <= 16 || n % 100 == 0)
+        logf("vk: BC1 texture #%u %#llx %ux%u x%u: its blocks are not all opaque now, made BC3 again and uploaded whole (%lld so far)",
+             t.id, (unsigned long long)t.gpu, t.width, t.height, t.layers, (long long)n);
+    return true;
+}
 /// A new decoded ASTC texture's blocks hashed (its first upload, whole), and the image of a finalized one with the same blocks
 /// and shape copied into it: true when it was. One uploaded again keeps no hash, and is not listed when finalized
 bool reuse_upload(Texture& tex, uint64_t total) {
@@ -3440,6 +3591,10 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
     // override stays with the same bytes, goes with others); a first whole upload is looked up (an ASTC one's in reuse_upload,
     // with its blocks' hash)
     if ((dirty || tex.uploaded) && (tex.pack || pack_on())) pack_reupload(tex, total);
+    // (RX_VK_ASTC_BC1: its blocks read again where they were written; from the memo when nothing was, as on its first upload)
+    if (tex.astc && is_bc1(tex) && !storage_opaque(tex.gpu, total, tex.block_w, tex.block_h, tex.uploaded ? dirty : nullptr) &&
+        bc1_to_bc3(tex))
+        dirty = nullptr;
     if (tex.astc) {
         tex.blocks_hash = 0;
         if (!dirty && !tex.uploaded && reuse_upload(tex, total)) return up_route = UP_ASTC, true;
@@ -4119,6 +4274,24 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
         } else if (bc_candidate && bc_ready()) {
             x.bc = true;
             x.format = bc7_enabled() ? VK_FORMAT_BC7_UNORM_BLOCK : VK_FORMAT_BC3_UNORM_BLOCK;
+            // (RX_VK_ASTC_BC1: where the texel route takes it and its storage is all opaque blocks, BC1, half of BC3)
+            if (x.format == VK_FORMAT_BC3_UNORM_BLOCK && astc_bc1_on() && !x.sparse && bc3t_ready() &&
+                storage_opaque(t->gpu, t->L.size, (uint32_t)bw, (uint32_t)bh)) {
+                x.format = VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+                uint64_t half = 0;   // (what it would have taken as BC3, less: half)
+                for (uint32_t l = 0; l < x.levels; l++)
+                    half += (uint64_t)((std::max(1u, x.width >> l) + 3) / 4) * ((std::max(1u, x.height >> l) + 3) / 4) * 8 * x.layers;
+                const int64_t n = ++st_bc1_made;
+                st_bc1_made_bytes += (int64_t)half;
+                if (n <= 4 || n % 200 == 0)
+                    logf("vk: texture %#llx %ux%u x%u: its ASTC blocks all opaque, kept as BC1 (%lld so far, %lld MB less than "
+                         "BC3; blocks read %lld times, %lld MB, %lld ms in all, %lld us at most, %lld from the memo; %lld made BC3 again)",
+                         (unsigned long long)t->gpu, x.width, x.height, x.layers, (long long)n,
+                         (long long)(st_bc1_made_bytes.load() >> 20), (long long)st_bc1_reads.load(),
+                         (long long)(st_bc1_read_bytes.load() >> 20), (long long)(st_bc1_read_ns.load() / 1000000),
+                         (long long)(st_bc1_read_most_ns.load() / 1000), (long long)st_bc1_memo_hits.load(),
+                         (long long)st_bc1_back.load());
+            }
         }
     }
     const VkFormatProperties fp = format_props(x.format);
@@ -4136,7 +4309,8 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
         // Raw storage views address one compressed block per texel (8 or 16 bytes).
         flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT |
                  VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
-        const VkFormat raw = bpb == 8 ? VK_FORMAT_R32G32_UINT : VK_FORMAT_R32G32B32A32_UINT;
+        const int block_bytes = x.bc ? (x.format == VK_FORMAT_BC1_RGBA_UNORM_BLOCK ? 8 : 16) : bpb;   // (ASTC kept as BC: its BC's)
+        const VkFormat raw = block_bytes == 8 ? VK_FORMAT_R32G32_UINT : VK_FORMAT_R32G32B32A32_UINT;
         VkImageFormatProperties limits{};
         // (asked without STORAGE: AMD's driver checks that against the compressed format and says no, though it makes
         // the image and its raw views (RX 6600 XT, amdvlk); without them the game's BC encoders wrote nowhere and
@@ -4287,7 +4461,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
     uint64_t px = 0;
     for (uint32_t l = 0; l < x.levels; l++)
         px += texture_level_units(x.width >> l, x.height >> l, x.depth >> l, unit_w, unit_h);
-    const uint32_t texel = x.bc ? 16 : astc ? 4 : std::max(1, from ? (from == 3 ? 4 : from == 6 ? 8 : 16) : bpb);
+    const uint32_t texel = x.bc ? (x.format == VK_FORMAT_BC1_RGBA_UNORM_BLOCK ? 8 : 16) : astc ? 4 : std::max(1, from ? (from == 3 ? 4 : from == 6 ? 8 : 16) : bpb);
     x.bytes = x.sparse ? 0 : px * x.layers * texel * x.samples;   // (a sparse image's: as its layers are bound)
     // (the budget counts what the allocator gave it: the texels' 8% short of that over a scene's 2000 textures, 3228 MB counted for 3504
     // MB held, and a budget of 4035 MB took 4300)
@@ -5171,7 +5345,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
             logf("vk: slow upload %.1f ms: #%u %#llx %ux%ux%u x%u levels %u NVN %#x%s%s, %llu of %llu KB%s", ms, tex->id,
                  (unsigned long long)tex->gpu, tex->width, tex->height, tex->depth, tex->layers, tex->levels,
                  tex->nvn_format, tex->astc ? " ASTC" : "",
-                 tex->bc ? (linear_twin(tex->format) == VK_FORMAT_BC7_UNORM_BLOCK ? " (BC7)" : " (BC3)") : "",
+                 tex->bc ? (linear_twin(tex->format) == VK_FORMAT_BC7_UNORM_BLOCK ? " (BC7)" : is_bc1(*tex) ? " (BC1)" : " (BC3)") : "",
                  (unsigned long long)((partial ? part : tex->guest_size) >> 10), (unsigned long long)(tex->guest_size >> 10),
                  tex->uploaded ? " again" : "");
         }
@@ -5500,6 +5674,11 @@ bool texture_copy_into_bc(VkCommandBuffer cmd, Texture* src, uint32_t src_level,
                           uint32_t layers) {
     if (!src || !dst || !dst->bc || !src->astc || src->bc || !bc_ready() || w > kBcDim || h > kBcDim || (dx & 3) || (dy & 3))
         return false;
+    if (is_bc1(*dst)) {   // (RX_VK_ASTC_BC1: this path encodes BC3 blocks)
+        static int told;
+        if (told++ < 8) logf("vk: a copy into BC1 texture #%u %#llx left out", dst->id, (unsigned long long)dst->gpu);
+        return false;
+    }
     // (longshot-amd) into a resized BC3 image only whole levels, resized as their upload is
     const uint32_t ow = std::max(1u, dst->width >> dst_level), oh = std::max(1u, dst->height >> dst_level);
     if (dst->bc_resized) {

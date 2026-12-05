@@ -54,6 +54,10 @@ inline constexpr Rgba8 kErrorMagenta{0xFF, 0x00, 0xFF, 0xFF};
 bool astc_decode_block(const uint8_t block[16], uint32_t bw, uint32_t bh, bool srgb, uint8_t* out,
                        Rgba8 error_color = kErrorMagenta);
 
+/// (longshot) Whether every texel of one block decodes to alpha 255, read from its endpoints alone (the weights are not decoded):
+/// an LDR void extent of alpha 255, or every partition's two endpoint alphas 255. false for an error block or an HDR mode
+bool astc_block_opaque(const uint8_t block[16], uint32_t bw, uint32_t bh);
+
 /// A level: `blocks` is ceil(width / bw) * ceil(height / bh) * depth 16-byte blocks, row-major, slice after slice (the
 /// depth slices are separate 2D images, as in suyu's DecompressSerial); `rgba` is width * height * depth * 4 bytes, the
 /// edge blocks clipped. Returns the number of error blocks, or -1 and nothing written for a bad argument (footprint, span too

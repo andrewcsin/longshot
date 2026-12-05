@@ -524,6 +524,69 @@ bool astc_decode_block(const uint8_t block[16], uint32_t bw, uint32_t bh, bool s
     return false;
 }
 
+// (longshot, not ported) decode_block's steps as far as the colour endpoints, the weights not read: the alpha of every texel lies
+// between its partition's two endpoint alphas, so both at 255 make the whole partition opaque
+bool astc_block_opaque(const uint8_t block[16], uint32_t bw, uint32_t bh) {
+    if (bw < 4 || bh < 4 || bw > 12 || bh > 12) return false;
+    Bits128 b = {load64(block), load64(block + 8)};
+    const uint32_t mode = (uint32_t)(b.lo & 0x7FF);
+    if ((mode & 0x1FF) == 0x1FC) {   // (a void extent: LDR, the alpha's top 8 bits; decode_block's checks of its extent)
+        if (mode & 0x200) return false;
+        if ((b.lo >> 10 & 3) != 3) return false;
+        const uint32_t s0 = rbits(&b, 12, 13), s1 = rbits(&b, 25, 13), t0 = rbits(&b, 38, 13), t1 = rbits(&b, 51, 13);
+        const bool all_ones = s0 == 0x1FFF && s1 == 0x1FFF && t0 == 0x1FFF && t1 == 0x1FFF;
+        if ((s0 >= s1 || t0 >= t1) && !all_ones) return false;
+        return block[15] == 0xFF;
+    }
+    BlockMode bm;
+    if (!block_mode_2d(mode, bw, bh, &bm)) return false;
+    const int pcount = (int)(b.lo >> 11 & 3) + 1;
+    if (bm.dual && pcount == 4) return false;
+    int cem[4];
+    int below = 128 - bm.wbits, high = 0;
+    if (pcount == 1) {
+        cem[0] = (int)(b.lo >> 13 & 0xF);
+    } else {
+        high = 3 * pcount - 4;
+        below -= high;
+        const uint32_t enc = (uint32_t)(b.lo >> 23 & 0x3F) | rbits(&b, below, high) << 6;
+        uint32_t base = enc & 3;
+        if (base == 0) {
+            for (int i = 0; i < pcount; i++) cem[i] = (int)(enc >> 2 & 0xF);
+            high = 0;
+        } else {
+            base--;
+            for (int i = 0; i < pcount; i++) cem[i] = (int)(((enc >> (2 + i) & 1) + base) << 2);
+            for (int i = 0; i < pcount; i++) cem[i] |= (int)(enc >> (2 + pcount + 2 * i) & 3);
+        }
+    }
+    int ccount = 0;
+    for (int i = 0; i < pcount; i++) ccount += ((cem[i] >> 2) + 1) * 2;
+    if (ccount > 18) return false;
+    int cbits = (pcount == 1 ? 111 : 99) - bm.wbits - high - (bm.dual ? 2 : 0);
+    if (cbits < 0) cbits = 0;
+    int cq = -1;
+    for (int q = 20; q >= 0; q--)
+        if (ise_bitcount(ccount, q) <= cbits) {
+            cq = q;
+            break;
+        }
+    if (cq < QUANT_6) return false;
+    uint8_t cv[18];
+    ise_decode(&b, pcount == 1 ? 17 : 29, ccount, cq, cv);
+    if (cq != QUANT_256) {
+        const uint8_t* ct = cunq_data + cunq_off[cq - QUANT_6];
+        for (int i = 0; i < ccount; i++) cv[i] = ct[cv[i]];
+    }
+    for (int p = 0, k = 0; p < pcount; p++) {
+        int e0[4], e1[4];
+        if (!unpack_endpoints(cem[p], cv + k, e0, e1)) return false;   // (HDR: magenta, opaque, but an error block)
+        if (e0[3] != 255 || e1[3] != 255) return false;
+        k += ((cem[p] >> 2) + 1) * 2;
+    }
+    return true;
+}
+
 int64_t astc_decode(std::span<const uint8_t> blocks, uint32_t width, uint32_t height, uint32_t depth, uint32_t bw,
                     uint32_t bh, bool srgb, std::span<uint8_t> rgba, Rgba8 error_color) {
     if (bw < 4 || bh < 4 || bw > 12 || bh > 12 || !width || !height || !depth) return -1;

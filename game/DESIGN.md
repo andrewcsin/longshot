@@ -413,7 +413,7 @@ and no fixed pass kind of a system mod's.
   nits image, so Expanded and Native HDR are corrected by the same shader the SDR picture is.
 - **The Insert menu's own palette correction** (`vk_paint.cpp`, `gpu/vk/colour_vision.h`'s CPU `correct_srgb`): the
   menu is drawn after every output effect, by the renderer, so no mod's pass can reach it; it reads the colour-vision
-  mod's `colour_vision` setting (`menu_colour_vision_mode`) while that mod's effect runs (`fx_output_ran_of`).
+  mod's `colour_vision` setting (`colour_vision_mode`) while that mod's effect runs (`fx_output_ran_of`).
 - **Bypassing an SDR effect on Native HDR**: an output effect without `hdr` is not run on the game's own PQ codes
   (`unsupported`, saying so); the CRT mod reads `gfx.renderer().nativeHdr` to put its "Bypassed: Native HDR" hint on
   its row (`settings.setHints`, any mod's).
@@ -532,7 +532,9 @@ are ever wanted).
   `"nfr"`, `"auto"`), `gridAutoFlow`, `gridRow`, `gridColumn` (`{start, end}` or `{span}`); a `Window`'s and a
   `Scroll`'s `flexDirection` is `column` unless the style gives one (a `Box`'s is taffy's `row`);
 - parley's text properties (inherited): `color`, `fontSize`, `fontWeight` (100 to 900, `"normal"`, `"bold"`),
-  `fontStyle`, `lineHeight` (a multiple, or `{px}`), `letterSpacing`, `wordSpacing`, `textAlign`, `textWrapMode`;
+  `fontStyle`, `lineHeight` (a multiple, or `{px}`), `letterSpacing`, `wordSpacing`, `font` (`"ui"` or `"game"`:
+  `text::TextFont`, the host's fonts first), `fontVariantNumeric` (`"tabular"`: OpenType `tnum`), `textAlign`,
+  `textWrapMode`;
 - the visual (`game_ui::style::Visual`): `background`, `borderColor` (the widths are taffy's `border`), `borderRadius`
   (one length or `{topLeft, topRight, bottomRight, bottomLeft}`), `boxShadow` (`{x, y, blur, spread, color}`),
   `radialGradient` (`{x, y, radius, color}`: `color` at that fraction of the box fading to its `background` `radius`
@@ -568,7 +570,7 @@ hears of it.
 **Events** (`[nodeId, name, payload]` at the mod's next frame, as today): `press`, `change`, `submit`, `focus`,
 `blur`, `reset`, `close`, `move`, `resize`, `pointer`, `layout` (`{width, height}`: the node's laid-out size, when it
 changes), `range` (`{first, last}`), `reorder` (`{from, to}`) and `grab` (the held item's index, -1 none) of a list the
-player puts in order (a Box with `onReorder`, its children the items, their handles Boxes with `part: "handle"`;
+player puts in order (a Box with `onReorder`, its children the items, their handles Boxes with `part: "handle"`, none moved across its `reorderSplit`;
 `game_ui::core`'s `reorder`: the hold is the UI thread's alone, painted as an offset an item, the layout untouched),
 `expire` (a root's lifetime ran out: always posted, the reconciler unmounts it). The UI thread keeps them for the main thread (`UiSink::take_events`), each with
 its mod's serial.

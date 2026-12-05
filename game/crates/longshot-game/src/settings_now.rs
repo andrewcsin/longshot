@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use api::settings::{OptionsFile, SettingDecl, Store, dlss5, sim_turf};
+use api::settings::{OptionsFile, SettingDecl, Store, dlss5, ray_tracing, sim_turf};
 use host_sys::settings_abi::LsSettings;
 
 use crate::engine_rules::{self, AutoChoice};
@@ -113,6 +113,7 @@ impl DocOptions {
         overrides: &[(String, String)],
     ) -> Self {
         let mut doc = OptionsDoc::parse(text);
+        let fog_replaced = fog_profiles::discard_replaced(&mut doc);
         let mut values = options_store::read_values(&doc, &decls);
         let had = doc.has_options();
         let version = doc.value_text("options_version").map_or(0, options_store::atoi);
@@ -123,7 +124,7 @@ impl DocOptions {
         if moved {
             doc.set("options_version", &OPTIONS_VERSION.to_string());
         }
-        Self::with_doc(doc, path, decls, overrides, moved, BTreeMap::new())
+        Self::with_doc(doc, path, decls, overrides, moved || fog_replaced, BTreeMap::new())
     }
 
     /// `settings.toml`'s text read (not TOML: every setting at its default, the file copied beside itself as
@@ -151,7 +152,8 @@ impl DocOptions {
         // (the lines as the renderer and the host read them: always of the current version, and a file there is no
         // first start)
         doc.set("options_version", &OPTIONS_VERSION.to_string());
-        Self::with_doc(doc, path, decls, overrides, false, owners)
+        let fog_replaced = fog_profiles::discard_replaced(&mut doc);
+        Self::with_doc(doc, path, decls, overrides, fog_replaced, owners)
     }
 
     fn with_doc(
@@ -325,6 +327,7 @@ impl DocOptions {
             }
         }
         for (k, t) in overrides.iter() {
+            fog_profiles::discard_previous(&mut doc, "", k);
             doc.set(k, t);
         }
         let mut values = options_store::read_values(&doc, &self.decls);
@@ -462,17 +465,25 @@ impl DocOptions {
                 o.remove(key);
                 changed = true;
             }
+            if let Some(previous) = fog_profiles::previous_key(key) {
+                changed |= o.remove(previous).is_some();
+            }
         }
         let mut doc = self.doc();
         if let Some(field) = fog_field {
             if Self::fog_local(&doc, &lock(&self.overrides)) {
                 let prefix = fog_profiles::area_prefix(&lock(&self.fog_area));
-                if !prefix.is_empty() && fog_profiles::area_value(&doc, &prefix, field) != text {
+                if prefix.is_empty() {
+                    return changed;
+                }
+                changed |= fog_profiles::discard_previous(&mut doc, &prefix, key);
+                if fog_profiles::area_value(&doc, &prefix, field) != text {
                     doc.set(&format!("{prefix}{key}"), text);
                     changed = true;
                 }
                 return changed;
             }
+            changed |= fog_profiles::discard_previous(&mut doc, "", key);
             if doc.value_text(key).is_none() && field.default == text {
                 return changed;
             }
@@ -821,6 +832,13 @@ impl DocOptions {
             }
             return;
         }
+        // (the Ray tracing preset and the rows it sets: api::settings::ray_tracing)
+        if key == ray_tracing::PRESET || ray_tracing::ROWS.contains(&key) {
+            for (k, v) in ray_tracing::after(key, |k| self.line(k).map(|t| options_store::atoi(&t))) {
+                self.put(k, &v);
+            }
+            return;
+        }
         // (a row a preset sets, changed: Custom, the preset it came from kept in memory_budget)
         if self.decl(key).is_some_and(|d| d.store == Store::Options && !d.preset_exempt) && int("quality_preset") != 0 {
             self.put("quality_preset", "0");
@@ -889,8 +907,14 @@ impl DocOptions {
 
 impl OptionsFile for DocOptions {
     fn line(&self, key: &str) -> Option<String> {
-        if let Some(t) = lock(&self.overrides).get(key) {
-            return Some(t.clone());
+        {
+            let overrides = lock(&self.overrides);
+            if fog_profiles::percent_key(key).is_some_and(|percent| overrides.contains_key(percent)) {
+                return Some("-1".to_owned());
+            }
+            if let Some(t) = overrides.get(key) {
+                return Some(t.clone());
+            }
         }
         let doc = self.doc();
         if let Some(field) = fog_profiles::get(key)
@@ -1063,6 +1087,9 @@ pub fn open() -> Arc<DocOptions> {
         let _ =
             LINES_AT_START.set(doc.keys().into_iter().filter_map(|k| Some((k.clone(), doc.file_line(&k)?))).collect());
         doc.publish_host();
+        // (the devices the settings name, and their buttons, are the game's: before the renderer is asked anything)
+        api::services::devices::install();
+        api::services::devices::set_share(crate::pipeline_share::press, crate::pipeline_share::state);
         api::settings::on_native_switched(switched);
         if doc.dirty.load(Ordering::Acquire) {
             doc.flush();
@@ -1101,9 +1128,14 @@ pub fn flush() {
 
 static WAKE: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
 
-/// The acquire phase's settings update. True if an area change also changed the menu's fog values.
+/// The game's frame (the acquire phase): the devices the settings name told and followed, and the renderer's facts
+/// taken by the game's rules ([`DocOptions::take_facts`]). True if an area change also changed the menu's fog values.
 pub fn frame() -> bool {
     opened().is_some_and(|doc| {
+        // SAFETY: a published snapshot is never freed in the run ([`DocOptions::publish_host`]); null before the first.
+        if let Some(s) = unsafe { game_settings().as_ref() } {
+            api::services::devices::frame(s);
+        }
         doc.take_facts();
         // (a mod's theme's place in the list moved: the Menu theme's number made again for the renderer)
         static THEMES: AtomicU64 = AtomicU64::new(0);
@@ -1160,7 +1192,7 @@ static AT_START: OnceLock<LsSettings> = OnceLock::new();
 static AT_START_LISTED: OnceLock<LsSettings> = OnceLock::new();
 
 /// The settings as this run started with them, `None` before the file was read.
-fn at_start() -> Option<&'static LsSettings> {
+pub(crate) fn at_start() -> Option<&'static LsSettings> {
     AT_START_LISTED.get().or_else(|| AT_START.get())
 }
 
@@ -1196,7 +1228,7 @@ static AUTO_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::
 /// The options file's lines as the run started with them (a mod's setting that is no field of the snapshot: Skip title
 /// screen's), for the restart question.
 static LINES_AT_START: OnceLock<BTreeMap<String, String>> = OnceLock::new();
-/// The Output resolution the renderer handed back first when the file chose none (a new install: menu_init's size, the
+/// The Output resolution the renderer handed back first when the file chose none (a new install: settings_init's size, the
 /// one the host started the game at), the start's ([`started_size`]).
 static OUTPUT_HANDED: OnceLock<(i32, i32)> = OnceLock::new();
 
@@ -1347,7 +1379,7 @@ mod tests {
 
     #[test]
     fn a_new_installs_output_resolution_is_the_size_the_renderer_started_at() {
-        // (no output_res line at the start: the start snapshot's 0x0; the renderer's menu_init hands back the size the
+        // (no output_res line at the start: the start snapshot's 0x0; the renderer's settings_init hands back the size the
         // host started at, 2560x1440. That is the start's, not a change a restart applies: else every close of the
         // menu holds it for a restart question, and a key that closes the menu (Insert) only asks it)
         assert_eq!(started_size((0, 0), Some((2560, 1440))), (2560, 1440), "none chosen: the size handed back");
@@ -1541,6 +1573,63 @@ mod tests {
         *lock(&reloaded.fog_area) = "Field".into();
         assert_eq!(reloaded.snapshot().fog_ground_near_density, 500);
         assert_eq!(reloaded.file_line(key).as_deref(), Some("250"));
+    }
+
+    #[test]
+    fn previous_fog_values_survive_until_their_profile_and_slider_are_edited() {
+        let forest = fog_profiles::area_prefix("Forest");
+        let field = fog_profiles::area_prefix("Field");
+        let d = DocOptions::from_file(
+            &format!(
+                r#"
+["system/fog"]
+fog_preset = "custom"
+fog_ground_scattering = 29
+fog_ground_emission = 17
+fog_sky_scattering = 44
+fog_sky_scattering_percent = 150
+
+[lines]
+{forest}fog_ground_scattering = 12
+{forest}fog_ground_emission = 28
+{field}fog_ground_scattering = 38
+{field}fog_ground_scattering_percent = -10
+"#
+            ),
+            None,
+            options_store::area_decls(),
+            &[],
+        );
+        let global = d.snapshot();
+        assert_eq!((global.fog_ground_scattering, global.fog_ground_scattering_percent), (29, -10));
+        assert_eq!((global.fog_sky_scattering, global.fog_sky_scattering_percent), (-1, 150));
+
+        let scatter = "fog_ground_scattering_percent";
+        assert!(d.put(fog_profiles::GLOBAL, "0"));
+        *lock(&d.fog_area) = "Forest".into();
+        assert_eq!(d.line("fog_ground_scattering").as_deref(), Some("12"));
+        assert_eq!(d.snapshot().fog_ground_scattering, 12);
+        assert!(d.put(scatter, "80"));
+        assert_eq!(d.snapshot().fog_ground_scattering, -1);
+        assert_eq!(d.snapshot().fog_ground_scattering_percent, 80);
+        assert_eq!(d.snapshot().fog_ground_emission, 28);
+        assert_eq!(d.file_line("fog_ground_scattering").as_deref(), Some("29"));
+
+        *lock(&d.fog_area) = "Field".into();
+        assert_eq!(d.snapshot().fog_ground_scattering, -1, "an explicit Game's stop wins");
+        assert!(d.put(fog_profiles::GLOBAL, "1"));
+        assert!(d.put(scatter, "-10"), "an explicit Game's selection discards the old value");
+
+        let restarted = DocOptions::from_file(&d.file_text(), None, options_store::area_decls(), &[]);
+        assert_eq!(restarted.snapshot().fog_ground_scattering, -1);
+        assert_eq!(restarted.snapshot().fog_ground_emission, 17);
+        assert!(restarted.put(fog_profiles::GLOBAL, "0"));
+        *lock(&restarted.fog_area) = "Forest".into();
+        assert_eq!(restarted.snapshot().fog_ground_scattering_percent, 80);
+        assert_eq!(restarted.snapshot().fog_ground_emission, 28);
+        assert!(restarted.reset_fog_layer("fog_reset_ground"));
+        assert_eq!(restarted.snapshot().fog_ground_scattering_percent, -10);
+        assert_eq!(restarted.snapshot().fog_ground_emission, -1);
     }
 
     fn has_line(d: &DocOptions, line: &str) -> bool {

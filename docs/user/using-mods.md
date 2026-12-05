@@ -85,6 +85,8 @@ hold:
   Most mods made for emulators already come in this layout: unpack them into `mods` as they are. Their deeper layouts
   work too, such as `mods/contents/<title id>/<name>/romfs`. One with an `exefs` folder changes the game's code, which
   you are asked to accept ([below](#mods-that-change-the-games-code)).
+- **a console patch set**: `atmosphere/exefs_patches/<name>/`, the `.ips` and `.pchtxt` files in that folder (no
+  `exefs/` of its own). Import it once first ([below](#mods-that-change-the-games-code)).
 
 **A mod you copy into `mods` yourself starts off**, whatever its layout: switch it on in the Mods tab
 ([below](#turn-a-mod-on-or-off)) and it stays on. The first time Longshot goes through a profile's mods, those already
@@ -142,6 +144,11 @@ mods, the controller's Y moves it instead of making the menu compact. Until you 
 `01-hd-textures` for any file they both have. Files that only one mod has are used either way, and the tab says
 how many of a mod's files a lower mod takes.
 
+Many of the game's files are archives: one file that holds many (an actor's pack, the menus' layouts, a language's
+texts). When two mods each change such an archive, Longshot serves one archive with each mod's changes in it, so
+both mods work; only where both changed the same file inside it does the one lower in the Mods tab's list win. The
+tab says how many of a mod's archives are served that way.
+
 Some mods ask to load last, such as one a randomizer generates. They are marked **Loads last** and stay at the bottom of
 the list, so they win over every other mod without you moving anything. You can order them among themselves, but not
 move another mod below them.
@@ -184,6 +191,17 @@ rate patch. Longshot builds the game's code ahead of time, so such a patch is no
 game is built. An emulator mod's patches need nothing converted: put its folder in your profile's `mods` folder as it
 is.
 
+Console packs often ship the same files in `atmosphere/exefs_patches/<name>/`, with no `exefs` folder. Such a patch set
+is imported once, which copies its files into a Longshot mod of its own (with an `exefs` folder):
+
+```text
+Longshot.exe mod import <the pack's or the patch set's folder>
+```
+
+Until then its page in the Mods tab says to import it, and its patches are not built in. Once it is imported, that page
+says so, and you can remove the patch set's own folder. The steps below are then the same for the imported mod, by the
+id `mod import` gave it.
+
 1. **Switch the mod on** and **accept its code** when asked (the Mods tab, the launcher's Mods page, or
    `Longshot.exe mod allow local/<its folder>`). You are asked again if its code files change. Its `romfs` files and
    cheats work without this; only its code waits.
@@ -202,10 +220,15 @@ game as before.
 
 Most patch mods need no build to switch: the build puts their patches in whether the mod is on or off, and the game
 sets them as the mod is at each start. For a mod whose patches change the game's code, the build translates the code
-it changes both ways, with the mod and without. The Mods tab says "built into the game behind a switch" for them.
+it changes both ways, with the mod and without. The start-up log says "built into the game behind a switch" for each
+such patch file and gives its state.
 Up to eight mods that change code are built this way, the first in your list. The others switch at the next build: a
-mod past those eight, one that brings a code module (`exefs/subsdk*`), and one that changes a byte such a mod changes
-too.
+mod past those eight, one that brings a code module (`exefs/subsdk*`), or one the builder fixes because switching
+would leave a branch or call without a destination. Mods that share bytes with a fixed patch can also need a build.
+When patches write one place differently, their mods switch at the next build. The Mods tab and build log name
+the patches that are on, and the lower one in the list wins. If a mod as you have it set would itself make such a
+call, the build stops and names it: turn it off, or ask its author for a version made for this game. If the game's
+switch table is missing or unreadable, every switched patch is active at that start.
 
 A mod made for Longshot (a folder with `mod.toml`) may bring an `exefs` folder too. Its patches are its own code: they
 go in only when its `mod.toml` asks for the `exefs` permission and you accepted its warning in the Mods tab, and again
@@ -220,10 +243,11 @@ listed as such.
 ## What doesn't work
 
 - **Code modules that hook the game at their start.** A mod whose `exefs` folder holds a `subsdk` file brings its own
-  program code. It is built into the game with the mod's patches (build the game again after adding it), unless it
-  writes into the game's code when it starts (exlaunch and similar): Longshot cannot run that start-up yet, so that kind
-  is left out, and the mod's page in the Mods tab says so for each module on its **Code modules** line ("built in",
-  "waits for a build" or "left out: ... not supported yet").
+  program code. It is built into the game with the mod's patches (build the game again after adding it). It is left
+  out when the file cannot be placed, when it uses a system call the host does not have, or when it imports a function
+  nothing placed before it provides. A module that writes into the game's code when it starts (exlaunch and similar)
+  is one of those: Longshot cannot run that start-up yet. The mod's page in the Mods tab says which, for each module,
+  on its **Code modules** line ("built in", "waits for a build" or "left out: ..." with the reason).
 
 Longshot rewords one of the game's texts for a PC (a hint that names the console's built-in microphone). A mod that
 has its own copy of that text file wins over the rewording.
@@ -236,6 +260,7 @@ disabling and what the loader does not provide, with an example checked without 
 - **Code patches** apply when their file's name (IPS) or its `@nsobid` line (pchtxt) is the game code's build id,
   `E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348`. `exefs_patches.txt` in the game folder lists what the build applied.
   Bytes a patch writes into a word the game's loader relocates are left out, and that file says how many.
+  A hook that branches back to its only caller gets a return so the caller resumes once. The build log explains when the branch stays.
 - **Cheats** run as Atmosphere runs them, every frame (opcodes 0 to A and C0 to C3), from
   `mods/<name>/cheats/E0F3CCFAF50065AE.txt`. `{Master}` codes are always on.
 - **The size table** Longshot makes at each start is written to `modcache/rsizetable.zs` in the game folder.

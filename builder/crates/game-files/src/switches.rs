@@ -8,7 +8,7 @@
 //! of the mods that are on at that start and the game's own for the others, and sets each switch's byte
 //! (`hos_patch_on[n]`).
 //!
-//! - A mod whose patches write only main's **data** changes nothing the lift translates.
+//! - A mod whose patches write only main's **data** can change a function through the entries of its jump table.
 //! - A mod whose patches write **code**: the lift translates each function such a switch changes once for every
 //!   state of its switches, and the function tests their bytes at its entry and tail calls the version for theirs
 //!   (the lift's `switch` and `whole::switches`). So a switch flipped needs only a restart. Each costs the build the
@@ -19,7 +19,8 @@
 //! [`CODE_SWITCH_MAX`]; a mod with a code module (`exefs/subsdk*`: the module is taken only while its mod is on, and
 //! its patches call into it); a mod that writes one of main's import stubs (the lift sees a call of a stub as a call
 //! of its target, found with the image as every switch has it); and a mod whose bytes another mod that is no switch
-//! writes too (its byte's place in the order would be the build's). At most [`SWITCH_MAX`] switches.
+//! writes too (its byte's place in the order would be the build's). Mods whose patch files write different values
+//! at a shared byte also take a build to switch. At most [`SWITCH_MAX`] switches.
 
 use crate::nso::Nso;
 use crate::patches::{Kind, PatchFile};
@@ -38,6 +39,12 @@ pub const CODE_SWITCH_MAX: usize = 8;
 /// The files of mod `m`.
 fn of<'a>(files: &'a [PatchFile], m: &'a str) -> impl Iterator<Item = &'a PatchFile> + 'a {
     files.iter().filter(move |f| f.mod_name == m)
+}
+
+/// The patch mods in profile order, each once.
+fn mod_names(files: &[PatchFile]) -> impl Iterator<Item = &str> {
+    let mut seen = BTreeSet::new();
+    files.iter().map(|f| f.mod_name.as_str()).filter(move |&m| seen.insert(m))
 }
 
 /// Whether the four words at `at` in main's image are an import stub (adrp x16 / ldr x17, [x16, #off] / add x16, x16,
@@ -65,27 +72,43 @@ fn writes_stub(main: &Nso, files: &[PatchFile], m: &str) -> bool {
 /// Each mod with patches made a switch or not: a switch's files get its number ([`PatchFile::switch`]) and are applied
 /// whether it is on or off; a mod that is off and is no switch has its files left out as before (kind `off`). `files`
 /// are [`crate::patches::collect`]'s, every file classified, its mod on or off; `with_modules`, the mods with a code
-/// module ([`crate::modules::mods_with_modules`]). How many switches there are.
-pub fn plan(main: &Nso, files: &mut [PatchFile], with_modules: &BTreeSet<String>) -> usize {
-    let mut mods: Vec<&str> = Vec::new();
-    for f in files.iter() {
-        if !mods.contains(&f.mod_name.as_str()) {
-            mods.push(&f.mod_name);
-        }
-    }
+/// module ([`crate::modules::mods_with_modules`]); `overlapping`, those that write a disputed byte. How many switches
+/// there are.
+pub fn plan(
+    main: &Nso,
+    files: &mut [PatchFile],
+    with_modules: &BTreeSet<String>,
+    overlapping: &BTreeSet<String>,
+) -> usize {
     let mut code_switches = 0usize;
     let mut candidate: BTreeSet<String> = BTreeSet::new();
-    for m in &mods {
+    for m in mod_names(files) {
         let code = of(files, m).any(|f| f.kind == Kind::Code);
-        if !of(files, m).any(|f| f.kind.applies()) {
+        if overlapping.contains(m) || !of(files, m).any(|f| f.kind.applies()) {
             continue;
         }
-        if code && (code_switches >= CODE_SWITCH_MAX || with_modules.contains(*m) || writes_stub(main, files, m)) {
+        if code && (code_switches >= CODE_SWITCH_MAX || with_modules.contains(m) || writes_stub(main, files, m)) {
             continue;
         }
         code_switches += usize::from(code);
-        candidate.insert((*m).to_string());
+        candidate.insert(m.to_owned());
     }
+    number(files, candidate)
+}
+
+/// Fix the named mods at their profile state after the lift found an unsafe version. Keep the remaining switches in
+/// list order, excluding any that now share a byte with a fixed patch that is on.
+pub fn fix(files: &mut [PatchFile], fixed: &BTreeSet<String>) {
+    let candidates = files
+        .iter()
+        .filter(|f| f.switch.is_some() && !fixed.contains(&f.mod_name))
+        .map(|f| f.mod_name.clone())
+        .collect();
+    number(files, candidates);
+}
+
+fn number(files: &mut [PatchFile], mut candidate: BTreeSet<String>) -> usize {
+    let mods: Vec<&str> = mod_names(files).collect();
     // (the bytes the mods that are no switch write: a switch must not share one; a mod left out for that is one more
     // such mod, so until none is)
     let mut numbers: BTreeMap<String, u8>;
@@ -100,7 +123,8 @@ pub fn plan(main: &Nso, files: &mut [PatchFile], with_modules: &BTreeSet<String>
         let mut dropped = Vec::new();
         for m in mods.iter().filter(|m| candidate.contains(**m)) {
             let bytes: usize = of(files, m).filter(|f| f.kind.applies()).map(|f| f.writes.len()).sum();
-            let shares = of(files, m).any(|f| f.writes.iter().any(|w| fixed.contains(&w.0)));
+            let shares =
+                of(files, m).filter(|f| f.kind.applies()).any(|f| f.writes.iter().any(|w| fixed.contains(&w.0)));
             if shares || numbers.len() >= SWITCH_MAX || listed + bytes > WRITES_MAX {
                 dropped.push((*m).to_string());
                 continue;
@@ -116,6 +140,7 @@ pub fn plan(main: &Nso, files: &mut [PatchFile], with_modules: &BTreeSet<String>
         }
     }
     for f in files.iter_mut() {
+        f.switch = None;
         match numbers.get(&f.mod_name) {
             Some(&n) if f.kind.applies() => f.switch = Some(n),
             Some(_) => {}
@@ -139,15 +164,12 @@ pub fn table_text(main: &Nso, files: &[PatchFile]) -> Option<String> {
     if switched.is_empty() {
         return None;
     }
-    let mut out = String::from(
-        "# exefs_switch.txt 1: the mods' ExeFS patches the game sets at its start (longshot-builder): switch <n> <mod>; \
-         write <offset from main> <byte> <game or n>\n",
-    );
+    let mut rows = String::new();
     let mut said = BTreeSet::new();
     for f in &switched {
         let n = f.switch.unwrap_or_default();
         if said.insert(n) {
-            out.push_str(&format!("switch\t{n}\t{}\n", f.mod_name.replace(['\t', '\r', '\n'], " ")));
+            rows.push_str(&format!("switch\t{n}\t{}\n", f.mod_name.replace(['\t', '\r', '\n'], " ")));
         }
     }
     let mut places: BTreeMap<u64, Vec<(u8, u8)>> = BTreeMap::new();
@@ -156,6 +178,9 @@ pub fn table_text(main: &Nso, files: &[PatchFile]) -> Option<String> {
             places.entry(off).or_default().push((b, f.switch.unwrap_or_default()));
         }
     }
+    let writes = places.len() + places.values().map(Vec::len).sum::<usize>();
+    let mut out = format!("# exefs_switch.txt 2 {} {writes}\n", said.len());
+    out.push_str(&rows);
     for (off, writers) in places {
         let game = main.image.get(off as usize).copied().unwrap_or_default();
         out.push_str(&format!("write\t{off:x}\t{game:02x}\tgame\n"));
@@ -184,6 +209,37 @@ mod tests {
     }
 
     #[test]
+    fn fixing_a_switch_keeps_the_profile_bytes_and_updates_both_lists() {
+        for on in [true, false] {
+            let mut main = Nso::parse("main".into(), &crate::nso::tests::synthetic(0xe0, false)).unwrap();
+            let plain = main.image.clone();
+            let mut files = vec![
+                file("guard", Kind::Code, on, &[(0x40, 7), (0x330, 4)]),
+                file("overlap", Kind::Data, true, &[(0x330, 9)]),
+                file("safe", Kind::Data, false, &[(0x331, 2)]),
+            ];
+            assert_eq!(plan(&main, &mut files, &BTreeSet::new(), &BTreeSet::new()), 3);
+            fix(&mut files, &BTreeSet::from(["guard".into()]));
+            assert_eq!(files[0].switch, None, "the whole mod is fixed");
+            let table = table_text(&main, &files).unwrap();
+            let switches = table.lines().filter(|l| l.starts_with("switch\t")).count();
+            let writes = table.lines().filter(|l| l.starts_with("write\t")).count();
+            assert_eq!(table.lines().next().unwrap(), format!("# exefs_switch.txt 2 {switches} {writes}"));
+            assert!(!table.contains("guard") && table.contains("safe"));
+            assert_eq!(table.contains("overlap"), !on, "a fixed writer shares no byte with a switch");
+            let list = crate::patches::list_text(&files);
+            assert_eq!(list.contains("guard\t"), on);
+            assert!(!list.lines().any(|l| l.starts_with("guard\t") && l.contains("switch ")));
+            crate::patches::apply(&mut main, &files).unwrap();
+            assert_eq!(main.image[0x40], if on { 7 } else { plain[0x40] });
+            assert_eq!(main.image[0x330], 9, "the later writer wins");
+            if !on {
+                assert!(table.contains(&format!("write\t330\t{:02x}\tgame", plain[0x330])));
+            }
+        }
+    }
+
+    #[test]
     fn mods_of_data_or_code_are_switches_but_those_the_build_must_fix() {
         let mut n = Nso::parse("main".into(), &crate::nso::tests::synthetic(0xe0, false)).unwrap();
         // (an import stub at 0x60: adrp x16 / ldr x17, [x16] / add x16, x16 / br x17)
@@ -204,7 +260,8 @@ mod tests {
             files.push(file(&format!("c{i}"), Kind::Code, false, &[(0x100 + 4 * i as u64, 0)]));
         }
         let with_modules = BTreeSet::from(["module".to_string()]);
-        assert_eq!(plan(&n, &mut files, &with_modules), 2 + CODE_SWITCH_MAX, "data, later and eight with code");
+        let count = plan(&n, &mut files, &with_modules, &BTreeSet::new());
+        assert_eq!(count, 2 + CODE_SWITCH_MAX, "data, later and eight with code");
         let got: Vec<(&str, Kind, Option<u8>)> =
             files.iter().take(8).map(|f| (f.mod_name.as_str(), f.kind, f.switch)).collect();
         assert_eq!(

@@ -1,5 +1,10 @@
 """Exercise the actual generic upscale fallback without Vulkan or a GPU.
 
+Also Skip Upscaler Wait (HOS_FRAME_SKIP_TAIL) where the gameplay upscale's network does not translate (a GPU without
+cooperative matrices): the temporal upscaler or FSR 3.1 draws it here, and upscale_stub notes its program for the frame
+limiter's part, as dispatch does for the networks that translated; not with the row off or no program bound, and never
+for a blit, a typed fallback or a movie's upscale. Before this, it was never noted there: the row did nothing.
+
 python tests/test_upscale_fallback.py [--source gpu/vk/vk_draw.cpp] [--cxx clang++]
 Use --cxx g++ on Linux, or --cxx cl in a configured Visual Studio compiler shell. No SDK needed.
 """
@@ -85,6 +90,8 @@ struct nvn_tex {
 struct nvn_view {};
 struct NvnState {
     uint64_t tex[6][128]{}, img[6][32]{};
+    struct { uint64_t serial = 7; struct { uint64_t data = 9; } sd[6]; } prog;   // (the bound program: rx_nvn.h nvn_prog's two fields read)
+    bool has_prog = true;
 };
 struct Texture {
     VkImage image = (VkImage)11;
@@ -127,9 +134,11 @@ void vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice, VkFormat format, VkFo
         p->optimalTilingFeatures &= ~VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
 }
 void end_pass(VkCommandBuffer) {}
-// (the temporal upscaler, off here: upscale_stub offers it the frame first, vk_draw.cpp temporal_rejected_network)
-bool temporal_wanted() { return false; }
-bool temporal_off() { return false; }
+// (the temporal upscaler, off here but in the stand-in cases: upscale_stub offers it the frame first, vk_draw.cpp
+// temporal_rejected_network, which then draws the gameplay upscale in place of a network that did not translate)
+bool temporal_draws = false;
+bool temporal_wanted() { return temporal_draws; }
+bool temporal_spatial() { return false; }
 bool scene_rgba16f() { return psycho; }
 namespace fsr3_inputs { bool wanted() { return false; } }   // (FSR 3.1, off here too)
 // (the mods' World roots' depth test: wanted only in the world-depth case, given the pass's scene and picture)
@@ -141,8 +150,14 @@ void temporal_world_depth(VkCommandBuffer, bool known, const Texture *in, const 
     world_depth_calls++;
 }
 static bool temporal_rejected_network(VkCommandBuffer, uint64_t, Texture *, const nvn_tex *, Texture *, const nvn_tex *) {
-    return false;
+    return temporal_draws;
 }
+// (HOS_FRAME_SKIP_TAIL, vk_replay.cpp: the row, and the gameplay upscale's program noted for the frame limiter's part)
+bool row_on = true;
+unsigned notes = 0;
+uint64_t noted_serial = 0, noted_code = 0;
+bool skip_tail_on() { return row_on; }
+void skip_tail_note_upscale(uint64_t serial, uint64_t code) { notes++, noted_serial = serial, noted_code = code; }
 thread_local Texture *stub_picture = nullptr;   // (vk_draw.cpp: the output upscale_stub notes for frame generation's HUD mark)
 thread_local Texture *stub_input = nullptr;     // (and its input, for the Sharpness row's depth)
 static bool sharpen_depth_wanted() { return false; }   // (vk_sharpen.h)
@@ -190,6 +205,14 @@ static bool typed_upscale(VkCommandBuffer, VkImageView input, VkImageView output
            temporal == psycho);
     typed_calls++;
     return pipeline_ok;
+}
+// (a fixed share's network left out: vk_draw.cpp fixed_share_upscale, FSR 1 EASU; false gives it to typed_upscale)
+unsigned aa_calls = 0;
+bool aa_ok = true;
+static bool fixed_share_upscale(VkCommandBuffer, VkImageView input, VkImageView output, const Texture *in, Texture *out) {
+    assert(input == (VkImageView)101 && output == (VkImageView)102 && in == &src && out == &dst && !psycho);
+    aa_calls++;
+    return aa_ok;
 }
 void vkCmdBlitImage(VkCommandBuffer, VkImage a, VkImageLayout al, VkImage b, VkImageLayout bl,
                     uint32_t n, const VkImageBlit *r, VkFilter filter) {
@@ -254,6 +277,19 @@ int main(int argc, char **argv) {
     }
     if (mode == "pipeline-failure" || mode == "fd-pipeline-failure")
         pipeline_ok = false;
+    if (mode == "pipeline-failure" || mode == "aa-failure")
+        aa_ok = false;
+    if (mode == "other")   // (a program that is no fixed share's network nor a gameplay one: the plain stretch)
+        key = 0x0123456789abcdefull;
+    // (each fixed share's key: 67%, 58%, 50%, and 33% as the default; and 50%'s with its last bit off: the plain stretch)
+    if (mode == "k67")
+        key = 0x6676619641320ba7ull;
+    if (mode == "k58")
+        key = 0xf10782f9e58b6a7cull;
+    if (mode == "k50")
+        key = 0x72ba090c70fe2614ull;
+    if (mode == "near50")
+        key = 0x72ba090c70fe2615ull;
     if (mode == "no-storage" || mode == "fd-no-storage" || mode == "9dc-same-no-storage")
         missing_storage = true;
     if (mode == "no-e5-sample" || mode == "fd-no-e5-sample")
@@ -267,6 +303,24 @@ int main(int argc, char **argv) {
     NvnState state;
     state.tex[5][0] = 1;
     state.img[5][0] = 2;
+    // (the gameplay upscale drawn by the temporal upscaler or FSR 3.1 in place of a network that did not translate: noted for
+    // Skip Upscaler Wait, with the bound program's serial and code, while the row is on and a program is bound)
+    if (mode.rfind("stand-in", 0) == 0) {
+        temporal_draws = true;
+        row_on = mode != "stand-in-row-off";
+        state.has_prog = mode != "stand-in-no-prog";
+        assert(upscale_stub((VkCommandBuffer)5, state, key));
+        assert(blits == 0 && typed_calls == 0 && movie_calls == 0);
+        const unsigned want = mode == "stand-in" ? 1u : 0u;
+        if (notes != want) {
+            printf("RED: %s: the gameplay upscale drawn in place of its network is %snoted for Skip Upscaler Wait\n", mode.c_str(),
+                   notes ? "" : "not ");
+            return 9;
+        }
+        assert(!want || (noted_serial == 7 && noted_code == 9));
+        printf("PASS: %s\n", mode.c_str());
+        return 0;
+    }
     if (mode.find("psycho") == 0) {
         psycho=true;key=0xfd029a317a9a4b94ull;
         src.format=dst.format=VK_FORMAT_R16G16B16A16_SFLOAT;
@@ -282,6 +336,7 @@ int main(int argc, char **argv) {
         assert(upscale_stub((VkCommandBuffer)5,state,key)==success);
         assert(blits==0 && writes==(success?1u:0u));
         assert(typed_calls==((success || mode=="psycho-pipeline-failure")?1u:0u));
+        assert(notes==0);
         printf("PASS: %s\n",mode.c_str());return 0;
     }
     if (mode == "same" || mode == "9dc-smaller") {   // (no upscale: left to the caller, nothing written)
@@ -296,7 +351,17 @@ int main(int argc, char **argv) {
     }
     assert(full_size_logs == (mode == "9dc" || mode == "9dc-same" ? 1u : 0u));
     assert(world_depth_calls == (mode == "world-depth" ? 1u : 0u));
-    if (mode == "captured" || mode == "world-depth" || mode == "fd" || mode == "9dc" || mode == "9dc-same" || mode == "same-fd") {
+    // (the default key, 0775215f8da720e6, is the 33% network's: a fixed share's, which fixed_share_upscale draws)
+    const bool fixed_share_path = mode == "captured" || mode == "world-depth" || mode == "k67" || mode == "k58" ||
+                                  mode == "k50" || mode == "aa-failure" || mode == "pipeline-failure";
+    if (aa_calls != (fixed_share_path ? 1u : 0u)) {
+        printf("RED: %s: fixed_share_upscale called %u times\n", mode.c_str(), aa_calls);
+        return 9;
+    }
+    if (mode == "captured" || mode == "world-depth" || mode == "k67" || mode == "k58" || mode == "k50") {
+        assert(typed_calls == 0 && views == 2 && blits == 0 && writes == 1 && gameplay_logs == 0 && gameplay_warnings == 0);
+    } else if (mode == "aa-failure" || mode == "other" || mode == "near50" || mode == "fd" || mode == "9dc" || mode == "9dc-same" ||
+               mode == "same-fd") {
         if (typed_calls != 1 || views != 2 || blits != 0) {
             puts("RED: RGB9E5 input still used physical-format blit");
             return 7;
@@ -318,6 +383,7 @@ int main(int argc, char **argv) {
         assert(gameplay_warnings == 1 && gameplay_logs == 0);
     if (mode == "fd-r11" || mode == "9dc" || mode == "9dc-same" || mode == "9dc-same-r11")
         assert(gameplay_warnings == 0 && gameplay_logs == 0);
+    assert(notes == 0);   // (a blit, a typed fallback or a movie's upscale is no gameplay upscale of the row's)
     printf("PASS: %s\n", mode.c_str());
 }
 '''
@@ -327,7 +393,10 @@ def main():
     parser.add_argument('--source', type=Path, default=ROOT / 'gpu/vk/vk_draw.cpp')
     parser.add_argument('--cxx', default='clang++')
     args = parser.parse_args()
-    body = block(args.source.read_text(encoding='utf-8'), 'bool upscale_stub(')
+    draw = args.source.read_text(encoding='utf-8')
+    body = block(draw, 'bool upscale_stub(')
+    if 'bool fixed_share_network(uint64_t key)' in draw:   # (which keys fixed_share_upscale takes, as the source says)
+        body = block(draw, 'bool fixed_share_network(uint64_t key)') + '\n' + body
     env = os.environ.copy()
     with tempfile.TemporaryDirectory(prefix='upscale-fallback-') as tmp:
         tmp = Path(tmp)
@@ -342,13 +411,14 @@ def main():
             command = [args.cxx, '-std=c++20', '-include', ENV_ON_H, '-UNDEBUG', str(source), '-o', str(exe)]
             cwd = None
         subprocess.run(command, cwd=cwd, env=env, check=True)
-        cases = ('captured', 'world-depth', 'r11', 'movie', 'view', 'skip', 'mip', 'swizzle', 'fd', 'fd-r11',
+        cases = ('captured', 'world-depth', 'k67', 'k58', 'k50', 'near50', 'aa-failure', 'other', 'r11', 'movie', 'view', 'skip', 'mip', 'swizzle', 'fd', 'fd-r11',
                  'fd-view', 'fd-pipeline-failure', 'fd-no-storage', 'fd-no-e5-sample',
                  'fd-no-e5-linear', 'fd-null-input-view', 'fd-null-output-view', '9dc',
                  '9dc-same', '9dc-same-r11', '9dc-same-no-storage', '9dc-smaller', 'same-fd', 'same',
                  'pipeline-failure', 'no-storage', 'no-e5-sample', 'no-e5-linear',
                  'null-input-view', 'null-output-view', 'psycho', 'psycho-mixed', 'psycho-view', 'psycho-mip',
-                 'psycho-swizzle', 'psycho-no-storage', 'psycho-pipeline-failure', 'psycho-null-input', 'psycho-null-output')
+                 'psycho-swizzle', 'psycho-no-storage', 'psycho-pipeline-failure', 'psycho-null-input', 'psycho-null-output',
+                 'stand-in', 'stand-in-row-off', 'stand-in-no-prog')
         for case in cases:
             subprocess.run([str(exe), case], env=env, check=True)
 

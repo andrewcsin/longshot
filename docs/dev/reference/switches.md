@@ -351,6 +351,7 @@ Each, and the setting it sets:
 | `RX_VK_RETIRE_MIN_SECS` | `system/memory-settings:retire_min_seconds` |
 | `RX_VK_RETIRE_SECS` | `system/memory-settings:retire_seconds` |
 | `RX_VK_ROBUST` | `system/developer:robust_buffers` |
+| `RX_VK_SPARSE_KEEP` | `system/memory-settings:sparse_keep` |
 | `RX_VK_SPARSE_SPARE_MB` | `system/memory-settings:sparse_spare_mb` |
 | `RX_VK_SPLIT_BEFORE_DRAW` | `system/renderer-settings:split_before_draw` |
 | `RX_VK_SPLIT_UBFLUSH` | `system/renderer-settings:split_ub_flush` |
@@ -543,6 +544,12 @@ Whether the driver offers mesh shaders is a separate question from whether this 
 above): the device line (`vk: <GPU>, Vulkan ...; mesh shaders ...`) says `used`, `offered by the driver but not used`
 (a Steam Deck by default, with the reason) or `not offered by the driver`.
 
+### Ray tracing
+
+`RX_VK_RT=<bits>` sets the seven Ray tracing rows' parts for one run, over the settings: 1 ambient occlusion, 2 sun shadows,
+4 global illumination, 8 reflections, 16 lamp shadows, 32 lantern lights (which needs 4; `0`: all off). The other `RX_VK_RT_*` switches (the kill switches of the
+scene's parts, the two memory budgets, the debug pictures and the log) are listed with what they do in [ray tracing](ray-tracing.md).
+
 ### Memory
 
 | Switch | What it does |
@@ -626,7 +633,7 @@ They were the switches `RX_VK_SHADOW_BIAS`, `RX_VK_CASCADE_BIAS` (and its log, `
 
 | Switch | What it does |
 |---|---|
-| `HOS_MOVIE_PACE=0` | Leave pacing at the Game frame rate cap during movies instead of raising a 60 FPS cap to 240 for movie pictures (issue #73); explicit 30 and 45 FPS caps use the selected rate during movies |
+| `HOS_MOVIE_PACE=0` | Leave the game's limiter at the Game frame rate cap during movies instead of setting it to 240 for movie pictures (issue #73). Set, movies are presented at 60 a second under any cap; with `=0`, at the cap |
 | `RX_VK_MOVIE_UPSCALE=linear` | The movies' neural upscale always replaced by a linear one (by default only where the networks can't run or measure too slow). `RX_VK_NETWORK_KEEP=all` wins over it |
 | `HOS_VIDEO_NO_CATCHUP=1` | Never skip pictures that are behind the movie's sound (by default they are, decoding ahead at most a picture's time in a frame, and not while the decoder is slower than the movie) |
 | `HOS_VIDEO_NO_HOLD=1` | Hand a movie's next picture out whenever the game asks for it, even when it is ahead of the movie's clock (by default one more than 25 ms early waits, and the last picture is shown again: issue 1964) |

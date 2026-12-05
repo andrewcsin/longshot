@@ -28,9 +28,10 @@ fn name_ends(s: &[u8], i: usize) -> bool {
     byte_at(s, i).is_none_or(|(c, _)| !name_char(c))
 }
 
-/// The length of `what` at `s[at..]`, if it is there (Windows: either separator for either, ASCII in any case). Each
-/// byte as it is, else a `%XX` escape for it (a name with a `%` of its own still matches as it is written; a path
-/// written whole into a URL's query has its separators escaped too).
+/// The length of `what` at `s[at..]`, if it is there and a name ends where it does (Windows: either separator for
+/// either, ASCII in any case). Each byte as it is, else a `%XX` escape for it (a name with a `%` of its own still
+/// matches as it is written; a path written whole into a URL's query has its separators escaped too). When the byte as
+/// it is leads nowhere, its escape is tried: a name's `%` is `%25` in a URL (`a%41b` as `a%2541b`).
 fn match_at(s: &[u8], at: usize, what: &[u8], windows: bool) -> Option<usize> {
     let same = |a: u8, b: u8| {
         if sep(b) {
@@ -41,21 +42,27 @@ fn match_at(s: &[u8], at: usize, what: &[u8], windows: bool) -> Option<usize> {
             a == b
         }
     };
-    if what.is_empty() {
-        return None;
-    }
-    let mut i = at;
-    for &b in what {
-        if same(*s.get(i)?, b) {
-            i += 1;
-            continue;
+    // (two ways on only where the line has `%25` and the name a `%`: a name has few)
+    fn from(s: &[u8], i: usize, what: &[u8], same: &impl Fn(u8, u8) -> bool) -> Option<usize> {
+        let Some((&b, rest)) = what.split_first() else {
+            return name_ends(s, i).then_some(i);
+        };
+        if same(*s.get(i)?, b)
+            && let Some(end) = from(s, i + 1, rest, same)
+        {
+            return Some(end);
         }
         match byte_at(s, i)? {
-            (a, 3) if same(a, b) => i += 3,
-            _ => return None,
+            (a, 3) if same(a, b) => from(s, i + 3, rest, same),
+            _ => None,
         }
     }
-    Some(i - at)
+    // (most places of a line begin no name: said there without a call)
+    let c = *s.get(at)?;
+    if what.is_empty() || (c != b'%' && !same(c, what[0])) {
+        return None;
+    }
+    from(s, at, what, &same).map(|end| end - at)
 }
 
 /// Whether a separator ends at `s[i]` (before it): one as it is, or escaped (`%2F`, `%5C`).
@@ -84,7 +91,7 @@ fn names_out(line: &[u8], home: &str, names: &[&str], windows: bool) -> Vec<u8> 
         // (the home folder as a whole: not inside a longer name, not the end of another path)
         if with_home
             && (i == 0 || (!name_char(line[i - 1]) && !sep(line[i - 1])))
-            && let Some(n) = match_at(line, i, home, windows).filter(|n| name_ends(line, i + n))
+            && let Some(n) = match_at(line, i, home, windows)
         {
             out.extend_from_slice(if windows { b"%USERPROFILE%" } else { b"~" });
             i += n;
@@ -92,8 +99,7 @@ fn names_out(line: &[u8], home: &str, names: &[&str], windows: bool) -> Vec<u8> 
         }
         // (the user's name as a folder of any path)
         if sep_before(line, i)
-            && let Some(n) =
-                names.iter().find_map(|name| match_at(line, i, name, windows).filter(|n| name_ends(line, i + n)))
+            && let Some(n) = names.iter().find_map(|name| match_at(line, i, name, windows))
         {
             out.extend_from_slice(b"<user>");
             i += n;
@@ -252,6 +258,7 @@ mod tests {
             (&ana, "file:///home/ana%C3%AFs/x", "file:///home/ana%C3%AFs/x"),
             (&ana, "file:///srv/ana%2Fx", "file:///srv/<user>%2Fx"),
             (&ana, "/xyana", "/xyana"),
+            (&ana, "file:///home/%61na/x", "file:///home/<user>/x"),
             // (Windows' 8.3 short name of the home, in a URL too)
             (&short, r"TEMP=C:\Users\JOHNDO~1\x", r"TEMP=%USERPROFILE%\x"),
             (&short, "file:///C:/Users/JOHNDO~1/AppData/Local/Temp/x", "file:///C:/Users/<user>/AppData/Local/Temp/x"),

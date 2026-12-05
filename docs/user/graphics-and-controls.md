@@ -497,7 +497,7 @@ helper asks you to.
 heart, and the time played, while the Discord app runs on this PC. It is a built-in mod: its switch is its row on
 the Mods tab (on unless you turn it off), and its settings are on the Gameplay tab's Discord status page (and its page on the Mods tab). The `discord_*` lines `longshot_options.ini`
 held before are not read, but for one: `discord_status=0` (the status turned off) keeps the mod off until you turn it on
-on the Mods tab. Its settings, and the old lines they replace:
+on the Mods tab, as long as the Mods tab has never saved a switch for it. Its settings, and the old lines they replace:
 
 | Line | What it sets | Default |
 |---|---|---|

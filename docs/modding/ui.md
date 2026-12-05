@@ -684,7 +684,9 @@ from its top-left (what passes its box is cut): `d.rect`, `d.line`, `d.circle`, 
 and `d.measure`, colours `"#rrggbb"`, `"#rrggbbaa"` or tokens (`"$accent"`). The game makes its paths triangles
 (lyon), anti-aliased; a `d.path`'s `fillTo` fades its fill from `fill` at its top to `fillTo` at its bottom (a graph's
 area under its line: the same colour, less opaque; the colours are blended as they are, so a fade to another
-colour's transparent passes through a darker one); `d.text`'s `shadow` outlines a text in a colour, for a HUD's text over any ground, and its `font` (and
+colour's transparent passes through a darker one); `d.text`'s `shadow` outlines a text in a colour, for a HUD's text over any ground: four copies of it a step
+off on the diagonals, the step a 28th of its size unless `shadowWidth` gives it (virtual px), eight round it with
+`shadowRing`, and `dropShadow: { color, y }` adds a copy straight down, over the outline. Its `font` (and
 `d.measure`'s) is a style's `font`, `"ui"` or `"game"`. `onDraw`
 runs when the Canvas renders, and its list is sent only when it changed, so a still canvas costs nothing a frame. An
 element kept and given again (`const plot = <Canvas .../>` made once, then `{plot}` in each render) is not looked at

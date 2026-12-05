@@ -2395,7 +2395,9 @@
         throw new TypeErrorC("d.text: align is \"start\", \"center\" or \"end\"");
       drawPush(this, ["text", drawNum("text", "x", o.x, -C, C), drawNum("text", "y", o.y, -C, C), text,
         o.color === undefined ? INK : drawColor("text", "color", o.color), textSize("text", o.size), align,
-        o.weight === "bold", o.shadow === undefined ? null : drawColor("text", "shadow", o.shadow), drawFont("text", o.font)]);
+        o.weight === "bold", o.shadow === undefined ? null : drawColor("text", "shadow", o.shadow), drawFont("text", o.font),
+        o.shadowWidth === undefined || o.shadowWidth === null ? null : drawNum("text", "shadowWidth", o.shadowWidth, 0, 16),
+        o.shadowRing === true, ...(o.dropShadow === undefined || o.dropShadow === null ? NO_DROP : dropShadow(o.dropShadow))]);
     },
     image(src, o) {
       drawOpts("image", o);
@@ -2520,6 +2522,15 @@
     return cmds;
   }
 
+  const NO_DROP = [null, null];
+  /** A Canvas text's drop shadow, { color, y }, as its command's two parts; [null, null] none */
+  function dropShadow(v) {
+    if (v === undefined || v === null)
+      return [null, null];
+    if (typeof v !== "object")
+      throw new TypeErrorC("d.text: dropShadow is { color, y }");
+    return [drawColor("text", "dropShadow.color", v.color), drawNum("text", "dropShadow.y", v.y, -16, 16)];
+  }
   /** A Canvas text's font: "ui" (the UI's own, the default) or "game" (the game's menu fonts first); null left out */
   function drawFont(fn, v) {
     if (v === undefined || v === null)

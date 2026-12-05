@@ -55,7 +55,14 @@ declare module "longshot/ui" {
       /** An outline in this colour round the text, drawn by the game: legible over any ground. */
       shadow?: DrawColor;
       /** The fonts tried first, as a style's `font`: "ui" (the default) or "game", the game's menu fonts. */
-      font?: "ui" | "game" }): void;
+      font?: "ui" | "game";
+      /** The outline's step, virtual px from the text to each copy of it in `shadow`'s colour (0 to 16; left out: a
+       *  28th of the size, a pixel at least). */
+      shadowWidth?: number;
+      /** The outline all round the text, eight copies (the sides too), not the four diagonal ones. */
+      shadowRing?: boolean;
+      /** A copy `y` virtual px straight down in this colour, over the outline and under the text: a drop shadow. */
+      dropShadow?: { color: DrawColor; y: number } }): void;
     /** A PNG of the mod's folder: in the box x, y, w, h, or of `size` with (x, y) its middle (a marker's). */
     image(src: string, o: { x: number; y: number; w?: number; h?: number; size?: number; fit?: Fit; tint?: DrawColor }): void;
     /** What fn draws cut to the rectangle (16 deep at most). */

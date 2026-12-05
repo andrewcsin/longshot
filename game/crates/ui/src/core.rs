@@ -4797,7 +4797,7 @@ impl Core {
                     json!({ "op": "path", "points": pts, "fill": c(fill), "fillTo": c(fill_to), "stroke": c(stroke),
                         "lineWidth": line, "closed": closed })
                 }
-                Cmd::Text { at, first, len, color, size, align, bold, shadow, font } => {
+                Cmd::Text { at, first, len, color, size, align, bold, shadow, font, step, ring, drop } => {
                     let text = list.text.get(*first..first.saturating_add(*len)).unwrap_or_default();
                     let align = match align {
                         TextAlign::Center => "center",
@@ -4806,7 +4806,8 @@ impl Core {
                     };
                     let font = if *font == crate::text::TextFont::Game { "game" } else { "ui" };
                     json!({ "op": "text", "x": at[0], "y": at[1], "text": text, "color": c(color), "size": size,
-                        "align": align, "bold": bold, "shadow": c(shadow), "font": font })
+                        "align": align, "bold": bold, "shadow": c(shadow), "font": font, "shadowWidth": step,
+                        "shadowRing": ring, "dropShadow": drop.as_ref().map(|(dc, y)| json!({ "color": c(&Some(*dc)), "y": y })) })
                 }
                 Cmd::Image { src, rect, tint, fit } => {
                     let fit = match fit {

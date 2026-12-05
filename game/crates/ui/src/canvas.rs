@@ -130,6 +130,12 @@ pub enum Cmd {
         shadow: Option<Color>,
         /// The fonts tried first (its 10th item, `"ui"` or `"game"`; left out or null: the UI's).
         font: TextFont,
+        /// The outline's step, virtual px (`None`: a 28th of the size, a pixel at least).
+        step: Option<f32>,
+        /// The outline all round, the eight steps, not the four diagonals.
+        ring: bool,
+        /// A drop shadow: a copy this many virtual px straight down, in this colour, over the outline.
+        drop: Option<(Color, f32)>,
     },
     /// Image `src` of [`CanvasList::images`] in a box.
     Image {
@@ -184,7 +190,7 @@ const FORMS: [&str; 8] = [
     "[\"line\", x1, y1, x2, y2, color, lineWidth]",
     "[\"circle\", x, y, r, fill, stroke, lineWidth]",
     "[\"path\", [x0, y0, x1, y1, ...], fill, stroke, lineWidth, closed, fillTo]",
-    "[\"text\", x, y, text, color, size, align, bold, shadow, font]",
+    "[\"text\", x, y, text, color, size, align, bold, shadow, font, shadowWidth, shadowRing, dropColor, dropY]",
     "[\"image\", src, x, y, w, h, tint, fit]",
     "[\"clip\", x, y, w, h]",
     "[\"unclip\"]",
@@ -412,8 +418,8 @@ fn one(list: &mut CanvasList, c: &Value, k: usize, depth: &mut usize, blob: &[f3
         ));
     };
     let opn = NAMES[op];
-    // (a text's font, its 10th part, may be left out: the UI's)
-    if a.len() != PARTS[op] && !(opn == "text" && a.len() == PARTS[op] + 1) {
+    // (a text's font, outline and drop shadow, its 10th to 14th parts, may be left out)
+    if a.len() != PARTS[op] && !(opn == "text" && a.len() > PARTS[op] && a.len() <= PARTS[op] + 5) {
         return Err(format!("command {k} ({opn}) is {}", FORMS[op]));
     }
     let c_ = DRAW_COORD;
@@ -509,9 +515,27 @@ fn one(list: &mut CanvasList, c: &Value, k: usize, depth: &mut usize, blob: &[f3
                 Some(Value::String(f)) if f == "game" => TextFont::Game,
                 _ => return Err(format!("command {k} (text): font is \"ui\" or \"game\"")),
             };
+            // (the outline's step, virtual px, null: a 28th of the size; its ring, all eight steps round, not the four
+            //  diagonals; a drop shadow, a copy straight down in its colour, under the text and over the outline)
+            let step = match a.get(10) {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(n(10, 0.0, 16.0, "shadowWidth")?),
+            };
+            let ring = match a.get(11) {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(b)) => *b,
+                _ => return Err(format!("command {k} (text): shadowRing is true or false")),
+            };
+            let drop = match a.get(12) {
+                None | Some(Value::Null) => None,
+                Some(_) => match col(12, "dropShadow.color")? {
+                    None => None,
+                    Some(c) => Some((c, n(13, -16.0, 16.0, "dropShadow.y")?)),
+                },
+            };
             let first = list.text.len();
             list.text.push_str(t);
-            Cmd::Text { at, first, len: t.len(), color, size, align, bold: *bold, shadow, font }
+            Cmd::Text { at, first, len: t.len(), color, size, align, bold: *bold, shadow, font, step, ring, drop }
         }
         "image" => {
             let Some(src) = a.get(1).and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= SRC_BYTES) else {
@@ -903,7 +927,7 @@ pub fn paint(
                     stroke_polyline(&pts, *closed, line * scale, c, &mut mesh);
                 }
             }
-            Cmd::Text { at, first, len, color, size, align, bold, shadow, font } => {
+            Cmd::Text { at, first, len, color, size, align, bold, shadow, font, step, ring, drop } => {
                 mesh.flush(out, cur);
                 let Some(t) = list.text.get(*first..first.saturating_add(*len)) else { continue };
                 let style = TextStyle {
@@ -924,11 +948,28 @@ pub fn paint(
                 let c = pen.color(*color).unwrap_or(pen.ink);
                 let at = [p[0] - w * k, p[1]];
                 if let Some(sh) = pen.color(*shadow) {
-                    // (an outline: the text at the four diagonal steps, a step a 28th of its size, a pixel at least)
-                    let o = (size / 28.0 * scale).max(1.0);
-                    for (dx, dy) in [(-o, -o), (o, -o), (-o, o), (o, o)] {
-                        text::paint(&l, [at[0] + dx, at[1] + dy], w, sh, cur, atlas, out);
+                    // (an outline: the text at the four diagonal steps (a ring: the eight round it), a step a 28th of
+                    //  its size, a pixel at least, unless its own step is given)
+                    let o = step.map_or((size / 28.0 * scale).max(1.0), |s| s * scale);
+                    const DIAGONALS: [(f32, f32); 4] = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)];
+                    const RING: [(f32, f32); 8] = [
+                        (-1.0, -1.0),
+                        (0.0, -1.0),
+                        (1.0, -1.0),
+                        (-1.0, 0.0),
+                        (1.0, 0.0),
+                        (-1.0, 1.0),
+                        (0.0, 1.0),
+                        (1.0, 1.0),
+                    ];
+                    for (dx, dy) in if *ring { &RING[..] } else { &DIAGONALS[..] } {
+                        text::paint(&l, [at[0] + dx * o, at[1] + dy * o], w, sh, cur, atlas, out);
                     }
+                }
+                if let Some((dc, dy)) = drop
+                    && let Some(dc) = pen.color(Some(*dc))
+                {
+                    text::paint(&l, [at[0], at[1] + dy * scale], w, dc, cur, atlas, out);
                 }
                 text::paint(&l, at, w, c, cur, atlas, out);
             }
@@ -1018,6 +1059,22 @@ mod tests {
         assert_eq!(fonts, [TextFont::Game, TextFont::Ui, TextFont::Ui, TextFont::Ui]);
         let e = parsed(r##"[["text",0,0,"a","ink",20,"start",false,null,"Comic Sans"]]"##).unwrap_err();
         assert!(e.contains("font is"), "{e}");
+    }
+
+    #[test]
+    fn a_text_s_outline_has_its_step_its_ring_and_a_drop_shadow() {
+        let l = parsed(
+            r##"[["text",0,0,"a","ink",20,"start",false,"#000000",null,1.5,true,"#00000080",2],
+                ["text",0,0,"b","ink",8,"start",false,"#000000"]]"##,
+        )
+        .unwrap();
+        let Cmd::Text { step, ring, drop, .. } = &l.cmds[0] else { panic!("{:?}", l.cmds[0]) };
+        assert_eq!((*step, *ring, drop.map(|d| d.1)), (Some(1.5), true, Some(2.0)));
+        let Cmd::Text { step, ring, drop, size, .. } = &l.cmds[1] else { panic!("{:?}", l.cmds[1]) };
+        assert_eq!((*step, *ring, drop.is_none(), *size), (None, false, true, 8.0), "left out: as before");
+        assert!(parsed(r##"[["text",0,0,"a","ink",7,"start",false,null]]"##).is_err(), "under 8");
+        assert!(parsed(r##"[["text",0,0,"a","ink",20,"start",false,null,null,40]]"##).is_err(), "a step past 16");
+        assert!(parsed(r##"[["text",0,0,"a","ink",20,"start",false,null,null,null,"yes"]]"##).is_err());
     }
 
     #[test]

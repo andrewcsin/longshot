@@ -284,6 +284,11 @@ extern uint64_t hos_main_base;
 extern uint64_t hos_main_size;
 /* The end of main's code (its read-only data starts there). */
 extern uint64_t hos_main_code_end;
+/* The loaded image's first guest address: every module the build loads (rtld, main, the subsdks, the sdk) lies in
+   [hos_image_base, hos_image_end) (the lift's gen/image.c). */
+extern uint64_t hos_image_base;
+/* The loaded image's end. */
+extern uint64_t hos_image_end;
 /* The first character of main's NSO build id, in hex, NUL-ended (`char hos_main_build_id[]`). */
 extern char hos_main_build_id[HOS_BUILD_ID_MAX];
 

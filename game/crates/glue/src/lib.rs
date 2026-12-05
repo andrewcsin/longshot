@@ -1,6 +1,7 @@
 //! Native engine hooks for the small geometry routines on the physics side of the game.
 #![allow(unsafe_code)]
 
+mod damping;
 mod layout;
 mod leaves;
 mod stats;
@@ -15,16 +16,18 @@ enum Piece {
     Box,
     MatrixQuat,
     QsPoint,
+    Damping,
 }
 
 impl Piece {
-    const COUNT: usize = 3;
+    const COUNT: usize = 4;
 
     fn name(self) -> &'static str {
         match self {
             Self::Box => "box-transform",
             Self::MatrixQuat => "matrix-quat",
             Self::QsPoint => "qs-point",
+            Self::Damping => "damping",
         }
     }
 }
@@ -41,6 +44,11 @@ const GROUPS: &[Group] = &[
         &[],
     ),
     (Piece::QsPoint, &[("glue.qsPoint", leaves::qs_point)], &[]),
+    (
+        Piece::Damping,
+        &[("glue.damping", damping::on_loop)],
+        &[("glue.dampingStep", damping::on_step), ("glue.dampingEnd", damping::on_end)],
+    ),
 ];
 
 const SWITCH: &str = "HOS_NATIVE_GLUE";

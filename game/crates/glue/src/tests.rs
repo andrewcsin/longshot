@@ -205,3 +205,110 @@ fn end_counts_live_and_finished_workers_once() {
         2
     );
 }
+
+mod damping_tests {
+    use super::*;
+    use crate::{damping, layout::damping::*};
+
+    const VELOCITY_DATA: u64 = HEAP + 0x180;
+    const WEIGHT_DATA: u64 = HEAP + 0x200;
+    const POSITION_DATA: u64 = HEAP + 0x280;
+    const PREVIOUS_DATA: u64 = HEAP + 0x300;
+    const SETTINGS_DATA: u64 = HEAP + 0x380;
+    const FRAME_DATA: u64 = TOP + 0x800;
+    const FIRST: [f32; 8] = [2.0, 4.0, 6.0, 8.0, -2.0, -4.0, -6.0, -8.0];
+    const HALF: [f32; 8] = [1.0, 2.0, 3.0, 4.0, -1.0, -2.0, -3.0, -4.0];
+
+    fn loop_frame() -> Ctx {
+        fake::map(HEAP, 0x1000);
+        fake::map(TOP, 0x1000);
+        fake::write(VELOCITY_DATA, &bytes(FIRST));
+        fake::write_u32(WEIGHT_DATA, 1.0_f32.to_bits());
+        fake::write_u32(WEIGHT_DATA + RECORD, 1.0_f32.to_bits());
+        let mut cx = context([0; 3], true);
+        cx.x[VELOCITY] = VELOCITY_DATA;
+        cx.x[WEIGHT] = WEIGHT_DATA;
+        cx.x[POSITION] = POSITION_DATA;
+        cx.x[PREVIOUS] = PREVIOUS_DATA;
+        cx.x[SETTINGS] = SETTINGS_DATA;
+        cx.x[COUNT] = 2;
+        cx.x[STACK] = FRAME_DATA;
+        cx.x[FRAME_POINTER] = FRAME_DATA + 320;
+        cx.vreg[ANCHOR_X] = [0; 2];
+        cx.vreg[RESTORED_ANCHOR_X] = [4; 2];
+        cx.vreg[POWER_A] = [u64::from(0.5_f32.to_bits()), 0];
+        cx.vreg[POWER_B] = [u64::from(1.0_f32.to_bits()), 0];
+        cx
+    }
+
+    fn run_step(cx: &mut Ctx) {
+        for r in [VELOCITY, WEIGHT, POSITION, PREVIOUS] {
+            cx.x[r] += RECORD;
+        }
+        cx.x[COUNT] -= 1;
+        cx.vreg[RESTORED_ANCHOR_X] = [0; 2];
+    }
+
+    #[test]
+    fn answer_preserves_the_live_frame_and_a_decline_stores_nothing() {
+        let _lock = setup("1");
+        assert!(
+            !callbacks()
+                .iter()
+                .any(|&(name, _)| name.starts_with("glue.dampingE") || name.starts_with("glue.dampingS"))
+        );
+        let mut cx = loop_frame();
+        cx.x[POSITION] = OUTSIDE;
+        assert_eq!(run("glue.damping", &mut cx), 0);
+        assert_eq!(fake::read(VELOCITY_DATA, 2 * RECORD as usize), bytes(FIRST));
+        assert!(fake::marks().is_empty());
+        cx.x[POSITION] = POSITION_DATA;
+
+        let before = (cx.x, cx.vreg, cx.fpsr, cx.n);
+        assert_eq!(run("glue.damping", &mut cx), 1);
+        let mut expected = context([0; 3], true);
+        expected.x = before.0;
+        expected.vreg = before.1;
+        run_step(&mut expected);
+        assert_eq!((cx.x, cx.vreg, cx.fpsr, cx.n), (expected.x, expected.vreg, before.2, before.3));
+        assert_eq!(fake::read(VELOCITY_DATA, 2 * RECORD as usize), bytes(HALF));
+        assert_eq!(fake::marks(), [(VELOCITY_DATA, 2 * RECORD)]);
+    }
+
+    unsafe extern "C" fn missing_write(_: *const damping::Call, done: *mut u32) -> i32 {
+        // SAFETY: the hook passes its writable particle count to the kernel.
+        unsafe { *done = 2 };
+        1
+    }
+
+    #[test]
+    fn check_detects_a_missing_velocity_write_and_counts_unpaired_predictions() {
+        let _lock = setup("check");
+        let mut cx = loop_frame();
+        let original = damping::KERNEL.replace(missing_write);
+        let got = run("glue.damping", &mut cx);
+        damping::KERNEL.set(original);
+        assert_eq!(got, 0);
+        assert_eq!(fake::read(VELOCITY_DATA, 2 * RECORD as usize), bytes(FIRST));
+
+        run_step(&mut cx);
+        // A second arrival for a predicted particle runs entirely lifted.
+        assert_eq!(run("glue.damping", &mut cx), 0);
+        assert_eq!(run("glue.dampingStep", &mut cx), 0);
+        fake::write(VELOCITY_DATA, &bytes(HALF));
+        cx.x[COUNT] = 0;
+        assert_eq!(run("glue.dampingEnd", &mut cx), 0);
+
+        cx.x[VELOCITY] = VELOCITY_DATA;
+        cx.x[WEIGHT] = WEIGHT_DATA;
+        cx.x[POSITION] = POSITION_DATA;
+        cx.x[PREVIOUS] = PREVIOUS_DATA;
+        cx.x[COUNT] = 2;
+        assert_eq!(run("glue.damping", &mut cx), 0);
+        assert_eq!(run("glue.dampingEnd", &mut cx), 0);
+        end();
+        let lines = fake::log_lines().into_iter().map(|(_, line)| line).collect::<Vec<_>>().join("\n");
+        assert!(lines.contains("damping check mismatch: velocity byte"), "{lines}");
+        assert!(lines.contains("particles answered 4, covered 1, compared 1, not compared 1, mismatches 1"), "{lines}");
+    }
+}

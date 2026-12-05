@@ -4,19 +4,26 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         panic!("glue's kernels need clang or GCC; use dev.py cargo for Longshot's llvm-mingw target");
     }
+    println!("cargo:rerun-if-changed=kernels");
+    kernel().file("kernels/glue_kernels.c").compile("glue_kernels");
+
+    // The damping kernel changes MXCSR around its floating-point work. Keep clang's ordering of those changes.
+    let mut damping = kernel();
+    if !damping.get_compiler().is_like_clang() {
+        damping.compiler("clang");
+    }
+    assert!(damping.get_compiler().is_like_clang(), "the cloth damping kernel requires clang");
+    // The compiler's ISA-specific branches leave different static helpers unused.
+    damping.flag("-Wno-unused-function").file("kernels/glue_damping.c").compile("glue_damping");
+}
+
+fn kernel() -> cc::Build {
     let mut build = cc::Build::new();
-    build
-        .std("gnu11")
-        .flag("-fno-exceptions")
-        .flag("-ffp-contract=off")
-        .flag("-fno-strict-aliasing")
-        .opt_level(2)
-        .file("kernels/glue_kernels.c");
+    build.std("gnu11").flag("-fno-exceptions").flag("-ffp-contract=off").flag("-fno-strict-aliasing").opt_level(2);
     if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
         build.flag(format!("-march={}", target_cpu()));
     }
-    println!("cargo:rerun-if-changed=kernels");
-    build.compile("glue_kernels");
+    build
 }
 
 fn target_cpu() -> String {

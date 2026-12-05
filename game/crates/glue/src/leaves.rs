@@ -13,6 +13,23 @@ use native_hook::{
 
 use crate::{Piece, layout::*, mode_at_call, native_enabled, stats, stats::Decline};
 
+#[derive(Clone, Copy)]
+enum Leaf {
+    Box,
+    Matrix,
+    Point,
+}
+
+impl Leaf {
+    fn piece(self) -> Piece {
+        match self {
+            Self::Box => Piece::Box,
+            Self::Matrix => Piece::MatrixQuat,
+            Self::Point => Piece::QsPoint,
+        }
+    }
+}
+
 type QuatKernel = unsafe extern "C" fn(*const u8, *mut u8, i32, *mut u32) -> i32;
 
 unsafe extern "C" {
@@ -51,25 +68,25 @@ fn quat_kernel() -> QuatKernel {
 
 pub(crate) fn box_transform(cx: &mut SiteCx<'_, '_>) -> i32 {
     static REPORTED: AtomicBool = AtomicBool::new(false);
-    entry(cx, Piece::Box, BOX_TRANSFORM, &REPORTED)
+    entry(cx, Leaf::Box, BOX_TRANSFORM, &REPORTED)
 }
 
 pub(crate) fn matrix_quat(cx: &mut SiteCx<'_, '_>) -> i32 {
     static REPORTED: AtomicBool = AtomicBool::new(false);
-    entry(cx, Piece::MatrixQuat, MATRIX_QUAT, &REPORTED)
+    entry(cx, Leaf::Matrix, MATRIX_QUAT, &REPORTED)
 }
 
 pub(crate) fn matrix_quat_copy(cx: &mut SiteCx<'_, '_>) -> i32 {
     static REPORTED: AtomicBool = AtomicBool::new(false);
-    entry(cx, Piece::MatrixQuat, MATRIX_QUAT_COPY, &REPORTED)
+    entry(cx, Leaf::Matrix, MATRIX_QUAT_COPY, &REPORTED)
 }
 
 pub(crate) fn qs_point(cx: &mut SiteCx<'_, '_>) -> i32 {
     static REPORTED: AtomicBool = AtomicBool::new(false);
-    entry(cx, Piece::QsPoint, QS_POINT, &REPORTED)
+    entry(cx, Leaf::Point, QS_POINT, &REPORTED)
 }
 
-fn entry(cx: &mut SiteCx<'_, '_>, piece: Piece, function: u64, reported: &AtomicBool) -> i32 {
+fn entry(cx: &mut SiteCx<'_, '_>, leaf: Leaf, function: u64, reported: &AtomicBool) -> i32 {
     if INSIDE.get() {
         return 0;
     }
@@ -77,7 +94,8 @@ fn entry(cx: &mut SiteCx<'_, '_>, piece: Piece, function: u64, reported: &Atomic
     if mode == Mode::Off || (mode == Mode::On && !native_enabled()) {
         return 0;
     }
-    let call = match Call::read(cx, piece) {
+    let piece = leaf.piece();
+    let call = match Call::read(cx, leaf) {
         Ok(call) => call,
         Err(why) => {
             stats::call(piece, Err(why), false, false);
@@ -122,24 +140,24 @@ fn constant(table: u64, offset: u64) -> Result<*const u8, Decline> {
 }
 
 impl Call {
-    fn read(cx: &mut SiteCx<'_, '_>, piece: Piece) -> Result<Self, Decline> {
+    fn read(cx: &mut SiteCx<'_, '_>, leaf: Leaf) -> Result<Self, Decline> {
         let guest = cx.guest();
         // SAFETY: the current thread's site context, which remains live throughout the callback.
         let fpcr = unsafe { (*guest.as_raw()).fpcr };
         if fpcr & FPCR_NOT_PLAIN != 0 {
             return Err(Decline::FloatControl);
         }
-        let (addr, len) = match piece {
-            Piece::Box => (guest.x(ARG_2), BOX_BYTES),
-            Piece::MatrixQuat | Piece::QsPoint => (guest.x(ARG_0), VECTOR_BYTES),
+        let (addr, len) = match leaf {
+            Leaf::Box => (guest.x(ARG_2), BOX_BYTES),
+            Leaf::Matrix | Leaf::Point => (guest.x(ARG_0), VECTOR_BYTES),
         };
         let out = host(addr, len as u64).ok_or(Decline::Range)?;
         let (image, end) = host_sys::info::image_span();
         if image < end && addr < end && image < addr + len as u64 {
             return Err(Decline::Image);
         }
-        let input = match piece {
-            Piece::Box => {
+        let input = match leaf {
+            Leaf::Box => {
                 let table = constants()?;
                 let bounds_addr = guest.x(ARG_1);
                 Input::Box {
@@ -150,8 +168,8 @@ impl Call {
                     bias: constant(table, BIAS)?,
                 }
             }
-            Piece::MatrixQuat => Input::Matrix(read(guest.x(ARG_1), MATRIX_BYTES)?),
-            Piece::QsPoint => Input::Point {
+            Leaf::Matrix => Input::Matrix(read(guest.x(ARG_1), MATRIX_BYTES)?),
+            Leaf::Point => Input::Point {
                 transform: read(guest.x(ARG_1), QS_TRANSFORM_BYTES)?,
                 point: read(guest.x(ARG_2), VECTOR_BYTES as u64)?,
                 half: constant(constants()?, HALF)?,

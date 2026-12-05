@@ -2,7 +2,7 @@ use std::{
     cell::Cell,
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicU32, Ordering::Relaxed},
+        atomic::{AtomicU64, Ordering::Relaxed},
     },
 };
 
@@ -21,10 +21,22 @@ pub(crate) enum Decline {
     Image,
     Kernel,
     CheckUnavailable,
+    Count,
+    Alias,
+    Narrow,
 }
 
 impl Decline {
-    const ALL: [Self; 5] = [Self::FloatControl, Self::Range, Self::Image, Self::Kernel, Self::CheckUnavailable];
+    const ALL: [Self; 8] = [
+        Self::FloatControl,
+        Self::Range,
+        Self::Image,
+        Self::Kernel,
+        Self::CheckUnavailable,
+        Self::Count,
+        Self::Alias,
+        Self::Narrow,
+    ];
 
     fn why(self) -> Why {
         let what = match self {
@@ -33,8 +45,11 @@ impl Decline {
             Self::Image => "output in the game image",
             Self::Kernel => "outside the kernel's exact class",
             Self::CheckUnavailable => "check unavailable",
+            Self::Count => "particle count",
+            Self::Alias => "overlapping records or stack",
+            Self::Narrow => "flush-to-zero rounding boundary",
         };
-        let cls = if matches!(self, Self::Kernel) { Class::Kernel } else { Class::Call };
+        let cls = if matches!(self, Self::Kernel | Self::Narrow) { Class::Kernel } else { Class::Call };
         Why { what, cls }
     }
 }
@@ -43,14 +58,20 @@ const ANSWERED: usize = 0;
 const COMPARED: usize = 1;
 const MISMATCH: usize = 2;
 const FIRST_REASON: usize = 3;
-const COUNTS: usize = FIRST_REASON + Decline::ALL.len();
+const AFTER_REASONS: usize = FIRST_REASON + Decline::ALL.len();
+const PARTICLES: usize = AFTER_REASONS;
+const PREDICTED: usize = AFTER_REASONS + 1;
+const LOOP_COMPARED: usize = AFTER_REASONS + 2;
+const LOOP_MISMATCH: usize = AFTER_REASONS + 3;
+const COVERED: usize = AFTER_REASONS + 4;
+const COUNTS: usize = AFTER_REASONS + 5;
 type Counts = [[i64; COUNTS]; Piece::COUNT];
 static TOTALS: Totals<{ Piece::COUNT }, COUNTS> = Totals::new();
 
 // The close thread can report workers that are still alive. A worker is the only writer of its pending
 // counts. The registry lock orders transfers to TOTALS with a snapshot of the pending counts.
 #[derive(Default)]
-struct Pending([[AtomicU32; COUNTS]; Piece::COUNT]);
+struct Pending([[AtomicU64; COUNTS]; Piece::COUNT]);
 
 static WORKERS: Mutex<Vec<Arc<Pending>>> = Mutex::new(Vec::new());
 
@@ -76,16 +97,20 @@ impl ThreadCounts {
             for (count, pending) in row.iter().enumerate() {
                 let value = pending.load(Relaxed);
                 pending.store(0, Relaxed);
-                local.count(piece, count, u64::from(value));
+                local.count(piece, count, value);
             }
         }
         local.flush(&TOTALS);
         self.calls.set(0);
     }
 
-    fn count(&self, piece: Piece, bucket: usize) -> bool {
+    fn add(&self, piece: Piece, bucket: usize, amount: u64) {
         let count = &self.pending.0[piece as usize][bucket];
-        count.store(count.load(Relaxed) + 1, Relaxed);
+        count.store(count.load(Relaxed) + amount, Relaxed);
+    }
+
+    fn count(&self, piece: Piece, bucket: usize) -> bool {
+        self.add(piece, bucket, 1);
         let calls = self.calls.get() + 1;
         self.calls.set(calls);
         if calls < FLUSH_CALLS {
@@ -122,13 +147,33 @@ pub(crate) fn call(piece: Piece, result: Result<(), Decline>, compared: bool, mi
     }
 }
 
+pub(crate) fn damping_answer(particles: u32, check: bool) {
+    LOCAL.with(|local| {
+        local.add(Piece::Damping, PARTICLES, u64::from(particles));
+        if check {
+            local.add(Piece::Damping, PREDICTED, 1);
+        }
+    });
+}
+
+pub(crate) fn damping_covered() {
+    LOCAL.with(|local| local.add(Piece::Damping, COVERED, 1));
+}
+
+pub(crate) fn damping_compared(mismatch: bool) {
+    LOCAL.with(|local| {
+        local.add(Piece::Damping, LOOP_COMPARED, 1);
+        local.add(Piece::Damping, LOOP_MISMATCH, u64::from(mismatch));
+    });
+}
+
 fn snapshot() -> Counts {
     let workers = workers();
     let mut counts = core::array::from_fn(|piece| core::array::from_fn(|count| TOTALS.get(piece, count)));
     for worker in workers.iter() {
         for (row, pending) in counts.iter_mut().zip(&worker.0) {
             for (total, count) in row.iter_mut().zip(pending) {
-                *total += i64::from(count.load(Relaxed));
+                *total += count.load(Relaxed) as i64;
             }
         }
     }
@@ -141,10 +186,26 @@ fn log(counts: &Counts) {
     for &(piece, _, _) in GROUPS {
         let row = &counts[piece as usize];
         let answered = row[..FIRST_REASON].iter().sum::<i64>();
-        let declined = row[FIRST_REASON..].iter().sum::<i64>();
-        let mut part =
-            format!(" {}: calls {}, answered {}, declined {}", piece.name(), answered + declined, answered, declined);
-        if mode == "check" {
+        let declined = row[FIRST_REASON..AFTER_REASONS].iter().sum::<i64>();
+        let mut part = format!(
+            " {}: calls {}, answered {}, declined {}",
+            piece.name(),
+            answered + declined + row[COVERED],
+            answered,
+            declined
+        );
+        if matches!(piece, Piece::Damping) {
+            part.push_str(&format!(", particles answered {}", row[PARTICLES]));
+            if mode == "check" {
+                part.push_str(&format!(
+                    ", covered {}, compared {}, not compared {}, mismatches {}",
+                    row[COVERED],
+                    row[LOOP_COMPARED],
+                    (row[PREDICTED] - row[LOOP_COMPARED]).max(0),
+                    row[LOOP_MISMATCH]
+                ));
+            }
+        } else if mode == "check" {
             part.push_str(&format!(", compared {}, mismatches {}", row[COMPARED] + row[MISMATCH], row[MISMATCH]));
         }
         lines.push(&part);

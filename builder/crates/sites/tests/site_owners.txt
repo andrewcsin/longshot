@@ -72,6 +72,9 @@ glue.boxTransform	core
 glue.matrixQuat	core
 glue.matrixQuatCopy	core
 glue.qsPoint	core
+glue.damping	core
+glue.dampingStep	core
+glue.dampingEnd	core
 occ.raster	core
 occ.rasterEnd	core
 movie.frameCount	core

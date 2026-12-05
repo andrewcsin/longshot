@@ -9,5 +9,6 @@ provenance of the kernels. The engine installs each piece from `GROUPS` in `src/
   at each entry and counts all mismatches. The shutdown summary includes calls answered and declines by reason.
 
 The builder refuses an ExeFS patch that touches a site's point, signature or guards. A patch elsewhere in a
-replaced routine can still apply. Its instructions run for lifted calls and are bypassed when the native
-kernel answers. Set `HOS_NATIVE_GLUE=0` to run such a patch for every call.
+replaced routine or in the power routine can still apply. Its instructions run when the lift reaches them.
+The damping kernel can reuse an earlier power result for a repeated call. Set `HOS_NATIVE_GLUE=0` when a patch
+needs every call to run.

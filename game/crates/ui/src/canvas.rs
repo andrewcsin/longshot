@@ -17,7 +17,7 @@ use serde_json::Value;
 use crate::atlas::Atlas;
 use crate::draw::{DrawList, Quad, Texture, Vertex, quad};
 use crate::style::{Color, Theme, parse_color};
-use crate::text::{self, Fonts, TextAlign, TextStyle};
+use crate::text::{self, Fonts, TextAlign, TextFont, TextStyle};
 
 /// Commands of one canvas, at most.
 pub const CANVAS_CMDS: usize = 10_000;
@@ -128,6 +128,8 @@ pub enum Cmd {
         bold: bool,
         /// An outline in this colour round it, for a text over any ground (`None`: none).
         shadow: Option<Color>,
+        /// The fonts tried first (its 10th item, `"ui"` or `"game"`; left out or null: the UI's).
+        font: TextFont,
     },
     /// Image `src` of [`CanvasList::images`] in a box.
     Image {
@@ -182,7 +184,7 @@ const FORMS: [&str; 8] = [
     "[\"line\", x1, y1, x2, y2, color, lineWidth]",
     "[\"circle\", x, y, r, fill, stroke, lineWidth]",
     "[\"path\", [x0, y0, x1, y1, ...], fill, stroke, lineWidth, closed, fillTo]",
-    "[\"text\", x, y, text, color, size, align, bold, shadow]",
+    "[\"text\", x, y, text, color, size, align, bold, shadow, font]",
     "[\"image\", src, x, y, w, h, tint, fit]",
     "[\"clip\", x, y, w, h]",
     "[\"unclip\"]",
@@ -410,7 +412,8 @@ fn one(list: &mut CanvasList, c: &Value, k: usize, depth: &mut usize, blob: &[f3
         ));
     };
     let opn = NAMES[op];
-    if a.len() != PARTS[op] {
+    // (a text's font, its 10th part, may be left out: the UI's)
+    if a.len() != PARTS[op] && !(opn == "text" && a.len() == PARTS[op] + 1) {
         return Err(format!("command {k} ({opn}) is {}", FORMS[op]));
     }
     let c_ = DRAW_COORD;
@@ -500,9 +503,15 @@ fn one(list: &mut CanvasList, c: &Value, k: usize, depth: &mut usize, blob: &[f3
                 return Err(format!("command {k} (text): bold is true or false"));
             };
             let shadow = col(8, "shadow")?;
+            let font = match a.get(9) {
+                None | Some(Value::Null) => TextFont::Ui,
+                Some(Value::String(f)) if f == "ui" => TextFont::Ui,
+                Some(Value::String(f)) if f == "game" => TextFont::Game,
+                _ => return Err(format!("command {k} (text): font is \"ui\" or \"game\"")),
+            };
             let first = list.text.len();
             list.text.push_str(t);
-            Cmd::Text { at, first, len: t.len(), color, size, align, bold: *bold, shadow }
+            Cmd::Text { at, first, len: t.len(), color, size, align, bold: *bold, shadow, font }
         }
         "image" => {
             let Some(src) = a.get(1).and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= SRC_BYTES) else {
@@ -894,13 +903,14 @@ pub fn paint(
                     stroke_polyline(&pts, *closed, line * scale, c, &mut mesh);
                 }
             }
-            Cmd::Text { at, first, len, color, size, align, bold, shadow } => {
+            Cmd::Text { at, first, len, color, size, align, bold, shadow, font } => {
                 mesh.flush(out, cur);
                 let Some(t) = list.text.get(*first..first.saturating_add(*len)) else { continue };
                 let style = TextStyle {
                     size: *size,
                     weight: if *bold { 700.0 } else { 400.0 },
                     wrap: false,
+                    font: *font,
                     ..TextStyle::default()
                 };
                 let l = text::layout(fonts, t, &style, scale);
@@ -994,6 +1004,20 @@ mod tests {
 
     fn parsed(json: &str) -> Result<CanvasList, String> {
         parse(&serde_json::from_str(json).unwrap())
+    }
+
+    #[test]
+    fn a_text_s_font_is_the_ui_s_or_the_game_s() {
+        let l = parsed(
+            r##"[["text",0,0,"a","ink",20,"start",false,null,"game"],["text",0,0,"b","ink",20,"start",false,null],
+                ["text",0,0,"c","ink",20,"start",false,null,null],["text",0,0,"d","ink",20,"start",false,null,"ui"]]"##,
+        )
+        .unwrap();
+        let fonts: Vec<TextFont> =
+            l.cmds.iter().filter_map(|c| if let Cmd::Text { font, .. } = c { Some(*font) } else { None }).collect();
+        assert_eq!(fonts, [TextFont::Game, TextFont::Ui, TextFont::Ui, TextFont::Ui]);
+        let e = parsed(r##"[["text",0,0,"a","ink",20,"start",false,null,"Comic Sans"]]"##).unwrap_err();
+        assert!(e.contains("font is"), "{e}");
     }
 
     #[test]

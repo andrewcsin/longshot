@@ -202,7 +202,8 @@
     "size", "minSize", "maxSize", "aspectRatio", "alignItems", "alignSelf", "justifyItems", "justifySelf", "alignContent",
     "justifyContent", "gap", "flexDirection", "flexWrap", "flexBasis", "flexGrow", "flexShrink", "gridTemplateRows",
     "gridTemplateColumns", "gridAutoFlow", "gridRow", "gridColumn", "color", "fontSize", "fontWeight", "fontStyle",
-    "lineHeight", "letterSpacing", "wordSpacing", "textAlign", "textWrapMode", "background", "borderColor", "borderRadius",
+    "lineHeight", "letterSpacing", "wordSpacing", "font", "textAlign", "textWrapMode", "background", "borderColor",
+    "borderRadius",
     "boxShadow", "opacity", "accent", "translate", "scale", "rotate", "transition", "enter", "exit", "drift"];
   const STYLE_STATES = ["hover", "focus", "press", "selected", "disabled", "keys"];
   // (CSS's names a mod may reach for, and UI's)
@@ -225,6 +226,7 @@
     flexDirection: ["row", "column", "rowReverse", "columnReverse"], flexWrap: ["noWrap", "wrap", "wrapReverse"],
     gridAutoFlow: ["row", "column", "rowDense", "columnDense"], fontStyle: ["normal", "italic"],
     textAlign: ["start", "end", "left", "right", "center", "justify"], textWrapMode: ["wrap", "noWrap"],
+    font: ["ui", "game"],
   };
   const OVERFLOW = ["visible", "clip", "hidden", "scroll"];
   const STYLE_COLORS = ["background", "borderColor", "accent", "color"];
@@ -2393,7 +2395,7 @@
         throw new TypeErrorC("d.text: align is \"start\", \"center\" or \"end\"");
       drawPush(this, ["text", drawNum("text", "x", o.x, -C, C), drawNum("text", "y", o.y, -C, C), text,
         o.color === undefined ? INK : drawColor("text", "color", o.color), textSize("text", o.size), align,
-        o.weight === "bold", o.shadow === undefined ? null : drawColor("text", "shadow", o.shadow)]);
+        o.weight === "bold", o.shadow === undefined ? null : drawColor("text", "shadow", o.shadow), drawFont("text", o.font)]);
     },
     image(src, o) {
       drawOpts("image", o);
@@ -2480,7 +2482,9 @@
     measure(text, o) {
       const size = textSize("measure", o && o.size);
       const t = typeof text === "string" ? text : StringC(text);
-      return measure(t, { fontSize: size, fontWeight: o && o.weight === "bold" ? "bold" : "normal" });
+      const font = drawFont("measure", o && o.font);
+      return measure(t, font === null ? { fontSize: size, fontWeight: o && o.weight === "bold" ? "bold" : "normal" }
+        : { fontSize: size, fontWeight: o && o.weight === "bold" ? "bold" : "normal", font });
     },
   };
 
@@ -2514,6 +2518,15 @@
       cmds.blob = b;
     }
     return cmds;
+  }
+
+  /** A Canvas text's font: "ui" (the UI's own, the default) or "game" (the game's menu fonts first); null left out */
+  function drawFont(fn, v) {
+    if (v === undefined || v === null)
+      return null;
+    if (v === "ui" || v === "game")
+      return v;
+    throw new TypeErrorC("d." + fn + ": font is \"ui\" or \"game\"");
   }
 
   const TEXT_SIZES = { small: 21, body: 27, large: 32, title: 36 };

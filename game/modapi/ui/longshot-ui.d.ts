@@ -53,14 +53,16 @@ declare module "longshot/ui" {
     text(text: string | number, o: { x: number; y: number; color?: DrawColor; size?: TextSize; weight?: Weight;
       align?: "start" | "center" | "end";
       /** An outline in this colour round the text, drawn by the game: legible over any ground. */
-      shadow?: DrawColor }): void;
+      shadow?: DrawColor;
+      /** The fonts tried first, as a style's `font`: "ui" (the default) or "game", the game's menu fonts. */
+      font?: "ui" | "game" }): void;
     /** A PNG of the mod's folder: in the box x, y, w, h, or of `size` with (x, y) its middle (a marker's). */
     image(src: string, o: { x: number; y: number; w?: number; h?: number; size?: number; fit?: Fit; tint?: DrawColor }): void;
     /** What fn draws cut to the rectangle (16 deep at most). */
     clip(o: { x: number; y: number; w: number; h: number }, fn: (d: Draw) => void): void;
     /** An estimate of a text's size (the game's font is not the mod's to read): to place things beside a text, or use
      *  text's align to centre it exactly. */
-    measure(text: string | number, o?: { size?: TextSize; weight?: Weight }): Size;
+    measure(text: string | number, o?: { size?: TextSize; weight?: Weight; font?: "ui" | "game" }): Size;
   }
   export interface PointerEvent {
     readonly x: number;
@@ -178,6 +180,10 @@ declare module "longshot/ui" {
     lineHeight?: number | { px: number };
     letterSpacing?: number;
     wordSpacing?: number;
+    /** The fonts tried first: "ui", the UI's own (Atkinson Hyperlegible Next, the default), or "game", the game's
+     *  menu fonts from the player's own files (the one nearest the text's weight first; the UI's where the files have
+     *  none). A letter the first lacks comes from the rest, as any text's. Inherited, as the other text properties. */
+    font?: "ui" | "game";
     textAlign?: "start" | "end" | "left" | "right" | "center" | "justify";
     textWrapMode?: "wrap" | "noWrap";
     // (UI's visual)

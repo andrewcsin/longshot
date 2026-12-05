@@ -156,7 +156,10 @@ game/DESIGN.md, "Styles"; the types say each):
   `gridTemplateRows`, `gridTemplateColumns`, `gridAutoFlow`, `gridRow`, `gridColumn`. A `Box` runs its children
   across (taffy's and CSS's `row`); a `Window`'s and a `Scroll`'s run down unless their style gives `flexDirection`;
 - **parley's text** (inherited): `color`, `fontSize`, `fontWeight`, `fontStyle`, `lineHeight`, `letterSpacing`,
-  `wordSpacing`, `textAlign`, `textWrapMode`;
+  `wordSpacing`, `font`, `textAlign`, `textWrapMode`. `font` is which fonts come first: `"ui"`, the UI's own (Atkinson
+  Hyperlegible Next, the default), or `"game"`, the game's menu fonts, read from the player's own files (the one
+  nearest the text's weight first: its DemiBold for a bold text); where those files have none, the UI's. A letter the
+  first lacks comes from the rest, as any text's. A mod never gets the fonts themselves, only the choice;
 - **the visual**: `background`, `borderColor`, `borderRadius` (one length, or `{ topLeft, topRight, bottomRight,
   bottomLeft }`), `boxShadow` (`{ x, y, blur, spread, color }`: the box's shape blurred by a true Gaussian, worked out per pixel in
   closed form and dithered, so even a wide, faint one shows no bands, and any blur costs the same: cheap), `radialGradient` (`{ x, y, radius, color }`: a soft
@@ -681,7 +684,8 @@ from its top-left (what passes its box is cut): `d.rect`, `d.line`, `d.circle`, 
 and `d.measure`, colours `"#rrggbb"`, `"#rrggbbaa"` or tokens (`"$accent"`). The game makes its paths triangles
 (lyon), anti-aliased; a `d.path`'s `fillTo` fades its fill from `fill` at its top to `fillTo` at its bottom (a graph's
 area under its line: the same colour, less opaque; the colours are blended as they are, so a fade to another
-colour's transparent passes through a darker one); `d.text`'s `shadow` outlines a text in a colour, for a HUD's text over any ground. `onDraw`
+colour's transparent passes through a darker one); `d.text`'s `shadow` outlines a text in a colour, for a HUD's text over any ground, and its `font` (and
+`d.measure`'s) is a style's `font`, `"ui"` or `"game"`. `onDraw`
 runs when the Canvas renders, and its list is sent only when it changed, so a still canvas costs nothing a frame. An
 element kept and given again (`const plot = <Canvas .../>` made once, then `{plot}` in each render) is not looked at
 again, nor anything under it: the cheap way to redraw one part of a HUD every frame and leave the rest. Change a kept

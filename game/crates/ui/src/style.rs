@@ -392,6 +392,7 @@ pub enum Prop {
     LineHeight(LineHeight),
     LetterSpacing(f32),
     WordSpacing(f32),
+    Font(crate::text::TextFont),
     TextAlign(Alignment),
     TextWrapMode(TextWrapMode),
     // ([`Visual`]'s)
@@ -784,6 +785,12 @@ fn property(k: &str, v: &Value) -> R<Prop> {
         }),
         "letterSpacing" => Prop::LetterSpacing(num(v, k, -64.0, 64.0)?),
         "wordSpacing" => Prop::WordSpacing(num(v, k, -64.0, 64.0)?),
+        // (the fonts tried first: the UI's own, or the game's menu fonts from the player's files: text::TextFont)
+        "font" => Prop::Font(if word(v, k, &["ui", "game"])? == "game" {
+            crate::text::TextFont::Game
+        } else {
+            crate::text::TextFont::Ui
+        }),
         "textAlign" => Prop::TextAlign(match word(v, k, &["start", "end", "left", "right", "center", "justify"])? {
             "end" => Alignment::End,
             "left" => Alignment::Left,
@@ -907,6 +914,7 @@ pub struct TextProps {
     pub line_height: Option<LineHeight>,
     pub letter_spacing: Option<f32>,
     pub word_spacing: Option<f32>,
+    pub font: Option<crate::text::TextFont>,
     pub align: Option<Alignment>,
     pub wrap: Option<TextWrapMode>,
 }
@@ -1082,6 +1090,7 @@ impl Computed {
             Prop::FontStyle(f) => self.text.font_style = Some(*f),
             Prop::LineHeight(l) => self.text.line_height = Some(*l),
             Prop::LetterSpacing(v) => self.text.letter_spacing = Some(*v),
+            Prop::Font(f) => self.text.font = Some(*f),
             Prop::WordSpacing(v) => self.text.word_spacing = Some(*v),
             Prop::TextAlign(a) => self.text.align = Some(*a),
             Prop::TextWrapMode(w) => self.text.wrap = Some(*w),
@@ -1138,6 +1147,8 @@ pub struct Inherited {
     pub letter_spacing: f32,
     /// Between words, virtual px.
     pub word_spacing: f32,
+    /// The fonts tried first.
+    pub font: crate::text::TextFont,
     /// Its lines across.
     pub align: Alignment,
     /// It wraps.
@@ -1158,6 +1169,7 @@ impl Inherited {
             line_height: 1.3,
             letter_spacing: 0.0,
             word_spacing: 0.0,
+            font: crate::text::TextFont::Ui,
             align: Alignment::Start,
             wrap: true,
             direction: Direction::Ltr,
@@ -1181,6 +1193,7 @@ impl Inherited {
             },
             letter_spacing: t.letter_spacing.unwrap_or(self.letter_spacing),
             word_spacing: t.word_spacing.unwrap_or(self.word_spacing),
+            font: t.font.unwrap_or(self.font),
             align: t.align.unwrap_or(self.align),
             wrap: t.wrap.map_or(self.wrap, |w| w == TextWrapMode::Wrap),
             direction: if c.direction_set {
@@ -1389,5 +1402,20 @@ mod tests {
         assert_eq!(k.direction, Direction::Rtl);
         assert_eq!(k.color, root.color);
         assert_eq!(k.child(&Computed::default()).direction, Direction::Rtl);
+    }
+
+    #[test]
+    fn a_font_is_the_ui_s_or_the_game_s_and_is_inherited() {
+        let t = Theme::default();
+        let mut r = Resolver::default();
+        r.define(1, Arc::new(parse_def(&json!({ "font": "game" })).unwrap()));
+        r.define(2, Arc::new(parse_def(&json!({ "font": "ui" })).unwrap()));
+        assert!(parse_def(&json!({ "font": "Comic Sans" })).is_err(), "a name of its own: not a font");
+        let root = Inherited::root(&t);
+        assert_eq!(root.font, crate::text::TextFont::Ui, "the UI's by default");
+        let game = root.child(&r.resolve(&Arc::from([1]), 0, &t));
+        assert_eq!(game.font, crate::text::TextFont::Game);
+        assert_eq!(game.child(&Computed::default()).font, crate::text::TextFont::Game, "inherited");
+        assert_eq!(game.child(&r.resolve(&Arc::from([2]), 0, &t)).font, crate::text::TextFont::Ui);
     }
 }

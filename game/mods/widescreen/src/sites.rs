@@ -92,9 +92,9 @@ fn bubble(cx: &mut SiteCx<'_, '_>) -> i32 {
     cx.next()
 }
 
-/// `wide.movie`: pre-rendered movies in the middle 16:9.
+/// `wide.movie`: pre-rendered movies in the middle 16:9, the title screen's at the picture's width (Fill title screen).
 fn movie(cx: &mut SiteCx<'_, '_>) -> i32 {
-    wide::movie(cx.guest(), picture::margin(), picture::ratio());
+    wide::movie(cx.guest(), picture::margin(), picture::ratio(), crate::state::title_fill_now());
     cx.next()
 }
 
@@ -167,6 +167,7 @@ fn picture_draw(cx: &mut SiteCx<'_, '_>) -> i32 {
 /// `ui.layoutBuilt`: a list widened as it is built.
 fn layout_built(cx: &mut SiteCx<'_, '_>) -> i32 {
     let layout = wide::site_built(cx.guest()).0;
+    with_ui(|ui| ui.note_squeezed(&GameMem, layout));
     if crate::state::MENUS_FAST.load(std::sync::atomic::Ordering::Acquire) {
         with_ui(|ui| ui.built(&mut GameMem, layout));
     }

@@ -84,6 +84,9 @@ fn setting_of(d: &J) -> Result<J, String> {
             if let Some(u) = d.get("unit").and_then(J::as_str) {
                 x["unit"] = json!(u);
             }
+            if let Some(t) = d.get("defaultText").and_then(J::as_str) {
+                x["defaultText"] = json!(t);
+            }
         }
         "button" => x["type"] = json!("button"),
         "text" => x["type"] = json!("text"),
@@ -106,6 +109,10 @@ fn setting_of(d: &J) -> Result<J, String> {
                 "declare: {key}: no kind {other:?} (toggle, choice, slider, button, text, keybind, binding)"
             ));
         }
+    }
+    if d.get("hidden").and_then(J::as_bool) == Some(true) {
+        x["hidden"] = json!(true);
+        x.as_object_mut().map(|o| o.remove("place"));
     }
     for k in ["verb", "confirm", "picks"] {
         let t = said(d, k);
@@ -279,12 +286,13 @@ pub fn set_row(services: &Services, main: &MainThread, a: &J) -> Result<J, Strin
     let mut settings = services.settings.borrow_mut();
     if let Some(v) = s.get("value").and_then(J::as_i64) {
         let rows = settings.menu().rows();
-        let value = match rows.iter().find(|r| r.mod_id == TEST_MOD && r.key == key).map(|r| &r.kind) {
-            Some(api::settings::SettingKind::Toggle | api::settings::SettingKind::Binding { .. }) => {
-                SettingValue::Bool(v != 0)
-            }
-            Some(_) => SettingValue::Int(v),
-            None => return Err(format!("setRow({key:?}): no such declaration")),
+        let binding = rows.iter().any(|r| r.mod_id == TEST_MOD && r.key == key
+            && matches!(r.kind, api::settings::SettingKind::Binding { .. }));
+        let value = match settings.native_get(main, &services.storage.borrow(), TEST_MOD, &key) {
+            Ok(SettingValue::Bool(_)) => SettingValue::Bool(v != 0),
+            Ok(_) if binding => SettingValue::Bool(v != 0),
+            Ok(_) => SettingValue::Int(v),
+            Err(_) => return Err(format!("setRow({key:?}): no such declaration")),
         };
         settings.native_set(main, &mut services.storage.borrow_mut(), TEST_MOD, &key, &value).map_err(|e| e.message)?;
     }
@@ -631,16 +639,6 @@ impl ModsTabHost for FakeModsTab {
         with(|t| t.edits.push(s));
     }
 
-    fn reload_map(&self) -> bool {
-        with(|t| {
-            let offered = t.snap.reload.paths > 0 && !t.snap.reload.busy;
-            if offered {
-                t.edits.push("reloadMap".to_owned());
-            }
-            offered
-        })
-    }
-
     fn restart(&self) {
         with(|t| t.edits.push("restartToApply".to_owned()));
     }
@@ -674,9 +672,9 @@ fn status_of(name: &str) -> PageStatus {
 }
 
 /// `game.modsTab.put(tab)`: the tab from now on. Each mod `{ id, name?, enabled?, system?, required?, live?, detail?,
-/// note?, listNoted?, folder? (the id's last part by default), warning?, asks?, build?, dependents?, cheatsFolder?, page?: { state?, status?, version?, author?, canRestart?,
-/// changes? } }` (a mod with a page by default); and `changed`, `rebuild`, `listBad`, `builder`, `safeStart`, `reload: { paths,
-/// busy, why }`, `cheats: [{ name, folder, note?, kind, on }]`, `keybinds: [{ modId, action, label, key?, pad?, setting? }]`,
+/// note?, listNoted?, loadsLast?, folder? (the id's last part by default), warning?, asks?, build?, dependents?, cheatsFolder?, page?: { state?, status?, version?, author?, canRestart?,
+/// changes? } }` (a mod with a page by default); and `changed`, `rebuild`, `listBad`, `builder`, `safeStart`, `reload: { later
+/// }`, `cheats: [{ name, folder, note?, kind, on }]`, `keybinds: [{ modId, action, label, key?, pad?, setting? }]`,
 /// `commands: [{ modId, id, label, help? }]` (no arguments) and `hud: [{ modId, key, label }]` (at its mod's own place). A
 /// page's `settings` are declarations as `game.menu.declare`'s (no `page`), each at its default, `editable` unless false.
 pub fn put(a: &J) -> Result<J, String> {
@@ -746,6 +744,7 @@ pub fn put(a: &J) -> Result<J, String> {
             enabled,
             live,
             system: b(m, "system").unwrap_or(false),
+            loads_last: b(m, "loadsLast").unwrap_or(false),
             required: b(m, "required").unwrap_or(false),
             asks: b(m, "asks").unwrap_or(false),
             warning: text(m, "warning"),
@@ -762,12 +761,7 @@ pub fn put(a: &J) -> Result<J, String> {
         changed: a.get("changed").and_then(J::as_u64).unwrap_or(0),
         rebuild: list(a, "rebuild"),
         list_bad: b(a, "listBad").unwrap_or(false),
-        reload: api::services::reload::Offer {
-            paths: reload.get("paths").and_then(J::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
-            busy: b(&reload, "busy").unwrap_or(false),
-            why: text(&reload, "why"),
-            later: b(&reload, "later").unwrap_or(false),
-        },
+        restart_later: b(&reload, "later").unwrap_or(false),
         shared: api::services::shared::SharedView {
             keybinds: a
                 .get("keybinds")

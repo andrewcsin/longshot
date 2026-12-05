@@ -61,6 +61,10 @@ def main():
     read = block(hid, "static void read_input(")
     behind = read[read.index("if (!input_in_front)"):]
     behind = behind[:behind.index("goto done;") + len("goto done;")]
+    # (forget counted presses and disarm buttons so they must be released before counting again. It reads nothing of
+    # the player's devices; any other mention of them still fails below)
+    behind = behind.replace("memset(mouse_counts, 0, sizeof mouse_counts);", "")
+    behind = behind.replace("memset(mouse_armed, 0, sizeof mouse_armed);", "")
     if "pads_in_background(" not in behind or "pads_read(" not in behind:
         raise SystemExit("behind another window the pads are never read")
     if "key(" in behind or "mouse" in behind:
@@ -137,7 +141,7 @@ void game_walk_stick(int x, int y, int walking, int32_t out[2]) {
 int game_note_wait(void) { return hos_oc_wait; }
 int game_note_wait_poll(void) { return hos_oc_wait; }
 int game_note_kind(void) { return hos_oc_last_kind; }
-void hos_gameplay_hud_toggle(void) { CHECK(!"unexpected HUD toggle with the shortcut unbound"); }
+void hos_gameplay_hud_toggle(void) { CHECK(hud_on_mouse && "unexpected HUD toggle with the shortcut unbound"); hud_toggles++; }
 """
     # (the host's own stick, for the game's menus' mouse (game_core::menus): none here; the player's input time it hides
     # the mouse by: not looked at. Its presses, hos_hid_tap and host_taps, are production's, below)
@@ -145,6 +149,9 @@ void hos_gameplay_hud_toggle(void) { CHECK(!"unexpected HUD toggle with the shor
 static void host_stick_read(int32_t stick[4]) { (void)stick; }
 int hos_pad_touch_presses(void) { return 0; }   /* (pad_sdl.c's touchpad as Map and Pause, and R2 for the Hookshot) */
 int hos_pad_r2_pull(void) { return 0; }
+static int32_t pad_aim[2];   /* (Invert aiming's record of the pads' right stick, #1084: test_aim_invert.py) */
+static void pads_stick_in(int32_t stick[4], const int32_t ps[4]);
+static void aim_invert(uint64_t buttons, int32_t stick[4]) { (void)buttons, (void)stick; }   /* (npad_states' Invert aiming, #1084: test_aim_invert.py) */
 uint64_t game_hookshot_input(uint64_t buttons, int pull, int deep_fire, int cancel, int blocked) {
     (void)pull, (void)deep_fire, (void)cancel, (void)blocked;
     return buttons;
@@ -153,6 +160,7 @@ static void host_drag_read(int32_t stick[4]) { (void)stick; }
 static void player_used(void) { player_stamps++; }
 static int flight_mode(void) { return -1; }   /* (the Debug tools off: no flight, no free camera) */
 static int free_camera_on(void) { return 0; }
+static int game_setting_get(const char *key) { (void)key; return 0; }
 static void game_setting_set(const char *key, int value) { (void)key; (void)value; }
 static void hos_pad_hook(int connected, uint64_t *buttons, int32_t stick[4]) { (void)connected; (void)buttons; (void)stick; }
 static void oc_track(uint64_t word) { (void)word; }   /* (the songs' note buttons, for game-core's ocarina: not these cases') */
@@ -161,10 +169,10 @@ static void game_menu_input(uint64_t buttons) { (void)buttons; }   /* (the panel
     actual = "\n".join(("static HoldToggle toggles;", cheat_state, cheat_spies, host_spies, block(hid, "static int keyboard_counts("), block(hid, "static int key("), block(hid, "static int kmap_down("),
         block(hid, "static int game_in_front("), hid[start:end],
         re.search(r"^static SRWLOCK tap_lock = SRWLOCK_INIT;\nstatic char tap_text\[256\];", hid, re.M).group(0),
-        block(hid, "void hos_hid_tap("), block(hid, "static void host_taps(void) {"), block(hid, "static void stick_max("),
+        block(hid, "void hos_hid_tap("), block(hid, "static void host_taps(void) {"), block(hid, "static void stick_max("), block(hid, "static void pads_stick_in("),
         block(hid, "static int pads_in_background("),
-        # (the bound keys' helpers read_input calls: a mouse button counts only while the mouse is captured)
-        block(hid, "static int mouse_vk_slot("), re.search(r"^static int mouse_armed\[5\];", hid, re.M).group(0),
+        # (the bound keys' helpers read_input calls: a mouse button counts from a press made while the mouse is captured)
+        block(hid, "static int mouse_vk_slot("), re.search(r"^static int mouse_armed\[5\], mouse_counts\[5\];", hid, re.M).group(0),
         block(hid, "static void mouse_buttons_arm("), block(hid, "static int bound_down("),
         block(hid, "static uint64_t hud_pad_mask("), block(hid, "static void hud_shortcut("),
         block(hid, "static void oc_notes("), block(hid, "static uint64_t oc_pad_word("),

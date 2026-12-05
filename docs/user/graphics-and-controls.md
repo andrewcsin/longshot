@@ -52,14 +52,13 @@ previous resolution. Other mode changes apply after a restart.
   the Frame generation by row at DLSS FG and a temporal Upscaler, Auto runs NVIDIA DLSS Frame Generation at the most
   frames the display shows at the game's frame rate cap (2x at 60 fps from 120 Hz, and on an RTX 50 3x from 180 Hz, 4x
   from 240 Hz). **NVIDIA Reflex** and **AMD Anti-Lag 2** cut the added delay.
-- **Where to start with Sharpness:** around 30% with the game's own upscaler and with DLSS's Transformer 2 models, which
-  are sharp already; 40% with DLSS, DLAA, FSR 4 and XeSS; 50% with FSR 3.1, and with DLSS at 50% Render resolution or
-  less. Its help in the menu says the number for what you use.
+- **Where to start with Sharpness:** 50 to 80%, with any upscaler. Its help in the menu says the same.
 - **Ultrawide and 4:3:** leave **Aspect ratio** on your monitor's shape (the default). The 3D fills the screen and always
   shows at least what a 16:9 screen does: a wider screen adds more at the sides, a narrower one (16:10, 4:3) adds more
   above and below. The HUD keeps its 16:9 size with its corners at the screen's edges (or in the middle, with **HUD layout**). Movies keep
-  their 16:9 shape, with bars at the sides on wider screens and above and below on narrower screens like 16:10 and 4:3.
-  **Ultrawide menus** at Extended does the same for the menus: they keep their own size, and what sits at
+  their 16:9 shape, with bars at the sides on wider screens and above and below on narrower screens like 16:10 and 4:3,
+  except the title screen's, which **Fill title screen** zooms to a wider screen's width. **Ultrawide menus** at Extended
+  does the same for the menus: they keep their own size, and what sits at
   their sides (the pause menu's panels, its pages, the item and map screens' side panes) moves out to the screen's edges.
 - **HDR:** turn on **HDR** (Expanded or Native), then set **HDR peak brightness** to your monitor's.
 
@@ -80,14 +79,14 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Output resolution | The Aspect ratio's sizes: your screen's resolutions and the common ones (1440p, 4K, 5K at 16:9; 1920x1200, 2560x1600 at 16:10; 3440x1440 at 21:9; ...), and 2048x1152 (the game's own reduced size, 80% of its 2560x1440, marked "(reduced)") at 16:9; your screen's own size is marked "(native)" (most changes apply after a restart) | 2560x1440, the game's own picture, or your screen's size where it is smaller (a Steam Deck's 1280x800, a 1080p monitor), at its own shape (a 2560x1080 ultrawide starts at 2560x1080, a 2256x1504 laptop at 2256x1504); Auto (this PC) leaves it as it is |
 | | Custom output size | A size of your own, typed as `<width>x<height>` (most changes apply after a restart) | None |
 | | Profile | Docked, Handheld (after a restart) | Docked; a quality preset sets it (Minimum: Handheld) |
-| | Upscaler | Off (no upscaling), Game's own, NVIDIA DLSS (only in builds with NVIDIA's DLSS SDK, on NVIDIA RTX GPUs), AMD FSR 3.1 (every build, on GPUs it runs on), AMD FSR 4 (only in builds with FSR 4, on GPUs AMD's files cover), Intel XeSS (Windows, with Intel's `libxess.dll` beside the game); only those that run on this PC and build are listed. One saved that cannot run here (another GPU, a build without it) stays the choice, shown by its name with its line saying why, and the game's own runs, Snapdragon GSR 2 (Qualcomm's lightweight temporal upscaler, in every build, on any GPU). NVIDIA DLAA, AMD FSR 4 Native AA and Intel XeSS Native AA are DLSS's, FSR 4's and XeSS's 100%, chosen on the Render resolution row; while one runs, the Upscaler row shows its engine. Changes at once; in a game built with NVIDIA Streamline (Windows, [advanced](advanced.md#optional-upscalers)) running DLSS Frame Generation, a change to another Upscaler than NVIDIA DLSS or DLAA applies when the game next starts: DLSS goes on until then, and the row says After restart | Game's own; Auto (this PC) chooses DLSS or FSR 4 where they run, never XeSS |
+| | Upscaler | Off (no upscaling), Game's own, NVIDIA DLSS (only in builds with NVIDIA's DLSS SDK, on NVIDIA RTX GPUs), AMD FSR 3.1 (every build, on GPUs it runs on), AMD FSR 4 (only in builds with FSR 4, on GPUs AMD's files cover), Intel XeSS (Windows, with Intel's `libxess.dll` beside the game); only those that run on this PC and build are listed. One saved that cannot run here (another GPU, a build without it) stays the choice, shown by its name with its line saying why, and the game's own runs, Snapdragon GSR 2 (Qualcomm's lightweight temporal upscaler, in every build, on any GPU), MAKO Scaler ([MAKO](https://github.com/eugeniosegala/MAKO)'s spatial upscaler, in every build, on any GPU: each frame on its own, with no anti-aliasing). NVIDIA DLAA, AMD FSR 4 Native AA and Intel XeSS Native AA are DLSS's, FSR 4's and XeSS's 100%, chosen on the Render resolution row; while one runs, the Upscaler row shows its engine. Changes at once; in a game built with NVIDIA Streamline (Windows, [advanced](advanced.md#optional-upscalers)) running DLSS Frame Generation, a change to another Upscaler than NVIDIA DLSS or DLAA applies when the game next starts: DLSS goes on until then, and the row says After restart | Game's own; Auto (this PC) chooses DLSS or FSR 4 where they run, never XeSS |
 | | DLSS model | Transformer (K) (CNN (E) in its place on cards with less than 7 GB of video memory), Transformer 2 (M), Transformer 2 (L), NVIDIA default, CNN (E), CNN (F) (shown where DLSS runs, with DLSS or DLAA chosen as the Upscaler) | Transformer (K); CNN (E) under 7 GB |
 | | FSR 4 model | Auto (AMD's), Lite (INT8). Shown only on AMD GPUs that run FSR 4, on Windows with FSR SDK 2.4's upscaler DLL (the one the build fetches, checked by its SHA-256). On a GPU AMD lists no FSR 4 model for, Lite stands in and the row is not shown. Linux retains a saved Lite value but uses Auto. | Auto (AMD's) |
 | | DLAA before the bloom | Off, On: where NVIDIA DLAA smooths the picture, after the game's bloom and tone map or before them (shown with DLAA only, that is NVIDIA DLSS at Render resolution 100%; changes at once) | Off |
 | | Skip Upscaler Wait | Off, On: the game starts its next frame while the upscaler finishes the last one (May increase FPS when using upscalers; does nothing on graphics cards without their own memory and on Intel GPUs; changes at once; `HOS_FRAME_SKIP_TAIL=0` turns it off for a run) | On |
 | | Dynamic resolution | Off, On: lets the renderer adjust the 3D resolution dynamically between the configured minimum (50% by default) and 100% (framegen-aware; `RX_VK_DRS=0` restores the game's own dynamic resolution; setting `HOS_RES_SCALE` also disables `RX_VK_DRS`; shown unless the Upscaler fixes the render size; hides the fixed Render resolution slider while On) | On; a quality preset sets it |
 | | Dynamic res. min. | 33%, 42%, 50% (default): lowest 3D render scale Dynamic resolution may step down to in heavy scenes (shown while Dynamic resolution is On; hidden on Game's own, which stays 50% to 100%; 42% is skipped on NVIDIA DLSS) | 50% (default) |
-| | Render resolution | Stepped slider of fixed render scales (shown while Dynamic resolution is Off), listed Auto first, then lowest to highest, each share with the size the 3D is drawn at for the Output resolution now (50% (1920x1080) at a 3840x2160 output; the size follows the Output resolution, the Aspect ratio, handheld and the Upscaler). Game's own: 50%, 67%, 75%, 100% (each with its size). With DLSS or FSR 4: Ultra Performance (33%), Performance (50%), Balanced (58%), Quality (67%), 75%, 83%, 92%, 100% (DLAA or FSR 4 Native AA: the 3D at full size). With Intel XeSS the same stops, named by the XeSS mode each runs under: Ultra Performance (33%), Balanced (50%, 58%), Ultra Quality (67%, 75%), Ultra Quality Plus (83%, 92%), 100% (XeSS Native AA). With FSR 3.1: 33% to 92%, 100% (its native AA). With Snapdragon GSR 2: the same stops as FSR 3.1. With Off: 33%, 50%, 67%, 75%, 100% | Quality (67%) when Dynamic resolution is turned Off; a quality preset sets it |
+| | Render resolution | Stepped slider of fixed render scales (shown while Dynamic resolution is Off), listed Auto first, then lowest to highest, each share with the size the 3D is drawn at for the Output resolution now (50% (1920x1080) at a 3840x2160 output; the size follows the Output resolution, the Aspect ratio, handheld and the Upscaler). Game's own: 50%, 67%, 75%, 100% (each with its size). With DLSS or FSR 4: Ultra Performance (33%), Performance (50%), Balanced (58%), Quality (67%), 75%, 83%, 92%, 100% (DLAA or FSR 4 Native AA: the 3D at full size). With Intel XeSS the same stops, named by the XeSS mode each runs under: Ultra Performance (33%), Balanced (50%, 58%), Ultra Quality (67%, 75%), Ultra Quality Plus (83%, 92%), 100% (XeSS Native AA). With FSR 3.1: 33% to 92%, 100% (its native AA). With Snapdragon GSR 2 and MAKO Scaler: the same stops as FSR 3.1. With Off: 33%, 50%, 67%, 75%, 100% | Quality (67%) when Dynamic resolution is turned Off; a quality preset sets it |
 | | Sharpness | 0 to 100%, in steps of 10 | 0%; a quality preset sets it |
 | | DLSS 5 | Off, On: NVIDIA's DLSS 5 model adds detail to faces, skin and surfaces after the upscaler, before the HUD (it costs a lot of GPU time). Shown only with NVIDIA's `nvngx_dlssnr.dll` in the game's `ngx` folder (or `%LOCALAPPDATA%\Longshot\ngx`; on Windows also the community FP16 one in that folder's `fp16` folder, which RTX 20, 30 and 40 cards run), on an NVIDIA GPU, with NVIDIA DLSS, DLAA or AMD FSR as the Upscaler; Longshot does not include or download either file ([DLSS 5](dlss5.md)). The DLSS 5 settings row shows while it is On | Off |
 | | DLSS 5 settings | Opens the DLSS 5 page (shown while DLSS 5 is On; [DLSS 5](dlss5.md) has every row): DLSS 5 preset (Default: our values for the rows below, tuned in the game; Custom: the values you last set there, kept while you try Default), Model resolution (25% to 100% of the picture), Detail strength and Colour strength (0 to 2), Style (Standard, Natural, Cinematic), Model strengths (As in OptiScaler, Model defaults, Applied: whether the next four reach the model), Intensity, Local structure, Local tone (0 to 2), Skin structure (Follows local structure, 0 to 2), Automatic skin mask (Off, On), Highlight guard (1.0x to 8.0x), and DLSS 5 model (Auto, NVIDIA, FP16: which file runs DLSS 5; only on an RTX 50 card with both DLSS 5 files, Windows; `LONGSHOT_SET=system/graphics:dlss5_model=<auto, nvidia or fp16>` sets it for a run; a change to it waits for the game to start again) | Default: Default, 65%, 1.64, 1.26, Cinematic, Applied, 1.62, 1.22, 1.14, 0.74, On, 1.7x, Auto |
@@ -102,9 +101,11 @@ elements retain their usual placement, including the width limit on very wide sc
 | | AMD Anti-Lag 2 | Off, On (shown only on AMD GPUs with `VK_AMD_anti_lag`) | Off |
 | | Fullscreen | Off, On (the same as <kbd>F11</kbd>) | Off |
 | | Fullscreen monitor | Auto (current monitor), or a named connected screen. While windowed, chooses the next fullscreen destination; while fullscreen, moves the game. An unavailable choice is retained with a temporary fallback. | Auto (current monitor) |
+| | Fullscreen mode | Auto (the graphics driver chooses, as before), Borderless (always drawn through the desktop: smooth streaming with Sunshine and capture with OBS), Exclusive (the game takes the screen while fullscreen and in front). Windows only; changes at once. | Auto |
 | | CRT filter | Off, Lottes aperture grille, Lottes consumer TV, Hyllian Fast, zfast CRT (changes at once; Native HDR bypasses it) | Off |
 | | CRT lines | 240, 480, 720 virtual lines (shown with a CRT filter on; changes at once; capped at half the destination height) | 240 |
 | | Ultrawide menus | Full width; Centred, blurred sides; Centred, black bars; Extended (with the Aspect ratio at the monitor's shape) | Centred, blurred sides |
+| | Fill title screen | Off, On: on a screen wider than 16:9, with the Aspect ratio at the monitor's shape, the title screen's movies are zoomed to the screen's width, a little of their top and bottom cut off; Off keeps them in the middle 16:9 like the story movies (changes at once) | On |
 | | HUD layout | Screen's edges, Middle 16:9 or Custom | Screen's edges |
 | | Hearts and magic X | From −15% to +15% of the picture's width (used with HUD layout set to Custom; listed from Middle 16:9 on) | 0% |
 | | Hearts and magic Y | From −15% to +15% of the picture's height (used with HUD layout set to Custom; listed from Middle 16:9 on) | 0% |
@@ -120,14 +121,14 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Window scaling filter | Off, Catmull-Rom, Lanczos (shows "Not needed (window = output)" while the window is the Output resolution's size) | Off; a quality preset sets it |
 | | HDR | Opens the HDR page; the link shows what HDR is set to | — |
 | | Post-processing | Opens the Post-processing page; the link shows the ReShade preset | — |
-| | Detail | Opens the Detail page: texture filtering, grass, shadows and the simulated turf | — |
+| | Detail | Opens the Detail page: texture filtering, grass, shadows, the simulated turf and ray tracing | — |
 | | Accessibility | Opens the Accessibility page; the link shows the colour vision correction | — |
 | | GPU and memory | Opens the GPU and memory page: the graphics card and the headset | — |
 | | HDR | Off, Expanded, Native (the game's) | Off |
 | | HDR paper white | 80 to 400 nits, in steps of 10 (while HDR is on) | 200 nits |
 | | HDR peak brightness | 400 to 4000 nits, in steps of 100 (while HDR is on) | 1000 nits |
 | | HDR contrast | 50% to 200% around mid grey, in steps of 5 (while HDR is on) | 100% |
-| | HDR tone mapper | Vanilla (the game's curve), PsychoV35 (RenoDX's; with HDR set to Native). Compatible DLSS/DLAA, FSR 4/native AA, shared-chain FSR 3.1 and Snapdragon GSR 2 upscaling run automatically. Off and the spatial/FXAA TAAU replacement support PsychoV35 directly. FSR 3.1 FG remains separately opt-in and 2x only; legacy own-input FSR upscaling remains unsupported | Vanilla |
+| | HDR tone mapper | Vanilla (the game's curve), PsychoV35 (RenoDX's; with HDR set to Native). Compatible DLSS/DLAA, FSR 4/native AA, shared-chain FSR 3.1 and Snapdragon GSR 2 upscaling run automatically. Off, MAKO Scaler and the spatial/FXAA TAAU replacement support PsychoV35 directly. FSR 3.1 FG remains separately opt-in and 2x only; legacy own-input FSR upscaling remains unsupported | Vanilla |
 | | ReShade preset | Applies a built-in or imported preset to the gameplay scene before the HUD. Includes twenty Clarity looks for the game, depth effects and an HDR preset. See [ReShade FX presets](reshade-presets.md). | Off |
 | | User preset file | A ReShade INI from the profile's `reshade/presets` folder (with User selected). | No preset |
 | | Rescan ReShade presets | Refreshes the user preset list and reloads the selected file (with User selected). | — |
@@ -140,6 +141,8 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Character shadow bias | A depth bias `<units>,<slope>` on the characters' own shadow maps, so Link and the ferns do not shadow themselves black in the shade; units 0 or less: the game's own (for this run only) | `250000,0` |
 | | Sun shadow bias | A depth bias `<units>,<slope>` on the sun's shadow cascades; empty: 3,4 past 4096 texels, none below; `0,0`: the game's own (for this run only) | Empty |
 | | Simulated turf | Game's uses the original simulated turf. Select Longshot to show its presets and live controls. Renderer changes apply live. | Game's |
+| | Ray tracing | Off, Low, Medium, High: sets the rows of the Ray tracing settings page (at once; Custom when they were set by hand). Shown only on a GPU with ray tracing, from NVIDIA an RTX card | Off |
+| | Ray tracing settings | A page of its own: Ray-traced ambient occlusion (Off, Low, Medium, High, Ultra), Ray-traced sun shadows, lamp shadows, global illumination, lantern lights (needs global illumination) and reflections (each Off, On), Reflections: max roughness (Low, Medium, High, Max; Medium by default); all at once | Off |
 | | Volumetric Fog | Opens volumetric-fog presets: Game's; Less close Fog; Clear Ground; Clear Sky; Fully clear; Custom. Custom reveals the Ground and Sky controls and can use one global profile or separate profiles for each area. | Game's |
 | | Colour vision | Off, Protan (red-green), Deutan (red-green), Tritan (blue-yellow). Changes apply immediately. | Off |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
@@ -184,6 +187,9 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Stick range | 70% to 100%, in steps of 5 | 100% |
 | | Invert camera X | Off, On | Off |
 | | Invert camera Y | Off, On | Off |
+| | Invert aiming X | Same as camera, Off, On (the right stick's left and right while you aim with ZR held: the slingshot, bow, hookshot and longshot) | Same as camera |
+| | Invert aiming Y | Same as camera, Off, On (its up and down while you aim) | Same as camera |
+| | Ocarina controls | Switch 2 (the notes on L, R, A, Y and X), N64 / GameCube (A plays the low D and the right stick the other four, as the C buttons did: down F, right A, left B, up the high D; while the ocarina is out the stick plays notes instead of turning the camera, and L, R, Y and X play none). The Ocarina note bindings still play with either | Switch 2 |
 | | Vibration | Auto, Basic, Off | Auto |
 | | Vibration strength | 25% to 200%, in steps of 25 | 100% |
 | | Test vibration | an action: Confirm buzzes the controller used last; the value says what plays it | Motors |
@@ -204,6 +210,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Keyboard | On, Auto (ignores the keyboard while a controller is connected), Off; applies to gameplay and menu navigation; F1 and the enabled Insert shortcut remain available. A Steam Deck played in Desktop Mode outside Steam wants Auto or Off: Steam Input's Desktop layout sends its stick and buttons to the game as the arrow keys, Enter, Esc and Tab | On |
 | | Mouse camera | As the stick, Native, Off | Native |
 | | Mouse sensitivity | 0.10 to 5.00, in steps of 0.10 | 1.00 |
+| | Mouse aim sensitivity | 25% to 400% of Mouse sensitivity, in steps of 5; with Mouse camera on Native | 100% (as the camera) |
 | | Invert mouse vertical | Off, On | Off |
 | | Invert mouse horizontal | Off, On | Off |
 | | Walk mode | Hold, Toggle | Hold |
@@ -215,7 +222,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Tap tag | Holds the chosen tag to the game's reader | |
 | | Remove tag | Takes it off the reader | |
 | | Scan tag on controller | Reads a tag you own with a Switch 2 Pro Controller (USB) and saves it in your NFC folder | |
-| Debug | Enable cheats | The only row of Debug's **Cheats** page while it is off: Off, On (while on, the cheats below it: Inventory, then **Link** (Heart protection, Damage taken, Movement speed, Switch age), **Movement** (No-clip flight, Free camera, Mark position, Return to mark) and **World** (Time of day, Teleport)) | Off |
+| Debug | Enable cheats | The only row of Debug's **Cheats** page while it is off: Off, On (while on, the cheats below it: Inventory, then **Link** (Heart protection, Damage taken, Invincible, Movement speed, Switch age), **Movement** (No-clip flight, Double-tap to fly, Free camera, Mark position, Return to mark) and **World** (Time of day, Teleport)) | Off |
 | | FPS counter | Off, FPS, Frame time, Graph, Breakdown, Dev | Off |
 | | FPS counter position | Top right, Top left, Bottom right, Bottom left | Top right |
 | | FPS counter size | Auto, Small, Medium, Large | Auto |
@@ -224,7 +231,7 @@ elements retain their usual placement, including the width limit on very wide sc
 | | Player: Damage taken | Half, Normal, Double, Quadruple (on the Cheats page, live, while Enable cheats is on; Half rounds damage up to a quarter heart; Heart protection wins) | Normal |
 | | Developer: Save my pipeline list | Saves a zip of the pipelines your play built into Downloads ([send your pipeline list](reporting-and-contributing.md#send-your-pipeline-list)) | |
 | | Developer: Frame pacing | Off, On | Off; a quality preset turns it on |
-| | Developer: Threaded rendering | Auto, On, Off (after a restart). Auto is On with 4 or more processor cores for the game, Off with fewer or where it is not safe (recorder thread alone with 4 or more when buffer pools have no mirrors) | Auto |
+| | Developer: Threaded rendering | Auto, On, Off (after a restart). Auto is On with 4 or more processor cores for the game, the recorder thread alone with fewer or when buffer pools have no mirrors, Off where it is not safe | Auto |
 | | Developer: Descriptor reuse | Off, On (changes at once) | On |
 | | Developer: Sampler cache | Off, On (changes at once) | Off |
 | | Developer: Robust buffers | Auto, Off, On (after a restart) | Auto |
@@ -265,6 +272,9 @@ flight, a free camera, teleport, the inventory and the others. The cheats that m
 Mods tab, whatever this row says. Its **Developer** page holds workarounds to try when a
 helper asks you to.
 
+- **No-clip flight** makes Link fly, through walls too: Jump (X) or R climbs, L descends. **Double-tap to fly**, off
+  at every start, lets two quick presses of Jump take off and land without the menu; nothing happens during cutscenes or
+  with the ocarina out. A message on screen says when No-clip flight is switched on or off.
 - **Inventory** opens a page for each of Equipment, Items, Masks, Upgrades and Quest, each row showing what Link has
   now. A thing he has or not (a sword, a song, a medallion) is a checkbox: check it to give it, clear it to take it
   away. Things he counts (bombs, arrows, empty bottles) are sliders, and things that come in tiers (the quiver, the
@@ -306,12 +316,23 @@ helper asks you to.
   when the card or the screen changes; `longshot_log.txt`'s `Auto (this PC)` lines say what it chose and why.
 - **The scaling rows**, in the picture's order: **Output resolution** is the size of the whole frame, HUD included. The
   **Upscaler** fills it from the 3D, whose share is the **Render resolution**. **Off** is no upscaler at all, not even
-  the game's own: the fastest choice, with jagged edges. **Sharpness** sharpens the 3D right after the Upscaler, before the
-  HUD is drawn, so never the HUD, menus or movies. The **Window scaling filter** then scales the frame to your window. For
-  the sharpest picture, set the Output resolution to your screen's size: the filter row then shows "Not needed (window = output)". NVIDIA DLSS, AMD FSR 4 and Intel XeSS need files of their
-  makers' ([optional upscalers](advanced.md#optional-upscalers)); AMD FSR 3.1 is in every build.
+  the game's own: the fastest choice and the roughest edges (only the game's own anti-aliasing smooths them). For DLAA
+  or an upscaler's native anti-aliasing, turn **Dynamic resolution** off and set **Render resolution** to 100%.
+  **Sharpness** sharpens the 3D right after the Upscaler, before the HUD is drawn, so never the HUD, menus or movies.
+  The **Window scaling filter** then scales the frame to your window. For the sharpest picture, set the Output
+  resolution to your screen's size: the filter row then shows "Not needed (window = output)". NVIDIA DLSS, AMD FSR 4 and
+  Intel XeSS need files of their makers' ([optional upscalers](advanced.md#optional-upscalers)); AMD FSR 3.1 is in every
+  build.
   For a non-AI alternative to the game's own upscaler, choose **Off** on the Upscaler row and select a smaller Render
   resolution. This stretches the picture with a linear filter; its appearance and performance differ from the game's network.
+  On many graphics cards that are not NVIDIA's, the Steam Deck's among them, the game's networks for 67% and 50% cannot
+  run. The **Game's own** upscaler then enlarges the picture with AMD's FSR 1 in their place, which keeps edges cleaner
+  than a plain stretch.
+  **MAKO Scaler** also leaves the game's network out and works from one frame at a time: it enlarges it with a
+  sharper filter than Off's and its own sharpening, set by **Sharpness** (50 to 80% is a good start). It adds no
+  anti-aliasing of its own (only the game's own smooths edges), so edges can shimmer, more at low Render resolutions
+  and in generated frames. It works with HDR, Dynamic resolution and frame generation (FSR 3.1 FG or Built-in FG), and
+  does not touch the HUD.
 - **Aspect ratio** lists the shapes of your screen's resolutions, your monitor's own marked "(monitor's)", and **Output
   resolution** that shape's sizes, your screen's own marked "(native)". A size larger than your screen is drawn at that
   size and scaled down. For a size the menu doesn't offer, type it in **Custom output size** (`<width>x<height>`, each
@@ -349,6 +370,9 @@ helper asks you to.
 - **Game frame rate cap** limits the frames the game renders: with a cap of 60 and Frame generation at 2x, the output
   reaches 120 FPS. A cap above 60 is experimental: the game keeps real time, but some cutscenes and bosses count frames
   and can misbehave. **Uncapped** renders as fast as the PC can; with V-Sync on, the display's refresh still holds it.
+  Not every screen follows the cap. Menus (the title screen and file select, the pause menu, the game over screen and the
+  Insert menu) run at the display's refresh rate, whether that is above or below the cap. Movies play at 60. A loading
+  screen runs at the cap, 60 at most.
   The 30 and 45 FPS caps use host pacing and real-time stepping, even when Game speed is Per frame. They are saved as
   `frame_rate_cap=-1` and `frame_rate_cap=-2`, respectively. `HOS_FPS_MAX=30`, `HOS_FPS_MAX=45` or
   `HOS_FPS_MAX=<61-1000>` sets a cap for one run.
@@ -374,29 +398,50 @@ helper asks you to.
   This row does not change the large-scale simulated turf controlled by **Simulated turf**. Saved as `grass_distance`;
   `LONGSHOT_SET=system/grass:grass_distance=<0 to 3>` sets it for one run (the grass system mod's setting).
 - **Volumetric Fog**, under **Graphics → Detail** below **Simulated turf**, controls the two environment-palette volumetric layers. **Game's** changes nothing. **Less close Fog** sets
-  Ground fog's Scattering strength to 3.0. **Clear Ground** and **Clear Sky** disable one complete layer, while
+  Ground scattering to 300% of each area's original value. **Clear Ground** and **Clear Sky** disable one complete layer, while
   **Fully clear** disables both. These named presets apply globally. **Custom** reveals the manual Ground and Sky
   sections and a **Use global settings** switch. With it on, one Custom profile applies everywhere; with it off, each
   visited area has its own Custom profile. Those profiles save automatically with the rest of the profile's settings.
   **Near density multiplier** and **Far density multiplier** scale each palette's effective values from x0.0 to x20.0 in 0.1 steps.
   At x1.0 they use the game's amount, and x0.0 removes that density. Neither
   density describes all visible haze. **Noise strength** scales each palette's cloud-like variation from 0.0% to 300.0% in 1.0 percentage-point steps; 0%
-  makes that layer uniform, 100% retains the game's amount and 300% triples it. **Scattering strength** controls the combined atmospheric haze and light shafts
-  from 0.0 to 5.0 in 0.1 steps while retaining each palette's colour balance. **Emission attenuation** uses a
-  0.0-to-5.0 scale in 0.1 steps; higher values reduce the layer's own glow. **Absorption** goes from 0.0 to 3.0 in 0.1 steps;
-  higher values remove more light, and extreme values can black out the scene. Each slider's **Game's** stop sits
+  makes that layer uniform, 100% retains the game's amount and 300% triples it. **Scattering strength** and
+  **Emission attenuation** scale the area's original values from 0% to 500% in 10 percentage-point steps. At 100%
+  they match the original palette, even when one Custom profile is shared across areas. Scattering preserves the palette's
+  balance between haze and light shafts. Higher emission attenuation reduces the layer's glow. **Absorption** uses a
+  0.0-to-3.0 scale in 0.1 steps. Higher values remove more light and can darken the entire scene. Each slider's **Game's** stop sits
   just left of zero and uses the palette's original value. The layer reset returns its controls to **Game's**.
+  Older profiles keep their absolute Scattering strength and Emission attenuation until you adjust those sliders or
+  reset their layer. The affected rows show **Previous value**, and changing a row switches that setting to percentages
+  in the global profile or the current area's profile.
   Set **Layer enabled** to
   **Off** for complete removal of one layer. The master switch takes precedence and can remove gameplay fog such as the
   Lost Woods' black exits. Placed mist effects and local fog volumes are separate from these Ground and Sky controls.
   After starting the game, resource discovery can take a little while before Custom values first apply.
+- **Ray tracing** (experimental; Graphics tab, Detail): ambient occlusion and sun shadows traced in place of the game's own, shadows
+  from the lamps nearby (lanterns, torches, the fairy), which the game lights without any (their darkness is an estimate), light
+  bounced into the shade on top of its baked light, and reflections of the scene where the game shows its environment map.
+  The row shows only on a GPU with Vulkan ray queries (the graphics card's driver must offer them), and from NVIDIA only on
+  an RTX card: on the others the driver traces in software. It sets the rows of the **Ray tracing settings** page at
+  once: Low the ambient occlusion (Low) and the sun shadows, Medium adds global illumination and reflections, High every
+  part; these levels are provisional until measured. It costs a lot of GPU time: ambient occlusion (Ultra), sun shadows,
+  global illumination and reflections (Max roughness) together took the GPU from 9 ms to 17.4 ms a frame, about 8.5 ms more,
+  at 4K with DLAA on an RTX 5090. All are Off by default and change at once. The first time global
+  illumination or reflections are switched on, the game's lighting is patched in the background: it looks as before until
+  that is done, a minute or so. **Ray-traced lantern lights** makes the lanterns' glowing bulbs, and flat surfaces the game draws
+  glowing (windows, signs, panes), real lights that light and shadow their surroundings, on top of the game's baked glow; it goes
+  through global illumination's light, so it needs that row on, and shows at night (by day the bulbs are out). With Ray-traced
+  reflections on as well, the lights also give glossy surfaces (water, metal, polished floors) a highlight (`RX_VK_RT_LANTERN_SPEC=0`
+  turns the highlight off). Torches and campfires are not lights of this row yet. Saved as `rt_ambient_occlusion`,
+  `rt_sun_shadows`, `rt_lamp_shadows`, `rt_global_illumination`, `rt_lantern_lights`, `rt_reflections` and `rt_reflections_roughness`; for a run,
+  `RX_VK_RT=<bits>` sets them (1 AO, 2 sun shadows, 4 GI, 8 reflections, 16 lamp shadows, 32 lantern lights, which needs 4). [How it works](../dev/reference/ray-tracing.md).
 - **GPU device** matters on a PC with more than one graphics card: Auto prefers a dedicated one. The card you choose is
   remembered as that card, not its place in the list.
 - **Threaded rendering:** On draws the picture on threads of its own (a render thread and a recorder thread) while the
   game goes on to its next frame, for a higher frame rate on a processor with cores to spare; it can still show
-  flashes. Auto counts the processor's cores for the game: both threads with 4 or more, Off with fewer or where it is
-  not safe. On integrated GPUs (whose buffer pools are not mirrored by default), Auto keeps the render thread off and
-  runs the recorder thread alone with 4 or more cores (such as a 4-core Steam Deck), staying Off with fewer. The count is
+  flashes. Auto counts the processor's cores for the game: both threads with 4 or more, the recorder thread alone with
+  fewer, Off where it is not safe. On integrated GPUs (whose buffer pools are not mirrored by default), Auto keeps the
+  render thread off and runs the recorder thread alone. The count is
   of the cores the game may run on: a launcher or tool that limits the game to some logical processors limits it too (two
   cores' four threads count as 2). Where the cores can't be read, it counts logical processors. It applies after a restart.
 - **Robust buffers** drops a read past a buffer's end instead of stopping the GPU: Auto is on, on every card.
@@ -445,9 +490,15 @@ helper asks you to.
   Haptics** on; headphones in the jack and a Controller sync above 0 are for the cable. Several DualSenses on the same
   kind of connection play the same sounds; with some on a cable and some on Bluetooth, the cabled ones do. The sounds are told apart by the archives of your own copy of the game, read at
   the start.
-- **Mouse camera:** Native turns the camera with the mouse one to one, as in a PC game; As the stick uses the mouse in
-  the right stick's place (<kbd>-</kbd> and <kbd>=</kbd> change the sensitivity in game); Off leaves the mouse out.
-  **Disable camera centering** stops the game turning the camera toward your movement.
+- **Mouse camera:** Native turns the camera with the mouse one to one, as in a PC game: the camera that follows Link,
+  and also the aim (the bow, the slingshot, the hookshot, first person), the aim while locked on, Z-targeting's own turn,
+  riding Epona and the event and talk cameras you can turn. The aim starts at the pitch the view had. As the stick uses
+  the mouse in the right stick's place (<kbd>-</kbd> and <kbd>=</kbd> change the sensitivity in game); Off leaves the
+  mouse out. A controller's right stick keeps working beside either. **Mouse aim sensitivity** is how far the aims turn
+  for a mouse movement, in percent of Mouse sensitivity: at 100% they turn as far as the camera does. While an input
+  recording is made or played, the aims take the mouse as the stick, so a replay turns them as the recording did.
+  **Disable camera centering** stops the game turning the camera toward your movement; with Mouse camera on Native it
+  also keeps the aim's direction when you stop aiming, instead of swinging the camera back behind Link.
 - **Camera speed** is how fast the right stick and the camera keys turn the camera, in percent of the game's own.
 - **Stick dead zone:** how far a stick moves before it counts. Lower it for a precise stick, raise it for one that
   drifts.
@@ -494,13 +545,13 @@ helper asks you to.
 heart, and the time played, while the Discord app runs on this PC. It is a built-in mod: its switch is its row on
 the Mods tab (on unless you turn it off), and its settings are on the Gameplay tab's Discord status page (and its page on the Mods tab). The `discord_*` lines `longshot_options.ini`
 held before are not read, but for one: `discord_status=0` (the status turned off) keeps the mod off until you turn it on
-on the Mods tab. Its settings, and the old lines they replace:
+on the Mods tab, as long as the Mods tab has never saved a switch for it. Its settings, and the old lines they replace:
 
 | Line | What it sets | Default |
 |---|---|---|
 | `discord_text=` | the status's two lines | `{location\|{location} - {age}{break}{hearts\|❤️ {hearts}/{max_hearts} · }{skulltulas\|🕷️ {skulltulas} · }{heart_pieces\|💗 {heart_pieces}}}{!location\|{version} {build}{!version\| {commit}}}` |
-| `discord_image=` | the large picture: an art asset's name in the Discord application (1 to 32 letters, digits, `_` and `-`). A link (`https://...`), which older builds sent, is no longer sent: Discord would fetch it from outside the PC. The log says so once, and `longshot` shows | `longshot` |
-| `discord_image_text=` | the picture's text, shown on hover | `Longshot {version} {build}{!version\| {commit}}` |
+| `discord_image=` | the large picture: an art asset's name in the Discord application (1 to 32 letters, digits, `_` and `-`). A link (`https://...`), which older builds sent, is no longer sent: Discord would fetch it from outside the PC. The log says so once, and `longshot` shows. It is a name, taken as written, not a template: no `{fields}` | `longshot` |
+| `discord_image_text=` | the picture's text, shown on hover: a template as the status's, but one line: what follows `{break}` is left out | `Longshot {version} {build}{!version\| {commit}}` |
 | `discord_app_id=` | the Discord application: the bold name and its art | Longshot's |
 
 The fields: `{location}`, `{age}`, `{map}` (the game's own name for it), `{hearts}`, `{max_hearts}`, `{rupees}`,
@@ -548,7 +599,8 @@ tab's Sprint setting is On. The five note rows (the
 instrument's notes) are unset until you bind them to inputs of your own.
 
 **Mouse in the game's menus (Windows):** the title screen, the pause menu, the map and the save dialogs free the mouse.
-Point at an entry and left-click to choose it (A), right-click to go back (B); the wheel turns the pause menu's pages,
+Point at an entry and left-click to choose it (A), right-click to go back (B); a click on a button prompt at the bottom
+right (Select, Back, Default Settings ...) presses its button; the wheel turns the pause menu's pages,
 and the map screen's on Key Items or over its tabs, scrolls lists and zooms the map, and dragging pans the map.
 
 **Item carousel (Windows):** while <kbd>Q</kbd> or <kbd>R</kbd> (L or R) is held, the wheel turns the row of items a
@@ -570,6 +622,14 @@ With **DualSense game-aware triggers** (also on) R2 follows the item on ZR.
 **The supported console's Pro Controller over USB (Windows):** the game reads it itself, with its motion sensor and
 rumble. Choose its own Layout preset for its buttons and icons; its Home button opens this menu (**Controller menu
 button**). Close Steam and any bridge program first: only one program can have the controller. Not over Bluetooth.
+
+**GameCube controllers through Nintendo's adapter (Windows):** the official Wii U / Switch adapter (WUP-028) works once
+Windows uses the WinUSB driver for it, the same one Dolphin asks for: in [Zadig](https://zadig.akeo.ie/), choose
+**Options → List All Devices**, pick **WUP-028**, choose **WinUSB** and press **Replace Driver**. Each controller in its
+four ports is a pad of its own; A, B, X and Y are the game's A, B, X and Y, Start is Plus, Z is R, and the L and R
+triggers are ZL and ZR. The controller has no L or Minus button: bind those to another input on the Controls page. A
+wired controller rumbles when the adapter's second (grey) plug is in too. Close Dolphin or any program that reads the
+adapter first: only one program can have it.
 
 **NFC tags:** where the game asks for a figure's tag, the menu's **NFC** tab gives it one. The tags are dumps of tags you
 own (`.bin`, or a Flipper Zero's `.nfc`) in `%LOCALAPPDATA%\Longshot\nfc` on Windows or `~/.local/share/longshot/nfc` on

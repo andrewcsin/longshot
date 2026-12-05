@@ -74,12 +74,11 @@ pub enum Msg {
     Theme(i32),
     /// The themes there are, in the Menu theme setting's order: the built-in three, then the mods'.
     Themes(Arc<[Theme]>),
-    /// The menu's language (its code): the theme's text sizes follow it ([`Theme::for_language`]).
+    /// The menu's language (its code): the theme's text sizes follow it ([`Theme::for_language`]), and the texts' locale,
+    /// which font draws a Han letter first ([`crate::text::Fonts::set_language`]).
     Language(String),
     /// A font for the fallbacks.
     Font(Vec<u8>),
-    /// The language texts are in, a BCP 47 code: the menu's ([`crate::text::Fonts::set_language`]).
-    FontLanguage(Arc<str>),
     /// The game hides its HUD (the mods' HUD roots hide with it).
     HudHidden(bool),
     /// A mod's action pressed while the player's input is taken: it closes the mod's focused Window whose `closeOn`
@@ -463,6 +462,19 @@ pub fn screen_for(w: u32, h: u32) -> (f32, [f32; 2]) {
     let (w, h) = (w.max(1) as f32, h.max(1) as f32);
     let scale = if w / h >= 16.0 / 9.0 { h / 1080.0 } else { w / 1920.0 };
     (scale, [w / scale, h / scale])
+}
+
+/// The picture the UI was last laid out for, pixels (width in the high half, height in the low; 0: none yet): what
+/// `longshot/ui`'s `screen()` reads on the main thread ([`picture`]).
+static PICTURE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The picture the UI was last laid out for, `[width, height]` in pixels; `None` before the first present.
+#[must_use]
+pub fn picture() -> Option<[u32; 2]> {
+    let v = PICTURE.load(std::sync::atomic::Ordering::Relaxed);
+    #[allow(clippy::cast_possible_truncation, reason = "the two halves")]
+    let (w, h) = ((v >> 32) as u32, v as u32);
+    (w > 0 && h > 0).then_some([w, h])
 }
 
 /// A focused control's name for a host's status: its `label`, else a Tabs' shown title, else its `focusKey`.
@@ -987,6 +999,13 @@ impl Core {
                 self.retheme();
             }
             Msg::Language(code) => {
+                // (another language: a Han letter may be drawn by another font, so every text is laid out again, #3075)
+                if self.fonts.set_language(&code) {
+                    self.texts.clear();
+                    for d in self.mods.values_mut() {
+                        d.all_dirty = true;
+                    }
+                }
                 self.language = code;
                 if !self.chosen_theme().same_values(&self.theme) {
                     self.retheme();
@@ -1005,15 +1024,6 @@ impl Core {
                 self.texts.clear();
                 for d in self.mods.values_mut() {
                     d.all_dirty = true;
-                }
-            }
-            Msg::FontLanguage(code) => {
-                // (another language: a Han letter may be drawn by another font, so every text is laid out again)
-                if self.fonts.set_language(&code) {
-                    self.texts.clear();
-                    for d in self.mods.values_mut() {
-                        d.all_dirty = true;
-                    }
                 }
             }
             Msg::CloseOn { mod_serial, action } => {
@@ -1348,6 +1358,7 @@ impl Core {
     pub fn tick(&mut self, input: &Input, w: u32, h: u32) -> Option<Frame> {
         if [w, h] != self.size {
             self.size = [w, h];
+            PICTURE.store(u64::from(w) << 32 | u64::from(h), std::sync::atomic::Ordering::Relaxed);
             let (scale, screen) = screen_for(w, h);
             self.scale = scale;
             self.screen = screen;
@@ -4786,15 +4797,17 @@ impl Core {
                     json!({ "op": "path", "points": pts, "fill": c(fill), "fillTo": c(fill_to), "stroke": c(stroke),
                         "lineWidth": line, "closed": closed })
                 }
-                Cmd::Text { at, first, len, color, size, align, bold, shadow } => {
+                Cmd::Text { at, first, len, color, size, align, bold, shadow, font, step, ring, drop, tabular } => {
                     let text = list.text.get(*first..first.saturating_add(*len)).unwrap_or_default();
                     let align = match align {
                         TextAlign::Center => "center",
                         TextAlign::End => "end",
                         _ => "start",
                     };
+                    let font = if *font == crate::text::TextFont::Game { "game" } else { "ui" };
                     json!({ "op": "text", "x": at[0], "y": at[1], "text": text, "color": c(color), "size": size,
-                        "align": align, "bold": bold, "shadow": c(shadow) })
+                        "align": align, "bold": bold, "shadow": c(shadow), "font": font, "shadowWidth": step,
+                        "shadowRing": ring, "tabular": tabular, "dropShadow": drop.as_ref().map(|(dc, y)| json!({ "color": c(&Some(*dc)), "y": y })) })
                 }
                 Cmd::Image { src, rect, tint, fit } => {
                     let fit = match fit {

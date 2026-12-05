@@ -75,7 +75,9 @@ bool holds = false;
 bool dlss_fg_holds() { return holds; }
 uint64_t antilag_frame() { return 0; }   // (vk_antilag.cpp: AMD Anti-Lag 2 not on here)
 // (vk_framegen.cpp hud_source: FSR 3.1's source with the HUD marked; no picture copied here, the frame as it is)
-bool hud_source(VkCommandBuffer, int, uint32_t, uint32_t, int, int, uint32_t, uint32_t, bool) { return false; }
+bool hud_source(VkCommandBuffer, VkImageView, VkFormat, uint32_t, uint32_t, int, int, uint32_t, uint32_t, bool) {
+    return false;
+}
 int fsr_calls = 0, fsr_result = 1;
 bool last_native_pq = false;
 int fsr3fi_frames(VkCommandBuffer, OutSet&, int, uint32_t w, uint32_t h, uint64_t sequence, bool native_pq, const float* t,
@@ -110,7 +112,7 @@ int64_t now_ns() { return 1000000; }
 // (compat/longshot_env.h's reading of a switch's value: RX_VK_FG_GAME_CLOCK, read by framegen_record, is unset here)
 bool env_value_off(const char* v) { return v && v[0] == '0'; }
 int display_refresh_mhz() { return 60000; }
-int menu_framegen_target() { return 0; }
+int framegen_target_row() { return 0; }
 int64_t gpu_time_ns() { return 0; }
 bool auto_guard_enabled() { return true; }
 #if __has_include("framegen_auto.h")

@@ -11,9 +11,11 @@ import type { ModsEntry, ModsPlace } from "./mods.ts";
 /** The `mod` of a declaration the menu makes itself (a tab, a page, a heading, a link, one of its own lines). */
 export const MENU_OWN = "@menu";
 
-/** The links that show only while a row is shown and on (layout.ts `shownWith`), by the link's key. */
-const SHOWN_WITH: ReadonlyMap<string, string> = new Map([...TABS, ...PAGES].flatMap((p) =>
-  p.entries.flatMap((e) => ("link" in e && e.shownWith ? [[e.link, e.shownWith] as const] : []))));
+/** The links that show only while a row is shown and on (layout.ts `shownWith`), by the link's key; `any`: shown whatever
+ *  the row's value (`whateverValue`). */
+const SHOWN_WITH: ReadonlyMap<string, { readonly key: string; readonly any: boolean }> = new Map([...TABS, ...PAGES].flatMap((p) =>
+  p.entries.flatMap((e) => ("link" in e && e.shownWith
+    ? [[e.link, { key: e.shownWith, any: e.whateverValue === true }] as const] : []))));
 
 /** The links' entries of the layout, by key. */
 const LINKS = new Map([...TABS, ...PAGES].flatMap((p) => p.entries.flatMap((e) => ("link" in e ? [[e.link, e] as const] : []))));
@@ -47,8 +49,9 @@ export function ownedOf(states: readonly (SettingsHostRow | null)[]): string {
   return of ? `${on} / ${of}` : "";
 }
 
-/** The rows a link shows with (SHOWN_WITH's): a page's layout changes with their value, not only with what is shown. */
-export const SHOWN_WITH_ROWS: ReadonlySet<string> = new Set(SHOWN_WITH.values());
+/** The rows a link shows with only while they are on (SHOWN_WITH's): a page's layout changes with their value, not only with
+ *  what is shown. */
+export const SHOWN_WITH_ROWS: ReadonlySet<string> = new Set([...SHOWN_WITH.values()].filter((w) => !w.any).map((w) => w.key));
 
 /** The flags of a declaration of the menu's own: none (one object for all of them). */
 const OWN_FLAGS: SettingsHostDecl["flags"] = Object.freeze({ restart: false, presetExempt: false, stopsAtEnds: false,
@@ -565,6 +568,7 @@ export const UPSCALER = {
   XESS: 7,
   XESS_AA: 8,
   SGSR2: 9,
+  MAKO: 10,
 } as const;
 
 /** Fixed Render resolution stop percents by INI value 0..9 (`gpu/vk/upscaler_rows.h kPercent`). */
@@ -614,7 +618,7 @@ export function upscalerLabels(d: SettingsHostDecl, values: readonly number[], t
 }
 
 /** The Upscaler (`dlss`) row's values as it lists them: Off first, then the engines alone (the game's own, DLSS,
- *  FSR 3.1, FSR 4, XeSS, GSR 2), each that runs here (`d.notPickable` leaves out the others, but the engine of `now`). DLAA, FSR 4's and XeSS's
+ *  FSR 3.1, FSR 4, XeSS, GSR 2, MAKO), each that runs here (`d.notPickable` leaves out the others, but the engine of `now`). DLAA, FSR 4's and XeSS's
  *  native AA are their engine's 100% on the Render resolution row, so the row shows their engine while they run. */
 export function upscalerEngines(d: SettingsHostDecl, now: number): number[] {
   const engine = upscalerEngine(now);
@@ -634,7 +638,7 @@ export function upscalerEngines(d: SettingsHostDecl, now: number): number[] {
 export function resolutionStops(upscaler: number): readonly number[] {
   if (nativeUpscalerOf(upscaler) !== null)
     return SLIDER_STOPS;
-  if (upscaler === UPSCALER.FSR3 || upscaler === UPSCALER.SGSR2)
+  if (upscaler === UPSCALER.FSR3 || upscaler === UPSCALER.SGSR2 || upscaler === UPSCALER.MAKO)
     return FSR3_STOPS;
   if (upscaler === UPSCALER.OFF)
     return OFF_STOPS;
@@ -857,8 +861,8 @@ export function pageLines(decls: readonly SettingsHostDecl[], page: string,
       continue;
     const withKey = d.kind === "link" ? SHOWN_WITH.get(d.key) : undefined;
     if (withKey !== undefined) {
-      const w = stateOf(withKey);
-      if (!w || !w.shown || w.value === 0)
+      const w = stateOf(withKey.key);
+      if (!w || !w.shown || (!withKey.any && w.value === 0))
         continue;
     }
     if (pending) {

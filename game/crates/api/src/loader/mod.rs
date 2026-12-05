@@ -8,7 +8,8 @@
 //!   now, as the builder's stamp has them.
 //! - [`Loader`]: at the start, every mod found ([`Loader::scan`], on the host's main thread from `game_init`, before
 //!   the guest's first instruction): folders of the emulators' layout (`romfs`, `exefs`, `cheats`, an `exefs_patches`
-//!   set), folders with `mod.toml`, packages (`.lsmod`, a `.zip` with `mod.toml` at its root), Longshot's system mods
+//!   set, whose row says to import it, or that it was), folders with `mod.toml`, packages (`.lsmod`, a `.zip` with
+//!   `mod.toml` at its root), Longshot's system mods
 //!   (native ones from the compile-time list, script ones from `system_mods/`), one row each, in the list's order
 //!   (system mods first); the manifests resolved, the ExeFS patches' state against the build's list, and the Mods
 //!   tab's first rows. At the first acquire phase ([`Loader::start`]) the services are told the mods and their grants,
@@ -296,6 +297,8 @@ pub struct Row {
     pub fault_stop: Option<crate::script::FaultStop>,
     /// The version `profile.json` pins.
     pub version: Option<String>,
+    /// Its manifest asks to load last (`"order": "last"`): the list keeps it below the mods that don't.
+    pub loads_last: bool,
     /// `profile.json` had a `"granted"` list for it (a prompt for more is an update's).
     pub had_granted: bool,
     /// Why it is held back this start.
@@ -320,7 +323,7 @@ pub struct Row {
     pub start_grants: Grants,
     /// Its content stage's outputs (`modcache/content/<key>/`), served as its own files.
     pub content_out: Option<PathBuf>,
-    /// Its ExeFS patch files against the build's list (a mod of the emulators' layout with an `exefs` folder).
+    /// Its ExeFS patch files against the build's list (a manifest mod with permission or an emulator-layout mod).
     pub exefs: Option<Exefs>,
     /// Its code modules (`exefs/subsdk*`) against the build's list (`exefs_modules.txt`): each file and its state.
     pub modules: Vec<ModuleState>,
@@ -328,7 +331,8 @@ pub struct Row {
     pub code_hash: Option<String>,
     /// Its code waits for the player to accept its warning (the Mods tab's [`Edit::Accept`]).
     pub asks: bool,
-    /// A mod of the emulators' layout whose code a manifest mod holds (its converted copy): built with that one.
+    /// A mod of the emulators' layout whose code a manifest mod holds (its converted copy): built with that one. A
+    /// patch set's: a manifest mod has its patch files, switched on or not (it was imported).
     pub copied: bool,
     /// Its code is observe-only (`mods_stamp::observe_only`): taken with no acceptance and no warning, never asked
     /// again when it changes.
@@ -379,6 +383,7 @@ impl Row {
             why: String::new(),
             fault_stop: None,
             version: None,
+            loads_last: false,
             had_granted: false,
             held: None,
             live: false,
@@ -479,10 +484,17 @@ pub struct Loader {
     files_from: Vec<String>,
     /// The mods of `files_from` that are off or gone and still served: nothing could be built without them.
     stale_files: Vec<String>,
+    /// Where a change that may need a restart to show is noted: the game's one, a test's its own.
+    restart_note: &'static crate::services::restart_note::RestartNote,
+    /// While the layers are held: the served mods that were off or gone (`true`) when they were last looked through
+    /// for removed files, so that is done once a change and not each frame.
+    swept: Vec<(String, bool)>,
     /// The paths the last rebuild of the layers held back to the next start, each with the file it would have served.
     held: Vec<hot::Held>,
     /// The paths of those served as the game's own, the file served before having left.
     reverted: Vec<String>,
+    /// The archives the layers serve as one of several mods' copies: what the Mods tab's archive sentences count.
+    archives: SharedArchives,
     tab: TabHandle,
     tab_dirty: bool,
     edits_done: u64,
@@ -654,6 +666,15 @@ pub fn folder_matches(rel: &str, id: &str) -> bool {
         && (rel.len() == id.len() || rel.as_bytes()[rel.len() - id.len() - 1] == b'/')
 }
 
+/// An unconverted patch set: its parent folder is `exefs_patches` (any case). The walk already required a patch file
+/// there, and the row has no `exefs/` of its own, so the build has not listed it.
+fn unconverted_patch_set(path: &Path) -> bool {
+    path.parent()
+        .and_then(Path::file_name)
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("exefs_patches"))
+}
+
 impl Loader {
     /// Why a player's script is not started in this game: the sandbox's own reason when it gave one (what was not
     /// confined and what lets it), else the general one.
@@ -700,8 +721,11 @@ impl Loader {
             textures_changed: false,
             files_from: Vec::new(),
             stale_files: Vec::new(),
+            restart_note: &crate::services::restart_note::RESTART_NOTE,
+            swept: Vec::new(),
             held: Vec::new(),
             reverted: Vec::new(),
+            archives: SharedArchives::new(),
             tab: TabHandle::default(),
             tab_dirty: true,
             edits_done: 0,
@@ -977,18 +1001,29 @@ impl Loader {
         let mut order: Vec<usize> = (0..self.rows.len()).collect();
         order.sort_by_key(|&i| !self.rows[i].is_manifest());
         let mut brought: Vec<String> = Vec::new();
+        // (every manifest mod's patches, on or not: an exefs_patches set one of them has is imported)
+        let mut converted: Vec<String> = Vec::new();
         for i in order {
             if self.rows[i].system || !(self.rows[i].is_manifest() || self.plain_code_row(i)) {
                 continue;
             }
             let files = self.code_files(i);
             if files.is_empty() {
+                // (a patch set has no exefs/: its files, named as `mod import` writes them, in a manifest mod)
+                if unconverted_patch_set(&self.rows[i].path) {
+                    let tree = exefs::DiskTree(&*self.cfg.disk);
+                    let set = code_mods::patch_set_files(&code_mods::InTree { tree: &tree, dir: &self.rows[i].path });
+                    self.rows[i].copied = code_mods::patch_hash(&set).is_some_and(|h| converted.contains(&h));
+                }
                 continue;
             }
             let hash = code_hash(&files);
             let id = self.rows[i].id.clone();
             let plain = !self.rows[i].is_manifest();
             let patches = code_mods::patch_hash(&files);
+            if !plain {
+                converted.extend(patches.clone());
+            }
             if plain && patches.as_ref().is_some_and(|h| brought.contains(h)) {
                 log(&format!("mods: {id}: another mod brings the same code (its converted copy): built with that one"));
                 self.rows[i].copied = true;
@@ -1117,7 +1152,8 @@ impl Loader {
     }
 
     /// The start's RomFS layers (`content::layers`), published whole before the game's first open: each mod that
-    /// loads with files to serve is a layer, in the list's order (a mod lower in it wins a file two mods have). A
+    /// loads with files to serve is a layer, in the list's order (a mod lower in it wins a file two mods have; an
+    /// archive several mods ship is served as one, each file inside it from the mod that changed it). A
     /// layer's files are its content stage's outputs (their `romfs/`, [`Loader::content_stage`]) and then its own
     /// `romfs` folder's files and folders; a folder named as an archive (its name ends in `.zs`) holds member files
     /// instead. Links are left out (a mod's files are its own folder's; two links back up made the C's walk endless).
@@ -1144,9 +1180,10 @@ impl Loader {
         }
         let mut b = layers.builder();
         let sources = self.layer_sources();
-        let (files, layer, merged) =
+        let (files, layer, merged, archives) =
             build_layers(self.cfg.disk.as_ref(), &self.cfg.cache_dir, &sources, None, &mut b, rom);
         self.files_from = self.files_sources();
+        self.archives = archives;
         if layer == 0 && sizes.is_some() {
             // (the game reads its own size table: what a mod switched on later is checked against)
             self.start_sizes = Some(None);
@@ -1161,6 +1198,10 @@ impl Loader {
             if let (Some(rom), Some(m)) = (rom, merged) {
                 content::merge::sweep(rom, &self.cfg.cache_dir, &m.used, content::merge::FILES_MAX);
             }
+            // (the scan published the tab before the layers existed: the archive sentences are in this snapshot.
+            // A rebuild while the game runs takes in the archives it serves, and the tab is published later, with the
+            // services)
+            self.publish_rows(None);
         }
         files
     }
@@ -1762,6 +1803,7 @@ impl Loader {
     fn read_state(&mut self) {
         self.rows.sort_by_key(|a| a.id.to_ascii_lowercase());
         let Some(path) = self.cfg.list_path() else {
+            self.put_last();
             self.sync_tab();
             return;
         };
@@ -1812,7 +1854,32 @@ impl Loader {
                 placed += 1;
             }
         }
+        self.put_last();
         self.sync_tab();
+    }
+
+    /// Whether the copy of `id` the start would take asks to load last: of the copies not left out for another
+    /// ([`Loader::copy_left_out`]), the `pin`ned version, else the newest.
+    fn asks_last(&self, id: &str, pin: Option<&str>) -> bool {
+        let copies = (0..self.found.len())
+            .filter(|&i| {
+                let f = &self.found[i];
+                f.id == id && !f.system && f.ok() && !self.copy_left_out(i)
+            })
+            .filter_map(|i| self.found[i].manifest.as_deref());
+        let pin = pin.and_then(|v| Version::parse(v, false));
+        let chosen = copies.filter(|m| pin.is_none_or(|p| m.version == p)).max_by_key(|m| m.version);
+        chosen.is_some_and(|m| m.loads_last)
+    }
+
+    /// The rows that ask to load last moved below the others, each group keeping the list's order.
+    fn put_last(&mut self) {
+        for i in 0..self.rows.len() {
+            let id = &self.rows[i].id;
+            let pin = self.list.entry(id).and_then(|e| e.string("version")).flatten();
+            self.rows[i].loads_last = self.rows[i].is_manifest() && self.asks_last(id, pin.as_deref());
+        }
+        self.rows.sort_by_key(|r| r.loads_last);
     }
 
     /// The system mods first in the tab's list, each on as `profile.json` says, else as its manifest does.
@@ -2601,11 +2668,6 @@ impl Loader {
         if !self.watches() {
             return;
         }
-        // (the map's loads followed, for the reload of the map after a rebuild)
-        if self.layers_host.is_some() {
-            let dev = self.layers_host.as_ref().is_some_and(|h| h.dev_mode());
-            crate::services::reload::RELOAD.watch(dev);
-        }
         // (the presets' folders, of mods off at the start too: one may be turned on)
         for r in &self.rows {
             let found = self.found.iter().find(|f| f.id == r.id);
@@ -2721,11 +2783,6 @@ impl Loader {
 
     /// The watch's step, at the frame's end (before the switches' stops): Shift+F8, then what is due.
     fn watch_frame(&mut self, main: &MainThread, services: &mut Services, scripts: &mut dyn ScriptHost) {
-        // (the reload of the map a rebuild asked for, under way or asked)
-        let reload = &crate::services::reload::RELOAD;
-        if reload.watching() {
-            reload.frame(main, &crate::services::reload::GameGame);
-        }
         self.reload_key();
         // (a theme file saved, or a mod that gives themes switched: the list published again, the menu's choices and
         // rows read again)
@@ -3004,7 +3061,9 @@ impl Loader {
     /// in its place: neither it nor a row past it moves.
     fn move_to(&mut self, i: usize, j: usize) {
         let between = &self.rows[i.min(j)..=i.max(j)];
-        if i == j || self.rows[i].gone || between.iter().any(|r| r.system) {
+        // (nor does a mod pass between the ones that load last and the others: the next start would put it back)
+        let last = self.rows[i].loads_last;
+        if i == j || self.rows[i].gone || between.iter().any(|r| r.system || r.loads_last != last) {
             return;
         }
         let row = self.rows.remove(i);
@@ -3065,7 +3124,10 @@ impl Loader {
             }
             _ => {
                 let j = if op == 2 { i.checked_sub(1) } else { Some(i + 1) };
-                let Some(j) = j.filter(|&j| j < self.rows.len()) else { return };
+                let Some(j) = j.filter(|&j| j < self.rows.len() && self.rows[j].loads_last == self.rows[i].loads_last)
+                else {
+                    return;
+                };
                 self.rows.swap(i, j);
                 log(&format!(
                     "mods: {} moved {} (at the next start)",
@@ -3196,6 +3258,17 @@ impl Loader {
         let r = &self.rows[i];
         let removed = self.removed_later.contains(&r.id);
         const REMOVED: &str = "Removed while the game runs: it stays until the next start.";
+        let mut all = String::new();
+        if let Some(e) = &r.exefs {
+            for note in &e.built_notes {
+                all.push_str(note);
+                if !note.ends_with('.') {
+                    all.push('.');
+                }
+                all.push(' ');
+            }
+        }
+        all.push_str(&self.list_note());
         if let RowKind::Files { romfs, exefs, cheats } = r.kind {
             let mut has: Vec<String> = Vec::new();
             if romfs {
@@ -3225,27 +3298,34 @@ impl Loader {
             if cheats {
                 has.push("cheats (on its page)".into());
             }
-            let mut note = self.list_note();
             if let Some(e) = &r.exefs {
-                note.push_str(&exefs_note(e, r.enabled));
+                all.push_str(&exefs_note(e, r.enabled));
+            } else if exefs && unconverted_patch_set(&r.path) {
+                // (no exefs/ of its own: the build does not read the folder; import copies the files into a mod's)
+                all.push_str(if r.copied {
+                    "Imported: another mod has these patch files (its converted copy). Check that mod's row for acceptance and build status. This folder can be removed."
+                } else {
+                    "Import this folder once with `Longshot.exe mod import <folder>`: its code patches are not built in until then."
+                });
             }
             // (its code modules' states are a line of their own on its page: TabRow::modules)
             if removed {
-                note.push_str(REMOVED);
+                all.push_str(REMOVED);
             } else if self.stale_files.contains(&r.id) {
-                note.push_str(STILL_SERVED);
+                all.push_str(STILL_SERVED);
             } else if let Some(why) = r.deferred {
-                note.push_str(why.note());
+                all.push_str(why.note());
             } else if r.live {
                 if r.enabled {
-                    note.push_str("On: its files are served from their next load.");
+                    all.push_str("On: its files are served from their next load.");
                 }
             } else if r.late {
-                note.push_str("Added while the game runs: applies at the next start.");
+                all.push_str("Added while the game runs: applies at the next start.");
             } else if r.enabled != r.start_enabled {
-                note.push_str("Applies at the next start.");
+                all.push_str("Applies at the next start.");
             }
-            return (format!("A mod of the emulators' layout: {}.", has.join(", ")), note.trim_end().to_owned());
+            self.push_archive(&mut all, &r.id);
+            return (format!("A mod of the emulators' layout: {}.", has.join(", ")), all.trim_end().to_owned());
         }
         let f = r.chosen.map(|c| &self.found[c]).or_else(|| self.found.iter().find(|f| f.id == r.id));
         let mut detail = String::new();
@@ -3304,7 +3384,6 @@ impl Loader {
             State::Failed => format!("Did not start: {}.", r.why),
             State::Stopped => format!("Stopped for this session: {}.", r.why),
         };
-        let mut all = self.list_note();
         all.push_str(if removed {
             REMOVED
         } else if self.stale_files.contains(&r.id) {
@@ -3314,7 +3393,35 @@ impl Loader {
         } else {
             &note
         });
+        self.push_archive(&mut all, &r.id);
         (detail.trim_end().to_owned(), all.trim_end().to_owned())
+    }
+
+    /// The Mods tab's sentences for archives the mod `id` shares with another, as the layers serve them now: how many
+    /// are served as one, and how many files inside them a mod lower in the list took. A space before them when the
+    /// note so far does not end on one.
+    fn push_archive(&self, note: &mut String, id: &str) {
+        let (mut merged, mut lost) = (0usize, 0usize);
+        for (_, n) in self.archives.values().flatten().filter(|(of, _)| of == id) {
+            merged += 1;
+            lost += n;
+        }
+        let mut more = String::new();
+        if merged > 0 {
+            let verb = if merged == 1 { "is" } else { "are" };
+            more.push_str(&format!("{merged} of its archives {verb} served as one with other mods' copies. "));
+        }
+        if lost > 0 {
+            let (noun, verb) = if lost == 1 { ("file", "is") } else { ("files", "are") };
+            more.push_str(&format!("{lost} {noun} inside them {verb} taken by a mod lower in the list. "));
+        }
+        if more.is_empty() {
+            return;
+        }
+        if !note.is_empty() && !note.ends_with(' ') {
+            note.push(' ');
+        }
+        note.push_str(&more);
     }
 
     pub(super) fn list_note(&self) -> String {
@@ -3384,7 +3491,7 @@ impl Loader {
             rebuild: self.rebuild_needed(),
             list_bad: self.list_bad,
             unsaved: self.unsaved,
-            reload: crate::services::reload::RELOAD.offer(),
+            restart_later: self.restart_note.due(),
             safe_start: self.cfg.safe_start,
         });
         self.tab_dirty = false;
@@ -3472,9 +3579,14 @@ struct LayerSource {
     language: Option<crate::game_languages::Added>,
 }
 
+/// The archives served as one of several mods' copies, by their key in the layers: each copy's mod, and its changes of
+/// files inside that a mod lower in the list took. Kept path by path, so a path that hot reload holds back keeps its
+/// own (`content::merge::Merged::archives`, by the mods' ids).
+type SharedArchives = std::collections::BTreeMap<String, Vec<(String, usize)>>;
+
 /// Each source's layer added to `b` (see [`Loader::publish_layers`]), and with `rom` the merged-file step run over them:
-/// the files added, the layers, and what the step did. `served`: a rebuild while the game runs, with the switched mods
-/// it serves (the layers' lines are not said again). Any thread.
+/// the files added, the layers, what the step did, and the archives it serves as one. `served`: a rebuild while the
+/// game runs, with the switched mods it serves (the layers' lines are not said again). Any thread.
 fn build_layers(
     disk: &dyn Disk,
     cache_dir: &Path,
@@ -3482,7 +3594,7 @@ fn build_layers(
     served: Option<&[String]>,
     b: &mut content::layers::Builder<'_>,
     rom: Option<&dyn content::merge::Rom>,
-) -> (usize, usize, Option<content::merge::Merged>) {
+) -> (usize, usize, Option<content::merge::Merged>, SharedArchives) {
     let again = served.is_some();
     let mut parts = content::merge::Parts::default();
     // (each layer's mod, by its number: 0 is the game)
@@ -3586,7 +3698,15 @@ fn build_layers(
             None => {}
         }
     }
-    (files, layer, merged)
+    let archives: SharedArchives = merged
+        .iter()
+        .flat_map(|m| &m.archives)
+        .map(|(key, copies)| {
+            let of = copies.iter().filter_map(|(l, lost)| Some((names.get(*l)?.clone(), *lost)));
+            (key.clone(), of.collect())
+        })
+        .collect();
+    (files, layer, merged, archives)
 }
 
 /// Every file and folder under `dir` added to the table being built as layer `layer`'s (`rel`: `dir`'s RomFS path,

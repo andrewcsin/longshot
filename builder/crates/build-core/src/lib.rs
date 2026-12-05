@@ -36,6 +36,7 @@ pub mod fsx;
 pub mod game_env;
 pub mod game_layout;
 pub mod game_log;
+pub mod gamecube;
 pub mod jobs;
 pub mod key;
 pub mod lock;
@@ -56,11 +57,13 @@ pub mod settings_folder;
 pub mod switch2;
 pub mod user_folder;
 pub mod vulkan;
+#[cfg(windows)]
+pub mod winusb;
 
 mod error;
 mod sys;
 
-pub use error::{Error, IoContext, Result, disk_full, is_disk_full};
+pub use error::{Error, IoContext, NoCode, Result, disk_full, is_disk_full};
 
 /// An on/off switch's value, as the game reads one (`gpu/vk/compat/longshot_env.h`): `1`, `on`, `yes`, `true` on;
 /// empty, `0`, `off`, `no`, `false` off (any case, spaces around); `None` for any other word. The one parser of the

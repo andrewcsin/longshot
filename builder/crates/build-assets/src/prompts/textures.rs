@@ -155,6 +155,7 @@ pub fn face_layers(face: &str, inp: &Inputs<'_>, log: &mut dyn FnMut(String)) ->
     for (name, s) in NOTES {
         let t = inp.tex(name)?;
         let (w, h) = (t.width, t.height);
+        #[allow(clippy::needless_range_loop, reason = "the keyboard's 256 keys run past PADS, read only for a pad")]
         for p in 0..note_inputs {
             if !keep(s, p) {
                 continue;

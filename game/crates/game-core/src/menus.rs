@@ -437,9 +437,6 @@ fn hit_test(screen: u64, h: &mut Hit) {
         }
     });
     list_boxes(h);
-    if on_back_prompt(h.x, h.y) || prompt_at(h.x, h.y).is_some() {
-        return;
-    }
     for i in 0..h.n {
         let r = h.rect[i];
         if h.x < r.x0 || h.x > r.x1 || h.y < r.y0 || h.y > r.y1 {
@@ -1754,6 +1751,29 @@ mod tests {
         note_guide(OVERLAY, 0, 3);
         assert_eq!(prompt_at(800.0, -1000.0), Some(3), "on it");
         assert_eq!(prompt_at(950.0, -1000.0), None, "beside it");
+        // A button overlapping the guide wins; off the button the guide remains available.
+        const SCREEN: u64 = 0x5200_3000;
+        const ENTRY: u64 = SCREEN + 0x100;
+        const BUTTON: u64 = SCREEN + 0x200;
+        const BOX: u64 = SCREEN + 0x300;
+        host_sys::fake::write_u64(SCREEN + 144, ENTRY);
+        host_sys::fake::write_u64(ENTRY + 24, BUTTON);
+        host_sys::fake::write_u64(BUTTON + 0x58, BOX);
+        let b = |at: u64, v: f32| host_sys::fake::write_u32(BOX + at, v.to_bits());
+        b(layout::BOX_MATRIX, 1.0);
+        b(layout::BOX_MATRIX + 16, 1.0);
+        b(layout::BOX_MATRIX + 36, 800.0);
+        b(layout::BOX_MATRIX + 40, -1000.0);
+        for (i, v) in [-50.0, -40.0, 100.0, 80.0].into_iter().enumerate() {
+            b(layout::BOX_RECT + 4 * i as u64, v);
+        }
+        let mut h = Hit { x: 800.0, y: -1000.0, ..Hit::EMPTY };
+        hit_test(SCREEN, &mut h);
+        assert_eq!(h.hit, BUTTON, "button over guide");
+        h.y = -1045.0;
+        hit_test(SCREEN, &mut h);
+        assert_eq!(h.hit, 0, "off button");
+        assert_eq!(prompt_at(h.x, h.y), Some(3), "on guide");
         // (a wider picture, the overlay over the whole of it: 1000 in the middle 16:9 is 750 in the overlay's units)
         set_system_overlay_units(0.75);
         assert_eq!(prompt_at(1000.0, -1000.0), Some(3));

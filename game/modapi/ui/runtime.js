@@ -2485,13 +2485,17 @@
     measure(text, o) {
       const size = textSize("measure", o && o.size);
       const t = typeof text === "string" ? text : StringC(text);
-      const font = drawFont("measure", o && o.font), def = { fontSize: size,
+      // (a style's fontSize is 6 at the least: a smaller Canvas text measured at 6 and scaled, its size in proportion,
+      //  as the host measures at a virtual px a pixel)
+      const at = size < 6 ? 6 : size;
+      const font = drawFont("measure", o && o.font), def = { fontSize: at,
         fontWeight: o && o.weight === "bold" ? "bold" : "normal" };
       if (font !== null)
         def.font = font;
       if (o && o.tabular === true)
         def.fontVariantNumeric = "tabular";
-      return measure(t, def);
+      const m = measure(t, def);
+      return at === size ? m : freezeOne({ width: m.width * size / at, height: m.height * size / at });
     },
   };
 

@@ -353,8 +353,13 @@ static int image_region(uint64_t addr, uint64_t *base, uint64_t *size, uint32_t 
 }
 
 static void query_memory(uint64_t out, uint64_t addr) {
-    static int whole = -1;
-    if (whole < 0) whole = env_on("HOS_QUERY_MEMORY_OLD");
+    static int whole_cache = -1;
+    int whole = __atomic_load_n(&whole_cache, __ATOMIC_RELAXED);
+    if (whole < 0) {
+        const int value = env_on("HOS_QUERY_MEMORY_OLD");
+        if (__atomic_compare_exchange_n(&whole_cache, &whole, value, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+            whole = value;
+    }
     uint64_t base = 0, size = 0;
     uint32_t state = 0, perm = 0;   /* Free */
     uint64_t stack, stack_size, output, output_size;

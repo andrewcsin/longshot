@@ -16,7 +16,7 @@ The fixture runs the real code cut from the source (image_region, query_memory) 
 Broken variants (one region for everything, .data reported as code, a region one byte short, only the first region
 looked at) must fail.
 
-python -I tests/test_query_memory.py [--cc gcc]
+python -I tests/test_query_memory.py [--cc COMPILER]   (--cc, else CC, else gcc or clang)
 """
 import argparse
 import os
@@ -25,11 +25,12 @@ import sys
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{cc}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))  # (python -I leaves the check's own folder off the path)
 from srccut import block  # noqa: E402
+from compiler_command import compiler_command, parse_compiler  # noqa: E402
 
 REGION = "static int image_region(uint64_t addr, uint64_t *base, uint64_t *size, uint32_t *state, uint32_t *perm) {"
 QUERY = "static void query_memory(uint64_t out, uint64_t addr) {"
@@ -145,8 +146,11 @@ int main(int argc, char **argv) {
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc")
     a = p.parse_args()
+    cc = parse_compiler(a.cc) if a.cc else compiler_command("CC", "gcc", "clang")
+    if not cc or not cc[0]:
+        raise SystemExit("missing C compiler (set CC or install gcc or clang)")
     src = (ROOT / "host" / "hos_svc.c").read_text(encoding="utf-8")
     parts = {"@REGION@": block(src, REGION), "@QUERY@": block(src, QUERY)}
     check("query_memory(c->x[0], c->x[2]);" in src, "svc 6 no longer answers through query_memory")
@@ -165,7 +169,7 @@ def main():
         c, exe = Path(tmp) / (name + ".c"), Path(tmp) / (name + ".exe")
         c.write_text(text, encoding="utf-8")
         subprocess.run(
-            [a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I",
+            cc + ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I",
              str(ROOT / "gpu" / "vk" / "compat"), str(c), "-o", str(exe)],
             check=True,
         )

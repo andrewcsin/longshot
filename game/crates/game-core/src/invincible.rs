@@ -244,10 +244,28 @@ mod tests {
         update();
         assert_eq!(calls.get(), 3, "out: nothing more asked");
 
+        // the game's own names in the list beside Longshot's (its moment of invincibility after a revival fairy, say):
+        // turned off, only Longshot's goes, the game's stay in their order, and the game's function, which would empty
+        // the list, is not asked
+        const GAME: [u32; 2] = [0x1234_5678, 0x9abc_def0];
+        crate::debug::set_invincible(true);
+        list(3, &[GAME[0]]);
+        update();
+        assert_eq!(calls.get(), 4);
+        fake::write_u32(NAMES + 4, GAME[1]); // (the game adds one more after Longshot's: the ring wraps)
+        fake::write_u32(LIFE + layout::NAMES_COUNT.offset(), 3);
+        crate::debug::set_invincible(false);
+        update();
+        let kept = |i: u32| u32_at(NAMES + u64::from((3 + i) % SIZE.cast_unsigned()) * 4);
+        assert_eq!((count(), kept(0), kept(1)), (2, GAME[0], GAME[1]), "the game's names kept, in their order");
+        assert_eq!((calls.get(), holds(LIFE, layout::NAME)), (4, Some(false)), "Longshot's alone taken out, by hand");
+        update();
+        assert_eq!(calls.get(), 4);
+
         fake::write_u64(LIFE, 0x8f00_2000); // (not a life component: nothing is asked of it)
         crate::debug::set_invincible(true);
         update();
-        assert_eq!(calls.get(), 3);
+        assert_eq!(calls.get(), 4);
         crate::debug::set_invincible(false);
     }
 }

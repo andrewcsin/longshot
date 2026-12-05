@@ -244,6 +244,66 @@ mod tests {
         }
     }
 
+    /// Another screen beside the map screen: its vtable, and its two projections as the game has them.
+    const OTHER: u64 = 0x9400_0000;
+
+    fn make_other_screen(vtable: u64) {
+        fake::map(OTHER, 0x1000);
+        fake::write_u64(OTHER, vtable);
+        for (i, v) in layout::HUD_PROJECTION_SCALES.into_iter().zip([0.5f32, 0.9, 0.5, -0.9]) {
+            fake::write_u32(OTHER + layout::HUD_PROJECTION + 4 * i, v.to_bits());
+        }
+    }
+
+    /// The other screen's scales during its update, and after it.
+    fn update_other() -> ([f32; 4], [f32; 4]) {
+        let read = || {
+            layout::HUD_PROJECTION_SCALES.map(|i| {
+                let at = OTHER + layout::HUD_PROJECTION + 4 * i;
+                f32::from_bits(u32::from_le_bytes(fake::read(at, 4).try_into().unwrap()))
+            })
+        };
+        let u = hud_update_begin(OTHER);
+        let during = read();
+        hud_update_end(u);
+        (during, read())
+    }
+
+    #[test]
+    fn the_hud_a_mod_hides_takes_the_text_boxes_and_the_ocarina_with_it() {
+        const DRAWN: [f32; 4] = [0.5, 0.9, 0.5, -0.9];
+        // (the game's screens by vtable: the screen update's slot-88 table below each type name's table)
+        const HIDDEN: [(&str, u64); 7] = [
+            ("MessageDialogScreen", 0x84c0_91f8),
+            ("UIDemoNicknameScreen", 0x84c0_56b8),
+            ("UIMessageInGameScreen", 0x84c0_9678),
+            ("UIMessageDemoScreen", 0x84c0_8e60),
+            ("UIBalloonMessageScreen", 0x84c0_42e8),
+            ("UITalkScreen", 0x84c0_ffb0),
+            ("UIOcarinaScreen", 0x84c0_a4f8),
+        ];
+        // (the conversation log is opened by the player, as the pause menu; the system window asks about saves)
+        const LEFT: [(&str, u64); 2] = [("UIMessageLogScreen01", 0x84c0_9a10), ("UISystemWindowScreen", 0x84c0_fbf8)];
+        let _switch = MOD_SWITCH.lock().unwrap_or_else(PoisonError::into_inner);
+        let main = MainThread::for_tests();
+        for running in [false, true] {
+            RUNNING.store(running, Ordering::Release);
+            for (name, vtable) in HIDDEN.into_iter().chain(LEFT) {
+                make_map_screen(true);
+                make_other_screen(vtable);
+                assert_eq!(update_other(), (DRAWN, DRAWN), "{name}: nothing hides it (the mod on: {running})");
+                assert!(game_core::pause::hud_hide(&main, true));
+                let hidden = update_other();
+                assert!(game_core::pause::hud_hide(&main, false));
+                let shown_again = update_other();
+                let want = if HIDDEN.iter().any(|h| h.1 == vtable) { [0.0; 4] } else { DRAWN };
+                assert_eq!(hidden, (want, DRAWN), "{name}: while a mod hides the HUD (the mod on: {running})");
+                assert_eq!(shown_again, (DRAWN, DRAWN), "{name}: drawn again once given back (the mod on: {running})");
+            }
+        }
+        RUNNING.store(false, Ordering::Release);
+    }
+
     #[test]
     fn while_the_mod_is_off_an_update_changes_nothing() {
         let _switch = MOD_SWITCH.lock().unwrap_or_else(PoisonError::into_inner);

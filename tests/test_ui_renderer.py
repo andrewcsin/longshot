@@ -228,6 +228,10 @@ def check_popouts(c):
     c.true("host/posix/display_sdl.c: a closed pop-out frees both its buffers", "free(p->pix), free(p->spare);" in turn)
     win =(ROOT / "host/display.c").read_text(encoding="utf-8")
     proc = block(win, "static LRESULT CALLBACK pop_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {")
+    show = block(win, "void hos_display_popout_show(uint64_t key, const void *bgra, uint32_t w, uint32_t h, uint32_t stride) {")
+    c.true("host/display.c: a paint message that could not be posted clears fresh, so the next picture posts again",
+           "if (to && !PostMessageW(to, WM_APP + 18, 0, 0)) {" in show
+           and 0 <= show.find("if (to && !PostMessageW(") < show.find("if (p) p->fresh = 0;"))
     c.true("host/display.c: a pop-out window's close hides it and tells UI, never ends the game",
            "p->close = 1" in proc and "hos_window_closed_exit" not in proc)
     # (a text field in a pop-out takes Ctrl+V and Shift+Insert as the game window's does: the clipboard's first line)

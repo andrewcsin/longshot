@@ -1172,7 +1172,14 @@ void hos_display_popout_show(uint64_t key, const void *bgra, uint32_t w, uint32_
         break;
     }
     ReleaseSRWLockExclusive(&pop_lock);
-    if (to) PostMessageW(to, WM_APP + 18, 0, 0);
+    if (to && !PostMessageW(to, WM_APP + 18, 0, 0)) {
+        /* (not posted, its thread's queue full: no paint will clear fresh, so it is cleared here and the next picture
+           posts again; none was on its way, as fresh was clear before this one) */
+        AcquireSRWLockExclusive(&pop_lock);
+        Pop *p = pop_of_window(to);
+        if (p) p->fresh = 0;
+        ReleaseSRWLockExclusive(&pop_lock);
+    }
 }
 
 /* (its window's thread) the newest picture put on the layered window, which takes its size; shown the first time */

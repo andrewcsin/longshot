@@ -22,6 +22,7 @@ HARNESS = r'''
 #include <fstream>
 #include <mutex>
 #include <string>
+#include <string_view>
 
 #define CTL_PENDING 1
 struct Conn {};
@@ -131,4 +132,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

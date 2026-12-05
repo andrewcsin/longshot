@@ -5540,7 +5540,7 @@ static int write_shot_pair(const std::string& path, const uint8_t* annotated, co
 // thread of its own), with an image and a buffer of their own: the two kinds never share a readback. Never waited for: a
 // present looks at the readback once its value is completed() and moves on otherwise ----
 using ShotDone = void (*)(void*, int64_t, int);
-using ShotPairDone = void (*)(void*, int64_t, int, const char*);
+using ShotPairDone = int (*)(void*, int64_t, int, const char*);
 struct ShotAsk {
     std::string path;
     int64_t after = -1;
@@ -5587,8 +5587,22 @@ void shot_ask_finish(const ShotAsk& ask, int64_t present, int status, const char
         --shot_outstanding;
         if (wrote) --shot_writers;
     }
-    if (ask.pair_done) ask.pair_done(ask.ctx, present, status, scene);
-    else ask.done(ask.ctx, present, status == 1);
+    if (!ask.pair_done) {
+        ask.done(ask.ctx, present, status == 1);
+        return;
+    }
+    if (ask.pair_done(ask.ctx, present, status, scene) || status != 1 || !scene) return;
+
+    // A late result has no client to take it. Only a successful no-replace write owns these paths.
+    try {
+        const std::string_view scene_path(scene);
+        std::error_code primary_error, scene_error;
+        std::filesystem::remove(std::filesystem::path(std::u8string(ask.path.begin(), ask.path.end())), primary_error);
+        std::filesystem::remove(std::filesystem::path(std::u8string(scene_path.begin(), scene_path.end())), scene_error);
+        if (primary_error || scene_error) logf("vk: could not remove both files of a missed bridge screenshot");
+    } catch (const std::exception& e) {
+        logf("vk: could not remove a missed bridge screenshot: %s", e.what());
+    }
 }
 /// (replay_mu) the shots' image and buffer at w x h: made again at another size. Only between shots (none being read
 /// back: the GPU is past the last one's copy), so the old ones are freed at once

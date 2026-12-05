@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -92,12 +93,13 @@ static int write_shot_pair(const std::string&, const uint8_t* marked, const uint
     scene = "ls-scene-fixture.png";
     return 1;
 }
-static void pair_done(void*, int64_t present, int status, const char* scene) {
+static int pair_done(void*, int64_t present, int status, const char* scene) {
     std::lock_guard lock(probe_mu);
     last_ok = status;
     pair_present = present;
     pair_scene = scene ? scene : "";
     probe_changed.notify_all();
+    return 1;
 }
 bool shot_ask_init(uint32_t w, uint32_t h, bool pair);
 /* PRODUCTION */

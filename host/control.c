@@ -1063,23 +1063,26 @@ static int wait_done(Pending *p, Conn *c, int64_t now) {
 }
 
 /* ---- shot ---- */
-/* (the renderer's writer thread) a shot written or not: kept by its token in G.shots, which only G.mu guards (the pending
-   requests are the bridge thread's own). A shot whose request timed out finds no token and is dropped */
-static void shot_pair_done(void *ctx, int64_t present, int ok, const char *scene) {
+/* The writer offers the pair to its token. After a timeout the token is gone, and the writer still owns both files.
+   The pending requests belong to the bridge thread; only G.mu guards this completion table. */
+static int shot_pair_done(void *ctx, int64_t present, int ok, const char *scene) {
     const int token = (int)(intptr_t)ctx;
+    int accepted = 0;
     ctl_lock(&G.mu);
     for (int i = 0; i < CTL_PENDING; i++) {
         if (G.shots[i].token != token) continue;
+        accepted = !scene || strlen(scene) < sizeof G.shots[i].scene;
         G.shots[i].done = 1;
         G.shots[i].present = present;
-        G.shots[i].ok = scene && strlen(scene) >= sizeof G.shots[i].scene ? 0 : ok;
-        snprintf(G.shots[i].scene, sizeof G.shots[i].scene, "%s", scene ? scene : "");
+        G.shots[i].ok = accepted ? ok : 0;
+        snprintf(G.shots[i].scene, sizeof G.shots[i].scene, "%s", accepted && scene ? scene : "");
         break;
     }
     ctl_unlock(&G.mu);
+    return accepted;
 }
 static void shot_done(void *ctx, int64_t present, int ok) {
-    shot_pair_done(ctx, present, ok, NULL);
+    (void)shot_pair_done(ctx, present, ok, NULL);
 }
 #ifdef _WIN32
 static int path_absolute(const char *p) { return (p[0] && p[1] == ':') || p[0] == '\\' || p[0] == '/'; }
@@ -2631,7 +2634,7 @@ int rx_control_picture(HosControlPicture *out);
 int rx_control_state(char *out, size_t cap);   /* (rx_backend.c: MkwVkRenderer.control_state) */
 int rx_control_shot(const char *path, int64_t after, void (*done)(void *ctx, int64_t present, int ok), void *ctx);
 int rx_control_shot_pair(const char *path, int64_t after,
-                         void (*done)(void*, int64_t, int, const char*), void *ctx);
+                         int (*done)(void*, int64_t, int, const char*), void *ctx);
 int rx_control_game_setting(int index, HosControlSetting *out);   /* (rx_backend.c: game.h's game_setting_*) */
 int rx_control_game_setting_set(const char *key, int value, HosControlSetting *out);
 int rx_control_setting(int index, HosControlSetting *out);   /* (rx_backend.c: MkwVkSetting's fields) */

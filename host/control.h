@@ -59,7 +59,7 @@ typedef struct HosControlGame {
     /* a PNG of the first present after `after`; done(ctx, present, ok) from any thread. 0: not taken */
     int (*shot)(const char *path, int64_t after, void (*done)(void *ctx, int64_t present, int ok), void *ctx);
     int (*shot_pair)(const char *path, int64_t after,
-                     void (*done)(void *ctx, int64_t present, int status, const char *scene), void *ctx);
+                     int (*done)(void *ctx, int64_t present, int status, const char *scene), void *ctx);
     /* the game's settings (every mod's, as its settings service lists them: game.h's game_setting_*): the index-th one with a value (a toggle, a slider, a choice), 0 past the last; and one set by key
        as the player sets it (made at the game's next frame: out holds the value asked for, cut to its range), 1 set, 0 no
        such setting. NULL: none */

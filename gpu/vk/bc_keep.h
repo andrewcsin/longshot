@@ -5,6 +5,7 @@
 // gain where measured, a few more slow frames at the evictions (the PR's Measurements), so for testers on smaller cards.
 // RX_VK_BC_KEEP_PRESENT_MB caps the bytes one present copies (PresentBudget). The copies' memory is made all at once, by a
 // thread of its own, at the first eviction (vk_texture.cpp keep_memory), not by the replay thread copy by copy.
+// RX_VK_BC_KEEP_AHEAD_MB copies the long-unused ones a few MB a pass before they are evicted (keep_ahead_bytes).
 // tests/test_bc_keep.py
 #pragma once
 #include "astc_reuse.h"

@@ -22,7 +22,8 @@ def check_source():
                    "t.last_value = std::max(t.last_value, rec_value);",
                    "vkCmdCopyBufferToImage(cmd, k.buffer, tex.image, VK_IMAGE_LAYOUT_GENERAL",
                    "found->value = std::max(found->value, rec_value);",
-                   "keep_frame(completed);"):
+                   "keep_frame(completed);",
+                   "copied += keep_store(*tex, keep_cmd, true);"):
         if needle not in src:
             raise SystemExit("vk_texture.cpp no longer has: " + needle)
     shape = block(src, "bool keep_shape(const Texture& t) {")

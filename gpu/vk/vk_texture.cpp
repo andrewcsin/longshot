@@ -3290,7 +3290,8 @@ bc_keep::Kept<KeptBc> kept_bc;   // (keep_mu)
 std::vector<KeptBc> keep_dead;   // (keep_mu: dropped, destroyed once the GPU is past their value)
 bc_keep::PresentBudget keep_budget;   // (keep_mu)
 std::atomic<int64_t> st_kept{0}, st_kept_bytes{0}, st_kept_taken{0}, st_kept_taken_bytes{0}, st_kept_missed{0},
-    st_kept_failed{0}, st_kept_over_budget{0}, st_keep_ns{0}, st_keep_ns_most{0}, st_kept_unready{0};
+    st_kept_failed{0}, st_kept_over_budget{0}, st_keep_ns{0}, st_keep_ns_most{0}, st_kept_unready{0}, st_kept_ahead{0},
+    st_kept_ahead_bytes{0}, st_kept_already{0};
 constexpr VkBufferUsageFlags kKeepUsage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 constexpr uint64_t kKeepBlock = 64ull << 20;   // (the kept copies' memory: blocks of 64 MB, one more than the cap needs)
 std::atomic<VmaPool> keep_pool{VK_NULL_HANDLE};
@@ -3351,8 +3352,16 @@ std::vector<VkBufferImageCopy> keep_regions(const Texture& t, uint64_t& total) {
 }
 /// An evicted texture: its image copied into a buffer in system memory, in this present's uploads (cmd: upload_cmd(), its
 /// barrier recorded by the first), its end waiting for the copy. Nothing when it is not one to keep or already kept
-void keep_store(Texture& t, VkCommandBuffer& cmd) {
-    if (!t.uploaded || !keep_shape(t) || !keep_cap()) return;
+uint64_t keep_store(Texture& t, VkCommandBuffer& cmd, bool ahead = false) {
+    if (!t.uploaded || !keep_shape(t) || !keep_cap()) return 0;
+    const astc_reuse::Shape shape = reuse_shape(t);
+    {   // (one kept already, ahead of its eviction or by a texture of the same blocks: nothing to copy; evicted, it is the most recent)
+        std::lock_guard lk(keep_mu);
+        if (ahead ? kept_bc.has(t.blocks_hash, shape) : kept_bc.find(t.blocks_hash, shape) != nullptr) {
+            if (!ahead) st_kept_already++;
+            return 0;
+        }
+    }
     struct Timed {   // (the CPU time it takes, each call it gets this far)
         const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
         ~Timed() {
@@ -3364,7 +3373,6 @@ void keep_store(Texture& t, VkCommandBuffer& cmd) {
     } timed;
     uint64_t total = 0;
     const std::vector<VkBufferImageCopy> regions = keep_regions(t, total);
-    const astc_reuse::Shape shape = reuse_shape(t);
     {
         std::lock_guard lk(keep_mu);
         if (!kept_bc.cap_bytes()) {
@@ -3375,16 +3383,16 @@ void keep_store(Texture& t, VkCommandBuffer& cmd) {
             kept_bc.set_quarter(env_on("RX_VK_BC_KEEP_QUARTER"));
             if (env_on("RX_VK_BC_KEEP_QUARTER")) logf("vk: BC images kept: none over a quarter of the cap (RX_VK_BC_KEEP_QUARTER)");
         }
-        if (!kept_bc.wanted(t.blocks_hash, shape, total)) return;
-        if (!keep_budget.fits(frame_no, total)) {
+        if (!kept_bc.wanted(t.blocks_hash, shape, total)) return 0;
+        if (!ahead && !keep_budget.fits(frame_no, total)) {   // (ahead: the caller's own budget, keep_ahead)
             st_kept_over_budget++;
-            return;
+            return 0;
         }
     }
     const VmaPool pool = keep_memory(keep_cap());
     if (!pool) {
         st_kept_unready++;
-        return;
+        return 0;
     }
     {   // (room made first, its memory being all there is: the dropped copies the GPU is done with free theirs now)
         std::vector<KeptBc> dropped, done;
@@ -3399,10 +3407,10 @@ void keep_store(Texture& t, VkCommandBuffer& cmd) {
     if (!create_buffer_in(pool, total, kKeepUsage, k.buffer, k.allocation)) {
         static int logged;
         if (logged++ < 8)
-            logf("vk: no room in the kept BC images' memory for evicted texture #%u's (%llu KB): not kept", t.id,
+            logf("vk: no room in the kept BC images' memory for texture #%u's (%llu KB): not kept", t.id,
                  (unsigned long long)(total >> 10));
         st_kept_failed++;
-        return;
+        return 0;
     }
     if (!cmd) {
         cmd = upload_cmd();
@@ -3410,13 +3418,18 @@ void keep_store(Texture& t, VkCommandBuffer& cmd) {
     }
     vkCmdCopyImageToBuffer(cmd, t.image, VK_IMAGE_LAYOUT_GENERAL, k.buffer, (uint32_t)regions.size(), regions.data());
     k.value = rec_value;
-    t.last_value = std::max(t.last_value, rec_value);   // (its image goes once the copy is done)
+    t.last_value = std::max(t.last_value, rec_value);   // (its image goes, evicted now or later, once the copy is done)
     std::vector<KeptBc> dropped;
     {
         std::lock_guard lk(keep_mu);
         kept_bc.put(t.blocks_hash, shape, total, k, dropped);
-        keep_budget.spend(total);
+        if (!ahead) keep_budget.spend(total);
         keep_dead.insert(keep_dead.end(), dropped.begin(), dropped.end());
+    }
+    if (ahead) {
+        st_kept_ahead++;
+        st_kept_ahead_bytes += (int64_t)total;
+        return total;
     }
     const int64_t n = ++st_kept;
     st_kept_bytes += (int64_t)total;
@@ -3424,6 +3437,18 @@ void keep_store(Texture& t, VkCommandBuffer& cmd) {
         logf("vk: evicted ASTC texture #%u %#llx %ux%u x%u levels %u: its BC image kept in system memory (%llu KB; %lld so far)",
              t.id, (unsigned long long)t.gpu, t.width, t.height, t.layers, t.levels, (unsigned long long)(total >> 10),
              (long long)n);
+    return total;
+}
+/// (longshot, RX_VK_BC_KEEP_AHEAD_MB=<MB>, Veix's plan A in #2273) the bytes a pass of the eviction copies ahead at most: once the
+/// kept images' memory is there, the BC images unused as long as an eviction asks are copied while still in VRAM, a few MB a
+/// pass (the last one may go past it), so that their eviction copies nothing. Unset or 0: none
+uint64_t keep_ahead_bytes() {
+    static const uint64_t b = [] {
+        const uint64_t v = keep_cap() ? bc_keep::present_bytes(getenv("RX_VK_BC_KEEP_AHEAD_MB")) : 0;
+        if (v) logf("vk: BC images kept: %llu MB a pass copied ahead of their eviction (RX_VK_BC_KEEP_AHEAD_MB)", (unsigned long long)(v >> 20));
+        return v;
+    }();
+    return b;
 }
 /// A new decoded ASTC texture (its first whole upload, hashed): the BC image kept for its blocks and shape copied into it,
 /// true when there was one
@@ -8037,9 +8062,11 @@ void texture_frame(uint64_t completed) {
                  (long long)(st_kept_taken_bytes.load() >> 20), (long long)st_kept_missed.load(), (long long)st_kept_failed.load(),
                  kept_bc.size(), (unsigned long long)(kept_bc.bytes() >> 20), (unsigned long long)(kept_bc.cap_bytes() >> 20));
             logf("vk: BC images kept, the copies: %llu presents copied (%llu MB at most in one), %lld left over the present's "
-                 "budget, %lld before their memory was made; keeping took %lld ms of CPU (%lld us at most once)",
+                 "budget, %lld before their memory was made; %lld copied ahead of their eviction (%lld MB), %lld evicted "
+                 "ones kept already; keeping took %lld ms of CPU (%lld us at most once)",
                  (unsigned long long)keep_budget.presents_copying(), (unsigned long long)(keep_budget.most_bytes() >> 20),
-                 (long long)st_kept_over_budget.load(), (long long)st_kept_unready.load(),
+                 (long long)st_kept_over_budget.load(), (long long)st_kept_unready.load(), (long long)st_kept_ahead.load(),
+                 (long long)(st_kept_ahead_bytes.load() >> 20), (long long)st_kept_already.load(),
                  (long long)(st_keep_ns.load() / 1000000), (long long)(st_keep_ns_most.load() / 1000));
         }
         for (size_t i = 0; i < big.size() && i < 8; i++)
@@ -8360,6 +8387,16 @@ void texture_frame(uint64_t completed) {
         run();
     }
     VkCommandBuffer keep_cmd = VK_NULL_HANDLE;   // (the BC images kept in system memory: keep_store)
+    if (const uint64_t ahead = keep_ahead_bytes(); ahead && keep_pool.load(std::memory_order_acquire)) {   // (keep_ahead_bytes)
+        std::unordered_set<const Texture*> going;   // (these copy below, if at all)
+        for (const Evict& e : evict) going.insert(e.tex);
+        uint64_t copied = 0;
+        for (auto& [last, tex] : order) {
+            if (copied >= ahead) break;
+            if (frame_no - last < need_unused || tex->retiring || going.count(tex)) continue;
+            copied += keep_store(*tex, keep_cmd, true);
+        }
+    }
     for (const Evict& e : evict) {   // (and each one's bookkeeping and its end, as before)
         Texture* tex = e.tex;
         if (flush_later.count(tex)) continue;

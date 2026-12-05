@@ -338,3 +338,6 @@ vfx.updateReturn	core
 vfx.indexReturn	core
 vfx.entriesReturn	core
 vfx.emissionReturn	core
+vfx.velocity	core
+vfx.velocityEnd	core
+vfx.velocityReturn	core

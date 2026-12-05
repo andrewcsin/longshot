@@ -100,7 +100,7 @@ pub const ROTATION: u64 = 112;
 /// Translation row in the packet.
 pub const TRANSLATION: u64 = 160;
 
-// The builder writes the C kernels' address macros from this same block.
+// The builder generates the C address macros from this block.
 /// Pointer cell for the origin.
 pub const ORIGIN_CELL: u64 = 0x84ca_d728;
 /// Pointer cell for sine coefficients.
@@ -134,6 +134,9 @@ pub const NUMERIC: [u64; 6] = [SINE_CELL, COSINE_CELL, ROTATION_P, ROTATION_Q, R
 /// Names exported to the approved C headers by the build script.
 #[allow(dead_code)]
 pub const IMAGE_LAYOUT: &[(&str, u64)] = &[
+    ("VELOCITY_GENERATOR_TABLE", VELOCITY_GENERATOR_TABLE),
+    ("VELOCITY_UNIT_METHOD", VELOCITY_UNIT_METHOD),
+    ("VELOCITY_SIGNED_METHOD", VELOCITY_SIGNED_METHOD),
     ("ORIGIN_CELL", ORIGIN_CELL),
     ("SINE_CELL", SINE_CELL),
     ("COSINE_CELL", COSINE_CELL),
@@ -149,3 +152,54 @@ pub const IMAGE_LAYOUT: &[(&str, u64)] = &[
     ("POWER_EXP", POWER_EXP),
     ("POWER_LIMIT", POWER_LIMIT),
 ];
+/// Runtime table for the stock velocity generator.
+pub const VELOCITY_GENERATOR_TABLE: u64 = 0x8489a3d8;
+/// Unit-interval generator method.
+pub const VELOCITY_UNIT_METHOD: u64 = 0x814e6a70;
+/// Signed generator method.
+pub const VELOCITY_SIGNED_METHOD: u64 = 0x814e6ac0;
+/// Read-only axes, signs and rotation rows required by the world and cone paths.
+pub const VELOCITY_BASIS: [(u64, u64); 22] = [
+    (0x83ca2fe0, 8),
+    (CYCLE_LOW, 8),
+    (0x83ca3048, 8),
+    (0x83ca30b8, 8),
+    (REVERSE_LOW, 8),
+    (0x83ca3100, 8),
+    (ROTATION_Q, 8),
+    (CYCLE_HIGH, 8),
+    (0x83ca3210, 8),
+    (0x83ca3320, 8),
+    (ROTATION_P, 8),
+    (0x83ca3448, 8),
+    (REVERSE_HIGH, 8),
+    (0x83ca3618, 8),
+    (0x83ca3620, 8),
+    (0x83ca3700, 8),
+    (0x83ca37c8, 8),
+    (ROTATION_C, 16),
+    (0x83e40760, 16),
+    (ROTATION_D, 16),
+    (0x83e414a0, 16),
+    (0x83e416e0, 16),
+];
+/// Distance from the established frame to the caller stack top.
+pub const VELOCITY_FRAME: u64 = 0x120;
+/// Generator pointer in emission arguments.
+pub const VELOCITY_GENERATOR: u64 = 0x18;
+/// Generator state offset.
+pub const VELOCITY_STATE: u64 = 0x8;
+/// Inline attribute binding type in the module.
+pub const VELOCITY_TYPE: u64 = 0x84;
+/// Particle record pointer in its context.
+pub const VELOCITY_RECORD: u64 = 0x28;
+/// Stream descriptor pointer in the context.
+pub const VELOCITY_STREAM: u64 = 0x8;
+/// Particle stride in a stream descriptor.
+pub const VELOCITY_STRIDE: u64 = 0x10;
+/// Attribute displacement in the module.
+pub const VELOCITY_DISPLACEMENT: u64 = 0x78;
+/// First dirty-index bound in the descriptor.
+pub const VELOCITY_BOUNDS: u64 = 0x20;
+/// Offsets for the three direct particle attributes in binding order.
+pub const VELOCITY_DIRECT: [u64; 3] = [0, 0xc, 0x28];

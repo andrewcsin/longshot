@@ -28,7 +28,16 @@ fn main() {
     }
     let mut power = build.clone();
     power.file("kernels/gravity_library_power.c").flag("-fno-builtin");
-    for unit in ["vfx_gravity", "vfx_create", "vfx_pemit", "vfx_ecalc", "vfx_erows", "vfx_emission", "environment"] {
+    for unit in [
+        "vfx_gravity",
+        "vfx_create",
+        "vfx_pemit",
+        "vfx_ecalc",
+        "vfx_erows",
+        "vfx_emission",
+        "vfx_velocity",
+        "environment",
+    ] {
         build.file(format!("kernels/{unit}.c"));
     }
     println!("cargo:rerun-if-changed=kernels");

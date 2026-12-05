@@ -62,6 +62,7 @@ pub fn regions(site: Site, r: &Regs) -> Outcome<Regions> {
             }
             v
         }
+        Site::Velocity => velocity(r)?,
         Site::Pemit => buffers(r)?,
         Site::Count => {
             let m = r.x[8];
@@ -151,4 +152,21 @@ fn buffers(r: &Regs) -> Outcome<Regions> {
         v.push((dest(3)?, DRAW_BYTES as u64))
     }
     Ok(v)
+}
+fn velocity(r: &Regs) -> Outcome<Regions> {
+    let (module, context) = (r.x[0], r.x[1]);
+    let generator = addr(r.x[2], VELOCITY_GENERATOR)?;
+    let mut regions = vec![(plus(generator, VELOCITY_STATE)?, 16)];
+    let ty = word(module, VELOCITY_TYPE)?;
+    if (3..=5).contains(&ty) {
+        regions.push((plus(addr(context, VELOCITY_RECORD)?, VELOCITY_DIRECT[(ty - 3) as usize])?, 12));
+    } else {
+        let descriptor = addr(context, VELOCITY_STREAM)?;
+        let index = i64::from(word(context, 0)? as i32) as u64;
+        let dest = addr(descriptor, 0)?
+            .wrapping_add(index.wrapping_mul(addr(descriptor, VELOCITY_STRIDE)?))
+            .wrapping_add(addr(module, VELOCITY_DISPLACEMENT)?);
+        regions.extend([(dest, 12), (plus(descriptor, VELOCITY_BOUNDS)?, 8)]);
+    }
+    Ok(regions)
 }

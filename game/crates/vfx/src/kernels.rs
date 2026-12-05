@@ -24,12 +24,14 @@ pub fn gate(site: Site, r: &Regs) -> Outcome {
     if !matches!(site, Site::CreateIndex | Site::CreateEntries) && !r.fpcr_plain() {
         return Err("fpcr");
     }
-    // SAFETY: reads only the calling threadÃ¢â‚¬â„¢s host FP control bits.
+    // SAFETY: reads only the host FP control bits of the calling thread.
     if !matches!(site, Site::CreateIndex | Site::CreateEntries) && unsafe { vfx_host_fp_plain() } == 0 {
         return Err("mxcsr");
     }
     // SAFETY: compile-time CPU features of these same C translation units.
-    if matches!(site, Site::Rows1 | Site::Rows2 | Site::Pemit | Site::Gravity) && unsafe { vfx_fast_build() } == 0 {
+    if matches!(site, Site::Rows1 | Site::Rows2 | Site::Pemit | Site::Gravity | Site::Velocity)
+        && unsafe { vfx_fast_build() } == 0
+    {
         return Err("isa");
     }
     if matches!(site, Site::Rows1 | Site::Rows2) && plus(r.x[20], MATRIX)? != r.x[24] {
@@ -110,6 +112,7 @@ pub fn run(site: Site, r: &mut Regs) -> Outcome {
                 let ok = vfx_create_entries(&c, &mut why);
                 answer(ok, why, CREATE_REASONS)
             }
+            Site::Velocity => velocity(r),
             Site::Pemit => buffers(r),
             Site::Count | Site::Packet | Site::Reschedule | Site::Advance => emission(site, r),
         }
@@ -250,6 +253,37 @@ fn emission(site: Site, r: &mut Regs) -> Outcome {
     }
     // SAFETY: every source is in this stack frame and still holds its result.
     for w in writes.into_iter().flatten() {
+        unsafe { w.apply() }
+    }
+    Ok(())
+}
+fn velocity(r: &Regs) -> Outcome {
+    let c = VelocityCall {
+        module: r.x[0],
+        particle_context: r.x[1],
+        emission: r.x[2],
+        stack_top: plus(r.x[31], VELOCITY_FRAME)?,
+        flush_to_zero: r.fz() as u32,
+        stock_basis: u32::from(host_sys::info::exefs_overlaps(&VELOCITY_BASIS) == Some(false)),
+        read,
+        writable,
+    };
+    let mut out = VelocityResult::default();
+    let mut why = 0;
+    // SAFETY: the checked resolvers and result live for this call.
+    let ok = unsafe { vfx_velocity(&c, &mut out, &mut why) };
+    answer(ok, why, &["done", "isa", "range", "alias", "constant", "generator", "value", "store"])?;
+    if out.continue_emission != 1 {
+        return Err("value");
+    }
+    let bounds = [out.lowest, out.highest];
+    let writes = [
+        Some(Publication::value(out.random_at, &out.random_state)?),
+        (out.velocity_at != 0).then(|| Publication::value(out.velocity_at, &out.velocity)).transpose()?,
+        (out.bounds_at != 0).then(|| Publication::value(out.bounds_at, &bounds)).transpose()?,
+    ];
+    for w in writes.into_iter().flatten() {
+        // SAFETY: all three sources remain in this frame until the last copy.
         unsafe { w.apply() }
     }
     Ok(())

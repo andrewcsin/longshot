@@ -4270,3 +4270,34 @@ guards = [
     { offset = 0x78, signature = "aa0003f6" },
 ]
 builds.e0f3ccfa = { fn = "f_8128b800" }
+
+[[site]]
+name = "vfx.velocity"
+engine = "hos_site_vfx_velocity"
+doc = "Particle velocity and random state"
+at = "jump"
+shape = "data"
+thread = "worker"
+signature_offset = 0x4
+signature = "d10483ff fd0053ee"
+guards = [{ offset = 0x2c, signature = "f9401428" }, { offset = 0x30, signature = "aa0003f4" }, { offset = 0x34, signature = "aa0203f5" }]
+builds.e0f3ccfa = { fn = "f_8127a980", offset = 0x2c, to = 0xa78 }
+
+[[site]]
+name = "vfx.velocityEnd"
+engine = "hos_site_vfx_velocity_end"
+doc = "Particle velocity comparison"
+at = "before"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_8127a980", within = "vfx.velocity", offset = 0xa78 }
+
+[[site]]
+name = "vfx.velocityReturn"
+engine = "hos_site_vfx_velocity_return"
+doc = "Particle velocity check frame cleanup"
+at = "return"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_8127a980", within = "vfx.velocity" }
+

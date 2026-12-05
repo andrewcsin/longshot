@@ -52,6 +52,21 @@ fn fixture(base: u64) -> Ctx {
 fn at_site(name: &str, base: u64) -> Ctx {
     let mut c = fixture(base);
     match name {
+        "vfx.velocity" => {
+            c.x[2] = base + 0x3000;
+            for off in [0x30, 0x38, 0x40, 0x48, 0x50, 0x58, 0x68] {
+                fake::write_u64(base + off, base + 0x1100 + off * 4);
+            }
+            fake::write_u32(base + layout::VELOCITY_TYPE, 3);
+            fake::write_u64(c.x[1] + layout::VELOCITY_RECORD, base + 0x4000);
+            fake::write_u64(c.x[2] + 8, base + 0x5000);
+            fake::write_u64(c.x[2] + layout::VELOCITY_GENERATOR, base + 0x6000);
+            fake::write_u64(base + 0x6000, layout::VELOCITY_GENERATOR_TABLE);
+            fake::write_u32(base + 0x6008, 47);
+            fake::map(layout::VELOCITY_GENERATOR_TABLE + 0x20, 16);
+            fake::write_u64(layout::VELOCITY_GENERATOR_TABLE + 0x20, layout::VELOCITY_UNIT_METHOD);
+            fake::write_u64(layout::VELOCITY_GENERATOR_TABLE + 0x28, layout::VELOCITY_SIGNED_METHOD);
+        }
         "vfx.gravity" => {
             fake::write(base + layout::FORCE, &[71; 16]);
             for offset in [0x30, 0x38, 0x40] {
@@ -139,7 +154,7 @@ fn callbacks_and_comparison_on_high_guest_memory() {
                 c.fpcr = fpcr;
                 MODE.store(Mode::On as u8, Relaxed);
                 let fast = unsafe { ffi::vfx_fast_build() } != 0;
-                let gated = matches!(name, "vfx.rows1" | "vfx.rows2" | "vfx.gravity" | "vfx.pemit");
+                let gated = matches!(name, "vfx.rows1" | "vfx.rows2" | "vfx.gravity" | "vfx.pemit" | "vfx.velocity");
                 assert_eq!(run(name, &mut c), i32::from(fast || !gated), "{name}");
                 assert_eq!(c.fpsr, 1 << 27);
                 let expected = fake::read(base, 0x8000);
@@ -212,6 +227,10 @@ fn callbacks_and_comparison_on_high_guest_memory() {
     assert_eq!(STATS.get(2, MISMATCH), 1);
     end();
     assert!(fake::log_lines().iter().any(|(_, l)| l.contains("vfx declines ecalc") && l.contains("image")));
+    for piece in &PIECES {
+        let prefix = format!("vfx {} answered", piece.name);
+        assert!(fake::log_lines().iter().any(|(_, l)| l.starts_with(&prefix)));
+    }
 }
 fn declined(name: &str, why: &str, prepare: impl FnOnce(&mut Ctx)) {
     let mut c = at_site(name, BASE);
@@ -557,4 +576,53 @@ fn diagnostic_grants_and_host_float_control() {
     }
     assert_eq!(result, 0);
     assert_eq!(STATS.get(2, reason), before + 1);
+}
+
+#[test]
+fn velocity_declines_and_patch_coverage() {
+    let _guard = locked();
+    let name = "vfx.velocity";
+    declined(name, "fpcr", |c| c.fpcr = 1 << 22);
+    if !fast() {
+        declined(name, "isa", |_| {});
+        return;
+    }
+    declined(name, "range", |c| c.x[2] = LIMIT - 16);
+    declined(name, "generator", |_| fake::write_u64(BASE + 0x6000, BASE + 0x7100));
+    declined(name, "store", |c| {
+        let record = LIMIT - 36;
+        fake::map(record, 36);
+        fake::write_u64(c.x[1] + layout::VELOCITY_RECORD, record);
+        fake::write_u32(BASE + layout::VELOCITY_TYPE, 5);
+    });
+    declined(name, "image", |_| fake::set_image_span(BASE + 0x4000, BASE + 0x4001));
+    declined(name, "alias", |c| fake::write_u64(c.x[2] + layout::VELOCITY_GENERATOR, c.x[31]));
+    for coverage in [None, Some(vec![(layout::VELOCITY_BASIS[0].0 + 7, layout::VELOCITY_BASIS[0].0 + 8)])] {
+        declined(name, "constant", |_| {
+            fake::write(BASE + 0x60, &[1]);
+            host_sys::info::set_exefs_writes(coverage);
+        });
+    }
+    declined(name, "constant", |_| {
+        fake::write_u32(BASE + 0x1100 + 0x58 * 4, 1.0f32.to_bits());
+        host_sys::info::set_exefs_writes(None);
+    });
+    for &(address, length) in &layout::VELOCITY_BASIS {
+        host_sys::info::set_exefs_writes(Some(vec![(address + length - 1, address + length)]));
+        assert_eq!(host_sys::info::exefs_overlaps(&layout::VELOCITY_BASIS), Some(true));
+    }
+    host_sys::info::set_exefs_writes(Some(vec![(BASE, BASE + 1)]));
+    assert_eq!(host_sys::info::exefs_overlaps(&layout::VELOCITY_BASIS), Some(false));
+    // Executed initial-speed product on the round-up boundary in the amended kit.
+    for fz in [false, true] {
+        let mut c = at_site(name, BASE);
+        c.fpcr = if fz { 1 << 24 } else { 0 };
+        MODE.store(Mode::On as u8, Relaxed);
+        fake::write_u32(BASE + 0x1100 + 0x38 * 4, f32::MIN_POSITIVE.to_bits());
+        fake::write_u32(BASE + 0x5000 + 0x3a0, 1.0f32.to_bits() - 1);
+        let ix = REASONS.iter().position(|&s| s == "value").unwrap();
+        let prior = STATS.get(6, ix);
+        assert_eq!(run(name, &mut c), i32::from(!fz));
+        assert_eq!(STATS.get(6, ix) - prior, i64::from(fz));
+    }
 }

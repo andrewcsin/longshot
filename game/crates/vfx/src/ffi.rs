@@ -115,7 +115,31 @@ pub struct Schedule {
     pub rows: [[u32; 4]; 3],
     pub translation: [u32; 4],
 }
+#[repr(C)]
+pub struct VelocityCall {
+    pub module: u64,
+    pub particle_context: u64,
+    pub emission: u64,
+    pub stack_top: u64,
+    pub flush_to_zero: u32,
+    pub stock_basis: u32,
+    pub read: Read,
+    pub writable: Writable,
+}
+#[repr(C)]
+#[derive(Default)]
+pub struct VelocityResult {
+    pub random_at: u64,
+    pub velocity_at: u64,
+    pub bounds_at: u64,
+    pub random_state: [u32; 4],
+    pub velocity: [u32; 3],
+    pub lowest: i32,
+    pub highest: i32,
+    pub continue_emission: u32,
+}
 unsafe extern "C" {
+    pub fn vfx_velocity(call: &VelocityCall, out: &mut VelocityResult, why: &mut i32) -> i32;
     pub fn gravity_with_environment(c: &Gravity, out: &mut [u32; 4], why: &mut i32) -> i32;
     pub fn gravity_visit_power_data(visit: extern "C" fn(u64, *const c_void, u64) -> i32) -> i32;
     pub fn vfx_live_count(rows: *const u8, capacity: i32, first: i32, last: i32, clock: u32, flush: i32) -> i32;

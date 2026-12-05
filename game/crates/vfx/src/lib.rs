@@ -20,6 +20,7 @@ use std::{
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 enum Site {
     Gravity,
+    Velocity,
     Pemit,
     Clocks,
     LiveList,
@@ -40,6 +41,7 @@ impl Site {
             Self::Clocks | Self::LiveList => 2,
             Self::Rows1 | Self::Rows2 => 3,
             Self::CreateIndex | Self::CreateEntries => 4,
+            Self::Velocity => 6,
             _ => 5,
         }
     }
@@ -54,6 +56,7 @@ impl Site {
             v
         }
         let (x, v) = match self {
+            Self::Velocity => (mask(&[24, 25, 26, 27, 31]), 0),
             Self::Pemit => (mask(&[19, 20, 21, 22, 23, 25, 29, 31]), 0),
             Self::CreateIndex => (mask(&[19, 22, 28, 29, 31]), 0),
             Self::CreateEntries => (mask(&[19, 26, 27, 28, 29, 31]), 0),
@@ -67,7 +70,11 @@ impl Site {
         }
         let extra = check::kept_diff(w, g, x, v);
         if matches!(self, Self::CreateEntries | Self::CreateIndex) {
-            extra.or_else(|| (8..16).find(|&n| w.v[n][0] != g.v[n][0]).map(|n| format!("v{n} preserved low half differs")))
+            extra.or_else(|| {
+                (8..16).find(|&n| w.v[n][0] != g.v[n][0]).map(|n| format!("v{n} preserved low half differs"))
+            })
+        } else if self == Self::Velocity {
+            extra.or_else(|| (w.v[15][0] != g.v[15][0]).then(|| "v15 preserved low half differs".to_owned()))
         } else if self == Self::Pemit {
             extra
         } else {
@@ -76,7 +83,7 @@ impl Site {
     }
 }
 
-const REASONS: [&str; 22] = [
+const REASONS: [&str; 23] = [
     "fpcr",
     "isa",
     "range",
@@ -97,6 +104,7 @@ const REASONS: [&str; 22] = [
     "mxcsr",
     "check range",
     "check store",
+    "generator",
     "unknown",
     "lift",
 ];
@@ -105,7 +113,7 @@ const COMPARE: usize = ANSWER + 1;
 const MISMATCH: usize = COMPARE + 1;
 const OPEN: usize = MISMATCH + 1;
 // Increment directly so the final line includes even a worker's last call before shutdown.
-static STATS: Totals<6, { OPEN + 1 }> = Totals::new();
+static STATS: Totals<7, { OPEN + 1 }> = Totals::new();
 static MODE: AtomicU8 = AtomicU8::new(u8::MAX);
 const UNLOGGED: u8 = 4;
 fn mode(log: bool) -> Mode {
@@ -270,6 +278,8 @@ macro_rules! tail {
     };
 }
 head!(gravity, Gravity);
+head!(velocity, Velocity);
+tail!(velocity_end, Velocity);
 head!(pemit, Pemit);
 head!(clocks, Clocks);
 head!(live, LiveList);
@@ -301,10 +311,12 @@ struct Piece {
 impl Piece {
     fn installed(&self) -> bool {
         // SAFETY: returns a constant determined by the game's C compiler flags.
-        self.enabled && (!matches!(self.name, "gravity" | "pemit" | "erows") || unsafe { ffi::vfx_fast_build() } != 0)
+        self.enabled
+            && (!matches!(self.name, "gravity" | "pemit" | "erows" | "velocity")
+                || unsafe { ffi::vfx_fast_build() } != 0)
     }
 }
-const PIECES: [Piece; 6] = [
+const PIECES: [Piece; 7] = [
     Piece { name: "gravity", heads: &[("vfx.gravity", gravity)], ends: &[], returns: &[], enabled: false },
     Piece {
         name: "pemit",
@@ -346,6 +358,13 @@ const PIECES: [Piece; 6] = [
         returns: &["vfx.emissionReturn"],
         enabled: true,
     },
+    Piece {
+        name: "velocity",
+        heads: &[("vfx.velocity", velocity)],
+        ends: &[("vfx.velocityEnd", velocity_end)],
+        returns: &["vfx.velocityReturn"],
+        enabled: false,
+    },
 ];
 /// Installed engine callbacks in the configured mode.
 #[must_use]
@@ -375,7 +394,7 @@ pub fn end() {
     log_totals();
 }
 fn log_totals() {
-    for (p, piece) in PIECES.iter().enumerate().filter(|(_, piece)| piece.installed()) {
+    for (p, piece) in PIECES.iter().enumerate() {
         let name = piece.name;
         let answered = STATS.get(p, ANSWER);
         let mut t = Table::default();

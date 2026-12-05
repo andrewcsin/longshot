@@ -4,8 +4,9 @@ build_core::hid_imu) beside SDL's pads, and lets them go when Motion controls is
 - asked while Motion controls is on, for the families whose switch is on (HOS_DECK_IMU, HOS_STEAM_CONTROLLER_IMU,
   HOS_DUALSENSE_IMU), a Steam Controller's sensors turned on unless HOS_STEAM_CONTROLLER_IMU_ON=0, the Steam Input
   stand-in pad used last as the hint;
-- read over SDL's pad only by hid_imu_over_pad (its controller's own input the newer, another family than the pad's),
-  its input age turned into the poll's clock;
+- read over SDL's pad only by hid_imu_over_pad (its controller's own input the newer, and no pad SDL reads the sensors
+  of: the builder names the pad SDL opened on the reader's node, never by kind), its input age turned into the poll's
+  clock;
 - released (families 0: a Deck's setting put back, a Steam Controller's sensors off again) when Motion goes off and at
   shutdown;
 - its reading has a source of its own in motion_poll (MOTION_SRC_HID), its serial the builder's, its name its family's,
@@ -60,10 +61,10 @@ int main(void) {
     CHECK(hid_imu_over_pad(1, 1, 0, 7000, 5000));               /* the reader's controller picked up after the pad */
     CHECK(!hid_imu_over_pad(1, 1, 0, 5000, 7000));              /* the pad used after it */
     CHECK(!hid_imu_over_pad(1, 1, 0, 5000, 5000));              /* a tie: the pad keeps it */
-    CHECK(!hid_imu_over_pad(1, 1, 1, 7000, 5000));              /* the pad's own kind: SDL reads it, no taking turns */
-    CHECK(!hid_imu_over_pad(1, 1, 1, 5000 + 2000000000LL, 5000)); /* its own kind, a grip pressed 2 s later (a button SDL's
-                                                                    pad doesn't count): still SDL's, no taking turns */
-    CHECK(hid_imu_over_pad(1, 0, 1, 7000, 5000));               /* (no pad: the reader, whatever its kind) */
+    CHECK(!hid_imu_over_pad(1, 1, 1, 7000, 5000));              /* a pad SDL reads: SDL's, no taking turns */
+    CHECK(!hid_imu_over_pad(1, 1, 1, 5000 + 2000000000LL, 5000)); /* a pad SDL reads, a grip pressed 2 s later (a button
+                                                                    SDL's pad doesn't count): still SDL's */
+    CHECK(hid_imu_over_pad(1, 0, 1, 7000, 5000));               /* (no pad: the reader) */
     printf("PASS: SDL's pad or the reader's controller: whichever had its own input last\n");
     return 0;
 }
@@ -79,7 +80,7 @@ def source_checks():
     if '"hid_imu.h"' not in pad:
         defects.append("pad_sdl.c does not include host/hid_imu.h")
     # asked of the builder while Motion controls is on, the families by their switches, the option by its own
-    if ("if (!game_builder_hid_imu(want ? families : 0, options, prefer, accel, gyro, &fam, &ser, &age, &dev)) return 0;"
+    if ("if (!game_builder_hid_imu(want ? families : 0, options, prefer, accel, gyro, &fam, &ser, &age, &dev, &pd)) return 0;"
             not in pad):
         defects.append("pad_sdl.c: hid_poll does not ask the builder (game_builder_hid_imu) for the families wanted")
     if ('{"HOS_DECK_IMU", "HOS_STEAM_CONTROLLER_IMU", "HOS_DUALSENSE_IMU"}' not in pad
@@ -88,21 +89,27 @@ def source_checks():
     if "*input_ns = age == UINT32_MAX ? 0 : now - (int64_t)age * 1000000LL;" not in pad:
         defects.append("pad_sdl.c: the reply's input age is not turned into the poll's clock")
     # beside SDL's pad, chosen by hid_imu_over_pad
-    if ("const int hid_ok = hid_poll(want, prefer, now, hid_a, hid_g, &hid_family, &hid_serial, &hid_input_ns, &hid_device);"
+    if ("hid_poll(want, prefer, now, hid_a, hid_g, &hid_family, &hid_serial, &hid_input_ns, &hid_device, &hid_pad);"
             not in pad) \
             or "const int hid_read = hid_ok && !read;" not in pad:
         defects.append("pad_sdl.c: the HID reader is not polled while Motion controls is on, or not read when SDL's isn't")
     if ("hid_imu_over_pad(hid_ok, pick >= 0, hid_same, hid_input_ns," not in pad
-            or "hid_imu_family(pads[pick].vendor, pads[pick].product) == hid_family;" not in pad
             or "const int read = pick >= 0 && !hid_newer &&" not in pad):
         defects.append("pad_sdl.c: the choice between SDL's pad and the reader's controller is not hid_imu_over_pad's")
+    # the same controller by its node (the pad the builder names, its sensors read by SDL), never by its kind
+    if ("if (pads[i].gc && pads[i].motion_on && (uint32_t)pads[i].id == hid_pad) hid_sdl = 1;" not in pad
+            or "const int hid_same = pick >= 0 && hid_sdl;" not in pad
+            or "if (pad) *pad = pd;" not in pad):
+        defects.append("pad_sdl.c: the reader's controller is not told from SDL's pads by the pad on its node")
+    if "== hid_family;" in pad:
+        defects.append("pad_sdl.c: the reader's controller is still matched to SDL's pad by its kind (family)")
     # the stand-in pad used last is the hint
     if ("steam_pads_stand_in(pads[i].vendor, pads[i].product, pads[i].steam) &&" not in pad
             or "prefer = (uint32_t)pads[stand].vendor << 16 | pads[stand].product;" not in pad):
         defects.append("pad_sdl.c does not tell the builder which controller Steam's stand-in pad is")
     # released at shutdown
     shutdown = pad[pad.find("rh_shutdown();"):] if "rh_shutdown();" in pad else ""
-    if "hid_poll(0, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL);" not in shutdown:
+    if "hid_poll(0, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL);" not in shutdown:
         defects.append("pad_sdl.c: the builder's HID reader is not released at shutdown")
     # a source of its own, the builder's serial, the family's name, the bias by family
     if ("const int src = hid_read ? MOTION_SRC_HID : pick;" not in pad

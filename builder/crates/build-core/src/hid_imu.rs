@@ -296,20 +296,39 @@ pub struct Motion {
     /// Which opening of a device is read: another value each time the one read changes, so the game's filter starts
     /// afresh for it.
     pub serial: u32,
-    /// Which physical device is read, the same across its openings and the builder's runs ([`device_id`]): what the
-    /// game keeps a device's learned gyroscope bias by. Never 0.
+    /// Which device is read: the same while it stays plugged in, across its openings ([`device_id`]), and another for
+    /// the next device the system gives its node to. What the game keeps a device's learned gyroscope bias by. Never 0.
     pub device: u32,
+    /// Its node ([`node_id`]): what [`crate::pads`] matches against the nodes of the pads SDL opened.
+    pub node: u32,
+    /// The wire id of the pad SDL opened on that node, the same controller, filled in by [`crate::pads`]; 0 none (the
+    /// reader's [`Reader::poll`] leaves it 0).
+    pub pad: u32,
     /// Since when its own buttons or sticks last changed, ms; `u32::MAX` when they haven't since it was found.
     pub input_age_ms: u32,
     /// The accelerometer then the gyroscope, SDL's frame and units.
     pub m: [f32; 6],
 }
 
-/// A device's stable id: FNV-1a (32-bit) of its node's path, 1 where that comes out 0 (the wire's 0 is no device).
+fn fnv(h: u32, bytes: impl IntoIterator<Item = u8>) -> u32 {
+    bytes.into_iter().fold(h, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
+}
+
+/// A node's id: FNV-1a (32-bit) of its path, 1 where that comes out 0 (the wire's 0 is none). Windows' paths are case
+/// blind (cfgmgr32 gives them in capitals, SDL's hidapi in small letters), so they are hashed in small letters there:
+/// a path SDL gives for a pad and the reader's for the same node have one id.
 #[must_use]
-pub fn device_id(path: &str) -> u32 {
-    let h = path.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
-    h.max(1)
+pub fn node_id(path: &str) -> u32 {
+    let fold = cfg!(windows);
+    fnv(0x811c_9dc5, path.bytes().map(|b| if fold { b.to_ascii_lowercase() } else { b })).max(1)
+}
+
+/// A device's id: its node's ([`node_id`]) and the count of devices that node has had (`plugged`, from 1), hashed, 1
+/// where that comes out 0. Linux gives a node's number (`/dev/hidrawN`) to the next device plugged in, so the path alone
+/// would hand one controller's learned bias to the next.
+#[must_use]
+pub fn device_id(path: &str, plugged: u32) -> u32 {
+    fnv(node_id(path), plugged.to_le_bytes()).max(1)
 }
 
 /// A read's outcome.
@@ -406,6 +425,8 @@ struct Watch<D> {
     path: String,
     /// (which opening: the one read is told by it)
     id: u32,
+    /// Its device's id ([`device_id`]).
+    device: u32,
     /// Opened for the feature reports too (the Deck's, a Steam Controller's).
     writable: bool,
     /// (the system said the device is gone: nothing is sent to it at the close)
@@ -499,6 +520,11 @@ pub struct Reader<H: Hid> {
     probe: Option<Probe<H::Dev>>,
     /// The known nodes the last look found, the preferred family's first.
     candidates: Vec<Cand>,
+    /// The nodes a device was read on and that device's count ([`device_id`]): kept while the node is there (Motion
+    /// controls off and on again keeps a controller's id), gone when its device is (a read that says so, or a look that
+    /// no longer finds the node), so the next device on that node is counted anew.
+    plugged: Vec<(String, u32)>,
+    plugs: u32,
     next: usize,
     pref: Option<Pref>,
     families: u32,
@@ -521,6 +547,8 @@ impl<H: Hid> Reader<H> {
             probe_ms: 0,
             probe: None,
             candidates: Vec::new(),
+            plugged: Vec::new(),
+            plugs: 0,
             next: 0,
             pref: None,
             families: 0,
@@ -578,7 +606,7 @@ impl<H: Hid> Reader<H> {
                 Some(Pref::Family(f)) => f.name(),
                 None => "no controller in particular",
             };
-            tracing::info!("pads: motion: the pad in use stands for {vendor:04x}:{product:04x}: {what} first");
+            tracing::info!(target: crate::pads::TARGET, "pads: motion: the pad in use stands for {vendor:04x}:{product:04x}: {what} first");
         }
         self.pref = pref;
     }
@@ -590,9 +618,10 @@ impl<H: Hid> Reader<H> {
         }
         self.scan_ms = Some(now_ms);
         self.next = 0;
-        self.candidates = self
-            .hid
-            .nodes()
+        let nodes = self.hid.nodes();
+        // (a node no longer there: its device gone, the next on it another)
+        self.plugged.retain(|(path, _)| nodes.iter().any(|n| n.path == *path));
+        self.candidates = nodes
             .into_iter()
             .filter_map(|n| family(n.vendor, n.product).map(|family| Cand { path: n.path, family }))
             .filter(|c| self.wanted(c.family))
@@ -648,7 +677,14 @@ impl<H: Hid> Reader<H> {
         };
         let Some(p) = self.probe.take() else { return };
         self.ids = self.ids.wrapping_add(1).max(1);
-        tracing::info!(
+        let plugged = if let Some(&(_, n)) = self.plugged.iter().find(|(path, _)| *path == p.cand.path) {
+            n
+        } else {
+            self.plugs = self.plugs.wrapping_add(1).max(1);
+            self.plugged.push((p.cand.path.clone(), self.plugs));
+            self.plugs
+        };
+        tracing::info!(target: crate::pads::TARGET,
             "pads: motion: {} found on {}, read from the controller beside Steam Input",
             p.cand.family.name(),
             p.cand.path
@@ -656,6 +692,7 @@ impl<H: Hid> Reader<H> {
         self.watched.push(Watch {
             dev: p.dev,
             family: p.cand.family,
+            device: device_id(&p.cand.path, plugged),
             path: p.cand.path,
             id: self.ids,
             writable: p.writable,
@@ -689,6 +726,10 @@ impl<H: Hid> Reader<H> {
         {
             send_setting(&self.hid, &mut w.dev, ID_SET_SETTINGS_VALUES, saved);
         }
+        if w.gone {
+            // (its device unplugged: the next one on its node is another)
+            self.plugged.retain(|(path, _)| *path != w.path);
+        }
         self.hid.close(w.dev);
         // (the look's nodes walked again: the one dropped is among them)
         self.next = 0;
@@ -721,7 +762,7 @@ impl<H: Hid> Reader<H> {
         let Some(i) = pick else { return };
         self.serial = self.serial.wrapping_add(1);
         if by_input.is_some() {
-            tracing::info!(
+            tracing::info!(target: crate::pads::TARGET,
                 "pads: motion: {} in use (its own buttons or sticks moved): its motion is read",
                 self.watched[i].family.name()
             );
@@ -747,7 +788,7 @@ impl<H: Hid> Reader<H> {
             }
             None if !w.said => {
                 w.said = true;
-                tracing::info!("pads: the Steam Deck's IMU mode cannot be read; left as it is, asked again later");
+                tracing::info!(target: crate::pads::TARGET, "pads: the Steam Deck's IMU mode cannot be read; left as it is, asked again later");
             }
             None => {}
         }
@@ -769,13 +810,13 @@ impl<H: Hid> Reader<H> {
         if !w.said {
             w.said = true;
             if ok {
-                tracing::info!(
+                tracing::info!(target: crate::pads::TARGET,
                     "pads: motion: {} sends no motion (Steam's layout uses no gyro): its sensors turned on \
                      (HOS_STEAM_CONTROLLER_IMU_ON=0 leaves them as Steam set them)",
                     w.family.name()
                 );
             } else {
-                tracing::info!(
+                tracing::info!(target: crate::pads::TARGET,
                     "pads: motion: {} sends no motion, and its sensors could not be turned on; trying again",
                     w.family.name()
                 );
@@ -814,7 +855,7 @@ impl<H: Hid> Reader<H> {
             w.live_ms = Some(now_ms);
             if w.told_empty {
                 w.told_empty = false;
-                tracing::info!("pads: motion: {}: its motion is arriving now", w.family.name());
+                tracing::info!(target: crate::pads::TARGET, "pads: motion: {}: its motion is arriving now", w.family.name());
             }
         }
     }
@@ -868,7 +909,7 @@ impl<H: Hid> Reader<H> {
             && w.live_ms.is_none_or(|l| now_ms.saturating_sub(l) > 4000)
         {
             w.told_empty = true;
-            tracing::info!(
+            tracing::info!(target: crate::pads::TARGET,
                 "pads: motion: {} sends no motion: its sensors are off, or its reports carry none (Steam's controller \
                  settings for this game)",
                 w.family.name()
@@ -880,7 +921,15 @@ impl<H: Hid> Reader<H> {
         let input_age_ms = w
             .moved_ms
             .map_or(u32::MAX, |t| u32::try_from(now_ms.saturating_sub(t)).unwrap_or(u32::MAX - 1).min(u32::MAX - 1));
-        Some(Motion { family: w.family, serial: self.serial, device: device_id(&w.path), input_age_ms, m: w.held })
+        Some(Motion {
+            family: w.family,
+            serial: self.serial,
+            device: w.device,
+            node: node_id(&w.path),
+            pad: 0,
+            input_age_ms,
+            m: w.held,
+        })
     }
 
     /// Every device let go, a Deck's sensors' setting as it was found where this reader still owns it (a Steam
@@ -1018,7 +1067,9 @@ impl<P: Poller> Background<P> {
         let began = self.began;
         match std::thread::Builder::new().name("pads-motion".into()).spawn(move || Self::run(poller, &shared, began)) {
             Ok(t) => *guard(&self.thread) = Some(t),
-            Err(e) => tracing::warn!("pads: motion: no thread for the controllers' own sensors ({e}): none read"),
+            Err(e) => {
+                tracing::warn!(target: crate::pads::TARGET, "pads: motion: no thread for the controllers' own sensors ({e}): none read")
+            }
         }
     }
 

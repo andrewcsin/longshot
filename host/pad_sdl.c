@@ -134,10 +134,11 @@ void hos_sdl_rumble_test(void) { __atomic_store_n(&rumble_test_until, hos_now_ns
    HOS_DUALSENSE_IMU; HOS_STEAM_CONTROLLER_IMU_ON=0 leaves a Steam Controller's sensors as Steam set them), prefer the
    Steam Input pad used last (vendor << 16 | product, 0 none); not wanted, let go (a Deck's setting put back, a Steam
    Controller's sensors left as they are: Steam's). 1 with a reading: its family, the builder's serial, when its own
-   buttons or sticks last moved on now's clock (0: not since it was found), and the physical device's stable id (never
-   0) */
+   buttons or sticks last moved on now's clock (0: not since it was found), the device's id (the same while it stays
+   plugged in, never 0) and the id of the pad SDL opened on the same node (hos_sdl_pad_id's: the same controller; 0
+   none) */
 static int hid_poll(int want, uint32_t prefer, int64_t now, float accel[3], float gyro[3], int *family,
-                    uint32_t *serial, int64_t *input_ns, uint32_t *device) {
+                    uint32_t *serial, int64_t *input_ns, uint32_t *device, uint32_t *pad) {
     static const char *const sw[HID_IMU_FAMILIES] = {"HOS_DECK_IMU", "HOS_STEAM_CONTROLLER_IMU", "HOS_DUALSENSE_IMU"};
     static int known;
     static uint32_t families, options;   /* (each switch read once) */
@@ -148,11 +149,12 @@ static int hid_poll(int want, uint32_t prefer, int64_t now, float accel[3], floa
         options = env_on_or("HOS_STEAM_CONTROLLER_IMU_ON", 1) ? 1u : 0u;
     }
     if (!game_builder_pads_remote()) return 0;
-    uint32_t fam = 0, ser = 0, age = UINT32_MAX, dev = 0;
-    if (!game_builder_hid_imu(want ? families : 0, options, prefer, accel, gyro, &fam, &ser, &age, &dev)) return 0;
+    uint32_t fam = 0, ser = 0, age = UINT32_MAX, dev = 0, pd = 0;
+    if (!game_builder_hid_imu(want ? families : 0, options, prefer, accel, gyro, &fam, &ser, &age, &dev, &pd)) return 0;
     if (family) *family = (int)fam;
     if (serial) *serial = ser;
     if (device) *device = dev;
+    if (pad) *pad = pd;
     /* (the age is at the builder's reply: on this poll's clock, a moment late at most) */
     if (input_ns) *input_ns = age == UINT32_MAX ? 0 : now - (int64_t)age * 1000000LL;
     return 1;
@@ -180,8 +182,9 @@ static int motion_pad = -1;
 static uint32_t motion_serial;
 static HosMotionSample motion_hist[HOS_MOTION_HISTORY];
 /* (longshot) a controller read from its HID device keeps what the filter learned of its gyroscope's bias by device (the
-   builder's stable id of the physical device), as a pad keeps it in its slot: switching to another controller and back
-   needs no new setting down, and a second controller of the same kind starts unlearned. The last 8 kept, the one kept
+   builder's device id: the same while the device stays plugged in, another for the next device on its node), as a pad
+   keeps it in its slot: switching to another controller and back needs no new setting down, and a second controller
+   of the same kind, or another one given a node a controller left, starts unlearned. The last 8 kept, the one kept
    longest ago replaced */
 #define MOTION_HID_BIASES 8
 static uint32_t motion_hid_device;   /* (the device read now, 0 none) */
@@ -384,11 +387,15 @@ static void motion_poll(int64_t now, int count) {
     int hid_family = -1;
     uint32_t hid_serial = 0;
     int64_t hid_input_ns = 0;
-    uint32_t hid_device = 0;
-    const int hid_ok = hid_poll(want, prefer, now, hid_a, hid_g, &hid_family, &hid_serial, &hid_input_ns, &hid_device);
-    /* (the reader's controller over SDL's pad only when its own input is the newer: host/hid_imu.h) */
-    const int hid_same = pick >= 0 && hid_family >= 0 &&
-                         hid_imu_family(pads[pick].vendor, pads[pick].product) == hid_family;
+    uint32_t hid_device = 0, hid_pad = 0;
+    const int hid_ok =
+        hid_poll(want, prefer, now, hid_a, hid_g, &hid_family, &hid_serial, &hid_input_ns, &hid_device, &hid_pad);
+    /* (the reader's controller over SDL's pad only when its own input is the newer, and never when it is a pad SDL reads
+       the sensors of: the builder names the pad on its node, host/hid_imu.h) */
+    int hid_sdl = 0;
+    for (int i = 0; hid_pad && i < MAX_PADS; i++)
+        if (pads[i].gc && pads[i].motion_on && (uint32_t)pads[i].id == hid_pad) hid_sdl = 1;
+    const int hid_same = pick >= 0 && hid_sdl;
     const int hid_newer = hid_imu_over_pad(hid_ok, pick >= 0, hid_same, hid_input_ns, pick >= 0 ? pads[pick].used_ns : 0);
     float a[3], g[3];
     const int read = pick >= 0 && !hid_newer && hos_sdl_pad_sensor(pads[pick].gc, HOS_SDL_SENSOR_ACCEL, a, 3) &&
@@ -1232,6 +1239,6 @@ void hos_sdl_vibration_shutdown(void) {
         pads[i].gc = NULL;
     }
     /* (a controller's HID device, if it was being read: the builder puts a Deck's setting back) */
-    hid_poll(0, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL);
+    hid_poll(0, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
     ReleaseSRWLockExclusive(&pad_poll_lock);
 }

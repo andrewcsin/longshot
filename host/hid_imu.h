@@ -52,13 +52,13 @@ static inline const char *hid_imu_family_name(int family) {
 /* Whether the reader's controller is read over a pad SDL reads the sensors of (host/pad_sdl.c): when the reader has a
    reading and there is no such pad, or the reader's controller had its own buttons or sticks moved after the pad was
    last used (both on the pad poll's clock). A tie stays with the pad: it keeps its motion until another controller is
-   picked up. The same kind of controller as the pad's (same: the pad's family is the one read) is that pad itself, SDL
-   reading it too: SDL's, so the two don't take turns on one controller. Not by time: the reader's signature has buttons
+   picked up. A controller SDL reads too (same: the builder found a pad SDL opened, with its sensors on, on the reader's
+   node) is SDL's, so the two don't take turns on one controller. Not by time: the reader's signature has buttons
    SDL's pad doesn't count (a Steam Controller's grips and trackpad clicks), so one controller's grip pressed would read
-   as another controller picked up, and back at its next face button. A second controller of that kind is SDL's too
-   (the builder's SDL opens every Valve pad beside Steam's stand-ins: build_core::pads steam_pads_without_valve), picked
-   between by SDL's own last use. (Windows' SDL opens a Steam Controller itself, its gyro its own, beside Steam's
-   stand-in pads; a DualSense picked up then is read by the builder.) */
+   as another controller picked up, and back at its next face button. Not by kind either: a second controller of the
+   pad's kind on another node is another controller, picked up by its own input as any other. (Windows' SDL opens a
+   Steam Controller itself, its gyro its own, beside Steam's stand-in pads; a DualSense picked up then is read by the
+   builder.) */
 static inline int hid_imu_over_pad(int hid_ok, int pad, int same, int64_t hid_input_ns, int64_t pad_used_ns) {
     return hid_ok && (!pad || (!same && hid_input_ns > pad_used_ns));
 }

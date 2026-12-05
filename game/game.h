@@ -931,13 +931,14 @@ int game_builder_pad_touch(void *pad);
 // as they are; `options` bit 0: a Steam Controller's sensors may be turned on; `prefer`: the Steam
 // Input stand-in pad used last, `vendor << 16 | product`, or 0), and the last poll's reading into `accel` and `gyro`
 // (SDL's frame and units: m/s², rad/s), its `family`, `serial` (another each time the device read changes),
-// `input_age_ms` (since its own buttons or sticks last changed, `UINT32_MAX` never) and `device` (the physical device's
-// stable id, never 0): 1, or 0 with none. The poll thread.
+// `input_age_ms` (since its own buttons or sticks last changed, `UINT32_MAX` never), `device` (the device's id, the
+// same while it stays plugged in, never 0) and `pad` (the id of the pad SDL opened on the same node, as
+// `game_builder_pad_id` gives it: the same controller; 0 none): 1, or 0 with none. The poll thread.
 //
 // # Safety
 //
-// `accel` and `gyro` are each null or point at three writable floats; `family`, `serial`, `input_age_ms` and `device`
-// each null or point at one writable `uint32_t`.
+// `accel` and `gyro` are each null or point at three writable floats; `family`, `serial`, `input_age_ms`, `device` and
+// `pad` each null or point at one writable `uint32_t`.
 int game_builder_hid_imu(uint32_t families,
                          uint32_t options,
                          uint32_t prefer,
@@ -946,7 +947,8 @@ int game_builder_hid_imu(uint32_t families,
                          uint32_t *family,
                          uint32_t *serial,
                          uint32_t *input_age_ms,
-                         uint32_t *device);
+                         uint32_t *device,
+                         uint32_t *pad);
 
 // The live input file's `"!cheat <action>"` (test runs, `host/nn_hid.c`): kept, and taken at the next acquire phase
 // ([`take_live`]); a later one before then takes its place. Any thread.

@@ -715,7 +715,8 @@ fn the_steam_controller_read_only() {
     let m = r.poll(t, SC_ONLY_READ).expect("a reading");
     assert!(present(&r, t) && one_g(&m.m));
     assert_eq!((*f.features.borrow(), m.family), (0, Family::Triton), "nothing was ever sent to it");
-    assert_eq!(m.device, device_id("sc"), "its device: its node's path's");
+    assert_eq!(m.device, device_id("sc", 1), "its device: its node's first");
+    assert_eq!((m.node, m.pad), (node_id("sc"), 0), "its node; the pad SDL opened on it is the pads' to fill in");
     assert_eq!(read(&r).map(|w| w.writable), Some(false));
     // (a turn: the gyroscope's x, read as SDL's x)
     put16(&mut pkt, 40, 8192);
@@ -1296,15 +1297,70 @@ fn only_the_families_wanted() {
     assert!(r.watched.is_empty() && *f.open_now.borrow() == 0 && f.node(d, |n| n.opens) == 1);
 }
 
-/// A device's id: FNV-1a of its path (the published test vectors), stable, another for another path, never 0.
+/// A node's id: FNV-1a of its path (the published test vectors), stable, another for another path, never 0; Windows'
+/// paths case blind (SDL's hidapi and cfgmgr32 spell one node in other cases). A device's id: its node's and its count
+/// there, another for each.
 #[test]
-fn a_device_s_id_is_its_path_s_hash() {
-    assert_eq!(device_id(""), 0x811c_9dc5);
-    assert_eq!(device_id("a"), 0xe40c_292c);
-    assert_eq!(device_id("foobar"), 0xbf9c_f968);
-    assert_eq!(device_id("/dev/hidraw3"), device_id("/dev/hidraw3"));
-    assert_ne!(device_id("/dev/hidraw3"), device_id("/dev/hidraw4"));
-    assert!((0..10_000).all(|i| device_id(&format!("/dev/hidraw{i}")) != 0));
+fn a_node_s_id_is_its_path_s_hash_and_a_device_s_its_count_on_it() {
+    assert_eq!(node_id(""), 0x811c_9dc5);
+    assert_eq!(node_id("a"), 0xe40c_292c);
+    assert_eq!(node_id("foobar"), 0xbf9c_f968);
+    assert_eq!(node_id("/dev/hidraw3"), node_id("/dev/hidraw3"));
+    assert_ne!(node_id("/dev/hidraw3"), node_id("/dev/hidraw4"));
+    assert!((0..10_000).all(|i| node_id(&format!("/dev/hidraw{i}")) != 0));
+    let (upper, lower) = (r"\\?\HID#VID_28DE&PID_1302&MI_02#8&1a2b", r"\\?\hid#vid_28de&pid_1302&mi_02#8&1a2b");
+    assert_eq!(node_id(upper) == node_id(lower), cfg!(windows));
+    assert_eq!(device_id("/dev/hidraw3", 1), device_id("/dev/hidraw3", 1));
+    assert_ne!(device_id("/dev/hidraw3", 1), device_id("/dev/hidraw3", 2));
+    assert_ne!(device_id("/dev/hidraw3", 1), node_id("/dev/hidraw3"));
+    assert!((0..10_000).all(|i| device_id("/dev/hidraw3", i) != 0));
+}
+
+/// One controller unplugged and another given its node (Linux hands `/dev/hidrawN` on): another device id, so it
+/// doesn't take the first one's learned bias; the same controller kept across Motion controls off and on, and while it
+/// stays plugged in.
+#[test]
+fn another_controller_on_a_node_reused_is_another_device() {
+    let f = Fake::default();
+    let ds = f.add("/dev/hidraw5", 0x054c, 0x0ce6);
+    f.node(ds, |n| n.pkt = ds_pkt());
+    let mut r = Reader::new(&f);
+    let (mut t, mut stamp) = (50_000u64, 1000u32);
+    let mut reading = |r: &mut Reader<&Fake>, t: &mut u64| {
+        let mut m = None;
+        for _ in 0..200 {
+            f.tick(&mut stamp);
+            m = r.poll(*t, all(0)).or(m);
+            *t += 4;
+        }
+        m.expect("a reading")
+    };
+    let first = reading(&mut r, &mut t);
+    assert_eq!(first.device, device_id("/dev/hidraw5", 1));
+    // (Motion controls off and on: the same device)
+    r.stop();
+    t += 2000;
+    assert_eq!(reading(&mut r, &mut t).device, first.device, "kept across a stop");
+    // (unplugged, a read says so; another controller on the same node)
+    f.node(ds, |n| n.gone = true);
+    r.poll(t, all(0));
+    assert!(r.watched.is_empty());
+    f.node(ds, |n| n.gone = false);
+    t += 3000;
+    let second = reading(&mut r, &mut t);
+    assert_eq!(second.node, first.node, "the same node");
+    assert_ne!(second.device, first.device, "another device");
+    // (unplugged between two looks, no read to say so: the look that no longer finds the node forgets it)
+    let mut r = Reader::new(&f);
+    let third = reading(&mut r, &mut t);
+    r.stop();
+    let path = f.node(ds, |n| std::mem::replace(&mut n.path, "/dev/hidraw9"));
+    t += 3000;
+    let _ = reading(&mut r, &mut t);
+    f.node(ds, |n| n.path = path);
+    r.stop();
+    t += 3000;
+    assert_ne!(reading(&mut r, &mut t).device, third.device, "back on the node after a look missed it: another");
 }
 
 // --- the reader on its own thread ---
@@ -1387,7 +1443,7 @@ impl Poller for Counted {
         self.polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let moved = *self.moved.get_or_insert(now_ms);
         let input_age_ms = u32::try_from(now_ms - moved).unwrap();
-        Some(Motion { family: Family::Triton, serial: 1, device: 5, input_age_ms, m: [1.0; 6] })
+        Some(Motion { family: Family::Triton, serial: 1, device: 5, node: 6, pad: 0, input_age_ms, m: [1.0; 6] })
     }
     fn stop(&mut self) {
         self.stops.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

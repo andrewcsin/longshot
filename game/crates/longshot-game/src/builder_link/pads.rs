@@ -16,8 +16,9 @@
 //! plus 1 while on it, else 0), `u32` touch (the first finger across the touchpad, 0 to 1000, plus 1, else 0); then the
 //! motion
 //! ([`MOTION_BYTES`]): `u32 read` (0 or 1), `u32 family` (0 the Deck, 1 the Steam Controller, 2 the DualSense), `u32
-//! serial`, `u32 input_age_ms` (`u32::MAX` never), `u32 device` (the physical device's stable id, FNV-1a of its path,
-//! never 0 when read), six `f32`, 44 bytes, all 0 when none was read (build_core::hid_imu reads the controller in the
+//! serial`, `u32 input_age_ms` (`u32::MAX` never), `u32 device` (the device's id, the same while it stays plugged in,
+//! never 0 when read), `u32 pad` (the id of the pad SDL opened on the same node, the same controller; 0 none), six
+//! `f32`, 48 bytes, all 0 when none was read (build_core::hid_imu reads the controller in the
 //! builder, so the game opens no hidraw node).
 //!
 //! A pad's other outputs are messages of their own ([`PAD_OUT`], build_core::pads `Out`), sent at once and answered
@@ -51,7 +52,7 @@ pub const REQUEST_BYTES: usize = 208;
 /// The request's version.
 pub const VERSION: u32 = 4;
 /// The snapshot's trailer: a controller's own sensors, read from its HID device.
-pub const MOTION_BYTES: usize = 44;
+pub const MOTION_BYTES: usize = 48;
 /// The families the builder reads ([`MotionWant::families`]).
 pub const FAMILIES_ALL: u32 = 7;
 /// The options it takes ([`MotionWant::options`]).
@@ -182,9 +183,12 @@ pub struct Motion {
     pub serial: u32,
     /// Since when its own buttons or sticks last changed, at the reply, ms; `u32::MAX` never.
     pub input_age_ms: u32,
-    /// Which physical device is read: the same across its openings (what its learned gyroscope bias is kept by), never
-    /// 0.
+    /// Which device is read: the same across its openings while it stays plugged in, another for the next device on its
+    /// node (what its learned gyroscope bias is kept by), never 0.
     pub device: u32,
+    /// The id of the pad SDL opened on the same node: the same controller, SDL reading it too; 0 none (another
+    /// controller than every pad).
+    pub pad: u32,
     /// The accelerometer then the gyroscope, SDL's frame and units (m/s², rad/s).
     pub m: [f32; 6],
 }
@@ -229,12 +233,20 @@ impl Snapshot {
         }
         let d = &b[4 + count * STATE_BYTES..];
         let u = |i: usize| u32::from_le_bytes([d[4 * i], d[1 + 4 * i], d[2 + 4 * i], d[3 + 4 * i]]);
-        let m: [f32; 6] = std::array::from_fn(|i| f32::from_bits(u(5 + i)));
-        let (family, serial, input_age_ms, device) = (u(1), u(2), u(3), u(4));
+        let m: [f32; 6] = std::array::from_fn(|i| f32::from_bits(u(6 + i)));
+        let (family, serial, input_age_ms, device, pad) = (u(1), u(2), u(3), u(4), u(5));
         let motion = match u(0) {
-            0 if family == 0 && serial == 0 && input_age_ms == 0 && device == 0 && m.iter().all(|v| *v == 0.0) => None,
+            0 if family == 0
+                && serial == 0
+                && input_age_ms == 0
+                && device == 0
+                && pad == 0
+                && m.iter().all(|v| *v == 0.0) =>
+            {
+                None
+            }
             1 if family <= 2 && device != 0 && m.iter().all(|v| v.is_finite()) => {
-                Some(Motion { family, serial, input_age_ms, device, m })
+                Some(Motion { family, serial, input_age_ms, device, pad, m })
             }
             _ => return false,
         };
@@ -244,6 +256,10 @@ impl Snapshot {
                 return false;
             }
             self.pads[i] = p;
+        }
+        // (the pad named is one of these)
+        if motion.is_some_and(|m| m.pad != 0 && !self.pads[..count].iter().any(|p| p.id == m.pad)) {
+            return false;
         }
         self.count = count as u32;
         self.motion = motion;
@@ -1040,13 +1056,14 @@ pub extern "C" fn game_builder_pad_touch(pad: *mut c_void) -> c_int {
 /// as they are; `options` bit 0: a Steam Controller's sensors may be turned on; `prefer`: the Steam
 /// Input stand-in pad used last, `vendor << 16 | product`, or 0), and the last poll's reading into `accel` and `gyro`
 /// (SDL's frame and units: m/s², rad/s), its `family`, `serial` (another each time the device read changes),
-/// `input_age_ms` (since its own buttons or sticks last changed, `UINT32_MAX` never) and `device` (the physical device's
-/// stable id, never 0): 1, or 0 with none. The poll thread.
+/// `input_age_ms` (since its own buttons or sticks last changed, `UINT32_MAX` never), `device` (the device's id, the
+/// same while it stays plugged in, never 0) and `pad` (the id of the pad SDL opened on the same node, as
+/// `game_builder_pad_id` gives it: the same controller; 0 none): 1, or 0 with none. The poll thread.
 ///
 /// # Safety
 ///
-/// `accel` and `gyro` are each null or point at three writable floats; `family`, `serial`, `input_age_ms` and `device`
-/// each null or point at one writable `uint32_t`.
+/// `accel` and `gyro` are each null or point at three writable floats; `family`, `serial`, `input_age_ms`, `device` and
+/// `pad` each null or point at one writable `uint32_t`.
 #[unsafe(no_mangle)]
 #[allow(unsafe_code, clippy::too_many_arguments)]
 pub unsafe extern "C" fn game_builder_hid_imu(
@@ -1059,6 +1076,7 @@ pub unsafe extern "C" fn game_builder_hid_imu(
     serial: *mut u32,
     input_age_ms: *mut u32,
     device: *mut u32,
+    pad: *mut u32,
 ) -> c_int {
     let Some(m) = client().hid_imu(MotionWant { families, options, prefer }) else { return 0 };
     // SAFETY: the caller's contract: three writable floats each, one writable uint32_t each, or null.
@@ -1069,7 +1087,9 @@ pub unsafe extern "C" fn game_builder_hid_imu(
         if !gyro.is_null() {
             core::ptr::copy_nonoverlapping(m.m[3..].as_ptr(), gyro, 3);
         }
-        for (out, v) in [(family, m.family), (serial, m.serial), (input_age_ms, m.input_age_ms), (device, m.device)] {
+        for (out, v) in
+            [(family, m.family), (serial, m.serial), (input_age_ms, m.input_age_ms), (device, m.device), (pad, m.pad)]
+        {
             if !out.is_null() {
                 out.write(v);
             }
@@ -1178,7 +1198,7 @@ mod tests {
                 b.extend_from_slice(&v.to_le_bytes());
             }
         }
-        let head = s.motion.map_or([0; 5], |m| [1, m.family, m.serial, m.input_age_ms, m.device]);
+        let head = s.motion.map_or([0; 6], |m| [1, m.family, m.serial, m.input_age_ms, m.device, m.pad]);
         for v in head {
             b.extend_from_slice(&v.to_le_bytes());
         }
@@ -1208,8 +1228,18 @@ mod tests {
         w[8] = 3;
         assert!(!got.read(&w), "a family past the DualSense");
         let mut w = wire(&hid);
-        w[24..28].copy_from_slice(&f32::NAN.to_le_bytes());
+        w[28..32].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(!got.read(&w), "values not finite");
+        let mut w = wire(&hid);
+        w[24] = 1;
+        assert!(!got.read(&w), "a pad that is not among the pads");
+        let mut on_pad = pads_of(2);
+        on_pad.motion = Some(Motion { pad: on_pad.pads[1].id, ..MOTION });
+        let mut two = Snapshot::EMPTY;
+        assert!(two.read(&wire(&on_pad)) && two == on_pad, "the pad SDL opened on its node");
+        let mut none = wire(&pads_of(0));
+        none[24] = 1;
+        assert!(!got.read(&none), "a pad with no reading");
         let mut w = wire(&hid);
         w[20..24].fill(0);
         assert!(!got.read(&w), "a reading of device 0");
@@ -1258,8 +1288,14 @@ mod tests {
         assert!(!got.read(&virt), "virtual not 0 or 1");
     }
 
-    const MOTION: Motion =
-        Motion { family: 1, serial: 9, input_age_ms: 250, device: 0xdead_beef, m: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0] };
+    const MOTION: Motion = Motion {
+        family: 1,
+        serial: 9,
+        input_age_ms: 250,
+        device: 0xdead_beef,
+        pad: 0,
+        m: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+    };
 
     #[test]
     fn a_request_is_208_bytes_in_order() {

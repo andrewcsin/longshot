@@ -1,0 +1,207 @@
+use std::sync::{Mutex, MutexGuard, mpsc};
+
+use game_sites::{Handler, SiteId};
+use host_sys::{Ctx, call::CallResult, fake};
+
+use crate::{MODE, SWITCH, UNREAD, callbacks, end, layout::*, leaves, stats};
+
+const HEAP: u64 = 1 << 36;
+const TOP: u64 = (1 << 39) - 0x1000;
+const OUTSIDE: u64 = 1 << 39;
+const OUT: u64 = TOP + 0x100;
+const TRANSFORM: u64 = HEAP + 0x200;
+const INPUT: u64 = HEAP + 0x300;
+const EMPTY_BOX: [f32; 8] = [6.0, 7.0, 8.0, 9.0, 1.0, 2.0, 3.0, 4.0];
+const UNIT_QUAT: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+const IDENTITY: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+
+fn setup(value: &str) -> MutexGuard<'static, ()> {
+    static TEST: Mutex<()> = Mutex::new(());
+    let lock = TEST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    fake::reset();
+    fake::set_switch(SWITCH, value);
+    MODE.store(UNREAD, std::sync::atomic::Ordering::Relaxed);
+    stats::reset();
+    lock
+}
+
+fn map() {
+    fake::map(HEAP, 0x1000);
+    fake::map(TOP, 0x1000);
+    fake::map(CONSTANTS_PTR, 8);
+    fake::write_u64(CONSTANTS_PTR, HEAP);
+    fake::write(HEAP + HALF, &bytes([0.5, 0.5]));
+}
+
+fn bytes(values: impl IntoIterator<Item = f32>) -> Vec<u8> {
+    values.into_iter().flat_map(f32::to_le_bytes).collect()
+}
+
+fn run(site: &str, context: &mut Ctx) -> i32 {
+    let (_, callback) = callbacks().into_iter().find(|&(name, _)| name == site).expect("installed");
+    Handler::Fn(callback).run_for_test(SiteId::by_name(site).expect("site"), context)
+}
+
+fn context(args: [u64; 3], fz: bool) -> Ctx {
+    let mut ctx = Ctx::zeroed();
+    ctx.x[..3].copy_from_slice(&args);
+    ctx.x[19] = 42;
+    ctx.x[31] = TOP;
+    ctx.vreg[8] = [23, 57];
+    ctx.n = 1;
+    ctx.fpcr = u64::from(fz) << 24;
+    ctx.fpsr = 1 << 27;
+    ctx
+}
+
+#[test]
+fn each_entry_answers_and_declines() {
+    let _lock = setup("1");
+    map();
+    for (site, input_args, output_arg, expected) in [
+        ("glue.matrixQuat", [OUT, TRANSFORM, 0], ARG_0, bytes(UNIT_QUAT)),
+        ("glue.matrixQuatCopy", [OUT, TRANSFORM, 0], ARG_0, bytes(UNIT_QUAT)),
+        ("glue.boxTransform", [TRANSFORM, INPUT, OUT], ARG_2, bytes(EMPTY_BOX)),
+        ("glue.qsPoint", [OUT, TRANSFORM, INPUT], ARG_0, bytes([5.0, 7.0, 9.0, 0.0])),
+    ] {
+        match site {
+            "glue.boxTransform" => fake::write(INPUT, &bytes(EMPTY_BOX)),
+            "glue.qsPoint" => {
+                fake::write(TRANSFORM, &bytes([4.0, 5.0, 6.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0]));
+                fake::write(INPUT, &bytes([1.0, 2.0, 3.0, 0.0]));
+            }
+            _ => fake::write(TRANSFORM, &bytes(IDENTITY)),
+        }
+        fake::write(OUT, &[0xa5; BOX_BYTES]);
+        let mut ctx = context(input_args, true);
+        let mut rejected = context(input_args, false);
+        rejected.x[output_arg] = OUTSIDE;
+        let before_marks = fake::marks().len();
+        assert_eq!(run(site, &mut rejected), 0, "{site}");
+        assert_eq!(fake::marks().len(), before_marks);
+        assert_eq!(fake::read(OUT, BOX_BYTES), [0xa5; BOX_BYTES]);
+
+        let before = (ctx.x, ctx.vreg, ctx.n, ctx.fpcr, ctx.fpsr);
+        assert_eq!(run(site, &mut ctx), 1, "{site}");
+        assert_eq!((ctx.x, ctx.vreg, ctx.n, ctx.fpcr, ctx.fpsr), before);
+        assert_eq!(fake::read(OUT, expected.len()), expected, "{site}");
+        assert_eq!(fake::marks().last(), Some(&(OUT, expected.len() as u64)));
+    }
+    end();
+    let lines = fake::log_lines().into_iter().map(|(_, line)| line).collect::<Vec<_>>().join("\n");
+    assert!(lines.contains("matrix-quat: calls 4, answered 2, declined 2"), "{lines}");
+    assert!(lines.contains("guest range call: calls 2"), "{lines}");
+}
+
+#[test]
+fn output_image_float_mode_and_kernel_declines_preserve_guest_memory() {
+    let _lock = setup("1");
+    map();
+    fake::write(TRANSFORM, &bytes(IDENTITY));
+    fake::set_image_span(OUT - 8, OUT + 8);
+    let mut ctx = context([OUT, TRANSFORM, 0], false);
+    assert_eq!(run("glue.matrixQuat", &mut ctx), 0);
+    fake::set_image_span(0, 0);
+    ctx.fpcr = 1 << 25;
+    assert_eq!(run("glue.matrixQuat", &mut ctx), 0);
+    ctx.fpcr = 0;
+    fake::write_u32(TRANSFORM, f32::NAN.to_bits());
+    assert_eq!(run("glue.matrixQuat", &mut ctx), 0);
+    assert_eq!(fake::read(OUT, VECTOR_BYTES), [0; VECTOR_BYTES]);
+    assert!(fake::marks().is_empty());
+    end();
+    let lines = fake::log_lines().into_iter().map(|(_, line)| line).collect::<Vec<_>>().join("\n");
+    for reason in ["FPCR", "output in the game image", "outside the kernel's exact class"] {
+        assert!(lines.contains(reason), "{lines}");
+    }
+}
+
+unsafe extern "C" fn drop_quaternion_store(_: *const u8, _: *mut u8, _: i32, _: *mut u32) -> i32 {
+    1
+}
+
+#[test]
+fn check_keeps_lifted_bytes_and_detects_a_missing_store() {
+    let _lock = setup("check");
+    map();
+    fake::write(TRANSFORM, &bytes(IDENTITY));
+    fake::add_function(MATRIX_QUAT, |args| {
+        fake::write(args[0], &bytes(UNIT_QUAT));
+        CallResult { x0: args[0], ..CallResult::default() }
+    });
+    let mut ctx = context([OUT, TRANSFORM, 0], true);
+    assert_eq!(run("glue.matrixQuat", &mut ctx), 1);
+    assert_eq!(fake::read(OUT, VECTOR_BYTES), bytes(UNIT_QUAT));
+    assert!(!fake::log_lines().iter().any(|(_, line)| line.contains("check mismatch")));
+
+    fake::write(OUT, &[0xa5; VECTOR_BYTES]);
+    let original = leaves::QUAT.replace(drop_quaternion_store);
+    let answer = run("glue.matrixQuat", &mut ctx);
+    leaves::QUAT.set(original);
+    assert_eq!(answer, 1);
+    assert_eq!(fake::read(OUT, VECTOR_BYTES), bytes(UNIT_QUAT));
+    assert!(fake::marks().is_empty());
+    end();
+    let lines = fake::log_lines().into_iter().map(|(_, line)| line).collect::<Vec<_>>().join("\n");
+    assert!(lines.contains("matrix-quat check mismatch"), "{lines}");
+    assert!(lines.contains("output byte"), "{lines}");
+    assert!(lines.contains("compared 2, mismatches 1"), "{lines}");
+}
+
+#[test]
+fn check_preserves_partial_box_aliasing() {
+    let _lock = setup("check");
+    map();
+    fake::write(INPUT, &bytes(EMPTY_BOX));
+    let expected = bytes([6.0, 7.0, 8.0, 9.0, 8.0, 9.0, 3.0, 4.0]);
+    let lifted = expected.clone();
+    fake::add_function(BOX_TRANSFORM, move |args| {
+        fake::write(args[2], &lifted);
+        CallResult::default()
+    });
+    let mut ctx = context([TRANSFORM, INPUT, INPUT + 8], true);
+    assert_eq!(run("glue.boxTransform", &mut ctx), 1);
+    assert_eq!(fake::read(INPUT + 8, BOX_BYTES), expected);
+    end();
+    let lines = fake::log_lines().into_iter().map(|(_, line)| line).collect::<Vec<_>>().join("\n");
+    assert!(lines.contains("box-transform: calls 1, answered 1, declined 0, compared 1, mismatches 0"), "{lines}");
+}
+
+#[test]
+fn disabled_install_and_ab_off() {
+    {
+        let _lock = setup("0");
+        assert!(callbacks().is_empty());
+    }
+    let _lock = setup("1");
+    map();
+    fake::write(TRANSFORM, &bytes(IDENTITY));
+    fake::set_ab(SWITCH, Some(0));
+    assert_eq!(run("glue.matrixQuat", &mut context([OUT, TRANSFORM, 0], false)), 0);
+    assert!(fake::marks().is_empty());
+    fake::set_ab(SWITCH, None);
+    assert_eq!(run("glue.matrixQuat", &mut context([OUT, TRANSFORM, 0], false)), 1);
+}
+
+#[test]
+fn end_counts_live_and_finished_workers_once() {
+    let _lock = setup("1");
+    let (ready, wait_for_call) = mpsc::channel();
+    let (stop, wait_for_stop) = mpsc::channel();
+    let _ = callbacks();
+    let worker = std::thread::spawn(move || {
+        assert_eq!(run("glue.matrixQuat", &mut context([OUTSIDE, TRANSFORM, 0], false)), 0);
+        ready.send(()).unwrap();
+        wait_for_stop.recv().unwrap();
+    });
+    wait_for_call.recv().unwrap();
+    end();
+    stop.send(()).unwrap();
+    worker.join().unwrap();
+    end();
+    let lines = fake::log_lines();
+    assert_eq!(
+        lines.iter().filter(|(_, line)| line.contains("matrix-quat: calls 1, answered 0, declined 1")).count(),
+        2
+    );
+}

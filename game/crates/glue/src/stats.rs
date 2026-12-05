@@ -1,0 +1,182 @@
+use std::{
+    cell::Cell,
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicU32, Ordering::Relaxed},
+    },
+};
+
+use native_hook::{
+    Mode,
+    declines::{Class, Key, Table, Why},
+    stats::{FLUSH_CALLS, Lines, Local, Totals},
+};
+
+use crate::{GROUPS, Piece};
+
+#[derive(Clone, Copy)]
+pub(crate) enum Decline {
+    FloatControl,
+    Range,
+    Image,
+    Kernel,
+    CheckUnavailable,
+}
+
+impl Decline {
+    const ALL: [Self; 5] = [Self::FloatControl, Self::Range, Self::Image, Self::Kernel, Self::CheckUnavailable];
+
+    fn why(self) -> Why {
+        let what = match self {
+            Self::FloatControl => "FPCR",
+            Self::Range => "guest range",
+            Self::Image => "output in the game image",
+            Self::Kernel => "outside the kernel's exact class",
+            Self::CheckUnavailable => "check unavailable",
+        };
+        let cls = if matches!(self, Self::Kernel) { Class::Kernel } else { Class::Call };
+        Why { what, cls }
+    }
+}
+
+const ANSWERED: usize = 0;
+const COMPARED: usize = 1;
+const MISMATCH: usize = 2;
+const FIRST_REASON: usize = 3;
+const COUNTS: usize = FIRST_REASON + Decline::ALL.len();
+type Counts = [[i64; COUNTS]; Piece::COUNT];
+static TOTALS: Totals<{ Piece::COUNT }, COUNTS> = Totals::new();
+
+// The close thread can report workers that are still alive. A worker is the only writer of its pending
+// counts. The registry lock orders transfers to TOTALS with a snapshot of the pending counts.
+#[derive(Default)]
+struct Pending([[AtomicU32; COUNTS]; Piece::COUNT]);
+
+static WORKERS: Mutex<Vec<Arc<Pending>>> = Mutex::new(Vec::new());
+
+fn workers() -> MutexGuard<'static, Vec<Arc<Pending>>> {
+    WORKERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+struct ThreadCounts {
+    pending: Arc<Pending>,
+    calls: Cell<u32>,
+}
+
+impl ThreadCounts {
+    fn new() -> Self {
+        let pending = Arc::new(Pending::default());
+        workers().push(Arc::clone(&pending));
+        Self { pending, calls: Cell::new(0) }
+    }
+
+    fn transfer(&self) {
+        let mut local = Local::new();
+        for (piece, row) in self.pending.0.iter().enumerate() {
+            for (count, pending) in row.iter().enumerate() {
+                let value = pending.load(Relaxed);
+                pending.store(0, Relaxed);
+                local.count(piece, count, u64::from(value));
+            }
+        }
+        local.flush(&TOTALS);
+        self.calls.set(0);
+    }
+
+    fn count(&self, piece: Piece, bucket: usize) -> bool {
+        let count = &self.pending.0[piece as usize][bucket];
+        count.store(count.load(Relaxed) + 1, Relaxed);
+        let calls = self.calls.get() + 1;
+        self.calls.set(calls);
+        if calls < FLUSH_CALLS {
+            return false;
+        }
+        let _workers = workers();
+        self.transfer();
+        true
+    }
+}
+
+impl Drop for ThreadCounts {
+    fn drop(&mut self) {
+        let mut workers = workers();
+        self.transfer();
+        workers.retain(|pending| !Arc::ptr_eq(pending, &self.pending));
+    }
+}
+
+thread_local! {
+    static LOCAL: ThreadCounts = ThreadCounts::new();
+}
+
+pub(crate) fn call(piece: Piece, result: Result<(), Decline>, compared: bool, mismatch: bool) {
+    let bucket = match result {
+        Err(why) => FIRST_REASON + why as usize,
+        Ok(()) if mismatch => MISMATCH,
+        Ok(()) if compared => COMPARED,
+        Ok(()) => ANSWERED,
+    };
+    let flushed = LOCAL.with(|local| local.count(piece, bucket));
+    if flushed && TOTALS.log_due() {
+        log(&snapshot());
+    }
+}
+
+fn snapshot() -> Counts {
+    let workers = workers();
+    let mut counts = core::array::from_fn(|piece| core::array::from_fn(|count| TOTALS.get(piece, count)));
+    for worker in workers.iter() {
+        for (row, pending) in counts.iter_mut().zip(&worker.0) {
+            for (total, count) in row.iter_mut().zip(pending) {
+                *total += i64::from(count.load(Relaxed));
+            }
+        }
+    }
+    counts
+}
+
+fn log(counts: &Counts) {
+    let mode = if crate::mode() == Mode::Check { "check" } else { "1" };
+    let mut lines = Lines::new(format!("glue (HOS_NATIVE_GLUE={mode})"));
+    for &(piece, _, _) in GROUPS {
+        let row = &counts[piece as usize];
+        let answered = row[..FIRST_REASON].iter().sum::<i64>();
+        let declined = row[FIRST_REASON..].iter().sum::<i64>();
+        let mut part =
+            format!(" {}: calls {}, answered {}, declined {}", piece.name(), answered + declined, answered, declined);
+        if mode == "check" {
+            part.push_str(&format!(", compared {}, mismatches {}", row[COMPARED] + row[MISMATCH], row[MISMATCH]));
+        }
+        lines.push(&part);
+    }
+    lines.end("");
+}
+
+pub(crate) fn end() {
+    let counts = snapshot();
+    log(&counts);
+    for &(piece, _, _) in GROUPS {
+        let row = &counts[piece as usize];
+        let mut table = Table::default();
+        for why in Decline::ALL {
+            let calls = row[FIRST_REASON + why as usize];
+            if calls != 0 {
+                table.declined += calls;
+                table.keys.push(Key { why: why.why(), calls, records: calls, captured: 0 });
+            }
+        }
+        table.calls = table.declined + row[..FIRST_REASON].iter().sum::<i64>();
+        table.records = table.calls;
+        table.lifted = table.declined;
+        table.log(&format!("glue declines {}", piece.name()));
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn reset() {
+    LOCAL.with(|local| {
+        let _workers = workers();
+        local.transfer();
+    });
+    TOTALS.reset();
+}

@@ -733,6 +733,75 @@ shape = "event"
 thread = "worker"
 builds.e0f3ccfa = { fn = "f_81ce6500", within = "cloth.bones", offset = 0x35c }   # (the loop's way out)
 
+# The game's physics geometry on host kernels (HOS_NATIVE_GLUE; game/crates/glue).
+[[site]]
+name = "glue.boxTransform"
+engine = "hos_site_glue_box_transform"
+doc = "Box under a transform with outward rounding. A nonzero answer has written the output box"
+can_return = true
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:transform", "x1:ptr:bounds", "x2:ptr:output"]
+signature_offset = 0x230
+signature = "6e1c0420 ad000044"
+guards = [
+    { offset = 0x0, signature = "ad400420" },
+    { offset = 0x28, signature = "f9000449" },
+    { offset = 0x44, signature = "90000008/9f00001f 4e21d402 f9434108" },
+    { offset = 0x54, signature = "3dc00806" },
+    { offset = 0x64, signature = "91054109 91014108" },
+]
+builds.e0f3ccfa = { fn = "f_80825860" }
+
+[[site]]
+name = "glue.matrixQuat"
+engine = "hos_site_glue_matrix_quat"
+doc = "Rotation matrix to normalized quaternion. A nonzero answer has written the output quaternion"
+can_return = true
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:output", "x1:ptr:matrix"]
+# Each quaternion entry has the same body. Its signature spans the preceding code and its first instruction.
+signature_offset = -8
+signature = "54000001/ff00001f 14000000/fc000000 3dc00833"
+guards = [
+    { offset = 0xc, signature = "ad404824" },
+    { offset = 0xf4, signature = "3d800000" },
+]
+builds.e0f3ccfa = { fn = "f_801c0d7c" }
+
+[[site]]
+name = "glue.matrixQuatCopy"
+engine = "hos_site_glue_matrix_quat_copy"
+doc = "Second matrix-to-quaternion entry. A nonzero answer has written the output quaternion"
+can_return = true
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:output", "x1:ptr:matrix"]
+signature_offset = -8
+signature = "f9400661 14000000/fc000000 3dc00833"
+guards = [
+    { offset = 0xc, signature = "ad404824" },
+    { offset = 0xf4, signature = "3d800000" },
+]
+builds.e0f3ccfa = { fn = "f_804f8990" }
+
+[[site]]
+name = "glue.qsPoint"
+engine = "hos_site_glue_qs_point"
+doc = "Point under a QsTransform. A nonzero answer has written the output point"
+can_return = true
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:output", "x1:ptr:transform", "x2:ptr:point"]
+signature = "3dc00040 90000008/9f00001f 3dc00821"
+guards = [
+    { offset = 0x14, signature = "f9434108" },
+    { offset = 0x1c, signature = "fd40a905" },
+    { offset = 0x88, signature = "3d800000" },
+]
+builds.e0f3ccfa = { fn = "f_80171890" }
+
 # The software occlusion rasterizer and Hi-Z pyramid on host code (HOS_NATIVE_OCC_RASTER; game/crates/occ-raster).
 [[site]]
 name = "occ.raster"

@@ -2006,6 +2006,7 @@ dependencies = [
  "build-assets",
  "cloth",
  "game-sites",
+ "glue",
  "guest",
  "host-sys",
  "occ-raster",
@@ -2153,6 +2154,16 @@ dependencies = [
  "slotmap",
  "wasm-bindgen",
  "web-sys",
+]
+
+[[package]]
+name = "glue"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "game-sites",
+ "host-sys",
+ "native-hook",
 ]
 
 [[package]]
@@ -3306,6 +3317,7 @@ dependencies = [
  "game-core",
  "game-sites",
  "game-ui",
+ "glue",
  "guest",
  "host-sys",
  "key-names",

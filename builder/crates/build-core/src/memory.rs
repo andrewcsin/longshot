@@ -29,6 +29,11 @@ pub fn tree_mb(pid: u32) -> Option<u64> {
     crate::sys::tree_resident(pid).map(|b| b >> 20)
 }
 
+/// As [`tree_mb`], for a compiler whose peak is learnt: None while only its driver can be seen (Windows).
+pub fn compiler_mb(pid: u32) -> Option<u64> {
+    crate::sys::compiler_resident(pid).map(|b| b >> 20)
+}
+
 /// `LONGSHOT_MEM_LIMIT_GB` in MB: `None` for unset, not a number, or not above 0 (then the memory free decides).
 pub fn limit_from(value: Option<&str>) -> Option<u64> {
     let gb: f64 = value?.trim().parse().ok()?;

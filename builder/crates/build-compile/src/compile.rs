@@ -382,7 +382,7 @@ pub fn compile(u: &Unit, base: Option<&str>, keys: &Keys, ticket: Option<&Ticket
         // (not at its start: llvm-mingw's clang.exe has not started its compiler yet, and a compile over before the
         // next look would learn the driver's few MB as its peak; one that short keeps its estimate)
         if t.elapsed() >= Duration::from_millis(200) {
-            *peak = (*peak).max(build_core::memory::tree_mb(pid).unwrap_or(0));
+            *peak = (*peak).max(build_core::memory::compiler_mb(pid).unwrap_or(0));
         }
         std::thread::sleep(Duration::from_millis(200));
     };

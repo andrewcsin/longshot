@@ -32,6 +32,15 @@ pub(crate) fn tree_resident(pid: u32) -> Option<u64> {
     imp::tree_resident(pid)
 }
 
+/// As [`tree_resident`], for a compiler: on Windows None while the process list shows the driver without its compiler
+/// (llvm-mingw's clang++.exe compiles in a child), so the driver's few MB are never learnt as a unit's peak.
+pub(crate) fn compiler_resident(pid: u32) -> Option<u64> {
+    #[cfg(windows)]
+    return imp::compiler_resident(pid);
+    #[cfg(not(windows))]
+    imp::tree_resident(pid)
+}
+
 /// Keeps the PC from sleeping and this process from Windows' power throttling (EcoQoS: issue 87, a background
 /// window's build at 0 % CPU) while the build runs. Nothing to do elsewhere.
 pub fn stay_awake() {
@@ -563,17 +572,30 @@ mod imp {
         // clang++.exe is a small driver whose compiler is a child. Without it the gate counted a running job's whole
         // need on top of the free memory, which already lacks what the job holds, and learnt no peak)
         // (the process list kept 100 ms: the gate asks for every running job at each decision)
+        tree_sum(pid, &list(pid), working_set)
+    }
+
+    /// [`tree_resident`] for a compiler: None when the list shows no child of `pid`, even one read just now (the
+    /// driver alone, before its compiler started or after it ended, is no reading of the compile's peak).
+    pub(super) fn compiler_resident(pid: u32) -> Option<u64> {
+        compiler_sum(pid, &list(pid), working_set)
+    }
+
+    /// [`tree_sum`] only when `all` shows a child of `pid`.
+    pub(super) fn compiler_sum(pid: u32, all: &[(u32, u32)], held: impl Fn(u32) -> Option<u64>) -> Option<u64> {
+        all.iter().any(|&(_, parent)| parent == pid).then(|| tree_sum(pid, all, held)).flatten()
+    }
+
+    /// The process list (each pid and its parent's) for `pid`'s tree: the one kept, else one read now.
+    fn list(pid: u32) -> Vec<(u32, u32)> {
         type Pairs = Option<(std::time::Instant, Vec<(u32, u32)>)>; // (when it was read; each pid and its parent's)
         static LIST: std::sync::Mutex<Pairs> = std::sync::Mutex::new(None);
-        let all = {
-            let mut list = LIST.lock().unwrap_or_else(|p| p.into_inner());
-            if !list.as_ref().is_some_and(|(at, all)| current(*at, all, pid)) {
-                let pairs = processes().into_iter().map(|(p, parent, _)| (p, parent)).collect();
-                *list = Some((std::time::Instant::now(), pairs));
-            }
-            list.as_ref().map(|(_, all)| all.clone()).unwrap_or_default()
-        };
-        tree_sum(pid, &all, working_set)
+        let mut list = LIST.lock().unwrap_or_else(|p| p.into_inner());
+        if !list.as_ref().is_some_and(|(at, all)| current(*at, all, pid)) {
+            let pairs = processes().into_iter().map(|(p, parent, _)| (p, parent)).collect();
+            *list = Some((std::time::Instant::now(), pairs));
+        }
+        list.as_ref().map(|(_, all)| all.clone()).unwrap_or_default()
     }
 
     /// Whether a process list read at `at` (each pid and its parent's) still serves for `pid`'s tree: under 100 ms
@@ -1095,6 +1117,9 @@ mod tests {
         assert_eq!(imp::tree_sum(1, &all, held), Some(60), "the process and all under it");
         assert_eq!(imp::tree_sum(1, &[], held), None, "no list read: not the driver alone");
         assert_eq!(imp::tree_sum(1, &[(4, 9)], held), None, "a list from before it started: not the driver alone");
+        assert_eq!(imp::compiler_sum(1, &all, held), Some(60), "a compiler with its child: the whole tree");
+        assert_eq!(imp::compiler_sum(1, &[(1, 0), (4, 9)], held), None, "the driver without its compiler: no peak");
+        assert_eq!(imp::compiler_sum(1, &[], held), None, "no list read: no peak");
         let now = Instant::now();
         assert!(imp::current(now, &all, 1));
         assert!(!imp::current(now, &[(1, 0)], 1), "no child shown: read again, its compiler may have started since");

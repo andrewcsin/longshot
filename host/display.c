@@ -74,7 +74,7 @@ static HosPointer pointer = HOS_POINTER_INIT;
 static int menu_open, captured_before_menu;
 static int pointer_tracking;
 /* Esc let the captured mouse go just before it opened the Insert menu (WM_KEYDOWN; Menu shortcut "Insert,
-   F1 or Esc", gpu/vk/vk_menu.cpp): the capture that comes back when the menu closes. Spent by the next capture or menu */
+   F1 or Esc", gpu/vk/settings/): the capture that comes back when the menu closes. Spent by the next capture or menu */
 static int esc_had_capture;
 /* the game's own menus: open while one of their screens runs with the mouse (stamped each frame on the
    game's thread), their clicks */
@@ -143,7 +143,9 @@ static void pointer_publish_at(HWND w, POINT at, uint32_t pressed, int wheel) {
     sample.x = at.x, sample.y = at.y, sample.width = rc.right, sample.height = rc.bottom;
     sample.held = ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) ? HOS_MOUSE_LEFT : 0) |
                   ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) ? HOS_MOUSE_RIGHT : 0) |
-                  ((GetAsyncKeyState(VK_MBUTTON) & 0x8000) ? HOS_MOUSE_MIDDLE : 0);
+                  ((GetAsyncKeyState(VK_MBUTTON) & 0x8000) ? HOS_MOUSE_MIDDLE : 0) |
+                  ((GetAsyncKeyState(VK_XBUTTON1) & 0x8000) ? HOS_MOUSE_X1 : 0) |
+                  ((GetAsyncKeyState(VK_XBUTTON2) & 0x8000) ? HOS_MOUSE_X2 : 0);
     const int inside = at.x >= 0 && at.y >= 0 && at.x < rc.right && at.y < rc.bottom;
     const int active = valid && !IsIconic(w) && GetForegroundWindow() == w &&
                        ((inside && over) || GetCapture() == w);
@@ -504,6 +506,15 @@ int hos_mouse_game_pointer(int *x, int *y, int *w, int *h, uint32_t *pressed, in
     *wheel = sample.wheel;
     return shown ? 1 : 2;
 }
+/* A mouse button's message (down or up): its HOS_MOUSE_* bit, the side buttons' (Mouse 4, Mouse 5) by its wParam; 0 for
+   another message */
+static uint32_t button_bit(UINT msg, WPARAM wp) {
+    if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP) return HOS_MOUSE_LEFT;
+    if (msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP) return HOS_MOUSE_RIGHT;
+    if (msg == WM_MBUTTONDOWN || msg == WM_MBUTTONUP) return HOS_MOUSE_MIDDLE;
+    if (msg != WM_XBUTTONDOWN && msg != WM_XBUTTONUP) return 0;
+    return GET_XBUTTON_WPARAM(wp) == XBUTTON1 ? HOS_MOUSE_X1 : GET_XBUTTON_WPARAM(wp) == XBUTTON2 ? HOS_MOUSE_X2 : 0;
+}
 static void game_menu_press(LPARAM lp, LONG bit) {
     const POINT at = {(short)LOWORD(lp), (short)HIWORD(lp)};
     gm_mouse_used();
@@ -683,6 +694,35 @@ static void set_window_icons(HWND w, UINT dpi) {
 
 static void popouts_sync(void);   /* (the pop-out windows, at the end of the file) */
 
+/* (host/game_host.h) the Insert menu's Restart now and Quit, to the window's thread */
+/* (game_host.h: the output sizes the game offers, api::services::output) */
+int hos_screen_primary(int *width, int *height) {
+    const int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
+    if (w <= 0 || h <= 0) return hos_monitor_screen_size(width, height);
+    *width = w, *height = h;
+    return 1;
+}
+int hos_screen_mode(int index, int *width, int *height) {
+    MONITORINFOEXW mi;
+    memset(&mi, 0, sizeof mi);
+    mi.cbSize = sizeof mi;
+    /* (the primary's modes before there is a window) */
+    const int known = hwnd && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), (MONITORINFO *)&mi);
+    DEVMODEW m;
+    memset(&m, 0, sizeof m);
+    m.dmSize = sizeof m;
+    if (index < 0 || !EnumDisplaySettingsW(known ? mi.szDevice : NULL, (DWORD)index, &m)) return 0;
+    *width = (int)m.dmPelsWidth, *height = (int)m.dmPelsHeight;
+    return 1;
+}
+int hos_window_menu_mouse(int free, int esc_opened) {
+    if (!hwnd) return 0;
+    PostMessageA(hwnd, WM_APP + 8, free != 0, free && esc_opened);
+    return 1;
+}
+void hos_window_restart(void) { if (hwnd) PostMessageA(hwnd, WM_APP + 9, 0, 0); }
+void hos_window_quit(void) { if (hwnd) PostMessageA(hwnd, WM_CLOSE, 0, 0); }
+
 static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_APP + 17:   /* (longshot: the pop-out windows asked changed, MkwVkHost.popouts) */
@@ -715,13 +755,21 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         if (menu_open) menu_press(w, lp, HOS_MOUSE_MIDDLE);
         else if (game_menu_open) game_menu_press(lp, HOS_MOUSE_MIDDLE);
         return 0;
+    case WM_XBUTTONDOWN:   /* (the side buttons, Mouse 4 and 5: the Insert menu's, so a Keybind can take one, #3226; in a
+                              game menu and in play their controls', read by nn_hid.c, so not game_menu_press) */
+        if (!menu_open) break;
+        menu_press(w, lp, button_bit(msg, wp));
+        return TRUE;
     case WM_LBUTTONUP:
     case WM_RBUTTONUP:
     case WM_MBUTTONUP:
-        if (GetCapture() == w && !(wp & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON))) ReleaseCapture();
+    case WM_XBUTTONUP:
+        if (GetCapture() == w && !(wp & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON | MK_XBUTTON1 | MK_XBUTTON2))) ReleaseCapture();
         pointer_update(w, 0, 0);
-        return 0;
-    case WM_APP + 8:   /* (the Insert menu opened or closed: gpu/vk/vk_menu.cpp) */
+        if (msg != WM_XBUTTONUP) return 0;
+        if (menu_open) return TRUE;
+        break;   /* (out of the Insert menu a side button goes on to DefWindowProc, as before) */
+    case WM_APP + 8:   /* (the Insert menu opened or closed: hos_window_menu_mouse) */
         menu_mouse(w, (int)wp, wp && lp);
         return 0;
     case WM_APP + 10:   /* (a game menu opened: hos_mouse_game_menu) */
@@ -944,6 +992,12 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         hos_restart_ask();
         /* fall through */
     case WM_CLOSE:
+        /* Release cursor capture and hide the window immediately so the player
+           doesn't see a frozen game window while pipeline cache save, swapchain
+           retirement, and save/pad cleanup finish synchronously. The HWND stays
+           valid while hidden so Vulkan swapchain teardown still succeeds. */
+        mouse_capture(w, 0);
+        ShowWindow(w, SW_HIDE);
         rx_close_asked();   /* (a start still preparing the shaders keeps what it made) */
         hos_window_closed_exit();
         return 0;
@@ -1275,12 +1329,10 @@ static LRESULT CALLBACK pop_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         return bar ? HTCAPTION : HTCLIENT;
     }
     case WM_MOUSEMOVE:
-    case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN:
-    case WM_LBUTTONUP: case WM_RBUTTONUP: case WM_MBUTTONUP: {
-        const uint32_t bit = msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ? HOS_MOUSE_LEFT
-                             : msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP ? HOS_MOUSE_RIGHT
-                             : msg == WM_MBUTTONDOWN || msg == WM_MBUTTONUP ? HOS_MOUSE_MIDDLE : 0;
-        const int down = msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN;
+    case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN: case WM_XBUTTONDOWN:
+    case WM_LBUTTONUP: case WM_RBUTTONUP: case WM_MBUTTONUP: case WM_XBUTTONUP: {
+        const uint32_t bit = button_bit(msg, wp);
+        const int down = msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_XBUTTONDOWN;
         AcquireSRWLockExclusive(&pop_lock);
         Pop *p = pop_of_window(w);
         if (p) {
@@ -1296,7 +1348,7 @@ static LRESULT CALLBACK pop_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         ReleaseSRWLockExclusive(&pop_lock);
         if (bit && down) SetCapture(w);
         else if (bit && !held && GetCapture() == w) ReleaseCapture();
-        return 0;
+        return msg == WM_XBUTTONDOWN || msg == WM_XBUTTONUP;   /* (a side button's: TRUE, its message handled) */
     }
     case WM_MOUSELEAVE: {
         /* (also sent as a click's capture ends with the pointer still over it: in it while the cursor is; the next move

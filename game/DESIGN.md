@@ -26,7 +26,7 @@ if the game needs it to run correctly on a PC, it is core.**
 | | What | Where |
 |---|---|---|
 | Core, always on | the heap retry, the job barriers, the high-fps correctness fixes, the damaged files, the texture compaction, the OCB preload hold, the state tap, boot and save plumbing, the site runtime, the mod runtime | `game/crates/*` |
-| System mods, shipped, can be turned off, never deleted | text speed and size, Field of view, Damage taken, sprint and walk, widescreen UI, Skip title and autoload, cheats, heart containers, scene, shadows, grass and simulated turf, Voice language, OCB hold's switch, area names, Discord, the mod inspector, the CRT and colour-vision shaders, the game's settings menu | `game/mods/<name>/` |
+| System mods, shipped, can be turned off, never deleted | text speed and size, Field of view, Damage taken, sprint and walk, widescreen UI, Skip title and autoload, cheats, heart containers, scene, shadows, grass and simulated turf, Voice language, save slots, OCB hold's switch, area names, Discord, the mod inspector, the CRT and colour-vision shaders, the game's settings menu | `game/mods/<name>/` |
 
 A system mod is either native (a Rust crate implementing `api::Mod`) or a script (TypeScript, as `discord`,
 `mod-inspector`, `menu` and `mods-tab` are today). Both kinds use the mod API and only the mod API. (The one
@@ -244,6 +244,7 @@ why:
 | `camera-centering` | As `voice-language`: it answers an outcome site (`camera.followYaw`, a jump on a worker thread) from its setting | As `voice-language`'s |
 | `prompts` | The host's events as the game makes and finalizes its NVN memory pools (`game_prompts_pool`, from `host/nvn_native.c`'s HLE), on the game's render threads: the button prompts' textures are GPU data no site sits over, written in place (and the layouts) when the face or the controls change | A host event for a memory pool made, and writes of GPU memory, as public API |
 | `graphics`, `audio`, `controls`, `interface`, `gameplay`, `developer` | The area mods: no code, the declarations of the renderer's and the host's settings (#2434), which the game owns and the renderer and the host read as a snapshot made from them at the build (`game/settings_abi.h`, `schema-gen`); the native readers need it before any script runs | Nothing: their settings' effects are the renderer's and the host's |
+| `save-slots` | Eight of its sites are outcome sites on worker threads (the caption manager made for N slots, the two slot choosers, the refresh after a save, the save list's caption lookup, its Back and New Save, its skipped animation waits), two of them reached as the game boots, before any mod starts; it calls the game's functions (the overlay's guides, a text pane's string, the caption from the pause's picture). Its engine callbacks read the run's counts from the options file as the game side read it at its start (`api::settings::options::early_line`), and only when the loader's scan loads the mod (`api::system::loads_at_start`) | Outcome answers on serial outcome sites and calling game functions as public API; the boot sites stay engine callbacks |
 | `cheats` | Its Atmosphere cheat VM writes the game's memory at once and in the VM's order (`memory_write_now`, a read seeing the run's own writes), reads the bases and the raw controller (`pad_hid`) and other mods' `cheats/*.txt`: none of it a script may do, and the VM runs every cheat's program each frame | Immediate memory writes, the bases and raw HID as public permissions; the VM's cost per frame measured in a script first |
 
 Heart containers is TypeScript: `romfs.load` reads the eight dungeons' map files on Longshot's reader thread (zstd
@@ -412,7 +413,7 @@ and no fixed pass kind of a system mod's.
   nits image, so Expanded and Native HDR are corrected by the same shader the SDR picture is.
 - **The Insert menu's own palette correction** (`vk_paint.cpp`, `gpu/vk/colour_vision.h`'s CPU `correct_srgb`): the
   menu is drawn after every output effect, by the renderer, so no mod's pass can reach it; it reads the colour-vision
-  mod's `colour_vision` setting (`menu_colour_vision_mode`) while that mod's effect runs (`fx_output_ran_of`).
+  mod's `colour_vision` setting (`colour_vision_mode`) while that mod's effect runs (`fx_output_ran_of`).
 - **Bypassing an SDR effect on Native HDR**: an output effect without `hdr` is not run on the game's own PQ codes
   (`unsupported`, saying so); the CRT mod reads `gfx.renderer().nativeHdr` to put its "Bypassed: Native HDR" hint on
   its row (`settings.setHints`, any mod's).
@@ -531,7 +532,9 @@ are ever wanted).
   `"nfr"`, `"auto"`), `gridAutoFlow`, `gridRow`, `gridColumn` (`{start, end}` or `{span}`); a `Window`'s and a
   `Scroll`'s `flexDirection` is `column` unless the style gives one (a `Box`'s is taffy's `row`);
 - parley's text properties (inherited): `color`, `fontSize`, `fontWeight` (100 to 900, `"normal"`, `"bold"`),
-  `fontStyle`, `lineHeight` (a multiple, or `{px}`), `letterSpacing`, `wordSpacing`, `textAlign`, `textWrapMode`;
+  `fontStyle`, `lineHeight` (a multiple, or `{px}`), `letterSpacing`, `wordSpacing`, `font` (`"ui"` or `"game"`:
+  `text::TextFont`, the host's fonts first), `fontVariantNumeric` (`"tabular"`: OpenType `tnum`), `textAlign`,
+  `textWrapMode`;
 - the visual (`game_ui::style::Visual`): `background`, `borderColor` (the widths are taffy's `border`), `borderRadius`
   (one length or `{topLeft, topRight, bottomRight, bottomLeft}`), `boxShadow` (`{x, y, blur, spread, color}`),
   `radialGradient` (`{x, y, radius, color}`: `color` at that fraction of the box fading to its `background` `radius`
@@ -567,7 +570,7 @@ hears of it.
 **Events** (`[nodeId, name, payload]` at the mod's next frame, as today): `press`, `change`, `submit`, `focus`,
 `blur`, `reset`, `close`, `move`, `resize`, `pointer`, `layout` (`{width, height}`: the node's laid-out size, when it
 changes), `range` (`{first, last}`), `reorder` (`{from, to}`) and `grab` (the held item's index, -1 none) of a list the
-player puts in order (a Box with `onReorder`, its children the items, their handles Boxes with `part: "handle"`;
+player puts in order (a Box with `onReorder`, its children the items, their handles Boxes with `part: "handle"`, none moved across its `reorderSplit`;
 `game_ui::core`'s `reorder`: the hold is the UI thread's alone, painted as an offset an item, the layout untouched),
 `expire` (a root's lifetime ran out: always posted, the reconciler unmounts it). The UI thread keeps them for the main thread (`UiSink::take_events`), each with
 its mod's serial.

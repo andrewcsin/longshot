@@ -45,7 +45,7 @@
 #ifdef TRACY_ENABLE
 #include "../../host/hos_tracy.h"   // (LONGSHOT_TRACY: the profiler's zones; nothing in any other build)
 #endif
-#include "vk_menu.h"
+#include "settings/options.h"
 #include "vk_draw.h"
 #include "vk_programs.h"
 #include "vk_gprof.h"
@@ -92,7 +92,7 @@
 #include "longshot_env.h"
 #endif
 #include "cxx_escape.h"   // (fork_join: a helper that cannot be started at the commit limit leaves its part to the caller)
-#include "menu/settings_apply.h"   // (settings_start: the hidden settings read once)
+#include "settings/settings.h"   // (settings_start: the hidden settings read once)
 #include "setting_text.h"          // (a hidden setting as its old switch's text, for linux_pressure's rules)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
@@ -3934,7 +3934,7 @@ bool low_vram_texture_mips() {
     // Custom with no preset behind it goes by Auto's tier for
     // this PC: a Steam Deck on an options file from before memory_budget drew the terrain's 1365x1365x90 arrays at full size, and
     // the arrivals that decode them again took twice as long, 1.0 against 2.2-2.4 s at the save's load)
-    return !disabled && (small || shared) && (opts.preset == 1 || menu_memory_tier() == 1);
+    return !disabled && (small || shared) && (opts.preset == 1 || memory_tier_now() == 1);
 }
 /// (longshot) A 6 GB card (mirror_budget.h six_gb_card) at Low's settings or Minimum's leaves out the same top levels. Low is
 /// what Auto (this PC) picks for it; Balanced and up keep them. A rule of its own beside low_vram_texture_mips, which also
@@ -3943,7 +3943,7 @@ bool six_gb_texture_mips() {
     static const bool disabled = settings_start().low_vram_mips == 1;   // (low_vram_mips Off, RX_VK_LOW_VRAM_MIPS=0)
     static const bool six_gb = dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU &&
                                mirror_rule::six_gb_card(device_vram_bytes());
-    const int tier = menu_memory_tier();
+    const int tier = memory_tier_now();
     return !disabled && six_gb && (opts.preset == 1 || tier == 1 || tier == 2);
 }
 
@@ -7473,6 +7473,12 @@ void texture_frame(uint64_t completed) {
     }
     uint64_t used = 0, allowed = 0, block_free = 0;
     const bool known = vram_usage(&used, &allowed, &block_free);
+    // (longshot) what the textures' ages are counted by (vram_compact::AgeClock): a mark at each of these looks.
+    // RX_VK_EVICT_BY_PRESENTS=1: none, so an age is the presents unused whatever the frame rate, as before
+    static vram_compact::AgeClock ages;
+    static const bool by_presents = env_on("RX_VK_EVICT_BY_PRESENTS");
+    if (!by_presents)
+        ages.mark(frame_no, std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
     // (longshot) the texture_budget_mb setting (RX_VK_VRAM_MB=<MB>) for a test, else the one rule by what the driver allows at
     // the first look: texture_budget.h. No menu row or Quality preset sets it
     const int32_t budget_mb = settings_start().texture_budget_mb;
@@ -7697,6 +7703,7 @@ void texture_frame(uint64_t completed) {
                 if (sampled_now) {
                     linux_shortfall_bytes.store(over, std::memory_order_relaxed);
                     linux_shortfall_seq.fetch_add(1, std::memory_order_release);
+                    if (over) memory_capture_arena_pressure();   // (empty capture blocks, including those idle before pressure)
                     held_cached = hold.step(total_bytes, cached_avail, cached_swap, avail_res, commit_res,
                                             linux_pressure::kClearMargin, linux_pressure::kBudgetFloor, cached_has_swap);
                 }
@@ -8029,19 +8036,22 @@ void texture_frame(uint64_t completed) {
         // (one unused for 3600 presents (a minute) goes: a course left behind; the game draws it again when it comes
         // back to that course. Without it a course change kept 1.4 GB arrays and VRAM ran over)
         // (600 presents near what the driver allows, at the budget's 97%: past it the driver pages VRAM to system memory.
-        // AMD's driver reports the use at most at what it allows, so "over it" never held there: keep_rendered.h)
+        // AMD's driver reports the use at most at what it allows, so "over it" never held there: keep_rendered.h.
+        // Under 60 fps as many seconds as at 60, 120 presents at least: keep_rendered::keeps)
         const uint64_t keep_rendered = keep_rendered::presents(known, used, allowed);
+        const uint64_t age = ages.age(last, frame_no);
         const bool overwritten = shifted || drawn_over(tex);   // (above)
         // (longshot, RX_VK_COMPACT: the hold's pass, above. A live texture stays once the excess over its line is covered: the
-        // reserve's line for one long unused, the hold's own for one unused ten seconds, and what the other rules ask (the 90%
-        // rule, the budget's size, the driver's limit) for one unused as long as an eviction asks with the compaction off)
+        // reserve's line for one long unused, the hold's own for one unused three seconds, and what the other rules ask (the 90%
+        // rule, the budget's size, the driver's limit) for one unused as long as an eviction asks with the compaction off. The
+        // hold's and the reserve's waits are by its age (vram_compact::AgeClock); the eviction's own, above, stays in presents)
         // (longshot) a finalized texture whose storage the game has written over since goes, whatever the budget says: what its image
         // held is gone from that memory on the console too, and a draw that sampled it would take the memory's contents over its
         // texels (texture_touch). Within the budget the pass is a sweep that lets go of nothing the GPU did not draw over, and these
         // were never drawn over by a target: the game's own writes to the memory they stood in would keep every one for good
         const bool obsolete = !overwritten && finalized_obsolete(*tex);
         if (by_hold && !overwritten && !obsolete) {
-            const uint64_t to = vram_compact::hold_target(frame_no - last, need_unused, rule_to, hold_to, evict_to);
+            const uint64_t to = vram_compact::hold_target(age, need_unused, rule_to, hold_to, evict_to);
             if (to == UINT64_MAX || vram_compact::hold_met(total_bytes, hold_live, hold_dead, to)) continue;
         }
         if (!obsolete && finalized_kept && keep_finalized(tex)) {   // (above. Oldest first: beyond the cap the least recently used go)
@@ -8053,7 +8063,8 @@ void texture_frame(uint64_t completed) {
                      (unsigned long long)(keep_finalized_max >> 20), tex->id, (unsigned long long)tex->gpu, tex->width,
                      tex->height, tex->nvn_format, (unsigned long long)(frame_no - last));
         }
-        if (!overwritten && tex->gpu_written && !tex->released && frame_no - last < keep_rendered) continue;
+        if (!overwritten && tex->gpu_written && !tex->released && keep_rendered::keeps(frame_no - last, age, keep_rendered))
+            continue;
         if (sweep && !overwritten && !obsolete) continue;
         // (longshot) nor a live texture the GPU drew whose texels cannot be written back into its memory (ASTC kept as BC3, sparse,
         // past the write-back's size, ...): its image is the only copy, and one made again over that storage is not uploaded (the

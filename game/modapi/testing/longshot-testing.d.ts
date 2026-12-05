@@ -835,9 +835,10 @@ declare module "longshot/testing" {
     removeActor(key: string): this;
     /** A hit, as the game deals it where it writes a life, with the rules it was last given: "Player" (Link, the default)
      *  or an actor's key; `source` the actor's key that hit and `owner` the one that threw it (the life's attacker, as
-     *  the game records it). The life written and the hit it was. */
+     *  the game records it), `damageType` what it was dealt with (a DamageType: "smallWeapon", "slingshotBullet").
+     *  The life written and the hit it was. */
     damage(hit: { target?: string; hit: number; sourceKind?: "player" | "other" | null; source?: string | null;
-      owner?: string | null }): { life: number; hit: number };
+      owner?: string | null; damageType?: string | null }): { life: number; hit: number };
     /** The maximum life an actor of the type gets when the game sets it up, with the actor-life rules: in `map` (the
      *  host's, as state().map names it) and of the placement whose id is `placement` (16 hex digits), each optional. */
     spawnMaxLife(type: string, maxLife: number, where?: { map?: string | null; placement?: string | null }): number;
@@ -988,6 +989,13 @@ declare module "longshot/testing" {
      *  mods' content flags bound to "ocarina.sung" are set at once (true heard, false on the buttons), and songPlayed is
      *  told at the next frame, as in the game. */
     playSong(song: Song, options?: { source?: SongSource }): this;
+    /** The player's GameDataList, as flags.evaluate, enumValue and enumValues read it: Enum flags by name with their
+     *  values' names in order, and BoolExp flags by name as the game's rules (postfix steps `[opcode, operand]`, a name
+     *  for a flag or an enum value, a number for a number: 0 a Bool flag, 1 / 11 / 12 an Enum flag ==, before, at or
+     *  after the value in the next step `[2, value]`, 15 / 18 / 19 an Int flag ==, <, != the number in the next step
+     *  `[16, n]`, 10 another BoolExp, 3 and, 4 or, 5 not). Set an Enum flag's value by name:
+     *  `setFlag(name, "Step01", { kind: "enum" })`. */
+    setGameDataList(list: { enums?: Record<string, string[]>; boolExps?: Record<string, (string | number)[][]> }): this;
     /** One of the mod's declared settings (mod.toml "settings") changed as by the player in the Mods tab (null: its
      *  default): settings.changed (by "player") and useSetting see it at the next frame. Not one of its values: throws. */
     setSetting(id: string, value: Value): this;

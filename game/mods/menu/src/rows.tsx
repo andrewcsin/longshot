@@ -248,7 +248,7 @@ function SettingLineOf(props: RowProps): UiNode {
         }} />;
     case "choice": {
       const RowComp = props.hasDlss && d.key === "resolution" && d.lo === 0 && d.hi === 9 ? ResolutionRow
-        : d.key === "dlss" && d.lo === 0 && d.hi === 8 ? UpscalerRow : ChoiceRow;
+        : d.key === "dlss" && d.lo === 0 ? UpscalerRow : ChoiceRow;
       if (d.verb) {
         // (a choice a press acts on: its verb a row of its own under it)
         return (
@@ -283,7 +283,7 @@ function SettingLineOf(props: RowProps): UiNode {
       );
       if (fog) {
         const number = (s.value * (d.displayScale ?? 1)).toFixed(1);
-        const value = gamesValue ? t("Game's") : unit === "x" ? `x${number}` : `${number}${unit ?? ""}`;
+        const value = gamesValue ? (s.text || t("Game's")) : unit === "x" ? `x${number}` : `${number}${unit ?? ""}`;
         return <Field label={d.label}>
           <Row gap="$space.2" align="center">{slider}<Text style={st.fogValue}>{value}</Text></Row>
         </Field>;

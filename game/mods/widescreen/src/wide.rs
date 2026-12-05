@@ -384,9 +384,15 @@ pub fn bubble(g: &mut GuestCtx<'_>, qx: f32, qy: f32) {
 /// `wide.movie`: the movie layer's viewport (below x29) brought to 16:9. On a picture wider than 16:9 its x is
 /// narrowed by `margin` of its width on each side, to the middle 16:9; on one narrower (`ratio` below 16:9 by more
 /// than 1%) its y is moved in, bars above and below, as the C's two branches did. `ratio`: the picture's (0 at 16:9).
-pub fn movie(g: &mut GuestCtx<'_>, margin: f32, ratio: f32) {
+/// `fill` (the title screen's movies, Fill title screen on): on a wider picture its y is moved out instead, by as much
+/// as the 16:9 movie at the picture's whole width is taller, the parts past the picture's top and bottom cut off
+/// (Vulkan takes a viewport past the target; the scissor stays clamped to it).
+pub fn movie(g: &mut GuestCtx<'_>, margin: f32, ratio: f32, fill: bool) {
     let vp = g.x(layout::MOVIE_FRAME_REG).wrapping_sub(layout::MOVIE_VIEWPORT_BELOW);
-    let (lo, hi, share) = if margin > 0.0 {
+    let (lo, hi, share) = if fill && margin > 0.0 && margin < 0.5 {
+        // (the middle 16:9 is 1 - 2 margin of the width: the full width's movie is 1 / (1 - 2 margin) as tall)
+        (layout::MOVIE_MIN_Y, layout::MOVIE_MAX_Y, -margin / (1.0 - 2.0 * margin))
+    } else if margin > 0.0 {
         (layout::MOVIE_MIN_X, layout::MOVIE_MAX_X, margin)
     } else if ratio > 0.0 && ratio < layout::SIXTEEN_NINE * layout::MOVIE_NARROW {
         (layout::MOVIE_MIN_Y, layout::MOVIE_MAX_Y, (1.0 - ratio / layout::SIXTEEN_NINE) / 2.0)
@@ -424,13 +430,46 @@ pub fn save_picture(g: &mut GuestCtx<'_>, ratio: f32) {
 
 /// `ui.calcDirty`: the calculate pass returns at once for a pane with no dirty bits, so a pane that never changes
 /// would never remake its transform. While `forced`, its transform bit is set where the pass reads the bits (w8, and
-/// the pane's own word), so it reaches f_8154caa0.
+/// the pane's own word), so it reaches f_8154caa0. A stale item label requests the native text rebuild in its
+/// owning player-status update.
 pub fn calc_dirty(g: &mut GuestCtx<'_>, forced: bool) {
-    if forced {
-        let bits = g.w(layout::DIRTY_REG) | layout::DIRTY_TRANSFORM;
-        g.set_x(layout::DIRTY_REG, g.x(layout::DIRTY_REG) | u64::from(layout::DIRTY_TRANSFORM));
-        let _ = layout::PANE_DIRTY.write(g.x(layout::CALC_PANE_REG), bits);
+    let pane = Pane(g.x(layout::CALC_PANE_REG));
+    let current = g.w(layout::DIRTY_REG);
+    let mut added = if forced { layout::DIRTY_TRANSFORM } else { 0 };
+    if crate::screen::in_player_status()
+        && current & layout::DIRTY_TEXT != layout::DIRTY_TEXT
+        && item_prompt_box(pane).is_some_and(game_core::prompts::text_needs_refresh)
+    {
+        added |= layout::DIRTY_TEXT;
     }
+    if added != 0 {
+        g.set_x(layout::DIRTY_REG, g.x(layout::DIRTY_REG) | u64::from(added));
+        let _ = layout::PANE_DIRTY.write(pane.0, current | added);
+    }
+}
+
+/// Only the two native item prompt panes, with a current, reciprocal text-box attachment.
+fn item_prompt_box(pane: Pane) -> Option<u64> {
+    let kind = (layout::PANE_FLAGS.read(pane.0)? >> layout::PANE_TYPE_SHIFT) & 0xf;
+    if kind != layout::PANE_TEXT || layout::PANE_ALLOWED_DIRTY.read(pane.0)? & layout::DIRTY_TEXT != layout::DIRTY_TEXT
+    {
+        return None;
+    }
+    let layout = pane.layout()?;
+    let name = layout.name_ptr()?;
+    let wanted = if guest_is(name, "PaItemBtn_00") {
+        "T_Assign_00"
+    } else if guest_is(name, "PlayerStatus_00") {
+        "T_ShortCut_00"
+    } else {
+        return None;
+    };
+    if !layout.holds(pane) || !guest_is(layout.pane_name_ptr(pane)?, wanted) {
+        return None;
+    }
+    let link = layout::PANE_TEXT_LINK.read_ptr(pane.0)?;
+    let text_box = layout::TEXT_LINK_BOX.read_ptr(link)?;
+    (layout::TEXT_BOX_PANE.read_ptr(text_box) == Some(pane.0)).then_some(text_box)
 }
 
 /// `ui.paneDirty`: every pane remakes its transform while `forced` (w8, the pane's dirty bits, gets the transform bit).
@@ -948,6 +987,18 @@ pub fn is_gameplay_hud_screen(vtable: u64) -> bool {
     layout::GAMEPLAY_HUD_VTABLES.contains(&vtable)
 }
 
+/// Whether a screen's vtable is one a mod's `hideGameHud` hides besides the minimap (the text boxes, the ocarina).
+#[must_use]
+pub fn is_mod_hidden_screen(vtable: u64) -> bool {
+    layout::MOD_HIDDEN_VTABLES.contains(&vtable)
+}
+
+/// Whether a screen's vtable is one a mod's `hideGameHud` hides while a conversation has the 2D layer let go.
+#[must_use]
+pub fn is_conversation_hidden_screen(vtable: u64) -> bool {
+    layout::CONVERSATION_HIDDEN_VTABLES.contains(&vtable)
+}
+
 /// Whether `screen` is UIMapMenuScreen, which runs both maps.
 #[must_use]
 pub fn is_map_screen(screen: u64) -> bool {
@@ -1100,6 +1151,11 @@ mod tests {
     /// The movie layer's viewport after `wide.movie` at that margin and ratio, from 0..1920 x 0..1080: (min x, min
     /// y, max x, max y).
     fn movie_viewport(margin: f32, ratio: f32) -> [f32; 4] {
+        movie_viewport_filled(margin, ratio, false)
+    }
+
+    /// The same with Fill title screen's `fill`.
+    fn movie_viewport_filled(margin: f32, ratio: f32, fill: bool) -> [f32; 4] {
         const FRAME: u64 = 0x9000_0100;
         fake::reset();
         fake::map(0x9000_0000, 0x1000);
@@ -1109,7 +1165,7 @@ mod tests {
         }
         let mut raw = guest::Ctx::zeroed();
         raw.x[layout::MOVIE_FRAME_REG] = FRAME;
-        movie(&mut GuestCtx::new(&mut raw), margin, ratio);
+        movie(&mut GuestCtx::new(&mut raw), margin, ratio, fill);
         [0u64, 1, 2, 3].map(|k| f32::from_bits(u32::from_le_bytes(fake::read(vp + 8 + 4 * k, 4).try_into().unwrap())))
     }
 
@@ -1129,6 +1185,23 @@ mod tests {
         assert!((deck[1] - 54.0).abs() < 1e-3 && (deck[3] - 1026.0).abs() < 1e-3, "{deck:?}");
         // (within 1% of 16:9: left alone, as the C did)
         assert_eq!(movie_viewport(0.0, 16.0 / 9.0 * 0.995), [0.0, 0.0, 1920.0, 1080.0]);
+    }
+
+    #[test]
+    fn the_title_screen_s_movies_fill_a_wider_picture() {
+        // (21:9, margin 5/42: as tall as the full width at 16:9 makes them, as much above as below)
+        let wide = movie_viewport_filled(5.0 / 42.0, 21.0 / 9.0, true);
+        assert_eq!((wide[0], wide[2]), (0.0, 1920.0), "the width kept");
+        assert!((wide[1] + 168.75).abs() < 1e-3 && (wide[3] - 1248.75).abs() < 1e-3, "{wide:?}");
+        // (32:9: twice the height)
+        let double = movie_viewport_filled(0.25, 32.0 / 9.0, true);
+        assert!((double[1] + 540.0).abs() < 1e-3 && (double[3] - 1620.0).abs() < 1e-3, "{double:?}");
+        // (16:9 and narrower: as without it)
+        assert_eq!(movie_viewport_filled(0.0, 0.0, true), [0.0, 0.0, 1920.0, 1080.0]);
+        assert_eq!(movie_viewport_filled(0.0, 1.6, true), movie_viewport(0.0, 1.6));
+        // (a margin not known or out of its range: as without it)
+        assert_eq!(movie_viewport_filled(f32::NAN, 21.0 / 9.0, true), movie_viewport(f32::NAN, 21.0 / 9.0));
+        assert_eq!(movie_viewport_filled(0.5, 21.0 / 9.0, true), movie_viewport(0.5, 21.0 / 9.0));
     }
 
     #[test]
@@ -1168,6 +1241,40 @@ mod tests {
         assert_eq!(p.name().as_deref(), Some("Pa_HeartGauge_00"));
         assert!(guest_is(0x9000_0700, "Pa_HeartGauge_00"));
         assert!(!guest_is(0x9000_0700, "Pa_HeartGauge"));
+    }
+
+    #[test]
+    fn item_prompt_belongs_to_the_current_native_text_box() {
+        fake::reset();
+        let base = 0x9000_0000u64;
+        fake::map(base, 0x1000);
+        let [pane, res, names, layout_name, pane_name, link, box_] =
+            [0x200, 0x400, 0x500, 0x510, 0x560, 0x600, 0x700].map(|offset| base + offset);
+        assert!(layout::LAYOUT_PANES.write(base, pane));
+        assert!(layout::LAYOUT_COUNT.write(base, 1));
+        assert!(layout::LAYOUT_RES.write(base, res));
+        assert!(layout::RES_NAME.write(res, layout_name));
+        assert!(layout::RES_PANE_NAMES.write(res, names));
+        fake::write_u64(names, pane_name);
+        assert!(layout::PANE_FLAGS.write(pane, layout::PANE_TEXT << layout::PANE_TYPE_SHIFT));
+        assert!(layout::PANE_LAYOUT.write(pane, base));
+        assert!(layout::PANE_ALLOWED_DIRTY.write(pane, layout::DIRTY_TEXT));
+        assert!(layout::PANE_TEXT_LINK.write(pane, link));
+        assert!(layout::TEXT_LINK_BOX.write(link, box_));
+        assert!(layout::TEXT_BOX_PANE.write(box_, pane));
+
+        fake::write(layout_name, b"PlayerStatus_00\0");
+        fake::write(pane_name, b"T_ShortCut_00\0");
+        assert_eq!(item_prompt_box(Pane(pane)), Some(box_));
+        fake::write(layout_name, b"PaItemBtn_00\0");
+        assert_eq!(item_prompt_box(Pane(pane)), None, "the names must be paired");
+        fake::write(pane_name, b"T_Assign_00\0");
+        assert_eq!(item_prompt_box(Pane(pane)), Some(box_));
+        assert!(layout::TEXT_BOX_PANE.write(box_, pane + layout::PANE_SIZE));
+        assert_eq!(item_prompt_box(Pane(pane)), None, "a box reused by another pane is rejected");
+        assert!(layout::TEXT_BOX_PANE.write(box_, pane));
+        assert!(layout::LAYOUT_COUNT.write(base, 0));
+        assert_eq!(item_prompt_box(Pane(pane)), None, "the retired pane is outside the array");
     }
 
     #[test]

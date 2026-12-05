@@ -89,6 +89,19 @@ fn no_flag(name: &str) -> ApiError {
     )
 }
 
+/// The `UnknownNameError` of `evaluate` and the enums' reads when the game's flag list cannot be read.
+fn no_game_data_list() -> ApiError {
+    ApiError::new(
+        ErrorClass::UnknownName,
+        "the game's GameDataList could not be read: no BoolExp or Enum flag is known",
+    )
+}
+
+/// The `UnknownNameError` of a name that is no Enum flag.
+fn no_enum(name: &str) -> ApiError {
+    ApiError::new(ErrorClass::UnknownName, format!("no Enum flag named {name:?} in this game (its GameDataList)"))
+}
+
 /// A number flag of that name: `Ok(Some)` its value, `Ok(None)` none, `Err` the game's flags are not made yet.
 fn flag_value(hash: u32) -> Result<Option<i64>, ()> {
     game_core::watch::flag_value(hash).map_err(|_| ())
@@ -180,9 +193,30 @@ impl Services {
         Ok(kept)
     }
 
+    /// A map load's start or end, as the watch saw it: the event fired.
+    pub(crate) fn map_event(
+        &mut self,
+        main: &MainThread,
+        scripts: &mut dyn ScriptHost,
+        e: game_core::watch::MapEvent,
+        frame: i64,
+    ) {
+        let (id, payload) = match e {
+            game_core::watch::MapEvent::Loading { from } => {
+                (EventId::GameMapLoading, MapLoading { frame, from: (!from.is_empty()).then_some(from) }.to_value())
+            }
+            game_core::watch::MapEvent::Loaded { map, from } => {
+                (EventId::GameMapLoaded, MapLoaded { frame, map, from: (!from.is_empty()).then_some(from) }.to_value())
+            }
+        };
+        scripts.fire(main, self, id as u16, &payload, None);
+    }
+
     /// The game's moments of this frame (after `dev.reloading` and `stopping`): the watches set from the
     /// running mods' listeners, then polled, and what they saw fired in order.
     pub(crate) fn game_events_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
+        // (the GameDataList read off the frame, once, so a mod's first `flags.evaluate` does not wait for it)
+        super::flag_exps::warm();
         // (a listener looked for first, with no list made: most frames no mod listens to most of them)
         let listens = |s: &Services, ev: EventId| -> Vec<(ModId, Option<Value>)> {
             if !scripts.listened(ev as u16) {
@@ -231,8 +265,6 @@ impl Services {
             }
             ev.names.clone_from(&names);
         }
-        // (the reload of the map follows the loads too, with no listener: `reload`)
-        let maps = maps || super::reload::RELOAD.watching();
         if maps != game_core::watch::maps_on(main) {
             game_core::watch::maps(main, maps);
         }
@@ -249,23 +281,7 @@ impl Services {
         let frame = self.frame_no();
         if maps {
             for e in game_core::watch::maps_poll(main) {
-                match &e {
-                    game_core::watch::MapEvent::Loading { .. } => {
-                        super::reload::RELOAD.map_loading(&content::layers::LAYERS);
-                    }
-                    game_core::watch::MapEvent::Loaded { map, .. } => super::reload::RELOAD.map_loaded(map),
-                }
-                let (id, payload) = match e {
-                    game_core::watch::MapEvent::Loading { from } => (
-                        EventId::GameMapLoading,
-                        MapLoading { frame, from: (!from.is_empty()).then_some(from) }.to_value(),
-                    ),
-                    game_core::watch::MapEvent::Loaded { map, from } => (
-                        EventId::GameMapLoaded,
-                        MapLoaded { frame, map, from: (!from.is_empty()).then_some(from) }.to_value(),
-                    ),
-                };
-                scripts.fire(main, self, id as u16, &payload, None);
+                self.map_event(main, scripts, e, frame);
             }
         }
         if saves {
@@ -447,6 +463,52 @@ impl GameFlagsApi for Services {
         Ok(flag_name(cx.mod_id, name).is_some_and(|n| matches!(flag_value(flag_hash(&n)), Ok(Some(_)))))
     }
 
+    fn evaluate(&self, _cx: &mut CallCx<'_>, name: &str) -> ApiResult<Option<bool>> {
+        use super::flag_exps::Lookup;
+        let table = match super::flag_exps::table() {
+            Lookup::Ready(t) => t,
+            // (the game's first frames: the list is being read, so not known now)
+            Lookup::Loading => return Ok(None),
+            Lookup::Missing => return Err(no_game_data_list()),
+        };
+        let hash = flag_hash(name);
+        if !table.has_exp(hash) {
+            return Err(ApiError::new(
+                ErrorClass::UnknownName,
+                format!("no BoolExp flag named {name:?} in this game (its GameDataList)"),
+            ));
+        }
+        // (each kind's flags have their own hashes: the read finds the one the rule names)
+        Ok(table.evaluate(hash, &mut |_, h| flag_value(h).ok().flatten()))
+    }
+
+    fn enum_value(&self, _cx: &mut CallCx<'_>, name: &str) -> ApiResult<Option<String>> {
+        use super::flag_exps::Lookup;
+        let table = match super::flag_exps::table() {
+            Lookup::Ready(t) => t,
+            Lookup::Loading => return Ok(None),
+            Lookup::Missing => return Err(no_game_data_list()),
+        };
+        let hash = flag_hash(name);
+        if table.enum_values(hash).is_none() {
+            return Err(no_enum(name));
+        }
+        let now = flag_value(hash).ok().flatten().and_then(|v| u32::try_from(v).ok());
+        Ok(now.and_then(|v| table.enum_name(hash, v)).map(str::to_owned))
+    }
+
+    fn enum_values(&self, _cx: &mut CallCx<'_>, name: &str) -> ApiResult<Vec<String>> {
+        use super::flag_exps::Lookup;
+        let table = match super::flag_exps::table() {
+            Lookup::Ready(t) => t,
+            // (not known yet: none, rather than a guess)
+            Lookup::Loading => return Ok(Vec::new()),
+            Lookup::Missing => return Err(no_game_data_list()),
+        };
+        let values = table.enum_values(flag_hash(name)).ok_or_else(|| no_enum(name))?;
+        Ok(values.map(str::to_owned).collect())
+    }
+
     fn set(&self, cx: &mut CallCx<'_>, name: &str, value: i64) -> ApiResult<bool> {
         let name = flag_name(cx.mod_id, name).ok_or_else(|| no_flag(name))?;
         self.flag_set(cx, &name, value)
@@ -571,5 +633,46 @@ mod tests {
             Some(own.as_str()),
             "a mod's tests name its flags as the mod does"
         );
+    }
+
+    /// Heard of nothing: the map events' dispatch is what is looked at.
+    struct Deaf;
+
+    impl ScriptHost for Deaf {
+        fn start(
+            &mut self,
+            _: &MainThread,
+            _: &mut Services,
+            _: &crate::script::ScriptMod,
+        ) -> Result<(), crate::script::StartError> {
+            Ok(())
+        }
+        fn frame_begin(&mut self, _: &MainThread, _: u64) {}
+        fn fire(&mut self, _: &MainThread, _: &mut Services, _: u16, _: &Value, _: Option<&ModId>) {}
+        fn settle(&mut self, _: &MainThread, _: &mut Services) {}
+        fn frame_end(&mut self, _: &MainThread) {}
+        fn stop(&mut self, _: &MainThread, _: &ModId, _: &str) {}
+        fn reap(&mut self, _: &MainThread) -> Vec<(ModId, crate::script::Stop)> {
+            Vec::new()
+        }
+        fn fire_handle(&mut self, _: &MainThread, _: &mut Services, _: u16, _: Handle, _: &Value) {}
+    }
+
+    /// The game keeps files across maps, so a map load must not forget which it opened: a later change to one is still
+    /// said to need a restart.
+    #[test]
+    fn a_map_load_keeps_the_opened_files_noted() {
+        let main = MainThread::for_tests();
+        let disk = std::sync::Arc::new(crate::disk::MemDisk::new());
+        let mut services = Services::for_tests(disk as std::sync::Arc<dyn crate::disk::Disk>);
+        let layers = &content::layers::LAYERS;
+        layers.enable_rebuilds();
+        let _ = layers.resolve("Tex/Kept_Across_Maps.bntx.zs");
+        let from = String::from("Field");
+        let loading = game_core::watch::MapEvent::Loading { from: from.clone() };
+        services.map_event(&main, &mut Deaf, loading, 1);
+        let loaded = game_core::watch::MapEvent::Loaded { map: "Woods".into(), from };
+        services.map_event(&main, &mut Deaf, loaded, 2);
+        assert!(layers.opened(&content::layers::key("Tex/Kept_Across_Maps.bntx.zs")));
     }
 }

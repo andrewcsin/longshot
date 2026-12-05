@@ -41,6 +41,13 @@ pub fn is_engine(id: &ModId) -> bool {
     id.as_str().starts_with(ENGINE_PREFIX)
 }
 
+/// `longshot/ui`'s `screen()`: the picture UI last laid out, `[width, height]` in pixels, and its pixels a virtual px
+/// (`game_ui::core::screen_for`); `None` before the first present.
+#[must_use]
+pub fn screen_now() -> Option<([u32; 2], f32)> {
+    game_ui::core::picture().map(|[w, h]| ([w, h], game_ui::core::screen_for(w, h).0))
+}
+
 /// Where UI goes (`longshot-game::ui`: the UI thread; `mod test`: a [`game_ui::core::Core`] of its own).
 pub trait UiSink: Send + Sync {
     /// A message for the UI thread.
@@ -217,7 +224,7 @@ impl Services {
         }
     }
 
-    fn ui_made(&self, main: &MainThread, id: &ModId) -> ApiResult<()> {
+    pub(crate) fn ui_made(&self, main: &MainThread, id: &ModId) -> ApiResult<()> {
         if self.ui_sink().is_none() {
             return Err(ApiError::not_available("longshot/ui (this game build has no UI thread)"));
         }
@@ -276,7 +283,7 @@ impl Services {
 
     /// A batch checked whole for `id` (its UI made) and sent to the UI thread; `action` says whether a `closeOn`
     /// names one of its actions.
-    fn ui_commit_text(
+    pub(crate) fn ui_commit_text(
         &self,
         id: &ModId,
         grants: Grants,

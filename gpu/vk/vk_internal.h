@@ -90,6 +90,9 @@ struct QueueMutex {
     }
 };
 
+/// (vk_draw.cpp) this thread is running a native mesh draw's compute fallback for the ray tracing scene's capture alone
+/// (vk_rt.h scene_mesh_capture_wanted): the program pick takes the fallback variant whatever the run's mode
+extern thread_local bool mesh_fallback_forced;
 struct Device {
     VkInstance instance = VK_NULL_HANDLE;
     VkPhysicalDevice physical = VK_NULL_HANDLE;
@@ -122,7 +125,7 @@ struct Device {
     bool swapchain_colorspace = false;   // (longshot) VK_EXT_swapchain_colorspace: HDR10 surfaces are listed
     bool hdr = false;                    // (longshot) the swapchain is HDR10 (ST 2084, Rec. 2020): framegen_hdr writes it
     // (longshot) why it is SDR with HDR on, for the log and the menu's hint: written by create_swapchain and read by the menu on
-    // the presenting thread both (menu_record), as hdr is
+    // the presenting thread both (record_overlays), as hdr is
     HdrSdrWhy hdr_sdr_why = hdr_sdr_none;
     bool mesh_fallback = false;   // (longshot) no VK_EXT_mesh_shader: task and mesh programs as compute shaders (vk_shader.cpp)
     bool task_mesh_fallback = false;
@@ -130,7 +133,7 @@ struct Device {
     bool mesh_capable = false;    // (longshot) the card has task and mesh shaders, whatever the Mesh shaders mode this run uses
                                   // (mesh_shader): the Quality preset Auto (this PC)'s tier, vk_main.cpp auto_profile
     bool uses_mesh_fallback(bool has_task) const {
-        return mesh_fallback || (task_mesh_fallback && (has_task || mesh_only_fallback));
+        return mesh_fallback || (task_mesh_fallback && (has_task || mesh_only_fallback)) || mesh_fallback_forced;
     }
     VkPhysicalDeviceVulkan12Features vk12{};
     VkPhysicalDeviceVulkan13Features vk13{};
@@ -199,8 +202,8 @@ extern Device dev;
 /// the caller answers VK_PIPELINE_COMPILE_REQUIRED (cold) without asking the driver.
 /// (The UHD's 0x170 read was the pipeline cache's data fetched beside builds, #252, which pcache_fetch_lock keeps apart
 /// on its own: the preparation's graphics builds pass the gate on Auto from driver 101.9175, IntelPrepareLane below.)
-bool intel_compiles_side_by_side();   // (vk_menu.cpp: the row as this run started with it)
-bool intel_quick_compute();   // (vk_menu.cpp: the Intel quick compute builds row, as it is now: vk_draw.cpp compute_optimize)
+bool intel_compiles_side_by_side();   // (gpu/vk/settings/: the row as this run started with it)
+bool intel_quick_compute();   // (gpu/vk/settings/: the Intel quick compute builds row, as it is now: vk_draw.cpp compute_optimize)
 inline bool intel_gate_on() {
 #ifdef _WIN32
     static const bool on = [] {
@@ -225,7 +228,7 @@ struct IntelPrepareLane {
     IntelPrepareLane(const IntelPrepareLane&) = delete;
     IntelPrepareLane& operator=(const IntelPrepareLane&) = delete;
 };
-bool intel_prepare_side_by_side();   // (menu/intel.cpp: the row as this run started with it, the GPU and its driver)
+bool intel_prepare_side_by_side();   // (settings/intel.cpp: the row as this run started with it, the GPU and its driver)
 /// Whether the preparation's graphics builds pass a gate that is on (said once)
 inline bool intel_prepare_open() {
     static const bool open = [] {
@@ -357,7 +360,9 @@ void coopmat_init();   // vk_coopmat.cpp (once the device is made)
 /// RX_VK_MMA_DOT2), as whether they run in software is known only once the device is made
 bool software_dot2_extension_wanted(VkDriverId driver, const VkPhysicalDeviceProperties& props);
 /// A marker of another kind of GPU work (m: mirror sync, b: write-back, u: texture upload, g: GPU unswizzle; key: its
-/// pool or texture), RX_VK_CHECKPOINTS
+/// pool or texture; p, e, n, o: a temporal upscaler's input passes, evaluate, neural rendering and output pass, key the
+/// network's program),
+/// RX_VK_CHECKPOINTS
 void checkpoint_mark(VkCommandBuffer cmd, uint64_t key, char kind);
 
 void memory_pool_created(uint64_t gpu, uint64_t size);
@@ -372,6 +377,7 @@ void memory_collect_written();
 /// RX_VK_CAPTURE (on with the mirrors; =0 off): at a submit, on the submitting thread, the pages the CPU wrote since the
 /// last one, and a copy of them as they are then; the replay stamps them and fills the mirrors from that copy
 void memory_capture_submit();
+void memory_capture_buffers_log();   // (longshot, RX_VK_CAP_READY: every 600 presents, the render thread)
 /// The replay of the next submit: its capture (false: none, the pages are collected now as before)
 bool memory_take_capture(uint64_t value, uint64_t completed);
 int64_t memory_late_wait_ns();   // (longshot: RX_VK_FRAME_TRACE's late_wait_ms)
@@ -493,6 +499,8 @@ bool memory_gpu_writes_any();
 bool uniform_snapshot_on();
 /// (vk_replay.cpp) The GPU's progress on the recordings' timeline, and a wait for it to reach v
 uint64_t vk_timeline_completed();
+/// The highest timeline value a submission already sent signals (what the GPU is, at most, to finish)
+uint64_t vk_timeline_sent();
 /// A future submission completion covering images retired during replay; zero: no safe value.
 uint64_t vk_retirement_value();
 void vk_timeline_wait(uint64_t v);
@@ -503,10 +511,16 @@ int vk_part_wait(uint64_t part, uint64_t timeout_ns);
 /// (longshot) As vk_part_wait, but a part with no entry of its own (it wrote nothing back at its end) is waited for through the
 /// first part submitted after it: the recordings run in order on the GPU, so that one's end is past it
 int vk_part_or_next_wait(uint64_t part, uint64_t timeout_ns);
+/// (longshot, RX_VK_LATE_BY_PART) The recordings' timeline's counter now, and a part's place on it (part_rec): the part is done
+/// on the GPU once the counter is at or past its place. 0 from either: not known (no timeline of their own,
+/// RX_VK_PER_QUEUE_FENCES=0, no part number, a part not submitted yet or older than the map keeps). vk_part_seq takes
+/// rec_map_mu, which nothing that holds it waits on another lock but skip_tail_mu: it may be called with wb_pages_mu held
+uint64_t vk_parts_reached();
+uint64_t vk_part_seq(uint64_t part);
 /// (longshot) HOS_FRAME_SKIP_TAIL=1 on a card with VRAM mirrors: the game's frame limiter waits for the frame before only up to its
 /// gameplay upscale (vk_replay.cpp skip_tail_wait), and a capture's late pages for their writer's part (vk_memory.cpp)
 bool skip_tail_on();
-/// (vk_replay.cpp) the Skip Upscaler Wait row as the menu last applied it (menu/upscaler.cpp), for the threads that wait and
+/// (vk_replay.cpp) the Skip Upscaler Wait row as the menu last applied it (settings/upscaler.cpp), for the threads that wait and
 /// record: opts is the menu's own
 extern std::atomic<int> skip_tail_want;
 /// (vk_draw.cpp, a gameplay upscale's dispatch) Its program, as the game binds it: the replay ends a part right before the next
@@ -603,6 +617,7 @@ uint64_t images_made_bytes(bool in_vram);
 /// and the capture spares are looked at for it)
 uint64_t buffers_made_bytes(bool in_vram);
 void memory_account_sample(uint64_t known[2]);
+void memory_capture_arena_pressure();
 bool allocation_in_vram(VmaAllocation allocation);
 bool system_heap_exists();
 // (longshot, RX_VK_TARGET_REUSE_MEMORY) a render target's image on the memory of a pooled one: vk_texture.cpp's pool_take_memory
@@ -625,6 +640,13 @@ bool create_aliasing_image(const VkImageCreateInfo& ci, VmaAllocation allocation
 bool create_buffer(uint64_t size, VkBufferUsageFlags usage, bool host_visible, VkBuffer& buffer,
                    VmaAllocation& allocation, void** mapped, bool dedicated = false, uint64_t min_align = 0);
 void destroy_buffer(VkBuffer buffer, VmaAllocation allocation);
+// (longshot, RX_VK_CAP_ARENA_MB) the capture arena: `blocks` blocks of `block` bytes made, kept mapped and touched (stop: the exit);
+// a capture buffer made inside it (false: not ready, or no room); whether an allocation is one of its; its size and what is used
+bool cap_arena_make(uint64_t block, int blocks, VkBufferUsageFlags usage, const std::atomic<bool>* stop, double* touch_ms);
+bool cap_arena_buffer(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buffer, VmaAllocation& allocation, void** mapped);
+bool cap_arena_owns(VmaAllocation allocation);
+void cap_arena_usage(uint64_t* bytes, uint64_t* used, int* blocks);
+uint64_t cap_arena_give_back();   // (longshot: under memory pressure, the arena's blocks that hold no capture's buffer)
 /// A buffer in VRAM only (within the driver's budget), or false
 bool create_device_buffer(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buffer, VmaAllocation& allocation, bool dedicated = false);
 // (vk_vma.cpp, RX_VK_MIRROR_SPARSE: a sparse-resident buffer, and its blocks' memory one at a time)

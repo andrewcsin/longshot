@@ -773,6 +773,10 @@
             "description": "Can draw on your screen over the game"
           },
           {
+            "const": "ui.pausemenu",
+            "description": "Can add a button to the game's pause menu"
+          },
+          {
             "const": "ui.window",
             "description": "Can open its own windows"
           },
@@ -902,6 +906,14 @@
       "type": "array",
       "uniqueItems": true
     },
+    "order": {
+      "default": "normal",
+      "description": "\"last\": the mod list keeps this mod below the mods that don't ask for it, so it loads after them and wins a file they also have. Mods that ask for it keep the player's order among themselves",
+      "enum": [
+        "normal",
+        "last"
+      ]
+    },
     "permissions": {
       "description": "What the mod must be granted to be enabled",
       "items": {
@@ -989,6 +1001,10 @@
           {
             "const": "ui.hud",
             "description": "Can draw on your screen over the game"
+          },
+          {
+            "const": "ui.pausemenu",
+            "description": "Can add a button to the game's pause menu"
           },
           {
             "const": "ui.window",
@@ -1832,7 +1848,8 @@
                 "dlss5",
                 "dlss5Model",
                 "simTurf",
-                "sgsr2"
+                "sgsr2",
+                "rayTracing"
               ]
             },
             "type": "array"
@@ -2130,7 +2147,8 @@
               "dlss5",
               "dlss5Model",
               "simTurf",
-              "sgsr2"
+              "sgsr2",
+              "rayTracing"
             ]
           },
           "notPickable": {

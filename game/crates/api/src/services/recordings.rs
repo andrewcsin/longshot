@@ -1,7 +1,7 @@
 //! The Insert menu's input recordings, for `longshot/settings-host` (`host_sys::movies`, `host/input_movie.c`): Record
 //! input's value and its line, and the Play recording page's rows (Stop playback while one plays, the last recording,
 //! the folder's newest first), their declarations, states and presses. Their texts are keys and values
-//! (`{ key, vars }`), as the old page's said them (`gpu/vk/menu/input_recording.cpp`).
+//! (`{ key, vars }`), as the old page's said them.
 
 use host_sys::movies::{self, PLAYING, RECORDING, Status};
 use serde_json::{Value as J, json};
@@ -225,7 +225,7 @@ pub fn decls() -> Vec<J> {
     let decl = |key: &str, label: &str, help: &str, verb: &str| {
         json!({
             "key": key, "page": "recordings", "section": "", "kind": "button", "label": lit(label), "help": lit(help),
-            "lo": 0, "hi": 0, "step": 1, "default": 0, "choices": [], "opens": "", "verb": lit(verb), "confirm": lit(""),
+            "lo": 0, "hi": 0, "step": 1, "default": 0, "choices": [], "choiceHints": [], "opens": "", "verb": lit(verb), "confirm": lit(""),
             "unit": J::Null, "headings": [], "displayScale": J::Null, "mod": "", "after": J::Null, "before": J::Null, "order": 0,
             "notPickable": [],
             "flags": { "restart": false, "presetExempt": false, "stopsAtEnds": false, "wraps": false,

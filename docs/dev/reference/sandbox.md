@@ -350,7 +350,10 @@ the builder then trusts: each op holds what it is given to its own rule.
   writes to its standard error into it, a line at a time without your home folder and user name (`crash::redact`; the
   game logs raw, and a line is redacted whole even when it came in two writes), and to the standard error the
   builder was given (a terminal, the launcher's file, a pipe you chose; not `/dev/null` or Steam's own log pipe)
-  (`build_core::game_log`). A run's log is capped at 64 MiB: its first 48 MiB, a line saying how much was cut, and its
+  (`build_core::game_log`). The builder's own lines about the pads and the controllers its drivers read (`pads:`,
+  `switch2:`, `gamecube:`, `build_core::report::console::PLAY`) go to its standard error as text, with `--output json`
+  too, so they are in the log as `longshot: pads: ...`; build_core's other lines are not. A run's log is capped at
+  64 MiB: its first 48 MiB, a line saying how much was cut, and its
   last 8-16 MiB, kept on disk as it comes (`longshot_log.tail.txt` and `longshot_log.tail.old.txt` in the profile's `builder/logs`, a folder nothing grants the game, joined on when the game ends, or at
   the next start after a run that did not end cleanly). The game opens no log of its own, and is not told where it is.
 - **Opening a link or a folder** (the Insert menu's Save my pipeline list: its folder and its issue): the `open` op
@@ -385,8 +388,9 @@ the builder then trusts: each op holds what it is given to its own rule.
   directly in the game folder's `perf_pending/`, reads it without following a link and posts its own copy with the
   system's curl to the stamp's `perf_reports=` address (`crash::post`): https only, no redirect, at most 1 MiB, one at a
   time, 64 a run. The answer's status decides what the renderer keeps.
-- **Saving a file in Downloads** (the Insert menu's *Save my pipeline list*): the renderer hands the zip to the builder
-  (`MkwVkHost.builder_save_download`: the `save_download` op) as a file of the game's own, never a path: on Linux a memory
+- **Saving a file in Downloads** (the Insert menu's *Save my pipeline list*): the game (`longshot-game` `pipeline_share.rs`, from the
+  renderer's facts, `MkwVkRenderer.pipeline_list`) hands the zip to the builder (`builder_link::save_download`: the
+  `save_download` op) as a file of the game's own, never a path: on Linux a memory
   file beside the request's frame, on Windows a temporary file's handle the builder duplicates out of the game's
   process. The builder saves it in the Downloads folder your desktop names (`user-dirs.dirs`, else `~/Downloads`;
   Windows `%USERPROFILE%\Downloads`; else your home folder), under a name of Longshot's only (`longshot-<letters, digits,
@@ -464,20 +468,29 @@ the builder then trusts: each op holds what it is given to its own rule.
   a confinement that failed: `build_core::sandbox_linux::pads_slot`, `sandbox_windows::pipes_unconfined`), the Steam
   Deck's own sensors with them; the game's SDL then opens no controller (`game_builder_pads_remote`: the slot there and
   the builder serving), so none is read twice. On Windows the builder also drives a Switch 2 Pro Controller over USB
-  itself (`build_core::switch2`, WinUSB and HID, `HOS_SWITCH2`), given to its SDL3 as a virtual gamepad, and the pads
+  itself (`build_core::switch2`, WinUSB and HID, `HOS_SWITCH2`), and the GameCube controller adapter on WinUSB
+  (`build_core::gamecube`, `HOS_GAMECUBE`), each given to its SDL3 as a virtual gamepad, and the pads
   connection carries that controller's NFC reader (type 15): a command of at most 32 bytes of data, of the reader's
   read-only subcommands alone (command 0x01's 0x03, 0x04, 0x05, 0x06 and 0x15, its header's other bytes as the game's
   reader sends them: `switch2::reader_command`; anything else `POLICY`), taken at once and sent to the controller from
   a thread of the connection's; an empty type 15 asks for its answer (`BUSY` until it comes, then the controller's
   bytes, or `FAILED` with 1 when there is no controller, 2 when it did not answer). One command at a time; nothing is
   ever written to a tag.
-- **The Steam Deck's own sensors** (Linux): started from Steam, SDL opens only Steam Input's stand-in pad, which has
-  none, and keeps the Deck's controls on Steam's ignore list. While the game asks (its Motion controls on and no pad
-  with sensors of its own; `HOS_DECK_IMU=0` never), the builder reads the Deck's state report on the controller's own
-  hidraw node (`build_core::deck_imu`: Valve's protocol as SDL's Steam Deck driver has it; the sensors turned on with
-  one feature report where their setting could be read first, and put back as found when the game stops asking or
-  the session ends, where the builder still owns it) and hands the reading to the game in each snapshot's trailer
-  (`game_builder_deck_imu`), in SDL's frame and units. The game opens no hidraw node.
+- **A controller's own sensors behind Steam Input** (Linux and Windows): started from Steam, SDL opens only Steam
+  Input's stand-in pad, which has none, and keeps the Deck's controls on Steam's ignore list. While the game asks (its
+  Motion controls on; the families whose switch is on: `HOS_DECK_IMU`, `HOS_STEAM_CONTROLLER_IMU`,
+  `HOS_DUALSENSE_IMU`), the builder reads the state report of the Steam Deck's built-in controls, a Steam Controller
+  (2026) or a DualSense on the controller's own HID node (`build_core::hid_imu`: hidraw on Linux, the HID class
+  driver's interfaces and ioctls on Windows; Valve's protocol as SDL's drivers have it). Up to four are watched, and the
+  one whose own buttons or sticks moved last is read, the stand-in pad the game used last a hint before any has moved.
+  The Deck's sensors are turned on with one feature report where their setting could be read first, and put back as
+  found when the game stops asking or the session ends, where the builder still owns it; a Steam Controller's, when
+  Steam's layout leaves them off, with its IMU mode setting alone (`HOS_STEAM_CONTROLLER_IMU_ON=0` never), and never
+  turned off again (Steam sets that setting with each layout it applies, and an "off" would stop its stream where a
+  layout has taken the gyro up since); nothing is sent to a DualSense. The reader runs on a thread of its own, so a
+  device slow to answer never holds a pads snapshot back. The reading goes to the game in each snapshot's trailer
+  (`game_builder_hid_imu`: its family, the reader's serial, its input's age, the device's stable id, which the game
+  keeps the gyroscope's learned bias by), in SDL's frame and units. The game opens no HID node.
 - **The player's files** ([Files](#files)): Linux on [the files slot](#the-files-slot), Windows on its files pipe
   ([below](#windows)).
 
@@ -838,8 +851,9 @@ other processes' named objects. To be checked by a run, each with the log's `san
 | **A FAT32 or exFAT drive** | whether an AppContainer may read a drive with no ACLs at all | the log's `WARNING: files on ... are not protected` and a confined run; else `cannot read` on the error output and no start |
 | **Vulkan**, per vendor (NVIDIA, AMD, Intel) | the loader finds the ICDs through the registry and the DriverStore; a driver may open a device or a registry key a container is not given. A layer registered under `HKCU` (OBS, RTSS) is not read in a container | the renderer starts; `vk:` lines name the device; the frame rate is the unconfined run's |
 | **The drivers' shader caches** | a driver may put its cache under the container's own `%LOCALAPPDATA%\Packages\longshot.game\AC` instead of the folders granted | a second start compiles nothing (`vk:` cache lines); the cache folders' times |
-| **Pads through the builder's SDL3** (XInput, DualSense, Switch Pro, 8BitDo) | SDL3 must be beside the builder or the game; not yet run on Windows since the builder reads them | each pad opens and its buttons and sticks work; motion, ordinary rumble, hotplug and reconnect; `pads:` lines in the builder's log |
-| **Switch 2 Pro over USB** | the builder's driver (`build_core::switch2`) opens it through WinUSB and HID and gives it to the builder's SDL3 as a virtual pad; not yet run on Windows since it moved out of the game | the pad opens in the game, its buttons, sticks, motion and rumble; **Scan tag on controller** reads an amiibo; `switch2:` lines in the builder's log; a bridge program after `HOS_SWITCH2=0` |
+| **Pads through the builder's SDL3** (XInput, DualSense, Switch Pro, 8BitDo) | SDL3 must be beside the builder or the game; not yet run on Windows since the builder reads them | each pad opens and its buttons and sticks work; motion, ordinary rumble, hotplug and reconnect; `longshot: pads:` lines in the game's `longshot_log.txt` |
+| **Switch 2 Pro over USB** | the builder's driver (`build_core::switch2`) opens it through WinUSB and HID and gives it to the builder's SDL3 as a virtual pad; not yet run on Windows since it moved out of the game | the pad opens in the game, its buttons, sticks, motion and rumble; **Scan tag on controller** reads an amiibo; `longshot: switch2:` lines in the game's `longshot_log.txt`; a bridge program after `HOS_SWITCH2=0` |
+| **GameCube adapter over WinUSB** | the builder's driver (`build_core::gamecube`) opens Nintendo's adapter (WUP-028) on Zadig's WinUSB driver and gives each controller to the builder's SDL3 as a virtual pad; run with a player's official adapter (one controller's input, through the Launcher's build of #3245), not yet with several controllers, a WaveBird, rumble or replugging | each controller plugged in opens in the game, its buttons, sticks and triggers; rumble with the grey plug in; plugging and unplugging controllers and the adapter; `longshot: gamecube:` lines in the game's `longshot_log.txt`; Dolphin after `HOS_GAMECUBE=0` |
 | **WASAPI output** | should work | sound plays, the output device can be changed |
 | **The Steam overlay, Steam Input**, other injected overlays (Discord's, RTSS, the NVIDIA overlay) | they are injected into the process Steam started (the builder), may not follow into the game, and talk to their host through named objects a container cannot see | the overlay opens; Steam Input's layout applies to the builder's pads |
 | **A crash's minidump** (`HOS_CRASH_MINIDUMP`) | the builder writes it from outside; the game's exception address is the game's | `bug-reports\local-only\<record>.dmp` and its `.outcome.txt` after `HOS_CRASH_TEST` |
@@ -898,6 +912,6 @@ and leaves something broken (a pad, a driver's cache) is found by comparing with
   ACL. A device: its class in `DEV_DIRS` (`build_core::sandbox_linux`), never a whole `/dev`. A socket: only a server
   the game needs, never a bus.
 - Something new that needs the network, the desktop or a device: a new op of the builder's, with its own limits, never
-  a hole in the sandbox; a device's reader is the builder's (`build_core::pads`, `build_core::deck_imu`), its readings
+  a hole in the sandbox; a device's reader is the builder's (`build_core::pads`, `build_core::hid_imu`), its readings
   on a slot. A local integration (another program's IPC, as Discord's) is a system mod over `longshot/ipc`, the
   builder's net engine's. A call on the session bus: the builder's (`build_core::session_bus`), never the game's.

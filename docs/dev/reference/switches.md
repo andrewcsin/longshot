@@ -156,7 +156,7 @@ Keys whose numbers are not obvious from the row:
 | `walk_mode` | 0 Hold, 1 Toggle |
 | `keyboard` | The Controls page's Keyboard row (`host/nn_hid.c` `keyboard_counts`): 1 On (the default: the keyboard's controls and the menu's keys count beside a controller), 0 Auto (they count only while no controller is connected, so Steam Input's Desktop layout on a Steam Deck in Desktop Mode does not double them), 2 Off. With no controller connected the open menu keeps the keyboard whatever the row says, so Off can still be undone without a mouse. Mouse buttons stay independent |
 | `dlss5_detail`, `dlss5_colour`, `dlss5_intensity`, `dlss5_local_structure`, `dlss5_local_tone`, `dlss5_skin` | The DLSS 5 rows that show 0 to 2, in hundredths (`154` is 1.54); `dlss5_skin=-100` follows the local structure. `dlss5_highlight` is in tenths (`20` is 2.0x), `dlss5_resolution` a percent of the picture, `dlss5_style` 0 Standard, 1 Natural, 2 Cinematic, `dlss5_strengths` 0 As in OptiScaler, 1 Model defaults, 2 Applied |
-| `threaded_rendering` | The Debug tab's Threaded rendering row (`gpu/vk/threaded_rendering.h`): 0 Auto (default), 1 On (`RX_VK_ASYNC=1` and `RX_VK_RECORDER=thread`), 2 Off. Auto goes by the physical cores the process may run on (`usable_cores` in `gpu/vk/vk_progcache.cpp`): 4 or more cores, the render thread and the recorder thread, as On; fewer, Off. Where only buffer-pool mirrors are absent (integrated GPUs where `!f.discrete()`, or `RX_VK_MIRROR=0`), Auto keeps the render thread off and runs the recorder thread alone with 4 or more physical cores (`kAutoRecorderOnlyCores`), and Off with fewer. Auto is also Off, whatever the cores, where the mode is not safe on the run (the capture off, `RX_VK_LOW_SPEC`, a frame dump, a benchmark replay). `threaded::kAutoEnabled` turned off makes Auto Off on every PC |
+| `threaded_rendering` | The Debug tab's Threaded rendering row (`gpu/vk/threaded_rendering.h`): 0 Auto (default), 1 On (`RX_VK_ASYNC=1` and `RX_VK_RECORDER=thread`), 2 Off. Auto goes by the physical cores the process may run on (`usable_cores` in `gpu/vk/vk_progcache.cpp`): 4 or more cores, the render thread and the recorder thread, as On; fewer, the recorder thread alone. Where only buffer-pool mirrors are absent (integrated GPUs where `!f.discrete()`, or `RX_VK_MIRROR=0`), Auto keeps the render thread off and runs the recorder thread alone. Auto is also Off, whatever the cores, where the mode is not safe on the run (the capture off, `RX_VK_LOW_SPEC`, a frame dump, a benchmark replay). `threaded::kAutoEnabled` turned off makes Auto Off on every PC |
 
 A new row on the Graphics, Audio, Gameplay, Controls or NFC tab needs its line in the settings table of
 [docs/user/graphics-and-controls.md](../../user/graphics-and-controls.md#every-setting), in the menu's order
@@ -185,7 +185,7 @@ Upscaler switches are in [upscalers](upscalers.md#switches).
 | `HOS_WINDOW_SIZE=<w>x<h>` | Window size (1280x720) |
 | `HOS_WINDOW_NOACTIVATE=1` | The window opens behind the others without taking focus (Windows) |
 | `LONGSHOT_BUILD_NAME=<text>` | Shown under the version at the menu's top right (F1) and on the start-up screen, so a screenshot says which change it was. `dev.py queue run --desc` sets it for a game run (default: the job's name) |
-| `HOS_AUDIO=0` | Open no sound device (the mixer still runs). `HOS_AUDIO_MUTE=1` opens it at volume 0 |
+| `HOS_AUDIO=0` | Open no sound device (the mixer still runs). `HOS_AUDIO_MUTE=1` opens it and feeds it silence, as every game-test run does: the device's volume is left alone (Windows keeps a program's waveOut volume for its next launches), and `HOS_AUDIO_DUMP` and the log's loudest sample still hold what the game sent |
 | `HOS_CONTROL=<socket>` | Start the [control bridge](control-bridge.md) |
 | `HOS_ENV_FILE=<path>` | A test's own switches file (its settings: its own profile's `settings/settings.ini`) |
 | `LONGSHOT_SET=<mod id>:<key>=<value>[,...]` | Any mod's settings for this run, never written: `system/skip-title:skip_opening=1` skips the new-game opening, `system/cheats:debug_tools=1` turns Enable cheats on, `system/cheats:heart_protection=1` protects the hearts. `longshot-builder play --set` passes it ([system mods](../../modding/system-mods.md#a-setting-for-one-run-longshot_set)) |
@@ -351,6 +351,7 @@ Each, and the setting it sets:
 | `RX_VK_RETIRE_MIN_SECS` | `system/memory-settings:retire_min_seconds` |
 | `RX_VK_RETIRE_SECS` | `system/memory-settings:retire_seconds` |
 | `RX_VK_ROBUST` | `system/developer:robust_buffers` |
+| `RX_VK_SPARSE_KEEP` | `system/memory-settings:sparse_keep` |
 | `RX_VK_SPARSE_SPARE_MB` | `system/memory-settings:sparse_spare_mb` |
 | `RX_VK_SPLIT_BEFORE_DRAW` | `system/renderer-settings:split_before_draw` |
 | `RX_VK_SPLIT_UBFLUSH` | `system/renderer-settings:split_ub_flush` |
@@ -543,6 +544,12 @@ Whether the driver offers mesh shaders is a separate question from whether this 
 above): the device line (`vk: <GPU>, Vulkan ...; mesh shaders ...`) says `used`, `offered by the driver but not used`
 (a Steam Deck by default, with the reason) or `not offered by the driver`.
 
+### Ray tracing
+
+`RX_VK_RT=<bits>` sets the seven Ray tracing rows' parts for one run, over the settings: 1 ambient occlusion, 2 sun shadows,
+4 global illumination, 8 reflections, 16 lamp shadows, 32 lantern lights (which needs 4; `0`: all off). The other `RX_VK_RT_*` switches (the kill switches of the
+scene's parts, the two memory budgets, the debug pictures and the log) are listed with what they do in [ray tracing](ray-tracing.md).
+
 ### Memory
 
 | Switch | What it does |
@@ -618,6 +625,7 @@ They were the switches `RX_VK_SHADOW_BIAS`, `RX_VK_CASCADE_BIAS` (and its log, `
 | `HOS_VCORES=0` | No virtual cores |
 | `HOS_CORES=<1..8>` | The cores the game sees. Defaults to 8 when Windows or Linux reports at least 8 logical processors, otherwise 6; when unset, a game can override that default with its own configured count. |
 | `HOS_RESERVE_CORE=0/1` | Keep a core for the replay (one is kept with 8 or more logical processors, but none on Windows CPUs whose L3 caches differ, unless `=1`) |
+| `RX_VK_RT_HOME=0/1/strict`, `RX_VK_RT_HOME_MS=<1..1000>` | Windows: the render thread kept to the reserved core, with a guard that lets it move for a while when another program holds that core off it (on by default: unset is `1`; `RX_VK_RT_HOME_MS`, 4, is the guard's threshold). `0` is the kill switch, the placement before (#838: the core its ideal processor, free to move to every core of the fastest kind); `strict` keeps it there with no guard, for measuring. Nothing elsewhere ([threads](threads.md#where-the-threads-run)) |
 | `RX_VK_QUEUE_PRIORITY=low\|medium\|high\|realtime\|off` | Game queue priority (Debug tab): the replay's queue's global priority for the run, at any level its queue family lists and on any driver, frame generation's row then taking no restart; the row is locked while it is set |
 | `HOS_AB=<switch>=<value>[,<s>[,<warm-up s>]]` | Alternate a switch within one run for an A/B ([developing](../developing.md#an-ab-within-one-run)) |
 
@@ -625,7 +633,7 @@ They were the switches `RX_VK_SHADOW_BIAS`, `RX_VK_CASCADE_BIAS` (and its log, `
 
 | Switch | What it does |
 |---|---|
-| `HOS_MOVIE_PACE=0` | Leave pacing at the Game frame rate cap during movies instead of raising a 60 FPS cap to 240 for movie pictures (issue #73); explicit 30 and 45 FPS caps use the selected rate during movies |
+| `HOS_MOVIE_PACE=0` | Leave the game's limiter at the Game frame rate cap during movies instead of setting it to 240 for movie pictures (issue #73). Set, movies are presented at 60 a second under any cap; with `=0`, at the cap |
 | `RX_VK_MOVIE_UPSCALE=linear` | The movies' neural upscale always replaced by a linear one (by default only where the networks can't run or measure too slow). `RX_VK_NETWORK_KEEP=all` wins over it |
 | `HOS_VIDEO_NO_CATCHUP=1` | Never skip pictures that are behind the movie's sound (by default they are, decoding ahead at most a picture's time in a frame, and not while the decoder is slower than the movie) |
 | `HOS_VIDEO_NO_HOLD=1` | Hand a movie's next picture out whenever the game asks for it, even when it is ahead of the movie's clock (by default one more than 25 ms early waits, and the last picture is shown again: issue 1964) |

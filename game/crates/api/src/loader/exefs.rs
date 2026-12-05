@@ -19,6 +19,8 @@ pub struct Exefs {
     pub files: usize,
     /// Built into the game as they are now (code, data, or a file that changes nothing in this version).
     pub built: usize,
+    /// Applied files whose bytes are fixed until the next build.
+    pub fixed: usize,
     /// Not in the build's list with these contents: they wait for the next build.
     pub waiting: usize,
     /// For another game version.
@@ -27,6 +29,8 @@ pub struct Exefs {
     pub bad: usize,
     /// Why the first of those could not be applied, as the build's list says (`""` none).
     pub note: String,
+    /// Notes on files built into the game, with the disputed writes first.
+    pub built_notes: Vec<String>,
 }
 
 /// The build's list of the mods' code modules, in the game folder (the builder's `game_files::modules`).
@@ -127,6 +131,11 @@ impl<'a> ExefsLine<'a> {
     /// Built in behind a switch: its bytes set at each start as its mod is then, no build needed.
     fn switched(&self) -> bool {
         self.note.starts_with("switch ")
+    }
+
+    /// The text meant for the player, after the switch number if this file has one.
+    fn detail(&self) -> &str {
+        if self.switched() { self.note.split_once(';').map_or("", |(_, s)| s.trim()) } else { self.note.trim() }
     }
 }
 
@@ -233,6 +242,14 @@ impl Loader {
                 e.files += 1;
                 let line = lines.iter().find(|f| f.id == name && f.file == file && f.hash == hash);
                 let kind = line.map(|f| f.kind);
+                if let Some(note) = line
+                    .filter(|f| f.kind.applies() || f.kind == ExefsKind::Empty)
+                    .map(ExefsLine::detail)
+                    .filter(|n| !n.is_empty())
+                    && !e.built_notes.iter().any(|n| n == note)
+                {
+                    e.built_notes.push(note.to_owned());
+                }
                 // (built in behind a switch: its bytes set at each start as its mod is then, no build needed)
                 let switched = line.is_some_and(ExefsLine::switched);
                 let said = match kind {
@@ -255,6 +272,7 @@ impl Loader {
                     None => e.waiting += 1,
                     Some(ExefsKind::Code | ExefsKind::Data) => {
                         e.built += 1;
+                        e.fixed += usize::from(!switched);
                         if !r.enabled && !switched {
                             stale += 1;
                         }
@@ -270,6 +288,7 @@ impl Loader {
                 }
                 log(&format!("mods: {name}: ExeFS {file}: {said}"));
             }
+            e.built_notes.sort_by_key(|n| !n.starts_with("Overlap: "));
             r.exefs = Some(e);
             // (its code modules, against the build's list of them)
             r.modules = MODULE_NAMES
@@ -326,8 +345,12 @@ pub fn exefs_note(e: &Exefs, enabled: bool) -> String {
             if one { "it" } else { "them" }
         ));
     }
-    if e.built > 0 && !enabled {
-        n.push_str("Its ExeFS patches stay in the game until it is built again. ");
+    if e.fixed > 0 && !enabled {
+        n.push_str(if e.fixed == e.built {
+            "Its ExeFS patches stay in the game until it is built again. "
+        } else {
+            "Its ExeFS patches built in without a switch stay in the game until it is built again. "
+        });
     }
     if e.other > 0 {
         n.push_str(&format!(
@@ -350,6 +373,26 @@ mod tests {
     use crate::disk::{Disk, MemDisk};
     use crate::loader::tests::config;
     use crate::services::Services;
+
+    #[test]
+    fn a_switched_patch_of_an_off_mod_does_not_wait_for_a_build() {
+        let disk = Arc::new(MemDisk::new());
+        disk.put("/p/mods/fps/exefs/a.ips", "AAAA");
+        disk.put("/p/profile.json", r#"{"mods":[{"id":"local/fps","on":false}]}"#);
+        let switched = format!("local/fps\ta.ips\t{:08x}\tcode\tswitch 0\n", fnv32(b"AAAA"));
+        disk.put("/g/exefs_patches.txt", switched.clone());
+        let mut loader = Loader::new(config(&disk, &[]));
+        loader.scan();
+        let row = loader.row("local/fps").unwrap();
+        assert_eq!(loader.rows()[row].exefs.as_ref().unwrap().built, 1);
+        assert!(!loader.texts(row, None).1.contains("stay in the game"));
+
+        disk.put("/p/mods/fps/exefs/b.ips", "BBBB");
+        disk.put("/g/exefs_patches.txt", format!("{switched}local/fps\tb.ips\t{:08x}\tdata\t\n", fnv32(b"BBBB")));
+        let mut loader = Loader::new(config(&disk, &[]));
+        loader.scan();
+        assert!(loader.texts(loader.row("local/fps").unwrap(), None).1.contains("without a switch stay in the game"));
+    }
 
     #[test]
     fn exefs_patches_against_the_builds_list() {
@@ -376,7 +419,15 @@ mod tests {
         let fps = &l.rows()[l.row("local/fps").unwrap()];
         assert_eq!(
             fps.exefs,
-            Some(Exefs { files: 3, built: 1, waiting: 1, other: 0, bad: 1, note: "a write falls outside main".into() })
+            Some(Exefs {
+                files: 3,
+                built: 1,
+                fixed: 1,
+                waiting: 1,
+                bad: 1,
+                note: "a write falls outside main".into(),
+                ..Exefs::default()
+            })
         );
         let services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
         let (detail, note) = l.texts(l.row("local/fps").unwrap(), Some(&services));
@@ -418,17 +469,111 @@ mod tests {
         let fps = &l.rows()[l.row("local/fps").unwrap()];
         assert_eq!(
             fps.exefs,
-            Some(Exefs { files: 3, built: 1, waiting: 1, other: 0, bad: 1, note: "a write falls outside main".into() })
+            Some(Exefs {
+                files: 3,
+                built: 1,
+                fixed: 1,
+                waiting: 1,
+                bad: 1,
+                note: "a write falls outside main".into(),
+                ..Exefs::default()
+            })
         );
     }
 
     #[test]
     fn exefs_notes() {
-        let e = Exefs { files: 2, built: 0, waiting: 2, other: 0, bad: 0, note: String::new() };
+        let e = Exefs { files: 2, waiting: 2, ..Exefs::default() };
         assert_eq!(exefs_note(&e, false), "Its ExeFS patches are not applied while it is off. ");
         assert!(exefs_note(&e, true).starts_with("2 ExeFS patch files are not in the game yet"));
-        let e = Exefs { files: 3, built: 0, waiting: 0, other: 3, bad: 0, note: String::new() };
+        let e = Exefs { files: 3, other: 3, ..Exefs::default() };
         assert_eq!(exefs_note(&e, true), "3 ExeFS patch files are for another game version. ");
         assert_eq!(fnv32(b""), 0x811C_9DC5);
+    }
+
+    #[test]
+    fn the_mods_tab_shows_a_later_files_overlap_first() {
+        let disk = Arc::new(MemDisk::new());
+        disk.put(
+            "/p/mods/a/hud/mod.toml",
+            "id = \"a/hud\"\nname = \"HUD\"\nversion = \"1.0.0\"\napi = \"0.3\"\npermissions = [\"exefs\"]\n",
+        );
+        disk.put("/p/mods/a/hud/exefs/a.ips", "AAAA");
+        disk.put("/p/mods/a/hud/exefs/b.ips", "BBBB");
+        disk.put("/p/mods/a/hud/exefs/c.ips", "CCCC");
+        let clash = "Overlap: a/hud/exefs/b.ips wins at main+40";
+        let list = format!(
+            "a/hud\ta.ips\t{:08x}\tcode\tswitch 3; {}\na/hud\tb.ips\t{:08x}\tdata\t{clash}; {}\n\
+             a/hud\tc.ips\t00000000\tcode\tOverlap: stale\n",
+            fnv32(b"AAAA"),
+            "long earlier note ".repeat(80),
+            fnv32(b"BBBB"),
+            "extra detail ".repeat(80)
+        );
+        disk.put("/g/exefs_patches.txt", list);
+        let mut loader = Loader::new(config(&disk, &[]));
+        loader.scan();
+        let rows = loader.tab().snapshot(false).rows.clone();
+        let note = &rows.iter().find(|r| r.id == "a/hud").unwrap().note;
+        assert!(note.starts_with(clash), "{note}");
+        assert!(note.contains("long earlier note"));
+        assert!(!note.contains("stale") && !note.contains("switch 3"));
+    }
+
+    /// An unconverted patch set is a row, and the row says to import it: the build does not read the folder.
+    #[test]
+    fn an_unconverted_patch_set_says_to_import() {
+        let disk = Arc::new(MemDisk::new());
+        disk.put("/p/mods/pack/atmosphere/exefs_patches/fps/e0.ips", "PATCHEOF");
+        disk.put("/p/mods/pack/atmosphere/exefs_patches/fps/readme.txt", "x");
+        disk.put("/p/mods/pack/atmosphere/exefs_patches/notes/readme.txt", "no patch files");
+        disk.put("/p/mods/other/patches/x/e0.ips", "PATCHEOF");
+        disk.put("/p/mods/contents/0100/Grass/romfs/a.bin", "a");
+        disk.put("/p/mods/pack/atmosphere/exefs_patches/_off/e0.ips", "PATCHEOF");
+        disk.put("/p/profile.json", "{\"mods\":[]}");
+        let mut l = Loader::new(config(&disk, &[]));
+        l.scan();
+        assert!(l.row("local/pack/atmosphere/exefs_patches/notes").is_none(), "no patch file: not a mod");
+        assert!(l.row("local/other/patches/x").is_none(), "not in exefs_patches");
+        assert!(l.row("local/pack/atmosphere/exefs_patches/_off").is_none(), "a name starting with _ is off");
+        let fps = l.row("local/pack/atmosphere/exefs_patches/fps").expect("the set is a row");
+        let (detail, note) = l.texts(fps, None);
+        assert_eq!(detail, "A mod of the emulators' layout: ExeFS patches.");
+        assert_eq!(
+            note,
+            "Import this folder once with `Longshot.exe mod import <folder>`: its code patches are not built in until then."
+        );
+        let grass = l.row("local/contents/0100/Grass").expect("the contents mod");
+        let (detail, note) = l.texts(grass, None);
+        assert_eq!(detail, "A mod of the emulators' layout: RomFS files.");
+        assert!(!note.contains("mod import"), "{note}");
+    }
+
+    /// Imported, the set left where it was: its row says so, and that the folder can go, not to import it again. The
+    /// copy is a manifest mod with the set's patch files in its `exefs/`, as `mod import` writes them, switched on or
+    /// not; once the copy's bytes differ it is not the set's copy.
+    #[test]
+    fn an_imported_patch_set_says_so_and_not_to_import_it() {
+        let disk = Arc::new(MemDisk::new());
+        disk.put("/p/mods/pack/atmosphere/exefs_patches/fps/e0.ips", "PATCHEOF");
+        disk.put("/p/mods/pack/atmosphere/exefs_patches/fps/readme.txt", "x");
+        disk.put(
+            "/p/mods/local~fps/mod.toml",
+            "id = \"local/fps\"\nname = \"fps\"\nversion = \"1.0.0\"\npermissions = [\"exefs\"]\n",
+        );
+        disk.put("/p/mods/local~fps/exefs/e0.ips", "PATCHEOF");
+        disk.put("/p/profile.json", "{\"v\":1,\"mods\":[{\"id\":\"local/fps\",\"on\":false}]}");
+        let note = |disk: &Arc<MemDisk>| {
+            let mut l = Loader::new(config(disk, &[]));
+            l.scan();
+            let set = l.row("local/pack/atmosphere/exefs_patches/fps").expect("the set is a row");
+            l.texts(set, None).1
+        };
+        assert_eq!(
+            note(&disk),
+            "Imported: another mod has these patch files (its converted copy). Check that mod's row for acceptance and build status. This folder can be removed."
+        );
+        disk.put("/p/mods/local~fps/exefs/e0.ips", "PATCHED2");
+        assert!(note(&disk).starts_with("Import this folder once"), "another patch: not its copy");
     }
 }

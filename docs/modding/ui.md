@@ -156,7 +156,12 @@ game/DESIGN.md, "Styles"; the types say each):
   `gridTemplateRows`, `gridTemplateColumns`, `gridAutoFlow`, `gridRow`, `gridColumn`. A `Box` runs its children
   across (taffy's and CSS's `row`); a `Window`'s and a `Scroll`'s run down unless their style gives `flexDirection`;
 - **parley's text** (inherited): `color`, `fontSize`, `fontWeight`, `fontStyle`, `lineHeight`, `letterSpacing`,
-  `wordSpacing`, `textAlign`, `textWrapMode`;
+  `wordSpacing`, `font`, `textAlign`, `textWrapMode`. `font` is which fonts come first: `"ui"`, the UI's own (Atkinson
+  Hyperlegible Next, the default), or `"game"`, the game's menu fonts, read from the player's own files (the one
+  nearest the text's weight first: its DemiBold for a bold text); where those files have none, the UI's. A letter the
+  first lacks comes from the rest, as any text's. A mod never gets the fonts themselves, only the choice.
+  `fontVariantNumeric: "tabular"` makes every digit as wide as the others (the font's tabular figures, where it has
+  them), so a number that changes does not shift;
 - **the visual**: `background`, `borderColor`, `borderRadius` (one length, or `{ topLeft, topRight, bottomRight,
   bottomLeft }`), `boxShadow` (`{ x, y, blur, spread, color }`: the box's shape blurred by a true Gaussian, worked out per pixel in
   closed form and dithered, so even a wide, faint one shows no bands, and any blur costs the same: cheap), `radialGradient` (`{ x, y, radius, color }`: a soft
@@ -259,6 +264,30 @@ columns of the last 4 s, each with its slowest frame; with `raw` every frame pre
 read only while a mod asks. `longshot/time`'s `now()` is the present clock both are stamped on. The example
 [sparkline](examples/sparkline) draws one.
 
+## Notices
+
+`notify(text, { key, seconds })` says something in a short message at the top of the screen. The game draws it, so every
+mod's looks the same, follows the player's theme and stacks with the others, newest first. It needs `ui.hud`.
+
+```ts
+import { notify } from "longshot/ui";
+
+notify("Rupee bag full");
+notify("Night falls", { seconds: 6 });
+notify(`Combo x${count}`, { key: "combo", seconds: 2 });   // the next one replaces it
+```
+
+- **Time**: 3 seconds by default, 1 to 10; a finite number outside is held to that.
+- **How many**: three of a mod's at once and five in all. The oldest makes way.
+- **`key`**: a notice with the key of one of yours that still shows replaces its text and starts its time again. Use it
+  for a value that changes often. It is then the newest again. A key is at most 64 bytes.
+- **Text**: shown as given (translate it with `longshot/i18n`'s `t`), cut at 200 characters and three lines; a line
+  break shows as a space. An empty text is refused.
+- It is hidden with the game's HUD, never takes input, and a mod's notices go when it stops.
+
+A built-in Rust mod posts one with `cx.api.notify(text, key, seconds)`, under the same bounds. For a message of your own
+design, or one that stays, `mount()` a HUD root instead.
+
 ## The kit
 
 `longshot/ui/kit` is the one place a mod takes its controls from. It is TypeScript Longshot ships, each control a
@@ -294,7 +323,8 @@ focus in a row, grabs it with Ctrl+Space or the controller's Y, moves it with Up
 Y, and puts it back with Esc or B. `onReorder(from, to)` says where a row was dropped: give `items` in that order then.
 The rows stay where they were dropped for up to 1.5 s while you do, and go back if you do not (a move you refuse).
 `words` are what the controller bar says, in your mod's language; `disabled`, or one item alone, shows no handles. Give
-`keyOf` a key that stays with its item.
+`keyOf` a key that stays with its item. `split` makes two groups of the one list: the items before that index and
+those from it on are each ordered among themselves, and a drag stops at the line between them.
 
 ```tsx
 import { useState } from "longshot/ui";
@@ -317,7 +347,8 @@ function Playlist({ songs }: { songs: readonly string[] }) {
 
 For a look of your own, build it from the engine's part: a `Box` with `onReorder` is such a list, its children the items
 (down, with one gap between them), and a `Box` with `part="handle"` inside an item is its handle. `onReorder` is called
-with `{ from, to }`, and `onGrab` with the index of the item held (-1: none), to draw it raised. The engine draws the
+with `{ from, to }`, and `onGrab` with the index of the item held (-1: none), to draw it raised. `reorderSplit` is the kit's `split`: the index among the children that no item moves
+across. The engine draws the
 held item over the others, which make way, follows the pointer, scrolls the list's `Scroll` at its edges and keeps a row
 moved by the keys in view. A `"grab"` hint (`hints`) names the key by the player's input: Ctrl+Space, or Y with a
 controller. A controller's Y reaches only a page the Insert menu hosts; a `Window` of your own has the keys and the
@@ -365,8 +396,8 @@ function Camp({ open, setOpen }: { open: boolean; setOpen: (open: boolean) => vo
 
 A long menu wants a search. `SearchField` is its text field, with a button (**ABC**) that shows a `ScreenKeyboard`
 under it, so a controller types too; `searchItems(query, items)` gives the items it finds, the best first: by `label`,
-then with `keywords` (put English names there, so they are found in any language), then with `help`, case and accents
-aside. A field whose `focusKey` starts `@search` (the default) is not where a page's focus starts, and Down from a tab
+then with `keywords` (put English names there, so they are found in any language), then with `help`, case, accents and
+hyphens aside. A field whose `focusKey` starts `@search` (the default) is not where a page's focus starts, and Down from a tab
 bar passes it: Up from the first row reaches it. Put it first in the page's `PageBody`, so it scrolls away with the
 rows, and draw the results under it in the same `PageBody` (hide the rows, `display: "none"`): the field stays the same
 control, so it keeps the focus and the typing as the results come. Show the results as rows, and give the one the player
@@ -555,6 +586,12 @@ shaping (a ligature, an Arabic word's joined letters), its line height, one line
 node gives its laid-out size, from the game's own layout, when it changes. A `Canvas`'s `d.measure` is the same
 measure.
 
+`screen()` is the game's picture as the UI last laid it out: `{ width, height }` in pixels and `scale`, its pixels a
+virtual px (the height over 1080, or the width over 1920 on a picture narrower than 16:9); null before the first frame.
+Virtual px grow with the window; `screen()` is for what keeps one size in pixels whatever the window (the FPS
+counter's Small, Medium and Large): `size / scale` virtual px is `size` pixels. No event says the window changed: read it
+again when you draw.
+
 ## The focus: the controller's navigation
 
 There is one focus model, the Insert menu's: the arrows and the D-pad move the focus to the nearest control that way on
@@ -649,7 +686,11 @@ from its top-left (what passes its box is cut): `d.rect`, `d.line`, `d.circle`, 
 and `d.measure`, colours `"#rrggbb"`, `"#rrggbbaa"` or tokens (`"$accent"`). The game makes its paths triangles
 (lyon), anti-aliased; a `d.path`'s `fillTo` fades its fill from `fill` at its top to `fillTo` at its bottom (a graph's
 area under its line: the same colour, less opaque; the colours are blended as they are, so a fade to another
-colour's transparent passes through a darker one); `d.text`'s `shadow` outlines a text in a colour, for a HUD's text over any ground. `onDraw`
+colour's transparent passes through a darker one); `d.text`'s `shadow` outlines a text in a colour, for a HUD's text over any ground: four copies of it a step
+off on the diagonals, the step a 28th of its size unless `shadowWidth` gives it (virtual px), eight round it with
+`shadowRing`, and `dropShadow: { color, y }` adds a copy straight down, over the outline. Its `font` (and
+`d.measure`'s) is a style's `font`, `"ui"` or `"game"`, and `tabular: true` its `fontVariantNumeric: "tabular"`; its
+size is 2 to 96 virtual px (a text kept 12 pixels high whatever the window is 3 virtual px on an 8K screen). `onDraw`
 runs when the Canvas renders, and its list is sent only when it changed, so a still canvas costs nothing a frame. An
 element kept and given again (`const plot = <Canvas .../>` made once, then `{plot}` in each render) is not looked at
 again, nor anything under it: the cheap way to redraw one part of a HUD every frame and leave the rest. Change a kept

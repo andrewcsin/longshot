@@ -1,6 +1,6 @@
 // The Mods tab's texts and rules, apart from the drawing: a mod's name, its switch's words, its help on the list and
-// its page, the list's own lines (the reload of the map, Restart now, Safe start), About, the HUD page's places. Pure,
-// so the drawing (main.tsx) and the tests read the same. The texts are the old drawing's (gpu/vk/vk_menu.cpp draw_mods)
+// its page, the list's own lines (Restart now, Safe start), About, the HUD page's places. Pure,
+// so the drawing (main.tsx) and the tests read the same. The texts are the old drawing's (the renderer menu's draw_mods)
 // and the loader's (a row's detail, note, state, warning and changes). The tab's own words are in the menu's language
 // (longshot/i18n: strings/<lang>.json, keyed by the English, `{name}` a part filled in); the loader's are as it says them.
 
@@ -102,8 +102,10 @@ export function fitHelp(first: string, kept: readonly string[], after = ""): str
   return cutTo([head, tail].filter((p) => p !== "").join("\n\n"), HELP_BYTES);
 }
 
-/** A mod's help on the list and its page's switch: what it is, by whom, and what its keys do. */
-export function modHelp(listBad: boolean, r: ModsHostMod, offAsked: string | null, onPage: boolean): string {
+/** A mod's help on the list and its page's switch: what it is, by whom, and what its keys do, then the lines `after` it
+ *  (a movable line's place): all kept whole, the description alone cut when they are too long together. */
+export function modHelp(listBad: boolean, r: ModsHostMod, offAsked: string | null, onPage: boolean,
+  after: readonly string[] = []): string {
   const by = r.page && r.page.author ? ` ${t("By {author}.", { author: r.page.author })}` : "";
   let hint = r.note ? `${r.note} ` : "";
   if (offAsked === r.id)
@@ -123,25 +125,7 @@ export function modHelp(listBad: boolean, r: ModsHostMod, offAsked: string | nul
   if (listBad && !r.listNoted)
     hint = `${t("profile.json is not a list of mods, so your switches are not read (the log says why).")} ${hint}`;
   // (a long description cut, its author kept whole after it)
-  return fitHelp(r.detail.trim(), [hint.trim()], by);
-}
-
-/** The list's Reload the map line: its value, its help, whether it is offered; null while none is offered or said. */
-export function reloadLine(tab: ModsHostTab): { value: string; help: string; offered: boolean } | null {
-  const o = tab.reload;
-  if (o.paths === 0 && !o.busy && !o.why)
-    return null;
-  const offered = o.paths > 0 && !o.busy;
-  const value = o.busy ? t("Reloading...") : offered ? t("Reload") : t("Not reloaded");
-  let help = o.paths === 0 ? "" : o.paths === 1
-    ? t("1 changed file was loaded by the map you are in: the game keeps the old bytes until it loads them again.")
-    : t("{n} changed files were loaded by the map you are in: the game keeps the old bytes until it loads them again.", { n: o.paths });
-  if (o.why)
-    help += `${help ? " " : ""}${t("The last reload: {why}.", { why: o.why })}`;
-  const hint = o.busy ? t("The map is being reloaded.")
-    : o.paths > 0 ? t("Enter takes Link back into this map through the game's own map change, then puts him back where he stood.")
-    : t("The change shows when you next enter the map.");
-  return { value, help: join(help, hint), offered };
+  return fitHelp(r.detail.trim(), [hint.trim(), ...after.map((l) => l.trim())], by);
 }
 
 /** The list's Restart now line: its value and its help. */

@@ -48,6 +48,26 @@ fn an_idle_tree_makes_no_frame_and_paints_nothing() {
 }
 
 #[test]
+fn another_menu_language_lays_every_text_out_again_in_its_fonts_once() {
+    // (#3152: the texts' locale says which font draws a Han letter first; Japanese keeps English's text sizes, so no
+    //  retheme hides a missing relayout)
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Text", null], ["text", 1, "設定"], ["mount", 1, "hud", null]]));
+    let idle = Input::default();
+    u.tick(&idle).expect("the first frame");
+    assert!(!u.core.texts.is_empty(), "the text laid out");
+    let painted = u.core.work.paints;
+    u.core.apply(Msg::Language("ja".into()));
+    assert!(u.core.texts.is_empty(), "the texts laid out in the other language are dropped");
+    assert!(u.core.mods[&1].all_dirty, "the mod's roots are laid out again");
+    assert!(!u.core.fonts.set_language("ja"), "the fonts are in Japanese");
+    assert!(u.tick(&idle).is_some());
+    assert_eq!(u.core.work.paints, painted + 1, "painted again in Japanese");
+    u.core.apply(Msg::Language("ja".into()));
+    assert!(u.tick(&idle).is_none(), "the same language again changes nothing");
+}
+
+#[test]
 fn a_box_is_laid_out_by_its_style() {
     let mut u = Ui::new();
     u.commit(json!([["style", 1, {"size": {"width": 300, "height": 100}, "padding": 10}],
@@ -2376,6 +2396,37 @@ fn a_listening_keybind_takes_modifiers_and_mouse_buttons_and_delete_clears_it() 
     assert_eq!(changes(&mut u), [Payload::Text(String::new())], "Delete clears it");
 }
 
+/// #3226: a Keybind listening takes the mouse's side buttons as Mouse4 and Mouse5, as it takes the other buttons; a side
+/// button pressed while no Keybind listens presses nothing (only the left button clicks).
+#[test]
+fn a_listening_keybind_takes_the_mouse_side_buttons() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W"}], ["style", 91, {"size": {"width": 540, "height": 60}}], ["create", 2, "Keybind", {"style": 91, "onChange": true}],
+        ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    let events = |u: &mut Ui| -> Vec<(Ev, Payload)> {
+        u.core.take_events().into_iter().filter(|e| e.node == 2).map(|e| (e.kind, e.payload)).collect()
+    };
+    for (bit, name) in [(button::X1, "Mouse4"), (button::X2, "Mouse5")] {
+        u.tick(&Input { nav: navb::CONFIRM, ..Input::default() });
+        assert_ne!(u.core.output().flags & out::LISTENS, 0, "listening");
+        events(&mut u);
+        u.tick(&Input { pressed: bit, buttons: bit, ..Input::default() });
+        assert_eq!(events(&mut u), [(Ev::Change, Payload::Text(name.into()))], "{name}");
+        assert_eq!(u.core.output().flags & out::LISTENS, 0, "{name}: it has its key");
+        u.tick(&Input { released: bit, ..Input::default() });
+    }
+    // (not listening: the side button over the Keybind neither starts it listening nor changes it)
+    let r = u.core.hit((1, 2)).unwrap().rect;
+    let p = [(r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5];
+    for bit in [button::X1, button::X2] {
+        u.tick(&Input { pointer: p, pressed: bit, buttons: bit, flags: flag::POINTER_IN, ..Input::default() });
+        u.tick(&Input { pointer: p, released: bit, flags: flag::POINTER_IN, ..Input::default() });
+        assert_eq!(u.core.output().flags & out::LISTENS, 0, "a side button is no click");
+        assert!(events(&mut u).iter().all(|(k, _)| *k != Ev::Change && *k != Ev::Press));
+    }
+}
+
 #[test]
 fn each_button_prompt_is_as_wide_as_the_cap_it_shows_for_the_keys_and_the_pads_glyphs() {
     // (the menu's hint bar's caps: 16 px bold, 30 px high, at least square, 6 px either side)
@@ -3116,6 +3167,54 @@ fn settle_held(u: &mut Ui, p: [f32; 2]) {
     for _ in 0..12 {
         u.tick(&Input { flags: flag::POINTER_IN, pointer: p, buttons: button::LEFT, dt: 0.1, ..Input::default() });
     }
+}
+
+#[test]
+fn no_item_crosses_a_lists_split() {
+    let mut u = reorderable();
+    u.commit(json!([["set", 10, {"reorderSplit": 3}]]));
+    u.tick(&Input::default());
+    let ctrl_space = Input { keys: vec![0x20], flags: flag::CTRL, ..Input::default() };
+    let nav = |n: u32| Input { nav: n, ..Input::default() };
+    // (the keys: the first item goes no further than the last of its side)
+    u.tick(&ctrl_space);
+    for _ in 0..4 {
+        u.tick(&nav(navb::DOWN));
+    }
+    u.tick(&nav(navb::CONFIRM));
+    assert_eq!(moves(&mut u), [held(0), placed(0, 2), held(-1)]);
+    assert!(!u.core.reorder_now((1, 31), 3), "nor at once");
+    assert!(!u.core.reorder_now((1, 34), 0));
+    assert!(moves(&mut u).is_empty());
+    // (the pointer: the item held stops at the line, those past it stay)
+    for _ in 0..20 {
+        u.tick(&Input { dt: 0.1, ..Input::default() });
+    }
+    let at = |p: [f32; 2], pressed, released, buttons| Input {
+        flags: flag::POINTER_IN,
+        pointer: p,
+        pressed,
+        released,
+        buttons,
+        dt: 0.1,
+        ..Input::default()
+    };
+    let from = u.core.middle_of((1, 22)).unwrap();
+    u.tick(&at(from, button::LEFT, 0, button::LEFT));
+    let far = [from[0], from[1] + 900.0];
+    u.tick(&at(far, 0, 0, button::LEFT));
+    settle_held(&mut u, far);
+    assert_eq!(tops(&u), [0.0, 88.0, 44.0, 132.0]);
+    u.tick(&at(far, 0, button::LEFT, 0));
+    assert_eq!(moves(&mut u), [held(1), placed(1, 2), held(-1)]);
+    // (a split moved while an item is held ends the hold)
+    for _ in 0..20 {
+        u.tick(&Input { dt: 0.1, ..Input::default() });
+    }
+    u.tick(&ctrl_space);
+    u.commit(json!([["set", 10, {"reorderSplit": 1}]]));
+    u.tick(&Input::default());
+    assert_eq!(moves(&mut u).last(), Some(&held(-1)));
 }
 
 #[test]

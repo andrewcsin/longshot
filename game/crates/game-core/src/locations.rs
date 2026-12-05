@@ -321,10 +321,26 @@ locations! {
     saves_layoutMessage = "saves.layoutMessage",
     /// The pause overlay's message file.
     saves_pauseMessages = "saves.pauseMessages",
-    /// A GameData binary copied out.
-    saves_gameDataBinary = "saves.gameDataBinary",
-    /// The game data's CaptionData from a picture.
-    saves_captionFromGame = "saves.captionFromGame",
+    /// The slot holding the UI's screen manager.
+    saves_screenMgrRef = "saves.screenMgrRef",
+    /// The slot holding the UI module.
+    saves_uiModuleRef = "saves.uiModuleRef",
+    /// A screen loaded by its name's hash.
+    saves_screenLoad = "saves.screenLoad",
+    /// The slot holding what unloads screens.
+    saves_screenUnloader = "saves.screenUnloader",
+    /// A screen unloaded by its name's hash.
+    saves_screenUnload = "saves.screenUnload",
+    /// Whether a screen is closed.
+    saves_screenClosed = "saves.screenClosed",
+    /// Whether a screen is open.
+    saves_screenOpened = "saves.screenOpened",
+    /// The save confirm set up.
+    saves_confirmSetup = "saves.confirmSetup",
+    /// A screen button wait entered.
+    saves_waitEnter = "saves.waitEnter",
+    /// The app menu overlay's title from its kind.
+    saves_overlayTitle = "saves.overlayTitle",
     /// The pause menu's overlay's vtable.
     saves_pauseOverlayVtable = "saves.pauseOverlayVtable",
     /// The pause menu's vtable.

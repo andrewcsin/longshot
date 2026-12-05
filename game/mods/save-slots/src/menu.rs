@@ -4,10 +4,11 @@
 //! card, Save and Cancel) and saves into the slot SeqQueryGameDataGetManualSaveIndex gives: the one manual save,
 //! overwritten. With two manual saves or more, it loads and opens the save list
 //! (`SystemLoadList_00`, the screen Continue and Load show) in its place, with its own entries: each manual save,
-//! newest first. A on a card saves into that card's slot (the pick, [`crate::slots::on_choose_manual`]); while a slot
-//! is free and the manual saves are fewer than the setting, the overlay's button guides read "X New Save, B Back" and
-//! X saves into the lowest free slot; B backs out as Cancel does. With none or one, Save is the game's own (the confirm,
-//! the one save overwritten).
+//! newest first. A on a card, or X while a slot is free, opens the game's own confirm in the list's place, in the same
+//! Save ([`crate::switch`]): the current game's card, Save and Back, the game's own saving, over the card's slot or
+//! into the lowest free one (the pick, [`crate::slots::on_choose_manual`]); Back there opens the list again. B on the
+//! list backs out as Cancel does. With none or one manual save, Save is the game's own (the confirm, the one save
+//! overwritten).
 //!
 //! The module is not changed: each of its nodes that names `SystemSaveLoad_00` is given the list's name where it hashes
 //! it, and only for a node of `Save.module` (its graph file's name) while a Save is under way. One Save, as the sites
@@ -20,15 +21,17 @@
 //!   finds no confirm and does nothing;
 //! - the list's OnOpen (`save.listCount`): its length, the entries'; each card is filled through `save.listRecord`
 //!   (entry i: the entry's caption record);
-//! - `[41]` WaitScreenButtonInputIgnoreDecideAnim (`save.listWaitOpen`): waits on the list; the decided card answers
-//!   `Pa_CheckButton_00` and its slot is picked (`save.listName`), X answers `Pa_CheckButton_00` with the new save's
-//!   slot and B `Pa_CheckButton_01` (`save.listBack`);
-//! - `[42]` WaitInputButtonDecideAnim (`save.listDecideAnim`) waits on the list's decide animation; `[25]` and `[23]`
-//!   wait for the confirm's Save and SaveEnd animations, which the list has not (`save.listAnimSkip`): at `[25]` the
-//!   overlay's title reads "Saving…" and its guides are hidden, and `[23]`, after the save, is held until that has been
-//!   up a second, as long as the confirm's animation shows it;
-//! - `[5]` SaveGameData and `[18]` ask `[17]` for the slot: the pick; `[14]` (after the save) or `[15]` (Cancel)
-//!   closes and unloads the list (`save.listClose`), the overlay's own guide is put back, and the Save is over.
+//! - `[41]` WaitScreenButtonInputIgnoreDecideAnim (`save.listWaitOpen`): waits on the list. B answers
+//!   `Pa_CheckButton_01`, Cancel (`save.listBack`); the decided card (`save.listName`) or X answers
+//!   `Pa_CheckButton_00` with its slot picked, and the wait's update (`save.listWaitUpdate`) is held while the list
+//!   closes and the confirm opens in its place, then the wait is entered again on the confirm: from there the Save is
+//!   the game's own (its decide, its Save animation, `[5]` SaveGameData and `[18]` asking `[17]` for the slot: the
+//!   pick, SaveEnd, `[14]` closing the confirm). The confirm's other answers (Back, Cancel) hold the wait again while
+//!   it closes and the list opens, and the wait is entered on the list;
+//! - `[42]` WaitInputButtonDecideAnim (`save.listDecideAnim`) waits on the list's decide animation; a wait for one of
+//!   the confirm's animations, which the list has not, ends (`save.listAnimSkip`);
+//! - `[15]` (B on the list) closes and unloads the list (`save.listClose`), the overlay's own guide is put back, and the
+//!   Save is over.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -43,6 +46,7 @@ use crate::config;
 use crate::layout as l;
 use crate::log;
 use crate::slots;
+use crate::switch::{self, Progress};
 
 /// One caption record, as the entries read it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -93,6 +97,8 @@ pub enum State {
     Opening = 2,
     /// The list open.
     Open = 3,
+    /// The game's own confirm open in the list's place (the list's pick): its Back opens the list again.
+    Confirm = 4,
 }
 
 /// The Save's state (written with release, read with acquire; the entries are made while idle).
@@ -103,12 +109,18 @@ fn now() -> State {
         1 => State::Begun,
         2 => State::Opening,
         3 => State::Open,
+        4 => State::Confirm,
         _ => State::Idle,
     }
 }
 
 fn set(s: State) {
     STATE.store(s as i32, Ordering::Release);
+}
+
+/// Whether the list is the Save's screen (its nodes naming the confirm are given the list's name).
+fn listing() -> bool {
+    matches!(now(), State::Begun | State::Opening | State::Open)
 }
 
 /// The entries of the Save under way: each one's caption record and slot, and the new save's slot (-1 none).
@@ -140,10 +152,10 @@ static PROMPT_BUF: AtomicU64 = AtomicU64::new(0);
 static GUIDES_CHANGED: AtomicBool = AtomicBool::new(false);
 /// The guide panes' array with the third guide's pane in it, made once (four pointers).
 static GUIDE_ARRAY: AtomicU64 = AtomicU64::new(0);
-/// The title's texts, made once: the pane's path at +0, "Saving…" in UTF-16 at +16, its text object at +48.
+/// The title's pane path, made once.
 static TITLE_BUF: AtomicU64 = AtomicU64::new(0);
-/// When "Saving…" went up for the Save under way, `None` before.
-static SAVING: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// The confirm the list opens is a Save as New (the list's X): titled so.
+static TITLE_NEW: AtomicBool = AtomicBool::new(false);
 
 /// The prompt's text.
 /// (the System tab's prompt's text: one name for the one action, wherever it is offered)
@@ -389,24 +401,16 @@ fn show_guides(g: &mut GuestCtx<'_>, screen: u64, n: u64) -> bool {
     shown
 }
 
-/// The title's texts in guest memory, made at their first use; 0 when the system region is full.
+/// The title's pane path in guest memory, made at its first use; 0 when the system region is full.
 fn title_buf() -> u64 {
     let have = TITLE_BUF.load(Ordering::Acquire);
     if have != 0 {
         return have;
     }
-    let Some(b) = host_sys::mem::sys_alloc(96, 16) else { return 0 };
+    let Some(b) = host_sys::mem::sys_alloc(16, 16) else { return 0 };
     let mut path = l::TITLE_PATH.as_bytes().to_vec();
     path.push(0);
-    let saving: Vec<u8> = l::SAVING_TEXT.encode_utf16().flat_map(u16::to_le_bytes).chain([0, 0]).collect();
-    let ok = path.len() <= 16
-        && saving.len() <= 32
-        && mem::write_bytes(b, 0, &path)
-        && mem::write_bytes(b, 16, &saving)
-        && mem::write::<u64>(b, 48, b + 16)
-        && mem::write::<u64>(b, 56, 2 * l::SAVING_TEXT.encode_utf16().count() as u64)
-        && mem::write::<u64>(b, 64, u64::MAX);
-    if !ok {
+    if path.len() > 16 || !mem::write_bytes(b, 0, &path) {
         return 0;
     }
     match TITLE_BUF.compare_exchange(0, b, Ordering::AcqRel, Ordering::Acquire) {
@@ -419,20 +423,6 @@ fn title_buf() -> u64 {
 fn set_title(g: &mut GuestCtx<'_>, screen: u64, text: u64) -> bool {
     let (buf, layout) = (title_buf(), mem::read_ptr(screen, l::OVERLAY_LAYOUT).unwrap_or(0));
     buf != 0 && layout != 0 && call::at(g, Location::saves_layoutSetText, &[layout, buf, text, 1, 0]).is_ok()
-}
-
-/// The Save from the list is being written: the title "Saving…" and no guides (none answers now), as the confirm
-/// plays its Save animation.
-fn saving_shown(g: &mut GuestCtx<'_>) {
-    let screen = overlay_now();
-    let buf = title_buf();
-    if screen == 0 || buf == 0 {
-        return;
-    }
-    GUIDES_CHANGED.store(true, Ordering::Relaxed);
-    let hidden = show_guides(g, screen, 0);
-    let titled = set_title(g, screen, buf + 48);
-    log::say(format!("save menu: {} (guides hidden: {hidden}, title set: {titled})", l::SAVING_TEXT));
 }
 
 /// The guides: A Select, B Back and X Save as New, as the System tab's; or, back, the kind's own.
@@ -486,8 +476,8 @@ pub fn on_list_begin(cx: &mut SiteCx<'_, '_>) -> i32 {
 
 fn begin(g: &mut GuestCtx<'_>) {
     set(State::Idle); // (a Save left before its close: begun again)
-    *SAVING.lock().unwrap_or_else(PoisonError::into_inner) = None;
     let new_file = crate::newsave::take_asked();
+    TITLE_NEW.store(false, Ordering::Relaxed);
     slots::set_picked(-1); // (a pick a cancelled Save left goes)
     let node = g.x(0);
     if !in_save_module(node) {
@@ -641,7 +631,7 @@ pub fn on_list_record(cx: &mut SiteCx<'_, '_>) -> i32 {
 
 /// `save.listWaitOpen` (the button wait's enter, after the name's hash; x19 the node, w0 the hash).
 pub fn on_list_wait_open(cx: &mut SiteCx<'_, '_>) -> i32 {
-    if now() != State::Idle {
+    if listing() {
         swap_hash(cx.guest(), 19, 0);
     }
     cx.next()
@@ -683,9 +673,11 @@ pub fn on_list_back(cx: &mut SiteCx<'_, '_>) -> i32 {
         return 0;
     }
     if !back {
+        // (the game's own confirm in the list's place, into the new save's slot, titled Save as New)
         slots::set_picked(new_slot);
-        caption::prepare(g);
-        log::say(format!("save menu: a new save: into slot_{new_slot:02}"));
+        TITLE_NEW.store(true, Ordering::Relaxed);
+        switch::begin(true);
+        log::say(format!("save menu: X: the Save as New confirm, into slot_{new_slot:02}"));
     }
     g.set_x(0, 1);
     1
@@ -721,11 +713,11 @@ fn name(g: &mut GuestCtx<'_>, s: State) {
                 if !set_name(req, l::YES) {
                     return;
                 }
-                if slots::picked() < 0 {
-                    slots::set_picked(slot);
-                }
-                caption::prepare(g);
-                log::say(format!("save menu: entry {e} picked: the save goes into slot_{slot:02}"));
+                // (the game's own confirm in the list's place, over the picked save)
+                slots::set_picked(slot);
+                TITLE_NEW.store(false, Ordering::Relaxed);
+                switch::begin(true);
+                log::say(format!("save menu: entry {e} picked: the confirm over slot_{slot:02}"));
                 return;
             }
         }
@@ -735,7 +727,7 @@ fn name(g: &mut GuestCtx<'_>, s: State) {
 
 /// `save.listDecideAnim` (the decide animation wait's update, after its hash's load; x0 the node, w1 the hash).
 pub fn on_list_decide_anim(cx: &mut SiteCx<'_, '_>) -> i32 {
-    if now() != State::Idle {
+    if listing() {
         let g = cx.guest();
         if swap_hash(g, 0, 1) {
             let _ = mem::write::<u32>(g.x(0), l::NODE_HASH, l::H_LIST);
@@ -751,26 +743,16 @@ fn anim_screen(node: u64) -> Option<String> {
     text(mem::read::<u64>(input, 0)?, 64)
 }
 
-/// `save.listAnimSkip` (the animation end wait's update, can return; x0 the node): a wait for the confirm's animation
-/// (Save, SaveEnd), which the list does not play, is done. The confirm's Save animation (`[25]`'s wait, before the
-/// save) shows the save being written; for the list, the first wait puts "Saving…" up and is done, and the second
-/// (SaveEnd's, after the save) is held, its update not run, until it has been up [`l::SAVING_MS`].
+/// `save.listAnimSkip` (the animation end wait's update, can return; x0 the node): a wait for the confirm's animation,
+/// which the list does not play, is done. (The list answers Cancel to every request now, so only Cancel's waits come
+/// here; a save is the game's own confirm's, with its own animations.)
 pub fn on_list_anim_skip(cx: &mut SiteCx<'_, '_>) -> i32 {
-    if now() == State::Idle {
+    if !listing() {
         return 0;
     }
     let node = cx.guest().x(0);
     if anim_screen(node).as_deref() != Some(l::CONFIRM_NAME) || !in_save_module(node) {
         return 0;
-    }
-    let since = *SAVING.lock().unwrap_or_else(PoisonError::into_inner);
-    match since {
-        None => {
-            *SAVING.lock().unwrap_or_else(PoisonError::into_inner) = Some(std::time::Instant::now());
-            saving_shown(cx.guest());
-        }
-        Some(t) if t.elapsed() < std::time::Duration::from_millis(l::SAVING_MS) => return 1, // (held: still waiting)
-        Some(_) => {}
     }
     let v = mem::read::<u32>(node, l::NODE_FLAGS).unwrap_or(0);
     if !mem::write::<u32>(node, l::NODE_FLAGS, (v & 0x3fff_ffff) | 0x8000_0000) {
@@ -780,70 +762,109 @@ pub fn on_list_anim_skip(cx: &mut SiteCx<'_, '_>) -> i32 {
 }
 
 /// `save.listClose` (the close and unload's update, after its hash's load; x0 the node, w1 the hash): the list closed in
-/// the confirm's place, kept in the node for its later frames; the Save is over, and the pick with it.
+/// the confirm's place, kept in the node for its later frames; the Save is over, and the pick with it. The confirm the
+/// list handed over to closing (after its save) ends the Save the same way.
 pub fn on_list_close(cx: &mut SiteCx<'_, '_>) -> i32 {
-    if now() != State::Idle {
-        let g = cx.guest();
-        if swap_hash(g, 0, 1) {
-            let _ = mem::write::<u32>(g.x(0), l::NODE_HASH, l::H_LIST);
-            set(State::Idle);
-            slots::set_picked(-1);
-            *SAVING.lock().unwrap_or_else(PoisonError::into_inner) = None;
-            let had_new = NEW_SLOT.swap(-1, Ordering::Relaxed) >= 0;
-            if GUIDES_CHANGED.swap(false, Ordering::Relaxed) || had_new {
-                guides(g, false); // (the overlay's own guide again, B Back, and the third hidden)
-            }
+    let s = now();
+    let g = cx.guest();
+    if s == State::Confirm && g.w(1) == l::H_CONFIRM && in_save_module(g.x(0)) {
+        set(State::Idle);
+        slots::set_picked(-1);
+        NEW_SLOT.store(-1, Ordering::Relaxed);
+        GUIDES_CHANGED.store(false, Ordering::Relaxed);
+    } else if s != State::Idle && s != State::Confirm && swap_hash(g, 0, 1) {
+        let _ = mem::write::<u32>(g.x(0), l::NODE_HASH, l::H_LIST);
+        set(State::Idle);
+        slots::set_picked(-1);
+        let had_new = NEW_SLOT.swap(-1, Ordering::Relaxed) >= 0;
+        if GUIDES_CHANGED.swap(false, Ordering::Relaxed) || had_new {
+            guides(g, false); // (the overlay's own guide again, B Back, and the third hidden)
         }
     }
     cx.next()
 }
 
-/// The caption the save writes, made as the game's confirm makes it: the confirm's card fill copies the pause's
-/// picture (`UI_ManualSaveCaption`) and hands it to `saves.captionFromGame` (obj, jpeg, size, isAuto 0), which sets the
-/// game data's CaptionData (the picture, the date, the place, hearts, IsAutoSave false) that the save writes into
-/// `caption.sav`. The list opens no confirm, so without this the save wrote whatever CaptionData held last: the loaded
-/// or last autosave's picture and IsAutoSave true. (The function reads its obj at +5 only, masked by isAuto: a zero
-/// byte.)
-mod caption {
-    use super::*;
-
-    static BUF: AtomicU64 = AtomicU64::new(0);
-
-    pub(super) fn prepare(g: &mut GuestCtx<'_>) {
-        let Some(gd) = game_core::flags::GameData::current() else { return };
-        if gd.bool(l::H_CAPTION_VALID) != Some(true) {
-            log::say("save menu: no pause picture for the caption (as the game's confirm)".to_owned());
-            return;
-        }
-        let mut buf = BUF.load(Ordering::Acquire);
-        if buf == 0 {
-            let Some(b) = host_sys::mem::sys_alloc(l::PICTURE_CAP, 0x1_0000) else { return };
-            buf = match BUF.compare_exchange(0, b, Ordering::AcqRel, Ordering::Acquire) {
-                Ok(_) => b,
-                Err(other) => other,
-            };
-        }
-        // (below the live stack: the calls run with sp at the frame)
-        let frame = (g.sp() - 0x200) & !0xf;
-        for i in 0..8 {
-            if !mem::write::<u64>(frame, 8 * i, 0) {
-                return;
-            }
-        }
-        let got = call::at_sp(
-            g,
-            Location::saves_gameDataBinary,
-            frame,
-            &[gd.addr(), buf, l::PICTURE_CAP, frame + 8, u64::from(l::H_CAPTION_PICTURE)],
-        );
-        if !got.is_ok_and(|ok| ok & 1 != 0) {
-            log::say("save menu: the pause picture could not be copied: the save keeps the last caption".to_owned());
-            return;
-        }
-        let size = mem::read::<u32>(frame, 8).unwrap_or(0);
-        let _ = call::at_sp(g, Location::saves_captionFromGame, frame, &[frame + 16, buf, u64::from(size), 0]);
-        log::say(format!("save menu: the caption made for a manual save (picture {size} bytes)"));
+/// The answer a button wait's request holds (its decided part's name), `None` when it cannot be read.
+fn answer(req: u64) -> Option<String> {
+    let at = req + l::REQ_NAME;
+    let buf = mem::read_ptr(at, 0)?;
+    let len = mem::read::<u32>(at, 8)?.min(64);
+    let mut out = Vec::with_capacity(len as usize);
+    for i in 0..u64::from(len) {
+        out.push(mem::read::<u8>(buf, i)?);
     }
+    String::from_utf8(out).ok()
+}
+
+/// `save.listWaitUpdate` (the button wait's update, can return; x0 the node): the Save's wait, while the list hands
+/// over to the confirm or the confirm back to the list ([`crate::switch`]), is held (1) and the change made a frame at a
+/// time; once the new screen is open, the wait is entered again on it. The confirm's Back or Cancel (any answer but
+/// its Save) starts the change back to the list.
+pub fn on_list_wait_update(cx: &mut SiteCx<'_, '_>) -> i32 {
+    let s = now();
+    if s == State::Idle {
+        return 0;
+    }
+    let g = cx.guest();
+    let node = g.x(0);
+    if mem::read::<u64>(node, 0) != Some(Location::saves_waitNodeVtable.addr()) || !in_save_module(node) {
+        return 0;
+    }
+    if switch::busy() {
+        return match switch::step(g, || set(State::Opening)) {
+            Progress::Going => 1,
+            Progress::Opened { to_confirm } => {
+                entered(g, node, to_confirm);
+                1
+            }
+            Progress::Failed => 0,
+        };
+    }
+    let req = node + l::WAIT_REQ;
+    if s != State::Confirm || mem::read::<u64>(req, l::REQ_OWNER).unwrap_or(1) != 0 {
+        return 0; // (still waiting, or the list's own answer: the game's update)
+    }
+    if answer(req).as_deref() == Some(l::YES) {
+        return 0; // (the confirm's Save: the game's own from here)
+    }
+    slots::set_picked(-1);
+    switch::begin(false);
+    log::say("save menu: Back on the confirm: the list again".to_owned());
+    1
+}
+
+/// The new screen open: the prompts and title for it, the Save's state, and the wait entered again (its request now
+/// the new screen's: on the list through `save.listWaitOpen`'s name, on the confirm as the game names it).
+fn entered(g: &mut GuestCtx<'_>, node: u64, to_confirm: bool) {
+    let screen = overlay_now();
+    if to_confirm {
+        set(State::Confirm);
+        guides(g, false);
+        if screen != 0 {
+            let _ = call::at(g, Location::saves_overlayTitle, &[screen]);
+        }
+        if TITLE_NEW.load(Ordering::Relaxed) {
+            let buf = prompt_buf();
+            let _ = screen != 0 && buf != 0 && set_title(g, screen, buf + 128);
+        }
+    } else {
+        set(State::Open);
+        TITLE_NEW.store(false, Ordering::Relaxed);
+        if screen != 0 {
+            let _ = call::at(g, Location::saves_overlayTitle, &[screen]);
+        }
+        if NEW_SLOT.load(Ordering::Relaxed) >= 0 {
+            guides(g, true);
+        }
+        // (B or X still held from the confirm is not a press on the list)
+        B_BEFORE.store(pad(l::PAD_B), Ordering::Relaxed);
+        X_BEFORE.store(pad(l::PAD_X), Ordering::Relaxed);
+    }
+    let entered = call::at(g, Location::saves_waitEnter, &[node]).is_ok();
+    log::say(format!(
+        "save menu: the {} open in the Save, its wait entered again: {entered}",
+        if to_confirm { "confirm" } else { "list" }
+    ));
 }
 
 #[cfg(test)]

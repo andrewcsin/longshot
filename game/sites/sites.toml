@@ -3648,11 +3648,35 @@ builds.e0f3ccfa = { fn = "f_80a8afe0" }
 name = "saves.pauseMessages"      # (the pause overlay's message file, {"LayoutMsg/MenuOverlay_00"}: its guides' Guide_Select ...)
 builds.e0f3ccfa = { data = 0x84c08df8 }
 [[location]]
-name = "saves.gameDataBinary"     # (a GameData binary copied out: (manager, buf, capacity, &size, hash))
-builds.e0f3ccfa = { fn = "f_80d7ee30" }
+name = "saves.screenMgrRef"       # (the slot holding the UI's screen manager: [[this]] the manager, its index at +0x48)
+builds.e0f3ccfa = { data = 0x84c9e098 }
 [[location]]
-name = "saves.captionFromGame"    # (the game data's CaptionData from a picture: (obj, jpeg, size, isAuto))
-builds.e0f3ccfa = { fn = "f_809d32b0" }
+name = "saves.uiModuleRef"        # (the slot holding the UI module: [[this]] the module, its screen loader at +0xf0)
+builds.e0f3ccfa = { data = 0x84ca0968 }
+[[location]]
+name = "saves.screenLoad"         # (a screen loaded by its name's hash: (loader, hash, 0); SeqOneShotLoadScreen's)
+builds.e0f3ccfa = { fn = "f_809e1670" }
+[[location]]
+name = "saves.screenUnloader"     # (the slot holding what unloads screens: [this] the first argument of saves.screenUnload)
+builds.e0f3ccfa = { data = 0x84eb82e0 }
+[[location]]
+name = "saves.screenUnload"       # (a screen unloaded by its name's hash: (unloader, hash); SeqExecuteCloseAndUnloadScreen's)
+builds.e0f3ccfa = { fn = "f_83be7240" }
+[[location]]
+name = "saves.screenClosed"       # (whether a screen is closed: (screen), bit 0)
+builds.e0f3ccfa = { fn = "f_80bcd3c0" }
+[[location]]
+name = "saves.screenOpened"       # (whether a screen is open: (screen), bit 0; SeqExecuteOpenScreen's update waits on it)
+builds.e0f3ccfa = { fn = "f_80a887f0" }
+[[location]]
+name = "saves.confirmSetup"       # (the save confirm set up: (screen, &mode, is title); SeqOneShotSetSaveLoadScreen's)
+builds.e0f3ccfa = { fn = "f_83425410" }
+[[location]]
+name = "saves.waitEnter"          # (a screen button wait entered: (node), its request given to its screen; slot 29)
+builds.e0f3ccfa = { fn = "f_832e8d70" }
+[[location]]
+name = "saves.overlayTitle"       # (the app menu overlay's title set from its kind: (screen))
+builds.e0f3ccfa = { fn = "f_83424980" }
 [[location]]
 name = "saves.pauseOverlayVtable" # (the pause menu's overlay, MenuOverlay_00: its prompts)
 builds.e0f3ccfa = { data = 0x84c08aa0 }

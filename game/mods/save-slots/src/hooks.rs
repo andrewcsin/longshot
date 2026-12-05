@@ -24,6 +24,7 @@ pub const ENGINE_CALLBACKS: &[(&str, SiteFn)] = &[
     ("save.listRecord", menu::on_list_record),
     ("save.listBack", menu::on_list_back),
     ("save.listAnimSkip", menu::on_list_anim_skip),
+    ("save.listWaitUpdate", menu::on_list_wait_update),
     ("save.fileSlot", files::on_file_slot),
     ("save.fileSlotOther", files::on_file_slot_other),
     ("save.fileSlotThird", files::on_file_slot_third),

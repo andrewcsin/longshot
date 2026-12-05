@@ -285,6 +285,7 @@ save.listBack	system/save-slots
 save.listName	system/save-slots
 save.listDecideAnim	system/save-slots
 save.listAnimSkip	system/save-slots
+save.listWaitUpdate	system/save-slots
 save.listClose	system/save-slots
 save.fileSlot	system/save-slots
 save.fileSlotOther	system/save-slots

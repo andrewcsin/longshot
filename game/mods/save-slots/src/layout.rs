@@ -180,10 +180,31 @@ pub const PANE_FLAGS: u64 = 0xa8;
 pub const GUIDE3_PANE: &str = "Pa_Guide_02";
 /// The overlay's title's text pane (`f_83424980` fills it from the kind's message as the overlay opens).
 pub const TITLE_PATH: &str = "T_Title_00";
-/// The title while a save from the list is written (the confirm's own Save animation is not the list's).
-pub const SAVING_TEXT: &str = "Saving…";
-/// The least time it stays up, in milliseconds: about the confirm's Save animation.
-pub const SAVING_MS: u64 = 1000;
+
+// ---- the screens, as the Sequence's screen nodes reach them (crate::switch)
+
+/// The screen manager's index of screens by their names' hashes.
+pub const MGR_INDEX: u64 = 0x48;
+/// The index's find (vtable byte offset): (index, hash) to a screen's number.
+pub const INDEX_FIND: u64 = 0x50;
+/// The manager's screen count (u32).
+pub const MGR_COUNT: u64 = 0x8;
+/// The manager's screens (a pointer each).
+pub const MGR_SCREENS: u64 = 0x10;
+/// A screen's open (vtable byte offset): (screen, 1), as SeqExecuteOpenScreen's enter calls it.
+pub const SCREEN_OPEN: u64 = 0x28;
+/// A screen's close (vtable byte offset): (screen, -1), as SeqExecuteCloseAndUnloadScreen's update calls it.
+pub const SCREEN_CLOSE: u64 = 0x30;
+/// A screen's flags (u16).
+pub const SCREEN_HELD: u64 = 0x1ae;
+/// The flag that keeps a closed screen loaded a while longer (the close node waits while it is set).
+pub const SCREEN_HELD_BIT: u16 = 0x200;
+/// The UI module's screen loader.
+pub const UI_LOADER: u64 = 0xf0;
+/// The confirm's mode (u32: 0 save, 1 load), as SetSaveLoadScreen sets it.
+pub const CONFIRM_MODE: u64 = 0x2ac;
+/// Whether the confirm is the title's (u8), as SetSaveLoadScreen sets it.
+pub const CONFIRM_IS_TITLE: u64 = 0x2b0;
 
 // ---- the list's background (SystemLoadList_00's P_ListBg_00), its pane table
 
@@ -214,19 +235,12 @@ pub const LIST_PANEL: &str = "P_ListBg_00";
 
 // ---- the pad (HidNpadButton bits, as the game was given them)
 
+/// A.
+pub const PAD_A: u32 = 0;
 /// B.
 pub const PAD_B: u32 = 1;
 /// X.
 pub const PAD_X: u32 = 2;
-
-// ---- the caption the save writes
-
-/// `UI_IsValidManualSaveCaption`'s hash, a Bool.
-pub const H_CAPTION_VALID: u32 = 0xab14_b753;
-/// `UI_ManualSaveCaption`'s hash, a Binary (the pause's picture).
-pub const H_CAPTION_PICTURE: u32 = 0xfb24_99bf;
-/// The picture's buffer.
-pub const PICTURE_CAP: u64 = 1 << 20;
 
 #[cfg(test)]
 mod tests {
@@ -234,8 +248,6 @@ mod tests {
 
     #[test]
     fn the_hashes_are_their_names() {
-        assert_eq!(game_core::flags::hash(b"UI_IsValidManualSaveCaption"), H_CAPTION_VALID);
-        assert_eq!(game_core::flags::hash(b"UI_ManualSaveCaption"), H_CAPTION_PICTURE);
         assert_eq!(game_core::flags::hash(b"SystemSaveLoad_00"), H_CONFIRM);
         assert_eq!(game_core::flags::hash(b"SystemLoadList_00"), H_LIST);
     }

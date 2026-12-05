@@ -4,9 +4,9 @@
 # row (game-sites' build.rs). A build with no place for one of these sites leaves the whole mod out, and the game holds
 # it back with why.
 #
-# Eleven are outcome sites (a replace, or an entry that can return, on a worker thread: HOS_SITE_OUTCOME in
+# Twelve are outcome sites (a replace, or an entry that can return, on a worker thread: HOS_SITE_OUTCOME in
 # game/sites.def): save.captionMgrSize, save.captionMgrMade, save.chooseAuto, save.chooseManual, save.captionRefresh,
-# save.listRecord, save.listBack, save.listAnimSkip and the three save.fileSlot*. No handler may be set there at run time: their engine callbacks are this mod's
+# save.listRecord, save.listBack, save.listAnimSkip, save.listWaitUpdate and the three save.fileSlot*. No handler may be set there at run time: their engine callbacks are this mod's
 # (src/hooks.rs, ENGINE_CALLBACKS), installed by longshot-game at start, and each reads what the mod sets while it runs.
 # The others take the mod's handlers at its start (its mod.toml's sites, hooks.unsafe).
 #
@@ -252,6 +252,22 @@ args = ["x0:ptr:node"]
 signature_offset = 0x6c
 signature = "f9400101 94000000/fc000000 b4000000/ff00001f bd401000 1e202008 54000001/ff00001f b9401a68 52b00009"   # (ldr x1, [x8]; bl *; cbz x0, *; ldr s0, [x0, #0x10]; fcmp s0, #0.0; b.ne *; ldr w8, [x19, #0x18]; mov w9, #0x80000000)
 builds.e0f3ccfa = { fn = "f_832e88f0" }
+
+[[site]]
+name = "save.listWaitUpdate"
+engine = "hos_site_save_listwaitupdate"
+doc = "A screen button wait is about to look at its request (x0 the node); a callback that answers non-zero held the wait this frame"
+can_return = true
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:node"]
+# e0f3ccfa: SeqExecuteWaitScreenButtonInputIgnoreDecideAnim's update (f_832e8e10, slot 30 of saves.waitNodeVtable): the
+# Save's [41] wait, held while the list and the confirm change places in the one Save (src/switch.rs). Its request still
+# with its screen (+0x30) ends the update at once; else the answer is copied out and the node is done. A sibling wait
+# class's update (f_832e8b60) is the same instructions but for its calls, so the call at +0x28 is matched exactly.
+signature_offset = 0x1c
+signature = "f9402401 aa0003f3 9103e000 97679e62 f9406e60"   # (ldr x1, [x0, #0x48]; mov x19, x0; add x0, x0, #0xf8; bl f_80cd07c0; ldr x0, [x19, #0xd8])
+builds.e0f3ccfa = { fn = "f_832e8e10" }
 
 [[site]]
 name = "save.listClose"

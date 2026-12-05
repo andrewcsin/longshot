@@ -11,8 +11,10 @@ script may. A player who keeps one save sees nothing change.
   is open. X saves the game into a new slot through the game's own Save (its confirm, its picture).
 - **Pause > Save** with none or one manual save is the game's own: the confirm, the one save overwritten. With two or
   more it opens the save list: the manual saves, newest first, the cursor on the newest. Its prompts are the System
-  tab's, in its order: **A Select** saves over one, **B Back**, **X Save as New** saves into a new slot while one is
-  free.
+  tab's, in its order: **A Select** on a save, **B Back**, **X Save as New** while a slot is free. A and X open the
+  game's own confirm in the list's place, as Save does with one save: the card of the game as it is now, its Save and
+  Back, the game's own saving; it saves over the picked save (A) or into a new slot (X, titled "Save as New"). Back
+  there returns to the list.
 - **Continue and Load** list the saves that exist, never fewer than the game's 6 places (a game with few saves looks as
   it shipped). The list's background stays in place while the cards scroll.
 - **Autosaves** rotate through their count, the oldest replaced, as the game's own rules choose (the same-hour window,
@@ -71,11 +73,12 @@ The sites, all the mod's own ([`sites.toml`](sites.toml), each row's comment say
 | `save.listCount` | `f_83420810`, the list's OnOpen | after its length's load (handler) | a Save's: the entries' count; Continue's and Load's: the saves held, at least 6 | the list's own length is every slot, empty ones included |
 | `save.listRecord` | `f_833cd490`, the caption lookup | entry, can return (engine) | entry i is the entry's record | each card is filled from it |
 | `save.listWaitOpen` | `f_832e8d70`, SeqExecuteWaitScreenButtonInputIgnoreDecideAnim's enter | before, after the name's hash (handler) | the list's hash | the Save waits on the list's buttons |
-| `save.listBack` | `f_83399160`, the button wait request's process | entry, can return (engine) | X (with room) answers Save into the new slot, B answers Cancel | the list has no Yes and No of its own |
-| `save.listName` | the same, after the decided part's name | before (handler) | a card answers Save, its slot picked | |
+| `save.listBack` | `f_83399160`, the button wait request's process | entry, can return (engine) | B answers Cancel; X (with room) answers Save, the new save's slot picked, and the confirm asked for in the list's place | the list has no Yes and No of its own |
+| `save.listName` | the same, after the decided part's name | before (handler) | a card answers Save, its slot picked, and the confirm asked for in the list's place | the save is the confirm's: its card, its caption, its animations |
 | `save.listDecideAnim` | `f_832e7710`, SeqExecuteWaitInputButtonDecideAnim's update | after its hash's load (handler) | the list's hash, kept in the node | the decide animation is the list's |
-| `save.listAnimSkip` | `f_832e88f0`, SeqExecuteWaitScreenAnimEnd's update | entry, can return (engine) | a wait for the confirm's Save and SaveEnd animations ends | the list plays neither |
-| `save.listClose` | `f_832dc130`, SeqExecuteCloseAndUnloadScreen's update | after its hash's load (handler) | the list's hash; the Save is over, the pick and the prompts with it | |
+| `save.listAnimSkip` | `f_832e88f0`, SeqExecuteWaitScreenAnimEnd's update | entry, can return (engine) | a wait for the confirm's animations ends while the list is open | the list plays none of them |
+| `save.listWaitUpdate` | `f_832e8e10`, SeqExecuteWaitScreenButtonInputIgnoreDecideAnim's update | entry, can return (engine) | held while the list and the confirm change places in the one Save, then the wait entered again on the new screen (`src/switch.rs`); the confirm's Back starts the change back | Save.module waits on one screen and has no way back from its confirm |
+| `save.listClose` | `f_832dc130`, SeqExecuteCloseAndUnloadScreen's update | after its hash's load (handler) | the list's hash; the Save is over, the prompts with it; the confirm the list handed over to, closing after its save, ends it the same way | |
 
 The core's sites it handles too (for the list's background and Save as New):
 
@@ -99,10 +102,8 @@ The game's functions and data it calls or reads, the core's named locations (`sa
 | `saves.rearmCaptures` | a layout's captures taken again | the cards |
 | `saves.listScreenVtable`, `saves.waitNodeVtable` | the list screen's and its button wait's vtables | the list: a request is the Save's |
 | `saves.overlayVtable`, `saves.overlayGuides`, `saves.overlayShow`, `saves.overlayGuide`, `saves.layoutSetText` | the app menu overlay and its guides, a text pane's string | the prompts |
+| `saves.screenMgrRef`, `saves.uiModuleRef`, `saves.screenLoad`, `saves.screenUnloader`, `saves.screenUnload`, `saves.screenClosed`, `saves.screenOpened`, `saves.confirmSetup`, `saves.waitEnter`, `saves.overlayTitle` | the UI's screens by their names' hashes, loaded, opened, closed and unloaded as the Sequence's screen nodes do; the confirm set up for a save; a button wait entered; the overlay's own title | the list and the confirm changing places in the one Save |
 | `saves.pauseOverlayVtable`, `saves.pauseMenuVtable`, `saves.pauseGuides`, `saves.pauseGuide` | the pause menu's overlay and the pause menu; the overlay's "show n guides" (`f_80a88f60`) and "fill guide i" (`f_80a8acb0`) | Save as New's prompt |
-| `saves.gameDataBinary`, `saves.captionFromGame` | a GameData binary copied, CaptionData made from a picture | the caption a save from the list writes (the game's confirm makes it otherwise) |
-
-`UI_IsValidManualSaveCaption` is read through the core's flags (`game_core::flags::GameData`).
 
 ## Not yet
 

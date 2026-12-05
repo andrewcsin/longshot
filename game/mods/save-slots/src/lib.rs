@@ -24,6 +24,7 @@ pub mod menu;
 pub mod newsave;
 pub mod pin;
 pub mod slots;
+pub mod switch;
 
 use api::journal::Live;
 use api::mods::{Mod, ModCx, ModError};
@@ -97,6 +98,6 @@ mod tests {
         for (s, _) in hooks::ENGINE_CALLBACKS {
             assert!(!hooks::HANDLERS.iter().any(|(h, ..)| h == s), "{s}");
         }
-        assert_eq!(hooks::ENGINE_CALLBACKS.len() + hooks::HANDLERS.len(), 25, "its 21 sites and 2 of the core's");
+        assert_eq!(hooks::ENGINE_CALLBACKS.len() + hooks::HANDLERS.len(), 26, "its 22 sites and 2 of the core's");
     }
 }

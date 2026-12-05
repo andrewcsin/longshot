@@ -546,6 +546,7 @@ pub const MOD_OUTCOME_SITES: &[&str] = &[
     "save.listRecord",
     "save.listBack",
     "save.listAnimSkip",
+    "save.listWaitUpdate",
     "save.fileSlot",
     "save.fileSlotOther",
     "save.fileSlotThird",

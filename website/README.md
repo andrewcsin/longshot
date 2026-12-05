@@ -46,10 +46,10 @@ closes it. Shared-memory GPUs have a separate checker choice; their memory remai
 a caution rather than being compared to dedicated VRAM. GPU changes update the
 automatic choice until the user chooses a memory type themselves; Reset restores it.
 
-The team logo, Longshot icon and supplied bean illustrations are copied unchanged
-from `../assets/branding/`; their provenance is recorded there. The upstream README's
-own `../assets/longshot.png` is preserved separately. Astro generates responsive WebP
-variants for the Longshot icons without changing their original files.
+The Longshot Hero and Stand-Alone marks are served directly as SVGs from
+`public/brand/`, with provenance alongside them. The team logo and supplied bean
+illustrations are copied unchanged from `../assets/branding/`, with their own
+provenance. The repository README's `../assets/longshot.png` is a separate asset.
 A panel below the hero offers a direct download link, compatibility guidance, the own-copy reminder and live launcher status;
 four feature cards keep the next steps close. The progress board collapses secondary
 filters on mobile and keeps the active filter summary visible when closed.

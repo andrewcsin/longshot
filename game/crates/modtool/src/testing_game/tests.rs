@@ -1380,6 +1380,7 @@ actors.damaged.on((e) => log.info(`${e.sourceKind} ${e.damageType} ${e.amount}`)
     game.enterMap("test-field").setPlayer({ life: 12, maxLife: 12 });
     game.setActor("o", { type: "Enemy_Octorok", life: 20, maxLife: 20 });
     await game.frames(2);
+    assert.throws(() => game.damage({ hit: 1, damageType: "é" }), /no kind of damage/);
     assert.equal(game.damage({ target: "o", hit: 1, sourceKind: "player", damageType: "slingshotBullet" }).life, 18);
     assert.equal(game.damage({ target: "o", hit: 1, sourceKind: "player", damageType: "smallWeapon" }).life, 17);
     game.damage({ hit: 2, source: "o", damageType: "body" });

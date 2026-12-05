@@ -1138,7 +1138,9 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             // (what it was dealt with: one of the API's DamageType names, the game's with its first letter lowered)
             let kind = a.get("damageType").and_then(J::as_str);
             let mask = match kind {
-                Some(k) if !k.is_empty() => game_core::rules::damage_type_bit(&(k[..1].to_uppercase() + &k[1..]))
+                Some(k) if !k.is_empty() => k
+                    .get(..1)
+                    .and_then(|first| game_core::rules::damage_type_bit(&(first.to_uppercase() + &k[1..])))
                     .ok_or_else(|| {
                         format!("damage: no kind of damage {k:?} (DamageType's names, as \"smallWeapon\")")
                     })?,

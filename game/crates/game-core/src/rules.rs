@@ -884,7 +884,10 @@ pub fn source_kind(parts: &HitParts, source: &HitSource) -> Option<SourceKind> {
     if parts.internal > 0 && parts.internal_from_player {
         return Some(SourceKind::Player);
     }
-    if parts.external > 0 && source.source != 0 {
+    if parts.external > 0 {
+        if source.source == 0 || source.owner == 0 {
+            return None;
+        }
         return match source.owner_type {
             0 => None,
             t if t == player => Some(SourceKind::Player),
@@ -1403,7 +1406,11 @@ mod tests {
         assert_eq!(source_kind(&blow, &by(link)), Some(SourceKind::Player), "his blow or shot");
         assert_eq!(source_kind(&blow, &by(octorok)), Some(SourceKind::Other), "an Octorok's");
         assert_eq!(source_kind(&blow, &by(0)), None, "an owner that cannot be read");
-        assert_eq!(source_kind(&blow, &HitSource::default()), Some(SourceKind::Other), "no attacker");
+        let unreadable = source_kind(&blow, &HitSource::default());
+        assert_eq!(unreadable, None, "a stale or unreadable attacker");
+        assert_eq!(source_kind(&blow, &HitSource { owner: 0, ..by(link) }), None, "an unreadable owner");
+        let other = [LifeRule { has_source_kind: true, source_kind: SourceKind::Other, ..rule(Side::Taken) }];
+        assert_eq!(apply_hit(&other, &Hit { from: unreadable, ..taken(4) }), None);
         assert_eq!(source_kind(&scripted, &HitSource::default()), Some(SourceKind::Player), "a hit the game marks his");
         let stale = HitParts { internal_from_player: true, ..blow };
         assert_eq!(source_kind(&stale, &by(octorok)), Some(SourceKind::Other), "the mark left from an earlier hit");

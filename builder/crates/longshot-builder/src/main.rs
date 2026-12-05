@@ -2079,6 +2079,13 @@ mod tests {
         // (again with nothing given: the profile's, nothing written)
         let a = line(format!("build --profile {}", prof.display()));
         assert_eq!(profile_of(&a, &exe).unwrap().2, read);
+        // (RecompLauncher's build step with its last tick taken off: --upscaler none and no tick after it, which takes
+        // FSR 4 out of the profile, where a line without --upscaler keeps it)
+        let a = line(format!("build --profile {} --upscaler none", prof.display()));
+        assert!(profile_of(&a, &exe).unwrap().2.upscalers.is_empty());
+        assert!(Profile::read(&prof).unwrap().unwrap().upscalers.is_empty(), "unticked: none in profile.json");
+        let a = line(format!("build --profile {}", prof.display()));
+        assert!(profile_of(&a, &exe).unwrap().2.upscalers.is_empty(), "and a build after it builds none");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -2174,20 +2181,48 @@ mod tests {
                 })
                 .collect()
         };
+        // (none ticked: an empty list, so the build clears the profile's upscalers rather than keeping the last build's)
+        let base = parse(&fill(&m["prepare"]["args"]), false).ok().expect("prepare's own line is taken");
+        assert_eq!(base.upscalers, Some(vec![]), "with no tick, --upscaler none: unticking the last one takes it out");
+        // (every tick a system shows, as RecompLauncher adds them after prepare's own: one tick per OS may name the same
+        // upscaler, which the line holds once)
+        let options = m["prepare"]["options"].as_array().unwrap();
+        for os in ["windows", "linux"] {
+            let here: Vec<&serde_json::Value> = options
+                .iter()
+                .filter(|o| o["os"].as_array().is_none_or(|l| l.iter().any(|s| s.as_str() == Some(os))))
+                .collect();
+            let mut line = fill(&m["prepare"]["args"]);
+            let mut want = vec![];
+            for o in &here {
+                let args = fill(&o["args"]);
+                line.extend(args.iter().cloned());
+                for w in args.windows(2).filter(|w| w[0] == "--upscaler") {
+                    want.extend(Upscaler::parse_list(&w[1]).unwrap());
+                }
+            }
+            want.sort();
+            want.dedup();
+            let a = parse(&line, false).ok().unwrap_or_else(|| panic!("{os}: {line:?} is not taken"));
+            assert_eq!((a.command.as_str(), a.profile.as_deref()), ("build", Some("/c/Longshot")));
+            assert_eq!(format(&a), Format::Lines);
+            let mut got = a.upscalers.clone().unwrap_or_default();
+            got.sort();
+            assert_eq!(got, want, "{os}: the upscalers its ticks name, each once");
+            assert!(!want.is_empty(), "{os}: some tick names an upscaler");
+            // (a license is accepted only by a tick that shows it)
+            let shown = here.iter().filter(|o| o["license"].is_object()).count();
+            let accepting = here.iter().filter(|o| fill(&o["args"]).iter().any(|a| a == "--accept-licenses")).count();
+            assert_eq!(accepting, shown, "{os}: every tick accepting a license shows it, and only those");
+        }
         let mut line = fill(&m["prepare"]["args"]);
-        for o in m["prepare"]["options"].as_array().unwrap() {
+        for o in options {
             line.extend(fill(&o["args"]));
         }
-        let a = parse(&line, false).ok().unwrap_or_else(|| panic!("{line:?} is not taken"));
-        assert_eq!((a.command.as_str(), a.profile.as_deref()), ("build", Some("/c/Longshot")));
-        assert_eq!(format(&a), Format::Lines);
-        let options = m["prepare"]["options"].as_array().unwrap();
-        let upscalers = options.iter().filter(|o| o["args"][0] == "--upscaler").count();
-        assert_eq!(a.upscalers.map(|u| u.len()), Some(upscalers));
         // (Compile shaders: Most in prepare's own line, All when its option, after it, is ticked: the last one taken)
+        let a = parse(&line, false).ok().unwrap_or_else(|| panic!("{line:?} is not taken"));
         assert_eq!(a.compile_shaders, Some(CompileShaders::All));
-        let own = parse(&fill(&m["prepare"]["args"]), false).ok().expect("prepare's own line is taken");
-        assert_eq!(own.compile_shaders, Some(CompileShaders::Most));
+        assert_eq!(base.compile_shaders, Some(CompileShaders::Most));
         let programs: Vec<&str> =
             m["prepare"]["program"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect();
         assert_eq!(programs, play::NAMES, "the names the release's zip holds it by");

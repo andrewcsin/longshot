@@ -11,6 +11,7 @@ Run with: python -I tests/test_recomplauncher_json.py
 """
 import json
 from pathlib import Path
+import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -167,15 +168,20 @@ class RecompLauncherJsonTests(unittest.TestCase):
         text = json.dumps(manifest)
         for old in ("--cli", "--prepare", "--fetch-", "--accept-nvidia", "AppImage", "LongshotBuilder", "make_game"):
             self.assertNotIn(old, text)
-        # (each tick but Compile all shaders adds an upscaler and the license it is fetched under, longshot-builder's
-        # --upscaler and --accept-licenses)
+        # (each tick but Compile all shaders adds an upscaler, longshot-builder's --upscaler, and a tick that shows a license
+        # the license it is fetched under, --accept-licenses; a tick that shows none, as Linux's FSR 4 which fetches
+        # nothing, accepts none)
         for option in prepare["options"]:
             if option["id"] == "all_shaders":
                 continue
             args = option["args"]
-            self.assertEqual(args[0::2], ["--upscaler", "--accept-licenses"], option["id"])
+            licensed = "license" in option
+            self.assertEqual(args[0::2], ["--upscaler", "--accept-licenses"] if licensed else ["--upscaler"], option["id"])
             self.assertIn(args[1], ("dlss", "fsr4", "xess"))
-            self.assertIn(args[3], ("nvidia", "amd", "intel"))
+            if licensed:
+                self.assertIn(args[3], ("nvidia", "amd", "intel"))
+        # (the ticks add to an empty list: --upscaler none, so no tick at all clears the profile's upscalers)
+        self.assertEqual(prepare["args"][prepare["args"].index("--upscaler") + 1], "none")
 
     def test_one_program_players_start(self):
         # (RecompLauncher's "Recomp Standards": ship one program and keep it the one players start; it builds the game
@@ -248,6 +254,36 @@ class RecompLauncherJsonTests(unittest.TestCase):
         prepare = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))["prepare"]
         self.assertNotIn("version", prepare)
         self.assertNotIn("timeout", prepare)
+
+    def test_fsr4_on_windows_and_linux(self):
+        # (AMD FSR 4: the tick adds longshot-builder's --upscaler fsr4. On Windows it also fetches AMD's runtime under
+        # --accept-licenses amd, once AMD's license is accepted, its license the one scripts/fetch.py's pin names. On Linux
+        # AMD publishes no runtime, so no license is asked or recorded, and the player picks a Vulkan FSR 4 library that the
+        # launcher puts in the game folder under the name gpu/vk/vk_fsr4.cpp loads there)
+        manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        # (the ticks add to an empty list: with none ticked, the build clears the profile's upscalers, where without
+        # --upscaler it would keep the last build's)
+        args = manifest["prepare"]["args"]
+        self.assertEqual(args[args.index("--upscaler") + 1], "none")
+        options = {o["id"]: o for o in manifest["prepare"]["options"]}
+        windows, linux = options["fsr4"], options["fsr4_linux"]
+        self.assertEqual(windows["os"], ["windows"])
+        self.assertEqual(windows["args"], ["--upscaler", "fsr4", "--accept-licenses", "amd"])
+        fetch = (ROOT / "scripts" / "fetch.py").read_text(encoding="utf-8")
+        commit = re.search(r'^FSR_COMMIT = "([0-9a-f]{40})"', fetch, re.M).group(1)
+        self.assertEqual(windows["license"]["url"], "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/%s/"
+                                                    "Kits/FidelityFX/docs/license.md" % commit)
+        self.assertEqual(linux["os"], ["linux"])
+        self.assertEqual(linux["args"], ["--upscaler", "fsr4"])
+        self.assertNotIn("license", linux)
+        library = next(i for i in manifest["inputs"] if i["id"] == "fsr4_library")
+        self.assertTrue(library["optional"])
+        self.assertEqual(library["formats"], [{"type": "file", "extensions": ["so"]}])
+        out = manifest["folders"]["game"][0]["path"]
+        self.assertEqual("{install}/" + library["into"], out)
+        self.assertIn('kLoader = "%s"' % library["name"], (ROOT / "gpu" / "vk" / "vk_fsr4.cpp").read_text(encoding="utf-8"))
+        # (nothing passes the library on the command line: the game finds it in its folder)
+        self.assertNotIn("{input:fsr4_library}", json.dumps(manifest))
 
     def test_no_repository_it_cannot_read(self):
         # (RecompLauncher's "repo" is a GitHub owner/name, and Longshot's releases are on git.magicbean.dev: none is named)

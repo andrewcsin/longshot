@@ -1,5 +1,4 @@
 {
- "Reload the map to see the change": "Wczytaj mapę ponownie, by zobaczyć zmianę",
  "Parts of this change may need a restart to show": "Część tej zmiany może być widoczna dopiero po ponownym uruchomieniu",
  "Restart now": "Uruchom ponownie teraz",
  "Cheats: {folder}": "Kody: {folder}",
@@ -57,15 +56,6 @@
  "Opens its page: its switch and its cheats.": "Otwiera jego stronę: przełącznik i kody.",
  "Opens its page: its switch, permissions and settings.": "Otwiera jego stronę: przełącznik, uprawnienia i ustawienia.",
  "profile.json is not a list of mods, so your switches are not read (the log says why).": "profile.json nie jest listą modów, więc twoje przełączniki nie są odczytywane (dziennik podaje przyczynę).",
- "Reloading...": "Wczytywanie...",
- "Reload": "Wczytaj ponownie",
- "Not reloaded": "Niewczytana ponownie",
- "1 changed file was loaded by the map you are in: the game keeps the old bytes until it loads them again.": "1 zmieniony plik został wczytany przez mapę, na której jesteś: gra trzyma stare bajty, dopóki ich ponownie nie wczyta.",
- "{n} changed files were loaded by the map you are in: the game keeps the old bytes until it loads them again.": "Zmienione pliki ({n}) zostały wczytane przez mapę, na której jesteś: gra trzyma stare bajty, dopóki ich ponownie nie wczyta.",
- "The last reload: {why}.": "Ostatnie ponowne wczytanie: {why}.",
- "The map is being reloaded.": "Mapa jest wczytywana ponownie.",
- "Enter takes Link back into this map through the game's own map change, then puts him back where he stood.": "Enter przenosi Linka z powrotem na tę mapę przez własną zmianę mapy gry, a potem stawia go tam, gdzie stał.",
- "The change shows when you next enter the map.": "Zmiana będzie widoczna, gdy następnym razem wejdziesz na mapę.",
  "The mods' order or switches changed: they apply at the next start.": "Kolejność lub przełączniki modów się zmieniły: obowiązują od następnego uruchomienia.",
  "1 mod has code that waits for a build: Longshot Builder builds the game first, then starts it again.": "1 mod ma kod czekający na kompilację: Longshot Builder najpierw kompiluje grę, potem ją uruchamia ponownie.",
  "{n} mods have code that waits for a build: Longshot Builder builds the game first, then starts it again.": "Mody ({n}) mają kod czekający na kompilację: Longshot Builder najpierw kompiluje grę, potem ją uruchamia ponownie.",
@@ -144,6 +134,7 @@
  "Can keep its own data on this PC": "Może przechowywać własne dane na tym PC",
  "Can make characters, enemies and things appear in your game, and take away the ones it made": "Może sprawiać, że w grze pojawiają się postacie, wrogowie i rzeczy, oraz usuwać te, które stworzył",
  "Can move the camera, pause the game and hide its HUD": "Może poruszać kamerą, pauzować grę i ukrywać jej HUD",
+ "Can add a button to the game's pause menu": "Może dodać przycisk do menu pauzy gry",
  "Can open its own windows": "Może otwierać własne okna",
  "Can play its own sounds": "Może odtwarzać własne dźwięki",
  "Can press buttons for you, and change what your controller does": "Może naciskać za ciebie przyciski i zmieniać działanie twojego kontrolera",
@@ -174,5 +165,8 @@
  "Changes the game's own code. Full access to the running game: only for mods you trust": "Zmienia kod samej gry. Pełny dostęp do działającej gry: tylko dla modów, którym ufasz",
  "Hooks the game's own code where Longshot never named a place. Full access to the running game: only for mods you trust": "Podpina się do kodu gry tam, gdzie Longshot nie nazwał żadnego miejsca. Pełny dostęp do działającej gry: tylko dla modów, którym ufasz",
  "low": "niskie",
- "unsafe": "niebezpieczne"
+ "unsafe": "niebezpieczne",
+ "Loads last": "Ładowany na końcu",
+ "Your mods load top to bottom, after the built-in ones. A lower mod wins a file two mods have.": "Twoje mody ładują się od góry do dołu, po wbudowanych. Gdy dwa mody mają ten sam plik, wygrywa ten niżej.",
+ "Mods marked Loads last stay at the bottom.": "Mody oznaczone „Ładowany na końcu” zostają na dole."
 }

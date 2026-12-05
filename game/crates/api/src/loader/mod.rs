@@ -296,6 +296,8 @@ pub struct Row {
     pub fault_stop: Option<crate::script::FaultStop>,
     /// The version `profile.json` pins.
     pub version: Option<String>,
+    /// Its manifest asks to load last (`"order": "last"`): the list keeps it below the mods that don't.
+    pub loads_last: bool,
     /// `profile.json` had a `"granted"` list for it (a prompt for more is an update's).
     pub had_granted: bool,
     /// Why it is held back this start.
@@ -379,6 +381,7 @@ impl Row {
             why: String::new(),
             fault_stop: None,
             version: None,
+            loads_last: false,
             had_granted: false,
             held: None,
             live: false,
@@ -479,6 +482,11 @@ pub struct Loader {
     files_from: Vec<String>,
     /// The mods of `files_from` that are off or gone and still served: nothing could be built without them.
     stale_files: Vec<String>,
+    /// Where a change that may need a restart to show is noted: the game's one, a test's its own.
+    restart_note: &'static crate::services::restart_note::RestartNote,
+    /// While the layers are held: the served mods that were off or gone (`true`) when they were last looked through
+    /// for removed files, so that is done once a change and not each frame.
+    swept: Vec<(String, bool)>,
     /// The paths the last rebuild of the layers held back to the next start, each with the file it would have served.
     held: Vec<hot::Held>,
     /// The paths of those served as the game's own, the file served before having left.
@@ -700,6 +708,8 @@ impl Loader {
             textures_changed: false,
             files_from: Vec::new(),
             stale_files: Vec::new(),
+            restart_note: &crate::services::restart_note::RESTART_NOTE,
+            swept: Vec::new(),
             held: Vec::new(),
             reverted: Vec::new(),
             tab: TabHandle::default(),
@@ -1762,6 +1772,7 @@ impl Loader {
     fn read_state(&mut self) {
         self.rows.sort_by_key(|a| a.id.to_ascii_lowercase());
         let Some(path) = self.cfg.list_path() else {
+            self.put_last();
             self.sync_tab();
             return;
         };
@@ -1812,7 +1823,32 @@ impl Loader {
                 placed += 1;
             }
         }
+        self.put_last();
         self.sync_tab();
+    }
+
+    /// Whether the copy of `id` the start would take asks to load last: of the copies not left out for another
+    /// ([`Loader::copy_left_out`]), the `pin`ned version, else the newest.
+    fn asks_last(&self, id: &str, pin: Option<&str>) -> bool {
+        let copies = (0..self.found.len())
+            .filter(|&i| {
+                let f = &self.found[i];
+                f.id == id && !f.system && f.ok() && !self.copy_left_out(i)
+            })
+            .filter_map(|i| self.found[i].manifest.as_deref());
+        let pin = pin.and_then(|v| Version::parse(v, false));
+        let chosen = copies.filter(|m| pin.is_none_or(|p| m.version == p)).max_by_key(|m| m.version);
+        chosen.is_some_and(|m| m.loads_last)
+    }
+
+    /// The rows that ask to load last moved below the others, each group keeping the list's order.
+    fn put_last(&mut self) {
+        for i in 0..self.rows.len() {
+            let id = &self.rows[i].id;
+            let pin = self.list.entry(id).and_then(|e| e.string("version")).flatten();
+            self.rows[i].loads_last = self.rows[i].is_manifest() && self.asks_last(id, pin.as_deref());
+        }
+        self.rows.sort_by_key(|r| r.loads_last);
     }
 
     /// The system mods first in the tab's list, each on as `profile.json` says, else as its manifest does.
@@ -2601,11 +2637,6 @@ impl Loader {
         if !self.watches() {
             return;
         }
-        // (the map's loads followed, for the reload of the map after a rebuild)
-        if self.layers_host.is_some() {
-            let dev = self.layers_host.as_ref().is_some_and(|h| h.dev_mode());
-            crate::services::reload::RELOAD.watch(dev);
-        }
         // (the presets' folders, of mods off at the start too: one may be turned on)
         for r in &self.rows {
             let found = self.found.iter().find(|f| f.id == r.id);
@@ -2721,11 +2752,6 @@ impl Loader {
 
     /// The watch's step, at the frame's end (before the switches' stops): Shift+F8, then what is due.
     fn watch_frame(&mut self, main: &MainThread, services: &mut Services, scripts: &mut dyn ScriptHost) {
-        // (the reload of the map a rebuild asked for, under way or asked)
-        let reload = &crate::services::reload::RELOAD;
-        if reload.watching() {
-            reload.frame(main, &crate::services::reload::GameGame);
-        }
         self.reload_key();
         // (a theme file saved, or a mod that gives themes switched: the list published again, the menu's choices and
         // rows read again)
@@ -3004,7 +3030,9 @@ impl Loader {
     /// in its place: neither it nor a row past it moves.
     fn move_to(&mut self, i: usize, j: usize) {
         let between = &self.rows[i.min(j)..=i.max(j)];
-        if i == j || self.rows[i].gone || between.iter().any(|r| r.system) {
+        // (nor does a mod pass between the ones that load last and the others: the next start would put it back)
+        let last = self.rows[i].loads_last;
+        if i == j || self.rows[i].gone || between.iter().any(|r| r.system || r.loads_last != last) {
             return;
         }
         let row = self.rows.remove(i);
@@ -3065,7 +3093,10 @@ impl Loader {
             }
             _ => {
                 let j = if op == 2 { i.checked_sub(1) } else { Some(i + 1) };
-                let Some(j) = j.filter(|&j| j < self.rows.len()) else { return };
+                let Some(j) = j.filter(|&j| j < self.rows.len() && self.rows[j].loads_last == self.rows[i].loads_last)
+                else {
+                    return;
+                };
                 self.rows.swap(i, j);
                 log(&format!(
                     "mods: {} moved {} (at the next start)",
@@ -3384,7 +3415,7 @@ impl Loader {
             rebuild: self.rebuild_needed(),
             list_bad: self.list_bad,
             unsaved: self.unsaved,
-            reload: crate::services::reload::RELOAD.offer(),
+            restart_later: self.restart_note.due(),
             safe_start: self.cfg.safe_start,
         });
         self.tab_dirty = false;

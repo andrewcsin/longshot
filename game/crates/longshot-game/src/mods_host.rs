@@ -1,5 +1,5 @@
 //! The Mods tab's side of the game for `longshot/mods-host` (`api::services::mods_host`): the loader's snapshot and
-//! edits, the reload of the map, the menu's Restart, the cheats the folders bring (`sysmod_cheats::tab`). The system
+//! edits, the menu's Restart, the cheats the folders bring (`sysmod_cheats::tab`). The system
 //! mod `system/mods-tab` (`game/mods/mods-tab`, TypeScript) draws the tab with it. The renderer reads one thing of it
 //! for play: the keys each mod binds ([`game_mod_keys`]).
 
@@ -141,14 +141,6 @@ impl ModsTabHost for Game {
         queue(e);
     }
 
-    fn reload_map(&self) -> bool {
-        let asked = api::services::reload::RELOAD.now();
-        if asked {
-            host_sys::log::info("mods: the Mods tab reloads the map");
-        }
-        asked
-    }
-
     fn restart(&self) {
         // (the menu's Restart: everything saved, the window closed, the game started again; always posted)
         host_sys::log::info("menu: restart now, from the Mods tab");
@@ -223,6 +215,7 @@ mod tests {
             detail: String::new(),
             note: String::new(),
             list_noted: false,
+            loads_last: false,
             folder: String::new(),
             enabled: true,
             live: page.is_some(),

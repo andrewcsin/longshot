@@ -44,6 +44,7 @@ impl Region {
 struct Host {
     /// Guest memory: each mapped range (never moved once made, so pointers into it stay valid until the next reset).
     regions: Vec<Region>,
+    flat: Option<window::Window>,
     marks: Vec<(u64, u64)>,
     log: Vec<(Level, String)>,
     now: i64,
@@ -108,6 +109,9 @@ fn with<R>(f: impl FnOnce(&mut Host) -> R) -> R {
     HOST.with(|h| f(&mut h.borrow_mut()))
 }
 
+mod window;
+pub use window::reserve_window;
+pub(crate) use window::window_base;
 pub mod net;
 mod run;
 pub use run::quit_code;
@@ -161,7 +165,11 @@ pub fn map(addr: u64, len: usize) {
             h.regions.iter().all(|r| end <= r.at || addr >= r.at + r.len as u64),
             "fake guest memory: {addr:#x}+{len:#x} overlaps a mapped range"
         );
-        h.regions.push(Region::new(addr, len));
+        if let Some(w) = &mut h.flat {
+            w.map(addr, len);
+        } else {
+            h.regions.push(Region::new(addr, len));
+        }
     });
 }
 
@@ -200,6 +208,9 @@ pub fn write_u32(addr: u64, v: u32) {
 
 pub(crate) fn range(addr: u64, len: u64) -> Option<NonNull<u8>> {
     with(|h| {
+        if let Some(w) = &h.flat {
+            return w.range(addr, len);
+        }
         for r in &mut h.regions {
             if addr >= r.at && addr.checked_add(len)? <= r.at + r.len as u64 {
                 let off = (addr - r.at) as usize;

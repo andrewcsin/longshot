@@ -16,7 +16,13 @@ binds.workspace = true
 [features]
 # An in-process stand-in for the host, for game-free tests: guest memory as a buffer of the test's, a log kept in
 # memory, a clock the test moves. The game never builds with it.
-fake = []
+fake = ["dep:libc", "dep:windows-sys"]
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, optional = true, features = ["Win32_System_Memory"] }
 
 [lints]
 workspace = true

@@ -6038,9 +6038,15 @@ bool texture_for_copy(Texture* tex) {
 bool texture_copy_into_bc(VkCommandBuffer cmd, Texture* src, uint32_t src_level, uint32_t src_layer, int sx, int sy,
                           Texture* dst, uint32_t dst_level, uint32_t dst_layer, int dx, int dy, uint32_t w, uint32_t h,
                           uint32_t layers) {
-    if (!src || !dst || !dst->bc || !src->astc || src->bc || !bc_ready() || w > kBcDim || h > kBcDim || (dx & 3) || (dy & 3))
+    if (!src || !dst || !dst->bc || src->bc || !bc_ready() || w > kBcDim || h > kBcDim || (dx & 3) || (dy & 3))
         return false;
     if (is_bc1(*dst) || is_bc5(*dst)) return false;   // (this path encodes BC3 blocks: texture_for_copy made it BC3)
+    // (the source into the RGBA8 scratch as it would go into a destination kept as RGBA8: decoded ASTC and 4-byte texels bit for
+    // bit, other colour formats by a blit, which only one that filters linearly may make into UNORM: never an integer one)
+    if (src->aspect != VK_IMAGE_ASPECT_COLOR_BIT || src->samples != VK_SAMPLE_COUNT_1_BIT) return false;
+    const bool bit_for_bit = src->astc || src->bpb == 4;
+    constexpr VkFormatFeatureFlags blit_needs = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    if (!bit_for_bit && (format_props(src->format).optimalTilingFeatures & blit_needs) != blit_needs) return false;
     // (longshot-amd) into a resized BC3 image only whole levels, resized as their upload is
     const uint32_t ow = std::max(1u, dst->width >> dst_level), oh = std::max(1u, dst->height >> dst_level);
     if (dst->bc_resized) {
@@ -6063,7 +6069,13 @@ bool texture_copy_into_bc(VkCommandBuffer cmd, Texture* src, uint32_t src_level,
         full_barrier(cmd);
         const VkImageCopy cp{{VK_IMAGE_ASPECT_COLOR_BIT, src_level, src_layer + l0, n}, {sx, sy, 0},
                              {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, n}, {0, 0, 0}, {w, h, 1}};
-        vkCmdCopyImage(cmd, src->image, VK_IMAGE_LAYOUT_GENERAL, bc_scratch, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+        if (bit_for_bit) {
+            vkCmdCopyImage(cmd, src->image, VK_IMAGE_LAYOUT_GENERAL, bc_scratch, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+        } else {
+            const VkImageBlit bl{cp.srcSubresource, {{sx, sy, 0}, {sx + (int)w, sy + (int)h, 1}},
+                                 cp.dstSubresource, {{0, 0, 0}, {(int)w, (int)h, 1}}};
+            vkCmdBlitImage(cmd, src->image, VK_IMAGE_LAYOUT_GENERAL, bc_scratch, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_NEAREST);
+        }
         if (dst->bc_resized)
             bc_encode_resized(cmd, w, h, ow, oh, n, *dst, dst_level, dst_layer + l0);
         else

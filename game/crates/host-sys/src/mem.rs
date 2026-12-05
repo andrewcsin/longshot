@@ -88,7 +88,10 @@ pub fn range(addr: u64, len: u64) -> Option<NonNull<u8>> {
     }
 }
 
-/// Base of a flat guest window large enough for a kernel that bounds-checks its own accesses.
+/// Host address corresponding to guest zero for a flat window of at least `end` bytes.
+/// Every kernel access must separately validate its complete 64-bit range against the guest window.
+/// The pointer does not guarantee physical backing for each page. Callers check outputs against the
+/// image and mark guest writes. With the fake host, only explicitly mapped ranges have backing.
 #[must_use]
 pub fn kernel_window(end: u64) -> Option<NonNull<u8>> {
     #[cfg(not(feature = "fake"))]

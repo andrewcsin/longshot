@@ -103,3 +103,7 @@ in and out of range, the loads and scans past their span, FPSR, FPCR and NZCV le
 float-mode gate, the callee-saved compare
 catching each changed register, check mode's copy catching a changed byte, the counts and their line, the declines'
 reasons and lines, the mode's switch.
+
+## Flat guest memory for C kernels
+
+`host_sys::mem::kernel_window(end)` gives a kernel the host address for guest zero when the entire requested window exists. A kernel using this interface checks each complete range in 64-bit guest coordinates before dereferencing. The caller checks output spans against the image and marks guest stores. The fake maps only the regions a test requests. It can back sparse guest ranges when a process address-space cap prevents a full reservation. Its platform mapping dependencies, `libc` and `windows-sys`, are enabled by the fake feature.

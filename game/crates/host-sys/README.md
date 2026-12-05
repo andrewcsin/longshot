@@ -19,3 +19,7 @@ cargo test -p host-sys --features fake
 ```
 
 See [game/DESIGN.md](../../DESIGN.md).
+
+## Flat guest memory for C kernels
+
+`host_sys::mem::kernel_window(end)` gives a kernel the host address for guest zero when the entire requested window exists. A kernel using this interface checks each complete range in 64-bit guest coordinates before dereferencing. The caller checks output spans against the image and marks guest stores. The fake maps only the regions a test requests. It can back sparse guest ranges when a process address-space cap prevents a full reservation. Its platform mapping dependencies, `libc` and `windows-sys`, are enabled by the fake feature.

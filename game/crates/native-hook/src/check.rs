@@ -143,19 +143,12 @@ fn vdiff(r: usize, want: &Regs, got: &Regs) -> String {
 /// caller does not read after a call.
 #[must_use]
 pub fn seen_diff(want: &Regs, got: &Regs, keep: u32) -> Option<String> {
-    for r in (19..32).filter(|&r| r != 30) {
-        if want.x[r] != got.x[r] {
-            return Some(format!("x{r} host {:#x} lifted {:#x}", want.x[r], got.x[r]));
-        }
-    }
-    for r in 0..32 {
-        let all = keep >> r & 1 != 0;
-        let callee = (8..16).contains(&r);
-        if (all || callee) && (want.v[r][0] != got.v[r][0] || (all && want.v[r][1] != got.v[r][1])) {
-            return Some(vdiff(r, want, got));
-        }
-    }
-    fpsr_diff(want, got)
+    seen_differences(want, got, keep).next()
+}
+
+/// Every difference visible to the caller of a whole function, in the same order as `seen_diff`.
+pub fn seen_differences<'a>(want: &'a Regs, got: &'a Regs, keep: u32) -> impl Iterator<Item = String> + 'a {
+    differences(want, got, (0x7ff << 19) | (1 << 31), keep, 0xff << 8)
 }
 
 /// A stretch inside a routine (a loop): what the hook hands back (the x registers in `xs`, every bit of the v registers
@@ -165,17 +158,22 @@ pub fn seen_diff(want: &Regs, got: &Regs, keep: u32) -> Option<String> {
 /// hand back NZCV itself.
 #[must_use]
 pub fn kept_diff(want: &Regs, got: &Regs, xs: u32, vs: u32) -> Option<String> {
-    for r in (0..32).filter(|&r| xs >> r & 1 != 0) {
-        if want.x[r] != got.x[r] {
-            return Some(format!("x{r} host {:#x} lifted {:#x}", want.x[r], got.x[r]));
-        }
-    }
-    for r in (0..32).filter(|&r| vs >> r & 1 != 0) {
-        if want.v[r] != got.v[r] {
-            return Some(vdiff(r, want, got));
-        }
-    }
-    fpsr_diff(want, got)
+    kept_differences(want, got, xs, vs).next()
+}
+
+/// Every selected whole-register difference and FPSR at a stretch's exit.
+pub fn kept_differences<'a>(want: &'a Regs, got: &'a Regs, xs: u32, vs: u32) -> impl Iterator<Item = String> + 'a {
+    differences(want, got, xs, vs, 0)
+}
+
+fn differences<'a>(want: &'a Regs, got: &'a Regs, xs: u32, vs: u32, low: u32) -> impl Iterator<Item = String> + 'a {
+    let integers = (0..32)
+        .filter(move |&i| xs >> i & 1 != 0 && want.x[i] != got.x[i])
+        .map(move |i| format!("x{i} host {:#x} lifted {:#x}", want.x[i], got.x[i]));
+    let vectors = (0..32)
+        .filter(move |&i| vs >> i & 1 != 0 && want.v[i] != got.v[i] || low >> i & 1 != 0 && want.v[i][0] != got.v[i][0])
+        .map(move |i| vdiff(i, want, got));
+    integers.chain(vectors).chain(core::iter::once_with(move || fpsr_diff(want, got)).flatten())
 }
 
 /// FPSR, the answer's against the lifted code's.

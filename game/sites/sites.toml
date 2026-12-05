@@ -790,9 +790,12 @@ can_return = true
 shape = "data"
 thread = "worker"
 args = ["x0:ptr:link", "x1:ptr:matrix"]
-# e0f3ccfa: the effect link's "set the emitter's matrix", f_8012ba70: the matrix's first read and the copy's first
-# store into the link (the word the hook's overlap test is about).
-signature = "f940042b ???????? ???????? ???????? ???????? f9003c0b"   # (the matrix read, the copy stored)
+# e0f3ccfa: the effect link's "set the emitter's matrix", f_8012ba70: the matrix's first reads; the guard: the copy's
+# first store into the link (the word the hook's overlap test is about).
+signature = "f940042b f9401c28"   # (the matrix read)
+guards = [
+    { offset = 0x14, signature = "f9003c0b" },   # (the copy's early store)
+]
 builds.e0f3ccfa = { fn = "f_8012ba70" }
 
 [[site]]
@@ -805,10 +808,13 @@ thread = "worker"
 args = ["x0:ptr:point", "x1:ptr:frame", "s0:f32:spread", "w2:u32:lo", "w3:u32:hi", "w4:u32:axis", "w5:u32:side"]
 # e0f3ccfa: a sound's angle fraction, f_806fe5f0: its first reads of the frame; the guards: its frame's size and first
 # read of the point, and its reads of the spread, the axis numbers and the limits.
-signature = "2d448c22 bd401034"   # (the frame's first reads)
+signature = "2d448c22"   # (the frame's first read)
 guards = [
     { offset = 0xdc, signature = "d10183ff f9400008" },   # (the frame below the stack pointer, the point read)
-    { offset = 0x24c, signature = "1e212000 ???????? 6b0400bf ???????? 6b020109 ???????? 6b03011f" },   # (the spread, the axes, the limits)
+    { offset = 0x24c, signature = "1e212000" },   # (the spread)
+    { offset = 0x254, signature = "6b0400bf" },   # (the axis numbers)
+    { offset = 0x25c, signature = "6b020109" },   # (the lower limit)
+    { offset = 0x264, signature = "6b03011f" },   # (the upper limit)
 ]
 builds.e0f3ccfa = { fn = "f_806fe5f0" }
 

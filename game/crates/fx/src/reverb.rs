@@ -39,7 +39,7 @@ use native_hook::mem::{host, mark, overlaps};
 use crate::ffi::{self, CHANNELS, FLAGS_SET, ReverbConstants};
 use crate::layout::{
     BLOCK_BYTES, CELL, CELL4, COUNT_MAX, EFFECT_BYTES, EFFECT_FROM, FOLD_AT, LINE_MAX, MIX_AT, MONO_AT, MUTE, ON,
-    REVERB_BLOCK_X, REVERB_CHANNELS_X, REVERB_COUNT_X, REVERB_EFFECT_X, REVERB_FN, REVERB_FRAME, S1_CELLS,
+    PART_BYTES, REVERB_BLOCK_X, REVERB_CHANNELS_X, REVERB_COUNT_X, REVERB_EFFECT_X, REVERB_FN, REVERB_FRAME, S1_CELLS,
     S1_CELLS_LEN, S1_CELLS_READ, S1_CELLS_WRITE, S1_LEN, S1_LINE, S1_POS, S1_STATE, S2_A_LEN, S2_A_LINE, S2_A_POS,
     S2_B_LEN, S2_B_LINE, S2_B_POS, S2_CELLS, S2_CELLS_LEN, S2_CELLS_POS, S2_STATE, SP, STAGE1_ON, STAGE2_ON, TABLE_AT,
 };
@@ -49,9 +49,6 @@ use crate::{Mode, ab_off, gate_open};
 /// The buffers each channel count uses (`REVERB_FRONT_LEFT` ... `REVERB_REAR_RIGHT`).
 const USED: [[bool; CHANNELS]; 3] =
     [[true, true, false, false, false, false], [true, true, false, false, true, true], [true; CHANNELS]];
-
-/// Check mode copies at most this many bytes a call (the regions it compares); a call with more runs lifted.
-const CHECK_MAX: u64 = 64 << 20;
 
 /// A delay line of a stage that runs: its guest address, its length and write place (cells), its cell's bytes.
 #[derive(Clone, Copy)]
@@ -101,7 +98,7 @@ pub(crate) struct Plan {
     stage2: bool,
     lines: Vec<Line>,
     bias: usize,
-    fz: u32,
+    pub(crate) fz: u32,
 }
 
 /// What a call is.
@@ -124,9 +121,23 @@ pub(crate) fn real_kernel(k: &ReverbConstants, p: &mut Plan) -> u32 {
     // the hook checked (INTERFACE.md, "What the caller guarantees"): the buffers in use for `count` samples, each line
     // of each stage that runs at `bias + its address`, as the copy names them. The kernel reads and writes nothing
     // else; `raised` is not used (crate::gate_open).
+    // (and the CPU has AVX2 and FMA: plan() asked reverb_fast first)
+    #[cfg(target_arch = "x86_64")]
     let r = unsafe {
-        ffi::reverb_process(k, e.cast(), p.bias, p.io.as_ptr(), p.channels, p.count, p.fz, FLAGS_SET, &raw mut raised)
+        ffi::fx_reverb_process_v3(
+            k,
+            e.cast(),
+            p.bias,
+            p.io.as_ptr(),
+            p.channels,
+            p.count,
+            p.fz,
+            FLAGS_SET,
+            &raw mut raised,
+        )
     };
+    #[cfg(not(target_arch = "x86_64"))]
+    let r = ffi::REVERB_UNSUPPORTED as i32;
     r as u32
 }
 
@@ -201,17 +212,35 @@ fn plan(r: &Regs) -> Result<Call, Reason> {
     if !gate_open(r.fpcr) {
         return Err(Reason::Gate);
     }
+    // (this build's kernel: below AVX2 and FMA every call runs lifted, the no-ops too)
+    if !crate::ffi::reverb_fast() {
+        return Err(Reason::Kernel(crate::ffi::REVERB_UNSUPPORTED));
+    }
+    // (the routine's frame first: it stores into it before it reads anything)
+    let frame = r.x[SP].checked_sub(REVERB_FRAME).ok_or(Reason::Memory)?;
+    host(frame, REVERB_FRAME).ok_or(Reason::Memory)?;
+    // (the effect's flag, read alone: an effect that is off is read no further)
     let effect = r.x[REVERB_EFFECT_X];
-    let src = host(effect, EFFECT_BYTES).ok_or(Reason::Memory)?;
-    let mut obj = Box::new(Object([0; EFFECT_BYTES as usize]));
-    // SAFETY: `src` is the host pointer of the object's EFFECT_BYTES, resolved above.
-    unsafe { core::ptr::copy_nonoverlapping(src, obj.0.as_mut_ptr(), EFFECT_BYTES as usize) };
-    let e = &*obj;
-    if field::<1>(e, ON)[0] == 0 {
+    let on_at = effect.checked_add(ON).ok_or(Reason::Memory)?;
+    if overlaps(on_at, 1, frame, REVERB_FRAME) {
+        return Err(Reason::Overlap);
+    }
+    let mut on = [0u8; 1];
+    if !host_sys::mem::copy_out(on_at, &mut on) {
+        return Err(Reason::Memory);
+    }
+    if on[0] == 0 {
         return Ok(Call::Noop);
     }
+    // (the buffer block's addresses, read before the channel count is tested: they must be readable)
     let block = r.x[REVERB_BLOCK_X];
-    let b = host(block, BLOCK_BYTES).ok_or(Reason::Memory)?;
+    let mut b = [0u8; BLOCK_BYTES as usize];
+    if overlaps(block, BLOCK_BYTES, frame, REVERB_FRAME) {
+        return Err(Reason::Overlap);
+    }
+    if !host_sys::mem::copy_out(block, &mut b) {
+        return Err(Reason::Memory);
+    }
     let channels = r.w(REVERB_CHANNELS_X);
     let count = r.w(REVERB_COUNT_X) as i32;
     if !matches!(channels, 2 | 4 | 6) || count < 1 {
@@ -221,13 +250,24 @@ fn plan(r: &Regs) -> Result<Call, Reason> {
         return Err(Reason::Count);
     }
     let count = count as u32;
+    // (the object's reverb part, read once into an aligned copy; the bytes before it are not the reverb's)
+    let part = effect.checked_add(EFFECT_FROM).ok_or(Reason::Memory)?;
+    let mut obj = Box::new(Object([0; EFFECT_BYTES as usize]));
+    if !host_sys::mem::copy_out(part, &mut obj.0[EFFECT_FROM as usize..]) || host(part, PART_BYTES).is_none() {
+        return Err(Reason::Memory);
+    }
+    let e = &*obj;
     let mut io = [core::ptr::null_mut(); CHANNELS];
     let mut buffers = Vec::with_capacity(CHANNELS);
     for (i, used) in USED[channels as usize / 2 - 1].into_iter().enumerate() {
         if used {
-            // SAFETY: the block's 48 bytes, resolved above (guest bytes: unaligned).
-            let a = unsafe { b.cast::<u64>().add(i).read_unaligned() };
-            io[i] = host(a, 4 * u64::from(count)).ok_or(Reason::Memory)?.cast();
+            let a = u64::from_le_bytes(b[8 * i..8 * i + 8].try_into().unwrap_or_default());
+            let h = host(a, 4 * u64::from(count)).ok_or(Reason::Memory)?;
+            // (the kernel reads and writes the samples as 32-bit words)
+            if !a.is_multiple_of(4) || !(h as usize).is_multiple_of(4) {
+                return Err(Reason::Align);
+            }
+            io[i] = h.cast();
             buffers.push(a);
         }
     }
@@ -241,6 +281,10 @@ fn plan(r: &Regs) -> Result<Call, Reason> {
         }
         let l = Line { at, len: len as u32, place: place as u32, cell };
         let h = host(at, l.bytes()).ok_or(Reason::Memory)?;
+        // (the kernel reads and writes the cells as floats)
+        if !at.is_multiple_of(4) || !(h as usize).is_multiple_of(4) {
+            return Err(Reason::Align);
+        }
         let d = (h as usize).wrapping_sub(at as usize);
         if *bias.get_or_insert(d) != d {
             return Err(Reason::Line);
@@ -266,9 +310,9 @@ fn plan(r: &Regs) -> Result<Call, Reason> {
             line(u64_at(e, S2_B_LINE + 8 * j), i32_at(e, S2_B_LEN + 4 * j), i32_at(e, S2_B_POS + 4 * j), CELL)?;
         }
     }
-    // (no two of the object, the block, the buffers and the lines meet, and none meets the routine's frame)
-    let frame = r.x[SP].checked_sub(REVERB_FRAME).ok_or(Reason::Memory)?;
-    let blocks: Vec<(u64, u64)> = [(effect, EFFECT_BYTES), (block, BLOCK_BYTES)]
+    // (no two of the object's reverb part, the block, the buffers and the lines meet, and none meets the routine's
+    // frame)
+    let blocks: Vec<(u64, u64)> = [(part, PART_BYTES), (block, BLOCK_BYTES)]
         .into_iter()
         .chain(buffers.iter().map(|&a| (a, 4 * u64::from(count))))
         .chain(lines.iter().map(|l| (l.at, l.bytes())))
@@ -339,22 +383,30 @@ fn mark_written(p: &Plan) {
     }
 }
 
-/// The regions a call may write, from its inputs (not from the kernel's answer): the object's reverb part, and for a
-/// call the kernel is asked, the buffers in use and, unless muted, each line of each stage that runs, whole.
-fn destinations(effect: u64, call: &Call) -> Vec<(u64, u64, &'static str)> {
-    let mut v = vec![(effect + EFFECT_FROM, EFFECT_BYTES - EFFECT_FROM, "the effect object +0x2a0")];
+/// A region a call writes: its guest address, its bytes, what it is, and for an object field its offset (its bytes
+/// are the plan's copy's, not the guest's, until the call is done).
+type Region = (u64, u64, &'static str, Option<u64>);
+
+/// What a call writes (SPEC.md section 9), from its inputs (not from the kernel's answer): nothing for a no-op; the
+/// buffers in use and, unless muted, the state fields of each stage that runs and the cells each line's write place
+/// moves over.
+fn destinations(call: &Call) -> Vec<Region> {
+    let mut v = Vec::new();
     if let Call::Run(p) = call {
-        v.extend(p.buffers.iter().map(|&a| (a, 4 * u64::from(p.count), "a sample buffer")));
-        v.extend(p.lines.iter().map(|l| (l.at, l.bytes(), "a delay line")));
+        v.extend(p.buffers.iter().map(|&a| (a, 4 * u64::from(p.count), "a sample buffer", None)));
+        v.extend(state(p).iter().map(|&(off, n)| (p.effect + off, n, "the effect's state", Some(off))));
+        for l in &p.lines {
+            v.extend(l.written(p.count).into_iter().filter(|w| w.1 != 0).map(|(a, n)| (a, n, "a delay line", None)));
+        }
     }
     v
 }
 
 /// The regions' bytes as they stand.
-fn copy(regions: &[(u64, u64, &'static str)]) -> Option<Vec<Vec<u8>>> {
+fn copy(regions: &[Region]) -> Option<Vec<Vec<u8>>> {
     regions
         .iter()
-        .map(|&(a, n, _)| {
+        .map(|&(a, n, _, _)| {
             let mut b = vec![0u8; n as usize];
             host_sys::mem::copy_out(a, &mut b).then_some(b)
         })
@@ -362,8 +414,8 @@ fn copy(regions: &[(u64, u64, &'static str)]) -> Option<Vec<Vec<u8>>> {
 }
 
 /// The regions' bytes put back (each was resolved when the call was checked).
-fn put_back(regions: &[(u64, u64, &'static str)], bytes: &[Vec<u8>]) {
-    for (&(a, n, _), b) in regions.iter().zip(bytes) {
+fn put_back(regions: &[Region], bytes: &[Vec<u8>]) {
+    for (&(a, n, _, _), b) in regions.iter().zip(bytes) {
         if let Some(t) = host(a, n) {
             // SAFETY: `t` is the host pointer of the region's n bytes; `b` holds n bytes.
             unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), t, b.len()) };
@@ -372,14 +424,28 @@ fn put_back(regions: &[(u64, u64, &'static str)], bytes: &[Vec<u8>]) {
 }
 
 /// The first byte where the regions now differ from `want`, in words (`who`: whose bytes `want` are).
-fn diff(regions: &[(u64, u64, &'static str)], want: &[Vec<u8>], who: &str) -> Option<String> {
+fn diff(regions: &[Region], want: &[Vec<u8>], who: &str) -> Option<String> {
     let Some(got) = copy(regions) else { return Some("a region unreadable after the call".into()) };
-    for ((&(a, _, what), w), g) in regions.iter().zip(want).zip(&got) {
+    for ((&(a, _, what, _), w), g) in regions.iter().zip(want).zip(&got) {
         if let Some(i) = (0..w.len()).find(|&i| w[i] != g[i]) {
             return Some(format!("{what} at {a:#x}, byte {i}: {who} {:02x} lifted {:02x}", w[i], g[i]));
         }
     }
     None
+}
+
+/// Whether the object's reverb part, but for the state fields the call writes, now differs from the plan's copy (or
+/// cannot be read).
+fn params_changed(p: &Plan) -> bool {
+    let mut now = vec![0u8; PART_BYTES as usize];
+    if !host_sys::mem::copy_out(p.effect + EFFECT_FROM, &mut now) {
+        return true;
+    }
+    let state = state(p);
+    (0..now.len()).any(|i| {
+        let off = EFFECT_FROM + i as u64;
+        !state.iter().any(|&(o, n)| (o..o + n).contains(&off)) && now[i] != p.obj.0[off as usize]
+    })
 }
 
 /// `fx.reverb` (entry, can return), first in the reverb's buffer processor.
@@ -442,21 +508,18 @@ fn check(c: *mut Ctx, entry: &Regs) -> i32 {
         Ok(call) => call,
         Err(r) => return lifted(r),
     };
-    let regions = destinations(entry.x[REVERB_EFFECT_X], &call);
-    if regions.iter().map(|r| r.1).sum::<u64>() > CHECK_MAX {
-        return lifted(Reason::TooBig);
-    }
-    let consts = match &call {
-        Call::Run(_) => match constants() {
-            Ok(consts) => Some(consts),
-            Err(r) => return lifted(r),
-        },
-        Call::Noop => None,
-    };
+    let regions = destinations(&call);
     let Some(before) = copy(&regions) else { return lifted(Reason::Memory) };
     let noop = matches!(call, Call::Noop);
-    if let (Call::Run(p), Some(consts)) = (&mut call, &consts) {
-        let why = run(consts, p);
+    // (the kernel's bytes: the buffers' and the lines' as it left them in place, the state fields from its copy; then
+    // the buffers' and the lines' entry bytes put back for the lifted routine: nothing else of the guest's is touched)
+    let mut host_bytes = Vec::new();
+    if let Call::Run(p) = &mut call {
+        let consts = match constants() {
+            Ok(consts) => consts,
+            Err(r) => return lifted(r),
+        };
+        let why = kernel()(&consts, p);
         if why != 0 {
             // (a decline writes nothing: what it left is compared with the entry bytes, and put back)
             if let Some(what) = diff(&regions, &before, "entry") {
@@ -465,13 +528,18 @@ fn check(c: *mut Ctx, entry: &Regs) -> i32 {
             }
             return lifted(Reason::Kernel(why));
         }
-    }
-    // (the kernel's bytes kept aside, the entry bytes put back for the lifted routine)
-    let Some(host_bytes) = copy(&regions) else {
+        let Some(mut now) = copy(&regions) else {
+            put_back(&regions, &before);
+            return lifted(Reason::Memory);
+        };
+        for (r, b) in regions.iter().zip(now.iter_mut()) {
+            if let Some(off) = r.3 {
+                b.copy_from_slice(&p.obj.0[off as usize..(off + r.1) as usize]);
+            }
+        }
+        host_bytes = now;
         put_back(&regions, &before);
-        return lifted(Reason::Memory);
-    };
-    put_back(&regions, &before);
+    }
     stats::count(k, S::Native, 1);
     stats::count(k, S::Noop, i64::from(noop));
     stats::count(k, S::Fz, i64::from(crate::fz(entry.fpcr)));
@@ -484,7 +552,14 @@ fn check(c: *mut Ctx, entry: &Regs) -> i32 {
     // SAFETY: `c` is the running hook's own context, which the lifted code hands nothing else during the hook.
     let ran = unsafe { host_sys::call::run_on(c, REVERB_FN) };
     INSIDE.set(false);
-    if ran {
+    if !ran {
+        stats::count(k, S::Unchecked, 1);
+    } else if let Call::Run(p) = &call
+        && params_changed(p)
+    {
+        // (a parameter changed while the two ran, by another thread: the two answers are of different inputs)
+        stats::count(k, S::Unchecked, 1);
+    } else {
         // SAFETY: as above.
         let got = unsafe { Regs::load(c) };
         stats::count(k, S::Checked, 1);
@@ -494,8 +569,6 @@ fn check(c: *mut Ctx, entry: &Regs) -> i32 {
         if let Some(what) = d {
             stats::mismatch(k, &what);
         }
-    } else {
-        stats::count(k, S::Unchecked, 1);
     }
     stats::call_done();
     // (the lifted routine ran: its result stays)

@@ -27,6 +27,7 @@ pub(crate) const REVERB_FRAME: u64 = 0x50;
 /// writes (the bytes before it belong to the rest of the game).
 pub(crate) const EFFECT_BYTES: u64 = 0x610;
 pub(crate) const EFFECT_FROM: u64 = 0x2a0;
+pub(crate) const PART_BYTES: u64 = EFFECT_BYTES - EFFECT_FROM;
 
 /// Its fields the hook reads to check the call (`reverb_kernel.h`'s names).
 pub(crate) const ON: u64 = 0x2a0;
@@ -120,6 +121,5 @@ pub(crate) const NEAR_LIMIT_AT: u64 = 0x83e6_04ac;
 /// The stack pointer.
 pub(crate) const SP: usize = 31;
 
-/// The game build these addresses and fields are of (the tests' stand-in build).
-#[cfg(test)]
+/// The game build these addresses and fields are of: the hooks are installed for it alone ([`crate::callbacks`]).
 pub(crate) const BUILD: &str = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";

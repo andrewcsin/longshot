@@ -26,6 +26,33 @@ pub(crate) const REVERB_WHY: [&str; 6] = [
     "kernel: no temporary storage",
 ];
 
+/// The reverb kernel's reason for a build that cannot do the call (`REVERB_UNSUPPORTED`).
+pub(crate) const REVERB_UNSUPPORTED: u32 = 16;
+
+/// Whether the reverb's kernel can do the work on this CPU: it is built for x86-64-v3 (build.rs) and needs AVX2 and
+/// FMA; elsewhere every reverb call runs lifted, its no-ops too. Asked of the CPU once.
+pub(crate) fn reverb_fast() -> bool {
+    #[cfg(test)]
+    if let Some(f) = FAST.get() {
+        return f;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        static CPU: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *CPU.get_or_init(|| std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma"))
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's answer for [`reverb_fast`] (a CPU without AVX2 and FMA, on one that has them).
+    pub(crate) static FAST: core::cell::Cell<Option<bool>> = const { core::cell::Cell::new(None) };
+}
+
 /// The float status bits the kernels are told are set already (the lift raises none of them: `crate::gate_open`).
 pub(crate) const FLAGS_SET: u32 = native_hook::regs::FPSR_FLAGS;
 
@@ -45,9 +72,11 @@ pub(crate) struct AngleCall {
 }
 
 unsafe extern "C" {
-    /// The reverb over one buffer (reverb_kernel.h): 0 done (the buffers, the object's state and the lines written), or
-    /// a nonzero OR of reasons with nothing written.
-    pub(crate) fn reverb_process(
+    /// The reverb over one buffer (reverb_kernel.h's `reverb_process`, built for x86-64-v3 under this name: call it
+    /// only when [`reverb_fast`]): 0 done (the buffers, the object's state and the lines written), or a nonzero OR of
+    /// reasons with nothing written.
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn fx_reverb_process_v3(
         k: *const ReverbConstants,
         e: *mut c_void,
         bias: usize,

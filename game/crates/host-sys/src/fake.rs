@@ -19,6 +19,9 @@ use crate::log::Level;
 /// A function of the fake game: its arguments in, its x0 (and s0, s1) out.
 pub type FakeFn = Rc<dyn Fn(&[u64]) -> CallResult>;
 
+/// A function of the fake game that runs on the whole context ([`add_ctx_function`]).
+pub type FakeCtxFn = Rc<dyn Fn(&mut Ctx)>;
+
 /// A mapped range of the stand-in's guest memory: its guest start and length, over 8-byte words placed so that a guest
 /// address aligned to 8 is a host address aligned to 8 too (`GuestPtr`'s accesses assume the guest's alignment is the
 /// host's, as on the real host's window).
@@ -52,6 +55,7 @@ struct Host {
     sys: i64,
     present: i64,
     functions: HashMap<u64, FakeFn>,
+    ctx_functions: HashMap<u64, FakeCtxFn>,
     callee: u64,
     own_sp: Option<u64>,
     own_ctx: Option<Box<Ctx>>,
@@ -227,8 +231,17 @@ pub fn add_function(addr: u64, f: impl Fn(&[u64]) -> CallResult + 'static) {
     });
 }
 
+/// A function of the game at `addr` that `call::run_on` runs on the whole context (any register, FPCR and FPSR it
+/// likes): a test's stand-in for a routine whose effect on the registers matters. Takes the place of an
+/// [`add_function`] at the same address for `run_on`.
+pub fn add_ctx_function(addr: u64, f: impl Fn(&mut Ctx) + 'static) {
+    with(|h| {
+        h.ctx_functions.insert(addr, Rc::new(f));
+    });
+}
+
 pub(crate) fn has_function(addr: u64) -> bool {
-    with(|h| h.functions.contains_key(&addr))
+    with(|h| h.functions.contains_key(&addr) || h.ctx_functions.contains_key(&addr))
 }
 
 pub(crate) fn call(_ctx: *mut Ctx, addr: u64, args: &[u64]) -> Option<CallResult> {
@@ -239,6 +252,12 @@ pub(crate) fn call(_ctx: *mut Ctx, addr: u64, args: &[u64]) -> Option<CallResult
 /// A run of a function of the fake game on a context, as `call::run_on`: its arguments are the context's x0 to x7, and
 /// its x0, s0 and s1 are written back into the context (the rest left as it was).
 pub(crate) fn run(ctx: *mut Ctx, addr: u64) -> bool {
+    if let Some(f) = with(|h| h.ctx_functions.get(&addr).cloned()) {
+        // SAFETY: as below: run_on's contract; no borrow of the stand-in is held while the function runs.
+        let Some(c) = (unsafe { ctx.as_mut() }) else { return false };
+        f(c);
+        return true;
+    }
     let Some(f) = with(|h| h.functions.get(&addr).cloned()) else { return false };
     // SAFETY: run_on's contract: ctx is the caller's context, borrowed by nothing else for the call. The fake function
     // gets a copy of the arguments, so no borrow of the context is held while it runs.

@@ -26,13 +26,18 @@ One piece can be left out alone: its row in `lib.rs`'s `ENGINE` and its site's r
 
 ## The compiler
 
-`build.rs` builds the kernels with clang only and stops with an error naming the compiler otherwise. The kernels set
-the x86 float environment (flush-to-zero, denormals-are-zero, and the exception flags they read back) around their
-float operations and were proven exact as clang builds them. Longshot's toolchain is clang on both platforms
-(tools.lock's llvm-mingw on Windows, clang on Linux). The reverb's kernel is written for AVX2 and FMA only: a release is
-built at x86-64-v3, which has both, so a release answers its calls; a build from source for a CPU below that compiles a
-kernel that declines every call (its reason, "kernel: this build has no AVX2 and FMA", in the `fx declines` line), and the
-lifted routine runs. The trigger kernels have plain x86-64 forms beside their AVX and FMA ones and answer at every level.
+`build.rs` builds the kernels with clang: the compiler cargo is given for the target when it is clang, else (none given,
+GCC the default, as on many Linux PCs) `clang` from PATH; otherwise it stops with an error naming the compiler. The
+kernels set the x86 float environment (flush-to-zero, denormals-are-zero, and the exception flags they read back)
+around their float operations and were proven exact as clang builds them. Longshot's toolchain is clang on both
+platforms (tools.lock's llvm-mingw on Windows, clang on Linux).
+
+The trigger kernels are built at the game's level (`-Ctarget-cpu`'s; the target's baseline when cargo is run without
+one) and have plain x86-64 forms beside their AVX and FMA ones: they answer at every level. The reverb's kernel works
+with AVX2 and FMA only: it is built for x86-64-v3 under a name of its own (`fx_reverb_process_v3`) and called only on a
+CPU that has both, asked once at run time (`src/ffi.rs`, `reverb_fast`). A release is built at x86-64-v3, a release's
+CPUs have both, and its reverb calls are answered; on a CPU without them every reverb call runs lifted, its no-ops
+too (the reason, "kernel: this build has no AVX2 and FMA", in the `fx declines` line).
 
 ## The float status
 
@@ -45,18 +50,20 @@ it was. Check mode compares FPSR and FPCR against the lifted code's: both leave 
 ## Code mods (ExeFS patches)
 
 Longshot has no way for a native hook to stand aside for a code mod that changes its routine (the cloth and the crowd
-have the same gap). What a patch meets, file by file, when the build collects it (`build-driver`'s `clashes::refuse`,
-hooks.md "ExeFS patch mods"), and at run time:
+have the same gap); for this round that is documented, not engineered, by decision. What a patch meets, file by file,
+when the build collects it (`build-driver`'s `clashes::refuse`, hooks.md "ExeFS patch mods"), and at run time:
 
-- A patch that writes any word an `fx.*` site is found or placed by (`fx.reverb`'s 3 signature words at +0x14, its
-  guard words at +0x24 and +0x2c and its entry; `fx.emitterAxes`'s 2 at its entry and +0x14; `fx.angle`'s 2 at its
-  entry, its guard words at +0xdc, +0xe0, +0x24c, +0x254, +0x25c and +0x264), or that makes a signature match a second
-  place, is refused whole: the build leaves that patch file out (the Mods tab says "cannot be applied"), whatever
-  `HOS_NATIVE_FX` is. Several files that only together stop a site stop the lift.
-- A patch that writes any other word of the three routines, or of the reverb's sample helper, goes in. The hooks do not
-  see it: with `HOS_NATIVE_FX` on, the kernel answers for the routine as shipped, not as patched; `HOS_NATIVE_FX=0`
-  runs the patched code. Check mode would report its differences as mismatches. A patch to the reverb's constants in
-  the image is followed: the hook copies them at each call.
+- A patch that writes any word an `fx.*` site is found or placed by is refused whole: the build leaves that patch file
+  out (the Mods tab says "cannot be applied"), whatever `HOS_NATIVE_FX` is. Every position of a signature or a guard
+  counts, a masked one too. The words: `fx.reverb`'s entry, its signature at +0x14, +0x18 and +0x1c, its guards at
+  +0x24 and +0x2c; `fx.emitterAxes`'s entry and +0x4 (its signature) and its guard at +0x14; `fx.angle`'s entry (its
+  signature) and its guards at +0xdc, +0xe0, +0x24c, +0x254, +0x25c and +0x264. So is a patch that makes a signature
+  match a second place. Several files that only together stop a site stop the lift.
+- A patch that writes any other word of the three routines, or of the reverb's sample helper (f_8372af30, whose work the
+  reverb's kernel absorbs), goes in. The hooks do not see it: with `HOS_NATIVE_FX` on, the kernel answers for the
+  routine as shipped, not as patched (the patch has no effect on the calls the kernel answers); `HOS_NATIVE_FX=0` runs
+  the patched code. Check mode would report its differences as mismatches. A patch to the reverb's constants in the
+  image is followed: the hook copies them at each call.
 - Whether such a patch should make the hooks stand aside, and how (the build leaving the site out for a patched
   routine, or telling the game which functions code mods change), is a question for the maintainers.
 

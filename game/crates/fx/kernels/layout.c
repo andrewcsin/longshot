@@ -22,3 +22,4 @@ const uint64_t fx_layout[] = {
     F(FxtAngleCall, near_limit), F(FxtAngleCall, spread), F(FxtAngleCall, lo), F(FxtAngleCall, hi),
     F(FxtAngleCall, axis), F(FxtAngleCall, side_axis), F(FxtAngleCall, fz),
 };
+

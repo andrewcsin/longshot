@@ -152,7 +152,7 @@ fn emitter_answer(kernel: EmitterKernel, x: &[u64; 32], fpcr: u64) -> Result<Ans
     let mut m = [0u8; 64];
     // SAFETY: `src` is the host pointer of the 64 matrix bytes, resolved above.
     unsafe { core::ptr::copy_nonoverlapping(src, m.as_mut_ptr(), 64) };
-    let out = kernel(&m, crate::fz(fpcr)).ok_or(Reason::Declined)?;
+    let out = kernel(&m, crate::fz(fpcr)).ok_or_else(|| why_declined(&m[..48]))?;
     Ok(Answer {
         writes: vec![
             Region { at: dest[0].0, bytes: m.to_vec(), what: dest[0].2 },
@@ -175,9 +175,10 @@ fn angle_answer(kernel: AngleKernel, x: &[u64; 32], v: &[[u64; 2]; 32], fpcr: u6
     // SAFETY: the cell's 8 bytes and the limit's 4, resolved above (unaligned reads: guest bytes).
     let (table_at, near_limit) = unsafe { (cell.cast::<u64>().read_unaligned(), near.cast::<u32>().read_unaligned()) };
     let table = host(table_at, ATAN_TABLE_BYTES).ok_or(Reason::Memory)?;
-    // (the routine fills its own frame below the stack pointer while it still reads its inputs: an input there is read
-    // changed)
+    // (the routine fills its own frame below the stack pointer while it still reads its inputs: the frame must be in
+    // the window, and an input there is read changed)
     let frame = sp.checked_sub(ANGLE_FRAME).ok_or(Reason::Memory)?;
+    host(frame, ANGLE_FRAME).ok_or(Reason::Memory)?;
     let inputs = [
         (pos, POSITION_BYTES),
         (mtx, LISTENER_BYTES),
@@ -200,8 +201,25 @@ fn angle_answer(kernel: AngleKernel, x: &[u64; 32], v: &[[u64; 2]; 32], fpcr: u6
         side_axis: x[ANGLE_SIDE_X] as u32,
         fz: crate::fz(fpcr) as c_int,
     };
-    let bits = kernel(&call).ok_or(Reason::Declined)?;
+    if call.axis > 2 || call.side_axis > 2 {
+        return Err(Reason::Axis);
+    }
+    let bits = kernel(&call).ok_or_else(|| {
+        // SAFETY: the point's 12 bytes and the frame's 48, resolved above.
+        let (p, m) = unsafe { (core::slice::from_raw_parts(p, 12), core::slice::from_raw_parts(m, 48)) };
+        let mut floats = [p, m].concat();
+        floats.extend_from_slice(&call.spread.to_le_bytes());
+        floats.extend_from_slice(&call.near_limit.to_le_bytes());
+        why_declined(&floats)
+    })?;
     Ok(Answer { writes: Vec::new(), v0: Some(bits) })
+}
+
+/// Why a trigger kernel declined, said by its inputs (`floats`: their bytes): a NaN or an infinity among them, or
+/// else a value outside the kernel's ordinary domain (SPEC.md sections 1 and 2.6). Asked only of a declined call.
+fn why_declined(floats: &[u8]) -> Reason {
+    let nonfinite = floats.as_chunks::<4>().0.iter().any(|f| u32::from_le_bytes(*f) & 0x7f80_0000 == 0x7f80_0000);
+    if nonfinite { Reason::NonFinite } else { Reason::Declined }
 }
 
 /// The plain path's stores: each region's bytes in order and its range marked, then the result.

@@ -70,7 +70,8 @@ pub(crate) enum Reason {
     Gate,
     /// `HOS_AB`'s side 1, which runs the switch off.
     Ab,
-    /// An input outside the guest window.
+    /// An input, an output or the routine's frame outside the guest window, or a byte the routine reads that cannot be
+    /// read now.
     Memory,
     /// Inputs and outputs that overlap, or lie in the routine's own frame.
     Overlap,
@@ -80,17 +81,23 @@ pub(crate) enum Reason {
     Count,
     /// The reverb: a delay line's length or place outside what the kernel takes, or a line not at the window's bias.
     Line,
-    /// Check mode: more to copy than the compare's limit.
-    TooBig,
+    /// The reverb: a sample buffer or a delay line not at a 4-byte boundary (the kernel reads them as 32-bit words).
+    Align,
+    /// The angle fraction: an axis number above 2.
+    Axis,
+    /// A trigger kernel declined a call with a NaN or an infinity among its inputs.
+    NonFinite,
     /// The reverb kernel's reason, by its lowest bit.
     Kernel(u32),
-    /// A trigger kernel declined.
+    /// A trigger kernel declined a call otherwise (outside its ordinary domain: a subnormal or out-of-range value, a
+    /// singular frame).
     Declined,
 }
 
 const NAMED: usize = 8;
 /// The hook's reasons, then one a reverb kernel bit, then the trigger kernels' decline.
-const REASONS: usize = 8 + REVERB_WHY.len() + 1;
+const HOOK: usize = 10;
+const REASONS: usize = HOOK + REVERB_WHY.len() + 1;
 const COUNTS: usize = NAMED + REASONS;
 
 impl Reason {
@@ -104,9 +111,11 @@ impl Reason {
                 Reason::Image => 4,
                 Reason::Count => 5,
                 Reason::Line => 6,
-                Reason::TooBig => 7,
-                Reason::Kernel(bits) => 8 + (bits.trailing_zeros() as usize).min(REVERB_WHY.len() - 1),
-                Reason::Declined => 8 + REVERB_WHY.len(),
+                Reason::Align => 7,
+                Reason::Axis => 8,
+                Reason::NonFinite => 9,
+                Reason::Kernel(bits) => HOOK + (bits.trailing_zeros() as usize).min(REVERB_WHY.len() - 1),
+                Reason::Declined => HOOK + REVERB_WHY.len(),
             }
     }
 
@@ -114,14 +123,16 @@ impl Reason {
         let (what, cls) = match slot - NAMED {
             0 => ("gate: FPCR", Class::Call),
             1 => ("HOS_AB: the switch's side off", Class::Call),
-            2 => ("memory: an input outside the window", Class::Call),
+            2 => ("memory: outside the window or not readable", Class::Call),
             3 => ("memory: inputs and outputs overlap, or meet the routine's frame", Class::Call),
             4 => ("memory: an output in the game's image", Class::Call),
             5 => ("call: more than 4096 samples", Class::Call),
             6 => ("call: a delay line's length or place", Class::Call),
-            7 => ("check: more to copy than the compare's limit", Class::Call),
-            k if k - 8 < REVERB_WHY.len() => (REVERB_WHY[k - 8], Class::Kernel),
-            _ => ("kernel: declined", Class::Kernel),
+            7 => ("call: a buffer or a line not 4-byte aligned", Class::Call),
+            8 => ("call: an axis number above 2", Class::Call),
+            9 => ("kernel: a NaN or an infinity among the inputs", Class::Kernel),
+            k if k - HOOK < REVERB_WHY.len() => (REVERB_WHY[k - HOOK], Class::Kernel),
+            _ => ("kernel: outside its ordinary domain", Class::Kernel),
         };
         Why { what, cls }
     }

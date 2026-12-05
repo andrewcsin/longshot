@@ -61,17 +61,21 @@ one bias from guest to host. A call that fails a check runs lifted.
 [hooks.md](../hooks.md) defines the forms. The three `fx.*` rows of `game/sites/sites.toml` say what each is and where
 it is in the supported build; each is an `entry` site that can return. The reverb's signature is its test of the
 effect's flag and its first read of the buffer block, with one guard word each for its tests of the channel count and
-the sample count; the emitter's, its first read of the matrix and the copy's first store; the angle's, its first reads
-of the listener's frame, with guards on its frame's size and first read of the point, and on its reads of the spread,
-the axis numbers and the limits. With `HOS_NATIVE_FX=0` no fx callback is installed: every site costs a flag's load.
+the sample count; the emitter's, its first reads of the matrix, with a guard on the copy's first store (the word the
+hook's overlap test is about); the angle's, its first read of the listener's frame, with guards on its frame's size and
+first read of the point, and one word each on its reads of the spread, the axis numbers and the two limits. The
+callbacks name this build's addresses (`src/layout.rs`), so they are installed only when the game's build is the one
+it names: for another, the sites run lifted. With `HOS_NATIVE_FX=0` no fx callback is installed: every site costs a flag's load.
 
 ## The float status
 
 As the cloth's: the kernels run with flush to zero as the guest thread has it (FPCR.FZ), behind the float-mode gate
 (FPCR at its default but FZ). The lift computes the game's floats with none of FPSR's cumulative flags raised
 (`builder/crates/sem/src/fp.rs`), so the reverb's kernel is told every flag is set already and reports none, the
-trigger kernels' report of the flags they raise is not used, and FPSR is left as it was. Check mode compares FPSR and
-FPCR against the lifted code's (both unchanged).
+trigger kernels' report of the flags they raise is not used, and FPSR is left as it was, as main's lifted code leaves
+it, whether IXC was set or clear. An Arm CPU would raise flags the lift does not (an inexact result, for one): the
+hooks follow the lift, as the merged cloth does. Check mode compares FPSR and FPCR against the lifted code's (both
+unchanged).
 
 ## How the kernels were made
 
@@ -89,8 +93,10 @@ The kernels were then written on 2026-12-05, each by a separate, fresh run given
 `INTERFACE.md`, the header, the check's description) and the check's output: pass or fail, and for a mismatch the
 case's inputs, the expected bytes and the kernel's, the same feedback the cloth's kernels were written with (#2036).
 Neither was given game code, its disassembly, a dump or an earlier kernel; the expected bytes of a failed case are the
-only game results either could see, and only through that output. `BRIEF.md` in each folder is the prompt the run
-received.
+only game results either could see, and only through that output. What each saw, from the runs' records: the reverb's
+run never had a failing check (every run passed), so it saw no expected bytes; the triggers' run had three failing
+checks, whose output showed it the expected result word (one float) of three angle cases, repeated for its three
+builds, beside its own; no emitter case failed. `BRIEF.md` in each folder is the prompt the run received.
 
 | Kernel | Run | Session | Time | The check |
 |---|---|---|---|---|
@@ -115,7 +121,8 @@ either wording.
    `game_sites::Handler`), fed the kits' cases, against Unicorn running the game's routine from the user's dump; seeds
    11 (guest data at 64 GB) and 31 (just below 2^39), 20,000 cases a piece and seed (the reverb's at FPCR 0 and at FZ;
    the triggers' with the generators' mix of FPCR 0, FZ and other modes): 0 mismatches. Answered: every compared byte
-   of memory, x19-x30, SP, the low halves of v8-v15 and the angle's v0, every other register and FPSR as given.
+   of memory, x19-x30, SP, the low halves of v8-v15 and the angle's v0 equal to the Arm's; every other register as
+   given; FPSR as given, which is what main's lifted code leaves (the Arm's new flags are counted, not compared).
    Declined: nothing written.
 3. **In the game**: not run yet (`HOS_NATIVE_FX=check`, below).
 
@@ -126,7 +133,9 @@ The checks are not in this repository: they need a dump of the game.
 1. `cargo test -p fx`: the hooks on the stand-in host (what each stores and hands back against its kernel on the same
    bytes, the declines and their reasons, `HOS_AB`, flush-to-zero and FPSR, check mode's compare and the planted
    faults it must catch (a wrong byte of the axes, a fraction one unit off, a reverb kernel that drops a state write, a
-   lifted routine that leaves a destination unwritten), the counts' lines, the interface's layout). Where a site is
+   lifted routine that leaves a destination unwritten or one of x19, x29, SP, the low half of v8, the upper half of
+   v0, FPSR or FPCR otherwise), another thread's parameter update left in place, the FZ each kernel is given, a CPU
+   without AVX2 and FMA, another game build, the counts' lines, the interface's layout). Where a site is
    placed is checked by `cargo test -p sites` and `longshot-builder dev sites`.
 2. A build, then the game with `HOS_NATIVE_FX=check` where sounds and effects play (the child Market: its crowd, its
    torches, its music): every `MISMATCHES` count in the `fx` lines must be 0; the `fx declines` lines at the close say
@@ -138,5 +147,5 @@ The checks are not in this repository: they need a dump of the game.
 
 - A code mod that changes these routines away from the words the sites check is not seen at run time: the kernels
   would still answer for them (the crate's README says what an ExeFS patch meets).
-- The reverb kernel needs AVX2 and FMA: a build below x86-64-v3 declines every reverb call (the lifted routine runs).
-- Not yet run in the game or on Linux.
+- The reverb kernel needs AVX2 and FMA: on a CPU without them every reverb call runs lifted.
+- Not yet run in the game, measured, or built whole on Linux (its C compiles there).

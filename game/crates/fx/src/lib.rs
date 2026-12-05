@@ -108,11 +108,14 @@ fn mode_at_call() -> Mode {
     mode_of(m)
 }
 
-/// The effect area's engine callbacks, by site: none with `HOS_NATIVE_FX=0`. Called once at start
+/// The effect area's engine callbacks, by site: none with `HOS_NATIVE_FX=0`, and none for a game build other than the
+/// one `layout.rs` names. Called once at start
 /// (`game_core::engine::install`).
 #[must_use]
 pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
-    if mode() == Mode::Off {
+    // (the hooks name this build's addresses (layout.rs): for another build, none; its sites, found by their
+    // signatures there, run lifted)
+    if mode() == Mode::Off || host_sys::info::build_id() != layout::BUILD {
         return Vec::new();
     }
     ENGINE.to_vec()
@@ -184,6 +187,7 @@ pub(crate) fn test_start(m: Mode) -> std::sync::MutexGuard<'static, ()> {
     MODE.store(m as u8, Relaxed);
     stats::reset();
     reverb::KERNEL.set(reverb::real_kernel);
+    ffi::FAST.set(None);
     triggers::KERNELS.set(triggers::Kernels::REAL);
     g
 }

@@ -1,0 +1,175 @@
+//! Check mode's parts: the kernel runs into copies of the memory it writes (in a scratch of the thread's), the lifted code
+//! runs for real, and the two are compared: the copies byte by byte ([`Part`]), and what a caller can see of the
+//! registers ([`seen_diff`], [`kept_diff`]). A difference is said in words (`<what> byte <i>: host <xx> lifted <yy>`,
+//! `x<r> host ... lifted ...`, `FPSR host ... lifted ...`), for the log's first-mismatch line.
+
+use core::cell::RefCell;
+
+use crate::regs::Regs;
+
+/// A thread's scratch for the copies: made at its first use, never moved until the thread ends. An area keeps one in a
+/// `thread_local!` of its own (`static SCRATCH: Scratch = const { Scratch::new() };`), so another area's copies on the
+/// same thread never share it.
+pub struct Scratch(RefCell<Vec<u8>>);
+
+impl Scratch {
+    /// An empty scratch (made at its first [`Scratch::get`]).
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(RefCell::new(Vec::new()))
+    }
+
+    /// The scratch's host pointer: `len` zeroed bytes made at the first call (`len` is the same at every call; the
+    /// scratch is never moved or grown after).
+    pub fn get(&self, len: usize) -> *mut u8 {
+        let mut s = self.0.borrow_mut();
+        if s.is_empty() {
+            s.resize(len, 0);
+        }
+        s.as_mut_ptr()
+    }
+}
+
+impl Default for Scratch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A region the call writes and its copy.
+#[derive(Clone, Copy)]
+pub struct Part {
+    /// The guest's bytes (host pointer).
+    pub real: *mut u8,
+    /// The copy, in the scratch.
+    pub buf: *mut u8,
+    /// The bytes of each.
+    pub n: usize,
+    /// What the bytes are, for a mismatch's words.
+    pub what: &'static str,
+    /// The bytes of one of its records (a mismatch is said as `<what> <record> byte <i>`), or 0: the region is said as
+    /// one (`<what> byte <i>`).
+    pub unit: usize,
+}
+
+impl Part {
+    /// The guest bytes `[a, a + n)` (`real` their host pointer) copied into the scratch `buf` at `at`, as a part said as
+    /// `what`: `None` (not compared) when they do not fit in the scratch's `len` bytes or cannot be read (a page with no
+    /// memory behind it now).
+    ///
+    /// # Safety
+    ///
+    /// `buf` is writable for `len` bytes; `real` is the host pointer of `[a, a + n)`.
+    pub unsafe fn copy(
+        buf: *mut u8,
+        len: u64,
+        a: u64,
+        real: *mut u8,
+        n: u64,
+        at: u64,
+        what: &'static str,
+    ) -> Option<Part> {
+        if at + n > len {
+            return None;
+        }
+        // SAFETY: the scratch is `len` bytes and [at, at + n) is inside it.
+        let dst = unsafe { core::slice::from_raw_parts_mut(buf.add(at as usize), n as usize) };
+        if !host_sys::mem::copy_out(a, dst) {
+            return None;
+        }
+        // SAFETY: as above.
+        Some(Part { real, buf: unsafe { buf.add(at as usize) }, n: n as usize, what, unit: 0 })
+    }
+
+    /// The first difference between the copy and the guest's bytes, in words.
+    ///
+    /// # Safety
+    ///
+    /// `real` and `buf` are readable for `n` bytes, and nothing writes them meanwhile.
+    #[must_use]
+    pub unsafe fn diff(&self) -> Option<String> {
+        // SAFETY: the caller's.
+        let (a, b) = unsafe { (bytes(self.buf, 0, self.n), bytes(self.real, 0, self.n)) };
+        let i = (0..self.n).find(|&i| a[i] != b[i])?;
+        Some(match (i.checked_div(self.unit), i.checked_rem(self.unit)) {
+            (Some(rec), Some(at)) => format!("{} {rec} byte {at}: host {:02x} lifted {:02x}", self.what, a[i], b[i]),
+            _ => format!("{} byte {i}: host {:02x} lifted {:02x}", self.what, a[i], b[i]),
+        })
+    }
+
+    /// The first difference among the records `keep` takes (by number, `0..n / unit`), in words: the records the copy
+    /// holds, when the call wrote only those.
+    ///
+    /// # Safety
+    ///
+    /// As [`Part::diff`]; `unit` is not 0.
+    #[must_use]
+    pub unsafe fn diff_records(&self, keep: impl Fn(usize) -> bool) -> Option<String> {
+        let u = self.unit;
+        for rec in (0..self.n / u).filter(|&r| keep(r)) {
+            // SAFETY: both hold the record (n bytes each).
+            let (a, b) = unsafe { (bytes(self.buf, u * rec, u), bytes(self.real, u * rec, u)) };
+            if let Some(i) = (0..u).find(|&i| a[i] != b[i]) {
+                return Some(format!("{} {rec} byte {i}: host {:02x} lifted {:02x}", self.what, a[i], b[i]));
+            }
+        }
+        None
+    }
+}
+
+/// `n` bytes at `p + at`.
+///
+/// # Safety
+///
+/// `p` is readable for `at + n` bytes, and nothing writes them while the slice lives.
+unsafe fn bytes<'a>(p: *const u8, at: usize, n: usize) -> &'a [u8] {
+    // SAFETY: the caller's.
+    unsafe { core::slice::from_raw_parts(p.add(at), n) }
+}
+
+fn vdiff(r: usize, want: &Regs, got: &Regs) -> String {
+    format!("v{r} host {:016x}{:016x} lifted {:016x}{:016x}", want.v[r][1], want.v[r][0], got.v[r][1], got.v[r][0])
+}
+
+/// A whole function's answer (`want`) against the lifted code's (`got`), as a caller sees them: x19-x29, the stack
+/// pointer, the low halves of v8-v15 (the callee-saved registers), every bit of the v registers in `keep` (a mask: the
+/// values the function hands back), FPSR. The scratch registers and the flags are dead at the routine's return.
+#[must_use]
+pub fn seen_diff(want: &Regs, got: &Regs, keep: u32) -> Option<String> {
+    for r in (19..32).filter(|&r| r != 30) {
+        if want.x[r] != got.x[r] {
+            return Some(format!("x{r} host {:#x} lifted {:#x}", want.x[r], got.x[r]));
+        }
+    }
+    for r in 0..32 {
+        let all = keep >> r & 1 != 0;
+        let callee = (8..16).contains(&r);
+        if (all || callee) && (want.v[r][0] != got.v[r][0] || (all && want.v[r][1] != got.v[r][1])) {
+            return Some(vdiff(r, want, got));
+        }
+    }
+    fpsr_diff(want, got)
+}
+
+/// A stretch inside a routine (a loop): what the hook hands back (the x registers in `xs`, every bit of the v registers
+/// in `vs`) against the lifted code's, and FPSR. The rest of the registers and the flags are not read after it.
+#[must_use]
+pub fn kept_diff(want: &Regs, got: &Regs, xs: u32, vs: u32) -> Option<String> {
+    for r in (0..32).filter(|&r| xs >> r & 1 != 0) {
+        if want.x[r] != got.x[r] {
+            return Some(format!("x{r} host {:#x} lifted {:#x}", want.x[r], got.x[r]));
+        }
+    }
+    for r in (0..32).filter(|&r| vs >> r & 1 != 0) {
+        if want.v[r] != got.v[r] {
+            return Some(vdiff(r, want, got));
+        }
+    }
+    fpsr_diff(want, got)
+}
+
+/// FPSR, the answer's against the lifted code's.
+#[must_use]
+pub fn fpsr_diff(want: &Regs, got: &Regs) -> Option<String> {
+    (want.fpsr != got.fpsr).then(|| format!("FPSR host {:#x} lifted {:#x}", want.fpsr, got.fpsr))
+}

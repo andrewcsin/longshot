@@ -39,6 +39,9 @@ int main() {
     k.set_cap(300);
     expect(k.wanted(1, a, 100), "under the cap: kept");
     expect(!k.wanted(1, a, 301), "one over the whole cap: not kept");
+    k.set_quarter(true);
+    expect(k.wanted(1, a, 75) && !k.wanted(1, a, 76), "RX_VK_BC_KEEP_QUARTER: none over a quarter of the cap");
+    k.set_quarter(false);
     expect(!k.wanted(1, a, 0), "nothing to keep");
     k.put(1, a, 100, 10, dropped);
     expect(!k.wanted(1, a, 100), "the same blocks and shape kept already");

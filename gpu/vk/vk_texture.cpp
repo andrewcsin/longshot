@@ -3372,6 +3372,8 @@ void keep_store(Texture& t, VkCommandBuffer& cmd) {
             const uint64_t per_present = bc_keep::present_bytes(getenv("RX_VK_BC_KEEP_PRESENT_MB"));
             keep_budget.set(per_present);
             if (per_present) logf("vk: BC images kept: %llu MB copied a present at most (RX_VK_BC_KEEP_PRESENT_MB)", (unsigned long long)(per_present >> 20));
+            kept_bc.set_quarter(env_on("RX_VK_BC_KEEP_QUARTER"));
+            if (env_on("RX_VK_BC_KEEP_QUARTER")) logf("vk: BC images kept: none over a quarter of the cap (RX_VK_BC_KEEP_QUARTER)");
         }
         if (!kept_bc.wanted(t.blocks_hash, shape, total)) return;
         if (!keep_budget.fits(frame_no, total)) {

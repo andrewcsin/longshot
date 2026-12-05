@@ -467,6 +467,25 @@ fn check_detects_live_register_status_and_publication_faults() {
         run(tail, &mut c);
         assert_eq!(STATS.get(5, MISMATCH), before + 1, "{head} {x:?} {v:?}");
     }
+    for (site, integers, first_vector) in [
+        (Site::CreateIndex, &[28][..], 8),
+        (Site::CreateEntries, &[26, 27, 28][..], 8),
+        (Site::Velocity, &[24, 25, 26, 27][..], 15),
+    ] {
+        let candidate = Regs { x: [0; 32], v: [[0; 2]; 32], fpcr: 0, fpsr: 0, nzcv: 0 };
+        for &i in integers {
+            let mut lifted = candidate.clone();
+            lifted.x[i] = 1;
+            assert!(site.diff(&candidate, &lifted).is_some());
+        }
+        for i in first_vector..=15 {
+            let mut lifted = candidate.clone();
+            lifted.v[i][1] = 1;
+            assert!(site.diff(&candidate, &lifted).is_none());
+            lifted.v[i][0] = 1;
+            assert!(site.diff(&candidate, &lifted).is_some());
+        }
+    }
     if fast() {
         for (name, tail, addr, p) in
             [("vfx.pemit", "vfx.pemitEnd", BASE + 0x6000, 1), ("vfx.gravity", "", BASE + layout::FORCE, 0)]

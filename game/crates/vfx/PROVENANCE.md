@@ -5,4 +5,3 @@ The gravity power calculation in `kernels/gravity_library_power.c` derives from 
 The gravity kit combines those sources into one C translation unit, gives the function, tables and error helpers private names, disables errno and glibc aliases, and supplies explicit fused binary64 operations where the algorithm needs one rounding. Other operations compile with contraction disabled. The system math header is included before the private `powf` rename so glibc can declare its SIMD symbols. The kit supplies this library helper separately from the independently implemented particle kernel.
 
 A small visitor exposes each required library table and the overflow threshold for comparison with the player's current guest data. It reads the expected values from Arm's library objects. The host callback checks the complete ranges before offering an ordinary power calculation.
-

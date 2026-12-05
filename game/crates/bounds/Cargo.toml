@@ -1,6 +1,6 @@
 [package]
 name = "bounds"
-description = "Native model boxes and bounding spheres"
+description = "Native model boxes, bounding spheres and transform rotation"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -17,6 +17,8 @@ native-hook.workspace = true
 cc.workspace = true
 
 [features]
+default = ["rotation"]
+rotation = []
 # Game-free tests of the crates above: the stand-in host.
 fake = ["host-sys/fake", "game-sites/fake", "native-hook/fake"]
 

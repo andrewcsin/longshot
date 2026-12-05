@@ -315,3 +315,7 @@ save.fileSlotThird	system/save-slots
 bounds.modelBox	core
 bounds.boundingSphere	core
 bounds.sphereMerge	core
+bounds.rotation	core
+bounds.rotationZero	core
+bounds.rotationAcosEnd	core
+bounds.rotationZeroEnd	core

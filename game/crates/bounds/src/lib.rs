@@ -1,8 +1,10 @@
-//! Native model bounds. Each callback is a whole function with a memory result.
+//! Native model bounds and transform history.
 #![allow(unsafe_code)]
 mod ffi;
 mod layout;
 mod pieces;
+#[cfg(feature = "rotation")]
+mod rotation;
 mod shadow;
 mod stats;
 
@@ -103,6 +105,7 @@ const SPHERE_MERGE: Piece = Piece {
 };
 // Independent entry hooks. Removing a piece here leaves the others and their counters intact.
 const PIECES: &[&Piece] = &[&MODEL_BOX, &BOUNDING_SPHERE, &SPHERE_MERGE];
+const ROTATION_COUNTER: (usize, &str) = (3, "bounds.rotation");
 
 static MODE: AtomicU8 = AtomicU8::new(0);
 fn mode() -> Mode {
@@ -132,12 +135,7 @@ fn run(piece: &Piece, cx: &mut SiteCx<'_, '_>) -> i32 {
     if INSIDE.get() {
         return 0;
     }
-    let checking = match mode() {
-        Mode::Off => return 0,
-        Mode::On if host_sys::paths::ab_value(c"HOS_NATIVE_BOUNDS", 1) == 0 => return 0,
-        Mode::On => false,
-        Mode::Check => true,
-    };
+    let Some(checking) = checking() else { return 0 };
     let id = piece.slot;
     // SAFETY: only the calling guest thread accesses its FPCR. The plain path needs no register-file copy.
     let fpcr = unsafe { (*native_hook::regs::ctx(cx)).fpcr };
@@ -196,13 +194,25 @@ fn run(piece: &Piece, cx: &mut SiteCx<'_, '_>) -> i32 {
     1
 }
 
-/// Entry callbacks selected at startup by HOS_NATIVE_BOUNDS.
+fn checking() -> Option<bool> {
+    match mode() {
+        Mode::Off => None,
+        Mode::On if host_sys::paths::ab_value(c"HOS_NATIVE_BOUNDS", 1) == 0 => None,
+        Mode::On => Some(false),
+        Mode::Check => Some(true),
+    }
+}
+
+/// Callbacks selected at startup by HOS_NATIVE_BOUNDS.
 #[must_use]
 pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
     if mode() == Mode::Off {
         return Vec::new();
     }
-    PIECES.iter().map(|p| (p.site, p.callback)).collect()
+    let sites = PIECES.iter().map(|p| (p.site, p.callback)).collect();
+    #[cfg(feature = "rotation")]
+    let sites = rotation::install(sites, mode());
+    sites
 }
 
 /// Log the final counts for every piece.

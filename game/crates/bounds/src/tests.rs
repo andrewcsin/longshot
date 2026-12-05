@@ -8,9 +8,9 @@ type MergeFn = unsafe extern "C" fn(&mut ffi::Merge) -> i32;
 thread_local! {
     pub(super) static MERGE_KERNEL: Cell<MergeFn> = const { Cell::new(ffi::bounds_sphere_800a8000) };
 }
-static TEST: Mutex<()> = Mutex::new(());
+pub(super) static TEST: Mutex<()> = Mutex::new(());
 const SIZE: usize = 4096;
-fn setup(mode: &str, base: u64) {
+pub(super) fn setup(mode: &str, base: u64) {
     fake::reset();
     fake::reserve_window(layout::WINDOW as usize);
     fake::map(base, SIZE);
@@ -63,7 +63,7 @@ fn modes_and_residual_worker_counts() {
     setup("0", 1 << 36);
     assert!(callbacks().is_empty());
     setup("1", 1 << 36);
-    assert_eq!(callbacks().len(), 3);
+    assert_eq!(callbacks().len(), if cfg!(feature = "rotation") { 5 } else { 3 });
     fake::set_ab("HOS_NATIVE_BOUNDS", Some(0));
     let mut c = arguments(0, 1 << 36);
     assert_eq!(fire(0, &mut c), 0);

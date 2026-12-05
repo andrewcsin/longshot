@@ -1,6 +1,6 @@
 //! `HOS_NATIVE_PHYSICS`: routines of the game's physics (Havok's narrow phase, solver and broadphase boxes) on host
-//! code, bit for bit. On by default; `HOS_NATIVE_PHYSICS=0` runs all of them lifted. Seven are installed ([`ENGINE`]);
-//! the support point is written and tested but not installed ([`UNWIRED`] says what it waits for).
+//! code, bit for bit. On by default; `HOS_NATIVE_PHYSICS=0` runs all of them lifted. All eight are installed
+//! ([`ENGINE`]); a piece written but held back would be listed in [`UNWIRED`] with what it waits for (none now).
 //!
 //! The pieces (the kernels are `kernels/physics_*.c`, each written from a behavioural spec:
 //! docs/dev/reference/native-physics/), each a whole function hooked at its entry (an `entry` site that can return):
@@ -20,7 +20,7 @@
 //! value (the triangle set-up's shape address in x0; the others return nothing) and the callee-saved registers, which
 //! the hook leaves as they were, as the routine does. Its scratch registers and the flags are dead at its return: no
 //! caller reads one before writing it (docs/dev/reference/native-physics/README.md says how that was found, routine
-//! by routine). The installed pieces leave nothing below the stack pointer that later code reads: four have no frame;
+//! by routine). The pieces leave nothing below the stack pointer that later code reads: five have no frame;
 //! for the world box, the body box update and the contact set-up no reader of their frames' bytes was found.
 //!
 //! Each hook is a hook site (docs/dev/reference/hooks.md): the `physics.*` rows of `game/sites/sites.toml`. The
@@ -146,6 +146,7 @@ const ENGINE: &[(&str, SiteFn)] = &[
     ("physics.bodyBox", bodybox::on_bodybox),
     ("physics.contact", contact::on_contact),
     ("physics.epaBox", epabox::on_epabox),
+    ("physics.support", support::on_support),
     ("physics.relXf", relxf::on_relxf),
     ("physics.triangle", triangle::on_triangle),
 ];
@@ -153,11 +154,7 @@ const ENGINE: &[(&str, SiteFn)] = &[
 /// The pieces whose hooks are written and tested but not installed, and why: their sites cost a flag's load and run
 /// lifted. A piece moves to [`ENGINE`] when what it waits for is done.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) const UNWIRED: &[(&str, SiteFn, &str)] = &[(
-    "physics.support",
-    support::on_support,
-    "its kit's check is being extended for ties of subnormal products under flush to zero",
-)];
+pub(crate) const UNWIRED: &[(&str, SiteFn, &str)] = &[];
 
 /// At the close (the game's shutdown): the run's counts, and a line a piece with the reasons calls ran lifted.
 pub fn end() {

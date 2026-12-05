@@ -4,9 +4,7 @@ Eight routines of the game's physics run on host kernels behind `HOS_NATIVE_PHYS
 an oriented box's world box, a body's box update at the solver's last substep, the contact set-up of the solver, the
 box of the EPA's points, a small convex shape's support point, the relative placement of two transforms, and the
 narrow phase's triangle set-up. Each is a whole function, each kernel was written from a behavioural spec, and each
-hook hands back only what a caller can see. Seven are installed; the support point's hook is written and tested but
-not installed (`lib.rs`'s `UNWIRED`) until a support kernel passes its kit's check as extended for ties of subnormal
-products under flush to zero. This page says how the kernels were made, how they are hooked, what was
+hook hands back only what a caller can see. This page says how the kernels were made, how they are hooked, what was
 proven, and how to test a change. The kernels are `game/crates/physics/kernels/`, C compiled into the game's Rust by the
 crate's `build.rs`; the hooks are the Rust of `game/crates/physics/src/` (`lib.rs`'s top comment is the short version).
 
@@ -125,11 +123,11 @@ None was given game code, its disassembly or a dump; the expected bytes of a fai
 run could see, and only through that output. `BRIEF.md` in each folder holds the prompt of every pass that wrote the
 kernel, first pass first.
 
-Two kernels here (the support point's, the relative placement's) are, for now, amendment passes: where a kit was
-amended after its kernel was written, a separate run given the amended kit was also handed the kernel the pass before
-had written (no other kernel), to make it follow the amendment. That is not the method (a kernel's writer is given the
-kit alone), so fresh single-pass runs from the amended kits are under way and replace them as each passes its gate, as
-the vertex box's, the body box's and the triangle set-up's did.
+One kernel here (the relative placement's) is, for now, an amendment pass: its kit was amended after its kernel was
+written, and a separate run given the amended kit was also handed the kernel the pass before had written (no other
+kernel), to make it follow the amendment. That is not the method (a kernel's writer is given the kit alone), so a
+fresh single-pass run from the amended kit is under way and replaces it when it passes its gate, as the vertex box's,
+the body box's, the support point's and the triangle set-up's did.
 
 | Kernel | Runs (first pass, then amendments) | Sessions |
 |---|---|---|
@@ -138,7 +136,7 @@ the vertex box's, the body box's and the triangle set-up's did.
 | `physics_bodybox.c` | Codex gpt-6.2-astra: `bodybox-fresh-astra-b3fa7387`, a single fresh pass from the amended kit | `01a24828-3d05-7fa2-9b31-0a369843cd3b` |
 | `physics_contact.c` | Codex gpt-6.2-astra: `contact-astra-b4e194c8` | `01a246f2-d6c3-70d2-abfa-d93db23e415c` |
 | `physics_epabox.c` | Codex gpt-6.2-sol: `epabox-sol-45dbf2ff` (a fresh run after the first, `epabox-sol-57804b68`, met an error in the kit, since fixed) | `01a24755-c0f5-7562-b26a-112fe034e681` |
-| `physics_support.c` | Grok grok-4.7: `support-grok-06a5f1a7`, `support-amend-grok-a1d04731` | `01a24712-ff40-7020-872a-f450a4e232a2`, `01a247b7-696a-7641-90a2-33b283dc4ffb` |
+| `physics_support.c` | Grok grok-4.7: `support-fresh-grok-a2e09501`, a single fresh pass from the kit as extended for ties of subnormal products under flush to zero | `01a2486e-f0a8-7270-b616-387c91a9f0f0` |
 | `physics_relxf.c` | Grok grok-4.7: `relxf-grok-ba57f375`, `relxf-amend-grok-7d2de32b` | `01a24718-3f4a-7a41-a868-5e90087d335a`, `01a247b7-6dcc-7ef1-953c-f08d9f8ae3f4` |
 | `physics_triangle.c` | Codex gpt-6.2-sol: `triangle-fresh-sol-76d908a2`, a single fresh pass from the amended kit | `01a2483e-2ad8-7bb1-806b-c53e74b930a2` |
 
@@ -156,9 +154,9 @@ either wording).
 1. **The kernels against the game's routines** (2026-12-05): each kernel's exact gate, four seeds of 20,000 cases,
    FPCR 0 and FZ, data at 64 GB and just below 2^39, the x86-64-v3 and plain x86-64 builds: 0 mismatches (the world box
    on its check as it stood, then no answer to the flush-to-zero class on the amended one), and each kit's planted
-   faults caught by its check. The support point's kernel fails its kit's extended check (ties of subnormal products
-   under flush to zero): its hook is not installed.
-2. **The installed hooks against the game's routines**: the crate's own callbacks (on the stand-in host, through
+   faults caught by its check (the support point's check extended for ties of subnormal products under flush to
+   zero).
+2. **The hooks against the game's routines**: the crate's own callbacks (on the stand-in host, through
    `game_sites::Handler`), started from every state the kits' checks start the game's routine from (their case
    generators and probes, both float modes, both placements), against Unicorn running the game's routine from the
    user's dump; seeds 11 and 31, 20,000 cases a setting: 0 mismatches. Answered: every compared byte of memory (the
@@ -195,6 +193,5 @@ The checks are not in this repository: they need a dump of the game.
   cannot tell.
 - Check mode runs each kernel on private copies of the memory it is given (`src/shadow.rs`), so the lifted routine
   always runs on memory as the call found it; a call whose regions cannot all be copied is not counted as compared.
-- The support point is not installed (above); the relative placement's and the support point's kernels are to be
-  replaced by single-pass runs.
+- The relative placement's kernel is to be replaced by a single-pass run.
 - Not yet run in the game, measured, or built whole on Linux.

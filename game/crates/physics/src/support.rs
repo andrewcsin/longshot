@@ -9,9 +9,6 @@
 //! the game ships. The hook tells it the policy is that one (`grouping_verified`) when the host says no ExeFS patch of
 //! the build writes any of the four bytes (`host_sys::info::exefs_overlaps`); a patched policy, or a host that cannot
 //! tell, runs the routine lifted. The hook holds no copy of the game's bytes.
-//!
-//! Not installed ([`crate::UNWIRED`]): its kit's check is being extended for ties of subnormal products under flush to
-//! zero.
 
 use core::cell::Cell;
 use std::thread::LocalKey;

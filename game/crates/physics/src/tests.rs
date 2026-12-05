@@ -539,11 +539,12 @@ fn the_switch_installs_every_callback_or_none() {
             "physics.bodyBox",
             "physics.contact",
             "physics.epaBox",
+            "physics.support",
             "physics.relXf",
             "physics.triangle"
         ]
     );
-    assert_eq!(unwired, ["physics.support"], "installed nothing");
+    assert!(unwired.is_empty(), "every piece installed");
     for n in names.into_iter().chain(unwired) {
         assert!(SiteId::by_name(n).is_some(), "{n}: no row in sites.toml");
     }

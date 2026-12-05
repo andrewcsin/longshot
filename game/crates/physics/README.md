@@ -2,10 +2,9 @@
 
 Routines of the game's physics on host kernels (`HOS_NATIVE_PHYSICS`, on by default): the convex vertex set's box, the
 oriented box's world box, the body box update at the solver's last substep, the contact set-up, the EPA points' box,
-the relative placement of two transforms and the narrow phase's triangle set-up run on host code that gives the game's
-results bit for bit, and the lifted code runs whatever a kernel declines. The small convex shape's support point is
-written and tested but not installed (`src/lib.rs`'s `UNWIRED`: its kit's check is being extended for ties of
-subnormal products under flush to zero). What each piece is, how its kernel was written and what was proven:
+the small convex shape's support point, the relative placement of two transforms and the narrow phase's triangle
+set-up run on host code that gives the game's results bit for bit, and the lifted code runs whatever a kernel declines.
+What each piece is, how its kernel was written and what was proven:
 [docs/dev/reference/native-physics](../../../docs/dev/reference/native-physics/README.md).
 
 ## Main parts
@@ -18,8 +17,8 @@ subnormal products under flush to zero). What each piece is, how its kernel was 
   `src/ffi.rs`'s test.
 - `src/lib.rs`: the switch, `HOS_AB`, the float-mode gate, the guest-memory resolvers the kernels are given (the
   routine's own frame refused; outputs outside the game's loaded image), and `callbacks()`, the engine callbacks
-  `game_core::engine` installs at start (none with `HOS_NATIVE_PHYSICS=0`; `ENGINE`, the installed ones, `UNWIRED`,
-  the ones not installed yet and why); `end()` at the close.
+  `game_core::engine` installs at start (none with `HOS_NATIVE_PHYSICS=0`; `ENGINE`, the installed ones; `UNWIRED`,
+  any held back and why, none now); `end()` at the close.
 - `src/whole.rs`: the hook of a whole function, which every piece is (entry sites): the gate, the routine's frame
   (aligned, in the window, outside the image), the regions the routine may write refused in the game's image before
   any store, the kernel, the marks of what it wrote, x0 and FPSR's QC handed back, and check mode's compare.

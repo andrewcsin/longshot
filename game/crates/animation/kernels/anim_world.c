@@ -3,465 +3,429 @@
 #include <string.h>
 
 #ifdef __FAST_MATH__
-#error "anim_world requires round-to-nearest arithmetic without reassociation"
+#error This kernel requires round-to-nearest arithmetic without reassociation.
 #endif
 
-#define SIGN UINT32_C(0x80000000)
-#define INF  UINT32_C(0x7f800000)
-#define HIDDEN UINT32_C(0x00800000)
-#define QUIET UINT32_C(0x00400000)
+typedef struct {
+    uint64_t at;
+    uint32_t bytes;
+    int reason;
+    const AnimWorldCall *call;
+} Access;
 
-static uint32_t bits_at(const void *p)
-{
-    uint32_t v;
-    memcpy(&v, p, sizeof v);
-    return v;
-}
-
-static uint64_t address_at(const void *p)
-{
-    uint64_t v;
-    memcpy(&v, p, sizeof v);
-    return v;
-}
-
-static int overlaps(uint64_t a, uint64_t n, uint64_t b, uint64_t m)
+static int intersects(uint64_t a, unsigned n, uint64_t b, unsigned m)
 {
     return a - b < m || b - a < n;
 }
 
-static int has(uint32_t flags, uint32_t mask)
+static const unsigned char *field(Access *s, uint64_t a, unsigned n)
 {
-    return (flags & mask) == mask;
-}
-
-/* Exact finite arithmetic for the exceptional path and machines without FMA.
-   A term is an unsigned integer times a power of two, with a separate sign. */
-static uint32_t significand(uint32_t v)
-{
-    return (v & (HIDDEN - 1)) | ((v & INF) ? HIDDEN : 0);
-}
-
-static int power(uint32_t v)
-{
-    int e = (v & INF) >> 23;
-    return (e ? e : 1) - 150;
-}
-
-struct arithmetic {
-    int fz;
-    int narrow;
-};
-
-static uint32_t rounded(uint64_t m, int e, uint32_t sign, struct arithmetic *mode)
-{
-    if (!m)
-        return sign;
-    int high = 63 - __builtin_clzll(m);
-    int exponent = high + e;
-    if (exponent > 127)
-        return sign | INF;
-    int unit = exponent < -126 ? -149 : exponent - 23;
-    int shift = unit - e;
-    uint64_t fraction;
-    if (shift <= 0) {
-        fraction = m << -shift;
-    } else if (shift >= 64) {
-        fraction = shift == 64 && m > (UINT64_C(1) << 63);
-    } else {
-        fraction = m >> shift;
-        uint64_t half = UINT64_C(1) << (shift - 1);
-        uint64_t tail = m & (half + half - 1);
-        fraction += tail > half || (tail == half && (fraction & 1));
+    if (intersects(a, n, s->at, s->bytes)) {
+        s->reason = ANIM_WORLD_ALIAS;
+        return NULL;
     }
-    /* Below the normal range, rounding in units of 2^-149 gives HIDDEN
-       exactly when the lift rounds up to the smallest normal. Arm flushes
-       on the exact magnitude, so that operation requires a decline. */
-    if (mode->fz && exponent < -126) {
-        mode->narrow |= fraction == HIDDEN;
-        return sign;
-    }
-    /* Adding the implicit leading bit carries into the exponent on rounding up. */
-    uint32_t base = exponent < -126 ? 0 : (uint32_t)(exponent + 126) << 23;
-    return sign | (base + (uint32_t)fraction);
+    return s->call->range(a, n);
 }
+
+static int address_word(AnimWorldRange read, uint64_t at, uint64_t *word)
+{
+    const void *p = read(at, 8);
+    if (!p)
+        return 0;
+    memcpy(word, p, 8);
+    return 1;
+}
+
+static uint32_t word32(const void *p)
+{
+    uint32_t v;
+    memcpy(&v, p, 4);
+    return v;
+}
+
+static float as_float(uint32_t bits)
+{
+    float v;
+    memcpy(&v, &bits, 4);
+    return v;
+}
+
+static uint32_t as_bits(float v)
+{
+    uint32_t bits;
+    memcpy(&bits, &v, 4);
+    return bits;
+}
+
+#define MAG UINT32_C(0x7fffffff)
+#define INF UINT32_C(0x7f800000)
+#define QUIET UINT32_C(0x00400000)
+#define NORMAL UINT32_C(0x00800000)
+
+/* Keep the low part of an exact product-plus-add in two binary64 numbers.
+   All binary32 products, including the tiniest, are exact in binary64. */
+static double sum_error(double a, double b, double sum)
+{
+    if (__builtin_fabs(a) >= __builtin_fabs(b))
+        return b - (sum - a);
+    return a - (sum - b);
+}
+
+typedef struct {
+    int fz, boundary;
+} Arithmetic;
 
 static uint32_t operand(uint32_t v, int fz)
 {
-    return fz && (v & ~SIGN) < HIDDEN ? v & SIGN : v;
-}
-
-static int signaling(uint32_t v)
-{
-    return (v & ~SIGN) > INF && !(v & QUIET);
+    return fz && (v & MAG) < NORMAL ? v & ~MAG : v;
 }
 
 static uint32_t nan_pair(uint32_t a, uint32_t b)
 {
-    if (signaling(a)) return a | QUIET;
-    if (signaling(b)) return b | QUIET;
-    return (a & ~SIGN) > INF ? a : b;
+    if ((a & MAG) > INF && !(a & QUIET)) return a | QUIET;
+    if ((b & MAG) > INF && !(b & QUIET)) return b | QUIET;
+    return (a & MAG) > INF ? a : b;
 }
 
-static uint32_t product(uint32_t a, uint32_t b, struct arithmetic *mode)
+static uint32_t product(Arithmetic *fp, uint32_t a, uint32_t b)
 {
-    a = operand(a, mode->fz);
-    b = operand(b, mode->fz);
-    uint32_t x = a & ~SIGN, y = b & ~SIGN, sign = (a ^ b) & SIGN;
-    if (x > INF || y > INF)
-        return nan_pair(a, b);
-    if (x == INF || y == INF)
-        return x && y ? sign | INF : INF | QUIET;
-    return rounded((uint64_t)significand(a) * significand(b),
-                   power(a) + power(b), sign, mode);
+    a = operand(a, fp->fz);
+    b = operand(b, fp->fz);
+    uint32_t x = a & MAG, y = b & MAG;
+    if (x > INF || y > INF) return nan_pair(a, b);
+    if ((!x && y == INF) || (!y && x == INF)) return INF | QUIET;
+    uint32_t r = as_bits(as_float(a) * as_float(b));
+    if (fp->fz && (r & MAG) == NORMAL &&
+        (double)as_float(x) * as_float(y) < (double)as_float(NORMAL))
+        fp->boundary = 1;
+    return operand(r, fp->fz);
 }
 
-static uint64_t shift_sticky(uint64_t x, unsigned distance)
+static uint32_t fused(Arithmetic *fp, uint32_t a, uint32_t b, uint32_t c)
 {
-    if (!distance) return x;
-    if (distance >= 64) return x != 0;
-    return (x >> distance) | ((x << (64 - distance)) != 0);
-}
-
-static uint32_t fused(uint32_t a, uint32_t b, uint32_t c, struct arithmetic *mode)
-{
-    a = operand(a, mode->fz);
-    b = operand(b, mode->fz);
-    c = operand(c, mode->fz);
-    uint32_t x = a & ~SIGN, y = b & ~SIGN, z = c & ~SIGN;
-    uint32_t sign = (a ^ b) & SIGN;
-    if (x >= INF || y >= INF || z >= INF) {
-        if (signaling(c)) return c | QUIET;
-        if ((!x && y == INF) || (!y && x == INF)) return INF | QUIET;
-        if (signaling(a)) return a | QUIET;
-        if (signaling(b)) return b | QUIET;
-        if (z > INF) return c;
-        if (x > INF) return a;
-        if (y > INF) return b;
-        if (x == INF || y == INF)
-            return z == INF && (c & SIGN) != sign ? INF | QUIET : INF | sign;
-        return c;
+    a = operand(a, fp->fz);
+    b = operand(b, fp->fz);
+    c = operand(c, fp->fz);
+    uint32_t x = a & MAG, y = b & MAG, z = c & MAG;
+    if (z > INF && !(c & QUIET)) return c | QUIET;
+    if (x > INF && !(a & QUIET)) return a | QUIET;
+    if (y > INF && !(b & QUIET)) return b | QUIET;
+    if ((!x && y == INF) || (!y && x == INF)) return INF | QUIET;
+    if (z > INF) return c;
+    if (x > INF || y > INF) return nan_pair(a, b);
+    if (x == INF || y == INF) {
+        uint32_t inf = ((a ^ b) & ~MAG) | INF;
+        return z == INF && c != inf ? INF | QUIET : inf;
     }
-    uint64_t p = (uint64_t)significand(a) * significand(b);
-    int ep = power(a) + power(b);
-    if (!p) return z ? c : sign & c;
-    if (!z) return rounded(p, ep, sign, mode);
+    if (z == INF) return c;
 
-    uint64_t q = significand(c);
-    /* Leave a carry bit above both terms and at least 15 guard bits below
-       the product. Only a strictly smaller term can lose bits on alignment. */
-    int lp = __builtin_clzll(p) - 1, lq = __builtin_clzll(q) - 1;
-    p <<= lp;
-    q <<= lq;
-    ep -= lp;
-    int eq = power(c) - lq;
-    if (ep < eq || (ep == eq && p < q)) {
-        uint64_t temp = p; p = q; q = temp;
-        int et = ep; ep = eq; eq = et;
-        uint32_t other_sign = c & SIGN;
-        c = sign;
-        sign = other_sign;
+    double p = (double)as_float(a) * as_float(b);
+    double add = as_float(c);
+    double s = p + add;
+    double err = sum_error(p, add, s);
+    /* Round to odd before narrowing. A discarded tail can only affect the
+       final rounding when the double sits on a binary32 midpoint. */
+    uint64_t u;
+    memcpy(&u, &s, sizeof u);
+    if (err != 0 && !(u & 1)) {
+        u += ((err > 0) == (s > 0)) ? UINT64_C(1) : UINT64_MAX;
+        memcpy(&s, &u, sizeof s);
     }
-    q = shift_sticky(q, (unsigned)(ep - eq));
-    uint64_t magnitude = sign == (c & SIGN) ? p + q : p - q;
-    return magnitude ? rounded(magnitude, ep, sign, mode) : 0;
+    uint32_t r = as_bits((float)s);
+    if (fp->fz && (r & MAG) == NORMAL &&
+        __builtin_fabs(s) < (double)as_float(NORMAL))
+        fp->boundary = 1;
+    return operand(r, fp->fz);
 }
 
-static uint32_t sum(uint32_t a, uint32_t b, struct arithmetic *mode)
+static uint32_t add(Arithmetic *fp, uint32_t a, uint32_t b)
 {
-    if ((a & ~SIGN) > INF || (b & ~SIGN) > INF)
-        return nan_pair(a, b);
-    return fused(a, UINT32_C(0x3f800000), b, mode);
+    a = operand(a, fp->fz);
+    b = operand(b, fp->fz);
+    if ((a & MAG) > INF || (b & MAG) > INF) return nan_pair(a, b);
+    if ((a & MAG) == INF && (a ^ b) == UINT32_C(0x80000000))
+        return INF | QUIET;
+    return operand(as_bits(as_float(a) + as_float(b)), fp->fz);
 }
 
-static uint32_t reciprocal(uint32_t a, int fz)
+static uint32_t reciprocal(Arithmetic *fp, uint32_t a)
 {
-    a = operand(a, fz);
-    uint32_t x = a & ~SIGN;
-    if (x > INF) return a | QUIET;
-    if (!x) return (a & SIGN) | INF;
-    if (x == INF || (fz && x > UINT32_C(0x7e800000))) return a & SIGN;
-    float divisor, quotient;
-    memcpy(&divisor, &a, 4);
-    quotient = 1.0f / divisor;
-    memcpy(&a, &quotient, 4);
-    return a;
+    a = operand(a, fp->fz);
+    if ((a & MAG) > INF) return a | QUIET;
+    return operand(as_bits(1.0f / as_float(a)), fp->fz);
 }
 
-/* Null optional records denote steps omitted by this bone's flags. */
-static int exact_matrix(uint8_t *dest, const uint8_t *parent,
-                         const uint8_t *rows, const uint8_t *scale,
-                         const uint8_t *parent_scale, int fz)
+/* Missing rows select identity. Missing scale and ps skip the scale step
+   and parent scale compensation, respectively. */
+static int exact_bone(unsigned char *dst, const unsigned char *parent,
+                      const unsigned char *rows, const unsigned char *scale,
+                      const unsigned char *ps, int fz)
 {
-    struct arithmetic mode = {fz, 0};
-    uint32_t p[4][4], out[4][4];
-    memcpy(p, parent, sizeof p);
-    if (parent_scale) {
+    Arithmetic fp = { fz, 0 };
+    uint32_t m[4][4], out[4][4];
+    memcpy(m, parent, sizeof m);
+    if (ps) {
         for (int k = 0; k < 3; ++k) {
-            uint32_t r = reciprocal(bits_at(parent_scale + 4*k), fz);
+            uint32_t q = reciprocal(&fp, word32(ps + 4*k));
             for (int j = 0; j < 4; ++j)
-                p[k][j] = product(p[k][j], r, &mode);
+                m[k][j] = product(&fp, m[k][j], q);
         }
     }
     if (rows) {
         for (int k = 0; k < 4; ++k) {
-            uint32_t v[4];
-            memcpy(v, rows + 16*k, sizeof v);
-            if (k == 3 && parent_scale)
-                for (int t = 0; t < 3; ++t)
-                    v[t] = product(v[t], bits_at(parent_scale + 4*t), &mode);
+            uint32_t v[3];
+            for (int j = 0; j < 3; ++j) {
+                v[j] = word32(rows + 16*k + 4*j);
+                if (ps && k == 3)
+                    v[j] = product(&fp, v[j], word32(ps + 4*j));
+            }
             for (int j = 0; j < 4; ++j) {
-                uint32_t r = product(p[0][j], v[0], &mode);
-                r = fused(p[1][j], v[1], r, &mode);
-                r = fused(p[2][j], v[2], r, &mode);
+                uint32_t t = product(&fp, m[0][j], v[0]);
+                t = fused(&fp, m[1][j], v[1], t);
+                t = fused(&fp, m[2][j], v[2], t);
                 if (k == 3)
-                    r = parent_scale ? sum(p[3][j], r, &mode) : sum(r, p[3][j], &mode);
-                out[k][j] = r;
+                    t = ps ? add(&fp, m[3][j], t) : add(&fp, t, m[3][j]);
+                out[k][j] = t;
             }
         }
     } else {
-        memcpy(out, p, sizeof out);
+        memcpy(out, m, sizeof out);
     }
-    if (scale)
-        for (int k = 0; k < 3; ++k) {
-            uint32_t s = bits_at(scale + 4*k);
+    if (scale) {
+        for (int k = 0; k < 3; ++k)
             for (int j = 0; j < 4; ++j)
-                out[k][j] = product(out[k][j], s, &mode);
-        }
-    memcpy(dest, out, sizeof out);
-    return !mode.narrow;
+                out[k][j] = product(&fp, out[k][j], word32(scale + 4*k));
+    }
+    memcpy(dst, out, sizeof out);
+    return !fp.boundary;
 }
 
-#if defined(__FMA__) && defined(__AVX2__)
-static __m256 pair(const uint8_t *p)
+#if defined(__AVX2__) && defined(__FMA__)
+static __m256 join(__m128 lo, __m128 hi)
 {
-    return _mm256_loadu_ps((const float *)p);
+    return _mm256_insertf128_ps(_mm256_castps128_ps256(lo), hi, 1);
 }
 
-static __m256i outliers(__m256 v)
+#define SPLAT(x,k) _mm_shuffle_ps((x),(x),_MM_SHUFFLE(k,k,k,k))
+#define BOTH_SPLAT(x,k) _mm256_permute_ps((x),_MM_SHUFFLE(k,k,k,k))
+
+static __m256 chains(__m256 x, __m256 y, __m256 z, __m256 rows)
 {
-    /* Remove the sign. The accepted nonzero exponent interval is 32 wide,
-       centered around unity; both signed zeros are always safe. */
-    __m256i m = _mm256_slli_epi32(_mm256_castps_si256(v), 1);
-    const uint32_t low = (127u - 16) << 24, span = 32u << 24;
-    /* Bias the unsigned interval test so it uses a signed vector compare. */
-    __m256i offset = _mm256_add_epi32(m, _mm256_set1_epi32((int)(SIGN - low)));
-    __m256i bad = _mm256_cmpgt_epi32(offset, _mm256_set1_epi32((int)(SIGN + span - 1)));
-    return _mm256_and_si256(bad, m);
+    __m256 t = _mm256_mul_ps(x, BOTH_SPLAT(rows,0));
+    t = _mm256_fmadd_ps(y, BOTH_SPLAT(rows,1), t);
+    return _mm256_fmadd_ps(z, BOTH_SPLAT(rows,2), t);
 }
 
-static __m256 two_columns(__m256 x, __m256 y, __m256 z, __m256 rows)
+/* Certify each bone using its inputs, including the parent's reciprocals.
+   If all nonzero magnitudes are in [2^-20, 2^20], U and T' are zero or
+   at least 2^-40 in magnitude, hence multiples of 2^-63. Translation
+   products and partial sums are multiples of 2^-126. The rotation rows
+   are multiples of 2^-43, so their chains are multiples of 2^-106 and
+   scaling cannot take a nonzero result below 2^-126. Even the largest
+   scaled chain is below 2^83. Outside these bounds we replay exactly. */
+typedef struct { __m256i least, greatest; } Bounds;
+
+static inline void observe(Bounds *b, __m256 v)
 {
-    __m256 a = _mm256_mul_ps(x, _mm256_permute_ps(rows, 0x00));
-    __m256 b = _mm256_fmadd_ps(y, _mm256_permute_ps(rows, 0x55), a);
-    return _mm256_fmadd_ps(z, _mm256_permute_ps(rows, 0xaa), b);
+    __m256i mag = _mm256_slli_epi32(_mm256_castps_si256(v), 1);
+    b->least = _mm256_min_epu32(b->least, _mm256_sub_epi32(mag, _mm256_set1_epi32(1)));
+    b->greatest = _mm256_max_epu32(b->greatest, mag);
 }
 
-static __m256 xy_factors(__m128 v)
+static inline int ordinary(Bounds b)
 {
-    return _mm256_permutevar8x32_ps(_mm256_castps128_ps256(v),
-                                    _mm256_setr_epi32(0,0,0,0,1,1,1,1));
+    __m256i lo = _mm256_set1_epi32((int)(as_bits(0x1p-20f)*2-1));
+    __m256i hi = _mm256_set1_epi32((int)(as_bits(0x1p20f)*2));
+    __m256i a = _mm256_cmpeq_epi32(b.least, _mm256_max_epu32(b.least, lo));
+    __m256i z = _mm256_cmpeq_epi32(b.greatest, _mm256_min_epu32(b.greatest, hi));
+    return (unsigned)_mm256_movemask_epi8(_mm256_and_si256(a,z)) == UINT32_MAX;
 }
 
-static inline int matrix(uint8_t *dest, const uint8_t *parent,
-                          const uint8_t *rows, const uint8_t *scale,
-                          const uint8_t *parent_scale, int fz)
+static inline void fast_bone(unsigned char *dst, const unsigned char *parent,
+                             const unsigned char *rows, const unsigned char *scale,
+                             const unsigned char *ps, Bounds *b)
 {
-    __m256 p01 = pair(parent), p23 = pair(parent + 32);
-    if (rows || scale || parent_scale) {
-        __m128 sc = _mm_setzero_ps(), ps = _mm_setzero_ps();
-        if (scale) sc = _mm_loadu_ps((const float *)scale);
-        if (parent_scale) ps = _mm_loadu_ps((const float *)parent_scale);
-        __m256 r01 = _mm256_setzero_ps(), r23 = _mm256_setzero_ps();
-        if (rows) {
-            r01 = pair(rows);
-            r23 = pair(rows + 32);
-        }
-        /* For magnitudes in [2^-16, 2^16) and zero, the compensated columns
-           have magnitude >= 2^-32 or are zero. Products in a rotation chain
-           are multiples of 2^-94, and those in a translation chain of 2^-110.
-           Rounding, cancellation and final scaling stay in normal range. */
-        if (fz) {
-            __m256i bad = _mm256_or_si256(outliers(p01), outliers(p23));
-            bad = _mm256_or_si256(bad, outliers(_mm256_set_m128(ps, sc)));
-            if (rows)
-                bad = _mm256_or_si256(bad, _mm256_or_si256(outliers(r01), outliers(r23)));
-            if (!_mm256_testz_si256(bad, bad))
-                return exact_matrix(dest, parent, rows, scale, parent_scale, fz);
-        }
-        if (parent_scale) {
-            /* A zero divisor needs the infinity and NaN rules of section 0.3. */
-            if (fz && (_mm_movemask_ps(_mm_cmpeq_ps(ps, _mm_setzero_ps())) & 7)) {
-                return exact_matrix(dest, parent, rows, scale, parent_scale, fz);
-            }
-            __m128 ones = _mm_set1_ps(1);
-            __m128 xyz = _mm_shuffle_ps(ps, ps, _MM_SHUFFLE(2,2,1,0));
-            __m128 q = _mm_div_ps(ones, xyz);
-            p01 = _mm256_mul_ps(p01, xy_factors(q));
-            __m128 z = _mm_mul_ps(_mm256_castps256_ps128(p23), _mm_shuffle_ps(q,q,0xaa));
-            p23 = _mm256_insertf128_ps(p23, z, 0);
-            if (rows) {
-                __m128 t = _mm256_extractf128_ps(r23, 1);
-                t = _mm_mul_ps(_mm_shuffle_ps(t,t,_MM_SHUFFLE(2,2,1,0)), xyz);
-                r23 = _mm256_insertf128_ps(r23, t, 1);
-            }
+    __m256 a = _mm256_loadu_ps((const float *)parent);
+    __m256 d = _mm256_loadu_ps((const float *)(parent+32));
+    if (rows || scale || ps) {
+        observe(b, a);
+        observe(b, d);
+        __m128 x = _mm256_castps256_ps128(a), y = _mm256_extractf128_ps(a,1);
+        __m128 z = _mm256_castps256_ps128(d), last = _mm256_extractf128_ps(d,1);
+        __m128 tscale = _mm_set1_ps(1.0f);
+        if (ps) {
+            tscale = _mm_loadu_ps((const float *)ps);
+            tscale = _mm_shuffle_ps(tscale,tscale,_MM_SHUFFLE(0,2,1,0));
+            __m128 q = _mm_div_ps(_mm_set1_ps(1.0f), tscale);
+            /* A zero divisor makes q infinite and forces the exact replay. */
+            observe(b, join(tscale,q));
+            x = _mm_mul_ps(x,SPLAT(q,0));
+            y = _mm_mul_ps(y,SPLAT(q,1));
+            z = _mm_mul_ps(z,SPLAT(q,2));
         }
         if (rows) {
-            __m256 x = _mm256_permute2f128_ps(p01, p01, 0x00);
-            __m256 y = _mm256_permute2f128_ps(p01, p01, 0x11);
-            __m256 z = _mm256_permute2f128_ps(p23, p23, 0x00);
-            __m128 t = _mm256_extractf128_ps(p23, 1);
-            p01 = two_columns(x, y, z, r01);
-            p23 = two_columns(x, y, z, r23);
-            t = _mm_add_ps(_mm256_extractf128_ps(p23, 1), t);
-            p23 = _mm256_insertf128_ps(p23, t, 1);
+            __m256 r = _mm256_loadu_ps((const float *)rows);
+            __m256 s = _mm256_loadu_ps((const float *)(rows+32));
+            observe(b, r);
+            observe(b, s);
+            if (ps) {
+                __m128 t = _mm256_extractf128_ps(s,1);
+                t = _mm_shuffle_ps(t,t,_MM_SHUFFLE(0,2,1,0));
+                s = _mm256_insertf128_ps(s,_mm_mul_ps(t,tscale),1);
+            }
+            __m256 xx = join(x,x);
+            __m256 yy = join(y,y), zz = join(z,z);
+            a = chains(xx, yy, zz, r);
+            d = chains(xx, yy, zz, s);
+            last = _mm_add_ps(_mm256_extractf128_ps(d,1), last);
+            z = _mm256_castps256_ps128(d);
+        } else {
+            a = join(x,y);
         }
         if (scale) {
-            p01 = _mm256_mul_ps(p01, xy_factors(sc));
-            __m128 z = _mm_mul_ps(_mm256_castps256_ps128(p23), _mm_shuffle_ps(sc,sc,0xaa));
-            p23 = _mm256_insertf128_ps(p23, z, 0);
+            __m128 sc = _mm_loadu_ps((const float *)scale);
+            observe(b, _mm256_zextps128_ps256(sc));
+            a = _mm256_mul_ps(a,join(SPLAT(sc,0),SPLAT(sc,1)));
+            z = _mm_mul_ps(z,SPLAT(sc,2));
         }
-        /* With gradual underflow only NaN selection needs software. Each NaN
-           produced in a used lane propagates to one of the four columns. */
-        if (!fz && _mm256_movemask_ps(_mm256_cmp_ps(p01, p23, _CMP_UNORD_Q)))
-            return exact_matrix(dest, parent, rows, scale, parent_scale, fz);
+        d = join(z,last);
     }
-    _mm256_storeu_ps((float *)dest, p01);
-    _mm256_storeu_ps((float *)(dest + 32), p23);
-    return 1;
+    _mm256_storeu_ps((float *)dst,a);
+    _mm256_storeu_ps((float *)(dst+32),d);
 }
-#else
-#define matrix exact_matrix
 #endif
 
-struct bone_inputs {
-    const uint8_t *parent, *rows, *scale, *parent_scale;
-};
-
-static inline int evaluate(const struct bone_inputs *inputs, uint32_t count,
-                           uint8_t *dest, int fz)
+static inline int traverse(Access *s, AnimWorldOut *out, uint64_t bones,
+                           uint64_t local, uint64_t world,
+                           const unsigned char *initial, int fast)
 {
-    for (uint32_t k = 0; k < count; ++k, dest += ANIM_WORLD_BYTES) {
-        const struct bone_inputs *b = &inputs[k];
-        if (!matrix(dest, b->parent, b->rows, b->scale, b->parent_scale, fz))
-            return 0;
-    }
-    return 1;
-}
-
-static int resolve_matrices(const AnimWorldCall *call, AnimWorldOut *o, int *why)
-{
-    int first = call->first, end = call->end;
-    if (first >= end) {
-        o->written = 0;
-        o->at = 0;
-        o->bytes = 0;
-        *why = ANIM_WORLD_DONE;
-        return 1;
-    }
-    uint32_t count = (uint32_t)end - (uint32_t)first;
-    if (count > ANIM_WORLD_MAX) {
-        *why = ANIM_WORLD_SIZE;
-        return 0;
-    }
-    if (first < 0) goto range_error;
-    AnimWorldRange read = call->range;
-    uint64_t pose = call->pose;
-    const uint8_t *sk = read(pose + ANIM_POSE_SKELETON, 8);
-    const uint8_t *arrays = read(pose + ANIM_POSE_LOCAL, 16);
-    if (!sk || !arrays) goto range_error;
-    uint64_t bone_word = address_at(sk) + ANIM_SKEL_BONES;
-    const uint8_t *bw = read(bone_word, 8);
-    if (!bw) goto range_error;
-    uint64_t bones = address_at(bw), local = address_at(arrays), world = address_at(arrays + 8);
-    uint64_t at = world + (uint64_t)first * ANIM_WORLD_BYTES;
-    uint32_t bytes = count * ANIM_WORLD_BYTES;
-    if (overlaps(at, bytes, pose + ANIM_POSE_SKELETON, 8) ||
-        overlaps(at, bytes, pose + ANIM_POSE_LOCAL, 16) ||
-        overlaps(at, bytes, bone_word, 8)) goto alias_error;
-    const uint8_t *initial = read(at, bytes);
-    if (!initial) goto range_error;
-
-    uint64_t bone = bones + (uint64_t)first * ANIM_BONE_BYTES + ANIM_BONE_PARENT;
-    uint64_t record = local + (uint64_t)first * ANIM_LOCAL_BYTES;
-    int near_records = overlaps(at, bytes, bone, (count-1)*ANIM_BONE_BYTES + 2) ||
-                       overlaps(at, bytes, record, count*ANIM_LOCAL_BYTES);
-    struct bone_inputs inputs[ANIM_WORLD_MAX];
-    for (uint32_t k = 0; k < count; ++k, bone += ANIM_BONE_BYTES, record += ANIM_LOCAL_BYTES) {
-        const uint8_t *bp = read(bone, 2);
-        const uint8_t *fp = read(record, 4);
-        if (!bp || !fp) goto range_error;
-        if (near_records && (overlaps(at, bytes, bone, 2) || overlaps(at, bytes, record, 4)))
-            goto alias_error;
+    const AnimWorldCall *c = s->call;
+    const unsigned char *prior_scale[ANIM_WORLD_MAX];
+#if defined(__AVX2__) && defined(__FMA__)
+    Bounds bounds = { _mm256_set1_epi32(-1), _mm256_setzero_si256() };
+#else
+    (void)fast;
+#endif
+    uint32_t first = (uint32_t)c->first, count = s->bytes / 64;
+    uint64_t bi = bones + (uint64_t)first*ANIM_BONE_BYTES + ANIM_BONE_PARENT;
+    uint64_t li = local + (uint64_t)first*ANIM_LOCAL_BYTES;
+    for (uint32_t k = 0; k < count; ++k, bi += ANIM_BONE_BYTES, li += ANIM_LOCAL_BYTES) {
+        const unsigned char *pi = field(s, bi, 2);
+        const unsigned char *fl = field(s, li, 4);
+        if (!pi || !fl) return s->reason;
         uint16_t p;
-        memcpy(&p, bp, 2);
-        uint32_t flags = bits_at(fp);
-        int identity = has(flags, ANIM_FLAG_IDENTITY);
-        int unit = has(flags, ANIM_FLAG_UNIT_SCALE);
-        const uint8_t *rows = NULL, *scale = NULL;
-        if (!unit || !identity) {
-            uint64_t field = record + (unit ? ANIM_LOCAL_ROWS : ANIM_LOCAL_SCALE);
-            uint32_t size = (unit ? 0 : 16) + (identity ? 0 : 64);
-            if (near_records && overlaps(at, bytes, field, size)) goto alias_error;
-            const uint8_t *block = read(field, size);
-            if (!block) goto range_error;
-            if (!unit) scale = block;
-            if (!identity) rows = block + (unit ? 0 : 16);
+        memcpy(&p, pi, 2);
+        uint32_t rel = (uint32_t)p - first;
+        const unsigned char *parent;
+        if (rel < k) parent = out->data + 64*rel;
+        else if (rel < count) parent = initial + 64*rel;
+        else {
+            parent = c->range(world + (uint64_t)p*64, 64);
+            if (!parent) return ANIM_WORLD_RANGE;
         }
-        const uint8_t *parent;
-        uint32_t relative = (uint32_t)(p - first);
-        if (relative < count) {
-            const uint8_t *source = relative < k ? o->data : initial;
-            parent = source + relative * ANIM_WORLD_BYTES;
-        } else {
-            parent = read(world + (uint64_t)p*ANIM_WORLD_BYTES, ANIM_WORLD_BYTES);
-            if (!parent) goto range_error;
-        }
-        inputs[k] = (struct bone_inputs){parent, rows, scale, NULL};
-        if (flags & ANIM_FLAG_COMPENSATE) {
-            /* The current and earlier local records have already been checked.
-               A null scale pointer means both UNIT_SCALE bits were set. */
-            if (relative <= k) {
-                inputs[k].parent_scale = inputs[relative].scale;
+
+        uint32_t flags = word32(fl);
+        int unit = (flags & ANIM_FLAG_UNIT_SCALE) == ANIM_FLAG_UNIT_SCALE;
+        int ident = (flags & ANIM_FLAG_IDENTITY) == ANIM_FLAG_IDENTITY;
+        const unsigned char *ps = NULL, *scale = NULL, *rows = NULL;
+        unsigned char wrapped_rows[64];
+        if (!unit || !ident) {
+            unsigned offset = unit ? ANIM_LOCAL_ROWS : ANIM_LOCAL_SCALE;
+            unsigned bytes = (unit ? 0 : 16) + (ident ? 0 : 64);
+            uint64_t at = li + offset;
+            const unsigned char *tail = field(s, at, bytes);
+            if (tail) {
+                if (!unit) scale = tail;
+                if (!ident) rows = tail + (unit ? 0 : 16);
             } else {
-                uint64_t pr = local + (uint64_t)p * ANIM_LOCAL_BYTES;
-                if (overlaps(at, bytes, pr, 4)) goto alias_error;
-                const uint8_t *pf = read(pr, 4);
-                if (!pf) goto range_error;
-                if (!has(bits_at(pf), ANIM_FLAG_UNIT_SCALE)) {
-                    if (overlaps(at, bytes, pr + ANIM_LOCAL_SCALE, 16)) goto alias_error;
-                    inputs[k].parent_scale = read(pr + ANIM_LOCAL_SCALE, 16);
-                    if (!inputs[k].parent_scale) goto range_error;
+                /* Across address zero the fields can be valid separately
+                   even though they cannot be resolved as one host span. */
+                if (s->reason == ANIM_WORLD_ALIAS || at <= UINT64_MAX - (bytes-1))
+                    return s->reason;
+                if (!unit) {
+                    scale = field(s, at, 16);
+                    if (!scale) return s->reason;
+                }
+                if (!ident) {
+                    for (unsigned j = 0; j < 4; ++j) {
+                        const void *r = field(s, li + ANIM_LOCAL_ROWS + j*16, 16);
+                        if (!r) return s->reason;
+                        memcpy(wrapped_rows + j*16, r, 16);
+                    }
+                    rows = wrapped_rows;
                 }
             }
         }
+        prior_scale[k] = scale;
+        if (flags & ANIM_FLAG_COMPENSATE) {
+            if (rel <= k) {
+ps = prior_scale[rel];
+            } else {
+                uint64_t pl = local + (uint64_t)p*ANIM_LOCAL_BYTES;
+                const unsigned char *pf = field(s, pl, 4);
+                if (!pf) return s->reason;
+                if ((word32(pf) & ANIM_FLAG_UNIT_SCALE) != ANIM_FLAG_UNIT_SCALE) {
+                    ps = field(s, pl + ANIM_LOCAL_SCALE, 16);
+                    if (!ps) return s->reason;
+                }
+            }
+        }
+        unsigned char *dst = out->data + 64*k;
+#if defined(__AVX2__) && defined(__FMA__)
+        if (fast) fast_bone(dst, parent, rows, scale, ps, &bounds);
+        else
+#endif
+        if (!exact_bone(dst, parent, rows, scale, ps, c->fz)) return ANIM_WORLD_NARROW;
     }
-    if (!call->store(at, bytes)) {
-        *why = ANIM_WORLD_STORE;
-        return 0;
-    }
-    if (!(call->fz ? evaluate(inputs, count, o->data, 1) : evaluate(inputs, count, o->data, 0))) {
-        *why = ANIM_WORLD_NARROW;
-        return 0;
-    }
-    o->written = 1;
-    o->at = at;
-    o->bytes = bytes;
-    *why = ANIM_WORLD_DONE;
-    return 1;
-
-range_error:
-    *why = ANIM_WORLD_RANGE;
-    return 0;
-alias_error:
-    *why = ANIM_WORLD_ALIAS;
-    return 0;
+#if defined(__AVX2__) && defined(__FMA__)
+    if (fast && !ordinary(bounds)) return ANIM_WORLD_VALUE;
+#endif
+    return ANIM_WORLD_DONE;
 }
 
 int anim_world(const AnimWorldCall *call, AnimWorldOut *o, int *why)
 {
-    unsigned int csr = _mm_getcsr();
-    int done = resolve_matrices(call, o, why);
-    _mm_setcsr(csr);
-    return done;
+    *why = ANIM_WORLD_DONE;
+    if (call->first >= call->end) {
+        o->written = 0;
+        return 1;
+    }
+    uint32_t count = (uint32_t)call->end - (uint32_t)call->first;
+    if (count > ANIM_WORLD_MAX) {
+        *why = ANIM_WORLD_SIZE;
+        return 0;
+    }
+    *why = ANIM_WORLD_RANGE;
+    if (call->first < 0) return 0;
+    uint64_t sk, bones, local, world, pose = call->pose;
+    if (!address_word(call->range, pose, &sk) ||
+        !address_word(call->range, sk + ANIM_SKEL_BONES, &bones) ||
+        !address_word(call->range, pose + ANIM_POSE_LOCAL, &local) ||
+        !address_word(call->range, pose + ANIM_POSE_WORLD, &world)) return 0;
+    Access s = {world + (uint64_t)call->first*64, count*64, ANIM_WORLD_RANGE, call};
+    if (s.at > UINT64_MAX - (s.bytes - 1)) return 0;
+    if (intersects(pose, 8, s.at, s.bytes) ||
+        intersects(pose + ANIM_POSE_LOCAL, 16, s.at, s.bytes) ||
+        intersects(sk + ANIM_SKEL_BONES, 8, s.at, s.bytes)) {
+        *why = ANIM_WORLD_ALIAS;
+        return 0;
+    }
+    const unsigned char *initial = call->range(s.at, s.bytes);
+    if (!initial) return 0;
+    unsigned mxcsr = _mm_getcsr();
+#if defined(__AVX2__) && defined(__FMA__)
+    *why = traverse(&s, o, bones, local, world, initial, 1);
+    if (*why == ANIM_WORLD_VALUE)
+#endif
+    *why = traverse(&s, o, bones, local, world, initial, 0);
+    _mm_setcsr(mxcsr);
+    if (*why != ANIM_WORLD_DONE) return 0;
+    if (!call->store(s.at, s.bytes)) {
+        *why = ANIM_WORLD_STORE;
+        return 0;
+    }
+    o->written = 1;
+    o->at = s.at;
+    o->bytes = s.bytes;
+    return 1;
 }

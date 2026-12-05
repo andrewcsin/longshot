@@ -152,6 +152,46 @@ pub fn main_image() -> MainImage {
     }
 }
 
+// Set at game initialization before any guest thread runs. Replaced for each new image.
+#[cfg(not(feature = "fake"))]
+static EXEFS_WRITES: std::sync::RwLock<Option<Vec<(u64, u64)>>> = std::sync::RwLock::new(None);
+
+/// Publish a build's sorted, disjoint patch intervals in guest coordinates, or unknown.
+pub fn set_exefs_writes(ranges: Option<Vec<(u64, u64)>>) {
+    let ranges = ranges.filter(|v| v.iter().all(|&(lo, hi)| lo < hi) && v.windows(2).all(|w| w[0].1 <= w[1].0));
+    #[cfg(feature = "fake")]
+    crate::fake::set_patch_ranges(ranges);
+    #[cfg(not(feature = "fake"))]
+    {
+        *EXEFS_WRITES.write().unwrap() = ranges;
+    }
+}
+
+/// Whether any build-time ExeFS patch could write a byte in these (address, length) spans.
+/// A missing manifest or an overflowing query cannot establish that data is stock.
+#[must_use]
+pub fn exefs_overlaps(spans: &[(u64, u64)]) -> Option<bool> {
+    #[cfg(feature = "fake")]
+    {
+        crate::fake::with_patch_ranges(|writes| overlap(writes?, spans))
+    }
+    #[cfg(not(feature = "fake"))]
+    {
+        overlap(EXEFS_WRITES.read().unwrap().as_deref()?, spans)
+    }
+}
+
+fn overlap(writes: &[(u64, u64)], spans: &[(u64, u64)]) -> Option<bool> {
+    for &(a, len) in spans {
+        let end = a.checked_add(len)?;
+        let i = writes.partition_point(|&(_, hi)| hi <= a);
+        if len != 0 && writes.get(i).is_some_and(|&(lo, _)| lo < end) {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
 /// The loaded image's span, every module the build loads (rtld, main, the subsdks, the sdk): `(base, end)`, `(0, 0)`
 /// before the game module loads.
 #[must_use]

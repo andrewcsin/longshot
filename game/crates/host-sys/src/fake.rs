@@ -61,6 +61,7 @@ struct Host {
     sys_fail: bool,
     main_image: crate::info::MainImage,
     image_span: (u64, u64),
+    patch_ranges: Option<Vec<(u64, u64)>>,
     romfs_dir: Option<String>,
     resolved: HashMap<String, String>,
     input: InputState,
@@ -304,6 +305,13 @@ pub(crate) fn main_image() -> crate::info::MainImage {
 /// Sets the loaded image's span (`info::image_span`): `(base, end)`.
 pub fn set_image_span(base: u64, end: u64) {
     with(|h| h.image_span = (base, end));
+}
+
+pub(crate) fn set_patch_ranges(ranges: Option<Vec<(u64, u64)>>) {
+    with(|h| h.patch_ranges = ranges);
+}
+pub(crate) fn with_patch_ranges<T>(f: impl FnOnce(Option<&[(u64, u64)]>) -> T) -> T {
+    with(|h| f(h.patch_ranges.as_deref()))
 }
 
 pub(crate) fn image_span() -> (u64, u64) {

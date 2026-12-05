@@ -207,6 +207,11 @@ impl Ui {
         let (ax, ay) = (origin % 3, origin / 3 % 3);
         let layout = mem.layout_of(pane);
         let layout_changed = self.nodes[i].layout != layout;
+        if parent == 0 && layout_changed {
+            // (a layout's root first seen: its squeezed panes noted, before the panes made from it are placed. A layout
+            // built before the mod started, as after the mod is switched off and on, gets no ui.layoutBuilt)
+            self.note_squeezed(mem, layout);
+        }
         if layout_changed || self.nodes[i].reclassify {
             let (class, lname) = mem.classify(pane, layout);
             let n = &mut self.nodes[i];
@@ -354,8 +359,8 @@ impl Ui {
         (wide, tall)
     }
 
-    /// A layout's panes just built (the site `ui.layoutBuilt`): its [`Rule::Squeeze`] panes noted (the system
-    /// overlay's header and prompt bar), the ones of layouts let go forgotten.
+    /// A layout's panes just built (the site `ui.layoutBuilt`), or its root first placed ([`Ui::placed`]): its
+    /// [`Rule::Squeeze`] panes noted (the system overlay's header and prompt bar), the ones of layouts let go forgotten.
     pub fn note_squeezed(&mut self, mem: &impl PaneMem, layout: u64) {
         self.squeezed.retain(|&(p, l)| l != layout && mem.alive(p, l));
         let panes = mem.layout_panes(layout);

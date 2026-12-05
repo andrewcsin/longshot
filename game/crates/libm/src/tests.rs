@@ -104,3 +104,25 @@ fn nested_checks_follow_the_context() {
     drop(outer);
     assert!(Comparison::enter(&raw mut first).is_some());
 }
+
+#[test]
+fn sincos_declines_if_either_word_meets_the_loaded_image() {
+    if !cpu_can_answer() { return; }
+    const BASE: u64 = 1 << 36;
+    host_sys::fake::reset();
+    host_sys::fake::map(BASE, 40);
+    host_sys::fake::set_image_span(BASE + 8, BASE + 24);
+    for (a, b) in [(5, 32), (32, 23), (12, 32)] {
+        host_sys::fake::write(BASE, &[0xa5; 40]);
+        let mut c = Ctx::zeroed();
+        c.x[0] = BASE + a;
+        c.x[1] = BASE + b;
+        assert_eq!(unsafe { dispatch(&raw mut c, 0, SINCOS, Mode::On, true) }, 0);
+        assert_eq!(host_sys::fake::read(BASE, 40), [0xa5; 40]);
+        assert!(host_sys::fake::marks().is_empty());
+    }
+    let mut c = Ctx::zeroed();
+    c.x[0] = BASE + 4;
+    c.x[1] = BASE + 24;
+    assert_eq!(unsafe { dispatch(&raw mut c, 0, SINCOS, Mode::On, true) }, 1);
+}

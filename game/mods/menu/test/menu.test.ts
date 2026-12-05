@@ -515,9 +515,9 @@ const PLACED: Record<string, readonly string[]> = {
   fog_settings: [
     "fog_volumetric_off", "fog_preset", "fog_use_global_settings", "# fog_ground",
     "fog_ground_enabled", "fog_ground_near_density", "fog_ground_far_density", "fog_ground_noise",
-    "fog_ground_scattering", "fog_ground_absorption", "fog_ground_emission", "fog_reset_ground", "# fog_sky",
+    "fog_ground_scattering_percent", "fog_ground_absorption", "fog_ground_emission_percent", "fog_reset_ground", "# fog_sky",
     "fog_sky_enabled", "fog_sky_near_density", "fog_sky_far_density", "fog_sky_noise",
-    "fog_sky_scattering", "fog_sky_absorption", "fog_sky_emission", "fog_reset_sky",
+    "fog_sky_scattering_percent", "fog_sky_absorption", "fog_sky_emission_percent", "fog_reset_sky",
   ],
   discord_settings: [
     "text", "image", "imageText", "appId", "modsMaySet",
@@ -724,9 +724,10 @@ export default {
       const density = d.key.endsWith("_density");
       const noise = d.key.endsWith("_noise");
       const absorption = d.key.endsWith("_absorption");
-      const lo = density ? -10 : absorption ? -11 : -1;
-      return { ...d, lo, hi: density ? 2000 : noise ? 300 : absorption ? 30 : 50,
-        step: density ? 10 : 1, default: lo, unit: density ? "x" : noise ? "%" : undefined };
+      const step = noise || absorption ? 1 : 10;
+      const lo = absorption ? -11 : -step;
+      return { ...d, lo, hi: density ? 2000 : noise ? 300 : absorption ? 30 : 500,
+        step, default: lo, unit: density ? "x" : absorption ? undefined : "%" };
     });
     const sliders = decls.filter((d) => d.page === "fog_settings" && d.kind === "slider");
     assert.equal(sliders.length, 12);
@@ -744,7 +745,8 @@ export default {
     assert.ok(texts(game).filter((value) => value === "Game's").length >= sliders.length);
 
     for (const [key, step, zero] of [["fog_ground_near_density", 10, "x0.0"], ["fog_ground_noise", 1, "0.0%"],
-      ["fog_ground_absorption", 1, "0.0"]] as const) {
+      ["fog_ground_scattering_percent", 10, "0.0%"], ["fog_ground_absorption", 1, "0.0"],
+      ["fog_ground_emission_percent", 10, "0.0%"]] as const) {
       await focusOn(game, key);
       game.ui.nav("right");
       await drawn(game);

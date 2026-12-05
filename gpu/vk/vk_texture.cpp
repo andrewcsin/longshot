@@ -3267,7 +3267,8 @@ bool range_opaque(uint64_t gpu, uint64_t at, uint64_t n, uint32_t bw, uint32_t b
     uint64_t avail = 0;
     const uint8_t* p = gpu < (1ull << 40) && !memory_has_shadow(gpu + at, n) ? host->gpu_ptr(gpu + at, &avail) : nullptr;
     if (p && avail >= n) {
-        const uint32_t nthreads = n >= (4ull << 20) ? std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u) : 1u;
+        // (a block takes ~0.1 us: 256 KB, 16384 blocks, ~2 ms on one thread; more on helpers)
+        const uint32_t nthreads = n >= (256ull << 10) ? std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u) : 1u;
         auto part = [&](uint32_t t) {
             const uint64_t blocks = n / 16, lo = blocks * t / nthreads * 16, hi = blocks * (t + 1) / nthreads * 16;
             bool mine = false;

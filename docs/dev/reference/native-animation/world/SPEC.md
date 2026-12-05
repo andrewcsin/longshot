@@ -56,7 +56,24 @@ With `fz` = 0 subnormal operands and results are IEEE's gradual underflow.
 The Arm would raise these cumulative status flags (FPSR): invalid operation (a signalling NaN operand, `0 × ∞`,
 `∞ - ∞`); divide by zero (`1 / ±0`, a flushed divisor included); overflow and inexact; underflow (a flushed or tiny
 result); input denormal (an operand flushed under `fz`). The routine's results do not depend on them, and the kernel
-reports none (INTERFACE.md, "Float status").
+reports none (INTERFACE.md, "Float status"). The routine has no saturating operation: the saturation flag (QC) is
+never changed.
+
+### 0.5 The flush boundary class (declined)
+
+Longshot's lift does not flush as the Arm does at one boundary. The Arm decides flush-to-zero on the exact value,
+before rounding (0.2); the lift rounds first and flushes only a result that is subnormal once rounded. They differ for
+an operation, under `fz` = 1, whose exact value is nonzero with a magnitude in [2^-126 - 2^-150, 2^-126): that is,
+below the smallest normal but rounding (to nearest, ties to even) up to it. There the Arm's result is a zero of the
+value's sign and the lift's is 2^-126 of that sign. With `fz` = 0 both give 2^-126.
+
+In this routine the class can be met by a product and by a fused step: a product of section 2 (the first product of a
+chain, 2.3's `U` columns and `T'`, the scale step) or either fused step of a chain. It cannot be met by a sum of two
+floats (its exact value is a multiple of 2^-149, and the class holds none) nor by a quotient `1 / a` (no float `a`
+puts `1 / a` in the class: `|a|` would lie in (2^126, 2^126 / (1 - 2^-24)], which holds no float). A call in which any
+operation the routine performs (sections 2.1 to 2.5, in the order of 2.6) meets the class under `fz` = 1 is not
+answered: the kernel declines it (INTERFACE.md, `ANIM_WORLD_NARROW`), and the translated code stores the lift's
+values. Copies are not operations and never meet the class.
 
 ## 1. The data
 

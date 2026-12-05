@@ -958,3 +958,39 @@ fn another_game_build_installs_no_hook() {
     fake::set_build("test", crate::layout::BUILD);
     assert_eq!(crate::callbacks().len(), 7);
 }
+
+#[test]
+fn under_flush_to_zero_the_worlds_boundary_class_is_declined() {
+    let _g = test_start(Mode::On);
+    // bone 1 copies its parent's matrix (no rotation, no translation) and scales it by (1 - 2^-24): the parent's
+    // column of 2^-126 times that lies just below the smallest normal and rounds up to it; the Arm flushes it under
+    // FZ, the lift does not (world SPEC.md 0.5)
+    let set = || {
+        world_call();
+        fake::write_u32(LOCAL + 0x60, 0x0c00_0000);
+        fake::write(LOCAL + 0x60 + 0x10, &f32s(&[f32::from_bits(0x3f7f_ffff), 1.0, 1.0, 0.0]));
+        fake::write(WORLD, &f32s(&[f32::from_bits(0x0080_0000), 0.0, 0.0, 0.0]));
+    };
+    set();
+    let mut c = world_call_regs();
+    c.fpcr = 1 << 24;
+    let before = fake::read(WORLD + 64, 64);
+    assert_eq!(run("animation.world", &mut c), 0, "FZ: the boundary class declined");
+    assert_eq!(fake::read(WORLD + 64, 64), before);
+    assert_eq!(stats::total_why(Piece::World, Reason::Kernel(7)), 1, "narrow");
+    // without FZ both give 2^-126: answered
+    set();
+    let mut c = world_call_regs();
+    let want = world_kernel(0).expect("the kernel does this call without FZ");
+    assert_eq!(run("animation.world", &mut c), 1);
+    assert_eq!(fake::read(WORLD + 64, 4), want[..4].to_vec());
+    assert_eq!(want[..4], 0x0080_0000u32.to_le_bytes(), "2^-126");
+}
+
+/// The world call's registers alone (its memory as the test left it).
+fn world_call_regs() -> Ctx {
+    let mut c = Ctx::zeroed();
+    c.x[31] = SP;
+    (c.x[0], c.x[1], c.x[2]) = (POSE, 1, 2);
+    c
+}

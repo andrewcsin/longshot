@@ -73,6 +73,7 @@ and its other effects (scratch registers, condition flags) are dead at its retur
 | `ANIM_WORLD_ALIAS` | the written block overlaps one of the fields SPEC.md 2.7 lists (MUST decline) |
 | `ANIM_WORLD_SIZE` | more than `ANIM_WORLD_MAX` bones (MUST decline) |
 | `ANIM_WORLD_VALUE` | a value the kernel does not compute itself (may decline): see below |
+| `ANIM_WORLD_NARROW` | under `fz` = 1, an operation the call performs has an exact value in the flush boundary class of SPEC.md 0.5, where the Arm and Longshot's lift store different values (MUST decline, so that the kernel and the translated code agree) |
 | `ANIM_WORLD_NOFMA` | the build has no fused multiply-add instruction (`__FMA__` undefined) and the kernel does not compute the fused operation another exact way (may decline) |
 
 The MUST rows are calls whose result the kernel cannot give: answering one is a failure. The "may" rows are the
@@ -82,7 +83,8 @@ performs (a product, fused step, sum or quotient; a copy is not an operation, an
 operands that are zeros or normal floats and a rounded result that is either a finite float of magnitude strictly
 above 2^-126 or a zero whose exact value is zero (a product with a zero factor, terms that cancel exactly). A result
 whose exact value is nonzero with a magnitude below 2^-126 (whatever it rounds to), or whose rounded magnitude is
-exactly 2^-126, may be declined. Values that are only copied (SPEC.md 2.3's `P3`, 2.4) are stored bit for bit, NaNs and
+exactly 2^-126, may be declined; under `fz` = 1 one in SPEC.md 0.5's class must be (`ANIM_WORLD_NARROW`; another
+reason is fine when the kernel stops on an earlier problem). Values that are only copied (SPEC.md 2.3's `P3`, 2.4) are stored bit for bit, NaNs and
 subnormals included, and are never a reason to decline. The check calls the cases it draws in this class plain and
 fails a run that declines one. Answering more (NaNs, infinities, subnormals, flush-to-zero cases, a negative `first`,
 the plain x86-64 build) is welcome where it stays exact.

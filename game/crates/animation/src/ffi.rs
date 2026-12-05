@@ -98,7 +98,7 @@ pub struct WorldOut {
 }
 
 /// The world kernel's reasons (`ANIM_WORLD_*`, by code).
-pub const WORLD_WHY: [&str; 7] = [
+pub const WORLD_WHY: [&str; 8] = [
     "(none)",
     "a range it reads not mapped, or a negative first bone",
     "the matrices it writes not mapped, or in the game's image",
@@ -106,6 +106,7 @@ pub const WORLD_WHY: [&str; 7] = [
     "more than 256 bones",
     "a value outside the class it answers",
     "no fused multiply-add in this build",
+    "flush-to-zero's boundary, where the lift and the Arm store different values",
 ];
 
 // ---- anim_bones.h ----

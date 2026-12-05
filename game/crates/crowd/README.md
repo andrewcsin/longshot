@@ -15,8 +15,36 @@ declines. What each piece is, how its kernel was written and what was proven:
   (none with `HOS_NATIVE_CROWD=0`; the loop's way out only in check mode); `end()` at the close.
 - `src/whole.rs` (the capsule and neighbour routines, entry sites) and `src/choose.rs` (the choice loop, a jump site):
   each piece's hook: the gate, the kernel, what it stores and hands back, check mode's compare.
-- `src/stats.rs`: the counts, the `crowd` lines and the `crowd declines` lines, over `native-hook`'s tables.
-- `src/ffi.rs` (the kernels' interface), `src/layout.rs` (the supported build's addresses the hooks read).
+- `src/stats.rs`: the counts (a table a thread, which the close reads whole), the `crowd` lines and the `crowd declines`
+  lines, over `native-hook`'s clock, lines and tables.
+- `src/ffi.rs` (the kernels' interface), `src/layout.rs` (the supported build's addresses, and the argument and
+  register fields the hooks read).
+
+## The float status
+
+As the cloth's (`game/crates/cloth/src/lib.rs`, `gate_open` and `FPSR_IN`): the kernels run with flush to zero as the
+guest thread has it, behind the float-mode gate (FPCR at its default but FZ). The lift computes the game's floats with
+none of FPSR's cumulative flags raised (`builder/crates/sem/src/fp.rs`), so a kernel is taken to start with every one of
+them set already (`FPSR_IN`, IOC DZC OFC UFC IXC IDC) and nothing it reports goes into FPSR. Check mode compares FPSR
+against the lifted code's: both leave it as it was. (The kernels' present interface has no FPSR input; every flag they
+report is among `FPSR_IN`, so none is new.)
+
+## Code mods (ExeFS patches)
+
+Longshot has no way for a native hook to stand aside for a code mod that changes its routine (the cloth has the same
+gap). What a patch meets, file by file, when the build collects it (`build-driver`'s `clashes::refuse`, hooks.md "ExeFS
+patch mods"), and at run time:
+
+- A patch that writes any word a `crowd.*` site is found or placed by (`crowd.capsule`'s 4 signature words at +0x4 and
+  its entry; `crowd.agent`'s 5 at its entry; `crowd.choose`'s 8 at +0x294, its two guard words at +0x494 and +0x4e0
+  and its point at +0x1e8; `crowd.chooseEnd`'s point at +0x494), or that makes a signature match a second place, is
+  refused whole: the build leaves that patch file out (the Mods tab says "cannot be applied"), whatever
+  `HOS_NATIVE_CROWD` is. Several files that only together stop a site stop the lift.
+- A patch that writes any other word of the capsule or neighbour routine, or of `f_820e3140` (its loop included), goes
+  in. The hooks do not see it: with `HOS_NATIVE_CROWD` on, the kernel answers for the routine as shipped, not as
+  patched; `HOS_NATIVE_CROWD=0` runs the patched code. Check mode would report its differences as mismatches.
+- Whether such a patch should make the crowd's hooks stand aside, and how (the build leaving the site out for a patched
+  routine, or telling the game which functions code mods change), is a question for the maintainers.
 
 ## Used by / uses
 

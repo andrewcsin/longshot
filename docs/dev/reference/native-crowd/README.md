@@ -30,13 +30,16 @@ A hook writes those and what the rest of its own routine reads, and no other reg
   Both are dead at the return: the capsule routine's one caller (f_820e2350) masks w0 and returns to f_820def60, which
   writes the flags before it reads them; the neighbour routine's one caller (f_820def60) writes the flags right after
   the call, and uses neither register as a vector (only d8, which it saves and restores itself). So the hook writes
-  neither.
+  neither. An output inside the game's main module is declined before any store. Check mode compares every
+  destination the routine may write, found from its arguments (the two tables' cells, the stack argument), not from
+  the kernel's answer: a store the kernel leaves out shows.
 - **The loop** is entered from the end of its set-up, with nothing done. After the loop, f_820e3140 reads v21 and v28
   (the lane with the best score, then that lane's index) and calls a leaf with the frame and that index; the leaf
   reads only its arguments and memory. The loop writes no memory while the monitor is off, and every other register
   it leaves is written again before it is read, or is callee-saved and restored at the routine's return. So the hook
   sets v21 and v28 and jumps to the way out. (The kernel gives the loop's whole exit state, as its interface asks; the
-  rest is not handed back.)
+  rest is not handed back.) Check mode compares v21, v28 and what lives through the loop and is read after it (x19,
+  x29, SP), and FPSR; an answer whose way out never comes is counted as not compared.
 
 ## The hooks are hook sites
 
@@ -47,21 +50,20 @@ it is in the supported build.
   start (the capsule's frame size, whose stack bytes the kernel's reads may not meet; the neighbour's test of its
   weight).
 - `crowd.choose` is a `jump` at the branch from the loop's set-up to its head, to the loop's way out. Its signature is
-  the loop head's reads of the frame, the tables and the monitor's cell; its guards are the instruction that sets the
-  group count to 0, the loop's decode and its keep of the best, its scoring (which register holds which vector
-  constant), and the way out's reads of v21 and v28. A code mod that writes any of those words is refused by the build
-  (hooks.md, "ExeFS patch mods").
+  the loop head's reads of the frame, the group count, the tables and the monitor's cell; its two guards are the way
+  out's first reads of v21 and v28, the registers the hook hands back. The kernel itself declines a loop already under
+  way. What the vector registers of the set-up hold is not checked by the site: it is the supported build's, as the
+  kernel's interface says. A code mod and these sites: the crate's README.
 - `crowd.chooseEnd`, a `before` site at the way out, is check mode's compare. Its callback is installed only with
   `HOS_NATIVE_CROWD=check`. With `HOS_NATIVE_CROWD=0` no crowd callback is installed: every site costs a flag's load.
 
 ## The float status
 
-The kernels run with flush to zero as the guest thread has it (FPCR.FZ), behind the float-mode gate (FPCR at its
-default but FZ). Each kernel reports the cumulative flags the Arm would raise (proven offline against the game's
-routine). The lift computes the game's floats with none of FPSR's cumulative flags raised
-(`builder/crates/sem/src/fp.rs`), so the hook leaves FPSR as the lifted routine does: as it was. The kit's interface
-asked the hook to OR the flags in and to call a kernel only when FPSR.IXC was set already; both were the earlier lift's
-model, under which that gate would never open now.
+As the cloth's: the kernels run with flush to zero as the guest thread has it (FPCR.FZ), behind the float-mode gate
+(FPCR at its default but FZ). The lift computes the game's floats with none of FPSR's cumulative flags raised
+(`builder/crates/sem/src/fp.rs`), so each kernel is taken to start with every flag set already and nothing it reports
+goes into FPSR; check mode compares FPSR against the lifted code's (both unchanged). The kit's interface asked the
+hook to OR the flags in and to call a kernel only when FPSR.IXC was set already; both were the earlier lift's model.
 
 ## How the kernels were made
 

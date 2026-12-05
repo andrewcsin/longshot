@@ -11,7 +11,10 @@
 //! back v21 and v28 and answers non-zero, and the lifted code goes on at the way out.
 //!
 //! Check mode: the answer waits ([`PENDING`]), the lifted loop runs, and at the way out (`crowd.chooseEnd`, a `before`
-//! site installed only in check mode) v21, v28 and FPSR are compared with it.
+//! site installed only in check mode) everything the rest of the routine reads is compared with it: v21 and v28, the
+//! integer registers that live through the loop unchanged (x19, x29, SP), and FPSR. An answer whose way out never
+//! comes (a second entry first), or that has no way out to wait for (the build places no `crowd.chooseEnd`), is
+//! counted as not compared; one still waiting at the close is said as not compared too.
 
 use core::cell::RefCell;
 use core::ffi::c_int;
@@ -23,13 +26,14 @@ use native_hook::Regs;
 use native_hook::check::kept_diff;
 
 use crate::ffi::{self, Loop};
+use crate::layout::{BEST_INDEX_V as BEST_INDEX, BEST_V as BEST, LIVE_THROUGH_X};
 use crate::stats::{self, Piece, Reason, S};
-use crate::{Mode, ab_off};
+use crate::{FPSR_IN, Mode, ab_off, gate_open};
 
-/// The registers the hook hands back: the best scores and their indices.
-const BEST: usize = 21;
-const BEST_INDEX: usize = 28;
+/// What check mode compares at the way out: the registers the hook hands back, the best scores and their indices, and
+/// the integer registers that live through the loop.
 const KEPT_V: u32 = 1 << BEST | 1 << BEST_INDEX;
+const KEPT_X: u32 = 1 << LIVE_THROUGH_X[0] | 1 << LIVE_THROUGH_X[1] | 1 << LIVE_THROUGH_X[2];
 
 thread_local! {
     /// Check mode: the registers the hook's answer would leave, waiting at the loop's way out for the lifted loop.
@@ -40,7 +44,7 @@ thread_local! {
 fn answer(c: *mut Ctx) -> Result<[[u64; 2]; 2], Reason> {
     // SAFETY: the running hook's context; a plain read.
     let fpcr = unsafe { (*c).fpcr };
-    if fpcr & native_hook::regs::FPCR_NOT_PLAIN != 0 {
+    if !gate_open(fpcr) {
         return Err(Reason::Gate);
     }
     let fz = ((fpcr >> 24) & 1) as c_int;
@@ -63,8 +67,12 @@ fn answer(c: *mut Ctx) -> Result<[[u64; 2]; 2], Reason> {
     }
     let p = o.as_ptr();
     // SAFETY: a done call: the kernel wrote both slots (SPEC.md 3.4: BEST and BEST_INDEX are among the loop's
-    // outputs); each read alone through the raw pointer.
-    unsafe { Ok([(*p).v[BEST], (*p).v[BEST_INDEX]]) }
+    // outputs) and its status; each read alone through the raw pointer.
+    unsafe {
+        // (every flag it reports is one the kernel is taken to start with: nothing goes into FPSR)
+        debug_assert_eq!((*p).fpsr_or & !FPSR_IN, 0);
+        Ok([(*p).v[BEST], (*p).v[BEST_INDEX]])
+    }
 }
 
 /// `crowd.choose` (a jump to the loop's way out: non-zero, the loop done).
@@ -76,8 +84,11 @@ pub(crate) fn on_choose(cx: &mut SiteCx<'_, '_>) -> i32 {
     let c = crate::ctx(cx);
     stats::count(Piece::Choose, S::Calls, 1);
     if mode == Mode::Check {
-        // (an answer left by a loop that did not reach its way out: dropped)
-        PENDING.set(None);
+        if PENDING.take().is_some() {
+            // (an answer left by a loop that did not reach its way out: not compared)
+            stats::count(Piece::Choose, S::Pending, -1);
+            stats::count(Piece::Choose, S::Unchecked, 1);
+        }
         match answer(c) {
             Ok([best, index]) => {
                 // SAFETY: the running hook's context.
@@ -85,7 +96,14 @@ pub(crate) fn on_choose(cx: &mut SiteCx<'_, '_>) -> i32 {
                 want.v[BEST] = best;
                 want.v[BEST_INDEX] = index;
                 stats::count(Piece::Choose, S::Native, 1);
-                PENDING.set(Some(want));
+                if crate::END_MISSING.load(core::sync::atomic::Ordering::Relaxed) != 0 {
+                    // (no way out placed to compare at)
+                    stats::count(Piece::Choose, S::Unchecked, 1);
+                    stats::call_done();
+                } else {
+                    stats::count(Piece::Choose, S::Pending, 1);
+                    PENDING.set(Some(want));
+                }
             }
             Err(r) => {
                 stats::lifted(Piece::Choose, r);
@@ -116,12 +134,13 @@ pub(crate) fn on_choose(cx: &mut SiteCx<'_, '_>) -> i32 {
     i32::from(done.is_ok())
 }
 
-/// `crowd.chooseEnd` (check mode only): the pending answer against the lifted loop's v21, v28 and FPSR.
+/// `crowd.chooseEnd` (check mode only): the pending answer against the lifted loop's v21, v28, x19, x29, SP and FPSR.
 pub(crate) fn on_choose_end(cx: &mut SiteCx<'_, '_>) -> i32 {
     let Some(want) = PENDING.take() else { return 0 };
     let got = Regs::of(cx);
+    stats::count(Piece::Choose, S::Pending, -1);
     stats::count(Piece::Choose, S::Checked, 1);
-    if let Some(what) = kept_diff(&want, &got, 0, KEPT_V) {
+    if let Some(what) = kept_diff(&want, &got, KEPT_X, KEPT_V) {
         stats::mismatch(Piece::Choose, &what);
     }
     stats::call_done();

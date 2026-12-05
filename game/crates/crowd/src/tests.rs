@@ -14,9 +14,9 @@ use host_sys::Ctx;
 use host_sys::fake;
 
 use crate::ffi::{self, Loop, Out};
-use crate::layout::{CAPSULE_FN, CONST_OFFSET_ROW, CONST_STEP_ROW, CONSTANTS_CELL};
+use crate::layout::{AGENT_FN, CAPSULE_FN, CONST_OFFSET_ROW, CONST_STEP_ROW, CONSTANTS_CELL};
 use crate::stats::{self, Piece, Reason, S};
-use crate::{Mode, test_start, whole};
+use crate::{Mode, choose, test_start, whole};
 
 /// The heap's start (64 GB): the data.
 const HEAP: u64 = 1 << 36;
@@ -493,4 +493,153 @@ fn the_close_logs_the_counts_and_a_declines_line_a_piece() {
     );
     assert!(lines.iter().any(|l| l.starts_with("crowd declines choose f_820e3140: calls 0")), "{all}");
     assert!(lines.iter().all(|l| l.len() < 1023));
+}
+
+#[test]
+fn a_neighbour_call_declined_writes_nothing() {
+    let _g = test_start(Mode::On);
+    // apart, its penalty table over its score table: the kernel declines the overlap
+    let mut c = agents(5.0);
+    fake::write_u64(CELLS + 8, TABLE + 16);
+    let (table, pen, acc) = (fake::read(TABLE, 512), fake::read(PEN, 512), fake::read(ACC, 16));
+    let entry = snap(&c);
+    assert_eq!(run("crowd.agent", &mut c), 0, "declined: the lifted routine runs");
+    assert_eq!((fake::read(TABLE, 512), fake::read(PEN, 512), fake::read(ACC, 16)), (table, pen, acc));
+    assert_eq!((c.x, c.vreg, c.fpsr), (entry.x, entry.vreg, entry.fpsr), "no register written");
+    assert!(fake::marks().is_empty());
+    assert_eq!(stats::total(Piece::Agent, S::Lifted), 1);
+    assert_eq!(stats::total_why(Piece::Agent, Reason::Kernel(3)), 1, "tables that meet");
+}
+
+#[test]
+fn an_output_inside_the_games_image_is_declined_before_any_store() {
+    let _g = test_start(Mode::On);
+    // inside the capsule: the accumulator (outside the image) then the score table, which crosses into the image
+    let mut c = capsule(0.2);
+    assert!(kernel(whole::Kernels::REAL.capsule, &c).is_some_and(|o| o.acc_w == 1 && o.table_w == 1));
+    fake::set_main_image(host_sys::info::MainImage { base: TABLE + 0x100, size: 0x1000, code_end: TABLE + 0x200 });
+    let (table, acc) = (fake::read(TABLE, 512), fake::read(ACC, 16));
+    assert_eq!(run("crowd.capsule", &mut c), 0);
+    assert_eq!((fake::read(TABLE, 512), fake::read(ACC, 16)), (table, acc), "not even the earlier, valid store");
+    assert!(fake::marks().is_empty());
+    assert_eq!(c.x[0], POS);
+    assert_eq!(stats::total_why(Piece::Capsule, Reason::Image), 1);
+    // check mode declines it the same way
+    crate::MODE.store(Mode::Check as u8, Relaxed);
+    assert_eq!(run("crowd.capsule", &mut c), 0);
+    assert_eq!(stats::total_why(Piece::Capsule, Reason::Image), 2);
+}
+
+/// A neighbour kernel with a planted fault: the real one, but on the apart way it says it does not write the penalty
+/// table (its bytes still computed).
+unsafe extern "C" fn broken_agent(
+    x: *const u64,
+    stack: u64,
+    fz: c_int,
+    range: ffi::Range,
+    o: *mut Out,
+    why: *mut c_int,
+) -> c_int {
+    // SAFETY: the caller's, passed on.
+    unsafe {
+        let done = ffi::crowd_agent_820e1d60(x, stack, fz, range, o, why);
+        if done != 0 && (*o).path == 7 {
+            (*o).pen_w = 0;
+        }
+        done
+    }
+}
+
+#[test]
+fn check_mode_catches_a_store_the_kernel_leaves_out() {
+    let _g = test_start(Mode::Check);
+    let mut c = agents(5.0);
+    let want = kernel(whole::Kernels::REAL.agent, &c).expect("the kernel does this call");
+    let (pen, table) = (want.pen, want.table);
+    // (the lifted routine, as exact: both tables)
+    fake::add_function(AGENT_FN, move |_| {
+        fake::write(PEN, &pen);
+        fake::write(TABLE, &table);
+        host_sys::call::CallResult::default()
+    });
+    whole::KERNELS.set(whole::Kernels { capsule: whole::Kernels::REAL.capsule, agent: broken_agent });
+    assert_eq!(run("crowd.agent", &mut c), 1);
+    assert_eq!((stats::total(Piece::Agent, S::Checked), stats::total(Piece::Agent, S::Mismatch)), (1, 1));
+    let lines = fake::log_lines();
+    assert!(
+        lines.iter().any(|(_, l)| l.contains("MISMATCH (the first) in agent f_820e1d60: the penalty table, group")),
+        "{lines:?}"
+    );
+    // the real kernel: no mismatch
+    whole::KERNELS.set(whole::Kernels::REAL);
+    let mut c = agents(5.0);
+    assert_eq!(run("crowd.agent", &mut c), 1);
+    assert_eq!((stats::total(Piece::Agent, S::Checked), stats::total(Piece::Agent, S::Mismatch)), (2, 1));
+}
+
+#[test]
+fn check_mode_counts_every_loop_answer_compared_or_not() {
+    let _g = test_start(Mode::Check);
+    let want = loop_kernel(&choice()).expect("the kernel does this loop");
+    // two entries without a way out between: the first answer is not compared
+    let mut c = choice();
+    assert_eq!(run("crowd.choose", &mut c), 0);
+    let mut c = choice();
+    assert_eq!(run("crowd.choose", &mut c), 0);
+    (c.vreg[21], c.vreg[28]) = (want.v[21], want.v[28]);
+    run("crowd.chooseEnd", &mut c);
+    // a third left waiting at the close
+    let mut c = choice();
+    assert_eq!(run("crowd.choose", &mut c), 0);
+    let s = |x| stats::total(Piece::Choose, x);
+    assert_eq!((s(S::Native), s(S::Checked), s(S::Unchecked), s(S::Pending)), (3, 1, 1, 1));
+    crate::end();
+    let lines: Vec<String> = fake::log_lines().into_iter().map(|(_, l)| l).collect();
+    assert!(
+        lines.iter().any(|l| l.contains("choose f_820e3140: calls 3, native 3, lifted 0, compared 1, not compared 2")),
+        "answered = compared + not compared at the close: {lines:?}"
+    );
+    // a build that places no way out: each answer is not compared at once, none waits
+    choose::PENDING.set(None);
+    stats::reset();
+    fake::set_build("test", "0000000000000000000000000000000000000000");
+    let mut c = choice();
+    assert_eq!(run("crowd.choose", &mut c), 0);
+    assert_eq!((s(S::Native), s(S::Unchecked), s(S::Pending)), (1, 1, 0));
+    assert!(choose::PENDING.with_borrow(Option::is_none));
+}
+
+#[test]
+fn check_mode_compares_what_lives_through_the_loop() {
+    let _g = test_start(Mode::Check);
+    let want = loop_kernel(&choice()).expect("the kernel does this loop");
+    for r in [19, 29, 31] {
+        let mut c = choice();
+        c.x[19] = 0x1919;
+        assert_eq!(run("crowd.choose", &mut c), 0);
+        (c.vreg[21], c.vreg[28]) = (want.v[21], want.v[28]);
+        c.x[r] ^= 8;
+        let before = stats::total(Piece::Choose, S::Mismatch);
+        run("crowd.chooseEnd", &mut c);
+        assert_eq!(stats::total(Piece::Choose, S::Mismatch), before + 1, "x{r} changed through the loop");
+    }
+}
+
+#[test]
+fn a_workers_last_calls_reach_the_close() {
+    let _g = test_start(Mode::On);
+    // another thread, its own stand-in host: three calls (far fewer than a flush's 256), then it ends
+    std::thread::spawn(|| {
+        host_sys::fake::set_build("test", crate::layout::BUILD);
+        let mut c = capsule(0.2);
+        for _ in 0..3 {
+            run("crowd.capsule", &mut c);
+            c.x[0] = POS;
+        }
+    })
+    .join()
+    .expect("the worker");
+    assert_eq!((stats::total(Piece::Capsule, S::Calls), stats::total(Piece::Capsule, S::Native)), (3, 3));
+    crate::end();
+    assert!(fake::log_lines().iter().any(|(_, l)| l.contains("capsule f_820e2520: calls 3, native 3, lifted 0")));
 }

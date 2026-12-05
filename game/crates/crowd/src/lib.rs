@@ -25,13 +25,14 @@
 //! - unset or `1`: a call on the host when its kernel can give the game's bits, else lifted. `HOS_AB` may flip it to
 //!   lifted within a run ([`ab_off`]).
 //! - `check`: the kernel's answer kept aside, the lifted code run for real, and both compared: a whole function at its
-//!   return (every byte the kernel would write, x0, the callee-saved registers, FPSR), the loop at its way out (v21,
-//!   v28, FPSR). The lifted result is the one kept. Slow: for a look in the game.
+//!   return (every byte of every destination the routine may write, found from its arguments, against the kernel's
+//!   answer laid over the entry bytes; x0, the callee-saved registers, FPSR), the loop at its way out (v21, v28, the
+//!   registers that live through it, FPSR). The lifted result is the one kept. Slow: for a look in the game.
 //!
-//! The float status: the kernels run with flush to zero as the guest thread has it (FPCR.FZ), behind the float-mode
-//! gate (FPCR at its default but FZ: `native_hook::Regs::fpcr_plain`). The lift computes the game's floats with none of
-//! FPSR's cumulative flags raised (builder/crates/sem/src/fp.rs), so a hook leaves FPSR as the lifted routine does:
-//! as it was. The flags each kernel reports (the Arm's, proven offline against the game's routine) are not put in.
+//! The float status, as the cloth's ([`gate_open`], [`FPSR_IN`]): the kernels run with flush to zero as the guest thread
+//! has it (FPCR.FZ), behind the float-mode gate (FPCR at its default but FZ). The lift raises none of FPSR's cumulative
+//! flags, so a kernel is taken to start with every one of them set, and nothing it reports goes into FPSR; check mode
+//! compares FPSR against the lifted code's (both left as they were).
 //!
 //! The log: a `crowd` line at most every 10 s while calls come, and at the close with a `crowd declines` line a piece
 //! ([`stats`]); in check mode the first mismatch's detail.
@@ -107,7 +108,9 @@ fn mode_at_call() -> Mode {
                 }
             ));
             if mode == Mode::Check && END_MISSING.load(Relaxed) != 0 {
-                host_sys::log::info("crowd: the host has no site for crowd.chooseEnd: the choice loop is not compared");
+                host_sys::log::info(
+                    "crowd: this build places no crowd.chooseEnd: the choice loop's answers are not compared",
+                );
             }
         }
     }
@@ -125,10 +128,16 @@ pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
     }
     v.extend_from_slice(ENGINE);
     if m == Mode::Check {
-        END_MISSING.store(u8::from(SiteId::by_name("crowd.chooseEnd").is_none()), Relaxed);
+        END_MISSING.store(u8::from(!end_placed()), Relaxed);
         v.push(("crowd.chooseEnd", choose::on_choose_end as SiteFn));
     }
     v
+}
+
+/// Whether this build's lift placed check mode's compare at the loop's way out (the build's site table, not the row's
+/// presence in the host's).
+fn end_placed() -> bool {
+    SiteId::by_name("crowd.chooseEnd").is_some() && game_sites::placed_in_build("crowd.chooseEnd") == Some(true)
 }
 
 /// The hooks, on from the start.
@@ -148,6 +157,20 @@ pub fn end() {
 fn ab_off() -> bool {
     host_sys::paths::ab_value(c"HOS_NATIVE_CROWD", 1) == 0
 }
+
+/// The kernels' float-mode gate. The lift computes the game's floats by the host's model
+/// (builder/crates/sem/src/fp.rs): FPCR.FZ and DN are read, NaNs are the Arm's, and none of FPSR's cumulative flags
+/// (IOC, DZC, OFC, UFC, IXC, IDC) is raised. A kernel is written for FPCR at its default but FZ (round to nearest, no
+/// DN, AHP, FZ16, trap enables or FEAT_AFP bits): that is the gate, whatever FPSR holds. The lifted code raises no
+/// cumulative flag, so the host raises none either: each kernel is taken to start with every one of them set already
+/// ([`FPSR_IN`], so it has none to add), and what it reports is not put into FPSR.
+pub(crate) fn gate_open(fpcr: u64) -> bool {
+    fpcr & native_hook::regs::FPCR_NOT_PLAIN == 0
+}
+
+/// The float status a kernel is taken to start with: IOC, DZC, OFC, UFC, IXC, IDC. (The kernels' present interface has
+/// no input for it; every flag they report is among these, so none is new.)
+pub(crate) const FPSR_IN: u32 = native_hook::regs::FPSR_FLAGS;
 
 /// The kernels' guest range resolver: the host pointer of `[a, a + n)` by the host's range check alone, or null.
 extern "C" fn range(a: u64, n: u64) -> *mut core::ffi::c_void {
@@ -169,6 +192,7 @@ static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub(crate) fn test_start(m: Mode) -> std::sync::MutexGuard<'static, ()> {
     let g = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     host_sys::fake::reset();
+    host_sys::fake::set_build("test", layout::BUILD);
     MODE.store(m as u8, Relaxed);
     stats::reset();
     choose::PENDING.set(None);

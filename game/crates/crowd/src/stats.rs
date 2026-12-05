@@ -1,15 +1,21 @@
 //! The counts and the log: per piece, the calls, those answered natively, those left to the lifted code and why, and
 //! in check mode the calls compared, not compared and the mismatches.
 //!
-//! Each thread counts in its own table and adds it to the totals every 256 calls; the totals go to the log at most
-//! every 10 s, as a `crowd (HOS_NATIVE_CROWD=...) <piece>: calls ...; ...` line, and again at the close, with a
+//! Each thread counts in a table of its own that it alone writes (plain relaxed loads and stores, no lock and no
+//! locked add), registered once in a list the totals are read from: so the close reads every worker's counts as they
+//! stand, the last calls of a worker that never reached a flush included, and nothing waits for a thread to end. The
+//! totals go to the log at most every 10 s (asked every 256 calls of a thread), as a
+//! `crowd (HOS_NATIVE_CROWD=...) <piece>: calls ...; ...` line, and again at the close, with a
 //! `crowd declines <piece>: ...` line a piece that puts every call left to the lifted code down to its reason
-//! (`native_hook::stats` and `native_hook::declines`: the tables, the clock, the lines' packing and form).
+//! (`native_hook::stats` and `native_hook::declines`: the log's clock, the first-mismatch flag, the lines' packing and
+//! form; cloth keeps its own flush-every-256 tables, unchanged).
 
-use core::cell::RefCell;
+use core::cell::Cell;
+use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
+use std::sync::Mutex;
 
 use native_hook::declines::{Class, Key, Table, Why};
-use native_hook::stats::{Lines, Local, Totals};
+use native_hook::stats::{FLUSH_CALLS, Lines, Totals};
 
 use crate::ffi;
 
@@ -43,10 +49,13 @@ pub(crate) enum S {
     Lifted,
     /// Check mode: calls compared.
     Checked,
-    /// Check mode: calls answered but not compared (the lifted routine could not be run from the hook).
+    /// Check mode: calls answered but not compared (the lifted routine could not be run from the hook, the loop's
+    /// way out has no site, or a loop's answer was left at its way out unreached).
     Unchecked,
     /// Check mode: calls whose results differed.
     Mismatch,
+    /// Check mode: loop answers waiting for their way out (counted as not compared at the close).
+    Pending,
 }
 
 /// Why a call was left to the lifted code: the hook's own reasons, then the kernel's by code ([`ffi::WHY`]).
@@ -58,13 +67,15 @@ pub(crate) enum Reason {
     Ab,
     /// A range the call writes outside the guest window (the kernel resolved it: never seen).
     Output,
+    /// A range the call writes inside the game's main module (its code and read-only data).
+    Image,
     /// The kernel's reason, by its code.
     Kernel(i32),
 }
 
-const NAMED: usize = 6;
+const NAMED: usize = 7;
 /// The hook's reasons, then one a kernel code, then the codes outside [`ffi::WHY`].
-const REASONS: usize = 3 + ffi::WHY.len() + 1;
+const REASONS: usize = 4 + ffi::WHY.len() + 1;
 const COUNTS: usize = NAMED + REASONS;
 
 impl Reason {
@@ -74,8 +85,9 @@ impl Reason {
                 Reason::Gate => 0,
                 Reason::Ab => 1,
                 Reason::Output => 2,
+                Reason::Image => 3,
                 Reason::Kernel(k) => {
-                    3 + usize::try_from(k).ok().filter(|&k| k < ffi::WHY.len()).unwrap_or(ffi::WHY.len())
+                    4 + usize::try_from(k).ok().filter(|&k| k < ffi::WHY.len()).unwrap_or(ffi::WHY.len())
                 }
             }
     }
@@ -85,55 +97,74 @@ impl Reason {
             0 => ("gate: FPCR", Class::Call),
             1 => ("HOS_AB: the switch's side off", Class::Call),
             2 => ("memory: an output outside the window", Class::Call),
-            k if k - 3 < ffi::WHY.len() => (ffi::WHY[k - 3], Class::Kernel),
+            3 => ("memory: an output inside the game's image", Class::Call),
+            k if k - 4 < ffi::WHY.len() => (ffi::WHY[k - 4], Class::Kernel),
             _ => (ffi::NO_REASON, Class::Kernel),
         };
         Why { what, cls }
     }
 }
 
+/// The log's clock, the first-mismatch flag and the mismatches (added at once, from any thread).
 static TOTALS: Totals<PIECES, COUNTS> = Totals::new();
 
+/// A thread's counts: written by that thread alone, read by any.
+struct Cells([[AtomicI64; COUNTS]; PIECES]);
+
+/// Every thread's counts, each registered at its first count and kept for the run (a worker thread's few bytes).
+static TABLES: Mutex<Vec<&'static Cells>> = Mutex::new(Vec::new());
+
 thread_local! {
-    static LOCAL: RefCell<Local<PIECES, COUNTS>> = const { RefCell::new(Local::new()) };
+    static MINE: &'static Cells = {
+        let t: &'static Cells = Box::leak(Box::new(Cells([const { [const { AtomicI64::new(0) }; COUNTS] }; PIECES])));
+        TABLES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(t);
+        t
+    };
+    static CALLS: Cell<u32> = const { Cell::new(0) };
 }
 
-/// `v` more of `s` for piece `k`, in this thread's table.
-pub(crate) fn count(k: Piece, s: S, v: u64) {
-    LOCAL.with_borrow_mut(|t| t.count(k as usize, s as usize, v));
+fn add(k: Piece, slot: usize, v: i64) {
+    MINE.with(|t| {
+        let c = &t.0[k as usize][slot];
+        // (this thread alone writes the cell: a plain load and store, no locked add)
+        c.store(c.load(Relaxed) + v, Relaxed);
+    });
+}
+
+/// `v` more (or fewer) of `s` for piece `k`, in this thread's table.
+pub(crate) fn count(k: Piece, s: S, v: i64) {
+    add(k, s as usize, v);
 }
 
 /// A call of piece `k` left to the lifted code, for reason `r`.
 pub(crate) fn lifted(k: Piece, r: Reason) {
-    LOCAL.with_borrow_mut(|t| {
-        t.count(k as usize, S::Lifted as usize, 1);
-        t.count(k as usize, r.slot(), 1);
-    });
+    add(k, S::Lifted as usize, 1);
+    add(k, r.slot(), 1);
 }
 
-/// A call ended: the thread's table into the totals every 256 calls, and the log's line when 10 s have passed.
+/// A call ended: every 256 calls of the thread, the log's line when 10 s have passed.
 pub(crate) fn call_done() {
-    if LOCAL.with_borrow_mut(Local::call_done) {
-        flush();
-    }
-}
-
-fn flush() {
-    LOCAL.with_borrow_mut(|t| t.flush(&TOTALS));
-    if TOTALS.log_due() {
+    let n = CALLS.get() + 1;
+    CALLS.set(if n >= FLUSH_CALLS { 0 } else { n });
+    if n >= FLUSH_CALLS && TOTALS.log_due() {
         log_line();
     }
 }
 
-/// The totals of piece `k`.
+fn get(k: Piece, slot: usize) -> i64 {
+    let tables = TABLES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    TOTALS.get(k as usize, slot) + tables.iter().map(|t| t.0[k as usize][slot].load(Relaxed)).sum::<i64>()
+}
+
+/// The totals of piece `k`: every thread's counts as they stand.
 pub(crate) fn total(k: Piece, s: S) -> i64 {
-    TOTALS.get(k as usize, s as usize)
+    get(k, s as usize)
 }
 
 /// The totals of piece `k` put down to reason `r`.
 #[cfg(test)]
 pub(crate) fn total_why(k: Piece, r: Reason) -> i64 {
-    TOTALS.get(k as usize, r.slot())
+    get(k, r.slot())
 }
 
 /// The log's line (or lines: each holds whole pieces and stays under the logger's 1023 characters).
@@ -150,7 +181,7 @@ pub(crate) fn log_line() {
             part += &format!(
                 ", compared {}, not compared {}, MISMATCHES {}",
                 s(S::Checked),
-                s(S::Unchecked),
+                s(S::Unchecked) + s(S::Pending),
                 s(S::Mismatch)
             );
         }
@@ -164,16 +195,16 @@ fn table(k: Piece) -> Table {
     let calls = total(k, S::Calls);
     let lifted = total(k, S::Lifted);
     let keys = (NAMED..COUNTS)
-        .map(|slot| (slot, TOTALS.get(k as usize, slot)))
+        .map(|slot| (slot, get(k, slot)))
         .filter(|&(_, n)| n > 0)
         .map(|(slot, n)| Key { why: Reason::why(slot), calls: n, records: n, captured: 0 })
         .collect();
     Table { calls, declined: lifted, records: calls, lifted, keys }
 }
 
-/// At the close: this thread's counts into the totals, the count line, and a declines line a piece.
+/// At the close: the count line and a declines line a piece, from every thread's counts as they stand (a loop answer
+/// still waiting for its way out is said as not compared).
 pub(crate) fn end() {
-    LOCAL.with_borrow_mut(|t| t.flush(&TOTALS));
     log_line();
     for k in Piece::ALL {
         table(k).log(&format!("crowd declines {}", k.name()));
@@ -189,15 +220,20 @@ pub(crate) fn mismatch(k: Piece, what: &str) {
     }
 }
 
-/// This thread's counts into the totals now (a test's, before it reads them).
+/// (a test's: the counts are read as they stand; kept so the tests read as cloth's)
 #[cfg(test)]
-pub(crate) fn flush_now() {
-    flush();
-}
+pub(crate) fn flush_now() {}
 
-/// The totals and the first-mismatch report back at zero (a test's).
+/// Every thread's counts, the clock and the first-mismatch report back at zero (a test's).
 #[cfg(test)]
 pub(crate) fn reset() {
-    LOCAL.with_borrow_mut(Local::reset);
+    for t in TABLES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter() {
+        for row in &t.0 {
+            for c in row {
+                c.store(0, Relaxed);
+            }
+        }
+    }
+    CALLS.set(0);
     TOTALS.reset();
 }

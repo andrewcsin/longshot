@@ -1973,6 +1973,8 @@ void publish_tex_spans(uint64_t frame) {
 }
 } // namespace
 
+void memory_capture_arena_pressure() { cap_note_arena_given_back(cap_arena_give_back()); }
+
 void memory_note_texture_upload(uint64_t guest, uint64_t size) {
     if (!size || guest >= (1ull << 40) || size > (1ull << 40) || !tex_capture_on()) return;   // (longshot: no wrap below)
     uint64_t lo, hi;

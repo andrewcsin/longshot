@@ -820,7 +820,7 @@ void cap_arena_usage(uint64_t* bytes, uint64_t* used, int* blocks) {
         *bytes += s.blockBytes, *used += s.allocationBytes, ++*blocks;
     }
 }
-/// (longshot, RX_VK_CAP_ARENA_MB) Under memory pressure (vk_memory.cpp cap_buf_free): every block that holds no capture's buffer,
+/// (longshot, RX_VK_CAP_ARENA_MB) Under memory pressure (texture_frame and vk_memory.cpp cap_buf_free): every block that holds no capture's buffer,
 /// only the allocation that pins it, given back, its memory freed; a block still holding one stays until it holds none. A block
 /// given back is not made again: the captures past what is left take spares or buffers of their own, as before. The bytes given
 /// back

@@ -617,6 +617,7 @@ uint64_t images_made_bytes(bool in_vram);
 /// and the capture spares are looked at for it)
 uint64_t buffers_made_bytes(bool in_vram);
 void memory_account_sample(uint64_t known[2]);
+void memory_capture_arena_pressure();
 bool allocation_in_vram(VmaAllocation allocation);
 bool system_heap_exists();
 // (longshot, RX_VK_TARGET_REUSE_MEMORY) a render target's image on the memory of a pooled one: vk_texture.cpp's pool_take_memory

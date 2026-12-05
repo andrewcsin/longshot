@@ -109,7 +109,7 @@ void logf(const char* fmt, ...);        // (vk_main.cpp)
     K(vkDestroyPipelineLayout) K(vkDestroyDescriptorSetLayout) K(vkDestroyDescriptorUpdateTemplate) K(vkDestroyDescriptorPool) K(vkDestroyQueryPool) \
     K(vkDestroyShaderModule) K(vkDestroyPipelineCache) K(vkDestroyFence) K(vkDestroySemaphore) K(vkDestroySwapchainKHR)           \
     K(vkDestroySurfaceKHR) K(vkDestroyDevice) K(vkDestroyInstance) K(vkFreeMemory)                                                 \
-    M(vmaDestroyBuffer) M(vmaDestroyImage) M(vmaInvalidateAllocation) M(vmaFreeMemory)
+    M(vmaDestroyBuffer) M(vmaDestroyImage) M(vmaInvalidateAllocation) M(vmaFreeMemory) M(vmaDestroyPool)
 
 namespace mkwvk::rec {
 
@@ -141,7 +141,7 @@ enum Bound : uint16_t {
     B_NOMEM,           // a packet bigger than the ring's room for it, or no ring
     B_RING_FULL,       // backpressure: the ring had no room
     B_FOREIGN,         // a thread without replay_mu made a call while the recorder was busy
-    B_DIRECT,          // code about to record into a command buffer directly, outside vk_work.h (the painter: vk_menu.cpp)
+    B_DIRECT,          // code about to record into a command buffer directly, outside vk_work.h (the painter: gpu/vk/settings/)
     B_PART,            // (parts) a part's submit: its slot's reuse, a wait for its recording (vk_replay.cpp)
     B_QUEUE_LOCK,      // (parts) the queue's lock about to be taken: the parts handed over submitted first (QueueMutex)
     B_COUNT
@@ -198,10 +198,9 @@ constexpr uint64_t kPartsSpin = 10000;   // (parts: the recorder's spin with not
 inline bool (*g_wait_on_address)(volatile void* addr, void* compare, size_t size, uint32_t ms) = nullptr;
 inline void (*g_wake_by_address)(void* addr) = nullptr;
 
-/// (longshot) The Insert menu's Threaded rendering, the recorder's half of it (threaded_rendering.h; vk_menu.cpp
-/// menu_recorder_thread, set by vk_replay.cpp before anything runs): true, the recorder thread, as RX_VK_RECORDER=thread
-/// (the row On, its Auto from 4 cores with mirrored buffer pools, or Auto alone with 4 or more cores when only mirrors are
-/// absent).
+/// (longshot) The Insert menu's Threaded rendering, the recorder's half of it (threaded_rendering.h; settings/settings.cpp
+/// recorder_thread_wanted, set by vk_replay.cpp before anything runs): true, the recorder thread, as RX_VK_RECORDER=thread
+/// (the row On, or its Auto where the run is safe, at any core count).
 /// Asked only with RX_VK_RECORDER unset: the switch, when set, is over the row. Null: no menu (the checks), off
 inline bool (*g_setting_thread)() = nullptr;
 /// RX_VK_RECORDER: sync, defer, thread; anything else, off. Unset: off, or thread where the Threaded rendering row says so

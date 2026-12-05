@@ -983,7 +983,8 @@ const PLAIN: Readonly<Record<string, string>> = { "ł": "l", "ø": "o", "đ": "d
 
 /** A text as a search compares it: in lower case, its accents off */
 function folded(text: string): string {
-  const low = text.toLowerCase();
+  // (hyphens dropped: "antialiasing" finds "Anti-aliasing", as "anti aliasing" does)
+  const low = text.toLowerCase().replace(/-/g, "");
   // (plain ASCII, most of what is searched: nothing to take off)
   return /[^\x00-\x7f]/.test(low)
     ? low.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[łøđßæœ]/g, (c) => PLAIN[c] ?? c) : low;
@@ -1010,7 +1011,7 @@ function foldedItem(item: { readonly label: string; readonly keywords?: string; 
 }
 
 /** The items `query` finds, the best first: those whose label starts with it, then whose label has every word of it,
- *  then label and `keywords` together, then with `help` too; case and accents aside. An empty query finds nothing;
+ *  then label and `keywords` together, then with `help` too; case, accents and hyphens aside. An empty query finds nothing;
  *  items as good keep their order */
 export function searchItems<T extends { readonly label: string; readonly keywords?: string; readonly help?: string }>(
   query: string, items: readonly T[]): T[] {
@@ -1048,12 +1049,13 @@ const Grip = memo(function Grip(p: { held: boolean }): UiNode {
  *  the focus in a row, Ctrl+Space or the controller's Y grabs it, Up and Down move it, Enter, Space or Y drop it and
  *  Esc or B put it back (the UI's own: a Box's onReorder). onReorder(from, to) once a row is dropped at another place:
  *  give `items` in that order then (the rows stay where they were dropped for a moment, and go back if you do not).
+ *  `split`: the items before this index and those from it on are ordered apart, none dragged or moved across.
  *  `words`: what the controller bar says, in the mod's language. `disabled` (or one item alone): no handles */
 export function ReorderList<T>(p: {
   items: readonly T[]; keyOf: (item: T) => string; render: (item: T, index: number) => UiNode;
   onReorder: (from: number, to: number) => void;
   words: { readonly grab: string; readonly move: string; readonly drop: string; readonly cancel: string };
-  disabled?: boolean; style?: StyleRef;
+  split?: number; disabled?: boolean; style?: StyleRef;
 }): UiNode {
   const [grabbed, setGrabbed] = useState(-1);
   const on = !p.disabled && p.items.length > 1;
@@ -1065,7 +1067,7 @@ export function ReorderList<T>(p: {
     { action: "back", label: p.words.cancel }, { action: "grab", label: p.words.drop },
   ];
   return (
-    <Box style={withStyle(s.reorder, p.style)} onGrab={on ? setGrabbed : undefined}
+    <Box style={withStyle(s.reorder, p.style)} reorderSplit={p.split} onGrab={on ? setGrabbed : undefined}
       onReorder={on ? (m: { from: number; to: number }) => p.onReorder(m.from, m.to) : undefined}>
       {p.items.map((item, i) => {
         const held = on && grabbed === i;

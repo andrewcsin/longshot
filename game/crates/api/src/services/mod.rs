@@ -47,8 +47,10 @@ pub mod camera;
 pub mod content;
 pub mod curve;
 mod dev;
+pub mod devices;
 pub mod features;
 pub mod files;
+mod flag_exps;
 mod frame;
 pub mod game;
 pub mod gfx;
@@ -64,6 +66,7 @@ pub mod items;
 pub mod longshot;
 pub mod memory;
 pub mod menu_flow;
+pub mod menu_input;
 pub mod models;
 pub mod mods_host;
 pub mod native;
@@ -71,9 +74,12 @@ pub mod nav;
 pub mod net;
 pub mod notices;
 pub mod ogg;
+pub mod output;
 pub mod pad_routes;
+mod pause_menu;
 pub mod poses;
 pub mod recordings;
+pub mod renderer_reasons;
 pub mod restart_note;
 pub mod rules;
 pub mod settings_host;
@@ -162,6 +168,7 @@ pub struct Services {
     actors: RefCell<actors::ActorsService>,
     world: RefCell<world::WorldService>,
     nav: RefCell<nav::NavService>,
+    pause_menu: RefCell<pause_menu::PauseMenuService>,
     settings_host: RefCell<settings_host::SettingsHostService>,
     mods_host: RefCell<mods_host::ModsHostService>,
     memory: RefCell<memory::MemoryService>,
@@ -246,6 +253,7 @@ impl Services {
             actors: RefCell::default(),
             world: RefCell::default(),
             nav: RefCell::default(),
+            pause_menu: RefCell::default(),
             settings_host: RefCell::default(),
             mods_host: RefCell::default(),
             memory: RefCell::default(),

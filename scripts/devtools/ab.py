@@ -24,7 +24,8 @@ What it does:
   - runs interleaved A, B, A, B, every one from a copy of one pinned options file (cap off: HOS_FPS_MAX=1000; V-Sync
     and frame generation off unless asked; the Render resolution at 67 % where the file leaves it at Auto, the game's
     dynamic resolution, unless --dynamic), and refused when the runs differ in what ran (the menu's settings, the
-    switches set, the renderer, the window) in anything but the compared thing (a compared switch's own menu row, as
+    switches set, the renderer, the window; the builder's handles and the control bridge's socket, new each run, as set
+    or not) in anything but the compared thing (a compared switch's own menu row, as
     gpu/vk/switches.def names its options-file key, counts as the compared thing; --allow KEY names another);
   - a switch whose reader takes HOS_AB (host/hos_ab.c: a hos_ab_value("NAME", ...) call in host/ or gpu/) and whose
     values are whole numbers is flipped within each run instead (scripts/perf.py ab's reader), unless --separate;
@@ -47,7 +48,7 @@ from . import build, common, jobqueue, packs, routes, vcs
 
 WHO = "dev.py ab"
 # (the scenes: a repository save (assets/saves) to start from, then the Debug tab's teleport to a destination of
-# gpu/vk/vk_menu.cpp's teleport_names (None: stay where the save loads), Link's age, the hour (None: the save's))
+# the cheats mod's teleport_to (game/mods/cheats; None: stay where the save loads), Link's age, the hour (None: the save's))
 SCENES = {
     "kokiri-house": ("kokiri-start", None, "child", None, "Link's house, as the repository save loads (indoors)"),
     "kokiri-forest": ("kokiri-start", "Kokiri Forest", "child", None, "Kokiri Forest, child"),
@@ -91,12 +92,17 @@ SWITCHES_LINE = re.compile(r"vk: switches set(?: \(\d+\))?: (.*)$")
 SETUP_KEYS = ("quality_preset", "upscaler", "resolution", "output_res", "frame_generation", "vsync")
 # (set by the queue and the build for each run: never compared)
 RUN_ONLY = re.compile(r"LONGSHOT_BUILD_NAME$|LONGSHOT_JOB")
-# (compared as on or off, not by value: HOS_CONTROL is the control bridge's socket, a name of its own each run.
-#  HOS_CONTROL_MEM and HOS_CONTROL_PEER_SID change what a run can do and are compared as they are)
-ON_OR_OFF = ("HOS_CONTROL",)
+# (the builder's handles and descriptors for the game it starts: the builder's own (build_core::env_own's OWN), each
+#  "Set by the builder" in gpu/vk/switches.def; new numbers in every process, so two runs of one side differ in them)
+BUILDER_HANDLES = ("LONGSHOT_BUILDER_PIPES", "LONGSHOT_CRASH_BLOCK", "LONGSHOT_FILES_FD", "LONGSHOT_NUP_HANDLE",
+                   "LONGSHOT_PADS_FD")
+# (compared as on or off, not by value: HOS_CONTROL is the control bridge's socket, a name of its own each run, and
+#  BUILDER_HANDLES numbers of their own each run. HOS_CONTROL_MEM and HOS_CONTROL_PEER_SID change what a run can do,
+#  and HOS_SANDBOX, the builder's too, is a setting: compared as they are)
+ON_OR_OFF = ("HOS_CONTROL",) + BUILDER_HANDLES
 TRACE_AFTER_S = 10   # (longest wait for the trace's first frame from after the menu's read: it is written every 60 frames)
 CLOCK_APART_S = 3600   # (the trace's last frame this far from perf_counter_ns at the menu's read: not the same clock)
-UNREADY_ROW_TEXT = "Load an area"   # (gpu/vk/menu/sim_turf_settings.h decimal: shown while a per-area row is locked)
+UNREADY_ROW_TEXT = "Load an area"   # (gpu/vk/settings/sim_turf_settings.h decimal: shown while a per-area row is locked)
 # (a switch's menu row, as its switches.def row names its options-file key: "the options file's fullscreen=",
 # "(frame_rate_cap in the options file)")
 MENU_KEY = re.compile(r"options file's (\w+)=|\((\w+) in the options file\)")
@@ -188,7 +194,7 @@ def destination(scene, actions):
         return None
     labels = [label for label, _ in actions["teleports"]]
     if scene["to"] not in labels:
-        die("the Debug tab has no destination %r (gpu/vk/vk_menu.cpp teleport_names): fix SCENES" % scene["to"])
+        die("the Debug tab has no destination %r (game/mods/cheats teleport_to): fix SCENES" % scene["to"])
     i = labels.index(scene["to"])
     banc = actions["bancs"][i][0 if scene["age"] == "child" else 1]
     if not banc:

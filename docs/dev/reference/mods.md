@@ -18,6 +18,12 @@ game plays). A mod made for emulators keeps **their layout** (bare `romfs/`, `ex
   brings the code (switched on, accepted, the same patch files and modules byte for byte), so the patches are applied
   once. Off or not accepted, the original stays a mod of its own. A folder already named as its copy's slug shares the
   copy's id, and the copy alone is the mod.
+- **A patch set** (a console pack's `atmosphere/exefs_patches/<name>/`, its `.ips` and `.pchtxt` in the folder itself,
+  no `exefs/`) is the exception: it brings no code until it is imported. `Longshot.exe mod import <folder>` copies its
+  files into a manifest mod's `exefs/`, with the permission `exefs`; until then the game's loader takes it as a mod of
+  this layout, and its row in the Mods tab says to import the folder. Once a manifest mod has its patch files, byte for
+  byte under the names import gives them (`code_mods::patch_set_files`), on or not, the row says it was imported and
+  that the folder can be removed.
 
 | Code | What it does |
 |---|---|
@@ -31,21 +37,34 @@ game plays). A mod made for emulators keeps **their layout** (bare `romfs/`, `ex
 
 ## What a mod is (the game's loader, the emulators' layout)
 
-For the game's loader, a folder holding a `romfs`, `exefs` or `cheats` folder. Files under `romfs` replace or add to
+For the game's loader, a folder holding a `romfs`, `exefs` or `cheats` folder, or a patch set (`exefs_patches/<name>/`
+with `.ips` or `.pchtxt` in the folder). Files under `romfs` replace or add to
 the game's RomFS; the game still has to understand them. The loader reads no manifest and checks no format or file
 type, and no host code runs from a mod.
 
 - **ExeFS patches** (`exefs/*.ips`, IPS32, `exefs/*.pchtxt`) are applied when the game is built, since its code is
-  compiled ahead of time, once the player accepted them ([two mod formats](#two-mod-formats)). The build's read stage reads the patches of the mods that are on (and of mods off,
+  compiled ahead of time, once the player accepted them ([two mod formats](#two-mod-formats)); a patch set's once it
+  is imported. The build's read stage reads the patches of the mods that are on (and of mods off,
   behind a switch the game sets at its start: `exefs_switch.txt`, `game_files::switches`; a function a switched mod's
   code changes is translated for each state of its switches, [switching a code mod](builder.md#switching-a-code-mod))
   and writes them into `main` before it relocates it, the lift translates the patched code, and `exefs_patches.txt` in the game folder lists what
   was applied. A file is for the game when its build id (an IPS file's name, a pchtxt's `@nsobid`) is `main`'s. A new
-  or changed patch file, or a mod switched on or off, applies at the next build (play's, or `longshot-builder build --profile`); the Mods tab
-  and the log say which files wait. A patch changes only the functions it writes, so the next build lifts and compiles
-  only their units ([the builder](builder.md#the-lifts-cache)). A write outside `main`'s image or into the dynamic
+  or changed patch file applies at the next build (play's, or `longshot-builder build --profile`). Turning a mod
+  on or off applies its switched files at the next start. Files fixed at build time need a build to change state.
+  The Mods tab and the log say which files wait for a build. Changed instructions and jump-table entries can both change a
+  function's unit ([the builder](builder.md#the-lifts-cache)). A write outside `main`'s image or into the dynamic
   linker's tables makes the whole file unsupported; bytes into a relocated word are left out and counted in the file's
-  line. Where two files write the same byte, the later one in the list wins.
+  line. Where files write different values at the same place, the build log and their notes on the Mods tab name the
+  files and the range (a note names three overlaps and counts the others). The lowest file in the list wins every
+  byte it writes, including any it restores to the game's value.
+  A hook entered by `BL` sometimes ends with `B` to the instruction after that call. The builder writes `RET` there
+  so the translated caller runs its continuation once. It checks the final patch writes for a routine made of patched
+  instructions with that call as its only known entry, including when other files are switched off or refused. A complete
+  instruction written by a code patch still counts when its bytes match the game's. Each file that
+  supplies the branch (two mods with the same hook, each behind its own switch, both do) owns the return in both the
+  image and the switch table. A mod that is off and built out takes no part. Its note and the build log name the
+  branch and the call, or explain why the branch stays. A routine that only jumps on through a register (a trampoline
+  to a code module's hook, or a tail call to the function the `BL` called) has no branch back and stays quiet.
 - **Cheats** (`cheats/<build id>.txt`, the first 8 bytes of the code's build id in hex, any case) are listed on their
   mod's page in the Mods tab and switched there. Data cheats run every presented frame in a VM after Atmosphere's (opcodes 0 to
   A and C0 to C3); `{Master}` cheats are always on. A cheat that writes the game's code is listed as not supported.
@@ -64,8 +83,11 @@ type, and no host code runs from a mod.
 - **Off.** A folder whose name starts with `-` or `_` is skipped with everything below it (logged as off); one starting
   with `.` is skipped silently. Prefixes inside a mod's `romfs` mean nothing. The Mods tab switches a mod off too.
 - **Switch.** A mod copied into `mods/` starts off ([profiles](profiles.md#mods)).
-- **Order.** The order is the list's: the Mods tab's, the last to supply a path wins. A mod the list does not name
-  goes after the named ones, by its path below the root, ignoring case, and is written into the list (a manual mod
+- **Order.** The order is the list's: the Mods tab's, the last to supply a path wins. An archive several mods ship
+  whole (a `.zs` whose game file is a SARC) is the exception: it is served as one archive, each file inside it from
+  the mod that changed it, and the last to supply a path wins only where several changed that same file inside it.
+  A mod the list does not name goes after the named ones, by its path below the root, ignoring case, and is written
+  into the list (a manual mod
   with `"path": "mods/<its folder>"`). With an empty list the order is the paths', so numbering mods (`01-...`,
   `02-...`) at one level still sets it.
 - **The list.** The profile's `profile.json` is the only list: its `"mods"`, each entry's switch under `"on"`
@@ -107,6 +129,14 @@ file the game doesn't have gets an estimate unless a mod's table gives it. Two m
 The table is written to `modcache/rsizetable.zs` in the game folder. A mod file whose path is in another case than the
 game's takes the game's entry. A mod's table for another game version only raises the entries of its own mod's files.
 
+A pack a mod serves (a path ending in `.pack.zs`, including one made in `modcache/` from member files or from several
+mods' copies) is compared with the game's copy, member by member. The game loads each member as a resource of its own,
+and the stock entries fit to the byte. A member that grew has its entry raised the way a grown file's is; one the
+game's copy lacks gets an estimate; the others are left alone. The pack's own entry is raised as any file's is. A pack
+that cannot be read is named in the log, which says whether the mod's copy or the game's failed, and its members keep
+their entries. That includes a zstd frame that records no content size (some compressors write those): it cannot be
+decoded. The log names at most 16 raised members and 4 unreadable packs. The summary line counts the members and packs.
+
 If the table can't be made, the last enabled mod's own table is served, with `host/prompts.c` merging the button
 prompts' entries into it (the larger size of each), keyed by the game's own table name; a table it cannot merge is
 served as it is, and the game's own button icons are used.
@@ -127,7 +157,10 @@ size of the RomFS's files.
 (with `, ExeFS patches` and `, cheats` when it has them), `mods: <path> <- <file>` (the first 200 files read from mods),
 `mods: none in <root>`, `mods: ... is off`, `mods: <mod>: off (the Mods tab)`, `mods: the list (the order and the
 switches) is <file>`, `mods: <mod>: ExeFS <file>: <state>`, `mods: resource size table: ...`,
-`mods: <path> is a link to a folder: left out`.
+`mods: <path> is a link to a folder: left out`, `mods: archives several mods have: ...` (how many were served as one
+archive, how many as the lowest mod's own file), `mods: <path>: <n> mods' copies served as one archive, ...`,
+`mods: <path>: <member> is changed by both <a> and <b>: <b>'s is used (lower in the list)`. A member name with a
+control character is still that one line: each such byte is `?`, and the name is cut at 160 bytes.
 
 ## The checked example
 
@@ -169,6 +202,11 @@ system mods the program embeds, at which version ([system mods](../../modding/sy
 ## Not part of the contract
 
 No version field, dependencies, catalog or per-mod save folders. Code modules (`exefs/subsdk0` .. `subsdk9`) are
-built in after the game's modules when their mod is on (`builder/crates/game-files/src/modules.rs`, listed in
-`exefs_modules.txt`); one that makes code memory at its start-up is left out. Removing a mod does
-not undo what was saved with it, and an ExeFS patch stays in the game until it is built again.
+built in after the game's modules, `sdk` included, when their mod is on (`builder/crates/game-files/src/modules.rs`,
+listed in `exefs_modules.txt`). One the build cannot take is left out, with why: it is not a module the loader reads, its
+layout or a relocation cannot be placed, it uses a system call the host does not have (including one that makes code
+memory at its start-up), or it imports a symbol nothing placed before it exports. `svcQueryMemory` reports each
+module's code, read-only data and data, so a module finds the game's `main` by walking down from its own address. A
+walk up does not meet `sdk`: a mod's modules sit after it. `HOS_QUERY_MEMORY_OLD=1` answers the whole image as one
+executable region, and that walk gives up. Removing a mod does not undo what was saved with it, and an ExeFS patch
+stays in the game until it is built again.

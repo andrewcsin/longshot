@@ -40,7 +40,7 @@ A file of `host/` or `gpu/` names no `game_` or `hos_game_` symbol: the game's h
 - Anything a second game would need the same: the Horizon layer, the file system, the threads, the renderer's
   passes. Those stay in `host/` and `gpu/`, and the game reaches them through `game_host.h`.
 - What a setting that changes the picture, not the game, does (upscalers, HDR, the frame rate cap): the renderer's, in
-  `gpu/vk/menu/`. The setting itself is declared here, in an area mod (`mods/graphics`).
+  `gpu/vk/settings/`. The setting itself is declared here, in an area mod (`mods/graphics`).
 - Anything made from the game's files: no game files, keys or anything built from them go in this repository
   ([CONTRIBUTING.md](../CONTRIBUTING.md#the-rule-with-no-exceptions)). The tables hold names, offsets and a few masked
   words per site, nothing else of the game.
@@ -185,8 +185,9 @@ What stands in for something not in this tree yet, or binds what will move:
   `exefs`, `vslot` sites (`game_sites::vslot`, a host call's thunk in the slot; no site of the supported build's table
   is one), and switching without a build for mods of ExeFS patches (`exefs_switch.txt`, `longshot-game`'s `switches.rs` over
   `loader::switch`; a function a mod's code changes translated for each state of its switches, `hos_patch_on`). Code modules (`exefs/subsdk*`) are placed after the
-  game's last module and translated (`game_files::modules`, `exefs_modules.txt`); one that makes code memory at its
-  start-up is left out. Not built:
+  game's last module and translated (`game_files::modules`, `exefs_modules.txt`); one the build cannot place, one that
+  uses a system call the host does not have, or one that imports a symbol nothing placed before it exports is left out
+  (a start-up that makes code memory among them). Not built:
   running an exlaunch-style start-up at build time in a confined emulator, reading a package's `sites.toml`
   before the game has unpacked it, and a table checker without a build (`Longshot.exe mod check` reads a table, and `mod sites port`
   finds its sites in a lift's image of another build, with the lift's own search).

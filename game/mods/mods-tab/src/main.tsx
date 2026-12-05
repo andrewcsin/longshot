@@ -3,7 +3,7 @@
 // fills the slot "mods" of system/menu, which the menu hosts as its body). A mod's own page (its "settings" root) is
 // drawn on its page here through a ModPage. The tab is read with useHost: again when the game says it changed, what did
 // not change keeping its objects, so a mod's line (ModLine, memo's) is drawn again only when its own row changed.
-// Its texts are the old drawing's (gpu/vk/vk_menu.cpp draw_mods) and the loader's (src/view.ts).
+// Its texts are the old drawing's (gpu/vk/settings/ draw_mods) and the loader's (src/view.ts).
 //
 // Pages: the list (Restart now, Keybinds, the player's mods, then Longshot's own in a Built-in section
 // shut by default, each a link to its page with its state as its value; the player's mods are put in order there, each
@@ -255,6 +255,7 @@ function List({ cx }: { cx: Cx }) {
       {/* (the player's own mods, then Longshot's own in a section shut until the player opens it) */}
       {mine.length ? (
         <ReorderList items={mine} keyOf={(r) => r.id} render={line} onReorder={move} disabled={!movable}
+          split={mine.filter((r) => !r.loadsLast).length}
           words={{ grab: t("Move"), move: t("Move"), drop: t("Drop"), cancel: t("Cancel") }} />
       ) : <Note tone="muted">{t("No mods of your own yet.")}</Note>}
       {builtIn.length ? (

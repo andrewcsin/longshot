@@ -9,6 +9,12 @@ use tracing_subscriber::{filter::Targets, prelude::*};
 /// The tracing target of what is said here.
 pub const TARGET: &str = "longshot::console";
 
+/// The targets of build_core's lines about the game's pads and the controllers the builder's drivers read (`pads:`,
+/// `switch2:`, `gamecube:`), said while the game plays: written by [`init`]'s sink as text on standard error, with
+/// `--output json` too, which the builder's relay copies into the game's `longshot_log.txt` (crate::game_log::
+/// StderrTee), the log a player sends. build_core's other lines are not written.
+pub const PLAY: [&str; 3] = [crate::pads::TARGET, "build_core::switch2", "build_core::gamecube"];
+
 /// Whether this run speaks JSON, once decided.
 static JSON: OnceLock<bool> = OnceLock::new();
 
@@ -23,7 +29,8 @@ pub fn json() -> bool {
 }
 
 /// The program's sink for its diagnostics, set once, first thing: those of target `own` (the program's crate) and of
-/// this module, as events with JSON, else as `<name>: <text>` on stderr.
+/// this module, as events with JSON, else as `<name>: <text>` on stderr; those of [`PLAY`]'s targets as `<name>: <text>`
+/// on stderr either way (while the game plays, its log's).
 pub fn init(name: &'static str, own: &'static str) {
     let events = Reporter::stdout(Format::Json);
     let sink = Diagnostics(move |event| {
@@ -34,7 +41,13 @@ pub fn init(name: &'static str, own: &'static str) {
         }
     });
     let wanted = Targets::new().with_target(own, tracing::Level::INFO).with_target(TARGET, tracing::Level::INFO);
-    tracing_subscriber::registry().with(sink.with_filter(wanted)).init();
+    let play = Diagnostics(move |event| {
+        if let Event::Log { text, .. } = event {
+            eprintln!("{name}: {text}");
+        }
+    });
+    let play_wanted = PLAY.iter().fold(Targets::new(), |t, target| t.with_target(*target, tracing::Level::INFO));
+    tracing_subscriber::registry().with(sink.with_filter(wanted)).with(play.with_filter(play_wanted)).init();
 }
 
 /// Whether the command requested JSON, including when another argument could not be parsed.

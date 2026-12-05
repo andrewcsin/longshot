@@ -933,7 +933,10 @@ mod os {
         let pads = match pipe_pair() {
             Ok(p) => p,
             Err(e) => {
-                tracing::warn!("pads: the game's pads' pipe could not be made ({e}): it sees no controllers");
+                tracing::warn!(
+                    target: crate::pads::TARGET,
+                    "pads: the game's pads' pipe could not be made ({e}): it sees no controllers"
+                );
                 return None;
             }
         };

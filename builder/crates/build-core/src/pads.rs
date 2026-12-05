@@ -14,6 +14,9 @@
 //! session ends), over [`Devices`]: [`Sdl`], SDL3 loaded at run time (`SDL3.dll` beside the builder, else beside the
 //! game's program; no SDL video, only gamepads, joysticks and their events), or a test's fakes.
 
+/// The tracing target of the `pads:` lines, this module's and those said elsewhere about the pads (the sandboxes'
+/// connections, the Steam Deck's sensors): written into the game's log ([`crate::report::console::PLAY`]).
+pub const TARGET: &str = "build_core::pads";
 /// The most pads a snapshot holds.
 pub const PADS_MAX: usize = 8;
 /// A pad's state on the wire (the game's `builder_link::pads` state, 232 bytes).

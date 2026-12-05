@@ -81,11 +81,11 @@ const runWidth = (t: string, size: number): number => {
   return w;
 };
 function width(t: string, size: number): number {
-  let w = 0;
+  let w = 0, zero = -1;
   for (let q = 0; q < t.length;) {
     const c = t[q];
     if (c >= "0" && c <= "9") {
-      w += runWidth("0", size);
+      w += zero < 0 ? (zero = runWidth("0", size)) : zero;
       q++;
       continue;
     }

@@ -113,18 +113,20 @@ const RING: DrawColor = "#000000e6";
 /** The other texts' soft outline and drop shadow by the text's alpha (vk_menu.cpp Tab::draw: four diagonal copies 0.8
  *  of a step off in black at 160/255 of the text's alpha (200 at least), a copy a step down at 210/255). */
 /** By the text's colour and the outline's step: the outline's colour and the drop shadow (made once, given again). */
-const soft = new Map<string, { faint: DrawColor; drop: { color: DrawColor; y: number } }>();
+const soft = new Map<DrawColor | undefined, { faint: DrawColor; drop: { color: DrawColor; y: number } }>();
+let softStep = -1;   // (the step the kept ones are for: a new one lets them go)
 function softOf(color: DrawColor | undefined, o: number): { faint: DrawColor; drop: { color: DrawColor; y: number } } {
-  const k = String(color) + "|" + o;
-  let c = soft.get(k);
+  if (o !== softStep || soft.size >= 64) {
+    soft.clear();
+    softStep = o;
+  }
+  let c = soft.get(color);
   if (c === undefined) {
-    if (soft.size >= 64)
-      soft.clear();
     const alpha = typeof color === "string" && color.length === 9 && color[0] === "#" ? parseInt(color.slice(7), 16) : 255;
     const a = Math.max(200, alpha), hex = (v: number) => Math.round(v).toString(16).padStart(2, "0");
     c = { faint: ("#000000" + hex(a * 160 / 255)) as DrawColor,
       drop: { color: ("#000000" + hex(a * 210 / 255)) as DrawColor, y: o } };
-    soft.set(k, c);
+    soft.set(color, c);
   }
   return c;
 }
@@ -308,6 +310,9 @@ export interface Plan {
 /** The Dev lines' layout keeps a line that went wide wide until it fits with room to spare (its value changes every
  *  half second, and it would jump between the two). */
 const devWide: boolean[] = [];
+/** Each Dev line's width as last worked out, by its name, value and sizes: most of the values stay the same from one
+ *  reading to the next, and a width is several measures' lookups. */
+const devNeed: { name: string; value: string; t: number; need: number }[] = [];
 
 /** Sizes of the parts, in points (times s). */
 const BIG = 28, SMALL = 13, LABEL = 12, ROW = 17, LH = 16, GH = 50, LANE = 30;
@@ -347,7 +352,14 @@ export function plan(st: FrameStats, sys: SystemInfo | null, look: Look, measure
         continue;
       // (as drawn, as the old counter measured them: a line that fits in half the column, by a pixel, is not put on
       //  a row of its own because an estimate thought it wider)
-      const need = width(tr(DEV_SHORT[g]), textPx(LABEL, t)) + width(st.dev[DEV_FIELDS[g]], textPx(SMALL, t)) + 8 * s;
+      const name = tr(DEV_SHORT[g]), value = st.dev[DEV_FIELDS[g]], was = devNeed[g];
+      let need: number;
+      if (was !== undefined && was.name === name && was.value === value && was.t === t)
+        need = was.need;
+      else {
+        need = width(name, textPx(LABEL, t)) + width(value, textPx(SMALL, t)) + 8 * s;
+        devNeed[g] = { name, value, t, need };
+      }
       devWide[g] = need > room || (devWide[g] === true && need > room * 0.85);
       if (devWide[g])
         devRows.push([g, -1]);

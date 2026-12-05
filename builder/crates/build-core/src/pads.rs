@@ -17,6 +17,18 @@
 /// The tracing target of the `pads:` lines, this module's and those said elsewhere about the pads (the sandboxes'
 /// connections, the Steam Deck's sensors): written into the game's log ([`crate::report::console::PLAY`]).
 pub const TARGET: &str = "build_core::pads";
+
+/// The game's pads connection greeted (each game run's, and a reconnect's): without SDL3 its log says the builder
+/// serves no pads. With SDL3 the run's [`Session`] says whether its gamepads started. Said for every run, not once a
+/// builder's life: a game the builder starts again gets a new `longshot_log.txt`.
+pub fn greeted(available: bool) {
+    if !available {
+        tracing::warn!(
+            target: TARGET,
+            "pads: no SDL3 beside the builder or the game: the builder serves no pads (the game reads its own)"
+        );
+    }
+}
 /// The most pads a snapshot holds.
 pub const PADS_MAX: usize = 8;
 /// A pad's state on the wire (the game's `builder_link::pads` state, 232 bytes).
@@ -484,6 +496,8 @@ pub struct Session<'a, D: Devices> {
     virtual_pad: [bool; PADS_MAX],
     scan: Option<u64>,
     holds: bool,
+    /// Whether this session said if the gamepads started (once: each run's log, [`greeted`]).
+    said: bool,
 }
 
 /// The replies' results this serves (builder_link's slots.rs `result`).
@@ -500,6 +514,7 @@ impl<'a, D: Devices> Session<'a, D> {
             virtual_pad: [false; PADS_MAX],
             scan: None,
             holds: false,
+            said: false,
         }
     }
 
@@ -510,7 +525,21 @@ impl<'a, D: Devices> Session<'a, D> {
             if OCCUPIED.swap(true, std::sync::atomic::Ordering::SeqCst) {
                 return (BUSY, Vec::new());
             }
-            if !self.dev.start() {
+            let started = self.dev.start();
+            if !std::mem::replace(&mut self.said, true) {
+                if started {
+                    tracing::info!(
+                        target: TARGET,
+                        "pads: SDL3's gamepads started: the builder reads the game's controllers"
+                    );
+                } else {
+                    tracing::warn!(
+                        target: TARGET,
+                        "pads: SDL3's gamepads could not be started: the game sees no controllers"
+                    );
+                }
+            }
+            if !started {
                 OCCUPIED.store(false, std::sync::atomic::Ordering::SeqCst);
                 return (FAILED, Vec::new());
             }
@@ -724,6 +753,7 @@ pub fn serve_connection_with<C: std::io::Read + std::io::Write, D: Devices>(
                     // greeting says too)
                     greeted = true;
                     served = dev.available();
+                    self::greeted(served);
                     let mut back = 1u32.to_le_bytes().to_vec();
                     let pads = if served { 1u32 << T_PADS } else { 0 };
                     back.extend_from_slice(&(1u32 << HELLO | pads).to_le_bytes());
@@ -1211,11 +1241,7 @@ mod sdl {
             let module = at.iter().find_map(|p| open(p).filter(|m| Calls::load(*m).is_some()));
             let calls = module.and_then(Calls::load);
             let virt = module.and_then(Virtual::load);
-            if calls.is_none() {
-                tracing::warn!(
-                    "pads: no SDL3 beside the builder or the game: the builder serves no pads (the game reads its own)"
-                );
-            }
+            // (no SDL3 is said in each run's log by the pads' greeting: crate::pads::greeted)
             Self {
                 calls,
                 virt,
@@ -1352,15 +1378,9 @@ mod sdl {
                 for (k, v) in self.switches.iter().filter(|(k, _)| k.starts_with("SDL_")) {
                     self.hint(k, v, false);
                 }
+                // (whether they started is said in each run's log by its session: crate::pads::Session::serve)
                 // SAFETY: plain call.
-                let ok = unsafe { (c.init)(INIT_GAMEPAD) };
-                if ok {
-                    // (once a builder's life: a player's log says the builder reads the controllers for the game)
-                    tracing::info!("pads: SDL3's gamepads started: the builder reads the game's controllers");
-                } else {
-                    tracing::warn!("pads: SDL3's gamepads could not be started: the game sees no controllers");
-                }
-                ok
+                unsafe { (c.init)(INIT_GAMEPAD) }
             })
         }
         fn update(&self) {
@@ -2181,8 +2201,7 @@ mod tests {
             }
         });
         tracing::subscriber::with_default(tracing_subscriber::registry().with(sink), run);
-        let said = lines.lock().unwrap().clone();
-        said
+        lines.lock().unwrap().clone()
     }
 
     /// Every game run's log says whether the builder serves its pads, not only the first run of a builder's life: a

@@ -1880,6 +1880,9 @@ mod os {
                             let caps = Caps { pads: self.sdl().available(), files: self.files.roots() > 0 };
                             let (r, back, wants_pads) = hello(&p, opening, slot, caps);
                             dedicated = wants_pads;
+                            if r == result::OK && wants_pads {
+                                crate::pads::greeted(caps.pads);
+                            }
                             reply(&mut pipe, ty, r, &back)
                         }
                         T_PADS => {

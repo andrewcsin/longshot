@@ -98,26 +98,26 @@ repository: they need the game).
   the header, the check's description) and the check's output: pass or fail, and for a mismatch the case's inputs, the
   expected bytes and the kernel's, the same feedback the cloth's kernels were written with (#2036). It was given no
   game code, no dump, no earlier kernel. `BRIEF.md` in each folder is the prompt it received.
-- The curves' kit as given told the kernel's writer how many read ranges a reference implementation keeps (526), an
-  implementation's detail, not the routine's; the kernel's list has that capacity. The detail was taken out of the kit
-  (`curves/SPEC.md`; `curves/SPEC-as-given.md` keeps the wording as given), and the curves kernel is being written
-  again from the corrected kit by a fresh run; it replaces `anim_curves.c` when it passes its check.
-- Each folder holds the kit as it stands (`SPEC.md`, `INTERFACE.md`) and, beside it, the wording the kernel's writer
-  was given (`SPEC-as-given.md`, `INTERFACE-as-given.md`). After the kernels were written, spec reviews clarified every
-  kit's wording on 2026-12-05 (and the headers' comments, in the kits; the crate keeps the headers the kernels were
-  built with, whose declarations are the same). The rotations' check also gained a case it had missed (both of the
-  angle path's cosine folds on one angle, where the game flips the sign once); the kernel passes it. Those edits change
-  no behaviour: the kernels pass their kits' checks under either wording.
+- The curves' kit as first given told the kernel's writer how many read ranges a reference implementation keeps, an
+  implementation's detail, not the routine's, and that first kernel took the same capacity. The detail was taken out
+  of the kit, the first kernel retired, and the curves kernel written again on 2026-12-05 by a second fresh run that
+  saw only the corrected kit (`curves/SPEC.md` and `INTERFACE.md` as they stand, so the folder has no as-given copy).
+- Each other folder holds the kit as it stands (`SPEC.md`, `INTERFACE.md`) and, beside it, the wording the kernel's
+  writer was given (`SPEC-as-given.md`, `INTERFACE-as-given.md`). After those kernels were written, spec reviews
+  clarified their kits' wording on 2026-12-05 (and the headers' comments, in the kits; the crate keeps the headers the
+  kernels were built with, whose declarations are the same). The rotations' check also gained a case it had missed (both
+  of the angle path's cosine folds on one angle, where the game flips the sign once); the kernel passes it. Those edits
+  change no behaviour: the kernels pass their kits' checks under either wording.
 
 | Folder | Kernel | Run (model) | Session |
 |---|---|---|---|
 | `rotations` | `anim_rotations.c` | `2026-12-05_071838_codex_anim-a-astra-e5a7113c` (Codex, gpt-6.2-astra) | `01a2465b-4e87-7851-a05f-0d11d22ec980` |
-| `curves` | `anim_curves.c` | `2026-12-05_084726_codex_anim-b-sol-a0ef83a5` (Codex, gpt-6.2-sol) | `01a246ac-9939-7713-99e1-a156aaee74c8` |
+| `curves` | `anim_curves.c` | `2026-12-05_112702_codex_anim-b-2-sol-d19e58db` (Codex, gpt-6.2-sol) | `01a2473e-b6dd-76a2-a32c-3607ab3f74da` |
 | `palette` | `anim_palette.c` | `2026-12-05_084726_codex_anim-c-sol-1e39916f` (Codex, gpt-6.2-sol) | `01a246ac-99c6-7352-aa22-3ab29ec457c1` |
 | `world` | `anim_world.c` | `2026-12-05_094234_codex_world-astra-3d10accc` (Codex, gpt-6.2-astra) | `01a246df-1574-7a11-a983-f541794ed186` |
 | `bones` | `anim_bones.c` | `2026-12-05_093205_codex_bones-sol-9a6a2dda` (Codex, gpt-6.2-sol) | `01a246d5-7ba9-7a62-a066-232f8fa5d77f` |
 
-Each took 8 to 13 minutes and passed its check (four seeds of 20,000 cases a routine, flush-to-zero off and on, every
+Each took 8 to 21 minutes and passed its check (four seeds of 20,000 cases a routine, flush-to-zero off and on, every
 build the interface names, data at 64 GB and just below 2^39). The kernels are in the crate as they were written (line
 endings aside).
 

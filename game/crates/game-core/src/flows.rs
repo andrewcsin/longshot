@@ -47,10 +47,11 @@ const CTX_FLOWCHART: u64 = 0x88;
 const CTX_ENTRY: u64 = 0x8c;
 const BINDING_SIZE: u64 = 0x30;
 /// In EventMgr's event, its flowchart context is inline, but where depends on the event's kind (+0x13c8 in the title's,
-/// +0x1398 in a save's load): it is found by the word at its +0x48, which points back to it, within this range.
+/// +0x1398 in a save's load, +0x2828 in the boot's): it is found by the word at its +0x48, which points back to it,
+/// within this range. Some events' contexts have no names yet when they start: their first step names them instead.
 const CTX_SELF: u64 = 0x48;
 const EVENT_CONTEXT_FROM: u64 = 0x1000;
-const EVENT_CONTEXT_TO: u64 = 0x2000;
+const EVENT_CONTEXT_TO: u64 = 0x3000;
 /// `ResFlowchart`: its name, actors (0x38 each), entry points' names (a `ResDic`).
 const FC_NAME: u64 = 0x20;
 const FC_ACTORS: u64 = 0x28;

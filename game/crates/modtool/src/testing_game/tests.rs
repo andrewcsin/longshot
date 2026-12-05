@@ -453,6 +453,25 @@ flowStep.on((s) => log.info(`step ${s.flow} ${s.kind} ${s.actor}.${s.name} ${JSO
     game.endEvent();
     await game.frames(1);
     assert.deepEqual(said().slice(5), ["ended Dm_SY_Ocarina:Start"]);
+    // (an event whose context has no names yet: told once its first step names it)
+    game.startEvent("", "");
+    await game.frames(2);
+    assert.deepEqual(said().slice(6), []);
+    game.flowStep({ flow: "Npc_Talk", actor: "Npc", name: "EventTalk", params: {} });
+    await game.frames(1);
+    assert.deepEqual(said().slice(6), ["started Npc_Talk:", "step Npc_Talk action Npc.EventTalk {} null"]);
+    game.endEvent();
+    await game.frames(1);
+    assert.deepEqual(said().slice(8), ["ended Npc_Talk:"]);
+    // (and with no step for a second: told unnamed, its end named by a step after)
+    game.startEvent("", "");
+    await game.frames(62);
+    assert.deepEqual(said().slice(9), ["started :"]);
+    game.flowStep({ flow: "Late_Results", actor: "Npc", name: "EventTalk", params: {} });
+    await game.frames(1);
+    game.endEvent();
+    await game.frames(1);
+    assert.deepEqual(said().slice(10), ["step Late_Results action Npc.EventTalk {} null", "ended Late_Results:"]);
     assert.throws(() => game.flowStep({ name: "X", kind: "both" }), /"action" or "query"/);
   },
 };"#,

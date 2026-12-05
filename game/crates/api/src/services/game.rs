@@ -42,7 +42,13 @@ pub(crate) struct GameEvents {
     song_binds: Vec<u32>,
     /// The event playing as the last frame saw it (`eventStarted`, `eventEnded`): `None` with no baseline.
     event_seen: Option<Option<game_core::flows::Playing>>,
+    /// Frames a new event has waited for its name (`eventStarted` held until then, [`EVENT_NAME_WAIT`] at most).
+    event_wait: u32,
 }
+
+/// Frames a new event's `eventStarted` waits for its name, at most (a second): some events' flowchart contexts are not
+/// filled when they start, and their first step names them (a minigame's results scene: more than 10 frames in).
+const EVENT_NAME_WAIT: u32 = 60;
 
 /// Placements' flags `game.flags.placement` keeps where it found, at most (a read after the first is one entry).
 const PLACEMENT_CURSORS: usize = 64;
@@ -222,12 +228,14 @@ impl Services {
             game_core::ocarina::watch(songs);
         }
         let steps = !listens(self, EventId::GameFlowStep).is_empty() && self.feature_by_name("game.flowStep");
-        if steps != game_core::flows::watch_on() {
-            game_core::flows::watch(steps);
-        }
         let events = (!listens(self, EventId::GameEventStarted).is_empty()
             || !listens(self, EventId::GameEventEnded).is_empty())
             && self.feature_by_name("game.eventStarted");
+        // (steps are watched for the events too: an event whose context cannot be read is named by its first step)
+        let watch_steps = steps || (events && self.feature_by_name("game.flowStep"));
+        if watch_steps != game_core::flows::watch_on() {
+            game_core::flows::watch(watch_steps);
+        }
         // (the running mods' flags bound to the songs: set by the game side as each is recognised, before its flow goes
         // on; handed over when they change)
         let binds = self.content_binds("ocarina.sung");
@@ -309,28 +317,57 @@ impl Services {
             // (no listener: nothing read; the next listener's first frame is a baseline)
             self.game_events.borrow_mut().paused_seen = None;
         }
+        let taken = if watch_steps { game_core::flows::take() } else { Vec::new() };
         if events {
-            let now = game_core::flows::playing();
-            let was = self.game_events.borrow().event_seen.clone();
-            if let Some(was) = was
-                && was.as_ref().map(|p| p.id) != now.as_ref().map(|p| p.id)
+            let mut now = game_core::flows::playing();
+            if let Some(p) = now.as_mut()
+                && p.flow.is_empty()
+                && let Some(s) = taken.iter().find(|s| !s.flow.is_empty())
             {
-                if let Some(p) = was {
-                    let e = EventPlaying { frame, flow: p.flow, entry: p.entry };
-                    scripts.fire(main, self, EventId::GameEventEnded as u16, &e.to_value(), None);
-                }
-                if let Some(p) = now.clone() {
-                    let e = EventPlaying { frame, flow: p.flow, entry: p.entry };
-                    scripts.fire(main, self, EventId::GameEventStarted as u16, &e.to_value(), None);
-                }
+                p.flow.clone_from(&s.flow);
             }
-            self.game_events.borrow_mut().event_seen = Some(now);
+            let was = self.game_events.borrow().event_seen.clone();
+            if let Some(was) = was {
+                if was.as_ref().map(|p| p.id) == now.as_ref().map(|p| p.id) {
+                    let mut ge = self.game_events.borrow_mut();
+                    ge.event_wait = 0;
+                    // (told with no name: its end has the name a later step gave it)
+                    if let (Some(Some(seen)), Some(n)) = (ge.event_seen.as_mut(), now.as_ref())
+                        && seen.flow.is_empty()
+                        && !n.flow.is_empty()
+                    {
+                        seen.flow.clone_from(&n.flow);
+                    }
+                } else {
+                    if let Some(p) = was {
+                        let e = EventPlaying { frame, flow: p.flow, entry: p.entry };
+                        scripts.fire(main, self, EventId::GameEventEnded as u16, &e.to_value(), None);
+                    }
+                    // (a new event with no name yet is told once it has one, or after a few frames without)
+                    let wait = self.game_events.borrow().event_wait;
+                    if now.as_ref().is_some_and(|p| p.flow.is_empty()) && wait < EVENT_NAME_WAIT {
+                        let mut ge = self.game_events.borrow_mut();
+                        ge.event_wait = wait + 1;
+                        ge.event_seen = Some(None);
+                    } else {
+                        if let Some(p) = now.clone() {
+                            let e = EventPlaying { frame, flow: p.flow, entry: p.entry };
+                            scripts.fire(main, self, EventId::GameEventStarted as u16, &e.to_value(), None);
+                        }
+                        let mut ge = self.game_events.borrow_mut();
+                        ge.event_wait = 0;
+                        ge.event_seen = Some(now);
+                    }
+                }
+            } else {
+                self.game_events.borrow_mut().event_seen = Some(now);
+            }
         } else {
             // (no listener: the next listener's first frame is a baseline, an event already playing not told)
             self.game_events.borrow_mut().event_seen = None;
         }
         if steps {
-            for s in game_core::flows::take() {
+            for s in taken {
                 let kind = match s.kind {
                     game_core::flows::Kind::Action => FlowStepKind::Action,
                     game_core::flows::Kind::Query => FlowStepKind::Query,

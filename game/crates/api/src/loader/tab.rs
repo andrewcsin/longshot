@@ -8,7 +8,6 @@ use std::sync::{Arc, Mutex};
 use super::{Loader, RowKind, State};
 use crate::perms::{Grants, PermissionRow, PromptView};
 use crate::services::Services;
-use crate::services::reload::Offer;
 use crate::services::shared::{HudPlace, SharedView};
 use crate::settings::SettingRow;
 
@@ -83,7 +82,7 @@ pub fn changes_text(c: &crate::journal::Counts) -> String {
         parts.push(format!("{} kept (already saved)", c.saved));
     }
     if c.unsaved > 0 {
-        parts.push(format!("{} still to undo (items wait for play)", c.unsaved));
+        parts.push(format!("{} still to undo (items and Link's magic wait for play)", c.unsaved));
     }
     if parts.is_empty() { String::new() } else { format!("Turned off: {}.", parts.join(", ")) }
 }
@@ -108,6 +107,8 @@ pub struct TabRow {
     pub live: bool,
     /// A system mod (first, never moved).
     pub system: bool,
+    /// It asks to load last: below the mods that don't, and not moved past them.
+    pub loads_last: bool,
     /// The player cannot switch it off.
     pub required: bool,
     /// Its code (its own hook sites) waits for the player's acceptance of [`TabRow::warning`] ([`Edit::Accept`]).
@@ -148,9 +149,9 @@ pub struct TabSnapshot {
     pub unsaved: bool,
     /// Longshot's own registries as the game resolves them: the Keybinds, Commands and HUD pages.
     pub shared: SharedView,
-    /// The reload of the map after a change to its files, as the list's first line offers it
-    /// ([`crate::services::reload::MapReload::offer`]).
-    pub reload: Offer,
+    /// A change to files the game had loaded may need a restart to show
+    /// ([`crate::services::restart_note::RestartNote::due`]).
+    pub restart_later: bool,
     /// This start is a Safe start (`HOS_NO_MODS`, or the tab's Safe start asked for it): no mods but the `always` ones.
     pub safe_start: bool,
 }
@@ -407,6 +408,7 @@ pub(super) fn row_of(l: &Loader, i: usize, services: Option<&Services>) -> TabRo
         enabled: r.enabled,
         live: r.live,
         system: r.system,
+        loads_last: r.loads_last,
         required: r.required,
         asks: r.asks,
         warning,
@@ -436,7 +438,7 @@ mod tests {
         let c = Counts { undone: 1, left: 2, unsaved: 1, partial: true, ..Counts::default() };
         assert_eq!(
             changes_text(&c),
-            "Turned off: 1+ change undone, 2+ changes left as the game has them now, 1 still to undo (items wait for play)."
+            "Turned off: 1+ change undone, 2+ changes left as the game has them now, 1 still to undo (items and Link's magic wait for play)."
         );
     }
 }

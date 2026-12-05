@@ -1282,6 +1282,25 @@ bool check_texel_route(Gpu& gpu, const std::vector<Vector>& vectors) {
                     eden.psnr_a(), worse ? "   WORSE" : "");
         failed |= worse;
     }
+    {   // (RX_VK_ASTC_BC1: a texture of opaque blocks with an error block, here all zero, keeps it transparent black in BC1,
+        // BC1's three-colour form with code 3 for every texel; the opaque block beside it stays opaque)
+        std::vector<uint8_t> two(32);
+        const hand::Block red = hand::make_void_extent(0xFFFF, 0, 0, 0xFFFF), zero = hand::make_error_block(0);
+        std::memcpy(two.data(), red.b, 16), std::memcpy(two.data() + 16, zero.b, 16);
+        const Level l = make_level(4, 4, 8, 4, 1, 0, true, false, two);
+        const std::vector<uint8_t> blocks = texel_route(gpu, p, l, 1).second;
+        uint16_t c[4];
+        uint32_t index[2];
+        for (int b = 0; b < 2; b++) {
+            std::memcpy(&c[2 * b], &blocks[8 * b], 4);
+            std::memcpy(&index[b], &blocks[8 * b + 4], 4);
+        }
+        if (c[0] != 0xF800 || index[0] != 0 || c[2] > c[3] || index[1] != 0xFFFFFFFFu) {
+            std::printf("FAIL: BC1 of an opaque block and an error block: %04x %04x %08x, %04x %04x %08x\n", c[0], c[1], index[0],
+                        c[2], c[3], index[1]);
+            failed = true;
+        }
+    }
     free_bc3_pipes(gpu, p);
     if (!failed)
         std::printf("PASS: %llu texels through the texel route: bit-exact texels, BC3 within 0.1 dB of Eden's encoder or better, 14 footprints; "

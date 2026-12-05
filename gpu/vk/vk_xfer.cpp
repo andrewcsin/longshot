@@ -311,12 +311,20 @@ void copy_t2t(VkCommandBuffer cmd, NvnState& st, const nvn_p_copy_tt& p) {
     }
     s.layers = d.layers = std::min(s.layers, d.layers);
     end_pass(cmd);
+    // (RX_VK_ASTC_BC1, RX_VK_ASTC_BC5: one kept so is made BC3 first where the copy writes it, reads it into another BC image
+    // (BC1 or BC5 blocks are not BC3's), or reads BC5, whose raw blit gives red and green, not its sampled views' gray. BC1
+    // blits into an uncompressed image as it is)
+    const bool d_ready = !d.tex->bc || texture_for_copy(d.tex);
+    const bool s_ready = !s.tex->bc || (!d.tex->bc && !s.tex->image_empty && s.tex->format != VK_FORMAT_BC5_UNORM_BLOCK) ||
+                         texture_for_copy(s.tex);
+    if (!d_ready || !s_ready) {
+        warn(10, "texture copy into or out of a BC-kept ASTC texture it cannot make: skipped");
+        return;
+    }
     GprofSpan gp(cmd, "xfer copy texture->texture (with its barriers)");
     full_barrier(cmd);
     const bool same_size = s.w == d.w && s.h == d.h && s.d == d.d;
-    // (RX_VK_ASTC_BC1: kept as BC1 on one side, BC3 or BC7 on the other: no raw copy between them; texture_copy_into_bc leaves it out)
-    const bool unlike_bc = s.tex->bc && d.tex->bc && s.tex->format != d.tex->format;
-    if (s.tex->bc != d.tex->bc || (s.tex->bc && !same_size) || unlike_bc) {   // (big ASTC kept as BC3 on one side: vk_texture.cpp)
+    if (s.tex->bc != d.tex->bc || (s.tex->bc && !same_size)) {   // (big ASTC kept as BC3 on one side: vk_texture.cpp)
         bool done = false;
         if (d.tex->bc && same_size) {
             done = texture_copy_into_bc(cmd, s.tex, s.level, s.layer, s.x, s.y, d.tex, d.level, d.layer, d.x, d.y, s.w, s.h,

@@ -11,6 +11,15 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 namespace mkwvk::astc_kinds_file {
 
@@ -57,10 +66,12 @@ inline bool save(const char* path, const Map& map) {
     bool ok = count <= kMax && std::fwrite(head, sizeof head, 1, f) == 1 && std::fwrite(&count, sizeof count, 1, f) == 1 &&
               (!count || std::fwrite(all.data(), sizeof(uint64_t), all.size(), f) == all.size());
     ok = std::fclose(f) == 0 && ok;
-    if (ok) {
-        std::remove(path);   // (Windows' rename does not replace)
-        ok = std::rename(tmp.c_str(), path) == 0;
-    }
+    // (over the old one in one step: never removed first, a run cut off between the two would lose it)
+#ifdef _WIN32
+    ok = ok && MoveFileExA(tmp.c_str(), path, MOVEFILE_REPLACE_EXISTING) != 0;   // (rename does not replace there)
+#else
+    ok = ok && std::rename(tmp.c_str(), path) == 0;
+#endif
     if (!ok) std::remove(tmp.c_str());
     return ok;
 }

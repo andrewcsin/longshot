@@ -81,6 +81,37 @@ uvec2 encode_color() {
     return uvec2(c0 | c1 << 16u, idx);
 }
 
+// BC1 (RX_VK_ASTC_BC1) holds textures of opaque ASTC blocks, but for the error blocks the decoder writes as transparent black:
+// a block with a texel of alpha under 128 takes BC1's three-colour form (c0 <= c1: c0, c1, their middle, and transparent
+// black, code 3), so those stay transparent. The endpoints: the corners of the other texels' bounding box
+bool any_transparent() {
+    for (uint i = 0u; i < 16u; i++)
+        if (alpha_of(px[i]) < 128.0) return true;
+    return false;
+}
+uvec2 encode_punch_through() {
+    vec3 lo = vec3(255.0), hi = vec3(0.0);
+    for (uint i = 0u; i < 16u; i++) {
+        if (alpha_of(px[i]) < 128.0) continue;
+        const vec3 p = rgb_of(px[i]);
+        lo = min(lo, p), hi = max(hi, p);
+    }
+    lo = min(lo, hi);   // (no other texel: black)
+    const uint c0 = quant565(lo), c1 = quant565(hi);   // (rounded channel by channel, lo <= hi: c0 <= c1)
+    const vec3 e0 = expand565(c0), d = expand565(c1) - e0;
+    const float k = 2.0 / max(dot(d, d), 1e-6);
+    uint idx = 0u;
+    for (uint i = 0u; i < 16u; i++) {
+        uint code = 3u;
+        if (alpha_of(px[i]) >= 128.0) {
+            const float j = clamp(round(dot(rgb_of(px[i]) - e0, d) * k), 0.0, 2.0);
+            code = j == 0.0 ? 0u : j == 2.0 ? 1u : 2u;
+        }
+        idx |= code << (2u * i);
+    }
+    return uvec2(c0 | c1 << 16u, idx);
+}
+
 // The alpha block for endpoints a0, a1 (a0 > a1: eight values; else six, then 0 and 255), its indices and summed squared error
 uvec2 fit_alpha(uint a0, uint a1, out float err) {
     const bool eight = a0 > a1;
@@ -139,7 +170,7 @@ void bc_store(uint mode, uint out_offset, uint at) {
         return;
     }
     if (mode == 1u) {
-        const uvec2 color = encode_color();
+        const uvec2 color = any_transparent() ? encode_punch_through() : encode_color();
         if ((at & 1u) == 0u) blocks[out_offset + (at >> 1u)].xy = color;
         else blocks[out_offset + (at >> 1u)].zw = color;
         return;

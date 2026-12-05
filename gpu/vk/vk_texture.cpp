@@ -1581,7 +1581,8 @@ struct Bc3EncodePush {   // (bc3_from_texels.comp's; mode: bc_encode_mode's. BC1
 // BC3: 4 bits a texel, half the VRAM. The texel route's encoder writes BC3's colour half alone, a four-colour block (c0 > c1, or
 // every texel code 0), which BC1 decodes as BC3 does; alpha is 255 everywhere, as the ASTC's. Only where BC3 goes by the texel
 // route: not BC7, not resized for AMD, not sparse. An upload whose blocks are no longer all opaque makes the image BC3 again
-// first (bc_remake), and uploads the texture whole. A copy between a BC1 image and one not BC1 is skipped (logged). Off unless =1
+// first (bc_remake), and uploads the texture whole; so does a copy into it, or from it into another BC image (texture_for_copy).
+// On unless =0
 bool astc_bc1_on() {
     static const bool on = [] { const char* e = getenv("RX_VK_ASTC_BC1"); return !(e && env_value_off(e)); }();
     return on;
@@ -1592,7 +1593,7 @@ bool is_bc1(const Texture& t) { return t.bc && t.format == VK_FORMAT_BC1_RGBA_UN
 // back (gray, gray, gray, alpha): two channels of BC4's precision each, 8 bits a texel. The fine footprints (4x4, 5x5), which
 // stay RGBA8 under 64 MB to keep their colour, go BC5 from astc_bc_min_mb (any size by default): a quarter of RGBA8; the game's gray masks
 // (1536 x 1536, 5x5) are most of them. Not sRGB (BC5 has none); only by the texel route. An upload whose blocks are no longer
-// all gray makes it BC3 (bc_remake). Off unless =1
+// all gray makes it BC3 (bc_remake), as does a copy into it or out of it (texture_for_copy). On unless =0
 bool astc_bc5_on() {
     static const bool on = [] { const char* e = getenv("RX_VK_ASTC_BC5"); return !(e && env_value_off(e)); }();
     return on;
@@ -2727,6 +2728,7 @@ bool upload(Texture& tex, const Ranges* dirty) {
     const auto t0 = std::chrono::steady_clock::now();
     up_route = UP_CPU;
     const bool ok = upload_inner(tex, dirty);
+    if (ok) tex.image_empty = false;
     const int64_t ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
     frame_upload_ns.fetch_add(ns, std::memory_order_relaxed);
     std::lock_guard lk(up_mu);
@@ -2945,7 +2947,9 @@ VkComponentMapping pack_components(const unsigned sw[4], int channels) {
 }
 /// The format the texture is sampled in as a whole, by its own descriptor (no view)
 VkFormat pack_sampled_format(const Texture& tex) {
-    return view_format_of(tex.format, tex.astc, tex.bc, tex.nvn_format, ViewUse::Sample, VK_FORMAT_UNDEFINED);
+    // (RX_VK_ASTC_BC5: BC5 is how it is kept, not what it samples as: a pack's image stands for all four channels)
+    return view_format_of(is_bc5(tex) ? VK_FORMAT_BC3_UNORM_BLOCK : tex.format, tex.astc, tex.bc, tex.nvn_format, ViewUse::Sample,
+                          VK_FORMAT_UNDEFINED);
 }
 bool pack_replaceable(const Texture& tex) {
     return texture_pack::replaceable(tex.type == VK_IMAGE_TYPE_2D, tex.layers, (uint32_t)tex.samples, tex.cube, tex.sparse,
@@ -3198,7 +3202,7 @@ bool pack_to_gpu(PackImage& img, bool srgb) {
 /// takes it
 VkImageView pack_view(Texture* tex, VkImageViewType type, VkFormat f, const unsigned sw[4], uint32_t level0, uint32_t nlevels,
                       uint32_t layer0, uint32_t nlayers, VkFormat* format_out) {
-    const PackFormat pf = pack_format(f);
+    const PackFormat pf = pack_format(is_bc5(*tex) ? pack_sampled_format(*tex) : f);   // (BC5 has two channels, its texture four)
     const bool view_2d = (type == VK_IMAGE_VIEW_TYPE_2D || type == VK_IMAGE_VIEW_TYPE_2D_ARRAY) && layer0 == 0 && nlayers == 1;
     if (!pf.kind || !texture_pack::view_takes(true, view_2d, level0, nlevels, tex->levels)) return VK_NULL_HANDLE;
     PackImage& img = *tex->pack;
@@ -3412,6 +3416,10 @@ void kinds_file_frame() {
         for (const auto& [k, v] : kinds_by_content) m.emplace(k, (uint16_t)(v.kinds | v.asked << 8));
     }
     if (!astc_kinds_file::save(cache_path("longshot_astc_kinds.bin").c_str(), m)) {
+        {
+            std::lock_guard lk(kinds_memo_mu);
+            kinds_file_dirty = true;   // (tried again 300 frames on)
+        }
         static bool told = false;
         if (!told) told = true, logf("vk: ASTC blocks' kinds: the file could not be written (cache/)");
     }
@@ -3533,25 +3541,28 @@ uint32_t storage_kinds(uint64_t gpu, uint64_t size, uint32_t bw, uint32_t bh, ui
         if (kinds_memo.size() > 200000) kinds_memo.clear();   // (a bound)
         kinds_memo[key] = {(uint8_t)kinds, (uint8_t)want, gen0};
     }
-    if (content) {
+    // (kept for later runs only where nothing wrote the storage since before it was hashed: else the kinds read may not be the
+    // hashed bytes')
+    if (content && !(memo && memory_written_since(gpu, size, gen0))) {
         std::lock_guard lk(kinds_memo_mu);
-        if (kinds_by_content.size() > 200000) kinds_by_content.clear();   // (a bound)
+        if (kinds_by_content.size() >= astc_kinds_file::kMax) kinds_by_content.clear();   // (a bound: all the file takes)
         kinds_by_content[content] = {(uint8_t)kinds, (uint8_t)want, 0};
         kinds_file_dirty = true;
     }
     return kinds;
 }
 void gone_note(uint32_t id);   // (below)
-/// A BC1 texture whose blocks are no longer all opaque, or a BC5 one whose blocks are no longer all gray: its image made again
-/// as BC3, as create() made it (the old one and its views go once the GPU is done with them, as compaction moves one), to be
-/// uploaded whole. false: no image made, it stays as it was
+/// A BC1 texture whose blocks are no longer all opaque, or a BC5 one whose blocks are no longer all gray, or one a copy needs as
+/// BC3: its image made again as BC3 (BC7 where that is on, which the upload route then encodes), as create() made it (the old
+/// one and its views go once the GPU is done with them, as compaction moves one), to be uploaded whole (image_empty, until an
+/// upload succeeds). false: no image made, it stays as it was
 bool bc_remake(Texture& t) {
     const bool bc1 = is_bc1(t);
     if (!(bc1 || is_bc5(t)) || !t.image || t.sparse || !t.block_attachments.empty()) return false;
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ci.flags = t.create_flags;
     ci.imageType = t.type;
-    ci.format = VK_FORMAT_BC3_UNORM_BLOCK;
+    ci.format = bc7_enabled() ? VK_FORMAT_BC7_UNORM_BLOCK : VK_FORMAT_BC3_UNORM_BLOCK;
     ci.extent = {t.width, t.height, t.depth};
     ci.mipLevels = t.levels;
     ci.arrayLayers = t.layers;
@@ -3564,8 +3575,8 @@ bool bc_remake(Texture& t) {
     if (!(compact_on() && create_image(ci, image, allocation, false, false, true)) && !create_image(ci, image, allocation)) {
         static int told;
         if (told++ < 8)
-            logf("vk: %s texture #%u %#llx: blocks not all %s now, but no BC3 image could be made: it stays so", bc1 ? "BC1" : "BC5",
-                 t.id, (unsigned long long)t.gpu, bc1 ? "opaque" : "gray");
+            logf("vk: %s texture #%u %#llx: no BC3 image could be made of it: it stays so", bc1 ? "BC1" : "BC5", t.id,
+                 (unsigned long long)t.gpu);
         return false;
     }
     reuse_drop(t);
@@ -3576,7 +3587,8 @@ bool bc_remake(Texture& t) {
     dead.push_back(std::move(d));
     gone_note(t.id);   // (what was resolved to its views is stale)
     total_bytes -= std::min(total_bytes, t.bytes + t.pad);
-    t.image = image, t.allocation = allocation, t.format = VK_FORMAT_BC3_UNORM_BLOCK;
+    t.image = image, t.allocation = allocation, t.format = ci.format;
+    t.image_empty = true;
     if (bc1) t.bytes *= 2;   // (BC5 and BC3: 16 bytes a block both)
     t.pad = std::max(t.bytes, allocation_size(allocation)) - t.bytes;
     total_bytes += t.bytes + t.pad;
@@ -3596,7 +3608,7 @@ bool bc_remake(Texture& t) {
     t.layout = VK_IMAGE_LAYOUT_GENERAL;
     const int64_t n = ++st_bc1_back;
     if (n <= 16 || n % 100 == 0)
-        logf("vk: %s texture #%u %#llx %ux%u x%u: its blocks are not all %s now, made BC3 and uploaded whole (%lld so far)",
+        logf("vk: %s texture #%u %#llx %ux%u x%u: made BC3 and uploaded whole (its blocks not all %s now, or a copy; %lld so far)",
              bc1 ? "BC1" : "BC5", t.id, (unsigned long long)t.gpu, t.width, t.height, t.layers, bc1 ? "opaque" : "gray", (long long)n);
     return true;
 }
@@ -3885,9 +3897,11 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
     // first upload)
     if (tex.astc && (is_bc1(tex) || is_bc5(tex))) {
         const uint32_t need = is_bc1(tex) ? astc_opaque::kAstcOpaque : astc_opaque::kAstcGray;
-        if (!storage_kinds(tex.gpu, total, tex.block_w, tex.block_h, need, tex.uploaded ? dirty : nullptr) && bc_remake(tex))
-            dirty = nullptr;
+        // (no BC3 image: nothing is encoded into the one that would lose its alpha or colour; tried again, texture_touch)
+        if (!storage_kinds(tex.gpu, total, tex.block_w, tex.block_h, need, tex.uploaded ? dirty : nullptr) && !bc_remake(tex))
+            return false;
     }
+    if (tex.image_empty) dirty = nullptr;
     if (tex.astc) {
         tex.blocks_hash = 0;
         if (!dirty && !tex.uploaded && reuse_upload(tex, total)) return up_route = UP_ASTC, true;
@@ -5567,7 +5581,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
     const uint64_t seen_before = tex->gpu_wrote_seen;   // (put back if the upload fails: the write is still to be taken)
     uint64_t gpu_dirty_found = tex->uploaded ? gpu_wrote_into(*tex) : 0;
     const uint64_t gpu_dirty = gpu_dirty_found;
-    const bool partial = !gpu_dirty && tex->uploaded && !tex->gpu_written && !tex->released;
+    const bool partial = !gpu_dirty && !tex->image_empty && tex->uploaded && !tex->gpu_written && !tex->released;
     // (a texture the GPU drew and the game finalized: only what the CPU wrote since then. Its memory never got the
     // GPU's texels, and a write before (another variable in the same page) re-uploaded garbage over a drawn LUT:
     // the rainbow sky)
@@ -5580,7 +5594,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
                  "%llu)", tex->id, (unsigned long long)tex->gpu, tex->width, tex->height, tex->layers, tex->nvn_format,
                  (unsigned long long)frame_no, (unsigned long long)tex->last_written);
     }
-    if (tex->uploaded && !gpu_dirty && !texture_dirty(*tex, since, dirty)) return tex;
+    if (tex->uploaded && !gpu_dirty && !tex->image_empty && !texture_dirty(*tex, since, dirty)) return tex;
     const uint64_t gen = memory_generation();
     // (storage render targets took last, which the CPU has not written since: nothing to upload, the memory holds
     // nothing the GPU's images did not replace. The game's transient heaps move with the dynamic resolution, and a
@@ -6009,17 +6023,24 @@ void copy_block_attachment(VkCommandBuffer cmd, const Texture& tex, VkImage bloc
                    to_attachment ? blocks : tex.image, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
 }
 
+bool texture_for_copy(Texture* tex) {
+    // (its content is what its storage holds: nothing but uploads wrote it, every copy into it coming through here first)
+    if (is_bc1(*tex) || is_bc5(*tex)) {
+        if (!bc_remake(*tex)) return false;
+    } else if (!tex->image_empty) {   // (else one made again whose upload has failed so far: filled before any copy)
+        return true;
+    }
+    if (upload(*tex, nullptr)) return true;
+    tex->retry_frame = frame_no + 30;
+    return false;
+}
+
 bool texture_copy_into_bc(VkCommandBuffer cmd, Texture* src, uint32_t src_level, uint32_t src_layer, int sx, int sy,
                           Texture* dst, uint32_t dst_level, uint32_t dst_layer, int dx, int dy, uint32_t w, uint32_t h,
                           uint32_t layers) {
     if (!src || !dst || !dst->bc || !src->astc || src->bc || !bc_ready() || w > kBcDim || h > kBcDim || (dx & 3) || (dy & 3))
         return false;
-    if (is_bc1(*dst) || is_bc5(*dst)) {   // (RX_VK_ASTC_BC1, RX_VK_ASTC_BC5: this path encodes BC3 blocks)
-        static int told;
-        if (told++ < 8)
-            logf("vk: a copy into %s texture #%u %#llx left out", is_bc1(*dst) ? "BC1" : "BC5", dst->id, (unsigned long long)dst->gpu);
-        return false;
-    }
+    if (is_bc1(*dst) || is_bc5(*dst)) return false;   // (this path encodes BC3 blocks: texture_for_copy made it BC3)
     // (longshot-amd) into a resized BC3 image only whole levels, resized as their upload is
     const uint32_t ow = std::max(1u, dst->width >> dst_level), oh = std::max(1u, dst->height >> dst_level);
     if (dst->bc_resized) {

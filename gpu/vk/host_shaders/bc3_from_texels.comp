@@ -6,7 +6,8 @@
 // in_offset, layer after layer: the dispatch's z), its texels past the level's last column or row repeating that column or row,
 // into 16 bytes at out_offset + (layer * rows + by) * columns + bx: the layout the copy into the image reads. Mode 1
 // (RX_VK_ASTC_BC1: a texture whose ASTC blocks are all opaque) only the colour half, 8 bytes a block from out_offset's 16-byte
-// unit on, packed the same way: a BC1 block that decodes as BC3's colour half does (four colours: c0 > c1, or all code 0).
+// unit on, packed the same way: a BC1 block that decodes as BC3's colour half does (four colours: c0 > c1, or all code 0), or,
+// with a transparent texel (an ASTC error block's), BC1's three colours and transparent black.
 // Mode 2 (RX_VK_ASTC_BC5: one whose blocks are all gray) a BC5 block: the red as BC3's alpha half is made (BC4's block), then
 // the alpha so.
 //   Alpha: the eight-value ramp between the block's smallest and largest alpha, or, when the block holds 0 or 255, the six-value

@@ -6,7 +6,9 @@
 //
 // A block counts as opaque only when every texel's alpha decodes to 255 whatever its weights: an LDR void extent of alpha 255,
 // or every partition's two endpoint alphas at 255; as gray when every texel's red, green and blue are one, whatever its weights.
-// An error block and an HDR mode count as neither.
+// An error block and an HDR mode count as neither. An all-zero block is an error block too, but also what a storage's layout
+// pads with, and is skipped: where one is a texel block, its transparent black stays so (BC1's punch-through code,
+// bc3_encode.glsl; BC5's red and alpha both zero).
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -19,7 +21,7 @@ namespace astc_opaque {
 using mkwvk::texdecode::kAstcGray;
 using mkwvk::texdecode::kAstcOpaque;
 
-/// All 16 bytes zero: no block an encoder writes (a reserved mode), the padding of a layout between its levels and layers
+/// All 16 bytes zero: no block an encoder writes (a reserved mode); the padding of a layout, or an error block
 inline bool block_zero(const uint8_t* b) {
     uint64_t lo, hi;
     std::memcpy(&lo, b, 8);

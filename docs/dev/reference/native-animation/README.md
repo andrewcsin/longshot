@@ -1,0 +1,141 @@
+# Native animation: seven pieces of the skeletal animation
+
+The game's skeletal animation (NintendoWare g3d's, under every animated model: the player, the townspeople, the
+enemies) runs seven of its pieces on host kernels behind `HOS_NATIVE_ANIMATION`: six whole functions and the two loops
+of a seventh. The kernels were written from behavioural specs, and each hook hands back only what is read after it.
+This page says how the kernels were made, how they are hooked, what was proven, and how to test a change. The kernels
+are `game/crates/animation/kernels/anim_*.c`, C compiled into the game's Rust by the crate's `build.rs`; the hooks are
+the Rust of `game/crates/animation/src/` (`lib.rs`'s top comment is the short version).
+
+## The pieces
+
+| Piece (folder) | Game routine | Site | What the hook hands back |
+|---|---|---|---|
+| Additive blend of one bone, rotation as three angles (`rotations`) | f_814f6c60, whole | `animation.blend` (entry, can return) | the bone's blended record (its first 0x48 bytes) |
+| The same blend, rotation a quaternion or three angles (`rotations`) | f_814f7080, whole | `animation.blendQuat` (entry, can return) | the same |
+| A bone's rotation as its local matrix's three rows (`rotations`) | f_814f5430, whole | `animation.rotRows` (entry, can return) | the 48 bytes of rows, x0 = 1 |
+| One bone's curves at a frame (`curves`) | f_814f0620, whole | `animation.curves` (entry, can return) | each curve's cache record (where it changes) and value |
+| A model's skinning matrix palette (`palette`) | the two loops of f_81500200 | `animation.palette` (a jump over the loops) | the palette, x10 |
+| The bones' world matrices (`world`) | f_81501180, whole | `animation.world` (entry, can return) | the world matrices of the bones given |
+| The bones' records to local matrices (`bones`) | f_814f9460, whole | `animation.bones` (entry, can return) | the output records |
+
+All of them run on the game's worker threads (the animation stage and the NPC jobs). What stays translated: the rest of
+f_81500200 around its loops (the call before them, the two calls after), the blends in the blender's multiplicative
+scale mode (which calls the library's power function), and any call a kernel declines.
+
+## What a hook hands back
+
+The rule, from the review of #2036: memory, the return value and the callee-saved registers are what a caller can see.
+A hook writes those and what the rest of its own routine reads, and no other register and no flags.
+
+- **The six whole functions** store what the routine stores, in its order, and set x0 where the routine returns a
+  value (the rotation rows' 1; the others return nothing, and the blends and the world matrices never write x0). A
+  range the answer writes must be accepted by the hook's `store` resolver (in the guest window, no byte in the game's
+  loaded image) or the call is declined before anything is written.
+- Everything else a routine leaves (its scratch registers, the flags) is dead at its return. How that was found: every
+  call site of each routine (its BL and B words, and the data words that hold its entry: the g3d tables it is reached
+  through), then a data-flow walk over the game's code from each return, both ways at each branch, up through the
+  callers' own returns to their callers (three levels), each register a routine may leave otherwise marked: no read of
+  one before a write. The blends: their four direct callers (f_814f59a0, f_814f5a60, f_814f63a0, f_814f64a0, which
+  the g3d blend tables reach from f_802c83c0's tail jump, called from f_802c6ac0 and f_802c7420) and f_814f9000's three
+  calls through the blend table. The rotation rows: the two calls through the converter slot, in f_802c8520 and
+  f_814f5000. The curves: their twelve calls in f_814f3500, f_814f3620, f_814f3900 and f_814f3d80, and those routines'
+  callers through the calc table (f_802c73c0, then f_802c6ac0 and f_802c7420). The world and bone matrices: their
+  kits' port notes found the same by the same method (f_81501180 is a tail branch of f_81500960, reached from
+  f_802ca820, f_802ce300 and f_802cf7f0; f_814f9460 a tail branch of f_802c8380, called from f_802c6ac0 and
+  f_802c7420). At a later call an argument register not written since the return is not that call's argument (each
+  callee reads only the arguments its caller sets).
+- **The palette's loops** are entered just after the call that returns the palette's buffer, nothing done. The hook
+  binds the model object (x19) and the buffer (x0) to the kernel's call; the kernel computes every matrix of the
+  palette into a buffer of the thread's, and the hook stores them at the palette's buffer. After the loops f_81500200
+  reads one value they leave: x10, the model's index (w20) sign-extended, which every way through the loops sets and
+  which the hook sets. The other registers the loops write are written again before they are read, or reach the
+  routine's return unread (its callers, through the thunk f_8002a5a0 from three places, write them first).
+
+## The hooks are hook sites
+
+[hooks.md](../hooks.md) defines the forms. The eight `animation.*` rows of `game/sites/sites.toml` say what each is and
+where it is in the supported build.
+
+- The six whole functions are `entry` sites that can return. Each signature is the routine's reads of the arguments
+  its callback binds (a few words, branches masked); the guards are its reads of what else the callback reads: the
+  blends' sine table cell and the blender's mode bit, the rows' two coefficient cells and their first store, the
+  curves' cache records, the world matrices' reads of the pose, the bone matrices' read of the output records.
+- `animation.palette` is a `jump` just after the call that returns the palette's buffer, to the loops' way out. Its
+  signature is the set-up's keeping of the model and its index and the call; its guard is the way out's read of x10.
+- `animation.paletteEnd`, a `before` site at the way out, is check mode's compare. Its callback is installed only with
+  `HOS_NATIVE_ANIMATION=check`. With `HOS_NATIVE_ANIMATION=0` no animation callback is installed: every site costs a
+  flag's load.
+
+A code mod and these sites: the crate's README.
+
+## The float status
+
+As the cloth's: the kernels run behind the float-mode gate (FPCR at its default but FZ), FZ as the guest thread has it
+(the world and bone kernels take it; the other specs decline every call whose bits it could change). The lift computes
+the game's floats with none of FPSR's cumulative flags raised (`builder/crates/sem/src/fp.rs`), so the kernels'
+interfaces tell them every flag is set already: they report none, and FPSR is left as it was. (The specs of the
+blends, the rows, the curves and the palette say the caller calls them only with FPSR's "inexact" already set: that is
+this, and nothing they compute reads FPSR.) Check mode compares FPSR against the lifted code's (both unchanged).
+
+## How the kernels were made
+
+Five kits, one a kernel file. A kit is `SPEC.md` (what the routine computes: the data, every case, every formula, the
+order of the float operations where the bits depend on it; no instruction names, registers, addresses or branch
+layout), `INTERFACE.md` and a header (arguments and results by meaning, no register of the game's), and a pass / fail
+check that runs the game's own routine from the user's dump under Unicorn (its `HARNESS.md` and `check.py`, not in the
+repository: they need the game).
+
+- The kits of the blends and the rotation rows (`rotations`), the curves and the palette were written in November by
+  the animation session (Claude Opus), which had read the routines and written kernels for them before; they were
+  cleaned in December (everything about an earlier kernel taken out), and those earlier kernels are gone. The world
+  and bone matrices' kits were written on 2026-12-05 by Opus agents of the project's run, each from the routine alone,
+  and reviewed by a second model (Grok), whose findings changed their text after the kernels were written (wording
+  only: the behaviour they specify and their checks unchanged). The session ids of the kit writers were not recorded.
+- Each kernel was then written on 2026-12-05 by a separate, fresh run given only its kit (`SPEC.md`, `INTERFACE.md`,
+  the header, the check's description) and the check's output: pass or fail, and for a mismatch the case's inputs, the
+  expected bytes and the kernel's, the same feedback the cloth's kernels were written with (#2036). It was given no
+  game code, no dump, no earlier kernel. `BRIEF.md` in each folder is the prompt it received.
+
+| Folder | Kernel | Run (model) | Session |
+|---|---|---|---|
+| `rotations` | `anim_rotations.c` | `2026-12-05_071838_codex_anim-a-astra-e5a7113c` (Codex, gpt-6.2-astra) | `01a2465b-4e87-7851-a05f-0d11d22ec980` |
+| `curves` | `anim_curves.c` | `2026-12-05_084726_codex_anim-b-sol-a0ef83a5` (Codex, gpt-6.2-sol) | `01a246ac-9939-7713-99e1-a156aaee74c8` |
+| `palette` | `anim_palette.c` | `2026-12-05_084726_codex_anim-c-sol-1e39916f` (Codex, gpt-6.2-sol) | `01a246ac-99c6-7352-aa22-3ab29ec457c1` |
+| `world` | `anim_world.c` | `2026-12-05_094234_codex_world-astra-3d10accc` (Codex, gpt-6.2-astra) | `01a246df-1574-7a11-a983-f541794ed186` |
+| `bones` | `anim_bones.c` | `2026-12-05_093205_codex_bones-sol-9a6a2dda` (Codex, gpt-6.2-sol) | `01a246d5-7ba9-7a62-a066-232f8fa5d77f` |
+
+Each took 8 to 13 minutes and passed its check (four seeds of 20,000 cases a routine, flush-to-zero off and on, every
+build the interface names, data at 64 GB and just below 2^39). The kernels are in the crate as they were written (line
+endings aside).
+
+## What was proven
+
+1. **Each kernel against the game's routine**: its kit's check, above.
+2. **The hooks against the game's routines**: the crate's own callbacks (on the stand-in host, through
+   `game_sites::Handler`), fed each kit's own cases and its Unicorn run of the game's routine on the user's dump: seed
+   11 with the data at 64 GB and seed 31 just below 2^39, 20,000 cases a piece, the cases' FPCR 0, FZ and other modes:
+   0 mismatches. A case the hook answered: the routine returned in Unicorn, every byte of the regions it may write
+   (found from its arguments) equal to Unicorn's, the hook's registers as given but what it hands back (x0 = 1 for the
+   rows, x10 for the palette, equal to Unicorn's), Unicorn's callee-saved registers as given, FPSR as given. A declined
+   case: nothing written, every register as given.
+3. **In the game**: not run yet (`HOS_NATIVE_ANIMATION=check`, below).
+
+The checks are not in this repository: they need a dump of the game.
+
+## Testing
+
+1. `cargo test -p animation`: the hooks on the stand-in host (what each stores and hands back against its kernel on
+   the same bytes, the declines and their reasons, `HOS_AB`, flush-to-zero, check mode's compare and the planted faults
+   it must catch (a wrong byte, a write left out, a write added, a wrong x10), the counts' lines, the interfaces'
+   layout). Where a site is placed is checked by `cargo test -p sites` and `longshot-builder dev sites`.
+2. A build, then the game with `HOS_NATIVE_ANIMATION=check` where many models move (the Market): every `MISMATCHES`
+   count in the `animation` lines must be 0; the `animation declines` lines at the close say why calls ran lifted.
+3. Speed: main against the change, and the change with `HOS_NATIVE_ANIMATION=0` against main;
+   `HOS_AB=HOS_NATIVE_ANIMATION=0` flips it within one run.
+
+## Open points
+
+- A code mod that changes these routines away from the words the sites check is not seen at run time: the kernels
+  would still answer for them.
+- Not yet run in the game or on Linux.

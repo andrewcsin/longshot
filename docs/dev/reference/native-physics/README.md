@@ -117,13 +117,18 @@ The kernels were then written on 2026-12-05, each by a separate, fresh run given
 `INTERFACE.md`, the header, the check's description) and the check's output: pass or fail, and for a mismatch the
 case's inputs, the expected bytes and the kernel's, the same feedback the cloth's kernels were written with (#2036).
 None was given game code, its disassembly or a dump; the expected bytes of a failed case are the only game results a
-run could see, and only through that output. Where a kit was amended after its kernel was written, an amendment pass
-(again a separate run, given the amended kit) was handed the kernel the pass before had written, to make it follow
-the amendment; it saw no other kernel. `BRIEF.md` in each folder holds the prompts of every pass, first pass first.
+run could see, and only through that output. `BRIEF.md` in each folder holds the prompt of every pass that wrote the
+kernel, first pass first.
+
+Four kernels here (the body box's, the support point's, the relative placement's, the triangle set-up's) are, for
+now, amendment passes: where a kit was amended after its kernel was written, a separate run given the amended kit was
+also handed the kernel the pass before had written (no other kernel), to make it follow the amendment. That is not
+the method (a kernel's writer is given the kit alone), so fresh single-pass runs from the amended kits are under way
+and replace them as each passes its gate, as the vertex box's did.
 
 | Kernel | Runs (first pass, then amendments) | Sessions |
 |---|---|---|
-| `physics_vbox.c` | Codex gpt-6.2-sol: `vbox-sol-73016e0b`, `vbox-amend-sol-1d781dcc`, `vbox-amend2-sol-fff0a487` | `01a246da-c8d7-75d0-9c88-ca4f8b4bd8a3`, `01a24721-0133-7bc1-87be-ac7389f74399`, `01a247b7-b1a8-7330-836e-3b7708b89536` |
+| `physics_vbox.c` | Codex gpt-6.2-sol: `vbox-fresh-sol-189c3e94`, a single fresh pass from the amended kit | `01a24828-3d4a-7682-b8ca-a13a0b236777` |
 | `physics_worldbox.c` | Codex gpt-6.2-sol: `worldbox-sol-2204fdd8` (it already declined the class the later amendment requires: it passes the amended check) | `01a2471d-da20-7623-841f-a7b002fa209a` |
 | `physics_bodybox.c` | Codex gpt-6.2-sol: `bodybox-sol-8e4c07c8`; Grok grok-4.7: `bodybox-amend-grok-99c0a0c5` (QC) | `01a24700-02ec-7373-a0a7-3e9e00acc723`, `01a24750-67d7-7493-8a14-d93502d92103` |
 | `physics_contact.c` | Codex gpt-6.2-astra: `contact-astra-b4e194c8` | `01a246f2-d6c3-70d2-abfa-d93db23e415c` |

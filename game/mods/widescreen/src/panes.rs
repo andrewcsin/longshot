@@ -429,8 +429,8 @@ impl Ui {
 
 impl Ui {
     /// The mod stops: every pane still noted is put back as the game makes it (a list's width as it was, its
-    /// transform made again by the game at its next calculate pass), and nothing is noted any more. From the main
-    /// thread, between the game's frames.
+    /// transform made again by the game at its next calculate pass), so is every pane of a layout with squeezed panes,
+    /// and nothing is noted any more. From the main thread, between the game's frames.
     pub fn release(&mut self, mem: &mut impl PaneMem) {
         for i in 0..self.nodes.len() {
             let n = self.nodes[i];
@@ -439,6 +439,16 @@ impl Ui {
             }
             self.restore_width(mem, i, n.key);
             mem.mark_transform(n.key);
+        }
+        // (the layouts with squeezed panes: every pane of each made again, as the start's forced pass does. The header
+        // and prompt bar are no noted panes, and the game did not remake them from their marked root)
+        let mut squeezed: Vec<u64> = self.squeezed.iter().filter(|&&(p, l)| mem.alive(p, l)).map(|&(_, l)| l).collect();
+        squeezed.sort_unstable();
+        squeezed.dedup();
+        for layout in squeezed {
+            for pane in mem.layout_panes(layout) {
+                mem.mark_transform(pane);
+            }
         }
         *self = Ui::new();
     }

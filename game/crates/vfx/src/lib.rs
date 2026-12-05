@@ -1,0 +1,366 @@
+//! The particle system's native engine hooks. Each site takes one complete call or falls through untouched.
+#![allow(unsafe_code)]
+mod ffi;
+mod kernels;
+mod layout;
+mod memory;
+mod regions;
+
+use game_sites::{SiteCx, SiteFn};
+use native_hook::{
+    Mode, Regs, check,
+    declines::{Key, Table, Why},
+    stats::{Lines, Totals},
+};
+use std::{
+    cell::{Cell, RefCell},
+    sync::atomic::{AtomicU8, Ordering::Relaxed},
+};
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+enum Site {
+    Gravity,
+    Pemit,
+    Clocks,
+    LiveList,
+    Rows1,
+    Rows2,
+    CreateIndex,
+    CreateEntries,
+    Count,
+    Packet,
+    Reschedule,
+    Advance,
+}
+impl Site {
+    fn piece(self) -> usize {
+        match self {
+            Self::Gravity => 0,
+            Self::Pemit => 1,
+            Self::Clocks | Self::LiveList => 2,
+            Self::Rows1 | Self::Rows2 => 3,
+            Self::CreateIndex | Self::CreateEntries => 4,
+            _ => 5,
+        }
+    }
+    fn diff(self, w: &Regs, g: &Regs) -> Option<String> {
+        const fn mask(values: &[u32]) -> u32 {
+            let mut i = 0;
+            let mut v = 0;
+            while i < values.len() {
+                v |= 1 << values[i];
+                i += 1
+            }
+            v
+        }
+        let (x, v) = match self {
+            Self::Pemit => (mask(&[19, 20, 21, 22, 23, 25, 29, 31]), 0),
+            Self::CreateIndex => (mask(&[19, 22, 29, 31]), 0),
+            Self::CreateEntries => (mask(&[19, 29, 31]), 0),
+            Self::Count => (mask(&[8, 19]), mask(&[1, 8, 11])),
+            Self::Packet => (mask(&[0, 1, 2]), 0),
+            Self::Advance | Self::Reschedule => (mask(&[29, 31]), 0),
+            _ => (0, 0),
+        };
+        if w.fpcr != g.fpcr {
+            return Some(format!("FPCR host {:#x} lifted {:#x}", w.fpcr, g.fpcr));
+        }
+        let extra = check::kept_diff(w, g, x, v);
+        if matches!(self, Self::CreateEntries | Self::CreateIndex | Self::Pemit) {
+            extra
+        } else {
+            extra.or_else(|| check::seen_diff(w, g, 0))
+        }
+    }
+}
+
+const REASONS: [&str; 19] = [
+    "fpcr",
+    "isa",
+    "range",
+    "store",
+    "image",
+    "alias",
+    "constant",
+    "value",
+    "power",
+    "ring",
+    "slot",
+    "matrix",
+    "finishing",
+    "shape",
+    "fz round-up",
+    "limit",
+    "check span",
+    "unknown",
+    "lift",
+];
+const ANSWER: usize = REASONS.len();
+const COMPARE: usize = ANSWER + 1;
+const MISMATCH: usize = COMPARE + 1;
+const OPEN: usize = MISMATCH + 1;
+// Increment directly so the final line includes even a worker's last call before shutdown.
+static STATS: Totals<6, { OPEN + 1 }> = Totals::new();
+static MODE: AtomicU8 = AtomicU8::new(u8::MAX);
+const UNLOGGED: u8 = 4;
+fn mode(log: bool) -> Mode {
+    let mut bits = MODE.load(Relaxed);
+    if bits == u8::MAX {
+        let read = native_hook::read_mode("HOS_NATIVE_VFX") as u8 | UNLOGGED;
+        bits = MODE.compare_exchange(u8::MAX, read, Relaxed, Relaxed).err().unwrap_or(read);
+    }
+    if log && bits & UNLOGGED != 0 && MODE.compare_exchange(bits, bits & !UNLOGGED, Relaxed, Relaxed).is_ok() {
+        host_sys::log::info(if bits & 3 == Mode::Check as u8 {
+            "vfx: comparing native particle effects"
+        } else {
+            "vfx: native particle effects"
+        });
+    }
+    match bits & 3 {
+        0 => Mode::Off,
+        1 => Mode::On,
+        _ => Mode::Check,
+    }
+}
+struct Pending {
+    site: Site,
+    regs: Regs,
+    bytes: Vec<memory::CopyRegion>,
+}
+impl Pending {
+    fn compare(mut self, r: &Regs) {
+        let p = self.site.piece();
+        STATS.add(p, OPEN, -1);
+        STATS.add(p, COMPARE, 1);
+        let diff = self.bytes.iter_mut().find_map(memory::CopyRegion::diff).or_else(|| self.site.diff(&self.regs, r));
+        if let Some(msg) = diff {
+            STATS.add(p, MISMATCH, 1);
+            host_sys::log::info(&format!("vfx {:?} mismatch: {msg}", self.site));
+        }
+    }
+}
+thread_local! {
+    static CALLS_SINCE_CLOCK: Cell<u32> = const {Cell::new(0)};
+    static INSIDE:Cell<bool>=const{Cell::new(false)};
+    static PENDING:RefCell<Vec<Pending>>=const{RefCell::new(Vec::new())};
+}
+fn decline(site: Site, why: &str) -> i32 {
+    let i = REASONS.iter().position(|&s| s == why).unwrap_or(REASONS.len() - 2);
+    STATS.add(site.piece(), i, 1);
+    0
+}
+fn enter(site: Site, cx: &mut SiteCx<'_, '_>) -> i32 {
+    if site == Site::Gravity && INSIDE.get() {
+        return 0;
+    }
+    let m = mode(true);
+    if m == Mode::Off || (m == Mode::On && host_sys::paths::ab_value(c"HOS_NATIVE_VFX", 1) == 0) {
+        return 0;
+    }
+    let calls = CALLS_SINCE_CLOCK.get() + 1;
+    if calls == native_hook::stats::FLUSH_CALLS {
+        CALLS_SINCE_CLOCK.set(0);
+        if STATS.log_due() {
+            log_totals();
+        }
+    } else {
+        CALLS_SINCE_CLOCK.set(calls);
+    }
+    let mut r = Regs::of(cx);
+    if m == Mode::Check {
+        // A repeated entry supersedes an earlier unmatched answer, even if this call declines.
+        PENDING.with_borrow_mut(|p| {
+            p.retain(|old| {
+                old.site != site
+                    && !(matches!(site, Site::Rows1 | Site::Rows2) && matches!(old.site, Site::Rows1 | Site::Rows2))
+            })
+        });
+    }
+    if let Err(w) = kernels::gate(site, &r) {
+        return decline(site, w);
+    }
+    memory::begin();
+    if m == Mode::Check
+        && let Err(w) = regions::regions(site, &r).and_then(memory::copies)
+    {
+        return decline(site, w);
+    }
+    let answer = kernels::run(site, &mut r);
+    let copies = if m == Mode::Check { memory::take() } else { Vec::new() };
+    if let Err(w) = answer {
+        return decline(site, if memory::refused_image() { "image" } else { w });
+    }
+    let p = site.piece();
+    STATS.add(p, ANSWER, 1);
+    if m == Mode::On {
+        memory::mark();
+        match site {
+            Site::Count => {
+                let g = cx.guest();
+                g.set_x(19, r.x[19]);
+                for i in [1, 8, 11] {
+                    g.set_vreg(i, r.v[i]);
+                }
+            }
+            Site::Packet => {
+                let g = cx.guest();
+                for i in 0..3 {
+                    g.set_x(i, r.x[i]);
+                }
+            }
+            _ => {}
+        }
+        return 1;
+    }
+    STATS.add(p, OPEN, 1);
+    let pending = Pending { site, regs: r, bytes: copies };
+    if site == Site::Gravity {
+        INSIDE.set(true);
+        // SAFETY: this hook owns the running guest context. Its entry falls through while INSIDE is set.
+        let ran = unsafe { host_sys::call::run_on(native_hook::regs::ctx(cx), layout::GRAVITY) };
+        INSIDE.set(false);
+        if ran {
+            pending.compare(&Regs::of(cx))
+        }
+        return i32::from(ran);
+    }
+    PENDING.with_borrow_mut(|v| v.push(pending));
+    0
+}
+fn finish(cx: &mut SiteCx<'_, '_>, sites: &[Site]) -> i32 {
+    PENDING.with_borrow_mut(|v| {
+        for site in sites {
+            if let Some(i) = v.iter().position(|p| p.site == *site) {
+                v.remove(i).compare(&Regs::of(cx))
+            }
+        }
+    });
+    0
+}
+macro_rules! head {
+    ($name:ident,$site:ident) => {
+        fn $name(cx: &mut SiteCx<'_, '_>) -> i32 {
+            enter(Site::$site, cx)
+        }
+    };
+}
+macro_rules! tail {
+    ($name:ident, $($site:ident),+) => {
+        fn $name(cx: &mut SiteCx<'_, '_>) -> i32 {
+            finish(cx, &[$(Site::$site),+])
+        }
+    };
+}
+head!(gravity, Gravity);
+head!(pemit, Pemit);
+head!(clocks, Clocks);
+head!(live, LiveList);
+head!(rows1, Rows1);
+head!(rows2, Rows2);
+head!(index, CreateIndex);
+head!(entries, CreateEntries);
+head!(count, Count);
+head!(packet, Packet);
+head!(reschedule, Reschedule);
+head!(advance, Advance);
+tail!(pemit_end, Pemit);
+tail!(clocks_end, Clocks);
+tail!(live_end, LiveList);
+tail!(rows_end, Rows1, Rows2);
+tail!(index_end, CreateIndex);
+tail!(entries_end, CreateEntries);
+tail!(count_end, Count);
+tail!(packet_end, Packet);
+tail!(time_end, Reschedule, Advance);
+
+struct Piece {
+    name: &'static str,
+    heads: &'static [(&'static str, SiteFn)],
+    ends: &'static [(&'static str, SiteFn)],
+    enabled: bool,
+}
+const PIECES: [Piece; 6] = [
+    Piece { name: "gravity", heads: &[("vfx.gravity", gravity)], ends: &[], enabled: true },
+    Piece { name: "pemit", heads: &[("vfx.pemit", pemit)], ends: &[("vfx.pemitEnd", pemit_end)], enabled: true },
+    Piece {
+        name: "ecalc",
+        heads: &[("vfx.clocks", clocks), ("vfx.liveList", live)],
+        ends: &[("vfx.clocksEnd", clocks_end), ("vfx.liveListEnd", live_end)],
+        enabled: true,
+    },
+    Piece {
+        name: "erows",
+        heads: &[("vfx.rows1", rows1), ("vfx.rows2", rows2)],
+        ends: &[("vfx.rowsEnd", rows_end)],
+        enabled: true,
+    },
+    Piece {
+        name: "create",
+        heads: &[("vfx.createIndex", index), ("vfx.createEntries", entries)],
+        ends: &[("vfx.createIndexEnd", index_end), ("vfx.createEntriesEnd", entries_end)],
+        enabled: true,
+    },
+    Piece {
+        name: "emission",
+        heads: &[
+            ("vfx.count", count),
+            ("vfx.packet", packet),
+            ("vfx.reschedule", reschedule),
+            ("vfx.advance", advance),
+        ],
+        ends: &[("vfx.countEnd", count_end), ("vfx.packetEnd", packet_end), ("vfx.timeEnd", time_end)],
+        enabled: true,
+    },
+];
+/// Installed engine callbacks in the configured mode.
+#[must_use]
+pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
+    let mode = mode(false);
+    let mut result = Vec::new();
+    if mode != Mode::Off {
+        for piece in PIECES.iter().filter(|p| p.enabled) {
+            result.extend_from_slice(piece.heads);
+            if mode == Mode::Check {
+                result.extend_from_slice(piece.ends);
+            }
+        }
+    }
+    result
+}
+/// Report all workers' results when the game closes.
+pub fn end() {
+    if mode(false) == Mode::Off {
+        return;
+    }
+    log_totals();
+}
+fn log_totals() {
+    for (p, piece) in PIECES.iter().enumerate().filter(|(_, piece)| piece.enabled) {
+        let name = piece.name;
+        let answered = STATS.get(p, ANSWER);
+        let mut t = Table::default();
+        for (i, &reason) in REASONS.iter().enumerate() {
+            let calls = STATS.get(p, i);
+            if calls > 0 {
+                t.declined += calls;
+                t.keys.push(Key { why: Why::stopped(Some(reason)), calls, records: calls, captured: 0 })
+            }
+        }
+        t.calls = answered + t.declined;
+        t.records = t.calls;
+        t.lifted = t.declined;
+        let mut l = Lines::new(format!("vfx {name}"));
+        l.push(&format!(
+            " answered {answered}, declined {}, compared {}, MISMATCHES {}, not compared {}",
+            t.declined,
+            STATS.get(p, COMPARE),
+            STATS.get(p, MISMATCH),
+            STATS.get(p, OPEN)
+        ));
+        l.end("");
+        t.log(&format!("vfx declines {name}"));
+    }
+}
+
+#[cfg(test)]
+mod tests;

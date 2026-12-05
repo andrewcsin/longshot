@@ -351,6 +351,7 @@ WIRED = {
     # (read at each f_808226e0 call's first entry (x9, the row, 0); the host kernel writes the exact same heightfield
     # tiles and Hi-Z pyramid bits as the lifted loop and keeps no state across calls)
     "HOS_NATIVE_OCC_RASTER": "game/crates/occ-raster/src/lib.rs",
+    "HOS_NATIVE_VFX": "game/crates/vfx/src/lib.rs",
     # (read at each nn::os::YieldThread; nothing is kept between two yields)
     "HOS_OS_YIELD": "host/hos_thread.c",
     # (read at each present: the frame's step from its place in the display queue or from the call's time; the 5-frame mean

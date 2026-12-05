@@ -1,0 +1,30 @@
+# Native particle effects
+
+The engine installs the particle hooks from `callbacks()`. The `PIECES` table in `src/lib.rs` keeps each piece's entry points and comparisons together. Its `enabled` field controls installation for that piece. Setting `HOS_NATIVE_VFX=0` leaves all particle sites translated. The default installs the native paths. `HOS_AB` can select the translated path on each call in that mode.
+
+| Piece | Sites | Work covered |
+|---|---|---|
+| Gravity | `gravity` | Whole gravity and air-resistance update, including its ordinary power calculation |
+| Particle buffers | `pemit` | Buffer updates, marks and draw constants before module dispatch |
+| Emitter bookkeeping | `clocks`, `liveList` | Emitter clocks and published particle list |
+| Emitter rotation | `rows1`, `rows2` | Two alternative rotation-row blocks in the same update as the bookkeeping |
+| Creation | `createIndex`, `createEntries` | Placement and entry tables after allocation and before release or completion |
+| Emission | `count`, `packet`, `reschedule`, `advance` | Particle count, submission packet, interval and elapsed time |
+
+The site names have the `vfx.` prefix. Gravity, particle buffers and emitter rotation require an x86-64-v3 build. The closing log gives the answered calls, decline reasons, comparisons, mismatches and outstanding comparisons for each piece.
+
+## Guest state
+
+The float callbacks check FPCR at the site and pass its flush-to-zero bit to the kernel. The interfaces treat the cumulative status flags as already set. The callbacks preserve FPSR, including QC. The integer creation passes accept any FPCR. Gravity verifies the power tables against the licensed library data before ordinary power calls. The other effects read their coefficients from the current guest mapping.
+
+Each kernel checks its inputs and destinations before publication. Stores exclude the entire loaded game image and mark the guest ranges written. The emission count supplies the count, step, carry and increment to the continuation. The packet supplies the three submission arguments. The other stretches hand back memory. The original epilogues run for every stretch. Gravity's caller consumes its memory result.
+
+## Comparison
+
+With `HOS_NATIVE_VFX=check`, the callback derives possible destinations from the entry inputs and initializes copies of those bytes. The candidate writes into the copies. The game writes into its own memory. For a stretch the callback at its continuation compares those bytes, FPSR and the register state consumed there. The two rotation paths share a comparison, as do the two clock-advance paths in emission. For gravity the hook runs the translated routine once with its own entry suppressed and compares at return. Each mismatch increments the piece's total and logs its first difference. An answer superseded before comparison stays in the outstanding count.
+
+## Code mods
+
+The builder refuses an ExeFS patch that changes a matched signature, guard or site point. Other patches can apply. A native answer bypasses modified code inside the replaced stretch and any callee work the kernel absorbs. This includes the gravity getters and power helpers, the particle-buffer getters and copies, the live-list zero fill, creation's sort and the emission interval getter. `HOS_NATIVE_VFX=0` runs the patched translated routines. Allocation, release, generator dispatch and particle submission still execute in the game.
+
+The numerical kernels and their independently written specifications are documented in the [particle kits](../../../docs/dev/reference/native-vfx/README.md). The crate tests use synthetic input on the stand-in host. Offline comparisons use the developer's local image.

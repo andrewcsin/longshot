@@ -3977,3 +3977,259 @@ builds.e0f3ccfa = { fn = "f_80bc7880" }
 [[location]]
 name = "saves.request"            # (an autosave asked of the save manager: (manager, reason, 0))
 builds.e0f3ccfa = { fn = "f_80bc7730" }
+
+[[site]]
+name = "vfx.gravity"
+engine = "hos_site_vfx_gravity"
+doc = "Particle gravity and air resistance"
+can_return = true
+shape = "data"
+thread = "worker"
+signature_offset = 0x20
+signature = "f9402008 1e204008"
+guards = [{ offset = 0x0, signature = "d503237f" }, { offset = 0x28, signature = "aa0103f4" }]
+builds.e0f3ccfa = { fn = "f_81281850" }
+
+[[site]]
+name = "vfx.pemit"
+engine = "hos_site_vfx_pemit"
+doc = "Particle buffer update"
+at = "jump"
+shape = "data"
+thread = "worker"
+signature_offset = 0x48
+signature = "a9405c35"
+guards = [{ offset = 0x4, signature = "d10543ff" }, { offset = 0x3c, signature = "aa0003f4" }, { offset = 0x50, signature = "b9401836" }]
+builds.e0f3ccfa = { fn = "f_81260600", offset = 0x68, to = 0x870 }
+
+[[site]]
+name = "vfx.pemitEnd"
+engine = "hos_site_vfx_pemit_end"
+doc = "Particle buffer update comparison"
+at = "before"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_81260600", within = "vfx.pemit", offset = 0x870 }
+
+[[site]]
+name = "vfx.clocks"
+engine = "hos_site_vfx_clocks"
+doc = "Emitter update clocks"
+at = "jump"
+shape = "data"
+thread = "worker"
+signature_offset = 0x58
+signature = "bd40e680 b9402288"
+guards = [{ offset = 0x2c, signature = "1e204008" }, { offset = 0x30, signature = "aa0003f4" }]
+builds.e0f3ccfa = { fn = "f_8125f0e0", offset = 0x58, to = 0x80 }
+
+[[site]]
+name = "vfx.clocksEnd"
+engine = "hos_site_vfx_clocks_end"
+doc = "Emitter update clocks comparison"
+at = "before"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_8125f0e0", within = "vfx.clocks", offset = 0x80 }
+
+[[site]]
+name = "vfx.liveList"
+engine = "hos_site_vfx_live_list"
+doc = "Emitter live particle list"
+at = "jump"
+shape = "data"
+thread = "worker"
+signature_offset = 0x510
+signature = "b982d288 f9416680"
+guards = [{ offset = 0x30, signature = "aa0003f4" }, { offset = 0x4d0, signature = "2a0003f7" }]
+builds.e0f3ccfa = { fn = "f_8125f0e0", offset = 0x510, to = 0x654 }
+
+[[site]]
+name = "vfx.liveListEnd"
+engine = "hos_site_vfx_live_list_end"
+doc = "Emitter live particle list comparison"
+at = "before"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_8125f0e0", within = "vfx.liveList", offset = 0x654 }
+
+[[site]]
+name = "vfx.rows1"
+engine = "hos_site_vfx_rows1"
+doc = "Emitter rotation rows after the module call"
+at = "jump"
+shape = "data"
+thread = "worker"
+signature_offset = 0x72c
+signature = "91000298/ffc003ff 39406408"
+guards = [{ offset = 0x30, signature = "aa0003f4" }]
+builds.e0f3ccfa = { fn = "f_8125f0e0", offset = 0x760, to = 0xe48 }
+
+[[site]]
+name = "vfx.rowsEnd"
+engine = "hos_site_vfx_rows_end"
+doc = "Emitter rotation rows after the module call comparison"
+at = "before"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_8125f0e0", within = "vfx.rows1", offset = 0xe48 }
+
+[[site]]
+name = "vfx.rows2"
+engine = "hos_site_vfx_rows2"
+doc = "Emitter rotation rows on the alternate path"
+at = "jump"
+shape = "data"
+thread = "worker"
+signature_offset = 0x72c
+signature = "91000298/ffc003ff 39406408"
+guards = [{ offset = 0x30, signature = "aa0003f4" }, { offset = 0xb94, signature = "0a0002f7" }]
+builds.e0f3ccfa = { fn = "f_8125f0e0", offset = 0xb9c, to = 0xe48 }
+
+[[site]]
+name = "vfx.createIndex"
+engine = "hos_site_vfx_create_index"
+doc = "Effect resource placement index"
+at = "jump"
+shape = "data"
+thread = "worker"
+signature_offset = 0x134
+signature = "694126aa"
+guards = [{ offset = 0x24, signature = "b940085b" }, { offset = 0x34, signature = "93407f7a" }, { offset = 0x38, signature = "aa0203f5" }, { offset = 0x44, signature = "aa0103f3" }, { offset = 0x48, signature = "aa0003f4" }, { offset = 0x114, signature = "aa0003f6" }]
+builds.e0f3ccfa = { fn = "f_812eed00", offset = 0x134, to = 0x3d8 }
+
+[[site]]
+name = "vfx.createIndexEnd"
+engine = "hos_site_vfx_create_index_end"
+doc = "Effect resource placement index comparison"
+at = "before"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_812eed00", within = "vfx.createIndex", offset = 0x3d8 }
+
+[[site]]
+name = "vfx.createEntries"
+engine = "hos_site_vfx_create_entries"
+doc = "Effect resource entry table"
+at = "jump"
+shape = "data"
+thread = "worker"
+signature_offset = 0x120
+signature = "6941268a"
+guards = [{ offset = 0x24, signature = "aa0003f3" }, { offset = 0x30, signature = "aa0203f4" }]
+builds.e0f3ccfa = { fn = "f_812ef8c0", offset = 0x114, to = 0x280 }
+
+[[site]]
+name = "vfx.createEntriesEnd"
+engine = "hos_site_vfx_create_entries_end"
+doc = "Effect resource entry table comparison"
+at = "before"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_812ef8c0", within = "vfx.createEntries", offset = 0x280 }
+
+[[site]]
+name = "vfx.count"
+engine = "hos_site_vfx_count"
+doc = "Particle emission count"
+at = "jump"
+shape = "data"
+thread = "worker"
+signature_offset = 0x40
+signature = "bd406c0a"
+guards = [
+    { offset = 0x44, signature = "bd40e90c" },
+    { offset = 0x50, signature = "bd40700d 39412015" },
+    { offset = 0x6c, signature = "1e20400e" },
+    { offset = 0x78, signature = "aa0003f6" },
+    { offset = 0x8c, signature = "1e204008" },
+    { offset = 0x94, signature = "bd40010f" },
+    { offset = 0x9c, signature = "1e204009" },
+    { offset = 0xa4, signature = "2f00e40b" },
+    { offset = 0xb0, signature = "2f00e400" },
+    { offset = 0xc4, signature = "d63f0100 aa1603e8" },
+]
+builds.e0f3ccfa = { fn = "f_8128b800", offset = 0xcc, to = 0x1d8 }
+
+[[site]]
+name = "vfx.countEnd"
+engine = "hos_site_vfx_count_end"
+doc = "Particle emission count comparison"
+at = "before"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_8128b800", within = "vfx.count", offset = 0x1d8 }
+
+[[site]]
+name = "vfx.packet"
+engine = "hos_site_vfx_packet"
+doc = "Particle submission packet"
+at = "jump"
+shape = "data"
+thread = "worker"
+signature_offset = 0xd4
+signature = "1e2909e2"
+guards = [
+    { offset = 0x4, signature = "d10683ff" },
+    { offset = 0x90, signature = "aa1303f7" },
+    { offset = 0x1d8, signature = "7100067f" },
+    { offset = 0x20c, signature = "1e204009 1e20402a" },
+    { offset = 0x218, signature = "1e20404b 94000000/fc000000" },
+]
+builds.e0f3ccfa = { fn = "f_8128b800", offset = 0x220, to = 0x458 }
+
+[[site]]
+name = "vfx.packetEnd"
+engine = "hos_site_vfx_packet_end"
+doc = "Particle submission packet comparison"
+at = "before"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_8128b800", within = "vfx.packet", offset = 0x458 }
+
+[[site]]
+name = "vfx.reschedule"
+engine = "hos_site_vfx_reschedule"
+doc = "Emitter interval reschedule"
+at = "jump"
+shape = "data"
+thread = "worker"
+signature_offset = 0x44
+signature = "bd40e90c"
+guards = [
+    { offset = 0x50, signature = "bd40700d 39412015" },
+    { offset = 0x6c, signature = "1e20400e" },
+    { offset = 0x78, signature = "aa0003f6" },
+    { offset = 0x90, signature = "aa1303f7" },
+    { offset = 0x1bc, signature = "1e232908" },
+    { offset = 0x1d8, signature = "7100067f" },
+    { offset = 0x460, signature = "bd4052c9" },
+    { offset = 0x46c, signature = "d63f0100" },
+]
+builds.e0f3ccfa = { fn = "f_8128b800", offset = 0x470, to = 0x4d0 }
+
+[[site]]
+name = "vfx.timeEnd"
+engine = "hos_site_vfx_time_end"
+doc = "Emitter interval reschedule comparison"
+at = "before"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_8128b800", within = "vfx.reschedule", offset = 0x4d0 }
+
+[[site]]
+name = "vfx.advance"
+engine = "hos_site_vfx_advance"
+doc = "Emitter clock advance"
+at = "jump"
+shape = "data"
+thread = "worker"
+signature_offset = 0x44
+signature = "bd40e90c"
+guards = [
+    { offset = 0x50, signature = "bd40700d 39412015" },
+    { offset = 0xc8, signature = "aa1603e8" },
+    { offset = 0x1bc, signature = "1e232908" },
+    { offset = 0x490, signature = "1e2041c1 aa1603e8" },
+]
+builds.e0f3ccfa = { fn = "f_8128b800", offset = 0x4a8, to = 0x4d0 }

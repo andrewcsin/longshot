@@ -1,9 +1,9 @@
 # Brief for the session that wrote the curve kernel
 
-The complete prompt the implementing run received (its kernel is `game/crates/animation/kernels/anim_curves.c`). Its
-working folder held this folder's `SPEC.md` and `INTERFACE.md` as they then were, the kernel's header, the check's
-`HARNESS.md` and a runner for the check; the check and its harness need the game and are not in the repository
-([README.md](../README.md), "How the kernels were made").
+The complete prompt the implementing run received (its kernel is `game/crates/animation/kernels/anim_curves.c`, written
+on 2026-12-05 by a second run after the first was retired: README.md, "How the kernels were made"). Its working folder
+held this folder's `SPEC.md` and `INTERFACE.md` as they stand, the kernel's header, the check's `HARNESS.md` and a
+runner for the check; the check and its harness need the game and are not in the repository.
 
 ---
 

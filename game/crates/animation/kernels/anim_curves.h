@@ -17,8 +17,8 @@ typedef void *(*AnimMem)(uint64_t addr, uint64_t n);
 
 /* The library's evaluator dispatch, given by the caller. The four *_table fields are guest addresses of 8-byte words
    (the "table words"), each holding the guest address of a table of 16-byte entries whose first 8 bytes are a function
-   word. The other twelve fields are the function words of the evaluators the kernel knows: a function word read from a
-   table is compared with them (SPEC.md, "Dispatch"). */
+   word. A search slot accepts a search word. A value slot accepts any of the nine cubic, linear and step words,
+   using that word's key layout and formula (SPEC.md, "Dispatch"). */
 typedef struct AnimCurveLib {
     uint64_t search_table, cubic_table, linear_table, step_table;
     uint64_t search_f32, search_s16, search_u8;   /* key searches: frames as floats, as s16 in 1/32, as u8 */
@@ -32,7 +32,7 @@ typedef struct AnimCurveLib {
    cache + 32 i, then the value val[i] (4 bytes) to result + off[i]. */
 typedef struct AnimCurvesPlan {
     uint32_t n;                          /* curves */
-    uint8_t rec[ANIM_MAX_CURVES][32];    /* each curve's cache record after the call */
+    uint8_t rec[ANIM_MAX_CURVES][32];    /* all 32 bytes, retaining every byte the curve left untouched */
     uint8_t changed[ANIM_MAX_CURVES];    /* 1 where the record's bytes differ from before the call, else 0 */
     uint32_t off[ANIM_MAX_CURVES];       /* where each value goes: result + off */
     float val[ANIM_MAX_CURVES];          /* each curve's value */

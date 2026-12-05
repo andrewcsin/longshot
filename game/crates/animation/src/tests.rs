@@ -669,6 +669,31 @@ fn check_mode_catches_a_write_the_kernel_leaves_out_or_adds() {
     lifted(CURVES_FN, CACHE, rec.to_vec(), 0);
     assert_eq!(run("animation.curves", &mut c), 1);
     assert_eq!((stats::total(Piece::Curves, S::Checked), stats::total(Piece::Curves, S::Mismatch)), (1, 1));
+    // a curves kernel with a planted fault (its value one bit off) against a lifted stand-in with the true answer
+    let mut c = curves_call(1.5);
+    // SAFETY: integers and floats: all zero bytes is a valid plan.
+    let mut plan = unsafe { Box::<CurvesPlan>::new_zeroed().assume_init() };
+    assert_eq!(curves::real_kernel(ANIM, VALUES, CACHE, 1.5, &raw mut *plan), 1);
+    let (rec, val) = (plan.rec[0], plan.val[0]);
+    fake::add_function(CURVES_FN, move |_| {
+        fake::write(CACHE, &rec[..0x1d]);
+        fake::write(VALUES + 8, &val.to_le_bytes());
+        host_sys::call::CallResult { x0: 0, s0: 0.0, s1: 0.0 }
+    });
+    assert_eq!(run("animation.curves", &mut c), 1);
+    assert_eq!(stats::total(Piece::Curves, S::Mismatch), 1, "the true kernel against the true answer");
+    curves::KERNEL.set(broken_curves);
+    let mut c = curves_call(1.5);
+    assert_eq!(run("animation.curves", &mut c), 1);
+    assert_eq!((stats::total(Piece::Curves, S::Checked), stats::total(Piece::Curves, S::Mismatch)), (3, 2));
+}
+
+/// A curves kernel with a planted fault: the real one, then curve 0's value one bit off.
+fn broken_curves(anim: u64, result: u64, cache: u64, frame: f32, plan: *mut CurvesPlan) -> c_int {
+    let done = curves::real_kernel(anim, result, cache, frame, plan);
+    // SAFETY: the plan the kernel just filled.
+    unsafe { (*plan).val[0] = f32::from_bits((*plan).val[0].to_bits() ^ 1) };
+    done
 }
 
 /// A palette kernel with a planted fault: the real one, then one byte of the rigid matrix off.

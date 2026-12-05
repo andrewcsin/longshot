@@ -281,6 +281,21 @@ class Facts(unittest.TestCase):
         sandbox = {k: dict(r, switches=dict(r["switches"], HOS_SANDBOX="1" if k[1] == 1 else "0")) for k, r in runs.items()}
         self.assertEqual(len(ab.differences(sandbox)), 1)   # (the builder's own, but a setting: compared by value)
 
+    def test_builder_handles_from_source(self):
+        """ab.BUILDER_HANDLES is every switch the builder owns (build_core::env_own's OWN: never a run's or a player's to
+        set) whose gpu/vk/switches.def row says "Set by the builder", and nothing else: a setting (HOS_SANDBOX, the
+        builder's too) stays compared by value, and a new handle is compared as set or not"""
+        import re
+        with open(os.path.join(ROOT, "builder", "crates", "build-core", "src", "env_own.rs"), encoding="utf-8") as f:
+            own = set(re.findall(r'"([A-Z0-9_]+)"', re.search(r"pub const OWN: \[&str; \d+\] = \[(.*?)\];", f.read(),
+                                                               re.S).group(1)))
+        with open(os.path.join(ROOT, "gpu", "vk", "switches.def"), encoding="utf-8") as f:
+            by_builder = {m.group(1) for m in re.finditer(r'^SW\(([A-Z0-9_]+), \w+, \w+, "[^"]*", "Set by the builder',
+                                                          f.read(), re.M)}
+        self.assertIn("HOS_SANDBOX", own)
+        self.assertEqual(set(ab.BUILDER_HANDLES), own & by_builder)
+        self.assertTrue(set(ab.BUILDER_HANDLES) <= set(ab.ON_OR_OFF))
+
     def test_menu_rows_of_a_switch(self):
         """A compared switch that overrides a menu row (its switches.def row names the options-file key) has that row
         skipped: the row changing is the compared thing"""

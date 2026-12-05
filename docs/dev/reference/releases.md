@@ -107,7 +107,7 @@ run there by hand with its tag and **publish** on:
   ([ci](ci.md#what-a-pull-request-runs)).
 - **Every job runs on Linux.** The Windows files are cross-built; what only Windows can check is a
   [Windows tester's](#windows-tester).
-- **A stable is built from its commit, the locked crates and the pinned toolchain only.** It restores no compiled file
+- **A stable is built from no compiled cache.** It restores no compiled file
   from the runner's cache and takes no third-party object or pack member from an earlier release; downloads are still
   kept, each checked by its SHA-256 where used. The two reuses below are a nightly's. A run by hand with **clean** on
   builds a nightly as a stable is built.
@@ -301,8 +301,10 @@ README), as are the [CI images](ci.md#the-ci-images) and the [tools' archives](#
 
 ## Records of every release
 
-Nightlies are pruned, so every release, nightly or stable, also leaves its `SHA256SUMS` and `SHA256SUMS.sig` in the
-organization's package store, where nothing prunes them (the launcher's releases under `launcher-checksums`):
+Nightlies are pruned, so each release, nightly or stable, also leaves its `SHA256SUMS` and `SHA256SUMS.sig` in the
+organization's package store, where nothing prunes them (the launcher's releases under `launcher-checksums`). Records
+start with the first release published after 2026-12-05, which also records every release still up then; one pruned
+before has none.
 
 ```
 https://git.magicbean.dev/api/packages/MagicBeanDev/generic/longshot-checksums/<tag>/SHA256SUMS
@@ -311,8 +313,15 @@ https://git.magicbean.dev/api/packages/MagicBeanDev/generic/longshot-checksums/<
 
 To check an old download, fetch both for its tag into one folder, then run
 `python -I ../Tooling/scripts/release.py verify <folder>/SHA256SUMS` from this checkout and compare the file's SHA-256
-(`sha256sum`; on Windows `Get-FileHash`) with its line. A tag published twice also has `<tag>.again-<8 hex>`. Releases
-pruned before 2026-12-05 have no record. How they are written: [MagicBeanAdmin/Release's
+(`sha256sum`; on Windows `Get-FileHash`) with its line.
+
+- **After a [key rotation](#rotating-the-key)**, an older record is signed by a key `main` no longer has: run `verify`
+  from a checkout of a commit before the old key was removed. If that key leaked, its signature alone proves nothing:
+  trust the record only if the package store shows it was uploaded before the leak.
+- **A tag published twice** also has `<tag>.again-<8 hex>` (the start of that `SHA256SUMS`'s own SHA-256), listed among
+  [the package's versions](https://git.magicbean.dev/MagicBeanDev/-/packages/generic/longshot-checksums/versions).
+
+How they are written: [MagicBeanAdmin/Release's
 README](https://git.magicbean.dev/MagicBeanAdmin/Release#records-of-every-release).
 
 ## tools.lock

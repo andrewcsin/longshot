@@ -116,7 +116,11 @@ RETURNS = {
     "game_world_models": "blob GameWorldModelList", "game_program_hooks": "blob GameProgramHookList",
     "ui_present": "blob MkwUiFrame",
     "game_settings": "copy LsSettings", "game_settings_at_start": "copy LsSettings",
+    "game_reshade_presets": "blob GameReshadeList",
 }
+# A blob returned by a member whose list the caller gives back: the serving side gives it back to its own host once
+# packed (the proxy's copy is kept until the next call, and the give-back member is answered in the caller, L)
+RELEASED = {"game_reshade_presets": "game_reshade_release"}
 # Written by hand in gpu/proc/rp_custom.c, both halves (the proxy's function and the served op's decoder): function
 # pointers kept as tickets, texels whose size is the texture's, page lists, files, translations returned by identity.
 CUSTOM = {"shot", "shot_full", "output_trial_publish", "nvn_read_texels", "nvn_write_texels", "nvn_wait",
@@ -125,7 +129,7 @@ CUSTOM = {"shot", "shot_full", "output_trial_publish", "nvn_read_texels", "nvn_w
 # Crossing T, but the table's member is a hand-written wrapper (rpw_<name>, gpu/proc/rp_custom.c) over the generated proxy:
 # a value kept for a short time, answered locally when it can be, or taken from the state page (the plan's phase 5)
 WRAPPED = {"screen_size", "scene_rgba16f", "keyboard_counts", "binding", "mic_name", "take_key_press", "ab_frame",
-           "prompts_live", "bind", "sprint_layout",
+           "prompts_live",
            # (calls: the game's own copy of the textures' storage, and invalidate_quick answered from it and the marks)
            "nvn_texture_created", "nvn_texture_released", "nvn_invalidate_quick", "nvn_invalidate",
            # (read in place: the renderer publishes these two, the game the present's values and its lists' generations)
@@ -170,6 +174,11 @@ BLOBS = {
     "MkwUiOutput": [("arr", "copy", "uint8_t", "s->ncopy"), ("arr", "label", "uint8_t", "s->nlabel"),
                     ("arr", "help", "uint8_t", "s->nhelp"), ("arr", "focus", "uint8_t", "s->nfocus")],
     "LsRendererAction": [("str", "key")],
+    "GameReshadeFile": [("str", "path"), ("arr", "data", "uint8_t", "s->size")],
+    "GameReshadePack": [("arr", "files", "GameReshadeFile", "s->count")],
+    "GameReshadePreset": [("str", "name"), ("str", "file"), ("str", "id")],
+    "GameReshadeList": [("arr", "packs", "GameReshadePack", "s->pack_count"),
+                        ("arr", "presets", "GameReshadePreset", "s->preset_count")],
 }
 # the types blobs name that are structs of their own in C (`struct X` where the header has no typedef needed)
 STRUCT_TAG = {"MkwUiFrame", "MkwUiInput", "MkwUiOutput", "GameSettingRow", "GameTextureReplacement"}
@@ -290,7 +299,7 @@ def parse(text):
 def calls_hash(members):
     h = 0xcbf29ce484222325
     text = repr((GEN_VERSION, [(m.kind, m.name, m.ret, m.arglist, m.crossing) for m in members], sorted(SHAPES.items()),
-                 sorted(RETURNS.items()), sorted(CUSTOM), sorted(WRAPPED),
+                 sorted(RETURNS.items()), sorted(CUSTOM), sorted(WRAPPED), sorted(RELEASED.items()),
                  sorted((k, tuple(v)) for k, v in BLOBS.items())))
     for b in text.encode("utf-8"):
         h = ((h ^ b) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
@@ -538,6 +547,8 @@ def emit_serve(m, side):
     elif rs[0] == "blob":
         L.append("    const %s *r = %s;" % (ctype(rs[1]), call))
         L.append("    rpb_write_%s(out, r);" % rs[1])
+        if m.name in RELEASED:
+            L.append("    if (r && %s->%s) %s->%s(r);" % (target, RELEASED[m.name], target, RELEASED[m.name]))
     for name, _, _ in m.args:
         s = m.shapes[name]
         if s[0] == "blob_out":

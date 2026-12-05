@@ -11,7 +11,7 @@ extern "C" {
 #endif
 
 /* both sides put it in the control arena: two builds whose calls differ refuse each other */
-#define RP_CALLS_HASH 0x6e79d2a5d0f836afull
+#define RP_CALLS_HASH 0xbb1e4e979e8a3a31ull
 
 /* the ops the renderer serves: the game's calls (RP_OP_INIT: mkwvk_init with the start information; then the members of MkwVkRenderer, in its order) */
 enum {
@@ -70,6 +70,7 @@ enum {
     RP_OP_TURF_STATS,
     RP_OP_SHOT_FULL,
     RP_OP_FRAME_SAMPLES,
+    RP_OP_NVN_SKIP_TAIL_WAIT,
     RP_OPS
 };
 
@@ -99,7 +100,6 @@ enum {
     RP_CB_WATCH_GUEST_WRITES,
     RP_CB_PAD_RAW,
     RP_CB_BINDING,
-    RP_CB_BIND,
     RP_CB_ASPECT_RATIO,
     RP_CB_TAKE_KEY_PRESS,
     RP_CB_POINTER,
@@ -177,7 +177,14 @@ enum {
     RP_CB_CURSOR,
     RP_CB_GAME_SETTINGS,
     RP_CB_GAME_SETTINGS_AT_START,
-    RP_CB_SPRINT_LAYOUT,
+    RP_CB_GAME_RESHADE_PRESETS,
+    RP_CB_GAME_RESHADE_RELEASE,
+    RP_CB_GAME_RESHADE_GENERATION,
+    RP_CB_GAME_TEXTURE_REPLACEMENTS_GENERATION,
+    RP_CB_POPOUTS_ABLE,
+    RP_CB_POPOUTS,
+    RP_CB_POPOUT_SHOW,
+    RP_CB_GAME_FOG_PALETTE_NEXT,
     RP_CB_GUEST_MEMFD,
     RP_CB_GAME_PATH,
     RP_CB_BUILDER_FILE_FD,
@@ -240,6 +247,18 @@ int rpb_unpack_MkwUiOutput(uint8_t *base, size_t n);
 void rpb_write_LsRendererAction(rp_wr *out, const LsRendererAction *s);
 LsRendererAction *rpb_read_LsRendererAction(rp_rd *in, int run);
 int rpb_unpack_LsRendererAction(uint8_t *base, size_t n);
+void rpb_write_GameReshadeFile(rp_wr *out, const GameReshadeFile *s);
+GameReshadeFile *rpb_read_GameReshadeFile(rp_rd *in, int run);
+int rpb_unpack_GameReshadeFile(uint8_t *base, size_t n);
+void rpb_write_GameReshadePack(rp_wr *out, const GameReshadePack *s);
+GameReshadePack *rpb_read_GameReshadePack(rp_rd *in, int run);
+int rpb_unpack_GameReshadePack(uint8_t *base, size_t n);
+void rpb_write_GameReshadePreset(rp_wr *out, const GameReshadePreset *s);
+GameReshadePreset *rpb_read_GameReshadePreset(rp_rd *in, int run);
+int rpb_unpack_GameReshadePreset(uint8_t *base, size_t n);
+void rpb_write_GameReshadeList(rp_wr *out, const GameReshadeList *s);
+GameReshadeList *rpb_read_GameReshadeList(rp_rd *in, int run);
+int rpb_unpack_GameReshadeList(uint8_t *base, size_t n);
 
 /* (rp_custom.c) a UI page's dirty texels in bytes */
 static inline uint64_t rp_ui_page_bytes(const MkwUiPage *s) {
@@ -303,7 +322,6 @@ int64_t rpr_collect_written_in(const uint64_t (*ranges)[2], int n, uint32_t **pa
 int rpd_collect_written_in(void *user, rp_rd *in, rp_wr *out, int run);
 uint32_t rpw_pad_raw(void);
 int rpw_binding(int set, int button, int slot);
-void rpw_bind(int set, int button, int slot, int code);
 float rpw_aspect_ratio(void);
 int rpw_take_key_press(int key);
 const char * rpw_mic_name(int index);
@@ -322,7 +340,7 @@ uint8_t * rpr_romfs_read(const char *rel, size_t *n, size_t limit);
 int rpd_romfs_read(void *user, rp_rd *in, rp_wr *out, int run);
 void rpr_romfs_free(void *p);
 const GamePassList * rpw_game_post_passes(void);
-void * rpr_game_texture_replacement_image(int i, uint32_t max_side, uint32_t *w, uint32_t *h);
+void * rpr_game_texture_replacement_image(uint32_t id, uint32_t max_side, uint32_t *w, uint32_t *h);
 int rpd_game_texture_replacement_image(void *user, rp_rd *in, rp_wr *out, int run);
 void rpr_game_texture_replacement_free(void *pixels);
 const GameWorldList * rpw_game_world_draws(void);
@@ -331,7 +349,10 @@ int rpd_engine_text(void *user, rp_rd *in, rp_wr *out, int run);
 const GameProgramHookList * rpw_game_program_hooks(void);
 int rpw_scene_rgba16f(void);
 int rpw_keyboard_counts(int key);
-void rpw_sprint_layout(int on);
+void rpr_game_reshade_release(const struct GameReshadeList *list);
+int rpr_popouts_able(void);
+int rpr_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVkPopout *got, uint32_t max);
+void rpr_popout_show(uint64_t key, const void *bgra, uint32_t w, uint32_t h, uint32_t stride);
 int rpr_guest_memfd(void);
 int rpr_builder_file_fd(int op, uint32_t flags, uint32_t mode, const char *path, const char *path2, int *err, int *fd);
 #endif

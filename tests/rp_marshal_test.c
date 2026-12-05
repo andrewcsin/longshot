@@ -119,7 +119,6 @@ static void h_mark_written(const uint32_t *pages, int64_t n) {
 static int screen_asks, binding_asks;
 static int h_screen_size(int *w, int *h) { screen_asks++, *w = 2560, *h = 1440; return 1; }
 static int h_binding(int set, int button, int slot) { binding_asks++; return set * 100 + button * 10 + slot; }
-static void h_bind(int set, int button, int slot, int code) { (void)set, (void)button, (void)slot, (void)code; }
 static uint32_t *pages_made;
 static int64_t h_collect_written(uint32_t **pages) {
     const int64_t n = 100000;   /* (400 KB: past a slot) */
@@ -161,14 +160,23 @@ static uint8_t *h_romfs_read(const char *rel, size_t *n, size_t limit) {
     return p;
 }
 static void h_romfs_free(void *p) { free(p); }
-static void *h_tex_image(int i, uint32_t max_side, uint32_t *w, uint32_t *h) {
-    if (i != 4 || max_side != 512) return NULL;
+static void *h_tex_image(uint32_t id, uint32_t max_side, uint32_t *w, uint32_t *h) {
+    if (id != 4 || max_side != 512) return NULL;
     *w = 256, *h = 200;
     uint8_t *p = (uint8_t *)malloc(256 * 200 * 4);
     conf_fill(p, 256 * 200 * 4, 78);
     return p;
 }
 static void h_tex_free(void *p) { free(p); }
+/* the ReShade presets: one pack of two files, two presets; given back by the game's side as it crosses */
+static const uint8_t reshade_fx[] = "float4 main() : SV_Target { return 1; }";
+static const GameReshadeFile reshade_files[2] = {{"Shaders/a.fx", reshade_fx, sizeof reshade_fx - 1}, {"b.ini", (const uint8_t *)"x=1", 3}};
+static const GameReshadePack reshade_pack = {reshade_files, 2};
+static const GameReshadePreset reshade_presets[2] = {{"Warm", "b.ini", "mod:b", 0}, {"Cold", "Shaders/a.fx", "mod:c", 0}};
+static const GameReshadeList reshade_list = {&reshade_pack, reshade_presets, 1, 2};
+static int reshade_given_back;
+static const struct GameReshadeList *h_reshade_presets(void) { return &reshade_list; }
+static void h_reshade_release(const struct GameReshadeList *list) { reshade_given_back += list == &reshade_list; }
 static const char *h_engine_text(const char *lang, const char *english) {
     if (!strcmp(english, "Keep")) return english;
     return !strcmp(lang, "fr") ? "Bonjour" : english;
@@ -366,7 +374,7 @@ static int game_main(void *arena) {
     host.guest_base = h_guest_base, host.guest_size = h_guest_size, host.ticks = h_ticks, host.now_ns = h_now_ns;
     host.reserved_cpus = h_reserved_cpus, host.maps_generation = h_maps_generation;
     host.mark_written = h_mark_written, host.collect_written = h_collect_written;
-    host.screen_size = h_screen_size, host.binding = h_binding, host.bind = h_bind, host.gpu_guest = h_gpu_guest;
+    host.screen_size = h_screen_size, host.binding = h_binding, host.gpu_guest = h_gpu_guest;
     host.collect_written_in = h_collect_written_in, host.free_pages = h_free_pages;
     host.romfs_read = h_romfs_read, host.romfs_free = h_romfs_free;
     host.game_texture_replacement_image = h_tex_image, host.game_texture_replacement_free = h_tex_free;
@@ -376,6 +384,7 @@ static int game_main(void *arena) {
     host.pad_raw = h_pad_raw, host.aspect_ratio = h_aspect_ratio;
     host.game_post_passes = h_post_passes, host.game_program_hooks = h_program_hooks, host.game_world_draws = h_world_draws;
     host.game_texture_replacement = h_texture_replacement;
+    host.game_reshade_presets = h_reshade_presets, host.game_reshade_release = h_reshade_release;
     rp_game_texels_size = texels_size;
     const rp_game_start st = {1, 31250000, NULL, -1};
     vk = rp_game_open(arena, RP_ARENA_SIZE, &host, &st);
@@ -415,9 +424,10 @@ static int game_main(void *arena) {
         CHECK(all && marked_total == 16002, "16000 marks past the ring's room: %lld marked", (long long)marked_total);
     }
     CHECK(screen_asks == 1, "screen_size asked %d times in 50 ms", screen_asks);
-    CHECK(binding_asks == 3, "binding asked %d times (two keys, then again after a bind)", binding_asks);
-    ok("marks through the state page's ring (and by call past its room); values kept 50 ms; a rebind forgets");
+    CHECK(binding_asks == 2, "binding asked %d times (two keys, each kept)", binding_asks);
+    ok("marks through the state page's ring (and by call past its room); values kept 50 ms");
     CHECK(freed_pages >= 1, "collect_written's pages freed by the host");
+    CHECK(reshade_given_back == 1, "the game's ReShade list given back once, as it crossed (%d)", reshade_given_back);
 
     /* nesting: collect_written_in inside nvn_submit_q, on this thread */
     uint64_t magic = 0xC011EC7ull;
@@ -1056,13 +1066,11 @@ static void r_checks(void) {
         rhost->mark_written(NULL, 0);   /* (vk_memory.cpp: the collection's marks set again) */
         rhost->free_pages(pg);
     }
-    /* kept values: asked once in 50 ms; a rebind forgets the bindings */
+    /* kept values: asked once in 50 ms (the bindings are the game's: a rebind there is seen once a value ages) */
     int sw = 0, sh = 0;
     CHECK(rhost->screen_size(&sw, &sh) == 1 && sw == 2560 && sh == 1440 && rhost->screen_size(&sw, &sh) == 1,
           "screen_size");
     CHECK(rhost->binding(1, 2, 3) == 123 && rhost->binding(1, 2, 3) == 123 && rhost->binding(1, 2, 4) == 124, "binding");
-    rhost->bind(1, 2, 3, 9);
-    CHECK(rhost->binding(1, 2, 3) == 123, "binding after a bind");
     /* the lists, files and pictures past a slot */
     uint32_t *pg = NULL;
     const int64_t n = rhost->collect_written(&pg);
@@ -1084,6 +1092,17 @@ static void r_checks(void) {
     void *px = rhost->game_texture_replacement_image(4, 512, &iw, &ih);
     CHECK(px && iw == 256 && ih == 200 && conf_same(px, 256 * 200 * 4, 78), "a pack picture of 200 KB");
     rhost->game_texture_replacement_free(px);
+    {
+        const GameReshadeList *rl = rhost->game_reshade_presets();
+        CHECK(rl && rl != &reshade_list && rl->pack_count == 1 && rl->preset_count == 2 && rl->packs[0].count == 2 &&
+                  !strcmp(rl->packs[0].files[0].path, "Shaders/a.fx") && rl->packs[0].files[0].size == sizeof reshade_fx - 1 &&
+                  !memcmp(rl->packs[0].files[0].data, reshade_fx, sizeof reshade_fx - 1) &&
+                  !strcmp(rl->presets[1].name, "Cold") && !strcmp(rl->presets[1].id, "mod:c"),
+              "the ReShade presets cross whole");
+        rhost->game_reshade_release(rl);   /* (the proxy's copy: the game's was given back as it crossed, checked there) */
+        MkwVkPopout got[1];
+        CHECK(!rhost->popouts_able() && !rhost->popouts(NULL, 0, got, 1), "no pop-out windows without the window's module");
+    }
     const char *keep = "Keep";
     CHECK(rhost->engine_text("fr", keep) == keep, "engine_text: its argument by identity");
     CHECK(!strcmp(rhost->engine_text("fr", "Hello"), "Bonjour"), "engine_text: a translation");

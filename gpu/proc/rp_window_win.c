@@ -262,6 +262,9 @@ void rp_window_host(MkwVkHost *h) {
     h->monitor_info = hos_monitor_info;
     h->monitor_select = hos_monitor_select;
     h->cursor = hos_display_cursor;
+    h->popouts_able = hos_display_popouts_able;   /* (the pop-out windows: the window module's, as in one process) */
+    h->popouts = hos_display_popouts;
+    h->popout_show = hos_display_popout_show;
     h->keyboard_counts = hos_keyboard_counts;
 }
 

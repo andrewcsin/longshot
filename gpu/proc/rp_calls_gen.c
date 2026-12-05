@@ -47,6 +47,14 @@ static void rpb_pack_MkwUiOutput(rp_wr *w, size_t at);
 static void rpb_walk_MkwUiOutput(rp_bu *u, size_t at);
 static void rpb_pack_LsRendererAction(rp_wr *w, size_t at);
 static void rpb_walk_LsRendererAction(rp_bu *u, size_t at);
+static void rpb_pack_GameReshadeFile(rp_wr *w, size_t at);
+static void rpb_walk_GameReshadeFile(rp_bu *u, size_t at);
+static void rpb_pack_GameReshadePack(rp_wr *w, size_t at);
+static void rpb_walk_GameReshadePack(rp_bu *u, size_t at);
+static void rpb_pack_GameReshadePreset(rp_wr *w, size_t at);
+static void rpb_walk_GameReshadePreset(rp_bu *u, size_t at);
+static void rpb_pack_GameReshadeList(rp_wr *w, size_t at);
+static void rpb_walk_GameReshadeList(rp_bu *u, size_t at);
 static void rpb_pack_GameSettingRow(rp_wr *w, size_t at) {
     {
         const struct GameSettingRow *s = (const struct GameSettingRow *)(const void *)(w->p + at);
@@ -1260,12 +1268,228 @@ LsRendererAction *rpb_read_LsRendererAction(rp_rd *in, int run) {
     if (q != p) free(q);
     return in->bad ? NULL : (LsRendererAction *)(void *)p;
 }
+static void rpb_pack_GameReshadeFile(rp_wr *w, size_t at) {
+    {
+        const GameReshadeFile *s = (const GameReshadeFile *)(const void *)(w->p + at);
+        rpb_put_str(w, at + offsetof(GameReshadeFile, path), s->path);
+    }
+    if (w->bad) return;
+    {
+        const GameReshadeFile *s = (const GameReshadeFile *)(const void *)(w->p + at);
+        const uint64_t n = s->size;
+        const size_t r = rpb_put(w, at + offsetof(GameReshadeFile, data), s->data, n, sizeof(uint8_t));
+        (void)r;
+    }
+    if (w->bad) return;
+}
+static void rpb_walk_GameReshadeFile(rp_bu *u, size_t at) {
+    GameReshadeFile *s = (GameReshadeFile *)(void *)(u->base + at);
+    rpb_take_str(u, &s->path);
+    if (u->bad) return;
+    {
+        const uint64_t n = s->size;
+        const size_t r = rpb_take(u, (void *)&s->data, n, sizeof(uint8_t));
+        (void)r;
+    }
+    if (u->bad) return;
+}
+int rpb_unpack_GameReshadeFile(uint8_t *base, size_t n) {
+    rp_bu u = {base, n, sizeof(GameReshadeFile), n < sizeof(GameReshadeFile)};
+    if (!u.bad) rpb_walk_GameReshadeFile(&u, 0);
+    return u.bad || u.cursor != n;
+}
+void rpb_write_GameReshadeFile(rp_wr *out, const GameReshadeFile *s) {
+    if (!s) {
+        rp_wr_u64(out, 0);
+        return;
+    }
+    rp_wr b;
+    rp_wr_init(&b);
+    const size_t at = rp_wr_alloc(&b, sizeof *s, 16);
+    if (!b.bad) memcpy(b.p + at, s, sizeof *s);
+    if (!b.bad) rpb_pack_GameReshadeFile(&b, at);
+    if (b.bad) out->bad = 1;
+    else rp_wr_bytes(out, b.p, b.len);
+    rp_wr_free(&b);
+}
+GameReshadeFile *rpb_read_GameReshadeFile(rp_rd *in, int run) {
+    uint64_t n = 0;
+    uint8_t *p = (uint8_t *)(uintptr_t)rp_rd_bytes(in, &n, RP_BIG_MAX);
+    if (!p) return NULL;
+    /* (made pointers in place, in this side's own copy; a check alone works on a scratch copy) */
+    uint8_t *q = run ? p : (uint8_t *)malloc((size_t)n + 1);
+    if (!q || (q != p && (memcpy(q, p, (size_t)n), 0)) || rpb_unpack_GameReshadeFile(q, (size_t)n)) in->bad = 1;
+    if (q != p) free(q);
+    return in->bad ? NULL : (GameReshadeFile *)(void *)p;
+}
+static void rpb_pack_GameReshadePack(rp_wr *w, size_t at) {
+    {
+        const GameReshadePack *s = (const GameReshadePack *)(const void *)(w->p + at);
+        const uint64_t n = s->count;
+        const size_t r = rpb_put(w, at + offsetof(GameReshadePack, files), s->files, n, sizeof(GameReshadeFile));
+        for (uint64_t k = 0; r != (size_t)-1 && !w->bad && k < n; k++) rpb_pack_GameReshadeFile(w, r + k * sizeof(GameReshadeFile));
+    }
+    if (w->bad) return;
+}
+static void rpb_walk_GameReshadePack(rp_bu *u, size_t at) {
+    GameReshadePack *s = (GameReshadePack *)(void *)(u->base + at);
+    {
+        const uint64_t n = s->count;
+        const size_t r = rpb_take(u, (void *)&s->files, n, sizeof(GameReshadeFile));
+        for (uint64_t k = 0; r != (size_t)-1 && !u->bad && k < n; k++) rpb_walk_GameReshadeFile(u, r + k * sizeof(GameReshadeFile));
+    }
+    if (u->bad) return;
+}
+int rpb_unpack_GameReshadePack(uint8_t *base, size_t n) {
+    rp_bu u = {base, n, sizeof(GameReshadePack), n < sizeof(GameReshadePack)};
+    if (!u.bad) rpb_walk_GameReshadePack(&u, 0);
+    return u.bad || u.cursor != n;
+}
+void rpb_write_GameReshadePack(rp_wr *out, const GameReshadePack *s) {
+    if (!s) {
+        rp_wr_u64(out, 0);
+        return;
+    }
+    rp_wr b;
+    rp_wr_init(&b);
+    const size_t at = rp_wr_alloc(&b, sizeof *s, 16);
+    if (!b.bad) memcpy(b.p + at, s, sizeof *s);
+    if (!b.bad) rpb_pack_GameReshadePack(&b, at);
+    if (b.bad) out->bad = 1;
+    else rp_wr_bytes(out, b.p, b.len);
+    rp_wr_free(&b);
+}
+GameReshadePack *rpb_read_GameReshadePack(rp_rd *in, int run) {
+    uint64_t n = 0;
+    uint8_t *p = (uint8_t *)(uintptr_t)rp_rd_bytes(in, &n, RP_BIG_MAX);
+    if (!p) return NULL;
+    /* (made pointers in place, in this side's own copy; a check alone works on a scratch copy) */
+    uint8_t *q = run ? p : (uint8_t *)malloc((size_t)n + 1);
+    if (!q || (q != p && (memcpy(q, p, (size_t)n), 0)) || rpb_unpack_GameReshadePack(q, (size_t)n)) in->bad = 1;
+    if (q != p) free(q);
+    return in->bad ? NULL : (GameReshadePack *)(void *)p;
+}
+static void rpb_pack_GameReshadePreset(rp_wr *w, size_t at) {
+    {
+        const GameReshadePreset *s = (const GameReshadePreset *)(const void *)(w->p + at);
+        rpb_put_str(w, at + offsetof(GameReshadePreset, name), s->name);
+    }
+    if (w->bad) return;
+    {
+        const GameReshadePreset *s = (const GameReshadePreset *)(const void *)(w->p + at);
+        rpb_put_str(w, at + offsetof(GameReshadePreset, file), s->file);
+    }
+    if (w->bad) return;
+    {
+        const GameReshadePreset *s = (const GameReshadePreset *)(const void *)(w->p + at);
+        rpb_put_str(w, at + offsetof(GameReshadePreset, id), s->id);
+    }
+    if (w->bad) return;
+}
+static void rpb_walk_GameReshadePreset(rp_bu *u, size_t at) {
+    GameReshadePreset *s = (GameReshadePreset *)(void *)(u->base + at);
+    rpb_take_str(u, &s->name);
+    if (u->bad) return;
+    rpb_take_str(u, &s->file);
+    if (u->bad) return;
+    rpb_take_str(u, &s->id);
+    if (u->bad) return;
+}
+int rpb_unpack_GameReshadePreset(uint8_t *base, size_t n) {
+    rp_bu u = {base, n, sizeof(GameReshadePreset), n < sizeof(GameReshadePreset)};
+    if (!u.bad) rpb_walk_GameReshadePreset(&u, 0);
+    return u.bad || u.cursor != n;
+}
+void rpb_write_GameReshadePreset(rp_wr *out, const GameReshadePreset *s) {
+    if (!s) {
+        rp_wr_u64(out, 0);
+        return;
+    }
+    rp_wr b;
+    rp_wr_init(&b);
+    const size_t at = rp_wr_alloc(&b, sizeof *s, 16);
+    if (!b.bad) memcpy(b.p + at, s, sizeof *s);
+    if (!b.bad) rpb_pack_GameReshadePreset(&b, at);
+    if (b.bad) out->bad = 1;
+    else rp_wr_bytes(out, b.p, b.len);
+    rp_wr_free(&b);
+}
+GameReshadePreset *rpb_read_GameReshadePreset(rp_rd *in, int run) {
+    uint64_t n = 0;
+    uint8_t *p = (uint8_t *)(uintptr_t)rp_rd_bytes(in, &n, RP_BIG_MAX);
+    if (!p) return NULL;
+    /* (made pointers in place, in this side's own copy; a check alone works on a scratch copy) */
+    uint8_t *q = run ? p : (uint8_t *)malloc((size_t)n + 1);
+    if (!q || (q != p && (memcpy(q, p, (size_t)n), 0)) || rpb_unpack_GameReshadePreset(q, (size_t)n)) in->bad = 1;
+    if (q != p) free(q);
+    return in->bad ? NULL : (GameReshadePreset *)(void *)p;
+}
+static void rpb_pack_GameReshadeList(rp_wr *w, size_t at) {
+    {
+        const GameReshadeList *s = (const GameReshadeList *)(const void *)(w->p + at);
+        const uint64_t n = s->pack_count;
+        const size_t r = rpb_put(w, at + offsetof(GameReshadeList, packs), s->packs, n, sizeof(GameReshadePack));
+        for (uint64_t k = 0; r != (size_t)-1 && !w->bad && k < n; k++) rpb_pack_GameReshadePack(w, r + k * sizeof(GameReshadePack));
+    }
+    if (w->bad) return;
+    {
+        const GameReshadeList *s = (const GameReshadeList *)(const void *)(w->p + at);
+        const uint64_t n = s->preset_count;
+        const size_t r = rpb_put(w, at + offsetof(GameReshadeList, presets), s->presets, n, sizeof(GameReshadePreset));
+        for (uint64_t k = 0; r != (size_t)-1 && !w->bad && k < n; k++) rpb_pack_GameReshadePreset(w, r + k * sizeof(GameReshadePreset));
+    }
+    if (w->bad) return;
+}
+static void rpb_walk_GameReshadeList(rp_bu *u, size_t at) {
+    GameReshadeList *s = (GameReshadeList *)(void *)(u->base + at);
+    {
+        const uint64_t n = s->pack_count;
+        const size_t r = rpb_take(u, (void *)&s->packs, n, sizeof(GameReshadePack));
+        for (uint64_t k = 0; r != (size_t)-1 && !u->bad && k < n; k++) rpb_walk_GameReshadePack(u, r + k * sizeof(GameReshadePack));
+    }
+    if (u->bad) return;
+    {
+        const uint64_t n = s->preset_count;
+        const size_t r = rpb_take(u, (void *)&s->presets, n, sizeof(GameReshadePreset));
+        for (uint64_t k = 0; r != (size_t)-1 && !u->bad && k < n; k++) rpb_walk_GameReshadePreset(u, r + k * sizeof(GameReshadePreset));
+    }
+    if (u->bad) return;
+}
+int rpb_unpack_GameReshadeList(uint8_t *base, size_t n) {
+    rp_bu u = {base, n, sizeof(GameReshadeList), n < sizeof(GameReshadeList)};
+    if (!u.bad) rpb_walk_GameReshadeList(&u, 0);
+    return u.bad || u.cursor != n;
+}
+void rpb_write_GameReshadeList(rp_wr *out, const GameReshadeList *s) {
+    if (!s) {
+        rp_wr_u64(out, 0);
+        return;
+    }
+    rp_wr b;
+    rp_wr_init(&b);
+    const size_t at = rp_wr_alloc(&b, sizeof *s, 16);
+    if (!b.bad) memcpy(b.p + at, s, sizeof *s);
+    if (!b.bad) rpb_pack_GameReshadeList(&b, at);
+    if (b.bad) out->bad = 1;
+    else rp_wr_bytes(out, b.p, b.len);
+    rp_wr_free(&b);
+}
+GameReshadeList *rpb_read_GameReshadeList(rp_rd *in, int run) {
+    uint64_t n = 0;
+    uint8_t *p = (uint8_t *)(uintptr_t)rp_rd_bytes(in, &n, RP_BIG_MAX);
+    if (!p) return NULL;
+    /* (made pointers in place, in this side's own copy; a check alone works on a scratch copy) */
+    uint8_t *q = run ? p : (uint8_t *)malloc((size_t)n + 1);
+    if (!q || (q != p && (memcpy(q, p, (size_t)n), 0)) || rpb_unpack_GameReshadeList(q, (size_t)n)) in->bad = 1;
+    if (q != p) free(q);
+    return in->bad ? NULL : (GameReshadeList *)(void *)p;
+}
 #endif
 
 #ifndef RP_GEN_NAMES_DONE
 #define RP_GEN_NAMES_DONE
-const char *const rp_op_names[RP_OPS] = {[RP_OP_PUT] = "put", [RP_OP_GET] = "get", [RP_OP_INIT] = "init", [RP_OP_CLOSE_ASKED] = "close_asked", [RP_OP_TEXTURE_DECODE] = "texture_decode", [RP_OP_BATCH] = "batch", [RP_OP_PAGES] = "pages", [RP_OP_EVENT_SIGNAL_A] = "event_signal_one_way", [RP_OP_START] = "start", [RP_OP_RESIZE] = "resize", [RP_OP_DESCRIBE] = "describe", [RP_OP_NVN_SUBMIT] = "nvn_submit", [RP_OP_NVN_FENCE] = "nvn_fence", [RP_OP_NVN_PUSHED] = "nvn_pushed", [RP_OP_NVN_REPLAYED] = "nvn_replayed", [RP_OP_NVN_WAIT] = "nvn_wait", [RP_OP_WAIT_WRITEBACKS_READING] = "wait_writebacks_reading", [RP_OP_NVN_FINISH] = "nvn_finish", [RP_OP_NVN_PRESENT] = "nvn_present", [RP_OP_NVN_REGISTER_TEXTURE] = "nvn_register_texture", [RP_OP_NVN_REGISTER_SAMPLER] = "nvn_register_sampler", [RP_OP_NVN_TEXTURE_RELEASED] = "nvn_texture_released", [RP_OP_NVN_PROGRAM_RELEASED] = "nvn_program_released", [RP_OP_NVN_READ_TEXELS] = "nvn_read_texels", [RP_OP_NVN_WRITE_TEXELS] = "nvn_write_texels", [RP_OP_NVN_INVALIDATE] = "nvn_invalidate", [RP_OP_NVN_POOL_CREATED] = "nvn_pool_created", [RP_OP_GUEST_IMPORTED] = "guest_imported", [RP_OP_NVN_VMAP_CHANGING] = "nvn_vmap_changing", [RP_OP_NVN_TEXTURE_CREATED] = "nvn_texture_created", [RP_OP_NVN_EVENT_SIGNAL] = "nvn_event_signal", [RP_OP_NVN_SUBMIT_Q] = "nvn_submit_q", [RP_OP_NVN_FENCE_Q] = "nvn_fence_q", [RP_OP_OPTION_SET] = "option_set", [RP_OP_JITTER_SAMPLE] = "jitter_sample", [RP_OP_FRAME_INFO] = "frame_info", [RP_OP_SHOT] = "shot", [RP_OP_NVN_PROGRAM_CREATED] = "nvn_program_created", [RP_OP_NVN_INVALIDATE_QUICK] = "nvn_invalidate_quick", [RP_OP_OUTPUT_PREVIEW_STAGE] = "output_preview_stage", [RP_OP_OUTPUT_PREVIEW_RETIRED] = "output_preview_retired", [RP_OP_OUTPUT_TRIAL_PHASE] = "output_trial_phase", [RP_OP_OUTPUT_TRIAL_PUBLISH] = "output_trial_publish", [RP_OP_NVN_PRESENT_TRIAL] = "nvn_present_trial", [RP_OP_CONTROL_STATE] = "control_state", [RP_OP_SETTINGS_APPLY] = "settings_apply", [RP_OP_CAPABILITIES] = "capabilities", [RP_OP_RENDERER_STATUS] = "renderer_status", [RP_OP_RENDERER_ACTION] = "renderer_action", [RP_OP_RENDERER_EFFECTS] = "renderer_effects", [RP_OP_OUTPUT_PREVIEW] = "output_preview", [RP_OP_STARTUP_VIEW] = "startup_view", [RP_OP_FRAME_STATS] = "frame_stats", [RP_OP_TURF_STATS] = "turf_stats", [RP_OP_SHOT_FULL] = "shot_full", [RP_OP_FRAME_SAMPLES] = "frame_samples"};
-const char *const rp_cb_names[RP_CBS] = {[RP_OP_PUT] = "put", [RP_OP_GET] = "get", [RP_CB_SHOT_DONE] = "shot_done", [RP_CB_TRIAL_APPLY] = "trial_apply", [RP_CB_LOG] = "log", [RP_CB_GUEST_BASE] = "guest_base", [RP_CB_GUEST_SIZE] = "guest_size", [RP_CB_GPU_PTR] = "gpu_ptr", [RP_CB_GPU_GUEST] = "gpu_guest", [RP_CB_GPU_READ] = "gpu_read", [RP_CB_GPU_WRITE] = "gpu_write", [RP_CB_COLLECT_WRITTEN] = "collect_written", [RP_CB_FREE_PAGES] = "free_pages", [RP_CB_MARK_WRITTEN] = "mark_written", [RP_CB_TICKS] = "ticks", [RP_CB_NOW_NS] = "now_ns", [RP_CB_DEPTH_MINUS_W] = "depth_minus_w", [RP_CB_GPU_POOLS] = "gpu_pools", [RP_CB_MAPS_GENERATION] = "maps_generation", [RP_CB_VMAP_GENERATION] = "vmap_generation", [RP_CB_RESERVED_CPUS] = "reserved_cpus", [RP_CB_COLLECT_WRITTEN_IN] = "collect_written_in", [RP_CB_WATCH_GUEST_WRITES] = "watch_guest_writes", [RP_CB_PAD_RAW] = "pad_raw", [RP_CB_BINDING] = "binding", [RP_CB_BIND] = "bind", [RP_CB_ASPECT_RATIO] = "aspect_ratio", [RP_CB_TAKE_KEY_PRESS] = "take_key_press", [RP_CB_POINTER] = "pointer", [RP_CB_MIC_COUNT] = "mic_count", [RP_CB_MIC_NAME] = "mic_name", [RP_CB_MIC_SELECT] = "mic_select", [RP_CB_LOG_FLUSH] = "log_flush", [RP_CB_PROMPT_FACE] = "prompt_face", [RP_CB_WIDE_SIDES] = "wide_sides", [RP_CB_SLEPT_NS] = "slept_ns", [RP_CB_FPS_TIMING] = "fps_timing", [RP_CB_PROMPTS_LIVE] = "prompts_live", [RP_CB_SCREEN_SIZE] = "screen_size", [RP_CB_TAKE_TEXT] = "take_text", [RP_CB_OPTIONS_PATH] = "options_path", [RP_CB_AUDIO_OUTPUT_COUNT] = "audio_output_count", [RP_CB_AUDIO_OUTPUT_INFO] = "audio_output_info", [RP_CB_AUDIO_OUTPUT_SELECT] = "audio_output_select", [RP_CB_MIC_TEST] = "mic_test", [RP_CB_PERF_INFO] = "perf_info", [RP_CB_MAIN_THREAD_TIMES] = "main_thread_times", [RP_CB_OUT_OF_MEMORY] = "out_of_memory", [RP_CB_MONITOR_COUNT] = "monitor_count", [RP_CB_MONITOR_INFO] = "monitor_info", [RP_CB_MONITOR_SELECT] = "monitor_select", [RP_CB_PERF_TRACKING] = "perf_tracking", [RP_CB_RUMBLE_TEST] = "rumble_test", [RP_CB_NFC_COUNT] = "nfc_count", [RP_CB_NFC_NAME] = "nfc_name", [RP_CB_NFC_TAP] = "nfc_tap", [RP_CB_NFC_STATE] = "nfc_state", [RP_CB_NFC_SCAN] = "nfc_scan", [RP_CB_NFC_SCAN_NAME] = "nfc_scan_name", [RP_CB_AB_FRAME] = "ab_frame", [RP_CB_MOD_KEYS] = "mod_keys", [RP_CB_MODS_STATE] = "mods_state", [RP_CB_AB_VALUE] = "ab_value", [RP_CB_OUTPUT_PREVIEW_REQUEST] = "output_preview_request", [RP_CB_INPUT_RECORD] = "input_record", [RP_CB_INPUT_PLAY] = "input_play", [RP_CB_INPUT_STATUS] = "input_status", [RP_CB_INPUT_RECORDING] = "input_recording", [RP_CB_VULKAN_LOADER_PROC] = "vulkan_loader_proc", [RP_CB_ROMFS_READ] = "romfs_read", [RP_CB_ROMFS_FREE] = "romfs_free", [RP_CB_GAME_SETTING_COUNT] = "game_setting_count", [RP_CB_GAME_SETTING_ROW] = "game_setting_row", [RP_CB_GAME_SETTING_GET] = "game_setting_get", [RP_CB_GAME_SETTING_SET] = "game_setting_set", [RP_CB_GAME_POST_PASSES] = "game_post_passes", [RP_CB_BUILDER_PERF_SEND] = "builder_perf_send", [RP_CB_BUILDER_SAVE_DOWNLOAD] = "builder_save_download", [RP_CB_BUILDER_OPEN] = "builder_open", [RP_CB_GAME_TEXTURE_REPLACEMENT] = "game_texture_replacement", [RP_CB_GAME_TEXTURE_REPLACEMENT_IMAGE] = "game_texture_replacement_image", [RP_CB_GAME_TEXTURE_REPLACEMENT_FREE] = "game_texture_replacement_free", [RP_CB_GAME_POST_REPORT] = "game_post_report", [RP_CB_GAME_WORLD_DRAWS] = "game_world_draws", [RP_CB_GAME_WORLD_MODELS] = "game_world_models", [RP_CB_UI_PRESENT] = "ui_present", [RP_CB_UI_THEME] = "ui_theme", [RP_CB_UI_FONT] = "ui_font", [RP_CB_ENGINE_TEXT] = "engine_text", [RP_CB_TEXT_COMPOSE] = "text_compose", [RP_CB_TEXT_AREA] = "text_area", [RP_CB_CLIPBOARD_PUT] = "clipboard_put", [RP_CB_GAME_PROGRAM_HOOKS] = "game_program_hooks", [RP_CB_GAME_PROGRAMS_SEEN] = "game_programs_seen", [RP_CB_SCENE_RGBA16F] = "scene_rgba16f", [RP_CB_GAME_SETTINGS_CHANGED] = "game_settings_changed", [RP_CB_KEYBOARD_COUNTS] = "keyboard_counts", [RP_CB_TURF_ACTOR_POSITION] = "turf_actor_position", [RP_CB_GAME_LANGUAGE] = "game_language", [RP_CB_BUILDER_BUG_REPORT] = "builder_bug_report", [RP_CB_CURSOR] = "cursor", [RP_CB_GAME_SETTINGS] = "game_settings", [RP_CB_GAME_SETTINGS_AT_START] = "game_settings_at_start", [RP_CB_SPRINT_LAYOUT] = "sprint_layout", [RP_CB_GUEST_MEMFD] = "guest_memfd", [RP_CB_GAME_PATH] = "game_path", [RP_CB_BUILDER_FILE_FD] = "builder_file_fd", [RP_CB_BUILDER_MESSAGE_BOX] = "builder_message_box"};
+const char *const rp_op_names[RP_OPS] = {[RP_OP_PUT] = "put", [RP_OP_GET] = "get", [RP_OP_INIT] = "init", [RP_OP_CLOSE_ASKED] = "close_asked", [RP_OP_TEXTURE_DECODE] = "texture_decode", [RP_OP_BATCH] = "batch", [RP_OP_PAGES] = "pages", [RP_OP_EVENT_SIGNAL_A] = "event_signal_one_way", [RP_OP_START] = "start", [RP_OP_RESIZE] = "resize", [RP_OP_DESCRIBE] = "describe", [RP_OP_NVN_SUBMIT] = "nvn_submit", [RP_OP_NVN_FENCE] = "nvn_fence", [RP_OP_NVN_PUSHED] = "nvn_pushed", [RP_OP_NVN_REPLAYED] = "nvn_replayed", [RP_OP_NVN_WAIT] = "nvn_wait", [RP_OP_WAIT_WRITEBACKS_READING] = "wait_writebacks_reading", [RP_OP_NVN_FINISH] = "nvn_finish", [RP_OP_NVN_PRESENT] = "nvn_present", [RP_OP_NVN_REGISTER_TEXTURE] = "nvn_register_texture", [RP_OP_NVN_REGISTER_SAMPLER] = "nvn_register_sampler", [RP_OP_NVN_TEXTURE_RELEASED] = "nvn_texture_released", [RP_OP_NVN_PROGRAM_RELEASED] = "nvn_program_released", [RP_OP_NVN_READ_TEXELS] = "nvn_read_texels", [RP_OP_NVN_WRITE_TEXELS] = "nvn_write_texels", [RP_OP_NVN_INVALIDATE] = "nvn_invalidate", [RP_OP_NVN_POOL_CREATED] = "nvn_pool_created", [RP_OP_GUEST_IMPORTED] = "guest_imported", [RP_OP_NVN_VMAP_CHANGING] = "nvn_vmap_changing", [RP_OP_NVN_TEXTURE_CREATED] = "nvn_texture_created", [RP_OP_NVN_EVENT_SIGNAL] = "nvn_event_signal", [RP_OP_NVN_SUBMIT_Q] = "nvn_submit_q", [RP_OP_NVN_FENCE_Q] = "nvn_fence_q", [RP_OP_OPTION_SET] = "option_set", [RP_OP_JITTER_SAMPLE] = "jitter_sample", [RP_OP_FRAME_INFO] = "frame_info", [RP_OP_SHOT] = "shot", [RP_OP_NVN_PROGRAM_CREATED] = "nvn_program_created", [RP_OP_NVN_INVALIDATE_QUICK] = "nvn_invalidate_quick", [RP_OP_OUTPUT_PREVIEW_STAGE] = "output_preview_stage", [RP_OP_OUTPUT_PREVIEW_RETIRED] = "output_preview_retired", [RP_OP_OUTPUT_TRIAL_PHASE] = "output_trial_phase", [RP_OP_OUTPUT_TRIAL_PUBLISH] = "output_trial_publish", [RP_OP_NVN_PRESENT_TRIAL] = "nvn_present_trial", [RP_OP_CONTROL_STATE] = "control_state", [RP_OP_SETTINGS_APPLY] = "settings_apply", [RP_OP_CAPABILITIES] = "capabilities", [RP_OP_RENDERER_STATUS] = "renderer_status", [RP_OP_RENDERER_ACTION] = "renderer_action", [RP_OP_RENDERER_EFFECTS] = "renderer_effects", [RP_OP_OUTPUT_PREVIEW] = "output_preview", [RP_OP_STARTUP_VIEW] = "startup_view", [RP_OP_FRAME_STATS] = "frame_stats", [RP_OP_TURF_STATS] = "turf_stats", [RP_OP_SHOT_FULL] = "shot_full", [RP_OP_FRAME_SAMPLES] = "frame_samples", [RP_OP_NVN_SKIP_TAIL_WAIT] = "nvn_skip_tail_wait"};
+const char *const rp_cb_names[RP_CBS] = {[RP_OP_PUT] = "put", [RP_OP_GET] = "get", [RP_CB_SHOT_DONE] = "shot_done", [RP_CB_TRIAL_APPLY] = "trial_apply", [RP_CB_LOG] = "log", [RP_CB_GUEST_BASE] = "guest_base", [RP_CB_GUEST_SIZE] = "guest_size", [RP_CB_GPU_PTR] = "gpu_ptr", [RP_CB_GPU_GUEST] = "gpu_guest", [RP_CB_GPU_READ] = "gpu_read", [RP_CB_GPU_WRITE] = "gpu_write", [RP_CB_COLLECT_WRITTEN] = "collect_written", [RP_CB_FREE_PAGES] = "free_pages", [RP_CB_MARK_WRITTEN] = "mark_written", [RP_CB_TICKS] = "ticks", [RP_CB_NOW_NS] = "now_ns", [RP_CB_DEPTH_MINUS_W] = "depth_minus_w", [RP_CB_GPU_POOLS] = "gpu_pools", [RP_CB_MAPS_GENERATION] = "maps_generation", [RP_CB_VMAP_GENERATION] = "vmap_generation", [RP_CB_RESERVED_CPUS] = "reserved_cpus", [RP_CB_COLLECT_WRITTEN_IN] = "collect_written_in", [RP_CB_WATCH_GUEST_WRITES] = "watch_guest_writes", [RP_CB_PAD_RAW] = "pad_raw", [RP_CB_BINDING] = "binding", [RP_CB_ASPECT_RATIO] = "aspect_ratio", [RP_CB_TAKE_KEY_PRESS] = "take_key_press", [RP_CB_POINTER] = "pointer", [RP_CB_MIC_COUNT] = "mic_count", [RP_CB_MIC_NAME] = "mic_name", [RP_CB_MIC_SELECT] = "mic_select", [RP_CB_LOG_FLUSH] = "log_flush", [RP_CB_PROMPT_FACE] = "prompt_face", [RP_CB_WIDE_SIDES] = "wide_sides", [RP_CB_SLEPT_NS] = "slept_ns", [RP_CB_FPS_TIMING] = "fps_timing", [RP_CB_PROMPTS_LIVE] = "prompts_live", [RP_CB_SCREEN_SIZE] = "screen_size", [RP_CB_TAKE_TEXT] = "take_text", [RP_CB_OPTIONS_PATH] = "options_path", [RP_CB_AUDIO_OUTPUT_COUNT] = "audio_output_count", [RP_CB_AUDIO_OUTPUT_INFO] = "audio_output_info", [RP_CB_AUDIO_OUTPUT_SELECT] = "audio_output_select", [RP_CB_MIC_TEST] = "mic_test", [RP_CB_PERF_INFO] = "perf_info", [RP_CB_MAIN_THREAD_TIMES] = "main_thread_times", [RP_CB_OUT_OF_MEMORY] = "out_of_memory", [RP_CB_MONITOR_COUNT] = "monitor_count", [RP_CB_MONITOR_INFO] = "monitor_info", [RP_CB_MONITOR_SELECT] = "monitor_select", [RP_CB_PERF_TRACKING] = "perf_tracking", [RP_CB_RUMBLE_TEST] = "rumble_test", [RP_CB_NFC_COUNT] = "nfc_count", [RP_CB_NFC_NAME] = "nfc_name", [RP_CB_NFC_TAP] = "nfc_tap", [RP_CB_NFC_STATE] = "nfc_state", [RP_CB_NFC_SCAN] = "nfc_scan", [RP_CB_NFC_SCAN_NAME] = "nfc_scan_name", [RP_CB_AB_FRAME] = "ab_frame", [RP_CB_MOD_KEYS] = "mod_keys", [RP_CB_MODS_STATE] = "mods_state", [RP_CB_AB_VALUE] = "ab_value", [RP_CB_OUTPUT_PREVIEW_REQUEST] = "output_preview_request", [RP_CB_INPUT_RECORD] = "input_record", [RP_CB_INPUT_PLAY] = "input_play", [RP_CB_INPUT_STATUS] = "input_status", [RP_CB_INPUT_RECORDING] = "input_recording", [RP_CB_VULKAN_LOADER_PROC] = "vulkan_loader_proc", [RP_CB_ROMFS_READ] = "romfs_read", [RP_CB_ROMFS_FREE] = "romfs_free", [RP_CB_GAME_SETTING_COUNT] = "game_setting_count", [RP_CB_GAME_SETTING_ROW] = "game_setting_row", [RP_CB_GAME_SETTING_GET] = "game_setting_get", [RP_CB_GAME_SETTING_SET] = "game_setting_set", [RP_CB_GAME_POST_PASSES] = "game_post_passes", [RP_CB_BUILDER_PERF_SEND] = "builder_perf_send", [RP_CB_BUILDER_SAVE_DOWNLOAD] = "builder_save_download", [RP_CB_BUILDER_OPEN] = "builder_open", [RP_CB_GAME_TEXTURE_REPLACEMENT] = "game_texture_replacement", [RP_CB_GAME_TEXTURE_REPLACEMENT_IMAGE] = "game_texture_replacement_image", [RP_CB_GAME_TEXTURE_REPLACEMENT_FREE] = "game_texture_replacement_free", [RP_CB_GAME_POST_REPORT] = "game_post_report", [RP_CB_GAME_WORLD_DRAWS] = "game_world_draws", [RP_CB_GAME_WORLD_MODELS] = "game_world_models", [RP_CB_UI_PRESENT] = "ui_present", [RP_CB_UI_THEME] = "ui_theme", [RP_CB_UI_FONT] = "ui_font", [RP_CB_ENGINE_TEXT] = "engine_text", [RP_CB_TEXT_COMPOSE] = "text_compose", [RP_CB_TEXT_AREA] = "text_area", [RP_CB_CLIPBOARD_PUT] = "clipboard_put", [RP_CB_GAME_PROGRAM_HOOKS] = "game_program_hooks", [RP_CB_GAME_PROGRAMS_SEEN] = "game_programs_seen", [RP_CB_SCENE_RGBA16F] = "scene_rgba16f", [RP_CB_GAME_SETTINGS_CHANGED] = "game_settings_changed", [RP_CB_KEYBOARD_COUNTS] = "keyboard_counts", [RP_CB_TURF_ACTOR_POSITION] = "turf_actor_position", [RP_CB_GAME_LANGUAGE] = "game_language", [RP_CB_BUILDER_BUG_REPORT] = "builder_bug_report", [RP_CB_CURSOR] = "cursor", [RP_CB_GAME_SETTINGS] = "game_settings", [RP_CB_GAME_SETTINGS_AT_START] = "game_settings_at_start", [RP_CB_GAME_RESHADE_PRESETS] = "game_reshade_presets", [RP_CB_GAME_RESHADE_RELEASE] = "game_reshade_release", [RP_CB_GAME_RESHADE_GENERATION] = "game_reshade_generation", [RP_CB_GAME_TEXTURE_REPLACEMENTS_GENERATION] = "game_texture_replacements_generation", [RP_CB_POPOUTS_ABLE] = "popouts_able", [RP_CB_POPOUTS] = "popouts", [RP_CB_POPOUT_SHOW] = "popout_show", [RP_CB_GAME_FOG_PALETTE_NEXT] = "game_fog_palette_next", [RP_CB_GUEST_MEMFD] = "guest_memfd", [RP_CB_GAME_PATH] = "game_path", [RP_CB_BUILDER_FILE_FD] = "builder_file_fd", [RP_CB_BUILDER_MESSAGE_BOX] = "builder_message_box"};
 #endif
 
 #ifdef RP_GEN_GAME
@@ -1877,6 +2101,24 @@ static int rpx_frame_samples(LsStatsColumn *out, int cap, int64_t since_ns) {
     return r;
 }
 
+static int rpx_nvn_skip_tail_wait(uint64_t fence, uint64_t timeout_ns) {
+    rp_game_before_call();
+    rp_wr w;
+    rp_wr_init(&w);
+    rp_wr_u64(&w, (uint64_t)(fence));
+    rp_wr_u64(&w, (uint64_t)(timeout_ns));
+    rp_rd a;
+    const int st = rpx_call(rp_g_ep, RP_OP_NVN_SKIP_TAIL_WAIT, NULL, &w, &a);
+    rp_wr_free(&w);
+    if (st) {
+        rpx_failed("nvn_skip_tail_wait", st);
+        return 0;
+    }
+    const int r = (int)(rp_rd_u64(&a));
+    if (rp_rd_done(&a)) rpx_failed("nvn_skip_tail_wait", RP_E_PROTO);
+    return r;
+}
+
 void rp_gen_game_renderer(MkwVkRenderer *t) {
     t->version = MKWVK_API_VERSION;
     t->start = rpx_start;
@@ -1927,6 +2169,7 @@ void rp_gen_game_renderer(MkwVkRenderer *t) {
     t->turf_stats = rpx_turf_stats;
     t->shot_full = rpg_shot_full;
     t->frame_samples = rpx_frame_samples;
+    t->nvn_skip_tail_wait = rpx_nvn_skip_tail_wait;
 }
 
 /* ---- the game: the callbacks it serves ---- */
@@ -2009,20 +2252,6 @@ static int rpd_binding(void *user, rp_rd *in, rp_wr *out, int run) {
     const int r = rp_g_host->binding(a_set, a_button, a_slot);
     const uint64_t rw = (uint64_t)(r);
     memcpy(out->p + at_r, &rw, 8);
-    return out->bad ? RP_E_TOO_BIG : RP_OK;
-}
-
-static int rpd_bind(void *user, rp_rd *in, rp_wr *out, int run) {
-    (void)user;
-    const int a_set = (int)(rp_rd_u64(in));
-    const int a_button = (int)(rp_rd_u64(in));
-    const int a_slot = (int)(rp_rd_u64(in));
-    const int a_code = (int)(rp_rd_u64(in));
-    if (rp_rd_done(in)) return RP_E_CHECK;
-    if (!run) return 0;
-    if (!rp_g_host || !rp_g_host->bind) return RP_E_OP;
-    if (out->bad) return RP_E_TOO_BIG;
-    rp_g_host->bind(a_set, a_button, a_slot, a_code);
     return out->bad ? RP_E_TOO_BIG : RP_OK;
 }
 
@@ -3001,14 +3230,54 @@ static int rpd_game_settings_at_start(void *user, rp_rd *in, rp_wr *out, int run
     return out->bad ? RP_E_TOO_BIG : RP_OK;
 }
 
-static int rpd_sprint_layout(void *user, rp_rd *in, rp_wr *out, int run) {
+static int rpd_game_reshade_presets(void *user, rp_rd *in, rp_wr *out, int run) {
     (void)user;
-    const int a_on = (int)(rp_rd_u64(in));
     if (rp_rd_done(in)) return RP_E_CHECK;
     if (!run) return 0;
-    if (!rp_g_host || !rp_g_host->sprint_layout) return RP_E_OP;
+    if (!rp_g_host || !rp_g_host->game_reshade_presets) return RP_E_OP;
     if (out->bad) return RP_E_TOO_BIG;
-    rp_g_host->sprint_layout(a_on);
+    const GameReshadeList *r = rp_g_host->game_reshade_presets();
+    rpb_write_GameReshadeList(out, r);
+    if (r && rp_g_host->game_reshade_release) rp_g_host->game_reshade_release(r);
+    return out->bad ? RP_E_TOO_BIG : RP_OK;
+}
+
+static int rpd_game_reshade_generation(void *user, rp_rd *in, rp_wr *out, int run) {
+    (void)user;
+    if (rp_rd_done(in)) return RP_E_CHECK;
+    if (!run) return 0;
+    if (!rp_g_host || !rp_g_host->game_reshade_generation) return RP_E_OP;
+    const size_t at_r = rp_wr_alloc(out, 8, 8);
+    if (out->bad) return RP_E_TOO_BIG;
+    const uint64_t r = rp_g_host->game_reshade_generation();
+    const uint64_t rw = (uint64_t)(r);
+    memcpy(out->p + at_r, &rw, 8);
+    return out->bad ? RP_E_TOO_BIG : RP_OK;
+}
+
+static int rpd_game_texture_replacements_generation(void *user, rp_rd *in, rp_wr *out, int run) {
+    (void)user;
+    if (rp_rd_done(in)) return RP_E_CHECK;
+    if (!run) return 0;
+    if (!rp_g_host || !rp_g_host->game_texture_replacements_generation) return RP_E_OP;
+    const size_t at_r = rp_wr_alloc(out, 8, 8);
+    if (out->bad) return RP_E_TOO_BIG;
+    const uint64_t r = rp_g_host->game_texture_replacements_generation();
+    const uint64_t rw = (uint64_t)(r);
+    memcpy(out->p + at_r, &rw, 8);
+    return out->bad ? RP_E_TOO_BIG : RP_OK;
+}
+
+static int rpd_game_fog_palette_next(void *user, rp_rd *in, rp_wr *out, int run) {
+    (void)user;
+    if (rp_rd_done(in)) return RP_E_CHECK;
+    if (!run) return 0;
+    if (!rp_g_host || !rp_g_host->game_fog_palette_next) return RP_E_OP;
+    const size_t at_r = rp_wr_alloc(out, 8, 8);
+    if (out->bad) return RP_E_TOO_BIG;
+    const uint64_t r = rp_g_host->game_fog_palette_next();
+    const uint64_t rw = (uint64_t)(r);
+    memcpy(out->p + at_r, &rw, 8);
     return out->bad ? RP_E_TOO_BIG : RP_OK;
 }
 
@@ -3055,8 +3324,6 @@ static int rps_pad_raw(void *u, const rp_msg *in, rp_msg *out) { return rpx_serv
 static int rpk_pad_raw(const rp_msg *in) { return rpx_check(in, rpd_pad_raw); }
 static int rps_binding(void *u, const rp_msg *in, rp_msg *out) { return rpx_serve(u, in, out, rpd_binding); }
 static int rpk_binding(const rp_msg *in) { return rpx_check(in, rpd_binding); }
-static int rps_bind(void *u, const rp_msg *in, rp_msg *out) { return rpx_serve(u, in, out, rpd_bind); }
-static int rpk_bind(const rp_msg *in) { return rpx_check(in, rpd_bind); }
 static int rps_aspect_ratio(void *u, const rp_msg *in, rp_msg *out) { return rpx_serve(u, in, out, rpd_aspect_ratio); }
 static int rpk_aspect_ratio(const rp_msg *in) { return rpx_check(in, rpd_aspect_ratio); }
 static int rps_take_key_press(void *u, const rp_msg *in, rp_msg *out) { return rpx_serve(u, in, out, rpd_take_key_press); }
@@ -3205,8 +3472,14 @@ static int rps_game_settings(void *u, const rp_msg *in, rp_msg *out) { return rp
 static int rpk_game_settings(const rp_msg *in) { return rpx_check(in, rpd_game_settings); }
 static int rps_game_settings_at_start(void *u, const rp_msg *in, rp_msg *out) { return rpx_serve(u, in, out, rpd_game_settings_at_start); }
 static int rpk_game_settings_at_start(const rp_msg *in) { return rpx_check(in, rpd_game_settings_at_start); }
-static int rps_sprint_layout(void *u, const rp_msg *in, rp_msg *out) { return rpx_serve(u, in, out, rpd_sprint_layout); }
-static int rpk_sprint_layout(const rp_msg *in) { return rpx_check(in, rpd_sprint_layout); }
+static int rps_game_reshade_presets(void *u, const rp_msg *in, rp_msg *out) { return rpx_serve(u, in, out, rpd_game_reshade_presets); }
+static int rpk_game_reshade_presets(const rp_msg *in) { return rpx_check(in, rpd_game_reshade_presets); }
+static int rps_game_reshade_generation(void *u, const rp_msg *in, rp_msg *out) { return rpx_serve(u, in, out, rpd_game_reshade_generation); }
+static int rpk_game_reshade_generation(const rp_msg *in) { return rpx_check(in, rpd_game_reshade_generation); }
+static int rps_game_texture_replacements_generation(void *u, const rp_msg *in, rp_msg *out) { return rpx_serve(u, in, out, rpd_game_texture_replacements_generation); }
+static int rpk_game_texture_replacements_generation(const rp_msg *in) { return rpx_check(in, rpd_game_texture_replacements_generation); }
+static int rps_game_fog_palette_next(void *u, const rp_msg *in, rp_msg *out) { return rpx_serve(u, in, out, rpd_game_fog_palette_next); }
+static int rpk_game_fog_palette_next(const rp_msg *in) { return rpx_check(in, rpd_game_fog_palette_next); }
 static int rps_game_path(void *u, const rp_msg *in, rp_msg *out) { return rpx_serve(u, in, out, rpd_game_path); }
 static int rpk_game_path(const rp_msg *in) { return rpx_check(in, rpd_game_path); }
 static int rps_builder_message_box(void *u, const rp_msg *in, rp_msg *out) { return rpx_serve(u, in, out, rpd_builder_message_box); }
@@ -3225,7 +3498,6 @@ const rp_op rp_gen_game_ops[RP_CBS] = {
     [RP_CB_WATCH_GUEST_WRITES] = {rps_watch_guest_writes, rpk_watch_guest_writes, RP_SLOT_PAYLOAD},
     [RP_CB_PAD_RAW] = {rps_pad_raw, rpk_pad_raw, RP_SLOT_PAYLOAD},
     [RP_CB_BINDING] = {rps_binding, rpk_binding, RP_SLOT_PAYLOAD},
-    [RP_CB_BIND] = {rps_bind, rpk_bind, RP_SLOT_PAYLOAD},
     [RP_CB_ASPECT_RATIO] = {rps_aspect_ratio, rpk_aspect_ratio, RP_SLOT_PAYLOAD},
     [RP_CB_TAKE_KEY_PRESS] = {rps_take_key_press, rpk_take_key_press, RP_SLOT_PAYLOAD},
     [RP_CB_POINTER] = {rps_pointer, rpk_pointer, RP_SLOT_PAYLOAD},
@@ -3300,7 +3572,10 @@ const rp_op rp_gen_game_ops[RP_CBS] = {
     [RP_CB_CURSOR] = {rps_cursor, rpk_cursor, RP_SLOT_PAYLOAD},
     [RP_CB_GAME_SETTINGS] = {rps_game_settings, rpk_game_settings, RP_SLOT_PAYLOAD},
     [RP_CB_GAME_SETTINGS_AT_START] = {rps_game_settings_at_start, rpk_game_settings_at_start, RP_SLOT_PAYLOAD},
-    [RP_CB_SPRINT_LAYOUT] = {rps_sprint_layout, rpk_sprint_layout, RP_SLOT_PAYLOAD},
+    [RP_CB_GAME_RESHADE_PRESETS] = {rps_game_reshade_presets, rpk_game_reshade_presets, RP_SLOT_PAYLOAD},
+    [RP_CB_GAME_RESHADE_GENERATION] = {rps_game_reshade_generation, rpk_game_reshade_generation, RP_SLOT_PAYLOAD},
+    [RP_CB_GAME_TEXTURE_REPLACEMENTS_GENERATION] = {rps_game_texture_replacements_generation, rpk_game_texture_replacements_generation, RP_SLOT_PAYLOAD},
+    [RP_CB_GAME_FOG_PALETTE_NEXT] = {rps_game_fog_palette_next, rpk_game_fog_palette_next, RP_SLOT_PAYLOAD},
     [RP_CB_GAME_PATH] = {rps_game_path, rpk_game_path, RP_SLOT_PAYLOAD},
     [RP_CB_BUILDER_MESSAGE_BOX] = {rps_builder_message_box, rpk_builder_message_box, RP_SLOT_PAYLOAD},
 };
@@ -3406,23 +3681,6 @@ static int rpx_binding(int set, int button, int slot) {
     const int r = (int)(rp_rd_u64(&a));
     if (rp_rd_done(&a)) rpx_failed("binding", RP_E_PROTO);
     return r;
-}
-
-static void rpx_bind(int set, int button, int slot, int code) {
-    rp_wr w;
-    rp_wr_init(&w);
-    rp_wr_u64(&w, (uint64_t)(set));
-    rp_wr_u64(&w, (uint64_t)(button));
-    rp_wr_u64(&w, (uint64_t)(slot));
-    rp_wr_u64(&w, (uint64_t)(code));
-    rp_rd a;
-    const int st = rpx_call(rp_r_ep, RP_CB_BIND, NULL, &w, &a);
-    rp_wr_free(&w);
-    if (st) {
-        rpx_failed("bind", st);
-        return;
-    }
-    if (rp_rd_done(&a)) rpx_failed("bind", RP_E_PROTO);
 }
 
 static float rpx_aspect_ratio(void) {
@@ -4675,18 +4933,66 @@ static const LsSettings * rpx_game_settings_at_start(void) {
     return r;
 }
 
-static void rpx_sprint_layout(int on) {
+static const struct GameReshadeList * rpx_game_reshade_presets(void) {
     rp_wr w;
     rp_wr_init(&w);
-    rp_wr_u64(&w, (uint64_t)(on));
     rp_rd a;
-    const int st = rpx_call(rp_r_ep, RP_CB_SPRINT_LAYOUT, NULL, &w, &a);
+    const int st = rpx_call(rp_r_ep, RP_CB_GAME_RESHADE_PRESETS, NULL, &w, &a);
     rp_wr_free(&w);
     if (st) {
-        rpx_failed("sprint_layout", st);
-        return;
+        rpx_failed("game_reshade_presets", st);
+        return NULL;
     }
-    if (rp_rd_done(&a)) rpx_failed("sprint_layout", RP_E_PROTO);
+    uint64_t rn = 0;
+    const void *rb = rp_rd_bytes(&a, &rn, RP_BIG_MAX);
+    const struct GameReshadeList * r = rb ? (const struct GameReshadeList *)rpx_keep(RP_CB_GAME_RESHADE_PRESETS, 0, rb, rn, rpb_unpack_GameReshadeList) : NULL;
+    if (rp_rd_done(&a)) rpx_failed("game_reshade_presets", RP_E_PROTO);
+    return r;
+}
+
+static uint64_t rpx_game_reshade_generation(void) {
+    rp_wr w;
+    rp_wr_init(&w);
+    rp_rd a;
+    const int st = rpx_call(rp_r_ep, RP_CB_GAME_RESHADE_GENERATION, NULL, &w, &a);
+    rp_wr_free(&w);
+    if (st) {
+        rpx_failed("game_reshade_generation", st);
+        return 0;
+    }
+    const uint64_t r = (uint64_t)(rp_rd_u64(&a));
+    if (rp_rd_done(&a)) rpx_failed("game_reshade_generation", RP_E_PROTO);
+    return r;
+}
+
+static uint64_t rpx_game_texture_replacements_generation(void) {
+    rp_wr w;
+    rp_wr_init(&w);
+    rp_rd a;
+    const int st = rpx_call(rp_r_ep, RP_CB_GAME_TEXTURE_REPLACEMENTS_GENERATION, NULL, &w, &a);
+    rp_wr_free(&w);
+    if (st) {
+        rpx_failed("game_texture_replacements_generation", st);
+        return 0;
+    }
+    const uint64_t r = (uint64_t)(rp_rd_u64(&a));
+    if (rp_rd_done(&a)) rpx_failed("game_texture_replacements_generation", RP_E_PROTO);
+    return r;
+}
+
+static uint64_t rpx_game_fog_palette_next(void) {
+    rp_wr w;
+    rp_wr_init(&w);
+    rp_rd a;
+    const int st = rpx_call(rp_r_ep, RP_CB_GAME_FOG_PALETTE_NEXT, NULL, &w, &a);
+    rp_wr_free(&w);
+    if (st) {
+        rpx_failed("game_fog_palette_next", st);
+        return 0;
+    }
+    const uint64_t r = (uint64_t)(rp_rd_u64(&a));
+    if (rp_rd_done(&a)) rpx_failed("game_fog_palette_next", RP_E_PROTO);
+    return r;
 }
 
 static const char * rpx_game_path(void) {
@@ -4744,7 +5050,6 @@ void rp_gen_render_host(MkwVkHost *t) {
     t->watch_guest_writes = rpx_watch_guest_writes;
     t->pad_raw = rpw_pad_raw;
     t->binding = rpw_binding;
-    t->bind = rpw_bind;
     t->aspect_ratio = rpw_aspect_ratio;
     t->take_key_press = rpw_take_key_press;
     t->pointer = rpx_pointer;
@@ -4822,7 +5127,14 @@ void rp_gen_render_host(MkwVkHost *t) {
     t->cursor = rpx_cursor;
     t->game_settings = rpx_game_settings;
     t->game_settings_at_start = rpx_game_settings_at_start;
-    t->sprint_layout = rpw_sprint_layout;
+    t->game_reshade_presets = rpx_game_reshade_presets;
+    t->game_reshade_release = rpr_game_reshade_release;
+    t->game_reshade_generation = rpx_game_reshade_generation;
+    t->game_texture_replacements_generation = rpx_game_texture_replacements_generation;
+    t->popouts_able = rpr_popouts_able;
+    t->popouts = rpr_popouts;
+    t->popout_show = rpr_popout_show;
+    t->game_fog_palette_next = rpx_game_fog_palette_next;
     t->guest_memfd = rpr_guest_memfd;
     t->game_path = rpx_game_path;
     t->builder_file_fd = rpr_builder_file_fd;
@@ -5331,6 +5643,21 @@ static int rpd_frame_samples(void *user, rp_rd *in, rp_wr *out, int run) {
     return out->bad ? RP_E_TOO_BIG : RP_OK;
 }
 
+static int rpd_nvn_skip_tail_wait(void *user, rp_rd *in, rp_wr *out, int run) {
+    (void)user;
+    const uint64_t a_fence = (uint64_t)(rp_rd_u64(in));
+    const uint64_t a_timeout_ns = (uint64_t)(rp_rd_u64(in));
+    if (rp_rd_done(in)) return RP_E_CHECK;
+    if (!run) return 0;
+    if (!rp_r_vk || !rp_r_vk->nvn_skip_tail_wait) return RP_E_OP;
+    const size_t at_r = rp_wr_alloc(out, 8, 8);
+    if (out->bad) return RP_E_TOO_BIG;
+    const int r = rp_r_vk->nvn_skip_tail_wait(a_fence, a_timeout_ns);
+    const uint64_t rw = (uint64_t)(r);
+    memcpy(out->p + at_r, &rw, 8);
+    return out->bad ? RP_E_TOO_BIG : RP_OK;
+}
+
 static int rps_start(void *u, const rp_msg *in, rp_msg *out) { return rpx_serve(u, in, out, rpd_start); }
 static int rpk_start(const rp_msg *in) { return rpx_check(in, rpd_start); }
 static int rps_resize(void *u, const rp_msg *in, rp_msg *out) { return rpx_serve(u, in, out, rpd_resize); }
@@ -5419,6 +5746,8 @@ static int rps_shot_full(void *u, const rp_msg *in, rp_msg *out) { return rpx_se
 static int rpk_shot_full(const rp_msg *in) { return rpx_check(in, rpd_shot_full); }
 static int rps_frame_samples(void *u, const rp_msg *in, rp_msg *out) { return rpx_serve(u, in, out, rpd_frame_samples); }
 static int rpk_frame_samples(const rp_msg *in) { return rpx_check(in, rpd_frame_samples); }
+static int rps_nvn_skip_tail_wait(void *u, const rp_msg *in, rp_msg *out) { return rpx_serve(u, in, out, rpd_nvn_skip_tail_wait); }
+static int rpk_nvn_skip_tail_wait(const rp_msg *in) { return rpx_check(in, rpd_nvn_skip_tail_wait); }
 /* the one-way calls a batch may hold (RP_OP_BATCH): their decoders */
 const rpx_fn rp_gen_async[RP_OPS] = {
     [RP_OP_PAGES] = rpd_pages,
@@ -5482,6 +5811,7 @@ const rp_op rp_gen_render_ops[RP_OPS] = {
     [RP_OP_TURF_STATS] = {rps_turf_stats, rpk_turf_stats, RP_SLOT_PAYLOAD},
     [RP_OP_SHOT_FULL] = {rps_shot_full, rpk_shot_full, RP_SLOT_PAYLOAD},
     [RP_OP_FRAME_SAMPLES] = {rps_frame_samples, rpk_frame_samples, RP_SLOT_PAYLOAD},
+    [RP_OP_NVN_SKIP_TAIL_WAIT] = {rps_nvn_skip_tail_wait, rpk_nvn_skip_tail_wait, RP_SLOT_PAYLOAD},
 };
 
 #endif /* RP_GEN_RENDER */

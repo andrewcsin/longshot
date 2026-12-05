@@ -821,12 +821,13 @@ int rpd_romfs_read(void *user, rp_rd *in, rp_wr *out, int run) {
 }
 int rpd_game_texture_replacement_image(void *user, rp_rd *in, rp_wr *out, int run) {
     (void)user;
-    const uint64_t i = rp_rd_u64(in), max_side = rp_rd_u64(in);
+    const uint64_t id = rp_rd_u64(in), max_side = rp_rd_u64(in);
+    if (id > UINT32_MAX || max_side > UINT32_MAX) return RP_E_CHECK;
     if (rp_rd_done(in)) return RP_E_CHECK;
     if (!run) return 0;
     if (!rp_g_host->game_texture_replacement_image) return RP_E_OP;
     uint32_t wd = 0, ht = 0;
-    void *p = rp_g_host->game_texture_replacement_image((int)i, (uint32_t)max_side, &wd, &ht);
+    void *p = rp_g_host->game_texture_replacement_image((uint32_t)id, (uint32_t)max_side, &wd, &ht);
     const uint64_t n = rpb_mul(rpb_mul(wd, ht), 4);
     rp_wr_u64(out, wd);
     rp_wr_u64(out, ht);
@@ -1235,6 +1236,17 @@ uint32_t rpr_maps_generation(void) { return r_state ? (uint32_t)__atomic_load_n(
 /* (R) the virtual pools' table's own generation: it moves with every change the host's nvn_vmap_generation counts */
 uint32_t rpr_vmap_generation(void) { return (uint32_t)(__atomic_load_n(&RENDER_ARENA->gen, __ATOMIC_ACQUIRE) >> 1); }
 void rpr_free_pages(uint32_t *pages) { free(pages); }
+/* (the ReShade list crossed as a blob the proxy keeps until the next list; the game's own was given back as it crossed) */
+void rpr_game_reshade_release(const struct GameReshadeList *list) { (void)list; }
+/* The pop-out windows are the window's: gpu/proc/rp_window.c and rp_window_win.c put the window module's own in the
+   table when this process has the window. Without one (headless), none */
+int rpr_popouts_able(void) { return 0; }
+int rpr_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVkPopout *got, uint32_t max) {
+    return (void)want, (void)nwant, (void)got, (void)max, 0;
+}
+void rpr_popout_show(uint64_t key, const void *bgra, uint32_t w, uint32_t h, uint32_t stride) {
+    (void)key, (void)bgra, (void)w, (void)h, (void)stride;
+}
 
 /* mark_written: the pages into the state page's ring, which the game takes before it collects (no call); a ring full
    sends the rest by call */
@@ -1398,16 +1410,15 @@ void rpw_mods_state(uint32_t *prompt, uint64_t *changed) {
     }
     rpx_mods_state(prompt, changed);
 }
-/* bindings: held_value by (set, button, slot); a rebind made here forgets them all */
+/* bindings: held_value by (set, button, slot) (the game owns them: a rebind is the game's, seen once a value ages) */
 #define BINDS 128
 static held_value binds[BINDS];
-static int64_t binds_cleared;
 int rpw_binding(int set, int button, int slot) {
     const uint64_t key = ((uint64_t)(uint32_t)set << 40) ^ ((uint64_t)(uint32_t)button << 16) ^ (uint32_t)slot;
     held_value *e = &binds[(key * 0x9E3779B97F4A7C15ull) >> 57];
     const int64_t now = mono_ns();
     KEEP_LOCK();
-    const int fresh = kept_fresh(e, now) && (uint64_t)e->v[1] == key && e->at > binds_cleared;
+    const int fresh = kept_fresh(e, now) && (uint64_t)e->v[1] == key;
     const int v = (int)e->v[0];
     KEEP_UNLOCK();
     if (fresh) return v;
@@ -1416,19 +1427,6 @@ int rpw_binding(int set, int button, int slot) {
     *e = (held_value){now, {r, (int64_t)key, 0}};
     KEEP_UNLOCK();
     return r;
-}
-static void binds_forget(void) {
-    KEEP_LOCK();
-    binds_cleared = mono_ns();
-    KEEP_UNLOCK();
-}
-void rpw_bind(int set, int button, int slot, int code) {
-    rpx_bind(set, button, slot, code);
-    binds_forget();
-}
-void rpw_sprint_layout(int on) {
-    rpx_sprint_layout(on);
-    binds_forget();
 }
 const char *rpw_mic_name(int index) {
     static held_value k[16];
@@ -1825,11 +1823,11 @@ uint8_t *rpr_romfs_read(const char *rel, size_t *n, size_t limit) {
     if (copy) memcpy(copy, p, (size_t)size), *n = (size_t)size;
     return copy;
 }
-void *rpr_game_texture_replacement_image(int i, uint32_t max_side, uint32_t *w_, uint32_t *h_) {
+void *rpr_game_texture_replacement_image(uint32_t id, uint32_t max_side, uint32_t *w_, uint32_t *h_) {
     *w_ = *h_ = 0;
     rp_wr w;
     rp_wr_init(&w);
-    rp_wr_u64(&w, (uint64_t)(int64_t)i);
+    rp_wr_u64(&w, id);
     rp_wr_u64(&w, max_side);
     rp_rd a;
     const int st = rpx_call(rp_r_ep, RP_CB_GAME_TEXTURE_REPLACEMENT_IMAGE, NULL, &w, &a);

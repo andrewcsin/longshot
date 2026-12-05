@@ -12,8 +12,9 @@ use native_hook::Regs;
 
 use crate::ffi::{self, TriangleCall};
 use crate::layout::{
-    MARKS_BYTES, MARKS_FROM, PLANES_BYTES, SHAPE_FIELDS, SHAPE_FIELDS_BYTES, SHAPE_MARKS, SHAPE_PLANES, SHAPE_VERTICES,
-    TRIANGLE_FN, TRIANGLE_SHAPE_X, TRIANGLE_UNIT, TRIANGLE_WORK_X, VERTICES_BYTES,
+    MARK_BYTES_WRITTEN, MARKS_BYTES, MARKS_FROM, PLANES_BYTES, SHAPE_FIELDS, SHAPE_FIELDS_BYTES, SHAPE_MARKS,
+    SHAPE_PLANES, SHAPE_VERTICES, SHAPE_WRITTEN, TRIANGLE_FN, TRIANGLE_SHAPE_X, TRIANGLE_UNIT, TRIANGLE_WORK_X,
+    VERTICES_BYTES,
 };
 use crate::stats::{Piece, Reason};
 use crate::whole::{self, Done, Region, Whole};
@@ -44,6 +45,12 @@ impl Whole for Triangle {
     }
     fn answer(c: &Ctx) -> Result<Done, Reason> {
         let shape = c.x[TRIANGLE_SHAPE_X];
+        // (the arrays as the call finds them: the kernel writes no displacement)
+        let (vertices, planes, marks) = (
+            array(shape.wrapping_add(SHAPE_VERTICES)),
+            array(shape.wrapping_add(SHAPE_PLANES)),
+            array(shape.wrapping_add(SHAPE_MARKS)),
+        );
         let call = TriangleCall {
             work: c.x[TRIANGLE_WORK_X],
             shape,
@@ -57,7 +64,16 @@ impl Whole for Triangle {
         // SAFETY: the call's resolvers check every guest range the kernel touches; a done call writes the arrays and
         // the shape's fields alone.
         match unsafe { ffi::physics_triangle(&call, &mut raised) } {
-            1 => Ok(Done { x0: Some(shape), fpsr: 0 }),
+            1 => {
+                let mut wrote: Vec<(u64, u64)> =
+                    SHAPE_WRITTEN.iter().map(|&(off, n)| (shape.wrapping_add(off), n)).collect();
+                wrote.extend(vertices.map(|a| (a, VERTICES_BYTES as u64)));
+                wrote.extend(planes.map(|a| (a, PLANES_BYTES as u64)));
+                if let Some(m) = marks {
+                    wrote.extend(MARK_BYTES_WRITTEN.iter().map(|&off| (m.wrapping_add(off), 1)));
+                }
+                Ok(Done { x0: Some(shape), fpsr: 0, wrote })
+            }
             why => Err(Reason::Kernel(-why)),
         }
     }

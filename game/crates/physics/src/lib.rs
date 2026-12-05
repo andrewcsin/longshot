@@ -1,5 +1,6 @@
-//! `HOS_NATIVE_PHYSICS`: eight routines of the game's physics (Havok's narrow phase, solver and broadphase boxes) on
-//! host code, bit for bit. On by default; `HOS_NATIVE_PHYSICS=0` runs all of them lifted.
+//! `HOS_NATIVE_PHYSICS`: routines of the game's physics (Havok's narrow phase, solver and broadphase boxes) on host
+//! code, bit for bit. On by default; `HOS_NATIVE_PHYSICS=0` runs all of them lifted. Seven are installed ([`ENGINE`]);
+//! the support point is written and tested but not installed ([`UNWIRED`] says what it waits for).
 //!
 //! The pieces (the kernels are `kernels/physics_*.c`, each written from a behavioural spec:
 //! docs/dev/reference/native-physics/), each a whole function hooked at its entry (an `entry` site that can return):
@@ -17,9 +18,10 @@
 //!
 //! What a hook hands back: what a caller can see of the routine, and nothing else: the memory it writes, its return
 //! value (the triangle set-up's shape address in x0; the others return nothing) and the callee-saved registers, which
-//! the hook leaves as they were, as the routine does. Everything else the routine leaves (its scratch registers, the
-//! flags, its frame below the stack pointer) is dead at its return: no caller reads one before writing it
-//! (docs/dev/reference/native-physics/README.md says how that was found, routine by routine).
+//! the hook leaves as they were, as the routine does. Its scratch registers and the flags are dead at its return: no
+//! caller reads one before writing it (docs/dev/reference/native-physics/README.md says how that was found, routine
+//! by routine). The installed pieces leave nothing below the stack pointer that later code reads: four have no frame;
+//! for the world box, the body box update and the contact set-up no reader of their frames' bytes was found.
 //!
 //! Each hook is a hook site (docs/dev/reference/hooks.md): the `physics.*` rows of `game/sites/sites.toml`. The
 //! callbacks are engine callbacks ([`callbacks`], installed at start by `game_core::engine`).
@@ -27,9 +29,10 @@
 //! - `HOS_NATIVE_PHYSICS=0`: no callback is installed: every call runs lifted, as without this.
 //! - unset or `1`: a call on the host when its kernel can give the game's bits, else lifted. `HOS_AB` may flip it to
 //!   lifted within a run ([`ab_off`]).
-//! - `check`: the kernel's answer kept aside, the lifted code run for real, and both compared at the routine's return
-//!   (every byte of every destination the routine may write, found from its arguments; x0 where the routine sets it;
-//!   the callee-saved registers; FPSR). The lifted result is the one kept. Slow: for a look in the game.
+//! - `check`: the kernel run on private copies of the memory ([`shadow`]), the lifted code run for real on memory the
+//!   kernel never touched, and both compared at the routine's return (every byte of every destination the routine may
+//!   write, found from its arguments; x0 where the routine sets it; the callee-saved registers; FPSR). The lifted
+//!   result is the one kept. Slow: for a look in the game.
 //!
 //! The float status, as the cloth's ([`gate_open`], [`FPSR_IN`]): the kernels run behind the float-mode gate (FPCR at
 //! its default but FZ), FZ as the guest thread has it. The lift raises none of FPSR's cumulative IEEE flags, so a
@@ -46,6 +49,7 @@ mod epabox;
 mod ffi;
 mod layout;
 mod relxf;
+mod shadow;
 mod stats;
 mod support;
 mod triangle;
@@ -142,10 +146,18 @@ const ENGINE: &[(&str, SiteFn)] = &[
     ("physics.bodyBox", bodybox::on_bodybox),
     ("physics.contact", contact::on_contact),
     ("physics.epaBox", epabox::on_epabox),
-    ("physics.support", support::on_support),
     ("physics.relXf", relxf::on_relxf),
     ("physics.triangle", triangle::on_triangle),
 ];
+
+/// The pieces whose hooks are written and tested but not installed, and why: their sites cost a flag's load and run
+/// lifted. A piece moves to [`ENGINE`] when what it waits for is done.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const UNWIRED: &[(&str, SiteFn, &str)] = &[(
+    "physics.support",
+    support::on_support,
+    "its kit's check is being extended for ties of subnormal products under flush to zero",
+)];
 
 /// At the close (the game's shutdown): the run's counts, and a line a piece with the reasons calls ran lifted.
 pub fn end() {
@@ -193,10 +205,16 @@ pub(crate) fn set_frame(sp: u64, bytes: u64) {
 
 /// The host pointer of guest bytes `[a, a + n)` by the host's range check, or `None`; `None` too when they meet the
 /// running routine's own stack frame. Every guest range the kernels and hooks read or write is resolved here.
+///
+/// In check mode, while a kernel runs, the ranges resolve into the call's private copies ([`shadow`]): the kernel never
+/// touches the memory the lifted routine then runs on.
 pub(crate) fn guest(a: u64, n: u64) -> Option<*mut u8> {
     let (lo, len) = FRAME.get();
     if len != 0 && native_hook::mem::overlaps(a, n, lo, len) {
         return None;
+    }
+    if shadow::active() {
+        return shadow::resolve(a, n);
     }
     native_hook::mem::host(a, n)
 }
@@ -232,11 +250,18 @@ fn ctx(cx: &mut SiteCx<'_, '_>) -> *mut Ctx {
 
 /// A guest value the hook reads for a kernel (a cell, a stack argument, a field), by a copy that never faults; `None`
 /// when it cannot be read (or meets the running routine's frame).
+/// In check mode while a kernel runs, it reads the call's private copies, as the kernel does.
 pub(crate) fn peek<const N: usize>(a: u64) -> Option<[u8; N]> {
     let mut b = [0u8; N];
     let (lo, len) = FRAME.get();
     if len != 0 && native_hook::mem::overlaps(a, N as u64, lo, len) {
         return None;
+    }
+    if shadow::active() {
+        let p = shadow::resolve(a, N as u64)?;
+        // SAFETY: the host pointer of N bytes of the call's copies.
+        unsafe { core::ptr::copy_nonoverlapping(p, b.as_mut_ptr(), N) };
+        return Some(b);
     }
     host_sys::mem::copy_out(a, &mut b).then_some(b)
 }
@@ -265,7 +290,7 @@ pub(crate) fn test_start(m: Mode) -> std::sync::MutexGuard<'static, ()> {
     MODE.store(m as u8, Relaxed);
     stats::reset();
     whole::FAULT.set(None);
-    support::GROUPING_SEEN.store(support::UNSEEN, Relaxed);
+    shadow::reset();
     g
 }
 

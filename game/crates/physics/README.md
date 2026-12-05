@@ -1,10 +1,11 @@
 # physics
 
-Eight routines of the game's physics on host kernels (`HOS_NATIVE_PHYSICS`, on by default): the convex vertex set's
-box, the oriented box's world box, the body box update at the solver's last substep, the contact set-up, the EPA
-points' box, the small convex shape's support point, the relative placement of two transforms and the narrow phase's
-triangle set-up run on host code that gives the game's results bit for bit, and the lifted code runs whatever a kernel
-declines. What each piece is, how its kernel was written and what was proven:
+Routines of the game's physics on host kernels (`HOS_NATIVE_PHYSICS`, on by default): the convex vertex set's box, the
+oriented box's world box, the body box update at the solver's last substep, the contact set-up, the EPA points' box,
+the relative placement of two transforms and the narrow phase's triangle set-up run on host code that gives the game's
+results bit for bit, and the lifted code runs whatever a kernel declines. The small convex shape's support point is
+written and tested but not installed (`src/lib.rs`'s `UNWIRED`: its kit's check is being extended for ties of
+subnormal products under flush to zero). What each piece is, how its kernel was written and what was proven:
 [docs/dev/reference/native-physics](../../../docs/dev/reference/native-physics/README.md).
 
 ## Main parts
@@ -17,10 +18,13 @@ declines. What each piece is, how its kernel was written and what was proven:
   `src/ffi.rs`'s test.
 - `src/lib.rs`: the switch, `HOS_AB`, the float-mode gate, the guest-memory resolvers the kernels are given (the
   routine's own frame refused; outputs outside the game's loaded image), and `callbacks()`, the engine callbacks
-  `game_core::engine` installs at start (none with `HOS_NATIVE_PHYSICS=0`); `end()` at the close.
-- `src/whole.rs`: the hook of a whole function, which every piece is (entry sites): the gate, the regions the routine
-  may write refused in the game's image before any store, the kernel, the marks, x0 and FPSR's QC handed back, and
-  check mode's compare. `src/vbox.rs`, `worldbox.rs`, `bodybox.rs`, `contact.rs`, `epabox.rs`, `support.rs`,
+  `game_core::engine` installs at start (none with `HOS_NATIVE_PHYSICS=0`; `ENGINE`, the installed ones, `UNWIRED`,
+  the ones not installed yet and why); `end()` at the close.
+- `src/whole.rs`: the hook of a whole function, which every piece is (entry sites): the gate, the routine's frame
+  (aligned, in the window, outside the image), the regions the routine may write refused in the game's image before
+  any store, the kernel, the marks of what it wrote, x0 and FPSR's QC handed back, and check mode's compare.
+- `src/shadow.rs`: check mode's private copies: a checked call's kernel runs on copies of the memory it is given, so
+  the lifted routine runs on memory the kernel never touched. `src/vbox.rs`, `worldbox.rs`, `bodybox.rs`, `contact.rs`, `epabox.rs`, `support.rs`,
   `relxf.rs` and `triangle.rs` are each piece's own: its arguments, the module's data it is given, the regions it may
   write.
 - `src/stats.rs`: the counts (a call's published whole into its thread's table; a thread's table merged into the
@@ -66,14 +70,16 @@ gap). What a patch meets, file by file, when the build collects it (`build-drive
 "ExeFS patch mods"), and at run time:
 
 - A patch that writes any word a `physics.*` site is found or placed by (its signature words, its guard words, the
-  entry of each of the eight routines), or that makes a signature match a second place, is refused whole: the build
+  entry of each of the routines), or that makes a signature match a second place, is refused whole: the build
   leaves that patch file out (the Mods tab says "cannot be applied"), whatever `HOS_NATIVE_PHYSICS` is.
-- A patch that writes any other word of the eight routines, or of what their kernels absorb (the world box's transform
+- A patch that writes any other word of the routines, or of what their kernels absorb (the world box's transform
   composition `f_8170341c`; the body box update's rotation `f_80168130`, its shape box routines `f_8173e2ac`,
-  `f_81746440`, `f_81a040bc`, `f_8170341c`, `f_8174bb00`), or the module's data the support point's grouping follows
-  (its four policy bytes), goes in. The hooks do not see it: with `HOS_NATIVE_PHYSICS` on, the kernel answers for the
+  `f_81746440`, `f_81a040bc`, `f_8170341c`, `f_8174bb00`), goes in. The hooks do not see it: with `HOS_NATIVE_PHYSICS` on, the kernel answers for the
   routine as shipped, not as patched; `HOS_NATIVE_PHYSICS=0` runs the patched code. Check mode would report its
   differences as mismatches.
+- The support point's grouping policy (four bytes of the module's data its routine follows) is the exception: its hook
+  asks the host whether any ExeFS patch of the build writes them (`host_sys::info::exefs_overlaps`) and runs the
+  routine lifted when one does or the host cannot tell.
 - Whether such a patch should make the hooks stand aside, and how, is a question for the maintainers.
 
 ## Used by / uses
@@ -91,7 +97,10 @@ cargo test -p physics
 On the stand-in host, game-free: which callbacks the switch installs, what each hook writes and hands back against
 its kernel on the same bytes (guest memory at 64 GB and just below 2^39), each hook's decline of an input outside the
 window with nothing written, an output in the game's image declined before any store, the float-mode gate, `HOS_AB`,
-flush to zero, the body box's QC and its frame, check mode's compare on every piece and the planted faults it must
-catch (a wrong byte, a write dropped, a lifted routine that differs, a wrong x0, a missing QC), the counts' lines, and
-the interfaces' layout against the C compiler's. Exactness against the game's own routines is held offline in an Arm
+flush to zero, the body box's QC and its frame, the frames' alignment and reach, the body box's unreadable block and
+its lookup over its writes, the support point's patched policy, the marks of exactly what was written, check mode's
+compare on every piece and the planted faults it must catch (a wrong byte, a write dropped, a lifted routine that
+differs or that finds its memory touched, a wrong x0, a missing QC), a call it could not copy left uncompared, one
+detailed line for two mismatches, a nested call's counts published with the outer one, the counts' lines, and the
+interfaces' layout against the C compiler's. Exactness against the game's own routines is held offline in an Arm
 emulator: it needs the game.

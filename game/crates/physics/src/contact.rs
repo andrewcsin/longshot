@@ -3,8 +3,9 @@
 //! the two bodies' pointer pairs (x6, x7), the sum of the pair's last impulses (s0), and six on the stack at entry
 //! (four bytes, the record's size, the record's address). It writes the solver record, the pair cache's rows and on
 //! one path a byte of the contact property record, and returns nothing; its two callers read no scratch register or
-//! flag of it before writing it (one reads s8's low 32 bits, which the routine preserves). Its frame (0x1e0 bytes) is
-//! dead at its return: the kernel is given the stack pointer and declines an input or an output there itself.
+//! flag of it before writing it (one reads s8's low 32 bits, which the routine preserves). Its frame (0x1e0 bytes): the
+//! kernel is given the stack pointer and declines an input or an output there itself; nothing reads what it leaves
+//! there after the return.
 //!
 //! The kernel writes no guest memory: it returns the stores to make (each accepted by [`crate::store`]: in the
 //! window, outside the game's image), and the hook makes them in order. It declines the pairs the world's contact
@@ -21,7 +22,7 @@ use native_hook::mem::span;
 
 use crate::ffi::{self, CONTACT_STORE_BYTES, ContactCall, ContactOut, ContactStore};
 use crate::layout::{
-    CACHE_ROWS, CACHE_ROWS_BYTES, CONTACT_BODY_A_X, CONTACT_BODY_B_X, CONTACT_FN, CONTACT_IMPULSE_V,
+    CACHE_ROW, CACHE_ROWS, CACHE_ROWS_BYTES, CONTACT_BODY_A_X, CONTACT_BODY_B_X, CONTACT_FN, CONTACT_IMPULSE_V,
     CONTACT_MANIFOLD_X, CONTACT_MASSES_X, CONTACT_ONE_BODY_X, CONTACT_PAIR_X, CONTACT_SOLVER_BITS_X, CONTACT_STEP_X,
     EXTRAS_HEAD, EXTRAS_RECORD, EXTRAS_TAIL, MANIFOLD_COUNT, MANIFOLD_REF, MASSES_CACHE, RECORD_FRICTION,
     RECORD_HEADER, RECORD_ROW, REF_FLAG, STACK_ARGS, STACK_BLOCK_SIZE, STACK_EXTRAS, STACK_FLAG_12, STACK_FRICTION,
@@ -72,9 +73,10 @@ fn record_bytes(n: usize, friction: u32, extras: u32) -> usize {
     l
 }
 
-/// The kernel's stores made in order, each marked by the hook after (whole.rs).
-fn make_stores(o: &ContactOut) {
+/// The kernel's stores made in order; the ranges written (marked by the hook after: whole.rs).
+fn make_stores(o: &ContactOut) -> Vec<(u64, u64)> {
     let n = usize::try_from(o.nstores).unwrap_or(0).min(o.store.len());
+    let mut wrote = Vec::with_capacity(n);
     for s in &o.store[..n] {
         let ContactStore { at, len, off } = *s;
         let (len, off) = (len as usize, off as usize);
@@ -85,8 +87,10 @@ fn make_stores(o: &ContactOut) {
         if let Some(p) = crate::guest(at, len as u64) {
             // SAFETY: `p` is the host pointer of the len guest bytes at `at`; the bytes are the kernel's, apart.
             unsafe { core::ptr::copy_nonoverlapping(o.bytes[off..].as_ptr(), p, len) };
+            wrote.push((at, len as u64));
         }
     }
+    wrote
 }
 
 /// `f_81779980`.
@@ -97,6 +101,8 @@ impl Whole for Contact {
     const FN: u64 = CONTACT_FN;
     /// (the kernel is given the stack pointer: it declines the frame's overlaps itself)
     const FRAME: u64 = 0;
+    /// (its frame, the stack pointer aligned down to 32 within it)
+    const STACK: u64 = 0x1e0;
     /// (its stores through [`crate::store`])
     const STORES_CHECKED: bool = true;
     fn inside() -> &'static LocalKey<Cell<bool>> {
@@ -132,8 +138,8 @@ impl Whole for Contact {
         if unsafe { ffi::physics_contact(&call, &raw mut *o, &mut why) } != 1 {
             return Err(Reason::Kernel(why));
         }
-        make_stores(&o);
-        Ok(Done::default())
+        let wrote = make_stores(&o);
+        Ok(Done { wrote, ..Done::default() })
     }
     fn destinations(entry: &Regs) -> Vec<Region> {
         let mut v = Vec::new();
@@ -145,11 +151,15 @@ impl Whole for Contact {
                 v.push(Region { at: a.out, n: l, what: "the solver record" });
             }
         }
+        // (the cache's C0 and C1, and C2 with friction; the property record's byte only on a friction path)
+        let friction = stack_args(entry.x[31]).is_some_and(|a| a.friction != 0);
         if let Some(j) = crate::peek64(entry.x[CONTACT_MASSES_X].wrapping_add(MASSES_CACHE)) {
-            v.push(Region { at: j.wrapping_add(CACHE_ROWS), n: CACHE_ROWS_BYTES, what: "the pair cache's rows" });
+            let n = if friction { CACHE_ROWS_BYTES } else { CACHE_ROWS_BYTES - CACHE_ROW };
+            v.push(Region { at: j.wrapping_add(CACHE_ROWS), n, what: "the pair cache's rows" });
         }
         if let Some(r) = crate::peek64(m.wrapping_add(MANIFOLD_REF))
             && r != 0
+            && friction
         {
             v.push(Region { at: r.wrapping_add(REF_FLAG), n: 1, what: "the property record's flag byte" });
         }

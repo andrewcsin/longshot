@@ -107,13 +107,20 @@ pub(crate) enum Reason {
     Output,
     /// A value the hook reads for the kernel (a data cell, a stack argument, a field) not readable.
     Range,
+    /// The routine's frame below the stack pointer: the pointer misaligned, or the frame not in the window or in the
+    /// game's image.
+    Stack,
+    /// A value the hook reads for the kernel lies where the routine writes before it would read it.
+    Overlap,
+    /// The module's data a kernel follows may have been changed by a code mod (or the host cannot tell).
+    Patched,
     /// The kernel's reason, by its code (the contact set-up's `why`; the others' answer, negated).
     Kernel(i32),
 }
 
 const NAMED: usize = 6;
 /// The hook's own reasons.
-const HOOK_REASONS: usize = 4;
+const HOOK_REASONS: usize = 7;
 /// The most codes a kernel has ([`ffi::BODYBOX_WHY`]).
 const KERNEL_CODES: usize = 8;
 /// The hook's reasons, then one a kernel code, then the codes outside the kernel's list.
@@ -128,6 +135,9 @@ impl Reason {
                 Reason::Ab => 1,
                 Reason::Output => 2,
                 Reason::Range => 3,
+                Reason::Stack => 4,
+                Reason::Overlap => 5,
+                Reason::Patched => 6,
                 Reason::Kernel(k) => {
                     HOOK_REASONS + usize::try_from(k).ok().filter(|&k| k < KERNEL_CODES).unwrap_or(KERNEL_CODES)
                 }
@@ -140,6 +150,11 @@ impl Reason {
             1 => ("HOS_AB: the switch's side off", Class::Call),
             2 => ("memory: a region the routine writes in the game's image", Class::Call),
             3 => ("memory: a value the hook reads for the kernel not readable", Class::Call),
+            4 => {
+                ("stack: the frame below the stack pointer misaligned, outside the window or in the image", Class::Call)
+            }
+            5 => ("memory: a value the hook reads where the routine writes first", Class::Call),
+            6 => ("module data a code mod may have changed, or the host cannot tell", Class::Call),
             c => {
                 let names = k.kernel_why();
                 (names.get(c - HOOK_REASONS).copied().unwrap_or(ffi::NO_REASON), Class::Kernel)
@@ -249,6 +264,8 @@ thread_local! {
     /// The running call's counts, published at its end ([`call_done`], [`commit`]).
     static PENDING_COUNTS: RefCell<Counts> = const { RefCell::new([[0; COUNTS]; PIECES]) };
     static CALLS: Cell<u32> = const { Cell::new(0) };
+    /// The hooks running on this thread (a checked call's lifted routine may reach another physics hook).
+    static DEPTH: Cell<u32> = const { Cell::new(0) };
 }
 
 fn add(k: Piece, slot: usize, v: i64) {
@@ -264,6 +281,11 @@ pub(crate) fn count(k: Piece, s: S, v: i64) {
 pub(crate) fn lifted(k: Piece, r: Reason) {
     add(k, S::Lifted as usize, 1);
     add(k, r.slot(), 1);
+}
+
+/// A hook's call begins (its counts published when the outermost call on this thread ends: [`call_done`]).
+pub(crate) fn begin() {
+    DEPTH.set(DEPTH.get() + 1);
 }
 
 /// The running call's counts published to this thread's table, all at once.
@@ -288,7 +310,15 @@ pub(crate) fn commit() {
 }
 
 /// A call ended: its counts published, and every 256 calls of the thread, the log's line when 10 s have passed.
+///
+/// A call whose lifted routine (check mode) reached another physics hook publishes nothing until it ends itself: the
+/// inner call's counts wait with it, so every published table holds whole calls only.
 pub(crate) fn call_done() {
+    let depth = DEPTH.get().saturating_sub(1);
+    DEPTH.set(depth);
+    if depth != 0 {
+        return;
+    }
     commit();
     let n = CALLS.get() + 1;
     CALLS.set(if n >= FLUSH_CALLS { 0 } else { n });
@@ -390,5 +420,6 @@ pub(crate) fn reset() {
     drop(r);
     PENDING_COUNTS.with_borrow_mut(|t| *t = [[0; COUNTS]; PIECES]);
     CALLS.set(0);
+    DEPTH.set(0);
     TOTALS.reset();
 }

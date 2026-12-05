@@ -79,6 +79,8 @@ fn world() {
     );
     fake::write(TRIANGLE_UNIT, &f32s(&[1.0, 1.0]));
     fake::write_u64(SHAPE_TABLE_CELL, SHAPE_TABLE);
+    // (the build's ExeFS patches: none)
+    host_sys::info::set_exefs_writes(Some(Vec::new()));
 }
 
 /// A call's context: the stack pointer, made-up callee-saved registers.
@@ -95,8 +97,15 @@ fn ctx() -> Ctx {
 }
 
 /// The site's callback run on `c`, as the hook would.
+///
+/// The pieces not installed ([`crate::UNWIRED`]) run their callbacks the same way.
 fn run(site: &str, c: &mut Ctx) -> i32 {
-    let f = crate::callbacks().into_iter().find(|(s, _)| *s == site).unwrap_or_else(|| panic!("{site}: no callback")).1;
+    let f = crate::callbacks()
+        .into_iter()
+        .find(|(s, _)| *s == site)
+        .map(|(_, f)| f)
+        .or_else(|| crate::UNWIRED.iter().find(|(s, _, _)| *s == site).map(|&(_, f, _)| f))
+        .unwrap_or_else(|| panic!("{site}: no callback"));
     Handler::Fn(f).run_for_test(SiteId::by_name(site).expect("a site of the table"), c)
 }
 
@@ -462,7 +471,7 @@ fn regions_of(site: &str) -> Vec<(u64, usize)> {
         "physics.support" => vec![(POINT, 16)],
         "physics.triangle" => vec![(TRI + 26, 82), (VERTS, 48), (PLANES, 64), (MARKS + 3, 5)],
         "physics.bodyBox" => vec![(BODY, 192), (BLOCK, 4), (BLOCK + 32 + 0x20, 32)],
-        "physics.contact" => vec![(SOLVER_RECORD, 0x60), (CACHE + 0x10, 0x30)],
+        "physics.contact" => vec![(SOLVER_RECORD, 0x60), (CACHE + 0x10, 0x20)],
         _ => unreachable!(),
     }
 }
@@ -521,8 +530,21 @@ fn the_switch_installs_every_callback_or_none() {
         test_start(Mode::On)
     };
     let names: Vec<&str> = crate::callbacks().iter().map(|(s, _)| *s).collect();
-    assert_eq!(names, CASES.map(|c| c.0));
-    for n in names {
+    let unwired: Vec<&str> = crate::UNWIRED.iter().map(|(s, _, _)| *s).collect();
+    assert_eq!(
+        names,
+        [
+            "physics.vertexBox",
+            "physics.worldBox",
+            "physics.bodyBox",
+            "physics.contact",
+            "physics.epaBox",
+            "physics.relXf",
+            "physics.triangle"
+        ]
+    );
+    assert_eq!(unwired, ["physics.support"], "installed nothing");
+    for n in names.into_iter().chain(unwired) {
         assert!(SiteId::by_name(n).is_some(), "{n}: no row in sites.toml");
     }
     fake::set_build("test", "0000000000000000000000000000000000000000");
@@ -542,9 +564,21 @@ fn each_hook_writes_its_kernels_bytes_and_hands_back_only_its_result() {
         let x0 = if site == "physics.triangle" { TRI } else { given.x[0] };
         assert_eq!(c.x[0], x0, "{site}: x0");
         assert_eq!(c.fpsr, given.fpsr, "{site}: FPSR");
+        // (the marks: the first region's whole, every one inside a region the call wrote, none elsewhere)
         let marks = fake::marks();
-        for &(a, n) in regions_of(site).iter().take(1) {
-            assert!(marks.iter().any(|&(m, l)| m <= a && a + n as u64 <= m + l), "{site}: {a:#x} not marked");
+        let r = regions_of(site);
+        let (a, n) = r[0];
+        // (the contact set-up's record is marked store by store: two of its bytes are never written)
+        let covered = |at: u64| marks.iter().any(|&(m, l)| m <= at && at < m + l);
+        let unwritten = |i: u64| match site {
+            "physics.contact" => i == 0x36 || i == 0x37,
+            // (the shape's span: the four fields the call writes, the rest never)
+            "physics.triangle" => ![(0, 2), (22, 8), (34, 4), (78, 4)].iter().any(|&(o, l)| o <= i && i < o + l),
+            _ => false,
+        };
+        assert!((0..n as u64).all(|i| unwritten(i) || covered(a + i)), "{site}: {a:#x} not marked whole");
+        for &(m, l) in &marks {
+            assert!(r.iter().any(|&(a, n)| a <= m && m + l <= a + n as u64), "{site}: {m:#x}+{l} marked, not written");
         }
         stats::commit();
         assert_eq!((stats::total(piece, S::Calls), stats::total(piece, S::Native)), (1, 1), "{site}");
@@ -664,11 +698,16 @@ fn the_body_box_declines_an_input_in_its_frame() {
     assert_eq!(run("physics.bodyBox", &mut c), 1, "below the frames: answered");
 }
 
-/// A stand-in lifted routine for `f`: it writes `bytes` over the call's regions and returns `x0`.
+/// A stand-in lifted routine for `f`: it reads the call's regions, and when they are as the call found them (as they
+/// stand now) writes `bytes` over them and returns `x0`; when anything changed them first (a native path that
+/// touched what the lifted routine reads), it writes other bytes.
 fn lifted(f: u64, regions: Vec<(u64, usize)>, bytes: Vec<Vec<u8>>, x0: u64) {
+    let entry = snapshot(&regions);
     fake::add_function(f, move |_| {
-        for (&(a, _), b) in regions.iter().zip(&bytes) {
-            fake::write(a, b);
+        let untouched = snapshot(&regions) == entry;
+        for (&(a, n), b) in regions.iter().zip(&bytes) {
+            let other = vec![0xee; n];
+            fake::write(a, if untouched { b } else { &other });
         }
         CallResult { x0, s0: 0.0, s1: 0.0 }
     });
@@ -803,19 +842,20 @@ fn the_counts_lines_name_every_piece_and_each_reason() {
 }
 
 #[test]
-fn the_support_point_falls_through_when_its_grouping_policy_changes_during_the_run() {
+fn the_support_point_falls_through_when_a_patch_may_write_its_grouping_policy() {
     let _g = test_start(Mode::On);
     let mut c = support_call();
-    assert_eq!(run("physics.support", &mut c), 1, "the run's first call: its policy is the one");
-    let mut c = support_call();
-    fake::write(SUPPORT_GROUPING, &[1, 2, 2, 4]);
     let before = fake::read(POINT, 16);
+    // (a patch over the policy's bytes, already applied when the run starts; then a host that cannot tell)
+    host_sys::info::set_exefs_writes(Some(vec![(SUPPORT_GROUPING + 2, SUPPORT_GROUPING + 3)]));
+    assert_eq!(run("physics.support", &mut c), 0);
+    host_sys::info::set_exefs_writes(None);
     assert_eq!(run("physics.support", &mut c), 0);
     assert_eq!(fake::read(POINT, 16), before);
-    fake::write(SUPPORT_GROUPING, &[1, 2, 3, 4]);
-    assert_eq!(run("physics.support", &mut c), 1, "the policy back as it was");
+    host_sys::info::set_exefs_writes(Some(vec![(SUPPORT_GROUPING + 4, SUPPORT_GROUPING + 8)]));
+    assert_eq!(run("physics.support", &mut c), 1, "a patch beside the policy");
     stats::commit();
-    assert_eq!(stats::total_why(Piece::Support, Reason::Kernel(4)), 1);
+    assert_eq!(stats::total_why(Piece::Support, Reason::Patched), 2);
 }
 
 #[test]
@@ -830,4 +870,120 @@ fn a_kernel_given_the_store_resolver_refuses_an_output_in_the_image_itself() {
     stats::commit();
     assert_eq!(stats::total_why(Piece::WorldBox, Reason::Output), 0, "not the hook's");
     assert_eq!(stats::total_why(Piece::WorldBox, Reason::Kernel(1)), 1, "the kernel's range reason");
+}
+
+#[test]
+fn the_routines_frame_must_be_writable_and_aligned() {
+    let _g = test_start(Mode::On);
+    let mut c = bodybox_call(100.0);
+    c.x[31] = 0x100; // (the frame below would wrap under 0)
+    assert_eq!(run("physics.bodyBox", &mut c), 0);
+    let mut c = worldbox_call();
+    c.x[31] = SP + 8; // (misaligned)
+    assert_eq!(run("physics.worldBox", &mut c), 0);
+    let mut c = contact_call();
+    // (the stack arguments readable at the start of a mapping, the frame below them not mapped)
+    fake::map(HEAP + 0x2_0000, 0x1000);
+    fake::write(HEAP + 0x2_0000, &fake::read(SP, 0x30));
+    c.x[31] = HEAP + 0x2_0000;
+    assert_eq!(run("physics.contact", &mut c), 0);
+    stats::commit();
+    for p in [Piece::BodyBox, Piece::WorldBox, Piece::Contact] {
+        assert_eq!(stats::total_why(p, Reason::Stack), 1, "{p:?}");
+    }
+}
+
+#[test]
+fn the_body_box_declines_a_block_header_it_cannot_read_and_a_lookup_over_its_writes() {
+    let _g = test_start(Mode::On);
+    let mut c = bodybox_call(100.0);
+    // (the first stream's block where nothing is mapped: the kernel would read its header through its own resolver)
+    fake::write_u64(THREAD + 1568, OUTSIDE);
+    assert_eq!(run("physics.bodyBox", &mut c), 0);
+    stats::commit();
+    assert_eq!(stats::total_why(Piece::BodyBox, Reason::Range), 1);
+    // (a shape whose registry row's word lies in the body, which the routine writes before it looks the shape up)
+    let mut c = bodybox_call(100.0);
+    let shape = HEAP + 0x8000;
+    fake::write(BODY + 140, &[0]);
+    fake::write_u64(BODY + 120, shape);
+    fake::write(shape + 24, &[0]);
+    fake::write_u64(SHAPE_TABLE_CELL, HEAP + 0x8100);
+    fake::write_u64(HEAP + 0x8100, BODY + 76 - 24);
+    assert_eq!(run("physics.bodyBox", &mut c), 0);
+    stats::commit();
+    assert_eq!(stats::total_why(Piece::BodyBox, Reason::Overlap), 1);
+}
+
+#[test]
+fn check_mode_does_not_compare_a_call_whose_regions_it_could_not_copy() {
+    let _g = test_start(Mode::Check);
+    // (the first stream's block at the end of a mapping: the record fits, its second slot lies past the mapping)
+    let block = TOP + 0x1_0000 - 48;
+    let c0 = bodybox_call(100.0);
+    fake::write_u64(THREAD + 1568, block);
+    fake::write_u32(block, 0x0002_0000);
+    let entry = fake::read(BODY, 192);
+    let (r, _) = bodybox_kernel(&c0);
+    assert_eq!(r, 1, "the made-up call answers");
+    fake::write(BODY, &entry);
+    fake::write_u32(block, 0x0002_0000);
+    lifted(BODYBOX_FN, vec![(BODY, 192)], vec![vec![0x33; 192]], 0);
+    let mut c = bodybox_call(100.0);
+    fake::write_u64(THREAD + 1568, block);
+    fake::write_u32(block, 0x0002_0000);
+    assert_eq!(run("physics.bodyBox", &mut c), 0, "runs lifted on its own");
+    assert_eq!(fake::read(BODY, 192), entry, "nothing of the kernel's reached guest memory");
+    stats::commit();
+    assert_eq!((stats::total(Piece::BodyBox, S::Checked), stats::total(Piece::BodyBox, S::Unchecked)), (0, 1));
+}
+
+#[test]
+fn two_mismatches_in_a_run_log_one_detail() {
+    let _g = test_start(Mode::Check);
+    let c0 = relxf_call();
+    let want = kernel_bytes("physics.relXf", &c0, relxf_kernel);
+    let mut off = want.clone();
+    off[0][79] ^= 0x80;
+    lifted(RELXF_FN, regions_of("physics.relXf"), off, 0);
+    for _ in 0..2 {
+        let mut c = relxf_call();
+        assert_eq!(run("physics.relXf", &mut c), 1);
+    }
+    stats::commit();
+    assert_eq!(stats::total(Piece::RelXf, S::Mismatch), 2);
+    let details = fake::log_lines().into_iter().filter(|(_, l)| l.contains("MISMATCH (the first)")).count();
+    assert_eq!(details, 1);
+}
+
+#[test]
+fn a_call_inside_another_publishes_its_counts_with_the_outer_one() {
+    let _g = test_start(Mode::On);
+    stats::begin();
+    stats::count(Piece::BodyBox, S::Calls, 1);
+    stats::count(Piece::BodyBox, S::Native, 1);
+    // (the lifted routine of a checked call reaches another physics hook, which ends first)
+    stats::begin();
+    stats::count(Piece::VertexBox, S::Calls, 1);
+    stats::count(Piece::VertexBox, S::Native, 1);
+    stats::call_done();
+    assert_eq!(stats::total(Piece::BodyBox, S::Native), 0, "the outer call's counts wait for its end");
+    assert_eq!(stats::total(Piece::VertexBox, S::Calls), 0);
+    stats::count(Piece::BodyBox, S::Checked, 1);
+    stats::call_done();
+    assert_eq!(stats::total(Piece::BodyBox, S::Native), stats::total(Piece::BodyBox, S::Checked));
+    assert_eq!(stats::total(Piece::VertexBox, S::Calls), 1);
+}
+
+#[test]
+fn check_mode_catches_a_wrong_result_register() {
+    let _g = test_start(Mode::Check);
+    let c0 = triangle_call();
+    let want = kernel_bytes("physics.triangle", &c0, triangle_kernel);
+    lifted(TRIANGLE_FN, regions_of("physics.triangle"), want, TRI);
+    FAULT.set(Some(Fault::X0(Piece::Triangle)));
+    let mut c = triangle_call();
+    assert_eq!(run("physics.triangle", &mut c), 1);
+    stats::commit();
+    assert_eq!(stats::total(Piece::Triangle, S::Mismatch), 1, "x0 one off: not caught");
 }

@@ -42,7 +42,7 @@ impl Whole for RelXf {
         let mut raised = 0u32;
         // SAFETY: the call's resolver checks every guest range the kernel touches; a done call writes the result alone.
         match unsafe { ffi::physics_relxf(&call, &mut raised) } {
-            1 => Ok(Done::default()),
+            1 => Ok(Done { wrote: vec![(call.result, RELXF_RESULT_BYTES as u64)], ..Done::default() }),
             why => Err(Reason::Kernel(-why)),
         }
     }

@@ -1,26 +1,28 @@
-//! The whole functions' hook, shared by the eight pieces (each an `entry` site that can return). Each piece says what
-//! is its own ([`Whole`]): how its kernel is called on the routine's arguments, what the routine returns, and which
-//! regions the routine may write, found from its arguments.
+//! The whole functions' hook, shared by the pieces (each an `entry` site that can return). Each piece says what is its
+//! own ([`Whole`]): how its kernel is called on the routine's arguments, what the routine returns, the ranges a done
+//! call wrote, and which regions the routine may write, found from its arguments.
 //!
-//! The plain path: the float-mode gate; every region the routine may write outside the game's loaded image
-//! ([`crate::in_image`]) or the call is declined before anything is written (a kernel given [`crate::store`] for its
-//! stores refuses them there itself); then the kernel, which reads what
-//! the routine reads and, done, makes the routine's stores itself (the contact set-up's kernel hands them to its hook,
-//! which makes them in order); the regions are marked for the renderer's write watch, x0 is set where the routine
-//! returns a value, a status flag the kernel reports that the lift keeps (QC) is ORed into FPSR, and the hook answers
-//! non-zero: the routine returns at once. A call the kernel declines has written nothing and is answered 0: the lifted
-//! routine runs.
+//! The plain path: the float-mode gate; for a routine with a frame, the stack it writes below the stack pointer (the
+//! pointer 16-byte aligned, the frame wholly in the window and outside the game's image, or the call runs lifted);
+//! every region the routine may write outside the game's loaded image ([`crate::in_image`]) or the call is declined
+//! before anything is written (a kernel given [`crate::store`] for its stores refuses them there itself); then the
+//! kernel, which reads what the routine reads and, done, makes the routine's stores itself (the contact set-up's
+//! kernel hands them to its hook, which makes them in order); the ranges the call wrote are marked for the renderer's
+//! write watch, x0 is set where the routine returns a value, a status flag the kernel reports that the lift keeps (QC)
+//! is ORed into FPSR, and the hook answers non-zero: the routine returns at once. A call the kernel declines has
+//! written nothing and is answered 0: the lifted routine runs.
 //!
 //! What a caller can see of a routine is the memory it writes, its return value and the callee-saved registers (which
-//! the routine leaves as they were, as the hook does). Everything else it leaves (its scratch registers, the flags, its
-//! frame) is dead at its return: no caller reads one before writing it (docs/dev/reference/native-physics/README.md).
+//! the routine leaves as they were, as the hook does). Its scratch registers and the flags are dead at its return: no
+//! caller reads one before writing it (docs/dev/reference/native-physics/README.md).
 //!
-//! Check mode: the regions the routine may write (from its arguments, never from what the kernel wrote) copied; the
-//! kernel run, its bytes kept aside, and the bytes it changed put back (only those: a byte the call leaves alone is
-//! never written by the hook); the lifted routine run from the hook (its own hook answering 0 meanwhile); then every
-//! byte of every region compared with the kernel's, x0 where the routine returns a value, the callee-saved registers
-//! and FPSR (the entry's, with the kernel's QC). A region that cannot be read is left out (neither can write it). A
-//! declined call is compared too: its regions must be as they were (a decline writes nothing).
+//! Check mode: the regions the routine may write (from its arguments, never from what the kernel wrote) and every
+//! range the kernel asks for resolve into private copies ([`crate::shadow`]): the kernel runs on them and never touches
+//! guest memory. Then the lifted routine runs from the hook on memory as the call found it (its own hook answering 0
+//! meanwhile), and every byte of every region is compared with the copies', then x0 where the routine returns a value,
+//! the callee-saved registers and FPSR, the kernel's registers made by the plain path's own hand-back. A kernel that
+//! changed a byte outside the regions, or a declined call that changed any byte, is a mismatch. A call whose regions
+//! could not all be copied is not counted as compared.
 
 use core::cell::Cell;
 use std::thread::LocalKey;
@@ -31,6 +33,7 @@ use native_hook::Regs;
 use native_hook::check::seen_diff;
 use native_hook::mem::mark;
 
+use crate::shadow;
 use crate::stats::{self, Piece, Reason, S};
 use crate::{Mode, ab_off, gate_open};
 
@@ -43,11 +46,12 @@ pub(crate) struct Region {
 }
 
 /// A done call: the value the routine returns in x0 (`None`: it returns nothing), the float status flags it raises
-/// that the lift keeps (ORed into FPSR).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// that the lift keeps (ORed into FPSR), and the guest ranges it wrote (marked for the renderer's write watch).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Done {
     pub x0: Option<u64>,
     pub fpsr: u32,
+    pub wrote: Vec<(u64, u64)>,
 }
 
 /// A whole function's piece.
@@ -60,6 +64,10 @@ pub(crate) trait Whole {
     /// its inputs are read): an input or an output there is declined by the resolvers. 0 for a leaf with no frame, or
     /// a kernel that is given the stack pointer and declines the overlap itself.
     const FRAME: u64;
+    /// The frame the routine (and the callees its kernel absorbs) writes below the stack pointer, which it must be
+    /// able to: the pointer 16-byte aligned, `[SP - STACK, SP)` in the window, no underflow, outside the game's image,
+    /// or the call runs lifted (the routine faults where the Arm would). 0 for a leaf with no frame.
+    const STACK: u64 = 0;
     /// Whether the kernel refuses its own stores in the game's image (it is given [`crate::store`] for them): then
     /// the hook does not refuse the call for a region the routine writes only on some paths.
     const STORES_CHECKED: bool = false;
@@ -81,6 +89,8 @@ pub(crate) enum Fault {
     Byte(Piece),
     /// The piece's first region left as it was (a write dropped).
     Drop(Piece),
+    /// The returned x0 one off.
+    X0(Piece),
 }
 
 #[cfg(test)]
@@ -88,32 +98,45 @@ thread_local! {
     pub(crate) static FAULT: Cell<Option<Fault>> = const { Cell::new(None) };
 }
 
-/// The planted fault, if any, applied to a done call of piece `k` (`before`: its regions' entry bytes).
+/// The planted fault, if any, applied to a done call of piece `k` in check mode: to the kernel's bytes (`got`, as the
+/// copies hold them; `entry`, the region's bytes as the call found them) and to its answer.
 #[cfg(test)]
-fn plant(k: Piece, regions: &[Region], before: &[Option<Vec<u8>>]) {
-    let Some(r) = regions.first() else { return };
+fn plant(k: Piece, got: &mut [Option<Vec<u8>>], entry: Option<Vec<u8>>, d: &mut Done) {
     match FAULT.get() {
         Some(Fault::Byte(p)) if p == k => {
-            if let Some(h) = crate::guest(r.at, 1) {
-                // SAFETY: the host pointer of a guest byte the call wrote.
-                unsafe { *h = (*h).wrapping_add(1) };
+            if let Some(Some(b)) = got.first_mut() {
+                b[0] = b[0].wrapping_add(1);
             }
         }
         Some(Fault::Drop(p)) if p == k => {
-            if let (Some(b), Some(h)) = (&before[0], crate::guest(r.at, r.n as u64)) {
-                // SAFETY: the host pointer of the region's n bytes; `b` holds n bytes.
-                unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), h, b.len()) };
+            if let (Some(g), Some(e)) = (got.first_mut(), entry) {
+                *g = Some(e);
             }
         }
+        Some(Fault::X0(p)) if p == k => d.x0 = d.x0.map(|v| v.wrapping_add(1)),
         _ => {}
     }
 }
 
+/// Whether the routine can write its frame: the stack pointer 16-byte aligned, `[sp - bytes, sp)` in the window and
+/// outside the game's image.
+fn stack_ok(sp: u64, bytes: u64) -> bool {
+    if bytes == 0 {
+        return true;
+    }
+    let Some(lo) = sp.checked_sub(bytes) else { return false };
+    sp & 15 == 0 && native_hook::mem::host(lo, bytes).is_some() && !crate::in_image(lo, bytes)
+}
+
 /// The kernel's answer on the context `c` (its stores made), or why the call runs lifted (nothing written): the gate,
-/// the regions the routine may write outside the game's image, the routine's frame set for the resolvers.
+/// the routine's frame, the regions the routine may write outside the game's image, the routine's frame set for the
+/// resolvers.
 fn answer<W: Whole>(c: &Ctx, regions: &[Region]) -> Result<Done, Reason> {
     if !gate_open(c.fpcr) {
         return Err(Reason::Gate);
+    }
+    if !stack_ok(c.x[31], W::STACK) {
+        return Err(Reason::Stack);
     }
     if !W::STORES_CHECKED && regions.iter().any(|r| r.n != 0 && crate::in_image(r.at, r.n as u64)) {
         return Err(Reason::Output);
@@ -124,19 +147,13 @@ fn answer<W: Whole>(c: &Ctx, regions: &[Region]) -> Result<Done, Reason> {
     r
 }
 
-/// A done call's registers: x0 where the routine returns a value, the flags it raised that the lift keeps.
-///
-/// # Safety
-///
-/// `c` is the running hook's context.
-unsafe fn hand_back(c: *mut Ctx, d: Done) {
-    // SAFETY: the caller's.
-    unsafe {
-        if let Some(v) = d.x0 {
-            (*c).x[0] = v;
-        }
-        (*c).fpsr |= u64::from(d.fpsr);
+/// A done call's registers as the routine leaves what a caller can see: x0 where it returns a value, the flags it
+/// raised that the lift keeps. The plain path's hand-back, and check mode's expected registers.
+fn hand_back(r: &mut Regs, d: &Done) {
+    if let Some(v) = d.x0 {
+        r.x[0] = v;
     }
+    r.fpsr |= u64::from(d.fpsr);
 }
 
 /// A whole function's hook (the piece's callback calls it).
@@ -148,6 +165,7 @@ pub(crate) fn hook<W: Whole>(cx: &mut SiteCx<'_, '_>) -> i32 {
     if mode == Mode::Off {
         return 0;
     }
+    stats::begin();
     let c = crate::ctx(cx);
     let k = W::PIECE;
     stats::count(k, S::Calls, 1);
@@ -164,19 +182,25 @@ pub(crate) fn hook<W: Whole>(cx: &mut SiteCx<'_, '_>) -> i32 {
     let regions = W::destinations(&entry);
     // SAFETY: the running hook's context; read while nothing writes it.
     let done = answer::<W>(unsafe { &*c }, &regions);
+    let answered = done.is_ok();
     match done {
         Ok(d) => {
-            for r in &regions {
-                mark(r.at, r.n as u64);
+            for &(at, n) in &d.wrote {
+                mark(at, n);
             }
-            // SAFETY: as above.
-            unsafe { hand_back(c, d) };
+            let mut r = entry;
+            hand_back(&mut r, &d);
+            // SAFETY: the running hook's context: x0 and FPSR as the routine leaves them, the rest as they were.
+            unsafe {
+                r.store(c);
+                r.store_fpsr(c);
+            }
             stats::count(k, S::Native, 1);
         }
         Err(r) => stats::lifted(k, r),
     }
     stats::call_done();
-    i32::from(done.is_ok())
+    i32::from(answered)
 }
 
 /// A region's bytes as they stand, `None` when it cannot be read.
@@ -185,25 +209,13 @@ fn copy(r: &Region) -> Option<Vec<u8>> {
     host_sys::mem::copy_out(r.at, &mut b).then_some(b)
 }
 
-/// The bytes of `r` that differ from `old` put back to `old`'s (the others never written).
-fn put_back(r: &Region, old: &[u8]) {
-    let Some(now) = copy(r) else { return };
-    let Some(h) = crate::guest(r.at, r.n as u64).or_else(|| native_hook::mem::host(r.at, r.n as u64)) else { return };
-    for (i, (&o, &n)) in old.iter().zip(&now).enumerate() {
-        if o != n {
-            // SAFETY: `h` is the host pointer of the region's n bytes, i < n.
-            unsafe { *h.add(i) = o };
-        }
-    }
-}
-
-/// The first byte of the regions that differs from `want`, in words (`who`: whose bytes `want` are).
-fn diff(regions: &[Region], want: &[Option<Vec<u8>>], who: &str) -> Option<String> {
+/// The first byte of the regions that differs from `want`, in words.
+fn diff(regions: &[Region], want: &[Option<Vec<u8>>]) -> Option<String> {
     for (r, w) in regions.iter().zip(want) {
         let Some(w) = w else { continue };
         let Some(got) = copy(r) else { return Some(format!("{}: unreadable after the call", r.what)) };
         if let Some(i) = (0..r.n).find(|&i| w[i] != got[i]) {
-            return Some(format!("{} at {:#x}, byte {i}: {who} {:02x} lifted {:02x}", r.what, r.at, w[i], got[i]));
+            return Some(format!("{} at {:#x}, byte {i}: host {:02x} lifted {:02x}", r.what, r.at, w[i], got[i]));
         }
     }
     None
@@ -213,40 +225,34 @@ fn diff(regions: &[Region], want: &[Option<Vec<u8>>], who: &str) -> Option<Strin
 fn check<W: Whole>(c: *mut Ctx, entry: &Regs) -> i32 {
     let k = W::PIECE;
     let regions = W::destinations(entry);
-    let before: Vec<Option<Vec<u8>>> = regions.iter().map(copy).collect();
+    let spans: Vec<(u64, u64)> = regions.iter().map(|r| (r.at, r.n as u64)).collect();
+    #[cfg(test)]
+    let first_entry = regions.first().and_then(copy);
+    let copied = shadow::begin(&spans);
     // SAFETY: the running hook's context; read while nothing writes it.
     let done = answer::<W>(unsafe { &*c }, &regions);
-    let d = match done {
+    let left = shadow::end(&spans);
+    #[allow(unused_mut)]
+    let mut d = match done {
         Ok(d) => d,
         Err(r) => {
-            // (a decline writes nothing: what it left is compared with the entry bytes, and put back)
-            if let Some(what) = diff(&regions, &before, "entry") {
-                stats::mismatch(k, &format!("a declined call wrote: {what}"));
-                for (r, b) in regions.iter().zip(&before) {
-                    if let Some(b) = b {
-                        put_back(r, b);
-                    }
-                }
+            // (a decline writes nothing, in the copies either)
+            if let Some(at) = left.changed {
+                stats::mismatch(k, &format!("a declined call wrote: the byte at {at:#x}"));
             }
             stats::lifted(k, r);
             stats::call_done();
             return 0;
         }
     };
-    #[cfg(test)]
-    plant(k, &regions, &before);
-    // (the kernel's bytes kept aside, then the entry bytes put back where it changed them, for the lifted routine)
-    let host: Vec<Option<Vec<u8>>> =
-        regions.iter().zip(&before).map(|(r, b)| b.as_ref().and_then(|_| copy(r))).collect();
-    for (r, b) in regions.iter().zip(&before) {
-        if let Some(b) = b {
-            put_back(r, b);
-        }
-    }
     stats::count(k, S::Native, 1);
-    if !host_sys::call::has(W::FN) || host.iter().zip(&before).any(|(h, b)| h.is_none() && b.is_some()) {
-        // (no lifted routine to run from here, or a region unreadable after the kernel: the routine runs lifted on
-        // its own, not compared)
+    #[allow(unused_mut)]
+    let mut host = left.regions;
+    #[cfg(test)]
+    plant(k, &mut host, first_entry, &mut d);
+    if !copied || !host_sys::call::has(W::FN) {
+        // (a region the kernel's copies could not hold, or no lifted routine to run from here: the routine runs
+        // lifted on its own, not compared)
         stats::count(k, S::Unchecked, 1);
         stats::call_done();
         return 0;
@@ -260,9 +266,10 @@ fn check<W: Whole>(c: *mut Ctx, entry: &Regs) -> i32 {
         let got = unsafe { Regs::load(c) };
         stats::count(k, S::Checked, 1);
         let mut want = entry.clone();
-        want.fpsr |= u64::from(d.fpsr);
-        let x0 = d.x0.filter(|&v| v != got.x[0]).map(|v| format!("x0 host {v:#x} lifted {:#x}", got.x[0]));
-        if let Some(what) = x0.or_else(|| diff(&regions, &host, "host")).or_else(|| seen_diff(&want, &got, 0)) {
+        hand_back(&mut want, &d);
+        let x0 = d.x0.filter(|_| want.x[0] != got.x[0]).map(|v| format!("x0 host {v:#x} lifted {:#x}", got.x[0]));
+        let outside = left.outside.map(|at| format!("the kernel wrote outside the routine's regions, at {at:#x}"));
+        if let Some(what) = x0.or(outside).or_else(|| diff(&regions, &host)).or_else(|| seen_diff(&want, &got, 0)) {
             stats::mismatch(k, &what);
         }
     } else {

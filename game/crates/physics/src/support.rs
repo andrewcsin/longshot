@@ -6,13 +6,14 @@
 //! The kernel is given the module's tables as they are at the call: the four initial labels and the eight triangle
 //! choices (copied), the padding and round blocks (through their cells). The grouping policy (four bytes, by the
 //! count's low two bits) is the module's read-only data, which no code of the game writes: the kernel does the policy
-//! the game ships. The hook tells it the policy is that one (`grouping_verified`) when the four bytes are as they were
-//! at the run's first support call, so a policy changed while the game runs falls through to the lifted routine. The
-//! hook holds no copy of the game's bytes: a code mod (an ExeFS patch) that changes them before the run is a code mod
-//! that patches the routine (the crate's README: what a code mod meets).
+//! the game ships. The hook tells it the policy is that one (`grouping_verified`) when the host says no ExeFS patch of
+//! the build writes any of the four bytes (`host_sys::info::exefs_overlaps`); a patched policy, or a host that cannot
+//! tell, runs the routine lifted. The hook holds no copy of the game's bytes.
+//!
+//! Not installed ([`crate::UNWIRED`]): its kit's check is being extended for ties of subnormal products under flush to
+//! zero.
 
 use core::cell::Cell;
-use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::thread::LocalKey;
 
 use game_sites::SiteCx;
@@ -31,33 +32,30 @@ thread_local! {
     static INSIDE: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The grouping policy's four bytes at the run's first support call ([`UNSEEN`] until then).
-pub(crate) static GROUPING_SEEN: AtomicU64 = AtomicU64::new(UNSEEN);
-pub(crate) const UNSEEN: u64 = u64::MAX;
+/// The grouping policy's bytes.
+const GROUPING_BYTES: u64 = 4;
 
-/// Whether the policy's bytes `live` are those of the run's first call (the first call's are).
-fn grouping_unchanged(live: [u8; 4]) -> bool {
-    let live = u64::from(u32::from_le_bytes(live));
-    match GROUPING_SEEN.compare_exchange(UNSEEN, live, Relaxed, Relaxed) {
-        Ok(_) => true,
-        Err(first) => first == live,
+/// The tables the kernel is given, read now; why the call runs lifted when one cannot be read or the policy may be
+/// patched.
+fn tables() -> Result<SupportTables, Reason> {
+    if host_sys::info::exefs_overlaps(&[(SUPPORT_GROUPING, GROUPING_BYTES)]) != Some(false) {
+        return Err(Reason::Patched);
     }
-}
-
-/// The tables the kernel is given, read now; `None` when one cannot be read.
-fn tables() -> Option<SupportTables> {
-    let labels = crate::peek::<16>(SUPPORT_LABELS)?;
-    let three = crate::peek::<8>(SUPPORT_THREE_WAY)?;
-    let grouping = crate::peek::<4>(SUPPORT_GROUPING)?;
-    Some(SupportTables {
-        padding_block: crate::peek64(CONSTANTS_CELL)?,
-        round_block: crate::peek64(SUPPORT_ROUND_CELL)?,
-        first_label: core::array::from_fn(|i| {
-            u32::from_le_bytes([labels[4 * i], labels[4 * i + 1], labels[4 * i + 2], labels[4 * i + 3]])
-        }),
-        three_way: three.map(|b| b as i8),
-        grouping_verified: u32::from(grouping_unchanged(grouping)),
-    })
+    let read = || -> Option<SupportTables> {
+        let labels = crate::peek::<16>(SUPPORT_LABELS)?;
+        let three = crate::peek::<8>(SUPPORT_THREE_WAY)?;
+        crate::peek::<4>(SUPPORT_GROUPING)?;
+        Some(SupportTables {
+            padding_block: crate::peek64(CONSTANTS_CELL)?,
+            round_block: crate::peek64(SUPPORT_ROUND_CELL)?,
+            first_label: core::array::from_fn(|i| {
+                u32::from_le_bytes([labels[4 * i], labels[4 * i + 1], labels[4 * i + 2], labels[4 * i + 3]])
+            }),
+            three_way: three.map(|b| b as i8),
+            grouping_verified: 1,
+        })
+    };
+    read().ok_or(Reason::Range)
 }
 
 /// `f_817472e0`.
@@ -76,7 +74,7 @@ impl Whole for Support {
             descriptor: c.x[SUPPORT_DESCRIPTOR_X],
             direction: c.x[SUPPORT_DIRECTION_X],
             result: c.x[SUPPORT_RESULT_X],
-            tables: tables().ok_or(Reason::Range)?,
+            tables: tables()?,
             flush_to_zero: crate::fz(c.fpcr),
             status_already_set: crate::FPSR_IN,
             range: crate::range,
@@ -84,7 +82,7 @@ impl Whole for Support {
         let mut raised = 0u32;
         // SAFETY: the call's resolver checks every guest range the kernel touches; a done call writes the result alone.
         match unsafe { ffi::physics_support(&call, &mut raised) } {
-            1 => Ok(Done::default()),
+            1 => Ok(Done { wrote: vec![(call.result, SUPPORT_RESULT_BYTES as u64)], ..Done::default() }),
             why => Err(Reason::Kernel(-why)),
         }
     }

@@ -4,6 +4,8 @@
 //! dispatch sites, and two collision adapters). Its frame (112 bytes below the stack pointer) holds its composition
 //! and saved registers: the kernel is given the stack pointer and declines an input or the box there itself. The
 //! physics constants block is read through its cell at each call.
+//! What the frame leaves is read by nothing after the return (its callers read the box they got back, in their own
+//! frames).
 
 use core::cell::Cell;
 use std::thread::LocalKey;
@@ -29,6 +31,8 @@ impl Whole for WorldBox {
     const FN: u64 = WORLDBOX_FN;
     /// (the kernel is given the stack pointer: it declines the frame's overlaps itself)
     const FRAME: u64 = 0;
+    /// (its frame: 112 bytes)
+    const STACK: u64 = 112;
     /// (its stores through [`crate::store`])
     const STORES_CHECKED: bool = true;
     fn inside() -> &'static LocalKey<Cell<bool>> {
@@ -49,7 +53,7 @@ impl Whole for WorldBox {
         let mut raised = 0u32;
         // SAFETY: the call's resolvers check every guest range the kernel touches; a done call writes the box alone.
         match unsafe { ffi::physics_worldbox(&call, &mut raised) } {
-            1 => Ok(Done::default()),
+            1 => Ok(Done { wrote: vec![(call.box_, BOX_BYTES as u64)], ..Done::default() }),
             why => Err(Reason::Kernel(-why)),
         }
     }

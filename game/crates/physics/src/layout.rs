@@ -125,6 +125,8 @@ pub(crate) const MANIFOLD_REF: u64 = 0xa0;
 pub(crate) const MASSES_CACHE: u64 = 0x20;
 pub(crate) const CACHE_ROWS: u64 = 0x10;
 pub(crate) const CACHE_ROWS_BYTES: usize = 0x30;
+/// One cache row's bytes (C2, written only with friction, is the last).
+pub(crate) const CACHE_ROW: usize = 0x10;
 /// The property record's flag byte.
 pub(crate) const REF_FLAG: u64 = 0x2c;
 /// The record: its header, a row per point, the friction rows, the extras block's head and its records by bit
@@ -171,6 +173,10 @@ pub(crate) const VERTICES_BYTES: usize = 48;
 pub(crate) const PLANES_BYTES: usize = 64;
 pub(crate) const MARKS_FROM: u64 = 3;
 pub(crate) const MARKS_BYTES: usize = 5;
+/// The shape's fields the call writes: the flags, the tag, the count, the extra word (offset, bytes).
+pub(crate) const SHAPE_WRITTEN: [(u64, u64); 4] = [(26, 2), (48, 8), (60, 4), (104, 4)];
+/// The mark bytes the call writes (from the mark array).
+pub(crate) const MARK_BYTES_WRITTEN: [u64; 2] = [3, 7];
 /// The shape's fields span the call reads and writes (flags at +26 to the extra word's end at +108).
 pub(crate) const SHAPE_FIELDS: u64 = 26;
 pub(crate) const SHAPE_FIELDS_BYTES: usize = 82;

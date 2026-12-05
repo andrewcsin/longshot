@@ -32,19 +32,23 @@ whose results are thrown away, because what they make decides some declines (0.3
 
 **Compares.**
 - `a < b`, `a <= b` on vectors: ordered and *signalling*: any NaN operand (quiet or signalling) raises Invalid and
-  gives false. (The x86 predicates are LT_OS / LE_OS; a compiler may turn `_mm_cmplt_ps` into a quiet compare under
-  AVX: do not rely on intrinsics for these.)
+  gives false. (On x86 use the ordered signalling predicates; a compiler may turn the compare intrinsics into quiet
+  compares under AVX, so do not rely on them for these.)
 - `a == 0` on vectors: quiet equality (raises Invalid only for a signalling NaN).
 - `order(s, t)` on scalars (lane 0): returns less / equal / greater. A NaN or a subnormal operand: decline (reason
-  `order`). `+0 == -0`.
+  `order`), and this reason stands even where the same value would also meet a later rule. `+0 == -0`.
 
 **Decoded candidates.** The 128 candidate velocities are 32 groups of four, each candidate a pair `(u, w)` in the plane's
 two axes. Group `g`'s 8 quantized bytes: bytes 0-3 are the four lanes' `u`, bytes 4-7 the four lanes' `w`, unsigned.
 Decoding: `cu = OFFSET + STEP4 * float(byte_u)`, `cw = OFFSET + STEP4 * float(byte_w)` (the multiply first, then the
-add; byte to float is exact). `OFFSET` is a 4-lane row and `STEP4 = P4(step pair)` (so lanes 1 and 3 use the pair's
-second word). Group 0 comes already decoded in the candidate block; the bytes of group `g + 1` are at
+add; byte to float is exact). In the two whole routines (sections 1 and 2) `OFFSET` is the constant table's 4-lane row
+and `STEP4 = P4(step pair)`, the table's 8-byte step pair broadcast (so lanes 2 and 3 repeat lanes 0 and 1). The
+choice loop (section 3) does not use the pair: it multiplies by its own four-lane `STEP` row and adds its four-lane
+`OFFSET` row, lane by lane (3.3). Group 0 comes already decoded; the bytes of group `g + 1` are at
 `bytes_base + 8 + 8 g`. Every loop below decodes the next group at the end of each of its 32 iterations, the last one
-included (it reads bytes `bytes_base + 8 + 248 .. + 255`; its results are not used, but its products count for 0.4).
+included (it reads bytes `bytes_base + 8 + 248 .. + 255`; its results are not used). The decode's products may be left
+out of 0.4's tiny-product rule or counted (either is exact: they are a whole number times a STEP that the read rules
+have already passed); for the choice loop's `2^-126` rule (3.5) all 32 decodes count, the last one too.
 
 **Constants.** The solver's constant table (read from guest memory, never hard-coded: the harness changes it): its
 address is the 64-bit word in the cell `CROWD_CONSTANTS_CELL`. Rows used, by offset into the table: `+0x40` OFFSET
@@ -79,6 +83,11 @@ These are rules, not suggestions: each covers a real difference between Arm and 
 - **Arm's maximum** (`armmax`): per lane the larger value; of two zeros `+0` unless both are `-0`. A NaN operand in
   any lane: decline (`value`). (x86 MAXPS differs on zeros and NaNs.)
 - **Choose loop:** see 3.5 (its rules differ: it keeps subnormal results).
+- **Which reason.** A check that fails on the way (a range, an alias, `order`, a tiny read under FZ, `point`,
+  `monitor`) declines with its reason at the point the path meets it, in the order of reads and steps given per
+  routine. The rules applied once the path's arithmetic is done come in this order: `value` (tiny products, the x86
+  Denormal or Underflow flag, Arm's maximum of a NaN), then `out`, then `store`. They apply to every way out that did
+  arithmetic, a return of 0 included (the neighbour's zero-share return too).
 - **Memory:** read a guest range only on the path where the routine reads it (the order of first reads is given per
   routine), and only once it is known to be mapped (`range()` returns NULL: decline `range`). A read range that
   overlaps the stack bytes the routine itself writes before reading (with `stack` the call's stack address: capsule
@@ -209,9 +218,11 @@ to the accumulator and the score table set to STEP where a candidate closes in.
 **Outputs.** The return value (0 or 1); the penalty table, the score table and the accumulator as written (store
 order: accumulator, penalty table, score table).
 
-**Order of reads.** B's weight; then A `+0x30..+0xe0`, B `+0x30..+0xe0`, N; the constants cell and ONES (at once when
-A's priority is lower, else after the share test of step 3); the block (0x58) and the score table cell; G only when
-used (step 5); then per path as listed. Under FZ the tiny-read check covers: A's and B's position, velocity, drift
+**Order of reads.** B's weight (4 bytes at `+0xd8`); then A `[+0x30, +0xe0)` and B `[+0x30, +0xe0)` (0xb0 bytes
+each, the end byte excluded), N; the constants cell and ONES: at once when A's priority is lower, else only after the
+zero-share return of step 3 (a zero share returns 0 without reading them); the block (0x58) and the score table cell;
+G (8 bytes) only when `exp0(odr.l0)` is false (step 5: otherwise `closing` is 0, G is not read, and its tiny-read
+check does not apply); then per path as listed. Under FZ the tiny-read check covers: A's and B's position, velocity, drift
 (12 floats each), both radii, B's weight, N, ONES, the block's 18 floats from `+0x10`, G, the score table (128), and per
 path OFFSET, STEP, NEVER, PENALTY, the penalty table (128), K, the accumulator.
 
@@ -222,8 +233,9 @@ path OFFSET, STEP, NEVER, PENALTY, the penalty table (128), K, the accumulator.
    Else: `sa = dot3(va, va)`, `sb = dot3(vb, vb)`; `faster = (sb < sa)` lane 0 (signalling compare on four lanes);
    `ma = sqrt2(sa)`; `share = (faster ? ma : P(1, 1)) * PL(wt, 0)` (pair op). `order(share.l0, 0)`: equal: return
    0, nothing written. Then `mb = sqrt2(sb)`;
-   `other = (ONES - PL(wt, 0)) * (faster ? mb : P(1, 1))`; `share = div2(other + share, share)`;
-   `ishare = div2(ONES, share)` (pair ops).
+   `other = (lo(ONES) - PL(wt, 0)) * (faster ? mb : P(1, 1))`; `share = div2(other + share, share)`;
+   `ishare = div2(ONES, share)`: the subtraction, the multiply, the addition and both divisions are pair operations
+   (ONES's lanes 2 and 3 are not used).
 4. `T` = block `+0x50` pair. `off = inplane(A.pos - B.pos, N)`; `dist2 = dot3(off, off)`;
    `Rs = A.radius + B.radius` (scalar); `rv = va - vb`; `gap = dist2 - PL([Rs*Rs, 0, 0, 0], 0)` (pair; the square is
    one multiply on four lanes of `[Rs, 0, 0, 0]`). `it = zs(T) ? 0 : div2(ONES, T)`. `rs2 = dot3(rv, rv)`;
@@ -260,7 +272,8 @@ their fixed addresses, the accumulator (no overlap with the score table or the b
    + (S(avoid,2) + share4*wz) * S(away,2)`; decode next as `tu = T4 * (OFFSET + STEP4*byte_u)`,
    `tw = T4 * (OFFSET + STEP4*byte_w)` and `wx, wy, wz` as in step 8; table[g] = `(al <= 0) ? STEP4 : old`.
 
-Then 0.4 (tiny, DE / UE, armmax NaN, any stored lane of the three outputs NaN or subnormal).
+Then 0.4, on every way out that did arithmetic, the zero-share return of 0 included (tiny, DE / UE, armmax NaN, any
+stored lane of the three outputs NaN or subnormal).
 
 ---
 
@@ -281,9 +294,10 @@ bits); INDEX, INDEX_STEP, BEST_INDEX (4 x u32 each).
 ### 3.2 Preconditions, in this order
 1. Ranges: the monitor cell (8 bytes), then `bytes_base + 8` (256), TIMES (512), PEN (512); any unmapped: decline
    `range`.
-2. `monitor` = the word in the monitor cell; 0: decline `monitor`. `stream` = the word at `monitor + 0x3e8` (range
-   check). If `stream != 0`: the word at `stream + 0x30` is an address `q`; the byte at `q + 8` nonzero: decline
-   `monitor`. (Under monitoring the routine records and calls out; that stays lifted.)
+2. `monitor` = the 8-byte little-endian address in the monitor cell; 0: decline `monitor`. `stream` = the 8-byte
+   address at `monitor + 0x3e8`. If `stream != 0`: `q` = the 8-byte address at `stream + 0x30`; the single byte at
+   `q + 8` nonzero: decline `monitor`. Any of these three ranges unmapped: decline `range`. (Under monitoring the
+   routine records and calls out; that stays lifted.)
 3. No float read may be a NaN: the 4 lanes of THRESHOLD, AXIS_U, AXIS_W, W_FAR, CAND_W, CAND_U, REACH, BIAS, SHAPE,
    K_W, STEP, BEST, SIDE_U, W_NEAR, GAIN, SIDE_W, K_U, OFFSET; the three pairs; TIMES and PEN whole. Under FZ none may
    be subnormal either. Else decline `value`. LANE_MASK is bits: any value is allowed (3.5 says what follows from
@@ -291,16 +305,19 @@ bits); INDEX, INDEX_STEP, BEST_INDEX (4 x u32 each).
 
 ### 3.3 The loop (groups `g = 0..31`)
 With `DU = P4(desired-u pair)`, `DW = P4(desired-w pair)`, `SC = P4(scale pair)`, `pen = PEN[g]`, `raw` = the 8 bytes
-at `bytes_base + 8 + 8g` (low 64 bits, upper zero), `cu`, `cw` the current group's candidates:
+at `bytes_base + 8 + 8g` in memory order (bytes 0-3 the four lanes' `u`, bytes 4-7 their `w`), `cu`, `cw` the current
+group's candidates:
 - `time = armmax(TIMES[g], STEP)` (the time floored at one step)
 - `ak = (K_W*cw + K_U*cu) * GAIN`; `ad = GAIN * (cu*DU + cw*DW) - BIAS`
 - `second = ak < ad` (signalling); `approach = (second ? ad : ak) AND LANE_MASK` (bitwise)
-- `spread = SC * (SHAPE * (cu*cu + (cw*cw) * (second ? W_FAR : W_NEAR)))`
+- `spread = SC * (SHAPE * (cu*cu + (cw*cw) * (second ? W_FAR : W_NEAR)))` (the weight is selected per lane first,
+  then one multiply: no product with the other weight is done)
 - `lateral = SC * (AXIS_W*cw + (AXIS_U*cu + (approach - spread)))`
 - `side = SIDE_W*cw + SIDE_U*cu`; `facing = time * (side * SC)`
 - `urgency = (facing < THRESHOLD) ? +0 : REACH / time` (the division in every lane)
 - `score = (pen + lateral) - urgency`
-- next group: `cw = OFFSET + STEP*float(byte_w)`; `cu = OFFSET + STEP*float(byte_u)` (bytes from `raw`, as in 0)
+- next group: `cw = OFFSET + STEP*float(byte_w)`; `cu = OFFSET + STEP*float(byte_u)`, with the four-lane `STEP` and
+  `OFFSET` rows lane by lane (bytes from `raw`; not the pair broadcast of the whole routines)
 - `better = BEST < score` (signalling; strictly greater replaces, so among equal scores the earliest group stays);
   `BEST_INDEX = better ? INDEX : BEST_INDEX`; `BEST = better ? score : BEST`; `INDEX = INDEX + INDEX_STEP`
   (32-bit integer lanes, wrapping).

@@ -97,7 +97,7 @@ typedef struct CrowdChooseCall {
     uint64_t monitor_cell;     /* the cell (8 bytes) holding the thread's Havok monitor */
     uint32_t desire_u[2], desire_w[2], scale[2];   /* the three pairs */
     uint32_t cand_u[4], cand_w[4];                  /* group 0's candidates, decoded */
-    uint32_t offset[4], step[4];                    /* the decoding rows */
+    uint32_t offset[4], step[4];                    /* the decoding rows, four lanes used lane by lane */
     uint32_t threshold[4], reach[4], bias[4], shape[4], gain[4];
     uint32_t axis_u[4], axis_w[4], side_u[4], side_w[4], k_u[4], k_w[4], w_far[4], w_near[4];
     uint32_t lane_mask[4];     /* bits */

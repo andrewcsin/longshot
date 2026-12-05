@@ -100,10 +100,10 @@ float is passed as its binary32 bits, each row as lanes 0 to 3:
 |---|---|
 | `times`, `pen` | guest addresses of the time-to-impact table and the penalty table (32 groups of 4 floats each) |
 | `bytes_base` | the candidates' byte block: group `g + 1`'s 8 bytes at `bytes_base + 8 + 8 g` |
-| `monitor_cell` | guest address of the cell holding the thread's Havok monitor (SPEC.md 3.2) |
+| `monitor_cell` | guest address of the 8-byte cell holding the thread's Havok monitor (SPEC.md 3.2: 8-byte addresses, one flag byte) |
 | `desire_u`, `desire_w`, `scale` | the desired-u, desired-w and scale pairs (2 floats each) |
 | `cand_u`, `cand_w` | group 0's candidates, decoded |
-| `offset`, `step` | the decoding rows OFFSET and STEP |
+| `offset`, `step` | the decoding rows OFFSET and STEP, four lanes each, used lane by lane (not the broadcast step pair of the whole routines) |
 | `threshold`, `reach`, `bias`, `shape`, `gain` | THRESHOLD, REACH, BIAS, SHAPE, GAIN |
 | `axis_u`, `axis_w`, `side_u`, `side_w`, `k_u`, `k_w`, `w_far`, `w_near` | AXIS_U, AXIS_W, SIDE_U, SIDE_W, K_U, K_W, W_FAR, W_NEAR |
 | `lane_mask` | LANE_MASK (bits) |

@@ -13,6 +13,7 @@
  * ====================================================
  */
 
+/* (longshot) Explicit fused operations preserve single rounding. */
 #include "libm.h"
 
 /* |tan(x)/x - t(x)| < 2**-25.5 (~[-2e-08, 2e-08]). */

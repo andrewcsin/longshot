@@ -1,5 +1,5 @@
 /* The macros musl's acos, acosf, atan2f and atanf take from src/internal/libm.h.
-   System math.h supplies sqrt, sqrtf, fabsf, isnan and float_t. */
+   The prefix header selects compiler builtins and the private scalbn. */
 #ifndef LIBM_SHIM_H
 #define LIBM_SHIM_H
 #include <math.h>

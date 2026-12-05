@@ -14,6 +14,7 @@
  */
 
 
+/* (longshot) Explicit fused operations preserve single rounding. */
 #include "libm.h"
 
 static const float atanhi[] = {

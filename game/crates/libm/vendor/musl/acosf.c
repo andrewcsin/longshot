@@ -13,6 +13,7 @@
  * ====================================================
  */
 
+/* (longshot) Explicit fused operations preserve single rounding. */
 #include "libm.h"
 
 static const float
@@ -42,8 +43,7 @@ float acosf(float x)
 	if (ix >= 0x3f800000) {
 		if (ix == 0x3f800000) {
 			if (hx >> 31)
-				/* 0x40490fdb, the game's pi. 2*pio2_hi is 0x40490fda; pio2_hi itself is unchanged. */
-				return 0x1.921fb6p+1f;
+				return 2*pio2_hi + 0x1p-120f;
 			return 0;
 		}
 		return 0/(x-x);
@@ -51,7 +51,7 @@ float acosf(float x)
 	/* |x| < 0.5 */
 	if (ix < 0x3f000000) {
 		if (ix <= 0x32800000) /* |x| < 2**-26 */
-			/* 0x3fc90fdb, the game's pi/2. pio2_hi (0x3fc90fda) is unchanged for the polynomial paths. */
+			/* FreeBSD msun e_acosf.c returns pio2_hi + pio2_lo, correctly rounded binary32 pi/2. */
 			return 0x1.921fb6p+0f;
 		return pio2_hi - (x - (__builtin_fmaf(-x, R(x*x), pio2_lo)));
 	}

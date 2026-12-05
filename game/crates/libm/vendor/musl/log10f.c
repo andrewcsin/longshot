@@ -13,6 +13,7 @@
  * See comments in log10.c.
  */
 
+/* (longshot) Explicit fused operations preserve single rounding. */
 #include <math.h>
 #include <stdint.h>
 

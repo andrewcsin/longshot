@@ -20,6 +20,7 @@
  * use __rem_pio2_large() for large x
  */
 
+/* (longshot) Explicit fused operations preserve single rounding. */
 #include "libm.h"
 
 #if FLT_EVAL_METHOD==0 || FLT_EVAL_METHOD==1

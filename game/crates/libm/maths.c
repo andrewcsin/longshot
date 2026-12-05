@@ -1,7 +1,10 @@
 /* The dispatcher is built for baseline x86-64. The vendored functions live in
    separate x86-64-v3 objects. Guest cumulative flags are never synthesized. */
 #include "maths.h"
+#include <cpuid.h>
 #include <immintrin.h>
+#include <stdatomic.h>
+#pragma STDC FENV_ACCESS ON
 #include <string.h>
 
 float libm_or_powf(float, float), libm_or_expf(float), libm_or_exp2f(float);
@@ -53,8 +56,35 @@ static float one_float(unsigned id, float x, float y) {
     }
 }
 
-int ls_libm_eval(unsigned id, uint64_t fpcr, uint64_t a, uint64_t b, uint64_t out[2]) {
-    if (!__builtin_cpu_supports("x86-64-v3")) return LM_CPU;
+/* x86-64-v3 includes the v2 features. Check the OS saves both XMM and YMM
+   before entering a v3 object. Nothing here depends on a particular libgcc. */
+__attribute__((target("xsave"))) static int ymm_saved(void) {
+    return (_xgetbv(0) & 6) == 6;
+}
+
+static int has_v3(void) {
+    unsigned a, b, c, d;
+    const unsigned leaf1 = bit_CMPXCHG16B | bit_SSE3 | bit_SSSE3 | bit_SSE4_1 |
+        bit_SSE4_2 | bit_POPCNT | bit_AVX | bit_F16C | bit_FMA | bit_MOVBE | bit_OSXSAVE;
+    if (!__get_cpuid(1, &a, &b, &c, &d) || (c & leaf1) != leaf1 || !ymm_saved()) return 0;
+    const unsigned leaf7 = bit_AVX2 | bit_BMI | bit_BMI2;
+    if (!__get_cpuid_count(7, 0, &a, &b, &c, &d) || (b & leaf7) != leaf7) return 0;
+    const unsigned extended = bit_LAHF_LM | bit_LZCNT;
+    return __get_cpuid(0x80000001, &a, &b, &c, &d) && (c & extended) == extended;
+}
+
+int ls_libm_cpu_supported(void) {
+    static atomic_int cached;
+    int state = atomic_load_explicit(&cached, memory_order_relaxed);
+    if (!state) {
+        state = has_v3() ? 1 : -1;
+        atomic_store_explicit(&cached, state, memory_order_relaxed);
+    }
+    return state > 0;
+}
+
+int ls_libm_eval_on(int supported, unsigned id, uint64_t fpcr, uint64_t a, uint64_t b, uint64_t out[2]) {
+    if (!supported) return LM_CPU;
     const uint64_t fz = UINT64_C(1) << 24;
     if (fpcr & ~fz) return LM_FPCR;
     const int wide = id == LM_ACOS;
@@ -94,4 +124,8 @@ int ls_libm_eval(unsigned id, uint64_t fpcr, uint64_t a, uint64_t b, uint64_t ou
     out[0] = result;
     out[1] = second;
     return LM_ANSWER;
+}
+
+int ls_libm_eval(unsigned id, uint64_t fpcr, uint64_t a, uint64_t b, uint64_t out[2]) {
+    return ls_libm_eval_on(ls_libm_cpu_supported(), id, fpcr, a, b, out);
 }

@@ -2,10 +2,14 @@
    -include this ahead of every file in vendor/musl. atan2f calls atanf;
    tanf calls __tandf and __rem_pio2f, and that calls __rem_pio2_large. */
 /* glibc constructs vector declaration names from the scalar name in math.h. */
-#ifdef __linux__
 #include <math.h>
 float libm_mu_atanf(float);
-#endif
+double libm_mu_scalbn(double, int);
+#define scalbn libm_mu_scalbn
+#define sqrt __builtin_sqrt
+#define sqrtf __builtin_sqrtf
+#define fabsf __builtin_fabsf
+#define floor __builtin_floor
 #define acos libm_mu_acos
 #define acosf libm_mu_acosf
 #define asinf libm_mu_asinf

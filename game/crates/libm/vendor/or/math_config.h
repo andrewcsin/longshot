@@ -100,10 +100,8 @@
 /* Round x to nearest int in all rounding modes, ties have to be rounded
    consistently with converttoint so the results match.  If the result
    would be outside of [-2^31, 2^31-1] then the semantics is unspecified.  */
-/* (longshot) round() inline and exact, ties away from zero as round() is specified (and as the Arm frinta the
-   game's copy uses): trunc, then one step away from zero when the dropped fraction is at least a half. x - trunc(x)
-   is exact for every double. With -fno-builtin a plain round() / lround() was a call into the C runtime (~13 ns
-   each on mingw), which made expf and powf several times slower than they need be. */
+/* (longshot) Round to nearest with halves away from zero. The fractional
+   remainder after truncation is exact within the documented input range. */
 static inline double_t
 roundtoint (double_t x)
 {

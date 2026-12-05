@@ -122,6 +122,7 @@
  * to produce the hexadecimal values shown.
  */
 
+/* (longshot) Explicit fused operations preserve single rounding. */
 #include "libm.h"
 
 static const int init_jk[] = {3,4,4,6}; /* initial value for jk */

@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: MIT OR Apache-2.0 WITH LLVM-exception
  */
 
+/* (longshot) Explicit fused operations preserve single rounding. */
 #include <stdint.h>
 #include <math.h>
 #include "math_config.h"

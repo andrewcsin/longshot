@@ -116,7 +116,7 @@ are Longshot's.
     Longshot: Copyright (C) 2026 the Longshot contributors
 
 It includes code from Eden and suyu, which are under the GPL too. Third-party parts under other licenses that
-work with the GPL (Sirit, the Vulkan Memory Allocator, SDL, Opus, stb_truetype, zstd, shaderc with glslang and SPIRV-Tools,
+work with the GPL (Sirit, the Vulkan Memory Allocator, SDL, Opus, stb_truetype, Arm optimized-routines, musl, zstd, shaderc with glslang and SPIRV-Tools,
 the Atkinson Hyperlegible Next and Libertinus fonts and zbic) keep their own notices in their folders; TOTKPort's notice for the parts after a64-kit (host/, builder/rt) is
 host/NOTICE.TOTKPort.md.
 

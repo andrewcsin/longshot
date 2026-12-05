@@ -12,6 +12,7 @@ export interface Credit {
 }
 
 export const CREDITS: readonly Credit[] = [
+  { folder: "arm-optimized-routines", name: "Arm optimized-routines", licence: "MIT", url: "https://github.com/ARM-software/optimized-routines" },
   { folder: "crt_shaders", name: "libretro slang-shaders (CRT filters)", licence: "Public domain, MIT and GPL-2.0-or-later", url: "https://github.com/libretro/slang-shaders" },
   { folder: "fidelityfx", name: "AMD FidelityFX SDK, FSR API headers", licence: "MIT", url: "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK" },
   { folder: "fidelityfx-sdk", name: "AMD FidelityFX SDK", licence: "MIT", url: "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK" },
@@ -21,6 +22,7 @@ export const CREDITS: readonly Credit[] = [
   { folder: "mako", name: "MAKO (its spatial upscaler)", licence: "GPL-3.0-or-later", url: "https://github.com/eugeniosegala/MAKO" },
   { folder: "openxr", name: "Khronos OpenXR headers", licence: "Apache-2.0 OR MIT", url: "https://github.com/KhronosGroup/OpenXR-SDK" },
   { folder: "opus", name: "libopus", licence: "BSD-3-Clause", url: "https://opus-codec.org" },
+  { folder: "musl", name: "musl maths", licence: "MIT and Sun permissive", url: "https://musl.libc.org" },
   { folder: "oxc-formatter", name: "oxc formatter", licence: "MIT", url: "https://github.com/oxc-project/oxc" },
   { folder: "oxc-runtime", name: "@oxc-project/runtime", licence: "MIT", url: "https://github.com/oxc-project/oxc" },
   { folder: "quickjs-ng", name: "QuickJS-ng", licence: "MIT", url: "https://github.com/quickjs-ng/quickjs" },

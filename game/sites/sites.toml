@@ -760,6 +760,23 @@ shape = "event"
 thread = "worker"
 builds.e0f3ccfa = { fn = "f_808226e0", within = "occ.raster", offset = 0x117c }   # (the way on)
 
+# The box-against-view test on a host kernel (HOS_NATIVE_VISIBILITY; game/crates/visibility).
+[[site]]
+name = "visibility.boxTest"
+engine = "hos_site_visibility_box_test"
+doc = "Test a model's world box against the view's culling volume and return whether it can be seen"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:volume", "x1:ptr:box"]
+can_return = true
+signature_offset = 0x8
+signature = "3dc00000 3dc00421"
+guards = [
+    { offset = 0x0, signature = "b940e408" },
+    { offset = 0x4c, signature = "ad400420" },
+]
+builds.e0f3ccfa = { fn = "f_80029240" }
+
 # A movie's frame count above a 60 cap (issue 1742; game_core::video).
 [[site]]
 name = "movie.frameCount"

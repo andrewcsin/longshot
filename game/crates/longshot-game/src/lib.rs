@@ -115,6 +115,7 @@ pub extern "C" fn game_init() -> c_int {
     }
     game_core::engine::install(game_core::engine::Wiring { save_request: save_notes::request });
     install_native_engine();
+    longshot_libm::install();
     fog_palettes::install();
     // (the vslot sites: a thunk in each one's vtable slot, before the guest's first instruction)
     let hooked = game_sites::vslot::install(&host_sys::locations::resolved());

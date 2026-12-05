@@ -258,6 +258,7 @@ static std::chrono::steady_clock::time_point fake_steady_now() {
     g_steady_calls++;
     return std::chrono::steady_clock::time_point(std::chrono::seconds(g_fake_steady_s));
 }
+static int draw_overhead_lean_mode = 0;   // (RX_VK_DRAW_OVERHEAD_LEAN: 1 samples this call at the draw already)
 @GP_CHECK@
 
 // ---- Replay NVN bind structs & payload_short spy ----
@@ -510,6 +511,8 @@ static bool temporal_fg_inputs() { return g_fg; }
 static bool world_depth_wanted() { return false; }   // (the mods' World roots and world layer, screen effects: none here)
 static bool world_layer_any() { return false; }
 static bool fx_depth_wanted() { return false; }
+static bool sharpen_depth_wanted() { return false; }   // (the Sharpness row's own scene: none here)
+static bool temporal_sharpen_pair(VkFormat, VkFormat) { return false; }
 static bool temporal_scene_size(uint32_t w, uint32_t h) { return w >= 640 && h >= 360; }
 static bool temporal_scene_format(VkFormat f) { return f == VK_FORMAT_B10G11R11_UFLOAT_PACK32; }
 static bool pre_bloom_wanted(int) { return false; }
@@ -626,7 +629,7 @@ constexpr int64_t kWantNs = 1000000000;
 static int64_t g_ur_now_ns = 10000000000LL;
 static int g_ur_clock_calls = 0;
 static int64_t fake_ur_now_ns() { g_ur_clock_calls++; return g_ur_now_ns; }
-static std::atomic<int64_t> wanted_at{0};
+inline std::atomic<int64_t> g_wanted_at{0};
 struct Sample {};
 @UR_WANTED@
 } // namespace upscale_route_test
@@ -649,6 +652,12 @@ static void test_gp_table_log() {
     g_fast_on = false;
     for (int i = 0; i < 10; i++) gp_table_check_log(false);
     CHECK(g_gp_checked == 2 && g_steady_calls == 14);
+    // RX_VK_DRAW_OVERHEAD_LEAN=1's draw calls it once in 4096 draws already: no second sampling on top
+    g_fast_on = true;
+    draw_overhead_lean_mode = 1;
+    for (int i = 0; i < 10; i++) gp_table_check_log(false);
+    CHECK(g_gp_checked == 2 && g_steady_calls == 24);
+    draw_overhead_lean_mode = 0;
 }
 
 static void test_desc_slots_kept() {
@@ -871,7 +880,7 @@ static void test_scene_draw_fast_exits() {
     // 3. upscale_route::wanted() per-recording QPC cache
     g_fast_on = true;
     upscale_route_test::begin_recording();
-    upscale_route_test::wanted_at.store(0);
+    upscale_route_test::g_wanted_at.store(0);
     upscale_route_test::g_ur_clock_calls = 0;
     CHECK(!upscale_route_test::wanted());
     CHECK(upscale_route_test::g_ur_clock_calls == 0);
@@ -888,12 +897,13 @@ static void test_scene_draw_fast_exits() {
     CHECK(upscale_route_test::wanted());
     CHECK(upscale_route_test::g_ur_clock_calls == 4);
 
-    // Expiry past kWantNs (1s) is seen after begin_recording() and cached as false
+    // Expiry past kWantNs (1s) is seen after begin_recording(): the request is cleared (wanted_fast() reads 0 again)
     upscale_route_test::g_ur_now_ns += 1500000000LL;
     CHECK(upscale_route_test::wanted()); // still cached within same recording
     upscale_route_test::begin_recording();
     for (int i = 0; i < 20; i++) CHECK(!upscale_route_test::wanted());
     CHECK(upscale_route_test::g_ur_clock_calls == 5);
+    CHECK(upscale_route_test::g_wanted_at.load() == 0);
 }
 
 static void test_targets_cache_parity() {
@@ -1069,8 +1079,13 @@ BROKEN_VARIANTS = [
     ),
     (
         "upscale_route wanted ignores changed want timestamp",
-        "    if (draw_self_fast_on() && want_cached && want_cached_at == at) return want_cached_val;",
-        "    if (draw_self_fast_on() && want_cached) return want_cached_val;",
+        "    if (draw_self_fast_on() && want_cached && want_cached_at == at) return true;",
+        "    if (draw_self_fast_on() && want_cached) return true;",
+    ),
+    (
+        "gp_table_check_log samples again under RX_VK_DRAW_OVERHEAD_LEAN=1",
+        "draw_self_fast_on() && draw_overhead_lean_mode != 1 &&",
+        "draw_self_fast_on() && draw_overhead_lean_mode >= 0 &&",
     ),
     (
         "bare_targets ignores viewport change",

@@ -179,11 +179,15 @@ extern "C" fn range(a: u64, n: u64) -> *mut core::ffi::c_void {
     native_hook::mem::host(a, n).map_or(core::ptr::null_mut(), <*mut u8>::cast)
 }
 
-/// The kernels' resolver of the ranges a routine writes: as [`range`], and null when any byte lies in the game's main
-/// module (its code and read-only data, which the routine never writes). The same on the plain path and in check mode.
+/// The kernels' resolver of the ranges a routine writes: as [`range`], and null when any byte lies in the game's loaded
+/// image (every module the host reports: rtld, main, the subsdks, the sdk; their code and data, which the routine never
+/// writes). The same on the plain path and in check mode.
 extern "C" fn store(a: u64, n: u64) -> *mut core::ffi::c_void {
-    let image = host_sys::info::main_image();
-    if image.size != 0 && native_hook::mem::overlaps(a, n, image.base, image.size) {
+    let (base, end) = host_sys::info::image_span();
+    let main = host_sys::info::main_image();
+    if (end > base && native_hook::mem::overlaps(a, n, base, end - base))
+        || (main.size != 0 && native_hook::mem::overlaps(a, n, main.base, main.size))
+    {
         return core::ptr::null_mut();
     }
     range(a, n)

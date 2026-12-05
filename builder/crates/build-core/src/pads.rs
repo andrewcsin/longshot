@@ -1354,7 +1354,10 @@ mod sdl {
                 }
                 // SAFETY: plain call.
                 let ok = unsafe { (c.init)(INIT_GAMEPAD) };
-                if !ok {
+                if ok {
+                    // (once a builder's life: a player's log says the builder reads the controllers for the game)
+                    tracing::info!("pads: SDL3's gamepads started: the builder reads the game's controllers");
+                } else {
                     tracing::warn!("pads: SDL3's gamepads could not be started: the game sees no controllers");
                 }
                 ok

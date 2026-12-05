@@ -20,9 +20,9 @@
 //! native-animation/README.md says how that was found, routine by routine). The palette's loops: the palette, and x10,
 //! the one register the rest of `f_81500200` reads of what the loops leave.
 //!
-//! Each hook is a hook site (docs/dev/reference/hooks.md): the `animation.*` rows of `game/sites/sites.toml`. The callbacks
-//! are engine callbacks ([`callbacks`], installed at start by `game_core::engine`); `animation.paletteEnd`, at the loops' way
-//! out, gets its own only in check mode.
+//! Each hook is a hook site (docs/dev/reference/hooks.md): the `animation.*` rows of `game/sites/sites.toml`. The
+//! callbacks are engine callbacks ([`callbacks`], installed at start by `game_core::engine`); `animation.paletteEnd`, at
+//! the loops' way out, gets its own only in check mode.
 //!
 //! - `HOS_NATIVE_ANIMATION=0`: no callback is installed: every call runs lifted, as without this.
 //! - unset or `1`: a call on the host when its kernel can give the game's bits, else lifted. `HOS_AB` may flip it to

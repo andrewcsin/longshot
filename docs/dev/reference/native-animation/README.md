@@ -35,16 +35,16 @@ A hook writes those and what the rest of its own routine reads, and no other reg
 - Everything else a routine leaves (its scratch registers, the flags) is dead at its return. How that was found: every
   call site of each routine (its BL and B words, and the data words that hold its entry: the g3d tables it is reached
   through), then a data-flow walk over the game's code from each return, both ways at each branch, up through the
-  callers' own returns to their callers (three levels), each register a routine may leave otherwise marked: no read of
-  one before a write. The blends: their four direct callers (f_814f59a0, f_814f5a60, f_814f63a0, f_814f64a0, which
-  the g3d blend tables reach from f_802c83c0's tail jump, called from f_802c6ac0 and f_802c7420) and f_814f9000's three
-  calls through the blend table. The rotation rows: the two calls through the converter slot, in f_802c8520 and
+  callers' own returns to their callers (one to three levels), each register a routine may leave otherwise marked: no
+  read of one before a write. The blends: their four direct callers (f_814f59a0, f_814f5a60, f_814f63a0, f_814f64a0,
+  which the g3d blend tables reach from f_802c83c0's tail jump, called from f_802c6ac0 and f_802c7420) and f_814f9000's
+  three calls through the blend table. The rotation rows: the two calls through the converter slot, in f_802c8520 and
   f_814f5000. The curves: their twelve calls in f_814f3500, f_814f3620, f_814f3900 and f_814f3d80, and those routines'
-  callers through the calc table (f_802c73c0, then f_802c6ac0 and f_802c7420). The world and bone matrices: their
-  kits' port notes found the same by the same method (f_81501180 is a tail branch of f_81500960, reached from
-  f_802ca820, f_802ce300 and f_802cf7f0; f_814f9460 a tail branch of f_802c8380, called from f_802c6ac0 and
-  f_802c7420). At a later call an argument register not written since the return is not that call's argument (each
-  callee reads only the arguments its caller sets).
+  callers through the calc table (f_802c73c0, then f_802c6ac0 and f_802c7420). The world and bone matrices: their kits'
+  port notes found the same by the same method (f_81501180 is a tail branch of f_81500960, reached from f_802ca820,
+  f_802ce300 and f_802cf7f0; f_814f9460 a tail branch of f_802c8380, called from f_802c6ac0 and f_802c7420). At a later
+  call an argument register not written since the return is not that call's argument (each callee reads only the
+  arguments its caller sets).
 - **The palette's loops** are entered just after the call that returns the palette's buffer, nothing done. The hook
   binds the model object (x19) and the buffer (x0) to the kernel's call; the kernel computes every matrix of the
   palette into a buffer of the thread's, and the hook stores them at the palette's buffer. After the loops f_81500200

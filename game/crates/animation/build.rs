@@ -1,5 +1,5 @@
-//! The animation kernels (`kernels/*.c`, C written from the specs in docs/dev/reference/native-animation/) compiled into
-//! this crate, so they reach the game inside `liblongshot_rs.a` with the Rust that calls them.
+//! The animation kernels (`kernels/*.c`, C written from the specs in docs/dev/reference/native-animation/) compiled
+//! into this crate, so they reach the game inside `liblongshot_rs.a` with the Rust that calls them.
 //!
 //! One file a kit ([`KERNELS`]): a piece is dropped by taking its file out of the list (with its module in `src/` and
 //! its sites), the others untouched. Clang only ([`refuse_other_than_clang`]). Plain C (gnu11) that needs no runtime:
@@ -71,7 +71,8 @@ fn refuse_other_than_clang(b: &cc::Build) {
     }
 }
 
-/// No build for MSVC: the builder and the game are built for `x86_64-pc-windows-gnullvm` with llvm-mingw, on Windows too.
+/// No build for MSVC: the builder and the game are built for `x86_64-pc-windows-gnullvm` with llvm-mingw, on Windows
+/// too.
 fn refuse_msvc() {
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         panic!(

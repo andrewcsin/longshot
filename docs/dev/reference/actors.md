@@ -424,8 +424,7 @@ also after a map change; turned off in play, the next hit landed.
 
 - Whether the game freezes far actors, and how far: such an actor is removed and spawned again with a new key.
 - The fields marked read from the code (`lifter`, `target`, `action`, velocity, ground) on a few actors.
-- `sourceKind` and `damageType` on what a run has not had yet: a boomerang or hookshot hit that deals damage (on the
-  enemies tried they only stun), a scripted hit (internal, marked Link's), and Linux.
+- `sourceKind` and `damageType` on Linux.
 - Writes: a life, a position and `shown` set on an Octorok hold, and a scripted hit kills it the game's way.
 - A lit bomb lights, counts down and blows up; an answered `isDead` changes what its tree does, and nothing else.
 - Attaching: which bones follow as expected, each mode, and a child that lasts (an unbreakable one, such as

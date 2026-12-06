@@ -2271,7 +2271,7 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
                 const bool layered = hud.ready && hudless && hud.layered;
                 const VkImage present_src = layered ? hud.hudless.image : fg.frames[cur].image;
                 const VkImage hudless_src = (!layered && hud.ready && hudless) ? hud.hudless.image : VK_NULL_HANDLE;
-                const float max_lum = native_pq ? (float)std::clamp(opts.hdr_peak, 400, 10000) : 1.0f;
+                const float max_lum = native_pq ? (float)std::clamp(settings_now().hdr_peak_brightness, 400, 10000) : 1.0f;
                 const int ask = blend ? made_n : 0;
                 const VkImage out_img = ask == 1 ? set->frame[made_slot[0]].image : VK_NULL_HANDLE;
                 fsr4_given = true;
@@ -2369,7 +2369,7 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
             const bool layered = hud.ready && hudless && hud.layered;
             const VkImage present_src = layered ? hud.hudless.image : fg.frames[cur].image;
             const VkImage hudless_src = (!layered && hud.ready && hudless) ? hud.hudless.image : VK_NULL_HANDLE;
-            const float max_lum = native_pq ? (float)std::clamp(opts.hdr_peak, 400, 10000) : 1.0f;
+            const float max_lum = native_pq ? (float)std::clamp(settings_now().hdr_peak_brightness, 400, 10000) : 1.0f;
             fsr4_given = true;
             const int n = fsr4_fg_frames(cmd, prefetched, present_src, hudless_src, uw, uh, color_format, blend ? m - 1 : 0,
                                          set->frame[0].image, blend, native_pq, max_lum, sequence);

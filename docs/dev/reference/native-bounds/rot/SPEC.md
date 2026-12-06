@@ -22,7 +22,7 @@ multiply-add: the exact value of `a * b + c`, rounded once. `fma(-a, b, c)` is t
 two values.
 
 **Constants.** `0.25`, `-0.5`, `1.0`, `-1.0` are exact. `TINY` is `2^-52` (bit pattern `0x3cb0000000000000`). `eps` is
-an input read at run time (section 1).
+an input (section 1), read at run time.
 
 ## 1. Inputs
 

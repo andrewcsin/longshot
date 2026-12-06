@@ -1,7 +1,7 @@
 //! Compile the specification kernels with the game's floating-point and CPU settings.
 fn main() {
     assert_ne!(std::env::var("CARGO_CFG_TARGET_ENV").as_deref(), Ok("msvc"), "bounds requires llvm-mingw on Windows");
-    // The model box and rotation kernels save and restore MXCSR. Use their gated Clang build.
+    // The model-box kernel saves and restores MXCSR. Use its gated Clang build.
     let mut build = cc::Build::new();
     let tool = build.get_compiler();
     if !tool.is_like_clang() {

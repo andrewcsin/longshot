@@ -10,7 +10,7 @@ The default Cargo feature `rotation` builds the kernel and installs its sites. R
 
 The rotation kernel computes a relative quaternion from the two matrices in the object. Both exits receive the complete register state, including the cleared upper lanes of scalar destinations, zero-extended threshold words and the final floating-point comparison flags. The hook saves three frame words and preserves incoming FPSR. Check mode compares all integer and vector register bits, flags, FPSR and the twelve saved bytes.
 
-The kernel’s seven intermediate fields (`x`, `y`, `z`, `axis_len`, `axis_inv`, `q_scaled` and `axis_scaled`) also determine architectural scratch results. Timing against the pinned main lift decides whether this feature stays enabled.
+The kernel’s seven intermediate fields (`x`, `y`, `z`, `axis_len`, `axis_inv`, `q_scaled` and `axis_scaled`) also determine architectural scratch results. The installed callback measured 115.74 ns per call against 164.04 ns for the pinned lift on a busy PC. Rotation stays enabled. [Proof and measurement](../../../docs/dev/reference/native-bounds/README.md#transform-history-rotation)
 
 The engine supports one destination per jump. The rotation entry jumps to the arc cosine on that answer. For a zero angle it holds the answer on the current guest thread until the following site, reached through the existing error test. That site writes the answer and jumps to the zero-angle continuation. A decline leaves both registers and memory intact. In check mode, two exit observers compare the translated continuation with the private prediction and retain the translated result. The final counts include predictions that never reached either observer.
 

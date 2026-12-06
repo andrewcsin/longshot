@@ -423,12 +423,44 @@ pub(crate) fn on_guide_set(cx: &mut SiteCx<'_, '_>) -> i32 {
     0
 }
 
-/// The buttons shown and the smallest under the mouse (a slot inside a panel).
+/// The object a pane is part of: its owner, or with [`layout::PANE_FLAG_INDIRECT`] its owner's holder's.
+fn pane_owner(pane: u64) -> u64 {
+    let flags = layout::PANE_FLAGS.read(pane).unwrap_or(0);
+    let at = if flags & layout::PANE_FLAG_INDIRECT != 0 {
+        peek64(pane.wrapping_add(layout::PANE_OWNER)).wrapping_add(layout::PANE_OWNER_INDIRECT)
+    } else {
+        pane.wrapping_add(layout::PANE_OWNER)
+    };
+    peek64(at)
+}
+
+/// A page object's name (the pause menu's: [`layout::PAGES`]).
+fn page_name(obj: u64) -> String {
+    text_at(layout::PAGE_NAME_WALK.iter().fold(obj, |p, &o| peek64(p.wrapping_add(o))), 96)
+}
+
+/// The pause menu's page a button is on (0 Collection, 1 Equipment, 2 Items, 3 System), if it is on one.
+fn pause_page(button: u64) -> Option<usize> {
+    let name = page_name(pane_owner(button));
+    layout::PAGES.iter().position(|p| *p == name)
+}
+
+/// The buttons shown and the smallest under the mouse (a slot inside a panel). On the pause menu, only the page shown
+/// (the focused button's): a page it has turned away from keeps its buttons' boxes where it was last drawn, partway
+/// through its slide, and a picture wider than 16:9 shows the mouse over them (at 21:9 on Collection, the Items
+/// page's slots at the right, over Collection's own column and past it).
 fn hit_test(screen: u64, h: &mut Hit) {
     h.n = 0;
     h.hit = 0;
+    let mut shown = None;
+    each_entry(screen, 400, |button| {
+        if shown.is_none() && layout::BUTTON_STATE.read(button).is_some_and(|s| s != 0) {
+            shown = pause_page(button);
+        }
+    });
     each_entry(screen, 400, |button| {
         if h.n < 128
+            && (shown.is_none() || pause_page(button).is_none_or(|p| Some(p) == shown))
             && let Some(r) = button_rect(button)
         {
             h.rect[h.n] = r;
@@ -812,17 +844,10 @@ impl Mouse {
             PAUSE_SCREEN.store(screen, Ordering::Relaxed);
             TICKS.store(0, Ordering::Relaxed);
         }
-        let flags = layout::PANE_FLAGS.read(pane).unwrap_or(0);
-        let at = if flags & layout::PANE_FLAG_INDIRECT != 0 {
-            peek64(pane.wrapping_add(layout::PANE_OWNER)).wrapping_add(layout::PANE_OWNER_INDIRECT)
-        } else {
-            pane.wrapping_add(layout::PANE_OWNER)
-        };
-        let obj = peek64(at);
+        let obj = pane_owner(pane);
         self.focused_button = pane;
         self.asked = 0;
-        let name_at = layout::PAGE_NAME_WALK.iter().fold(obj, |p, &o| peek64(p.wrapping_add(o)));
-        let page = text_at(name_at, 96);
+        let page = page_name(obj);
         if let Some(i) = layout::PAGES.iter().position(|p| *p == page) {
             self.page_now = i as i32;
         }

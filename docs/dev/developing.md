@@ -724,8 +724,7 @@ a built `longshot_vk.dll` (`.so`) with a host of its own, writes synthetic NVN w
 storage, index and vertex buffers, and programs of a few hand-encoded instructions that read them; no game code or data),
 and replays it on the real Vulkan device: the real `replay()`, `draw()` and `dispatch()`. It times each frame's replay
 and reports the time per draw or dispatch; with `--census` it also counts and hashes every Vulkan command the renderer
-records, and reads back the picture (each draw covers most of the target, moved by a uniform buffer's value: the
-last draws show) and the storage buffers the dispatches wrote.
+records, and reads back the picture (each draw covers most of the target: the last draws show) and the storage buffers the dispatches wrote.
 
 1. Build each renderer: `python -I scripts/dev.py vk` builds `build-windows/vk-work/build/longshot_vk.dll`.
    Copy `main`'s aside before building the change.

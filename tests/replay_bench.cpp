@@ -1160,9 +1160,9 @@ Scene make_scene(const Options& o, const World& w, const std::string& kind) {
     if (kind == "draws" || kind == "mixed")
         for (int i = 0; i < o.draws; i++) {
             const size_t step = static_cast<size_t>(i / every);
-            // (each round of the programs, the uniform buffers and textures move on by one: a program meets other
-            // bindings each round, as a game's do)
-            const size_t at = step + step / w.gfx.size();
+            // (program p in round k of the programs binds from p + k: it meets the next uniform buffers and textures
+            // each round, whatever the number of programs, as a game's programs meet other bindings)
+            const size_t at = step % w.gfx.size() + step / w.gfx.size();
             if (i % every == 0) {
                 s.op(NOP_BIND_PROGRAM, nvn_p_bind_program{w.gfx[step % w.gfx.size()], 0x1f});
                 for (int u = 0; u < o.ubos; u++)
@@ -1187,7 +1187,7 @@ Scene make_scene(const Options& o, const World& w, const std::string& kind) {
         }
     if (kind == "dispatches" || kind == "mixed")
         for (int i = 0; i < o.dispatches; i++) {
-            const size_t step = static_cast<size_t>(i / every), at = step + step / w.compute.size();
+            const size_t step = static_cast<size_t>(i / every), at = step % w.compute.size() + step / w.compute.size();
             if (i % every == 0) {
                 s.op(NOP_BIND_PROGRAM, nvn_p_bind_program{w.compute[step % w.compute.size()], 0x20});
                 s.op(NOP_BIND_UBO, nvn_p_bind_buf{5, 0, w.ubos[at % w.ubos.size()], 256});

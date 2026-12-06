@@ -157,9 +157,17 @@ either wording).
    nothing written, every register as given. A call the Arm faults on is never answered. A broken copy of each kernel
    (a corner, a word or a write wrong or dropped) shows mismatches through the same path. The support hook proof
    used the original fresh kernel.
-3. **In the game**: check-mode runs in the child Market and child Kakariko exercised the contact site on the
-   combined branch. Both runs logged zero answers, and the contact site was removed.
-   See [Contact in play](../../../../game/crates/physics/README.md#contact-in-play).
+3. **In the game** (2026-12-06): a build of all nine native areas merged (`native/all`), every native switch at
+   `check`, a few minutes each in the child Market and the child Kakariko: **0 mismatches** in both runs. In the
+   Market the vertex box answered 1,820,327 calls, the world box 868,075, the EPA box 49,344 and the relative placement
+   583,126, all of their calls; Kakariko the same pattern. The contact set-up, still installed in that build, answered
+   none of its calls, and its site was removed (see
+   [Contact in play](../../../../game/crates/physics/README.md#contact-in-play)); the body box was off.
+4. **CPU in the game**: the merged build with `HOS_AB` flipping `HOS_NATIVE_PHYSICS` within one run, the frame rate
+   capped at 60, the game process's CPU time split by A/B side, the child Market: **−0.17 %** with the switch on (mean
+   of three runs), within what this method resolves (an A/A run varies by about ±1 %). Offline, through the
+   production hook, each wired piece takes less time a call than main's lift
+   ([hook costs](../../../../game/crates/physics/README.md#hook-costs)).
 
 The checks are not in this repository: they need a dump of the game.
 
@@ -187,4 +195,4 @@ The checks are not in this repository: they need a dump of the game.
   checks the build's patch ranges for its grouping policy.
 - Check mode runs each kernel on private copies of the memory it is given (`src/shadow.rs`), so the lifted routine
   always runs on memory as the call found it; a call whose regions cannot all be copied is not counted as compared.
-- In-game timing and a whole Linux build remain open.
+- A Linux build and run remain open.

@@ -154,7 +154,7 @@ def check_sources():
     if not (i_cfg < i_prep < i_disp):
         raise SystemExit("FAIL: vk_fsr4_fg.cpp: wrong call order (must be Configure -> PrepareV2 -> FrameGeneration)")
     # Verify Auto mode FSR 4 FG label is present in graphics mod.toml and menu does not auto-select FSR 4 FG or Anti-Lag 2
-    menu_fg = (VK / "menu" / "framegen.cpp").read_text(encoding="utf-8")
+    menu_fg = (VK / "settings" / "framegen.cpp").read_text(encoding="utf-8")
     mod_toml = (ROOT / "game" / "mods" / "graphics" / "mod.toml").read_text(encoding="utf-8")
     if '"Auto (FSR 4 FG)"' not in mod_toml:
         raise SystemExit('FAIL: game/mods/graphics/mod.toml missing "Auto (FSR 4 FG)"')

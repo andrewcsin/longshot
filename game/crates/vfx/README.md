@@ -12,7 +12,13 @@ The engine installs the particle hooks from `callbacks()`. The `PIECES` table in
 | Velocity | `velocity` | Particle random state, velocity attribute and optional stream bounds |
 | Emission | `count`, `packet`, `reschedule`, `advance` | Particle count, submission packet, interval and elapsed time |
 
-The site names have the `vfx.` prefix. Gravity, particle buffers, velocity and both creation stretches stay translated on every build until their specifications account for observable stack writes. Emitter bookkeeping runs on both CPU targets. Rotation and emission hooks install only on x86-64-v3. The fresh gravity, buffer, rotation and emission kernels can all answer on plain x86-64, where the translated paths measured faster. The closing log gives the answered calls, decline reasons, comparisons, mismatches and outstanding comparisons for each piece.
+The site names have the `vfx.` prefix. Emitter bookkeeping runs on both CPU targets. Gravity, particle buffers, rotation and emission install on x86-64-v3. The translated paths measured faster on plain x86-64. Velocity and both creation stretches stay translated while potential stack readers in velocity and the creation entries stretch are checked. The closing log gives the answered calls, decline reasons, comparisons, mismatches and outstanding comparisons for each piece.
+
+## Stack residue
+
+Gravity left 280 bytes below its entry stack pointer in all 147 probe cases. The probe found no read before overwrite in 147 runs following the input data or in 588 randomized branch walks. Flipping the residual bytes produced no reproducible change to a later write. For particle buffers, none of the 94 cases wrote a frame byte below the stack pointer at the start of the stretch. The enclosing function's frame already exists there, and its continuation overwrites or discards the stretch's temporaries.
+
+The probe sampled up to 40 caller sites and zero-filled unknown memory. It followed each continuation for up to three returns above the caller or one million instructions, ending earlier on a fault or when all residual bytes had been overwritten. A rarer path or a reader beyond that horizon could escape detection.
 
 ## Guest state
 

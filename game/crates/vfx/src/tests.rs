@@ -142,7 +142,7 @@ fn callbacks_and_comparison_on_high_guest_memory() {
         for &(name, _) in piece.heads {
             assert_eq!(
                 installed.iter().any(|(s, _)| *s == name),
-                piece.name == "ecalc" || (matches!(piece.name, "erows" | "emission") && fast()),
+                piece.name == "ecalc" || (matches!(piece.name, "gravity" | "pemit" | "erows" | "emission") && fast()),
                 "{name}"
             );
         }
@@ -206,12 +206,17 @@ fn callbacks_and_comparison_on_high_guest_memory() {
     MODE.store(u8::MAX, Relaxed);
     let returns: std::collections::BTreeSet<_> =
         PIECES.iter().filter(|p| p.installed()).flat_map(|p| p.returns).collect();
+    let checking = callbacks();
+    for name in ["vfx.pemitEnd", "vfx.pemitReturn"] {
+        assert!(!installed.iter().any(|(s, _)| *s == name));
+        assert_eq!(checking.iter().any(|(s, _)| *s == name), fast(), "{name}");
+    }
     assert_eq!(
-        callbacks().len() - returns.len(),
+        checking.len() - returns.len(),
         PIECES.iter().filter(|p| p.installed()).map(|p| p.heads.len() + p.ends.len()).sum::<usize>()
     );
     if !fast() {
-        let names: Vec<_> = callbacks().into_iter().map(|(name, _)| name).collect();
+        let names: Vec<_> = checking.into_iter().map(|(name, _)| name).collect();
         assert_eq!(names, ["vfx.clocks", "vfx.liveList", "vfx.clocksEnd", "vfx.liveListEnd", "vfx.updateReturn"]);
     }
     fake::write_u64(base + MASK, u64::MAX);

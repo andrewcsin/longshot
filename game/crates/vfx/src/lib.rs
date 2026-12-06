@@ -325,19 +325,13 @@ impl Piece {
     }
 }
 const PIECES: [Piece; 7] = [
-    Piece {
-        name: "gravity",
-        heads: &[("vfx.gravity", gravity)],
-        ends: &[],
-        returns: &[],
-        install: Install::Translated,
-    },
+    Piece { name: "gravity", heads: &[("vfx.gravity", gravity)], ends: &[], returns: &[], install: Install::V3 },
     Piece {
         name: "pemit",
         heads: &[("vfx.pemit", pemit)],
         ends: &[("vfx.pemitEnd", pemit_end)],
         returns: &["vfx.pemitReturn"],
-        install: Install::Translated,
+        install: Install::V3,
     },
     Piece {
         name: "ecalc",

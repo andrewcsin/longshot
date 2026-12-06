@@ -5,6 +5,12 @@ pub fn copy(at: u64, dst: &mut [u8]) -> Result<(), Error> {
     mem::hook_read(at, dst).then_some(()).ok_or(Error::Range)
 }
 
+/// A check-mode snapshot of bytes the routine may never load: `false`, with no fault and no page committed, where the
+/// guest has no memory behind them now. The caller leaves such bytes uncompared.
+pub fn snapshot(at: u64, dst: &mut [u8]) -> bool {
+    host_sys::mem::copy_out(at, dst)
+}
+
 pub fn read<const N: usize>(base: u64, offset: usize) -> Result<[u8; N], Error> {
     let at = base.checked_add(offset as u64).ok_or(Error::Range)?;
     let mut bytes = [0; N];

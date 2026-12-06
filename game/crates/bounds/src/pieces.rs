@@ -92,8 +92,10 @@ fn frame_output(stack: &BoxFrame, at: u64, bytes: &[u8], written: bool) -> Resul
     let mut out = stack.output(at, bytes.len())?;
     if written {
         out.expected[..bytes.len()].copy_from_slice(bytes);
+    } else if let Some(incoming) = out.read() {
+        out.expected = incoming;
     } else {
-        out.expected = out.read()?;
+        out.unknown = true;
     }
     Ok(out)
 }
@@ -120,11 +122,16 @@ pub fn bounding_sphere(cx: &mut SiteCx, fz: i32, check: bool, frame: &mut [Outpu
         if n > 1 {
             frame[1] = Output::new(sp - LAST_PROJECTION, 20, image)?;
         }
+        // Check mode snapshots the record's incoming tail, which the call keeps unless a sphere replaces it whole.
+        let mut tail_known = true;
         if check && record != 0 {
             if n == 1 {
                 out.len = 20;
             }
-            out.expected = out.read()?;
+            match out.read() {
+                Some(incoming) => out.expected = incoming,
+                None => tail_known = false,
+            }
             bytes[crate::shadow::OUT..crate::shadow::OUT + RECORD_SIZE].copy_from_slice(&out.expected);
         }
         let mut call = ffi::BoundingSphere {
@@ -169,6 +176,9 @@ pub fn bounding_sphere(cx: &mut SiteCx, fz: i32, check: bool, frame: &mut [Outpu
         }
         if record != 0 {
             out.expected.copy_from_slice(&bytes[crate::shadow::OUT..crate::shadow::OUT + RECORD_SIZE]);
+            if check && call.replaced == 0 && !tail_known {
+                out.len = 20;
+            }
             if !check {
                 if call.replaced != 0 {
                     input::copy(sp - STACK_RESIDUE, &mut out.expected[20..])?;

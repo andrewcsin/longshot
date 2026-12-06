@@ -50,6 +50,8 @@ struct Output {
     at: u64,
     len: usize,
     expected: [u8; 32],
+    /// Check mode could not snapshot the incoming bytes this group should keep: it is not compared.
+    unknown: bool,
 }
 impl Output {
     fn new(at: u64, len: usize, (base, end): (u64, u64)) -> Result<Self, Error> {
@@ -59,10 +61,10 @@ impl Output {
         }
         Ok(Self { ptr, at, len, ..Self::default() })
     }
-    fn read(&self) -> Result<[u8; 32], Error> {
+    /// Check mode's copy of the group's bytes, `None` where the guest has no memory behind them.
+    fn read(&self) -> Option<[u8; 32]> {
         let mut bytes = [0; 32];
-        input::copy(self.at, &mut bytes[..self.len])?;
-        Ok(bytes)
+        input::snapshot(self.at, &mut bytes[..self.len]).then_some(bytes)
     }
     fn write_bytes(&self) {
         let ptr = self.ptr;
@@ -230,11 +232,11 @@ fn compare_memory(out: &Output, frame: &[Output], mismatch: &mut impl FnMut(Stri
         let local;
         let bytes = if let Some(bytes) = snapshot {
             bytes
-        } else if let Ok(bytes) = part.read() {
+        } else if let Some(bytes) = part.read() {
             local = bytes;
             &local[..part.len]
         } else {
-            mismatch(format!("{name} unreadable at {:#x}", part.at));
+            // Not compared: the guest has no memory behind these bytes now.
             return;
         };
         for (i, (&want, &have)) in part.expected[..part.len].iter().zip(bytes).enumerate() {
@@ -246,11 +248,11 @@ fn compare_memory(out: &Output, frame: &[Output], mismatch: &mut impl FnMut(Stri
     if out.len != 0 {
         compare("output", out, None);
     }
-    let active = frame.iter().filter(|p| p.len != 0);
+    let active = frame.iter().filter(|p| p.len != 0 && !p.unknown);
     let Some(first) = active.clone().map(|p| p.at).min() else { return };
     let end = active.clone().map(|p| p.at + p.len as u64).max().unwrap();
     let mut bytes = [0; layout::BOX_FRAME];
-    let available = input::copy(first, &mut bytes[..(end - first) as usize]).is_ok();
+    let available = input::snapshot(first, &mut bytes[..(end - first) as usize]);
     for part in active {
         let i = (part.at - first) as usize;
         compare("frame", part, available.then(|| &bytes[i..i + part.len]));

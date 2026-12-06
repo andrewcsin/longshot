@@ -199,7 +199,7 @@ def main():
 
     # (uniform_range, the bug: with the snapshot on, it copied every uniform range from guest memory and the captures at
     # record time, a range the GPU writes earlier in the submission too; a range the guard knows is bound in place)
-    ranges = code_only(block(draw, "VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_t index) {"))
+    ranges = code_only(block(draw, "VkDescriptorBufferInfo uniform_range(DrawCtx& dx, const NvnState& s, const Stage& st, uint32_t index) {"))
     if "memory_gpu_written(" not in ranges or "const int gpu_written = snapshot" not in ranges:
         raise SystemExit("FAIL: uniform_range copies a uniform range the GPU wrote earlier in the submission (it does not ask "
                          "whether the GPU wrote it): the draw gets the bytes from before the GPU's write")

@@ -174,6 +174,7 @@ VkDescriptorBufferInfo cached_bank(const NvnState& s, const Stage& st) {
     const uint32_t index = 0, used = 16;
     const uint64_t align = 256;
     VkDescriptorBufferInfo bi{VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
+    DrawCtx& dx = dcx();   // (uniform_range's parameter: the context of the build asking)
     /* BANK_BRANCH */
     return bi;
 }

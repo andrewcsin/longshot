@@ -787,8 +787,10 @@ static int ubo_ssbo_fast_mode = 1;
 @DESC_WRITER_STRUCT@
 static DescWriter g_dw;
 static DescWriter& dw() { return g_dw; }
+struct DrawCtx {};   // (vk_draw.cpp's context block: update_ubo_descriptors passes it to uniform_range)
+static DrawCtx g_dx;
 
-static VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_t index) {
+static VkDescriptorBufferInfo uniform_range(DrawCtx&, const NvnState& s, const Stage& st, uint32_t index) {
     g_uniform_range_calls++;
     const nvn_p_bind_buf& u = s.ubo[st.nvn_stage][index - 3];
     if (!u.addr) return {VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
@@ -806,7 +808,7 @@ static void init_writer(DescWriter& w, const NvnState& s, const Program& p) {
     w.ubo_delta_safe = true;
     for (uint32_t k = 0; k < 4; k++) {
         const uint32_t slot = 3 + k;
-        const VkDescriptorBufferInfo bi = uniform_range(s, p.stages[0], slot);
+        const VkDescriptorBufferInfo bi = uniform_range(g_dx, s, p.stages[0], slot);
         w.bufs.push_back(bi);
         const nvn_p_bind_buf& u = s.ubo[0][k];
         w.ubo_entries.push_back({k, k, 0, (uint8_t)slot, 0, u.addr, u.size, g_ub_gen, g_bind_stamp, g_cap_view, bi});
@@ -826,37 +828,37 @@ static void run_tests() {
     init_writer(g_dw, s, p);
     std::vector<uint32_t> dirty;
     g_uniform_range_calls = 0;
-    update_ubo_descriptors(s, p, dirty);
+    update_ubo_descriptors(g_dx, s, p, dirty);
     CHECK(g_uniform_range_calls == 0 && dirty.empty());
 
     // With live Grass distance, slot 3 must be resolved even when its binding is unchanged.
     ubo_ssbo_fast_mode = 0;
-    update_ubo_descriptors(s, p, dirty);
+    update_ubo_descriptors(g_dx, s, p, dirty);
     CHECK(g_uniform_range_calls == 1 && dirty.empty());
     ubo_ssbo_fast_mode = 1;
     g_uniform_range_calls = 0;
 
     // Change only slot 4 -> exactly 1 uniform_range call
     s.ubo[0][1].addr += 0x100;
-    update_ubo_descriptors(s, p, dirty);
+    update_ubo_descriptors(g_dx, s, p, dirty);
     CHECK(g_uniform_range_calls == 1 && dirty.size() == 1 && dirty[0] == 1);
 
     // Bump ub_gen -> all 4 recomputed
     dirty.clear();
     g_ub_gen++;
-    update_ubo_descriptors(s, p, dirty);
+    update_ubo_descriptors(g_dx, s, p, dirty);
     CHECK(g_uniform_range_calls == 5 && dirty.size() == 4);
 
     // Bump gpu_bind_stamp -> all 4 recomputed
     dirty.clear();
     g_bind_stamp++;
-    update_ubo_descriptors(s, p, dirty);
+    update_ubo_descriptors(g_dx, s, p, dirty);
     CHECK(g_uniform_range_calls == 9 && dirty.size() == 4);
 
     // Bump cap_view -> all 4 recomputed
     dirty.clear();
     g_cap_view++;
-    update_ubo_descriptors(s, p, dirty);
+    update_ubo_descriptors(g_dx, s, p, dirty);
     CHECK(g_uniform_range_calls == 13 && dirty.size() == 4);
 
     // DescWriter::reset clears ubo_entries cleanly
@@ -883,7 +885,7 @@ static void run_tests() {
             if (step % 43 == 0) g_bind_stamp++;
             if (step % 61 == 0) g_cap_view++;
             std::vector<uint32_t> dirty_step;
-            update_ubo_descriptors(s, p, dirty_step);
+            update_ubo_descriptors(g_dx, s, p, dirty_step);
             if (mode == 1) {
                 CHECK(ref_dirties[step] == dirty_step);
                 CHECK(g_dw.bufs.size() == ref_bufs[step].size());

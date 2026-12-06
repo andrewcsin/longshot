@@ -78,7 +78,7 @@ def main():
     args = p.parse_args()
     src = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
 
-    ranges = block(src, "VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_t index) {")
+    ranges = block(src, "VkDescriptorBufferInfo uniform_range(DrawCtx& dx, const NvnState& s, const Stage& st, uint32_t index) {")
     code = "\n".join(line.split("//")[0] for line in ranges.splitlines())
     if "static const bool snapshot = ub_snapshot_wanted();" not in code:
         raise SystemExit("FAIL: uniform_range no longer asks ub_snapshot_wanted whether to snapshot the uniforms")

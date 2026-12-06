@@ -44,7 +44,7 @@ bool memory_read_as_submitted(uint64_t, void* dst, uint64_t n) {
     std::memcpy(dst, game.data(), n);
     return true;
 }
-uint64_t stream_alloc(uint64_t, uint64_t) { return 0; }
+uint64_t stream_alloc_in(Stream*, uint64_t, uint64_t) { return 0; }
 void bind_index(VkCommandBuffer, VkBuffer, uint64_t, VkIndexType type) { ++binds, bound_type = type; }
 void vkCmdDrawIndexed(VkCommandBuffer, uint32_t count, uint32_t instances, uint32_t, int32_t, uint32_t) {
     ++draws, drawn_count = (int)count, drawn_instances = (int)instances;

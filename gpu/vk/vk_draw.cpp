@@ -908,11 +908,9 @@ bool stream_insert(RecordingRes& r, size_t index, uint64_t bytes) {
     return true;
 }
 /// The recording goes on in its next stream (made when the slot has none yet, twice the last one's size up to 32 MB, or the size asked)
-bool stream_next(uint64_t need) {
+bool stream_next(RecordingRes& r, uint64_t need) {
     constexpr uint64_t mb = 1ull << 20;
-    RecordingRes* const cur = dcx().cur;
-    if (!cur || need > UINT64_MAX - (mb - 1)) return false;
-    RecordingRes& r = *cur;
+    if (need > UINT64_MAX - (mb - 1)) return false;
     if (r.si >= r.streams.size()) return false;
     if (r.si + 1 < r.streams.size() && r.streams[r.si + 1].size >= need) {
         r.si++;
@@ -933,9 +931,9 @@ bool stream_next(uint64_t need) {
     r.size = r.streams[r.si].size, r.used = 0;
     return true;
 }
-/// Room for n bytes at align in the recording's stream, moving it to a bigger one when there is none (false: no room)
-bool stream_reserve(uint64_t n, uint64_t align) {
-    RecordingRes* const cur = dcx().cur;
+/// Room for n bytes at align in the recording's stream cur (the context's, DrawCtx::cur; null: no recording), moving it to a
+/// bigger one when there is none (false: no room)
+bool stream_reserve_in(RecordingRes* cur, uint64_t n, uint64_t align) {
     if (!cur || !cur->stream || !cur->mapped || !align || (align & (align - 1))) return false;
     if (cur->used <= cur->size) {
         const uint64_t padding = (0 - cur->used) & (align - 1);
@@ -943,19 +941,20 @@ bool stream_reserve(uint64_t n, uint64_t align) {
         if (padding <= left && n <= left - padding) return true;
     }
     if (n > UINT64_MAX - align) return false;
-    if (stream_next(n + align)) return true;
+    if (stream_next(*cur, n + align)) return true;
     static int logged;
     if (logged++ < 4) logf("vk: the recording's stream is full (%llu MB)", (unsigned long long)(cur->size >> 20));
     return false;
 }
-/// Space in the recording's stream (UINT64_MAX when there is none; the buffer is cur->stream and cur->mapped after the call)
-uint64_t stream_alloc(uint64_t n, uint64_t align) {
-    if (!stream_reserve(n, align)) return UINT64_MAX;
-    RecordingRes* const cur = dcx().cur;
+/// Space in the recording's stream cur (UINT64_MAX when there is none; the buffer is cur->stream and cur->mapped after the call)
+uint64_t stream_alloc_in(RecordingRes* cur, uint64_t n, uint64_t align) {
+    if (!stream_reserve_in(cur, n, align)) return UINT64_MAX;
     const uint64_t at = (cur->used + align - 1) & ~(align - 1);
     cur->used = at + n;
     return at;
 }
+/// stream_alloc_in in the context's recording (ub_overlay's allocator, vk_draw.h)
+uint64_t stream_alloc(uint64_t n, uint64_t align) { return stream_alloc_in(dcx().cur, n, align); }
 
 VkBuffer zero_buffer = VK_NULL_HANDLE;   // (attributes the program reads that no stream supplies; 64 KB of zeros)
 VmaAllocation zero_alloc = nullptr;
@@ -4958,9 +4957,9 @@ constexpr size_t kUbSnaps = 4096;   // (a thread's: a recording in the market he
 TLS_OBJECT(ub_snaps, std::vector<UbSnap>)
 /// The slot of (addr, n) in the thread's table: its own (hit: this recording's copy, with these captures in view), or one to fill
 /// (another recording's, or this one's of the range with other captures in view); nullptr when 16 probes found neither
-UbSnap* ub_snap_slot(uint64_t addr, uint64_t n, uint64_t view, bool& hit) {
+UbSnap* ub_snap_slot(DrawCtx& dx, uint64_t addr, uint64_t n, uint64_t view, bool& hit) {   // (dx: uniform_range's context)
     hit = false;
-    RecordingRes* const cur = dcx().cur;
+    RecordingRes* const cur = dx.cur;
     if (!cur) return nullptr;
     std::vector<UbSnap>& snaps = ub_snaps();
     if (snaps.empty()) snaps.resize(kUbSnaps);
@@ -5073,10 +5072,10 @@ inline void ubo_ssbo_fast_log_summary_if_due() {
 
 /// Resolves a read-only UBO/SSBO GPU range through the per-thread 64x2-way L1 ReadSpanTable when
 /// RX_VK_UBO_SSBO_FAST is on, validating 1:1 parity against gpu_buffer_bind in =check mode.
-[[gnu::always_inline]] inline BufferRef fast_read_bind(uint64_t addr, uint64_t size) {
+[[gnu::always_inline]] inline BufferRef fast_read_bind(DrawCtx& dx, uint64_t addr, uint64_t size) {   // (dx: the build's context)
     if (ubo_ssbo_fast_mode == 0) return gpu_buffer_bind(addr, size, false);
     const uint64_t stamp = g_bind_stamp_fast.load(std::memory_order_relaxed);
-    ReadSpanTable& tl_read_span_table = dcx().tl_read_span_table;
+    ReadSpanTable& tl_read_span_table = dx.tl_read_span_table;
     if (ubo_ssbo_fast_mode == 1) {
         BufferRef b;
         if (tl_read_span_table.lookup(addr, size, stamp, b)) return b;
@@ -5120,7 +5119,8 @@ void draw_overhead_lean_begin_recording() {
     const int v = host && host->ab_value ? host->ab_value("RX_VK_DRAW_OVERHEAD_LEAN", env) : env;
     draw_overhead_lean_mode = std::clamp(v, 0, 2);
 }
-VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_t index) {
+/// (dx: the context of the build asking, taken once for it: build_descriptors, update_ubo_descriptors)
+VkDescriptorBufferInfo uniform_range(DrawCtx& dx, const NvnState& s, const Stage& st, uint32_t index) {
     VkDescriptorBufferInfo bi{VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
     const uint64_t align = std::max<uint64_t>(dev.props.limits.minUniformBufferOffsetAlignment, 16);
     uint32_t used = index < Shader::Info::MAX_CBUFS ? st.info.constant_buffer_used_sizes[index] : 0;
@@ -5133,9 +5133,8 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         FINE_N(FC_BANK_CALLS, 1);
         const uint32_t n = std::clamp<uint32_t>((used + 15) & ~15u, 16, 0xA00);
         BankCache& c = bank_cache()[index == 2][std::clamp(st.nvn_stage, 0, kNvnStages - 1)];
-        if (index == 0 && st.nvn_stage == 5 && dcx().grid_patch_want) {   // an upload of its own, patched on the GPU
-            DrawCtx& dx = dcx();
-            const uint64_t at = stream_alloc(n, align);
+        if (index == 0 && st.nvn_stage == 5 && dx.grid_patch_want) {   // an upload of its own, patched on the GPU
+            const uint64_t at = stream_alloc_in(dx.cur, n, align);
             if (at == UINT64_MAX) return bi;
             driver_bank_fill(s, 0, 5, dx.cur->mapped + at, n);
             dx.grid_patch_at = at, dx.grid_patch_buf = dx.cur->stream;
@@ -5173,9 +5172,9 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
             FINE_N(FC_BANK_SAME, 1);
             return {c.buf, c.at, n};
         }
-        const uint64_t at = stream_alloc(n, align);
+        RecordingRes* const cur = dx.cur;
+        const uint64_t at = stream_alloc_in(cur, n, align);
         if (at == UINT64_MAX) return bi;
-        RecordingRes* const cur = dcx().cur;
         FINE_N(FC_BANK_NEW, 1);
         FINE_N(FC_BANK_NEW_BYTES, n);
         std::memcpy(cur->mapped + at, tmp.data(), n);
@@ -5188,11 +5187,11 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         FINE_SCOPE(FT_C1);
         FINE_N(FC_C1_CALLS, 1);
         const uintptr_t key = (uintptr_t)&st;
-        RecordingRes* const cur = dcx().cur;
+        RecordingRes* const cur = dx.cur;
         auto it = cur->c1_at.find(key);
         const uint64_t n = std::max<uint64_t>((st.c1.size() + 15) & ~15ull, 16);
         if (it != cur->c1_at.end()) return {it->second.first, it->second.second, n};
-        const uint64_t at = stream_alloc(n, align);
+        const uint64_t at = stream_alloc_in(cur, n, align);
         if (at == UINT64_MAX) return bi;
         std::memset(cur->mapped + at, 0, n);
         std::memcpy(cur->mapped + at, st.c1.data(), st.c1.size());
@@ -5204,7 +5203,6 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         FINE_N(FC_UBO_CALLS, 1);
         const nvn_p_bind_buf& u = s.ubo[std::clamp(st.nvn_stage, 0, kNvnStages - 1)][index - 3];
         if (!u.addr) return bi;
-        const DrawCtx& dx = dcx();   // (once: what draw or dispatch set around the build)
         const uint64_t ub_prog_key = dx.ub_prog_key;
         RecordingRes* const cur = dx.cur;
         const uint64_t want = used ? std::max<uint64_t>(used, 16) : std::max<uint64_t>(u.size, 16);
@@ -5213,10 +5211,10 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         // (longshot) the mods' constant hooks (gfx.programs.scaleConstant; program_hooks.h): the copy the GPU reads, never the
         // game's memory (the grass system mod's Grass distance: game/mods/grass)
         if (const program_hooks::Table* hooks = ub_prog_key ? program_hooks_now() : nullptr;
-            hooks && hooks->has_constants(ub_prog_key) && stream_reserve(n, align)) {
+            hooks && hooks->has_constants(ub_prog_key) && stream_reserve_in(cur, n, align)) {
             uint64_t at = ub_overlay(u.addr, n, cur->mapped, stream_alloc, align);
             if (at == UINT64_MAX) {
-                at = stream_alloc(n, align);
+                at = stream_alloc_in(cur, n, align);
                 if (at == UINT64_MAX) return bi;
                 memory_read_as_submitted(u.addr, cur->mapped + at, n);
             }
@@ -5234,7 +5232,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         // (room first: the overlay copies into the stream's mapping, which a move to a bigger stream in the middle would change)
         const bool ub_may_overlap = ubo_ssbo_fast_mode == 0 || ub_active_may_overlap(u.addr, n);
         if (ubo_ssbo_fast_mode != 1 || ub_may_overlap) {
-            if (stream_reserve(n, align))
+            if (stream_reserve_in(cur, n, align))
                 if (const uint64_t at = ub_overlay(u.addr, n, cur->mapped, stream_alloc, align); at != UINT64_MAX) {
                     if (ubo_ssbo_fast_mode == 2 && !ub_may_overlap) {
                         ubo_ssbo_fast_checks++;
@@ -5274,7 +5272,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         // the copy is made from, do not have the GPU's bytes yet: memory_gpu_written)
         const int gpu_written = snapshot && memory_gpu_writes_any()
                                     ? memory_gpu_written(u.addr < (1ull << 40) ? u.addr : host->gpu_guest(u.addr), n) : 0;
-        BufferRef b = snapshot && !gpu_written ? BufferRef{} : fast_read_bind(u.addr, n);
+        BufferRef b = snapshot && !gpu_written ? BufferRef{} : fast_read_bind(dx, u.addr, n);
         // (the guard's: after a write in this submission, then in an earlier one; bound in place, copied all the same)
         static std::atomic<int64_t> after_gpu[2][2];
         if (gpu_written) after_gpu[gpu_written - 1][b && !(b.offset & (align - 1)) ? 0 : 1].fetch_add(1, std::memory_order_relaxed);
@@ -5284,10 +5282,10 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         static const int dedup = snapshot ? ub_snap_dedup_mode() : 0;   // (the recording's earlier copy of the range: ub_snap_slot)
         bool hit = false;
         const uint64_t view = dedup ? memory_capture_view() : 0;
-        UbSnap* memo = dedup ? ub_snap_slot(u.addr, n, view, hit) : nullptr;
+        UbSnap* memo = dedup ? ub_snap_slot(dx, u.addr, n, view, hit) : nullptr;
         if (dedup) ub_snap_count(hit && dedup == 1, n);
         if (hit && dedup == 1) return {memo->buf, memo->at, n};
-        const uint64_t at = stream_alloc(n, align);   // (unaligned or outside the pools: copied into the stream)
+        const uint64_t at = stream_alloc_in(cur, n, align);   // (unaligned or outside the pools: copied into the stream)
         if (at == UINT64_MAX) return bi;
         FINE_N(FC_UBO_STREAM, 1);
         // (as the submission had it, not as the game has rewritten it since: the captures' pages. A range the GPU wrote that
@@ -5713,7 +5711,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
             for (uint32_t k = 0; k < d.count; k++) {
                 const auto t0 = slow_desc_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                 const uint32_t buf_idx = (uint32_t)out.bufs.size();
-                const VkDescriptorBufferInfo bi = uniform_range(s, st, d.index + k);
+                const VkDescriptorBufferInfo bi = uniform_range(dx, s, st, d.index + k);
                 out.bufs.push_back(bi);
                 if (out.ubo_delta_safe && d.index + k >= 3 && d.index + k < 3 + 16) {
                     const nvn_p_bind_buf& u = s.ubo[ns][d.index + k - 3];
@@ -5878,7 +5876,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 const bool plausible = d.count == 1 || (size && size <= (256ull << 20) && host->gpu_guest(base));
                 BufferRef b = addr && plausible
                                   ? (ubo_ssbo_fast_mode != 0 && !d.is_written && !bare && !wide_n
-                                         ? fast_read_bind(base, n)
+                                         ? fast_read_bind(dx, base, n)
                                          : gpu_buffer_bind(base, n, d.is_written && !bare))
                                   : BufferRef{};
                 // a table entry's region that does not fit its pool this moment is bound smaller, down to 1 MB, rather than to
@@ -6394,7 +6392,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
     }
 }
 
-void update_ubo_descriptors(const NvnState& s, const Program& p, std::vector<uint32_t>& dirty_writes) {
+void update_ubo_descriptors(DrawCtx& dx, const NvnState& s, const Program& p, std::vector<uint32_t>& dirty_writes) {   // (dx: draw's)
     DescWriter& wr = dw();
     static const bool snap_uncached = ub_snapshot_wanted() && ub_snap_dedup_mode() != 1;
     const bool fast = desc_span_fast_on() && !slow_desc_timing() && !snap_uncached;
@@ -6411,7 +6409,7 @@ void update_ubo_descriptors(const NvnState& s, const Program& p, std::vector<uin
             }
         }
         const auto t0 = slow_desc_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-        const VkDescriptorBufferInfo bi = uniform_range(s, p.stages[e.st_index], e.slot);
+        const VkDescriptorBufferInfo bi = uniform_range(dx, s, p.stages[e.st_index], e.slot);
         if (slow_desc_timing()) slow_descriptor(t0, "uniform buffer", e.slot, bi.range);
         if (fast && e.slot >= 3 && e.slot < 3 + 16) {
             const nvn_p_bind_buf& u = s.ubo[e.nvn_stage][e.slot - 3];
@@ -11700,7 +11698,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         dirty_ubo_writes.clear();
         const UbReadsScope ub_reads;
         dx.ub_prog_key = p.key;
-        update_ubo_descriptors(s, p, dirty_ubo_writes);
+        update_ubo_descriptors(dx, s, p, dirty_ubo_writes);
         dx.ub_prog_key = 0;
     } else if (!same_desc) {
         PROF_HOT(PROF_DESC);
@@ -12196,7 +12194,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                 src[i] = v;
             }
         }
-        const uint64_t at6 = stream_alloc((uint64_t)quads * 6 * 4, 16);
+        const uint64_t at6 = stream_alloc_in(dx.cur, (uint64_t)quads * 6 * 4, 16);
         if (at6 == UINT64_MAX) SKIP_HERE();
         uint32_t* out = reinterpret_cast<uint32_t*>(dx.cur->mapped + at6);
         for (uint32_t q = 0; q < quads; q++) {
@@ -16025,7 +16023,7 @@ BufferRef stream_copy(const void* src, uint64_t n) {
     if (!cur || !n) return {};
     const uint64_t align = std::max<uint64_t>({256, dev.props.limits.minUniformBufferOffsetAlignment,
                                                dev.props.limits.minStorageBufferOffsetAlignment});
-    const uint64_t at = stream_alloc(n, align);
+    const uint64_t at = stream_alloc_in(cur, n, align);
     if (at == UINT64_MAX) return {};
     std::memcpy(cur->mapped + at, src, n);
     return {cur->stream, at, n, 0};
@@ -16035,7 +16033,7 @@ UniformUpload uniform_upload(uint64_t size) {
     RecordingRes* const cur = dcx().cur;
     if (!cur || !cur->stream || !cur->mapped || !size) return {};
     const uint64_t align = std::max<uint64_t>(256, dev.props.limits.minUniformBufferOffsetAlignment);
-    const uint64_t at = stream_alloc(size, align);
+    const uint64_t at = stream_alloc_in(cur, size, align);
     if (at == UINT64_MAX) return {};
     return {{cur->stream, at, size, 0}, cur->mapped + at, cur->stream_alloc};
 }

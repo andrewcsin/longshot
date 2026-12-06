@@ -600,22 +600,22 @@ def check_source_wiring():
         raise SystemExit("FAIL: vk_replay.cpp bench_frame missing ub_active_recompute()")
 
     # vk_draw.cpp wiring: draw_begin_recording, fast_read_bind check-mode heat guard, uniform_range, storage loop, and NO ib/draw_indexed changes
-    fast_fn = block(draw, "[[gnu::always_inline]] inline BufferRef fast_read_bind(uint64_t addr, uint64_t size) {")
+    fast_fn = block(draw, "[[gnu::always_inline]] inline BufferRef fast_read_bind(DrawCtx& dx, uint64_t addr, uint64_t size) {")
     if "tl_read_span_table.lookup(addr, size, stamp, cached, false)" not in fast_fn:
         raise SystemExit("FAIL: fast_read_bind check mode must pass count_heat=false to avoid double-counting heat")
     begin_fn = block(draw, "void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {")
     if "ubo_ssbo_fast_begin_recording();" not in begin_fn:
         raise SystemExit("FAIL: draw_begin_recording missing ubo_ssbo_fast_begin_recording()")
-    ur_fn = block(draw, "VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_t index) {")
+    ur_fn = block(draw, "VkDescriptorBufferInfo uniform_range(DrawCtx& dx, const NvnState& s, const Stage& st, uint32_t index) {")
     # (the mods' constant hooks, Grass distance's among them, are looked at only where a mod holds one: program_hooks_now)
     if "ub_prog_key ? program_hooks_now() : nullptr" not in ur_fn or "grass" in ur_fn.replace("the grass system mod's Grass distance: game/mods/grass", ""):
         raise SystemExit("FAIL: uniform_range does not take Grass distance from the mods' constant hooks alone")
     if ur_fn.index("ub_active_may_overlap(") > ur_fn.rindex("ub_overlay("):
         raise SystemExit("FAIL: uniform_range calls main ub_overlay before ub_active_may_overlap")
-    if "fast_read_bind(u.addr, n)" not in ur_fn:
+    if "fast_read_bind(dx, u.addr, n)" not in ur_fn:
         raise SystemExit("FAIL: uniform_range does not use fast_read_bind")
     bd_fn = block(draw, "void build_descriptors(const NvnState& s, const Program& p) {")
-    if "reuse_cached_ssbo" not in bd_fn or "fast_read_bind(base, n)" not in bd_fn:
+    if "reuse_cached_ssbo" not in bd_fn or "fast_read_bind(dx, base, n)" not in bd_fn:
         raise SystemExit("FAIL: build_descriptors storage loop missing reuse_cached_ssbo or fast_read_bind")
     dr_fn = block(draw, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
     if "fast_read_bind(" in dr_fn:

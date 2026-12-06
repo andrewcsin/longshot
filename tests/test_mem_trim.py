@@ -27,7 +27,7 @@ def main():
     need("c.buf = cur->stream" in uniform and uniform.count("return {c.buf, c.at, n};") == 2,
          "a bank-cache hit names the stream it was kept in")
     overlay = uniform.index("ub_overlay(u.addr")
-    need("stream_reserve(n, align)" in uniform[:overlay], "the overlay takes its mapping before its room is reserved")
+    need("stream_reserve_in(cur, n, align)" in uniform[:overlay], "the overlay takes its mapping before its room is reserved")
     nxt = block(draw, "bool stream_next(")
     need("r.streams[r.si].buffer" in nxt and "r.before += r.used" in nxt, "a stream move does not switch the buffer")
     begin = block(draw, "void draw_begin_recording(")

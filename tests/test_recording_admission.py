@@ -31,7 +31,7 @@ def main():
     assert 'std::vector<Stream> streams;' in record and 'std::vector<VkDescriptorPool> extra;' in record
     record = record.replace('std::vector<Stream> streams;', 'FaultVector<Stream> streams;')
     record = record.replace('std::vector<VkDescriptorPool> extra;', 'FaultVector<VkDescriptorPool> extra;')
-    markers = ['bool stream_next(', 'bool stream_reserve(', 'uint64_t stream_alloc(', 'BufferRef stream_copy(']
+    markers = ['bool stream_next(', 'bool stream_reserve_in(', 'uint64_t stream_alloc_in(', 'uint64_t stream_alloc(', 'BufferRef stream_copy(']
     if 'bool stream_insert(' in draw:
         markers.insert(0, 'bool stream_insert(')
     stream = '\n'.join(block(draw, marker) for marker in markers)

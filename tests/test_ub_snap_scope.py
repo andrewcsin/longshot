@@ -20,7 +20,7 @@ def need(ok, what):
 
 def main():
     src = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
-    ur = block(src, "VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_t index)")
+    ur = block(src, "VkDescriptorBufferInfo uniform_range(DrawCtx& dx, const NvnState& s, const Stage& st, uint32_t index)")
     need("static const bool snapshot = ub_snapshot_wanted();" in ur, "uniform_range no longer asks whether the snapshot is on")
     need("static const int dedup = snapshot ? ub_snap_dedup_mode() : 0;" in ur,
          "the sharing (RX_VK_UB_SNAP_DEDUP) runs with the snapshot off: the fallback copies would be shared")

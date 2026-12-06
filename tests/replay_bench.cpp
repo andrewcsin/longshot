@@ -143,7 +143,9 @@ std::vector<std::string> g_fine;   // ("vk: a frame (fine):" lines, RX_VK_PROF_F
 std::atomic<bool> g_keep_fine{false};
 const auto g_t0 = std::chrono::steady_clock::now();
 
+std::mutex g_log_mu;   // (the renderer logs from its threads: a late line waits for main's last read and close)
 void h_log(const char* line) {
+    const std::lock_guard<std::mutex> lock(g_log_mu);
     if (g_log) std::fprintf(g_log, "%s\n", line), std::fflush(g_log);
     if (std::strstr(line, "alidation") && std::strstr(line, "rror")) g_errors++;
     if (g_keep_fine && std::strstr(line, "(fine)")) g_fine.push_back(line);
@@ -214,6 +216,9 @@ int h_page_written(uint64_t page) {   // (the watch's mark, left as it is: set u
 PFN_vkGetInstanceProcAddr real_gipa = nullptr;
 PFN_vkGetDeviceProcAddr real_gdpa = nullptr;
 std::atomic<bool> census_on{false};
+// (--census: descriptor sets' writes kept from the start, so a set written in the warm-up and bound in the measured
+// frames is what was written; counted only while census_on)
+std::atomic<bool> census_sets{false};
 std::mutex census_mu;   // (the replay thread and, with RX_VK_RECORDER=1, the recorder's record)
 
 struct Kind {
@@ -349,6 +354,7 @@ template <> struct Data<I_vkCmdPushDescriptorSetKHR> {
 template <> struct Data<I_vkUpdateDescriptorSets> {
     static void mix_data(uint64_t& h, VkDevice, uint32_t n, const VkWriteDescriptorSet* w, uint32_t,
                          const VkCopyDescriptorSet*) {
+        // (copies: by their count; the replay makes none)
         for (uint32_t i = 0; w && i < n; i++) set_write(h, w[i].dstSet, [&](uint64_t& wh) { write_hash(wh, w[i]); });
     }
 };
@@ -608,22 +614,25 @@ template <int I, typename F> struct Wrap;
 template <int I, typename R, typename... A> struct Wrap<I, R(VKAPI_PTR*)(A...)> {
     static inline PFN_vkVoidFunction real = nullptr;
     static R VKAPI_PTR fn(A... a) {
-        if (census_on.load(std::memory_order_relaxed)) {
-            const std::lock_guard<std::mutex> lock(census_mu);
-            if constexpr (std::is_same_v<std::decay_t<decltype(first_of(a...))>, VkCommandBuffer>) {
-                // (a command: kept in its buffer, numbered and counted at the buffer's submit)
-                std::vector<Call>& calls = cb_calls[first_of(a...)];
-                calls.push_back({I, 0, {}});
-                deferring = &calls.back().handles;
-                calls.back().h = call_hash<I>(a...);
-                deferring = nullptr;
+        constexpr bool command = std::is_same_v<std::decay_t<decltype(first_of(a...))>, VkCommandBuffer>;
+        if (census_on.load(std::memory_order_relaxed) || (!command && census_sets.load(std::memory_order_relaxed))) {
+            const std::lock_guard<std::mutex> lock(census_mu);   // (census_on read again under it: the census may be over)
+            if constexpr (command) {
+                if (census_on.load(std::memory_order_relaxed)) {   // (a command: kept in its buffer, numbered and counted
+                                                                    // at the buffer's submit)
+                    std::vector<Call>& calls = cb_calls[first_of(a...)];
+                    calls.push_back({I, 0, {}});
+                    deferring = &calls.back().handles;
+                    calls.back().h = call_hash<I>(a...);
+                    deferring = nullptr;
+                }
             } else {   // (a descriptor set's update, made on the device: counted as made, in its kind's sum, its handles
                        // by their places in it; the set's numbered where it is bound)
                 std::vector<const void*> local;
                 deferring = &local;
                 const uint64_t h = call_hash<I>(a...);
                 deferring = nullptr;
-                kinds[I].count++, kinds[I].hash += h;
+                if (census_on.load(std::memory_order_relaxed)) kinds[I].count++, kinds[I].hash += h;
             }
         }
         return reinterpret_cast<R(VKAPI_PTR*)(A...)>(real)(a...);
@@ -661,7 +670,7 @@ VKAPI_ATTR VkResult VKAPI_CALL census_create_template(VkDevice d, const VkDescri
 PFN_vkAllocateDescriptorSets real_allocate_sets = nullptr;
 VKAPI_ATTR VkResult VKAPI_CALL census_allocate_sets(VkDevice d, const VkDescriptorSetAllocateInfo* ai, VkDescriptorSet* out) {
     const VkResult r = real_allocate_sets(d, ai, out);
-    if (r == VK_SUCCESS && ai && out && census_on.load(std::memory_order_relaxed)) {   // (a set given out again: as new)
+    if (r == VK_SUCCESS && ai && out && census_sets.load(std::memory_order_relaxed)) {   // (a set given out again: as new)
         const std::lock_guard<std::mutex> lock(census_mu);
         for (uint32_t i = 0; i < ai->descriptorSetCount; i++) set_content.erase(out[i]);
     }
@@ -682,7 +691,7 @@ VKAPI_ATTR VkResult VKAPI_CALL census_submit2(VkQueue q, uint32_t n, const VkSub
     // again, counts once)
     const std::lock_guard<std::mutex> lock(census_mu);
     const VkResult r = real_submit2(q, n, s, f);
-    if (r == VK_SUCCESS)
+    if (r == VK_SUCCESS && census_on.load(std::memory_order_relaxed))   // (not when the census ended meanwhile)
         for (uint32_t i = 0; s && i < n; i++)
             for (uint32_t k = 0; s[i].pCommandBufferInfos && k < s[i].commandBufferInfoCount; k++) {
                 const auto it = cb_calls.find(s[i].pCommandBufferInfos[k].commandBuffer);
@@ -988,6 +997,11 @@ nvn_tex* new_texture(uint32_t w, uint32_t h, int format, int flags) {
 // (the self-test's Vulkan: calls that do nothing)
 VKAPI_ATTR void VKAPI_CALL nop_draw(VkCommandBuffer, uint32_t, uint32_t, uint32_t, uint32_t) {}
 VKAPI_ATTR void VKAPI_CALL nop_bind_pipeline(VkCommandBuffer, VkPipelineBindPoint, VkPipeline) {}
+VkDescriptorSet g_nop_set = VK_NULL_HANDLE;   // (what the self-test's allocation gives out)
+VKAPI_ATTR VkResult VKAPI_CALL nop_allocate_sets(VkDevice, const VkDescriptorSetAllocateInfo* ai, VkDescriptorSet* out) {
+    for (uint32_t i = 0; i < ai->descriptorSetCount; i++) out[i] = g_nop_set;
+    return VK_SUCCESS;
+}
 VKAPI_ATTR void VKAPI_CALL nop_update_sets(VkDevice, uint32_t, const VkWriteDescriptorSet*, uint32_t, const VkCopyDescriptorSet*) {}
 VKAPI_ATTR void VKAPI_CALL nop_bind_sets(VkCommandBuffer, VkPipelineBindPoint, VkPipelineLayout, uint32_t, uint32_t,
                                          const VkDescriptorSet*, uint32_t, const uint32_t*) {}
@@ -1026,11 +1040,11 @@ struct World {
 };
 
 // (--geom-mb: draw i's place in the geometry pools: the N MB's N x 2048 places of 512 bytes shared out evenly over the
-// draws, so they reach the last pool; a multiple of 512 into its pool, so it never crosses the pool's end. No more
-// draws than places)
+// draws, the first draw's the first, the last's the last, so they reach the last pool; a multiple of 512 into its
+// pool, so it never crosses the pool's end. No more draws than places)
 uint64_t geom_place(const Options& o, int i) {
-    const uint64_t places = static_cast<uint64_t>(o.geom_mb) << 11;
-    const uint64_t g = static_cast<uint64_t>(i) * places / static_cast<uint64_t>(std::max(1, o.draws)) * 512;
+    const uint64_t places = static_cast<uint64_t>(o.geom_mb) << 11, last = static_cast<uint64_t>(std::max(1, o.draws - 1));
+    const uint64_t g = static_cast<uint64_t>(i) * (places - 1) / last * 512;
     return pool_at(1 + static_cast<int>(g / kPoolSize)) + g % kPoolSize;
 }
 
@@ -1296,7 +1310,7 @@ int selftest() {
     {   // (--geom-mb: a place of 512 bytes of its own a draw, inside a pool, for any size and draws the options take)
         bool inside = true, spread = true;
         for (const int mb : {1, 8, 63, 64, 72, 256, 2048})
-            for (const int draws : {1, 2, 3, 12, 40, 1999, 2000, 2049, 90000, mb * 2048}) {
+            for (const int draws : {1, 2, 3, 8, 12, 40, 1999, 2000, 2049, 90000, mb * 2048}) {
                 if (draws > mb * 2048) continue;
                 Options po = so;
                 po.geom_mb = mb, po.draws = draws;
@@ -1308,12 +1322,11 @@ int selftest() {
                              off % 512 == 0 && off + 512 <= kPoolSize;
                     last = a, g = (pool - 1) * kPoolSize + off;
                 }
-                // (the last draw's place within a draw's share of the span's end)
-                const uint64_t places = static_cast<uint64_t>(mb) << 11;
-                spread = spread && g + 512 * (places / static_cast<uint64_t>(draws) + 1) >= places * 512;
+                // (the last draw's place the span's last)
+                spread = spread && (draws == 1 || g == ((static_cast<uint64_t>(mb) << 11) - 1) * 512);
             }
         check(inside, "--geom-mb: each draw's 512 bytes inside a pool and after the last draw's, 1 to 2048 MB, up to N x 2048 draws");
-        check(spread, "--geom-mb: the draws' places reach the span's end, however many draws (90000 in 72 MB too)");
+        check(spread, "--geom-mb: the last draw's place is the span's last, however many draws (8 and 90000 in 72 MB too)");
     }
     {   // (--geom-mb: each draw's indices at a place of its own in the geometry pools, the triangle there; the vertex
         // buffers bound at those of the draws that change the program; the scene draws and binds those, and their pages
@@ -1518,7 +1531,10 @@ int selftest() {
             const uint64_t r6 = pass();
             da.clearValue.depthStencil.stencil = 7;   // (not read: a depth attachment)
             const uint64_t r7 = pass();
-            check(r4 != r5 && r6 == r7, "a clearing pass's clear value is in the hash; a depth attachment's stencil value is not");
+            da.clearValue.depthStencil.depth = 0.5f;
+            const uint64_t r8 = pass();
+            check(r4 != r5 && r6 == r7 && r7 != r8,
+                  "a clearing pass's clear value is in the hash, a depth attachment's depth value too, its stencil value not");
         }
         {   // (the calls' order: their buffers' at the submit, whichever was recorded first)
             kinds.assign(I_COUNT, Kind{});
@@ -1533,7 +1549,7 @@ int selftest() {
                 si.commandBufferInfoCount = static_cast<uint32_t>(ci.size()), si.pCommandBufferInfos = ci.data();
                 census_submit2(VK_NULL_HANDLE, 1, &si, VK_NULL_HANDLE);
             };
-            census_on = true;
+            census_on = true, census_sets = true;
             stream_hash = kFnvStart;
             census_begin(c1, nullptr);
             for (uint32_t v : {3u, 4u, 5u}) Draw::fn(c1, v, 1, 0, 0);
@@ -1604,10 +1620,51 @@ int selftest() {
                 }, {c1});
             };
             const auto st = sets_run(0, 1, true), ts = sets_run(0, 1, false), moved = sets_run(2, 3, true);
-            set_content.clear();
             check(st[0] != ts[0] && st[0] == moved[0],
                   "a bound set is what was written to it: S then T is not T then S, and other handles written alike hash the same");
-            census_on = false;
+            // (a set given out again by an allocation is as new: S written, given out again, written again and bound
+            // hashes as S written once; and a set written before the measured frames is kept, not counted)
+            real_allocate_sets = nop_allocate_sets, g_nop_set = set_at(0);
+            const auto given_again = [&](bool again) {
+                set_content.clear();
+                const VkBuffer b = reinterpret_cast<VkBuffer>(&bufv);
+                const VkDescriptorBufferInfo r0{b, 0, 256}, r1{b, 256, 256};
+                VkWriteDescriptorSet x{};
+                x.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, x.descriptorCount = 1;
+                x.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, x.dstSet = set_at(0);
+                return run([&] {
+                    census_begin(c1, nullptr);
+                    if (again) {
+                        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+                        ai.descriptorSetCount = 1;
+                        VkDescriptorSet got = VK_NULL_HANDLE;
+                        x.pBufferInfo = &r1;
+                        Update::fn(nullptr, 1, &x, 0, nullptr);
+                        census_allocate_sets(nullptr, &ai, &got);
+                    }
+                    x.pBufferInfo = &r0;
+                    Update::fn(nullptr, 1, &x, 0, nullptr);
+                    const VkDescriptorSet s0 = set_at(0);
+                    BindSets::fn(c1, g, nullptr, 0, 1, &s0, 0, nullptr), Draw::fn(c1, 3, 1, 0, 0);
+                }, {c1});
+            };
+            check(given_again(true)[0] == given_again(false)[0],
+                  "a set given out again by an allocation is as new: its earlier writes are not in its hash");
+            {
+                set_content.clear();
+                const uint64_t counted = kinds[I_vkUpdateDescriptorSets].count;
+                const VkDescriptorBufferInfo r0{reinterpret_cast<VkBuffer>(&bufv), 0, 256};
+                VkWriteDescriptorSet x{};
+                x.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, x.descriptorCount = 1;
+                x.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, x.dstSet = set_at(1), x.pBufferInfo = &r0;
+                census_on = false;   // (the warm-up: census_sets alone)
+                Update::fn(nullptr, 1, &x, 0, nullptr);
+                census_on = true;
+                check(set_content.count(set_at(1)) == 1 && kinds[I_vkUpdateDescriptorSets].count == counted,
+                      "a set written in the warm-up is kept for its binds, and not counted");
+            }
+            set_content.clear();
+            census_on = false, census_sets = false;
             check(refused == std::array<uint64_t, 3>{kFnvStart, 0, 0}, "a submit the driver refuses folds and counts nothing");
             check(one == two && one[0] != same[0] && one[1] != same[1] && one[2] == 2,
                   "handles are numbered as submitted: a part recorded first, its pipeline seen first, hashes as the serial path");
@@ -1703,6 +1760,7 @@ int main(int argc, char** argv) {
     if (r->version != MKWVK_API_VERSION) die("renderer API %u, this bench %u: build both from one checkout", r->version, MKWVK_API_VERSION);
     if (!r->start(nullptr)) die("the renderer did not start (replay_bench.log says why)");
 
+    census_sets = o.census;
     const World w = make_world(o, r);
     const Scene scene = make_scene(o, w, o.scene), empty = make_scene(o, w, "empty");
     for (int i = 0; i < o.warmup; i++) run_frame(r, w, scene), run_frame(r, w, empty);
@@ -1716,7 +1774,7 @@ int main(int argc, char** argv) {
     }
     {   // (a submit still folding as its frame completes, RX_VK_ASYNC=1, finishes first)
         const std::lock_guard<std::mutex> lock(census_mu);
-        census_on = false;
+        census_on = false, census_sets = false;
     }
     g_keep_fine = false;
     uint64_t recorded = 0;
@@ -1761,6 +1819,7 @@ int main(int argc, char** argv) {
             }
         std::printf("}");
     }
+    const std::lock_guard<std::mutex> log_lock(g_log_mu);   // (held to the end: the process exits under it)
     if (!g_fine.empty()) {
         std::printf(",\n \"fine\": [");
         for (size_t i = 0; i < g_fine.size(); i++) {

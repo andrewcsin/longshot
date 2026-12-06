@@ -287,6 +287,8 @@ def main():
                      % (a.headers, a.cxx))
     if not a.dll:
         sys.exit(selftest(a.cc, a.cxx, a.headers))
+    if a.runs < 1:
+        sys.exit("--runs: 1 or more")
     refused = env_refused(a.env_a + a.env_b)
     if refused:
         sys.exit("\n".join(refused))

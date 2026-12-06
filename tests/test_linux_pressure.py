@@ -121,7 +121,7 @@ def check_source():
     pipe = block(draw, "PipeEntry* graphics_pipeline(")
     need("vk_draw.cpp: graphics_pipeline()", pipe,
          ["if (program_cache_complete_graphics(p)) e->pipeline = build_graphics(p, s, at, topo);",
-          "if (!program_cache_complete_graphics(p)) {\n            e->ready.store(true, std::memory_order_release);\n            return remember(e);\n        }",
+          "if (!program_cache_complete_graphics(p)) {\n            pipe_ready(e);\n            return remember(e);\n        }",
           "if (!program_cache_complete_graphics(*job->p)) {\n            job->e->ready.store(true, std::memory_order_release);\n            return;\n        }"])
     bg = block(draw, "VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, int part, bool* cold) {")
     need("vk_draw.cpp: build_graphics()", bg, ["program_modules_dropped(p)"])

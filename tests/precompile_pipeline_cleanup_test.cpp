@@ -16,6 +16,7 @@
 using VkPipeline = uint64_t;
 constexpr VkPipeline VK_NULL_HANDLE = 0;
 using VkPrimitiveTopology = unsigned;
+static void jobs_notify() {}   // (vk_jobs.h: no draw waits here)
 #include "pipe_entry.inc"
 /// (the map's lock is held by no thread)
 static bool map_free() {

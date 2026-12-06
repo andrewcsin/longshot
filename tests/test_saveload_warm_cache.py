@@ -185,6 +185,7 @@ static PipeEntry* pipe_entry(uint64_t key, bool& made_here) {
     made_here = fresh;
     return it->second.get();
 }
+static void pipe_ready(PipeEntry* e) { e->ready.store(true, std::memory_order_release); }   // (no draw waits on another thread here)
 static std::mutex kept_ready_mu;
 static std::unordered_map<uint64_t, VkPipeline> kept_ready;
 static std::atomic<size_t> kept_ready_n{0};

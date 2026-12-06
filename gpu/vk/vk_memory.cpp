@@ -3414,37 +3414,98 @@ struct StampBlock {
     uint64_t pool = 0;                  // (the pool's lo: the stamps say which guest words a write-back of it wrote)
     VkBuffer shadow = VK_NULL_HANDLE;   // (the shadow they are for: the fixes read the words there)
     uint64_t since = 0;                 // (the first recording whose write-backs stamp it; 0 until filled)
+    uint64_t page_since[kStampBlock >> kPageShift] = {};   // (a page's own, when later: RX_VK_LATE_STAMPS_RECLAIM, late_fix_emit)
+    uint64_t late = 0;                  // (the last recording that found a late page in it, made or stamped it)
 };
 std::unordered_map<uint64_t, StampBlock> stamp_blocks;   // (guest >> kStampShift; pools_mu)
 std::unordered_map<uint64_t, int> stamp_pools;           // (a pool's lo -> its blocks)
 std::vector<uint64_t> stamp_unfilled;                    // (made: filled first in the next recording)
-struct DeadStamp { VkBuffer buf; VmaAllocation alloc; uint64_t value; };
+struct DeadStamp { VkBuffer buf; VmaAllocation alloc; uint64_t value; bool counted = false; };   // (counted: in stamp_dying)
 std::deque<DeadStamp> dead_stamps;
 uint64_t stamp_bytes = 0;
+uint64_t stamp_dying = 0;   // (the blocks let go, not destroyed yet: stamp_room counts them until stamps_reap; RX_VK_LATE_STAMPS_RECLAIM)
 bool stamps_in(const Pool& p) {
     const auto it = stamp_pools.find(p.lo);
     return it != stamp_pools.end() && it->second > 0;
 }
-uint64_t stamp_address(const Pool& p, uint64_t guest) {   // (0: none, or not filled yet)
+bool late_stamps_reclaim_on();   // (below)
+// (use: a write-back recorded now stamps it. With RX_VK_LATE_STAMPS_RECLAIM that dates the block, as a late page found
+// in it: a capture taken before the write-back is done may merge from its stamps at its take (late_fix_build), so the
+// block is not idle for kStampIdle recordings from then, by the newest recording begun, nor let go while such a
+// capture is not taken: stamp_taken_done)
+uint64_t stamp_address(const Pool& p, uint64_t guest, bool use = false) {   // (0: none, or not filled yet)
     const auto it = stamp_blocks.find(guest >> kStampShift);
     if (it == stamp_blocks.end() || !it->second.since || it->second.pool != p.lo || it->second.shadow != p.shadow) return 0;
+    if (use && late_stamps_reclaim_on()) it->second.late = std::max({it->second.late, mem_rec_value, mem_rec_high});
     return it->second.address + (guest & kStampMask);
 }
+// (RX_VK_LATE_STAMPS_RECLAIM) the blocks let go idle and not made again, by key: their pool and its shadow then. A page
+// found late only at the replay whose block is here, its pool's with its shadow, has it made again for its next capture
+// (late_fix_build), as main would still hold it; a block never made is not (main makes one only on the diff path), nor
+// one of another pool sharing the 64 KB or of an earlier shadow (main still holds it, of no use to the page). Dropped
+// with its pool, as main drops the block
+std::unordered_map<uint64_t, std::pair<uint64_t, VkBuffer>> stamp_let_go;
 // (pools_mu held) the blocks of a pool gone, or whose shadow is gone (its write-backs are whole copies then: no stamps),
 // let go once the recordings so far are done (a write-back recorded before may still stamp them)
 void stamps_drop_unused() {
     for (auto it = stamp_blocks.begin(); it != stamp_blocks.end();) {
         const auto pi = imported.find(it->second.pool);
         if (pi != imported.end() && pi->second.shadow) { ++it; continue; }
-        dead_stamps.push_back({it->second.buf, it->second.alloc, mem_rec_value});
+        const bool counted = late_stamps_reclaim_on();   // (in the budget until destroyed, as the idle ones: see stamp_room)
+        dead_stamps.push_back({it->second.buf, it->second.alloc, counted ? std::max(mem_rec_value, mem_rec_high) : mem_rec_value,
+                               counted});   // (with the switch by the newest recording begun, as stamp_blocks_reclaim's)
         stamp_bytes -= kStampBlock;
+        stamp_dying += counted ? kStampBlock : 0;
         if (--stamp_pools[it->second.pool] <= 0) stamp_pools.erase(it->second.pool);
         it = stamp_blocks.erase(it);
     }
+    std::erase_if(stamp_let_go, [](const auto& kv) {   // (as main drops such a block: none made again for it)
+        const auto pi = imported.find(kv.second.first);
+        return pi == imported.end() || !pi->second.shadow;
+    });
 }
-void stamp_block_make(Pool& p, uint64_t guest) {
+// (longshot, RX_VK_LATE_STAMPS_RECLAIM, on; =0: as before) Only a pool's death let a block go (stamps_drop_unused), so
+// the 64 MB filled within an area or two, with the blocks made ahead, and stayed full: in Castle Town's market every
+// late page in a block not made by then made its capture wait, for the rest of the session (491 of 1602 captures with
+// late pages, 0.23 ms a frame of the replay waiting for the GPU). Now at the budget the blocks no capture has found a
+// late page in and no write-back has stamped for kStampIdle recordings, and that no fix not done yet reads, are let go
+// as stamps_drop_unused lets them go (by value), and a new block starts as any (since 0: its first capture waits). The
+// budget counts them, and the blocks a pool's death lets go, until they are destroyed (the buffers never pass it), and
+// none go when too few are idle to make room. Only a late page's own block at the full budget lets idle blocks go: the
+// blocks made ahead fill the budget as before and let none go. tests/test_late_stamps_reclaim.py
+constexpr uint64_t kStampIdle = 1024;   // (recordings, as kSnapIdle)
+int64_t st_lf_reclaimed;               // (blocks let go idle, for the late pages' summary line)
+uint64_t stamp_reclaim_next = 0;       // (no block can be idle before this recording: stamp_blocks_reclaim)
+// (the GPU's progress when the newest capture late_fix_build took was made. Captures are taken in the order they are
+// made and the GPU's progress only goes up, so every capture not taken yet, and every one made from now on, was made
+// with at least this done: a block last used (stamped, found late or made) at or before it holds no stamp any of them
+// can merge from, stamp_blocks_reclaim)
+uint64_t stamp_taken_done = 0;
+bool late_stamps_reclaim_on() {
+    static const bool on = [] {
+        const bool v = env_on_or("RX_VK_LATE_STAMPS_RECLAIM", 1);
+        if (v)
+            logf("vk: late pages' fix: stamp blocks idle for %llu recordings let go at the %llu MB budget for a late page's "
+                 "own block (RX_VK_LATE_STAMPS_RECLAIM=0: as before)", (unsigned long long)kStampIdle,
+                 (unsigned long long)(kStampMax >> 20));
+        else
+            logf("vk: late pages' fix: stamp blocks let go only with their pool, as before (RX_VK_LATE_STAMPS_RECLAIM=0)");
+        return v;
+    }();
+    return on;
+}
+bool stamp_blocks_reclaim();   // (below: it reads late_pages)
+// (pools_mu held) room for one more block in the budget, the blocks let go and not destroyed yet counted. For a late
+// page's own block at the full budget, the idle blocks let go when that makes room (RX_VK_LATE_STAMPS_RECLAIM): the room
+// is there once stamps_reap destroys them. Not for a block made ahead (stamp_blocks_around's): it lets none go, as before
+bool stamp_room(bool ahead) {
+    if (stamp_bytes + stamp_dying + kStampBlock <= kStampMax) return true;
+    if (late_stamps_reclaim_on() && !ahead && stamp_bytes + kStampBlock > kStampMax) stamp_blocks_reclaim();   // (else: room coming)
+    return false;
+}
+void stamp_block_make(Pool& p, uint64_t guest, bool ahead = false) {
     const uint64_t key = guest >> kStampShift;
-    if (!p.shadow || stamp_blocks.count(key) || stamp_bytes + kStampBlock > kStampMax) return;
+    if (!p.shadow || stamp_blocks.count(key) || !stamp_room(ahead)) return;
     StampBlock b;
     if (!create_device_buffer(kStampBlock, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                                VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, b.buf, b.alloc))
@@ -3452,8 +3513,10 @@ void stamp_block_make(Pool& p, uint64_t guest) {
     VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
     da.buffer = b.buf;
     b.address = vkGetBufferDeviceAddress(dev.device, &da);
-    b.pool = p.lo, b.shadow = p.shadow;
+    // (its age the newest recording begun: a held present's, or a resumed queue's, is older than the ones made before it)
+    b.pool = p.lo, b.shadow = p.shadow, b.late = std::max(mem_rec_value, mem_rec_high);
     stamp_blocks.emplace(key, b);
+    stamp_let_go.erase(key);
     stamp_pools[p.lo]++;
     stamp_bytes += kStampBlock;
     stamp_unfilled.push_back(key);
@@ -3481,7 +3544,7 @@ void stamp_blocks_around(Pool& p, uint64_t guest) {   // (pools_mu held)
     const uint64_t base = guest & ~(kAround - 1);
     uint64_t lo = p.lo, hi = p.hi;
     if (hi - lo > (16ull << 20)) lo = std::max(lo, base), hi = std::min(hi, base + kAround);
-    for (uint64_t b = (lo + kStampMask) & ~kStampMask; b + kStampBlock <= hi; b += kStampBlock) stamp_block_make(p, b);
+    for (uint64_t b = (lo + kStampMask) & ~kStampMask; b + kStampBlock <= hi; b += kStampBlock) stamp_block_make(p, b, true);
 }
 struct LateFix { uint64_t dst, src, stamps; uint32_t count, after; };   // (shaders/late_fix.comp's Fix)
 static_assert(sizeof(LateFix) == 32, "late_fix.comp's Fix");
@@ -3515,6 +3578,69 @@ bool late_read_check_on() {
     return on;
 }
 uint64_t late_pages_min_fix = UINT64_MAX;
+// (pools_mu held; at a budget, RX_VK_LATE_STAMPS_RECLAIM) the stamp blocks no capture found a late page in and no
+// write-back stamped for kStampIdle recordings let go, as stamps_drop_unused lets them go: by value, once the
+// recordings so far are done (a write-back recorded before may still stamp them). None that a late page's fix reads
+// before it is done (not recorded yet, or its recording not done), and none when too few are idle to make room within
+// the budget. Only for a late page's own block, at the full budget: the blocks made ahead let none go, so no block a
+// capture could merge from goes for one made ahead, nor before the budget is full. True when one went. No look before stamp_reclaim_next, the first recording a block can be idle in, nor again in a recording whose
+// look came short. Nor one used after stamp_taken_done: a capture not
+// taken yet may merge from its stamps (looked at again in the next recording). A block let go is as one not made yet
+// when its page comes back: a capture taken before it is made and filled again has that page copied again from guest
+// memory, and with a diff write-back of it pending the capture's other late pages too, after the capture's wait for that
+// write-back (vk_timeline_wait's, at most 250 ms: past it the copy has the words it had not written yet), as main does
+// for a capture with any page whose block is not made yet, and for every late page once its budget is full
+uint64_t stamp_short_value = 0;
+bool stamp_blocks_reclaim() {
+    if (mem_rec_value < stamp_reclaim_next) return false;
+    if (mem_rec_value == stamp_short_value) return false;
+    static thread_local std::vector<uint64_t> idle, fixing;   // (fixing: the blocks the fixes not done yet read)
+    idle.clear();
+    uint64_t next = mem_rec_value + kStampIdle;   // (a block made from now on is idle no sooner)
+    for (const auto& [key, b] : stamp_blocks) {
+        if (b.late + kStampIdle <= mem_rec_value && b.late <= stamp_taken_done) idle.push_back(key);
+        else if (b.late + kStampIdle <= mem_rec_value) next = std::min(next, mem_rec_value + 1);   // (one not taken)
+        else next = std::min(next, b.late + kStampIdle);
+    }
+    if (idle.empty()) {
+        stamp_reclaim_next = next;
+        return false;
+    }
+    fixing.clear();
+    for (const auto& [pg, lp] : late_pages)
+        if (lp.stamp_key != UINT64_MAX && (!lp.fix_value || lp.fix_value > mem_completed)) fixing.push_back(lp.stamp_key);
+    std::sort(fixing.begin(), fixing.end());
+    const size_t found = idle.size();
+    std::erase_if(idle, [](uint64_t key) { return std::binary_search(fixing.begin(), fixing.end(), key); });   // (looked at again once its fix is done)
+    const bool kept = idle.size() < found;
+    if (stamp_bytes - idle.size() * kStampBlock + kStampBlock > kStampMax) {   // (too few to make room: none let go for nothing)
+        stamp_short_value = mem_rec_value;
+        return false;
+    }
+    // (destroyed once the newest recording begun is done: after a held present's, which goes back to its older value, the
+    // parts replayed past it may stamp the block)
+    const uint64_t at = std::max(mem_rec_value, mem_rec_high);
+    for (const uint64_t key : idle) {
+        const auto it = stamp_blocks.find(key);
+        dead_stamps.push_back({it->second.buf, it->second.alloc, at, true});
+        stamp_bytes -= kStampBlock;
+        if (--stamp_pools[it->second.pool] <= 0) stamp_pools.erase(it->second.pool);
+        stamp_let_go[key] = {it->second.pool, it->second.shadow};
+        stamp_blocks.erase(it);
+    }
+    stamp_dying += idle.size() * kStampBlock;
+    st_lf_reclaimed += (int64_t)idle.size();
+    stamp_reclaim_next = kept ? mem_rec_value + 1 : next;
+    return true;
+}
+// (pools_mu held) the stamp buffers no recording not done yet can stamp destroyed; the idle ones' room given back
+void stamps_reap() {
+    while (!dead_stamps.empty() && dead_stamps.front().value <= mem_completed) {
+        if (dead_stamps.front().counted) stamp_dying -= kStampBlock;
+        destroy_buffer(dead_stamps.front().buf, dead_stamps.front().alloc);
+        dead_stamps.pop_front();
+    }
+}
 wb_cpu_words_fast::Stats st_cw_fast;
 // (pools_mu held; the slots all taken) the snapshots of pages not late for a whole copy in kSnapIdle recordings given back:
 // none whose slot a recording not done yet writes or reads (used: its whole copies, and the fixes late_fix_emit recorded), and
@@ -3567,6 +3693,7 @@ bool late_fix_pipe_ready() {
     }
     const bool ok = late_fix_pipe.pipe != VK_NULL_HANDLE;
     logf("vk: late pages' fix %s", ok ? "on (RX_VK_LATE_FIX=0: the wait, as before)" : "off: its pipeline was not made");
+    if (ok) late_stamps_reclaim_on();   // (its line, once, with this one)
     return ok;
 }
 LateFixTable* late_fix_table_get(uint64_t bytes) {   // (a ring: one is taken again once the recording that read it is done)
@@ -3597,6 +3724,7 @@ bool late_fix_build(Capture& c) {
     HT_SCOPE("late_fix_build");
 #endif
     st_lf_takes++;
+    stamp_taken_done = std::max(stamp_taken_done, c.late_done);   // (taken: stamp_blocks_reclaim)
     if (!late_fix_pipe_ready() || !c.buffer) return false;
     VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
     da.buffer = c.buffer;
@@ -3628,6 +3756,13 @@ bool late_fix_build(Capture& c) {
     {
         std::lock_guard wl(wb_pages_mu);
         Pool* p = nullptr;
+        // (RX_VK_LATE_STAMPS_RECLAIM: each late page's block in use, before any block is made below: one made at the budget
+        // lets go none a later page of this capture reads, stamp_blocks_reclaim; dated by the newest recording begun, as a
+        // block made is)
+        if (late_stamps_reclaim_on())
+            for (uint32_t i : c.late)
+                if (const auto sb = stamp_blocks.find(((uint64_t)c.pages[i] << kPageShift) >> kStampShift); sb != stamp_blocks.end())
+                    sb->second.late = std::max(mem_rec_value, mem_rec_high);
         for (uint32_t i : c.late) {
             if (why >= 0 && why != 2 && why != 3 && why != 4 && why != 5) break;   // (no stamps or shadow yet: the rest looked at, to make them)
             if (!copied[i]) continue;
@@ -3650,16 +3785,26 @@ bool late_fix_build(Capture& c) {
             VkBuffer stamp_buf = VK_NULL_HANDLE;
             while (nk < c.late_new.size() && c.late_new[nk] < i) nk++;
             uint64_t Dp = D;   // (the GPU's progress this page's fix counts from)
+            bool remake = false;   // (its block let go idle: made again below, where the diff path does not)
             if (nk < c.late_new.size() && c.late_new[nk] == i && p->shadow && wb_whole_pages.get(pg) <= c.late_done &&
                 wb_direct.get(pg) <= c.late_done) {
                 const auto sb = stamp_blocks.find(a >> kStampShift);
                 if (sb != stamp_blocks.end() && sb->second.pool == p->lo && sb->second.shadow == p->shadow && sb->second.since &&
-                    c.late_done + 1 >= sb->second.since)
+                    c.late_done + 1 >= sb->second.since && c.late_done + 1 >= sb->second.page_since[(a & kStampMask) >> kPageShift]) {
                     Dp = c.late_done, merged[i] = 1;
+                } else {   // (its own block let go idle: this pool's, with this shadow)
+                    const auto lg = stamp_let_go.find(a >> kStampShift);
+                    remake = sb == stamp_blocks.end() && late_stamps_reclaim_on() && lg != stamp_let_go.end() &&
+                             lg->second == std::pair{p->lo, p->shadow};
+                }
             }
             if (wb_direct.get(pg) > Dp) { fail(6); continue; }   // (written in place by a submission not done: which words, unknown)
-            if (!merged[i] && late_landed_by_part(pg, Dp, reached)) continue;   // (its write-backs' part done: the copy below has them)
+            if (!merged[i] && late_landed_by_part(pg, Dp, reached)) {   // (its write-backs' part done: the copy below has them)
+                if (remake) stamp_block_make(*p, a);   // (its block for its next capture all the same: the paths below that make it are skipped)
+                continue;
+            }
             const bool whole = wb_whole_pages.get(pg) > Dp, diffed = wb_diff_pages.get(pg) > Dp;
+            if (remake && !diffed) stamp_block_make(*p, a);   // (for its next capture; this one as the other late pages)
             if (whole && diffed) { fail(5); continue; }   // (both pending: the fix's workgroups have no order between them)
             if (whole && p->hi - p->lo <= kLateShadowPoolMax) late_shadow_pools.insert(p->lo);   // (its next write-backs: the diff pass)
             if (whole) {   // (from its snapshot: the pending copies' ranges, as they wrote them)
@@ -3705,7 +3850,10 @@ bool late_fix_build(Capture& c) {
                     fail(3);
                     continue;
                 }
-                if (!it->second.since || Dp + 1 < it->second.since) { fail(4); continue; }
+                if (!it->second.since || Dp + 1 < it->second.since || Dp + 1 < it->second.page_since[(a & kStampMask) >> kPageShift]) {
+                    fail(4);
+                    continue;
+                }
                 late_fixes.push_back({dst, src, it->second.address + (a & kStampMask), (uint32_t)((end - a) / 4), (uint32_t)Dp});
                 stamp_key = it->first, stamp_buf = it->second.buf;
                 any = true;
@@ -3874,10 +4022,7 @@ void late_fix_reap() {
         stamps_drop_unused();
         std::erase_if(late_shadow_pools, [](uint64_t lo) { return !imported.count(lo); });   // (pools gone: their shadow no longer wanted)
     }
-    while (!dead_stamps.empty() && dead_stamps.front().value <= mem_completed) {
-        destroy_buffer(dead_stamps.front().buf, dead_stamps.front().alloc);
-        dead_stamps.pop_front();
-    }
+    stamps_reap();
     uint64_t min_fix = UINT64_MAX;
     for (auto it = late_pages.begin(); it != late_pages.end();) {
         if (it->second.fix_value && it->second.fix_value <= mem_completed) {
@@ -3908,7 +4053,19 @@ void late_fix_emit() {
         const auto it = stamp_blocks.find(key);
         if (it == stamp_blocks.end()) continue;
         vkCmdFillBuffer(up, it->second.buf, 0, VK_WHOLE_SIZE, (uint32_t)(mem_rec_value - 1));
-        it->second.since = mem_rec_value + 1;   // (the recording's parts before this one wrote back with no stamps: from the next)
+        // (the write-backs recorded before it left no stamps: this recording's parts before this one, so read from the
+        // next; with RX_VK_LATE_STAMPS_RECLAIM, when this recording is older than the newest begun (a held present's, a
+        // resumed queue's), a newer one's write-back of one of its pages too (the block let go and made again, or made the
+        // first time), so that page is read from after that one: page_since, the block's other pages as main)
+        it->second.since = mem_rec_value + 1;
+        const bool newer = late_stamps_reclaim_on() && mem_rec_high > mem_rec_value;
+        std::unique_lock wl(wb_pages_mu, std::defer_lock);
+        if (newer) wl.lock();
+        const uint64_t pg0 = key << (kStampShift - kPageShift);
+        for (uint64_t i = 0; i < std::size(it->second.page_since); i++) {
+            const uint64_t w = newer ? wb_pages.get(pg0 + i) : 0;
+            it->second.page_since[i] = w > mem_rec_value ? w + 1 : 0;
+        }
     }
     stamp_unfilled.clear();
     if (!late_fixes.empty()) {
@@ -3984,7 +4141,7 @@ void late_fix_emit() {
         logf("vk: late pages' fix (600 recordings with one): of %lld captures with late pages %lld fixed (%.1f pages, %.1f fixes "
              "a capture), waited as before: %lld no pool, %lld no stamps or shadow yet, %lld stamps too new, %lld "
              "whole copies, %lld in place or unknown, %lld a page's earlier fix not recorded yet, %lld other; %lld read on the CPU first, %lld with no table, %lld pages whose shadow changed "
-             "first; stamps %zu blocks (%llu KB); of the reads on the CPU, %lld waited for an earlier part's fix, %lld copied the page "
+             "first; stamps %zu blocks (%llu KB), %lld let go idle; of the reads on the CPU, %lld waited for an earlier part's fix, %lld copied the page "
              "again instead (that part not waited for); the paths: reads on the CPU with the fix done %lld, of an earlier recording %lld, "
              "not recorded yet %lld, of this part %lld; not waited for, the fix changing none of their bytes %lld (checked %lld, "
              "changed %lld); pages fixed from stamps %lld, from snapshots %lld; the shadows: %lld pages "
@@ -3993,12 +4150,12 @@ void late_fix_emit() {
              st_lf_fixed ? (double)st_lf_fixes / st_lf_fixed : 0.0, (long long)st_lf_fell[1],
              (long long)st_lf_fell[3], (long long)st_lf_fell[4], (long long)st_lf_fell[5], (long long)st_lf_fell[6],
              (long long)st_lf_fell[2], (long long)st_lf_fell[0], (long long)st_lf_cpu_reads, (long long)st_lf_no_table, (long long)st_lf_moved, stamp_blocks.size(),
-             (unsigned long long)(stamp_bytes >> 10), (long long)st_lf_part_waits, (long long)st_lf_part_fell,
+             (unsigned long long)(stamp_bytes >> 10), (long long)st_lf_reclaimed, (long long)st_lf_part_waits, (long long)st_lf_part_fell,
              (long long)st_lfx.rd_fixed, (long long)st_lfx.rd_earlier_rec, (long long)st_lfx.rd_not_recorded, (long long)st_lfx.rd_this_part,
              (long long)st_lfx.rd_same, (long long)st_lfx.rd_same_checked, (long long)st_lfx.rd_same_changed,
              (long long)st_lfx.fix_diff_pages, (long long)st_lfx.fix_whole_pages, (long long)st_lfx.sync_pages, (long long)st_lfx.sync_known,
              (long long)st_lfx.sync_left_unknown);
-        st_lf_takes = st_lf_fixed = st_lf_pages = st_lf_fixes = st_lf_cpu_reads = st_lf_no_table = st_lf_moved = st_lf_part_waits = st_lf_part_fell = 0;
+        st_lf_takes = st_lf_fixed = st_lf_pages = st_lf_fixes = st_lf_cpu_reads = st_lf_no_table = st_lf_moved = st_lf_part_waits = st_lf_part_fell = st_lf_reclaimed = 0;
         st_lfx = LateStats{};
         for (int64_t& f : st_lf_fell) f = 0;
     }
@@ -8238,7 +8395,15 @@ void shadow_synced_freed() {
 // pool's shadow when a late page is next found there (a new shadow may have the freed one's handle and memory, and the
 // stamps were the old one's)
 void late_fix_shadows_freed() {
-    if (dead_shadows.empty() || stamp_blocks.empty()) return;
+    if (dead_shadows.empty()) return;
+    // (RX_VK_LATE_STAMPS_RECLAIM: a block let go with a shadow freed since made again for no page, as main's own block of
+    // it below, which no page's capture can use until it is filled again on the diff path)
+    std::erase_if(stamp_let_go, [](const auto& kv) {
+        for (const DeadShadow& d : dead_shadows)
+            if (d.buffer == kv.second.second) return true;
+        return false;
+    });
+    if (stamp_blocks.empty()) return;
     for (auto& [key, b] : stamp_blocks) {
         if (!b.shadow) continue;
         for (const DeadShadow& d : dead_shadows)
@@ -8633,7 +8798,7 @@ void memory_end_submission(VkCommandBuffer cmd, uint64_t part) {
                             if (stamped) {
                                 const uint64_t g = p->lo + at;
                                 piece = std::min<uint64_t>(len, (((g >> kStampShift) + 1) << kStampShift) - g);
-                                st = stamp_address(*p, g);
+                                st = stamp_address(*p, g, true);   // (dates the block: stamp_blocks_reclaim)
                             }
                             chunks.push_back({mirror_address + at, p->shadow_address + at, p->address + at,
                                               (uint32_t)(piece / (vecs ? 16 : 4)), (vecs ? 1u : 0u) | (st ? 2u : 0u)});

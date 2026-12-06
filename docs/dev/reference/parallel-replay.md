@@ -90,9 +90,8 @@ remove most of the replay, but changes every shader's bindings and is weeks of w
 `RX_VK_PART_PLAN=check` plans each command buffer as `replay()` begins it (not while a frame dump is armed: no parts
 then), and checks the plan as the replay goes; the recording is the same as without it but for timing: the walks delay
 the replay, so a condition the game did not snap can read memory written in the meantime, as with any slower replay.
-`=check-fault` leaves the texture binds out of the walk, so its check must find differences at the cuts a walk reaches
-after passing a texture bind that changes a slot (a walk that starts again at a wait starts from the replay's state,
-the bind in it): the control.
+`=check-fault` leaves the texture binds out of the walk, so its check reports differences in a scene that binds
+textures: the control.
 
 - **One body for the state.** The state ops (`apply_state`) are the replay's own and the walk's: there is no second copy
   of what a bind does to drift from the first. Their logs run on the replay only.

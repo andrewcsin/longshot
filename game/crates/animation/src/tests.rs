@@ -562,6 +562,34 @@ fn a_bone_record_stopped_at_its_zero_test_keeps_its_rows_unwritten() {
 }
 
 #[test]
+fn bone_header_words_are_copied_in_spans_with_no_unread_page_between() {
+    let spans = |out: u64, headers: &[usize]| {
+        let mut v = Vec::new();
+        assert!(bones::header_spans(out, headers.iter().copied(), |a, b| {
+            v.push((a, b));
+            true
+        }));
+        v
+    };
+    let page = HEAP;
+    assert_eq!(spans(page, &[]), vec![]);
+    assert_eq!(spans(page, &[0, 1, 2]), vec![(0, 196)]);
+    // record 43's header word on the next page: no page between, one span
+    assert_eq!(spans(page, &[0, 43]), vec![(0, 43 * 96 + 4)]);
+    // record 100's two pages on: the page between holds no header word read, two spans
+    assert_eq!(spans(page, &[0, 1, 100, 101]), vec![(0, 100), (9600, 9700)]);
+    // a record 0 on a page's last word: record 1 starts the next page, one span
+    assert_eq!(spans(page + 0xffc, &[0, 1, 44]), vec![(0, 44 * 96 + 4)]);
+    // a read that fails stops the rest
+    let mut n = 0;
+    assert!(!bones::header_spans(page, [0, 100, 200].into_iter(), |_, _| {
+        n += 1;
+        false
+    }));
+    assert_eq!(n, 1);
+}
+
+#[test]
 fn an_output_inside_the_games_image_is_declined_before_any_store() {
     let _g = test_start(Mode::On);
     if !ffi::kernels_fma() {

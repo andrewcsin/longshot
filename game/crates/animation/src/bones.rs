@@ -51,9 +51,10 @@ fn kernel() -> Kernel {
 pub(crate) struct Staged {
     res: BonesResult,
     scratch: Box<[u8]>,
-    /// The output records' old bytes as the kernel takes them: each header word of a record not skipped, read where the
-    /// routine reads it, and [`NOT_COMPUTED`] in its first row's last lane. The rest is never read from the guest and
-    /// never stored.
+    /// The output records' old bytes as the kernel takes them: the spans of [`header_spans`], read from the guest
+    /// (each header word of a record not skipped, and the bytes between them), and [`NOT_COMPUTED`] in each such
+    /// record's first row's last lane. Of the bytes read, only the header words reach the stores (the kernel merges
+    /// each one with its record's flags); the bytes between are never stored.
     old: Box<[u8]>,
     inputs: Vec<[u8; IN_RECORD]>,
 }
@@ -96,18 +97,51 @@ extern "C" fn served(a: u64, n: u64) -> *const core::ffi::c_void {
     if a == pose && n <= BONES_HEADER { crate::range_const(a, n) } else { core::ptr::null() }
 }
 
-/// The bytes the kernel reads, read as the routine reads them, into `s.inputs` (the records) and `s.old`: the header's
-/// count and records' address; the weights, from the first through the last in one read (at an 80-byte stride every
-/// page of that span holds a weight the routine reads; the bytes between are the records' own); record 0's bytes
-/// before its weight when it is not skipped; and each header word of a record not skipped. The records' address, or
-/// `None` with nothing taken: the kernel then reads no records and declines by its own reason (no records it may
-/// read, too many, an output over the header or the records).
+/// A guest address's 4 KiB page.
+const fn page(a: u64) -> u64 {
+    a >> 12
+}
+
+/// The output bytes the hook copies, as spans of the output records (offsets from record 0): from a not-skipped
+/// record's header word through a later one's, joined while no page lies between two header words in a row, so every
+/// page a span touches holds a header word the routine reads. `headers` are the not-skipped records in order. Calls
+/// `f` with each span (start, end); false as soon as `f` is.
+pub(crate) fn header_spans(
+    out: u64,
+    headers: impl Iterator<Item = usize>,
+    mut f: impl FnMut(usize, usize) -> bool,
+) -> bool {
+    let mut span: Option<(usize, usize)> = None;
+    for i in headers {
+        let at = BONES_RECORD * i;
+        span = match span {
+            Some((lo, hi)) if page(out.wrapping_add(at as u64)) <= page(out.wrapping_add(hi as u64 - 1)) + 1 => {
+                Some((lo, at + OUT_HEADER))
+            }
+            Some((lo, hi)) if !f(lo, hi) => return false,
+            _ => Some((at, at + OUT_HEADER)),
+        };
+    }
+    span.is_none_or(|(lo, hi)| f(lo, hi))
+}
+
+/// The bytes the kernel reads, into `s.inputs` (the records) and `s.old` (the output records' old bytes), each read on
+/// pages the routine reads on this call (the read rule: pages, not bytes):
+/// - the header's records' address and count, in one read;
+/// - the weights, from the first through the last in one read (at an 80-byte stride every page of that span holds a
+///   weight the routine reads), with record 0's bytes before its weight when they are on the first weight's page; else
+///   those bytes in a read of their own, only when record 0 is not skipped (the routine reads them then);
+/// - the header words of the records not skipped, in as few spans as [`header_spans`] makes.
+///
+/// The records' address, or `None` with nothing taken: the kernel then reads no records and declines by its own
+/// reason (no records it may read, too many, an output over the header or the records).
 fn take(pose: u64, out: u64, s: &mut Staged) -> Option<u64> {
-    let (mut count, mut addr) = ([0; 2], [0; 8]);
-    if !crate::read(pose, &mut addr) || !crate::read(pose.wrapping_add(BONES_COUNT), &mut count) {
+    let mut head = [0; BONES_COUNT as usize + 2];
+    if !crate::read(pose, &mut head) {
         return None;
     }
-    let (n, records) = (usize::from(u16::from_le_bytes(count)), u64::from_le_bytes(addr));
+    let n = usize::from(u16::from_le_bytes([head[BONES_COUNT as usize], head[BONES_COUNT as usize + 1]]));
+    let records = u64::from_le_bytes(head[..8].try_into().unwrap());
     if n == 0 {
         return Some(records);
     }
@@ -122,18 +156,21 @@ fn take(pose: u64, out: u64, s: &mut Staged) -> Option<u64> {
     crate::guest(out, out_bytes)?;
     s.inputs.resize(n, [0; IN_RECORD]);
     let end = (n - 1) * IN_RECORD + IN_WEIGHT + 4;
-    if !crate::read(records.wrapping_add(IN_WEIGHT as u64), &mut s.inputs.as_flattened_mut()[IN_WEIGHT..end]) {
+    let lo = if page(records) == page(records.wrapping_add(IN_WEIGHT as u64)) { 0 } else { IN_WEIGHT };
+    if !crate::read(records.wrapping_add(lo as u64), &mut s.inputs.as_flattened_mut()[lo..end]) {
         return None;
     }
-    if !skipped(&s.inputs[0]) && !crate::read(records, &mut s.inputs[0][..IN_WEIGHT]) {
+    if lo != 0 && !skipped(&s.inputs[0]) && !crate::read(records, &mut s.inputs[0][..IN_WEIGHT]) {
         return None;
     }
-    for (i, _) in s.inputs.iter().enumerate().filter(|(_, record)| !skipped(record)) {
-        let rec = BONES_RECORD * i;
-        if !crate::read(out.wrapping_add(rec as u64), &mut s.old[rec..rec + OUT_HEADER]) {
-            return None;
-        }
-        s.old[rec + ROW0_LANE3..rec + ROW0_LANE3 + 4].copy_from_slice(&NOT_COMPUTED);
+    let (inputs, old) = (&s.inputs, &mut s.old);
+    let headers = || inputs.iter().enumerate().filter(|(_, record)| !skipped(record)).map(|(i, _)| i);
+    if !header_spans(out, headers(), |a, b| crate::read(out.wrapping_add(a as u64), &mut old[a..b])) {
+        return None;
+    }
+    for i in headers() {
+        let at = BONES_RECORD * i + ROW0_LANE3;
+        old[at..at + 4].copy_from_slice(&NOT_COMPUTED);
     }
     Some(records)
 }

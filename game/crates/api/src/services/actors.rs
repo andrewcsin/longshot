@@ -22,7 +22,7 @@ use game_sites::MainThread;
 use crate::bindings::{
     ActorDamage, ActorEvent, ActorGuard, ActorInfo, ActorLiftEvent, ActorQuery, ActorSpawn, ActorsApi, AnimPlayOptions,
     AnimRateOptions, AnimSlots, AnimationRule, AnimationSlot, AnswerFilter, AttachMode, AttachOptions, BehaviourQuery,
-    BonePose, BoneState, DamageSourceKind, DamageType, DespawnOptions, DropKind, EventId, GameMode, GuardType,
+    BonePose, BoneState, DamageSourceKind, DamageType, DespawnOptions, DropKind, EventId, GameMode, GuardReaction,
     HandleType, LiftState, Permission, Rotation, Vec3,
 };
 use crate::call::{CallCx, ModId, Promise};
@@ -529,9 +529,6 @@ impl Services {
             if game_core::anim::watching() {
                 self.fire_animated(main, scripts);
             }
-            if game_core::guard::watching() {
-                self.fire_guard(main, scripts);
-            }
         }
         self.spawn_step(main);
         self.answers_step(main, scripts);
@@ -576,7 +573,11 @@ impl Services {
         }
     }
 
-    fn fire_guard(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
+    /// `actors.guarded` (order 32): after the frame's other events, the blocks noted since the last frame.
+    pub(crate) fn guarded_step(&mut self, main: &MainThread, scripts: &mut dyn ScriptHost) {
+        if !game_core::guard::watching() {
+            return;
+        }
         loop {
             let g = game_core::guard::take(main, 64);
             let n = g.len();
@@ -587,8 +588,7 @@ impl Services {
                     key: key_of(&a),
                     r#type: a.type_name.clone(),
                     file: a.file.clone(),
-                    guard_type: game_core::guard::guard_type_name(block.guard_type)
-                        .and_then(|n| GuardType::by_name(&(n[..1].to_lowercase() + &n[1..]))),
+                    reaction: game_core::guard::reaction_name(block.guard_type).and_then(GuardReaction::by_name),
                     nayrus_love: block.nayrus_love,
                     frame: self.frame_no(),
                 };

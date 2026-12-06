@@ -1447,7 +1447,7 @@ fn a_blocked_hit_names_its_reaction_and_whether_nayrus_love_took_it() {
         r#"
 import actors from "longshot/actors";
 import log from "longshot/log";
-actors.guarded.on((e) => log.info(`${e.type} ${e.guardType} ${e.nayrusLove}`));
+actors.guarded.on((e) => log.info(`${e.type} ${e.reaction} ${e.nayrusLove}`));
 actors.damaged.on((e) => log.info(`damaged ${e.type}`));
 "#,
     );
@@ -1458,19 +1458,65 @@ actors.damaged.on((e) => log.info(`damaged ${e.type}`));
     game.enterMap("test-field").setPlayer({ life: 12, maxLife: 12 });
     game.setActor("w", { type: "Enemy_Wolfos", life: 20, maxLife: 20 });
     await game.frames(2);
-    assert.throws(() => game.guard({ guardType: "é" }), /no guard type/);
+    assert.throws(() => game.guard({ reaction: "guard" }), /no reaction/);
     game.guard({});
     game.guard({ nayrusLove: true });
-    game.guard({ guardType: "mediumHit" });
-    game.guard({ target: "w", guardType: "smallHit" });
+    game.guard({ reaction: "knockedBack" });
+    game.guard({ target: "w", reaction: "staggered" });
     await game.frames(1);
     assert.deepEqual(game.logs.map((l) => l.text), [
-      "Player guard false", "Player guard true", "Player mediumHit false", "Enemy_Wolfos smallHit false",
+      "Player held false", "Player held true", "Player knockedBack false", "Enemy_Wolfos staggered false",
     ]);
   },
 };"#,
     );
     let r = run_dir(&s, None);
     let t = status_of(&r, "each block is told once, with its reaction");
+    assert_eq!(t.status, Status::Passed, "{r:#?}");
+}
+
+/// `actors.guarded` (order 32) fires after the frame's other events, as its order says: after `damaged` (11) and
+/// `songPlayed` (29) of the same frame.
+#[test]
+fn a_blocked_hit_is_told_after_the_frames_other_events() {
+    let s = Scratch::new("guarded-order");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/g", "name": "G", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["actors.read", "state.read"], "multiplayer": "all",
+  "requires": ["actors.guarded"] }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"
+import actors from "longshot/actors";
+import { songPlayed } from "longshot/game";
+import log from "longshot/log";
+actors.guarded.on((e) => log.info(`guarded ${e.frame}`));
+actors.damaged.on((e) => log.info(`damaged ${e.frame}`));
+songPlayed.on((e) => log.info(`song ${e.frame}`));
+"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "in order": async (game, assert) => {
+    game.enterMap("test-field").setPlayer({ life: 12, maxLife: 12 });
+    game.setActor("w", { type: "Enemy_Wolfos", life: 20, maxLife: 20 });
+    await game.frames(2);
+    game.guard({});
+    game.playSong("sunsSong");
+    game.damage({ target: "w", hit: 2 });
+    await game.frames(1);
+    const told = game.logs.map((l) => l.text.split(" "));
+    assert.deepEqual(told.map((t) => t[0]), ["damaged", "song", "guarded"]);
+    assert.ok(told.every((t) => t[1] === told[0][1]), "the same frame");
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "in order");
     assert_eq!(t.status, Status::Passed, "{r:#?}");
 }

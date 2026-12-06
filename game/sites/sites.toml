@@ -832,18 +832,17 @@ signature = "7201019f 1a8b13ec 2a0a03eb 88ab7dac 6b0a017f"   # (tst w12, #0x8000
 builds.e0f3ccfa = { fn = "f_804bd8c0", offset = 0x438 }
 
 # A blocked hit (game_core::guard; docs/dev/reference/actors.md, "A blocked hit"): actors.guarded's notes. The core's: its
-# engine callback only reads, noting the block while a mod watches; no mod has a handler here.
+# callback only reads, and is set only while a mod watches (off, the site is dormant); no mod has a handler here.
 [[site]]
 name = "actors.guard"
-engine = "hos_site_guard"
 doc = "The game hands a blocked hit to the defender's life component (x0 its guard record, x1 the hit)"
 at = "before"
-shape = "data"
+shape = "event"
 thread = "worker"
 args = ["x0:ptr:record", "x1:ptr:hit"]
 # e0f3ccfa: f_80addb90(record, hit), the guard function: x0 is the defender's guard record (its life component + 0x88),
-# x1 the hit. Before its load of the hit's guard type (+0x58), the reaction the block gives the defender, which it then
-# tests against 9 (and turns a 9 into 0 before it keeps it): the type is read here, the game's own.
+# x1 the hit. Before its load of the hit's guard type (+0x58), the reaction the block gives the defender, which the
+# function changes before it keeps it: the type is read here.
 signature_offset = 0x1c
 signature = "b9405828 aa0103f4 aa0003f3 7100251f 54000000/ff00001f 39422e89"   # (ldr w8, [x1, #0x58]; mov x20, x1; mov x19, x0; cmp w8, #9; b.eq; ldrb w9, [x20, #0x8b])
 builds.e0f3ccfa = { fn = "f_80addb90", offset = 0x1c }

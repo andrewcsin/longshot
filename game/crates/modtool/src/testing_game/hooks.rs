@@ -1179,20 +1179,16 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         "guard" => {
             // (a blocked hit, as the game hands it to the life component of the actor that blocked)
             let target = a.get("target").and_then(J::as_str).unwrap_or("Player");
-            let name = a.get("guardType").and_then(J::as_str).unwrap_or("guard");
-            // (one of the API's GuardType names: the game's, its first letter lowered)
-            let mut chars = name.chars();
-            let game_name: String = chars.next().into_iter().flat_map(char::to_uppercase).chain(chars).collect();
-            let value = game_core::layout::guard::GUARD_TYPES
-                .iter()
-                .position(|n| *n == game_name)
-                .ok_or_else(|| format!("guard: no guard type {name:?} (GuardType's names, as \"guard\")"))?;
+            let name = a.get("reaction").and_then(J::as_str).unwrap_or("held");
+            // (one of the API's GuardReaction names, as the core names the game's value)
+            let value = game_core::guard::reaction_value(name)
+                .ok_or_else(|| format!("guard: no reaction {name:?} (GuardReaction's names, as \"held\")"))?;
             let nayrus_love = a.get("nayrusLove").and_then(J::as_bool).unwrap_or(false);
             let component =
                 if target == "Player" { Some(g.world.link_life()) } else { g.world.life_component_of(target) }
                     .filter(|c| *c != 0)
                     .ok_or_else(|| format!("guard: no actor {target:?} with a life (setActor first)"))?;
-            g.world.guard(component, u32::try_from(value).unwrap_or(0), nayrus_love);
+            g.world.guard(component, value, nayrus_love);
             Ok(J::Null)
         }
         "damage" => {

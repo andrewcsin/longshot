@@ -254,6 +254,20 @@ pub fn place(sites: &[Site], lift: &Lift<'_>, found: &Found, host: &HostList) ->
             holders: Vec::new(),
         };
         if !c.form.at_offset() {
+            // (a body site's function is the host's with LONGSHOT_BODY_SITES on, f_<entry> alone replaced: code another
+            // function shares would still run as the game's there)
+            let shared = if c.form == Form::Body { lift.sharing(entry) } else { Vec::new() };
+            if !shared.is_empty() {
+                let names: Vec<String> = shared.iter().map(|h| format!("f_{h:08x}")).collect();
+                bad.push(format!(
+                    "  {}: f_{entry:08x}'s code {} other function(s) share ({}): a body site's function is the host's, \
+                     and their copies of its code would still run as the game's",
+                    s.name,
+                    shared.len(),
+                    names.join(", ")
+                ));
+                continue;
+            }
             placed.point = match c.form {
                 Form::Entry => Point::Entry { can_return: c.can_return },
                 Form::Wrap => Point::Wrap,

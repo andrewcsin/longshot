@@ -705,6 +705,23 @@ fn body_only_in_core_file() {
 }
 
 #[test]
+fn a_body_site_s_function_shares_no_code() {
+    // (g jumps into f's code: the lift writes that code in g too, where it would still run as the game's while
+    // LONGSHOT_BODY_SITES makes f_<entry> the host's; so the row is refused, naming g)
+    let fx = Fx::new()
+        .func(F, &straight(F, 6))
+        .word(G, NOP)
+        .word(G + 4, b(G + 4, F + 4))
+        .body(G, &[G, G + 4, F + 4, F + 8, F + 12, F + 16]);
+    let body = site(&[("name", Some("\"t.body\"")), ("at", Some("\"body\"")), ("offset", None)]);
+    let e = placed(&[body.as_str()], &fx, &found_at(&[("t.body", F)])).unwrap_err().to_string();
+    assert!(e.contains("t.body: f_80001000's code 1 other function(s) share (f_80002000)"), "{e}");
+    // (alone, it is placed)
+    let alone = Fx::new().func(F, &straight(F, 6)).func(G, &straight(G, 4));
+    assert_eq!(placed(&[body.as_str()], &alone, &found_at(&[("t.body", F)])).unwrap().sites[0].point, Point::Body);
+}
+
+#[test]
 fn what_does_not_fit_a_form() {
     let fx = Fx::new().func(F, &straight(F, 8));
     let found = found_at(&[("test.step", F)]);

@@ -344,11 +344,16 @@ fn lift_options_from(ask: &LiftAsk, env: &dyn Fn(&str) -> Option<String>) -> Res
     // (a bad skip list stops the lift first: lift())
     o.hot_split =
         hot_split(env("LONGSHOT_HOT_SPLIT").as_deref(), env("LONGSHOT_HOT_SPLIT_SKIP").as_deref()).ok().flatten();
-    // (the body sites' functions the host's, their guest bodies not lifted: only for an on word (`1`, `on`, `yes`,
-    // `true`), off by default, a body site then lifting as an entry site that can return; the engine port's switch
-    // until its end state, docs/dev/reference/hooks.md#forms)
-    o.body_sites = env("LONGSHOT_BODY_SITES").is_some_and(|v| build_core::switch(&v) == Some(true));
+    o.body_sites = body_sites_on(env("LONGSHOT_BODY_SITES").as_deref());
     Ok(o)
+}
+
+/// Whether `LONGSHOT_BODY_SITES`'s value `v` makes the body sites' functions the host's, their guest bodies not lifted
+/// (`lift::whole::LiftOptions::body_sites`): only an on word ([`build_core::switch`]: `1`, `on`, `yes`, `true`). Unset,
+/// an off word or any other value is off, the default: a body site lifts as an entry site that can return. The engine
+/// port's switch until its end state (docs/dev/reference/hooks.md#forms).
+pub fn body_sites_on(v: Option<&str>) -> bool {
+    v.is_some_and(|v| build_core::switch(v) == Some(true))
 }
 
 /// Whether `LONGSHOT_FP_NATIVE`'s value `v` leaves FPAdd, FPSub, FPMul, FPDiv, FPMulAdd and FPSqrt without their

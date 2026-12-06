@@ -281,9 +281,12 @@ cannot go on a wrapped function. Sites inside the function (its `entry` too) go 
 A `body` site is for a function the host ports whole (the engine port's, until the lifted bodies are deleted at its end
 state): with the switch off it changes nothing a `can_return` entry site would not, so its row can land long before the
 switch is turned on. Its function holds nothing else: another site of any form on it, or a host entry hook, stops the
-lift (`edits::plan_edits`), as either would silently stop with the switch on. A mod's own site never goes on a body
-site's function (the mod is left out), a mod's row cannot name a body site to listen to, and only the core's and the
-built-in mods' files may hold one. The switch's state is in each body function's edits, so in its key and the lift's.
+lift (`edits::plan_edits`), as either would silently stop with the switch on. Nor may another function share its code
+(one whose body runs into it, or that it runs into): the lift writes shared code into each function that holds it, and
+only `f_<address>` becomes the host's, so the placement refuses the row naming those functions. A mod's own site never
+goes on a body site's function (the mod is left out), a mod's row cannot name a body site to listen to, and only the
+core's and the built-in mods' files may hold one. The switch's state is in each body function's edits, so in its key
+and the lift's.
 
 A `return` site's wrapper calls the body as a plain call, so the hook can run after it: a guest tail call into the
 function is a native call there, its frame kept until the body returns. A loop of tail calls through the function (a

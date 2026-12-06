@@ -79,7 +79,7 @@ pub struct MkwVkEngListDesc {
     /// The original recording's `BeginRecording` return address: the draw-tuple census's key while the port migrates
     /// (removed once the census is).
     pub census_site: u64,
-    /// 1: a list another list calls; 0: one submitted.
+    /// 1: recorded as a Vulkan secondary command buffer, run inside its caller's rendering; 0: a primary.
     pub secondary: u32,
     /// 0.
     pub reserved: u32,

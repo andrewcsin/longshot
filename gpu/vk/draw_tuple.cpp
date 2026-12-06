@@ -1,6 +1,7 @@
 // The abstract GPU effect's encoding (draw_tuple.h; tests/data/effect_golden.txt, tests/test_engine_abi.py)
 #include "draw_tuple.h"
 
+#include <algorithm>
 #include <cinttypes>
 #include <cstdio>
 #include <iterator>
@@ -94,13 +95,21 @@ std::string fixed_bytes(const NvnState& s) {
     return b;
 }
 
+/// A target's identity: its storage's GPU address, format, width and height (0s for none), never the pointer (the state
+/// holds the recorder's host copy of the texture object: host/nvn_native.c tex_copy)
+void put_tex(std::string& b, const nvn_tex* t) {
+    put(b, t ? t->gpu : 0), put(b, (uint32_t)(t ? t->d.format : 0)), put(b, t ? t->d.width : 0u);
+    put(b, t ? t->d.height : 0u);
+}
+
 std::string target_bytes(const NvnState& s) {
     std::string b;
-    b.reserve(229);
+    b.reserve(337);
     put(b, s.rt.n);
-    for (const nvn_tex* t : s.rt.color) put(b, (uint64_t)(uintptr_t)t);
+    for (const nvn_tex* t : s.rt.color) put_tex(b, t);
     for (const nvn_view& v : s.rt.cview) put_view(b, v);
-    put(b, s.rt.has_cview), put(b, (uint64_t)(uintptr_t)s.rt.depth);
+    put(b, s.rt.has_cview);
+    put_tex(b, s.rt.depth);
     put_view(b, s.rt.dview);
     put(b, s.rt.has_dview);
     return b;
@@ -142,10 +151,13 @@ void op_line(const NvnState& s, const Args& a, uint64_t prog, std::string& out) 
     bind_lines(s, draw ? 0xdf : 0x20, binds);   // (a draw: every stage but compute; a dispatch: compute's)
     hash_field(out, "b", xxh(binds));
     if (draw) {
+        out += " pc=0";
         hash_field(out, "ff", xxh(fixed_bytes(s)));
         hash_field(out, "rt", xxh(target_bytes(s)));
         hash_field(out, "vb", xxh(vertex_bytes(s)));
     } else {
+        const size_t n_push = std::min<size_t>(s.cs_push_n, sizeof s.cs_push);
+        hash_field(out, "pc", xxh(std::string(reinterpret_cast<const char*>(s.cs_push), n_push)));
         out += " ff=0 rt=0 vb=0";
     }
     out += s.render_enabled ? " c=1\n" : " c=0\n";

@@ -7,6 +7,7 @@
    its entries at the end and bumps MKWVK_ENGINE_VERSION; a caller reads `size` to know which entries a table has. */
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -21,8 +22,8 @@ enum { MKWVK_ENG_TEXTURE = 0, MKWVK_ENG_IMAGE = 1, MKWVK_ENG_SAMPLER = 2 };   /*
 typedef struct MkwVkEngList MkwVkEngList;                                     /* opaque: a command list */
 typedef struct MkwVkEngRange { uint64_t address, size; } MkwVkEngRange;       /* a buffer range: GPU address, bytes */
 /* what a list is begun with. census_site: the original recording's BeginRecording return address, the draw-tuple
-   census's key while the port migrates (removed with the census). secondary: 1, a list another list calls; 0, one
-   submitted. reserved: 0 */
+   census's key while the port migrates (removed with the census). secondary: 1, recorded as a Vulkan secondary command
+   buffer, run inside its caller's rendering; 0, a primary. reserved: 0 */
 typedef struct MkwVkEngListDesc { uint64_t census_site; uint32_t secondary, reserved; } MkwVkEngListDesc;
 
 typedef struct MkwVkEngine {
@@ -36,6 +37,19 @@ typedef struct MkwVkEngine {
     void (*bind_buffers)(MkwVkEngList *l, uint32_t kind, uint32_t stage, uint32_t first, uint32_t n, const MkwVkEngRange *r);
     void (*bind_handles)(MkwVkEngList *l, uint32_t kind, uint32_t stage, uint32_t first, uint32_t n, const uint64_t *h);
 } MkwVkEngine;
+
+/* the layout the Rust mirror holds too (game/crates/host-sys/src/gfx_engine.rs; tests/test_engine_abi.py): 64-bit */
+#ifdef __cplusplus
+#define MKWVK_ENG_LAYOUT(c) static_assert(c, "engine_api.h's layout (gfx_engine.rs mirrors it)")
+#else
+#define MKWVK_ENG_LAYOUT(c) _Static_assert(c, "engine_api.h's layout (gfx_engine.rs mirrors it)")
+#endif
+MKWVK_ENG_LAYOUT(sizeof(MkwVkEngRange) == 16 && offsetof(MkwVkEngRange, size) == 8);
+MKWVK_ENG_LAYOUT(sizeof(MkwVkEngListDesc) == 16 && offsetof(MkwVkEngListDesc, secondary) == 8 &&
+                 offsetof(MkwVkEngListDesc, reserved) == 12);
+MKWVK_ENG_LAYOUT(sizeof(MkwVkEngine) == 48 && offsetof(MkwVkEngine, list_begin) == 8 &&
+                 offsetof(MkwVkEngine, bind_buffers) == 32 && offsetof(MkwVkEngine, bind_handles) == 40);
+#undef MKWVK_ENG_LAYOUT
 
 #ifdef __cplusplus
 }

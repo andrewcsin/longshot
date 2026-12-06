@@ -5,10 +5,10 @@
   size_of/offset_of checks hold the Rust mirror to them), and every line must equal one of them, with none left over.
   Then a planted difference (one constant off by one, one missing) must fail the comparison: a check that passes
   everything is no check.
-- The encoding: tests/engine_tuple_test.cpp, compiled with gpu/vk/draw_tuple.cpp and the replay's own bind case bodies
-  (cut from gpu/vk/vk_replay.cpp), checks state_lines, op_line, op_hash and store_lines against
-  tests/data/effect_golden.txt byte for byte, one case a process: golden_state_lines, golden_dispatch_line,
-  hash_is_xxh64_of_line, golden_store_lines.
+- The encoding: tests/engine_tuple_test.cpp, compiled with gpu/vk/draw_tuple.cpp and gpu/vk/vk_state_apply.cpp
+  (op_apply, the replay's own state ops, which put each case's inputs into its state), checks state_lines, op_line,
+  op_hash and store_lines against tests/data/effect_golden.txt byte for byte, one case a process: golden_state_lines,
+  golden_dispatch_line, hash_is_xxh64_of_line, golden_store_lines.
 
 python -I -B tests/test_engine_abi.py [--cc clang] [--cxx clang++]
 """
@@ -20,9 +20,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
-from srccut import between, block   # noqa: E402
 
 RUN_ALL_ARGS = ["--cc", "{cc}", "--cxx", "{cxx}"]
 
@@ -84,19 +81,10 @@ def check_abi(cc, env, folder):
 
 
 def check_tuple(cxx, env, folder):
-    replay = (VK / "vk_replay.cpp").read_text(encoding="utf-8")
-    helpers = [block(replay, "[[gnu::noinline, gnu::cold]] void payload_short("),
-               block(replay, "template <class T>\nT payload(const uint8_t* a, uint32_t bytes) {"),
-               block(replay, "bool handles_unchanged("), block(replay, "bool buf_unchanged(")]
-    (folder / "replay_helpers.inc").write_text("\n".join(helpers) + "\n", encoding="utf-8")
-    cases = between(replay, "case NOP_BIND_UBO: case NOP_BIND_SSBO: {", "case NOP_STENCIL:")
-    if "case NOP_BIND_TEX: case NOP_BIND_SAMP: case NOP_BIND_IMG: {" not in cases:
-        sys.exit("FAIL: vk_replay.cpp's handle binds no longer follow its buffer binds")
-    (folder / "replay_binds.inc").write_text(cases, encoding="utf-8")
     exe = folder / ("engine_tuple.exe" if WINDOWS else "engine_tuple")
-    run([cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I" + str(folder), "-I" + str(VK),
-         str(ROOT / "tests" / "engine_tuple_test.cpp"), str(VK / "draw_tuple.cpp"), "-o", str(exe)], env,
-        "engine_tuple_test.cpp does not compile")
+    run([cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I" + str(VK),
+         str(ROOT / "tests" / "engine_tuple_test.cpp"), str(VK / "draw_tuple.cpp"), str(VK / "vk_state_apply.cpp"),
+         "-o", str(exe)], env, "engine_tuple_test.cpp does not compile")
     failed = 0
     for case in TUPLE_CASES:
         r = subprocess.run([str(exe), case, str(GOLDEN)], capture_output=True, text=True, env=env, timeout=60,

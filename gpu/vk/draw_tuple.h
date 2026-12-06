@@ -8,21 +8,28 @@
 // - A bind: "B <k> <stage> <slot> <value> <size>\n", k u s t i m (uniform, storage, texture, image, sampler), slot the
 //   decimal position in NvnState's array; value a buffer's address or a handle, size a buffer's (a handle's: 0). One line
 //   per non-zero bind (a buffer with an address or a size, a handle not 0), sorted by (k in that order, stage, slot).
-// - An op: "D <op> p=<prog> a=<args> b=<binds> ff=<fixed> rt=<targets> vb=<vertex> c=<render_enabled>\n". a= is the op's
-//   fields comma-separated (a dispatch: x,y,z,indirect; a draw: count,instances,first,base_vertex,base_instance,
-//   primitive,index_type,index_address,indirect). b=, ff=, rt= and vb= are XXH64 (seed 0) of canonical bytes:
+// - An op: "D <op> p=<prog> a=<args> b=<binds> pc=<push> ff=<fixed> rt=<targets> vb=<vertex> c=<render_enabled>\n". a=
+//   is the op's fields comma-separated (a dispatch: x,y,z,indirect; a draw: count,instances,first,base_vertex,
+//   base_instance,primitive,index_type,index_address,indirect). b=, pc=, ff=, rt= and vb= are XXH64 (seed 0) of
+//   canonical bytes:
 //   - binds: the B lines of the stages the op uses (a dispatch: 5; a draw: 0-4, 6 and 7);
+//   - push constants (a dispatch's only): cs_push's first cs_push_n bytes (the extent the pushes reached; empty: XXH64
+//     of no bytes);
 //   - fixed function (433 bytes): blend[8] (8 each), color (4), chmask (4), ms (its 10 bytes), poly (4), ds (8),
 //     viewport[16][4], depth_near, depth_far, scissor[4], stencil_value_mask[2], stencil_mask[2], stencil_ref[2],
 //     poly_offset[3], blend_color[4], restart (1 byte), restart_index, depth_clamp, raster_discard (1 byte each), in
-//     NvnState's order, little-endian, nothing between them. A state word of bit fields (blend, color, poly, ds, a
-//     view's flags) is its named fields packed from bit 0 in declaration order, its unused bits 0 (never its bytes:
-//     the copies leave whatever was there in those bits);
-//   - targets (229 bytes): rt's n (4), color[8] (8 each, the texture objects' addresses), cview[8] (16 each: the flags
-//     byte, base_level, nlevels, target, min_layer, nlayers, format, swz[4], then 2 bytes 0), has_cview[8] (1 each),
-//     depth (8), dview (16), has_dview (1);
+//     NvnState's order, little-endian, nothing between them. A state word of bit fields is its named fields packed
+//     from bit 0 in this order, its unused bits 0 (never its bytes: the copies leave whatever was there in those bits):
+//     blend target 3, src_rgb 7, dst_rgb 7, src_a 7, dst_a 7, eq_rgb 3, eq_a 3; color blend_en 8, logic_op 4,
+//     alpha_func 4; poly cull 2, front 1, mode 2, offset_en 3; ds dt 1, dw 1, df 4, st 1, sf_f 4, sf_b 4, fail_f 4,
+//     zfail_f 4, zpass_f 4, fail_b 4, zfail_b 4, zpass_b 4; a view's flags byte set_levels, set_layers, set_format,
+//     set_target, set_swizzle, 1 each;
+//   - targets (337 bytes): rt's n (4), color[8] (20 each), cview[8] (16 each: the flags byte, base_level, nlevels,
+//     target, min_layer, nlayers, format, swz[4], then 2 bytes 0), has_cview[8] (1 each), depth (20), dview (16),
+//     has_dview (1). A target is its storage's identity, never the texture object's pointer (the state holds the
+//     recorder's host copy): its GPU address (8), format, width and height (4 each); none is 20 bytes 0;
 //   - vertex: vattr[0..nvattr] (4 each), vstream[16] (stride, divisor: 8 each), vbuf[16] (address, size: 16 each).
-//   A dispatch writes ff=0 rt=0 vb=0. c= is 0 or 1.
+//   A dispatch writes ff=0 rt=0 vb=0, a draw pc=0. c= is 0 or 1.
 // - Guest stores: "W <addr> <byte>\n" for each guest byte outside the stack whose value after the case differs from its
 //   value before (a byte the case's memory does not give starts as 0), sorted by address; then "X <x0>\n".
 #pragma once

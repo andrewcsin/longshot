@@ -1,47 +1,34 @@
 // gpu/vk/draw_tuple.cpp against tests/data/effect_golden.txt, byte for byte (tests/test_engine_abi.py builds it). Each
-// case's binds go through the replay's own NOP_BIND_UBO/SSBO and NOP_BIND_TEX/SAMP/IMG case bodies, cut from
-// gpu/vk/vk_replay.cpp into replay_binds.inc (and their helpers into replay_helpers.inc), so the golden's dropped slots
-// are the replay's rule, not a copy of it. Each case starts from a state whose bytes outside its members are 0xa5 (the
-// unused bits of its bit-field words, which the renderer's copies leave as they were). One case a process:
+// case's inputs (binds, targets, state objects, push constants) go into its state through op_apply
+// (gpu/vk/vk_state_apply.cpp), the replay's own state ops, so the golden's dropped slots are the replay's rule, not a copy
+// of it. Each case starts from a state whose bytes outside its members are 0xa5, and each state object's bytes from 0xa5
+// too (the unused bits of its bit-field words, which the renderer's copies leave as they were). One case a process:
 // - golden_state_lines: each case with no op and no store gives its wanted B lines;
 // - golden_dispatch_line: each case with an op gives its wanted D line;
 // - hash_is_xxh64_of_line: op_hash is XXH64 (seed 0) of op_line's bytes, and that XXH64 is the reference one;
 // - golden_store_lines: each case with stores gives its wanted W lines and X.
 // engine_tuple_test <case> <effect_golden.txt>
-#include <algorithm>
-#include <atomic>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <fstream>
+#include <map>
 #include <new>
 #include <string>
 #include <vector>
 
 #include "astc_reuse.h"
 #include "draw_tuple.h"
+#include "vk_state_apply.h"
 
 namespace mkwvk {
-// (what the cut case bodies call besides their helpers: a log that says nothing, every switch off, one generation array)
-void logf(const char*, ...) {}
-bool env_on(const char*) { return false; }
-void log_stage_bind(uint32_t, int) {}
-uint64_t test_ubo_gen[kNvnStages];
-uint64_t* ubo_gen_for(const NvnState&) { return test_ubo_gen; }
-#include "replay_helpers.inc"
-
-/// One record replayed into s through the replay's bind cases
-void replay_bind(NvnState& s, uint32_t op, const void* record, uint32_t n) {
-    std::vector<uint8_t> rec(8 + n);
-    std::memcpy(rec.data() + 8, record, n);
-    const nvn_op_hdr h{op, 8 + n};
-    const uint8_t* a = rec.data() + 8;
-    const uint32_t avail = h.size - 8;
-    switch (h.op) {
-#include "replay_binds.inc"
-    default: std::fprintf(stderr, "op %u is no bind\n", op), std::exit(2);
-    }
+// (the replay keeps a state's uniform buffers' generations beside it: vk_replay.cpp)
+uint64_t* ubo_gen_for(const NvnState& s) {
+    static std::map<const NvnState*, std::array<uint64_t, kNvnStages>> gens;
+    return gens[&s].data();
 }
 } // namespace mkwvk
 
@@ -108,7 +95,75 @@ struct Built {
     bool has_op = false;
     tuple::Args args;
     std::vector<tuple::Byte> initial, stores;
+    std::deque<nvn_tex> textures;   // (the targets' texture objects, as the recorder's copies: their addresses stay)
+    nvn_p_set_rt rt{};              // (the next set_rt's targets)
 };
+
+void apply(Built& b, uint32_t op, const void* record, size_t n) {
+    if (!mkwvk::op_apply(b.s, op, static_cast<const uint8_t*>(record), (uint32_t)n))
+        std::fprintf(stderr, "op %u is no state op\n", op), std::exit(2);
+}
+
+/// A state object's named fields (name=hex), every one not named 0 and its unused bits 0xa5: NOP_BIND_STATE's record
+bool state_record(const std::vector<std::string>& w, nvn_p_bind_state& p) {
+    std::map<std::string, uint64_t> f;
+    for (size_t i = 2; i < w.size(); i++) {
+        const size_t eq = w[i].find('=');
+        if (eq == std::string::npos) return false;
+        f[w[i].substr(0, eq)] = hex(w[i].substr(eq + 1));
+    }
+    auto take = [&](const char* name) {
+        const auto it = f.find(name);
+        if (it == f.end()) return (uint64_t)0;
+        const uint64_t v = it->second;
+        f.erase(it);
+        return v;
+    };
+    std::memset(&p, 0xa5, sizeof p);
+    // (each object built over 0xa5 in its own storage, then its bytes into the record: p.bytes is not aligned for it)
+    auto object = [&]<class T>(int32_t kind, T st, auto fill) {
+        std::memset(&st, 0xa5, sizeof st);
+        fill(st);
+        p.kind = kind;
+        std::memcpy(p.bytes, &st, sizeof st);
+    };
+    const std::string& k = w[1];
+    if (k == "blend") {
+        object(0, nvn_blend_st{}, [&](nvn_blend_st& st) {
+            st.target = take("target"), st.src_rgb = take("src_rgb"), st.dst_rgb = take("dst_rgb");
+            st.src_a = take("src_a"), st.dst_a = take("dst_a"), st.eq_rgb = take("eq_rgb"), st.eq_a = take("eq_a");
+        });
+    } else if (k == "color") {
+        object(1, nvn_color_st{}, [&](nvn_color_st& st) {
+            st.blend_en = (uint32_t)take("blend_en"), st.logic_op = (uint32_t)take("logic_op");
+            st.alpha_func = (uint32_t)take("alpha_func");
+        });
+    } else if (k == "chmask") {
+        object(2, nvn_chmask_st{}, [&](nvn_chmask_st& st) { st.mask = (uint32_t)take("mask"); });
+    } else if (k == "ms") {
+        object(3, nvn_ms_st{}, [&](nvn_ms_st& st) {
+            st.enable = (uint8_t)take("enable"), st.samples = (uint8_t)take("samples"), st.a2c = (uint8_t)take("a2c");
+            st.a2c_dither = (uint8_t)take("a2c_dither"), st.raster_samples = (uint8_t)take("raster_samples");
+            st.cov_mod = (uint8_t)take("cov_mod"), st.cov2color_en = (uint8_t)take("cov2color_en");
+            st.cov2color_out = (uint8_t)take("cov2color_out"), st.sl_en = (uint8_t)take("sl_en");
+            st.sl_grid = (uint8_t)take("sl_grid");
+        });
+    } else if (k == "poly") {
+        object(4, nvn_poly_st{}, [&](nvn_poly_st& st) {
+            st.cull = (uint32_t)take("cull"), st.front = (uint32_t)take("front"), st.mode = (uint32_t)take("mode");
+            st.offset_en = (uint32_t)take("offset_en");
+        });
+    } else if (k == "ds") {
+        object(5, nvn_ds_st{}, [&](nvn_ds_st& st) {
+            st.dt = take("dt"), st.dw = take("dw"), st.df = take("df"), st.st = take("st"), st.sf_f = take("sf_f");
+            st.sf_b = take("sf_b"), st.fail_f = take("fail_f"), st.zfail_f = take("zfail_f"), st.zpass_f = take("zpass_f");
+            st.fail_b = take("fail_b"), st.zfail_b = take("zfail_b"), st.zpass_b = take("zpass_b");
+        });
+    } else {
+        return false;
+    }
+    return f.empty();
+}
 
 void build(const Case& c, Built& b) {
     for (const std::string& line : c.inputs) {
@@ -118,12 +173,34 @@ void build(const Case& c, Built& b) {
             const char k = w[1][0];
             if (k == 'u' || k == 's') {
                 const nvn_p_bind_buf p{stage, slot, hex(w[4]), w.size() == 6 ? hex(w[5]) : 0};
-                mkwvk::replay_bind(b.s, k == 'u' ? NOP_BIND_UBO : NOP_BIND_SSBO, &p, sizeof p);
+                apply(b, k == 'u' ? NOP_BIND_UBO : NOP_BIND_SSBO, &p, sizeof p);
             } else {
                 nvn_p_bind_handles p{};
                 p.stage = stage, p.first = slot, p.n = 1, p.h[0] = hex(w[4]);
-                mkwvk::replay_bind(b.s, k == 't' ? NOP_BIND_TEX : k == 'i' ? NOP_BIND_IMG : NOP_BIND_SAMP, &p, sizeof p);
+                apply(b, k == 't' ? NOP_BIND_TEX : k == 'i' ? NOP_BIND_IMG : NOP_BIND_SAMP, &p, sizeof p);
             }
+        } else if (w[0] == "target" && w.size() == 6 && (w[1] == "d" || (w[1].size() == 2 && w[1][0] == 'c'))) {
+            nvn_tex& t = b.textures.emplace_back();
+            std::memset(&t, 0xa5, sizeof t);
+            t.gpu = hex(w[2]), t.d.format = (int)hex(w[3]), t.d.width = (uint32_t)hex(w[4]), t.d.height = (uint32_t)hex(w[5]);
+            const int i = w[1][1] - '0';
+            if (w[1] == "d") b.rt.depth = &t;
+            else if (i >= 0 && i < 8) b.rt.color[i] = &t;
+            else std::fprintf(stderr, "FAIL: %s: bad target: %s\n", c.name.c_str(), line.c_str()), std::exit(1);
+        } else if (w[0] == "set_rt" && w.size() == 2) {
+            b.rt.n = std::atoi(w[1].c_str());
+            apply(b, NOP_SET_RT, &b.rt, sizeof b.rt);
+            b.rt = {};
+        } else if (w[0] == "state" && w.size() >= 2) {
+            nvn_p_bind_state p;
+            if (!state_record(w, p)) std::fprintf(stderr, "FAIL: %s: bad state: %s\n", c.name.c_str(), line.c_str()), std::exit(1);
+            apply(b, NOP_BIND_STATE, &p, sizeof p);
+        } else if (w[0] == "push" && w.size() == 3 && w[2].size() % 2 == 0) {
+            std::vector<uint8_t> rec(sizeof(nvn_p_push_const) + w[2].size() / 2);
+            const nvn_p_push_const h{(uint32_t)hex(w[1]), (uint32_t)(w[2].size() / 2)};
+            std::memcpy(rec.data(), &h, sizeof h);
+            for (size_t i = 0; i < w[2].size(); i += 2) rec[sizeof h + i / 2] = (uint8_t)hex(w[2].substr(i, 2));
+            apply(b, NOP_PUSH_CONST, rec.data(), rec.size());
         } else if (w[0] == "prog" && w.size() == 2) {
             b.prog = hex(w[1]);
         } else if (w[0] == "op" && w.size() == 3) {

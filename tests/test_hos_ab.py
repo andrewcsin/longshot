@@ -348,6 +348,9 @@ WIRED = {
     # (read at each barrier sleep and each OR's wake; the game's loop looks at its masks again after a wait or a sleep alike,
     # and a wake skipped while off costs a waiter its 1 ms timeout at most)
     "HOS_GAME_BARRIER_WAIT": "game/crates/game-core/src/fixes/barrier.rs",
+    # (read at each call of the crowd's three hooks on the plain path; a call is answered alone, the host kernel giving the
+    # lifted routine's exact bytes, and nothing is kept between two calls)
+    "HOS_NATIVE_CROWD": "game/crates/crowd/src/lib.rs",
     # (read at each f_808226e0 call's first entry (x9, the row, 0); the host kernel writes the exact same heightfield
     # tiles and Hi-Z pyramid bits as the lifted loop and keeps no state across calls)
     "HOS_NATIVE_OCC_RASTER": "game/crates/occ-raster/src/lib.rs",

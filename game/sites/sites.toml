@@ -733,6 +733,67 @@ shape = "event"
 thread = "worker"
 builds.e0f3ccfa = { fn = "f_81ce6500", within = "cloth.bones", offset = 0x35c }   # (the loop's way out)
 
+# Havok AI collision avoidance on host kernels with HOS_NATIVE_CROWD (game/crates/crowd: its kernels/crowd_kernels.c, and
+# the hooks in src/): a kernel does a routine, or a loop of one, with the game's exact results, or declines and the
+# lifted code runs it. The two whole functions are entry sites; the choice loop's site jumps to the loop's way out when
+# the host did the loop. crowd.chooseEnd at that way out is check mode's compare, its callback installed only with
+# HOS_NATIVE_CROWD=check.
+
+[[site]]
+name = "crowd.capsule"
+engine = "hos_site_crowd_capsule"
+doc = "A capsule obstacle's time to impact is about to be scored (x5 the candidates); a callback that answers non-zero has done it"
+can_return = true
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:position", "x5:ptr:candidates", "x6:ptr:scores"]
+# e0f3ccfa: hkaiCollisionAvoidance's per-capsule scoring, f_820e2520 (one caller, f_820e2350): its frame (0x90 bytes,
+# which the kernel's reads may not meet) and its first read of the candidate block (x5).
+signature_offset = 4
+signature = "d10243ff a9087bfd 910203fd a94428a9"   # (sub sp, sp, #0x90; stp x29, x30, [sp, #0x80]; add x29, sp, #0x80; ldp x9, x10, [x5, #0x40])
+builds.e0f3ccfa = { fn = "f_820e2520" }
+
+[[site]]
+name = "crowd.agent"
+engine = "hos_site_crowd_agent"
+doc = "A neighbour's time to collision and penalty are about to be scored (x0, x1 the two characters); a callback that answers non-zero has done it"
+can_return = true
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:character", "x1:ptr:neighbour", "x3:ptr:candidates"]
+# e0f3ccfa: hkaiCollisionAvoidance's per-neighbour scoring, f_820e1d60 (one caller, f_820def60): its test of the
+# neighbour's weight (x1 + 0xd8) and the early return.
+signature = "bd40d820 1e202008 54000001/ff00001f 2a1f03e0 d65f03c0"   # (ldr s0, [x1, #0xd8]; fcmp s0, #0.0; b.ne *; mov w0, wzr; ret)
+builds.e0f3ccfa = { fn = "f_820e1d60" }
+
+[[site]]
+name = "crowd.choose"
+engine = "hos_site_crowd_choose"
+doc = "chooseBestCandidate's scoring loop is set up, its first group next (x24, x25 the tables): non-zero, the host did the loop"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x24:ptr:times", "x25:ptr:penalties", "x29:ptr:frame"]
+# e0f3ccfa: hkaiCollisionAvoidance's chooseBestCandidate, f_820e3140: the branch from the loop's set-up to its head,
+# which reads the frame (x29), the group count (x26), the two tables (x24, x25) and the monitor's cell (x27). The guards:
+# the way out's first reads of the two registers the callback hands back, v21 and v28.
+signature_offset = 0x294
+signature = "f85503a8 8b1a0d08 3dc00300 fc5c83ae fc5483a3 fc5a03ad 3dc0032c f9400360"   # (ldur x8, [x29, #-0xb0]; add x8, x8, x26, lsl #3; ldr q0, [x24]; ldur d14, [x29, #-0x38]; ldur d3, [x29, #-0xb8]; ldur d13, [x29, #-0x60]; ldr q12, [x25]; ldr x0, [x27])
+guards = [
+    { offset = 0x494, signature = "6e30caa0" },   # (the way out: fmaxnmv s0, v21.4s)
+    { offset = 0x4e0, signature = "1e260389" },   # (the lane pick: fmov w9, s28)
+]
+builds.e0f3ccfa = { fn = "f_820e3140", offset = 0x1e8, to = 0x494 }   # (b to the loop's head) # (the loop's way out: fmaxnmv s0, v21.4s)
+
+[[site]]
+name = "crowd.chooseEnd"
+engine = "hos_site_crowd_choose_end"
+doc = "chooseBestCandidate's scoring loop has ended (its way out)"
+at = "before"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_820e3140", within = "crowd.choose", offset = 0x494 }   # (the loop's way out)
+
 # The software occlusion rasterizer and Hi-Z pyramid on host code (HOS_NATIVE_OCC_RASTER; game/crates/occ-raster).
 [[site]]
 name = "occ.raster"

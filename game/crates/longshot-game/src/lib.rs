@@ -192,6 +192,8 @@ pub extern "C" fn game_shutdown() {
     settings_now::flush();
     // (HOS_CLOTH_DECLINES: the cloth's last counts in the log)
     cloth::end();
+    // (HOS_NATIVE_CROWD: the crowd's last counts and the reasons calls ran lifted, in the log)
+    crowd::end();
     // (HOS_NATIVE_OCC_RASTER=check: the compares' last counts in the log)
     occ_raster::end();
 }

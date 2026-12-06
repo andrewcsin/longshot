@@ -1,0 +1,496 @@
+//! The hooks on the stand-in host, game-free: which callbacks the switch installs, what each hook writes and hands back
+//! against its kernel run on the same bytes, the declines and their reasons, check mode's compare (and a planted fault
+//! it must catch), `HOS_AB`, and the counts' lines. The data are made up (the solver's constants at the values the
+//! spec names as their usual ones); guest memory sits at 64 GB and just below the window's top (2^39), as the game's
+//! heap and stacks do. The kernels' exactness against the game's routines is held offline, in an Arm emulator: it needs
+//! the game.
+
+use core::ffi::c_int;
+use core::mem::MaybeUninit;
+use core::sync::atomic::Ordering::Relaxed;
+
+use game_sites::{Handler, SiteId};
+use host_sys::Ctx;
+use host_sys::fake;
+
+use crate::ffi::{self, Loop, Out};
+use crate::layout::{CAPSULE_FN, CONST_OFFSET_ROW, CONST_STEP_ROW, CONSTANTS_CELL};
+use crate::stats::{self, Piece, Reason, S};
+use crate::{Mode, test_start, whole};
+
+/// The heap's start (64 GB): the data.
+const HEAP: u64 = 1 << 36;
+/// Just below the window's top (2^39): the stack.
+const TOP: u64 = (1 << 39) - 0x1_0000;
+const SP: u64 = TOP + 0x8000;
+/// Where the constant table is (made up), the cell pointing at it.
+const CONSTS: u64 = HEAP + 0x8000;
+
+const POS: u64 = HEAP;
+const BLOCK: u64 = HEAP + 0x100;
+const TABLE: u64 = HEAP + 0x1000;
+const PEN: u64 = HEAP + 0x1400;
+const BYTES: u64 = HEAP + 0x2000;
+const ACC: u64 = HEAP + 0x3000;
+const CELLS: u64 = HEAP + 0x3100;
+const AGENTS: u64 = HEAP + 0x4000;
+
+/// The site's callback run on `c`, as the hook would.
+fn run(site: &str, c: &mut Ctx) -> i32 {
+    let f = crate::callbacks().into_iter().find(|(s, _)| *s == site).unwrap_or_else(|| panic!("{site}: no callback")).1;
+    Handler::Fn(f).run_for_test(SiteId::by_name(site).expect("a site of the table"), c)
+}
+
+fn f32s(v: &[f32]) -> Vec<u8> {
+    v.iter().flat_map(|f| f.to_le_bytes()).collect()
+}
+
+fn q(l: [f32; 4]) -> [u64; 2] {
+    let b = l.map(f32::to_bits);
+    [native_hook::regs::lo64(b[0], b[1]), native_hook::regs::lo64(b[2], b[3])]
+}
+
+/// The memory every piece reads: the data, the stack, the constants (OFFSET -1, ONES 1, STEP 1/127, NEVER, a
+/// PENALTY pair), the two fixed rows, the candidates' bytes.
+fn world() {
+    if host_sys::mem::range(HEAP, 1).is_none() {
+        fake::map(HEAP, 0x1_0000);
+        fake::map(TOP, 0x1_0000);
+        fake::map(CONSTANTS_CELL & !0xfff, 0x1000);
+        fake::map(CONST_OFFSET_ROW & !0xfff, 0x1000);
+    }
+    fake::write_u64(CONSTANTS_CELL, CONSTS);
+    let step = 1.0f32 / 127.0;
+    fake::write(CONSTS + 0x40, &f32s(&[-1.0; 4]));
+    fake::write(CONSTS + 0x60, &f32s(&[1.0; 4]));
+    fake::write(CONSTS + 0x1e0, &f32s(&[step, step]));
+    fake::write(CONSTS + 0x250, &f32s(&[3.0e38; 4]));
+    fake::write(CONSTS + 0x2a0, &f32s(&[2.0, 2.0]));
+    fake::write(CONST_OFFSET_ROW, &f32s(&[-1.0; 4]));
+    fake::write(CONST_STEP_ROW, &f32s(&[step, step]));
+    let bytes: Vec<u8> = (0..264u32).map(|i| (i * 37 % 256) as u8).collect();
+    fake::write(BYTES, &bytes);
+    fake::write(TABLE, &f32s(&[100.0; 128]));
+    fake::write(PEN, &f32s(&[0.5; 128]));
+    fake::write(ACC, &f32s(&[0.25, -0.5, 1.0, 0.0]));
+}
+
+/// The candidate block: the bytes' base, the plane's two axes (x and z), group 0's candidates, the time pair.
+fn block() {
+    fake::write_u64(BLOCK, BYTES);
+    fake::write(BLOCK + 0x10, &f32s(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]));
+    fake::write(BLOCK + 0x30, &f32s(&[-0.5, 0.0, 0.5, 1.0, 0.25, -0.25, 0.75, -1.0]));
+    fake::write(BLOCK + 0x50, &f32s(&[1.0, 1.0]));
+}
+
+/// A capsule from (0,0,0) to (4,0,0), radius 0.5, the character at (2, 0, z); the context at the routine's entry.
+fn capsule(z: f32) -> Ctx {
+    world();
+    block();
+    fake::write(POS, &f32s(&[2.0, 0.0, z, 0.0]));
+    fake::write(POS + 0x10, &f32s(&[0.0; 4]));
+    fake::write(POS + 0x20, &f32s(&[4.0, 0.0, 0.0, 0.0]));
+    fake::write(POS + 0x30, &f32s(&[0.5, 0.5]));
+    fake::write(POS + 0x40, &f32s(&[0.75, 0.75]));
+    fake::write_u64(CELLS, TABLE);
+    fake::write_u64(SP, ACC);
+    let mut c = Ctx::zeroed();
+    (c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5], c.x[6], c.x[31]) =
+        (POS, POS + 0x10, POS + 0x20, POS + 0x30, POS + 0x40, BLOCK, CELLS, SP);
+    for r in 19..29 {
+        c.x[r] = 0x1900 + r as u64;
+    }
+    c.vreg[8] = [0x8888, 0x8989];
+    c
+}
+
+/// Two characters at (0,0,0) and (`bx`,0,0), radius 0.5 each; the first moving along x; the plane's normal y.
+fn agents(bx: f32) -> Ctx {
+    world();
+    block();
+    let (a, b, n, g, k) = (AGENTS, AGENTS + 0x100, AGENTS + 0x200, AGENTS + 0x210, AGENTS + 0x218);
+    for (at, x, vx) in [(a, 0.0, 1.0), (b, bx, 0.0)] {
+        fake::write(at + 0x30, &f32s(&[x, 0.0, 0.0, 0.0, vx, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]));
+        fake::write(at + 0xa0, &f32s(&[0.5]));
+        fake::write(at + 0xd8, &f32s(&[0.5]));
+        fake::write_u32(at + 0xdc, 0);
+    }
+    fake::write(n, &f32s(&[0.0, 1.0, 0.0, 0.0]));
+    fake::write(g, &f32s(&[1.0, 1.0]));
+    fake::write(k, &f32s(&[0.75, 0.75]));
+    fake::write_u64(CELLS, TABLE);
+    fake::write_u64(CELLS + 8, PEN);
+    fake::write_u64(SP, ACC);
+    let mut c = Ctx::zeroed();
+    (c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5], c.x[6], c.x[7], c.x[31]) =
+        (a, b, n, BLOCK, g, k, CELLS, CELLS + 8, SP);
+    c
+}
+
+/// What of a context a test compares (`Ctx` is no `Clone`).
+struct Snap {
+    x: [u64; 32],
+    vreg: [[u64; 2]; 32],
+    fpsr: u64,
+    n: u8,
+    z: u8,
+}
+
+fn snap(c: &Ctx) -> Snap {
+    Snap { x: c.x, vreg: c.vreg, fpsr: c.fpsr, n: c.n, z: c.z }
+}
+
+/// A whole function's kernel on the stand-in's bytes: its answer (`None`: declined).
+fn kernel(k: whole::Kernel, c: &Ctx) -> Option<Box<Out>> {
+    let mut o = Box::new(MaybeUninit::<Out>::zeroed());
+    let mut why: c_int = 0;
+    // SAFETY: the kernel's interface: eight argument registers, the stack pointer, the resolver, the answer.
+    let done = unsafe { k(c.x.as_ptr(), c.x[31], 0, crate::range, o.as_mut_ptr(), &raw mut why) };
+    // SAFETY: zeroed, then written by the kernel: every byte initialised.
+    (done != 0).then(|| unsafe { Box::from_raw(Box::into_raw(o).cast::<Out>()) })
+}
+
+#[test]
+fn the_switch_decides_the_callbacks() {
+    let _g = test_start(Mode::Off);
+    assert!(crate::callbacks().is_empty(), "HOS_NATIVE_CROWD=0: no hook");
+    crate::MODE.store(Mode::On as u8, Relaxed);
+    let on: Vec<&str> = crate::callbacks().iter().map(|(s, _)| *s).collect();
+    assert_eq!(on, ["crowd.capsule", "crowd.agent", "crowd.choose"], "the way out only in check mode");
+    crate::MODE.store(Mode::Check as u8, Relaxed);
+    let mut check: Vec<&str> = crate::callbacks().iter().map(|(s, _)| *s).collect();
+    // every crowd site of the table has its callback, and every callback names a site of the table
+    let mut table: Vec<&str> = SiteId::all().map(SiteId::name).filter(|n| n.starts_with("crowd.")).collect();
+    table.sort_unstable();
+    check.sort_unstable();
+    assert_eq!(table, check);
+    assert_eq!(crate::END_MISSING.load(Relaxed), 0);
+}
+
+#[test]
+fn the_mode_is_read_by_the_switches_rule() {
+    let _g = test_start(Mode::On);
+    for (v, m) in [("0", Mode::Off), ("off", Mode::Off), ("No", Mode::Off), ("", Mode::Off), ("1", Mode::On)] {
+        fake::set_switch("HOS_NATIVE_CROWD", v);
+        assert_eq!(crate::read_mode(), m, "{v:?}");
+    }
+    for v in ["check", "Check"] {
+        fake::set_switch("HOS_NATIVE_CROWD", v);
+        assert_eq!(crate::read_mode(), Mode::Check);
+    }
+}
+
+#[test]
+fn a_capsule_call_stores_the_kernels_bytes_and_returns() {
+    let _g = test_start(Mode::On);
+    // inside the capsule beside the segment: the accumulator and the score table written, 1 returned
+    let mut c = capsule(0.2);
+    let want = kernel(whole::Kernels::REAL.capsule, &c).expect("the kernel does this call");
+    assert_eq!((want.acc_w, want.table_w, want.result, want.path), (1, 1, 1, 4));
+    let entry = snap(&c);
+    assert_eq!(run("crowd.capsule", &mut c), 1, "done: the routine returns at once");
+    assert_eq!(fake::read(ACC, 16), want.acc);
+    assert_eq!(fake::read(TABLE, 512), want.table);
+    assert_eq!(c.x[0], 1);
+    assert_eq!(fake::marks(), vec![(ACC, 16), (TABLE, 512)], "stored in the routine's order, each marked");
+    // nothing else handed back: the other registers, the flags and FPSR as they were
+    assert_eq!((&c.x[1..], c.vreg, c.fpsr, c.n, c.z), (&entry.x[1..], entry.vreg, entry.fpsr, entry.n, entry.z));
+    // outside it, a round capsule: the score table alone, 0 returned
+    let mut c = capsule(3.0);
+    let want = kernel(whole::Kernels::REAL.capsule, &c).expect("the kernel does this call");
+    assert_eq!((want.acc_w, want.table_w, want.result, want.path), (0, 1, 0, 3));
+    assert_eq!(run("crowd.capsule", &mut c), 1);
+    assert_eq!(fake::read(TABLE, 512), want.table);
+    assert_eq!(c.x[0], 0, "the return value, the position's pointer before");
+    stats::flush_now();
+    assert_eq!((stats::total(Piece::Capsule, S::Calls), stats::total(Piece::Capsule, S::Native)), (2, 2));
+}
+
+#[test]
+fn a_capsule_call_declined_writes_nothing() {
+    let _g = test_start(Mode::On);
+    let mut c = capsule(0.2);
+    let table = fake::read(TABLE, 512);
+    c.fpcr = 1 << 22; // (round towards plus infinity)
+    assert_eq!(run("crowd.capsule", &mut c), 0, "the gate: lifted");
+    c.fpcr = 1 << 24; // (FZ alone: open)
+    fake::write(POS + 0x20, &f32s(&[0.0; 4])); // (a zero-length capsule)
+    assert_eq!(run("crowd.capsule", &mut c), 0, "the kernel declines it");
+    c.x[6] = 0x7000_0000; // (no score table cell there)
+    assert_eq!(run("crowd.capsule", &mut c), 0);
+    assert_eq!((fake::read(TABLE, 512), fake::read(ACC, 16)), (table, f32s(&[0.25, -0.5, 1.0, 0.0])));
+    assert!(fake::marks().is_empty());
+    assert_eq!(c.x[0], POS);
+    stats::flush_now();
+    assert_eq!(stats::total(Piece::Capsule, S::Lifted), 3);
+    assert_eq!(stats::total_why(Piece::Capsule, Reason::Gate), 1);
+    assert_eq!(stats::total_why(Piece::Capsule, Reason::Kernel(4)), 1, "a zero-length capsule");
+    assert_eq!(stats::total_why(Piece::Capsule, Reason::Kernel(2)), 1, "a range not mapped");
+}
+
+#[test]
+fn a_neighbour_call_stores_its_tables_in_order() {
+    let _g = test_start(Mode::On);
+    // apart: the penalty table and the score table, 0 returned
+    let mut c = agents(5.0);
+    let want = kernel(whole::Kernels::REAL.agent, &c).expect("the kernel does this call");
+    assert_eq!((want.acc_w, want.pen_w, want.table_w, want.result, want.path), (0, 1, 1, 0, 7));
+    let v89 = c.vreg[8..10].to_vec();
+    assert_eq!(run("crowd.agent", &mut c), 1);
+    assert_eq!((fake::read(PEN, 512), fake::read(TABLE, 512)), (want.pen.to_vec(), want.table.to_vec()));
+    assert_eq!(fake::marks(), vec![(PEN, 512), (TABLE, 512)]);
+    assert_eq!(c.vreg[8..10], v89[..], "v8 and v9's upper halves are dead at the return: not handed back");
+    // overlapping: the accumulator and the score table, 1 returned
+    let mut c = agents(0.5);
+    let want = kernel(whole::Kernels::REAL.agent, &c).expect("the kernel does this call");
+    assert_eq!((want.acc_w, want.pen_w, want.table_w, want.result, want.path), (1, 0, 1, 1, 8));
+    assert_eq!(run("crowd.agent", &mut c), 1);
+    assert_eq!((fake::read(ACC, 16), fake::read(TABLE, 512)), (want.acc.to_vec(), want.table.to_vec()));
+    assert_eq!(c.x[0], 1);
+    // a neighbour of weight 0: nothing to avoid, 0 returned, nothing written
+    let mut c = agents(5.0);
+    fake::write(AGENTS + 0x100 + 0xd8, &f32s(&[0.0]));
+    let before = fake::marks().len();
+    assert_eq!(run("crowd.agent", &mut c), 1);
+    assert_eq!((c.x[0], fake::marks().len()), (0, before));
+}
+
+/// The choice loop's state at its site: the frame words, the monitor's cell (a monitor with no stream), the two
+/// tables, and the vector state of the set-up.
+fn choice() -> Ctx {
+    world();
+    let (frame, cell, monitor) = (TOP + 0x4000, HEAP + 0x6000, HEAP + 0x7000);
+    fake::write_u64(frame - 0xb0, BYTES);
+    fake::write(frame - 0x38, &f32s(&[0.3, -0.2]));
+    fake::write(frame - 0xb8, &f32s(&[0.1, 0.6]));
+    fake::write(frame - 0x60, &f32s(&[1.5, 1.25]));
+    fake::write_u64(cell, monitor);
+    fake::write_u64(monitor + 0x3e8, 0);
+    let times: Vec<f32> = (0..128).map(|i| if i % 3 == 0 { 3.0e38 } else { 0.5 + i as f32 / 16.0 }).collect();
+    fake::write(TABLE, &f32s(&times));
+    let mut c = Ctx::zeroed();
+    (c.x[24], c.x[25], c.x[26], c.x[27], c.x[29], c.x[31]) = (TABLE, PEN, 0, cell, frame, frame - 0x300);
+    let step = 1.0f32 / 127.0;
+    for (r, l) in [
+        (4, [0.1; 4]),
+        (5, [0.2, 0.3, 0.4, 0.5]),
+        (6, [-0.1, 0.2, -0.3, 0.4]),
+        (7, [2.0; 4]),
+        (10, [0.25, -0.25, 0.75, -1.0]),
+        (11, [-0.5, 0.0, 0.5, 1.0]),
+        (16, [0.75; 4]),
+        (17, [0.05; 4]),
+        (18, [0.3; 4]),
+        (19, [0.6; 4]),
+        (20, [step; 4]),
+        (21, [-1.0e30; 4]),
+        (22, [0.4; 4]),
+        (23, [1.0; 4]),
+        (24, [1.1; 4]),
+        (25, [-0.4; 4]),
+        (26, [0.8; 4]),
+        (29, [-1.0; 4]),
+    ] {
+        c.vreg[r] = q(l);
+    }
+    c.vreg[8] = [native_hook::regs::lo64(0, 1), native_hook::regs::lo64(2, 3)];
+    c.vreg[30] = [native_hook::regs::lo64(4, 4), native_hook::regs::lo64(4, 4)];
+    c.vreg[27] = [u64::MAX, u64::MAX];
+    c.vreg[28] = [0, 0];
+    c
+}
+
+/// The choice loop's kernel on the stand-in's bytes.
+fn loop_kernel(c: &Ctx) -> Option<Box<Loop>> {
+    let mut o = Box::new(MaybeUninit::<Loop>::zeroed());
+    let mut why: c_int = 0;
+    // SAFETY: the kernel's interface: 32 X and 32 V registers, the resolver, the answer.
+    let done = unsafe {
+        ffi::crowd_choose_820e3140(c.x.as_ptr(), c.vreg.as_ptr(), 0, crate::range, o.as_mut_ptr(), &raw mut why)
+    };
+    // SAFETY: zeroed, then written by the kernel.
+    (done != 0).then(|| unsafe { Box::from_raw(Box::into_raw(o).cast::<Loop>()) })
+}
+
+#[test]
+fn the_choice_loop_hands_back_the_best_scores_and_their_indices() {
+    let _g = test_start(Mode::On);
+    let mut c = choice();
+    let want = loop_kernel(&c).expect("the kernel does this loop");
+    assert_ne!(want.v[21], c.vreg[21], "the best scores moved");
+    let entry = snap(&c);
+    assert_eq!(run("crowd.choose", &mut c), 1, "done: the jump to the way out");
+    assert_eq!((c.vreg[21], c.vreg[28]), (want.v[21], want.v[28]));
+    for r in (0..32).filter(|&r| r != 21 && r != 28) {
+        assert_eq!(c.vreg[r], entry.vreg[r], "v{r}: not read after the loop, not handed back");
+    }
+    assert_eq!((c.x, c.fpsr), (entry.x, entry.fpsr));
+    assert!(fake::marks().is_empty(), "the loop writes no memory");
+    // declined: a loop already under way, the monitor not made yet, a NaN read
+    for (what, why) in [("groups", 10), ("monitor", 9), ("nan", 5)] {
+        let mut c = choice();
+        match what {
+            "groups" => c.x[26] = 3,
+            "monitor" => fake::write_u64(HEAP + 0x6000, 0),
+            _ => c.vreg[17] = q([f32::NAN; 4]),
+        }
+        let entry = snap(&c);
+        assert_eq!(run("crowd.choose", &mut c), 0, "{what}");
+        assert_eq!((c.x, c.vreg), (entry.x, entry.vreg), "{what}: nothing handed back");
+        stats::flush_now();
+        assert!(stats::total_why(Piece::Choose, Reason::Kernel(why)) >= 1, "{what}");
+    }
+}
+
+#[test]
+fn hos_ab_runs_the_switchs_off_side_lifted() {
+    let _g = test_start(Mode::On);
+    let mut l = choice();
+    let mut c = capsule(0.2);
+    let table = fake::read(TABLE, 512);
+    fake::set_ab("HOS_NATIVE_CROWD", Some(0));
+    assert_eq!(run("crowd.capsule", &mut c), 0);
+    let v21 = l.vreg[21];
+    assert_eq!(run("crowd.choose", &mut l), 0);
+    assert_eq!((fake::read(TABLE, 512), l.vreg[21]), (table, v21), "nothing written");
+    fake::set_ab("HOS_NATIVE_CROWD", None);
+    assert_eq!(run("crowd.capsule", &mut c), 1);
+    stats::flush_now();
+    assert_eq!(stats::total_why(Piece::Capsule, Reason::Ab), 1);
+    assert_eq!(stats::total_why(Piece::Choose, Reason::Ab), 1);
+}
+
+/// A capsule kernel with a planted fault: the real one, then one bit of its score table's last group flipped.
+unsafe extern "C" fn broken_capsule(
+    x: *const u64,
+    stack: u64,
+    fz: c_int,
+    range: ffi::Range,
+    o: *mut Out,
+    why: *mut c_int,
+) -> c_int {
+    // SAFETY: the caller's, passed on.
+    unsafe {
+        let done = ffi::crowd_capsule_820e2520(x, stack, fz, range, o, why);
+        if done != 0 && (*o).table_w != 0 {
+            (*o).table[500] ^= 1;
+        }
+        done
+    }
+}
+
+/// The lifted capsule routine in the stand-in: as exact as the kernel (it stores the kernel's bytes, `want`, and
+/// returns its value).
+fn lifted_capsule(want: &Out) {
+    let (acc, table, result) = (want.acc, want.table, u64::from(want.result));
+    fake::add_function(CAPSULE_FN, move |_| {
+        fake::write(ACC, &acc);
+        fake::write(TABLE, &table);
+        host_sys::call::CallResult { x0: result, s0: 0.0, s1: 0.0 }
+    });
+}
+
+#[test]
+fn check_mode_compares_every_write_and_catches_a_planted_fault() {
+    let _g = test_start(Mode::Check);
+    let mut c = capsule(0.2);
+    let entry_bytes = fake::read(TABLE, 512);
+    let want = kernel(whole::Kernels::REAL.capsule, &c).expect("the kernel does this call");
+    lifted_capsule(&want);
+    assert_eq!(run("crowd.capsule", &mut c), 1, "check mode: the hook ran the lifted routine");
+    stats::flush_now();
+    assert_eq!((stats::total(Piece::Capsule, S::Checked), stats::total(Piece::Capsule, S::Mismatch)), (1, 0));
+    // the planted fault: the kernel's answer one bit off from the lifted routine's
+    fake::write(TABLE, &entry_bytes);
+    whole::KERNELS.set(whole::Kernels { capsule: broken_capsule, agent: whole::Kernels::REAL.agent });
+    let mut c = capsule(0.2);
+    assert_eq!(run("crowd.capsule", &mut c), 1);
+    stats::flush_now();
+    assert_eq!((stats::total(Piece::Capsule, S::Checked), stats::total(Piece::Capsule, S::Mismatch)), (2, 1));
+    let lines = fake::log_lines();
+    assert!(
+        lines.iter().any(|(_, l)| l.contains("MISMATCH (the first) in capsule f_820e2520")
+            && l.contains("the score table, group 31 byte 4")),
+        "{lines:?}"
+    );
+    // a lifted routine that returns another value: a mismatch (the callee-saved registers' and FPSR's compare is
+    // native_hook::check::seen_diff's, held by its own tests)
+    whole::KERNELS.set(whole::Kernels::REAL);
+    let mut c = capsule(0.2);
+    let (acc, table) = (want.acc, want.table);
+    fake::add_function(CAPSULE_FN, move |_| {
+        fake::write(ACC, &acc);
+        fake::write(TABLE, &table);
+        host_sys::call::CallResult { x0: 3, s0: 0.0, s1: 0.0 }
+    });
+    fake::write(TABLE, &entry_bytes);
+    assert_eq!(run("crowd.capsule", &mut c), 1);
+    stats::flush_now();
+    assert_eq!((stats::total(Piece::Capsule, S::Checked), stats::total(Piece::Capsule, S::Mismatch)), (3, 2));
+    // a declined call is not compared: the lifted routine runs on its own
+    let mut c = capsule(0.2);
+    c.fpcr = 1 << 22;
+    assert_eq!(run("crowd.capsule", &mut c), 0);
+    // no lifted routine to run from the hook: not compared
+    fake::reset();
+    let mut c = capsule(0.2);
+    assert_eq!(run("crowd.capsule", &mut c), 0);
+    stats::flush_now();
+    assert_eq!(stats::total(Piece::Capsule, S::Unchecked), 1);
+}
+
+#[test]
+fn check_mode_compares_the_loops_hand_back_at_its_way_out() {
+    let _g = test_start(Mode::Check);
+    let mut c = choice();
+    let want = loop_kernel(&c).expect("the kernel does this loop");
+    assert_eq!(run("crowd.choose", &mut c), 0, "check mode: the lifted loop runs");
+    // (the lifted loop, as exact: the kernel's v21 and v28; the rest of its registers are not read after it)
+    (c.vreg[21], c.vreg[28], c.vreg[3], c.x[26]) = (want.v[21], want.v[28], [7, 7], 32);
+    assert_eq!(run("crowd.chooseEnd", &mut c), 0);
+    stats::flush_now();
+    assert_eq!((stats::total(Piece::Choose, S::Checked), stats::total(Piece::Choose, S::Mismatch)), (1, 0));
+    // a lifted loop whose best index differs in one lane: a mismatch
+    let mut c = choice();
+    assert_eq!(run("crowd.choose", &mut c), 0);
+    (c.vreg[21], c.vreg[28]) = (want.v[21], [want.v[28][0] ^ (1 << 32), want.v[28][1]]);
+    run("crowd.chooseEnd", &mut c);
+    stats::flush_now();
+    assert_eq!((stats::total(Piece::Choose, S::Checked), stats::total(Piece::Choose, S::Mismatch)), (2, 1));
+    assert!(fake::log_lines().iter().any(|(_, l)| l.contains("MISMATCH (the first) in choose f_820e3140: v28")));
+    // a way out with nothing pending compares nothing
+    run("crowd.chooseEnd", &mut c);
+    stats::flush_now();
+    assert_eq!(stats::total(Piece::Choose, S::Checked), 2);
+}
+
+#[test]
+fn the_close_logs_the_counts_and_a_declines_line_a_piece() {
+    let _g = test_start(Mode::On);
+    let mut c = capsule(0.2);
+    assert_eq!(run("crowd.capsule", &mut c), 1);
+    c.fpcr = 1 << 23;
+    assert_eq!(run("crowd.capsule", &mut c), 0);
+    fake::write(POS + 0x20, &f32s(&[0.0; 4]));
+    (c.fpcr, c.x[0]) = (0, POS);
+    assert_eq!(run("crowd.capsule", &mut c), 0);
+    crate::end();
+    let lines: Vec<String> = fake::log_lines().into_iter().map(|(_, l)| l).collect();
+    let all = lines.join("\n");
+    assert!(
+        all.contains(
+            "crowd (HOS_NATIVE_CROWD=1) capsule f_820e2520: calls 3, native 1, lifted 2; agent f_820e1d60: calls 0"
+        ),
+        "{all}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("crowd declines capsule f_820e2520: calls 3 (declined 2), records 3, lifted 2")
+                && l.contains("gate: FPCR call: calls 1")
+                && l.contains("a zero-length capsule (kernel): calls 1")),
+        "{all}"
+    );
+    assert!(lines.iter().any(|l| l.starts_with("crowd declines choose f_820e3140: calls 0")), "{all}");
+    assert!(lines.iter().all(|l| l.len() < 1023));
+}

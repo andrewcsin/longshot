@@ -98,7 +98,7 @@ impl GameFiles for ReadStage {
     fn patches(&self, exefs: &Path, profile: Option<&Path>, tables: &Path, r: &Reporter) -> Result<Patches> {
         let main = nso::Nso::load(&exefs.join("main"))?;
         let mods = manifest_mods(profile, &mut |l| r.log(l))?;
-        let files = patches::collect(
+        let mut files = patches::collect(
             &main,
             &mods,
             |files| crate::clashes::refuse(&main, &sites::Tables::new(tables), files).map(|_| ()),
@@ -118,7 +118,9 @@ impl GameFiles for ReadStage {
             ));
         }
         // (the mods' code modules, placed where the console's loader puts them: image::build::layout)
-        let modules = game_files::modules::collect(&mods, &mut |l| r.log(l));
+        let mut modules = game_files::modules::collect(&mods, &mut |l| r.log(l));
+        // (one module of a name, the later mod's: the earlier one's code patches would branch into the other's)
+        game_files::modules::one_of_a_name(&mut modules, &mut files, &mut |l| r.log(l));
         let mut result = Patches { files, modules, ..Patches::default() };
         result.update_lists(&main);
         Ok(result)

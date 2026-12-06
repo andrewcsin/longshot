@@ -17,8 +17,9 @@ creation and emitter bookkeeping callbacks load only their input registers in na
 the whole context and use private output copies.
 
 Native resolvers check the original guest ranges and image bounds with the kernel's pointer interface. The kernels
-retain their load order and alias checks. Comparison snapshots use `native_hook::mem::hook_read` and decline if a
-snapshot cannot be read. The host write watch marks 4 KiB pages, so consecutive output ranges on one page share one
+retain their load order and alias checks. Check mode reads ahead of the routine: the fields that size its copies and
+the copies themselves. Those reads use the guarded `host_sys::mem::copy_out`, which never commits a page, and the call
+declines if one cannot be read. The host write watch marks 4 KiB pages, so consecutive output ranges on one page share one
 mark after a successful answer. A decline publishes no marks.
 
 ## Offline timings

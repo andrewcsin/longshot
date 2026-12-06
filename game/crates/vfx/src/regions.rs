@@ -29,10 +29,17 @@ pub fn regions(site: Site, r: &Regs) -> Outcome<Regions> {
                     return Err("ring");
                 }
                 let table = addr(e, TIME_TABLE)?;
-                let times = native_hook::mem::span(table, cap as u64 * 8).ok_or("check range")?;
+                let bytes = cap as u64 * 8;
+                if bytes > 64 * 1024 * 1024 {
+                    return Err("check span");
+                }
+                let mut times = vec![0u8; bytes as usize];
+                if !host_sys::mem::copy_out(table, &mut times) {
+                    return Err("check range");
+                }
                 let clock = word(e, PARTICLE_TIME)?;
-                // SAFETY: both indices were checked above. The whole table is readable.
-                let count = unsafe { crate::ffi::vfx_live_count(times.ptr(), cap, first, last, clock, r.fz()) };
+                // SAFETY: both indices were checked above. The copy holds the whole table.
+                let count = unsafe { crate::ffi::vfx_live_count(times.as_ptr(), cap, first, last, clock, r.fz()) };
                 if count != 0 {
                     n = n.max(16 * (count as u64 - 1) + 4);
                 }

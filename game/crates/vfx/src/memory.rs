@@ -11,14 +11,20 @@ pub type Regions = Vec<(u64, u64)>;
 pub fn plus(base: u64, offset: u64) -> Outcome<u64> {
     base.checked_add(offset).ok_or("range")
 }
+// Check mode's reads ahead of the routine (the copies' regions and the copies themselves) go through the guarded
+// copy_out: a byte the routine may not read at this point never commits a page.
+fn peek<const N: usize>(a: u64, off: u64) -> Outcome<[u8; N]> {
+    let mut b = [0; N];
+    if host_sys::mem::copy_out(plus(a, off)?, &mut b) { Ok(b) } else { Err("range") }
+}
 pub fn byte(a: u64, off: u64) -> Outcome<u32> {
-    Ok(mem::span(plus(a, off)?, 1).ok_or("range")?.ld8(0))
+    Ok(u32::from(peek::<1>(a, off)?[0]))
 }
 pub fn word(a: u64, off: u64) -> Outcome<u32> {
-    Ok(mem::span(plus(a, off)?, 4).ok_or("range")?.ld32(0))
+    Ok(u32::from_le_bytes(peek(a, off)?))
 }
 pub fn addr(a: u64, off: u64) -> Outcome<u64> {
-    Ok(mem::span(plus(a, off)?, 8).ok_or("range")?.ld64(0))
+    Ok(u64::from_le_bytes(peek(a, off)?))
 }
 pub extern "C" fn range<const CHECK: bool>(a: u64, n: u64) -> *mut c_void {
     if CHECK && let Some(p) = copied(a, n).filter(|p| !p.is_null()) {
@@ -148,7 +154,7 @@ pub fn copies(mut ranges: Regions) -> Outcome {
         }
         let real = mem::host(a, n).ok_or("range")?;
         let mut bytes = vec![0; n as usize];
-        if !mem::hook_read(a, &mut bytes) {
+        if !host_sys::mem::copy_out(a, &mut bytes) {
             return Err("range");
         }
         parts.push(CopyRegion { a, bytes, real });

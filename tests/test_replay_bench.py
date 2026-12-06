@@ -41,6 +41,7 @@ RUN_ALL_ARGS = ["--cc", "{cc}", "--cxx", "{cxx}", "--headers", "{vulkan_headers}
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
 import srccut  # noqa: E402
+from compiler_command import parse_compiler  # noqa: E402   (CC as run_all reads it: a path, or a command with flags)
 
 VK = ROOT / "gpu" / "vk"
 WINDOWS = sys.platform == "win32"
@@ -62,7 +63,8 @@ def build(cc, cxx, headers, out, source=None):
     layout = out / "nvn_layout.o"
     exe = out / ("replay_bench.exe" if WINDOWS else "replay_bench")
     steps = [
-        ([cc] if cc else [cxx, "-x", "c"]) + ["-O2", "-c", str(ROOT / "host" / "nvn_layout.c"), "-o", str(layout)],
+        (parse_compiler(cc) if cc else [cxx, "-x", "c"]) + ["-O2", "-c", str(ROOT / "host" / "nvn_layout.c"), "-o",
+                                                            str(layout)],
         [cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
          "-Wno-unused-parameter", "-I" + str(out), "-I" + str(VK), "-I" + str(headers), str(src), str(layout),
          "-o", str(exe)] + (["-static", "-lshell32"] if WINDOWS else ["-ldl", "-lpthread"]),   # (Windows: no compiler runtime DLLs beside it)
@@ -248,7 +250,8 @@ def run_bench(exe, dll, env_pairs, bench_args, timeout=600, keep_log=None):
         log = Path(d) / "replay_bench.log"
         try:
             r = subprocess.run([str(exe_here), "--dll", str(Path(dll).resolve()), *bench_args], cwd=d, env=env,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout)
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                               errors="replace", timeout=timeout)
         finally:   # (kept on a timeout too: where it hung)
             if keep_log and log.exists():
                 shutil.copy2(log, keep_log)

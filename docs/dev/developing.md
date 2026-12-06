@@ -751,7 +751,10 @@ dispatches wrote.
    handles numbered as first submitted), in the same order and the same picture. The order is the commands' as their command buffers were submitted,
    whichever thread recorded each buffer and however the commands were split into buffers: a path recording parts on
    another thread compares with the serial one. A fast path with its switch off and on must give the same census.
-   Descriptor sets' updates, made on the device, are counted as made, their handles numbered in that order.
+   A bound descriptor set is hashed as what was written to it, its handles numbered with the bind's, not by its own
+   handle, which a pool reset gives out again; descriptor writes, made on the device, are counted as made.
+   `vkCmdUpdateBuffer`'s bytes are left out (the guest page table's device addresses differ from run to run), and so
+   are `pNext` chains. Another handle the driver gives out again (a buffer, an image) keeps the number it first had.
    Each `us each` also comes as `us a frame`, times the scene's draws and dispatches: the default scene's 2000 draws are
    about the Market's a frame (some 2,100), so read it against the game's frame, 10.6 ms at 94 fps in the Market center
    on a Ryzen 7 5700X3D with an RX 9070 XT, where 3-pair A/Bs in the game have moved by 1 to 2 % from pair to pair. A

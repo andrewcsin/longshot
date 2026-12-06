@@ -33,6 +33,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <thread>
 #include <tuple>
 #include <unordered_set>
@@ -263,8 +264,60 @@ struct KeyHash {
         return (size_t)h;
     }
 };
+// (M1 3d) The cache is shared by the threads that draw: the replay's, and those Direct contexts bind (vk_direct_ctx.h). tex_mu
+// guards the table: textures, by_gpu, rendered_targets and retired_textures. Shared for a look-up or a walk (TexRead); unique
+// (TexWrite) for create's insert (table_add), every erase (table_retire) and destroy_later. texture_frame holds it unique
+// throughout, as texture_released does: they alone erase, both on the replay's thread, so a Texture* the replay holds stays good
+// from one to the next, and one a Direct context found stays good while its op lasts (CtxOp: what table_retire and dead_push
+// take out waits for ctx_all_past). A thread that holds tex_mu takes it no more: what the present calls may look textures up. A
+// walk under it never makes or retires a texture (a reader cannot become a writer). Order: tex_mu, then a Texture's mu
+// (vk_texture.h), then the leaf locks (dead_mu, pool_mu, gpu_wrote_mu ...); under a Texture's mu tex_mu is only tried
+std::shared_mutex tex_mu;
+constinit thread_local uint8_t tex_mu_held = 0;   // (by this thread: 0 not, 1 shared, 2 unique)
+class TexRead {   // (tex_mu shared for the scope, unless this thread holds it already; Try: only when that waits for nothing)
+public:
+    enum Mode { Wait, Try };
+    explicit TexRead(Mode m = Wait) {
+        if (tex_mu_held) {
+            held_ = true;
+            return;
+        }
+        if (m == Try ? !tex_mu.try_lock_shared() : (tex_mu.lock_shared(), false)) return;
+        took_ = held_ = true;
+        tex_mu_held = 1;
+    }
+    ~TexRead() {
+        if (took_) tex_mu_held = 0, tex_mu.unlock_shared();
+    }
+    explicit operator bool() const { return held_; }   // (Try: whether it holds)
+    TexRead(const TexRead&) = delete;
+    TexRead& operator=(const TexRead&) = delete;
+
+private:
+    bool took_ = false, held_ = false;
+};
+class TexWrite {   // (tex_mu unique for the scope, unless this thread holds it so already)
+public:
+    TexWrite() {
+        if (tex_mu_held == 2) return;
+        if (tex_mu_held == 1) {   // (it would wait for itself)
+            logf("vk: a texture made or retired inside a look-up of the texture table (tex_mu held shared)");
+            std::abort();
+        }
+        tex_mu.lock();
+        took_ = true, tex_mu_held = 2;
+    }
+    ~TexWrite() {
+        if (took_) tex_mu_held = 0, tex_mu.unlock();
+    }
+    TexWrite(const TexWrite&) = delete;
+    TexWrite& operator=(const TexWrite&) = delete;
+
+private:
+    bool took_ = false;
+};
 std::unordered_map<Key, std::unique_ptr<Texture>, KeyHash> textures;
-TexGetMemo tex_get_memo{};
+TLS_OBJECT(tex_get_memo, TexGetMemo)   // (M1 3d: a context's own, its entries good while destroy_gen stands)
 std::unordered_multimap<uint64_t, Texture*> by_gpu;
 // (longshot) The textures a pass has rendered into (first_render_frame set: texture_rendered adds one there, once), for the
 // dead targets' sweep at every present: a few hundred of the table's thousands (5,000 textures in Castle Town's market, which
@@ -274,8 +327,53 @@ std::vector<Texture*> rendered_targets;
 template <class Set> void rendered_forget(const Set& gone) {   // (before the textures in `gone` leave the table)
     if (!gone.empty()) std::erase_if(rendered_targets, [&](Texture* t) { return gone.count(t) != 0; });
 }
-uint64_t frame_no = 1;
-uint64_t total_bytes = 0;
+/// A new texture into the table (create; tex_mu held unique)
+void table_add(const Key& key, std::unique_ptr<Texture> tex) {
+    Texture* p = tex.get();
+    textures.emplace(key, std::move(tex));
+    by_gpu.emplace(p->gpu, p);
+}
+/// (M1 3d) Textures out of the table, each freed once no Direct context is in an op begun before it went (tex_mu)
+struct Retired {
+    std::unique_ptr<Texture> tex;
+    uint64_t epoch;
+};
+std::vector<Retired> retired_textures;
+/// The retired textures no op may hold any more, freed (tex_mu held unique; texture_frame, table_retire)
+void textures_reap() {
+    if (retired_textures.empty()) return;
+    if (ctx_all_past(retired_textures.back().epoch)) {   // (the newest's passed: every one's has)
+        retired_textures.clear();
+        return;
+    }
+    std::erase_if(retired_textures, [](const Retired& r) { return ctx_all_past(r.epoch); });
+}
+/// The textures in `gone` (each one's destroy_later made) out of the table and rendered_targets, `gone` emptied (tex_mu held
+/// unique). With no Direct context in an op they are freed at once, as before; else when textures_reap finds their ops ended
+template <class Set> void table_retire(Set& gone) {
+    rendered_forget(gone);
+    const size_t at = retired_textures.size();
+    for (auto it = textures.begin(); it != textures.end() && !gone.empty();) {
+        if (!gone.erase(it->second.get())) {
+            ++it;
+            continue;
+        }
+        retired_textures.push_back({std::move(it->second), 0});
+        it = textures.erase(it);
+    }
+    if (retired_textures.size() == at) return;
+    const uint64_t e = ctx_epoch_advance();   // (after they left the table: an op begun after it cannot find them)
+    for (size_t i = at; i < retired_textures.size(); i++) retired_textures[i].epoch = e;
+    textures_reap();
+}
+// (M1 3d) Advanced by the replay's thread alone (frame_no at a present, epoch at a submission's recording), read by every thread
+std::atomic<uint64_t> frame_no{1};
+std::atomic<uint64_t> total_bytes{0};   // (added to by whoever makes or grows a texture's memory)
+/// total_bytes less n, not below 0
+void total_bytes_less(uint64_t n) {
+    uint64_t was = total_bytes.load(std::memory_order_relaxed);
+    while (!total_bytes.compare_exchange_weak(was, was - std::min(was, n), std::memory_order_relaxed)) {}
+}
 
 // (RX_VK_LOG_REMADE=1) Textures evicted and made again within 600 frames, and those of them that were then sampled
 // empty (storage the GPU rendered, not uploaded): what the eviction's minimum age below is measured by
@@ -312,8 +410,17 @@ struct Dead {
     uint64_t pool_key = 0;                // (a render target's image: to the pool below, with its views, not destroyed)
     std::unordered_map<uint64_t, VkImageView> view_map;
     uint64_t bytes = 0;
+    uint64_t epoch = 0;                   // (M1 3d: when it went, dead_push; freed only once ctx_all_past it)
 };
+std::mutex dead_mu;   // (dead: pushed by any thread that draws, reaped at the present)
 std::deque<Dead> dead;
+/// Into the dead queue (any thread): freed once the GPU is past its value and no Direct context is in an op begun before it went
+/// (dead_reap). The caller made it unreachable first (gone_note, and out of the texture or the scratch that had it)
+void dead_push(Dead&& d) {
+    std::lock_guard lk(dead_mu);
+    if (!d.epoch) d.epoch = ctx_epoch_advance();
+    dead.push_back(std::move(d));
+}
 
 // ---- (longshot) Render target images, reused. The game makes a frame's transient targets in a scratch heap whose offsets shift with
 // what came before them in the frame (the dead targets, texture_frame): each shifted one was a texture of its own with a new image,
@@ -695,7 +802,7 @@ struct TexStream {
 STREAM_OBJECT(tstream, TexStream)
 
 std::atomic<uint64_t> next_rec_id{1};
-uint32_t epoch = 0;
+std::atomic<uint32_t> epoch{0};   // (M1 3d: the replay's submissions advance it, every thread that draws reads it)
 int64_t st_uploads, st_astc, st_bytes;
 
 void bc3_group_flush();   // (the texel route's pending BC3 encodes and copies: below)
@@ -720,6 +827,7 @@ struct Arena {
     std::chrono::steady_clock::time_point used_at;   // (when it last staged something)
 };
 std::vector<Arena> arenas;
+std::mutex arenas_mu;   // (M1 3d: the arenas, staged into by any thread that uploads, trimmed by texture_frame; a leaf)
 constexpr uint64_t kArena = 16ull << 20;   // (16 MB arenas)
 // (every arena staging() made, and the time making them took: the memory line's "made so far")
 std::atomic<uint64_t> st_arena_makes{0};
@@ -731,7 +839,7 @@ struct Staging {
     uint8_t* data = nullptr;
     VmaAllocation allocation = nullptr;
 };
-uint64_t completed_value = 0;
+std::atomic<uint64_t> completed_value{0};   // (texture_frame's, read by any thread that stages)
 // (GPU writes into guest memory by buffers: GPU address -> (end, the submission that wrote it last))
 GpuWriteHistory gpu_wrote;
 GpuWriteHistoryBTree gpu_wrote_btree;
@@ -807,6 +915,7 @@ Staging staging(uint64_t n, uint64_t align = 256) {
     // Separate slices may already be read by the submission's parts sent before. A flush must not share their cache atom.
     align = std::max<uint64_t>(align, dev.props.limits.nonCoherentAtomSize);
     const uint64_t rec_value = tstream().rec_value;
+    std::lock_guard lk(arenas_mu);
     for (Arena& a : arenas) {   // the current one first, then any whose readers completed
         if (a.value == rec_value) {
             const uint64_t at = (a.used + align - 1) & ~(align - 1);
@@ -1001,6 +1110,7 @@ VkImageView make_view(Texture* tex, VkImageViewType type, VkFormat f, VkImageAsp
 /// A failed allocation is not a permanent negative cache entry. At most one failing attempt per texture/frame.
 template<class Make>
 VkImageView cached_image_view(Texture* tex, uint64_t key, Make&& make) {
+    std::lock_guard tk(tex->mu);   // (M1 3d: its views: one made for a key, whichever thread asks first)
     if (auto it = tex->views.find(key); it != tex->views.end()) return it->second;
     if (tex->view_failed_frame == frame_no) return VK_NULL_HANDLE;
     VkResult result = VK_SUCCESS;
@@ -1425,7 +1535,7 @@ void bc_scratch_idle() {
     uint64_t freed = allocation_size(bc_scratch_alloc) + allocation_size(bc_out_alloc);
     Dead d{bc_last_value, bc_scratch, bc_scratch_alloc, {bc_scratch_view, bc_scratch_uview}, {}};
     d.buffer = bc_out, d.buffer_alloc = bc_out_alloc;
-    dead.push_back(std::move(d));
+    dead_push(std::move(d));
     bc_scratch = VK_NULL_HANDLE, bc_scratch_alloc = nullptr, bc_scratch_view = VK_NULL_HANDLE, bc_scratch_uview = VK_NULL_HANDLE,
     bc_out = VK_NULL_HANDLE, bc_out_alloc = nullptr;
     bc_have = false, bc_scratch_fresh = false;
@@ -1437,13 +1547,13 @@ void bc_scratch_idle() {
             if (bc_small_layer_u[k]) ds.views.push_back(bc_small_layer_u[k]);
             bc_small_layer[k] = bc_small_layer_u[k] = VK_NULL_HANDLE;
         }
-        dead.push_back(std::move(ds));
+        dead_push(std::move(ds));
         bc_small = VK_NULL_HANDLE, bc_small_alloc = nullptr, bc_small_view = VK_NULL_HANDLE, bc_small_uview = VK_NULL_HANDLE;
     }
     const bool second = bc_scratch2 != VK_NULL_HANDLE;
     if (second) {   // (longshot-amd: the second scratch, 16 MB a layer, with it)
         freed += allocation_size(bc_scratch2_alloc);
-        dead.push_back(Dead{bc_last_value, bc_scratch2, bc_scratch2_alloc, {bc_scratch2_view}, {}});
+        dead_push(Dead{bc_last_value, bc_scratch2, bc_scratch2_alloc, {bc_scratch2_view}, {}});
         bc_scratch2 = VK_NULL_HANDLE, bc_scratch2_alloc = nullptr, bc_scratch2_view = VK_NULL_HANDLE, bc_scratch2_fresh = false;
     }
     logf("vk: the BC3 scratch (%u MB%s) unused for %u s: given back", (unsigned)(freed >> 20), second ? ", both" : "", bc_idle_s());
@@ -2530,7 +2640,8 @@ int64_t st_unswizzle_bytes, st_unswizzle_ns;   // (the CPU's unswizzling)
 std::map<uint64_t, std::pair<uint64_t, uint64_t>> gpu_owned;   // GPU address -> (end, memory generation then)
 GpuOwnedBTree gpu_owned_btree;
 int gpu_owned_synced_mode = 0;
-void sync_gpu_owned_mode(int mode) {
+std::mutex gpu_owned_mu;   // (M1 3d: gpu_owned, gpu_owned_btree and the mode they are synced in, for every thread that draws; a leaf)
+void sync_gpu_owned_mode(int mode) {   // (gpu_owned_mu held)
     if (gpu_owned_synced_mode == mode) return;
     if (gpu_owned_synced_mode == 0 && mode != 0) gpu_owned_btree.sync_from(gpu_owned);
     else if (gpu_owned_synced_mode == 1 && mode != 1) gpu_owned_btree.sync_to(gpu_owned);
@@ -2683,6 +2794,7 @@ uint64_t gpu_owned_since(uint64_t gpu, uint64_t n) {
 }
 
 uint64_t gpu_owned_since_active(uint64_t gpu, uint64_t n) {
+    std::lock_guard lk(gpu_owned_mu);
     const int mode = tex_btree_fast_cur_mode();
     sync_gpu_owned_mode(mode);
     if (mode == 0) return gpu_owned_since(gpu, n);
@@ -3309,9 +3421,9 @@ void pack_frame() {
         if (img->image) {
             Dead d{img->last_value, img->image, img->allocation, {}, {}};
             for (auto& kv : img->views) d.views.push_back(kv.second);
-            dead.push_back(std::move(d));
+            dead_push(std::move(d));
         }
-        if (img->counted) total_bytes -= std::min(total_bytes, img->bytes);
+        if (img->counted) total_bytes_less(img->bytes);
         if (img->rgba) host->game_texture_replacement_free(img->rgba);
     }
 }
@@ -3577,6 +3689,7 @@ void gone_note(uint32_t id);   // (below)
 /// one and its views go once the GPU is done with them, as compaction moves one), to be uploaded whole (image_empty, until an
 /// upload succeeds). false: no image made, it stays as it was
 bool bc_remake(Texture& t) {
+    std::lock_guard tk(t.mu);   // (M1 3d: its image and views change)
     const bool bc1 = is_bc1(t);
     if (!(bc1 || is_bc5(t)) || !t.image || t.sparse || !t.block_attachments.empty()) return false;
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -3604,9 +3717,9 @@ bool bc_remake(Texture& t) {
     for (auto& kv : t.views)
         if (kv.second) d.views.push_back(kv.second);
     t.views.clear();   // (made again when next asked for)
-    dead.push_back(std::move(d));
-    gone_note(t.id);   // (what was resolved to its views is stale)
-    total_bytes -= std::min(total_bytes, t.bytes + t.pad);
+    gone_note(t.id);   // (what was resolved to its views is stale: before they go)
+    dead_push(std::move(d));
+    total_bytes_less(t.bytes + t.pad);
     t.image = image, t.allocation = allocation, t.format = ci.format;
     t.image_empty = true;
     if (bc1) t.bytes *= 2;   // (BC5 and BC3: 16 bytes a block both)
@@ -4254,14 +4367,19 @@ bool texture_dirty(Texture& tex, uint64_t gen, Ranges& out) {
                 for (size_t i = 0; i < remapped.size() && i < 4 && logged < 120; i++, logged++) {
                     const uint64_t g = host->gpu_guest(tex.gpu + remapped[i].first);
                     std::string there;
-                    for (const auto& kv : textures) {   // (images over that guest memory, by their storage)
-                        const Texture* o = kv.second.get();
-                        if (o == &tex || !g || o->gpu >= (1ull << 40) || g < o->gpu || g >= o->gpu + o->guest_size) continue;
-                        char b[160];
-                        snprintf(b, sizeof b, " #%u %#llx %ux%u x%u NVN %#x%s%s;", o->id, (unsigned long long)o->gpu, o->width,
-                                 o->height, o->layers, o->nvn_format, o->gpu_written ? " rendered" : "",
-                                 o->uploaded ? " uploaded" : "");
-                        if (there.size() < 400) there += b;
+                    // (M1 3d: an upload holds its texture's mu, after which tex_mu is only tried: the list left out while busy)
+                    if (const TexRead table(TexRead::Try); !table) {
+                        there = " (the table busy)";
+                    } else {
+                        for (const auto& kv : textures) {   // (images over that guest memory, by their storage)
+                            const Texture* o = kv.second.get();
+                            if (o == &tex || !g || o->gpu >= (1ull << 40) || g < o->gpu || g >= o->gpu + o->guest_size) continue;
+                            char b[160];
+                            snprintf(b, sizeof b, " #%u %#llx %ux%u x%u NVN %#x%s%s;", o->id, (unsigned long long)o->gpu, o->width,
+                                     o->height, o->layers, o->nvn_format, o->gpu_written ? " rendered" : "",
+                                     o->uploaded ? " uploaded" : "");
+                            if (there.size() < 400) there += b;
+                        }
                     }
                     logf("vk: remap of #%u %#llx %ux%u NVN %#x: +%#llx..+%#llx now at guest %#llx%s%s", tex.id,
                          (unsigned long long)tex.gpu, tex.width, tex.height, tex.nvn_format,
@@ -4301,7 +4419,7 @@ bool texture_dirty(Texture& tex, uint64_t gen, Ranges& out) {
     return !out.empty();
 }
 
-uint64_t destroy_gen = 1;   // (bumped when textures go: what was resolved to them goes stale)
+std::atomic<uint64_t> destroy_gen{1};   // (bumped when textures go: what was resolved to them goes stale)
 // (RX_VK_EXACT_STALE) Which texture went at each generation: its creation number (Texture::id), or kGoneAll where every
 // resolved view is stale. A handle resolved to another texture stands (texture_still_resolved): one counter for all made
 // every draw of the next frame look its textures up again and build its descriptors again whenever any texture went, 11 ms
@@ -4310,9 +4428,12 @@ uint64_t destroy_gen = 1;   // (bumped when textures go: what was resolved to th
 // generation sees the slot.
 constexpr uint32_t kGoneLog = 16384, kGoneAll = 0xFFFFFFFFu;   // (a power of two; a sweep takes ~1,400 at once at most)
 std::atomic<uint32_t> gone_log[kGoneLog];
+std::mutex gone_mu;   // (M1 3d: gone_note's writers in turn, any thread that draws: an upload remakes an image, bc_remake)
 void gone_note(uint32_t id) {
-    gone_log[(destroy_gen + 1) & (kGoneLog - 1)].store(id, std::memory_order_release);
-    destroy_gen++;
+    std::lock_guard lk(gone_mu);
+    const uint64_t g = destroy_gen.load(std::memory_order_relaxed) + 1;
+    gone_log[g & (kGoneLog - 1)].store(id, std::memory_order_release);
+    destroy_gen.store(g, std::memory_order_release);
 }
 
 /// (`completed`: the newest submission the GPU has finished. A render target's image it is done with goes to the pool now, not
@@ -4320,7 +4441,9 @@ void gone_note(uint32_t id) {
 /// this one waited, to be destroyed unused 120 presents later (first seen in Hookshot-old's 7bba12ad). One the GPU may still
 /// read, a timed-out write-back's source, waits in the dead list as before)
 void destroy_later(Texture& tex, uint64_t completed) {
-    gone_note(tex.id);
+    const TexWrite table;   // (the caller's, as a rule: its sweep then takes the texture out of the table)
+    gone_note(tex.id);   // (first: what was resolved to it is stale before its parts leave it)
+    std::lock_guard tk(tex.mu);   // (a Direct context's op that found it may still be making views of it)
     Dead d{tex.last_value, tex.image, tex.allocation, {}, {}};
     if (tex.pool_key && tex.allocation && tex.sparse_chunks.empty() && pool_cap()) {   // (a render target's: to the pool, its views too)
         d.pool_key = tex.pool_key, d.view_map = std::move(tex.views), d.bytes = tex.bytes + tex.pad;
@@ -4330,11 +4453,13 @@ void destroy_later(Texture& tex, uint64_t completed) {
             if (kv.second) d.views.push_back(kv.second);
     }
     d.memory = tex.sparse_chunks;
-    if (d.pool_key && d.value <= completed) pool_put(d);
-    else dead_pooled_n.fetch_add(d.pool_key ? 1 : 0, std::memory_order_relaxed), dead.push_back(std::move(d));
+    d.epoch = ctx_epoch_advance();   // (its views out of it: an op begun after this cannot have them)
+    // (to the pool at once only when no op begun before can still use it: the pool gives it to the next texture of its shape)
+    if (d.pool_key && d.value <= completed && ctx_all_past(d.epoch)) pool_put(d);
+    else dead_pooled_n.fetch_add(d.pool_key ? 1 : 0, std::memory_order_relaxed), dead_push(std::move(d));
     for (const auto& attachment : tex.block_attachments)
-        dead.push_back(Dead{tex.last_value, attachment.image, attachment.allocation, {}, {}});
-    total_bytes -= std::min(total_bytes, tex.bytes + tex.pad);
+        dead_push(Dead{tex.last_value, attachment.image, attachment.allocation, {}, {}});
+    total_bytes_less(tex.bytes + tex.pad);
 }
 
 void vw_forget(const Texture& t);   // (below: a destroyed texture leaves the list of GPU-written ones)
@@ -5022,6 +5147,7 @@ void texture_begin_recording(VkCommandBuffer upload, uint64_t value) {
     const int fast_mode = tex_btree_fast_refresh_mode();
     if (fast_mode != tex_btree_fast_last_begin_mode) {
         sync_gpu_wrote_mode(fast_mode);
+        std::lock_guard lk(gpu_owned_mu);
         sync_gpu_owned_mode(fast_mode);
         tex_btree_fast_last_begin_mode = fast_mode;
     }
@@ -5146,6 +5272,7 @@ void burst_frame_close() {
 
 namespace {
 inline bool texture_touch_quick_inline(Texture* tex, bool for_sampling) {
+    std::lock_guard tk(tex->mu);   // (M1 3d: its contents' state, shared by the threads that draw)
     if (tex->freed_listed || tex->reuse_retire) return false;   // (texture_touch takes it out of the reuse list)
     sieve_evict::touch(tex->sieve_visited, tex->last_frame, frame_no);   // (the same values whichever thread stores them)
     tex->last_value = tstream().rec_value;
@@ -5159,6 +5286,9 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling) {
     PROF_HOT(PROF_TEXGET);
     if (!t || !t->gpu || t->d.target == NVN_TEXTURE_TARGET_BUFFER) return nullptr;
     const int mode = tex_btree_fast_cur_mode();
+    // (M1 3d: read once, before the table: a memo entry stored with it is stale once a texture goes after it, whichever thread
+    // looks it up)
+    const uint64_t gen = destroy_gen.load(std::memory_order_acquire);
     TexGetKey mk{};
     bool can_memo = false;
     if (mode != 0) {
@@ -5183,7 +5313,7 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling) {
             mk.is_linear = linear ? ((t->d.flags & 0x40) ? 2 : 1) : 0;
         }
         if (mode == 1 && can_memo) {
-            if (Texture* hit = tex_get_memo.lookup(mk, destroy_gen)) {
+            if (Texture* hit = tex_get_memo().lookup(mk, gen)) {
                 static const bool cpu_over_gpu = env_on("RX_VK_CPU_OVER_GPU");
                 static const bool reupload_dim = [] {
                     unsigned rw = 0, rh = 0;
@@ -5220,9 +5350,17 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling) {
     k.layout = nvn_tex_is_linear(&t->d) ? 0x80000000u | (t->d.stride ? t->d.stride : host->tex_linear_stride(&t->d))
                                         : t->L.tileH | t->L.tileD << 4;
     k.cls = format_class(fi.format, t->d.format, bpb, fi.astc);
-    Texture* tex;
-    auto it = textures.find(k);
-    if (it == textures.end()) {
+    Texture* tex = nullptr;
+    {
+        const TexRead table;   // (M1 3d: a look-up, alongside other threads' look-ups)
+        if (const auto it = textures.find(k); it != textures.end()) tex = it->second.get();
+    }
+    std::optional<TexWrite> making;   // (M1 3d: made once, by the first thread here; the others find it made)
+    if (!tex) {
+        making.emplace();
+        if (const auto it = textures.find(k); it != textures.end()) tex = it->second.get();
+    }
+    if (!tex) {   // (the burst's lines and counts, as the table, under tex_mu)
         const bool collect = burst_minimum() > 0 && bursts_logged < 40 && burst_lines.size() < 160;
         const uint64_t pool_reused0 = st_pool_reused, pool_resized0 = st_pool_resized, pool_made0 = st_pool_made;
         const auto create_t0 = collect ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -5247,12 +5385,11 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling) {
                  tex->id, (unsigned long long)tex->gpu, t->d.width, t->d.height, t->d.depth, tex->layers, t->d.levels,
                  t->d.format, t->d.target, t->L.tileH, for_sampling ? "sampled" : "rendered", others);
         }
-    } else {
-        tex = it->second.get();
     }
+    making.reset();
     if (mode != 0 && can_memo) {
         if (mode == 2) {
-            Texture* memo_tex = tex_get_memo.lookup(mk, destroy_gen);
+            Texture* memo_tex = tex_get_memo().lookup(mk, gen);
             chk_checks.fetch_add(1, std::memory_order_relaxed);
             if (memo_tex) {
                 chk_hits.fetch_add(1, std::memory_order_relaxed);
@@ -5266,7 +5403,7 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling) {
                 }
             }
         }
-        tex_get_memo.store(mk, tex, destroy_gen);
+        tex_get_memo().store(mk, tex, gen);
     }
     return texture_touch(tex, for_sampling);
 }
@@ -5284,6 +5421,7 @@ bool texture_still_resolved(uint32_t id, uint64_t since, uint64_t now) {   // (R
 }
 
 bool texture_alive(uint64_t gpu, const Texture* t, VkImage image) {
+    const TexRead table;
     auto [a, b] = by_gpu.equal_range(gpu);
     for (auto it = a; it != b; ++it)
         if (it->second == t) return t->image == image;
@@ -5456,8 +5594,9 @@ void texture_ahead_run() {
         // (as a draw's first use of it would: made, and uploaded from the game's memory, into this recording's uploads)
         const uint64_t bytes0 = total_bytes;
         if (texture_get(&t, true)) {
+            const uint64_t bytes1 = total_bytes;
             std::lock_guard lk(ahead_mu);
-            ahead_n.prepared++, ahead_n.bytes += (int64_t)(total_bytes - std::min(total_bytes, bytes0));
+            ahead_n.prepared++, ahead_n.bytes += (int64_t)(bytes1 - std::min(bytes1, bytes0));
         }
     }
     ahead_running = false;
@@ -5551,6 +5690,7 @@ void rewrites_frame() {   // (once a texture frame)
 
 #define gpu_owned_since gpu_owned_since_active
 Texture* texture_touch(Texture* tex, bool for_sampling) {
+    std::lock_guard tk(tex->mu);   // (M1 3d: its contents' state, shared by the threads that draw)
     sieve_evict::touch(tex->sieve_visited, tex->last_frame, frame_no);
     tex->last_value = tstream().rec_value;
     if (tex->freed_listed || tex->reuse_retire) reuse_drop(*tex);
@@ -5827,6 +5967,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
 VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkImageViewType type, ViewUse use,
                          VkFormat* format_out, VkFormat force_format) {
     if (!tex) return VK_NULL_HANDLE;
+    std::lock_guard tk(tex->mu);   // (M1 3d: its format and image as bc_remake leaves them, and its views)
     const int nf = view_nvn_format(t, v);
     const VkFormat f = view_format_of(tex->format, tex->astc, tex->bc, nf, use, force_format);
     if (f == VK_FORMAT_UNDEFINED) return VK_NULL_HANDLE;
@@ -5963,6 +6104,7 @@ VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkIm
 
 TextureAttachment texture_attachment(Texture* tex, const nvn_tex* t, const nvn_view* v) {
     TextureAttachment out;
+    std::lock_guard tk(tex->mu);   // (M1 3d: its block attachments)
     if (tex->type != VK_IMAGE_TYPE_3D || !is_bc(tex->format)) {
         out.view = texture_view(tex, t, v, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Attachment, &out.format);
         return out;
@@ -6484,7 +6626,7 @@ void flush_textures(std::vector<Flush>& fs) {
             if (f.buf) {
                 Dead d{rec_value + 1, VK_NULL_HANDLE, nullptr, {}, {}};
                 d.buffer = f.buf, d.buffer_alloc = f.alloc;
-                dead.push_back(std::move(d));
+                dead_push(std::move(d));
                 f.buf = VK_NULL_HANDLE, f.alloc = nullptr, f.map = nullptr;
             }
         }
@@ -6521,6 +6663,7 @@ void drawn_writeback_note(Texture* tex) {
     drawn_noted.push_back({tex->gpu, tex});
 }
 bool drawn_alive(uint64_t gpu, const Texture* t) {   // (not destroyed since it was listed)
+    const TexRead table;
     auto [a, b] = by_gpu.equal_range(gpu);
     for (auto it = a; it != b; ++it)
         if (it->second == t) return true;
@@ -6529,6 +6672,7 @@ bool drawn_alive(uint64_t gpu, const Texture* t) {   // (not destroyed since it 
 /// For each texture (nullptr: skipped), the newest drawing into another image whose storage overlaps its own; 0 for none
 std::vector<uint64_t> drawn_others(const std::vector<const Texture*>& ts) {
     std::vector<uint64_t> other(ts.size(), 0);
+    const TexRead table;
     for (const auto& kv : textures) {   // (from any start: a scratch heap's targets overlap at other offsets)
         const Texture* o = kv.second.get();
         if (!o->gpu_written || !o->guest_size) continue;
@@ -6651,6 +6795,7 @@ void drawn_writeback_frame() {
 void texture_describe_written(uint64_t lo, uint64_t size, std::string& out) {
     const uint64_t hi = lo + size;
     int n = 0;
+    const TexRead table;
     for (auto& kv : textures) {
         const Texture* t = kv.second.get();
         if (t->gpu >= hi || t->gpu + t->guest_size <= lo || !t->gpu_written) continue;
@@ -6688,11 +6833,14 @@ int texture_flush_to_guest(uint64_t lo, uint64_t size) {
     const auto t0 = std::chrono::steady_clock::now();
     retire_cancel_remapped(lo, hi);   // (before the loop: a retiring texture there is live again, and written back below)
     std::vector<Texture*> todo;
-    for (auto& kv : textures) {
-        Texture* t = kv.second.get();
-        if (t->gpu >= hi || t->gpu + t->guest_size <= lo) continue;
-        t->vw_listed = false;
-        if (t->gpu_written && flushable(*t)) todo.push_back(t);
+    {
+        const TexRead table;   // (the walk alone: the write-backs below wait for the GPU)
+        for (auto& kv : textures) {
+            Texture* t = kv.second.get();
+            if (t->gpu >= hi || t->gpu + t->guest_size <= lo) continue;
+            t->vw_listed = false;
+            if (t->gpu_written && flushable(*t)) todo.push_back(t);
+        }
     }
     {
         std::lock_guard lk(vw_mu);
@@ -6736,6 +6884,7 @@ static void note_drawn_storage(Texture* tex) {
 }
 void texture_written(Texture* tex, const char* why) {
     if (!tex) return;
+    std::lock_guard tk(tex->mu);   // (M1 3d: its contents' state, shared by the threads that draw)
     vw_note(*tex);
     tex->only_cleared = false;
     if (tex->sparse && !tex->gpu_written) {
@@ -7034,13 +7183,24 @@ bool texture_resident(Texture* tex, uint32_t first, uint32_t count) {
 
 void texture_rendered(Texture* tex) {
     if (!tex) return;
-    if (tex->sparse && !tex->first_render_frame) texture_resident(tex, 0, tex->layers);   // (rendered into: all of it)
-    if (!tex->first_render_frame) tex->first_render_frame = frame_no, rendered_targets.push_back(tex);
+    bool first;
+    {
+        std::lock_guard tk(tex->mu);
+        first = !tex->first_render_frame;
+    }
+    if (first) {
+        if (tex->sparse) texture_resident(tex, 0, tex->layers);   // (rendered into: all of it)
+        const TexWrite table;   // (M1 3d: rendered_targets is the table's)
+        std::lock_guard tk(tex->mu);
+        if (!tex->first_render_frame) tex->first_render_frame = frame_no, rendered_targets.push_back(tex);
+    }
+    std::lock_guard tk(tex->mu);
     // (its storage's range as the GPU's, once a frame: render targets only. Copies and storage writes registered it
     // too, and a texture made later over such storage (MKW's terrain tiles reuse the slots of a pool) was not uploaded
     // and kept the placeholder it was made with)
     if (tex->owned_frame != frame_no) {
         tex->owned_frame = frame_no;
+        std::lock_guard lk(gpu_owned_mu);
         const uint64_t lo = tex->gpu, hi = tex->gpu + std::max<uint64_t>(tex->guest_size, 1);
         const uint64_t mem_gen = memory_generation();
         const int mode = tex_btree_fast_cur_mode();
@@ -7201,6 +7361,7 @@ struct Compact {
     uint64_t value = 0;                    // (the recording the open pass's copies are in)
     std::vector<VkImage> old_images;       // (of the open pass: destroyed when the GPU is past them)
     std::vector<VkImageView> old_views;
+    uint64_t epoch = 0;                    // (M1 3d: when the old ones left their textures: destroyed once ctx_all_past it too)
     uint64_t next_check = 0;               // (the present from which another compaction may start)
     uint64_t moved = 0, moved_bytes = 0, ignored = 0, passes = 0;   // (of the compaction under way)
     uint64_t runs = 0, all_moved = 0, all_freed = 0;
@@ -7211,7 +7372,7 @@ const Texture* present_source = nullptr;   // (what the present shows this frame
 void compact_step(uint64_t completed) {
     if (!compact_on()) return;
     if (compact.in_pass) {
-        if (compact.value > completed) return;   // (the GPU has not run the copies yet)
+        if (compact.value > completed || !ctx_all_past(compact.epoch)) return;   // (the GPU has not run the copies yet, or an op holds them)
         for (VkImageView v : compact.old_views) vkDestroyImageView(dev.device, v, nullptr);
         for (VkImage i : compact.old_images) vkDestroyImage(dev.device, i, nullptr);   // (their memory is VMA's: the pass's end frees it)
         compact.old_views.clear(), compact.old_images.clear();
@@ -7307,6 +7468,7 @@ void compact_step(uint64_t completed) {
             cmd = upload_cmd();
             full_barrier(cmd, "compaction: before the copies");
         }
+        std::lock_guard tk(t->mu);   // (M1 3d: its image and views change under a Direct context's op that may use them)
         const bool depth_copy = is_depth_texture(t);
         const VkImageLayout src_layout = depth_copy ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
         const VkImageLayout dst_layout = depth_copy ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
@@ -7359,6 +7521,7 @@ void compact_step(uint64_t completed) {
     }
     full_barrier(cmd, "compaction: after the copies");   // (gone_note named each moved texture as it went: no whole-pass bump)
     compact.in_pass = true, compact.value = rec_value;
+    compact.epoch = ctx_epoch_advance();   // (the old images and views out of their textures: an op begun after has none of them)
 }
 
 
@@ -7366,6 +7529,7 @@ Texture* texture_for_present(const nvn_tex* t) {
     Texture* tex = texture_get(t, false);
     if ((t && t->output_preview) || (tex && tex->gpu_written)) return present_source = tex, tex;
     Texture* best = nullptr;   // (one rendered at its storage in another description)
+    const TexRead table;
     auto [a, b] = by_gpu.equal_range(t ? t->gpu : 0);
     for (auto it = a; it != b; ++it)
         if (it->second->gpu_written && (it->second->aspect & VK_IMAGE_ASPECT_COLOR_BIT) &&
@@ -7384,7 +7548,9 @@ void texture_step_times(int64_t out[8]) {   // (TEST, local: the frame trace's l
 /// counts); what the pool holds now, what waits for the GPU, whether a compaction pass is open
 void texture_pool_counts(int64_t out[9]) {
     out[0] = (int64_t)st_pool_reused, out[1] = (int64_t)st_pool_made, out[2] = (int64_t)st_pool_put, out[3] = (int64_t)st_pool_idle_out;
+    std::unique_lock dk(dead_mu);
     out[4] = (int64_t)st_pool_destroyed, out[5] = (int64_t)pool_n, out[6] = (int64_t)dead.size(), out[7] = compact.in_pass ? 1 : 0;
+    dk.unlock();
     out[8] = (int64_t)st_pool_resized;
 }
 uint64_t linux_pressure_shortfall(uint64_t* seq) {
@@ -7535,11 +7701,7 @@ void dead_targets_sweep(uint64_t completed) {
             return 1;
         }
     } gone{gone_vec, gone_vec.size()};
-    rendered_forget(gone);
-    for (auto it = textures.begin(); it != textures.end() && !gone.empty();) {
-        if (gone.erase(it->second.get())) it = textures.erase(it);
-        else ++it;
-    }
+    table_retire(gone);
 }
 
 /// (longshot) the images that served a new texture's blocks (astc_reuse.h): gone, unless their own texture was used since
@@ -7564,11 +7726,7 @@ void reuse_retire_frame() {
         gone.insert(t);
     }
     st_reuse_retired += (int64_t)gone.size();
-    rendered_forget(gone);
-    for (auto it = textures.begin(); it != textures.end() && !gone.empty();) {
-        if (gone.erase(it->second.get())) it = textures.erase(it);
-        else ++it;
-    }
+    table_retire(gone);
 }
 /// (longshot) A finalized texture the GPU drew whose storage the game has since written over (the CPU wrote three quarters of it or more
 /// since it was finalized): its image holds nothing that memory holds on the console, and a draw that sampled it would take the
@@ -7623,6 +7781,7 @@ void account_sample(uint64_t block_free) {
     }
     // (the dead list: off the textures' count since destroy_later, and the driver's until the GPU is past them. An entry is an
     // image, an image with the BC3 scratch's output buffer, or a buffer alone: a timed-out write-back's, in host memory)
+    std::unique_lock dk(dead_mu);
     for (const Dead& d : dead) {
         if (d.allocation) {
             const auto l = ledger(d.allocation);
@@ -7633,6 +7792,7 @@ void account_sample(uint64_t block_free) {
         }
         if (d.buffer_alloc) account.dead_buffers[ledger(d.buffer_alloc)] += allocation_size(d.buffer_alloc);
     }
+    dk.unlock();
     // (handed from the dead list to the reaper's thread, vk_vma.cpp destroy_image_later: still the driver's until it frees them)
     reaper_bytes(account.reaper_images, account.reaper_buffers);
     for (const auto l : {VRAM, RAM}) known[l] += account.reaper_images[l];
@@ -7654,7 +7814,10 @@ void account_sample(uint64_t block_free) {
     // blocks, the BC3 scratch's output, a mirror or a shadow given back until the GPU is past it, a capture being taken. The
     // other pools' figures are a submission old and the spares' a look old, so this one sways by what those moved since)
     uint64_t known_buffers[mem_account::kLedgers]{};
-    for (const Arena& a : arenas) account.staging[ledger(a.allocation)] += a.size, known_buffers[ledger(a.allocation)] += allocation_size(a.allocation);
+    {
+        std::lock_guard ak(arenas_mu);
+        for (const Arena& a : arenas) account.staging[ledger(a.allocation)] += a.size, known_buffers[ledger(a.allocation)] += allocation_size(a.allocation);
+    }
     memory_account_sample(known_buffers);
     for (const auto l : {VRAM, RAM}) {
         const uint64_t made = buffers_made_bytes(l == VRAM),
@@ -7721,7 +7884,7 @@ uint64_t account_ask(const mem_account::Ask& a, uint64_t used, uint64_t allowed)
     // lines say what came back, later: nothing is given at once)
     add({"blocks free", [](Report& r) { r.held[VRAM] = r.reuse[VRAM] = account.blocks_free; }, 3,
          [](const Ask& a) -> uint64_t {
-             if (a.ledger == VRAM && a.entered && compact_on()) compact.next_check = std::min(compact.next_check, frame_no);
+             if (a.ledger == VRAM && a.entered && compact_on()) compact.next_check = std::min<uint64_t>(compact.next_check, frame_no);
              return 0;
          }});
     // (the idle arenas, where they are VRAM behind the BAR: all of them go at the next present, as when Linux's memory pressure
@@ -7732,6 +7895,7 @@ uint64_t account_ask(const mem_account::Ask& a, uint64_t used, uint64_t allowed)
              if (a.ledger != VRAM || !a.entered) return 0;
              uint64_t idle = 0;
              const uint64_t rec_value = tstream().rec_value;
+             std::lock_guard ak(arenas_mu);
              for (const Arena& x : arenas)
                  if (x.value <= completed_value && x.value != rec_value && allocation_in_vram(x.allocation)) idle += x.size;
              if (idle) linux_entered_pressure = true;
@@ -7871,11 +8035,7 @@ void retire_finish() {
         gone.insert(t);
     }
     const size_t n = gone.size();
-    rendered_forget(gone);
-    for (auto it = textures.begin(); it != textures.end() && !gone.empty();) {
-        if (gone.erase(it->second.get())) it = textures.erase(it);
-        else ++it;
-    }
+    table_retire(gone);
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     all_ms += ms;
     static int64_t passes;
@@ -7890,7 +8050,33 @@ void retire_finish() {
     }
 }
 } // namespace
+/// The dead queue's entries the GPU is past and no Direct context's op may still hold (M1 3d: ctx_all_past their epoch): a
+/// render target's image to the target pool, the rest to the reaper. Nothing while a compaction pass is open
+void dead_reap(uint64_t completed) {
+    std::lock_guard lk(dead_mu);
+    if (compact.in_pass || dead.empty()) return;   // (nothing is freed or pooled while a compaction pass is open)
+    uint64_t newest = 0;   // (pushed in turn by threads that took their epochs apart: the newest is looked for)
+    for (const Dead& d : dead) newest = std::max(newest, d.epoch);
+    const bool all_past = ctx_all_past(newest);   // (with no op begun before the newest, none before any)
+    for (auto it = dead.begin(); it != dead.end();) {
+        if (it->value > completed || !(all_past || ctx_all_past(it->epoch))) {
+            ++it;
+            continue;
+        }
+        if (it->pool_key) {   // (a render target's image: kept for the next of its shape, above)
+            dead_pooled_n.fetch_sub(1, std::memory_order_relaxed);
+            pool_put(*it);
+            it = dead.erase(it);
+            continue;
+        }
+        // (longshot: on the reaper's thread, vk_vma.cpp; a vmaDestroyImage is a millisecond and more on NVIDIA's Windows
+        // driver, and a turn of the camera let go of many in one present)
+        destroy_image_later(it->image, it->allocation, std::move(it->views), it->buffer, it->buffer_alloc, std::move(it->memory));
+        it = dead.erase(it);
+    }
+}
 void texture_frame(uint64_t completed) {
+    const TexWrite table;   // (M1 3d: the present's eviction, sweeps and compaction change the table and its textures)
     const TraceTimer timed{st_texture_frame_ns};   // (longshot: the frame trace's tex_frame_ms)
     burst_frame_close();
     upload_frame_report();
@@ -7932,6 +8118,7 @@ void texture_frame(uint64_t completed) {
         }();
         uint64_t kept = 0;
         const int arena_mode = tex_btree_fast_cur_mode();
+        std::lock_guard ak(arenas_mu);   // (M1 3d)
         const auto arena_now = (arena_mode != 0 && !arenas.empty()) ? std::chrono::steady_clock::now()
                                                                     : std::chrono::steady_clock::time_point{};
         const uint64_t rec_value = tstream().rec_value;
@@ -8028,24 +8215,8 @@ void texture_frame(uint64_t completed) {
     }
     bc_scratch_idle();
     compact_step(completed);   // (longshot, RX_VK_COMPACT: while its pass is open nothing of the textures' pool is freed)
-    for (auto it = dead.begin(); it != dead.end();) {
-        // Nothing is freed or pooled while a compaction pass is open.
-        if (compact.in_pass) break;
-        if (it->value > completed) {
-            ++it;
-            continue;
-        }
-        if (it->pool_key) {   // (a render target's image: kept for the next of its shape, above)
-            dead_pooled_n.fetch_sub(1, std::memory_order_relaxed);
-            pool_put(*it);
-            it = dead.erase(it);
-            continue;
-        }
-        // (longshot: on the reaper's thread, vk_vma.cpp; a vmaDestroyImage is a millisecond and more on NVIDIA's Windows
-        // driver, and a turn of the camera let go of many in one present)
-        destroy_image_later(it->image, it->allocation, std::move(it->views), it->buffer, it->buffer_alloc, std::move(it->memory));
-        it = dead.erase(it);
-    }
+    dead_reap(completed);
+    textures_reap();   // (the textures retired while an op held them: freed once their ops ended)
     pool_trim();
     {   // (TEST, local, RX_VK_LOG_POOL=<n>: above)
         static const int log_pool = getenv("RX_VK_LOG_POOL") ? atoi(getenv("RX_VK_LOG_POOL")) : 0;
@@ -8056,7 +8227,7 @@ void texture_frame(uint64_t completed) {
             static int logged;
             const uint64_t destroyed = st_pool_destroyed - l_destroyed, idle = st_pool_idle_out - l_idle;
             const PoolRow row{frame_no, st_pool_reused - l_reused, st_pool_resized - l_resized, st_pool_made - l_made, st_pool_put - l_put, idle,
-                              destroyed - std::min(destroyed, idle), pool_n, pool_bytes >> 20, dead.size(), compact.in_pass,
+                              destroyed - std::min(destroyed, idle), pool_n, pool_bytes >> 20, [] { std::lock_guard lk(dead_mu); return (uint64_t)dead.size(); }(), compact.in_pass,
                               dead_targets::pass_due(frame_no)};
             l_reused = st_pool_reused, l_resized = st_pool_resized, l_made = st_pool_made, l_put = st_pool_put, l_destroyed = st_pool_destroyed, l_idle = st_pool_idle_out;
             ring[rows++ % 16] = row;
@@ -8570,6 +8741,7 @@ void texture_frame(uint64_t completed) {
             return false;
         const uint64_t end = tex->gpu + std::max<uint64_t>(tex->guest_size, 1);
         const int mode = tex_btree_fast_cur_mode();
+        std::unique_lock lk(gpu_owned_mu);
         sync_gpu_owned_mode(mode);
         bool owned_exact = false;
         if (mode == 0) {
@@ -8592,6 +8764,7 @@ void texture_frame(uint64_t completed) {
             }
             owned_exact = leg;
         }
+        lk.unlock();
         if (!owned_exact) return false;
         return !drawn_over(tex) && !drawn_over_shifted(tex);
     };
@@ -8799,11 +8972,7 @@ void texture_frame(uint64_t completed) {
         forget_gpu(tex);
         gone.insert(tex);
     }
-    rendered_forget(gone);
-    for (auto it = textures.begin(); it != textures.end() && !gone.empty();) {
-        if (gone.erase(it->second.get())) it = textures.erase(it);
-        else ++it;
-    }
+    table_retire(gone);
     if (!sweep && !evict.empty()) {
         // (longshot) SIEVE second-chance decay: clear visited on surviving cold textures after a budget eviction pass
         // so textures from previous areas do not stay permanently pinned once no longer sampled.
@@ -8858,45 +9027,50 @@ void texture_log_guest(const Texture* t) {
 
 void texture_released(const nvn_tex* t) {
     if (!t) return;
+    const TexWrite table;   // (M1 3d: it takes textures out of the table, or marks those at the storage)
     if (t->output_preview) {
         // The sorted replay release follows the last native submissions and present copy for this exclusive storage.
         // Drop every cached view of the allocation before reusing its guest address; recorded descriptors can retain a serial.
         const uint64_t fence = vk_retirement_value();
         const uint64_t end = t->gpu + t->L.size;
         const int mode = tex_btree_fast_cur_mode();
-        sync_gpu_owned_mode(mode);
-        if (mode != 1) {
-            for (auto it = gpu_owned.lower_bound(t->gpu); it != gpu_owned.end() && it->first < end;)
-                it = it->second.first <= end ? gpu_owned.erase(it) : std::next(it);
-        }
-        if (mode != 0) gpu_owned_btree.erase_contained(t->gpu, end);
-        for (auto it = textures.begin(); it != textures.end();) {
-            if (it->first.gpu < t->gpu || it->first.gpu >= end) {
-                ++it;
-                continue;
+        {
+            std::lock_guard lk(gpu_owned_mu);
+            sync_gpu_owned_mode(mode);
+            if (mode != 1) {
+                for (auto it = gpu_owned.lower_bound(t->gpu); it != gpu_owned.end() && it->first < end;)
+                    it = it->second.first <= end ? gpu_owned.erase(it) : std::next(it);
             }
-            Texture& texture = *it->second;
+            if (mode != 0) gpu_owned_btree.erase_contained(t->gpu, end);
+        }
+        std::unordered_set<Texture*> gone;
+        for (const auto& [key, owned] : textures) {
+            if (key.gpu < t->gpu || key.gpu >= end) continue;
+            Texture& texture = *owned;
             texture.pool_key = 0;
             texture.last_value = fence ? std::max(texture.last_value, fence) : UINT64_MAX;
-            std::erase(rendered_targets, &texture);
             if (present_source == &texture) present_source = nullptr;
             destroy_later(texture, completed_value);
             forget_gpu(&texture);
-            it = textures.erase(it);
+            gone.insert(&texture);
         }
+        table_retire(gone);   // (out of rendered_targets too)
         return;
     }
     auto [a, b] = by_gpu.equal_range(t->gpu);
-    for (auto it = a; it != b; ++it)
-        if (it->second->gpu_written && !it->second->released) {
-            it->second->released = true, it->second->release_gen = memory_generation();
-            watch_tex(it->second, "finalized");
-            static int logged;   // (a big one: the course maps' kind)
-            if (it->second->bytes >= (32ull << 20) && logged++ < 40)
+    for (auto it = a; it != b; ++it) {
+        Texture* tex = it->second;
+        std::lock_guard tk(tex->mu);
+        if (tex->gpu_written && !tex->released) {
+            tex->released = true, tex->release_gen = memory_generation();
+            watch_tex(tex, "finalized");
+            static std::atomic<int> logged{0};   // (a big one: the course maps' kind)
+            if (tex->bytes >= (32ull << 20) && logged++ < 40)
                 logf("vk: texture #%u %#llx %ux%u x%u NVN %#x (%llu MB, rendered or copied into) finalized by the game",
-                     it->second->id, (unsigned long long)it->second->gpu, it->second->width, it->second->height,
-                     it->second->layers, it->second->nvn_format, (unsigned long long)(it->second->bytes >> 20));
+                     tex->id, (unsigned long long)tex->gpu, tex->width, tex->height, tex->layers, tex->nvn_format,
+                     (unsigned long long)(tex->bytes >> 20));
         }
+    }
     reuse_released(t);
 }
 
@@ -8910,6 +9084,7 @@ void texture_unswizzle_stats(int64_t* bytes, int64_t* ns) {
     *bytes = st_unswizzle_bytes, *ns = st_unswizzle_ns;
 }
 size_t texture_count() {
+    const TexRead table;
     return textures.size();
 }
 uint64_t texture_bytes() {

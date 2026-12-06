@@ -4811,25 +4811,27 @@ VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, 
     const uint64_t pgen = texture_pack_generation();
     const uint64_t key = (uint64_t)(handle & 0xFFFFF) | (uint64_t)want << 20 | (uint64_t)use << 28 | (uint64_t)storage_as << 32;
     static const bool log_hits = env_on("RX_VK_LOG_HITS");
-    static int64_t st_hit, st_new, st_ver, st_gen, st_n;
-    const auto it = handle_hits().find(key);
+    // (M1 3d: the drawing threads' counts together; each thread's memo of its own, handle_hits, taken once)
+    static std::atomic<int64_t> st_hit{0}, st_new{0}, st_ver{0}, st_gen{0}, st_n{0};
+    FlatMap<uint64_t, HandleHit>& hits = handle_hits();
+    const auto it = hits.find(key);
     if (log_hits) {   // (the counters were a second search of this map on every binding, with the log off)
-        if (++st_n % 200000 == 0)
-            logf("vk: handle hits %lld, new %lld, slot re-registered %lld, a texture destroyed %lld", (long long)st_hit,
-                 (long long)st_new, (long long)st_ver, (long long)st_gen);
-        if (it == handle_hits().end()) st_new++;
-        else if (it->second.version != version) st_ver++;
-        else if (it->second.destroy_gen != dgen) st_gen++;
-        else st_hit++;
+        if ((st_n.fetch_add(1, std::memory_order_relaxed) + 1) % 200000 == 0)
+            logf("vk: handle hits %lld, new %lld, slot re-registered %lld, a texture destroyed %lld", (long long)st_hit.load(),
+                 (long long)st_new.load(), (long long)st_ver.load(), (long long)st_gen.load());
+        if (it == hits.end()) st_new.fetch_add(1, std::memory_order_relaxed);
+        else if (it->second.version != version) st_ver.fetch_add(1, std::memory_order_relaxed);
+        else if (it->second.destroy_gen != dgen) st_gen.fetch_add(1, std::memory_order_relaxed);
+        else st_hit.fetch_add(1, std::memory_order_relaxed);
     }
     // (RX_VK_EXACT_STALE=0: as before) a texture went since, but not this handle's: what it resolved to stands
     static const bool exact = [] { const char* e = getenv("RX_VK_EXACT_STALE"); return !(e && env_value_off(e)); }();
-    if (exact && it != handle_hits().end() && it->second.version == version && it->second.destroy_gen != dgen &&
+    if (exact && it != hits.end() && it->second.version == version && it->second.destroy_gen != dgen &&
         texture_still_resolved(it->second.tex_id, it->second.destroy_gen, dgen))
         it->second.destroy_gen = dgen;
     // (longshot) and a texture pack's override that came or went since stands for no resolved view: not even one the exact
     // path above kept (texture_pack_generation moves without destroy_gen)
-    if (it != handle_hits().end() && it->second.version == version && it->second.destroy_gen == dgen &&
+    if (it != hits.end() && it->second.version == version && it->second.destroy_gen == dgen &&
         it->second.pack_gen == pgen) {
         if (it->second.tex && it->second.tex_epoch != texture_epoch()) {   // (once a submission: its age and contents)
             if (!texture_touch_quick(it->second.tex, it->second.sampling)) texture_touch(it->second.tex, it->second.sampling);
@@ -4854,8 +4856,11 @@ VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, 
         if (tex) level = image_level(tex, has_view ? view_level(&v) : 0);
     }
     if (!view) {   // (what a shader reads as the dummy instead: once per texture slot)
+        static std::mutex told_mu;   // (M1 3d: any thread that draws)
         static std::unordered_map<uint32_t, int> told;
+        std::unique_lock tk(told_mu);
         if (told.size() < 64 && !told[handle & 0xFFFFF]++) {
+            tk.unlock();
             if (!known)
                 logf("vk: texture slot %#x (handle %#x) is not registered: sampled as the dummy", handle & 0xFFFFF, handle);
             else
@@ -4866,8 +4871,8 @@ VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, 
                      has_view && v.set_format ? v.format : 0, has_view && v.set_target ? v.target : -1, (int)want, (int)use);
         }
     }
-    handle_hits()[key] = {view, tex, dgen, pgen, level, version, texture_epoch(), use == ViewUse::Sample || use == ViewUse::Storage,
-                          tex && view ? tex->id : 0, last_view_format};
+    hits[key] = {view, tex, dgen, pgen, level, version, texture_epoch(), use == ViewUse::Sample || use == ViewUse::Storage,
+                 tex && view ? tex->id : 0, last_view_format};
     if (tex_out) *tex_out = tex;
     if (level_out) *level_out = level;
     return view;

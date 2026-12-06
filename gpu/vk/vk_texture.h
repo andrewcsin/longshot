@@ -11,6 +11,7 @@
 #pragma once
 
 #include <memory>
+#include <mutex>
 #include <string>
 #include <cstdint>
 #include <unordered_map>
@@ -102,6 +103,11 @@ struct Texture {
     bool vw_listed = false;   // (in the list of GPU-written textures of virtual pools: texture_flush_to_guest)
     uint64_t pool_key = 0;    // (a render target's image: its create info's key in the pool it goes to when the texture does)
     std::unordered_map<uint64_t, VkImageView> views;
+    // (M1 3d) What the threads that draw share of it: its views (above), and its contents' state, as texture_touch, texture_written
+    // and their quick paths read and write it (uploaded, checked_epoch, last_value, gpu_written ...). Taken after vk_texture.cpp's
+    // tex_mu, never the other way round. Recursive: an upload makes views of the texture it uploads (texture_touch, then
+    // cached_image_view), an attachment view is a texture_view
+    std::recursive_mutex mu;
     uint64_t view_failed_frame = 0;   // (transient allocation failure: retry uncached views next frame, keep cached ones usable)
     struct BlockAttachment {
         VkImage image;

@@ -41,6 +41,20 @@ fn hook_read_returns_the_current_bytes_or_declines() {
     assert!(!mem::hook_read(0x0f_ffff, &mut out));
     assert!(!mem::hook_read(0x0f_ffff, &mut []));
     assert!(mem::hook_read(0x10_0000, &mut out));
+
+    // the host's own: a page nothing maps reads as zeros (committed on touch, or mapped readable), the mapped bytes as
+    // they are; the address checks the same
+    fake::set_unmapped_reads_zero(true);
+    let mut out = [0xee; 4];
+    assert!(mem::hook_read(HEAP, &mut out));
+    assert_eq!(out, [0; 4]);
+    fake::write(TOP - 16, &[1, 2]);
+    let mut out = [0xee; 4];
+    assert!(mem::hook_read(TOP - 18, &mut out));
+    assert_eq!(out, [0, 0, 1, 2]);
+    assert!(!mem::hook_read(TOP - 3, &mut out));
+    assert!(!mem::hook_read(0x0f_fffe, &mut out));
+    assert!(!mem::hook_read(TOP, &mut []));
 }
 
 #[test]

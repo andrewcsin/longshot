@@ -235,7 +235,7 @@ static void run(const char* only) {
         reach_counts_the_table();
     }
     if (want("retire")) {   // Retirement takes the span out: the bound comes back down once the large import leaves
-        large_over_small();
+        Pool* a = large_over_small();
         retire_pool(imported.find(base));
         reach_counts_the_table();
         check(imported.size() == 1, "fixture: A retired");
@@ -246,6 +246,8 @@ static void run(const char* only) {
         Pool* far = pool_lookup(base + GiB + 2 * chunk_bytes, 4096);
         check(far && far->lo == base + GiB + 2 * chunk_bytes && imported.size() == 2, "a disjoint chunk after the large import left");
         reach_counts_the_table();
+        // (the context's last pool_of hit is A, from the binding that made it: retired since, it is never handed back)
+        check(pool_of(mcx(), base + 3 * GiB, 4096) != a, "pool_of's memo handed back a retired pool");
     }
 #if HAVE_REACH
     if (want("header")) {   // The header alone: classes, bound, the stop rule, removal of what was never added

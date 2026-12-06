@@ -20,7 +20,8 @@ def main():
     parser.add_argument("--cxx", default="g++")
     args = parser.parse_args()
     source = (ROOT / "gpu/vk/vk_memory.cpp").read_text()
-    funcs = ["int submitted_read_unlocked(", "bool memory_read_as_submitted(", "void memory_read_as_submitted_many("]
+    funcs = ["int submitted_read_unlocked(", "bool read_as_submitted(", "bool memory_read_as_submitted(",
+             "void memory_read_as_submitted_many("]
     fixture = r"""
 #include <algorithm>
 #include <atomic>

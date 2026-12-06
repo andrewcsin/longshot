@@ -236,7 +236,7 @@ def check_text(text):
     hook = read.find('if (late_defer_any()) late_defer_cpu_read((uint32_t)page, e.gen, e.slot, b->second.alloc, (uint8_t*)b->second.map);')
     if not 0 <= read.index('if (b == cap_bufs.end() || !b->second.map) continue;') < hook < read.index('std::memcpy('):
         raise SystemExit("submitted_read_locked: the late copy is not taken again before it is read")
-    for head in ('bool memory_read_as_submitted(uint64_t gpu, void* dst, uint64_t n) {',
+    for head in ('bool read_as_submitted(MemCtx& mc, uint64_t gpu, void* dst, uint64_t n) {',
                  'void memory_read_as_submitted_many(const SubmittedRead* reads, size_t count) {'):
         if 'submitted_read_locked(' not in block(text, head):
             raise SystemExit(head.split('(')[0].split()[-1] + ": its reads of the captures skip submitted_read_locked, and the late "

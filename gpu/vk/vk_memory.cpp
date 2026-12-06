@@ -171,7 +171,9 @@ struct Pool {
 std::atomic<uint64_t> mem_completed{0};
 void mem_completed_raise(uint64_t completed) {   // (never lowered: of two raises at once the higher stays)
     uint64_t was = mem_completed.load(std::memory_order_relaxed);
-    while (completed > was && !mem_completed.compare_exchange_weak(was, completed, std::memory_order_relaxed)) {}
+    // (release: a reader that sees the raise sees what its raiser did before it)
+    while (completed > was &&
+           !mem_completed.compare_exchange_weak(was, completed, std::memory_order_release, std::memory_order_relaxed)) {}
 }
 
 struct GuestPool {
@@ -2155,9 +2157,8 @@ void submitted_read_counted(int64_t looked_up, int64_t from) {
         logf("vk: replay reads of guest memory as submitted: %lld (%lld pages from the captures)", (long long)(before + looked_up),
              (long long)pages_from.load());
 }
-}  // namespace
-bool memory_read_as_submitted(uint64_t gpu, void* dst, uint64_t n) {
-    MemCtx& mc = mcx();
+/// memory_read_as_submitted's read, in a context taken once by its caller
+bool read_as_submitted(MemCtx& mc, uint64_t gpu, void* dst, uint64_t n) {
     uint64_t guest = 0;
     const uint8_t* live;
     const int r = submitted_read_unlocked(mc, gpu, dst, n, guest, live);
@@ -2171,6 +2172,12 @@ bool memory_read_as_submitted(uint64_t gpu, void* dst, uint64_t n) {
     submitted_read_counted(1, from);
     return true;
 }
+}  // namespace
+bool memory_read_as_submitted(uint64_t gpu, void* dst, uint64_t n) {
+    // (no capture to look in: guest memory as it is, and no context taken)
+    if (!n || !capture_on() || !captures_seen.load(std::memory_order_relaxed)) return host->gpu_read(gpu, dst, n);
+    return read_as_submitted(mcx(), gpu, dst, n);
+}
 /// Several replay reads at once (a draw's uniform ranges, uniform_range): each as memory_read_as_submitted, with pools_mu
 /// taken once for all of them that need the captures, not once for each. The lock and its release were two thirds of a
 /// uniform snapshot's time on an Arc B580 (about 10,000 a frame in the Market, 4 a draw)
@@ -2182,7 +2189,7 @@ void memory_read_as_submitted_many(const SubmittedRead* reads, size_t count) {
     size_t late[kMost], nlate = 0;
     for (size_t i = 0; i < count; i++) {
         if (i >= kMost) {
-            memory_read_as_submitted(reads[i].gpu, reads[i].dst, reads[i].n);
+            read_as_submitted(mc, reads[i].gpu, reads[i].dst, reads[i].n);
             continue;
         }
         if (submitted_read_unlocked(mc, reads[i].gpu, reads[i].dst, reads[i].n, guests[i], live[i]) == 2) late[nlate++] = i;

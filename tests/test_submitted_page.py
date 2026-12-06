@@ -35,7 +35,7 @@ def main():
         raise SystemExit("memory_read_as_submitted does not look its page up in the per-page cache")
     if "page0 == page1 && from == 0" not in locked:
         raise SystemExit("memory_read_as_submitted keeps an answer for a page a capture holds")
-    for name in ("bool memory_read_as_submitted(", "void memory_read_as_submitted_many("):
+    for name in ("bool read_as_submitted(", "void memory_read_as_submitted_many("):   # (memory_read_as_submitted's read: the first)
         read = block(source, name)
         lock_at = read.index("std::lock_guard lk(pools_mu)")
         if not 0 <= read.find("submitted_read_unlocked(") < lock_at < read.find("submitted_read_locked("):

@@ -14,14 +14,12 @@ fn main() {
         build.compiler("clang");
     }
     assert!(build.get_compiler().is_like_clang(), "vfx needs clang for MXCSR ordering");
-    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-    let header: String = layout::IMAGE_LAYOUT
-        .iter()
-        .map(|(name, address)| format!("#define VFX_{name} UINT64_C({address:#x})\n"))
-        .collect();
-    std::fs::write(out.join("vfx_image_layout.h"), header).unwrap();
+    // The kernels' guest addresses (VFX_<name>) come from src/layout.rs as defines, so the kernel headers include
+    // nothing from outside the game's folders (tests/test_game_boundary.py).
+    for (name, address) in layout::IMAGE_LAYOUT {
+        build.define(&format!("VFX_{name}"), format!("{address:#x}ULL").as_str());
+    }
     println!("cargo:rerun-if-changed=src/layout.rs");
-    build.include(out);
     build.std("gnu11").flag("-ffp-contract=off").flag("-fno-strict-aliasing").opt_level(2).warnings(false);
     if target.starts_with("x86_64") {
         build.flag(format!("-march={}", target_cpu()));

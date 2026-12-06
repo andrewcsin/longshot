@@ -1,7 +1,7 @@
 #ifndef VFX_GRAVITY_H
 #define VFX_GRAVITY_H
 #include <stdint.h>
-#include "vfx_image_layout.h"
+/* The VFX_<name> guest addresses are defines that build.rs makes from src/layout.rs. */
 #ifdef __cplusplus
 extern "C" {
 #endif

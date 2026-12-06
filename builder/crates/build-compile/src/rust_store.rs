@@ -585,6 +585,28 @@ mod tests {
     }
 
     #[test]
+    fn a_file_copied_in_is_newer_than_the_last_build_there() {
+        // (cargo builds a crate again only when a source is newer than its last build. A checkout's change made
+        // before the last build in src/ (another checkout's) kept its own older time through the copy on Windows, so
+        // cargo kept the previous sources' crate, and the library was stored under the new sources' key without it)
+        let d = tree("rust-store-sync-time");
+        let src = d.join("store/src");
+        sync(&gather(&d).unwrap(), &src).unwrap();
+        // (the last build there, as cargo's stamp of it would have its time; then past the file system's clock tick)
+        fs::write(d.join("store/built"), "").unwrap();
+        let built = fs::metadata(d.join("store/built")).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let lib = "game/crates/g/src/lib.rs";
+        write(&d, lib, "pub fn g() { }");
+        let made = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        fs::File::options().write(true).open(d.join(lib)).unwrap().set_modified(made).unwrap();
+        assert_eq!(sync(&gather(&d).unwrap(), &src).unwrap(), 1);
+        let t = fs::metadata(src.join(lib)).unwrap().modified().unwrap();
+        assert!(t > built, "the copy in src/ is not newer than the last build there (its source's time): {t:?}");
+        assert_eq!(sync(&gather(&d).unwrap(), &src).unwrap(), 0, "and the next sync takes it as unchanged");
+    }
+
+    #[test]
     fn the_least_recently_used_go_first_until_it_fits() {
         let d = crate::testdir("rust-store-evict");
         let s = RustStore { dir: d.clone(), cap: 250 };

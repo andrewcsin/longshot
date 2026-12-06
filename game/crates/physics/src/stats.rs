@@ -291,20 +291,46 @@ pub(crate) fn begin() {
 /// The running call's counts published to this thread's table, all at once.
 pub(crate) fn commit() {
     let pending = PENDING_COUNTS.with_borrow_mut(core::mem::take);
+    publish(|cells| {
+        for (row, cells) in pending.iter().zip(cells) {
+            for (&v, c) in row.iter().zip(cells) {
+                if v != 0 {
+                    increment(c, v);
+                }
+            }
+        }
+    });
+}
+
+/// A plain call never re-enters the lift. Publish just its own counts in one transaction.
+pub(crate) fn plain_call(k: Piece, why: Option<Reason>) {
+    publish(|cells| {
+        let row = &cells[k as usize];
+        increment(&row[S::Calls as usize], 1);
+        match why {
+            None => increment(&row[S::Native as usize], 1),
+            Some(reason) => {
+                increment(&row[S::Lifted as usize], 1);
+                increment(&row[reason.slot()], 1);
+            }
+        }
+    });
+    maybe_log();
+}
+
+fn increment(c: &AtomicI64, by: i64) {
+    // This thread alone writes its cells.
+    c.store(c.load(Ordering::Relaxed) + by, Ordering::Relaxed);
+}
+
+fn publish(update: impl FnOnce(&[[AtomicI64; COUNTS]; PIECES])) {
     // (a call during the thread's teardown, after its table went: its counts are lost, nothing else)
     let _ = MINE.try_with(|m| {
         let t = &m.0;
         let s = t.seq.load(Ordering::Relaxed);
         t.seq.store(s + 1, Ordering::Relaxed);
         fence(Ordering::Release);
-        for (row, cells) in pending.iter().zip(&t.c) {
-            for (&v, c) in row.iter().zip(cells) {
-                if v != 0 {
-                    // (this thread alone writes the cell: a plain load and store, no locked add)
-                    c.store(c.load(Ordering::Relaxed) + v, Ordering::Relaxed);
-                }
-            }
-        }
+        update(&t.c);
         t.seq.store(s + 2, Ordering::Release);
     });
 }
@@ -320,6 +346,10 @@ pub(crate) fn call_done() {
         return;
     }
     commit();
+    maybe_log();
+}
+
+fn maybe_log() {
     let n = CALLS.get() + 1;
     CALLS.set(if n >= FLUSH_CALLS { 0 } else { n });
     if n >= FLUSH_CALLS && TOTALS.log_due() {

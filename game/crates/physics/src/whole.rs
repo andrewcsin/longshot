@@ -31,7 +31,6 @@ use game_sites::SiteCx;
 use host_sys::ctx::Ctx;
 use native_hook::Regs;
 use native_hook::check::seen_diff;
-use native_hook::mem::mark;
 
 use crate::shadow;
 use crate::stats::{self, Piece, Reason, S};
@@ -45,13 +44,11 @@ pub(crate) struct Region {
     pub what: &'static str,
 }
 
-/// A done call: the value the routine returns in x0 (`None`: it returns nothing), the float status flags it raises
-/// that the lift keeps (ORed into FPSR), and the guest ranges it wrote (marked for the renderer's write watch).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// What a done call changes in the guest context. The answer marks its own stores on the plain path.
+#[derive(Default)]
 pub(crate) struct Done {
     pub x0: Option<u64>,
     pub fpsr: u32,
-    pub wrote: Vec<(u64, u64)>,
 }
 
 /// A whole function's piece.
@@ -68,15 +65,15 @@ pub(crate) trait Whole {
     /// able to: the pointer 16-byte aligned, `[SP - STACK, SP)` in the window, no underflow, outside the game's image,
     /// or the call runs lifted (the routine faults where the Arm would). 0 for a leaf with no frame.
     const STACK: u64 = 0;
-    /// Whether the kernel refuses its own stores in the game's image (it is given [`crate::store`] for them): then
-    /// the hook does not refuse the call for a region the routine writes only on some paths.
-    const STORES_CHECKED: bool = false;
+    /// A fixed output to check against the image before calling the kernel (register, bytes).
+    /// Pieces with path-dependent outputs check their stores in their own answer or resolver.
+    const OUTPUT: Option<(usize, u64)> = None;
 
     /// Whether the hook is running the lifted routine on this thread (its own call then runs lifted).
     fn inside() -> &'static LocalKey<Cell<bool>>;
     /// The kernel on the routine's arguments (`c`: the context at entry, behind the gate): done, its stores made; or
     /// why the call runs lifted, nothing written.
-    fn answer(c: &Ctx) -> Result<Done, Reason>;
+    fn answer<const CHECK: bool>(c: &Ctx) -> Result<Done, Reason>;
     /// The regions the routine may write, from its arguments at entry (`entry`), never from the answer.
     fn destinations(entry: &Regs) -> Vec<Region>;
 }
@@ -128,23 +125,27 @@ fn stack_ok(sp: u64, bytes: u64) -> bool {
     sp & 15 == 0 && native_hook::mem::host(lo, bytes).is_some() && !crate::in_image(lo, bytes)
 }
 
-/// The kernel's answer on the context `c` (its stores made), or why the call runs lifted (nothing written): the gate,
-/// the routine's frame, the regions the routine may write outside the game's image, the routine's frame set for the
-/// resolvers.
-fn answer<W: Whole>(c: &Ctx, regions: &[Region]) -> Result<Done, Reason> {
+/// The gate and frame checks, then the kernel and its stores.
+fn answer<W: Whole, const CHECK: bool>(c: &Ctx) -> Result<Done, Reason> {
     if !gate_open(c.fpcr) {
         return Err(Reason::Gate);
     }
     if !stack_ok(c.x[31], W::STACK) {
         return Err(Reason::Stack);
     }
-    if !W::STORES_CHECKED && regions.iter().any(|r| r.n != 0 && crate::in_image(r.at, r.n as u64)) {
+    if let Some((reg, bytes)) = W::OUTPUT
+        && crate::in_image(c.x[reg], bytes)
+    {
         return Err(Reason::Output);
     }
-    crate::set_frame(c.x[31], W::FRAME);
-    let r = W::answer(c);
-    crate::set_frame(0, 0);
-    r
+    if W::FRAME != 0 {
+        crate::set_frame(c.x[31], W::FRAME);
+    }
+    let result = W::answer::<CHECK>(c);
+    if W::FRAME != 0 {
+        crate::set_frame(0, 0);
+    }
+    result
 }
 
 /// A done call's registers as the routine leaves what a caller can see: x0 where it returns a value, the flags it
@@ -158,49 +159,54 @@ fn hand_back(r: &mut Regs, d: &Done) {
 
 /// A whole function's hook (the piece's callback calls it).
 pub(crate) fn hook<W: Whole>(cx: &mut SiteCx<'_, '_>) -> i32 {
-    if W::inside().get() {
-        return 0;
-    }
-    let mode = crate::mode_at_call();
-    if mode == Mode::Off {
-        return 0;
-    }
-    stats::begin();
     let c = crate::ctx(cx);
-    let k = W::PIECE;
-    stats::count(k, S::Calls, 1);
-    // SAFETY: the running hook's context.
-    let entry = unsafe { Regs::load(c) };
-    if mode == Mode::Check {
-        return check::<W>(c, &entry);
-    }
-    if ab_off() {
-        stats::lifted(k, Reason::Ab);
-        stats::call_done();
-        return 0;
-    }
-    let regions = W::destinations(&entry);
-    // SAFETY: the running hook's context; read while nothing writes it.
-    let done = answer::<W>(unsafe { &*c }, &regions);
-    let answered = done.is_ok();
-    match done {
-        Ok(d) => {
-            for &(at, n) in &d.wrote {
-                mark(at, n);
+    match crate::mode_at_call() {
+        Mode::Off => 0,
+        Mode::Check => {
+            if W::inside().get() {
+                return 0;
             }
-            let mut r = entry;
-            hand_back(&mut r, &d);
-            // SAFETY: the running hook's context: x0 and FPSR as the routine leaves them, the rest as they were.
-            unsafe {
-                r.store(c);
-                r.store_fpsr(c);
-            }
-            stats::count(k, S::Native, 1);
+            stats::begin();
+            stats::count(W::PIECE, S::Calls, 1);
+            // SAFETY: the running hook's context.
+            check::<W>(c, &unsafe { Regs::load(c) })
         }
-        Err(r) => stats::lifted(k, r),
+        Mode::On => {
+            let done = if ab_off() {
+                Err(Reason::Ab)
+            } else {
+                // SAFETY: the running hook's context; read while nothing writes it.
+                answer::<W, false>(unsafe { &*c })
+            };
+            match done {
+                Ok(d) => {
+                    // SAFETY: the running hook's context. Only the returned x0 and newly raised FPSR bits change.
+                    unsafe {
+                        if let Some(x0) = d.x0 {
+                            (*c).x[0] = x0;
+                        }
+                        if d.fpsr != 0 {
+                            (*c).fpsr |= u64::from(d.fpsr);
+                        }
+                    }
+                    stats::plain_call(W::PIECE, None);
+                    1
+                }
+                Err(why) => {
+                    stats::plain_call(W::PIECE, Some(why));
+                    0
+                }
+            }
+        }
     }
-    stats::call_done();
-    i32::from(answered)
+}
+
+/// Mark the exact range written on the plain path. Check mode only writes to private copies.
+#[inline]
+pub(crate) fn mark<const CHECK: bool>(at: u64, len: u64) {
+    if !CHECK {
+        native_hook::mem::mark(at, len);
+    }
 }
 
 /// A region's bytes as they stand, `None` when it cannot be read.
@@ -230,7 +236,7 @@ fn check<W: Whole>(c: *mut Ctx, entry: &Regs) -> i32 {
     let first_entry = regions.first().and_then(copy);
     let copied = shadow::begin(&spans);
     // SAFETY: the running hook's context; read while nothing writes it.
-    let done = answer::<W>(unsafe { &*c }, &regions);
+    let done = answer::<W, true>(unsafe { &*c });
     let left = shadow::end(&spans);
     #[allow(unused_mut)]
     let mut d = match done {

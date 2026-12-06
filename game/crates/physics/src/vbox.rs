@@ -20,8 +20,8 @@ thread_local! {
 }
 
 /// The initial bound's four words (16 bytes of the module's data), as the kernels take them.
-pub(crate) fn initial_bound() -> Option<[u32; 4]> {
-    crate::peek::<16>(INITIAL_BOUND)
+pub(crate) fn initial_bound<const CHECK: bool, const FRAMED: bool>() -> Option<[u32; 4]> {
+    crate::read::<CHECK, FRAMED, 16>(INITIAL_BOUND)
         .map(|b| core::array::from_fn(|i| u32::from_le_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]])))
 }
 
@@ -33,23 +33,27 @@ impl Whole for VBox {
     const FN: u64 = VBOX_FN;
     /// (a leaf with no frame)
     const FRAME: u64 = 0;
+    const OUTPUT: Option<(usize, u64)> = Some((VBOX_BOX_X, BOX_BYTES as u64));
     fn inside() -> &'static LocalKey<Cell<bool>> {
         &INSIDE
     }
-    fn answer(c: &Ctx) -> Result<Done, Reason> {
+    fn answer<const CHECK: bool>(c: &Ctx) -> Result<Done, Reason> {
         let call = VBoxCall {
             descriptor: c.x[VBOX_DESCRIPTOR_X],
             transform: c.x[VBOX_TRANSFORM_X],
             box_: c.x[VBOX_BOX_X],
-            initial: initial_bound().ok_or(Reason::Range)?,
+            initial: initial_bound::<CHECK, false>().ok_or(Reason::Range)?,
             flush_to_zero: crate::fz(c.fpcr),
             status_already_set: crate::FPSR_IN,
-            range: crate::range,
+            range: crate::range::<CHECK, false>,
         };
         let mut raised = 0u32;
         // SAFETY: the call's resolver checks every guest range the kernel touches; a done call writes the box alone.
         match unsafe { ffi::physics_vbox(&call, &mut raised) } {
-            1 => Ok(Done { wrote: vec![(call.box_, BOX_BYTES as u64)], ..Done::default() }),
+            1 => {
+                whole::mark::<CHECK>(call.box_, BOX_BYTES as u64);
+                Ok(Done::default())
+            }
             why => Err(Reason::Kernel(-why)),
         }
     }

@@ -73,10 +73,9 @@ fn record_bytes(n: usize, friction: u32, extras: u32) -> usize {
     l
 }
 
-/// The kernel's stores made in order; the ranges written (marked by the hook after: whole.rs).
-fn make_stores(o: &ContactOut) -> Vec<(u64, u64)> {
+/// The kernel's stores made and marked in order.
+fn make_stores<const CHECK: bool>(o: &ContactOut) {
     let n = usize::try_from(o.nstores).unwrap_or(0).min(o.store.len());
-    let mut wrote = Vec::with_capacity(n);
     for s in &o.store[..n] {
         let ContactStore { at, len, off } = *s;
         let (len, off) = (len as usize, off as usize);
@@ -84,13 +83,12 @@ fn make_stores(o: &ContactOut) -> Vec<(u64, u64)> {
             continue;
         }
         // (accepted by the kernel's store resolver: in the window, outside the image)
-        if let Some(p) = crate::guest(at, len as u64) {
+        if let Some(p) = crate::guest::<CHECK, false>(at, len as u64) {
             // SAFETY: `p` is the host pointer of the len guest bytes at `at`; the bytes are the kernel's, apart.
             unsafe { core::ptr::copy_nonoverlapping(o.bytes[off..].as_ptr(), p, len) };
-            wrote.push((at, len as u64));
+            whole::mark::<CHECK>(at, len as u64);
         }
     }
-    wrote
 }
 
 /// `f_81779980`.
@@ -103,12 +101,10 @@ impl Whole for Contact {
     const FRAME: u64 = 0;
     /// (its frame, the stack pointer aligned down to 32 within it)
     const STACK: u64 = 0x1e0;
-    /// (its stores through [`crate::store`])
-    const STORES_CHECKED: bool = true;
     fn inside() -> &'static LocalKey<Cell<bool>> {
         &INSIDE
     }
-    fn answer(c: &Ctx) -> Result<Done, Reason> {
+    fn answer<const CHECK: bool>(c: &Ctx) -> Result<Done, Reason> {
         let a = stack_args(c.x[31]).ok_or(Reason::Range)?;
         let call = ContactCall {
             step: c.x[CONTACT_STEP_X],
@@ -128,23 +124,25 @@ impl Whole for Contact {
             flag_12: a.flag_12,
             block_size: a.block_size,
             fz: crate::fz(c.fpcr) as c_int,
-            range: crate::range,
-            store: crate::store,
+            range: crate::range::<CHECK, false>,
+            store: crate::store::<CHECK>,
         };
         // SAFETY: integers and byte arrays: all zero bytes is a valid answer.
-        let mut o: Box<ContactOut> = unsafe { Box::new_zeroed().assume_init() };
+        let mut o: ContactOut = unsafe { core::mem::zeroed() };
         let mut why: c_int = 0;
         // SAFETY: the call's resolvers check every guest range the kernel reads; it writes only `o` and `why`.
-        if unsafe { ffi::physics_contact(&call, &raw mut *o, &mut why) } != 1 {
+        if unsafe { ffi::physics_contact(&call, &raw mut o, &mut why) } != 1 {
             return Err(Reason::Kernel(why));
         }
-        let wrote = make_stores(&o);
-        Ok(Done { wrote, ..Done::default() })
+        make_stores::<CHECK>(&o);
+        Ok(Done::default())
     }
     fn destinations(entry: &Regs) -> Vec<Region> {
         let mut v = Vec::new();
         let m = entry.x[CONTACT_MANIFOLD_X];
-        if let (Some(a), Some(n)) = (stack_args(entry.x[31]), crate::peek32(m.wrapping_add(MANIFOLD_COUNT))) {
+        if let (Some(a), Some(n)) =
+            (stack_args(entry.x[31]), crate::read32::<true, false>(m.wrapping_add(MANIFOLD_COUNT)))
+        {
             let n = n as i32;
             if (1..=4).contains(&n) {
                 let l = record_bytes(n as usize, a.friction, a.extras);
@@ -153,11 +151,11 @@ impl Whole for Contact {
         }
         // (the cache's C0 and C1, and C2 with friction; the property record's byte only on a friction path)
         let friction = stack_args(entry.x[31]).is_some_and(|a| a.friction != 0);
-        if let Some(j) = crate::peek64(entry.x[CONTACT_MASSES_X].wrapping_add(MASSES_CACHE)) {
+        if let Some(j) = crate::read64::<true, false>(entry.x[CONTACT_MASSES_X].wrapping_add(MASSES_CACHE)) {
             let n = if friction { CACHE_ROWS_BYTES } else { CACHE_ROWS_BYTES - CACHE_ROW };
             v.push(Region { at: j.wrapping_add(CACHE_ROWS), n, what: "the pair cache's rows" });
         }
-        if let Some(r) = crate::peek64(m.wrapping_add(MANIFOLD_REF))
+        if let Some(r) = crate::read64::<true, false>(m.wrapping_add(MANIFOLD_REF))
             && r != 0
             && friction
         {

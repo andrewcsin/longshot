@@ -33,27 +33,28 @@ impl Whole for WorldBox {
     const FRAME: u64 = 0;
     /// (its frame: 112 bytes)
     const STACK: u64 = 112;
-    /// (its stores through [`crate::store`])
-    const STORES_CHECKED: bool = true;
     fn inside() -> &'static LocalKey<Cell<bool>> {
         &INSIDE
     }
-    fn answer(c: &Ctx) -> Result<Done, Reason> {
+    fn answer<const CHECK: bool>(c: &Ctx) -> Result<Done, Reason> {
         let call = WorldBoxCall {
             shape: c.x[WORLDBOX_SHAPE_X],
             transform: c.x[WORLDBOX_TRANSFORM_X],
             box_: c.x[WORLDBOX_BOX_X],
-            constants: crate::peek64(CONSTANTS_CELL).ok_or(Reason::Range)?,
+            constants: crate::read64::<CHECK, false>(CONSTANTS_CELL).ok_or(Reason::Range)?,
             stack_top: c.x[31],
             flush_to_zero: crate::fz(c.fpcr),
             status_already_set: crate::FPSR_IN,
-            range: crate::range,
-            writable: crate::store,
+            range: crate::range::<CHECK, false>,
+            writable: crate::store::<CHECK>,
         };
         let mut raised = 0u32;
         // SAFETY: the call's resolvers check every guest range the kernel touches; a done call writes the box alone.
         match unsafe { ffi::physics_worldbox(&call, &mut raised) } {
-            1 => Ok(Done { wrote: vec![(call.box_, BOX_BYTES as u64)], ..Done::default() }),
+            1 => {
+                whole::mark::<CHECK>(call.box_, BOX_BYTES as u64);
+                Ok(Done::default())
+            }
             why => Err(Reason::Kernel(-why)),
         }
     }

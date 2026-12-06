@@ -27,22 +27,26 @@ impl Whole for RelXf {
     const FN: u64 = RELXF_FN;
     /// (a leaf with no frame)
     const FRAME: u64 = 0;
+    const OUTPUT: Option<(usize, u64)> = Some((RELXF_RESULT_X, RELXF_RESULT_BYTES as u64));
     fn inside() -> &'static LocalKey<Cell<bool>> {
         &INSIDE
     }
-    fn answer(c: &Ctx) -> Result<Done, Reason> {
+    fn answer<const CHECK: bool>(c: &Ctx) -> Result<Done, Reason> {
         let call = RelXfCall {
             result: c.x[RELXF_RESULT_X],
             reference: c.x[RELXF_REFERENCE_X],
             subject: c.x[RELXF_SUBJECT_X],
             flush_to_zero: crate::fz(c.fpcr),
             status_already_set: crate::FPSR_IN,
-            range: crate::range,
+            range: crate::range::<CHECK, false>,
         };
         let mut raised = 0u32;
         // SAFETY: the call's resolver checks every guest range the kernel touches; a done call writes the result alone.
         match unsafe { ffi::physics_relxf(&call, &mut raised) } {
-            1 => Ok(Done { wrote: vec![(call.result, RELXF_RESULT_BYTES as u64)], ..Done::default() }),
+            1 => {
+                whole::mark::<CHECK>(call.result, RELXF_RESULT_BYTES as u64);
+                Ok(Done::default())
+            }
             why => Err(Reason::Kernel(-why)),
         }
     }

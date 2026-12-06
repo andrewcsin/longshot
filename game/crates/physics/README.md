@@ -1,11 +1,8 @@
 # physics
 
-Routines of the game's physics on host kernels (`HOS_NATIVE_PHYSICS`, on by default): the convex vertex set's box, the
-oriented box's world box, the body box update at the solver's last substep, the contact set-up, the EPA points' box,
-the small convex shape's support point, the relative placement of two transforms and the narrow phase's triangle
-set-up run on host code that gives the game's results bit for bit, and the lifted code runs whatever a kernel declines.
-What each piece is, how its kernel was written and what was proven:
-[docs/dev/reference/native-physics](../../../docs/dev/reference/native-physics/README.md).
+The convex vertex set's box, the oriented box's world box, the contact set-up, the EPA points' box and the relative
+placement of two transforms run on host kernels with `HOS_NATIVE_PHYSICS` (on by default). The lift runs any call a
+hook declines. See [Native physics](../../../docs/dev/reference/native-physics/README.md) for the kernels' specs and proofs.
 
 ## Main parts
 
@@ -17,8 +14,8 @@ What each piece is, how its kernel was written and what was proven:
   `src/ffi.rs`'s test.
 - `src/lib.rs`: the switch, `HOS_AB`, the float-mode gate, the guest-memory resolvers the kernels are given (the
   routine's own frame refused; outputs outside the game's loaded image), and `callbacks()`, the engine callbacks
-  `game_core::engine` installs at start (none with `HOS_NATIVE_PHYSICS=0`; `ENGINE`, the installed ones; `UNWIRED`,
-  any held back and why, none now); `end()` at the close.
+  `game_core::engine` installs at start from `ENGINE`, and `end()` at the close. `HOS_NATIVE_PHYSICS=0` installs no
+  callbacks. `UNWIRED` keeps the other callbacks available for game-free tests.
 - `src/whole.rs`: the hook of a whole function, which every piece is (entry sites): the gate, the routine's frame
   (aligned, in the window, outside the image), the regions the routine may write refused in the game's image before
   any store, the kernel, the marks of what it wrote, x0 and FPSR's QC handed back, and check mode's compare.
@@ -32,13 +29,32 @@ What each piece is, how its kernel was written and what was proven:
 - `src/ffi.rs` (the kernels' interfaces), `src/layout.rs` (the supported build's addresses, and the argument registers
   and guest fields the hooks read).
 
-## One piece out
+## Hook costs
 
-A piece is its line in `lib.rs`'s `ENGINE`, its module in `src/`, its file in `build.rs`'s `KERNELS` and its rows in
-`game/sites/sites.toml` and `builder/crates/sites/tests/site_owners.txt`. Taking those out leaves the other pieces as
-they are (the EPA box and the body box take the initial bound's reader from `vbox.rs`; keep that function if the
-vertex box goes); its `Piece` in `stats.rs` then counts nothing (take it out too, with its name). A piece measured
-slower than the lift comes out this way.
+The plain path uses `native_hook::mem::hook_read` for guarded loads. It reads the live bytes and declines on an
+unreadable input before any guest store. The float-mode, frame, output protection and kernel gates still apply.
+Only check mode needs copies of the register file and the regions to compare. A plain callback updates the returned
+registers directly, marks the ranges it actually wrote and publishes only its own counters in one transaction.
+Contact passes a stack buffer to its kernel and copies the returned store payloads in the kernel's order, as
+required by its interface.
+
+The production-hook harness timed ordinary answered calls with FPCR.FZ set. It used main's lift, the branch's lift
+with its site disabled and the release callback through the branch's real trampoline. Each value is the median of
+three 51-round interleaved trials in ns per call. Total CPU load stayed below 10% in the timed trials.
+
+| Piece | Main | Branch off | Branch on | Verdict |
+|---|---:|---:|---:|---|
+| bodyBox | 302.69 | 308.95 | 332.21 | slower (332.21 against 302.69), left unwired |
+| contact | 454.20 | 463.73 | 335.06 | wired |
+| epaBox | 130.11 | 129.28 | 66.19 | wired |
+| relXf | 65.92 | 64.49 | 53.91 | wired |
+| triangle | 36.09 | 34.16 | 86.92 | slower (86.92 against 36.09), left unwired |
+| vertexBox | 158.09 | 157.97 | 71.12 | wired |
+| worldBox | 76.29 | 78.53 | 53.69 | wired |
+| support | 39.21 | 38.95 | 124.85 | slower (124.85 against 39.21), left unwired |
+
+The wired pieces have entry rows in `game/sites/sites.toml` and `builder/crates/sites/tests/site_owners.txt`.
+An unwired piece has neither row, so its lifted routine has no site flag to check.
 
 ## The compiler
 
@@ -72,13 +88,11 @@ gap). What a patch meets, file by file, when the build collects it (`build-drive
   entry of each of the routines), or that makes a signature match a second place, is refused whole: the build
   leaves that patch file out (the Mods tab says "cannot be applied"), whatever `HOS_NATIVE_PHYSICS` is.
 - A patch that writes any other word of the routines, or of what their kernels absorb (the world box's transform
-  composition `f_8170341c`; the body box update's rotation `f_80168130`, its shape box routines `f_8173e2ac`,
-  `f_81746440`, `f_81a040bc`, `f_8170341c`, `f_8174bb00`), goes in. The hooks do not see it: with `HOS_NATIVE_PHYSICS` on, the kernel answers for the
+  composition `f_8170341c`), goes in. The hooks do not see it: with `HOS_NATIVE_PHYSICS` on, the kernel answers for the
   routine as shipped, not as patched; `HOS_NATIVE_PHYSICS=0` runs the patched code. Check mode would report its
   differences as mismatches.
-- The support point's grouping policy (four bytes of the module's data its routine follows) is the exception: its hook
-  asks the host whether any ExeFS patch of the build writes them (`host_sys::info::exefs_overlaps`) and runs the
-  routine lifted when one does or the host cannot tell.
+- The unwired support callback checks its grouping policy against the build's ExeFS patch ranges
+  (`host_sys::info::exefs_overlaps`). It declines when a patch may write the policy or the host cannot tell.
 - Whether such a patch should make the hooks stand aside, and how, is a question for the maintainers.
 
 ## Used by / uses

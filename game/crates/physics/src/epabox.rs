@@ -28,24 +28,28 @@ impl Whole for EpaBox {
     const FN: u64 = EPABOX_FN;
     /// (a leaf with no frame)
     const FRAME: u64 = 0;
+    const OUTPUT: Option<(usize, u64)> = Some((EPA_BOX_X, BOX_BYTES as u64));
     fn inside() -> &'static LocalKey<Cell<bool>> {
         &INSIDE
     }
-    fn answer(c: &Ctx) -> Result<Done, Reason> {
+    fn answer<const CHECK: bool>(c: &Ctx) -> Result<Done, Reason> {
         let call = EpaBoxCall {
             points: c.x[EPA_POINTS_X],
             transform: c.x[EPA_TRANSFORM_X],
             box_: c.x[EPA_BOX_X],
             count: c.x[EPA_COUNT_X] as u32 as i32,
-            initial: initial_bound().ok_or(Reason::Range)?,
+            initial: initial_bound::<CHECK, false>().ok_or(Reason::Range)?,
             flush_to_zero: crate::fz(c.fpcr) as core::ffi::c_int,
             status_already_set: crate::FPSR_IN,
-            range: crate::range,
+            range: crate::range::<CHECK, false>,
         };
         let mut raised = 0u32;
         // SAFETY: the call's resolver checks every guest range the kernel touches; a done call writes the box alone.
         match unsafe { ffi::physics_epabox(&call, &mut raised) } {
-            1 => Ok(Done { wrote: vec![(call.box_, BOX_BYTES as u64)], ..Done::default() }),
+            1 => {
+                whole::mark::<CHECK>(call.box_, BOX_BYTES as u64);
+                Ok(Done::default())
+            }
             why => Err(Reason::Kernel(-why)),
         }
     }

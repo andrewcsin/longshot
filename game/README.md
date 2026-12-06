@@ -94,7 +94,7 @@ where things are.
 | `crates/native-hook` | What a native area's hooks share (cloth's, and the areas after it): the registers at the site, checked guest memory, the float status, check mode's copies and compares, the counts and the declines' reasons ([its README](crates/native-hook/README.md)) |
 | `crates/native-build` | What the native areas' build scripts share: their kernels built with clang whatever C compiler the rest of the build uses, at the game's CPU level or, for a crate's own tests, the target's baseline |
 | `crates/occ-raster` | The software occlusion rasterizer and Hi-Z pyramid (f_808226e0) on host code (`HOS_NATIVE_OCC_RASTER`): an AVX2 / scalar kernel that gives the game's bits, and the hook on the `occ.raster` site |
-| `crates/physics` | Eight physics routines on host kernels (`HOS_NATIVE_PHYSICS`): the kernels' C (`kernels/`, written from [specs](../docs/dev/reference/native-physics/README.md)) and the hooks on the `physics.*` entry sites |
+| `crates/physics` | Five physics routines wired to host kernels (`HOS_NATIVE_PHYSICS`), with three more kernels for offline checks. [Native physics specs](../docs/dev/reference/native-physics/README.md) |
 | `crates/content` | What mods add to the game's files: RomFS layers, texts, packs, patches |
 | `crates/api` | The mod API: services, permissions, the undo journal, storage, settings, the loader |
 | `crates/script` | Script mods: QuickJS-ng, budgets, TypeScript |

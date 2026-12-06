@@ -1,10 +1,10 @@
 # Native physics: routines of the narrow phase, the solver and the broadphase boxes
 
-Eight routines of the game's physics run on host kernels behind `HOS_NATIVE_PHYSICS`: the box of a convex vertex set,
-an oriented box's world box, a body's box update at the solver's last substep, the contact set-up of the solver, the
-box of the EPA's points, a small convex shape's support point, the relative placement of two transforms, and the
-narrow phase's triangle set-up. Each is a whole function, each kernel was written from a behavioural spec, and each
-hook hands back only what a caller can see. This page says how the kernels were made, how they are hooked, what was
+Five routines of the game's physics run on host kernels behind `HOS_NATIVE_PHYSICS`: the box of a convex vertex set,
+an oriented box's world box, the contact set-up of the solver, the box of the EPA's points and the relative placement
+of two transforms. Three more kernels remain available for offline checks. Each kernel was written from a behavioural
+spec, and each hook answers a whole function and hands back only what a caller can see.
+This page says how the kernels were made, how they are hooked, what was
 proven, and how to test a change. The kernels are `game/crates/physics/kernels/`, C compiled into the game's Rust by the
 crate's `build.rs`; the hooks are the Rust of `game/crates/physics/src/` (`lib.rs`'s top comment is the short version).
 
@@ -14,12 +14,12 @@ crate's `build.rs`; the hooks are the Rust of `game/crates/physics/src/` (`lib.r
 |---|---|---|---|
 | Vertex box (`vbox`) | f_81746440, whole | `physics.vertexBox` | the box (two corners of four singles) |
 | World box (`worldbox`) | f_81a040bc with the transform composition f_8170341c it calls, whole | `physics.worldBox` | the box |
-| Body box (`bodybox`) | f_817d9d80 with what it calls for the three common shape kinds, whole | `physics.bodyBox` | the body's 192 bytes as the routine leaves them, the stream records it appends and their blocks' headers, QC in FPSR when it saturates |
+| Body box (`bodybox`) | f_817d9d80 with what it calls for the three common shape kinds, whole | Unwired | the body's 192 bytes as the routine leaves them, the stream records it appends and their blocks' headers, QC in FPSR when it saturates |
 | Contact (`contact`) | f_81779980, whole | `physics.contact` | the solver record, the pair cache's rows, on one path the property record's flag byte |
 | EPA box (`epabox`) | f_8170a4e0, whole | `physics.epaBox` | the box |
-| Support (`support`) | f_817472e0, whole | `physics.support` | the support point and its label (16 bytes) |
+| Support (`support`) | f_817472e0, whole | Unwired | the support point and its label (16 bytes) |
 | Relative placement (`relxf`) | f_817036a0, whole | `physics.relXf` | the 80-byte placement |
-| Triangle (`triangle`) | f_80171a90, whole | `physics.triangle` | the shape's vertex, plane and mark arrays and four of its fields; x0 = the shape |
+| Triangle (`triangle`) | f_80171a90, whole | Unwired | the shape's vertex, plane and mark arrays, four of its fields and the shape address in x0 |
 
 Every site is an `entry` site that can return. What stays translated: every call a kernel or its hook declines (the
 reasons are in the `physics declines` lines), the body box update's calls for other shape kinds, a full stream block or
@@ -67,12 +67,12 @@ triangle's unit pair) read at each call. A call that fails a check runs lifted.
 
 ## The hooks are hook sites
 
-[hooks.md](../hooks.md) defines the forms. The eight `physics.*` entry rows of `game/sites/sites.toml` say what each is
+[hooks.md](../hooks.md) defines the forms. The five native physics entry rows of `game/sites/sites.toml` say what each is
 and where it is in the supported build. Each signature is the routine's first reads of its arguments or of a cell the
-hook reads too (at most four words, each found once in the image); the guards hold the module's data the hook names
-where the routine forms or reads it (the initial bound's address, the constants' and the shape registry's cells, the
-support point's tables, the triangle's unit pair) and, for the contact set-up, the frame pointer its stack arguments
-are read through and its read of the record's address among them. The callbacks name this build's addresses
+hook reads too (at most four words, each found once in the image). The guards identify the module's data a hook names
+where the routine forms or reads it (the initial bound's address or the constants' cell). For the contact set-up they
+identify the frame pointer for its stack arguments and its read of the record's address among them.
+The callbacks name this build's addresses
 (`src/layout.rs`), so they are installed only when the game's build is the one it names: for another, the sites run
 lifted. With `HOS_NATIVE_PHYSICS=0` no physics callback is installed: every site costs a flag's load.
 
@@ -180,15 +180,14 @@ The checks are not in this repository: they need a dump of the game.
    player against walls and the ground): every `MISMATCHES` count in the `physics` lines must be 0; the
    `physics declines` lines at the close say why calls ran lifted.
 3. Speed: main against the change, and the change with `HOS_NATIVE_PHYSICS=0` against main; `HOS_AB=HOS_NATIVE_PHYSICS=0`
-   flips it within one run. A piece measured slower than main's lift comes out (`game/crates/physics/README.md`, "One
-   piece out").
+   flips it within one run. The offline production-hook medians decide which pieces ship wired
+   ([hook costs](../../../game/crates/physics/README.md#hook-costs)).
 
 ## Open points
 
-- A code mod that changes these routines away from the words the sites check is not seen at run time: the kernels
-  would still answer for them (the crate's README says what an ExeFS patch meets). The support point's grouping
-  policy is the exception: its hook runs the routine lifted when the host reports an ExeFS patch over those bytes, or
-  cannot tell.
+- A code mod that changes a wired routine away from the words the site checks can still run with the host kernel
+  enabled. See the crate's README for how the build treats ExeFS patches. The unwired support callback already
+  checks the build's patch ranges for its grouping policy.
 - Check mode runs each kernel on private copies of the memory it is given (`src/shadow.rs`), so the lifted routine
   always runs on memory as the call found it; a call whose regions cannot all be copied is not counted as compared.
-- Not yet run in the game, measured, or built whole on Linux.
+- In-game check mode, in-game timing and a whole Linux build remain open.

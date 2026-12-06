@@ -1,9 +1,9 @@
 //! `HOS_NATIVE_PHYSICS`: routines of the game's physics (Havok's narrow phase, solver and broadphase boxes) on host
-//! code, bit for bit. On by default; `HOS_NATIVE_PHYSICS=0` runs all of them lifted. All eight are installed
-//! ([`ENGINE`]); a piece written but held back would be listed in [`UNWIRED`] with what it waits for (none now).
+//! code, bit for bit. On by default. `HOS_NATIVE_PHYSICS=0` runs the installed pieces ([`ENGINE`]) lifted.
+//! [`UNWIRED`] lists the other kernels, whose routines run lifted in every mode.
 //!
-//! The pieces (the kernels are `kernels/physics_*.c`, each written from a behavioural spec:
-//! docs/dev/reference/native-physics/), each a whole function hooked at its entry (an `entry` site that can return):
+//! Each kernel (`kernels/physics_*.c`) was written from a behavioural spec in docs/dev/reference/native-physics/.
+//! An installed piece hooks a whole function at its entry and can return from it.
 //!
 //! | piece | routine | what | module |
 //! |---|---|---|---|
@@ -106,7 +106,8 @@ fn mode_at_call() -> Mode {
         let mode = mode_of(m);
         if mode != Mode::Off {
             host_sys::log::info(&format!(
-                "physics: eight physics routines on the host ({SWITCH}{})",
+                "physics: {} physics routines on the host ({SWITCH}{})",
+                ENGINE.len(),
                 if mode == Mode::Check {
                     "=check: each call compared with the lifted code, which is kept"
                 } else {
@@ -138,23 +139,22 @@ pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
     v
 }
 
-/// The hooks: one line a piece (a piece measured slower than the lift comes out by its line, its module, its kernel
-/// in build.rs's list and its site).
+/// The installed hooks, each backed by an entry site.
 const ENGINE: &[(&str, SiteFn)] = &[
     ("physics.vertexBox", vbox::on_vbox),
     ("physics.worldBox", worldbox::on_worldbox),
-    ("physics.bodyBox", bodybox::on_bodybox),
     ("physics.contact", contact::on_contact),
     ("physics.epaBox", epabox::on_epabox),
-    ("physics.support", support::on_support),
     ("physics.relXf", relxf::on_relxf),
-    ("physics.triangle", triangle::on_triangle),
 ];
 
-/// The pieces whose hooks are written and tested but not installed, and why: their sites cost a flag's load and run
-/// lifted. A piece moves to [`ENGINE`] when what it waits for is done.
+/// The pieces whose hooks are kept for tests. Their site rows are absent so the lift adds no flag check.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) const UNWIRED: &[(&str, SiteFn, &str)] = &[];
+pub(crate) const UNWIRED: &[(&str, SiteFn, &str)] = &[
+    ("physics.bodyBox", bodybox::on_bodybox, "slower than main's lift"),
+    ("physics.support", support::on_support, "slower than main's lift"),
+    ("physics.triangle", triangle::on_triangle, "slower than main's lift"),
+];
 
 /// At the close (the game's shutdown): the run's counts, and a line a piece with the reasons calls ran lifted.
 pub fn end() {
@@ -200,44 +200,62 @@ pub(crate) fn set_frame(sp: u64, bytes: u64) {
     FRAME.set((sp.wrapping_sub(bytes), bytes));
 }
 
-/// The host pointer of guest bytes `[a, a + n)` by the host's range check, or `None`; `None` too when they meet the
-/// running routine's own stack frame. Every guest range the kernels and hooks read or write is resolved here.
-///
-/// In check mode, while a kernel runs, the ranges resolve into the call's private copies ([`shadow`]): the kernel never
-/// touches the memory the lifted routine then runs on.
-pub(crate) fn guest(a: u64, n: u64) -> Option<*mut u8> {
+/// Whether a resolved range would meet the routine's frame.
+#[inline]
+fn in_frame(a: u64, n: u64) -> bool {
     let (lo, len) = FRAME.get();
-    if len != 0 && native_hook::mem::overlaps(a, n, lo, len) {
+    len != 0 && native_hook::mem::overlaps(a, n, lo, len)
+}
+
+/// The host pointer of a guest range, or in check mode, of its private copy.
+#[inline]
+pub(crate) fn guest<const CHECK: bool, const FRAMED: bool>(a: u64, n: u64) -> Option<*mut u8> {
+    if FRAMED && in_frame(a, n) {
         return None;
     }
-    if shadow::active() {
+    if CHECK && shadow::active() {
         return shadow::resolve(a, n);
     }
     native_hook::mem::host(a, n)
 }
 
-/// The kernels' resolver of the ranges a routine reads (and, for the kernels given one resolver, writes: the hook
-/// accepted its outputs first, [`in_image`]): the host pointer of `[a, a + n)`, or null.
-extern "C" fn range(a: u64, n: u64) -> *mut core::ffi::c_void {
-    guest(a, n).map_or(core::ptr::null_mut(), <*mut u8>::cast)
+/// The kernels' range resolver. Every range must fit in the guest window.
+extern "C" fn range<const CHECK: bool, const FRAMED: bool>(a: u64, n: u64) -> *mut core::ffi::c_void {
+    guest::<CHECK, FRAMED>(a, n).map_or(core::ptr::null_mut(), <*mut u8>::cast)
 }
 
 /// Whether any byte of `[a, a + n)` lies in the game's loaded image (every module the host reports: rtld, main, the
 /// subsdks, the sdk; their code and data, which these routines never write), or in the main module.
 pub(crate) fn in_image(a: u64, n: u64) -> bool {
-    let (base, end) = host_sys::info::image_span();
-    let main = host_sys::info::main_image();
-    (end > base && native_hook::mem::overlaps(a, n, base, end - base))
-        || (main.size != 0 && native_hook::mem::overlaps(a, n, main.base, main.size))
+    Image::load().overlaps(a, n)
+}
+
+pub(crate) struct Image {
+    base: u64,
+    size: u64,
+    main: host_sys::info::MainImage,
+}
+
+impl Image {
+    /// The host publishes these ranges before game threads start.
+    pub(crate) fn load() -> Self {
+        let (base, end) = host_sys::info::image_span();
+        Self { base, size: end.saturating_sub(base), main: host_sys::info::main_image() }
+    }
+
+    pub(crate) fn overlaps(&self, a: u64, n: u64) -> bool {
+        (self.size != 0 && native_hook::mem::overlaps(a, n, self.base, self.size))
+            || (self.main.size != 0 && native_hook::mem::overlaps(a, n, self.main.base, self.main.size))
+    }
 }
 
 /// The resolver of the ranges a routine writes: as [`range`], and null when any byte lies in the game's loaded image.
 /// The same on the plain path and in check mode.
-extern "C" fn store(a: u64, n: u64) -> *mut core::ffi::c_void {
+extern "C" fn store<const CHECK: bool>(a: u64, n: u64) -> *mut core::ffi::c_void {
     if in_image(a, n) {
         return core::ptr::null_mut();
     }
-    range(a, n)
+    range::<CHECK, false>(a, n)
 }
 
 /// The context of the running hook.
@@ -245,32 +263,30 @@ fn ctx(cx: &mut SiteCx<'_, '_>) -> *mut Ctx {
     native_hook::regs::ctx(cx)
 }
 
-/// A guest value the hook reads for a kernel (a cell, a stack argument, a field), by a copy that never faults; `None`
-/// when it cannot be read (or meets the running routine's frame).
-/// In check mode while a kernel runs, it reads the call's private copies, as the kernel does.
-pub(crate) fn peek<const N: usize>(a: u64) -> Option<[u8; N]> {
+/// Copy a guest value without faulting, preserving the frame and check-mode rules of the resolver.
+#[inline]
+pub(crate) fn read<const CHECK: bool, const FRAMED: bool, const N: usize>(a: u64) -> Option<[u8; N]> {
     let mut b = [0u8; N];
-    let (lo, len) = FRAME.get();
-    if len != 0 && native_hook::mem::overlaps(a, N as u64, lo, len) {
+    if FRAMED && in_frame(a, N as u64) {
         return None;
     }
-    if shadow::active() {
+    if CHECK && shadow::active() {
         let p = shadow::resolve(a, N as u64)?;
         // SAFETY: the host pointer of N bytes of the call's copies.
         unsafe { core::ptr::copy_nonoverlapping(p, b.as_mut_ptr(), N) };
         return Some(b);
     }
-    host_sys::mem::copy_out(a, &mut b).then_some(b)
+    native_hook::mem::hook_read(a, &mut b).then_some(b)
 }
 
-/// A guest u64, as [`peek`].
-pub(crate) fn peek64(a: u64) -> Option<u64> {
-    peek::<8>(a).map(u64::from_le_bytes)
+#[inline]
+pub(crate) fn read64<const CHECK: bool, const FRAMED: bool>(a: u64) -> Option<u64> {
+    read::<CHECK, FRAMED, 8>(a).map(u64::from_le_bytes)
 }
 
-/// A guest u32, as [`peek`].
-pub(crate) fn peek32(a: u64) -> Option<u32> {
-    peek::<4>(a).map(u32::from_le_bytes)
+#[inline]
+pub(crate) fn read32<const CHECK: bool, const FRAMED: bool>(a: u64) -> Option<u32> {
+    read::<CHECK, FRAMED, 4>(a).map(u32::from_le_bytes)
 }
 
 /// Serialises the tests that use the crate's shared state (the mode, the totals).

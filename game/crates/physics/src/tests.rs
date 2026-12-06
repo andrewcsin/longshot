@@ -98,7 +98,7 @@ fn ctx() -> Ctx {
 
 /// The site's callback run on `c`, as the hook would.
 ///
-/// The pieces not installed ([`crate::UNWIRED`]) run their callbacks the same way.
+/// Unwired callbacks don't have a site row. They only use the raw context, so use a representative entry site.
 fn run(site: &str, c: &mut Ctx) -> i32 {
     let f = crate::callbacks()
         .into_iter()
@@ -106,7 +106,8 @@ fn run(site: &str, c: &mut Ctx) -> i32 {
         .map(|(_, f)| f)
         .or_else(|| crate::UNWIRED.iter().find(|(s, _, _)| *s == site).map(|&(_, f, _)| f))
         .unwrap_or_else(|| panic!("{site}: no callback"));
-    Handler::Fn(f).run_for_test(SiteId::by_name(site).expect("a site of the table"), c)
+    let id = SiteId::by_name(site).unwrap_or_else(|| SiteId::by_name("physics.vertexBox").unwrap());
+    Handler::Fn(f).run_for_test(id, c)
 }
 
 /// A resolver for the tests' own kernel calls: the stand-in's range check.
@@ -522,7 +523,7 @@ fn same_but_result(site: &str, a: &Ctx, b: &Ctx) {
 }
 
 #[test]
-fn the_switch_installs_every_callback_or_none() {
+fn the_switch_installs_only_measured_gains() {
     let _g = test_start(Mode::Off);
     assert!(crate::callbacks().is_empty());
     let _g2 = {
@@ -530,23 +531,12 @@ fn the_switch_installs_every_callback_or_none() {
         test_start(Mode::On)
     };
     let names: Vec<&str> = crate::callbacks().iter().map(|(s, _)| *s).collect();
-    let unwired: Vec<&str> = crate::UNWIRED.iter().map(|(s, _, _)| *s).collect();
-    assert_eq!(
-        names,
-        [
-            "physics.vertexBox",
-            "physics.worldBox",
-            "physics.bodyBox",
-            "physics.contact",
-            "physics.epaBox",
-            "physics.support",
-            "physics.relXf",
-            "physics.triangle"
-        ]
-    );
-    assert!(unwired.is_empty(), "every piece installed");
-    for n in names.into_iter().chain(unwired) {
+    assert_eq!(names, ["physics.vertexBox", "physics.worldBox", "physics.contact", "physics.epaBox", "physics.relXf"]);
+    for n in names {
         assert!(SiteId::by_name(n).is_some(), "{n}: no row in sites.toml");
+    }
+    for &(n, _, _) in crate::UNWIRED {
+        assert!(SiteId::by_name(n).is_none(), "{n}: an unwired site still costs a flag check");
     }
     fake::set_build("test", "0000000000000000000000000000000000000000");
     assert!(crate::callbacks().is_empty(), "another build: no hook");

@@ -26,11 +26,10 @@ thread_local! {
 /// `f_80171a90`.
 pub(crate) struct Triangle;
 
-/// The array a shape's displacement field at `field` names (from the field's own address), `None` for none (a zero
-/// displacement) or a field that cannot be read.
-fn array(field: u64) -> Option<u64> {
-    let d = crate::peek32(field)? as i32;
-    (d != 0).then(|| field.wrapping_add_signed(i64::from(d)))
+/// The array named by a displacement field. Zero means no array; an unreadable field declines the call.
+fn array<const CHECK: bool>(field: u64) -> Result<Option<u64>, Reason> {
+    let d = crate::read32::<CHECK, false>(field).ok_or(Reason::Range)? as i32;
+    Ok((d != 0).then(|| field.wrapping_add_signed(i64::from(d))))
 }
 
 impl Whole for Triangle {
@@ -38,41 +37,44 @@ impl Whole for Triangle {
     const FN: u64 = TRIANGLE_FN;
     /// (a leaf with no frame)
     const FRAME: u64 = 0;
-    /// (its stores through [`crate::store`])
-    const STORES_CHECKED: bool = true;
     fn inside() -> &'static LocalKey<Cell<bool>> {
         &INSIDE
     }
-    fn answer(c: &Ctx) -> Result<Done, Reason> {
+    fn answer<const CHECK: bool>(c: &Ctx) -> Result<Done, Reason> {
         let shape = c.x[TRIANGLE_SHAPE_X];
         // (the arrays as the call finds them: the kernel writes no displacement)
-        let (vertices, planes, marks) = (
-            array(shape.wrapping_add(SHAPE_VERTICES)),
-            array(shape.wrapping_add(SHAPE_PLANES)),
-            array(shape.wrapping_add(SHAPE_MARKS)),
-        );
+        let vertices = array::<CHECK>(shape.wrapping_add(SHAPE_VERTICES))?;
+        let planes = array::<CHECK>(shape.wrapping_add(SHAPE_PLANES))?;
+        let marks = array::<CHECK>(shape.wrapping_add(SHAPE_MARKS))?;
         let call = TriangleCall {
             work: c.x[TRIANGLE_WORK_X],
             shape,
             unit: TRIANGLE_UNIT,
             flush_to_zero: crate::fz(c.fpcr),
             status_already_set: crate::FPSR_IN,
-            range: crate::range,
-            writable: crate::store,
+            range: crate::range::<CHECK, false>,
+            writable: crate::store::<CHECK>,
         };
         let mut raised = 0u32;
         // SAFETY: the call's resolvers check every guest range the kernel touches; a done call writes the arrays and
         // the shape's fields alone.
         match unsafe { ffi::physics_triangle(&call, &mut raised) } {
             1 => {
-                let mut wrote: Vec<(u64, u64)> =
-                    SHAPE_WRITTEN.iter().map(|&(off, n)| (shape.wrapping_add(off), n)).collect();
-                wrote.extend(vertices.map(|a| (a, VERTICES_BYTES as u64)));
-                wrote.extend(planes.map(|a| (a, PLANES_BYTES as u64)));
-                if let Some(m) = marks {
-                    wrote.extend(MARK_BYTES_WRITTEN.iter().map(|&off| (m.wrapping_add(off), 1)));
+                for (off, n) in SHAPE_WRITTEN {
+                    whole::mark::<CHECK>(shape.wrapping_add(off), n);
                 }
-                Ok(Done { x0: Some(shape), fpsr: 0, wrote })
+                if let Some(a) = vertices {
+                    whole::mark::<CHECK>(a, VERTICES_BYTES as u64);
+                }
+                if let Some(a) = planes {
+                    whole::mark::<CHECK>(a, PLANES_BYTES as u64);
+                }
+                if let Some(m) = marks {
+                    for off in MARK_BYTES_WRITTEN {
+                        whole::mark::<CHECK>(m.wrapping_add(off), 1);
+                    }
+                }
+                Ok(Done { x0: Some(shape), fpsr: 0 })
             }
             why => Err(Reason::Kernel(-why)),
         }
@@ -81,13 +83,13 @@ impl Whole for Triangle {
         let shape = entry.x[TRIANGLE_SHAPE_X];
         let mut v =
             vec![Region { at: shape.wrapping_add(SHAPE_FIELDS), n: SHAPE_FIELDS_BYTES, what: "the shape's fields" }];
-        if let Some(a) = array(shape.wrapping_add(SHAPE_VERTICES)) {
+        if let Ok(Some(a)) = array::<true>(shape.wrapping_add(SHAPE_VERTICES)) {
             v.push(Region { at: a, n: VERTICES_BYTES, what: "the vertex array" });
         }
-        if let Some(a) = array(shape.wrapping_add(SHAPE_PLANES)) {
+        if let Ok(Some(a)) = array::<true>(shape.wrapping_add(SHAPE_PLANES)) {
             v.push(Region { at: a, n: PLANES_BYTES, what: "the plane array" });
         }
-        if let Some(a) = array(shape.wrapping_add(SHAPE_MARKS)) {
+        if let Ok(Some(a)) = array::<true>(shape.wrapping_add(SHAPE_MARKS)) {
             v.push(Region { at: a.wrapping_add(MARKS_FROM), n: MARKS_BYTES, what: "the marks" });
         }
         v

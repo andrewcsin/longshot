@@ -34,17 +34,17 @@ const GROUPING_BYTES: u64 = 4;
 
 /// The tables the kernel is given, read now; why the call runs lifted when one cannot be read or the policy may be
 /// patched.
-fn tables() -> Result<SupportTables, Reason> {
+fn tables<const CHECK: bool>() -> Result<SupportTables, Reason> {
     if host_sys::info::exefs_overlaps(&[(SUPPORT_GROUPING, GROUPING_BYTES)]) != Some(false) {
         return Err(Reason::Patched);
     }
     let read = || -> Option<SupportTables> {
-        let labels = crate::peek::<16>(SUPPORT_LABELS)?;
-        let three = crate::peek::<8>(SUPPORT_THREE_WAY)?;
-        crate::peek::<4>(SUPPORT_GROUPING)?;
+        let labels = crate::read::<CHECK, false, 16>(SUPPORT_LABELS)?;
+        let three = crate::read::<CHECK, false, 8>(SUPPORT_THREE_WAY)?;
+        crate::read::<CHECK, false, 4>(SUPPORT_GROUPING)?;
         Some(SupportTables {
-            padding_block: crate::peek64(CONSTANTS_CELL)?,
-            round_block: crate::peek64(SUPPORT_ROUND_CELL)?,
+            padding_block: crate::read64::<CHECK, false>(CONSTANTS_CELL)?,
+            round_block: crate::read64::<CHECK, false>(SUPPORT_ROUND_CELL)?,
             first_label: core::array::from_fn(|i| {
                 u32::from_le_bytes([labels[4 * i], labels[4 * i + 1], labels[4 * i + 2], labels[4 * i + 3]])
             }),
@@ -63,23 +63,27 @@ impl Whole for Support {
     const FN: u64 = SUPPORT_FN;
     /// (a leaf with no frame)
     const FRAME: u64 = 0;
+    const OUTPUT: Option<(usize, u64)> = Some((SUPPORT_RESULT_X, SUPPORT_RESULT_BYTES as u64));
     fn inside() -> &'static LocalKey<Cell<bool>> {
         &INSIDE
     }
-    fn answer(c: &Ctx) -> Result<Done, Reason> {
+    fn answer<const CHECK: bool>(c: &Ctx) -> Result<Done, Reason> {
         let call = SupportCall {
             descriptor: c.x[SUPPORT_DESCRIPTOR_X],
             direction: c.x[SUPPORT_DIRECTION_X],
             result: c.x[SUPPORT_RESULT_X],
-            tables: tables()?,
+            tables: tables::<CHECK>()?,
             flush_to_zero: crate::fz(c.fpcr),
             status_already_set: crate::FPSR_IN,
-            range: crate::range,
+            range: crate::range::<CHECK, false>,
         };
         let mut raised = 0u32;
         // SAFETY: the call's resolver checks every guest range the kernel touches; a done call writes the result alone.
         match unsafe { ffi::physics_support(&call, &mut raised) } {
-            1 => Ok(Done { wrote: vec![(call.result, SUPPORT_RESULT_BYTES as u64)], ..Done::default() }),
+            1 => {
+                whole::mark::<CHECK>(call.result, SUPPORT_RESULT_BYTES as u64);
+                Ok(Done::default())
+            }
             why => Err(Reason::Kernel(-why)),
         }
     }

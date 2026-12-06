@@ -50,6 +50,8 @@ fn run(name: &str, c: &mut Ctx) -> i32 {
 }
 fn fixture(base: u64) -> Ctx {
     fake::reset();
+    // The build whose site table places the particle sites (check mode's gravity comparison needs it).
+    fake::set_build("test", "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348");
     fake::map(base, 0x8000);
     let mut c = Ctx::zeroed();
     c.x[0] = base;
@@ -591,6 +593,18 @@ fn check_detects_live_register_status_and_publication_faults() {
         }
         assert_eq!(total(p, MISMATCH), before + 1);
     }
+}
+
+#[test]
+fn gravity_check_stands_aside_off_its_build() {
+    let _guard = locked();
+    let mut c = at_site("vfx.gravity", BASE);
+    fake::set_build("test", "0000000000000000000000000000000000000000");
+    MODE.store(Mode::Check as u8, Relaxed);
+    let lift = REASONS.iter().position(|&s| s == "lift").unwrap();
+    let before = total(0, lift);
+    assert_eq!(run("vfx.gravity", &mut c), 0);
+    assert_eq!(total(0, lift), before + 1);
 }
 
 #[test]

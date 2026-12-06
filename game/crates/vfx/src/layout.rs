@@ -1,4 +1,4 @@
-/// Whole gravity routine for the translated comparison.
+/// Whole gravity routine for the translated comparison: build e0f3ccfa's, where the site table places `vfx.gravity`.
 pub const GRAVITY: u64 = 0x8128_1850;
 /// The four words of gravity output.
 pub const FORCE: u64 = 0x98;

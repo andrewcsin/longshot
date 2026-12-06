@@ -78,7 +78,7 @@ The create-index continuation consumes its owner, table and established frame. T
 
 ## Comparison
 
-With `HOS_NATIVE_VFX=check`, the callback derives possible destinations from the entry inputs and initializes copies of those bytes. The candidate writes into the copies. The game writes into its own memory. For a stretch the callback at its continuation compares those bytes, FPSR and the register state consumed there. For gravity the hook runs the translated routine once with its own entry suppressed and compares at return. Each mismatch increments the piece's total. The run's first mismatch also logs its first difference. Comparisons are paired by thread, site and guest SP. A return discards unmatched answers from the completed frame and leaves them counted as unpaired.
+With `HOS_NATIVE_VFX=check`, the callback derives possible destinations from the entry inputs and initializes copies of those bytes. The candidate writes into the copies. The game writes into its own memory. For a stretch the callback at its continuation compares those bytes, FPSR and the register state consumed there. For gravity the hook runs the translated routine once with its own entry suppressed and compares at return. That routine's address is the one build the site table names; on a build the table does not place `vfx.gravity` in, the gravity comparison declines. Each mismatch increments the piece's total. The run's first mismatch also logs its first difference. Comparisons are paired by thread, site and guest SP. A return discards unmatched answers from the completed frame and leaves them counted as unpaired.
 
 ## Code mods
 

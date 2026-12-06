@@ -256,6 +256,11 @@ fn run_native(site: Site, cx: &mut SiteCx<'_, '_>) -> memory::Outcome {
 
 #[cold]
 fn compare(site: Site, cx: &mut SiteCx<'_, '_>) -> i32 {
+    // The gravity comparison runs layout::GRAVITY, where the site table places vfx.gravity in the one build it names.
+    // A build the table does not place it in can still resolve the site by its signature: there it stands aside.
+    if site == Site::Gravity && !game_sites::placed("vfx.gravity") {
+        return decline(site, "lift");
+    }
     let mut r = Regs::of(cx);
     PENDING.with_borrow_mut(|p| {
         p.retain(|old| old.regs.x[31] > r.x[31] || (old.regs.x[31] == r.x[31] && old.site != site));

@@ -1,4 +1,4 @@
-"""The textures keep up with a map load (the map-change proposal 03's steps 4 and 6; gpu/vk/vk_texture.cpp texture_frame).
+"""The textures keep up with a map load (the map-change proposal 03's steps 4 to 6; gpu/vk/vk_texture.cpp texture_frame).
 
 The eviction pass ran at every 10th present only: an arrival at 1-2 fps had its passes 5-10 s apart while the new area's
 textures came in over the old one's, and under 8 GB allowed the squeeze took a quarter of the excess a pass. Now, while
@@ -8,6 +8,12 @@ compaction hold's lines take the whole excess (vram_compact.h held_budget's `dam
 counts its looks stays on the 10th presents: the arbiter's look (its calm is 60 looks of 10 presents) and SIEVE's
 second-chance decay (run at every present it would clear the visited bits of the whole working set within a load).
 RX_VK_LOAD_EVICT=0 turns it off.
+
+Where the arrival would press (an integrated GPU, the RAM hold, VRAM near the driver's line, or the run's last arrival
+evicted for the budget), the pass also lets go, in the loading screen, of the textures the load left behind (unused since
+it began and made before it; none the GPU drew) down to a target that leaves the arrival room, at most half the reaper's
+cap a present (step 5: load_memory.h Release, which tests/load_memory_test.cpp drives, with a reload of the same map
+left alone). Also RX_VK_LOAD_EVICT.
 
 And (step 6) through a load and its arrival no VRAM compaction run begins, unless RAM is short or the count is past the
 driver's line, so the room the old area's textures leave in the blocks is what the new area's take; and the idle staging
@@ -86,10 +92,39 @@ def main():
         "a.ram = !a.vram || vram_is_ram;"])
     if frame.index("load_frame(") > frame.index(arenas) or frame.index(arenas) > frame.index("compact_step(completed);"):
         raise SystemExit("FAIL: texture_frame() gives arenas back or steps the compaction before load_frame() has looked at the flag")
+    # (step 5: the textures a load left behind go down to its target while it runs. load_memory.h's Release and its rules are
+    # driven in tests/load_memory_test.cpp; here, that the pass asks it every present and takes only such textures for it)
+    need("vk_texture.cpp: texture_frame()", frame, [
+        "static load_memory::Release release;",
+        "release.present(load_seen, frame_no, made, dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, ram_pressed,",
+        "release.saw(load_seen, budget);\n    const uint64_t load_to = load_evict ? release.target(load_seen, budget) : 0;",
+        # (a sweep present runs on for the load's target rather than return at the dead targets' cadence)
+        "if (no_evict || (sweep && !load_to && frame_no % dead_every)) return;",
+        "const uint64_t load_cap = load_to ? load_memory::per_present(reaper_cap()) : 0;",
+        "const bool load_met = load_memory::release_met(load_to, total_bytes, pending_bytes, load_chosen, load_cap);",
+        "if (!sweep && !by_hold && normal_met && load_met) break;",
+        "const bool for_load = !load_met && load_memory::left_behind(last, tex->first_seen, release.start_present) &&\n"
+        "                              !tex->gpu_written && !tex->released;",
+        "if (!sweep && !by_hold && normal_met && !for_load) continue;",
+        "if (by_hold && !overwritten && !obsolete && !for_load) {",
+        "if (sweep && !overwritten && !obsolete && !for_load) continue;",
+        "if (for_load && normal_met) load_chosen += tex->bytes + tex->pad, load_n++;",
+        "release.evicted(load_seen, sweep ? 0 : evict.size() - std::min<uint64_t>(evict.size(), load_n));",
+    ])
+    if not frame.index("const bool load_pass =") < frame.index("release.present(") < frame.index(
+            "if (!dead_targets::pass_due(frame_no) && !load_pass) {"):
+        raise SystemExit("FAIL: texture_frame() steps the load's release somewhere a present can skip, or before the load's pass is known")
+    if frame.index("release.saw(") > frame.index("for (auto& [last, tex] : order) {"):
+        raise SystemExit("FAIL: texture_frame() chooses textures before it knows the load's target")
+    # (the textures a GPU drew and kept stay what they are: the step 5 skips keep_rendered's and the write-back's rules for none)
+    if frame.count("for_load") != 5:
+        raise SystemExit("FAIL: texture_frame(): the load's own choice is used somewhere new (%d uses); check it skips no rule "
+                         "that keeps a texture the GPU drew" % frame.count("for_load"))
+    need("vk_vma.cpp", (ROOT / "gpu/vk/vk_vma.cpp").read_text(encoding="utf-8"), ["uint64_t reaper_cap() { return reap_cap(); }"])
     switches = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")
     need("switches.def", switches, ["SW(RX_VK_LOAD_EVICT, kill, bool,", "SW(RX_VK_LOAD_KEEP, kill, bool,"])
-    print("the eviction's passes in a map load (every present while loading, every third after, undamped), the arenas and the "
-          "blocks kept through it: ok")
+    print("the eviction's passes in a map load (every present while loading, every third after, undamped), the old area let go "
+          "in the loading screen, the arenas and the blocks kept through it: ok")
 
 
 if __name__ == "__main__":

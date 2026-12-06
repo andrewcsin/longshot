@@ -488,6 +488,7 @@ uint64_t reap_cap() {
 }
 bool reaper_started = false;   // (under reap_mu; false again when no thread could be made)
 }  // namespace
+uint64_t reaper_cap() { return reap_cap(); }
 void destroy_image_later(VkImage image, VmaAllocation allocation, std::vector<VkImageView> views, VkBuffer buffer,
                          VmaAllocation buffer_alloc, std::vector<VkDeviceMemory> memory) {
     Reaped r{image, allocation, std::move(views), buffer, buffer_alloc, std::move(memory)};

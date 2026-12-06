@@ -26,6 +26,7 @@ inline constexpr int64_t kSettleMs = 10000;
 struct Phase {
     bool loading = false, window = false;
     bool cut = false;      // (the last start closed the arrival's window of the load before: its line is due first)
+    bool same_map = false; // (this load's maps, from and to, are one: a reload. load_frame sets it at the start)
     uint32_t n = 0;        // (loads seen: the one running or the last)
     uint32_t during = 0;   // (this load's lines while it runs)
     int64_t start_ms = 0, end_ms = 0, said_ms = 0;
@@ -66,6 +67,80 @@ inline constexpr uint64_t kArrivalPassEvery = 3;
 inline bool load_pass_due(const Phase& p, uint64_t present) {
     return p.loading || (p.window && present % kArrivalPassEvery == 0);
 }
+
+// ---- the old area let go during the loading screen (the map-change proposal 03's step 5) ----
+// The new area's textures came in over the old one's at the arrival, in its slow frames: a Radeon 890M held 2530 -> 3252 MB of
+// textures against a 2560 MB budget going into the Market, and hung. While the game loads, the textures it left behind go down to
+// a target that leaves the arrival room, in the loading screen's light frames.
+
+/// Left behind by a load: unused since it began, and made before it (the new area's, prepared ahead, stay)
+inline bool left_behind(uint64_t last_frame, uint64_t first_seen, uint64_t start_present) {
+    return last_frame < start_present && first_seen < start_present;
+}
+/// Wanted only where the arrival would press: an integrated GPU, the RAM hold on, VRAM near what the driver allows at the
+/// start (the arbiter's level 1 or more), or the last arrival of this run evicted for the budget; and not for a reload of the
+/// same map
+inline bool release_wanted(bool integrated, bool ram_pressed, int level, bool last_arrival_evicted, bool same_map) {
+    return !same_map && (integrated || ram_pressed || level >= 1 || last_arrival_evicted);
+}
+/// The room an arrival needs: the most texture bytes an arrival of this run has made, half the budget before the first, at most
+/// three quarters of it
+inline uint64_t arrival_room(uint64_t budget, uint64_t learned) { return std::min(learned ? learned : budget / 2, budget / 4 * 3); }
+/// What the old area's textures go down to: the lower of the budget now and the lowest the last arrival saw (the driver's
+/// allowance falls at arrivals), less the room; 512 MB at least
+inline constexpr uint64_t kReleaseFloor = 512ull << 20;
+inline uint64_t release_to(uint64_t budget_now, uint64_t last_arrival_budget, uint64_t room) {
+    const uint64_t b = last_arrival_budget ? std::min(budget_now, last_arrival_budget) : budget_now;
+    return std::max(b > room ? b - room : 0, kReleaseFloor);
+}
+/// At most this much chosen for it in one present: half the reaper's cap, so one present's share leaves the queue room (past
+/// the cap an image is destroyed on the replay thread)
+inline uint64_t per_present(uint64_t reap_cap) { return reap_cap / 2; }
+/// The eviction pass has done what the load asks: no target, the textures chosen so far bring them down to it (or are all of
+/// them), or this present's share is chosen
+inline bool release_met(uint64_t to, uint64_t total_bytes, uint64_t pending_bytes, uint64_t chosen, uint64_t cap) {
+    return !to || pending_bytes >= total_bytes || total_bytes - pending_bytes <= to || chosen >= cap;
+}
+
+/// What a run has learned of its arrivals, and the target for the load under way. present() once a present before the pass;
+/// saw() with each pass's budget and evicted() with what it evicted for it; target() what the left-behind textures go down to
+struct Release {
+    uint32_t n = 0;                // (the load it is for)
+    bool wanted = false;           // (release_wanted at that load's start)
+    uint64_t start_present = 0;    // (its first present: what is unused since is left behind)
+    uint64_t made_at_start = 0;    // (the texture bytes made so far, then)
+    uint64_t learned = 0;          // (the most texture bytes an arrival of this run made, its load and its 10 s)
+    uint64_t window_low = 0, last_low = 0;   // (the lowest budget the arrival under way saw; the last arrival's. 0: none)
+    uint64_t window_evicted = 0;   // (textures evicted for the budget in the arrival under way)
+    bool last_evicted = false;     // (the last arrival evicted for the budget)
+    bool was_active = false;
+    uint64_t chosen = 0, chosen_bytes = 0;   // (let go for it in this load: the line at its end)
+
+    void close(uint64_t made) {
+        learned = std::max(learned, made - std::min(made, made_at_start));
+        last_low = window_low, last_evicted = window_evicted > 0;
+        window_low = window_evicted = 0;
+    }
+    void present(const Phase& p, uint64_t present, uint64_t made, bool integrated, bool ram_pressed, int level) {
+        if (p.loading && p.n != n) {   // (a start: the last one's arrival, cut short or over, closed first)
+            if (was_active) close(made);
+            n = p.n, start_present = present, made_at_start = made, chosen = chosen_bytes = 0;
+            wanted = release_wanted(integrated, ram_pressed, level, last_evicted, p.same_map);
+        } else if (was_active && !p.active()) {
+            close(made);
+        }
+        was_active = p.active();
+    }
+    void saw(const Phase& p, uint64_t budget) {   // (the arrival's own: the loading screen's budget is not what it meets)
+        if (p.window) window_low = window_low ? std::min(window_low, budget) : budget;
+    }
+    void evicted(const Phase& p, uint64_t n_for_budget) {   // (the arrival's, for the budget: not what this let go)
+        if (p.window) window_evicted += n_for_budget;
+    }
+    uint64_t target(const Phase& p, uint64_t budget) const {   // (0: none, in play, in the arrival, or not wanted)
+        return p.loading && wanted ? release_to(budget, last_low, arrival_room(budget, learned)) : 0;
+    }
+};
 
 /// What one look found. A figure whose `*_known` is false is printed as n/a (a figure the OS or the driver would not give).
 struct Figures {

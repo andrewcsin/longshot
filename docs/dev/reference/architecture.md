@@ -528,9 +528,16 @@ is its 10 s after the flag falls. Through both, the textures' eviction keeps up 
 - the eviction pass runs at every present while the game loads, and at every third in the arrival, besides its own every
   10th (`load_pass_due`). The arbiter's look and SIEVE's decay stay on the 10th presents;
 - the 90% rule and the compaction hold's lines take the whole excess, not a quarter of it under 8 GB allowed. What goes is
-  still only what is unused for 60 presents: the old area's textures.
+  still only what is unused for 60 presents: the old area's textures;
+- where the arrival would press, the loading screen lets go of the textures the load left behind: unused since it began,
+  made before it, and none the GPU drew. They go down to a target that leaves the arrival room, at most half the reaper's
+  cap a present, so the destroys stay off the replay thread. "Would press" is an integrated GPU, the RAM hold, VRAM near
+  what the driver allows (the arbiter's level 1), or this run's last arrival evicting for the budget. The room is the most
+  any arrival of the run made (half the budget before the first, at most three quarters). The target counts down from
+  the lowest budget the last arrival saw, because the driver's allowance falls there. A reload of the map it is in lets
+  nothing go (`load_memory.h` `Release`). Its line at the load's end: `vk: load N: ... let go in the loading screen`.
 
-`RX_VK_LOAD_EVICT=0` keeps the pass to the 10th presents, damped, as in play.
+`RX_VK_LOAD_EVICT=0` keeps the pass to the 10th presents, damped, as in play, and lets nothing go early.
 
 And what the area's change makes again is kept through it, unless its memory is short:
 

@@ -129,6 +129,7 @@ int main() {
     CHECK(name_calls == 1 && edge_looks == 1);
     CHECK(load_active && count_reads == 1);
     CHECK(load_seen.loading && load_seen.n == 1);   // (texture_frame's copy, the same present)
+    CHECK(!load_seen.same_map);   // (Hyrule Field to the Market: not a reload)
 
     // (while it runs: a line every 5 s; the OS asked every 250 ms, not every present)
     const int looks_before = looks;
@@ -205,6 +206,7 @@ int main() {
     CHECK(starts(cut_at + 3, "vk: memory at load 3 start (HyruleField_Child -> Market_Child): "));
     CHECK(lines.back() == "host: load 3 start");
 
+    CHECK(!load_seen.same_map);
     // (a load that never ends: 12 lines while it runs, then none)
     run_for(120000);
     CHECK(count("vk: memory while load 3 runs") == 12);
@@ -214,6 +216,18 @@ int main() {
     CHECK(count("host: ") == 3 + 2 + 14 + 1 + 1);   // (and the host's line after each, and after the arrival cut short)
     // (the imports' lines: at the 2 ends and the 2 arrivals; none for a load still running)
     CHECK(count("vk: imports in load") == 4 && count("vk: imports in load 3") == 0);
+
+    // (a reload: the map it leaves is the one it loads, so texture_frame lets nothing go for it; the next load to another map does)
+    here = "Market_Child", next = "", flag_now = 0;
+    run_for(11000);
+    here = "Market_Child", next = "Market_Child", flag_now = 1;
+    present();
+    CHECK(load_seen.loading && load_seen.n == 4 && load_seen.same_map);
+    here = "Market_Child", next = "", flag_now = 0;
+    run_for(11000);
+    here = "Market_Child", next = "HyruleField_Child", flag_now = 1;
+    present();
+    CHECK(load_seen.loading && load_seen.n == 5 && !load_seen.same_map);
 
     // (the figures the OS or the driver would not give: n/a, and no commit on Linux)
     load_memory::Figures unknown;
@@ -242,6 +256,68 @@ int main() {
     CHECK(load_memory::load_pass_due(p, 12));
     CHECK(p.step(false, 1000020 + load_memory::kSettleMs) == load_memory::Edge::settled);
     CHECK(!load_memory::load_pass_due(p, 12));
+
+    // (the old area let go in the loading screen, 03's step 5. Left behind: unused since the load began and made before it)
+    CHECK(load_memory::left_behind(99, 50, 100) && !load_memory::left_behind(100, 50, 100) && !load_memory::left_behind(99, 100, 100));
+    // (wanted where the arrival would press, never for a reload of the same map)
+    CHECK(!load_memory::release_wanted(false, false, 0, false, false));
+    CHECK(load_memory::release_wanted(true, false, 0, false, false) && load_memory::release_wanted(false, true, 0, false, false));
+    CHECK(load_memory::release_wanted(false, false, 1, false, false) && load_memory::release_wanted(false, false, 0, true, false));
+    CHECK(!load_memory::release_wanted(true, true, 2, true, true));
+    // (the room: half the budget before an arrival has been seen, then what the largest made, at most three quarters)
+    CHECK(load_memory::arrival_room(2560 * MB, 0) == 1280 * MB);
+    CHECK(load_memory::arrival_room(2560 * MB, 700 * MB) == 700 * MB);
+    CHECK(load_memory::arrival_room(2560 * MB, 2400 * MB) == 1920 * MB);
+    // (the target: the lower of the budget now and the last arrival's lowest, less the room; 512 MB at least)
+    CHECK(load_memory::release_to(2560 * MB, 0, 1280 * MB) == 1280 * MB);
+    CHECK(load_memory::release_to(2560 * MB, 2000 * MB, 700 * MB) == 1300 * MB);
+    CHECK(load_memory::release_to(1000 * MB, 0, 700 * MB) == 512 * MB);
+    CHECK(load_memory::per_present(512 * MB) == 256 * MB);
+    // (the pass's stop for it: no target; down to it; this present's share chosen; everything chosen, or a total that drifted under)
+    CHECK(load_memory::release_met(0, 3000 * MB, 0, 0, 256 * MB));
+    CHECK(!load_memory::release_met(1000 * MB, 3000 * MB, 0, 0, 256 * MB));
+    CHECK(!load_memory::release_met(1000 * MB, 3000 * MB, 1999 * MB, 255 * MB, 256 * MB));
+    CHECK(load_memory::release_met(1000 * MB, 3000 * MB, 2000 * MB, 0, 256 * MB));
+    CHECK(load_memory::release_met(1000 * MB, 3000 * MB, 100 * MB, 256 * MB, 256 * MB));
+    CHECK(load_memory::release_met(1000 * MB, 3000 * MB, 3100 * MB, 0, 256 * MB));
+    {   // (a run's loads: the first wanted only on an integrated GPU here; what an arrival made is learned; an arrival that evicted
+        // for the budget makes the next load's release wanted on any GPU; a reload never)
+        load_memory::Phase q;
+        load_memory::Release r;
+        uint64_t made = 5000 * MB, present_no = 1000;
+        const auto step = [&](bool flag, int64_t ms, bool integrated = false) {
+            q.step(flag, ms);
+            r.present(q, ++present_no, made, integrated, false, 0);
+        };
+        step(false, 0);
+        step(true, 10);   // (a start, on a discrete card with room: not wanted)
+        CHECK(r.n == 1 && r.start_present == present_no && !r.wanted && r.target(q, 2560 * MB) == 0);
+        made += 300 * MB;
+        step(false, 20);   // (its end: the arrival's window)
+        r.saw(q, 2200 * MB), r.saw(q, 2000 * MB), r.saw(q, 2400 * MB);
+        r.evicted(q, 12);
+        made += 600 * MB;
+        step(false, 20 + load_memory::kSettleMs);   // (settled: 900 MB made by the load and its arrival, the lowest budget 2000)
+        CHECK(r.learned == 900 * MB && r.last_low == 2000 * MB && r.last_evicted && r.window_low == 0);
+        step(true, 20000);   // (the next load: its arrival evicted for the budget, so wanted)
+        CHECK(r.n == 2 && r.wanted);
+        CHECK(r.target(q, 2560 * MB) == 1100 * MB);   // (min(2560, 2000) less 900)
+        r.evicted(q, 5);   // (in the loading screen: not the arrival's)
+        step(false, 21000);
+        CHECK(r.target(q, 2560 * MB) == 0);   // (in the arrival: none)
+        step(false, 21000 + load_memory::kSettleMs);
+        CHECK(!r.last_evicted && r.learned == 900 * MB);   // (an arrival with no eviction, and nothing made)
+        step(true, 40000);
+        CHECK(r.n == 3 && !r.wanted);   // (a discrete card with room, the last arrival calm: not wanted)
+        step(false, 41000);
+        step(true, 42000, true);   // (the next, on an integrated GPU, cuts that arrival short: closed, then wanted)
+        CHECK(r.n == 4 && r.wanted && r.start_present == present_no);
+        q.same_map = true;
+        step(false, 43000);
+        step(false, 43000 + load_memory::kSettleMs);
+        step(true, 60000, true);   // (a reload of the same map: never)
+        CHECK(r.n == 5 && !r.wanted && r.target(q, 2560 * MB) == 0);
+    }
     // (the imports' difference, and a line cut to its buffer)
     load_memory::Imports a, b2;
     b2.n[0] = 3, b2.us[0] = 1500, b2.n[2] = 7, b2.us[2] = 700, b2.wait_n = 1, b2.wait_us = 400;

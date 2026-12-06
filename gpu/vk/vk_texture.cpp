@@ -8005,6 +8005,8 @@ void load_frame(int64_t now_ms) {   // (the steady clock's milliseconds)
     load_seen = phase;
     char from[64] = "", to[64] = "", line[1024];
     if (e == load_memory::Edge::start || e == load_memory::Edge::end) get(from, to, sizeof from);
+    if (e == load_memory::Edge::start)   // (a reload of the map it is in: nothing is left behind, 03's step 5)
+        load_seen.same_map = phase.same_map = to[0] && std::strcmp(from, to) == 0;
     load_memory::Imports imports_now;
     if (e != load_memory::Edge::none && e != load_memory::Edge::during) memory_import_counts(&imports_now);
     if (phase.cut) {   // (the next load began before the last one's arrival closed: its lines first)
@@ -8416,6 +8418,27 @@ void texture_frame(uint64_t completed) {
     static const bool load_evict = env_on_or("RX_VK_LOAD_EVICT", 1);
     const bool load_pass = load_evict && !dead_targets::pass_due(frame_no) && load_memory::load_pass_due(load_seen, frame_no);
     const bool load_window = load_evict && load_seen.active();   // (and the squeeze undamped in it: below)
+    // (longshot, the map-change proposal 03's step 5) what this run has learned of its arrivals, for the target the textures a load
+    // left behind go down to while it runs (load_memory.h Release; the pass below), and what went for it, said at its end
+    static load_memory::Release release;
+    static uint64_t release_to_seen = 0;   // (the last target)
+    {
+        uint64_t made = 0;
+        for (uint64_t b : st_made_kind_bytes) made += b;
+        const bool loading_now = load_seen.loading;
+        static bool loading_before = false;
+        release.present(load_seen, frame_no, made, dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, ram_pressed,
+                        pool_pressure);
+        if (loading_before && !loading_now && release.wanted && load_evict) {   // (the load ended at this present)
+            static int told;
+            if (told++ < 64)
+                logf("vk: load %u: %llu textures it left behind (%llu MB) let go in the loading screen, down to %llu MB; %llu MB of "
+                     "room for the arrival (RX_VK_LOAD_EVICT)", release.n, (unsigned long long)release.chosen,
+                     (unsigned long long)(release.chosen_bytes >> 20), (unsigned long long)(release_to_seen >> 20),
+                     (unsigned long long)(load_memory::arrival_room(own, release.learned) >> 20));
+        }
+        loading_before = loading_now;
+    }
     if (!dead_targets::pass_due(frame_no) && !load_pass) {
         // (longshot) the dead transient targets on the presents between the passes (dead_targets.h)
         static const bool evicting = !env_on("RX_VK_NO_EVICT");
@@ -8657,6 +8680,13 @@ void texture_frame(uint64_t completed) {
         }
     }
     // (longshot) the 90% rule and the driver's limit let go of their excess, not of an eighth of the cache: vram_compact.h
+    // (longshot, the map-change proposal 03's step 5) and while a map loads, the textures it left behind go down to what leaves the
+    // arrival room (load_memory.h Release): in the loading screen's light frames, not the arrival's slow ones. Not the GPU's own
+    // (their write-back would want host memory just as RAM runs short) nor the finalized ones the game let go of (the arrival may
+    // copy from them rather than decode), and at most half the reaper's cap a present. RX_VK_LOAD_EVICT=0: none
+    release.saw(load_seen, budget);
+    const uint64_t load_to = load_evict ? release.target(load_seen, budget) : 0;
+    if (load_to) release_to_seen = load_to;
     const uint64_t rule_to = vram_compact::rule_target(total_bytes, size_budget, rule_budget);
     // (longshot, RX_VK_COMPACT: the driver's limit asks for more than the reserve does: a pass over the budget, to 7/8 of it, as
     // before. Rare once the reserve is set: its line is 17 points under the limit's and counts the textures' free space out, so
@@ -8792,7 +8822,7 @@ void texture_frame(uint64_t completed) {
     // chosen in 0.2 (RTX 5070, Ryzen 7 9800X3D). This pass itself runs at every tenth present only (dead_targets.h): on the
     // presents between, dead_targets_sweep above lets them go
     static const uint64_t dead_every = dead_every_presents();
-    if (no_evict || (sweep && frame_no % dead_every)) return;
+    if (no_evict || (sweep && !load_to && frame_no % dead_every)) return;
     std::vector<std::pair<uint64_t, Texture*>> order;
     order.reserve(textures.size());
     for (auto& kv : textures) order.push_back({__atomic_load_n(&kv.second->last_frame, __ATOMIC_RELAXED), kv.second.get()});
@@ -8929,6 +8959,9 @@ void texture_frame(uint64_t completed) {
     // does, all of them, and of live textures only for the excess left after those, and only of ones long unused: vram_compact.h's
     // hold_met and hold_target. So it does not stop at the first texture past the excess: what the dead targets hold is counted first
     const bool by_hold = evict_to != 0 && !sweep;
+    // (what goes for a load's target alone this present, at most half the reaper's cap: 03's step 5, above)
+    const uint64_t load_cap = load_to ? load_memory::per_present(reaper_cap()) : 0;
+    uint64_t load_chosen = 0, load_n = 0;
     uint64_t hold_dead = 0, hold_live = 0;   // (what the dead targets hold; the live textures chosen so far)
     if (by_hold)
         for (auto& [last, tex] : order) {
@@ -8941,8 +8974,14 @@ void texture_frame(uint64_t completed) {
     for (auto& [last, tex] : order) {
         // (total_bytes can have drifted below the textures' sum (destroy_later clamps it): the chosen ones' bytes past it mean the
         // budget is met, not a wrapped difference that never is)
-        if (!sweep && !by_hold && (pending_bytes >= total_bytes || total_bytes - pending_bytes <= budget / 8 * 7))
-            break;
+        const bool normal_met = sweep || pending_bytes >= total_bytes || total_bytes - pending_bytes <= budget / 8 * 7;
+        const bool load_met = load_memory::release_met(load_to, total_bytes, pending_bytes, load_chosen, load_cap);
+        if (!sweep && !by_hold && normal_met && load_met) break;
+        // (and past the normal budget's 7/8, only a texture the load left behind goes, for its target: not one the GPU drew, nor
+        // a finalized one; above)
+        const bool for_load = !load_met && load_memory::left_behind(last, tex->first_seen, release.start_present) &&
+                              !tex->gpu_written && !tex->released;
+        if (!sweep && !by_hold && normal_met && !for_load) continue;
         if (frame_no - last < need_dead) continue;   // (SIEVE orders young unvisited textures before older visited victims)
         const bool shifted = drawn_over_shifted(tex);
         if (frame_no - last < need_unused && !shifted) continue;   // (younger: only a dead transient target goes)
@@ -8966,7 +9005,7 @@ void texture_frame(uint64_t completed) {
         // texels (texture_touch). Within the budget the pass is a sweep that lets go of nothing the GPU did not draw over, and these
         // were never drawn over by a target: the game's own writes to the memory they stood in would keep every one for good
         const bool obsolete = !overwritten && finalized_obsolete(*tex);
-        if (by_hold && !overwritten && !obsolete) {
+        if (by_hold && !overwritten && !obsolete && !for_load) {
             const uint64_t to = vram_compact::hold_target(age, need_unused, rule_to, hold_to, evict_to);
             if (to == UINT64_MAX || vram_compact::hold_met(total_bytes, hold_live, hold_dead, to)) continue;
         }
@@ -8981,7 +9020,7 @@ void texture_frame(uint64_t completed) {
         }
         if (!overwritten && tex->gpu_written && !tex->released && keep_rendered::keeps(frame_no - last, age, keep_rendered))
             continue;
-        if (sweep && !overwritten && !obsolete) continue;
+        if (sweep && !overwritten && !obsolete && !for_load) continue;
         // (longshot) nor a live texture the GPU drew whose texels cannot be written back into its memory (ASTC kept as BC3, sparse,
         // past the write-back's size, ...): its image is the only copy, and one made again over that storage is not uploaded (the
         // memory counts as the GPU's), so it would show whatever its new memory held: rainbow/garbled textures spreading over play
@@ -9015,8 +9054,12 @@ void texture_frame(uint64_t completed) {
         // tiled pattern over the Deku Tree's planks and Hyrule Field's path)
         evict.push_back({tex, !overwritten && tex->gpu_written && !tex->released && flushable(*tex), shifted, overwritten || obsolete});
         pending_bytes += tex->bytes + tex->pad;
+        if (for_load && normal_met) load_chosen += tex->bytes + tex->pad, load_n++;   // (what went for the load's target alone)
         if (by_hold && !overwritten && !obsolete) hold_live += tex->bytes + tex->pad;
     }
+    // (03's step 5: what went for the load's target, for its line; and what the arrival evicted for the budget, for the next load)
+    release.chosen += load_n, release.chosen_bytes += load_chosen;
+    release.evicted(load_seen, sweep ? 0 : evict.size() - std::min<uint64_t>(evict.size(), load_n));
     {   // (longshot) nor one whose storage another image was drawn into after its own last drawing (evict_reason.h's
         // write_back_stale): its write-back puts old texels over memory that is the other image's now, and marks those pages
         // written. The game draws its HUD's labels inside the storage of a 1920 x 1080 target it has stopped using; that target's

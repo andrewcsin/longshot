@@ -16,7 +16,6 @@
 
 #include "vk_internal.h"
 #include "vk_state.h"
-#include "vk_direct_ctx.h"   // (TLS_OBJECT: pointer_table's memo, BankCtx, in the context the thread translates for)
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
 #include "longshot_env.h"
 #endif
@@ -259,23 +258,11 @@ void driver_bank(const NvnState& s, int bank, int stage, uint8_t d[0xA00]) {
 // gave 0: skinned and instanced models lost their bones and collapsed into spikes.
 struct PointerEntry { uint64_t addr, size; };
 constexpr uint32_t kPointerTable = 0x880, kPointerEntries = 3;
-namespace {
-// (longshot) pointer_table's memo, in the context (vk_direct_ctx.h): it is keyed by the state's address, which another context's
-// state can take once this one's is gone, so it is the translating context's, not the thread's
-struct BankCtx {
-    PointerEntry e[kPointerEntries]{};
-    uint64_t for_gen = ~0ull;
-    const NvnState* for_state = nullptr;
-    int for_stage = -1;
-};
-TLS_OBJECT(bkcx, BankCtx)
-} // namespace
 const PointerEntry* pointer_table(const NvnState& s, int stage) {
-    BankCtx& b = bkcx();   // (taken once: the memo's four members)
-    PointerEntry (&e)[kPointerEntries] = b.e;
-    uint64_t& for_gen = b.for_gen;
-    const NvnState*& for_state = b.for_state;
-    int& for_stage = b.for_stage;
+    thread_local PointerEntry e[kPointerEntries];
+    thread_local uint64_t for_gen = ~0ull;
+    thread_local const NvnState* for_state = nullptr;
+    thread_local int for_stage = -1;
     if (for_gen == s.bind_gen && for_state == &s && for_stage == stage) return e;
     for_gen = s.bind_gen, for_state = &s, for_stage = stage;
     std::memset(e, 0, sizeof e);

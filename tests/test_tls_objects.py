@@ -104,6 +104,10 @@ KEEP = {
     "gpu/vk/vk_bank.cpp": [
         # T: scoped to one compute translation (the seed's control words)
         "seed_cs_control",
+        # T-memo: pointer_table's memo, keyed by the state's address and its bind_gen. Every state takes a bind_gen base no
+        # other state has had (use_queue_state, a Direct stream's own state), so a state at a freed one's address never hits
+        # its entry. Kept per thread: vk_bank.cpp is stamped (shader_stamp.rs), and moving it would re-translate every shader
+        "pointer_table::e", "pointer_table::for_gen", "pointer_table::for_state", "pointer_table::for_stage",
     ],
     "gpu/vk/vk_programs.cpp": [
         # T: per-thread census counters, summed by the census; per-thread file handles

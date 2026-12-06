@@ -4499,6 +4499,29 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
             while (!x.sparse && x.skip + 1 < x.levels && bytes_at(x.skip) > (1ull << 20) &&
                    (std::max(x.width, x.height) >> x.skip) > max_dim)
                 x.skip++;
+        // (experiment, exp/tex-drop-levels) RX_VK_TEX_DROP_LEVELS=<n>: every sampled block texture (decoded ASTC, the game's
+        // own BC) with a mip chain leaves out at least n top levels, each halving it, while its width stays at least
+        // RX_VK_TEX_DROP_MIN (256): a texture quality of 1/2 (n=1) or 1/4 (n=2) whatever the card. Not render targets, depth
+        // or uncompressed maps (exact texel reads, GPU writes), not 3D or cube textures
+        static const uint32_t drop_levels = [] { const char* e = getenv("RX_VK_TEX_DROP_LEVELS"); return e ? (uint32_t)std::max(0, atoi(e)) : 0u; }();
+        static const uint32_t drop_min = [] { const char* e = getenv("RX_VK_TEX_DROP_MIN"); return e ? (uint32_t)std::max(1, atoi(e)) : 256u; }();
+        if (drop_levels && (astc || blocks) && !as_target && !depth && x.type == VK_IMAGE_TYPE_2D &&
+            (d.target == NVN_TEXTURE_TARGET_2D || d.target == NVN_TEXTURE_TARGET_2D_ARRAY)) {
+            const uint32_t before = x.skip;
+            const uint64_t bytes_before = bytes_at(before);
+            while (!x.sparse && x.skip < drop_levels && x.skip + 1 < x.levels &&
+                   (std::max(x.width, x.height) >> (x.skip + 1)) >= drop_min)
+                x.skip++;
+            if (x.skip > before) {
+                static uint64_t n, mb_from, mb_to;   // (a log's counts only, as `logged` below)
+                const uint64_t k = ++n, from = mb_from += bytes_before, to = mb_to += bytes_at(x.skip);
+                if ((k & (k - 1)) == 0 || k % 500 == 0)
+                    logf("vk: tex drop levels %u (min %u px): %llu textures so far, %llu MB as made before -> %llu MB "
+                         "(decoded ASTC counted as RGBA8; BC3 takes a quarter of that)",
+                         drop_levels, drop_min, (unsigned long long)k, (unsigned long long)(from >> 20),
+                         (unsigned long long)(to >> 20));
+            }
+        }
         while (!x.sparse && x.skip + 1 < x.levels && bytes_at(x.skip) > max_bytes) x.skip++;
         if (x.skip) {
             static int logged;

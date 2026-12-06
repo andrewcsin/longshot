@@ -13978,8 +13978,11 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
          std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
          std::chrono::duration<double>(std::chrono::steady_clock::now() - c0).count(), start_note_refs_kept.walks,
          !all || prepare_stopped() ? "; stopped before the end: the next start goes on"
-         : prepare_only ? "; the preparation's own process: the first start of the game builds them again, from the driver's "
-                          "cache, into the cache it then loads from" : "");
+         : prepare_only && !prepare_leaves ? "; the preparation's own process, which leaves no marker "
+                                             "(RX_VK_PREPARE_LEAVES_MARKER=0): the first start of the game builds them again, from "
+                                             "the driver's cache, into the cache it then loads from"
+         : prepare_only ? "; the preparation's own process: the first start of the game asks a sample of the caches and loads "
+                          "from them" : "");
 }
 
 /// (longshot, RX_VK_LOAD=create) The start with nothing kept ready by a list: each note is only found, by its place in the file,

@@ -107,9 +107,13 @@ history.
    v8-v15, and every other register and FPSR as given; a declined call wrote nothing. For the loop, v21 and v28 at the
    way out, every other register and all memory as at the site, and Unicorn run on from the way out with the hook's
    registers ends the routine as the game does.
-3. **In the game**: not run yet (`HOS_NATIVE_CROWD=check`, below).
+3. **In the game** (2026-12-06): `HOS_NATIVE_CROWD=check`, in a build with every native area merged and every native
+   switch at `check`, a few minutes each in the child Market and child Kakariko: 0 mismatches. (Check mode then
+   compared each way out's own destinations; its compare of every destination has not run in the game yet.)
+4. **Speed**: an A/B within one run at a 60 fps cap, the process's CPU time split by side (A/A noise about ±1 %):
+   2.21 % less CPU with the crowd on than with it off.
 
-The check is not in this repository: it needs a dump of the game.
+The offline check (1 and 2) is not in this repository: it needs a dump of the game.
 
 ## Testing
 
@@ -127,4 +131,4 @@ The check is not in this repository: it needs a dump of the game.
 
 - A code mod that changes these routines away from the words the sites check is not seen at run time: the kernels
   would still answer for them.
-- Not yet run in the game or on Linux.
+- Not yet run on Linux.

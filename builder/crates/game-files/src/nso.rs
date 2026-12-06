@@ -688,6 +688,27 @@ pub(crate) mod tests {
         }
     }
 
+    /// The system's loader gives a module its segments' end plus the header's bss size, in whole pages, and zeroes
+    /// MOD0's bss inside that. A module whose MOD0 bss ends a little past the header's count but inside the last page
+    /// loads on the console and in the emulators (Super Hero Boost's subsdk9: its MOD0 bss fields count from the module,
+    /// not from MOD0, so they end 0x20 past it); one that ends past the page is damaged.
+    #[test]
+    fn a_bss_inside_the_modules_last_page_is_read() {
+        let with_bss = |start: u32, end: u32| {
+            let mut raw = synthetic(1, false);
+            // (MOD0 at .text 0x10, file 0x110: its bss start and end fields, counted from MOD0)
+            raw[0x118..0x11c].copy_from_slice(&(start - 0x10).to_le_bytes());
+            raw[0x11c..0x120].copy_from_slice(&(end - 0x10).to_le_bytes());
+            raw[0xC] &= !8; // (.text's hash not checked: the edit is to be read, not refused as damage)
+            raw
+        };
+        // (the segments end at 0x340, the header's bss is 0x40: 0x380, one page 0x1000)
+        let n = Nso::parse("m".into(), &with_bss(0x360, 0x3a0)).expect("a bss inside the last page");
+        assert_eq!(n.bss, (0x360, 0x3a0));
+        assert_eq!(n.image.len(), 0x3a0, "the image reaches the bss's end");
+        assert!(Nso::parse("m".into(), &with_bss(0x360, 0x1010)).is_err(), "a bss past the last page");
+    }
+
     #[test]
     fn an_untrusted_bss_size_is_bounded() {
         // (the header's bss size at 0x3C, past any module: the image's end plus it would be about 4 GB)

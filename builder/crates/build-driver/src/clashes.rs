@@ -20,19 +20,31 @@ enum Need {
     Masked(sites::MaskedWord),
 }
 
-/// The words a site needs, by word index: its signature's (at word `at`, when found by one), the word it is hooked
-/// at, its guards' and a jump's target. `entry`: its function's entry, a word index.
+/// The words a site needs, by word index: its signature's and its guards' as their words read them (a change to a
+/// bit a signature word ignores, such as a call's target where it takes any call, leaves the site found), the word it
+/// is hooked at, and a jump's target. A site placed before an instruction (`before`, `jump`) does not read that
+/// instruction: there, the word its signature covers needs only what the signature reads. Any other form at an
+/// instruction (it replaces it, narrows its branch or runs after its call) needs it as it is. `entry`: its function's
+/// entry, a word index; `at`: its signature's first word, when found by one.
 fn needs(c: &sites::CodeSite, at: Option<usize>, entry: i64) -> BTreeMap<i64, Need> {
     let mut out = BTreeMap::new();
+    let mut masked = |start: i64, sig: &sites::Signature| {
+        for (j, m) in sig.words().iter().enumerate() {
+            out.insert(start + j as i64, Need::Masked(*m));
+        }
+    };
     if let (Some(at), Some(sig)) = (at, &c.signature) {
-        out.extend((at as i64..(at + sig.len()) as i64).map(|k| (k, Need::Exact)));
-    }
-    if let Some(off) = c.offset {
-        out.insert(entry + if c.form.at_offset() { (off / 4) as i64 } else { 0 }, Need::Exact);
+        masked(at as i64, sig);
     }
     for g in &c.guards {
-        let start = entry + (g.offset / 4) as i64;
-        out.extend((start..start + g.signature.len() as i64).map(|k| (k, Need::Exact)));
+        masked(entry + (g.offset / 4) as i64, &g.signature);
+    }
+    if let Some(off) = c.offset {
+        let k = entry + if c.form.at_offset() { (off / 4) as i64 } else { 0 };
+        let before = matches!(c.form, sites::Form::Before | sites::Form::Jump);
+        if !before || !out.contains_key(&k) {
+            out.insert(k, Need::Exact);
+        }
     }
     if c.form == sites::Form::Jump
         && let Some(to) = c.to

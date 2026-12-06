@@ -13,7 +13,8 @@ driver's allocations, the destroys and the pages touched (no clock; counts only)
     destroyed (two places left for the small ones);
   - the arena (RX_VK_CAP_ARENA_MB, a stand-in): a capture's buffer comes from it with no allocation and no touch, goes back to
     it when retired (not a spare), and with no room there the buffer is made as before and touched where made; one retired
-    under memory pressure has the arena give back its blocks that hold no buffer, one retired without pressure does not.
+    under memory pressure has the arena give back its blocks that hold no buffer, one retired without pressure does not;
+    with RX_VK_CAP_FREE_ASYNC its buffer is destroyed on the capture free thread, not where it was retired.
 
 python -I -B tests/test_capture_buffers_ready.py [--cxx c++]
 """
@@ -57,7 +58,9 @@ static uint64_t linux_pressure_shortfall() { return shortfall; }
 static uint64_t cap_spare_max() { return 768 * MB; }
 static bool env_on(const char*) { return false; }
 static unsigned cap_usage() { return 1; }
-static bool cap_free_async_on() { return false; }
+static bool async_free;
+static unsigned queued;   /* (handed to the capture free thread: destroy_buffer_later) */
+static bool cap_free_async_on() { return async_free; }
 static unsigned made, destroyed, next_id = 100;
 static uint64_t touched_bytes;
 static char page_stand_in;
@@ -68,7 +71,7 @@ static bool create_buffer_cached(uint64_t, unsigned, VkBuffer& b, VmaAllocation&
     return true;
 }
 static void destroy_buffer(VkBuffer, VmaAllocation) { ++destroyed; }
-static void destroy_buffer_later(VkBuffer b, VmaAllocation a) { destroy_buffer(b, a); }
+static void destroy_buffer_later(VkBuffer, VmaAllocation) { ++queued; }
 static void cap_prewarm_class(uint64_t) {}   // (the workers: tests/test_capture_spare_reuse.py)
 static void cap_pages_touch(const void*, uint64_t size) { touched_bytes += size; }
 static void cap_note_made(bool, uint64_t, double) {}
@@ -175,6 +178,15 @@ int main() {
     cap_buf_free(b, a, m, size);
     assert(arena_back == 2 && give_backs == 1 && given_back == 256 * MB && cap_free.empty());
     shortfall = 0;
+    /* with RX_VK_CAP_FREE_ASYNC an arena buffer retired goes to the capture free thread: its destroy (a recorder boundary)
+       never waits on the replay's thread */
+    async_free = true;
+    arena_room = 1;
+    const unsigned destroyed_before = destroyed;
+    assert(cap_buf_get(3 * MB, b, a, m, size) && b == 900);
+    cap_buf_free(b, a, m, size);
+    assert(queued == 1 && destroyed == destroyed_before && arena_back == 3);
+    async_free = false;
     assert(cap_buf_get(8 * MB, b, a, m, size) && made == 1 && size == 8 * MB && touched_bytes == 8 * MB);   /* (no room) */
     arena = false;
     std::puts("PASS: capture buffers touched where made, a larger spare taken first, the small spares kept (RX_VK_CAP_READY); "

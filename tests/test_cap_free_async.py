@@ -7,7 +7,8 @@ thread it ran on:
   - every buffer handed over is destroyed once, in the order handed over, on one thread that is not the caller's;
   - at the process's exit (cap_shutting_down) what is still queued is left, never destroyed;
 cap_buf_free is read as text: the destroy goes to destroy_buffer_later only with the switch and not at the exit, after the
-spare list was offered the buffer (a spare is never destroyed), and the switch is on unless RX_VK_CAP_FREE_ASYNC=0.
+spare list was offered the buffer (a spare is never destroyed), and the switch is on unless RX_VK_CAP_FREE_ASYNC=0; an arena
+buffer retired goes there too (RX_VK_CAP_ARENA_MB), its destroy a recorder boundary the replay's thread would wait at.
 
 python -I -B tests/test_cap_free_async.py [--cxx g++]
 """
@@ -102,6 +103,11 @@ def main():
     later = free.find("if (cap_free_async_on() && !cap_shutting_down.load()) return destroy_buffer_later(buffer, alloc);")
     if spare < 0 or later < 0 or later < spare:
         raise SystemExit("cap_buf_free: the destroy no longer goes to destroy_buffer_later after the spares were offered it")
+    arena = free.find("if (cap_arena_owns(alloc)) {")
+    arena_later = free.find("if (cap_free_async_on() && !cap_shutting_down.load()) destroy_buffer_later(buffer, alloc);", arena)
+    if arena < 0 or arena_later < 0 or arena_later > spare:
+        raise SystemExit("cap_buf_free: an arena buffer retired is no longer destroyed on the capture free thread (a recorder "
+                         "boundary on the replay's thread)")
     need((ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8"), "switches.def", ["SW(RX_VK_CAP_FREE_ASYNC,"])
     code = FIXTURE.replace("@ON@", on).replace("@QUEUE@", queue)
     with tempfile.TemporaryDirectory() as d:

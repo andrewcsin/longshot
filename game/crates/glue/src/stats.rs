@@ -1,15 +1,9 @@
-use std::{
-    cell::Cell,
-    sync::{
-        Arc, Mutex, MutexGuard,
-        atomic::{AtomicU64, Ordering::Relaxed},
-    },
-};
+use std::cell::RefCell;
 
 use native_hook::{
     Mode,
     declines::{Class, Key, Table, Why},
-    stats::{FLUSH_CALLS, Lines, Local, Totals},
+    stats::{Lines, Local, Totals},
 };
 
 use crate::{Piece, enabled_groups};
@@ -71,89 +65,43 @@ const COUNTS: usize = AFTER_REASONS + 5;
 type Counts = [[i64; COUNTS]; Piece::COUNT];
 static TOTALS: Totals<{ Piece::COUNT }, COUNTS> = Totals::new();
 
-// The close thread can report workers that are still alive. A worker is the only writer of its pending
-// counts. The registry lock orders transfers to TOTALS with a snapshot of the pending counts.
-#[derive(Default)]
-struct Pending([[AtomicU64; COUNTS]; Piece::COUNT]);
-
-static WORKERS: Mutex<Vec<Arc<Pending>>> = Mutex::new(Vec::new());
-
-fn workers() -> MutexGuard<'static, Vec<Arc<Pending>>> {
-    WORKERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-struct ThreadCounts {
-    pending: Arc<Pending>,
-    calls: Cell<u32>,
-}
+// Each thread counts in its own table and adds it to TOTALS every 256 calls and when it exits, without a lock.
+// A mismatch goes into TOTALS at once, so the summary has every one even from a worker still running at shutdown.
+struct ThreadCounts(RefCell<Local<{ Piece::COUNT }, COUNTS>>);
 
 impl ThreadCounts {
-    fn new() -> Self {
-        let pending = Arc::new(Pending::default());
-        workers().push(Arc::clone(&pending));
-        Self { pending, calls: Cell::new(0) }
-    }
-
-    fn transfer(&self) {
-        let mut local = Local::new();
-        for (piece, row) in self.pending.0.iter().enumerate() {
-            for (count, pending) in row.iter().enumerate() {
-                let value = pending.load(Relaxed);
-                pending.store(0, Relaxed);
-                local.count(piece, count, value);
-            }
-        }
-        local.flush(&TOTALS);
-        self.calls.set(0);
+    /// One more of `bucket`, and whether the table is due to go into the totals.
+    fn count(&self, piece: Piece, bucket: usize) -> bool {
+        let mut local = self.0.borrow_mut();
+        local.count(piece as usize, bucket, 1);
+        local.call_done()
     }
 
     fn add(&self, piece: Piece, bucket: usize, amount: u64) {
-        let count = &self.pending.0[piece as usize][bucket];
-        count.store(count.load(Relaxed) + amount, Relaxed);
-    }
-
-    fn count(&self, piece: Piece, bucket: usize) -> bool {
-        self.add(piece, bucket, 1);
-        let calls = self.calls.get() + 1;
-        self.calls.set(calls);
-        if calls < FLUSH_CALLS {
-            return false;
-        }
-        let _workers = workers();
-        self.transfer();
-        true
+        self.0.borrow_mut().count(piece as usize, bucket, amount);
     }
 }
 
 impl Drop for ThreadCounts {
     fn drop(&mut self) {
-        let mut workers = workers();
-        self.transfer();
-        workers.retain(|pending| !Arc::ptr_eq(pending, &self.pending));
+        self.0.get_mut().flush(&TOTALS);
     }
 }
 
 thread_local! {
-    static LOCAL: ThreadCounts = ThreadCounts::new();
+    static LOCAL: ThreadCounts = const { ThreadCounts(RefCell::new(Local::new())) };
 }
 
 #[inline]
 pub(crate) fn leaf_answer(piece: Piece) {
-    let pending = LOCAL.with(|local| {
-        let count = &local.pending.0[piece as usize][ANSWERED];
-        let next = count.load(Relaxed) + 1;
-        count.store(next, Relaxed);
-        next
-    });
-    // Snapshots already include the live worker's pending counts. Transfer at thread exit or
-    // during the regular flush for declines and check-mode calls.
-    if pending.is_multiple_of(u64::from(FLUSH_CALLS)) {
-        log_if_due();
+    if LOCAL.with(|local| local.count(piece, ANSWERED)) {
+        flush();
     }
 }
 
 #[cold]
-fn log_if_due() {
+fn flush() {
+    LOCAL.with(|local| local.0.borrow_mut().flush(&TOTALS));
     if TOTALS.log_due() {
         log(&snapshot());
     }
@@ -166,9 +114,14 @@ pub(crate) fn call(piece: Piece, result: Result<(), Decline>, compared: bool, mi
         Ok(()) if compared => COMPARED,
         Ok(()) => ANSWERED,
     };
-    let flushed = LOCAL.with(|local| local.count(piece, bucket));
-    if flushed && TOTALS.log_due() {
-        log(&snapshot());
+    let due = if bucket == MISMATCH {
+        TOTALS.add(piece as usize, MISMATCH, 1);
+        LOCAL.with(|local| local.0.borrow_mut().call_done())
+    } else {
+        LOCAL.with(|local| local.count(piece, bucket))
+    };
+    if due {
+        flush();
     }
 }
 
@@ -186,14 +139,14 @@ pub(crate) fn damping_covered() {
 }
 
 pub(crate) fn damping_compared(mismatch: bool) {
-    LOCAL.with(|local| {
-        local.add(Piece::Damping, LOOP_COMPARED, 1);
-        local.add(Piece::Damping, LOOP_MISMATCH, u64::from(mismatch));
-    });
+    LOCAL.with(|local| local.add(Piece::Damping, LOOP_COMPARED, 1));
+    if mismatch {
+        damping_frame_mismatch();
+    }
 }
 
 pub(crate) fn damping_frame_mismatch() {
-    LOCAL.with(|local| local.add(Piece::Damping, LOOP_MISMATCH, 1));
+    TOTALS.add(Piece::Damping as usize, LOOP_MISMATCH, 1);
 }
 
 #[cfg(test)]
@@ -202,17 +155,11 @@ pub(crate) fn damping_check_counts() -> [i64; 5] {
     [row[PARTICLES], row[COVERED], row[LOOP_COMPARED], row[PREDICTED] - row[LOOP_COMPARED], row[LOOP_MISMATCH]]
 }
 
+// The totals, the calling thread's own counts added first.
 fn snapshot() -> Counts {
-    let workers = workers();
-    let mut counts = core::array::from_fn(|piece| core::array::from_fn(|count| TOTALS.get(piece, count)));
-    for worker in workers.iter() {
-        for (row, pending) in counts.iter_mut().zip(&worker.0) {
-            for (total, count) in row.iter_mut().zip(pending) {
-                *total += count.load(Relaxed) as i64;
-            }
-        }
-    }
-    counts
+    // (try_with: a thread whose table is already gone added it to the totals as it went)
+    let _ = LOCAL.try_with(|local| local.0.borrow_mut().flush(&TOTALS));
+    core::array::from_fn(|piece| core::array::from_fn(|count| TOTALS.get(piece, count)))
 }
 
 fn log(counts: &Counts) {
@@ -272,9 +219,6 @@ pub(crate) fn end() {
 
 #[cfg(test)]
 pub(crate) fn reset() {
-    LOCAL.with(|local| {
-        let _workers = workers();
-        local.transfer();
-    });
+    LOCAL.with(|local| local.0.borrow_mut().reset());
     TOTALS.reset();
 }

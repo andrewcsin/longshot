@@ -19,8 +19,10 @@ The engine installs the normal leaf callbacks directly in their slots. With `HOS
 the dispatcher counts their hits and CPU time. Each receives the same guest registers as check mode.
 Startup selects the mode, and an A/B plan for glue selects callbacks that read
 its live side. The callbacks reuse one snapshot of the fixed guest window for the same range checks
-and still validate the live FPCR and destination. They mark every successful output and count native
-answers in the pending worker totals, which snapshots and thread exit already collect.
+and still validate the live FPCR and destination. They mark every successful output. Each thread
+counts its calls in its own table and adds it to the run's totals every 256 calls and when it exits,
+without a lock; a check-mode mismatch goes into the totals at once. The shutdown summary has every
+mismatch, and leaves out at most 255 other calls of each worker still running.
 
 The box adapter tests the box for emptiness first, as the routine does, and reads the vector-table
 pointer with `hook_read` only for a box that is not empty, where the routine reads it too; an empty

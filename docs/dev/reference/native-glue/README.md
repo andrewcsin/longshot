@@ -1,14 +1,14 @@
 # Native physics glue
 
-`HOS_NATIVE_GLUE` controls the box transform, matrix-to-quaternion conversion, point transform and cloth damping
-loop. The [geometry kit](leaves/SPEC.md) specifies the three leaves. The two quaternion entry points share one kernel.
+`HOS_NATIVE_GLUE` controls the box transform, matrix-to-quaternion conversion and QsTransform point transform.
+The [geometry kit](leaves/SPEC.md) specifies the three leaves. The two quaternion entry points share one kernel.
 
 ## Provenance
 
-The November notes describe separate kit-writing and implementation sessions. The [implementer's brief](leaves/BRIEF.md)
-specified the kit and pass/fail feedback as inputs. The November notes and December ledger identify the kit and result
-by piece and leave the original session IDs and input history unspecified. A fresh clean-room run from the
-geometry kit will replace this kernel. The port wires the kernel through the ABI of the pinned build.
+Grok session `01a24852-2833-7471-acf7-be5f185fc29f` wrote the current leaves kernel in a fresh clean-room run.
+It received the geometry kit and pass/fail feedback under the [implementer's brief](leaves/BRIEF.md).
+An independent exactness gate passed all four configurations. The port wires the kernel through the ABI
+of the pinned build.
 
 The December exactness gate covered the FZ boundary where the lift rounds a result to a normal value and the
 guest CPU flushes it to zero. The kernel declines that case.
@@ -36,13 +36,19 @@ point transform, so each piece has its own install group and can be timed or rem
 
 ## Cloth damping
 
+Damping installs no callbacks in any switch mode. The stack-residue probe reached `f_804e3b00`, which
+copies a struct with one unwritten padding byte into its result. The probe used a hypothesized caller chain.
+Whether that copy can reach the skipped power calls' spill bytes at the same depth during play remains unresolved.
+The damping kernel and site definitions stay buildable while the lift runs the loop.
+
 The game runs the two power calls for the first weighted particle of each run. The damping hook takes their
 results and processes a prefix whose power arguments repeat. The translated step advances the four record
 pointers and the particle count when the hook hands back control. A changed power argument returns the next
 particle to the lift, including its power calls. The kernel declines at the FZ rounding boundary or stops the
 prefix before a later particle reaches it.
 
-The loop step checks the predicted continuation registers while the lift runs in check mode. The loop exit
+When the damping group is enabled for offline testing, the loop step checks the predicted continuation
+registers while the lift runs in check mode. The loop exit
 compares every byte of the predicted velocity records, the frame and the state the epilogue still uses.
 Both observers are installed only in check mode. The offline callback proof executes the jump and verifies
 the actual hand-back used by the continuation. An in-game check passes when both mismatch and unpaired
@@ -58,6 +64,6 @@ declines when an array or its settings span overlaps the damping frame or the re
 
 ## ExeFS patches
 
-The builder protects sites, jump targets, guards, and signatures. A patch elsewhere in a replaced routine or in the
-power routine can apply, and the native kernel may bypass the patched instructions on an answered call.
+The builder protects sites, jump targets, guards, and signatures. A patch elsewhere in a replaced routine
+can apply, and a native leaf may bypass the patched instructions on an answered call.
 `HOS_NATIVE_GLUE=0` runs the translated code for every call.

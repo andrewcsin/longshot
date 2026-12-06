@@ -174,6 +174,12 @@ pub(crate) fn damping_frame_mismatch() {
     LOCAL.with(|local| local.add(Piece::Damping, LOOP_MISMATCH, 1));
 }
 
+#[cfg(test)]
+pub(crate) fn damping_check_counts() -> [i64; 5] {
+    let row = snapshot()[Piece::Damping as usize];
+    [row[PARTICLES], row[COVERED], row[LOOP_COMPARED], row[PREDICTED] - row[LOOP_COMPARED], row[LOOP_MISMATCH]]
+}
+
 fn snapshot() -> Counts {
     let workers = workers();
     let mut counts = core::array::from_fn(|piece| core::array::from_fn(|count| TOTALS.get(piece, count)));

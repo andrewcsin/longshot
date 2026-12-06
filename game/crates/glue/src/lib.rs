@@ -57,7 +57,8 @@ const GROUPS: &[Group] = &[
     },
     Group { enabled: true, piece: Piece::QsPoint, entries: &[("glue.qsPoint", leaves::qs_point)], observers: &[] },
     Group {
-        enabled: true,
+        // A padding copy can expose the skipped spills if the reader runs at the matching stack depth.
+        enabled: false,
         piece: Piece::Damping,
         entries: &[("glue.damping", damping::on_loop)],
         observers: &[("glue.dampingStep", damping::on_step), ("glue.dampingEnd", damping::on_end)],

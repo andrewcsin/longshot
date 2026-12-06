@@ -348,7 +348,7 @@ WIRED = {
     # (read at each barrier sleep and each OR's wake; the game's loop looks at its masks again after a wait or a sleep alike,
     # and a wake skipped while off costs a waiter its 1 ms timeout at most)
     "HOS_GAME_BARRIER_WAIT": "game/crates/game-core/src/fixes/barrier.rs",
-    # The leaves and damping keep no state between native answers. Check mode's observers skip the A/B reader.
+    # Enabled glue pieces keep no state between native answers. Check mode's observers skip the A/B reader.
     "HOS_NATIVE_GLUE": "game/crates/glue/src/lib.rs",
     # (read at each f_808226e0 call's first entry (x9, the row, 0); the host kernel writes the exact same heightfield
     # tiles and Hi-Z pyramid bits as the lifted loop and keeps no state across calls)

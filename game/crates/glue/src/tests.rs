@@ -218,6 +218,16 @@ fn disabled_install_and_ab_off() {
 }
 
 #[test]
+fn damping_stays_uninstalled_in_native_and_check_modes() {
+    for mode in ["1", "check"] {
+        let _lock = setup(mode);
+        let installed = callbacks();
+        assert_eq!(installed.len(), 4);
+        assert!(!installed.iter().any(|&(name, _)| name.starts_with("glue.damping")));
+    }
+}
+
+#[test]
 fn end_counts_live_and_finished_workers_once() {
     let _lock = setup("1");
     let (ready, wait_for_call) = mpsc::channel();
@@ -253,6 +263,13 @@ mod damping_tests {
     const FIRST: [f32; 8] = [2.0, 4.0, 6.0, 8.0, -2.0, -4.0, -6.0, -8.0];
     const HALF: [f32; 8] = [1.0, 2.0, 3.0, 4.0, -1.0, -2.0, -3.0, -4.0];
     const ANCHOR: [f32; 3] = [16_777_216.0, 33_554_432.0, -16_777_216.0];
+
+    // These tests drive the disabled group's handlers directly, without installing any of them.
+    fn run(site: &str, context: &mut Ctx) -> i32 {
+        let group = crate::GROUPS.iter().find(|group| matches!(group.piece, crate::Piece::Damping)).unwrap();
+        let &(_, callback) = group.entries.iter().chain(group.observers).find(|&&(name, _)| name == site).unwrap();
+        Handler::Fn(callback).run_for_test(SiteId::by_name(site).expect("site"), context)
+    }
 
     fn loop_frame() -> Ctx {
         fake::map(HEAP, 0x1000);
@@ -292,11 +309,6 @@ mod damping_tests {
     #[test]
     fn answer_preserves_the_live_frame_and_a_decline_stores_nothing() {
         let _lock = setup("1");
-        assert!(
-            !callbacks()
-                .iter()
-                .any(|&(name, _)| name.starts_with("glue.dampingE") || name.starts_with("glue.dampingS"))
-        );
         let mut cx = loop_frame();
         cx.x[POSITION] = OUTSIDE;
         assert_eq!(run("glue.damping", &mut cx), 0);
@@ -352,10 +364,9 @@ mod damping_tests {
         cx.x[COUNT] = 2;
         assert_eq!(run("glue.damping", &mut cx), 0);
         assert_eq!(run("glue.dampingEnd", &mut cx), 0);
-        end();
         let lines = fake::log_lines().into_iter().map(|(_, line)| line).collect::<Vec<_>>().join("\n");
         assert!(lines.contains("damping check mismatch: velocity byte"), "{lines}");
-        assert!(lines.contains("particles answered 4, covered 1, compared 1, not compared 1, mismatches 1"), "{lines}");
+        assert_eq!(stats::damping_check_counts(), [4, 1, 1, 1, 1]);
     }
 
     unsafe extern "C" fn one_unchanged_particle(_: *const damping::Call, done: *mut u32) -> i32 {
@@ -379,9 +390,8 @@ mod damping_tests {
         damping::KERNEL.set(original);
         fake::write_u32(FRAME_DATA + INV_STEP as u64, 2.0_f32.to_bits());
         assert_eq!(run("glue.dampingEnd", &mut cx), 0);
-        end();
         let lines = fake::log_lines().into_iter().map(|(_, line)| line).collect::<Vec<_>>().join("\n");
         assert!(lines.contains("damping check mismatch: stack frame"), "{lines}");
-        assert!(lines.contains("compared 2, not compared 0, mismatches 1"), "{lines}");
+        assert_eq!(stats::damping_check_counts(), [2, 0, 2, 0, 1]);
     }
 }

@@ -3,7 +3,7 @@
 //! file's `pad_` and `key_` lines where it is made.
 
 use core::ffi::c_int;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use binds::Set;
@@ -16,6 +16,18 @@ static GENERATION: AtomicU32 = AtomicU32::new(1);
 static PUBLISHED: Mutex<Option<GameBinds>> = Mutex::new(None);
 /// Moved on when Sprint's control is reset: a toggled sprint ends.
 static SPRINT_RESETS: AtomicU32 = AtomicU32::new(0);
+/// The keyboard the default keys are laid out for (`binds::KEYBOARDS`), for the Insert menu's keys.
+static KEYBOARD: AtomicUsize = AtomicUsize::new(0);
+
+/// The keyboard the bindings were laid out for: set as they change.
+pub(crate) fn set_keyboard(keyboard: usize) {
+    KEYBOARD.store(keyboard, Ordering::Relaxed);
+}
+
+/// The keyboard the default keys are laid out for (`binds::KEYBOARDS`). Any thread.
+pub(crate) fn keyboard() -> usize {
+    KEYBOARD.load(Ordering::Relaxed)
+}
 
 /// The bindings, Sprint's row and its Toggle made the host's copy, together.
 pub(crate) fn publish(slots: binds::Slots, sprint: bool, sprint_toggle: bool) {

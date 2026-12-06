@@ -168,6 +168,7 @@ preset.
 | | Menu language | Auto (the game's language), or English, Português (Brasil), Español (Latinoamérica), Español (España), Français, Deutsch, Italiano, Nederlands, Polski, Русский, 日本語, 한국어, 简体中文, 繁體中文 | Auto |
 | Controls | Controls | Opens the Controls page | |
 | | Layout preset | Nintendo (Def), Xbox / PC, Swap Face, Switch 2 Pro; Custom once you bind a button yourself (on the Controls page) | Nintendo (Def) |
+| | Keyboard layout | Auto (the keyboard Windows uses), QWERTY, AZERTY, QWERTZ, Dvorak, Colemak: the default keys go to their places on it (Z Q S D on AZERTY), the keys you bound yourself stay (on the Controls page; Windows only, Linux reads the keys by their place) | Auto |
 | | Button prompts | Auto, Switch, Xbox, PlayStation 4, PlayStation 5, Steam Deck, Keyboard (on the Controls page; changes at once where the game allows it, else after a restart) | Auto |
 | | Keyboard | Opens the Keyboard page (on the Controls page): each control's two keys (Confirm, then the key; Delete puts it back), its Reset, its Toggle where it has one, and Reset to defaults | |
 | | Controller | Opens the Controller page (on the Controls page): each control's two gamepad inputs, its Reset, its Toggle where it has one, and Reset to defaults | |

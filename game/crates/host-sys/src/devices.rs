@@ -409,6 +409,25 @@ pub fn keyboard_counts(vk: i32) -> bool {
     }
 }
 
+/// (the stand-in host) The system keyboard's layout [`keyboard_layout`] gives.
+#[cfg(feature = "fake")]
+pub static FAKE_KEYBOARD_LAYOUT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// The system keyboard's layout (`binds::KEYBOARDS`: 0 QWERTY, also where the keys are read by their place, as on
+/// Linux): the Keyboard layout setting's Auto.
+#[must_use]
+pub fn keyboard_layout() -> i64 {
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: a value call.
+        i64::from(unsafe { crate::ffi::hos_keyboard_layout() })
+    }
+    #[cfg(feature = "fake")]
+    {
+        i64::from(FAKE_KEYBOARD_LAYOUT.load(std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
 /// The prompts' face in use (`HOS_PROMPT_*`; 0 the Switch's).
 #[must_use]
 pub fn prompts_face() -> i32 {

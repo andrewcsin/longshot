@@ -170,6 +170,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "invert_mouse_vertical": "&opts.mouse_invert",
     "ocarina_controls": "&opts.ocarina_controls",   # (new with the Ocarina controls row, kingo's #1303: an area mod's)
     "layout_preset": "&opts.pad_layout",
+    "keyboard_layout": "&opts.keyboard_layout",   # (new with the Keyboard layout row, an area mod's: the default keys at their places)
     "menu_language": "&opts.menu_lang",
     "menu_shortcut": "&opts.menu_shortcut",
     "menu_size": "&opts.menu_size",

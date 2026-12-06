@@ -138,6 +138,11 @@ unsafe fn input_of(c: &InputC) -> Input {
         now_ns: if c.version >= 9 { c.now_ns } else { 0 },
         glyphs: c.glyphs,
         keys: keys.to_vec(),
+        // (the Keyboard layout's keys at W A S D Q E's places: the hosted menu's moves, as the game's)
+        places: {
+            let keyboard = crate::binds::keyboard();
+            b"WASDQE".map(|c| u16::from(binds::key_on(keyboard, c)))
+        },
         text: String::from_utf8_lossy(text).into_owned(),
         compose: String::from_utf8_lossy(compose).into_owned(),
         compose_caret: usize::try_from(c.compose_caret).ok(),

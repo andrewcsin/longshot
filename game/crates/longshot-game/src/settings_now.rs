@@ -672,6 +672,29 @@ impl DocOptions {
             host_sys::log::info("game: no Walk key: the settings give its default key to another control");
         }
         *lock(&self.binds) = table;
+        self.keyboard_layout();
+    }
+
+    /// The default keys laid out for the Keyboard layout setting's keyboard at the start: Auto's, the system's keyboard
+    /// now (Windows': a letter key is its letter there), or one the launcher chose while the game was closed.
+    fn keyboard_layout(&self) {
+        let keyboard = self.keyboard();
+        if self.with_binds(binds::Table::keyboard) != usize::try_from(keyboard).unwrap_or(0) {
+            host_sys::log::info(&format!("game: the default keys laid out for keyboard {keyboard} (Keyboard layout)"));
+            let sprint = self.sprint_on();
+            if self.edit_binds(|t| t.set_keyboard(keyboard, sprint)).1 {
+                self.dirty.store(true, Ordering::Release);
+            }
+        }
+        crate::binds::set_keyboard(self.with_binds(binds::Table::keyboard));
+    }
+
+    /// The keyboard the Keyboard layout setting names (`binds::KEYBOARDS`): Auto (0) the system's, else its choice's.
+    fn keyboard(&self) -> i64 {
+        match self.line("keyboard_layout").map_or(0, |t| options_store::atoi(&t)) {
+            0 => host_sys::devices::keyboard_layout(),
+            chosen => chosen - 1,
+        }
     }
 
     /// The bindings now.
@@ -687,6 +710,7 @@ impl DocOptions {
     /// The bindings' lines and the Layout preset put as `table` makes them: true when one changed. The caller holds the
     /// table's lock, so that two changes are written in the order they were made.
     fn write_binds(&self, table: &binds::Table) -> bool {
+        crate::binds::set_keyboard(table.keyboard());
         let mut changed = false;
         for (k, v) in table.lines() {
             // (no line for an empty value there was none for)
@@ -772,6 +796,12 @@ impl DocOptions {
         if key == "sprint" {
             let on = int("sprint") != 0;
             self.bind_rule(|t| t.sprint_layout(on));
+        }
+        // (a Keyboard layout chosen: the default keys at their places on it)
+        if key == "keyboard_layout" {
+            let (keyboard, sprint) = (self.keyboard(), self.sprint_on());
+            self.bind_rule(|t| t.set_keyboard(keyboard, sprint));
+            return;
         }
         // (a Layout preset chosen: its inputs bound; Switch 2 Pro with the Switch's button icons)
         if key == "layout_preset" {
@@ -1451,6 +1481,29 @@ mod tests {
         assert_eq!(after.with_binds(|t| t.binding(Set::Key, control::A, 0)), 69);
         assert_eq!(after.with_binds(|t| t.binding(Set::Pad, control::A, 0)), 1);
         assert_eq!(sprint_buttons(&after), SPRINT_LAID_OUT, "Sprint on: laid out again");
+    }
+
+    #[test]
+    fn the_first_start_takes_the_system_keyboard_and_a_choice_made_since_stays() {
+        use binds::{Set, control};
+        use std::sync::atomic::Ordering::Relaxed;
+        let _one = lock(&FAKE_LINK);
+        let move_up = |d: &DocOptions| d.with_binds(|t| t.binding(Set::Key, 16, 0));
+        host_sys::devices::FAKE_KEYBOARD_LAYOUT.store(1, Relaxed);
+        let d = doc("sprint=1\nkey_x=71,0\n", &[]);
+        assert_eq!(move_up(&d), i32::from(b'Z'), "Auto: the system's AZERTY, Z Q S D");
+        assert_eq!(d.with_binds(|t| t.binding(Set::Key, control::X, 0)), 71, "the player's G stays");
+        assert_eq!(move_up(&next_start(&d)), i32::from(b'Z'), "over a restart");
+        d.set_line("keyboard_layout", "1");
+        let qwerty = next_start(&d);
+        assert_eq!(move_up(&qwerty), i32::from(b'W'), "QWERTY chosen in the menu, kept over a restart");
+        // (the launcher's choice, made while the game was closed: laid out at the start)
+        let launcher = doc(&d.text().replace("keyboard_layout=1", "keyboard_layout=3"), &[]);
+        assert_eq!(launcher.with_binds(|t| t.binding(Set::Key, control::ZL, 0)), i32::from(b'Y'), "QWERTZ's Y");
+        // (Auto again, the system's keyboard now QWERTY: W A S D again)
+        host_sys::devices::FAKE_KEYBOARD_LAYOUT.store(0, Relaxed);
+        launcher.set_line("keyboard_layout", "0");
+        assert_eq!(move_up(&next_start(&launcher)), i32::from(b'W'));
     }
 
     #[test]

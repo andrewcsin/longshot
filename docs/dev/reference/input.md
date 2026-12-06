@@ -9,9 +9,13 @@ Switch's bottom one, B). Player-facing controls are in [Settings](../../user/gra
 The bindings are the game's. [`game/crates/binds`](../../../game/crates/binds) is the table (which gamepad inputs and keys
 press each control) and its rules: the defaults, what a rebind takes from other controls, Sprint's layout and the Layout
 presets. `longshot-game` keeps it beside the settings (`settings_now.rs`), reads it from the file's `pad_<name>`,
-`key_<name>` and `sprint_auto_bind` lines, and writes them back with every change, so nothing has to report that the
-bindings moved. Turning the Sprint row on or off, choosing a Layout preset and Reset to defaults are changes of it like a
-rebind. A start changes none of them: a file's inputs are the player's.
+`key_<name>`, `sprint_auto_bind` and `key_layout` lines, and writes them back with every change, so nothing has to report
+that the bindings moved. Turning the Sprint row on or off, choosing a Layout preset or a Keyboard layout and Reset to
+defaults are changes of it like a rebind. A start changes none of them, but for the Keyboard layout's: Windows names a
+letter key by the letter the system's keyboard puts on it, so the default keys (W A S D and those about them, written by
+a US keyboard's places) move to the same places on the keyboard the row names (Auto: Windows' keyboard at this start,
+`hos_keyboard_layout`), a key the player chose staying. On Linux the keys are read by their place
+(`host/posix/display_sdl.c`) and the row is hidden.
 
 The host only reads: `host/nn_hid.c` copies the table when `game_binds_generation` moves (`game_binds_read`), and a read
 of the controllers keeps the copy it began with. Sprint's row and Toggle are in the copy, published with the bindings

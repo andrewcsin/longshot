@@ -335,6 +335,9 @@ unsafe extern "C" {
     pub fn hos_keyboard_counts(vk: c_int) -> c_int;
     /// The face of the prompts in use (HOS_PROMPT_*).
     pub fn hos_prompts_face() -> c_int;
+    /// The system keyboard's layout (`binds::KEYBOARDS`: 0 QWERTY, also where keys are read by their place, 1 AZERTY,
+    /// 2 QWERTZ, 3 Dvorak, 4 Colemak): the Keyboard layout setting's Auto.
+    pub fn hos_keyboard_layout() -> c_int;
     /// Presses for the game, as the input movie's text writes them (`"0:A/200"`).
     pub fn hos_hid_tap(presses: *const c_char);
     /// 1 while the player's input is not the game's (the Insert menu is open, or another window is in front).

@@ -1481,27 +1481,30 @@ impl Core {
     }
 
     /// The keys of a page: Home and End the tab keys; on a hosted page (the Insert menu) W, A, S and D the arrows, Q and
-    /// E the tab keys and Space Enter, by the key's place as the game's keys are (AZERTY's Z, Q, S, D and A, E). The
-    /// input with their moves, or None when there are none or the keys are another's now (a text field typed into, a
-    /// Keybind listening; an open dropdown, Home's and End's).
+    /// E the tab keys and Space Enter, by the key's place as the game's keys are (AZERTY's Z, Q, S, D and A, E: the
+    /// input's `places`). The input with their moves, or None when there are none or the keys are another's now (a
+    /// text field typed into, a Keybind listening; an open dropdown, Home's and End's).
     fn menu_keys(&self, input: &Input, hosted: Option<Key>) -> Option<Input> {
         if self.editor.is_some() || self.widgets.listening.is_some() || input.keys.is_empty() {
             return None;
         }
+        const US: [(u16, u32); 6] = [
+            (0x57, navb::UP),
+            (0x41, navb::LEFT),
+            (0x53, navb::DOWN),
+            (0x44, navb::RIGHT),
+            (0x51, navb::TAB_PREV),
+            (0x45, navb::TAB_NEXT),
+        ];
+        let moves = US.iter().zip(input.places).map(|(&(us, nav), place)| (if place == 0 { us } else { place }, nav));
+        let moves: Vec<(u16, u32)> = moves.chain([(0x20, navb::CONFIRM)]).collect();
         let mut nav = input.nav;
         for k in &input.keys {
             nav |= match *k {
                 vk::HOME if self.widgets.popup.is_none() => navb::TAB_PREV,
                 vk::END if self.widgets.popup.is_none() => navb::TAB_NEXT,
                 _ if hosted.is_none() => 0,
-                0x57 => navb::UP,
-                0x41 => navb::LEFT,
-                0x53 => navb::DOWN,
-                0x44 => navb::RIGHT,
-                0x51 => navb::TAB_PREV,
-                0x45 => navb::TAB_NEXT,
-                0x20 => navb::CONFIRM,
-                _ => 0,
+                k => moves.iter().find(|m| m.0 == k).map_or(0, |m| m.1),
             };
         }
         (nav != input.nav).then(|| Input { nav, ..input.clone() })

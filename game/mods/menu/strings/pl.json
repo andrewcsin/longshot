@@ -1026,5 +1026,13 @@
  "Reflections: max roughness": "Odbicia: maks. chropowatość",
  "[EXPERIMENTAL] With Ray-traced reflections on: the roughest surface that still reflects the scene itself; rougher ones keep the game's environment map. Higher reflects on more surfaces (duller metal, stone, wet ground) for more GPU time: High and Max also trace rough metal with several rays. Low keeps them to water, glass and polished metal. Applies at once.": "[EKSPERYMENTALNE] Przy odbiciach z ray tracingiem: najbardziej chropowata powierzchnia, która jeszcze odbija samą scenę; bardziej chropowate zachowują mapę otoczenia gry. Wyżej odbija na większej liczbie powierzchni (matowy metal, kamień, mokra ziemia) kosztem większego czasu GPU: Wysokie i Maks. śledzą też chropowaty metal kilkoma promieniami. Niskie ogranicza je do wody, szkła i polerowanego metalu. Działa od razu.",
  "Ray tracing settings": "Ustawienia ray tracingu",
- "[EXPERIMENTAL] Opens the Ray tracing settings page: ambient occlusion, sun and lamp shadows, global illumination, lantern lights and reflections, each set on its own.": "[EKSPERYMENTALNE] Otwiera stronę Ustawienia ray tracingu: okluzja otoczenia, cienie słońca i lamp, globalne oświetlenie, światło latarni i odbicia, każde ustawiane osobno."
+ "[EXPERIMENTAL] Opens the Ray tracing settings page: ambient occlusion, sun and lamp shadows, global illumination, lantern lights and reflections, each set on its own.": "[EKSPERYMENTALNE] Otwiera stronę Ustawienia ray tracingu: okluzja otoczenia, cienie słońca i lamp, globalne oświetlenie, światło latarni i odbicia, każde ustawiane osobno.",
+ "Keyboard layout": "Układ klawiatury",
+ "The keyboard Windows uses, at each start.": "Klawiatura używana przez Windows, przy każdym uruchomieniu.",
+ "W A S D to move: the US and UK keyboards, and most others.": "W A S D do ruchu: klawiatury amerykańskie i brytyjskie oraz większość innych.",
+ "Z Q S D to move: the French and Belgian keyboards.": "Z Q S D do ruchu: klawiatury francuskie i belgijskie.",
+ "W A S D to move, Y and Z swapped: the German, Austrian and Swiss keyboards, and most of Central Europe's.": "W A S D do ruchu, Y i Z zamienione: klawiatury niemieckie, austriackie i szwajcarskie oraz większość środkowoeuropejskich.",
+ "The keys at W A S D's places to move (, A O E).": "Klawisze w miejscu W A S D do ruchu (, A O E).",
+ "The keys at W A S D's places to move (W A R S).": "Klawisze w miejscu W A S D do ruchu (W A R S).",
+ "Your keyboard: the default keys go back to their places on it (Z Q S D on AZERTY), the keys you bound yourself stay.": "Twoja klawiatura: domyślne klawisze wracają na swoje miejsca (Z Q S D na AZERTY), klawisze przypisane samodzielnie zostają."
 }

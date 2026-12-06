@@ -1019,5 +1019,13 @@
  "Reflections: max roughness": "Reflecties: max. ruwheid",
  "[EXPERIMENTAL] With Ray-traced reflections on: the roughest surface that still reflects the scene itself; rougher ones keep the game's environment map. Higher reflects on more surfaces (duller metal, stone, wet ground) for more GPU time: High and Max also trace rough metal with several rays. Low keeps them to water, glass and polished metal. Applies at once.": "[EXPERIMENTEEL] Met geraytracete reflecties: het ruwste oppervlak dat de scène zelf nog weerspiegelt; ruwere houden de omgevingskaart van het spel. Hoger weerspiegelt op meer oppervlakken (dof metaal, steen, natte grond) voor meer GPU-tijd: Hoog en Max traceren ruw metaal ook met meerdere stralen. Laag houdt ze bij water, glas en gepolijst metaal. Werkt meteen.",
  "Ray tracing settings": "Raytracing-instellingen",
- "[EXPERIMENTAL] Opens the Ray tracing settings page: ambient occlusion, sun and lamp shadows, global illumination, lantern lights and reflections, each set on its own.": "[EXPERIMENTEEL] Opent de pagina Raytracing-instellingen: ambient occlusion, zon- en lampschaduwen, globale belichting, lantaarnlicht en reflecties, elk apart ingesteld."
+ "[EXPERIMENTAL] Opens the Ray tracing settings page: ambient occlusion, sun and lamp shadows, global illumination, lantern lights and reflections, each set on its own.": "[EXPERIMENTEEL] Opent de pagina Raytracing-instellingen: ambient occlusion, zon- en lampschaduwen, globale belichting, lantaarnlicht en reflecties, elk apart ingesteld.",
+ "Keyboard layout": "Toetsenbordindeling",
+ "The keyboard Windows uses, at each start.": "Het toetsenbord dat Windows gebruikt, bij elke start.",
+ "W A S D to move: the US and UK keyboards, and most others.": "W A S D om te bewegen: Amerikaanse en Britse toetsenborden, en de meeste andere.",
+ "Z Q S D to move: the French and Belgian keyboards.": "Z Q S D om te bewegen: Franse en Belgische toetsenborden.",
+ "W A S D to move, Y and Z swapped: the German, Austrian and Swiss keyboards, and most of Central Europe's.": "W A S D om te bewegen, Y en Z omgewisseld: Duitse, Oostenrijkse en Zwitserse toetsenborden, en de meeste in Centraal-Europa.",
+ "The keys at W A S D's places to move (, A O E).": "De toetsen op de plaats van W A S D om te bewegen (, A O E).",
+ "The keys at W A S D's places to move (W A R S).": "De toetsen op de plaats van W A S D om te bewegen (W A R S).",
+ "Your keyboard: the default keys go back to their places on it (Z Q S D on AZERTY), the keys you bound yourself stay.": "Je toetsenbord: de standaardtoetsen gaan terug naar hun plaats erop (Z Q S D op AZERTY), toetsen die je zelf hebt toegewezen blijven."
 }

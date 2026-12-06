@@ -99,6 +99,21 @@ void hos_keyboard_note_dropped(void) {
 }
 /* The menu shares gameplay's keyboard policy, even while the connected controller is idle. */
 int hos_keyboard_counts(int vk) { return keyboard_counts(vk); }
+/* (longshot) The system keyboard's layout (game/crates/binds' KEYBOARDS), the Keyboard layout setting's Auto, from
+   the keys Windows gives the US Q, W, E, R and Y places (scan codes 0x10 to 0x15): AZERTY's A and Z, QWERTZ's Z,
+   Dvorak's comma, Colemak's F and P. Elsewhere 0: the keys are read by their place (host/posix/display_sdl.c). */
+int hos_keyboard_layout(void) {
+#ifdef _WIN32
+    const UINT q = MapVirtualKeyW(0x10, MAPVK_VSC_TO_VK), w = MapVirtualKeyW(0x11, MAPVK_VSC_TO_VK),
+               e = MapVirtualKeyW(0x12, MAPVK_VSC_TO_VK), r = MapVirtualKeyW(0x13, MAPVK_VSC_TO_VK),
+               y = MapVirtualKeyW(0x15, MAPVK_VSC_TO_VK);
+    if (q == 'A' && w == 'Z') return 1;
+    if (y == 'Z') return 2;
+    if (w == VK_OEM_COMMA) return 3;
+    if (e == 'F' && r == 'P') return 4;
+#endif
+    return 0;
+}
 /* (the Insert menu takes the keyboard while it is open) */
 static int key(int vk) { return !hos_input_held() && keyboard_counts(vk) && (GetAsyncKeyState(vk) & 0x8000) != 0; }
 

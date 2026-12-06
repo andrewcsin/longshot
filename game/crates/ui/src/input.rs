@@ -408,6 +408,9 @@ pub struct Input {
     pub glyphs: u32,
     /// Keys pressed, virtual-key codes.
     pub keys: Vec<u16>,
+    /// The keys at a US keyboard's W, A, S, D, Q and E places, the Insert menu's moves and tabs (`Core::menu_keys`):
+    /// the Keyboard layout's codes, where a letter key is its letter (Windows); 0 that letter.
+    pub places: [u16; 6],
     /// Text typed.
     pub text: String,
     /// The IME's composition (empty: none), and its caret in bytes.

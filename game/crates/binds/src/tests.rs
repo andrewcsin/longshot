@@ -298,3 +298,76 @@ fn the_note_controls_start_unset_and_share_inputs() {
     t.set(Set::Pad, B, 0, EAST);
     assert_eq!(t.pad(NOTE_L, 0), EAST, "and nothing is taken from it");
 }
+
+const MOVE_LEFT: usize = 18;
+const L: usize = 6;
+const MINUS: usize = 11;
+
+#[test]
+fn each_keyboard_layout_puts_every_default_key_at_its_us_place() {
+    // (by the US letter A to Z: each keyboard's key at that place, as Windows names it)
+    const ROWS: [&str; KEYBOARDS] = [
+        "QWERTYUIOP ASDFGHJKL ZXCVBNM",
+        "AZERTYUIOP QSDFGHJKL WXCVBNM",
+        "QWERTZUIOP ASDFGHJKL YXCVBNM",
+        "',.PYFGCRL AOEUIDHTN ;QJKXBM",
+        "QWFPGJLUY; ARSTDHNEI ZXCVBKM",
+    ];
+    let us = ROWS[0].bytes().filter(|c| *c != b' ');
+    let oem = |c: u8| match c {
+        b'\'' => 0xDE,
+        b',' => 0xBC,
+        b'.' => 0xBE,
+        b';' => 0xBA,
+        c => c,
+    };
+    for (keyboard, row) in ROWS.iter().enumerate() {
+        let theirs: Vec<u8> = row.bytes().filter(|c| *c != b' ').map(oem).collect();
+        for (place, code) in us.clone().zip(theirs) {
+            assert_eq!(key_on(keyboard, place), code, "keyboard {keyboard}, the US {}", place as char);
+        }
+        let all: std::collections::BTreeSet<u8> = (b'A'..=b'Z').map(|c| key_on(keyboard, c)).collect();
+        assert_eq!(all.len(), 26, "keyboard {keyboard}: two places, one key");
+    }
+}
+
+#[test]
+fn azerty_moves_wasd_to_zqsd_and_keeps_a_key_the_player_chose() {
+    let mut t = Table::default();
+    t.set(Set::Key, X, 0, key(b'G'));
+    t.set_keyboard(1, false);
+    let moves = [16, 17, 18, 19].map(|i| t.key(i, 0));
+    assert_eq!(moves, b"ZSQD".map(key));
+    assert_eq!((t.key(L, 0), t.key(ZL, 0), t.key(MINUS, 0)), (key(b'A'), key(b'W'), key(b'M')));
+    assert_eq!(t.key(X, 0), key(b'G'), "the player's own key stays");
+    assert!((0..N).filter(|&i| i != X).all(|i| t.is_default(i, false)), "the rest is AZERTY's defaults");
+    let again = restarted(&t);
+    assert_eq!((again.keyboard(), again.key(MOVE_UP, 0)), (1, key(b'Z')), "kept over a restart");
+    t.set_keyboard(0, false);
+    assert_eq!(t.key(MOVE_UP, 0), key(b'W'), "QWERTY again");
+    assert_eq!(t.key(X, 0), key(b'G'));
+}
+
+#[test]
+fn a_default_whose_new_key_the_player_took_is_left_empty() {
+    let mut t = Table::default();
+    t.set(Set::Key, X, 0, key(b'Q')); // (L's Q taken: L has no key)
+    t.set_keyboard(1, false);
+    assert_eq!((t.key(X, 0), t.key(MOVE_LEFT, 0)), (key(b'Q'), 0), "AZERTY's Q is the player's X");
+    assert_eq!(t.key(L, 0), 0, "L had lost its key to X");
+}
+
+#[test]
+fn reset_and_sprint_follow_the_keyboard() {
+    let mut t = Table::default();
+    t.set_keyboard(3, false);
+    t.sprint_layout(true);
+    assert_eq!(t.key(B, 0), key(b'K'), "Dvorak's key at the US V");
+    assert_eq!(t.key(MOVE_UP, 0), 0xBC);
+    t.set(Set::Key, MOVE_UP, 0, key(b'W'));
+    t.reset_all(true);
+    assert_eq!((t.keyboard(), t.key(MOVE_UP, 0), t.key(B, 0)), (3, 0xBC, key(b'K')));
+    t.set_keyboard(4, true);
+    assert_eq!((t.key(MOVE_UP, 0), t.key(B, 0), t.key(SPRINT, 0)), (key(b'W'), key(b'V'), SHIFT));
+    assert!((0..N).all(|i| t.is_default(i, true)), "Colemak's defaults, Sprint on");
+}

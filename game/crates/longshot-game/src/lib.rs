@@ -198,7 +198,20 @@ pub extern "C" fn game_shutdown() {
     occ_raster::end();
 }
 
-/// An SDK maths export on its calling thread. A nonzero answer returns from the lift.
+/// An SDK maths export `game_libm_call` answers (its `export_`, the index in game/crates/libm/maths.h): powf.
+pub const GAME_LIBM_POWF: u32 = 0;
+/// expf.
+pub const GAME_LIBM_EXPF: u32 = 1;
+/// acos.
+pub const GAME_LIBM_ACOS: u32 = 6;
+/// log2f.
+pub const GAME_LIBM_LOG2F: u32 = 10;
+/// log10f.
+pub const GAME_LIBM_LOG10F: u32 = 11;
+/// tanf.
+pub const GAME_LIBM_TANF: u32 = 13;
+
+/// An SDK maths export on its calling thread (`export_`: a `GAME_LIBM_*`). A nonzero answer returns from the lift.
 ///
 /// # Safety
 ///
@@ -233,5 +246,25 @@ mod native_engine_tests {
         let mut want = game_core::engine::MOD_OUTCOME_SITES.to_vec();
         want.sort_unstable();
         assert_eq!(ours, want, "game_core::engine::MOD_OUTCOME_SITES");
+    }
+}
+
+#[cfg(test)]
+mod libm_tests {
+    use super::*;
+
+    #[test]
+    fn the_libm_indices_name_their_exports() {
+        let wired = [
+            (GAME_LIBM_POWF, "powf"),
+            (GAME_LIBM_EXPF, "expf"),
+            (GAME_LIBM_ACOS, "acos"),
+            (GAME_LIBM_LOG2F, "log2f"),
+            (GAME_LIBM_LOG10F, "log10f"),
+            (GAME_LIBM_TANF, "tanf"),
+        ];
+        for (id, name) in wired {
+            assert_eq!(longshot_libm::EXPORTS[id as usize], name);
+        }
     }
 }

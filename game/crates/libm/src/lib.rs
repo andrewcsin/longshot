@@ -10,8 +10,9 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 
-// In the order of maths.h. Only acos has a binary64 return. sincosf returns through two pointers.
-const EXPORTS: [&str; 15] = [
+/// The exports by `call`'s index, in the order of maths.h. Only acos has a binary64 return. sincosf returns through two
+/// pointers.
+pub const EXPORTS: [&str; 15] = [
     "powf", "expf", "exp2f", "sinf", "cosf", "sincosf", "acos", "acosf", "atan2f", "logf", "log2f", "log10f", "atanf",
     "tanf", "asinf",
 ];

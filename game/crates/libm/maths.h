@@ -1,4 +1,4 @@
-/* The array indices are shared with the SDK entry shims and the Rust hook. */
+/* The array indices are the Rust hook's export numbers. game/game.h gives the host the wired ones (GAME_LIBM_*). */
 #ifndef LONGSHOT_LIBM_H
 #define LONGSHOT_LIBM_H
 #include <stdint.h>

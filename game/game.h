@@ -25,6 +25,24 @@ struct MkwUiFrame;            /* (gpu/vk/ui_draw.h) */
 struct MkwUiInput;
 struct MkwUiOutput;
 
+// An SDK maths export `game_libm_call` answers (its `export_`, the index in game/crates/libm/maths.h): powf.
+#define GAME_LIBM_POWF 0
+
+// expf.
+#define GAME_LIBM_EXPF 1
+
+// acos.
+#define GAME_LIBM_ACOS 6
+
+// log2f.
+#define GAME_LIBM_LOG2F 10
+
+// log10f.
+#define GAME_LIBM_LOG10F 11
+
+// tanf.
+#define GAME_LIBM_TANF 13
+
 // The file service's ops (build_core::files_rules::Op): open, a handle (Windows) or a descriptor (Linux).
 #define GAME_FILE_OPEN 1
 
@@ -642,7 +660,7 @@ int game_init(void);
 // The host is quitting: the mods' stores written. Any thread.
 void game_shutdown(void);
 
-// An SDK maths export on its calling thread. A nonzero answer returns from the lift.
+// An SDK maths export on its calling thread (`export_`: a `GAME_LIBM_*`). A nonzero answer returns from the lift.
 //
 // # Safety
 //

@@ -18,7 +18,9 @@ Then, compiled: checkpoint_mark, the checkpoints' ring, checkpoint_kind (with wh
 buffer_markers_report cut out of vk_draw.cpp as they are (tests/srccut.py), and rt_mark out of vk_rt.h, over a stand-in
 GPU that writes the AMD buffer markers' words. For every marker the ray tracing sources set (each kind letter, each
 rt_mark name), a draw before it, then the marker as the source sets it, then a draw that never finishes: the report's
-"RUNNING after" line names the ray tracing marker ("rt ...", an rt_mark's name in full), not "?".
+"RUNNING after" line names the ray tracing marker ("rt ...", an rt_mark's name in full), not "?". And a ring entry read
+while a thread writes it (a watchdog's report while the recording goes on), kind R over another marker's key: the report
+is still written whole (an R marker's key is not read as a pointer).
 
 python -I -B tests/test_rt_checkpoints.py [--cxx g++]
 """
@@ -177,6 +179,7 @@ FIXTURE = r"""
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -204,6 +207,7 @@ namespace {
 @KIND@
 }   // namespace
 @MARK@
+@NAME_MARK@
 namespace {
 @REPORT@
 }   // namespace
@@ -242,10 +246,35 @@ static int check(const char* label, const char* want, void (*mark)()) {
     return 1;
 }
 
+// (a ring entry read while a thread writes it, as a watchdog's report can while the recording goes on: one marker's kind
+// and another's key. Kind R with keys a pass's marker never has: the report is still written whole, the key not read
+// as a pointer)
+static int torn() {
+    const uint64_t keys[] = {0x2222, 0xdeadbeef00ull, 0x1, ~0ull};
+    for (const uint64_t key : keys) {
+        std::memset(words, 0, sizeof words);
+        marker_words = words;
+        checkpoint_n = 0, set.clear(), lines.clear();
+        checkpoint_mark(CMD, 0x1111, 'd');
+        checkpoint_mark(CMD, key, 'd');
+        checkpoint_mark(CMD, 0x2222, 'd');
+        for (size_t k = 0; k < set.size(); k++) {
+            words[2 * set[k]] = static_cast<uint32_t>(k + 1);
+            if (k < 2) words[2 * set[k] + 1] = static_cast<uint32_t>(k + 1);
+        }
+        checkpoints[set[1]].kind = 'R';   // (the torn entry: R's kind over a draw's key)
+        buffer_markers_report();
+        bool running = false;
+        for (const std::string& l : lines) running |= l.find("RUNNING after") != std::string::npos;
+        if (!running) return std::fprintf(stderr, "a torn entry (kind R, key %016llx): no RUNNING after line\n", (unsigned long long)key), 1;
+    }
+    return 0;
+}
+
 @CASES@
 
 int main() {
-    int bad = 0;
+    int bad = torn();
 @CALLS@
     return bad ? 1 : 0;
 }
@@ -267,13 +296,16 @@ def main():
     for i, name in enumerate(names):
         cases.append(f"static void name_{i}() {{ rt::rt_mark(CMD, {name}); }}")
         calls.append(f'    bad |= check({name}, {name}, name_{i});')
-    rt_mark = ""
+    rt_mark = name_mark = ""
     if names:
         rt_mark = block(rt_h, "template <size_t N> inline void rt_mark(")
+        if "checkpoint_name_mark" in rt_mark:
+            name_mark = block(draw, "void checkpoint_name_mark(VkCommandBuffer cmd, const char* name) {")
     fixture = (FIXTURE.replace("@RING@", between(draw, "struct Checkpoint {", "// (VK_AMD_buffer_marker"))
                .replace("@KIND@", between(draw, "const char* checkpoint_kind(char c) {", "} // namespace"))
                .replace("@MARK@", block(draw, "void checkpoint_mark(VkCommandBuffer cmd, uint64_t key, char kind) {"))
                .replace("@REPORT@", block(draw, "void buffer_markers_report() {"))
+               .replace("@NAME_MARK@", name_mark)
                .replace("@RT_MARK@", rt_mark)
                .replace("@CASES@", "\n".join(cases))
                .replace("@CALLS@", "\n".join(calls)))

@@ -23,6 +23,16 @@ declines. What each piece is, how its kernel was written and what was proven:
 - `src/ffi.rs` (the kernels' interface), `src/layout.rs` (the supported build's addresses, and the argument and
   register fields the hooks read).
 
+## Reads
+
+On a call it answers, a hook reads guest memory only on pages the game's routine also reads on that call (or in the
+game image, which is always committed). A kernel loads through `range`'s host pointers, each range one the routine
+reads on that path; asking for a range reads nothing. Check mode's copies are guarded (`copy_out`, which fails
+instead of faulting and commits nothing), and the neighbour's (`crowd.agent`) copy wider spans than the routine loads:
+gaps between the bytes it reads, on the same pages. That wider check mode raised no false alarm and caught every
+planted fault in the reproof. A hook never touches a page the routine would not, so it cannot commit memory or fault
+where the routine would not. Writes match the routine's byte for byte.
+
 ## The compiler
 
 `build.rs` builds the kernels with clang only and stops with an error naming the compiler otherwise. The kernels change

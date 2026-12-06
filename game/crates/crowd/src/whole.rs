@@ -2,11 +2,11 @@
 //! impact (`f_820e2520`) and the neighbour's time to collision and penalty (`f_820e1d60`).
 //!
 //! The hook binds the routine's arguments (layout.rs: the argument registers, the stack pointer) to the kernel's call
-//! by meaning. The kernel reads what the routine reads (through [`crate::range`]), accepts every region it would write
-//! through [`crate::store`] (in the guest window, and outside the game's main module) or declines, and fills an answer,
-//! writing nothing; the hook stores the bytes in the routine's order (the accumulator, the penalty table, the score
-//! table), marks them for the renderer's write watch, sets x0 and answers non-zero: the routine returns at once. A
-//! call the kernel declines is answered 0, nothing written: the lifted routine runs.
+//! by meaning. The kernel reads on the pages the routine reads on that call (through [`crate::range`]), accepts every
+//! region it would write through [`crate::store`] (in the guest window, and outside the game's main module) or
+//! declines, and fills an answer, writing nothing; the hook stores the bytes in the routine's order (the accumulator,
+//! the penalty table, the score table), marks them for the renderer's write watch, sets x0 and answers non-zero: the
+//! routine returns at once. A call the kernel declines is answered 0, nothing written: the lifted routine runs.
 //!
 //! What a caller can see of either routine is the memory it writes, its return value and the callee-saved registers
 //! (which it leaves as they were, as the hook does). Everything else it leaves (its scratch registers, the flags) is

@@ -48,6 +48,15 @@ A hook writes those and what the rest of its own routine reads, and no other reg
   lives through the loop and is read after it (x19, x29, SP, FPCR), and FPSR; an answer whose way out never comes is
   counted as not compared.
 
+## Reads
+
+On a call it answers, a hook reads guest memory only on pages the game's routine also reads on that call (or in the
+game image, which is always committed). The kernels load through the hooks' `range` resolver, a range on the path
+where the routine reads it (asking reads nothing); check mode's snapshots are guarded copies (`copy_out`). The
+neighbour's check mode copies wider spans than the routine loads (gaps between the bytes it reads, on the same
+pages): in the reproof it raised no false alarm and caught every planted fault. No hook touches a page the routine
+would not, so none can commit memory or fault where the routine would not. Writes match the routine's byte for byte.
+
 ## The hooks are hook sites
 
 [hooks.md](../hooks.md) defines the forms. The four `crowd.*` rows of `game/sites/sites.toml` say what each is and where

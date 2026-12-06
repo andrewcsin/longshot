@@ -101,7 +101,8 @@ void ctx_free(DirectCtx* c) {
 uint64_t ctx_epoch_advance() { return epoch.fetch_add(1) + 1; }
 
 bool ctx_all_past(uint64_t e) {
-    // (with CtxOp's fence: either this sees an op's start, or that op's lookups see what the retirement took out)
+    // (with CtxOp's fence: either this sees an op's start, or that op's lookups see what the retirement took out; an op that
+    // read e itself read it with acquire, after the fetch_add that made it, so its lookups see the removal before it too)
     std::atomic_thread_fence(std::memory_order_seq_cst);
     Live& l = live();
     std::lock_guard lk(l.mu);
@@ -112,7 +113,7 @@ bool ctx_all_past(uint64_t e) {
 
 CtxOp::CtxOp(DirectCtx& c) : held_(nullptr) {
     if (c.kind != CtxKind::Direct || c.op_since.load(std::memory_order_relaxed) != UINT64_MAX) return;
-    c.op_since.store(epoch.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    c.op_since.store(epoch.load(std::memory_order_acquire), std::memory_order_relaxed);   // (acquire: ctx_all_past)
     std::atomic_thread_fence(std::memory_order_seq_cst);   // (the start seen before the op's first lookup: ctx_all_past)
     held_ = &c;
 }

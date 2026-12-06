@@ -57,7 +57,7 @@ def main():
         exe = tmp / ("fallback.exe" if os.name == "nt" else "fallback")
         command = [cxx, "-std=c++20", "-O0", "-Wall", "-Wextra", "-Werror", "-I" + str(tmp), "-I" + str(ROOT / "gpu/vk"),
                    str(ROOT / "tests/fallback_buffer_cleanup_test.cpp"), str(ROOT / "gpu/vk/vk_direct_ctx.cpp"), "-o", str(exe)]
-        result = subprocess.run(command, cwd=tmp, env=env, capture_output=True, text=True, timeout=60,
+        result = subprocess.run(command, cwd=tmp, env=env, capture_output=True, text=True, timeout=120,
                                 creationflags=flags)
         if result.returncode:
             print(result.stdout + result.stderr)

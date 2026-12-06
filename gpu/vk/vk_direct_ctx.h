@@ -100,15 +100,17 @@ T& stream_make(StreamCtx& s, uint32_t slot) {
 }
 
 // TLS_OBJECT(name, type) makes name(), the calling thread's context's object of that type, made on its first use there and
-// deleted with the context. A per-thread object whose type has a constructor or destructor is one of these, not a
-// thread_local (tests/test_tls_objects.py checks vk_draw.cpp). STREAM_OBJECT(name, type): the same in its stream block.
+// deleted with the context, and name_made(), that object if it was made, else null. A per-thread object whose type has a
+// constructor or destructor is one of these, not a thread_local (tests/test_tls_objects.py checks vk_draw.cpp).
+// STREAM_OBJECT(name, type): name() the same in its stream block.
 #define TLS_OBJECT(name, ...)                                                                                 \
     const uint32_t name##_slot = ::mkwvk::ctx_slot_new(&::mkwvk::slot_delete<__VA_ARGS__>);                   \
     inline __VA_ARGS__& name() {                                                                              \
         ::mkwvk::DirectCtx& c = ::mkwvk::ctx();                                                               \
         void* p = c.slots[name##_slot];                                                                       \
         return p ? *static_cast<__VA_ARGS__*>(p) : ::mkwvk::ctx_make<__VA_ARGS__>(c, name##_slot);            \
-    }
+    }                                                                                                         \
+    [[maybe_unused]] inline __VA_ARGS__* name##_made() { return static_cast<__VA_ARGS__*>(::mkwvk::ctx().slots[name##_slot]); }
 #define STREAM_OBJECT(name, ...)                                                                              \
     const uint32_t name##_slot = ::mkwvk::stream_slot_new(&::mkwvk::slot_delete<__VA_ARGS__>);                \
     inline __VA_ARGS__& name() {                                                                              \

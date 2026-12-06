@@ -3507,8 +3507,9 @@ int parse_pipe_fast_env() {
 }
 
 void pipe_fast_flush_stats() {
-    if (!ctx().slots[pipe_fast_tls_slot]) return;   // (this thread's context never made it: nothing counted)
-    const pipe_fast::Stats& cur = pipe_fast_tls().stats;
+    const auto* made = pipe_fast_tls_made();
+    if (!made) return;   // (this thread's context never made it: nothing counted)
+    const pipe_fast::Stats& cur = made->stats;
     pipe_fast::Stats& prev = pipe_fast_flushed;
     auto flush = [](std::atomic<uint64_t>& dst, uint64_t now, uint64_t& was) {
         const uint64_t d = now - was;

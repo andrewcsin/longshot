@@ -21,8 +21,12 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from compiler_command import parse_compiler  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}", "--glslang", "{glslang}"]
 
@@ -574,19 +578,104 @@ def check_spirv(spv_bytes):
           % (lds_r8, lds_r16, barriers))
 
 
+def check_spirv_untiled(spv_bytes):
+    if len(spv_bytes) < 20 or len(spv_bytes) % 4 != 0:
+        raise SystemExit("fg_flow.comp (-DFG_FLOW_UNTILED=1): invalid SPIR-V byte length")
+    words = struct.unpack("<%dI" % (len(spv_bytes) // 4), spv_bytes)
+    if words[0] != 0x07230203:
+        raise SystemExit("fg_flow.comp (-DFG_FLOW_UNTILED=1): bad SPIR-V magic")
+    spec_ids = {}
+    wg_vars = 0
+    pos = 5
+    while pos < len(words):
+        wc = words[pos] >> 16
+        op = words[pos] & 0xFFFF
+        inst = words[pos : pos + wc]
+        pos += wc
+        if op == 71 and len(inst) >= 4 and inst[2] == 1:  # OpDecorate SpecId
+            spec_ids[inst[1]] = inst[3]
+        elif op == 59 and len(inst) >= 4 and inst[3] == 4:  # OpVariable Workgroup
+            wg_vars += 1
+    if 0 not in spec_ids.values():
+        raise SystemExit("fg_flow.comp (-DFG_FLOW_UNTILED=1): SpecId 0 (RADIUS) missing")
+    if wg_vars != 0:
+        raise SystemExit("fg_flow.comp (-DFG_FLOW_UNTILED=1): expected 0 Workgroup LDS variables, got %d" % wg_vars)
+    print("PASS: fg_flow_untiled_comp SPIR-V: 0 B Workgroup LDS, SpecId 0 intact")
+
+
+def check_flow_fallback_selection(cxx_cmd, tmp):
+    fg_cpp = (ROOT / "gpu" / "vk" / "vk_framegen.cpp").read_text(encoding="utf-8")
+    def cut_fn(sig):
+        start = fg_cpp.index(sig)
+        end = fg_cpp.index("{", start) + 1
+        depth = 1
+        while depth:
+            depth += (fg_cpp[end] == "{") - (fg_cpp[end] == "}")
+            end += 1
+        return fg_cpp[start:end]
+
+    init_body = cut_fn("bool init()")
+    for need in ("flow_tiled_fits(radius, dev.props.limits.maxComputeSharedMemorySize)", "FG_FLOW_UNTILED_COMP_SPV"):
+        if need not in init_body:
+            raise SystemExit("vk_framegen.cpp: init() missing %r" % (need,))
+
+    src = """#include <cassert>
+#include <cstdint>
+#include <cstdio>
+""" + cut_fn("constexpr uint32_t flow_lds_bytes(") + "\n" + cut_fn("constexpr bool flow_tiled_fits(") + r"""
+int main() {
+    assert(flow_lds_bytes(8) == 16000u);
+    assert(flow_lds_bytes(9) == 16848u);
+    assert(flow_lds_bytes(16) == 23680u);
+    assert(flow_tiled_fits(1, 16384u));
+    assert(flow_tiled_fits(8, 16384u));
+    assert(!flow_tiled_fits(9, 16384u));
+    assert(!flow_tiled_fits(16, 16384u));
+    assert(flow_tiled_fits(12, 20000u));
+    assert(!flow_tiled_fits(13, 20000u));
+    assert(flow_tiled_fits(16, 23680u));
+    assert(flow_tiled_fits(16, 32768u));
+    assert(flow_tiled_fits(16, 65536u));
+    std::puts("PASS: vk_framegen.cpp flow_tiled_fits selects tiled for R<=8 at 16 KB and untiled fallback when R=9..16 exceeds maxComputeSharedMemorySize");
+    return 0;
+}
+"""
+    cpp = tmp / "fg_flow_select_test.cpp"
+    exe = tmp / ("fg_flow_select_test.exe" if os.name == "nt" else "fg_flow_select_test")
+    cpp.write_text(src, encoding="utf-8")
+    r = subprocess.run(cxx_cmd + ["-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", str(cpp), "-o", str(exe)],
+                       capture_output=True, text=True)
+    if r.returncode:
+        raise SystemExit("fg_flow_select_test.cpp did not compile:\n" + r.stdout + r.stderr)
+    env = dict(os.environ)
+    found_cxx = shutil.which(cxx_cmd[-1]) or shutil.which(cxx_cmd[0])
+    if found_cxx:
+        env["PATH"] = os.path.dirname(found_cxx) + os.pathsep + env.get("PATH", "")
+    r = subprocess.run([str(exe)], env=env)
+    if r.returncode:
+        raise SystemExit(r.returncode)
+
+
+def default_cxx():
+    return os.environ.get("CXX") or shutil.which("g++") or shutil.which("clang++") or shutil.which("c++") or "g++"
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cxx", default="g++")
+    p.add_argument("--cxx", default=default_cxx())
     p.add_argument("--glslang", default=shutil.which("glslangValidator") or shutil.which("glslang"))
     p.add_argument("--no-glslang", action="store_true", help="skip SPIR-V compilation and LDS/barrier checks")
     p.add_argument("--spirv-val", default=shutil.which("spirv-val"))
     a = p.parse_args()
+    cxx_cmd = parse_compiler(a.cxx) or [a.cxx]
 
     comp = SHADERS / "fg_flow.comp"
     source = comp.read_text(encoding="utf-8")
     recipe = (SHADERS / "recipes.toml").read_text(encoding="utf-8")
     if '{ name = "fg_flow_comp", source = "fg_flow.comp", target = "vulkan1.2" }' not in recipe:
         raise SystemExit("recipes.toml lost fg_flow_comp vulkan1.2 entry")
+    if '{ name = "fg_flow_untiled_comp", source = "fg_flow.comp", target = "vulkan1.2", defines = ["FG_FLOW_UNTILED=1"] }' not in recipe:
+        raise SystemExit("recipes.toml lost fg_flow_untiled_comp vulkan1.2 entry")
 
     with tempfile.TemporaryDirectory(prefix="fg-flow-") as tmp:
         t = Path(tmp)
@@ -594,17 +683,19 @@ def main():
         exe = t / ("fg_flow_test.exe" if os.name == "nt" else "fg_flow_test")
         body = shader_as_cpp(source)
         cpp.write_text(HARNESS_HEAD.replace("@SHADER_BODY@", body) + HARNESS_TAIL, encoding="utf-8")
-        r = subprocess.run([a.cxx, "-std=c++20", "-O2", "-ffp-contract=off", "-pthread", "-Wall", "-Wextra", "-Werror",
+        r = subprocess.run(cxx_cmd + ["-std=c++20", "-O2", "-ffp-contract=off", "-pthread", "-Wall", "-Wextra", "-Werror",
                             str(cpp), "-o", str(exe)], capture_output=True, text=True)
         if r.returncode:
             raise SystemExit("fg_flow_test.cpp did not compile:\n" + r.stdout + r.stderr)
         env = dict(os.environ)
-        found_cxx = shutil.which(a.cxx)
+        found_cxx = shutil.which(cxx_cmd[-1]) or shutil.which(cxx_cmd[0])
         if found_cxx:
             env["PATH"] = os.path.dirname(found_cxx) + os.pathsep + env.get("PATH", "")
         r = subprocess.run([str(exe)], env=env)
         if r.returncode:
             raise SystemExit(r.returncode)
+
+        check_flow_fallback_selection(cxx_cmd, t)
 
         if not a.no_glslang:
             if not a.glslang:
@@ -624,6 +715,17 @@ def main():
                     raise SystemExit("spirv-val failed on fg_flow.comp:\n" + r.stdout + r.stderr)
                 print("PASS: spirv-val (--target-env vulkan1.2)")
             check_spirv(b1)
+
+            spv_u = t / "fg_flow_untiled.spv"
+            r = subprocess.run([a.glslang, "-V", "--target-env", "vulkan1.2", "-DFG_FLOW_UNTILED=1", "-o", str(spv_u), str(comp)],
+                               capture_output=True, text=True)
+            if r.returncode:
+                raise SystemExit("glslang failed on fg_flow.comp (-DFG_FLOW_UNTILED=1):\n" + r.stdout + r.stderr)
+            if a.spirv_val:
+                r = subprocess.run([a.spirv_val, "--target-env", "vulkan1.2", str(spv_u)], capture_output=True, text=True)
+                if r.returncode:
+                    raise SystemExit("spirv-val failed on fg_flow_untiled_comp:\n" + r.stdout + r.stderr)
+            check_spirv_untiled(spv_u.read_bytes())
 
 
 if __name__ == "__main__":

@@ -101,6 +101,16 @@ KEEP = {
     # (the barrier bookkeeping's and the upload deferral's declarations: none kept, the context's now, vk_texture.cpp)
     "gpu/vk/vk_work.h": [],
     "gpu/vk/vk_texture.h": [],
+    "gpu/vk/vk_bank.cpp": [
+        # T: scoped to one compute translation (the seed's control words)
+        "seed_cs_control",
+    ],
+    "gpu/vk/vk_programs.cpp": [
+        # T: per-thread census counters, summed by the census; per-thread file handles
+        "use_counters", "own_handle::f", "own_handle::tried",
+        # R: outside the per-op translator in M1 (the load workers' pipeline notes)
+        "load_work::note",
+    ],
 }
 
 

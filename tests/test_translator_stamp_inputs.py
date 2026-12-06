@@ -32,6 +32,8 @@ UNSTAMPED = {
     "mesh_mode.h": "what translation takes of it goes into translator_stamp by value: dev's mesh facts, the record layout",
     "switches.h": "which switch names are gone, read by the stamp itself",
     "vk_api.h": "the host's interface (a menu, input or audio change moves it): what translation reads of it is stamped by value",
+    "vk_direct_ctx.h": "the contexts per-thread and per-stream objects live in (vk_bank.cpp's pointer_table memo): where a "
+                       "memo is kept, not what is emitted",
     "vk_draw.h": "declarations of the draw side, which takes programs and makes none",
     "vk_internal.h": "declarations; the device's facts translation reads are in translator_stamp by value",
     "vk_jobs.h": "the worker threads",

@@ -73,8 +73,9 @@ commit a page, and a word they cannot copy declines the call (the crate's README
 and where it is in the supported build. Each signature is the routine's first reads of its arguments or of a cell the
 hook reads too (at most four words, each found once in the image). The vertex box's and the EPA box's guard is the
 initial bound's address being formed (two words: the page's, its page bits masked, and the low bits'). The world box's
-signature holds its read of the constants' cell (the address's low 12 bits only); no guard covers the word that forms
-the cell's page, so an ExeFS patch that changes only that word passes the clash check.
+signature holds its read of the constants' cell (the address's low 12 bits); its guard is the cell's page being formed
+(its page bits masked) and the five words from there to that read, none of which writes the address's register. An
+ExeFS patch that changes any of those words is refused by the clash check, as for the other rows.
 The callbacks in `src/layout.rs` name addresses from the supported build, and only that build installs them.
 With `HOS_NATIVE_PHYSICS=0`, the sites run lifted and each site still checks its flag.
 

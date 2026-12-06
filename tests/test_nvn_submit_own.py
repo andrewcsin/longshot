@@ -4,8 +4,8 @@ of it still waits for the replay, and a program the game sets again after its bi
 Two pieces of the real source, linked into one program: host/nvn_native.c's submit (nvnQueueSubmitCommands, resolve_deferred,
 submit_handle, submitted, the held submits, flatten and the dead copies' list), the recording (BeginRecording, the deferred
 texture and uniform buffer binds as the build records them, short records, nvnCommandBufferBindProgram, inline_recording)
-with the command buffer's allocator, compiled as C; gpu/vk/vk_replay.cpp's NOP_BIND_PROGRAM and NOP_BIND_TEX cases (with
-payload, prog_check and handles_unchanged), compiled as C++. The back end is the fixture's: a submit is queued, and the
+with the command buffer's allocator, compiled as C (--cc); gpu/vk/vk_replay.cpp's NOP_BIND_PROGRAM and NOP_BIND_TEX cases (with
+payload, prog_check and handles_unchanged), compiled as C++ (--cxx). The back end is the fixture's: a submit is queued, and the
 fixture replays the queue when a case says, as the render thread does behind the game. Cases, one child process each:
 
   - resubmit: a recording with deferred texture and buffer binds is submitted, the game rewrites the arrays, and submits the
@@ -23,8 +23,13 @@ fixture replays the queue when a case says, as the render thread does behind the
     the recording is submitted again: in place (its own flush was replayed), not a copy because the last flush waits.
   - held-release: held; the flush does not write the game's recording (the game may have released it since its submit): its
     prefix is zeroed after the submit, so a flush that raised its mark would write it.
-  - order: the first of two submits of a recording marks it after the second did (two threads): the mark must stay the
-    second's, so a third submit with new arrays still gets a copy while the second waits.
+  - concurrent: another thread submits the recording, its arrays rewritten, between a submission's resolve and its push (the
+    fixture's hos_vcore_away, which the submit calls between the two): the other replays a copy with its own binds, pushed
+    first, and the recording keeps the first's; its mark is the first's, so a third submit with new arrays while the first
+    waits gets a copy too. That copy's submission lets the other's copy go, which the replay passed by then (not only at
+    AddControlMemory or the sweep). HOS_NVN_DEFER_COPY=0 must fail: the other rewrites the recording in place.
+  - concurrent-same: the same with the arrays unchanged: the other still replays a copy (the first holds the recording, and
+    marked by the other, whose push came first, its mark would be passed while the first waits).
   - first: the game rewrites the arrays between the recording and its first submit: that submit's binds, with the switch on
     or off.
   - settle: a copy for the second submission; once the replay passed the first (the last that replays the recording itself),
@@ -45,12 +50,13 @@ fixture replays the queue when a case says, as the render thread does behind the
   - inline: a recording with a program bind called by another (CallCommands, CopyCommands): the call adds the bind's
     pointer record to GetCommandMemoryUsed, as the bind did, with the switch on or off.
 
-Broken builds, one per change, each must fail its case: the mark stored, not raised (order); the inlined bind charged its
+Broken builds, one per change, each must fail its case: a recording another submission holds taken over
+(concurrent-same); the copies not let go at a submission that makes one (concurrent); the inlined bind charged its
 whole record (inline); a first submit's binds not resolved (first); a copy's submission marking the recording (settle); a held mark read as outstanding while anything is held (held-settle) or as the last flush's (held-behind); the bind after a release not noted, let go while still
 bound, or kept after a null bind (program-released); a program bound at its release not noted, or a null bind not recorded
 (program); a program bound on a game queue's state not counted (program-queue). The present's call of release_rebound is checked in the source.
 
-python -I -B tests/test_nvn_submit_own.py [--cxx clang++]   (the C part is compiled by the same driver, -x c)
+python -I -B tests/test_nvn_submit_own.py [--cc clang] [--cxx clang++]   (links with --cxx)
 """
 import argparse
 import os
@@ -64,7 +70,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves t
 from compiler_command import parse_compiler  # noqa: E402
 from srccut import between, block  # noqa: E402
 
-RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+RUN_ALL_ARGS = ["--cc", "{cc}", "--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -118,7 +124,8 @@ void rx_nvn_submit(const uint64_t *h, int n) {
 void rx_nvn_submit_q(const uint64_t *h, int n, uint64_t queue) { (void)queue; rx_nvn_submit(h, n); }
 uint64_t rx_nvn_pushed(void) { return fx_pushed; }
 uint64_t rx_nvn_replayed(void) { return fx_replayed; }
-static int hos_vcore_away(void) { return 0; }
+void (*fx_away)(void);   /* (a case's, once: another thread's submit, between a submission's resolve and its push) */
+static int hos_vcore_away(void) { void (*f)(void) = fx_away; fx_away = NULL; if (f) f(); return 0; }
 static void hos_vcore_back(void) {}
 void hos_renderer_wait(void) {}
 
@@ -179,7 +186,6 @@ uint64_t fx_recording(void) {   /* (the game's: deferred texture binds of stage 
     n_nvnCommandBufferBindUniformBuffersDeferred(&c, NULL);
     return fx_end((nvn_cmd *)(fx_mem + CMD_G));
 }
-void fx_late_mark(uint64_t h, uint64_t after) { int made = 0; submitted(&h, &h, &made, 1, after); }
 void fx_present(void) { const uint64_t none = 0; rx_nvn_submit(&none, 0); }
 uint64_t fx_inline_hw(void) {   /* (a recording with a program bind, called by another: what the call adds to GetCommandMemoryUsed) */
     Ctx c;
@@ -207,7 +213,7 @@ void fx_flush(void) { held_flush(); }
 const uint64_t *fx_job(uint64_t i, int *n) { *n = i < fx_pushed ? fx_jobs[i].n : 0; return fx_jobs[i].h; }
 void fx_free_dead(void) {
     AcquireSRWLockExclusive(&copy_lock);
-    free_dead_copies();
+    free_dead_copies(0);
     ReleaseSRWLockExclusive(&copy_lock);
 }
 int fx_live(uint64_t h) { return ((const copy_prefix *)(uintptr_t)h - 1)->magic == COPY_MAGIC; }
@@ -252,7 +258,7 @@ const uint64_t *fx_job(uint64_t i, int *n);
 void fx_free_dead(void);
 int fx_live(uint64_t h);
 const uint8_t *fx_bind_program(uint64_t *hw, int null_prog);
-void fx_late_mark(uint64_t h, uint64_t after);
+extern void (*fx_away)(void);
 void fx_present(void);
 uint64_t fx_inline_hw(void);
 extern uint64_t fx_pushed, fx_replayed;
@@ -472,19 +478,34 @@ int main(int argc, char **argv) {
         if (!fails) std::printf("PASS: %s: the flush leaves the game's recording alone\n", k);
         return fails ? 1 : 0;
     }
-    if (!std::strcmp(k, "order")) {
+    if (!std::strcmp(k, "concurrent") || !std::strcmp(k, "concurrent-same")) {
+        static bool same;
+        static uint64_t r;
+        same = !std::strcmp(k, "concurrent-same");
         fx_arrays(1);
-        const uint64_t r = fx_recording();
+        r = fx_recording();
+        fx_away = [] {   // (another thread, between this submission's resolve and its push)
+            if (!same) fx_arrays(2);
+            fx_submit(r);
+        };
         fx_submit(r);
-        fx_submit(r);   // (the arrays as they were: no copy)
-        fx_late_mark(r, 1);   // (the first submit's thread marks it now, after the second's: two threads)
-        own(replay_job(0), 1, "the first submission");
-        fx_arrays(2);
-        fx_submit(r);   // (the second still waits: a copy)
-        own(replay_job(1), 1, "the second submission");
-        own(replay_job(2), 2, "the third submission");
+        CHECK(fx_pushed == 2, "FAIL: %llu submissions pushed, not 2", (unsigned long long)fx_pushed);
+        int n = 0;
+        CHECK(fx_job(0, &n)[0] != r, "FAIL: own: the other thread's submission replays the recording, which the first holds "
+              "from its resolve to its mark");
+        CHECK(fx_job(1, &n)[0] == r, "FAIL: the first submission does not replay the recording");
+        own(replay_job(0), same ? 1 : 2, "the other thread's submission");
+        fx_arrays(3);
+        fx_submit(r);   // (the first still waits: a copy; the other's copy, replayed, goes now)
+        CHECK(fx_job(2, &n)[0] != r, "FAIL: own: the third submission replays the recording while the first waits");
+        CHECK(fx_frees == 1, "FAIL: own copies: %d let go at the next submission that made one, 1 wanted (the replayed one)",
+              fx_frees);
+        own(replay_job(1), 1, "the first submission");
+        own(replay_job(2), 3, "the third submission");
+        fx_free_dead();
+        CHECK(fx_frees == 2, "FAIL: %d blocks let go after the replay, 2 wanted", fx_frees);
         CHECK(fx_live(r), "FAIL: the game's recording was let go");
-        if (!fails) std::printf("PASS: %s: a late mark does not lower the recording's\n", k);
+        if (!fails) std::printf("PASS: %s: a submission holds the recording from its resolve to its mark\n", k);
         return fails ? 1 : 0;
     }
     const bool on_queue = !std::strcmp(k, "program-queue");   // (the program case on a game queue's state, not the replay's)
@@ -577,7 +598,9 @@ CASES = [
     ("held-release", {"HOS_NVN_HOLD": "1"}, True, None, None),
     ("held-settle", {"HOS_NVN_HOLD": "1"}, True, None, "submitted again"),
     ("held-behind", {"HOS_NVN_HOLD": "1"}, True, None, "submitted again"),
-    ("order", {}, True, "submitted again", None),
+    ("concurrent", {}, True, "submitted again", None),
+    ("concurrent", {"HOS_NVN_DEFER_COPY": "0"}, False, "submitted again", None),
+    ("concurrent-same", {}, True, "submitted again", None),
     ("inline", {}, True, None, None),
     ("inline", {"HOS_NVN_PROG_COPY": "0"}, True, None, None),
 ]
@@ -585,11 +608,12 @@ SWITCHES = ("HOS_NVN_DEFER_COPY", "HOS_NVN_HOLD", "HOS_NVN_PROG_COPY", "RX_VK_PR
 # (the broken builds, one per change: an anchor of the cut sources, the host's or the replay's, what replaces it, and the cases
 # that must fail on that build)
 BROKEN = [
-    ("while (o < after && !__atomic_compare_exchange_n(q, &o, after, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {}",
-     "__atomic_store_n(q, after, __ATOMIC_RELEASE);", ["order"]),
+    ("if (o & SUBMIT_MARK) break;", "if (0) break;", ["concurrent-same"]),
+    ("    free_dead_copies(1);\n", "", ["concurrent"]),
     ("if (hd.op == NOP_BIND_PROGRAM) hw -=", "if (0) hw -=", ["inline"]),
-    ("if (queued && !resolve_deferred(p, 0)) return h;", "if (!queued || !resolve_deferred(p, 0)) return h;", ["first"]),
-    ("        if (made[i]) continue;\n", "", ["settle"]),
+    ("const int same = queued && !resolve_deferred(p, 0);", "const int same = !queued || !resolve_deferred(p, 0);", ["first"]),
+    ("__atomic_compare_exchange_n(&((copy_prefix *)(uintptr_t)own[i] - 1)->queued, &o, to, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);",
+     "__atomic_store_n(&((copy_prefix *)(uintptr_t)own[i] - 1)->queued, to, __ATOMIC_RELEASE);", ["settle"]),
     ("queued = g < done ?", "queued = 0 ?", ["held-settle"]),
     ("const uint64_t at = done - g > HELD_RING ? done - HELD_RING : g;", "const uint64_t at = done - 1;", ["held-behind"]),
     ("note_rebound(at);", "(void)at;", ["program-released"]),
@@ -668,9 +692,10 @@ def sources():
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--cc", default=os.environ.get("CC") or "clang")
     p.add_argument("--cxx", default=os.environ.get("CXX") or "clang++")
     a = p.parse_args()
-    cxx = parse_compiler(a.cxx)
+    cc_, cxx = parse_compiler(a.cc), parse_compiler(a.cxx)
     host, replay = sources()
     inc = ["-I", str(ROOT / "gpu" / "render"), "-I", str(ROOT / "gpu" / "vk" / "compat")]
     if os.name != "nt":
@@ -682,7 +707,8 @@ def main():
         def cc(name, text):   # (.c or .cpp)
             (t / name).write_text(text, encoding="utf-8")
             lang = ["-x", "c++", "-std=c++20"] if name.endswith(".cpp") else ["-x", "c", "-std=gnu11", "-fno-strict-aliasing"]
-            subprocess.run(cxx + lang + ["-O1"] + warn + inc + ["-c", str(t / name), "-o", str(t / (name + ".o"))], check=True)
+            subprocess.run((cxx if name.endswith(".cpp") else cc_) + lang + ["-O1"] + warn + inc + ["-c", str(t / name), "-o",
+                           str(t / (name + ".o"))], check=True)
             return t / (name + ".o")
 
         def link(name, objs):

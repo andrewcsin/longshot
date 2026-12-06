@@ -152,23 +152,27 @@ pub fn main_image() -> MainImage {
     }
 }
 
-// Set at game initialization before any guest thread runs. Replaced for each new image.
+// Published once, at game_init (`switches::apply`), on the host's main thread before any guest thread runs; read
+// without a lock by hooks on every thread. Unset reads as unknown.
 #[cfg(not(feature = "fake"))]
-static EXEFS_WRITES: std::sync::RwLock<Option<Vec<(u64, u64)>>> = std::sync::RwLock::new(None);
+static EXEFS_WRITES: std::sync::OnceLock<Option<Box<[(u64, u64)]>>> = std::sync::OnceLock::new();
 
-/// Publish a build's sorted, disjoint patch intervals in guest coordinates, or unknown.
+/// Publish a build's sorted, disjoint patch intervals in guest coordinates, or unknown (`None`, also for a list that is
+/// not sorted and disjoint). The game publishes once, at its start: a later call is ignored (the stand-in host takes
+/// every call, for tests).
 pub fn set_exefs_writes(ranges: Option<Vec<(u64, u64)>>) {
     let ranges = ranges.filter(|v| v.iter().all(|&(lo, hi)| lo < hi) && v.windows(2).all(|w| w[0].1 <= w[1].0));
     #[cfg(feature = "fake")]
     crate::fake::set_patch_ranges(ranges);
     #[cfg(not(feature = "fake"))]
     {
-        *EXEFS_WRITES.write().unwrap() = ranges;
+        let _ = EXEFS_WRITES.set(ranges.map(Vec::into_boxed_slice));
     }
 }
 
-/// Whether any build-time ExeFS patch could write a byte in these (address, length) spans.
-/// A missing manifest or an overflowing query cannot establish that data is stock.
+/// Whether any build-time ExeFS patch could write a byte in these (address, length) spans: `None` (unknown) before the
+/// list is published, when the build's list carries no ranges, or when a span wraps. No lock: a hook may ask on every
+/// call.
 #[must_use]
 pub fn exefs_overlaps(spans: &[(u64, u64)]) -> Option<bool> {
     #[cfg(feature = "fake")]
@@ -177,10 +181,12 @@ pub fn exefs_overlaps(spans: &[(u64, u64)]) -> Option<bool> {
     }
     #[cfg(not(feature = "fake"))]
     {
-        overlap(EXEFS_WRITES.read().unwrap().as_deref()?, spans)
+        overlap(EXEFS_WRITES.get()?.as_deref()?, spans)
     }
 }
 
+/// Whether any of `spans` (address, length) meets one of `writes` (sorted, disjoint `[lo, hi)`); `None` when a span
+/// wraps. An empty span meets nothing.
 fn overlap(writes: &[(u64, u64)], spans: &[(u64, u64)]) -> Option<bool> {
     for &(a, len) in spans {
         let end = a.checked_add(len)?;
@@ -220,5 +226,32 @@ pub fn build_id() -> String {
     #[cfg(feature = "fake")]
     {
         crate::fake::build_id()
+    }
+}
+
+#[cfg(test)]
+mod overlap_tests {
+    use super::overlap;
+
+    #[test]
+    fn a_span_meets_a_patch_when_they_share_a_byte() {
+        let writes = [(0x100, 0x108), (0x200, 0x201)];
+        // touching either end, inside, around: met
+        for span in [(0x100, 1), (0x107, 1), (0xff, 2), (0x104, 2), (0xf0, 0x200), (0x200, 1), (0x1ff, 2)] {
+            assert_eq!(overlap(&writes, &[span]), Some(true), "{span:x?}");
+        }
+        // just before, just after, between, past the last, empty: not met
+        for span in [(0xf8, 8), (0x108, 8), (0x108, 0xf8), (0x201, 0x100), (0x104, 0), (0, 0)] {
+            assert_eq!(overlap(&writes, &[span]), Some(false), "{span:x?}");
+        }
+        // any of several
+        assert_eq!(overlap(&writes, &[(0, 0x10), (0x1f0, 0x20)]), Some(true));
+        assert_eq!(overlap(&writes, &[(0, 0x10), (0x108, 0x10)]), Some(false));
+        // no patch, no span
+        assert_eq!(overlap(&[], &[(0x100, 8)]), Some(false));
+        assert_eq!(overlap(&writes, &[]), Some(false));
+        // a span that wraps: unknown, not "not met"
+        assert_eq!(overlap(&writes, &[(u64::MAX, 2)]), None);
+        assert_eq!(overlap(&writes, &[(0x100, 1), (u64::MAX, 2)]), Some(true));
     }
 }

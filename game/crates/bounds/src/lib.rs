@@ -84,6 +84,8 @@ struct Piece {
     site: &'static str,
     entry: u64,
     code: &'static [(u64, u64)],
+    /// The routine's working area below the stack top: every byte of it that no predicted group names keeps its value.
+    working: usize,
     plain: SiteFn,
     check: SiteFn,
     ab: SiteFn,
@@ -94,6 +96,7 @@ const MODEL_BOX: Piece = Piece {
     site: "bounds.modelBox",
     entry: layout::BOX,
     code: layout::BOX_CODE,
+    working: layout::BOX_FRAME,
     plain: |cx| run::<8, false>(&MODEL_BOX, cx),
     check: |cx| run::<8, true>(&MODEL_BOX, cx),
     ab: |cx| if ab_off() { 0 } else { run::<8, false>(&MODEL_BOX, cx) },
@@ -104,6 +107,7 @@ const BOUNDING_SPHERE: Piece = Piece {
     site: "bounds.boundingSphere",
     entry: layout::BOUNDING_SPHERE,
     code: layout::BOUNDING_SPHERE_CODE,
+    working: layout::FRAME as usize,
     plain: |cx| run::<2, false>(&BOUNDING_SPHERE, cx),
     check: |cx| run::<2, true>(&BOUNDING_SPHERE, cx),
     ab: |cx| if ab_off() { 0 } else { run::<2, false>(&BOUNDING_SPHERE, cx) },
@@ -185,6 +189,7 @@ fn run<const FRAME_GROUPS: usize, const CHECK: bool>(piece: &Piece, cx: &mut Sit
         let r = Regs::of(cx);
         // The populated-model caller consumes its box in memory. Only the empty model preserves its first argument.
         let args = if id == MODEL_BOX.slot { usize::from(frame[3].len == 0) } else { 2 };
+        let working = Working::before(r.x[31], piece.working, &frame);
         INSIDE.set(true);
         // SAFETY: the guest context belongs to the calling thread. The re-entered hook declines via INSIDE.
         let ran = unsafe { host_sys::call::run_on(native_hook::regs::ctx(cx), piece.entry) };
@@ -199,7 +204,7 @@ fn run<const FRAME_GROUPS: usize, const CHECK: bool>(piece: &Piece, cx: &mut Sit
             host_sys::log::info(&format!("{} MISMATCH {message}", piece.site));
             differs = true;
         };
-        compare_memory(&out, &frame, &mut mismatch);
+        compare_memory(&out, &frame, working.as_ref(), &mut mismatch);
         for difference in native_hook::check::seen_differences(&r, &got, 0) {
             mismatch(difference);
         }
@@ -227,7 +232,48 @@ fn run<const FRAME_GROUPS: usize, const CHECK: bool>(piece: &Piece, cx: &mut Sit
     1
 }
 
-fn compare_memory(out: &Output, frame: &[Output], mismatch: &mut impl FnMut(String)) {
+/// Check mode's picture of a whole function's working area: its bytes at the call, with every group the kernel
+/// predicts laid over them. The routine leaves every other byte of the area as it was.
+struct Working {
+    bottom: u64,
+    len: usize,
+    expected: [u8; layout::BOX_FRAME],
+}
+impl Working {
+    /// `None` when the area cannot be copied whole, or a predicted group falls outside it.
+    fn before(sp: u64, len: usize, frame: &[Output]) -> Option<Self> {
+        let bottom = sp.checked_sub(len as u64)?;
+        let mut expected = [0; layout::BOX_FRAME];
+        let area = expected.get_mut(..len)?;
+        if !input::snapshot(bottom, area) {
+            return None;
+        }
+        // A group whose incoming bytes check mode could not copy keeps them: the area's copy already holds them.
+        for part in frame.iter().filter(|p| p.len != 0 && !p.unknown) {
+            let i = usize::try_from(part.at.checked_sub(bottom)?).ok()?;
+            area.get_mut(i..i.checked_add(part.len)?)?.copy_from_slice(&part.expected[..part.len]);
+        }
+        Some(Self { bottom, len, expected })
+    }
+    /// Every byte of the area after the lifted run against the prediction: `false` when it cannot be copied.
+    fn compare(&self, mismatch: &mut impl FnMut(String)) -> bool {
+        let mut now = [0; layout::BOX_FRAME];
+        if !input::snapshot(self.bottom, &mut now[..self.len]) {
+            return false;
+        }
+        for (i, (&want, &have)) in self.expected[..self.len].iter().zip(&now[..self.len]).enumerate() {
+            if want != have {
+                let (at, below) = (self.bottom + i as u64, self.len - i);
+                mismatch(format!("frame byte at {at:#x} (stack top - {below:#x}) native {want:02x} lifted {have:02x}"));
+            }
+        }
+        true
+    }
+}
+
+fn compare_memory(out: &Output, frame: &[Output], working: Option<&Working>, mismatch: &mut impl FnMut(String)) {
+    // The whole working area when check mode could copy it before and after the lifted run, else the predicted groups.
+    let whole = working.is_some_and(|w| w.compare(&mut *mismatch));
     let mut compare = |name: &str, part: &Output, snapshot: Option<&[u8]>| {
         let local;
         let bytes = if let Some(bytes) = snapshot {
@@ -247,6 +293,9 @@ fn compare_memory(out: &Output, frame: &[Output], mismatch: &mut impl FnMut(Stri
     };
     if out.len != 0 {
         compare("output", out, None);
+    }
+    if whole {
+        return;
     }
     let active = frame.iter().filter(|p| p.len != 0 && !p.unknown);
     let Some(first) = active.clone().map(|p| p.at).min() else { return };

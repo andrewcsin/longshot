@@ -33,7 +33,11 @@ import zlib
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
 FRAME_NUM_RE = re.compile(r"(\d+)")
 AA_METRICS = ("luma_mad", "oscillation_index", "edge_variance")
+MIN_HOST_FPS_CAP = 30
 MAX_MOVING_FPS_CAP = 30
+UNCAPPED_FPS_MAX = 1000
+CAPTURE_GATE_PAD = 4
+CAPTURE_MAX_EXTRA = 16
 SKIP_TITLE = "system/skip-title:skip_title_screen=1"
 
 try:
@@ -337,10 +341,57 @@ def list_frame_pngs(directory: Path) -> list[Path]:
     return sorted(pngs, key=_frame_sort_key)
 
 
-def measure_dir(directory: Path, roi: tuple[int, int, int, int] | None = None) -> dict:
+def validate_frame_sequence(pngs: list[Path], directory: Path | str = "",
+                            expected_frames: int | None = None) -> tuple[int, int]:
+    """Verify PNG filenames form a complete, duplicate-free, consecutive frame sequence."""
+    label = f"{directory}: " if directory else ""
+    if len(pngs) < 3:
+        raise ValueError(f"{label}need at least 3 PNG frames; found {len(pngs)}")
+    nums: list[int] = []
+    for p in pngs:
+        num = _frame_number(p)
+        if num is None:
+            raise ValueError(f"{label}{p.name} has no frame number")
+        nums.append(num)
+    if expected_frames is not None and len(nums) != expected_frames:
+        raise ValueError(f"{label}expected {expected_frames} frames, got {len(nums)}")
+    seen: set[int] = set()
+    for num in nums:
+        if num in seen:
+            raise ValueError(f"{label}duplicate frame number {num}")
+        seen.add(num)
+    for prev, curr in zip(nums, nums[1:]):
+        if curr != prev + 1:
+            raise ValueError(f"{label}non-contiguous frame sequence: frame {prev} followed by {curr}")
+    return nums[0], nums[-1]
+
+
+def finalize_capture_window(shots_dir: Path, expected_frames: int,
+                            max_extra: int = CAPTURE_MAX_EXTRA) -> tuple[int, int]:
+    """Validate raw RX_VK_SHOT_GO shots are contiguous within [expected_frames, expected_frames + max_extra]
+    and trim trailing gate-pad frames so shots_dir holds the exact contiguous window."""
+    raw_pngs = list_frame_pngs(shots_dir)
+    validate_frame_sequence(raw_pngs, directory=shots_dir)
+    if len(raw_pngs) < expected_frames:
+        raise ValueError(f"{shots_dir}: partial capture: expected {expected_frames} frames, got {len(raw_pngs)}")
+    if len(raw_pngs) > expected_frames + max_extra:
+        raise ValueError(
+            f"{shots_dir}: unexpected extra frames: expected {expected_frames} (+<= {max_extra} gate pad), "
+            f"got {len(raw_pngs)}"
+        )
+    for extra in raw_pngs[expected_frames:]:
+        extra.unlink()
+    return validate_frame_sequence(list_frame_pngs(shots_dir), directory=shots_dir, expected_frames=expected_frames)
+
+
+def measure_dir(directory: Path, roi: tuple[int, int, int, int] | None = None,
+                require_contiguous: bool = False,
+                expected_frames: int | None = None) -> dict:
     pngs = list_frame_pngs(directory)
     if len(pngs) < 3:
         raise ValueError(f"{directory}: need at least 3 PNG frames; found {len(pngs)}")
+    if require_contiguous or expected_frames is not None:
+        validate_frame_sequence(pngs, directory=directory, expected_frames=expected_frames)
     acc = None
     full_w = full_h = 0
     nums: list[int] = []
@@ -357,14 +408,37 @@ def measure_dir(directory: Path, roi: tuple[int, int, int, int] | None = None) -
             nums.append(num)
     res = acc.finish(roi=roi)
     res["dir"] = str(directory)
+    res["full_width"] = full_w
+    res["full_height"] = full_h
     res["frame_range"] = [min(nums), max(nums)] if len(nums) == len(pngs) else None
     return res
 
 
+def validate_comparable_captures(ma: dict, mb: dict) -> None:
+    """Reject comparing captures with mismatched dimensions, ROI, frame count, or non-contiguous ranges."""
+    size_a = (ma.get("full_width", ma["width"]), ma.get("full_height", ma["height"]))
+    size_b = (mb.get("full_width", mb["width"]), mb.get("full_height", mb["height"]))
+    if size_a != size_b:
+        raise ValueError(f"mismatched frame dimensions: A={size_a[0]}x{size_a[1]} vs B={size_b[0]}x{size_b[1]}")
+    if (ma["width"], ma["height"]) != (mb["width"], mb["height"]):
+        raise ValueError(f"mismatched cropped dimensions: A={ma['width']}x{ma['height']} vs B={mb['width']}x{mb['height']}")
+    if ma.get("roi") != mb.get("roi"):
+        raise ValueError(f"mismatched ROI: A={ma.get('roi')!r} vs B={mb.get('roi')!r}")
+    if ma["frames"] != mb["frames"]:
+        raise ValueError(f"mismatched frame count: A={ma['frames']} vs B={mb['frames']}")
+    for label, m in (("A", ma), ("B", mb)):
+        fr = m.get("frame_range")
+        if not fr or len(fr) != 2 or (fr[1] - fr[0] + 1) != m["frames"]:
+            raise ValueError(f"run {label} does not span {m['frames']} consecutive frames (frame_range={fr!r})")
+
+
 def validate_capture_mode(stationary: bool, fps_cap: int | None) -> None:
-    """Reject moving-camera captures without a <=30 FPS cap (RX_VK_SHOT_EVERY=1 860M readback skew)."""
-    if fps_cap is not None and fps_cap <= 0:
-        raise ValueError(f"fps_cap must be positive; got {fps_cap}")
+    """Reject moving-camera captures without a 30 FPS cap and any cap outside host fps_of's 30..1000 range."""
+    if fps_cap is not None and (fps_cap < MIN_HOST_FPS_CAP or fps_cap > UNCAPPED_FPS_MAX):
+        raise ValueError(
+            f"fps_cap must be between {MIN_HOST_FPS_CAP} and {UNCAPPED_FPS_MAX} "
+            f"(host fps_of maps <{MIN_HOST_FPS_CAP} to 60); got {fps_cap}"
+        )
     if not stationary and (fps_cap is None or fps_cap > MAX_MOVING_FPS_CAP):
         raise ValueError(
             f"moving-camera RX_VK_SHOT_EVERY=1 capture requires fps_cap <= {MAX_MOVING_FPS_CAP} "
@@ -372,7 +446,8 @@ def validate_capture_mode(stationary: bool, fps_cap: int | None) -> None:
         )
 
 
-def read_present_intervals_ms(path: Path, frame_range: tuple[int, int] | None = None) -> list[float]:
+def read_present_intervals_ms(path: Path, frame_range: tuple[int, int] | None = None,
+                              require_complete: bool = False) -> list[float]:
     with open(path, encoding="utf-8", newline="") as f:
         reader = csv.DictReader(f)
         if not reader.fieldnames or "interval_ns" not in reader.fieldnames:
@@ -381,6 +456,7 @@ def read_present_intervals_ms(path: Path, frame_range: tuple[int, int] | None = 
             raise ValueError(f"{path}: frame_range requested but missing frame column")
         lo, hi = frame_range if frame_range is not None else (None, None)
         intervals: list[int] = []
+        seen_frames: set[int] = set()
         for idx, row in enumerate(reader):
             raw_iv = row.get("interval_ns")
             if raw_iv is None or raw_iv == "":
@@ -392,12 +468,23 @@ def read_present_intervals_ms(path: Path, frame_range: tuple[int, int] | None = 
                 fr = int(raw_fr)
                 if fr < lo or fr > hi:
                     continue
+                if require_complete and fr in seen_frames:
+                    raise ValueError(f"{path}: duplicate frame {fr} in present trace")
+                seen_frames.add(fr)
             val = int(raw_iv)
             if idx == 0 and val == 0:
                 continue  # First present has no preceding interval (scripts/profiling/cpu.py).
             if val <= 0:
                 raise ValueError(f"{path}: non-positive interval_ns {val} at row {idx + 1}")
             intervals.append(val)
+    if require_complete and frame_range is not None:
+        expected = set(range(lo, hi + 1))
+        missing = sorted(expected - seen_frames)
+        if missing:
+            raise ValueError(
+                f"{path}: incomplete present trace for frames {lo}..{hi} "
+                f"(missing {len(missing)} frame(s), first missing: {missing[0]})"
+            )
     if not intervals:
         raise ValueError(f"{path}: no valid present intervals" + (f" in frames {frame_range}" if frame_range else ""))
     return [ns / 1e6 for ns in intervals]
@@ -405,10 +492,11 @@ def read_present_intervals_ms(path: Path, frame_range: tuple[int, int] | None = 
 
 def check_presents_parity(path_a: Path, path_b: Path, max_rel_diff: float = 0.10,
                           range_a: tuple[int, int] | None = None,
-                          range_b: tuple[int, int] | None = None) -> dict:
+                          range_b: tuple[int, int] | None = None,
+                          require_complete: bool = False) -> dict:
     """Assert two captures ran with matching median present frame-step intervals."""
-    a = read_present_intervals_ms(Path(path_a), frame_range=range_a)
-    b = read_present_intervals_ms(Path(path_b), frame_range=range_b)
+    a = read_present_intervals_ms(Path(path_a), frame_range=range_a, require_complete=require_complete)
+    b = read_present_intervals_ms(Path(path_b), frame_range=range_b, require_complete=require_complete)
     med_a = statistics.median(a)
     med_b = statistics.median(b)
     rel_diff = abs(med_a - med_b) / max(med_a, med_b)
@@ -491,13 +579,17 @@ def cmd_compare(args) -> int:
     try:
         roi = parse_roi(args.roi)
         pa, pb = _resolve_presents_pair(args)
-        ma = measure_dir(Path(args.dir_a), roi=roi)
-        mb = measure_dir(Path(args.dir_b), roi=roi)
+        ma = measure_dir(Path(args.dir_a), roi=roi, require_contiguous=True)
+        mb = measure_dir(Path(args.dir_b), roi=roi, require_contiguous=True)
+        validate_comparable_captures(ma, mb)
         parity = None
         if pa and pb:
             ra = tuple(ma["frame_range"]) if ma["frame_range"] and _has_frame_column(pa) else None
             rb = tuple(mb["frame_range"]) if mb["frame_range"] and _has_frame_column(pb) else None
-            parity = check_presents_parity(pa, pb, max_rel_diff=args.max_step_diff, range_a=ra, range_b=rb)
+            parity = check_presents_parity(
+                pa, pb, max_rel_diff=args.max_step_diff, range_a=ra, range_b=rb,
+                require_complete=(ra is not None and rb is not None),
+            )
     except (OSError, ValueError, zlib.error, struct.error) as e:
         print(f"shimmer compare: {e}", file=sys.stderr)
         return 2
@@ -543,18 +635,36 @@ def _parse_env_list(items: list[str]) -> dict[str, str]:
 
 
 def _merge_longshot_set(extra_val: str) -> str:
-    items = [s.strip() for s in extra_val.split(",") if s.strip()]
-    if any("skip_title_screen=" in s for s in items):
-        return ",".join(items)
-    return ",".join([SKIP_TITLE] + items)
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    from devtools import runset
+    # Preserve the supplied LONGSHOT_SET intact (including escaped commas `\,`) and append SKIP_TITLE
+    # last so run_set.rs's later-entry-wins rule gives skip_title_screen=1 explicit precedence.
+    return runset.joined(extra_val, [SKIP_TITLE])
 
 
 RESERVED_CAPTURE_ENV = frozenset({
     "RX_VK_SHOT_EVERY",
+    "RX_VK_SHOT_FROM",
+    "RX_VK_SHOT_TO",
     "RX_VK_SHOTS",
     "RX_VK_SHOT_GO",
     "HOS_PRESENT_TRACE",
+    "HOS_ENV_FILE",
 })
+
+
+def timing_queue_wrapper(desc: str, name: str = "shimmer") -> list[str]:
+    """Run a shimmer capture in the PC job queue's timing mode for the whole game run."""
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    from devtools import common
+    return [
+        sys.executable, "-I", os.path.join(common.SCRIPTS, "dev.py"), "queue", "run", name,
+        "--mode", "timing", "--desc", desc, "--",
+    ]
 
 
 def build_capture_plan(args) -> dict:
@@ -571,14 +681,16 @@ def build_capture_plan(args) -> dict:
     if reserved_clash:
         raise ValueError(f"--env cannot override reserved capture key(s): {', '.join(reserved_clash)}")
 
-    effective_fps_cap = args.fps_cap
     if "HOS_FPS_MAX" in extra_env:
         try:
             effective_fps_cap = int(extra_env["HOS_FPS_MAX"])
         except ValueError as exc:
             raise ValueError(f"--env HOS_FPS_MAX must be an integer; got {extra_env['HOS_FPS_MAX']!r}") from exc
-    if effective_fps_cap == 0:
-        effective_fps_cap = None
+    elif args.fps_cap == 0:
+        # --fps-cap 0 is the CLI shorthand for uncapped; host fps_of requires 1000 (0 maps to 60).
+        effective_fps_cap = UNCAPPED_FPS_MAX
+    else:
+        effective_fps_cap = args.fps_cap
     validate_capture_mode(stationary=stationary, fps_cap=effective_fps_cap)
 
     scripts_dir = str(Path(__file__).resolve().parent)
@@ -598,18 +710,15 @@ def build_capture_plan(args) -> dict:
         "HOS_SYSTEM_MODS_OFF": "discord",
         "HOS_WINDOW_NOACTIVATE": "1",
         "RX_VK_AUTO_PRESET": "0",
+        "HOS_FPS_MAX": str(effective_fps_cap),
         # RX_VK_SHOT_GO captures every present while the file exists; large SHOT_EVERY suppresses warmup shots.
         "RX_VK_SHOT_EVERY": "999999",
     })
-    if effective_fps_cap is not None:
-        base_env["HOS_FPS_MAX"] = str(effective_fps_cap)
-    else:
-        base_env.pop("HOS_FPS_MAX", None)
     for k, v in extra_env.items():
         if k == "LONGSHOT_SET":
             base_env[k] = _merge_longshot_set(v)
-        elif k == "HOS_FPS_MAX" and effective_fps_cap is None:
-            base_env.pop("HOS_FPS_MAX", None)
+        elif k == "HOS_FPS_MAX":
+            base_env[k] = str(effective_fps_cap)
         else:
             base_env[k] = v
 
@@ -619,13 +728,21 @@ def build_capture_plan(args) -> dict:
         shots_dir = os.path.join(run_dir, "shots")
         go_file = os.path.join(run_dir, "shot.go")
         presents_csv = os.path.join(run_dir, "presents.csv")
-        run_env = dict(base_env, RX_VK_SHOTS=shots_dir, RX_VK_SHOT_GO=go_file, HOS_PRESENT_TRACE=presents_csv)
+        env_file = os.path.join(run_dir, "empty.env")
+        run_env = dict(
+            base_env,
+            RX_VK_SHOTS=shots_dir,
+            RX_VK_SHOT_GO=go_file,
+            HOS_PRESENT_TRACE=presents_csv,
+            HOS_ENV_FILE=env_file,
+        )
         runs.append({
             "index": i,
             "dir": run_dir,
             "shots": shots_dir,
             "go_file": go_file,
             "presents_csv": presents_csv,
+            "env_file": env_file,
             "env": run_env,
         })
     return {
@@ -649,9 +766,9 @@ def _check_clean_run_dir(run: dict) -> None:
     shots = Path(run["shots"])
     if shots.is_dir() and any(p.suffix.lower() == ".png" for p in shots.iterdir()):
         raise ValueError(f"stale PNGs in {shots}; use a fresh --out directory")
-    for p in (Path(run["go_file"]), Path(run["presents_csv"])):
-        if p.exists():
-            raise ValueError(f"stale capture artifact {p}; use a fresh --out directory")
+    for key in ("go_file", "presents_csv", "env_file"):
+        if key in run and Path(run[key]).exists():
+            raise ValueError(f"stale capture artifact {run[key]}; use a fresh --out directory")
 
 
 def cmd_capture(args) -> int:
@@ -686,6 +803,7 @@ def cmd_capture(args) -> int:
     results = []
     for run in plan["runs"]:
         os.makedirs(run["shots"], exist_ok=True)
+        Path(run["env_file"]).write_text("", encoding="utf-8")
         with gametests.without_switches():
             session = longshot_bridge.start_session(
                 plan["runtime"],
@@ -695,23 +813,46 @@ def cmd_capture(args) -> int:
                 ready="present",
                 headless=plan["headless"],
                 timeout=1800,
-                wrapper=gametests.queue_wrapper(f"shimmer {plan['save']} run {run['index']}", "shimmer"),
+                wrapper=timing_queue_wrapper(
+                    f"shimmer {plan['save']} run {run['index']}", f"shimmer-run-{run['index']}"
+                ),
             )
         try:
-            session.request("wait", timeout=plan["timeout"], event="in_play")
-            if plan["warmup"] > 0:
-                session.request("wait", timeout=max(30, plan["warmup"] / 5), event="present", frames=plan["warmup"])
-            Path(run["go_file"]).write_text("go\n", encoding="utf-8")
+            bridge = session.connect()
             try:
-                session.request("wait", timeout=max(60, plan["frames"] / 2), event="present", frames=plan["frames"])
+                longshot_bridge.check(bridge.request("wait", timeout=plan["timeout"], event="in_play"))
+                if plan["warmup"] > 0:
+                    longshot_bridge.check(
+                        bridge.request("wait", timeout=max(30, plan["warmup"] / 5), event="present", frames=plan["warmup"])
+                    )
+                Path(run["go_file"]).write_text("go\n", encoding="utf-8")
+                try:
+                    wait_frames = plan["frames"] + CAPTURE_GATE_PAD
+                    longshot_bridge.check(
+                        bridge.request("wait", timeout=max(60, wait_frames / 2), event="present", frames=wait_frames)
+                    )
+                finally:
+                    if os.path.exists(run["go_file"]):
+                        os.unlink(run["go_file"])
+                longshot_bridge.check(bridge.request("wait", timeout=30, event="present", frames=15))
             finally:
-                if os.path.exists(run["go_file"]):
-                    os.unlink(run["go_file"])
-            session.request("wait", timeout=30, event="present", frames=15)
+                bridge.close()
         finally:
             session.stop(timeout=30, terminate=True)
         try:
-            results.append(measure_dir(Path(run["shots"]), roi=roi))
+            finalize_capture_window(Path(run["shots"]), expected_frames=plan["frames"])
+            res = measure_dir(
+                Path(run["shots"]),
+                roi=roi,
+                require_contiguous=True,
+                expected_frames=plan["frames"],
+            )
+            read_present_intervals_ms(
+                Path(run["presents_csv"]),
+                frame_range=tuple(res["frame_range"]),
+                require_complete=True,
+            )
+            results.append(res)
         except (OSError, ValueError, zlib.error, struct.error) as e:
             print(f"shimmer capture: run {run['index']} analysis failed: {e}", file=sys.stderr)
             return 2
@@ -720,17 +861,19 @@ def cmd_capture(args) -> int:
     ok = True
     if len(results) >= 2:
         try:
-            ra0 = tuple(results[0]["frame_range"]) if results[0]["frame_range"] else None
+            ra0 = tuple(results[0]["frame_range"])
             parities = []
             aas = []
             for idx in range(1, len(results)):
-                rai = tuple(results[idx]["frame_range"]) if results[idx]["frame_range"] else None
+                validate_comparable_captures(results[0], results[idx])
+                rai = tuple(results[idx]["frame_range"])
                 parity = check_presents_parity(
                     Path(plan["runs"][0]["presents_csv"]),
                     Path(plan["runs"][idx]["presents_csv"]),
                     max_rel_diff=plan["max_step_diff"],
                     range_a=ra0,
                     range_b=rai,
+                    require_complete=True,
                 )
                 aa = check_aa_repeatability(results[0], results[idx], max_rel_diff=plan["max_aa_diff"])
                 parities.append(parity)

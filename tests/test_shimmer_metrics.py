@@ -184,15 +184,20 @@ class ShimmerMetricsTests(unittest.TestCase):
     def test_capture_mode_guard_for_860m_readback_skew(self):
         self.shimmer.validate_capture_mode(stationary=True, fps_cap=None)
         self.shimmer.validate_capture_mode(stationary=True, fps_cap=30)
+        self.shimmer.validate_capture_mode(stationary=True, fps_cap=1000)
         self.shimmer.validate_capture_mode(stationary=False, fps_cap=30)
-        self.shimmer.validate_capture_mode(stationary=False, fps_cap=24)
 
         with self.assertRaisesRegex(ValueError, "30"):
             self.shimmer.validate_capture_mode(stationary=False, fps_cap=None)
         with self.assertRaisesRegex(ValueError, "30"):
             self.shimmer.validate_capture_mode(stationary=False, fps_cap=60)
-        with self.assertRaises(ValueError):
-            self.shimmer.validate_capture_mode(stationary=True, fps_cap=0)
+        with self.assertRaisesRegex(ValueError, "30"):
+            self.shimmer.validate_capture_mode(stationary=False, fps_cap=1000)
+        for bad_cap in (-1, 0, 24, 29, 1001):
+            with self.assertRaisesRegex(ValueError, "30"):
+                self.shimmer.validate_capture_mode(stationary=True, fps_cap=bad_cap)
+            with self.assertRaisesRegex(ValueError, "30"):
+                self.shimmer.validate_capture_mode(stationary=False, fps_cap=bad_cap)
 
     def test_presents_csv_step_parity_and_capture_window(self):
         csv_a = self.root / "presents_a.csv"
@@ -312,42 +317,51 @@ class ShimmerMetricsTests(unittest.TestCase):
                                capture_output=True, text=True)
         self.assertEqual(r_bad.returncode, 1, r_bad.stderr)
 
-        # Guard blocks --moving --fps-cap 60, --moving --fps-cap 0, --fps-cap -1, --moving --env HOS_FPS_MAX=120,
+        # Guard blocks --moving --fps-cap 60, --moving --fps-cap 0, --moving --fps-cap 24, --fps-cap 24,
+        # --fps-cap -1, --fps-cap 1001, --env HOS_FPS_MAX=0/24/1001, --moving --env HOS_FPS_MAX=120/1000,
         # and reserved capture-control keys in --env.
         for extra in (["--moving", "--fps-cap", "60"], ["--moving", "--fps-cap", "0"],
-                      ["--fps-cap", "-1"], ["--moving", "--fps-cap", "30", "--env", "HOS_FPS_MAX=120"],
-                      ["--env", "RX_VK_SHOT_EVERY=1"], ["--env", "RX_VK_SHOTS=foo"],
+                      ["--moving", "--fps-cap", "24"], ["--fps-cap", "24"],
+                      ["--fps-cap", "-1"], ["--fps-cap", "1001"],
+                      ["--env", "HOS_FPS_MAX=0"], ["--env", "HOS_FPS_MAX=24"], ["--env", "HOS_FPS_MAX=1001"],
+                      ["--moving", "--fps-cap", "30", "--env", "HOS_FPS_MAX=120"],
+                      ["--moving", "--fps-cap", "30", "--env", "HOS_FPS_MAX=1000"],
+                      ["--env", "RX_VK_SHOT_EVERY=1"], ["--env", "RX_VK_SHOT_FROM=1"],
+                      ["--env", "RX_VK_SHOT_TO=60"], ["--env", "RX_VK_SHOTS=foo"],
                       ["--env", "RX_VK_SHOT_GO=foo"], ["--env", "HOS_PRESENT_TRACE=foo"],
+                      ["--env", "HOS_ENV_FILE=foo"],
                       ["--runs", "0"], ["--frames", "2"], ["--warmup", "-1"]):
             r_block = subprocess.run([sys.executable, "-I", "-B", str(DEV_SCRIPT), "shimmer", "capture",
                                       *extra, "--dry-run"],
                                      capture_output=True, text=True)
             self.assertNotEqual(r_block.returncode, 0, f"expected failure for {extra}")
 
-        # Stationary uncapped capture via --fps-cap 0 or --env HOS_FPS_MAX=0 omits HOS_FPS_MAX.
-        for extra in (["--fps-cap", "0"], ["--env", "HOS_FPS_MAX=0"]):
+        # Stationary uncapped capture via --fps-cap 0 or --env HOS_FPS_MAX=1000 sets HOS_FPS_MAX=1000.
+        for extra in (["--fps-cap", "0"], ["--env", "HOS_FPS_MAX=1000"]):
             r_uncap = subprocess.run([sys.executable, "-I", "-B", str(DEV_SCRIPT), "shimmer", "capture",
                                       *extra, "--dry-run"],
                                      capture_output=True, text=True)
             self.assertEqual(r_uncap.returncode, 0, r_uncap.stderr)
             plan_u = json.loads(r_uncap.stdout)
-            self.assertIsNone(plan_u["fps_cap"])
-            self.assertNotIn("HOS_FPS_MAX", plan_u["runs"][0]["env"])
+            self.assertEqual(plan_u["fps_cap"], 1000)
+            self.assertEqual(plan_u["runs"][0]["env"]["HOS_FPS_MAX"], "1000")
             self.assertEqual(plan_u["runs"][0]["env"]["RX_VK_AUTO_PRESET"], "0")
+            self.assertEqual(plan_u["runs"][0]["env"]["HOS_ENV_FILE"], plan_u["runs"][0]["env_file"])
 
-        # --env LONGSHOT_SET merges SKIP_TITLE instead of clobbering it.
+        # --env LONGSHOT_SET preserves escaped commas intact and appends SKIP_TITLE with explicit precedence.
+        raw_set = r"mod/a:label=hello\, world,mod/b:note=skip_title_screen=0"
         r_allow = subprocess.run([sys.executable, "-I", "-B", str(DEV_SCRIPT), "shimmer", "capture",
                                   "--moving", "--fps-cap", "30",
-                                  "--env", "LONGSHOT_SET=upscaler=fsr3", "--dry-run"],
+                                  "--env", f"LONGSHOT_SET={raw_set}", "--dry-run"],
                                  capture_output=True, text=True)
         self.assertEqual(r_allow.returncode, 0, r_allow.stderr)
         plan = json.loads(r_allow.stdout)
         env0 = plan["runs"][0]["env"]
-        self.assertIn("skip_title_screen=1", env0["LONGSHOT_SET"])
-        self.assertIn("upscaler=fsr3", env0["LONGSHOT_SET"])
+        self.assertEqual(env0["LONGSHOT_SET"], f"{raw_set},{self.shimmer.SKIP_TITLE}")
         self.assertEqual(env0["HOS_FPS_MAX"], "30")
         self.assertEqual(env0["RX_VK_AUTO_PRESET"], "0")
         self.assertIn("HOS_PRESENT_TRACE", env0)
+        self.assertIn("HOS_ENV_FILE", env0)
 
         # Stale PNGs in --out are refused by _check_clean_run_dir.
         with self.assertRaisesRegex(ValueError, "stale PNGs"):
@@ -355,7 +369,164 @@ class ShimmerMetricsTests(unittest.TestCase):
                 "shots": str(dir_a),
                 "go_file": str(self.root / "none.go"),
                 "presents_csv": str(self.root / "none.csv"),
+                "env_file": str(self.root / "none.env"),
             })
+
+    def test_contiguous_sequence_and_complete_presents_coverage(self):
+        w, h = 6, 6
+        gap_dir = self.root / "gap_shots"
+        gap_dir.mkdir()
+        for idx in (10, 11, 13, 14):
+            write_png(gap_dir / f"vk_{idx:06d}.png", w, h, gray_rgb([80] * (w * h)))
+        with self.assertRaisesRegex(ValueError, "non-contiguous"):
+            self.shimmer.measure_dir(gap_dir, require_contiguous=True)
+
+        dup_dir = self.root / "dup_shots"
+        dup_dir.mkdir()
+        for name in ("a_000010.png", "b_000010.png", "a_000011.png", "a_000012.png"):
+            write_png(dup_dir / name, w, h, gray_rgb([80] * (w * h)))
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            self.shimmer.measure_dir(dup_dir, require_contiguous=True)
+
+        good_dir = self.root / "good_shots"
+        good_dir.mkdir()
+        for idx in (10, 11, 12, 13):
+            write_png(good_dir / f"vk_{idx:06d}.png", w, h, gray_rgb([80] * (w * h)))
+        # Partial capture (fewer than requested) and extra frames (more than requested) are both rejected.
+        with self.assertRaisesRegex(ValueError, "expected 6"):
+            self.shimmer.measure_dir(good_dir, require_contiguous=True, expected_frames=6)
+        with self.assertRaisesRegex(ValueError, "expected 3"):
+            self.shimmer.measure_dir(good_dir, require_contiguous=True, expected_frames=3)
+        res = self.shimmer.measure_dir(good_dir, require_contiguous=True, expected_frames=4)
+        self.assertEqual(res["frame_range"], [10, 13])
+
+        # Incomplete presents.csv (missing frame 12 inside 10..13) is rejected when require_complete=True.
+        inc_csv = self.root / "incomplete.csv"
+        inc_csv.write_text(
+            "frame,return_ns,interval_ns\n10,1000000000,33300000\n11,1033300000,33300000\n13,1099900000,33300000\n",
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "incomplete present trace"):
+            self.shimmer.read_present_intervals_ms(inc_csv, frame_range=(10, 13), require_complete=True)
+
+    def test_compare_rejects_incompatible_captures(self):
+        # Two static captures with different dimensions or lengths must NOT pass --aa.
+        d1 = self.root / "cmp_6x6_4"
+        d2 = self.root / "cmp_8x6_4"
+        d3 = self.root / "cmp_6x6_5"
+        d4 = self.root / "cmp_6x6_gap"
+        for d, w, h, idxs in (
+            (d1, 6, 6, [10, 11, 12, 13]),
+            (d2, 8, 6, [10, 11, 12, 13]),
+            (d3, 6, 6, [10, 11, 12, 13, 14]),
+            (d4, 6, 6, [10, 11, 13, 14]),
+        ):
+            d.mkdir()
+            for idx in idxs:
+                write_png(d / f"vk_{idx:06d}.png", w, h, gray_rgb([100] * (w * h)))
+
+        for other, msg in ((d2, "dimensions"), (d3, "frame count"), (d4, "non-contiguous")):
+            r = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), "compare",
+                                str(d1), str(other), "--aa", "--json"],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 2, f"expected exit 2 for {msg}: {r.stdout} {r.stderr}")
+            self.assertIn(msg, r.stderr)
+
+        m1 = self.shimmer.measure_dir(d1, roi=(0, 0, 4, 4), require_contiguous=True)
+        m2 = self.shimmer.measure_dir(d1, roi=(1, 0, 4, 4), require_contiguous=True)
+        with self.assertRaisesRegex(ValueError, "ROI"):
+            self.shimmer.validate_comparable_captures(m1, m2)
+
+    def test_capture_uses_timing_queue_and_empty_env_file(self):
+        # Runtime dir has a stray longshot_env.txt; capture must still pass an empty HOS_ENV_FILE and --mode timing.
+        scripts_dir = str(ROOT / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import longshot_bridge
+        from devtools import gametests
+
+        rt = self.root / "fake_rt"
+        exe = Path(gametests.longshot_exe(str(rt)))
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_bytes(b"")
+        (rt / "longshot_env.txt").write_text("RX_VK_SHOT_FROM=1\nRX_VK_SHOT_TO=5\n", encoding="utf-8")
+        out_dir = self.root / "cap_out"
+
+        captured_calls = []
+
+        class FakeBridge:
+            def __init__(self, run_env, extra_frames):
+                self.run_env = run_env
+                self.extra_frames = extra_frames
+                self.closed = False
+
+            def request(self, op, **kwargs):
+                if op == "wait" and kwargs.get("event") == "present" and Path(self.run_env["RX_VK_SHOT_GO"]).exists():
+                    shots = Path(self.run_env["RX_VK_SHOTS"])
+                    n = 4 + self.extra_frames
+                    for idx in range(10, 10 + n):
+                        write_png(shots / f"vk_{idx:06d}.png", 6, 6, gray_rgb([100] * 36))
+                    write_presents_csv(Path(self.run_env["HOS_PRESENT_TRACE"]), [33.3] * (10 + n), start_frame=1)
+                return {"ok": True}
+
+            def close(self):
+                self.closed = True
+
+        class FakeSession:
+            def __init__(self, run_env, extra_frames):
+                self.run_env = run_env
+                self.extra_frames = extra_frames
+                self.bridge = None
+
+            def connect(self):
+                self.bridge = FakeBridge(self.run_env, self.extra_frames)
+                return self.bridge
+
+            def stop(self, **kwargs):
+                pass
+
+        extra_holder = [3]
+
+        def fake_start(runtime, **kwargs):
+            captured_calls.append(kwargs)
+            env_file = Path(kwargs["env"]["HOS_ENV_FILE"])
+            self.assertTrue(env_file.is_file())
+            self.assertEqual(env_file.read_text(encoding="utf-8"), "")
+            return FakeSession(kwargs["env"], extra_holder[0])
+
+        # Gate-pad trimming: frames + 3 raw shots trim cleanly to exact 4 contiguous shots.
+        args_list = [
+            "capture", "--runtime", str(rt), "--out", str(out_dir),
+            "--frames", "4", "--warmup", "0", "--runs", "1", "--fps-cap", "0",
+        ]
+        with mock.patch.object(longshot_bridge, "start_session", side_effect=fake_start):
+            rc = self.shimmer.main(args_list)
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(captured_calls), 1)
+        wrapper = captured_calls[0]["wrapper"]
+        self.assertIn("--mode", wrapper)
+        self.assertEqual(wrapper[wrapper.index("--mode") + 1], "timing")
+        self.assertEqual(captured_calls[0]["env"]["HOS_FPS_MAX"], "1000")
+        kept = self.shimmer.list_frame_pngs(out_dir / "run_1" / "shots")
+        self.assertEqual([self.shimmer._frame_number(p) for p in kept], [10, 11, 12, 13])
+
+        # Partial capture (< requested frames) and > max_extra excess frames both fail with exit 2.
+        for bad_extra, sub in ((-1, "cap_partial"), (self.shimmer.CAPTURE_MAX_EXTRA + 1, "cap_excess")):
+            extra_holder[0] = bad_extra
+            bad_args = [
+                "capture", "--runtime", str(rt), "--out", str(self.root / sub),
+                "--frames", "4", "--warmup", "0", "--runs", "1", "--fps-cap", "0",
+            ]
+            with mock.patch.object(longshot_bridge, "start_session", side_effect=fake_start):
+                self.assertEqual(self.shimmer.main(bad_args), 2)
+
+        # Direct finalize_capture_window rejects gaps in raw shots before trimming.
+        gap_raw = self.root / "gap_raw"
+        gap_raw.mkdir()
+        for idx in (10, 11, 13, 14, 15):
+            write_png(gap_raw / f"vk_{idx:06d}.png", 6, 6, gray_rgb([100] * 36))
+        with self.assertRaisesRegex(ValueError, "non-contiguous"):
+            self.shimmer.finalize_capture_window(gap_raw, expected_frames=4)
 
 
 if __name__ == "__main__":

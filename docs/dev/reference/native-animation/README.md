@@ -1,8 +1,8 @@
 # Native animation: seven pieces of the skeletal animation
 
 The game's skeletal animation (NintendoWare g3d's, under every animated model: the player, the townspeople, the
-enemies) runs seven of its pieces on host kernels behind `HOS_NATIVE_ANIMATION`: six whole functions and the two loops
-of a seventh. The kernels were written from behavioural specs, and each hook hands back only what is read after it.
+enemies) runs five pieces on host kernels behind `HOS_NATIVE_ANIMATION`. The two additive blends remain lifted.
+The kernels were written from behavioural specs, and each hook hands back only what is read after it.
 This page says how the kernels were made, how they are hooked, what was proven, and how to test a change. The kernels
 are `game/crates/animation/kernels/anim_*.c`, C compiled into the game's Rust by the crate's `build.rs`; the hooks are
 the Rust of `game/crates/animation/src/` (`lib.rs`'s top comment is the short version).
@@ -11,17 +11,16 @@ the Rust of `game/crates/animation/src/` (`lib.rs`'s top comment is the short ve
 
 | Piece (folder) | Game routine | Site | What the hook hands back |
 |---|---|---|---|
-| Additive blend of one bone, rotation as three angles (`rotations`) | f_814f6c60, whole | `animation.blend` (entry, can return) | the bone's blended record (its first 0x48 bytes) |
-| The same blend, rotation a quaternion or three angles (`rotations`) | f_814f7080, whole | `animation.blendQuat` (entry, can return) | the same |
+| Additive blend of one bone, rotation as three angles (`rotations`) | f_814f6c60, whole | unwired | the bone's blended record (its first 0x48 bytes) |
+| The same blend, rotation a quaternion or three angles (`rotations`) | f_814f7080, whole | unwired | the same |
 | A bone's rotation as its local matrix's three rows (`rotations`) | f_814f5430, whole | `animation.rotRows` (entry, can return) | the 48 bytes of rows, x0 = 1 |
 | One bone's curves at a frame (`curves`) | f_814f0620, whole | `animation.curves` (entry, can return) | each curve's cache record (where it changes) and value |
 | A model's skinning matrix palette (`palette`) | the two loops of f_81500200 | `animation.palette` (a jump over the loops) | the palette, x10 |
 | The bones' world matrices (`world`) | f_81501180, whole | `animation.world` (entry, can return) | the world matrices of the bones given |
 | The bones' records to local matrices (`bones`) | f_814f9460, whole | `animation.bones` (entry, can return) | the output records |
 
-All of them run on the game's worker threads (the animation stage and the NPC jobs). What stays translated: the rest of
-f_81500200 around its loops (the call before them, the two calls after), the blends in the blender's multiplicative
-scale mode (which calls the library's power function), and any call a kernel declines.
+These routines run on the game's worker threads (the animation stage and the NPC jobs). Both blends, the calls
+around the palette loops and any call a wired kernel declines run lifted.
 
 ## What a hook hands back
 
@@ -54,12 +53,12 @@ A hook writes those and what the rest of its own routine reads, and no other reg
 
 ## The hooks are hook sites
 
-[hooks.md](../hooks.md) defines the forms. The eight `animation.*` rows of `game/sites/sites.toml` say what each is and
+[hooks.md](../hooks.md) defines the forms. The six `animation.*` rows of `game/sites/sites.toml` say what each is and
 where it is in the supported build.
 
-- The six whole functions are `entry` sites that can return. Each signature is a short unique run of the routine's
+- The four wired whole functions are `entry` sites that can return. Each signature is a short unique run of the routine's
   words (one to four, branches masked) at a read of an argument its callback binds; the guards are its reads of what
-  else the callback reads: the blends' sine table cell and the blender's mode bit, the rows' two coefficient cells and
+  else the callback reads: the rows' two coefficient cells and
   their first store, the curves' frame, result and cache records, the world matrices' reads of the pose, the bone
   matrices' read of the output records. Three to seven words a site in all.
 - `animation.palette` is a `jump` just after the call that returns the palette's buffer, to the loops' way out. Its

@@ -1,11 +1,37 @@
 # animation
 
-The skeletal animation maths on host kernels (`HOS_NATIVE_ANIMATION`, on by default): seven pieces of NintendoWare
-g3d's animation under every animated model (the two additive blends of one bone, a bone's rotation rows, a bone's
-curves at a frame, a model's skinning palette, the bones' world matrices, the bones' local matrices) run on host code
-that gives the game's results bit for bit, and the lifted code runs whatever a kernel declines. What each piece is, how
-its kernel was written and what was proven:
-[docs/dev/reference/native-animation](../../../docs/dev/reference/native-animation/README.md).
+The skeletal animation hooks run by default under `HOS_NATIVE_ANIMATION`. Each wired kernel gives
+the game's result bit for bit. A declined call runs lifted. The
+[animation reference](../../../docs/dev/reference/native-animation/README.md) describes the seven kernels and their proofs.
+
+## Production hook timings
+
+Median ns per call on ordinary answered inputs, with 31 interleaved rounds of main, branch off and branch on.
+The harness used the production lift, site trampolines and release callbacks. Total CPU averaged below 10%
+both before and during each accepted measurement.
+
+| Piece | Main | Off | On | Verdict |
+|---|---:|---:|---:|---|
+| blend | 44.3 | 43.9 | 718.1 | slower (718.1 against 44.3), left unwired |
+| blendQuat | 39.2 | 39.3 | 702.7 | slower (702.7 against 39.2), left unwired |
+| rotRows | 56.9 | 57.0 | 45.3 | wired |
+| curves | 184.2 | 185.8 | 133.6 | wired |
+| palette | 300.3 | 298.2 | 285.3 | wired |
+| bones | 8,520.8 | 8,535.5 | 2,355.4 | wired |
+| world | 565.4 | 570.0 | 469.3 | wired |
+
+TSC brackets on the original callbacks put counter publication at 89 ns for blend, 78 for blendQuat,
+81 for rotRows, 86 for curves and 93 for palette. A plain call now publishes only its changed counters under
+the same sequence number. Only check mode looks up the flag that prevents recursion into the lifted function.
+Whole functions with no frame skip the frame bookkeeping. The palette site runs after its prologue, so its
+resolver checks the guest window alone. Its staged store reuses the pointer that passed the output guard.
+
+The hook reads its scalar inputs and staged blend record with `native_hook::mem::hook_read`. The C kernels
+take resolved guest ranges through their existing interfaces. On the ordinary blend inputs the blender's mode
+and its output record occupy different pages sharing a read-cache slot, causing two `ReadProcessMemory` calls
+per blend after warmup. The unwired blends retain their kernel and hook tests. The palette, curves, world and
+bones interfaces return staged results. Bones returns the complete records without a write mask, so the hook
+reads the weights to preserve skipped records and the corresponding write-watch marks.
 
 ## Main parts
 
@@ -17,7 +43,7 @@ its kernel was written and what was proven:
 - `src/lib.rs`: the switch, `HOS_AB`, the float-mode gate, the guest-memory resolvers the kernels are given, and
   `callbacks()`, the engine callbacks `game_core::engine` installs at start (none with `HOS_NATIVE_ANIMATION=0`; the
   palette loops' way out only in check mode); `end()` at the close.
-- `src/whole.rs`: the hook of the six whole functions (entry sites): the gate, the kernel's staged answer, its outputs
+- `src/whole.rs`: the shared implementation for whole-function hooks: the gate, the kernel's staged answer, its outputs
   accepted before any write, the stores in the routine's order, check mode's compare. `src/rotations.rs` (the blends,
   the rotation rows), `src/curves.rs`, `src/world.rs` and `src/bones.rs` are each piece's own: its arguments, its
   writes, the regions it may write.
@@ -30,10 +56,9 @@ its kernel was written and what was proven:
 
 ## One piece out
 
-A piece is its line in `lib.rs`'s `ENGINE`, its module in `src/` (the rotation rows share theirs with the blends), its
-file in `build.rs`'s `KERNELS` (shared likewise) and its rows in `game/sites/sites.toml` and
-`builder/crates/sites/tests/site_owners.txt`. Taking those out leaves the other pieces as they are; its `Piece` in
-`stats.rs` then counts nothing (take it out too, with its name).
+To unwire a piece, remove its entry in `lib.rs`'s `ENGINE` and its rows in `game/sites/sites.toml`
+and `builder/crates/sites/tests/site_owners.txt`. Removing the site also removes its flag check from the lift.
+Kernel and hook tests can still call the implementation directly.
 
 ## The compiler
 
@@ -67,7 +92,7 @@ gap). What a patch meets, file by file, when the build collects it (`build-drive
   entry of a whole function, the palette site's point at +0x30 and its way out at +0x330 in `f_81500200`), or that
   makes a signature match a second place, is refused whole: the build leaves that patch file out (the Mods tab says
   "cannot be applied"), whatever `HOS_NATIVE_ANIMATION` is.
-- A patch that writes any other word of the seven routines, or of what their kernels absorb (the curves' evaluators
+- A patch that writes any other word of the wired routines, or of what their kernels absorb (the curves' evaluators
   and key searches, which the curves kernel does itself), goes in. The hooks do not see it: with
   `HOS_NATIVE_ANIMATION` on, the kernel answers for the routine as shipped, not as patched; `HOS_NATIVE_ANIMATION=0`
   runs the patched code. Check mode would report its differences as mismatches.

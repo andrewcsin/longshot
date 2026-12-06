@@ -6,8 +6,8 @@
 //!
 //! | piece | routine | what | hook |
 //! |---|---|---|---|
-//! | blend | `f_814f6c60` | one bone's animation result added, weighted, into its blended record (rotation as three angles) | entry, can return ([`rotations`]) |
-//! | blend quat | `f_814f7080` | the same, the rotation a quaternion or three angles | entry, can return ([`rotations`]) |
+//! | blend | `f_814f6c60` | one bone's animation result added, weighted, into its blended record (rotation as three angles) | unwired ([`rotations`]) |
+//! | blend quat | `f_814f7080` | the same, the rotation a quaternion or three angles | unwired ([`rotations`]) |
 //! | rotation rows | `f_814f5430` | one bone's rotation as the three rows of its local matrix | entry, can return ([`rotations`]) |
 //! | curves | `f_814f0620` | one bone's animation curves at a frame: each value, each curve's cache record | entry, can return ([`curves`]) |
 //! | palette | the two loops of `f_81500200` | a model's skinning matrix palette | a jump over the loops ([`palette`]) |
@@ -20,7 +20,7 @@
 //! native-animation/README.md says how that was found, routine by routine). The palette's loops: the palette, and x10,
 //! the one register the rest of `f_81500200` reads of what the loops leave.
 //!
-//! Each hook is a hook site (docs/dev/reference/hooks.md): the `animation.*` rows of `game/sites/sites.toml`. The
+//! Each wired hook is a hook site (docs/dev/reference/hooks.md): the `animation.*` rows of `game/sites/sites.toml`. The
 //! callbacks are engine callbacks ([`callbacks`], installed at start by `game_core::engine`); `animation.paletteEnd`, at
 //! the loops' way out, gets its own only in check mode.
 //!
@@ -159,11 +159,8 @@ fn end_placed() -> bool {
         && game_sites::placed_in_build("animation.paletteEnd") == Some(true)
 }
 
-/// The hooks, on from the start: one line a piece (a piece measured slower than the lift comes out by its line, its
-/// module and its sites; build.rs's list for its kernel).
+/// The pieces that beat the lift in the production-hook timing.
 const ENGINE: &[(&str, SiteFn)] = &[
-    ("animation.blend", rotations::on_blend),
-    ("animation.blendQuat", rotations::on_blend_quat),
     ("animation.rotRows", rotations::on_rot_rows),
     ("animation.curves", curves::on_curves),
     ("animation.palette", palette::on_palette),
@@ -225,13 +222,20 @@ pub(crate) fn set_frame(sp: u64, bytes: u64) {
 }
 
 /// The host pointer of guest bytes `[a, a + n)` by the host's range check, or `None`; `None` too when they meet the
-/// running routine's own stack frame. Every guest range the kernels and hooks read or write is resolved here.
+/// running whole function's own stack frame.
 pub(crate) fn guest(a: u64, n: u64) -> Option<*mut u8> {
+    if in_frame(a, n) { None } else { native_hook::mem::host(a, n) }
+}
+
+fn in_frame(a: u64, n: u64) -> bool {
     let (lo, len) = FRAME.get();
-    if len != 0 && native_hook::mem::overlaps(a, n, lo, len) {
-        return None;
-    }
-    native_hook::mem::host(a, n)
+    len != 0 && native_hook::mem::overlaps(a, n, lo, len)
+}
+
+/// Hook-owned reads stage their bytes before any guest write. The C kernel ABI takes
+/// resolved guest spans for its own loads.
+fn read(a: u64, dst: &mut [u8]) -> bool {
+    !in_frame(a, dst.len() as u64) && native_hook::mem::hook_read(a, dst)
 }
 
 /// The bone kernel's read resolver: [`range`], read-only.

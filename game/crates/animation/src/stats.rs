@@ -267,13 +267,8 @@ pub(crate) fn lifted(k: Piece, r: Reason) {
 /// The running call's counts published to this thread's table, all at once.
 pub(crate) fn commit() {
     let pending = PENDING_COUNTS.with_borrow_mut(core::mem::take);
-    // (a call during the thread's teardown, after its table went: its counts are lost, nothing else)
-    let _ = MINE.try_with(|m| {
-        let t = &m.0;
-        let s = t.seq.load(Ordering::Relaxed);
-        t.seq.store(s + 1, Ordering::Relaxed);
-        fence(Ordering::Release);
-        for (row, cells) in pending.iter().zip(&t.c) {
+    publish(|cells| {
+        for (row, cells) in pending.iter().zip(cells) {
             for (&v, c) in row.iter().zip(cells) {
                 if v != 0 {
                     // (this thread alone writes the cell: a plain load and store, no locked add)
@@ -281,13 +276,50 @@ pub(crate) fn commit() {
                 }
             }
         }
+    });
+}
+
+/// Publish one complete update under the thread's sequence number.
+fn publish(update: impl FnOnce(&[[AtomicI64; COUNTS]; PIECES])) {
+    // (a call during the thread's teardown, after its table went: its counts are lost, nothing else)
+    let _ = MINE.try_with(|m| {
+        let t = &m.0;
+        let s = t.seq.load(Ordering::Relaxed);
+        t.seq.store(s + 1, Ordering::Relaxed);
+        fence(Ordering::Release);
+        update(&t.c);
         t.seq.store(s + 2, Ordering::Release);
     });
+}
+
+/// A plain call changes only the calls, its outcome and (on a decline) one reason.
+pub(crate) fn plain_done(k: Piece, result: Result<(), Reason>) -> i32 {
+    publish(|cells| {
+        let row = &cells[k as usize];
+        let inc = |slot: usize| {
+            let cell = &row[slot];
+            cell.store(cell.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
+        };
+        inc(S::Calls as usize);
+        match result {
+            Ok(()) => inc(S::Native as usize),
+            Err(reason) => {
+                inc(S::Lifted as usize);
+                inc(reason.slot());
+            }
+        }
+    });
+    tick();
+    i32::from(result.is_ok())
 }
 
 /// A call ended: its counts published, and every 256 calls of the thread, the log's line when 10 s have passed.
 pub(crate) fn call_done() {
     commit();
+    tick();
+}
+
+fn tick() {
     let n = CALLS.get() + 1;
     CALLS.set(if n >= FLUSH_CALLS { 0 } else { n });
     if n >= FLUSH_CALLS && TOTALS.log_due() {

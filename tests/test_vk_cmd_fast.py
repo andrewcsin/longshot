@@ -223,7 +223,11 @@ static void frame_overlap_op(bool) {}
 static uint64_t memory_guest_pages() { return 0x1122334455667788ull; }
 static bool mesh_args_ready() { return false; }
 static uint64_t mesh_args_address = 0;
-static thread_local uint64_t fallback_payload_address = 0, fallback_records_address = 0, fallback_indirect_input = 0;
+struct DrawCtx {   // (vk_draw.cpp's context block: what push_constants and begin_pass read)
+    uint64_t fallback_payload_address = 0, fallback_records_address = 0, fallback_indirect_input = 0;
+    bool work_since_barrier = false;
+};
+static DrawCtx& dcx() { static thread_local DrawCtx d; return d; }
 
 static int g_begin_calls = 0, g_end_calls = 0;
 static void end_pass(VkCommandBuffer) { if (g_pass.open) { g_pass.open = false; g_end_calls++; } }
@@ -237,7 +241,6 @@ static void gprof_begin(VkCommandBuffer) {}
 static bool depth_aspect(VkFormat f) { return f == VK_FORMAT_D32_SFLOAT; }
 static bool has_stencil(VkFormat) { return false; }
 static int64_t st_passes = 0;
-static bool work_since_barrier = false;
 static void vkCmdBeginRendering(VkCommandBuffer, const VkRenderingInfo*) { g_begin_calls++; }
 static void logf(const char*, ...) {}
 
@@ -480,7 +483,7 @@ int main() {
     test_rt_serial_and_hazards();
     test_ab_switch();
     (void)st_passes;
-    (void)work_since_barrier;
+    (void)dcx().work_since_barrier;
     std::printf("PASS: test_vk_cmd_fast (template parity, push dedup, rt_serial, hazards, AB fallback)\n");
     return 0;
 }

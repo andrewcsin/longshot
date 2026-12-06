@@ -144,8 +144,11 @@ struct ComputePlan {
     bool none = false;
 };
 
-static thread_local PipeFast pipe_fast[2]{};
-static thread_local int pipe_fast_mode = 0;
+struct DrawCtx {   // (vk_draw.cpp's context block: what graphics_pipeline reads)
+    PipeFast pipe_fast[2]{};
+    int pipe_fast_mode = 0;
+};
+static DrawCtx& dcx() { static thread_local DrawCtx d; return d; }
 static inline mkwvk::pipe_fast::StateT<PipeEntry>& pipe_fast_tls() {
     static thread_local mkwvk::pipe_fast::StateT<PipeEntry> st;
     return st;
@@ -543,7 +546,7 @@ int main() {
 
     // 7. RX_VK_PIPE_FAST=1 fast L1 path: creates once and hits L1 on repeat without re-probing or pushing jobs.
     reset_pipe_counters();
-    pipe_fast_mode = 1;
+    dcx().pipe_fast_mode = 1;
     Program p3{0x22, 1, false, false};
     PipeEntry* e3a = graphics_pipeline(p3, s, at, 3, types);
     PipeEntry* e3b = graphics_pipeline(p3, s, at, 3, types);

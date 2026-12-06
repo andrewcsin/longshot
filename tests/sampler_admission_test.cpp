@@ -168,12 +168,13 @@ template <class Pack> void update_and_bind_descriptor_set(VkDevice, VkDescriptor
 enum { CK_BindDescriptorSets }; inline void call_count(int) {}
 struct Pushed;
 std::array<Pushed, 2>& pushed();
-struct Recording {   // (vk_draw.cpp's RecordingRes: its pools, and what the recording took of them)
+struct RecordingRes {   // (vk_draw.cpp's: its pools, and what the recording took of them)
     VkDescriptorPool pool{};
     std::vector<VkDescriptorPool> extra;
     uint32_t pool_sets = 0, pool_descs[6] = {};
 } recording;
-Recording* cur = &recording;
+struct DrawCtx { RecordingRes* cur = &recording; };   // (vk_draw.cpp's context block: the recording bind_descriptors takes sets from)
+DrawCtx& dcx() { static DrawCtx d; return d; }
 std::atomic<uint64_t> pools_extra{0};
 bool g_fine = false;
 enum { FC_PUSH_FULL, FC_PUSH_WRITES, FC_PUSH_DESCS, FC_PUSH_DELTA, FC_POOL_SETS, FC_POOL_DESCS };

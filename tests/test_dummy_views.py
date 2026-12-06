@@ -33,7 +33,8 @@ typedef struct VmaAllocation_T* VmaAllocation;
 struct { VkDevice device = (VkDevice)1; bool null_descriptor = false; VkPhysicalDevice physical = (VkPhysicalDevice)1; VkPhysicalDeviceFeatures features{}; } dev;
 struct Texture { bool gpu_written = false; int levels = 1; bool depth = false; };
 struct Dummies { Texture* tex[7]{}; VkImageView view[7]{}, depth_view[7]{}; } dummies;
-thread_local VkCommandBuffer rec_cmd = VK_NULL_HANDLE;
+struct DrawCtx { VkCommandBuffer rec_cmd = VK_NULL_HANDLE; };   // (vk_draw.cpp's context block: what make_dummies reads)
+static DrawCtx& dcx() { static DrawCtx d; return d; }
 static int images = 0, fail_image = -1, views = 0, cleared = 0, depth_clears = 0;
 static bool fail_depth_images = false, fail_depth_1d_view = false;
 static int depth_images = 0, depth_1d_images = 0;
@@ -131,7 +132,7 @@ static VkDescriptorImageInfo descriptor(bool table, bool compare, VkFormat forma
 static void require(bool ok, const char* what) { if (!ok) { std::fprintf(stderr, "FAIL: %s\n", what); std::exit(1); } }
 int main(int argc, char** argv) {
     const char* c = argc > 1 ? argv[1] : "made";
-    rec_cmd = (VkCommandBuffer)1;
+    dcx().rec_cmd = (VkCommandBuffer)1;
     if (!std::strcmp(c, "made")) {
         dev.features.imageCubeArray = VK_TRUE;
         make_dummies();

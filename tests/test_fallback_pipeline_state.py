@@ -173,7 +173,7 @@ struct BufferRef {
     explicit operator bool() const { return buffer != VK_NULL_HANDLE; }
 };
 /* KEPT_VERTEX */
-KeptVertex kept_vb[16]{};
+struct { KeptVertex kept_vb[16]{}; } dx;   // (vk_draw.cpp's context block, as draw() took it)
 /* DRAW_KEY */
 /* VERTEX_BIND_REUSE */
 /* VERTEX_SET_SAME */

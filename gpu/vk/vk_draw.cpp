@@ -247,8 +247,8 @@ bool compute_pin_needed(const Program& p) {
     const bool known = !p.stages.empty();
     return compute_pin::needed(mode, known, known ? compute_program_uses(p, p.stages[0]) : compute_pin::Uses{});
 }
-/// (longshot) The program whose compute pipeline this thread described last (compute_pipeline_info, the mesh fallback's stages):
-/// what a compile under way is logged by (ComputeTurn)
+/// (longshot) The program whose compute pipeline this context described last (compute_pipeline_info, the mesh fallback's stages):
+/// what a compile under way is logged by (ComputeTurn). DrawCtx::compute_described
 struct ComputeDescribed {
     uint64_t key = 0;
     compute_pin::Uses uses;
@@ -256,13 +256,7 @@ struct ComputeDescribed {
     bool fallback = false;
     uint32_t phis = 0;   // (its SPIR-V's: Stage::phis, for compute_refused)
 };
-thread_local ComputeDescribed compute_described;
-void compute_describe(const Program& p, const Stage& st) {
-    compute_described.key = p.key, compute_described.uses = compute_program_uses(p, st);
-    for (int i = 0; i < 3; i++) compute_described.workgroup[i] = p.workgroup[i];
-    compute_described.fallback = p.fallback;
-    compute_described.phis = st.phis;
-}
+void compute_describe(const Program& p, const Stage& st);   // (below DrawCtx)
 /// (longshot) A game compute program's stage: held to 32 lanes where the GPU can and the program needs it, and described for
 /// the log. Every maker of a compute program's pipeline comes through here (compute_pipeline_info), so that each asks the
 /// caches for the pipeline the others built
@@ -729,10 +723,6 @@ void stats_note_bind(uint64_t prog, int stage, uint64_t addr, uint64_t size, boo
     if (stats_binds.size() < 200000) stats_binds.push_back({prog, addr, size, stage, written, table, cbuf, off, raw, vkbuf, vkoff});
 }
 
-/// The recording being built (each recording thread's own)
-thread_local VkCommandBuffer rec_cmd = VK_NULL_HANDLE;
-thread_local uint64_t rec_value = 0;
-
 // ---- per recording: a descriptor pool and an upload stream (reset when the recording is reused) ----
 struct RecordingRes {
     VkDescriptorPool pool = VK_NULL_HANDLE;
@@ -774,7 +764,98 @@ std::atomic<uint64_t> stream_peak{0}, stream_extra{0}, stream_grown{0};
 std::atomic<uint64_t> pools_extra{0};   // (descriptor pools made because a recording's own ran out: make_pool)
 std::atomic<uint64_t> pools_grown{0};   // (slots whose pool was made whole after one ran out: pool_shift_first)
 std::deque<RecordingRes> res;   // (a deque: a recording thread keeps its own in place while another is added)
-thread_local RecordingRes* cur = nullptr;
+
+struct Targets {
+    Texture* color[8]{};
+    VkImageView color_view[8]{};
+    VkImage block_image[8]{};
+    VkFormat color_format[8]{};
+    int color_view_nvn[8]{};   // (longshot) the NVN format each is drawn in (view_nvn_format): the pipeline state list's
+    uint32_t color_level[8]{}, color_layer[8]{}, depth_level = 0, depth_layer = 0;   // (the levels and layers viewed)
+    Texture* depth = nullptr;
+    VkImageView depth_view = VK_NULL_HANDLE;
+    VkFormat depth_format = VK_FORMAT_UNDEFINED;
+    VkImageLayout depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    int n = 0;
+    bool has_block_images = false;
+    uint32_t width = 0, height = 0;
+    VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
+    uint64_t rt_serial = ~0ull;
+};
+struct PipeEntry;
+/// What a graphics pipeline was built from, so the next draw of the same material does not hash it again
+struct PipeFast {
+    bool on = false;
+    PipeEntry* pe = nullptr;
+    uint64_t prog = 0, variant = 0;
+    int topo = 0, n = 0, nvattr = 0;
+    uint32_t samples = 0, depth = 0, blend_en = 0, chmask = 0, poly = 0, clamp = 0, a2c = 0;
+    uint32_t formats[8]{}, vattr[16]{}, div[16]{};
+    uint64_t blend[8]{};
+};
+struct KeptVertex {
+    uint64_t addr = 0, size = 0, stamp = 0;
+    BufferRef ref{};
+    int ok = 0;
+};
+
+/// (longshot) The draw path's state of the stream being translated, in the context (vk_direct_ctx.h): each thread the replay
+/// records on has its own, as it had these as its thread_locals; a Direct context has one for the command buffer it translates.
+/// A function that reads it more than once takes it once (DrawCtx& dx = dcx()): each dcx() is a call's worth of loads
+struct DrawCtx {
+    VkCommandBuffer rec_cmd = VK_NULL_HANDLE;   // (the recording being built)
+    uint64_t rec_value = 0;
+    RecordingRes* cur = nullptr;   // (its descriptor pool and upload stream: its slot of res, or own_res)
+    RecordingRes own_res;   // (a Direct context's own descriptor pools and upload streams)
+    ComputeDescribed compute_described;
+    PipeFast pipe_fast[2];
+    int pipe_fast_mode = 1;
+    pipe_fast::Stats pipe_fast_flushed{};
+    uint64_t pipe_fast_recordings = 0;
+    const Texture* trace_tex_hit = nullptr;   // (RX_VK_TRACE_TEX: trace_tex_wanted)
+    uint32_t trace_tex_mask = 0;
+    bool grid_patch_want = false;   // (an indirect dispatch's grid copied into its c0 on the GPU: uniform_range, dispatch)
+    uint64_t grid_patch_at = UINT64_MAX;
+    VkBuffer grid_patch_buf = VK_NULL_HANDLE;   // (the stream c0 went to: the streams can move on)
+    ReadSpanTable tl_read_span_table{};
+    uint64_t ub_prog_key = 0;   // (the program whose descriptors build_descriptors is making: draw and dispatch set it)
+    bool desc_fp_dummy = false;      // (some handle read 0: desc_fp)
+    bool desc_fp_on = false;         // (the build being made records its handles: Descriptor reuse on when it began)
+    uint64_t desc_samp_seen = 0;     // (the samplers' generation when the build began)
+    uint64_t desc_destroy_seen = 0;  // (the eviction generation: destroy_later retires a view without touching any slot or sampler generation)
+    uint64_t build_seq = 0;   // (build_descriptors' builds: DescWriter::build_id)
+    bool work_since_barrier = false;   // (GPU work recorded since the last full barrier: a dispatch orders after it)
+    uint64_t targets_serial = ~0ull;   // (the state's render targets resolved once per NOP_SET_RT)
+    Targets cached_targets;
+    uint64_t hits_value = ~0ull;   // (draw_begin_recording: the submission whose resolved targets and handles these are)
+    uint64_t fallback_payload_address = 0, fallback_records_address = 0;   // (the draw's fallback buffers)
+    uint64_t fallback_indirect_input = 0;
+    VkBuffer fallback_draw_records = VK_NULL_HANDLE;   // (the last fallback_record's: its header is the draw's command)
+    struct WarpCounters {   // (fallback_warp_counters: the copy of the shared warp's counters, and what was logged of them)
+        VkBuffer copy = VK_NULL_HANDLE;
+        VmaAllocation copy_mem = nullptr;
+        uint32_t* words = nullptr;
+        uint64_t copied = 0;   // (the frame of the last copy)
+        bool pending = false;
+        uint32_t waits_told = 0;
+        uint32_t pool_waits_told = 0;
+    } warp;
+    uint64_t trace_seq = 0;   // (RX_VK_PASS_TRACE: trace_line)
+    VkBuffer mesh_conv_buf = VK_NULL_HANDLE;   // (the converted records for the draw in progress)
+    uint64_t mesh_conv_off = 0;
+    int mesh_mode = 0;   // (this recording's RX_VK_MESH_CONV: mesh_conv_begin_recording)
+    mesh_conv::Batch mesh_batch;   // (RX_VK_MESH_CONV=2: the draws converted at the last barrier of the game's)
+    KeptVertex kept_vb[16];
+};
+TLS_OBJECT(dcx, DrawCtx)
+
+void compute_describe(const Program& p, const Stage& st) {
+    ComputeDescribed& compute_described = dcx().compute_described;
+    compute_described.key = p.key, compute_described.uses = compute_program_uses(p, st);
+    for (int i = 0; i < 3; i++) compute_described.workgroup[i] = p.workgroup[i];
+    compute_described.fallback = p.fallback;
+    compute_described.phis = st.phis;
+}
 
 // (longshot) A slot's pool starts at half the size below (shift 1) and is made at the whole size (shift 0) from the recording after one
 // that ran out of it: a recording took at most 289 sets and 13,015 sampled images of the 8,192 and 32,768 (Castle Town and Hyrule
@@ -829,6 +910,7 @@ bool stream_insert(RecordingRes& r, size_t index, uint64_t bytes) {
 /// The recording goes on in its next stream (made when the slot has none yet, twice the last one's size up to 32 MB, or the size asked)
 bool stream_next(uint64_t need) {
     constexpr uint64_t mb = 1ull << 20;
+    RecordingRes* const cur = dcx().cur;
     if (!cur || need > UINT64_MAX - (mb - 1)) return false;
     RecordingRes& r = *cur;
     if (r.si >= r.streams.size()) return false;
@@ -853,6 +935,7 @@ bool stream_next(uint64_t need) {
 }
 /// Room for n bytes at align in the recording's stream, moving it to a bigger one when there is none (false: no room)
 bool stream_reserve(uint64_t n, uint64_t align) {
+    RecordingRes* const cur = dcx().cur;
     if (!cur || !cur->stream || !cur->mapped || !align || (align & (align - 1))) return false;
     if (cur->used <= cur->size) {
         const uint64_t padding = (0 - cur->used) & (align - 1);
@@ -868,6 +951,7 @@ bool stream_reserve(uint64_t n, uint64_t align) {
 /// Space in the recording's stream (UINT64_MAX when there is none; the buffer is cur->stream and cur->mapped after the call)
 uint64_t stream_alloc(uint64_t n, uint64_t align) {
     if (!stream_reserve(n, align)) return UINT64_MAX;
+    RecordingRes* const cur = dcx().cur;
     const uint64_t at = (cur->used + align - 1) & ~(align - 1);
     cur->used = at + n;
     return at;
@@ -1709,24 +1793,6 @@ void pcache_init() {
     movie_upscale_prewarm_dispatch();
 }
 
-struct Targets {
-    Texture* color[8]{};
-    VkImageView color_view[8]{};
-    VkImage block_image[8]{};
-    VkFormat color_format[8]{};
-    int color_view_nvn[8]{};   // (longshot) the NVN format each is drawn in (view_nvn_format): the pipeline state list's
-    uint32_t color_level[8]{}, color_layer[8]{}, depth_level = 0, depth_layer = 0;   // (the levels and layers viewed)
-    Texture* depth = nullptr;
-    VkImageView depth_view = VK_NULL_HANDLE;
-    VkFormat depth_format = VK_FORMAT_UNDEFINED;
-    VkImageLayout depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-    int n = 0;
-    bool has_block_images = false;
-    uint32_t width = 0, height = 0;
-    VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
-    uint64_t rt_serial = ~0ull;
-};
-
 /// (longshot) The colour output types a program is translated for: each target's, by its format (Shader::AttributeType). The draw's,
 /// and the pipeline state list's from the formats it maps the game's to (state_targets)
 void color_types_of(const Targets& at, uint8_t types[8]) {
@@ -2354,6 +2420,7 @@ bool compute_refused(const ComputeDescribed& d, bool pinned) {
 /// (longshot) What a compile weighs at the gate (compute_gate.h): on RADV by its phis (weight_radv), elsewhere by what Mesa's
 /// Intel compiler was measured to take (weight: held to 32 lanes or not, its phis, a mesh fallback stage or not)
 uint64_t compute_weight(const VkComputePipelineCreateInfo& ci) {
+    const ComputeDescribed& compute_described = dcx().compute_described;
     if (dev.facts.radv()) return compute_gate::weight_radv(compute_described.phis);
     return compute_gate::weight(compute_pinned(ci), compute_described.phis, compute_described.fallback);
 }
@@ -2365,6 +2432,7 @@ struct ComputeTurn {
     explicit ComputeTurn(const VkComputePipelineCreateInfo& ci)
         : gate((ci.flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT) ? nullptr : &compute_compiles()),
           weight(compute_weight(ci)) {
+        const ComputeDescribed& compute_described = dcx().compute_described;
         if (gate && compute_refused(compute_described, compute_pinned(ci))) gate = nullptr, stopped = true;
         if (gate && !gate->enter(weight, memory_available_mb, [] { return prepare_stopped(); })) gate = nullptr, stopped = true;
         began = std::chrono::steady_clock::now();   // (the turn is taken: the compile starts)
@@ -3477,25 +3545,9 @@ VkPipeline gpl_link(const Program& p, const NvnState& s, const Targets& at, VkPr
     return pl;
 }
 
-/// The pipeline entry of a draw (a new one is queued for a worker; RX_VK_SYNC_PIPELINES=1 builds it here)
-/// What a graphics pipeline was built from, so the next draw of the same material does not hash it again
-struct PipeFast {
-    bool on = false;
-    PipeEntry* pe = nullptr;
-    uint64_t prog = 0, variant = 0;
-    int topo = 0, n = 0, nvattr = 0;
-    uint32_t samples = 0, depth = 0, blend_en = 0, chmask = 0, poly = 0, clamp = 0, a2c = 0;
-    uint32_t formats[8]{}, vattr[16]{}, div[16]{};
-    uint64_t blend[8]{};
-};
-thread_local PipeFast pipe_fast[2];
-
 static_assert(VK_SHADER_STAGE_VERTEX_BIT == pipe_fast::kVkStageVertexBit &&
               VK_SHADER_STAGE_FRAGMENT_BIT == pipe_fast::kVkStageFragmentBit);
 TLS_OBJECT(pipe_fast_tls, pipe_fast::StateT<PipeEntry>)
-thread_local int pipe_fast_mode = 1;
-thread_local pipe_fast::Stats pipe_fast_flushed{};
-thread_local uint64_t pipe_fast_recordings = 0;
 std::atomic<uint64_t> st_pf_calls{0}, st_pf_l1_hits{0}, st_pf_l1_misses{0}, st_pf_mine_hits{0},
     st_pf_loads_hits{0}, st_pf_loads_misses{0}, st_pf_checks{0}, st_pf_key_mismatches{0}, st_pf_mismatches{0};
 
@@ -3510,7 +3562,7 @@ void pipe_fast_flush_stats() {
     const auto* made = pipe_fast_tls_made();
     if (!made) return;   // (this thread's context never made it: nothing counted)
     const pipe_fast::Stats& cur = made->stats;
-    pipe_fast::Stats& prev = pipe_fast_flushed;
+    pipe_fast::Stats& prev = dcx().pipe_fast_flushed;
     auto flush = [](std::atomic<uint64_t>& dst, uint64_t now, uint64_t& was) {
         const uint64_t d = now - was;
         if (d) {
@@ -3544,7 +3596,7 @@ void pipe_fast_log(const char* why) {
     const double hit_pct = calls ? (100.0 * (double)hits / (double)calls) : 0.0;
     logf("vk: [pipe_fast] %s: mode=%d calls=%llu l1_hits=%llu (%.1f%%) l1_misses=%llu mine_hits=%llu "
          "loads_hits=%llu loads_misses=%llu checks=%llu key_mismatches=%llu mismatches=%llu",
-         why, pipe_fast_mode, (unsigned long long)calls, (unsigned long long)hits, hit_pct,
+         why, dcx().pipe_fast_mode, (unsigned long long)calls, (unsigned long long)hits, hit_pct,
          (unsigned long long)misses, (unsigned long long)mine_hits, (unsigned long long)loads_hits,
          (unsigned long long)loads_misses, (unsigned long long)checks, (unsigned long long)key_mm,
          (unsigned long long)pe_mm);
@@ -3554,10 +3606,11 @@ void pipe_fast_begin_recording() {
     static const int env = parse_pipe_fast_env();
     // (HOS_AB=RX_VK_PIPE_FAST=<v>: each recording runs one way whole; fast L1 and baseline share mine)
     const int v = host && host->ab_value ? host->ab_value("RX_VK_PIPE_FAST", env) : env;
-    pipe_fast_mode = std::clamp(v, 0, 2);
-    if (pipe_fast_mode != 0) (void)pipe_fast_tls();
+    DrawCtx& dx = dcx();
+    dx.pipe_fast_mode = std::clamp(v, 0, 2);
+    if (dx.pipe_fast_mode != 0) (void)pipe_fast_tls();
     pipe_fast_flush_stats();
-    if (++pipe_fast_recordings % 60 == 0 && (pipe_fast_mode == 2 || st_pf_checks.load(std::memory_order_relaxed))) {
+    if (++dx.pipe_fast_recordings % 60 == 0 && (dx.pipe_fast_mode == 2 || st_pf_checks.load(std::memory_order_relaxed))) {
         pipe_fast_log("periodic");
     }
 }
@@ -3569,7 +3622,7 @@ void pipe_fast_begin_recording() {
     if (fast_key != base_key) {
         st.stats.key_mismatches++;
         const uint64_t n = st_pf_key_mismatches.fetch_add(1, std::memory_order_relaxed) + 1;
-        pipe_fast_flushed.key_mismatches = st.stats.key_mismatches;
+        dcx().pipe_fast_flushed.key_mismatches = st.stats.key_mismatches;
         if (n <= 20) {
             logf("vk: [pipe_fast] key mismatch: prog=%016llx var=%016llx fast=%016llx base=%016llx "
                  "(mesh=%d fb=%d n=%d eds=%#x)",
@@ -3581,7 +3634,7 @@ void pipe_fast_begin_recording() {
     if (fast_pe != base_pe) {
         st.stats.mismatches++;
         const uint64_t n = st_pf_mismatches.fetch_add(1, std::memory_order_relaxed) + 1;
-        pipe_fast_flushed.mismatches = st.stats.mismatches;
+        dcx().pipe_fast_flushed.mismatches = st.stats.mismatches;
         if (n <= 20) {
             logf("vk: [pipe_fast] pe mismatch: prog=%016llx var=%016llx fast_pe=%p base_pe=%p "
                  "(l1_hit=%d fast_key=%016llx base_key=%016llx)",
@@ -3635,11 +3688,13 @@ uint64_t pipeline_key(const Program& p, const NvnState& s, const Targets& at, Vk
 
 bool predicted_key(uint64_t key);   // (the predicted pipelines' keys, below)
 void predicted_use(int how);
+/// The pipeline entry of a draw (a new one is queued for a worker; RX_VK_SYNC_PIPELINES=1 builds it here)
 PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, const uint8_t color_types[8]) {
     // the key: what is baked into it (the rest is dynamic state)
     // (longshot: and which variant: p.key is the same for all the variants of a program by its textures' types, and a draw of
     // one ran another's shaders under its own descriptors)
-    const int mode = pipe_fast_mode;
+    DrawCtx& dx = dcx();
+    const int mode = dx.pipe_fast_mode;
     const int topo_c = topology_class(topo);
     uint8_t eds_mask = 0;
     uint16_t vloads_mask = 0;
@@ -3649,8 +3704,8 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
     auto remember_base = [&](PipeEntry* e, const uint32_t formats[8], const uint32_t vattr[16], const uint32_t divs[16],
                              uint32_t blend_en, const uint64_t blend[8], uint32_t chmask, uint32_t poly, uint32_t clamp, uint32_t a2c) {
         if (!e) return;
-        if (!(pipe_fast[0].on && pipe_fast[0].pe == e)) pipe_fast[1] = pipe_fast[0];
-        PipeFast& f = pipe_fast[0];
+        if (!(dx.pipe_fast[0].on && dx.pipe_fast[0].pe == e)) dx.pipe_fast[1] = dx.pipe_fast[0];
+        PipeFast& f = dx.pipe_fast[0];
         f.on = true, f.pe = e, f.prog = (uint64_t)(uintptr_t)&p, f.variant = p.variant, f.topo = topo_c;
         f.samples = (uint32_t)at.samples, f.n = at.n, f.depth = (uint32_t)at.depth_format, f.nvattr = s.nvattr;
         f.blend_en = blend_en, f.chmask = chmask, f.poly = poly, f.clamp = clamp, f.a2c = a2c;
@@ -3668,7 +3723,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
         for (int i = 0; i < 8; i++) std::memcpy(&blend[i], &s.blend[i], 8);
         const uint32_t blend_en = (uint32_t)s.color.blend_en, chmask = s.chmask.mask, poly = (uint32_t)s.poly.mode;
         const uint32_t clamp = s.depth_clamp ? 1u : 0u, a2c = s.ms.a2c ? 1u : 0u;
-        for (const PipeFast& f : pipe_fast)
+        for (const PipeFast& f : dx.pipe_fast)
             if (f.on && f.pe &&
                 pipe_same((uint64_t)(uintptr_t)&p, p.variant, topo_c, (uint32_t)at.samples, at.n, (uint32_t)at.depth_format,
                           formats, s.nvattr, vattr, divs, blend_en, blend, chmask, poly, clamp, a2c, f.prog, f.variant, f.topo,
@@ -3706,7 +3761,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
             const uint32_t blend_en = (uint32_t)s.color.blend_en, chmask = s.chmask.mask, poly = (uint32_t)s.poly.mode;
             const uint32_t clamp = s.depth_clamp ? 1u : 0u, a2c = s.ms.a2c ? 1u : 0u;
             PipeEntry* base_l1_pe = nullptr;
-            for (const PipeFast& f : pipe_fast)
+            for (const PipeFast& f : dx.pipe_fast)
                 if (f.on && f.pe &&
                     pipe_same((uint64_t)(uintptr_t)&p, p.variant, topo_c, (uint32_t)at.samples, at.n, (uint32_t)at.depth_format,
                               formats, s.nvattr, vattr, divs, blend_en, blend, chmask, poly, clamp, a2c, f.prog, f.variant, f.topo,
@@ -4568,8 +4623,8 @@ VkSampler sampler_make(int id, bool compare, bool one_level) {
     } else {
         ci.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
     }
+    VkSamplerReductionModeCreateInfo rm{VK_STRUCTURE_TYPE_SAMPLER_REDUCTION_MODE_CREATE_INFO};   // (in ci's chain, as bc: this call's)
     if (p.reduction && !compare) {   // (min / max filtering)
-        static VkSamplerReductionModeCreateInfo rm{VK_STRUCTURE_TYPE_SAMPLER_REDUCTION_MODE_CREATE_INFO};
         rm.reductionMode = p.reduction == 1 ? VK_SAMPLER_REDUCTION_MODE_MIN : VK_SAMPLER_REDUCTION_MODE_MAX;
         rm.pNext = (void*)ci.pNext;
         ci.pNext = &rm;
@@ -4715,9 +4770,7 @@ struct HandleHit {
 };
 TLS_OBJECT(handle_hits, FlatMap<uint64_t, HandleHit>)
 // (longshot) RX_VK_TRACE_TEX=<w>x<h>,...: each draw sampling a texture of that size is logged with its state, every 30th frame, 600 lines: a
-// model that does not show is found by its textures, and whether the game draws it, and how, read from the line
-thread_local const Texture* trace_tex_hit = nullptr;
-thread_local uint32_t trace_tex_mask = 0;
+// model that does not show is found by its textures, and whether the game draws it, and how, read from the line (DrawCtx::trace_tex_hit)
 bool trace_tex_wanted(const Texture* t) {
     static const std::vector<std::pair<uint32_t, uint32_t>> want = [] {
         std::vector<std::pair<uint32_t, uint32_t>> v;
@@ -4731,9 +4784,11 @@ bool trace_tex_wanted(const Texture* t) {
             }
         return v;
     }();
+    if (want.empty()) return false;
+    DrawCtx& dx = dcx();
     for (size_t i = 0; i < want.size(); i++)
-        if (t->width == want[i].first && t->height == want[i].second) trace_tex_mask |= 1u << i;
-    return !want.empty() && trace_tex_mask == (1u << want.size()) - 1;   // (a draw with all of them)
+        if (t->width == want[i].first && t->height == want[i].second) dx.trace_tex_mask |= 1u << i;
+    return dx.trace_tex_mask == (1u << want.size()) - 1;   // (a draw with all of them)
 }
 thread_local VkFormat last_view_format = VK_FORMAT_UNDEFINED;   // (longshot: RX_VK_LOG_IMG, the view last made)
 bool log_img_wanted(uint64_t key) {   // (longshot) RX_VK_LOG_IMG=<key prefix,...>: its texture and image bindings, 8 times
@@ -4835,10 +4890,7 @@ TLS_OBJECT(bank_cache, std::array<std::array<BankCache, kNvnStages>, 2>)   // [c
 // memory as the recording saw it, but the game's foliage culling chains write the next pass's group counts on the GPU in the same
 // frame: the program read stale counts (its own work bounds) and culled plants or kept last frame's. grid_patch_want: c0 gets an
 // upload of its own, grid_patch_at, into which dispatch() copies the 12 bytes of arguments on the GPU just before the dispatch,
-// as the console's hardware sees them
-thread_local bool grid_patch_want = false;
-thread_local uint64_t grid_patch_at = UINT64_MAX;
-thread_local VkBuffer grid_patch_buf = VK_NULL_HANDLE;   // (the stream c0 went to: the streams can move on)
+// as the console's hardware sees them (DrawCtx::grid_patch_want, grid_patch_at, grid_patch_buf)
 
 int desc_reuse_level();   // (below: RX_VK_DESC_REUSE and the Descriptor reuse row)
 /// (longshot) Whether a uniform buffer is copied into the stream as submitted rather than bound where the game keeps it
@@ -4908,6 +4960,7 @@ TLS_OBJECT(ub_snaps, std::vector<UbSnap>)
 /// (another recording's, or this one's of the range with other captures in view); nullptr when 16 probes found neither
 UbSnap* ub_snap_slot(uint64_t addr, uint64_t n, uint64_t view, bool& hit) {
     hit = false;
+    RecordingRes* const cur = dcx().cur;
     if (!cur) return nullptr;
     std::vector<UbSnap>& snaps = ub_snaps();
     if (snaps.empty()) snaps.resize(kUbSnaps);
@@ -4958,7 +5011,6 @@ thread_local int ubo_ssbo_fast_mode = 1;
 thread_local int draw_overhead_lean_mode = 1;
 thread_local uint32_t tl_gp_log_div = 0;
 thread_local draw_overhead_lean::CheckStats draw_lean_stats{};
-thread_local ReadSpanTable tl_read_span_table{};
 thread_local uint64_t ubo_ssbo_fast_checks = 0, ubo_ssbo_fast_hits = 0, ubo_ssbo_fast_misses = 0,
                       ubo_ssbo_fast_ub_bypasses = 0, ubo_ssbo_fast_mismatches = 0;
 
@@ -5024,6 +5076,7 @@ inline void ubo_ssbo_fast_log_summary_if_due() {
 [[gnu::always_inline]] inline BufferRef fast_read_bind(uint64_t addr, uint64_t size) {
     if (ubo_ssbo_fast_mode == 0) return gpu_buffer_bind(addr, size, false);
     const uint64_t stamp = g_bind_stamp_fast.load(std::memory_order_relaxed);
+    ReadSpanTable& tl_read_span_table = dcx().tl_read_span_table;
     if (ubo_ssbo_fast_mode == 1) {
         BufferRef b;
         if (tl_read_span_table.lookup(addr, size, stamp, b)) return b;
@@ -5055,7 +5108,6 @@ inline void ubo_ssbo_fast_log_summary_if_due() {
     return actual;
 }
 
-thread_local uint64_t ub_prog_key = 0;   // (the program whose descriptors build_descriptors is making: draw and dispatch set it)
 void ubo_ssbo_fast_begin_recording() {
     static const int env = parse_ubo_ssbo_fast_env();
     // (HOS_AB=RX_VK_UBO_SSBO_FAST=<v>: each recording runs one way whole)
@@ -5081,13 +5133,14 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         FINE_N(FC_BANK_CALLS, 1);
         const uint32_t n = std::clamp<uint32_t>((used + 15) & ~15u, 16, 0xA00);
         BankCache& c = bank_cache()[index == 2][std::clamp(st.nvn_stage, 0, kNvnStages - 1)];
-        if (index == 0 && st.nvn_stage == 5 && grid_patch_want) {   // an upload of its own, patched on the GPU
+        if (index == 0 && st.nvn_stage == 5 && dcx().grid_patch_want) {   // an upload of its own, patched on the GPU
+            DrawCtx& dx = dcx();
             const uint64_t at = stream_alloc(n, align);
             if (at == UINT64_MAX) return bi;
-            driver_bank_fill(s, 0, 5, cur->mapped + at, n);
-            grid_patch_at = at, grid_patch_buf = cur->stream;
+            driver_bank_fill(s, 0, 5, dx.cur->mapped + at, n);
+            dx.grid_patch_at = at, dx.grid_patch_buf = dx.cur->stream;
             c.at = UINT64_MAX;   // (not shared: its first words change on the GPU)
-            return {cur->stream, at, n};
+            return {dx.cur->stream, at, n};
         }
         const bool grid_same = st.nvn_stage != 5 || !std::memcmp(c.grid, s.grid, sizeof c.grid);
         static const bool no_bank_cache = desc_reuse_level() == 0;   // (RX_VK_DESC_REUSE=never: filled every time)
@@ -5122,6 +5175,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         }
         const uint64_t at = stream_alloc(n, align);
         if (at == UINT64_MAX) return bi;
+        RecordingRes* const cur = dcx().cur;
         FINE_N(FC_BANK_NEW, 1);
         FINE_N(FC_BANK_NEW_BYTES, n);
         std::memcpy(cur->mapped + at, tmp.data(), n);
@@ -5134,6 +5188,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         FINE_SCOPE(FT_C1);
         FINE_N(FC_C1_CALLS, 1);
         const uintptr_t key = (uintptr_t)&st;
+        RecordingRes* const cur = dcx().cur;
         auto it = cur->c1_at.find(key);
         const uint64_t n = std::max<uint64_t>((st.c1.size() + 15) & ~15ull, 16);
         if (it != cur->c1_at.end()) return {it->second.first, it->second.second, n};
@@ -5149,6 +5204,9 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         FINE_N(FC_UBO_CALLS, 1);
         const nvn_p_bind_buf& u = s.ubo[std::clamp(st.nvn_stage, 0, kNvnStages - 1)][index - 3];
         if (!u.addr) return bi;
+        const DrawCtx& dx = dcx();   // (once: what draw or dispatch set around the build)
+        const uint64_t ub_prog_key = dx.ub_prog_key;
+        RecordingRes* const cur = dx.cur;
         const uint64_t want = used ? std::max<uint64_t>(used, 16) : std::max<uint64_t>(u.size, 16);
         const uint64_t n = std::min<uint64_t>(std::min<uint64_t>(want, u.size ? std::max<uint64_t>(u.size, 16) : want),
                                               dev.props.limits.maxUniformBufferRange);
@@ -5419,16 +5477,12 @@ bool sampler_cache_on() {
 // (Descriptor reuse) What the descriptors being built read of the registrations: the version of every slot whose handle they
 // resolved. The next draw of the same bindings keeps them while none of those versions moved. A handle read as 0 is noted: of a
 // slot that is not registered, only a registration (the global generation) can tell us that it is one now.
-TLS_OBJECT(desc_fp, std::vector<uint64_t>)   // ((version << 20 | slot), a handle read)
-thread_local bool desc_fp_dummy = false;      // (some handle read 0)
-thread_local bool desc_fp_on = false;         // (the build being made records its handles: Descriptor reuse on when it began)
-thread_local uint64_t desc_samp_seen = 0;     // (the samplers' generation when the build began)
-thread_local uint64_t desc_destroy_seen = 0;  // (the eviction generation: destroy_later retires a view without touching any slot or sampler generation)
-void desc_fp_note(uint32_t handle) {
-    if (!desc_fp_on) return;
+TLS_OBJECT(desc_fp, std::vector<uint64_t>)   // ((version << 20 | slot), a handle read; DrawCtx::desc_fp_dummy, desc_fp_on, ...)
+void desc_fp_note(DrawCtx& dx, uint32_t handle) {   // (build_descriptors': its context, taken once for the build)
+    if (!dx.desc_fp_on) return;
     const uint32_t slot = handle & 0xFFFFF;
     desc_fp().push_back((uint64_t)texture_slot_version((int)slot) << 20 | slot);
-    desc_fp_dummy |= handle == 0;
+    dx.desc_fp_dummy |= handle == 0;
 }
 
 /// (a descriptor that took over 2 ms to resolve: logged, 40 of them)
@@ -5603,14 +5657,14 @@ void build_descriptors(const NvnState& s, const Program& p) {
     DescWriter& out = dw();
     out.reset();
     out.prog = &p;
-    static thread_local uint64_t build_seq = 0;
-    out.build_id = ++build_seq;
+    DrawCtx& dx = dcx();
+    out.build_id = ++dx.build_seq;
     out.ubo_delta_safe = program_ubo_delta_safe(p);
-    desc_fp().clear(), desc_fp_dummy = false;   // (Descriptor reuse: the samplers' generation is read before the first handle,
+    desc_fp().clear(), dx.desc_fp_dummy = false;   // (Descriptor reuse: the samplers' generation is read before the first handle,
     if (draw_overhead_lean_mode != 0 && desc_fp().capacity() < 32) desc_fp().reserve(32);
-    desc_fp_on = desc_slotgen_on();             // (the row read once for the whole build: it changes in play)
-    desc_samp_seen = sampler_registrations_generation();   // (so one registered during the build still forces the next rebuild)
-    desc_destroy_seen = texture_destroy_generation();      // (an eviction retires views behind the slots' backs: it bumps only this)
+    dx.desc_fp_on = desc_slotgen_on();             // (the row read once for the whole build: it changes in play)
+    dx.desc_samp_seen = sampler_registrations_generation();   // (so one registered during the build still forces the next rebuild)
+    dx.desc_destroy_seen = texture_destroy_generation();      // (an eviction retires views behind the slots' backs: it bumps only this)
     draw_sampled().clear();
     dump_written().clear();
     dump_inputs().clear();
@@ -6041,7 +6095,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 const size_t first = out.views.size();
                 for (uint32_t k = 0; k < d.count; k++) {
                     const uint32_t handle = handle_of(s, st, d, k);
-                    desc_fp_note(handle);   // (Descriptor reuse)
+                    desc_fp_note(dx, handle);   // (Descriptor reuse)
                     nvn_tex t;
                     nvn_view v;
                     bool has_view = false;
@@ -6075,7 +6129,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
             tm_sgen = sampler_registrations_generation();
             tex_desc_memo::sync_generations(*tm_st, tm_reg, tm_sgen, texture_slot_version, desc_span_fast_on());
             tm_epoch = texture_epoch();
-            tm_fp = desc_fp_on ? &desc_fp() : nullptr;
+            tm_fp = dx.desc_fp_on ? &desc_fp() : nullptr;
             tm_sampled = &draw_sampled();
         }
         auto tm_touch_cb = [&](tex_desc_memo::State& st_ref, tex_desc_memo::Entry& e_ref, uint32_t ep, bool def) {
@@ -6109,7 +6163,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                                               tex_desc_zero_sampler, tm_touch_cb, texture_slot_version)) {
                         if (tm_fp) {
                             tm_fp->push_back(hr.fp_word);
-                            if (hr.fp_dummy) desc_fp_dummy = true;
+                            if (hr.fp_dummy) dx.desc_fp_dummy = true;
                         }
                         if (hr.sampled_tex) tm_sampled->push_back(hr.sampled_tex);
                         if (hr.depth_tex) out.depth_samples.push_back({hr.depth_tex, out.imgs.size()});
@@ -6119,7 +6173,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                         continue;
                     }
                     const uint32_t pre_slot_ver = texture_slot_version((int)(handle & 0xFFFFF));
-                    desc_fp_note(handle);
+                    desc_fp_note(dx, handle);
                     Texture* tex = nullptr;
                     upload_defer_ok = tm_defer;
                     VkImageView raw_view = handle ? texture_view_of(handle, vt, ViewUse::Sample, VK_FORMAT_UNDEFINED, &tex)
@@ -6196,9 +6250,9 @@ void build_descriptors(const NvnState& s, const Program& p) {
                                                         texture_slot_version);
                 }
                 const uint32_t pre_slot_ver = (tm_mode == 2 && !is_table) ? texture_slot_version((int)(handle & 0xFFFFF)) : 0;
-                const bool prev_fp_dummy = desc_fp_dummy;
+                const bool prev_fp_dummy = dx.desc_fp_dummy;
                 const size_t prev_fp_n = tm_fp ? tm_fp->size() : 0;
-                desc_fp_note(handle);   // (Descriptor reuse)
+                desc_fp_note(dx, handle);   // (Descriptor reuse)
                 Texture* tex = nullptr;
                 VkImageView view = VK_NULL_HANDLE;
                 if (is_table && have_prev && handle == prev_handle) {   // (a table repeats entries: unused ones are 0)
@@ -6220,7 +6274,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                              tex ? tex->id : 0);
                 }
                 if (dump_on()) dump_input('t', (uint32_t)(out.imgs.size() - 0), handle, view ? tex : nullptr);
-                if (view && tex && trace_tex_wanted(tex)) trace_tex_hit = tex;
+                if (view && tex && trace_tex_wanted(tex)) dx.trace_tex_hit = tex;
                 if (log_img_wanted(p.key)) {
                     static std::atomic<int> told{0};
                     if (told++ < 40)
@@ -6261,7 +6315,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     if (check_lookup) {
                         tex_desc_hits++;
                         const bool fp_word_ok = !tm_fp || (tm_fp->size() > prev_fp_n && check_hit.fp_word == (*tm_fp)[prev_fp_n]);
-                        const bool fp_dummy_ok = !tm_fp || ((prev_fp_dummy || check_hit.fp_dummy) == desc_fp_dummy);
+                        const bool fp_dummy_ok = !tm_fp || ((prev_fp_dummy || check_hit.fp_dummy) == dx.desc_fp_dummy);
                         ok = ok && check_hit.img.sampler == actual_img.sampler &&
                              check_hit.img.imageView == actual_img.imageView &&
                              check_hit.img.imageLayout == actual_img.imageLayout &&
@@ -6307,7 +6361,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
             const VkImageViewType vt = view_type(d.type);
             for (uint32_t k = 0; k < d.count; k++) {
                 const uint32_t handle = handle_of(s, st, d, k);
-                desc_fp_note(handle);   // (Descriptor reuse)
+                desc_fp_note(dx, handle);   // (Descriptor reuse)
                 Texture* tex = nullptr;
                 uint32_t level = 0;
                 VkImageView view = handle ? texture_view_of(handle, vt, ViewUse::Storage, image_format(d.format), &tex, &level)
@@ -6418,8 +6472,8 @@ bool uniform_snapshot_on() {   // (vk_internal.h: ub_snapshot_wanted's answer fo
 /// in across runs (longshot_vk_pipelines.bin), as theirs are: in play through the play caches (create_cached), so that it does not grow
 /// the start's cache; before the cache is loaded, with none. (Outside the unnamed namespace: vk_fsr3.cpp links to it)
 VkResult shared_compute_pipeline(const VkComputePipelineCreateInfo* ci, VkPipeline* out) {
-    // (not a game program: ComputeTurn must not weigh, refuse or name it as the game program this thread described last)
-    compute_described = {};
+    // (not a game program: ComputeTurn must not weigh, refuse or name it as the game program this context described last)
+    dcx().compute_described = {};
     return cached_compute(ci, out);
 }
 /// (longshot) A pipeline cache of the caller's own in the game folder's cache/ (vk_fsr4.cpp: AMD FSR 4's unrolled layers). Apart
@@ -6455,7 +6509,7 @@ bool own_pipeline_cache_save(VkPipelineCache cache, const char* name, size_t* sa
 }
 /// (longshot) A compute pipeline built as shared_compute_pipeline's (the same turn and gates), through the caller's own cache
 VkResult own_cache_compute_pipeline(VkPipelineCache cache, const VkComputePipelineCreateInfo* ci, VkPipeline* out) {
-    compute_described = {};
+    dcx().compute_described = {};
     const ComputeTurn turn(*ci);
     if (!turn.ok()) return *out = VK_NULL_HANDLE, VK_ERROR_OUT_OF_HOST_MEMORY;   // (stopped while it waited, or refused: not compiled)
     IntelDriverGate gate(compiles_nothing(ci->flags));
@@ -6560,6 +6614,7 @@ void descriptors_disturbed() {
     push_constants_disturbed();
 }
 bool stream_holds(const uint8_t* base, uint64_t at, uint64_t n) {
+    const RecordingRes* const cur = dcx().cur;
     return cur && cur->mapped == base && n && at + n >= at && at + n <= cur->used;
 }
 bool mesh_args_ready();             // (below: the task programs' firsts)
@@ -6645,6 +6700,7 @@ bool bind_descriptors(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program
         for (const VkWriteDescriptorSet& w : wr.writes) fine_n[FC_POOL_DESCS] += w.descriptorCount;
     }
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    RecordingRes* const cur = dcx().cur;
     ai.descriptorPool = cur->extra.empty() ? cur->pool : cur->extra.back();
     if (!ai.descriptorPool) return false;
     ai.descriptorSetCount = 1;
@@ -7119,7 +7175,6 @@ TLS_OBJECT(pass, Pass)
 }   // namespace
 bool draw_pass_open() { return pass().open; }
 namespace {
-thread_local bool work_since_barrier = false;   // (GPU work recorded since the last full barrier: a dispatch orders after it)
 // what the command buffer has bound (draws skip what is already there): CmdBound, below, with the types it is made of
 /// The descriptors the graphics bind point has: what they were built from
 struct DescBound {
@@ -7155,11 +7210,9 @@ struct IndexBind {
 };
 int64_t st_desc_reused;
 
-thread_local uint64_t targets_serial = ~0ull;   // (the state's render targets resolved once per NOP_SET_RT)
-thread_local Targets cached_targets;
-
 Targets targets(NvnState& s) {
-    if (targets_serial == s.rt_serial) return cached_targets;
+    DrawCtx& dx = dcx();
+    if (dx.targets_serial == s.rt_serial) return dx.cached_targets;
     Targets at;
     at.n = std::clamp(s.rt.n, 0, 8);
     for (int i = 0; i < at.n; i++) {
@@ -7210,9 +7263,9 @@ Targets targets(NvnState& s) {
             }
         }
     }
-    targets_serial = s.rt_serial;
+    dx.targets_serial = s.rt_serial;
     at.rt_serial = s.rt_serial;
-    cached_targets = at;
+    dx.cached_targets = at;
     return at;
 }
 
@@ -7267,7 +7320,7 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth
                              at.width == at.depth->width && at.height == at.depth->height;
         texture_transition_layout(cmd, at.depth, at.depth_layout, discard);
     }
-    work_since_barrier = true;
+    dcx().work_since_barrier = true;
     VkRenderingAttachmentInfo ca[8]{};
     for (int i = 0; i < at.n; i++) {
         ca[i].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
@@ -7387,8 +7440,6 @@ struct CmdBound {
     }
 };
 TLS_OBJECT(bound, CmdBound)
-thread_local uint64_t fallback_payload_address = 0, fallback_records_address = 0;   // (the draw's fallback buffers)
-thread_local uint64_t fallback_indirect_input = 0;
 
 void push_constants(VkCommandBuffer cmd, const Program& p, const Targets* at, uint32_t fallback_first = 0) {
     checkpoint(cmd, p, at ? 'd' : 'c');
@@ -7415,9 +7466,10 @@ void push_constants(VkCommandBuffer cmd, const Program& p, const Targets* at, ui
         std::memcpy(data + Shader::Backend::SPIRV::MESH_FIRST_PUSH_OFFSET, &firsts, 8);
     }
     if (p.fallback) {   // (the fallback's records and payloads, pushed as addresses)
-        std::memcpy(data + Shader::Backend::SPIRV::MESH_FALLBACK_PAYLOAD_PUSH_OFFSET, &fallback_payload_address, 8);
-        std::memcpy(data + Shader::Backend::SPIRV::MESH_FALLBACK_RECORDS_PUSH_OFFSET, &fallback_records_address, 8);
-        std::memcpy(data + Shader::Backend::SPIRV::MESH_FALLBACK_INDIRECT_INPUT_PUSH_OFFSET, &fallback_indirect_input, 8);
+        const DrawCtx& dx = dcx();
+        std::memcpy(data + Shader::Backend::SPIRV::MESH_FALLBACK_PAYLOAD_PUSH_OFFSET, &dx.fallback_payload_address, 8);
+        std::memcpy(data + Shader::Backend::SPIRV::MESH_FALLBACK_RECORDS_PUSH_OFFSET, &dx.fallback_records_address, 8);
+        std::memcpy(data + Shader::Backend::SPIRV::MESH_FALLBACK_INDIRECT_INPUT_PUSH_OFFSET, &dx.fallback_indirect_input, 8);
     }
     if (p.uses_render_area && at) {
         // (at the block's own offset, 0, as Eden pushes it: the SPIR-V back end declares RenderAreaInfo at offset 0,
@@ -7444,9 +7496,9 @@ void push_constants(VkCommandBuffer cmd, const Program& p, const Targets* at, ui
 }
 }  // namespace
 
-/// (vk_rt_scene.cpp) The mesh fallback's records buffer as the last fallback draw on this thread left it: its
+/// (vk_rt_scene.cpp) The mesh fallback's records buffer as the last fallback draw in this context left it: its
 /// device address (the header, then a record a primitive corner), 0 before any
-uint64_t fallback_records_now() { return fallback_records_address; }
+uint64_t fallback_records_now() { return dcx().fallback_records_address; }
 
 void draw_state_disturbed() {
     descriptors_disturbed();
@@ -7767,6 +7819,7 @@ void make_depth_family(DepthDummyFamily& state, VkImageType type, bool cube,
         barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barrier.image = state.image;
         barrier.subresourceRange = range;
+        const VkCommandBuffer rec_cmd = dcx().rec_cmd;
         VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
         dependency.imageMemoryBarrierCount = 1;
         dependency.pImageMemoryBarriers = &barrier;
@@ -7797,7 +7850,7 @@ void make_depth_family(DepthDummyFamily& state, VkImageType type, bool cube,
 }
 
 void make_depth_dummies() {
-    if (dev.null_descriptor || !rec_cmd) return;
+    if (dev.null_descriptor || !dcx().rec_cmd) return;
     // The replay thread owns recording starts and descriptor construction. Recorder packets carry the resulting handles.
     static DepthDummyFamily line, cube, plane;
     make_depth_family(line, VK_IMAGE_TYPE_1D, false, {VK_IMAGE_VIEW_TYPE_1D, VK_IMAGE_VIEW_TYPE_1D_ARRAY});
@@ -7814,6 +7867,7 @@ void make_depth_dummies() {
 void make_dummies() {
     static VkImage img[3]{};
     static VmaAllocation mem[3]{};
+    const VkCommandBuffer rec_cmd = dcx().rec_cmd;
     if (img[0] || dev.null_descriptor || !rec_cmd) return;
     const VkImageType type[3] = {VK_IMAGE_TYPE_1D, VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D};
     const uint32_t layers[3] = {1, 6, 1};
@@ -8281,7 +8335,8 @@ static void sim_turf_prepare_readback(RecordingRes& r) {
 }
 
 void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
-    rec_cmd = cmd;
+    DrawCtx& dx = dcx();
+    dx.rec_cmd = cmd;
     cmd_fast_begin_recording();      // (RX_VK_CMD_FAST read for the recording; HOS_AB flips between recordings)
     mesh_conv_begin_recording();   // (RX_VK_MESH_CONV read for the recording; the last batch let go)
     desc_span_fast_begin_recording();  // (RX_VK_DESC_SPAN_FAST read for the recording; HOS_AB flips between recordings)
@@ -8289,7 +8344,7 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     pipe_fast_begin_recording();       // (RX_VK_PIPE_FAST read for the recording; HOS_AB flips between recordings)
     ubo_ssbo_fast_begin_recording();   // (RX_VK_UBO_SSBO_FAST read for the recording; HOS_AB flips between recordings)
     draw_overhead_lean_begin_recording();   // (RX_VK_DRAW_OVERHEAD_LEAN read for the recording; HOS_AB flips between recordings)
-    rec_value = value;
+    dx.rec_value = value;
     if ((size_t)slot >= res.size()) res.resize((size_t)slot + 1);
     RecordingRes& r = res[slot];
     sim_turf_begin_recording(r);
@@ -8354,15 +8409,14 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     r.c1_at.reset();   // (its array kept: emptied at every recording's start, it fills again to about the same size)
     static std::atomic<uint64_t> ub_snap_epochs{0};   // (every recording a number of its own: ub_snap_slot gives out only its copies)
     r.ub_snap_epoch = ++ub_snap_epochs;   // (the uniform copies of the slot's last recording are no longer given out)
-    cur = &r;
+    dx.cur = &r;
     pass() = Pass{};
-    work_since_barrier = false;
+    dx.work_since_barrier = false;
     bound().reset();
     descriptors_disturbed();
-    static thread_local uint64_t hits_value = ~0ull;   // (resolved targets last a submission, through its parts: no CPU write is
-    if (value != hits_value) {            // collected between them; resolved handles last while their slot and
-        hits_value = value;               // texture do, and are touched again once a submission)
-        targets_serial = ~0ull;
+    if (value != dx.hits_value) {   // (resolved targets last a submission, through its parts: no CPU write is collected between
+        dx.hits_value = value;      // them; resolved handles last while their slot and texture do, and are touched again once a
+        dx.targets_serial = ~0ull;  // submission)
         if (handle_hits().size() > 65536) handle_hits().clear();
     }
     for (auto& row : bank_cache())
@@ -8385,14 +8439,13 @@ bool pass_trace_on() {
 }
 std::mutex trace_mu;
 std::map<uint64_t, std::vector<std::pair<uint64_t, std::string>>> pass_traces;   // texture frame -> (order, line)
-thread_local uint64_t trace_seq = 0;
 void trace_line(const char* fmt, ...) {
     char line[400];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(line, sizeof line, fmt, ap);
     va_end(ap);
-    const uint64_t key = trace_seq++;
+    const uint64_t key = dcx().trace_seq++;
     std::lock_guard lk(trace_mu);
     auto& v = pass_traces[texture_frame_no()];
     if (v.size() < 6000) v.emplace_back(key, line);
@@ -8680,6 +8733,7 @@ void end_pass(VkCommandBuffer cmd) {
 void sim_turf_sample_demand(VkCommandBuffer cmd, const NvnState& s, const Program& p, uint32_t actor_budget,
                             const BufferRef& blade_demand, uint32_t auto_fade_key, uint32_t fade_power,
                             uint32_t mesh_trigger_groups) {
+    RecordingRes* const cur = dcx().cur;
     if (!cur) return;
     struct DemandCopy { BufferRef source; uint64_t addr; bool pool; };
     struct MirrorCopy { VkBuffer source; BufferRef destination; VkBufferCopy region; };
@@ -9857,10 +9911,6 @@ std::atomic<uint64_t> mesh_ring_pos{0};   // (the same, for still_holds without 
 // (filled with 1s once, before any recording used it: RX_VK_MESH_CONV=1 and 2. Set after mesh_ring, under mesh_ring_mu: a thread
 // that sees it set sees the ring)
 std::atomic<bool> mesh_ring_filled{false};
-thread_local VkBuffer mesh_conv_buf = VK_NULL_HANDLE;   // (the converted records for the draw in progress)
-thread_local uint64_t mesh_conv_off = 0;
-thread_local int mesh_mode = 0;   // (this recording's RX_VK_MESH_CONV: mesh_conv_begin_recording)
-thread_local mesh_conv::Batch mesh_batch;   // (RX_VK_MESH_CONV=2: the draws converted at the last barrier of the game's)
 // (the counts behind the log's "indirect mesh draws' arguments" line: mesh_conv_stats)
 enum { kMcOne, kMcBatched, kMcBatches, kMcBatchItems, kMcDropped, kMcStale, kMcFallback, kMcCount };
 std::atomic<int64_t> st_mc[kMcCount];
@@ -9933,9 +9983,10 @@ bool mesh_ring_slot(uint32_t n, uint64_t* off, uint64_t* start) {
     return true;
 }
 bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {
-    mesh_conv_buf = VK_NULL_HANDLE;
+    DrawCtx& dx = dcx();
+    dx.mesh_conv_buf = VK_NULL_HANDLE;
     if (mesh_args_rewrite() || !d.mesh || !d.indirect) return false;
-    const int mode = mesh_mode;
+    const int mode = dx.mesh_mode;
     // (longshot) Converted without mesh shaders too: the compute fallback dispatches the draw's workgroups from these records
     // (fallback_record: vkCmdDispatchIndirect from mesh_conv_buf), and leaves out an indirect mesh draw that has none. #1846
     // returned here when the device had no mesh shaders, which is where the fallback runs: every RADV GPU by default (the Steam
@@ -9943,10 +9994,10 @@ bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {
     // There every GPU-culled mesh draw was left out: no grass, ferns, falling leaves or fireflies, and leaf cards whose depth was
     // drawn without their colour. No batch there (mesh_conv_batching): each converts here, one by one, as mode 1 does
     if (mode >= 2 && mesh_ring_filled.load(std::memory_order_acquire)) {   // (converted at the barrier before it: mesh_conv_batch)
-        if (const mesh_conv::Entry* e = mesh_batch.take(cmd, d.op)) {
+        if (const mesh_conv::Entry* e = dx.mesh_batch.take(cmd, d.op)) {
             if (mesh_conv::still_holds(mesh_ring_pos.load(std::memory_order_relaxed), e->start, kMeshRing)) {
                 st_mc[kMcBatched].fetch_add(1, std::memory_order_relaxed);
-                mesh_conv_buf = mesh_ring, mesh_conv_off = e->off;
+                dx.mesh_conv_buf = mesh_ring, dx.mesh_conv_off = e->off;
                 return true;
             }
             st_mc[kMcStale].fetch_add(1, std::memory_order_relaxed);   // (the ring came round onto it: converted again below)
@@ -9989,12 +10040,13 @@ bool mesh_indirect_convert(VkCommandBuffer cmd, const DrawArgs& d) {
         mb.dstStageMask = VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, mb.dstAccessMask = VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
         vkCmdPipelineBarrier2(cmd, &di);
     }
-    mesh_conv_buf = mesh_ring, mesh_conv_off = off;
+    dx.mesh_conv_buf = mesh_ring, dx.mesh_conv_off = off;
     return true;
 }
 /// (draw(), dispatch()) GPU work that may write buffer memory is recorded: the batch's counts, read before it, may not be the
 /// draws' any more. Its draws not yet drawn convert one by one again
 void mesh_batch_drop() {
+    mesh_conv::Batch& mesh_batch = dcx().mesh_batch;
     if (!mesh_batch.live()) return;
     st_mc[kMcDropped].fetch_add((int64_t)(mesh_batch.e.size() - mesh_batch.next), std::memory_order_relaxed);
     mesh_batch.clear();
@@ -10003,18 +10055,20 @@ void mesh_conv_begin_recording() {
     static const int env = std::clamp(env_int("RX_VK_MESH_CONV", 2), 0, 2);
     // (HOS_AB=RX_VK_MESH_CONV=<v>: each recording converts one way whole)
     const int v = host && host->ab_value ? host->ab_value("RX_VK_MESH_CONV", env) : env;
-    mesh_mode = std::clamp(v, 0, 2);
-    mesh_batch.clear();
+    DrawCtx& dx = dcx();
+    dx.mesh_mode = std::clamp(v, 0, 2);
+    dx.mesh_batch.clear();
 }
 } // namespace
 /// (vk_replay.cpp) RX_VK_MESH_CONV=2 on a GPU with mesh shaders: the replay scans after each barrier of the game's
-bool mesh_conv_batching() { return mesh_mode >= 2 && dev.mesh_shader && !mesh_args_rewrite(); }
-/// this recording's RX_VK_MESH_CONV (the recording thread's)
-int mesh_conv_mode() { return mesh_mode; }
+bool mesh_conv_batching() { return dcx().mesh_mode >= 2 && dev.mesh_shader && !mesh_args_rewrite(); }
+/// this recording's RX_VK_MESH_CONV (the context's)
+int mesh_conv_mode() { return dcx().mesh_mode; }
 /// (vk_replay.cpp, right after a barrier of the game's: the pass ended, a full barrier recorded) The indirect mesh draws up to
 /// the next barrier converted here at once (mesh_conv.h scan found them): their copies, then one full barrier. draw() takes
 /// each one's slot; any it cannot (mesh_batch.take) converts as before. With none, the last batch is let go
 void mesh_conv_batch(VkCommandBuffer cmd, const mesh_conv::Item* items, size_t n) {
+    mesh_conv::Batch& mesh_batch = dcx().mesh_batch;
     mesh_batch.clear();
     if (!n || !mesh_conv_batching()) return;
     {
@@ -10113,13 +10167,6 @@ uint32_t mesh_args_take(uint32_t n) {   // (n entries of the ring, never entry 0
     return at + 1;
 }
 
-struct KeptVertex {
-    uint64_t addr = 0, size = 0, stamp = 0;
-    BufferRef ref{};
-    int ok = 0;
-};
-thread_local KeptVertex kept_vb[16];
-
 // ---- (longshot) a GPU without mesh shaders: the task and mesh stages as compute dispatches and a
 // generated vertex stage, drawn through an ordinary graphics pipeline. Records and payloads live in two buffers a
 // recording thread reuses draw after draw (one pair, not one a program: see below); the commands are ordered, so each
@@ -10137,7 +10184,6 @@ struct FallbackBuffers {
 };
 // (grown pairs stay: a command buffer recorded before the growth may still read them)
 TLS_OBJECT(fallback_buffers, std::vector<FallbackBuffers>)
-thread_local VkBuffer fallback_draw_records = VK_NULL_HANDLE;   // (the last fallback_record's: its header is the draw's command)
 
 uint32_t fallback_task_groups(const Program& p) {
     return Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY / std::max(1u, p.fallback_task_threads);
@@ -10442,13 +10488,7 @@ bool fallback_pipelines_made_late(Program& p) {
 void fallback_warp_counters(VkCommandBuffer cmd, const FallbackBuffers& f) {
     namespace spirv = Shader::Backend::SPIRV;
     if (!spirv::MeshFallbackCounters() || !f.warp_counters_cleared) return;
-    thread_local VkBuffer copy = VK_NULL_HANDLE;
-    thread_local VmaAllocation copy_mem = nullptr;
-    thread_local uint32_t* words = nullptr;
-    thread_local uint64_t copied = 0;   // (the frame of the last copy)
-    thread_local bool pending = false;
-    thread_local uint32_t waits_told = 0;
-    thread_local uint32_t pool_waits_told = 0;
+    auto& [copy, copy_mem, words, copied, pending, waits_told, pool_waits_told] = dcx().warp;   // (DrawCtx::WarpCounters)
     const uint64_t frame = texture_frame_no();
     if (pending && frame > copied + 30) {
         pending = false;
@@ -10490,9 +10530,10 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     if (!fallback_buffers_of(p, f) || !fallback_pipelines_ready(p)) return false;
     const BufferRef input = p.fallback_task && d.indirect ? gpu_buffer_bind(d.indirect, 8, false) : BufferRef{};
     const VkDeviceAddress input_base = input ? fallback_buffer_address(input.buffer) : 0;
-    fallback_indirect_input = input_base ? input_base + input.offset : 0;
-    fallback_payload_address = f->payload_address;
-    fallback_records_address = f->records_address;
+    DrawCtx& dx = dcx();
+    dx.fallback_indirect_input = input_base ? input_base + input.offset : 0;
+    dx.fallback_payload_address = f->payload_address;
+    dx.fallback_records_address = f->records_address;
     const uint32_t capacity = Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY;
     end_pass(cmd);
     // (RX_VK_PASS_TIMING: the fills, barriers and dispatches below as one span of their own, "fallback prog <key>", not glue
@@ -10526,7 +10567,7 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
         vkCmdFillBuffer(cmd, f->records, Shader::Backend::SPIRV::MeshFallbackRecordsBytes(), Shader::Backend::SPIRV::WARP_COUNTER_BYTES, 0);
         f->warp_counters_cleared = true;
     }
-    fallback_draw_records = f->records;
+    dx.fallback_draw_records = f->records;
     full_barrier(cmd);
     if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p)) return false;
     push_constants(cmd, p, nullptr, d.first_task);
@@ -10536,7 +10577,7 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
         if (stages[0] == p.stages.size()) stages[0] = i;
         else stages[1] = i;
     }
-    const bool indirect{d.indirect && mesh_conv_buf != VK_NULL_HANDLE};
+    const bool indirect{d.indirect && dx.mesh_conv_buf != VK_NULL_HANDLE};
     auto send = [&](size_t stage, bool mesh_stage) {
         if (stage >= p.fallback_compute.size() || !p.fallback_compute[stage]) return false;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.fallback_compute[stage]);
@@ -10550,7 +10591,7 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
                 if (told++ < 2) logf("vk: fallback: an indirect mesh draw with no converted arguments is left out");
                 return false;
             }
-            vkCmdDispatchIndirect(cmd, mesh_conv_buf, mesh_conv_off);
+            vkCmdDispatchIndirect(cmd, dx.mesh_conv_buf, dx.mesh_conv_off);
         } else {
             const uint32_t most{p.fallback_task ? (uint32_t)std::max(1u, capacity / std::max(1u, p.fallback_task_threads))
                                                 : groups};
@@ -11106,6 +11147,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     // and the performance summary all read PROF_DRAW/DESC/PIPE/PROGRAM/CMDS, and the per-draw phases are sampled already)
     Pass& ps = pass();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: draw_begin_recording resets it in place)
     CmdBound& cb = bound();   // (once, as the pass: what the command buffer has bound)
+    DrawCtx& dx = dcx();      // (once, as the pass: the context's draw state)
     PROF_HOT(PROF_DRAW);
     FINE_N(FC_DRAWS, 1);
     static const bool kHasStatsDir = stats_dir() != nullptr;
@@ -11126,8 +11168,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     } else {
         const bool conv_ret = mesh_indirect_convert(cmd, d);
         if (lean_mode == 2 && !draw_overhead_lean::mesh_indirect_convert_needed(d.mesh, d.indirect)) [[unlikely]] {
-            draw_lean_note_check("mesh_indirect_convert", !conv_ret && mesh_conv_buf == VK_NULL_HANDLE, true, 0,
-                                 (uint64_t)(conv_ret || mesh_conv_buf != VK_NULL_HANDLE));
+            draw_lean_note_check("mesh_indirect_convert", !conv_ret && dx.mesh_conv_buf == VK_NULL_HANDLE, true, 0,
+                                 (uint64_t)(conv_ret || dx.mesh_conv_buf != VK_NULL_HANDLE));
         }
     }
     VkPrimitiveTopology topo = kMeshDrawTopology;
@@ -11657,16 +11699,16 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         PROF_HOT(PROF_DESC);
         dirty_ubo_writes.clear();
         const UbReadsScope ub_reads;
-        ub_prog_key = p.key;
+        dx.ub_prog_key = p.key;
         update_ubo_descriptors(s, p, dirty_ubo_writes);
-        ub_prog_key = 0;
+        dx.ub_prog_key = 0;
     } else if (!same_desc) {
         PROF_HOT(PROF_DESC);
         FINE_N(FC_BUILDS, 1);
-        trace_tex_hit = nullptr, trace_tex_mask = 0;
-        ub_prog_key = p.key;   // (the Grass distance row and the mods' constant hooks: uniform_range)
+        dx.trace_tex_hit = nullptr, dx.trace_tex_mask = 0;
+        dx.ub_prog_key = p.key;   // (the Grass distance row and the mods' constant hooks: uniform_range)
         build_descriptors(s, p);   // (textures first used here are uploaded by the recording's upload command buffer)
-        ub_prog_key = 0;
+        dx.ub_prog_key = 0;
         FINE_N(FC_WRITES, (int64_t)dw().writes.size());
         static std::string last_logged;
         if (dump_on()) {
@@ -11809,7 +11851,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }
     }
     // (RX_VK_MESH_CONV=2: a draw that may write memory comes before the batch's later draws: their counts are read again)
-    if (mesh_batch.live() && writes_memory(p)) mesh_batch_drop();
+    if (dx.mesh_batch.live() && writes_memory(p)) mesh_batch_drop();
     const FallbackRole fallback_role = p.fallback && d.mesh ? fallback_role_of(p, s, at, d) : FallbackRole::None;
     if (fallback_role == FallbackRole::DepthOnly && fallback_list_held(d.indirect)) SKIP_HERE();
     if (p.fallback && d.mesh && !fallback_record(cmd, p, d)) {
@@ -11871,10 +11913,10 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         cb.desc.valid = true, cb.desc.prog = &p, cb.desc.bind = s.bind_gen, cb.desc.reg = reg_gen;
         cb.desc.ub = ub_gen, cb.desc.dgen = dgen, cb.desc.pgen = pgen;
         cb.desc.depth_feedback = depth_fb;
-        cb.desc.fp_on = desc_fp_on;
-        if (desc_fp_on)   // (Descriptor reuse: what its handles resolved; the next such draw may keep it through other slots' churn)
-            cb.desc.fp = desc_fp(), cb.desc.fp_dummy = desc_fp_dummy, cb.desc.samp = desc_samp_seen,
-            cb.desc.destroy = desc_destroy_seen;
+        cb.desc.fp_on = dx.desc_fp_on;
+        if (dx.desc_fp_on)   // (Descriptor reuse: what its handles resolved; the next such draw may keep it through other slots' churn)
+            cb.desc.fp = desc_fp(), cb.desc.fp_dummy = dx.desc_fp_dummy, cb.desc.samp = dx.desc_samp_seen,
+            cb.desc.destroy = dx.desc_destroy_seen;
         desc_stages_record(cb.desc, s, p);
     } else {
         st_desc_reused++;
@@ -11906,7 +11948,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         FINE_SCOPE(FT_DYN);
         dynamic_state(cmd, s, at, topo, d.mesh && !p.fallback, p);
     }
-    if (trace_tex_hit && texture_frame_no() % 30 == 0) {
+    if (dx.trace_tex_hit && texture_frame_no() % 30 == 0) {
         static std::atomic<int> told{0};
         if (told++ < 600) {
             char ds[80] = "", poly[40] = "";
@@ -11916,7 +11958,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             for (size_t i = 0; i < sizeof s.poly && k < 30; i++) k += snprintf(poly + k, sizeof poly - k, "%02x", ((const uint8_t*)&s.poly)[i]);
             logf("vk: trace frame %llu tex #%u %ux%u prog %016llx target %ux%u x%d depth %d fmt0 %d wm %x blend_en %x topo %d count %d inst %d first %d base %d "
                  "%s%s%s groups %d ds %s poly %s vp0 %.0f %.0f %.0f %.0f sc %d %d %d %d cull-ish vs0 %#llx",
-                 (unsigned long long)texture_frame_no(), trace_tex_hit->id, trace_tex_hit->width, trace_tex_hit->height, (unsigned long long)p.key, at.width,
+                 (unsigned long long)texture_frame_no(), dx.trace_tex_hit->id, dx.trace_tex_hit->width, dx.trace_tex_hit->height, (unsigned long long)p.key, at.width,
                  at.height, at.n, at.depth ? 1 : 0, (int)at.color_format[0], (unsigned)s.chmask.mask, (unsigned)s.color.blend_en, (int)topo, d.count,
                  d.instances, d.first, d.base_vertex, d.indexed ? "indexed " : "", d.indirect ? "indirect " : "", d.mesh ? "mesh " : "", d.groups[0], ds, poly,
                  s.viewport[0][0], s.viewport[0][1], s.viewport[0][2], s.viewport[0][3], s.scissor[0], s.scissor[1], s.scissor[2], s.scissor[3],
@@ -11961,7 +12003,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     if (d.mesh) {
         if (p.fallback) {   // (longshot: the generated vertex stage reads the records; one vertex a corner)
             occ.issue();
-            vkCmdDrawIndirect(cmd, fallback_draw_records, 0, 1, sizeof(VkDrawIndirectCommand));   // (its count: the records taken)
+            vkCmdDrawIndirect(cmd, dx.fallback_draw_records, 0, 1, sizeof(VkDrawIndirectCommand));   // (its count: the records taken)
             st_mesh++;
             st_draws++, ps.draws++;
             return;
@@ -12019,15 +12061,15 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }
         if (d.indirect) {
             BufferRef cnt = d.count_addr ? gpu_buffer_bind(d.count_addr, 4, false) : BufferRef{};
-            if (mesh_conv_buf) {   // (EvilOOT: the records as {count, 1, 1}, mesh_indirect_convert)
+            if (dx.mesh_conv_buf) {   // (EvilOOT: the records as {count, 1, 1}, mesh_indirect_convert)
                 // (longshot: as many records as mesh_indirect_convert wrote, not the game's maximum)
                 const uint32_t conv_n = (uint32_t)std::clamp(d.max, 1, 4096);
                 occ.issue();
                 if (cnt && vkCmdDrawMeshTasksIndirectCountEXT)
-                    vkCmdDrawMeshTasksIndirectCountEXT(cmd, mesh_conv_buf, mesh_conv_off, cnt.buffer, cnt.offset, conv_n, 12);
+                    vkCmdDrawMeshTasksIndirectCountEXT(cmd, dx.mesh_conv_buf, dx.mesh_conv_off, cnt.buffer, cnt.offset, conv_n, 12);
                 else
-                    vkCmdDrawMeshTasksIndirectEXT(cmd, mesh_conv_buf, mesh_conv_off, conv_n, 12);
-                mesh_conv_buf = VK_NULL_HANDLE;
+                    vkCmdDrawMeshTasksIndirectEXT(cmd, dx.mesh_conv_buf, dx.mesh_conv_off, conv_n, 12);
+                dx.mesh_conv_buf = VK_NULL_HANDLE;
                 st_mesh++;
                 st_draws++, ps.draws++;
                 return;
@@ -12092,11 +12134,11 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             const uint64_t vb_addr = s.vbuf[b].address, vb_size = std::max<uint64_t>(s.vbuf[b].size, 1);
             const uint64_t vb_stamp = lean_bind_stamp();
             BufferRef r;
-            if (vertex_bind_reuse(vb_addr, vb_size, vb_stamp, kept_vb[b].addr, kept_vb[b].size, kept_vb[b].stamp, kept_vb[b].ok))
-                r = kept_vb[b].ref;
+            if (vertex_bind_reuse(vb_addr, vb_size, vb_stamp, dx.kept_vb[b].addr, dx.kept_vb[b].size, dx.kept_vb[b].stamp, dx.kept_vb[b].ok))
+                r = dx.kept_vb[b].ref;
             else {
                 r = gpu_buffer_bind(vb_addr, vb_size, false);
-                kept_vb[b] = {vb_addr, vb_size, lean_bind_stamp(), r, r ? 1 : 0};
+                dx.kept_vb[b] = {vb_addr, vb_size, lean_bind_stamp(), r, r ? 1 : 0};
             }
             if (!r) {
                 complete = false;
@@ -12156,7 +12198,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         }
         const uint64_t at6 = stream_alloc((uint64_t)quads * 6 * 4, 16);
         if (at6 == UINT64_MAX) SKIP_HERE();
-        uint32_t* out = reinterpret_cast<uint32_t*>(cur->mapped + at6);
+        uint32_t* out = reinterpret_cast<uint32_t*>(dx.cur->mapped + at6);
         for (uint32_t q = 0; q < quads; q++) {
             const uint32_t b = q * 4;
             const uint32_t v[4] = {d.indexed ? src[b] : (uint32_t)d.first + b, d.indexed ? src[b + 1] : (uint32_t)d.first + b + 1,
@@ -12164,7 +12206,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             const uint32_t tri[6] = {v[0], v[1], v[2], v[0], v[2], v[3]};
             std::memcpy(out + q * 6, tri, sizeof tri);
         }
-        bind_index(cmd, cur->stream, at6, VK_INDEX_TYPE_UINT32);
+        bind_index(cmd, dx.cur->stream, at6, VK_INDEX_TYPE_UINT32);
         occ.issue();
         vkCmdDrawIndexed(cmd, quads * 6, (uint32_t)std::max(1, d.instances), 0, d.indexed ? d.base_vertex : 0,
                          (uint32_t)d.base_instance);
@@ -15322,15 +15364,16 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     }
     dclock.t_pipe = slow_dispatch_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     end_pass(cmd);
-    grid_patch_want = indirect, grid_patch_at = UINT64_MAX;
+    DrawCtx& dx = dcx();
+    dx.grid_patch_want = indirect, dx.grid_patch_at = UINT64_MAX;
     sim_turf_bound().clear();
     program_hooks_drawn(p.key);   // (longshot: a watched program's last dispatch, gfx.programs.seen)
-    ub_prog_key = p.key;   // (the Grass distance row and the mods' constant hooks: uniform_range)
+    dx.ub_prog_key = p.key;   // (the Grass distance row and the mods' constant hooks: uniform_range)
     build_descriptors(s, p);
-    ub_prog_key = 0;
+    dx.ub_prog_key = 0;
     for (const auto& ds : dw().depth_samples)
         texture_transition_layout(cmd, ds.tex, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
-    grid_patch_want = false;
+    dx.grid_patch_want = false;
     dclock.t_desc = slow_dispatch_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     if (dump_on())
         logf("vk: dump-in %03d dispatch %ux%ux%u prog %016llx:%s", dump_seq(), x, y, z, (unsigned long long)p.key,
@@ -15361,8 +15404,8 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     }
     // (dispatches after other work wait for it: the WebGPU renderer's dispatches were ordered the same way by
     // wgpu's own tracking, and MKW's compute chains read what the one before wrote)
-    if (work_since_barrier) full_barrier(cmd, "barrier (dispatch)");
-    work_since_barrier = true;
+    if (dx.work_since_barrier) full_barrier(cmd, "barrier (dispatch)");
+    dx.work_since_barrier = true;
     uint32_t actor_budget = 0;
     TurfPopulation population;
     if (actor_pool && !turf_populate(cmd, s, *turf_pool, indirect, blade_writer, actor_budget, population)) {
@@ -15464,17 +15507,17 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         if (indirect) {
             BufferRef args = gpu_buffer_bind(indirect, 12, false);
             if (!args) SKIP_HERE();
-            if (grid_patch_at != UINT64_MAX) {   // the grid as the GPU has it, into the program's c0 (the full barrier
+            if (dx.grid_patch_at != UINT64_MAX) {   // the grid as the GPU has it, into the program's c0 (the full barrier
                 // above: the pass that wrote the arguments is done)
-                const VkBufferCopy gc{args.offset, grid_patch_at, 12};
-                vkCmdCopyBuffer(cmd, args.buffer, grid_patch_buf, 1, &gc);
+                const VkBufferCopy gc{args.offset, dx.grid_patch_at, 12};
+                vkCmdCopyBuffer(cmd, args.buffer, dx.grid_patch_buf, 1, &gc);
                 VkMemoryBarrier2 gb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
                 gb.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT, gb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
                 gb.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, gb.dstAccessMask = VK_ACCESS_2_UNIFORM_READ_BIT;
                 VkDependencyInfo gd{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
                 gd.memoryBarrierCount = 1, gd.pMemoryBarriers = &gb;
                 vkCmdPipelineBarrier2(cmd, &gd);
-                grid_patch_at = UINT64_MAX;
+                dx.grid_patch_at = UINT64_MAX;
             }
             checkpoint(cmd, p, 'i');   // (a device lost's report names it: a grid read from GPU memory)
             if (dump_on() && dump_ssbo_wanted(p.key)) {   // (RX_VK_DUMP_SSBO: the grid as the GPU holds it, and where)
@@ -15489,7 +15532,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         }
     }
     if (population.demand) {
-        if (cur) sim_turf_prepare_readback(*cur);
+        if (dx.cur) sim_turf_prepare_readback(*dx.cur);
         sim_turf_sample_demand(cmd, s, p, actor_budget, population.demand, population.auto_fade_key, population.fade_power,
                                population.mesh_trigger_groups);
         turf_clip_mesh(cmd, population);
@@ -15978,6 +16021,7 @@ namespace mkwvk {
 /// (longshot) n bytes copied into the recording's stream, as a buffer binding (vk_memory.cpp gpu_buffer_bind: a read whose pool is
 /// still being imported in the background); empty when there is no recording or no room
 BufferRef stream_copy(const void* src, uint64_t n) {
+    RecordingRes* const cur = dcx().cur;
     if (!cur || !n) return {};
     const uint64_t align = std::max<uint64_t>({256, dev.props.limits.minUniformBufferOffsetAlignment,
                                                dev.props.limits.minStorageBufferOffsetAlignment});
@@ -15988,6 +16032,7 @@ BufferRef stream_copy(const void* src, uint64_t n) {
 }
 
 UniformUpload uniform_upload(uint64_t size) {
+    RecordingRes* const cur = dcx().cur;
     if (!cur || !cur->stream || !cur->mapped || !size) return {};
     const uint64_t align = std::max<uint64_t>(256, dev.props.limits.minUniformBufferOffsetAlignment);
     const uint64_t at = stream_alloc(size, align);

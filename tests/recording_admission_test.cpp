@@ -114,19 +114,25 @@ VKAPI_ATTR void VKAPI_CALL vkCmdBindDescriptorSets(VkCommandBuffer, VkPipelineBi
 }
 /* RES */
 std::deque<RecordingRes> res;
-thread_local RecordingRes* cur = nullptr;
+struct DrawCtx {   // (vk_draw.cpp's context block: what the code cut in here reads, each thread's own as a thread's own context)
+    VkCommandBuffer rec_cmd{};
+    uint64_t rec_value = 0, targets_serial = 0, hits_value = ~0ull;
+    RecordingRes* cur = nullptr;
+    bool work_since_barrier = false;
+    bool grid_patch_want = false;
+    uint64_t grid_patch_at = UINT64_MAX;
+    VkBuffer grid_patch_buf{};
+};
+DrawCtx& dcx() { static thread_local DrawCtx d; return d; }
 const uint64_t kStream = 1024;
 constexpr VkBufferUsageFlags kStreamUse = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 std::atomic<uint64_t> stream_extra{0}, stream_grown{0}, stream_peak{0}, pools_extra{0};
 struct BufferRef { VkBuffer buffer{}; uint64_t offset = 0, size = 0, address = 0; };
 /* POOL */
 /* STREAM */
-thread_local VkCommandBuffer rec_cmd{};
-thread_local uint64_t rec_value = 0, targets_serial = 0;
 // Global defaults are outside this per-recording allocation contract.
 VkBuffer zero_buffer = reinterpret_cast<VkBuffer>(uintptr_t(99)); VmaAllocation zero_alloc{};
 struct Pass {}; Pass& pass() { static thread_local Pass p; return p; }
-thread_local bool work_since_barrier = false;
 struct CmdBound { void reset() {} };   // (vk_draw.cpp's: what the command buffer has bound, forgotten by a new recording)
 CmdBound& bound() { static CmdBound b; return b; }
 void descriptors_disturbed() {}
@@ -161,9 +167,6 @@ enum { CK_BindDescriptorSets }; inline void call_count(int) {}
 #define FINE_N(...) ((void)0)
 struct NvnState { uint64_t bind_gen = 1, tex_gen[kNvnStages]{}, ssbo_gen[kNvnStages]{}; uint32_t grid[3]{1, 1, 1}; uint8_t value = 17; };
 struct Stage { int nvn_stage = 0; };
-thread_local bool grid_patch_want = false;
-thread_local uint64_t grid_patch_at = UINT64_MAX;
-thread_local VkBuffer grid_patch_buf{};
 thread_local int bank_fills = 0;
 void driver_bank_fill(const NvnState& s, int, int, void* out, size_t n) { ++bank_fills; std::memset(out, s.value, n); }
 uint32_t driver_bank_word(const NvnState& s, int, int, uint32_t) { return uint32_t(s.value) * 0x01010101u; }
@@ -205,6 +208,7 @@ void copied(size_t bytes, uint8_t value) {
 }
 int main(int argc, char** argv) {
     require(argc == 2, "case argument"); const std::string mode = argv[1];
+    RecordingRes*& cur = dcx().cur;   // (this thread's: draw_begin_recording sets it)
     dev.props.limits.minUniformBufferOffsetAlignment = 256;
     dev.props.limits.minStorageBufferOffsetAlignment = 64;
     if (mode == "no-recording") {

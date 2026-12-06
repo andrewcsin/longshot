@@ -68,15 +68,19 @@ void flush_mapped_range(VmaAllocation allocation,uint64_t offset,uint64_t size) 
 [[maybe_unused]] void flush_mapped(VmaAllocation allocation,uint64_t size) { flush_mapped_range(allocation,0,size); }
 /* RES */
 std::deque<RecordingRes> res;
-thread_local RecordingRes* cur=nullptr;
+struct DrawCtx {   // (vk_draw.cpp's context block: what the code cut in here reads, each thread's own)
+    VkCommandBuffer rec_cmd{};
+    uint64_t rec_value=0,targets_serial=0,hits_value=~0ull;
+    RecordingRes* cur=nullptr;
+    bool work_since_barrier=false;
+};
+DrawCtx& dcx() { static thread_local DrawCtx d;return d; }
 const uint64_t kStream=1024;
 constexpr VkBufferUsageFlags kStreamUse=VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_INDEX_BUFFER_BIT|VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
 std::atomic<uint64_t> stream_extra{0},stream_grown{0},stream_peak{0},pools_extra{0};
 /* BUFFER_TYPES */
 
 /* STREAM */
-VkCommandBuffer rec_cmd{};
-uint64_t rec_value=0,targets_serial=0;
 VkBuffer zero_buffer{}; VmaAllocation zero_alloc{};
 VkDescriptorPool make_pool(uint32_t=0) { return handle<VkDescriptorPool>(); }
 uint32_t pool_shift_first() { return 1; }   // (RX_VK_DESC_POOL_GROW: a slot's first pool half size)
@@ -91,7 +95,6 @@ void mesh_conv_begin_recording() {}   // (vk_draw.cpp: RX_VK_MESH_CONV read for 
 VKAPI_ATTR VkResult VKAPI_CALL vkResetDescriptorPool(VkDevice,VkDescriptorPool,VkDescriptorPoolResetFlags) { return VK_SUCCESS; }
 VKAPI_ATTR void VKAPI_CALL vkDestroyDescriptorPool(VkDevice,VkDescriptorPool,const VkAllocationCallbacks*) {}
 struct Pass {}; Pass& pass() { static Pass p;return p; }
-bool work_since_barrier=false;
 struct CmdBound { void reset() {} };   // (vk_draw.cpp's: what the command buffer has bound, forgotten by a new recording)
 CmdBound& bound() { static CmdBound b; return b; }
 void descriptors_disturbed() {}
@@ -153,6 +156,7 @@ static void evaluate(unsigned seed) {
 }
 int main(int argc,char**argv) {
     require(argc==3,"mode/cache");std::string mode=argv[1];coherent=std::string(argv[2])=="coherent";
+    RecordingRes*& cur=dcx().cur;   // (this thread's: draw_begin_recording sets it)
     dev.props.limits.minUniformBufferOffsetAlignment=512;make_uniform_layout();
     if(mode=="no-recording") { require(!upload(1),"no recording returns empty");return 0; }
     draw_begin_recording(0,handle<VkCommandBuffer>(),1);

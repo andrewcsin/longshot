@@ -202,7 +202,7 @@ def main():
         raise SystemExit("the records' alignment request is not delivered through vmaCreateBufferWithAlignment")
     if "VmaAllocationCreateInfo" in vma and "ai.alignment" in vma:
         raise SystemExit("VmaAllocationCreateInfo has no alignment member in VMA 3.3.0; nothing compiles")
-    if "vkCmdDispatchIndirect(cmd, mesh_conv_buf, mesh_conv_off);" not in draw:
+    if "vkCmdDispatchIndirect(cmd, dx.mesh_conv_buf, dx.mesh_conv_off);" not in draw:
         raise SystemExit("an indirect mesh draw does not dispatch from its converted arguments")
     if "batch.first_task += (uint32_t)batch.groups[0];" not in draw or \
             "push_constants(cmd, p, nullptr, d.first_task);" not in draw or \
@@ -210,7 +210,7 @@ def main():
         raise SystemExit("a task draw loses its direct or GPU-provided starting workgroup")
     if "if (p.fallback && d.mesh && !fallback_record(cmd, p, d)) {" not in draw:
         raise SystemExit("the fallback dispatches do not run before the pass")
-    if "vkCmdDrawIndirect(cmd, fallback_draw_records, 0, 1, sizeof(VkDrawIndirectCommand));" not in draw:
+    if "vkCmdDrawIndirect(cmd, dx.fallback_draw_records, 0, 1, sizeof(VkDrawIndirectCommand));" not in draw:
         raise SystemExit("the fallback is not drawn from the records' header as an indirect draw")
     if "fallback_payload_address" not in draw or "MESH_FALLBACK_PAYLOAD_PUSH_OFFSET" not in draw:
         raise SystemExit("the fallback's buffer addresses are not pushed")

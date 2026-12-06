@@ -43,12 +43,16 @@ uint64_t MeshFallbackRecordsBytes() { return 128; }
 }
 struct { bool mesh_shader = false; } dev;
 constexpr uint64_t kMeshRing = 4ull << 20;
-VkBuffer mesh_ring = 2, mesh_conv_buf = 0, fallback_draw_records = 0;
-uint64_t mesh_conv_off = 0, fallback_indirect_input = 0, fallback_payload_address = 0, fallback_records_address = 0;
-int mesh_mode = 2;
+VkBuffer mesh_ring = 2;
+struct DrawCtx {   // (vk_draw.cpp's context block: what the code cut in here reads)
+    VkBuffer mesh_conv_buf = 0, fallback_draw_records = 0;
+    uint64_t mesh_conv_off = 0, fallback_indirect_input = 0, fallback_payload_address = 0, fallback_records_address = 0;
+    int mesh_mode = 2;
+    mesh_conv::Batch mesh_batch;
+};
+DrawCtx& dcx() { static DrawCtx d; return d; }
 std::atomic<bool> mesh_ring_filled{true};
 std::atomic<uint64_t> mesh_ring_pos{0};
-mesh_conv::Batch mesh_batch;
 enum { kMcOne, kMcBatched, kMcStale, kMcFallback, kMcNoMesh, kMcCount };
 std::atomic<int64_t> st_mc[kMcCount];
 bool mesh_args_rewrite() { return false; }
@@ -99,7 +103,7 @@ int main() {
     assert(copy_src == 1 && copy_dst == mesh_ring && copies.size() == 2);
     assert(copies[0].srcOffset == 16 && copies[0].dstOffset == 48 && copies[0].size == 4);
     assert(copies[1].srcOffset == 24 && copies[1].dstOffset == 60 && copies[1].size == 4);
-    assert(mesh_conv_buf == mesh_ring && mesh_conv_off == 48);
+    assert(dcx().mesh_conv_buf == mesh_ring && dcx().mesh_conv_off == 48);
     assert(fallback_record(cmd, p, d));
     assert(dispatch_buf == mesh_ring && dispatch_off == 48);
 }

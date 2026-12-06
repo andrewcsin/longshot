@@ -91,7 +91,7 @@ def source_checks(src):
     if "mesh_batch_drop();" not in block(draw, "void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x"):
         fail("vk_draw.cpp dispatch() does not drop the batch")
     body = block(draw, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
-    if "if (mesh_batch.live() && writes_memory(p)) mesh_batch_drop();" not in body:
+    if "if (dx.mesh_batch.live() && writes_memory(p)) mesh_batch_drop();" not in body:
         fail("vk_draw.cpp draw() does not drop the batch for a program that writes memory")
     if body.index("mesh_indirect_convert(cmd, d);") > body.index("mesh_batch_drop();"):
         fail("vk_draw.cpp draw(): the batch is dropped before the draw takes its own slot")

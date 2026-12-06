@@ -59,6 +59,7 @@ struct Pool {
     VkDeviceAddress address = 0;
     uint64_t free_epoch = 0;   // (vk_memory.cpp's: an evicted pool's grace epoch, evicted_pools_reap)
     void bound_in(uint64_t value) { last_value = std::max(last_value, value); }
+    uint64_t last_used() const { return last_value; }
 };
 Pool first_pool{0x1000, 0x2000, 0, 0, handle<VkBuffer>(1), {}, {}, 0x100000};
 Pool second_pool{0x2000, 0x3000, 0, 0, handle<VkBuffer>(2), {}, {}, 0x200000};

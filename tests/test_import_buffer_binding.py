@@ -15,7 +15,7 @@ ENV_ON_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "compat" / "
 RUN_ALL_ARGS = ['--cxx', '{cxx}', '--headers', '{vulkan_headers}']
 
 ROOT = Path(__file__).resolve().parents[1]
-THREAD_CASES = ("bind_while_retiring", "retired_import_outlives_inflight_op")
+THREAD_CASES = ("bind_while_retiring", "retired_import_outlives_inflight_op", "mirror_epoch_moves_mid_bind")
 
 
 def struct(source, marker):

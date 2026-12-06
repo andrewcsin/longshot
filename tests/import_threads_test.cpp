@@ -11,6 +11,8 @@
 // - retired_import_outlives_inflight_op: an op holds two bindings; another thread retires one pool and drops its import, evicts
 //   the other and reaps: neither buffer nor the evicted Pool goes before the op ends, and no lookup memo still names the evicted
 //   Pool; after the op, both go, and the next binding of those addresses is a new import.
+// - mirror_epoch_moves_mid_bind: the path without the lock compares a mirror's sync with submission E and the next one begins
+//   before it remembers the binding: the same binding in E + 1 syncs the mirror again, no memo hands out E's.
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -91,26 +93,35 @@ struct MemCtx { LastPool last_pool; };   // (vk_memory.cpp's, its pool_of memo a
 TLS_OBJECT(mcx, MemCtx)
 struct MemStream { uint64_t mem_rec_value = 0; bool mirror_upload = false; std::vector<WriteBack> writebacks; };
 STREAM_OBJECT(mstream, MemStream)
-bool mirror_on() { return false; }   // (imports alone: a binding is the pool's own buffer)
-bool desc_span_fast_on() { return true; }
+bool mirrors = false;   // (off: imports alone, a binding is the pool's own buffer; mirror_epoch_moves_mid_bind turns them on)
+bool mirror_on() { return mirrors; }
+bool span_fast = true;   // (RX_VK_DESC_SPAN_FAST; off where a case needs the path without the lock behind the bind memo)
+bool desc_span_fast_on() { return span_fast; }
 void texture_gpu_wrote(uint64_t, uint64_t) {}
 bool wb_leave_out(uint64_t, uint64_t, std::vector<std::pair<uint64_t, uint64_t>>&) { return false; }
 bool wb_skips_log() { return false; }
 void wb_skip_note(uint64_t, uint64_t) {}
-void maybe_populate_read_span(Pool&, uint64_t, uint64_t, uint64_t, VkBuffer, const MemStream&, bool = false, uint64_t = 0) {}
+void maybe_populate_read_span(Pool&, uint64_t, uint64_t, uint64_t, VkBuffer, const MemStream&, bool = false, uint64_t = 0, uint64_t = 0) {}
 void note_in_place_read(bool = false) {}
 void note_direct_write(Pool&, uint64_t, uint64_t, uint64_t) {}
 void shadow_forget(Pool&, uint64_t, uint64_t) {}
 void shadow_free(Pool&) {}
 void guest_pages_set(uint64_t, uint64_t, uint64_t) {}
 int64_t import_now_ms() { return 1000; }
-bool sparse_has(const Pool&, uint64_t, uint64_t) { return true; }
+// (asked after the lock-free path compared the mirror's sync with the submission: the next submission begins here when
+// epoch_hook is set, as memory_begin_submission on another thread would)
+bool epoch_hook = false;
+bool sparse_has(const Pool&, uint64_t, uint64_t) {
+    if (epoch_hook) epoch_hook = false, mirror_epoch++;
+    return true;
+}
 bool sparse_none(const Pool&, uint64_t, uint64_t) { return false; }
 bool sparse_gaps_outside_pools(const Pool&, uint64_t, uint64_t) { return false; }
 void sparse_touch(Pool&, uint64_t, uint64_t) {}
 void sparse_want(Pool&, uint64_t, uint64_t) {}
 bool mirror_make(Pool&) { return false; }
-void mirror_sync(Pool&) {}
+int syncs = 0;
+void mirror_sync(Pool& p) { syncs++, p.synced_epoch = mirror_epoch; }
 void publish_cap_ranges() {}
 bool import_in_background(uint64_t, uint64_t) { return false; }
 BufferRef stream_copy(const uint8_t*, uint64_t) { return {}; }
@@ -266,12 +277,46 @@ int retired_import_outlives_inflight_op() {
     return 0;
 }
 
+/// The lock-free path compared a mirror's sync with submission E, then the next submission began before it remembered the
+/// binding: what it remembers holds for E only, so the same binding in E + 1 syncs the mirror again instead of a memo handing
+/// out the mirror as it was synced for E
+int mirror_epoch_moves_mid_bind() {
+    const uint64_t a = game_lo(3) + 0x40;
+    mstream().mirror_upload = true;
+    span_fast = false;   // (else the span memo serves the third binding before the path without the lock)
+    BufferRef r = gpu_buffer_bind(a, 64, false);   // (imported; no mirror yet)
+    {
+        std::lock_guard lk(pools_mu);   // (its mirror made, as mirror_make does: pools_gen moves)
+        Pool& p = imported.find(game_lo(3))->second;
+        p.mstate = Pool::MIRROR_ON, p.mirror = next_id.fetch_add(1), p.synced_epoch = mirror_epoch;
+        mirrors = true;
+        pools_gen.fetch_add(1);
+    }
+    r = gpu_buffer_bind(a, 32, false);   // (under the lock: the mirror, and the context's lock-free memo of the pool)
+    Pool& p = imported.find(game_lo(3))->second;
+    if (r.buffer != p.mirror) fail("a mirrored pool's binding is not its mirror");
+    epoch_hook = true;
+    r = gpu_buffer_bind(a, 128, false);   // (lock-free: its sync matched E, then E + 1 began)
+    if (r.buffer != p.mirror || epoch_hook) fail("the binding did not take the path without the lock");
+    const int before = syncs;
+    r = gpu_buffer_bind(a, 128, false);   // (the same binding in E + 1)
+    if (syncs != before + 1 || p.synced_epoch != mirror_epoch)
+        fail("a binding remembered for one submission was handed out in the next one without its mirror's sync");
+    if (failures.load()) {
+        std::printf("FAIL mirror_epoch_moves_mid_bind: %s\n", first_failure.c_str());
+        return 1;
+    }
+    std::printf("PASS mirror_epoch_moves_mid_bind\n");
+    return 0;
+}
+
 } // namespace mkwvk
 
 int main(int argc, char** argv) {
     const std::string mode = argc == 2 ? argv[1] : "";
     if (mode == "bind_while_retiring") return mkwvk::bind_while_retiring();
     if (mode == "retired_import_outlives_inflight_op") return mkwvk::retired_import_outlives_inflight_op();
+    if (mode == "mirror_epoch_moves_mid_bind") return mkwvk::mirror_epoch_moves_mid_bind();
     std::printf("unknown case %s\n", mode.c_str());
     return 2;
 }

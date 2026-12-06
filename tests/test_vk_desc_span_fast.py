@@ -60,8 +60,8 @@ def source_checks():
     begin_sub = block(mem, "void memory_begin_submission(")
     if "span_memo_flush(true);" not in begin_sub:
         fail("memory_begin_submission does not flush span_memo pending heat")
-    if begin_sub.index("span_memo_flush(true);") > begin_sub.index("mirror_epoch++;"):
-        fail("memory_begin_submission must flush span_memo pending heat before mirror_epoch++ / decay / mirrors_by_heat")
+    if begin_sub.index("span_memo_flush(true);") > begin_sub.index("std::atomic_ref<uint64_t>(mirror_epoch).store(mirror_epoch + 1"):
+        fail("memory_begin_submission must flush span_memo pending heat before the submission's mirror_epoch moves / decay / mirrors_by_heat")
     if "mirrors_by_heat();" not in begin_sub or begin_sub.index("span_memo_flush(true);") > begin_sub.index("mirrors_by_heat();"):
         fail("memory_begin_submission must flush span_memo pending heat before mirrors_by_heat()")
     end_sub = block(mem, "void memory_end_submission(")
@@ -236,7 +236,7 @@ static bool wb_skips_log() { return false; }
 static void wb_skip_note(uint64_t, uint64_t) {}
 static bool mirror_on() { return g_mirrors; }
 static thread_local void* tl_span_out = nullptr;
-static void maybe_populate_read_span(Pool&, uint64_t, uint64_t, uint64_t, VkBuffer, const MemStream&, bool = false, uint64_t = 0) {}
+static void maybe_populate_read_span(Pool&, uint64_t, uint64_t, uint64_t, VkBuffer, const MemStream&, bool = false, uint64_t = 0, uint64_t = 0) {}
 static void note_in_place_read(bool = false) { g_note_in_place++; }
 static void early_in_place_write(uint64_t, uint64_t, uint64_t) {}
 static Pool* pool_of(MemCtx&, uint64_t guest, uint64_t size) {
@@ -534,7 +534,7 @@ static void run_tests() {
     mirror_epoch = 0;
     uint64_t expected_decayed_heat = 0;
     for (int sub = 1; sub <= 64; sub++) {
-        // Simulate memory_begin_submission(): flush any prior pending heat before mirror_epoch++ / decay / mirrors_by_heat
+        // Simulate memory_begin_submission(): flush any prior pending heat before the submission's mirror_epoch moves / decay / mirrors_by_heat
         {
             std::lock_guard lk(pools_mu);
             span_memo_flush(true);

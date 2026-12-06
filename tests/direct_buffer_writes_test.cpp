@@ -52,7 +52,7 @@ static void wb_skip_note(uint64_t, uint64_t) {}
 static bool mirror_on() { return mirrors; }
 static bool desc_span_fast_on() { return true; }
 static thread_local void* tl_span_out = nullptr;
-static void maybe_populate_read_span(Pool&, uint64_t, uint64_t, uint64_t, VkBuffer, const MemStream&, bool = false, uint64_t = 0) {}
+static void maybe_populate_read_span(Pool&, uint64_t, uint64_t, uint64_t, VkBuffer, const MemStream&, bool = false, uint64_t = 0, uint64_t = 0) {}
 static void note_in_place_read(bool = false) {}   // (the readback's part wait: tests/test_readback_part.py checks every such read is noted)
 static void early_in_place_write(uint64_t, uint64_t, uint64_t) {}   // (RX_VK_READBACK_EARLY: tests/test_readback_early.py)
 static Pool* pool_of(MemCtx&, uint64_t guest, uint64_t size) {

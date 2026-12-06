@@ -38,6 +38,8 @@ bool create_buffer(uint64_t n, VkBufferUsageFlags, bool, VkBuffer& b, VmaAllocat
     *map = unmap_all || (unmap_large && n >= kModelArena) ? nullptr : a->cpu.data();
     return true;
 }
+// (where an arena's memory is: its pressure's valve, not this check's. Device-local and mapped, as on a discrete card)
+bool allocation_in_vram(VmaAllocation) { return true; }
 void destroy_buffer(VkBuffer b, VmaAllocation a) {
     require(a && a->alive && b == reinterpret_cast<VkBuffer>(a), "only an owned unmapped arena is destroyed once");
     a->alive = false; a->cpu.clear(); a->gpu.clear(); destroys++;

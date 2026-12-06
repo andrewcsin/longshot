@@ -143,6 +143,7 @@ struct Texture {
 };
 // (texture_frame's: the pass is the budget's, not a sweep, and a texture unused for so many presents is cold)
 static const bool sweep = false;
+static const bool load_pass = false;   // (nor a map load's own pass: tests/test_load_evict.py)
 static const uint64_t min_unused = 60;
 static uint64_t rec_value = 10, frame_no = 1000;
 static void logf(const char*, ...) {}

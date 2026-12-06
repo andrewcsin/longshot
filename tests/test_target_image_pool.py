@@ -61,7 +61,7 @@ class TargetImagePoolTests(unittest.TestCase):
         every = block(self.tex, "uint64_t dead_every_presents()")
         self.assertIn('settings_start().dead_target_sweep_presents', every)
         self.assertIn(": 1;", every[every.index('settings_start().dead_target_sweep_presents'):])
-        self.assertIn("(sweep && frame_no % dead_every)", frame)
+        self.assertIn("(sweep && !load_to && frame_no % dead_every)", frame)
         unused = block(self.tex, "uint64_t dead_min_unused_presents()")
         self.assertIn(": 1;", unused[unused.index('settings_start().dead_target_unused_presents'):])
         # (and the pass that reads them is not the only one that looks: it runs at every tenth present, and on the presents
@@ -91,7 +91,7 @@ class TargetImagePoolTests(unittest.TestCase):
         self.assertLess(loop.index("if (it->pool_key) {"), loop.index(gone))
         self.assertIn("pool_put(*it);", loop[:loop.index("destroy_image_later(")])
         trim = frame.index("pool_trim();")
-        self.assertLess(trim, frame.index("if (!dead_targets::pass_due(frame_no)) {"))   # (every present, not every tenth)
+        self.assertLess(trim, frame.index("if (!dead_targets::pass_due(frame_no) && !load_pass) {"))   # (every present, not every tenth)
         # (the pool's pressure is the arbiter's level, from the lines this read before: pressure past 90% of the allowance, 1,
         # and the count past 97% of it, 2 (mem_account.h, tests/test_mem_account.py). #637 made the one "pressed" these two)
         self.assertIn("const mem_account::Ask asked = arbiter.look(pressure, used, known ? allowed : 0);", frame)

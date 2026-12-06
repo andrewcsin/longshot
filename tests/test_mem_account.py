@@ -18,7 +18,8 @@ asked below the line.
 Then the source: texture_frame logs the line beside `vk: VRAM:` from the driver's count and allowance it already has, the
 pools are registered in vk_texture.cpp and vk_memory.cpp, and what was counted is only printed: nothing but that line reads
 a pool's figures, so no eviction, limit or allocation can follow them. texture_frame takes one look at the lines each pass,
-asks the pools only past them, and takes what they gave off the 90% rule's excess alone; the four pools that give stand in
+asks the pools only past them, and takes what they gave off the 90% rule's excess alone (the RAM hold's entry, ram_frame,
+is the one other place that asks them); the four pools that give stand in
 the order the header's comment states. And scripts/memtour.py reads the line the header writes into its mem.csv, with a
 column for every pool the renderer registers.
 
@@ -112,7 +113,8 @@ def check_source(mt):
             fail.append(name + ": the accountant's figures (account.) are read outside its sample and its report functions")
     # (the arbiter: one look a pass at the lines the 90% rule and the target pool read before; the pools asked only past them,
     # before the textures' rules; what they gave taken off the 90% rule's excess, and off nothing else)
-    look = "const mem_account::Ask asked = arbiter.look(pressure, used, known ? allowed : 0);"
+    # (a map load's own passes between the 10th presents ask nothing: the arbiter's look keeps to those, tests/test_load_evict.py)
+    look = "const mem_account::Ask asked = load_pass ? mem_account::Ask{} : arbiter.look(pressure, used, known ? allowed : 0);"
     asking = "const uint64_t given_back = asked.level ? account_ask(asked, used, allowed) : 0;"
     for needle in (look, asking, "pool_pressure = (uint8_t)asked.level;", "if (known && pressure > allowed / 10 * 9) {",
                    "if (const uint64_t left = over - std::min(over, given_back)) {"):

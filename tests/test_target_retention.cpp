@@ -24,6 +24,7 @@
 
 #include "../gpu/vk/evict_retire.h"
 #include "../gpu/vk/keep_rendered.h"
+#include "../gpu/vk/load_memory.h"
 #include "../gpu/vk/sieve_evict.h"
 #include "../gpu/vk/target_overlap.h"
 #include "../gpu/vk/tex_btree_get_fast.h"
@@ -32,6 +33,7 @@
 namespace mkwvk {
 struct Texture {   // (the fields the pass and finalized_obsolete read)
     uint64_t gpu = 0, guest = 0, guest_size = 0, last_frame = 0, last_written = 0, first_written = 0, first_render_frame = 0, last_value = 0;
+    uint64_t first_seen = 0;   // (a load's own choice reads it: none here)
     uint64_t bytes = 0, pad = 0;
     uint32_t levels = 1, layers = 1, depth = 1, width = 0, height = 0, id = 0, release_gen = 0;
     int nvn_format = 0;
@@ -59,6 +61,10 @@ void memory_written_runs(uint64_t guest, uint64_t size, uint32_t gen, Ranges& ou
     if (it != written_since_release.end() && it->second) out.push_back({0, it->second});
 }
 uint64_t dead_min_unused_presents() { return 1; }
+uint64_t reaper_cap() { return 128ull << 20; }
+// (no map load: the pass's choice for a load (the map-change proposal 03's step 5) is tests/test_load_evict.py's)
+load_memory::Phase load_seen;
+load_memory::Release release;
 // (the switches the pass reads, both on as the game has them)
 bool stale_alias_on() { return true; }
 bool target_layers_over_on() { return true; }
@@ -73,6 +79,7 @@ std::vector<Texture*> choose(uint64_t completed, bool sweep, uint64_t budget) {
     const bool known = true;
     const uint64_t used = 1ull << 30, allowed = 8ull << 30;   // (far from the driver's limit: keep_rendered's 3600 presents)
     const uint64_t evict_to = 0, rule_to = 0, hold_to = 0;
+    const uint64_t load_to = 0;
 #include CUT
     std::vector<Texture*> out;
     for (const Evict& e : evict) out.push_back(e.tex);

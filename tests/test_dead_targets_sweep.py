@@ -88,7 +88,7 @@ def wiring():
 
     frame = block(tex, "void texture_frame(uint64_t completed)")
     need("if (frame_no % 10) return;" not in frame, "texture_frame still returns at nine presents of ten before the dead targets")
-    gate = frame.find("if (!dead_targets::pass_due(frame_no)) {")
+    gate = frame.find("if (!dead_targets::pass_due(frame_no) && !load_pass) {")   # (and a load's own pass: tests/test_load_evict.py)
     need(gate >= 0, "texture_frame's gate is dead_targets::pass_due")
     if gate >= 0:
         body = frame[gate:frame.index("return;", gate)]

@@ -105,11 +105,19 @@ def main():
         "if (!sweep && !by_hold && normal_met && load_met) break;",
         "const bool for_load = !load_met && load_memory::left_behind(last, tex->first_seen, release.start_present) &&\n"
         "                              !tex->gpu_written && !tex->released;",
-        "if (!sweep && !by_hold && normal_met && !for_load) continue;",
-        "if (by_hold && !overwritten && !obsolete && !for_load) {",
-        "if (sweep && !overwritten && !obsolete && !for_load) continue;",
-        "if (for_load && normal_met) load_chosen += tex->bytes + tex->pad, load_n++;",
-        "release.evicted(load_seen, sweep ? 0 : evict.size() - std::min<uint64_t>(evict.size(), load_n));",
+        # (a texture counts as let go for the load only where the pass's own rule would have kept it: the budget's 7/8, the
+        # hold's line, the sweep's dead targets; one the rule takes anyway counts for the budget)
+        "if (!sweep && !by_hold && normal_met) {\n            if (!for_load) continue;\n            by_load = true;\n        }",
+        "if (to == UINT64_MAX || vram_compact::hold_met(total_bytes, hold_live, hold_dead, to)) {\n"
+        "                if (!for_load) continue;\n                by_load = true;\n            }",
+        "if (sweep && !overwritten && !obsolete) {\n            if (!for_load) continue;\n            by_load = true;\n        }",
+        "if (by_load) load_chosen += tex->bytes + tex->pad, load_n++;",
+        "else if (!overwritten && !obsolete) live_for_budget++;",
+        "release.evicted(load_seen, live_for_budget);",
+        # (what an arrival made: its textures, not the render targets every resolution change makes again; the line's room is
+        # the one the target used)
+        "const uint64_t made = st_made_kind_bytes[2] + st_made_kind_bytes[3];",
+        "if (load_to) release_to_seen = load_to, release_room_seen = load_memory::arrival_room(budget, release.learned);",
     ])
     if not frame.index("const bool load_pass =") < frame.index("release.present(") < frame.index(
             "if (!dead_targets::pass_due(frame_no) && !load_pass) {"):
@@ -117,9 +125,10 @@ def main():
     if frame.index("release.saw(") > frame.index("for (auto& [last, tex] : order) {"):
         raise SystemExit("FAIL: texture_frame() chooses textures before it knows the load's target")
     # (the textures a GPU drew and kept stay what they are: the step 5 skips keep_rendered's and the write-back's rules for none)
-    if frame.count("for_load") != 5:
-        raise SystemExit("FAIL: texture_frame(): the load's own choice is used somewhere new (%d uses); check it skips no rule "
-                         "that keeps a texture the GPU drew" % frame.count("for_load"))
+    if frame.count("for_load") != 4 or frame.count("by_load = true;") != 3:
+        raise SystemExit("FAIL: texture_frame(): the load's own choice is used somewhere new (%d uses, %d places it takes a "
+                         "texture); check it skips no rule that keeps a texture the GPU drew"
+                         % (frame.count("for_load"), frame.count("by_load = true;")))
     need("vk_vma.cpp", (ROOT / "gpu/vk/vk_vma.cpp").read_text(encoding="utf-8"), ["uint64_t reaper_cap() { return reap_cap(); }"])
     switches = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")
     need("switches.def", switches, ["SW(RX_VK_LOAD_EVICT, kill, bool,", "SW(RX_VK_LOAD_KEEP, kill, bool,"])

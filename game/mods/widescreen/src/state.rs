@@ -28,6 +28,8 @@ static QY: AtomicU32 = AtomicU32::new(0);
 static TOLD_SIDE: AtomicI32 = AtomicI32::new(0);
 /// The mod runs.
 pub(crate) static RUNNING: AtomicBool = AtomicBool::new(false);
+/// The shape changed at a present: the main thread's next frame marks the noted layouts' panes ([`remake_changed`]).
+static REMAKE: AtomicBool = AtomicBool::new(false);
 /// The HUD layout row.
 pub(crate) static HUD_LAYOUT: AtomicI64 = AtomicI64::new(0);
 /// The Ultrawide menus row.
@@ -81,6 +83,9 @@ pub fn present(forced: Option<u32>, world: Option<bool>) -> Sides {
         placements: [0, 1, 2].map(|g| PLACEMENTS[g].load(Ordering::Relaxed)),
     };
     let out = with_ui(|ui| ui.tick(&inp, &GameMem));
+    if out.changed {
+        REMAKE.store(true, Ordering::Release);
+    }
     picture::set_keep_mask(out.keep_mask);
     QX.store(out.qx.to_bits(), Ordering::Relaxed);
     QY.store(out.qy.to_bits(), Ordering::Relaxed);
@@ -93,6 +98,15 @@ pub fn present(forced: Option<u32>, world: Option<bool>) -> Sides {
         crate::log::say(format!("wide ui: ultrawide menu sides {}", if s.side != 0 { "on" } else { "off" }));
     }
     s
+}
+
+/// The main thread's frame (the mod's `frame`, between the game's frames): after a present that changed the shape,
+/// every pane of the layouts noted marked to make its transform again ([`Ui::remake_all`]), so a menu not drawn now
+/// takes the new shape when it next is.
+pub(crate) fn remake_changed() {
+    if REMAKE.swap(false, Ordering::AcqRel) {
+        with_ui(|ui| ui.remake_all(&mut GameMem));
+    }
 }
 
 /// The title screen's movies: `Event/Movie/Dm_Title_*.webm` (Link riding across Hyrule Field, 0005, and the

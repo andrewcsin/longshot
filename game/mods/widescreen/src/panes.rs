@@ -458,9 +458,21 @@ impl Ui {
     /// marked, and not a marked root's panes; the tick's forced presents reach only the layouts drawn in them, so a menu
     /// closed then kept the shape it was opened at (Extended chosen in the game left the pause menu and the item wheel
     /// in the middle 16:9 until the next start). Marked, each is made again the next time it is drawn, by the plan of
-    /// the new shape. From the main thread, between the game's frames. (Not yet: it marks nothing.)
+    /// the new shape. From the main thread, between the game's frames.
     pub fn remake_all(&mut self, mem: &mut impl PaneMem) {
-        let _ = mem;
+        let mut layouts: Vec<u64> = self
+            .nodes
+            .iter()
+            .filter(|n| n.key != 0 && !n.dead && n.layout != 0 && mem.alive(n.key, n.layout))
+            .map(|n| n.layout)
+            .collect();
+        layouts.sort_unstable();
+        layouts.dedup();
+        for layout in layouts {
+            for pane in mem.layout_panes(layout) {
+                mem.mark_transform(pane);
+            }
+        }
     }
 }
 

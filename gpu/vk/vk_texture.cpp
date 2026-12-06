@@ -419,17 +419,19 @@ static bool commit_headroom(uint64_t* free_bytes) {
     return false;
 #endif
 }
-static uint64_t linux_avail_reserve() {
-    // (the avail_reserve_mb setting, RX_VK_AVAIL_RESERVE_MB, as the switch's text: 0 Auto; else the MB plus one)
+static uint64_t ram_avail_reserve() {
+    // (the avail_reserve_mb setting, RX_VK_AVAIL_RESERVE_MB, as the switch's text: 0 Auto; else the MB plus one. On either OS
+    // since the map-change proposal 03's step 2: ram_pressure.h)
     static const uint64_t v = linux_pressure::avail_reserve(setting_number(settings_start().avail_reserve_mb, 1).c_str());
     return v;
 }
-static bool linux_pressed = false;
-static bool linux_entered_pressure = false;
+// (the RAM hold, ram_frame: on while memory is short, and set for the one frame its episode begins in)
+static bool ram_pressed = false;
+static bool ram_entered_pressure = false;
 // (longshot, #1879) set by a submit the driver refused for want of memory (texture_memory_refused, vk_replay.cpp submit_give_back);
-// texture_frame takes it: the idle staging arenas go as when Linux's memory pressure begins, and the reaper's queue with them
+// texture_frame takes it: the idle staging arenas go as when the RAM hold begins, and the reaper's queue with them
 static std::atomic<bool> memory_refused{false};
-static std::atomic<uint64_t> linux_shortfall_bytes{0}, linux_shortfall_seq{0};
+static std::atomic<uint64_t> ram_shortfall_bytes{0}, ram_shortfall_seq{0};
 uint64_t pool_cap() {
     // (longshot) the target_pool_mb setting (RX_VK_TARGET_POOL_MB=<MB>, stored n + 1), else a twelfth of what the driver
     // allows, 256 to 768 MB (target_pool.h)
@@ -7381,9 +7383,9 @@ void texture_pool_counts(int64_t out[9]) {
     out[4] = (int64_t)st_pool_destroyed, out[5] = (int64_t)pool_n, out[6] = (int64_t)dead.size(), out[7] = compact.in_pass ? 1 : 0;
     out[8] = (int64_t)st_pool_resized;
 }
-uint64_t linux_pressure_shortfall(uint64_t* seq) {
-    if (seq) *seq = linux_shortfall_seq.load(std::memory_order_acquire);
-    return linux_shortfall_bytes.load(std::memory_order_acquire);
+uint64_t ram_pressure_shortfall(uint64_t* seq) {
+    if (seq) *seq = ram_shortfall_seq.load(std::memory_order_acquire);
+    return ram_shortfall_bytes.load(std::memory_order_acquire);
 }
 
 // (longshot) The dead transient targets' settings (texture_frame's eviction reads them too), each 0 Auto, 1.
@@ -7718,8 +7720,8 @@ uint64_t account_ask(const mem_account::Ask& a, uint64_t used, uint64_t allowed)
              if (a.ledger == VRAM && a.entered && compact_on()) compact.next_check = std::min(compact.next_check, frame_no);
              return 0;
          }});
-    // (the idle arenas, where they are VRAM behind the BAR: all of them go at the next present, as when Linux's memory pressure
-    // begins (linux_entered_pressure, texture_frame's look at the arenas). Once as the pressure begins: an arena made again is
+    // (the idle arenas, where they are VRAM behind the BAR: all of them go at the next present, as when the RAM hold
+    // begins (ram_entered_pressure, texture_frame's look at the arenas). Once as the pressure begins: an arena made again is
     // 9 to 108 ms of vkAllocateMemory, and the loads that follow need two)
     add({"staging", [](Report& r) { both(r, account.staging); }, 2,
          [](const Ask& a) -> uint64_t {
@@ -7727,7 +7729,7 @@ uint64_t account_ask(const mem_account::Ask& a, uint64_t used, uint64_t allowed)
              uint64_t idle = 0;
              for (const Arena& x : arenas)
                  if (x.value <= completed_value && x.value != rec_value && allocation_in_vram(x.allocation)) idle += x.size;
-             if (idle) linux_entered_pressure = true;
+             if (idle) ram_entered_pressure = true;
              return idle;
          }});
     return true;
@@ -7882,6 +7884,111 @@ void retire_finish() {
     }
 }
 } // namespace
+namespace {
+// ---- (longshot, the map-change proposal 03's step 2) The RAM hold, on either OS (ram_pressure.h). It was Linux's alone,
+// sampled every 30 presents inside the eviction's pass (every 10th present), so at an area's arrival, at 1-2 fps, a look came
+// every 15-60 s; on Windows nothing read the RAM available, and 16 GB PCs paged the game out going into the Market with
+// commit far from its limit. A look now every 30 presents or half a second, before the pass's gate; what it finds is
+// published for the valves (ram_pressed, ram_entered_pressure, ram_shortfall_bytes: the staging arenas, the capture spares
+// and arena, the idle imports, malloc_trim), and the pass holds an integrated GPU's textures to it
+// (policy_rule::ram_hold_caps_budget). As the hold begins the arbiter's pools are asked once for what they keep
+// (mem_account.h: the reaper's queue for the RAM; on an integrated GPU, whose VRAM is that RAM, the VRAM's pools too).
+// RX_VK_AVAIL_RESERVE_MB=1 (the setting's 0 MB): the RAM's part off; with RX_VK_COMMIT_RESERVE_MB=1 too, no hold ----
+bool ram_sample(ram_pressure::Sample* s) {
+#if defined(_WIN32)
+    MEMORYSTATUSEX m{};
+    m.dwLength = sizeof m;
+    if (!GlobalMemoryStatusEx(&m)) return false;
+    s->avail = m.ullAvailPhys, s->total = m.ullTotalPhys;
+    s->has_commit = commit_headroom(&s->commit_free);   // (the page files' growth counted, as the commit rule counts it)
+    // (Windows' own low-memory line, far under the reserve: a backstop for a figure that lags. Made once, kept)
+    static const HANDLE low = CreateMemoryResourceNotification(LowMemoryResourceNotification);
+    BOOL set = FALSE;
+    s->low_note = low && QueryMemoryResourceNotification(low, &set) && set;
+    return true;
+#else
+    uint64_t avail = 0, swap = 0, total = 0;
+    bool has_swap = true;
+    if (!linux_pressure::read_meminfo(&avail, &swap, nullptr, &total, &has_swap)) return false;
+    *s = ram_pressure::from_meminfo(avail, swap, total, has_swap);
+    return true;
+#endif
+}
+#if defined(_WIN32)
+constexpr bool kWindows = true;
+#else
+constexpr bool kWindows = false;
+#endif
+ram_pressure::Hold ram_hold;
+uint64_t ram_held = UINT64_MAX;   // (what the hold keeps an integrated GPU's textures to: the pass applies it)
+ram_pressure::Sample ram_seen;    // (the last look: the pass's line)
+bool ram_hold_caps() { return policy_rule::ram_hold_caps_budget(dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU); }
+void ram_frame(int64_t now_ms) {
+    static bool sampled;
+    static uint64_t last_present;
+    static int64_t last_ms;
+    const uint64_t avail_res = ram_avail_reserve(), commit_res = commit_reserve();
+    if (!avail_res && !commit_res) {   // (both reserves off: no hold)
+        ram_hold = {}, ram_held = UINT64_MAX, ram_pressed = false;
+        ram_shortfall_bytes.store(0, std::memory_order_release);
+        return;
+    }
+    if (!ram_pressure::due(sampled, frame_no, last_present, now_ms, last_ms)) return;
+    sampled = true, last_present = frame_no, last_ms = now_ms;
+    ram_pressure::Sample s;
+    if (!ram_sample(&s)) return;
+    // (a test: RX_VK_TEST_RAM_AVAIL_MB=<n> caps the RAM available the hold sees at n MB, so a PC with room plays a 16 GB
+    // PC's hold: its entry, its valves and its lines)
+    static const int64_t test_avail_mb = [] {
+        const char* e = getenv("RX_VK_TEST_RAM_AVAIL_MB");
+        return e && *e ? atoll(e) : -1;   // (set but empty: no cap, not 0 MB)
+    }();
+    if (test_avail_mb >= 0) s.avail = std::min(s.avail, (uint64_t)test_avail_mb << 20);
+    ram_seen = s;
+    const bool was = ram_hold.active;
+    const uint64_t over = ram_pressure::shortfall(s, avail_res, commit_res);
+    ram_held = ram_hold.step(total_bytes, s, avail_res, commit_res, ram_pressure::enter_samples(kWindows));
+    ram_pressed = ram_hold.active;
+    // (the valves hear of a shortfall only once the hold is on: on Windows a dip of one look gives nothing back, as the hold
+    // itself waits for two. On Linux, which enters at one, it is every short look's, as before)
+    const uint64_t held_over = ram_pressed ? over : 0;
+    ram_shortfall_bytes.store(held_over, std::memory_order_relaxed);
+    ram_shortfall_seq.fetch_add(1, std::memory_order_release);
+    if (held_over) memory_capture_arena_pressure();   // (empty capture blocks, including those idle before pressure)
+    if (!ram_pressed || was) return;
+    ram_entered_pressure = true;   // (every idle staging arena, at this present's look at them)
+    uint64_t used = 0, allowed = 0;
+    vram_usage(&used, &allowed);
+    uint64_t given = account_ask({mem_account::RAM, over, 1, true}, used, allowed);
+    if (ram_hold_caps()) given += account_ask({mem_account::VRAM, over, 1, true}, used, allowed);
+    static int told;
+    if (told++ < 32)
+        logf("vk: memory short (%llu MB of RAM available of %llu, %llu MB of commit left): the RAM hold begins, %llu MB short; "
+             "%llu MB given back at once, the idle staging arenas with it", (unsigned long long)(s.avail >> 20),
+             (unsigned long long)(s.total >> 20), (unsigned long long)(s.commit_free >> 20), (unsigned long long)(over >> 20),
+             (unsigned long long)(given >> 20));
+}
+// (the pass's line while the hold is on, every 600 presents: Linux's text as it was, which scripts and reports read)
+void ram_hold_line(bool cut, uint64_t budget) {
+    const ram_pressure::Sample& s = ram_seen;
+    const auto mb = [](uint64_t b) { return (unsigned long long)(b >> 20); };
+    char seen[160];
+    if (kWindows)
+        snprintf(seen, sizeof seen, "Windows: %llu MB of RAM available of %llu, %llu MB of commit left%s", mb(s.avail),
+                 mb(s.total), mb(s.commit_free), s.low_note ? ", Windows' low-memory notice set" : "");
+    else
+        snprintf(seen, sizeof seen, "Linux: %llu MB available, %llu MB swap free", mb(s.avail),
+                 mb(s.commit_free - std::min(s.commit_free, s.avail)));
+    if (cut)
+        logf("vk: memory pressure on %s (reserves %llu / %llu MB); the textures' budget %s %llu MB of their %llu MB "
+             "(RX_VK_AVAIL_RESERVE_MB, RX_VK_COMMIT_RESERVE_MB)", seen, mb(ram_avail_reserve()), mb(commit_reserve()),
+             budget < total_bytes ? "down to" : "held at", mb(budget), mb(total_bytes));
+    else
+        logf("vk: memory pressure on %s (reserves %llu / %llu MB); the textures' budget is not cut on a discrete GPU (%llu MB, "
+             "%llu MB in use) (RX_VK_AVAIL_RESERVE_MB, RX_VK_COMMIT_RESERVE_MB)", seen, mb(ram_avail_reserve()),
+             mb(commit_reserve()), mb(budget), mb(total_bytes));
+}
+}  // namespace
 void texture_frame(uint64_t completed) {
     const TraceTimer timed{st_texture_frame_ns};   // (longshot: the frame trace's tex_frame_ms)
     burst_frame_close();
@@ -7904,8 +8011,11 @@ void texture_frame(uint64_t completed) {
     rewrites_frame();   // (RX_VK_LOG_REWRITES)
     reuse_retire_frame();
     pack_frame();   // (longshot: texture packs' decoded images, and the unused ones past the budget)
+    // (longshot: the RAM hold, either OS: a look every 30 presents or half a second, before the staging arenas' look and the
+    // pass's gate, so the valves hear of it at an arrival's frame rates)
+    ram_frame(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
     if (memory_refused.exchange(false, std::memory_order_relaxed)) {   // (#1879: a submit refused for want of memory since the last)
-        linux_entered_pressure = true;   // (every idle arena below)
+        ram_entered_pressure = true;   // (every idle arena below)
         const uint64_t freed = reap_now(UINT64_MAX, true) + reap_now(UINT64_MAX, false);
         static int told;
         if (told++ < 16)
@@ -7928,12 +8038,12 @@ void texture_frame(uint64_t completed) {
                                                                     : std::chrono::steady_clock::time_point{};
         for (auto it = arenas.begin(); it != arenas.end();) {
             const bool idle = it->value <= completed && it->value != rec_value;
-            // (and one nothing has staged into for 30 s, or 5 s while Linux memory pressure is on: Kokiri Forest's gameplay stages
+            // (and one nothing has staged into for 30 s, or 5 s while the RAM hold is on: Kokiri Forest's gameplay stages
             // next to nothing, and the 64 MB it kept are VRAM behind the BAR. A load makes one again. staging_idle_seconds=<n + 1>:
             // that long, 1: kept)
             static const int64_t idle_s = settings_start().staging_idle_seconds > 0 ? settings_start().staging_idle_seconds - 1 : 30;   // (0 Auto, else n + 1)
             // always keep at least 2 warm arenas against stale eviction, against 70-108 ms vkAllocateMemory stalls
-            const int64_t wait_s = linux_pressed && idle_s > 5 ? 5 : idle_s;
+            const int64_t wait_s = ram_pressed && idle_s > 5 ? 5 : idle_s;
             const auto now_t = arena_mode != 0 ? arena_now : std::chrono::steady_clock::now();
             const bool stale = wait_s && now_t - it->used_at > std::chrono::seconds(wait_s);
             // (and up to 256 MB of the ones staged into in the last 2 s stay whatever `keep` is. An arena is free for reuse once
@@ -7945,7 +8055,7 @@ void texture_frame(uint64_t completed) {
             static const int64_t burst_s = getenv("RX_VK_STAGING_BURST_S") ? atoll(getenv("RX_VK_STAGING_BURST_S")) : 2;
             const bool recent = burst_s && !pool_pressure && now_t - it->used_at < std::chrono::seconds(burst_s);
             const uint64_t allowed = recent ? std::max<uint64_t>(keep, 256ull << 20) : keep;
-            if (idle && (it->size > kArena || kept + it->size > allowed || (stale && kept + it->size > kArena * 2) || linux_entered_pressure)) {
+            if (idle && (it->size > kArena || kept + it->size > allowed || (stale && kept + it->size > kArena * 2) || ram_entered_pressure)) {
                 destroy_buffer(it->buffer, it->allocation);
                 it = arenas.erase(it);
                 continue;
@@ -7953,7 +8063,7 @@ void texture_frame(uint64_t completed) {
             kept += it->size;
             ++it;
         }
-        linux_entered_pressure = false;
+        ram_entered_pressure = false;
         if (frame_no % 600 == 0) {   // (the process's memory now and then: what the host side holds)
             PROCESS_MEMORY_COUNTERS_EX pm{};
             pm.cb = sizeof pm;
@@ -7976,9 +8086,9 @@ void texture_frame(uint64_t completed) {
             static std::atomic<bool> busy{false};
             static std::atomic<uint64_t> last_unreturned_mb{0};
             const bool log_malloc = frame_no % 1800 == 0;
-            const bool check_malloc = log_malloc || (linux_pressed && frame_no % 600 == 0);
+            const bool check_malloc = log_malloc || (ram_pressed && frame_no % 600 == 0);
             if (check_malloc && !busy.exchange(true)) {
-                const bool pressed_now = linux_pressed;
+                const bool pressed_now = ram_pressed;
                 jobs_push([log_malloc, pressed_now] {
                     static const uint64_t trim_mb = settings_start().malloc_trim_mb > 0 ? (uint64_t)settings_start().malloc_trim_mb - 1 : 192;   // (0 Auto, else n + 1)
                     const uint64_t threshold_mb = pressed_now && trim_mb > 64 ? 64 : trim_mb;
@@ -8279,72 +8389,29 @@ void texture_frame(uint64_t completed) {
             }
         }
     }
-    // (longshot) and Linux's memory pressure (MemAvailable and SwapFree in /proc/meminfo, linux_pressure.h): on a 16 GB Steam
-    // Deck OLED, guest shmem (5.6-6.0 GB), renderer anon (~3.9 GB) and VMA blocks share the same RAM while RADV's device-heap
-    // budget (~7.5 GB) says VRAM is under 50% used. Every VMA block is kernel-pinned in physical RAM and cannot be swapped out,
-    // so MemAvailable dipped to 180-440 MB with 4-7 GB in swap and earlyoom killed the game. Sampled every 30 presents (and shared
-    // with imports_give_back through linux_shortfall_bytes so no file is read under pools_mu): below RX_VK_AVAIL_RESERVE_MB
-    // (1536 MB) of MemAvailable or RX_VK_COMMIT_RESERVE_MB (2560 MB) of MemAvailable + SwapFree, PressureHold cuts the texture
-    // budget on an integrated GPU (where VRAM is system RAM) from the texture total at entry (with a 512 MB floor) and steps it
-    // back up once both reserves clear by 256 MB (kClearMargin), while the RAM-side valves (staging arenas, capture spares,
-    // idle imports, malloc_trim) run on every GPU
-    {
-        static linux_pressure::PressureHold hold;
-        static uint64_t cached_avail = 0, cached_swap = 0, held_cached = UINT64_MAX;
-        static bool cached_has_swap = true, have_meminfo = false;
-        const uint64_t avail_res = linux_avail_reserve(), commit_res = commit_reserve();
-        if (!avail_res && !commit_res) {
-            hold = {};
-            held_cached = UINT64_MAX;
-            linux_pressed = false;
-            linux_shortfall_bytes.store(0, std::memory_order_release);
-        } else {
-            const bool sampled_now = !have_meminfo || frame_no % 30 == 0;
-            if (sampled_now)
-                have_meminfo = linux_pressure::read_meminfo(&cached_avail, &cached_swap, nullptr, nullptr, &cached_has_swap);
-            if (have_meminfo) {
-                const bool was_active = hold.active;
-                const uint64_t over = linux_pressure::shortfall(cached_avail, cached_swap, avail_res, commit_res, cached_has_swap);
-                if (sampled_now) {
-                    linux_shortfall_bytes.store(over, std::memory_order_relaxed);
-                    linux_shortfall_seq.fetch_add(1, std::memory_order_release);
-                    if (over) memory_capture_arena_pressure();   // (empty capture blocks, including those idle before pressure)
-                    held_cached = hold.step(total_bytes, cached_avail, cached_swap, avail_res, commit_res,
-                                            linux_pressure::kClearMargin, linux_pressure::kBudgetFloor, cached_has_swap);
-                }
-                const uint64_t held = held_cached;
-                linux_pressed = hold.active;
-                if (hold.active && !was_active) linux_entered_pressure = true;
-                if (hold.active) {
-                    const bool igpu = dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
-                    if (igpu) {
-                        budget = std::min(budget, held);
-                        rule_budget = std::min(rule_budget, held);
-                        pool_pressure = 2;   // (the hold on an iGPU: the pool given back, as before)
-                        compact.pressed = true;
-                        if (compact.next_check > frame_no + vram_compact::rest(true))
-                            compact.next_check = frame_no + vram_compact::rest(true);
-                    }
-                    static uint64_t said_at;
-                    if (!said_at || frame_no - said_at >= 600) {
-                        said_at = frame_no;
-                        if (igpu)
-                            logf("vk: memory pressure on Linux: %llu MB available, %llu MB swap free (reserves %llu / %llu MB); the "
-                                 "textures' budget %s %llu MB of their %llu MB (RX_VK_AVAIL_RESERVE_MB, RX_VK_COMMIT_RESERVE_MB)",
-                                 (unsigned long long)(cached_avail >> 20), (unsigned long long)(cached_swap >> 20),
-                                 (unsigned long long)(avail_res >> 20), (unsigned long long)(commit_res >> 20),
-                                 budget < total_bytes ? "down to" : "held at",
-                                 (unsigned long long)(budget >> 20), (unsigned long long)(total_bytes >> 20));
-                        else
-                            logf("vk: memory pressure on Linux: %llu MB available, %llu MB swap free (reserves %llu / %llu MB); the "
-                                 "textures' budget is not cut on a discrete GPU (%llu MB, %llu MB in use) (RX_VK_AVAIL_RESERVE_MB, "
-                                 "RX_VK_COMMIT_RESERVE_MB)",
-                                 (unsigned long long)(cached_avail >> 20), (unsigned long long)(cached_swap >> 20),
-                                 (unsigned long long)(avail_res >> 20), (unsigned long long)(commit_res >> 20),
-                                 (unsigned long long)(budget >> 20), (unsigned long long)(total_bytes >> 20));
-                    }
-                }
-            }
+    // (longshot) and the RAM hold (ram_frame, above; ram_pressure.h). First Linux's: on a 16 GB Steam Deck OLED, guest shmem
+    // (5.6-6.0 GB), renderer anon (~3.9 GB) and VMA blocks share the same RAM while RADV's device-heap budget (~7.5 GB) says
+    // VRAM is under 50% used. Every VMA block is kernel-pinned in physical RAM and cannot be swapped out, so MemAvailable dipped
+    // to 180-440 MB with 4-7 GB in swap and earlyoom killed the game. Windows' too since the map-change proposal 03's step 2
+    // (16 GB PCs paged out going into the Market, nothing having read their available RAM). Below RX_VK_AVAIL_RESERVE_MB
+    // (1536 MB) of RAM available or RX_VK_COMMIT_RESERVE_MB (2560 MB) of commit, the hold cuts the texture budget on an
+    // integrated GPU (where VRAM is system RAM) from the texture total at entry (with a 512 MB floor) and steps it back up once
+    // both reserves clear by 256 MB (kClearMargin), while the RAM-side valves (staging arenas, capture spares, idle imports,
+    // malloc_trim) run on every GPU. On Windows the commit rule above still cuts every GPU's textures; the hold's commit part
+    // there feeds the valves
+    if (ram_pressed) {
+        const bool cut = ram_hold_caps();
+        if (cut) {
+            budget = std::min(budget, ram_held);
+            rule_budget = std::min(rule_budget, ram_held);
+            pool_pressure = 2;   // (the hold on an iGPU: the pool given back, as before)
+            compact.pressed = true;
+            if (compact.next_check > frame_no + vram_compact::rest(true)) compact.next_check = frame_no + vram_compact::rest(true);
+        }
+        static uint64_t said_at;
+        if (!said_at || frame_no - said_at >= 600) {
+            said_at = frame_no;
+            ram_hold_line(cut, budget);
         }
     }
     // (longshot) the 90% rule and the driver's limit let go of their excess, not of an eighth of the cache: vram_compact.h

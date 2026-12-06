@@ -60,7 +60,7 @@ std::atomic<bool> cap_shutting_down{false};
 static bool ready;
 static bool cap_ready_on() { return ready; }
 static uint64_t shortfall;
-static uint64_t linux_pressure_shortfall() { return shortfall; }
+static uint64_t ram_pressure_shortfall() { return shortfall; }
 static uint64_t cap_spare_max() { return 768 * MB; }
 static bool env_on(const char*) { return false; }
 static unsigned cap_usage() { return 1; }

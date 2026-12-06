@@ -6,7 +6,9 @@ memory pool while RADV's device-heap budget (~7.5 GB) stays under 50% used, so M
 nearly full and earlyoom killed the process. Checked here without a GPU or game:
 - linux_pressure.h parses /proc/meminfo's MemAvailable, SwapFree, SwapTotal and MemTotal and computes the shortfall below
   RX_VK_AVAIL_RESERVE_MB (1536 MB) and RX_VK_COMMIT_RESERVE_MB (2560 MB);
-- texture_frame() samples /proc/meminfo every 30 frames, cuts the texture budget on integrated GPUs with PressureHold, drains
+- ram_frame() (vk_texture.cpp, the RAM hold of either OS since the map-change proposal 03's step 2) samples /proc/meminfo
+  every 30 presents or half a second, before the eviction's pass and the staging arenas' look; the pass cuts the texture
+  budget on integrated GPUs by the hold (ram_pressure.h, whose PressureHold linux_pressure_test.cpp pins), drains
   the target pool (pool_pressure 2), wakes VRAM compaction at its pressed thresholds (compact.pressed), frees idle staging arenas
   on entry and after 5 s idle, reclaims empty capture arena blocks on each pressure sample, and checks malloc_trim every 600 frames;
 - imports_give_back() acts once per sample, trims spare capture buffers to 32 MB and unpins idle unmirrored guest-pool imports
@@ -51,49 +53,81 @@ def check_source():
     table = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")
 
     need("vk_texture.cpp", tex, ['#include "linux_pressure.h"', 'linux_pressure::avail_reserve(setting_number(settings_start().avail_reserve_mb, 1).c_str())'])
+    # (the hold's look, ram_frame: every present, a sample when ram_pressure::due says; Linux's from /proc/meminfo, Windows'
+    # from GlobalMemoryStatusEx: test_ram_pressure.py checks the hold itself)
+    sample = block(tex, "bool ram_sample(ram_pressure::Sample* s)")
+    need("vk_texture.cpp: ram_sample()", sample,
+         ["if (!linux_pressure::read_meminfo(&avail, &swap, nullptr, &total, &has_swap)) return false;",
+          "*s = ram_pressure::from_meminfo(avail, swap, total, has_swap);",
+          "s->avail = m.ullAvailPhys, s->total = m.ullTotalPhys;",
+          "s->has_commit = commit_headroom(&s->commit_free);"])
+    look = block(tex, "void ram_frame(int64_t now_ms)")
+    need("vk_texture.cpp: ram_frame()", look,
+         ["if (!ram_pressure::due(sampled, frame_no, last_present, now_ms, last_ms)) return;",
+          "if (test_avail_mb >= 0) s.avail = std::min(s.avail, (uint64_t)test_avail_mb << 20);",   # (RX_VK_TEST_RAM_AVAIL_MB)
+          "sampled = true, last_present = frame_no, last_ms = now_ms;",   # (a sample due again 30 presents or 500 ms on)
+          "const uint64_t held_over = ram_pressed ? over : 0;",
+          "ram_shortfall_bytes.store(held_over, std::memory_order_relaxed);",
+          "ram_shortfall_seq.fetch_add(1, std::memory_order_release);",
+          "if (held_over) memory_capture_arena_pressure();",
+          "ram_held = ram_hold.step(total_bytes, s, avail_res, commit_res, ram_pressure::enter_samples(kWindows));",
+          "ram_pressed = ram_hold.active;",
+          "ram_entered_pressure = true;",
+          "account_ask({mem_account::RAM, over, 1, true}, used, allowed)"])
+    # (the order: the hold's state before the step, the step before the valves hear of a shortfall (on Windows a dip of one
+    # look gives nothing back), and the entry's work only as the hold begins)
+    order = ["const bool was = ram_hold.active;", "ram_held = ram_hold.step(", "ram_pressed = ram_hold.active;",
+             "const uint64_t held_over = ram_pressed ? over : 0;", "ram_shortfall_bytes.store(held_over",
+             "if (!ram_pressed || was) return;", "ram_entered_pressure = true;", "account_ask("]
+    if all(o in look for o in order) and [look.index(o) for o in order] != sorted(look.index(o) for o in order):
+        raise SystemExit("vk_texture.cpp: ram_frame() no longer steps the hold before the valves hear of it, or its entry's "
+                         "work runs outside the hold's start: " + " < ".join(order))
+    need("vk_texture.cpp: ram_hold_line()", block(tex, "void ram_hold_line(bool cut, uint64_t budget)"),
+         ['"Linux: %llu MB available, %llu MB swap free"',
+          "textures' budget is not cut on a discrete GPU",
+          "vk: memory pressure on %s (reserves %llu / %llu MB)"])
     frame = block(tex, "void texture_frame(uint64_t completed)")
     need("vk_texture.cpp: texture_frame()", frame,
-         ["static linux_pressure::PressureHold hold;",
-          "const bool sampled_now = !have_meminfo || frame_no % 30 == 0;",
-          "have_meminfo = linux_pressure::read_meminfo(&cached_avail, &cached_swap, nullptr, nullptr, &cached_has_swap);",
-          "linux_shortfall_bytes.store(over, std::memory_order_relaxed);",
-          "linux_shortfall_seq.fetch_add(1, std::memory_order_release);",
-          "if (over) memory_capture_arena_pressure();",
-          "held_cached = hold.step(total_bytes, cached_avail, cached_swap, avail_res, commit_res,",
-          "const bool igpu = dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;",
-          "budget = std::min(budget, held);",
-          "rule_budget = std::min(rule_budget, held);",
+         ["ram_frame(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());",
+          "const bool cut = ram_hold_caps();",
+          "budget = std::min(budget, ram_held);",
+          "rule_budget = std::min(rule_budget, ram_held);",
           "pool_pressure = 2;",
           "compact.pressed = true;",
-          "const int64_t wait_s = linux_pressed && idle_s > 5 ? 5 : idle_s;",   # (idle 5 s while pressed: stale)
-          "|| linux_entered_pressure)) {",   # (every idle arena as the pressure begins)
+          "ram_hold_line(cut, budget);",
+          "const int64_t wait_s = ram_pressed && idle_s > 5 ? 5 : idle_s;",   # (idle 5 s while pressed: stale)
+          "|| ram_entered_pressure)) {",   # (every idle arena as the pressure begins)
           "const bool log_malloc = frame_no % 1800 == 0;",
-          "const bool check_malloc = log_malloc || (linux_pressed && frame_no % 600 == 0);",
-          "textures' budget is not cut on a discrete GPU",
-          "vk: memory pressure on Linux:"])
-    if frame.index("linux_pressure::read_meminfo") > frame.index("vram_compact::rule_target(total_bytes, size_budget, rule_budget)"):
-        raise SystemExit("vk_texture.cpp: the Linux memory-pressure rule comes after rule_target reads rule_budget")
+          "const bool check_malloc = log_malloc || (ram_pressed && frame_no % 600 == 0);"])
+    if frame.index("ram_frame(") > frame.index("const int64_t wait_s = ram_pressed"):
+        raise SystemExit("vk_texture.cpp: the RAM hold's look comes after the staging arenas read it")
+    if frame.index("ram_frame(") > frame.index("if (!dead_targets::pass_due(frame_no)) {"):
+        raise SystemExit("vk_texture.cpp: the RAM hold looks only in the eviction's pass (every 10th present)")
+    if frame.index("budget = std::min(budget, ram_held);") > frame.index("vram_compact::rule_target(total_bytes, size_budget, rule_budget)"):
+        raise SystemExit("vk_texture.cpp: the RAM hold's cut comes after rule_target reads rule_budget")
 
     need("vk_memory.cpp", mem, ['#include "linux_pressure.h"', "void cap_free_trim(uint64_t keep_bytes)", "uint64_t evicted_import_bytes = 0;"])
     need("vk_memory.cpp: memory_capture_arena_pressure()", block(mem, "void memory_capture_arena_pressure()"),
          ["cap_note_arena_given_back(cap_arena_give_back());"])
     imp = block(mem, "void imports_give_back()")
     need("vk_memory.cpp: imports_give_back()", imp,
-         ["if (const uint64_t over = linux_pressure_shortfall(&over_seq)) {",
+         ["if (const uint64_t over = ram_pressure_shortfall(&over_seq)) {",
           "if (over_seq != last_over_seq) {",
-          "cap_free_trim(32ull << 20);",
+          "if (ram_pressure_shortfall(&seq) && seq != trimmed_seq) trimmed_seq = seq, cap_free_trim(32ull << 20);",
           "episode_deepest = std::max(episode_deepest, over);",
-          "linux_want = linux_pressure::episode_want(linux_pressure::import_want(over, dead_import_bytes + evicted_import_bytes),",
+          "hold_want = linux_pressure::episode_want(linux_pressure::import_want(over, dead_import_bytes + evicted_import_bytes),",
           "episode_deepest = episode_given = 0;",
-          "const uint64_t want_bytes = std::max(want, linux_want);",
-          "if (for_linux) episode_given += freed - std::min(freed, want);",
-          "vk: memory pressure on Linux: %d idle imports given back",
+          "const uint64_t want_bytes = std::max(want, hold_want);",
+          "if (for_hold) episode_given += freed - std::min(freed, want);",
+          "vk: memory pressure on %s: %d idle imports given back",
           "evicted_import_bytes -= std::min(evicted_import_bytes, p.hi - p.lo);",
           "import_evict(it, grace);",
           "if (freed >= want_bytes) break;"])
     # (the valve's way out, shared with the imports outside every game pool: tests/test_import_dead.py)
     need("vk_memory.cpp: import_evict()", block(mem, "void import_evict(std::map<uint64_t, Pool>::iterator it, bool wait) {"),
          ["evicted_import_bytes += p.hi - p.lo;", "evicted_pools.push_back(imported_take(it));"])
+    if imp.index("cap_free_trim(32ull << 20);") > imp.index("if (high <= 0 || ++calls % 16) return;"):
+        raise SystemExit("vk_memory.cpp: imports_give_back() trims the capture spares for the RAM hold only where its valve is on")
     if "read_meminfo" in imp:
         raise SystemExit("vk_memory.cpp: imports_give_back() still reads /proc/meminfo under pools_mu")
 

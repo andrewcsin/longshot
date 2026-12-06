@@ -335,7 +335,7 @@ def check_source():
         problems.append("texture_frame takes the refusal before its look at the staging arenas")
     else:
         taken = frame[took:arenas]
-        for part in ("linux_entered_pressure = true;", "reap_now(UINT64_MAX, true)", "reap_now(UINT64_MAX, false)"):
+        for part in ("ram_entered_pressure = true;", "reap_now(UINT64_MAX, true)", "reap_now(UINT64_MAX, false)"):
             if part not in taken:
                 problems.append("texture_frame after a refusal: %s" % part)
     vma = (VK / "vk_vma.cpp").read_text(encoding="utf-8")

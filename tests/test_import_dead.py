@@ -85,7 +85,8 @@ uint64_t ahead = 0;   // (how far the game's queued values run ahead of the reco
 uint64_t vk_values_handed() { return mem_rec_value + ahead; }
 static bool import_heap_pressed = false;
 uint64_t shortfall = 0;
-uint64_t linux_pressure_shortfall(uint64_t* = nullptr) { return shortfall; }
+uint64_t ram_pressure_shortfall(uint64_t* = nullptr) { return shortfall; }
+void cap_free_trim(uint64_t) {}   // (the RAM hold's capture spares: not this check's)
 struct { int retire_seconds = 0, retire_min_seconds = 0; } settings;
 const auto& settings_start() { return settings; }
 std::string last_line;

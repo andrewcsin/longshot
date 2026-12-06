@@ -55,7 +55,8 @@ struct Pool {
     /// Where the pool stands when memory is asked back: 1 first; 0: never asked. The cheapest to lose first
     int order = 0;
     /// Gives back what it keeps for reuse, up to a.want, by the trim it already has, and returns the bytes it let go of now
-    /// (0 for what only goes later). Called on the thread that owns texture_frame, at its eviction pass, only at level 1 or 2
+    /// (0 for what only goes later). Called on the thread that owns texture_frame, at its eviction pass, only at level 1 or 2,
+    /// and once as the RAM hold begins (vk_texture.cpp ram_frame)
     uint64_t (*give_back)(const Ask& a) = nullptr;
 };
 

@@ -35,7 +35,7 @@
 #include "vk_new.h"   // (NewNothrow)
 #include "readback_early.h"  // (RX_VK_READBACK_EARLY's and RX_VK_LATE_DEFER's rules)
 #include "vk_texture.h"   // (upload_command_buffer)
-#include "vk_draw.h"      // (linux_pressure_shortfall)
+#include "vk_draw.h"      // (ram_pressure_shortfall)
 #include "vk_gprof.h"      // (RX_VK_PASS_TIMING)
 #include "import_dead.h"   // (imports no game pool covers given back)
 #include "import_hold.h"
@@ -1566,7 +1566,7 @@ bool destroy_buffer_later(VkBuffer buffer, VmaAllocation alloc, uint64_t arena_b
                                 }
                             }
                             // (the allocation can no longer keep its block pinned; retry even if presents have stopped)
-                            if (!cap_shutting_down.load() && linux_pressure_shortfall()) memory_capture_arena_pressure();
+                            if (!cap_shutting_down.load() && ram_pressure_shortfall()) memory_capture_arena_pressure();
                         }
                         batch.clear();
                     }
@@ -1595,7 +1595,7 @@ void cap_buf_free(VkBuffer buffer, VmaAllocation alloc, void* map, uint64_t size
         if (cap_free_async_on() && !cap_shutting_down.load() && destroy_buffer_later(buffer, alloc, size)) return;
         destroy_buffer(buffer, alloc);
         // (under memory pressure, as the spares are held to 32 MB below: the blocks that hold no capture's buffer go)
-        if (linux_pressure_shortfall()) memory_capture_arena_pressure();
+        if (ram_pressure_shortfall()) memory_capture_arena_pressure();
         return;
     }
     // (as many as the spares can be: 12, and RX_VK_CAP_READY's 32 places for the ones under 32 MB, cap_spare_place)
@@ -1605,7 +1605,7 @@ void cap_buf_free(VkBuffer buffer, VmaAllocation alloc, void* map, uint64_t size
     {
         std::lock_guard lk(cap_free_mu);
         if (from_worker && cap_shutting_down.load()) return;
-        const bool pressure = linux_pressure_shortfall() != 0;
+        const bool pressure = ram_pressure_shortfall() != 0;
         const uint64_t limit = std::min<uint64_t>(cap_spare_max(), (pressure ? 32ull : 768ull) << 20);
         const uint64_t pending = cap_reserved_bytes - (from_worker ? size : 0);
         const int workers = cap_prewarm_busy - (from_worker ? 1 : 0);
@@ -1766,7 +1766,7 @@ void cap_spare_make(uint64_t size, int index) {
 void cap_prewarm_class(uint64_t size) {
     const int index = cap_prewarm_index(size);
     // (RX_VK_CAP_ARENA_MB: the arena is the spares; none made ahead beside it)
-    if (index < 0 || cap_arena_on() || cap_shutting_down.load() || linux_pressure_shortfall()) return;
+    if (index < 0 || cap_arena_on() || cap_shutting_down.load() || ram_pressure_shortfall()) return;
     static const uint64_t kCls[5] = {32, 64, 128, 192, 256};
     const uint64_t cls = kCls[index];
     const uint64_t bytes = cls << 20;
@@ -1861,7 +1861,7 @@ bool cap_buf_get(uint64_t need, VkBuffer& buffer, VmaAllocation& alloc, void*& m
         return true;
     };
     // Reuse any suitable buffer immediately on a tight budget, including while Linux is reclaiming RAM.
-    if (take_spare(linux_pressure_shortfall() || cap_spare_max() <= (32ull << 20))) return cap_note_spare_taken(), true;
+    if (take_spare(ram_pressure_shortfall() || cap_spare_max() <= (32ull << 20))) return cap_note_spare_taken(), true;
     // (RX_VK_CAP_READY) a large capture takes a larger spare, ready, rather than a new buffer it would fault in; one of its own
     // class is made ahead for the next
     if (cap_ready_on() && wanted >= (32ull << 20) && take_spare(true)) {
@@ -6583,7 +6583,7 @@ void account_publish(uint64_t live_bytes, uint64_t retired_bytes) {   // (pools_
     add({"captures", [](Report& r) { r.held[account.captures_in_vram ? VRAM : RAM] = get(account.captures); }});
     // (asked first when the card is near its allowance, mem_account.h's arbiter: a spare is a buffer nothing uses. Only where
     // the spares are the device's memory, an integrated GPU's one heap: on a card with a system heap they are RAM, and giving
-    // them back gives the card nothing. Once as the pressure begins, down to the 32 MB Linux's memory pressure leaves them
+    // them back gives the card nothing. Once as the pressure begins, down to the 32 MB the RAM hold leaves them
     // (imports_give_back): a spare taken away is made again at the next large capture, ~100 ms on AMD's driver)
     add({"capture spares", [](Report& r) { for (const auto l : {VRAM, RAM}) r.held[l] = r.reuse[l] = account.spares[l]; }, 1,
          [](const Ask& a) -> uint64_t {
@@ -6820,6 +6820,12 @@ int64_t st_imports_evicted = 0;
 uint64_t st_import_bytes_evicted = 0;
 constexpr uint64_t kImportIdle = 600;
 
+// (the OS a memory-pressure line names: Linux's text as it was, which scripts and reports read)
+#if defined(_WIN32)
+constexpr const char* kOsName = "Windows";
+#else
+constexpr const char* kOsName = "Linux";
+#endif
 /// An import out of the table, to be freed once the GPU is past this recording, or (wait) after the wait retired imports have
 /// where they wait (imports_give_back): its page-table entries 0 in this recording's uploads, its memory still counted as
 /// imported (memory_guest_imported) until it is freed (pools_mu held)
@@ -6852,7 +6858,7 @@ int64_t st_dead_imports = 0;
 uint64_t st_dead_import_bytes = 0;
 /// The memory pressure that shortens the waits of imports given back: the last system-heap probe's, or the RAM hold short
 /// (pools_mu held)
-bool imports_pressed() { return import_heap_pressed || linux_pressure_shortfall() != 0; }
+bool imports_pressed() { return import_heap_pressed || ram_pressure_shortfall() != 0; }
 void imports_dead_give_back() {   // (pools_mu held)
     static const bool on = env_on_or("RX_VK_DEAD_IMPORTS", 1);
     static uint64_t calls = 0;
@@ -6944,6 +6950,13 @@ void imports_give_back() {   // (pools_mu held)
     // over or not. One whose wait has just ended stays in the driver's figure until the GPU is past it, and a probe in between
     // took more live pools for the same bytes)
     const uint64_t evicted_going = grace ? evicted_import_bytes : 0;
+    // (the RAM hold's capture spares, held to 32 MB once a sample: wherever the hold is, this valve on or not (it is off on
+    // Windows AMD and Intel))
+    {
+        static uint64_t trimmed_seq = 0;
+        uint64_t seq = 0;
+        if (ram_pressure_shortfall(&seq) && seq != trimmed_seq) trimmed_seq = seq, cap_free_trim(32ull << 20);
+    }
     static uint64_t calls = 0;
     if (high <= 0 || ++calls % 16) return;   // (the driver asked every 16 submissions)
     uint64_t used = 0, budget = 0;
@@ -6970,24 +6983,24 @@ void imports_give_back() {   // (pools_mu held)
     if (retired_mode() == retired_give_back::Mode::GRACE) used = retired_give_back::settled(used, dead_import_bytes);
     used = retired_give_back::settled(used, evicted_going);   // (on their way back: given back already)
     const uint64_t want = retired_give_back::want(used, cap, high, low);
-    // (and under Linux memory pressure, once per /proc/meminfo sample (vk_texture.cpp texture_frame): the shortfall less what is
-    // on its way back already, and over one episode of pressure no more in all than its deepest shortfall: linux_pressure.h
-    // episode_want. Said in lines of its own, not as the system heap's)
-    uint64_t linux_want = 0, over_seq = 0;
+    // (and under the RAM hold, once per sample (vk_texture.cpp ram_frame; Linux's, and Windows' since the map-change proposal
+    // 03's step 2, where this valve is on: NVIDIA's, for now): the shortfall less what is on its way back already, and over one
+    // episode of pressure no more in all than its deepest shortfall: linux_pressure.h episode_want. Said in lines of its own,
+    // not as the system heap's)
+    uint64_t hold_want = 0, over_seq = 0;
     static uint64_t last_over_seq = 0, episode_deepest = 0, episode_given = 0;
-    if (const uint64_t over = linux_pressure_shortfall(&over_seq)) {
+    if (const uint64_t over = ram_pressure_shortfall(&over_seq)) {
         if (over_seq != last_over_seq) {
             last_over_seq = over_seq;
-            cap_free_trim(32ull << 20);
             episode_deepest = std::max(episode_deepest, over);
-            linux_want = linux_pressure::episode_want(linux_pressure::import_want(over, dead_import_bytes + evicted_import_bytes),
-                                                      episode_deepest, episode_given);
+            hold_want = linux_pressure::episode_want(linux_pressure::import_want(over, dead_import_bytes + evicted_import_bytes),
+                                                     episode_deepest, episode_given);
         }
     } else {
         episode_deepest = episode_given = 0;   // (out of pressure: the next episode starts afresh)
     }
-    const bool for_linux = linux_want > want;
-    const uint64_t want_bytes = std::max(want, linux_want);
+    const bool for_hold = hold_want > want;
+    const uint64_t want_bytes = std::max(want, hold_want);
     if (!want_bytes) return;
     std::vector<std::map<uint64_t, Pool>::iterator> idle;
     for (auto it = imported.begin(); it != imported.end(); ++it) {
@@ -7005,13 +7018,13 @@ void imports_give_back() {   // (pools_mu held)
         n++;
         import_evict(it, grace);
     }
-    if (for_linux) episode_given += freed - std::min(freed, want);
+    if (for_hold) episode_given += freed - std::min(freed, want);
     if (!n) {
         static int logged_none;
         if (logged_none++ < 8) {
-            if (for_linux)
-                logf("vk: memory pressure on Linux: no idle import to give back for %llu MB (%zu imported)",
-                     (unsigned long long)(linux_want >> 20), imported.size());
+            if (for_hold)
+                logf("vk: memory pressure on %s: no idle import to give back for %llu MB (%zu imported)", kOsName,
+                     (unsigned long long)(hold_want >> 20), imported.size());
             else
                 logf("vk: system heap %llu of %llu MB: no idle import to give back (%zu imported)", (unsigned long long)(used >> 20),
                      (unsigned long long)(budget >> 20), imported.size());
@@ -7020,12 +7033,12 @@ void imports_give_back() {   // (pools_mu held)
     }
     imports_table_changed();
     st_imports_evicted += n, st_import_bytes_evicted += freed;
-    if (for_linux) {
-        static int logged_linux;
-        if (logged_linux++ < 8 || logged_linux % 16 == 0)
-            logf("vk: memory pressure on Linux: %d idle imports given back (%llu MB of %llu MB asked; %llu MB in this episode, "
+    if (for_hold) {
+        static int logged_hold;
+        if (logged_hold++ < 8 || logged_hold % 16 == 0)
+            logf("vk: memory pressure on %s: %d idle imports given back (%llu MB of %llu MB asked; %llu MB in this episode, "
                  "deepest shortfall %llu MB); %lld (%llu MB) in all (RX_VK_AVAIL_RESERVE_MB, RX_VK_COMMIT_RESERVE_MB)",
-                 n, (unsigned long long)(freed >> 20), (unsigned long long)(linux_want >> 20),
+                 kOsName, n, (unsigned long long)(freed >> 20), (unsigned long long)(hold_want >> 20),
                  (unsigned long long)(episode_given >> 20), (unsigned long long)(episode_deepest >> 20),
                  (long long)st_imports_evicted, (unsigned long long)(st_import_bytes_evicted >> 20));
     } else {

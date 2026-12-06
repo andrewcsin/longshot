@@ -431,6 +431,30 @@ driver allows while VRAM as a whole stood at 1.9 of 7.8 GB, and the driver refus
   `vk_replay.cpp`'s `submit_or_retry`; `RX_VK_SUBMIT_RETRY=0`: dropped, as before). Nothing is destroyed under the
   queue's lock. `RX_VK_TEST_SUBMIT_REFUSE=<n>` refuses the first try of every n-th submit, so any card plays the path.
 
+### The RAM hold
+
+The renderer gives memory back before the system runs short, on Linux and on Windows
+([`gpu/vk/ram_pressure.h`](../../../gpu/vk/ram_pressure.h); `tests/test_ram_pressure.py`, `tests/test_linux_pressure.py`).
+`vk_texture.cpp`'s `ram_frame` looks every 30 presents or half a second at the RAM available without paging (Linux's
+`MemAvailable`, Windows' available physical memory) and at what may still be committed (Linux's `MemAvailable` plus
+`SwapFree`; Windows' commit headroom, with what its page files can grow by). Below `avail_reserve_mb` (1536 MB) of RAM
+or `commit_reserve_mb` (2560 MB) of commit, for one look on Linux and two in a row on Windows, the hold begins:
+
+- the idle staging arenas go at once, and after that any idle for 5 s, not 30;
+- the capture spares are trimmed to 32 MB, and the capture arena's empty blocks are returned;
+- idle imports are given back where that valve is on (Linux, and Windows on NVIDIA);
+- the arbiter's pools are asked once for what they keep: the reaper's queue, and on an integrated GPU the VRAM's pools;
+- on an integrated GPU, whose textures are that RAM, the textures' budget is cut by the shortfall (to 512 MB at least)
+  and steps back up 256 MB a look once both reserves are met by 256 MB.
+
+```
+vk: memory short (<MB> of RAM available of <MB>, <MB> of commit left): the RAM hold begins, <MB> short; <MB> given back at once, the idle staging arenas with it
+vk: memory pressure on Windows: <MB> MB of RAM available of <MB>, <MB> MB of commit left (reserves <MB> / <MB> MB); the textures' budget down to <MB> MB of their <MB> MB (RX_VK_AVAIL_RESERVE_MB, RX_VK_COMMIT_RESERVE_MB)
+```
+
+Linux's line keeps its words (`<MB> MB available, <MB> MB swap free`). Windows' commit rule still cuts every GPU's
+textures near the commit limit (`vk: commit limit near:`). `avail_reserve_mb` at 1 turns the RAM's part off.
+
 ## The memory check
 
 `RX_VK_MEM_CHECK=1` counts breaks of the memory-sync rules. It never changes what the renderer does, and with it unset

@@ -50,7 +50,7 @@ enum LogLevel : int { log_error, log_warn, log_info, log_debug, log_trace };
 void logf_at(LogLevel, const char*, ...) {}
 // (texture_frame's: Linux memory pressure is on, and it has just begun; VRAM is near what the driver allows. The cases
 // set them)
-bool linux_pressed = false, linux_entered_pressure = false;
+bool ram_pressed = false, ram_entered_pressure = false;
 uint8_t pool_pressure = 0;   // (0 normal, 1 pressed, 2 critical)
 // (staging()'s count of every arena it makes, and their time: the log's "staging ... made so far")
 std::atomic<uint64_t> st_arena_makes{0};
@@ -124,13 +124,13 @@ int run(int argc, char** argv) {
         frame({15 * MB, 15 * MB, 15 * MB, 15 * MB});
         for (int i = 0; i < 70; i++) frame({});
         require(arenas.size() == 4, "the load over: four arenas kept");
-        linux_pressed = true;
+        ram_pressed = true;
         for (int i = 0; i < 6; i++) frame({}, 1000);
         require(arenas.size() == 2, "under memory pressure, nothing staged for 5 s: two kept warm, the others gone");
-        linux_pressed = false;
+        ram_pressed = false;
         for (int i = 0; i < 20; i++) frame({1 * MB});
         require(arenas.size() == 2, "two arenas taking turns again");
-        linux_entered_pressure = true;
+        ram_entered_pressure = true;
         frame({});
         require(arenas.empty(), "the pressure begins: the idle arenas go at once");
     } else if (test == "short") {

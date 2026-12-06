@@ -49,7 +49,7 @@ using mkwvk::NewNothrow;
 struct VmaAllocationT {};
 using VmaAllocation = VmaAllocationT*;
 std::atomic<bool> cap_shutting_down{false};
-uint64_t linux_pressure_shortfall() { return 0; }
+uint64_t ram_pressure_shortfall() { return 0; }
 void memory_capture_arena_pressure() {}
 std::mutex seen_mu;
 std::vector<std::pair<VkBuffer, std::thread::id>> seen;

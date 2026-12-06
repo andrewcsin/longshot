@@ -115,8 +115,14 @@ def check_source(mt):
             fail.append("texture_frame no longer has: " + needle)
     if not fail and not frame.index(look) < frame.index(asking) < frame.index("uint64_t rule_budget = budget;"):
         fail.append("texture_frame asks the pools after the textures' own rules have taken their excess")
-    if frame.count("given_back") != 2 or frame.count("account_ask(") != 1 or tex.count("account_ask(") != 2:
-        fail.append("what the pools gave back is used beyond the 90% rule's excess, or they are asked in a second place")
+    # (the one other place: the RAM hold asks the pools once as it begins, for the RAM, and on an integrated GPU for the VRAM
+    # too; nowhere else, and not on every look)
+    ram = block(tex, "void ram_frame(int64_t now_ms) {")
+    entry = "if (!ram_pressed || was) return;"
+    if frame.count("given_back") != 2 or frame.count("account_ask(") != 1 or tex.count("account_ask(") != 4 or \
+            ram.count("account_ask(") != 2 or entry not in ram or ram.index(entry) > ram.index("account_ask("):
+        fail.append("what the pools gave back is used beyond the 90% rule's excess, or they are asked in a place other than "
+                     "texture_frame and the RAM hold's start")
     if "inline constexpr uint64_t kNearTenths = 9, kLinePct = 97;" not in header:
         fail.append("mem_account.h: the arbiter's lines are no longer 90% of the allowance and 97% of it")
     order = {}
@@ -126,7 +132,7 @@ def check_source(mt):
     if order != {"capture spares": 1, "staging": 2, "blocks free": 3, "target pool": 4}:
         fail.append("the pools that give memory back, and their order, are %s" % order)
     for give, trim in (("target pool", "pool_trim();"), ("capture spares", "cap_free_trim(32ull << 20);"),
-                       ("staging", "linux_entered_pressure = true;"), ("blocks free", "compact.next_check = std::min(")):
+                       ("staging", "ram_entered_pressure = true;"), ("blocks free", "compact.next_check = std::min(")):
         text = tex if give != "capture spares" else mem
         inside = block(text, "const bool account_registered = [] {")
         at = inside.index('add({"%s",' % give)

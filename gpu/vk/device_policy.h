@@ -223,6 +223,10 @@ inline unsigned program_workers_in_play(unsigned cpus, unsigned usable) {
 /// the driver allows under 8 GB, each frame's own allowance
 inline bool squeeze_damped(uint64_t allowed) { return allowed < vram_compact::GLOBAL_MIN_GRAPHICS_REQ; }
 
+/// Whether the RAM hold (ram_pressure.h) holds the textures' budget down (texture_frame): on an integrated GPU, whose textures
+/// are that RAM, on either OS. Elsewhere the hold's valves give RAM back and the textures stay (the card's own memory)
+inline bool ram_hold_caps_budget(bool integrated) { return integrated; }
+
 /// A number switch's value with a fraction (RX_VK_EQ_BIAS): digits, at most one point with digits on both sides, 0 to hi
 /// (no sign, no space, nothing after). false for anything else, which device_policy_env ignores and says so
 inline bool parse_decimal(const char* text, double hi, double& out) {
@@ -728,9 +732,10 @@ struct DevicePolicy {
     // The squeeze takes a quarter of the excess where the driver allows under 8 GB (policy_rule::squeeze_damped). No
     // switch. The site (texture_frame) asks the rule with each frame's own allowance
     bool squeeze_damped = false;
-    // Linux's memory hold caps the texture budget only on an integrated GPU, whose textures are that memory. No switch.
-    // Site (texture_frame), step 3
-    bool linux_hold_caps_budget = false;
+    // The RAM hold (Linux's, and Windows' since the map-change proposal 03's step 2) caps the texture budget only on an
+    // integrated GPU, whose textures are that memory (policy_rule::ram_hold_caps_budget). No switch. Site (texture_frame),
+    // step 3
+    bool ram_hold_caps_budget = false;
     // The heap qualifies for CNN preset E with model K in DLSS Quality. The feature's mode and RX_VK_DLSS_PRESET decide
     // the preset in play (vk_dlss.cpp). Site, step 2
     bool dlss_cnn = false;
@@ -874,7 +879,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.count_line_pct = (uint32_t)vram_compact::count_line_pct(integrated);
     p.room_in_blocks_rule = !integrated;
     p.squeeze_damped = squeeze_damped(allowed);
-    p.linux_hold_caps_budget = !f.windows && integrated;
+    p.ram_hold_caps_budget = ram_hold_caps_budget(integrated);
     p.dlss_cnn = upscaler_rows::cnn_for_vram(upscaler_rows::MODEL_K, f.vram_heap, true);
     {
         ::auto_settings::Hardware hw;
@@ -1134,7 +1139,7 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
               mb(p.target_block), (unsigned)p.count_line_pct);
         l.flag("room_in_blocks_rule", p.room_in_blocks_rule);
         l.flag("squeeze_damped", p.squeeze_damped);
-        l.flag("linux_hold_caps_budget", p.linux_hold_caps_budget);
+        l.flag("ram_hold_caps_budget", p.ram_hold_caps_budget);
         l.flag("small_vram_textures", p.small_vram_textures);
         l.flag("astc_bc_all", p.astc_bc_all);
         l.flag("dlss_cnn", p.dlss_cnn);

@@ -53,7 +53,7 @@ static uint64_t budget = 768*MB, shortfall;
 static bool async_free;
 static unsigned allocations, next_buffer = 100;
 static std::vector<VkBuffer> destroyed, queued;
-static uint64_t linux_pressure_shortfall() { return shortfall; }
+static uint64_t ram_pressure_shortfall() { return shortfall; }
 static uint64_t cap_spare_max() { return budget; }
 static bool cap_free_async_on() { return async_free; }
 static void release(VkBuffer b, std::vector<VkBuffer>& into) {

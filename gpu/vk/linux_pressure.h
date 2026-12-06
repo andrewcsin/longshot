@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // (longshot) Linux memory pressure (MemAvailable and SwapFree in /proc/meminfo): the textures' budget, compaction, idle imports
-// and spare capture buffers give memory back before earlyoom or kernel direct reclaim acts. Nothing of Vulkan here:
-// tests/test_linux_pressure.py.
+// and spare capture buffers give memory back before earlyoom or kernel direct reclaim acts. The hold and the shortfall are
+// ram_pressure.h's, Windows' too since the map-change proposal 03's step 2; what is Linux's own is here: the file, its
+// reserves' reasons, and the shader modules let go. Nothing of Vulkan here: tests/test_linux_pressure.py.
 #pragma once
 
 #include <algorithm>
@@ -9,6 +10,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+
+#include "ram_pressure.h"
 
 namespace linux_pressure {
 
@@ -23,10 +26,10 @@ namespace linux_pressure {
 /// - kClearMargin (256 MB) and kBudgetFloor (512 MB): hysteresis and floor for texture_frame()'s budget hold.
 /// - kModuleDropMaxRam (20 GB): post-precompile VkShaderModule release runs by default only on <= 20 GB RAM systems (16 GB
 ///   handhelds and PCs; RX_VK_DROP_MODULES=1 forces it on larger desktops, RX_VK_KEEP_MODULES=1 or RX_VK_DROP_MODULES=0 keeps them).
-constexpr uint64_t kDefaultAvailReserve = 1536ull << 20;
-constexpr uint64_t kDefaultCommitReserve = 2560ull << 20;
-constexpr uint64_t kClearMargin = 256ull << 20;
-constexpr uint64_t kBudgetFloor = 512ull << 20;
+using ram_pressure::kDefaultAvailReserve;
+using ram_pressure::kDefaultCommitReserve;
+using ram_pressure::kClearMargin;
+using ram_pressure::kBudgetFloor;
 constexpr uint64_t kModuleDropMaxRam = 20ull << 30;
 
 inline uint64_t reserve_from_env(const char* env, uint64_t def_bytes) {
@@ -88,15 +91,13 @@ inline bool read_meminfo(uint64_t* avail_bytes, uint64_t* swap_free_bytes, const
 
 /// How many bytes short of the reserves the system is: the larger of the physical-RAM shortfall (below avail_reserve_bytes) and,
 /// when swap is enabled (has_swap), the total-memory-plus-swap shortfall (below commit_reserve_bytes). 0 when both reserves are
-/// met or turned off (0).
+/// met or turned off (0). ram_pressure::shortfall over the Linux sample
 constexpr uint64_t shortfall(uint64_t avail_bytes, uint64_t swap_free_bytes,
                              uint64_t avail_reserve_bytes = kDefaultAvailReserve,
                              uint64_t commit_reserve_bytes = kDefaultCommitReserve,
                              bool has_swap = true) {
-    const uint64_t avail_over = avail_reserve_bytes > avail_bytes ? avail_reserve_bytes - avail_bytes : 0;
-    const uint64_t total_free = avail_bytes <= UINT64_MAX - swap_free_bytes ? avail_bytes + swap_free_bytes : UINT64_MAX;
-    const uint64_t commit_over = has_swap && commit_reserve_bytes > total_free ? commit_reserve_bytes - total_free : 0;
-    return avail_over > commit_over ? avail_over : commit_over;
+    return ram_pressure::shortfall(ram_pressure::from_meminfo(avail_bytes, swap_free_bytes, 0, has_swap), avail_reserve_bytes,
+                                   commit_reserve_bytes);
 }
 
 /// Whether post-precompile VkShaderModules should be let go at pipeline_cache_play(): off when keep_env (RX_VK_KEEP_MODULES) is
@@ -117,56 +118,15 @@ inline bool should_drop_modules(uint64_t total_ram_bytes, uint64_t current_short
     return (total_ram_bytes > 0 && total_ram_bytes <= kModuleDropMaxRam) || current_shortfall > 0;
 }
 
-/// Hysteresis state for texture_frame()'s Linux memory-pressure budget hold:
-/// - Enters pressure when shortfall(avail, swap_free, avail_res, commit_res, has_swap) > 0, capturing the texture total at entry
-///   (baseline_total = total_bytes) and holding held_budget = max(floor_bytes, baseline_total - over).
-/// - While active, if shortfall grows (MemAvailable drops further), held_budget steps down to max(floor_bytes, baseline_total - over),
-///   never ratcheting off the already-shrunk total_bytes on each frame while VMA compaction is still freeing blocks.
-/// - Once both reserves are cleared by kClearMargin (256 MB), steps held_budget back up by margin_bytes per sample and leaves
-///   active once it reaches baseline_total, preventing flapping or an immediate full-cut regrowth spike.
-struct PressureHold {
-    bool active = false;
-    uint64_t baseline_total = 0;
-    uint64_t held_budget = UINT64_MAX;
-    uint64_t last_over = 0;
-
+/// Hysteresis state for texture_frame()'s memory-pressure budget hold, as a Linux sample reads it: ram_pressure::Hold (its
+/// states are described there), entered at the first short sample. linux_pressure_test.cpp pins Linux's numbers through it
+struct PressureHold : ram_pressure::Hold {
     constexpr uint64_t step(uint64_t total_bytes, uint64_t avail_bytes, uint64_t swap_free_bytes,
                             uint64_t avail_res = kDefaultAvailReserve, uint64_t commit_res = kDefaultCommitReserve,
                             uint64_t margin_bytes = kClearMargin, uint64_t floor_bytes = kBudgetFloor,
                             bool has_swap = true) {
-        const uint64_t over = shortfall(avail_bytes, swap_free_bytes, avail_res, commit_res, has_swap);
-        if (!active) {
-            if (!over) {
-                last_over = 0;
-                return UINT64_MAX;
-            }
-            active = true;
-            baseline_total = total_bytes;
-            last_over = over;
-            const uint64_t cut = baseline_total > over ? baseline_total - over : 0;
-            held_budget = std::max(cut, floor_bytes);
-            return held_budget;
-        }
-        const uint64_t clear_avail = avail_res ? avail_res + margin_bytes : 0;
-        const uint64_t clear_commit = commit_res ? commit_res + margin_bytes : 0;
-        if (shortfall(avail_bytes, swap_free_bytes, clear_avail, clear_commit, has_swap) == 0) {
-            if (margin_bytes && held_budget <= UINT64_MAX - margin_bytes && held_budget + margin_bytes < baseline_total) {
-                held_budget += margin_bytes;
-                last_over = baseline_total > held_budget ? baseline_total - held_budget : 0;
-                return held_budget;
-            }
-            active = false;
-            baseline_total = 0;
-            held_budget = UINT64_MAX;
-            last_over = 0;
-            return UINT64_MAX;
-        }
-        if (over > last_over) {
-            last_over = over;
-            const uint64_t cut = baseline_total > over ? baseline_total - over : 0;
-            held_budget = std::min(held_budget, std::max(cut, floor_bytes));
-        }
-        return held_budget;
+        return Hold::step(total_bytes, ram_pressure::from_meminfo(avail_bytes, swap_free_bytes, 0, has_swap), avail_res,
+                          commit_res, 1, margin_bytes, floor_bytes);
     }
 };
 

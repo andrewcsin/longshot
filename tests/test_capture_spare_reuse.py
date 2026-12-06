@@ -37,7 +37,7 @@ static void cap_prewarm_class(uint64_t size) { warm.push_back(size); }
 static unsigned driver_allocations;
 static bool refuse;
 static uint64_t shortfall, budget = UINT64_MAX;
-static uint64_t linux_pressure_shortfall() { return shortfall; }
+static uint64_t ram_pressure_shortfall() { return shortfall; }
 static uint64_t cap_spare_max() { return budget; }
 static bool env_on(const char*) { return false; }
 static unsigned cap_usage() { return 1; }
@@ -139,7 +139,7 @@ int cap_prewarm_busy;
 bool cap_prewarm_class_busy[5], entered, finish;
 std::atomic<unsigned> destroyed{0};
 static uint64_t cap_spare_max() { return 64*MB; }
-static uint64_t linux_pressure_shortfall() { return shortfall.load(); }
+static uint64_t ram_pressure_shortfall() { return shortfall.load(); }
 static void destroy_buffer(VkBuffer, VmaAllocation) { ++destroyed; }
 static bool cap_free_async_on() { return false; }   // (RX_VK_CAP_FREE_ASYNC=0: destroyed here, counted; tests/test_cap_free_async.py runs it on)
 static bool destroy_buffer_later(VkBuffer b, VmaAllocation a, uint64_t = 0) { destroy_buffer(b, a); return true; }

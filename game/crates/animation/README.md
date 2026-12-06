@@ -30,15 +30,27 @@ The blend, blendQuat and bones timings use the per-page readable bitmap. Each bl
 three `ReadProcessMemory` calls across its entire ordinary input set. Removing the old cache collisions brought
 the two blends down from 718.1 and 702.7 ns. Both retain their kernel and hook tests.
 
-The hooks read their scalar inputs and staged blend record with `native_hook::mem::hook_read`. The C kernels
-take resolved guest ranges. The palette, curves, world and bones interfaces return staged results. Bones
-returns complete records without a write mask, so the hook uses the input weights to preserve skipped records
-and their write-watch marks. A nonempty plain call checks the full input range against the guest window and
-stack frame, then copies from the first weight through the last with one `hook_read`. At an 80-byte stride,
-every page in that span overlaps a weight. The hook scans the thread-local copy before publishing any output.
-Across 320 ordinary inputs the audit counted one pose-pointer read and one weight-span read per call, down
-from one pointer and an average of 88.75 individual weights. Batching reduced hook-on time from 2,397.3 ns
-to 1,652.6 ns.
+The hooks read their scalar inputs and staged blend record with `native_hook::mem::hook_read`: a plain
+bounds-checked copy, with no atomicity beyond the copy's, that commits a reserved Windows page as the game's own
+load would. A hook uses it only for bytes the routine reads in that call, of data no other thread writes during the
+call. The C kernels take resolved guest ranges. The palette, curves, world and bones interfaces return staged
+results.
+
+The rotation rows read the result's kind byte first, then its quaternion or its three angles, into a copy the
+kernel takes. They read the coefficient cells and tables only on the angles' way, the only way that reads them.
+
+Bones returns complete records (each one's old bytes with the routine's writes applied) without a write mask. Before
+the kernel runs, the hook takes what the kernel reads and serves it through the kernel's read resolver. A nonempty
+call checks the full input and output ranges against the guest window and stack frame. It then copies from the first
+weight through the last with one `hook_read`; at an 80-byte stride, every page in that span holds a weight the
+routine reads. It also copies record 0's bytes before its weight when that record is computed, and the header word of
+each record not skipped, the only old output bytes the routine reads. The kernel and the stores decide from that one
+read of the weights. Skipped records and the 12 bytes the routine never writes are neither read nor stored. A record
+the two-row way stops at its zero tests keeps its rows unwritten: the hook puts a nonzero word in row 0's lane 3,
+which every computed record stores as `+0`. Before this change, across 320 ordinary inputs, the audit counted one
+pose-pointer read and one weight-span read per call, down from one pointer and an average of 88.75 individual
+weights; batching reduced hook-on time from 2,397.3 ns to 1,652.6 ns. The bones and rotRows timings above predate
+the reads taken before the kernel and the copy of the result.
 
 ## Main parts
 

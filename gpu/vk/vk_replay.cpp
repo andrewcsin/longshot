@@ -1863,6 +1863,7 @@ struct UbBatch {
     VkBuffer src = VK_NULL_HANDLE, dst = VK_NULL_HANDLE;
     std::vector<VkBufferCopy> regions;
     std::vector<std::pair<uint64_t, uint64_t>> held;   // ([lo, hi) of dst, by lo)
+    bool emitted = false;
 };
 /// Whether k bytes at `at` of dst, staged at `from` of src, can join the batch: the same two buffers (another import may hold
 /// the same guest memory: its writes stay behind a barrier), and no byte an earlier region of the batch writes. Joined when true
@@ -1876,12 +1877,28 @@ bool ub_batch_add(UbBatch& b, VkBuffer src, VkBuffer dst, uint64_t from, uint64_
     b.regions.push_back({from, at, k});
     return true;
 }
+/// Stage-narrowed memory barrier for UB transfer batches (avoids draining graphics/compute stages between copies).
+void ub_transfer_barrier(VkCommandBuffer cmd, VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access,
+                         VkPipelineStageFlags2 dst_stage, VkAccessFlags2 dst_access) {
+    VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    b.srcStageMask = src_stage;
+    b.srcAccessMask = src_access;
+    b.dstStageMask = dst_stage;
+    b.dstAccessMask = dst_access;
+    VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    d.memoryBarrierCount = 1;
+    d.pMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(cmd, &d);
+}
 /// The batch recorded: one barrier, then its regions as one copy (what came before it in the stream has landed)
 void ub_batch_emit(VkCommandBuffer cmd, UbBatch& b) {
     if (b.regions.empty()) return;
-    full_barrier(cmd);   // overlapping inline writes must reach memory in stream order
+    ub_transfer_barrier(cmd, b.emitted ? VK_PIPELINE_STAGE_2_TRANSFER_BIT : VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                        b.emitted ? VK_ACCESS_2_TRANSFER_WRITE_BIT : VK_ACCESS_2_MEMORY_WRITE_BIT,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);   // overlapping inline writes must reach memory in stream order
     vkCmdCopyBuffer(cmd, b.src, b.dst, (uint32_t)b.regions.size(), b.regions.data());
     b.regions.clear(), b.held.clear();
+    b.emitted = true;
 }
 
 /// The recording's uniform updates into guest memory (after its draws: the ones that came after an update read
@@ -1911,7 +1928,8 @@ void flush_ub_updates(VkCommandBuffer cmd) {
                 }
             } else if (b) {   // (a full stream: after what the batch holds, as an update where it can be one)
                 ub_batch_emit(cmd, batch);
-                if (!gpu_put(cmd, b, d, k)) guest_cpu_write(gpu, d, k);
+                if (gpu_put(cmd, b, d, k)) batch.emitted = true;
+                else guest_cpu_write(gpu, d, k);
             } else {
                 guest_cpu_write(gpu, d, k);   // (no import, or a failed one: on the CPU, as gpu_write)
             }
@@ -1919,7 +1937,7 @@ void flush_ub_updates(VkCommandBuffer cmd) {
         }
     }
     ub_batch_emit(cmd, batch);
-    full_barrier(cmd);
+    if (batch.emitted) full_barrier(cmd);
 }
 
 /// (mesh shading: the stages its resources are bound to, beyond NVN's six)

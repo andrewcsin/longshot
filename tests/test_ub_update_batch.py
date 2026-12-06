@@ -101,8 +101,11 @@ using namespace mkwvk;
 void vkCmdPipelineBarrier2(VkCommandBuffer cmd, const VkDependencyInfo* d) {
     if (cmd != cb || d->memoryBarrierCount != 1) { ++bad; return; }
     const auto& b = *d->pMemoryBarriers;
-    if ((b.srcStageMask & VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT) && (b.dstStageMask & VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT) &&
-        (b.srcAccessMask & VK_ACCESS_2_MEMORY_WRITE_BIT) && (b.dstAccessMask & VK_ACCESS_2_MEMORY_WRITE_BIT)) pending.clear();
+    const bool src_ok = (b.srcStageMask & (VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT)) &&
+                        (b.srcAccessMask & (VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT));
+    const bool dst_ok = (b.dstStageMask & (VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT)) &&
+                        (b.dstAccessMask & (VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT));
+    if (src_ok && dst_ok) pending.clear();
     ++barriers;
 }
 void vkCmdUpdateBuffer(VkCommandBuffer cmd, VkBuffer target, VkDeviceSize offset, VkDeviceSize n, const void* data) {
@@ -257,7 +260,8 @@ def main():
                          "write outside it and at the end, with one barrier after the last")
     parts = [block(replay, "BufferRef gpu_piece_bind(uint64_t gpu, uint64_t& n) {"),
              block(replay, "bool gpu_put(VkCommandBuffer cmd, const BufferRef& b, const uint8_t* d, uint64_t k) {"),
-             block(replay, "struct UbBatch {") + ";", add, emit, flush]
+             block(replay, "struct UbBatch {") + ";", add,
+             block(replay, "void ub_transfer_barrier("), emit, flush]
     barrier = block((vk / "vk_texture.cpp").read_text(encoding="utf-8"), "void full_barrier(VkCommandBuffer cmd, const char* why) {")
     texture_h = (vk / "vk_texture.h").read_text(encoding="utf-8")
     declaration = between(texture_h, "void full_barrier(", "\n")
@@ -282,7 +286,9 @@ def main():
     overlap = ("    if (next != b.held.end() && next->first < at + k) return false;\n"
                "    if (next != b.held.begin() && std::prev(next)->second > at) return false;\n")
     buffers = "    if (!b.regions.empty() && (b.src != src || b.dst != dst)) return false;\n"
-    barrier_line = "    full_barrier(cmd);   // overlapping inline writes must reach memory in stream order\n"
+    barrier_line = ("    ub_transfer_barrier(cmd, b.emitted ? VK_PIPELINE_STAGE_2_TRANSFER_BIT : VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,\n"
+                    "                        b.emitted ? VK_ACCESS_2_TRANSFER_WRITE_BIT : VK_ACCESS_2_MEMORY_WRITE_BIT,\n"
+                    "                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);   // overlapping inline writes must reach memory in stream order\n")
     for name, text, cut in (("the overlap rule", add, overlap), ("the buffers rule", add, buffers),
                             ("the batch's barrier", emit, barrier_line)):
         if text.count(cut) != 1:

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,18 +27,52 @@ def load_shimmer():
     return mod
 
 
-def write_png(path: Path, width: int, height: int, pixels_rgb: bytes, color_type: int = 2) -> None:
+def write_png(path: Path, width: int, height: int, pixels_rgb: bytes, color_type: int = 2,
+              filter_types: list[int] | None = None, extra_raw: bytes = b"") -> None:
     bpp = 3 if color_type == 2 else 4
     assert len(pixels_rgb) == width * height * bpp
 
     def chunk(tag: bytes, data: bytes) -> bytes:
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
 
+    def paeth(a: int, b: int, c: int) -> int:
+        p = a + b - c
+        pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+        if pa <= pb and pa <= pc:
+            return a
+        return b if pb <= pc else c
+
     raw = bytearray()
     stride = width * bpp
+    prev = bytes(stride)
     for y in range(height):
-        raw.append(0)
-        raw.extend(pixels_rgb[y * stride:(y + 1) * stride])
+        row = pixels_rgb[y * stride:(y + 1) * stride]
+        ftype = filter_types[y % len(filter_types)] if filter_types else 0
+        raw.append(ftype)
+        if ftype == 0:
+            raw.extend(row)
+        elif ftype == 1:
+            for i in range(stride):
+                left = row[i - bpp] if i >= bpp else 0
+                raw.append((row[i] - left) & 0xFF)
+        elif ftype == 2:
+            for i in range(stride):
+                raw.append((row[i] - prev[i]) & 0xFF)
+        elif ftype == 3:
+            for i in range(stride):
+                left = row[i - bpp] if i >= bpp else 0
+                raw.append((row[i] - ((left + prev[i]) >> 1)) & 0xFF)
+        elif ftype == 4:
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                raw.append((row[i] - paeth(a, b, c)) & 0xFF)
+        else:
+            raise ValueError(f"unsupported test filter {ftype}")
+        prev = row
+    if extra_raw:
+        raw.extend(extra_raw)
     ihdr = struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, 0)
     data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw))) + chunk(b"IEND", b"")
     path.write_bytes(data)
@@ -205,6 +240,35 @@ class ShimmerMetricsTests(unittest.TestCase):
         self.assertFalse(res_bad["ok"], res_bad)
         self.assertIn("oscillation_index", res_bad["failures"])
 
+    def test_pure_python_png_filters_and_oversized_idat(self):
+        w, h = 8, 6
+        d = self.root / "pure_py_shots"
+        d.mkdir()
+        frames = []
+        for t in range(4):
+            px = []
+            for y in range(h):
+                for x in range(w):
+                    px.append((30 + x * 17 + y * 23 + (90 if (x + y + t) % 2 == 0 else 0)) & 0xFF)
+            frames.append(px)
+            # Cycle all five PNG scanline filter types (None, Sub, Up, Average, Paeth).
+            write_png(d / f"vk_{t + 1:06d}.png", w, h, gray_rgb(px), filter_types=[0, 1, 2, 3, 4])
+
+        ref_full = self.shimmer.measure_frames(frames, w, h)
+        ref_roi = self.shimmer.measure_frames(frames, w, h, roi=(2, 1, 4, 4))
+        with mock.patch.object(self.shimmer, "_np", None), mock.patch.object(self.shimmer, "_Image", None):
+            py_full = self.shimmer.measure_dir(d)
+            py_roi = self.shimmer.measure_dir(d, roi=(2, 1, 4, 4))
+            for k in ("luma_mad", "oscillation_index", "edge_variance"):
+                self.assertAlmostEqual(ref_full[k], py_full[k], places=3)
+                self.assertAlmostEqual(ref_roi[k], py_roi[k], places=3)
+
+            # Oversized decompressed IDAT payload must raise when decoding the full image (roi=None).
+            bad_png = self.root / "oversized.png"
+            write_png(bad_png, w, h, gray_rgb(frames[0]), extra_raw=b"\x00")
+            with self.assertRaisesRegex(ValueError, "unexpected decompressed PNG size"):
+                self.shimmer.read_png_luma(bad_png, roi=None)
+
     def test_cli_env_merge_and_dev_py_hook(self):
         w, h = 6, 6
         dir_a = self.root / "run_a"
@@ -248,13 +312,28 @@ class ShimmerMetricsTests(unittest.TestCase):
                                capture_output=True, text=True)
         self.assertEqual(r_bad.returncode, 1, r_bad.stderr)
 
-        # Guard blocks --moving --fps-cap 60 AND --moving --env HOS_FPS_MAX=120.
-        for extra in (["--moving", "--fps-cap", "60"], ["--moving", "--fps-cap", "30", "--env", "HOS_FPS_MAX=120"],
+        # Guard blocks --moving --fps-cap 60, --moving --fps-cap 0, --fps-cap -1, --moving --env HOS_FPS_MAX=120,
+        # and reserved capture-control keys in --env.
+        for extra in (["--moving", "--fps-cap", "60"], ["--moving", "--fps-cap", "0"],
+                      ["--fps-cap", "-1"], ["--moving", "--fps-cap", "30", "--env", "HOS_FPS_MAX=120"],
+                      ["--env", "RX_VK_SHOT_EVERY=1"], ["--env", "RX_VK_SHOTS=foo"],
+                      ["--env", "RX_VK_SHOT_GO=foo"], ["--env", "HOS_PRESENT_TRACE=foo"],
                       ["--runs", "0"], ["--frames", "2"], ["--warmup", "-1"]):
             r_block = subprocess.run([sys.executable, "-I", "-B", str(DEV_SCRIPT), "shimmer", "capture",
                                       *extra, "--dry-run"],
                                      capture_output=True, text=True)
             self.assertNotEqual(r_block.returncode, 0, f"expected failure for {extra}")
+
+        # Stationary uncapped capture via --fps-cap 0 or --env HOS_FPS_MAX=0 omits HOS_FPS_MAX.
+        for extra in (["--fps-cap", "0"], ["--env", "HOS_FPS_MAX=0"]):
+            r_uncap = subprocess.run([sys.executable, "-I", "-B", str(DEV_SCRIPT), "shimmer", "capture",
+                                      *extra, "--dry-run"],
+                                     capture_output=True, text=True)
+            self.assertEqual(r_uncap.returncode, 0, r_uncap.stderr)
+            plan_u = json.loads(r_uncap.stdout)
+            self.assertIsNone(plan_u["fps_cap"])
+            self.assertNotIn("HOS_FPS_MAX", plan_u["runs"][0]["env"])
+            self.assertEqual(plan_u["runs"][0]["env"]["RX_VK_AUTO_PRESET"], "0")
 
         # --env LONGSHOT_SET merges SKIP_TITLE instead of clobbering it.
         r_allow = subprocess.run([sys.executable, "-I", "-B", str(DEV_SCRIPT), "shimmer", "capture",
@@ -267,6 +346,7 @@ class ShimmerMetricsTests(unittest.TestCase):
         self.assertIn("skip_title_screen=1", env0["LONGSHOT_SET"])
         self.assertIn("upscaler=fsr3", env0["LONGSHOT_SET"])
         self.assertEqual(env0["HOS_FPS_MAX"], "30")
+        self.assertEqual(env0["RX_VK_AUTO_PRESET"], "0")
         self.assertIn("HOS_PRESENT_TRACE", env0)
 
         # Stale PNGs in --out are refused by _check_clean_run_dir.

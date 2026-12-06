@@ -375,19 +375,34 @@ fn buffers_decline_before_publication() {
     let name = "vfx.pemit";
     declined(name, "fpcr", |c| c.fpcr = 1 << 22);
     declined(name, "alias", |_| fake::write_u64(BASE + layout::WORD_AT, BASE + 0x100));
-    for mode in [Mode::On, Mode::Check] {
-        declined(name, "alias", |c| {
-            MODE.store(mode as u8, Relaxed);
-            c.x[22] = 0;
-            // A time word inside the source bytes of a later copy.
-            let source = BASE + 0x6000;
-            fake::write_u64(BASE + 0x128, source);
-            fake::write_u64(BASE + layout::WORD_AT, source + 4);
-            fake::write_u32(source + 4, 17);
-            fake::write_u32(BASE + layout::DIRTY_END, 16);
-            fake::write_u64(BASE + layout::BUFFER[0], BASE + 0x6100);
-        });
-    }
+    // A time word inside the source bytes of a later copy, feeding only that copy: answered, the word stored before
+    // the copy reads it.
+    let source = BASE + 0x6000;
+    let time_word = |c: &mut Ctx| {
+        c.x[22] = 0;
+        fake::write_u64(BASE + 0x128, source);
+        fake::write_u64(BASE + layout::WORD_AT, source + 4);
+        fake::write_u32(source + 4, 17);
+        fake::write_u32(BASE + layout::DIRTY_END, 16);
+        fake::write_u64(BASE + layout::BUFFER[0], BASE + 0x6100);
+    };
+    let mut c = at_site(name, BASE);
+    time_word(&mut c);
+    MODE.store(Mode::On as u8, Relaxed);
+    assert_eq!(run(name, &mut c), 1);
+    let word = fake::read(source + 4, 4);
+    assert_eq!(fake::read(BASE + 0x6100, 16), fake::read(source, 16));
+    // Check mode builds the copy's payload with the new word; the game's stores are made here by hand.
+    let mut c = at_site(name, BASE);
+    time_word(&mut c);
+    MODE.store(Mode::Check as u8, Relaxed);
+    let (compared, mismatched) = (total(1, COMPARE), total(1, MISMATCH));
+    assert_eq!(run(name, &mut c), 0);
+    fake::write(source + 4, &word);
+    let payload = fake::read(source, 16);
+    fake::write(BASE + 0x6100, &payload);
+    run("vfx.pemitEnd", &mut c);
+    assert_eq!((total(1, COMPARE), total(1, MISMATCH)), (compared + 1, mismatched));
     declined(name, "slot", |c| {
         fake::write_u32(BASE + layout::MODE, 1);
         fake::write(BASE + layout::FLAG[1], &[1]);

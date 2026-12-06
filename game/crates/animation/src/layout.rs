@@ -127,7 +127,8 @@ pub(crate) const BONES_POSE_X: usize = 0;
 pub(crate) const BONES_OUT_X: usize = 1;
 /// The header's record count (u16); its first word is the input records' address.
 pub(crate) const BONES_COUNT: u64 = 0x0a;
-/// The header's bytes the routine reads: through its mode byte at +0x0c (the kernel asks for these 13).
+/// The header's bytes through its mode byte at +0x0c, the last the routine reads (the kernel asks for these 13; the
+/// routine skips the two before the count).
 pub(crate) const BONES_HEADER: u64 = 0x0d;
 /// An input record's bytes, and where its weight is (a float's bits).
 pub(crate) const IN_RECORD: usize = 80;

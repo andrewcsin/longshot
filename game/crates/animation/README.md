@@ -32,25 +32,45 @@ the two blends down from 718.1 and 702.7 ns. Both retain their kernel and hook t
 
 The hooks read their scalar inputs and staged blend record with `native_hook::mem::hook_read`: a plain
 bounds-checked copy, with no atomicity beyond the copy's, that commits a reserved Windows page as the game's own
-load would. A hook uses it only for bytes the routine reads in that call, of data no other thread writes during the
+load would. A hook uses it only on pages the routine reads in that call, for data no other thread writes during the
 call. The C kernels take resolved guest ranges. The palette, curves, world and bones interfaces return staged
 results.
 
+**Reads.** On a call it answers, a hook reads guest memory only on pages the game's routine also reads on that call
+(or in the game image, which is always committed). It may copy whole spans whose ends the routine reads, so it can
+read some bytes the routine skips, but it never touches a page the routine would not, so it cannot commit memory or
+fault where the routine would not. Writes match the routine's byte for byte. Where a hook cannot know in advance that
+a page will be read, it uses a guarded read or declines the call.
+
 The rotation rows read the result's kind byte first, then its quaternion or its three angles, into a copy the
-kernel takes. They read the coefficient cells and tables only on the angles' way, the only way that reads them.
+kernel takes. They read the coefficient cells and tables only on the angles' way, the only way that reads them. Their
+reads were audited against the routine in Unicorn (seeds 11 and 31, the data at 64 GB and just below 2^39, 20,000
+cases each): every byte the hook reads is one the routine reads on that call.
 
 Bones returns complete records (each one's old bytes with the routine's writes applied) without a write mask. Before
 the kernel runs, the hook takes what the kernel reads and serves it through the kernel's read resolver. A nonempty
-call checks the full input and output ranges against the guest window and stack frame. It then copies from the first
-weight through the last with one `hook_read`; at an 80-byte stride, every page in that span holds a weight the
-routine reads. It also copies record 0's bytes before its weight when that record is computed, and the header word of
-each record not skipped, the only old output bytes the routine reads. The kernel and the stores decide from that one
-read of the weights. Skipped records and the 12 bytes the routine never writes are neither read nor stored. A record
+call checks the full input and output ranges against the guest window and stack frame. It then reads in spans, each
+with one `hook_read`, every page of each span one the routine reads on that call:
+
+- the header's records' address and count;
+- the weights, from the first through the last (at an 80-byte stride every page of that span holds a weight the
+  routine reads), with record 0's bytes before its weight when they are on the first weight's page; else those bytes
+  in a read of their own, only when record 0 is computed;
+- the output records from the header word of the first record not skipped through the last one's, split only where a
+  whole page between two such header words holds none (the routine reads the header word of each record not
+  skipped, and no other old output byte).
+
+A call takes three reads on average (at most four in the audit below), where the fix round's took 37 (one for each
+record not skipped). The spans hold bytes the routine skips (the bytes between the weights and between the header
+words), on pages it reads (**Reads** above). An audit against the routine in Unicorn (seeds 11 and 31, the data at
+64 GB and just below 2^39, FZ on and off, 20,000 cases each) found every page these reads touch to be one the routine
+reads on that call. The kernel and the stores decide
+from that one read of the weights. Skipped records and the 12 bytes the routine never writes are not stored. A record
 the two-row way stops at its zero tests keeps its rows unwritten: the hook puts a nonzero word in row 0's lane 3,
-which every computed record stores as `+0`. Before this change, across 320 ordinary inputs, the audit counted one
-pose-pointer read and one weight-span read per call, down from one pointer and an average of 88.75 individual
-weights; batching reduced hook-on time from 2,397.3 ns to 1,652.6 ns. The bones and rotRows timings above predate
-the reads taken before the kernel and the copy of the result.
+which every computed record stores as `+0`. When the weights were first batched, across 320 ordinary inputs, the
+audit counted one pose-pointer read and one weight-span read per call, down from one pointer and an average of 88.75
+individual weights; batching reduced hook-on time from 2,397.3 ns to 1,652.6 ns. The bones and rotRows timings above
+predate the reads taken before the kernel and the copy of the result.
 
 ## Main parts
 

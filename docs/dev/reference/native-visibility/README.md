@@ -1,9 +1,9 @@
 # Native visibility
 
 The [box-against-view test](box-test/SPEC.md) checks whether a model's world box is visible through the view's culling
-volume. The native hook is [unwired](../../../../game/crates/visibility/README.md): this is reference material, and the game
-never runs it. The [port notes](box-test/PORT.md)
-describe what the callers read and how the offline hook compares with the lift.
+volume. The native hook is [unwired](../../../../game/crates/visibility/README.md): this is reference material, and
+the game never runs it. The [port notes](box-test/PORT.md) describe what the callers read and how the offline hook
+compares with the lift.
 
 ## Provenance
 
@@ -24,5 +24,5 @@ kit and check output. The kernel is unchanged from the file that passed the inde
 
 The independent kernel gate found zero mismatches in each of four builds on 20,000 cases per seed across four seeds.
 Its Unicorn check runs locally against the developer's dump. `HARNESS.md`, which the spec and the interface name,
-describes that local check and stays with the kit, outside this repository. The crate's unit tests use made-up inputs and a
-stand-in host, including a deliberately flipped result that check mode detects.
+describes that local check and stays with the kit, outside this repository. The crate's unit tests use made-up inputs
+and a stand-in host, including a deliberately flipped result that check mode detects.

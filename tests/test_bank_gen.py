@@ -25,6 +25,7 @@ def main():
     vk = ROOT / "gpu" / "vk"
     bank = (vk / "vk_bank.cpp").read_text(encoding="utf-8")
     replay = (vk / "vk_replay.cpp").read_text(encoding="utf-8")
+    state = (vk / "vk_state_apply.cpp").read_text(encoding="utf-8")   # (the replay's state ops)
     draw = (vk / "vk_draw.cpp").read_text(encoding="utf-8")
     fill = block(bank, "void driver_bank_fill(")
     c2 = block(fill, "if (bank == 2) {")
@@ -36,16 +37,15 @@ def main():
     if "stage == 5" not in fill[: fill.index("static constexpr uint32_t kSsboTable")]:
         raise SystemExit("compute's c0 is no longer apart from the graphics stages'")
     # (every place the handles or storage buffers change moves their generation with bind_gen)
-    for marker, field in (("case NOP_BIND_TEX:", "tex_gen"), ("case NOP_SET_TEX_POOL:", "tex_gen")):
-        at = replay.index(marker)
-        if field not in replay[at: at + 1400]:
+    for marker, field in (("void op_apply_bind_handles(", "tex_gen"), ("void op_apply_set_pool(", "tex_gen")):
+        if field not in block(state, marker):
             raise SystemExit(f"{marker} does not set {field}")
-    if replay.count("ssbo_gen[b.stage] = s.bind_gen") != 2:
+    if state.count("ssbo_gen[p.stage] = s.bind_gen") != 2:
         raise SystemExit("a storage buffer bind does not set ssbo_gen (NOP_BIND_BUFS and NOP_BIND_SSBO)")
     if "s->tex_gen[k] = gen_base, s->ssbo_gen[k] = gen_base" not in block(replay, "void use_queue_state("):
         raise SystemExit("another state's generations are not made afresh with bind_gen")
     for name in ("s.tex[", "s.samp[", "s.img[", "s.ssbo["):
-        stores = [m for m in re.finditer(re.escape(name) + r"[^;\n]*\]\s*=[^=]", replay)]
+        stores = [m for m in re.finditer(re.escape(name) + r"[^;\n]*\]\s*=[^=]", replay + state)]
         if stores:
             raise SystemExit(f"{name} is stored to outside the bind handlers' arrays")
     uniform = block(draw, "VkDescriptorBufferInfo uniform_range(")

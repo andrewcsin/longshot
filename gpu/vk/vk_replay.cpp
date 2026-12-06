@@ -2717,8 +2717,7 @@ void plan_run(PartPlan& plan, const NvnState& s0, const uint64_t* ubo_gen0, cons
         p += h.size;
     }
 }
-extern std::atomic<int64_t> st_skip_tail_splits, st_early_splits;   // (below: HOS_FRAME_SKIP_TAIL's and
-                                                                    // RX_VK_READBACK_EARLY's part ends)
+extern std::atomic<int64_t> st_skip_tail_splits;   // (below: HOS_FRAME_SKIP_TAIL's part ends)
 struct {
     int64_t walks = 0, planned = 0, checked = 0, same = 0, differ = 0, differ_exact = 0, inexact = 0, pass_open = 0, real = 0,
             real_planned = 0;
@@ -2780,12 +2779,11 @@ void plan_check(PartPlan& plan, const NvnState& s) {
         logf("vk: part plan (RX_VK_PART_PLAN): %lld walks, %.1f us each; %lld cuts planned, %lld reached: %lld the same state, "
              "%lld differ, %lld of them at an exact cut (%lld reached after a live condition); the pass open at %lld; "
              "the replay's own part ends %lld, %lld of them where planned (the walk models neither skip-tail's, %lld "
-             "so far, nor readback-early's, %lld)",
+             "so far, nor readback-early's)",
              (long long)plan_st.walks, plan_st.walks ? plan_st.ns / 1000.0 / plan_st.walks : 0.0, (long long)plan_st.planned,
              (long long)plan_st.checked, (long long)plan_st.same, (long long)plan_st.differ, (long long)plan_st.differ_exact,
              (long long)plan_st.inexact, (long long)plan_st.pass_open, (long long)plan_st.real, (long long)plan_st.real_planned,
-             (long long)st_skip_tail_splits.load(std::memory_order_relaxed),
-             (long long)st_early_splits.load(std::memory_order_relaxed));
+             (long long)st_skip_tail_splits.load(std::memory_order_relaxed));
 }
 /// A part the replay ended, the next beginning at at: counted, and whether the plan has a cut there
 void plan_real_cut(const PartPlan& plan, const uint8_t* at) {

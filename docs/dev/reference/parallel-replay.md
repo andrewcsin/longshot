@@ -61,8 +61,10 @@ pieces rather than many small ones.
 
 The render thread stays the one thread that runs jobs. For a big command buffer it first walks it with the state alone
 (the **part plan**): where its parts end, by `maybe_split`'s own rule (a part ends where the game has ended its render
-pass, from 120 draws or dispatches, and at 512 at the latest), and the state each part begins with (`NvnState`, the ubo
-generations kept beside it, and how many uniform updates come before it). Then one helper thread records the parts the
+pass once it holds enough draws and dispatches: 32 for a submission's first part, then 120, then 240 and 512 with
+`RX_VK_PART_ADAPTIVE` on, its default; inside a pass at 512; and where parts may end only before a plain draw, at the
+next one), and the state each part begins with (`NvnState`, the ubo generations kept beside it, and how many uniform
+updates come before it). Then one helper thread records the parts the
 render thread has not taken, each into a recording slot of its own, and the render thread hands their submits to the
 recorder in part order, so the GPU sees the serial order. The side effects of rule 5 stay on the render thread, which
 records part 0 and makes them as it goes; the helper only records draws.
@@ -85,8 +87,9 @@ remove most of the replay, but changes every shader's bindings and is weeks of w
 ## The part plan (in the code)
 
 `RX_VK_PART_PLAN=check` plans each command buffer as `replay()` begins it, and checks the plan as the replay goes; the
-recording is the same as without it. `=check-fault` leaves the texture binds out of the walk, so its check must find
-differences: the control.
+recording is the same as without it but for timing: the walks delay the replay, so a condition the game did not snap
+can read memory written in the meantime, as with any slower replay. `=check-fault` leaves the texture binds out of the
+walk, so its check must find differences: the control.
 
 - **One body for the state.** The state ops (`apply_state`) are the replay's own and the walk's: there is no second copy
   of what a bind does to drift from the first. Their logs run on the replay only.
@@ -115,8 +118,7 @@ differences: the control.
   the 64th cut and every 5,000 after a summary ("vk: part plan"): the walks and their time, the cuts planned and
   reached, the same and the different (and how many of those were exact), the inexact ones, where the replay's pass
   was open, how many of the replay's own part ends were where the plan had one (`plan_at`, once an op: a part end
-  skip-tail made counts at its dispatch, the others at the op after them), and the skip-tail and readback-early part
-  ends among them.
+  skip-tail made counts at its dispatch, the others at the op after them), and the skip-tail part ends among them.
 
 What the walk does not model: the part ends `RX_VK_READBACK_EARLY` and `HOS_FRAME_SKIP_TAIL` ask for (the counts of the
 replay's own ends show them), and an `HOS_AB` run switching `RX_VK_PART_ADAPTIVE` between two parts of a command buffer
@@ -139,12 +141,13 @@ so these only shift where parts end.
 ## Checking
 
 - `python -I -B tests/test_part_plan.py --cxx clang++`: the walk, cut from the source, on op streams against a model of
-  the replay, and the replay's hook (`plan_at`) op by op, with 19 controls that must fail (a snapshot one op late, no
+  the replay, and the replay's hook (`plan_at`) op by op, with 21 controls that must fail (a snapshot one op late, no
   stop at a wait, uniform updates of no bytes counted, the walk's queries noted for the part, a live condition taken as
   exact, a condition's words not read (either word, or a snapped one's own), no cut exact, a draw that opens no pass, a
   plain draw that is not drawn taken to begin a part, a clear of no channels that opens one, no 512-draw ceiling, the
   before-draw rule ignored, `grid` compared, the walk after a wait begun one op late or from a count of 0, a cut at a
-  wait not checked, skip-tail's part end counted after its dispatch); and the source census, `NvnState`'s members
-  against the compare's list, every state op in `apply_state` alone and `plan_at` once an op, with 2 controls (a member
-  left out, a state op handled in `replay()` itself).
+  wait not checked, skip-tail's part end counted after its dispatch, the legacy part lengths with `RX_VK_PART_ADAPTIVE`
+  on, a cut the check compares with nothing); and the source census, `NvnState`'s members against the compare's list,
+  every state op in `apply_state` alone and `plan_at` once an op, with 2 controls (a member left out, a state op handled
+  in `replay()` itself).
 - In the game: `RX_VK_PART_PLAN=check`, then the summary lines; `=check-fault` must report differences.

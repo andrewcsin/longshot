@@ -206,7 +206,7 @@ static void fresh(bool want_before_draw = false) {
     occ_on_now = false;
     occ_part_lo = UINT64_MAX, occ_part_hi = 0;
 }
-std::atomic<int64_t> st_skip_tail_splits{0}, st_early_splits{0};
+std::atomic<int64_t> st_skip_tail_splits{0};
 int part_plan_mode() { return 1; }
 static PartPlan plan;
 static NvnState s0;
@@ -381,6 +381,34 @@ static void hooks() {
     wc.end();
     CHECK(run_hook(wc, {at_wait}) == 1 && plan_st.checked == 1, "a cut planned at a wait was not checked (%lld)",
           (long long)plan_st.checked);
+    // (the hook hands the check s0, the state before the 31 draws the plan counted: the compare must find them)
+    CHECK(plan_st.differ == 1, "the cut at the wait was not compared (%lld differ)", (long long)plan_st.differ);
+}
+
+/// RX_VK_PART_ADAPTIVE on (its default): the parts are 32, 120, 240 and then 512 long, not 32 and then 120
+static void adaptive() {
+    fresh();
+    the_rec.adaptive_mode = 1;
+    Stream st;
+    st.draws(40);
+    st.dispatch();
+    const size_t c1 = st.tex(1, 2);
+    st.draws(130);
+    st.dispatch();
+    const size_t c2 = st.tex(2, 3);
+    st.draws(130);
+    st.dispatch();   // (131: a part of 120 would end here, one of 240 goes on)
+    st.draws(120);
+    st.dispatch();
+    const size_t c3 = st.tex(3, 4);
+    st.draws(10);
+    st.end();
+    plan_run(plan, s0, gens0, st.at(0), nullptr, false);
+    the_rec.adaptive_mode = 0;
+    CHECK(plan.n == 3 && plan.cuts[0].at == st.at(c1) && plan.cuts[1].at == st.at(c2) && plan.cuts[2].at == st.at(c3),
+          "the parts are not 32, 120 and 240 long with RX_VK_PART_ADAPTIVE on (%d cuts)", (int)plan.n);
+    const int d = replay_model(st, 0, s0, gens0, plan);
+    CHECK(d == 0, "%d cuts differ from the replay", d);
 }
 
 static void wait() {
@@ -487,6 +515,7 @@ static void fields() {
 
 int main() {
     placement();
+    adaptive();
     before_draw_case();
     conditions();
     wait();
@@ -560,6 +589,10 @@ VARIANTS = {
     "clear-mask-ignored": ("(payload<nvn_p_clear_color>(a, avail).mask & 0xF)", "true"),
     "draw-no-pass": ("            if (drawn) pass = true;", "            (void)drawn;"),
     "no-ceiling": ("(work >= lim.max || !pass)", "(!pass)"),
+    "legacy-thresholds": ("part_threshold(parts, lim.first, lim.min, lim.max, mode == 1)",
+                          "part_threshold(parts, lim.first, lim.min, lim.max, false)"),
+    "check-compares-nothing": ("    if (const char* what = plan_differs(c, s, ubo_gen_for(s), ub_gen - plan.ub0)) {",
+                               "    if (const char* what = nullptr) {"),
     "before-draw-ignored": ("            if (part_ends_before_draw()) want = true;\n            else cut(p + h.size);",
                             "            cut(p + h.size);"),
     "grid-compared": ("    PLAN_FIELD(occ_overflow), PLAN_FIELD(occ_color),", "    PLAN_FIELD(occ_overflow), PLAN_FIELD(occ_color), PLAN_FIELD(grid),"),

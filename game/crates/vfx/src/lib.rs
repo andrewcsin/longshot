@@ -149,7 +149,10 @@ impl Pending {
         let diff = self.bytes.iter_mut().find_map(memory::CopyRegion::diff).or_else(|| self.site.diff(&self.regs, r));
         if let Some(msg) = diff {
             STATS.add(p, MISMATCH, 1);
-            host_sys::log::info(&format!("vfx {:?} mismatch: {msg}", self.site));
+            // The run's first mismatch is described; the rest are counted.
+            if STATS.first_report() {
+                host_sys::log::info(&format!("vfx {:?} mismatch (the first): {msg}", self.site));
+            }
         }
     }
 }

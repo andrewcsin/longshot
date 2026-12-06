@@ -19,6 +19,9 @@
 #include "gpu/vk/import_reach.h"
 #endif
 #include "gpu/vk/import_hold.h"   // (pool_lookup's held-retry line names ImportHolds::kGapMs)
+#if __has_include("gpu/vk/import_grow.h")   // (import_in_background next to an import, bg_drain: a tree that has it)
+#include "gpu/vk/import_grow.h"
+#endif
 
 namespace mkwvk {
 static unsigned checks;
@@ -94,6 +97,8 @@ static void early_in_place_write(uint64_t, uint64_t, uint64_t) {}
 static std::vector<std::pair<uint64_t, Pool>> bg_ready;
 static int64_t st_bg_waits, st_prefetch_sent, st_prefetch_used, st_prefetch_dropped, st_async_sent, st_async_copies;
 static int64_t st_async_bytes, st_async_reused, st_async_late, st_async_unread;   // (async_copy_binding's, in the log line)
+static int64_t st_bg_grow_sent, st_bg_grown;   // (import_grow.h's, in the same line)
+static int env_on_or(const char*, int def) { return def; }   // (RX_VK_ASYNC_GROW: its default)
 static bool async_copy_late(uint64_t, uint64_t) { return false; }   // (no write-back or late capture here: tests/test_async_copy.py)
 static std::vector<Pool*> mirror_wanted, sparse_wanted;
 static uint64_t mem_rec_value = 7, mirror_epoch = 10;

@@ -76,13 +76,14 @@ def source_checks(src):
         raise SystemExit("FAIL: async_copy_late holds the write-backs' lock beyond their own lookup")
     send = block(memory, "bool import_in_background(uint64_t guest, uint64_t size) {")
     in_order("vk_memory.cpp: import_in_background()", send, [
-        "for (auto o = imported.lower_bound(hi); o != imported.begin();) {",
+        "for (auto o = imported.lower_bound(b); o != imported.begin();) {",
+        "if (g.why != import_grow::Why::kGrown) return false;",
         "if (async_copy_late(guest, size)) {",
         "st_async_late++;",
         "return false;",
         "std::lock_guard lk(bg_mu);",
-        "if (x >= lo && x < hi) return true;   // (under way)",
-        "bg_queue.push_back({lo, hi});",
+        "if ((x >= lo && x < hi) || (x <= guest && end >= guest + size)) return true;",
+        "bg_queue.push_back({g.lo, g.hi});",
     ])
     if memory.index("bool async_copy_late(") > memory.index("bool import_in_background("):
         raise SystemExit("FAIL: vk_memory.cpp defines async_copy_late after import_in_background, which asks it")

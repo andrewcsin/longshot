@@ -27,7 +27,7 @@ class CaptureWaitLogTests(unittest.TestCase):
         # RX_VK_LATE_DEFER)
         self.assertIn("uint64_t wait = c->late_value;", late)
         self.assertIn("wait = late_defer_split(*c, deferred, deferred_pv);", late)
-        wait = late.index("vk_timeline_wait(wait);")
+        wait = late.index("vk_timeline_wait(wait, WaitWho::take);")
         self.assertRegex(late[:wait], r"const auto (\w+) = std::chrono::steady_clock::now\(\);")
         self.assertIn("st_tk_late +=", late[wait:])
         self.assertIn("st_tk_late_n++", late[wait:])
@@ -43,6 +43,36 @@ class CaptureWaitLogTests(unittest.TestCase):
         self.assertIn("pools lock", line)
         self.assertIn("st_tk_late / 600", line)
         self.assertRegex(self.take, r"st_tk_late = st_tk_lock = 0, st_tk_late_n = 0;")
+
+    def test_each_wait_says_who_waited(self):
+        # (the map-change proposal 04's A0: the six waits on the timeline for write-back, each with its own WaitWho, so a
+        # timeout's line and the waits' counts every 600 takes say which one it was)
+        mem = (ROOT / "gpu" / "vk" / "vk_memory.cpp").read_text(encoding="utf-8")
+        calls = re.findall(r"\bvk_timeline_wait\(([^;]*?)\)[,;]", mem)
+        self.assertEqual(len(calls), 6, calls)
+        who = [re.search(r"WaitWho::(\w+)$", c.strip()) for c in calls]
+        self.assertTrue(all(who), calls)
+        self.assertEqual(len({w.group(1) for w in who}), 6, "two waits say the same WaitWho: " + ", ".join(calls))
+        internal = (ROOT / "gpu" / "vk" / "vk_internal.h").read_text(encoding="utf-8")
+        members = re.search(r"enum class WaitWho : uint8_t \{([^}]*)\};", internal).group(1).replace(" ", "").split(",")
+        self.assertEqual(members[-1], "count")
+        self.assertEqual({w.group(1) for w in who}, set(members[:-1]))
+        # (the names the lines print: one for each, in the enum's order)
+        replay = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
+        names = re.search(r"static const char\* const names\[\] = \{([^}]*)\};", block(replay, "const char* vk_wait_who_name(WaitWho who) {"))
+        self.assertEqual([n.strip().strip('"') for n in names.group(1).split(",")], members[:-1])
+        # (the timeout's line names it, and the wait is timed and counted by it)
+        wait = block(replay, "void vk_timeline_wait(uint64_t v, WaitWho who) {")
+        self.assertIn("const WaitTimed timed{who};", wait)
+        self.assertEqual(wait.count("wait_timed_out(v, who, "), 2)
+        said = block(replay, "void wait_timed_out(uint64_t v, WaitWho who, bool queue) {")
+        self.assertIn("timed out (done %llu; by %s%s%s)", said)
+        self.assertIn("v > s ? \", never submitted\" : \"\"", said)
+        # (and the takes' line every 600 is followed by the waits' line)
+        self.assertIn("timeline_waits_line();", self.take)
+        line = block(mem, "void timeline_waits_line() {")
+        self.assertIn("vk_timeline_wait_counts(n, ns, out);", line)
+        self.assertIn('"vk: timeline waits for write-back (600 takes):"', line)
 
 
 if __name__ == "__main__":

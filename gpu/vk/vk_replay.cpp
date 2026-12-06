@@ -308,6 +308,7 @@ std::atomic<uint64_t> q_values{0};   // the fence values handed out (a submit or
 // sibling = the reserved core itself (shares it with the replay thread), or a hex mask; unset: not pinned
 const bool rec_thread_hook = (::mkwvk::rec::g_thread_start_hook = [] {
     SetThreadDescription(GetCurrentThread(), L"mkw_vk recorder");
+    memory_thread_renderer();   // (its imports are the renderer's: memory_import_counts)
 #ifdef TRACY_ENABLE
     HT_THREAD_NAME("mkw_vk recorder");
 #endif
@@ -633,20 +634,55 @@ void wait_lost(const char* what, uint64_t v) {
 } // namespace
 uint64_t vk_timeline_completed() { return timeline ? completed() : 0; }
 uint64_t vk_timeline_sent() { return timeline_sent.load(std::memory_order_relaxed); }
-void vk_timeline_wait(uint64_t v) {   // (at most 250 ms: a submission held back behind the caller's thread goes on without it)
+namespace {
+// (longshot, the map-change proposal 04's A0) the timeline's waits by who waited: those that found the value not done, their
+// time, and those that timed out (vk_timeline_wait_counts: vk_memory.cpp logs them with the takes, every 600)
+std::atomic<int64_t> st_tw_n[(size_t)WaitWho::count], st_tw_ns[(size_t)WaitWho::count], st_tw_out[(size_t)WaitWho::count];
+struct WaitTimed {
+    WaitWho who;
+    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+    ~WaitTimed() {
+        st_tw_n[(size_t)who].fetch_add(1, std::memory_order_relaxed);
+        st_tw_ns[(size_t)who].fetch_add(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(), std::memory_order_relaxed);
+    }
+};
+/// The timeout's line (8 at most): who waited, and on the queue's timeline how far its submissions had got (sent: a value past
+/// it was never submitted, so no wait could have reached it); whether a map load or its arrival was under way
+void wait_timed_out(uint64_t v, WaitWho who, bool queue) {
+    st_tw_out[(size_t)who].fetch_add(1, std::memory_order_relaxed);
+    static std::atomic<int> logged{0};
+    if (logged++ >= 8) return;
+    char sent[64] = "";
+    if (queue) {
+        const uint64_t s = vk_timeline_sent();
+        std::snprintf(sent, sizeof sent, ", sent %llu%s", (unsigned long long)s, v > s ? ", never submitted" : "");
+    }
+    logf("vk: a capture's wait for write-back %llu timed out (done %llu; by %s%s%s)", (unsigned long long)v,
+         (unsigned long long)completed(), vk_wait_who_name(who), queue ? sent : ", on the recordings' timeline",
+         load_memory_active() ? ", in a load" : "");
+}
+} // namespace
+const char* vk_wait_who_name(WaitWho who) {
+    static const char* const names[] = {"capture_make", "fix_read", "late_read", "fix_emit", "defer_read", "take"};
+    static_assert(std::size(names) == (size_t)WaitWho::count);
+    return (size_t)who < std::size(names) ? names[(size_t)who] : "?";
+}
+void vk_timeline_wait_counts(int64_t n[], int64_t ns[], int64_t timed_out[]) {
+    for (size_t i = 0; i < (size_t)WaitWho::count; i++)
+        n[i] = st_tw_n[i].load(std::memory_order_relaxed), ns[i] = st_tw_ns[i].load(std::memory_order_relaxed),
+        timed_out[i] = st_tw_out[i].load(std::memory_order_relaxed);
+}
+void vk_timeline_wait(uint64_t v, WaitWho who) {   // (at most 250 ms: a submission held back behind the caller's thread goes on without it)
     if (!timeline || completed() >= v) return;
+    const WaitTimed timed{who};   // (counted by who waited, with its time: A0)
     // (a burst recording whose write-back stamped wb_pages with burst_value does not advance `timeline` while an older queue
     // submission is stopped at an event wait; wait on `rec_timeline` where that recording actually signalled completion)
     int ok = 0;
     if (wait_recorded(v, 250000000ull, &ok)) {
         const bool lost = wait_rec_result == VK_ERROR_DEVICE_LOST;   // (said by wait_rec_seq)
         if (lost) return;
-        if (!ok) {
-            static std::atomic<int> logged{0};
-            if (logged++ < 8)
-                logf("vk: a capture's wait for write-back %llu timed out (done %llu)", (unsigned long long)v,
-                     (unsigned long long)completed());
-        }
+        if (!ok) wait_timed_out(v, who, false);
         return;
     }
     // (RX_VK_RECORDER_PARTS: the parts waited for within the wait's 250 ms, the driver's wait given what is left)
@@ -657,10 +693,7 @@ void vk_timeline_wait(uint64_t v) {   // (at most 250 ms: a submission held back
     wi.pSemaphores = &timeline;
     wi.pValues = &v;
     const VkResult res = vkWaitSemaphores(dev.device, &wi, spent < 250000000ull ? 250000000ull - spent : 0);
-    if (res == VK_TIMEOUT) {
-        static std::atomic<int> logged{0};
-        if (logged++ < 8) logf("vk: a capture's wait for write-back %llu timed out (done %llu)", (unsigned long long)v, (unsigned long long)completed());
-    }
+    if (res == VK_TIMEOUT) wait_timed_out(v, who, true);
     const bool lost = res == VK_ERROR_DEVICE_LOST;
     if (lost) wait_lost("a capture's wait for write-back", v);
 }
@@ -9304,6 +9337,7 @@ void replay_thread_main() {
     HT_THREAD_NAME("mkw_vk replay");
 #endif
     fps_render_thread();   // (the FPS counter's render lane is this thread's)
+    memory_thread_renderer();   // (its imports are the renderer's, not the game's: memory_import_counts)
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     // (on the core the host keeps free of the game's threads, hos_reserved_cpus: its last physical one)
     // (none kept, a cache core choice or too few cores: the thread is not placed, and RX_VK_RT_HOME on (Windows' default) says

@@ -148,4 +148,37 @@ inline size_t format_arrival(char* out, size_t cap, const Phase& p, uint32_t loa
                                       mb(w.textures_max), (long long)w.slowest_ms, w.presents), cap);
 }
 
+/// The guest memory imports made so far (vk_memory.cpp memory_import_counts: each driver import, by the thread that asked it),
+/// and the lookups' waits on an import under way in the background. Taken at a load's start, its end and its arrival's end, so
+/// its lines say what each of the two imported, where and at what cost (the map-change proposal 04's B0): an import on the
+/// game's thread stalls the game, one on the renderer's a frame, one in the background neither until a lookup waits on it.
+struct Imports {
+    enum Who { game, renderer, background, kWho };
+    int64_t n[kWho] = {}, us[kWho] = {};
+    int64_t wait_n = 0, wait_us = 0;
+    Imports since(const Imports& before) const {
+        Imports d;
+        for (int i = 0; i < kWho; i++) d.n[i] = n[i] - before.n[i], d.us[i] = us[i] - before.us[i];
+        d.wait_n = wait_n - before.wait_n, d.wait_us = wait_us - before.wait_us;
+        return d;
+    }
+};
+
+/// "vk: imports in load N (the 12.0 s it ran): ..." or "... in load N's arrival (the 10.0 s after its end[, cut short ...]): ..."
+inline size_t format_imports(char* out, size_t cap, uint32_t load, bool arrival, double secs, bool cut, const Imports& d) {
+    if (!cap) return 0;
+    const auto ms = [](int64_t us) { return (double)us / 1000.0; };
+    int64_t n = 0, us = 0;
+    for (int i = 0; i < Imports::kWho; i++) n += d.n[i], us += d.us[i];
+    return detail::done(
+        std::snprintf(out, cap, "vk: imports in load %u%s (the %.1f s %s%s): %lld (%.1f ms); on the game's thread %lld (%.1f ms), "
+                                "the renderer's %lld (%.1f ms), in the background %lld (%.1f ms); waits on a background import "
+                                "%lld (%.1f ms)",
+                      load, arrival ? "'s arrival" : "", secs, arrival ? "after its end" : "it ran",
+                      cut ? ", cut short by the next load" : "", (long long)n, ms(us), (long long)d.n[Imports::game],
+                      ms(d.us[Imports::game]), (long long)d.n[Imports::renderer], ms(d.us[Imports::renderer]),
+                      (long long)d.n[Imports::background], ms(d.us[Imports::background]), (long long)d.wait_n, ms(d.wait_us)),
+        cap);
+}
+
 }  // namespace mkwvk::load_memory

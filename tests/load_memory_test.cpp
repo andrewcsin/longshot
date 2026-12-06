@@ -1,7 +1,9 @@
 // The memory lines at each map load: gpu/vk/load_memory.h and vk_texture.cpp's load_frame, cut from the source by
-// tests/test_load_memory.py (load_frame.inc), driven by a fake game's loading flag, a fake clock and set figures.
+// tests/test_load_memory.py (load_frame.inc), driven by a fake game's loading flag, a fake clock, set figures and set import
+// counts.
 #include "../gpu/vk/load_memory.h"
 
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -32,11 +34,6 @@ int game_load_state(char* from, char* to, size_t cap) {
     }
     return flag_now;
 }
-struct FakeHost {
-    int (*game_load_state)(char*, char*, size_t);
-} fake{game_load_state};
-const FakeHost* host = &fake;
-
 void logf(const char* fmt, ...) {
     char buf[2048];
     va_list ap;
@@ -45,6 +42,13 @@ void logf(const char* fmt, ...) {
     va_end(ap);
     lines.push_back(buf);
 }
+// (MkwVkHost's mem_report: the host's mem: line, here only its why)
+void mem_report(const char* why) { lines.push_back(std::string("host: ") + why); }
+struct FakeHost {
+    int (*game_load_state)(char*, char*, size_t);
+    void (*mem_report)(const char*);
+} fake{game_load_state, mem_report};
+const FakeHost* host = &fake;
 
 // (the looks: what the OS, the driver and the pools would say now)
 const uint64_t MB = 1ull << 20, GB = 1ull << 30;
@@ -65,6 +69,12 @@ void load_budget_line(const load_memory::Figures&) {
     budget_lines++;
     lines.push_back("budget");
 }
+// (the imports: vk_memory.cpp's counts so far, as memory_import_counts gives them; and load_memory_active's flag)
+load_memory::Imports counts;
+int count_reads = 0;
+void memory_import_counts(load_memory::Imports* out) { count_reads++, *out = counts; }
+void imported(int who, int64_t n, int64_t us) { counts.n[who] += n, counts.us[who] += us; }
+std::atomic<bool> load_active{false};
 
 #include "load_frame.inc"
 
@@ -98,41 +108,55 @@ int main() {
     now.ram_known = now.commit_known = now.process_known = now.vram_known = now.sys_known = true;
 
     // (in play: the flag asked once a present, nothing logged, no look)
+    imported(load_memory::Imports::renderer, 50, 900000);   // (before any load: none of the loads' lines count them)
     run_for(3000);
     CHECK(lines.empty());
-    CHECK(looks == 0);
+    CHECK(looks == 0 && count_reads == 0);
     CHECK(state_calls > 150 && name_calls == 0);
+    CHECK(!load_active);
 
-    // (a load starts: its line, the maps asked once, the system heap asked at the edge, the pools' line after it)
+    // (a load starts: its line, the maps asked once, the system heap asked at the edge, the pools' line after it, the host's)
     here = "HyruleField_Child", next = "Market_Child", flag_now = 1;
     present();
-    CHECK(lines.size() == 2);
+    CHECK(lines.size() == 3);
     CHECK(lines[0] == "vk: memory at load 1 start (HyruleField_Child -> Market_Child): RAM 8192 of 16384 MB available, commit 20480 MB "
                       "left; private 6144 MB, working set 5120 MB; VRAM 3072 of 7168 MB; system heap 2048 of 8192 MB; textures 1024 MB "
                       "(1200); staging 32 MB (2)");
     CHECK(lines[1] == "budget");
+    CHECK(lines[2] == "host: load 1 start");
     CHECK(name_calls == 1 && edge_looks == 1);
+    CHECK(load_active && count_reads == 1);
 
     // (while it runs: a line every 5 s; the OS asked every 250 ms, not every present)
     const int looks_before = looks;
     now.ram_avail = 3 * GB, now.private_bytes = 9 * GB, now.vram_used = 6 * GB, now.textures = 2 * GB;
-    run_for(12000);
+    run_for(6000);
+    imported(load_memory::Imports::game, 1, 5000), imported(load_memory::Imports::renderer, 3, 45000);
+    imported(load_memory::Imports::background, 10, 120000), counts.wait_n += 2, counts.wait_us += 30000;
+    run_for(6000);
+    CHECK(count_reads == 1);   // (not read while it runs)
     CHECK(count("vk: memory while load 1 runs (5 s in): RAM 3072 of 16384 MB available") == 1);
     CHECK(count("vk: memory while load 1 runs (10 s in): ") == 1);
     CHECK(count("vk: memory while load 1 runs") == 2);
+    CHECK(count("host: load 1 running") == 2);
     CHECK(looks - looks_before >= 46 && looks - looks_before <= 52);   // (12 s at a look every 250 ms, the two lines' own)
     CHECK(name_calls == 1);
 
     // (it ends: the map arrived in, the time it took)
     here = "Market_Child", next = "", flag_now = 0;
     present();
-    CHECK(starts(lines.size() - 2, "vk: memory at load 1 end (in Market_Child after 12.0 s): RAM 3072 of 16384 MB available"));
-    CHECK(lines.back() == "budget");
+    CHECK(starts(lines.size() - 4, "vk: memory at load 1 end (in Market_Child after 12.0 s): RAM 3072 of 16384 MB available"));
+    CHECK(lines[lines.size() - 3] == "vk: imports in load 1 (the 12.0 s it ran): 14 (170.0 ms); on the game's thread 1 (5.0 ms), the "
+                                     "renderer's 3 (45.0 ms), in the background 10 (120.0 ms); waits on a background import 2 (30.0 ms)");
+    CHECK(lines[lines.size() - 2] == "budget");
+    CHECK(lines.back() == "host: load 1 end");
     CHECK(name_calls == 2);
+    CHECK(load_active);   // (its arrival's seconds)
 
     // (the arrival: the worst of the load and the 10 s after it; a slow present, the RAM at its lowest a moment)
     present(420);
     now.ram_avail = 1 * GB;
+    imported(load_memory::Imports::renderer, 2, 8000);
     run_for(300);
     now.ram_avail = 2 * GB;
     const size_t before_arrival = lines.size();
@@ -142,7 +166,12 @@ int main() {
     CHECK(count("vk: load 1 arrival") == 1);
     CHECK(count("vk: load 1 arrival (Market_Child, the 10.0 s after its end): RAM available at least 1024 MB, private memory at most 9216 MB, "
                 "VRAM at most 6144 MB, textures at most 2048 MB; the slowest present 420 ms of ") == 1);
-    CHECK(lines.back() == "budget");   // (what the pools hold once it is over)
+    CHECK(lines[lines.size() - 3] == "vk: imports in load 1's arrival (the 10.0 s after its end): 2 (8.0 ms); on the game's thread 0 "
+                                     "(0.0 ms), the renderer's 2 (8.0 ms), in the background 0 (0.0 ms); waits on a background import 0 "
+                                     "(0.0 ms)");
+    CHECK(lines[lines.size() - 2] == "budget");   // (what the pools hold once it is over)
+    CHECK(lines.back() == "host: load 1 arrival's end");
+    CHECK(!load_active);
 
     // (in play again: nothing more, no look)
     const size_t settled_lines = lines.size();
@@ -157,14 +186,20 @@ int main() {
     run_for(1000);
     here = "HyruleField_Child", next = "", flag_now = 0;
     present();
+    CHECK(count("vk: imports in load 2 (the 1.0 s it ran): 0 (0.0 ms)") == 1);
+    imported(load_memory::Imports::background, 4, 2500);
     run_for(3000);
     here = "HyruleField_Child", next = "Market_Child", flag_now = 1;
     const size_t cut_at = lines.size();
     present();
     CHECK(starts(cut_at, "vk: load 2 arrival (HyruleField_Child, the 3.0 s after its end, cut short by the next load): RAM available at "
                          "least 6144 MB, private memory at most 7168 MB"));
-    CHECK(starts(cut_at + 1, "vk: memory at load 3 start (HyruleField_Child -> Market_Child): "));
-    CHECK(lines.back() == "budget");
+    CHECK(lines[cut_at + 1] == "vk: imports in load 2's arrival (the 3.0 s after its end, cut short by the next load): 4 (2.5 ms); on the "
+                               "game's thread 0 (0.0 ms), the renderer's 0 (0.0 ms), in the background 4 (2.5 ms); waits on a background "
+                               "import 0 (0.0 ms)");
+    CHECK(lines[cut_at + 2] == "host: load 2 arrival's end, cut short");
+    CHECK(starts(cut_at + 3, "vk: memory at load 3 start (HyruleField_Child -> Market_Child): "));
+    CHECK(lines.back() == "host: load 3 start");
 
     // (a load that never ends: 12 lines while it runs, then none)
     run_for(120000);
@@ -172,6 +207,9 @@ int main() {
     CHECK(has("budget") && budget_lines == (int)count("budget"));
     // (every line but an arrival cut short is followed by the pools' line: 3 starts, 2 ends, 14 while running, 1 arrival)
     CHECK(budget_lines == 3 + 2 + 14 + 1);
+    CHECK(count("host: ") == 3 + 2 + 14 + 1 + 1);   // (and the host's line after each, and after the arrival cut short)
+    // (the imports' lines: at the 2 ends and the 2 arrivals; none for a load still running)
+    CHECK(count("vk: imports in load") == 4 && count("vk: imports in load 3") == 0);
 
     // (the figures the OS or the driver would not give: n/a, and no commit on Linux)
     load_memory::Figures unknown;
@@ -190,6 +228,13 @@ int main() {
     CHECK(p.step(false, 20 + load_memory::kSettleMs - 1) == load_memory::Edge::none);
     CHECK(p.step(false, 20 + load_memory::kSettleMs) == load_memory::Edge::settled && !p.active());
     CHECK(p.step(false, 1000000) == load_memory::Edge::none);
-    std::printf("ok: load_frame's lines at a load's edges, while it runs and at its arrival; the phases\n");
+    // (the imports' difference, and a line cut to its buffer)
+    load_memory::Imports a, b2;
+    b2.n[0] = 3, b2.us[0] = 1500, b2.n[2] = 7, b2.us[2] = 700, b2.wait_n = 1, b2.wait_us = 400;
+    a.n[0] = 1, a.us[0] = 500, a.n[2] = 2, a.us[2] = 200;
+    const load_memory::Imports d = b2.since(a);
+    CHECK(d.n[0] == 2 && d.us[0] == 1000 && d.n[1] == 0 && d.n[2] == 5 && d.us[2] == 500 && d.wait_n == 1 && d.wait_us == 400);
+    CHECK(load_memory::format_imports(small, sizeof small, 1, false, 1.0, false, d) == sizeof small - 1 && std::strlen(small) == sizeof small - 1);
+    std::printf("ok: load_frame's lines at a load's edges, while it runs and at its arrival, its imports; the phases\n");
     return 0;
 }

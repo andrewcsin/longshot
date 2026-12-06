@@ -54,6 +54,7 @@
 #include "page_marks.h"   // (wb_ever: invalidate_quick)
 #include "page_table_census.h"   // (the page table's windows, and the census of the pools outside them)
 #include "mem_account.h"
+#include "load_memory.h"   // (Imports: the import counts the lines at each load read)
 #include <atomic>
 #include <unordered_set>
 #ifdef __linux__
@@ -256,6 +257,29 @@ ImportHolds import_holds;          // (a failed import is not tried again for Im
 std::mutex import_holds_mu;
 thread_local bool import_cooling = false;
 thread_local VkResult import_result = VK_SUCCESS;
+// (longshot, map-change 04 B0) Each import the driver is asked for, counted by the thread that asked it, with its time; and the
+// lookups' waits on an import under way in the background (memory_import_counts, read by the lines at each load from the
+// presenting thread). A thread is the game's unless it says otherwise: the replay and recorder threads at their start
+// (memory_thread_renderer), the background importer in bg_main. With no render thread the replay runs on the game's thread,
+// and its imports stall the game: counted as the game's, rightly
+thread_local int import_who = load_memory::Imports::game;
+std::atomic<int64_t> st_import_n[load_memory::Imports::kWho], st_import_us[load_memory::Imports::kWho];
+std::atomic<int64_t> st_bg_wait_n{0}, st_bg_wait_us{0};
+struct ImportTimed {   // (import_pool's driver work, from the hold's check to its return)
+    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+    ~ImportTimed() {
+        const int64_t us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+        st_import_n[import_who].fetch_add(1, std::memory_order_relaxed);
+        st_import_us[import_who].fetch_add(us, std::memory_order_relaxed);
+    }
+};
+/// The import line's tail: the thread that imported, and whether a map load or its arrival was under way
+const char* import_where() {
+    static const char* const who[] = {"the game's thread", "the renderer's thread", "the background importer"};
+    static thread_local char out[80];
+    std::snprintf(out, sizeof out, "; on %s%s", who[import_who], load_memory_active() ? ", in a load" : "");
+    return out;
+}
 
 int64_t import_now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -495,6 +519,7 @@ bool import_pool(uint64_t lo, uint64_t hi, Pool& p) {
     import_cooling = false;
     import_result = VK_SUCCESS;
     if (import_on_hold(lo, hi)) return false;   // (tried recently and failed: not again until the hold ends)
+    const ImportTimed timed;   // (asked of the driver from here: counted, made or refused)
     if (hi <= lo || hi - lo > max_import_size) {
         logf("vk: import %#llx..%#llx exceeds the device's allocation/buffer limit", (unsigned long long)lo,
              (unsigned long long)hi);
@@ -2910,7 +2935,7 @@ std::unique_ptr<Capture> capture_make() {
                 }
         }
         if (v && cap_wait == 2) c->late_value = v;
-        else if (v) vk_timeline_wait(v);
+        else if (v) vk_timeline_wait(v, WaitWho::capture_make);
     }
     if (n > 0) {
         c->pages.assign(pages, pages + n);
@@ -3823,7 +3848,7 @@ void late_fix_cpu_read(uint32_t page, VkBuffer buffer, uint8_t* slot, uint32_t o
         if (!late_read_check_on()) return;
         std::memcpy(same_bytes, slot + off, len);
     }
-    if (!fixed && lp.fix_value && lp.fix_value < mem_rec_value) vk_timeline_wait(lp.fix_value), fixed = true, st_lfx.rd_earlier_rec++;
+    if (!fixed && lp.fix_value && lp.fix_value < mem_rec_value) vk_timeline_wait(lp.fix_value, WaitWho::fix_read), fixed = true, st_lfx.rd_earlier_rec++;
     if (!fixed && lp.fix_value && lp.fix_part && lp.fix_part != rec_part()) {   // (an earlier part of this recording)
         const int waited = lp.fix_part == part_wait_failed ? 0 : vk_part_wait(lp.fix_part, kPartWaitGuard);
         if (waited > 0) fixed = true, st_lf_part_waits++;
@@ -3847,7 +3872,7 @@ void late_fix_cpu_read(uint32_t page, VkBuffer buffer, uint8_t* slot, uint32_t o
             for (size_t k = 0; k < lp.n; k++) lp.fix_map[k].count = 0;
             flush_mapped(lp.fix_alloc, lp.fix_end);
         }
-        vk_timeline_wait(lp.late_value);
+        vk_timeline_wait(lp.late_value, WaitWho::late_read);
         guarded_copy(slot, (uint8_t*)host->guest_base() + ((uint64_t)page << kPageShift), 4096);
         flush_mapped(lp.alloc, lp.nbytes);
     }
@@ -3968,7 +3993,7 @@ void late_fix_emit() {
         for (const auto& [pg, lp] : late_pages)
             if (lp.fix_value == UINT64_MAX) v = std::max(v, lp.late_value);
         if (v) {
-            vk_timeline_wait(v);
+            vk_timeline_wait(v, WaitWho::fix_emit);
             for (auto it = late_pages.begin(); it != late_pages.end();) {
                 if (it->second.fix_value != UINT64_MAX) { ++it; continue; }
                 guarded_copy(it->second.slot, (uint8_t*)host->guest_base() + ((uint64_t)it->first << kPageShift), 4096);
@@ -4051,7 +4076,7 @@ void late_defer_cpu_read(uint32_t page, uint64_t gen, uint32_t slot, VmaAllocati
     st_ld_reads++;
     if (d.value > vk_timeline_completed()) {
         const auto tw = std::chrono::steady_clock::now();
-        vk_timeline_wait(d.value);
+        vk_timeline_wait(d.value, WaitWho::defer_read);
         st_ld_read_waits++;
         st_ld_read_wait_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tw).count();
     }
@@ -4078,6 +4103,7 @@ uint64_t late_defer_split(const Capture& c, std::vector<uint32_t>& out, std::vec
         if (c.late_pv[k] > wait) out.push_back(c.late[k]), out_pv.push_back(c.late_pv[k]);
     return wait;
 }
+void timeline_waits_line();   // (below take_capture: the map-change proposal 04's A0)
 bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("take_capture");
@@ -4116,7 +4142,7 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
                     part = std::max(part, pp);
                 }
             }
-            if (!part || vk_part_or_next_wait(part, 250000000ull) != 1) vk_timeline_wait(wait);
+            if (!part || vk_part_or_next_wait(part, 250000000ull) != 1) vk_timeline_wait(wait, WaitWho::take);
             st_tk_late += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tw).count();
             st_late_wait_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - tw).count(),
                                       std::memory_order_relaxed);   // (longshot: the frame trace's late_wait_ms)
@@ -4279,6 +4305,7 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
                  cap_bufs.size(), (unsigned long long)(cap_bytes >> 20), cap_free.size(), shadow_n.load(std::memory_order_relaxed),
                  (unsigned long long)(shadow_n.load(std::memory_order_relaxed) >> 8));
             st_tk_all = st_tk_stamp = st_tk_copy = st_tk_late = st_tk_lock = 0, st_tk_late_n = 0;
+            timeline_waits_line();   // (and who waited on the GPU these 600 takes: A0)
             if (late_defer_on()) {   // (and the late pages left to their reads; a copy no read came for, gone with its capture)
                 std::erase_if(late_defer, [](const auto& kv) { return !cap_bufs.count(kv.second.gen); });
                 logf("vk: late pages left to their reads (600 takes): %lld pages in %lld takes (%lld kept with their capture), %lld "
@@ -4290,6 +4317,29 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
         }
     }
     return true;
+}
+/// (longshot, the map-change proposal 04's A0) The timeline's waits for write-back since the last such line, by who waited (only
+/// those that waited): how many, their time, how many timed out. With the takes' line, every 600 takes; none, no line
+void timeline_waits_line() {
+    constexpr size_t kWho = (size_t)WaitWho::count;
+    static int64_t was_n[kWho], was_ns[kWho], was_out[kWho];
+    int64_t n[kWho], ns[kWho], out[kWho];
+    vk_timeline_wait_counts(n, ns, out);
+    char line[640];
+    size_t at = (size_t)std::max(0, std::snprintf(line, sizeof line, "vk: timeline waits for write-back (600 takes):"));
+    bool any = false;
+    for (size_t i = 0; i < kWho; i++) {
+        const int64_t dn = n[i] - was_n[i], dns = ns[i] - was_ns[i], dout = out[i] - was_out[i];
+        was_n[i] = n[i], was_ns[i] = ns[i], was_out[i] = out[i];
+        if (!dn || at >= sizeof line) continue;
+        char timed_out[32] = "";
+        if (dout) std::snprintf(timed_out, sizeof timed_out, ", %lld timed out", (long long)dout);
+        const int w = std::snprintf(line + at, sizeof line - at, "%s %s %lld (%.1f ms%s)", any ? "," : "",
+                                    vk_wait_who_name((WaitWho)i), (long long)dn, (double)dns / 1e6, timed_out);
+        if (w > 0) at += (size_t)w;
+        any = true;
+    }
+    if (any) logf("%s", line);
 }
 namespace {
 // (RX_VK_LATE_AT_REPLAY=0: the late pages as capture_make found them alone, as before. Only where the late pages are
@@ -4464,6 +4514,7 @@ void bg_start() {   // (bg_mu held)
 
 void bg_main() {
     SetThreadDescription(GetCurrentThread(), L"mkw_vk imports");
+    import_who = load_memory::Imports::background;
     for (;;) {
         std::pair<uint64_t, uint64_t> r;
         {
@@ -4638,9 +4689,14 @@ Pool* pool_lookup(uint64_t guest, uint64_t size) {
                 return false;
             };
             if (under_way()) {
+                const auto t0 = std::chrono::steady_clock::now();
                 bg_done_cv.wait(lk, [&] { return !under_way(); });
                 waited = true;
                 st_bg_waits++;
+                st_bg_wait_n.fetch_add(1, std::memory_order_relaxed);   // (the lines at each load: B0)
+                st_bg_wait_us.fetch_add(
+                    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count(),
+                    std::memory_order_relaxed);
             }
         }
         if (waited) {
@@ -4737,9 +4793,9 @@ Pool* pool_lookup(uint64_t guest, uint64_t size) {
                 char also[96] = "";
                 if (refused || held)
                     snprintf(also, sizeof also, "; %lld refused, %lld lookups held", (long long)refused, (long long)held);
-                logf("vk: pool %#llx+%#llx imported in %.1f ms as %#llx..%#llx (%d imports, %.0f ms in all%s)",
+                logf("vk: pool %#llx+%#llx imported in %.1f ms as %#llx..%#llx (%d imports, %.0f ms in all%s%s)",
                      (unsigned long long)range.lo, (unsigned long long)(range.hi - range.lo), ms, (unsigned long long)lo,
-                     (unsigned long long)hi, n, total_ms, also);
+                     (unsigned long long)hi, n, total_ms, also, import_where());
             }
         }
         if (!ok) return nullptr;   // (each attempt counted and logged above)
@@ -5988,6 +6044,13 @@ void memory_pool_created(uint64_t gpu, uint64_t size) {
     bg_queue.push_back({lo, hi});
     bg_cv.notify_one();
 }
+
+void memory_import_counts(load_memory::Imports* out) {
+    for (int i = 0; i < load_memory::Imports::kWho; i++)
+        out->n[i] = st_import_n[i].load(std::memory_order_relaxed), out->us[i] = st_import_us[i].load(std::memory_order_relaxed);
+    out->wait_n = st_bg_wait_n.load(std::memory_order_relaxed), out->wait_us = st_bg_wait_us.load(std::memory_order_relaxed);
+}
+void memory_thread_renderer() { import_who = load_memory::Imports::renderer; }
 
 struct DeadImport { VkBuffer buffer; VkDeviceMemory memory; uint64_t value; uint64_t lo, bytes; std::vector<VkDeviceMemory> pieces; };
 std::deque<DeadImport> dead_imports;

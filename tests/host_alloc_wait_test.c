@@ -83,6 +83,8 @@ static void hos_fatal(void *c, const char *fmt, ...) {
     longjmp(fatal_jump, 1);
 }
 DWORD WINAPI hos_out_of_memory_box(LPVOID closing) { boxes++, box_closing = closing != NULL; return 0; }
+static int mem_reports;
+static void hos_mem_report(const char *why) { (void)why, mem_reports++; }   /* (the figures' line: counted, not written) */
 /* (Windows' malloc at the commit limit: NULL, for fails_left tries or all of them) */
 static int refuse_now(void) { return fail_all || (fails_left > 0 && fails_left--); }
 static void *fake_malloc(size_t n) { return refuse_now() ? NULL : malloc(n); }
@@ -121,10 +123,11 @@ int main(int argc, char **argv) {
         CHECK(strstr(logs, "native NVN: recording handle set: 1048576 bytes of host memory still refused after 5 s at the commit limit (10 MB of commit left)"));
         CHECK(strstr(logs, OOM_LINE));
         CHECK(boxes == 1 && box_closing && threads == 1);   /* (on a thread of its own: on the game's, nothing showed) */
+        CHECK(mem_reports == 1);   /* (the memory figures' line with it) */
         CHECK(!strcmp(fatal_text, OOM_FATAL "native NVN: recording handle set (1048576 bytes)"));
         CHECK(oom_state == 2);
         hos_out_of_memory(0);   /* (a guest commit refused after: said once) */
-        CHECK(boxes == 1 && threads == 1);
+        CHECK(boxes == 1 && threads == 1 && mem_reports == 1);
         const char *line = strstr(logs, OOM_LINE);
         CHECK(line && !strstr(line + 1, OOM_LINE));
     } else if (!strcmp(scenario, "commit-first")) {   /* (a guest commit said it first, its notice still up: waited for) */

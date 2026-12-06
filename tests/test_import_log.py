@@ -74,6 +74,7 @@ static ImportHolds import_holds;
 static std::mutex import_holds_mu;
 static thread_local bool import_cooling;
 static thread_local VkResult import_result = VK_SUCCESS;
+static const char* import_where() { return ""; }   // (the line's tail: the thread and the load, B0; none here)
 static int64_t now_ms = 1000;
 static int64_t import_now_ms() { return now_ms; }
 /* HOLDS */

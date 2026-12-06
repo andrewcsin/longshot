@@ -369,6 +369,15 @@ void checkpoint_mark(VkCommandBuffer cmd, uint64_t key, char kind);
 void checkpoint_name_mark(VkCommandBuffer cmd, const char* name);
 
 void memory_pool_created(uint64_t gpu, uint64_t size);
+namespace load_memory { struct Imports; }
+/// (longshot, map-change 04 B0) The guest memory imports so far, by the thread that asked each, and the lookups' waits on a
+/// background import (load_memory.h Imports; any thread)
+void memory_import_counts(load_memory::Imports* out);
+/// The calling thread is one of the renderer's (the replay thread, the recorder's): its imports are counted as the renderer's,
+/// not the game's. Called once, at the thread's start
+void memory_thread_renderer();
+/// Whether a map load or its arrival's seconds are under way (vk_texture.cpp load_frame; any thread)
+bool load_memory_active();
 /// Whether guest memory in [lo, hi) is in an imported pool, live or retired (the GPU may read or write it)
 int memory_guest_imported(uint64_t lo, uint64_t hi);
 void memory_stats(int64_t* mirrors, uint64_t* mirror_mb, int64_t* sync_bytes, int64_t* sync_copies, int64_t* wb_bytes);
@@ -511,7 +520,16 @@ uint64_t vk_timeline_completed();
 uint64_t vk_timeline_sent();
 /// A future submission completion covering images retired during replay; zero: no safe value.
 uint64_t vk_retirement_value();
-void vk_timeline_wait(uint64_t v);
+/// (longshot, the map-change proposal 04's A0) Who waits on the timeline for guest memory's write-back: its timeout line and the
+/// waits' counts (every 600 takes) name it. capture_make: a capture made; fix_read and late_read: a late page read on the CPU after
+/// its fix, or its write-back; fix_emit: the late fixes emitted; defer_read: a page left to its read (RX_VK_LATE_DEFER); take: a
+/// capture taken
+enum class WaitWho : uint8_t { capture_make, fix_read, late_read, fix_emit, defer_read, take, count };
+void vk_timeline_wait(uint64_t v, WaitWho who);
+/// The waits so far by who waited (each array WaitWho::count long): those that found v not done yet, their time, those that
+/// timed out
+void vk_timeline_wait_counts(int64_t n[], int64_t ns[], int64_t timed_out[]);
+const char* vk_wait_who_name(WaitWho who);
 /// (longshot) The newest value the game has been handed on that timeline: what the replay records once it reaches every
 /// submission and present queued so far (any thread; an atomic load)
 uint64_t vk_values_handed();

@@ -48,7 +48,7 @@ class ProgramHooks(unittest.TestCase):
                           "game_reshade_presets", "game_reshade_release", "game_reshade_generation",
                           "game_texture_replacements_generation", "popouts_able", "popouts", "popout_show",
                           "game_fog_palette_next", "output_picture", "ui_begin", "page_written", "ui_hits",
-                          "game_load_state"])
+                          "game_load_state", "mem_report"])
         self.assertEqual(host_sets(host_table(read(ROOT / "host" / "rx_backend.c")),
                                    [("clipboard_put", "host_clipboard_put"), ("game_program_hooks", "game_program_hooks"),
                                     ("game_programs_seen", "game_programs_seen"), ("scene_rgba16f", "host_scene_rgba16f")]), [])

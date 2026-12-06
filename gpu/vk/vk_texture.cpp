@@ -7959,24 +7959,40 @@ void load_budget_line(const load_memory::Figures& f) {
                         f.private_bytes);
     logf("%s", line);
 }
+std::atomic<bool> load_active{false};   // (load_memory_active: a load or its arrival under way, for the import line)
 void load_frame(int64_t now_ms) {   // (the steady clock's milliseconds)
     static int (*const get)(char*, char*, size_t) = host ? host->game_load_state : nullptr;
     if (!get) return;
+    static void (*const report)(const char*) = host ? host->mem_report : nullptr;   // (the host's mem: line after ours)
+    const auto host_line = [](const char* what, uint32_t load) {
+        if (!report) return;
+        char why[48];
+        std::snprintf(why, sizeof why, "load %u %s", load, what);
+        report(why);
+    };
     static load_memory::Phase phase;
     static load_memory::Window window;
     static load_memory::Figures last;
+    static load_memory::Imports imports_at;   // (the import counts at the last start or end: memory_import_counts)
     static int64_t last_ms = -1, os_ms = INT64_MIN / 2;
     static char arrived[64];   // (where the last load ended, for its arrival's line)
     const int64_t present_ms = last_ms < 0 ? -1 : now_ms - last_ms;
     last_ms = now_ms;
     const load_memory::Edge e = phase.step(get(nullptr, nullptr, 0) > 0, now_ms);
+    load_active.store(phase.active(), std::memory_order_relaxed);
     char from[64] = "", to[64] = "", line[1024];
     if (e == load_memory::Edge::start || e == load_memory::Edge::end) get(from, to, sizeof from);
-    if (phase.cut) {   // (the next load began before the last one's arrival closed: its line first)
+    load_memory::Imports imports_now;
+    if (e != load_memory::Edge::none && e != load_memory::Edge::during) memory_import_counts(&imports_now);
+    if (phase.cut) {   // (the next load began before the last one's arrival closed: its lines first)
         load_memory::format_arrival(line, sizeof line, phase, phase.n - 1, now_ms, arrived, window, true);
         logf("%s", line);
+        load_memory::format_imports(line, sizeof line, phase.n - 1, true, (double)(now_ms - phase.end_ms) / 1000.0, true,
+                                    imports_now.since(imports_at));
+        logf("%s", line);
+        host_line("arrival's end, cut short", phase.n - 1);
     }
-    if (e == load_memory::Edge::start) window.reset();
+    if (e == load_memory::Edge::start) window.reset(), imports_at = imports_now;
     if (e == load_memory::Edge::none) {
         if (!phase.active()) return;
         if (now_ms - os_ms >= 250) last = load_figures(false), os_ms = now_ms;   // (the OS's figures every 250 ms)
@@ -7989,15 +8005,27 @@ void load_frame(int64_t now_ms) {   // (the steady clock's milliseconds)
     if (e == load_memory::Edge::settled) {
         load_memory::format_arrival(line, sizeof line, phase, phase.n, now_ms, arrived, window, false);
         logf("%s", line);
+        load_memory::format_imports(line, sizeof line, phase.n, true, (double)(now_ms - phase.end_ms) / 1000.0, false,
+                                    imports_now.since(imports_at));
+        logf("%s", line);
         load_budget_line(last);   // (what the pools hold once the arrival is over)
+        host_line("arrival's end", phase.n);
         return;
     }
     if (e == load_memory::Edge::end) std::snprintf(arrived, sizeof arrived, "%s", from);   // (the map the game is in now)
     load_memory::format_edge(line, sizeof line, e, phase, now_ms, from, to, last);
     logf("%s", line);
+    if (e == load_memory::Edge::end) {   // (what the load imported, and from here what its arrival does)
+        load_memory::format_imports(line, sizeof line, phase.n, false, (double)(phase.end_ms - phase.start_ms) / 1000.0, false,
+                                    imports_now.since(imports_at));
+        logf("%s", line);
+        imports_at = imports_now;
+    }
     load_budget_line(last);
+    host_line(e == load_memory::Edge::start ? "start" : e == load_memory::Edge::end ? "end" : "running", phase.n);
 }
 } // namespace
+bool load_memory_active() { return load_active.load(std::memory_order_relaxed); }
 namespace {
 // ---- (longshot, the map-change proposal 03's step 2) The RAM hold, on either OS (ram_pressure.h). It was Linux's alone,
 // sampled every 30 presents inside the eviction's pass (every 10th present), so at an area's arrival, at 1-2 fps, a look came

@@ -41,6 +41,8 @@ def block(text, marker, start=0):
 FIXTURE = r"""
 #include <vulkan/vulkan_core.h>
 #include <atomic>
+#include <chrono>
+#include <iterator>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -73,6 +75,12 @@ namespace fps_stats { enum { kGpuWait }; }
 static int fps_gpu_wait_kind() { return fps_stats::kGpuWait; }   // (main's #928: the kind of GPU wait, outside the game's fence wait)
 struct FpsWait { explicit FpsWait(int) {} };
 static bool by_recording = true;
+// (who waits, the map-change proposal 04's A0: vk_internal.h's, and what its timeout line reads)
+enum class WaitWho : uint8_t { capture_make, fix_read, late_read, fix_emit, defer_read, take, count };
+const char* vk_wait_who_name(WaitWho who);
+static uint64_t sent_now = 0;
+static uint64_t vk_timeline_sent() { return sent_now; }
+static bool load_memory_active() { return false; }
 // (vk_replay.cpp, RX_VK_RECORDER_PARTS: no recorder thread here, a recording's submit made before it can be waited for)
 [[maybe_unused]] static bool wait_seq_submitted(uint64_t, uint64_t&) { return true; }
 namespace rec { struct Settled { Settled() {} ~Settled() {} }; }
@@ -85,6 +93,8 @@ bool wait_recorded(uint64_t f, uint64_t timeout_ns, int* ok) {
     return true;
 }
 }
+namespace {   // (the cut below closes it, as vk_replay.cpp's does)
+/* WHO */
 /* TIMELINE_WAIT */
 /* REC_SEQ */
 static int fails = 0;
@@ -95,7 +105,7 @@ static bool said(const char* s) {
 static void show() { for (const auto& l : logs) std::printf("  %s\n", l.c_str()); }
 static void run(bool recording, VkResult gives, uint64_t v) {
     logs.clear(), lost_calls = 0, by_recording = recording, wait_gives = gives, counter = 0;
-    vk_timeline_wait(v);
+    vk_timeline_wait(v, WaitWho::take);
 }
 int main() {
     for (bool recording : {true, false}) {
@@ -107,9 +117,21 @@ int main() {
         if (lost_calls) std::printf("FAIL: %s: the wait ended the process (device_lost)\n", where), fails++;
         show();
         run(recording, VK_TIMEOUT, 9597);
-        if (!said("vk: a capture's wait for write-back 9597 timed out (done 0)") || said("came back") || lost_calls)
+        if (!said("vk: a capture's wait for write-back 9597 timed out (done 0; by take") || said("came back") || lost_calls)
             std::printf("FAIL: %s: a wait that timed out not said as before\n", recording ? "recording" : "capture"), fails++;
+        // (A0: who waited, and on the queue's timeline whether the value was ever submitted)
+        if (!said(recording ? "(done 0; by take, on the recordings' timeline)" : "(done 0; by take, sent 0, never submitted)"))
+            std::printf("FAIL: %s: the timeout line does not say who waited and how far the submissions got\n",
+                        recording ? "recording" : "capture"), fails++;
         show();
+        if (!recording) {
+            sent_now = 9600;
+            run(false, VK_TIMEOUT, 9599);
+            if (!said("vk: a capture's wait for write-back 9599 timed out (done 0; by take, sent 9600)"))
+                std::printf("FAIL: capture: a submitted value's timeout said as never submitted\n"), fails++;
+            show();
+            sent_now = 0;
+        }
         run(recording, VK_SUCCESS, 9598);
         if (!logs.empty() || lost_calls) std::printf("FAIL: %s: a wait that is done says something\n", recording ? "recording" : "capture"), fails++;
     }
@@ -124,7 +146,7 @@ int main() {
 
 def check_source(replay, fails):
     # (no new end of the process at a wait: the line only)
-    for name, marker in (("vk_timeline_wait", "void vk_timeline_wait(uint64_t v) {"),
+    for name, marker in (("vk_timeline_wait", "void vk_timeline_wait(uint64_t v, WaitWho who) {"),
                          ("wait_rec_seq", "static void wait_rec_seq(uint64_t seq, uint64_t timeout_ns, int* ok) {")):
         try:
             if "device_lost(" in block(replay, marker):
@@ -154,7 +176,9 @@ def main():
     pieces = replay[start:end] if 0 <= start < end else ""
     try:
         src = FIXTURE.replace("/* PIECES */", pieces) \
-            .replace("/* TIMELINE_WAIT */", block(replay, "void vk_timeline_wait(uint64_t v) {")) \
+            .replace("/* WHO */", replay[replay.index("// (longshot, the map-change proposal 04's A0) the timeline's waits by who"):
+                                        replay.index("void vk_timeline_wait_counts(")]) \
+            .replace("/* TIMELINE_WAIT */", block(replay, "void vk_timeline_wait(uint64_t v, WaitWho who) {")) \
             .replace("/* REC_SEQ */", block(replay, "static void wait_rec_seq(uint64_t seq, uint64_t timeout_ns, int* ok) {"))
     except ValueError as e:
         fails.append("vk_replay.cpp: the waits could not be cut out (%s)" % e)

@@ -5,8 +5,12 @@ memory lines come every 600 presents, and a process killed seconds after a chang
 reaches the renderer (MkwVkHost's game_load_state, version 101) and vk_texture.cpp's load_frame logs at a load's edges
 (gpu/vk/load_memory.h). load_frame is cut from vk_texture.cpp and run with a fake game's flag and maps, a fake clock and
 set figures (tests/load_memory_test.cpp): the lines' text, when they come, the arrival's worst figures, a load cut short by
-the next, at most 12 lines while one runs, and nothing in play. The source is checked for the wiring: the flag asked once
-a present from texture_frame, the host's table and the game side's export. No GPU or game.
+the next, at most 12 lines while one runs, the host's mem: line after each (MkwVkHost mem_report), and nothing in play. With set import counts, the imports' lines at a load's end
+and its arrival's (the map-change proposal 04's B0): what each imported, by thread, and the lookups' waits on a background
+import. The source is checked for the wiring: the flag asked once a present from texture_frame, the host's table and the
+game side's export; every driver import counted by the thread that asked it (vk_memory.cpp import_pool), the background
+importer and the renderer's threads saying which they are, the lookups' waits timed, the import line saying where it ran.
+No GPU or game.
 
 python -I -B tests/test_load_memory.py [--cxx g++]
 """
@@ -39,7 +43,31 @@ def check_source():
         "load_frame(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());"])
     # (a host without the member: never loading, nothing asked)
     load = block(tex, "void load_frame(int64_t now_ms) {")
-    need("vk_texture.cpp: load_frame()", load, ["host ? host->game_load_state : nullptr", "if (!get) return;"])
+    need("vk_texture.cpp: load_frame()", load, ["host ? host->game_load_state : nullptr", "if (!get) return;",
+                                                 "host ? host->mem_report : nullptr", "if (!report) return;",
+                                                 "load_active.store(phase.active(), std::memory_order_relaxed);",
+                                                 "memory_import_counts(&imports_now);"])
+    need("vk_texture.cpp", tex, ["std::atomic<bool> load_active{false};",
+                                 "bool load_memory_active() { return load_active.load(std::memory_order_relaxed); }"])
+    # (the imports: each driver import counted, past the hold's check, by the thread that asked; the threads named; the waits)
+    mem = (ROOT / "gpu/vk/vk_memory.cpp").read_text(encoding="utf-8")
+    need("vk_memory.cpp: import_pool()", block(mem, "bool import_pool(uint64_t lo, uint64_t hi, Pool& p) {"), [
+        "if (import_on_hold(lo, hi)) return false;   // (tried recently and failed: not again until the hold ends)\n"
+        "    const ImportTimed timed;"])
+    need("vk_memory.cpp: ImportTimed", block(mem, "struct ImportTimed {"), [
+        "st_import_n[import_who].fetch_add(1, std::memory_order_relaxed);", "st_import_us[import_who].fetch_add(us, std::memory_order_relaxed);"])
+    need("vk_memory.cpp", mem, ["thread_local int import_who = load_memory::Imports::game;"])
+    need("vk_memory.cpp: bg_main()", block(mem, "void bg_main() {"), ["import_who = load_memory::Imports::background;"])
+    lookup = block(mem, "Pool* pool_lookup(uint64_t guest, uint64_t size) {")
+    need("vk_memory.cpp: pool_lookup()", lookup, ["st_bg_wait_n.fetch_add(1, std::memory_order_relaxed);", "st_bg_wait_us.fetch_add(",
+                                                  "(%d imports, %.0f ms in all%s%s)", "n, total_ms, also, import_where());"])
+    need("vk_memory.cpp: memory_import_counts()", block(mem, "void memory_import_counts(load_memory::Imports* out) {"), [
+        "st_import_n[i].load(", "st_import_us[i].load(", "st_bg_wait_n.load(", "st_bg_wait_us.load("])
+    need("vk_memory.cpp: memory_thread_renderer()", mem, ["void memory_thread_renderer() { import_who = load_memory::Imports::renderer; }"])
+    replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
+    need("vk_replay.cpp: replay_thread_main()", block(replay, "void replay_thread_main() {"), ["memory_thread_renderer();"])
+    need("vk_replay.cpp: the recorder thread's start", block(replay, "const bool rec_thread_hook = (::mkwvk::rec::g_thread_start_hook = [] {"),
+         ["memory_thread_renderer();"])
     # (the looks: the OS's figures and the driver's, the system heap asked again at the edges only)
     figures = block(tex, "load_memory::Figures load_figures(bool edge) {")
     need("vk_texture.cpp: load_figures()", figures, ["GlobalMemoryStatusEx(&m)", "linux_pressure::read_meminfo(", "K32GetProcessMemoryInfo(",
@@ -49,8 +77,29 @@ def check_source():
          ["account_sample(block_free);", "mem_account::format(line, sizeof line, mem_account::collect(mem_account::registry())"])
     # (the interface: the member last on MkwVkHost, the host's table pointing at the game's export)
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
-    need("vk_api.h", api, ["#define MKWVK_API_VERSION 101", "int (*game_load_state)(char *from, char *to, size_t cap);\n} MkwVkHost;"])
-    need("host/rx_backend.c", (ROOT / "host/rx_backend.c").read_text(encoding="utf-8"), [".game_load_state = game_load_state,"])
+    need("vk_api.h", api, ["#define MKWVK_API_VERSION 101", "int (*game_load_state)(char *from, char *to, size_t cap);\n",
+                           "void (*mem_report)(const char *why);\n} MkwVkHost;"])
+    need("host/rx_backend.c", (ROOT / "host/rx_backend.c").read_text(encoding="utf-8"), [".game_load_state = game_load_state,",
+                                                                                     ".mem_report = hos_mem_report,"])
+    # (the host's line: no lock, the map walk on a thread of its own, said on the way out of memory too)
+    glue = (ROOT / "host/mkw_glue.c").read_text(encoding="utf-8")
+    need("host/mkw_glue.c: hos_mem_report()", block(glue, "void hos_mem_report(const char *why) {"), [
+        "hos_mem_mapped_bytes(&mapped, &peak);", "hos_process_memory(&priv, &ws);", "hos_memory_map_log_async();",
+        "InterlockedAdd64(&touch_commits, 0)", "hos_region_bytes()"])
+    # (the first-touch commits counted where the handler commits, at once or after the wait at the limit: proposal 02, step 1)
+    if block(glue, "static LONG CALLBACK commit_on_touch(EXCEPTION_POINTERS *info) {").count("InterlockedIncrement64(&touch_commits);") != 2:
+        raise SystemExit("host/mkw_glue.c: commit_on_touch() no longer counts both of its commits")
+    need("host/mkw_glue.c: hos_memory_map_log_async()", block(glue, "void hos_memory_map_log_async(void) {"), [
+        'env_on("HOS_MEM_MAP")', "InterlockedCompareExchange(&map_walking, 1, 0) != 0", "CreateThread(NULL, 0, map_walk, NULL, 0, NULL)"])
+    need("host/mkw_glue.c: hos_out_of_memory()", block(glue, "void hos_out_of_memory(int wait) {"), ['hos_mem_report("running out of memory");'])
+    # (HOS_MEM_MAP's walk: the heap, with its resident part on Windows, the address regions and the rest)
+    need("host/mkw_glue.c: hos_memory_map_log()", block(glue, "void hos_memory_map_log(void) {"), [
+        "int nr = hos_regions(listed, cap);", "heap_resident += guest_resident(hl, hh);", "in_regions += rh - rl;"])
+    need("host/mkw_glue.c: guest_resident()", block(glue, "static uint64_t guest_resident(uint64_t lo, uint64_t hi) {"), [
+        '"K32QueryWorkingSetEx"', "resident += (ws[i].attributes & 1) ? 0x1000 : 0;"])
+    need("host/hos_mem.c: hos_mem_mapped_bytes()", block((ROOT / "host/hos_mem.c").read_text(encoding="utf-8"),
+                                                   "void hos_mem_mapped_bytes(uint64_t *now, uint64_t *peak) {"),
+         ["__atomic_load_n(&mapped_bytes, __ATOMIC_RELAXED)", "__atomic_load_n(&mapped_peak, __ATOMIC_RELAXED)"])
     need("game/game.h", (ROOT / "game/game.h").read_text(encoding="utf-8"), ["int game_load_state(char *from, char *to, size_t cap);"])
     rust = (ROOT / "game/crates/longshot-game/src/input.rs").read_text(encoding="utf-8")
     need("longshot-game/src/input.rs", rust, [

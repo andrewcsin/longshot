@@ -85,7 +85,8 @@ void logf(const char*, ...) {}
 uint64_t completed_now = 0;
 std::vector<uint64_t> waited;
 uint64_t vk_timeline_completed() { return completed_now; }
-void vk_timeline_wait(uint64_t v) { waited.push_back(v); if (completed_now < v) completed_now = v; }
+enum class WaitWho : uint8_t { capture_make, fix_read, late_read, fix_emit, defer_read, take, count };   // (vk_internal.h's: who waits, A0)
+void vk_timeline_wait(uint64_t v, WaitWho) { waited.push_back(v); if (completed_now < v) completed_now = v; }
 uint8_t guest[16 * 4096];
 struct Host { uint8_t* guest_base() { return guest; } } the_host;
 Host* host = &the_host;
@@ -211,7 +212,7 @@ def check_text(text):
     late = block(take, 'if (c->late_value && c->map)')
     for needle in ('uint64_t wait = c->late_value;',
                    'if (late_defer_on() && c->late_pv.size() == c->late.size()) wait = late_defer_split(*c, deferred, deferred_pv);',
-                   'if (wait) {', 'vk_timeline_wait(wait);',
+                   'if (wait) {', 'vk_timeline_wait(wait, WaitWho::take);',
                    'if (d < deferred.size() && deferred[d] == i) { d++; continue; }'):
         if needle not in late:
             raise SystemExit("take_capture: the late pages' wait no longer has: " + needle)

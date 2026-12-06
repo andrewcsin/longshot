@@ -64,6 +64,7 @@ void hos_out_of_memory(int wait) {
 #else
         hos_log("mem: out of memory (RAM and swap): close other programs, or add swap");
 #endif
+        hos_mem_report("running out of memory");   /* (the figures, before the notice: the map-change proposal 03, 1f) */
         /* (on a thread of its own either way: on the game's thread that ran out, sead::MainThread, MessageBoxA came back at
            once and showed nothing) */
         HANDLE t = NULL;
@@ -194,6 +195,9 @@ DWORD WINAPI hos_out_of_memory_box(LPVOID closing) {
     return 0;
 }
 
+/* (longshot, the map-change proposal 02's step 1) the 64 KB pieces of guest memory committed on first touch since the start: the
+   heap is committed so, and nothing gives it back. hos_mem_report says how many */
+static volatile LONG64 touch_commits;
 static LONG CALLBACK commit_on_touch(EXCEPTION_POINTERS *info) {
     EXCEPTION_RECORD *rec = info->ExceptionRecord;
     if (rec->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || rec->NumberParameters < 2) return EXCEPTION_CONTINUE_SEARCH;
@@ -215,12 +219,18 @@ static LONG CALLBACK commit_on_touch(EXCEPTION_POINTERS *info) {
 #endif
     if (mbi.State != MEM_RESERVE) return EXCEPTION_CONTINUE_SEARCH;
     static volatile LONG touched;
-    if (InterlockedIncrement(&touched) <= 16)
-        hos_log("mem: %#llx committed on first touch (nothing handed it out)", (unsigned long long)guest);
-    if (VirtualAlloc(GP(guest & ~0xFFFFULL), 0x10000, MEM_COMMIT, PAGE_READWRITE)) return EXCEPTION_CONTINUE_EXECUTION;
+    if (InterlockedIncrement(&touched) <= 16)   /* (the heap is committed on touch: what the game was handed, as often as not) */
+        hos_log("mem: %#llx committed on first touch", (unsigned long long)guest);
+    if (VirtualAlloc(GP(guest & ~0xFFFFULL), 0x10000, MEM_COMMIT, PAGE_READWRITE)) {
+        InterlockedIncrement64(&touch_commits);
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
     /* (longshot: at the commit limit the touch waits for the renderer to give commit back, as hos_commit does) */
     const DWORD err = GetLastError();
-    if (err == ERROR_COMMITMENT_LIMIT && commit_wait(GP(guest & ~0xFFFFULL), 0x10000)) return EXCEPTION_CONTINUE_EXECUTION;
+    if (err == ERROR_COMMITMENT_LIMIT && commit_wait(GP(guest & ~0xFFFFULL), 0x10000)) {
+        InterlockedIncrement64(&touch_commits);
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
     commit_refused(guest & ~0xFFFFULL, 0x10000, err);
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -1026,21 +1036,75 @@ uint64_t a64_cntpct_host(void) {
 
 /* ---- what the renderer (gpu/render, TOTKPort's) asks of TOTKPort's hos_prof.c and totk_ultrawide.c ----
    (longshot: hos_ab, the A/B measurement phases, is host/hos_ab.c's now) */
-/* (with the renderer's mem: lines) HOS_MEM_MAP=1: how much of the guest window is committed, and its resident part */
+#ifdef _WIN32
+/* (longshot, the map-change proposal 02's step 1) how much of [lo, hi) of the guest window is in the working set: K32QueryWorkingSetEx,
+   64K pages a call, into a buffer of the walk's own (one walk at a time: hos_memory_map_log_async) */
+static uint64_t guest_resident(uint64_t lo, uint64_t hi) {
+    typedef struct { void *va; ULONG_PTR attributes; } WsEx;   /* (PSAPI_WORKING_SET_EX_INFORMATION: bit 0, Valid) */
+    typedef BOOL(WINAPI * Fn)(HANDLE, void *, DWORD);
+    static Fn fn;
+    static WsEx *ws;
+    enum { BATCH = 65536 };
+    if (!fn) fn = (Fn)(void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "K32QueryWorkingSetEx");
+    if (!fn || (!ws && !(ws = (WsEx *)malloc(BATCH * sizeof *ws)))) return 0;
+    uint64_t resident = 0;
+    for (uint64_t a = lo & ~0xFFFULL; a < hi;) {
+        DWORD n = 0;
+        for (; n < BATCH && a < hi; n++, a += 0x1000) ws[n].va = GP(a), ws[n].attributes = 0;
+        if (!fn(GetCurrentProcess(), ws, n * (DWORD)sizeof *ws)) break;
+        for (DWORD i = 0; i < n; i++) resident += (ws[i].attributes & 1) ? 0x1000 : 0;
+    }
+    return resident;
+}
+#endif
+/* (with the renderer's mem: lines) HOS_MEM_MAP=1: how much of the guest window is committed, and of that (the map-change proposal
+   02's step 1) the heap's, with its resident part on Windows, the address regions' and the rest's (the image, the mapped pages,
+   the system's) */
 void hos_memory_map_log(void) {
     static int on = -1;
     if (on < 0) on = env_on("HOS_MEM_MAP");
     if (!on) return;
-    uint64_t committed = 0, regions = 0;
+    static uint64_t (*listed)[2];   /* (the regions, copied under hos_mem.c's lock: the walk itself takes none) */
+    static int cap;
+    int nr = hos_regions(listed, cap);
+    if (nr > cap) {
+        free(listed);
+        cap = nr + 64;
+        listed = (uint64_t (*)[2])malloc((size_t)cap * sizeof *listed);
+        nr = listed ? hos_regions(listed, cap) : 0;
+        if (nr > cap) nr = cap;
+    }
+    const uint64_t heap_lo = HOS_HEAP_BASE, heap_hi = HOS_HEAP_BASE + hos_heap_size;
+    uint64_t committed = 0, regions = 0, heap = 0, heap_resident = 0, in_regions = 0;
     for (uint64_t a = 0; a < HOS_GUEST_SPACE;) {
         MEMORY_BASIC_INFORMATION m;
         if (!VirtualQuery(GP(a), &m, sizeof m)) break;
-        const uint64_t end = (uint64_t)((uint8_t *)m.BaseAddress + m.RegionSize - (uint8_t *)GP(0));
-        if (m.State == MEM_COMMIT) committed += m.RegionSize, regions++;
+        const uint64_t start = (uint64_t)((uint8_t *)m.BaseAddress - (uint8_t *)GP(0)), end = start + m.RegionSize;
+        if (m.State == MEM_COMMIT) {
+            committed += m.RegionSize, regions++;
+            const uint64_t hl = start > heap_lo ? start : heap_lo, hh = end < heap_hi ? end : heap_hi;
+            if (hh > hl) {
+                heap += hh - hl;
+#ifdef _WIN32
+                heap_resident += guest_resident(hl, hh);
+#endif
+            }
+            for (int i = 0; i < nr; i++) {
+                const uint64_t rl = start > listed[i][0] ? start : listed[i][0], rh = end < listed[i][1] ? end : listed[i][1];
+                if (rh > rl) in_regions += rh - rl;
+            }
+        }
         a = end > a ? end : a + 0x1000;
     }
-    hos_log("mem: guest window %llu MB committed in %llu regions", (unsigned long long)(committed >> 20),
-            (unsigned long long)regions);
+    char resident[32] = "n/a";
+#ifdef _WIN32
+    snprintf(resident, sizeof resident, "%llu MB", (unsigned long long)(heap_resident >> 20));
+#endif
+    const uint64_t known = heap + in_regions;
+    hos_log("mem: guest window %llu MB committed in %llu regions: the heap %llu MB (resident %s), the address regions %llu MB "
+            "(%d), the rest %llu MB", (unsigned long long)(committed >> 20), (unsigned long long)regions,
+            (unsigned long long)(heap >> 20), resident, (unsigned long long)(in_regions >> 20), nr,
+            (unsigned long long)((committed - (known < committed ? known : committed)) >> 20));
     /* the rest of the address space: private memory by allocation, the largest */
     struct { uint64_t base, bytes; } top[8] = {{0}};
     uint64_t other = 0, cur_base = 0, cur = 0;
@@ -1067,6 +1131,52 @@ void hos_memory_map_log(void) {
             (unsigned long long)top[2].base, (unsigned long long)(top[2].bytes >> 20), (unsigned long long)top[3].base,
             (unsigned long long)(top[3].bytes >> 20), (unsigned long long)top[4].base, (unsigned long long)(top[4].bytes >> 20),
             (unsigned long long)top[5].base, (unsigned long long)(top[5].bytes >> 20));
+}
+/* (longshot, the map-change proposals 03 step 1f and 02 step 1) The walk above, off the caller's thread: a load's edge asks
+   for it from the present, and it takes seconds (a VirtualQuery a region of the whole address space). One at a time: an edge
+   while one runs gets none */
+static volatile LONG map_walking;
+static DWORD WINAPI map_walk(LPVOID unused) {
+    (void)unused;
+    hos_memory_map_log();
+    InterlockedExchange(&map_walking, 0);
+    return 0;
+}
+void hos_memory_map_log_async(void) {
+    static int on = -1;
+    if (on < 0) on = env_on("HOS_MEM_MAP");
+    if (!on || InterlockedCompareExchange(&map_walking, 1, 0) != 0) return;
+    HANDLE t = CreateThread(NULL, 0, map_walk, NULL, 0, NULL);
+    if (t) CloseHandle(t);
+    else InterlockedExchange(&map_walking, 0);
+}
+/* (longshot, the map-change proposal 03's step 1f) The host's memory line at a load's edge (the renderer's load_frame, through
+   MkwVkHost mem_report, right after its own vk: line) and on the way out of memory: what the game has mapped, and the
+   process's and the system's memory. No lock, no allocation */
+void hos_mem_report(const char *why) {
+    uint64_t mapped = 0, peak = 0, priv = 0, ws = 0;
+    hos_mem_mapped_bytes(&mapped, &peak);
+    const uint64_t touched = (uint64_t)InterlockedAdd64(&touch_commits, 0), regions = hos_region_bytes();
+    hos_process_memory(&priv, &ws);
+    unsigned long long avail = 0, total = 0, left = 0;   /* (MB: RAM available and in all, commit left: RAM and page file; on
+                                                            Linux free RAM and buffers, and that and free swap) */
+#ifdef _WIN32
+    MEMORYSTATUSEX m = {.dwLength = sizeof m};
+    if (GlobalMemoryStatusEx(&m)) avail = m.ullAvailPhys >> 20, total = m.ullTotalPhys >> 20, left = m.ullAvailPageFile >> 20;
+#else
+    struct sysinfo si;
+    if (!sysinfo(&si)) {
+        avail = ((unsigned long long)si.freeram + si.bufferram) * si.mem_unit >> 20;
+        total = (unsigned long long)si.totalram * si.mem_unit >> 20;
+        left = ((unsigned long long)si.freeram + si.bufferram + si.freeswap) * si.mem_unit >> 20;
+    }
+#endif
+    hos_log("mem: at %s: the game's mapped pages %llu MB (peak %llu), heap %llu MB, address regions %llu MB; committed on first "
+            "touch %llu MB; RAM %llu of %llu MB available, commit %llu MB left; private %llu MB, working set %llu MB",
+            why ? why : "?", (unsigned long long)(mapped >> 20), (unsigned long long)(peak >> 20),
+            (unsigned long long)(hos_heap_size >> 20), (unsigned long long)(regions >> 20), (unsigned long long)(touched >> 4),
+            avail, total, left, (unsigned long long)(priv >> 20), (unsigned long long)(ws >> 20));
+    hos_memory_map_log_async();
 }
 void hos_ultrawide_apply(void) {}                 /* (totk_ultrawide.c) */
 float hos_view_aspect;                            /* (totk_ultrawide.c: 0, the game's own 16:9) */

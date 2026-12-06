@@ -676,6 +676,7 @@ static const MkwVkHost vk_host = {
     .page_written = host_page_written,   /* (version 97, longshot: one page's write mark, for a read of a page under repair) */
     .ui_hits = hos_display_ui_hits,   /* (version 100, longshot: a click over a UI window is the UI's, the same files) */
     .game_load_state = game_load_state,   /* (version 101, longshot: the game's loading flag and its maps, game/game.h) */
+    .mem_report = hos_mem_report,   /* (version 101, longshot: the host's memory line at a load's edge, hos_mem.c) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

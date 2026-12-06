@@ -179,7 +179,8 @@ void flush_mapped(VmaAllocation, uint64_t) { flushes++; }
 void invalidate_mapped(VmaAllocation, uint64_t) { invalidates++; }
 std::vector<uint64_t> timeline_waits;   // (what the replay waited for) and what happens while it does: the GPU's write-back lands
 std::function<void()> while_waiting;
-void vk_timeline_wait(uint64_t value) {
+enum class WaitWho : uint8_t { capture_make, fix_read, late_read, fix_emit, defer_read, take, count };   // (vk_internal.h's: who waits, A0)
+void vk_timeline_wait(uint64_t value, WaitWho) {
     timeline_waits.push_back(value);
     if (value > completed_now) completed_now = value;
     if (while_waiting) while_waiting();

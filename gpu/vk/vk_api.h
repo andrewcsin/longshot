@@ -473,6 +473,10 @@ typedef struct MkwVkHost {
        (Sequence_ReservedNextBanc), each cut to cap bytes and NUL-ended, "" when not read: the memory lines at each load
        (vk_texture.cpp load_frame). Any thread */
     int (*game_load_state)(char *from, char *to, size_t cap);
+    /* (version 101) the host's memory line at a load's edge, `why` naming it: the game's mapped pages and their peak, RAM,
+       commit and the process's memory (host/hos_mem.c hos_mem_report), and with HOS_MEM_MAP=1 the guest window's map, walked
+       on a thread of its own. Any thread */
+    void (*mem_report)(const char *why);
 } MkwVkHost;
 
 /* One completed temporal-upscale sample; all zero while inactive. */

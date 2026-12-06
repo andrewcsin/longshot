@@ -101,6 +101,14 @@ void *hos_xmalloc(size_t size, const char *what);
 void *hos_xcalloc(size_t count, size_t size, const char *what);
 void *hos_xrealloc(void *old, size_t size, const char *what);
 void hos_out_of_memory(int wait);
+/* (hos_mem.c, longshot) the memory line at a load's edge or on the way out of memory: the game's mapped pages and their peak,
+   RAM, commit, the process's private memory and working set; with HOS_MEM_MAP=1 the guest window's map after it, walked on
+   a thread of its own (mkw_glue.c hos_memory_map_log_async). No lock taken, no allocation: any thread, any state */
+void hos_mem_report(const char *why);
+void hos_memory_map_log_async(void);
+void hos_mem_mapped_bytes(uint64_t *now, uint64_t *peak);   /* (hos_mem.c: the game's mapped pages, read without the lock) */
+uint64_t hos_region_bytes(void);   /* (hos_mem.c: the address regions' bytes, committed whole; read without the lock) */
+void hos_process_memory(uint64_t *private_bytes, uint64_t *working_set);
 /* (mkw_glue.c) the end of hos_alloc_failed's wait: the line, the notice and the stop (n 0: the size not known, as for
    the renderer's C++ allocations, MkwVkHost out_of_memory). Does not return */
 void hos_alloc_gave_up(size_t n, const char *what);

@@ -43,6 +43,7 @@ typedef struct { uint64_t addr, size; int freeing; } Range;
 static Range *regions;
 static int nregions, capregions;
 static uint64_t region_floor = ~0ULL;   /* the lowest region (none yet: the window's end) */
+static uint64_t region_bytes;   /* (the listed regions' sizes: committed whole at their allocation, hos_region_bytes) */
 
 /* Free address space below the heap that regions may also use (web: the window is tight): above the null guard
    to the system region, and from the image's end to the heap. */
@@ -220,6 +221,7 @@ static uint64_t region_alloc(uint64_t size, uint64_t align, int boot_output, int
         regions[at].size = size;
         regions[at].freeing = 0;   /* (the slot still holds the entry moved up from it, which may be being freed) */
         nregions++;
+        __atomic_store_n(&region_bytes, region_bytes + size, __ATOMIC_RELAXED);
         if (found < region_floor && found >= HOS_HEAP_BASE) region_floor = found;   /* (not the holes below) */
     }
     UNLOCK();
@@ -330,6 +332,7 @@ void hos_region_free(uint64_t addr) {
     LOCK();
     for (int i = 0; i < nregions; i++) {
         if (regions[i].addr == addr && regions[i].freeing) {
+            __atomic_store_n(&region_bytes, region_bytes - regions[i].size, __ATOMIC_RELAXED);
             memmove(&regions[i], &regions[i + 1], (nregions - i - 1) * sizeof(Range));
             nregions--;
             break;
@@ -487,6 +490,15 @@ static void pages_report_locked(void) {
                 (unsigned long long)(mapped_bytes >> 20), (unsigned long long)(mapped_peak >> 20),
                 (unsigned long long)(hos_heap_size >> 20), (unsigned long long)(hos_total_memory >> 20));
     }
+}
+
+/* (longshot) the game's mapped pages now and at their peak, read without the lock: hos_mem_report's figures, a log line's (a
+   value a moment old is as good, and the line is also said on the way out of memory, where the lock may be held) */
+uint64_t hos_region_bytes(void) { return __atomic_load_n(&region_bytes, __ATOMIC_RELAXED); }   /* (the same: no lock) */
+void hos_mem_mapped_bytes(uint64_t *now, uint64_t *peak) {
+    *now = __atomic_load_n(&mapped_bytes, __ATOMIC_RELAXED);
+    const uint64_t p = __atomic_load_n(&mapped_peak, __ATOMIC_RELAXED);
+    *peak = p > *now ? p : *now;
 }
 
 /* (longshot) what the game is told it uses: base (its program, and the system's share) plus the heap and its mapped pages;

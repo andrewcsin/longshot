@@ -392,6 +392,39 @@ vk: load <n> arrival (<map>, the <s> s after its end): RAM available at least <M
 The maps are the game's own names (`Sequence_CurrentBanc` and `Sequence_ReservedNextBanc`). A figure the OS or the driver
 doesn't give reads `n/a`; Linux has no `commit`.
 
+At the end and at the arrival's close, a line says what each imported of guest memory: every import asked of the driver
+(made or refused) and its time, by the thread that asked it, and the lookups' waits on an import under way in the
+background (`vk_memory.cpp`'s `memory_import_counts`). An import on the game's thread stalls the game; one on the
+renderer's (the replay or recorder thread), a frame; one in the background, neither until a lookup waits on it. With no
+render thread the replay runs on the game's thread, and its imports count as the game's:
+
+```
+vk: imports in load <n> (the <s> s it ran): <n> (<ms> ms); on the game's thread <n> (<ms> ms), the renderer's <n> (<ms> ms), in the background <n> (<ms> ms); waits on a background import <n> (<ms> ms)
+vk: imports in load <n>'s arrival (the <s> s after its end): ...
+```
+
+The import line (`vk: pool ... imported in <ms> ms ...`) ends with the thread that made it, and `in a load` while a load
+or its arrival's seconds run.
+
+A wait on the GPU for guest memory's write-back (`vk_timeline_wait`) says who waited (`capture_make`, `fix_read`,
+`late_read`, `fix_emit`, `defer_read`, `take`). Its timeout line names it, how far the queue's submissions had got (`sent`;
+`never submitted` when the value is past them) and `in a load`; every 600 takes a line gives the waits by who waited:
+
+```
+vk: a capture's wait for write-back <v> timed out (done <v>; by <who>, sent <v>[, never submitted][, in a load])
+vk: timeline waits for write-back (600 takes): <who> <n> (<ms> ms[, <n> timed out]), ...
+```
+
+After each of these, the host's own line (`mem_report` on `MkwVkHost`, `host/mkw_glue.c`'s `hos_mem_report`) gives what
+the game has mapped; it is also said on the way out of memory, before the notice. With `HOS_MEM_MAP=1` the guest window's
+map follows it, walked on a thread of its own (it takes seconds): what is committed of the heap (and how much of that is
+resident, on Windows), of the address regions and of the rest. `committed on first touch` is the heap's memory the game
+touched (64 KB at a time, never given back), so far:
+
+```
+mem: at load <n> start|running|end|arrival's end: the game's mapped pages <MB> MB (peak <MB>), heap <MB> MB, address regions <MB> MB; committed on first touch <MB> MB; RAM <available> of <total> MB available, commit <MB> left; private <MB>, working set <MB>
+```
+
 ### The arbiter
 
 At every eviction pass (every 10 presents), the arbiter compares `pressure` (the driver's count less the free space the

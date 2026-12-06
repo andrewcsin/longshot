@@ -170,7 +170,7 @@ pub mod os {
     use super::super::{Fail, Pipe};
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc::Sender;
+    use std::sync::mpsc::SyncSender;
     use std::sync::{Arc, Condvar, Mutex, PoisonError};
     use std::time::Duration;
     use windows::Devices::Bluetooth::Advertisement::{
@@ -221,8 +221,9 @@ pub mod os {
     pub struct Watch(BluetoothLEAdvertisementWatcher);
 
     impl Watch {
-        /// Watching, actively (the manufacturer data can be in the scan response).
-        pub fn start(tx: Sender<(u64, super::Advert)>) -> windows::core::Result<Self> {
+        /// Watching, actively (the manufacturer data can be in the scan response). An advertisement that finds `tx`
+        /// full is dropped: the next one says the same.
+        pub fn start(tx: SyncSender<(u64, super::Advert)>) -> windows::core::Result<Self> {
             let w = BluetoothLEAdvertisementWatcher::new()?;
             w.SetScanningMode(BluetoothLEScanningMode::Active)?;
             let tx = Mutex::new(tx);
@@ -235,7 +236,7 @@ pub mod os {
                             continue;
                         }
                         if let Some(a) = super::advert(&bytes(&section.Data()?)?) {
-                            let _ = tx.lock().unwrap_or_else(PoisonError::into_inner).send((address, a));
+                            let _ = tx.lock().unwrap_or_else(PoisonError::into_inner).try_send((address, a));
                         }
                     }
                     Ok(())

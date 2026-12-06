@@ -271,6 +271,33 @@ pub fn start_settled(p: &impl Pipe, tries: u32, mut wait: impl FnMut()) -> Optio
     Some(left)
 }
 
+/// The controller's own Bluetooth address, asked over the cable: command 0x15, subcommand 1 with no host given only
+/// answers it, at 3 in the answer's data (8 + 3), low byte first as Windows gives an address. `None` when it is not
+/// answered, or the address is none.
+pub fn bluetooth_address(p: &impl Pipe) -> Option<u64> {
+    let mut back = [0u8; 0x40];
+    let n = command(p, &[0x15, 0x91, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00], &mut back).ok()?;
+    if n < 17 {
+        return None;
+    }
+    let mut a = [0u8; 8];
+    a[..6].copy_from_slice(&back[11..17]);
+    let a = u64::from_le_bytes(a);
+    (a != 0 && a != 0xffff_ffff_ffff).then_some(a)
+}
+
+/// No controller on the cable ([`on_cable`]).
+pub const NO_CABLE: u64 = 0;
+/// A controller on the cable that did not say its Bluetooth address: every controller over Bluetooth may be it.
+pub const CABLE_UNKNOWN: u64 = u64::MAX;
+
+/// Whether the controller at Bluetooth `address` is the one on the cable, `cable` being its address ([`NO_CABLE`],
+/// [`CABLE_UNKNOWN`]): its air link is then let go, the cable has it. Another controller keeps its air link.
+#[must_use]
+pub fn on_cable(cable: u64, address: u64) -> bool {
+    cable == CABLE_UNKNOWN || (cable != NO_CABLE && cable == address)
+}
+
 /// The pad's state from one input report.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
@@ -727,7 +754,7 @@ pub use os::start as start_driver;
 mod os {
     use super::{Calibration, Fail, Pipe, Play, Rumble, RumbleTest};
     use crate::winusb::{find_path, interface_class, open_file};
-    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, PoisonError};
     use windows_sys::Win32::Devices::HumanInterfaceDevice::{
         HIDP_CAPS, HIDP_STATUS_SUCCESS, HidD_FreePreparsedData, HidD_GetHidGuid, HidD_GetPreparsedData, HidP_GetCaps,
@@ -832,7 +859,6 @@ mod os {
             return None;
         }
         *told_busy = false;
-        CABLED.store(true, Ordering::SeqCst); // (before the start-up, which changes what the air link sends)
         let file = file?;
         let (mut ep_in, mut ep_out) = (0u8, 0u8);
         // SAFETY: zeroed descriptors are the calls' outputs.
@@ -867,6 +893,18 @@ mod os {
         }
         let (cal, started) = {
             let _l = dev.lock.lock().unwrap_or_else(PoisonError::into_inner);
+            // (which controller this is on Bluetooth, asked before the start-up, which changes what its air link sends:
+            // that link alone is let go, another controller's is kept; asked three times, as one still on the air
+            // can drop it)
+            let address = (0..3).find_map(|_| super::bluetooth_address(&*dev));
+            CABLED.store(address.unwrap_or(super::CABLE_UNKNOWN), Ordering::SeqCst);
+            match address {
+                Some(a) => tracing::info!("switch2: the controller on the cable is {a:012x} on Bluetooth"),
+                None => tracing::info!(
+                    "switch2: the controller on the cable did not say its Bluetooth address: no controller is taken \
+                     over Bluetooth while it is plugged in"
+                ),
+            }
             // (a controller just off Bluetooth answers its start-up once it has left the air: started again till then)
             let started = super::start_settled(&*dev, 4, || std::thread::sleep(std::time::Duration::from_millis(500)));
             if let Some(n @ 1..) = started {
@@ -1008,11 +1046,13 @@ mod os {
     static SHARED: [Shared; 2] = [Shared::new(), Shared::new()];
     const USB: usize = 0;
     const BT: usize = 1;
-    /// Whether a controller is on the cable: then none is taken over Bluetooth, and one there is let go. A controller
-    /// on Bluetooth that a cable is plugged into goes on sending over the air too, in another form once the cable's
-    /// start-up has run (the triggers' bits flickering, the motion still): the cable has it, the air link is dropped,
-    /// and a button wakes it on Bluetooth again once the cable is pulled.
-    static CABLED: AtomicBool = AtomicBool::new(false);
+    /// The Bluetooth address of the controller on the cable ([`super::on_cable`]; [`super::NO_CABLE`] none,
+    /// [`super::CABLE_UNKNOWN`] one that did not say it): that controller is not taken over Bluetooth, and let go
+    /// there. A controller on Bluetooth that a cable is plugged into goes on sending over the air too, in another form
+    /// once the cable's start-up has run (the triggers' bits flickering, the motion still): the cable has it, its air
+    /// link is dropped, and a button wakes it on Bluetooth again once the cable is pulled. Another controller keeps its
+    /// air link: one on each link is two players.
+    static CABLED: AtomicU64 = AtomicU64::new(super::NO_CABLE);
 
     extern "C" fn v_rumble<const L: usize>(_: *mut std::ffi::c_void, low: u16, high: u16) -> bool {
         SHARED[L].low.store(u32::from(low), Ordering::Relaxed);
@@ -1115,7 +1155,7 @@ mod os {
                 std::thread::sleep(std::time::Duration::from_millis(500));
             }
             let Some((usb, hid, cal)) = open(&mut told_busy) else {
-                CABLED.store(false, Ordering::SeqCst);
+                CABLED.store(super::NO_CABLE, Ordering::SeqCst);
                 std::thread::sleep(std::time::Duration::from_secs(2));
                 continue;
             };
@@ -1187,7 +1227,7 @@ mod os {
                 }
             };
             tracing::info!("switch2: the controller: {why}");
-            CABLED.store(false, Ordering::SeqCst);
+            CABLED.store(super::NO_CABLE, Ordering::SeqCst);
             *NOW.lock().unwrap_or_else(PoisonError::into_inner) = None;
             *hid_now.lock().unwrap_or_else(PoisonError::into_inner) = None;
             drop(pad);
@@ -1251,6 +1291,9 @@ mod os {
         }
     }
 
+    /// The advertisements [`ble_main`] holds unread at most: those heard while it is busy are dropped past them.
+    const ADVERTS: usize = 16;
+
     /// The Bluetooth link's thread: the controllers' advertisements watched, a Switch 2 Pro Controller pairing (SYNC
     /// held) or paired with this PC connected, paired, started and calibrated, then its reports given to its virtual
     /// pad until the link drops; one at a time.
@@ -1262,13 +1305,12 @@ mod os {
         use super::ble::{self, Take};
         use std::collections::{HashMap, HashSet};
         use std::time::{Duration, Instant};
-        let Some(host) = ble::os::adapter() else {
-            tracing::info!("switch2: no Bluetooth LE adapter: a Switch 2 Pro Controller over USB only");
-            return;
-        };
-        let (tx, rx) = std::sync::mpsc::channel();
+        // (the advertisements heard, a few at most: while a controller is connected none is read, and those heard
+        // meanwhile are let go)
+        let (tx, rx) = std::sync::mpsc::sync_channel(ADVERTS);
         let mut watch = None;
-        let (mut told_watch, mut told_unwatched) = (false, false);
+        let mut host = None;
+        let (mut told_watch, mut told_unwatched, mut told_adapter) = (false, false, false);
         let mut told = HashSet::new();
         let mut later: HashMap<u64, Instant> = HashMap::new();
         loop {
@@ -1277,6 +1319,21 @@ mod os {
             }
             if !watch.as_ref().is_some_and(ble::os::Watch::alive) {
                 watch = None; // (the radio stopped it: switched off, or reset)
+                // (the adapter looked for again: one plugged in after the start, or another one, with its address)
+                host = ble::os::adapter();
+                let Some(h) = host else {
+                    if !std::mem::replace(&mut told_adapter, true) {
+                        tracing::info!(
+                            "switch2: no Bluetooth LE adapter: a Switch 2 Pro Controller over USB only, until one is \
+                             plugged in or switched on"
+                        );
+                    }
+                    std::thread::sleep(Duration::from_secs(5));
+                    continue;
+                };
+                if std::mem::replace(&mut told_adapter, false) {
+                    tracing::info!("switch2: a Bluetooth LE adapter is there now ({h:012x})");
+                }
                 match ble::os::Watch::start(tx.clone()) {
                     Ok(w) => {
                         if !std::mem::replace(&mut told_watch, true) {
@@ -1296,6 +1353,7 @@ mod os {
                     }
                 }
             }
+            let Some(host) = host else { continue };
             let Ok((address, a)) = rx.recv_timeout(Duration::from_secs(5)) else { continue };
             let pairing = match ble::take(&a, host) {
                 Take::No => continue,
@@ -1311,7 +1369,9 @@ mod os {
                 Take::Pair => true,
                 Take::Ours => false,
             };
-            if CABLED.load(Ordering::SeqCst) || later.get(&address).is_some_and(|t| Instant::now() < *t) {
+            if super::on_cable(CABLED.load(Ordering::SeqCst), address)
+                || later.get(&address).is_some_and(|t| Instant::now() < *t)
+            {
                 continue;
             }
             let link = match ble::os::Link::connect(address) {
@@ -1371,8 +1431,8 @@ mod os {
             let (mut silent, mut told_reports) = (0, false);
             let (mut counted, mut since) = (0u32, Instant::now()); // (the reports' rate, said once: the link's interval)
             let why = loop {
-                if CABLED.load(Ordering::SeqCst) {
-                    break "a controller is on the cable: the cable has it";
+                if super::on_cable(CABLED.load(Ordering::SeqCst), address) {
+                    break "it is on the cable now: the cable has it";
                 }
                 match link.next_report(std::time::Duration::from_secs(1)) {
                     Ok(body) => {
@@ -1729,6 +1789,26 @@ mod tests {
         let f = Fake::default();
         f.answers.borrow_mut().push_back(Err(Fail::Broken));
         assert_eq!(start_settled(&f, 3, || {}), None, "one that could not be sent");
+    }
+
+    #[test]
+    fn the_cable_asks_the_controller_s_bluetooth_address_and_lets_go_of_that_controller_alone() {
+        // (ndeadly's example answer: 01 04 01, then the address 98:e2:55:c2:16:88 low byte first)
+        let f = Fake::default();
+        let mut answer = vec![0x15, 0x91, 0x00, 0x01, 0x00, 0x09, 0x00, 0x00];
+        answer.extend_from_slice(&[0x01, 0x04, 0x01, 0x88, 0x16, 0xc2, 0x55, 0xe2, 0x98]);
+        f.answers.borrow_mut().push_back(Ok(answer));
+        assert_eq!(bluetooth_address(&f), Some(0x98e2_55c2_1688));
+        assert_eq!(f.written.borrow()[0], [0x15, 0x91, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00], "no host given");
+        // (unanswered, or only its header echoed: none)
+        assert_eq!(bluetooth_address(&Fake::default()), None);
+        assert_eq!(bluetooth_address(&Fake { echo: true, ..Fake::default() }), None);
+        // (that controller's air link is let go, another's kept; one that did not say: every one)
+        let (cabled, other) = (0x98e2_55c2_1688, 0x98e2_55c2_1689);
+        assert!(on_cable(cabled, cabled));
+        assert!(!on_cable(cabled, other), "another controller keeps its air link");
+        assert!(!on_cable(NO_CABLE, cabled));
+        assert!(on_cable(CABLE_UNKNOWN, other));
     }
 
     #[test]

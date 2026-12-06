@@ -88,22 +88,6 @@ pub fn range(addr: u64, len: u64) -> Option<NonNull<u8>> {
     }
 }
 
-/// Host address corresponding to guest zero for a flat window of at least `end` bytes.
-/// Every kernel access must separately validate its complete 64-bit range against the guest window.
-/// The pointer does not guarantee physical backing for each page. Callers check outputs against the
-/// image and mark guest writes. With the fake host, only explicitly mapped ranges have backing.
-#[must_use]
-pub fn kernel_window(end: u64) -> Option<NonNull<u8>> {
-    #[cfg(not(feature = "fake"))]
-    {
-        range(0, end)
-    }
-    #[cfg(feature = "fake")]
-    {
-        crate::fake::window_base(end)
-    }
-}
-
 /// The guest bytes at `addr` copied into `out` without ever faulting: `false` when any of them is outside the guest
 /// window or, on Windows, on a page with no memory behind it now (the heap is committed as the game touches it, and
 /// pages it gives back are decommitted: a plain read would fault and commit the page). For reads of memory the game

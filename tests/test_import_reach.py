@@ -6,7 +6,9 @@ import_in_background, memory_note_gpu_write, memory_guest_imported) stopped 1 Gi
 import: the same bytes were imported twice. tests/import_reach_test.cpp records imports as ranges (no payload, no Vulkan, no
 game) and checks that every scan finds the large import, and that import_reach.h's bound counts exactly the live imports.
 The source check: the table has no way in or out but imported_add and imported_take, which keep that count, and no scan
-keeps the 1 GiB stop.
+keeps the 1 GiB stop. Where the tree has gpu/vk/import_grow.h, the same fixture runs import_in_background's range grown over
+an import and bg_drain's take-in: what each refuses (a mirror, a write in place not done, GPU-only bytes, past import_span, a
+held range), and RX_VK_ASYNC_GROW=0.
 
 python -I -B tests/test_import_reach.py --headers <Vulkan headers> [--cxx clang++] [--source <tree>]
 """
@@ -23,9 +25,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
 from area_settings import SETTINGS_CXX  # noqa: E402
 # (tests/import_reach_test.cpp: one case each, each in a process of its own; "header" only where import_reach.h exists)
-CASES = ["span", "lookup", "query", "note", "drain", "takein", "takein-written", "background", "prefetch", "retire"]
+CASES = ["span", "lookup", "query", "note", "drain", "takein", "takein-written", "takein-mirrored", "takein-off",
+         "takein-off-start", "grow", "grow-off", "background", "prefetch", "retire"]
 ADD = "std::map<uint64_t, Pool>::iterator imported_add("
 TAKE = "std::map<uint64_t, Pool>::node_type imported_take("
+GROW_ON = "bool async_grow_on() {"
 
 
 def block(text, marker):
@@ -46,6 +50,8 @@ def excerpts(memory):
     types = "\n".join(block(fast, marker) for marker in ("inline uint64_t read_span_heat_cap()", "inline uint64_t read_span_heat_of(")) + "\n"
     types += "\n".join(block(memory, marker) + ";" for marker in ("struct Pool {", "struct GuestPool {"))
     code = ""
+    if GROW_ON in memory:   # (RX_VK_ASYNC_GROW, read once: bg_drain, pool_lookup and import_in_background ask it)
+        code += block(memory, GROW_ON) + "\n"
     if reach:
         start = memory.index("import_reach::Reach live_reach;")
         code += memory[start:memory.index(";", start) + 1] + "\n" + block(memory, ADD) + "\n" + block(memory, TAKE) + "\n"

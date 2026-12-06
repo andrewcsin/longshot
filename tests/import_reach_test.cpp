@@ -21,6 +21,7 @@
 #include "gpu/vk/import_hold.h"   // (pool_lookup's held-retry line names ImportHolds::kGapMs)
 #if __has_include("gpu/vk/import_grow.h")   // (import_in_background next to an import, bg_drain: a tree that has it)
 #include "gpu/vk/import_grow.h"
+static_assert(import_grow::kWhys <= 16, "st_bg_grow_refused, below, counts every Why");
 #endif
 
 namespace mkwvk {
@@ -97,11 +98,15 @@ static void early_in_place_write(uint64_t, uint64_t, uint64_t) {}
 static std::vector<std::pair<uint64_t, Pool>> bg_ready;
 static int64_t st_bg_waits, st_prefetch_sent, st_prefetch_used, st_prefetch_dropped, st_async_sent, st_async_copies;
 static int64_t st_async_bytes, st_async_reused, st_async_late, st_async_unread;   // (async_copy_binding's, in the log line)
-static int64_t st_bg_grow_sent, st_bg_grown, st_bg_grow_refused[5];   // (import_grow.h's, in the same line)
-static int env_on_or(const char*, int def) { return def; }   // (RX_VK_ASYNC_GROW: its default)
+static int64_t st_bg_grow_sent, st_bg_grown, st_bg_grow_refused[16];   // (import_grow.h's, in the same line: kWhys of them)
+static uint64_t bg_current = UINT64_MAX;   // (the background's import being made: none here, no thread)
+static int grow_env = -1;   // (RX_VK_ASYNC_GROW as a case sets it; -1 unset. Read once, by async_grow_on)
+static int env_on_or(const char* name, int def) { return grow_env >= 0 && !std::strcmp(name, "RX_VK_ASYNC_GROW") ? grow_env : def; }
 static bool async_copy_late(uint64_t, uint64_t) { return false; }   // (no write-back or late capture here: tests/test_async_copy.py)
+static ImportHolds import_holds;   // (ranges the driver refused not long ago; the clock is import_now_ms's)
+static std::mutex import_holds_mu;
 static std::vector<Pool*> mirror_wanted, sparse_wanted;
-static uint64_t mem_rec_value = 7, mirror_epoch = 10;
+static uint64_t mem_rec_value = 7, mem_completed = 6, mirror_epoch = 10;
 static int failures;
 [[maybe_unused]] static std::atomic<int64_t> st_imports_made{0}, st_imports_refused{0}, st_imports_held{0};   // (pool_lookup's attempts, #859)
 static thread_local bool import_cooling;
@@ -138,6 +143,16 @@ static void reach_counts_the_table() {   // (live_reach is exactly the spans in 
 #else
 static void reach_counts_the_table() {}
 #endif
+
+// (Pool::direct_write_value, the GPU's writes in place by submission: a tree without it, --source, compiles and fails the checks
+// that read it)
+template <class P> static void set_direct_write(P& p, uint64_t v) {
+    if constexpr (requires { p.direct_write_value; }) p.direct_write_value = v;
+}
+template <class P> static uint64_t direct_write(const P& p) {
+    if constexpr (requires { p.direct_write_value; }) return p.direct_write_value;
+    else return 0;
+}
 
 // The merge escape leaves a 4 GiB import A over the 16 MiB chunk C inside it: a state the source allows today
 // (pool_lookup: "would take in ... pools: left overlapping"); and a game pool above 1 GiB, imported whole, is another
@@ -218,17 +233,22 @@ static void run(const char* only) {
         check(imported.size() == tables && live_allocations() == 2, "a background import inside a live import above 1 GiB was published");
         reach_counts_the_table();
     }
-    if (want("takein") || want("takein-written")) {   // A grown import drained over two live ones it holds whole
-        // (import_in_background grew a binding's chunks over them): both taken in and retired, the table disjoint and its reach
-        // counted, the page table at the new import, and it is as recently bound as they were (not idle at once:
-        // imports_give_back). One the GPU wrote through its mirror since the range was sent: dropped, both left as they are
-        const bool written = want("takein-written");
+    if (want("takein") || want("takein-written") || want("takein-mirrored") || want("takein-off")) {
+        // A grown import drained over two live ones it holds whole (import_in_background grew a binding's chunks over them):
+        // both taken in and retired, the table disjoint and its reach counted, the page table at the new import, and it is as
+        // recently bound as they were (not idle at once: imports_give_back) and as written in place. Dropped, both left as they
+        // are: one the GPU wrote through its mirror since the range was sent, one with a mirror since (the drain binds
+        // nothing: the new pool would have none), or RX_VK_ASYNC_GROW=0 (only the import at its own start, as before growth)
+        const bool written = want("takein-written"), mirrored = want("takein-mirrored"), off = want("takein-off");
+        if (off) grow_env = 0;
         reset();
         put(base, base + chunk_bytes);
         put(base + chunk_bytes, base + 2 * chunk_bytes);
         imported.find(base)->second.last_value = 5;
         imported.find(base + chunk_bytes)->second.last_value = 6;
+        set_direct_write(imported.find(base + chunk_bytes)->second, 4);
         imported.find(base + chunk_bytes)->second.gpu_written = written;
+        if (mirrored) imported.find(base + chunk_bytes)->second.mstate = Pool::MIRROR_WANTED;
         Pool b;
         check(import_pool(base, base + 3 * chunk_bytes, b), "fixture background import");
         b.prefetched = true;
@@ -236,19 +256,87 @@ static void run(const char* only) {
         const int64_t dropped = st_prefetch_dropped;
         bg_drain();
         reach_counts_the_table();
-        if (written) {
+        if (written || mirrored || off) {
             check(imported.size() == 2 && retired_pools.empty() && live_allocations() == 2 && st_prefetch_dropped == dropped + 1,
-                  "a grown import over one the GPU wrote through its mirror was taken in (the copy served meanwhile missed its "
-                  "bytes, and its mirror's wait to be inherited may end before the new pool is bound)");
+                  written ? "a grown import over one the GPU wrote through its mirror was taken in (the copy served meanwhile "
+                            "missed its bytes, and its mirror's wait to be inherited may end before the new pool is bound)"
+                  : mirrored ? "a grown import over one with a mirror was taken in: the new pool has none, and the page table "
+                               "points shaders at guest memory the game's threads write meanwhile"
+                             : "with RX_VK_ASYNC_GROW=0 a background import took in one past its own start");
         } else {
             check(imported.size() == 1 && retired_pools.size() == 2, "the grown import did not take in the two it holds");
             const Pool& p = imported.begin()->second;
             check(p.lo == base && p.hi == base + 3 * chunk_bytes, "the grown import's range");
             check(p.last_value == 6, "the grown import is idle at once: the pools it took in were bound at 5 and 6");
+            check(direct_write(p) == 4, "the grown import forgot the GPU's write in place in a pool it took in");
             check(!table_sets.empty() && table_sets.back()[0] == base && table_sets.back()[1] == base + 3 * chunk_bytes &&
                       table_sets.back()[2] == p.address, "the page table does not point at the grown import");
         }
     }
+#if __has_include("gpu/vk/import_grow.h")
+    if (want("grow") || want("grow-off")) {   // import_in_background, a read binding across an import's end into the next chunk
+        // Sent grown over the import, [base, base + 2 chunks); refused, and left to the synchronous path, over one with a
+        // mirror, one written in place by a submission not done yet, one the GPU wrote past its copy, past import_span, to a
+        // range held after the driver refused it, or with RX_VK_ASYNC_GROW=0. A binding next to no import: sent as before
+        const bool off = want("grow-off");
+        if (off) grow_env = 0;
+        using W = import_grow::Why;
+        const auto refused = [](W w) { return st_bg_grow_refused[(int)w]; };
+        const auto send = [](uint64_t span, auto&& before) {
+            reset();
+            span_bytes = span;
+            import_holds = {};
+            put(base, base + chunk_bytes);
+            before(imported.find(base)->second);
+            return import_in_background(base + chunk_bytes - 64, 128);
+        };
+        const auto nothing = [](Pool&) {};
+        if (off) {
+            check(!send(64 * MiB, nothing) && bg_queue.empty() && refused(W::kOff) == 1,
+                  "with RX_VK_ASYNC_GROW=0 a binding next to an import was sent to the background");
+        } else {
+            check(send(64 * MiB, nothing) && bg_queue.size() == 1 && bg_queue[0].first == base &&
+                      bg_queue[0].second == base + 2 * chunk_bytes && bg_inflight.count(base) && st_bg_grow_sent == 1,
+                  "a binding across an import's end was not sent grown over it");
+            check(!send(64 * MiB, [](Pool& p) { p.mstate = Pool::MIRROR_ON; }) && bg_queue.empty() && refused(W::kMirrored) == 1,
+                  "a binding next to an import with a mirror was sent: drained, the new pool would have none");
+            check(!send(64 * MiB, [](Pool& p) { p.mstate = Pool::MIRROR_WANTED; }) && refused(W::kMirrored) == 2,
+                  "a binding next to an import whose mirror is wanted was sent");
+            check(!send(64 * MiB, [](Pool& p) { set_direct_write(p, mem_rec_value); }) && bg_queue.empty() &&
+                      refused(W::kWriting) == 1,
+                  "a binding next to an import the GPU writes in place, in a submission not done, was sent: its copy reads guest "
+                  "memory before that write");
+            check(send(64 * MiB, [](Pool& p) { set_direct_write(p, mem_completed); }) && bg_queue.size() == 1,
+                  "a binding next to an import written in place by a submission the GPU is past was refused");
+            check(!send(64 * MiB, [](Pool& p) { p.gpu_only = true; }) && refused(W::kGpuOnly) == 1,
+                  "a binding next to an import with GPU-only bytes was sent");
+            check(!send(64 * MiB, [](Pool&) { import_holds.deny_for(base, base + 2 * chunk_bytes, import_now_ms()); }) &&
+                      bg_queue.empty() && refused(W::kHeld) == 1,
+                  "a binding was sent grown to a range the driver refused not long ago: the background's import is held at once");
+            check(!send(16 * MiB, nothing) && bg_queue.empty() && refused(W::kTooLarge) == 1,
+                  "a binding was sent grown past import_span");
+            reset();   // (next to no import, span 0: the binding's chunk, as before growth)
+            const int64_t grown = st_bg_grow_sent;
+            check(import_in_background(base + 5 * chunk_bytes + 16, 64) && bg_queue.size() == 1 &&
+                      bg_queue[0].first == base + 5 * chunk_bytes && bg_queue[0].second == base + 6 * chunk_bytes &&
+                      st_bg_grow_sent == grown,
+                  "a binding next to no import was not sent as its chunk");
+        }
+    }
+    if (want("takein-off-start")) {   // RX_VK_ASYNC_GROW=0: the import at its own start is still taken in, as before growth
+        grow_env = 0;
+        reset();
+        put(base, base + chunk_bytes);
+        Pool b;
+        check(import_pool(base, base + 2 * chunk_bytes, b), "fixture background import");
+        b.prefetched = true;
+        bg_ready.push_back({b.lo, b});
+        bg_drain();
+        check(imported.size() == 1 && imported.begin()->second.hi == base + 2 * chunk_bytes && retired_pools.size() == 1,
+              "with RX_VK_ASYNC_GROW=0 a background import did not take in the smaller one at its own start");
+        reach_counts_the_table();
+    }
+#endif
     if (want("background")) {   // A read binding inside A is covered: nothing goes to the background importer
         large_over_small();
         check(!import_in_background(base + 3 * GiB, 4096) && bg_queue.empty() && !bg_starts,

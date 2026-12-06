@@ -58,7 +58,7 @@ static const auto& settings_start() {
     return fixture_settings;
 }
 #define CHECK(x) do { if(!(x)){std::fprintf(stderr,"FAIL:%d %s\\n",__LINE__,#x);std::exit(1);} }while(0)
-struct Pool { uint64_t lo=0,hi=0,range_lo=0,range_hi=0,address=0; bool prefetched=false,gpu_only=false,gpu_written=false; uint8_t trims=0; uint64_t trim_epoch=0,last_value=0; };
+struct Pool { uint64_t lo=0,hi=0,range_lo=0,range_hi=0,address=0; bool prefetched=false,gpu_only=false,gpu_written=false; uint8_t trims=0; uint64_t trim_epoch=0,last_value=0,direct_write_value=0; };
 '''+guest_pool+''';
 std::vector<GuestPool> guest_pools;
 std::map<uint64_t,Pool> imported;
@@ -70,6 +70,7 @@ int64_t st_bg_waits=0,st_prefetch_used=0,st_prefetch_sent=0,st_prefetch_dropped=
 std::atomic<int64_t> st_imports_made{0},st_imports_refused{0},st_imports_held{0}; // (pool_lookup's: made, refused, held)
 struct { bool external_memory_host=true; } dev;
 std::mutex bg_mu;std::condition_variable bg_done_cv,bg_cv;std::map<uint64_t,uint64_t> bg_inflight;
+uint64_t bg_current=UINT64_MAX; bool async_grow_on() { return true; } // (no background import being made; RX_VK_ASYNC_GROW's default)
 std::deque<std::pair<uint64_t,uint64_t>> bg_queue;
 void bg_start() { bg_starts++; } // Recording spy: no thread or GPU import is started.
 void logf(const char*,...){} void bg_drain(){}

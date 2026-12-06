@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <utility>
 #define CHECK(c) do { if (!(c)) { std::fprintf(stderr, "CHECK failed line %d: %s\n", __LINE__, #c); std::exit(1); } } while (0)
 
 using import_grow::Import;
@@ -11,6 +12,7 @@ using import_grow::Why;
 
 static constexpr uint64_t MB = 1ull << 20, C = 4 * MB, A = 0x1000000000ull;
 static std::map<uint64_t, Import> imported;   // (by start, disjoint, as vk_memory.cpp's table)
+static std::vector<std::pair<uint64_t, uint64_t>> holds;   // (ranges the driver refused not long ago: ImportHolds)
 static int asked;
 static std::vector<Import> overlapping(uint64_t lo, uint64_t hi) {
     asked++;
@@ -19,11 +21,17 @@ static std::vector<Import> overlapping(uint64_t lo, uint64_t hi) {
         if (o.lo < hi && o.hi > lo) out.push_back(o);
     return out;
 }
-static void add(uint64_t lo, uint64_t hi, bool gpu_only = false, bool gpu_written = false) {
-    imported[lo] = {lo, hi, gpu_only, gpu_written};
+static bool held(uint64_t lo, uint64_t hi) {
+    for (const auto& [a, b] : holds)
+        if (a == lo && b == hi) return true;
+    return false;
 }
-static import_grow::Range grow(uint64_t lo, uint64_t hi, bool on = true) {
-    return import_grow::grow(lo, hi, on, overlapping);
+static void add(uint64_t lo, uint64_t hi, bool gpu_only = false, bool gpu_written = false, bool mirrored = false,
+                bool writing = false) {
+    imported[lo] = {lo, hi, gpu_only, gpu_written, mirrored, writing};
+}
+static import_grow::Range grow(uint64_t lo, uint64_t hi, bool on = true, uint64_t most = import_grow::kMost) {
+    return import_grow::grow(lo, hi, on, most, overlapping, held);
 }
 
 int main() {
@@ -48,8 +56,9 @@ int main() {
     imported.clear(), add(A, A + C);
     r = grow(A + C, A + 2 * C);
     CHECK(r.why == Why::kGrown && r.lo == A + C && r.hi == A + 2 * C);
+
     // refused, the synchronous path's: over an import the GPU wrote past what is copied back (its bytes in its mirror alone,
-    // and the copy served meanwhile reads guest memory); the switch off; past 1 GB
+    // and the copy served meanwhile reads guest memory)
     imported.clear(), add(A, A + C, true);
     CHECK(grow(A, A + 2 * C).why == Why::kGpuOnly);
     imported.clear(), add(A, A + C), add(A + C, A + 2 * C, true);
@@ -60,36 +69,80 @@ int main() {
     imported.clear(), add(A, A + C), add(A + C, A + 2 * C, false, true);
     CHECK(grow(A + C / 2, A + C + C / 2).why == Why::kGpuWritten);
     CHECK(grow(A + 3 * C, A + 4 * C).why == Why::kGrown);   // (one apart from it: as it is)
+    // (with a mirror, on or wanted: the drain would take it in with none, and the page table point at guest memory)
+    imported.clear(), add(A, A + C, false, false, true);
+    CHECK(grow(A, A + 2 * C).why == Why::kMirrored);
+    imported.clear(), add(A, A + C), add(A + C, A + 2 * C, false, false, true);
+    CHECK(grow(A + C / 2, A + C + C / 2).why == Why::kMirrored);
+    // (written in place by a submission not done yet: the copy served meanwhile would read guest memory before that write)
+    imported.clear(), add(A, A + C, false, false, false, true);
+    CHECK(grow(A, A + 2 * C).why == Why::kWriting);
+    imported.clear(), add(A, A + 2 * C), add(A + 2 * C, A + 3 * C, false, false, false, true);
+    CHECK(grow(A + C, A + 2 * C + C / 2).why == Why::kWriting);   // (reached once grown over the first)
+    // the switch off
     imported.clear(), add(A, A + C);
     CHECK(grow(A, A + 2 * C, false).why == Why::kOff);
     CHECK(grow(A + 4 * C, A + 5 * C, false).why == Why::kGrown);   // (the switch only matters next to an import)
-    imported.clear(), add(A, A + import_grow::kMost);
-    CHECK(grow(A + import_grow::kMost - C, A + import_grow::kMost + C).why == Why::kTooLarge);
-    CHECK(grow(A + import_grow::kMost - C, A + import_grow::kMost).why == Why::kGrown);   // (1 GB exactly: as the merge takes)
 
-    // drained: the imports it holds whole are taken in; one reaching past it, or one the GPU wrote past its copy since the range
-    // was sent (its bytes in its mirror alone: the synchronous path takes it in, at a binding), drops it
+    // past most (64 MB, or import_span when it is less): refused once grown past it, and the binding's own chunks as before
+    imported.clear(), add(A, A + import_grow::kMost - C);
+    CHECK(grow(A + import_grow::kMost - 2 * C, A + import_grow::kMost + C).why == Why::kTooLarge);
+    r = grow(A + import_grow::kMost - 2 * C, A + import_grow::kMost);
+    CHECK(r.why == Why::kGrown && r.lo == A && r.hi == A + import_grow::kMost);   // (64 MB exactly)
+    CHECK(grow(A + import_grow::kMost - 2 * C, A + import_grow::kMost, true, 32 * MB).why == Why::kTooLarge);   // (a lesser span)
+    imported.clear();   // (a binding whose chunks alone are larger, next to no import: sent as before growth)
+    CHECK(grow(A, A + 2 * import_grow::kMost).why == Why::kGrown);
+    CHECK(grow(A, A + 2 * C, true, 0).why == Why::kGrown);   // (RX_VK_IMPORT_SPAN_MB=1: no growth, nothing to grow)
+    imported.clear(), add(A, A + C);
+    CHECK(grow(A, A + 2 * C, true, 0).why == Why::kTooLarge);   // (and no growth there)
+
+    // grown to a range the driver refused not long ago: held, the synchronous path tries a narrower plan. The binding's own
+    // chunks are sent as before growth, held or not (import_pool returns at once for those, as it did)
+    imported.clear(), add(A, A + C), holds = {{A, A + 2 * C}};
+    CHECK(grow(A + C / 2, A + 2 * C).why == Why::kHeld);
+    holds = {{A + C, A + 2 * C}};
+    CHECK(grow(A + C / 2, A + 2 * C).why == Why::kGrown);   // (another range held: grown)
+    imported.clear(), add(A + C, A + 2 * C), holds = {{A, A + 2 * C}};
+    r = grow(A, A + 2 * C);   // (holding an import whole, its ends where they were: held too)
+    CHECK(r.why == Why::kHeld && r.over);
+    imported.clear(), holds = {{A, A + C}};
+    CHECK(grow(A, A + C).why == Why::kGrown);
+    holds.clear();
+
+    // drained: the imports it holds whole are taken in; one reaching past it, or one the GPU wrote past its copy or that has a
+    // mirror since the range was sent (the synchronous path takes it in, at a binding, and its mirror with it), drops it
     using import_grow::takes_in;
     CHECK(takes_in(A, A + 2 * C, {}));
     CHECK(takes_in(A, A + 2 * C, {{A, A + C, false, false}}));
     CHECK(takes_in(A, A + 4 * C, {{A, A + C, false, false}, {A + 2 * C, A + 4 * C, false, false}}));
     CHECK(!takes_in(A, A + 4 * C, {{A, A + C, false, false}, {A + 2 * C, A + 4 * C, true, false}}));   // (GPU-only since)
     CHECK(!takes_in(A, A + 4 * C, {{A, A + C, false, false}, {A + 2 * C, A + 4 * C, false, true}}));   // (written since)
+    CHECK(!takes_in(A, A + 4 * C, {{A, A + C, false, false}, {A + 2 * C, A + 4 * C, false, false, true}}));   // (mirrored since)
     CHECK(!takes_in(A, A + 2 * C, {{A, A + C, true, false}}));   // (the import at its own start too)
+    CHECK(!takes_in(A, A + 2 * C, {{A, A + C, false, false, true}}));
     CHECK(!takes_in(A, A + 2 * C, {{A + C, A + 3 * C, false, false}}));   // (grown further by a synchronous import meanwhile)
     CHECK(!takes_in(A + C, A + 2 * C, {{A, A + 2 * C, false, false}}));   // (a chunk imported ahead that an import since covers in part)
+    // (in place now is no reason to drop it: guest memory is the import's, and the write lands in both)
+    CHECK(takes_in(A, A + 2 * C, {{A, A + C, false, false, false, true}}));
+    // the switch off: only the import at its own start, as before growth
+    CHECK(takes_in(A, A + 2 * C, {{A, A + C, false, false}}, false));
+    CHECK(!takes_in(A, A + 2 * C, {{A + C, A + 2 * C, false, false}}, false));
+    CHECK(!takes_in(A, A + 4 * C, {{A, A + C, false, false}, {A + 2 * C, A + 4 * C, false, false}}, false));
+    CHECK(takes_in(A, A + 2 * C, {}, false));
 
     // a lookup waits for an import under way that will hold its range: its own, a chunk of it imported ahead, or one grown
+    // while it is being made (one queued behind others: the lookup imports its own range)
     using import_grow::waited_for;
     const uint64_t lo = A + C + 16, hi = A + C + 64;   // (a binding in the second chunk)
-    CHECK(waited_for(lo, lo + C, lo, hi, A + C, A + 2 * C, false));            // (the range's own, by pool)
-    CHECK(waited_for(A + C, A + 2 * C, lo, hi, A + C, A + 2 * C, true));       // (its chunk)
-    CHECK(waited_for(A, A + 2 * C, lo, hi, A + C, A + 2 * C, true));           // (grown from the chunk below over it)
-    CHECK(!waited_for(A, A + C, lo, hi, A + C, A + 2 * C, true));              // (the chunk below alone: not for it)
-    CHECK(!waited_for(A, A + C + 32, lo, hi, A + C, A + 2 * C, true));         // (one that reaches into it but not past it)
+    CHECK(waited_for(lo, lo + C, lo, hi, A + C, A + 2 * C, false, false));            // (the range's own, by pool)
+    CHECK(waited_for(A + C, A + 2 * C, lo, hi, A + C, A + 2 * C, true, false));       // (its chunk, queued or not)
+    CHECK(waited_for(A, A + 2 * C, lo, hi, A + C, A + 2 * C, true, true));            // (grown from the chunk below over it, started)
+    CHECK(!waited_for(A, A + 2 * C, lo, hi, A + C, A + 2 * C, true, false));          // (the same, still queued)
+    CHECK(!waited_for(A, A + C, lo, hi, A + C, A + 2 * C, true, true));               // (the chunk below alone: not for it)
+    CHECK(!waited_for(A, A + C + 32, lo, hi, A + C, A + 2 * C, true, true));          // (one that reaches into it but not past it)
     // (by pool: the lookup finds its import by its own start after the wait, so only that one is waited for)
-    CHECK(waited_for(lo, hi, lo, hi, lo, hi, false));
-    CHECK(!waited_for(A, A + 2 * C, lo, hi, lo, hi, false));
+    CHECK(waited_for(lo, hi, lo, hi, lo, hi, false, false));
+    CHECK(!waited_for(A, A + 2 * C, lo, hi, lo, hi, false, true));
     std::printf("import_grow: ok\n");
     return 0;
 }

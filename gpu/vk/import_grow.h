@@ -17,55 +17,80 @@ struct Import {
     // when the write-back was left out (wb_leave_out: large buffers the CPU never reads), so its mirror can be newer than guest
     // memory as gpu_only's is)
     bool gpu_written;
+    // (its mirror is on or wanted: the page table points shaders at the mirror, filled from the captures as submitted. Taken
+    // in by the drain, which binds nothing, the new pool would have no mirror until a binding of it made one, and the table
+    // would point at guest memory meanwhile, which the game's threads write for their next frames)
+    bool mirrored = false;
+    // (the GPU writes it in place in a submission not done yet (Pool::direct_write_value past mem_completed): the copy the
+    // binding is served meanwhile reads guest memory when it is recorded, before that write lands, where the synchronous
+    // path's binding reads the pool in queue order, after it)
+    bool writing = false;
 };
 
-enum class Why { kGrown, kOff, kGpuOnly, kGpuWritten, kTooLarge };
+enum class Why { kGrown, kOff, kGpuOnly, kGpuWritten, kTooLarge, kMirrored, kWriting, kHeld };
+constexpr int kWhys = (int)Why::kHeld + 1;   // (the last: vk_memory.cpp counts each, st_bg_grow_refused)
 struct Range {
     uint64_t lo, hi;
     Why why;
+    bool over = false;   // (it overlaps an import: grown over it, or holding it whole as it is. Before growth: not sent)
 };
 
-/// No larger than pool_lookup's merge takes in (its 1 GB)
-constexpr uint64_t kMost = 1ull << 30;
+/// The most a range grows to (the caller passes the lesser of this and import_span): the background thread holds the import
+/// gate (import_gate.h) for its whole import, and a replay import asking meanwhile waits for it; and it stays within one
+/// dma-buf at udmabuf's default limit (64 MB) on Linux
+constexpr uint64_t kMost = 64ull << 20;
 
 /// [lo, hi), the binding's chunks, grown over every import it overlaps until none reaches past it (overlapping(lo, hi): the imports
 /// that overlap [lo, hi), as a std::vector<Import>). Not grown, and the binding left to the synchronous path as before: with
-/// RX_VK_ASYNC_GROW=0 (on false), over an import the GPU wrote past what is copied back or through its mirror (the copy the
-/// binding is served meanwhile reads guest memory, which may not have those bytes, where the synchronous path's pool inherits
-/// that mirror), or past kMost. With no import there: [lo, hi) as it is
-template <class Overlapping>
-Range grow(uint64_t lo, uint64_t hi, bool on, Overlapping overlapping) {
+/// RX_VK_ASYNC_GROW=0 (on false); over an import the GPU wrote past what is copied back or through its mirror, or writes in place
+/// now (the copy the binding is served meanwhile reads guest memory, which may not have those bytes yet, where the synchronous
+/// path's pool inherits that mirror or reads in queue order); over one with a mirror (the drain would take it in with none);
+/// past most; or a range the driver refused not long ago (held(lo, hi): ImportHolds; the background's import would be held at
+/// once, where the synchronous path tries a narrower plan). With no import there: [lo, hi) as it is, sent as before growth
+/// whatever its size or hold
+template <class Overlapping, class Held>
+Range grow(uint64_t lo, uint64_t hi, bool on, uint64_t most, Overlapping overlapping, Held held) {
+    bool over = false;
     for (bool grew = true; grew;) {
         grew = false;
         for (const Import& o : overlapping(lo, hi)) {
-            if (!on) return {lo, hi, Why::kOff};
-            if (o.gpu_only) return {lo, hi, Why::kGpuOnly};
-            if (o.gpu_written) return {lo, hi, Why::kGpuWritten};
+            over = true;
+            if (!on) return {lo, hi, Why::kOff, over};
+            if (o.gpu_only) return {lo, hi, Why::kGpuOnly, over};
+            if (o.gpu_written) return {lo, hi, Why::kGpuWritten, over};
+            if (o.mirrored) return {lo, hi, Why::kMirrored, over};
+            if (o.writing) return {lo, hi, Why::kWriting, over};
             if (o.lo < lo) lo = o.lo, grew = true;
             if (o.hi > hi) hi = o.hi, grew = true;
         }
+        if (over && hi - lo > most) return {lo, hi, Why::kTooLarge, over};
     }
-    if (hi - lo > kMost) return {lo, hi, Why::kTooLarge};
-    return {lo, hi, Why::kGrown};
+    if (over && held(lo, hi)) return {lo, hi, Why::kHeld, over};
+    return {lo, hi, Why::kGrown, over};
 }
 
 /// An import the background made, [lo, hi), against the imports it overlaps when it is drained: true when it holds each whole
 /// (they are taken in). False, and it is dropped, the imports left as they are: one reaches past it (a chunk imported ahead that
-/// an import made since covers in part, or one grown over an import that a synchronous one has grown further meanwhile), or the
-/// GPU has written one since the range was sent (grow refused it then: gpu_only or gpu_written). Taken in, its mirror's
-/// contents would wait for the new pool's first binding to be inherited (mirror_make), and a pool imported ahead may not be bound
-/// before that wait is over (kIdleEpochs); the synchronous path takes it in at a binding, whose mirror is made at once
-inline bool takes_in(uint64_t lo, uint64_t hi, const std::vector<Import>& overlapping) {
-    for (const Import& o : overlapping)
-        if (o.lo < lo || o.hi > hi || o.gpu_only || o.gpu_written) return false;
+/// an import made since covers in part, or one grown over an import that a synchronous one has grown further meanwhile), or one
+/// changed since the range was sent as grow would refuse it: the GPU wrote it past its copy or through its mirror, or it has a
+/// mirror now. With RX_VK_ASYNC_GROW=0 (on false) only an import at its own start is taken in, as before growth (a chunk
+/// imported ahead over a smaller one there)
+inline bool takes_in(uint64_t lo, uint64_t hi, const std::vector<Import>& overlapping, bool on = true) {
+    for (const Import& o : overlapping) {
+        if (!on && o.lo != lo) return false;
+        if (o.lo < lo || o.hi > hi || o.gpu_only || o.gpu_written || o.mirrored) return false;
+    }
     return true;
 }
 
 /// Whether an import under way, [x, end), is one a lookup of [lo, hi) (chunks [want_lo, want_hi)) waits for rather than import
-/// again: the range's own, a chunk of it imported ahead, or one grown that holds it (chunked: only import_in_background grows,
-/// and only in chunks; by pool, the lookup finds its import by its own start after the wait, which a grown one is not)
-inline bool waited_for(uint64_t x, uint64_t end, uint64_t lo, uint64_t hi, uint64_t want_lo, uint64_t want_hi, bool chunked) {
-    return x == lo || (chunked && x >= want_lo && x < want_hi) || (chunked && x <= lo && end >= hi);
+/// again: the range's own, a chunk of it imported ahead, or one grown that holds it while that one is being made (started:
+/// one still queued may wait behind up to 15 others, the lookup with pools_mu held all along; the lookup imports its own range
+/// instead, and the drain then takes it in or drops the grown one). Chunked: only import_in_background grows, and only in
+/// chunks; by pool, the lookup finds its import by its own start after the wait, which a grown one is not
+inline bool waited_for(uint64_t x, uint64_t end, uint64_t lo, uint64_t hi, uint64_t want_lo, uint64_t want_hi, bool chunked,
+                       bool started) {
+    return x == lo || (chunked && x >= want_lo && x < want_hi) || (chunked && started && x <= lo && end >= hi);
 }
 
 }   // namespace import_grow

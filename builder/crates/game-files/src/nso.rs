@@ -331,10 +331,12 @@ impl Nso {
         };
         let (dynamic, bss_s, bss_e, eh_s, eh_e) = (rel(0)?, rel(1)?, rel(2)?, rel(3)?, rel(4)?);
         // (the image is the segments plus the header's bss size, which `parse` bounded before allocating the
-        // segments: MOD0's bss may not reach past that end. A 400-byte module naming a gigabyte of bss is a damaged
-        // MOD0, said, not an image grown to the number it names.)
+        // segments, in whole pages as the system's loader gives a module its room: MOD0's bss may not reach past that
+        // end. A 400-byte module naming a gigabyte of bss is a damaged MOD0, said, not an image grown to the number
+        // it names.)
         let whole = (self.image.len() as u64)
             .checked_add(self.bss_size)
+            .and_then(|end| end.checked_next_multiple_of(0x1000))
             .ok_or_else(|| format!("the bss {bss_s:#x}..{bss_e:#x} is not inside the module"))?;
         if bss_s > bss_e || bss_e > whole {
             return Err(format!("the bss {bss_s:#x}..{bss_e:#x} is not inside the module's {whole:#x} bytes"));

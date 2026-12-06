@@ -130,5 +130,6 @@ The offline check (1 and 2) is not in this repository: it needs a dump of the ga
 ## Open points
 
 - A code mod that changes these routines away from the words the sites check is not seen at run time: the kernels
-  would still answer for them.
+  would still answer for them. The host's `host_sys::info::exefs_overlaps` can tell the hooks; asking it needs the
+  routines' code spans (the crate's README, "Code mods").
 - Not yet run on Linux.

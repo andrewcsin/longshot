@@ -44,8 +44,7 @@ left as it was. Check mode compares FPSR against the lifted code's: both leave i
 
 ## Code mods (ExeFS patches)
 
-Longshot has no way for a native hook to stand aside for a code mod that changes its routine (the cloth has the same
-gap). What a patch meets, file by file, when the build collects it (`build-driver`'s `clashes::refuse`, hooks.md "ExeFS
+What a patch meets, file by file, when the build collects it (`build-driver`'s `clashes::refuse`, hooks.md "ExeFS
 patch mods"), and at run time:
 
 - A patch that writes any word a `crowd.*` site is found or placed by, masked words included (`crowd.capsule`'s 4
@@ -55,10 +54,12 @@ patch mods"), and at run time:
   refused whole: the build leaves that patch file out (the Mods tab says "cannot be applied"), whatever
   `HOS_NATIVE_CROWD` is. Several files that only together stop a site stop the lift.
 - A patch that writes any other word of the capsule or neighbour routine, or of `f_820e3140` (its loop included), goes
-  in. The hooks do not see it: with `HOS_NATIVE_CROWD` on, the kernel answers for the routine as shipped, not as
+  in. The hooks do not see it yet: with `HOS_NATIVE_CROWD` on, the kernel answers for the routine as shipped, not as
   patched; `HOS_NATIVE_CROWD=0` runs the patched code. Check mode would report its differences as mismatches.
-- Whether such a patch should make the crowd's hooks stand aside, and how (the build leaving the site out for a patched
-  routine, or telling the game which functions code mods change), is a question for the maintainers.
+- The host can tell them: `host_sys::info::exefs_overlaps` says whether the build's ExeFS patches may write any byte
+  of the spans it is given (`None` when it cannot tell). The crowd does not ask it yet; doing so needs each routine's
+  code span in `layout.rs` (the two whole functions, and `f_820e3140` from its loop's set-up to its end), the answer
+  asked once and kept in an atomic, and a decline of its own for a span a patch may write or a host that cannot tell.
 
 ## Used by / uses
 

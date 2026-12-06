@@ -112,11 +112,12 @@ pub fn copy_out(addr: u64, out: &mut [u8]) -> bool {
     }
 }
 
-/// The guest bytes at `addr` copied into `out`, for the loads the replaced routine itself makes at that point: `false`,
-/// nothing copied, when the start is below guest 0x100000, or any byte is outside the window (an empty read checks its
-/// start the same). Otherwise it copies and returns `true`: on Windows a reserved or decommitted page is committed on
-/// touch and reads as zeros, as it does for the lifted load; Linux maps the whole window readable. A concurrent
-/// decommit races the copy as it races the lifted load.
+/// The guest bytes at `addr` copied into `out`, for a span on pages the replaced routine reads on that call (it may
+/// include bytes the routine skips; a page it may not read takes [`copy_out`]): `false`, nothing copied, when the
+/// start is below guest 0x100000, or any byte is outside the window (an empty read checks its start the same).
+/// Otherwise it copies and returns `true`: on Windows a reserved or decommitted page is committed on touch and reads as
+/// zeros, as it does for the lifted load; Linux maps the whole window readable. A concurrent decommit races the copy as
+/// it races the lifted load.
 ///
 /// It is a byte copy (`memcpy`): no width is read in one load, so a value another thread stores meanwhile can be torn,
 /// where the lifted routine's aligned load would not be; and it orders nothing against other threads. Use it for data

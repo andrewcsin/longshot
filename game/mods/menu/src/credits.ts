@@ -12,6 +12,7 @@ export interface Credit {
 }
 
 export const CREDITS: readonly Credit[] = [
+  { folder: "arm-optimized-routines", name: "Arm optimized-routines", licence: "MIT", url: "https://github.com/ARM-software/optimized-routines" },
   { folder: "crt_shaders", name: "libretro slang-shaders (CRT filters)", licence: "Public domain, MIT and GPL-2.0-or-later", url: "https://github.com/libretro/slang-shaders" },
   { folder: "fidelityfx", name: "AMD FidelityFX SDK, FSR API headers", licence: "MIT", url: "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK" },
   { folder: "fidelityfx-sdk", name: "AMD FidelityFX SDK", licence: "MIT", url: "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK" },

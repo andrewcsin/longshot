@@ -1869,6 +1869,72 @@ mod tests {
         assert_eq!(button_rect(button), None, "hidden: its matrix is 0");
     }
 
+    #[test]
+    fn the_mouse_takes_only_the_buttons_of_the_pause_menus_page_shown() {
+        // (A page the pause menu has turned away from keeps its buttons' boxes where it was last drawn, partway
+        // through its slide: at 21:9, on the Collection page, the Items page's slots at the right over Collection's
+        // own column and past it. The mouse found them: the focus asked for a button of a page not shown.)
+        const SCREEN: u64 = 0x5300_0000;
+        host_sys::fake::reset();
+        host_sys::fake::map(SCREEN, 0x8000);
+        // (a page: an object whose name is reached through PAGE_NAME_WALK)
+        let page = |at: u64, name: &str| {
+            let [a, b, c] = layout::PAGE_NAME_WALK;
+            host_sys::fake::write_u64(at + a, at + 0x100);
+            host_sys::fake::write_u64(at + 0x100 + b, at + 0x200);
+            host_sys::fake::write_u64(at + 0x200 + c, at + 0x300);
+            host_sys::fake::write(at + 0x300, name.as_bytes());
+            at
+        };
+        let collection = page(SCREEN + 0x4000, layout::PAGES[0]);
+        let items = page(SCREEN + 0x5000, layout::PAGES[2]);
+        // (a button of a page: its owner the page, its box at that place, its focus state)
+        let button = |at: u64, owner: u64, (x0, y0, x1, y1): (f32, f32, f32, f32), state: u8| {
+            let bx = at + 0x100;
+            host_sys::fake::write_u64(at + layout::PANE_OWNER, owner);
+            host_sys::fake::write(at + 56, &[state]);
+            host_sys::fake::write_u64(at + 0x58, bx);
+            let f = |o: u64, v: f32| host_sys::fake::write_u32(bx + o, v.to_bits());
+            f(layout::BOX_MATRIX, 1.0);
+            f(layout::BOX_MATRIX + 16, 1.0);
+            f(layout::BOX_MATRIX + 36, x0);
+            f(layout::BOX_MATRIX + 40, y0);
+            for (i, v) in [0.0, 0.0, x1 - x0, y1 - y0].into_iter().enumerate() {
+                f(layout::BOX_RECT + 4 * i as u64, v);
+            }
+            at
+        };
+        // (the screen's list, the page left first: Items' slot 17 and a small one inside Collection's heart piece)
+        let left = button(SCREEN + 0x1000, items, (2237.0, -1060.0, 2497.0, -744.0), 0);
+        let small = button(SCREEN + 0x1400, items, (700.0, 300.0, 800.0, 400.0), 0);
+        let bag = button(SCREEN + 0x1800, collection, (2196.0, -923.0, 2416.0, -657.0), 3);
+        let heart = button(SCREEN + 0x1c00, collection, (536.0, 136.0, 1036.0, 764.0), 0);
+        let list = [left, small, bag, heart];
+        for (i, b) in list.iter().enumerate() {
+            let node = SCREEN + 0x200 + 0x40 * i as u64;
+            if i == 0 {
+                host_sys::fake::write_u64(SCREEN + 144, node);
+            }
+            host_sys::fake::write_u64(node + 24, *b);
+            let next = if i + 1 < list.len() { node + 0x40 } else { 0 };
+            host_sys::fake::write_u64(node + 8, next);
+        }
+        let at = |x: f32, y: f32| {
+            let mut h = Hit { x, y, ..Hit::EMPTY };
+            hit_test(SCREEN, &mut h);
+            h.hit
+        };
+        assert_eq!(at(2300.0, -800.0), bag, "Collection's own slot");
+        assert_eq!(at(2370.0, -1000.0), 0, "below Collection's column: Items' slot left there is not shown");
+        assert_eq!(at(750.0, 350.0), heart, "the heart piece, not a smaller box of a page not shown");
+        // (the Items page shown: its own buttons, not Collection's)
+        host_sys::fake::write(bag + 56, &[0]);
+        host_sys::fake::write(left + 56, &[3]);
+        assert_eq!(at(2370.0, -1000.0), left);
+        assert_eq!(at(750.0, 350.0), small);
+        assert_eq!(at(900.0, 600.0), 0, "Collection's heart piece, its page not shown");
+    }
+
     /// The tests that read or write the process's menu state ([`MAP_PAGE`]) run one at a time.
     static MENU_STATE: Mutex<()> = Mutex::new(());
 

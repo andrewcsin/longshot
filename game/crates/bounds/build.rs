@@ -17,11 +17,8 @@ fn main() {
             flags.split('\x1f').filter_map(|f| f.strip_prefix("-Ctarget-cpu=")).next_back().unwrap_or("x86-64-v3");
         build.flag(format!("-march={cpu}"));
     }
-    for file in ["box/bounds_kernels.c", "bsphere/bounds_bsphere.c", "sphere/bounds_sphere.c"] {
+    for file in ["box/bounds_kernels.c", "bsphere/bounds_bsphere.c"] {
         build.file(format!("kernels/{file}"));
-    }
-    if std::env::var_os("CARGO_FEATURE_ROTATION").is_some() {
-        build.file("kernels/rot/bounds_rot.c");
     }
     println!("cargo:rerun-if-changed=kernels");
     println!("cargo:rerun-if-env-changed=CARGO_ENCODED_RUSTFLAGS");

@@ -48,6 +48,7 @@ pub struct BoundingSphere {
     pub left: u32,
     pub last: [u32; 5],
 }
+#[cfg(test)]
 #[repr(C)]
 pub struct Merge {
     pub mem: *mut u8,
@@ -61,11 +62,10 @@ pub struct Merge {
 unsafe extern "C" {
     pub fn bounds_model_box_80ba37a0(c: &BoxCall, r: &mut BoxResult) -> i32;
     pub fn bounds_bsphere_800a8400(c: &mut BoundingSphere) -> i32;
-    pub fn bounds_sphere_800a8000(c: &mut Merge) -> i32;
 }
 
 #[repr(C)]
-#[cfg(any(test, feature = "rotation"))]
+#[cfg(test)]
 pub struct RotationArgs {
     pub previous: [u32; 9],
     pub latest: [u32; 9],
@@ -74,7 +74,7 @@ pub struct RotationArgs {
 }
 #[derive(Default)]
 #[repr(C)]
-#[cfg(any(test, feature = "rotation"))]
+#[cfg(test)]
 pub struct RotationResult {
     pub w: u64,
     pub x: u64,

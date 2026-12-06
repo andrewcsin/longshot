@@ -2,16 +2,12 @@
 pub const WINDOW: u64 = 1 << 39;
 pub const BOX: u64 = 0x80ba_37a0;
 pub const BOUNDING_SPHERE: u64 = 0x800a_8400;
-pub const MERGE: u64 = 0x800a_8000;
 pub const SHAPE_FN: u64 = 0x835b_a2e0;
 pub const MESH_BOX_FN: u64 = 0x835b_6f90;
 
 // Spans occupied by the replaced code and the class and matrix routines which a box can absorb.
 pub const BOX_CODE: &[(u64, u64)] = &[(BOX, 0x35d4), (SHAPE_FN, 12), (MESH_BOX_FN, 0x1148), (0x80ba_6d80, 0x5c)];
 pub const BOUNDING_SPHERE_CODE: &[(u64, u64)] = &[(BOUNDING_SPHERE, 0x364)];
-pub const MERGE_CODE: &[(u64, u64)] = &[(MERGE, 0x104)];
-#[cfg(feature = "rotation")]
-pub const ROTATION_CODE: &[(u64, u64)] = &[(0x8002_1ca0 + 0x14bc, 0x1bf0 - 0x14bc)];
 
 pub const DESCRIPTOR: usize = 0;
 pub const RECORD: usize = 56;
@@ -61,16 +57,3 @@ pub const BOX_SAVED: u64 = 96;
 pub const SPHERE_SAVED: u64 = 16;
 pub const LAST_PROJECTION: u64 = 48;
 pub const BOX_SIZE: usize = 24;
-
-#[cfg(feature = "rotation")]
-pub mod rotation {
-    pub const THRESHOLDS: [(usize, u32); 2] = [(8, 0.005f32.to_bits()), (9, 0.03f32.to_bits())];
-    pub const ROT_EPSILON: u64 = 0x83ca_3340;
-    pub const ROT_EPSILON_PAGE: u64 = ROT_EPSILON & !0xfff;
-    pub const ROT_PREVIOUS: usize = 0x80;
-    pub const ROT_LATEST: usize = 0xb0;
-    pub const ROT_OBJECT_WORD: usize = 0xdc;
-    pub const ROT_FRAME_WORD: usize = 0x10c;
-    /// Frame offsets and source lanes of the three words saved by the rotation step.
-    pub const ROT_SPILLS: [(usize, usize); 3] = [(0x104, 8), (0xe8, 11), (0xec, 10)];
-}

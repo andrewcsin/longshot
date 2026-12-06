@@ -23,14 +23,60 @@ fn index(bytes: &[u8], at: usize) -> usize {
     u16::from_le_bytes([bytes[at], bytes[at + 1]]) as usize
 }
 
+struct MeshTable {
+    shapes: u64,
+    entries: u64,
+    holder: u64,
+    flags: u32,
+}
+struct Mesh {
+    key: u16,
+    entry: u64,
+    local: u64,
+    multi: u8,
+    bones: usize,
+    list: u64,
+}
+impl MeshTable {
+    fn mesh(&self, inputs: &Inputs, shape_index: usize, first: bool) -> Result<Mesh, Error> {
+        let shape = inputs.pointer(self.shapes, 8 * shape_index)?;
+        let key = u16::from_le_bytes(inputs.read(shape, SHAPE_KEY)?);
+        let entry = inputs.at(self.entries, usize::from(key) * MESH_ENTRY_SIZE, 8)?;
+        let record = u64::from_le_bytes(input::read(entry, 0)?);
+        inputs.at(record, 0, MESH_RECORD_BYTES)?;
+        if self.flags & 1 != 0 && input::read::<1>(record, MESH_FLAGS)?[0] & 0x10 == 0 {
+            return Err(Error::PerVertex);
+        }
+        if first {
+            inputs.at(self.holder, 0, HOLDER_BYTES)?;
+        }
+        let [multi, selected] = input::read::<2>(record, MESH_MULTI)?;
+        let selector = if selected != 0 {
+            let object = input::pointer(record, MESH_SELECTOR)?;
+            usize::from(u16::from_le_bytes(inputs.read(object, SELECTOR_INDEX)?))
+        } else {
+            0
+        };
+        let boxes = input::pointer(record, MESH_LOCAL_BOXES as usize)?;
+        let local = inputs.at(boxes, selector * BOX_SIZE, BOX_SIZE)?;
+        let (bones, list) = if multi == 0 {
+            (1, record + MESH_SINGLE as u64)
+        } else {
+            let n = usize::from(u16::from_le_bytes(input::read(record, MESH_BONE_COUNT)?));
+            let list = if n == 0 { 0 } else { inputs.at(input::pointer(record, MESH_BONES)?, 0, 2 * n)? };
+            (n, list)
+        };
+        Ok(Mesh { key, entry, local, multi, bones, list })
+    }
+}
+
 pub struct ResultBox {
     pub result: ffi::BoxResult,
     pub populated: bool,
     pub transformed: bool,
 }
-pub fn compute(call: &ffi::BoxCall) -> Result<ResultBox, Error> {
-    let inputs = Inputs::new(call.out, BOX_SIZE as u64, call.stack, BOX_FRAME as u64)?;
-    let model = call.model;
+pub fn compute(model: u64, out: u64, flags: u32, stack: u64, fz: i32) -> Result<ResultBox, Error> {
+    let inputs = Inputs::new(out, BOX_SIZE as u64, stack, BOX_FRAME as u64)?;
     let count = inputs.read::<2>(model, MODEL_MESH_COUNT)?;
     let n = u16::from_le_bytes(count) as usize;
     BYTES.with_borrow_mut(|bytes| {
@@ -45,24 +91,24 @@ pub fn compute(call: &ffi::BoxCall) -> Result<ResultBox, Error> {
         let mut staged_local = 0;
         if n != 0 {
             inputs.at(model, 0, BOX_MODEL_BYTES)?;
-            let class = inputs.pointer(model, 0)?;
+            let class = input::pointer(model, 0)?;
             inputs.at(class, CLASS_SHAPE as usize, (CLASS_MESH_BOX - CLASS_SHAPE) as usize + 8)?;
             for (offset, target) in [(CLASS_SHAPE, SHAPE_FN), (CLASS_MESH_BOX, MESH_BOX_FN)] {
-                if inputs.pointer(class, offset as usize)? != target {
+                if input::pointer(class, offset as usize)? != target {
                     return Err(Error::ClassFunction);
                 }
                 bytes[CLASS + offset as usize..CLASS + offset as usize + 8].copy_from_slice(&target.to_le_bytes());
             }
-            let indices = inputs.pointer(model, MODEL_INDICES)?;
-            let shapes = inputs.pointer(model, MODEL_SHAPES)?;
-            let adjacent = inputs.read::<16>(model, MODEL_HOLDER as usize)?;
+            let indices = input::pointer(model, MODEL_INDICES)?;
+            let shapes = input::pointer(model, MODEL_SHAPES)?;
+            let adjacent = input::read::<16>(model, MODEL_HOLDER as usize)?;
             let [holder_bits, entry_bits] = *adjacent.as_chunks::<8>().0 else { unreachable!() };
             holder = u64::from_le_bytes(holder_bits);
             let entries = u64::from_le_bytes(entry_bits);
-            let shift = inputs.read::<2>(model, MODEL_SHIFT_FLAG)?;
+            let shift = input::read::<2>(model, MODEL_SHIFT_FLAG)?;
             bytes[MODEL_SHIFT_FLAG..MODEL_SHIFT_FLAG + 2].copy_from_slice(&shift);
             if u16::from_le_bytes(shift) & 0x100 != 0 {
-                bytes[MODEL_SHIFT..MODEL_SHIFT + 12].copy_from_slice(&inputs.read::<12>(model, MODEL_SHIFT)?);
+                bytes[MODEL_SHIFT..MODEL_SHIFT + 12].copy_from_slice(&input::read::<12>(model, MODEL_SHIFT)?);
             }
             let indices_at = TABLES;
             let shapes_at = indices_at + 2 * n;
@@ -75,36 +121,14 @@ pub fn compute(call: &ffi::BoxCall) -> Result<ResultBox, Error> {
             pointer(bytes, MODEL_SHAPES, shapes_at);
             pointer(bytes, MODEL_ENTRIES, entries_at);
             input::copy(inputs.at(indices, 0, 2 * n)?, &mut bytes[indices_at..shapes_at])?;
+            let source = MeshTable { shapes, entries, holder, flags };
             for i in 0..n {
                 let pos = indices_at + 2 * i;
-                let shape = inputs.pointer(shapes, 8 * index(bytes, pos))?;
-                key = u16::from_le_bytes(inputs.read(shape, SHAPE_KEY)?);
-                entry = inputs.at(entries, usize::from(key) * MESH_ENTRY_SIZE, 8)?;
-                let record = inputs.pointer(entry, 0)?;
-                inputs.at(record, 0, MESH_RECORD_BYTES)?;
-                let flag = if call.flags & 1 != 0 {
-                    let flag = inputs.read::<1>(record, MESH_FLAGS)?[0];
-                    if flag & 0x10 == 0 {
-                        return Err(Error::PerVertex);
-                    }
-                    flag
-                } else {
-                    0
-                };
-                if i == 0 {
-                    inputs.at(holder, 0, HOLDER_BYTES)?;
-                }
-                let [multi, selected_box] = inputs.read::<2>(record, MESH_MULTI)?;
-                let selector = if selected_box != 0 {
-                    let object = inputs.pointer(record, MESH_SELECTOR)?;
-                    usize::from(u16::from_le_bytes(inputs.read(object, SELECTOR_INDEX)?))
-                } else {
-                    0
-                };
-                let boxes = inputs.pointer(record, MESH_LOCAL_BOXES as usize)?;
-                local = inputs.at(boxes, selector * BOX_SIZE, BOX_SIZE)?;
-                let count =
-                    if multi == 0 { 1 } else { u16::from_le_bytes(inputs.read(record, MESH_BONE_COUNT)?) as usize };
+                let mesh = source.mesh(&inputs, index(bytes, pos), i == 0)?;
+                key = mesh.key;
+                entry = mesh.entry;
+                local = mesh.local;
+                let count = mesh.bones;
                 let shape_at = next;
                 let record_at = shape_at + SHAPE_KEY + 2;
                 let local_at = record_at + MESH_RECORD_BYTES;
@@ -118,9 +142,9 @@ pub fn compute(call: &ffi::BoxCall) -> Result<ResultBox, Error> {
                 staged_entry = entries_at + MESH_ENTRY_SIZE * i;
                 staged_local = local_at;
                 pointer(bytes, staged_entry, record_at);
-                bytes[record_at + MESH_FLAGS] = flag;
+                bytes[record_at + MESH_FLAGS] = 0x10; // Per-vertex calls already declined.
                 bytes[record_at + MESH_SELECTED] = 0;
-                bytes[record_at + MESH_MULTI] = multi;
+                bytes[record_at + MESH_MULTI] = mesh.multi;
                 pointer(bytes, record_at + MESH_LOCAL_BOXES as usize, local_at);
                 bytes[record_at + MESH_BONE_COUNT..record_at + MESH_BONE_COUNT + 2]
                     .copy_from_slice(&(count as u16).to_le_bytes());
@@ -128,21 +152,18 @@ pub fn compute(call: &ffi::BoxCall) -> Result<ResultBox, Error> {
                     continue;
                 }
                 input::copy(local, &mut bytes[local_at..bones_at])?;
-                if multi != 0 {
-                    let list = inputs.pointer(record, MESH_BONES)?;
-                    input::copy(inputs.at(list, 0, 2 * count)?, &mut bytes[bones_at..next])?;
+                input::copy(mesh.list, &mut bytes[bones_at..next])?;
+                if mesh.multi != 0 {
                     pointer(bytes, record_at + MESH_BONES, bones_at);
                 } else {
-                    let bone = inputs.read::<2>(record, MESH_SINGLE)?;
-                    bytes[record_at + MESH_SINGLE..record_at + MESH_SINGLE + 2].copy_from_slice(&bone);
-                    bytes[bones_at..next].copy_from_slice(&bone);
+                    bytes.copy_within(bones_at..next, record_at + MESH_SINGLE);
                 }
                 for &bone in bytes[bones_at..next].as_chunks::<2>().0 {
                     selected.select(bone);
                 }
             }
             if selected.any() {
-                let base = inputs.pointer(holder, PALETTE)?;
+                let base = input::pointer(holder, PALETTE)?;
                 let at = selected.copy(&inputs, base, bytes, next)?;
                 pointer(bytes, HOLDER + PALETTE, at);
             }
@@ -153,7 +174,11 @@ pub fn compute(call: &ffi::BoxCall) -> Result<ResultBox, Error> {
             model: MODEL as u64,
             out: OUT as u64,
             stack: STACK as u64,
-            ..*call
+            flags,
+            fz,
+            shape_fn: SHAPE_FN,
+            mesh_box_fn: MESH_BOX_FN,
+            fpsr: native_hook::regs::FPSR_FLAGS,
         };
         let mut result = ffi::BoxResult::default();
         #[cfg(test)]

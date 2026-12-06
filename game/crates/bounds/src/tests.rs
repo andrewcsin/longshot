@@ -6,11 +6,9 @@ use std::sync::Mutex;
 
 type BoxFn = unsafe extern "C" fn(&ffi::BoxCall, &mut ffi::BoxResult) -> i32;
 type BsphereFn = unsafe extern "C" fn(&mut ffi::BoundingSphere) -> i32;
-type MergeFn = unsafe extern "C" fn(&mut ffi::Merge) -> i32;
 thread_local! {
     pub(super) static BOX_KERNEL: Cell<BoxFn> = const { Cell::new(ffi::bounds_model_box_80ba37a0) };
     pub(super) static BSPHERE_KERNEL: Cell<BsphereFn> = const { Cell::new(ffi::bounds_bsphere_800a8400) };
-    pub(super) static MERGE_KERNEL: Cell<MergeFn> = const { Cell::new(ffi::bounds_sphere_800a8000) };
 }
 pub(super) static TEST: Mutex<()> = Mutex::new(());
 const SIZE: usize = 4096;
@@ -48,7 +46,7 @@ fn arguments(id: usize, base: u64) -> Ctx {
 fn every_callback_answers_at_both_ends_of_the_heap_and_declines_before_an_image_store() {
     let _lock = TEST.lock().unwrap();
     for base in [1 << 36, layout::WINDOW - SIZE as u64] {
-        for id in 0..3 {
+        for id in 0..PIECES.len() {
             setup("1", base);
             let mut c = arguments(id, base);
             assert_eq!(fire(id, &mut c), 1);
@@ -70,7 +68,7 @@ fn modes_and_residual_worker_counts() {
     setup("0", 1 << 36);
     assert!(callbacks().is_empty());
     setup("1", 1 << 36);
-    assert_eq!(callbacks().len(), if cfg!(feature = "rotation") { 5 } else { 3 });
+    assert_eq!(callbacks().len(), PIECES.len());
     fake::set_switch("HOS_AB", "HOS_NATIVE_BOUNDS=0,3,60");
     let (_, installed) = callbacks().into_iter().find(|(name, _)| *name == MODEL_BOX.site).unwrap();
     let site = SiteId::by_name(MODEL_BOX.site).unwrap();
@@ -97,44 +95,6 @@ fn modes_and_residual_worker_counts() {
     assert!(fake::log_lines().iter().any(|(_, s)| s.contains("bounds declines modelBox") && s.contains("FPCR")));
 }
 
-// A broken copy takes the normal copy path but loses its final byte. Altering the reported path as well
-// ensures the check discovers the missing write independently of the kernel's report.
-unsafe extern "C" fn missing_tail(c: &mut ffi::Merge) -> i32 {
-    // SAFETY: the merge callback supplies three resolved records. This test uses disjoint input and output.
-    unsafe {
-        let tail = c.mem.add(c.out as usize + 31);
-        let before = tail.read();
-        let result = ffi::bounds_sphere_800a8000(c);
-        if result == 1 {
-            tail.write(before);
-            c.path = 2;
-        }
-        result
-    }
-}
-#[test]
-fn check_logs_the_planted_missing_write_and_keeps_the_translated_answer() {
-    let _lock = TEST.lock().unwrap();
-    let base = 1 << 36;
-    setup("check", base);
-    let mut c = arguments(2, base);
-    let out = c.x[0];
-    let b = c.x[2];
-    fake::write(b + 31, &[123]);
-    fake::add_function(layout::MERGE, move |args| {
-        assert_eq!(fake::read(out, 32), vec![0; 32], "kernel output must be private");
-        fake::write(out, &fake::read(b, 32));
-        host_sys::call::CallResult { x0: args[0], ..Default::default() }
-    });
-    assert_eq!(fire(2, &mut c), 1);
-    assert!(fake::log_lines().iter().all(|(_, s)| !s.contains(" MISMATCH ")));
-    fake::write(out, &[0; 32]);
-    MERGE_KERNEL.set(missing_tail);
-    assert_eq!(fire(2, &mut c), 1);
-    MERGE_KERNEL.set(ffi::bounds_sphere_800a8000);
-    assert_eq!(fake::read(out + 31, 1), vec![123]);
-    assert!(fake::log_lines().iter().any(|(_, s)| s.contains("MISMATCH output byte 31")));
-}
 #[test]
 fn a_missing_record_has_no_owner_or_stack_input() {
     let _lock = TEST.lock().unwrap();
@@ -200,7 +160,7 @@ fn bounding_sphere_check_reads_the_selected_matrix_and_the_replacement_tail() {
 fn kernel_declines_keep_all_destination_bytes() {
     let _lock = TEST.lock().unwrap();
     let base = 1 << 36;
-    for id in 0..3 {
+    for id in 0..PIECES.len() {
         setup("1", base);
         let mut c = arguments(id, base);
         let out = match id {
@@ -208,14 +168,10 @@ fn kernel_declines_keep_all_destination_bytes() {
                 c.x[31] = c.x[1] + 32;
                 c.x[1]
             } // Output inside the private frame.
-            1 => {
+            _ => {
                 fake::write(base, &(base + 256 - 64).to_le_bytes());
                 base + 256
             } // Descriptor field aliases the record.
-            _ => {
-                fake::write(c.x[2], &f32::INFINITY.to_bits().to_le_bytes());
-                c.x[0]
-            }
         };
         let original = fake::read(out, 32);
         assert_eq!(fire(id, &mut c), 0);
@@ -354,7 +310,7 @@ fn an_inaccessible_selected_matrix_declines_before_any_frame_or_record_store() {
     let _lock = TEST.lock().unwrap();
     let base = 1 << 36;
     for mode in ["1", "check"] {
-        for (id, piece) in PIECES.iter().enumerate().take(2) {
+        for (id, piece) in PIECES.iter().enumerate() {
             setup(mode, base);
             let mut c = if id == 0 { populated_box(base) } else { arguments(id, base) };
             let owner = if id == 0 { base + 2200 } else { c.x[1] };
@@ -363,6 +319,39 @@ fn an_inaccessible_selected_matrix_declines_before_any_frame_or_record_store() {
             let before = fake::read(base, SIZE);
             assert_eq!(fire(id, &mut c), 0);
             assert_eq!(fake::read(base, SIZE), before);
+            assert!(fake::marks().is_empty());
+        }
+    }
+}
+
+#[test]
+fn only_a_replaced_sphere_requires_the_stack_tail() {
+    let _lock = TEST.lock().unwrap();
+    let base = 1 << 36;
+    let sp = base + 2 * SIZE as u64;
+    for replace in [false, true] {
+        setup("1", base);
+        let mut c = arguments(1, base);
+        c.x[31] = sp;
+        fake::map(sp - layout::SPHERE_SAVED, 16);
+        fake::map(sp - layout::LAST_PROJECTION, 20);
+        let desc = base + 768;
+        fake::write(desc + layout::SEVERAL as u64, &[1]);
+        fake::write(desc + layout::COUNT as u64, &2u16.to_le_bytes());
+        fake::write_u64(desc + layout::INDICES as u64, base + 1400);
+        for i in 0..4 {
+            fake::write(base + 1024 + 20 * i, &1f32.to_le_bytes());
+        }
+        let radii = if replace { [1f32, 2.] } else { [2., 1.] };
+        for (i, radius) in radii.into_iter().enumerate() {
+            fake::write(base + 1280 + 12 + i as u64 * 16, &radius.to_le_bytes());
+        }
+        let before = fake::read(base, SIZE);
+        assert_eq!(fire(1, &mut c), i32::from(!replace));
+        if replace {
+            assert_eq!(fake::read(base, SIZE), before);
+            assert_eq!(fake::read(sp - layout::SPHERE_SAVED, 16), [0; 16]);
+            assert_eq!(fake::read(sp - layout::LAST_PROJECTION, 20), [0; 20]);
             assert!(fake::marks().is_empty());
         }
     }
@@ -378,10 +367,10 @@ fn patched_code_and_unknown_coverage_leave_each_affected_piece_translated() {
         host_sys::info::set_exefs_writes(Some(vec![(at + len - 1, at + len)]));
         refresh_patch_ranges();
         assert_eq!(fire(0, &mut c), 0);
-        assert!(stock(BOUNDING_SPHERE.slot) && stock(SPHERE_MERGE.slot));
+        assert!(stock(BOUNDING_SPHERE.slot));
     }
     host_sys::info::set_exefs_writes(None);
     refresh_patch_ranges();
-    assert!((0..4).all(|slot| !stock(slot)));
+    assert!((0..PIECES.len()).all(|slot| !stock(slot)));
     assert!(fake::marks().is_empty());
 }

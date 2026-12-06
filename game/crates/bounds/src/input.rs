@@ -12,6 +12,10 @@ pub fn read<const N: usize>(base: u64, offset: usize) -> Result<[u8; N], Error> 
     Ok(bytes)
 }
 
+pub fn pointer(base: u64, offset: usize) -> Result<u64, Error> {
+    Ok(u64::from_le_bytes(read(base, offset)?))
+}
+
 /// Read-only inputs of a whole function must be disjoint from both potential outputs.
 pub struct Inputs {
     out: u64,

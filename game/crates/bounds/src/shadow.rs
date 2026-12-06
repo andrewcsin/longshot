@@ -1,6 +1,6 @@
 //! Guarded, call-local inputs for the bounding-sphere kernel. The allocation is reused between calls.
 use crate::{
-    Error, ffi,
+    Error,
     input::{self, Inputs},
     layout::*,
     palette::{Palette, grow},
@@ -16,17 +16,19 @@ const DATA: usize = STACK as usize;
 thread_local! { static BYTES: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) }; }
 
 pub fn with_input<T>(
-    call: &ffi::BoundingSphere,
+    bounds: u64,
+    owner: u64,
+    stack: u64,
     record: u64,
     run: impl FnOnce(&mut [u8], usize) -> Result<T, Error>,
 ) -> Result<T, Error> {
     if record == 0 {
         return run(&mut [0; 64], 0);
     }
-    let inputs = Inputs::new(record, 32, call.stack, FRAME)?;
-    inputs.at(call.bounds, RECORD, 8)?;
-    let desc = inputs.pointer(call.bounds, DESCRIPTOR)?;
-    let palette = inputs.pointer(call.owner, PALETTE)?;
+    let inputs = Inputs::new(record, 32, stack, FRAME)?;
+    inputs.at(bounds, RECORD, 8)?;
+    let desc = inputs.pointer(bounds, DESCRIPTOR)?;
+    let palette = inputs.pointer(owner, PALETTE)?;
     let spheres = inputs.pointer(desc, SPHERES)?;
     let several = inputs.read::<1>(desc, SEVERAL)?[0] != 0;
     let (n, indices) = if several {

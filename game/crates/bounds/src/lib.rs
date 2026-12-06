@@ -1,4 +1,4 @@
-//! Native model bounds and transform history.
+//! Native model boxes and bounding spheres.
 #![allow(unsafe_code)]
 mod ffi;
 mod input;
@@ -6,8 +6,6 @@ mod layout;
 mod model;
 mod palette;
 mod pieces;
-#[cfg(feature = "rotation")]
-mod rotation;
 mod shadow;
 mod stats;
 
@@ -25,12 +23,11 @@ enum Error {
     ClassFunction,
     PerVertex,
     Float,
-    Path,
     Other,
     NoLift,
     Patch,
 }
-const ERRORS: [Error; 11] = [
+const ERRORS: [Error; 10] = [
     Error::Gate,
     Error::Range,
     Error::Image,
@@ -38,7 +35,6 @@ const ERRORS: [Error; 11] = [
     Error::ClassFunction,
     Error::PerVertex,
     Error::Float,
-    Error::Path,
     Error::Other,
     Error::NoLift,
     Error::Patch,
@@ -52,9 +48,8 @@ struct Output {
     expected: [u8; 32],
 }
 impl Output {
-    fn new(at: u64, len: usize) -> Result<Self, Error> {
+    fn new(at: u64, len: usize, (base, end): (u64, u64)) -> Result<Self, Error> {
         let ptr = mem::host(at, len as u64).ok_or(Error::Range)?;
-        let (base, end) = host_sys::info::image_span();
         if end > base && mem::overlaps(at, len as u64, base, end - base) {
             return Err(Error::Image);
         }
@@ -79,6 +74,7 @@ struct Piece {
     slot: usize,
     site: &'static str,
     entry: u64,
+    code: &'static [(u64, u64)],
     plain: SiteFn,
     check: SiteFn,
     ab: SiteFn,
@@ -88,6 +84,7 @@ const MODEL_BOX: Piece = Piece {
     slot: 0,
     site: "bounds.modelBox",
     entry: layout::BOX,
+    code: layout::BOX_CODE,
     plain: |cx| run::<8, false>(&MODEL_BOX, cx),
     check: |cx| run::<8, true>(&MODEL_BOX, cx),
     ab: |cx| if ab_off() { 0 } else { run::<8, false>(&MODEL_BOX, cx) },
@@ -97,38 +94,22 @@ const BOUNDING_SPHERE: Piece = Piece {
     slot: 1,
     site: "bounds.boundingSphere",
     entry: layout::BOUNDING_SPHERE,
+    code: layout::BOUNDING_SPHERE_CODE,
     plain: |cx| run::<2, false>(&BOUNDING_SPHERE, cx),
     check: |cx| run::<2, true>(&BOUNDING_SPHERE, cx),
     ab: |cx| if ab_off() { 0 } else { run::<2, false>(&BOUNDING_SPHERE, cx) },
     answer: pieces::bounding_sphere,
 };
-const SPHERE_MERGE: Piece = Piece {
-    slot: 2,
-    site: "bounds.sphereMerge",
-    entry: layout::MERGE,
-    plain: |cx| run::<0, false>(&SPHERE_MERGE, cx),
-    check: |cx| run::<0, true>(&SPHERE_MERGE, cx),
-    ab: |cx| if ab_off() { 0 } else { run::<0, false>(&SPHERE_MERGE, cx) },
-    answer: pieces::merge,
-};
-// Independent entry hooks. Removing a piece here leaves the others and their counters intact.
-const PIECES: &[&Piece] = &[&MODEL_BOX, &BOUNDING_SPHERE, &SPHERE_MERGE];
-const ROTATION_COUNTER: (usize, &str) = (3, "bounds.rotation");
+const PIECES: &[&Piece] = &[&MODEL_BOX, &BOUNDING_SPHERE];
 
 static STOCK: AtomicU8 = AtomicU8::new(0);
 
 /// Select the hooks whose code is known to be stock after the loader installs the build's patch manifest.
 pub fn refresh_patch_ranges() {
     let mut stock = 0;
-    for (slot, spans) in [
-        (MODEL_BOX.slot, layout::BOX_CODE),
-        (BOUNDING_SPHERE.slot, layout::BOUNDING_SPHERE_CODE),
-        (SPHERE_MERGE.slot, layout::MERGE_CODE),
-        #[cfg(feature = "rotation")]
-        (ROTATION_COUNTER.0, layout::ROTATION_CODE),
-    ] {
-        if host_sys::info::exefs_overlaps(spans) == Some(false) {
-            stock |= 1 << slot;
+    for piece in PIECES {
+        if host_sys::info::exefs_overlaps(piece.code) == Some(false) {
+            stock |= 1 << piece.slot;
         }
     }
     STOCK.store(stock, Relaxed);
@@ -187,14 +168,11 @@ fn run<const FRAME_GROUPS: usize, const CHECK: bool>(piece: &Piece, cx: &mut Sit
     };
     if CHECK {
         let r = Regs::of(cx);
-        // The populated-model caller consumes the output box in memory. Empty models and both sphere
-        // routines preserve the first argument; bounding sphere also preserves its owner.
+        // The populated-model caller consumes its box in memory. Only the empty model preserves its first argument.
         let args = if id == MODEL_BOX.slot {
             usize::from(frame[3].len == 0)
-        } else if id == BOUNDING_SPHERE.slot {
-            2
         } else {
-            1
+            2 // Bounding sphere preserves both bounds and owner.
         };
         INSIDE.set(true);
         // SAFETY: the guest context belongs to the calling thread. The re-entered hook declines via INSIDE.
@@ -254,7 +232,7 @@ pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
         return Vec::new();
     }
     let ab = mode == Mode::On && host_sys::paths::switch("HOS_AB").is_some_and(|v| v.starts_with("HOS_NATIVE_BOUNDS="));
-    let sites = PIECES
+    PIECES
         .iter()
         .map(|p| {
             (
@@ -268,10 +246,7 @@ pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
                 },
             )
         })
-        .collect();
-    #[cfg(feature = "rotation")]
-    let sites = rotation::install(sites, mode, ab);
-    sites
+        .collect()
 }
 
 /// Log the final counts for every piece.

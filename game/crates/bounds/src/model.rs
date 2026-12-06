@@ -1,5 +1,5 @@
 //! Relocate the selected model inputs into private storage for the kernel's flat-window ABI.
-//! The palette keeps its original u16 indices. Only selected matrices are copied on each call.
+//! The palette keeps its original u16 indices and reads fresh matrix ranges on each call.
 use crate::{
     Error, ffi,
     input::{self, Inputs, Record},

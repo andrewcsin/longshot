@@ -1,5 +1,5 @@
-//! Gather just the bone matrices selected by this call. A matrix shared by several
-//! meshes is copied once. Consecutive selected matrices take one guarded read.
+//! Gather the bone matrices selected by this call. Dense ranges can include
+//! intervening slots. Sparse selections and aliased gaps use the selected runs.
 use crate::{
     Error,
     input::{self, Inputs},

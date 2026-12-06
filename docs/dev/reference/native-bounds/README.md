@@ -7,7 +7,7 @@ Two entry hooks compute a model's bounds from the same inputs as the translated 
 | `bounds.modelBox` | Six coordinates, caller saves, last mesh data and last transformed corners. | Codex session `01a2484a-ee69-7603-9420-e2684358d2b9` implemented the stack-residue kit. Session `01a24920-eba1-79a1-b113-0cc04857d94d` optimized that kernel from the same kit. Exact gate `boxspeed-fresh-astra-1` passed 8/8. [Spec](box/SPEC.md) · [Interface](box/INTERFACE.md) · [Original brief](box/BRIEF.md) · [Speed pass brief](box/SPEED-BRIEF.md) |
 | `bounds.boundingSphere` | Centre and radius, caller saves and the last individual projection for a multi-sphere call. A whole-record replacement copies twelve incoming stack bytes. | Opus session `p1-kit-bsphere` wrote the original kit. A separate Codex session, `01a24855-f338-7410-ab7d-9ef4ec17557d`, implemented the amended kit. Exact gate `bsphere-fresh-sol-1`. NotRexed’s Hookshot and Sacrappy’s HeyListen had an earlier native version. [Spec](bsphere/SPEC.md) · [Interface](bsphere/INTERFACE.md) · [Brief](bsphere/BRIEF.md) |
 | Sphere merge (unwired) | A containing sphere copied whole, or a merged centre and radius. Overlapping records retain the routine's copy order. | Separate kit-writing and implementation sessions in November. The surviving work notes identify the bounds session by name. Individual session IDs for that run and for the original model-box kit are unavailable. [Spec](sphere/SPEC.md) · [Interface](sphere/INTERFACE.md) · [Brief](sphere/BRIEF.md) |
-| Transform-history rotation (unwired) | Relative rotation axis and exit, with the absolute scalar on the arc-cosine path. | Codex session `01a248d2-57f3-7c03-b2de-c651d7393fd3` implemented the corrected kit, which supplies the threshold at run time. The November kit writer’s session ID is unavailable. Exact gate `rot-fresh-astra-1` passed 4/4. [Spec](rot/SPEC.md) · [Interface](rot/INTERFACE.md) · [Brief](rot/BRIEF.md) |
+| `bounds.rotation` | Relative rotation axis and exit, with the absolute scalar on the arc-cosine path. | Codex session `01a248d2-57f3-7c03-b2de-c651d7393fd3` implemented the corrected kit, which supplies the threshold at run time. The November kit writer’s session ID is unavailable. Exact gate `rot-fresh-astra-1` passed 4/4. [Spec](rot/SPEC.md) · [Interface](rot/INTERFACE.md) · [Brief](rot/BRIEF.md) |
 
 The implementers received behavioural kits and pass/fail feedback. The original model-box implementer received this [box spec](box/SPEC-as-given.md) and [interface](box/INTERFACE-as-given.md). Its kernel passed the clarified fourth-lane FZ boundary in gate `box-fresh-astra-1b`. The speed pass received that kernel and the current kit. The [bounding-sphere spec](bsphere/SPEC-as-given.md) and [interface](bsphere/INTERFACE-as-given.md) match its current kit. The briefs use portable names for local paths. Checks against a developer's own dump stay local. The repository tests use synthetic inputs and the stand-in host.
 
@@ -15,7 +15,7 @@ The implementers received behavioural kits and pass/fail feedback. The original 
 
 The two sphere routines each have eight direct calls in four functions. No caller consumes a scratch value or the condition flags produced by either routine. On paths that carry the first argument through a caller's own return, the hook preserves it. The model-box caller uses its output box. Empty-model calls preserve the first argument. On populated calls that register is scratch. Other virtual calls at the same slot that consume a scalar result have a different interface.
 
-`HOS_NATIVE_BOUNDS=0` leaves every callback uninstalled. The default enables model box and bounding sphere. A decline leaves the original inputs in place and resumes translation. At a whole-function entry, `check` computes a private answer and runs the translated function on the real context. It compares the output and frame bytes, preserved argument registers, callee-saved registers and FPSR. It logs each difference and keeps the translated answer. The A/B reader can switch the native path off between calls. The final counters include workers that exited before shutdown.
+`HOS_NATIVE_BOUNDS=0` leaves every callback uninstalled. The default enables model box, bounding sphere and transform-history rotation. A decline leaves the original inputs in place and resumes translation. At a whole-function entry, `check` computes a private answer and runs the translated function on the real context. It compares the output and frame bytes, preserved argument registers, callee-saved registers and FPSR. It logs each difference and keeps the translated answer. The A/B reader can switch the native path off between calls. The final counters include workers that exited before shutdown.
 
 Each call uses the guest FPCR with FZ in either state. As with cloth, the lift leaves cumulative FPSR flags unchanged. Where the model-box interface takes incoming flags, the hook supplies all cumulative flags already set. The sphere kernels have no status result.
 
@@ -46,15 +46,17 @@ Before guarded reads, the installed Rust callback took 115.74 ns per call agains
 
 ### Guarded hook measurements
 
-Median nanoseconds per call from eleven interleaved rounds on one core. The before column is a fresh run of the previous callbacks. Main is the pinned lift. Off runs the branch lift with its site disabled. On runs the guarded production callback. Total CPU usage stayed below 10% in the retained timing windows. Every ordinary input was answered and agreed with main.
+The table gives median nanoseconds per ordinary call across three runs pinned to one core. Each run interleaved main, the disabled branch site and the installed callback for 41 rounds, with 32 repetitions per input. Every retained timing interval had total CPU below 10%. The four inventories contained 64 model boxes, 320 bounding spheres, 320 whole rotation continuations and 1,000 merges. Every case answered once and agreed with main.
 
-| Piece | Cases | Main | Off | On before | On after | Decision |
+| Piece | Main | Off | Earlier direct reads | Earlier guarded reads | Batched guarded reads | Decision |
 |---|---:|---:|---:|---:|---:|---|
-| Model box | 64 | 2,747.02 | 2,818.23 | 403.62 | 1,314.23 | Enabled |
-| Bounding sphere | 320 | 822.77 | 880.03 | 346.31 | 655.21 | Enabled |
-| Sphere merge | 1,000 | 19.27 | 19.69 | 48.52 | 70.51 | slower (70.51 against 19.27), left unwired |
-| Transform-history rotation through return | 320 | 401.69 | 419.74 | 395.64 | 623.74 | slower (623.74 against 401.69), left unwired |
+| Model box | 2,737.48 | 2,824.74 | 403.62 | 1,314.23 | 896.41 | Enabled |
+| Bounding sphere | 825.40 | 820.48 | 346.31 | 655.21 | 486.13 | Enabled |
+| Rotation through return | 404.16 | 418.17 | 395.64 | 623.74 | 398.90 | Enabled |
+| Sphere merge | 19.61 | 19.85 | 48.52 | 70.51 | 67.92 | slower (67.92 against 19.61), left unwired |
 
-Each installed callback checks the patch manifest and the guest's FPCR on every entry. Installation selects the ordinary, check or A/B callback. Only an A/B targeting bounds reads the live side between calls. The two enabled hooks gather shared matrices once per call. This reduced guarded reads on the ordinary fixtures from 115 to 55 per model box and from 32 to 14 per bounding sphere.
+The earlier entry kernels followed pointers from `host_sys::mem::kernel_window`. Rust field loads used `native_hook::mem::span`. The checks established window bounds. A direct read of reserved or decommitted Windows memory could fault and first-touch commit a page. Windows guarded reads copy while decommit is excluded, and an unsuccessful probe leaves the guest page uncommitted. Linux and Web hosts map the whole guest window.
 
-The guarded hooks matched Unicorn in all 320,000 cases across seeds 11 and 31, both heap placements and both FZ settings. Model box answered 131,498 calls and bounding sphere answered 119,990. Check mode compared every answer, including frame residue. Declines preserved the incoming state.
+The callbacks retain their installation-time dispatch, per-call FPCR and patch gates, and per-worker counters. They use fresh guest snapshots for each call. The model's synthetic pointer table can be reused when its size is unchanged. All guest links and values are read again. The C kernels are unchanged.
+
+The real-hook comparisons used seeds 11 and 31, both heap placements and both FZ settings. Model box answered 131,498 of 160,000 cases, bounding sphere answered 119,990 of 160,000, and rotation answered 147,394 of 160,000. Rotation also answered 2,048 constructed zero-angle cases. All answers matched Unicorn and check mode, including 768, 256 and 4,096 bytes of working stack respectively. Both rotation continuations matched at the enclosing return.

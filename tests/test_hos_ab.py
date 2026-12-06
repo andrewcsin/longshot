@@ -379,6 +379,9 @@ WIRED = {
     "RX_VK_TEX_BTREE_GET_FAST": "gpu/vk/vk_texture.cpp",
     # (read at each recording's start: flips between adaptive part threshold ramp + lazy upload CB and fixed legacy parts)
     "RX_VK_PART_ADAPTIVE": "gpu/vk/vk_main.cpp",
+    # (read at each recording's start (draw_begin_recording's pick_begin_recording): both ways give the same answer and keep the
+    # same handles in the same picks; the places are found anew for each program picked)
+    "RX_VK_PICK_ONCE": "gpu/vk/vk_shader.cpp",
     # (read at each recording's start: when off, graphics_pipeline uses the baseline pipe_fast[2] + pipeline_key;
     # when on, per-thread EDS3-aware 256x2 MRU L1 cache + 128x2 loads cache + direct compute_pipeline_key, sharing mine)
     "RX_VK_PIPE_FAST": "gpu/vk/vk_draw.cpp",

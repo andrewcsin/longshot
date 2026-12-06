@@ -86,6 +86,11 @@ void samplers_changed();
 
 /// One word of a driver constant bank (c0 / c2) as the NVN driver lays it out for the bound state
 uint32_t driver_bank_word(const NvnState& s, int bank, int stage, uint32_t offset);
+/// (longshot) Where driver bank 2's word at offset is kept in s for stage: the 8 bytes whose low half driver_bank_word gives (a
+/// sampler's, texture's or image's handle), nullptr where it gives 0. driver_bank_word's map: it reads through it, and
+/// program_for reads a plain handle in place by it (RX_VK_PICK_ONCE). (driver_bank_fill and tex_desc_memo.h's c2_read_word keep
+/// their own copies of the layout)
+const uint64_t* driver_bank2_slot(const NvnState& s, int stage, uint32_t offset);
 /// The first n bytes of a driver bank (what driver_bank_word gives, in one pass)
 void driver_bank_fill(const NvnState& s, int bank, int stage, uint8_t* d, uint32_t n);
 /// A driver bank whole (0xA00 bytes)

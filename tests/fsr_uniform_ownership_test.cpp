@@ -87,6 +87,7 @@ void cmd_fast_begin_recording() {}
 void desc_span_fast_begin_recording() {}
 void ubo_ssbo_fast_begin_recording() {}
 void draw_overhead_lean_begin_recording() {}
+void pick_begin_recording() {}   // (vk_shader.cpp: RX_VK_PICK_ONCE read for the recording)
 void mesh_conv_begin_recording() {}   // (vk_draw.cpp: RX_VK_MESH_CONV read for the recording)
 VKAPI_ATTR VkResult VKAPI_CALL vkResetDescriptorPool(VkDevice,VkDescriptorPool,VkDescriptorPoolResetFlags) { return VK_SUCCESS; }
 VKAPI_ATTR void VKAPI_CALL vkDestroyDescriptorPool(VkDevice,VkDescriptorPool,const VkAllocationCallbacks*) {}

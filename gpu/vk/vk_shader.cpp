@@ -1046,6 +1046,15 @@ uint32_t descriptor_handle(const NvnState& s, const Stage& st, const Shader::Ima
     if (d.handle_program != ~0U) return stage_handle(s, st, d.handle_program);
     return stage_cbuf_word(s, st, d.cbuf_index, d.cbuf_offset);
 }
+/// (longshot, RX_VK_PICK_ONCE) The driver bank 2 offset whose word alone is the descriptor's handle, as descriptor_handle reads it
+/// (stage_cbuf_word: driver_bank_word), ~0u for a handle read otherwise: a handle program's, a pair of words, a shifted word,
+/// another bank. descriptor_handle's own rule: the two change together (tests/test_pick_once.py holds them to each other)
+uint32_t handle_bank2_offset(const Shader::TextureDescriptor& d) {
+    return d.handle_program == ~0U && !d.has_secondary && !d.shift_single_word && d.cbuf_index == 2 ? d.cbuf_offset : ~0u;
+}
+uint32_t handle_bank2_offset(const Shader::ImageDescriptor& d) {
+    return d.handle_program == ~0U && d.cbuf_index == 2 ? d.cbuf_offset : ~0u;
+}
 uint8_t texture_answer(uint32_t handle) {
     if (!handle) return 0xFF;
     // (by the texture slot, until a slot is registered anew: variant checks ask on every draw)
@@ -2235,6 +2244,10 @@ namespace {
 struct Pick {
     const Program* p = nullptr;
     std::vector<uint32_t> handles;   // (at its answers' descriptors: their slots and the slots' versions)
+    // (RX_VK_PICK_ONCE) where each of places_for's answers reads its handle in an NvnState: the byte offset of a plain handle's
+    // driver bank 2 word, ~0u for one answer_handle reads. Found at the first recheck after p is picked
+    std::vector<uint32_t> places;
+    const Program* places_for = nullptr;
 };
 thread_local FlatMap<uint64_t, Pick> picks;   // (each recording thread's: program_pick has its own lock)
 uint64_t pick_inputs(const NvnState& s, const uint8_t color_types[8]) {
@@ -2253,7 +2266,112 @@ void answer_handles(const NvnState& s, const Program& p, std::vector<uint32_t>& 
         out.push_back(texture_slot_version((int)id));
     }
 }
+// (longshot, RX_VK_PICK_ONCE) how a pick checks its variant against the textures bound now: 1 (the default) each handle read once,
+// a plain one in place (pick_recheck_once); 0 answer_handles, then on a difference still_valid, each handle read again, as before;
+// 2 (=check) both, compared, the second's taken and a difference logged. Set at each recording's start (pick_begin_recording:
+// HOS_AB flips it); -1 not yet
+int pick_once_env() {
+    static const int env = [] {
+        const char* e = getenv("RX_VK_PICK_ONCE");
+        if (!e || !*e) return 1;
+        if (std::strcmp(e, "check") == 0 || std::strcmp(e, "2") == 0) return 2;
+        return env_value_off(e) ? 0 : 1;
+    }();
+    return env;
+}
+thread_local int pick_once_mode = -1;
+std::atomic<uint64_t> pick_once_checked{0}, pick_once_differ{0};
+enum class Recheck : uint8_t { Same, Valid, Invalid };   // (the handles as last checked; others of the same types; other types)
+/// Where each of p's answers reads its handle in an NvnState (Pick::places)
+void pick_places(const NvnState& s, const Program& p, Pick& pk) {
+    pk.places.resize(p.answers.size());
+    for (size_t i = 0; i < p.answers.size(); i++) {
+        const Program::Answer& a = p.answers[i];
+        const Stage& st = p.stages[a.stage];
+        const uint32_t off = a.image ? handle_bank2_offset(st.info.image_descriptors[a.desc])
+                                     : handle_bank2_offset(st.info.texture_descriptors[a.desc]);
+        const uint64_t* w = off != ~0u ? driver_bank2_slot(s, st.nvn_stage, off) : nullptr;
+        pk.places[i] = w ? (uint32_t)(reinterpret_cast<const uint8_t*>(w) - reinterpret_cast<const uint8_t*>(&s)) : ~0u;
+    }
+    pk.places_for = &p;
+}
+/// RX_VK_PICK_ONCE=0's: the handles at p's answers against pk's (each slot and its version), then on a difference every answer
+/// checked by still_valid, its handle read again. pk.handles takes the new ones when the variant still answers
+Recheck pick_recheck_twice(const NvnState& s, const Program& p, Pick& pk) {
+    static thread_local std::vector<uint32_t> now;
+    answer_handles(s, p, now);
+    if (now == pk.handles) return Recheck::Same;
+    if (!still_valid(s, p)) return Recheck::Invalid;
+    pk.handles.swap(now);
+    return Recheck::Valid;
+}
+/// The same answer as pick_recheck_twice's, each handle read once: a plain one in place (pk.places), any other by answer_handle.
+/// On a difference every answer is checked, as still_valid checks them, over the handles read: one that compared the same is
+/// checked too (a slot unbound then and bound now to slot 0 of the pool compares the same, and must still answer)
+Recheck pick_recheck_once(const NvnState& s, const Program& p, Pick& pk) {
+    if (pk.places_for != &p) pick_places(s, p, pk);
+    const size_t na = p.answers.size();
+    static thread_local std::vector<uint32_t> now, raw;
+    now.resize(2 * na), raw.resize(na);
+    const uint8_t* const base = reinterpret_cast<const uint8_t*>(&s);
+    bool same = pk.handles.size() == 2 * na;
+    for (size_t i = 0; i < na; i++) {
+        uint32_t h;
+        if (const uint32_t at = pk.places[i]; at != ~0u) {
+            uint64_t w;
+            std::memcpy(&w, base + at, sizeof w);
+            h = (uint32_t)w;   // (driver_bank_word's word: the low half)
+        } else {
+            h = answer_handle(s, p, p.answers[i]);
+        }
+        raw[i] = h;
+        const uint32_t id = h & 0xFFFFF, version = texture_slot_version((int)id);
+        now[2 * i] = id, now[2 * i + 1] = version;
+        same = same && pk.handles[2 * i] == id && pk.handles[2 * i + 1] == version;
+    }
+    if (same) return Recheck::Same;
+    for (size_t i = 0; i < na; i++) {
+        const Program::Answer& a = p.answers[i];
+        if (raw[i] && canonical_answer(p, a, answer_of(raw[i], a.image)) != canonical_answer(p, a, a.type)) return Recheck::Invalid;
+    }
+    pk.handles.swap(now);
+    return Recheck::Valid;
+}
+void pick_once_check(const Program& p, Recheck once, Recheck twice, const std::vector<uint32_t>& once_handles,
+                     const std::vector<uint32_t>& handles) {
+    const uint64_t k = pick_once_checked.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (once != twice || once_handles != handles) {
+        const uint64_t d = pick_once_differ.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (d <= 20)
+            logf("vk: pick: RX_VK_PICK_ONCE=check: program %016llx (%zu answers): read once %d, as before %d (0 the same, 1 other "
+                 "textures of the same types, 2 other types)%s", (unsigned long long)p.key, p.answers.size(), (int)once,
+                 (int)twice, once_handles != handles ? ", the handles kept differ" : "");
+    }
+    if (k == 1 || (k >= 4096 && !(k & (k - 1))))   // (at the first check, so a run shows it checked; at 4096, then each doubling)
+        logf("vk: pick: RX_VK_PICK_ONCE=check: %llu rechecks compared, %llu differ", (unsigned long long)k,
+             (unsigned long long)pick_once_differ.load(std::memory_order_relaxed));
+}
+Recheck pick_recheck(const NvnState& s, const Program& p, Pick& pk) {
+    if (pick_once_mode < 0) [[unlikely]] pick_once_mode = pick_once_env();   // (no recording begun on this thread)
+    if (pick_once_mode == 1) [[likely]] return pick_recheck_once(s, p, pk);
+    if (pick_once_mode == 0) return pick_recheck_twice(s, p, pk);
+    static thread_local std::vector<uint32_t> before, once_handles;
+    before = pk.handles;
+    const Recheck once = pick_recheck_once(s, p, pk);
+    once_handles = pk.handles;
+    pk.handles = before;
+    const Recheck twice = pick_recheck_twice(s, p, pk);
+    pick_once_check(p, once, twice, once_handles, pk.handles);
+    return twice;
+}
 } // namespace
+
+void pick_begin_recording() {
+    // (HOS_AB=RX_VK_PICK_ONCE=<v>: each recording runs one way whole; both keep the same handles in the same picks)
+    const int env = pick_once_env();
+    const int v = host && host->ab_value ? host->ab_value("RX_VK_PICK_ONCE", env) : env;
+    pick_once_mode = v == 2 ? 2 : v != 0;   // (as the variable reads: 2 =check, 0 the old way, any other on)
+}
 
 /// (longshot) the bound program's stages and code keys, as "stage:key" words (RX_VK_SKIP_PROG's log)
 /// (for logs) what the program's textures resolve to now
@@ -2412,20 +2530,17 @@ const Program* program_for(const NvnState& s, ProgramKind kind, const uint8_t co
     };
     if (pk.p && pk.p->ready.load(std::memory_order_acquire) && !pk.p->failed) {
         if (pk.p->answers.empty()) return st_hit++, keep(pk.p);
-        static thread_local std::vector<uint32_t> now;
-        answer_handles(s, *pk.p, now);
-        if (now == pk.handles) return st_hit++, keep(pk.p);
+        const Recheck r = pick_recheck(s, *pk.p, pk);
+        if (r == Recheck::Same) return st_hit++, keep(pk.p);
         st_differ++;
-        if (still_valid(s, *pk.p)) {   // (other textures of the same types: the same variant)
-            pk.handles.swap(now);
-            return keep(pk.p);
-        }
+        if (r == Recheck::Valid) return keep(pk.p);   // (other textures of the same types: the same variant)
     } else {
         st_none++;
     }
     const Program* picked = program_pick(s, kind, color_types, actor_turf);
     if (picked && picked->ready.load(std::memory_order_acquire) && !picked->failed) {
         pk.p = picked;
+        pk.places_for = nullptr;   // (its places found at its first recheck: never another program's, even at the same address)
         answer_handles(s, *picked, pk.handles);
     } else {
         pk.p = nullptr;

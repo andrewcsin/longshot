@@ -8319,6 +8319,7 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     pipe_fast_begin_recording();       // (RX_VK_PIPE_FAST read for the recording; HOS_AB flips between recordings)
     ubo_ssbo_fast_begin_recording();   // (RX_VK_UBO_SSBO_FAST read for the recording; HOS_AB flips between recordings)
     draw_overhead_lean_begin_recording();   // (RX_VK_DRAW_OVERHEAD_LEAN read for the recording; HOS_AB flips between recordings)
+    pick_begin_recording();            // (RX_VK_PICK_ONCE read for the recording; HOS_AB flips between recordings)
     rec_value = value;
     if ((size_t)slot >= res.size()) res.resize((size_t)slot + 1);
     RecordingRes& r = res[slot];

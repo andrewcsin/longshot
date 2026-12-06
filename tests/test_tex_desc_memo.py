@@ -577,7 +577,8 @@ def build_and_run(cxx, src, tmp, variant=None):
     vdir.mkdir(parents=True, exist_ok=True)
     bank = (src / "gpu/vk/vk_bank.cpp").read_text(encoding="utf-8")
     draw = (src / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
-    (vdir / "real_bank.inc").write_text(
+    (vdir / "real_bank.inc").write_text(   # (driver_bank_word reads bank 2 through driver_bank2_slot)
+        block(bank, "const uint64_t* driver_bank2_slot(") + "\n" +
         block(bank, "uint32_t driver_bank_word(const NvnState& s, int bank, int stage, uint32_t offset)") + "\n",
         encoding="utf-8",
     )

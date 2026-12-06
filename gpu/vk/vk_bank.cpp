@@ -380,17 +380,21 @@ void cs_slot_counts(const NvnState& s, uint32_t* tex, uint32_t* img) {
     *tex = l.tex, *img = l.img;
 }
 
+const uint64_t* driver_bank2_slot(const NvnState& s, int stage, uint32_t offset) {
+    if (stage < 0 || stage >= kNvnStages || offset + 4 > 0xA00 || (offset & 7)) return nullptr;
+    if (offset >= 0x568 && offset < 0x568 + 8 * 128) return &s.samp[stage][(offset - 0x568) / 8];
+    if (offset >= 0x168 && offset < 0x168 + 8 * 128) return &s.tex[stage][(offset - 0x168) / 8];
+    if (offset >= 0x120 && offset < 0x120 + 8 * 9) return &s.img[stage][(offset - 0x120) / 8];
+    if (offset >= 0x20 && offset < 0x20 + 8 * 32) return &s.tex[stage][(offset - 0x20) / 8];
+    return nullptr;
+}
 uint32_t driver_bank_word(const NvnState& s, int bank, int stage, uint32_t offset) {
     if (stage < 0 || stage >= kNvnStages || offset + 4 > 0xA00 || (offset & 3)) return 0;
     auto lo = [](uint64_t v) { return (uint32_t)v; };
     auto hi = [](uint64_t v) { return (uint32_t)(v >> 32); };
     if (bank == 2) {
-        if (offset & 7) return 0;
-        if (offset >= 0x568 && offset < 0x568 + 8 * 128) return lo(s.samp[stage][(offset - 0x568) / 8]);
-        if (offset >= 0x168 && offset < 0x168 + 8 * 128) return lo(s.tex[stage][(offset - 0x168) / 8]);
-        if (offset >= 0x120 && offset < 0x120 + 8 * 9) return lo(s.img[stage][(offset - 0x120) / 8]);
-        if (offset >= 0x20 && offset < 0x20 + 8 * 32) return lo(s.tex[stage][(offset - 0x20) / 8]);
-        return 0;
+        const uint64_t* w = driver_bank2_slot(s, stage, offset);
+        return w ? lo(*w) : 0;
     }
     if (bank != 0) return 0;
     if (stage == 5) {

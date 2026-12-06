@@ -125,6 +125,8 @@ enum class ProgramKind { Graphics, Compute, Mesh };
 /// color_types: the attachments' Shader::AttributeType (Float / SignedInt / UnsignedInt), for the fragment outputs.
 /// Graphics programs may come back not ready yet (translation queued): the draw leaves itself out or program_wait()s.
 const Program* program_for(const NvnState& s, ProgramKind kind, const uint8_t color_types[8], bool actor_turf = false);
+/// (longshot) A recording begins on this thread: RX_VK_PICK_ONCE read for it (HOS_AB flips it between recordings)
+void pick_begin_recording();
 uint64_t compute_code_key(const NvnState& s);   // (longshot) the bound compute program's code key, 0: none
 std::string program_textures(const NvnState& s, const Program& p);   // (longshot, for logs)
 std::string program_code_keys(const NvnState& s);   // (longshot) " stage:key" for each of the bound program's codes

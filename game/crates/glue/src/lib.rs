@@ -6,9 +6,12 @@ mod layout;
 mod leaves;
 mod stats;
 
-use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, Ordering::Relaxed},
+};
 
-use game_sites::SiteFn;
+use game_sites::{Handler, SiteFn};
 use native_hook::Mode;
 
 #[derive(Clone, Copy)]
@@ -32,41 +35,94 @@ impl Piece {
     }
 }
 
-type Callback = (&'static str, SiteFn);
+type Callback = (&'static str, Handler);
 
-struct Group {
-    enabled: bool,
-    piece: Piece,
-    entries: &'static [Callback],
-    observers: &'static [Callback],
+struct Entry {
+    wired: bool,
+    name: &'static str,
+    on: Handler,
+    ab: Handler,
+    check: SiteFn,
 }
 
-// Toggle one row for an isolated timing build. Each group owns its entries and observers.
+impl Entry {
+    fn handler(&self, mode: Mode, ab: bool) -> Handler {
+        match mode {
+            Mode::Check => Handler::Fn(self.check),
+            _ if ab => self.ab.clone(),
+            _ => self.on.clone(),
+        }
+    }
+}
+
+struct Group {
+    piece: Piece,
+    entries: &'static [Entry],
+    observers: &'static [(&'static str, SiteFn)],
+}
+
+// Each group owns its entries and observers. The two quaternion entries can be timed independently.
 const GROUPS: &[Group] = &[
     Group {
-        enabled: true,
         piece: Piece::Box,
-        entries: &[("glue.boxTransform", leaves::box_transform)],
+        entries: &[Entry {
+            wired: true,
+            name: "glue.boxTransform",
+            on: Handler::C(leaves::box_transform::<false>),
+            ab: Handler::C(leaves::box_transform::<true>),
+            check: leaves::check_box_transform,
+        }],
         observers: &[],
     },
     Group {
-        enabled: true,
         piece: Piece::MatrixQuat,
-        entries: &[("glue.matrixQuat", leaves::matrix_quat), ("glue.matrixQuatCopy", leaves::matrix_quat_copy)],
+        entries: &[
+            Entry {
+                wired: true,
+                name: "glue.matrixQuat",
+                on: Handler::C(leaves::matrix_quat::<false>),
+                ab: Handler::C(leaves::matrix_quat::<true>),
+                check: leaves::check_matrix_quat,
+            },
+            Entry {
+                // The copy's lift is faster than its hook in the final release harness.
+                wired: false,
+                name: "glue.matrixQuatCopy",
+                on: Handler::C(leaves::matrix_quat::<false>),
+                ab: Handler::C(leaves::matrix_quat::<true>),
+                check: leaves::check_matrix_quat_copy,
+            },
+        ],
         observers: &[],
     },
-    Group { enabled: true, piece: Piece::QsPoint, entries: &[("glue.qsPoint", leaves::qs_point)], observers: &[] },
     Group {
-        // A padding copy can expose the skipped spills if the reader runs at the matching stack depth.
-        enabled: false,
+        piece: Piece::QsPoint,
+        entries: &[Entry {
+            // The lifted point transform beats the native entry including its guards.
+            wired: false,
+            name: "glue.qsPoint",
+            on: Handler::C(leaves::qs_point::<false>),
+            ab: Handler::C(leaves::qs_point::<true>),
+            check: leaves::check_qs_point,
+        }],
+        observers: &[],
+    },
+    Group {
         piece: Piece::Damping,
-        entries: &[("glue.damping", damping::on_loop)],
+        entries: &[Entry {
+            // A padding copy can expose the skipped spills if the reader runs at the matching stack depth.
+            wired: false,
+            name: "glue.damping",
+            on: Handler::Fn(damping::on_loop),
+            ab: Handler::Fn(damping::on_loop),
+            check: damping::on_loop,
+        }],
         observers: &[("glue.dampingStep", damping::on_step), ("glue.dampingEnd", damping::on_end)],
     },
 ];
 
 fn enabled_groups() -> impl Iterator<Item = &'static Group> {
-    GROUPS.iter().filter(|group| group.enabled)
+    GROUPS.iter().filter(|group| group.entries.iter().any(|entry| entry.wired))
 }
 
 const SWITCH: &str = "HOS_NATIVE_GLUE";
@@ -115,16 +171,32 @@ fn native_enabled() -> bool {
     host_sys::paths::ab_value(c"HOS_NATIVE_GLUE", 1) != 0
 }
 
+fn counted(handler: Handler) -> Handler {
+    let Handler::C(callback) = handler else { return handler };
+    // A shared handler uses the dispatcher, which records the site's hits and cost.
+    Handler::Shared(Arc::new(move |cx| {
+        // SAFETY: the engine site's context is live for the call, and the callback only reads it.
+        unsafe { callback(cx.guest().as_raw()) }
+    }))
+}
+
 /// The engine installs these at startup. The whole-function checks run the lift through the entry itself.
 #[must_use]
 pub fn callbacks() -> Vec<Callback> {
-    let mode = mode();
+    let mode = mode_at_call();
     let mut callbacks = Vec::new();
     if mode != Mode::Off {
+        // The plan is fixed before the guest starts. The selected A/B callbacks still read
+        // the live side on every call.
+        let ab = host_sys::paths::switch("HOS_AB").is_some_and(|value| value.starts_with("HOS_NATIVE_GLUE="));
+        let profile = native_hook::switch_on("HOS_FRAME_COST");
         for group in enabled_groups() {
-            callbacks.extend(group.entries);
+            callbacks.extend(group.entries.iter().filter(|entry| entry.wired).map(|entry| {
+                let handler = entry.handler(mode, ab);
+                (entry.name, if profile { counted(handler) } else { handler })
+            }));
             if mode == Mode::Check {
-                callbacks.extend(group.observers);
+                callbacks.extend(group.observers.iter().map(|&(name, f)| (name, Handler::Fn(f))));
             }
         }
     }

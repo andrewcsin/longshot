@@ -77,14 +77,21 @@ pub fn window_ptr(base: usize, end: u64, addr: u64, len: u64) -> Option<*mut u8>
 #[must_use]
 #[inline]
 pub fn range(addr: u64, len: u64) -> Option<NonNull<u8>> {
+    range_resolver()(addr, len)
+}
+
+/// Resolve several ranges against one snapshot of the fixed guest window. Each lookup has the
+/// same contract as [`range`].
+#[inline]
+pub fn range_resolver() -> impl Fn(u64, u64) -> Option<NonNull<u8>> {
     #[cfg(not(feature = "fake"))]
     {
         let (base, end) = window();
-        NonNull::new(window_ptr(base, end, addr, len)?)
+        move |addr, len| NonNull::new(window_ptr(base, end, addr, len)?)
     }
     #[cfg(feature = "fake")]
     {
-        crate::fake::range(addr, len)
+        crate::fake::range
     }
 }
 

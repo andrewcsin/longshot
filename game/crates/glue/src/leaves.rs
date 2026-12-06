@@ -4,14 +4,15 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use game_sites::SiteCx;
+use host_sys::{Ctx, mem::range_resolver};
 use native_hook::{
-    Mode, Regs,
+    Regs,
     check::{Part, seen_diff},
-    mem::{host, mark, overlaps, span},
+    mem::{hook_read, mark, overlaps},
     regs::{FPCR_NOT_PLAIN, FPSR_FLAGS, ctx},
 };
 
-use crate::{Piece, layout::*, mode_at_call, native_enabled, stats, stats::Decline};
+use crate::{Piece, layout::*, native_enabled, stats, stats::Decline};
 
 #[derive(Clone, Copy)]
 enum Leaf {
@@ -84,52 +85,79 @@ fn quat_kernel() -> QuatKernel {
     matrix_to_quaternion
 }
 
-pub(crate) fn box_transform(cx: &mut SiteCx<'_, '_>) -> i32 {
-    static REPORTED: AtomicBool = AtomicBool::new(false);
-    entry(cx, Leaf::Box, BOX_TRANSFORM, &REPORTED)
+// The outcome site owns the live context. In native mode the leaves only read that context
+// and never call back into the lift, so the engine can install them directly in the slot.
+pub(crate) unsafe extern "C" fn box_transform<const AB: bool>(raw: *mut Ctx) -> i32 {
+    // SAFETY: the engine site passes the current guest thread's live context.
+    native::<AB>(unsafe { &*raw }, Leaf::Box)
 }
 
-pub(crate) fn matrix_quat(cx: &mut SiteCx<'_, '_>) -> i32 {
-    static REPORTED: AtomicBool = AtomicBool::new(false);
-    entry(cx, Leaf::Matrix, MATRIX_QUAT, &REPORTED)
+pub(crate) unsafe extern "C" fn matrix_quat<const AB: bool>(raw: *mut Ctx) -> i32 {
+    // SAFETY: the engine site passes the current guest thread's live context.
+    native::<AB>(unsafe { &*raw }, Leaf::Matrix)
 }
 
-pub(crate) fn matrix_quat_copy(cx: &mut SiteCx<'_, '_>) -> i32 {
-    static REPORTED: AtomicBool = AtomicBool::new(false);
-    entry(cx, Leaf::Matrix, MATRIX_QUAT_COPY, &REPORTED)
+pub(crate) unsafe extern "C" fn qs_point<const AB: bool>(raw: *mut Ctx) -> i32 {
+    // SAFETY: the engine site passes the current guest thread's live context.
+    native::<AB>(unsafe { &*raw }, Leaf::Point)
 }
 
-pub(crate) fn qs_point(cx: &mut SiteCx<'_, '_>) -> i32 {
+pub(crate) fn check_box_transform(cx: &mut SiteCx<'_, '_>) -> i32 {
     static REPORTED: AtomicBool = AtomicBool::new(false);
-    entry(cx, Leaf::Point, QS_POINT, &REPORTED)
+    check(cx, Leaf::Box, BOX_TRANSFORM, &REPORTED)
 }
 
-fn entry(cx: &mut SiteCx<'_, '_>, leaf: Leaf, function: u64, reported: &AtomicBool) -> i32 {
-    let mode = mode_at_call();
-    if mode == Mode::Off || (mode == Mode::On && !native_enabled()) {
+pub(crate) fn check_matrix_quat(cx: &mut SiteCx<'_, '_>) -> i32 {
+    static REPORTED: AtomicBool = AtomicBool::new(false);
+    check(cx, Leaf::Matrix, MATRIX_QUAT, &REPORTED)
+}
+
+pub(crate) fn check_matrix_quat_copy(cx: &mut SiteCx<'_, '_>) -> i32 {
+    static REPORTED: AtomicBool = AtomicBool::new(false);
+    check(cx, Leaf::Matrix, MATRIX_QUAT_COPY, &REPORTED)
+}
+
+pub(crate) fn check_qs_point(cx: &mut SiteCx<'_, '_>) -> i32 {
+    static REPORTED: AtomicBool = AtomicBool::new(false);
+    check(cx, Leaf::Point, QS_POINT, &REPORTED)
+}
+
+#[inline(always)]
+fn native<const AB: bool>(raw: &Ctx, leaf: Leaf) -> i32 {
+    if AB && !native_enabled() {
         return 0;
     }
-    if mode == Mode::Check && INSIDE.get() {
+    let piece = leaf.piece();
+    let call = match Call::read(raw, leaf) {
+        Ok(call) => call,
+        Err(why) => return decline(piece, why),
+    };
+    if let Err(why) = call.run(call.out, None) {
+        return decline(piece, why);
+    }
+    mark(call.addr, call.len as u64);
+    stats::leaf_answer(piece);
+    1
+}
+
+#[cold]
+fn decline(piece: Piece, why: Decline) -> i32 {
+    stats::call(piece, Err(why), false, false);
+    0
+}
+
+fn check(cx: &mut SiteCx<'_, '_>, leaf: Leaf, function: u64, reported: &AtomicBool) -> i32 {
+    if INSIDE.get() {
         // The translated leg of the outer prediction is part of the same call.
         return 0;
     }
     let piece = leaf.piece();
-    let call = match Call::read(cx, leaf) {
-        Ok(call) => call,
-        Err(why) => {
-            stats::call(piece, Err(why), false, false);
-            return 0;
-        }
-    };
-    if mode == Mode::Check {
-        return compare(cx, piece, function, reported, &call);
+    // SAFETY: this is the current thread's live context, borrowed only while reading the arguments.
+    let call = Call::read(unsafe { &*ctx(cx) }, leaf);
+    match call {
+        Ok(call) => compare(cx, piece, function, reported, &call),
+        Err(why) => decline(piece, why),
     }
-    let result = call.run(call.out, None);
-    if result.is_ok() {
-        mark(call.addr, call.len as u64);
-    }
-    stats::call(piece, result, false, false);
-    i32::from(result.is_ok())
 }
 
 enum Input {
@@ -146,57 +174,56 @@ struct Call {
     fz: i32,
 }
 
-fn read(addr: u64, len: u64) -> Result<*const u8, Decline> {
-    host(addr, len).map(<*mut u8>::cast_const).ok_or(Decline::Range)
-}
-
 fn constants() -> Result<u64, Decline> {
-    Ok(span(CONSTANTS_PTR, 8).ok_or(Decline::Range)?.ld64(0))
-}
-
-fn constant(table: u64, offset: u64) -> Result<*const u8, Decline> {
-    read(table.checked_add(offset).ok_or(Decline::Range)?, PAIR_BYTES)
+    let mut bytes = [0; 8];
+    if !hook_read(CONSTANTS_PTR, &mut bytes) {
+        return Err(Decline::Range);
+    }
+    Ok(u64::from_le_bytes(bytes))
 }
 
 impl Call {
-    fn read(cx: &mut SiteCx<'_, '_>, leaf: Leaf) -> Result<Self, Decline> {
-        let guest = cx.guest();
-        // SAFETY: the current thread's site context, which remains live throughout the callback.
-        let fpcr = unsafe { (*guest.as_raw()).fpcr };
+    #[inline(always)]
+    fn read(raw: &Ctx, leaf: Leaf) -> Result<Self, Decline> {
+        let fpcr = raw.fpcr;
         if fpcr & FPCR_NOT_PLAIN != 0 {
             return Err(Decline::FloatControl);
         }
         let (addr, len) = match leaf {
-            Leaf::Box => (guest.x(ARG_2), BOX_BYTES),
-            Leaf::Matrix | Leaf::Point => (guest.x(ARG_0), VECTOR_BYTES),
+            Leaf::Box => (raw.x[ARG_2], BOX_BYTES),
+            Leaf::Matrix | Leaf::Point => (raw.x[ARG_0], VECTOR_BYTES),
         };
-        let out = host(addr, len as u64).ok_or(Decline::Range)?;
+        let resolve = range_resolver();
+        let out = resolve(addr, len as u64).ok_or(Decline::Range)?.as_ptr();
         let (image, end) = host_sys::info::image_span();
-        if image < end && addr < end && image < addr + len as u64 {
+        if addr < end && image < end && image < addr + len as u64 {
             return Err(Decline::Image);
         }
+        let read = |addr, len| resolve(addr, len).map(|p| p.as_ptr().cast_const()).ok_or(Decline::Range);
+        let constant = |table: u64, offset| read(table.checked_add(offset).ok_or(Decline::Range)?, PAIR_BYTES);
         let input = match leaf {
             Leaf::Box => {
                 let table = constants()?;
-                let bounds_addr = guest.x(ARG_1);
+                let bounds_addr = raw.x[ARG_1];
                 Input::Box {
-                    transform: read(guest.x(ARG_0), BOX_TRANSFORM_BYTES)?,
+                    transform: read(raw.x[ARG_0], BOX_TRANSFORM_BYTES)?,
                     bounds: read(bounds_addr, BOX_BYTES as u64)?,
                     bounds_addr,
                     half: constant(table, HALF)?,
                     bias: constant(table, BIAS)?,
                 }
             }
-            Leaf::Matrix => Input::Matrix(read(guest.x(ARG_1), MATRIX_BYTES)?),
+            Leaf::Matrix => Input::Matrix(read(raw.x[ARG_1], MATRIX_BYTES)?),
             Leaf::Point => Input::Point {
-                transform: read(guest.x(ARG_1), QS_TRANSFORM_BYTES)?,
-                point: read(guest.x(ARG_2), VECTOR_BYTES as u64)?,
+                transform: read(raw.x[ARG_1], QS_TRANSFORM_BYTES)?,
+                point: read(raw.x[ARG_2], VECTOR_BYTES as u64)?,
                 half: constant(constants()?, HALF)?,
             },
         };
         Ok(Self { input, addr, out, len, fz: ((fpcr >> 24) & 1) as i32 })
     }
 
+    #[inline(always)]
     fn run(&self, out: *mut u8, bounds_copy: Option<*const u8>) -> Result<(), Decline> {
         // The lift leaves the cumulative flags alone. The value for the kernel is separate from guest FPSR.
         let mut fpsr = FPSR_FLAGS;

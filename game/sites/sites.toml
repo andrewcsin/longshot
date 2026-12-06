@@ -773,40 +773,6 @@ guards = [
 builds.e0f3ccfa = { fn = "f_801c0d7c" }
 
 [[site]]
-name = "glue.matrixQuatCopy"
-engine = "hos_site_glue_matrix_quat_copy"
-doc = "Second matrix-to-quaternion entry. A nonzero answer has written the output quaternion"
-can_return = true
-shape = "data"
-thread = "worker"
-args = ["x0:ptr:output", "x1:ptr:matrix"]
-# e0f3ccfa: matrix to quaternion (15 direct call sites). Two preceding words distinguish it from its twin.
-signature_offset = -8
-signature = "f9400661 14000000/fc000000 3dc00833"
-guards = [
-    { offset = 0xc, signature = "ad404824" },
-    { offset = 0xf4, signature = "3d800000" },
-]
-builds.e0f3ccfa = { fn = "f_804f8990" }
-
-[[site]]
-name = "glue.qsPoint"
-engine = "hos_site_glue_qs_point"
-doc = "Point under a QsTransform. A nonzero answer has written the output point"
-can_return = true
-shape = "data"
-thread = "worker"
-args = ["x0:ptr:output", "x1:ptr:transform", "x2:ptr:point"]
-# e0f3ccfa: point under a QsTransform (49 direct call sites). The entry loads identify the function.
-signature = "3dc00040 90000008/9f00001f 3dc00821"
-guards = [
-    { offset = 0x14, signature = "f9434108" },
-    { offset = 0x1c, signature = "fd40a905" },
-    { offset = 0x88, signature = "3d800000" },
-]
-builds.e0f3ccfa = { fn = "f_80171890" }
-
-[[site]]
 name = "glue.damping"
 engine = "hos_site_glue_damping"
 doc = "Cloth damping after the second power call. A nonzero answer resumes at the step for the last particle answered"

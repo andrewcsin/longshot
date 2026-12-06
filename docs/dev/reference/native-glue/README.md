@@ -1,7 +1,8 @@
 # Native physics glue
 
-`HOS_NATIVE_GLUE` controls the box transform, matrix-to-quaternion conversion and QsTransform point transform.
-The [geometry kit](leaves/SPEC.md) specifies the three leaves. The two quaternion entry points share one kernel.
+`HOS_NATIVE_GLUE` controls the box transform and primary matrix-to-quaternion entry.
+The [geometry kit](leaves/SPEC.md) also specifies the point transform and the second quaternion entry,
+which remain available for offline tests. The two quaternion entry points share one kernel.
 
 ## Provenance
 
@@ -20,8 +21,8 @@ The fresh clean-room kernel replaces the amendment-pass source through the same
 
 ## What the hooks preserve
 
-Each geometry hook replaces a whole function. Its one destination is the complete result, three entries
-writing 16 bytes each and the box entry writing 32. These are void routines with no guest stack frame or
+Each geometry hook replaces a whole function. Its one destination is the complete result, 16 bytes for
+the quaternion entry and 32 for the box. These are void routines with no guest stack frame or
 stack residue. The native path leaves the registers and FPSR as given. The hook passes FZ from FPCR and the
 lift's cumulative-status policy is explained in the [interface](leaves/INTERFACE.md).
 
@@ -31,8 +32,7 @@ stores. When its input and output overlap, the scratch preserves that overlap. T
 
 The pinned image has 20 direct box call sites, 34 at the primary quaternion entry and 15 at its copy, and
 49 point call sites. The callers use the output buffers and their own preserved state. The number of dynamic
-calls depends on the scene. A fixed hook cost matters most for the two short vector routines, especially the
-point transform, so each piece has its own install group and can be timed or removed independently.
+calls depends on the scene. Each entry can be timed independently.
 
 ## Cloth damping
 

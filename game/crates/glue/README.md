@@ -2,8 +2,8 @@
 
 The [reference](../../../docs/dev/reference/native-glue/README.md) describes the behavioral kits and the
 provenance of the kernels. The engine installs each piece from `GROUPS` in `src/lib.rs`.
-The three geometry pieces are enabled. Damping installs no callbacks while its stack-residue finding
-is open. The group stays buildable for offline tests.
+The box transform and primary matrix-to-quaternion entry are wired. Damping installs no callbacks while
+its stack-residue finding is open. The group stays buildable for offline tests.
 
 - `HOS_NATIVE_GLUE=0` leaves the sites dormant and runs the lift.
 - The default runs each kernel on calls it can answer exactly. HOS_AB can toggle this path between calls.
@@ -13,3 +13,31 @@ is open. The group stays buildable for offline tests.
 The builder refuses an ExeFS patch that touches a site's point, jump target, signature or guards. A patch elsewhere in a
 replaced routine can still apply. Its instructions run when the lift reaches them. Set `HOS_NATIVE_GLUE=0` when a patch
 needs every call to run.
+
+The engine installs the normal leaf callbacks directly in their slots. With `HOS_FRAME_COST` enabled
+the dispatcher counts their hits and CPU time. Each receives the same guest registers as check mode.
+Startup selects the mode, and an A/B plan for glue selects callbacks that read
+its live side. The callbacks reuse one snapshot of the fixed guest window for the same range checks
+and still validate the live FPCR and destination. They mark every successful output and count native
+answers in the pending worker totals, which snapshots and thread exit already collect.
+
+The box and point adapters read the vector-table pointer with `hook_read` on each call and decline
+before writing if it is unavailable. The kernel receives live input and output pointers, preserving
+aliasing and store order. Check mode retains its output scratch and overlap handling.
+
+## Hook timing
+
+The release callback harness used the builder's site code and 320 ordinary inputs per entry.
+Each trial ran 51 interleaved rounds with total CPU below 10%. The point and quaternion copy
+entries were present for their respective timings. The box and primary quaternion entries were
+measured again with both slower sites removed.
+
+| Entry | Main | Branch off | Branch on | Decision |
+| --- | ---: | ---: | ---: | --- |
+| `boxTransform` | 57.26 | 60.71 | 55.03 | Wired |
+| `matrixQuat` | 23.05 | 23.05 | 21.51 | Wired |
+| `matrixQuatCopy` | 21.80 | 22.45 | 22.09 | slower (22.09 against 21.80), left unwired |
+| `qsPoint` | 18.31 | 19.13 | 26.84 | slower (26.84 against 18.31), left unwired |
+
+The unwired adapters and their kernels remain available for offline tests. Their site rows were
+removed, so the lifted routines incur no site flag check.

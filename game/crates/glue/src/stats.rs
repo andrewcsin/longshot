@@ -137,6 +137,28 @@ thread_local! {
     static LOCAL: ThreadCounts = ThreadCounts::new();
 }
 
+#[inline]
+pub(crate) fn leaf_answer(piece: Piece) {
+    let pending = LOCAL.with(|local| {
+        let count = &local.pending.0[piece as usize][ANSWERED];
+        let next = count.load(Relaxed) + 1;
+        count.store(next, Relaxed);
+        next
+    });
+    // Snapshots already include the live worker's pending counts. Transfer at thread exit or
+    // during the regular flush for declines and check-mode calls.
+    if pending.is_multiple_of(u64::from(FLUSH_CALLS)) {
+        log_if_due();
+    }
+}
+
+#[cold]
+fn log_if_due() {
+    if TOTALS.log_due() {
+        log(&snapshot());
+    }
+}
+
 pub(crate) fn call(piece: Piece, result: Result<(), Decline>, compared: bool, mismatch: bool) {
     let bucket = match result {
         Err(why) => FIRST_REASON + why as usize,

@@ -39,8 +39,14 @@ fn bytes(values: impl IntoIterator<Item = f32>) -> Vec<u8> {
 }
 
 fn run(site: &str, context: &mut Ctx) -> i32 {
-    let (_, callback) = callbacks().into_iter().find(|&(name, _)| name == site).expect("installed");
-    Handler::Fn(callback).run_for_test(SiteId::by_name(site).expect("site"), context)
+    if let Some((_, callback)) = callbacks().into_iter().find(|&(name, _)| name == site) {
+        return callback.run_for_test(SiteId::by_name(site).expect("site"), context);
+    }
+
+    // Exercise unwired leaves through their handler. They use the context without inspecting the site ID.
+    let entry = crate::GROUPS.iter().flat_map(|group| group.entries).find(|entry| entry.name == site).unwrap();
+    assert!(!entry.wired);
+    entry.handler(crate::mode(), false).run_for_test(SiteId::by_name("glue.damping").unwrap(), context)
 }
 
 fn context(args: [u64; 3], fz: bool) -> Ctx {
@@ -107,6 +113,19 @@ fn populated_box_uses_both_pairs_from_the_vector_table() {
     assert_eq!(run("glue.boxTransform", &mut ctx), 1);
     // The transformed centre is [11.5, 25, 34.5, 43] and the biased extent is [2.5, 11, 5.5, 2].
     assert_eq!(fake::read(OUT, BOX_BYTES), bytes([9.0, 14.0, 29.0, 41.0, 14.0, 36.0, 40.0, 45.0]));
+}
+
+#[test]
+fn unavailable_vector_table_pointer_declines_before_writing() {
+    let _lock = setup("1");
+    fake::map(HEAP, 0x1000);
+    fake::map(TOP, 0x1000);
+    fake::write(OUT, &[0xa5; BOX_BYTES]);
+    for (site, args) in [("glue.boxTransform", [TRANSFORM, INPUT, OUT]), ("glue.qsPoint", [OUT, TRANSFORM, INPUT])] {
+        assert_eq!(run(site, &mut context(args, true)), 0, "{site}");
+        assert_eq!(fake::read(OUT, BOX_BYTES), [0xa5; BOX_BYTES]);
+        assert!(fake::marks().is_empty());
+    }
 }
 
 #[test]
@@ -210,21 +229,36 @@ fn disabled_install_and_ab_off() {
     let _lock = setup("1");
     map();
     fake::write(TRANSFORM, &bytes(IDENTITY));
+    fake::set_switch("HOS_AB", "HOS_NATIVE_GLUE=0");
+    let site = SiteId::by_name("glue.matrixQuat").unwrap();
+    let (_, callback) = callbacks().into_iter().find(|(name, _)| *name == "glue.matrixQuat").unwrap();
     fake::set_ab(SWITCH, Some(0));
-    assert_eq!(run("glue.matrixQuat", &mut context([OUT, TRANSFORM, 0], false)), 0);
+    assert_eq!(callback.run_for_test(site, &mut context([OUT, TRANSFORM, 0], false)), 0);
     assert!(fake::marks().is_empty());
     fake::set_ab(SWITCH, None);
-    assert_eq!(run("glue.matrixQuat", &mut context([OUT, TRANSFORM, 0], false)), 1);
+    assert_eq!(callback.run_for_test(site, &mut context([OUT, TRANSFORM, 0], false)), 1);
 }
 
 #[test]
-fn damping_stays_uninstalled_in_native_and_check_modes() {
+fn only_wired_geometry_entries_are_installed() {
     for mode in ["1", "check"] {
         let _lock = setup(mode);
-        let installed = callbacks();
-        assert_eq!(installed.len(), 4);
-        assert!(!installed.iter().any(|&(name, _)| name.starts_with("glue.damping")));
+        let installed: Vec<_> = callbacks().into_iter().map(|(name, _)| name).collect();
+        assert_eq!(installed, ["glue.boxTransform", "glue.matrixQuat"]);
     }
+}
+
+#[test]
+fn frame_cost_keeps_the_geometry_sites_counted() {
+    let _lock = setup("1");
+    assert!(callbacks().iter().all(|(_, handler)| matches!(handler, Handler::C(_))));
+    fake::set_switch("HOS_FRAME_COST", "1");
+    assert!(callbacks().iter().all(|(_, handler)| matches!(handler, Handler::Shared(_))));
+
+    map();
+    fake::write(TRANSFORM, &bytes(IDENTITY));
+    assert_eq!(run("glue.matrixQuat", &mut context([OUT, TRANSFORM, 0], false)), 1);
+    assert_eq!(fake::read(OUT, VECTOR_BYTES), bytes(UNIT_QUAT));
 }
 
 #[test]
@@ -267,8 +301,14 @@ mod damping_tests {
     // These tests drive the disabled group's handlers directly, without installing any of them.
     fn run(site: &str, context: &mut Ctx) -> i32 {
         let group = crate::GROUPS.iter().find(|group| matches!(group.piece, crate::Piece::Damping)).unwrap();
-        let &(_, callback) = group.entries.iter().chain(group.observers).find(|&&(name, _)| name == site).unwrap();
-        Handler::Fn(callback).run_for_test(SiteId::by_name(site).expect("site"), context)
+        let callback = group
+            .entries
+            .iter()
+            .map(|entry| (entry.name, entry.on.clone()))
+            .chain(group.observers.iter().map(|&(name, f)| (name, Handler::Fn(f))))
+            .find_map(|(name, callback)| (name == site).then_some(callback))
+            .unwrap();
+        callback.run_for_test(SiteId::by_name(site).expect("site"), context)
     }
 
     fn loop_frame() -> Ctx {

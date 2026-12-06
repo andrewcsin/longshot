@@ -312,7 +312,9 @@ pub fn load(files: &[ModuleFile]) -> build_core::Result<Vec<Nso>> {
 /// game's: where mods that are on bring code modules of one name (`subsdk9` twice), the one later in the list wins, as
 /// a later patch file wins its bytes, and loads at that name's place. Each earlier one is left out, said, and the code
 /// patch files of its mod are refused too: a mod links its module at that place and its patches branch there, where
-/// the other mod's code now is. Returns how many modules were left out.
+/// the other mod's code now is. Returns how many modules were left out. (Eden's layered exefs takes the first mod's
+/// file of a name instead, in name order, and still applies the other mod's patches over it; here one rule holds for
+/// the list, as for patch bytes and RomFS files: the mod lower in it wins.)
 pub fn one_of_a_name(
     modules: &mut [ModuleFile],
     patches: &mut [patches::PatchFile],

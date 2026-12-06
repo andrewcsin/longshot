@@ -1,0 +1,11 @@
+C 30000
+unsupported CopyBufferToBuffer
+E
+C 30004
+stop BindTextures
+# bind of 33 handles
+E
+C 30008
+B s 5 0 1000 40
+X 0
+E

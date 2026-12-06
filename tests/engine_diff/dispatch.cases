@@ -1,0 +1,12 @@
+# Dispatches: each one's program is the bound program object's guest address, its binds compute's (stage 5) alone;
+# a storage rebind and another program between two dispatches (tests/test_engine_diff.py; the format: FORMAT.txt)
+C 40000
+N BindProgram 20000000 20004000 20 0 0 0 0 0
+N BindStorageBuffer 20000000 5 0 300000000 400 0 0 0
+N BindUniformBuffer 20000000 0 0 300001000 100 0 0 0
+N DispatchCompute 20000000 8 4 1 0 0 0 0
+N BindStorageBuffer 20000000 5 0 300002000 800 0 0 0
+N BindProgram 20000000 20005000 20 0 0 0 0 0
+N DispatchCompute 20000000 1 1 1 0 0 0 0
+X 0
+E

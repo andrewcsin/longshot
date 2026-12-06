@@ -30,6 +30,15 @@ box is copied without it. The point adapter reads the pointer on each call, as i
 Both decline before writing if the pointer is unavailable. The kernel receives live input and output pointers, preserving
 aliasing and store order. Check mode retains its output scratch and overlap handling.
 
+**Reads.** On a call it answers, a hook reads guest memory only on pages the game's routine also reads on that call (or
+in the game image, which is always committed), so it cannot commit memory or fault where the routine would not, and its
+writes match the routine's byte for byte. The geometry hooks keep to the bytes: the re-proof's read audit (2026-12-06,
+Unicorn's read trace of the routine on every answered call, seeds 11 and 31, at 64 GB and just below 2^39, FZ off and
+on) found no byte the box transform or the primary quaternion entry reads that its routine does not read on the same
+call (none either for the unwired quaternion copy and point transform). So those hooks read only bytes their routine
+reads. Check mode's copies of a destination go through the guarded `host_sys::mem::copy_out`, which fails instead of
+faulting. Damping is off and its reads were not audited; a wiring trial audits them first.
+
 ## Hook timing
 
 The release callback harness used the builder's site code and 320 ordinary inputs per entry, in ns

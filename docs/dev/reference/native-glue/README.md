@@ -33,6 +33,13 @@ Check mode snapshots the destination specified by the call, predicts the kernel'
 compares the bytes and caller-visible registers after the lift runs. An empty box can read its bounds between
 stores. When its input and output overlap, the scratch preserves that overlap. The lift's result remains in the game.
 
+**Reads.** On a call it answers, a hook reads guest memory only on pages the game's routine also reads on that call
+(or in the game image, which is always committed): it cannot commit memory or fault where the routine would not, and
+its writes match the routine's byte for byte. The geometry hooks also read no byte their routine skips: a read audit of
+the re-proof (2026-12-06, the routine's read trace in Unicorn on every answered call, two seeds, two placements, FZ off
+and on) found none for the box transform and the primary quaternion entry, nor for the unwired copy and point
+transform. Check mode copies destinations with a guarded copy that fails instead of faulting.
+
 The pinned image has 20 direct box call sites, 34 at the primary quaternion entry and 15 at its copy, and
 49 point call sites. The callers use the output buffers and their own preserved state. The number of dynamic
 calls depends on the scene. Each entry can be timed independently.
@@ -55,6 +62,17 @@ registers, and the loop exit compares every byte of the predicted velocity recor
 the epilogue still uses. The offline callback proof executed the jump and verified
 the actual hand-back used by the continuation. An in-game check passes when both mismatch and unpaired
 prediction counts are zero.
+
+Check mode's own offline proof (2026-12-06, this branch's hooks with the damping rows put back, the observers called
+on the game's loop in an Arm emulator at the site, the step and the way out; seeds 11 and 31, at 64 GB and just below
+2^39, FZ off and on): 40,000 clean cases, 57,454 predictions compared, 0 mismatches and 0 unpaired, the guest state
+left as it was at every call. Faults planted in the prediction after the kernel ran each showed in all eight
+configurations: a wrong bit in each lane of the first record and in the prefix's last record, a missing record write
+and a stray write inside the answered prefix (every planted prediction a mismatch); a wrong value in each continuation
+register (the four record pointers and the restored anchor: every one a mismatch; the count: each a mismatch or an
+unpaired prediction); a raised FPSR flag. A stray write past the answered prefix shows only when a later prediction
+covers that record (286 of 2,488 planted), since the check compares the prefix each prediction answers; the
+hook-level proof checks that an answered call writes nothing outside it.
 
 For a future wiring trial, measure damping from outside the whole function, since a single loop can reach
 the hook again. Compare `HOS_NATIVE_GLUE=0` against pinned main to account for the cost of the trial's

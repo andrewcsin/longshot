@@ -841,10 +841,11 @@ shape = "event"
 thread = "worker"
 args = ["x0:ptr:record", "x1:ptr:hit"]
 # e0f3ccfa: f_80addb90(record, hit), the guard function: x0 is the defender's guard record (its life component + 0x88),
-# x1 the hit. Before its load of the hit's guard type (+0x58), the reaction the block gives the defender, which the
-# function changes before it keeps it: the type is read here.
-signature_offset = 0x1c
-signature = "b9405828 aa0103f4 aa0003f3 7100251f 54000000/ff00001f 39422e89"   # (ldr w8, [x1, #0x58]; mov x20, x1; mov x19, x0; cmp w8, #9; b.eq; ldrb w9, [x20, #0x8b])
+# x1 the hit. The site is before its load of the hit's guard type (+0x58), the reaction the block gives the defender,
+# which the function changes before it keeps it: the type is read here. Found by what the function does, with no
+# instruction words: of the functions that call f_80addea0 and lock a mutex (four in e0f3ccfa), the one of 180 to 210
+# instructions (193).
+fingerprint = { calls = ["f_80addea0", "_ZN2nn2os9LockMutexEPNS0_9MutexTypeE"], size = [180, 210] }
 builds.e0f3ccfa = { fn = "f_80addb90", offset = 0x1c }
 
 [[site]]

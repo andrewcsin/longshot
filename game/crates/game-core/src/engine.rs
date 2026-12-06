@@ -115,6 +115,8 @@ pub fn callbacks() -> Vec<EngineCallback> {
         rust("actors.animPlay", crate::anim::on_play),
         rust("player.lifeHit", on_life_hit),
         rust("player.lifeWrite", on_life_write),
+        // (a blocked hit, noted for actors.guarded while a mod watches: reads only)
+        rust("actors.guard", on_guard),
         rust("jitter.viewRows", on_jitter_view_rows),
         rust("jitter.viewRowX", on_jitter_view_row_x),
         rust("jitter.viewRowY", on_jitter_view_row_y),
@@ -321,6 +323,14 @@ fn on_life_hit(cx: &mut SiteCx<'_, '_>) -> i32 {
         crate::heart_protection::life_hit(g);
     }
     say_life("player.lifeHit", &LIFE_HIT_LINES, g, game);
+    0
+}
+
+/// `actors.guard`: the game hands a blocked hit to the defender's life component (x0 its guard record, x1 the hit).
+fn on_guard(cx: &mut SiteCx<'_, '_>) -> i32 {
+    use crate::layout::guard as at;
+    let g = cx.guest();
+    crate::guard::site(g.x(at::RECORD_REG), g.x(at::HIT_REG));
     0
 }
 

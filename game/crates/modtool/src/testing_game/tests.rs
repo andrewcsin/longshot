@@ -1428,3 +1428,49 @@ actors.damaged.on((e) => log.info(`${e.sourceKind} ${e.damageType} ${e.amount}`)
     let t = status_of(&r, "a seed is doubled, a blow is not; each hit is named");
     assert_eq!(t.status, Status::Passed, "{r:#?}");
 }
+
+/// A blocked hit reaches `actors.guarded` with the reaction the game gave it and whether Nayru's Love took it, for
+/// Link and an enemy alike, through the core's own reading at the guard site; a blocked hit is no `damaged` hit.
+#[test]
+fn a_blocked_hit_names_its_reaction_and_whether_nayrus_love_took_it() {
+    let s = Scratch::new("guarded");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/g", "name": "G", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["actors.read"], "multiplayer": "all",
+  "requires": ["actors.guarded"] }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"
+import actors from "longshot/actors";
+import log from "longshot/log";
+actors.guarded.on((e) => log.info(`${e.type} ${e.guardType} ${e.nayrusLove}`));
+actors.damaged.on((e) => log.info(`damaged ${e.type}`));
+"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "each block is told once, with its reaction": async (game, assert) => {
+    game.enterMap("test-field").setPlayer({ life: 12, maxLife: 12 });
+    game.setActor("w", { type: "Enemy_Wolfos", life: 20, maxLife: 20 });
+    await game.frames(2);
+    assert.throws(() => game.guard({ guardType: "é" }), /no guard type/);
+    game.guard({});
+    game.guard({ nayrusLove: true });
+    game.guard({ guardType: "mediumHit" });
+    game.guard({ target: "w", guardType: "smallHit" });
+    await game.frames(1);
+    assert.deepEqual(game.logs.map((l) => l.text), [
+      "Player guard false", "Player guard true", "Player mediumHit false", "Enemy_Wolfos smallHit false",
+    ]);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "each block is told once, with its reaction");
+    assert_eq!(t.status, Status::Passed, "{r:#?}");
+}

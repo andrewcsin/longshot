@@ -9814,6 +9814,10 @@ uint64_t get_pushed() { return fence(); }
 
 } // namespace
 
+/// (vk_internal.h) The newest timeline value the game has been handed: every submission and present queued so far takes one
+/// when queued, and the replay records each with it (vk_memory.cpp imports_dead_give_back: import_dead.h)
+uint64_t vk_values_handed() { return fence(); }
+
 /// (frame overlap, vk_internal.h; vk_draw.cpp push_constants) A draw or a dispatch is recorded now; follows: a dispatch, or a
 /// draw whose program follows pointers into the game's memory: its recording reads that memory at the GPU's time
 void frame_overlap_op(bool follows) {

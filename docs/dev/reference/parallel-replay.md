@@ -60,14 +60,15 @@ pieces rather than many small ones.
 ## The design: part workers behind a plan
 
 The render thread stays the one thread that runs jobs. For a big command buffer it first walks it with the state alone
-(the **part plan**): where its parts end, by `maybe_split`'s own rule (a part ends where the game has ended its render
-pass once it holds enough draws and dispatches: 32 for a submission's first part, then 120, then 240 and 512 with
-`RX_VK_PART_ADAPTIVE` on, its default; inside a pass at 512; and where parts may end only before a plain draw, at the
-next one a render condition or rasterizer discard does not leave out), and the state each part begins with
-(`NvnState`, the ubo generations kept beside it, and how many uniform updates come before it). Then one helper thread
-records the parts the render thread has not taken, each into a recording slot of its own, and the render thread hands
-their submits to the recorder in part order, so the GPU sees the serial order. The side effects of rule 5 stay on the
-render thread, which records part 0 and makes them as it goes; the helper only records draws.
+(the **part plan**): where its parts end, by `maybe_split`'s own rule (after each draw or dispatch, a part ends if the
+game's render pass is not open then and the part holds enough draws and dispatches: 32 for a submission's first part,
+then 120, then 240 and 512 with `RX_VK_PART_ADAPTIVE` on, its default; with the pass open, at 512; and where parts may
+end only before a plain draw, at the next one rendering is not off for: a render condition, render enable off or
+rasterizer discard), and the state each part begins with (`NvnState`, the ubo generations kept beside it, and how many
+uniform updates come before it). Then one helper thread records the parts the render thread has not taken, each into a
+recording slot of its own, and the render thread hands their submits to the recorder in part order, so the GPU sees the
+serial order. The side effects of rule 5 stay on the render thread, which records part 0 and makes them as it goes; the
+helper only records draws.
 
 - Parts, not arbitrary segments: a part already begins at a pass end, so a helper's part costs no extra pass or barrier.
 - The render thread works too: it records the first part while the helper records the next.
@@ -86,10 +87,11 @@ remove most of the replay, but changes every shader's bindings and is weeks of w
 
 ## The part plan (in the code)
 
-`RX_VK_PART_PLAN=check` plans each command buffer as `replay()` begins it, and checks the plan as the replay goes; the
-recording is the same as without it but for timing: the walks delay the replay, so a condition the game did not snap
-can read memory written in the meantime, as with any slower replay. `=check-fault` leaves the texture binds out of the
-walk, so its check must find differences: the control.
+`RX_VK_PART_PLAN=check` plans each command buffer as `replay()` begins it (not while a frame dump is armed: no parts
+then), and checks the plan as the replay goes; the recording is the same as without it but for timing: the walks delay
+the replay, so a condition the game did not snap can read memory written in the meantime, as with any slower replay.
+`=check-fault` leaves the texture binds out of the walk, so its check must find differences at the cuts after a texture
+bind: the control.
 
 - **One body for the state.** The state ops (`apply_state`) are the replay's own and the walk's: there is no second copy
   of what a bind does to drift from the first. Their logs run on the replay only.
@@ -97,30 +99,34 @@ walk, so its check must find differences: the control.
   whether its pass is open. It applies the state ops, the occlusion queries of the draws to its own copy of the state
   (`occ_take` and `occ_counter_reset` with `plan`: nothing queued for the replay), and counts the uniform updates. It
   stops at an event wait: the replay checks a cut planned there, then walks again from after it as it comes to the
-  wait (a wait changes nothing the walk reads; where it is not met the replay returns there and walks again when it
-  comes back).
+  wait (a wait changes nothing the walk reads; where it is not met and the replay may stop, it returns there and plans
+  again when it comes back; a synchronous replay logs it and goes on).
 - **The render pass** is a model in the walk: a draw that is recorded, or a clear of some channel (its target taken as
-  bound), opens it; a barrier, a dispatch, a copy, a buffer clear and an event signal end it. Where one of those returns
-  early the replay's pass stays as it was: the check counts the cuts where it was open.
+  bound), opens it; a barrier, a dispatch, a copy, a buffer or texture clear and an event signal end it. Where one of
+  those returns early (a draw with no target to draw to, say) the replay's pass stays as it was: the check counts the
+  cuts where the replay's pass was open and the plan's was not.
 - **Conditions.** A render condition the game snapped at its submit carries its words: the cuts after it stay exact. One
   it did not snap reads live guest memory as the replay comes to it, and the stream, the GPU and the replay's own
   write-backs may write that memory before then: counter reports and the occlusion counts written over them
   (`occ_collect`), buffer clears and copies, uniform updates (`split_ub_flush`), texture and storage write-backs. The
-  walk reads it as memory is now, and the cuts after it are inexact. An exact cut is not a promise either: the walk and
-  the replay read the same command bytes and the objects they point to, which can still change in between, as they can
-  in the replay alone (a handle submitted again before its replay gets its deferred binds rewritten in place,
+  walk reads it as memory is now, and the cuts after it are inexact until the walk starts again at a wait, from the
+  replay's own state (the condition's result in it, as the replay read it). An exact cut is not a promise either: the
+  walk and the replay read the same command bytes and the objects they point to, which can still change in between, as
+  they can in the replay alone (a handle submitted again before its replay gets its deferred binds rewritten in place,
   `resolve_deferred`; a program's shaders set again, `nvnProgramSetShaders`). A helper's part must not take an inexact
   cut on trust: the render thread, which goes through every op anyway (rule 5), compares its state at the cut with the
   plan's, as the check does.
 - **The check** (`plan_check`), at each planned cut the replay reaches: each member of `NvnState` but `grid` (which
   `dispatch()` writes before each dispatch reads it), the ubo generations, and the uniform updates since the walk began.
   Logged: the first 20 exact cuts that differ and the first 20 inexact ones, by the first member that does, and at
-  the 64th cut and every 5,000 after a summary ("vk: part plan"): the walks and their time, the cuts planned and
+  the 64th cut and every 5,000th a summary ("vk: part plan"): the walks and their time, the cuts planned and
   reached, the same and the different (and how many of those were exact), the inexact ones, where the replay's pass
-  was open, how many of the replay's own part ends were where the plan had one (`plan_at`, once an op: a part end
-  skip-tail made counts at its dispatch, the others at the op after them), and the skip-tail part ends among them.
+  was open and the plan's was not, how many of the replay's own part ends were where the plan had one (`plan_at`, once
+  an op: a part end skip-tail made counts at its dispatch, the others at the op after them), and the skip-tail part ends
+  among them.
 
-What the walk does not model: the part ends `RX_VK_READBACK_EARLY` and `HOS_FRAME_SKIP_TAIL` ask for (the summary counts
+What the walk does not model: the part ends `RX_VK_READBACK_EARLY` and `HOS_FRAME_SKIP_TAIL` ask for inside the command
+buffer (one still wanted from before it, `part_end_wanted`, the walk takes as the replay does; the summary counts
 skip-tail's; readback-early's are among the replay's own ends, not told apart, and its own log line counts them), and an
 `HOS_AB` run switching `RX_VK_PART_ADAPTIVE` between two parts of a command buffer (the walk keeps the mode the part it
 starts in has). A helper would take its cuts from the plan, not from `maybe_split`, so these only shift where parts end.
@@ -150,4 +156,5 @@ starts in has). A helper would take its cuts from the plan, not from `maybe_spli
   on, a cut the check compares with nothing); and the source census, `NvnState`'s members against the compare's list,
   every state op in `apply_state` alone and `plan_at` once an op, with 2 controls (a member left out, a state op handled
   in `replay()` itself).
-- In the game: `RX_VK_PART_PLAN=check`, then the summary lines; `=check-fault` must report differences.
+- In the game: `RX_VK_PART_PLAN=check`, then the summary lines; `=check-fault` must report differences (where the game
+  binds textures, as every scene does).

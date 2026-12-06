@@ -203,6 +203,81 @@ fn button_rect(button: u64) -> Option<Rect> {
     Some(r)
 }
 
+/// A pause menu slot's box: its frame as drawn ([`PAUSE_SLOTS`]) about its slot layout's root pane, through that
+/// pane's matrix; a slot not listed, its hit box as the game has it. `None` when it has neither.
+fn slot_rect(button: u64) -> Option<Rect> {
+    let bx = layout::BUTTON_BOX.read(button).unwrap_or(0);
+    let name = text_at(layout::PANE_NAME.read(button).unwrap_or(0), 64);
+    let root = layout::LAYOUT_PANES.read(layout::BOX_LAYOUT.read(bx).unwrap_or(0)).unwrap_or(0);
+    let shape = PAUSE_SLOTS.iter().find(|(names, _)| names.contains(&name.as_str()));
+    match (shape, peek_f32s::<12>(root.wrapping_add(layout::BOX_MATRIX))) {
+        (Some(&(_, [x0, x1, y0, y1])), Some(m)) if m[0] > 1e-3 && m[4] > 1e-3 => {
+            let (sx, sy, tx, ty) = (m[0], m[4], m[9], m[10]);
+            Some(Rect {
+                x0: tx + sx * f32::from(x0),
+                x1: tx + sx * f32::from(x1),
+                y0: ty + sy * f32::from(y0),
+                y1: ty + sy * f32::from(y1),
+            })
+        }
+        _ => pane_rect(bx),
+    }
+}
+
+/// The pause menu's slots' frames as drawn (an item or its count reaching past its frame is not the slot's: the Deku
+/// sticks, the slingshot, the bow), measured from the menu as shown, each slot's frame hidden in turn (an item an age
+/// can't use: its grey cover; one set to a button: its square): about the slot layout's root pane, over its scale, in
+/// the layout's units (x0, x1, y0, y1). A slot's own hit box is the game's touch box, and many are far from the frame:
+/// Pa_HeadEquip_00's is 800 wide for a hexagon 308 across, Pa_ItemIcon_05's 100 wide on the right of a frame 268 wide,
+/// Pa_SkullSign_00's 280 for a frame 430.
+const PAUSE_SLOTS: &[(&[&str], [i16; 4])] = &[
+    // System
+    (
+        &["Pa_Button_00", "Pa_Button_01", "Pa_Button_02", "Pa_Button_03", "Pa_Button_04", "Pa_Button_05"],
+        [-344, 344, -84, 86],
+    ),
+    // Items
+    (&["Pa_ItemIcon_00"], [-126, 122, -236, 236]),
+    (&["Pa_ItemIcon_01"], [-144, 146, -158, 158]),
+    (&["Pa_ItemIcon_02"], [-138, 134, -178, 178]),
+    (
+        &[
+            "Pa_ItemIcon_04",
+            "Pa_ItemIcon_05",
+            "Pa_ItemIcon_17",
+            "Pa_ItemIcon_18",
+            "Pa_ItemIcon_19",
+            "Pa_ItemIcon_20",
+            "Pa_ItemIcon_21",
+        ],
+        [-134, 134, -124, 124],
+    ),
+    (&["Pa_ItemIcon_06"], [-234, 234, -432, 192]),
+    (&["Pa_ItemIcon_07"], [-198, 202, -168, 168]),
+    (&["Pa_ItemIcon_08"], [-226, 226, -228, 226]),
+    (&["Pa_ItemIcon_09", "Pa_ItemIcon_10", "Pa_ItemIcon_11"], [-228, 224, -70, 70]),
+    (&["Pa_ItemIcon_12"], [-142, 142, -100, 100]),
+    (&["Pa_ItemIcon_14", "Pa_ItemIcon_15", "Pa_ItemIcon_16"], [-148, 148, -170, 170]),
+    (&["Pa_ItemIcon_03", "Pa_ItemIcon_22"], [-136, 136, -106, 106]),
+    (&["Pa_ItemIcon_23"], [-120, 120, -126, 126]),
+    (&["Pa_ItemIcon_24"], [-118, 118, -120, 120]),
+    // Equipment
+    (&["Pa_Epuipment_00", "Pa_Epuipment_01", "Pa_Epuipment_02"], [-130, 130, -266, 266]),
+    (&["Pa_Epuipment_03", "Pa_Epuipment_04", "Pa_Epuipment_05"], [-160, 160, -226, 232]),
+    (&["Pa_Epuipment_06", "Pa_Epuipment_07", "Pa_Epuipment_08"], [-170, 170, -196, 192]),
+    (&["Pa_FootEquip_00", "Pa_FootEquip_01", "Pa_HeadEquip_01", "Pa_HeadEquip_02"], [-172, 172, -192, 192]),
+    (&["Pa_HeadEquip_00"], [-154, 154, -134, 134]),
+    // Collection
+    (&["Pa_Bag_00", "Pa_Bag_01", "Pa_Bag_02", "Pa_Bag_03", "Pa_Bag_04", "Pa_Bag_05"], [-116, 116, -122, 114]),
+    (&["Pa_Fairy_00", "Pa_Fairy_01", "Pa_Fairy_02"], [-230, 230, -154, 156]),
+    (&["Pa_Gauntlet_00", "Pa_Scales_00"], [-166, 166, -168, 168]),
+    (&["Pa_Gauntlet_01"], [-162, 170, -250, 230]),
+    (&["Pa_HeartPiece_00"], [-252, 248, -240, 214]),
+    (&["Pa_Membership_00"], [-166, 166, -178, 172]),
+    (&["Pa_Ocarina_00", "Pa_Ocarina_01"], [-284, 286, -202, 204]),
+    (&["Pa_SkullSign_00"], [-216, 214, -222, 230]),
+];
+
 /// The mouse's place and the buttons shown, with the one under it.
 #[derive(Debug, Clone)]
 struct Hit {
@@ -213,18 +288,29 @@ struct Hit {
     n: usize,
     button: [u64; 128],
     rect: [Rect; 128],
+    /// Boxes taken as they are (the pause menu's slots, as drawn): not widened or grown, and no other's neighbour.
+    fixed: [bool; 128],
 }
 
 impl Hit {
-    const EMPTY: Self = Self { x: 0.0, y: 0.0, hit: 0, area: 0.0, n: 0, button: [0; 128], rect: [Rect::ZERO; 128] };
+    const EMPTY: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        hit: 0,
+        area: 0.0,
+        n: 0,
+        button: [0; 128],
+        rect: [Rect::ZERO; 128],
+        fixed: [false; 128],
+    };
 }
 
 /// The boxes as the mouse takes them, from the game's: a box under 100 x 100 (the title's: 60 x 60, a cursor's mark
 /// at the middle of a line of text) made 1100 wide; then boxes one above the other (centres less than 60 apart across)
 /// grown to meet halfway across a gap under 240, and the column's ends by as much as the gap they have (no dead lines
-/// between the rows of a list, and its first and last rows as tall as the others).
+/// between the rows of a list, and its first and last rows as tall as the others). The fixed boxes stay as they are.
 fn list_boxes(h: &mut Hit) {
-    for r in &mut h.rect[..h.n] {
+    for (r, _) in h.rect[..h.n].iter_mut().zip(h.fixed).filter(|(_, f)| !f) {
         if r.x1 - r.x0 < 100.0 && r.y1 - r.y0 < 100.0 {
             let cx = (r.x0 + r.x1) / 2.0;
             r.x0 = cx - 550.0;
@@ -234,12 +320,16 @@ fn list_boxes(h: &mut Hit) {
     let mut out = [Rect::ZERO; 128];
     let rects = &h.rect[..h.n];
     for (i, (&r, slot)) in rects.iter().zip(out.iter_mut()).enumerate() {
+        *slot = r;
+        if h.fixed[i] {
+            continue;
+        }
         let cx = (r.x0 + r.x1) / 2.0;
         // (the gaps to the nearest box above and below in the column)
         let (mut above, mut below) = (-1.0f32, -1.0f32);
         for (j, o) in rects.iter().enumerate() {
             let ox = (o.x0 + o.x1) / 2.0;
-            if j == i || ox - cx > 60.0 || cx - ox > 60.0 {
+            if j == i || h.fixed[j] || ox - cx > 60.0 || cx - ox > 60.0 {
                 continue;
             }
             let (up, down) = (o.y0 - r.y1, r.y0 - o.y1);
@@ -250,7 +340,6 @@ fn list_boxes(h: &mut Hit) {
                 below = down;
             }
         }
-        *slot = r;
         if above >= 0.0 {
             slot.y1 += above / 2.0;
         }
@@ -448,7 +537,8 @@ fn pause_page(button: u64) -> Option<usize> {
 /// The buttons shown and the smallest under the mouse (a slot inside a panel). On the pause menu, only the page shown
 /// (the focused button's): a page it has turned away from keeps its buttons' boxes where it was last drawn, partway
 /// through its slide, and a picture wider than 16:9 shows the mouse over them (at 21:9 on Collection, the Items
-/// page's slots at the right, over Collection's own column and past it).
+/// page's slots at the right, over Collection's own column and past it). A page's slot takes the mouse over its frame
+/// as drawn ([`slot_rect`]), and only there: the slots' gaps are no slot's.
 fn hit_test(screen: u64, h: &mut Hit) {
     h.n = 0;
     h.hit = 0;
@@ -459,11 +549,13 @@ fn hit_test(screen: u64, h: &mut Hit) {
         }
     });
     each_entry(screen, 400, |button| {
+        let page = pause_page(button);
         if h.n < 128
-            && (shown.is_none() || pause_page(button).is_none_or(|p| Some(p) == shown))
+            && (shown.is_none() || page.is_none_or(|p| Some(p) == shown))
             && let Some(r) = button_rect(button)
         {
-            h.rect[h.n] = r;
+            h.rect[h.n] = if page.is_some() { slot_rect(button).unwrap_or(r) } else { r };
+            h.fixed[h.n] = page.is_some();
             h.button[h.n] = button;
             h.n += 1;
         }

@@ -5270,8 +5270,7 @@ VkDescriptorBufferInfo uniform_range(DrawCtx& dx, const NvnState& s, const Stage
         // (but a range the GPU writes earlier in this submission, in any of its parts, or in an earlier submission the GPU
         // has not done yet, is bound in place, where the GPU reads it after that write: guest memory and the captures, which
         // the copy is made from, do not have the GPU's bytes yet: memory_gpu_written)
-        const int gpu_written = snapshot && memory_gpu_writes_any()
-                                    ? memory_gpu_written(u.addr < (1ull << 40) ? u.addr : host->gpu_guest(u.addr), n) : 0;
+        const int gpu_written = snapshot ? memory_gpu_written(u.addr, n) : 0;
         BufferRef b = snapshot && !gpu_written ? BufferRef{} : fast_read_bind(dx, u.addr, n);
         // (the guard's: after a write in this submission, then in an earlier one; bound in place, copied all the same)
         static std::atomic<int64_t> after_gpu[2][2];

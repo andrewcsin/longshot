@@ -488,13 +488,12 @@ bool memory_rb_refresh(VkCommandBuffer up);
 void memory_rb_recording_begun();   // (longshot) at a recording's start, on its thread: the submission it joins (memory_rb_refresh)
 /// (longshot) a range a program may write in the mirror that is not bound as written (not copied back): memory_rb_refresh
 void memory_note_gpu_write(uint64_t gpu, uint64_t size);
-/// (longshot, ub_snapshot's guard, vk_memory.cpp) the GPU writes this thread's recordings have noted that guest memory
+/// (longshot, ub_snapshot's guard, vk_memory.cpp) the GPU writes this context's recordings have noted that guest memory
 /// may not have yet: the submission being recorded's, in all its parts, and earlier submissions' until the GPU has done them.
-/// Begun at a submission's start (not at a part's); asked by uniform_range for a uniform range (0 none, 1 in the submission
-/// being recorded, 2 in an earlier one the GPU has not done)
+/// Begun at a submission's start (not at a part's); asked by uniform_range for a uniform range at a GPU address (0 none, 1 in
+/// the submission being recorded, 2 in an earlier one the GPU has not done)
 void memory_gpu_writes_begin();
-int memory_gpu_written(uint64_t guest, uint64_t size);
-bool memory_gpu_writes_any();
+int memory_gpu_written(uint64_t gpu, uint64_t size);
 /// (vk_draw.cpp) whether uniform buffers are copied into the stream as submitted (ub_snapshot; every Intel GPU)
 bool uniform_snapshot_on();
 /// (vk_replay.cpp) The GPU's progress on the recordings' timeline, and a wait for it to reach v

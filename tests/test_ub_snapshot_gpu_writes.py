@@ -64,6 +64,8 @@ FIXTURE = r"""
 #include <vector>
 bool uniform_snapshot_on() { return SNAPSHOT_ON; }
 std::atomic<uint64_t> mem_completed{0};
+// (the host's translation of a virtual pool's address: the guard's ranges here are all below 1 TB, guest addresses already)
+struct { uint64_t gpu_guest(uint64_t gpu) { return gpu; } } host_stand_in, *host = &host_stand_in;
 @@GUARD@@
 // (the GPU's progress, and the submissions as vk_replay.cpp records them: each part's start (begin_recording) gives
 // memory_recording_value the submission's timeline value and what the GPU has done; a submission's start (run_submit, the
@@ -97,11 +99,11 @@ int main() {
 #if !SNAPSHOT_ON
     // (the snapshot off: nothing asks, and nothing is noted)
     memory_gpu_writes_note(0x100000, 0x400);
-    expect(memory_gpu_writes_any(), 0, "the snapshot off: a copy's destination noted");
+    expect(!mem_ctx.gpu_writes.empty(), 0, "the snapshot off: a copy's destination noted");
     expect(memory_gpu_written(0x100200, 0x40), 0, "the snapshot off: a uniform range inside a copy's destination");
     return fails ? 1 : 0;
 #endif
-    expect(memory_gpu_writes_any(), 0, "a submission's start: nothing noted");
+    expect(!mem_ctx.gpu_writes.empty(), 0, "a submission's start: nothing noted");
     expect(memory_gpu_written(0x100000, 0x100), 0, "a submission's start: a uniform range");
     // (a buffer copy into a range, then a uniform binding of part of it, in the same part)
     note(0x100000, 0x400);
@@ -152,7 +154,7 @@ int main() {
     expect(memory_gpu_written(0x500008, 0x8), 0, "the last submission's write, the GPU done with it");
     gpu_done = 3;
     submission(4);
-    expect(memory_gpu_writes_any(), 0, "every submission done on the GPU: nothing noted");
+    expect(!mem_ctx.gpu_writes.empty(), 0, "every submission done on the GPU: nothing noted");
     // (a submission whose value the GPU has passed already, as bench_replay's: its own writes kept while it is recorded,
     // let go at the next start)
     gpu_done = 4;
@@ -284,8 +286,7 @@ def main():
         block(memory, "void mem_completed_raise(uint64_t completed) {"),
         block(memory, "void memory_gpu_writes_begin() {"),
         block(memory, "void memory_gpu_writes_note(uint64_t guest, uint64_t size) {"),
-        block(memory, "int memory_gpu_written(uint64_t guest, uint64_t size) {"),
-        line_with(memory, "bool memory_gpu_writes_any() {"),
+        block(memory, "int memory_gpu_written(uint64_t gpu, uint64_t size) {"),
         block(memory, "void memory_recording_value(uint64_t value, uint64_t completed) {"),
     ])
     with tempfile.TemporaryDirectory(prefix="ub-guard-") as tmp:

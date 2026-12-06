@@ -1212,9 +1212,11 @@ void memory_gpu_writes_note(uint64_t guest, uint64_t size) {
     }
 }
 /// 0: no GPU write guest memory may not have; 1: one in the submission being recorded; 2: one in an earlier submission the
-/// GPU has not done yet
-int memory_gpu_written(uint64_t guest, uint64_t size) {
+/// GPU has not done yet. gpu: a GPU address, a virtual pool's (from 1 TB) looked up in guest memory only when a write is noted
+int memory_gpu_written(uint64_t gpu, uint64_t size) {
     const MemCtx& mc = mcx();
+    if (mc.gpu_writes.empty()) return 0;
+    const uint64_t guest = gpu < (1ull << 40) ? gpu : host->gpu_guest(gpu);
     if (!guest || !size || guest >= mc.gpu_writes_hi || guest + size <= mc.gpu_writes_lo) return 0;
     int got = 0;   // (the first that ends past guest, and those after it that begin before the range's end)
     for (auto it = std::upper_bound(mc.gpu_writes.begin(), mc.gpu_writes.end(), guest, [](uint64_t at, const GpuWrite& w) { return at < w.hi; });
@@ -1224,7 +1226,6 @@ int memory_gpu_written(uint64_t guest, uint64_t size) {
     }
     return got;
 }
-bool memory_gpu_writes_any() { return !mcx().gpu_writes.empty(); }
 void memory_stamp_gpu(uint64_t guest, uint64_t size) {
     if (!size) return;
     memory_gpu_writes_note(guest, size);

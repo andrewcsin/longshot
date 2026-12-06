@@ -59,6 +59,9 @@
 namespace mkwvk {
 
 extern std::atomic<bool> present_native_pq;   // (vk_replay.cpp do_present: the game presents its own HDR10 picture, Native)
+// (vk_draw.cpp: a pipeline cache of XeSS's own in cache/, as FSR 4's, apart from the translator's files)
+VkPipelineCache own_pipeline_cache(const char* name, size_t* read, bool* refused);
+bool own_pipeline_cache_save(VkPipelineCache cache, const char* name, size_t* saved);
 
 namespace {
 // (what is known of XeSS on this device: -1 not yet, else an XessWhy. Set when Intel's library has been asked)
@@ -261,6 +264,23 @@ void ranges_for(uint32_t ow, uint32_t oh, xess_rules::Range* out) {
     }
 }
 
+/// (longshot, a stutter) XeSS's pipelines kept across runs: each context's init compiled them again, inside the frame that
+/// made it (the first frame of play, and each preset change of the dynamic resolution). Read once; written after an init
+/// that added to it (own_pipeline_cache_save writes only a changed size), on this thread, XeSS's creates done
+constexpr const char* kOwnCacheFile = "longshot_xess_pipelines.bin";
+size_t own_cache_saved = 0;   // (the bytes last read or written)
+VkPipelineCache own_cache() {
+    static VkPipelineCache cache = [] {
+        size_t read = 0;
+        bool refused = false;
+        const VkPipelineCache made = own_pipeline_cache(kOwnCacheFile, &read, &refused);
+        own_cache_saved = read;
+        logf("vk: Intel XeSS: its pipeline cache: %s", read ? "read" : refused ? "made by another driver or GPU: starts empty" : "starts empty");
+        return made;
+    }();
+    return cache;
+}
+
 std::shared_ptr<Context> make_context(uint32_t ow, uint32_t oh, int preset, const xess_rules::Range& range, bool hdr) {
     Library& l = lib();
     auto c = std::make_shared<Context>();
@@ -279,12 +299,14 @@ std::shared_ptr<Context> make_context(uint32_t ow, uint32_t oh, int preset, cons
     // Depth not inverted, motion at the render size in pixels, the jitter taken off it: the defaults. The file's head says why)
     ip.initFlags = hdr ? (uint32_t)XESS_INIT_FLAG_ENABLE_AUTOEXPOSURE : (uint32_t)XESS_INIT_FLAG_LDR_INPUT_COLOR;
     ip.tempBufferHeap = VK_NULL_HANDLE, ip.tempTextureHeap = VK_NULL_HANDLE;   // (XeSS's own)
-    ip.pipelineCache = VK_NULL_HANDLE;
+    ip.pipelineCache = own_cache();
     r = l.init(c->context, &ip);
     if (r != XESS_RESULT_SUCCESS) {
         logf("vk: Intel XeSS: not initialised for %ux%u, %s (%d, %s)", ow, oh, xess_rules::kName[preset], (int)r, result_name(r));
         return nullptr;   // (the context destroyed with it)
     }
+    if (!own_pipeline_cache_save(ip.pipelineCache, kOwnCacheFile, &own_cache_saved))
+        logf("vk: Intel XeSS: its pipeline cache was not written");
     l.velocity_scale(c->context, 1.0f, 1.0f);   // (render pixels, towards the frame before: XeSS's own units and direction)
     l.jitter_scale(c->context, 1.0f, 1.0f);     // (render pixels, the projection's offset as XeSS's guide writes it)
     const double made_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();

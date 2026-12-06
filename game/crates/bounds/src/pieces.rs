@@ -1,10 +1,7 @@
+use crate::input;
 use crate::{Error, Output, ffi, layout::*};
 use game_sites::SiteCx;
 use native_hook::mem;
-
-fn window() -> Result<*mut u8, Error> {
-    host_sys::mem::kernel_window(WINDOW).map(core::ptr::NonNull::as_ptr).ok_or(Error::Range)
-}
 
 pub fn model_box(cx: &mut SiteCx, fz: i32, check: bool, frame: &mut [Output]) -> Result<Output, Error> {
     let guest = cx.guest();
@@ -19,7 +16,7 @@ pub fn model_box(cx: &mut SiteCx, fz: i32, check: bool, frame: &mut [Output]) ->
     }
     let mut out = Output::new(guest.x(1), BOX_SIZE)?;
     let call = ffi::BoxCall {
-        mem: window()?,
+        mem: core::ptr::null_mut(),
         end: WINDOW,
         model: guest.x(0),
         out: guest.x(1),
@@ -30,33 +27,13 @@ pub fn model_box(cx: &mut SiteCx, fz: i32, check: bool, frame: &mut [Output]) ->
         fz,
         fpsr: native_hook::regs::FPSR_FLAGS,
     };
-    let mut result = ffi::BoxResult::default();
-    #[cfg(test)]
-    let kernel = super::tests::BOX_KERNEL.get();
-    #[cfg(not(test))]
-    let kernel = ffi::bounds_model_box_80ba37a0;
-    // SAFETY: the kernel checks the full extent of every read against the flat guest window and writes only result.
-    if unsafe { kernel(&call, &mut result) } == 0 {
-        return Err(match result.why {
-            1 => Error::Range,
-            2 => Error::Alias,
-            3 => Error::ClassFunction,
-            4 => Error::PerVertex,
-            5 => Error::Float,
-            _ => Error::Other,
-        });
-    }
-    // The check's destinations follow the guest inputs even if a faulty kernel omits a group.
+    let predicted = crate::model::compute(&call)?;
+    let result = predicted.result;
     let left = &result.left;
     let mesh = left.parts & 1 != 0;
     let corners = left.parts & 2 != 0;
-    let mut need_mesh = mesh;
-    let mut need_corners = corners;
-    if check {
-        let count = word16(call.model, MODEL_MESH_COUNT)? as usize;
-        need_mesh = count != 0;
-        need_corners = need_mesh && model_has_corners(call.model, count)?;
-    }
+    let need_mesh = check && predicted.populated;
+    let need_corners = check && predicted.transformed;
     let sp = call.stack;
     if mesh || need_mesh {
         frame[3] = frame_output(
@@ -92,38 +69,18 @@ fn frame_output(at: u64, bytes: &[u8], written: bool) -> Result<Output, Error> {
     if written {
         out.expected[..bytes.len()].copy_from_slice(bytes);
     } else {
-        out.expected = out.read();
+        out.expected = out.read()?;
     }
     Ok(out)
-}
-
-pub(super) fn word16(base: u64, offset: usize) -> Result<u16, Error> {
-    Ok(field(base, offset, 2)?.u16s(0, 1, 2).next().unwrap() as u16)
-}
-
-// A single-bone mesh always transforms a box. A multi-bone mesh does so once per listed bone.
-fn model_has_corners(model: u64, count: usize) -> Result<bool, Error> {
-    let indices = field(model, MODEL_INDICES, 8)?.ld64(0);
-    let shapes = field(model, MODEL_SHAPES, 8)?.ld64(0);
-    let entries = field(model, MODEL_ENTRIES, 8)?.ld64(0);
-    for index in field(indices, 0, (count * 2) as u64)?.u16s(0, count, 2) {
-        let shape = field(shapes, index as usize * 8, 8)?.ld64(0);
-        let key = word16(shape, SHAPE_KEY)?;
-        let record = field(entries, usize::from(key) * MESH_ENTRY_SIZE, 8)?.ld64(0);
-        if field(record, MESH_MULTI, 1)?.ld8(0) == 0 || word16(record, MESH_BONE_COUNT)? != 0 {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 pub fn bounding_sphere(cx: &mut SiteCx, fz: i32, check: bool, frame: &mut [Output]) -> Result<Output, Error> {
     let guest = cx.guest();
     let bounds = guest.x(0);
-    let record = field(bounds, RECORD, 8)?.ld64(0);
+    let record = u64::from_le_bytes(input::read(bounds, RECORD)?);
     let mut out = if record == 0 { Output::default() } else { Output::new(record, RECORD_SIZE)? };
-    let mut call = ffi::BoundingSphere {
-        mem: window()?,
+    let call = ffi::BoundingSphere {
+        mem: core::ptr::null_mut(),
         bounds,
         owner: guest.x(1),
         stack: guest.sp(),
@@ -135,109 +92,121 @@ pub fn bounding_sphere(cx: &mut SiteCx, fz: i32, check: bool, frame: &mut [Outpu
         left: 0,
         last: [0; 5],
     };
+    let sp = call.stack;
     if record != 0 {
-        let sp = call.stack;
-        if !(FRAME..=WINDOW).contains(&sp) {
-            return Err(Error::Range);
-        }
-        frame[0] = Output::new(sp - SPHERE_SAVED, 16)?;
+        let bottom = sp.checked_sub(SPHERE_SAVED).ok_or(Error::Range)?;
+        frame[0] = Output::new(bottom, 16)?;
         frame[0].expected[..8].copy_from_slice(&guest.x(29).to_le_bytes());
         frame[0].expected[8..16].copy_from_slice(&guest.x(30).to_le_bytes());
-        let desc = field(bounds, DESCRIPTOR, 8)?.ld64(0);
-        if field(desc, SEVERAL, 1)?.ld8(0) != 0 {
-            let count = field(desc, COUNT, 2)?.u16s(0, 1, 2).next().unwrap();
-            if count > 1 {
-                frame[1] = Output::new(sp - LAST_PROJECTION, 20)?;
+    }
+    crate::shadow::with_input(&call, record, |bytes, n| {
+        if n > 1 {
+            frame[1] = Output::new(sp - LAST_PROJECTION, 20)?;
+        }
+        if check && record != 0 {
+            if n == 1 {
+                out.len = 20;
+            }
+            out.expected = out.read()?;
+            bytes[crate::shadow::OUT..crate::shadow::OUT + RECORD_SIZE].copy_from_slice(&out.expected);
+        }
+        let mut call = ffi::BoundingSphere {
+            mem: bytes.as_mut_ptr(),
+            bounds: crate::shadow::BOUNDS,
+            owner: crate::shadow::OWNER,
+            stack: crate::shadow::STACK,
+            ..call
+        };
+        #[cfg(test)]
+        let kernel = super::tests::BSPHERE_KERNEL.get();
+        #[cfg(not(test))]
+        let kernel = ffi::bounds_bsphere_800a8400;
+        // SAFETY: every selected pointer addresses the private buffer for the duration of this call.
+        if unsafe { kernel(&mut call) } == 0 {
+            return Err(match call.why {
+                1 => Error::Range,
+                2 => Error::Alias,
+                3 => Error::Float,
+                _ => Error::Other,
+            });
+        }
+        // Only a whole-record replacement reads the incoming stack tail. In check mode replay that
+        // path with its actual tail and original destination, so a broken kernel copy remains visible.
+        if check && call.replaced != 0 {
+            let at = (crate::shadow::STACK - STACK_RESIDUE) as usize;
+            input::copy(sp - STACK_RESIDUE, &mut bytes[at..at + 12])?;
+            bytes[crate::shadow::OUT..crate::shadow::OUT + RECORD_SIZE].copy_from_slice(&out.expected);
+            // SAFETY: the private graph and all its ranges are unchanged.
+            if unsafe { kernel(&mut call) } == 0 {
+                return Err(Error::Other);
             }
         }
-    }
-    let mut shadow;
-    if check && record != 0 {
-        shadow = crate::shadow::bounding(&call, record)?;
-        call.mem = shadow.as_mut_ptr();
-        call.bounds = crate::shadow::BOUNDS;
-        call.owner = crate::shadow::OWNER;
-        call.stack = crate::shadow::STACK;
-    } else {
-        shadow = Vec::new();
-    }
-    #[cfg(test)]
-    let kernel = super::tests::BSPHERE_KERNEL.get();
-    #[cfg(not(test))]
-    let kernel = ffi::bounds_bsphere_800a8400;
-    // SAFETY: on the plain path the kernel checks its own ranges in the flat guest window. In check mode the
-    // private descriptor, inputs and output are all backed by shadow. A null record uses only the bounds field.
-    if unsafe { kernel(&mut call) } == 0 {
-        return Err(match call.why {
-            1 => Error::Range,
-            2 => Error::Alias,
-            3 => Error::Float,
-            _ => Error::Other,
-        });
-    }
-    if frame[1].len != 0 {
-        frame[1].expected[..20].copy_from_slice(call.last.map(u32::to_le_bytes).as_flattened());
-    }
-    if record != 0 {
-        if check {
-            let at = crate::shadow::OUT;
-            out.expected.copy_from_slice(&shadow[at..at + RECORD_SIZE]);
-        } else {
-            mem::mark(record, if call.replaced > 0 { 32 } else { 20 });
+        if n > 1 {
+            frame[1].expected[..20].copy_from_slice(call.last.map(u32::to_le_bytes).as_flattened());
         }
-    }
-    Ok(out)
-}
-
-pub fn field(base: u64, offset: usize, n: u64) -> Result<mem::Span, Error> {
-    let at = base.checked_add(offset as u64).ok_or(Error::Range)?;
-    if at >= WINDOW || n > WINDOW - at {
-        return Err(Error::Range);
-    }
-    mem::span(at, n).ok_or(Error::Range)
+        if record != 0 {
+            out.expected.copy_from_slice(&bytes[crate::shadow::OUT..crate::shadow::OUT + RECORD_SIZE]);
+            if !check {
+                if call.replaced != 0 {
+                    input::copy(sp - STACK_RESIDUE, &mut out.expected[20..])?;
+                } else {
+                    out.len = 20;
+                }
+                out.store();
+            }
+        }
+        Ok(out)
+    })
 }
 
 pub fn merge(cx: &mut SiteCx, fz: i32, check: bool, _frame: &mut [Output]) -> Result<Output, Error> {
     let guest = cx.guest();
     let [dest, a, b] = [guest.x(0), guest.x(1), guest.x(2)];
     let mut out = Output::new(dest, RECORD_SIZE)?;
-    let first = field(a, 0, 32)?;
-    let second = field(b, 0, 32)?;
-    let mut call = ffi::Merge { mem: window()?, out: dest, a, b, fz, why: 0, path: 0 };
-    // The middle slot leaves room for either input to straddle the destination on either side.
     let mut scratch = [0u8; 160];
-    if check {
-        let out_at = RECORD_SIZE;
-        scratch[out_at..out_at + RECORD_SIZE].copy_from_slice(&out.read());
-        let mut input = |address: u64, span: mem::Span, separate: usize| {
-            let at = if mem::overlaps(address, 32, dest, 32) {
-                (out_at as i64 + (address as i64 - dest as i64)) as usize
-            } else {
-                separate
-            };
-            // SAFETY: the full input record was resolved and this range is inside scratch.
-            unsafe {
-                core::ptr::copy_nonoverlapping(span.ptr(), scratch.as_mut_ptr().add(at), RECORD_SIZE);
-            }
-            at as u64
-        };
-        call.a = input(a, first, 96);
-        call.b = input(b, second, 128);
-        call.out = out_at as u64;
-        call.mem = scratch.as_mut_ptr();
+    let out_at = RECORD_SIZE;
+    let input_at = |at: u64, separate: usize| {
+        if mem::overlaps(at, 32, dest, 32) { (out_at as i64 + (at as i64 - dest as i64)) as usize } else { separate }
+    };
+    if a > WINDOW - 32 || b > WINDOW - 32 {
+        return Err(Error::Range);
     }
+    let first = input_at(a, 96);
+    let second = input_at(b, 128);
+    if check {
+        scratch[32..64].copy_from_slice(&out.read()?);
+    }
+    input::copy(a, &mut scratch[first..first + 20])?;
+    input::copy(b, &mut scratch[second..second + 20])?;
+    let radius = |at: usize| f32::from_le_bytes(scratch[at + 16..at + 20].try_into().unwrap());
+    let (selected, src) = if radius(first) > radius(second) { (a, first) } else { (b, second) };
+    let mut call =
+        ffi::Merge { mem: scratch.as_mut_ptr(), out: 32, a: first as u64, b: second as u64, fz, why: 0, path: 0 };
+    // First find the path using only the two centres and radii; only a containing sphere supplies a tail.
+    let before = scratch;
     #[cfg(test)]
     let kernel = super::tests::MERGE_KERNEL.get();
     #[cfg(not(test))]
     let kernel = ffi::bounds_sphere_800a8000;
-    // SAFETY: all three complete records were resolved. Their offsets in scratch retain all output aliases.
-    if unsafe { kernel(&mut call) } == 0 {
+    // SAFETY: all three ranges and any overlap between the output and inputs are represented in scratch.
+    if unsafe { ffi::bounds_sphere_800a8000(&mut call) } == 0 {
         return Err(if call.why == 6 { Error::Path } else { Error::Float });
     }
-    if check {
-        out.expected.copy_from_slice(&scratch[32..64]);
-    } else {
-        mem::mark(dest, if call.path == 1 { 32 } else { 20 });
+    let containing = call.path == 1;
+    if containing || check {
+        scratch = before;
+        if containing {
+            input::copy(selected + 20, &mut scratch[src + 20..src + 32])?;
+        }
+        // SAFETY: same private allocation and ranges, now with the selected copy source's complete tail.
+        if unsafe { kernel(&mut call) } == 0 {
+            return Err(Error::Float);
+        }
+    }
+    out.expected.copy_from_slice(&scratch[32..64]);
+    out.len = if containing { 32 } else { 20 };
+    if !check {
+        out.store();
     }
     Ok(out)
 }

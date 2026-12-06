@@ -18,14 +18,14 @@ pub(super) fn setup(mode: &str, base: u64) {
     fake::reset();
     host_sys::info::set_exefs_writes(Some(Vec::new()));
     refresh_patch_ranges();
-    fake::reserve_window(layout::WINDOW as usize);
     fake::map(base, SIZE);
     fake::set_switch("HOS_NATIVE_BOUNDS", mode);
     MODE.store(0, Relaxed);
 }
 fn fire(id: usize, c: &mut Ctx) -> i32 {
     let piece = &PIECES[id];
-    Handler::Fn(piece.callback).run_for_test(SiteId::by_name(piece.site).unwrap(), c)
+    let callback = callbacks().into_iter().find(|(name, _)| *name == piece.site).unwrap().1;
+    Handler::Fn(callback).run_for_test(SiteId::by_name(piece.site).unwrap(), c)
 }
 fn arguments(id: usize, base: u64) -> Ctx {
     let mut c = Ctx::zeroed();
@@ -71,9 +71,15 @@ fn modes_and_residual_worker_counts() {
     assert!(callbacks().is_empty());
     setup("1", 1 << 36);
     assert_eq!(callbacks().len(), if cfg!(feature = "rotation") { 5 } else { 3 });
-    fake::set_ab("HOS_NATIVE_BOUNDS", Some(0));
+    fake::set_switch("HOS_AB", "HOS_NATIVE_BOUNDS=0,3,60");
+    let (_, installed) = callbacks().into_iter().find(|(name, _)| *name == MODEL_BOX.site).unwrap();
+    let site = SiteId::by_name(MODEL_BOX.site).unwrap();
     let mut c = arguments(0, 1 << 36);
-    assert_eq!(fire(0, &mut c), 0);
+    assert_eq!(Handler::Fn(installed).run_for_test(site, &mut c), 1);
+    fake::set_ab("HOS_NATIVE_BOUNDS", Some(0));
+    assert_eq!(Handler::Fn(installed).run_for_test(site, &mut c), 0);
+    fake::set_ab("HOS_NATIVE_BOUNDS", Some(1));
+    assert_eq!(Handler::Fn(installed).run_for_test(site, &mut c), 1);
     let before = stats::test_counts(0);
     std::thread::spawn(|| {
         let base = 1 << 36;
@@ -341,6 +347,25 @@ fn both_fresh_kernels_decline_a_product_that_rounds_up_under_fz() {
     fake::write(base + 1280, &near_one.to_le_bytes());
     assert_eq!(fire(1, &mut c), 0);
     assert!(fake::marks().is_empty());
+}
+
+#[test]
+fn an_inaccessible_selected_matrix_declines_before_any_frame_or_record_store() {
+    let _lock = TEST.lock().unwrap();
+    let base = 1 << 36;
+    for mode in ["1", "check"] {
+        for (id, piece) in PIECES.iter().enumerate().take(2) {
+            setup(mode, base);
+            let mut c = if id == 0 { populated_box(base) } else { arguments(id, base) };
+            let owner = if id == 0 { base + 2200 } else { c.x[1] };
+            fake::write(owner + layout::PALETTE as u64, &(base + SIZE as u64 - 32).to_le_bytes());
+            fake::add_function(piece.entry, |_| panic!("decline must precede check-mode translation"));
+            let before = fake::read(base, SIZE);
+            assert_eq!(fire(id, &mut c), 0);
+            assert_eq!(fake::read(base, SIZE), before);
+            assert!(fake::marks().is_empty());
+        }
+    }
 }
 
 #[test]

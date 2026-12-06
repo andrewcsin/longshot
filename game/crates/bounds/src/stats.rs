@@ -1,5 +1,6 @@
 //! Each worker writes its own counts. The registry keeps them readable through shutdown, including a worker's last call.
 use super::{ERRORS, Error, PIECES, ROTATION_COUNTER};
+use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use native_hook::{
     declines::{Class, Key, Table, Why},
     stats::{Lines, Totals},
@@ -13,12 +14,24 @@ const COMPARED: usize = 1;
 const MISMATCH: usize = 2;
 const EXPECTED: usize = 3;
 const REASON: usize = 4;
-type Counts = Totals<4, { REASON + ERRORS.len() }>;
+// Each cell has exactly one writer, the thread which registered this table.
+// Relaxed publication keeps the last partial batch visible even while that thread is idle.
+#[derive(Default)]
+struct Counts([[AtomicI64; REASON + ERRORS.len()]; 4]);
+impl Counts {
+    fn get(&self, piece: usize, count: usize) -> i64 {
+        self.0[piece][count].load(Relaxed)
+    }
+    fn add(&self, piece: usize, count: usize, delta: i64) {
+        let cell = &self.0[piece][count];
+        cell.store(cell.load(Relaxed).wrapping_add(delta), Relaxed);
+    }
+}
 static WORKERS: Mutex<Vec<Arc<Counts>>> = Mutex::new(Vec::new());
 static CLOCK: Totals<0, 0> = Totals::new();
 thread_local! {
     static COUNTS: Arc<Counts> = {
-        let counts = Arc::new(Counts::new());
+        let counts = Arc::new(Counts::default());
         WORKERS.lock().expect("bounds counts").push(Arc::clone(&counts));
         counts
     };

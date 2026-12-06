@@ -26,14 +26,22 @@ pub const STACK_RESIDUE: u64 = 28;
 pub const RECORD_SIZE: usize = 32;
 pub const MATRIX_SIZE: usize = 64;
 pub const SPHERE_SIZE: usize = 16;
+pub const BOX_MODEL_BYTES: usize = 0x300;
+pub const BOX_FRAME: usize = 0x300;
+pub const MODEL_SHIFT_FLAG: usize = 0x2fc;
+pub const MODEL_SHIFT: usize = 0x2d0;
+pub const HOLDER_BYTES: usize = 0x28;
+pub const MESH_RECORD_BYTES: usize = 0x5c;
+pub const MESH_FLAGS: usize = 4;
+pub const MESH_SELECTED: usize = 0x5b;
+pub const MESH_SELECTOR: usize = 0x18;
+pub const SELECTOR_INDEX: usize = 0x34;
+pub const MESH_BONES: usize = 0x20;
+pub const MESH_SINGLE: usize = 0x54;
 pub const MODEL_MESH_COUNT: usize = 36;
-#[cfg(test)]
 pub const CLASS_SHAPE: u64 = 0x1f8;
-#[cfg(test)]
 pub const CLASS_MESH_BOX: u64 = 0x2f8;
-#[cfg(test)]
 pub const MODEL_HOLDER: u64 = 0xf8;
-#[cfg(test)]
 pub const MESH_LOCAL_BOXES: u64 = 0x38;
 pub const MODEL_INDICES: usize = 0x30;
 pub const MODEL_ENTRIES: usize = 0x100;
@@ -61,7 +69,6 @@ pub mod rotation {
     pub const ROT_EPSILON_PAGE: u64 = ROT_EPSILON & !0xfff;
     pub const ROT_PREVIOUS: usize = 0x80;
     pub const ROT_LATEST: usize = 0xb0;
-    pub const ROT_MATRIX_BYTES: u64 = 44;
     pub const ROT_OBJECT_WORD: usize = 0xdc;
     pub const ROT_FRAME_WORD: usize = 0x10c;
     /// Frame offsets and source lanes of the three words saved by the rotation step.

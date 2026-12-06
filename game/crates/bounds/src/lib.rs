@@ -1,7 +1,10 @@
 //! Native model bounds and transform history.
 #![allow(unsafe_code)]
 mod ffi;
+mod input;
 mod layout;
+mod model;
+mod palette;
 mod pieces;
 #[cfg(feature = "rotation")]
 mod rotation;
@@ -43,32 +46,27 @@ const ERRORS: [Error; 11] = [
 
 #[derive(Default)]
 struct Output {
+    ptr: *mut u8,
     at: u64,
     len: usize,
     expected: [u8; 32],
 }
 impl Output {
     fn new(at: u64, len: usize) -> Result<Self, Error> {
-        pieces::field(at, 0, len as u64)?;
+        let ptr = mem::host(at, len as u64).ok_or(Error::Range)?;
         let (base, end) = host_sys::info::image_span();
         if end > base && mem::overlaps(at, len as u64, base, end - base) {
             return Err(Error::Image);
         }
-        Ok(Self { at, len, ..Self::default() })
+        Ok(Self { ptr, at, len, ..Self::default() })
     }
-    fn read(&self) -> [u8; 32] {
-        let mut bytes = [0u8; 32];
-        if self.len != 0 {
-            let ptr = mem::host(self.at, self.len as u64).expect("resolved output");
-            // SAFETY: the whole output was resolved at entry. Only its initialized bytes are read.
-            unsafe {
-                core::ptr::copy_nonoverlapping(ptr, bytes.as_mut_ptr(), self.len);
-            }
-        }
-        bytes
+    fn read(&self) -> Result<[u8; 32], Error> {
+        let mut bytes = [0; 32];
+        input::copy(self.at, &mut bytes[..self.len])?;
+        Ok(bytes)
     }
     fn store(&self) {
-        let ptr = mem::host(self.at, self.len as u64).expect("resolved output");
+        let ptr = self.ptr;
         // SAFETY: the output was checked against the window and image before running the kernel.
         unsafe {
             core::ptr::copy_nonoverlapping(self.expected.as_ptr(), ptr, self.len);
@@ -81,28 +79,36 @@ struct Piece {
     slot: usize,
     site: &'static str,
     entry: u64,
-    callback: SiteFn,
+    plain: SiteFn,
+    check: SiteFn,
+    ab: SiteFn,
     answer: fn(&mut SiteCx<'_, '_>, i32, bool, &mut [Output]) -> Result<Output, Error>,
 }
 const MODEL_BOX: Piece = Piece {
     slot: 0,
     site: "bounds.modelBox",
     entry: layout::BOX,
-    callback: |cx| run::<8>(&MODEL_BOX, cx),
+    plain: |cx| run::<8, false>(&MODEL_BOX, cx),
+    check: |cx| run::<8, true>(&MODEL_BOX, cx),
+    ab: |cx| if ab_off() { 0 } else { run::<8, false>(&MODEL_BOX, cx) },
     answer: pieces::model_box,
 };
 const BOUNDING_SPHERE: Piece = Piece {
     slot: 1,
     site: "bounds.boundingSphere",
     entry: layout::BOUNDING_SPHERE,
-    callback: |cx| run::<2>(&BOUNDING_SPHERE, cx),
+    plain: |cx| run::<2, false>(&BOUNDING_SPHERE, cx),
+    check: |cx| run::<2, true>(&BOUNDING_SPHERE, cx),
+    ab: |cx| if ab_off() { 0 } else { run::<2, false>(&BOUNDING_SPHERE, cx) },
     answer: pieces::bounding_sphere,
 };
 const SPHERE_MERGE: Piece = Piece {
     slot: 2,
     site: "bounds.sphereMerge",
     entry: layout::MERGE,
-    callback: |cx| run::<0>(&SPHERE_MERGE, cx),
+    plain: |cx| run::<0, false>(&SPHERE_MERGE, cx),
+    check: |cx| run::<0, true>(&SPHERE_MERGE, cx),
+    ab: |cx| if ab_off() { 0 } else { run::<0, false>(&SPHERE_MERGE, cx) },
     answer: pieces::merge,
 };
 // Independent entry hooks. Removing a piece here leaves the others and their counters intact.
@@ -155,11 +161,10 @@ fn mode() -> Mode {
 thread_local! {
     static INSIDE: Cell<bool> = const { Cell::new(false) };
 }
-fn run<const FRAME_GROUPS: usize>(piece: &Piece, cx: &mut SiteCx<'_, '_>) -> i32 {
-    if INSIDE.get() {
+fn run<const FRAME_GROUPS: usize, const CHECK: bool>(piece: &Piece, cx: &mut SiteCx<'_, '_>) -> i32 {
+    if CHECK && INSIDE.get() {
         return 0;
     }
-    let Some(checking) = checking() else { return 0 };
     let id = piece.slot;
     // SAFETY: only the calling guest thread accesses its FPCR. The plain path needs no register-file copy.
     let fpcr = unsafe { (*native_hook::regs::ctx(cx)).fpcr };
@@ -168,10 +173,10 @@ fn run<const FRAME_GROUPS: usize>(piece: &Piece, cx: &mut SiteCx<'_, '_>) -> i32
         Err(Error::Patch)
     } else if fpcr & native_hook::regs::FPCR_NOT_PLAIN != 0 {
         Err(Error::Gate)
-    } else if checking && !host_sys::call::has(piece.entry) {
+    } else if CHECK && !host_sys::call::has(piece.entry) {
         Err(Error::NoLift)
     } else {
-        (piece.answer)(cx, ((fpcr >> 24) & 1) as i32, checking, &mut frame)
+        (piece.answer)(cx, ((fpcr >> 24) & 1) as i32, CHECK, &mut frame)
     };
     let out = match result {
         Ok(out) => out,
@@ -180,12 +185,12 @@ fn run<const FRAME_GROUPS: usize>(piece: &Piece, cx: &mut SiteCx<'_, '_>) -> i32
             return 0;
         }
     };
-    if checking {
+    if CHECK {
         let r = Regs::of(cx);
         // The populated-model caller consumes the output box in memory. Empty models and both sphere
         // routines preserve the first argument; bounding sphere also preserves its owner.
         let args = if id == MODEL_BOX.slot {
-            usize::from(pieces::word16(r.x[0], layout::MODEL_MESH_COUNT).expect("answered box count") == 0)
+            usize::from(frame[3].len == 0)
         } else if id == BOUNDING_SPHERE.slot {
             2
         } else {
@@ -209,7 +214,11 @@ fn run<const FRAME_GROUPS: usize>(piece: &Piece, cx: &mut SiteCx<'_, '_>) -> i32
             if part.len == 0 {
                 continue;
             }
-            for (i, (&want, have)) in part.expected[..part.len].iter().zip(part.read()).enumerate() {
+            let Ok(bytes) = part.read() else {
+                mismatch(format!("{name} unreadable at {:#x}", part.at));
+                continue;
+            };
+            for (i, (&want, have)) in part.expected[..part.len].iter().zip(bytes).enumerate() {
                 if want != have {
                     mismatch(format!("{name} byte {i} at {:#x} native {want:02x} lifted {have:02x}", part.at));
                 }
@@ -233,24 +242,35 @@ fn run<const FRAME_GROUPS: usize>(piece: &Piece, cx: &mut SiteCx<'_, '_>) -> i32
     1
 }
 
-fn checking() -> Option<bool> {
-    match mode() {
-        Mode::Off => None,
-        Mode::On if host_sys::paths::ab_value(c"HOS_NATIVE_BOUNDS", 1) == 0 => None,
-        Mode::On => Some(false),
-        Mode::Check => Some(true),
-    }
+fn ab_off() -> bool {
+    host_sys::paths::ab_value(c"HOS_NATIVE_BOUNDS", 1) == 0
 }
 
 /// Callbacks selected at startup by HOS_NATIVE_BOUNDS.
 #[must_use]
 pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
-    if mode() == Mode::Off {
+    let mode = mode();
+    if mode == Mode::Off {
         return Vec::new();
     }
-    let sites = PIECES.iter().map(|p| (p.site, p.callback)).collect();
+    let ab = mode == Mode::On && host_sys::paths::switch("HOS_AB").is_some_and(|v| v.starts_with("HOS_NATIVE_BOUNDS="));
+    let sites = PIECES
+        .iter()
+        .map(|p| {
+            (
+                p.site,
+                if mode == Mode::Check {
+                    p.check
+                } else if ab {
+                    p.ab
+                } else {
+                    p.plain
+                },
+            )
+        })
+        .collect();
     #[cfg(feature = "rotation")]
-    let sites = rotation::install(sites, mode());
+    let sites = rotation::install(sites, mode, ab);
     sites
 }
 

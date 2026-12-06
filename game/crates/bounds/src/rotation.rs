@@ -1,5 +1,5 @@
 //! Relative rotation of two transform-history samples.
-use super::{Error, ROTATION_COUNTER as COUNTER, checking, layout::rotation::*, pieces::field, stats};
+use super::{Error, ROTATION_COUNTER as COUNTER, ab_off, input, layout::rotation::*, stats};
 use crate::ffi::{RotationArgs as Args, RotationResult as ResultBits};
 use core::cell::Cell;
 use game_sites::{SiteCx, SiteFn};
@@ -24,7 +24,7 @@ struct Answer {
     converted: [u64; 4],
     scale_source: u64,
     nzcv: u32,
-    stores: [(u64, u32); 3],
+    stores: [(u64, u32, *mut u8); 3],
 }
 impl Answer {
     fn compute(cx: &mut SiteCx) -> Result<Self, Error> {
@@ -37,14 +37,16 @@ impl Answer {
         if fpcr & regs::FPCR_NOT_PLAIN != 0 {
             return Err(Error::Gate);
         }
-        if error & 1 != 0 || field(object, ROT_OBJECT_WORD, 4)?.ld32(0) & 0x7fff_ffff > f32::INFINITY.to_bits() {
+        if error & 1 != 0
+            || u32::from_le_bytes(input::read(object, ROT_OBJECT_WORD)?) & 0x7fff_ffff > f32::INFINITY.to_bits()
+        {
             return Err(Error::Path);
         }
-        let frame_word = field(sp, ROT_FRAME_WORD, 4)?.ld32(0);
-        let mut stores = [(0, 0); 3];
+        let frame_word = u32::from_le_bytes(input::read(sp, ROT_FRAME_WORD)?);
+        let mut stores = [(0, 0, core::ptr::null_mut()); 3];
         let (base, end) = host_sys::info::image_span();
         for (store, (offset, source)) in stores.iter_mut().zip(ROT_SPILLS) {
-            field(sp, offset, 4)?;
+            let ptr = mem::host(sp.checked_add(offset as u64).ok_or(Error::Range)?, 4).ok_or(Error::Range)?;
             let at = sp + offset as u64;
             if end > base && mem::overlaps(at, 4, base, end - base) || mem::overlaps(at, 4, ROT_EPSILON, 8) {
                 return Err(Error::Image);
@@ -52,16 +54,22 @@ impl Answer {
             if mem::overlaps(at, 4, object + ROT_PREVIOUS as u64, (ROT_OBJECT_WORD + 4 - ROT_PREVIOUS) as u64) {
                 return Err(Error::Alias);
             }
-            *store = (at, lanes[source][0] as u32);
+            *store = (at, lanes[source][0] as u32, ptr);
         }
         let matrix = |offset| {
-            let span = field(object, offset, ROT_MATRIX_BYTES)?;
-            Ok::<_, Error>(core::array::from_fn(|i| span.ld32((i / 3 * 4 + i % 3) * 4)))
+            let mut words = [0; 9];
+            for (i, row) in words.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                let data = input::read::<12>(object, offset + i * 16)?;
+                for (word, bytes) in row.iter_mut().zip(data.as_chunks::<4>().0) {
+                    *word = u32::from_le_bytes(*bytes);
+                }
+            }
+            Ok::<_, Error>(words)
         };
         let args = Args {
             previous: matrix(ROT_PREVIOUS)?,
             latest: matrix(ROT_LATEST)?,
-            epsilon: field(ROT_EPSILON, 0, 8)?.ld64(0),
+            epsilon: u64::from_le_bytes(input::read(ROT_EPSILON, 0)?),
             fz: ((fpcr >> 24) & 1) as i32,
         };
         let mut result = ResultBits::default();
@@ -146,8 +154,7 @@ impl Answer {
     }
     fn store(&self, cx: &mut SiteCx) {
         let c = regs::ctx(cx);
-        for &(at, word) in &self.stores {
-            let ptr = mem::host(at, 4).expect("resolved rotation spill");
+        for &(at, word, ptr) in &self.stores {
             // SAFETY: compute checked each four-byte destination before the first store.
             unsafe { ptr.cast::<u32>().write_unaligned(word) };
             mem::mark(at, 4);
@@ -172,10 +179,11 @@ thread_local! {
     static EXPECTED: Cell<Option<Expected>> = const { Cell::new(None) };
     static ZERO_ANSWER: Cell<Option<(usize, Answer)>> = const { Cell::new(None) };
 }
-fn start(cx: &mut SiteCx) -> i32 {
-    EXPECTED.set(None);
+fn start<const CHECK: bool>(cx: &mut SiteCx) -> i32 {
+    if CHECK {
+        EXPECTED.set(None);
+    }
     ZERO_ANSWER.set(None);
-    let Some(check) = checking() else { return 0 };
     let answer = match Answer::compute(cx) {
         Ok(answer) => answer,
         Err(error) => {
@@ -184,7 +192,7 @@ fn start(cx: &mut SiteCx) -> i32 {
         }
     };
     let owner = regs::ctx(cx) as usize;
-    if check {
+    if CHECK {
         stats::expect_exit(COUNTER.0);
         let mut regs = Regs::of(cx);
         answer.registers(&mut regs.x, &mut regs.v);
@@ -230,8 +238,11 @@ fn compare(cx: &mut SiteCx, exit: u32) -> i32 {
     };
     check("exit", 0, answer.exit.into(), exit.into());
     check("NZCV", 0, regs.nzcv.into(), got.nzcv.into());
-    for (slot, (at, word)) in answer.stores.into_iter().enumerate() {
-        let actual = mem::span(at, 4).expect("resolved rotation spill").ld32(0).to_le_bytes();
+    for (slot, (at, word, _)) in answer.stores.into_iter().enumerate() {
+        let Ok(actual) = input::read::<4>(at, 0) else {
+            check("unreadable spill", slot, at, u64::MAX);
+            continue;
+        };
         for (byte, (want, have)) in word.to_le_bytes().into_iter().zip(actual).enumerate() {
             check("frame byte", slot * 4 + byte, want.into(), have.into());
         }
@@ -244,8 +255,24 @@ fn compare(cx: &mut SiteCx, exit: u32) -> i32 {
     0
 }
 
-pub(super) fn install(mut sites: Vec<(&'static str, SiteFn)>, mode: Mode) -> Vec<(&'static str, SiteFn)> {
-    sites.push((COUNTER.1, start));
+pub(super) fn install(mut sites: Vec<(&'static str, SiteFn)>, mode: Mode, ab: bool) -> Vec<(&'static str, SiteFn)> {
+    sites.push((
+        COUNTER.1,
+        if mode == Mode::Check {
+            start::<true>
+        } else if ab {
+            |cx| {
+                if ab_off() {
+                    ZERO_ANSWER.set(None);
+                    0
+                } else {
+                    start::<false>(cx)
+                }
+            }
+        } else {
+            start::<false>
+        },
+    ));
     match mode {
         Mode::On => sites.push(("bounds.rotationZero", zero)),
         Mode::Check => {

@@ -1049,5 +1049,7 @@
  "Game saved.": "游戏已保存。",
  "The game couldn't be saved now.": "现在无法保存游戏。",
  "OK": "确定",
- "Saves your progress now, as an autosave.": "立即将进度保存为自动存档。"
+ "Saves your progress now, as an autosave.": "立即将进度保存为自动存档。",
+ "Trigger threshold": "扳机阈值",
+ "How far the L2 and R2 triggers (ZL and ZR) must be pulled before the game counts them as pressed, in percent of their travel. 0% presses at the slightest pull; 90%, the most, needs nearly a full one. 25%, the default, is the press point the game has always used.": "游戏将 L2/R2 扳机（ZL/ZR）视为按下之前需要扣动的幅度，按行程的百分比计算。0% 时轻轻一扣即按下；90%（上限）需要几乎扣到底。默认的 25% 是游戏一直使用的按下点。"
 }

@@ -1040,5 +1040,7 @@
  "Game saved.": "Partita salvata.",
  "The game couldn't be saved now.": "Impossibile salvare la partita ora.",
  "OK": "OK",
- "Saves your progress now, as an autosave.": "Salva subito i tuoi progressi, come salvataggio automatico."
+ "Saves your progress now, as an autosave.": "Salva subito i tuoi progressi, come salvataggio automatico.",
+ "Trigger threshold": "Soglia dei grilletti",
+ "How far the L2 and R2 triggers (ZL and ZR) must be pulled before the game counts them as pressed, in percent of their travel. 0% presses at the slightest pull; 90%, the most, needs nearly a full one. 25%, the default, is the press point the game has always used.": "Quanto bisogna premere i grilletti L2 e R2 (ZL e ZR) prima che il gioco li conti come premuti, in percentuale della loro corsa. 0 % scatta al minimo tocco; 90 %, il massimo, richiede una pressione quasi completa. 25 %, il valore predefinito, è il punto di pressione che il gioco ha sempre usato."
 }

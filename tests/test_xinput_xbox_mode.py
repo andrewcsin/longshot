@@ -30,7 +30,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
-from srccut import block   # noqa: E402
+from srccut import block, between   # noqa: E402
 from compiler_command import compiler_command, parse_compiler   # noqa: E402
 from area_settings import HOS_SETTING_C   # noqa: E402
 
@@ -220,6 +220,8 @@ def build(cc, tmp, name, main_src):
         block(hid, "static void stick_max("), block(hid, "static uint64_t hud_pad_mask("),
         block(hid, "static uint64_t bound_pad_buttons("), state,
         block(hid, "void hos_filter_stick("), "void hos_stick_range(int percent, int32_t v[4]);",
+        # (the Trigger threshold's press point, which xinput_poll calls; the define and the helper cut on their own)
+        between(hid, "#define TRIGGER_THRESHOLD_MAX", "\n") + "\n", block(hid, "int hos_trigger_pressed_xinput("),
         block(hid, "static volatile LONG pad_left_raw["),
         xinput,
         block(hid, "static void pads_read("),

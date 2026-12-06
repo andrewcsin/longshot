@@ -5,7 +5,7 @@
 //! hands to the renderer and the host.
 
 /// The fields' hash (`LS_SETTINGS_LAYOUT`): a snapshot of another layout is refused.
-pub const LAYOUT: u64 = 0xaaa89d00d31f3e07;
+pub const LAYOUT: u64 = 0x574861b256980a5b;
 /// The bytes of a device's id field, its NUL included.
 pub const ID_BYTES: usize = 512;
 
@@ -48,6 +48,7 @@ pub struct LsSettings {
     pub keyboard: i32,
     pub stick_dead_zone: i32,
     pub stick_range: i32,
+    pub trigger_threshold: i32,
     pub vibration: i32,
     pub rumble_strength: i32,
     pub dualsense_hd_haptics: i32,
@@ -338,7 +339,7 @@ pub struct LsSettings {
 }
 
 /// Each setting the snapshot holds: (its key, its codec, its readers, restart).
-pub static SETTINGS: [(&str, &str, &[&str], bool); 312] = [
+pub static SETTINGS: [(&str, &str, &[&str], bool); 313] = [
     ("output_device", "device", &["host"], false),
     ("audio_output", "int", &["host"], true),
     ("microphone", "mic", &["host"], false),
@@ -367,6 +368,7 @@ pub static SETTINGS: [(&str, &str, &[&str], bool); 312] = [
     ("keyboard", "int", &["host"], false),
     ("stick_dead_zone", "int", &["host"], false),
     ("stick_range", "int", &["host"], false),
+    ("trigger_threshold", "int", &["host"], false),
     ("vibration", "int", &["renderer", "host"], false),
     ("rumble_strength", "int", &["host"], false),
     ("dualsense_hd_haptics", "int", &["host"], false),
@@ -692,6 +694,7 @@ impl LsSettings {
             keyboard: 0,
             stick_dead_zone: 0,
             stick_range: 0,
+            trigger_threshold: 0,
             vibration: 0,
             rumble_strength: 0,
             dualsense_hd_haptics: 0,
@@ -1014,6 +1017,7 @@ impl LsSettings {
             "keyboard" => self.keyboard = v,
             "stick_dead_zone" => self.stick_dead_zone = v,
             "stick_range" => self.stick_range = v,
+            "trigger_threshold" => self.trigger_threshold = v,
             "vibration" => self.vibration = v,
             "rumble_strength" => self.rumble_strength = v,
             "dualsense_hd_haptics" => self.dualsense_hd_haptics = v,
@@ -1334,6 +1338,7 @@ impl LsSettings {
             "keyboard" => self.keyboard,
             "stick_dead_zone" => self.stick_dead_zone,
             "stick_range" => self.stick_range,
+            "trigger_threshold" => self.trigger_threshold,
             "vibration" => self.vibration,
             "rumble_strength" => self.rumble_strength,
             "dualsense_hd_haptics" => self.dualsense_hd_haptics,

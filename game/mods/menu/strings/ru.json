@@ -1053,5 +1053,7 @@
  "Game saved.": "Игра сохранена.",
  "The game couldn't be saved now.": "Сейчас не удаётся сохранить игру.",
  "OK": "ОК",
- "Saves your progress now, as an autosave.": "Сохраняет ваш прогресс сейчас в автосохранение."
+ "Saves your progress now, as an autosave.": "Сохраняет ваш прогресс сейчас в автосохранение.",
+ "Trigger threshold": "Порог триггеров",
+ "How far the L2 and R2 triggers (ZL and ZR) must be pulled before the game counts them as pressed, in percent of their travel. 0% presses at the slightest pull; 90%, the most, needs nearly a full one. 25%, the default, is the press point the game has always used.": "Насколько нужно нажать триггеры L2 и R2 (ZL и ZR), чтобы игра засчитала их нажатыми, в процентах их хода. 0 % срабатывает от малейшего нажатия; 90 %, максимум, требует почти полного нажатия. 25 %, значение по умолчанию, — это порог, который игра использовала всегда."
 }

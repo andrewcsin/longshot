@@ -1032,5 +1032,7 @@
  "Game saved.": "Spel opgeslagen.",
  "The game couldn't be saved now.": "Het spel kan nu niet worden opgeslagen.",
  "OK": "OK",
- "Saves your progress now, as an autosave.": "Slaat je voortgang nu op, als automatische opslag."
+ "Saves your progress now, as an autosave.": "Slaat je voortgang nu op, als automatische opslag.",
+ "Trigger threshold": "Triggergrens",
+ "How far the L2 and R2 triggers (ZL and ZR) must be pulled before the game counts them as pressed, in percent of their travel. 0% presses at the slightest pull; 90%, the most, needs nearly a full one. 25%, the default, is the press point the game has always used.": "Hoe ver de L2- en R2-triggers (ZL en ZR) moeten worden ingedrukt voordat het spel ze als ingedrukt telt, in procent van hun slag. 0% reageert bij de lichtste aanraking; 90%, het maximum, vereist een bijna volledige uitslag. 25%, de standaard, is het punt waarop het spel altijd heeft gereageerd."
 }

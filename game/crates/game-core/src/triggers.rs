@@ -124,6 +124,11 @@ const PULL_FREE: u32 = 30;
 const PULL_ANALOG: std::ops::RangeInclusive<u32> = 100..=800;
 /// Squeezed this far, the Hookshot fires.
 const PULL_DEEP: u32 = 950;
+/// ZR must have been held this long before a squeeze can fire it. The game reads the pad once per game input read (16
+/// to 33 ms), so a squeeze that crosses [`PULL_DEEP`] between two reads, as a quick full pull at the Trigger threshold's
+/// 90% does, would otherwise fire on the very read ZR goes down, before the game has seen ZR held, and the Hookshot
+/// would never aim.
+const FIRE_AFTER_NS: i64 = 50_000_000;
 /// ZR held at least this long before letting go cancels the aim (a tap is not one).
 const CANCEL_AFTER_NS: i64 = 250_000_000;
 /// The cancel: ZR and B held to here, then ZR alone to [`CANCEL_END_NS`], then the player's buttons again.
@@ -167,17 +172,23 @@ pub struct Assist {
     fired: bool,
     zr: bool,
     zr_since: i64,
+    /// A squeeze past [`PULL_DEEP`] seen while ZR is held, before [`FIRE_AFTER_NS`]: it fires once the wait is over,
+    /// though the pull has eased back since. Forgotten when ZR is let go or pressed again, and on a read without the
+    /// Hookshot or Squeeze to fire (a pause or another item meanwhile).
+    squeezed: bool,
     cancel_at: Option<i64>,
 }
 
 impl Assist {
-    /// What to give the game for this read. Squeeze to fire: past [`PULL_DEEP`] after an analog pull, ZR is let go for
-    /// the game until the player lets go of it too. Let go to cancel: ZR held a while, never squeezed to fire, then let
-    /// go, becomes ZR held with B pressed.
+    /// What to give the game for this read. Squeeze to fire: past [`PULL_DEEP`] after an analog pull, and only once ZR
+    /// has been held [`FIRE_AFTER_NS`] (the game must see ZR held on a few reads first; a squeeze during the wait fires
+    /// at its end, though eased back), ZR is let go for the game until the player lets go of it too. Let go to cancel:
+    /// ZR held a while, never squeezed to fire, then let go, becomes ZR held with B pressed.
     pub fn apply(&mut self, r: Read) -> Give {
         let released = self.zr && !r.zr;
         if r.zr && !self.zr {
             self.zr_since = r.now_ns;
+            self.squeezed = false;
             self.cancel_at = None;
         }
         self.zr = r.zr;
@@ -187,9 +198,14 @@ impl Assist {
             self.analog = true;
         }
         let was_fired = self.fired;
+        if !r.zr || !r.hookshot || !r.deep_fire {
+            self.squeezed = false;
+        } else if self.analog && r.pull >= PULL_DEEP {
+            self.squeezed = true;
+        }
         if !r.zr {
             self.fired = false;
-        } else if r.hookshot && r.deep_fire && self.analog && r.pull >= PULL_DEEP {
+        } else if self.squeezed && r.now_ns - self.zr_since >= FIRE_AFTER_NS {
             self.fired = true;
         }
         if !r.hookshot {

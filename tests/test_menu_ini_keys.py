@@ -242,6 +242,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "texture_uploads_line": "&opts.fps_dev_show[6]",
     "textures_line": "&opts.fps_dev_show[1]",
     "threaded_rendering": "&opts.threaded_rendering",
+    "trigger_threshold": "&opts.trigger_threshold",   # (#3290: new, the Trigger threshold row)
     "ultrawide": "&opts.ultrawide",
     "ultrawide_menus": "&opts.wide_menus",
     "upscaling": "&opts.upscale",

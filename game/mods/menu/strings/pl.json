@@ -1039,5 +1039,7 @@
  "Game saved.": "Zapisano grę.",
  "The game couldn't be saved now.": "Nie można teraz zapisać gry.",
  "OK": "OK",
- "Saves your progress now, as an autosave.": "Zapisuje teraz postępy jako zapis automatyczny."
+ "Saves your progress now, as an autosave.": "Zapisuje teraz postępy jako zapis automatyczny.",
+ "Trigger threshold": "Próg spustów",
+ "How far the L2 and R2 triggers (ZL and ZR) must be pulled before the game counts them as pressed, in percent of their travel. 0% presses at the slightest pull; 90%, the most, needs nearly a full one. 25%, the default, is the press point the game has always used.": "Jak mocno trzeba nacisnąć spusty L2 i R2 (ZL i ZR), zanim gra uzna je za wciśnięte, w procentach ich skoku. 0% wciska przy najlżejszym dotknięciu; 90%, czyli maksimum, wymaga niemal pełnego naciśnięcia. 25%, wartość domyślna, to punkt naciśnięcia, którego gra zawsze używała."
 }

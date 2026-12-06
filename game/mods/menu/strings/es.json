@@ -1047,5 +1047,7 @@
  "Game saved.": "Partida guardada.",
  "The game couldn't be saved now.": "No se ha podido guardar la partida ahora.",
  "OK": "Aceptar",
- "Saves your progress now, as an autosave.": "Guarda tu progreso ahora, como autoguardado."
+ "Saves your progress now, as an autosave.": "Guarda tu progreso ahora, como autoguardado.",
+ "Trigger threshold": "Umbral del gatillo",
+ "How far the L2 and R2 triggers (ZL and ZR) must be pulled before the game counts them as pressed, in percent of their travel. 0% presses at the slightest pull; 90%, the most, needs nearly a full one. 25%, the default, is the press point the game has always used.": "Cuánto hay que apretar los gatillos L2 y R2 (ZL y ZR) antes de que el juego los cuente como pulsados, en porcentaje de su recorrido. 0 % pulsa con el más mínimo toque; 90 %, el máximo, necesita apretarlo casi del todo. 25 %, el valor predeterminado, es el punto de pulsación que el juego siempre ha usado."
 }

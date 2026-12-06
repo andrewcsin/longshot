@@ -1039,5 +1039,7 @@
  "Game saved.": "Jogo salvo.",
  "The game couldn't be saved now.": "Não foi possível salvar o jogo agora.",
  "OK": "OK",
- "Saves your progress now, as an autosave.": "Salva seu progresso agora, como salvamento automático."
+ "Saves your progress now, as an autosave.": "Salva seu progresso agora, como salvamento automático.",
+ "Trigger threshold": "Limiar do gatilho",
+ "How far the L2 and R2 triggers (ZL and ZR) must be pulled before the game counts them as pressed, in percent of their travel. 0% presses at the slightest pull; 90%, the most, needs nearly a full one. 25%, the default, is the press point the game has always used.": "Quanto é preciso puxar os gatilhos L2 e R2 (ZL e ZR) antes de o jogo contá-los como pressionados, em porcentagem do curso. 0% pressiona ao menor toque; 90%, o máximo, exige um puxão quase completo. 25%, o padrão, é o ponto de pressão que o jogo sempre usou."
 }

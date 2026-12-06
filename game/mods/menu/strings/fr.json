@@ -1041,5 +1041,7 @@
  "Game saved.": "Partie enregistrée.",
  "The game couldn't be saved now.": "Impossible d'enregistrer la partie maintenant.",
  "OK": "OK",
- "Saves your progress now, as an autosave.": "Enregistre votre progression maintenant, en sauvegarde automatique."
+ "Saves your progress now, as an autosave.": "Enregistre votre progression maintenant, en sauvegarde automatique.",
+ "Trigger threshold": "Seuil de gâchette",
+ "How far the L2 and R2 triggers (ZL and ZR) must be pulled before the game counts them as pressed, in percent of their travel. 0% presses at the slightest pull; 90%, the most, needs nearly a full one. 25%, the default, is the press point the game has always used.": "À quel point il faut presser les gâchettes L2 et R2 (ZL et ZR) pour que le jeu les compte comme enfoncées, en pourcentage de leur course. 0 % réagit au moindre effleurement ; 90 %, le maximum, demande une pression presque complète. 25 %, la valeur par défaut, est le seuil que le jeu a toujours utilisé."
 }

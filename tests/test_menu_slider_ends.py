@@ -24,7 +24,7 @@ STOPS = {"microphone_gain", "pad_speaker_volume", "pad_speaker_sync", "pad_speak
          "motion_sensitivity_y", "volume", "camera_speed", "field_of_view", "frame_generation_multiplier",
          "sim_turf_actor_blades", "sim_turf_actor_reach", "sim_turf_actor_fade_start",
          "dlss5_resolution", "dlss5_detail", "dlss5_colour", "dlss5_intensity", "dlss5_local_structure", "dlss5_local_tone",
-         "dlss5_skin", "dlss5_highlight", "stick_range"}
+         "dlss5_skin", "dlss5_highlight", "stick_range", "trigger_threshold"}
 WRAPS = {"sharpness"}
 
 

@@ -210,6 +210,7 @@ static volatile LONG gyro_status;   /* 0 no controller, 1 controllers but none w
 
 void hos_filter_stick(int16_t x, int16_t y, int zone, int32_t out[2]);   /* nn_hid.c */
 void hos_stick_range(int percent, int32_t v[4]);                         /* nn_hid.c */
+int hos_trigger_pressed_sdl(int percent, int a);                         /* nn_hid.c */
 
 /* SDL's controller support started; 0 when it could not be */
 static int pads_start(void) {
@@ -801,10 +802,13 @@ static void pad_log_open_failure(int32_t id, int open_what, int64_t now, int rem
    reading; and, at debug, its first reading and its first changes between let go and held, so a log shows how a
    device's trigger reads. */
 #define TRIGGER_REST_NS 1000000000LL
+/* (the rest rule's bound, unchanged by the Trigger threshold: a trigger at or below this has let go. The press point is
+   the menu's, nn_hid.c's hos_trigger_pressed_sdl.) */
+#define TRIGGER_REST_MAX 8000
 enum { TRIG_SAID_HELD = 1, TRIG_SAID_COUNTS = 4, TRIG_SAID_LONG = 16 };   /* (<< t: the left's bit, then the right's) */
 static int trigger_pull(int i, int t, int a, int64_t now) {
     const char *side = t ? "right" : "left";
-    const int held = a > 8000;
+    const int held = a > TRIGGER_REST_MAX;
     if (!pads[i].trig_changes[t] || (held != (pads[i].trig_held_ns[t] != 0) && pads[i].trig_changes[t] < 9)) {
         pads[i].trig_changes[t]++;
         hos_log_at(HOS_LOG_DEBUG, "hid: \"%s\": its %s trigger reads %d of 32767 (%s), %.3f s after it was opened",
@@ -1046,9 +1050,11 @@ static void pads_poll(void) {
             /* (longshot) A trigger presses once it has read let go for a second since the pad was opened (trigger_pull,
                #2327). */
             int pull[2];   /* (each trigger's axis, 0 until it counts: HD Haptics' triggers below too) */
+            const int trigger_pct = HOS_SETTING(trigger_threshold, 25);   /* (the menu's Trigger threshold) */
             for (int t = 0; t < 2; t++) {
                 pull[t] = trigger_pull(i, t, hos_sdl_pad_axis(gc, AX_LT + t), now);
-                if (pull[t] > 8000) b |= 1ULL << (t ? HOS_PAD_RTRIGGER : HOS_PAD_LTRIGGER);
+                if (hos_trigger_pressed_sdl(trigger_pct, pull[t]))
+                    b |= 1ULL << (t ? HOS_PAD_RTRIGGER : HOS_PAD_LTRIGGER);
             }
             const int inv_x = HOS_SETTING(invert_camera_x, 0);
             const int inv_y = HOS_SETTING(invert_camera_y, 0);

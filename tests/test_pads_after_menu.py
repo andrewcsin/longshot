@@ -15,6 +15,7 @@ import tempfile
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/area_settings.py: python -I leaves this folder off the path)
 from area_settings import HOS_SETTING_C   # noqa: E402
+from srccut import between   # noqa: E402
 
 RUN_ALL_ARGS = ["--cc", "gcc"]
 
@@ -191,6 +192,9 @@ def main():
         # (the Stick range row's scaling, which xinput_poll, the XInput thread's read, calls after the dead zone: the
         # game's snapshot by field, HOS_SETTING(stick_range, ...), which answers with its default, 100, changing nothing)
         "static volatile LONG pad_left_raw[2];", block(hid, "void hos_stick_range("),
+        # (the Trigger threshold's press point, which xinput_poll calls before the sticks: the default here)
+        # (the define and the helper cut on their own: the define need not sit directly above the helper)
+        between(hid, "#define TRIGGER_THRESHOLD_MAX", "\n") + "\n", block(hid, "int hos_trigger_pressed_xinput("),
         # (the XInput code before pads_read: its thread and its reading; never started here, SDL has the pads)
         hid[hid.index("static volatile LONG xinput_pads_now;"):hid.index("static void pads_read(")],
         block(hid, "static void pads_read("),

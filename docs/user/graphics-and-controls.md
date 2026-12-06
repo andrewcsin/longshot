@@ -178,6 +178,7 @@ preset.
 | | Controller in background | Off, On; off, and locked, while Pause in background (Gameplay) is on | Off |
 | | Stick dead zone | Default (24%), 5%, 10%, 15%, 20%, 30% | Default (24%) |
 | | Stick range | 70% to 100%, in steps of 5 | 100% |
+| | Trigger threshold | 0% to 90%, in steps of 5 | 25% |
 | | Invert camera X | Off, On | Off |
 | | Invert camera Y | Off, On | Off |
 | | Invert aiming X | Same as camera, Off, On (the right stick's left and right while you aim with ZR held: the slingshot, bow, hookshot and longshot) | Same as camera |
@@ -466,6 +467,9 @@ holds workarounds to try when a helper asks you to, and its **FPS counter** rows
   little less than the whole way on a full push, and your character rolls only from a full tilt, so they keep running
   instead.
   If that happens, lower it to 90%. 100%, the default, passes the stick on as the controller reports it.
+- **Trigger threshold:** how far the L2/R2 triggers (ZL and ZR) must be pulled before the game counts them as pressed,
+  in percent of their travel. Lower it for a light touch: 0% presses at the slightest pull. 90%, the most, needs nearly
+  a full pull. 25%, the default, is the press point the game has always used.
 - **Vibration:** Auto plays the best each controller can (a DualSense its voice coils, on a cable or over Bluetooth;
   an Xbox One or Series controller all four motors; a Switch Pro Controller its HD rumble; a Steam Controller (2026) its
   grips, still experimental; any other its two motors); Basic plays the two motors on every controller.

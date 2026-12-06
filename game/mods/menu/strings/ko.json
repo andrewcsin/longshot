@@ -1052,5 +1052,7 @@
  "Game saved.": "게임을 저장했습니다.",
  "The game couldn't be saved now.": "지금은 게임을 저장할 수 없습니다.",
  "OK": "확인",
- "Saves your progress now, as an autosave.": "지금 진행 상황을 자동 저장으로 저장합니다."
+ "Saves your progress now, as an autosave.": "지금 진행 상황을 자동 저장으로 저장합니다.",
+ "Trigger threshold": "트리거 임계값",
+ "How far the L2 and R2 triggers (ZL and ZR) must be pulled before the game counts them as pressed, in percent of their travel. 0% presses at the slightest pull; 90%, the most, needs nearly a full one. 25%, the default, is the press point the game has always used.": "게임이 L2/R2 트리거(ZL/ZR)를 눌린 것으로 인식하기 전에 얼마나 당겨야 하는지, 이동 범위에 대한 백분율입니다. 0%는 아주 살짝만 당겨도 눌리고, 90%(최대)는 거의 끝까지 당겨야 합니다. 기본값 25%는 게임이 지금까지 사용해 온 누름 지점입니다."
 }

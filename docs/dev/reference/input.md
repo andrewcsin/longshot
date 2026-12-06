@@ -116,7 +116,9 @@ effects block only when they change, and are given back when turned off or the g
 
 **Hookshot controls** (`hookshot_deep_fire=`, `hookshot_cancel=`, both off: they change what the game reads), with the
 Hookshot or Longshot on ZR (`game_hookshot_input`, `game_core::triggers::Assist`):
-squeeze to fire: past 95 % of an analog right trigger, ZR is let go for the game until the player lets go of it;
+squeeze to fire: past 95 % of an analog right trigger, and only once ZR has been held 50 ms (`FIRE_AFTER_NS`), ZR is let
+go for the game until the player lets go of it (a squeeze within the 50 ms fires at their end, though eased back, unless
+ZR was let go or the Hookshot or the switch was off on a read between);
 let go to cancel: ZR held 250 ms or more, never squeezed to fire, then let go, gives the game ZR and B for 100 ms and ZR
 alone for 50 ms more.
 
@@ -169,8 +171,18 @@ link. Its panics stop the game, as any of the game's Rust does (`panic = "abort"
 
 ## Triggers
 
-An SDL controller's trigger presses ZL or ZR past 8000 of 32767, and only once it has read let go (8000 or below) for a
-second without a break since the pad was opened, each trigger on its own (`trigger_pull` in `host/pad_sdl.c`). A device
+An SDL controller's trigger presses ZL or ZR at the Insert menu's **Trigger threshold** (`trigger_threshold`, 25% by
+default: past 8000 of 32767). Its most is 90%, which needs nearly a full pull; 0% presses at the slightest pull
+(`hos_trigger_pressed_sdl` in `host/nn_hid.c`). XInput's triggers read 0 to 255 and press at the same share (past 64 of
+255 at the default, past 230 at 90%) (`hos_trigger_pressed_xinput`). The row stops at 90% as a usability limit: nearly
+a full pull. Its press point there, `90 * 32000 / 100` of 32767, is 28800, about 878 of R2's 0 to 1000 pull (`r2_pull`,
+the axis's 32767 as 1000), below squeeze to fire's deep point of 950 (`PULL_DEEP` in
+`game/crates/game-core/src/triggers.rs`). Squeeze to fire also waits until ZR has been held `FIRE_AFTER_NS` (50 ms)
+before it lets ZR go, so the game sees ZR held on a few reads before the let-go that fires it. An SDL trigger also
+presses only once it has read let go (8000 or below) for a
+second without a break since the pad was opened, each trigger on its own (`trigger_pull` in `host/pad_sdl.c`; the rest
+bound stays 8000, whatever the threshold). Below 25%, a device stuck between the press point and 8000 counts as let go
+and then presses (the #2327 protection covers only readings above 8000); the row is the player's to raise. A device
 whose trigger reads held for good (#2327: a ShanWan USB receiver, 2563:0575) would otherwise hold ZL and ZR from every
 pad. It would also keep the Controls page from listening for a binding, since that waits for every input to be let go.
 And once the Insert menu closed, it would keep the player's own triggers from the game, since an input down at the
@@ -396,6 +408,7 @@ Scripted input for test runs (`HOS_INPUT_SCRIPT`, `HOS_INPUT_LIVE`) is in [devel
 |---|---|
 | `tests/test_stick_rest.py`, `tests/test_stick_inversion_rest.py`, `tests/test_stick_dead_zone.py` | Rest detection, inversion and dead zones |
 | `tests/test_trigger_rest.py` | A trigger presses only once seen let go; one held for good never does |
+| `tests/test_trigger_threshold.py` | The Trigger threshold row: the press point on both scales, its clamps, and the rest rule's own bound |
 | `tests/test_stick_range.py` | The Stick range row and its scaling, its option number against the enums' values |
 | `tests/test_display_pointer.py` | Pointer sampling and consumption on both hosts, DPI ratios, concurrent samples |
 | `tests/test_menu_hit.py`, `tests/test_game_menu_mouse_buttons.py` | The menu's mouse and the game-menu mailbox |

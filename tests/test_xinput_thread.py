@@ -20,7 +20,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
-from srccut import block   # noqa: E402
+from srccut import block, between   # noqa: E402
 from area_settings import HOS_SETTING_C   # noqa: E402
 
 RUN_ALL_ARGS = ["--cc", "gcc"]
@@ -175,6 +175,8 @@ def main():
         block(hid, "static void stick_max("), block(hid, "static uint64_t hud_pad_mask("),
         block(hid, "static uint64_t bound_pad_buttons("), state,
         block(hid, "void hos_filter_stick("), "void hos_stick_range(int percent, int32_t v[4]);",
+        # (the define and the helper cut on their own: the define need not sit directly above the helper)
+        between(hid, "#define TRIGGER_THRESHOLD_MAX", "\n") + "\n", block(hid, "int hos_trigger_pressed_xinput("),
         block(hid, "static volatile LONG pad_left_raw["),
         xinput,
         block(hid, "static void pads_read("),

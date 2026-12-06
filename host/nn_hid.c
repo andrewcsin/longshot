@@ -778,6 +778,22 @@ void hos_stick_range(int percent, int32_t v[4]) {
     }
 }
 
+/* The Insert menu's Trigger threshold (trigger_threshold, 0 to TRIGGER_THRESHOLD_MAX): how far an L2/R2 trigger must be
+   pulled before it counts as pressed, in percent of its travel. 25%, the default, is the press point the game has always
+   used: past 8000 of SDL's 32767, past 64 of XInput's 255. 0 presses at the slightest pull; the most, 90%, needs nearly a
+   full one. A value outside the row clamps to its ends. The #2327 rest rule in pad_sdl.c's trigger_pull keeps its own bound
+   (8000): the press point moves, what counts as let go does not. */
+#define TRIGGER_THRESHOLD_MAX 90   /* (a usability limit: nearly a full pull, with room before the Hookshot's deep point) */
+int hos_trigger_pressed_sdl(int percent, int a) {
+    const int pct = percent < 0 ? 0 : percent > TRIGGER_THRESHOLD_MAX ? TRIGGER_THRESHOLD_MAX : percent;
+    return a > pct * 32000 / 100;
+}
+
+int hos_trigger_pressed_xinput(int percent, int v) {
+    const int pct = percent < 0 ? 0 : percent > TRIGGER_THRESHOLD_MAX ? TRIGGER_THRESHOLD_MAX : percent;
+    return v > pct * 256 / 100;
+}
+
 /* HOS_STICK_LOG=1: a press of Action with the left stick held, as the game got it and as the pad gave it, in percent of
    the whole way: what a report of a roll that became a run needs (#88). The first 300 of a run, a press each. */
 static void stick_witness(uint64_t buttons, const int32_t stick[4]) {
@@ -847,8 +863,9 @@ static int xinput_poll(int64_t now, uint64_t *out_raw, int32_t s[4]) {
         const WORD w = xs.Gamepad.wButtons;
         for (unsigned i = 0; i < sizeof map / sizeof *map; i++)
             if (w & map[i].x) raw |= 1ULL << map[i].b;
-        if (xs.Gamepad.bLeftTrigger > 64) raw |= 1ULL << HOS_PAD_LTRIGGER;
-        if (xs.Gamepad.bRightTrigger > 64) raw |= 1ULL << HOS_PAD_RTRIGGER;
+        const int trigger_pct = HOS_SETTING(trigger_threshold, 25);   /* (the menu's Trigger threshold) */
+        if (hos_trigger_pressed_xinput(trigger_pct, xs.Gamepad.bLeftTrigger)) raw |= 1ULL << HOS_PAD_LTRIGGER;
+        if (hos_trigger_pressed_xinput(trigger_pct, xs.Gamepad.bRightTrigger)) raw |= 1ULL << HOS_PAD_RTRIGGER;
         const int16_t thumb[4] = {xs.Gamepad.sThumbLX, xs.Gamepad.sThumbLY, xs.Gamepad.sThumbRX, xs.Gamepad.sThumbRY};
         int32_t v[4];
         const int zone = HOS_SETTING(stick_dead_zone, 0);   /* (the menu's Stick dead zone) */

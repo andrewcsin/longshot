@@ -21,6 +21,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves this folder off the path)
 import test_pads_after_menu as pads   # noqa: E402
 from area_settings import HOS_SETTING_C   # noqa: E402
+from srccut import between   # noqa: E402
 
 RUN_ALL_ARGS = ["--cc", "{cc}"]
 
@@ -199,6 +200,8 @@ def main():
         block(hid, "enum { SPRINT_KEY = 1") + ";", block(hid, "static int pad_sprint_down("),
         block(hid, "void hos_filter_stick("),
         "static volatile LONG pad_left_raw[2];", block(hid, "void hos_stick_range("),
+        # (the define and the helper cut on their own: the define need not sit directly above the helper)
+        between(hid, "#define TRIGGER_THRESHOLD_MAX", "\n") + "\n", block(hid, "int hos_trigger_pressed_xinput("),
         hid[hid.index("static volatile LONG xinput_pads_now;"):hid.index("static void pads_read(")],
         "static int32_t pad_aim[2];", block(hid, "static void pads_stick_in("),
         block(hid, "static void pads_read("), block(hid, "static void aim_invert("),

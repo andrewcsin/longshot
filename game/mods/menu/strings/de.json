@@ -1039,5 +1039,7 @@
  "Game saved.": "Spiel gespeichert.",
  "The game couldn't be saved now.": "Das Spiel kann jetzt nicht gespeichert werden.",
  "OK": "OK",
- "Saves your progress now, as an autosave.": "Speichert deinen Fortschritt jetzt als automatischen Speicherstand."
+ "Saves your progress now, as an autosave.": "Speichert deinen Fortschritt jetzt als automatischen Speicherstand.",
+ "Trigger threshold": "Trigger-Schwelle",
+ "How far the L2 and R2 triggers (ZL and ZR) must be pulled before the game counts them as pressed, in percent of their travel. 0% presses at the slightest pull; 90%, the most, needs nearly a full one. 25%, the default, is the press point the game has always used.": "Wie weit die L2- und R2-Trigger (ZL und ZR) gezogen werden müssen, bevor das Spiel sie als gedrückt zählt, in Prozent ihres Wegs. 0 % drückt schon bei der geringsten Bewegung; 90 %, das Maximum, braucht fast einen vollen Zug. 25 %, der Standard, ist der Druckpunkt, den das Spiel immer verwendet hat."
 }

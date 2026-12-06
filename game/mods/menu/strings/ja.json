@@ -1049,5 +1049,7 @@
  "Game saved.": "ゲームをセーブしました。",
  "The game couldn't be saved now.": "今はセーブできません。",
  "OK": "OK",
- "Saves your progress now, as an autosave.": "今の進行状況をオートセーブとして保存します。"
+ "Saves your progress now, as an autosave.": "今の進行状況をオートセーブとして保存します。",
+ "Trigger threshold": "トリガーのしきい値",
+ "How far the L2 and R2 triggers (ZL and ZR) must be pulled before the game counts them as pressed, in percent of their travel. 0% presses at the slightest pull; 90%, the most, needs nearly a full one. 25%, the default, is the press point the game has always used.": "ゲームが L2/R2 トリガー（ZL/ZR）を押したと判定するまでにどれだけ引くか、その可動域に対する割合です。0% ではわずかに引いただけで押され、90%（上限）ではほぼ最後まで引く必要があります。既定値の 25% は、これまでゲームが使ってきた押下点です。"
 }

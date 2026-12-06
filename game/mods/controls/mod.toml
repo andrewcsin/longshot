@@ -274,6 +274,22 @@ abi = ["host"]
 place = { tab = "controls", section = "controller", order = 30 }
 
 [[settings]]
+id = "trigger_threshold"
+type = "slider"
+min = 0
+max = 90
+step = 5
+default = 25
+unit = "%"
+label = "Trigger threshold"
+help = "How far the L2 and R2 triggers (ZL and ZR) must be pulled before the game counts them as pressed, in percent of their travel. 0% presses at the slightest pull; 90%, the most, needs nearly a full one. 25%, the default, is the press point the game has always used."
+store = "options"
+presetExempt = true
+stopsAtEnds = true
+abi = ["host"]
+place = { tab = "controls", section = "controller", order = 35 }
+
+[[settings]]
 id = "vibration"
 type = "choice"
 options = ["Auto", "Basic", "Off"]

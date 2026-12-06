@@ -31,7 +31,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from srccut import between  # noqa: E402
+from srccut import block, between  # noqa: E402
 from compiler_command import parse_compiler  # noqa: E402
 
 RUN_ALL_ARGS = ["--cc", "{cc}"]
@@ -45,11 +45,15 @@ def main():
     p.add_argument("--cc", default="gcc")
     a = p.parse_args()
     src = (ROOT / "host/pad_sdl.c").read_text(encoding="utf-8")
+    hid = (ROOT / "host/nn_hid.c").read_text(encoding="utf-8")
     axes = between(src, "enum { AX_LX", ";") + ";"
     # (trigger_pull, its constants first, up to the poll)
     pull = between(src, "#define TRIGGER_REST_NS", "/* one poll: controllers plugged in or gone")
     # (the poll's lines after the touchpad's, up to the sticks': the triggers' bits)
     triggers = between(src, TOUCHPAD, "const int inv_x = HOS_SETTING(invert_camera_x, 0);")[len(TOUCHPAD):]
+    # (the Trigger threshold's press point, at the fixture's default: the row is tested in test_trigger_threshold.py)
+    # (the define and the SDL helper cut on their own: the define need not sit directly above the helper)
+    press = between(hid, "#define TRIGGER_THRESHOLD_MAX", "\n") + "\n" + block(hid, "int hos_trigger_pressed_sdl(")
     fixture = r'''#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -60,6 +64,9 @@ def main():
 #define LT (1ULL << HOS_PAD_LTRIGGER)
 #define RT (1ULL << HOS_PAD_RTRIGGER)
 enum { HOS_LOG_ERROR, HOS_LOG_WARN, HOS_LOG_INFO, HOS_LOG_DEBUG, HOS_LOG_TRACE };
+static int setting_value(const char *field, int otherwise) { (void)field; return otherwise; }
+#define HOS_SETTING(field, otherwise) setting_value(#field, (otherwise))
+''' + press + r'''
 static struct {
     void *gc;
     unsigned rested;

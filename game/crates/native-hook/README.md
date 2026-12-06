@@ -22,23 +22,29 @@ pieces' names are the area's.
 
 ## Reading guest memory in a hook
 
-Use `mem::hook_read(addr, &mut bytes)` for an ordinary load the replaced routine would execute at
-this point. It copies directly into the hook's buffer. A start below guest `0x100000`, a start
-outside the window, or a length exceeding the space left returns `false` before copying. Decline
-so the lift handles the access. An empty read checks its start and touches no pages.
+`mem::hook_read(addr, &mut bytes)` copies guest bytes for a load the replaced routine itself makes at that point, for
+that input. What it guarantees:
 
-On Windows, `commit_on_touch` uses the faulting address regardless of which code issued the load.
-On the first read of reserved memory it commits the aligned 64 KiB chunk and retries, including
-after a decommit. Freshly recommitted pages supply zeros. A concurrent decommit races the load
-just as it does in the lift. A genuine protection fault or unrecoverable commit failure propagates
-as it would for the lift. Write watches toggle between read-only and read-write. Renderer-imported
-pages retain their backing. Guest stacks use ordinary guest pages. The guard handled by
-`stack_on_touch` protects a thread's native stack outside the guest window.
+- It returns `false`, copying nothing, when the start is below guest `0x100000` or any byte is outside the guest window
+  (an empty read checks its start the same). The hook declines then, and the lift makes the access.
+- Otherwise it copies and returns `true`. On Windows a reserved or decommitted page is committed on touch
+  (`commit_on_touch` takes the faulting address whatever code made the load) and reads as zeros, as it does for the
+  lifted load; Linux maps the whole window readable. A concurrent decommit races the copy as it races the lifted load.
+  A real protection fault, or a commit that fails, is raised as it would be for the lift. Write-watched pages read the
+  same either way, renderer-imported pages keep their backing, and guest stacks are ordinary guest pages
+  (`stack_on_touch` guards the host's native stacks, which are outside the window).
+- It is a byte copy (`memcpy`) and nothing more: no width is read in one load, and it orders nothing against other
+  threads. A value another thread stores during the call can be torn, where the lifted routine's aligned load would
+  not be. Use it for data no other thread writes while the routine runs.
 
-Linux maps the whole guest window readable. Discard leaves the mapping in place, so the same copy
-observes the same bytes as the lift. Preserve the routine's load ordering and atomic operations.
-Keep using `host_sys::mem::copy_out` for check-mode snapshots and the mod API, which may inspect
-bytes the game never reads. Their Windows kernel read leaves reserved pages untouched.
+A read the routine would not make at that point (a speculative read) uses `host_sys::mem::copy_out`, as check mode's
+snapshots and the mod API do: it never faults, and on Windows it leaves reserved pages untouched.
+
+The cloth does not use `hook_read`: its hooks read through `Span`s (`span`, resolved once a call). Its callers are
+the areas after it.
+
+On the stand-in host (`host-sys`'s `fake`), a range with any byte nothing maps is declined, so a test sees a read of
+memory it never set up; `fake::set_unmapped_reads_zero(true)` gives the host's zeros instead.
 
 ## How cloth uses it
 

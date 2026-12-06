@@ -62,6 +62,9 @@ struct Host {
     main_image: crate::info::MainImage,
     image_span: (u64, u64),
     patch_ranges: Option<Vec<(u64, u64)>>,
+    /// `hook_read` takes the window's bytes with nothing mapped as zeros, as the host does
+    /// ([`set_unmapped_reads_zero`]).
+    unmapped_reads_zero: bool,
     romfs_dir: Option<String>,
     resolved: HashMap<String, String>,
     input: InputState,
@@ -312,6 +315,18 @@ pub(crate) fn set_patch_ranges(ranges: Option<Vec<(u64, u64)>>) {
 }
 pub(crate) fn with_patch_ranges<T>(f: impl FnOnce(Option<&[(u64, u64)]>) -> T) -> T {
     with(|h| f(h.patch_ranges.as_deref()))
+}
+
+/// Whether `mem::hook_read` reads the guest window's bytes with nothing mapped as zeros, as the host does (on Windows a
+/// reserved or decommitted page is committed on touch and reads as zeros; on Linux the whole window is mapped
+/// readable), or declines them (the default, until the next [`reset`]). Off, a test sees a hook's read of memory it
+/// never set up as a decline: a read past where the routine reads. On, the hook runs on as it would in the game.
+pub fn set_unmapped_reads_zero(on: bool) {
+    with(|h| h.unmapped_reads_zero = on);
+}
+
+pub(crate) fn unmapped_reads_zero() -> bool {
+    with(|h| h.unmapped_reads_zero)
 }
 
 pub(crate) fn image_span() -> (u64, u64) {

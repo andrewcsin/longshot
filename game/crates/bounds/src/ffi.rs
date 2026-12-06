@@ -65,7 +65,7 @@ unsafe extern "C" {
 }
 
 #[repr(C)]
-#[cfg(test)]
+#[cfg(any(test, feature = "rotation"))]
 pub struct RotationArgs {
     pub previous: [u32; 9],
     pub latest: [u32; 9],
@@ -74,7 +74,7 @@ pub struct RotationArgs {
 }
 #[derive(Default)]
 #[repr(C)]
-#[cfg(test)]
+#[cfg(any(test, feature = "rotation"))]
 pub struct RotationResult {
     pub w: u64,
     pub x: u64,

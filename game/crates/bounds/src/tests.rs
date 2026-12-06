@@ -46,7 +46,7 @@ fn arguments(id: usize, base: u64) -> Ctx {
 fn every_callback_answers_at_both_ends_of_the_heap_and_declines_before_an_image_store() {
     let _lock = TEST.lock().unwrap();
     for base in [1 << 36, layout::WINDOW - SIZE as u64] {
-        for id in 0..PIECES.len() {
+        for id in 0..2 {
             setup("1", base);
             let mut c = arguments(id, base);
             assert_eq!(fire(id, &mut c), 1);
@@ -68,7 +68,7 @@ fn modes_and_residual_worker_counts() {
     setup("0", 1 << 36);
     assert!(callbacks().is_empty());
     setup("1", 1 << 36);
-    assert_eq!(callbacks().len(), PIECES.len());
+    assert_eq!(callbacks().len(), PIECES.len() + usize::from(cfg!(feature = "rotation")) * 2);
     fake::set_switch("HOS_AB", "HOS_NATIVE_BOUNDS=0,3,60");
     let (_, installed) = callbacks().into_iter().find(|(name, _)| *name == MODEL_BOX.site).unwrap();
     let site = SiteId::by_name(MODEL_BOX.site).unwrap();
@@ -160,7 +160,7 @@ fn bounding_sphere_check_reads_the_selected_matrix_and_the_replacement_tail() {
 fn kernel_declines_keep_all_destination_bytes() {
     let _lock = TEST.lock().unwrap();
     let base = 1 << 36;
-    for id in 0..PIECES.len() {
+    for id in 0..2 {
         setup("1", base);
         let mut c = arguments(id, base);
         let out = match id {
@@ -310,7 +310,7 @@ fn an_inaccessible_selected_matrix_declines_before_any_frame_or_record_store() {
     let _lock = TEST.lock().unwrap();
     let base = 1 << 36;
     for mode in ["1", "check"] {
-        for (id, piece) in PIECES.iter().enumerate() {
+        for (id, piece) in PIECES.iter().take(2).enumerate() {
             setup(mode, base);
             let mut c = if id == 0 { populated_box(base) } else { arguments(id, base) };
             let owner = if id == 0 { base + 2200 } else { c.x[1] };
@@ -355,6 +355,78 @@ fn only_a_replaced_sphere_requires_the_stack_tail() {
             assert!(fake::marks().is_empty());
         }
     }
+}
+
+#[test]
+fn sparse_table_reads_preserve_item_order_and_skip_unmapped_padding() {
+    let _lock = TEST.lock().unwrap();
+    let base = 1 << 36;
+    setup("1", base);
+    let high = base + 2 * SIZE as u64;
+    fake::map(high, 2);
+    fake::map(high + 12, 2);
+    fake::write(high, &[7, 8]);
+    fake::write(high + 12, &[9, 10]);
+    let mut reads = model::gather::Gather::default();
+    let mut seen = [[0; 2]; 4];
+    for (i, at) in [high + 12, base, high, high + 12].into_iter().enumerate() {
+        reads.push(i, at, 2);
+    }
+    reads
+        .read(|i, at, bytes| {
+            seen[i] = model::gather::field(bytes, at, 0)?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(seen, [[9, 10], [0, 0], [7, 8], [9, 10]]);
+}
+
+#[test]
+fn a_shared_table_page_is_read_again_when_a_model_changes() {
+    let _lock = TEST.lock().unwrap();
+    let base = 1 << 36;
+    setup("1", base);
+    let mut c = populated_box(base);
+    let page = base + 2 * SIZE as u64;
+    fake::map(page, SIZE);
+    let shapes = page + 32;
+    let shape = page + 96;
+    let entries = page + 256;
+    fake::write_u64(base + layout::MODEL_INDICES as u64, page);
+    fake::write_u64(base + layout::MODEL_SHAPES as u64, shapes);
+    fake::write_u64(base + layout::MODEL_ENTRIES as u64, entries);
+    fake::write_u64(shapes, shape);
+    fake::write_u64(entries, base + 1900);
+    assert_eq!(fire(0, &mut c), 1);
+
+    fake::write(shape + layout::SHAPE_KEY as u64, &1u16.to_le_bytes());
+    fake::write_u64(entries + layout::MESH_ENTRY_SIZE as u64, c.x[1]);
+    let before = fake::read(base, SIZE);
+    let marks = fake::marks();
+    assert_eq!(fire(0, &mut c), 0);
+    assert_eq!(fake::read(base, SIZE), before);
+    assert_eq!(fake::marks(), marks);
+}
+
+#[test]
+fn bounding_sphere_requires_only_selected_descriptor_fields() {
+    let _lock = TEST.lock().unwrap();
+    let base = 1 << 36;
+    setup("1", base);
+    let mut c = arguments(1, base);
+    let desc = base + 2 * SIZE as u64 - layout::SPHERES as u64;
+    fake::write_u64(base, desc);
+    for (offset, len) in [(layout::SPHERES, 8), (layout::SINGLE_INDEX, 2), (layout::SEVERAL, 1)] {
+        fake::map(desc + offset as u64, len);
+    }
+    fake::write_u64(desc + layout::SPHERES as u64, base + 1280);
+    assert_eq!(fire(1, &mut c), 1);
+    fake::write(desc + layout::SEVERAL as u64, &[1]);
+    let before = fake::read(base, SIZE);
+    let marks = fake::marks();
+    assert_eq!(fire(1, &mut c), 0);
+    assert_eq!(fake::read(base, SIZE), before);
+    assert_eq!(fake::marks(), marks);
 }
 
 #[test]

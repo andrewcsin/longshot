@@ -20,6 +20,9 @@ fn main() {
     for file in ["box/bounds_kernels.c", "bsphere/bounds_bsphere.c"] {
         build.file(format!("kernels/{file}"));
     }
+    if std::env::var_os("CARGO_FEATURE_ROTATION").is_some() {
+        build.file("kernels/rot/bounds_rot.c");
+    }
     println!("cargo:rerun-if-changed=kernels");
     println!("cargo:rerun-if-env-changed=CARGO_ENCODED_RUSTFLAGS");
     build.file("kernels/layout.c");

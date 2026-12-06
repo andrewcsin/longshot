@@ -57,3 +57,18 @@ pub const BOX_SAVED: u64 = 96;
 pub const SPHERE_SAVED: u64 = 16;
 pub const LAST_PROJECTION: u64 = 48;
 pub const BOX_SIZE: usize = 24;
+#[cfg(feature = "rotation")]
+pub const ROTATION_CODE: &[(u64, u64)] = &[(0x8002_1ca0 + 0x14bc, 0x1bf0 - 0x14bc)];
+
+#[cfg(feature = "rotation")]
+pub mod rotation {
+    pub const THRESHOLDS: [(usize, u32); 2] = [(8, 0.005f32.to_bits()), (9, 0.03f32.to_bits())];
+    pub const ROT_EPSILON: u64 = 0x83ca_3340;
+    pub const ROT_EPSILON_PAGE: u64 = ROT_EPSILON & !0xfff;
+    pub const ROT_PREVIOUS: usize = 0x80;
+    pub const ROT_LATEST: usize = 0xb0;
+    pub const ROT_OBJECT_WORD: usize = 0xdc;
+    pub const ROT_FRAME_WORD: usize = 0x10c;
+    /// Frame offsets and source lanes of the three words saved by the rotation step.
+    pub const ROT_SPILLS: [(usize, usize); 3] = [(0x104, 8), (0xe8, 11), (0xec, 10)];
+}

@@ -16,6 +16,43 @@ pub fn pointer(base: u64, offset: usize) -> Result<u64, Error> {
     Ok(u64::from_le_bytes(read(base, offset)?))
 }
 
+/// A fixed-size object read once. If a field on the path is mapped but padding is not,
+/// keep the field-level fallback. A failed speculative copy is never consumed.
+pub struct Record<const N: usize> {
+    at: u64,
+    bytes: Option<[u8; N]>,
+    deferred: bool,
+}
+impl<const N: usize> Record<N> {
+    #[inline]
+    pub fn new(at: u64) -> Self {
+        Self { at, bytes: read(at, 0).ok(), deferred: false }
+    }
+    /// Only speculate across the same pages as the known live field.
+    pub fn starting_at(at: u64, field: usize, len: usize) -> Self {
+        let covered = at.checked_add(N as u64 - 1).is_some_and(|end| {
+            at >> 12 == (at + field as u64) >> 12 && end >> 12 == (at + (field + len - 1) as u64) >> 12
+        });
+        Self { at, bytes: if covered { read(at, 0).ok() } else { None }, deferred: !covered }
+    }
+    /// Both ends are now live, including when the object crosses a page.
+    pub fn expand(&mut self) {
+        if self.deferred {
+            *self = Self::new(self.at);
+        }
+    }
+    #[inline]
+    pub fn field<const W: usize>(&self, offset: usize) -> Result<[u8; W], Error> {
+        match &self.bytes {
+            Some(bytes) => Ok(bytes[offset..offset + W].try_into().unwrap()),
+            None => read(self.at, offset),
+        }
+    }
+    pub fn pointer(&self, offset: usize) -> Result<u64, Error> {
+        Ok(u64::from_le_bytes(self.field(offset)?))
+    }
+}
+
 /// Read-only inputs of a whole function must be disjoint from both potential outputs.
 pub struct Inputs {
     out: u64,

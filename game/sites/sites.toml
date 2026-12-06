@@ -4003,3 +4003,47 @@ signature_offset = 0x24
 signature = "3941696c"
 guards = [{ offset = 0x0, signature = "f9401c09" }, { offset = 0xc, signature = "d10243ff" }, { offset = 0x1c, signature = "f9401028" }]
 builds.e0f3ccfa = { fn = "f_800a8400" }
+
+[[site]]
+name = "bounds.rotation"
+engine = "hos_site_bounds_rotation"
+doc = "Compute the relative rotation and resume at the arc cosine"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x24:ptr:object", "w9:u32:errorFlag"]
+signature_offset = 0x14fc
+signature = "bd409303"
+guards = [
+    { offset = 0x1620, signature = "37000009/fff8001f bd40df11" },
+    { offset = 0x1638, signature = "bd0107e8 2d1d2beb" },
+    { offset = 0x177c, signature = "bd410fef" },
+]
+builds.e0f3ccfa = { fn = "f_80021ca0", offset = 0x1620, to = 0x1bd0 }
+
+[[site]]
+name = "bounds.rotationZero"
+engine = "hos_site_bounds_rotationzero"
+doc = "Resume an answered zero-angle rotation after its error flag test"
+at = "jump"
+shape = "data"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_80021ca0", within = "bounds.rotation", offset = 0x1624, to = 0x1bf0 }
+
+[[site]]
+name = "bounds.rotationAcosEnd"
+engine = "hos_site_bounds_rotationacosend"
+doc = "Compare the relative rotation at the arc cosine"
+at = "before"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_80021ca0", within = "bounds.rotation", offset = 0x1bd0 }
+
+[[site]]
+name = "bounds.rotationZeroEnd"
+engine = "hos_site_bounds_rotationzeroend"
+doc = "Compare the relative rotation at the zero angle"
+at = "before"
+shape = "event"
+thread = "worker"
+builds.e0f3ccfa = { fn = "f_80021ca0", within = "bounds.rotation", offset = 0x1bf0 }

@@ -2,16 +2,45 @@ use crate::input;
 use crate::{Error, Output, ffi, layout::*};
 use game_sites::SiteCx;
 
+// Resolve a dense model-box frame once. Sparse fake mappings and protected
+// holes retain individual validation of the groups this call actually writes.
+struct BoxFrame {
+    bottom: u64,
+    base: Option<*mut u8>,
+    image: (u64, u64),
+}
+impl BoxFrame {
+    fn new(sp: u64, image: (u64, u64)) -> Result<Self, Error> {
+        let bottom = sp.checked_sub(BOX_FRAME as u64).ok_or(Error::Range)?;
+        let (start, end) = image;
+        let base = if end > start && native_hook::mem::overlaps(bottom, BOX_FRAME as u64, start, end - start) {
+            None
+        } else {
+            native_hook::mem::host(bottom, BOX_FRAME as u64)
+        };
+        Ok(Self { bottom, base, image })
+    }
+    fn output(&self, at: u64, len: usize) -> Result<Output, Error> {
+        if let Some(base) = self.base {
+            let offset = (at - self.bottom) as usize;
+            debug_assert!(offset + len <= BOX_FRAME);
+            Ok(Output { ptr: base.wrapping_add(offset), at, len, ..Output::default() })
+        } else {
+            Output::new(at, len, self.image)
+        }
+    }
+}
 pub fn model_box(cx: &mut SiteCx, fz: i32, check: bool, frame: &mut [Output]) -> Result<Output, Error> {
     let guest = cx.guest();
     let image = host_sys::info::image_span();
-    let bottom = guest.sp().checked_sub(BOX_SAVED).ok_or(Error::Range)?;
+    let stack = BoxFrame::new(guest.sp(), image)?;
+    let bottom = guest.sp() - BOX_SAVED;
     let mut saved = [0u8; BOX_SAVED as usize];
     for (word, register) in saved.as_chunks_mut::<8>().0.iter_mut().zip([29, 30].into_iter().chain((19..=28).rev())) {
         *word = guest.x(register).to_le_bytes();
     }
     for (i, slot) in frame[..3].iter_mut().enumerate() {
-        *slot = Output::new(bottom + 32 * i as u64, 32, image)?;
+        *slot = stack.output(bottom + 32 * i as u64, 32)?;
         slot.expected.copy_from_slice(&saved[32 * i..32 * i + 32]);
     }
     let mut out = Output::new(guest.x(1), BOX_SIZE, image)?;
@@ -27,28 +56,28 @@ pub fn model_box(cx: &mut SiteCx, fz: i32, check: bool, frame: &mut [Output]) ->
     let need_corners = check && predicted.transformed;
     if mesh || need_mesh {
         frame[3] = frame_output(
-            image,
+            &stack,
             sp - BOX_ARGUMENTS,
             [sp - BOX_LOCAL, output, model, left.holder].map(u64::to_le_bytes).as_flattened(),
             mesh,
         )?;
         frame[4] = frame_output(
-            image,
+            &stack,
             sp - BOX_ENTRY,
             [left.entry, left.local_box].map(u64::to_le_bytes).as_flattened(),
             mesh,
         )?;
-        frame[5] = frame_output(image, sp - BOX_FINISHED, left.mesh_box.map(u32::to_le_bytes).as_flattened(), mesh)?;
+        frame[5] = frame_output(&stack, sp - BOX_FINISHED, left.mesh_box.map(u32::to_le_bytes).as_flattened(), mesh)?;
         let mut key = [0; 12];
         key[..8].copy_from_slice(&model.to_le_bytes());
         key[8..].copy_from_slice(&left.key.to_le_bytes());
-        frame[6] = frame_output(image, sp - BOX_MODEL_KEY, &key, mesh)?;
+        frame[6] = frame_output(&stack, sp - BOX_MODEL_KEY, &key, mesh)?;
     }
     if corners || need_corners {
         let mut words = [0; 8];
         words[..4].copy_from_slice(&left.lo);
         words[4..].copy_from_slice(&left.hi);
-        frame[7] = frame_output(image, sp - BOX_CORNERS, words.map(u32::to_le_bytes).as_flattened(), corners)?;
+        frame[7] = frame_output(&stack, sp - BOX_CORNERS, words.map(u32::to_le_bytes).as_flattened(), corners)?;
     }
     for (i, word) in result.bounds.iter().enumerate() {
         out.expected[4 * i..4 * i + 4].copy_from_slice(&word.to_le_bytes());
@@ -59,8 +88,8 @@ pub fn model_box(cx: &mut SiteCx, fz: i32, check: bool, frame: &mut [Output]) ->
     Ok(out)
 }
 
-fn frame_output(image: (u64, u64), at: u64, bytes: &[u8], written: bool) -> Result<Output, Error> {
-    let mut out = Output::new(at, bytes.len(), image)?;
+fn frame_output(stack: &BoxFrame, at: u64, bytes: &[u8], written: bool) -> Result<Output, Error> {
+    let mut out = stack.output(at, bytes.len())?;
     if written {
         out.expected[..bytes.len()].copy_from_slice(bytes);
     } else {
@@ -75,17 +104,19 @@ pub fn bounding_sphere(cx: &mut SiteCx, fz: i32, check: bool, frame: &mut [Outpu
     if bounds > WINDOW - (RECORD + 8) as u64 {
         return Err(Error::Range);
     }
-    let record = u64::from_le_bytes(input::read(bounds, RECORD)?);
+    let mut header = input::Record::<{ RECORD + 8 }>::starting_at(bounds, RECORD, 8);
+    let record = header.pointer(RECORD)?;
     let image = host_sys::info::image_span();
     let mut out = if record == 0 { Output::default() } else { Output::new(record, RECORD_SIZE, image)? };
     let sp = guest.sp();
     if record != 0 {
+        header.expand();
         let bottom = sp.checked_sub(SPHERE_SAVED).ok_or(Error::Range)?;
         frame[0] = Output::new(bottom, 16, image)?;
         frame[0].expected[..8].copy_from_slice(&guest.x(29).to_le_bytes());
         frame[0].expected[8..16].copy_from_slice(&guest.x(30).to_le_bytes());
     }
-    crate::shadow::with_input(bounds, guest.x(1), sp, record, |bytes, n| {
+    crate::shadow::with_input(bounds, &header, guest.x(1), sp, record, |bytes, n| {
         if n > 1 {
             frame[1] = Output::new(sp - LAST_PROJECTION, 20, image)?;
         }

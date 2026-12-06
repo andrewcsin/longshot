@@ -2,12 +2,25 @@
 //! The palette keeps its original u16 indices. Only selected matrices are copied on each call.
 use crate::{
     Error, ffi,
-    input::{self, Inputs},
+    input::{self, Inputs, Record},
     layout::*,
     palette::{Palette, grow},
 };
 use core::cell::RefCell;
-thread_local! { static BYTES: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) }; }
+use tables::TablePage;
+pub(crate) mod gather;
+mod tables;
+use gather::{Gather, field};
+#[derive(Default)]
+struct Scratch {
+    bytes: Vec<u8>,
+    fixed_count: Option<usize>,
+    meshes: Vec<Mesh>,
+    reads: Gather,
+    tables: TablePage,
+    selected: Palette,
+}
+thread_local! { static SCRATCH: RefCell<Scratch> = RefCell::default(); }
 
 const MODEL: usize = 0;
 const CLASS: usize = MODEL + BOX_MODEL_BYTES;
@@ -23,51 +36,21 @@ fn index(bytes: &[u8], at: usize) -> usize {
     u16::from_le_bytes([bytes[at], bytes[at + 1]]) as usize
 }
 
-struct MeshTable {
-    shapes: u64,
-    entries: u64,
-    holder: u64,
-    flags: u32,
-}
+#[derive(Default, Clone, Copy)]
 struct Mesh {
+    resolved: bool,
+    shape: u64,
     key: u16,
     entry: u64,
+    record: u64,
+    box_table: u64,
+    selector: Option<u64>,
     local: u64,
     multi: u8,
     bones: usize,
     list: u64,
-}
-impl MeshTable {
-    fn mesh(&self, inputs: &Inputs, shape_index: usize, first: bool) -> Result<Mesh, Error> {
-        let shape = inputs.pointer(self.shapes, 8 * shape_index)?;
-        let key = u16::from_le_bytes(inputs.read(shape, SHAPE_KEY)?);
-        let entry = inputs.at(self.entries, usize::from(key) * MESH_ENTRY_SIZE, 8)?;
-        let record = u64::from_le_bytes(input::read(entry, 0)?);
-        inputs.at(record, 0, MESH_RECORD_BYTES)?;
-        if self.flags & 1 != 0 && input::read::<1>(record, MESH_FLAGS)?[0] & 0x10 == 0 {
-            return Err(Error::PerVertex);
-        }
-        if first {
-            inputs.at(self.holder, 0, HOLDER_BYTES)?;
-        }
-        let [multi, selected] = input::read::<2>(record, MESH_MULTI)?;
-        let selector = if selected != 0 {
-            let object = input::pointer(record, MESH_SELECTOR)?;
-            usize::from(u16::from_le_bytes(inputs.read(object, SELECTOR_INDEX)?))
-        } else {
-            0
-        };
-        let boxes = input::pointer(record, MESH_LOCAL_BOXES as usize)?;
-        let local = inputs.at(boxes, selector * BOX_SIZE, BOX_SIZE)?;
-        let (bones, list) = if multi == 0 {
-            (1, record + MESH_SINGLE as u64)
-        } else {
-            let n = usize::from(u16::from_le_bytes(input::read(record, MESH_BONE_COUNT)?));
-            let list = if n == 0 { 0 } else { inputs.at(input::pointer(record, MESH_BONES)?, 0, 2 * n)? };
-            (n, list)
-        };
-        Ok(Mesh { key, entry, local, multi, bones, list })
-    }
+    single: [u8; 2],
+    bones_at: usize,
 }
 
 pub struct ResultBox {
@@ -77,12 +60,16 @@ pub struct ResultBox {
 }
 pub fn compute(model: u64, out: u64, flags: u32, stack: u64, fz: i32) -> Result<ResultBox, Error> {
     let inputs = Inputs::new(out, BOX_SIZE as u64, stack, BOX_FRAME as u64)?;
-    let count = inputs.read::<2>(model, MODEL_MESH_COUNT)?;
+    inputs.at(model, MODEL_MESH_COUNT, 2)?;
+    let mut header = Record::<{ MODEL_SHIFT_FLAG + 2 }>::starting_at(model, MODEL_MESH_COUNT, 2);
+    let count = header.field::<2>(MODEL_MESH_COUNT)?;
     let n = u16::from_le_bytes(count) as usize;
-    BYTES.with_borrow_mut(|bytes| {
+    SCRATCH.with_borrow_mut(|scratch| {
+        let Scratch { bytes, fixed_count, meshes, reads, tables, selected } = scratch;
+        reads.clear();
         grow(bytes, STACK)?;
         bytes[MODEL_MESH_COUNT..MODEL_MESH_COUNT + 2].copy_from_slice(&count);
-        let mut selected = Palette::new();
+        selected.clear();
         let mut holder = 0;
         let mut entry = 0;
         let mut local = 0;
@@ -91,75 +78,176 @@ pub fn compute(model: u64, out: u64, flags: u32, stack: u64, fz: i32) -> Result<
         let mut staged_local = 0;
         if n != 0 {
             inputs.at(model, 0, BOX_MODEL_BYTES)?;
-            let class = input::pointer(model, 0)?;
+            header.expand();
+            let class = header.pointer(0)?;
             inputs.at(class, CLASS_SHAPE as usize, (CLASS_MESH_BOX - CLASS_SHAPE) as usize + 8)?;
+            let table = Record::<{ (CLASS_MESH_BOX - CLASS_SHAPE) as usize + 8 }>::new(class + CLASS_SHAPE);
             for (offset, target) in [(CLASS_SHAPE, SHAPE_FN), (CLASS_MESH_BOX, MESH_BOX_FN)] {
-                if input::pointer(class, offset as usize)? != target {
+                if table.pointer((offset - CLASS_SHAPE) as usize)? != target {
                     return Err(Error::ClassFunction);
                 }
                 bytes[CLASS + offset as usize..CLASS + offset as usize + 8].copy_from_slice(&target.to_le_bytes());
             }
-            let indices = input::pointer(model, MODEL_INDICES)?;
-            let shapes = input::pointer(model, MODEL_SHAPES)?;
-            let adjacent = input::read::<16>(model, MODEL_HOLDER as usize)?;
+            let indices = header.pointer(MODEL_INDICES)?;
+            let shapes = header.pointer(MODEL_SHAPES)?;
+            let adjacent = header.field::<16>(MODEL_HOLDER as usize)?;
             let [holder_bits, entry_bits] = *adjacent.as_chunks::<8>().0 else { unreachable!() };
             holder = u64::from_le_bytes(holder_bits);
             let entries = u64::from_le_bytes(entry_bits);
-            let shift = input::read::<2>(model, MODEL_SHIFT_FLAG)?;
+            let shift = header.field::<2>(MODEL_SHIFT_FLAG)?;
             bytes[MODEL_SHIFT_FLAG..MODEL_SHIFT_FLAG + 2].copy_from_slice(&shift);
             if u16::from_le_bytes(shift) & 0x100 != 0 {
-                bytes[MODEL_SHIFT..MODEL_SHIFT + 12].copy_from_slice(&input::read::<12>(model, MODEL_SHIFT)?);
+                bytes[MODEL_SHIFT..MODEL_SHIFT + 12].copy_from_slice(&header.field::<12>(MODEL_SHIFT)?);
             }
             let indices_at = TABLES;
             let shapes_at = indices_at + 2 * n;
             let entries_at = shapes_at + 8 * n;
-            let mut next = entries_at + n * MESH_ENTRY_SIZE;
+            let meshes_at = entries_at + n * MESH_ENTRY_SIZE;
+            const MESH_BYTES: usize = SHAPE_KEY + 2 + MESH_RECORD_BYTES + BOX_SIZE;
+            let shape_at = |i: usize| meshes_at + i * MESH_BYTES;
+            let record_at = |i: usize| shape_at(i) + SHAPE_KEY + 2;
+            let local_at = |i: usize| record_at(i) + MESH_RECORD_BYTES;
+            let mut next = shape_at(n);
             grow(bytes, next)?;
-            pointer(bytes, MODEL, CLASS);
-            pointer(bytes, MODEL_HOLDER as usize, HOLDER);
-            pointer(bytes, MODEL_INDICES, indices_at);
-            pointer(bytes, MODEL_SHAPES, shapes_at);
-            pointer(bytes, MODEL_ENTRIES, entries_at);
-            input::copy(inputs.at(indices, 0, 2 * n)?, &mut bytes[indices_at..shapes_at])?;
-            let source = MeshTable { shapes, entries, holder, flags };
-            for i in 0..n {
-                let pos = indices_at + 2 * i;
-                let mesh = source.mesh(&inputs, index(bytes, pos), i == 0)?;
-                key = mesh.key;
-                entry = mesh.entry;
-                local = mesh.local;
-                let count = mesh.bones;
-                let shape_at = next;
-                let record_at = shape_at + SHAPE_KEY + 2;
-                let local_at = record_at + MESH_RECORD_BYTES;
-                let bones_at = local_at + BOX_SIZE;
-                next = bones_at + 2 * count;
-                grow(bytes, next)?;
-                let synthetic = (i as u16).to_le_bytes();
-                bytes[pos..pos + 2].copy_from_slice(&synthetic);
-                pointer(bytes, shapes_at + 8 * i, shape_at);
-                bytes[shape_at + SHAPE_KEY..shape_at + SHAPE_KEY + 2].copy_from_slice(&synthetic);
-                staged_entry = entries_at + MESH_ENTRY_SIZE * i;
-                staged_local = local_at;
-                pointer(bytes, staged_entry, record_at);
-                bytes[record_at + MESH_FLAGS] = 0x10; // Per-vertex calls already declined.
-                bytes[record_at + MESH_SELECTED] = 0;
-                bytes[record_at + MESH_MULTI] = mesh.multi;
-                pointer(bytes, record_at + MESH_LOCAL_BOXES as usize, local_at);
-                bytes[record_at + MESH_BONE_COUNT..record_at + MESH_BONE_COUNT + 2]
-                    .copy_from_slice(&(count as u16).to_le_bytes());
-                if count == 0 {
-                    continue;
+            // Private mesh identities and pointer slots depend only on the count.
+            // Rebuild their layout after a size change. All guest pointers, indices,
+            // flags, bone lists and numeric inputs are still read afresh.
+            if *fixed_count != Some(n) {
+                pointer(bytes, MODEL, CLASS);
+                pointer(bytes, MODEL_HOLDER as usize, HOLDER);
+                pointer(bytes, MODEL_INDICES, indices_at);
+                pointer(bytes, MODEL_SHAPES, shapes_at);
+                pointer(bytes, MODEL_ENTRIES, entries_at);
+                for i in 0..n {
+                    let synthetic = (i as u16).to_le_bytes();
+                    pointer(bytes, shapes_at + 8 * i, shape_at(i));
+                    bytes[shape_at(i) + SHAPE_KEY..record_at(i)].copy_from_slice(&synthetic);
+                    pointer(bytes, entries_at + MESH_ENTRY_SIZE * i, record_at(i));
+                    bytes[record_at(i) + MESH_FLAGS] = 0x10;
+                    bytes[record_at(i) + MESH_SELECTED] = 0;
+                    pointer(bytes, record_at(i) + MESH_LOCAL_BOXES as usize, local_at(i));
                 }
-                input::copy(local, &mut bytes[local_at..bones_at])?;
-                input::copy(mesh.list, &mut bytes[bones_at..next])?;
-                if mesh.multi != 0 {
-                    pointer(bytes, record_at + MESH_BONES, bones_at);
+                *fixed_count = Some(n);
+            }
+            inputs.at(indices, 0, 2 * n)?;
+            let page = tables.load(&inputs, indices, 2 * n, shapes, entries);
+            if let Some(list) = page.bytes(indices, 2 * n) {
+                bytes[indices_at..shapes_at].copy_from_slice(list);
+            } else {
+                input::copy(indices, &mut bytes[indices_at..shapes_at])?;
+            }
+            meshes.resize(n, Mesh::default());
+
+            // Metadata often shares a page. Follow the links inside its fresh snapshot,
+            // validating the guest range on each edge. Else gather unresolved links by level.
+            let mut remaining = false;
+            for (i, m) in meshes.iter_mut().enumerate() {
+                let shape_index = index(bytes, indices_at + 2 * i);
+                let at = shapes.checked_add((8 * shape_index) as u64).ok_or(Error::Range)?;
+                m.resolved = page.resolve(at, entries, m)?;
+                if !m.resolved {
+                    remaining = true;
+                    reads.push(i, inputs.at(at, 0, 8)?, 8);
+                }
+                bytes[indices_at + 2 * i..indices_at + 2 * i + 2].copy_from_slice(&(i as u16).to_le_bytes());
+            }
+            if remaining {
+                reads.read_cached(page, |i, at, data| {
+                    meshes[i].shape = u64::from_le_bytes(field(data, at, 0)?);
+                    Ok(())
+                })?;
+                for (i, m) in meshes.iter().enumerate().filter(|(_, m)| !m.resolved) {
+                    reads.push(i, inputs.at(m.shape, SHAPE_KEY, 2)?, 2);
+                }
+                reads.read_cached(page, |i, at, data| {
+                    meshes[i].key = u16::from_le_bytes(field(data, at, 0)?);
+                    Ok(())
+                })?;
+                for (i, m) in meshes.iter_mut().enumerate().filter(|(_, m)| !m.resolved) {
+                    m.entry = inputs.at(entries, usize::from(m.key) * MESH_ENTRY_SIZE, 8)?;
+                    reads.push(i, m.entry, 8);
+                }
+                reads.read_cached(page, |i, at, data| {
+                    meshes[i].record = u64::from_le_bytes(field(data, at, 0)?);
+                    Ok(())
+                })?;
+            }
+            for (i, m) in meshes.iter().enumerate() {
+                reads.push(i, inputs.at(m.record, 0, MESH_RECORD_BYTES)?, MESH_RECORD_BYTES);
+            }
+            reads.read(|i, at, data| {
+                let m = &mut meshes[i];
+                if flags & 1 != 0 && field::<1>(data, at, MESH_FLAGS)?[0] & 0x10 == 0 {
+                    return Err(Error::PerVertex);
+                }
+                let [multi, selected] = field(data, at, MESH_MULTI)?;
+                m.multi = multi;
+                m.selector =
+                    if selected != 0 { Some(u64::from_le_bytes(field(data, at, MESH_SELECTOR)?)) } else { None };
+                m.box_table = u64::from_le_bytes(field(data, at, MESH_LOCAL_BOXES as usize)?);
+                m.local = m.box_table;
+                if multi == 0 {
+                    m.bones = 1;
+                    m.single = field(data, at, MESH_SINGLE)?;
                 } else {
-                    bytes.copy_within(bones_at..next, record_at + MESH_SINGLE);
+                    m.bones = usize::from(u16::from_le_bytes(field(data, at, MESH_BONE_COUNT)?));
+                    if m.bones != 0 {
+                        m.list = inputs.at(u64::from_le_bytes(field(data, at, MESH_BONES)?), 0, 2 * m.bones)?;
+                    }
                 }
-                for &bone in bytes[bones_at..next].as_chunks::<2>().0 {
-                    selected.select(bone);
+                Ok(())
+            })?;
+            inputs.at(holder, 0, HOLDER_BYTES)?;
+            for (i, m) in meshes.iter().enumerate() {
+                if let Some(addr) = m.selector {
+                    reads.push(i, inputs.at(addr, SELECTOR_INDEX, 2)?, 2);
+                }
+            }
+            reads.read(|i, at, data| {
+                let selector = usize::from(u16::from_le_bytes(field(data, at, 0)?));
+                meshes[i].local = inputs.at(meshes[i].box_table, selector * BOX_SIZE, BOX_SIZE)?;
+                Ok(())
+            })?;
+            for (i, m) in meshes.iter_mut().enumerate() {
+                inputs.at(m.local, 0, BOX_SIZE)?;
+                bytes[record_at(i) + MESH_MULTI] = m.multi;
+                bytes[record_at(i) + MESH_BONE_COUNT..record_at(i) + MESH_BONE_COUNT + 2]
+                    .copy_from_slice(&(m.bones as u16).to_le_bytes());
+                if m.bones != 0 {
+                    reads.push(i * 2, m.local, BOX_SIZE);
+                    if m.multi != 0 {
+                        m.bones_at = next;
+                        pointer(bytes, record_at(i) + MESH_BONES, next);
+                        next = next.checked_add(m.bones * 2).ok_or(Error::Range)?;
+                        reads.push(i * 2 + 1, m.list, m.bones * 2);
+                    } else {
+                        m.bones_at = record_at(i) + MESH_SINGLE;
+                        bytes[m.bones_at..m.bones_at + 2].copy_from_slice(&m.single);
+                    }
+                }
+            }
+            grow(bytes, next)?;
+            reads.read(|slot, at, data| {
+                let i = slot / 2;
+                let (dest, size) =
+                    if slot % 2 == 0 { (local_at(i), BOX_SIZE) } else { (meshes[i].bones_at, meshes[i].bones * 2) };
+                let dest = &mut bytes[dest..dest + size];
+                if let Some(data) = data {
+                    dest.copy_from_slice(data);
+                } else {
+                    input::copy(at, dest)?;
+                }
+                Ok(())
+            })?;
+            let last = &meshes[n - 1];
+            key = last.key;
+            entry = last.entry;
+            local = last.local;
+            staged_entry = entries_at + (n - 1) * MESH_ENTRY_SIZE;
+            staged_local = local_at(n - 1);
+            for m in meshes.iter() {
+                if m.bones != 0 {
+                    selected.select(bytes[m.bones_at..m.bones_at + 2 * m.bones].as_chunks::<2>().0);
                 }
             }
             if selected.any() {

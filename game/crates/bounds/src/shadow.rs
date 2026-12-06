@@ -13,10 +13,11 @@ const DESC: usize = 104;
 pub const OUT: usize = 200;
 pub const STACK: u64 = 400;
 const DATA: usize = STACK as usize;
-thread_local! { static BYTES: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) }; }
+thread_local! { static SCRATCH: RefCell<(Vec<u8>,Palette)> = RefCell::default(); }
 
 pub fn with_input<T>(
     bounds: u64,
+    header: &input::Record<{ RECORD + 8 }>,
     owner: u64,
     stack: u64,
     record: u64,
@@ -27,19 +28,25 @@ pub fn with_input<T>(
     }
     let inputs = Inputs::new(record, 32, stack, FRAME)?;
     inputs.at(bounds, RECORD, 8)?;
-    let desc = inputs.pointer(bounds, DESCRIPTOR)?;
+    inputs.at(bounds, DESCRIPTOR, 8)?;
+    let desc = header.pointer(DESCRIPTOR)?;
+    let fields = input::Record::<{ SEVERAL + 1 - INDICES }>::new(desc.checked_add(INDICES as u64).ok_or(Error::Range)?);
     let palette = inputs.pointer(owner, PALETTE)?;
-    let spheres = inputs.pointer(desc, SPHERES)?;
-    let several = inputs.read::<1>(desc, SEVERAL)?[0] != 0;
+    inputs.at(desc, SPHERES, 8)?;
+    let spheres = fields.pointer(SPHERES - INDICES)?;
+    inputs.at(desc, SEVERAL, 1)?;
+    let several = fields.field::<1>(SEVERAL - INDICES)?[0] != 0;
     let (n, indices) = if several {
-        let n = usize::from(u16::from_le_bytes(inputs.read(desc, COUNT)?)).max(1);
-        (n, inputs.pointer(desc, INDICES)?)
+        inputs.at(desc, COUNT, 2)?;
+        inputs.at(desc, INDICES, 8)?;
+        let n = usize::from(u16::from_le_bytes(fields.field(COUNT - INDICES)?)).max(1);
+        (n, fields.pointer(0)?)
     } else {
         (1, inputs.at(desc, SINGLE_INDEX, 2)?)
     };
     let sphere_at = DATA + 2 * n;
     let matrix_at = sphere_at + SPHERE_SIZE * n;
-    BYTES.with_borrow_mut(|bytes| {
+    SCRATCH.with_borrow_mut(|(bytes, selected)| {
         grow(bytes, matrix_at)?;
         let mut pointer = |at: usize, val: usize| bytes[at..at + 8].copy_from_slice(&(val as u64).to_le_bytes());
         pointer(BOUNDS as usize + RECORD, OUT);
@@ -48,12 +55,14 @@ pub fn with_input<T>(
         pointer(DESC + INDICES, DATA);
         bytes[DESC + SEVERAL] = u8::from(several);
         bytes[DESC + COUNT..DESC + COUNT + 2].copy_from_slice(&(n as u16).to_le_bytes());
-        input::copy(inputs.at(indices, 0, 2 * n)?, &mut bytes[DATA..sphere_at])?;
-        input::copy(inputs.at(spheres, 0, SPHERE_SIZE * n)?, &mut bytes[sphere_at..matrix_at])?;
-        let mut selected = Palette::new();
-        for &bone in bytes[DATA..sphere_at].as_chunks::<2>().0 {
-            selected.select(bone);
+        if several {
+            input::copy(inputs.at(indices, 0, 2 * n)?, &mut bytes[DATA..sphere_at])?;
+        } else {
+            bytes[DATA..sphere_at].copy_from_slice(&fields.field::<2>(SINGLE_INDEX - INDICES)?);
         }
+        input::copy(inputs.at(spheres, 0, SPHERE_SIZE * n)?, &mut bytes[sphere_at..matrix_at])?;
+        selected.clear();
+        selected.select(bytes[DATA..sphere_at].as_chunks::<2>().0);
         if !several {
             let index = [bytes[DATA], bytes[DATA + 1]];
             bytes[DESC + SINGLE_INDEX..DESC + SINGLE_INDEX + 2].copy_from_slice(&index);

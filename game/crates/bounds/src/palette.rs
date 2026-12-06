@@ -11,21 +11,72 @@ pub struct Palette {
     first: usize,
     end: usize,
 }
+impl Default for Palette {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl Palette {
     pub fn new() -> Self {
         Self { selected: [0; 1024], first: 1024, end: 0 }
     }
-    pub fn select(&mut self, index: [u8; 2]) {
-        let i = usize::from(u16::from_le_bytes(index));
-        let word = i / 64;
+    pub fn clear(&mut self) {
+        if self.any() {
+            self.selected[self.first..self.end].fill(0);
+        }
+        self.first = 1024;
+        self.end = 0;
+    }
+    pub fn select(&mut self, indices: &[[u8; 2]]) {
+        let Some((first, rest)) = indices.split_first() else {
+            return;
+        };
+        let first = usize::from(u16::from_le_bytes(*first));
+        let mut word = first / 64;
+        let mut mask = 1u64 << (first % 64);
+        for &raw in rest {
+            let i = usize::from(u16::from_le_bytes(raw));
+            if i / 64 != word {
+                self.insert(word, mask);
+                word = i / 64;
+                mask = 0;
+            }
+            mask |= 1u64 << (i % 64);
+        }
+        self.insert(word, mask);
+    }
+    fn insert(&mut self, word: usize, mask: u64) {
         self.first = self.first.min(word);
         self.end = self.end.max(word + 1);
-        self.selected[word] |= 1 << (i % 64);
+        self.selected[word] |= mask;
     }
     pub fn any(&self) -> bool {
         self.end != 0
     }
     pub fn copy(&self, inputs: &Inputs, base: u64, bytes: &mut Vec<u8>, graph_end: usize) -> Result<usize, Error> {
+        if !self.any() {
+            return Ok(0);
+        }
+        let first = self.first * 64 + self.selected[self.first].trailing_zeros() as usize;
+        let last_word = self.end - 1;
+        let last = last_word * 64 + 64 - self.selected[last_word].leading_zeros() as usize;
+        // Keep the entire synthetic palette beyond the frame and output so the
+        // kernel's broad alias check can succeed. Align each full matrix to a cache line.
+        grow(bytes, graph_end.checked_add(MATRIX_SIZE - 1 + last * MATRIX_SIZE).ok_or(Error::Range)?)?;
+        let pad = bytes.as_ptr().wrapping_add(graph_end).align_offset(MATRIX_SIZE);
+        let palette = graph_end + pad;
+        // The first and last matrix cover both endpoint pages. With no other page
+        // between them we can gather the entire palette interval, even for repeated
+        // and out-of-order indices. A gap that aliases an output or is unreadable
+        // falls back to the individual selected runs.
+        let offset = first * MATRIX_SIZE;
+        let length = (last - first) * MATRIX_SIZE;
+        if let Ok(at) = inputs.at(base, offset, length)
+            && ((at + length as u64 - 1) >> 12) <= (at >> 12) + 1
+            && input::copy(at, &mut bytes[palette + offset..palette + offset + length]).is_ok()
+        {
+            return Ok(palette);
+        }
         let mut next = (self.first..self.end)
             .flat_map(|w| {
                 let mut mask = self.selected[w];
@@ -39,14 +90,6 @@ impl Palette {
                 })
             })
             .peekable();
-        let Some(&first) = next.peek() else {
-            return Ok(0);
-        };
-        // Keep the guest's u16 indices. The first used slot follows the descriptor graph.
-        let palette = graph_end.saturating_sub(first * MATRIX_SIZE);
-        let last_word = self.end - 1;
-        let last = last_word * 64 + 64 - self.selected[last_word].leading_zeros() as usize;
-        grow(bytes, palette + last * MATRIX_SIZE)?;
         while let Some(first) = next.next() {
             let mut end = first + 1;
             while next.next_if_eq(&end).is_some() {

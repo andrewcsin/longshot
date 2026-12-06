@@ -203,8 +203,11 @@ Elsewhere the call returns at once and the thread costs a hand-off.
   1080p, an RTX 3090: real present intervals p99 18.1 ms, 1% low 80 fps; gated 9.7 ms and 100 fps, the same fps). No CPU
   thread waits for the gate: the next frame's work is submitted as before and starts on the GPU ~0.15 ms after the copy.
   An idle-wait of the whole device (`device_wait_idle_locked`, which holds the presents' queue's lock the presenter would
-  signal under) signals every value handed over from the CPU first (`present_gate_release_locked`), and the presenter skips a
-  value already signalled: for that one frame the next frame's work may start before its present.
+  signal under) signals every value handed over first (`present_gate_release_locked`), and the presenter skips a value already
+  signalled: for that one frame the next frame's work may start before its present. Every signal of the gate goes on the
+  presents' queue, so they run in increasing order; one refused is signalled from the CPU once that queue is idle, and the
+  gate's value for a present is armed before the replay's queue lock is let go after the copy (`present_gate_arm`), so no
+  submit slips in between.
   Without the gate a second queue took turns with the replay on the GPU and presents came 2 to 4 ms later
   ([architecture.md, Frame generation's presents](architecture.md#frame-generations-presents)); held still, the replay
   leaves the GPU to the present. Frame generation's presents stay on the replay's queue (or the Present queue row's

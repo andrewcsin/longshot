@@ -167,31 +167,59 @@ void submit_give_back(int tried, VkResult res) {
 VkSemaphore present_gate = VK_NULL_HANDLE;
 std::atomic<uint64_t> present_gate_pending{0};   // (the value the next replay submit waits for, 0 none)
 std::atomic<uint64_t> present_gate_handed{0};    // (the newest value handed to the presenter: present_hand_off)
-uint64_t present_gate_upto = 0;                  // (the newest value signalled; dev.present_queue_mu held to read or write it)
-/// (dev.present_queue_mu held) Signals the gate's value v unless a later one already was: the presenter after its present, and
-/// an idle-wait for every value handed over (present_gate_release_locked). A timeline's values only go up
-void present_gate_signal_locked(uint64_t v, bool from_cpu) {
+uint64_t present_gate_upto = 0;
+bool present_gate_wanted();   // (below)                  // (the newest value signalled; dev.present_queue_mu held to read or write it)
+/// (dev.present_queue_mu held) Signals the gate's value v unless a later one already was, on the presents' queue: every signal
+/// of the gate goes there, in increasing values, so they run in order (a CPU signal could overtake one still queued). Refused,
+/// the presents' queue is waited for (its signals before this one done) and v signalled from the CPU; refused again, the device
+/// is taken as lost. present_gate_upto moves only once v is signalled or queued, so nothing waits for a value never signalled
+void present_gate_signal_locked(uint64_t v) {
     if (!present_gate || v <= present_gate_upto) return;
-    present_gate_upto = v;
-    VkResult r;
-    if (from_cpu) {
-        VkSemaphoreSignalInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO};
-        si.semaphore = present_gate, si.value = v;
-        r = vkSignalSemaphore(dev.device, &si);
-    } else {   // (on the presents' queue, after the present the presenter has just made)
-        VkSemaphoreSubmitInfo sig{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
-        sig.semaphore = present_gate, sig.value = v, sig.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
-        si.signalSemaphoreInfoCount = 1, si.pSignalSemaphoreInfos = &sig;
-        r = vkQueueSubmit2(dev.present_queue, 1, &si, VK_NULL_HANDLE);
+    VkSemaphoreSubmitInfo sig{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+    sig.semaphore = present_gate, sig.value = v, sig.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+    si.signalSemaphoreInfoCount = 1, si.pSignalSemaphoreInfos = &sig;
+    VkResult r = vkQueueSubmit2(dev.present_queue, 1, &si, VK_NULL_HANDLE);
+    if (r != VK_SUCCESS && r != VK_ERROR_DEVICE_LOST) {
+        logf("vk: the present gate: its signal was refused (VkResult %d): signalled from the CPU", (int)r);
+        if (vkQueueWaitIdle(dev.present_queue) == VK_SUCCESS) {
+            VkSemaphoreSignalInfo ci{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO};
+            ci.semaphore = present_gate, ci.value = v;
+            r = vkSignalSemaphore(dev.device, &ci);
+        }
     }
-    if (r == VK_ERROR_DEVICE_LOST) device_lost();
-    else if (r != VK_SUCCESS) logf("vk: the present gate: its signal was refused (VkResult %d)", (int)r);
+    if (r == VK_SUCCESS) {
+        present_gate_upto = v;
+        return;
+    }
+    device_lost("the present gate's signal was refused twice: the game's next frame would wait for it forever");
 }
-/// (dev.present_queue_mu held) Before an idle-wait of the whole device: every value handed over signalled now, from the CPU. A
-/// submit held for a present the presenter has not made yet would otherwise wait for the presenter, which waits for this lock
-/// to make it: the idle-wait would never end. For that frame the next frame's work may start before its present
-void present_gate_release_locked() { present_gate_signal_locked(present_gate_handed.load(), true); }
+/// (dev.present_queue_mu held) Before an idle-wait of the whole device: every value handed over signalled now, on the presents'
+/// queue after its earlier signals. A submit held for a present the presenter has not made yet would otherwise wait for the
+/// presenter, which waits for this lock to make it: the idle-wait would never end. For that frame the next frame's work may
+/// start before its present
+void present_gate_release_locked() { present_gate_signal_locked(present_gate_handed.load()); }
+/// (dev.present_mu held, right after the frame's copy is submitted and before the lock is let go) The gate's value for the
+/// present about to be handed over, 0 without the gate: the next replay submit waits for it, whichever thread makes it. The
+/// semaphore made at the first, under dev.present_queue_mu, as its readers read it
+uint64_t present_gate_arm() {
+    if (!present_gate_wanted()) return 0;
+    std::lock_guard pq(dev.present_queue_mu);
+    if (!present_gate) {
+        VkSemaphoreTypeCreateInfo ti{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+        ti.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+        VkSemaphoreCreateInfo ci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        ci.pNext = &ti;
+        if (vkCreateSemaphore(dev.device, &ci, nullptr, &present_gate) != VK_SUCCESS) {
+            present_gate = VK_NULL_HANDLE;
+            return 0;
+        }
+        logf("vk: the present gate: on, each game frame presented on a queue of its own and the next frame's work held on the GPU until it is made (RX_VK_PRESENT_GATE=0: off)");
+    }
+    const uint64_t v = present_gate_handed.fetch_add(1) + 1;
+    present_gate_pending.store(v);
+    return v;
+}
 /// Whether this present goes through the gate: the policy's, and the presents on a queue of the replay's own family, which
 /// vk_main.cpp makes for it (a compute family's queue, the Present queue row's, is not gated)
 bool present_gate_wanted() {
@@ -6625,7 +6653,8 @@ namespace {
 static bool acquire_ahead_wanted();   // (acquire ahead: every driver, acquire_ahead; after present_image)
 static void acquire_ahead(VkSwapchainKHR sc, uint64_t generation);
 bool present_thread_on();
-void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t antilag_id, OutputTrialFrame trial);
+void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t antilag_id, OutputTrialFrame trial, uint64_t gate);
+uint64_t present_gate_arm();
 void present_finish(VkResult res, bool on_presenter);
 std::atomic<bool> presenter_surface_lost{false};   // (the presenter thread's present: VK_ERROR_SURFACE_LOST_KHR, for present_image)
 
@@ -7744,8 +7773,9 @@ static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu
         // (AMD Anti-Lag 2: snapshot the frame index now before the next input stage advances it; presenter_loop fires PRESENT right before vkQueuePresentKHR; skip the lock when unavailable)
         const uint64_t antilag_id = !antilag_available() ? 0
             : antilag_present_frame == kAntiLagThisFrame ? antilag_frame() : antilag_present_frame;
+        const uint64_t gate = present_gate_arm();   // (before the lock is let go: no submit comes between the copy and the gate)
         qk.unlock();
-        present_hand_off(index, present_copy_done, reflex_id, antilag_id, frame);
+        present_hand_off(index, present_copy_done, reflex_id, antilag_id, frame, gate);
         return true;   // (taken as shown: only present_commit's presents, never handed over, read it)
     }
     if (present_thread_on()) {   // (one handed over before, made first: the presents in order; the queue's lock let go meanwhile)
@@ -7964,7 +7994,7 @@ void presenter_loop() {
         const auto gate_signal = [&] {
             gate_signalled = true;
             std::lock_guard q(dev.present_queue_mu);
-            present_gate_signal_locked(gate_value, false);   // (none when an idle-wait signalled it already)
+            present_gate_signal_locked(gate_value);   // (none when an idle-wait signalled it already)
         };
         lk.unlock();
         const auto t0 = std::chrono::steady_clock::now();
@@ -8110,7 +8140,7 @@ bool presenter_wait_idle(std::unique_lock<std::mutex>& lk, int limit_ms = 0) {
     return true;
 }
 /// The present of image index, whose copy signals done, to the presenter thread (started at the first), once the one before is made
-void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t antilag_id, OutputTrialFrame trial) {
+void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t antilag_id, OutputTrialFrame trial, uint64_t gate) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("present_hand_off");
 #endif
@@ -8126,24 +8156,7 @@ void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t
     presenter.generation = dev.swapchain_generation, presenter.ahead = present_acquire_ahead;
     presenter.trial = trial;
     presenter.copy_done_at = 0;
-    {   // (the present gate: the next replay submit waits on the GPU for this present; presenter_loop signals it)
-        presenter.gate_value = 0;
-        if (present_gate_wanted()) {
-            if (!present_gate) {
-                VkSemaphoreTypeCreateInfo ti{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
-                ti.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
-                VkSemaphoreCreateInfo ci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-                ci.pNext = &ti;
-                if (vkCreateSemaphore(dev.device, &ci, nullptr, &present_gate) != VK_SUCCESS) present_gate = VK_NULL_HANDLE;
-                else logf("vk: the present gate: on, each game frame presented on a queue of its own and the next frame's work held on the GPU until it is made (RX_VK_PRESENT_GATE=0: off)");
-            }
-            if (present_gate) {
-                const uint64_t v = present_gate_handed.fetch_add(1) + 1;
-                presenter.gate_value = v;
-                present_gate_pending.store(v);
-            }
-        }
-    }
+    presenter.gate_value = gate;   // (the present gate: present_gate_arm, presenter_loop signals it)
     presenter.game_at = present_shown_at;   // (do_present's, on this thread: the game's present of this frame)
     presenter.game_wait = present_shown_wait;
     presenter.pace_period = pace_cap_period();

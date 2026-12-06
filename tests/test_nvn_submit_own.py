@@ -52,7 +52,7 @@ fixture replays the queue when a case says, as the render thread does behind the
 
 Broken builds, one per change, each must fail its case: a recording another submission holds taken over
 (concurrent-same); the copies not let go at a submission that makes one (concurrent); the inlined bind charged its
-whole record (inline); a first submit's binds not resolved (first); a copy's submission marking the recording (settle); a held mark read as outstanding while anything is held (held-settle) or as the last flush's (held-behind); the bind after a release not noted, let go while still
+whole record (inline); a first submit's binds not resolved (first); every handle's recording marked, a copy's too (settle); a held mark read as outstanding while anything is held (held-settle) or as the last flush's (held-behind); the bind after a release not noted, let go while still
 bound, or kept after a null bind (program-released); a program bound at its release not noted, or a null bind not recorded
 (program); a program bound on a game queue's state not counted (program-queue). The present's call of release_rebound is checked in the source.
 
@@ -612,8 +612,10 @@ BROKEN = [
     ("    free_dead_copies(1);\n", "", ["concurrent"]),
     ("if (hd.op == NOP_BIND_PROGRAM) hw -=", "if (0) hw -=", ["inline"]),
     ("const int same = queued && !resolve_deferred(p, 0);", "const int same = !queued || !resolve_deferred(p, 0);", ["first"]),
-    ("__atomic_compare_exchange_n(&((copy_prefix *)(uintptr_t)own[i] - 1)->queued, &o, to, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);",
-     "__atomic_store_n(&((copy_prefix *)(uintptr_t)own[i] - 1)->queued, to, __ATOMIC_RELEASE);", ["settle"]),
+    ("        if (made[i]) continue;   /* (a copy's: its recording is not read again once copied) */\n        uint64_t o = tok;"
+     "   /* (a recording twice here after the first, a HOS_NVN_DEFER_COPY=0 one: not tok) */\n"
+     "        __atomic_compare_exchange_n(&((copy_prefix *)(uintptr_t)own[i] - 1)->queued, &o, to, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);",
+     "        __atomic_store_n(&((copy_prefix *)(uintptr_t)own[i] - 1)->queued, to, __ATOMIC_RELEASE);", ["settle"]),
     ("queued = g < done ?", "queued = 0 ?", ["held-settle"]),
     ("const uint64_t at = done - g > HELD_RING ? done - HELD_RING : g;", "const uint64_t at = done - 1;", ["held-behind"]),
     ("note_rebound(at);", "(void)at;", ["program-released"]),

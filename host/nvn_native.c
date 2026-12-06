@@ -2791,16 +2791,17 @@ static void copies_after(const uint64_t *h, const int *made, int n, uint64_t aft
    replay passed it. Not a copy's recording: it holds the binds of the last submission that replays it, and once the replay
    passed that one a submit resolves it in place again (marked by every submission, it would be copied at every submit while
    one waits) */
-static void mark_held(const uint64_t *own, int n, uint64_t tok, uint64_t to) {
+static void mark_held(const uint64_t *own, const int *made, int n, uint64_t tok, uint64_t to) {
     for (int i = 0; i < n; i++) {
-        uint64_t o = tok;   /* (a copy's recording, a recording twice here after the first, a HOS_NVN_DEFER_COPY=0 one: not tok) */
+        if (made[i]) continue;   /* (a copy's: its recording is not read again once copied) */
+        uint64_t o = tok;   /* (a recording twice here after the first, a HOS_NVN_DEFER_COPY=0 one: not tok) */
         __atomic_compare_exchange_n(&((copy_prefix *)(uintptr_t)own[i] - 1)->queued, &o, to, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
     }
 }
 /* After the push, inside the game's submit (its recordings are live until it returns): the marks, and the copies, let go once
    the replay passes after (rx_nvn_pushed() then) */
 static void submitted(const uint64_t *own, const uint64_t *h, const int *made, int n, uint64_t tok, uint64_t after) {
-    mark_held(own, n, tok, after);
+    mark_held(own, made, n, tok, after);
     copies_after(h, made, n, after);
 }
 NV(nvnQueueSubmitCommands) {
@@ -2846,7 +2847,7 @@ NV(nvnQueueSubmitCommands) {
     e->n = n;
     memcpy(e->h, h, 8 * (size_t)n);
     memcpy(e->made, made, sizeof *made * (size_t)n);
-    mark_held(own, n, tok, HELD_MARK | held_gen);   /* (held: the flush pushes it; its copies go then, held_go) */
+    mark_held(own, made, n, tok, HELD_MARK | held_gen);   /* (held: the flush pushes it; its copies go then, held_go) */
     nheld++;
     LeaveCriticalSection(&held_cs);
 }

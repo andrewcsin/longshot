@@ -14326,6 +14326,13 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
     pre->notes = std::move(notes), pre->computes = std::move(computes), pre->fallbacks = std::move(fallbacks);
     auto& next = pre->next;
     auto& done = pre->done;
+    // (a start the marker took whose loads outgrew the RAM's room: no new pipeline from then on, programs_start_brake.
+    // The programs read above may have done it already)
+    bool braked = programs_start_over();
+    const auto brake = [&] {
+        if (next.load() < total) next.store(total);
+    };
+    if (braked) brake();
     const auto worker = [pre, total] {
         ub_thread_off();   // (a background thread: see ub_thread_off)
         const IntelPrepareLane lane;   // (a preparation thread: its graphics pipelines side by side where intel_prepare_open)
@@ -14407,6 +14414,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         prepare_progress_log("noted pipelines", done.load(), total, built0, log_at);
         warm_save_tick(save_at);
         Sleep(100);
+        if (!braked && programs_start_over()) braked = true, brake();
         if (next.load() >= total + threads.size()) break;
         const auto now = std::chrono::steady_clock::now();
         if (done.load() != last_done) last_done = done.load(), last_change = now;
@@ -14448,9 +14456,10 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
          cs_cached + cs_compiled, cs_cached, cs_compiled, cs_failed);
     if (const size_t moved = notes_key_moved.load())
         logf("vk: precompile: %zu notes passed over: their key is another translator's (play notes them again)", moved);
-    if (!gone_on && !prepare_stopped()) driver_env_note();   // (the environment the notes were built in, for later starts)
+    if (braked) programs_start_brake();
+    if (!gone_on && !braked && !prepare_stopped()) driver_env_note();   // (the environment the notes were built in, for later starts)
     // (every note built, by a run that got to its end: RX_VK_LOAD=create may load them from the caches from the next start on)
-    if (!gone_on && !prepare_stopped()) precompile_built_write(graphics_n, plan.coverage());
+    if (!gone_on && !braked && !prepare_stopped()) precompile_built_write(graphics_n, plan.coverage());
     // (pipelines that took this long were compiled, not found: written before the title, the start-up screen saying so, as
     // precompile_warm does under RX_VK_LOAD=create; in play it would wait for 64 MB of growth: precompile_save.h)
     static const int save_s = precompile_save::after_s(getenv("RX_VK_PRECOMPILE_SAVE_S"));
@@ -14467,7 +14476,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s0).count());
     }
     // (not judged by how long it took: a quick pass can have compiled some, and its save can have failed)
-    if (!gone_on && !prepare_stopped() && (saved || pcache_in_file())) precompile_built_whole();
+    if (!gone_on && !braked && !prepare_stopped() && (saved || pcache_in_file())) precompile_built_whole();
     predicted_check();
 }
 

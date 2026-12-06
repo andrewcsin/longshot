@@ -68,6 +68,8 @@ void logf(const char* fmt, ...) {
 }
 std::atomic<int> load_mode{-1};
 std::atomic<bool> struck_last_session{false};
+static uint32_t start_room_mb = 0;   // (vk_programs.cpp: programs_start_over's room, for a start the marker took)
+static bool start_by_marker = false;
 bool precompile_wanted() { return true; }
 bool programs_load_at_create() { return true; }
 struct { std::atomic<long long> load_pipes_cold{0}, load_computes_cold{0}; } census;
@@ -114,6 +116,8 @@ int main(int argc, char** argv) {
     CHECK(!start_with("waits", 16384, nullptr), "the waits' marker not followed on 16 GB with no start measured");
     CHECK(load_default::start_cost_read(load_default::start_cost_path(g_marker)) == load_default::kCostDied,
           "a start the marker took left no mark before it began");
+    // ... and its loads are braked at the RAM's room (programs_start_over): 16384 - 15360 MB
+    CHECK(start_by_marker && start_room_mb == 1024, "a start the marker took is not braked at the RAM's room");
     // that start died before the title (a 16 GB laptop ran out of memory): the next is create, and says why
     CHECK(start_with("waits", 16384, nullptr, 0), "the waits' marker followed again after a start that died");
     CHECK(g_log.find("did not reach the title") != std::string::npos, "the start that died not logged");

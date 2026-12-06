@@ -410,6 +410,9 @@ uint64_t private_mb() {
 #endif
 }
 std::atomic<uint64_t> start_before_mb{0};   // (programs_start_measure: the private memory as start's loads began)
+// (a start the marker took, not program_load's: what of the RAM's room its loads may take before programs_start_over says so)
+uint32_t start_room_mb = 0;
+bool start_by_marker = false;
 
 }   // namespace
 
@@ -435,10 +438,28 @@ void programs_load_decide(bool native_mesh) {
     const load_default::Choice c = load_default::choose(asked, native_mesh, marker,
                                                         env_on("RX_VK_PROGRAM_CACHE_ZSTD"), precompile_wanted());
     // (a start the marker took here says so first: one that dies before the title leaves this, and the next is create)
-    if (!c.create && marker && !asked) load_default::start_cost_write(cost_path, 0);
+    if (!c.create && marker && !asked) {
+        load_default::start_cost_write(cost_path, 0);
+        start_by_marker = ram_mb != 0, start_room_mb = mkwvk::ram_budget::plan(ram_mb, 0, false).room_mb;
+    }
     load_mode.store(c.create ? 1 : 0, std::memory_order_release);
     logf("vk: programs are loaded %s: %s (program_load, RX_VK_LOAD=create or start, says which)",
          c.create ? "when the game makes them (create)" : "before the title (start)", c.why);
+}
+bool programs_start_over() {
+    if (!start_by_marker) return false;
+    const uint64_t before = start_before_mb.load(std::memory_order_relaxed), now = before ? private_mb() : 0;
+    return now > before && now - before > start_room_mb;
+}
+void programs_start_brake() {
+    const uint64_t before = start_before_mb.exchange(0, std::memory_order_relaxed), now = before ? private_mb() : 0;
+    // (what start would have taken is more than this: the next starts judge it by that, and load programs at create)
+    const uint32_t mb = (uint32_t)std::clamp<uint64_t>(std::max<uint64_t>(now > before ? now - before : 0, start_room_mb + 1ull), 1,
+                                                       UINT32_MAX - 1);
+    const bool wrote = load_default::start_cost_write(load_default::start_cost_path(load_fallback_path()), mb);
+    logf("vk: programs before the title stopped at %u MB of private memory, past the %u MB this PC's RAM has room for "
+         "(ram_budget.h): the pipelines not made yet are made when first drawn, and the next starts load programs when the game "
+         "makes them%s", mb, start_room_mb, wrote ? "" : " (longshot_load_start_cost.txt did not write: they try start again)");
 }
 void programs_start_measure(bool begin) {
     if (programs_load_at_create()) return;

@@ -1550,7 +1550,11 @@ void destroy_buffer_later(VkBuffer buffer, VmaAllocation alloc) {
 void cap_buf_free(VkBuffer buffer, VmaAllocation alloc, void* map, uint64_t size, bool from_worker = false) {
     if (cap_arena_owns(alloc)) {   // (RX_VK_CAP_ARENA_MB: back to its block; no memory freed)
         cap_note_arena(false);
-        destroy_buffer(buffer, alloc);
+        // (destroyed on the capture free thread, as a buffer past the spares: a buffer's destroy is a recorder boundary, and on the
+        // replay's thread it waited for the recorder to run all it held, at ~4 retired a frame 0.8-1.0 ms a frame of waits on a
+        // Steam Machine and ~0.5 ms a frame more of memory sync on an RX 580. Its room in the block comes back a moment later)
+        if (cap_free_async_on() && !cap_shutting_down.load()) destroy_buffer_later(buffer, alloc);
+        else destroy_buffer(buffer, alloc);
         // (under memory pressure, as the spares are held to 32 MB below: the blocks that hold no capture's buffer go)
         if (linux_pressure_shortfall()) cap_note_arena_given_back(cap_arena_give_back());
         return;

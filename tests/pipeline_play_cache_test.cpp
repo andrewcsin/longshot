@@ -267,6 +267,7 @@ Dropped check(const std::string&, uint64_t, bool (*)(uint64_t) = nullptr) { retu
 #include "pcache_load.h"
 #include "nvidia_cache_limit.h"
 bool programs_load_at_create() { return false; }
+static uint32_t ram_total_mb() { return 0; }   // (vk_programs.cpp: the RAM not known; programs load before the title here)
 nvidia_cache_limit::Limit nvidia_limit() { return {}; }
 // The movie pipeline is outside this pipeline-cache fixture.
 bool movie_upscale_prewarm() { return true; }

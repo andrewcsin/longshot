@@ -253,6 +253,7 @@ inline void play_cache_begin() {
     stub_pcache_ready_at_play_begin = (pcache != nullptr);
 }
 inline void programs_play_begin() { ++stub_programs_play_begin_calls; }
+inline void programs_start_measure(bool) {}
 
 #ifdef __linux__
 inline bool prepare_left_workers() { return true; }
@@ -261,7 +262,7 @@ inline bool read_meminfo(uint64_t*, uint64_t*, uint64_t*, uint64_t*, bool*) { re
 inline uint64_t avail_reserve(const char*) { return 0; }
 inline uint64_t commit_reserve(const char*) { return 0; }
 inline uint64_t shortfall(uint64_t, uint64_t, uint64_t, uint64_t, bool) { return 0; }
-inline bool should_drop_modules(uint64_t, uint64_t, const char*, const char*) { return false; }
+inline bool should_drop_modules(uint64_t, uint64_t, const char*, const char*, bool = false) { return false; }
 }
 inline size_t program_cache_drop_modules() { return 0; }
 #if defined(__GLIBC__)

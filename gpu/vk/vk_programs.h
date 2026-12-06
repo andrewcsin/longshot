@@ -25,6 +25,9 @@ bool programs_load_at_create();
 /// (vk_main.cpp, once the device is up) RX_VK_LOAD or the default decided. native_mesh: the GPU draws mesh programs itself, so
 /// a start keeps no mesh fallback programs ready
 void programs_load_decide(bool native_mesh);
+/// (start only) begin: as the loads before the title begin (vk_draw.cpp precompile_run); else as they end
+/// (pipeline_cache_play): what they took in private memory goes in longshot_load_start_cost.txt (load_default.h)
+void programs_start_measure(bool begin);
 /// (the replay thread, with each frame line) the safety net's second part: the listed pipelines this session's loads found in
 /// no cache (load_default.h caches_lacked). Draws left out for pipelines no list names are not this mode's and not counted
 void programs_frames_note();

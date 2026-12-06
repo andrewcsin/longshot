@@ -4,9 +4,12 @@ of the real source and run with stand-ins for the PC's RAM, the marker's folder 
 A session whose loads found over 500 listed pipelines in no cache writes the marker (marker_write_lacked), which a settings
 change is enough for. Followed, it takes every later start to start mode: every listed program before the title, 26 GB of
 private memory on a 16 GB Arc A750 PC, where the window then stayed on "Starting the game", until the folder was prepared
-again. Checked here: that marker is not followed at 20 GB of RAM or less and is followed above it or where the RAM is not
-known; the waits' marker (marker_write: loads at create that wait seconds, an RX 580 with 16 GB) is followed on any RAM;
-no marker is create; RX_VK_LOAD wins over all of them.
+again; a 16 GB laptop (RTX 3060, CachyOS) ran out of memory before the title on the waits' marker (marker_write: loads at
+create that wait seconds). Checked here: the lacked marker is not followed where the RAM has no room for start (ram_budget.h: 16 GB, 20 GB, 24 GB
+with no start measured) and is followed with room (32 GB) or where the RAM is not known; the waits' marker (an RX 580 with
+16 GB, where start makes the game playable) is followed once with no start measured, and that start leaves its mark
+(longshot_load_start_cost.txt): one that died is create from then on, one measured is followed where it fits; no marker
+is create; RX_VK_LOAD wins over all of them.
 
 Run: python -I tests/test_load_marker_small_ram.py [--cxx g++]
 """
@@ -72,8 +75,12 @@ struct { std::atomic<long long> load_pipes_cold{0}, load_computes_cold{0}; } cen
 
 MAIN = r"""
 #define CHECK(c, why) do { if (!(c)) { std::fprintf(stderr, "FAIL: %s\n", why); std::exit(1); } } while (0)
-static bool start_with(const char* marker, uint32_t ram_mb, const char* env) {
+// (cost: what longshot_load_start_cost.txt holds, -1 no file)
+static bool start_with(const char* marker, uint32_t ram_mb, const char* env, long cost = -1) {
     std::remove(g_marker.c_str());
+    const std::string cost_path = load_default::start_cost_path(g_marker);
+    std::remove(cost_path.c_str());
+    if (cost >= 0) load_default::start_cost_write(cost_path, (uint32_t)cost);
     if (marker && !std::strcmp(marker, "lacked")) load_default::marker_write_lacked(g_marker, 502);
     if (marker && !std::strcmp(marker, "waits")) load_default::marker_write(g_marker, 1300, 2600);
     g_ram_mb = ram_mb;
@@ -92,18 +99,38 @@ int main(int argc, char** argv) {
           "a marker left by loads that found listed pipelines in no cache took a 16 GB PC's start to start mode");
     CHECK(g_log.find("not followed: 16279 MB of RAM") != std::string::npos, "the marker not followed, and not logged");
     CHECK(start_with("lacked", 8192, nullptr), "the same on 8 GB");
-    CHECK(start_with("lacked", 20480, nullptr), "the same at the 20 GB line");
-    // above the line, or with the RAM not known, it is followed as before
-    CHECK(!start_with("lacked", 20481, nullptr), "the lacked marker not followed above 20 GB");
+    CHECK(start_with("lacked", 20480, nullptr), "the same on 20 GB");
+    CHECK(start_with("lacked", 24576, nullptr), "the same on 24 GB, with no start measured");
+    // with room for start, or with the RAM not known, it is followed as before
+    CHECK(!start_with("lacked", 32768, nullptr), "the lacked marker not followed on 32 GB");
+    CHECK(g_log.find("not followed") == std::string::npos, "the lacked marker followed, but logged as not followed");
     CHECK(!start_with("lacked", 0, nullptr), "the lacked marker not followed where the RAM is not known");
-    // the waits' marker: start on any RAM (the RX 580 that needs it had 16 GB)
-    CHECK(!start_with("waits", 16384, nullptr), "the waits' marker not followed on 16 GB");
-    CHECK(g_log.find("not followed") == std::string::npos, "the waits' marker followed, but logged as not followed");
+    // ... and with what this PC's own start took: 900 MB fits 16 GB, the RTX 5080's 11.7 GB fits 32 GB and not 24
+    CHECK(!start_with("lacked", 16384, nullptr, 900), "a small measured start not followed on 16 GB");
+    CHECK(start_with("lacked", 24576, nullptr, 11700), "an 11.7 GB start followed on 24 GB");
+    CHECK(g_log.find("11700 MB at this install's last such start") != std::string::npos, "the measured start not logged");
+    CHECK(!start_with("lacked", 32768, nullptr, 11700), "an 11.7 GB start not followed on 32 GB");
+    // the waits' marker with no start measured: followed once, which says so first
+    CHECK(!start_with("waits", 16384, nullptr), "the waits' marker not followed on 16 GB with no start measured");
+    CHECK(load_default::start_cost_read(load_default::start_cost_path(g_marker)) == load_default::kCostDied,
+          "a start the marker took left no mark before it began");
+    // that start died before the title (a 16 GB laptop ran out of memory): the next is create, and says why
+    CHECK(start_with("waits", 16384, nullptr, 0), "the waits' marker followed again after a start that died");
+    CHECK(g_log.find("did not reach the title") != std::string::npos, "the start that died not logged");
+    CHECK(start_with("waits", 65536, nullptr, 0), "the waits' marker followed after a start that died, on 64 GB");
+    // measured: where it fits
+    CHECK(!start_with("waits", 16384, nullptr, 900), "a small measured start not followed on 16 GB");
+    CHECK(start_with("waits", 16384, nullptr, 11700), "an 11.7 GB start followed on 16 GB");
     CHECK(!start_with("waits", 65536, nullptr), "the waits' marker not followed on 64 GB");
+    // the switch's start leaves no mark of its own
+    CHECK(!start_with(nullptr, 16384, "start") &&
+              load_default::start_cost_read(load_default::start_cost_path(g_marker)) == load_default::kCostNone,
+          "RX_VK_LOAD=start marked as a start the marker took");
     // the switch wins over both
     CHECK(!start_with("lacked", 16279, "start"), "RX_VK_LOAD=start lost to the RAM rule");
     CHECK(g_log.find("not followed") == std::string::npos, "RX_VK_LOAD=start, yet the marker logged as not followed");
     CHECK(start_with("waits", 16384, "create"), "RX_VK_LOAD=create lost to the waits' marker");
+    std::remove(load_default::start_cost_path(g_marker).c_str());
     // Both writers use the real file: waits must win regardless of their order.
     std::remove(g_marker.c_str());
     census.load_pipes_cold = 501;
@@ -111,7 +138,7 @@ int main(int argc, char** argv) {
     CHECK(load_default::marker_kind(g_marker) == load_default::Marker::kLacked, "lacked marker not written");
     load_wait_note(3000LL * 1000000LL);
     CHECK(load_default::marker_kind(g_marker) == load_default::Marker::kWaits, "waits did not replace lacked");
-    CHECK(load_default::marker_counts(load_default::marker_kind(g_marker), 16384), "waits not followed on 16 GB");
+    CHECK(load_default::marker_counts(load_default::marker_kind(g_marker), 32768), "waits not followed on 32 GB");
     std::remove(g_marker.c_str());
     wait_marked = false; lacked_marked = false; wait_long_ns = 0; wait_worst_ns = 0;
     load_wait_note(3000LL * 1000000LL);

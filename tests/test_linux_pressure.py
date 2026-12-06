@@ -98,7 +98,7 @@ def check_source():
     need("vk_draw.cpp: pipeline_cache_play()", play,
          ["#ifdef __linux__",
           "linux_pressure::should_drop_modules(total_bytes, over, setting_choice(s.keep_shader_modules).c_str(),\n"
-          "                                                setting_choice(s.drop_shader_modules).c_str())",
+          "                                                setting_choice(s.drop_shader_modules).c_str(), !programs_load_at_create())",
           "program_cache_drop_modules()",
           "if (dropped_modules) malloc_trim(0);"])
     if "vkDestroyPipelineCache" in play:

@@ -1448,7 +1448,8 @@ static nvidia_cache_limit::Limit nvidia_limit() {
 }
 // (RX_VK_PCACHE_LOAD=0, an A/B of what the file costs in memory: its 2.5 GB read whole and held by the driver. The cache
 // starts empty and is not saved; the driver's own shader cache is all there is.) (longshot) Unset, the file is
-// not read either on a Linux PC with NVIDIA's own driver, 20 GB of RAM or less and programs loaded at their create calls,
+// not read either on a Linux PC with NVIDIA's own driver, RAM with no room for it (ram_budget.h) and programs loaded at
+// their create calls,
 // where NVIDIA's own shader cache is on and not nearly empty: the driver's copy of the file is most of a gigabyte of a 16 GB
 // PC's swap (pcache_load.h). RX_VK_PCACHE_LOAD=1 reads it there too. One log line gives the answer and why, on every PC
 bool pcache_load_off() {
@@ -1456,26 +1457,15 @@ bool pcache_load_off() {
         const char* e = getenv("RX_VK_PCACHE_LOAD");
         const int sw = e && *e ? (env_value_off(e) ? 0 : 1) : -1;   // (longshot_env.h: 0/off/false/no)
         const bool preparing = env_on("LONGSHOT_PREPARE_ONLY"), at_create = programs_load_at_create();
-        bool cgroup_limited = false;
 #ifdef _WIN32
         const bool linux_nvidia = false;
         // (Windows with NVIDIA's own driver: its GLCache folder answers, with Linux's RAM rule: pcache_load.h)
         const bool windows_nvidia = dev.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY;
-        MEMORYSTATUSEX ms{};
-        ms.dwLength = sizeof ms;
-        const uint32_t ram_mb = GlobalMemoryStatusEx(&ms) ? (uint32_t)std::min<uint64_t>(ms.ullTotalPhys >> 20, UINT32_MAX) : 0;
 #else
         const bool windows_nvidia = false;
         const bool linux_nvidia = dev.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY;   // (not NVK: Mesa's, with Mesa's cache)
-        const long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGE_SIZE);
-        uint64_t capacity = pages > 0 && page > 0 ? ((uint64_t)pages * (uint64_t)page) >> 20 : UINT64_MAX;
-        if (linux_nvidia && sw < 0 && !preparing && at_create) {
-            const uint64_t limit = compute_gate::cgroup_memory().limit_mb;
-            cgroup_limited = limit < capacity;
-            if (cgroup_limited) capacity = std::max<uint64_t>(1, limit);   // zero means unknown to the cache policy
-        }
-        const uint32_t ram_mb = capacity == UINT64_MAX ? 0 : (uint32_t)std::min<uint64_t>(capacity, UINT32_MAX);
 #endif
+        const uint32_t ram_mb = ram_total_mb();   // (a cgroup's limit, or RX_VK_TEST_RAM_MB's, where lower)
         // (NVIDIA's folder walked only where everything else says not to read the file; its size alone counts, not Mesa's)
         pcache_load::Measured cache{pcache_load::Cache::kUnknown, 0};
         std::string dir;
@@ -1495,7 +1485,7 @@ bool pcache_load_off() {
         std::string seen;   // (what was looked at: the switch, or the RAM and NVIDIA's cache where they were)
         if (sw >= 0) seen = std::string("RX_VK_PCACHE_LOAD=") + e;
         else if (choice.why == pcache_load::Why::kRam || looked)
-            seen = std::to_string(ram_mb) + (cgroup_limited ? " MB cgroup memory limit" : " MB of RAM");
+            seen = std::to_string(ram_mb) + " MB of RAM";
         if (looked) {
             seen += ", NVIDIA's own shader cache ";
             seen += cache.cache == pcache_load::Cache::kOff       ? std::string("off (__GL_SHADER_DISK_CACHE, or no folder for it)")
@@ -14065,8 +14055,8 @@ void precompile_at_create(void (*progress)(size_t done, size_t total)) {
                 }
                 // (longshot) Every noted pipeline of the variant made here: its vertex and fragment modules have done their
                 // work, as those of a program loaded at its create call (vk_programs.cpp load_work), and
-                // program_cache_drop_modules may let them go after this pass (pipeline_cache_play: Linux with 20 GB of RAM or
-                // less; nothing reads the note elsewhere), remade from the file if play builds another state of it. They were
+                // program_cache_drop_modules may let them go after this pass (pipeline_cache_play: Linux with RAM that has no
+                // room for them, ram_budget.h; nothing reads the note elsewhere), remade from the file if play builds another state of it. They were
                 // kept for the session at every start: 2,291 mesh fallback programs on a Steam Machine, 269 MB of SPIR-V in the
                 // driver's heap (4,372 modules let go there, their compute stages'; the 4,582 others stayed). One with a note
                 // that did not read or a pipeline in no cache keeps them for that pipeline's first draw
@@ -14215,6 +14205,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
     // (the texture pipelines first, into the start's pipeline cache: not compiled inside a frame of play, vk_texture.cpp)
     { pcache_init(); }
     texture_pipelines_warm();
+    programs_start_measure(true);   // (start: what its loads take, from here to pipeline_cache_play)
     // (longshot, RX_VK_LOAD=create: only once every note has been built into the pipeline cache, so that a load from the
     // caches alone never meets a pipeline the prepare should have compiled. The first start after a preparation builds them
     // there and lets each go, precompile_warm: before the game, and never more of them alive than workers)
@@ -15688,9 +15679,11 @@ void pipeline_cache_play() {
         const ComputePlan plan = computes_plan(precompile_computes_which(), !env_on("RX_VK_NO_STATE_LIST"));
         programs_index(std::move(refs), plan.none ? std::unordered_set<uint64_t>{} : plan.keys);
     }
+    programs_start_measure(false);
     programs_play_begin();   // (the census: what is made from here on is made in play)
 #ifdef __linux__
-    // (longshot) On Linux with <= 20 GB of RAM (the Steam Deck's 16 GB shared memory and 16 GB PCs) or when memory pressure is
+    // (longshot) On Linux with RAM that has no room for them (ram_budget.h: the Steam Deck's 16 GB and 16 GB PCs) or when
+    // memory pressure is
     // already active (or RX_VK_DROP_MODULES=1), the VkShaderModules of ready programs whose pipelines were built in precompile_run
     // (~37,000 modules, ~1.5-1.8 GB of uncompressed SPIR-V in the driver's heap) have done their work once precompile_run finishes.
     // Any graphics program whose noted pipelines were built remakes its module from longshot_programs.bin
@@ -15712,7 +15705,7 @@ void pipeline_cache_play() {
         size_t dropped_modules = 0;
         // (the keep_shader_modules and drop_shader_modules settings, RX_VK_KEEP_MODULES and RX_VK_DROP_MODULES, as their text)
         if (linux_pressure::should_drop_modules(total_bytes, over, setting_choice(s.keep_shader_modules).c_str(),
-                                                setting_choice(s.drop_shader_modules).c_str())) {
+                                                setting_choice(s.drop_shader_modules).c_str(), !programs_load_at_create())) {
             dropped_modules = program_cache_drop_modules();
             if (dropped_modules)
                 logf("vk: programs: %zu shader modules let go after the precompile (RX_VK_KEEP_MODULES=1 keeps them)",

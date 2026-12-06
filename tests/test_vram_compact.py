@@ -51,7 +51,8 @@ def check_source():
           # it does not stop at the first texture past the excess, which kept it from the dead targets, the youngest)
           "const bool by_hold = evict_to != 0 && !sweep;",
           "if (shifted || drawn_over(tex)) hold_dead += tex->bytes + tex->pad;",
-          "if (!sweep && !by_hold && (pending_bytes >= total_bytes || total_bytes - pending_bytes <= budget / 8 * 7))\n            break;",
+          "const bool normal_met = sweep || pending_bytes >= total_bytes || total_bytes - pending_bytes <= budget / 8 * 7;",
+          "if (!sweep && !by_hold && normal_met && load_met) break;",
           "const uint64_t to = vram_compact::hold_target(age, need_unused, rule_to, hold_to, evict_to);",
           # (the hold's waits by each texture's own time, RX_VK_EVICT_BY_PRESENTS=1 in presents; the eviction's own wait stays
           # in presents: the game samples some textures every so many of its frames)
@@ -62,10 +63,11 @@ def check_source():
           "uint64_t rule_budget = budget;", "rule_budget = std::min(rule_budget, total_bytes > over ? total_bytes - over : 0);",
           "const uint64_t size_budget = budget;",
           "const uint64_t rule_to = vram_compact::rule_target(total_bytes, size_budget, rule_budget);",
-          "if (to == UINT64_MAX || vram_compact::hold_met(total_bytes, hold_live, hold_dead, to)) continue;",
+          # (met: the hold's pass keeps it, unless a load's own pick takes it, the map-change proposal 03's step 4)
+          "if (to == UINT64_MAX || vram_compact::hold_met(total_bytes, hold_live, hold_dead, to)) {\n                if (!for_load) continue;",
           # (the reserve: a lower line that sets the budget too, the hold's own line kept for the textures not long unused;
           # the driver's limit, when it asks for more, clears both)
-          "hold_to = evict_to;", "vram_compact::reserve_pct(pct), active_floor);", "if (reserve < budget) budget = evict_to = reserve;",
+          "hold_to = evict_to;", "vram_compact::reserve_pct(pct),\n                                                           active_floor, !load_window);","if (reserve < budget) budget = evict_to = reserve;",
           "if (budget < evict_to) evict_to = hold_to = 0;",
           "if (by_hold && !overwritten && !obsolete) hold_live += tex->bytes + tex->pad;",
           # (past the allowance no floor holds the textures: the 90% rule's and the hold's dynamic floor, the 97% rule's own)

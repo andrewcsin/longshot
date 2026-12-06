@@ -40,7 +40,9 @@ int main() {
         CHECK(texture_min_floor(a) == 1800 * MB);
         CHECK(held_budget(big, total, 6128 * MB, 0, a, 80) < total);                    // (the hold's line takes some)
         CHECK(held_budget(big, total, 6128 * MB, 0, a, 80) == total - (6128 * MB - a / 100 * 80) / 4);   // (damped, no floor)
-        CHECK(held_budget(big, total, 6128 * MB, 0, a, 80, 0, false) == total - (6128 * MB - a / 100 * 80));   // (in a load's window: whole)
+        // (in a load's window the whole excess, not a quarter: here more than the textures hold, so all of them may go)
+        CHECK(held_budget(big, total, 6128 * MB, 0, a, 80, 0, false) == 0);
+        CHECK(held_budget(big, 3000 * MB, 6128 * MB, 0, a, 80, 0, false) == 3000 * MB - (6128 * MB - a / 100 * 80));
         CHECK(held_budget(big, total, 6128 * MB, 0, a, 80, 2600 * MB) < total);         // (the dynamic floor gives way too)
         CHECK(count_line_floor(6128 * MB, a) == 0);                                     // (and the 97% rule's floor)
         CHECK(floor_within(2600 * MB, 6128 * MB, a) == 0);

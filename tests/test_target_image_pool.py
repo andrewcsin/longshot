@@ -94,7 +94,7 @@ class TargetImagePoolTests(unittest.TestCase):
         self.assertLess(trim, frame.index("if (!dead_targets::pass_due(frame_no) && !load_pass) {"))   # (every present, not every tenth)
         # (the pool's pressure is the arbiter's level, from the lines this read before: pressure past 90% of the allowance, 1,
         # and the count past 97% of it, 2 (mem_account.h, tests/test_mem_account.py). #637 made the one "pressed" these two)
-        self.assertIn("const mem_account::Ask asked = arbiter.look(pressure, used, known ? allowed : 0);", frame)
+        self.assertIn("const mem_account::Ask asked = load_pass ? mem_account::Ask{} : arbiter.look(pressure, used, known ? allowed : 0);", frame)
         self.assertIn("pool_pressure = (uint8_t)asked.level;", frame)
 
     def test_the_trim_is_bounded_a_present_and_gives_back_idle_and_excess_images(self):

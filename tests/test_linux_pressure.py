@@ -112,7 +112,7 @@ def check_source():
           "const bool check_malloc = log_malloc || (ram_pressed && frame_no % 600 == 0);"])
     if frame.index("ram_frame(") > frame.index("const bool held_here = ram_pressed"):
         raise SystemExit("vk_texture.cpp: the RAM hold's look comes after the staging arenas read it")
-    if frame.index("ram_frame(") > frame.index("if (!dead_targets::pass_due(frame_no)) {"):
+    if frame.index("ram_frame(") > frame.index("if (!dead_targets::pass_due(frame_no) && !load_pass) {"):
         raise SystemExit("vk_texture.cpp: the RAM hold looks only in the eviction's pass (every 10th present)")
     if frame.index("budget = std::min(budget, ram_held);") > frame.index("vram_compact::rule_target(total_bytes, size_budget, rule_budget)"):
         raise SystemExit("vk_texture.cpp: the RAM hold's cut comes after rule_target reads rule_budget")

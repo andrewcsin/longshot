@@ -778,9 +778,10 @@ shape = "data"
 thread = "worker"
 args = ["x24:ptr:times", "x25:ptr:penalties", "x29:ptr:frame"]
 # e0f3ccfa: hkaiCollisionAvoidance's chooseBestCandidate, f_820e3140: the branch from the loop's set-up to its head.
-# The signature: the head's first reads (the group count masked), enough to find it once. The guards: the head's other
-# reads of the inputs the callback binds (base register and offset kept; the register loaded masked but in the first,
-# kept whole for the search), then the way out's reads of the two values it hands back (one word each: whole).
+# The signature: the head's first reads (masked between: the count of groups done, zero at this first entry; the loop
+# always runs its 32 groups), enough to find it once. The guards: the head's other reads of the inputs the callback
+# binds (base register and offset kept; the register loaded masked but in the first, kept whole for the search), then
+# the way out's reads of the two values it hands back (one word each: whole).
 signature_offset = 0x294
 signature = "f85503a8 ???????? 3dc00300 fc5c83ae"   # (the loop head's first reads)
 guards = [

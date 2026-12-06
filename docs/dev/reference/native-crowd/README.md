@@ -58,7 +58,8 @@ it is in the supported build.
   masked; the neighbour's is its read and test of the neighbour's weight, with one guard word for its own frame.
 - `crowd.choose` is a `jump` at the branch from the loop's set-up to its head (the loop's first entry: no group done),
   to the loop's way out. Its signature is the loop head's first reads (two frame words and the times table; the word
-  between, which reads the group count, masked): enough to find it once. Its guards are the head's other reads of the
+  between, masked, uses the count of groups done, which is zero at this first entry: the loop's bound is not data, it
+  always runs its 32 groups, SPEC.md 3.3): enough to find it once. Its guards are the head's other reads of the
   inputs the callback binds (two frame words, the penalty table, the monitor's cell), with the base register and the
   offset kept and the register loaded masked (but in the first word: a guard keeps one whole word, which the check
   starts from), and the way out's reads of v21 and v28, the registers the hook hands back (one whole word each). What

@@ -36,8 +36,11 @@ use std::time::SystemTime;
 /// Linux and one for Windows, and a few hundred libraries).
 pub const DEFAULT_MB: u64 = 30 * 1024;
 
-/// The key's format: a new one makes every key new.
-const FORMAT: &str = "longshot-rs store v1";
+/// The key's format: a new one makes every key and every work folder's name new. v2: v1's [`sync`] copied a file with
+/// its source's time on Windows, so a work folder could keep crates from earlier sources and a library be stored under
+/// sources it lacked. A builder with that copy still syncs v1's folders, and in one shared with this one it would leave
+/// such crates again: the names stay apart. Keep them apart while builders with v1's copy are in use.
+const FORMAT: &str = "longshot-rs store v2";
 
 /// What the library's build reads besides the crates (theirs: [`closure`]), from the tree's root: the folders and files
 /// the game's build scripts and `include_*!` name. A file missing from it fails cargo's build, never a wrong library.
@@ -425,10 +428,11 @@ impl WorkLock {
 /// The record in `src/` of what [`sync`] put there: `<sha256> <size> <mtime ns> <path>` a line.
 const SYNCED: &str = ".longshot-synced";
 
-/// `src` made the inputs' copy: each file copied in when its bytes are not the ones there (an unchanged file keeps its
-/// time, so cargo builds it again only when it changed), the workspace's Cargo.toml as cargo is given it, and what an
-/// earlier sync put there and these inputs have not, removed. What the build wrote there (a lock cargo trimmed, its
-/// own outputs) is left, but a file of the inputs it changed is put back. How many files were copied.
+/// `src` made the inputs' copy: each file written in, with the time of the sync, when its bytes are not the ones
+/// there (an unchanged file keeps its time, so cargo builds it again only when it changed), the workspace's Cargo.toml
+/// as cargo is given it, and what an earlier sync put there and these inputs have not, removed. What the build wrote
+/// there (a lock cargo trimmed, its own outputs) is left, but a file of the inputs it changed is put back. How many
+/// files were copied.
 pub fn sync(inputs: &Inputs, src: &Path) -> Result<usize> {
     fs::create_dir_all(src).at(src)?;
     let record = src.join(SYNCED);
@@ -451,17 +455,13 @@ pub fn sync(inputs: &Inputs, src: &Path) -> Result<usize> {
         let to = rel.split('/').fold(src.to_path_buf(), |p, part| p.join(part));
         let same = had.get(rel).is_some_and(|(s, size, t)| s == sha && stat(&to) == Some((*size, *t)));
         if !same {
-            if let Some(d) = to.parent() {
-                fs::create_dir_all(d).at(d)?;
-            }
-            let tmp = build_core::fsx::temporary(&to);
+            // (written, not fs::copy'd: a copy keeps its source's time on Windows, and a change made before the last
+            // build here, another checkout's, would look older than it to cargo, which would keep the previous sources'
+            // crate. write_replace removes its temporary file when the write or the rename fails)
             match from {
-                Some(f) => {
-                    fs::copy(f, &tmp).at(f)?;
-                }
-                None => fs::write(&tmp, inputs.manifest.as_bytes()).at(&tmp)?,
+                Some(f) => build_core::fsx::write_replace(&to, &fs::read(f).at(f)?)?,
+                None => build_core::fsx::write_replace(&to, inputs.manifest.as_bytes())?,
             }
-            build_core::fsx::rename(&tmp, &to).at(&to)?;
             copied += 1;
         }
         let (size, t) = stat(&to).unwrap_or((0, 0));

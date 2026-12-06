@@ -17,7 +17,7 @@ both before and during each accepted measurement.
 | rotRows | 56.9 | 57.0 | 45.3 | wired |
 | curves | 184.2 | 185.8 | 133.6 | wired |
 | palette | 300.3 | 298.2 | 285.3 | wired |
-| bones | 8,521.1 | 8,526.5 | 2,397.3 | wired |
+| bones | 8,523.0 | 8,554.2 | 1,652.6 | wired |
 | world | 565.4 | 570.0 | 469.3 | wired |
 
 TSC brackets on the original callbacks put counter publication at 89 ns for blend, 78 for blendQuat,
@@ -32,10 +32,13 @@ the two blends down from 718.1 and 702.7 ns. Both retain their kernel and hook t
 
 The hooks read their scalar inputs and staged blend record with `native_hook::mem::hook_read`. The C kernels
 take resolved guest ranges. The palette, curves, world and bones interfaces return staged results. Bones
-returns complete records without a write mask, so the hook reads each weight to preserve skipped records and
-their write-watch marks. It averaged 88.75 guarded weight reads per call across 320 inputs. Replaying those
-inputs made zero additional `ReadProcessMemory` calls. Bones remains faster than the lift, though above the
-1,699.6 ns measured before the hook used guarded reads.
+returns complete records without a write mask, so the hook uses the input weights to preserve skipped records
+and their write-watch marks. A nonempty plain call checks the full input range against the guest window and
+stack frame, then copies from the first weight through the last with one `hook_read`. At an 80-byte stride,
+every page in that span overlaps a weight. The hook scans the thread-local copy before publishing any output.
+Across 320 ordinary inputs the audit counted one pose-pointer read and one weight-span read per call, down
+from one pointer and an average of 88.75 individual weights. Batching reduced hook-on time from 2,397.3 ns
+to 1,652.6 ns.
 
 ## Main parts
 

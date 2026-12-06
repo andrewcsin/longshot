@@ -44,19 +44,18 @@ fn kernel() -> Kernel {
     }
 }
 
-/// The staged answer: where the records go, their new bytes (24 KB, a thread's own), and which records the routine
-/// skips (it writes nothing of those).
+/// The staged answer and the input weights that select its writes, kept at their original record stride.
 pub(crate) struct Staged {
     res: BonesResult,
     scratch: Box<[u8]>,
-    skipped: Vec<bool>,
+    inputs: Vec<[u8; IN_RECORD]>,
 }
 
 /// Whether the routine skips an input record: its weight's magnitude below the threshold, as an ordered
 /// compare (a NaN weight is not skipped; a zero or subnormal one is, flush-to-zero or not). Bones SPEC.md section 2,
 /// step 1.
-fn skipped(weight: [u8; 4]) -> bool {
-    u32::from_le_bytes(weight) & 0x7fff_ffff < SKIP_BELOW
+fn skipped(record: &[u8; IN_RECORD]) -> bool {
+    u32::from_le_bytes(record[IN_WEIGHT..IN_WEIGHT + 4].try_into().unwrap()) & 0x7fff_ffff < SKIP_BELOW
 }
 
 /// The bytes the routine stores in a record it does not skip: the header word, then the scale, the rows and the
@@ -67,7 +66,7 @@ thread_local! {
     static STAGED: RefCell<Staged> = RefCell::new(Staged {
         res: BonesResult::default(),
         scratch: vec![0; BONES_RECORD * BONES_MAX].into(),
-        skipped: Vec::with_capacity(BONES_MAX),
+        inputs: Vec::with_capacity(BONES_MAX),
     });
     static INSIDE: Cell<bool> = const { Cell::new(false) };
 }
@@ -100,11 +99,11 @@ impl Whole for Bones {
         };
         let mut why: c_int = 0;
         s.res = BonesResult::default();
-        s.skipped.clear();
         if kernel()(&call, &mut s.res, &mut why) == 0 {
             return Err(Reason::Kernel(why));
         }
         let n = usize::try_from(s.res.bytes).unwrap_or(usize::MAX).min(s.scratch.len()) / BONES_RECORD;
+        s.inputs.resize(n, [0; IN_RECORD]);
         if n != 0 {
             // (the input records the kernel read: in the window, apart from the output, unchanged since)
             let mut addr = [0; 8];
@@ -113,18 +112,19 @@ impl Whole for Bones {
             }
             let records = u64::from_le_bytes(addr);
             crate::guest(records, (IN_RECORD * n) as u64).ok_or(Reason::Range)?;
-            for i in 0..n {
-                let mut weight = [0; 4];
-                if !crate::read(records + (IN_RECORD * i + IN_WEIGHT) as u64, &mut weight) {
-                    return Err(Reason::Range);
-                }
-                s.skipped.push(skipped(weight));
+            // The full records passed the frame and window checks above. Weights are 80 bytes apart,
+            // so every page from the first weight through the last overlaps a weight we must read.
+            // Scan the local copy after hook_read releases its protection against guest decommit.
+            let end = (n - 1) * IN_RECORD + IN_WEIGHT + 4;
+            let weights = &mut s.inputs.as_flattened_mut()[IN_WEIGHT..end];
+            if !native_hook::mem::hook_read(records + IN_WEIGHT as u64, weights) {
+                return Err(Reason::Range);
             }
         }
         Ok(())
     }
     fn writes(s: &Staged, f: &mut dyn FnMut(u64, &[u8])) {
-        for (i, _) in s.skipped.iter().enumerate().filter(|(_, skip)| !**skip) {
+        for (i, _) in s.inputs.iter().enumerate().filter(|(_, record)| !skipped(record)) {
             let rec = BONES_RECORD * i;
             for (off, len) in STORED {
                 f(s.res.at.wrapping_add((rec + off) as u64), &s.scratch[rec + off..rec + off + len]);
@@ -132,7 +132,7 @@ impl Whole for Bones {
         }
     }
     fn outputs(s: &Staged, f: &mut dyn FnMut(u64, u64)) {
-        f(s.res.at, (BONES_RECORD * s.skipped.len()) as u64);
+        f(s.res.at, (BONES_RECORD * s.inputs.len()) as u64);
     }
     fn destinations(entry: &Regs) -> Vec<Region> {
         let pose = entry.x[BONES_POSE_X];
@@ -147,7 +147,7 @@ impl Whole for Bones {
                 // (the routine cannot read on: no further destination)
                 break;
             }
-            if skipped(rec[IN_WEIGHT..IN_WEIGHT + 4].try_into().unwrap()) {
+            if skipped(&rec) {
                 continue;
             }
             let at = entry.x[BONES_OUT_X].wrapping_add((BONES_RECORD * i) as u64);

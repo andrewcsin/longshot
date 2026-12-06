@@ -147,8 +147,11 @@ struct GprofSpan { int items = 0; uint64_t bytes = 0; GprofSpan(VkCommandBuffer,
 constexpr uint32_t kRbWriterUb = 0x10000;
 void memory_writer_note(uint32_t, uint64_t) {}
 @@UBUPDATE@@
-std::deque<UbUpdate> ub_updates;
-size_t ub_first_of_recording = 0;
+struct ReplayStream { std::deque<UbUpdate> ub_updates; size_t ub_first_of_recording = 0; };   // (vk_replay.cpp's stream block)
+ReplayStream stream_block;
+ReplayStream& rstream() { return stream_block; }
+std::deque<UbUpdate>& ub_updates = stream_block.ub_updates;
+size_t& ub_first_of_recording = stream_block.ub_first_of_recording;
 '''
 
 SUFFIX = r'''

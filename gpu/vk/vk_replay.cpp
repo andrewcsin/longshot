@@ -67,6 +67,7 @@
 
 #include "vk_internal.h"
 #include "ubo_ssbo_fast.h"
+#include "vk_direct_ctx.h"   // (TLS_OBJECT, STREAM_OBJECT: this file's state of the stream being replayed, ReplayCtx and ReplayStream)
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
 #include "longshot_env.h"
 #endif
@@ -406,7 +407,41 @@ struct Recording {
     int adaptive_mode = 1;
     bool upload_eager = false;
 };
-thread_local Recording* up_rec = nullptr;
+// (the uniform updates' memos of ub_read and ub_overlay, ReplayCtx's: a gap no update covers, a word read, a copy made)
+struct UbGapCache {
+    uint64_t epoch = 0, lo = 0, hi = 0;
+    size_t first = 0, lim = 0;
+    bool on = false;
+};
+struct UbWord {
+    uint64_t addr = 0, rec = 0;
+    uint64_t page = 0;   // (its page's generation when noted: memory_page_stamp)
+    uint32_t v = 0;
+    bool on = false;
+};
+struct UbCopy {
+    const uint8_t* base = nullptr;
+    uint64_t addr = 0, n = 0, at = 0, rec = 0, view = 0, epoch = 0;
+    size_t lim = 0, first = 0;
+    bool on = false;
+};
+/// (longshot) The replay's state of the stream being replayed that is each context's (vk_direct_ctx.h): each thread the replay
+/// runs on has its own, as these were thread_locals; a Direct context has its own
+struct ReplayCtx {
+    Recording* up_rec = nullptr;   // (the recording whose upload command buffer is open: replay_upload_begin)
+    bool suspend_ok = false;                   // (a serial replay that stops at a wait not met: submit_job)
+    const uint8_t* suspend_at = nullptr;       // (the wait it stopped at)
+    const uint8_t* met_resumed_at = nullptr;   // (the wait a resume starts at: not stopped at again)
+    uint64_t ub_gen = 0;   // (its draws' overlays change with what it passed: ub_generation)
+    UbGapCache ub_gap_cache[8];
+    uint64_t ub_gap_epoch = 0;
+    size_t ub_gap_count = 0, ub_gap_next = 0;
+    UbWord ub_words[128];
+    UbCopy ub_copies[8];
+    const uint8_t* mesh_rescan_at = nullptr;   // (the op the last scan ended at, with mesh draws after it: replay())
+    uint32_t cut_by = 0;   // (mesh_conv_at_barrier: the op the scan before this one ended at, for the log)
+};
+TLS_OBJECT(rcx, ReplayCtx)
 struct {
     std::atomic<uint64_t> parts{0};
     std::atomic<uint64_t> lazy_skips{0};
@@ -737,7 +772,35 @@ struct OccReport {
     bool color = false;      // (a draw of the run writes colour)
     uint64_t seq = 0;        // (the slot's report sequence then: occ_slots)
 };
-std::deque<OccReport> occ_pending;   // (in report order; the replay thread's)
+// ---- uniform updates (UPDATE_UB): written at the end of their recording; ub_overlay applies them to copies ----
+struct UbUpdate {
+    uint64_t value;   // the submission that writes it
+    uint64_t dst;
+    std::vector<uint8_t> bytes;
+};
+void state_gens_fresh(NvnState& s, uint64_t* ubo_gen);   // (below, with use_queue_state)
+/// (longshot) The replay's state of the stream being replayed, in the stream block (vk_direct_ctx.h): the replay's, every
+/// thread's own context's, read and written under replay_mu as these globals were (replay_stream_init makes it before any
+/// thread records, its state the replay's); a Direct context's its own, its state own_state
+struct ReplayStream {
+    ReplayStream() { state_gens_fresh(own_state, state_ubo_gen_arr.data()); }
+    std::deque<OccReport> occ_pending;   // (in report order)
+    uint64_t occ_part_lo = UINT64_MAX, occ_part_hi = 0;   // (the queries the recording being made took: occ_copy_part)
+    NvnState own_state;   // (a Direct stream's state; the replay's are state and its queues' qstates)
+    std::array<uint64_t, 8> state_ubo_gen_arr{};   // (the uniform generations of state, or of own_state)
+    NvnState* cur_state = &own_state;
+    uint64_t* cur_ubo_gen = state_ubo_gen_arr.data();
+    std::deque<UbUpdate> ub_updates;   // in stream order, oldest first
+    size_t ub_first_of_recording = 0;  // (the current recording's first entry)
+    uint64_t rec_value_now = 0;
+    bool part_end_wanted = false;       // (a part's end that waits for the next plain draw: maybe_split, split_part)
+    bool early_split_pending = false;   // (RX_VK_READBACK_EARLY: a writer of a waited-for range is in the part being recorded)
+    bool early_end_asked = false;       // (early_split asked for the part's end: counted in st_early_splits once it is made)
+    uint64_t rec_cur_value = 0;   // (the submission being recorded: the occlusion queries' value)
+    int rec_parts = 0;
+    int64_t part_work = 0;
+};
+STREAM_OBJECT(rstream, ReplayStream)
 // (queries read, waiting to be reset until the GPU has finished the submission they went out in: its timeline value. The
 // availability bit says the query has ended, not that its command buffer has: a reset then ran into submitted work, in
 // the validation layer's view (VUID-vkResetQueryPool-firstQuery-02741, then -vkCmdBeginQuery-None-00807 at the next use))
@@ -779,7 +842,6 @@ VkBuffer occ_host_buf = VK_NULL_HANDLE;
 VmaAllocation occ_host_alloc = nullptr;
 volatile uint64_t* occ_host = nullptr;   // ((count, availability) for each query of the ring, at its place in the pool)
 constexpr uint64_t kOccUnread = ~0ull;   // (a count no copy has written since the query's reset)
-uint64_t occ_part_lo = UINT64_MAX, occ_part_hi = 0;   // (the queries the recording being made took: occ_copy_part)
 void occ_host_clear(uint64_t at, uint64_t k) {
     for (uint64_t i = at; i < at + k; i++) {
         occ_host[2 * i] = kOccUnread;
@@ -845,7 +907,7 @@ void occ_reset(uint64_t first, uint64_t n) {
 /// queue's state (taken, not in occ_pending yet; UINT64_MAX: none)
 bool occ_room(uint64_t oldest_open) {
     uint64_t tail = std::min(oldest_open, occ_next_all);
-    for (const OccReport& o : occ_pending) tail = std::min(tail, o.first);   // (two queues' reports can come out of order)
+    for (const OccReport& o : rstream().occ_pending) tail = std::min(tail, o.first);   // (two queues' reports can come out of order)
     for (const OccFree& f : occ_freeing) tail = std::min(tail, f.first);
     return occ_queries_on() && occ_next_all - tail + kOccBuffer <= kOccPool;
 }
@@ -857,7 +919,7 @@ void occ_begin_buffer(NvnState& s, uint64_t value, uint64_t oldest_open) {
     if (s.occ_next != occ_next_all) {
         if (s.occ_on) {
             if (s.occ_next > s.occ_first)
-                occ_pending.push_back({0, 0, s.occ_first, s.occ_next - s.occ_first, value, rec_part_next});
+                rstream().occ_pending.push_back({0, 0, s.occ_first, s.occ_next - s.occ_first, value, rec_part_next});
             if (s.occ_next > s.occ_first || !s.occ_overflow) occ_st.split++;
             s.occ_overflow = true;
             s.occ_first = occ_next_all;
@@ -877,7 +939,7 @@ void occ_state_copied(NvnState& s) {
 /// A samples-passed reset (NOP_RESET_COUNTER): a run begins; one still open had no report: its queries are freed
 void occ_counter_reset(NvnState& s, uint64_t value) {
     if (s.occ_on && s.occ_next > s.occ_first)
-        occ_pending.push_back({0, 0, s.occ_first, s.occ_next - s.occ_first, value, rec_part_next});
+        rstream().occ_pending.push_back({0, 0, s.occ_first, s.occ_next - s.occ_first, value, rec_part_next});
     s.occ_on = s.occ_next < s.occ_limit;
     s.occ_first = s.occ_next;
     s.occ_overflow = false;
@@ -909,7 +971,7 @@ void occ_reported(const OccRun& run, uint64_t addr, uint64_t ts, bool flag_writt
     if (!occ_pool) return;
     const uint64_t seq = occ_slot_next(addr);
     if (run.n)
-        occ_pending.push_back({run.counted && !flag_written ? addr : 0, ts, run.first, run.n, value, rec_part_next, run.color, seq});
+        rstream().occ_pending.push_back({run.counted && !flag_written ? addr : 0, ts, run.first, run.n, value, rec_part_next, run.color, seq});
 }
 /// A samples-passed report the replay has not reached yet (its queue stopped at an event wait): "visible" now, so the game
 /// never reads an older count there in the meantime; an older count still waiting for the slot is not written
@@ -939,6 +1001,7 @@ void occ_collect() {
             occ_freeing.pop_front();
         }
     }
+    std::deque<OccReport>& occ_pending = rstream().occ_pending;   // (the stream block's, taken once)
     if (occ_pending.empty()) return;
     const auto t0 = std::chrono::steady_clock::now();
     const uint64_t done = completed();
@@ -1060,6 +1123,8 @@ void occ_collect() {
 /// barrier is before this: a query not done by then is copied as not available), then made the host's. Every recording's end
 /// forgets them (submit_recording): the queries of one that ended without this are read from the pool
 void occ_copy_part(VkCommandBuffer cmd) {
+    ReplayStream& rs = rstream();
+    uint64_t &occ_part_lo = rs.occ_part_lo, &occ_part_hi = rs.occ_part_hi;
     if (occ_host && occ_part_hi > occ_part_lo) {
         for (uint64_t q = occ_part_lo; q < occ_part_hi;) {
             const uint64_t at = q % kOccPool, k = std::min(occ_part_hi - q, kOccPool - at);
@@ -1098,7 +1163,10 @@ void occ_take(NvnState& s, DrawArgs& da) {
     }
     const uint64_t q = s.occ_next++;
     da.occ_pool = occ_pool, da.occ_query = (uint32_t)(q % kOccPool);
-    if (occ_host) occ_part_lo = std::min(occ_part_lo, q), occ_part_hi = std::max(occ_part_hi, q + 1);
+    if (occ_host) {
+        ReplayStream& rs = rstream();
+        rs.occ_part_lo = std::min(rs.occ_part_lo, q), rs.occ_part_hi = std::max(rs.occ_part_hi, q + 1);
+    }
 }
 
 /// The next recording slot, begun, for the submission that will signal value
@@ -1134,7 +1202,7 @@ Recording& begin_recording(uint64_t value) {
         vkBeginCommandBuffer(r.cmd, &bi);
         if (up_plan.begin_cb) vkBeginCommandBuffer(r.upload, &bi);
     }
-    up_rec = &r;
+    rcx().up_rec = &r;
     gpu_time_begin(r);
     gprof_begin_recording(r.slot, r.cmd, r.upload);
     r.value = value;
@@ -1178,7 +1246,10 @@ void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at
 #ifdef TRACY_ENABLE
     HT_SCOPE("submit_recording");
 #endif
-    occ_part_lo = UINT64_MAX, occ_part_hi = 0;   // (occlusion_copy: copied only if occ_copy_part did, else read from the pool)
+    {   // (occlusion_copy: copied only if occ_copy_part did, else read from the pool)
+        ReplayStream& rs = rstream();
+        rs.occ_part_lo = UINT64_MAX, rs.occ_part_hi = 0;
+    }
     draw_flush_recording(r.slot);
     const bool uploads = texture_uploads_recorded();
     const bool upload_begun = part_adaptive_fast::take_upload_end(r.upload_state);
@@ -1197,7 +1268,7 @@ void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at
                  (unsigned long long)part_adaptive_check.mismatches.load(std::memory_order_relaxed));
         }
     }
-    if (up_rec == &r) up_rec = nullptr;
+    if (Recording*& up_rec = rcx().up_rec; up_rec == &r) up_rec = nullptr;
     gprof_submitted(r.slot, uploads || r.upload_idx > 0);
     gpu_time_end(r);
     host_read_barrier(r.cmd);
@@ -1378,18 +1449,18 @@ void ensure_upload_begun(Recording& r) {
 
 // ---- NVN state (the draw path's, vk_state.h) ----
 NvnState state;
-std::array<uint64_t, 8> state_ubo_gen_arr{};
 // (each of the game's queues has one of its own, as the console's channels do: their command buffers are replayed in
 // turns at their event waits (submit_job), and one's draws went on with what another's had set. A queue seen first
 // starts from the state the replay was at, as all of them did before. The queue-less replays (RX_VK_ASYNC=0, the
 // bench) keep the one above.)
 std::unordered_map<uint64_t, NvnState> qstates;
 std::unordered_map<const NvnState*, std::array<uint64_t, 8>> q_ubo_gens;
-NvnState* cur_state = &state;
-uint64_t* cur_ubo_gen = state_ubo_gen_arr.data();
+/// (the stream's state is rstream().cur_state: for the replay, state or its queue's, use_queue_state; for a Direct stream,
+/// its own_state)
 uint64_t* ubo_gen_for(const NvnState& s) {
-    if (&s == cur_state) return cur_ubo_gen;
-    if (&s == &state) return state_ubo_gen_arr.data();
+    ReplayStream& rs = rstream();
+    if (&s == rs.cur_state) return rs.cur_ubo_gen;
+    if (&s == &state) return rs.state_ubo_gen_arr.data();
     return q_ubo_gens[&s].data();
 }
 /// (longshot) The first query of the oldest occlusion run still open in a queue's state other than except (UINT64_MAX: none)
@@ -1400,9 +1471,22 @@ uint64_t occ_open_oldest(const NvnState* except) {
         if (&t != except && t.occ_on) m = std::min(m, t.occ_first);
     return m;
 }
+/// (longshot) A state's generations made afresh from a base no other state has had: a queue's (use_queue_state) and a Direct
+/// stream's own state (ReplayStream). The caches keyed on a state's generations, and those keyed on its address too (vk_bank.cpp's
+/// pointer_table memo, per thread: vk_bank.cpp is stamped), never take another state's entries, even one made where a freed one was
+std::atomic<uint64_t> state_gen_base{0};
+void state_gens_fresh(NvnState& s, uint64_t* ubo_gen) {
+    const uint64_t base = state_gen_base.fetch_add(1ull << 32, std::memory_order_relaxed) + (1ull << 32);
+    s.bind_gen = base, s.rt_serial = base;
+    for (int k = 0; k < kNvnStages; k++) s.tex_gen[k] = base, s.ssbo_gen[k] = base;
+    for (int k = 0; k < 8; k++) ubo_gen[k] = base;
+}
 /// The state the replay goes on with: its queue's. (The draw path's caches made afresh: they are keyed on the state's
 /// counters, which the queues' states share no order of.)
 void use_queue_state(uint64_t queue) {
+    ReplayStream& rs = rstream();
+    NvnState*& cur_state = rs.cur_state;
+    uint64_t*& cur_ubo_gen = rs.cur_ubo_gen;
     NvnState* s = &state;
     if (queue) {
         auto it = qstates.find(queue);
@@ -1417,13 +1501,9 @@ void use_queue_state(uint64_t queue) {
     }
     if (s == cur_state) return;
     cur_state = s;
-    uint64_t* ug = (s == &state) ? state_ubo_gen_arr.data() : q_ubo_gens[s].data();
+    uint64_t* ug = (s == &state) ? rs.state_ubo_gen_arr.data() : q_ubo_gens[s].data();
     cur_ubo_gen = ug;
-    static uint64_t gen_base = 0;
-    gen_base += 1ull << 32;
-    s->bind_gen = gen_base, s->rt_serial = gen_base;
-    for (int k = 0; k < kNvnStages; k++) s->tex_gen[k] = gen_base, s->ssbo_gen[k] = gen_base;
-    for (int k = 0; k < 8; k++) ug[k] = gen_base;
+    state_gens_fresh(*s, ug);
 }
 
 /// payload's copy of a payload shorter than its type, rare: a function of its own, so that the compiler can't merge it with the
@@ -1485,8 +1565,6 @@ uint32_t event_value_in(const EvMap& ev, uint64_t gpu) {   // (one the stream ne
     host->gpu_read(gpu, &v, 4);
     return v;
 }
-thread_local bool suspend_ok = false;               // (a serial replay that stops at a wait not met: submit_job)
-thread_local const uint8_t* suspend_at = nullptr;   // (the wait it stopped at)
 // ---- (longshot) a wait for an event the CPU signals that is met already when the replay reaches it ----
 // The game writes part of a frame's data after it has submitted the frame's work, then signals the event that work waits
 // for (the game: the scene buffer's light grid, among others). The console's GPU reads memory after its wait. Here a queue that
@@ -1497,7 +1575,6 @@ thread_local const uint8_t* suspend_at = nullptr;   // (the wait it stopped at)
 // none: what the game wrote up to it is in that capture. On the submitting thread only: the render thread's capture is
 // taken at the signal itself (event_signal_queued).
 std::unordered_map<uint64_t, uint64_t> ev_cpu_captures;   // (an event: memory_captures_begun at the CPU's last signal of it; ev_cpu_mu)
-thread_local const uint8_t* met_resumed_at = nullptr;     // (the wait a resume starts at: not stopped at again)
 int64_t st_met_stops;
 bool async_on();
 bool met_wait_capture_on() {
@@ -1561,8 +1638,9 @@ void gpu_write(VkCommandBuffer cmd, uint64_t gpu, const void* data, uint64_t n) 
 /// part an import holds as a fill of whole words, the up to 3 bytes on either side copied from the recording's stream (a fill
 /// takes aligned words only), stamped as the GPU's. The rest on the CPU (an unaligned clear, or one across two game pools, went
 /// there whole, out of command order), unless in_stream: the replay cleared those bytes on the CPU in stream order already, and
-/// the GPU's parts are not stamped. True when every byte went on the GPU
-bool gpu_fill(VkCommandBuffer cmd, uint64_t gpu, uint64_t n, uint32_t value, bool in_stream) {
+/// the GPU's parts are not stamped. True when every byte went on the GPU. Not inlined: its 4 KB CPU pattern would be replay()'s
+/// frame, probed at every call (___chkstk_ms, spike S4)
+[[gnu::noinline]] bool gpu_fill(VkCommandBuffer cmd, uint64_t gpu, uint64_t n, uint32_t value, bool in_stream) {
     uint8_t pattern[8];   // (byte i of the clear is the value's byte i % 4: pattern[i % 4] on)
     std::memcpy(pattern, &value, 4), std::memcpy(pattern + 4, &value, 4);
     bool all = true;
@@ -1602,23 +1680,16 @@ bool gpu_fill(VkCommandBuffer cmd, uint64_t gpu, uint64_t n, uint32_t value, boo
     return all;
 }
 
-// ---- uniform updates (UPDATE_UB): written at the end of their recording; ub_overlay applies them to copies ----
-struct UbUpdate {
-    uint64_t value;   // the submission that writes it
-    uint64_t dst;
-    std::vector<uint8_t> bytes;
-};
-std::deque<UbUpdate> ub_updates;   // in stream order, oldest first
-std::atomic<uint64_t> ub_list_epoch{1};   // (bumped when that deque gains or loses an update)
-thread_local uint64_t ub_gen = 0;   // (each recording thread's: its draws' overlays change with what it passed)
+// ---- uniform updates (UPDATE_UB, the stream block's ub_updates: struct UbUpdate above) ----
+std::atomic<uint64_t> ub_list_epoch{1};   // (bumped when a stream's update list gains or loses an update)
 
 thread_local size_t ub_limit = SIZE_MAX;   // (the uniform updates a thread's reads see: all of them; 0 on a background thread, ub_thread_off)
-size_t ub_first_of_recording = 0;  // (the current recording's first entry)
-uint64_t rec_value_now = 0;
 
-void ub_active_recompute() {
+void ub_active_recompute(const ReplayStream& rs) {
+    const std::deque<UbUpdate>& ub_updates = rs.ub_updates;
+    UbActiveEnvelope& active = ub_active();
     if (ub_updates.empty()) {
-        g_ub_active.set(0, UINT64_MAX, 0);
+        active.set(0, UINT64_MAX, 0);
         return;
     }
     uint64_t lo = UINT64_MAX, hi = 0;
@@ -1628,27 +1699,35 @@ void ub_active_recompute() {
         if (u.dst < lo) lo = u.dst;
         if (end > hi) hi = end;
     }
-    g_ub_active.set((uint32_t)std::min<size_t>(ub_updates.size(), UINT32_MAX), lo, hi);
+    active.set((uint32_t)std::min<size_t>(ub_updates.size(), UINT32_MAX), lo, hi);
 }
 
 void ub_prune(uint64_t done) {
+    ReplayStream& rs = rstream();
+    std::deque<UbUpdate>& ub_updates = rs.ub_updates;
     if (ub_updates.empty() || ub_updates.front().value > done) return;
     while (!ub_updates.empty() && ub_updates.front().value <= done) {
         ub_updates.pop_front();
-        if (ub_first_of_recording) ub_first_of_recording--;
+        if (rs.ub_first_of_recording) rs.ub_first_of_recording--;
     }
     ub_list_epoch.fetch_add(1, std::memory_order_relaxed);
-    ub_active_recompute();
+    ub_active_recompute(rs);
 }
 
 } // namespace
 
+// (ubo_ssbo_fast.h's envelope of the stream's pending updates, in the stream block: its slot is the header's extern
+// ub_active_stream_slot, which ub_active() reads inline; replay_stream_init makes the replay's)
+STREAM_OBJECT(ub_active_stream, UbActiveEnvelope)
+UbActiveEnvelope& ub_active_slow() { return ub_active_stream(); }
+
 uint64_t ub_generation() {
-    return ub_gen;
+    return rcx().ub_gen;
 }
 const uint64_t* state_ubo_gen(const NvnState& s) {
-    if (&s == cur_state) return cur_ubo_gen;
-    if (&s == &state) return state_ubo_gen_arr.data();
+    const ReplayStream& rs = rstream();
+    if (&s == rs.cur_state) return rs.cur_ubo_gen;
+    if (&s == &state) return rs.state_ubo_gen_arr.data();
     auto it = q_ubo_gens.find(&s);
     return it != q_ubo_gens.end() ? it->second.data() : nullptr;
 }
@@ -1671,43 +1750,40 @@ bool ub_gap(std::deque<UbUpdate>::const_iterator first, std::deque<UbUpdate>::co
     *hi = right;
     return true;
 }
-struct UbGapCache {
-    uint64_t epoch = 0, lo = 0, hi = 0;
-    size_t first = 0, lim = 0;
-    bool on = false;
-};
 bool ub_gap8_on() {
     static const bool on = env_on_or("RX_VK_UB_GAP8", 1);
     return on;
 }
-thread_local UbGapCache ub_gap_cache[8];
-thread_local uint64_t ub_gap_epoch = 0;
-thread_local size_t ub_gap_count = 0, ub_gap_next = 0;
-bool ub_gap_holds(uint64_t addr, uint64_t n, size_t first, size_t lim) {
+// (the memos below are the context's (ReplayCtx), the update list the stream's (ReplayStream): ub_read and ub_overlay take both
+// once and hand them on)
+bool ub_gap_holds(const ReplayCtx& rc, uint64_t addr, uint64_t n, size_t first, size_t lim) {
     if (!n || addr + n < addr) return false;
     const uint64_t epoch = ub_list_epoch.load(std::memory_order_relaxed);
     if (!ub_gap8_on()) {
-        const UbGapCache& c = ub_gap_cache[0];
+        const UbGapCache& c = rc.ub_gap_cache[0];
         return c.on && c.epoch == epoch && c.first == first && c.lim == lim && addr >= c.lo && addr + n <= c.hi;
     }
-    if (ub_gap_epoch != epoch) return false;
+    if (rc.ub_gap_epoch != epoch) return false;
     const uint64_t end = addr + n;
-    for (size_t i = 0; i < ub_gap_count; i++) {
-        const UbGapCache& c = ub_gap_cache[i];
+    for (size_t i = 0; i < rc.ub_gap_count; i++) {
+        const UbGapCache& c = rc.ub_gap_cache[i];
         if (c.on && c.epoch == epoch && c.first == first && c.lim == lim && addr >= c.lo && end <= c.hi) return true;
     }
     return false;
 }
-bool ub_try_gap(size_t first, size_t lim, uint64_t addr, uint64_t n) {
+bool ub_try_gap(ReplayCtx& rc, const ReplayStream& rs, size_t first, size_t lim, uint64_t addr, uint64_t n) {
     if (first > lim) return false;
     const uint64_t epoch = ub_list_epoch.load(std::memory_order_relaxed);
     // (a background thread's range is empty: it reads nothing of the deque, not even its start, while the replay
     // thread changes it)
     using It = std::deque<UbUpdate>::const_iterator;
-    const It from = first == lim ? It{} : ub_updates.cbegin() + first, to = first == lim ? It{} : from + (lim - first);
+    const It from = first == lim ? It{} : rs.ub_updates.cbegin() + first, to = first == lim ? It{} : from + (lim - first);
     uint64_t lo = 0, hi = 0;
     if (!ub_gap(from, to, addr, n, &lo, &hi)) return false;
     if (ub_list_epoch.load(std::memory_order_relaxed) != epoch) return false;   // (the list changed: do not keep the gap)
+    UbGapCache (&ub_gap_cache)[8] = rc.ub_gap_cache;
+    uint64_t& ub_gap_epoch = rc.ub_gap_epoch;
+    size_t &ub_gap_count = rc.ub_gap_count, &ub_gap_next = rc.ub_gap_next;
     if (!ub_gap8_on()) {
         ub_gap_cache[0] = {epoch, lo, hi, first, lim, true};
         return true;
@@ -1737,65 +1813,55 @@ bool ub_try_gap(size_t first, size_t lim, uint64_t addr, uint64_t n) {
 }
 // (a draw reads the same uniform words as the draw before it. The gap is what says later updates missed the word:
 // it is kept while that gap covers it and its page is unstamped)
-struct UbWord {
-    uint64_t addr = 0, rec = 0;
-    uint64_t page = 0;   // (its page's generation when noted: memory_page_stamp)
-    uint32_t v = 0;
-    bool on = false;
-};
-thread_local UbWord ub_words[128];
 uint32_t ub_word_index(uint64_t addr) {
     // Words 512 bytes or a page apart share the low seven word bits. Add higher bits to separate those strides
     // while keeping runs of up to 64 words collision-free. Hits still compare the full address in ub_word_hit.
     const uint64_t word = addr >> 2;
     return (uint32_t)((word + (word >> 7) + (word >> 14)) & 127);
 }
-bool ub_word_hit(uint64_t addr, size_t lim, uint32_t* out) {
-    UbWord& w = ub_words[ub_word_index(addr)];
-    if (!w.on || w.addr != addr || w.rec != rec_value_now || w.page != memory_page_stamp(addr)) return false;
-    if (!ub_gap_holds(addr, 4, 0, lim)) return false;
+bool ub_word_hit(const ReplayCtx& rc, const ReplayStream& rs, uint64_t addr, size_t lim, uint32_t* out) {
+    const UbWord& w = rc.ub_words[ub_word_index(addr)];
+    if (!w.on || w.addr != addr || w.rec != rs.rec_value_now || w.page != memory_page_stamp(addr)) return false;
+    if (!ub_gap_holds(rc, addr, 4, 0, lim)) return false;
     *out = w.v;
     return true;
 }
 // (a range an update does overlap: the stream copy stays while the gap's update list is unchanged and the copy is
 // still in the recording's stream. A range in the gap has no copy)
-struct UbCopy {
-    const uint8_t* base = nullptr;
-    uint64_t addr = 0, n = 0, at = 0, rec = 0, view = 0, epoch = 0;
-    size_t lim = 0, first = 0;
-    bool on = false;
-};
-thread_local UbCopy ub_copies[8];
-bool ub_copy_hit(uint64_t addr, uint64_t n, const uint8_t* base, size_t first, size_t lim, uint64_t* at) {
-    UbCopy& c = ub_copies[((addr >> 4) ^ n) & 7];
+bool ub_copy_hit(const ReplayCtx& rc, const ReplayStream& rs, uint64_t addr, uint64_t n, const uint8_t* base, size_t first,
+                 size_t lim, uint64_t* at) {
+    const UbCopy& c = rc.ub_copies[((addr >> 4) ^ n) & 7];
     if (!c.on || c.base != base || c.addr != addr || c.n != n || c.first != first || c.lim != lim ||
-        c.rec != rec_value_now || c.epoch != ub_list_epoch.load(std::memory_order_relaxed) ||
+        c.rec != rs.rec_value_now || c.epoch != ub_list_epoch.load(std::memory_order_relaxed) ||
         c.view != memory_capture_view())
         return false;
     if (!stream_holds(base, c.at, n)) return false;
     *at = c.at;
     return true;
 }
-void ub_copy_keep(uint64_t addr, uint64_t n, const uint8_t* base, size_t first, size_t lim, uint64_t at,
-                  uint64_t view, uint64_t epoch) {
+void ub_copy_keep(ReplayCtx& rc, const ReplayStream& rs, uint64_t addr, uint64_t n, const uint8_t* base, size_t first,
+                  size_t lim, uint64_t at, uint64_t view, uint64_t epoch) {
     if (view != memory_capture_view()) return;
     if (epoch != ub_list_epoch.load(std::memory_order_relaxed)) return;
-    UbCopy& c = ub_copies[((addr >> 4) ^ n) & 7];
+    UbCopy& c = rc.ub_copies[((addr >> 4) ^ n) & 7];
     c = {};
     c.on = true, c.base = base, c.addr = addr, c.n = n, c.at = at, c.first = first, c.lim = lim;
-    c.rec = rec_value_now, c.view = view, c.epoch = epoch;
+    c.rec = rs.rec_value_now, c.view = view, c.epoch = epoch;
 }
 uint64_t ub_overlay(uint64_t addr, uint64_t n, uint8_t* base, uint64_t (*alloc)(uint64_t n, uint64_t align), uint64_t align) {
+    ReplayCtx& rc = rcx();   // (the context and the stream block, taken once for the helpers below)
+    const ReplayStream& rs = rstream();
+    const std::deque<UbUpdate>& ub_updates = rs.ub_updates;
     // (a background thread: none, not even the list's size)
     const size_t lim = ub_limit ? std::min(ub_limit, ub_updates.size()) : 0;
     static const bool cur_only = env_on("RX_VK_UB_CUR_ONLY");   // (A/B: this submission's updates only)
-    const size_t first = cur_only ? std::min(ub_first_of_recording, lim) : 0;
+    const size_t first = cur_only ? std::min(rs.ub_first_of_recording, lim) : 0;
     if (first == lim) return UINT64_MAX;
-    if (ub_gap_holds(addr, n, first, lim)) return UINT64_MAX;
+    if (ub_gap_holds(rc, addr, n, first, lim)) return UINT64_MAX;
     const uint64_t view = memory_capture_view();
     uint64_t kept = 0;
-    if (ub_copy_hit(addr, n, base, first, lim, &kept)) return kept;
-    if (ub_try_gap(first, lim, addr, n)) return UINT64_MAX;
+    if (ub_copy_hit(rc, rs, addr, n, base, first, lim, &kept)) return kept;
+    if (ub_try_gap(rc, rs, first, lim, addr, n)) return UINT64_MAX;
     const uint64_t epoch = ub_list_epoch.load(std::memory_order_relaxed);
     bool any = false;
     for (size_t i = first; i < lim; i++) {
@@ -1816,7 +1882,7 @@ uint64_t ub_overlay(uint64_t addr, uint64_t n, uint8_t* base, uint64_t (*alloc)(
         if (lo < hi) std::memcpy(p + (lo - addr), u.bytes.data() + (lo - u.dst), hi - lo);
     }
     st_ub_overlays++;
-    ub_copy_keep(addr, n, base, first, lim, at, view, epoch);
+    ub_copy_keep(rc, rs, addr, n, base, first, lim, at, view, epoch);
     return at;
 }
 
@@ -1824,10 +1890,13 @@ uint64_t ub_overlay(uint64_t addr, uint64_t n, uint8_t* base, uint64_t (*alloc)(
 /// the stream made before this place over it. For what the replay reads on the CPU for
 /// the GPU's sake (handles in uniform and storage buffers): the game's memory now may be its next frames'.
 bool ub_read(uint64_t addr, void* dst, uint64_t n) {
+    ReplayCtx& rc = rcx();   // (the context and the stream block, taken once for the helpers below)
+    const ReplayStream& rs = rstream();
+    const std::deque<UbUpdate>& ub_updates = rs.ub_updates;
     const size_t lim = ub_limit ? std::min(ub_limit, ub_updates.size()) : 0;
     if (n == 4) {
         uint32_t v = 0;
-        if (ub_word_hit(addr, lim, &v)) {
+        if (ub_word_hit(rc, rs, addr, lim, &v)) {
             std::memcpy(dst, &v, 4);
             return true;
         }
@@ -1836,13 +1905,13 @@ bool ub_read(uint64_t addr, void* dst, uint64_t n) {
     if (!memory_read_as_submitted(addr, dst, n)) return false;
     // (most words are not inside an inline update: the scan that finds that is kept for the gap, and the next words
     // in the gap do not walk the list. A word kept from that gap is the capture's own bytes)
-    if (ub_gap_holds(addr, n, 0, lim) || ub_try_gap(0, lim, addr, n)) {
+    if (ub_gap_holds(rc, addr, n, 0, lim) || ub_try_gap(rc, rs, 0, lim, addr, n)) {
         if (n == 4 && page == memory_page_stamp(addr)) {
-            UbWord& w = ub_words[ub_word_index(addr)];
+            UbWord& w = rc.ub_words[ub_word_index(addr)];
             uint32_t v = 0;
             std::memcpy(&v, dst, 4);
             w = {};
-            w.on = true, w.addr = addr, w.v = v, w.rec = rec_value_now, w.page = page;
+            w.on = true, w.addr = addr, w.v = v, w.rec = rs.rec_value_now, w.page = page;
         }
         return true;
     }
@@ -1891,6 +1960,9 @@ void ub_batch_emit(VkCommandBuffer cmd, UbBatch& b) {
 /// buffer: stream order, as when each update had its own barrier and vkCmdUpdateBuffer (80 a frame: 0.33 ms of GPU time).
 /// One with no room in the stream is written as before (gpu_put), after the batch before it; bytes no import holds on the CPU
 void flush_ub_updates(VkCommandBuffer cmd) {
+    const ReplayStream& rs = rstream();
+    const std::deque<UbUpdate>& ub_updates = rs.ub_updates;
+    const size_t ub_first_of_recording = rs.ub_first_of_recording;
     if (ub_first_of_recording >= ub_updates.size()) return;
     memory_writer_note(kRbWriterUb, 0);   // (RX_VK_LOG_RB_WRITERS: what these write is the uniform updates')
     GprofSpan gp(cmd, "ubupd (the stream's uniform updates -> guest memory, with its barriers)");
@@ -1934,11 +2006,7 @@ std::atomic<uint64_t> skip_tail_serial{0}, skip_tail_code{0};   // (the gameplay
 std::atomic<uint64_t> skip_tail_presented{0};   // (the value of the newest present replayed: a frame's end, skip_tail_wait)
 // (longshot) A part's end that waits for the next plain draw (maybe_split, split_part): see part_ends_before_draw
 void split_part(VkCommandBuffer& cmd);
-bool part_end_wanted = false;
 void early_split(VkCommandBuffer& cmd);   // (RX_VK_READBACK_EARLY: a part's end after a readback's writer)
-bool early_split_pending = false;   // (RX_VK_READBACK_EARLY: a writer of a waited-for range is in the part being recorded)
-extern int64_t part_work;
-extern uint64_t rec_cur_value;   // (the submission being recorded: the occlusion queries' value)
 
 /// The handles already stored, so a rebind of the same ones does not rebuild descriptors
 bool handles_unchanged(const uint64_t* have, const uint64_t* next, int n) {
@@ -1957,14 +2025,14 @@ bool buf_unchanged(int32_t stage, int32_t index, uint64_t addr, uint64_t size, i
 // them (kStopOp), for the log's line every 120 frames
 std::atomic<int64_t> st_mc_stops[mesh_conv::kStops];
 std::atomic<int64_t> st_mc_stop_ops[64];
-thread_local const uint8_t* mesh_rescan_at = nullptr;   // (the op the last scan ended at, with mesh draws after it: replay())
 /// Right after a barrier of the game's (the pass ended, a full barrier recorded), or right after the op that ended the scan
 /// before with indirect mesh draws after it (a counter's report, an event's wait, a dispatch, a copy: replay() once the op is
 /// recorded): the indirect mesh draws from next up to the next barrier, the first op that may write buffer memory or the
 /// stream's end, converted here at once (vk_draw.cpp mesh_conv_batch: after a full barrier, which leaves out itself after the
 /// game's)
 void mesh_conv_at_barrier(VkCommandBuffer cmd, const uint8_t* next, const uint8_t* end, bool after_op = false) {
-    mesh_rescan_at = nullptr;
+    ReplayCtx& rc = rcx();   // (the stream's mesh scan position: the context's)
+    rc.mesh_rescan_at = nullptr;
     if (!mesh_conv_batching()) return mesh_conv_batch(cmd, nullptr, 0);
     // (records no GPU write to buffer memory in stream order: state, binds, draws (one whose program writes memory drops the
     // batch as it is drawn: vk_draw.cpp), attachment clears (images), uniform updates (kept in the replay's list, written to
@@ -1982,16 +2050,15 @@ void mesh_conv_at_barrier(VkCommandBuffer cmd, const uint8_t* next, const uint8_
     static constexpr mesh_conv::Ops ops =
         mesh_conv::make_ops(NOP_END, NOP_BARRIER, NOP_DRAW_MESH, pass_ops, sizeof pass_ops / sizeof pass_ops[0]);
     thread_local std::vector<mesh_conv::Item> items;
-    thread_local uint32_t cut_by = 0;   // (the op the scan before this one ended at, for the log)
     uint32_t stop_op = 0;
     const uint8_t* at = nullptr;
     // (at most 1 MB of slots and 256 draws a batch: a quarter of the ring, so the batch never comes round onto itself)
     const mesh_conv::Stop why = mesh_conv::scan(ops, next, end, items, 1ull << 20, 256, &stop_op, &at);
     st_mc_stops[why].fetch_add(1, std::memory_order_relaxed);
-    if (after_op && !items.empty()) st_mc_stop_ops[cut_by & 63].fetch_add((int64_t)items.size(), std::memory_order_relaxed);
+    if (after_op && !items.empty()) st_mc_stop_ops[rc.cut_by & 63].fetch_add((int64_t)items.size(), std::memory_order_relaxed);
     // (an op that may write memory ended it: scanned again once the op is recorded, from the op after it. Each op of the
     // stretch is walked once, however many such ops it has: the occlusion pass's counter reports, ~200 a frame)
-    if (why == mesh_conv::kStopOp) mesh_rescan_at = at, cut_by = stop_op;
+    if (why == mesh_conv::kStopOp) rc.mesh_rescan_at = at, rc.cut_by = stop_op;
     mesh_conv_batch(cmd, items.data(), items.size());
 }
 
@@ -2001,10 +2068,23 @@ bool op_is_work(uint32_t op) {
            op == NOP_DISPATCH_INDIRECT;
 }
 
+/// NOP_COPY_B2B outside the pools: on the CPU, through a bounce buffer in this function's own frame. Not inlined into replay():
+/// there its 64 KB made replay()'s frame, which every call probed page by page (___chkstk_ms over 17 pages, spike S4)
+[[gnu::noinline]] void copy_b2b_on_cpu(const nvn_p_copy_bb& c) {
+    for (uint64_t done = 0; done < c.size;) {
+        uint8_t buf[65536];
+        const uint64_t k = std::min<uint64_t>(sizeof buf, c.size - done);
+        if (!host->gpu_read(c.src + done, buf, k) || !guest_cpu_write(c.dst + done, buf, k)) break;
+        done += k;
+    }
+}
+
 void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActorSnapshot& turf_actor,
             const uint8_t* end = nullptr) {
     // (RX_VK_LOG_RB_WRITERS, RX_VK_READBACK_EARLY: each op said, as the writer of what it writes)
     static const bool rb_writers = rb_writers_on(), early = readback_early_on(), note_ops = rb_writers || early;
+    ReplayCtx& rc = rcx();   // (the context and the stream block, taken once for the loop)
+    ReplayStream& rs = rstream();
     for (;;) {
         if (p == end) return;
         nvn_op_hdr h;
@@ -2015,7 +2095,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
         const uint32_t avail = h.size - 8;
         // (the part's end maybe_split asked for: here, right before a draw with a vertex stage that will be recorded, so that
         // the next part begins with it and not with a mesh draw or a dispatch)
-        if (part_end_wanted && (h.op == NOP_DRAW || h.op == NOP_DRAW_IDX || h.op == NOP_DRAW_INDIRECT) &&
+        if (rs.part_end_wanted && (h.op == NOP_DRAW || h.op == NOP_DRAW_IDX || h.op == NOP_DRAW_INDIRECT) &&
             s.render_enabled && !s.raster_discard)
             split_part(cmd);
         switch (h.op) {
@@ -2049,14 +2129,14 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             const uint32_t have = event_value_in(ev_values, w.gpu);
             if (event_wait_met(have, w.mode, w.value)) {
                 // (longshot) met by a signal of the CPU's that no capture follows: stopped here once, for resume_queue's
-                if (suspend_ok && p != met_resumed_at && met_wait_capture_on() && cpu_signal_uncaptured(w.gpu)) {
+                if (rc.suspend_ok && p != rc.met_resumed_at && met_wait_capture_on() && cpu_signal_uncaptured(w.gpu)) {
                     st_met_stops++;
-                    suspend_at = p;
+                    rc.suspend_at = p;
                     return;
                 }
                 st_waits_met++;
-            } else if (suspend_ok) {   // (on once that work is replayed)
-                suspend_at = p;
+            } else if (rc.suspend_ok) {   // (on once that work is replayed)
+                rc.suspend_at = p;
                 return;
             } else {
                 st_waits_unmet++;
@@ -2111,7 +2191,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             memory_cpu_owned(host->gpu_guest(c.addr), sizeof rec);   // (vk_memory.cpp: kept out of the mirrors' write-backs)
             // (longshot) the GPU's count over it once its queries are done (occ_collect); a run whose count is not known is only
             // freed. The slot's report sequence moves on with every report
-            occ_reported(occ_run, c.addr, rec[1], flag_written, rec_cur_value);
+            occ_reported(occ_run, c.addr, rec[1], flag_written, rs.rec_cur_value);
             break;
         }
         case NOP_RESET_COUNTER: {
@@ -2119,7 +2199,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             if (c.type == NVN_COUNTER_TYPE_SAMPLES_PASSED) {
                 s.samples_passed = 0;
                 // (longshot) a run of occlusion queries begins (RX_VK_OCC_QUERIES); one still open had no report: its queries are freed
-                occ_counter_reset(s, rec_cur_value);
+                occ_counter_reset(s, rs.rec_cur_value);
             }
             break;
         }
@@ -2150,12 +2230,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
                 const uint64_t guest = host->gpu_guest(c.dst);
                 if (guest) memory_stamp_gpu(guest, c.size);
             } else {   // (outside the pools: on the CPU)
-                for (uint64_t done = 0; done < c.size;) {
-                    uint8_t buf[65536];
-                    const uint64_t k = std::min<uint64_t>(sizeof buf, c.size - done);
-                    if (!host->gpu_read(c.src + done, buf, k) || !guest_cpu_write(c.dst + done, buf, k)) break;
-                    done += k;
-                }
+                copy_b2b_on_cpu(c);
             }
             full_barrier(cmd);
             break;
@@ -2204,11 +2279,11 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
                      (unsigned long long)u.dst, (unsigned)u.size, f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10], f[11]);
             }
             if (u.size && u.size <= avail - sizeof u) {
-                UbUpdate up{rec_value_now, u.dst, std::vector<uint8_t>(a + sizeof u, a + sizeof u + u.size)};
-                ub_updates.push_back(std::move(up));
+                UbUpdate up{rs.rec_value_now, u.dst, std::vector<uint8_t>(a + sizeof u, a + sizeof u + u.size)};
+                rs.ub_updates.push_back(std::move(up));
                 ub_list_epoch.fetch_add(1, std::memory_order_relaxed);
-                g_ub_active.push(u.dst, u.size);
-                ub_gen++;
+                ub_active().push(u.dst, u.size);
+                rc.ub_gen++;
                 st_ub_updates++;
                 if (early && memory_rb_waited_range(host->gpu_guest(u.dst), u.size)) split_after = true;
             }
@@ -2528,12 +2603,12 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
         if (early) {
             // (readback_early_gap, RX_VK_READBACK_EARLY_GAP: 0 Auto, else n + 1)
             static const int64_t early_gap = settings_start().readback_early_gap > 0 ? settings_start().readback_early_gap - 1 : 16;
-            if (split_after || memory_split_wanted()) early_split_pending = true;
-            if (early_split_pending && part_work >= early_gap) early_split(cmd);
+            if (split_after || memory_split_wanted()) rs.early_split_pending = true;
+            if (rs.early_split_pending && rs.part_work >= early_gap) early_split(cmd);
         }
         // (RX_VK_MESH_CONV=2: the op that ended the last scan, with indirect mesh draws after it before the next barrier, is
         // recorded, and the part's end if any: those draws converted here at once, after a full barrier of their own)
-        if (p == mesh_rescan_at) mesh_conv_at_barrier(cmd, p + h.size, end, true);
+        if (p == rc.mesh_rescan_at) mesh_conv_at_barrier(cmd, p + h.size, end, true);
         p += h.size;
     }
 }
@@ -2547,9 +2622,6 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
 // Market 68.6 -> 70.8, Hyrule Field the same (RTX 3090, 2560x1440, six interleaved sessions each); 480 was no better,
 // 30 and sending the submission whole were worse (whole: 46 fps, the replay's time and the GPU's added up). ----
 Recording* rec_cur = nullptr;
-uint64_t rec_cur_value = 0;
-int rec_parts = 0;
-int64_t part_work = 0;
 // (RX_VK_READBACK_EARLY) the value the recording being made writes back with (rec_cur_value while rec_cur is set, 0 between
 // recordings), for the other threads: a read whose writer's submission is still being recorded has not seen all of its
 // writers yet (early_recorded_wait). Set where a recording opens (rec_open) and cleared where it is finished (rec_close)
@@ -2608,29 +2680,29 @@ void maybe_split(VkCommandBuffer& cmd) {
     // past RX_VK_PART_FIRST draws, so it costs no pass; 0: as long as any other. An RX 580 was even with it, 19 Nov)
     static const int64_t kPartFirst =
         std::clamp<int64_t>(settings_start().part_first_draws > 0 ? settings_start().part_first_draws - 1 : 32, 0, kPartMin);
+    ReplayStream& rs = rstream();   // (taken once: a draw's or a dispatch's count)
     const int mode = rec_cur ? rec_cur->adaptive_mode : part_adaptive_mode();
-    const int64_t need = part_adaptive_fast::part_threshold(rec_parts, kPartFirst, kPartMin, kPartMax, mode == 1);
+    const int64_t need = part_adaptive_fast::part_threshold(rs.rec_parts, kPartFirst, kPartMin, kPartMax, mode == 1);
     if (mode == 2) {
         part_adaptive_check.active.store(true, std::memory_order_relaxed);
-        if (!part_adaptive_fast::verify_part_thresholds(rec_parts, kPartFirst, kPartMin, kPartMax))
+        if (!part_adaptive_fast::verify_part_thresholds(rs.rec_parts, kPartFirst, kPartMin, kPartMax))
             part_adaptive_check.mismatches.fetch_add(1, std::memory_order_relaxed);
     }
-    if (++part_work < need || !rec_cur || rec_parts + 1 >= kMaxParts || dump_on()) return;
-    const bool ceiling = part_work >= kPartMax;
+    if (++rs.part_work < need || !rec_cur || rs.rec_parts + 1 >= kMaxParts || dump_on()) return;
+    const bool ceiling = rs.part_work >= kPartMax;
     if (!ceiling && draw_pass_open()) return;   // (the next place the game ends its pass)
     (ceiling ? part_st.ceiling : part_st.at_pass_end)++;
     if ((part_st.ceiling + part_st.at_pass_end) % 20000 == 0)
         logf("vk: a submission's parts ended: %lld where the game had ended its render pass, %lld at %lld draws",
              (long long)part_st.at_pass_end, (long long)part_st.ceiling, (long long)kPartMax);
     if (part_ends_before_draw()) {   // (at the next plain draw: replay(). The submission's end comes first when none follows)
-        part_end_wanted = true;
+        rs.part_end_wanted = true;
         return;
     }
     split_part(cmd);
 }
 
 std::atomic<int64_t> st_early_splits{0};   // (RX_VK_READBACK_EARLY: parts ended after a readback's writer)
-bool early_end_asked = false;   // (early_split asked for the part's end: counted in st_early_splits once it is made)
 
 /// The recording's part ends here and the submission goes on in a new one (maybe_split says when)
 // (longshot, HOS_FRAME_SKIP_TAIL) Each frame's submission value -> the part that ended right before its gameplay upscale: what
@@ -2645,8 +2717,9 @@ void skip_tail_before_dispatch(VkCommandBuffer& cmd, const NvnState& s) {
     if (!s.has_prog || !skip_tail_on()) return;
     const uint64_t serial = skip_tail_serial.load(std::memory_order_relaxed);
     if (!serial || s.prog.serial != serial || s.prog.sd[0].data != skip_tail_code.load(std::memory_order_relaxed)) return;
-    if (!rec_cur || rec_parts + 1 >= kMaxParts || dump_on()) return;
-    const uint64_t part = rec_cur->part, value = rec_cur_value;
+    const ReplayStream& rs = rstream();
+    if (!rec_cur || rs.rec_parts + 1 >= kMaxParts || dump_on()) return;
+    const uint64_t part = rec_cur->part, value = rs.rec_cur_value;
     split_part(cmd);
     if (!rec_cur || rec_cur->part == part) return;
     st_skip_tail_splits++;
@@ -2664,10 +2737,11 @@ void split_part(VkCommandBuffer& cmd) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("split_part");
 #endif
-    part_end_wanted = false;
+    ReplayStream& rs = rstream();   // (taken once)
+    rs.part_end_wanted = false;
     // (asked for in another command buffer of the submission: what maybe_split refuses is refused here too, and it asks
     // again at the next draw it would cut after)
-    if (!rec_cur || rec_parts + 1 >= kMaxParts || dump_on()) return;
+    if (!rec_cur || rs.rec_parts + 1 >= kMaxParts || dump_on()) return;
     end_pass(cmd);
     // (a part's end does not write the stream's uniform updates recorded so far into guest memory, nor start a new window
     // of them: the submission's last part writes them all, as an unsplit submission does (finish_recording). A uniform binding is not what changes: one overlapping an update gets an overlay copy built
@@ -2686,16 +2760,16 @@ void split_part(VkCommandBuffer& cmd) {
     full_barrier(cmd, "barrier (recording end)");
     occ_copy_part(cmd);
     submit_recording(*rec_cur, false);
-    if (part_flush) ub_first_of_recording = ub_updates.size();
-    Recording& r = begin_recording(rec_cur_value);
+    if (part_flush) rs.ub_first_of_recording = rs.ub_updates.size();
+    Recording& r = begin_recording(rs.rec_cur_value);
     memory_begin_submission();   // (not memory_gpu_writes_begin: the submission's GPU writes so far stay noted, vk_memory.cpp)
     full_barrier(r.cmd, "barrier (recording start)");
     rec_cur = &r;
     cmd = r.cmd;
-    part_work = 0;
-    rec_parts++;
-    if (early_end_asked) st_early_splits++;
-    early_split_pending = early_end_asked = false;   // (the writer's part has ended, by its count or after it)
+    rs.part_work = 0;
+    rs.rec_parts++;
+    if (rs.early_end_asked) st_early_splits++;
+    rs.early_split_pending = rs.early_end_asked = false;   // (the writer's part has ended, by its count or after it)
     if (readback_early_on()) (void)memory_split_wanted();
 }
 
@@ -2709,9 +2783,10 @@ void early_split(VkCommandBuffer& cmd) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("early_split");
 #endif
-    early_end_asked = true;
+    ReplayStream& rs = rstream();
+    rs.early_end_asked = true;
     if (part_ends_before_draw()) {   // (at the next plain draw: replay())
-        part_end_wanted = true;
+        rs.part_end_wanted = true;
         return;
     }
     split_part(cmd);
@@ -2741,19 +2816,21 @@ void early_split(VkCommandBuffer& cmd) {
 /// A command buffer of the submission from h (its start, or where it stopped at a wait), recorded on this thread.
 /// may_stop: up to a wait not met, which it returns (null: the command buffer done)
 const uint8_t* replay_handle(VkCommandBuffer& cmd, const uint8_t* h, const TurfActorSnapshot& turf_actor, bool may_stop) {
-    NvnState& state = *cur_state;
-    suspend_at = nullptr;
+    ReplayCtx& rc = rcx();
+    const ReplayStream& rs = rstream();
+    NvnState& state = *rs.cur_state;
+    rc.suspend_at = nullptr;
     // (longshot) the occlusion queries this command buffer may take (RX_VK_OCC_QUERIES), numbered from the counter all the
     // queues share; the counter goes on from where the replay here left this state, however this returns
-    occ_begin_buffer(state, rec_cur_value, occ_open_oldest(&state));
+    occ_begin_buffer(state, rs.rec_cur_value, occ_open_oldest(&state));
     struct OccEnd {
         const NvnState& s;
         ~OccEnd() { occ_end_buffer(s); }
     } occ_end{state};
-    suspend_ok = may_stop;
+    rc.suspend_ok = may_stop;
     replay(cmd, state, h, turf_actor);
-    suspend_ok = false;
-    return suspend_at;
+    rc.suspend_ok = false;
+    return rc.suspend_at;
 }
 
 // ---- the rx_* functions ----
@@ -2773,20 +2850,21 @@ std::atomic<uint64_t> replayed_hold{0};             // (0: none)
 
 void bench_replay(const CapturedSubmit& submit) {
     const uint64_t value = pushed.load();   // (reached already: no slot waits on it)
-    rec_value_now = value;
-    ub_first_of_recording = ub_updates.size();
+    ReplayStream& rs = rstream();
+    rs.rec_value_now = value;
+    rs.ub_first_of_recording = rs.ub_updates.size();
     Recording& first = begin_recording(value);
     memory_begin_submission();
     memory_gpu_writes_begin();   // (ub_snapshot's guard: a submission's start, not a part's: split_part)
     full_barrier(first.cmd);
-    rec_cur = &first, rec_cur_value = value, rec_parts = 0, part_work = 0, part_end_wanted = false;
+    rec_cur = &first, rs.rec_cur_value = value, rs.rec_parts = 0, rs.part_work = 0, rs.part_end_wanted = false;
     rec_open(value);
     VkCommandBuffer cmd = first.cmd;
     for (uint64_t h : submit.handles)
         if (h) {
-            occ_begin_buffer(*cur_state, value, occ_open_oldest(cur_state));   // (longshot: as replay_handle)
-            replay(cmd, *cur_state, reinterpret_cast<const uint8_t*>(h), submit.turf_actor);
-            occ_end_buffer(*cur_state);
+            occ_begin_buffer(*rs.cur_state, value, occ_open_oldest(rs.cur_state));   // (longshot: as replay_handle)
+            replay(cmd, *rs.cur_state, reinterpret_cast<const uint8_t*>(h), submit.turf_actor);
+            occ_end_buffer(*rs.cur_state);
         }
     Recording& r = *rec_cur;
     rec_cur = nullptr;
@@ -2816,12 +2894,13 @@ void bench_frame(int64_t presents) {
     int64_t prof0[PROF_COUNT];
     prof_full++;   // (every phase timed, not one draw in eight: the A/B differences are small)
     std::memcpy(prof0, prof_ns, sizeof prof0);
-    const size_t ub_before = ub_updates.size();
+    ReplayStream& rs = rstream();
+    const size_t ub_before = rs.ub_updates.size();
     queue_flush();
     for (int i = 0; i < times; i++) {
         vkDeviceWaitIdle(dev.device);
-        ub_updates.resize(ub_before);   // (the last time's uniform updates are written: as if pruned)
-        ub_active_recompute();
+        rs.ub_updates.resize(ub_before);   // (the last time's uniform updates are written: as if pruned)
+        ub_active_recompute(rs);
         const auto t0 = std::chrono::steady_clock::now();
         for (const auto& h : frame_submits) bench_replay(h);
         ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
@@ -3201,7 +3280,8 @@ bool run_submit(const uint64_t* handles, int n, uint64_t value, uint64_t queue, 
     ReplayPin pin;
     SlowWatch slow("submit");
     PROF(PROF_SUBMIT);
-    if (readback_early_on()) (void)memory_split_wanted(), early_split_pending = early_end_asked = false;   // (the last op's: its part has ended since)
+    ReplayStream& rs = rstream();
+    if (readback_early_on()) (void)memory_split_wanted(), rs.early_split_pending = rs.early_end_asked = false;   // (the last op's: its part has ended since)
     if (memory_work) {
         if (frame_submits.empty()) frame_first_value = value;
         frame_submits.push_back({{handles, handles + std::max(n, 0)}, value, turf_actor});
@@ -3215,13 +3295,13 @@ bool run_submit(const uint64_t* handles, int n, uint64_t value, uint64_t queue, 
         const uint64_t tag = burst_open ? std::max(burst_value, value) : value;
         use_queue_state(queue);
         ub_prune(completed());
-        rec_value_now = tag;
-        ub_first_of_recording = ub_updates.size();
+        rs.rec_value_now = tag;
+        rs.ub_first_of_recording = rs.ub_updates.size();
         Recording& first = begin_recording(tag);
         memory_begin_submission();
         memory_gpu_writes_begin();   // (ub_snapshot's guard: a submission's start, not a part's: split_part)
         full_barrier(first.cmd, "barrier (recording start)");
-        rec_cur = &first, rec_cur_value = tag, rec_parts = 0, part_work = 0, part_end_wanted = false;
+        rec_cur = &first, rs.rec_cur_value = tag, rs.rec_parts = 0, rs.part_work = 0, rs.part_end_wanted = false;
         rec_open(tag);
         if (rb_writers_on()) rb_span_begin(tag, first.part);
         texture_ahead_run();   // (longshot, RX_VK_TEX_AHEAD: into this recording's uploads, while the frames are light)
@@ -3291,6 +3371,7 @@ void resume_queue(uint64_t queue, bool forced) {
             q.handles.clear();
             const uint8_t* from = forced ? op_next(q.p) : q.p;
             (forced ? st_forced_waits : st_resumed)++;
+            const uint8_t*& met_resumed_at = rcx().met_resumed_at;
             met_resumed_at = forced ? nullptr : from;   // (its wait: met, and its capture taken or not wanted)
             const bool went = run_submit(handles.data(), (int)handles.size(), q.value, queue, false, q.turf_actor, q.cb, from, true);
             met_resumed_at = nullptr;
@@ -5908,7 +5989,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
 
 void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation = 0) {
     if (skip_tail_on()) {   // (HOS_FRAME_SKIP_TAIL: the frame's end; a frame presented without a part before an upscale has none)
-        skip_tail_presented.store(rec_cur_value, std::memory_order_release);
+        skip_tail_presented.store(rstream().rec_cur_value, std::memory_order_release);
         { std::lock_guard mk(rec_map_mu); }   // (as skip_tail_split's note)
         rec_map_cv.notify_all();
     }
@@ -5965,8 +6046,8 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         present_game_wait = 0;
         present_shown_at = game_at;
         present_shown_wait = game_wait;
-        rec_value_now = value;
-        ub_first_of_recording = ub_updates.size();
+        rstream().rec_value_now = value;
+        rstream().ub_first_of_recording = rstream().ub_updates.size();
         Recording& r = begin_recording(value);
         memory_begin_submission();
         memory_gpu_writes_begin();   // (ub_snapshot's guard: a submission's start, not a part's: split_part)
@@ -9799,6 +9880,7 @@ void early_check_cpu_pages(const uint32_t* pages, int64_t n, bool full, uint32_t
 uint32_t early_check_collect_begin() { return early_check_on() ? ++ec_full_begun : 0; }
 
 void replay_upload_begin() {
+    Recording* const up_rec = rcx().up_rec;
     if (!up_rec) return;
     ensure_upload_begun(*up_rec);
     if (up_rec->adaptive_mode == 2) {
@@ -9937,11 +10019,21 @@ bool replay_flush_upload(VkCommandBuffer& cur) {
     return true;
 }
 
+/// The replay's ReplayStream and update envelope, made here before any thread records: a STREAM_OBJECT is made at its first
+/// use with no lock, and not every use of the replay's is known to hold replay_mu, so two threads' first uses could each
+/// make one. The replay's stream goes on with state (and its queues' qstates, use_queue_state), not its own_state
+static void replay_stream_init() {
+    StreamCtx& replay = replay_stream();
+    if (!replay.slots[rstream_slot]) stream_make<ReplayStream>(replay, rstream_slot).cur_state = &state;
+    if (!replay.slots[ub_active_stream_slot]) stream_make<UbActiveEnvelope>(replay, ub_active_stream_slot);
+}
+
 bool replay_start() {
     settings_init();
     if (opts.reshade) reshade::select(opts.reshade);
     if (!memory_init() || !vma_init(instance_proc())) return false;
     texture_init();   // (the replay's TexStream, before any thread records)
+    replay_stream_init();   // (the replay's ReplayStream, the same)
     {   // (longshot) the guest page table made now, before a shader is translated: the stages that read global memory through it
         // alone (mma_layout.h graphics_table_loads, mesh_fallback_pages) would read address 0 without it, so without one they
         // search the storage buffers instead

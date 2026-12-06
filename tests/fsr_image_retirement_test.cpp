@@ -42,7 +42,9 @@ void destroy_image(VkImage image, VmaAllocation) {
 }
 // Keep submission code real; the queue executes captured command buffers only on advance().
 struct Recording { int slot = 0; VkCommandBuffer cmd{}, upload{}; size_t upload_idx = 0; VkFence fence{}; uint64_t value = 0, batch = 0, part = 0; bool submitted = false; part_adaptive_fast::UploadSlotState upload_state{}; int adaptive_mode = 2; bool upload_eager = false; };
-Recording* up_rec = nullptr;
+struct ReplayCtx { Recording* up_rec = nullptr; };   // (vk_replay.cpp's context block: the recording whose uploads are open)
+ReplayCtx replay_ctx;
+ReplayCtx& rcx() { return replay_ctx; }
 struct {
     std::atomic<uint64_t> parts{0}, lazy_skips{0}, mismatches{0};
     std::atomic<bool> active{false};
@@ -126,7 +128,10 @@ struct OwnSlot { OwnSlot() {} ~OwnSlot() {} };   // (a scope, as the real one)
 inline bool parts_wanted() { return false; }   // (RX_VK_RECORDER_PARTS: no recorder thread here, its parts made as before)
 }   // namespace rec
 uint64_t rec_end_pos[64];   // (vk_replay.cpp: each slot's end in the recorder's ring)
-uint64_t occ_part_lo = UINT64_MAX, occ_part_hi = 0;   // (vk_replay.cpp, RX_VK_OCC_COPY: no occlusion queries here)
+// (vk_replay.cpp's stream block, RX_VK_OCC_COPY: no occlusion queries here)
+struct ReplayStream { uint64_t occ_part_lo = UINT64_MAX, occ_part_hi = 0; };
+ReplayStream replay_stream_block;
+ReplayStream& rstream() { return replay_stream_block; }
 void occ_copy_part(VkCommandBuffer) {}
 // (vk_replay.cpp, RX_VK_RECORDER_PARTS: a part's end and submit for the recorder thread, never asked for here: rec::parts_wanted)
 struct PartSubmit { Recording* r; uint64_t value, seq, reflex; bool uploads, signal_value, upload_begun; };

@@ -1,7 +1,7 @@
 #pragma once
 // Fast-path helpers shared by vk_memory.cpp, vk_replay.cpp, and vk_draw.cpp (kept out of vk_internal.h
 // so shader-translation TUs never rebuild).
-//  - UbActiveEnvelope (g_ub_active): conservative [lo, hi) envelope of pending ub_updates so
+//  - UbActiveEnvelope (ub_active(): the stream block's): conservative [lo, hi) envelope of the stream's pending ub_updates so
 //    uniform_range() can skip stream_reserve + cross-TU ub_overlay when [addr, addr + size) is disjoint.
 //    Thread-safety: all ub_updates mutations (push/prune/bench_frame) and all uniform_range() calls run
 //    on the single replay thread holding replay_mu; background worker threads call ub_thread_off() which
@@ -18,6 +18,7 @@
 
 #include "settings/settings.h"   // (settings_start: mirror_heat_cap_kb)
 #include "vk_internal.h"
+#include "vk_direct_ctx.h"   // (t_ctx: ub_active() reads the stream block's slot inline)
 
 namespace mkwvk {
 
@@ -173,7 +174,7 @@ inline void maybe_populate_read_span(ReadSpan* span_out, const ReadSpanPoolView&
 
 BufferRef gpu_buffer_bind_with_span(uint64_t gpu, uint64_t size, ReadSpan* span_out);
 
-// Conservative [lo, hi) envelope over all entries currently in ub_updates (vk_replay.cpp).
+// Conservative [lo, hi) envelope over all entries currently in the stream's ub_updates (vk_replay.cpp).
 struct UbActiveEnvelope {
     std::atomic<uint32_t> count{0};
     std::atomic<uint64_t> lo{UINT64_MAX};
@@ -217,10 +218,19 @@ struct UbActiveEnvelope {
     }
 };
 
-inline UbActiveEnvelope g_ub_active{};
+/// The envelope of the calling thread's context's stream (vk_replay.cpp's STREAM_OBJECT ub_active_stream, the replay's made
+/// in replay_start): inline, one context access, as the global it was. With no context yet, or the object not made in its
+/// stream block (a Direct stream's first use), ub_active_slow (vk_replay.cpp) makes it
+extern const uint32_t ub_active_stream_slot;
+UbActiveEnvelope& ub_active_slow();
+[[gnu::always_inline]] inline UbActiveEnvelope& ub_active() noexcept {
+    DirectCtx* c = t_ctx;
+    void* p = c ? c->stream->slots[ub_active_stream_slot] : nullptr;
+    return p ? *static_cast<UbActiveEnvelope*>(p) : ub_active_slow();
+}
 
 [[gnu::always_inline]] inline bool ub_active_may_overlap(uint64_t addr, uint64_t size) noexcept {
-    return g_ub_active.may_overlap(addr, size);
+    return ub_active().may_overlap(addr, size);
 }
 
 } // namespace mkwvk

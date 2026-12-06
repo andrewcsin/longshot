@@ -57,9 +57,12 @@ struct Prog { uint64_t serial = 0; struct { uint64_t data = 0; } sd[1]; };
 struct NvnState { bool has_prog = false; Prog prog; };
 struct Rec { uint64_t part = 0; };
 static Rec rec_one, *rec_cur = &rec_one;
-static int rec_parts = 0;
+struct ReplayStream { int rec_parts = 0; uint64_t rec_cur_value = 0; };   // (vk_replay.cpp's stream block: the part state)
+static ReplayStream stream_block;
+static ReplayStream& rstream() { return stream_block; }
+static int& rec_parts = stream_block.rec_parts;
 static const int kMaxParts = 256;
-static uint64_t rec_cur_value = 0;
+static uint64_t& rec_cur_value = stream_block.rec_cur_value;
 static bool dump_on() { return false; }
 static int splits = 0;
 void split_part(VkCommandBuffer&) { splits++, rec_parts++, rec_cur->part++; }

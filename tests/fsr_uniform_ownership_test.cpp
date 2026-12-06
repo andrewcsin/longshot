@@ -109,7 +109,9 @@ std::vector<Use> pending;
 // A slot is recycled through the actual wait/begin functions, not a CPU frame count.
 void read_pending();
 struct Recording { int slot=0; VkCommandBuffer cmd{},upload{}; std::vector<VkCommandBuffer> upload_bufs{}; size_t upload_idx=0; VkCommandPool pool{},upload_pool{};VkFence fence{};uint64_t value=0,batch=0,part=0;bool submitted=false; part_adaptive_fast::UploadSlotState upload_state{}; int adaptive_mode = 2; bool upload_eager = false; };
-thread_local Recording* up_rec=nullptr;
+struct ReplayCtx { Recording* up_rec=nullptr; };   // (vk_replay.cpp's context block: the recording whose uploads are open)
+thread_local ReplayCtx replay_ctx;
+ReplayCtx& rcx() { return replay_ctx; }
 struct {
     std::atomic<uint64_t> parts{0}, lazy_skips{0}, mismatches{0};
     std::atomic<bool> active{false};

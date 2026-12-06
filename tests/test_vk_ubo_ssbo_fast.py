@@ -77,6 +77,13 @@ namespace mkwvk {
 static int g_fail = 0;
 #define CHECK(cond) do { if (!(cond)) { std::printf("FAIL(%d): %s\n", __LINE__, #cond); g_fail++; } } while (0)
 
+// (the stream block's envelope, ub_active(): no context here (t_ctx null), so every read takes ub_active_slow, one object)
+const uint32_t ub_active_stream_slot = 0;
+UbActiveEnvelope& ub_active_slow() {
+    static UbActiveEnvelope envelope;
+    return envelope;
+}
+
 struct FakePool {
     uint64_t lo = 0, hi = 0;
     VkBuffer buffer = VK_NULL_HANDLE;
@@ -416,6 +423,7 @@ static void test_read_span_heat_accounting() {
 }
 
 static void test_ub_active_envelope() {
+    UbActiveEnvelope& g_ub_active = ub_active();
     g_ub_active.set(0, UINT64_MAX, 0);
     CHECK(!ub_active_may_overlap(0x1000, 256));
     CHECK(!ub_active_may_overlap(0, 64));
@@ -591,13 +599,13 @@ def check_source_wiring():
         if "update_bind_stamp_fast();" not in block(mem, fn_sig):
             raise SystemExit(f"FAIL: {fn_sig} missing update_bind_stamp_fast()")
 
-    # vk_replay.cpp wiring: g_ub_active updated on push, prune, and bench_frame
-    if "g_ub_active.push(" not in replay:
-        raise SystemExit("FAIL: vk_replay.cpp missing g_ub_active.push")
-    if "ub_active_recompute();" not in block(replay, "void ub_prune(uint64_t done) {"):
-        raise SystemExit("FAIL: vk_replay.cpp ub_prune missing ub_active_recompute()")
-    if "ub_active_recompute();" not in block(replay, "void bench_frame(int64_t presents) {"):
-        raise SystemExit("FAIL: vk_replay.cpp bench_frame missing ub_active_recompute()")
+    # vk_replay.cpp wiring: the stream's envelope (ub_active()) updated on push, prune, and bench_frame
+    if "ub_active().push(" not in replay:
+        raise SystemExit("FAIL: vk_replay.cpp missing ub_active().push")
+    if "ub_active_recompute(rs);" not in block(replay, "void ub_prune(uint64_t done) {"):
+        raise SystemExit("FAIL: vk_replay.cpp ub_prune missing ub_active_recompute(rs)")
+    if "ub_active_recompute(rs);" not in block(replay, "void bench_frame(int64_t presents) {"):
+        raise SystemExit("FAIL: vk_replay.cpp bench_frame missing ub_active_recompute(rs)")
 
     # vk_draw.cpp wiring: draw_begin_recording, fast_read_bind check-mode heat guard, uniform_range, storage loop, and NO ib/draw_indexed changes
     fast_fn = block(draw, "[[gnu::always_inline]] inline BufferRef fast_read_bind(DrawCtx& dx, uint64_t addr, uint64_t size) {")
@@ -707,6 +715,8 @@ def compile_and_run(cxx, header_text, tmp_dir, name, extra_flags=()):
     d.mkdir(parents=True, exist_ok=True)
     (d / "vk_internal.h").write_text(VK_INTERNAL_STUB, encoding="utf-8")
     (d / "ubo_ssbo_fast.h").write_text(header_text, encoding="utf-8")
+    # (the header reads the stream's envelope through the context, vk_direct_ctx.h: the real one, inline parts only)
+    (d / "vk_direct_ctx.h").write_text((ROOT / "gpu" / "vk" / "vk_direct_ctx.h").read_text(encoding="utf-8"), encoding="utf-8")
     (d / "settings").mkdir(exist_ok=True)
     (d / "settings" / "settings.h").write_text(SETTINGS_STUB, encoding="utf-8")
     cpp = d / "test.cpp"

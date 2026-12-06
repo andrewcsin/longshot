@@ -115,6 +115,15 @@ KEEP = {
         # R: outside the per-op translator in M1 (the load workers' pipeline notes)
         "load_work::note",
     ],
+    "gpu/vk/vk_replay.cpp": [
+        # T: a wait's outcome and a frame wait's time on this thread; the updates a thread's reads see (ub_thread_off); scratch
+        "wait_rec_result", "gf_waited_ns", "ub_limit", "mesh_conv_at_barrier::items",
+        # R: outside the per-op translator in M1 (the replay's pinning, read-backs, presents, the render thread)
+        "replay_pin_depth", "replay_pin_prev", "rb_snap", "rb_tid::id", "inv_count::k", "inv_count::g", "present_shown_at",
+        "present_shown_wait", "present_defer_into", "rt_woke", "rt_woke_max", "rt_home_on",
+    ],
+    # (the envelope of the stream's pending uniform updates: the stream block's now, vk_replay.cpp)
+    "gpu/vk/ubo_ssbo_fast.h": [],
 }
 
 

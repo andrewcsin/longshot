@@ -5241,9 +5241,9 @@ VkDescriptorBufferInfo uniform_range(DrawCtx& dx, const NvnState& s, const Stage
                         if (ubo_ssbo_fast_mismatches <= 20)
                             logf("vk: ubo_ssbo_fast ub_active mismatch (addr=%#llx n=%#llx): may_overlap=0 but ub_overlay=%#llx (count=%u lo=%#llx hi=%#llx)",
                                  (unsigned long long)u.addr, (unsigned long long)n, (unsigned long long)at,
-                                 (unsigned)g_ub_active.count.load(std::memory_order_relaxed),
-                                 (unsigned long long)g_ub_active.lo.load(std::memory_order_relaxed),
-                                 (unsigned long long)g_ub_active.hi.load(std::memory_order_relaxed));
+                                 (unsigned)ub_active().count.load(std::memory_order_relaxed),
+                                 (unsigned long long)ub_active().lo.load(std::memory_order_relaxed),
+                                 (unsigned long long)ub_active().hi.load(std::memory_order_relaxed));
                         ubo_ssbo_fast_log_summary_if_due();
                     }
                     FINE_N(FC_UBO_OVERLAY, 1);

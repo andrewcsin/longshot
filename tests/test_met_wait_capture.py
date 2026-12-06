@@ -66,8 +66,8 @@ def main():
     need("!async_on()" in on, "a met wait stops on the submitting thread only")
 
     wait = replay[replay.index("case NOP_WAIT_EVENT:"):replay.index("case NOP_REPORT_COUNTER:")]
-    met = wait[wait.index("if (event_wait_met(have, w.mode, w.value)) {"):wait.index("} else if (suspend_ok) {")]
-    cond = "if (suspend_ok && p != met_resumed_at && met_wait_capture_on() && cpu_signal_uncaptured(w.gpu)) {"
+    met = wait[wait.index("if (event_wait_met(have, w.mode, w.value)) {"):wait.index("} else if (rc.suspend_ok) {")]
+    cond = "if (rc.suspend_ok && p != rc.met_resumed_at && met_wait_capture_on() && cpu_signal_uncaptured(w.gpu)) {"
     need(cond in met, "the met branch no longer asks whether the signal is followed by a capture")
     stop = block(met, cond)
     need("suspend_at = p;" in stop and "return;" in stop, "a met wait with an uncaptured signal must stop as an unmet one does")

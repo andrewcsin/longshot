@@ -115,7 +115,7 @@ def source_checks(src):
             barrier.index("mesh_conv_at_barrier(cmd, p + h.size, end);"):
         fail("vk_replay.cpp: the batch is not scanned right after the game's full barrier")
     loop = block(replay, "void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActorSnapshot& turf_actor")
-    rescan = "if (p == mesh_rescan_at) mesh_conv_at_barrier(cmd, p + h.size, end, true);"
+    rescan = "if (p == rc.mesh_rescan_at) mesh_conv_at_barrier(cmd, p + h.size, end, true);"
     if rescan not in loop or loop.index(rescan) < loop.index("switch (h.op) {") or             loop.index(rescan) < loop.index("early_split(cmd);"):
         fail("vk_replay.cpp: the scan after the op that ended the last one is not made once the op (and a part's end) is recorded")
     if "da.op = p;" not in between(replay, "        case NOP_DRAW_MESH: {", "        case NOP_DISPATCH: {"):

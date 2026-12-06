@@ -725,11 +725,21 @@ struct EpochCounter {
 };
 
 @UB_UPDATE_STRUCT@
-static std::deque<UbUpdate> ub_updates;
 static EpochCounter ub_list_epoch;
 static thread_local size_t ub_limit = SIZE_MAX;
-static size_t ub_first_of_recording = 0;
-static uint64_t rec_value_now = 1;
+struct Recording;
+@UB_CTX_STRUCTS@
+struct ReplayStream {   // (vk_replay.cpp's stream block: the members of it ub_overlay reads)
+    std::deque<UbUpdate> ub_updates;
+    size_t ub_first_of_recording = 0;
+    uint64_t rec_value_now = 1;
+};
+static ReplayCtx g_rc;
+static ReplayStream g_rs;
+static ReplayCtx& rcx() { return g_rc; }
+static ReplayStream& rstream() { return g_rs; }
+static std::deque<UbUpdate>& ub_updates = g_rs.ub_updates;
+static size_t& ub_first_of_recording = g_rs.ub_first_of_recording;
 static uint64_t memory_capture_view() {
     g_cap_view_reads++;
     return g_cap_view;
@@ -982,7 +992,10 @@ def build_and_run(cxx, tmp):
     # Part C extractions (ub_overlay)
     ub_struct = block(replay_src, "struct UbUpdate {") + ";"
     ub_gap_fn = block(replay_src, "bool ub_gap(")
-    ub_cache_start = replay_src.index("struct UbGapCache {")
+    # (the memos' types and vk_replay.cpp's context block, then the gap, word and copy memos and ub_overlay)
+    ub_ctx = replay_src[replay_src.index("struct UbGapCache {"):replay_src.index("struct ReplayCtx {")]
+    ub_ctx += block(replay_src, "struct ReplayCtx {") + ";"
+    ub_cache_start = replay_src.index("bool ub_gap8_on() {")
     ub_cache_end = replay_src.index("bool ub_read(", ub_cache_start)
     ub_cache_and_overlay = replay_src[ub_cache_start:ub_cache_end]
 
@@ -1002,6 +1015,7 @@ def build_and_run(cxx, tmp):
         .replace("@MEM_TYPES@", mem_types)
         .replace("@MEM_ACTUAL@", mem_actual)
         .replace("@UB_UPDATE_STRUCT@", ub_struct)
+        .replace("@UB_CTX_STRUCTS@", ub_ctx)
         .replace("@UB_GAP_FN@", ub_gap_fn)
         .replace("@UB_CACHE_AND_OVERLAY@", ub_cache_and_overlay)
         .replace("@DESC_WRITER_STRUCT@", desc_writer)

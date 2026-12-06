@@ -1135,6 +1135,8 @@ typedef struct Pop {
     uint8_t *pix;
     uint32_t pw, ph, pcap;
     int fresh;
+    uint8_t *spare;   /* (the window's thread's: the picture swapped out of pix to be painted, its buffer reused) */
+    uint32_t scap;
     HBITMAP dib;   /* (the window's thread's: what UpdateLayeredWindow takes, kept while its size holds) */
     void *dib_bits;
     uint32_t dw, dh;
@@ -1243,10 +1245,21 @@ static void pop_paint(HWND w) {
     HBITMAP bmp = NULL;
     int first = 0;
     POINT at = {0, 0};
+    const uint8_t *pic = NULL;
     AcquireSRWLockExclusive(&pop_lock);
     Pop *p = pop_of_window(w);
     if (p && p->fresh && p->pix) {
-        pw = p->pw, ph = p->ph;
+        /* (swapped out, no copy: the premultiply below runs after the lock is let go, so a present that hands the next
+           picture never waits for its per-pixel loop) */
+        uint8_t *const t = p->spare;
+        const uint32_t tcap = p->scap;
+        p->spare = p->pix, p->scap = p->pcap, p->pix = t, p->pcap = tcap;
+        pic = p->spare, pw = p->pw, ph = p->ph;
+        p->fresh = 0;   /* (so the next picture posts again, even when this one could not be painted) */
+    }
+    ReleaseSRWLockExclusive(&pop_lock);
+    /* (spare, the DIB and shown are this thread's alone: popouts_sync, which frees them, runs on it too) */
+    if (pic) {
         if (!p->dib || p->dw != pw || p->dh != ph) {   /* (made again only when its size changed) */
             if (p->dib) DeleteObject(p->dib);
             BITMAPINFO bi;
@@ -1261,7 +1274,7 @@ static void pop_paint(HWND w) {
         if (p->dib && p->dib_bits) {
             /* (premultiplied as Windows takes it: no colour above its alpha, which an sRGB image's encoding can leave at
                an edge's partly covered pixels) */
-            const uint8_t *s = p->pix;
+            const uint8_t *s = pic;
             uint8_t *d = (uint8_t *)p->dib_bits;
             for (size_t i = 0, n = (size_t)pw * ph; i < n; i++, s += 4, d += 4) {
                 const uint8_t a = s[3];
@@ -1271,9 +1284,7 @@ static void pop_paint(HWND w) {
             first = !p->shown;
             p->shown = 1;
         }
-        p->fresh = 0;   /* (so the next picture posts again, even when this one could not be painted) */
     }
-    ReleaseSRWLockExclusive(&pop_lock);
     if (bmp) {
         HGDIOBJ old = SelectObject(mem, bmp);
         SIZE size = {(LONG)pw, (LONG)ph};
@@ -1477,7 +1488,7 @@ static void popouts_sync(void) {
         float size[2] = {p->size[0], p->size[1]};
         if (!p->made && p->w) {
             gone = p->w;
-            free(p->pix);
+            free(p->pix), free(p->spare);
             if (p->dib) DeleteObject(p->dib);
             memset(p, 0, sizeof *p);
         } else if (p->made && p->w && !p->titled) {

@@ -238,6 +238,12 @@ def check_popouts(c):
     c.true("host/display.c: a paint message that could not be posted clears fresh, so the next picture posts again",
            "if (to && !PostMessageW(to, WM_APP + 18, 0, 0)) {" in show
            and 0 <= show.find("if (to && !PostMessageW(") < show.find("if (p) p->fresh = 0;"))
+    paint = block(win, "static void pop_paint(HWND w) {")
+    held = paint[paint.find("AcquireSRWLockExclusive(&pop_lock);"):paint.find("ReleaseSRWLockExclusive(&pop_lock);")]
+    c.true("host/display.c: a pop-out's picture is swapped out under the lock and premultiplied after it is let go "
+           "(a present handing the next picture never waits for the per-pixel loop)",
+           "p->spare = p->pix" in held and "p->fresh = 0;" in held and "for (size_t i = 0" not in held
+           and "const uint8_t *s = pic;" in paint and "free(p->pix), free(p->spare);" in win)
     c.true("host/display.c: a pop-out window's close hides it and tells UI, never ends the game",
            "p->close = 1" in proc and "hos_window_closed_exit" not in proc)
     # (a text field in a pop-out takes Ctrl+V and Shift+Insert as the game window's does: the clipboard's first line)

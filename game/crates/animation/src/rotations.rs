@@ -7,7 +7,7 @@
 //!   returns a value; the scratch registers it leaves are read by no caller.
 //! - `f_814f5430`: one bone's rotation (its result at x1) as the three rows of its local matrix (48 bytes at x0), from
 //!   its quaternion or its three angles (then through the library's sine and cosine coefficients, through their
-//!   cells). It returns 1 in x0.
+//!   cells, which the hook reads on that way only, as the routine does). It returns 1 in x0.
 //!
 //! The game reads the result, the blender's mode byte, the table and its cell after it has written part of the record:
 //! a record over any of them is left to it (the kernel's interface takes them apart). The rows are written after
@@ -25,8 +25,9 @@ use native_hook::mem::overlaps;
 
 use crate::ffi::{self, BLEND_RESULT, COEF_BYTES, RECORD_WRITTEN, ROWS_BYTES, SINCOS_BYTES};
 use crate::layout::{
-    BLEND_FN, BLEND_QUAT_FN, BLENDER_MODE, BLENDER_X, BONE_X, COS_COEF_CELL, MODE_MULTIPLY, RECORD_STRIDE, RECORDS_X,
-    RESULT_X, ROT_ROWS_FN, ROWS_OUT_X, ROWS_RESULT_X, ROWS_RETURNS, SIN_COEF_CELL, SINCOS_CELL, WEIGHT_V,
+    BLEND_FN, BLEND_QUAT_FN, BLENDER_MODE, BLENDER_X, BONE_X, COS_COEF_CELL, KIND_QUAT, MODE_MULTIPLY, RECORD_STRIDE,
+    RECORDS_X, RESULT_KIND, RESULT_ROTATION, RESULT_X, ROT_ROWS_FN, ROWS_OUT_X, ROWS_RESULT_X, ROWS_RETURNS,
+    SIN_COEF_CELL, SINCOS_CELL, WEIGHT_V,
 };
 use crate::stats::{Piece, Reason};
 use crate::whole::{self, Region, Ret, Whole};
@@ -199,6 +200,9 @@ impl Whole for BlendQuat {
     }
 }
 
+/// What the rows kernel is given for the coefficient tables on the quaternion way, which reads neither.
+static NO_COEF: [u8; COEF_BYTES] = [0; COEF_BYTES];
+
 /// The rows' staged answer: where they go, and their bytes.
 pub(crate) struct RowsStaged {
     at: u64,
@@ -223,17 +227,35 @@ impl Whole for RotRows {
     }
     fn answer(c: &Ctx, s: &mut RowsStaged) -> Result<(), Reason> {
         let (out, res) = (c.x[ROWS_OUT_X], c.x[ROWS_RESULT_X]);
-        let r = host(res, BLEND_RESULT as u64).ok_or(Reason::Range)?;
-        const _: () = assert!(COS_COEF_CELL == SIN_COEF_CELL + 8);
-        let mut cells = [0; 16];
-        if !crate::read(SIN_COEF_CELL, &mut cells) {
+        host(res, BLEND_RESULT as u64).ok_or(Reason::Range)?;
+        // The result's bytes the routine reads, as it reads them: the kind byte, then the quaternion or the three
+        // angles. The kernel takes this copy, so it goes the way the hook read; the other bytes stay zero (it reads
+        // none of them).
+        let mut r = [0u8; BLEND_RESULT];
+        if !crate::read(res.wrapping_add(RESULT_KIND as u64), &mut r[RESULT_KIND..=RESULT_KIND]) {
             return Err(Reason::Range);
         }
-        let cells = u128::from_le_bytes(cells);
-        let (sa, ca) = (cells as u64, (cells >> 64) as u64);
-        let sc = host(sa, COEF_BYTES as u64).ok_or(Reason::Range)?;
-        let cc = host(ca, COEF_BYTES as u64).ok_or(Reason::Range)?;
-        if (kernels().rows)(r, s.rows.as_mut_ptr(), sc, cc) == 0 {
+        let quat = r[RESULT_KIND] & KIND_QUAT != 0;
+        let rotation = &mut r[RESULT_ROTATION..RESULT_ROTATION + if quat { 16 } else { 12 }];
+        if !crate::read(res.wrapping_add(RESULT_ROTATION as u64), rotation) {
+            return Err(Reason::Range);
+        }
+        // (the coefficients' cells and tables only on the angles' way, the only one that reads them)
+        let (sc, cc) = if quat {
+            (NO_COEF.as_ptr(), NO_COEF.as_ptr())
+        } else {
+            const _: () = assert!(COS_COEF_CELL == SIN_COEF_CELL + 8);
+            let mut cells = [0; 16];
+            if !crate::read(SIN_COEF_CELL, &mut cells) {
+                return Err(Reason::Range);
+            }
+            let cells = u128::from_le_bytes(cells);
+            let (sa, ca) = (cells as u64, (cells >> 64) as u64);
+            let sc = host(sa, COEF_BYTES as u64).ok_or(Reason::Range)?;
+            let cc = host(ca, COEF_BYTES as u64).ok_or(Reason::Range)?;
+            (sc.cast_const(), cc.cast_const())
+        };
+        if (kernels().rows)(r.as_ptr(), s.rows.as_mut_ptr(), sc, cc) == 0 {
             return Err(Reason::Kernel(0));
         }
         s.at = out;

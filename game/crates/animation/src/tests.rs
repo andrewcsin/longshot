@@ -418,6 +418,13 @@ fn the_rotation_rows_store_and_return_one() {
     assert_eq!(run("animation.rotRows", &mut c), 0);
     assert_eq!((c.x[0], fake::read(ROWS, 48)), (ROWS, vec![0xaa; 48]));
     assert_eq!(stats::total_why(Piece::RotRows, Reason::Range), 1);
+    // the quaternion way reads no coefficient cell: answered whatever the cells hold
+    let mut c = rows(true);
+    fake::write_u64(SIN_COEF_CELL, OUTSIDE);
+    let want = rows_kernel().expect("the kernel does this call");
+    assert_eq!(run("animation.rotRows", &mut c), 1);
+    assert_eq!((c.x[0], fake::read(ROWS, 48)), (1, want));
+    assert_eq!(stats::total_why(Piece::RotRows, Reason::Range), 1);
 }
 
 #[test]

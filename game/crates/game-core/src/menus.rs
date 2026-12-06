@@ -1960,6 +1960,84 @@ mod tests {
         assert_eq!(at(900.0, 600.0), 0, "Collection's heart piece, its page not shown");
     }
 
+    #[test]
+    fn the_pause_menus_slots_take_the_mouse_over_their_frames_only() {
+        // (A pause menu slot's hit box is the game's touch box: Pa_HeadEquip_00's is 800 wide for a hexagon about 300
+        // across, and mirrored about the slot it was 1200; boxes one above the other were grown to meet over the gap
+        // between them. The mouse took a slot from far off its frame. Now each slot takes it over its frame as drawn,
+        // through its slot layout's root pane, centred on the slot.)
+        const SCREEN: u64 = 0x5400_0000;
+        host_sys::fake::reset();
+        host_sys::fake::map(SCREEN, 0x10000);
+        let page = |at: u64, name: &str| {
+            let [a, b, c] = layout::PAGE_NAME_WALK;
+            host_sys::fake::write_u64(at + a, at + 0x100);
+            host_sys::fake::write_u64(at + 0x100 + b, at + 0x200);
+            host_sys::fake::write_u64(at + 0x200 + c, at + 0x300);
+            host_sys::fake::write(at + 0x300, name.as_bytes());
+            at
+        };
+        let equipment = page(SCREEN + 0xc000, layout::PAGES[1]);
+        let items = page(SCREEN + 0xd000, layout::PAGES[2]);
+        let f = |a: u64, v: f32| host_sys::fake::write_u32(a, v.to_bits());
+        // (a slot: its button (owner, focus state, name), its hit box (B_Hit_00, about the slot's centre) in its slot
+        // layout, whose first pane (the root) is at the slot's centre at a scale, and the next pane the picture's)
+        let slot = |at: u64, owner: u64, name: &str, (cx, cy, s): (f32, f32, f32), hit: (f32, f32, f32, f32)| {
+            let (bx, lay, root) = (at + 0x100, at + 0x300, at + 0x500);
+            host_sys::fake::write_u64(at + layout::PANE_OWNER, owner);
+            host_sys::fake::write_u64(at + 0x18, at + 0x280);
+            host_sys::fake::write(at + 0x280, format!("{name}\0").as_bytes());
+            host_sys::fake::write_u64(at + 0x58, bx);
+            host_sys::fake::write_u64(bx + 0x18, lay);
+            host_sys::fake::write_u64(lay + 0x100, root);
+            for (pane, sc) in [(bx, 1.0), (bx + 0xb0, s), (root, s)] {
+                f(pane + layout::BOX_MATRIX, sc);
+                f(pane + layout::BOX_MATRIX + 16, sc);
+                f(pane + layout::BOX_MATRIX + 36, cx);
+                f(pane + layout::BOX_MATRIX + 40, cy);
+            }
+            let (x0, x1, y0, y1) = hit;
+            for (i, v) in [x0 * s, y0 * s, (x1 - x0) * s, (y1 - y0) * s].into_iter().enumerate() {
+                f(bx + layout::BOX_RECT + 4 * i as u64, v);
+            }
+            at
+        };
+        // (Equipment: the hexagon under the tunics, its hit box 800 wide; Items: a slot whose hit box covers only the
+        // right of its frame, at a scale of 0.9, and two squares one above the other 300 apart)
+        let head =
+            slot(SCREEN + 0x1000, equipment, "Pa_HeadEquip_00", (-1500.0, -700.0, 1.0), (-194.0, 606.0, -160.0, 160.0));
+        let five = slot(SCREEN + 0x1800, items, "Pa_ItemIcon_05", (-1886.0, -278.0, 0.9), (30.0, 130.0, -110.0, 110.0));
+        let upper = slot(SCREEN + 0x2000, items, "Pa_ItemIcon_17", (-1000.0, 0.0, 1.0), (-130.0, 130.0, -110.0, 110.0));
+        let lower =
+            slot(SCREEN + 0x2800, items, "Pa_ItemIcon_18", (-1000.0, -300.0, 1.0), (-130.0, 130.0, -110.0, 110.0));
+        let list = [head, five, upper, lower];
+        for (i, b) in list.iter().enumerate() {
+            let node = SCREEN + 0x200 + 0x40 * i as u64;
+            if i == 0 {
+                host_sys::fake::write_u64(SCREEN + 144, node);
+            }
+            host_sys::fake::write_u64(node + 24, *b);
+            let next = if i + 1 < list.len() { node + 0x40 } else { 0 };
+            host_sys::fake::write_u64(node + 8, next);
+        }
+        let at = |x: f32, y: f32| {
+            let mut h = Hit { x, y, ..Hit::EMPTY };
+            hit_test(SCREEN, &mut h);
+            h.hit
+        };
+        host_sys::fake::write(head + 56, &[3]);
+        assert_eq!(at(-1500.0 - 150.0, -700.0 + 130.0), head, "the hexagon's corner");
+        assert_eq!(at(-1500.0 + 400.0, -700.0), 0, "right of the hexagon, inside its hit box");
+        assert_eq!(at(-1500.0 - 400.0, -700.0), 0, "left of it, inside the hit box mirrored");
+        host_sys::fake::write(head + 56, &[0]);
+        host_sys::fake::write(upper + 56, &[3]);
+        assert_eq!(at(-1886.0 - 0.9 * 125.0, -278.0), five, "the left of its frame, off its hit box");
+        assert_eq!(at(-1886.0 + 0.9 * 140.0, -278.0), 0, "past its frame's right");
+        assert_eq!(at(-1000.0, -120.0), upper, "the upper square's frame, below its hit box");
+        assert_eq!(at(-1000.0, -150.0), 0, "between the two squares: neither");
+        assert_eq!(at(-1000.0, -180.0), lower);
+    }
+
     /// The tests that read or write the process's menu state ([`MAP_PAGE`]) run one at a time.
     static MENU_STATE: Mutex<()> = Mutex::new(());
 

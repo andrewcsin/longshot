@@ -111,10 +111,12 @@ kept and refused unless it is clang; with none named, cc's default if it is clan
 system whose `cc` is GCC), else an error naming the compiler. The kernels were written and proven with clang. Four of
 them read the x86 float control (MXCSR) and put it back: the relative placement sets flush to zero for a stretch (on
 a flush-to-zero call), the EPA box sets its own working control, the vertex box clears flush to zero where the host
-had it set, and the body box changes nothing in between. The EPA box keeps its float operations inside that stretch
-with `#pragma STDC FENV_ACCESS ON`; the relative placement and the vertex box have no such pragma and rely on clang
-keeping their order. Each kernel is exact at x86-64 and at x86-64-v3 (its interface asks both). Longshot's toolchain
-is clang on both platforms (tools.lock's llvm-mingw on Windows, clang on Linux).
+had it set, and the body box changes nothing in between. Each of them keeps its float operations inside that stretch:
+the EPA box with `#pragma STDC FENV_ACCESS ON`, the relative placement, the vertex box and the body box by `build.rs`
+compiling them with `-ffp-model=strict` (its `FENV` list), which clang documents as that pragma over the whole file;
+`-ffp-contract=off` still follows it. A kernel that writes MXCSR goes in that list or carries the pragma. Each kernel
+is exact at x86-64 and at x86-64-v3 (its interface asks both). Longshot's toolchain is clang on both platforms
+(tools.lock's llvm-mingw on Windows, clang on Linux).
 
 ## The float status
 

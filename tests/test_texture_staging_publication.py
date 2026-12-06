@@ -21,7 +21,7 @@ def main():
     a = p.parse_args()
     tex = (a.source / "gpu/vk/vk_texture.cpp").read_text(encoding="utf-8")
     vma = (a.source / "gpu/vk/vk_vma.cpp").read_text(encoding="utf-8")
-    actual = block(tex, "struct Arena {") + ";\nstd::vector<Arena> arenas;\nconstexpr uint64_t kArena=kModelArena;\n"
+    actual = block(tex, "struct Arena {") + ";\nstd::vector<Arena> arenas;\nstd::mutex arenas_mu;\nconstexpr uint64_t kArena=kModelArena;\n"
     actual += block(tex, "struct Staging {") + ";\n" + block(tex, "Staging staging(")
     actual += "\n" + block(vma, "void flush_mapped_range(")
     astc = block(tex, "bool upload_astc_gpu(")

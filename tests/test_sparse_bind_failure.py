@@ -15,6 +15,7 @@ FIXTURE = r"""
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -36,6 +37,7 @@ struct Texture {
     VkSparseImageMemoryRequirements sparse_req{};
     uint32_t sparse_type = 0;
     VkDeviceSize sparse_align = 65536;
+    std::atomic<bool> retired{false};   // (vk_texture.h: out of the table, M1 3d)
     uint64_t bytes = 0;
 };
 uint64_t total_bytes = 0;

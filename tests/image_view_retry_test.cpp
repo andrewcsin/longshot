@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <mutex>
 #include <new>
 #include <set>
 #include <string>
@@ -35,6 +36,8 @@ struct Texture {
     uint32_t width=64, height=64, levels=4, skip=0, layers=2, depth=8, id=1;
     uint64_t gpu=0x1000, view_failed_frame=0; bool astc=false, bc=false, cube=false;
     ViewMap views;
+    std::recursive_mutex mu;   // (vk_texture.h: its views and contents' state)
+    std::atomic<bool> retired{false};
     PackImage* pack = nullptr;
 };
 struct nvn_texdesc { unsigned swizzle_r=0, swizzle_g=1, swizzle_b=2, swizzle_a=3; int format=42; };

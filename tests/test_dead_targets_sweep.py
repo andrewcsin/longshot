@@ -99,7 +99,7 @@ def wiring():
     sweep = block(tex, "void dead_targets_sweep(uint64_t completed)")
     for part in ("dead_min_unused_presents()", "dead_targets::candidate(frame_no, tex->last_frame, need, tex->last_value, completed,",
                  "tex->levels == 1 && (tex->layers == 1 || target_layers_over_on()) &&", "target_overlap::ShiftedOver over{lo, hi, tex->last_frame};",
-                 "(*it)->last_written", "destroy_later(*tex, completed);", "forget_gpu(tex);", "remade.erase(tex);", "textures.erase(it)"):
+                 "(*it)->last_written", "destroy_later(*tex, completed);", "forget_gpu(tex);", "remade.erase(tex);", "table_retire(gone);"):
         need(part in sweep, "the sweep: " + part)
     # (the sweep runs at every present: it walks the rendered textures' list, not the whole table, and every texture that
     # leaves the table has left that list first, so the list never holds a pointer the table has freed)
@@ -110,21 +110,19 @@ def wiring():
     need("if (!tex->first_render_frame) tex->first_render_frame = frame_no, rendered_targets.push_back(tex);" in rendered,
          "a texture joins rendered_targets when it is first rendered into, once")
     need(tex.count("rendered_targets.push_back(") == 1, "rendered_targets is added to in one place")
-    erases = tex.count("textures.erase(")
-    guarded = tex.count("    rendered_forget(gone);\n    for (auto it = textures.begin(); it != textures.end() && !gone.empty();) {\n"
-                        "        if (gone.erase(it->second.get())) it = textures.erase(it);")
+    # (M1 3d: every erase from the table is table_retire's, which takes the textures out of rendered_targets first)
+    retire = block(tex, "template <class Set> void table_retire(Set& gone)")
+    need(tex.count("textures.erase(") == 1 and "textures.erase(it)" in retire and
+         retire.index("rendered_forget(gone);") < retire.index("textures.erase(it)") and " textures.clear(" not in tex,
+         "every texture erase is table_retire's, after rendered_forget")
     release = block(tex, "void texture_released(const nvn_tex* t)")
     if "if (t->output_preview)" in release:
         branch = block(release, "if (t->output_preview)")
-        remove_target = branch.find("std::erase(rendered_targets, &texture);")
         destroy = branch.find("destroy_later(texture, completed_value);")
         forget = branch.find("forget_gpu(&texture);")
-        erase = branch.find("textures.erase(it)")
-        need(branch.count("textures.erase(") == 1 and 0 <= remove_target < destroy < forget < erase,
+        retire_at = branch.find("table_retire(gone);")
+        need(0 <= destroy < forget < retire_at and "gone.insert(&texture);" in branch,
              "preview release removes tracking and defers destruction before erasing the texture")
-        guarded += 1
-    need(erases > 0 and erases == guarded and "textures.clear(" not in tex,
-         "every texture erase (%d) must remove the rendered target first (%d are guarded)" % (erases, guarded))
     for part in ("flush_textures", "flush_texture(", "readback"):
         need(part not in sweep, "the sweep writes nothing back (%s)" % part)
     every = block(tex, "uint64_t dead_every_presents()")

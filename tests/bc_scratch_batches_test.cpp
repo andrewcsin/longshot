@@ -3,6 +3,7 @@
 // upload_astc_gpu() that form a run. The scratch has bc_layers() layers: no run may be larger, each must start at the
 // scratch's first layer, and a request larger than the scratch must come out whole, in order, as several runs.
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>

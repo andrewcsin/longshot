@@ -97,6 +97,8 @@ KEEP = {
         # R: outside the per-op translator in M1 (compaction, the dead targets' sweep, retirement, the frame's work)
         "compact_step::moves", "compact_step::regions", "dead_targets_sweep::spans", "dead_targets_sweep::by_start",
         "dead_targets_sweep::gone_vec", "dead_targets_sweep::gone_legacy", "finalized_obsolete::written", "texture_frame::d",
+        # T: per thread by nature (M1 3d): whether this thread holds the texture table's lock, so that it takes it no more
+        "tex_mu_held",
     ],
     # (the barrier bookkeeping's and the upload deferral's declarations: none kept, the context's now, vk_texture.cpp)
     "gpu/vk/vk_work.h": [],

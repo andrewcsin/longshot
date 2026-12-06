@@ -17,6 +17,7 @@
 #include <initializer_list>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -49,6 +50,7 @@ GpuOwnedBTree gpu_owned_btree;
 // (RX_VK_TEX_BTREE_GET_FAST, the run's FAST: 0 the map, 1 the tree, 2 both, compared)
 int tex_btree_fast_cur_mode() { static const int m = std::getenv("FAST") ? std::atoi(std::getenv("FAST")) : 0; return m; }
 void sync_gpu_owned_mode(int) {}   // (both hold every range here)
+std::mutex gpu_owned_mu;
 std::atomic<uint64_t> chk_checks{0}, chk_hits{0}, chk_mismatches{0};
 std::unordered_map<uint64_t, uint64_t> written_since_release;   // (guest address -> how many bytes of its storage the CPU has written)
 bool flushable(const Texture& t) { return t.flush_ok; }

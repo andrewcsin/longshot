@@ -39,8 +39,8 @@ def check_source():
         raise SystemExit("vk_texture.cpp: the textures' pool is no longer tried before the render targets' pool and blocks")
     # (while a pass is open nothing of the pool is freed: VMA holds the allocations it listed)
     frame = block(tex, "void texture_frame(uint64_t completed)")
-    step_at, sweep = frame.index("compact_step(completed);"), frame.index("for (auto it = dead.begin(); it != dead.end();) {")
-    if not step_at < sweep or "if (compact.in_pass) break;" not in frame[sweep:sweep + 400]:
+    step_at, sweep = frame.index("compact_step(completed);"), frame.index("dead_reap(completed);")
+    if not step_at < sweep or "if (compact.in_pass || dead.empty()) return;" not in block(tex, "void dead_reap(uint64_t completed)"):
         raise SystemExit("vk_texture.cpp: the dead list is no longer held while a compaction pass is open")
     need("vk_texture.cpp: texture_frame()", frame,
          ["vram_compact::reclaimable(block_free, pool_free)", "vram_compact::pressed(used, allowed)",

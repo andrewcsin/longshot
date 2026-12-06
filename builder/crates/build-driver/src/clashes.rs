@@ -20,12 +20,17 @@ enum Need {
     Masked(sites::MaskedWord),
 }
 
+/// Any call (`bl`), as a signature word reads it.
+const ANY_CALL: sites::MaskedWord = sites::MaskedWord { value: 0x9400_0000, mask: 0xfc00_0000 };
+
 /// The words a site needs, by word index: its signature's and its guards' as their words read them (a change to a
-/// bit a signature word ignores, such as a call's target where it takes any call, leaves the site found), the word it
-/// is hooked at, and a jump's target. A site placed before an instruction (`before`, `jump`) does not read that
-/// instruction: there, the word its signature covers needs only what the signature reads. Any other form at an
-/// instruction (it replaces it, narrows its branch or runs after its call) needs it as it is. `entry`: its function's
-/// entry, a word index; `at`: its signature's first word, when found by one.
+/// bit a signature word ignores leaves the site found), the word it is hooked at, and a jump's target. The word it is
+/// hooked at is needed as it is, but for one case: a call its signature takes with any target, where the site either
+/// lets it run (`before`) or skips that call alone (a `jump` to the next instruction). Whichever function the call
+/// reaches, the site then runs or skips it whole, so a mod may point it at its own. Any other instruction a site is
+/// placed at stays: a site that replaces it, narrows its branch or runs after its call reads it, and a jump site's
+/// branch pointed elsewhere would be passed by the site's jump to its own place. `entry`: its function's entry, a word
+/// index; `at`: its signature's first word, when found by one.
 fn needs(c: &sites::CodeSite, at: Option<usize>, entry: i64) -> BTreeMap<i64, Need> {
     let mut out = BTreeMap::new();
     let mut masked = |start: i64, sig: &sites::Signature| {
@@ -41,8 +46,12 @@ fn needs(c: &sites::CodeSite, at: Option<usize>, entry: i64) -> BTreeMap<i64, Ne
     }
     if let Some(off) = c.offset {
         let k = entry + if c.form.at_offset() { (off / 4) as i64 } else { 0 };
-        let before = matches!(c.form, sites::Form::Before | sites::Form::Jump);
-        if !before || !out.contains_key(&k) {
+        let runs_or_skips_it = match c.form {
+            sites::Form::Before => true,
+            sites::Form::Jump => c.to == Some(off + 4),
+            _ => false,
+        };
+        if !(runs_or_skips_it && out.get(&k) == Some(&Need::Masked(ANY_CALL))) {
             out.insert(k, Need::Exact);
         }
     }
@@ -168,47 +177,56 @@ pub fn refuse(main: &Nso, tables: &sites::Tables, files: &mut [PatchFile]) -> Re
 mod tests {
     use super::*;
 
-    fn site(form: sites::Form, offset: u64, to: Option<u64>) -> sites::CodeSite {
+    // (an invented site: three plain words, then any call at +0x18 or, in `BRANCH`, any branch there, then a word;
+    // the function at a made-up address)
+    const CALL: &str = "11111111 22222222 33333333 94000000/fc000000 44444444";
+    const BRANCH: &str = "11111111 22222222 33333333 14000000/fc000000 44444444";
+
+    fn site(form: sites::Form, signature: &str, to: Option<u64>) -> sites::CodeSite {
         sites::CodeSite {
-            function: 0x833e98f0,
+            function: 0x8012_3400,
             form,
-            offset: Some(offset),
+            offset: Some(0x18),
             point: None,
             to,
             can_return: false,
             rule: None,
             wrapper: None,
-            // (items.shortcutConfirm's: four moves, any call, a load)
-            signature: Some(
-                sites::Signature::parse("52800023 52800024 2a1903e2 aa1503e1 94000000/fc000000 f9403668").unwrap(),
-            ),
-            signature_offset: 0x1b4,
+            signature: Some(sites::Signature::parse(signature).unwrap()),
+            signature_offset: 0xc,
             inside: None,
             fingerprint: None,
             guards: Vec::new(),
         }
     }
 
-    /// A mod that points a call to its own code where a site placed before that call takes any call (Super Hero
-    /// Boost's quick select at items.shortcutConfirm's `bl`): the site is still found and still runs before the
-    /// call, so the patch is not refused. A change to a bit the signature reads, to a jump's target, or to the call a
-    /// site replaces or runs after is.
+    /// A mod that points a call to its own code where a site runs before that call, or skips that call alone, and its
+    /// signature takes any call there (Super Hero Boost's quick select at items.shortcutConfirm, a jump past one `bl`):
+    /// the site is still found and still runs or skips the call whole, so the patch is not refused. Refused: a change
+    /// to a bit the signature reads, to a jump's target, to a branch where a jump site is placed (its jump would pass
+    /// the branch's new place), to a call a jump skips more than, and to the call a site replaces or runs after.
     #[test]
-    fn a_call_retargeted_where_the_site_takes_any_call_is_no_clash() {
-        // (the signature at word 0x6d, the entry at word 0x6d - 0x1b4/4, the call at entry + 0x1c4/4 = word 0x71)
-        let (at, entry) = (0x6d_usize, 0x6d_i64 - 0x1b4 / 4);
-        let call = entry + 0x1c4 / 4;
+    fn a_call_retargeted_where_the_site_runs_or_skips_it_whole_is_no_clash() {
+        // (the signature at word 0x40, the entry 0xc / 4 words before it, the site's word at entry + 0x18 / 4)
+        let (at, entry) = (0x40_usize, 0x40_i64 - 3);
+        let word = entry + 6;
         let changed = |k: i64, w: u32| BTreeMap::from([(k, w)]);
-        let jump = needs(&site(sites::Form::Jump, 0x1c4, Some(0x1c8)), Some(at), entry);
-        assert_eq!(stopped(&jump, &changed(call, 0x94612345)), None, "another call at the jump site's call");
-        assert_eq!(stopped(&jump, &changed(call, 0x14612345)), Some(call), "a branch where the signature has a call");
-        assert_eq!(stopped(&jump, &changed(call - 1, 0xaa1603e1)), Some(call - 1), "a word the signature reads");
-        assert_eq!(stopped(&jump, &changed(entry + 0x1c8 / 4, 0x94612345)), Some(entry + 0x72), "the jump's target");
-        let before = needs(&site(sites::Form::Before, 0x1c4, None), Some(at), entry);
-        assert_eq!(stopped(&before, &changed(call, 0x94612345)), None, "before the call");
-        for form in [sites::Form::Replace, sites::Form::After] {
-            let n = needs(&site(form, 0x1c4, None), Some(at), entry);
-            assert_eq!(stopped(&n, &changed(call, 0x94612345)), Some(call), "{form:?}: the call itself");
+        let jump = needs(&site(sites::Form::Jump, CALL, Some(0x1c)), Some(at), entry);
+        assert_eq!(stopped(&jump, &changed(word, 0x9461_2345)), None, "another call where the jump skips only it");
+        assert_eq!(stopped(&jump, &changed(word, 0x1461_2345)), Some(word), "a branch where the signature has a call");
+        assert_eq!(stopped(&jump, &changed(word - 1, 0x3333_3334)), Some(word - 1), "a word the signature reads");
+        assert_eq!(stopped(&jump, &changed(word + 1, 0x9461_2345)), Some(word + 1), "the jump's target");
+        let past_more = needs(&site(sites::Form::Jump, CALL, Some(0x20)), Some(at), entry);
+        assert_eq!(stopped(&past_more, &changed(word, 0x9461_2345)), Some(word), "a jump past more than the call");
+        let branch = needs(&site(sites::Form::Jump, BRANCH, Some(0x1c)), Some(at), entry);
+        assert_eq!(stopped(&branch, &changed(word, 0x1461_2345)), Some(word), "a jump site's branch pointed elsewhere");
+        let before = needs(&site(sites::Form::Before, CALL, None), Some(at), entry);
+        assert_eq!(stopped(&before, &changed(word, 0x9461_2345)), None, "a call a site runs before");
+        let before_branch = needs(&site(sites::Form::Before, BRANCH, None), Some(at), entry);
+        assert_eq!(stopped(&before_branch, &changed(word, 0x1461_2345)), Some(word), "a branch a site runs before");
+        for form in [sites::Form::Replace, sites::Form::After, sites::Form::Branch, sites::Form::Allow] {
+            let n = needs(&site(form, CALL, None), Some(at), entry);
+            assert_eq!(stopped(&n, &changed(word, 0x9461_2345)), Some(word), "{form:?}: the call itself");
         }
     }
 }

@@ -15,7 +15,19 @@ const EMPTY_BOX: [f32; 8] = [6.0, 7.0, 8.0, 9.0, 1.0, 2.0, 3.0, 4.0];
 const UNIT_QUAT: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const IDENTITY: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 
-fn setup(value: &str) -> MutexGuard<'static, ()> {
+/// A test's hold on the shared state. libtest runs each test on a thread of its own, and a thread's table goes into the
+/// totals when the thread ends, after the test has let go: so the table is emptied first, before the lock goes.
+struct Test {
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl Drop for Test {
+    fn drop(&mut self) {
+        stats::reset_thread();
+    }
+}
+
+fn setup(value: &str) -> Test {
     static TEST: Mutex<()> = Mutex::new(());
     let lock = TEST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     fake::reset();
@@ -23,7 +35,7 @@ fn setup(value: &str) -> MutexGuard<'static, ()> {
     MODE.store(UNREAD, std::sync::atomic::Ordering::Relaxed);
     stats::reset();
     crate::damping::reset_report();
-    lock
+    Test { _lock: lock }
 }
 
 fn map() {

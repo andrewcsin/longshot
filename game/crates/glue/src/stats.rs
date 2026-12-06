@@ -222,3 +222,10 @@ pub(crate) fn reset() {
     LOCAL.with(|local| local.0.borrow_mut().reset());
     TOTALS.reset();
 }
+
+/// The calling thread's table emptied, the totals kept (a test's, as it ends: what its thread counted is not added to
+/// the next test's totals when the thread exits).
+#[cfg(test)]
+pub(crate) fn reset_thread() {
+    let _ = LOCAL.try_with(|local| local.0.borrow_mut().reset());
+}

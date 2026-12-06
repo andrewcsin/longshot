@@ -1112,8 +1112,8 @@ VkImageView make_view(Texture* tex, VkImageViewType type, VkFormat f, VkImageAsp
 template<class Make>
 VkImageView cached_image_view(Texture* tex, uint64_t key, Make&& make) {
     std::lock_guard tk(tex->mu);   // (M1 3d: its views: one made for a key, whichever thread asks first)
-    if (tex->retired.load(std::memory_order_relaxed)) return VK_NULL_HANDLE;   // (nothing would destroy a view made now)
     if (auto it = tex->views.find(key); it != tex->views.end()) return it->second;
+    if (tex->retired.load(std::memory_order_relaxed)) return VK_NULL_HANDLE;   // (a view made now would be destroyed by nothing)
     if (tex->view_failed_frame == frame_no) return VK_NULL_HANDLE;
     VkResult result = VK_SUCCESS;
     const VkImageView view = make(&result);
@@ -3772,6 +3772,11 @@ bool reuse_upload(Texture& tex, uint64_t total) {
         from->freed_listed = false, from->reuse_retire = true;
         reuse_gone.push_back(from);
     }
+    // (M1 3d: the source's image and end, under its mu. Taken inside the uploading texture's (texture_touch holds it): a source
+    // is uploaded and finalized, and the upload of an uploaded texture never reuses another's image (!tex.uploaded above), so a
+    // thread holding a source's mu never waits for another texture's: the two never nest the other way. Not inside reuse_mu,
+    // which texture_touch takes under a texture's mu (reuse_drop); freed_listed and reuse_retire stay reuse_mu's)
+    std::lock_guard fk(from->mu);
     VkCommandBuffer cmd = upload_cmd();
     full_barrier(cmd);
     std::vector<VkImageCopy> regions(tex.levels);
@@ -5025,8 +5030,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
                  o->key_layout, o->key_cls, o->nvn_format, o->d.target, o->gpu_written ? " (rendered)" : "");
         }
     }
-    textures.emplace(key, std::move(tex));
-    by_gpu.emplace(p->gpu, p);
+    table_add(key, std::move(tex));   // (texture_get holds tex_mu unique: one texture per key)
     {
         std::lock_guard lk(gpu_wrote_mu);
         const int mode = tex_btree_fast_cur_mode();
@@ -6219,6 +6223,7 @@ void copy_block_attachment(VkCommandBuffer cmd, const Texture& tex, VkImage bloc
 }
 
 bool texture_for_copy(Texture* tex) {
+    std::lock_guard tk(tex->mu);   // (M1 3d: its image and contents' state, beside a Direct context's sampling of it)
     // (its content is what its storage holds: nothing but uploads wrote it, every copy into it coming through here first)
     if (is_bc1(*tex) || is_bc5(*tex)) {
         if (!bc_remake(*tex)) return false;
@@ -7214,7 +7219,10 @@ void texture_rendered(Texture* tex) {
         first = !tex->first_render_frame;
     }
     if (first) {
-        if (tex->sparse) texture_resident(tex, 0, tex->layers);   // (rendered into: all of it)
+        if (tex->sparse) {   // (rendered into: all of it)
+            std::lock_guard tk(tex->mu);   // (M1 3d: its residency)
+            texture_resident(tex, 0, tex->layers);
+        }
         const TexWrite table;   // (M1 3d: rendered_targets is the table's)
         std::lock_guard tk(tex->mu);
         if (!tex->first_render_frame) tex->first_render_frame = frame_no, rendered_targets.push_back(tex);
@@ -9208,8 +9216,12 @@ void texture_read_texels(const nvn_tex* t, unsigned level, unsigned layer0, cons
         guest_cpu_wrote(t->gpu, t->L.size);   // (the write-back diff's shadows: one report for the 16-byte runs above)
         const uint64_t guest = host->gpu_guest(t->gpu);
         if (guest) memory_stamp(guest, t->L.size);
+        const TexRead table;   // (M1 3d: the walk beside another thread's create; then each texture's mu, in that order)
         auto [a, b] = by_gpu.equal_range(t->gpu);
-        for (auto it = a; it != b; ++it) it->second->gpu_written = false, it->second->checked_epoch = 0;
+        for (auto it = a; it != b; ++it) {
+            std::lock_guard tk(it->second->mu);
+            it->second->gpu_written = false, it->second->checked_epoch = 0;
+        }
     }
 }
 

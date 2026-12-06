@@ -8,7 +8,11 @@ tests/texture_threads_test.cpp, compiled with gpu/vk/vk_direct_ctx.cpp (the cont
 - evicted_texture_outlives_inflight_op: a texture (a sampled one, and a render target's, which goes to the target pool) that a
   Direct context's op holds while the present evicts it is not freed, nor its image or view destroyed or pooled, until the op
   ends; a view the op asks for after the eviction is not made (nothing would destroy it); with no op in flight it goes
-  at once, as before.
+  at once, as before;
+- copy_upload_beside_sampling: texture_for_copy's upload (a copy's destination filled from memory first) on one thread while
+  another makes views of the texture (cached_image_view, as a draw's sampling does): no view is made while the upload runs;
+- read_texels_beside_create: WriteTexels (texture_read_texels) on one thread marks the textures at a storage while another
+  makes more textures there: the walk of by_gpu sees a table no insert is changing, and every texture there is marked.
 
 python -I -B tests/test_texture_threads.py [--cxx clang++] [--texture <vk_texture.cpp>] [--header <vk_texture.h>]
                                            [--draw <vk_draw.cpp>]
@@ -29,7 +33,8 @@ from srccut import block, between, find  # noqa: E402
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
-CASES = ("one_texture_per_key", "evicted_texture_outlives_inflight_op")
+CASES = ("one_texture_per_key", "evicted_texture_outlives_inflight_op", "copy_upload_beside_sampling",
+         "read_texels_beside_create")
 
 
 def line_of(text, marker, where):
@@ -57,6 +62,8 @@ def cuts(texture, header, draw):
         block(texture, "bool texture_still_resolved(uint32_t id, uint64_t since, uint64_t now) {", tw),
         block(texture, "uint32_t texture_epoch() {", tw),
         block(texture, "void dead_reap(uint64_t completed) {", tw),
+        block(texture, "bool texture_for_copy(Texture* tex) {", tw),
+        block(texture, "void texture_read_texels(const nvn_tex* t, unsigned level, unsigned layer0, const NVNcopyRegion* r,", tw),
     ]
     view_of = [
         "namespace mkwvk {",

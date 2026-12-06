@@ -8,7 +8,9 @@
 //   view of each) while the present's thread evicts both, as the sweeps do (destroy_later, table_retire), with the GPU past
 //   them, and reaps (dead_reap, textures_reap): neither texture is freed, nor its image or view destroyed or pooled, until the
 //   op ends; the next reap frees them all; a view the op asks for after the eviction is not made (it would leak). With no op in
-//   flight a texture goes at once, as before.
+//   flight a texture goes at once, as before;
+// - copy_upload_beside_sampling: texture_for_copy's upload and another thread's views of the texture never overlap;
+// - read_texels_beside_create: texture_read_texels' walk of by_gpu beside another thread's creates at that storage.
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -98,7 +100,7 @@ struct nvn_texdesc {
 };
 struct nvn_texlayout {
     uint32_t tileH = 4, tileD = 0;
-    uint64_t size = 0;
+    uint64_t size = 0x1000, layer_size = 0x1000;
 };
 struct nvn_tex {
     uint64_t gpu = 0;
@@ -112,17 +114,30 @@ struct nvn_view {
     bool set_format = false, set_target = false;
     int format = 0, target = 0;
 };
-constexpr int NVN_TEXTURE_TARGET_1D = 0, NVN_TEXTURE_TARGET_2D = 1, NVN_TEXTURE_TARGET_2D_ARRAY = 5,
-              NVN_TEXTURE_TARGET_CUBEMAP = 6, NVN_TEXTURE_TARGET_CUBEMAP_ARRAY = 7, NVN_TEXTURE_TARGET_RECTANGLE = 8,
-              NVN_TEXTURE_TARGET_BUFFER = 9;
+constexpr int NVN_TEXTURE_TARGET_1D = 0, NVN_TEXTURE_TARGET_2D = 1, NVN_TEXTURE_TARGET_3D = 2, NVN_TEXTURE_TARGET_1D_ARRAY = 3,
+              NVN_TEXTURE_TARGET_2D_ARRAY = 5, NVN_TEXTURE_TARGET_CUBEMAP = 6, NVN_TEXTURE_TARGET_CUBEMAP_ARRAY = 7,
+              NVN_TEXTURE_TARGET_RECTANGLE = 8, NVN_TEXTURE_TARGET_BUFFER = 9;
 enum class ViewUse { Sample, Attachment, Storage };
 inline bool nvn_tex_is_linear(const nvn_texdesc*) { return false; }
-struct Host {
+struct NVNcopyRegion {
+    int xoffset = 0, yoffset = 0, zoffset = 0, width = 4, height = 4, depth = 1;
+};
+struct Host {   // (the host's calls the cut code makes: guest memory, here none, and the layouts' numbers)
     uint32_t (*tex_linear_stride)(const nvn_texdesc*);
+    uint64_t (*gpu_guest)(uint64_t);
+    uint64_t (*tex_level_offset)(const nvn_texdesc*, unsigned);
+    void (*tex_level_tiles)(const nvn_texdesc*, unsigned, unsigned*, unsigned*);
+    bool (*gpu_write)(uint64_t, const void*, uint64_t);
+    bool (*gpu_read)(uint64_t, void*, uint64_t);
 };
 static uint32_t stride_of(const nvn_texdesc*) { return 0; }
-static Host host_v{&stride_of};
+static Host host_v{&stride_of, [](uint64_t) -> uint64_t { return 0; }, [](const nvn_texdesc*, unsigned) -> uint64_t { return 0; },
+                   [](const nvn_texdesc*, unsigned, unsigned* th, unsigned* td) { *th = *td = 0; },
+                   [](uint64_t, const void*, uint64_t) { return true; },
+                   [](uint64_t, void* p, uint64_t n) { return std::memset(p, 0, n), true; }};
 static Host* host = &host_v;
+static void guest_cpu_wrote(uint64_t, uint64_t) {}
+static void memory_stamp(uint64_t, uint64_t) {}
 struct VkFormatInfo {
     VkFormat format;
     bool astc;
@@ -231,6 +246,21 @@ static Texture* texture_touch(Texture* tex, bool) {
     touches.fetch_add(1, std::memory_order_relaxed);
     tex->uploaded = true, tex->checked_epoch = epoch;
     return tex;
+}
+// (texture_for_copy's: an upload, which while it runs owns the texture's contents. `uploading` is the texture an upload is in)
+using Ranges = std::vector<std::pair<uint64_t, uint64_t>>;
+static std::atomic<Texture*> uploading{nullptr};
+static std::atomic<int> uploads{0};
+static bool is_bc1(const Texture&) { return false; }
+static bool is_bc5(const Texture&) { return false; }
+static bool bc_remake(Texture&) { return false; }
+static bool upload(Texture& tex, const Ranges*) {
+    uploading = &tex;
+    spin_us(30);
+    tex.image_empty = false;
+    uploading = nullptr;
+    uploads.fetch_add(1);
+    return true;
 }
 
 // (cut: destroy_later; cached_image_view; texture_get and its quick touch; the generations; dead_reap)
@@ -433,6 +463,81 @@ static int evicted_texture_outlives_inflight_op() {
     return 0;
 }
 
+static int copy_upload_beside_sampling() {
+    descs = {desc_of(0, false)};
+    Texture* tex = texture_get(&descs[0], true);
+    CHECK(tex, "the texture was not made");
+    constexpr int kRounds = 1500;
+    std::atomic<bool> go{false};
+    std::atomic<int> overlaps{0};
+    std::thread copier([&] {   // (a copy into it: filled from memory first, texture_for_copy)
+        while (!go.load()) {}
+        for (int i = 0; i < kRounds; i++) {
+            {
+                std::lock_guard tk(tex->mu);
+                tex->image_empty = true;   // (made again, its upload not run yet: texture_for_copy uploads it)
+            }
+            CHECK(texture_for_copy(tex), "texture_for_copy failed");
+        }
+    });
+    std::thread sampler([&] {   // (a draw's sampling: views of it, each a new one, made under its mu as cached_image_view does)
+        while (!go.load()) {}
+        for (int i = 0; i < kRounds; i++)
+            cached_image_view(tex, 0x1000 + (uint64_t)i, [&](VkResult* result) -> VkImageView {
+                if (uploading.load() == tex) overlaps.fetch_add(1);
+                spin_us(10);
+                if (uploading.load() == tex) overlaps.fetch_add(1);
+                *result = VK_SUCCESS;
+                return next_handle.fetch_add(1);
+            });
+    });
+    go = true;
+    copier.join(), sampler.join();
+    CHECK(uploads.load() == kRounds, "%d uploads for %d copies", uploads.load(), kRounds);
+    CHECK(!overlaps.load(), "a view was made %d times while texture_for_copy's upload ran", overlaps.load());
+    return 0;
+}
+
+static int read_texels_beside_create() {
+    constexpr int kMade = 3000, kWrites = 3000;
+    descs.clear();
+    for (int i = 0; i < kMade + 1; i++) {   // (one storage, a description each: as many textures at one address)
+        nvn_tex t = desc_of(0, false);
+        t.d.width = 16 + (uint32_t)i;
+        descs.push_back(t);
+    }
+    texture_get(&descs[0], true);
+    std::atomic<bool> go{false};
+    std::thread maker([&] {
+        while (!go.load()) {}
+        for (int i = 1; i <= kMade; i++) CHECK(texture_get(&descs[(size_t)i], true), "texture %d not made", i);
+    });
+    std::thread writer([&] {   // (WriteTexels at that storage: every texture there marked as the CPU's again)
+        uint8_t texels[4 * 4 * 4] = {};
+        const NVNcopyRegion region;
+        while (!go.load()) {}
+        for (int i = 0; i < kWrites; i++) texture_read_texels(&descs[0], 0, 0, &region, texels, 0, 0, true);
+    });
+    go = true;
+    maker.join(), writer.join();
+    {
+        TexRead table;
+        CHECK(by_gpu.count(descs[0].gpu) == (size_t)kMade + 1, "%zu textures at the storage for %d made", by_gpu.count(descs[0].gpu),
+              kMade + 1);
+        for (auto [a, b] = by_gpu.equal_range(descs[0].gpu); a != b; ++a) {
+            std::lock_guard tk(a->second->mu);
+            a->second->gpu_written = true;
+        }
+    }
+    uint8_t texels[4 * 4 * 4] = {};
+    const NVNcopyRegion region;
+    texture_read_texels(&descs[0], 0, 0, &region, texels, 0, 0, true);
+    TexRead table;
+    for (auto [a, b] = by_gpu.equal_range(descs[0].gpu); a != b; ++a)
+        CHECK(!a->second->gpu_written, "a texture at the storage was not marked by WriteTexels");
+    return 0;
+}
+
 #undef logf
 namespace mkwvk {
 void logf(const char* f, ...) {   // (vk_direct_ctx.cpp's)
@@ -451,6 +556,8 @@ int main(int argc, char** argv) {
     const std::string c = argv[1];
     if (c == "one_texture_per_key") one_texture_per_key();
     else if (c == "evicted_texture_outlives_inflight_op") evicted_texture_outlives_inflight_op();
+    else if (c == "copy_upload_beside_sampling") copy_upload_beside_sampling();
+    else if (c == "read_texels_beside_create") read_texels_beside_create();
     else return 2;
     std::printf("PASS: %s\n", c.c_str());
     finish(0);

@@ -60,6 +60,13 @@ given a writable resolver are refused it there too), and the module's data each 
 physics constants block through its cell, the shape registry through its cell, the support point's tables, the
 triangle's unit pair) read at each call. A call that fails a check runs lifted.
 
+On a call it answers, a hook reads guest memory only on pages the game's routine also reads on that call (or in the
+game image, which is always committed), so it cannot commit memory or fault where the routine would not; where it
+cannot know that in advance it uses a guarded copy or declines. Writes match the routine's byte for byte. Its ordinary
+loads are the routine's own, and its kernels' ranges lie on the routine's pages. The body box's guarded probes
+(`copy_out`) read stream words the routine follows only on the path that appends to that stream: they cannot fault or
+commit a page, and a word they cannot copy declines the call (the crate's README, "Reads").
+
 ## The hooks are hook sites
 
 [hooks.md](../hooks.md) defines the forms. The four native physics entry rows of `game/sites/sites.toml` say what each is

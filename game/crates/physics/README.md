@@ -29,11 +29,25 @@ See [Native physics](../../../docs/dev/reference/native-physics/README.md) for t
 - `src/ffi.rs` (the kernels' interfaces), `src/layout.rs` (the supported build's addresses, and the argument registers
   and guest fields the hooks read).
 
+## Reads
+
+On a call it answers, a hook reads guest memory only on pages the game's routine also reads on that call (or in the
+game image, which is always committed), so it cannot commit memory or fault where the routine would not. Where it
+cannot know in advance that the routine reads a page on that call, it reads with a guarded copy (`copy_out`, which
+fails instead of faulting and commits nothing) or declines. Writes match the routine's byte for byte. The reproof's
+audit found:
+
+- no ordinary load (`native_hook::mem::hook_read`, the lift's first touch) outside the routine's own loads;
+- the kernels' ranges (`range`, `store`) all on the routine's pages;
+- the body box's `copy_out` probes (`bodybox.rs`, `blocks`) read stream words the routine follows only on the path
+  that appends to that stream, by design: a probe is guarded, so it cannot fault or commit a page, and a word it
+  cannot copy declines the call.
+
 ## Hook costs
 
 The plain path uses `native_hook::mem::hook_read` for ordinary loads. It rejects invalid ranges and follows the
-lift's first-touch and fault behavior. Speculative reads require `copy_out`. The float-mode, frame, output
-protection and kernel gates still apply.
+lift's first-touch and fault behavior. A read on a page the routine may not read on that call uses `copy_out`. The
+float-mode, frame, output protection and kernel gates still apply.
 Only check mode needs copies of the register file and the regions to compare. A plain callback updates the returned
 registers directly, marks the ranges it actually wrote and publishes only its own counters in one transaction.
 The offline contact callback passes a stack buffer to its kernel and copies the returned store payloads in order, as

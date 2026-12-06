@@ -186,9 +186,12 @@ fn angle_answer(kernel: AngleKernel, x: &[u64; 32], v: &[[u64; 2]; 32], fpcr: u6
     let (pos, mtx, sp) = (x[ANGLE_POSITION_X], x[ANGLE_MATRIX_X], x[SP]);
     let p = host(pos, POSITION_BYTES).ok_or(Reason::Memory)?;
     let m = host(mtx, LISTENER_BYTES).ok_or(Reason::Memory)?;
+    // (the routine reads the near limit only on the spread's path and the table only when the point is off the axis's
+    // origin (SPEC.md 2.3, 2.4): the kernel's call takes both on every call, so both image words are read with the
+    // non-faulting copy, never as a load the routine itself makes)
     let mut cell = [0; 8];
     let mut near = [0; 4];
-    if !hook_read(ATAN_TABLE_CELL, &mut cell) || !hook_read(NEAR_LIMIT_AT, &mut near) {
+    if !host_sys::mem::copy_out(ATAN_TABLE_CELL, &mut cell) || !host_sys::mem::copy_out(NEAR_LIMIT_AT, &mut near) {
         return Err(Reason::Memory);
     }
     let table_at = u64::from_le_bytes(cell);

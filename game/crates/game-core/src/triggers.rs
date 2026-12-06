@@ -232,13 +232,23 @@ mod tests {
     fn a_squeeze_past_the_notch_fires_while_held_and_only_for_an_analog_trigger() {
         let mut a = Assist::default();
         assert_eq!(a.apply(read_at(0, 400, true)), Give::Own);
-        assert_eq!(a.apply(read_at(10, 1000, true)), Give::LetGo);
+        assert_eq!(a.apply(read_at(10, 1000, true)), Give::Own, "not before FIRE_AFTER_NS");
+        assert_eq!(a.apply(read_at(50, 1000, true)), Give::LetGo);
         assert_eq!(a.apply(read_at(500, 700, true)), Give::LetGo, "until ZR is let go");
         assert_eq!(a.apply(Read { hookshot: false, ..read_at(550, 700, true) }), Give::LetGo, "a pause meanwhile");
         assert_eq!(a.apply(read_at(600, 0, false)), Give::Own, "it fired: no cancel");
         // a digital trigger jumps to the end
         let mut d = Assist::default();
         assert_eq!(d.apply(read_at(0, 1000, true)), Give::Own);
+    }
+
+    #[test]
+    fn a_digital_trigger_held_past_the_wait_never_fires() {
+        // (a digital ZR jumps straight to 1000, never through PULL_ANALOG, so it is never a squeeze to fire)
+        let mut a = Assist::default();
+        assert_eq!(a.apply(read_at(10_000, 0, false)), Give::Own);
+        assert_eq!(a.apply(read_at(10_010, 1000, true)), Give::Own, "ZR given to the game");
+        assert_eq!(a.apply(read_at(10_080, 1000, true)), Give::Own, "a digital trigger: never squeezed to fire");
     }
 
     #[test]
@@ -258,6 +268,94 @@ mod tests {
         off.apply(Read { deep_fire: false, cancel: false, ..read_at(0, 500, true) });
         assert_eq!(off.apply(Read { deep_fire: false, cancel: false, ..read_at(10, 1000, true) }), Give::Own);
         assert_eq!(off.apply(Read { deep_fire: false, cancel: false, ..read_at(400, 0, false) }), Give::Own);
+    }
+
+    #[test]
+    fn a_squeeze_that_goes_deep_as_zr_goes_down_waits_for_zr_to_have_been_held() {
+        // (the reviewer's case: an analog read, then a full squeeze between two reads: ZR goes down already past
+        // PULL_DEEP, and without a wait a let-go would fire on the very read the game first sees ZR held)
+        let mut a = Assist::default();
+        assert_eq!(a.apply(read_at(0, 500, false)), Give::Own);
+        assert_eq!(
+            a.apply(read_at(16, 960, true)),
+            Give::Own,
+            "ZR given to the game, not fired on the read it goes down"
+        );
+        assert_eq!(a.apply(read_at(66, 960, true)), Give::LetGo, "held past FIRE_AFTER_NS, it fires");
+    }
+
+    #[test]
+    fn a_squeeze_far_from_zero_still_waits_for_zr_to_have_been_held() {
+        // (a gate on absolute time, or one that never records when ZR went down, lets go on the read ZR does)
+        let mut a = Assist::default();
+        assert_eq!(a.apply(read_at(10_000, 500, false)), Give::Own);
+        assert_eq!(
+            a.apply(read_at(10_016, 960, true)),
+            Give::Own,
+            "ZR given to the game, not fired on the read it goes down"
+        );
+        assert_eq!(a.apply(read_at(10_040, 960, true)), Give::Own, "under FIRE_AFTER_NS");
+        assert_eq!(a.apply(read_at(10_066, 960, true)), Give::LetGo, "held past FIRE_AFTER_NS, it fires");
+    }
+
+    #[test]
+    fn a_squeeze_during_the_wait_fires_at_its_end_though_eased_back() {
+        // (deep before FIRE_AFTER_NS, under PULL_DEEP after it: neither read alone fires)
+        let mut a = Assist::default();
+        assert_eq!(a.apply(read_at(10_000, 400, true)), Give::Own, "ZR down, an analog pull");
+        assert_eq!(a.apply(read_at(10_010, 960, true)), Give::Own, "deep, under FIRE_AFTER_NS");
+        assert_eq!(a.apply(read_at(10_030, 900, true)), Give::Own, "eased back, still waiting");
+        assert_eq!(a.apply(read_at(10_050, 900, true)), Give::LetGo, "held FIRE_AFTER_NS: the squeeze fires");
+        assert_eq!(a.apply(read_at(10_100, 900, true)), Give::LetGo, "until ZR is let go");
+        assert_eq!(a.apply(read_at(10_400, 0, false)), Give::Own, "it fired: no cancel");
+    }
+
+    #[test]
+    fn a_squeeze_let_go_during_the_wait_is_forgotten() {
+        let mut a = Assist::default();
+        assert_eq!(a.apply(read_at(10_000, 400, true)), Give::Own);
+        assert_eq!(a.apply(read_at(10_010, 960, true)), Give::Own, "deep, under FIRE_AFTER_NS");
+        assert_eq!(a.apply(read_at(10_030, 900, true)), Give::Own);
+        assert_eq!(a.apply(read_at(10_040, 0, false)), Give::Own, "let go in the wait: neither fired nor cancelled");
+        assert_eq!(a.apply(read_at(10_060, 0, false)), Give::Own, "nor later");
+        // a fresh press fires only on a squeeze of its own
+        assert_eq!(a.apply(read_at(11_000, 400, true)), Give::Own);
+        assert_eq!(a.apply(read_at(11_060, 700, true)), Give::Own, "held past the wait, never deep");
+        assert_eq!(a.apply(read_at(11_200, 700, true)), Give::Own);
+        assert_eq!(a.apply(read_at(11_300, 960, true)), Give::LetGo, "its own squeeze");
+    }
+
+    #[test]
+    fn a_squeeze_during_the_wait_is_forgotten_on_a_read_without_the_hookshot_or_squeeze_to_fire() {
+        let pause = Read { hookshot: false, ..read_at(10_020, 900, true) };
+        let off = Read { deep_fire: false, ..read_at(10_020, 900, true) };
+        for between in [pause, off] {
+            let mut a = Assist::default();
+            assert_eq!(a.apply(read_at(10_000, 400, true)), Give::Own);
+            assert_eq!(a.apply(read_at(10_010, 960, true)), Give::Own, "deep, under FIRE_AFTER_NS");
+            assert_eq!(a.apply(between), Give::Own, "a pause, another item or Squeeze to fire off meanwhile");
+            assert_eq!(a.apply(read_at(10_050, 900, true)), Give::Own, "back, held past the wait: not fired");
+            assert_eq!(a.apply(read_at(10_200, 900, true)), Give::Own);
+        }
+    }
+
+    #[test]
+    fn a_slow_squeeze_still_fires_once_zr_has_been_held() {
+        let mut a = Assist::default();
+        assert_eq!(a.apply(read_at(0, 400, true)), Give::Own);
+        assert_eq!(a.apply(read_at(100, 700, true)), Give::Own, "not deep yet");
+        assert_eq!(a.apply(read_at(200, 960, true)), Give::LetGo, "past the wait and the deep point");
+    }
+
+    #[test]
+    fn a_press_shorter_than_the_fire_wait_neither_fires_nor_cancels() {
+        let mut a = Assist::default();
+        assert_eq!(a.apply(read_at(0, 500, false)), Give::Own);
+        assert_eq!(a.apply(read_at(16, 960, true)), Give::Own, "ZR given to the game");
+        assert_eq!(a.apply(read_at(40, 960, true)), Give::Own, "under FIRE_AFTER_NS");
+        const HELD_MS: i64 = 45 - 16;
+        assert!(HELD_MS * 1_000_000 < CANCEL_AFTER_NS, "the test's let-go is a tap for the cancel rule");
+        assert_eq!(a.apply(read_at(45, 0, false)), Give::Own, "let go before the wait: neither fired nor cancelled");
     }
 
     #[test]

@@ -7,7 +7,8 @@
 // - evicted_texture_outlives_inflight_op: a thread in a Direct context's op holds a sampled texture and a render target's (and a
 //   view of each) while the present's thread evicts both, as the sweeps do (destroy_later, table_retire), with the GPU past
 //   them, and reaps (dead_reap, textures_reap): neither texture is freed, nor its image or view destroyed or pooled, until the
-//   op ends; the next reap frees them all. With no op in flight a texture goes at once, as before.
+//   op ends; the next reap frees them all; a view the op asks for after the eviction is not made (it would leak). With no op in
+//   flight a texture goes at once, as before.
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -379,6 +380,11 @@ static int evicted_texture_outlives_inflight_op() {
                 for (int i = 0; i < 2; i++) {   // (what the op holds is still there to record)
                     CHECK(!watched_freed[i].load() && t[i]->image == image[i], "texture %d was freed under the op", i);
                     CHECK(!destroyed_count(image[i]) && !destroyed_count(view[i]), "texture %d's image or view went under the op", i);
+                    // (a view asked for now, of a texture out of the table, would be destroyed by nothing: none is made)
+                    const int made = views_made.load();
+                    CHECK(!texture_view(t[i], &descs[(size_t)i], nullptr, VK_IMAGE_VIEW_TYPE_2D_ARRAY, ViewUse::Storage) &&
+                              views_made.load() == made,
+                          "a view of retired texture %d was made under the op (nothing would destroy it)", i);
                 }
             }
             step = 3;

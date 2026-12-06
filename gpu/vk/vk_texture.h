@@ -82,6 +82,9 @@ struct Texture {
     uint64_t written_back_for = 0; // (the last_written its texels went into guest memory for: drawn_writeback.h)
     bool writeback_noted = false;  // (in the list of textures waiting for that)
     bool retiring = false;         // (evicted, its write-back's copies on the GPU: evict_retire.h; still found and used as any)
+    // (M1 3d) out of the table (destroy_later): its image and views are the dead queue's, and nothing more is made of it (a
+    // view, a BC image, sparse memory) for a Direct context's op that still holds it; such an op samples the dummy instead
+    std::atomic<bool> retired{false};
     uint64_t written_back_hash = 0; // (its memory's hash after that write-back: still its own texels there, or the CPU's since)
     uint64_t verify_hash = 0;      // (RX_VK_VERIFY_DIM: its guest memory's hash when last uploaded)
     uint64_t blocks_hash = 0;      // (longshot) decoded ASTC: its blocks' hash at its last whole upload, 0 when unknown (astc_reuse.h)

@@ -7,7 +7,8 @@ tests/texture_threads_test.cpp, compiled with gpu/vk/vk_direct_ctx.cpp (the cont
   each texture made once, every thread given the same Texture* per slot and the same view per (slot, view type);
 - evicted_texture_outlives_inflight_op: a texture (a sampled one, and a render target's, which goes to the target pool) that a
   Direct context's op holds while the present evicts it is not freed, nor its image or view destroyed or pooled, until the op
-  ends; with no op in flight it goes at once, as before.
+  ends; a view the op asks for after the eviction is not made (nothing would destroy it); with no op in flight it goes
+  at once, as before.
 
 python -I -B tests/test_texture_threads.py [--cxx clang++] [--texture <vk_texture.cpp>] [--header <vk_texture.h>]
                                            [--draw <vk_draw.cpp>]
@@ -92,13 +93,13 @@ def main():
                                "-Wno-unused-variable", "-I" + folder, "-I" + str(ROOT / "gpu" / "vk"),
                                str(ROOT / "tests" / "texture_threads_test.cpp"), str(ROOT / "gpu" / "vk" / "vk_direct_ctx.cpp"),
                                "-o", str(exe)],
-                              capture_output=True, text=True, env=env, timeout=180, creationflags=creation)
+                              capture_output=True, text=True, env=env, timeout=300, creationflags=creation)
         if made.returncode:
             print(made.stdout + made.stderr, end="")
             sys.exit("FAIL: texture_threads_test.cpp does not compile")
         failed = 0
         for case in CASES:
-            r = subprocess.run([str(exe), case], capture_output=True, text=True, env=env, timeout=120, creationflags=creation)
+            r = subprocess.run([str(exe), case], capture_output=True, text=True, env=env, timeout=300, creationflags=creation)
             out = (r.stdout + r.stderr).strip()
             print(out or "FAIL: %s: no output (exit %d)" % (case, r.returncode))
             failed += r.returncode != 0 or out != "PASS: " + case

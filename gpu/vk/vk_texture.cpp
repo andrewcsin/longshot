@@ -1112,6 +1112,7 @@ VkImageView make_view(Texture* tex, VkImageViewType type, VkFormat f, VkImageAsp
 template<class Make>
 VkImageView cached_image_view(Texture* tex, uint64_t key, Make&& make) {
     std::lock_guard tk(tex->mu);   // (M1 3d: its views: one made for a key, whichever thread asks first)
+    if (tex->retired.load(std::memory_order_relaxed)) return VK_NULL_HANDLE;   // (nothing would destroy a view made now)
     if (auto it = tex->views.find(key); it != tex->views.end()) return it->second;
     if (tex->view_failed_frame == frame_no) return VK_NULL_HANDLE;
     VkResult result = VK_SUCCESS;
@@ -3695,6 +3696,7 @@ void gone_note(uint32_t id);   // (below)
 /// upload succeeds). false: no image made, it stays as it was
 bool bc_remake(Texture& t) {
     std::lock_guard tk(t.mu);   // (M1 3d: its image and views change)
+    if (t.retired.load(std::memory_order_relaxed)) return false;   // (M1 3d: a new image of a retired texture would leak)
     const bool bc1 = is_bc1(t);
     if (!(bc1 || is_bc5(t)) || !t.image || t.sparse || !t.block_attachments.empty()) return false;
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -4449,6 +4451,7 @@ void destroy_later(Texture& tex, uint64_t completed) {
     const TexWrite table;   // (the caller's, as a rule: its sweep then takes the texture out of the table)
     gone_note(tex.id);   // (first: what was resolved to it is stale before its parts leave it)
     std::lock_guard tk(tex.mu);   // (a Direct context's op that found it may still be making views of it)
+    tex.retired.store(true, std::memory_order_relaxed);   // (and makes no more: cached_image_view, bc_remake, sparse_take)
     Dead d{tex.last_value, tex.image, tex.allocation, {}, {}};
     if (tex.pool_key && tex.allocation && tex.sparse_chunks.empty() && pool_cap()) {   // (a render target's: to the pool, its views too)
         d.pool_key = tex.pool_key, d.view_map = std::move(tex.views), d.bytes = tex.bytes + tex.pad;
@@ -6118,6 +6121,7 @@ VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkIm
 TextureAttachment texture_attachment(Texture* tex, const nvn_tex* t, const nvn_view* v) {
     TextureAttachment out;
     std::lock_guard tk(tex->mu);   // (M1 3d: its block attachments)
+    if (tex->retired.load(std::memory_order_relaxed)) return out;   // (M1 3d: no attachment image of a retired texture)
     if (tex->type != VK_IMAGE_TYPE_3D || !is_bc(tex->format)) {
         out.view = texture_view(tex, t, v, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Attachment, &out.format);
         return out;
@@ -6635,6 +6639,7 @@ void flush_textures(std::vector<Flush>& fs) {
         const uint64_t rec_value = tstream().rec_value;
         for (Flush& f : fs) {
             // (and the images they copy from, by the same rule: evicted now, their end waits for the copy too)
+            std::lock_guard tk(f.t->mu);   // (M1 3d: its contents' state)
             f.t->last_value = std::max(f.t->last_value, rec_value + 1);
             if (f.buf) {
                 Dead d{rec_value + 1, VK_NULL_HANDLE, nullptr, {}, {}};
@@ -6715,6 +6720,8 @@ void drawn_writeback_finish() {
         const Texture* first = nullptr;
         for (size_t i = 0; i < batch.fs.size(); i++) {
             Flush& f = batch.fs[i];
+            std::unique_lock<std::recursive_mutex> tk;   // (M1 3d: a live one's marks, beside a Direct context's use of it)
+            if (ts[i]) tk = std::unique_lock(f.t->mu);
             // (drawn or uploaded over since the copy, or another image drawn over its storage: the copy is not its content)
             if (!ts[i] || !f.t->gpu_written || f.t->only_cleared || f.t->last_written != batch.was[i].last_written ||
                 (other[i] && other[i] >= f.t->last_written)) {
@@ -6761,6 +6768,7 @@ void drawn_writeback_frame() {
     DrawnBatch batch{rec_value, frame_no, {}, {}};
     for (size_t i = 0; i < cands.size(); i++) {
         Texture* t = cands[i].second;
+        std::lock_guard tk(t->mu);   // (M1 3d: alive (drawn_alive): its marks, beside a Direct context's use of it)
         const drawn_writeback::When when = drawn_writeback::due(frame_no, t->first_written, t->last_written, t->written_back_for,
                                                                 t->gpu_written, t->only_cleared, other[i]);
         if (when == drawn_writeback::When::Wait) {
@@ -6786,6 +6794,7 @@ void drawn_writeback_frame() {
     std::vector<Flush> recorded;
     for (Flush& f : batch.fs) {
         if (!flush_record(f, cmd)) continue;   // (no staging memory: its texels stay out of memory, as before this)
+        std::lock_guard tk(f.t->mu);   // (M1 3d)
         f.t->last_value = std::max(f.t->last_value, rec_value);   // (its end, if it goes now, waits for the copy too)
         batch.was.push_back({f.t->id, f.t->last_written});
         recorded.push_back(std::move(f));
@@ -6851,6 +6860,7 @@ int texture_flush_to_guest(uint64_t lo, uint64_t size) {
         for (auto& kv : textures) {
             Texture* t = kv.second.get();
             if (t->gpu >= hi || t->gpu + t->guest_size <= lo) continue;
+            std::lock_guard tk(t->mu);   // (M1 3d: its marks; tex_mu before a Texture's mu, as everywhere)
             t->vw_listed = false;
             if (t->gpu_written && flushable(*t)) todo.push_back(t);
         }
@@ -6863,6 +6873,7 @@ int texture_flush_to_guest(uint64_t lo, uint64_t size) {
     int done = 0;
     uint64_t bytes = 0;
     for (Texture* t : todo) {
+        std::lock_guard tk(t->mu);   // (M1 3d: its contents' state, written back and marked)
         if (!flush_texture(*t, lo, hi)) continue;
         done++, bytes += t->guest_size;
         if (t->gpu < lo || t->gpu + t->guest_size > hi) continue;   // (a part of it: the rest is still only in the image)
@@ -7003,6 +7014,7 @@ VkDeviceSize sparse_added = 0;
 /// One sparse block's memory (or n bytes) from the texture's chunks; false when none can be had
 bool sparse_take(Texture* tex, VkDeviceSize n, VkDeviceMemory& mem, VkDeviceSize& off) {
     constexpr VkDeviceSize kChunk = 64ull << 20;
+    if (tex->retired.load(std::memory_order_relaxed)) return false;   // (M1 3d: its chunks are the dead queue's already)
     n = (n + tex->sparse_align - 1) / tex->sparse_align * tex->sparse_align;
     for (size_t i = 0; i < tex->sparse_free.size(); i++) {   // (a failed bind's memory first: a bind that keeps failing takes no more)
         if (tex->sparse_free[i].size < n) continue;
@@ -7957,6 +7969,7 @@ bool retire_room(const Texture& tex) {   // (one at least, however big)
 /// The copies of an evicted texture's image, into this present's uploads (cmd: upload_cmd(), its barrier recorded by the
 /// first): false with no staging memory, and it goes as a failed write-back's did
 bool retire_record(Texture* tex, VkCommandBuffer& cmd) {
+    std::lock_guard tk(tex->mu);   // (M1 3d: the present's marks on it, beside a Direct context's use of it)
     const uint64_t rec_value = tstream().rec_value;
     Retiring r{rec_value, frame_no, Flush{tex, tex->gpu, tex->gpu + tex->guest_size}, tex->id,
                {tex->last_frame, tex->last_written, tex->released}, tex->bytes + tex->pad};
@@ -7978,7 +7991,10 @@ void retire_cancel_remapped(uint64_t lo, uint64_t hi) {
         if (r.remapped || r.f.clip_lo >= hi || r.f.clip_hi <= lo) continue;
         r.remapped = true;
         Texture* t = r.f.t;   // (looked at only once found at its storage, as retire_finish does)
-        if (drawn_alive(r.f.clip_lo, t) && t->id == r.id) t->retiring = false;
+        if (drawn_alive(r.f.clip_lo, t) && t->id == r.id) {
+            std::lock_guard tk(t->mu);
+            t->retiring = false;
+        }
     }
 }
 /// The retiring textures the GPU is done copying: their texels into their memory where the texture is still as it was chosen,
@@ -8015,6 +8031,7 @@ void retire_finish() {
             (s == evict_retire::Step::Remapped ? remapped : lost_gone)++;
             continue;
         }
+        std::lock_guard tk(t->mu);   // (M1 3d: alive, and the present's marks on it below)
         t->retiring = false;
         if (s == evict_retire::Step::Cancel) {   // (live again: its image has the texels)
             if (r.f.buf) destroy_buffer(r.f.buf, r.f.alloc);

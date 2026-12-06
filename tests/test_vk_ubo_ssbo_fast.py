@@ -575,8 +575,8 @@ def check_source_wiring():
     pop_fn = block(mem, "inline void maybe_populate_read_span(Pool& p, uint64_t gpu, uint64_t off, uint64_t size, VkBuffer buf,")
     if "mkwvk::maybe_populate_read_span(" not in pop_fn or "&p.heat" not in pop_fn or "p.has.data()" not in pop_fn:
         raise SystemExit("FAIL: vk_memory.cpp maybe_populate_read_span does not delegate to mkwvk::maybe_populate_read_span with &p.heat and p.has.data()")
-    if "calc_bind_stamp()" not in block(mem, "uint64_t gpu_bind_stamp() {"):
-        raise SystemExit("FAIL: vk_memory.cpp gpu_bind_stamp() does not share calc_bind_stamp()")
+    if "calc_bind_stamp(mstream().mirror_upload)" not in block(mem, "uint64_t gpu_bind_stamp() {"):
+        raise SystemExit("FAIL: vk_memory.cpp gpu_bind_stamp() does not share calc_bind_stamp() with the stream's mirror_upload")
     for fn_sig in (
         "void retire_pool(std::map<uint64_t, Pool>::iterator it) {",
         "void retired_imports_give_back() {",

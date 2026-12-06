@@ -60,13 +60,15 @@ std::atomic<bool> captures_seen{true};
 std::atomic<uint64_t> cap_view_gen{1};
 bool capture_on() { return true; }
 struct SubmittedPage { uint64_t page, pgen, view; } entry{};
+struct MemCtx {} mem_ctx;   // (vk_memory.cpp's context: its submitted pages are entry here)
+MemCtx& mcx() { return mem_ctx; }
 uint64_t page_gen(uint64_t p) { assert(p < kPages); return 1; }
-SubmittedPage& submitted_page_for(uint64_t) { return entry; }
+SubmittedPage& submitted_page_for(MemCtx&, uint64_t) { return entry; }
 bool submitted_page_reuse(uint64_t p,uint64_t g,uint64_t v,uint64_t q,uint64_t h,uint64_t w) {
     return p==q && g==h && v==w;
 }
 // The current capture covers page 1. Multi-page requests overlay only that part.
-int64_t submitted_read_locked(uint64_t a, void *dst, uint64_t n) {
+int64_t submitted_read_locked(MemCtx&, uint64_t a, void *dst, uint64_t n) {
     uint64_t lo = std::max<uint64_t>(a,4096), hi = std::min<uint64_t>(a+n,8192);
     if (lo>=hi) return 0;
     std::memset(static_cast<uint8_t*>(dst)+(lo-a), 42, hi-lo);

@@ -41,6 +41,8 @@ std::map<uint64_t, Pool> imported;
 std::vector<GuestPool> guest_pools;
 std::vector<DeadBlock> dead_blocks;
 uint64_t mirror_epoch = 0, mem_rec_value = 5, mirror_bytes = 128;
+struct MemStream { uint64_t& mem_rec_value; };   // (vk_memory.cpp's stream block: its recording value is the global above)
+MemStream& mstream() { static MemStream s{mem_rec_value}; return s; }
 int64_t st_sparse_released = 0;
 std::atomic<uint64_t> pools_gen{0};
 int page_updates = 0, stamp_updates = 0;
@@ -136,7 +138,7 @@ def check_source():
     need(block(mem, "bool sparse_gaps_outside_pools("), ["sparse_mirror::live_blocks(lo, hi, b, guest_pools.begin(), guest_pools.end(), live)",
                                                        "if (!block_has(p, i) && i - a < live.size() && live[i - a]) return false;"],
          "sparse_gaps_outside_pools()")
-    need(slow[at:slow.index("mirror_sync(*p);")], ["sparse_want(*p, off, size);", "note_direct_write(*p, off, size)",
+    need(slow[at:slow.index("mirror_sync(*p);")], ["sparse_want(*p, off, size);", "note_direct_write(*p, off, size, ms.mem_rec_value)",
                                                   "p->refill.push_back(",
                                                   "shadow_forget(", "return remember({p->buffer, off, size, 0});"],
          "gpu_buffer_bind()'s block with no memory")

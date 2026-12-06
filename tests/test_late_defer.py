@@ -232,7 +232,7 @@ def check_text(text):
     make = block(text, 'std::unique_ptr<Capture> capture_make() {')
     if 'c->late.push_back((uint32_t)i), c->late_pv.push_back(pv);' not in make or 'c->late_pv.clear()' not in make:
         raise SystemExit("capture_make: the late pages' write-backs (late_pv) are not kept beside them")
-    read = block(text, 'int64_t submitted_read_locked(uint64_t guest, void* dst, uint64_t n) {')
+    read = block(text, 'int64_t submitted_read_locked(MemCtx& mc, uint64_t guest, void* dst, uint64_t n) {')
     hook = read.find('if (late_defer_any()) late_defer_cpu_read((uint32_t)page, e.gen, e.slot, b->second.alloc, (uint8_t*)b->second.map);')
     if not 0 <= read.index('if (b == cap_bufs.end() || !b->second.map) continue;') < hook < read.index('std::memcpy('):
         raise SystemExit("submitted_read_locked: the late copy is not taken again before it is read")

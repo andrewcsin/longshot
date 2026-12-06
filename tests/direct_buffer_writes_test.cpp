@@ -30,6 +30,12 @@ static uint64_t mirror_epoch = 7, mem_rec_value = 21;
 static bool mirrors = true, mirror_upload = true, have_pool = true, mapping_valid = true;
 static std::vector<Pool*> mirror_wanted;
 static std::vector<WriteBack> writebacks;
+// (vk_memory.cpp's stream block, its fields the globals above; its context, whose last pool_of hit is last_pool)
+struct MemStream { uint64_t& mem_rec_value; bool& mirror_upload; std::vector<WriteBack>& writebacks; };
+static MemStream& mstream() { static MemStream s{mem_rec_value, mirror_upload, writebacks}; return s; }
+struct MemCtx {};
+static MemCtx& mcx() { static MemCtx c; return c; }
+static Pool* last_pool_of(const MemCtx&) { return last_pool; }
 static std::unordered_map<uint64_t, std::pair<int64_t, int>> direct_by_pool;
 static std::unordered_map<uint64_t, uint64_t> direct_bytes_by_pool;
 static unsigned lookups, made, synced, texture_writes;
@@ -46,10 +52,10 @@ static void wb_skip_note(uint64_t, uint64_t) {}
 static bool mirror_on() { return mirrors; }
 static bool desc_span_fast_on() { return true; }
 static thread_local void* tl_span_out = nullptr;
-static void maybe_populate_read_span(Pool&, uint64_t, uint64_t, uint64_t, VkBuffer, bool = false) {}
+static void maybe_populate_read_span(Pool&, uint64_t, uint64_t, uint64_t, VkBuffer, const MemStream&, bool = false) {}
 static void note_in_place_read(bool = false) {}   // (the readback's part wait: tests/test_readback_part.py checks every such read is noted)
 static void early_in_place_write(uint64_t, uint64_t, uint64_t) {}   // (RX_VK_READBACK_EARLY: tests/test_readback_early.py)
-static Pool* pool_of(uint64_t guest, uint64_t size) {
+static Pool* pool_of(MemCtx&, uint64_t guest, uint64_t size) {
     ++lookups;
     return have_pool && guest >= pool.lo && guest <= pool.hi && size <= pool.hi - guest ? &pool : nullptr;
 }

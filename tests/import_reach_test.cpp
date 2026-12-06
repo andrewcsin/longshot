@@ -78,7 +78,10 @@ static void mem_check_gpu_only(uint64_t, uint64_t) {}
 static std::vector<GuestPool> guest_pools;
 static std::map<uint64_t, Pool> imported;
 static std::deque<std::map<uint64_t, Pool>::node_type> retired_pools, evicted_pools;
-static Pool* last_pool;
+static std::atomic<uint64_t> guest_pools_gen{1};
+struct MemCtx { LastPool last_pool; };   // (vk_memory.cpp's context: pool_of's last hit)
+static MemCtx mem_ctx;
+static MemCtx& mcx() { return mem_ctx; }
 static Pool* pool_cache[4096];
 static std::atomic<uint64_t> pools_gen{1};
 static void update_bind_stamp_fast() {}   // (the read spans' stamp: tests/test_ubo_ssbo_fast.py)
@@ -94,7 +97,9 @@ static void early_in_place_write(uint64_t, uint64_t, uint64_t) {}
 static std::vector<std::pair<uint64_t, Pool>> bg_ready;
 static int64_t st_bg_waits, st_prefetch_sent, st_prefetch_used, st_prefetch_dropped, st_async_sent, st_async_copies;
 static std::vector<Pool*> mirror_wanted, sparse_wanted;
-static uint64_t mem_rec_value = 7, mirror_epoch = 10;
+static uint64_t mirror_epoch = 10;
+struct MemStream { uint64_t mem_rec_value = 7; };   // (vk_memory.cpp's stream block: the recording being made)
+static MemStream& mstream() { static MemStream s; return s; }
 static int failures;
 [[maybe_unused]] static std::atomic<int64_t> st_imports_made{0}, st_imports_refused{0}, st_imports_held{0};   // (pool_lookup's attempts, #859)
 static thread_local bool import_cooling;
@@ -109,7 +114,7 @@ static void reset() {
     allocations.clear(), table_sets.clear();
     overlapping_imports = bg_starts = 0;
     span_bytes = 0;
-    last_pool = nullptr;
+    mem_ctx.last_pool = {};
     std::fill(std::begin(pool_cache), std::end(pool_cache), nullptr);
     guest_pools = {{base, base + 8 * GiB}};
 #if HAVE_REACH
@@ -136,9 +141,9 @@ static void reach_counts_the_table() {}
 // (pool_lookup: "would take in ... pools: left overlapping"); and a game pool above 1 GiB, imported whole, is another
 static Pool* large_over_small() {
     reset();
-    Pool* c = pool_of(base + GiB, 4096);
+    Pool* c = pool_of(mcx(), base + GiB, 4096);
     check(c && c->lo == base + GiB && c->hi == base + GiB + chunk_bytes, "the first binding's chunk");
-    Pool* a = pool_of(base, 4 * GiB);
+    Pool* a = pool_of(mcx(), base, 4 * GiB);
     check(a && a != c && a->lo == base && a->hi == base + 4 * GiB, "a 4 GiB binding imported whole");
     check(imported.size() == 2 && overlapping_imports == 1, "the source's merge escape left the large import over the small one");
     reach_counts_the_table();

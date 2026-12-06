@@ -141,6 +141,8 @@ struct Pool {
 };
 std::map<uint64_t, Pool> imported;
 uint64_t mem_rec_value = 0, mem_completed = 0;
+struct MemStream { uint64_t& mem_rec_value; };   // (vk_memory.cpp's stream block: its recording value is the global above)
+MemStream& mstream() { static MemStream s{mem_rec_value}; return s; }
 struct DeadShadow {
     VkBuffer buffer;
     VmaAllocation alloc;

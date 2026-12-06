@@ -28,7 +28,9 @@ def main():
     guard=source[source.index('bool import_pool(uint64_t lo, uint64_t hi, Pool& p) {'):source.index('    p.lo = lo;',source.index('bool import_pool('))]
     lookup=block(source,'Pool* pool_lookup(uint64_t guest, uint64_t size) {')
     chunking=source[source.index('uint64_t import_chunk() {'):source.index('Pool* pool_lookup(uint64_t guest, uint64_t size) {')]
-    cache=block(source,'Pool* pool_of(uint64_t guest, uint64_t size) {')
+    # (pool_of and its last hit, the context's, checked against the pools' generations)
+    cache='\n'.join(block(source,m) for m in ('Pool* last_pool_of(const MemCtx& mc) {','Pool* last_pool_keep(MemCtx& mc, Pool* p) {',
+                                              'Pool* pool_of(MemCtx& mc, uint64_t guest, uint64_t size) {'))
     prefetch=block(source,'void prefetch_chunks(uint64_t lo, uint64_t hi, uint64_t chunk) {')
     # (the table's only ways in and out, which keep the live imports' reach the scans stop at: gpu/vk/import_reach.h)
     reach_at=source.index('import_reach::Reach live_reach;')
@@ -61,7 +63,10 @@ struct GuestPool { uint64_t lo,hi; };
 std::vector<GuestPool> guest_pools;
 std::map<uint64_t,Pool> imported;
 '''+reach+'\n'+table+'''
-Pool *last_pool=nullptr,*pool_cache[4096]{};
+'''+block(source,'struct LastPool {')+''';
+struct MemCtx { LastPool last_pool; } mem_ctx;   // (vk_memory.cpp's context: pool_of's last hit)
+std::atomic<uint64_t> pools_gen{1},guest_pools_gen{1};
+Pool *pool_cache[4096]{};
 uint64_t max_import_size=128ull<<20;
 int failures=0,imports=0,retires=0,bg_starts=0;
 int64_t st_bg_waits=0,st_prefetch_used=0,st_prefetch_sent=0,st_prefetch_dropped=0;
@@ -72,7 +77,7 @@ std::deque<std::pair<uint64_t,uint64_t>> bg_queue;
 void bg_start() { bg_starts++; } // Recording spy: no thread or GPU import is started.
 void logf(const char*,...){} void bg_drain(){}
 void guest_pages_set(uint64_t,uint64_t,uint64_t){}
-void retire_pool(std::map<uint64_t,Pool>::iterator it) { imported_take(it);last_pool=nullptr;std::fill(std::begin(pool_cache),std::end(pool_cache),nullptr);retires++; }
+void retire_pool(std::map<uint64_t,Pool>::iterator it) { imported_take(it);pools_gen++;std::fill(std::begin(pool_cache),std::end(pool_cache),nullptr);retires++; }
 enum { VK_SUCCESS = 0 };
 thread_local bool import_cooling = false;
 thread_local int import_result = 0;
@@ -142,7 +147,7 @@ int main(int argc,char **argv) {
     CHECK(!pool_lookup(base+extent-1,2));
     CHECK(!pool_lookup(base,UINT64_MAX));
     CHECK(!pool_lookup(base,0));
-    CHECK(!pool_of(base,UINT64_MAX) && !pool_of(base,0) && imports==before);
+    CHECK(!pool_of(mem_ctx,base,UINT64_MAX) && !pool_of(mem_ctx,base,0) && imports==before);
     guest_pools.push_back({UINT64_MAX-1024,UINT64_MAX});
     if(chunk) CHECK(!pool_lookup(UINT64_MAX-16,8) && imports==before);
     Pool rejected;CHECK(!import_pool(base,base,rejected) && !import_pool(base+1,base,rejected));

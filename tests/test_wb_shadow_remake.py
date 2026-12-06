@@ -108,6 +108,8 @@ struct DeadShadow {
 };
 std::deque<DeadShadow> dead_shadows;
 uint64_t shadow_bytes = 0, mem_rec_value = 0, mem_completed = 0;
+struct MemStream { uint64_t& mem_rec_value; };   // (vk_memory.cpp's stream block: its recording value is the global above)
+MemStream& mstream() { static MemStream s{mem_rec_value}; return s; }
 std::map<uint64_t, Pool> imported;
 struct Retired {
     Pool p;

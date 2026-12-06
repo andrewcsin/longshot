@@ -31,7 +31,7 @@ def main():
     locked = block(source, "int64_t submitted_read_locked(")
     if "submitted_page_reuse(" not in unlocked or "lock_guard" in unlocked or "unique_lock" in unlocked:
         raise SystemExit("the page is looked up under the pool lock before the cache")
-    if unlocked.count("submitted_page_for(page0)") != 1:
+    if unlocked.count("submitted_page_for(mc, page0)") != 1:
         raise SystemExit("memory_read_as_submitted does not look its page up in the per-page cache")
     if "page0 == page1 && from == 0" not in locked:
         raise SystemExit("memory_read_as_submitted keeps an answer for a page a capture holds")
@@ -44,8 +44,9 @@ def main():
     count = source[source.index("constexpr int kSubmittedPages"):]
     count = count[:count.index(";") + 1]
     slot = block(source, "inline SubmittedPage& submitted_page_for(")
-    pages = source[source.index("thread_local SubmittedPage submitted_pages["):]
-    pages = pages[:pages.index(";") + 1]
+    # (the slots: the context's, MemCtx::submitted_pages, alone in a stand-in of it)
+    pages = source[source.index("SubmittedPage submitted_pages["):]
+    pages = "struct MemCtx {\n    " + pages[:pages.index(";") + 1] + "\n};"
     for name in ("void memory_stamp(", "void memory_collect_written(", "bool take_capture("):
         body = block(source, name)
         if "cap_view_bump()" not in body:
@@ -68,11 +69,12 @@ int main() {{
     // (a page and its neighbour, and pages a slot-count apart, keep separate answers: a uniform and a storage word read in
     // turn hit both)
     CHECK((kSubmittedPages & (kSubmittedPages - 1)) == 0);
-    // (no copy of a page in a slot: the table is a few hundred bytes of TLS a thread, not 128 KB)
-    CHECK(sizeof(submitted_pages) <= 1024);
+    // (no copy of a page in a slot: the table is a few hundred bytes of a context, not 128 KB)
+    CHECK(sizeof(MemCtx::submitted_pages) <= 1024);
+    MemCtx mc;
     for (uint64_t p = 0; p < (1u << 20); p++) {{
-        CHECK(&submitted_page_for(p) != &submitted_page_for(p + 1));
-        CHECK(&submitted_page_for(p) != &submitted_page_for(p + kSubmittedPages));
+        CHECK(&submitted_page_for(mc, p) != &submitted_page_for(mc, p + 1));
+        CHECK(&submitted_page_for(mc, p) != &submitted_page_for(mc, p + kSubmittedPages));
     }}
     std::printf("PASS: a captured page is reused only for that generation; neighbouring pages keep their own; no page copies kept\\n");
 }}

@@ -363,7 +363,7 @@ def main():
     import re
     sources = re.findall(r"vkCmdCopyBuffer\([^,]+, (?:p|pp)(?:->|\.)buffer, [^,]+", memory_src)
     assert len(sources) == 6, "a new copy out of a guest pool (%d found): is it noted for the readback's part wait?" % len(sources)
-    assert memory_src.count("note_in_place_read(!mirror_upload);") == 2, \
+    assert memory_src.count("note_in_place_read(!ms.mirror_upload);") == 2, \
         "a binding outside a recording's uploads must count for the next part (no part begun yet is the one that reads it)"
     refresh = block(memory_src, "bool memory_rb_refresh(VkCommandBuffer up) {")
     assert "not noted for the readback's part wait: see note_in_place_read" in refresh, \

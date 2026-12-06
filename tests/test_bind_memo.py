@@ -28,12 +28,12 @@ def main():
     if "if (!written)" not in bind[: bind.index("bind_memo_hit(")]:
         raise SystemExit("a written bind can be served from the remembered read")
     store = bind.index("bind_memo[bind_slot(guest, size)] =")
-    if "gpu_bind_stamp()" not in bind[store : store + 160]:
+    if "calc_bind_stamp(ms.mirror_upload)" not in bind[store : store + 160]:
         raise SystemExit("a remembered bind keeps the stamp from before the lookup")
     if "if (!p) return {};" not in bind:
         raise SystemExit("a miss is remembered")
     # (gpu_bind_stamp's answer, and what update_bind_stamp_fast publishes for the read spans)
-    if "return calc_bind_stamp();" not in block(source, "uint64_t gpu_bind_stamp("):
+    if "return calc_bind_stamp(mstream().mirror_upload);" not in block(source, "uint64_t gpu_bind_stamp("):
         raise SystemExit("gpu_bind_stamp no longer gives calc_bind_stamp's answer")
     stamp = block(source, "uint64_t calc_bind_stamp(")
     for needle in ("pools_gen", "mirror_epoch"):

@@ -40,6 +40,10 @@ struct BufferRef {
 };
 struct { VkDevice device{}; VkPhysicalDeviceProperties props{}; bool null_descriptor = false; } dev;
 uint64_t frame_no = 1, mem_rec_value = 1, mem_completed = 0, mapping = 0x1000;
+struct MemStream { uint64_t& mem_rec_value; };   // (vk_memory.cpp's stream block: its recording value is the global above)
+MemStream& mstream() { static MemStream s{mem_rec_value}; return s; }
+struct MemCtx {};   // (vk_memory.cpp's context: pool_of below is a stand-in that needs none of it)
+MemCtx& mcx() { static MemCtx c; return c; }
 bool mapped = true;
 std::atomic<unsigned> lookups{0};
 unsigned creates = 0, destroyed_views = 0, destroyed_buffers = 0, writes = 0;
@@ -58,7 +62,7 @@ Pool first_pool{0x1000, 0x2000, 0, 0, handle<VkBuffer>(1), {}, {}, 0x100000};
 Pool second_pool{0x2000, 0x3000, 0, 0, handle<VkBuffer>(2), {}, {}, 0x200000};
 std::mutex pools_mu;
 void note_in_place_read(bool = false) {}   // (the readback's part wait: tests/test_readback_part.py)
-Pool* pool_of(uint64_t guest, uint64_t) {
+Pool* pool_of(MemCtx&, uint64_t guest, uint64_t) {
     lookups++;
     return guest < second_pool.lo ? &first_pool : &second_pool;
 }

@@ -63,7 +63,7 @@ FIXTURE = r"""
 #include <utility>
 #include <vector>
 bool uniform_snapshot_on() { return SNAPSHOT_ON; }
-uint64_t mem_rec_value = 0, mem_completed = 0;
+std::atomic<uint64_t> mem_completed{0};
 @@GUARD@@
 // (the GPU's progress, and the submissions as vk_replay.cpp records them: each part's start (begin_recording) gives
 // memory_recording_value the submission's timeline value and what the GPU has done; a submission's start (run_submit, the
@@ -272,11 +272,16 @@ def main():
         raise SystemExit("FAIL: uniform_snapshot_on does not give ub_snapshot_wanted's answer")
     print("source: the notes only with the snapshot on")
 
+    # (the guard's notes are the context's, MemCtx's members, here in a stand-in of it; the recording's value the stream's)
     guard = "\n".join([
         line_with(memory, "struct GpuWrite {"),
-        line_with(memory, "thread_local std::vector<GpuWrite> gpu_writes;"),
-        line_with(memory, "thread_local uint64_t gpu_writes_lo = UINT64_MAX, gpu_writes_hi = 0;"),
-        line_with(memory, "thread_local uint64_t gpu_writes_value = 0;"),
+        "struct MemCtx {",
+        line_with(memory, "    std::vector<GpuWrite> gpu_writes;"),
+        line_with(memory, "    uint64_t gpu_writes_lo = UINT64_MAX, gpu_writes_hi = 0;"),
+        line_with(memory, "    uint64_t gpu_writes_value = 0;"),
+        "} mem_ctx;\nMemCtx& mcx() { return mem_ctx; }",
+        "struct MemStream { uint64_t mem_rec_value = 0; } mem_stream;\nMemStream& mstream() { return mem_stream; }",
+        block(memory, "void mem_completed_raise(uint64_t completed) {"),
         block(memory, "void memory_gpu_writes_begin() {"),
         block(memory, "void memory_gpu_writes_note(uint64_t guest, uint64_t size) {"),
         block(memory, "int memory_gpu_written(uint64_t guest, uint64_t size) {"),

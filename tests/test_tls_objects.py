@@ -13,7 +13,9 @@ function, and are not checked.
 block) or the stream block (STREAM_OBJECT), so a thread may translate for another context than its own. Every thread_local
 of those files, at any scope, fails unless KEEP names it: the ones the M1 state audit keeps per thread (T: per-call scratch,
 a flag scoped to one call, a per-thread mode, statistic or memo; and the thread_locals of its other classes, which later
-tasks handle). With no option, both checks run: vk_draw.cpp's, and --translator over every file KEEP lists.
+tasks handle). KEEP names one at namespace scope by its name, one in a function as function::name (the function whose body
+holds it, whatever block or lambda of it declares it). With no option, both checks run: vk_draw.cpp's, and --translator
+over every file KEEP lists.
 
 python -I -B tests/test_tls_objects.py [--source gpu/vk/vk_draw.cpp] [--translator FILE...]
 """
@@ -28,31 +30,60 @@ HEAVY = re.compile(r"std::(vector|unordered_map|map|unordered_set|set|string|deq
 DECL = re.compile(r"^(?:static\s+)?thread_local\s+(?:const\s+)?([\w:<>,\s*]+?)\s*\b(\w+)\s*(?:\[[^\]]*\]\s*)*(?:=|;|\{)")
 # (comments, string and character literals: blanked before the translator's thread_locals are looked for)
 NOT_CODE = re.compile(r"//[^\n]*|/\*.*?\*/|(?<!\w)R\"([^(\s]*)\(.*?\)\1\"|\"(?:\\.|[^\"\\\n])*\"|(?<!\w)'(?:\\.|[^'\\\n])*'", re.S)
+# (preprocessor lines and their continuations: blanked too, so a #define's parentheses are not a function's)
+PREPROCESSOR = re.compile(r"(?m)^[ \t]*#(?:[^\n]*\\\n)*[^\n]*")
+# (what comes before a parenthesis in a function's head and is not its name: a macro such as TLS_OBJECT, or an attribute)
+NOT_NAME = re.compile(r"[A-Z][A-Z0-9_]*|alignas|decltype|noexcept|__attribute__|__declspec")
 
-# The thread_locals each translator file keeps, by name, once for each declaration (the M1 state audit's classes)
+# The thread_locals each translator file keeps, by name (function::name in a function), once for each declaration (the M1
+# state audit's classes)
 KEEP = {
     "gpu/vk/vk_draw.cpp": [
         # T: scoped to one pipeline build or cache call on this thread
         "pcache_save_outcome", "pcache_fetch_depth", "ask_start_first", "fault_jmp", "fault_armed", "driver_cache_only",
         "quick_build", "gate_busy", "slow_full_build", "driver_ask_cache", "journal_module_program", "pcache_save_between",
         # T: the quick-pipeline frame budget, one per recording thread (quick_pipe.h)
-        "budget", "budget_frame", "budget_left", "wait_budget",
-        # T: per-thread memos keyed on every input (sampler_for, sampler_make, depth_compare_features)
-        "table", "seen", "mine", "mine_gen", "mine_frame", "cache",
+        "quick_pipeline::budget", "draw::budget_frame", "draw::budget_left", "draw::wait_budget",
+        # T: per-thread memos keyed on every input
+        "sampler_for::table", "sampler_make::seen", "sampler_make::mine", "sampler_make::mine_gen", "sampler_make::mine_frame",
+        "depth_compare_features::cache",
         # T: per-thread modes read once from their switch, and per-thread statistics summed where logged
         "ubo_ssbo_fast_mode", "draw_overhead_lean_mode", "tex_desc_memo_mode", "desc_span_fast_mode", "tex_desc_exact_stale",
         "g_cmd_fast", "last_view_format", "tl_gp_log_div", "draw_lean_stats", "ubo_ssbo_fast_checks", "ubo_ssbo_fast_hits",
         "ubo_ssbo_fast_misses", "ubo_ssbo_fast_ub_bypasses", "ubo_ssbo_fast_mismatches", "tex_desc_checks", "tex_desc_hits",
         "tex_desc_misses", "tex_desc_mismatches",
         # T: per-call scratch, and flags scoped to one draw call
-        "now", "tmp", "table", "changed", "changed", "b", "sb", "regions", "regions", "copies", "copies", "scratch",
-        "mesh_fallback_forced", "rt_capture_only",
+        "ub_snap_check::now", "uniform_range::tmp", "build_descriptors::table", "bind_descriptors::changed",
+        "bind_descriptors_ubo_delta::changed", "probe_draw::b", "probe_draw::sb", "mesh_indirect_convert::regions",
+        "mesh_conv_batch::regions", "mesh_conv_batch::copies", "draw::copies", "pipe_note_at::scratch", "mesh_fallback_forced",
+        "rt_capture_only",
         # K-stat (Task 3g): ub_snap_count's counters
-        "asked", "given", "saved",
+        "ub_snap_count::asked", "ub_snap_count::given", "ub_snap_count::saved",
         # N (Task 4): reactive_scene_draw's runs
-        "seen", "run",
+        "reactive_scene_draw::seen", "reactive_scene_draw::run",
         # R: outside the per-op translator in M1 (RT, the upscalers, the preparation's warm and notes)
-        "rt_xfb_vertex", "again", "stub_picture", "stub_input", "warm_credited", "warm_seen", "off", "in", "note", "off",
+        "rt_xfb_vertex", "ub_reads_flush::again", "stub_picture", "stub_input", "prepare_run::warm_credited",
+        "prepare_run::warm_seen", "precompile_warm::off", "precompile_warm::in", "precompile_warm::note", "precompile_warm::off",
+    ],
+    "gpu/vk/vk_memory.cpp": [
+        # T: scoped to one call on this thread (an import's outcome, a write-back's reason, a binding's span out)
+        "import_cooling", "import_result", "wr_what", "wr_key", "ec_kind", "tl_span_out",
+        # T: per-call scratch, emptied or overwritten each call
+        "memory_sync::list", "memory_collect_written::stamped", "memory_table_cover::runs", "capture_make::ok",
+        "late_fix_build::copied", "late_fix_build::pages", "late_read_same::now", "late_fix_cpu_read::same_bytes",
+        "take_capture::deferred", "take_capture::deferred_pv", "take_capture::late_index", "take_capture::pairs",
+        "sparse_gaps_outside_pools::live", "gpu_buffer_bind::keep",
+        # T: per-thread memos by a generation (the page table's, cap_ranges_ver)
+        "memory_table_cover::seen", "capture_make::mirrored", "capture_make::texr", "capture_make::ver",
+        "capture_ranges_merged::merged", "capture_ranges_merged::ver", "late_fix_build::merged",
+        # T-memo (Task 3c checks their invalidation): per-thread memos over the import table, dropped by its generations
+        "tl_pools", "guest_span", "bind_memo", "span_memo_tbl",
+        # R: outside the per-op translator in M1 (shadow syncs, write-backs' cut words, the submission's end, the capture peek)
+        "shadow_synced_known::want", "shadow_synced_known::late", "cut_cpu_words::cw_scratch", "cut_cpu_words::orig",
+        "cut_cpu_words::fast_out", "shadows_forget_written::game", "shadows_forget_written::collected",
+        "shadows_forget_written::replay", "memory_end_submission::runs_tls", "memory_end_submission::chunks",
+        "memory_end_submission::chunk_src", "memory_end_submission::chunk_stamps", "memory_end_submission::fills",
+        "memory_end_submission::odd", "memory_end_submission::in_tls", "memory_capture_peek::pg", "memory_capture_peek::seen",
     ],
 }
 
@@ -90,9 +121,49 @@ def split_top(text):
     return parts + [text[start:]]
 
 
+def function_name(head):
+    """The function a block opened at namespace or class scope is the body of, from the code before its brace since the last
+    ; { or }: its name, the first before a parenthesis that is not a macro's or an attribute's; for an initializer (= {, a
+    lambda's body) the variable's name; None for a namespace's or a type's block"""
+    if re.search(r"\bnamespace\b", head) or re.fullmatch(r"\s*extern\s*", head):   # (extern "C" {, its string blanked)
+        return None
+    depth = 0
+    for m in re.finditer(r"[()]", head):
+        if m.group() == ")":
+            depth -= 1
+            continue
+        if depth == 0:
+            name = re.search(r"(~?\w+)\s*$", head[:m.start()])
+            if name and not NOT_NAME.fullmatch(name.group(1)):
+                return name.group(1)
+        depth += 1
+    if re.match(r"\s*(?:template\s*<[^{]*>\s*)?(?:typedef\s+)?(?:struct|class|union|enum)\b", head):
+        return None
+    name = re.search(r"(\w+)\s*(?:\[[^\]]*\]\s*)*=", head)
+    return name.group(1) if name else ""
+
+
+def function_bodies(code):
+    """(start, end, name) of each block that is a function's body and not inside another (its blocks and lambdas are its)"""
+    out, stack, head = [], [], 0
+    for m in re.finditer(r"[{};]", code):
+        at, inside = m.start(), any(s[0] is not None for s in stack)
+        if m.group() == "{":
+            stack.append((None, at) if inside else (function_name(code[head:at]), at))
+        elif m.group() == "}" and stack:
+            name, start = stack.pop()
+            if name is not None and not any(s[0] is not None for s in stack):
+                out.append((start, at, name))
+        if not inside or m.group() != ";":
+            head = at + 1
+    return out
+
+
 def thread_locals(text):
-    """(line, name) of every variable a thread_local declaration of text declares, at any scope"""
+    """(line, key) of every variable a thread_local declaration of text declares, at any scope: its name, or function::name"""
     code = NOT_CODE.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), text)
+    code = PREPROCESSOR.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), code)
+    bodies = function_bodies(code)
     out = []
     for m in re.finditer(r"\bthread_local\b", code):
         i, depth = m.end(), 0
@@ -100,6 +171,7 @@ def thread_locals(text):
             depth += (code[i] in "({[") - (code[i] in ")}]")
             i += 1
         line = code.count("\n", 0, m.start()) + 1
+        function = next((name for start, end, name in bodies if start < m.start() < end), "")
         for part in split_top(re.sub(r"\balignas\s*\([^)]*\)", "", code[m.end():i])):
             depth, end = 0, len(part)
             for j, ch in enumerate(part):   # (the declarator ends at its initializer)
@@ -109,21 +181,21 @@ def thread_locals(text):
                 depth += (ch == "<") - (ch == ">")
             name = re.search(r"(\w+)\s*(?:\[[^\]]*\]\s*)*$", part[:end])
             if name:
-                out.append((line, name.group(1)))
+                out.append((line, "%s::%s" % (function, name.group(1)) if function else name.group(1)))
     return out
 
 
 def translator_check(files):
-    """file:line:name of each thread_local of files that KEEP does not name, one more than KEEP names it"""
+    """file:line:key of each thread_local of files that KEEP does not name, one more than KEEP names it"""
     bad = []
     for rel in files:
         rel = Path(rel).as_posix()
         left = Counter(KEEP.get(rel, []))
-        for line, name in thread_locals((ROOT / rel).read_text(encoding="utf-8")):
-            if left[name]:
-                left[name] -= 1
+        for line, key in thread_locals((ROOT / rel).read_text(encoding="utf-8")):
+            if left[key]:
+                left[key] -= 1
             else:
-                bad.append("%s:%d:%s" % (rel, line, name))
+                bad.append("%s:%d:%s" % (rel, line, key))
     return bad
 
 

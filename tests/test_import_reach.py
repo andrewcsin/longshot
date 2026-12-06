@@ -44,14 +44,15 @@ def excerpts(memory):
     # (a bound size's heat, which Pool::heat_of gives)
     fast = (ROOT / "gpu/vk/ubo_ssbo_fast.h").read_text(encoding="utf-8")
     types = "\n".join(block(fast, marker) for marker in ("inline uint64_t read_span_heat_cap()", "inline uint64_t read_span_heat_of(")) + "\n"
-    types += "\n".join(block(memory, marker) + ";" for marker in ("struct Pool {", "struct GuestPool {"))
+    types += "\n".join(block(memory, marker) + ";" for marker in ("struct Pool {", "struct GuestPool {", "struct LastPool {"))
     code = ""
     if reach:
         start = memory.index("import_reach::Reach live_reach;")
         code += memory[start:memory.index(";", start) + 1] + "\n" + block(memory, ADD) + "\n" + block(memory, TAKE) + "\n"
     for marker in ("void retire_pool(std::map<uint64_t, Pool>::iterator it) {", "void bg_drain(", "void prefetch_chunks(",
                    "void span_game_pools(", "Pool* pool_lookup(uint64_t guest, uint64_t size) {",
-                   "Pool* pool_of(uint64_t guest, uint64_t size) {",
+                   "Pool* last_pool_of(const MemCtx& mc) {", "Pool* last_pool_keep(MemCtx& mc, Pool* p) {",
+                   "Pool* pool_of(MemCtx& mc, uint64_t guest, uint64_t size) {",
                    "bool import_in_background(", "void memory_note_gpu_write(", "int memory_guest_imported("):
         code += block(memory, marker) + "\n"
     return types, code, reach

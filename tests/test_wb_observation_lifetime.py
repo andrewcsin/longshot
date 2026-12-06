@@ -32,6 +32,8 @@ constexpr int VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO = 0;
 struct VkBufferDeviceAddressInfo { int type; void* next = nullptr; VkBuffer buffer = 0; };
 struct { int device = 0; } dev;
 uint64_t mem_completed = 0, mem_rec_value = 1;
+struct MemStream { uint64_t& mem_rec_value; };   // (vk_memory.cpp's stream block: its recording value is the global above)
+MemStream& mstream() { static MemStream s{mem_rec_value}; return s; }
 bool flush_ok = true, invalidate_ok = true, allocate_ok = true;
 bool mapping_ok = true, address_ok = true;
 unsigned invalidations = 0, flushes = 0, live = 0;

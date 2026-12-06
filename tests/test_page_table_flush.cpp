@@ -22,10 +22,13 @@ void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, size_t) noexcept { std::free(p); }
 
 struct TableRun { uint64_t first, count, address; };
-std::vector<TableRun> table_pending;
+struct MemCtx { std::vector<TableRun> table_pending; bool table_defer = false; };   // (vk_memory.cpp's context: what the flush reads)
+static MemCtx mem_ctx;
+MemCtx& mcx() { return mem_ctx; }
+std::vector<TableRun>& table_pending = mem_ctx.table_pending;
 std::mutex table_flushed_mu;   // (memory_table_flush keeps the last submissions' runs for RX_VK_GP_TABLE's cover)
 std::deque<std::vector<TableRun>> table_flushed;
-bool table_defer;
+bool& table_defer = mem_ctx.table_defer;
 using VkCommandBuffer = int;
 int guest_pages_buffer = 11;
 VkCommandBuffer upload_command_buffer() { return 17; }

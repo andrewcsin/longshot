@@ -112,6 +112,8 @@ struct Pool { VkBuffer mirror = VK_NULL_HANDLE; };
 // (the tables' fakes: a block is host memory with guard bytes after it, at a device address of its own; the commands are
 // recorded, a dispatch with the push constants before it)
 uint64_t mem_rec_value = 0, mem_completed = 0;
+struct MemStream { uint64_t& mem_rec_value; };   // (vk_memory.cpp's stream block: its recording value is the global above)
+MemStream& mstream() { static MemStream s{mem_rec_value}; return s; }
 int64_t st_msync_dispatches = 0, st_msync_chunks = 0, st_msync_fallbacks = 0;
 constexpr uint64_t kGuard = 4096;
 struct FakeBlock {

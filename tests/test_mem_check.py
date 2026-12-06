@@ -379,7 +379,7 @@ def check_source():
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     need("vk_memory.cpp", memory, ['static const bool on = env_on("RX_VK_MEM_CHECK");'])
     need("vk_memory.cpp: memory_capture_submit()", block(memory, "void memory_capture_submit() {"),
-         ["if (mem_check_on()) mem_check_made_seq = c ? (c->check_seq = mem_checker().capture_made()) : 0;"])
+         ["if (mem_check_on()) mcx().mem_check_made_seq = c ? (c->check_seq = mem_checker().capture_made()) : 0;"])
     take = block(memory, "bool memory_take_capture(uint64_t value, uint64_t completed) {")
     need("vk_memory.cpp: memory_take_capture()", take, ["if (mem_check_on()) mem_check_take(c.get(), value);"])
     if not take.index("mem_check_take(") < take.index("take_capture(std::move(c)"):

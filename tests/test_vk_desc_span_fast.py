@@ -55,7 +55,7 @@ def source_checks():
     if "span_memo_hit(" not in bind or bind.index("bind_memo_hit(") > bind.index("span_memo_hit("):
         fail("gpu_buffer_bind does not check O(1) bind_memo_hit before span_memo_hit")
     lock_pos = bind.index("std::lock_guard lk(pools_mu);")
-    if "span_memo_store(p, gpu_bind_stamp(), true)" not in bind[lock_pos:]:
+    if "span_memo_store(p, calc_bind_stamp(ms.mirror_upload), true)" not in bind[lock_pos:]:
         fail("gpu_buffer_bind locked path must call span_memo_store(..., true) to avoid re-locking pools_mu")
     begin_sub = block(mem, "void memory_begin_submission(")
     if "span_memo_flush(true);" not in begin_sub:
@@ -218,6 +218,12 @@ static std::mutex pools_mu;
 static std::vector<Pool*> g_pools;
 static std::vector<Pool*> mirror_wanted;
 static std::vector<WriteBack> writebacks;
+// (vk_memory.cpp's stream block, its fields the globals above; its context, whose last pool_of hit is last_pool)
+struct MemStream { uint64_t& mem_rec_value; bool& mirror_upload; std::vector<WriteBack>& writebacks; };
+static MemStream& mstream() { static MemStream s{mem_rec_value, mirror_upload, writebacks}; return s; }
+struct MemCtx {};
+static MemCtx& mcx() { static MemCtx c; return c; }
+static Pool* last_pool_of(const MemCtx&) { return last_pool; }
 static std::unordered_map<uint64_t, std::pair<int64_t, int>> direct_by_pool;
 static std::unordered_map<uint64_t, uint64_t> direct_bytes_by_pool;
 [[maybe_unused]] static int64_t st_async_copies = 0;
@@ -230,10 +236,10 @@ static bool wb_skips_log() { return false; }
 static void wb_skip_note(uint64_t, uint64_t) {}
 static bool mirror_on() { return g_mirrors; }
 static thread_local void* tl_span_out = nullptr;
-static void maybe_populate_read_span(Pool&, uint64_t, uint64_t, uint64_t, VkBuffer, bool = false) {}
+static void maybe_populate_read_span(Pool&, uint64_t, uint64_t, uint64_t, VkBuffer, const MemStream&, bool = false) {}
 static void note_in_place_read(bool = false) { g_note_in_place++; }
 static void early_in_place_write(uint64_t, uint64_t, uint64_t) {}
-static Pool* pool_of(uint64_t guest, uint64_t size) {
+static Pool* pool_of(MemCtx&, uint64_t guest, uint64_t size) {
     g_pool_of_calls++;
     if (!size || size > UINT64_MAX - guest) return nullptr;
     for (Pool* p : g_pools) {

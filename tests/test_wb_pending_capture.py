@@ -108,6 +108,8 @@ std::mutex pools_mu;
 std::unordered_map<uint32_t, uint64_t> rb_pages;
 std::atomic<int64_t> st_rb_refresh{0}, st_rb_held{0};
 uint64_t rb_joined = 0, mirror_epoch = 1;
+struct MemCtx { uint64_t& rb_joined; };   // (vk_memory.cpp's context: the submission its recording joined is the global above)
+MemCtx& mcx() { static MemCtx c{rb_joined}; return c; }
 int st_mirrors = 1, st_mirrors_freed = 0;
 VkCommandBuffer upload_command_buffer() { return 1; }   // (the recording's uploads, begun by the first that asks)
 struct GprofSpan {

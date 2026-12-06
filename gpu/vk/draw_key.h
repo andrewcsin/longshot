@@ -219,6 +219,11 @@ inline void desc_counts_unpack(uint64_t packed, size_t* nbuf, size_t* nimg, size
     *nbuf = (size_t)(packed & kMask), *nimg = (size_t)(packed >> 21 & kMask), *nview = (size_t)(packed >> 42 & kMask);
 }
 
+/// How many words words_append gives w: its type and binding, then 3 a buffer, 2 an image, 1 a texel view
+inline size_t words_of(const VkWriteDescriptorSet& w) {
+    const size_t per = w.pBufferInfo ? 3 : w.pImageInfo ? 2 : w.pTexelBufferView ? 1 : 0;
+    return 1 + (size_t)w.descriptorCount * per;
+}
 /// A write's words appended to out (the words of the pushed state, a write after another): its type and binding, then its descriptors
 inline void words_append(const VkWriteDescriptorSet& w, std::vector<uint64_t>& out) {
     out.push_back((uint64_t)w.descriptorType << 32 | w.dstBinding);
@@ -239,9 +244,8 @@ inline void words_append(const VkWriteDescriptorSet& w, std::vector<uint64_t>& o
 inline void words_store_all(const VkWriteDescriptorSet* w, size_t n, std::vector<uint64_t>& out, std::vector<uint32_t>& at) {
     static_assert(sizeof(VkDescriptorBufferInfo) == 3 * sizeof(uint64_t) && offsetof(VkDescriptorBufferInfo, offset) == 8 &&
                   offsetof(VkDescriptorBufferInfo, range) == 16 && sizeof(VkBuffer) == 8 && sizeof(VkBufferView) == 8);
-    size_t total = n;
-    for (size_t i = 0; i < n; i++)
-        total += (size_t)w[i].descriptorCount * (w[i].pBufferInfo ? 3 : w[i].pImageInfo ? 2 : w[i].pTexelBufferView ? 1 : 0);
+    size_t total = 0;
+    for (size_t i = 0; i < n; i++) total += words_of(w[i]);
     out.resize(total), at.resize(n);
     uint64_t* o = out.data();
     for (size_t i = 0; i < n; i++) {
@@ -261,8 +265,7 @@ inline void words_store_all(const VkWriteDescriptorSet* w, size_t n, std::vector
 /// Whether the words in [o, end) are words_append's of w (1), or not (0: they are after the call). -1: w is not the write they were made for
 /// (its words do not fill them exactly), and nothing was touched
 inline int words_same_store(const VkWriteDescriptorSet& w, uint64_t* o, const uint64_t* end) {
-    const size_t per = w.pBufferInfo ? 3 : w.pImageInfo ? 2 : w.pTexelBufferView ? 1 : 0;
-    if ((size_t)(end - o) != 1 + (size_t)w.descriptorCount * per) return -1;
+    if ((size_t)(end - o) != words_of(w)) return -1;
     bool same = true;
     auto put = [&](uint64_t v) {
         same &= *o == v;

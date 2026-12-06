@@ -8,13 +8,15 @@ code before the switch):
 - 20,000 randomized pushes (buffers, images, texel views, writes with no descriptors, every mix of the three info pointers,
   counts 0-40 with a zero count's pointers set or not, up to 80 writes), each over words left from a different push: the
   words and where each write begins, bit for bit
+- words_of, the count words_store_all sizes by and words_same_store checks, against the words words_append adds for each
+  write of 5,000 randomized pushes, every kind among them (buffers, images, texel views, no pointer, a mix, a zero count)
 - words_same_store over the bulk words: every write is kept (1), nothing touched
 - pushed_words_store at 0, 1 and =check, flipped between pushes on one Pushed (HOS_AB): the same words; =check counts every
   push, no difference, and counts a difference made on purpose
 - push_words_bulk_begin_recording: no host, the environment's mode; a host, HOS_AB's value for the switch, clamped to 0-2
 - built again with words_store_all broken on purpose (each header word's low bit flipped): =0 and =check keep words_append's
   words and =check counts each difference, while =1 shows the broken words (each mode takes the path it names)
-- MUST_FAIL broken variants of words_store_all and of the cut functions: each must run and fail on a check (a crash or a
+- MUST_FAIL broken variants of words_store_all, of words_of and of the cut functions: each must run and fail on a check (a crash or a
   build error does not count)
 - a timing loop over Market-center-like pushes (~8.8 writes): ns a push, reference and bulk (printed, not judged)
 and the wiring: the switch's row, test_hos_ab.py, draw_begin_recording, bind_descriptors_lean's full push.
@@ -67,6 +69,10 @@ MUST_FAIL = [
      "        } else if (x.pTexelBufferView && x.pImageInfo) {\n"
      "            std::memcpy(o, x.pTexelBufferView, (size_t)c * sizeof *x.pTexelBufferView), o += c;\n"
      "        } else if (x.pImageInfo) {\n"),
+    # (words_of without texel views: words_store_all sizes too few words, words_same_store refuses those writes)
+    ("words_of_without_texel_views", "h",
+     "const size_t per = w.pBufferInfo ? 3 : w.pImageInfo ? 2 : w.pTexelBufferView ? 1 : 0;",
+     "const size_t per = w.pBufferInfo ? 3 : w.pImageInfo ? 2 : 0;"),
     ("check_mode_not_checked", "cpp",
      "if (push_words_bulk_mode == 2) push_words_bulk_check(ps, ws);",
      "(void)0;"),
@@ -184,6 +190,24 @@ Push random_push(std::mt19937_64& rng) {
         if (c == 0 && rng() % 2) w.pBufferInfo = nullptr, w.pImageInfo = nullptr, w.pTexelBufferView = nullptr;
     }
     return p;
+}
+
+// words_of against words_append's own count of each write, over every kind the random pushes make
+void test_words_of() {
+    std::mt19937_64 rng(0x30f);
+    int kinds = 0;   // (1 buffers, 2 images, 4 texel views, 8 no pointer, 16 a mix, each with a count; 32 a zero count)
+    std::vector<uint64_t> one;
+    for (int it = 0; it < 5000; it++) {
+        const Push p = random_push(rng);
+        for (const VkWriteDescriptorSet& w : p.ws) {
+            one.clear(), words_append(w, one);
+            CHECK(words_of(w) == one.size());
+            if (g_fail) return;
+            const int mask = (w.pBufferInfo ? 1 : 0) | (w.pImageInfo ? 2 : 0) | (w.pTexelBufferView ? 4 : 0);
+            kinds |= w.descriptorCount == 0 ? 32 : mask == 0 ? 8 : (mask & (mask - 1)) ? 16 : mask;
+        }
+    }
+    CHECK(kinds == 63);
 }
 
 void test_fixed() {
@@ -361,6 +385,8 @@ int main() {
     if (g_fail) return std::printf("%d failure(s)\n", g_fail), 1;
     std::printf("PASS: with words_store_all broken, =0 and =check keep words_append's words and =check sees each difference\n");
 #else
+    test_words_of();   // (first: words_store_all sizes its words by it, so a wrong count writes past them)
+    if (g_fail) return std::printf("%d failure(s)\n", g_fail), 1;
     test_fixed();
     test_random();
     test_modes();

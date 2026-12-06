@@ -84,6 +84,6 @@ With `HOS_NATIVE_VFX=check`, the callback derives possible destinations from the
 
 The builder refuses an ExeFS patch that changes a matched signature, guard or site point. Other patches can apply. A native answer bypasses modified code inside the replaced stretch and any callee work the kernel absorbs. This includes the gravity getters and power helpers, creation's sort, and the velocity getters, attribute writer and random methods. `HOS_NATIVE_VFX=0` runs the patched translated routines. Allocation, release and generator dispatch still execute in the game.
 
-Velocity queries the host for ExeFS patch coverage of the 22 fixed basis ranges. Unknown coverage or any intersection declines the world and cone paths. The build records the offsets covered by applied patch files, including switchable files, in its patch list. Other velocity paths read their inputs live.
+Velocity queries the host for ExeFS patch coverage of the 22 fixed basis ranges once, on its first call after installation. Unknown coverage or any intersection declines the world and cone paths. The build records the offsets covered by applied patch files, including switchable files, in its patch list. Other velocity paths read their inputs live.
 
 The numerical kernels and their independently written specifications are documented in the [particle kits](../../../docs/dev/reference/native-vfx/README.md). The crate tests use synthetic input on the stand-in host. Offline comparisons use the developer's local image.

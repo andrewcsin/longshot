@@ -429,6 +429,7 @@ const PIECES: [Piece; 7] = [
 #[must_use]
 pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
     let selected = mode(false);
+    kernels::forget_basis();
     let mut result = Vec::new();
     if selected != Mode::Off {
         mode(true);

@@ -1,5 +1,6 @@
 use crate::{Site, ffi::*, layout::*, memory::*};
 use native_hook::Regs;
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
 const GRAVITY_REASONS: &[&str] = &["done", "isa", "range", "store", "alias", "constant", "value", "power"];
 const ECALC_REASONS: &[&str] = &["done", "range", "store", "ring", "alias"];
@@ -271,6 +272,24 @@ fn emission<const CHECK: bool>(site: Site, r: &mut Regs) -> Outcome {
     }
     Ok(())
 }
+// Whether no ExeFS patch covers the velocity basis: 0 not yet known, 1 stock, 2 patched or unknown. The build's patches
+// are applied after the hooks are installed and before the guest's first instruction, and stay as they are for the
+// image, so the first velocity call works it out once (the host's answer takes a lock) and installation forgets it.
+static STOCK_BASIS: AtomicU8 = AtomicU8::new(0);
+pub fn forget_basis() {
+    STOCK_BASIS.store(0, Relaxed);
+}
+fn stock_basis() -> u32 {
+    match STOCK_BASIS.load(Relaxed) {
+        1 => 1,
+        2 => 0,
+        _ => {
+            let stock = host_sys::info::exefs_overlaps(&VELOCITY_BASIS) == Some(false);
+            STOCK_BASIS.store(if stock { 1 } else { 2 }, Relaxed);
+            u32::from(stock)
+        }
+    }
+}
 fn velocity<const CHECK: bool>(r: &Regs) -> Outcome {
     let c = VelocityCall {
         module: r.x[0],
@@ -278,7 +297,7 @@ fn velocity<const CHECK: bool>(r: &Regs) -> Outcome {
         emission: r.x[2],
         stack_top: plus(r.x[31], VELOCITY_FRAME)?,
         flush_to_zero: r.fz() as u32,
-        stock_basis: u32::from(host_sys::info::exefs_overlaps(&VELOCITY_BASIS) == Some(false)),
+        stock_basis: stock_basis(),
         read: read::<CHECK>,
         writable: writable::<CHECK>,
     };

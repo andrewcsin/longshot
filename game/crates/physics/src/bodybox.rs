@@ -60,27 +60,33 @@ fn shape_box<const CHECK: bool>(body: u64) -> Option<(u32, [(u64, u64); 2])> {
 
 /// The stream blocks a call may append to and their original headers. Decline if a word the routine
 /// would follow cannot be read, since the kernel must only store to blocks already checked here.
+///
+/// The routine follows each stream only on the path that appends to it (SPEC.md section 8: the first when the shape
+/// box is not held, the second when the grown box does not meet the given box), which is not known before the kernel
+/// runs. So every word here is probed ([`crate::probe`]: copied without faulting, nothing committed), never loaded
+/// as the routine would: a block or holder the routine would not touch on this call can sit on a page the hook must
+/// not fault on. A probe that fails declines the call.
 fn blocks<const CHECK: bool, const FRAMED: bool>(context: u64) -> Option<[Option<(u64, u32)>; 2]> {
     if context == 0 {
         return Some([None, None]);
     }
-    let first = crate::read64::<CHECK, FRAMED>(context.wrapping_add(CTX_FIRST_BLOCK))?;
-    let first_header = crate::read32::<CHECK, FRAMED>(first)?;
+    let first = crate::probe64::<CHECK, FRAMED>(context.wrapping_add(CTX_FIRST_BLOCK))?;
+    let first_header = crate::probe32::<CHECK, FRAMED>(first)?;
     // Both pointer fields are read on this path and occupy adjacent guest words.
     const _: () = assert!(CTX_ENTRIES == CTX_HOLDER + 8);
-    let pair = crate::read::<CHECK, FRAMED, 16>(context.wrapping_add(CTX_HOLDER))?;
+    let pair = crate::probe::<CHECK, FRAMED, 16>(context.wrapping_add(CTX_HOLDER))?;
     let (holder, entries) = pair.split_at(8);
     let holder = u64::from_le_bytes(holder.try_into().unwrap());
     let entries = u64::from_le_bytes(entries.try_into().unwrap());
-    let index = i64::from(crate::read::<CHECK, FRAMED, 1>(holder.wrapping_add(HOLDER_INDEX))?[0] as i8);
+    let index = i64::from(crate::probe::<CHECK, FRAMED, 1>(holder.wrapping_add(HOLDER_INDEX))?[0] as i8);
     let mut other = None;
     if index != -1 && entries != 0 {
-        let writer = crate::read64::<CHECK, FRAMED>(
+        let writer = crate::probe64::<CHECK, FRAMED>(
             entries.wrapping_add_signed(index.wrapping_mul(ENTRY_BYTES as i64)).wrapping_add(ENTRY_WRITER),
         )?;
-        let second = crate::read64::<CHECK, FRAMED>(writer)?;
+        let second = crate::probe64::<CHECK, FRAMED>(writer)?;
         if second != first {
-            other = Some((second, crate::read32::<CHECK, FRAMED>(second)?));
+            other = Some((second, crate::probe32::<CHECK, FRAMED>(second)?));
         }
     }
     Some([Some((first, first_header)), other])
@@ -105,8 +111,7 @@ impl Whole for BodyBox {
     }
     fn answer<const CHECK: bool>(c: &Ctx) -> Result<Done, Reason> {
         let body = c.x[BODY_BODY_X];
-        let init = initial_bound::<CHECK, true>().ok_or(Reason::Range)?;
-        // (the blocks the kernel may append to, and their headers, read here first: each append's header and
+        // (the blocks the kernel may append to, and their headers, probed here first: each append's header and
         // records must lie outside the game's image, checked before the kernel stores anything)
         let blocks = blocks::<CHECK, true>(c.x[BODY_CONTEXT_X]).ok_or(Reason::Range)?;
         let writes = || {
@@ -123,6 +128,9 @@ impl Whole for BodyBox {
         if lookup.iter().any(|&(a, n)| n != 0 && writes().any(|(w, m)| native_hook::mem::overlaps(a, n, w, m))) {
             return Err(Reason::Overlap);
         }
+        // (the initial bound only for the convex vertex set, whose box routine reads it; no other kind uses it)
+        let init =
+            if shape_box == SHAPE_CONVEX { initial_bound::<CHECK, true>().ok_or(Reason::Range)? } else { [0; 4] };
         let call = BodyBoxCall {
             context: c.x[BODY_CONTEXT_X],
             motion: c.x[BODY_MOTION_X],
@@ -146,7 +154,7 @@ impl Whole for BodyBox {
                     whole::mark::<CHECK>(body, BODY_BYTES as u64);
                     // The kernel has committed its stores. Use the changed headers only to mark the appended records.
                     for &(b, old) in blocks.iter().flatten() {
-                        let Some(new) = crate::read32::<CHECK, true>(b) else { continue };
+                        let Some(new) = crate::probe32::<CHECK, true>(b) else { continue };
                         if new != old {
                             let (from, to) = (u64::from(old & 0xffff), u64::from(new & 0xffff));
                             whole::mark::<CHECK>(b, BLOCK_HEADER as u64);

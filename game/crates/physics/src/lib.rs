@@ -150,7 +150,7 @@ const ENGINE: &[(&str, SiteFn)] = &[
 /// The pieces whose hooks are kept for tests. Their site rows are absent so the lift adds no flag check.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const UNWIRED: &[(&str, SiteFn, &str)] = &[
-    ("physics.bodyBox", bodybox::on_bodybox, "speculative stream reads can fault"),
+    ("physics.bodyBox", bodybox::on_bodybox, "off: timed with faulting stream reads, its non-faulting probes untimed"),
     ("physics.contact", contact::on_contact, "declines every call in play (contact modifiers or point count), off"),
     ("physics.support", support::on_support, "slower than main's lift"),
     ("physics.triangle", triangle::on_triangle, "slower than main's lift"),
@@ -263,9 +263,13 @@ fn ctx(cx: &mut SiteCx<'_, '_>) -> *mut Ctx {
     native_hook::regs::ctx(cx)
 }
 
-/// Copy a guest value without faulting, preserving the frame and check-mode rules of the resolver.
+/// N guest bytes at `a` by `plain` (or, in a checked call, from its copies), preserving the frame and check-mode
+/// rules of the resolver.
 #[inline]
-pub(crate) fn read<const CHECK: bool, const FRAMED: bool, const N: usize>(a: u64) -> Option<[u8; N]> {
+fn load<const CHECK: bool, const FRAMED: bool, const N: usize>(
+    a: u64,
+    plain: fn(u64, &mut [u8]) -> bool,
+) -> Option<[u8; N]> {
     let mut b = [0u8; N];
     if FRAMED && in_frame(a, N as u64) {
         return None;
@@ -276,7 +280,13 @@ pub(crate) fn read<const CHECK: bool, const FRAMED: bool, const N: usize>(a: u64
         unsafe { core::ptr::copy_nonoverlapping(p, b.as_mut_ptr(), N) };
         return Some(b);
     }
-    native_hook::mem::hook_read(a, &mut b).then_some(b)
+    plain(a, &mut b).then_some(b)
+}
+
+/// A guest value the routine itself reads on this call: an ordinary load (`hook_read`, the lift's first touch).
+#[inline]
+pub(crate) fn read<const CHECK: bool, const FRAMED: bool, const N: usize>(a: u64) -> Option<[u8; N]> {
+    load::<CHECK, FRAMED, N>(a, native_hook::mem::hook_read)
 }
 
 #[inline]
@@ -287,6 +297,30 @@ pub(crate) fn read64<const CHECK: bool, const FRAMED: bool>(a: u64) -> Option<u6
 #[inline]
 pub(crate) fn read32<const CHECK: bool, const FRAMED: bool>(a: u64) -> Option<u32> {
     read::<CHECK, FRAMED, 4>(a).map(u32::from_le_bytes)
+}
+
+/// The plain path of [`probe`]: `host_sys::mem::copy_out`, which never faults and commits no page, refused below
+/// guest 0x100000 as `hook_read` refuses it.
+fn copy_probe(a: u64, out: &mut [u8]) -> bool {
+    a >= 0x10_0000 && host_sys::mem::copy_out(a, out)
+}
+
+/// A guest value the routine may not read on this call (a speculative read, ahead of the kernel): copied without ever
+/// faulting. `None` where it cannot be copied; the call then declines and the lifted routine reads (or does not read)
+/// those bytes itself.
+#[inline]
+pub(crate) fn probe<const CHECK: bool, const FRAMED: bool, const N: usize>(a: u64) -> Option<[u8; N]> {
+    load::<CHECK, FRAMED, N>(a, copy_probe)
+}
+
+#[inline]
+pub(crate) fn probe64<const CHECK: bool, const FRAMED: bool>(a: u64) -> Option<u64> {
+    probe::<CHECK, FRAMED, 8>(a).map(u64::from_le_bytes)
+}
+
+#[inline]
+pub(crate) fn probe32<const CHECK: bool, const FRAMED: bool>(a: u64) -> Option<u32> {
+    probe::<CHECK, FRAMED, 4>(a).map(u32::from_le_bytes)
 }
 
 /// Serialises the tests that use the crate's shared state (the mode, the totals).

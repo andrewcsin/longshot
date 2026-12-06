@@ -50,7 +50,7 @@ the preceding hook-cost round.
 
 | Piece | Main | Branch off | Branch on | Verdict |
 |---|---:|---:|---:|---|
-| bodyBox | 307.60 | 311.91 | 306.91 | off (speculative stream reads can fault) |
+| bodyBox | 307.60 | 311.91 | 306.91 | off (timed with the stream reads that could fault; see below) |
 | contact | 454.20 | 463.73 | 335.06 | declines every call in play (contact modifiers or point count), off |
 | epaBox | 130.11 | 129.28 | 66.19 | wired |
 | relXf | 65.92 | 64.49 | 53.91 | wired |
@@ -65,10 +65,14 @@ An unwired piece has neither row, so its lifted routine has no site flag to chec
 ### Body box with direct reads
 
 The first direct-read survey measured 300.85 against 306.34 ns. The confirmation narrowed the advantage to
-0.69 ns. The hook stays off because it probes stream data before it knows which streams the lift will use.
-With the first block on a protected page, 42 of 320 fixtures completed in the lift and faulted in the hook.
-Protecting the page reached through the second stream's holder gave 264 such cases. A future entry hook needs
-non-faulting probes or a way to check each stream only on the path that reads it.
+0.69 ns. Those timings loaded the stream data (the first block, the holder, the entries, the writer, the second
+block) with ordinary loads before the kernel runs, and the routine follows each stream only on the path that appends
+to it. With the first block on a protected page, 42 of 320 fixtures completed in the lift and faulted in the hook.
+Protecting the page reached through the second stream's holder gave 264 such cases.
+
+The hook now probes those words with `copy_out` (`bodybox.rs`, `blocks`): a word it cannot copy declines the call,
+and nothing faults or is committed where the lift would not touch. It reads the initial bound only for a convex
+vertex set, whose box routine reads it. The probes have not been timed; the piece stays off with no site row.
 
 ### Contact in play
 

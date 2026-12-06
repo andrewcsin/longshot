@@ -138,10 +138,11 @@ impl Whole for Contact {
         Ok(Done::default())
     }
     fn destinations(entry: &Regs) -> Vec<Region> {
+        // (check mode's snapshot, before the routine runs: its reads are probes, never loads)
         let mut v = Vec::new();
         let m = entry.x[CONTACT_MANIFOLD_X];
         if let (Some(a), Some(n)) =
-            (stack_args(entry.x[31]), crate::read32::<true, false>(m.wrapping_add(MANIFOLD_COUNT)))
+            (stack_args(entry.x[31]), crate::probe32::<true, false>(m.wrapping_add(MANIFOLD_COUNT)))
         {
             let n = n as i32;
             if (1..=4).contains(&n) {
@@ -151,11 +152,11 @@ impl Whole for Contact {
         }
         // (the cache's C0 and C1, and C2 with friction; the property record's byte only on a friction path)
         let friction = stack_args(entry.x[31]).is_some_and(|a| a.friction != 0);
-        if let Some(j) = crate::read64::<true, false>(entry.x[CONTACT_MASSES_X].wrapping_add(MASSES_CACHE)) {
+        if let Some(j) = crate::probe64::<true, false>(entry.x[CONTACT_MASSES_X].wrapping_add(MASSES_CACHE)) {
             let n = if friction { CACHE_ROWS_BYTES } else { CACHE_ROWS_BYTES - CACHE_ROW };
             v.push(Region { at: j.wrapping_add(CACHE_ROWS), n, what: "the pair cache's rows" });
         }
-        if let Some(r) = crate::read64::<true, false>(m.wrapping_add(MANIFOLD_REF))
+        if let Some(r) = crate::probe64::<true, false>(m.wrapping_add(MANIFOLD_REF))
             && r != 0
             && friction
         {

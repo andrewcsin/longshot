@@ -212,6 +212,7 @@ pub const CAPABILITIES: &[&str] = &[
     "simTurf",
     "sgsr2",
     "rayTracing",
+    "fsr4Fg",
 ];
 
 /// The capabilities' numbers a declaration's values may stop at (`"choiceTop"`): `dlssFgMost`, the most frames DLSS

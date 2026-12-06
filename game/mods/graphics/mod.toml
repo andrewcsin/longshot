@@ -101,6 +101,7 @@ hintWhen = [
 ]
 textWhen = [
   { when = "value == 1 && fg.running == 1 && status.fgMaker == 2", text = "Auto (DLSS FG)" },
+  { when = "value == 1 && fg.running == 1 && status.fgMaker == 5", text = "Auto (FSR 4 FG)" },
   { when = "value == 1 && fg.running == 1 && status.fgMaker == 3", text = "Auto (FSR 3.1 FG)" },
   { when = "value == 1 && fg.running == 1 && status.fgMaker == 1", text = "Auto (Built-in FG)" },
 ]
@@ -212,13 +213,14 @@ hintWhen = [
 restartWhen = "bit(status.fgBits, 2)"
 restartLabel = "Frame generation (Streamline)"
 type = "choice"
-options = ["DLSS FG", "Built-in FG", "FSR 3.1 FG"]
+options = ["DLSS FG", "Built-in FG", "FSR 3.1 FG", "FSR 4 FG"]
 hints = [
   "NVIDIA DLSS Frame Generation (RTX 40 and newer), made from the Upscaler's depth and motion.",
   "The renderer's own: made from the finished picture alone.",
   "AMD FSR 3.1 frame interpolation, made from the scene's depth and motion: any GPU.",
+  "AMD FSR 4 frame generation (ML), made from the scene's depth, motion and camera (up to 2x).",
 ]
-choiceNeeds = ["dlssFg", "builtinFg", "fsr3Fg"]
+choiceNeeds = ["dlssFg", "builtinFg", "fsr3Fg", "fsr4Fg"]
 shownIf = "frame_generation"
 label = "Frame generation by"
 help = "Who makes the frames at 2x and up. NVIDIA DLSS Frame Generation needs a temporal Upscaler (DLSS, DLAA or FSR) for the scene's depth and motion. Changes at once, or after a restart where NVIDIA Streamline makes the frames. Where Streamline could make them, a restart brings it in."

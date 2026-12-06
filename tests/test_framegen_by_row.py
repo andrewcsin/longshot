@@ -90,9 +90,9 @@ def main():
     # (#2434 f: the row is system/graphics' declaration: DLSS FG, Built-in FG, FSR 3.1 FG, each offered where it runs
     # (choiceNeeds: the capabilities' bits), no Auto, outside the Quality preset; the renderer takes it as 0 to 2)
     row = setting("frame_generation_by")
-    if not row or row.get("options") != ["DLSS FG", "Built-in FG", "FSR 3.1 FG"] or row.get("restart") or \
-            not row.get("presetExempt") or row.get("choiceNeeds") != ["dlssFg", "builtinFg", "fsr3Fg"]:
-        fail("no Frame generation by row of DLSS FG, Built-in FG and FSR 3.1 FG (0 to 2), at once, outside the Quality preset")
+    if not row or row.get("options") != ["DLSS FG", "Built-in FG", "FSR 3.1 FG", "FSR 4 FG"] or row.get("restart") or \
+            not row.get("presetExempt") or row.get("choiceNeeds") != ["dlssFg", "builtinFg", "fsr3Fg", "fsr4Fg"]:
+        fail("no Frame generation by row of DLSS FG, Built-in FG, FSR 3.1 FG and FSR 4 FG (0 to 3), at once, outside the Quality preset")
     if "take_setting(opts.framegen_by, now.frame_generation_by);" not in menu:
         fail("the renderer does not take Frame generation by from the game's snapshot")
     caps = block(menu, "int fill_capabilities(")

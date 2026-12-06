@@ -59,8 +59,8 @@ def check_sources(framegen, main_cpp, dlss, menu, replay):
     assert "framegen_now()" in mult and "opts.framegen" not in mult, \
         "multiplier: frame generation runs at framegen_now(), the row's capped by DLSS FG's runtime"
     now = block(framegen, "int framegen_now() {", where="gpu/vk/vk_framegen.cpp")
-    assert "framegen_capped(framegen_running(), dlss_fg_most())" in now, \
-        "framegen_now: the row's value as it runs (framegen_running), capped while DLSS FG makes them"
+    assert "framegen_capped(framegen_running(), framegen_most())" in now, \
+        "framegen_now: the row's value as it runs (framegen_running), capped while DLSS FG or FSR 4 FG makes them"
     sf = block(main_cpp, "int swapchain_framegen() {", where="gpu/vk/vk_main.cpp")
     assert "framegen_now()" in sf and "opts.framegen" not in sf, "swapchain_framegen: the images for the capped multiplier"
     sd = block(main_cpp, "bool swapchain_dlssg() {", where="gpu/vk/vk_main.cpp")
@@ -93,9 +93,9 @@ def check_sources(framegen, main_cpp, dlss, menu, replay):
     decl = (ROOT / "game/crates/api/src/settings/decl.rs").read_text(encoding="utf-8")
     assert '"dlssFgMost" if dlss_fg_most > 0 => Some((dlss_fg_most + 1).clamp(2, 8)),' in decl, \
         "choice_top: DLSS FG's top is the runtime's most + 1, none while not known"
-    assert "out->dlss_fg_most = (uint8_t)std::clamp(dlss_fg_most(), 0, 255);" in menu, \
+    assert "out->dlss_fg_most = (uint8_t)std::clamp(framegen_most(), 0, 255);" in menu, \
         "the capabilities do not give dlss_fg_most"
-    assert "std::min(now.frame_generation_multiplier, fgr::fixed_top(dlss_fg_most()))" in menu and \
+    assert "std::min(now.frame_generation_multiplier, fgr::fixed_top(framegen_most()))" in menu and \
         "take_setting(opts.framegen, v);" in menu, "the renderer does not take the game's Frame generation, at most DLSS FG's top"
 
 def main():

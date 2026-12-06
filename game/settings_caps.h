@@ -8,7 +8,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_CAPS_LAYOUT 24u   /* moves on with any change below: a mirror of another is refused */
+#define LS_CAPS_LAYOUT 25u   /* moves on with any change below: a mirror of another is refused */
 
 /* (each a bit of LsCapabilities.has, in api::settings::decl::CAPABILITIES' order) */
 enum {
@@ -45,6 +45,8 @@ enum {
     /* (the Ray tracing rows are offered: the device traces (acceleration structures and ray queries enabled), and it is not an
        NVIDIA GTX card, whose driver traces in software: gpu/vk/rt_offered.h) */
     LS_CAP_RAY_TRACING = 1u << 25,
+    /* (AMD FSR 4 Frame Generation runs here: gpu/vk/vk_fsr4_fg.h) */
+    LS_CAP_FSR4_FG = 1u << 26,
 };
 
 #define LS_CAPS_SIZES 64     /* output sizes, at most */

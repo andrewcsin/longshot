@@ -47,6 +47,7 @@ int fill_capabilities(LsCapabilities* out) {
                     has(ur::FSR4, LS_CAP_FSR4) | has(ur::FSR4_AA, LS_CAP_FSR4_AA) | has(ur::XESS, LS_CAP_XESS) |
                     has(ur::XESS_AA, LS_CAP_XESS_AA) | has(ur::SGSR2, LS_CAP_SGSR2);
     if (framegen_by_dlss_offered()) bits |= LS_CAP_DLSS_FG;
+    if (framegen_by_fsr4_offered()) bits |= LS_CAP_FSR4_FG;
     bits |= LS_CAP_BUILTIN_FG | LS_CAP_FSR3_FG | LS_CAP_FRAMEGEN | LS_CAP_PRESENT_QUEUE | LS_CAP_MICROPHONE;
     if (dev.hdr || (dev.hdr_sdr_why != hdr_sdr_no_extension && dev.hdr_sdr_why != hdr_sdr_driver)) bits |= LS_CAP_HDR;
     if (reflex_available()) bits |= LS_CAP_REFLEX;
@@ -77,7 +78,7 @@ int fill_capabilities(LsCapabilities* out) {
     out->low_spec = env_on("RX_VK_LOW_SPEC") ? 1 : 0;
     out->auto_preset_off = env_int("RX_VK_AUTO_PRESET", 1) ? 0 : 1;
     // (#2434: what the rows knew alone: the lists, the reasons, Frame generation's ends)
-    out->dlss_fg_most = (uint8_t)std::clamp(dlss_fg_most(), 0, 255);
+    out->dlss_fg_most = (uint8_t)std::clamp(framegen_most(), 0, 255);
     out->framegen_by_fixed = framegen_by_fixed() ? 1 : 0;
     caps_reshade(out);
     out->n_menu_langs = 0, out->n_game_langs = 0;   // (the languages by their own names: the Menu language's after Auto)

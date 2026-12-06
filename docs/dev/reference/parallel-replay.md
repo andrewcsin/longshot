@@ -63,11 +63,11 @@ The render thread stays the one thread that runs jobs. For a big command buffer 
 (the **part plan**): where its parts end, by `maybe_split`'s own rule (a part ends where the game has ended its render
 pass once it holds enough draws and dispatches: 32 for a submission's first part, then 120, then 240 and 512 with
 `RX_VK_PART_ADAPTIVE` on, its default; inside a pass at 512; and where parts may end only before a plain draw, at the
-next one), and the state each part begins with (`NvnState`, the ubo generations kept beside it, and how many uniform
-updates come before it). Then one helper thread records the parts the
-render thread has not taken, each into a recording slot of its own, and the render thread hands their submits to the
-recorder in part order, so the GPU sees the serial order. The side effects of rule 5 stay on the render thread, which
-records part 0 and makes them as it goes; the helper only records draws.
+next one a render condition or rasterizer discard does not leave out), and the state each part begins with
+(`NvnState`, the ubo generations kept beside it, and how many uniform updates come before it). Then one helper thread
+records the parts the render thread has not taken, each into a recording slot of its own, and the render thread hands
+their submits to the recorder in part order, so the GPU sees the serial order. The side effects of rule 5 stay on the
+render thread, which records part 0 and makes them as it goes; the helper only records draws.
 
 - Parts, not arbitrary segments: a part already begins at a pass end, so a helper's part costs no extra pass or barrier.
 - The render thread works too: it records the first part while the helper records the next.
@@ -120,10 +120,10 @@ walk, so its check must find differences: the control.
   was open, how many of the replay's own part ends were where the plan had one (`plan_at`, once an op: a part end
   skip-tail made counts at its dispatch, the others at the op after them), and the skip-tail part ends among them.
 
-What the walk does not model: the part ends `RX_VK_READBACK_EARLY` and `HOS_FRAME_SKIP_TAIL` ask for (the counts of the
-replay's own ends show them), and an `HOS_AB` run switching `RX_VK_PART_ADAPTIVE` between two parts of a command buffer
-(the walk keeps the mode the part it starts in has). A helper would take its cuts from the plan, not from `maybe_split`,
-so these only shift where parts end.
+What the walk does not model: the part ends `RX_VK_READBACK_EARLY` and `HOS_FRAME_SKIP_TAIL` ask for (the summary counts
+skip-tail's; readback-early's are among the replay's own ends, not told apart, and its own log line counts them), and an
+`HOS_AB` run switching `RX_VK_PART_ADAPTIVE` between two parts of a command buffer (the walk keeps the mode the part it
+starts in has). A helper would take its cuts from the plan, not from `maybe_split`, so these only shift where parts end.
 
 ## What is left
 

@@ -398,10 +398,12 @@ static void adaptive() {
     const size_t c2 = st.tex(2, 3);
     st.draws(130);
     st.dispatch();   // (131: a part of 120 would end here, one of 240 goes on)
-    st.draws(120);
-    st.dispatch();
+    st.draws(107);
+    st.dispatch();   // (239)
+    st.dispatch();   // (240: the part ends here, not one op before or after)
     const size_t c3 = st.tex(3, 4);
     st.draws(10);
+    st.dispatch();   // (251)
     st.end();
     plan_run(plan, s0, gens0, st.at(0), nullptr, false);
     the_rec.adaptive_mode = 0;
@@ -589,7 +591,7 @@ VARIANTS = {
     "clear-mask-ignored": ("(payload<nvn_p_clear_color>(a, avail).mask & 0xF)", "true"),
     "draw-no-pass": ("            if (drawn) pass = true;", "            (void)drawn;"),
     "no-ceiling": ("(work >= lim.max || !pass)", "(!pass)"),
-    "legacy-thresholds": ("part_threshold(parts, lim.first, lim.min, lim.max, mode == 1)",
+    "legacy-thresholds": ("part_threshold(parts, lim.first, lim.min, lim.max, part_ramps(mode))",
                           "part_threshold(parts, lim.first, lim.min, lim.max, false)"),
     "check-compares-nothing": ("    if (const char* what = plan_differs(c, s, ubo_gen_for(s), ub_gen - plan.ub0)) {",
                                "    if (const char* what = nullptr) {"),
@@ -650,6 +652,8 @@ def source_checks(replay):
         fail("replay() does not call plan_at once an op, after the part end a draw asks for and before the op")
     if "const PartLimits& lim = part_limits();" not in block(replay, "void maybe_split(VkCommandBuffer& cmd) {"):
         fail("maybe_split does not take its limits from part_limits (plan_run's)")
+    if "part_ramps(mode)" not in block(replay, "void maybe_split(VkCommandBuffer& cmd) {"):
+        fail("maybe_split does not ask part_ramps whether its parts ramp (plan_run does)")
     if "SW(RX_VK_PART_PLAN," not in (VK / "switches.def").read_text(encoding="utf-8"):
         fail("gpu/vk/switches.def has no RX_VK_PART_PLAN row")
     return len(members)

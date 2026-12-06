@@ -2583,11 +2583,13 @@ const PartLimits& part_limits() {
     }();
     return l;
 }
+/// Whether the parts' lengths ramp (32, 120, 240, 512) in RX_VK_PART_ADAPTIVE's mode: maybe_split's and plan_run's both
+bool part_ramps(int mode) { return mode == 1; }
 void maybe_split(VkCommandBuffer& cmd) {
     const PartLimits& lim = part_limits();
     const int64_t kPartMin = lim.min, kPartMax = lim.max, kPartFirst = lim.first;
     const int mode = rec_cur ? rec_cur->adaptive_mode : part_adaptive_mode();
-    const int64_t need = part_adaptive_fast::part_threshold(rec_parts, kPartFirst, kPartMin, kPartMax, mode == 1);
+    const int64_t need = part_adaptive_fast::part_threshold(rec_parts, kPartFirst, kPartMin, kPartMax, part_ramps(mode));
     if (mode == 2) {
         part_adaptive_check.active.store(true, std::memory_order_relaxed);
         if (!part_adaptive_fast::verify_part_thresholds(rec_parts, kPartFirst, kPartMin, kPartMax))
@@ -2709,7 +2711,7 @@ void plan_run(PartPlan& plan, const NvnState& s0, const uint64_t* ubo_gen0, cons
             apply_state<false>(s, h.op, a, avail, [&] { return ug.data(); }, cond);
             break;
         }
-        if (op_is_work(h.op) && ++work >= part_adaptive_fast::part_threshold(parts, lim.first, lim.min, lim.max, mode == 1) &&
+        if (op_is_work(h.op) && ++work >= part_adaptive_fast::part_threshold(parts, lim.first, lim.min, lim.max, part_ramps(mode)) &&
             parts + 1 < kMaxParts && (work >= lim.max || !pass)) {
             if (part_ends_before_draw()) want = true;
             else cut(p + h.size);

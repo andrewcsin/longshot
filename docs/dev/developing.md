@@ -724,8 +724,8 @@ a built `longshot_vk.dll` (`.so`) with a host of its own, writes synthetic NVN w
 storage, index and vertex buffers, and programs of a few hand-encoded instructions that read them; no game code or data),
 and replays it on the real Vulkan device: the real `replay()`, `draw()` and `dispatch()`. It times each frame's replay
 and reports the time per draw or dispatch; with `--census` it also counts and hashes every Vulkan command the renderer
-records, and reads back the picture (each draw covers the target: the last draws show) and the storage buffers the
-dispatches wrote.
+records, and reads back the picture (each draw covers most of the target, moved by a uniform buffer's value: the
+last draws show) and the storage buffers the dispatches wrote.
 
 1. Build each renderer: `python -I scripts/dev.py vk` builds `build-windows/vk-work/build/longshot_vk.dll`.
    Copy `main`'s aside before building the change.
@@ -755,6 +755,8 @@ dispatches wrote.
    handle, which a pool reset gives out again; descriptor writes, made on the device, are counted as made.
    `vkCmdUpdateBuffer`'s bytes are left out (the guest page table's device addresses differ from run to run), and so
    are `pNext` chains. Another handle the driver gives out again (a buffer, an image) keeps the number it first had.
+   A pipeline is compared by its place among those used, and the bench's programs draw alike: a path that swaps two
+   programs at every bind is not seen. The census covers 4 scene frames after the warm-up (`--warmup`).
    Each `us each` also comes as `us a frame`, times the scene's draws and dispatches: the default scene's 2000 draws are
    about the Market's a frame (some 2,100), so read it against the game's frame, 10.6 ms at 94 fps in the Market center
    on a Ryzen 7 5700X3D with an RX 9070 XT, where 3-pair A/Bs in the game have moved by 1 to 2 % from pair to pair. A
@@ -765,7 +767,7 @@ dispatches wrote.
 | `--scene draws\|dispatches\|mixed` | `draws` | What a frame holds |
 | `--draws N`, `--dispatches N` | 2000, 150 | How many a frame |
 | `--programs N` | 8 | Programs cycled through (each its own translation and pipeline) |
-| `--textures N`, `--ubos N` | 4, 2 | Textures the fragment stage samples, uniform buffers bound to each stage (0..32, 0..14) |
+| `--textures N`, `--ubos N` | 4, 2 | Textures the fragment stage samples, uniform buffers bound to each of the draws' stages (0..32, 0..14; a dispatch binds one). Each round of the programs, a program meets the next ones |
 | `--change-every N` | 2 | The program and its bindings change every N draws (about the Market's mix: 0.5 a draw) |
 | `--arrays` | indexed | Draws without an index buffer |
 | `--geom-mb N` | 256 | Each draw's indices, and each vertex buffer it binds, at a place of their own, spread over N MB of 64 MB pools that the renderer imports and mirrors as it does the game's (sparse mirrors where the device has them). 0: eight meshes in one pool, which every index and vertex lookup finds again |

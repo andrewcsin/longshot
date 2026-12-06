@@ -1160,15 +1160,18 @@ Scene make_scene(const Options& o, const World& w, const std::string& kind) {
     if (kind == "draws" || kind == "mixed")
         for (int i = 0; i < o.draws; i++) {
             const size_t step = static_cast<size_t>(i / every);
+            // (each round of the programs, the uniform buffers and textures move on by one: a program meets other
+            // bindings each round, as a game's do)
+            const size_t at = step + step / w.gfx.size();
             if (i % every == 0) {
                 s.op(NOP_BIND_PROGRAM, nvn_p_bind_program{w.gfx[step % w.gfx.size()], 0x1f});
                 for (int u = 0; u < o.ubos; u++)
                     for (int stage = 0; stage < 2; stage++)
-                        s.op(NOP_BIND_UBO, nvn_p_bind_buf{stage, u, w.ubos[(step + u) % w.ubos.size()], 256});
+                        s.op(NOP_BIND_UBO, nvn_p_bind_buf{stage, u, w.ubos[(at + u) % w.ubos.size()], 256});
                 if (!w.tex_handles.empty()) {
                     nvn_p_bind_handles b{};
                     b.stage = 1, b.first = 0, b.n = o.textures;
-                    for (int t = 0; t < o.textures; t++) b.h[t] = w.tex_handles[(step + t) % w.tex_handles.size()];
+                    for (int t = 0; t < o.textures; t++) b.h[t] = w.tex_handles[(at + t) % w.tex_handles.size()];
                     s.op(NOP_BIND_TEX, b);
                 }
                 nvn_p_bind_vbuf vb{};
@@ -1184,11 +1187,11 @@ Scene make_scene(const Options& o, const World& w, const std::string& kind) {
         }
     if (kind == "dispatches" || kind == "mixed")
         for (int i = 0; i < o.dispatches; i++) {
-            const size_t step = static_cast<size_t>(i / every);
+            const size_t step = static_cast<size_t>(i / every), at = step + step / w.compute.size();
             if (i % every == 0) {
                 s.op(NOP_BIND_PROGRAM, nvn_p_bind_program{w.compute[step % w.compute.size()], 0x20});
-                s.op(NOP_BIND_UBO, nvn_p_bind_buf{5, 0, w.ubos[step % w.ubos.size()], 256});
-                s.op(NOP_BIND_SSBO, nvn_p_bind_buf{5, 0, w.ssbos[step % w.ssbos.size()], 4096});
+                s.op(NOP_BIND_UBO, nvn_p_bind_buf{5, 0, w.ubos[at % w.ubos.size()], 256});
+                s.op(NOP_BIND_SSBO, nvn_p_bind_buf{5, 0, w.ssbos[at % w.ssbos.size()], 4096});
             }
             s.op(NOP_DISPATCH, nvn_p_dispatch{1, 1, 1, 0});
             sc.dispatches++;
@@ -1226,7 +1229,7 @@ Stats stats_of(std::vector<double> v) {
     Stats s;
     if (v.empty()) return s;
     std::sort(v.begin(), v.end());
-    s.median = v[v.size() / 2], s.min = v.front(), s.p90 = v[std::min(v.size() - 1, v.size() * 9 / 10)];
+    s.median = v.size() % 2 ? v[v.size() / 2] : (v[v.size() / 2 - 1] + v[v.size() / 2]) / 2, s.min = v.front(), s.p90 = v[std::min(v.size() - 1, v.size() * 9 / 10)];
     return s;
 }
 

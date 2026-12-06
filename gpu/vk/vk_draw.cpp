@@ -170,8 +170,20 @@ const char* const kFineC[] = {"draws", "descriptor builds", "descriptors", "desc
                                       "push constants", "pipeline keys from the fast pair", "pipeline keys from the thread's map",
                                       "sets allocated (over the push limit)", "descriptors in them", "storage buffer descriptors built"};
 static_assert(std::size(kFineT) == FT_COUNT && std::size(kFineC) == FC_COUNT, "every section and count is named");
+/// (longshot) A diagnostic sum several threads add to (RX_VK_PROF_FINE's): a relaxed load and store, no locked instruction.
+/// Two threads adding at once may lose an addition; a plain integer added to from several threads was a data race
+template <class T>
+struct Stat {
+    std::atomic<T> v{};
+    Stat& operator+=(T n) {
+        v.store(v.load(std::memory_order_relaxed) + n, std::memory_order_relaxed);
+        return *this;
+    }
+    void operator++(int) { *this += 1; }
+    operator T() const { return v.load(std::memory_order_relaxed); }
+};
 const bool g_fine = env_on("RX_VK_PROF_FINE");
-int64_t fine_ns[FT_COUNT], fine_n[FC_COUNT];
+Stat<int64_t> fine_ns[FT_COUNT], fine_n[FC_COUNT];   // (added to by every thread that draws, read for the frame's log line)
 struct FineScope {
     int ph;
     int64_t t0;
@@ -801,6 +813,14 @@ struct KeptVertex {
     int ok = 0;
 };
 
+/// (longshot) The draw path's statistics, counted in the recording's context (DrawCtx::stats) and added into the totals that
+/// draw_stats and the others read once a recording, at its start and its end (draw_stats_flush): nothing shared is written
+/// per draw
+struct DrawStats {
+    int64_t draws = 0, skipped = 0, dispatches = 0, passes = 0, mesh = 0, pending_skips = 0, waits = 0, dummy_textures = 0,
+            desc_slotgen_saves = 0, desc_reused = 0, clears = 0, masked_clears = 0;
+    double wait_ms = 0;
+};
 /// (longshot) The draw path's state of the stream being translated, in the context (vk_direct_ctx.h): each thread the replay
 /// records on has its own, as it had these as its thread_locals; a Direct context has one for the command buffer it translates.
 /// A function that reads it more than once takes it once (DrawCtx& dx = dcx()): each dcx() is a call's worth of loads
@@ -848,6 +868,8 @@ struct DrawCtx {
     int mesh_mode = 0;   // (this recording's RX_VK_MESH_CONV: mesh_conv_begin_recording)
     mesh_conv::Batch mesh_batch;   // (RX_VK_MESH_CONV=2: the draws converted at the last barrier of the game's)
     KeptVertex kept_vb[16];
+    DrawStats stats;            // (this context's counts since its last flush: draw_stats_flush)
+    int64_t ub_copied = 0;      // (uniform_range's copies into the stream, for its log line's throttle)
 };
 TLS_OBJECT(dcx, DrawCtx)
 
@@ -1878,25 +1900,25 @@ bool compute_pipeline_publish(Program& p, VkPipeline made) {
 std::mutex kept_ready_mu;
 std::unordered_map<uint64_t, VkPipeline> kept_ready;
 std::atomic<size_t> kept_ready_n{0};
-/// (longshot) A statistic the threads that draw count: a relaxed load and store, no locked instruction on the draw path. Two
-/// threads counting at once may lose a count; a plain integer counted from several threads was a data race
-template <class T>
-struct Stat {
-    std::atomic<T> v{};
-    Stat& operator++() { return add(1); }
-    T operator++(int) {
-        const T was = v.load(std::memory_order_relaxed);
-        v.store(was + 1, std::memory_order_relaxed);
-        return was;
+// (the totals of every context's DrawStats, added at its recordings' starts and ends: draw_stats_flush)
+std::atomic<int64_t> st_draws, st_skipped, st_dispatches, st_passes, st_mesh, st_pending_skips, st_waits, st_dummy_textures,
+    st_desc_slotgen_saves, st_desc_reused, st_clears, st_masked_clears;
+std::atomic<double> st_wait_ms;
+/// (longshot) s added into the totals and set to zero: once a recording, by the thread that recorded it
+void draw_stats_flush(DrawStats& s) {
+    const auto add = [](std::atomic<int64_t>& total, int64_t& n) {
+        if (n) total.fetch_add(n, std::memory_order_relaxed), n = 0;
+    };
+    add(st_draws, s.draws), add(st_skipped, s.skipped), add(st_dispatches, s.dispatches), add(st_passes, s.passes);
+    add(st_mesh, s.mesh), add(st_pending_skips, s.pending_skips), add(st_waits, s.waits), add(st_dummy_textures, s.dummy_textures);
+    add(st_desc_slotgen_saves, s.desc_slotgen_saves), add(st_desc_reused, s.desc_reused), add(st_clears, s.clears);
+    add(st_masked_clears, s.masked_clears);
+    if (s.wait_ms != 0) {
+        double was = st_wait_ms.load(std::memory_order_relaxed);
+        while (!st_wait_ms.compare_exchange_weak(was, was + s.wait_ms, std::memory_order_relaxed)) {}
+        s.wait_ms = 0;
     }
-    Stat& operator+=(T n) { return add(n); }
-    operator T() const { return v.load(std::memory_order_relaxed); }
-    Stat& add(T n) {
-        v.store(v.load(std::memory_order_relaxed) + n, std::memory_order_relaxed);
-        return *this;
-    }
-};
-Stat<int64_t> st_draws, st_skipped, st_dispatches, st_passes, st_mesh, st_pending_skips, st_waits;
+}
 // (longshot) skips by the line that made them, reported with the frame statistics (draw_skip_report)
 namespace {
 struct SkipSite { std::atomic<int> line{0}; std::atomic<int64_t> n{0}; int64_t last = 0; };
@@ -1910,7 +1932,7 @@ int skip_slot(int line) {
     return 47;
 }
 }  // namespace
-#define SKIP_HERE() do { static const int slot_ = skip_slot(__LINE__); skip_sites[slot_].n.fetch_add(1, std::memory_order_relaxed); st_skipped++; return; } while (0)
+#define SKIP_HERE() do { static const int slot_ = skip_slot(__LINE__); skip_sites[slot_].n.fetch_add(1, std::memory_order_relaxed); dcx().stats.skipped++; return; } while (0)
 void skip_report_impl(double frames) {
     char line[600];
     int n = snprintf(line, sizeof line, "vk: skips a frame by vk_draw.cpp line:");
@@ -1927,7 +1949,6 @@ void skip_report_impl(double frames) {
 }
 std::atomic<int64_t> st_pipelines, st_links, st_link_us, st_lib_hits, st_lib_cold, st_lib_built, st_lib_build_us;
 std::atomic<int64_t> st_pipeline_us;
-Stat<double> st_wait_ms;
 
 bool depth_aspect(VkFormat f) {
     return is_depth_format(f) && f != VK_FORMAT_S8_UINT;
@@ -5391,8 +5412,8 @@ VkDescriptorBufferInfo uniform_range(DrawCtx& dx, const NvnState& s, const Stage
         }
         if (memo && !hit)
             memo->addr = u.addr, memo->n = n, memo->view = view, memo->epoch = cur->ub_snap_epoch, memo->at = at, memo->buf = cur->stream;
-        static std::atomic<int64_t> copied{0};
-        if (++copied % 5000 == 1)
+        const int64_t copied = ++dx.ub_copied;   // (this context's: a log line every 5000 of its copies)
+        if (copied % 5000 == 1)
             logf("vk: uniform buffer %#llx +%#llx copied into the stream (%s; %lld so; after a GPU write in the submission: "
                  "%lld bound in place, %lld copied all the same; after one in a submission still on the GPU: %lld bound in "
                  "place, %lld copied all the same)", (unsigned long long)u.addr, (unsigned long long)n,
@@ -5473,7 +5494,6 @@ bool dump_sampled_wanted(uint64_t key) {
     return std::find(want.begin(), want.end(), key) != want.end();
 }   // (RX_VK_DUMP: the storage images the descriptors let the program write)
 TLS_OBJECT(dump_inputs, std::string)               // (and what it samples)
-Stat<int64_t> st_dummy_textures;               // (textures sampled as the dummy: no image for the handle)
 
 void dump_input(char kind, uint32_t index, uint32_t handle, const Texture* tex) {
     char b[160];
@@ -6265,7 +6285,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                         }
                         if (hr.sampled_tex) tm_sampled->push_back(hr.sampled_tex);
                         if (hr.depth_tex) out.depth_samples.push_back({hr.depth_tex, out.imgs.size()});
-                        if (hr.nonzero_dummy) st_dummy_textures++;
+                        if (hr.nonzero_dummy) dx.stats.dummy_textures++;
                         if (draw_overhead_lean::image_unbindable(hr.img, dev.null_descriptor)) out.unbindable_image = true;
                         out.imgs.push_back(hr.img);
                         continue;
@@ -6281,7 +6301,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     const bool depth_img = raw_view && is_depth_texture(tex);
                     if (raw_view && tex && tex->gpu_written) tm_sampled->push_back(tex);
                     if (depth_img) out.depth_samples.push_back({tex, out.imgs.size()});
-                    const VkImageView view = raw_view ? raw_view : (st_dummy_textures += handle != 0, dummy_view);
+                    const VkImageView view = raw_view ? raw_view : (dx.stats.dummy_textures += handle != 0, dummy_view);
                     const VkSampler samp = sampler_for((int)(handle >> 20), d.is_depth, tex && tex->levels <= 1);
                     const VkDescriptorImageInfo img{samp, view,
                         depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
@@ -6401,7 +6421,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 const bool depth_img = view && is_depth_texture(tex);
                 if (view && tex && tex->gpu_written) draw_sampled().push_back(tex);
                 if (depth_img) out.depth_samples.push_back({tex, out.imgs.size()});
-                if (!view) view = dummy_view, st_dummy_textures += handle != 0;
+                if (!view) view = dummy_view, dx.stats.dummy_textures += handle != 0;
                 // (an image of one level: no anisotropy of the row's, sampler_make)
                 const VkSampler samp = sampler_for((int)(handle >> 20), d.is_depth, tex && tex->levels <= 1);
                 const VkDescriptorImageInfo actual_img{samp, view,
@@ -7292,7 +7312,6 @@ struct DescBound {
     uint64_t samp = 0, destroy = 0;
     bool depth_feedback = false;
 };
-Stat<int64_t> st_desc_slotgen_saves;   // (reuses the global registrations' generation check would have rebuilt for)
 struct LastVb { VkBuffer b[16]; VkDeviceSize o[16], z[16], s[16]; };
 // (the guest streams and index buffer already bound on this command buffer; a new recording drops them)
 struct VertexSet {
@@ -7307,7 +7326,6 @@ struct IndexBind {
     uint32_t type = 0;
     bool on = false;
 };
-Stat<int64_t> st_desc_reused;
 
 Targets targets(NvnState& s) {
     DrawCtx& dx = dcx();
@@ -7468,7 +7486,7 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth
     ps.sampled.clear(), ps.sampled_targets = 0, ps.written = 0;
     vkCmdBeginRendering(cmd, &ri);
     ps.open = true;
-    st_passes++;
+    dcx().stats.passes++;
 }
 
 /// The dynamic state a draw sets, compared with what the command buffer has (only what changed is set again: most
@@ -8187,7 +8205,6 @@ int format_kind(VkFormat f) {   // 0 float, 1 unsigned integer, 2 signed integer
     }
 }
 
-Stat<int64_t> st_clears, st_masked_clears;
 
 // doc: docs/dev/reference/architecture.md#rules-from-mkw (rule 5: clears after draws get a pass of their own)
 /// A clear after draws of the open pass: in a pass of its own, after a full barrier (begin_pass makes it). In the pass
@@ -8313,7 +8330,7 @@ void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float
     const uint32_t lw = at.width, lh = at.height;
     const VkRect2D rect = clear_rect(s, lw, lh);
     if (!rect.extent.width || !rect.extent.height) return;
-    st_clears++, pass().clears++;
+    dcx().stats.clears++, pass().clears++;
     if (mask == 0xF) {
         VkClearAttachment ca{};
         ca.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -8329,7 +8346,7 @@ void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float
     const int kind = format_kind(at.color_format[index]);
     const VkPipeline pl = clear_pipeline(at, index, mask, kind);
     if (!pl) return;
-    st_masked_clears++;
+    dcx().stats.masked_clears++;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl);
     bound().reset_keeping_index();   // (the clear binds no index buffer: the draws' one stays bound)
     descriptors_disturbed();   // (the next draw pushes all its descriptors, not only those that changed)
@@ -8375,7 +8392,7 @@ void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool dep
         vkCmdClearAttachments(cmd, 1, &ca, 1, &cr);
     }
     pass().written |= 1u << 8;
-    st_clears++, pass().clears++;
+    dcx().stats.clears++, pass().clears++;
 }
 
 void clear_stats(int64_t* clears, int64_t* masked) {
@@ -8387,6 +8404,7 @@ namespace {
 } // namespace
 
 void draw_flush_recording(int slot) {
+    draw_stats_flush(dcx().stats);   // (the recording's counts, into the totals the frame's statistics read)
     const RecordingRes& r = res[slot];
     // Earlier descriptors still name streams we outgrew; later retained streams were not used this recording.
     // (none when the slot's first stream could not be made: draw_begin_recording)
@@ -8452,6 +8470,7 @@ static void sim_turf_prepare_readback(RecordingRes& r) {
 
 void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     DrawCtx& dx = dcx();
+    draw_stats_flush(dx.stats);   // (what was counted between recordings)
     dx.rec_cmd = cmd;
     cmd_fast_begin_recording();      // (RX_VK_CMD_FAST read for the recording; HOS_AB flips between recordings)
     mesh_conv_begin_recording();   // (RX_VK_MESH_CONV read for the recording; the last batch let go)
@@ -10567,7 +10586,7 @@ bool fallback_pipelines_ready(Program& p) {
     if (p.compute_state.load(std::memory_order_acquire) != 2) {
         static std::atomic<int> told{0};
         if (told++ < 40) logf_at(log_debug, "vk: fallback draw of %016llx left out: its compute pipelines are still compiling", (unsigned long long)p.key);
-        st_pending_skips++;
+        dcx().stats.pending_skips++;
         return false;
     }
     return !p.fallback_compute.empty();
@@ -11495,8 +11514,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         const int queued = jobs_pending();
         const bool here = jobs_wait(ready);
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        st_waits++;
-        st_wait_ms += ms;
+        dx.stats.waits++;
+        dx.stats.wait_ms += ms;
         static std::atomic<int> told{0};
         if (here && told++ < 10)   // (longshot: that the steal ran, with the queue the wait would have stood behind)
             logf("vk: a draw's %s ran where it waited, ahead of the queue (%d other jobs queued or running), in %.1f ms",
@@ -11525,7 +11544,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }();
     if (rt_capture_unready(*cp)) return rt_capture_drop();
     if (!cp->ready.load(std::memory_order_acquire)) {
-        if (!actor_turf && legacy_translation_skip && targets_persistent(at)) return use.skipped(), void(st_pending_skips++);
+        if (!actor_turf && legacy_translation_skip && targets_persistent(at)) return use.skipped(), void(dx.stats.pending_skips++);
         if (!actor_turf && !always_wait && translate_wait_ms >= 0 && targets_persistent(at)) {
             static thread_local uint64_t budget_frame = ~0ull;
             static thread_local double budget_left = 0;
@@ -11538,12 +11557,12 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                 ready = jobs_wait_for(cp->ready, budget_left);
                 const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
                 budget_left -= took;
-                st_waits++;
-                st_wait_ms += took;
+                dx.stats.waits++;
+                dx.stats.wait_ms += took;
             } else {
                 ready = cp->ready.load(std::memory_order_acquire);
             }
-            if (!ready) return use.skipped(), void(st_pending_skips++);
+            if (!ready) return use.skipped(), void(dx.stats.pending_skips++);
         } else {
             wait_for(cp->ready);
         }
@@ -11627,8 +11646,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                         return ok;
                     },
                     now_ms);
-                if (waited >= 0) st_waits++, st_wait_ms += waited;
-                if (!ready) return use.skipped(), void(st_pending_skips++);
+                if (waited >= 0) dx.stats.waits++, dx.stats.wait_ms += waited;
+                if (!ready) return use.skipped(), void(dx.stats.pending_skips++);
             } else {
                 wait_for(pe->ready);
             }
@@ -11816,7 +11835,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         static std::atomic<int> told{0};
         if (told++ < 3) logf("vk: fallback: %016llx's descriptors built again after a dispatch", (unsigned long long)p.key);
     }
-    if (same_desc && slotgen && cb.desc.reg != reg_gen) st_desc_slotgen_saves++;   // (the global check would have rebuilt)
+    if (same_desc && slotgen && cb.desc.reg != reg_gen) dx.stats.desc_slotgen_saves++;   // (the global check would have rebuilt)
     std::vector<uint32_t>& dirty_ubo_writes = dw().dirty_ubo_writes;
     if (ubo_delta) {
         PROF_HOT(PROF_DESC);
@@ -12046,7 +12065,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             cb.desc.destroy = dx.desc_destroy_seen;
         desc_stages_record(cb.desc, s, p);
     } else {
-        st_desc_reused++;
+        dx.stats.desc_reused++;
     }
     if (p.rt_gi) rt::gi_bind_set(cmd, p, rt_guard.at, (s.color.blend_en & 1) != 0);   // (vk_rt.h: its set 1, once its own set is bound; blended: the water takes none of the surface behind it)
     if (p.rt_refl) rt::refl_bind_set(cmd, p, rt_guard.at);   // (and the traced reflection lookup's set)
@@ -12131,8 +12150,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         if (p.fallback) {   // (longshot: the generated vertex stage reads the records; one vertex a corner)
             occ.issue();
             vkCmdDrawIndirect(cmd, dx.fallback_draw_records, 0, 1, sizeof(VkDrawIndirectCommand));   // (its count: the records taken)
-            st_mesh++;
-            st_draws++, ps.draws++;
+            dx.stats.mesh++;
+            dx.stats.draws++, ps.draws++;
             return;
         }
         {   // (amd-fix, diagnosis) RX_VK_LOG_MESH_PROGS=1: each mesh program's first draw and every 600th, with what its
@@ -12197,8 +12216,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                 else
                     vkCmdDrawMeshTasksIndirectEXT(cmd, dx.mesh_conv_buf, dx.mesh_conv_off, conv_n, 12);
                 dx.mesh_conv_buf = VK_NULL_HANDLE;
-                st_mesh++;
-                st_draws++, ps.draws++;
+                dx.stats.mesh++;
+                dx.stats.draws++, ps.draws++;
                 return;
             }
             if (d.max < 0 || d.stride < 0) SKIP_HERE();   // (longshot: the game's ints; a negative count was ~4e9 draws)
@@ -12232,8 +12251,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             vkCmdDrawMeshTasksEXT(cmd, (uint32_t)std::max(d.groups[0], 0), (uint32_t)std::max(d.groups[1], 1),
                                   (uint32_t)std::max(d.groups[2], 1));
         }
-        st_mesh++;
-        st_draws++, ps.draws++;
+        dx.stats.mesh++;
+        dx.stats.draws++, ps.draws++;
         return;
     }
     // vertex streams (from their pools, strides dynamic) and the zero stream
@@ -12337,7 +12356,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         occ.issue();
         vkCmdDrawIndexed(cmd, quads * 6, (uint32_t)std::max(1, d.instances), 0, d.indexed ? d.base_vertex : 0,
                          (uint32_t)d.base_instance);
-        st_draws++, ps.draws++;
+        dx.stats.draws++, ps.draws++;
         return;
     }
     if (d.indirect) {
@@ -12398,7 +12417,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         occ.issue();
         vkCmdDraw(cmd, (uint32_t)d.count, (uint32_t)std::max(1, d.instances), (uint32_t)d.first, (uint32_t)d.base_instance);
     }
-    st_draws++, ps.draws++;
+    dx.stats.draws++, ps.draws++;
 }
 
 /// A dispatch over 2 ms is logged, 60 times, and only while RX_VK_SLOW_DISPATCH is set. Off, the clock is not read.
@@ -15247,8 +15266,8 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     if (cp && !cp->ready.load(std::memory_order_acquire)) {
         const auto t0 = std::chrono::steady_clock::now();
         jobs_wait(cp->ready);
-        st_waits++;
-        st_wait_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        dcx().stats.waits++;
+        dcx().stats.wait_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     }
     if (!cp || cp->failed) {   // (longshot) the program's resources, once a control section: what a rejected dispatch reads/writes
         static std::mutex mu2;
@@ -15303,7 +15322,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         // (a gameplay upscale's picture, as the dispatch below copies its own: frame generation's HUD mark)
         if (stub_picture)
             finish_upscale_picture(cmd, stub_picture, 0, stub_input, temporal_colour_pair(stub_picture->format, stub_picture->format));
-        return void(st_dispatches++);
+        return void(dcx().stats.dispatches++);
     }
     if (slow_network) SKIP_HERE();   // (an earlier pass of the network: the stub is its last pass)
     if (!cp || !cp->ready.load(std::memory_order_acquire) || cp->failed) SKIP_HERE();
@@ -15454,7 +15473,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         if (p.compute_state.load(std::memory_order_acquire) != 2) {
             static std::atomic<int> told{0};
             if (told++ < 40) logf_at(log_debug, "vk: dispatch of %016llx left out: its compute pipeline is still compiling", (unsigned long long)p.key);
-            st_pending_skips++;
+            dcx().stats.pending_skips++;
             use.skipped();
             return;
         }
@@ -15549,7 +15568,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             logf("%s", line);
         }
     }
-    if (rt_ssao_stand_in(s, p)) return void(st_dispatches++);   // (the traced AO is written in the game's SSAO dispatch's place: vk_rt_mask.cpp)
+    if (rt_ssao_stand_in(s, p)) return void(dx.stats.dispatches++);   // (the traced AO is written in the game's SSAO dispatch's place: vk_rt_mask.cpp)
     // (a gameplay upscale's picture, copied for frame generation's HUD mark once it is written, whoever writes it; and the
     // mods' screen effects on its input before any upscaler takes it, and on the picture after: vk_effects.h)
     uint32_t picture_level = 0;
@@ -15565,9 +15584,9 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     world_depth_at(cmd, s, p);   // (longshot: the mods' World roots' depth test, before an upscaler takes the dispatch)
     if (picture && !sharpen_only && fx_any() && fx_run(cmd, MKWVK_FX_BEFORE_UPSCALE, scene_in, scene_format))
         bound().reset();   // (the effects bound pipelines of their own; the dispatch's descriptors are pushed again: fx_run)
-    if (fsr3_stand_in(cmd, s, p)) return finish_upscale_picture(cmd, picture, picture_level, scene_in, !sharpen_only, !sharpen_only), void(st_dispatches++);
-    if (temporal_stand_in(cmd, s, p)) return finish_upscale_picture(cmd, picture, picture_level, scene_in, !sharpen_only, !sharpen_only), void(st_dispatches++);
-    if (taau_stand_in(cmd, s, p)) return finish_upscale_picture(cmd, picture, picture_level, scene_in, !sharpen_only, !sharpen_only), void(st_dispatches++);
+    if (fsr3_stand_in(cmd, s, p)) return finish_upscale_picture(cmd, picture, picture_level, scene_in, !sharpen_only, !sharpen_only), void(dx.stats.dispatches++);
+    if (temporal_stand_in(cmd, s, p)) return finish_upscale_picture(cmd, picture, picture_level, scene_in, !sharpen_only, !sharpen_only), void(dx.stats.dispatches++);
+    if (taau_stand_in(cmd, s, p)) return finish_upscale_picture(cmd, picture, picture_level, scene_in, !sharpen_only, !sharpen_only), void(dx.stats.dispatches++);
     const VkPipeline pipe = cpipe();
     if (!pipe) SKIP_HERE();
     dump_ssbos(cmd, p, "before");
@@ -15670,7 +15689,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         gprof_end(cmd, label);
     }
     finish_upscale_picture(cmd, picture, picture_level, scene_in, !sharpen_only, !sharpen_only);   // (the game's own network drew the gameplay upscale)
-    st_dispatches++;
+    dx.stats.dispatches++;
     if (pass_trace_on())
         trace_line("dispatch %ux%ux%u%s prog %016llx", x, y, z, indirect ? " indirect" : "", (unsigned long long)p.key);
     if (probe_on())

@@ -417,9 +417,9 @@ static Targets g_targets;
 static Pass& pass() { return g_pass; }
 static Targets targets(NvnState&) { return g_targets; }
 static VkRect2D clear_rect(const NvnState& s, uint32_t, uint32_t) { return s.scissor; }
-struct DrawCtx { bool work_since_barrier = false; };   // (vk_draw.cpp's context block: what begin_pass sets)
+struct DrawStats { int64_t draws = 0, skipped = 0, dispatches = 0, passes = 0, mesh = 0, pending_skips = 0, waits = 0, dummy_textures = 0, desc_slotgen_saves = 0, desc_reused = 0, clears = 0, masked_clears = 0; double wait_ms = 0; };   // (vk_draw.cpp's: a context's counts)
+struct DrawCtx { bool work_since_barrier = false; DrawStats stats; };   // (vk_draw.cpp's context block: what begin_pass sets)
 static DrawCtx& dcx() { static DrawCtx d; return d; }
-static int64_t st_passes = 0, st_clears = 0;
 
 struct TransRec { Texture* tex; VkImageLayout from, to; bool discard; };
 struct BeginRec {

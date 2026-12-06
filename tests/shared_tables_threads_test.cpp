@@ -14,6 +14,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include "vk_direct_ctx.h"
 
 namespace {
 const char* which = "";
@@ -101,6 +102,10 @@ void destroy_image(VkImage image, VmaAllocation) { unmake((uint64_t)(uintptr_t)i
 /* CLEARS */
 
 /* MASKS */
+
+// ---- the draw path's statistics: the totals draw_stats reads besides the ones cut below
+std::atomic<int64_t> st_pipelines{0}, st_pipeline_us{0};
+/* STATS */
 }  // namespace mkwvk
 
 using namespace mkwvk;
@@ -184,6 +189,73 @@ void mask_old_threads() {
     CHECK(destroyed_n.load() == retired.load() && made_n.load() == retired.load());
     CHECK(mask_old.empty());
 }
+
+/// 2 threads x 2,000 recordings, each counting into its own context and flushed at its end, while a third reads the totals:
+/// they only grow, and once every recording has ended they are the sums of both threads' counts
+void draw_stats_threads() {
+    constexpr int kThreads = 2, kRecordings = 2000;
+    std::atomic<bool> go{false};
+    std::atomic<int> left{kThreads};
+    int64_t want[2][13] = {};
+    std::vector<std::thread> ts;
+    for (int t = 0; t < kThreads; t++)
+        ts.emplace_back([&, t] {
+            DirectCtx* c = ctx_new();   // (a drawing thread's own context: its counts are its own until flushed)
+            {
+                CtxBind bind(*c);
+                while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+                int64_t* w = want[t];
+                for (int r = 0; r < kRecordings; r++) {
+                    DrawStats& st = dcx().stats;
+                    const int draws = 1 + (r * 7 + t) % 50;
+                    for (int d = 0; d < draws; d++) {
+                        st.draws++, w[0]++;
+                        if (d % 3 == 0) st.mesh++, w[1]++;
+                        if (d % 5 == 0) st.skipped++, w[2]++;
+                        if (d % 7 == 0) st.dispatches++, w[3]++;
+                        if (d % 11 == 0) st.pending_skips++, w[4]++;
+                        if (d % 13 == 0) st.waits++, w[5]++, st.wait_ms += 0.5;
+                        if (d % 17 == 0) st.clears++, w[6]++;
+                        if (d % 19 == 0) st.masked_clears++, w[7]++;
+                        if (d % 2 == 0) st.passes++, w[8]++;
+                    }
+                    draw_stats_flush(dcx().stats);   // (the recording's end: draw_flush_recording)
+                }
+            }
+            ctx_free(c);
+            left--;
+        });
+    std::thread reader([&] {
+        int64_t last[8] = {};
+        while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+        while (left.load() > 0) {
+            int64_t v[8];
+            double ms, pms;
+            draw_stats(&v[0], &v[1], &v[2], &v[3]);
+            draw_stats2(&v[4], &v[5], &pms);
+            draw_stats3(&v[6], &v[7], &ms);
+            for (int i = 0; i < 8; i++) {
+                CHECK(v[i] >= last[i]);
+                last[i] = v[i];
+            }
+        }
+    });
+    go.store(true, std::memory_order_release);
+    for (auto& t : ts) t.join();
+    reader.join();
+    int64_t sum[9] = {};
+    for (int t = 0; t < kThreads; t++)
+        for (int i = 0; i < 9; i++) sum[i] += want[t][i];
+    int64_t draws, skipped, dispatches, pipes, passes, mesh, pending, waits, clears, masked;
+    double pms, wait_ms;
+    draw_stats(&draws, &skipped, &dispatches, &pipes);
+    draw_stats2(&passes, &mesh, &pms);
+    draw_stats3(&pending, &waits, &wait_ms);
+    clear_stats(&clears, &masked);
+    CHECK(draws == sum[0] && mesh == sum[1] && skipped == sum[2] && dispatches == sum[3] && pending == sum[4]);
+    CHECK(waits == sum[5] && clears == sum[6] && masked == sum[7] && passes == sum[8]);
+    CHECK(wait_ms == 0.5 * (double)sum[5]);
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -191,6 +263,7 @@ int main(int argc, char** argv) {
     which = argv[argc > 1 ? 1 : 0];
     if (c == "clear_failures_threads") clear_failures_threads();
     else if (c == "mask_old_threads") mask_old_threads();
+    else if (c == "draw_stats_threads") draw_stats_threads();
     else return std::fprintf(stderr, "no case %s\n", c.c_str()), 2;
     std::printf("PASS: %s\n", c.c_str());
     return 0;

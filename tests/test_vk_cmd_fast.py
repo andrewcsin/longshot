@@ -223,9 +223,11 @@ static void frame_overlap_op(bool) {}
 static uint64_t memory_guest_pages() { return 0x1122334455667788ull; }
 static bool mesh_args_ready() { return false; }
 static uint64_t mesh_args_address = 0;
+struct DrawStats { int64_t draws = 0, skipped = 0, dispatches = 0, passes = 0, mesh = 0, pending_skips = 0, waits = 0, dummy_textures = 0, desc_slotgen_saves = 0, desc_reused = 0, clears = 0, masked_clears = 0; double wait_ms = 0; };   // (vk_draw.cpp's: a context's counts)
 struct DrawCtx {   // (vk_draw.cpp's context block: what push_constants and begin_pass read)
     uint64_t fallback_payload_address = 0, fallback_records_address = 0, fallback_indirect_input = 0;
     bool work_since_barrier = false;
+    DrawStats stats;
 };
 static DrawCtx& dcx() { static thread_local DrawCtx d; return d; }
 

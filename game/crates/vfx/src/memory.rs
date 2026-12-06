@@ -20,11 +20,14 @@ pub fn word(a: u64, off: u64) -> Outcome<u32> {
 pub fn addr(a: u64, off: u64) -> Outcome<u64> {
     Ok(mem::span(plus(a, off)?, 8).ok_or("range")?.ld64(0))
 }
-pub extern "C" fn range(a: u64, n: u64) -> *mut c_void {
-    copied(a, n).filter(|p| !p.is_null()).unwrap_or_else(|| mem::host(a, n).unwrap_or(ptr::null_mut()).cast())
+pub extern "C" fn range<const CHECK: bool>(a: u64, n: u64) -> *mut c_void {
+    if CHECK && let Some(p) = copied(a, n).filter(|p| !p.is_null()) {
+        return p;
+    }
+    mem::host(a, n).unwrap_or(ptr::null_mut()).cast()
 }
-pub extern "C" fn read(a: u64, n: u64) -> *const c_void {
-    range(a, n).cast_const()
+pub extern "C" fn read<const CHECK: bool>(a: u64, n: u64) -> *const c_void {
+    range::<CHECK>(a, n).cast_const()
 }
 
 thread_local! {
@@ -34,25 +37,25 @@ thread_local! {
     static COPIES: RefCell<Option<Vec<CopyRegion>>> = const { RefCell::new(None) };
 }
 
-pub extern "C" fn output(a: u64, n: u64) -> *mut c_void {
+pub extern "C" fn output<const CHECK: bool>(a: u64, n: u64) -> *mut c_void {
     let (lo, hi) = host_sys::info::image_span();
     if hi > lo && n != 0 && a < hi && a.saturating_add(n) > lo {
         IMAGE_REFUSED.set(true);
         return ptr::null_mut();
     }
-    range(a, n)
+    range::<CHECK>(a, n)
 }
-pub extern "C" fn writable(a: u64, n: u64) -> i32 {
-    i32::from(!output(a, n).is_null())
+pub extern "C" fn writable<const CHECK: bool>(a: u64, n: u64) -> i32 {
+    i32::from(!output::<CHECK>(a, n).is_null())
 }
 
 /// Direct-writing kernels receive a private copy of each destination in check mode.
-pub extern "C" fn store(a: u64, n: u64) -> *mut c_void {
-    let real = output(a, n);
+pub extern "C" fn store<const CHECK: bool>(a: u64, n: u64) -> *mut c_void {
+    let real = output::<false>(a, n);
     if real.is_null() {
         return real;
     }
-    if let Some(p) = copied(a, n) {
+    if CHECK && let Some(p) = copied(a, n) {
         if p.is_null() {
             MISSED_COPY.set(true);
         }
@@ -80,8 +83,10 @@ fn copied(a: u64, n: u64) -> Option<*mut c_void> {
 pub fn missed_copy() -> bool {
     MISSED_COPY.get()
 }
-pub fn begin() {
-    MISSED_COPY.set(false);
+pub fn begin<const CHECK: bool>() {
+    if CHECK {
+        MISSED_COPY.set(false);
+    }
     IMAGE_REFUSED.set(false);
     MARKS.with_borrow_mut(Vec::clear)
 }
@@ -90,9 +95,21 @@ pub fn refused_image() -> bool {
 }
 pub fn mark() {
     MARKS.with_borrow_mut(|v| {
-        for (a, n) in v.drain(..) {
-            mem::mark(a, n)
+        let mut ranges = v.drain(..).filter(|&(_, len)| len != 0);
+        let Some((mut start, mut len)) = ranges.next() else { return };
+        for (addr, size) in ranges {
+            let lo = start.min(addr);
+            let hi = (start + len - 1).max(addr + size - 1);
+            // The host marks whole 4 KiB pages. Fields on the same page need one mark.
+            if (lo ^ hi) < 4096 {
+                start = lo;
+                len = hi - lo + 1;
+            } else {
+                mem::mark(start, len);
+                (start, len) = (addr, size);
+            }
         }
+        mem::mark(start, len);
     })
 }
 
@@ -131,7 +148,7 @@ pub fn copies(mut ranges: Regions) -> Outcome {
         }
         let real = mem::host(a, n).ok_or("range")?;
         let mut bytes = vec![0; n as usize];
-        if !host_sys::mem::copy_out(a, &mut bytes) {
+        if !mem::hook_read(a, &mut bytes) {
             return Err("range");
         }
         parts.push(CopyRegion { a, bytes, real });
@@ -151,15 +168,15 @@ pub struct Publication {
     len: usize,
 }
 impl Publication {
-    pub fn new(a: u64, src: *const u8, len: u64) -> Outcome<Self> {
-        let dst = store(a, len).cast::<u8>();
+    pub fn new<const CHECK: bool>(a: u64, src: *const u8, len: u64) -> Outcome<Self> {
+        let dst = store::<CHECK>(a, len).cast::<u8>();
         if dst.is_null() || src.is_null() {
             return Err("store");
         }
         Ok(Self { dst, src, len: len as usize })
     }
-    pub fn value<T>(a: u64, value: &T) -> Outcome<Self> {
-        Self::new(a, std::ptr::from_ref(value).cast(), std::mem::size_of::<T>() as u64)
+    pub fn value<const CHECK: bool, T>(a: u64, value: &T) -> Outcome<Self> {
+        Self::new::<CHECK>(a, std::ptr::from_ref(value).cast(), std::mem::size_of::<T>() as u64)
     }
     /// SAFETY: the source still lives and is readable for the validated length.
     pub unsafe fn apply(self) {

@@ -6,7 +6,7 @@ mod layout;
 mod memory;
 mod regions;
 
-use game_sites::{SiteCx, SiteFn};
+use game_sites::{SiteCx, SiteFn, SiteId};
 use native_hook::{
     Mode, Regs, check,
     declines::{Key, Table, Why},
@@ -162,12 +162,14 @@ fn decline(site: Site, why: &str) -> i32 {
     STATS.add(site.piece(), i, 1);
     0
 }
-fn enter(site: Site, cx: &mut SiteCx<'_, '_>) -> i32 {
-    if site == Site::Gravity && INSIDE.get() {
-        return 0;
-    }
-    let m = mode(true);
-    if m == Mode::Off || (m == Mode::On && host_sys::paths::ab_value(c"HOS_NATIVE_VFX", 1) == 0) {
+#[inline(always)]
+fn enter<const CHECK: bool>(site: Site, cx: &mut SiteCx<'_, '_>) -> i32 {
+    let bypass = if CHECK {
+        site == Site::Gravity && INSIDE.get()
+    } else {
+        host_sys::paths::ab_value(c"HOS_NATIVE_VFX", 1) == 0
+    };
+    if bypass {
         return 0;
     }
     let calls = CALLS_SINCE_CLOCK.get() + 1;
@@ -179,23 +181,82 @@ fn enter(site: Site, cx: &mut SiteCx<'_, '_>) -> i32 {
     } else {
         CALLS_SINCE_CLOCK.set(calls);
     }
-    let mut r = Regs::of(cx);
-    if m == Mode::Check {
-        PENDING.with_borrow_mut(|p| {
-            p.retain(|old| old.regs.x[31] > r.x[31] || (old.regs.x[31] == r.x[31] && old.site != site));
-        });
+    if CHECK {
+        return compare(site, cx);
     }
+    memory::begin::<false>();
+    if let Err(w) = run_native(site, cx) {
+        return decline(site, if memory::refused_image() { "image" } else { w });
+    }
+    STATS.add(site.piece(), ANSWER, 1);
+    memory::mark();
+    1
+}
+
+#[inline(always)]
+fn run_native(site: Site, cx: &mut SiteCx<'_, '_>) -> memory::Outcome {
+    let guest = cx.guest();
+    match site {
+        Site::CreateIndex => {
+            return kernels::create_index::<false>(
+                guest.x(20),
+                guest.x(21),
+                guest.x(22),
+                guest.x(26),
+                guest.w(27) as i32,
+            );
+        }
+        Site::CreateEntries => return kernels::create_entries::<false>(guest.x(19), guest.x(20)),
+        Site::Clocks | Site::LiveList => {
+            // SAFETY: the hook owns the guest registers. Only the FPCR field is read.
+            let fpcr = unsafe { (*guest.as_raw()).fpcr };
+            kernels::gate_fp(fpcr)?;
+            let fz = ((fpcr >> 24) & 1) as i32;
+            return if site == Site::Clocks {
+                kernels::ecalc::<false>(site, guest.x(20), guest.vreg_u64(8) as u32, 0, fz)
+            } else {
+                kernels::ecalc::<false>(site, guest.x(20), 0, guest.w(23), fz)
+            };
+        }
+        _ => {}
+    }
+    let mut r = Regs::of(cx);
+    kernels::gate(site, &r)?;
+    kernels::run::<false>(site, &mut r)?;
+    match site {
+        Site::Count => {
+            let g = cx.guest();
+            g.set_x(19, r.x[19]);
+            for i in [1, 8, 11] {
+                g.set_vreg(i, r.v[i]);
+            }
+        }
+        Site::Packet => {
+            let g = cx.guest();
+            for i in 0..3 {
+                g.set_x(i, r.x[i]);
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+#[cold]
+fn compare(site: Site, cx: &mut SiteCx<'_, '_>) -> i32 {
+    let mut r = Regs::of(cx);
+    PENDING.with_borrow_mut(|p| {
+        p.retain(|old| old.regs.x[31] > r.x[31] || (old.regs.x[31] == r.x[31] && old.site != site));
+    });
     if let Err(w) = kernels::gate(site, &r) {
         return decline(site, w);
     }
-    memory::begin();
-    if m == Mode::Check
-        && let Err(w) = regions::regions(site, &r).and_then(memory::copies)
-    {
+    memory::begin::<true>();
+    if let Err(w) = regions::regions(site, &r).and_then(memory::copies) {
         return decline(site, if matches!(w, "range" | "store") { "check range" } else { w });
     }
-    let answer = kernels::run(site, &mut r);
-    let copies = if m == Mode::Check { memory::take() } else { Vec::new() };
+    let answer = kernels::run::<true>(site, &mut r);
+    let copies = memory::take();
     if let Err(w) = answer {
         return decline(
             site,
@@ -210,26 +271,6 @@ fn enter(site: Site, cx: &mut SiteCx<'_, '_>) -> i32 {
     }
     let p = site.piece();
     STATS.add(p, ANSWER, 1);
-    if m == Mode::On {
-        memory::mark();
-        match site {
-            Site::Count => {
-                let g = cx.guest();
-                g.set_x(19, r.x[19]);
-                for i in [1, 8, 11] {
-                    g.set_vreg(i, r.v[i]);
-                }
-            }
-            Site::Packet => {
-                let g = cx.guest();
-                for i in 0..3 {
-                    g.set_x(i, r.x[i]);
-                }
-            }
-            _ => {}
-        }
-        return 1;
-    }
     STATS.add(p, OPEN, 1);
     let pending = Pending { site, regs: r, bytes: copies };
     if site == Site::Gravity {
@@ -247,7 +288,7 @@ fn enter(site: Site, cx: &mut SiteCx<'_, '_>) -> i32 {
 }
 // A return event runs even when the translated activation bypassed every comparison.
 fn left(cx: &mut SiteCx<'_, '_>) -> i32 {
-    let caller_sp = Regs::of(cx).x[31];
+    let caller_sp = cx.guest().sp();
     PENDING.with_borrow_mut(|pending| pending.retain(|p| p.regs.x[31] >= caller_sp));
     0
 }
@@ -265,8 +306,8 @@ fn finish(cx: &mut SiteCx<'_, '_>, sites: &[Site]) -> i32 {
 }
 macro_rules! head {
     ($name:ident,$site:ident) => {
-        fn $name(cx: &mut SiteCx<'_, '_>) -> i32 {
-            enter(Site::$site, cx)
+        fn $name<const CHECK: bool>(cx: &mut SiteCx<'_, '_>) -> i32 {
+            enter::<CHECK>(Site::$site, cx)
         }
     };
 }
@@ -308,7 +349,7 @@ enum Install {
 
 struct Piece {
     name: &'static str,
-    heads: &'static [(&'static str, SiteFn)],
+    heads: &'static [(&'static str, SiteFn, SiteFn)],
     ends: &'static [(&'static str, SiteFn)],
     install: Install,
     returns: &'static [&'static str],
@@ -322,32 +363,44 @@ impl Piece {
         }
     }
 }
+macro_rules! binding {
+    ($name:literal, $callback:ident) => {
+        ($name, $callback::<false>, $callback::<true>)
+    };
+}
+// Keep the unwired callbacks available to the crate tests. Only declared sites are installed.
 const PIECES: [Piece; 7] = [
-    Piece { name: "gravity", heads: &[("vfx.gravity", gravity)], ends: &[], returns: &[], install: Install::V3 },
+    Piece {
+        name: "gravity",
+        heads: &[binding!("vfx.gravity", gravity)],
+        ends: &[],
+        returns: &[],
+        install: Install::V3,
+    },
     Piece {
         name: "pemit",
-        heads: &[("vfx.pemit", pemit)],
+        heads: &[binding!("vfx.pemit", pemit)],
         ends: &[("vfx.pemitEnd", pemit_end)],
         returns: &["vfx.pemitReturn"],
         install: Install::V3,
     },
     Piece {
         name: "ecalc",
-        heads: &[("vfx.clocks", clocks), ("vfx.liveList", live)],
+        heads: &[binding!("vfx.clocks", clocks), binding!("vfx.liveList", live)],
         ends: &[("vfx.clocksEnd", clocks_end), ("vfx.liveListEnd", live_end)],
         returns: &["vfx.updateReturn"],
         install: Install::AllBuilds,
     },
     Piece {
         name: "erows",
-        heads: &[("vfx.rows1", rows1), ("vfx.rows2", rows2)],
+        heads: &[binding!("vfx.rows1", rows1), binding!("vfx.rows2", rows2)],
         ends: &[("vfx.rowsEnd", rows_end)],
         returns: &["vfx.updateReturn"],
         install: Install::V3,
     },
     Piece {
         name: "create",
-        heads: &[("vfx.createIndex", index), ("vfx.createEntries", entries)],
+        heads: &[binding!("vfx.createIndex", index), binding!("vfx.createEntries", entries)],
         ends: &[("vfx.createIndexEnd", index_end), ("vfx.createEntriesEnd", entries_end)],
         returns: &["vfx.indexReturn", "vfx.entriesReturn"],
         install: Install::AllBuilds,
@@ -355,10 +408,10 @@ const PIECES: [Piece; 7] = [
     Piece {
         name: "emission",
         heads: &[
-            ("vfx.count", count),
-            ("vfx.packet", packet),
-            ("vfx.reschedule", reschedule),
-            ("vfx.advance", advance),
+            binding!("vfx.count", count),
+            binding!("vfx.packet", packet),
+            binding!("vfx.reschedule", reschedule),
+            binding!("vfx.advance", advance),
         ],
         ends: &[("vfx.countEnd", count_end), ("vfx.packetEnd", packet_end), ("vfx.timeEnd", time_end)],
         returns: &["vfx.emissionReturn"],
@@ -366,7 +419,7 @@ const PIECES: [Piece; 7] = [
     },
     Piece {
         name: "velocity",
-        heads: &[("vfx.velocity", velocity)],
+        heads: &[binding!("vfx.velocity", velocity)],
         ends: &[("vfx.velocityEnd", velocity_end)],
         returns: &["vfx.velocityReturn"],
         install: Install::V3,
@@ -375,15 +428,18 @@ const PIECES: [Piece; 7] = [
 /// Installed engine callbacks in the configured mode.
 #[must_use]
 pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
-    let mode = mode(false);
+    let selected = mode(false);
     let mut result = Vec::new();
-    if mode != Mode::Off {
+    if selected != Mode::Off {
+        mode(true);
         for piece in PIECES.iter().filter(|p| p.installed()) {
-            result.extend_from_slice(piece.heads);
-            if mode == Mode::Check {
-                result.extend_from_slice(piece.ends);
+            result.extend(piece.heads.iter().filter_map(|&(name, native, check)| {
+                SiteId::by_name(name).map(|_| (name, if selected == Mode::Check { check } else { native }))
+            }));
+            if selected == Mode::Check {
+                result.extend(piece.ends.iter().copied().filter(|(name, _)| SiteId::by_name(name).is_some()));
                 for &name in piece.returns {
-                    if !result.iter().any(|(s, _)| *s == name) {
+                    if SiteId::by_name(name).is_some() && !result.iter().any(|(s, _)| *s == name) {
                         result.push((name, left));
                     }
                 }

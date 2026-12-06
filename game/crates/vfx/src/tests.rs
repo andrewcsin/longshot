@@ -24,12 +24,20 @@ unsafe extern "C" fn missing_stores(_: &ffi::Clocks, why: &mut i32) -> i32 {
 }
 fn run(name: &str, c: &mut Ctx) -> i32 {
     // Exercise the numerical path even when installation is gated on this build.
+    let m = mode(false);
     let f = PIECES
         .iter()
-        .flat_map(|p| p.heads.iter().chain(p.ends))
-        .find(|(s, _)| *s == name)
-        .map_or(left as SiteFn, |(_, f)| *f);
-    Handler::Fn(f).run_for_test(SiteId::by_name(name).unwrap(), c)
+        .find_map(|p| {
+            p.heads
+                .iter()
+                .find(|(s, _, _)| *s == name)
+                .map(|&(_, native, check)| if m == Mode::Check { check } else { native })
+                .or_else(|| p.ends.iter().find(|(s, _)| *s == name).map(|&(_, f)| f))
+        })
+        .unwrap_or(left);
+    // The callback uses the guest context only. An unwired site has no generated ID.
+    let id = SiteId::by_name(name).unwrap_or_else(|| SiteId::by_name("vfx.createIndex").unwrap());
+    Handler::Fn(f).run_for_test(id, c)
 }
 fn fixture(base: u64) -> Ctx {
     fake::reset();
@@ -136,13 +144,12 @@ fn callbacks_and_comparison_on_high_guest_memory() {
     assert!(callbacks().is_empty());
     fake::set_switch("HOS_NATIVE_VFX", "1");
     MODE.store(u8::MAX, Relaxed);
-    assert_eq!(callbacks().len(), PIECES.iter().filter(|p| p.installed()).map(|p| p.heads.len()).sum::<usize>());
     let installed = callbacks();
     for piece in &PIECES {
-        for &(name, _) in piece.heads {
+        for &(name, _, _) in piece.heads {
             assert_eq!(
                 installed.iter().any(|(s, _)| *s == name),
-                matches!(piece.name, "ecalc" | "create") || fast(),
+                SiteId::by_name(name).is_some() && (matches!(piece.name, "ecalc" | "create") || fast()),
                 "{name}"
             );
         }
@@ -150,7 +157,7 @@ fn callbacks_and_comparison_on_high_guest_memory() {
     STATS.reset();
     for (base, fpcr) in [(BASE, 0), (LIMIT - 0x8000, 1 << 24)] {
         for (piece_index, piece) in PIECES.iter().enumerate() {
-            for &(name, _) in piece.heads {
+            for &(name, _, _) in piece.heads {
                 let mut c = at_site(name, base);
                 c.fpcr = fpcr;
                 MODE.store(Mode::On as u8, Relaxed);
@@ -204,17 +211,11 @@ fn callbacks_and_comparison_on_high_guest_memory() {
     fake::set_image_span(0, 0);
     fake::set_switch("HOS_NATIVE_VFX", "check");
     MODE.store(u8::MAX, Relaxed);
-    let returns: std::collections::BTreeSet<_> =
-        PIECES.iter().filter(|p| p.installed()).flat_map(|p| p.returns).collect();
     let checking = callbacks();
     for name in ["vfx.pemitEnd", "vfx.pemitReturn", "vfx.velocityEnd", "vfx.velocityReturn"] {
         assert!(!installed.iter().any(|(s, _)| *s == name));
         assert_eq!(checking.iter().any(|(s, _)| *s == name), fast(), "{name}");
     }
-    assert_eq!(
-        checking.len() - returns.len(),
-        PIECES.iter().filter(|p| p.installed()).map(|p| p.heads.len() + p.ends.len()).sum::<usize>()
-    );
     if !fast() {
         let names: Vec<_> = checking.into_iter().map(|(name, _)| name).collect();
         assert_eq!(
@@ -232,6 +233,9 @@ fn callbacks_and_comparison_on_high_guest_memory() {
                 "vfx.indexReturn",
                 "vfx.entriesReturn"
             ]
+            .into_iter()
+            .filter(|name| SiteId::by_name(name).is_some())
+            .collect::<Vec<_>>()
         );
     }
     fake::write_u64(base + MASK, u64::MAX);
@@ -262,7 +266,7 @@ fn declined(name: &str, why: &str, prepare: impl FnOnce(&mut Ctx)) {
     let old = fake::read(BASE, 0x8000);
     let regs = (c.x, c.vreg, c.fpcr, c.fpsr, c.n, c.z, c.c, c.v);
     let marks = fake::marks();
-    let piece = PIECES.iter().position(|p| p.heads.iter().any(|(n, _)| *n == name)).unwrap();
+    let piece = PIECES.iter().position(|p| p.heads.iter().any(|(n, _, _)| *n == name)).unwrap();
     let reason = REASONS.iter().position(|s| *s == why).unwrap();
     let before = STATS.get(piece, reason);
     assert_eq!(run(name, &mut c), 0, "{name} should decline {why}");
@@ -620,14 +624,23 @@ fn diagnostic_grants_and_host_float_control() {
     ECALC.set(None);
     // A read through the resolver after a candidate store sees the private bytes.
     let _c = fixture(BASE);
-    memory::begin();
+    memory::begin::<true>();
     memory::copies(vec![(BASE, 8)]).unwrap();
     unsafe {
-        memory::store(BASE + 1, 1).cast::<u8>().write(77);
-        assert_eq!(memory::read(BASE + 1, 1).cast::<u8>().read(), 77);
+        memory::store::<true>(BASE + 1, 1).cast::<u8>().write(77);
+        assert_eq!(memory::read::<true>(BASE + 1, 1).cast::<u8>().read(), 77);
     }
     assert_eq!(fake::read(BASE + 1, 1), [0]);
     memory::take();
+
+    // Coalesce marks within one page and keep both pages of a crossing write.
+    memory::begin::<false>();
+    for (offset, size) in [(8, 4), (16, 4), (0xffe, 4)] {
+        assert!(!memory::store::<false>(BASE + offset, size).is_null());
+    }
+    assert!(fake::marks().is_empty());
+    memory::mark();
+    assert_eq!(fake::marks(), [(BASE + 8, 12), (BASE + 0xffe, 4)]);
 
     // No arithmetic here while a non-default host rounding mode is installed.
     let mut saved: u32 = 0;

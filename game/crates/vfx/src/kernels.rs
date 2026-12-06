@@ -11,8 +11,8 @@ const EMISSION_REASONS: &[&str] = &["done", "range", "store", "alias", "limit", 
 fn answer(ok: i32, why: i32, reasons: &[&'static str]) -> Outcome {
     if ok != 0 { Ok(()) } else { Err(reasons.get(why as usize).copied().unwrap_or("unknown")) }
 }
-extern "C" fn power_table_matches(addr: u64, table: *const std::ffi::c_void, len: u64) -> i32 {
-    let current = read(addr, len);
+extern "C" fn power_table_matches<const CHECK: bool>(addr: u64, table: *const std::ffi::c_void, len: u64) -> i32 {
+    let current = read::<CHECK>(addr, len);
     if current.is_null() {
         return 0;
     }
@@ -20,13 +20,19 @@ extern "C" fn power_table_matches(addr: u64, table: *const std::ffi::c_void, len
     let bytes = |p: *const std::ffi::c_void| unsafe { std::slice::from_raw_parts(p.cast::<u8>(), len as usize) };
     i32::from(bytes(current) == bytes(table))
 }
-pub fn gate(site: Site, r: &Regs) -> Outcome {
-    if !matches!(site, Site::CreateIndex | Site::CreateEntries) && !r.fpcr_plain() {
+pub fn gate_fp(fpcr: u64) -> Outcome {
+    if fpcr & native_hook::regs::FPCR_NOT_PLAIN != 0 {
         return Err("fpcr");
     }
     // SAFETY: reads only the host FP control bits of the calling thread.
-    if !matches!(site, Site::CreateIndex | Site::CreateEntries) && unsafe { vfx_host_fp_plain() } == 0 {
+    if unsafe { vfx_host_fp_plain() } == 0 {
         return Err("mxcsr");
+    }
+    Ok(())
+}
+pub fn gate(site: Site, r: &Regs) -> Outcome {
+    if !matches!(site, Site::CreateIndex | Site::CreateEntries) {
+        gate_fp(r.fpcr)?;
     }
     // SAFETY: compile-time CPU features of these same C translation units.
     if site == Site::Velocity && unsafe { vfx_fast_build() } == 0 {
@@ -41,12 +47,50 @@ pub fn gate(site: Site, r: &Regs) -> Outcome {
     if site == Site::Count && (r.x[8] != r.x[22] || r.v[11][0] != 0) {
         return Err("shape");
     }
-    if site == Site::CreateIndex && r.x[26] != i64::from(r.w(27) as i32) as u64 {
+    if site == Site::CreateIndex && !index_count_matches(r.x[26], r.w(27) as i32) {
         return Err("shape");
     }
     Ok(())
 }
-pub fn run(site: Site, r: &mut Regs) -> Outcome {
+pub fn ecalc<const CHECK: bool>(site: Site, emitter: u64, step: u32, flags: u32, fz: i32) -> Outcome {
+    let c = Clocks {
+        pass: i32::from(site == Site::LiveList),
+        emitter,
+        step,
+        flags,
+        fz,
+        read: range::<CHECK>,
+        write: store::<CHECK>,
+    };
+    let f = vfx_ecalc;
+    #[cfg(test)]
+    let f = crate::tests::ECALC.get().unwrap_or(f);
+    let mut why = 0;
+    // SAFETY: the input mirrors the kit header and the callbacks resolve the guest ranges.
+    let ok = unsafe { f(&c, &mut why) };
+    answer(ok, why, ECALC_REASONS)
+}
+pub fn create_index<const CHECK: bool>(header: u64, list: u64, table: u64, extended_count: u64, count: i32) -> Outcome {
+    if !CHECK && !index_count_matches(extended_count, count) {
+        return Err("shape");
+    }
+    let c = Index { header, list, table, count, read: range::<CHECK>, write: store::<CHECK> };
+    let mut why = 0;
+    // SAFETY: the input mirrors the kit header and the callbacks resolve the guest ranges.
+    let ok = unsafe { vfx_create_index(&c, &mut why) };
+    answer(ok, why, CREATE_REASONS)
+}
+fn index_count_matches(extended: u64, count: i32) -> bool {
+    extended == i64::from(count) as u64
+}
+pub fn create_entries<const CHECK: bool>(owner: u64, list: u64) -> Outcome {
+    let c = Entries { owner, list, read: range::<CHECK>, write: store::<CHECK> };
+    let mut why = 0;
+    // SAFETY: the input mirrors the kit header and the callbacks resolve the guest ranges.
+    let ok = unsafe { vfx_create_entries(&c, &mut why) };
+    answer(ok, why, CREATE_REASONS)
+}
+pub fn run<const CHECK: bool>(site: Site, r: &mut Regs) -> Outcome {
     let mut why = 0;
     let e = r.x[20];
     let fz = r.fz();
@@ -60,63 +104,34 @@ pub fn run(site: Site, r: &mut Regs) -> Outcome {
                     stack_top: r.x[31],
                     time: r.v[0][0] as u32,
                     fz: fz as u32,
-                    read,
-                    writable,
+                    read: read::<CHECK>,
+                    writable: writable::<CHECK>,
                 };
-                if c.time & 0x7fffffff != 0x3f800000 && gravity_visit_power_data(power_table_matches) == 0 {
+                if c.time & 0x7fffffff != 0x3f800000 && gravity_visit_power_data(power_table_matches::<CHECK>) == 0 {
                     return Err("constant");
                 }
                 let mut force = [0; 4];
                 let ok = gravity_with_environment(&c, &mut force, &mut why);
                 answer(ok, why, GRAVITY_REASONS)?;
-                Publication::value(plus(c.module, FORCE)?, &force)?.apply();
+                Publication::value::<CHECK, _>(plus(c.module, FORCE)?, &force)?.apply();
                 Ok(())
             }
-            Site::Clocks | Site::LiveList => {
-                let c = Clocks {
-                    pass: i32::from(site == Site::LiveList),
-                    emitter: e,
-                    step: if site == Site::Clocks { r.v[8][0] as u32 } else { 0 },
-                    flags: if site == Site::LiveList { r.w(23) } else { 0 },
-                    fz,
-                    read: range,
-                    write: store,
-                };
-                let f = vfx_ecalc;
-                #[cfg(test)]
-                let f = crate::tests::ECALC.get().unwrap_or(f);
-                let ok = f(&c, &mut why);
-                answer(ok, why, ECALC_REASONS)
-            }
+            Site::Clocks => ecalc::<CHECK>(site, e, r.v[8][0] as u32, 0, fz),
+            Site::LiveList => ecalc::<CHECK>(site, e, 0, r.w(23), fz),
             Site::Rows1 | Site::Rows2 => {
-                let c = Rows { emitter: e, fz, read: range, write: store };
+                let c = Rows { emitter: e, fz, read: range::<CHECK>, write: store::<CHECK> };
                 let ok = vfx_erows(&c, &mut why);
                 answer(ok, why, ROW_REASONS)
             }
-            Site::CreateIndex => {
-                let c = Index {
-                    header: e,
-                    list: r.x[21],
-                    table: r.x[22],
-                    count: r.w(27) as i32,
-                    read: range,
-                    write: store,
-                };
-                let ok = vfx_create_index(&c, &mut why);
-                answer(ok, why, CREATE_REASONS)
-            }
-            Site::CreateEntries => {
-                let c = Entries { owner: r.x[19], list: e, read: range, write: store };
-                let ok = vfx_create_entries(&c, &mut why);
-                answer(ok, why, CREATE_REASONS)
-            }
-            Site::Velocity => velocity(r),
-            Site::Pemit => buffers(r),
-            Site::Count | Site::Packet | Site::Reschedule | Site::Advance => emission(site, r),
+            Site::CreateIndex => create_index::<CHECK>(e, r.x[21], r.x[22], r.x[26], r.w(27) as i32),
+            Site::CreateEntries => create_entries::<CHECK>(r.x[19], e),
+            Site::Velocity => velocity::<CHECK>(r),
+            Site::Pemit => buffers::<CHECK>(r),
+            Site::Count | Site::Packet | Site::Reschedule | Site::Advance => emission::<CHECK>(site, r),
         }
     }
 }
-fn buffers(r: &Regs) -> Outcome {
+fn buffers<const CHECK: bool>(r: &Regs) -> Outcome {
     let c = Pemit {
         emitter: r.x[20],
         system: r.x[21],
@@ -124,8 +139,8 @@ fn buffers(r: &Regs) -> Outcome {
         slot: r.w(22) as i32,
         frame: r.x[31],
         fz: r.fz(),
-        read: range,
-        writable: output,
+        read: range::<CHECK>,
+        writable: output::<CHECK>,
     };
     // SAFETY: Buffers contains only integers. The candidate owns its result until it answers.
     let mut out: Buffers = unsafe { std::mem::zeroed() };
@@ -134,18 +149,19 @@ fn buffers(r: &Regs) -> Outcome {
     answer(ok, why, PEMIT_REASONS)?;
     let mut writes = [const { None }; 6];
     if out.word_written != 0 {
-        writes[0] = Some(Publication::value(out.word_at, &out.word)?);
+        writes[0] = Some(Publication::value::<CHECK, _>(out.word_at, &out.word)?);
     }
     for (i, copy) in out.copies.iter().enumerate() {
         if i == 1 && out.marks_written != 0 {
-            writes[2] = Some(Publication::value(plus(c.emitter, MARKS)?, &out.marks)?);
+            writes[2] = Some(Publication::value::<CHECK, _>(plus(c.emitter, MARKS)?, &out.marks)?);
         }
         if copy.n != 0 {
-            writes[[1, 3, 4][i]] = Some(Publication::new(copy.to, read(copy.from, copy.n).cast(), copy.n)?);
+            writes[[1, 3, 4][i]] =
+                Some(Publication::new::<CHECK>(copy.to, read::<CHECK>(copy.from, copy.n).cast(), copy.n)?);
         }
     }
     if out.block_written != 0 {
-        writes[5] = Some(Publication::value(out.block_at, &out.block)?);
+        writes[5] = Some(Publication::value::<CHECK, _>(out.block_at, &out.block)?);
     }
     // SAFETY: the result and the validated guest sources remain live for every copy.
     for w in writes.into_iter().flatten() {
@@ -153,7 +169,7 @@ fn buffers(r: &Regs) -> Outcome {
     }
     Ok(())
 }
-fn emission(site: Site, r: &mut Regs) -> Outcome {
+fn emission<const CHECK: bool>(site: Site, r: &mut Regs) -> Outcome {
     let s = |i: usize| r.v[i][0] as u32;
     let pass = match site {
         Site::Count => 0,
@@ -165,8 +181,8 @@ fn emission(site: Site, r: &mut Regs) -> Outcome {
     let mut c = Emission {
         pass,
         fz: r.fz() as u32,
-        read,
-        writable,
+        read: read::<CHECK>,
+        writable: writable::<CHECK>,
         numeric: NUMERIC.as_ptr(),
         module: 0,
         context: 0,
@@ -222,9 +238,9 @@ fn emission(site: Site, r: &mut Regs) -> Outcome {
     match site {
         Site::Count => {
             if out.started != 0 {
-                writes[0] = Some(Publication::value(plus(c.module, STARTED)?, &started)?);
+                writes[0] = Some(Publication::value::<CHECK, _>(plus(c.module, STARTED)?, &started)?);
             }
-            writes[1] = Some(Publication::value(plus(c.module, CREDIT)?, &out.credit)?);
+            writes[1] = Some(Publication::value::<CHECK, _>(plus(c.module, CREDIT)?, &out.credit)?);
             r.x[19] = u64::from(out.emitted);
             for (i, value) in [(1, c.step), (8, out.carry), (11, out.increment)] {
                 r.v[i] = [u64::from(value), 0]
@@ -232,20 +248,20 @@ fn emission(site: Site, r: &mut Regs) -> Outcome {
         }
         Site::Packet => {
             let p = plus(c.frame, PACKET)?;
-            writes[0] = Some(Publication::value(p, &out.prefix)?);
-            writes[1] = Some(Publication::value(plus(p, BASIS)?, &out.basis)?);
-            writes[2] = Some(Publication::value(plus(p, ROTATION)?, &out.rows)?);
-            writes[3] = Some(Publication::value(plus(p, TRANSLATION)?, &out.translation)?);
+            writes[0] = Some(Publication::value::<CHECK, _>(p, &out.prefix)?);
+            writes[1] = Some(Publication::value::<CHECK, _>(plus(p, BASIS)?, &out.basis)?);
+            writes[2] = Some(Publication::value::<CHECK, _>(plus(p, ROTATION)?, &out.rows)?);
+            writes[3] = Some(Publication::value::<CHECK, _>(plus(p, TRANSLATION)?, &out.translation)?);
             r.x[0] = u64::from_le_bytes(out.prefix[PREFIX_EMITTER..PREFIX_EMITTER + 8].try_into().unwrap());
             r.x[1] = u64::from(c.emitted);
             r.x[2] = p;
         }
         Site::Reschedule | Site::Advance => {
             if site == Site::Reschedule {
-                writes[0] = Some(Publication::value(plus(c.module, INTERVAL)?, &out.interval)?);
-                writes[1] = Some(Publication::value(plus(c.module, CREDIT)?, &out.credit)?);
+                writes[0] = Some(Publication::value::<CHECK, _>(plus(c.module, INTERVAL)?, &out.interval)?);
+                writes[1] = Some(Publication::value::<CHECK, _>(plus(c.module, CREDIT)?, &out.credit)?);
             }
-            writes[2] = Some(Publication::value(plus(c.module, TIME)?, &out.time)?);
+            writes[2] = Some(Publication::value::<CHECK, _>(plus(c.module, TIME)?, &out.time)?);
         }
         _ => unreachable!(),
     }
@@ -255,7 +271,7 @@ fn emission(site: Site, r: &mut Regs) -> Outcome {
     }
     Ok(())
 }
-fn velocity(r: &Regs) -> Outcome {
+fn velocity<const CHECK: bool>(r: &Regs) -> Outcome {
     let c = VelocityCall {
         module: r.x[0],
         particle_context: r.x[1],
@@ -263,8 +279,8 @@ fn velocity(r: &Regs) -> Outcome {
         stack_top: plus(r.x[31], VELOCITY_FRAME)?,
         flush_to_zero: r.fz() as u32,
         stock_basis: u32::from(host_sys::info::exefs_overlaps(&VELOCITY_BASIS) == Some(false)),
-        read,
-        writable,
+        read: read::<CHECK>,
+        writable: writable::<CHECK>,
     };
     let mut out = VelocityResult::default();
     let mut why = 0;
@@ -276,9 +292,9 @@ fn velocity(r: &Regs) -> Outcome {
     }
     let bounds = [out.lowest, out.highest];
     let writes = [
-        Some(Publication::value(out.random_at, &out.random_state)?),
-        (out.velocity_at != 0).then(|| Publication::value(out.velocity_at, &out.velocity)).transpose()?,
-        (out.bounds_at != 0).then(|| Publication::value(out.bounds_at, &bounds)).transpose()?,
+        Some(Publication::value::<CHECK, _>(out.random_at, &out.random_state)?),
+        (out.velocity_at != 0).then(|| Publication::value::<CHECK, _>(out.velocity_at, &out.velocity)).transpose()?,
+        (out.bounds_at != 0).then(|| Publication::value::<CHECK, _>(out.bounds_at, &bounds)).transpose()?,
     ];
     for w in writes.into_iter().flatten() {
         // SAFETY: all three sources remain in this frame until the last copy.

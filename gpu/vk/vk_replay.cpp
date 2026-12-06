@@ -789,6 +789,16 @@ void occ_host_clear(uint64_t at, uint64_t k) {
     }
 }
 
+/// whether the switches ask for the occlusion queries (RX_VK_OCC_QUERIES, RX_VK_OCC_FIXED, as occ_queries_on reads them):
+/// makes nothing, so any thread may ask (the pool is made by occ_queries_on's first call, on the render thread's side)
+bool occ_queries_asked() {
+    static const bool asked = [] {
+        const char* e = getenv("RX_VK_OCC_QUERIES");
+        return !(e && atoi(e) == 0) && !getenv("RX_VK_OCC_FIXED");
+    }();
+    return asked;
+}
+
 bool occ_queries_on() {
     static const bool on = [] {
         const char* e = getenv("RX_VK_OCC_QUERIES");
@@ -3001,22 +3011,98 @@ const uint8_t* op_next(const uint8_t* p) {
     std::memcpy(&h, p, sizeof h);
     return p + h.size;
 }
-/// (longshot) Work the replay holds back (its queue stopped at an event wait): handles[cb] from op p (null: its start) and the
-/// command buffers after it. Its samples-passed reports read "visible" until it is replayed: the slot may hold an older count,
-/// and the game may read it before the replay gets there (occ_slot_visible)
-void occ_visible_ahead(const uint64_t* handles, int n, int cb, const uint8_t* p) {
-    if (!occ_pool) return;
-    const auto t0 = std::chrono::steady_clock::now();
+// ---- (longshot, RX_VK_OCC_LIST) a submission's samples-passed reports, listed at its submit. occ_visible_ahead walked every op
+// of the work a stopped queue holds back for them, about one whole submission a frame (~0.05 ms of the render thread in the
+// Market); with the render thread the game's thread walks each submission's ops at its submit anyway (bh_note_waits) and lists
+// them there. The list: three words a report, in stream order: its command buffer, its offset there and its slot ----
+/// RX_VK_OCC_LIST: 0 every op walked, as before; 1 (unset) the list where there is one (the replay on the submitting thread has
+/// none: walked); check both, the walk's calls made and the first difference logged
+int occ_list_mode() {
+    static const int v = [] {
+        const char* e = getenv("RX_VK_OCC_LIST");
+        const int m = !e || !*e ? 1 : std::strcmp(e, "check") == 0 ? 2 : env_value_off(e) ? 0 : 1;
+        logf("vk: a stopped queue's occlusion reports made visible from a list made at the submit: %s (RX_VK_OCC_LIST=0: every "
+             "op walked; check: both, compared)", m == 2 ? "check" : m ? "on" : "off");
+        return m;
+    }();
+    return v;
+}
+/// Whether the op at o (its header h) is a report occ_visible_ahead makes visible: a samples-passed one, its slot in *addr
+inline bool occ_ahead_report(const uint8_t* o, const nvn_op_hdr& h, uint64_t* addr) {
+    if (h.op != NOP_REPORT_COUNTER) return false;
+    const auto c = payload<nvn_p_counter>(o + 8, h.size - 8);
+    *addr = c.addr;
+    return c.type == NVN_COUNTER_TYPE_SAMPLES_PASSED;   // (not a flag: NVN_COUNTER_WRITTEN)
+}
+/// The reports from handles[cb]'s op p (null: its start) on, by a walk of the ops
+template <class F>
+void occ_ahead_walk(const uint64_t* handles, int n, int cb, const uint8_t* p, F&& f) {
     for (; cb < n; cb++, p = nullptr) {
         if (!handles[cb]) continue;
         for (const uint8_t* o = p ? p : reinterpret_cast<const uint8_t*>(handles[cb]);; o = op_next(o)) {
             nvn_op_hdr h;
             std::memcpy(&h, o, sizeof h);
             if (h.op == NOP_END) break;
-            if (h.op != NOP_REPORT_COUNTER) continue;
-            const auto c = payload<nvn_p_counter>(o + 8, h.size - 8);
-            if (c.type == NVN_COUNTER_TYPE_SAMPLES_PASSED) occ_slot_visible(c.addr);   // (not a flag: NVN_COUNTER_WRITTEN)
+            uint64_t addr;
+            if (occ_ahead_report(o, h, &addr)) f(addr);
         }
+    }
+}
+/// ... and the same from the list: the first at or after (cb, p) on
+template <class F>
+void occ_ahead_listed(const std::vector<uint64_t>& list, const uint64_t* handles, int cb, const uint8_t* p, F&& f) {
+    const uint64_t at = (uint64_t)cb, off = p ? (uint64_t)reinterpret_cast<uintptr_t>(p) - handles[cb] : 0;
+    size_t lo = 0, hi = list.size() / 3;
+    while (lo < hi) {
+        const size_t mid = (lo + hi) / 2;
+        if (list[3 * mid] < at || (list[3 * mid] == at && list[3 * mid + 1] < off)) lo = mid + 1;
+        else hi = mid;
+    }
+    for (size_t i = 3 * lo; i < list.size(); i += 3) f(list[i + 2]);
+}
+// (the lists' storage: given back by the render thread once their submission is through submit_job, taken by the next submits,
+// so none is allocated once the first frames have grown them; a frame's submits are in flight at most)
+std::mutex occ_lists_mu;
+std::vector<std::vector<uint64_t>> occ_lists;
+void occ_list_take(std::vector<uint64_t>& v) {
+    std::lock_guard lk(occ_lists_mu);
+    if (occ_lists.empty()) return;
+    v.swap(occ_lists.back());
+    occ_lists.pop_back();
+}
+void occ_list_give(std::vector<uint64_t>& v) {
+    if (!v.capacity()) return;
+    v.clear();
+    std::lock_guard lk(occ_lists_mu);
+    if (occ_lists.size() < 32) occ_lists.push_back(std::move(v));
+}
+/// (longshot) Work the replay holds back (its queue stopped at an event wait): handles[cb] from op p (null: its start) and the
+/// command buffers after it. Its samples-passed reports read "visible" until it is replayed: the slot may hold an older count,
+/// and the game may read it before the replay gets there (occ_slot_visible). list: the submission's reports, listed at its
+/// submit (RX_VK_OCC_LIST; null: its ops walked)
+void occ_visible_ahead(const uint64_t* handles, int n, int cb, const uint8_t* p, const std::vector<uint64_t>* list = nullptr) {
+    if (!occ_pool) return;
+    const int mode = list ? occ_list_mode() : 0;
+    if (mode == 1 && list->empty()) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    if (mode == 1) {
+        occ_ahead_listed(*list, handles, cb, p, occ_slot_visible);
+    } else if (mode == 2) {
+        static std::vector<uint64_t> walked, listed;   // (replay_mu)
+        walked.clear(), listed.clear();
+        occ_ahead_walk(handles, n, cb, p, [](uint64_t a) { walked.push_back(a); });
+        occ_ahead_listed(*list, handles, cb, p, [](uint64_t a) { listed.push_back(a); });
+        static bool told = false;
+        if (walked != listed && !told) {
+            told = true;
+            size_t i = 0;
+            while (i < walked.size() && i < listed.size() && walked[i] == listed[i]) i++;
+            logf("vk: RX_VK_OCC_LIST=check: the list differs from the walk (command buffer %d of %d): %zu reports walked, %zu "
+                 "listed, the first difference at report %zu", cb, n, walked.size(), listed.size(), i);
+        }
+        for (uint64_t a : walked) occ_slot_visible(a);
+    } else {
+        occ_ahead_walk(handles, n, cb, p, occ_slot_visible);
     }
     occ_st.walks++;
     occ_st.walk_ns += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
@@ -3197,9 +3283,9 @@ struct ReplayPin {
 
 /// A submission's command buffers from command buffer cb (op p; null: its start) on, into recordings of its own,
 /// submitted: true when it finished; false when it stopped at a wait not met (may_stop), its place kept in qruns.
-/// memory_work: its memory work first (else done as it came)
+/// memory_work: its memory work first (else done as it came). occ_list: its reports, listed at its submit (occ_visible_ahead)
 bool run_submit(const uint64_t* handles, int n, uint64_t value, uint64_t queue, bool memory_work, TurfActorSnapshot turf_actor, int cb = 0,
-                const uint8_t* p = nullptr, bool may_stop = false) {
+                const uint8_t* p = nullptr, bool may_stop = false, const std::vector<uint64_t>* occ_list = nullptr) {
     std::lock_guard lk(replay_mu);
     ReplayPin pin;
     SlowWatch slow("submit");
@@ -3244,7 +3330,7 @@ bool run_submit(const uint64_t* handles, int n, uint64_t value, uint64_t queue, 
         q.cb = cb, q.p = stop, q.value = value;
         q.turf_actor = turf_actor;
         if (value > q.ahead_upto) {   // (longshot: its reports "visible" until they are replayed; once a submission: a later
-            occ_visible_ahead(handles, n, cb, stop);   // stop in it holds back less of it)
+            occ_visible_ahead(handles, n, cb, stop, occ_list);   // stop in it holds back less of it)
             q.ahead_upto = value;
         }
         if (st_stops++ < 12) {
@@ -3528,8 +3614,10 @@ void sync_watch() {
 }
 
 // doc: docs/dev/reference/architecture.md#rules-from-mkw (rule 1: cross-queue event waits are honoured)
-/// A submit on the replay thread: replayed as far as its waits allow, or (its queue stopped) after its queue's
-void submit_job(std::vector<uint64_t>& handles, uint64_t value, uint64_t queue, const TurfActorSnapshot& turf_actor) {
+/// A submit on the replay thread: replayed as far as its waits allow, or (its queue stopped) after its queue's. occ_list: its
+/// reports, listed at its submit (RX_VK_OCC_LIST: bh_note_waits; null: walked)
+void submit_job(std::vector<uint64_t>& handles, uint64_t value, uint64_t queue, const TurfActorSnapshot& turf_actor,
+                const std::vector<uint64_t>* occ_list = nullptr) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("submit_job");
 #endif
@@ -3541,13 +3629,13 @@ void submit_job(std::vector<uint64_t>& handles, uint64_t value, uint64_t queue, 
         if (frame_submits.empty()) frame_first_value = value;
         frame_submits.push_back({handles, value, turf_actor});
         submit_memory_work(value);
-        occ_visible_ahead(handles.data(), (int)handles.size(), 0, nullptr);   // (longshot: as run_submit's stop)
+        occ_visible_ahead(handles.data(), (int)handles.size(), 0, nullptr, occ_list);   // (longshot: as run_submit's stop)
         it->second.ahead_upto = std::max(it->second.ahead_upto, value);
         it->second.later.push_back({std::move(handles), value, turf_actor});
         return;
     }
     if (may_stop) burst_begin(value);   // (its piece and what it lets on: one recording)
-    run_submit(handles.data(), (int)handles.size(), value, queue, true, turf_actor, 0, nullptr, may_stop);
+    run_submit(handles.data(), (int)handles.size(), value, queue, true, turf_actor, 0, nullptr, may_stop, occ_list);
     schedule();   // (what it signalled may let the stopped ones on)
     burst_end();
 }
@@ -8342,6 +8430,8 @@ struct Job {
     int64_t game_at = 0;        // (a present: when the game's thread presented it, bh_now: frame generation's timeline,
                                 // vk_dlssg.cpp dlssg_hold)
     int64_t game_wait = 0;      // (and how long it was held there, until the job was in the queue: below its cap, long)
+    std::vector<uint64_t> occ_list;   // (a submit's samples-passed reports, listed at the submit: occ_visible_ahead)
+    bool occ_listed = false;          // (RX_VK_OCC_LIST off: not listed, walked)
 };
 std::mutex q_mu;
 std::condition_variable q_cv, q_space, q_idle;
@@ -9350,7 +9440,8 @@ void replay_thread_main() {
         switch (j.kind) {
         case JOB_SUBMIT:
             memory_check_expect_capture(j.cap_seq);   // (RX_VK_MEM_CHECK: its take is of the capture its submit made)
-            submit_job(j.handles, j.value, j.queue, j.turf_actor);
+            submit_job(j.handles, j.value, j.queue, j.turf_actor, j.occ_listed ? &j.occ_list : nullptr);
+            occ_list_give(j.occ_list);
             break;
         case JOB_PRESENT:   // (the frame's work whole before it is shown)
             if (present_held) held_present_run(true);   // (two presents ahead: the one before it first)
@@ -9551,14 +9642,20 @@ struct BhWait {
 BhWait bh_waits[256];
 size_t bh_waits_n = 0;
 std::unordered_map<uint64_t, uint32_t> bh_cpu_value;   // (the events the CPU has signalled, and their last value)
-void bh_note_waits(const uint64_t* handles, int n) {
+/// (and, with occ_list, the submission's samples-passed reports listed in the same walk: occ_visible_ahead, RX_VK_OCC_LIST)
+void bh_note_waits(const uint64_t* handles, int n, std::vector<uint64_t>* occ_list = nullptr) {
     const int64_t t0 = bh_now();
+    if (occ_list) occ_list->clear();
     for (int cb = 0; cb < n; cb++) {
         if (!handles[cb]) continue;
-        for (const uint8_t* o = reinterpret_cast<const uint8_t*>(handles[cb]);; o = op_next(o)) {
+        const uint8_t* const base = reinterpret_cast<const uint8_t*>(handles[cb]);
+        for (const uint8_t* o = base;; o = op_next(o)) {
             nvn_op_hdr h;
             std::memcpy(&h, o, sizeof h);
             if (h.op == NOP_END) break;
+            uint64_t addr;
+            if (occ_list && occ_ahead_report(o, h, &addr))
+                occ_list->push_back((uint64_t)cb), occ_list->push_back((uint64_t)(o - base)), occ_list->push_back(addr);
             if (h.op != NOP_WAIT_EVENT) continue;
             const auto w = payload<nvn_p_wait_event>(o + 8, h.size - 8);
             const auto it = bh_cpu_value.find(w.gpu);
@@ -9641,7 +9738,11 @@ void submit_q(const uint64_t* handles, int n, uint64_t queue) {
     Job j{JOB_SUBMIT};
     j.turf_actor = capture_turf_actor();
     memory_capture_submit();   // (the pages as they are now, on the game's thread: vk_memory.cpp)
-    bh_note_waits(handles, n);
+    // (RX_VK_OCC_LIST: its reports listed in the walk, in storage given back; none with the queries switched off: no pool
+    // to mark. The switches only: occ_queries_on makes the pool, not here)
+    j.occ_listed = occ_list_mode() != 0 && occ_queries_asked();
+    if (j.occ_listed) occ_list_take(j.occ_list);
+    bh_note_waits(handles, n, j.occ_listed ? &j.occ_list : nullptr);
     j.cap_seq = memory_check_capture_seq();   // (RX_VK_MEM_CHECK: 0 unless it is set)
     j.handles.assign(handles, handles + std::max(n, 0));
     j.queue = queue;

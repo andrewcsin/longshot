@@ -804,7 +804,7 @@ def check_wiring(replay, draw):
     assert "occ_state_copied(it->second);" in block(replay, "void use_queue_state(uint64_t queue) {")
     # work held back at an event wait: its reports visible until replayed
     run = block(replay, "bool run_submit(")
-    assert run.index("if (value > q.ahead_upto) {") < run.index("occ_visible_ahead(handles, n, cb, stop);")
+    assert run.index("if (value > q.ahead_upto) {") < run.index("occ_visible_ahead(handles, n, cb, stop, occ_list);")
     job = block(replay, "void submit_job(")
     assert job.index("occ_visible_ahead(") < job.index("later.push_back(")
     # the harvest runs as each recording begins

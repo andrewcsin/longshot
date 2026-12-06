@@ -69,6 +69,9 @@ uint8_t pool_pressure = 0;   // (0 normal, 1 pressed, 2 critical)
 // (staging()'s count of every arena it makes, and their time: the log's "staging ... made so far")
 std::atomic<uint64_t> st_arena_makes{0};
 std::atomic<int64_t> st_arena_make_ns{0};
+// (the game's map load as load_frame saw it: a load or its arrival's 10 s; the cases set it)
+struct { bool on = false; bool active() const { return on; } } load_seen;
+bool env_on_or(const char* name, int def) { const char* e = std::getenv(name); return e ? std::atoi(e) != 0 : def != 0; }
 
 /* ACTUAL */
 
@@ -324,6 +327,66 @@ int run(int argc, char** argv) {
         arenas_flush = 0;
         require(staging_ask(Ask{mkwvk::mem_account::RAM, 512 * MB, 1, true, true}) == 0 && arenas_flush == 0,
                 "the RAM ledger's ask: the pool answers VRAM's only, as before");
+    } else if (test == "system") {
+        // arenas in system RAM (no resizable BAR): VRAM near what the driver allows leaves a burst's arenas kept; the RAM hold
+        // does not. Each by its own memory (the map-change proposal 03's step 6)
+        arenas_vram = false;
+        pool_pressure = 2;
+        frame(kLoad);
+        frame({});
+        require(held() == 256 * MB, "VRAM short, the arenas in system RAM: a burst's 256 MB kept");
+        pool_pressure = 0, ram_pressed = true;
+        frame(kLoad);
+        frame({});
+        require(held() == 16 * MB, "the RAM hold on, the arenas in system RAM: what is kept between loads");
+    } else if (test == "load") {
+        // through a map load and its arrival (load_seen), 256 MB of the arenas stay however long idle; once it is over they go
+        // by the burst's 2 s and what is kept between loads
+        load_seen.on = true;
+        frame(kLoad);
+        for (int i = 0; i < 8; i++) frame({}, 1000);
+        if (getenv("RX_VK_LOAD_KEEP")) require(held() == 16 * MB, "RX_VK_LOAD_KEEP=0: what is kept between loads, as before");
+        else require(held() == 256 * MB, "8 s idle in a load: 256 MB of its arenas kept");
+        load_seen.on = false;
+        frame({});
+        require(held() == 16 * MB, "the load's window over: what is kept between loads");
+    } else if (test == "loadbig") {
+        // in a load an arena up to 64 MB stays too; one over goes once idle, and the others once the window is over
+        load_seen.on = true;
+        frame({40 * MB});
+        frame({});
+        if (getenv("RX_VK_LOAD_KEEP")) require(arenas.empty(), "RX_VK_LOAD_KEEP=0: an arena over 16 MB goes once idle, as before");
+        else require(arenas.size() == 1 && held() == 40 * MB, "in a load: a 40 MB arena kept once idle");
+        frame({100 * MB});
+        frame({});
+        require(held() <= 40 * MB, "in a load: a 100 MB arena still goes once idle");
+        load_seen.on = false;
+        frame({});
+        require(arenas.empty(), "the load's window over: an arena over 16 MB goes");
+    } else if (test == "loadshort") {
+        // in a load, an arena whose memory is short is not kept for it: VRAM's arenas near the driver's limit, system RAM's
+        // under the RAM hold; and the hold's start frees them, two kept warm
+        load_seen.on = true;
+        pool_pressure = 1;
+        frame(kLoad);
+        frame({});
+        require(held() == 16 * MB, "in a load, VRAM short: the VRAM arenas as between loads");
+        pool_pressure = 0, arenas_vram = false, ram_pressed = true;
+        frame(kLoad);
+        frame({});
+        require(held() == 16 * MB, "in a load, the RAM hold on: the arenas in system RAM as between loads");
+        ram_pressed = false;
+        frame(kLoad);
+        frame({});
+        require(held() == 256 * MB, "in a load, nothing short: 256 MB kept");
+        arenas_flush = kFlushRam;
+        frame({});
+        // (two kept warm, counted among system RAM's alone (#3456 L1): the VRAM arena the first step left is not the hold's,
+        // and stays)
+        uint64_t in_ram = 0;
+        for (const Arena& a : arenas) in_ram += a.ram ? a.size : 0;
+        require(in_ram == 32 * MB && held() == 48 * MB,
+                "the RAM hold begins in a load: its arenas in system RAM go, two kept warm, the load's keep or not");
     } else {
         require(false, "a known case");
     }

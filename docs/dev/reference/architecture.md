@@ -532,6 +532,16 @@ is its 10 s after the flag falls. Through both, the textures' eviction keeps up 
 
 `RX_VK_LOAD_EVICT=0` keeps the pass to the 10th presents, damped, as in play.
 
+And what the area's change makes again is kept through it, unless its memory is short:
+
+- the idle staging arenas stay, 256 MB of them and each up to 64 MB, where the burst's 2 s and the kept size would let
+  them go. Short means the RAM hold for an arena in system RAM, VRAM past 90% for one in VRAM, both for an integrated
+  GPU's; that rule now also holds the burst's keep, which VRAM's pressure stopped for every arena;
+- no VRAM compaction run begins, unless RAM is short or the count is past 97%. The free space the old area's textures
+  leave in the blocks is what the new area's take. A run open already finishes; the next looks a rest after the window.
+
+`RX_VK_LOAD_KEEP=0` lets both go as in play.
+
 ## The memory check
 
 `RX_VK_MEM_CHECK=1` counts breaks of the memory-sync rules. It never changes what the renderer does, and with it unset

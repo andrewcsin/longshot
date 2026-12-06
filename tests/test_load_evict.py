@@ -1,4 +1,4 @@
-"""The textures' eviction keeps up with a map load (the map-change proposal 03's step 4; gpu/vk/vk_texture.cpp texture_frame).
+"""The textures keep up with a map load (the map-change proposal 03's steps 4 and 6; gpu/vk/vk_texture.cpp texture_frame).
 
 The eviction pass ran at every 10th present only: an arrival at 1-2 fps had its passes 5-10 s apart while the new area's
 textures came in over the old one's, and under 8 GB allowed the squeeze took a quarter of the excess a pass. Now, while
@@ -7,7 +7,12 @@ third (load_memory.h load_pass_due, which tests/load_memory_test.cpp drives), an
 compaction hold's lines take the whole excess (vram_compact.h held_budget's `damped`, tests/test_vram_compact.cpp). What
 counts its looks stays on the 10th presents: the arbiter's look (its calm is 60 looks of 10 presents) and SIEVE's
 second-chance decay (run at every present it would clear the visited bits of the whole working set within a load).
-RX_VK_LOAD_EVICT=0 turns it off. This checks the wiring in the source; no GPU or game.
+RX_VK_LOAD_EVICT=0 turns it off.
+
+And (step 6) through a load and its arrival no VRAM compaction run begins, unless RAM is short or the count is past the
+driver's line, so the room the old area's textures leave in the blocks is what the new area's take; and the idle staging
+arenas stay, as tests/test_staging_burst.py runs them. RX_VK_LOAD_KEEP=0 turns that off. This checks the wiring in the
+source; no GPU or game.
 
 python -I -B tests/test_load_evict.py
 """
@@ -58,9 +63,33 @@ def main():
     compact = (ROOT / "gpu/vk/vram_compact.h").read_text(encoding="utf-8")
     held = block(compact, "inline uint64_t held_budget(")
     need("vram_compact.h: held_budget()", held, ["bool damped = true", "damped && allowed < GLOBAL_MIN_GRAPHICS_REQ ? (over / 4) : over;"])
+    # (step 6: no compaction run begins in a load's window unless memory is short; one open finishes; the next a rest after)
+    step = block(tex, "void compact_step(uint64_t completed) {")
+    need("vk_texture.cpp: compact_step()", step, [
+        'static const bool load_keep = env_on_or("RX_VK_LOAD_KEEP", 1);',
+        "if (load_keep && load_seen.active() && !ram_pressed && pool_pressure < 2) {\n"
+        "            compact.next_check = frame_no + vram_compact::rest(compact.pressed);\n            return;\n        }"])
+    if step.index("load_seen.active()") < step.index("if (!image_compact_active()) {"):
+        raise SystemExit("FAIL: compact_step() holds back a compaction run already open in a load, not only a new one")
+    if step.index("load_seen.active()") > step.index("image_compact_begin("):
+        raise SystemExit("FAIL: compact_step() begins a compaction run before it asks whether a load is under way")
+    if tex.index("load_memory::Phase load_seen;") > tex.index("void compact_step(uint64_t completed) {"):
+        raise SystemExit("FAIL: vk_texture.cpp declares load_seen after compact_step(), which reads it")
+    # (the arenas: by their own memory's pressure, and kept through a load: tests/test_staging_burst.py runs the loop)
+    arenas = block(frame, "for (auto it = arenas.begin(); it != arenas.end();) {")
+    need("vk_texture.cpp: texture_frame()'s arenas", arenas, [
+        'static const bool load_keep = env_on_or("RX_VK_LOAD_KEEP", 1);',
+        "const bool loading = load_keep && load_seen.active() && !short_here;",
+        "const uint64_t largest = loading ? kArena * 4 : kArena;"])
+    need("vk_texture.cpp: staging()", block(tex, "Staging staging("), [
+        "a.vram = allocation_in_vram(a.allocation);",
+        "a.ram = !a.vram || vram_is_ram;"])
+    if frame.index("load_frame(") > frame.index(arenas) or frame.index(arenas) > frame.index("compact_step(completed);"):
+        raise SystemExit("FAIL: texture_frame() gives arenas back or steps the compaction before load_frame() has looked at the flag")
     switches = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")
-    need("switches.def", switches, ["SW(RX_VK_LOAD_EVICT, kill, bool,"])
-    print("the eviction's passes in a map load (every present while loading, every third after, undamped): ok")
+    need("switches.def", switches, ["SW(RX_VK_LOAD_EVICT, kill, bool,", "SW(RX_VK_LOAD_KEEP, kill, bool,"])
+    print("the eviction's passes in a map load (every present while loading, every third after, undamped), the arenas and the "
+          "blocks kept through it: ok")
 
 
 if __name__ == "__main__":

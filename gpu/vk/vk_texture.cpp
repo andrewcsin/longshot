@@ -446,6 +446,9 @@ static bool ram_commit_short = false;
 // GPU's) goes by the RAM hold's rule when both ask at once: two stay warm (the cold review, 2026-12-07)
 enum : uint8_t { kFlushAll = 1, kFlushVram = 2, kFlushRam = 4, kFlushCommit = 8 };
 static uint8_t arenas_flush = 0;
+// (the game's map load as load_frame saw it this present, on this thread: the eviction's passes, the staging arenas and the
+// compaction through a load and its arrival, the map-change proposal 03's steps 4 and 6)
+load_memory::Phase load_seen;
 // (longshot, #1879) set by a submit the driver refused for want of memory (texture_memory_refused, vk_replay.cpp submit_give_back);
 // texture_frame takes it: every idle staging arena goes, and the reaper's queue with them
 static std::atomic<bool> memory_refused{false};
@@ -711,7 +714,7 @@ struct Arena {
     uint64_t size = 0, used = 0, value = 0;   // value: the last submission that reads it
     std::chrono::steady_clock::time_point used_at;   // (when it last staged something)
     // (what memory it is: VRAM (behind resizable BAR, or an integrated GPU's), system RAM (without the BAR, or an integrated
-    // GPU's): which pressure's start lets it go, texture_frame)
+    // GPU's): which pressure's start lets it go, and which keeps it from being kept, texture_frame)
     bool vram = false, ram = false;
 };
 std::vector<Arena> arenas;
@@ -7254,6 +7257,15 @@ void compact_step(uint64_t completed) {
     }
     if (!image_compact_active()) {
         if (frame_no < compact.next_check) return;
+        // (longshot, the map-change proposal 03's step 6) and none begins through a map load and its arrival's 10 s, unless RAM
+        // is short or the count is past the driver's line (pool_pressure 2): the free space the old area's textures leave in the
+        // blocks is what the new area's take, rather than blocks given back to the driver and made again a moment later. A run
+        // open already finishes; the next looks a rest after the window (vram_compact::rest). RX_VK_LOAD_KEEP=0: as before
+        static const bool load_keep = env_on_or("RX_VK_LOAD_KEEP", 1);
+        if (load_keep && load_seen.active() && !ram_pressed && pool_pressure < 2) {
+            compact.next_check = frame_no + vram_compact::rest(compact.pressed);
+            return;
+        }
         compact.next_check = frame_no + 120;
         static const int compact_set = settings_start().compact_min_free_mb;   // (RX_VK_COMPACT_MB; 0 Auto)
         uint64_t min_free = 128ull << 20;
@@ -7970,7 +7982,6 @@ void memory_figures_line(const char* why) {
     if (host && host->mem_report) host->mem_report(why);
 }
 std::atomic<bool> load_active{false};   // (load_memory_active: a load or its arrival under way, for the import line)
-load_memory::Phase load_seen;   // (the last present's phase, for the eviction's passes in a load: texture_frame. This thread's)
 void load_frame(int64_t now_ms) {   // (the steady clock's milliseconds)
     static int (*const get)(char*, char*, size_t) = host ? host->game_load_state : nullptr;
     if (!get) return;
@@ -8217,7 +8228,7 @@ void texture_frame(uint64_t completed) {
                  (unsigned long long)(freed >> 20));
         if (told == 1) memory_figures_line("a submit refused for want of memory");   // (the first: 03 step 1e)
     }
-    {   // (staging arenas the GPU is done with, beyond 256 MB of them, and any over 64 MB: freed. A scene change stages
+    {   // (staging arenas the GPU is done with, beyond what is kept, and any over 16 MB (kArena): freed. A scene change stages
         // hundreds of MB to over a GB (the course maps, the terrain's ASTC arrays), and that host memory was kept)
         // (longshot: 128 where the driver allows 6.5 GB or less, device_policy.h staging_keep. On one with resizable BAR the arenas are VRAM: VMA puts a host-visible buffer the GPU
         // reads (STORAGE: the ASTC decoder) in DEVICE_LOCAL | HOST_VISIBLE. The RTX 4050 Laptop held 4 idle ones, 256 MB of 5.7 GB, through
@@ -8251,17 +8262,29 @@ void texture_frame(uint64_t completed) {
             // the GPU finished the submission that read it, which is after the next frame staged, so frames that stage in a row
             // need two taking turns: with 64 MB kept, the idle one of the two went at every second present and the frame after
             // made a 64 MB arena again, 9 to 41 ms each on a Steam Deck. RX_VK_STAGING_BURST_S=<n>: that long, 0: as before)
-            // (not while VRAM is near what the driver allows, pool_pressed as the frame before left it: on a card of 6.5 GB or
-            // less the arenas are VRAM behind the BAR, and the 192 MB more would come off what the load's textures need)
+            // (not while its memory is short: an arena in VRAM while VRAM is near what the driver allows, pool_pressure as the frame
+            // before left it (on a card of 6.5 GB or less the arenas are VRAM behind the BAR, and the 192 MB more would come off what
+            // the load's textures need), and (the map-change proposal 03's step 6) one in the memory the RAM hold is short of. VRAM's
+            // pressure stopped arenas in system RAM from being kept too, which is exactly an arrival on a full card)
             static const int64_t burst_s = getenv("RX_VK_STAGING_BURST_S") ? atoll(getenv("RX_VK_STAGING_BURST_S")) : 2;
-            const bool recent = burst_s && !pool_pressure && now_t - it->used_at < std::chrono::seconds(burst_s);
-            const uint64_t allowed = recent ? std::max<uint64_t>(keep, 256ull << 20) : keep;
+            const bool short_here = (it->vram && pool_pressure) || held_here;
+            const bool recent = burst_s && !short_here && now_t - it->used_at < std::chrono::seconds(burst_s);
+            // (longshot, the map-change proposal 03's step 6) and through a map load and its arrival's 10 s (load_seen), up to
+            // 256 MB of them stay however long idle, ones up to 64 MB each among them, unless their memory is short. A load stages
+            // hundreds of MB to over a GB, and each arena went once idle and was made again a frame later: an RX 6600 made 665 in
+            // 5,963 ms of the replay thread over a session, a Radeon 780M took 8-35 ms to make a 16 MB one. Once the window is over
+            // they go by the rules above. RX_VK_LOAD_KEEP=0: as before
+            static const bool load_keep = env_on_or("RX_VK_LOAD_KEEP", 1);
+            const bool loading = load_keep && load_seen.active() && !short_here;
+            const uint64_t allowed = recent || loading ? std::max<uint64_t>(keep, 256ull << 20) : keep;
+            const uint64_t largest = loading ? kArena * 4 : kArena;
             // (and as a pressure begins (arenas_flush): every idle one for a submit refused, VRAM's for VRAM's, and for the RAM
-            // hold those in the memory it is short of, two kept warm as the stale rule keeps them: the next upload's)
+            // hold those in the memory it is short of, two kept warm as the stale rule keeps them: the next upload's. A load's
+            // keeping does not hold these back)
             const bool held_short = ((arenas_flush & kFlushRam) && it->ram) || (arenas_flush & kFlushCommit);
             const bool flush = (arenas_flush & kFlushAll) || ((arenas_flush & kFlushVram) && it->vram && !held_short);
-            if (idle && (it->size > kArena || kept + it->size > allowed || (stale && kept + it->size > kArena * 2) || flush ||
-                         (held_short && warm + it->size > kArena * 2))) {
+            if (idle && (it->size > largest || kept + it->size > allowed || (stale && !loading && kept + it->size > kArena * 2) ||
+                         flush || (held_short && warm + it->size > kArena * 2))) {
                 destroy_buffer(it->buffer, it->allocation);
                 it = arenas.erase(it);
                 continue;

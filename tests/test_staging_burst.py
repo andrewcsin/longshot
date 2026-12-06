@@ -45,9 +45,10 @@ def main():
     frame = block(tex, "void texture_frame(")
     loop = block(frame, "for (auto it = arenas.begin(); it != arenas.end();) {")
     for needle in ("const bool idle = it->value <= completed && it->value != rec_value;", "destroy_buffer(it->buffer, it->allocation);",
-                   "kept += it->size;", "const bool recent = burst_s && !pool_pressure && ",
-                   "(stale && kept + it->size > kArena * 2)", "(held_short && warm + it->size > kArena * 2)",
-                   "if (idle && held_short) warm += it->size;"):
+                   "kept += it->size;", "const bool short_here = (it->vram && pool_pressure) || (it->ram && ram_pressed);",
+                   "const bool recent = burst_s && !short_here && ", "const bool loading = load_keep && load_seen.active() && !short_here;",
+                   "(stale && !loading && kept + it->size > kArena * 2)",
+                   "(held_short && warm + it->size > kArena * 2)", "if (idle && held_short) warm += it->size;"):
         if needle not in loop:
             raise SystemExit("texture_frame's give-back loop no longer has: " + needle)
     if "st_arena_makes.load()" not in frame:
@@ -80,12 +81,15 @@ def main():
         subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
                         "-I" + str(a.headers), "-I" + str(ROOT / "gpu/vk"), str(cpp), "-o", str(exe)], check=True)
         env = {k: v for k, v in os.environ.items() if not k.startswith("RX_VK_STAGING_")}
-        for case in ("consecutive", "settles", "cap", "big", "keep256", "pressure", "short", "entry", "busy", "hold_ask"):
+        for case in ("consecutive", "settles", "cap", "big", "keep256", "pressure", "short", "entry", "system", "load", "loadbig",
+                     "loadshort", "busy", "hold_ask"):
             for fast in ("0", "1"):
                 subprocess.run([str(exe), case], check=True, timeout=15, env={**env, "FAST": fast})
         for case in ("consecutive", "cap", "big"):   # (the switch back)
             subprocess.run([str(exe), case], check=True, timeout=15, env={**env, "RX_VK_STAGING_BURST_S": "0"})
-    print("staging arenas kept through a load's burst: ok")
+        for case in ("load", "loadbig"):   # (and the load's keep: RX_VK_LOAD_KEEP=0)
+            subprocess.run([str(exe), case], check=True, timeout=15, env={**env, "RX_VK_LOAD_KEEP": "0"})
+    print("staging arenas kept through a load's burst, by their own memory's pressure, and through a map load: ok")
 
 
 if __name__ == "__main__":

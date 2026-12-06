@@ -61,7 +61,7 @@ static void mirror_sync(Pool& p) { ++synced; p.synced_epoch = mirror_epoch; }
 static void publish_cap_ranges() { throw std::runtime_error("unexpected mirror publication"); }
 static void logf(const char*, ...) {}
 static bool import_in_background(uint64_t, uint64_t) { throw std::runtime_error("unexpected asynchronous import"); }
-static BufferRef stream_copy(const uint8_t*, uint64_t) { throw std::runtime_error("unexpected streaming copy"); }
+static BufferRef async_copy_binding(uint64_t, uint64_t) { throw std::runtime_error("unexpected streaming copy"); }
 static const uint8_t* gpu_ptr(uint64_t, uint64_t* avail) {
     *avail = mapping_valid ? 4ull << 20 : 0;
     return mapping_valid ? reinterpret_cast<const uint8_t*>(&pool) : nullptr;

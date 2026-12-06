@@ -93,6 +93,7 @@ static void memory_gpu_writes_note(uint64_t, uint64_t) {}
 static void early_in_place_write(uint64_t, uint64_t, uint64_t) {}
 static std::vector<std::pair<uint64_t, Pool>> bg_ready;
 static int64_t st_bg_waits, st_prefetch_sent, st_prefetch_used, st_prefetch_dropped, st_async_sent, st_async_copies;
+static int64_t st_async_bytes, st_async_reused, st_async_late, st_async_unread;   // (async_copy_binding's, in the log line)
 static std::vector<Pool*> mirror_wanted, sparse_wanted;
 static uint64_t mem_rec_value = 7, mirror_epoch = 10;
 static int failures;

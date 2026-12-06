@@ -40,6 +40,7 @@
 #include "import_dead.h"   // (imports no game pool covers given back)
 #include "import_hold.h"
 #include "import_reach.h"
+#include "async_copy.h"   // (RX_VK_ASYNC_IMPORT's copy: async_copy_binding)
 #include "mirror_budget.h"   // (mirror_budget's rule, by the card)
 #include "mirror_trim.h"
 #include "wb_learn.h"
@@ -4805,6 +4806,7 @@ bool mirror_on() {
 /// yet; false: the synchronous path (covered, outside the game's pools, or next to an import that would have to grow).
 /// RX_VK_ASYNC_IMPORT=1 (opt-in: background imports can slow AMD) (pools_mu held)
 int64_t st_async_sent, st_async_copies;
+int64_t st_async_bytes, st_async_reused, st_async_late, st_async_unread;   // (async_copy_binding, below)
 bool import_in_background(uint64_t guest, uint64_t size) {
     if (guest_pools.empty() || !size || !dev.external_memory_host) return false;
     bg_drain();
@@ -4834,9 +4836,61 @@ bool import_in_background(uint64_t guest, uint64_t size) {
     bg_queue.push_back({lo, hi});
     bg_cv.notify_one();
     if (st_async_sent++ % 32 == 0)
-        logf("vk: imports in the background: %lld sent, %lld bindings served from a copy meanwhile", (long long)st_async_sent,
-             (long long)st_async_copies);
+        logf("vk: imports in the background: %lld sent, %lld bindings served from a copy meanwhile (%lld MB; %lld more took a "
+             "copy made before in their recording), %lld waited for the import (%lld for a page the GPU had yet to write back or a "
+             "late capture copy, %lld unreadable)", (long long)st_async_sent, (long long)st_async_copies,
+             (long long)(st_async_bytes >> 20), (long long)st_async_reused, (long long)(st_async_late + st_async_unread),
+             (long long)st_async_late, (long long)st_async_unread);
     return true;
+}
+/// (longshot, the map-change proposal 04's B1; pools_mu held) The binding a read takes while import_in_background imports its
+/// chunk: a copy in the recording's stream of the range as the submission had it (the captures' pages over guest memory, as
+/// memory_read_as_submitted reads), not as the game's threads have written it since: with the render thread on, the recording
+/// is a frame behind them. Read at the physical range the import will hold, so the bytes are the ones that binding would show.
+/// None (the synchronous path, which waits for the import) when a page of the range has a write-back the GPU has not finished
+/// or a late capture copy (async_copy.h late). A second binding of the range in the recording, as of the same capture, takes
+/// the first's copy
+BufferRef async_copy_binding(uint64_t guest, uint64_t size) {
+    static async_copy::Memo<BufferRef> memo;
+    const uint64_t rec = recording_number(), view = cap_view_gen.load(std::memory_order_acquire);
+    if (!rec || !size) return {};
+    if (const BufferRef* r = memo.find(guest, size, rec, view)) {
+        st_async_reused++;
+        return *r;
+    }
+    bool late = false;
+    {
+        const uint64_t done = vk_timeline_completed();
+        std::lock_guard wk(wb_pages_mu);   // (after pools_mu, as note_direct_write's wb_pages_note)
+        late = async_copy::late(
+            guest, size, done, [](uint64_t first, uint64_t last) { return wb_pages.empty() ? 0 : wb_pages.max_in(first, last, nullptr); },
+            [](uint64_t page) {
+                return (!late_pages.empty() && late_pages.count((uint32_t)page)) || (!late_defer.empty() && late_defer.count((uint32_t)page));
+            });
+    }
+    if (late) {
+        st_async_late++;
+        return {};
+    }
+    static thread_local std::vector<uint8_t> bytes;   // (up to 4 MB: the binding's cap)
+    bytes.resize(size);
+    uint64_t at = 0;
+    const uint8_t* live = nullptr;
+    const int read = submitted_read_unlocked(guest, bytes.data(), size, at, live);
+    if (!read) {
+        st_async_unread++;
+        return {};
+    }
+    if (read == 2) {
+        const int64_t from = mapped_submitted_read_locked(guest, at, bytes.data(), size);
+        if (!from && live) std::memcpy(bytes.data(), live, size);
+        submitted_read_counted(1, from);
+    }
+    const BufferRef r = stream_copy(bytes.data(), size);
+    if (!r) return {};
+    st_async_copies++, st_async_bytes += (int64_t)size;
+    memo.put(guest, size, rec, view, r);
+    return r;
 }
 } // namespace
 void import_stats_log(const char* when) {
@@ -6337,18 +6391,11 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
         }
     }
     std::lock_guard lk(pools_mu);
-    {   // (longshot, smoothness: import_in_background above. Reads up to 4 MB)
+    {   // (longshot, smoothness: import_in_background above. Reads up to 4 MB, as submitted: async_copy_binding)
         static const bool async_import = [] { const char* e = getenv("RX_VK_ASYNC_IMPORT"); return e && atoi(e) != 0; }();
         if (async_import && !written && size <= (4u << 20) && guest < (1ull << 40) &&
-            !(last_pool && guest >= last_pool->lo && guest + size <= last_pool->hi) && import_in_background(guest, size)) {
-            uint64_t avail = 0;
-            const uint8_t* src = host->gpu_ptr(gpu, &avail);
-            if (src && avail >= size)
-                if (const BufferRef r = stream_copy(src, size)) {
-                    st_async_copies++;
-                    return r;
-                }
-        }
+            !(last_pool && guest >= last_pool->lo && guest + size <= last_pool->hi) && import_in_background(guest, size))
+            if (const BufferRef r = async_copy_binding(guest, size)) return r;
     }
     Pool* p = pool_of(guest, size);
     if (!p) return {};

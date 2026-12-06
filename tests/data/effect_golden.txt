@@ -1,0 +1,115 @@
+# The abstract GPU effect's encoding (gpu/vk/draw_tuple.h), fixed by example. Both writers check their output against
+# these lines byte for byte: the C++ one (gpu/vk/draw_tuple.cpp: tests/engine_tuple_test.cpp, run by
+# tests/test_engine_abi.py) and game-gfx's trace backend. A writer that disagrees on a corner here would make the
+# differential harness report mismatches that are none.
+#
+# A case is "case <name>", its inputs, "want", the lines wanted ("" for none), "end". Inputs apply in order, to a state as
+# NvnState starts (gpu/vk/vk_state.h), through the replay's own bind rules (a slot below 0 or at or past its kind's
+# length, ubo/ssbo 16, tex/samp 128, img 32, or a stage outside 0-7, binds nothing):
+#   bind <k> <stage> <slot> <value> [<size>]   one bind call; k is u s t i m (uniform, storage, texture, image,
+#                                               sampler); stage and slot signed decimal; value and size hex (handles
+#                                               take no size)
+#   prog <hex>                                  the op's program identity
+#   op dispatch <x>,<y>,<z>,<indirect>          (hex)
+#   op draw <count>,<instances>,<first>,<base_vertex>,<base_instance>,<primitive>,<index_type>,<index_address>,<indirect>
+#   mem <addr> <bytes>                          the case's initial guest memory (a case's M line), bytes as hex pairs
+#   store <addr> <byte>                         one guest byte stored outside the stack, in order
+#   x0 <hex>                                    x0 after the case
+# What a case wants: with no op and no store, state_lines; with an op, op_line; with stores, the W lines and X.
+# A guest byte no mem line covers starts as 0.
+
+case empty_state
+want
+end
+
+# all five kinds, bound out of order: one line each, sorted by (kind u s t i m, stage, slot); a size above 4 GB
+case all_kinds
+bind m 1 2 51
+bind i 5 31 a0000000000004
+bind t 0 127 7f00000001
+bind s 5 0 30000000 400
+bind u 0 1 20000000 100000000
+bind u 0 0 20001000 100
+bind t 0 3 1234
+bind u 7 15 ffff00001000 10
+want
+B u 0 0 20001000 100
+B u 0 1 20000000 100000000
+B u 7 15 ffff00001000 10
+B s 5 0 30000000 400
+B t 0 3 1234 0
+B t 0 127 7f00000001 0
+B i 5 31 a0000000000004 0
+B m 1 2 51 0
+end
+
+# a slot of -1 (the call's unsigned 0xffffffff), a slot at its kind's length and a stage out of range bind nothing; the
+# last slot of each length does
+case dropped_slots
+bind u 0 -1 1000 10
+bind s 1 16 1000 10
+bind s 1 15 1000 10
+bind t 0 -1 5
+bind t 0 128 5
+bind i 0 32 5
+bind m 0 128 5
+bind u 8 0 1000 10
+bind u -1 0 1000 10
+bind t 8 0 5
+want
+B s 1 15 1000 10
+end
+
+# the last bind of a slot stands; binding zero leaves no line
+case rebind_and_zero
+bind u 1 2 1000 10
+bind u 1 2 2000 20
+bind t 1 0 9
+bind t 1 0 0
+want
+B u 1 2 2000 20
+end
+
+# a dispatch: b= is stage 5's B lines' XXH64 (the stage 0 bind is not in it); no fixed function, targets or vertices
+case dispatch
+bind u 5 0 20000000 100
+bind s 5 1 30000000 100000000
+bind t 5 4 abcd
+bind u 0 0 1000 10
+prog 84000000
+op dispatch 10,8,1,0
+want
+D 0 p=84000000 a=10,8,1,0 b=e4a89442c7091bb4 ff=0 rt=0 vb=0 c=1
+end
+
+# a draw from the starting state: b= is stages 0-4, 6 and 7 (the stage 5 bind is not in it); ff=, rt= and vb= are the
+# starting state's canonical bytes' XXH64 (433, 229 and 384 bytes: draw_tuple.h)
+case draw_starting_state
+bind u 0 1 1000 100
+bind t 1 0 77
+bind u 5 0 2000 10
+prog 85000000
+op draw 3,1,0,0,0,4,0,0,0
+want
+D 1 p=85000000 a=3,1,0,0,0,4,0,0,0 b=e03d8802e959dca5 ff=04a02b540f175e2c rt=1528d0e0e469b8f7 vb=16ee2c01d05591b1 c=1
+end
+
+# guest stores: two to one address (the last wins), out of address order; a store of the byte already there, one put
+# back to its first value and a 0 where no mem line is leave no line; a byte past the mem line starts as 0
+case stores
+mem 20000000 00112233
+store 20000002 77
+store 20000001 11
+store 20000000 aa
+store 30000000 5
+store 20000003 44
+store 20000003 33
+store 20000000 bb
+store 1fffffff 0
+x0 1
+want
+W 20000000 bb
+W 20000002 77
+W 30000000 5
+X 1
+end

@@ -341,6 +341,11 @@ int rx_display_refresh_mhz(void);   /* the window's display's refresh in mHz, 0 
 /* A mod's screen effects (version 74): their count, `out` filled up to `cap` of them. */
 int rx_renderer_effects(const char *mod_id, LsEffectStatus *out, int cap);
 
+/* ---- the engine API (gpu/vk/engine_api.h, host/rx_backend.c): the renderer's generic Vulkan entries game-gfx calls */
+/* The started renderer's engine API table (`MkwVkEngine`), null unless it runs with `RX_VK_ENGINE`, and null before it
+   has started: ask at each use, never keep an answer from before the start. Any thread. */
+const MkwVkEngine *hos_gfx_engine(void);
+
 /* ---- the devices the Insert menu's settings name and its buttons drive (the game side's, api services/devices.rs).
    Playback devices (host/audio_output_devices.c), microphones (host/nn_audio_in.c), monitors
    (host/fullscreen_monitor.c), NFC tags (host/nn_nfp.c), the controller's vibration (host/pad_sdl.c) and the window

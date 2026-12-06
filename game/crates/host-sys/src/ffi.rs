@@ -271,6 +271,11 @@ unsafe extern "C" {
     /// A mod's screen effects (version 74): their count, `out` filled up to `cap` of them.
     pub fn rx_renderer_effects(mod_id: *const c_char, out: *mut crate::settings_link::LsEffectStatus, cap: c_int) -> c_int;
 
+    // ---- the engine API (gpu/vk/engine_api.h, host/rx_backend.c): the renderer's generic Vulkan entries game-gfx calls ----
+    /// The started renderer's engine API table (`MkwVkEngine`), null unless it runs with `RX_VK_ENGINE`, and null before it
+    /// has started: ask at each use, never keep an answer from before the start. Any thread.
+    pub fn hos_gfx_engine() -> *const crate::gfx_engine::MkwVkEngine;
+
     // ---- the devices the Insert menu's settings name and its buttons drive (the game side's, api services/devices.rs). Playback devices (host/audio_output_devices.c), microphones (host/nn_audio_in.c), monitors (host/fullscreen_monitor.c), NFC tags (host/nn_nfp.c), the controller's vibration (host/pad_sdl.c) and the window (host/game_host.c, display.c, posix/display_sdl.c). Any thread's. ----
     /// The playback devices listed now.
     pub fn hos_audio_output_count() -> c_int;

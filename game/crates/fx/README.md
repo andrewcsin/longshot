@@ -61,6 +61,13 @@ The emitter keeps the matrix and axes in fixed-size buffers. It validates both d
 then writes and marks the same two ranges in guest order. Both triggers count only their outcome, in the thread's own
 table.
 
+**Reads.** On a call it answers, a hook reads guest memory only on pages the game's routine also reads on that call,
+or in the game's image, which is always committed. It may copy whole spans whose ends the routine reads (the emitter's
+matrix, the angle's point, frame and table row), so it can read some bytes the routine skips, but it never touches a
+page the routine would not, so it cannot commit memory or fault where the routine would not. A read the routine may
+not make on the call is either in the image or a guarded copy that fails instead of faulting (check mode's copies of
+the emitter's destinations, the unwired reverb's heap fields). Writes match the routine's byte for byte.
+
 The angle's hook reads the arctangent table's cell on every call, though the routine reads it only for a point off
 the axis's origin (which only the kernel's sums tell), and the near limit only on the spread's path, the one path the
 routine reads it on and the kernel uses it on (the kernel is given +0 on the others). Both are words of the game's

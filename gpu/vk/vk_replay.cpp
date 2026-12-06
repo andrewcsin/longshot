@@ -2024,19 +2024,14 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
         // ---- memory the stream writes: on the GPU timeline ----
         case NOP_SIGNAL_EVENT: {
             const auto e = payload<nvn_p_signal>(a, avail);
-            {   // (in stream order)
-                ev_cpu_apply();
-                auto it = ev_values.find(e.gpu);
-                uint32_t old = it != ev_values.end() ? it->second : 0;
-                if (it == ev_values.end()) host->gpu_read(e.gpu, &old, 4);
-                ev_values[e.gpu] = e.mode == NVN_EVENT_SIGNAL_MODE_ADD ? old + e.value : e.value;
-            }
-            uint32_t v = e.value;
-            if (e.mode == NVN_EVENT_SIGNAL_MODE_ADD) {   // (the add on the CPU's view: events are few and in order)
-                uint32_t old = 0;
-                host->gpu_read(e.gpu, &old, 4);
-                v = old + e.value;
-            }
+            // (the GPU writes the value the event has here in stream order. An add once took guest memory's value, which
+            // the writes of the signals before it have not reached while their recording has not run: two adds in a
+            // recording wrote the same value, and the game's nvnEventGetValue saw one add where the stream made two)
+            ev_cpu_apply();
+            auto it = ev_values.find(e.gpu);
+            uint32_t old = it != ev_values.end() ? it->second : 0;
+            if (it == ev_values.end()) host->gpu_read(e.gpu, &old, 4);
+            const uint32_t v = ev_values[e.gpu] = e.mode == NVN_EVENT_SIGNAL_MODE_ADD ? old + e.value : e.value;
             end_pass(cmd);
             GprofSpan gp(cmd, "event signal (barrier, write, barrier)");
             full_barrier(cmd);

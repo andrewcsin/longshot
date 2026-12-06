@@ -143,6 +143,20 @@ pub fn take_modules(
     Ok(taken)
 }
 
+/// The modules the image is built of, in load order: the game's (`game`, as [`game_files::nso::load_exefs`] reads
+/// them) and the mods' code modules [`take_modules`] places (`files`, marked built or left out).
+pub fn layout(
+    game: Vec<Nso>,
+    files: &mut [game_files::modules::ModuleFile],
+    opts: &Options,
+    log: &mut dyn FnMut(String),
+) -> Result<Vec<Nso>> {
+    let mods = take_modules(&game, files, opts, log)?;
+    let mut modules = game;
+    modules.extend(mods);
+    Ok(modules)
+}
+
 fn defined_names(nso: &Nso, exports: &mut BTreeSet<String>) {
     for s in &nso.symbols {
         if s.defined && !s.name.is_empty() {
@@ -729,6 +743,50 @@ mod tests {
         assert!(names.iter().all(|n| !n.contains("subsdk1") && !n.contains("subsdk2") && !n.contains("subsdk3")));
         let list = game_files::modules::list_text(&files);
         assert!(list.contains("subsdk1\t") && list.contains("\tleft\t") && list.contains("\tbuilt\t"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A mod made for the console or an emulator links its `subsdk<n>` where their loader puts it: after the game's
+    /// modules up to that name (rtld, main, subsdk0), before `sdk`. Its patch in main branches there by a fixed
+    /// distance, so the image lays the module out at that address, and the game's `sdk` after it.
+    #[test]
+    fn a_mods_code_module_loads_where_the_console_loads_it() {
+        let d = std::env::temp_dir().join(format!("image-mod-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let game = || {
+            ["rtld", "main", "subsdk0", "sdk"].map(|n| Nso::parse(n.into(), &synthetic()).unwrap()).to_vec()
+        };
+        let mut module = synthetic();
+        defines_imp(&mut module);
+        let size = eden_size(&Nso::parse("m".into(), &module).unwrap());
+        let names = |m: &[Nso]| m.iter().map(|n| n.name.clone()).collect::<Vec<_>>();
+
+        // (none: the game's own layout)
+        let plain = layout(game(), &mut [], &Options::default(), &mut |_| {}).unwrap();
+        assert_eq!(names(&plain), ["rtld", "main", "subsdk0", "sdk"]);
+
+        let mut files = vec![put_mod(&d, "boost", "subsdk9", &module)];
+        let modules = layout(game(), &mut files, &Options::default(), &mut |_| {}).unwrap();
+        assert_eq!(names(&modules), ["rtld", "main", "subsdk0", "mod0.subsdk9", "sdk"], "the console's order");
+        let img = Image::build(modules, &[], &Options::default()).unwrap();
+        let base = |n: &str| img.modules.iter().find(|m| m.nso.name == n).unwrap().base;
+        assert_eq!(base("mod0.subsdk9"), base("subsdk0") + size, "right after the game's subsdk0");
+        assert_eq!(base("sdk"), base("mod0.subsdk9") + size, "the game's sdk after it");
+
+        // (two mods: by file name, as the loader takes them, whatever the list's order; a mod's subsdk0 after the
+        // game's)
+        let mut files = vec![
+            put_mod(&d, "nine", "subsdk9", &module),
+            put_mod(&d, "two", "subsdk2", &module),
+            put_mod(&d, "zero", "subsdk0", &module),
+        ];
+        let modules = layout(game(), &mut files, &Options::default(), &mut |_| {}).unwrap();
+        assert_eq!(
+            names(&modules),
+            ["rtld", "main", "subsdk0", "mod0.subsdk0", "mod1.subsdk2", "mod2.subsdk9", "sdk"],
+            "{:?}",
+            files.iter().map(|f| &f.note).collect::<Vec<_>>()
+        );
         std::fs::remove_dir_all(&d).unwrap();
     }
 

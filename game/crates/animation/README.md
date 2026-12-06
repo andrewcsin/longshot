@@ -12,12 +12,12 @@ both before and during each accepted measurement.
 
 | Piece | Main | Off | On | Verdict |
 |---|---:|---:|---:|---|
-| blend | 44.3 | 43.9 | 718.1 | slower (718.1 against 44.3), left unwired |
-| blendQuat | 39.2 | 39.3 | 702.7 | slower (702.7 against 39.2), left unwired |
+| blend | 44.0 | 45.6 | 78.9 | slower (78.9 against 44.0), left unwired |
+| blendQuat | 39.4 | 38.7 | 69.8 | slower (69.8 against 39.4), left unwired |
 | rotRows | 56.9 | 57.0 | 45.3 | wired |
 | curves | 184.2 | 185.8 | 133.6 | wired |
 | palette | 300.3 | 298.2 | 285.3 | wired |
-| bones | 8,520.8 | 8,535.5 | 2,355.4 | wired |
+| bones | 8,521.1 | 8,526.5 | 2,397.3 | wired |
 | world | 565.4 | 570.0 | 469.3 | wired |
 
 TSC brackets on the original callbacks put counter publication at 89 ns for blend, 78 for blendQuat,
@@ -26,12 +26,16 @@ the same sequence number. Only check mode looks up the flag that prevents recurs
 Whole functions with no frame skip the frame bookkeeping. The palette site runs after its prologue, so its
 resolver checks the guest window alone. Its staged store reuses the pointer that passed the output guard.
 
-The hook reads its scalar inputs and staged blend record with `native_hook::mem::hook_read`. The C kernels
-take resolved guest ranges through their existing interfaces. On the ordinary blend inputs the blender's mode
-and its output record occupy different pages sharing a read-cache slot, causing two `ReadProcessMemory` calls
-per blend after warmup. The unwired blends retain their kernel and hook tests. The palette, curves, world and
-bones interfaces return staged results. Bones returns the complete records without a write mask, so the hook
-reads the weights to preserve skipped records and the corresponding write-watch marks.
+The blend, blendQuat and bones timings use the per-page readable bitmap. Each blend's read audit counted just
+three `ReadProcessMemory` calls across its entire ordinary input set. Removing the old cache collisions brought
+the two blends down from 718.1 and 702.7 ns. Both retain their kernel and hook tests.
+
+The hooks read their scalar inputs and staged blend record with `native_hook::mem::hook_read`. The C kernels
+take resolved guest ranges. The palette, curves, world and bones interfaces return staged results. Bones
+returns complete records without a write mask, so the hook reads each weight to preserve skipped records and
+their write-watch marks. It averaged 88.75 guarded weight reads per call across 320 inputs. Replaying those
+inputs made zero additional `ReadProcessMemory` calls. Bones remains faster than the lift, though above the
+1,699.6 ns measured before the hook used guarded reads.
 
 ## Main parts
 

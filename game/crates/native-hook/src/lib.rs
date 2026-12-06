@@ -6,7 +6,7 @@
 //! - [`Mode`] and [`read_mode`]: an area's switch (`=0` lifted, unset or `1` native, `check` both compared), by the
 //!   switches' one rule ([`switch_on`]);
 //! - [`regs`]: the registers at the site, copied out and put back ([`Regs`]), and the float status: FPCR.FZ read,
-//!   the float-mode gate, the flags a kernel raised ORed into FPSR;
+//!   the float-mode gate, FPSR never written (the lift raises no cumulative flag);
 //! - [`mem`]: guest memory checked by the host's range check alone, resolved once a call ([`mem::Span`]);
 //! - [`check`]: check mode's copies in a thread's scratch, their byte compare, and the compare of the registers a
 //!   caller can see (the callee-saved ones, FPSR), each difference in words;

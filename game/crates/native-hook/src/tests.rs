@@ -190,14 +190,14 @@ fn on_site(cx: &mut SiteCx<'_, '_>) -> i32 {
     let mut r = Regs::of(cx);
     r.x[0] = r.x[1] + u64::from(r.w(2));
     r.set_q(4, [1, 2, 3, 4]);
-    r.raise(0x0800_0011);
+    r.fpsr = 0x11;
+    r.nzcv = 0;
     r.put(cx);
-    r.put_fpsr(cx);
     r.fz()
 }
 
 #[test]
-fn a_hook_reads_and_puts_back_the_registers_and_ors_fpsr() {
+fn a_hook_reads_and_puts_back_the_registers_and_leaves_the_status_alone() {
     let mut c = Ctx::zeroed();
     c.x[1] = HEAP;
     c.x[2] = 0xffff_ffff_0000_0010;
@@ -210,14 +210,11 @@ fn a_hook_reads_and_puts_back_the_registers_and_ors_fpsr() {
     assert_eq!(fz, 1);
     assert_eq!((c.x[0], c.x[7], c.n), (HEAP + 0x10, 77, 1));
     assert_eq!(c.vreg[4], [lo64(1, 2), lo64(3, 4)]);
-    // IOC and IXC added, IDC and QC kept, QC not raised by a kernel's flags
-    assert_eq!(c.fpsr, 0x80 | 1 << 27 | 0x11);
-    // a call's Regs with no float flag to raise leaves FPSR as it is
-    let mut r = Regs { x: [0; 32], v: [[0; 2]; 32], fpcr: 0, fpsr: 0x9f, nzcv: 0 };
-    r.raise(0);
-    assert_eq!(r.fpsr, 0x9f);
-    r.raise(u32::MAX);
-    assert_eq!(r.fpsr, u64::from(FPSR_FLAGS));
+    // FPSR, FPCR and the flags as they were at the site: `put` writes the X and V registers only
+    assert_eq!((c.fpsr, c.fpcr), (0x80 | 1 << 27, 1 << 24));
+    assert_eq!((c.n, c.z, c.c, c.v), (1, 0, 0, 0));
+    // what a kernel is told is set already: every cumulative flag, IOC to IXC and IDC
+    assert_eq!(FPSR_FLAGS, 0x1f | 1 << 7);
 }
 
 #[test]

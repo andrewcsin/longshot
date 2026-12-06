@@ -127,15 +127,26 @@ RETIRED_DECL = "inline std::atomic<bool> g_retired{false};"   # (a thread readin
 # (mode_init publishes the mode after the switches it stores, release; mode() reads it with acquire: do_present's retired_on,
 # seeing THREAD, sees RX_VK_RECORDER_RETIRED, not the initial false)
 MODE_CAS = "if (!g_mode.compare_exchange_strong(was, m, std::memory_order_release, std::memory_order_acquire)) return was;"
-MODE_LOAD = "inline int mode() { const int m = g_mode.load(std::memory_order_acquire);"
+MODE_FN = "inline int mode() { const int m = g_mode.load(std::memory_order_acquire); return m >= 0 ? m : mode_init(); }"
+RETIRED_STORE = 'g_retired.store(env_on_or("RX_VK_RECORDER_RETIRED", 1), std::memory_order_relaxed);'
+MODE_WRITE = re.compile(r"g_mode\.(?:store|exchange|compare_exchange_\w+|fetch_\w+)\(")
 
 
 def order_problems(recorder):
-    text = squash(code(recorder))
-    if text.count(squash(MODE_CAS)) == 1 and text.count(squash(MODE_LOAD)) == 1 and text.count("g_mode.compare_exchange") == 1:
+    """mode_init stores the switch, then publishes the mode once, with release (acquire when it loses); nothing else in it
+    touches the mode; mode() returns what it read with acquire or mode_init's result; the only other write is set_mode's
+    (the checks')"""
+    text = code(recorder)
+    init = squash(block(text, "inline int mode_init() {", where="vk_recorder.h"))
+    setter = squash(block(text, "inline void set_mode(int m) {", where="vk_recorder.h"))
+    store, cas = init.find(squash(RETIRED_STORE)), init.find(squash(MODE_CAS))
+    if (0 <= store < cas and init.count(squash(MODE_CAS)) == 1 and init.count("g_mode.") == 1
+            and squash(text).count(squash(MODE_FN)) == 1 and len(MODE_WRITE.findall(text)) == 2
+            and len(MODE_WRITE.findall(setter)) == 1):
         return []
-    return ["vk_recorder.h: the mode published with release after the switches mode_init stores, and read with acquire: "
-            "%s ... %s" % (MODE_CAS, MODE_LOAD)]
+    return ["vk_recorder.h: mode_init stores RX_VK_RECORDER_RETIRED, then publishes the mode once with release, and mode() "
+            "reads it with acquire (set_mode, the checks', the only other write): %s ... %s ... %s"
+            % (RETIRED_STORE, MODE_CAS, MODE_FN)]
 
 
 def present_problems(replay):
@@ -176,15 +187,30 @@ def test_retired_sources():
     recorder = (VK / "vk_recorder.h").read_text(encoding="utf-8")
     if order_problems(recorder):
         raise SystemExit("sources:\n  " + "\n  ".join(order_problems(recorder)))
-    for what, old, new in (("the mode published relaxed", "std::memory_order_release, std::memory_order_acquire)) return was;",
-                            "std::memory_order_relaxed)) return was;"),
-                           ("the mode read relaxed", "const int m = g_mode.load(std::memory_order_acquire);   // (mode_init's",
-                            "const int m = g_mode.load(std::memory_order_relaxed);   // (mode_init's"),
-                           ("the losing mode_init not acquiring", "std::memory_order_release, std::memory_order_acquire)) return was;",
-                            "std::memory_order_release, std::memory_order_relaxed)) return was;"),
-                           ("a second publish", "    int was = -1;\n", "    int was = -1;\n    { int x = -1; g_mode.compare_exchange_strong(x, m); }\n")):
-        broken = recorder.replace(old, new, 1)
-        if broken == recorder or not order_problems(broken):
+    cas_line = "std::memory_order_release, std::memory_order_acquire)) return was;\n"
+    store_line = "        " + RETIRED_STORE + "\n"
+    for what, edits in (("the mode published relaxed", [(cas_line, "std::memory_order_relaxed)) return was;\n")]),
+                        ("the mode read relaxed", [("const int m = g_mode.load(std::memory_order_acquire);   // (mode_init's",
+                                                    "const int m = g_mode.load(std::memory_order_relaxed);   // (mode_init's")]),
+                        ("the losing mode_init not acquiring",
+                         [(cas_line, "std::memory_order_release, std::memory_order_relaxed)) return was;\n")]),
+                        ("the switch stored after the publish", [(store_line, ""), (cas_line, cas_line + store_line)]),
+                        ("a relaxed store over the publish",
+                         [(cas_line, cas_line + "    g_mode.store(m, std::memory_order_relaxed);\n")]),
+                        ("a second publish", [("    int was = -1;\n",
+                                               "    int was = -1;\n    { int x = -1; g_mode.compare_exchange_strong(x, m); }\n")]),
+                        ("mode() reading the mode again, relaxed",
+                         [("    return m >= 0 ? m : mode_init();\n",
+                           "    return m >= 0 ? g_mode.load(std::memory_order_relaxed) : mode_init();\n")]),
+                        ("a relaxed store of the mode elsewhere",
+                         [("inline bool on() { return mode() != OFF; }",
+                           "inline bool on() { g_mode.store(THREAD, std::memory_order_relaxed); return mode() != OFF; }")])):
+        broken = recorder
+        for old, new in edits:
+            if broken.count(old) != 1:
+                raise SystemExit("sources: the control with %s: %r is not in vk_recorder.h once" % (what, old[:60]))
+            broken = broken.replace(old, new, 1)
+        if not order_problems(broken):
             raise SystemExit("sources: the control with %s passed" % what)
     texture = (VK / "vk_texture.cpp").read_text(encoding="utf-8")
     others = {f.name: f.read_text(encoding="utf-8", errors="replace") for f in sorted(VK.glob("*.cpp")) + sorted(VK.glob("*.h"))

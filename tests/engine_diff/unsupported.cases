@@ -7,7 +7,8 @@ N CopyBufferToBuffer 20000000 1000 2000 100 0 0 0 0
 X 0
 E
 
-# a call that stops the game (BindTextures of 33 handles): the case ends with the stop's line
+# a call that stops the game (BindTextures of 33 handles): the case ends with "stop BindTextures", the stop's line a
+# comment after it
 C 30004
 N BindTextures 20000000 0 0 21 20001000 0 0 0
 X 0

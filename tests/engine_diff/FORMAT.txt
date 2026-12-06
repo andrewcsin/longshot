@@ -15,10 +15,12 @@ hex with no 0x, any case; registers and arguments are the full 64 bits as the em
   V <n> <hex32>                       a q register at entry (n 0..31, 128 bits, 32 hex digits), when the case sets it
   M <addr hex> <bytes hex>            guest memory the case maps, its bytes as hex pairs; a later M line over an
                                       earlier one's bytes stands; a byte no M line gives is 0
-  N <proc> <a0 hex> ... <a7 hex>      one NVN call, in the order made: proc is its NVN name without "nvn" and without
+  N <proc> <a0 hex> ... <a7 hex> [S<k>=<hex> ...] [=<hex>]
+                                      one NVN call, in the order made: proc is its NVN name without "nvn" and without
                                       "CommandBuffer" (BindUniformBuffer, DeviceGetTextureHandle), a0..a7 x0..x7 at
                                       the call; then, for a call that takes floats, s0..s7 as words S<k>=<hex> (k 0-7,
-                                      the register's low 32 bits)
+                                      the register's low 32 bits); last, for a call that returns a value, =<hex>: x0
+                                      at its return as the function saw it (64 bits)
   S <addr hex> <size> <value hex>     one store the function made outside its stack, in order: size bytes (decimal,
                                       1 to 16), value little-endian
   X <x0 hex>                          x0 at the function's return
@@ -39,10 +41,17 @@ Output (nvn_effects --out; the port side writes the same), one block a case, in 
 
 A case that makes a call the NVN side does not cover is skipped: its block is C, "unsupported <proc>" and E (the first
 such call). A call that stops the game (host/nvn_native.c's die: a count out of range, an array outside the guest
-window) ends the case: its block is C, "stop <the stop's line>" and E. Neither is an error of the run: nvn_effects exits
-0 and its summary counts them.
+window) ends the case: its block is C, "stop <proc>" (the call that stopped), "# <the stop's line>" and E. Neither is
+an error of the run: nvn_effects exits 0 and its summary counts them. Output lines starting with "# " are comments:
+they say why, and a comparison of two sides' output leaves them out.
+
+A call whose =<hex> differs from what the NVN side's call returned fails the case: the value the function saw is not the
+one the real call gives, so the rest of the case would compare effects of another run. Its block is C,
+"ret <proc> want=<the case's hex> got=<the call's hex>" and E; nvn_effects goes on to the next case, then exits 1, its
+summary counting the failed cases.
 
 Calls covered (E0; E1 adds its own): BindUniformBuffer, BindUniformBuffers, BindStorageBuffer, BindStorageBuffers,
 BindTexture, BindTextures, BindImage, BindImages, BindSeparateSampler, BindSeparateSamplers, DeviceGetTextureHandle,
-DeviceGetImageHandle, DispatchCompute, BindProgram. A handle call records nothing: the handle the game made reaches the
-state through the bind call that names it (its argument as the emulator saw it).
+DeviceGetImageHandle, DeviceGetSeparateSamplerHandle, DispatchCompute, BindProgram. A handle call records nothing: its
+=<hex> is compared with the real call's return, and the handle reaches the state through the bind call that names it
+(its argument as the emulator saw it).

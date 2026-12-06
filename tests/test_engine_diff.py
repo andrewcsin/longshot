@@ -4,18 +4,24 @@ replay's own state ops (gpu/vk/vk_state_apply.cpp op_apply) to the abstract effe
 
 The NVN code is cut out of host/nvn_native.c with tests/srccut.py, as tests/test_nvn_bind_span.py's fixture does: the real
 gw, P/PN, the recorder (rec, cmd_alloc, cmd_reserve_rec, hw_fix over a stub pool of malloc'd blocks, one recording buffer
-every command buffer shares), the binds and the entry points the harness covers; die is the fixture's (it ends the case
-with its line). The guest window is the real one's size, reserved; a page becomes usable when it is first touched, so a
+every command buffer shares), the binds and the entry points the harness covers; die is the fixture's (it ends the case,
+its line kept). The guest window is the real one's size, reserved; a page becomes usable when it is first touched, so a
 byte no case gives reads 0, and the pages a case touched are 0 again before the next. The cut is C, compiled as C; the
 harness is C++ and calls it through the nvn_effects_* functions below.
 
-Hand-written, game-free cases (tests/engine_diff/*.cases), each output byte for byte its .want:
+Hand-written, game-free cases (tests/engine_diff/*.cases), each output byte for byte its .want, but for "# " lines (a
+stop's text, which the format leaves out of the comparison):
   - binds: uniform, storage, texture, image and sampler binds by one call and by an array; one slot bound twice (the last
     wins); stage 5; slots no state holds; stores over the case's memory (W lines) and x0;
-  - handle: DeviceGetTextureHandle, then the bind of the handle the game made: id | sampler << 20, a negative sampler too;
+  - handle: DeviceGetTextureHandle, DeviceGetImageHandle and DeviceGetSeparateSamplerHandle, each call's =<hex> the value
+    NVN's rule gives (written from the rule: id | sampler << 20, both ids' signs extended, texture 0 no handle), then
+    the binds of those handles;
   - dispatch: each dispatch's D line, its program the bound program object's guest address, its binds compute's alone;
   - unsupported: a call the harness does not cover skips its case (exit 0, counted skipped), a call that stops the game
-    ends its case with the stop's line, and the next case runs as any other.
+    ends its case with "stop <proc>", and the next case runs as any other.
+Then handle_formula_broken: the same build over a copy of host/nvn_native.c whose texture handle drops the ids' signs
+(each read as unsigned) must fail handle.cases with a "ret DeviceGetTextureHandle" line and exit 1: the returns are
+compared.
 
 python -I -B tests/test_engine_diff.py [--cc clang] [--cxx clang++]
 python -I -B tests/test_engine_diff.py --build <exe>   (only builds nvn_effects, for a run over other case files:
@@ -42,11 +48,14 @@ WINDOWS = os.name == "nt"
 CREATION = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS if WINDOWS else 0
 # (case file: what its summary line must say)
 RUNS = {
-    "binds": "2 cases, 0 skipped (unsupported), 0 stopped",
-    "handle": "1 cases, 0 skipped (unsupported), 0 stopped",
-    "dispatch": "1 cases, 0 skipped (unsupported), 0 stopped",
-    "unsupported": "3 cases, 1 skipped (unsupported), 1 stopped",
+    "binds": "2 cases, 0 skipped (unsupported), 0 stopped, 0 failed",
+    "handle": "1 cases, 0 skipped (unsupported), 0 stopped, 0 failed",
+    "dispatch": "1 cases, 0 skipped (unsupported), 0 stopped, 0 failed",
+    "unsupported": "3 cases, 1 skipped (unsupported), 1 stopped, 0 failed",
 }
+# (host/nvn_native.c's texture handle, and the same with both ids read as unsigned: the plausible slip the check plants)
+HANDLE_RULE = "RET(t ? (uint64_t)t | (uint64_t)s << 20 : 0);"
+HANDLE_BROKEN = "RET(t ? (uint64_t)(uint32_t)t | (uint64_t)(uint32_t)s << 20 : 0);"
 
 # The NV(...) functions the harness covers, by the case format's names (NVN's, without "nvn" and "CommandBuffer")
 PROCS = (
@@ -62,6 +71,7 @@ PROCS = (
     ("BindSeparateSamplers", "nvnCommandBufferBindSeparateSamplers"),
     ("DeviceGetTextureHandle", "nvnDeviceGetTextureHandle"),
     ("DeviceGetImageHandle", "nvnDeviceGetImageHandle"),
+    ("DeviceGetSeparateSamplerHandle", "nvnDeviceGetSeparateSamplerHandle"),
     ("DispatchCompute", "nvnCommandBufferDispatchCompute"),
     ("BindProgram", "nvnCommandBufferBindProgram"),
 )
@@ -190,8 +200,8 @@ int nvn_effects_write(uint64_t a, const uint8_t *bytes, size_t n) {   /* (0: not
     memcpy(p, bytes, n);
     return 1;
 }
-/* one call: 0 made; 1 not one the harness covers; 2 it stopped the game (line: the stop's line) */
-int nvn_effects_call(const char *proc, const uint64_t *x, const uint32_t *s, char *line, size_t cap) {
+/* one call: 0 made (*ret: x0 at its return); 1 not one the harness covers; 2 it stopped the game (line: the stop's line) */
+int nvn_effects_call(const char *proc, const uint64_t *x, const uint32_t *s, uint64_t *ret, char *line, size_t cap) {
     Entry fn = NULL;
     for (size_t i = 0; i < sizeof PROCS / sizeof PROCS[0]; i++) if (!strcmp(PROCS[i].name, proc)) fn = PROCS[i].fn;
     if (!fn) return 1;
@@ -205,6 +215,7 @@ int nvn_effects_call(const char *proc, const uint64_t *x, const uint32_t *s, cha
     else fn(&c, NULL);
     dying = 0;
     if (stopped) snprintf(line, cap, "%s", died_line);
+    *ret = c.x[0];
     return stopped ? 2 : 0;
 }
 const uint8_t *nvn_effects_records(size_t *n) {   /* (the records since the case's start) */
@@ -215,8 +226,9 @@ uint64_t nvn_effects_guest(const void *p) { return p ? (uint64_t)((const uint8_t
 '''
 
 
-def window_source():
-    nvn = (ROOT / "host" / "nvn_native.c").read_text(encoding="utf-8")
+def window_source(nvn=None):
+    """The C file: the window around host/nvn_native.c's code cut from nvn (default: the file's text)"""
+    nvn = nvn if nvn is not None else (ROOT / "host" / "nvn_native.c").read_text(encoding="utf-8")
     hos = (ROOT / "host" / "hos.h").read_text(encoding="utf-8")
     types = "\n".join((between(nvn, "#define OP_RESERVE", "\n"), between(nvn, "typedef struct { uint64_t owner;", "\n")))
     parts = [
@@ -237,6 +249,7 @@ def window_source():
         between(nvn, "static void bind_handles(", "static void stencil("),   # (bind_handles, the watch, the entries)
         block(nvn, "NV(nvnDeviceGetTextureHandle) {"),
         between(nvn, "NV(nvnDeviceGetImageHandle)", "\n"),
+        between(nvn, "NV(nvnDeviceGetSeparateSamplerHandle)", "\n"),
         block(nvn, "NV(nvnCommandBufferBindProgram) {"),
         block(nvn, "NV(nvnCommandBufferDispatchCompute) {"),
     ]
@@ -259,19 +272,38 @@ def run(cmd, env, what):
         sys.exit("FAIL: " + what)
 
 
-def build(cc, cxx, env, folder, exe):
-    """nvn_effects at exe: the cut (C) and the harness, draw_tuple.cpp and vk_state_apply.cpp (C++)"""
-    window = folder / "nvn_window.c"
-    window.write_text(window_source(), encoding="utf-8")
-    obj = folder / "nvn_window.o"
+def build(cc, cxx, env, folder, exes):
+    """nvn_effects at each exe of {exe: host/nvn_native.c's text (None: the file's)}: the cut (C) and the harness,
+    draw_tuple.cpp and vk_state_apply.cpp (C++, compiled once)"""
     c_flags = ["-std=gnu11", "-O2", "-fno-strict-aliasing", "-Wall", "-Wextra", "-Wno-unused-function",
                "-Wno-unused-parameter", "-I" + str(ROOT / "gpu" / "render")]
     if not WINDOWS:
         c_flags += ["-I" + str(ROOT / "host" / "posix"), "-pthread"]
-    run([cc] + c_flags + ["-c", str(window), "-o", str(obj)], env, "the cut of host/nvn_native.c does not compile")
-    run([cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-I" + str(VK), str(CASES / "nvn_effects.cpp"),
-         str(VK / "draw_tuple.cpp"), str(VK / "vk_state_apply.cpp"), str(obj), "-o", str(exe)]
-        + ([] if WINDOWS else ["-pthread"]), env, "nvn_effects.cpp does not build")
+    cxx_objs = []
+    for src in (CASES / "nvn_effects.cpp", VK / "draw_tuple.cpp", VK / "vk_state_apply.cpp"):
+        obj = folder / (src.stem + ".o")
+        run([cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-I" + str(VK), "-c", str(src), "-o", str(obj)],
+            env, src.name + " does not compile")
+        cxx_objs.append(str(obj))
+    for k, (exe, nvn) in enumerate(exes.items()):
+        window = folder / ("nvn_window%d.c" % k)
+        window.write_text(window_source(nvn), encoding="utf-8")
+        obj = folder / ("nvn_window%d.o" % k)
+        run([cc] + c_flags + ["-c", str(window), "-o", str(obj)], env, "the cut of host/nvn_native.c does not compile")
+        run([cxx] + cxx_objs + [str(obj), "-o", str(exe)] + ([] if WINDOWS else ["-pthread"]), env,
+            "nvn_effects does not link")
+
+
+def effects(exe, name, folder, env):
+    """nvn_effects over tests/engine_diff/<name>.cases: (exit code, what it said, its output without "# " lines)"""
+    out = folder / (name + ".out")
+    r = subprocess.run([str(exe), "--cases", str(CASES / (name + ".cases")), "--out", str(out)],
+                       capture_output=True, text=True, env=env, timeout=120, creationflags=CREATION)
+    return r.returncode, (r.stdout + r.stderr).strip(), uncommented(out.read_bytes() if out.exists() else b"")
+
+
+def uncommented(text):
+    return b"".join(line for line in text.replace(b"\r\n", b"\n").splitlines(keepends=True) if not line.startswith(b"# "))
 
 
 def main():
@@ -286,30 +318,38 @@ def main():
     with tempfile.TemporaryDirectory(prefix="longshot-engine-diff-") as tmp:
         folder = Path(tmp)
         if args.build:
-            build(cc, cxx, env, folder, Path(args.build).resolve())
+            build(cc, cxx, env, folder, {Path(args.build).resolve(): None})
             print("built " + args.build)
             return
         exe = folder / ("nvn_effects.exe" if WINDOWS else "nvn_effects")
-        build(cc, cxx, env, folder, exe)
+        broken = folder / ("nvn_effects_broken.exe" if WINDOWS else "nvn_effects_broken")
+        nvn = (ROOT / "host" / "nvn_native.c").read_text(encoding="utf-8")
+        if nvn.count(HANDLE_RULE) != 1:
+            sys.exit("FAIL: host/nvn_native.c's texture handle is not \"%s\" (once): update HANDLE_RULE and "
+                     "HANDLE_BROKEN" % HANDLE_RULE)
+        build(cc, cxx, env, folder, {exe: nvn, broken: nvn.replace(HANDLE_RULE, HANDLE_BROKEN)})
         failed = 0
         for name, summary in RUNS.items():
-            out = folder / (name + ".out")
-            r = subprocess.run([str(exe), "--cases", str(CASES / (name + ".cases")), "--out", str(out)],
-                               capture_output=True, text=True, env=env, timeout=120, creationflags=CREATION)
-            said = (r.stdout + r.stderr).strip()
-            got = out.read_bytes() if out.exists() else b""
-            want = (CASES / (name + ".want")).read_bytes().replace(b"\r\n", b"\n")
-            if r.returncode or summary not in said:
+            code, said, got = effects(exe, name, folder, env)
+            want = uncommented((CASES / (name + ".want")).read_bytes())
+            if code or summary not in said:
                 failed += 1
-                print("FAIL: %s: exit %d, not \"%s\": %s" % (name, r.returncode, summary, said))
+                print("FAIL: %s: exit %d, not \"%s\": %s" % (name, code, summary, said))
             elif got != want:
                 failed += 1
                 print("FAIL: %s: the output is not %s.want:\n--- got\n%s--- want\n%s" % (
                     name, name, got.decode("utf-8", "replace"), want.decode("utf-8", "replace")))
             else:
                 print("PASS: %s (%s)" % (name, re.sub(r"^nvn_effects: ", "", said)))
+        code, said, got = effects(broken, "handle", folder, env)
+        if code == 1 and "1 failed" in said and b"\nret DeviceGetTextureHandle want=" in got:
+            print("PASS: handle_formula_broken (%s)" % re.sub(r"^nvn_effects: ", "", said))
+        else:
+            failed += 1
+            print("FAIL: handle_formula_broken: unsigned ids in the texture handle were not caught (exit %d): %s\n%s"
+                  % (code, said, got.decode("utf-8", "replace")))
     if failed:
-        sys.exit("FAIL: %d of %d case files" % (failed, len(RUNS)))
+        sys.exit("FAIL: %d of %d checks" % (failed, len(RUNS) + 1))
 
 
 if __name__ == "__main__":

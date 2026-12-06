@@ -1,13 +1,22 @@
-# A texture handle made by DeviceGetTextureHandle, then bound: the handle the game made from the call's result is
-# id | sampler << 20, a negative sampler's sign carried into the high bits; an image handle is its id
-# (tests/test_engine_diff.py; the format: FORMAT.txt)
+# Handles: each Device*Handle call's =<hex> is the value NVN's rule gives, written from the rule (not from
+# host/nvn_native.c): a texture handle is id | sampler << 20, both ids the low 32 bits of their registers, sign-extended,
+# texture 0 no handle (0); a separate sampler handle is id << 20 and an image handle its id, signs extended the same way.
+# Then the binds of the handles the game made from them (tests/test_engine_diff.py; the format: FORMAT.txt)
 C 20000
 R 0 20000000
-N DeviceGetTextureHandle deadbeef 123 5 0 0 0 0 0
+N DeviceGetTextureHandle deadbeef 123 5 0 0 0 0 0 =500123
 N BindTexture 20000000 1 0 500123 0 0 0 0
-N DeviceGetTextureHandle deadbeef 7 ffffffff 0 0 0 0 0
+N DeviceGetTextureHandle deadbeef 7 ffffffff 0 0 0 0 0 =fffffffffff00007
 N BindTexture 20000000 1 1 fffffffffff00007 0 0 0 0
-N DeviceGetImageHandle deadbeef 9 0 0 0 0 0 0
+N DeviceGetTextureHandle deadbeef 0 5 0 0 0 0 0 =0
+N DeviceGetTextureHandle deadbeef ffffffff 3 0 0 0 0 0 =ffffffffffffffff
+N DeviceGetTextureHandle deadbeef fffff 7ff 0 0 0 0 0 =7fffffff
+N DeviceGetTextureHandle deadbeef abcd00000123 123400000002 0 0 0 0 0 =200123
+N BindTexture 20000000 1 2 200123 0 0 0 0
+N DeviceGetSeparateSamplerHandle deadbeef 5 0 0 0 0 0 0 =500000
+N DeviceGetSeparateSamplerHandle deadbeef ffffffff 0 0 0 0 0 0 =fffffffffff00000
+N BindSeparateSampler 20000000 1 0 fffffffffff00000 0 0 0 0
+N DeviceGetImageHandle deadbeef 9 0 0 0 0 0 0 =9
 N BindImage 20000000 5 0 9 0 0 0 0
 X fffffffffff00007
 E

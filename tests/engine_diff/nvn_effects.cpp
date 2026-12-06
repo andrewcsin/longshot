@@ -4,7 +4,8 @@
 // op_apply), and the effect written with gpu/vk/draw_tuple.cpp: the state's B lines, each dispatch's D line, the stores'
 // W lines and x0. Game-free; the cases it runs may be game-derived (they then stay on the PC that made them).
 //
-// nvn_effects --cases <file> --out <file>   (exit 0, a summary line on stdout; 2: a case file it cannot read)
+// nvn_effects --cases <file> --out <file>   (a summary line on stdout; exit 0, but 1 when a call returned another value
+// than the case's =<hex> says the game saw, 2 for a case file it cannot read)
 #include <cctype>
 #include <cinttypes>
 #include <cstdint>
@@ -24,7 +25,7 @@ extern "C" {
 int nvn_effects_open(void);
 void nvn_effects_reset(void);
 int nvn_effects_write(uint64_t addr, const uint8_t* bytes, size_t n);
-int nvn_effects_call(const char* proc, const uint64_t* x, const uint32_t* s, char* line, size_t cap);
+int nvn_effects_call(const char* proc, const uint64_t* x, const uint32_t* s, uint64_t* ret, char* line, size_t cap);
 const uint8_t* nvn_effects_records(size_t* n);
 uint64_t nvn_effects_guest(const void* p);
 }
@@ -44,6 +45,8 @@ struct Call {
     std::string proc;
     uint64_t x[8] = {};
     uint32_t s[8] = {};
+    bool has_ret = false;   // (a trailing =<hex>: x0 at the call's return, for a call that returns a value)
+    uint64_t ret = 0;
 };
 
 /// One case as read: its function, memory (M), calls (N), stores (S) and x0
@@ -145,7 +148,13 @@ std::vector<Case> read_cases(const char* path) {
             Call call;
             call.proc = w[1];
             for (int i = 0; i < 8; i++) call.x[i] = r.u64(w[2 + i]);
-            for (size_t i = 10; i < w.size(); i++) {
+            size_t end = w.size();
+            if (w[end - 1][0] == '=') {
+                if (!is_hex(w[end - 1].substr(1), 16)) bad(path, r.line, "a return value is =<hex>, 64 bits");
+                call.has_ret = true, call.ret = std::strtoull(w[end - 1].c_str() + 1, nullptr, 16);
+                end--;
+            }
+            for (size_t i = 10; i < end; i++) {
                 const std::string& s = w[i];
                 if (s.size() < 4 || s[0] != 'S' || s[1] < '0' || s[1] > '7' || s[2] != '=' || !is_hex(s.substr(3), 8))
                     bad(path, r.line, "a float argument is S<k>=<hex>, k 0-7, 32 bits: \"" + s + "\"");
@@ -169,7 +178,7 @@ std::vector<Case> read_cases(const char* path) {
 }
 
 struct Counts {
-    int cases = 0, skipped = 0, stopped = 0, dispatches = 0;
+    int cases = 0, skipped = 0, stopped = 0, failed = 0, dispatches = 0;
 };
 
 /// The case's records, from its first call's, applied to s: the D lines of its dispatches appended to draws
@@ -217,15 +226,23 @@ void run_case(const char* path, const Case& c, std::string& out, Counts& n) {
                          path, c.fn, at), std::exit(2);
     for (const Call& call : c.calls) {
         char line[512] = "";
-        const int r = nvn_effects_call(call.proc.c_str(), call.x, call.s, line, sizeof line);
+        uint64_t ret = 0;
+        const int r = nvn_effects_call(call.proc.c_str(), call.x, call.s, &ret, line, sizeof line);
         if (r == 1) {
             out += "unsupported " + call.proc + "\nE\n";
             n.skipped++;
             return;
         }
         if (r == 2) {
-            out += std::string("stop ") + line + "\nE\n";
+            out += "stop " + call.proc + "\n# " + line + "\nE\n";
             n.stopped++;
+            return;
+        }
+        if (call.has_ret && ret != call.ret) {   // (the game saw another value than the real call returns)
+            char b[160];
+            out.append(b, (size_t)std::snprintf(b, sizeof b, "ret %s want=%" PRIx64 " got=%" PRIx64 "\nE\n",
+                                                call.proc.c_str(), call.ret, ret));
+            n.failed++;
             return;
         }
     }
@@ -263,7 +280,7 @@ int main(int argc, char** argv) {
     }
     std::fwrite(out.data(), 1, out.size(), f);
     if (std::fclose(f)) std::fprintf(stderr, "nvn_effects: %s not written\n", out_path), std::exit(1);
-    std::printf("nvn_effects: %d cases, %d skipped (unsupported), %d stopped, %d dispatches\n", n.cases, n.skipped,
-                n.stopped, n.dispatches);
-    return 0;
+    std::printf("nvn_effects: %d cases, %d skipped (unsupported), %d stopped, %d failed, %d dispatches\n", n.cases,
+                n.skipped, n.stopped, n.failed, n.dispatches);
+    return n.failed ? 1 : 0;
 }

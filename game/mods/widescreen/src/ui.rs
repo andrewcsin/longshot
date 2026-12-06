@@ -265,6 +265,9 @@ pub struct TickOut {
     pub qy: f32,
     /// The log's line when the shape changed.
     pub line: Option<String>,
+    /// The shape changed at this present: the panes of the layouts noted are to make their transforms again
+    /// ([`Ui::remake_all`]), a menu closed now too.
+    pub changed: bool,
 }
 
 /// The plan's work, one entry a node.
@@ -519,7 +522,8 @@ impl Ui {
         let overlay_units = if r > 0.0 && keep_mask & KEEP_SYSTEM_OVERLAY != 0 && !overlay { GAME / r } else { 1.0 };
         game_core::menus::set_system_overlay_units(overlay_units);
         let mut line = None;
-        if self.last != Some(now) {
+        let changed = self.last != Some(now);
+        if changed {
             if self.shape.menus != ui.menus {
                 self.menu_generation = self.menu_generation.wrapping_add(1);
             }
@@ -574,7 +578,7 @@ impl Ui {
         if on {
             self.plan(place_groups, mem);
         }
-        TickOut { keep_mask, qx: ui.qx, qy: ui.qy, line }
+        TickOut { keep_mask, qx: ui.qx, qy: ui.qy, line, changed }
     }
 
     // ---- the plan ----

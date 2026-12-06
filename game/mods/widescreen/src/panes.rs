@@ -452,6 +452,16 @@ impl Ui {
         }
         *self = Ui::new();
     }
+
+    /// The shape changed (a row changed while the game runs, [`crate::ui::TickOut::changed`]): every pane of every
+    /// layout noted marked for its transform to be made again. The game makes a pane's transform again only when it is
+    /// marked, and not a marked root's panes; the tick's forced presents reach only the layouts drawn in them, so a menu
+    /// closed then kept the shape it was opened at (Extended chosen in the game left the pause menu and the item wheel
+    /// in the middle 16:9 until the next start). Marked, each is made again the next time it is drawn, by the plan of
+    /// the new shape. From the main thread, between the game's frames. (Not yet: it marks nothing.)
+    pub fn remake_all(&mut self, mem: &mut impl PaneMem) {
+        let _ = mem;
+    }
 }
 
 #[cfg(test)]
@@ -820,6 +830,52 @@ mod tests {
         }
         assert!(!mem.get(ELSEWHERE).dirty, "another layout's pane, not noted: left alone");
         assert!(ui.squeezed.is_empty());
+    }
+
+    #[test]
+    fn a_shape_changed_in_the_game_has_every_pane_of_the_layouts_noted_made_again_a_closed_menu_s_too() {
+        // (Ultrawide menus at Extended chosen in the game: the pause menu, closed through the forced presents, was
+        // opened again at the middle 16:9 it had. Its panes are no noted panes, only its root, and the game makes no
+        // pane again from a marked root)
+        const HUD: u64 = 0x2000;
+        const MENU: u64 = 0x3000;
+        const GONE: u64 = 0x5000;
+        const HUD_ROOT: u64 = 0x1_0000;
+        const MENU_ROOT: u64 = 0x3_0000;
+        const MENU_PANE: u64 = 0x3_0100;
+        const GONE_ROOT: u64 = 0x5_0000;
+        let mut mem = FakeMem::default();
+        mem.add(HUD_ROOT, HUD, ("PlayerStatus_00", "RootPane"), [0.0, 0.0, 3840.0, 2160.0]);
+        mem.add(MENU_ROOT, MENU, ("PaItemMenu_00", "RootPane"), [0.0, 0.0, 3840.0, 2160.0]);
+        mem.add(MENU_PANE, MENU, ("PaItemMenu_00", "N_ItemAll_00"), [-1200.0, 0.0, 800.0, 1200.0]);
+        mem.add(GONE_ROOT, GONE, ("PaCollectMenu_00", "RootPane"), [0.0, 0.0, 3840.0, 2160.0]);
+        let mut ui = Ui::new();
+        let inp = |menus_extended: bool| TickIn {
+            ratio: 21.0 / 9.0,
+            hud_layout: 0,
+            menus_extended,
+            keep_mask: 0x15,
+            keep_forced: false,
+            placements: [DEFAULT_PLACEMENT; 3],
+        };
+        assert!(ui.tick(&inp(false), &mem).changed, "the first shape");
+        for root in [HUD_ROOT, MENU_ROOT, GONE_ROOT] {
+            ui.placed(&mut mem, root, 0, Scope::default());
+        }
+        ui.placed(&mut mem, MENU_PANE, MENU_ROOT, Scope::default());
+        assert!(ui.node(MENU_PANE).is_none(), "a menu's pane is not noted");
+        // (a layout the game let go: its root's address is no longer its)
+        mem.panes.get_mut(&GONE_ROOT).unwrap().layout = 0;
+        assert!(!ui.tick(&inp(false), &mem).changed, "the same shape: nothing to make again");
+        for p in mem.panes.values_mut() {
+            p.dirty = false;
+        }
+        assert!(ui.tick(&inp(true), &mem).changed, "Extended chosen");
+        ui.remake_all(&mut mem);
+        for pane in [HUD_ROOT, MENU_ROOT, MENU_PANE] {
+            assert!(mem.get(pane).dirty, "{pane:#x}: its transform made again when it is next drawn");
+        }
+        assert!(!mem.get(GONE_ROOT).dirty, "a layout let go: left alone");
     }
 
     #[test]

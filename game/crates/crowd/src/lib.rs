@@ -173,9 +173,16 @@ pub(crate) fn gate_open(fpcr: u64) -> bool {
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const FPSR_IN: u32 = native_hook::regs::FPSR_FLAGS;
 
-/// The kernels' resolver of the ranges a routine reads: the host pointer of `[a, a + n)` by the host's range check
-/// alone, or null.
+/// The lowest guest address a kernel may touch, as `hook_read`'s (host/game_guest.c `hos_hook_read`): below it, the
+/// call is declined and the lifted code takes the fault as the game's own, with the guest's PC for the crash report.
+const LOW_GUEST: u64 = 0x10_0000;
+
+/// The kernels' resolver of the ranges a routine reads: the host pointer of `[a, a + n)` by the host's range check,
+/// or null (also for a start below [`LOW_GUEST`]).
 extern "C" fn range(a: u64, n: u64) -> *mut core::ffi::c_void {
+    if a < LOW_GUEST {
+        return core::ptr::null_mut();
+    }
     native_hook::mem::host(a, n).map_or(core::ptr::null_mut(), <*mut u8>::cast)
 }
 

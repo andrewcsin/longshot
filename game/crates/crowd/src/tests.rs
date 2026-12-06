@@ -229,6 +229,27 @@ fn a_capsule_call_declined_writes_nothing() {
 }
 
 #[test]
+fn a_guest_address_below_hook_reads_floor_is_declined() {
+    let _g = test_start(Mode::On);
+    // the score table's cell holding a low address, memory mapped there (as hook_read, the kernels refuse it: the
+    // lifted code takes the fault as the game's own)
+    let mut c = capsule(0.2);
+    let low = 0x8_0000;
+    fake::map(low, 0x1000);
+    fake::write(low, &f32s(&[100.0; 128]));
+    fake::write_u64(CELLS, low);
+    let (table, acc) = (fake::read(low, 512), fake::read(ACC, 16));
+    assert_eq!(run("crowd.capsule", &mut c), 0, "declined: the lifted routine runs");
+    assert_eq!((fake::read(low, 512), fake::read(ACC, 16)), (table, acc), "nothing stored");
+    assert!(fake::marks().is_empty());
+    assert_eq!(c.x[0], POS);
+    stats::flush_now();
+    let refused =
+        stats::total_why(Piece::Capsule, Reason::Kernel(1)) + stats::total_why(Piece::Capsule, Reason::Kernel(2));
+    assert_eq!((stats::total(Piece::Capsule, S::Lifted), refused), (1, 1), "the read or the store resolver refused it");
+}
+
+#[test]
 fn a_neighbour_call_stores_its_tables_in_order() {
     let _g = test_start(Mode::On);
     // apart: the penalty table and the score table, 0 returned

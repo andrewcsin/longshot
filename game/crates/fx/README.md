@@ -5,6 +5,10 @@ unit axes and lengths. The other computes a sound's angle against a listener axi
 The lift handles declined calls. The [native FX reference](../../../docs/dev/reference/native-fx/README.md) covers the
 kernels and their proofs.
 
+**In the game** (2026-12-06): `HOS_NATIVE_FX=check`, with every native area of the run merged and at check, in the
+child Market and child Kakariko, a few minutes each: 0 mismatches. CPU at a 60 fps cap, `main` against the change with
+the process's CPU split by A/B side (A/A noise about ±1 %): -0.52 %.
+
 **Reverb — declines every call in play (delay-line length or place), off.** In check mode the hook answered
 0 of 25,112 calls in the child Market and 0 of 36,736 in child Kakariko. With the callback and site row removed,
 the lifted audio routine runs directly.

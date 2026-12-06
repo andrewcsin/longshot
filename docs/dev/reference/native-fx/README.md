@@ -123,7 +123,9 @@ either wording.
    of memory, x19-x30, SP, the low halves of v8-v15 and the angle's v0 equal to the Arm's; every other register as
    given; FPSR as given, which is what main's lifted code leaves (the Arm's new flags are counted, not compared).
    Declined: nothing written.
-3. **In the game**: not run yet (`HOS_NATIVE_FX=check`, below).
+3. **In the game** (2026-12-06): `HOS_NATIVE_FX=check`, with every native area of the run merged and at check, in the
+   child Market and child Kakariko, a few minutes each: 0 mismatches. CPU at a 60 fps cap, `main` against the change
+   with the process's CPU split by A/B side (A/A noise about ±1 %): -0.52 %.
 
 The checks are not in this repository: they need a dump of the game.
 
@@ -148,5 +150,5 @@ The checks are not in this repository: they need a dump of the game.
   would still answer for them (the crate's README says what an ExeFS patch meets).
 - The reverb's hook is not installed (no row in `ENGINE`, no site row): every reverb call runs lifted. Wired again,
   its kernel would need AVX2 and FMA, and on a CPU without them every reverb call would still run lifted.
-- The child Market and child Kakariko check runs reported zero mismatches. Reverb declined every call before comparison.
-  The [crate README](../../../../game/crates/fx/README.md) gives the counts, interface limits and offline timings.
+- In the play check runs made while it was wired, the reverb declined every call before comparison. The [crate
+  README](../../../../game/crates/fx/README.md) gives the counts, interface limits and offline timings.

@@ -1,4 +1,4 @@
-"""Two per-op / per-draw copies of the replay made cheaper (gpu/vk/vk_replay.cpp payload, gpu/vk/vk_draw.cpp RecordingRes).
+"""Two per-op / per-draw copies of the replay made cheaper (gpu/vk/vk_state_apply.h payload, gpu/vk/vk_draw.cpp RecordingRes).
 
 payload<T> is cut from the source and run: a payload at least as long as T is copied whole, a shorter one is copied for its length
 and the rest of T stays zero, as before. And it is compiled at -O2 to assembly, with payload_short only declared: the copy at T's size
@@ -70,11 +70,11 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cxx", default="clang++")
     a = p.parse_args()
-    replay = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
+    replay = (ROOT / "gpu" / "vk" / "vk_state_apply.h").read_text(encoding="utf-8")   # (the replay's payload, shared)
     fn = block(replay, "T payload(const uint8_t* a, uint32_t bytes) {")
     if "if (bytes >= sizeof v) [[likely]]" not in fn or "payload_short(&v, a, bytes);" not in fn:
         raise SystemExit("FAIL: payload: a payload as long as T is copied at T's size, a shorter one by payload_short")
-    short = block(replay, "[[gnu::noinline, gnu::cold]] void payload_short(void* v, const uint8_t* a, uint32_t bytes) {")
+    short = block(replay, "[[gnu::noinline, gnu::cold]] inline void payload_short(void* v, const uint8_t* a, uint32_t bytes) {")
     draw = (ROOT / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
     res = block(draw, "struct RecordingRes {")
     if "FlatMap<uintptr_t, std::pair<VkBuffer, uint64_t>> c1_at;" not in res:

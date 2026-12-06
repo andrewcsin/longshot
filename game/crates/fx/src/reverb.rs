@@ -1,4 +1,4 @@
-//! The reverb's buffer processor, hooked at its entry (an `entry` site that can return): `f_8372a5a0`, with the sample
+//! The unwired reverb callback for the buffer processor's entry (an `entry` site that can return): `f_8372a5a0`, with the sample
 //! helper `f_8372af30` it calls for two and four channels, as one kernel (SPEC.md: one call processes a buffer).
 //!
 //! The hook binds the routine's arguments (the effect object, the channel count, the block of six sample-buffer
@@ -459,6 +459,7 @@ fn params_changed(p: &Plan) -> bool {
 }
 
 /// `fx.reverb` (entry, can return), first in the reverb's buffer processor.
+#[cfg_attr(not(test), allow(dead_code, reason = "unwired after every observed play call declined; exercised offline"))]
 pub(crate) fn on_reverb(cx: &mut SiteCx<'_, '_>) -> i32 {
     if INSIDE.get() {
         return 0;

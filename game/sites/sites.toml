@@ -760,27 +760,7 @@ shape = "event"
 thread = "worker"
 builds.e0f3ccfa = { fn = "f_808226e0", within = "occ.raster", offset = 0x117c }   # (the way on)
 
-# The effect area on host kernels with HOS_NATIVE_FX (game/crates/fx: its kernels/*.c, and the hooks in src/): the
-# audio engine's reverb and two routines of the effect and sound trigger code, each a whole function an entry site
-# answers when its kernel gives the game's exact results, the lifted code running it otherwise.
-
-[[site]]
-name = "fx.reverb"
-engine = "hos_site_fx_reverb"
-doc = "The audio engine's reverb is about to process a buffer (x0 the effect, w1 the channels, x2 the buffers, w3 the samples); a callback that answers non-zero has done it"
-can_return = true
-shape = "data"
-thread = "worker"
-args = ["x0:ptr:effect", "w1:u32:channels", "x2:ptr:buffers", "w3:i32:count"]
-# e0f3ccfa: the reverb's buffer processor, f_8372a5a0 (called through the audio effect table): its test of the effect's
-# flag, the buffers' first read; the guards: its tests of the channel count and the sample count.
-signature_offset = 0x14
-signature = "394a8008 34000008/ff00001f a9402c4a"   # (the effect's flag read and tested, the buffers read)
-guards = [
-    { offset = 0x24, signature = "7100183f" },   # (the channel count tested)
-    { offset = 0x2c, signature = "7100047f" },   # (the sample count tested)
-]
-builds.e0f3ccfa = { fn = "f_8372a5a0" }
+# HOS_NATIVE_FX replaces the two effect and sound trigger routines at entry.
 
 [[site]]
 name = "fx.emitterAxes"

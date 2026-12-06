@@ -34,6 +34,9 @@ pub(crate) enum Piece {
 pub(crate) const PIECES: usize = 3;
 
 impl Piece {
+    pub const WIRED: [Piece; 2] = [Piece::Emitter, Piece::Angle];
+
+    #[cfg(test)]
     pub const ALL: [Piece; PIECES] = [Piece::Reverb, Piece::Emitter, Piece::Angle];
 
     /// As the log names it: the piece and its game routine.
@@ -354,13 +357,10 @@ fn log_line(t: &Counts) {
     let check = crate::mode() == crate::Mode::Check;
     let mut lines = Lines::new(format!("fx (HOS_NATIVE_FX={})", if check { "check" } else { "1" }));
     let mut mism = 0;
-    for k in Piece::ALL {
+    for k in Piece::WIRED {
         let s = |x: S| t[k as usize][x as usize];
         mism += s(S::Mismatch);
         let mut part = format!(" {}: calls {}, native {}", k.name(), s(S::Calls), s(S::Native));
-        if k == Piece::Reverb {
-            part += &format!(" (no-ops {})", s(S::Noop));
-        }
         part += &format!(", under FZ {}, lifted {}", s(S::Fz), s(S::Lifted));
         if check {
             part += &format!(
@@ -391,7 +391,7 @@ pub(crate) fn end() {
     commit();
     let t = snapshot();
     log_line(&t);
-    for k in Piece::ALL {
+    for k in Piece::WIRED {
         table(&t, k).log(&format!("fx declines {}", k.name()));
     }
 }

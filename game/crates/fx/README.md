@@ -1,10 +1,23 @@
 # fx
 
-The audio engine's reverb and two routines of the effect and sound triggers on host kernels (`HOS_NATIVE_FX`, on by
-default): the reverb over a buffer of two, four or six channels, an effect's matrix split into unit axes and lengths,
-and a sound's angle against an axis of the listener as a fraction between two limits run on host code that gives the
-game's results bit for bit, and the lifted code runs whatever a kernel or its hook declines. What each piece is, how
-its kernel was written and what was proven: [docs/dev/reference/native-fx](../../../docs/dev/reference/native-fx/README.md).
+With `HOS_NATIVE_FX` on (the default), two trigger routines run on host kernels. One splits an effect's matrix into
+unit axes and lengths. The other computes a sound's angle against a listener axis as a fraction between two limits.
+The lift handles declined calls. The [native FX reference](../../../docs/dev/reference/native-fx/README.md) covers the
+kernels and their proofs.
+
+**Reverb — declines every call in play (delay-line length or place), off.** In check mode the hook answered
+0 of 25,112 calls in the child Market and 0 of 36,736 in child Kakariko. With the callback and site row removed,
+the lifted audio routine runs directly.
+
+For each active stage of an unmuted effect, the kit requires a signed length of 1 through 2^24 cells and every
+entry read or write position in `[0, length)`, including the separate stage-one cell read position. The hook also
+assigns this decline reason to unequal guest-to-host address biases, which the production host's single window rules
+out. The play logs count the shared reason without recording the stage, line, length or position. All 320 ordinary
+offline fixtures enabled both stages and met the bounds. Their timing below measures that input domain.
+
+An amended kit needs a failing play entry to identify the field and its meaning. Specify the actual cells accessed
+from that entry, how each cursor advances and wraps, and the mapped storage those accesses require. Preserve the
+entry cursor for its first access and decline before writing if any access cannot be validated.
 
 ## Main parts
 
@@ -29,7 +42,7 @@ One piece can be left out alone: its row in `lib.rs`'s `ENGINE` and its site's r
 Median nanoseconds per call on a Ryzen 9 5900X running Windows 11. The offline harness ran 320 ordinary inputs
 per piece through main's lift and the branch's production site with the switch off and on, interleaving all three
 variants on one core per run. Total CPU use averaged below 10% during each accepted run. The trigger runs
-used logical core 6. Reverb used core 14 and reports the median of three run medians.
+used logical core 6. The historical reverb timing used core 14 and reports the median of three run medians.
 
 | Site | Main | Off | On | Rounds |
 |---|---:|---:|---:|---:|
@@ -57,9 +70,7 @@ platforms (tools.lock's llvm-mingw on Windows, clang on Linux).
 The trigger kernels are built at the game's level (`-Ctarget-cpu`'s; the target's baseline when cargo is run without
 one) and have plain x86-64 forms beside their AVX and FMA ones: they answer at every level. The reverb's kernel works
 with AVX2 and FMA only: it is built for x86-64-v3 under a name of its own (`fx_reverb_process_v3`) and called only on a
-CPU that has both, asked once at run time (`src/ffi.rs`, `reverb_fast`). A release is built at x86-64-v3, a release's
-CPUs have both, and its reverb calls are answered; on a CPU without them every reverb call runs lifted, its no-ops
-too (the reason, "kernel: this build has no AVX2 and FMA", in the `fx declines` line).
+CPU that has both in offline tests (`src/ffi.rs`, `reverb_fast`).
 
 ## The float status
 
@@ -77,15 +88,11 @@ when the build collects it (`build-driver`'s `clashes::refuse`, hooks.md "ExeFS 
 
 - A patch that writes any word an `fx.*` site is found or placed by is refused whole: the build leaves that patch file
   out (the Mods tab says "cannot be applied"), whatever `HOS_NATIVE_FX` is. Every position of a signature or a guard
-  counts, a masked one too. The words: `fx.reverb`'s entry, its signature at +0x14, +0x18 and +0x1c, its guards at
-  +0x24 and +0x2c; `fx.emitterAxes`'s entry and +0x4 (its signature) and its guard at +0x14; `fx.angle`'s entry (its
-  signature) and its guards at +0xdc, +0xe0, +0x24c, +0x254, +0x25c and +0x264. So is a patch that makes a signature
-  match a second place. Several files that only together stop a site stop the lift.
-- A patch that writes any other word of the three routines, or of the reverb's sample helper (f_8372af30, whose work the
-  reverb's kernel absorbs), goes in. The hooks do not see it: with `HOS_NATIVE_FX` on, the kernel answers for the
-  routine as shipped, not as patched (the patch has no effect on the calls the kernel answers); `HOS_NATIVE_FX=0` runs
-  the patched code. Check mode would report its differences as mismatches. A patch to the reverb's constants in the
-  image is followed: the hook copies them at each call.
+  counts, a masked one too. The emitter's signature covers its entry and +0x4, with a guard at +0x14. The angle
+  signature covers its entry, with guards at +0xdc, +0xe0, +0x24c, +0x254, +0x25c and +0x264. A patch that makes
+  a signature match a second place is also refused. Several files that only together stop a site stop the lift.
+- A patch that writes any other word of either wired trigger routine goes in. With `HOS_NATIVE_FX` on, the kernel
+  answers for the routine as shipped. `HOS_NATIVE_FX=0` runs the patched code. Check mode reports differences.
 - Whether such a patch should make the hooks stand aside, and how (the build leaving the site out for a patched
   routine, or telling the game which functions code mods change), is a question for the maintainers.
 

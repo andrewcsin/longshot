@@ -71,7 +71,6 @@ cloth.bones	core
 cloth.bonesEnd	core
 occ.raster	core
 occ.rasterEnd	core
-fx.reverb	core
 fx.emitterAxes	core
 fx.angle	core
 movie.frameCount	core

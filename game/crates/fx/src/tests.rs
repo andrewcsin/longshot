@@ -25,6 +25,10 @@ const SP: u64 = TOP + 0x8000;
 
 /// The site's callback run on `c`, as the hook would.
 fn run(site: &str, c: &mut Ctx) -> i32 {
+    if site == "fx.reverb" {
+        // Reverb uses the guest context and never inspects the site ID.
+        return Handler::Fn(reverb::on_reverb).run_for_test(SiteId::by_name("fx.emitterAxes").unwrap(), c);
+    }
     let f = crate::callbacks().into_iter().find(|(s, _)| *s == site).unwrap_or_else(|| panic!("{site}: no callback")).1;
     Handler::Fn(f).run_for_test(SiteId::by_name(site).expect("a site of the table"), c)
 }
@@ -115,7 +119,8 @@ fn the_switch_decides_the_callbacks() {
     for m in [Mode::On, Mode::Check] {
         crate::MODE.store(m as u8, core::sync::atomic::Ordering::Relaxed);
         let sites: Vec<_> = crate::callbacks().into_iter().map(|(s, _)| s).collect();
-        assert_eq!(sites, ["fx.reverb", "fx.emitterAxes", "fx.angle"]);
+        assert_eq!(sites, ["fx.emitterAxes", "fx.angle"]);
+        assert!(SiteId::by_name("fx.reverb").is_none());
         for s in sites {
             assert!(SiteId::by_name(s).is_some(), "{s} is a row of the table");
         }
@@ -546,9 +551,16 @@ fn a_reverb_call_the_hook_cannot_prove_runs_lifted_and_writes_nothing() {
     if !fast() {
         return below_v3_every_reverb_call_runs_lifted();
     }
-    let cases: [Case; 9] = [
+    let cases: [Case; 12] = [
         ("more than 4096 samples", |c| c.x[3] = 4097, Reason::Count),
         ("a place outside its line", |_| fake::write(EFFECT + 0x388, &i32s(&[64])), Reason::Line),
+        ("an empty line", |_| fake::write_u32(EFFECT + crate::layout::S1_LEN, 0), Reason::Line),
+        ("an oversized line", |_| fake::write_u32(EFFECT + crate::layout::S2_A_LEN, (1 << 24) + 1), Reason::Line),
+        (
+            "a negative cell read position",
+            |_| fake::write_u32(EFFECT + crate::layout::S1_CELLS_READ, u32::MAX),
+            Reason::Line,
+        ),
         ("a buffer over a line", |_| fake::write_u64(BLOCK + 8, LINES + 16), Reason::Overlap),
         ("a buffer in the routine's frame", |c| c.x[31] = BUFFERS + 0x420, Reason::Overlap),
         ("the effect's flag in the routine's frame", |c| c.x[31] = EFFECT + 0x2b0, Reason::Overlap),
@@ -822,7 +834,7 @@ fn another_game_build_gets_no_callback() {
     fake::set_build("test", "0123456789abcdef0123456789abcdef01234567");
     assert!(crate::callbacks().is_empty());
     fake::set_build("test", BUILD);
-    assert_eq!(crate::callbacks().len(), 3);
+    assert_eq!(crate::callbacks().len(), 2);
 }
 
 thread_local! {
@@ -913,7 +925,7 @@ fn the_close_logs_the_counts_and_a_declines_line_a_piece() {
             .any(|l| l.starts_with("fx declines angle fraction f_806fe5f0")
                 && l.contains("call: an axis number above 2"))
     );
-    assert!(lines.iter().any(|l| l.starts_with("fx declines reverb f_8372a5a0")));
+    assert!(!lines.iter().any(|l| l.contains("reverb")));
 }
 
 #[test]

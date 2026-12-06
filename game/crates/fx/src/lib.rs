@@ -1,11 +1,11 @@
-//! `HOS_NATIVE_FX`: three routines of the game's effect and sound code on host code, bit for bit. On by default;
-//! `HOS_NATIVE_FX=0` runs all of them lifted.
+//! `HOS_NATIVE_FX`: the emitter axes and angle fraction on host code, bit for bit. On by default.
+//! `HOS_NATIVE_FX=0` runs both lifted.
 //!
 //! The pieces (the kernels are `kernels/*.c`, written from behavioural specs: docs/dev/reference/native-fx/):
 //!
 //! | piece | routine | what | hook |
 //! |---|---|---|---|
-//! | reverb | `f_8372a5a0` (with its sample helper `f_8372af30`) | the audio engine's reverb over a buffer of two, four or six channels, in place, its delay lines and filters carried on | entry, can return ([`reverb`]) |
+//! | reverb | `f_8372a5a0` (with its sample helper `f_8372af30`) | the audio engine's reverb over a buffer of two, four or six channels, in place, its delay lines and filters carried on | unwired ([`reverb`]) |
 //! | emitter axes | `f_8012ba70` | an effect's matrix split into unit axes and lengths, stored in the effect link | entry, can return ([`triggers`]) |
 //! | angle fraction | `f_806fe5f0` | a sound's angle against an axis of the listener's frame as a fraction between two limits (a cone's volume factor) | entry, can return ([`triggers`]) |
 //!
@@ -15,9 +15,9 @@
 //! below the stack pointer) is dead at their return: no caller reads it before writing it
 //! (docs/dev/reference/native-fx/README.md).
 //!
-//! Each hook is a hook site (docs/dev/reference/hooks.md): the `fx.*` rows of `game/sites/sites.toml`. The callbacks
+//! Each installed hook is a hook site (docs/dev/reference/hooks.md): the `fx.*` rows of `game/sites/sites.toml`. The callbacks
 //! are engine callbacks ([`callbacks`], installed at start by `game_core::engine`). Each piece stands alone: its own
-//! kernel file (the two trigger routines share `fxt_kernels.c`), its own module and its own row in [`ENGINE`], so one
+//! kernel file (the two trigger routines share `fxt_kernels.c`), its own module and, when wired, its own row in [`ENGINE`], so one
 //! can be left out without touching the others.
 //!
 //! - `HOS_NATIVE_FX=0`: no callback is installed: every call runs lifted, as without this.
@@ -96,7 +96,7 @@ fn mode_at_call() -> Mode {
         let mode = mode_of(m);
         if mode != Mode::Off {
             host_sys::log::info(&format!(
-                "fx: the reverb, the emitter axes and the angle fraction on the host ({SWITCH}{})",
+                "fx: the emitter axes and the angle fraction on the host ({SWITCH}{})",
                 if mode == Mode::Check {
                     "=check: each call compared with the lifted code, which is kept"
                 } else {
@@ -122,11 +122,7 @@ pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
 }
 
 /// The hooks, one a piece (a piece left out: its row here and its site's rows in `game/sites/sites.toml`).
-const ENGINE: &[(&str, SiteFn)] = &[
-    ("fx.reverb", reverb::on_reverb),
-    ("fx.emitterAxes", triggers::on_emitter_axes),
-    ("fx.angle", triggers::on_angle),
-];
+const ENGINE: &[(&str, SiteFn)] = &[("fx.emitterAxes", triggers::on_emitter_axes), ("fx.angle", triggers::on_angle)];
 
 /// At the close (the game's shutdown): the run's counts, and a line a piece with the reasons calls ran lifted.
 pub fn end() {

@@ -1,7 +1,7 @@
 # Native fx: the reverb and two trigger routines
 
-Three routines of the game's effect and sound code run on host kernels behind `HOS_NATIVE_FX`: the audio engine's
-reverb over a buffer, and two routines of the effect and sound triggers (an effect's matrix split into unit axes and
+This area has three host kernels. The audio engine's reverb is unwired. The two effect and sound trigger routines
+run behind `HOS_NATIVE_FX` (an effect's matrix split into unit axes and
 lengths, and a sound's angle against an axis of the listener as a fraction between two limits). Each is a whole
 function, each kernel was written from a behavioural spec, and each hook hands back only what a caller can see. This
 page says how the kernels were made, how they are hooked, what was proven, and how to test a change. The kernels are
@@ -12,15 +12,15 @@ page says how the kernels were made, how they are hooked, what was proven, and h
 
 | Piece (folder) | Game routine | Site | What the hook hands back |
 |---|---|---|---|
-| Reverb (`reverb`) | f_8372a5a0 with its sample helper f_8372af30, whole | `fx.reverb` (entry, can return) | the six (or four, or two) sample buffers, the effect object's state, the delay lines |
+| Reverb (`reverb`) | f_8372a5a0 with its sample helper f_8372af30, whole | unwired after both play checks declined every call | the six (or four, or two) sample buffers, the effect object's state, the delay lines |
 | Emitter axes (`triggers`, section 1) | f_8012ba70, whole | `fx.emitterAxes` (entry, can return) | the matrix's copy and the 80 bytes of axes and lengths in the effect link |
 | Angle fraction (`triggers`, section 2) | f_806fe5f0, whole | `fx.angle` (entry, can return) | the fraction in v0 (its low float; the rest of the register zero) |
 
-The reverb runs on the audio engine's workers; the two trigger routines on the game's workers. What stays translated:
-every call a kernel or its hook declines (the hooks' reasons are in the `fx declines` lines).
+The lift runs the reverb on the audio engine's workers. The two native trigger routines run on the game's workers.
+Their declined calls run lifted, with reasons in the `fx declines` lines.
 
 Each piece stands alone: its own kernel file (the two trigger routines share `fxt_kernels.c`), its own module in
-`src/` and its own row in `lib.rs`'s `ENGINE`, so one can be left out (its row there and its site's row in
+`src/` and, when wired, a row in `lib.rs`'s `ENGINE`, so one can be left out (its row there and its site's row in
 `game/sites/sites.toml`) without touching the others.
 
 ## What a hook hands back
@@ -58,12 +58,10 @@ one bias from guest to host. A call that fails a check runs lifted.
 
 ## The hooks are hook sites
 
-[hooks.md](../hooks.md) defines the forms. The three `fx.*` rows of `game/sites/sites.toml` say what each is and where
-it is in the supported build; each is an `entry` site that can return. The reverb's signature is its test of the
-effect's flag and its first read of the buffer block, with one guard word each for its tests of the channel count and
-the sample count; the emitter's, its first reads of the matrix, with a guard on the copy's first store (the word the
-hook's overlap test is about); the angle's, its first read of the listener's frame, with guards on its frame's size and
-first read of the point, and one word each on its reads of the spread, the axis numbers and the two limits. The
+[hooks.md](../hooks.md) defines the forms. The two `fx.*` rows in `game/sites/sites.toml` place return-capable entry
+sites in the supported build. The emitter's signature covers its first matrix reads. Its guard identifies the first
+store checked for overlap. The angle's signature covers its first read of the listener's frame, with guards on its
+frame size, first read of the point, and reads of the spread, axis numbers and two limits. The
 callbacks name this build's addresses (`src/layout.rs`), so they are installed only when the game's build is the one
 it names: for another, the sites run lifted. With `HOS_NATIVE_FX=0` no fx callback is installed: every site costs a flag's load.
 
@@ -139,7 +137,7 @@ The checks are not in this repository: they need a dump of the game.
    placed is checked by `cargo test -p sites` and `longshot-builder dev sites`.
 2. A build, then the game with `HOS_NATIVE_FX=check` where sounds and effects play (the child Market: its crowd, its
    torches, its music): every `MISMATCHES` count in the `fx` lines must be 0; the `fx declines` lines at the close say
-   why calls ran lifted, and the reverb's `under FZ` count shows the workers' calls answered under flush-to-zero.
+   why calls ran lifted, with separate counts for each wired trigger.
 3. Speed: main against the change, and the change with `HOS_NATIVE_FX=0` against main; `HOS_AB=HOS_NATIVE_FX=0` flips
    it within one run.
 
@@ -148,4 +146,5 @@ The checks are not in this repository: they need a dump of the game.
 - A code mod that changes these routines away from the words the sites check is not seen at run time: the kernels
   would still answer for them (the crate's README says what an ExeFS patch meets).
 - The reverb kernel needs AVX2 and FMA: on a CPU without them every reverb call runs lifted.
-- Not yet run in the game, measured, or built whole on Linux (its C compiles there).
+- The child Market and child Kakariko check runs reported zero mismatches. Reverb declined every call before comparison.
+  The [crate README](../../../../game/crates/fx/README.md) gives the counts, interface limits and offline timings.

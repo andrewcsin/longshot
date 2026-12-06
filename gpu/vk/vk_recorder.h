@@ -181,8 +181,9 @@ inline bool g_stats_log = true;   // (RX_VK_RECORDER_STATS=0: no stats line ever
 /// slot's reuse, without the wait for the recorder (OwnSlot, below). Read when the mode is: tests change it
 inline bool g_own = false;
 /// (THREAD) RX_VK_RECORDER_RETIRED: a pooled render target's image and views destroyed, when its memory is taken by size, without
-/// the wait for the recorder (Retired, below); on unless =0. Read when the mode is: tests change it
-inline bool g_retired = true;
+/// the wait for the recorder (Retired, below); on unless =0. mode_init sets it from the switch, false until then: a thread that
+/// reads the mode before that store reaches it waits, as with =0 (two threads' mode_init may store it at once). Tests change it
+inline std::atomic<bool> g_retired{false};
 /// (THREAD) RX_VK_RECORDER_IDLE=wait: with nothing to run the recorder spins 20 us, then waits on W itself (WaitOnAddress; the
 /// futex under host/posix's on Linux), and a publish wakes it; unset or spin: the spin above and a condition variable, as before.
 /// Read when the mode is; off again at the recorder's start without the two functions below: tests change it
@@ -229,7 +230,7 @@ inline int mode_init() {
         if (const char* s = getenv("RX_VK_RECORDER_STATS")) g_stats_log = atoi(s) != 0;
         if (const char* s = getenv("RX_VK_RECORDER_SPIN_US")) g_spin_ns = (uint64_t)std::max(1, atoi(s)) * 1000;
         g_own = env_on("RX_VK_RECORDER_OWN");
-        g_retired = env_on_or("RX_VK_RECORDER_RETIRED", 1);
+        g_retired.store(env_on_or("RX_VK_RECORDER_RETIRED", 1), std::memory_order_relaxed);
         const char* idle = getenv("RX_VK_RECORDER_IDLE");
         g_idle_wait = idle && !strcmp(idle, "wait");
         g_parts.store(env_on_or("RX_VK_RECORDER_PARTS", 1), std::memory_order_relaxed);
@@ -250,7 +251,9 @@ inline int mode_init() {
                       g_ring_bytes >> 10, (unsigned long long)(kPartsSpin / 1000),
                       g_poison.load(std::memory_order_relaxed) ? "; packets poisoned once run" : "",
                       g_own ? "; RX_VK_RECORDER_OWN=1" : "",
-                      g_retired ? "" : "; RX_VK_RECORDER_RETIRED=0: a pooled target's destroys wait for the recorder");
+                      g_retired.load(std::memory_order_relaxed)
+                          ? ""
+                          : "; RX_VK_RECORDER_RETIRED=0: a pooled target's destroys wait for the recorder");
     else if (m == THREAD)
         ::mkwvk::logf("vk: RX_VK_RECORDER=thread: vkCmd* packed on the replay thread and run in order by a recorder thread; the "
                       "replay waits for it at each command buffer begin, end and reset, submit, wait, readback, destruction and "
@@ -1151,7 +1154,8 @@ inline constinit thread_local bool t_retired = false;
 /// (RX_VK_RECORDER_RETIRED) whether Retired may let a pooled target's destroys go without the wait: the recorder thread with the
 /// switch on, its ring and thread made or still to be made (broken, every call is made directly, as without the recorder).
 /// do_present keeps its source past its sweep's reading only then; otherwise the sweep reads the GPU at its call, as before
-inline bool retired_on() { return mode() == THREAD && g_retired && !g_rec.broken.load(std::memory_order_relaxed); }
+inline bool retired_on() { return mode() == THREAD && g_retired.load(std::memory_order_relaxed) &&
+                                    !g_rec.broken.load(std::memory_order_relaxed); }
 constexpr bool retired_call(Bound k) { return k == B_vkDestroyImageView || k == B_vkDestroyImage; }
 /// (the producer) the ring's position after all written so far, for Retired; none (never past) without the ring
 inline uint64_t ring_mark() {
@@ -1162,7 +1166,7 @@ struct Retired {
     const bool was = t_retired;
     explicit Retired(uint64_t mark) {
         const Recorder* g = t_prod;
-        t_retired = g_retired && g && g->idle_at(mark);
+        t_retired = g_retired.load(std::memory_order_relaxed) && g && g->idle_at(mark);
     }
     ~Retired() { t_retired = was; }
     Retired(const Retired&) = delete;

@@ -246,6 +246,8 @@ int main(int argc, char** argv) {
     vkx::vkDestroyImageView = fake_destroy_view;
     rec::g_stats_log = false;
     rec::g_parts = c != "retired_drain";   // (retired_drain: RX_VK_RECORDER_PARTS=0's waits)
+    rec::g_retired = c != "env_retired_on";   // (mode_init's on, for the cases that set the mode themselves; each env case
+                                              // starts from the value it must not end with)
     rec::set_mode(rec::THREAD);
     mkwvk::queue_lock_hook = rec::queue_lock_event;
     warm_up();

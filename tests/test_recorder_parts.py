@@ -120,7 +120,10 @@ SOURCE = ("const bool retired = rec::retired_on(); const uint64_t swept_upto = r
           "if (tex) src = tex->image, sw = tex->width, sh = tex->height; "
           "if (tex && retired) tex->last_value = std::max(tex->last_value, std::max(value, swept_upto + 1));")
 SWEEP = "texture_frame(retired ? swept_upto : completed());"
-RETIRED_ON = "inline bool retired_on() { return mode() == THREAD && g_retired && !g_rec.broken.load(std::memory_order_relaxed); }"
+RETIRED_ON = ("inline bool retired_on() { return mode() == THREAD && g_retired.load(std::memory_order_relaxed) && "
+              "!g_rec.broken.load(std::memory_order_relaxed); }")
+RETIRED_T = "t_retired = g_retired.load(std::memory_order_relaxed) && g && g->idle_at(mark);"   # (Retired's reading)
+RETIRED_DECL = "inline std::atomic<bool> g_retired{false};"   # (a thread reading the mode before mode_init's store waits)
 
 
 def present_problems(replay):
@@ -156,6 +159,8 @@ def test_retired_sources():
         raise SystemExit("sources: vk_recorder.h: retired_on as Retired reads it, the recorder thread with the switch on "
                          "and its ring not broken: "
                          + RETIRED_ON)
+    if recorder_code.count(squash(RETIRED_DECL)) != 1:
+        raise SystemExit("sources: vk_recorder.h: RX_VK_RECORDER_RETIRED off until mode_init reads it: " + RETIRED_DECL)
     texture = (VK / "vk_texture.cpp").read_text(encoding="utf-8")
     others = {f.name: f.read_text(encoding="utf-8", errors="replace") for f in sorted(VK.glob("*.cpp")) + sorted(VK.glob("*.h"))
               if f.name not in ("vk_texture.cpp", "vk_recorder.h")}
@@ -279,17 +284,18 @@ def main():
          broken(recorder, "        else if (t_retired && retired_call(k)) return;   // (a pooled target's destroys, the recorder past its mark: Retired)\n",
                 "", "drain")),
         ("Retired ignoring RX_VK_RECORDER_RETIRED", "retired_off",
-         broken(recorder, "t_retired = g_retired && g && g->idle_at(mark);", "t_retired = g && g->idle_at(mark);", "switch")),
+         broken(recorder, RETIRED_T, "t_retired = g && g->idle_at(mark);", "switch")),
         ("Retired ignoring its mark (a packet naming the image still in the ring)", "retired_unrun",
-         broken(recorder, "t_retired = g_retired && g && g->idle_at(mark);", "t_retired = g_retired && g && mark;", "mark")),
+         broken(recorder, RETIRED_T, RETIRED_T.replace("g->idle_at(mark)", "mark"), "mark")),
         ("the mark the published position, not the written one", "retired_unpublished",
          broken(recorder, "return g ? g->w : UINT64_MAX;", "return g ? g->W.load() : UINT64_MAX;", "published")),
         ("retired_on with the recorder broken", "retired_on",
-         broken(recorder, " && !g_rec.broken.load(std::memory_order_relaxed); }", "; }", "broken ring")),
+         broken(recorder, "!g_rec.broken.load(std::memory_order_relaxed); }", "true; }", "broken ring")),
         ("retired_on ignoring the switch", "retired_on",
-         broken(recorder, "return mode() == THREAD && g_retired && !g_rec", "return mode() == THREAD && !g_rec", "on switch")),
+         broken(recorder, "return mode() == THREAD && g_retired.load(std::memory_order_relaxed) &&",
+                "return mode() == THREAD &&", "on switch")),
         ("Retired reading a producer that is not there", "retired_no_recorder",
-         broken(recorder, "t_retired = g_retired && g && g->idle_at(mark);", "t_retired = g_retired && g->idle_at(mark);", "null")),
+         broken(recorder, RETIRED_T, RETIRED_T.replace("&& g &&", "&&"), "null")),
         ("the recorder's position published past a packet before it runs", "retired_unrun",
          broken(recorder, "        size_t len;\n        if (p->run == &fast_pod_sentinel) [[likely]] {",
                 "        R.store(r + (p->run == &fast_pod_sentinel ? (size_t)p->size : (size_t)(reinterpret_cast<const uint8_t*>"
@@ -302,7 +308,8 @@ def main():
          broken(recorder, "        else if (t_retired && retired_call(k)) return;   // (a pooled target's destroys, the recorder past its mark: Retired)\n",
                 "        else if ((t_retired || k == B_vkDestroyImageView) && retired_call(k)) return;\n", "views drain")),
         ("RX_VK_RECORDER_RETIRED not read from the environment", "env_retired_off",
-         broken(recorder, 'g_retired = env_on_or("RX_VK_RECORDER_RETIRED", 1);', "g_retired = true;", "env")),
+         broken(recorder, 'g_retired.store(env_on_or("RX_VK_RECORDER_RETIRED", 1), std::memory_order_relaxed);',
+                "g_retired.store(true, std::memory_order_relaxed);", "env")),
         ("Retired's scope not ended", "retired",
          broken(recorder, "    ~Retired() { t_retired = was; }", "    ~Retired() {}", "scope")),
     )

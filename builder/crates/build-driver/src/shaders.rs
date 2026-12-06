@@ -128,7 +128,11 @@ pub(crate) fn shader_store(windows: bool, get: impl Fn(&str) -> Option<std::ffi:
 /// The environment the game runs in when the builder starts it: without what the launcher (an AppImage's own
 /// variables) and the tools put there (their libraries first on the search path, Python's settings, the build's
 /// switches), so it loads its own SDL and the system's Vulkan, as when the player starts it. The shader store's
-/// switch stays: prepared in one store and played with another, the game folder's cache would start over.
+/// switch stays: prepared in one store and played with another, the game folder's cache would start over. And the
+/// drivers' shader caches are play's (Linux: Longshot's own folders, build_core::driver_caches, which
+/// build_core::run_game names for play): prepared into the shared `~/.cache/nvidia` and played from
+/// `~/.cache/longshot/nvidia`, NVIDIA's driver answers play from an empty cache and the first start builds every
+/// pipeline again (on Windows, 679 s to the title against 28 s with the preparation's driver cache).
 pub fn game_env(cmd: &mut Command) {
     const DROP: [&str; 6] = ["LONGSHOT_", "PYTHON", "APPDIR", "APPIMAGE", "ARGV0", "OWD"];
     for (k, _) in std::env::vars_os() {
@@ -138,6 +142,7 @@ pub fn game_env(cmd: &mut Command) {
         }
     }
     configure_store(cmd);
+    build_core::driver_caches::apply(cmd);
 }
 
 fn progress_of(line: &str) -> Option<f64> {
@@ -1294,6 +1299,32 @@ pub fn not_prepared(r: &Reporter, why: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The preparation's process names every driver shader cache folder that play's does (build_core::run_game's
+    /// driver_caches::apply), so what the preparation's driver compiled is in the cache play asks. Linux: on main the
+    /// preparation named none, its NVIDIA and Mesa caches the shared ones, play's Longshot's own.
+    #[test]
+    fn the_preparation_names_the_driver_caches_play_does() {
+        use std::ffi::OsString;
+        let named = |cmd: &Command| -> Vec<(OsString, OsString)> {
+            let mut v: Vec<_> =
+                cmd.get_envs().filter_map(|(k, v)| Some((k.to_os_string(), v?.to_os_string()))).collect();
+            v.retain(|(k, _)| {
+                ["MESA_SHADER_CACHE_DIR", "MESA_GLSL_CACHE_DIR", "__GL_SHADER_DISK_CACHE_PATH"].iter().any(|n| k == n)
+            });
+            v.sort();
+            v
+        };
+        let mut play = Command::new("longshot");
+        build_core::driver_caches::apply(&mut play);
+        let mut prepare = Command::new("longshot");
+        game_env(&mut prepare);
+        assert_eq!(named(&prepare), named(&play));
+        let mesa_named = ["MESA_SHADER_CACHE_DIR", "MESA_GLSL_CACHE_DIR"].iter().any(|k| std::env::var_os(k).is_some());
+        if cfg!(target_os = "linux") && !mesa_named {
+            assert!(!named(&play).is_empty(), "Linux names Longshot's own Mesa cache for play");
+        }
+    }
 
     #[test]
     fn scene_mode_follows_profile_and_switch_sources() {

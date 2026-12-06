@@ -69,7 +69,8 @@ pub fn window_ptr(base: usize, end: u64, addr: u64, len: u64) -> Option<*mut u8>
 }
 
 /// A host pointer to the `len` guest bytes at `addr`, or `None` when any of them is outside the guest window
-/// (or the range wraps). The pointer is valid for the whole run: the window is mapped once and never moves.
+/// (or the range wraps). The window's address stays fixed for the run. On Windows its pages may be
+/// reserved or decommitted. A direct load can commit them on first touch.
 ///
 /// Inline, with no call into the host: the window's base and end are asked of the host once (both are fixed for the
 /// run) and the check is `hos_guest_range`'s (host/hos.h), so a guest read or write from Rust costs what the C's did.
@@ -108,6 +109,26 @@ pub fn copy_out(addr: u64, out: &mut [u8]) -> bool {
         // SAFETY: the stand-in's range is one of this thread's buffers, out.len() bytes long from p.
         unsafe { core::ptr::copy_nonoverlapping(p.as_ptr(), out.as_mut_ptr(), out.len()) };
         true
+    }
+}
+
+/// Copy exactly the bytes of an ordinary guest load at the point the routine would execute it.
+/// Returns `false` without copying if the start is below guest 0x100000 or outside the window,
+/// or any byte extends past the end. These address checks also apply to an empty read.
+/// Windows' guest fault handler commits a reserved chunk even when the hook performs the load.
+/// Linux maps the whole window readable. A concurrent decommit races the copy just as it races
+/// the lifted load. For check-mode snapshots and speculative probes, use [`copy_out`].
+#[inline]
+#[must_use]
+pub fn hook_read(addr: u64, out: &mut [u8]) -> bool {
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: out is writable for its length. The host validates the complete guest range.
+        unsafe { crate::ffi::hos_hook_read(addr, out.as_mut_ptr().cast(), out.len() as u64) != 0 }
+    }
+    #[cfg(feature = "fake")]
+    {
+        addr >= 0x10_0000 && window_ptr(0, 1 << 39, addr, out.len() as u64).is_some() && copy_out(addr, out)
     }
 }
 

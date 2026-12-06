@@ -38,6 +38,7 @@ pub mod rays;
 pub mod rewards;
 pub mod rules;
 pub mod session;
+pub mod shake;
 pub mod skips;
 pub mod songs;
 pub mod spawn;

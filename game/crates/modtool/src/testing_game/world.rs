@@ -345,6 +345,8 @@ impl World {
         // (game-core keeps Link's tokens and pieces of heart in globals: none counted yet in a new world)
         game_core::player::progress(None, None);
         game_core::texts::fake_reset();
+        // (the camera shake manager, no shake running)
+        game_core::call::shake::fake_manager(true);
         let start = CLOCK.fetch_add(86_400_000_000_000, Ordering::Relaxed);
         host_sys::fake::set_now(start);
         // (each read of the clock moves it on a microsecond: a script that never returns reaches its deadline, as the

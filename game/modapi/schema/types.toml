@@ -1544,6 +1544,52 @@ fields = [
   { name = "radius", type = "number", doc = "How far from the position to look, in metres, along the ground and up and down alike: more than 0, at most 50; left out, 2." },
 ]
 
+[[enum]]
+name = "CameraShakePattern"
+since = "0.1"
+doc = """The game's camera shake patterns (`game::camera::CameraShakePatternType`), in its order: its flows use `converge00`, `converge01`, `sin01`, `converge02` and `fastLoop00`."""
+values = [
+  { name = "oneTime", doc = "The game's `OneTimeShake`." },
+  { name = "converge00", doc = "The game's `Converge00`: its flows' most used." },
+  { name = "converge01", doc = "The game's `Converge01`." },
+  { name = "sin00", doc = "The game's `Sin00`." },
+  { name = "sin01", doc = "The game's `Sin01`." },
+  { name = "stairs00", doc = "The game's `Stairs00`." },
+  { name = "ceilingClipper", doc = "The game's `CeilingClipper`." },
+  { name = "converge02", doc = "The game's `Converge02`." },
+  { name = "pattern08", doc = "The game's pattern 8 (unnamed in the game)." },
+  { name = "rollingRock", doc = "The game's `RollingRockShake`." },
+  { name = "converge03", doc = "The game's `Converge03`." },
+  { name = "fastLoop00", doc = "The game's `FastLoop00`." },
+  { name = "boxLandSmall", doc = "The game's `BoxLandSmall`." },
+  { name = "blocked", doc = "The game's `Blocked`." },
+  { name = "boxLandCompact", doc = "The game's `BoxLandCompact`." },
+  { name = "converge04", doc = "The game's `Converge04`." },
+  { name = "sin02Jabujabu", doc = "The game's `Sin02Jabujabu`." },
+]
+
+[[record]]
+name = "CameraShakeOptions"
+since = "0.1"
+options = true
+doc = "How `camera.shake` shakes: each field left out takes its default."
+fields = [
+  { name = "pattern", type = "CameraShakePattern", doc = "The pattern: `converge00` when left out." },
+  { name = "power", type = "number", doc = "How strong, above 0 up to 10: the game's flows use 0.05 to 3; 1 when left out." },
+  { name = "loops", type = "int", doc = "How many times the pattern plays, 1 to 100: 1 when left out." },
+  { name = "endless", type = "bool", doc = "Until `stopShake` (or the mod stopping) instead of `loops` times: false when left out." },
+  { name = "rumble", type = "bool", doc = "The controller rumbles with it: false when left out." },
+]
+
+[[record]]
+name = "CameraStopShakeOptions"
+since = "0.1"
+options = true
+doc = "How `camera.stopShake` stops."
+fields = [
+  { name = "frames", type = "number", doc = "Eased out over this many game frames, 0 to 600: 0 (at once) when left out." },
+]
+
 # ---- handles a call gives that the mod releases (the grammar: the handles above) ----
 
 [[handle]]

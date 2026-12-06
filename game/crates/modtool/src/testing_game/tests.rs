@@ -454,6 +454,61 @@ update.on(() => log.info(`exp ${flags.evaluate("Door_IsAfter_Step01_Exp")} ${fla
 }
 
 #[test]
+fn the_camera_shakes_in_play_and_a_shake_stops() {
+    let s = Scratch::new("shake");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read", "camera.write"] }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"import camera from "longshot/camera";
+import { state, update } from "longshot/game";
+import log from "longshot/log";
+let n = 0;
+let id = null;
+update.on(() => {
+  if (state().mode !== "play") {
+    if (n > 0) log.info(`title ${camera.shake()}`);
+    return;
+  }
+  n += 1;
+  if (n === 1) {
+    id = camera.shake({ pattern: "sin01", power: 0.5, endless: true, rumble: true });
+    log.info(`shake ${typeof id} ${camera.shakeRunning(id)}`);
+  }
+  if (n === 2) {
+    log.info(`stop ${camera.stopShake(id, { frames: 30 })} ${camera.shakeRunning(id)} ${camera.stopShake(id)}`);
+    for (const bad of [{ power: 0 }, { loops: 0 }]) {
+      try { camera.shake(bad); } catch (e) { log.info(`bad ${e.name}`); }
+    }
+    log.info(`left ${camera.shake({ pattern: "pattern08" })}`);
+  }
+});"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "shake": async (game, assert) => {
+    game.enterMap("test-field");
+    await game.frames(3);
+    game.toTitle();
+    await game.frames(1);
+    const said = game.logs.map((l) => l.text).filter((t) => /^(title|shake|stop|bad|left) /.test(t));
+    assert.deepEqual(said.slice(0, 6), ["shake number true", "stop true false false", "bad ArgumentError", "bad ArgumentError", "left 20", "title null"]);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "shake").status, Status::Passed, "{r:#?}");
+    // The shake it left running (not endless; the fake's second id, 20) was stopped when the mod stopped.
+    assert!(!game_core::call::shake::running(20), "the shake it left still runs");
+}
+
+#[test]
 fn flags_settings_and_the_ui_as_the_mod_wrote_it() {
     let s = a_mod(
         "ui",

@@ -281,6 +281,8 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "camera" | "camera.state" | "camera.state.fov" | "camera.override" => state_has(st::MODE),
         // (the core's lens: through camera.lens, above)
         "camera.setFovScale" => state_has(st::MODE),
+        "camera.shake" | "camera.stopShake" => state_has(st::MODE) && game_core::call::shake::available(),
+        "camera.shakeRunning" => game_core::call::shake::available(),
         // (a rig's options: each through its site, above)
         "camera.override.near" => state_has(st::MODE),
         // (the view site writes a rolled view's matrix; the lens is put on the projection's rows at the jitter sites)

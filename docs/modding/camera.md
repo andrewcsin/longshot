@@ -232,6 +232,25 @@ does `hideGameHud()` (Longshot gives both only on the game build whose pause and
 [docs/dev/reference/camera.md](../dev/reference/camera.md)). Guard them as above, as the example does, and the photo mode
 works there too, flying over a world that goes on.
 
+## Shaking the camera: camera.shake
+
+```js
+import camera from "longshot/camera";
+camera.shake({ pattern: "converge00", power: 0.5 });          // a jolt, as a rock landing
+const quake = camera.shake({ pattern: "sin01", power: 0.2, endless: true, rumble: true });
+// ...
+camera.stopShake(quake, { frames: 30 });                       // eased out over half a second
+```
+
+- It is the game's own shake, the one its cutscenes and falling rocks play (their flows' `EventTriggerRequestCameraShake`
+  steps), with its patterns (`CameraShakePattern`; the flows use `converge00`, `converge01`, `sin01`, `converge02` and
+  `fastLoop00`), a `power` (the flows use 0.05 to 3), `loops`, and the controller's rumble if `rumble`.
+- It answers the shake's id, for `stopShake` and `shakeRunning`; null when the game is not in play or refuses it. The
+  game holds eight shakes at once, its own included. An `endless` shake runs until `stopShake`. Any shake still running
+  when the mod stops is stopped: a pattern may run past its `loops` (`pattern08` does).
+- It shakes the game's camera: a mod's `override` view does not shake. No claim: shakes add up.
+- `has("camera.shake")` says whether this build has it.
+
 ## Testing a camera mod in the fake game
 
 ```js
@@ -246,6 +265,7 @@ works there too, flying over a world that goes on.
 
 `game.camera.set(view)` is the game's camera from then on (`null`: none), `game.camera.view` the view the game would draw
 (its `fov` after the mods' `setFovScale`, as the game's lens draws it).
+In the fake game a shake runs until `stopShake` (it does not count its loops), and `shake` answers null out of play.
 `game.claimHeldBy("camera", "other/mod")` makes another mod hold the camera. `game.paused` and `game.hudHidden` say
 whether the mod holds the game still and its HUD hidden; the fake game, like the game, can do both, and
 `game.allowPause(false)` and `game.allowHideHud(false)` make it a game build that cannot (or `new FakeGame({ pausable:

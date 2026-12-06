@@ -132,6 +132,24 @@ screen-space lighting (its light shafts, its bloom) is worked out per tile, so i
 - Hiding Link's head for first person: only the whole model's shown byte is known. A small `near` (about 0.2 m) is the
   stand-in that keeps the inside of the head out of view.
 
+## The camera shake (camera.shake)
+
+`game_core::call::shake` (build e0f3ccfa). The game's shake manager, `[0x84e40c08]`, holds eight shakes (slot pointers
+at +0x200, each with its generation at +0x7c and an in-use byte at +0x8c; flags +0x250 bit 13 = it takes shakes). The
+behaviour-tree node `OneShotGenericRequestCameraShake` (main 0x828ff640) fills a 0x3c-byte request on its stack and calls
+`f_82bad190(manager, &request, _)` (the third argument is unread): apply type +0x00 (0 `TransPos`), from-an-event +0x04,
+`ShakeYDir` +0x10, `ShakePos` +0x1c, `ImpactRange` +0x28, `Power` +0x2c, `LoopEndCount` +0x30, pattern +0x34 (0 to 16),
+`IsEnduring` +0x38, `IsDisAttenuation` +0x39, `IsRumbleController` +0x3a. It answers generation × 10 + slot, or -1. The
+stop node (0x828ff830) reads the id and the damp frames (a float) through its input pointers and calls `f_82bad560(manager,
+id, s0)`, which leaves an id whose slot moved on alone; the binding calls the node with a node record of its own, as a
+binding cannot pass a float. Both take the manager's mutex (+0x2c8) for the slot search only: the API calls them on the
+main thread. A request from outside an event (+0x04 = 0) is also refused while the game's state says so.
+
+Every shake a mod starts is a live effect, ended without a stop once the shake is seen to end (checked at the mod's next
+`shake`), so a mod that stops stops any shake still running, and says so in the game's log (`mods: <mod>: its camera
+shake <id> stopped with it (running after: false)`). A pattern may run past its `LoopEndCount`: in the game
+(kokiri-start, power 1, 1 loop) `pattern08` was still running 90 frames on, while the others ended within 1 to 60.
+
 ## Pause and the HUD
 
 Both are asked for and given back on the game's main thread at the acquire phase, counted over all mods (32 pauses and

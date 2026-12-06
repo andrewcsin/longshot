@@ -3,6 +3,9 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -48,7 +51,9 @@ void vkDestroyPipeline(VkDevice, VkPipeline p, const VkAllocationCallbacks*) {
 void logf(const char*, ...) {}
 struct Program {
     uint64_t key = 0;
+    bool failed = false;
     std::atomic<VkPipeline> compute_pipeline{VK_NULL_HANDLE};
+    std::atomic<int> compute_state{0};
 };
 struct NvnState { uint32_t words[64]{}; };   // (copied into the job, as the draw's state is)
 struct Targets { int n = 1; };
@@ -69,6 +74,34 @@ void jobs_push(std::function<void()> fn, bool = false, const std::atomic<bool>* 
     queued.push_back(std::move(fn));
 }
 void gpl_build_cold(const Program&, const NvnState&, const Targets&, VkPrimitiveTopology, int, uint64_t) {}
+// (the dispatch's compute job: what its build reads besides the program)
+std::atomic<int64_t> st_pipelines{0}, st_pipeline_us{0}, pcache_built_since_save{0};
+bool program_cache_complete(const Program&) { return true; }
+VkPipeline compute_pipeline_cached(const Program& p, bool) { return p.key & 1 ? handle<VkPipeline>(p.key << 4 | 1) : VK_NULL_HANDLE; }
+VkComputePipelineCreateInfo compute_pipeline_info(const Program&, bool) {
+    VkComputePipelineCreateInfo ci{};
+    ci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+    return ci;
+}
+bool intel_quick_compute() { return false; }
+VkResult cached_compute(const VkComputePipelineCreateInfo*, VkPipeline* out) {
+    *out = handle<VkPipeline>(0x777);
+    return VK_SUCCESS;
+}
+void jobs_push_serial(std::function<void()>, std::function<void()> = {}, bool = false) {}
+void compute_optimize(Program&) {}
+
+// ---- vk_jobs.cpp's state, for its jobs_notify and jobs_wait (cut below): no worker here, nothing queued
+std::mutex mu;
+std::condition_variable done_cv;
+struct Entry {
+    std::function<void()> fn;
+    const std::atomic<bool>* flag;
+};
+std::deque<Entry> queue, late;
+std::atomic<int> pending{0};
+void run_guarded(std::function<void()>& fn) { fn(); }
+/* JOBS */
 
 // ---- every context object of the translator's files, poisoned: their accessors read the bound context's slots
 struct Poisoned { int x = 0; };
@@ -84,6 +117,15 @@ void run_job(PipeEntry* e, const Program* p, const NvnState& s, const Targets& a
     job->e = e, job->p = p, job->s = s, job->at = at, job->topo = topo, job->cold[0] = 0, job->cold[1] = 0;
     job->predicted = predicted;
     /* JOB_BUILD */;
+    build();
+}
+/// the dispatch's compute job (on_worker: a program read without its code, whose pipeline the worker asks the caches for), made
+/// as dispatch makes it and run here
+void run_compute_job(Program& prog, bool on_worker) {
+    const Program* job = &prog;
+    static const bool serial = false;   // (dispatch's: not Intel's one-at-a-time builds)
+    std::shared_ptr<std::atomic<uint8_t>> made_how = std::make_shared<std::atomic<uint8_t>>(0);
+    /* COMPUTE_BUILD */;
     build();
 }
 }  // namespace mkwvk
@@ -237,6 +279,39 @@ void job_reads_no_context_state() {
     CHECK(e.how.load() == 3);
 }
 
+void compute_job_reads_no_context_state() {
+    Program cached, compiled;
+    cached.key = 0x91, compiled.key = 0x92;
+    on_poisoned_thread([&] {
+        run_compute_job(cached, true);
+        run_compute_job(compiled, false);
+    });
+    CHECK(cached.compute_state.load() == 2 && !cached.failed && cached.compute_pipeline.load() == handle<VkPipeline>(0x91 << 4 | 1));
+    CHECK(compiled.compute_state.load() == 2 && !compiled.failed && compiled.compute_pipeline.load() == handle<VkPipeline>(0x777));
+}
+
+/// (Important, review of 3a) an entry its maker readies with no job (kept, cached, linked, synchronous): a draw on another thread
+/// already waiting for it in jobs_wait wakes
+void ready_without_job_wakes_waiter() {
+    PipeEntry e;
+    std::atomic<bool> waiting{false}, woke{false};
+    std::thread drawer([&] {
+        waiting = true;
+        jobs_wait(e.ready);
+        woke = true;
+    });
+    while (!waiting.load()) std::this_thread::yield();
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));   // (the drawer asleep in jobs_wait by now)
+    pipe_ready(&e);
+    for (int i = 0; i < 1000 && !woke.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    if (!woke.load()) {
+        std::fprintf(stderr, "FAIL: %s: the draw waiting for the entry was not woken in 10 s\n", which);
+        std::fflush(stderr);
+        std::_Exit(1);   // (the drawer cannot be joined)
+    }
+    drawer.join();
+}
+
 /// (the instrument: a context object read on the poisoned thread ends the process, as job_reads_no_context_state relies on)
 void poison_trips() {
     on_poisoned_thread([] { std::printf("%d\n", POISON_PROBE().x); });
@@ -249,6 +324,8 @@ int main(int argc, char** argv) {
     if (c == "one_build_per_key") one_build_per_key();
     else if (c == "compute_publish_once") compute_publish_once();
     else if (c == "job_reads_no_context_state") job_reads_no_context_state();
+    else if (c == "compute_job_reads_no_context_state") compute_job_reads_no_context_state();
+    else if (c == "ready_without_job_wakes_waiter") ready_without_job_wakes_waiter();
     else if (c == "poison_trips") poison_trips();
     else return std::fprintf(stderr, "no case %s\n", c.c_str()), 2;
     std::printf("PASS: %s\n", c.c_str());

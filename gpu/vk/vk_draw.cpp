@@ -1857,6 +1857,12 @@ bool pipe_entry_put(uint64_t key, VkPipeline made) {
     std::unique_lock lk(pipelines_mu);
     return pipelines.try_emplace(key, std::move(e)).second;
 }
+/// (longshot) e made ready here, by the thread that made it (no job: a cached, kept, linked or synchronous pipeline, or none):
+/// a draw on another thread waiting for it in jobs_wait wakes, as it does when a job sets it (vk_jobs.h)
+void pipe_ready(PipeEntry* e) {
+    e->ready.store(true, std::memory_order_release);
+    jobs_notify();
+}
 /// (longshot) A compute program's pipeline published: the first one made is the program's for the session (a recording may hold
 /// it); one made after it, by another thread that built it meanwhile, is destroyed here by its maker, never seen. true: made is
 /// the program's now (or both are null)
@@ -3869,7 +3875,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
         }
         if (kept) {
             e->pipeline = kept;
-            e->ready.store(true, std::memory_order_release);
+            pipe_ready(e);
             census.pipes_taken++;
             return remember(e);
         }
@@ -3879,7 +3885,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
             const quick_pipe::Raise asking(ask_start_first);
             if (const VkPipeline pl = build_graphics(p, s, at, topo, -1, &cold)) {
                 e->pipeline = pl;
-                e->ready.store(true, std::memory_order_release);
+                pipe_ready(e);
                 return remember(e);
             }
             census.load_pipes_cold++;
@@ -3893,7 +3899,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
     static const bool sync = env_on("RX_VK_SYNC_PIPELINES");
     if (sync) {
         if (program_cache_complete_graphics(p)) e->pipeline = build_graphics(p, s, at, topo);
-        e->ready = true;
+        pipe_ready(e);
         return remember(e);
     }
     // (linked here, from the libraries: the draw goes ahead, and the worker's full build replaces it when it is done. Not linked
@@ -3901,7 +3907,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
     uint64_t cold[2]{};
     if (gpl_wanted() && !p.fallback) {
         if (!program_cache_complete_graphics(p)) {
-            e->ready.store(true, std::memory_order_release);
+            pipe_ready(e);
             return remember(e);
         }
         const auto t0 = std::chrono::steady_clock::now();
@@ -3910,7 +3916,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
         st_links++;
         if (linked) {
             e->pipeline = linked;
-            e->ready.store(true, std::memory_order_release);
+            pipe_ready(e);
         }
     }
     struct Job {
@@ -4415,8 +4421,19 @@ std::mutex sampler_mu;
 /// (longshot, sampler_mu held) The retired samplers the GPU is done with (the timeline at completed), and no context's op may
 /// still hold, destroyed
 void samplers_reap(uint64_t completed) {
-    std::erase_if(sampler_book.retired, [completed](const SamplerBook::Retired& r) {
-        if (!r.after || r.after > completed || !ctx_all_past(r.epoch)) return false;
+    auto& retired = sampler_book.retired;
+    // (in retirement order, so their epochs ascend and ctx_all_past holds for a first part of them: found with log2(n) walks
+    // of the contexts, not one walk each)
+    size_t lo = 0, hi = retired.size();
+    while (lo < hi) {
+        const size_t mid = lo + (hi - lo) / 2;
+        if (ctx_all_past(retired[mid].epoch)) lo = mid + 1;
+        else hi = mid;
+    }
+    if (!lo) return;
+    const uint64_t past = retired[lo - 1].epoch;
+    std::erase_if(retired, [completed, past](const SamplerBook::Retired& r) {
+        if (r.epoch > past || !r.after || r.after > completed) return false;
         vkDestroySampler(dev.device, r.s, nullptr);
         return true;
     });

@@ -12,6 +12,10 @@ tests/pipe_map_threads_test.cpp, with the real code cut from vk_draw.cpp and vk_
 - job_reads_no_context_state (M1 plan, Review Focus 4): graphics_pipeline's job, run on a thread whose bound context is a page
   nothing may read, with every context object of the translator's files standing in as one of that context's: it builds and
   publishes the entry without reading it;
+- compute_job_reads_no_context_state: the dispatch's compute job (from the caches on the worker, and compiled), run the same
+  way: it publishes the program's pipeline without reading the context;
+- ready_without_job_wakes_waiter: an entry its maker readies with no job (pipe_ready: kept, cached, linked or synchronous)
+  wakes a draw already waiting for it in vk_jobs.cpp's jobs_wait (cut with jobs_notify);
 - poison_trips: a context object read on that thread ends the process (the instrument the case above relies on).
 
 python -I -B tests/test_pipe_map_threads.py --headers <Vulkan headers> [--cxx clang++]
@@ -31,7 +35,8 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 RUN_ALL_ALONE = True   # (it races threads)
 
 ROOT = Path(__file__).resolve().parents[1]
-CASES = ("one_build_per_key", "compute_publish_once", "job_reads_no_context_state", "poison_trips")
+CASES = ("one_build_per_key", "compute_publish_once", "job_reads_no_context_state", "compute_job_reads_no_context_state",
+         "ready_without_job_wakes_waiter", "poison_trips")
 
 
 def fixture():
@@ -40,6 +45,10 @@ def fixture():
     gp = block(draw, "PipeEntry* graphics_pipeline(")
     job_struct = block(gp, "struct Job {")
     job_build = block(gp, "auto build = [job] {")
+    dispatch = block(draw, "void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect,")
+    compute_build = block(dispatch, "auto build = [job, on_worker, made_how] {")
+    jobs = (ROOT / "gpu/vk/vk_jobs.cpp").read_text(encoding="utf-8")
+    jobs = block(jobs, "void jobs_notify() {") + "\n" + block(jobs, "bool jobs_wait(const std::atomic<bool>& flag) {")
     # (the context objects of every translator file: TLS_OBJECTs and STREAM_OBJECTs, by name)
     poison = []
     for f in sorted((ROOT / "gpu/vk").glob("*.cpp")):
@@ -49,6 +58,7 @@ def fixture():
         raise SystemExit("FAIL: vk_draw.cpp has no TLS_OBJECT(dcx, ...): this check needs another probe")
     text = (ROOT / "tests/pipe_map_threads_test.cpp").read_text(encoding="utf-8")
     text = text.replace("/* POISON */", "\n".join(sorted(set(poison))) + "\n#define POISON_PROBE dcx")
+    text = text.replace("/* JOBS */", jobs).replace("/* COMPUTE_BUILD */", compute_build)
     return text.replace("/* PIPE_MAP */", pipe_map).replace("/* JOB_STRUCT */", job_struct).replace("/* JOB_BUILD */", job_build)
 
 

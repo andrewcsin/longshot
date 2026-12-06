@@ -22,8 +22,8 @@ The crate's `build.rs` compiles them into the game's Rust. The hooks are in `gam
 Every installed site is an `entry` site that can return. Declined calls and unwired routines run lifted.
 
 Each piece has its own kernel and Rust module. The installed pieces also have rows in `lib.rs`'s `ENGINE` and
-`game/sites/sites.toml`. The tolerance test of three vectors (f_803be11c) also has a kit and was left unwired
-after it measured slower than main's lift.
+`game/sites/sites.toml`. The tolerance test of three vectors (f_803be11c) was given a kit too; it measured slower
+than main's lift and is not in this change (neither its kit nor a kernel).
 
 ## What a hook hands back
 
@@ -64,8 +64,10 @@ triangle's unit pair) read at each call. A call that fails a check runs lifted.
 
 [hooks.md](../hooks.md) defines the forms. The four native physics entry rows of `game/sites/sites.toml` say what each is
 and where it is in the supported build. Each signature is the routine's first reads of its arguments or of a cell the
-hook reads too (at most four words, each found once in the image). The guards identify the module's data a hook names
-where the routine forms or reads it (the initial bound's address or the constants' cell).
+hook reads too (at most four words, each found once in the image). The vertex box's and the EPA box's guard is the
+initial bound's address being formed (two words: the page's, its page bits masked, and the low bits'). The world box's
+signature holds its read of the constants' cell (the address's low 12 bits only); no guard covers the word that forms
+the cell's page, so an ExeFS patch that changes only that word passes the clash check.
 The callbacks in `src/layout.rs` name addresses from the supported build, and only that build installs them.
 With `HOS_NATIVE_PHYSICS=0`, the sites run lifted and each site still checks its flag.
 
@@ -115,6 +117,11 @@ case's inputs, the expected bytes and the kernel's, the same feedback the cloth'
 None was given game code, its disassembly or a dump; the expected bytes of a failed case are the only game results a
 run could see, and only through that output. `BRIEF.md` in each folder holds the prompt of every pass that wrote the
 kernel, first pass first.
+
+The specs hold no instruction words, registers or addresses of the routines, but they do name numeric values the
+routines compute with, as part of the behaviour: single encodings such as the body box's `SPEED_SCALE` and
+`SWEEP_RATIO`, the contact set-up's `0x5f7f0000` bound and `0x1fbb4000` square-root estimate, and the words of the
+body box's stream records (`0x03000010`). The kernels written from them carry the same values.
 
 The kernels began as fresh passes given their kits alone. Where a kit was amended after an earlier kernel was
 written (the flush-to-zero class, the body box's QC, the support point's ties), a fresh run from the amended kit

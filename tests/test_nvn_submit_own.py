@@ -30,6 +30,9 @@ fixture replays the queue when a case says, as the render thread does behind the
     AddControlMemory or the sweep). HOS_NVN_DEFER_COPY=0 must fail: the other rewrites the recording in place.
   - concurrent-same: the same with the arrays unchanged: the other still replays a copy (the first holds the recording, and
     marked by the other, whose push came first, its mark would be passed while the first waits).
+  - copied: a submission that replays a copy leaves the recording alone once copied: between the copy and the mark (the
+    fixture's hos_vcore_away) the recording's block is used again and holds bytes that read as this submission's token, which
+    a mark of the recording would overwrite (the game may release a recording while another thread submits it).
   - first: the game rewrites the arrays between the recording and its first submit: that submit's binds, with the switch on
     or off.
   - settle: a copy for the second submission; once the replay passed the first (the last that replays the recording itself),
@@ -52,7 +55,7 @@ fixture replays the queue when a case says, as the render thread does behind the
 
 Broken builds, one per change, each must fail its case: a recording another submission holds taken over
 (concurrent-same); the copies not let go at a submission that makes one (concurrent); the inlined bind charged its
-whole record (inline); a first submit's binds not resolved (first); every handle's recording marked, a copy's too (settle); a held mark read as outstanding while anything is held (held-settle) or as the last flush's (held-behind); the bind after a release not noted, let go while still
+whole record (inline); a first submit's binds not resolved (first); every handle's recording marked, a copy's too (settle); a copy's submission marking its recording (copied); a held mark read as outstanding while anything is held (held-settle) or as the last flush's (held-behind); the bind after a release not noted, let go while still
 bound, or kept after a null bind (program-released); a program bound at its release not noted, or a null bind not recorded
 (program); a program bound on a game queue's state not counted (program-queue). The present's call of release_rebound is checked in the source.
 
@@ -216,6 +219,9 @@ void fx_free_dead(void) {
     free_dead_copies(0);
     ReleaseSRWLockExclusive(&copy_lock);
 }
+uint64_t fx_token_now(void) { return SUBMIT_MARK | (uint64_t)submit_tokens; }   /* (the last submission's token) */
+void fx_token_on(uint64_t h) { ((copy_prefix *)(uintptr_t)h - 1)->queued = fx_token_now(); }
+uint64_t fx_mark(uint64_t h) { return ((const copy_prefix *)(uintptr_t)h - 1)->queued; }
 int fx_live(uint64_t h) { return ((const copy_prefix *)(uintptr_t)h - 1)->magic == COPY_MAGIC; }
 const uint8_t *fx_bind_program(uint64_t *hw, int null_prog) {   /* (the game's nvnCommandBufferBindProgram: the record, its size) */
     Ctx c;
@@ -259,6 +265,9 @@ void fx_free_dead(void);
 int fx_live(uint64_t h);
 const uint8_t *fx_bind_program(uint64_t *hw, int null_prog);
 extern void (*fx_away)(void);
+uint64_t fx_token_now(void);
+void fx_token_on(uint64_t h);
+uint64_t fx_mark(uint64_t h);
 void fx_present(void);
 uint64_t fx_inline_hw(void);
 extern uint64_t fx_pushed, fx_replayed;
@@ -369,6 +378,23 @@ int main(int argc, char **argv) {
         CHECK(fx_frees == (copied ? 1 : 0), "FAIL: %d blocks let go after the replay, %d wanted", fx_frees, copied ? 1 : 0);
         CHECK(fx_live(r), "FAIL: the game's recording was let go");
         if (!fails) std::printf("PASS: %s: each submission replays its own submit's binds%s\n", k, copied ? " (the second from a copy, let go after it)" : "");
+        return fails ? 1 : 0;
+    }
+    if (!std::strcmp(k, "copied")) {
+        static uint64_t r;
+        fx_arrays(1);
+        r = fx_recording();
+        fx_submit(r);
+        fx_arrays(2);
+        fx_away = [] { fx_token_on(r); };   // (the recording's block used again, between the copy and the mark)
+        fx_submit(r);   // (a copy: the first waits)
+        int n = 0;
+        CHECK(fx_job(1, &n)[0] != r, "FAIL: the second submission does not replay a copy");
+        CHECK(fx_mark(r) == fx_token_now(), "FAIL: own: the copy's submission wrote its recording after the copy (%#llx there, "
+              "%#llx wanted)", (unsigned long long)fx_mark(r), (unsigned long long)fx_token_now());
+        own(replay_job(0), 1, "the first submission");
+        own(replay_job(1), 2, "the second submission");
+        if (!fails) std::printf("PASS: %s: a copy's submission leaves its recording alone once copied\n", k);
         return fails ? 1 : 0;
     }
     if (!std::strcmp(k, "first")) {
@@ -592,6 +618,7 @@ CASES = [
     ("program-released", {}, True, "bound after its release", None),
     ("program-queue", {}, True, None, "bound after its release"),
     ("settle", {}, True, "submitted again", None),
+    ("copied", {}, True, "submitted again", None),
     ("first", {}, True, None, "submitted again"),
     ("first", {"HOS_NVN_DEFER_COPY": "0"}, True, None, "submitted again"),
     ("held-late", {"HOS_NVN_HOLD": "1"}, True, "submitted again", None),
@@ -609,6 +636,7 @@ SWITCHES = ("HOS_NVN_DEFER_COPY", "HOS_NVN_HOLD", "HOS_NVN_PROG_COPY", "RX_VK_PR
 # that must fail on that build)
 BROKEN = [
     ("if (o & SUBMIT_MARK) break;", "if (0) break;", ["concurrent-same"]),
+    ("        if (made[i]) continue;   /* (a copy's: its recording is not read again once copied) */\n", "", ["copied"]),
     ("    free_dead_copies(1);\n", "", ["concurrent"]),
     ("if (hd.op == NOP_BIND_PROGRAM) hw -=", "if (0) hw -=", ["inline"]),
     ("const int same = queued && !resolve_deferred(p, 0);", "const int same = !queued || !resolve_deferred(p, 0);", ["first"]),

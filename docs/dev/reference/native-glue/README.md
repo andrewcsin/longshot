@@ -9,7 +9,10 @@ which remain available for offline tests. The two quaternion entry points share 
 Grok session `01a24852-2833-7471-acf7-be5f185fc29f` wrote the current leaves kernel in a fresh clean-room run.
 It received the geometry kit and pass/fail feedback under the [implementer's brief](leaves/BRIEF.md).
 An independent exactness gate passed all four configurations. The port wires the kernel through the ABI
-of the pinned build.
+of the pinned build. That gate runs against the game's routine in an Arm emulator and stays outside this
+repository; `tests/test_glue_kernels.py` holds what can be checked without the game: the interface on
+random calls (every in-class call done, a declined call writing nothing) and the same bytes from the
+kernel built for this CPU, x86-64-v2, baseline x86-64 and at `-O0`.
 
 The December exactness gate covered the FZ boundary where the lift rounds a result to a normal value and the
 guest CPU flushes it to zero. The kernel declines that case.

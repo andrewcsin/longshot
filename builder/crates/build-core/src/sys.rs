@@ -572,18 +572,18 @@ mod imp {
         // clang++.exe is a small driver whose compiler is a child. Without it the gate counted a running job's whole
         // need on top of the free memory, which already lacks what the job holds, and learnt no peak)
         // (the process list kept 100 ms: the gate asks for every running job at each decision)
-        tree_sum(pid, &list(pid), working_set)
+        tree_sum(pid, &list(pid), held)
     }
 
-    /// [`tree_resident`] for a compiler: None when the list shows no child of `pid`, even one read just now (the
+    /// [`tree_resident`] for a compiler: None when no child of `pid` is counted, even in a list read just now (the
     /// driver alone, before its compiler started or after it ended, is no reading of the compile's peak).
     pub(super) fn compiler_resident(pid: u32) -> Option<u64> {
-        compiler_sum(pid, &list(pid), working_set)
+        compiler_sum(pid, &list(pid), held)
     }
 
-    /// [`tree_sum`] only when `all` shows a child of `pid`.
-    pub(super) fn compiler_sum(pid: u32, all: &[(u32, u32)], held: impl Fn(u32) -> Option<u64>) -> Option<u64> {
-        all.iter().any(|&(_, parent)| parent == pid).then(|| tree_sum(pid, all, held)).flatten()
+    /// [`tree_sum`] only when it counts a child of `pid` (one listed but ended since, or not its own, is none).
+    pub(super) fn compiler_sum(pid: u32, all: &[(u32, u32)], held: impl Fn(u32) -> Option<(u64, u64)>) -> Option<u64> {
+        tree(pid, all, held).filter(|&(_, children)| children > 0).map(|(bytes, _)| bytes)
     }
 
     /// The process list (each pid and its parent's) for `pid`'s tree: the one kept, else one read now.
@@ -605,34 +605,47 @@ mod imp {
         at.elapsed() < std::time::Duration::from_millis(100) && all.iter().any(|&(_, parent)| parent == pid)
     }
 
-    /// What `pid` and every process under it in `all` hold, each read by `held` (one that can't be read, ended
-    /// since, counts 0). None when `all` does not list `pid`: the list could not be read or is from before `pid`
-    /// started, and the driver alone is no reading of the tree.
-    pub(super) fn tree_sum(pid: u32, all: &[(u32, u32)], held: impl Fn(u32) -> Option<u64>) -> Option<u64> {
+    /// What `pid` and every process under it in `all` hold, each read by `held`. None when `all` does not list
+    /// `pid`: the list could not be read or is from before `pid` started, and the driver alone is no reading of the
+    /// tree.
+    pub(super) fn tree_sum(pid: u32, all: &[(u32, u32)], held: impl Fn(u32) -> Option<(u64, u64)>) -> Option<u64> {
+        tree(pid, all, held).map(|(bytes, _)| bytes)
+    }
+
+    /// [`tree_sum`]'s bytes, and how many processes under `pid` it counted. `held` gives a process's working set and
+    /// when it was made. The list's parent pid is the maker's at the making, never updated, and Windows reuses pids:
+    /// a process made before the one now holding its parent's pid is an orphan of an earlier one (explorer.exe under
+    /// a long-gone userinit.exe's pid), so it and all under it are not counted. One that can't be read, ended since,
+    /// is not counted either: nothing says it was this tree's.
+    fn tree(pid: u32, all: &[(u32, u32)], held: impl Fn(u32) -> Option<(u64, u64)>) -> Option<(u64, usize)> {
         if !all.iter().any(|&(p, _)| p == pid) {
             return None;
         }
-        let mut bytes = held(pid)?;
-        // (each pid counted once: a parent's pid can be a reused one)
-        let mut seen = vec![pid];
+        let (mut bytes, made) = held(pid)?;
+        // (each pid counted once, with when it was made)
+        let mut seen = vec![(pid, made)];
         let mut next = 0;
         while next < seen.len() && seen.len() < 64 {
-            let p = seen[next];
+            let (p, p_made) = seen[next];
             next += 1;
             for &(child, parent) in all {
-                if parent == p && !seen.contains(&child) {
-                    bytes += held(child).unwrap_or(0);
-                    seen.push(child);
+                if parent != p || seen.iter().any(|&(s, _)| s == child) {
+                    continue;
+                }
+                if let Some((b, made)) = held(child).filter(|&(_, made)| made >= p_made) {
+                    bytes += b;
+                    seen.push((child, made));
                 }
             }
         }
-        Some(bytes)
+        Some((bytes, seen.len() - 1))
     }
 
-    fn working_set(pid: u32) -> Option<u64> {
-        use windows_sys::Win32::Foundation::CloseHandle;
+    /// A process's working set and when it was made (FILETIME's 100 ns ticks), for [`tree`].
+    fn held(pid: u32) -> Option<(u64, u64)> {
+        use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
         use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
-        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
         // SAFETY: a plain call; the handle is checked and closed below.
         let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if h.is_null() {
@@ -643,9 +656,14 @@ mod imp {
         c.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
         // SAFETY: `c` is owned here with its size set; the handle is open.
         let ok = unsafe { GetProcessMemoryInfo(h, &mut c, c.cb) } != 0;
+        let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let (mut made, mut ended, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: four FILETIMEs owned here; the handle is open (PROCESS_QUERY_LIMITED_INFORMATION is enough).
+        let timed = unsafe { GetProcessTimes(h, &mut made, &mut ended, &mut kernel, &mut user) } != 0;
         // SAFETY: the handle opened above, closed once.
         unsafe { CloseHandle(h) };
-        ok.then_some(c.WorkingSetSize as u64)
+        let made = (u64::from(made.dwHighDateTime) << 32) | u64::from(made.dwLowDateTime);
+        (ok && timed).then_some((c.WorkingSetSize as u64, made))
     }
 
     pub(super) fn lower_priority() -> bool {
@@ -1111,10 +1129,25 @@ mod tests {
     #[test]
     fn a_tree_reading_needs_a_process_list_that_shows_the_process() {
         use std::time::{Duration, Instant};
-        let held = |p: u32| Some(u64::from(p) * 10);
+        // (each holds 10 x its pid; 5 and 7 were made before 1, everything else after its parent)
+        let held = |p: u32| Some((u64::from(p) * 10, if p == 5 || p == 7 { 50 } else { 100 + u64::from(p) }));
         // (1 the driver, 2 its compiler, 3 under that, 4 another's)
         let all = [(1, 0), (2, 1), (3, 2), (4, 9)];
         assert_eq!(imp::tree_sum(1, &all, held), Some(60), "the process and all under it");
+        // (5 an orphan of an ended process whose pid 1 has now, 6 under it; 7 a process with its pid reused by 2's child)
+        let reused = [(1, 0), (2, 1), (3, 2), (5, 1), (6, 5), (7, 3)];
+        assert_eq!(
+            imp::tree_sum(1, &reused, held),
+            Some(60),
+            "an orphan under a reused pid is not the tree's, nor all under it"
+        );
+        assert_eq!(imp::compiler_sum(1, &[(1, 0), (5, 1)], held), None, "an orphan under a reused pid is no compiler");
+        let gone = |p: u32| (p != 2).then(|| held(p)).flatten();
+        assert_eq!(
+            imp::compiler_sum(1, &all, gone),
+            None,
+            "the compiler listed but ended since: no peak from the driver"
+        );
         assert_eq!(imp::tree_sum(1, &[], held), None, "no list read: not the driver alone");
         assert_eq!(imp::tree_sum(1, &[(4, 9)], held), None, "a list from before it started: not the driver alone");
         assert_eq!(imp::compiler_sum(1, &all, held), Some(60), "a compiler with its child: the whole tree");

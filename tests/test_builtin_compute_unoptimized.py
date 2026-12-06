@@ -112,7 +112,7 @@ def main():
     upscale = block(draw, "const char* keys, bool temporal) {", where=DRAW)
     need("texture_compute_pipeline(ci, pipe)" in upscale,
          "the typed upscale helper asks the driver for its pipeline itself, once, with the optimizer")
-    astc = block(tex, "bool astc_ready() {", where=TEX)
+    astc = block(tex, "bool astc_make() {", where=TEX)
     need("ASTC decoder" in astc and "(int)r" in astc, "the GPU ASTC decoder's pipeline can fail with nothing in the log")
     print("PASS: the renderer's own compute pipelines are made without the optimizer where the driver refuses them with it, "
           "and kept optimized elsewhere")

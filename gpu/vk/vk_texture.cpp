@@ -803,7 +803,7 @@ STREAM_OBJECT(tstream, TexStream)
 
 std::atomic<uint64_t> next_rec_id{1};
 std::atomic<uint32_t> epoch{0};   // (M1 3d: the replay's submissions advance it, every thread that draws reads it)
-int64_t st_uploads, st_astc, st_bytes;
+std::atomic<int64_t> st_uploads{0}, st_astc{0}, st_bytes{0};   // (M1 3g: any thread that uploads)
 
 void bc3_group_flush();   // (the texel route's pending BC3 encodes and copies: below)
 /// The recording's upload command buffer. Any upload but a texel-route BC3 one records after the group's pending encodes and copies
@@ -964,14 +964,14 @@ Staging staging(uint64_t n, uint64_t align = 256) {
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_make).count();
         st_arena_makes.fetch_add(1, std::memory_order_relaxed);
         st_arena_make_ns.fetch_add((int64_t)(ms * 1e6), std::memory_order_relaxed);
-        static int slow_logged;
+        static std::atomic<int> slow_logged{0};
         if (ms > 5 && slow_logged++ < 24) logf_at(log_debug, "vk: a staging arena of %llu MB took %.1f ms to make", (unsigned long long)(a.size >> 20), ms);
     }
     a.mapped = (uint8_t*)m;
     a.value = rec_value, a.used = n;
     a.used_at = std::chrono::steady_clock::now();
     arenas.push_back(a);
-    static int logged;
+    static std::atomic<int> logged{0};
     if (logged++ < 4 || arenas.size() % 16 == 0)
         logf("vk: staging arenas: %zu (%llu MB in this one)", arenas.size(), (unsigned long long)(a.size >> 20));
     return {a.buffer, 0, a.mapped, a.allocation};
@@ -1015,10 +1015,7 @@ bool astc_on_cpu() {
     }();
     return on;
 }
-bool astc_ready() {
-    static int state = 0;   // 0 untried, 1 ready, -1 unavailable
-    if (state) return state > 0;
-    state = -1;
+bool astc_make() {   // (astc_ready's, once)
     if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR || astc_on_cpu()) return false;
     const VkDescriptorSetLayoutBinding b[2] = {
         {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
@@ -1069,10 +1066,14 @@ bool astc_ready() {
         }
     }
     vkDestroyShaderModule(dev.device, m, nullptr);
-    state = 1;
     logf("vk: ASTC is decoded on the GPU (Eden's decoder, Switch 2 tiling; %u of 14 footprints specialized, RX_VK_ASTC_SPEC)",
          specialized);
     return true;
+}
+/// (M1 3g) Made once, by the first thread to ask; the others wait for it there (a magic static: no thread sees it half made)
+bool astc_ready() {
+    static const bool ready = astc_make();
+    return ready;
 }
 
 VkImageView make_view(Texture* tex, VkImageViewType type, VkFormat f, VkImageAspectFlags aspect, uint32_t level0,
@@ -1335,10 +1336,7 @@ bool bc_scratch_make() {   // (bc_mu held)
     return true;
 }
 
-bool bc_ready() {
-    static int state = 0;
-    if (state) return state > 0;
-    state = -1;
+bool bc_make() {   // (bc_ready's, once)
     // (the Developer section's ASTC as RGBA8 setting, as the run started: no BC3, the AMD texture workaround)
     if (!astc_ready() || settings_start().astc_as_rgba8 != 0 || !dev.features.textureCompressionBC) return false;
     bool bc7 = bc7_enabled();
@@ -1392,9 +1390,13 @@ bool bc_ready() {
         // and the textures made from now on take bc_pipe)
         bc7_ok = false, bc7 = false;
     }
-    state = 1;
     logf("vk: big ASTC textures are kept as %s (re-encoded on the GPU; the ASTC as RGBA8 row: as RGBA8)", bc7 ? "BC7" : "BC3");
     return true;
+}
+/// (M1 3g) Made once, by the first thread to ask; the others wait for it there (a magic static: no thread sees it half made)
+bool bc_ready() {
+    static const bool ready = bc_make();
+    return ready;
 }
 
 /// (longshot-amd) the second scratch (see bc_scratch2; bc_mu held)
@@ -1781,10 +1783,7 @@ uint32_t bc3t_rows() {
 VmaAllocation bc3t_texels_alloc = nullptr, bc3t_out_alloc = nullptr;
 
 /// The route's pipelines and buffers (made once, before the game: texture_pipelines_warm); false: the image route
-bool bc3t_ready() {
-    static int state = 0;
-    if (state) return state > 0;
-    state = -1;
+bool bc3t_make() {   // (bc3t_ready's, once)
     const char* off = getenv("RX_VK_ASTC_BC_TEXELS");
     if ((off && env_value_off(off)) || !astc_ready()) return false;
     const VkDescriptorSetLayoutBinding b[2] = {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
@@ -1903,10 +1902,14 @@ bool bc3t_ready() {
         logf("vk: no memory for the texel route's buffers (20.5 MB): big ASTC textures go to BC3 through the RGBA8 scratch");
         return false;
     }
-    state = 1;
     logf("vk: big ASTC textures go to BC3 by the texel route (Longshot's encoder; RX_VK_ASTC_BC_TEXELS=0: the RGBA8 scratch); "
          "in one pass for %d of 14 footprints%s", fused, fused < 14 ? ", the others through a texel buffer" : ", no texel buffer");
     return true;
+}
+/// (M1 3g) Made once, by the first thread to ask; the others wait for it there (a magic static: no thread sees it half made)
+bool bc3t_ready() {
+    static const bool ready = bc3t_make();
+    return ready;
 }
 
 /// The one pass's pipeline for a footprint, and its workgroup's side in blocks; none: two passes through the texel buffer
@@ -2373,10 +2376,7 @@ struct UnswizzlePush {
 VkDescriptorSetLayout unsw_set = VK_NULL_HANDLE;
 VkPipelineLayout unsw_layout = VK_NULL_HANDLE;
 VkPipeline unsw_pipe = VK_NULL_HANDLE;
-bool unswizzle_ready() {
-    static int state = 0;
-    if (state) return state > 0;
-    state = -1;
+bool unswizzle_make() {   // (unswizzle_ready's, once)
     if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR) return false;
     const VkDescriptorSetLayoutBinding b[2] = {
         {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
@@ -2411,9 +2411,13 @@ bool unswizzle_ready() {
     const VkResult r = texture_compute_pipeline(ci, unsw_pipe);
     vkDestroyShaderModule(dev.device, m, nullptr);
     if (r != VK_SUCCESS) return false;
-    state = 1;
     logf("vk: big block-linear textures are unswizzled on the GPU from their pools");
     return true;
+}
+/// (M1 3g) Made once, by the first thread to ask; the others wait for it there (a magic static: no thread sees it half made)
+bool unswizzle_ready() {
+    static const bool ready = unswizzle_make();
+    return ready;
 }
 }  // namespace
 /// (longshot) The texture pipelines made before the game (precompile_run, vk_draw.cpp), not inside the frame of the first texture
@@ -2632,11 +2636,11 @@ bool upload_unswizzle_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
 /// The texture from guest memory into its image: all of it, or (dirty) the layers, levels and block rows the CPU
 /// wrote. Block-linear levels are rows of blocks a GOB-block high, each self-contained: a written page re-uploads
 /// the block rows it falls in.
-uint64_t st_made;          // (textures made)
+std::atomic<uint64_t> st_made{0};   // (textures made)
 // (longshot) and by kind, with their bytes (texture_made_kinds): what a frame's new textures are, the work each brings
 // (a colour or depth target cleared whole, an ASTC texture decoded, any other uploaded)
-uint64_t st_made_kind[4], st_made_kind_bytes[4];   // (0 colour target, 1 depth, 2 ASTC or BC, 3 other)
-int64_t st_unswizzle_bytes, st_unswizzle_ns;   // (the CPU's unswizzling)
+std::atomic<uint64_t> st_made_kind[4], st_made_kind_bytes[4];   // (0 colour target, 1 depth, 2 ASTC or BC, 3 other)
+std::atomic<int64_t> st_unswizzle_bytes{0}, st_unswizzle_ns{0};   // (the CPU's unswizzling)
 std::map<uint64_t, std::pair<uint64_t, uint64_t>> gpu_owned;   // GPU address -> (end, memory generation then)
 GpuOwnedBTree gpu_owned_btree;
 int gpu_owned_synced_mode = 0;
@@ -2733,7 +2737,7 @@ void watch_tex(const Texture* tex, const char* what) {
         return std::pair<uint64_t, uint64_t>{a, b};
     }();
     if (tex && range.second && tex->gpu < range.second && tex->gpu + std::max<uint64_t>(tex->guest_size, 1) > range.first) {
-        static int rlogged;
+        static std::atomic<int> rlogged{0};
         if (rlogged++ < 600)
             logf("vk: watch range frame %llu prog %016llx %s #%u %#llx %ux%ux%u x%u levels %u NVN %#x target %d size %llu%s%s",
                  (unsigned long long)frame_no, (unsigned long long)tcx().tl_watch_prog, what, tex->id, (unsigned long long)tex->gpu,
@@ -2743,21 +2747,22 @@ void watch_tex(const Texture* tex, const char* what) {
     if ((addrs.empty() && !dim.first) || !tex) return;
     {   // (RX_VK_DUMP_ON_WATCH=<frames>: a watched texture made after boot dumps the frames after it, once)
         static const int on_watch = getenv("RX_VK_DUMP_ON_WATCH") ? atoi(getenv("RX_VK_DUMP_ON_WATCH")) : 0;
-        static bool requested = false;
+        static std::atomic<bool> requested{false};
         if (on_watch && !requested && frame_no > 1000 && !strcmp(what, "made")) {
             for (const uint64_t a : addrs)
-                if (a == tex->gpu) {
-                    requested = true;
+                if (a == tex->gpu && !requested.exchange(true)) {
                     dump_request((int64_t)frame_no + 1, on_watch);
                     logf("vk: watch: texture %#llx made at frame %llu: the next %d frames dumped", (unsigned long long)a,
                          (unsigned long long)frame_no, on_watch);
                 }
         }
     }
-    static int logged;
+    static std::atomic<int> logged{0};
+    static std::mutex told_mu;   // (M1 3g: any thread that draws)
     static std::unordered_map<uint32_t, uint64_t> told;   // (a texture's events once a frame)
     const bool by_dim = dim.first && tex->width == dim.first && tex->height == dim.second;
     if (by_dim && !strcmp(what, "written")) {   // ("written" once a frame; the rest each time)
+        std::lock_guard lk(told_mu);
         uint64_t& f = told[tex->id];
         if (f == frame_no || logged >= 20000) return;
         f = frame_no;
@@ -2805,7 +2810,7 @@ uint64_t gpu_owned_since_active(uint64_t gpu, uint64_t n) {
     if (fst) chk_hits.fetch_add(1, std::memory_order_relaxed);
     if (fst != leg) {
         chk_mismatches.fetch_add(1, std::memory_order_relaxed);
-        static int logged;
+        static std::atomic<int> logged{0};
         if (logged++ < 20)
             logf("vk: tex_btree_get_fast gpu_owned_since mismatch [%#llx, +%#llx): fast=%llu legacy=%llu",
                  (unsigned long long)gpu, (unsigned long long)n, (unsigned long long)fst, (unsigned long long)leg);
@@ -3706,7 +3711,7 @@ bool bc_remake(Texture& t) {
     VkImage image = VK_NULL_HANDLE;
     VmaAllocation allocation = nullptr;
     if (!(compact_on() && create_image(ci, image, allocation, false, false, true)) && !create_image(ci, image, allocation)) {
-        static int told;
+        static std::atomic<int> told{0};
         if (told++ < 8)
             logf("vk: %s texture #%u %#llx: no BC3 image could be made of it: it stays so", bc1 ? "BC1" : "BC5", t.id,
                  (unsigned long long)t.gpu);
@@ -4009,7 +4014,7 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
     st_uploads++;
     {   // RX_VK_LOG_UPLOADS=<present>: the uploads from that present on (200 of them; what churns)
         static const int64_t from = getenv("RX_VK_LOG_UPLOADS") ? atoll(getenv("RX_VK_LOG_UPLOADS")) : -1;
-        static int logged;
+        static std::atomic<int> logged{0};
         if (from >= 0 && (int64_t)frame_no >= from && logged < 200) {
             logged++;
             uint64_t part = 0;
@@ -4362,7 +4367,7 @@ bool texture_dirty(Texture& tex, uint64_t gen, Ranges& out) {
         std::erase_if(tex.runs, [](const Texture::Run& r) { return r.n == 0; });
         {   // (RX_VK_LOG_REMAP=1: a big texture's pages mapped anew: to which guest memory, and what images are there)
             static const bool log_remap = env_on("RX_VK_LOG_REMAP");
-            static int logged;
+            static std::atomic<int> logged{0};
             if (log_remap && had_map && !remapped.empty() && tex.guest_size >= (32ull << 20) && logged < 120) {
                 for (size_t i = 0; i < remapped.size() && i < 4 && logged < 120; i++, logged++) {
                     const uint64_t g = host->gpu_guest(tex.gpu + remapped[i].first);
@@ -4647,7 +4652,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
                 x.skip++;
         while (!x.sparse && x.skip + 1 < x.levels && bytes_at(x.skip) > max_bytes) x.skip++;
         if (x.skip) {
-            static int logged;
+            static std::atomic<int> logged{0};
             if (logged++ < 40)
                 logf("vk: texture %#llx %ux%ux%u x%u (NVN %#x, %llu MB): its %u top level(s) left out (%llu MB)",
                      (unsigned long long)t->gpu, x.width, x.height, x.depth, x.layers, d.format,
@@ -4658,7 +4663,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
         }
     }
     if (!texture_size_ok(x.type, x.width, x.height, x.depth, x.layers, d.samples)) {
-        static int logged;
+        static std::atomic<int> logged{0};
         if (logged++ < 16)
             logf("vk: texture %#llx %ux%ux%u x%u samples %d (NVN %#x): larger than this GPU's images, not made",
                  (unsigned long long)t->gpu, x.width, x.height, x.depth, x.layers, d.samples, d.format);
@@ -4720,28 +4725,27 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
             const uint32_t ew = even_size(x.width, x.levels), eh = even_size(x.height, x.levels);
             const uint32_t el = first_uneven(ew, eh, x.levels);
             const bool resize = ew != x.width || eh != x.height;
-            static int n_resized, n_trimmed, n_rgba8;
-            static uint64_t mb_saved;
+            static std::atomic<int> n_resized{0}, n_trimmed{0}, n_rgba8{0};
+            static std::atomic<uint64_t> mb_saved{0};
             if (!rgba8_instead && ew <= kBcDim && eh <= kBcDim && ew * 4 <= x.width * 5 && eh * 4 <= x.height * 5 &&
                 el >= 1 && bc_ready()) {
                 uint64_t epx = 0;
                 for (uint32_t l = 0; l < el; l++) epx += (uint64_t)std::max(1u, ew >> l) * std::max(1u, eh >> l);
                 mb_saved += (px * x.layers * 4 - epx * x.layers) >> 20;
-                int& n = resize ? n_resized : n_trimmed;
-                n++;
+                const int n = ++(resize ? n_resized : n_trimmed);
                 if (n <= 4 || (n & (n - 1)) == 0)
                     logf("vk: texture %#llx %ux%u x%u, %u levels: uneven BC block levels on AMD, as BC3 at %ux%u, %u levels "
                          "(%d resized, %d with fewer levels, %d as RGBA8; %llu MB less than RGBA8 so far)",
-                         (unsigned long long)t->gpu, x.width, x.height, x.layers, x.levels, ew, eh, el, n_resized, n_trimmed,
-                         n_rgba8, (unsigned long long)mb_saved);
+                         (unsigned long long)t->gpu, x.width, x.height, x.layers, x.levels, ew, eh, el, n_resized.load(),
+                         n_trimmed.load(), n_rgba8.load(), (unsigned long long)mb_saved.load());
                 x.width = ew, x.height = eh, x.levels = el;
                 x.bc = true, x.bc_resized = resize;
                 x.format = bc7_enabled() ? VK_FORMAT_BC7_UNORM_BLOCK : VK_FORMAT_BC3_UNORM_BLOCK;
             } else {
-                n_rgba8++;
-                if (n_rgba8 <= 4 || (n_rgba8 & (n_rgba8 - 1)) == 0)
+                const int n = ++n_rgba8;
+                if (n <= 4 || (n & (n - 1)) == 0)
                     logf("vk: texture %#llx %ux%u x%u, %u levels: uneven BC block levels on AMD, kept as RGBA8 (%d so far)",
-                         (unsigned long long)t->gpu, x.width, x.height, x.layers, x.levels, n_rgba8);
+                         (unsigned long long)t->gpu, x.width, x.height, x.layers, x.levels, n);
             }
         } else if ((bc_candidate || bc5_candidate) && bc_ready()) {
             // (RX_VK_ASTC_BC1: where the texel route takes it and its storage is all opaque blocks, BC1, half of BC3;
@@ -4818,7 +4822,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
             const VkResult r = vkGetPhysicalDeviceImageFormatProperties(dev.physical, x.format, x.type, VK_IMAGE_TILING_OPTIMAL,
                 x.usage | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, flags, &limits);
             if (r == VK_SUCCESS) x.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-            static int told;
+            static std::atomic<int> told{0};
             if (r != VK_SUCCESS && told++ < 4)
                 logf("vk: BC image %ux%u (vk %d) as a raw colour attachment: the driver says %d", x.width, x.height,
                      (int)x.format, (int)r);
@@ -4936,7 +4940,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
                  (ci.usage &= ~VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, x.usage = ci.usage, create_image(ci, x.image, x.allocation))) &&
                !((ci.usage & VK_IMAGE_USAGE_STORAGE_BIT) && (is_bc(x.format) || is_astc(x.format)) &&
                  (ci.usage &= ~VK_IMAGE_USAGE_STORAGE_BIT, x.usage = ci.usage, create_image(ci, x.image, x.allocation)))) {
-        static int logged;
+        static std::atomic<int> logged{0};
         if (logged++ < 16)
             logf("vk: image %ux%ux%u x%u levels %u format %d (NVN %#x) not made", x.width, x.height, x.depth, x.layers,
                  x.levels, (int)x.format, d.format);
@@ -4996,7 +5000,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
     }
     x.layout = depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
     Texture* p = tex.get();
-    static uint32_t ids;
+    static std::atomic<uint32_t> ids{0};   // (M1 3d: textures are made on any thread that draws)
     p->id = ++ids;
     p->first_seen = frame_no;
     st_made++;
@@ -5006,7 +5010,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
     }
     p->key_layout = key.layout, p->key_cls = key.cls;
     {   // (another image at this storage: what tells them apart; content one renders the other does not see)
-        static int told;
+        static std::atomic<int> told{0};
         auto [a, e] = by_gpu.equal_range(p->gpu);
         for (auto it = a; it != e && told < 80; ++it) {
             const Texture* o = it->second;
@@ -5035,7 +5039,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
             const uint64_t ago = frame_no - ev->second.frame;
             if (ago < 600) {
                 remade[p] = ago;
-                static int told;
+                static std::atomic<int> told{0};
                 if (told++ < 300)
                     logf("vk: texture #%u %#llx %ux%u NVN %#x made again %llu frames after it was evicted (%s then)", p->id,
                          (unsigned long long)p->gpu, p->width, p->height, p->nvn_format, (unsigned long long)ago,
@@ -5044,7 +5048,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
             evicted_at.erase(ev);
         }
     }
-    static int logged;
+    static std::atomic<int> logged{0};
     if (logged++ < 40 || textures.size() % 500 == 0 || p->bytes > (64ull << 20))
         logf("vk: texture %#llx %ux%ux%u x%u levels %u NVN %#x -> vk %d%s (%zu textures, %llu MB)",
              (unsigned long long)p->gpu, p->width, p->height, p->depth, p->layers, p->levels, d.format, (int)p->format,
@@ -5327,7 +5331,7 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling) {
     }
     const VkFormatInfo fi = vk_format(t->d.format);
     if (fi.format == VK_FORMAT_UNDEFINED) {
-        static int seen[256];
+        static std::atomic<int> seen[256];
         if (t->d.format >= 0 && t->d.format < 256 && seen[t->d.format]++ < 2)
             logf("vk: NVN format %#x has no Vulkan format: its textures are left out", t->d.format);
         return nullptr;
@@ -5376,7 +5380,7 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling) {
             burst_lines.push_back(line);
         }
         static const int64_t log_from = getenv("RX_VK_LOG_MADE") ? atoll(getenv("RX_VK_LOG_MADE")) : -1;
-        static int made_logged;
+        static std::atomic<int> made_logged{0};
         if (log_from >= 0 && (int64_t)frame_no >= log_from && made_logged++ < 300) {
             auto [a, e] = by_gpu.equal_range(tex->gpu);
             int others = 0;
@@ -5396,7 +5400,7 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling) {
                 chk_tex_get_hits.fetch_add(1, std::memory_order_relaxed);
                 if (memo_tex != tex) {
                     chk_mismatches.fetch_add(1, std::memory_order_relaxed);
-                    static int logged;
+                    static std::atomic<int> logged{0};
                     if (logged++ < 20)
                         logf("vk: tex_btree_get_fast TexGetMemo mismatch gpu=%#llx: memo=%p actual=%p",
                              (unsigned long long)t->gpu, (const void*)memo_tex, (const void*)tex);
@@ -5720,7 +5724,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
         }
         const uint64_t gen = memory_generation();
         if (!inner.empty() && upload(*tex, &inner)) {
-            static int logged;
+            static std::atomic<int> logged{0};
             if (logged++ < 20)
                 logf("vk: texture %#llx %ux%u x%u NVN %#x: %llu KB the CPU wrote after the GPU taken", (unsigned long long)tex->gpu,
                      tex->width, tex->height, tex->layers, tex->nvn_format, (unsigned long long)(bytes >> 10));
@@ -5764,11 +5768,15 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
     const uint64_t since = tex->gpu_written && tex->released ? std::max(tex->upload_gen, tex->release_gen) : tex->upload_gen;
     if (tex->gpu_written && tex->released && frame_no > tex->last_written + 60) {
         // (longshot: one the game finalized, sampled again well after it was drawn: what the eviction keeps them for)
+        static std::mutex told_mu;   // (M1 3g: any thread that draws)
         static std::unordered_set<uint32_t> told;
-        if (told.size() < 200 && told.insert(tex->id).second)
+        std::unique_lock lk(told_mu);
+        if (told.size() < 200 && told.insert(tex->id).second) {
+            lk.unlock();
             logf("vk: texture #%u %#llx %ux%u x%u NVN %#x the GPU drew, finalized by the game, sampled again at frame %llu (drawn at "
                  "%llu)", tex->id, (unsigned long long)tex->gpu, tex->width, tex->height, tex->layers, tex->nvn_format,
                  (unsigned long long)frame_no, (unsigned long long)tex->last_written);
+        }
     }
     if (tex->uploaded && !gpu_dirty && !tex->image_empty && !texture_dirty(*tex, since, dirty)) return tex;
     const uint64_t gen = memory_generation();
@@ -5815,7 +5823,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
             std::lock_guard lk(evicted_mu);
             auto r = remade.find(tex);
             if (r != remade.end()) {
-                static int told;
+                static std::atomic<int> told{0};
                 if (told++ < 300)
                     logf("vk: texture #%u %#llx %ux%u NVN %#x, made again %llu frames after its eviction, sampled EMPTY "
                          "(storage the GPU rendered, not uploaded) at frame %llu", tex->id, (unsigned long long)tex->gpu,
@@ -5827,7 +5835,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
         return tex;
     }
     if (partial && env_on("RX_VK_LOG_PARTIAL")) {
-        static int logged;
+        static std::atomic<int> logged{0};
         if (logged++ < 200) {
             char line[512];
             int n = snprintf(line, sizeof line, "vk: partial upload %#llx %ux%ux%u x%u levels %u NVN %#x size %llu flags %#x:",
@@ -5849,7 +5857,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
     const bool sparse_written = tex->sparse && !partial;
     if (sparse_written) texture_dirty(*tex, 0, dirty);
     if (tex->gpu_written) {   // (an image the GPU drew, finalized and sampled again: from guest memory, 400 lines)
-        static int logged;
+        static std::atomic<int> logged{0};
         uint64_t kb = 0;
         for (const auto& r : dirty) kb += (r.second - r.first) >> 10;
         if (logged++ < 400)
@@ -5862,7 +5870,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
     const bool up_ok = upload(*tex, partial || sparse_written ? &dirty : nullptr);
     {   // (an upload over 15 ms: what it was, 60 of them)
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - up0).count();
-        static int slow_logged;
+        static std::atomic<int> slow_logged{0};
         if (ms > 15.0) programs_slow_upload(ms, tex->width, tex->height, tex->nvn_format);   // (RX_VK_LOG_PROGRAM_LIFE=1)
         if (ms > 15.0 && slow_logged++ < 60) {
             uint64_t part = 0;
@@ -5878,7 +5886,7 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
     if (up_ok) {
         if (gpu_dirty) {
             tex->gpu_wrote_seen = gpu_dirty;
-            static int logged;
+            static std::atomic<int> logged{0};
             if (logged++ < 40)
                 logf("vk: texture #%u %#llx %ux%u NVN %#x: the GPU wrote its storage (submission %llu): uploaded again (%s)",
                      tex->id, (unsigned long long)tex->gpu, tex->width, tex->height, tex->nvn_format,
@@ -5898,9 +5906,14 @@ Texture* texture_touch(Texture* tex, bool for_sampling) {
             rewrites_note(*tex, tex->uploaded, ranged ? part : tex->guest_size, !ranged, gpu_dirty != 0);
         }
         if (tex->uploaded) {
-            static int logged;
+            static std::atomic<int> logged{0};
+            static std::mutex big_mu;   // (M1 3g: any thread that draws)
             static std::unordered_map<uint64_t, int> big;
-            if (logged++ < 20 || (tex->guest_size > (4u << 20) && big[tex->gpu]++ < 3)) {
+            const auto big_again = [&] {
+                std::lock_guard lk(big_mu);
+                return big[tex->gpu]++ < 3;
+            };
+            if (logged++ < 20 || (tex->guest_size > (4u << 20) && big_again())) {
                 uint64_t part = 0, nz = 0, readable = 0;
                 for (const auto& r : dirty) part += r.second - r.first;
                 if (partial) {   // (what the CPU wrote: how much of it is not zero, and in which levels)
@@ -6073,7 +6086,7 @@ VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkIm
         if (tex->pack)
             if (const VkImageView pv = pack_view(tex, type, f, pack_sw, level0, nlevels, layer0, nlayers, format_out)) return pv;
         static const bool log_swizzle = env_on("RX_VK_LOG_SWIZZLE");   // (longshot: RGB9E5 and R11G11B10 views)
-        static int swizzle_logged;
+        static std::atomic<int> swizzle_logged{0};
         if (log_swizzle && nf == NVN_FORMAT_RGB9E5F && swizzle_logged++ < 12)
             logf("vk: sampled view of #%u NVN %#x as vk %d: swizzle %u %u %u %u (descriptor %u %u %u %u, view %d)", tex->id,
                  nf, (int)f, sw[0], sw[1], sw[2], sw[3], d.swizzle_r, d.swizzle_g, d.swizzle_b, d.swizzle_a,
@@ -6091,7 +6104,7 @@ VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkIm
     return cached_image_view(tex, key, [&](VkResult* result) {
         const VkImageView view = make_view(tex, type, f, aspect, level0, nlevels, layer0, nlayers, cm, usage, result);
         if (!view) {
-            static int logged;
+            static std::atomic<int> logged{0};
             if (logged++ < 16)
                 logf("vk: view of texture %#llx (%ux%u, vk %d, usage %#x) as vk %d type %d usage %#x "
                      "levels %u+%u layers %u+%u not made",
@@ -6231,7 +6244,7 @@ bool texture_copy_into_bc(VkCommandBuffer cmd, Texture* src, uint32_t src_level,
         const uint32_t gl = dst_level + dst->skip;
         const uint32_t gw = std::max(1u, dst->d.width >> gl), gh = std::max(1u, dst->d.height >> gl);
         if (dx || dy || w != gw || h != gh) {
-            static int logged;
+            static std::atomic<int> logged{0};
             if (logged++ < 8)
                 logf("vk: a copy into part of resized BC3 texture %#llx (level %u, %d,%d %ux%u of %ux%u) left out",
                      (unsigned long long)dst->gpu, dst_level, dx, dy, w, h, gw, gh);
@@ -6888,7 +6901,7 @@ void texture_written(Texture* tex, const char* why) {
     vw_note(*tex);
     tex->only_cleared = false;
     if (tex->sparse && !tex->gpu_written) {
-        static int logged;
+        static std::atomic<int> logged{0};
         if (logged++ < 20) logf_at(log_debug, "vk: sparse texture %#llx written by the GPU (#%u)", (unsigned long long)tex->gpu, tex->id);
     }
     watch_tex(tex, "written");
@@ -6930,7 +6943,7 @@ void texture_gpu_wrote(uint64_t gpu, uint64_t size) {
             return true;
         }();
         (void)parsed;
-        static int logged;
+        static std::atomic<int> logged{0};
         if (wlo < hi && lo < whi && logged++ < 60)
             logf("vk: watch: GPU buffer write [%#llx, +%#llx) into [%#llx, %#llx), frame %llu, program %016llx",
                  (unsigned long long)lo, (unsigned long long)size, (unsigned long long)wlo, (unsigned long long)whi,
@@ -6966,7 +6979,7 @@ uint64_t gpu_wrote_into(const Texture& tex) {
         if (fst) chk_hits.fetch_add(1, std::memory_order_relaxed);
         if (fst != leg) {
             chk_mismatches.fetch_add(1, std::memory_order_relaxed);
-            static int logged;
+            static std::atomic<int> logged{0};
             if (logged++ < 20)
                 logf("vk: tex_btree_get_fast gpu_wrote.newest mismatch [%#llx, %#llx) id=%u: fast=%llu legacy=%llu",
                      (unsigned long long)lo, (unsigned long long)hi, drawn_id,
@@ -7003,7 +7016,7 @@ bool sparse_take(Texture* tex, VkDeviceSize n, VkDeviceMemory& mem, VkDeviceSize
         ai.memoryTypeIndex = tex->sparse_type;
         VkDeviceMemory m = VK_NULL_HANDLE;
         if (vkAllocateMemory(dev.device, &ai, nullptr, &m) != VK_SUCCESS) {
-            static int logged;
+            static std::atomic<int> logged{0};
             if (logged++ < 8) logf("vk: sparse texture %#llx: no device memory for its blocks", (unsigned long long)tex->gpu);
             return false;
         }
@@ -7059,7 +7072,7 @@ bool sparse_flush(Texture* tex) {
         VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         if (vkCreateFence(dev.device, &fi, nullptr, &fence) != VK_SUCCESS) {   // (never a bind waited on through a null fence)
             fence = VK_NULL_HANDLE;
-            static int logged;   // (retried on the next write: capped like the other sparse messages)
+            static std::atomic<int> logged{0};   // (retried on the next write: capped like the other sparse messages)
             if (logged++ < 8) logf("vk: sparse texture %#llx: no fence for its binds", (unsigned long long)tex->gpu);
             sparse_unqueue(tex);
             return false;
@@ -7072,7 +7085,7 @@ bool sparse_flush(Texture* tex) {
         // its tiles. Opt-in, RX_VK_SPARSE_IDLE=1: MKW binds hundreds of blocks a race, and the replay's stalls at
         // each made its other races worse)
         static const bool no_idle = !env_on("RX_VK_SPARSE_IDLE");
-        static int64_t binds;
+        static std::atomic<int64_t> binds{0};
         std::lock_guard qk(dev.present_mu);
         queue_flush_locked();
         if (!no_idle) vkQueueWaitIdle(dev.queue);
@@ -7083,13 +7096,13 @@ bool sparse_flush(Texture* tex) {
         vkWaitForFences(dev.device, 1, &fence, VK_TRUE, UINT64_MAX);
         vkResetFences(dev.device, 1, &fence);
     } else {
-        static int failed;   // (retried on the next write: capped like the other sparse messages)
+        static std::atomic<int> failed{0};   // (retried on the next write: capped like the other sparse messages)
         if (failed++ < 8) logf("vk: sparse texture %#llx: binding failed (%d)", (unsigned long long)tex->gpu, (int)res);
         sparse_unqueue(tex);
         return false;
     }
-    static int logged;
-    static uint64_t next_mb = 0;
+    static std::atomic<int> logged{0};
+    static std::atomic<uint64_t> next_mb{0};
     if (logged < 20 || (tex->bytes >> 20) >= next_mb) {
         logged++;
         next_mb = (tex->bytes >> 20) + 256;
@@ -9121,7 +9134,7 @@ void texture_read_texels(const nvn_tex* t, unsigned level, unsigned layer0, cons
             if (const char* e = getenv("RX_VK_WATCH_RANGE")) sscanf(e, "%llx:%llx", &a, &b);
             return std::pair<uint64_t, uint64_t>{a, b};
         }();
-        static int logged;
+        static std::atomic<int> logged{0};
         if (range.second && t->gpu < range.second && t->gpu + std::max<uint64_t>(t->L.size, 1) > range.first && logged++ < 400)
             logf("vk: watch range %s %#llx %ux%u NVN %#x level %u layer %u region (%d,%d %dx%d) mapped %s", write ? "WriteTexels" : "ReadTexels",
                  (unsigned long long)t->gpu, t->d.width, t->d.height, t->d.format, level, layer0, r->xoffset, r->yoffset,

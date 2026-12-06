@@ -760,9 +760,8 @@ shape = "event"
 thread = "worker"
 builds.e0f3ccfa = { fn = "f_808226e0", within = "occ.raster", offset = 0x117c }   # (the way on)
 
-# The physics boxes, contacts and shape set-ups on host kernels with HOS_NATIVE_PHYSICS (game/crates/physics: its
-# kernels/physics_*.c, and the hooks in src/): a kernel does a routine of the game's physics with the game's exact
-# results, or declines and the lifted code runs it. Five whole functions, each an entry site.
+# The physics boxes and relative placement on host kernels with HOS_NATIVE_PHYSICS (game/crates/physics).
+# A kernel gives the game's exact results or declines and lets the lifted code run. Four whole-function entry sites.
 
 [[site]]
 name = "physics.vertexBox"
@@ -794,25 +793,6 @@ args = ["x0:ptr:shape", "x1:ptr:transform", "x2:ptr:box"]
 signature_offset = 0x40
 signature = "f9434108 3dc00be4"   # (the constants' cell read; the composed transform read)
 builds.e0f3ccfa = { fn = "f_81a040bc" }
-
-[[site]]
-name = "physics.contact"
-engine = "hos_site_physics_contact"
-doc = "A contact manifold's solver record is about to be set up (x1 the step, x2 the manifold, x3 the pair, x4 the masses, x6 and x7 the bodies, the record's address on the stack); a callback that answers non-zero has done it"
-can_return = true
-shape = "data"
-thread = "worker"
-args = ["x0:u64:oneBody", "x1:ptr:step", "x2:ptr:manifold", "x3:ptr:pair", "x4:ptr:masses", "w5:u32:solverBits", "x6:ptr:bodyA", "x7:ptr:bodyB", "s0:f32:impulseSum"]
-# e0f3ccfa: the contact set-up, f_81779980 (two calls, the solver's narrow phase and its second round). The signature
-# is its read of the pair's body offset; the guards, its frame pointer set where it reads the stack arguments from, and
-# its read of the record's address among them (the hook reads the six stack arguments at entry).
-signature_offset = 0x3c
-signature = "2d480460"   # (the pair's body offset read)
-guards = [
-    { offset = 0x1c, signature = "910103fd" },   # (the frame pointer the stack arguments are read through)
-    { offset = 0x88, signature = "f94047b3" },   # (the record's address read)
-]
-builds.e0f3ccfa = { fn = "f_81779980" }
 
 [[site]]
 name = "physics.epaBox"

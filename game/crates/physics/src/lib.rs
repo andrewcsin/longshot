@@ -143,7 +143,6 @@ pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
 const ENGINE: &[(&str, SiteFn)] = &[
     ("physics.vertexBox", vbox::on_vbox),
     ("physics.worldBox", worldbox::on_worldbox),
-    ("physics.contact", contact::on_contact),
     ("physics.epaBox", epabox::on_epabox),
     ("physics.relXf", relxf::on_relxf),
 ];
@@ -152,6 +151,7 @@ const ENGINE: &[(&str, SiteFn)] = &[
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const UNWIRED: &[(&str, SiteFn, &str)] = &[
     ("physics.bodyBox", bodybox::on_bodybox, "slower than main's lift"),
+    ("physics.contact", contact::on_contact, "declines every call in play (contact modifiers or point count), off"),
     ("physics.support", support::on_support, "slower than main's lift"),
     ("physics.triangle", triangle::on_triangle, "slower than main's lift"),
 ];

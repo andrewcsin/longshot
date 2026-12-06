@@ -1,8 +1,8 @@
 # physics
 
-The convex vertex set's box, the oriented box's world box, the contact set-up, the EPA points' box and the relative
-placement of two transforms run on host kernels with `HOS_NATIVE_PHYSICS` (on by default). The lift runs any call a
-hook declines. See [Native physics](../../../docs/dev/reference/native-physics/README.md) for the kernels' specs and proofs.
+The convex vertex set's box, the oriented box's world box, the EPA points' box and the relative placement of two
+transforms run on host kernels with `HOS_NATIVE_PHYSICS` (on by default). The lift runs any call a hook declines.
+See [Native physics](../../../docs/dev/reference/native-physics/README.md) for the kernels' specs and proofs.
 
 ## Main parts
 
@@ -35,7 +35,7 @@ The plain path uses `native_hook::mem::hook_read` for guarded loads. It reads th
 unreadable input before any guest store. The float-mode, frame, output protection and kernel gates still apply.
 Only check mode needs copies of the register file and the regions to compare. A plain callback updates the returned
 registers directly, marks the ranges it actually wrote and publishes only its own counters in one transaction.
-Contact passes a stack buffer to its kernel and copies the returned store payloads in the kernel's order, as
+The offline contact callback passes a stack buffer to its kernel and copies the returned store payloads in order, as
 required by its interface.
 
 The support point uses the speed pass of its fresh kernel. The isolated kernel bench measured 14.5 ns on
@@ -50,7 +50,7 @@ hook-cost round.
 | Piece | Main | Branch off | Branch on | Verdict |
 |---|---:|---:|---:|---|
 | bodyBox | 302.56 | 315.24 | 342.54 | slower (342.54 against 302.56), left unwired |
-| contact | 454.20 | 463.73 | 335.06 | wired |
+| contact | 454.20 | 463.73 | 335.06 | declines every call in play (contact modifiers or point count), off |
 | epaBox | 130.11 | 129.28 | 66.19 | wired |
 | relXf | 65.92 | 64.49 | 53.91 | wired |
 | triangle | 36.10 | 34.26 | 92.62 | slower (92.62 against 36.10), left unwired |
@@ -60,6 +60,22 @@ hook-cost round.
 
 The wired pieces have entry rows in `game/sites/sites.toml` and `builder/crates/sites/tests/site_owners.txt`.
 An unwired piece has neither row, so its lifted routine has no site flag to check.
+
+### Contact in play
+
+The kernel checks the point count first. It then declines when the world's 64-bit modifier mask and the pair's
+64-bit flags share any bit. The kit requires this decline because the game may dispatch modifiers through a table.
+The ordinary kit cases usually use a zero world mask, and the timing cohort included only answered fixtures.
+
+| Child check-mode run | Calls | Answered | Modifier mask overlap | Point count outside 1–4 |
+|---|---:|---:|---:|---:|
+| Market | 912,109 | 0 | 909,641 | 2,468 |
+| Kakariko | 240,731 | 0 | 230,724 | 10,007 |
+
+An amended kit could cover modifier-enabled pairs by specifying the numerical work separately from modifier
+dispatch. The lift would keep the original table walk and calls, with the same arguments, frame, visible writes
+and ordering. The kit would define the live state at the boundary and any effects the continuation observes.
+The proof would cover modifiers that read or change that state, as well as faults during dispatch.
 
 ## The compiler
 

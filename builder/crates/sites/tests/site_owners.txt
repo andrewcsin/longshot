@@ -74,7 +74,6 @@ occ.raster	core
 occ.rasterEnd	core
 physics.vertexBox	core
 physics.worldBox	core
-physics.contact	core
 physics.epaBox	core
 physics.relXf	core
 movie.frameCount	core

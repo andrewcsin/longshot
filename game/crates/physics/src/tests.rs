@@ -531,7 +531,7 @@ fn the_switch_installs_only_measured_gains() {
         test_start(Mode::On)
     };
     let names: Vec<&str> = crate::callbacks().iter().map(|(s, _)| *s).collect();
-    assert_eq!(names, ["physics.vertexBox", "physics.worldBox", "physics.contact", "physics.epaBox", "physics.relXf"]);
+    assert_eq!(names, ["physics.vertexBox", "physics.worldBox", "physics.epaBox", "physics.relXf"]);
     for n in names {
         assert!(SiteId::by_name(n).is_some(), "{n}: no row in sites.toml");
     }

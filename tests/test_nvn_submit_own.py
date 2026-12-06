@@ -649,10 +649,10 @@ def sources():
     # the line before it, without its comment, ends a statement)
     code = re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', "", present[:call.start() + 1] if call else "",
                   flags=re.S)
-    open_ifs = 0   # (the #if blocks open at the call: none)
+    open_ifs = 0   # (the #if blocks open at the call: none; "# if", spaces after the #, is one too)
     for line in present[:call.start()].splitlines() if call else []:
-        word = (line.split() or [""])[0]
-        open_ifs += 1 if word.startswith("#if") else -1 if word == "#endif" else 0
+        d = re.match(r"\s*#\s*(\w+)", line)
+        open_ifs += 1 if d and d.group(1).startswith("if") else -1 if d and d.group(1) == "endif" else 0
     if not call or open_ifs or code.count("{") - code.count("}") != 1 or code.rstrip()[-1:] not in (";", "}"):
         raise SystemExit("test_nvn_submit_own: do_present does not call release_rebound() under replay_mu: the plain block "
                          "'{ std::lock_guard lk(replay_mu); bench_frame(presents); SlowWatch slow(\"present\"); "

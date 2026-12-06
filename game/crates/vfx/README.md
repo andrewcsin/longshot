@@ -13,14 +13,38 @@ The site names have the `vfx.` prefix. Both creation stretches run on plain x86-
 ## Callback cost
 
 Installation chooses the native or comparison callback from the launch mode. Native callbacks consult the live A/B value. The
-creation and emitter bookkeeping callbacks load only their input registers in native mode. Comparisons still capture
-the whole context and use private output copies.
+creation and emitter bookkeeping callbacks load only their input registers in native mode, except that the index
+callback reads the item list, and where the header is on a page of its own the slots and keys, for the page check under
+Reads. Comparisons still capture the whole context and use private output copies.
 
 Native resolvers check the original guest ranges and image bounds with the kernel's pointer interface. The kernels
-retain their load order and alias checks. Check mode reads ahead of the routine: the fields that size its copies and
+decline the routines' aliasing cases; their loads need not come in the routines' order (Reads). Check mode reads ahead of the routine: the fields that size its copies and
 the copies themselves. Those reads use the guarded `host_sys::mem::copy_out`, which never commits a page, and the call
 declines if one cannot be read. The host write watch marks 4 KiB pages, so consecutive output ranges on one page share one
-mark after a successful answer. A decline publishes no marks.
+mark after a successful answer. A decline publishes no marks. The creation kernels ask for their destinations before
+they know how many records they keep, so an answer marks the table and index pages as sized for the whole list (the
+pages the routine cleared, and the index's), also when no key is kept. A mark only makes the renderer collect that page
+again: the bytes are the routine's. In check mode no marks are made; a kernel's wider request can miss the copies, so
+check mode labels a decline "check store" only when the kernel's own reason is a refused store.
+
+## Reads
+
+**Reads.** On a call it answers, the hook reads guest memory only on pages the game's routine also reads on that call
+(or in the game image, which is always committed). It may copy whole spans whose ends the routine reads, so it can
+read some bytes the routine skips, but it never touches a page the routine would not, so it cannot commit memory or
+fault where the routine would not. Writes match the routine's byte for byte.
+
+Each piece was audited at page level offline: the data pages were made inaccessible around each call, every page the
+callback and its kernel touched was recorded, and the set was checked against the pages the game's routine read on the
+same case in Unicorn. Gravity, velocity, both creation stretches, and the unwired pemit, ecalc, rows and emission
+callbacks read no page outside the routine's on an answered call, at both placements and both float controls.
+
+- **Creation.** The index kernel reads the header's word before it knows whether a key is kept; the routine reads it
+  only when one is. Where the word shares no page with the list or its slots and every key is zero, the call is
+  declined (`page`). The entry kernel's single span over the owner's table address and counts is refused where the
+  address ends a page the counts are not on; the kernel then reads each field as the routine does.
+- **Check mode.** Its reads ahead of the routine go through the guarded `copy_out`. The gravity comparison also reads
+  the force bytes after the translated routine has written them, on a page that routine has just written.
 
 ## Offline timings
 
@@ -35,7 +59,7 @@ comparison and return sites.
 | `createIndex` | 512.5 | 527.0 | 262.7 | wired |
 | `liveList` | 209.9 | 219.4 | 265.8 | slower (265.8 against 209.9), left unwired |
 | `gravity` | 220.6 | 218.4 | 177.1 | wired |
-| `pemit` | 329.3 | 329.4 | 263.6 | declines every call in play (alias), off |
+| `pemit` | 329.3 | 329.4 | not timed | kernel replaced after this run, unwired |
 | `velocity` | 291.7 | 297.1 | 170.8 | wired |
 | `clocks` | 206.0 | 224.6 | 265.6 | slower (265.6 against 206.0), left unwired |
 | `rows1` | 191.5 | 207.0 | 218.3 | slower (218.3 against 191.5), left unwired |
@@ -48,17 +72,14 @@ comparison and return sites.
 The unwired kernels and callbacks remain for offline testing. Their outcome and comparison rows are absent from
 the site table.
 
-## Particle-buffer alias
+## Particle buffers
 
-The Market and Kakariko check runs recorded zero `pemit` answers. The kernel reports an alias when an output overlaps
-an input or another output, or when an accessed range meets the guest frame. It exempts the marks' own read and write.
-If the grouped draw-input ranges hit this guard, the kernel retries with the individual draw-input spans.
-The stock time-channel binding points into the channel's backing storage and includes the word in the dirty range.
-The translated update publishes the time word before copying that range. The kit's ordinary cases put the word in
-separate storage. The play counters report the combined alias reason.
-
-An amended kit can allow the time word to overlap a later copy source when the overlap feeds just the copy. Validate
-the entire plan before publication, then publish the word and copy the updated bytes in the original order.
+The `pemit` kernel comes from a fresh implementer session that had only the amended kit (its spec, interface and
+header, and the pass/fail check's output), no earlier kernel. The amendment covers the stock time-channel binding,
+whose time word lies in the backing storage that a later copy reads: when those bytes only feed that copy, the call is
+answered, and the hook publishes the word before it applies the copy, as the routine does. The kernel returns a
+validated plan; the hook resolves every destination before the first store, then stores in the routine's order. The
+piece has no site in the table: it stays unwired until it is timed against main's lift.
 
 ## Stack residue
 

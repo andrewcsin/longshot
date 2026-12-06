@@ -4554,7 +4554,8 @@ void bg_drain() {
         for (auto o : over)
             p.gpu_only |= o->second.gpu_only, p.gpu_written |= o->second.gpu_written, p.trims = std::max(p.trims, o->second.trims),
                 p.trim_epoch = std::max(p.trim_epoch, o->second.trim_epoch), p.last_value = std::max(p.last_value, o->second.last_value),
-                p.direct_write_value = std::max(p.direct_write_value, o->second.direct_write_value), retire_pool(o);
+                p.direct_write_value = std::max(p.direct_write_value, o->second.direct_write_value),
+                p.direct_write_epoch = std::max(p.direct_write_epoch, o->second.direct_write_epoch), retire_pool(o);
         if (over.size() > (at_start ? 1u : 0u)) st_bg_grown++;
         imported_add(p);
         guest_pages_set(p.lo, p.hi, p.address);
@@ -4788,10 +4789,13 @@ Pool* pool_lookup(uint64_t guest, uint64_t size) {
         if (!ok) return nullptr;   // (each attempt counted and logged above)
         for (uint64_t k : overlapped) {   // (the pools it took in)
             auto o = imported.find(k);
-            if (o != imported.end())   // (their mirrors' contents come with them; and how often the range was trimmed: mirror_trim.h)
+            // (their mirrors' contents come with them; how often the range was trimmed (mirror_trim.h); and their writes in place:
+            // one this part keeps the new pool's mirror from being made at its first binding, as it kept theirs)
+            if (o != imported.end())
                 p.gpu_only |= o->second.gpu_only, p.gpu_written |= o->second.gpu_written, p.trims = std::max(p.trims, o->second.trims),
                     p.trim_epoch = std::max(p.trim_epoch, o->second.trim_epoch),
-                    p.direct_write_value = std::max(p.direct_write_value, o->second.direct_write_value), retire_pool(o);
+                    p.direct_write_value = std::max(p.direct_write_value, o->second.direct_write_value),
+                    p.direct_write_epoch = std::max(p.direct_write_epoch, o->second.direct_write_epoch), retire_pool(o);
         }
         imp = imported_add(p);
         guest_pages_set(p.lo, p.hi, p.address);
@@ -4880,9 +4884,8 @@ bool import_in_background(uint64_t guest, uint64_t size) {
     }
     const uint64_t lo = guest / chunk * chunk, hi = (guest + size + chunk - 1) / chunk * chunk;
     // (an import there: the range grown over it, as pool_lookup's plan grows it, and the imports it holds taken in when it is
-    // drained: import_grow.h. RX_VK_ASYNC_GROW=0: the synchronous path grows it, as before. At most import_span, and 64 MB:
-    // the thread holds the import gate for the whole import)
-    const uint64_t most = std::min(import_span(), import_grow::kMost);
+    // drained: import_grow.h. RX_VK_ASYNC_GROW=0: the synchronous path grows it, as before. At most 64 MB: the thread holds
+    // the import gate for the whole import)
     const auto overlapping = [](uint64_t a, uint64_t b) {
         std::vector<import_grow::Import> over;
         for (auto o = imported.lower_bound(b); o != imported.begin();) {
@@ -4901,14 +4904,19 @@ bool import_in_background(uint64_t guest, uint64_t size) {
         std::lock_guard lk(import_holds_mu);
         return !import_holds.allow(a, b, import_now_ms());
     };
-    const import_grow::Range g = import_grow::grow(lo, hi, async_grow_on(), most, overlapping, held);
-    if (g.why != import_grow::Why::kGrown) {
+    const import_grow::Range g = import_grow::grow(lo, hi, async_grow_on(), import_grow::kMost, overlapping, held);
+    const bool held_now = g.why == import_grow::Why::kHeld;
+    if (g.why != import_grow::Why::kGrown && !held_now) {
         st_bg_grow_refused[(int)g.why]++;
         return false;
     }
     if (async_copy_late(guest, size)) {   // (before "under way" too: true promises a copy)
         st_async_late++;
         return false;
+    }
+    if (held_now) {   // (the copy, and nothing sent: the synchronous path's plan is the same range, held, and would bind none)
+        st_bg_grow_refused[(int)g.why]++;
+        return true;
     }
     std::lock_guard lk(bg_mu);
     for (const auto& [x, end] : bg_inflight)   // (under way: a chunk of it, or one grown that holds it)
@@ -4923,15 +4931,16 @@ bool import_in_background(uint64_t guest, uint64_t size) {
         using W = import_grow::Why;
         const auto refused = [](W w) { return (long long)st_bg_grow_refused[(int)w]; };
         logf("vk: imports in the background: %lld sent, %lld bindings served from a copy meanwhile (%lld MB; %lld more took a "
-             "copy made before in their recording), %lld waited for the import (%lld for a page the GPU had yet to write back or a "
-             "late capture copy, %lld unreadable); %lld sent over an import, %lld drained taking one in; bindings next to one "
-             "left to the replay thread: %lld the GPU wrote past its copy, %lld it wrote through its mirror, %lld it was writing "
-             "in place, %lld with a mirror, %lld past %llu MB, %lld held after a refused import, %lld RX_VK_ASYNC_GROW=0",
+             "copy made before in their recording), %lld left to the replay thread (%lld for a page the GPU had yet to write back "
+             "or a late capture copy, nothing sent; %lld unreadable, after it was sent); %lld sent over an import, %lld "
+             "drained taking one in; bindings next to one left to the replay thread: %lld the GPU wrote past its copy, %lld it "
+             "wrote through its mirror, %lld it was writing in place, %lld with a mirror, %lld past %llu MB, %lld RX_VK_ASYNC_GROW=0; "
+             "%lld served a copy with nothing sent (the range held after a refused import)",
              (long long)st_async_sent, (long long)st_async_copies, (long long)(st_async_bytes >> 20), (long long)st_async_reused,
              (long long)(st_async_late + st_async_unread), (long long)st_async_late, (long long)st_async_unread,
              (long long)st_bg_grow_sent, (long long)st_bg_grown, refused(W::kGpuOnly), refused(W::kGpuWritten),
-             refused(W::kWriting), refused(W::kMirrored), refused(W::kTooLarge), (unsigned long long)(most >> 20),
-             refused(W::kHeld), refused(W::kOff));
+             refused(W::kWriting), refused(W::kMirrored), refused(W::kTooLarge),
+             (unsigned long long)(import_grow::kMost >> 20), refused(W::kOff), refused(W::kHeld));
     }
     return true;
 }
@@ -6095,7 +6104,7 @@ bool memory_rb_refresh(VkCommandBuffer up) {
     return true;
 }
 
-BufferRef gpu_buffer(uint64_t gpu, uint64_t size) {
+BufferRef gpu_buffer(uint64_t gpu, uint64_t size, bool written) {
     uint64_t avail = 0;
     if (!host->gpu_ptr(gpu, &avail) || avail < size) return {};
     const uint64_t guest = host->gpu_guest(gpu);
@@ -6103,6 +6112,9 @@ BufferRef gpu_buffer(uint64_t gpu, uint64_t size) {
     Pool* p = pool_of(guest, size);
     if (!p) return {};
     if (p->last_value < mem_rec_value) p->last_value = mem_rec_value;   // (in use: not given back under it, imports_give_back)
+    // (longshot, import_grow.h) a store through it (a storage texel buffer) writes the pool in place: no growth beside it
+    // until the GPU is past this submission
+    if (written) p->direct_write_value = std::max(p->direct_write_value, mem_rec_value);
     note_in_place_read();   // (the pool itself, read by the GPU where the caller's work runs)
     return {p->buffer, guest - p->lo, size, p->address + (guest - p->lo)};
 }

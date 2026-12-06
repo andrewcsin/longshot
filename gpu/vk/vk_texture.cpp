@@ -7141,7 +7141,7 @@ VkBufferView texel_buffer_view(const nvn_tex* t, const nvn_view* v, bool storage
     // (a formatted store into it: textures over that memory are uploaded again once the GPU is done)
     if (storage) texture_gpu_wrote(t->gpu, size);
     // Resolve and stamp even a cache hit: the address can be remapped, and cached-only bindings are not idle.
-    BufferRef b = gpu_buffer(t->gpu, size);
+    BufferRef b = gpu_buffer(t->gpu, size, storage);
     if (!b || b.offset % std::max<uint64_t>(dev.props.limits.minTexelBufferOffsetAlignment, 1)) return VK_NULL_HANDLE;
     const uint64_t range = std::min<uint64_t>(size, (uint64_t)dev.props.limits.maxTexelBufferElements * bpb);
     if (!range) return VK_NULL_HANDLE;

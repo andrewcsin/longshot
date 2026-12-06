@@ -77,10 +77,11 @@ def source_checks(src):
     send = block(memory, "bool import_in_background(uint64_t guest, uint64_t size) {")
     in_order("vk_memory.cpp: import_in_background()", send, [
         "for (auto o = imported.lower_bound(b); o != imported.begin();) {",
-        "if (g.why != import_grow::Why::kGrown) {",
+        "if (g.why != import_grow::Why::kGrown && !held_now) {",
         "if (async_copy_late(guest, size)) {",
         "st_async_late++;",
         "return false;",
+        "if (held_now) {",   # (a held range's copy: promised only once the copy said yes)
         "std::lock_guard lk(bg_mu);",
         "if ((x >= lo && x < hi) || (x <= guest && end >= guest + size)) return true;",
         "bg_queue.push_back({g.lo, g.hi});",

@@ -53,6 +53,7 @@ struct Pool {
     uint64_t lo = 0, hi = 0, last_value = 0, retired_value = 0;
     VkBuffer buffer{}; VkDeviceMemory memory{}; std::vector<VkDeviceMemory> pieces;
     VkDeviceAddress address = 0;
+    uint64_t direct_write_value = 0;
 };
 Pool first_pool{0x1000, 0x2000, 0, 0, handle<VkBuffer>(1), {}, {}, 0x100000};
 Pool second_pool{0x2000, 0x3000, 0, 0, handle<VkBuffer>(2), {}, {}, 0x200000};
@@ -233,8 +234,10 @@ void run(const std::string& test) {
         } else if (test == "storage") {
             assert(get(tex, nullptr, true) == first); assert(creates == 1 && writes == 1);
             assert(written_gpu == tex.gpu && written_size == 64 && lookups == 2);
+            assert(first_pool.direct_write_value == mem_rec_value);   // (a store in place: no growth beside it, import_grow.h)
         } else {
             assert(test == "healthy" && get(tex) == first && creates == 1 && lookups == 2);
+            assert(first_pool.direct_write_value == 0);   // (a read writes nothing)
         }
     }
     release_all();

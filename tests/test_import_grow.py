@@ -8,12 +8,15 @@ the imports it overlaps, as pool_lookup's plan grows a synchronous one, and sent
 it holds whole (retired, what is known of them carried, as pool_lookup's merge does) and drops it when one reaches past it.
 Not grown, nor taken in when drained: over an import the GPU wrote past what is copied back (gpu_only) or through its mirror
 (gpu_written: a write-back can be left out), or one with a mirror (the drain binds nothing: the new pool would have none). Not
-grown over one the GPU writes in place in a submission not done yet (Pool::direct_write_value past mem_completed, carried by
-both merges and the mirrors' trim): the copy served meanwhile reads guest memory before that write. Not grown past 64 MB or
-import_span, to a range ImportHolds holds, or with RX_VK_ASYNC_GROW=0, which also has the drain take in only the import at its
-own start, as before. The pool drained carries when the ones it took in were last bound (else it is idle at once and given
-back under pressure). A lookup waits for a grown import that holds its range only while it is being made (bg_current; one
-queued may wait behind 15 others, with pools_mu held), in chunks only.
+grown over one the GPU writes in place in a submission not done yet (Pool::direct_write_value past mem_completed, noted by
+note_direct_write and by a storage texel buffer's gpu_buffer, carried by both merges and the mirrors' trim): the copy served
+meanwhile reads guest memory before that write. Not grown past 64 MB (the thread holds the import gate for the whole import),
+or with RX_VK_ASYNC_GROW=0, which also has the drain take in only the import at its own start, as before. To a range
+ImportHolds holds: the copy is served and nothing sent (the synchronous path's plan is the same range and binds nothing while
+it is held). Both merges carry the pools' direct_write_epoch too (mirror_make's guard). The pool drained carries when the ones
+it took in were last bound (else it is idle at once and given back under pressure). A lookup waits for a grown import that
+holds its range only while it is being made (bg_current; one queued may wait behind 15 others, with pools_mu held), in chunks
+only.
 
 tests/import_grow_test.cpp runs import_grow.h's rules; the rest checks the wiring in vk_memory.cpp (bg_drain, pool_lookup and
 import_in_background also run in tests/test_import_reach.py's fixture).
@@ -54,28 +57,40 @@ def source_checks(src):
     send = block(memory, "bool import_in_background(uint64_t guest, uint64_t size) {")
     # (grown before the copy's refusal and before anything is sent; the imports it overlaps with what refuses them; the grown
     # range is what goes to the thread and what the queue keeps as under way)
+    # (held: the copy served, nothing sent, after the copy's own refusal)
     in_order("vk_memory.cpp: import_in_background()", send, [
-        "const uint64_t most = std::min(import_span(), import_grow::kMost);",
         "over.push_back({q.lo, q.hi, q.gpu_only, q.gpu_written, " + MIRRORED + ",",
         "q.direct_write_value > mem_completed});",
         "std::lock_guard lk(import_holds_mu);",
         "return !import_holds.allow(a, b, import_now_ms());",
-        "const import_grow::Range g = import_grow::grow(lo, hi, async_grow_on(), most, overlapping, held);",
-        "if (g.why != import_grow::Why::kGrown) {",
+        "const import_grow::Range g = import_grow::grow(lo, hi, async_grow_on(), import_grow::kMost, overlapping, held);",
+        "const bool held_now = g.why == import_grow::Why::kHeld;",
+        "if (g.why != import_grow::Why::kGrown && !held_now) {",
         "st_bg_grow_refused[(int)g.why]++;",
         "if (async_copy_late(guest, size)) {",
+        "if (held_now) {",
+        "st_bg_grow_refused[(int)g.why]++;",
+        "return true;",
         "std::lock_guard lk(bg_mu);",
         "bg_inflight.emplace(g.lo, g.hi);",
         "bg_queue.push_back({g.lo, g.hi});",
     ])
+    if "import_span()" in send.split("const import_grow::Range g =")[0]:
+        raise SystemExit("FAIL: import_in_background caps the growth by import_span: RX_VK_IMPORT_SPAN_MB=0 would refuse it all")
     if "bg_queue.push_back({lo, hi});" in send:
         raise SystemExit("FAIL: import_in_background sends the binding's chunks, not the range grown over its neighbours")
     if "import_on_hold(" in send:
         raise SystemExit("FAIL: import_in_background asks import_on_hold, which notes a hold on the replay thread's import")
     # (the in-place write's submission: noted with the write, before the readbacks')
     note = block(memory, "void note_direct_write(Pool& p, uint64_t off, uint64_t size) {")
-    if "p.direct_write_value = std::max(p.direct_write_value, mem_rec_value);" not in note:
-        raise SystemExit("FAIL: note_direct_write does not note the submission that writes the pool in place")
+    in_order("vk_memory.cpp: note_direct_write()", note, [
+        "p.direct_write_value = std::max(p.direct_write_value, mem_rec_value);",
+        "if (size <= (1u << 20))",
+    ])
+    # (a store through a storage texel buffer writes the pool in place too: tests/texel_buffer_ownership_test.cpp runs it)
+    texel = block((src / "gpu/vk/vk_texture.cpp").read_text(encoding="utf-8"), "VkBufferView texel_buffer_view(")
+    if "gpu_buffer(t->gpu, size, storage)" not in texel:
+        raise SystemExit("FAIL: texel_buffer_view does not tell gpu_buffer a storage texel buffer is written")
     if "st_bg_grow_refused[import_grow::kWhys]" not in memory:
         raise SystemExit("FAIL: st_bg_grow_refused does not count every Why of import_grow.h")
     main_ = block(memory, "void bg_main() {")
@@ -97,7 +112,8 @@ def source_checks(src):
         "for (auto o : over)",
         "p.gpu_only |= o->second.gpu_only, p.gpu_written |= o->second.gpu_written, p.trims = std::max(p.trims, o->second.trims),",
         "p.trim_epoch = std::max(p.trim_epoch, o->second.trim_epoch), p.last_value = std::max(p.last_value, o->second.last_value),",
-        "p.direct_write_value = std::max(p.direct_write_value, o->second.direct_write_value), retire_pool(o);",
+        "p.direct_write_value = std::max(p.direct_write_value, o->second.direct_write_value),",
+        "p.direct_write_epoch = std::max(p.direct_write_epoch, o->second.direct_write_epoch), retire_pool(o);",
         "if (over.size() > (at_start ? 1u : 0u)) st_bg_grown++;",
         "imported_add(p);",
         "guest_pages_set(p.lo, p.hi, p.address);",
@@ -108,7 +124,8 @@ def source_checks(src):
     lookup = block(memory, "Pool* pool_lookup(uint64_t guest, uint64_t size) {")
     for flag in ("p.gpu_only |= o->second.gpu_only", "p.gpu_written |= o->second.gpu_written",
                  "p.trims = std::max(p.trims, o->second.trims)", "p.trim_epoch = std::max(p.trim_epoch, o->second.trim_epoch)",
-                 "p.direct_write_value = std::max(p.direct_write_value, o->second.direct_write_value)"):
+                 "p.direct_write_value = std::max(p.direct_write_value, o->second.direct_write_value)",
+                 "p.direct_write_epoch = std::max(p.direct_write_epoch, o->second.direct_write_epoch)"):
         if flag not in lookup or flag not in drain:
             raise SystemExit("FAIL: pool_lookup's merge and bg_drain's take-in do not carry the same flag: " + flag)
     wait = "import_grow::waited_for(x, end, range.lo, range.hi, want_lo, want_hi, chunk != 0,"

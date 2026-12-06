@@ -23,7 +23,8 @@ struct Import {
     bool mirrored = false;
     // (the GPU writes it in place in a submission not done yet (Pool::direct_write_value past mem_completed): the copy the
     // binding is served meanwhile reads guest memory when it is recorded, before that write lands, where the synchronous
-    // path's binding reads the pool in queue order, after it)
+    // path's binding reads the pool in queue order, after it. Noted by note_direct_write and a storage texel buffer's
+    // gpu_buffer; not by RX_VK_FOLLOW_STORES' page-table stores, a diagnostic)
     bool writing = false;
 };
 
@@ -35,9 +36,8 @@ struct Range {
     bool over = false;   // (it overlaps an import: grown over it, or holding it whole as it is. Before growth: not sent)
 };
 
-/// The most a range grows to (the caller passes the lesser of this and import_span): the background thread holds the import
-/// gate (import_gate.h) for its whole import, and a replay import asking meanwhile waits for it; and it stays within one
-/// dma-buf at udmabuf's default limit (64 MB) on Linux
+/// The most a range grows to (pool_lookup's merge takes up to 1 GB): the background thread holds the import gate
+/// (import_gate.h) for its whole import, and a replay import asking meanwhile waits for it
 constexpr uint64_t kMost = 64ull << 20;
 
 /// [lo, hi), the binding's chunks, grown over every import it overlaps until none reaches past it (overlapping(lo, hi): the imports
@@ -45,9 +45,10 @@ constexpr uint64_t kMost = 64ull << 20;
 /// RX_VK_ASYNC_GROW=0 (on false); over an import the GPU wrote past what is copied back or through its mirror, or writes in place
 /// now (the copy the binding is served meanwhile reads guest memory, which may not have those bytes yet, where the synchronous
 /// path's pool inherits that mirror or reads in queue order); over one with a mirror (the drain would take it in with none);
-/// past most; or a range the driver refused not long ago (held(lo, hi): ImportHolds; the background's import would be held at
-/// once, where the synchronous path tries a narrower plan). With no import there: [lo, hi) as it is, sent as before growth
-/// whatever its size or hold
+/// or past most. Grown to a range the driver refused not long ago (held(lo, hi): ImportHolds): kHeld, and the caller serves
+/// the binding its copy and sends nothing (the background's import would be held at once, and the synchronous path's plan is
+/// the same range: no buffer until the hold ends). With no import there: [lo, hi) as it is, sent as before growth whatever
+/// its size or hold
 template <class Overlapping, class Held>
 Range grow(uint64_t lo, uint64_t hi, bool on, uint64_t most, Overlapping overlapping, Held held) {
     bool over = false;
@@ -74,7 +75,7 @@ Range grow(uint64_t lo, uint64_t hi, bool on, uint64_t most, Overlapping overlap
 /// an import made since covers in part, or one grown over an import that a synchronous one has grown further meanwhile), or one
 /// changed since the range was sent as grow would refuse it: the GPU wrote it past its copy or through its mirror, or it has a
 /// mirror now. With RX_VK_ASYNC_GROW=0 (on false) only an import at its own start is taken in, as before growth (a chunk
-/// imported ahead over a smaller one there)
+/// imported ahead over a smaller one there), and not one of those either (before growth it was taken in all the same)
 inline bool takes_in(uint64_t lo, uint64_t hi, const std::vector<Import>& overlapping, bool on = true) {
     for (const Import& o : overlapping) {
         if (!on && o.lo != lo) return false;
@@ -84,10 +85,11 @@ inline bool takes_in(uint64_t lo, uint64_t hi, const std::vector<Import>& overla
 }
 
 /// Whether an import under way, [x, end), is one a lookup of [lo, hi) (chunks [want_lo, want_hi)) waits for rather than import
-/// again: the range's own, a chunk of it imported ahead, or one grown that holds it while that one is being made (started:
-/// one still queued may wait behind up to 15 others, the lookup with pools_mu held all along; the lookup imports its own range
-/// instead, and the drain then takes it in or drops the grown one). Chunked: only import_in_background grows, and only in
-/// chunks; by pool, the lookup finds its import by its own start after the wait, which a grown one is not
+/// again: the range's own, a chunk of it imported ahead (queued or not, as before growth: one grown from a chunk of the range
+/// too), or one grown that holds it while that one is being made (started: one still queued may wait behind up to 15 others,
+/// the lookup with pools_mu held all along; the lookup imports its own range instead, and the drain then takes it in or drops
+/// the grown one). Chunked: only import_in_background grows, and only in chunks; by pool, the lookup finds its import by its
+/// own start after the wait, which a grown one is not
 inline bool waited_for(uint64_t x, uint64_t end, uint64_t lo, uint64_t hi, uint64_t want_lo, uint64_t want_hi, bool chunked,
                        bool started) {
     return x == lo || (chunked && x >= want_lo && x < want_hi) || (chunked && started && x <= lo && end >= hi);

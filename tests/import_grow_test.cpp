@@ -78,26 +78,34 @@ int main() {
     imported.clear(), add(A, A + C, false, false, false, true);
     CHECK(grow(A, A + 2 * C).why == Why::kWriting);
     imported.clear(), add(A, A + 2 * C), add(A + 2 * C, A + 3 * C, false, false, false, true);
-    CHECK(grow(A + C, A + 2 * C + C / 2).why == Why::kWriting);   // (reached once grown over the first)
+    CHECK(grow(A + C, A + 2 * C + C / 2).why == Why::kWriting);   // (the binding reaches both)
+    // (reached only once grown: the merge escape leaves a smaller import inside a larger one, pool_lookup's "left
+    // overlapping"; the range grows over the larger, then overlaps the smaller. Each pass asks each refusal)
+    for (int k = 0; k < 2; k++) {
+        imported.clear(), add(A, A + 4 * C), add(A + C, A + 2 * C, false, false, k == 0, k == 1);
+        asked = 0;
+        r = grow(A + 3 * C + C / 2, A + 4 * C + C / 2);
+        CHECK(r.why == (k == 0 ? Why::kMirrored : Why::kWriting) && asked == 2);
+    }
     // the switch off
     imported.clear(), add(A, A + C);
     CHECK(grow(A, A + 2 * C, false).why == Why::kOff);
     CHECK(grow(A + 4 * C, A + 5 * C, false).why == Why::kGrown);   // (the switch only matters next to an import)
 
-    // past most (64 MB, or import_span when it is less): refused once grown past it, and the binding's own chunks as before
+    // past most (64 MB): refused once grown past it, and the binding's own chunks as before
     imported.clear(), add(A, A + import_grow::kMost - C);
     CHECK(grow(A + import_grow::kMost - 2 * C, A + import_grow::kMost + C).why == Why::kTooLarge);
     r = grow(A + import_grow::kMost - 2 * C, A + import_grow::kMost);
     CHECK(r.why == Why::kGrown && r.lo == A && r.hi == A + import_grow::kMost);   // (64 MB exactly)
-    CHECK(grow(A + import_grow::kMost - 2 * C, A + import_grow::kMost, true, 32 * MB).why == Why::kTooLarge);   // (a lesser span)
+    CHECK(grow(A + import_grow::kMost - 2 * C, A + import_grow::kMost, true, 32 * MB).why == Why::kTooLarge);   // (a lesser most)
     imported.clear();   // (a binding whose chunks alone are larger, next to no import: sent as before growth)
     CHECK(grow(A, A + 2 * import_grow::kMost).why == Why::kGrown);
-    CHECK(grow(A, A + 2 * C, true, 0).why == Why::kGrown);   // (RX_VK_IMPORT_SPAN_MB=1: no growth, nothing to grow)
+    CHECK(grow(A, A + 2 * C, true, 0).why == Why::kGrown);   // (most 0: nothing to grow, sent as it is)
     imported.clear(), add(A, A + C);
-    CHECK(grow(A, A + 2 * C, true, 0).why == Why::kTooLarge);   // (and no growth there)
+    CHECK(grow(A, A + 2 * C, true, 0).why == Why::kTooLarge);   // (and over an import, refused)
 
-    // grown to a range the driver refused not long ago: held, the synchronous path tries a narrower plan. The binding's own
-    // chunks are sent as before growth, held or not (import_pool returns at once for those, as it did)
+    // grown to a range the driver refused not long ago: held (the caller serves the copy and sends nothing). The binding's
+    // own chunks next to no import are sent as before growth, held or not (import_pool returns at once for those, as it did)
     imported.clear(), add(A, A + C), holds = {{A, A + 2 * C}};
     CHECK(grow(A + C / 2, A + 2 * C).why == Why::kHeld);
     holds = {{A + C, A + 2 * C}};

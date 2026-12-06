@@ -19,13 +19,18 @@ impl Scratch {
         Self(RefCell::new(Vec::new()))
     }
 
-    /// The scratch's host pointer: `len` zeroed bytes made at the first call (`len` is the same at every call; the
-    /// scratch is never moved or grown after).
+    /// The scratch's host pointer: `len` zeroed bytes made at the first call (the scratch is never moved or grown
+    /// after).
+    ///
+    /// # Panics
+    ///
+    /// When `len` is not the first call's (an area's scratch has one size).
     pub fn get(&self, len: usize) -> *mut u8 {
         let mut s = self.0.borrow_mut();
         if s.is_empty() {
             s.resize(len, 0);
         }
+        assert_eq!(s.len(), len, "native-hook: a scratch asked for another size than its first");
         s.as_mut_ptr()
     }
 }
@@ -69,7 +74,7 @@ impl Part {
         at: u64,
         what: &'static str,
     ) -> Option<Part> {
-        if at + n > len {
+        if at.checked_add(n).is_none_or(|end| end > len) {
             return None;
         }
         // SAFETY: the scratch is `len` bytes and [at, at + n) is inside it.

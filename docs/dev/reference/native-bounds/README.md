@@ -4,12 +4,12 @@ Three entry hooks compute a model's bounds from the same inputs as the translate
 
 | Site | Output | Provenance |
 |---|---|---|
-| `bounds.modelBox` | Six coordinates, caller saves, last mesh data and last transformed corners. | The November kit was amended to specify stack residue and FZ round-up. A separate Codex session, `01a2484a-ee69-7603-9420-e2684358d2b9`, implemented the fresh kernel. Exact gate `box-fresh-astra-1b`. [Spec](box/SPEC.md) · [Interface](box/INTERFACE.md) · [Brief](box/BRIEF.md) |
+| `bounds.modelBox` | Six coordinates, caller saves, last mesh data and last transformed corners. | Codex session `01a2484a-ee69-7603-9420-e2684358d2b9` implemented the stack-residue kit. Session `01a24920-eba1-79a1-b113-0cc04857d94d` optimized that kernel from the same kit. Exact gate `boxspeed-fresh-astra-1` passed 8/8. [Spec](box/SPEC.md) · [Interface](box/INTERFACE.md) · [Original brief](box/BRIEF.md) · [Speed pass brief](box/SPEED-BRIEF.md) |
 | `bounds.boundingSphere` | Centre and radius, caller saves and the last individual projection for a multi-sphere call. A whole-record replacement copies twelve incoming stack bytes. | Opus session `p1-kit-bsphere` wrote the original kit. A separate Codex session, `01a24855-f338-7410-ab7d-9ef4ec17557d`, implemented the amended kit. Exact gate `bsphere-fresh-sol-1`. NotRexed’s Hookshot and Sacrappy’s HeyListen had an earlier native version. [Spec](bsphere/SPEC.md) · [Interface](bsphere/INTERFACE.md) · [Brief](bsphere/BRIEF.md) |
 | `bounds.sphereMerge` | A containing sphere copied whole, or a merged centre and radius. Overlapping records retain the routine's copy order. | Separate kit-writing and implementation sessions in November. The surviving work notes identify the bounds session by name. Individual session IDs for that run and for the original model-box kit are unavailable. [Spec](sphere/SPEC.md) · [Interface](sphere/INTERFACE.md) · [Brief](sphere/BRIEF.md) |
 | `bounds.rotation` | Relative rotation axis and exit, with the absolute scalar on the arc-cosine path. | Codex session `01a248d2-57f3-7c03-b2de-c651d7393fd3` implemented the corrected kit, which supplies the threshold at run time. The November kit writer’s session ID is unavailable. Exact gate `rot-fresh-astra-1` passed 4/4. [Spec](rot/SPEC.md) · [Interface](rot/INTERFACE.md) · [Brief](rot/BRIEF.md) |
 
-The implementers received behavioural kits and pass/fail feedback. The current box kit clarifies the last corner’s fourth-lane FZ boundary. The unchanged kernel passed that gate. The implementing run received this [box spec](box/SPEC-as-given.md) and [interface](box/INTERFACE-as-given.md). The [bounding-sphere spec](bsphere/SPEC-as-given.md) and [interface](bsphere/INTERFACE-as-given.md) match its current kit. The briefs use portable names for local paths. Checks against a developer's own dump stay local. The repository tests use synthetic inputs and the stand-in host.
+The implementers received behavioural kits and pass/fail feedback. The original model-box implementer received this [box spec](box/SPEC-as-given.md) and [interface](box/INTERFACE-as-given.md). Its kernel passed the clarified fourth-lane FZ boundary in gate `box-fresh-astra-1b`. The speed pass received that kernel and the current kit. The [bounding-sphere spec](bsphere/SPEC-as-given.md) and [interface](bsphere/INTERFACE-as-given.md) match its current kit. The briefs use portable names for local paths. Checks against a developer's own dump stay local. The repository tests use synthetic inputs and the stand-in host.
 
 ## Callers and checks
 
@@ -20,6 +20,21 @@ The two sphere routines each have eight direct calls in four functions. No calle
 Each call uses the guest FPCR with FZ in either state. As with cloth, the lift leaves cumulative FPSR flags unchanged. Where the model-box interface takes incoming flags, the hook supplies all cumulative flags already set. The sphere kernels have no status result.
 
 The offline Rust-callback proof uses the kit generators and Unicorn, including partially overlapping sphere records and 64-bit guest addresses. It compares the full observable result for answered calls and checks the original state on declines. Run `cargo test -p bounds` for the game-free hook and planted-fault tests, and `cargo test -p sites` for table ownership.
+
+### Model-box measurements
+
+Median nanoseconds per whole-model call through the production hook, compared with pinned main (`7bc53f841323`).
+
+| Offline input set | Pinned main | Previous hook | Speed pass |
+|---|---:|---:|---:|
+| 64 ordinary kit models, four meshes with 16 bones each, FZ on | 2,720 | 453 | 394 |
+| 2,000 mixed replay models | 2,144 | 22,966 | 16,720 |
+
+All 64 kit models stayed on the vector path. Of 1,901 answered replay models, 953 contained meshes whose inputs fell outside the kernel’s certified numeric range. It recomputed 40,747 of 81,244 transforms using exact software arithmetic. All 99 declines were for overlapping memory. The production hook recorded zero guarded reads per answered call.
+
+The fourth matrix lane alone triggered the extra work on 649 models. In 648 of them, the offending values were nonzero magnitudes below `2^-54`. Changing only the out-of-range fourth lanes in copies of those 649 models brought the native time from 32.7 µs to 0.54 µs per call. On real inputs the original lane contributes to the four-lane corners left on the stack.
+
+Across two seeds, both placements and both FZ settings, the real hook answered 131,498 of 160,000 cases. Every answer matched Unicorn, including all 768 bytes below the entry stack pointer. Declines preserved the incoming state.
 
 ### Transform-history rotation
 

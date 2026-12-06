@@ -288,6 +288,64 @@ INLINE Corners fast_transform(const uint8_t *matrix, const Factors *f, __m128i *
 }
 #endif
 
+#if defined(__AVX2__) && defined(__FMA__)
+/* Keep each matrix in its own 128-bit half through both fused operations. */
+typedef struct { __m256 v[6]; } PairFactors;
+
+INLINE __m256 paired_column(const uint8_t *first, const uint8_t *second)
+{
+    return _mm256_loadu2_m128((const float *)second, (const float *)first);
+}
+
+INLINE __m256i outside_matrix_range(__m256 magnitude)
+{
+    const unsigned least = (127 - 54) << 23;
+    const unsigned greatest = (127 + 58) << 23;
+    __m256i bits = _mm256_castps_si256(magnitude);
+    __m256i shifted = _mm256_add_epi32(bits, _mm256_set1_epi32((int)(SIGN - least)));
+    __m256i bad = _mm256_cmpgt_epi32(shifted, _mm256_set1_epi32((int)(SIGN + greatest - least)));
+    return _mm256_andnot_si256(_mm256_cmpeq_epi32(bits, _mm256_setzero_si256()), bad);
+}
+
+INLINE void accumulate_pair(const uint8_t *first, const uint8_t *second,
+                            const PairFactors *f, __m256i *bad, Corners *mesh, Corners *last)
+{
+    __m256 a = paired_column(first, second);
+    __m256 b = paired_column(first + 16, second + 16);
+    __m256 c = paired_column(first + 32, second + 32);
+    __m256 d = paired_column(first + 48, second + 48);
+    __m256 center = _mm256_mul_ps(a, f->v[0]);
+    center = _mm256_fmadd_ps(b, f->v[1], center);
+    center = _mm256_fmadd_ps(c, f->v[2], center);
+    center = _mm256_add_ps(center, d);
+    __m256 sign = _mm256_set1_ps(-0.0f);
+    a = _mm256_andnot_ps(sign, a);
+    b = _mm256_andnot_ps(sign, b);
+    c = _mm256_andnot_ps(sign, c);
+    d = _mm256_andnot_ps(sign, d);
+    __m256i ab = _mm256_or_si256(outside_matrix_range(a), outside_matrix_range(b));
+    __m256i cd = _mm256_or_si256(outside_matrix_range(c), outside_matrix_range(d));
+    *bad = _mm256_or_si256(*bad, _mm256_or_si256(ab, cd));
+
+    __m256 extent = _mm256_add_ps(_mm256_mul_ps(a, f->v[3]), _mm256_mul_ps(b, f->v[4]));
+    extent = _mm256_add_ps(extent, _mm256_mul_ps(c, f->v[5]));
+    __m256 low = _mm256_sub_ps(center, extent);
+    __m256 high = _mm256_add_ps(center, extent);
+    last->low = (Words)_mm256_extractf128_ps(low, 1);
+    last->high = (Words)_mm256_extractf128_ps(high, 1);
+
+    /* MINPS/MAXPS retain the right operand on a tie. Within a bone lo
+       comes first, then the earlier bone wins, then the previous mesh
+       accumulator. This preserves the sign of the first equal zero. */
+    __m256 lows = _mm256_min_ps(high, low);
+    __m256 highs = _mm256_max_ps(high, low);
+    __m128 min = _mm_min_ps(_mm256_extractf128_ps(lows, 1), _mm256_castps256_ps128(lows));
+    __m128 max = _mm_max_ps(_mm256_extractf128_ps(highs, 1), _mm256_castps256_ps128(highs));
+    mesh->low = (Words)_mm_min_ps(min, (__m128)mesh->low);
+    mesh->high = (Words)_mm_max_ps(max, (__m128)mesh->high);
+}
+#endif
+
 INLINE Corners initial_corners(void)
 {
     return (Corners){repeat(MAXF), repeat(SIGN | MAXF)};
@@ -376,9 +434,94 @@ INLINE uint64_t matrix_prefix(const BoundsBoxCall *call, uint64_t palette)
 
 enum { Replay = -1 };
 
-/* The fast and exact traversals share every address check and reduction.
-   Only a completed traversal commits to res. */
-INLINE int traverse(const BoundsBoxCall *call, BoundsBoxResult *res, int exact)
+typedef struct {
+    uint64_t base;
+    uint64_t prefix;
+} Palette;
+
+/* Each mesh is certified independently. A matrix outside the SIMD proof
+   only costs a second pass over this mesh, using exact Arm arithmetic. */
+INLINE int scan_bones(const BoundsBoxCall *call, const Palette *palette,
+                      const uint8_t *local, const uint8_t *bones, unsigned count, int multi,
+                      Corners *mesh, Corners *last, Arithmetic *state, int exact)
+{
+    uint64_t address;
+    const uint8_t *mem = call->mem;
+    uint32_t box[6];
+    memcpy(box, local, sizeof(box));
+#if defined(__SSE2__)
+    __m128i bad = _mm_setzero_si128();
+    Factors f;
+    if (!exact) {
+        Words first, final;
+        memcpy(&first, box, 16);
+        memcpy(&final, box + 2, 16);
+        const unsigned least = (127 - 26) << 23;
+        __m128i outside_box = _mm_or_si128(outside((__m128)first, least),
+                                           outside((__m128)final, least));
+        if (__builtin_expect(_mm_movemask_epi8(outside_box) != 0, 0)) return Replay;
+        for (unsigned k = 0; k < 6; ++k) f.v[k] = (__m128)repeat(box[k]);
+        if (!multi) {
+            unsigned bone = read16(bones);
+            READ_AT(palette->base, 64 * bone, 64, address);
+            *last = fast_transform(mem + address, &f, &bad);
+            *mesh = *last;
+            return _mm_movemask_epi8(bad) ? Replay : BOUNDS_BOX_DONE;
+        }
+    }
+#endif
+    *mesh = initial_corners();
+    unsigned j = 0;
+#if defined(__AVX2__) && defined(__FMA__)
+    if (!exact && count >= 2) {
+        PairFactors pair;
+        for (unsigned k = 0; k < 6; ++k)
+            pair.v[k] = _mm256_broadcastss_ps(f.v[k]);
+        __m256i pair_bad = _mm256_setzero_si256();
+        for (; j + 1 < count; j += 2) {
+            unsigned b0 = read16(bones + 2 * j);
+            unsigned b1 = read16(bones + 2 * j + 2);
+            if (b0 >= palette->prefix || b1 >= palette->prefix) break;
+            const uint8_t *base = mem + palette->base;
+            accumulate_pair(base + 64 * b0, base + 64 * b1, &pair, &pair_bad, mesh, last);
+        }
+        bad = _mm_or_si128(bad, _mm256_castsi256_si128(pair_bad));
+        bad = _mm_or_si128(bad, _mm256_extracti128_si256(pair_bad, 1));
+    }
+#endif
+    for (; j < count; ++j) {
+        unsigned bone = read16(bones + 2 * j);
+        if (bone < palette->prefix) address = palette->base + 64 * bone;
+        else READ_AT(palette->base, 64 * bone, 64, address);
+#if defined(__SSE2__)
+        if (!exact) *last = fast_transform(mem + address, &f, &bad);
+        else
+#endif
+            *last = exact_transform(mem + address, box, state);
+        if (multi) {
+            mesh->low = take(mesh->low, last->low, 0, exact, state);
+            mesh->high = take(mesh->high, last->low, 1, exact, state);
+            mesh->low = take(mesh->low, last->high, 0, exact, state);
+            mesh->high = take(mesh->high, last->high, 1, exact, state);
+        } else {
+            *mesh = *last;
+        }
+    }
+#if defined(__SSE2__)
+    if (!exact && _mm_movemask_epi8(bad)) return Replay;
+#endif
+    return BOUNDS_BOX_DONE;
+}
+
+static __attribute__((cold, noinline)) int
+scan_exact(const BoundsBoxCall *call, const Palette *palette, const uint8_t *local,
+           const uint8_t *bones, unsigned count, int multi,
+           Corners *mesh, Corners *last, Arithmetic *state)
+{
+    return scan_bones(call, palette, local, bones, count, multi, mesh, last, state, 1);
+}
+
+static int model_box(const BoundsBoxCall *call, BoundsBoxResult *res)
 {
     if (call->stack < 0x300 || call->stack > call->end ||
         call->end < 24 || call->out > call->end - 24) return BOUNDS_BOX_RANGE;
@@ -386,16 +529,20 @@ INLINE int traverse(const BoundsBoxCall *call, BoundsBoxResult *res, int exact)
 
     const uint8_t *mem = call->mem;
     uint64_t address;
-    READ_AT(call->model, 0x24, 2, address);
-    unsigned n = read16(mem + address);
+    int model_error = readable(call, call->model, 0, 0x300, &address);
+    if (__builtin_expect(model_error != 0, 0)) {
+        /* The count alone suffices for an empty model at a window edge. */
+        READ_AT(call->model, 0x24, 2, address);
+    }
+    const uint8_t *model = mem + call->model;
+    unsigned n = read16(model + 0x24);
     Corners total = initial_corners();
     if (!n) {
         pack_corners(res->box, total);
         res->meshes = res->boxes = res->fpsr = res->left.parts = 0;
         return BOUNDS_BOX_DONE;
     }
-    READ_AT(call->model, 0, 0x300, address);
-    const uint8_t *model = mem + address;
+    if (model_error) return model_error;
     READ_AT(read64(model), 0x1f8, 0x108, address);
     const uint8_t *table = mem + address;
     if (read64(table) != call->shape_fn || read64(table + 0x100) != call->mesh_box_fn)
@@ -405,15 +552,16 @@ INLINE int traverse(const BoundsBoxCall *call, BoundsBoxResult *res, int exact)
     const uint8_t *indices = mem + address;
     uint64_t shapes = read64(model + 0x158), entries = read64(model + 0x100);
     uint64_t holder = read64(model + 0xf8);
-    uint64_t palette = 0, prefix = 0;
+    Palette palette = {0, 0};
     int shifted = read16(model + 0x2fc) & 0x100;
     Words offset = {0};
     if (shifted) memcpy(&offset, model + 0x2d0, 12);
 
     Arithmetic state = {0, call->fz, 0};
 #if defined(__SSE2__)
-    __m128i bad = _mm_setzero_si128();
-    if (!exact && shifted) bad = outside((__m128)offset, (127 - 32) << 23);
+    int offset_needs_exact = shifted && _mm_movemask_epi8(outside((__m128)offset, (127 - 32) << 23));
+#else
+    int offset_needs_exact = 1;
 #endif
     unsigned boxes = 0, key = 0;
     uint64_t entry = 0, local = 0;
@@ -444,56 +592,37 @@ INLINE int traverse(const BoundsBoxCall *call, BoundsBoxResult *res, int exact)
                 bones = mem + address;
             }
         }
-        mesh = initial_corners();
+        int exact_offset = offset_needs_exact;
         if (count) {
             if (!boxes) {
-                palette = read64(mem + holder + 0x20);
-                prefix = matrix_prefix(call, palette);
+                palette.base = read64(mem + holder + 0x20);
+                palette.prefix = matrix_prefix(call, palette.base);
             }
-            uint32_t box[6];
-            memcpy(box, mem + local, sizeof(box));
+            int reason;
 #if defined(__SSE2__)
-            Factors f;
-            if (!exact) {
-                Words first, final;
-                memcpy(&first, box, 16);
-                memcpy(&final, box + 2, 16);
-                const unsigned least = (127 - 26) << 23;
-                bad = _mm_or_si128(bad, _mm_or_si128(outside((__m128)first, least),
-                                                      outside((__m128)final, least)));
-                for (unsigned k = 0; k < 6; ++k) f.v[k] = (__m128)repeat(box[k]);
-            }
+            reason = scan_bones(call, &palette, mem + local, bones, count, multi,
+                                &mesh, &last, &state, 0);
+            if (__builtin_expect(reason == Replay, 0))
 #endif
-            for (unsigned j = 0; j < count; ++j) {
-                unsigned bone = read16(bones + 2 * j);
-                if (bone < prefix) address = palette + 64 * bone;
-                else READ_AT(palette, 64 * bone, 64, address);
-#if defined(__SSE2__)
-                if (!exact) last = fast_transform(mem + address, &f, &bad);
-                else
-#endif
-                    last = exact_transform(mem + address, box, &state);
-                if (multi) {
-                    mesh.low = take(mesh.low, last.low, 0, exact, &state);
-                    mesh.high = take(mesh.high, last.low, 1, exact, &state);
-                    mesh.low = take(mesh.low, last.high, 0, exact, &state);
-                    mesh.high = take(mesh.high, last.high, 1, exact, &state);
-                } else {
-                    mesh = last;
-                }
+            {
+                reason = scan_exact(call, &palette, mem + local, bones, count, multi,
+                                    &mesh, &last, &state);
+                exact_offset = 1;
             }
+            if (reason != BOUNDS_BOX_DONE) return reason;
             boxes += count;
+        } else {
+            mesh = initial_corners();
         }
         if (shifted) {
-            mesh.low = translate(mesh.low, offset, exact, &state);
-            mesh.high = translate(mesh.high, offset, exact, &state);
+            mesh.low = translate(mesh.low, offset, exact_offset, &state);
+            mesh.high = translate(mesh.high, offset, exact_offset, &state);
         }
-        total.low = take(total.low, mesh.low, 0, exact, &state);
-        total.high = take(total.high, mesh.high, 1, exact, &state);
+        /* Corners produced by arithmetic are already quiet, and with FZ
+           enabled they cannot be subnormal. These comparisons raise no flags. */
+        total.low = take(total.low, mesh.low, 0, 0, &state);
+        total.high = take(total.high, mesh.high, 1, 0, &state);
     }
-#if defined(__SSE2__)
-    if (!exact && _mm_movemask_epi8(bad)) return Replay;
-#endif
     if (state.boundary) return BOUNDS_BOX_VALUE;
     pack_corners(res->box, total);
     res->fpsr = state.flags;
@@ -513,22 +642,16 @@ INLINE int traverse(const BoundsBoxCall *call, BoundsBoxResult *res, int exact)
     return BOUNDS_BOX_DONE;
 }
 
-static int exact_call(const BoundsBoxCall *call, BoundsBoxResult *res)
-{
-    return traverse(call, res, 1);
-}
-
 int bounds_model_box_80ba37a0(const BoundsBoxCall *call, BoundsBoxResult *res)
 {
-    int reason;
 #if defined(__SSE2__)
     unsigned saved = _mm_getcsr();
-    reason = traverse(call, res, 0);
+#endif
+    int reason = model_box(call, res);
+#if defined(__SSE2__)
     __asm__ volatile ("" : : "m"(*res) : "memory");
     _mm_setcsr(saved);
-    if (reason == Replay)
 #endif
-        reason = exact_call(call, res);
     res->why = reason;
     return reason == BOUNDS_BOX_DONE;
 }

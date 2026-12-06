@@ -48,6 +48,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <shellapi.h>   // (CommandLineToArgvW: the renderer's path as given)
 #else
 #include <dlfcn.h>
 #include <sys/mman.h>
@@ -221,10 +222,19 @@ struct Kind {
 };
 std::vector<Kind> kinds;
 uint64_t stream_hash = 0;   // (the calls in order: their command buffers' at each vkQueueSubmit2)
-// (each command buffer's calls as recorded since its vkBeginCommandBuffer, into stream_hash at its submit: the order is
-// the queue's whichever thread recorded which buffer, and the same calls split into other buffers hash the same)
-std::unordered_map<const void*, std::vector<uint64_t>> cb_calls;
-std::unordered_map<const void*, uint64_t> handle_ids;   // (the handles, numbered as first seen)
+// (each command buffer's calls as recorded since its vkBeginCommandBuffer, counted and into stream_hash at its submit:
+// the order is the queue's whichever thread recorded which buffer, and the same calls split into other buffers hash the
+// same. A call's hash is made with each handle's place among its handles; the handles are numbered at the submit, as
+// first submitted, so a buffer a helper thread records first numbers them where the serial path does)
+struct Call {
+    int kind;
+    uint64_t h;
+    std::vector<const void*> handles;
+};
+std::unordered_map<const void*, std::vector<Call>> cb_calls;
+std::unordered_map<const void*, uint64_t> submit_ids;   // (the commands' handles, numbered as first submitted)
+std::unordered_map<const void*, uint64_t> handle_ids;   // (descriptor sets' updates', made on the device: as first seen)
+std::vector<const void*>* deferring = nullptr;          // (a command's hash being made: its handles, kept for the submit)
 
 constexpr uint64_t kFnv = 1099511628211ull, kFnvStart = 14695981039346656037ull;
 inline void mix(uint64_t& h, const void* p, size_t n) {
@@ -234,6 +244,10 @@ inline void mix(uint64_t& h, const void* p, size_t n) {
 inline void mix_u(uint64_t& h, uint64_t v) { mix(h, &v, sizeof v); }
 uint64_t handle_id(const void* h) {
     if (!h) return 0;
+    if (deferring) {   // (its place among the command's handles: numbered at the submit)
+        deferring->push_back(h);
+        return deferring->size();
+    }
     return handle_ids.emplace(h, handle_ids.size() + 1).first->second;
 }
 
@@ -284,7 +298,9 @@ enum : int {
     I_COUNT
 };
 
-// what a kind carries by pointer, mixed in (the binds' and pushes' data; barriers and passes by their numbers alone)
+// what a kind carries by pointer, mixed in: every kind the renderer records with data behind a pointer (binds, pushes,
+// barriers, passes, copies, clears, dynamic state), field by field where a struct holds handles or pointers. Left out:
+// pNext chains, and vkCmdSetCheckpointNV's marker (a pointer of the renderer's own)
 template <int I> struct Data {
     template <typename... A> static void mix_data(uint64_t&, const A&...) {}
 };
@@ -400,6 +416,149 @@ template <> struct Data<I_vkCmdBindVertexBuffers> {
         for (uint32_t i = 0; b && i < n; i++) mix_u(h, handle_id(b[i])), mix_u(h, o ? o[i] : 0);
     }
 };
+// (structs with no handle, pointer or padding in them, by their bytes)
+static_assert(sizeof(VkBufferCopy) == 24 && sizeof(VkBufferImageCopy) == 56 && sizeof(VkImageCopy) == 68 &&
+                  sizeof(VkImageBlit) == 80 && sizeof(VkImageResolve) == 68 && sizeof(VkClearRect) == 24 &&
+                  sizeof(VkImageSubresourceRange) == 20 && sizeof(VkColorBlendEquationEXT) == 24 && sizeof(VkRect2D) == 16,
+              "a struct hashed by its bytes has padding");
+template <typename T> void mix_n(uint64_t& h, const T* p, uint64_t n) {
+    if (p) mix(h, p, static_cast<size_t>(sizeof(T) * n));
+}
+// (a clear value as its use reads it: a colour's 16 bytes, a depth and stencil's 8)
+void clear_hash(uint64_t& h, const VkClearValue& v, bool colour) {
+    if (colour) mix_n(h, &v.color, 1);
+    else mix_n(h, &v.depthStencil, 1);
+}
+// (an attachment of a pass: a resolve's target only when it resolves, the clear value only when it clears)
+void attachment_hash(uint64_t& h, const VkRenderingAttachmentInfo* a, bool colour) {
+    if (!a) {
+        mix_u(h, ~0ull);
+        return;
+    }
+    mix_u(h, handle_id(a->imageView)), mix_u(h, a->imageLayout), mix_u(h, a->resolveMode);
+    if (a->resolveMode != VK_RESOLVE_MODE_NONE) mix_u(h, handle_id(a->resolveImageView)), mix_u(h, a->resolveImageLayout);
+    mix_u(h, a->loadOp), mix_u(h, a->storeOp);
+    if (a->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) clear_hash(h, a->clearValue, colour);
+}
+template <> struct Data<I_vkCmdPipelineBarrier2> {
+    static void mix_data(uint64_t& h, VkCommandBuffer, const VkDependencyInfo* d) {
+        if (!d) return;
+        mix_u(h, d->dependencyFlags), mix_u(h, d->memoryBarrierCount);
+        for (uint32_t i = 0; d->pMemoryBarriers && i < d->memoryBarrierCount; i++) {
+            const VkMemoryBarrier2& b = d->pMemoryBarriers[i];
+            mix_u(h, b.srcStageMask), mix_u(h, b.srcAccessMask), mix_u(h, b.dstStageMask), mix_u(h, b.dstAccessMask);
+        }
+        mix_u(h, d->bufferMemoryBarrierCount);
+        for (uint32_t i = 0; d->pBufferMemoryBarriers && i < d->bufferMemoryBarrierCount; i++) {
+            const VkBufferMemoryBarrier2& b = d->pBufferMemoryBarriers[i];
+            mix_u(h, b.srcStageMask), mix_u(h, b.srcAccessMask), mix_u(h, b.dstStageMask), mix_u(h, b.dstAccessMask);
+            mix_u(h, b.srcQueueFamilyIndex), mix_u(h, b.dstQueueFamilyIndex);
+            mix_u(h, handle_id(b.buffer)), mix_u(h, b.offset), mix_u(h, b.size);
+        }
+        mix_u(h, d->imageMemoryBarrierCount);
+        for (uint32_t i = 0; d->pImageMemoryBarriers && i < d->imageMemoryBarrierCount; i++) {
+            const VkImageMemoryBarrier2& b = d->pImageMemoryBarriers[i];
+            mix_u(h, b.srcStageMask), mix_u(h, b.srcAccessMask), mix_u(h, b.dstStageMask), mix_u(h, b.dstAccessMask);
+            mix_u(h, b.oldLayout), mix_u(h, b.newLayout), mix_u(h, b.srcQueueFamilyIndex), mix_u(h, b.dstQueueFamilyIndex);
+            mix_u(h, handle_id(b.image)), mix_n(h, &b.subresourceRange, 1);
+        }
+    }
+};
+template <> struct Data<I_vkCmdBeginRendering> {
+    static void mix_data(uint64_t& h, VkCommandBuffer, const VkRenderingInfo* r) {
+        if (!r) return;
+        mix_u(h, r->flags), mix_n(h, &r->renderArea, 1), mix_u(h, r->layerCount), mix_u(h, r->viewMask);
+        mix_u(h, r->colorAttachmentCount);
+        for (uint32_t i = 0; r->pColorAttachments && i < r->colorAttachmentCount; i++)
+            attachment_hash(h, &r->pColorAttachments[i], true);
+        attachment_hash(h, r->pDepthAttachment, false), attachment_hash(h, r->pStencilAttachment, false);
+    }
+};
+template <> struct Data<I_vkCmdBeginConditionalRenderingEXT> {
+    static void mix_data(uint64_t& h, VkCommandBuffer, const VkConditionalRenderingBeginInfoEXT* c) {
+        if (c) mix_u(h, handle_id(c->buffer)), mix_u(h, c->offset), mix_u(h, c->flags);
+    }
+};
+template <> struct Data<I_vkCmdCopyBuffer> {
+    static void mix_data(uint64_t& h, VkCommandBuffer, VkBuffer, VkBuffer, uint32_t n, const VkBufferCopy* r) {
+        mix_n(h, r, n);
+    }
+};
+template <> struct Data<I_vkCmdCopyBufferToImage> {
+    static void mix_data(uint64_t& h, VkCommandBuffer, VkBuffer, VkImage, VkImageLayout, uint32_t n,
+                         const VkBufferImageCopy* r) {
+        mix_n(h, r, n);
+    }
+};
+template <> struct Data<I_vkCmdCopyImageToBuffer> {
+    static void mix_data(uint64_t& h, VkCommandBuffer, VkImage, VkImageLayout, VkBuffer, uint32_t n,
+                         const VkBufferImageCopy* r) {
+        mix_n(h, r, n);
+    }
+};
+template <> struct Data<I_vkCmdCopyImage> {
+    static void mix_data(uint64_t& h, VkCommandBuffer, VkImage, VkImageLayout, VkImage, VkImageLayout, uint32_t n,
+                         const VkImageCopy* r) {
+        mix_n(h, r, n);
+    }
+};
+template <> struct Data<I_vkCmdBlitImage> {
+    static void mix_data(uint64_t& h, VkCommandBuffer, VkImage, VkImageLayout, VkImage, VkImageLayout, uint32_t n,
+                         const VkImageBlit* r, VkFilter) {
+        mix_n(h, r, n);
+    }
+};
+template <> struct Data<I_vkCmdResolveImage> {
+    static void mix_data(uint64_t& h, VkCommandBuffer, VkImage, VkImageLayout, VkImage, VkImageLayout, uint32_t n,
+                         const VkImageResolve* r) {
+        mix_n(h, r, n);
+    }
+};
+template <> struct Data<I_vkCmdClearAttachments> {
+    static void mix_data(uint64_t& h, VkCommandBuffer, uint32_t n, const VkClearAttachment* a, uint32_t nr,
+                         const VkClearRect* r) {
+        for (uint32_t i = 0; a && i < n; i++) {   // (the attachment's index only for a colour one, as Vulkan reads it)
+            const bool colour = (a[i].aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0;
+            mix_u(h, a[i].aspectMask);
+            if (colour) mix_u(h, a[i].colorAttachment);
+            clear_hash(h, a[i].clearValue, colour);
+        }
+        mix_n(h, r, nr);
+    }
+};
+template <> struct Data<I_vkCmdClearColorImage> {
+    static void mix_data(uint64_t& h, VkCommandBuffer, VkImage, VkImageLayout, const VkClearColorValue* c, uint32_t n,
+                         const VkImageSubresourceRange* r) {
+        mix_n(h, c, 1), mix_n(h, r, n);
+    }
+};
+template <> struct Data<I_vkCmdClearDepthStencilImage> {
+    static void mix_data(uint64_t& h, VkCommandBuffer, VkImage, VkImageLayout, const VkClearDepthStencilValue* c,
+                         uint32_t n, const VkImageSubresourceRange* r) {
+        mix_n(h, c, 1), mix_n(h, r, n);
+    }
+};
+template <> struct Data<I_vkCmdUpdateBuffer> {
+    static void mix_data(uint64_t& h, VkCommandBuffer, VkBuffer, VkDeviceSize, VkDeviceSize n, const void* d) {
+        if (d) mix(h, d, static_cast<size_t>(n));
+    }
+};
+template <> struct Data<I_vkCmdSetBlendConstants> {
+    static void mix_data(uint64_t& h, VkCommandBuffer, const float* c) { mix_n(h, c, 4); }
+};
+template <> struct Data<I_vkCmdSetColorBlendEnableEXT> {
+    static void mix_data(uint64_t& h, VkCommandBuffer, uint32_t, uint32_t n, const VkBool32* e) { mix_n(h, e, n); }
+};
+template <> struct Data<I_vkCmdSetColorBlendEquationEXT> {
+    static void mix_data(uint64_t& h, VkCommandBuffer, uint32_t, uint32_t n, const VkColorBlendEquationEXT* e) {
+        mix_n(h, e, n);
+    }
+};
+template <> struct Data<I_vkCmdSetColorWriteMaskEXT> {
+    static void mix_data(uint64_t& h, VkCommandBuffer, uint32_t, uint32_t n, const VkColorComponentFlags* m) {
+        mix_n(h, m, n);
+    }
+};
 
 // a call's hash: its kind, its arguments after the first (the command buffer or device: the replay's parts may split
 // differently in two runs that record the same commands), the data its kind carries
@@ -418,11 +577,17 @@ template <int I, typename R, typename... A> struct Wrap<I, R(VKAPI_PTR*)(A...)> 
     static R VKAPI_PTR fn(A... a) {
         if (census_on.load(std::memory_order_relaxed)) {
             const std::lock_guard<std::mutex> lock(census_mu);
-            const uint64_t h = call_hash<I>(a...);
-            kinds[I].count++, kinds[I].hash += h;
-            // (a command's place is in its buffer; a descriptor set's update, made on the device, is in its kind's sum)
-            if constexpr (std::is_same_v<std::decay_t<decltype(first_of(a...))>, VkCommandBuffer>)
-                cb_calls[first_of(a...)].push_back(h);
+            if constexpr (std::is_same_v<std::decay_t<decltype(first_of(a...))>, VkCommandBuffer>) {
+                // (a command: kept in its buffer, numbered and counted at the buffer's submit)
+                std::vector<Call>& calls = cb_calls[first_of(a...)];
+                calls.push_back({I, 0, {}});
+                deferring = &calls.back().handles;
+                calls.back().h = call_hash<I>(a...);
+                deferring = nullptr;
+            } else {   // (a descriptor set's update, made on the device: counted as made, in its kind's sum)
+                const uint64_t h = call_hash<I>(a...);
+                kinds[I].count++, kinds[I].hash += h;
+            }
         }
         return reinterpret_cast<R(VKAPI_PTR*)(A...)>(real)(a...);
     }
@@ -466,16 +631,24 @@ VKAPI_ATTR VkResult VKAPI_CALL census_begin(VkCommandBuffer cb, const VkCommandB
     return real_begin(cb, bi);
 }
 VKAPI_ATTR VkResult VKAPI_CALL census_submit2(VkQueue q, uint32_t n, const VkSubmitInfo2* s, VkFence f) {
-    if (census_on.load(std::memory_order_relaxed)) {   // (inside the renderer's hold on the queue: in its order)
-        const std::lock_guard<std::mutex> lock(census_mu);
+    if (!census_on.load(std::memory_order_relaxed)) return real_submit2(q, n, s, f);
+    // (inside the renderer's hold on the queue: in its order. Folded once the driver takes it: a submit it refuses, made
+    // again, counts once)
+    const std::lock_guard<std::mutex> lock(census_mu);
+    const VkResult r = real_submit2(q, n, s, f);
+    if (r == VK_SUCCESS)
         for (uint32_t i = 0; s && i < n; i++)
             for (uint32_t k = 0; s[i].pCommandBufferInfos && k < s[i].commandBufferInfoCount; k++) {
                 const auto it = cb_calls.find(s[i].pCommandBufferInfos[k].commandBuffer);
-                if (it != cb_calls.end())
-                    for (const uint64_t h : it->second) stream_hash = (stream_hash ^ h) * kFnv;
+                if (it == cb_calls.end()) continue;
+                for (const Call& c : it->second) {
+                    uint64_t h = c.h;
+                    for (const void* p : c.handles) mix_u(h, submit_ids.emplace(p, submit_ids.size() + 1).first->second);
+                    kinds[static_cast<size_t>(c.kind)].count++, kinds[static_cast<size_t>(c.kind)].hash += h;
+                    stream_hash = (stream_hash ^ h) * kFnv;
+                }
             }
-    }
-    return real_submit2(q, n, s, f);
+    return r;
 }
 PFN_vkVoidFunction wrapped(const char* name, PFN_vkVoidFunction real) {
     if (real && !std::strcmp(name, "vkBeginCommandBuffer")) {
@@ -612,7 +785,8 @@ bool payload_ok(uint32_t op, const uint8_t* payload) {
 // Walks a stream as replay() reads it: from a NOP_BEGIN to a NOP_END that ends it, every record an op the scenes write,
 // of its op's size, inside the stream, its payload what the work needs. The records counted by kind; -1 when the stream
 // is broken
-int64_t walk(const Stream& st, std::map<uint32_t, int>* ops) {
+// (geom: the index buffer of each indexed draw and the vertex buffer of each bind, in the stream's order)
+int64_t walk(const Stream& st, std::map<uint32_t, int>* ops, std::vector<uint64_t>* geom = nullptr) {
     const uint8_t* p = reinterpret_cast<const uint8_t*>(st.words.data());
     const uint8_t* end = p + st.words.size() * 8;
     int64_t n = 0;
@@ -625,6 +799,15 @@ int64_t walk(const Stream& st, std::map<uint32_t, int>* ops) {
         if (!begun && h.op != NOP_BEGIN) return -1;
         begun = true;
         if (ops) (*ops)[h.op]++;
+        if (geom && h.op == NOP_DRAW_IDX) {
+            nvn_p_draw_idx d;
+            std::memcpy(&d, p + 8, sizeof d);
+            geom->push_back(d.ibuf);
+        } else if (geom && h.op == NOP_BIND_VBUF) {
+            nvn_p_bind_vbuf b;
+            std::memcpy(&b, p + 8, sizeof b);
+            geom->push_back(b.r[0].address);
+        }
         n++;
         if (h.op == NOP_END) return p + h.size == end ? n : -1;
         p += h.size;
@@ -754,12 +937,17 @@ nvn_tex* new_texture(uint32_t w, uint32_t h, int format, int flags) {
 
 // (the self-test's Vulkan: calls that do nothing)
 VKAPI_ATTR void VKAPI_CALL nop_draw(VkCommandBuffer, uint32_t, uint32_t, uint32_t, uint32_t) {}
+VKAPI_ATTR void VKAPI_CALL nop_bind_pipeline(VkCommandBuffer, VkPipelineBindPoint, VkPipeline) {}
 VKAPI_ATTR VkResult VKAPI_CALL nop_begin(VkCommandBuffer, const VkCommandBufferBeginInfo*) { return VK_SUCCESS; }
 VKAPI_ATTR VkResult VKAPI_CALL nop_submit2(VkQueue, uint32_t, const VkSubmitInfo2*, VkFence) { return VK_SUCCESS; }
+VKAPI_ATTR VkResult VKAPI_CALL refused_submit2(VkQueue, uint32_t, const VkSubmitInfo2*, VkFence) {
+    return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+}
 
 // ---- the scenes ----
 struct Options {
     std::string dll, scene = "draws";
+    int dll_arg = 0;   // (where --dll's path is on the command line: Windows loads it from the UTF-16 one)
     // (the defaults: about the Market's mix a draw: a program and its bindings changed every second draw, 4 textures
     // and 2 uniform buffers a stage, each draw indexed with an index buffer of its own)
     int draws = 2000, dispatches = 150, programs = 8, textures = 4, ubos = 2, change_every = 2, frames = 60, warmup = 20;
@@ -783,6 +971,14 @@ struct World {
     uint64_t readback = 0;   // (where the GPU copies the target to be read back: a megabyte of its own)
     nvn_queue* queue = nullptr;
 };
+
+// (--geom-mb: draw i's place in the geometry pools, 512 bytes of its own spread evenly over the N MB: a multiple of 512
+// into its pool, so it never crosses the pool's end. N MB holds N x 2048 places: no more draws than that)
+uint64_t geom_place(const Options& o, int i) {
+    const uint64_t span = static_cast<uint64_t>(o.geom_mb) << 20;
+    const uint64_t g = static_cast<uint64_t>(i) * (span / static_cast<uint64_t>(std::max(1, o.draws)) / 512 * 512);
+    return pool_at(1 + static_cast<int>(g / kPoolSize)) + g % kPoolSize;
+}
 
 World make_world(const Options& o, const MkwVkRenderer* r) {
     World w;
@@ -819,12 +1015,9 @@ World make_world(const Options& o, const MkwVkRenderer* r) {
             std::memcpy(gp<uint8_t>(vtx + 64 * i), pos, sizeof pos);
             w.ibufs.push_back(idx + 64 * i), w.vbufs.push_back(vtx + 64 * i);
         }
-    } else {   // (--geom-mb: draw i's indices at the i-th place, its vertices 256 bytes on; bound with its program)
-        const uint64_t span = static_cast<uint64_t>(o.geom_mb) << 20;
-        const uint64_t step = std::max<uint64_t>(512, span / static_cast<uint64_t>(std::max(1, o.draws)) / 256 * 256);
+    } else {   // (--geom-mb: draw i's indices at its place, its vertices 256 bytes on; bound with its program)
         for (int i = 0; i < o.draws; i++) {
-            const uint64_t g = static_cast<uint64_t>(i) * step % span;
-            const uint64_t a = pool_at(1 + static_cast<int>(g / kPoolSize)) + g % kPoolSize;
+            const uint64_t a = geom_place(o, i);
             std::memcpy(gp<uint8_t>(a), tri, sizeof tri);
             std::memcpy(gp<uint8_t>(a + 256), pos, sizeof pos);
             w.ibufs.push_back(a);
@@ -1046,27 +1239,58 @@ int selftest() {
                   std::to_string(ops[NOP_DISPATCH]) + " dispatches, " + std::to_string(ops[NOP_BIND_PROGRAM]) +
                   " program binds, as asked");
     }
+    {   // (--geom-mb: a place of 512 bytes of its own a draw, inside a pool, for any size and draws the options take)
+        bool inside = true;
+        for (const int mb : {1, 8, 63, 64, 72, 256, 2048})
+            for (const int draws : {1, 2, 3, 12, 40, 1999, 2000, 2049, mb * 2048}) {
+                Options po = so;
+                po.geom_mb = mb, po.draws = draws;
+                uint64_t last = 0;
+                for (int i = 0; inside && draws <= mb * 2048 && i < draws; i++) {
+                    const uint64_t a = geom_place(po, i), off = (a - kPoolGuest) % kPoolStep;
+                    const uint64_t pool = (a - kPoolGuest) / kPoolStep;
+                    inside = (!i || a >= last + 512) && pool >= 1 && pool <= static_cast<uint64_t>(mb + 63) / 64 &&
+                             off % 512 == 0 && off + 512 <= kPoolSize;
+                    last = a;
+                }
+            }
+        check(inside, "--geom-mb: each draw's 512 bytes inside a pool and after the last draw's, 1 to 2048 MB, up to N x 2048 draws");
+    }
     {   // (--geom-mb: each draw's indices at a place of its own in the geometry pools, the triangle there; the vertex
-        // buffers bound at those of the draws that change the program)
+        // buffers bound at those of the draws that change the program; the scene draws and binds those, and their pages
+        // are marked written. 72 MB: two pools)
         Options go = so;
-        go.geom_mb = 8;
+        go.geom_mb = 72;
         add_pools(1 + (go.geom_mb + 63) / 64);
         const World gw = make_world(go, &stub);
-        std::set<uint64_t> mbs, places;
+        std::set<uint64_t> pools, places;
         bool there = gw.ibufs.size() == static_cast<size_t>(go.draws) &&
                      gw.vbufs.size() == static_cast<size_t>((go.draws + go.change_every - 1) / go.change_every);
         for (size_t i = 0; there && i < gw.ibufs.size(); i++) {
             const uint64_t a = gw.ibufs[i];
             there = a >= pool_at(1) && in_pool(a, 6) && gp<uint16_t>(a)[2] == 2 && gp<float>(a + 256)[4] == 3 &&
                     (i % static_cast<size_t>(go.change_every) || gw.vbufs[i / static_cast<size_t>(go.change_every)] == a + 256);
-            mbs.insert(a >> 20), places.insert(a);
+            pools.insert((a - kPoolGuest) / kPoolStep), places.insert(a);
         }
         std::map<uint32_t, int> ops;
-        const int64_t n = walk(make_scene(go, gw, "draws").stream, &ops);
-        check(there && n > 0 && places.size() == static_cast<size_t>(go.draws) && mbs.size() >= 7 &&
+        std::vector<uint64_t> geom, want;
+        const int64_t n = walk(make_scene(go, gw, "draws").stream, &ops, &geom);
+        check(there && n > 0 && places.size() == static_cast<size_t>(go.draws) && pools.size() == 2 &&
                   ops[NOP_DRAW_IDX] == go.draws,
-              "--geom-mb 8: each draw's indices at a place of its own, over " + std::to_string(mbs.size()) +
-                  " MB of the geometry pool, the scene walks");
+              "--geom-mb 72: each draw's indices at a place of its own, in both geometry pools, the scene walks");
+        for (int i = 0; i < go.draws; i++) {
+            if (i % go.change_every == 0) want.push_back(gw.vbufs[static_cast<size_t>(i / go.change_every)]);
+            want.push_back(gw.ibufs[static_cast<size_t>(i)]);
+        }
+        check(geom == want, "--geom-mb 72: the scene draws each draw's indices from its place and binds its vertices there");
+        bool marked = true;
+        {
+            const std::lock_guard<std::mutex> lock(g_written_mu);
+            for (const uint64_t a : gw.ibufs)
+                for (const uint64_t page : {a >> 12, (a + 256 + 47) >> 12})
+                    marked = marked && std::find(g_written.begin(), g_written.end(), static_cast<uint32_t>(page)) != g_written.end();
+        }
+        check(marked, "--geom-mb 72: every page the geometry is written to is marked written");
         check(!in_pool(pool_at(1) + kPoolSize, 1) && !in_pool(pool_at(1) + kPoolSize - 4, 8) &&
                   !in_pool(pool_at(g_pools), 1) && in_pool(pool_at(1) + kPoolSize - 4, 4),
               "the pools end where they end: nothing between them or past the last");
@@ -1185,6 +1409,47 @@ int selftest() {
         uint64_t ha = kFnvStart, hb = kFnvStart;
         write_hash(ha, wa), write_hash(hb, wb);
         check(ha != hb, "a descriptor write's buffer range is in the hash");
+        {   // (data by pointer: a barrier's masks and an attachment's ops are in the hash; where they lie, and a clear
+            // value the pass does not clear with, are not)
+            int img = 0;
+            VkImageMemoryBarrier2 ib{};
+            ib.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+            ib.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+            ib.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            ib.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, ib.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT;
+            ib.image = reinterpret_cast<VkImage>(&img), ib.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            VkImageMemoryBarrier2 ib2 = ib;
+            VkDependencyInfo di{}, di2{};
+            di.sType = di2.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            di.imageMemoryBarrierCount = di2.imageMemoryBarrierCount = 1;
+            di.pImageMemoryBarriers = &ib, di2.pImageMemoryBarriers = &ib2;
+            const VkCommandBuffer nc = nullptr;
+            auto barrier = [&](const VkDependencyInfo* d) {
+                handle_ids.clear();
+                return call_hash<I_vkCmdPipelineBarrier2>(nc, d);
+            };
+            const uint64_t b1 = barrier(&di), b2 = barrier(&di2);
+            ib2.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+            const uint64_t b3 = barrier(&di2);
+            check(b1 == b2 && b1 != b3, "a barrier's access masks are in the hash (another mask: another hash), not where it lies");
+            VkRenderingAttachmentInfo ca{};
+            ca.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            ca.imageView = reinterpret_cast<VkImageView>(&img), ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            VkRenderingInfo ri{};
+            ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+            ri.renderArea = {{0, 0}, {256, 256}}, ri.layerCount = 1, ri.colorAttachmentCount = 1, ri.pColorAttachments = &ca;
+            auto pass = [&] {
+                handle_ids.clear();
+                return call_hash<I_vkCmdBeginRendering>(nc, static_cast<const VkRenderingInfo*>(&ri));
+            };
+            const uint64_t r1 = pass();
+            ca.clearValue.color.float32[0] = 1;   // (not read: the attachment is loaded)
+            const uint64_t r2 = pass();
+            ca.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            const uint64_t r3 = pass();
+            check(r1 == r2 && r1 != r3, "a pass's attachment ops are in the hash, its clear value only when it clears");
+        }
         {   // (the calls' order: their buffers' at the submit, whichever was recorded first)
             kinds.assign(I_COUNT, Kind{});
             using Draw = Wrap<I_vkCmdDraw, PFN_vkCmdDraw>;
@@ -1212,10 +1477,41 @@ int selftest() {
             const uint64_t split = stream_hash;
             stream_hash = kFnvStart;
             submit({c2, c1});
-            census_on = false;
             check(split == serial && stream_hash != serial,
                   "the calls' order is their buffers' at the submit, whichever thread recorded them first");
-            kinds.clear(), cb_calls.clear(), stream_hash = 0;
+            // (handles: numbered as submitted. The later part recorded first, its pipeline seen first there)
+            using Bind = Wrap<I_vkCmdBindPipeline, PFN_vkCmdBindPipeline>;
+            Bind::real = reinterpret_cast<PFN_vkVoidFunction>(&nop_bind_pipeline);
+            int q1 = 0, q2 = 0;
+            const auto p1 = reinterpret_cast<VkPipeline>(&q1), p2 = reinterpret_cast<VkPipeline>(&q2);
+            const VkPipelineBindPoint g = VK_PIPELINE_BIND_POINT_GRAPHICS;
+            auto run = [&](auto record, std::initializer_list<VkCommandBuffer> order) {
+                kinds.assign(I_COUNT, Kind{}), submit_ids.clear(), stream_hash = kFnvStart;
+                record();
+                submit(order);
+                return std::make_pair(stream_hash, kinds[I_vkCmdBindPipeline].hash);
+            };
+            const auto one = run([&] {
+                census_begin(c1, nullptr);
+                Bind::fn(c1, g, p1), Draw::fn(c1, 3, 1, 0, 0), Bind::fn(c1, g, p2), Draw::fn(c1, 4, 1, 0, 0);
+            }, {c1});
+            const auto two = run([&] {
+                census_begin(c1, nullptr), census_begin(c2, nullptr);
+                Bind::fn(c2, g, p2), Draw::fn(c2, 4, 1, 0, 0);
+                Bind::fn(c1, g, p1), Draw::fn(c1, 3, 1, 0, 0);
+            }, {c1, c2});
+            const auto same = run([&] {
+                census_begin(c1, nullptr);
+                Bind::fn(c1, g, p1), Draw::fn(c1, 3, 1, 0, 0), Bind::fn(c1, g, p1), Draw::fn(c1, 4, 1, 0, 0);
+            }, {c1});
+            real_submit2 = refused_submit2;
+            const auto refused = run([&] {}, {c1});
+            real_submit2 = nop_submit2;
+            census_on = false;
+            check(refused.first == kFnvStart && refused.second == 0, "a submit the driver refuses folds nothing");
+            check(one == two && one.first != same.first && one.second != same.second,
+                  "handles are numbered as submitted: a part recorded first, its pipeline seen first, hashes as the serial path");
+            kinds.clear(), cb_calls.clear(), submit_ids.clear(), stream_hash = 0;
         }
     }
     std::printf("%s\n", failures ? "selftest FAILED" : "selftest passed");
@@ -1232,7 +1528,7 @@ int main(int argc, char** argv) {
             if (i + 1 >= argc) die("%s needs a value", a.c_str());
             return argv[++i];
         };
-        if (a == "--dll") o.dll = next();
+        if (a == "--dll") o.dll = next(), o.dll_arg = i;
         else if (a == "--scene") o.scene = next();
         else if (a == "--draws") o.draws = std::atoi(next());
         else if (a == "--dispatches") o.dispatches = std::atoi(next());
@@ -1253,6 +1549,8 @@ int main(int argc, char** argv) {
         o.draws < 0 || o.dispatches < 0 || o.warmup < 0 || o.geom_mb < 0 || o.geom_mb > (kMaxPools - 1) * 64)
         die("--textures 0..32, --ubos 0..14, --programs 1 or more, --frames 1 or more, --geom-mb 0..%d",
             (kMaxPools - 1) * 64);
+    if (o.geom_mb && o.draws > o.geom_mb * 2048)
+        die("--geom-mb %d holds %d draws' places (512 bytes each): fewer draws or more MB", o.geom_mb, o.geom_mb * 2048);
     guest_init();
     add_pools(1 + (o.geom_mb + 63) / 64);
     kinds.resize(I_COUNT);
@@ -1289,7 +1587,9 @@ int main(int argc, char** argv) {
     host.vulkan_loader_proc = h_vulkan_loader_proc;
 
 #ifdef _WIN32
-    HMODULE m = LoadLibraryA(o.dll.c_str());
+    int wargc = 0;
+    LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);   // (a path outside the ANSI code page loads too)
+    HMODULE m = wargv && o.dll_arg > 0 && o.dll_arg < wargc ? LoadLibraryW(wargv[o.dll_arg]) : nullptr;
     if (!m) die("%s did not load (%lu)", o.dll.c_str(), GetLastError());
     auto init = reinterpret_cast<mkwvk_init_fn>(reinterpret_cast<void*>(GetProcAddress(m, "mkwvk_init")));
 #else

@@ -747,10 +747,11 @@ dispatches wrote.
    frames are short. A smaller difference than that needs more runs (`--runs 10`) or a set repeated. With
    `--census`: how many of the scene's draws and
    dispatches reached Vulkan (fewer is a skipped draw: a program that did not translate, a missing binding), and
-   whether A and B record the same commands (by kind: count and a hash of the arguments, handles numbered as first
-   seen), in the same order and the same picture. The order is the commands' as their command buffers were submitted,
+   whether A and B record the same commands (by kind: count and a hash of the arguments and the data they point to,
+   handles numbered as first submitted), in the same order and the same picture. The order is the commands' as their command buffers were submitted,
    whichever thread recorded each buffer and however the commands were split into buffers: a path recording parts on
    another thread compares with the serial one. A fast path with its switch off and on must give the same census.
+   Descriptor sets' updates, made on the device, are counted as made, their handles numbered in that order.
    Each `us each` also comes as `us a frame`, times the scene's draws and dispatches: the default scene's 2000 draws are
    about the Market's a frame (some 2,100), so read it against the game's frame, 10.6 ms at 94 fps in the Market center
    on a Ryzen 7 5700X3D with an RX 9070 XT, where 3-pair A/Bs in the game have moved by 1 to 2 % from pair to pair. A
@@ -770,12 +771,14 @@ dispatches wrote.
 Keep the geometry pools for a change to how buffers are found (`gpu_buffer_bind`, the read spans, the draws' index and
 vertex lookups): with the eight meshes a cache there hits all but every lookup, and the game's draws are spread over
 hundreds of megabytes of models. One such cache (`RX_VK_GEOM_SPAN_FAST`) found 99.9 % of its lookups in it with the
-meshes, 33 % with the pools and 40 % in the game; it measured 8 % faster a draw with every draw's indices in one small
-buffer, and no faster with the pools or in the game. The mirrors are the device's: sparse where it has strict sparse
-residency for buffers (as an RX 9070 XT), whole elsewhere, where a lookup takes another path; `RX_VK_MIRROR_SPARSE=0`
-on both sides gives whole ones, for a second A/B of such a change.
+meshes, 33 % with the pools and 40 % in the game, and was no faster with the pools, nor in the game. The mirrors are
+the device's: sparse on a discrete GPU with strict sparse residency for buffers (as an RX 9070 XT), whole on other
+discrete GPUs, where a lookup takes another path (`RX_VK_MIRROR_SPARSE=0` on both sides gives whole ones, for a second
+A/B of such a change); an integrated GPU mirrors none, and its lookups read the imported pools.
 `--keep-logs DIR` keeps each run's renderer log (`A-1.log`, `census-B.log`, ...), where a switch's check mode counts.
 
+The bench's environment is the shell's without its `RX_`, `HOS_`, `LONGSHOT_` and `OOT_` variables (it names those
+it left out): a switch reaches a side only through `--env-a` or `--env-b`.
 The renderer's switches come from the environment, as in the game (not `switches.def`'s `SETTING` rows or
 `LONGSHOT_SET`: the bench's host has no settings, and refuses them); the bench sets `RX_VK_ASYNC=0` (the replay runs on the submitting thread, so the
 call's time is the replay thread's: the replay, its captures of guest memory and its submissions to the driver),

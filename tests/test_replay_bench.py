@@ -4,10 +4,12 @@ the real Vulkan device, timed per draw and per dispatch, with a census of the Vu
 In run_all (no GPU): the bench is built with the real vk_api.h, rx_nvn.h, host/nvn_layout.c and vk_loader.h's function
 lists, and its --selftest runs: the scenes' op streams walk from NOP_BEGIN to NOP_END as replay() reads them with the draws,
 dispatches and binds asked for, broken streams (a record size off by 4, no NOP_END, no NOP_BEGIN) are refused, the programs'
-packages carry what vk_shader.cpp reads, and the census numbers handles as first seen and hashes what each kind carries.
+packages carry what vk_shader.cpp reads, and the census numbers handles as first submitted and hashes what each kind
+carries.
 compare() is checked on census pairs: equal ones agree, and a changed count, kind hash, picture, storage buffers, order
 or a kind missing must each be named. Benches built from a stream writer that leaves the NOP_END out, or that gives the
-indexed draws no index buffer, must fail their self-test. --env names the bench cannot set (switches.def's SETTING and
+indexed draws no index buffer, or that draws every draw from one place of the geometry pools, or that leaves their
+pages unmarked, must fail their self-test. --env names the bench cannot set (switches.def's SETTING and
 GONE rows) are refused.
 
 By hand, on a PC with a Vulkan GPU (Windows; Linux untested), against built renderers:
@@ -19,7 +21,8 @@ the scene's and the empty frame's replay time, and the replay's time per draw or
 says how many of the scene's draws and dispatches reached Vulkan, and (A/B) whether the two record the same Vulkan
 commands (by kind: count and hash) and the same picture. --cxx and --headers default to what tests/run_all.py finds.
 Bench options: --scene draws|dispatches|mixed, --draws N, --dispatches N, --programs N, --textures N, --ubos N,
---change-every N, --arrays, --frames N, --warmup N (tests/replay_bench.cpp). How-to: docs/dev/developing.md, "Benchmark
+--change-every N, --arrays, --geom-mb N, --frames N, --warmup N (tests/replay_bench.cpp). The bench's environment is
+this one's without its RX_, HOS_, LONGSHOT_ and OOT_ variables: a switch comes from --env-a and --env-b alone. How-to: docs/dev/developing.md, "Benchmark
 the replay without the game".
 """
 import argparse
@@ -33,7 +36,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
+RUN_ALL_ARGS = ["--cc", "{cc}", "--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
@@ -49,8 +52,8 @@ def lists_inc():
     return srccut.between(text, "#define VKX_DEVICE(X)", "\nnamespace vkx {") + "\n"
 
 
-def build(cxx, headers, out, source=None):
-    """The bench, built into out; its path"""
+def build(cc, cxx, headers, out, source=None):
+    """The bench, built into out; its path. host/nvn_layout.c with cc (default: cxx as C)"""
     out.mkdir(parents=True, exist_ok=True)
     (out / "vkx_lists.inc").write_text(lists_inc(), encoding="utf-8")
     src = out / "replay_bench.cpp"
@@ -59,10 +62,10 @@ def build(cxx, headers, out, source=None):
     layout = out / "nvn_layout.o"
     exe = out / ("replay_bench.exe" if WINDOWS else "replay_bench")
     steps = [
-        [cxx, "-x", "c", "-O2", "-c", str(ROOT / "host" / "nvn_layout.c"), "-o", str(layout)],
+        ([cc] if cc else [cxx, "-x", "c"]) + ["-O2", "-c", str(ROOT / "host" / "nvn_layout.c"), "-o", str(layout)],
         [cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
          "-Wno-unused-parameter", "-I" + str(out), "-I" + str(VK), "-I" + str(headers), str(src), str(layout),
-         "-o", str(exe)] + (["-static"] if WINDOWS else ["-ldl", "-lpthread"]),   # (Windows: no compiler runtime DLLs beside it)
+         "-o", str(exe)] + (["-static", "-lshell32"] if WINDOWS else ["-ldl", "-lpthread"]),   # (Windows: no compiler runtime DLLs beside it)
     ]
     for cmd in steps:
         r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -130,32 +133,40 @@ def check_compare():
     return failures
 
 
-def selftest(cxx, headers):
-    failures = check_compare() + check_recorded()
+def selftest(cc, cxx, headers):
+    failures = check_compare() + check_recorded() + check_child_env()
     if (not env_refused(["RX_VK_PART_MAX=1024"]) or not env_refused(["LONGSHOT_SET=a:b=1"])
             or env_refused(["RX_VK_ASYNC=1"])):   # (a SETTING row, the mods' settings, a switch)
         failures.append("env_refused: RX_VK_PART_MAX or LONGSHOT_SET (settings) not refused, or RX_VK_ASYNC (a switch) refused")
     with tempfile.TemporaryDirectory() as t:
-        exe = build(cxx, headers, Path(t) / "real")
+        exe = build(cc, cxx, headers, Path(t) / "real")
         r = subprocess.run([str(exe), "--selftest"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
         print(r.stdout, end="")
         if r.returncode or "selftest passed" not in r.stdout:
             failures.append("the bench's self-test failed (exit %d)" % r.returncode)
-        # (teeth: a stream writer that leaves the NOP_END out, or draws without their index buffer, must fail it)
+        # (teeth: a stream writer that leaves the NOP_END out, draws without their index buffer, every draw from the
+        # first place of the geometry pools, or the geometry's pages left unmarked must fail it)
         src = (ROOT / "tests" / "replay_bench.cpp").read_text(encoding="utf-8")
         broken = [
-            ("no-end", "streams without their NOP_END", "    s.bare(NOP_END);\n    return sc;", "    return sc;"),
+            ("no-end", "streams without their NOP_END", "    s.bare(NOP_END);\n    return sc;", "    return sc;",
+             "FAIL: scene draws walks"),
             ("no-ibuf", "indexed draws without their index buffer",
-             "w.ibufs[static_cast<size_t>(i) % w.ibufs.size()]});", "0});"),
+             "w.ibufs[static_cast<size_t>(i) % w.ibufs.size()]});", "0});", "FAIL: scene draws walks"),
+            ("one-place", "every draw from the first geometry place",
+             "w.ibufs[static_cast<size_t>(i) % w.ibufs.size()]});", "w.ibufs[0]});",
+             "FAIL: --geom-mb 72: the scene draws"),
+            ("unmarked", "the geometry's pages unmarked",
+             "for (uint64_t page : geom_pages) g_written.push_back(static_cast<uint32_t>(page));", "",
+             "FAIL: --geom-mb 72: every page"),
         ]
-        for name, what, anchor, instead in broken:
+        for name, what, anchor, instead, want in broken:
             if src.count(anchor) != 1:
                 failures.append("replay_bench.cpp: the anchor %r of the broken variant is gone: update the test" % anchor)
                 continue
-            exe = build(cxx, headers, Path(t) / name, src.replace(anchor, instead))
+            exe = build(cc, cxx, headers, Path(t) / name, src.replace(anchor, instead))
             r = subprocess.run([str(exe), "--selftest"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                timeout=120)
-            if r.returncode == 0 or "FAIL: scene draws walks" not in r.stdout:
+            if r.returncode == 0 or want not in r.stdout:
                 failures.append("broken variant (%s): the self-test passed:\n%s" % (what, r.stdout))
             else:
                 print("PASS: a bench with %s fails its self-test" % what)
@@ -207,20 +218,41 @@ def env_refused(pairs):
     return out
 
 
-def run_bench(exe, dll, env_pairs, bench_args, timeout=600, keep_log=None):
-    env = dict(os.environ)
-    for pair in env_pairs:
+SWITCH_PREFIXES = ("RX_", "HOS_", "LONGSHOT_", "OOT_")
+
+
+def child_env(base, pairs):
+    """A side's environment: base without the renderer's and the game's switches (RX_, HOS_, LONGSHOT_, OOT_), then the
+    side's K=V pairs: a switch left in this shell reaches neither side"""
+    env = {k: v for k, v in base.items() if not k.upper().startswith(SWITCH_PREFIXES)}
+    for pair in pairs:
         k, _, v = pair.partition("=")
         env[k] = v
+    return env
+
+
+def check_child_env():
+    failures = []
+    if child_env({"RX_VK_X": "0", "PATH": "p"}, ["RX_VK_X=1"]) != {"PATH": "p", "RX_VK_X": "1"}:
+        failures.append("child_env: a side's switch does not replace the shell's")
+    if child_env({"RX_VK_X": "0", "hos_fps_max": "60"}, []) != {}:
+        failures.append("child_env: a switch left in the shell reaches the bench")
+    return failures
+
+
+def run_bench(exe, dll, env_pairs, bench_args, timeout=600, keep_log=None):
+    env = child_env(os.environ, env_pairs)
     with tempfile.TemporaryDirectory() as d:   # (the renderer's game folder: empty, its caches thrown away)
         exe_here = Path(d) / exe.name
         shutil.copy2(exe, exe_here)   # (with its mode: executable on Linux)
-        r = subprocess.run([str(exe_here), "--dll", str(Path(dll).resolve()), *bench_args], cwd=d, env=env,
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout)
         log = Path(d) / "replay_bench.log"
+        try:
+            r = subprocess.run([str(exe_here), "--dll", str(Path(dll).resolve()), *bench_args], cwd=d, env=env,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout)
+        finally:   # (kept on a timeout too: where it hung)
+            if keep_log and log.exists():
+                shutil.copy2(log, keep_log)
         tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-30:] if log.exists() else []
-        if keep_log and log.exists():
-            shutil.copy2(log, keep_log)
     if r.returncode:
         raise SystemExit("the bench failed (exit %d): %s\n%s" % (r.returncode, r.stderr.strip(), "\n".join(tail)))
     return json.loads(r.stdout)
@@ -229,6 +261,8 @@ def run_bench(exe, dll, env_pairs, bench_args, timeout=600, keep_log=None):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--cxx", help="the C++ compiler (default: tests/run_all.py's)")
+    ap.add_argument("--cc", help="the C compiler, for host/nvn_layout.c (default: tests/run_all.py's with its C++ one, "
+                                 "else the C++ one as C)")
     ap.add_argument("--headers", help="Vulkan-Headers' include folder")
     ap.add_argument("--dll", help="the renderer to measure (A)")
     ap.add_argument("--dll-b", help="a second renderer (B); default: A again, with --env-b")
@@ -242,21 +276,26 @@ def main():
     if not a.headers or not a.cxx:
         import run_all
         tools = run_all.find_tools()
+        if not a.cxx:
+            a.cc = a.cc or tools.get("cc")
         a.headers, a.cxx = a.headers or tools["vulkan_headers"], a.cxx or tools["cxx"]
         if not a.headers or not a.cxx:
             sys.exit("--headers <Vulkan-Headers/include> and --cxx <C++ compiler>: tests/run_all.py found %s and %s"
                      % (a.headers, a.cxx))
     if not a.dll:
-        sys.exit(selftest(a.cxx, a.headers))
+        sys.exit(selftest(a.cc, a.cxx, a.headers))
     refused = env_refused(a.env_a + a.env_b)
     if refused:
         sys.exit("\n".join(refused))
+    dropped = sorted(k for k in os.environ if k.upper().startswith(SWITCH_PREFIXES))
+    if dropped:
+        print("left out of both sides (set them with --env-a and --env-b): " + ", ".join(dropped))
     ab = bool(a.dll_b or a.env_b)
     logs = Path(a.keep_logs) if a.keep_logs else None
     if logs:
         logs.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as t:
-        exe = build(a.cxx, a.headers, Path(t))
+        exe = build(a.cc, a.cxx, a.headers, Path(t))
         sides = {"A": (a.dll, a.env_a)}
         if ab:
             sides["B"] = (a.dll_b or a.dll, a.env_b)
@@ -294,11 +333,11 @@ def main():
     for side, rs in results.items():
         med[side] = {k: statistics.median(r[k] for r in rs) for k in ("us_each_min", "us_each")}
         print("%s: scene %.3f ms, empty %.3f ms; us each: fastest frames %.3f (%.0f us a frame; runs: %s), medians %.3f "
-              "(runs: %s)" % (
+              "(%.0f us a frame; runs: %s)" % (
                   side, statistics.median(r["scene_ms"]["median"] for r in rs),
                   statistics.median(r["empty_ms"]["median"] for r in rs), med[side]["us_each_min"],
                   med[side]["us_each_min"] * work, ", ".join("%.3f" % r["us_each_min"] for r in rs),
-                  med[side]["us_each"], ", ".join("%.3f" % r["us_each"] for r in rs)))
+                  med[side]["us_each"], med[side]["us_each"] * work, ", ".join("%.3f" % r["us_each"] for r in rs)))
     if ab:
         for k, what in (("us_each_min", "fastest frames"), ("us_each", "medians")):
             a_, b_ = med["A"][k], med["B"][k]

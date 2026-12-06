@@ -6,9 +6,10 @@
 //! (`host_sys::mem::range`): guest addresses are 64-bit over the window (the heap starts at 64 GB, the thread stacks
 //! sit near its top), never truncated. Guest values are read unaligned, little-endian, as the game stores them. Every
 //! store a kernel makes is marked for the renderer's write watch ([`mark`]), as the lifted stores are.
-//! [`hook_read`] copies the bytes of a load the routine itself makes at that point, with the lift's first touch (a byte
-//! copy: for data no other thread writes during the call); [`host_sys::mem::copy_out`] is for speculative reads and
-//! check-mode snapshots.
+//! A hook reads only on pages the routine reads on that call, or in the game image (the crate's README, "Reading guest
+//! memory in a hook"); a span may include bytes the routine skips. [`hook_read`] copies such a span with the lift's
+//! first touch (a byte copy: for data no other thread writes during the call); [`host_sys::mem::copy_out`] is for
+//! speculative reads (a page the routine may not read on that call) and check-mode snapshots.
 
 pub use host_sys::mem::hook_read;
 

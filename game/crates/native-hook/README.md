@@ -20,6 +20,26 @@ pieces' names are the area's.
 | `stats` | The counts: `Totals` (a `static`) and `Local` (a `thread_local!`), `P` pieces by `S` counts, the thread's table into the totals every 256 calls, the log's line at most every 10 s (`log_due`), the first mismatch said once (`first_report`); `Lines` packs an area's line of whole parts under the logger's limit |
 | `declines` | Why records run lifted: a `Table` a piece, each declined call put down to one reason (`Why`: what, and how it was found), the reasons by records in at most two lines |
 
+## Reading guest memory in a hook
+
+Use `mem::hook_read(addr, &mut bytes)` for an ordinary load the replaced routine would execute at
+this point. It copies directly into the hook's buffer. A start below guest `0x100000`, a start
+outside the window, or a length exceeding the space left returns `false` before copying. Decline
+so the lift handles the access. An empty read checks its start and touches no pages.
+
+On Windows, `commit_on_touch` uses the faulting address regardless of which code issued the load.
+On the first read of reserved memory it commits the aligned 64 KiB chunk and retries, including
+after a decommit. Freshly recommitted pages supply zeros. A concurrent decommit races the load
+just as it does in the lift. A genuine protection fault or unrecoverable commit failure propagates
+as it would for the lift. Write watches toggle between read-only and read-write. Renderer-imported
+pages retain their backing. Guest stacks use ordinary guest pages. The guard handled by
+`stack_on_touch` protects a thread's native stack outside the guest window.
+
+Linux maps the whole guest window readable. Discard leaves the mapping in place, so the same copy
+observes the same bytes as the lift. Preserve the routine's load ordering and atomic operations.
+Keep using `host_sys::mem::copy_out` for check-mode snapshots and the mod API, which may inspect
+bytes the game never reads. Their Windows kernel read leaves reserved pages untouched.
+
 ## How cloth uses it
 
 `game/crates/cloth` keeps its module names (`regs`, `mem`, `check`, `stats`, `declines`) and takes the general parts

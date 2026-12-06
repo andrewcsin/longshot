@@ -22,6 +22,7 @@ pub(crate) enum Reason {
     HostFloat,
     Volume,
     Box,
+    Plane,
     KernelRange,
     KernelValue,
     KernelOther,
@@ -29,12 +30,13 @@ pub(crate) enum Reason {
     Unknown,
 }
 
-const REASONS: [(Reason, &str, Class); 9] = [
+const REASONS: [(Reason, &str, Class); 10] = [
     (Reason::Fpcr, "guest FPCR", Class::Call),
     (Reason::HostFloat, "host float mode", Class::Call),
     (Reason::Volume, "volume range", Class::Call),
     (Reason::Box, "box range", Class::Call),
-    (Reason::KernelRange, "plane range", Class::Kernel),
+    (Reason::Plane, "plane range", Class::Call),
+    (Reason::KernelRange, "prefix range", Class::Kernel),
     (Reason::KernelValue, "value outside exactness class", Class::Kernel),
     (Reason::KernelOther, "other reason", Class::Kernel),
     (Reason::KernelBoundary, "FZ rounding boundary", Class::Kernel),

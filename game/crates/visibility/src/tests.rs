@@ -7,8 +7,6 @@ use super::*;
 
 const HEAP: u64 = 1 << 36;
 const WINDOW_END: u64 = 1 << 39;
-const BOX_WORD: u64 = 0xe4;
-const FIRST_PLANE: u64 = 0x20;
 const FPCR_FZ: u64 = 1 << 24;
 const FPCR_DN: u64 = 1 << 25;
 
@@ -70,7 +68,7 @@ fn answers_at_both_ends_of_the_guest_heap() {
     for base in [HEAP, WINDOW_END - 0x1000] {
         fake::map(base, 0x1000);
         let box_at = base + 0x1000 - BOX_BYTES;
-        fake::write_u32(base + BOX_WORD, 1);
+        fake::write_u32(base + BOX_WORD as u64, 1);
         let mut raw = input(base, box_at);
         raw.fpcr = FPCR_FZ;
         let before = state(&raw);
@@ -100,6 +98,8 @@ fn declines_unsupported_calls_without_writing() {
     assert_eq!(run(&mut raw), 0);
     unchanged_except_result(&before, &raw, HEAP);
 
+    // One plane, so the routine reads the box.
+    fake::write_u32(HEAP + PLANE_COUNT as u64, 1);
     for (volume, bounds) in [(u64::MAX - 3, box_at), (HEAP, WINDOW_END - BOX_BYTES + 1)] {
         raw = input(volume, bounds);
         let before = state(&raw);
@@ -129,38 +129,111 @@ fn declines_unsupported_calls_without_writing() {
 }
 
 #[test]
-fn declines_a_box_in_the_null_page_when_the_lift_would_skip_it() {
+fn answers_without_the_box_the_routine_skips_and_declines_one_it_reads_in_the_null_page() {
     let _guard = start();
     fake::map(HEAP, VOLUME_BYTES as usize);
     let box_at = NULL_PAGE_END - BOX_BYTES;
     fake::map(box_at, BOX_BYTES as usize);
     let mut raw = input(HEAP, box_at);
     let before = state(&raw);
+    assert_eq!(run(&mut raw), 1);
+    unchanged_except_result(&before, &raw, 1);
+
+    fake::write_u32(HEAP + PLANE_COUNT as u64, 1);
+    raw = input(HEAP, box_at);
+    let before = state(&raw);
     assert_eq!(run(&mut raw), 0);
     unchanged_except_result(&before, &raw, HEAP);
 }
 
+/// Maps the plane's 20 bytes alone, its distance `d`.
+fn map_plane(volume: u64, plane: u64, d: f32) {
+    let at = volume + FIRST_PLANE + plane * PLANE_STRIDE;
+    fake::map(at, (FIRST_PLANE_END - FIRST_PLANE) as usize);
+    fake::write_u32(at + 0x10, d.to_bits());
+}
+
+// Each case maps only the bytes the routine reads for its input: a read of any other byte finds nothing in the fake,
+// and the call would be declined.
 #[test]
-fn declines_unreadable_inputs_and_can_answer_from_a_readable_extension() {
+fn reads_only_what_the_routine_reads() {
     let _guard = start();
-    let box_at = HEAP + 0x1000;
+    let words = PLANE_COUNT as u64;
+    let words_bytes = VOLUME_BYTES as usize - PLANE_COUNT;
+
+    // No box test and no plane: the count and the box word.
+    let volume = HEAP;
+    fake::map(volume + words, words_bytes);
+    let mut raw = input(volume, HEAP + 0x8000);
+    let before = state(&raw);
+    assert_eq!(run(&mut raw), 1);
+    unchanged_except_result(&before, &raw, 1);
+
+    // The volume's box culls the model's: its corners and the model's box, none of the twelve planes.
+    let volume = HEAP + 0x1000;
+    let box_at = volume + 0x800;
+    fake::map(volume, CORNER_BYTES);
+    fake::map(volume + words, words_bytes);
+    fake::map(box_at, BOX_BYTES as usize);
+    fake::write_u32(volume, 1.0_f32.to_bits());
+    fake::write_u32(volume + PLANE_COUNT as u64, 12);
+    fake::write_u32(volume + BOX_WORD as u64, 1);
+    raw = input(volume, box_at);
+    let before = state(&raw);
+    assert_eq!(run(&mut raw), 1);
+    unchanged_except_result(&before, &raw, 0);
+
+    // The third of twelve planes culls: the planes up to it.
+    let volume = HEAP + 0x2000;
+    let box_at = volume + 0x800;
+    fake::map(volume + words, words_bytes);
+    fake::map(box_at, BOX_BYTES as usize);
+    fake::write_u32(volume + PLANE_COUNT as u64, 12);
+    map_plane(volume, 0, -1.0);
+    map_plane(volume, 1, 0.0);
+    map_plane(volume, 2, 1.0);
+    raw = input(volume, box_at);
+    let before = state(&raw);
+    assert_eq!(run(&mut raw), 1);
+    unchanged_except_result(&before, &raw, 0);
+
+    // Nine planes, past the volume's six: the seventh lies over the count and the box word.
+    let volume = HEAP + 0x3000;
+    let box_at = volume + 0x800;
+    fake::map(volume + words, (FIRST_PLANE_END + 6 * PLANE_STRIDE) as usize - PLANE_COUNT);
+    fake::map(box_at, BOX_BYTES as usize);
+    fake::write_u32(volume + PLANE_COUNT as u64, 9);
+    for plane in (0..6).chain(7..9) {
+        map_plane(volume, plane, 0.0);
+    }
+    raw = input(volume, box_at);
+    let before = state(&raw);
+    assert_eq!(run(&mut raw), 1);
+    unchanged_except_result(&before, &raw, 1);
+
+    fake::write_u32(volume + FIRST_PLANE + 8 * PLANE_STRIDE + 0x10, 1.0_f32.to_bits());
+    raw.x[VOLUME_ARG] = volume;
+    assert_eq!(run(&mut raw), 1);
+    unchanged_except_result(&before, &raw, 0);
+    assert!(fake::marks().is_empty());
+}
+
+#[test]
+fn declines_a_count_past_the_plane_limit_where_it_reaches_the_limit() {
+    let _guard = start();
+    let words = PLANE_COUNT as u64;
+    let box_at = HEAP + 0x8000;
+    fake::map(HEAP, 0x1000);
+    fake::map(box_at, BOX_BYTES as usize);
+    fake::write_u32(HEAP + words, MAX_PLANES as u32 + 1);
     let mut raw = input(HEAP, box_at);
     let before = state(&raw);
     assert_eq!(run(&mut raw), 0);
     unchanged_except_result(&before, &raw, HEAP);
 
-    let seventh_plane_end = FIRST_PLANE_END + INLINE_PLANES as u64 * PLANE_STRIDE;
-    fake::map(HEAP, seventh_plane_end as usize);
-    fake::write_u32(HEAP + PLANE_COUNT as u64, 7);
-    assert_eq!(run(&mut raw), 0);
-    unchanged_except_result(&before, &raw, HEAP);
-
-    fake::map(box_at, BOX_BYTES as usize);
-    fake::write_u32(HEAP + seventh_plane_end - 4, 1.0_f32.to_bits());
-    let bytes = fake::read(HEAP, seventh_plane_end as usize);
+    fake::write_u32(HEAP + FIRST_PLANE + (MAX_PLANES - 1) * PLANE_STRIDE + 0x10, 1.0_f32.to_bits());
     assert_eq!(run(&mut raw), 1);
     unchanged_except_result(&before, &raw, 0);
-    assert_eq!(fake::read(HEAP, seventh_plane_end as usize), bytes);
 }
 
 #[test]

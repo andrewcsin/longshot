@@ -46,6 +46,7 @@ FIXTURE = r"""
 /* SETTINGS */
 #include <algorithm>
 #include <cstdarg>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -56,9 +57,11 @@ enum VkFormat { VK_FORMAT_B8G8R8A8_UNORM = 44, VK_FORMAT_A2R10G10B10_UNORM_PACK3
 enum VkColorSpaceKHR { VK_COLOR_SPACE_SRGB_NONLINEAR_KHR = 0, VK_COLOR_SPACE_HDR10_ST2084_EXT = 1000104008 };
 struct VkSurfaceFormatKHR { VkFormat format; VkColorSpaceKHR colorSpace; };
 /* ENUM */
-struct Device { bool swapchain_colorspace = true, hdr = false; HdrSdrWhy hdr_sdr_why = hdr_sdr_none; } dev;
+struct Device { bool swapchain_colorspace = true, hdr = false; HdrSdrWhy hdr_sdr_why = hdr_sdr_none; void* surface = nullptr; } dev;
 struct Options { int hdr = 1; } opts;
 namespace headset { bool is = false; bool on() { return is; } }   // (vk_headset.h)
+uintptr_t hdr_probe_monitor() { return 1; }
+bool hdr_recheck_take() { return false; }
 int windows_says = -1;   // (system_hdr_on's answer: 1 on, 0 off, -1 not known)
 const char* windows_display = "Screen A";   // (and the display it names)
 int system_hdr_on(std::string* display) {
@@ -237,7 +240,7 @@ def main():
         raise SystemExit("FAIL: create_swapchain does not ask Windows whether HDR is on when no HDR10 surface is listed")
     # (#2434 f: the HDR row is the hdr system mod's; the renderer says where HDR can be had in the capabilities' LS_CAP_HDR:
     # not where the extension or the driver gives no HDR10 surface)
-    if "if (dev.hdr || (dev.hdr_sdr_why != hdr_sdr_no_extension && dev.hdr_sdr_why != hdr_sdr_driver)) bits |= LS_CAP_HDR;" not in menu:
+    if "if (dev.hdr || !opts.hdr || (dev.hdr_sdr_why != hdr_sdr_no_extension && dev.hdr_sdr_why != hdr_sdr_driver)) bits |= LS_CAP_HDR;" not in menu:
         raise SystemExit("FAIL: the capabilities do not say where HDR can be had")
     compile_and_run(args.cxx, FIXTURE.replace("/* SETTINGS */", SETTINGS_CXX).replace("/* ENUM */", enum.group(0)).replace("/* PICK */", pick), "why")
 

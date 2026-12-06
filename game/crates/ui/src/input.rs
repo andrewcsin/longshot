@@ -337,6 +337,8 @@ pub struct Output {
     pub hints: Option<Arc<[crate::ops::Hint]>>,
     /// The focused control's name for a host's status: its `label`, else a Tabs' shown title, else its `focusKey`.
     pub focus: Option<Arc<str>>,
+    /// The focused control's `focusKey` (engine-internal: e.g. HDR live-tuning unobstructed mode).
+    pub focus_key: Option<Arc<str>>,
     /// A control has the focus (in the window with it): the host's hint bar shows only then.
     pub focused: bool,
     /// The system cursor's shape for what is under the pointer ([`cursor`]).

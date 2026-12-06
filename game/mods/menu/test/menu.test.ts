@@ -358,7 +358,7 @@ const ACTIONS = new Set(["Restart", "Quit"]);
 const OWN_LABELS: Record<string, string> = { microphone_level: "Microphone level" };
 // (the lines with no default: actions and the meter)
 const NO_DEFAULT = new Set(["Motion", "Controller speaker", "Controls", "Keyboard", "Controller", "Discord status", "Bug report", "Tap tag", "Remove tag",
-  "Scan tag on controller", "Rescan ReShade presets", "Microphone level"]);
+  "Scan tag on controller", "Rescan ReShade presets", "Recheck HDR", "Microphone level"]);
 
 /** The table's lines ([tab, option, choices, default]), up to the Debug tab's unless `debug`. */
 function tableLines(game: Game, debug = false): string[][] {
@@ -402,7 +402,7 @@ const PLACED: Record<string, readonly string[]> = {
   ],
   // (the Graphics tab's other sections, a page each)
   graphics_hdr: [
-    "hdr", "hdr_paper_white", "hdr_peak_brightness", "hdr_contrast", "hdr_tone_mapper",
+    "hdr", "hdr_paper_white", "hdr_peak_brightness", "hdr_contrast", "hdr_tone_mapper", "recheck_hdr",
   ],
   graphics_post: [
     "reshade_preset", "reshade_user_pick", "reshade_rescan",
@@ -1250,7 +1250,25 @@ export default {
     assert.ok(link.startsWith("HDR") && link.length > 3, `HDR's value on its link: ${link}`);
     await press(game, "graphics_hdr");
     assert.deepEqual(drawnKeys(game), ["@back", "hdr", "hdr_paper_white", "hdr_peak_brightness", "hdr_contrast",
-      "hdr_tone_mapper"], "the HDR page's rows");
+      "hdr_tone_mapper", "recheck_hdr"], "the HDR page's rows");
+    await press(game, "recheck_hdr");
+    assert.ok((game.menu.asked as string[]).includes("press recheck_hdr"), "Recheck HDR sends renderer press");
+    // Focusing an active HDR slider shows the unobstructed Live HDR preview bar (with zero $shade)
+    await focusOn(game, "hdr_paper_white");
+    await drawn(game);
+    assert.ok(shows(game, "Live HDR preview"), "Live HDR preview bar shown while focusing HDR slider");
+    assert.ok(!JSON.stringify(page(game)).includes("$shade"), "HDR tune bar uses zero $shade");
+    // Locking the focused HDR slider (e.g. display drops to SDR) hides the preview bar immediately without blur
+    game.menu.setRow("hdr_paper_white", { locked: "HDR is not active on this display: these settings apply only to HDR output." });
+    await reread(game);
+    assert.ok(!shows(game, "Live HDR preview"), "Live HDR preview bar hidden when focused slider becomes locked");
+    game.menu.setRow("hdr_paper_white", { locked: "" });
+    await reread(game);
+    assert.ok(shows(game, "Live HDR preview"), "Live HDR preview bar restored when slider unlocks");
+    game.ui.nav("up");
+    await drawn(game);
+    assert.equal(focusedKey(game), "hdr", "Up returns to hdr choice");
+    assert.ok(!shows(game, "Live HDR preview"), "Live HDR preview bar hidden when leaving HDR sliders");
     await press(game, "@back");
     await press(game, "graphics_detail");
     await press(game, "sim_turf_settings");

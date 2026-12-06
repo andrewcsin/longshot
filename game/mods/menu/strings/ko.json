@@ -1039,5 +1039,13 @@
  "[EXPERIMENTAL] With Ray-traced reflections on: the roughest surface that still reflects the scene itself; rougher ones keep the game's environment map. Higher reflects on more surfaces (duller metal, stone, wet ground) for more GPU time: High and Max also trace rough metal with several rays. Low keeps them to water, glass and polished metal. Applies at once.": "[실험적] 레이 트레이싱 반사가 켜져 있을 때: 장면 자체를 여전히 반사하는 가장 거친 표면입니다. 더 거친 표면은 게임의 환경 맵을 유지합니다. 높을수록 더 많은 표면(무광 금속, 돌, 젖은 땅)이 반사하며 GPU 시간이 늘어납니다: 높음과 최대는 거친 금속도 여러 광선으로 추적합니다. 낮음은 물, 유리, 광택 금속으로 제한합니다. 즉시 적용됩니다.",
  "Ultra": "울트라",
  "Ray tracing settings": "레이 트레이싱 설정",
- "[EXPERIMENTAL] Opens the Ray tracing settings page: ambient occlusion, sun and lamp shadows, global illumination, lantern lights and reflections, each set on its own.": "[실험적] 레이 트레이싱 설정 페이지를 엽니다: 앰비언트 오클루전, 태양과 램프 그림자, 전역 조명, 랜턴 조명, 반사를 각각 따로 설정합니다."
+ "[EXPERIMENTAL] Opens the Ray tracing settings page: ambient occlusion, sun and lamp shadows, global illumination, lantern lights and reflections, each set on its own.": "[실험적] 레이 트레이싱 설정 페이지를 엽니다: 앰비언트 오클루전, 태양과 램프 그림자, 전역 조명, 랜턴 조명, 반사를 각각 따로 설정합니다.",
+ "Recheck HDR": "HDR 다시 확인",
+ "Checks the display and Windows HDR settings again without restarting the game.": "게임을 다시 시작하지 않고 디스플레이 및 Windows HDR 설정을 다시 확인합니다.",
+ "HDR is not active on this display: these settings apply only to HDR output.": "이 디스플레이에서는 HDR이 활성화되어 있지 않습니다: 이 설정은 HDR 출력에만 적용됩니다.",
+ "HDR is unavailable: the graphics driver offers no HDR output (no VK_EXT_swapchain_colorspace).": "HDR을 사용할 수 없습니다: 그래픽 드라이버가 HDR 출력을 제공하지 않습니다(VK_EXT_swapchain_colorspace 없음).",
+ "HDR is off for this display in Windows' display settings. Turn Use HDR on, then press Recheck HDR.": "Windows 디스플레이 설정에서 이 디스플레이의 HDR이 꺼져 있습니다. HDR 사용을 켠 다음 HDR 다시 확인을 누르세요.",
+ "Windows has HDR on, but the graphics driver offers no HDR output. Reinstall the driver with a clean install, then restart the PC (longshot.magicbean.dev/help).": "Windows에서 HDR이 켜져 있지만 그래픽 드라이버가 HDR 출력을 제공하지 않습니다. 드라이버를 새로 설치한 다음 PC를 다시 시작하세요(longshot.magicbean.dev/help).",
+ "This display offers no HDR output right now. Turn HDR on in the display settings, then press Recheck HDR.": "이 디스플레이는 현재 HDR 출력을 제공하지 않습니다. 디스플레이 설정에서 HDR을 켠 다음 HDR 다시 확인을 누르세요.",
+ "Live HDR preview": "실시간 HDR 미리보기"
 }

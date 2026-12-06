@@ -191,6 +191,20 @@ ON_SETTINGS(core, "hdr", "anisotropic_filtering",
     const bool prompts_live = host && host->prompts_live && (host->prompts_live() & HOS_PROMPTS_LIVE_ALL) == HOS_PROMPTS_LIVE_ALL;
     take_setting(opts.prompts, prompts_live ? now.button_prompts : at_start.button_prompts);
 }
+// (HDR tuning sub-rows while HDR is selected in the menu but the swapchain stayed SDR: locked until HDR is active)
+static const char* lock_hdr_subrow() {
+    if (!opts.hdr || dev.hdr) return nullptr;
+    return "hdr_inactive";   // (reason code)
+}
+static const char* lock_hdr_paper_white() { return lock_hdr_subrow(); }
+static const char* lock_hdr_peak_brightness() { return lock_hdr_subrow(); }
+static const char* lock_hdr_contrast() { return lock_hdr_subrow(); }
+static const char* lock_hdr_tone_mapper() { return lock_hdr_subrow(); }
+RENDERER_LOCK(lock_hdr_paper_white, "hdr_paper_white")
+RENDERER_LOCK(lock_hdr_peak_brightness, "hdr_peak_brightness")
+RENDERER_LOCK(lock_hdr_contrast, "hdr_contrast")
+RENDERER_LOCK(lock_hdr_tone_mapper, "hdr_tone_mapper")
+RENDERER_ACTION(recheck_hdr, "recheck_hdr", false) { hdr_recheck_request(); }
 namespace {
 /// A snapshot of this layout: the one game/settings_abi.h was made with
 bool snapshot_ok(const LsSettings* s) {

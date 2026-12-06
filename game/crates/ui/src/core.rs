@@ -2502,6 +2502,7 @@ impl Core {
             label: helped.as_ref().and_then(|p| p.label.clone()),
             help: helped.as_ref().and_then(|p| p.help.clone()),
             focus: props.as_ref().and_then(|p| focus_name(p)),
+            focus_key: props.as_ref().filter(|p| !p.disabled).and_then(|p| p.focus_key.clone()),
             hints: self.hints_in(),
             focused: self.window_focus.and(self.focus).is_some(),
             compacts: self.compacts,

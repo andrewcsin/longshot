@@ -48,7 +48,7 @@ int fill_capabilities(LsCapabilities* out) {
                     has(ur::XESS_AA, LS_CAP_XESS_AA) | has(ur::SGSR2, LS_CAP_SGSR2);
     if (framegen_by_dlss_offered()) bits |= LS_CAP_DLSS_FG;
     bits |= LS_CAP_BUILTIN_FG | LS_CAP_FSR3_FG | LS_CAP_FRAMEGEN | LS_CAP_PRESENT_QUEUE | LS_CAP_MICROPHONE;
-    if (dev.hdr || (dev.hdr_sdr_why != hdr_sdr_no_extension && dev.hdr_sdr_why != hdr_sdr_driver)) bits |= LS_CAP_HDR;
+    if (dev.hdr || !opts.hdr || (dev.hdr_sdr_why != hdr_sdr_no_extension && dev.hdr_sdr_why != hdr_sdr_driver)) bits |= LS_CAP_HDR;
     if (reflex_available()) bits |= LS_CAP_REFLEX;
     if (antilag_available()) bits |= LS_CAP_ANTI_LAG;
     if (intel_compiler_row()) bits |= LS_CAP_INTEL;

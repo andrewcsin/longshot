@@ -87,6 +87,7 @@ fn main() {
             lang: lang.into(),
             keys: true,
             compact,
+            unobstructed: false,
             theme: 0,
             card_radius: None,
             compact_key: Some("Right Shift".into()),

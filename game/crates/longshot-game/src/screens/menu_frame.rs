@@ -59,6 +59,8 @@ pub struct FrameIn {
     pub keys: bool,
     /// The player's menu is compact (the Compact menu row).
     pub compact: bool,
+    /// Unobstructed live HDR tuning: suppresses `$shade`, hides the help card, and docks compactly so the live HDR scene stays clear.
+    pub unobstructed: bool,
     /// The Menu theme, for its cards' corners (drawn at the menu's size).
     pub theme: i32,
     /// That theme's card corners where it is not a built-in one's by its number (`None`: [`Theme::by_number`]'s).
@@ -84,7 +86,7 @@ impl FrameIn {
             h: self.h.max(1.0),
             unit: self.unit.max(0.1),
             safe: self.safe.max(0.0),
-            compact: self.compact,
+            compact: self.compact || self.unobstructed,
             bar: self.keys,
         }
     }
@@ -186,14 +188,18 @@ fn place(r: [f32; 4]) -> String {
 const EASE: &str = "{\"duration\":0.18,\"easing\":\"ease-out\"}";
 
 /// A card's style (the page's, the help's): the theme's card colour over the game, the theme's corners and its soft shadow.
+/// While `unobstructed` (live HDR tuning), `$shade` is suppressed so the HDR scene stays clear.
 fn card_style(f: &FrameIn, v: &dyn Fn(f32) -> f32) -> String {
     let d = dp(f.unit);
+    let radius = v(f.card_radius.unwrap_or_else(|| Theme::by_number(f.theme, 0).size(SizeToken::RadiusCard))
+        * d
+        * f.screen().density());
+    if f.unobstructed {
+        return format!("\"background\":\"$cardCompact\",\"borderRadius\":{radius:.1}");
+    }
     format!(
-        "\"background\":\"{}\",\"borderRadius\":{:.1},\"boxShadow\":{{\"x\":0,\"y\":{:.1},\"blur\":{:.1},\"color\":\"$shade\"}}",
+        "\"background\":\"{}\",\"borderRadius\":{radius:.1},\"boxShadow\":{{\"x\":0,\"y\":{:.1},\"blur\":{:.1},\"color\":\"$shade\"}}",
         if f.compact { "$cardCompact" } else { "$card" },
-        v(f.card_radius.unwrap_or_else(|| Theme::by_number(f.theme, 0).size(SizeToken::RadiusCard))
-            * d
-            * f.screen().density()),
         v(6.0 * d),
         v(24.0 * d),
     )
@@ -267,7 +273,7 @@ fn build(f: &FrameIn) -> Built {
     // (the banner's, the card's and the help card's scale: compact's smaller)
     let s = m.unit * m.density();
     let k = d * m.density();
-    let size = |full: f32| v(text_px(full, f.compact));
+    let size = |full: f32| v(text_px(full, f.compact || f.unobstructed));
     let mut t = Tree::default();
     // (no backdrop of its own: the game stays visible round the cards; the root is clear and draws at full opacity)
     let root = t.node(0, "Box", r#""size":{"width":"100%","height":"100%"}"#, "");
@@ -334,7 +340,7 @@ fn build(f: &FrameIn) -> Built {
     }
     // (the help card: the focused control's name and help, and how a text field is typed into)
     let hint = f.typing.then(|| tr("Type it: Enter sets it, Esc puts it back."));
-    if f.hosted && (!f.label.is_empty() || !f.help.is_empty() || hint.is_some()) {
+    if f.hosted && !f.unobstructed && (!f.label.is_empty() || !f.help.is_empty() || hint.is_some()) {
         let b = t.node(root, "Box", &help_style(f, &v), "");
         if !f.label.is_empty() {
             t.text(
@@ -652,6 +658,7 @@ mod tests {
             lang: "en".into(),
             keys: false,
             compact: false,
+            unobstructed: false,
             theme: 0,
             card_radius: None,
             compact_key: Some("Right Shift".into()),
@@ -785,6 +792,21 @@ mod tests {
         assert!(!ops.contains("! 60 x 5"), "leading '! ' prefix should be stripped");
         assert!(ops.contains("40 -> 120 FPS (3x): even pacing."), "info body preserved");
         assert!(!ops.contains("> 40 -> 120"), "leading '> ' prefix should be stripped");
+    }
+
+    #[test]
+    fn unobstructed_hdr_tuning_suppresses_shade_and_help_card() {
+        let normal = build(&input(true, false, 1920.0)).tree.ops();
+        assert!(normal.contains("\"$shade\""), "normal menu draws $shade shadow");
+        assert!(normal.contains("The size of the picture."), "normal menu draws help card");
+
+        let f = FrameIn { unobstructed: true, ..input(true, false, 1920.0) };
+        let ops = build(&f).tree.ops();
+        let v: serde_json::Value = serde_json::from_str(&ops).unwrap();
+        Shadow::default().commit(&v, Grants::default(), &|_| Ok(())).unwrap();
+        assert!(!ops.contains("\"$shade\""), "unobstructed HDR tune bar must suppress $shade: {ops}");
+        assert!(!ops.contains("The size of the picture."), "unobstructed HDR tune bar hides help card");
+        assert_eq!(ops.matches("\"background\":\"$cardCompact\"").count(), 1, "single compact dock card");
     }
 
     #[test]

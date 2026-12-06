@@ -143,8 +143,11 @@ mod tests {
         assert_eq!(m.id, ID);
         assert_eq!(m.permissions.as_ref(), ["gfx.curve"]);
         let keys: Vec<&str> = m.settings.iter().map(|s| s.key.as_ref()).collect();
-        assert_eq!(keys, ["hdr", "hdr_paper_white", "hdr_peak_brightness", "hdr_contrast", "hdr_tone_mapper"]);
-        for s in m.settings.iter() {
+        assert_eq!(
+            keys,
+            ["hdr", "hdr_paper_white", "hdr_peak_brightness", "hdr_contrast", "hdr_tone_mapper", "recheck_hdr"]
+        );
+        for s in m.settings.iter().filter(|s| s.key.as_ref() != "recheck_hdr") {
             assert!(matches!(s.store, api::settings::Store::Options), "{}", s.key);
         }
     }

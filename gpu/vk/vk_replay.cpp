@@ -7267,7 +7267,7 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
         return;
     }
     const uint64_t want = dev.swap_resize.exchange(0, std::memory_order_acquire);
-    if (want || !dev.swapchain || reflex_swapchain_stale() || hdr_changed || vsync_changed) {   // (resized, gone, Reflex, HDR or V-Sync changed)
+    if (want || !dev.swapchain || reflex_swapchain_stale() || hdr_changed || hdr_recheck_pending() || vsync_changed) {   // (resized, gone, Reflex, HDR, Recheck HDR or V-Sync changed)
         present_thread_drain();   // (before the queue's lock: the presenter takes it)
         std::lock_guard qk(dev.present_mu);
         const uint32_t width = want ? (uint32_t)(want >> 32) : dev.swap_extent.width;

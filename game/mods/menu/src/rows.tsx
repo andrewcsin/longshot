@@ -1,7 +1,7 @@
 // A page's rows, each drawn as the game declares it (longshot/settings-host), from the store's rows
 // (longshot/settings-host/store): a line reads its own row (useRow) and is drawn again only when that row changes.
 
-import { Text, memo, styles, useMemo } from "longshot/ui";
+import { Box, Text, memo, styles, useMemo, useState } from "longshot/ui";
 import type { StyleRef, UiNode } from "longshot/ui";
 import { Button, Checkbox, Checklist, Choice, Column, Field, Keybind, Link, Note, PickList, Progress, Row, Section, Slider,
   TextInput } from "longshot/ui/kit";
@@ -24,6 +24,11 @@ const TOGGLE_HELP: Readonly<Record<string, string>> = {
     + "talks, swims or climbs; a roll keeps it, and opening Insert, pausing or losing focus does not end it. On by default.",
 };
 
+/** HDR live-tuning controls whose focus activates the unobstructed HDR preview bar (zero `$shade`). */
+export const HDR_TUNE_KEYS: ReadonlySet<string> = new Set([
+  "hdr_paper_white", "hdr_peak_brightness", "hdr_contrast", "hdr_tone_mapper",
+]);
+
 interface RowProps {
   readonly d: SettingsHostDecl;
   readonly s: SettingsHostRow;
@@ -36,6 +41,8 @@ interface RowProps {
   readonly hasDlss?: boolean;
   /** A search led to it: its input takes the focus (true, else not given). */
   readonly focus?: true;
+  /** Called when an active HDR tune control gains or loses focus. */
+  readonly onHdrTune?: (key: string, on: boolean) => void;
 }
 
 /** A press of the row: asked first when it has a question. */
@@ -109,10 +116,12 @@ function UpscalerRow({ d, s, style, focus }: RowProps) {
   );
 }
 
-function ChoiceRow({ d, s, style, focus }: RowProps) {
+function ChoiceRow({ d, s, style, focus, onHdrTune }: RowProps) {
   const values = valuesOf(d, CHOICES, s.value);
   const help = helpOf(d, s);
   const disabled = s.fixed || s.locked !== "";
+  const tuneFocus = onHdrTune ? () => onHdrTune(d.key, true) : undefined;
+  const tuneBlur = onHdrTune ? () => onHdrTune(d.key, false) : undefined;
   if (!values) {
     // (more values than a Choice holds: a plain slider)
     return (
@@ -120,6 +129,7 @@ function ChoiceRow({ d, s, style, focus }: RowProps) {
         <Slider label={d.label} focusKey={d.key} autoFocus={focus} help={help} disabled={disabled} value={s.value}
           min={d.lo} max={d.hi}
           step={Math.max(d.step, 1)}
+          onFocus={tuneFocus} onBlur={tuneBlur}
           onChange={(v) => set(d, Math.round(v))} />
       </Field>
     );
@@ -131,6 +141,7 @@ function ChoiceRow({ d, s, style, focus }: RowProps) {
     <Field label={d.label} style={style}>
       <Choice label={d.label} focusKey={d.key} autoFocus={focus} help={help} disabled={disabled}
         options={shownOrder(d, values, texts)} value={index} onReset={() => set(d, d.default)}
+        onFocus={tuneFocus} onBlur={tuneBlur}
         onChange={(i) => { const v = shown[i]; if (v !== undefined) set(d, v); }} />
     </Field>
   );
@@ -270,6 +281,8 @@ function SettingLineOf(props: RowProps): UiNode {
       const fog = d.page === "fog_settings";
       const step = Math.max(d.step, 1);
       const gamesValue = fog && s.value === d.default;
+      const tuneFocus = props.onHdrTune ? () => props.onHdrTune!(d.key, true) : undefined;
+      const tuneBlur = props.onHdrTune ? () => props.onHdrTune!(d.key, false) : undefined;
       // Game's sits one step below zero, even when the saved sentinel is further away.
       const slider = (
         <Slider label={d.label} focusKey={d.key} autoFocus={focus} help={help} disabled={disabled}
@@ -278,6 +291,7 @@ function SettingLineOf(props: RowProps): UiNode {
           min={fog ? -step : d.lo} max={d.hi} step={step} unit={fog ? undefined : (unit || undefined)}
           displayScale={fog ? undefined : (d.displayScale ?? undefined)} options={values ? textsOf(d, values) : undefined}
           commitOnRelease={d.flags.commitOnRelease || undefined}
+          onFocus={tuneFocus} onBlur={tuneBlur}
           onReset={() => set(d, d.default)}
           onChange={(v) => set(d, fog && v < 0 ? d.default : Math.round(v))} />
       );
@@ -446,15 +460,48 @@ function NoRecordings({ d }: { d: SettingsHostDecl }) {
 }
 
 /** A row's line: its row (useRow), drawn again only when that row changed or its declaration did. */
-function RowLineOf({ d, go, bind, hasDlss, focus }: { d: SettingsHostDecl; go: Go; bind?: "keys" | "pad";
-  hasDlss?: boolean; focus?: true }): UiNode {
+function RowLineOf({ d, go, bind, hasDlss, focus, onHdrTune }: { d: SettingsHostDecl; go: Go; bind?: "keys" | "pad";
+  hasDlss?: boolean; focus?: true; onHdrTune?: (key: string, on: boolean) => void }): UiNode {
   const s = rowState(d, useRow(d.key));
-  return s ? <SettingLine d={d} s={s} go={go} bind={bind} hasDlss={hasDlss} focus={focus} /> : null;
+  return s ? <SettingLine d={d} s={s} go={go} bind={bind} hasDlss={hasDlss} focus={focus} onHdrTune={onHdrTune} /> : null;
 }
 const RowLine = memo(RowLineOf);
 
 // (a heading's own room over it parts it from the rows before: a page that starts with one has none to part)
-const own = styles({ firstSection: { margin: { top: "$space.1" } } });
+// (hdrBar: compact unobstructed live HDR readout strip with zero `$shade` while tuning HDR sliders)
+const own = styles({
+  firstSection: { margin: { top: "$space.1" } },
+  hdrBar: {
+    flexDirection: "row", alignItems: "center", justifyContent: "spaceBetween", gap: "$space.2",
+    padding: { left: "$space.3", right: "$space.3", top: "$space.1", bottom: "$space.1" },
+    background: "$surfaceSunken", border: 2, borderColor: "$border", borderRadius: "$radius",
+  },
+  hdrBarLabel: { color: "$accent", fontSize: "$text.small", fontWeight: "bold" },
+  hdrBarValue: { color: "$ink", fontSize: "$text.small", fontVariantNumeric: "tabular" },
+});
+
+/** Compact unobstructed HDR readout bar shown on the HDR page while an active HDR tuning control is focused. */
+function HdrTuneBar({ focused }: { focused: string }) {
+  const active = useRow(focused);
+  const white = useRow("hdr_paper_white");
+  const peak = useRow("hdr_peak_brightness");
+  const contrast = useRow("hdr_contrast");
+  if (!active?.shown || active.fixed || active.locked !== "")
+    return null;
+  const parts: string[] = [];
+  if (white?.shown)
+    parts.push(`${white.value} nits`);
+  if (peak?.shown)
+    parts.push(`${peak.value} nits`);
+  if (contrast?.shown)
+    parts.push(`${contrast.value}%`);
+  return (
+    <Box style={own.hdrBar}>
+      <Text style={own.hdrBarLabel}>{t("Live HDR preview")}</Text>
+      {parts.length ? <Text style={own.hdrBarValue}>{parts.join(" · ")}</Text> : null}
+    </Box>
+  );
+}
 
 /** A page's rows, its headings made sections; a section with no row shown is left out. Laid out again only when
  *  `layout` (what of the rows is shown: the menu's useRows) or the microphone test changed; each line reads its own
@@ -478,6 +525,13 @@ function PageRowsOf({ decls, page, go, bind, target }: { decls: readonly Setting
   const recordings = () => RECORDING_ROWS.some((k) => keptRow(k)?.shown);
   const testing = useStatusOf((s) => (s.mic.state & 1) !== 0);
   const hasDlss = decls.some((d) => d.key === "dlss");
+  const isHdrPage = page === "graphics_hdr";
+  const [hdrFocused, setHdrFocused] = useState<string | null>(null);
+  const onHdrTune = useMemo(() => (isHdrPage
+    ? (key: string, on: boolean) => setHdrFocused((cur) => (on ? key : cur === key ? null : cur))
+    : undefined), [isHdrPage]);
+  if (isHdrPage && hdrFocused)
+    out.push(<HdrTuneBar key="@hdr-tune-bar" focused={hdrFocused} />);
   for (const l of pageLines(decls, page, keptRow)) {
     if ("heading" in l) {
       if (bind)
@@ -501,7 +555,8 @@ function PageRowsOf({ decls, page, go, bind, target }: { decls: readonly Setting
     wanted ||= focus === true && section !== null;
     const line = key === "microphone_level" ? <MicLine key={key} d={l.row} />
       : key === "no_recordings" ? <NoRecordings key={key} d={l.row} />
-      : <RowLine key={key} d={l.row} go={go} bind={bind} hasDlss={hasDlss} focus={focus} />;
+      : <RowLine key={key} d={l.row} go={go} bind={bind} hasDlss={hasDlss} focus={focus}
+          onHdrTune={onHdrTune && HDR_TUNE_KEYS.has(key) ? onHdrTune : undefined} />;
     (section ?? out).push(line);
   }
   flush();

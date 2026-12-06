@@ -22,6 +22,7 @@ const TEXTS: &[(&str, &str)] = &[
         "queue_priority_env",
         "Set by RX_VK_QUEUE_PRIORITY (longshot_env.txt or the environment): remove that line to choose here.",
     ),
+    ("hdr_inactive", "HDR is not active on this display: these settings apply only to HDR output."),
     // (why DLSS and DLAA are not offered: vk_dlss.h DlssWhy)
     ("dlss:1", "DLSS and DLAA: not in this build (built without NVIDIA's DLSS SDK, see the readme)."),
     ("dlss:2", "DLSS and DLAA: off for this run (RX_VK_DLSS=0)."),

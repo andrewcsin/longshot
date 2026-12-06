@@ -1040,5 +1040,13 @@
  "[EXPERIMENTAL] With Ray-traced reflections on: the roughest surface that still reflects the scene itself; rougher ones keep the game's environment map. Higher reflects on more surfaces (duller metal, stone, wet ground) for more GPU time: High and Max also trace rough metal with several rays. Low keeps them to water, glass and polished metal. Applies at once.": "[ЭКСПЕРИМЕНТАЛЬНО] С отражениями с трассировкой лучей: самая шероховатая поверхность, которая ещё отражает саму сцену; более шероховатые сохраняют карту окружения игры. Выше — отражения на большем числе поверхностей (матовый металл, камень, мокрая земля) ценой большего времени GPU: Высоко и Макс. также трассируют шероховатый металл несколькими лучами. Низко оставляет их только воде, стеклу и полированному металлу. Применяется сразу.",
  "Ultra": "Ультра",
  "Ray tracing settings": "Настройки трассировки лучей",
- "[EXPERIMENTAL] Opens the Ray tracing settings page: ambient occlusion, sun and lamp shadows, global illumination, lantern lights and reflections, each set on its own.": "[ЭКСПЕРИМЕНТАЛЬНО] Открывает страницу «Настройки трассировки лучей»: фоновое затенение, тени солнца и ламп, глобальное освещение, свет фонарей и отражения, каждое по отдельности."
+ "[EXPERIMENTAL] Opens the Ray tracing settings page: ambient occlusion, sun and lamp shadows, global illumination, lantern lights and reflections, each set on its own.": "[ЭКСПЕРИМЕНТАЛЬНО] Открывает страницу «Настройки трассировки лучей»: фоновое затенение, тени солнца и ламп, глобальное освещение, свет фонарей и отражения, каждое по отдельности.",
+ "Recheck HDR": "Проверить HDR снова",
+ "Checks the display and Windows HDR settings again without restarting the game.": "Повторно проверяет экран и параметры HDR в Windows без перезапуска игры.",
+ "HDR is not active on this display: these settings apply only to HDR output.": "HDR не активен на этом экране: эти параметры применяются только при выводе HDR.",
+ "HDR is unavailable: the graphics driver offers no HDR output (no VK_EXT_swapchain_colorspace).": "HDR недоступен: графический драйвер не даёт HDR-вывод (нет VK_EXT_swapchain_colorspace).",
+ "HDR is off for this display in Windows' display settings. Turn Use HDR on, then press Recheck HDR.": "HDR выключен для этого экрана в параметрах дисплея Windows. Включите «Использовать HDR» и нажмите «Проверить HDR снова».",
+ "Windows has HDR on, but the graphics driver offers no HDR output. Reinstall the driver with a clean install, then restart the PC (longshot.magicbean.dev/help).": "В Windows HDR включён, но графический драйвер не даёт HDR-вывод. Переустановите драйвер начисто, затем перезагрузите ПК (longshot.magicbean.dev/help).",
+ "This display offers no HDR output right now. Turn HDR on in the display settings, then press Recheck HDR.": "Этот экран сейчас не даёт HDR-вывод. Включите HDR в параметрах дисплея и нажмите «Проверить HDR снова».",
+ "Live HDR preview": "Предпросмотр HDR в реальном времени"
 }

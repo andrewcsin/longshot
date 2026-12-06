@@ -1036,5 +1036,13 @@
  "[EXPERIMENTAL] With Ray-traced reflections on: the roughest surface that still reflects the scene itself; rougher ones keep the game's environment map. Higher reflects on more surfaces (duller metal, stone, wet ground) for more GPU time: High and Max also trace rough metal with several rays. Low keeps them to water, glass and polished metal. Applies at once.": "[實驗性] 開啟光線追蹤反射時：仍反射場景本身的最粗糙表面；更粗糙的表面保留遊戲的環境貼圖。越高則越多表面（霧面金屬、石頭、濕地）產生反射，更耗 GPU 時間：高和最高還會用多條光線追蹤粗糙金屬。低僅限水、玻璃和拋光金屬。立即生效。",
  "Ultra": "極高",
  "Ray tracing settings": "光線追蹤設定",
- "[EXPERIMENTAL] Opens the Ray tracing settings page: ambient occlusion, sun and lamp shadows, global illumination, lantern lights and reflections, each set on its own.": "[實驗性] 開啟「光線追蹤設定」頁面：環境光遮蔽、太陽和燈光陰影、全域光照、燈籠光照和反射，各自單獨設定。"
+ "[EXPERIMENTAL] Opens the Ray tracing settings page: ambient occlusion, sun and lamp shadows, global illumination, lantern lights and reflections, each set on its own.": "[實驗性] 開啟「光線追蹤設定」頁面：環境光遮蔽、太陽和燈光陰影、全域光照、燈籠光照和反射，各自單獨設定。",
+ "Recheck HDR": "重新偵測 HDR",
+ "Checks the display and Windows HDR settings again without restarting the game.": "無需重啟遊戲，重新偵測顯示器與 Windows 的 HDR 設定。",
+ "HDR is not active on this display: these settings apply only to HDR output.": "此顯示器目前未啟用 HDR：這些設定僅適用於 HDR 輸出。",
+ "HDR is unavailable: the graphics driver offers no HDR output (no VK_EXT_swapchain_colorspace).": "HDR 無法使用：顯示卡驅動未提供 HDR 輸出（缺少 VK_EXT_swapchain_colorspace）。",
+ "HDR is off for this display in Windows' display settings. Turn Use HDR on, then press Recheck HDR.": "Windows 顯示設定中此顯示器的 HDR 已關閉。請開啟「使用 HDR」，然後點擊「重新偵測 HDR」。",
+ "Windows has HDR on, but the graphics driver offers no HDR output. Reinstall the driver with a clean install, then restart the PC (longshot.magicbean.dev/help).": "Windows 已開啟 HDR，但顯示卡驅動未提供 HDR 輸出。請全新安裝驅動，然後重啟電腦（longshot.magicbean.dev/help）。",
+ "This display offers no HDR output right now. Turn HDR on in the display settings, then press Recheck HDR.": "此顯示器目前未提供 HDR 輸出。請在顯示設定中開啟 HDR，然後點擊「重新偵測 HDR」。",
+ "Live HDR preview": "即時 HDR 預覽"
 }

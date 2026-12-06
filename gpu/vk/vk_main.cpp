@@ -1275,8 +1275,14 @@ namespace {
 bool open_window_surface(bool log_failure);
 void window_size(uint32_t* width, uint32_t* height);
 int system_hdr_on(std::string* display);
+uintptr_t hdr_probe_monitor();
+std::atomic<bool> hdr_recheck_asked{false};
 [[maybe_unused]] VkResult last_surface_caps_result = VK_SUCCESS;
 }
+
+void hdr_recheck_request() { hdr_recheck_asked.store(true, std::memory_order_release); }
+bool hdr_recheck_pending() { return hdr_recheck_asked.load(std::memory_order_acquire); }
+bool hdr_recheck_take() { return hdr_recheck_asked.exchange(false, std::memory_order_acq_rel); }
 
 bool create_swapchain(uint32_t width, uint32_t height) {
     // (longshot, review) the drain's answer is not decoration: the presenter thread holds this
@@ -1335,49 +1341,65 @@ bool create_swapchain(uint32_t width, uint32_t height) {
             fmt = f;
     // (longshot) the Insert menu's HDR: a 10-bit HDR10 surface when the display lists one (Windows: "Use HDR" on in its display
     // settings), the picture then written by framegen_hdr. Otherwise the SDR one above, and why (dev.hdr_sdr_why: Windows'
-    // own setting tells "HDR off" from "the driver lists none with HDR on", as NVIDIA's can), said
-    // again when the reason or the display asked about changes, and when the menu's HDR was turned off in between
+    // own setting tells "HDR off" from "the driver lists none with HDR on", as NVIDIA's can). When HDR is off, readiness is
+    // probed once per (surface, monitor) and on explicit recheck_hdr so SDR resizes never re-query Win32 CCD
     dev.hdr = false;
     dev.hdr_sdr_why = hdr_sdr_none;
     static int told = -1;   // (the HdrSdrWhy last said, hdr_sdr_none an HDR10 surface; -1 nothing yet, or HDR off since)
     static std::string told_display;
-    if (!opts.hdr) told = -1;
-    if (opts.hdr) {
-        const bool headset_on = headset::on();   // (its picture is the game's SDR one)
-        // (A2B10G10R10 when it is listed, in any order: gamescope's WSI layer lists A2R10G10B10 too, but makes a swapchain
-        // only in a format the driver has, and NVIDIA's has A2B10G10R10 alone, so A2R10G10B10 was refused (#1682). The HDR
-        // picture is blitted in (present_image_with_trial), so either one shows the same colours)
-        for (const auto& f : formats)
-            if (f.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT && !headset_on &&
-                (f.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ||
-                 (f.format == VK_FORMAT_A2R10G10B10_UNORM_PACK32 && !(dev.hdr && fmt.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32))))
-                fmt = f, dev.hdr = true;
-        std::string display;   // (the display Windows was asked about, named in the line: a PC can have several)
-        if (!dev.hdr) {
-            const int system_hdr = dev.swapchain_colorspace && !headset_on ? system_hdr_on(&display) : -1;
-            dev.hdr_sdr_why = headset_on            ? hdr_sdr_headset
-                              : !dev.swapchain_colorspace ? hdr_sdr_no_extension
-                              : system_hdr == 0     ? hdr_sdr_os_off
-                              : system_hdr == 1     ? hdr_sdr_driver
+    static bool probe_cached = false;
+    static decltype(dev.surface) probe_surface{};
+    static uintptr_t probe_monitor = 0;
+    static int probe_system_hdr = -1;
+    const bool recheck = hdr_recheck_take();
+    if (!opts.hdr || recheck) told = -1;
+    const bool headset_on = headset::on();   // (its picture is the game's SDR one)
+    // (A2B10G10R10 when it is listed, in any order: gamescope's WSI layer lists A2R10G10B10 too, but makes a swapchain
+    // only in a format the driver has, and NVIDIA's has A2B10G10R10 alone, so A2R10G10B10 was refused (#1682). The HDR
+    // picture is blitted in (present_image_with_trial), so either one shows the same colours)
+    bool has_hdr10 = false;
+    VkSurfaceFormatKHR hdr_fmt = fmt;
+    for (const auto& f : formats)
+        if (f.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT && !headset_on &&
+            (f.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ||
+             (f.format == VK_FORMAT_A2R10G10B10_UNORM_PACK32 && !(has_hdr10 && hdr_fmt.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32))))
+            hdr_fmt = f, has_hdr10 = true;
+    if (opts.hdr && has_hdr10) fmt = hdr_fmt, dev.hdr = true;
+    std::string display;   // (the display Windows was asked about, named in the line: a PC can have several)
+    if (recheck || has_hdr10 || headset_on) probe_cached = false;
+    if (!has_hdr10 || headset_on) {
+        int system_hdr = -1;
+        if (dev.swapchain_colorspace && !headset_on) {
+            const uintptr_t monitor = hdr_probe_monitor();
+            if (opts.hdr || recheck || !probe_cached || probe_surface != dev.surface || probe_monitor != monitor) {
+                system_hdr = system_hdr_on(&display);
+                probe_cached = true, probe_surface = dev.surface, probe_monitor = monitor, probe_system_hdr = system_hdr;
+            } else {
+                system_hdr = probe_system_hdr;
+            }
+        }
+        dev.hdr_sdr_why = headset_on                ? hdr_sdr_headset
+                          : !dev.swapchain_colorspace ? hdr_sdr_no_extension
+                          : system_hdr == 0         ? hdr_sdr_os_off
+                          : system_hdr == 1         ? hdr_sdr_driver
                                                     : hdr_sdr_unknown;
-            if (!display.empty()) display = " (" + display + ")";
-        }
-        if ((int)dev.hdr_sdr_why != told || display != told_display) {
-            told = dev.hdr_sdr_why, told_display = display;
-            static const char* const why[] = {
-                "", " (no VK_EXT_swapchain_colorspace)", " (HDR is off for this display in Windows' display settings)",
-                (" though Windows has HDR on for this display: the graphics driver offers the game none (a clean reinstall of "
-                 "the driver, then a restart: longshot.magicbean.dev/help)"),
-                " (is HDR on in the display settings?)", ""};
-            static_assert(sizeof why / sizeof *why == hdr_sdr_count, "create_swapchain: a line for each HdrSdrWhy");
-            if (dev.hdr)
-                logf("vk: HDR: an HDR10 surface (format %d), paper white %d nits, peak %d nits", (int)fmt.format,
-                     settings_now().hdr_paper_white, settings_now().hdr_peak_brightness);
-            else if (headset_on)
-                logf("vk: HDR: the headset is on: SDR");
-            else
-                logf("vk: HDR: the display%s lists no HDR10 surface%s: SDR", display.c_str(), why[dev.hdr_sdr_why]);
-        }
+        if (!display.empty()) display = " (" + display + ")";
+    }
+    if (opts.hdr && ((int)dev.hdr_sdr_why != told || display != told_display)) {
+        told = dev.hdr_sdr_why, told_display = display;
+        static const char* const why[] = {
+            "", " (no VK_EXT_swapchain_colorspace)", " (HDR is off for this display in Windows' display settings)",
+            (" though Windows has HDR on for this display: the graphics driver offers the game none (a clean reinstall of "
+             "the driver, then a restart: longshot.magicbean.dev/help)"),
+            " (is HDR on in the display settings?)", ""};
+        static_assert(sizeof why / sizeof *why == hdr_sdr_count, "create_swapchain: a line for each HdrSdrWhy");
+        if (dev.hdr)
+            logf("vk: HDR: an HDR10 surface (format %d), paper white %d nits, peak %d nits", (int)fmt.format,
+                 settings_now().hdr_paper_white, settings_now().hdr_peak_brightness);
+        else if (headset_on)
+            logf("vk: HDR: the headset is on: SDR");
+        else
+            logf("vk: HDR: the display%s lists no HDR10 surface%s: SDR", display.c_str(), why[dev.hdr_sdr_why]);
     }
     // mailbox when the driver has it (latest frame, no tear). The game paces itself (nn_vi.c).
     n = 0;
@@ -1586,6 +1608,13 @@ bool create_swapchain(uint32_t width, uint32_t height) {
 namespace {
 
 HWND main_window = nullptr;
+uintptr_t hdr_probe_monitor() {
+#ifdef _WIN32
+    return main_window ? (uintptr_t)MonitorFromWindow(main_window, MONITOR_DEFAULTTONEAREST) : 0;
+#else
+    return 0;
+#endif
+}
 #ifdef _WIN32
 // (longshot) Windows 11 24H2's advanced colour info (DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2 and the names of its numbers in
 // the Windows SDK), written out for headers that lack it or keep it behind NTDDI_VERSION. tests/test_hdr_sdr_why.py holds

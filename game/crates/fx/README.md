@@ -55,9 +55,10 @@ The emitter keeps the matrix and axes in fixed-size buffers. It validates both d
 then writes and marks the same two ranges in guest order. Both triggers publish only the counters for their outcome
 under the thread's existing sequence number.
 
-The reverb reads the enable flag, buffer pointers, effect snapshot and image constants with `hook_read`. Its table
-crosses a protection-page boundary. Both portions go into the same private constants before the kernel can run.
-An unreadable portion declines the call before any guest write.
+The reverb's hook (unwired) reads the enable flag, the buffer block, the object's reverb part and the image constants
+with the non-faulting `host_sys::mem::copy_out`: the routine does not read every one of those bytes on every call (a
+muted effect or a stage that is off leaves its lines' fields unread). Its table crosses a page boundary; a part that
+cannot be read declines the call before any guest write.
 
 ## The compiler
 

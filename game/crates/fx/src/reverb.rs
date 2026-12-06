@@ -34,7 +34,7 @@ use game_sites::SiteCx;
 use host_sys::ctx::Ctx;
 use native_hook::Regs;
 use native_hook::check::seen_diff;
-use native_hook::mem::{hook_read, host, mark, overlaps};
+use native_hook::mem::{host, mark, overlaps};
 
 use crate::ffi::{self, CHANNELS, FLAGS_SET, ReverbConstants};
 use crate::layout::{
@@ -226,7 +226,7 @@ fn plan(r: &Regs) -> Result<Call, Reason> {
         return Err(Reason::Overlap);
     }
     let mut on = [0u8; 1];
-    if !hook_read(on_at, &mut on) {
+    if !host_sys::mem::copy_out(on_at, &mut on) {
         return Err(Reason::Memory);
     }
     if on[0] == 0 {
@@ -238,7 +238,7 @@ fn plan(r: &Regs) -> Result<Call, Reason> {
     if overlaps(block, BLOCK_BYTES, frame, REVERB_FRAME) {
         return Err(Reason::Overlap);
     }
-    if !hook_read(block, &mut b) {
+    if !host_sys::mem::copy_out(block, &mut b) {
         return Err(Reason::Memory);
     }
     let channels = r.w(REVERB_CHANNELS_X);
@@ -253,7 +253,7 @@ fn plan(r: &Regs) -> Result<Call, Reason> {
     // (the object's reverb part, read once into an aligned copy; the bytes before it are not the reverb's)
     let part = effect.checked_add(EFFECT_FROM).ok_or(Reason::Memory)?;
     let mut obj = Box::new(Object([0; EFFECT_BYTES as usize]));
-    if !hook_read(part, &mut obj.0[EFFECT_FROM as usize..]) || host(part, PART_BYTES).is_none() {
+    if !host_sys::mem::copy_out(part, &mut obj.0[EFFECT_FROM as usize..]) || host(part, PART_BYTES).is_none() {
         return Err(Reason::Memory);
     }
     let e = &*obj;
@@ -345,21 +345,12 @@ fn plan(r: &Regs) -> Result<Call, Reason> {
 /// The routine's constants, copied from the image (SPEC.md section 10).
 fn constants() -> Result<ReverbConstants, Reason> {
     let mut k = ReverbConstants { mix: [[0.0; 4]; 4], fold: [[0.0; 4]; 2], table: [[0.0; 4]; 128], mono: 0.0 };
-    let copy = |mut a: u64, to: &mut [f32]| {
+    let copy = |a: u64, to: &mut [f32]| {
         // SAFETY: to is uniquely borrowed. Every 32-bit pattern is a valid f32.
-        let mut bytes = unsafe { core::slice::from_raw_parts_mut(to.as_mut_ptr().cast(), size_of_val(to)) };
-        // The table spans two pages. Guard each portion so both can hit hook_read's page cache.
-        // All bytes go into this call's private constants before the kernel can use any of them.
-        while !bytes.is_empty() {
-            let n = bytes.len().min(4096 - (a as usize & 4095));
-            let (part, rest) = bytes.split_at_mut(n);
-            if !hook_read(a, part) {
-                return Err(Reason::Memory);
-            }
-            bytes = rest;
-            a += n as u64;
-        }
-        Ok(())
+        let bytes = unsafe { core::slice::from_raw_parts_mut(to.as_mut_ptr().cast(), size_of_val(to)) };
+        // (the non-faulting copy, whole: the table crosses a page boundary, and a part that cannot be read declines
+        // the call before the kernel sees any of the constants)
+        if host_sys::mem::copy_out(a, bytes) { Ok(()) } else { Err(Reason::Memory) }
     };
     for (row, &a) in k.mix.iter_mut().zip(&MIX_AT) {
         copy(a, row)?;

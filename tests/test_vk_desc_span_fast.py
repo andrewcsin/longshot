@@ -253,6 +253,8 @@ static void publish_cap_ranges() {}
 static void logf(const char*, ...) {}
 static bool import_in_background(uint64_t, uint64_t) { return false; }
 static BufferRef stream_copy(const uint8_t*, uint64_t) { return {}; }
+// (RX_VK_ASYNC_IMPORT's copy, read as submitted since the map-change proposal 04's B1: never reached, import_in_background is false)
+static BufferRef async_copy_binding(uint64_t, uint64_t) { return {}; }
 static bool g_vmap_ok = true;
 static uint64_t g_vmap_guest = 0;
 static const uint8_t* fake_gpu_ptr(uint64_t, uint64_t* avail) {

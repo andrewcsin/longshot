@@ -15,7 +15,7 @@ HOS_PROFILE=1
 ```
 
 While it's on, the game records what each part of it is doing all the time, how long each frame takes and what each
-stutter was spent on, into a new folder in the [game folder](updates-and-saves.md#where-the-files-go)'s `diagnostics/logs` folder, named after the time you started the game
+stutter was spent on, into a new folder in the [game folder](updates-and-saves.md#where-the-files-go)'s `diagnostics/logs` folder (`logs` in a version from before 4.0), named after the time you started the game
 (for example `diagnostics/logs/profile-20261116-190312`). Each start makes a new folder. It makes the game a little slower while it
 is on, and the folder grows by roughly 10 to 30 MB a minute.
 

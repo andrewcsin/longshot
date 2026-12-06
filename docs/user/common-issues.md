@@ -333,9 +333,9 @@ exclude only Longshot's folders.
    ([what is in it](reporting-and-contributing.md#report-a-bug)).
 3. **Or find the log yourself,** if the game doesn't get that far: **Settings → Troubleshooting → Open logs** in the
    launcher, or `longshot_log.txt` in the [game folder](updates-and-saves.md#where-the-files-go)'s `diagnostics\logs`
-   folder (the last run; `longshot_log.1.txt` to `.4.txt` the four before it). The launcher's **Game launch** log has
-   what the game printed while it started. The logs are safe to send: your home folder is written `~` and your user
-   name `<user>`.
+   folder, `logs` in a version from before 4.0 (the last run; `longshot_log.1.txt` to `.4.txt` the four before it).
+   The launcher's **Game launch** log has what the game printed while it started. The logs are safe to send: your home
+   folder is written `~` and your user name `<user>`.
 4. **Run Longshot's own check.** Open the version's folder (**Versions**, select the version, **Open folder**), and in
    a terminal there run `./Longshot doctor` on Linux or `.\Longshot.exe doctor` on Windows. It looks at your graphics
    driver, free space, game file, folders, Windows' long paths and Defender, and says a fix for anything in the way.

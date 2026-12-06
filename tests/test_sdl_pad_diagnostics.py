@@ -298,6 +298,24 @@ int main(void) {
     open_fail_pad(77, 77, 1000000000LL);
     CHECK(strstr(logged,"hid: failed to open controller id=77 (open=77, SDL in the builder):") != NULL);
 
+    /* >= 9 (> PAD_OPEN_FAIL_CAP) active failing IDs must not evict unexpired entries or thrash every second. */
+    remote = 0;
+    logged[0] = 0;
+    for (int id = 101; id <= 109; id++)
+        open_fail_pad(id, id, 100000000000LL);
+    CHECK(strstr(logged,"id=101") != NULL && strstr(logged,"id=108") != NULL);
+    CHECK(strstr(logged,"id=109") != NULL && strstr(logged,"open-failure table full") != NULL);
+    logged[0] = 0;
+    for (int tick = 1; tick <= 3; tick++)
+        for (int id = 101; id <= 109; id++)
+            open_fail_pad(id, id, 100000000000LL + tick * 1000000000LL);
+    CHECK(logged[0] == 0);   /* all 9 IDs suppressed while within 30 s cooldown */
+    logged[0] = 0;
+    for (int id = 101; id <= 109; id++)
+        open_fail_pad(id, id, 131000000000LL);
+    CHECK(strstr(logged,"id=101") != NULL && strstr(logged,"(3 suppressed)") != NULL);
+    CHECK(strstr(logged,"id=109") != NULL && strstr(logged,"(3 overflow suppressed)") != NULL);
+
     printf("%s: %d checks, %d failures; SDL2/SDL3 connection diagnostics\n",failures ? "FAIL" : "PASS",checks,failures);
     return failures != 0;
 }

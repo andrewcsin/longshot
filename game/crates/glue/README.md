@@ -2,8 +2,9 @@
 
 The [reference](../../../docs/dev/reference/native-glue/README.md) describes the behavioral kits and the
 provenance of the kernels. The engine installs each piece from `GROUPS` in `src/lib.rs`.
-The box transform and primary matrix-to-quaternion entry are wired. Damping installs no callbacks while
-its stack-residue finding is open. The group stays buildable for offline tests.
+The box transform and primary matrix-to-quaternion entry are wired. Damping is off while a stack-residue
+reader through guessed callers remains unresolved. Its site rows are removed, and its kernel and hooks
+remain buildable for offline tests.
 
 - `HOS_NATIVE_GLUE=0` leaves the sites dormant and runs the lift.
 - The default runs each kernel on calls it can answer exactly. HOS_AB can toggle this path between calls.
@@ -28,7 +29,7 @@ aliasing and store order. Check mode retains its output scratch and overlap hand
 ## Hook timing
 
 The release callback harness used the builder's site code, the readable-page bitmap from
-`native/kit` at `56ea9062`, and 320 ordinary inputs per entry. Each trial ran 51 interleaved
+`native/kit` at `7a5e2b40`, and 320 ordinary inputs per entry. Each trial ran 51 interleaved
 rounds with total CPU below 10%. The quaternion copy row is the median of three trial medians.
 The point and quaternion copy entries were present for their timings. The box and primary
 quaternion entries were measured again with both slower sites removed.

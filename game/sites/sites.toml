@@ -772,49 +772,6 @@ guards = [
 ]
 builds.e0f3ccfa = { fn = "f_801c0d7c" }
 
-[[site]]
-name = "glue.damping"
-engine = "hos_site_glue_damping"
-doc = "Cloth damping after the second power call. A nonzero answer resumes at the step for the last particle answered"
-at = "jump"
-shape = "data"
-thread = "worker"
-args = [
-    "x19:ptr:velocity", "x20:ptr:settings", "w21:u32:mode", "x22:ptr:weight", "x23:ptr:position",
-    "x24:ptr:previous", "w25:u32:count", "s13:f32:anchorX", "s8:f32:powerA", "s0:f32:powerB", "s15:f32:unit",
-]
-# e0f3ccfa: virtual cloth damping callback. The operation after the second power call is unique in this build.
-signature_offset = 0x5c4
-signature = "1f00bd00"
-guards = [
-    { offset = 0x54c, signature = "91004273 910042d6 910042f7 91004318 71000739" },
-    { offset = 0x598, signature = "710182bf" },
-    { offset = 0x5a0, signature = "bd401e80" },
-    { offset = 0x5b4, signature = "bd4017e0" }, # negated strength
-    { offset = 0x5cc, signature = "1e2041ac" },
-    { offset = 0x5dc, signature = "2d4317e4 bd4013e6" }, # anchor pair and inverse step
-    { offset = 0x6d8, signature = "bd400fe1" }, # radius floor
-]
-builds.e0f3ccfa = { fn = "f_8003d320", offset = 0x5c4, to = 0x54c }
-
-[[site]]
-name = "glue.dampingStep"
-engine = "hos_site_glue_damping_step"
-doc = "Check the continuation state at the cloth damping loop's step"
-at = "before"
-shape = "event"
-thread = "worker"
-builds.e0f3ccfa = { fn = "f_8003d320", within = "glue.damping", offset = 0x54c }
-
-[[site]]
-name = "glue.dampingEnd"
-engine = "hos_site_glue_damping_end"
-doc = "Compare predicted velocity records at the cloth damping loop's exit"
-at = "before"
-shape = "event"
-thread = "worker"
-builds.e0f3ccfa = { fn = "f_8003d320", within = "glue.damping", offset = 0x6a4 }
-
 # The software occlusion rasterizer and Hi-Z pyramid on host code (HOS_NATIVE_OCC_RASTER; game/crates/occ-raster).
 [[site]]
 name = "occ.raster"

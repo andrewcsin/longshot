@@ -34,6 +34,11 @@ fn map() {
     fake::write(HEAP + HALF, &bytes([0.5, 0.5]));
 }
 
+// The unwired callbacks only use the context. run_for_test requires a site ID to construct it.
+fn offline_site() -> SiteId {
+    SiteId::by_name("glue.boxTransform").expect("wired test site")
+}
+
 fn bytes(values: impl IntoIterator<Item = f32>) -> Vec<u8> {
     values.into_iter().flat_map(f32::to_le_bytes).collect()
 }
@@ -46,7 +51,7 @@ fn run(site: &str, context: &mut Ctx) -> i32 {
     // Exercise unwired leaves through their handler. They use the context without inspecting the site ID.
     let entry = crate::GROUPS.iter().flat_map(|group| group.entries).find(|entry| entry.name == site).unwrap();
     assert!(!entry.wired);
-    entry.handler(crate::mode(), false).run_for_test(SiteId::by_name("glue.damping").unwrap(), context)
+    entry.handler(crate::mode(), false).run_for_test(offline_site(), context)
 }
 
 fn context(args: [u64; 3], fz: bool) -> Ctx {
@@ -241,6 +246,9 @@ fn disabled_install_and_ab_off() {
 
 #[test]
 fn only_wired_geometry_entries_are_installed() {
+    for site in ["glue.matrixQuatCopy", "glue.qsPoint", "glue.damping", "glue.dampingStep", "glue.dampingEnd"] {
+        assert!(SiteId::by_name(site).is_none(), "{site} would add a flag check to the lift");
+    }
     for mode in ["1", "check"] {
         let _lock = setup(mode);
         let installed: Vec<_> = callbacks().into_iter().map(|(name, _)| name).collect();
@@ -308,7 +316,7 @@ mod damping_tests {
             .chain(group.observers.iter().map(|&(name, f)| (name, Handler::Fn(f))))
             .find_map(|(name, callback)| (name == site).then_some(callback))
             .unwrap();
-        callback.run_for_test(SiteId::by_name(site).expect("site"), context)
+        callback.run_for_test(offline_site(), context)
     }
 
     fn loop_frame() -> Ctx {

@@ -36,10 +36,10 @@ calls depends on the scene. Each entry can be timed independently.
 
 ## Cloth damping
 
-Damping installs no callbacks in any switch mode. The stack-residue probe reached `f_804e3b00`, which
+Damping is off and has no site rows. The stack-residue probe reached `f_804e3b00`, which
 copies a struct with one unwritten padding byte into its result. The probe used a hypothesized caller chain.
 Whether that copy can reach the skipped power calls' spill bytes at the same depth during play remains unresolved.
-The damping kernel and site definitions stay buildable while the lift runs the loop.
+The damping kernel and hooks stay buildable for offline tests while the lift runs the loop.
 
 The game runs the two power calls for the first weighted particle of each run. The damping hook takes their
 results and processes a prefix whose power arguments repeat. The translated step advances the four record
@@ -47,16 +47,15 @@ pointers and the particle count when the hook hands back control. A changed powe
 particle to the lift, including its power calls. The kernel declines at the FZ rounding boundary or stops the
 prefix before a later particle reaches it.
 
-When the damping group is enabled for offline testing, the loop step checks the predicted continuation
-registers while the lift runs in check mode. The loop exit
-compares every byte of the predicted velocity records, the frame and the state the epilogue still uses.
-Both observers are installed only in check mode. The offline callback proof executes the jump and verifies
+The offline tests drive the check-mode observers directly. The loop step checks the predicted continuation
+registers, and the loop exit compares every byte of the predicted velocity records, the frame and the state
+the epilogue still uses. The offline callback proof executed the jump and verified
 the actual hand-back used by the continuation. An in-game check passes when both mismatch and unpaired
 prediction counts are zero.
 
-Measure damping from outside the whole function, since a single loop can reach the hook again. Include
-`HOS_NATIVE_GLUE=0` against pinned main to account for the cost of the dormant sites. Each install group in
-`game/crates/glue/src/lib.rs` can be disabled independently for timing.
+For a future wiring trial, measure damping from outside the whole function, since a single loop can reach
+the hook again. Compare `HOS_NATIVE_GLUE=0` against pinned main to account for the cost of the trial's
+dormant sites.
 
 The skipped power calls use scratch below the damping frame. The next power call initializes its own spills
 before reading them. The loop reads its current frame and the caller resumes in its own frame. The kernel

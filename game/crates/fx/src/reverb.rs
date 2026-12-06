@@ -34,7 +34,7 @@ use game_sites::SiteCx;
 use host_sys::ctx::Ctx;
 use native_hook::Regs;
 use native_hook::check::seen_diff;
-use native_hook::mem::{host, mark, overlaps};
+use native_hook::mem::{hook_read, host, mark, overlaps};
 
 use crate::ffi::{self, CHANNELS, FLAGS_SET, ReverbConstants};
 use crate::layout::{
@@ -226,7 +226,7 @@ fn plan(r: &Regs) -> Result<Call, Reason> {
         return Err(Reason::Overlap);
     }
     let mut on = [0u8; 1];
-    if !host_sys::mem::copy_out(on_at, &mut on) {
+    if !hook_read(on_at, &mut on) {
         return Err(Reason::Memory);
     }
     if on[0] == 0 {
@@ -238,7 +238,7 @@ fn plan(r: &Regs) -> Result<Call, Reason> {
     if overlaps(block, BLOCK_BYTES, frame, REVERB_FRAME) {
         return Err(Reason::Overlap);
     }
-    if !host_sys::mem::copy_out(block, &mut b) {
+    if !hook_read(block, &mut b) {
         return Err(Reason::Memory);
     }
     let channels = r.w(REVERB_CHANNELS_X);
@@ -253,7 +253,7 @@ fn plan(r: &Regs) -> Result<Call, Reason> {
     // (the object's reverb part, read once into an aligned copy; the bytes before it are not the reverb's)
     let part = effect.checked_add(EFFECT_FROM).ok_or(Reason::Memory)?;
     let mut obj = Box::new(Object([0; EFFECT_BYTES as usize]));
-    if !host_sys::mem::copy_out(part, &mut obj.0[EFFECT_FROM as usize..]) || host(part, PART_BYTES).is_none() {
+    if !hook_read(part, &mut obj.0[EFFECT_FROM as usize..]) || host(part, PART_BYTES).is_none() {
         return Err(Reason::Memory);
     }
     let e = &*obj;
@@ -345,20 +345,30 @@ fn plan(r: &Regs) -> Result<Call, Reason> {
 /// The routine's constants, copied from the image (SPEC.md section 10).
 fn constants() -> Result<ReverbConstants, Reason> {
     let mut k = ReverbConstants { mix: [[0.0; 4]; 4], fold: [[0.0; 4]; 2], table: [[0.0; 4]; 128], mono: 0.0 };
-    let copy = |a: u64, to: *mut u8, n: usize| -> Result<(), Reason> {
-        let from = host(a, n as u64).ok_or(Reason::Memory)?;
-        // SAFETY: `from` is the host pointer of the n image bytes resolved, `to` a field of `k` of n bytes.
-        unsafe { core::ptr::copy_nonoverlapping(from, to, n) };
+    let copy = |mut a: u64, to: &mut [f32]| {
+        // SAFETY: to is uniquely borrowed. Every 32-bit pattern is a valid f32.
+        let mut bytes = unsafe { core::slice::from_raw_parts_mut(to.as_mut_ptr().cast(), size_of_val(to)) };
+        // The table spans two pages. Guard each portion so both can hit hook_read's page cache.
+        // All bytes go into this call's private constants before the kernel can use any of them.
+        while !bytes.is_empty() {
+            let n = bytes.len().min(4096 - (a as usize & 4095));
+            let (part, rest) = bytes.split_at_mut(n);
+            if !hook_read(a, part) {
+                return Err(Reason::Memory);
+            }
+            bytes = rest;
+            a += n as u64;
+        }
         Ok(())
     };
     for (row, &a) in k.mix.iter_mut().zip(&MIX_AT) {
-        copy(a, row.as_mut_ptr().cast(), 16)?;
+        copy(a, row)?;
     }
     for (row, &a) in k.fold.iter_mut().zip(&FOLD_AT) {
-        copy(a, row.as_mut_ptr().cast(), 16)?;
+        copy(a, row)?;
     }
-    copy(TABLE_AT, k.table.as_mut_ptr().cast(), 128 * 16)?;
-    copy(MONO_AT, (&raw mut k.mono).cast(), 4)?;
+    copy(TABLE_AT, k.table.as_flattened_mut())?;
+    copy(MONO_AT, core::slice::from_mut(&mut k.mono))?;
     Ok(k)
 }
 

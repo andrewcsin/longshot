@@ -24,6 +24,28 @@ its kernel was written and what was proven: [docs/dev/reference/native-fx](../..
 
 One piece can be left out alone: its row in `lib.rs`'s `ENGINE` and its site's row in `game/sites/sites.toml`.
 
+## Callback cost
+
+Median nanoseconds per call on a Ryzen 9 5900X running Windows 11. The offline harness ran 320 ordinary inputs
+per piece through main's lift and the branch's production site with the switch off and on, interleaving all three
+variants on one core per run. Total CPU use averaged below 10% during each accepted run. The trigger runs
+used logical core 6. Reverb used core 14 and reports the median of three run medians.
+
+| Site | Main | Off | On | Rounds |
+|---|---:|---:|---:|---:|
+| `fx.angle` | 115.78 | 125.48 | 86.46 | 51 |
+| `fx.emitterAxes` | 90.27 | 89.40 | 60.70 | 51 |
+| `fx.reverb` | 34,650.63 | 34,153.37 | 10,861.35 | 3 runs of 9 |
+
+The trigger hooks borrow the argument registers on ordinary calls and take a full register snapshot in check mode.
+The emitter keeps the matrix and axes in fixed-size buffers. It validates both destinations before the kernel runs,
+then writes and marks the same two ranges in guest order. Both triggers publish only the counters for their outcome
+under the thread's existing sequence number.
+
+The reverb reads the enable flag, buffer pointers, effect snapshot and image constants with `hook_read`. Its table
+crosses a protection-page boundary. Both portions go into the same private constants before the kernel can run.
+An unreadable portion declines the call before any guest write.
+
 ## The compiler
 
 `build.rs` builds the kernels with clang: the compiler cargo is given for the target when it is clang, else (none given,

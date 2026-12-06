@@ -76,12 +76,16 @@ fn ctx() -> Ctx {
 
 /// The image's pages these routines read (their constants, the table's cell) and the data's.
 fn memory() {
+    memory_with_reverb_table(0x2000);
+}
+
+fn memory_with_reverb_table(mapped_bytes: usize) {
     if host_sys::mem::range(HEAP, 1).is_none() {
         fake::map(HEAP, 0x4_0000);
         fake::map(TOP, 0x1_0000);
         fake::map(0x83e4_0000, 0x2000);
         fake::map(0x83e6_0000, 0x1000);
-        fake::map(0x83f8_3000, 0x2000);
+        fake::map(TABLE_AT & !0xfff, mapped_bytes);
         fake::map(ATAN_TABLE_CELL & !0xfff, 0x1000);
     }
 }
@@ -306,6 +310,10 @@ fn constants() {
 fn reverb(channels: u32) -> Ctx {
     memory();
     constants();
+    reverb_effect(channels)
+}
+
+fn reverb_effect(channels: u32) -> Ctx {
     let e = EFFECT;
     fake::write(e, &[0u8; 0x610]);
     fake::write(e + 0x2a0, &[1, 0]);
@@ -412,6 +420,22 @@ fn reverb_want(channels: u32) -> Vec<u8> {
     };
     assert_eq!((r, raised), (0, 0), "the kernel answers the made-up effect");
     reverb_bytes()
+}
+
+#[test]
+fn an_unreadable_second_table_page_declines_before_the_reverb_writes() {
+    let _g = test_start(Mode::On);
+    ffi::FAST.set(Some(true));
+    reverb::KERNEL.set(|_, _| panic!("kernel ran with an incomplete table"));
+    memory_with_reverb_table(0x1000);
+    let mut c = reverb_effect(6);
+    let entry = snap(&c);
+    let before = reverb_bytes();
+    assert_eq!(run("fx.reverb", &mut c), 0);
+    assert_eq!(stats::total_why(Piece::Reverb, Reason::Memory), 1);
+    assert_eq!(snap(&c), entry);
+    assert_eq!(reverb_bytes(), before);
+    assert!(fake::marks().is_empty());
 }
 
 #[test]
@@ -900,9 +924,8 @@ fn short_lived_workers_leave_exact_totals_and_no_table() {
         .map(|_| {
             std::thread::spawn(|| {
                 for _ in 0..3 {
-                    stats::count(Piece::Angle, S::Calls, 1);
-                    stats::count(Piece::Angle, S::Native, 1);
-                    stats::call_done();
+                    stats::trigger_done(Piece::Angle, Ok(()), 1);
+                    stats::trigger_done(Piece::Angle, Err(Reason::Gate), 0);
                 }
             })
         })
@@ -910,6 +933,10 @@ fn short_lived_workers_leave_exact_totals_and_no_table() {
     for t in threads {
         t.join().unwrap();
     }
-    assert_eq!(stats::total(Piece::Angle, S::Calls), 24);
+    assert_eq!(stats::total(Piece::Angle, S::Calls), 48);
+    assert_eq!(stats::total(Piece::Angle, S::Native), 24);
+    assert_eq!(stats::total(Piece::Angle, S::Fz), 24);
+    assert_eq!(stats::total(Piece::Angle, S::Lifted), 24);
+    assert_eq!(stats::total_why(Piece::Angle, Reason::Gate), 24);
     assert_eq!(stats::live_tables(), tables);
 }

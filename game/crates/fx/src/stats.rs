@@ -255,30 +255,64 @@ pub(crate) fn lifted(k: Piece, r: Reason) {
     add(k, r.slot(), 1);
 }
 
-/// The running call's counts published to this thread's table, all at once.
-pub(crate) fn commit() {
-    let pending = PENDING_COUNTS.with_borrow_mut(core::mem::take);
-    // (a call during the thread's teardown, after its table went: its counts are lost, nothing else)
+/// Publish one call atomically to readers. Only the owner writes these cells.
+fn publish(update: impl FnOnce(&[[AtomicI64; COUNTS]; PIECES])) {
+    // A call during thread teardown can arrive after its table has gone.
     let _ = MINE.try_with(|m| {
         let t = &m.0;
         let s = t.seq.load(Ordering::Relaxed);
         t.seq.store(s + 1, Ordering::Relaxed);
         fence(Ordering::Release);
-        for (row, cells) in pending.iter().zip(&t.c) {
+        update(&t.c);
+        t.seq.store(s + 2, Ordering::Release);
+    });
+}
+
+fn increment(c: &AtomicI64, v: i64) {
+    c.store(c.load(Ordering::Relaxed) + v, Ordering::Relaxed);
+}
+
+/// Publish the ordinary trigger's known counters without scanning check-mode and unrelated counters.
+pub(crate) fn trigger_done(k: Piece, result: Result<(), Reason>, fz: u32) {
+    publish(|cells| {
+        let row = &cells[k as usize];
+        increment(&row[S::Calls as usize], 1);
+        match result {
+            Ok(()) => {
+                increment(&row[S::Native as usize], 1);
+                increment(&row[S::Fz as usize], i64::from(fz));
+            }
+            Err(r) => {
+                increment(&row[S::Lifted as usize], 1);
+                increment(&row[r.slot()], 1);
+            }
+        }
+    });
+    maybe_log();
+}
+
+/// The running call's counts published to this thread's table, all at once.
+pub(crate) fn commit() {
+    let pending = PENDING_COUNTS.with_borrow_mut(core::mem::take);
+    publish(|cells| {
+        for (row, cells) in pending.iter().zip(cells) {
             for (&v, c) in row.iter().zip(cells) {
                 if v != 0 {
                     // (this thread alone writes the cell: a plain load and store, no locked add)
-                    c.store(c.load(Ordering::Relaxed) + v, Ordering::Relaxed);
+                    increment(c, v);
                 }
             }
         }
-        t.seq.store(s + 2, Ordering::Release);
     });
 }
 
 /// A call ended: its counts published, and every 256 calls of the thread, the log's line when 10 s have passed.
 pub(crate) fn call_done() {
     commit();
+    maybe_log();
+}
+
+fn maybe_log() {
     let n = CALLS.get() + 1;
     CALLS.set(if n >= FLUSH_CALLS { 0 } else { n });
     if n >= FLUSH_CALLS && TOTALS.log_due() {

@@ -31,7 +31,7 @@ use game_sites::SiteCx;
 use host_sys::ctx::Ctx;
 use native_hook::Regs;
 use native_hook::check::seen_diff;
-use native_hook::mem::{host, mark, overlaps};
+use native_hook::mem::{hook_read, host, mark, overlaps};
 
 use crate::ffi::{self, AngleCall};
 use crate::layout::{
@@ -102,17 +102,16 @@ thread_local! {
 }
 
 /// A region a call writes: its guest address, its bytes, what it is (for a mismatch's words).
-#[derive(Clone)]
 struct Region {
     at: u64,
     bytes: Vec<u8>,
     what: &'static str,
 }
 
-/// A done call's answer: the regions it stores, in the routine's order, and its result in v0 (the angle fraction).
-struct Answer {
-    writes: Vec<Region>,
-    v0: Option<u32>,
+/// The emitter's two stores in guest order, or the angle's scalar result in v0.
+enum Answer {
+    Emitter(EmitterAnswer),
+    Angle(u32),
 }
 
 /// `a + d`, or the call declined (a range that wraps is outside the window).
@@ -129,16 +128,42 @@ fn emitter_destinations(x: &[u64; 32]) -> Result<[(u64, u64, &'static str); 2], 
     ])
 }
 
+/// The two checked destinations and their bytes, held until the kernel has answered.
+struct EmitterAnswer {
+    matrix: [u8; 64],
+    axes: [u8; 80],
+    dest: [(u64, *mut u8); 2],
+}
+
+impl EmitterAnswer {
+    fn writes(&self) -> [(u64, *mut u8, &[u8]); 2] {
+        let [(a, p), (b, q)] = self.dest;
+        [(a, p, &self.matrix), (b, q, &self.axes)]
+    }
+
+    fn store(&self) {
+        for (addr, ptr, bytes) in self.writes() {
+            // SAFETY: emitter_answer resolved this whole destination before the kernel ran.
+            unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len()) };
+            mark(addr, bytes.len() as u64);
+        }
+    }
+}
+
 /// The emitter axes on the registers at the routine's entry: the answer, or why the call runs lifted.
-fn emitter_answer(kernel: EmitterKernel, x: &[u64; 32], fpcr: u64) -> Result<Answer, Reason> {
+fn emitter_answer(kernel: EmitterKernel, x: &[u64; 32], fpcr: u64) -> Result<EmitterAnswer, Reason> {
     if !gate_open(fpcr) {
         return Err(Reason::Gate);
     }
     let (obj, mtx) = (x[EMITTER_OBJECT_X], x[EMITTER_MATRIX_X]);
-    let src = host(mtx, MATRIX_BYTES).ok_or(Reason::Memory)?;
+    let mut m = [0u8; 64];
+    if !hook_read(mtx, &mut m) {
+        return Err(Reason::Memory);
+    }
     let dest = emitter_destinations(x)?;
-    for &(a, n, _) in &dest {
-        host(a, n).ok_or(Reason::Memory)?;
+    let mut targets = [(0, core::ptr::null_mut()); 2];
+    for (target, &(a, n, _)) in targets.iter_mut().zip(&dest) {
+        *target = (a, host(a, n).ok_or(Reason::Memory)?);
         if !crate::writable(a, n) {
             return Err(Reason::Image);
         }
@@ -149,31 +174,25 @@ fn emitter_answer(kernel: EmitterKernel, x: &[u64; 32], fpcr: u64) -> Result<Ans
     if mtx != dest[0].0 && overlaps(mtx, MATRIX_BYTES, early, EMITTER_EARLY_BYTES) {
         return Err(Reason::Overlap);
     }
-    let mut m = [0u8; 64];
-    // SAFETY: `src` is the host pointer of the 64 matrix bytes, resolved above.
-    unsafe { core::ptr::copy_nonoverlapping(src, m.as_mut_ptr(), 64) };
     let out = kernel(&m, crate::fz(fpcr)).ok_or_else(|| why_declined(&m[..48]))?;
-    Ok(Answer {
-        writes: vec![
-            Region { at: dest[0].0, bytes: m.to_vec(), what: dest[0].2 },
-            Region { at: dest[1].0, bytes: out.to_vec(), what: dest[1].2 },
-        ],
-        v0: None,
-    })
+    Ok(EmitterAnswer { matrix: m, axes: out, dest: targets })
 }
 
 /// The angle fraction on the registers at the routine's entry: the answer, or why the call runs lifted.
-fn angle_answer(kernel: AngleKernel, x: &[u64; 32], v: &[[u64; 2]; 32], fpcr: u64) -> Result<Answer, Reason> {
+fn angle_answer(kernel: AngleKernel, x: &[u64; 32], v: &[[u64; 2]; 32], fpcr: u64) -> Result<u32, Reason> {
     if !gate_open(fpcr) {
         return Err(Reason::Gate);
     }
     let (pos, mtx, sp) = (x[ANGLE_POSITION_X], x[ANGLE_MATRIX_X], x[SP]);
     let p = host(pos, POSITION_BYTES).ok_or(Reason::Memory)?;
     let m = host(mtx, LISTENER_BYTES).ok_or(Reason::Memory)?;
-    let cell = host(ATAN_TABLE_CELL, 8).ok_or(Reason::Memory)?;
-    let near = host(NEAR_LIMIT_AT, 4).ok_or(Reason::Memory)?;
-    // SAFETY: the cell's 8 bytes and the limit's 4, resolved above (unaligned reads: guest bytes).
-    let (table_at, near_limit) = unsafe { (cell.cast::<u64>().read_unaligned(), near.cast::<u32>().read_unaligned()) };
+    let mut cell = [0; 8];
+    let mut near = [0; 4];
+    if !hook_read(ATAN_TABLE_CELL, &mut cell) || !hook_read(NEAR_LIMIT_AT, &mut near) {
+        return Err(Reason::Memory);
+    }
+    let table_at = u64::from_le_bytes(cell);
+    let near_limit = u32::from_le_bytes(near);
     let table = host(table_at, ATAN_TABLE_BYTES).ok_or(Reason::Memory)?;
     // (the routine fills its own frame below the stack pointer while it still reads its inputs: the frame must be in
     // the window, and an input there is read changed)
@@ -212,7 +231,7 @@ fn angle_answer(kernel: AngleKernel, x: &[u64; 32], v: &[[u64; 2]; 32], fpcr: u6
         floats.extend_from_slice(&call.near_limit.to_le_bytes());
         why_declined(&floats)
     })?;
-    Ok(Answer { writes: Vec::new(), v0: Some(bits) })
+    Ok(bits)
 }
 
 /// Why a trigger kernel declined, said by its inputs (`floats`: their bytes): a NaN or an infinity among them, or
@@ -222,34 +241,19 @@ fn why_declined(floats: &[u8]) -> Reason {
     if nonfinite { Reason::NonFinite } else { Reason::Declined }
 }
 
-/// The plain path's stores: each region's bytes in order and its range marked, then the result.
-fn store(a: &Answer, c: *mut Ctx) {
-    for r in &a.writes {
-        if let Some(t) = host(r.at, r.bytes.len() as u64) {
-            // SAFETY: `t` is the host pointer of the region's bytes (resolved and accepted by the answer).
-            unsafe { core::ptr::copy_nonoverlapping(r.bytes.as_ptr(), t, r.bytes.len()) };
-            mark(r.at, r.bytes.len() as u64);
-        }
-    }
-    if let Some(bits) = a.v0 {
-        // SAFETY: the running hook's context; a scalar float result: the low 32 bits, the rest of the register zero.
-        unsafe { (*c).vreg[ANGLE_RESULT_V] = [u64::from(bits), 0] };
-    }
-}
-
 /// Check mode's expected bytes: each destination's entry bytes with the answer's stores laid over them in order.
-fn expected(dest: &[(u64, u64, &'static str)], a: &Answer) -> Option<Vec<Region>> {
+fn expected(dest: &[(u64, u64, &'static str)], a: &EmitterAnswer) -> Option<Vec<Region>> {
     let mut regions = Vec::with_capacity(dest.len());
     for &(d, n, what) in dest {
         let mut b = vec![0u8; n as usize];
         if !host_sys::mem::copy_out(d, &mut b) {
             return None;
         }
-        for w in &a.writes {
-            let (lo, hi) = (d.max(w.at), (d + n).min(w.at + w.bytes.len() as u64));
+        for (at, _, bytes) in a.writes() {
+            let (lo, hi) = (d.max(at), (d + n).min(at + bytes.len() as u64));
             if lo < hi {
-                let (len, from, to) = ((hi - lo) as usize, (lo - w.at) as usize, (lo - d) as usize);
-                b[to..to + len].copy_from_slice(&w.bytes[from..from + len]);
+                let (len, from, to) = ((hi - lo) as usize, (lo - at) as usize, (lo - d) as usize);
+                b[to..to + len].copy_from_slice(&bytes[from..from + len]);
             }
         }
         regions.push(Region { at: d, bytes: b, what });
@@ -271,52 +275,45 @@ fn diff(want: &[Region]) -> Option<String> {
     None
 }
 
-/// A piece's hook: the kernel's answer from the registers at entry, the regions the routine may write (check mode).
+/// A trigger and the state check mode uses to run its lifted routine once.
 struct Hook {
     k: Piece,
     at: u64,
     inside: &'static LocalKey<Cell<bool>>,
-    answer: fn(&Regs) -> Result<Answer, Reason>,
-    destinations: fn(&Regs) -> Vec<(u64, u64, &'static str)>,
 }
 
 /// A whole function's hook.
-fn hook(cx: &mut SiteCx<'_, '_>, h: &Hook) -> i32 {
-    if h.inside.get() {
-        return 0;
-    }
+fn hook(
+    cx: &mut SiteCx<'_, '_>,
+    h: &Hook,
+    answer: impl FnOnce(&[u64; 32], &[[u64; 2]; 32], u64) -> Result<Answer, Reason>,
+) -> i32 {
     let mode = crate::mode_at_call();
-    if mode == Mode::Off {
+    if mode == Mode::Off || (mode == Mode::Check && h.inside.get()) {
         return 0;
     }
     let c = crate::ctx(cx);
-    // SAFETY: the running hook's context.
-    let entry = unsafe { Regs::load(c) };
-    stats::count(h.k, S::Calls, 1);
+    // SAFETY: borrow only register banks owned by the running guest thread. No stores until answer returns.
+    let (x, v, fpcr) = unsafe { (&(*c).x, &(*c).vreg, (*c).fpcr) };
     if mode == Mode::Check {
-        return check(h, c, &entry);
+        // SAFETY: the running hook's context. Only check mode compares all the registers.
+        let entry = unsafe { Regs::load(c) };
+        stats::count(h.k, S::Calls, 1);
+        return check(h, c, &entry, answer(x, v, fpcr));
     }
-    if ab_off() {
-        stats::lifted(h.k, Reason::Ab);
-        stats::call_done();
-        return 0;
-    }
-    let done = (h.answer)(&entry).map(|a| store(&a, c));
-    match done {
-        Ok(()) => {
-            stats::count(h.k, S::Native, 1);
-            stats::count(h.k, S::Fz, i64::from(crate::fz(entry.fpcr)));
-        }
-        Err(r) => stats::lifted(h.k, r),
-    }
-    stats::call_done();
+    let done = if ab_off() { Err(Reason::Ab) } else { answer(x, v, fpcr) }.map(|a| match a {
+        Answer::Emitter(a) => a.store(),
+        // SAFETY: a scalar float result clears the other lanes of the guest thread's register.
+        Answer::Angle(bits) => unsafe { (*c).vreg[ANGLE_RESULT_V] = [u64::from(bits), 0] },
+    });
+    stats::trigger_done(h.k, done, crate::fz(fpcr));
     i32::from(done.is_ok())
 }
 
 /// Check mode: the kernel's answer aside, the destinations copied, the lifted routine run from the hook, both
 /// compared. A declined call is answered 0 (the lifted routine runs, nothing to compare).
-fn check(h: &Hook, c: *mut Ctx, entry: &Regs) -> i32 {
-    let a = match (h.answer)(entry) {
+fn check(h: &Hook, c: *mut Ctx, entry: &Regs, answer: Result<Answer, Reason>) -> i32 {
+    let a = match answer {
         Ok(a) => a,
         Err(r) => {
             stats::lifted(h.k, r);
@@ -326,7 +323,10 @@ fn check(h: &Hook, c: *mut Ctx, entry: &Regs) -> i32 {
     };
     stats::count(h.k, S::Native, 1);
     stats::count(h.k, S::Fz, i64::from(crate::fz(entry.fpcr)));
-    let want = expected(&(h.destinations)(entry), &a);
+    let want = match &a {
+        Answer::Emitter(a) => emitter_destinations(&entry.x).ok().and_then(|dest| expected(&dest, a)),
+        Answer::Angle(_) => Some(Vec::new()),
+    };
     let Some(want) = want.filter(|_| host_sys::call::has(h.at)) else {
         // (no lifted routine to run from here, or a destination unreadable: the routine runs lifted on its own, not
         // compared)
@@ -343,10 +343,12 @@ fn check(h: &Hook, c: *mut Ctx, entry: &Regs) -> i32 {
         let got = unsafe { Regs::load(c) };
         stats::count(h.k, S::Checked, 1);
         let mut host_regs = entry.clone();
-        let keep = a.v0.map_or(0, |bits| {
+        let keep = if let Answer::Angle(bits) = a {
             host_regs.v[ANGLE_RESULT_V] = [u64::from(bits), 0];
             1 << ANGLE_RESULT_V
-        });
+        } else {
+            0
+        };
         let d = diff(&want).or_else(|| seen_diff(&host_regs, &got, keep)).or_else(|| {
             (got.fpcr != entry.fpcr).then(|| format!("FPCR host {:#x} lifted {:#x}", entry.fpcr, got.fpcr))
         });
@@ -361,29 +363,15 @@ fn check(h: &Hook, c: *mut Ctx, entry: &Regs) -> i32 {
     i32::from(ran)
 }
 
-const EMITTER: Hook = Hook {
-    k: Piece::Emitter,
-    at: EMITTER_FN,
-    inside: &EMITTER_INSIDE,
-    answer: |r| emitter_answer(kernels().emitter, &r.x, r.fpcr),
-    destinations: |r| emitter_destinations(&r.x).map(Vec::from).unwrap_or_default(),
-};
-
-const ANGLE: Hook = Hook {
-    k: Piece::Angle,
-    at: ANGLE_FN,
-    inside: &ANGLE_INSIDE,
-    answer: |r| angle_answer(kernels().angle, &r.x, &r.v, r.fpcr),
-    // (the routine writes only its own frame below the stack pointer, which no caller may read)
-    destinations: |_| Vec::new(),
-};
+const EMITTER: Hook = Hook { k: Piece::Emitter, at: EMITTER_FN, inside: &EMITTER_INSIDE };
+const ANGLE: Hook = Hook { k: Piece::Angle, at: ANGLE_FN, inside: &ANGLE_INSIDE };
 
 /// `fx.emitterAxes` (entry, can return), first in the emitter axes routine.
 pub(crate) fn on_emitter_axes(cx: &mut SiteCx<'_, '_>) -> i32 {
-    hook(cx, &EMITTER)
+    hook(cx, &EMITTER, |x, _, fpcr| emitter_answer(kernels().emitter, x, fpcr).map(Answer::Emitter))
 }
 
 /// `fx.angle` (entry, can return), first in the angle fraction routine.
 pub(crate) fn on_angle(cx: &mut SiteCx<'_, '_>) -> i32 {
-    hook(cx, &ANGLE)
+    hook(cx, &ANGLE, |x, v, fpcr| angle_answer(kernels().angle, x, v, fpcr).map(Answer::Angle))
 }

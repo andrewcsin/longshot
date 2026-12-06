@@ -14,7 +14,7 @@ pieces' names are the area's.
 | Module | What |
 |---|---|
 | `lib.rs` | `Mode` and `read_mode(switch)`: an area's switch (`=0` lifted, unset or `1` native, `check` both compared), by the switches' one rule (`switch_on`, `value_on`) |
-| `regs` | `Regs`: the registers at the site, copied out (`Regs::of`, or `load` from a raw context) and put back (`put`, `store`: X and V only); the float status: FPCR.FZ (`fz`), the float-mode gate (`fpcr_plain`: FPCR at its default but FZ), the cumulative flags a kernel raised ORed into FPSR (`raise`, then `put_fpsr`) |
+| `regs` | `Regs`: the registers at the site, copied out (`Regs::of`, or `load` from a raw context) and put back (`put`, `store`: X and V only); the float status: FPCR.FZ (`fz`), the float-mode gate (`fpcr_plain`: FPCR at its default but FZ), FPSR never written: the lift raises no cumulative flag, so a kernel is told every one is set already (`FPSR_FLAGS`) and what it reports is dropped, the cloth's rule |
 | `mem` | Guest memory checked by the host's range check alone (`host`, `span`), 64-bit addresses kept whole; `Span`'s loads checked against the range resolved; u16 scans of records checked once (`record_u16s`, `u16_span`, `top_u16`); `overlaps`; `mark` for the renderer's write watch |
 | `check` | Check mode: a thread's `Scratch` for the copies, a `Part` (a region the call writes and its copy: `Part::copy`, `diff`, `diff_records`), and the registers a caller can see compared (`seen_diff`: x19-x29, SP, the low halves of v8-v15, the values handed back, FPSR; `kept_diff`: what a loop hands back, FPSR), each difference in words |
 | `stats` | The counts: `Totals` (a `static`) and `Local` (a `thread_local!`), `P` pieces by `S` counts, the thread's table into the totals every 256 calls, the log's line at most every 10 s (`log_due`), the first mismatch said once (`first_report`); `Lines` packs an area's line of whole parts under the logger's limit |
@@ -64,6 +64,7 @@ cargo test -p native-hook
 ```
 
 On the stand-in host (`host-sys`'s `fake`), game-free: guest ranges at 64 GB and just below the window's top (2^39)
-in and out of range, the loads and scans past their span, FPSR ORed, the float-mode gate, the callee-saved compare
+in and out of range, the loads and scans past their span, FPSR, FPCR and NZCV left as the site had them, the
+float-mode gate, the callee-saved compare
 catching each changed register, check mode's copy catching a changed byte, the counts and their line, the declines'
 reasons and lines, the mode's switch.

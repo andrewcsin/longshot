@@ -143,6 +143,8 @@ struct Texture {
 static const bool sweep = false;
 static const uint64_t min_unused = 60;
 static uint64_t rec_value = 10, frame_no = 1000;
+struct TexStream { uint64_t& rec_value; };   // (vk_texture.cpp's stream block: its recording value is the global above)
+static TexStream& tstream() { static TexStream s{rec_value}; return s; }
 static void logf(const char*, ...) {}
 static void full_barrier(VkCommandBuffer, const char* = nullptr) {}
 static void destroy_buffer(VkBuffer, VmaAllocation) {}

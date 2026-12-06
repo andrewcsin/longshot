@@ -89,8 +89,8 @@ Every hand-off is a job or a present, but for the recorder's packets:
 6. **Every wait is bounded.** The presenter waits for a copy at most 4 s and a drain at most 5 s; a readback waits at
    most `RX_VK_READBACK_WAIT_MS` (250 ms) for its value; a device lost ends the waits.
 
-The barrier bookkeeping is the recording thread's own (`vk_work.h`: `work_epoch` and `other_work_since_barrier` are
-`thread_local`), so a background thread's work never makes its barrier look needed or not.
+The barrier bookkeeping is the context's own (`work_marks()`, `vk_work.h`), so a background thread's work, or another
+context's, never makes its barrier look needed or not.
 
 ## The recorder
 

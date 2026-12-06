@@ -25,6 +25,8 @@ bool fail_large = false, unmap_large = false, unmap_all = false;
 std::vector<uint64_t> attempts;
 unsigned destroys = 0;
 uint64_t rec_value = 1, completed_value = 0;
+struct TexStream { uint64_t& rec_value; };   // (vk_texture.cpp's stream block: its recording value is the global above)
+TexStream& tstream() { static TexStream s{rec_value}; return s; }
 struct { VkPhysicalDeviceProperties props{}; } dev;
 int flushes = 0;
 bool create_buffer(uint64_t n, VkBufferUsageFlags, bool, VkBuffer& b, VmaAllocation& a, void** map) {
@@ -60,7 +62,9 @@ void consume(VkCommandBuffer) {
     }
 }
 VkCommandBuffer upload_cmd() { return VK_NULL_HANDLE; }
-thread_local bool bc3_group_inside = false;   // (the texel route's group: upload_cmd leaves it pending while an ASTC upload records)
+// (vk_texture.cpp's context: the texel route's group is left pending by upload_cmd while an ASTC upload records)
+struct TexCtx { bool bc3_group_inside = false; };
+TexCtx& tcx() { static thread_local TexCtx c; return c; }
 using Ranges = std::vector<std::pair<uint64_t, uint64_t>>;
 bool overlaps(const Ranges* r, uint64_t a, uint64_t b) {
     return !r || std::any_of(r->begin(), r->end(), [=](auto x) { return a < x.second && b > x.first; });

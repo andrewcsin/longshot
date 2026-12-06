@@ -180,6 +180,9 @@ NVSDK_NGX_Result NGX_VK_EVALUATE_DLSSG(VkCommandBuffer, NVSDK_NGX_Handle*, NVSDK
     return NGX_OK;
 }
 namespace mkwvk::rec { enum Boundary { B_DIRECT }; inline void boundary(Boundary) {} }
+struct WorkMarks {};   // (vk_work.h's counts: no barrier here reads them)
+inline WorkMarks& work_marks() { static WorkMarks m; return m; }
+inline void note_other_work(WorkMarks&) {}
 inline void note_other_work() {}
 '''
 

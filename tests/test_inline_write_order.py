@@ -42,8 +42,8 @@ struct Range { uint64_t lo, hi; };
 std::vector<Range> pending;
 unsigned hazards, updates, copies, barriers, fallbacks;
 std::atomic<int64_t> st_barriers_left_out{0}, st_barriers_made{0};
-VkCommandBuffer last_barrier_cmd{};
-uint64_t last_barrier_epoch = 0;
+struct TexCtx { VkCommandBuffer last_barrier_cmd{}; };   // (vk_texture.cpp's context: the last full barrier's command buffer)
+TexCtx& tcx() { static TexCtx c; return c; }
 bool env_on(const char*) { return false; }
 struct GprofSpan { GprofSpan(VkCommandBuffer, const char*) {} };
 struct BufferRef { VkBuffer buffer; uint64_t offset; explicit operator bool() const { return buffer != VK_NULL_HANDLE; } };
@@ -100,7 +100,7 @@ namespace mkwvk {
 SUFFIX = r'''
 void reset() {
     pending.clear(); hazards = updates = copies = barriers = fallbacks = 0; stream_used = 0; stream_full = false;
-    last_barrier_cmd = VK_NULL_HANDLE;
+    tcx().last_barrier_cmd = VK_NULL_HANDLE;
     std::fill(memory.begin(), memory.end(), 0);
 }
 int check() {
@@ -154,17 +154,16 @@ def main():
     if len(declarations) != 1:
         raise SystemExit("vk_texture.h: full_barrier declaration not found once")
     work = (vk / "vk_work.h").read_text(encoding="utf-8")
-    # (vk_work.h's counts: the thread's work_epoch and other_work_since_barrier, declared in its first namespace mkwvk
-    # block, and note_work / note_other_work; defined here as vk_texture.cpp defines them. The profiler's glue declared there
-    # too, stubbed off as with RX_VK_PASS_TIMING under 3)
+    # (vk_work.h's counts: the context's WorkMarks, declared in its first namespace mkwvk block with work_marks(), and
+    # note_work / note_other_work; work_marks() defined here as a thread's own, as vk_texture.cpp's context gives it. The
+    # profiler's glue declared there too, stubbed off as with RX_VK_PASS_TIMING under 3)
     if "namespace mkwvk {" not in work or "} // namespace mkwvk" not in work:
         raise SystemExit("vk_work.h: its namespace mkwvk block not found")
     note = work[work.index("namespace mkwvk {") + len("namespace mkwvk {"):work.index("} // namespace mkwvk")]
-    for want in ("extern thread_local uint64_t work_epoch;", "extern thread_local bool other_work_since_barrier;",
-                 "inline void note_work()", "inline void note_other_work()"):
+    for want in ("struct WorkMarks {", "WorkMarks& work_marks();", "inline void note_work()", "inline void note_other_work()"):
         if want not in note:
             raise SystemExit("vk_work.h: not found: " + want)
-    note += "thread_local uint64_t work_epoch = 0;\nthread_local bool other_work_since_barrier = true;\n"
+    note += "WorkMarks& work_marks() { static thread_local WorkMarks m; return m; }\n"
     note += ("bool gprof_glue_on() { return false; }\nGprofGlue::GprofGlue(VkCommandBuffer c, const char* l) : cmd(c), label(l) {}\n"
              "GprofGlue::~GprofGlue() {}\n")
     wrappers = []

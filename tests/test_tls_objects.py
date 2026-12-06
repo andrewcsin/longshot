@@ -85,6 +85,22 @@ KEEP = {
         "memory_end_submission::chunk_src", "memory_end_submission::chunk_stamps", "memory_end_submission::fills",
         "memory_end_submission::odd", "memory_end_submission::in_tls", "memory_capture_peek::pg", "memory_capture_peek::seen",
     ],
+    "gpu/vk/vk_texture.cpp": [
+        # T: scoped to one call on this thread (an ASTC upload's failure, the preparation ahead running)
+        "astc_fail", "ahead_running",
+        # T: per-call scratch, emptied or overwritten each call
+        "pack_lookup::scratch", "pack_log_hash::scratch", "blocks_hash_memoized::scratch", "storage_hash::scratch",
+        "range_kinds::scratch", "upload_inner::zs", "texture_dirty::in_run", "texture_touch::cpu", "texture_touch::inner",
+        "texture_touch::dirty", "texture_touch::first", "texture_written::mapped",
+        # T-memo (Task 5's interleaved round checks it): texture_touch's last texture
+        "texture_touch::last",
+        # R: outside the per-op translator in M1 (compaction, the dead targets' sweep, retirement, the frame's work)
+        "compact_step::moves", "compact_step::regions", "dead_targets_sweep::spans", "dead_targets_sweep::by_start",
+        "dead_targets_sweep::gone_vec", "dead_targets_sweep::gone_legacy", "finalized_obsolete::written", "texture_frame::d",
+    ],
+    # (the barrier bookkeeping's and the upload deferral's declarations: none kept, the context's now, vk_texture.cpp)
+    "gpu/vk/vk_work.h": [],
+    "gpu/vk/vk_texture.h": [],
 }
 
 

@@ -2494,6 +2494,7 @@ int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, V
         ep.pOutputDisableInterpolation = &no_interp;
     }
     fg_barrier(cmd);
+    WorkMarks& marks = work_marks();   // (the context's counts, taken once for the frames below)
     for (int k = 1; k <= count; k++) {
         NVSDK_NGX_Resource_VK made = NVSDK_NGX_Create_ImageView_Resource_VK(out_views[k - 1], out[k - 1], one,
                                                                             color_format, w, h, true);
@@ -2501,7 +2502,7 @@ int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, V
         o.multiFrameIndex = (unsigned)k;
         ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (NGX records into cmd itself)
         const NVSDK_NGX_Result r = NGX_VK_EVALUATE_DLSSG(cmd, g.feature, g.params, &ep, &o);
-        note_other_work();
+        note_other_work(marks);
         if (NVSDK_NGX_FAILED(r)) {
             static int told = 0;
             if (told++ < 8) logf("vk: DLSS Frame Gen (NGX): frame %d of %d was refused (%#x)", k, count, (unsigned)r);

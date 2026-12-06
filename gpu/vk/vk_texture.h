@@ -120,6 +120,8 @@ bool texture_resident(Texture* tex, uint32_t level, uint32_t first, uint32_t cou
 bool texture_resident(Texture* tex, uint32_t first, uint32_t count);
 void texture_resident_queue(Texture* tex, uint32_t level, uint32_t layer, uint32_t x, uint32_t y, uint32_t w, uint32_t h);
 void texture_resident_flush(Texture* tex);
+/// (replay_start, before any thread records) The replay's stream block's texture state made (vk_texture.cpp TexStream)
+void texture_init();
 /// What the replay's recording is: the main command buffer, and the one uploads and new images' layout changes go to
 /// (submitted right before it, so nothing has to end a render pass for them)
 void texture_begin_recording(VkCommandBuffer upload_cmd, uint64_t value);
@@ -281,8 +283,9 @@ void texture_transition_layout(VkCommandBuffer cmd, Texture* tex, VkImageLayout 
 /// Full barriers recorded and left out (RX_VK_BARRIER_DEDUPE_OFF=1: none), since the start
 void barrier_stats(int64_t* made, int64_t* left_out);
 /// (longshot) Set around a draw's sampled-texture lookups (vk_draw.cpp): a new ASTC texture there may wait for a later frame
-/// once this frame's uploads passed their budget (texture_touch). Never for compute: a dispatch may bake what it reads once
-extern thread_local bool upload_defer_ok;
+/// once this frame's uploads passed their budget (texture_touch). Never for compute: a dispatch may bake what it reads once.
+/// The context's flag (vk_texture.cpp TexCtx): a function that sets it around many lookups takes it once
+bool& texture_upload_defer_ok();
 /// The barrier a draw pass starts with: vk_texture.cpp, the rule above its definition (full where anything but draw passes came
 /// since the last full barrier on cmd; else every earlier write made visible to the pass's fragment-side stages)
 void pass_start_barrier(VkCommandBuffer cmd);

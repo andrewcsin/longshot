@@ -48,6 +48,8 @@ FIXTURE = r"""
 #include <tuple>
 #include <utility>
 #include <vector>
+#include "vk_direct_ctx.h"   // (the recording's state, TexCtx and TexStream, are context objects: linked with vk_direct_ctx.cpp)
+namespace mkwvk { void logf(const char*, ...) {} }   // (vk_direct_ctx.cpp's)
 
 struct VkCommandBuffer_T { int id; };
 struct VkImage_T { int id; };
@@ -192,7 +194,9 @@ constexpr uint32_t kBcDim = 2048, kBcLayers = 8;
 static std::atomic<int64_t> step_ns[8];
 static int64_t step_now() { return 0; }
 
-[[maybe_unused]] static thread_local VkCommandBuffer last_barrier_cmd = VK_NULL_HANDLE;
+static void full_barrier(VkCommandBuffer cmd);
+static void replay_upload_begin();
+/* UPLOAD_STATE */
 [[maybe_unused]] static thread_local VkCommandBuffer last_pass_end_cmd = VK_NULL_HANDLE;
 static thread_local const char* astc_fail = nullptr;
 
@@ -236,8 +240,8 @@ static VkCommandBuffer alloc_cb() {
 
 static void full_barrier(VkCommandBuffer cmd) {
     if (cmd != active_cb) fail("full_barrier on inactive command buffer");
-    if (cmd == last_barrier_cmd) return;
-    last_barrier_cmd = cmd;
+    if (cmd == tcx().last_barrier_cmd) return;
+    tcx().last_barrier_cmd = cmd;
     cur_submit.barriers++;
     events.push_back('B');
 }
@@ -359,14 +363,14 @@ static void vkCmdDispatch(VkCommandBuffer cmd, uint32_t, uint32_t, uint32_t gz) 
         encoded_views.push_back(bound_bc_view);
         if (pending_scratch_layers != gz) fail("BC encode layer count != decoded scratch layers");
     }
-    last_barrier_cmd = VK_NULL_HANDLE;
+    tcx().last_barrier_cmd = VK_NULL_HANDLE;
 }
 static void vkCmdBlitImage(VkCommandBuffer cmd, VkImage, int, VkImage, int, uint32_t, const VkImageBlit* bl, int) {
     if (cmd != active_cb) fail("vkCmdBlitImage on inactive command buffer");
     if (cur_submit.barriers == 0) fail("command recorded without prior barrier (stale last_barrier_cmd?)");
     if (bl->srcSubresource.layerCount != pending_scratch_layers) fail("resized blit layer count mismatch");
     pending_resized_blit = true;
-    last_barrier_cmd = VK_NULL_HANDLE;
+    tcx().last_barrier_cmd = VK_NULL_HANDLE;
 }
 static void vkCmdCopyBufferToImage(VkCommandBuffer cmd, VkBuffer, VkImage dst, int, uint32_t count, const VkBufferImageCopy* c) {
     if (cmd != active_cb) fail("vkCmdCopyBufferToImage on inactive command buffer");
@@ -384,7 +388,7 @@ static void vkCmdCopyBufferToImage(VkCommandBuffer cmd, VkBuffer, VkImage dst, i
     }
     copy_offsets.push_back(offsets);
     pending_scratch_layers = 0;
-    last_barrier_cmd = VK_NULL_HANDLE;
+    tcx().last_barrier_cmd = VK_NULL_HANDLE;
 }
 
 bool replay_flush_upload(VkCommandBuffer& cur);
@@ -400,13 +404,12 @@ static const auto& settings_start() {
     return fixture_settings;
 }
 
-/* UPLOAD_STATE */
 /* HOOKS */
 /* PRODUCTION */
 
 bool replay_flush_upload(VkCommandBuffer& cur) {
     if (cur != active_cb) fail("replay_flush_upload handed stale command buffer");
-    if (!up_used) fail("replay_flush_upload called with up_used == false");
+    if (!tcx().up_used) fail("replay_flush_upload called with up_used == false");
     flushes++;
     if (noop_flush) return false;
     full_barrier(cur);
@@ -669,7 +672,7 @@ def build_fixture(cxx, temp):
     src.write_text(src_text, encoding="utf-8")
     subprocess.run([
         cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
-        str(src), "-o", str(exe),
+        "-I" + str(ROOT / "gpu/vk"), str(src), str(ROOT / "gpu/vk/vk_direct_ctx.cpp"), "-o", str(exe),
     ], check=True)
     return exe
 

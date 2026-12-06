@@ -97,6 +97,8 @@ std::deque<PackImage*> pack_queue;
 std::condition_variable pack_cv;
 std::atomic<uint64_t> pack_generation{1};
 uint64_t rec_value = 0, frame_no = 0;
+struct TexStream { uint64_t& rec_value; };   // (vk_texture.cpp's stream block: its recording value is the global above)
+TexStream& tstream() { static TexStream s{rec_value}; return s; }
 int64_t pack_dropped = 0, pack_attached = 0;
 int logged = 0;
 void logf(const char*, ...) { logged++; }

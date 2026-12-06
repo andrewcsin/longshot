@@ -139,8 +139,8 @@ void rx_vkCmdCopyBuffer(VkCommandBuffer cmd, VkBuffer src, VkBuffer target, uint
 namespace mkwvk {
 // ---- what flush_ub_updates and full_barrier use ----
 std::atomic<int64_t> st_barriers_left_out{0}, st_barriers_made{0};
-VkCommandBuffer last_barrier_cmd{};
-uint64_t last_barrier_epoch = 0;
+struct TexCtx { VkCommandBuffer last_barrier_cmd{}; };   // (vk_texture.cpp's context: the last full barrier's command buffer)
+TexCtx& tcx() { static TexCtx c; return c; }
 bool env_on(const char*) { return false; }
 struct GprofSpan { int items = 0; uint64_t bytes = 0; GprofSpan(VkCommandBuffer, const char*) {} };
 constexpr uint32_t kRbWriterUb = 0x10000;
@@ -156,7 +156,7 @@ void reset() {
     pending.clear(), copy_regions.clear(), ub_updates.clear();
     barriers = updates = hazards = region_overlaps = bad = cpu_writes = 0;
     stream_now = 0, stream_used = 0, stream_move_at = 0, stream_full = false;
-    ub_first_of_recording = 0, last_barrier_cmd = VK_NULL_HANDLE, seed = 0;
+    ub_first_of_recording = 0, tcx().last_barrier_cmd = VK_NULL_HANDLE, seed = 0;
     for (int i = 0; i < 2; i++) std::fill(memory[i].begin(), memory[i].end(), 0), std::fill(want[i].begin(), want[i].end(), 0);
 }
 /// An update of n bytes at off of a pool (or, pool 2, of the gap no import holds), its bytes unlike every other's
@@ -262,14 +262,13 @@ def main():
     texture_h = (vk / "vk_texture.h").read_text(encoding="utf-8")
     declaration = between(texture_h, "void full_barrier(", "\n")
     work = (vk / "vk_work.h").read_text(encoding="utf-8")
-    # (vk_work.h's counts: the thread's work_epoch and other_work_since_barrier, declared there, and note_work /
-    # note_other_work; defined here as vk_texture.cpp defines them)
-    note = between(work, "namespace mkwvk {\nextern thread_local uint64_t work_epoch;", "} // namespace mkwvk")[len("namespace mkwvk {"):]
-    for want in ("extern thread_local uint64_t work_epoch;", "extern thread_local bool other_work_since_barrier;",
-                 "inline void note_work()", "inline void note_other_work()"):
+    # (vk_work.h's counts: the context's WorkMarks, declared there with work_marks(), and note_work / note_other_work;
+    # work_marks() defined here as a thread's own, as vk_texture.cpp's context gives it)
+    note = between(work, "namespace mkwvk {\n/// (vk_texture.cpp full_barrier", "} // namespace mkwvk")[len("namespace mkwvk {"):]
+    for want in ("struct WorkMarks {", "WorkMarks& work_marks();", "inline void note_work()", "inline void note_other_work()"):
         if want not in note:
             raise SystemExit("FAIL: vk_work.h: not found: " + want)
-    note += "thread_local uint64_t work_epoch = 0;\nthread_local bool other_work_since_barrier = true;\n"
+    note += "WorkMarks& work_marks() { static thread_local WorkMarks m; return m; }\n"
     # (the wrappers' glue span of the GPU profile, vk_gprof.cpp: off, as when RX_VK_PASS_TIMING is under 3)
     note += ("bool gprof_glue_on() { return false; }\nGprofGlue::GprofGlue(VkCommandBuffer c, const char* l) : cmd(c), label(l) {}\n"
              "GprofGlue::~GprofGlue() {}\n")

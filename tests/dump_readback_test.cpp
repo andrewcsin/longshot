@@ -43,10 +43,11 @@ std::vector<std::string> lines;
 bool coherent=false, implicit_host=false;
 int invalidations=0;
 int waits=0;
-thread_local uint64_t work_epoch=0;   // (vk_work.h's counts, as vk_texture.cpp defines them: full_barrier reads and sets them)
-thread_local bool other_work_since_barrier=true;
-VkCommandBuffer last_barrier_cmd{};
-uint64_t last_barrier_epoch=UINT64_MAX;
+// (vk_work.h's counts and vk_texture.cpp's last full barrier, each the context's own there: full_barrier reads and sets them)
+struct WorkMarks { uint64_t epoch=0; bool other_since_barrier=true; uint64_t last_barrier_epoch=UINT64_MAX; };
+WorkMarks& work_marks(){static WorkMarks m;return m;}
+struct TexCtx { VkCommandBuffer last_barrier_cmd{}; };
+TexCtx& tcx(){static TexCtx c;return c;}
 std::atomic<int64_t> st_barriers_left_out{0}, st_barriers_made{0};
 struct GprofSpan { GprofSpan(VkCommandBuffer,const char*){} };
 void logf(const char* format,...) {
@@ -73,16 +74,16 @@ void vkCmdPipelineBarrier2(VkCommandBuffer,const VkDependencyInfo* d) {
         if(transfer && writes && (b.dstStageMask&VK_PIPELINE_STAGE_2_HOST_BIT) && (b.dstAccessMask&(VK_ACCESS_2_HOST_READ_BIT|VK_ACCESS_2_MEMORY_READ_BIT)))
             for(auto& a:allocations) if(a->copied&&!a->destroyed)a->host=true;
     }
-    work_epoch++;
+    work_marks().epoch++;
 }
 void copy_to(VkBuffer b,size_t n) {
     auto a=reinterpret_cast<Allocation*>(b);
     if(n!=a->gpu.size()||payload.size()!=n){std::fprintf(stderr,"bad copy range\n");std::exit(8);}
-    a->gpu=payload;a->copied=true;a->host=implicit_host;work_epoch++;
+    a->gpu=payload;a->copied=true;a->host=implicit_host;work_marks().epoch++;
 }
 void vkCmdCopyImageToBuffer(VkCommandBuffer,VkImage,VkImageLayout,VkBuffer b,uint32_t,const VkBufferImageCopy*){copy_to(b,payload.size());}
 void vkCmdCopyBuffer(VkCommandBuffer,VkBuffer,VkBuffer b,uint32_t,const VkBufferCopy* c){copy_to(b,c->size);}
-void vkCmdBlitImage(VkCommandBuffer,VkImage,VkImageLayout,VkImage,VkImageLayout,uint32_t,const VkImageBlit*,VkFilter){work_epoch++;}
+void vkCmdBlitImage(VkCommandBuffer,VkImage,VkImageLayout,VkImage,VkImageLayout,uint32_t,const VkImageBlit*,VkFilter){work_marks().epoch++;}
 void wait_value(uint64_t) {
     waits++;
     for(auto& a:allocations) if(a->copied&&!a->destroyed){a->completed=true;if(coherent&&a->host)a->cpu=a->gpu;}

@@ -181,6 +181,8 @@ static inline bool is_depth_texture(const Texture* t) {
 
 static VkCommandBuffer up_cmd = reinterpret_cast<VkCommandBuffer>(0x99);
 static uint64_t up_rec_id = 1;
+struct TexCtx { VkCommandBuffer& up_cmd; uint64_t& up_rec_id; };   // (vk_texture.cpp's context: its fields the globals above)
+static TexCtx& tcx() { static TexCtx c{up_cmd, up_rec_id}; return c; }
 
 static std::vector<VkImageMemoryBarrier2> barriers;
 static void vkCmdPipelineBarrier2(VkCommandBuffer, const VkDependencyInfo* di) {

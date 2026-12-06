@@ -31,6 +31,8 @@ using VmaAllocation = VmaAllocation_T*;
 unsigned makes = 0, destroys = 0;
 uint8_t mapped_stand_in;   // (never written: the cases only count arenas)
 uint64_t rec_value = 1, completed_value = 0;
+struct TexStream { uint64_t& rec_value; };   // (vk_texture.cpp's stream block: its recording value is the global above)
+TexStream& tstream() { static TexStream s{rec_value}; return s; }
 struct { VkPhysicalDeviceProperties props{}; } dev;
 bool create_buffer(uint64_t, VkBufferUsageFlags, bool, VkBuffer& b, VmaAllocation& a, void** map) {
     a = new VmaAllocation_T;

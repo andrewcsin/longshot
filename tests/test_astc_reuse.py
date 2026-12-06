@@ -22,7 +22,7 @@ def check_source():
                    "if (tex->freed_listed || tex->reuse_retire) reuse_drop(*tex);",
                    "if (tex->freed_listed || tex->reuse_retire) return false;",
                    "vkCmdCopyImage(cmd, from->image, VK_IMAGE_LAYOUT_GENERAL, tex.image, VK_IMAGE_LAYOUT_GENERAL",
-                   "from->last_value = std::max(from->last_value, rec_value);",
+                   "from->last_value = std::max(from->last_value, tstream().rec_value);",
                    "went.swap(reuse_gone);"):
         if needle not in src:
             raise SystemExit("vk_texture.cpp no longer has: " + needle)

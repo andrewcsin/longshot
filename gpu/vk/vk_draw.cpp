@@ -5596,6 +5596,7 @@ void tex_desc_memo_begin_recording() {
 
 [[gnu::noinline]] void tex_desc_touch_slow(tex_desc_memo::State& st, tex_desc_memo::Entry& e, uint32_t build_epoch,
                                            bool defer_ok, uint64_t* destroy_gen_io) {
+    bool& upload_defer_ok = texture_upload_defer_ok();
     upload_defer_ok = defer_ok;
     if (!texture_touch_quick(e.tex, true)) {
         const uint64_t dg0 = texture_destroy_generation();
@@ -6132,6 +6133,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
         auto tm_touch_cb = [&](tex_desc_memo::State& st_ref, tex_desc_memo::Entry& e_ref, uint32_t ep, bool def) {
             tex_desc_touch_slow(st_ref, e_ref, ep, def, &tm_dgen);
         };
+        bool& upload_defer_ok = texture_upload_defer_ok();   // (the texture context's: set around each lookup below, taken once)
         for (const auto& d : info.texture_descriptors) {
             FINE_SCOPE(FT_TEX);
             VkWriteDescriptorSet w = write(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, d.count);

@@ -102,6 +102,8 @@ struct Texture {
     std::vector<BlockAttachment> block_attachments;
 };
 static uint64_t rec_value = 0, destroy_gen = 1, total_bytes = 1 << 20;
+struct TexStream { uint64_t& rec_value; };   // (vk_texture.cpp's stream block: its recording value is the global above)
+static TexStream& tstream() { static TexStream s{rec_value}; return s; }
 static void logf(const char*, ...) {}
 static void full_barrier(VkCommandBuffer, const char* = nullptr) {}
 static void destroy_buffer(VkBuffer, VmaAllocation) {}

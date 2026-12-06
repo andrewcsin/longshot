@@ -9,7 +9,8 @@ gives the full barrier at every pass start. What "anything but draw passes" is c
 counts as work (note_work: barriers, the passes' begins and ends, draws, their attachments' clears and queries) or as other
 work (note_other_work: dispatches, copies, blits, resolves, whole images' clears, fills and updates, query results copied),
 and the upscalers' libraries (NVIDIA NGX, AMD FidelityFX, Intel XeSS), which record into the command buffer themselves,
-are counted as other work by hand. The counts are each recording thread's own (the render thread's, any other recording thread's).
+are counted as other work by hand. The counts and the last full barrier are each context's own (vk_direct_ctx.h: the
+recording thread's own, or the one it bound), vk_texture.cpp's TLS_OBJECTs.
 
 Checked:
  - the sources: each vkCmd* macro in vk_work.h counts and then calls the driver (through the recorder's packer,
@@ -17,8 +18,9 @@ Checked:
    every vkCmd* a file that includes vk_work.h calls is wrapped, or sets state only, or is one of the few known to write
    nothing a pass reads (timestamps, query resets, AMD's breadcrumbs); vk_work.h is that file's last include; no header
    calls vkCmd*; the files that call vkCmd* without it are the known ones; every library recording (NGX's create and
-   evaluate, DLSS and frame generation, ffxDispatch, xessVKExecute) is followed by note_other_work(), and every
-   note_other_work() written by hand follows one; no note_work() is written by hand (it would hide other work);
+   evaluate, DLSS and frame generation, ffxDispatch, xessVKExecute) is followed by note_other_work() (or note_other_work(marks)
+   with the context's counts taken once), and every note_other_work() written by hand follows one; no note_work() is written
+   by hand (it would hide other work);
    texture_begin_recording forgets the last full barrier's command buffer (a new recording's may have its handle);
  - compiled, full_barrier and pass_start_barrier as vk_texture.cpp has them with vk_work.h's counts and macros, over a
    driver that records each barrier's stages: the first pass full; passes after passes fragment-side, again and again; a
@@ -28,7 +30,8 @@ Checked:
    dispatch on its own command buffer changes nothing on this one; every fragment-side barrier waits for every stage's writes and
    holds back the fragment stages alone; with RX_VK_PASS_BARRIER=full every pass start is full;
  - and the checks have teeth: broken copies (other work ignored, another command buffer trusted, a dispatch counted as a draw
-   pass's work, the full barrier not clearing the other work, the counts shared between threads, the vertex stages held
+   pass's work, the full barrier not clearing the other work, the counts shared between threads (work_marks() not the
+   context's), the vertex stages held
    back, the source narrowed, the switch ignored) must each fail.
 
 python -I -B tests/test_pass_barrier.py --headers <Vulkan-Headers/include> [--cxx clang++]
@@ -91,7 +94,7 @@ LIBRARY_CALL = re.compile(NGX_RECORD_CALL.pattern + "|" + FFX_RECORD_CALL.patter
                           NR_RECORD_CALL.pattern + "|" + RT_BUILD_CALL.pattern)
 LIBRARY_FILES = {"vk_dlss.cpp": NGX_RECORD_CALL, "vk_fsr4.cpp": FFX_RECORD_CALL, "vk_xess.cpp": XESS_RECORD_CALL,
                  "vk_rt_scene.cpp": RT_BUILD_CALL}
-NOTE_OTHER = re.compile(r"(?<![\w:])(?:::\s*mkwvk\s*::\s*)?note_other_work\s*\(\s*\)\s*;")
+NOTE_OTHER = re.compile(r"(?<![\w:])(?:::\s*mkwvk\s*::\s*)?note_other_work\s*\(\s*\w*\s*\)\s*;")
 NOTE_WORK = re.compile(r"(?<![\w:])(?:::\s*mkwvk\s*::\s*)?note_work\s*\(\s*\)\s*;")
 NEAR = 600   # (characters: the few statements after a library's call, or before a hand-written count)
 
@@ -141,17 +144,19 @@ def check_sources():
                              r"(?:MKWVK_GLUE\(\"%s\", __VA_ARGS__\), )?::mkwvk::rec::rx_%s\(__VA_ARGS__\)\)" % (f, f), body.strip())
         if not shape or shape.group(1) != count:
             bad.append("vk_work.h: %s is not counted as %s, then the driver's call: %s" % (f, count or "nothing", body))
-    for want in ("extern thread_local uint64_t work_epoch;", "extern thread_local bool other_work_since_barrier;",
-                 "inline void note_work() { work_epoch++; }",
-                 "inline void note_other_work() { work_epoch++, other_work_since_barrier = true; }"):
+    for want in ("struct WorkMarks {", "WorkMarks& work_marks();", "inline void note_work() { work_marks().epoch++; }",
+                 "inline void note_other_work(WorkMarks& w) { w.epoch++, w.other_since_barrier = true; }",
+                 "inline void note_other_work() { note_other_work(work_marks()); }"):
         if want not in work:
             bad.append("vk_work.h: not found: " + want)
     texture = (VK / "vk_texture.cpp").read_text(encoding="utf-8")
-    for want in ("thread_local uint64_t work_epoch = 0;", "thread_local bool other_work_since_barrier = true;",
-                 "thread_local VkCommandBuffer last_barrier_cmd = VK_NULL_HANDLE;", "thread_local uint64_t last_barrier_epoch = 0;"):
+    for want in ("TLS_OBJECT(work_marks_tls, WorkMarks)", "WorkMarks& work_marks() { return work_marks_tls(); }",
+                 "TLS_OBJECT(tcx, TexCtx)"):
         if want not in texture:
-            bad.append("vk_texture.cpp: the counts or the last full barrier are not each thread's own: " + want)
-    if "last_barrier_cmd = VK_NULL_HANDLE;" not in block(texture, "void texture_begin_recording(VkCommandBuffer upload, uint64_t value) {"):
+            bad.append("vk_texture.cpp: the counts or the last full barrier are not each context's own: " + want)
+    if "VkCommandBuffer last_barrier_cmd = VK_NULL_HANDLE;" not in block(texture, "struct TexCtx {"):
+        bad.append("vk_texture.cpp: the last full barrier's command buffer is not the context's (TexCtx)")
+    if "tc.last_barrier_cmd = VK_NULL_HANDLE;" not in block(texture, "void texture_begin_recording(VkCommandBuffer upload, uint64_t value) {"):
         bad.append("vk_texture.cpp: texture_begin_recording does not forget the last full barrier's command buffer (a new "
                    "recording's may have its handle, and its first pass would trust it)")
     unwrapped = {}
@@ -210,11 +215,14 @@ FIXTURE = r'''
 #include <string>
 #include <thread>
 #include <vector>
+#include "vk_direct_ctx.h"   // (the counts' context, linked with vk_direct_ctx.cpp)
 namespace mkwvk {
 bool env_on(const char*) { return false; }   // (RX_VK_BARRIER_DEDUPE_OFF unset: the dedupe on)
 void logf(const char*, ...) {}
 struct GprofSpan { GprofSpan(VkCommandBuffer, const char*) {} };
 struct Recorded { VkCommandBuffer cmd; bool full; };
+struct TexCtx { VkCommandBuffer last_barrier_cmd = VK_NULL_HANDLE; };   // (vk_texture.cpp's context: the last full barrier's command buffer)
+TLS_OBJECT(tcx, TexCtx)
 std::vector<Recorded> recorded;   // (the main thread's barriers, in order)
 std::thread::id main_thread;
 int fails, shape_errors;
@@ -331,7 +339,7 @@ int main(int argc, char** argv) {
     full_barrier(A, "test");
     expect(A, false, '-', "a full barrier right before the pass: nothing recorded since, so left out");
     expect(A, false, f, "the pass after that");
-    last_barrier_cmd = VK_NULL_HANDLE;   // (texture_begin_recording: a new recording)
+    tcx().last_barrier_cmd = VK_NULL_HANDLE;   // (texture_begin_recording: a new recording)
     expect(A, false, F, "a new recording's first pass");
     expect(A, false, f, "its second");
     std::thread worker([] {   // (another recording thread: its own command buffer, its own counts)
@@ -351,11 +359,11 @@ int main(int argc, char** argv) {
 def fixture_source():
     work = (VK / "vk_work.h").read_text(encoding="utf-8")
     texture = (VK / "vk_texture.cpp").read_text(encoding="utf-8")
-    work_ns = between(work, "namespace mkwvk {\nextern thread_local uint64_t work_epoch;", "} // namespace mkwvk")[len("namespace mkwvk {"):]
+    work_ns = between(work, "namespace mkwvk {\n/// (vk_texture.cpp full_barrier", "} // namespace mkwvk")[len("namespace mkwvk {"):]
     macros = "\n".join(line for line in work.splitlines() if line.startswith(("#define MKWVK_", "#define vkCmd")))
-    # (the last full barrier's command buffer is declared further up, before upload_astc_gpu, which forgets it)
-    barriers = (between(texture, "thread_local VkCommandBuffer last_barrier_cmd = VK_NULL_HANDLE;", "\n") + "\n" +
-                between(texture, "thread_local uint64_t work_epoch = 0;", "void texture_begin_recording("))
+    # (the counts' context object and work_marks(), then the two barriers; the last full barrier's command buffer is TexCtx's,
+    # a stand-in above)
+    barriers = between(texture, "// (vk_work.h's barrier bookkeeping, the context's own", "void texture_begin_recording(")
     for want in ("void full_barrier(VkCommandBuffer cmd, const char* why) {", "void pass_start_barrier(VkCommandBuffer cmd) {"):
         if want not in barriers:
             raise SystemExit("FAIL: vk_texture.cpp: %s is no longer between the counts and texture_begin_recording" % want)
@@ -364,14 +372,15 @@ def fixture_source():
 
 # Broken copies, each of which the compiled check must catch: (what, the text, the text in its place)
 BROKEN = [
-    ("other work ignored", "if (always_full || other_work_since_barrier || cmd != last_barrier_cmd ||",
-     "if (always_full || cmd != last_barrier_cmd ||"),
-    ("another command buffer trusted", "other_work_since_barrier || cmd != last_barrier_cmd || work_epoch",
-     "other_work_since_barrier || work_epoch"),
+    ("other work ignored", "if (always_full || wm.other_since_barrier || cmd != tc.last_barrier_cmd ||",
+     "if (always_full || cmd != tc.last_barrier_cmd ||"),
+    ("another command buffer trusted", "wm.other_since_barrier || cmd != tc.last_barrier_cmd || wm.epoch",
+     "wm.other_since_barrier || wm.epoch"),
     ("a dispatch counted as a draw pass's work", "#define vkCmdDispatch(...) (::mkwvk::note_other_work(),",
      "#define vkCmdDispatch(...) (::mkwvk::note_work(),"),
-    ("the full barrier not clearing the other work", "    other_work_since_barrier = false;\n", "\n"),
-    ("the counts shared between threads", "thread_local bool other_work_since_barrier", "bool other_work_since_barrier"),
+    ("the full barrier not clearing the other work", "    wm.other_since_barrier = false;\n", "\n"),
+    ("the counts shared between threads", "WorkMarks& work_marks() { return work_marks_tls(); }",
+     "WorkMarks& work_marks() { static WorkMarks shared; return shared; }"),
     ("the vertex stages held back", "b.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |",
      "b.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |"),
     ("the source narrowed", "    b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;\n",
@@ -384,7 +393,9 @@ def build(cxx, headers, text, path):
     path.with_suffix(".cpp").write_text(text, encoding="utf-8")
     exe = path.with_suffix(".exe")
     cmd = [cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers", "-Wno-unused-parameter",
-           "-Wno-unused-function", "-pthread", "-I" + str(headers), str(path.with_suffix(".cpp")), "-o", str(exe)]
+           "-Wno-unused-function", "-Wno-unused-variable", "-pthread", "-I" + str(headers), "-I" + str(VK),
+           str(path.with_suffix(".cpp")),
+           str(VK / "vk_direct_ctx.cpp"), "-o", str(exe)]
     if os.name == "nt":
         cmd.append("-static")
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
@@ -419,7 +430,7 @@ def main():
             if r.returncode:
                 raise SystemExit("FAIL: pass start barriers%s\n%s" % (" with RX_VK_PASS_BARRIER=full" if full else "", r.stderr))
         for i, (what, old, new) in enumerate(BROKEN):
-            if source.count(old) < 1 or (old != "thread_local bool other_work_since_barrier" and source.count(old) != 1):
+            if source.count(old) != 1:
                 raise SystemExit("FAIL: broken copy %r: its text is not in the fixture once" % what)
             broken = build(a.cxx, a.headers, source.replace(old, new), Path(tmp) / ("broken%d" % i))
             full = what.startswith("RX_VK_PASS_BARRIER")

@@ -1,7 +1,8 @@
-// (longshot) Every Vulkan command that does GPU work, or orders it, counts in work_epoch, the recording thread's own count.
-// full_barrier (vk_texture.cpp) leaves out a barrier recorded right after another one on the same command buffer with nothing in
-// between: the second orders nothing the first did not. The count is the recording thread's own: work another thread records
-// (a background upload) never makes this thread's barrier look needed. Include this header AFTER the file's other includes: it turns the calls below
+// (longshot) Every Vulkan command that does GPU work, or orders it, counts in the context's WorkMarks (work_marks(): the
+// recording thread's own, or the context it bound, vk_direct_ctx.h). full_barrier (vk_texture.cpp) leaves out a barrier recorded
+// right after another one on the same command buffer with nothing in between: the second orders nothing the first did not. The
+// count is the context's own: work another thread records (a background upload), or another context, never makes this one's
+// barrier look needed. Include this header AFTER the file's other includes: it turns the calls below
 // into a count and the call (a header included after it that names one of them with a '(' after it would be changed too). The
 // waits for the GPU are counted too (gpu_wait_stats.h).
 #pragma once
@@ -14,13 +15,21 @@
 #include "gpu_wait_stats.h"
 
 namespace mkwvk {
-extern thread_local uint64_t work_epoch;   // (vk_texture.cpp)
-/// (vk_texture.cpp pass_start_barrier) work other than draw passes recorded since this thread's last full barrier: a dispatch, a
-/// copy, a fill or update, a blit or resolve, a clear of a whole image, a query pool's results copied. Draws, the passes'
-/// begins and ends, their attachments' clears and queries are the draw passes' own
-extern thread_local bool other_work_since_barrier;
-inline void note_work() { work_epoch++; }
-inline void note_other_work() { work_epoch++, other_work_since_barrier = true; }
+/// (vk_texture.cpp full_barrier, pass_start_barrier) The barrier bookkeeping of a context
+struct WorkMarks {
+    uint64_t epoch = 0;   // (the commands that do or order GPU work, counted)
+    /// work other than draw passes recorded since the context's last full barrier: a dispatch, a copy, a fill or update, a
+    /// blit or resolve, a clear of a whole image, a query pool's results copied. Draws, the passes' begins and ends, their
+    /// attachments' clears and queries are the draw passes' own. True at the start: nothing known
+    bool other_since_barrier = true;
+    uint64_t last_barrier_epoch = 0;   // (epoch at the context's last full barrier)
+};
+/// The calling thread's context's (vk_texture.cpp, a TLS_OBJECT's): one context access. A function that counts in a loop
+/// takes it once (note_other_work(WorkMarks&))
+WorkMarks& work_marks();
+inline void note_work() { work_marks().epoch++; }
+inline void note_other_work(WorkMarks& w) { w.epoch++, w.other_since_barrier = true; }
+inline void note_other_work() { note_other_work(work_marks()); }
 /// (vk_gprof.cpp, RX_VK_PASS_TIMING=3: diag) A command recorded outside every named span of the GPU profile is timed as a
 /// span of its own, "glue: <command>", from its recording to the end of the statement: what the profile's spans leave out
 /// (the time between them) by what was recorded there. Nothing when the level is lower: one load of a static

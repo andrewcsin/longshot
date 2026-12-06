@@ -44,10 +44,15 @@ size_t run(size_t n, unsigned threads, Work&& work, Stop&& stop, Tick&& tick) {
 
 
 /// Whether a warm may leave the marker that says every noted pipeline is in the pipeline cache (longshot_pipelines.bin.built),
-/// after which a start loads at create calls and builds nothing itself. Only a warm that got to its end, and only in a process
-/// that plays: on NVIDIA the cache a --prepare-shaders process writes does not answer the asks of the play process that
-/// follows (0 of 32 of a sample; 3,720 of 3,880 pipelines "in no cache" in the first session, compiled in play with draws left
-/// out), while what a play process builds is answered from then on. So the preparation's process never leaves the marker,
-/// and the first start of the game after it warms again, itself
-inline bool leaves_marker(bool prepare_only, bool got_to_the_end, bool stopped) { return !prepare_only && got_to_the_end && !stopped; }
+/// after which a start loads at create calls and builds nothing itself. Only a warm that got to its end. The preparation's own
+/// process (prepare_only: --prepare-shaders) leaves it too, unless prepare_leaves is false (RX_VK_PREPARE_LEAVES_MARKER=0):
+/// with the driver's own cache the play process uses, the cache the preparation writes answers every ask of the play that
+/// follows (NVIDIA 621.47, Windows: 39,334 of 39,334 at its first start, none compiled; the first start 28 s to the title
+/// without the marker, 5.4 s with it), and every marked start asks a sample of the caches first (vk_draw.cpp
+/// notes_lost_by_driver) and builds them again before the title when they lost them (a driver update, an emptied or another
+/// folder of the driver's: 0 of 48). The preparation left none before: the "0 of 32" that decided it came from a preparation and
+/// a play with two different NVIDIA cache folders
+inline bool leaves_marker(bool prepare_only, bool prepare_leaves, bool got_to_the_end, bool stopped) {
+    return (!prepare_only || prepare_leaves) && got_to_the_end && !stopped;
+}
 } // namespace warm_bounded

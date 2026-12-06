@@ -11,6 +11,8 @@ stand-ins for the program cache and the plan:
 - "listed": the plan's programs this install has, and no others; a key the plan names with no program is not one;
 - a plan of every program ("all", or "listed" with no list): every kept program;
 - "none": none.
+And the marker's writer, cut out with them: the preparation's own process leaves the marker too, unless
+RX_VK_PREPARE_LEAVES_MARKER=0 (a play process leaves it either way).
 No game or GPU is needed.
 
 python -I -B tests/test_precompile_warm_computes.py [--cxx g++]
@@ -36,16 +38,23 @@ FIXTURE = r'''
 #include <unordered_set>
 #include <string>
 #include <vector>
+#include "warm_bounded.h"
 
 @MIX@
 @PLAN@
 static ComputePlan plan_now;
 const ComputePlan& compute_warm_plan() { return plan_now; }
-static bool preparing = false;
+static bool preparing = false, prep_leaves = true;   // (LONGSHOT_PREPARE_ONLY; RX_VK_PREPARE_LEAVES_MARKER, on unless 0)
 static uint64_t program_cache_stamp() { return 42; }
 static bool pipelines_stamp_ok(uint64_t stamp) { return stamp == 42; }
 static std::string precompile_built_path() { return "notes.built"; }
 static bool env_on(const char*) { return preparing; }
+static bool env_on_or(const char* name, int def) { return std::strcmp(name, "RX_VK_PREPARE_LEAVES_MARKER") ? def != 0 : prep_leaves; }
+static bool marker_there() {
+    FILE* f = std::fopen(precompile_built_path().c_str(), "rb");
+    if (f) std::fclose(f);
+    return f != nullptr;
+}
 @WRITE@
 @READ@
 std::vector<uint64_t> program_cache_compute_keys() { return {11, 22, 33, 44}; }
@@ -110,6 +119,19 @@ int main() {
     preparing = false;
     check(precompile_covers_notes(), "ordinary start discarded its legacy marker");
 
+    // (the preparation's own process leaves the marker too; with RX_VK_PREPARE_LEAVES_MARKER=0 it leaves none, as before)
+    std::remove(precompile_built_path().c_str());
+    preparing = true, prep_leaves = false;
+    precompile_built_write(3, plan_now.coverage());
+    check(!marker_there(), "RX_VK_PREPARE_LEAVES_MARKER=0: the preparation left the marker");
+    prep_leaves = true;
+    precompile_built_write(3, plan_now.coverage());
+    check(marker_there() && precompile_covers_notes(), "the preparation left no marker of its warm");
+    preparing = false, prep_leaves = false;
+    std::remove(precompile_built_path().c_str());
+    precompile_built_write(3, plan_now.coverage());
+    check(marker_there(), "RX_VK_PREPARE_LEAVES_MARKER=0 kept a play process from leaving the marker");
+
     std::printf(fails ? "precompile warm computes: FAILED\n" : "precompile warm computes: ok\n");
     return fails ? 1 : 0;
 }
@@ -132,7 +154,8 @@ def main():
                    .replace("@WRITE@", block(draw, "void precompile_built_write("))
                    .replace("@READ@", block(draw, "bool precompile_covers_notes() {")))
         src.write_text(fixture, encoding="utf-8")
-        subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(exe)], check=True)
+        subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-pthread", "-I", str(ROOT / "gpu/vk"), str(src),
+                        "-o", str(exe)], check=True)
         subprocess.run([str(exe)], cwd=tmp, check=True, timeout=60)
 
 

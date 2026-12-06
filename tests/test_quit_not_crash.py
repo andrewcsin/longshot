@@ -131,7 +131,7 @@ void warm() {
 @WARM_HEAD@
     work();
     const bool all = !prepare_stopped();
-    static const bool prepare_only = false;
+    static const bool prepare_only = false, prepare_leaves = true;
     const size_t total = refs.size();
 @WARM_TAIL@
 }

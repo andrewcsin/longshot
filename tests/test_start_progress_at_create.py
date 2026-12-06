@@ -8,7 +8,8 @@ is cut from the source and run with stand-ins for the two passes, its progress i
 - after the warm, while the second pass works, the bar is under 100% and still moving; it reaches 100% at its end;
 - with no steps counted for the second pass before it (none found, or the count wrong), still under 100% until it ends;
 - a start whose notes are covered already runs the second pass alone, from 0;
-- a --prepare-shaders run (no second pass) still ends its warm at 100%;
+- a --prepare-shaders run (no second pass: its warm leaves the marker, and it loads nothing at create calls after) still
+  ends its warm at 100%;
 - a start that falls through to RX_VK_LOAD=start's path gets its own progress back;
 - the second pass's steps counted before it (start_steps::create_steps) as precompile_at_create counts them: every variant
   of each key whose records program_cache_load_some(..., fallbacks) takes, those in memory already under that key, and the
@@ -81,7 +82,7 @@ static size_t program_cache_fallback_steps() { return steps_guess; }
 static void precompile_warm(Progress progress) {
     for (size_t d = 0; d <= warm_n; d += 997) if (progress) progress(d, warm_n);
     if (progress) progress(warm_n, warm_n);
-    covered = warm_leaves_marker && !prepare_only;
+    covered = warm_leaves_marker;   // (the preparation's own warm leaves it too: warm_bounded.h leaves_marker)
 }
 static void precompile_at_create(Progress progress) {
     if (!create_n) return;   // (no workers, no progress: bounded_wait's kDone)
@@ -132,7 +133,7 @@ int main() {
     reset(true, false);
     run(tick);
     CHECK(!after_warm.empty() && after_warm.front() < 0.05 && bar.fraction() == 1.0);
-    // (a --prepare-shaders run: the warm alone, at 100% when it ends)
+    // (a --prepare-shaders run: the warm alone, at 100% when it ends; it left the marker and loads nothing at create calls after)
     reset(false, true);
     run(tick);
     CHECK(after_warm.empty() && bar.fraction() == 1.0);

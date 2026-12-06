@@ -19,8 +19,9 @@ def check_source():
     start = draw.index("void precompile_warm(void (*progress)(size_t done, size_t total)) {")
     warm = draw[start:draw.index("\n}\n", start)]
     for needle in ("warm_bounded::run(", "program_cache_borrow(", "vkDestroyPipeline(dev.device, made, nullptr);",
-                   "warm_bounded::leaves_marker(prepare_only, all, prepare_stopped())) precompile_built_write(total, compute_warm_plan().coverage());",
+                   "warm_bounded::leaves_marker(prepare_only, prepare_leaves, all, prepare_stopped())) precompile_built_write(total, compute_warm_plan().coverage());",
                    'static const bool prepare_only = env_on("LONGSHOT_PREPARE_ONLY");',
+                   'static const bool prepare_leaves = env_on_or("RX_VK_PREPARE_LEAVES_MARKER", 1);',
                    "program_cache_compute_keys()", "cached_compute(&ci, &made)"):
         if needle not in warm:
             raise SystemExit("precompile_warm no longer has: " + needle)
@@ -41,8 +42,16 @@ def check_source():
     run = run[:run.index("const auto t0 = std::chrono::steady_clock::now();")]
     if "const bool warms = !precompile_covers_notes();" not in run or "if (warms) precompile_warm(progress ? start_steps::warm : nullptr);" not in run:
         raise SystemExit("precompile_run does not warm the notes before a load at create")
-    # (the marker is the play process's alone: the preparation's own process warms, leaves none, and does not go on to load
-    # at create calls or to the keep-everything precompile; and a start that dropped the pipeline cache's files drops the marker)
+    # (the marker is left by the preparation's own process too, unless RX_VK_PREPARE_LEAVES_MARKER=0, through the one rule in
+    # every writer; that process does not go on to load at create calls after its warm, or to the keep-everything precompile;
+    # and a start that dropped the pipeline cache's files drops the marker)
+    rule = 'if (!warm_bounded::leaves_marker(env_on("LONGSHOT_PREPARE_ONLY"), env_on_or("RX_VK_PREPARE_LEAVES_MARKER", 1), true, false)) return;'
+    for writer in ("void precompile_built_write(", "void precompile_built_whole() {"):
+        body = draw[draw.index(writer):draw.index("\n}\n", draw.index(writer))]
+        if rule not in body:
+            raise SystemExit(writer + " decides by another rule than warm_bounded::leaves_marker whether this process leaves the marker")
+    if 'if (precompile_covers_notes() && !(warms && env_on("LONGSHOT_PREPARE_ONLY"))) {' not in run:
+        raise SystemExit("the preparation's own process goes on to load at create calls after the warm that left its marker")
     if warm.count("precompile_built_write(") != 2 or warm.index("pipeline_cache_save(true);") > warm.index("warm_bounded::leaves_marker("):
         raise SystemExit("precompile_warm writes the marker by another way than warm_bounded::leaves_marker, or before the cache is saved")
     # (the record says the file holds them only from the warm that built them and saved: not from the start that gave up on it)

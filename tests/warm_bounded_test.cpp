@@ -49,12 +49,15 @@ int main() {
     bounded(2000, 6);
     bounded(300, 0);   // (no thread count: one)
     stopped();
-    // the marker: only a warm that got to its end in a process that plays; never the preparation's own process
-    expect(warm_bounded::leaves_marker(false, true, false), "warm_bounded::leaves_marker(false, true, false)");
-    expect(!warm_bounded::leaves_marker(true, true, false), "!warm_bounded::leaves_marker(true, true, false)");    // (--prepare-shaders: its cache does not answer the game's asks)
-    expect(!warm_bounded::leaves_marker(false, false, false), "!warm_bounded::leaves_marker(false, false, false)");  // (not through)
-    expect(!warm_bounded::leaves_marker(false, true, true), "!warm_bounded::leaves_marker(false, true, true)");    // (the window was closed)
-    expect(!warm_bounded::leaves_marker(true, false, true), "!warm_bounded::leaves_marker(true, false, true)");
+    // the marker: only a warm that got to its end; the preparation's own process too, unless RX_VK_PREPARE_LEAVES_MARKER=0
+    expect(warm_bounded::leaves_marker(false, true, true, false), "warm_bounded::leaves_marker(false, true, true, false)");
+    expect(warm_bounded::leaves_marker(false, false, true, false), "warm_bounded::leaves_marker(false, false, true, false)");   // (the switch is the preparation's alone)
+    expect(warm_bounded::leaves_marker(true, true, true, false), "warm_bounded::leaves_marker(true, true, true, false)");     // (--prepare-shaders: its cache answers the game's asks)
+    expect(!warm_bounded::leaves_marker(true, false, true, false), "!warm_bounded::leaves_marker(true, false, true, false)");  // (RX_VK_PREPARE_LEAVES_MARKER=0: as before)
+    expect(!warm_bounded::leaves_marker(false, true, false, false), "!warm_bounded::leaves_marker(false, true, false, false)");  // (not through)
+    expect(!warm_bounded::leaves_marker(true, true, false, false), "!warm_bounded::leaves_marker(true, true, false, false)");    // (a preparation not through)
+    expect(!warm_bounded::leaves_marker(false, true, true, true), "!warm_bounded::leaves_marker(false, true, true, true)");    // (the window was closed)
+    expect(!warm_bounded::leaves_marker(true, true, true, true), "!warm_bounded::leaves_marker(true, true, true, true)");     // (a preparation stopped)
     if (failures) return std::printf("%d checks failed\n", failures), 1;
     std::printf("warm_bounded: ok\n");
     return 0;

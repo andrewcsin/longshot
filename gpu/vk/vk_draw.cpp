@@ -48,6 +48,7 @@
 #include "pipeline_cache_file.h"
 #include "vk_draw.h"
 #include "vk_direct_ctx.h"   // (TLS_OBJECT: this file's per-thread objects, in the context the thread works in)
+#include "census.h"         // (RX_VK_CENSUS: each draw's and dispatch's tuple counted, census_note)
 #ifdef TRACY_ENABLE
 #include "../../host/hos_tracy.h"   // (LONGSHOT_TRACY: the profiler's zones; nothing in any other build)
 #endif
@@ -11415,6 +11416,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         cp = program_for(s, d.mesh ? ProgramKind::Mesh : ProgramKind::Graphics, types, actor_turf);
     }
     if (use.on) use.program(cp, cp && cp->ready.load(std::memory_order_acquire));
+    if (census_on()) [[unlikely]] census_note(s, census_draw_args(d), cp ? cp->key : 0);   // (RX_VK_CENSUS: before any skip)
     {   // (longshot, a test) RX_VK_NO_MESH=1: task / mesh draws left out, to see what they draw; =2: the others left out
         static const int no_mesh = getenv("RX_VK_NO_MESH") ? atoi(getenv("RX_VK_NO_MESH")) : 0;
         if ((no_mesh == 1 && d.mesh) || (no_mesh == 2 && !d.mesh)) return;
@@ -15273,6 +15275,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     const bool want_actor_turf = blade_writer.actor_turf;
     const Program* cp = program_for(s, ProgramKind::Compute, types, want_actor_turf);
     if (use.on) use.program(cp, cp && cp->ready.load(std::memory_order_acquire));
+    if (census_on()) [[unlikely]] census_note(s, census_dispatch_args(x, y, z, indirect), cp ? cp->key : 0);   // (RX_VK_CENSUS)
     dclock.t_prog = slow_dispatch_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     // (a program still being translated is waited for, as a draw's is: a dispatch left out is work never done again.
     // MKW updates its terrain height clipmaps a region at a time as the camera moves, and makes its sky's tables

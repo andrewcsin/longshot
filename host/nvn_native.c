@@ -1429,7 +1429,7 @@ static void pool_put(void *b, unsigned cls) {
    object (guest memory). The object holds its slot's number; a slot names the object it belongs to, so a slot number
    that is not the object's own is not used: the object gets a new slot, as an object never initialized does. Slots are
    in chunks that are never freed, so a lookup needs no lock (a command buffer records on one thread at a time). */
-typedef struct { uint64_t owner; uint8_t *seg, *cur, *end; } cmd_rec;
+typedef struct { uint64_t owner; uint8_t *seg, *cur, *end; uint32_t scope; } cmd_rec;   /* (scope: HOS_NVN_SCOPE's, scope_call) */
 #define CMD_CHUNK_BITS 10
 #define CMD_CHUNKS 4096u                     /* (4M command buffers at once) */
 static cmd_rec *volatile cmd_chunks[CMD_CHUNKS];
@@ -1765,6 +1765,16 @@ NV(nvnCommandBufferGetCommandMemorySize) { RET(CB(P(0))->game_size); }
 NV(nvnCommandBufferGetCommandMemoryUsed) { const nvn_cmd *o = CB(P(0)); RET(o->hw_used < o->game_size ? o->hw_used : o->game_size); }
 NV(nvnCommandBufferGetCommandMemoryFree) { const nvn_cmd *o = CB(P(0)); RET(o->game_size - (o->hw_used < o->game_size ? o->hw_used : o->game_size)); }
 
+/* (longshot) HOS_NVN_SITES=1: a recording begins with NOP_CENSUS_SITE holding its BeginRecording return address and ends
+   with one holding 0, for the renderer's draw-tuple census (gpu/vk/census.h). Neither counts in GetCommandMemoryUsed, as
+   BEGIN and END do not: the game sizes heaps from it. Unset: nothing recorded */
+static int nvn_sites_on(void) { static int v = -1; if (v < 0) v = env_on("HOS_NVN_SITES"); return v; }
+static void census_site_rec(nvn_cmd *o, uint64_t site) {
+    uint8_t *p = cmd_alloc(o, 16);
+    put_hdr(p, NOP_CENSUS_SITE, 16);
+    memcpy(p + 8, &site, sizeof site);
+    o->hw_used -= 16;
+}
 NV(nvnCommandBufferBeginRecording) {
     nvn_cmd *o = CB(P(0));
     if (o->recording) hos_log("nvn: BeginRecording while recording");
@@ -1775,6 +1785,7 @@ NV(nvnCommandBufferBeginRecording) {
     uint8_t *p = cmd_alloc(o, 8);
     put_hdr(p, NOP_BEGIN, 8);
     o->hw_used -= 8;   /* BEGIN / END have no hardware equivalent */
+    if (nvn_sites_on()) census_site_rec(o, c->x[30]);
     o->hw_start = o->hw_used;
 }
 /* the recording, BEGIN to END, is contiguous in the command buffer's segment: one copy of it */
@@ -1815,6 +1826,7 @@ NV(nvnCommandBufferEndRecording) {
     HT_ZONE_TEXTF(tz, "lr %#llx", (unsigned long long)c->x[30]);
 #endif
     nvn_cmd *o = CB(P(0));
+    if (nvn_sites_on()) census_site_rec(o, 0);
     uint8_t *p = cmd_alloc(o, 8);
     put_hdr(p, NOP_END, 8);
     o->hw_used -= 8;
@@ -1900,6 +1912,7 @@ static void inline_recording(nvn_cmd *o, uint64_t h) {
     r->cur += n;
     o->cmd_used += n;
     o->hw_used += n;
+    if (nvn_sites_on()) o->hw_used -= 2 * 16;   /* (its two site ops: census_site_rec) */
     o->last_rec = 0;
 }
 NV(nvnCommandBufferCallCommands) {
@@ -3896,6 +3909,86 @@ static void unimplemented(Ctx *c, void *name) {
     RET(strstr((const char *)name, "Initialize") ? 1 : 0);
 }
 static int cmp_impl(const void *a, const void *b) { return strcmp(((const nvn_impl *)a)->name, ((const nvn_impl *)b)->name); }
+
+/* (longshot) HOS_NVN_SCOPE=<hex>[,<hex>...] (up to 16 BeginRecording return addresses): the NVN procs that record into the
+   recordings begun there. The command buffer procs and QueuePresentTexture are handed out wrapped (scope_call). A call on a
+   command buffer whose recording began at a listed site logs once for each (site, proc, caller) "nvn: scope <site> <proc>
+   from <lr>" (a call after EndRecording counts for that recording until the next BeginRecording); each present logs, for
+   each site, the recordings begun there and the calls on them since the present before: "nvn: scope <site> frame <n>: <k>
+   recordings, <m> calls". The engine port's scope work reads both (E1). Unset: the procs are handed out as they are */
+#define SCOPE_MAX 16
+#define SCOPE_SEEN 8192u   /* (the (site, proc, caller) set's slots: half of them at most are taken) */
+static uint64_t scope_sites[SCOPE_MAX];
+static int nscope;
+static volatile LONG64 scope_recs[SCOPE_MAX], scope_calls[SCOPE_MAX];
+typedef struct { const char *proc; uint64_t lr; int site; } scope_key;
+static scope_key scope_seen[SCOPE_SEEN];
+static unsigned nscope_seen;
+static SRWLOCK scope_lock = SRWLOCK_INIT;
+static int scope_on(void) {   /* (first asked under nvn_native_proc's lock, before any wrapped call) */
+    static int v = -1;
+    if (v < 0) {
+        for (const char *s = getenv("HOS_NVN_SCOPE"); s && *s && nscope < SCOPE_MAX;) {
+            char *end;
+            const uint64_t a = strtoull(s, &end, 16);
+            if (end == s) break;
+            if (a) scope_sites[nscope++] = a;
+            s = *end == ',' ? end + 1 : end;
+        }
+        v = nscope > 0;
+        if (v) hos_log("nvn: scope: %d recording sites watched (HOS_NVN_SCOPE)", nscope);
+    }
+    return v;
+}
+static void scope_note(int k, const char *proc, uint64_t lr) {
+    unsigned i = (unsigned)((((uint64_t)(uintptr_t)proc ^ lr * 31 ^ (uint64_t)k) * 0x9E3779B97F4A7C15ull) >> 51) & (SCOPE_SEEN - 1);
+    int fresh = 0, full = 0;
+    AcquireSRWLockExclusive(&scope_lock);
+    for (;; i = (i + 1) & (SCOPE_SEEN - 1)) {
+        scope_key *e = &scope_seen[i];
+        if (e->proc == proc && e->lr == lr && e->site == k) break;
+        if (e->proc) continue;
+        if (nscope_seen < SCOPE_SEEN / 2) e->proc = proc, e->lr = lr, e->site = k, nscope_seen++, fresh = 1;
+        else full = nscope_seen++ == SCOPE_SEEN / 2;   /* (told once) */
+        break;
+    }
+    ReleaseSRWLockExclusive(&scope_lock);
+    if (fresh)
+        hos_log("nvn: scope %llx %s from %llx", (unsigned long long)scope_sites[k], proc, (unsigned long long)lr);
+    if (full) hos_log("nvn: scope: more than %u (site, proc, caller) seen: the rest not logged", SCOPE_SEEN / 2);
+}
+static void scope_present(void) {
+    static volatile LONG64 frame;
+    const long long n = (long long)InterlockedIncrement64(&frame);
+    for (int k = 0; k < nscope; k++)
+        hos_log("nvn: scope %llx frame %lld: %lld recordings, %lld calls", (unsigned long long)scope_sites[k], n,
+                (long long)InterlockedExchange64(&scope_recs[k], 0), (long long)InterlockedExchange64(&scope_calls[k], 0));
+}
+static void scope_call(Ctx *c, void *impl) {
+    const nvn_impl *f = (const nvn_impl *)impl;
+    const uint64_t cb = c->x[0], lr = c->x[30];   /* (before the call: it returns in x0) */
+    f->fn(c, NULL);
+    if (f->fn == n_nvnQueuePresentTexture) {
+        scope_present();
+        return;
+    }
+    const nvn_cmd *o = cb ? (const nvn_cmd *)hos_guest_range(cb, sizeof(nvn_cmd)) : NULL;
+    cmd_rec *r = o && o->magic == NVN_MAGIC('C', 'M', 'D', 'B') ? cmd_slot(o->slot) : NULL;
+    if (!r || r->owner != cb) return;
+    if (f->fn == n_nvnCommandBufferBeginRecording) {
+        r->scope = 0;
+        for (int k = 0; k < nscope; k++)
+            if (scope_sites[k] == lr) r->scope = (uint32_t)k + 1;
+        if (r->scope) InterlockedIncrement64(&scope_recs[r->scope - 1]);
+    }
+    if (!r->scope) return;
+    InterlockedIncrement64(&scope_calls[r->scope - 1]);
+    scope_note((int)r->scope - 1, f->name, lr);
+}
+static int scope_wraps(const nvn_impl *f) {
+    return scope_on() && (!strncmp(f->name, "nvnCommandBuffer", 16) || f->fn == n_nvnQueuePresentTexture);
+}
+
 uint64_t nvn_native_proc(const char *name) {
     static nvn_impl *sorted;
     static uint64_t *addr;
@@ -3914,7 +4007,7 @@ uint64_t nvn_native_proc(const char *name) {
     uint64_t a;
     if (f) {
         const size_t i = (size_t)(f - sorted);
-        if (!addr[i]) addr[i] = hos_hostcall(f->name, f->fn, NULL);
+        if (!addr[i]) addr[i] = scope_wraps(f) ? hos_hostcall(f->name, scope_call, (void *)f) : hos_hostcall(f->name, f->fn, NULL);
         a = addr[i];
     } else {   /* asked for, maybe never called: it stops the game only when called */
         static struct { char *name; uint64_t a; } *un;

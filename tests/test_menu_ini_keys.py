@@ -474,7 +474,8 @@ MOVED = {
 RETIRED = {
     "discord_status": "game:DISCORD",
     # The old Rayleigh keys did not drive the combined scattering control.
-    **{f"fog_{layer}_rayleigh": FROZEN[f"fog_{layer}_rayleigh"] for layer in ("ground", "sky")},
+    "fog_ground_rayleigh": FROZEN["fog_ground_rayleigh"],   # (a key a line: longshot-game's settings_now test reads them)
+    "fog_sky_rayleigh": FROZEN["fog_sky_rayleigh"],
 }
 # (the system mods' rows that save no line: the cheats mod's rows, which hold for the run only (game/mods/cheats
 # settings.rs PER_RUN), and the HUD's Reset button)

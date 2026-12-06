@@ -96,6 +96,9 @@ void hos_guest_mark(uint64_t a, unsigned size);
 /* The `n` guest bytes at `a` copied into `dst` without faulting: 1, or 0 when the range is not all in the window
    or (Windows) a page of it has no memory behind it now (`ReadProcessMemory` on the own process). */
 int hos_mem_copy_out(uint64_t a, void *dst, uint64_t n);
+/* Copies the bytes a lifted load would read, including first touch. Declines below guest 0x100000
+   or unless the whole range fits the guest window. */
+int hos_hook_read(uint64_t a, void *dst, uint64_t n);
 /* Sleeps while the guest word at `a` holds `expected`, at most `ms` (`u32::MAX`: no limit): 1 woken or changed, 0
    the time ran out (or no wait on this system, or no word there). */
 int hos_guest_wait32(uint64_t a, uint32_t expected, uint32_t ms);

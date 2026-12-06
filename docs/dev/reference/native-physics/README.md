@@ -123,9 +123,10 @@ None was given game code, its disassembly or a dump; the expected bytes of a fai
 run could see, and only through that output. `BRIEF.md` in each folder holds the prompt of every pass that wrote the
 kernel, first pass first.
 
-Every kernel here is a single pass given its kit alone. Where a kit was amended after an earlier kernel was written
-(the flush-to-zero class, the body box's QC, the support point's ties), that kernel was replaced by a fresh run from
-the amended kit; amendment passes handed the earlier kernel are not used.
+The kernels began as fresh passes given their kits alone. Where a kit was amended after an earlier kernel was
+written (the flush-to-zero class, the body box's QC, the support point's ties), a fresh run from the amended kit
+replaced that kernel. The support speed pass used the fresh Grok kernel from `support-fresh-grok-a2e09501`
+(session `01a2486e-f0a8-7270-b616-387c91a9f0f0`) as its starting point.
 
 | Kernel | Run | Session |
 |---|---|---|
@@ -134,7 +135,7 @@ the amended kit; amendment passes handed the earlier kernel are not used.
 | `physics_bodybox.c` | Codex gpt-6.2-astra: `bodybox-fresh-astra-b3fa7387`, a single fresh pass from the amended kit | `01a24828-3d05-7fa2-9b31-0a369843cd3b` |
 | `physics_contact.c` | Codex gpt-6.2-astra: `contact-astra-b4e194c8` | `01a246f2-d6c3-70d2-abfa-d93db23e415c` |
 | `physics_epabox.c` | Codex gpt-6.2-sol: `epabox-sol-45dbf2ff` (a fresh run after the first, `epabox-sol-57804b68`, met an error in the kit, since fixed) | `01a24755-c0f5-7562-b26a-112fe034e681` |
-| `physics_support.c` | Grok grok-4.7: `support-fresh-grok-a2e09501`, a single fresh pass from the kit as extended for ties of subnormal products under flush to zero | `01a2486e-f0a8-7270-b616-387c91a9f0f0` |
+| `physics_support.c` | Codex gpt-6.2-astra, `supspeed-fresh-astra-1`. Speed pass on the fresh kernel from the amended kit | `01a2494e-b63e-7ec1-ac86-b873de5f28a1` |
 | `physics_relxf.c` | Grok grok-4.7: `relxf-fresh-grok-b4e2eb8d`, a single fresh pass from the amended kit | `01a2489c-1bb3-7601-a9b7-e5c4326c929f` |
 | `physics_triangle.c` | Codex gpt-6.2-sol: `triangle-fresh-sol-76d908a2`, a single fresh pass from the amended kit | `01a2483e-2ad8-7bb1-806b-c53e74b930a2` |
 
@@ -153,7 +154,7 @@ either wording).
    FPCR 0 and FZ, data at 64 GB and just below 2^39, the x86-64-v3 and plain x86-64 builds: 0 mismatches (the world box
    on its check as it stood, then no answer to the flush-to-zero class on the amended one), and each kit's planted
    faults caught by its check (the support point's check extended for ties of subnormal products under flush to
-   zero).
+   zero). The support speed pass subsequently passed all 16 configurations in its exactness gate.
 2. **The hooks against the game's routines**: the crate's own callbacks (on the stand-in host, through
    `game_sites::Handler`), started from every state the kits' checks start the game's routine from (their case
    generators and probes, both float modes, both placements), against Unicorn running the game's routine from the
@@ -161,7 +162,8 @@ either wording).
    routine's frame below the entry stack pointer aside), x19-x29, SP, the low halves of v8-v15 and the triangle's x0
    equal to the Arm's; every other register as given; FPSR as given, ORed with QC where the Arm raised it. Declined:
    nothing written, every register as given. A call the Arm faults on is never answered. A broken copy of each kernel
-   (a corner, a word or a write wrong or dropped) shows mismatches through the same path.
+   (a corner, a word or a write wrong or dropped) shows mismatches through the same path. The support hook proof
+   used the original fresh kernel.
 3. **In the game**: not run yet (`HOS_NATIVE_PHYSICS=check`, below).
 
 The checks are not in this repository: they need a dump of the game.

@@ -1,311 +1,440 @@
 #include "physics_support.h"
+#include <immintrin.h>
 #include <string.h>
 
 #pragma STDC FP_CONTRACT OFF
 
-#define LIM (1ull << 39)
-#define MIN_NORMAL_BITS 0x00800000u
+#define WINDOW (UINT64_C(1) << 39)
+#define INLINE static inline __attribute__((always_inline))
 
-#if defined(__GNUC__)
-#define AI static inline __attribute__((always_inline))
-#define NI __attribute__((noinline))
-#else
-#define AI static inline
-#define NI
-#endif
+typedef struct {
+    const PhysicsSupportCall *call;
+    const unsigned char *vertices, *round;
+    uint32_t count, padding;
+    __m128 direction;
+} Shape;
 
-AI uint32_t fbits(float f) {
-    uint32_t u;
-    memcpy(&u, &f, 4);
-    return u;
+INLINE void *span(const PhysicsSupportCall *c, uint64_t addr, uint64_t size)
+{
+    return addr <= WINDOW - size ? c->range(addr, size) : NULL;
 }
 
-AI float ffrom(uint32_t u) {
-    float f;
-    memcpy(&f, &u, 4);
-    return f;
+INLINE void *table_span(const PhysicsSupportCall *c, uint64_t addr,
+                        unsigned offset, unsigned size)
+{
+    return addr <= WINDOW - offset - size ? c->range(addr + offset, size) : NULL;
 }
 
-AI uint32_t load_u32(const void *p) {
-    uint32_t u;
-    memcpy(&u, p, 4);
-    return u;
+INLINE uint32_t word(const void *p)
+{
+    uint32_t value;
+    memcpy(&value, p, sizeof value);
+    return value;
 }
 
-AI int32_t load_i32(const void *p) {
-    int32_t v;
-    memcpy(&v, p, 4);
-    return v;
+INLINE float as_float(uint32_t bits)
+{
+    float value;
+    memcpy(&value, &bits, sizeof value);
+    return value;
 }
 
-static void *gmap(const PhysicsSupportCall *c, uint64_t addr, uint64_t len) {
-    if (len == 0 || addr >= LIM || len > LIM - addr)
-        return 0;
-    return c->range(addr, len);
+INLINE uint32_t as_bits(float value)
+{
+    return word(&value);
 }
 
-static void *gmap_at(const PhysicsSupportCall *c, uint64_t base, uint64_t off, uint64_t len) {
-    if (base > UINT64_MAX - off)
-        return 0;
-    return gmap(c, base + off, len);
+INLINE float flush(float value)
+{
+    uint32_t bits = as_bits(value);
+    if ((bits & 0x7fffffffU) < 0x00800000U)
+        return as_float(bits & 0x80000000U);
+    return value;
 }
 
-/* Nonzero subnormal → signed zero. Normals, zeros, infinities and NaNs stay. */
-AI float flush_sub(float x) {
-    uint32_t u = fbits(x);
-    uint32_t m = u & 0x7fffffffu;
-    if (m - 1u < 0x007fffffu)
-        return ffrom(u & 0x80000000u);
-    return x;
+/* The host arithmetic is gradual. Resolve Arm NaN priority explicitly on
+   this path, including the default NaN from operations on infinities. */
+static float nan_result(float a, float b)
+{
+    uint32_t x = as_bits(a), y = as_bits(b);
+    unsigned nx = (x & 0x7fffffffU) > 0x7f800000U;
+    unsigned ny = (y & 0x7fffffffU) > 0x7f800000U;
+    if (nx && !(x & 0x00400000U)) return as_float(x | 0x00400000U);
+    if (ny && !(y & 0x00400000U)) return as_float(y | 0x00400000U);
+    if (nx) return a;
+    if (ny) return b;
+    return as_float(0x7fc00000U);
 }
 
-/* Zero, or a normal whose products with the same class cannot underflow or overflow. */
-AI int bits_fast(uint32_t b) {
-    uint32_t mag = b & 0x7fffffffu;
-    if (mag == 0u)
-        return 1;
-    uint32_t e = mag >> 23;
-    return (e - 65u) <= (189u - 65u);
-}
-
-static void mul_pair(float a, float b, int fz, int guard, int *hit, float *o) {
-    if (fz) {
-        a = flush_sub(a);
-        b = flush_sub(b);
-    }
+static float product(float a, float b, int fz, int *border)
+{
     float r = a * b;
-    uint32_t ur = fbits(r);
-    uint32_t mr = ur & 0x7fffffffu;
-    if (guard && mr == MIN_NORMAL_BITS) {
-        double e = (double)a * (double)b;
-        if (e < 0.0)
-            e = -e;
-        /* [2^-126 - 2^-150, 2^-126) rounds to ±min normal; Arm FTZ yields ±0. */
-        if (e < 0x1p-126) {
-            *hit = 1;
-            r = ffrom(ur & 0x80000000u);
+    if (r != r)
+        return nan_result(a, b);
+    if (!fz)
+        return r;
+    if ((as_bits(r) & 0x7fffffffU) == 0x00800000U) {
+        /* At this rounded magnitude the exact product only needs an upper
+           bound test. Its two 24-bit significands fit exactly in binary64. */
+        double exact = (double)a * (double)b;
+        if (exact > -0x1p-126 && exact < 0x1p-126) {
+            *border = 1;
+            return as_float(as_bits(r) & 0x80000000U);
         }
-    } else if (fz && mr != 0u && mr < MIN_NORMAL_BITS) {
-        r = ffrom(ur & 0x80000000u);
     }
-    *o = r;
+    return flush(r);
 }
 
-AI void project(float dx, float dy, float dz, int dfast,
-                     const uint8_t *vp, int fz, int guard, int *hit, float *out) {
-    uint32_t xb = load_u32(vp);
-    uint32_t yb = load_u32(vp + 4);
-    uint32_t zb = load_u32(vp + 8);
-    if (dfast && bits_fast(xb) && bits_fast(yb) && bits_fast(zb)) {
-        float px = dx * ffrom(xb);
-        float py = dy * ffrom(yb);
-        float pz = dz * ffrom(zb);
-        float h = px + py;
+static float sum(float a, float b, int fz)
+{
+    float r = a + b;
+    if (r != r)
+        return nan_result(a, b);
+    return fz ? flush(r) : r;
+}
+
+static float larger(float a, float b)
+{
+    if (a != a || b != b)
+        return nan_result(a, b);
+    if (a == b)
+        return as_float(as_bits(a) & as_bits(b)); /* Prefer +0. */
+    return a > b ? a : b;
+}
+
+enum ProductOrder { COORD_FIRST, DIR_FIRST, DIR_FIRST_Z_PLUS_XY };
+
+static float scalar_score(const unsigned char *vertex, const float dir[3],
+                          enum ProductOrder order, int fz, int *border)
+{
+    float p[3];
+    for (unsigned k = 0; k < 3; ++k) {
+        float x = as_float(word(vertex + 4 * k));
         if (fz)
-            h = flush_sub(h);
-        float s = h + pz;
-        if (fz)
-            s = flush_sub(s);
-        *out = s;
-        return;
+            x = flush(x);
+        p[k] = order == COORD_FIRST ? product(x, dir[k], fz, border)
+                                    : product(dir[k], x, fz, border);
     }
-    float px, py, pz;
-    mul_pair(dx, ffrom(xb), fz, guard, hit, &px);
-    mul_pair(dy, ffrom(yb), fz, guard, hit, &py);
-    mul_pair(dz, ffrom(zb), fz, guard, hit, &pz);
-    float h = px + py;
+    float xy = sum(p[0], p[1], fz);
+    return order == DIR_FIRST_Z_PLUS_XY ? sum(p[2], xy, fz) : sum(xy, p[2], fz);
+}
+
+static __attribute__((cold, noinline)) uint32_t scalar_select(const Shape *s, int *border)
+{
+    const unsigned n = s->count, start = ((n - 1) & 3) + 1;
+    const int fz = s->call->flush_to_zero != 0;
+    const unsigned char *v = s->vertices;
+    float dir[4], score[4];
+    uint32_t label[4];
+    _mm_storeu_ps(dir, s->direction);
     if (fz)
-        h = flush_sub(h);
-    float s = h + pz;
-    if (fz)
-        s = flush_sub(s);
-    *out = s;
-}
+        for (unsigned k = 0; k < 3; ++k)
+            dir[k] = flush(dir[k]);
 
-AI void consider(float *score, uint32_t *label, float s, uint32_t prop) {
-    if (s > *score) {
-        *score = s;
-        *label = prop;
-    } else if (s != s) {
-        *score = s;
+    if (n == 3) {
+        for (unsigned k = 0; k < 3; ++k)
+            score[k] = scalar_score(v + 12 * k, dir, DIR_FIRST_Z_PLUS_XY, fz, border);
+        float max = larger(score[2], larger(score[0], score[1]));
+        unsigned mask = (score[0] >= max) | ((score[1] >= max) << 1) | ((score[2] >= max) << 2);
+        return (uint32_t)(int32_t)s->call->tables.three_way[mask];
     }
-}
 
-static void fold(float sl, uint32_t ll, float sr, uint32_t lr, float *so, uint32_t *lo) {
-    if (sl >= sr) {
-        *so = sl;
-        *lo = ll;
+    memcpy(label, s->call->tables.first_label, sizeof label);
+    if (start == 1) {
+        score[0] = scalar_score(v, dir, DIR_FIRST, fz, border);
+        score[1] = score[2] = score[3] = score[0];
+        memset(label, 0, sizeof label);
+    } else if (start == 2) {
+        score[0] = scalar_score(v, dir, DIR_FIRST_Z_PLUS_XY, fz, border);
+        score[1] = scalar_score(v + 12, dir, DIR_FIRST, fz, border);
+        float padding = as_float(s->padding);
+        score[2] = score[3] = fz ? flush(padding) : padding;
     } else {
-        *so = sr;
-        *lo = lr;
+        for (unsigned k = 0; k < 4; ++k)
+            score[k] = scalar_score(v + 12 * k, dir, COORD_FIRST, fz, border);
     }
-    if (sl != sl || sr != sr)
-        *so = (sl != sl) ? sl : sr;
+
+    for (unsigned i = start; i < n; i += 4) {
+        for (unsigned k = 0; k < 4; ++k) {
+            float next = scalar_score(v + (size_t)(i + k) * 12, dir, COORD_FIRST, fz, border);
+            if (next > score[k])
+                label[k] = start + word(s->round + 16 + 4 * k)
+                                 + ((i - start) / 4) * word(s->round + 4 * k);
+            score[k] = larger(next, score[k]);
+        }
+    }
+    unsigned left = score[0] >= score[1] ? 0 : 1;
+    unsigned right = score[2] >= score[3] ? 2 : 3;
+    return larger(score[0], score[1]) >= larger(score[2], score[3]) ? label[left] : label[right];
 }
 
-NI static int emit(const PhysicsSupportCall *c, uint64_t base, uint32_t label,
-                const uint8_t *verts, uint32_t n, void *out, int hit) {
-    int32_t sl = (int32_t)label;
-    const void *src;
-    if (sl >= 0 && (uint32_t)sl < n) {
-        src = verts + (size_t)sl * 12u;
+/* Four xyz records fill three consecutive vector loads. */
+typedef struct { __m128 a, b, c; } Triples;
+
+INLINE Triples four(const unsigned char *v)
+{
+    return (Triples){_mm_loadu_ps((const float *)v),
+                     _mm_loadu_ps((const float *)(v + 16)),
+                     _mm_loadu_ps((const float *)(v + 32))};
+}
+
+INLINE Triples head(const Shape *s)
+{
+    const unsigned char *v = s->vertices;
+    if (s->count >= 4)
+        return four(v);
+    /* Fill unused lanes from mapped coordinates, including for an exact-end span. */
+    Triples t = {_mm_loadu_ps((const float *)v), _mm_setzero_ps(), _mm_setzero_ps()};
+    if (s->count == 3) {
+        t.b = _mm_loadu_ps((const float *)(v + 16));
+        t.c = _mm_set1_ps(as_float(word(v + 32)));
     } else {
-        int64_t addr = (int64_t)base + (int64_t)sl * 12;
-        if (addr < 0)
-            return PHYSICS_SUPPORT_RANGE;
-        void *vp = gmap(c, (uint64_t)addr, 12);
-        if (!vp)
-            return PHYSICS_SUPPORT_RANGE;
-        src = vp;
+        t.b = _mm_castsi128_ps(_mm_loadl_epi64((const __m128i *)(v + 16)));
+        t.b = _mm_movelh_ps(t.b, t.b);
+        t.c = t.a;
     }
-    if (hit)
-        return PHYSICS_SUPPORT_FLOAT;
-    unsigned char tmp[16];
-    memcpy(tmp, src, 12);
-    uint32_t tag = label | 0x3f000000u;
-    memcpy(tmp + 12, &tag, 4);
-    memcpy(out, tmp, 16);
+    return t;
+}
+
+#define SHUFFLE(a, b, i, j, k, l) _mm_shuffle_ps((a), (b), _MM_SHUFFLE(l, k, j, i))
+
+/* Adding 0x20000000 sets bit 30 for biased exponents 64 through 191,
+   independently of sign. The direction guard accepts exponents 96 through
+   158 and signed zeros. Nonzero product magnitudes lie in [2^-94, 2^97) and
+   are multiples of 2^-117. Neither addition can flush or overflow. */
+INLINE __m128 exponent_flag(__m128 x, int allow_zero)
+{
+    __m128 biased = _mm_castsi128_ps(_mm_add_epi32(_mm_castps_si128(x), _mm_set1_epi32(0x20000000)));
+    return allow_zero ? _mm_or_ps(biased, _mm_cmpeq_ps(x, _mm_setzero_ps())) : biased;
+}
+
+INLINE int all_regular(__m128 flags)
+{
+    __m128 sign = _mm_castsi128_ps(_mm_slli_epi32(_mm_castps_si128(flags), 1));
+    return _mm_movemask_ps(sign) == 15;
+}
+
+typedef struct { __m128 xy, z; } Terms;
+
+INLINE Terms products4(Triples t, __m128 xyzx, __m128 yzxy, __m128 zxyz,
+                      __m128 *ok, int allow_zero, int direction_first)
+{
+    __m128 a = exponent_flag(t.a, allow_zero);
+    __m128 b = exponent_flag(t.b, allow_zero);
+    __m128 c = exponent_flag(t.c, allow_zero);
+    *ok = _mm_and_ps(*ok, _mm_and_ps(a, _mm_and_ps(b, c)));
+
+    t.a = direction_first ? _mm_mul_ps(xyzx, t.a) : _mm_mul_ps(t.a, xyzx);
+    t.b = direction_first ? _mm_mul_ps(yzxy, t.b) : _mm_mul_ps(t.b, yzxy);
+    t.c = direction_first ? _mm_mul_ps(zxyz, t.c) : _mm_mul_ps(t.c, zxyz);
+    /* Crossing the two load boundaries uses five shuffles for all four dots. */
+    __m128 ab = SHUFFLE(t.a, t.b, 1, 2, 0, 1);
+    __m128 bc = SHUFFLE(t.b, t.c, 2, 3, 1, 2);
+    __m128 x = SHUFFLE(t.a, bc, 0, 3, 0, 2);
+    __m128 y = SHUFFLE(ab, bc, 0, 2, 1, 3);
+    __m128 z = SHUFFLE(ab, t.c, 1, 3, 0, 3);
+    return (Terms){_mm_add_ps(x, y), z};
+}
+
+INLINE __m128 choose(__m128 test, __m128 yes, __m128 no)
+{
+#ifdef __SSE4_1__
+    return _mm_blendv_ps(no, yes, test);
+#else
+    return _mm_or_ps(_mm_and_ps(test, yes), _mm_andnot_ps(test, no));
+#endif
+}
+
+/* UINT64_MAX requests another numerical path. Every 32-bit label fits. */
+INLINE uint64_t select_label(const Shape *s, int allow_zero)
+{
+    __m128 d = s->direction;
+    __m128i shifted = _mm_sub_epi32(_mm_castps_si128(d), _mm_set1_epi32(96 << 23));
+    __m128i dist = _mm_and_si128(shifted, _mm_set1_epi32(0x7fffffff));
+    __m128i outside = _mm_cmpgt_epi32(dist, _mm_set1_epi32((63 << 23) - 1));
+    __m128 bad = _mm_andnot_ps(_mm_cmpeq_ps(d, _mm_setzero_ps()), _mm_castsi128_ps(outside));
+    if (_mm_movemask_ps(bad) & 7)
+        return UINT64_MAX;
+
+    const unsigned n = s->count, rem = n & 3;
+    __m128 xyzx = SHUFFLE(d, d, 0, 1, 2, 0);
+    __m128 yzxy = SHUFFLE(d, d, 1, 2, 0, 1);
+    __m128 zxyz = SHUFFLE(d, d, 2, 0, 1, 2);
+    __m128 ok = _mm_castsi128_ps(_mm_set1_epi32(-1));
+    Terms head_terms = products4(head(s), xyzx, yzxy, zxyz, &ok, allow_zero,
+                                n == 3 || rem == 1 || rem == 2);
+    __m128 labels = _mm_castsi128_ps(_mm_loadu_si128((const __m128i *)s->call->tables.first_label));
+    if (n == 3) {
+        if (!all_regular(ok))
+            return UINT64_MAX;
+        __m128 best = _mm_add_ps(head_terms.z, head_terms.xy);
+        __m128 first = SHUFFLE(best, best, 0, 0, 0, 0);
+        __m128 second = SHUFFLE(best, best, 1, 1, 1, 1);
+        __m128 third = SHUFFLE(best, best, 2, 2, 2, 2);
+        __m128 max = _mm_max_ps(third, _mm_max_ps(first, second));
+        int mask = _mm_movemask_ps(_mm_cmpge_ps(best, max)) & 7;
+        return (uint32_t)(int32_t)s->call->tables.three_way[mask];
+    }
+    __m128 best = _mm_add_ps(head_terms.xy, head_terms.z);
+    unsigned start = ((n - 1) & 3) + 1;
+    if (rem == 1) {
+        best = SHUFFLE(best, best, 0, 0, 0, 0);
+        labels = _mm_setzero_ps();
+    } else if (rem == 2) {
+        if ((s->padding & 0x7fffffffU) > 0x7f800000U)
+            return UINT64_MAX;
+        best = _mm_move_ss(best, _mm_add_ss(head_terms.z, head_terms.xy));
+        float pad = as_float(s->padding);
+        best = _mm_movelh_ps(best, _mm_set1_ps(s->call->flush_to_zero ? flush(pad) : pad));
+    }
+    if (n > 4) {
+        __m128i step = _mm_loadu_si128((const __m128i *)s->round);
+        __m128i next = _mm_add_epi32(_mm_set1_epi32(start),
+                             _mm_loadu_si128((const __m128i *)(s->round + 16)));
+        unsigned groups = (n - 1) >> 2;
+        const unsigned char *p = s->vertices + 12 * start;
+        do {
+            Terms terms = products4(four(p), xyzx, yzxy, zxyz, &ok, allow_zero, 0);
+            __m128 scores = _mm_add_ps(terms.xy, terms.z);
+            labels = choose(_mm_cmpgt_ps(scores, best), _mm_castsi128_ps(next), labels);
+            best = _mm_max_ps(scores, best);
+            next = _mm_add_epi32(next, step);
+            p += 48;
+        } while (--groups);
+    }
+    if (!all_regular(ok))
+        return UINT64_MAX;
+    /* Lanes 0 and 2 hold the two pair winners after the inclusive comparison. */
+    __m128 swapped = SHUFFLE(best, best, 1, 0, 3, 2);
+    __m128 top = _mm_max_ps(best, swapped);
+    __m128 pair_labels = choose(_mm_cmpge_ps(best, swapped), labels, SHUFFLE(labels, labels, 1, 0, 3, 2));
+    uint32_t left = _mm_cvtsi128_si32(_mm_castps_si128(pair_labels));
+    uint32_t right = _mm_cvtsi128_si32(_mm_castps_si128(_mm_movehl_ps(pair_labels, pair_labels)));
+    return _mm_comige_ss(top, _mm_movehl_ps(top, top)) ? left : right;
+}
+
+INLINE int copy_point(const unsigned char *src, uint32_t label, void *out)
+{
+    uint32_t tag = label | 0x3f000000U;
+    uint64_t xy;
+    memcpy(&xy, src, 8);
+    uint32_t z = word(src + 8);
+    memcpy(out, &xy, 8);
+    memcpy((unsigned char *)out + 8, &z, 4);
+    memcpy((unsigned char *)out + 12, &tag, 4);
     return PHYSICS_SUPPORT_DONE;
 }
 
-int physics_support(const PhysicsSupportCall *call, uint32_t *raised) {
-    *raised = 0;
-
-    void *dmem = gmap(call, call->descriptor, 8);
-    if (!dmem)
+static __attribute__((noinline, cold)) int external_point(const PhysicsSupportCall *c,
+                                                          uint32_t label, void *out, int hit)
+{
+    /* Only modified labels need the guest base again. All inputs are still intact. */
+    const unsigned char *desc = span(c, c->descriptor, 8);
+    if (!desc)
         return PHYSICS_SUPPORT_RANGE;
-    int32_t disp = load_i32(dmem);
-    int32_t count = load_i32((const uint8_t *)dmem + 4);
+    uint64_t base = c->descriptor + (int64_t)(int32_t)word(desc);
+    const void *src = span(c, base + (int64_t)(int32_t)label * 12, 12);
+    if (!src)
+        return PHYSICS_SUPPORT_RANGE;
+    return hit ? PHYSICS_SUPPORT_FLOAT : copy_point(src, label, out);
+}
+
+INLINE int emit(const PhysicsSupportCall *c, const unsigned char *v, unsigned count,
+                void *out, uint32_t label, int hit)
+{
+    if (label >= count)
+        return external_point(c, label, out, hit);
+    return hit ? PHYSICS_SUPPORT_FLOAT : copy_point(v + (size_t)label * 12, label, out);
+}
+
+static __attribute__((noinline)) int slow_answer(const PhysicsSupportCall *c, unsigned n,
+    const unsigned char *v, const unsigned char *round, uint32_t padding, __m128 d, void *out)
+{
+    Shape s = {c, v, round, n, padding, d};
+    int hit = 0;
+    /* Retry the vector scan with signed zeros admitted by its exponent test. */
+    uint64_t choice = select_label(&s, 1);
+    if (choice != UINT64_MAX)
+        return emit(c, v, n, out, (uint32_t)choice, 0);
+    uint32_t label = scalar_select(&s, &hit);
+    return emit(c, v, n, out, label, hit);
+}
+
+INLINE int answer(const PhysicsSupportCall *c, int32_t count,
+                  const unsigned char *v, const void *dir, void *out)
+{
+    uint32_t label = 0;
+    if (count > 1) {
+        Shape s = {c, v, NULL, (uint32_t)count, 0, _mm_loadu_ps((const float *)dir)};
+        if ((count & 3) == 2) {
+            const void *p = table_span(c, c->tables.padding_block, 48, 8);
+            if (__builtin_expect(!p, 0))
+                return PHYSICS_SUPPORT_RANGE;
+            s.padding = word(p);
+        }
+        if (count > 4) {
+            s.round = table_span(c, c->tables.round_block, 64, 32);
+            if (__builtin_expect(!s.round, 0))
+                return PHYSICS_SUPPORT_RANGE;
+        }
+        uint64_t choice = select_label(&s, 0);
+        if (choice == UINT64_MAX)
+            return slow_answer(c, count, v, s.round, s.padding, s.direction, out);
+        label = (uint32_t)choice;
+    }
+    return emit(c, v, count, out, label, 0);
+}
+
+INLINE int read_header(const PhysicsSupportCall *c, const unsigned char *desc, int32_t *disp)
+{
+    int32_t count = (int32_t)word(desc + 4);
     if (count <= 0)
         return PHYSICS_SUPPORT_COUNT;
-    if (call->tables.grouping_verified == 0)
+    if (!c->tables.grouping_verified)
         return PHYSICS_SUPPORT_GROUPING;
-    if (disp == 0)
+    *disp = (int32_t)word(desc);
+    return *disp ? count : PHYSICS_SUPPORT_RANGE;
+}
+
+static __attribute__((noinline, cold)) int map_individually(const PhysicsSupportCall *c)
+{
+    const unsigned char *desc = span(c, c->descriptor, 8);
+    if (!desc)
         return PHYSICS_SUPPORT_RANGE;
-
-    uint32_t n = (uint32_t)count;
-    if (n > 0xffffffffu / 12u)
+    int32_t disp;
+    int count = read_header(c, desc, &disp);
+    if (count < 0)
+        return count;
+    uint64_t base = c->descriptor + (int64_t)disp;
+    uint64_t bytes = (uint64_t)count * 12;
+    const unsigned char *v = span(c, base, bytes);
+    const void *dir = span(c, c->direction, 16);
+    void *out = span(c, c->result, 16);
+    if (!v || !dir || !out)
         return PHYSICS_SUPPORT_RANGE;
-    int64_t base_s = (int64_t)call->descriptor + (int64_t)disp;
-    if (base_s < 0)
-        return PHYSICS_SUPPORT_RANGE;
-    uint64_t base = (uint64_t)base_s;
-    uint64_t nbytes = (uint64_t)n * 12ull;
-    if (base >= LIM || nbytes > LIM - base)
-        return PHYSICS_SUPPORT_RANGE;
+    return answer(c, count, v, dir, out);
+}
 
-    void *dirm = gmap(call, call->direction, 16);
-    if (!dirm)
-        return PHYSICS_SUPPORT_RANGE;
-    void *vertm = gmap(call, base, nbytes);
-    if (!vertm)
-        return PHYSICS_SUPPORT_RANGE;
-    void *outm = gmap(call, call->result, 16);
-    if (!outm)
-        return PHYSICS_SUPPORT_RANGE;
-
-    if (n == 1)
-        return emit(call, base, 0u, (const uint8_t *)vertm, n, outm, 0);
-
-    const uint8_t *V = (const uint8_t *)vertm;
-    float dx = ffrom(load_u32(dirm));
-    float dy = ffrom(load_u32((const uint8_t *)dirm + 4));
-    float dz = ffrom(load_u32((const uint8_t *)dirm + 8));
-    int dfast = bits_fast(fbits(dx)) && bits_fast(fbits(dy)) && bits_fast(fbits(dz));
-    int fz = call->flush_to_zero != 0;
-    int hit = 0;
-
-    float pad = 0.f;
-    uint32_t inc[4], off[4];
-    int need_pad = (n & 3u) == 2u;
-    int need_round = n >= 5u;
-    if (need_pad) {
-        void *padm = gmap_at(call, call->tables.padding_block, 48, 8);
-        if (!padm)
-            return PHYSICS_SUPPORT_RANGE;
-        pad = ffrom(load_u32(padm));
-        if (fz)
-            pad = flush_sub(pad);
-    }
-    if (need_round) {
-        void *rb = gmap_at(call, call->tables.round_block, 64, 32);
-        if (!rb)
-            return PHYSICS_SUPPORT_RANGE;
-        memcpy(inc, rb, 16);
-        memcpy(off, (const uint8_t *)rb + 16, 16);
-    }
-
-    if (n == 3u) {
-        float p0, p1, p2;
-        project(dx, dy, dz, dfast, V, fz, fz, &hit, &p0);
-        project(dx, dy, dz, dfast, V + 12, fz, fz, &hit, &p1);
-        project(dx, dy, dz, dfast, V + 24, fz, fz, &hit, &p2);
-        int mask;
-        if (p0 != p0 || p1 != p1 || p2 != p2) {
-            mask = 0;
-        } else {
-            float m01 = (p0 >= p1) ? p0 : p1;
-            float maximum = (p2 >= m01) ? p2 : m01;
-            mask = (p0 >= maximum) + 2 * (p1 >= maximum) + 4 * (p2 >= maximum);
-        }
-        uint32_t lab = (uint32_t)(int32_t)call->tables.three_way[mask];
-        return emit(call, base, lab, V, n, outm, hit);
-    }
-
-    float score[4];
-    uint32_t label[4];
-    uint32_t start;
-    uint32_t rem = n & 3u;
-
-    if (rem == 1u) {
-        float s;
-        project(dx, dy, dz, dfast, V, fz, fz, &hit, &s);
-        score[0] = score[1] = score[2] = score[3] = s;
-        label[0] = label[1] = label[2] = label[3] = 0u;
-        start = 1u;
-    } else if (rem == 2u) {
-        project(dx, dy, dz, dfast, V, fz, fz, &hit, &score[0]);
-        project(dx, dy, dz, dfast, V + 12, fz, fz, &hit, &score[1]);
-        score[2] = score[3] = pad;
-        label[0] = call->tables.first_label[0];
-        label[1] = call->tables.first_label[1];
-        label[2] = call->tables.first_label[2];
-        label[3] = call->tables.first_label[3];
-        start = 2u;
-    } else {
-        uint32_t k;
-        for (k = 0; k < 4u; k++) {
-            project(dx, dy, dz, dfast, V + (size_t)k * 12u, fz, fz, &hit, &score[k]);
-            label[k] = call->tables.first_label[k];
-        }
-        start = (rem == 0u) ? 4u : 3u;
-    }
-
-    if (need_round) {
-        uint32_t g;
-        for (g = 0;; g++) {
-            uint32_t first = start + (g << 2);
-            if (first >= n)
-                break;
-            const uint8_t *p = V + (size_t)first * 12u;
-            uint32_t k;
-#if defined(__GNUC__) && !defined(__AVX2__)
-#pragma GCC unroll 4
-#endif
-            for (k = 0; k < 4u; k++) {
-                float s;
-                uint32_t prop = start + off[k] + g * inc[k];
-                project(dx, dy, dz, dfast, p + (size_t)k * 12u, fz, fz, &hit, &s);
-                consider(&score[k], &label[k], s, prop);
-            }
-        }
-    }
-
-    float s01, s23, sf;
-    uint32_t l01, l23, lf;
-    fold(score[0], label[0], score[1], label[1], &s01, &l01);
-    fold(score[2], label[2], score[3], label[3], &s23, &l23);
-    fold(s01, l01, s23, l23, &sf, &lf);
-    (void)sf;
-    return emit(call, base, lf, V, n, outm, hit);
+int physics_support(const PhysicsSupportCall *c, uint32_t *raised)
+{
+    *raised = 0;
+    /* One validated page can cover the descriptor, vertices, direction and output.
+       A rejected page lookup or a crossing span takes the individual mapping path. */
+    const uint64_t addr = c->descriptor, page_addr = addr & ~UINT64_C(4095);
+    const unsigned in_page = addr & 4095;
+    if (addr >= WINDOW || in_page > 4088)
+        return map_individually(c);
+    unsigned char *page = c->range(page_addr, 4096);
+    if (!page)
+        return map_individually(c);
+    const unsigned char *desc = page + in_page;
+    int32_t disp;
+    int count = read_header(c, desc, &disp);
+    if (count < 0)
+        return count;
+    uint64_t vo = (int64_t)in_page + disp;
+    uint64_t di = c->direction ^ page_addr, ro = c->result ^ page_addr;
+    if ((vo | (vo + (uint64_t)count * 12 - 1) | di | ro) > 4080)
+        return map_individually(c);
+    return answer(c, count, page + vo, page + di, page + ro);
 }

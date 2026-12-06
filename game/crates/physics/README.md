@@ -38,20 +38,25 @@ registers directly, marks the ranges it actually wrote and publishes only its ow
 Contact passes a stack buffer to its kernel and copies the returned store payloads in the kernel's order, as
 required by its interface.
 
+The support point uses the speed pass of its fresh kernel. The isolated kernel bench measured 14.5 ns on
+x86-64-v3 and 15.0 ns on plain x86-64, and the speed pass passed all 16 configurations in its exactness gate.
+
 The production-hook harness timed ordinary answered calls with FPCR.FZ set. It used main's lift, the branch's lift
 with its site disabled and the release callback through the branch's real trampoline. Each value is the median of
 three 51-round interleaved trials in ns per call. Total CPU load stayed below 10% in the timed trials.
+The support, body box and triangle rows use the readable-page bitmap. The other rows are from the preceding
+hook-cost round.
 
 | Piece | Main | Branch off | Branch on | Verdict |
 |---|---:|---:|---:|---|
-| bodyBox | 302.69 | 308.95 | 332.21 | slower (332.21 against 302.69), left unwired |
+| bodyBox | 302.56 | 315.24 | 342.54 | slower (342.54 against 302.56), left unwired |
 | contact | 454.20 | 463.73 | 335.06 | wired |
 | epaBox | 130.11 | 129.28 | 66.19 | wired |
 | relXf | 65.92 | 64.49 | 53.91 | wired |
-| triangle | 36.09 | 34.16 | 86.92 | slower (86.92 against 36.09), left unwired |
+| triangle | 36.10 | 34.26 | 92.62 | slower (92.62 against 36.10), left unwired |
 | vertexBox | 158.09 | 157.97 | 71.12 | wired |
 | worldBox | 76.29 | 78.53 | 53.69 | wired |
-| support | 39.21 | 38.95 | 124.85 | slower (124.85 against 39.21), left unwired |
+| support | 39.25 | 39.01 | 77.04 | slower (77.04 against 39.25), left unwired |
 
 The wired pieces have entry rows in `game/sites/sites.toml` and `builder/crates/sites/tests/site_owners.txt`.
 An unwired piece has neither row, so its lifted routine has no site flag to check.

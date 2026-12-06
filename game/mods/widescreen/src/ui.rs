@@ -189,6 +189,10 @@ pub struct Shape {
     pub mex: f32,
     /// A spanning menu pane's width factor.
     pub mwx: f32,
+    /// The width factor a list kept at the screen's width is set up at, whatever Ultrawide menus is: the picture's
+    /// ratio over 16:9 on a wider picture (Extended's [`Shape::mwx`]), 1 otherwise. Its engine counts its item slots
+    /// from that width once; Extended chosen later must find them all there.
+    pub list_wx: f32,
     /// The menus are placed as the HUD is (Extended, on a wider screen).
     pub menus: bool,
     /// The system overlay's layout is planned as a menu's.
@@ -227,6 +231,7 @@ impl Default for Shape {
             fill_y: 1.0,
             mex: 0.0,
             mwx: 1.0,
+            list_wx: 1.0,
             menus: false,
             overlay: false,
             whole_squeeze: 1.0,
@@ -350,6 +355,8 @@ pub struct Ui {
     last: Option<[u32; 15]>,
     /// The [`Rule::Squeeze`] panes of the layouts built, with their layout's address (noted at the build).
     pub(crate) squeezed: Vec<(u64, u64)>,
+    /// The lists kept at the screen's width whose engines were set up at [`Shape::list_wx`] ([`Ui::list_setup`]).
+    pub(crate) kept: Vec<crate::panes::Kept>,
     last_map_placement: i32,
     tab_layouts: Vec<u64>,
     s: Scratch,
@@ -379,6 +386,7 @@ impl Ui {
             minimap_placement: DEFAULT_PLACEMENT,
             last: None,
             squeezed: Vec::new(),
+            kept: Vec::new(),
             last_map_placement: DEFAULT_PLACEMENT,
             tab_layouts: Vec::new(),
             s: Scratch::default(),
@@ -538,6 +546,7 @@ impl Ui {
                 fill_y: ui.fill_y,
                 mex: ui.mex,
                 mwx: ui.mwx(),
+                list_wx: if on && r > GAME * 1.001 { r / GAME } else { 1.0 },
                 menus: ui.menus,
                 overlay,
                 whole_squeeze,

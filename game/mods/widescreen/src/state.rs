@@ -19,6 +19,9 @@ static UI: LazyLock<Mutex<Ui>> = LazyLock::new(|| Mutex::new(Ui::new()));
 pub(crate) static FORCE: AtomicU32 = AtomicU32::new(0);
 /// The menus are placed (Extended): the menu-only sites take the lock only then.
 pub(crate) static MENUS_FAST: AtomicBool = AtomicBool::new(false);
+/// The picture is wider than 16:9: a list kept at the screen's width is set up at the widest shape's width, and the
+/// list sites take the lock.
+pub(crate) static LISTS_WIDE: AtomicBool = AtomicBool::new(false);
 /// The UI projection's scale across (`hos_ui_qx`, a float's bits; 0 before the first present).
 static QX: AtomicU32 = AtomicU32::new(0);
 /// ... and up.
@@ -49,6 +52,7 @@ pub(crate) fn with_ui<R>(f: impl FnOnce(&mut Ui) -> R) -> R {
     let r = f(&mut ui);
     FORCE.store(ui.force, Ordering::Relaxed);
     MENUS_FAST.store(ui.shape.menus, Ordering::Release);
+    LISTS_WIDE.store(ui.shape.list_wx > 1.0, Ordering::Release);
     r
 }
 

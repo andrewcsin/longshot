@@ -227,6 +227,11 @@ def check_popouts(c):
            "p->spare = p->pix" in shown and "p->fresh = 0;" in shown and "p->shown = 1;" in shown
            and "malloc" not in shown and "memcpy" not in shown)
     c.true("host/posix/display_sdl.c: a closed pop-out frees both its buffers", "free(p->pix), free(p->spare);" in turn)
+    exposed = ev[ev.find("case HOS_SDL_EV_EXPOSED:"):ev.find("break;", ev.find("case HOS_SDL_EV_EXPOSED:"))]
+    c.true("host/posix/display_sdl.c: an uncovered or restored pop-out shows its newest picture again: with nothing newer "
+           "waiting it is the spare, swapped back into pix (not pix itself, the picture before it or none)",
+           "if (!p->fresh && p->spare) {" in exposed and "p->pix = p->spare" in exposed and "p->spare = t" in exposed
+           and "p->fresh = 1;" in exposed and "if (p->pix) p->fresh = 1;" not in exposed)
     win =(ROOT / "host/display.c").read_text(encoding="utf-8")
     proc = block(win, "static LRESULT CALLBACK pop_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {")
     show = block(win, "void hos_display_popout_show(uint64_t key, const void *bgra, uint32_t w, uint32_t h, uint32_t stride) {")

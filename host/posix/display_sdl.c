@@ -824,7 +824,17 @@ static int popout_event(const HosSdlEvent *e) {
             break;
         }
         case HOS_SDL_EV_TEXT: pop_text_utf8(p, e->text, 0); break;
-        case HOS_SDL_EV_EXPOSED: if (p->pix) p->fresh = 1; break;
+        case HOS_SDL_EV_EXPOSED:
+            /* (uncovered or restored: with nothing newer waiting, the picture on screen is the spare, popouts_turn's last
+               swap; it goes back in pix to be blitted again. pw/ph still describe it while fresh is clear, and popouts_turn
+               runs on this thread, so no blit reads the spare now) */
+            if (!p->fresh && p->spare) {
+                uint8_t *const t = p->pix;
+                const uint32_t tcap = p->pcap;
+                p->pix = p->spare, p->pcap = p->scap, p->spare = t, p->scap = tcap;
+                p->fresh = 1;
+            }
+            break;
         default: break;
         }
     }

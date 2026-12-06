@@ -35,21 +35,25 @@ File name extensions**.
 
 Send the team, on [Discord](https://discord.gg/magicbean) or with a [report](https://git.magicbean.dev/MagicBeanDev/Longshot/issues/new):
 
-- the **bug report folder** from step 3, and `longshot_log.txt` from the game folder's `diagnostics/logs` folder;
-- the **profile folder** from that run (the newest `profile-...` folder in `diagnostics/logs`), zipped: it shrinks a lot. Say about
-  how many minutes into your play the worst slowdowns or stutters were;
+- the **bug report folder** from step 3, and `longshot_log.txt` from that run, in the game folder's `diagnostics/logs`
+  folder. With the profiling mode on, the log also records the busiest threads and each thread's share of the CPU every
+  5 seconds, the GPU time of each part of a frame, and the times of every frame over 50 ms;
+- about **how many minutes** into your play the worst slowdowns or stutters were;
 - **where** you were in the game, and **what you did** there;
 - your **settings**: the quality preset, render resolution, upscaler, frame generation and V-Sync (or a screenshot of
   the menu);
 - your **graphics card and driver version**.
 
-Send nothing else from the game folder: no game files, keys or saves. The profile folder holds only times, the names of the
-game's threads, addresses in its code, the names of the renderer's functions (`symbols`) and your game settings, nothing of yours.
+Send nothing else from the game folder: no game files, keys or saves, and not the `profile-...` folder. It names places in
+the game's code, so it is made from the game and stays on your PC
+([the rule](../../CONTRIBUTING.md#the-rule-with-no-exceptions)). Keep it until your report is answered: the team may ask
+you for another run.
 
 ## 4. Turn it off again
 
 Delete `longshot_env.txt`, or the lines you added to it. Measuring costs a little speed, so don't leave it on while you
-play normally. Delete the `profile-...` folders in `diagnostics/logs` once they are sent: the game doesn't delete them itself.
+play normally. Delete the `profile-...` folders in `diagnostics/logs` once your report is answered: the game doesn't
+delete them itself.
 
 If you already had a `longshot_env.txt` before step 1 (with a workaround from [common problems](common-issues.md), for
 example), add the lines to it rather than replacing it, and remove only those lines afterwards.

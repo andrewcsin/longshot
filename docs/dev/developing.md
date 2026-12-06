@@ -766,8 +766,8 @@ records, and reads back the picture (each draw covers most of the target: the la
 | `--scene draws\|dispatches\|mixed` | `draws` | What a frame holds |
 | `--draws N`, `--dispatches N` | 2000, 150 | How many a frame |
 | `--programs N` | 8 | Programs cycled through (each its own translation and pipeline) |
-| `--textures N`, `--ubos N` | 4, 2 | Textures the fragment stage samples, uniform buffers bound to each of the draws' stages (0..32, 0..14; a dispatch binds one). Each round of the programs, a program meets the next ones |
-| `--change-every N` | 2 | The program and its bindings are bound again every N draws, the next program each time (about the Market's mix: 0.5 a draw) |
+| `--textures N`, `--ubos N` | 4, 2 | Textures the fragment stage samples, uniform buffers bound to each of the draws' stages (0..32, 0..14; a dispatch uses one, whatever N). Each round of the programs, a program meets the next ones |
+| `--change-every N` | 2 | Every N draws, and every N dispatches, a program and its bindings are bound again, going round the programs (below 1 counts as 1; about the Market's mix: 0.5 a draw) |
 | `--arrays` | indexed | Draws without an index buffer |
 | `--geom-mb N` | 256 | Each draw's indices, and each vertex buffer it binds, at a place of their own, spread over N MB of 64 MB pools that the renderer imports and mirrors as it does the game's (sparse mirrors where the device has them). 0: eight meshes in one pool, which every index and vertex lookup finds again |
 | `--frames N`, `--warmup N` | 60, 20 | Measured and warm-up frames (each measured scene frame is paired with an empty one) |

@@ -1,7 +1,6 @@
-//! The whole functions' hook, shared by the six pieces hooked at a routine's entry (`entry` sites that can return):
-//! the two blends, the rotation rows, the curves, the world matrices, the bone matrices. Each piece says what is its
-//! own ([`Whole`]): how its kernel is called on the routine's arguments, what the answer writes, what the routine
-//! returns, and which regions the routine may write, found from its arguments.
+//! The whole-function hooks for rotation rows, curves, world matrices and bone matrices. The offline blend tests
+//! use the same entry path. Each piece implements [`Whole`] to call its kernel, describe the answer's writes and
+//! return value, and find the regions the routine may write from its arguments.
 //!
 //! The plain path: the float-mode gate, then the kernel, which reads what the routine reads and writes nothing (its
 //! answer is staged in the thread's buffers); every range the answer writes must be accepted by [`crate::store`] (in
@@ -97,9 +96,13 @@ fn answer<W: Whole>(c: &Ctx, s: &mut W::Staged) -> Result<(), Reason> {
     if !gate_open(c.fpcr) {
         return Err(Reason::Gate);
     }
-    crate::set_frame(c.x[31], W::FRAME);
+    if W::FRAME != 0 {
+        crate::set_frame(c.x[31], W::FRAME);
+    }
     let r = W::answer(c, s).and_then(|()| if outputs_ok::<W>(s) { Ok(()) } else { Err(Reason::Output) });
-    crate::set_frame(0, 0);
+    if W::FRAME != 0 {
+        crate::set_frame(0, 0);
+    }
     r
 }
 
@@ -107,7 +110,7 @@ fn answer<W: Whole>(c: &Ctx, s: &mut W::Staged) -> Result<(), Reason> {
 fn store<W: Whole>(s: &W::Staged, c: *mut Ctx) {
     W::writes(s, &mut |at, b| {
         // (accepted by store above: in the window)
-        if let Some(p) = crate::guest(at, b.len() as u64) {
+        if let Some(p) = native_hook::mem::host(at, b.len() as u64) {
             // SAFETY: `p` is the host pointer of the b.len() guest bytes at `at`; `b` the kernel's answer, apart.
             unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), p, b.len()) };
             mark(at, b.len() as u64);
@@ -121,34 +124,27 @@ fn store<W: Whole>(s: &W::Staged, c: *mut Ctx) {
 
 /// A whole function's hook (the piece's callback calls it).
 pub(crate) fn hook<W: Whole>(cx: &mut SiteCx<'_, '_>) -> i32 {
-    if W::inside().get() {
-        return 0;
-    }
     let mode = crate::mode_at_call();
     if mode == Mode::Off {
         return 0;
     }
     let c = crate::ctx(cx);
     let k = W::PIECE;
-    stats::count(k, S::Calls, 1);
     if mode == Mode::Check {
+        if W::inside().get() {
+            return 0;
+        }
+        stats::count(k, S::Calls, 1);
         return check::<W>(c);
     }
     if ab_off() {
-        stats::lifted(k, Reason::Ab);
-        stats::call_done();
-        return 0;
+        return stats::plain_done(k, Err(Reason::Ab));
     }
     let done = W::staged().with_borrow_mut(|s| {
         // SAFETY: the running hook's context; read while nothing writes it.
         answer::<W>(unsafe { &*c }, s).map(|()| store::<W>(s, c))
     });
-    match done {
-        Ok(()) => stats::count(k, S::Native, 1),
-        Err(r) => stats::lifted(k, r),
-    }
-    stats::call_done();
-    i32::from(done.is_ok())
+    stats::plain_done(k, done)
 }
 
 /// Check mode's expected bytes: each destination's entry bytes with the answer's writes laid over them in order.

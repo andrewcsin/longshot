@@ -72,8 +72,6 @@ cloth.bones	core
 cloth.bonesEnd	core
 occ.raster	core
 occ.rasterEnd	core
-animation.blend	core
-animation.blendQuat	core
 animation.rotRows	core
 animation.curves	core
 animation.palette	core

@@ -52,12 +52,11 @@ pub(crate) struct Staged {
     skipped: Vec<bool>,
 }
 
-/// Whether the routine skips input record `rec` (80 bytes): its weight's magnitude below the threshold, as an ordered
+/// Whether the routine skips an input record: its weight's magnitude below the threshold, as an ordered
 /// compare (a NaN weight is not skipped; a zero or subnormal one is, flush-to-zero or not). Bones SPEC.md section 2,
 /// step 1.
-fn skipped(rec: &[u8]) -> bool {
-    let w = u32::from_le_bytes(rec[IN_WEIGHT..IN_WEIGHT + 4].try_into().unwrap_or_default());
-    w & 0x7fff_ffff < SKIP_BELOW
+fn skipped(weight: [u8; 4]) -> bool {
+    u32::from_le_bytes(weight) & 0x7fff_ffff < SKIP_BELOW
 }
 
 /// The bytes the routine stores in a record it does not skip: the header word, then the scale, the rows and the
@@ -108,13 +107,19 @@ impl Whole for Bones {
         let n = usize::try_from(s.res.bytes).unwrap_or(usize::MAX).min(s.scratch.len()) / BONES_RECORD;
         if n != 0 {
             // (the input records the kernel read: in the window, apart from the output, unchanged since)
-            let pose = crate::guest(call.pose, 8).ok_or(Reason::Range)?;
-            // SAFETY: 8 guest bytes resolved just above.
-            let records = u64::from_le_bytes(unsafe { core::ptr::read_unaligned(pose.cast::<[u8; 8]>()) });
-            let p = crate::guest(records, (IN_RECORD * n) as u64).ok_or(Reason::Range)?;
-            // SAFETY: the n input records' bytes, resolved just above.
-            let input = unsafe { core::slice::from_raw_parts(p, IN_RECORD * n) };
-            s.skipped.extend(input.as_chunks::<IN_RECORD>().0.iter().map(|r| skipped(r)));
+            let mut addr = [0; 8];
+            if !crate::read(call.pose, &mut addr) {
+                return Err(Reason::Range);
+            }
+            let records = u64::from_le_bytes(addr);
+            crate::guest(records, (IN_RECORD * n) as u64).ok_or(Reason::Range)?;
+            for i in 0..n {
+                let mut weight = [0; 4];
+                if !crate::read(records + (IN_RECORD * i + IN_WEIGHT) as u64, &mut weight) {
+                    return Err(Reason::Range);
+                }
+                s.skipped.push(skipped(weight));
+            }
         }
         Ok(())
     }
@@ -142,7 +147,7 @@ impl Whole for Bones {
                 // (the routine cannot read on: no further destination)
                 break;
             }
-            if skipped(&rec) {
+            if skipped(rec[IN_WEIGHT..IN_WEIGHT + 4].try_into().unwrap()) {
                 continue;
             }
             let at = entry.x[BONES_OUT_X].wrapping_add((BONES_RECORD * i) as u64);

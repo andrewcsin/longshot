@@ -49,11 +49,17 @@ fn low_v_diff(want: &Regs, got: &Regs) -> Option<String> {
 /// The palette's kernel: the object, the buffer, the thread's matrices, their room, their bytes; 1 done.
 pub(crate) type Kernel = fn(u64, u64, *mut u8, usize, &mut u32) -> core::ffi::c_int;
 
+/// The palette site is inside the routine, after its prologue. No whole-function
+/// frame is pending, so each kernel load needs only the guest-window check.
+extern "C" fn palette_range(a: u64, n: u64) -> *mut core::ffi::c_void {
+    native_hook::mem::host(a, n).map_or(core::ptr::null_mut(), <*mut u8>::cast)
+}
+
 /// `kernels/anim_palette.c`'s.
 pub(crate) fn real_kernel(obj: u64, out: u64, scratch: *mut u8, room: usize, bytes: &mut u32) -> core::ffi::c_int {
     // SAFETY: the kernel reads guest memory only through the resolver; it writes `room` bytes of `scratch` at most,
     // and `bytes`.
-    unsafe { ffi::anim_skin_palette(crate::range, obj, out, scratch, room, bytes) }
+    unsafe { ffi::anim_skin_palette(palette_range, obj, out, scratch, room, bytes) }
 }
 
 #[cfg(test)]
@@ -102,7 +108,7 @@ fn region(x: &[u64; 32]) -> Option<(u64, usize)> {
 }
 
 /// The kernel on the registers of `c`, its matrices in `scratch`: their bytes, or why the loops run lifted.
-fn answer(c: &Ctx, scratch: &mut [u8]) -> Result<usize, Reason> {
+fn answer(c: &Ctx, scratch: &mut [u8]) -> Result<(*mut u8, usize), Reason> {
     if !gate_open(c.fpcr) {
         return Err(Reason::Gate);
     }
@@ -115,10 +121,16 @@ fn answer(c: &Ctx, scratch: &mut [u8]) -> Result<usize, Reason> {
     if n > scratch.len() {
         return Err(Reason::Kernel(1));
     }
-    if n != 0 && crate::store(out, n as u64).is_null() {
-        return Err(Reason::Output);
-    }
-    Ok(n)
+    let dest = if n == 0 {
+        core::ptr::null_mut()
+    } else {
+        let p = crate::store(out, n as u64);
+        if p.is_null() {
+            return Err(Reason::Output);
+        }
+        p.cast()
+    };
+    Ok((dest, n))
 }
 
 /// `animation.palette` (a jump to the loops' way out: non-zero, the loops done).
@@ -129,24 +141,20 @@ pub(crate) fn on_palette(cx: &mut SiteCx<'_, '_>) -> i32 {
     }
     let c = crate::ctx(cx);
     let k = Piece::Palette;
-    stats::count(k, S::Calls, 1);
     if mode == Mode::Check {
+        stats::count(k, S::Calls, 1);
         check(c);
         // (the lifted loops run; their way out compares)
         return 0;
     }
     if ab_off() {
-        stats::lifted(k, Reason::Ab);
-        stats::call_done();
-        return 0;
+        return stats::plain_done(k, Err(Reason::Ab));
     }
     let done = SCRATCH.with_borrow_mut(|s| {
         // SAFETY: the running hook's context; read while nothing writes it.
         let c = unsafe { &mut *c };
-        let n = answer(c, s)?;
-        if n != 0
-            && let Some(p) = crate::guest(c.x[PALETTE_OUT_X], n as u64)
-        {
+        let (p, n) = answer(c, s)?;
+        if n != 0 {
             // SAFETY: `p` holds the n guest bytes at the buffer (accepted by store above); `s` the kernel's.
             unsafe { core::ptr::copy_nonoverlapping(s.as_ptr(), p, n) };
             mark(c.x[PALETTE_OUT_X], n as u64);
@@ -154,12 +162,7 @@ pub(crate) fn on_palette(cx: &mut SiteCx<'_, '_>) -> i32 {
         c.x[WAY_OUT_X] = way_out_x10(&c.x);
         Ok(())
     });
-    match done {
-        Ok(()) => stats::count(k, S::Native, 1),
-        Err(r) => stats::lifted(k, r),
-    }
-    stats::call_done();
-    i32::from(done.is_ok())
+    stats::plain_done(k, done)
 }
 
 /// Check mode at the site: the kernel's answer and the palette's expected bytes, waiting for the way out.
@@ -173,7 +176,7 @@ fn check(c: *mut Ctx) {
     let want = SCRATCH.with_borrow_mut(|s| {
         // SAFETY: the running hook's context; read while nothing writes it.
         let cr = unsafe { &*c };
-        let n = answer(cr, s)?;
+        let (_, n) = answer(cr, s)?;
         // SAFETY: as above.
         let mut regs = unsafe { Regs::load(c) };
         regs.x[WAY_OUT_X] = way_out_x10(&cr.x);

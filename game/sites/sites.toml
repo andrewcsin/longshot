@@ -762,47 +762,9 @@ builds.e0f3ccfa = { fn = "f_808226e0", within = "occ.raster", offset = 0x117c } 
 
 # The skeletal animation maths on host kernels with HOS_NATIVE_ANIMATION (game/crates/animation: its kernels/anim_*.c,
 # and the hooks in src/): a kernel does a routine of NintendoWare g3d's animation, or a stretch of one, with the game's
-# exact results, or declines and the lifted code runs it. Six whole functions are entry sites; the palette's site jumps
+# exact results, or declines and the lifted code runs it. The wired whole functions are entry sites; the palette's site jumps
 # over its two loops when the host did them. animation.paletteEnd at their way out is check mode's compare, its
 # callback installed only with HOS_NATIVE_ANIMATION=check.
-
-[[site]]
-name = "animation.blend"
-engine = "hos_site_animation_blend"
-doc = "One bone's animation result is about to be blended into its record (x1 the records, x2 the result, w3 the bone); a callback that answers non-zero has done it"
-can_return = true
-shape = "data"
-thread = "worker"
-args = ["x0:ptr:blender", "x1:ptr:records", "x2:ptr:result", "w3:i32:bone", "s0:f32:weight"]
-# e0f3ccfa: g3d's additive blend of one bone, its rotation as three angles, f_814f6c60 (two callers and the blend table).
-# The signature is its reads of the weight, the result and the record by bone; the guards, its read of the sine
-# table's cell and of the blender's mode bit.
-signature_offset = 0x1c
-signature = "1e204015 aa0203f3 9b280474 529f3068"   # (the weight, the result, the record by bone; the angle path begins)
-guards = [
-    { offset = 0x50, signature = "f946e508" },            # (the sine table's cell read)
-    { offset = 0x11c, signature = "39403008 370002c8" },  # (the blender's mode bit read and tested)
-]
-builds.e0f3ccfa = { fn = "f_814f6c60" }
-
-[[site]]
-name = "animation.blendQuat"
-engine = "hos_site_animation_blend_quat"
-doc = "One bone's animation result, its rotation a quaternion or three angles, is about to be blended into its record; a callback that answers non-zero has done it"
-can_return = true
-shape = "data"
-thread = "worker"
-args = ["x0:ptr:blender", "x1:ptr:records", "x2:ptr:result", "w3:i32:bone", "s0:f32:weight"]
-# e0f3ccfa: the same blend for results whose rotation may be a quaternion, f_814f7080 (two callers and the blend
-# table). The signature is its reads of the weight, the result, the record by bone and the result's rotation kind; the
-# guards, as the blend's.
-signature_offset = 0x18
-signature = "1e204015 aa0203f3 9b280474 39400848"   # (the weight, the result, the record by bone; the rotation's kind)
-guards = [
-    { offset = 0xb4, signature = "f946e54a" },            # (the sine table's cell read)
-    { offset = 0x19c, signature = "39403008 370002c8" },  # (the blender's mode bit read and tested)
-]
-builds.e0f3ccfa = { fn = "f_814f7080" }
 
 [[site]]
 name = "animation.rotRows"

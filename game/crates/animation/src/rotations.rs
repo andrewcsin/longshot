@@ -21,7 +21,7 @@ use crate::guest as host;
 use game_sites::SiteCx;
 use host_sys::ctx::Ctx;
 use native_hook::Regs;
-use native_hook::mem::{Span, overlaps, span};
+use native_hook::mem::overlaps;
 
 use crate::ffi::{self, BLEND_RESULT, COEF_BYTES, RECORD_WRITTEN, ROWS_BYTES, SINCOS_BYTES};
 use crate::layout::{
@@ -90,12 +90,6 @@ pub(crate) fn record_of(x: &[u64; 32]) -> u64 {
     x[RECORDS_X].wrapping_add((bone as u64).wrapping_mul(RECORD_STRIDE))
 }
 
-/// A span of guest bytes as [`crate::guest`] resolves them (refused in the routine's frame).
-fn span_of(a: u64, n: u64) -> Option<Span> {
-    host(a, n)?;
-    span(a, n)
-}
-
 /// A blend's staged answer: the record's address and its new bytes.
 pub(crate) struct BlendStaged {
     at: u64,
@@ -106,14 +100,23 @@ pub(crate) struct BlendStaged {
 fn blend_answer(c: &Ctx, s: &mut BlendStaged, kernel: BlendKernel) -> Result<(), Reason> {
     let x = &c.x;
     let (blender, res, rec) = (x[BLENDER_X], x[RESULT_X], record_of(x));
-    let mode = span_of(blender.wrapping_add(BLENDER_MODE), 1).ok_or(Reason::Range)?;
-    if mode.ld8(0) as u8 & MODE_MULTIPLY != 0 {
+    let mut mode = [0];
+    if !crate::read(blender.wrapping_add(BLENDER_MODE), &mut mode) {
+        return Err(Reason::Range);
+    }
+    if mode[0] & MODE_MULTIPLY != 0 {
         return Err(Reason::Multiply);
     }
-    let table = span_of(SINCOS_CELL, 8).ok_or(Reason::Range)?.ld64(0);
+    let mut table = [0; 8];
+    if !crate::read(SINCOS_CELL, &mut table) {
+        return Err(Reason::Range);
+    }
+    let table = u64::from_le_bytes(table);
     let r = host(res, BLEND_RESULT as u64).ok_or(Reason::Range)?;
     let t = host(table, SINCOS_BYTES as u64).ok_or(Reason::Range)?;
-    let d = host(rec, RECORD_WRITTEN as u64).ok_or(Reason::Range)?;
+    if !crate::read(rec, &mut s.rec) {
+        return Err(Reason::Range);
+    }
     let n = RECORD_WRITTEN as u64;
     if overlaps(rec, n, res, BLEND_RESULT as u64)
         || overlaps(rec, n, blender.wrapping_add(BLENDER_MODE), 1)
@@ -123,8 +126,6 @@ fn blend_answer(c: &Ctx, s: &mut BlendStaged, kernel: BlendKernel) -> Result<(),
     {
         return Err(Reason::Overlap);
     }
-    // SAFETY: `d` is the host pointer of the record's 0x48 guest bytes, resolved above.
-    unsafe { core::ptr::copy_nonoverlapping(d, s.rec.as_mut_ptr(), RECORD_WRITTEN) };
     let w = f32::from_bits(c.vreg[WEIGHT_V][0] as u32);
     if kernel(r, s.rec.as_mut_ptr(), t, w) == 0 {
         return Err(Reason::Kernel(0));
@@ -223,8 +224,13 @@ impl Whole for RotRows {
     fn answer(c: &Ctx, s: &mut RowsStaged) -> Result<(), Reason> {
         let (out, res) = (c.x[ROWS_OUT_X], c.x[ROWS_RESULT_X]);
         let r = host(res, BLEND_RESULT as u64).ok_or(Reason::Range)?;
-        let cells = span_of(SIN_COEF_CELL, COS_COEF_CELL + 8 - SIN_COEF_CELL).ok_or(Reason::Range)?;
-        let (sa, ca) = (cells.ld64(0), cells.ld64((COS_COEF_CELL - SIN_COEF_CELL) as usize));
+        const _: () = assert!(COS_COEF_CELL == SIN_COEF_CELL + 8);
+        let mut cells = [0; 16];
+        if !crate::read(SIN_COEF_CELL, &mut cells) {
+            return Err(Reason::Range);
+        }
+        let cells = u128::from_le_bytes(cells);
+        let (sa, ca) = (cells as u64, (cells >> 64) as u64);
         let sc = host(sa, COEF_BYTES as u64).ok_or(Reason::Range)?;
         let cc = host(ca, COEF_BYTES as u64).ok_or(Reason::Range)?;
         if (kernels().rows)(r, s.rows.as_mut_ptr(), sc, cc) == 0 {
@@ -242,11 +248,13 @@ impl Whole for RotRows {
 }
 
 /// `animation.blend` (entry, can return), first in `f_814f6c60`.
+#[cfg_attr(not(test), allow(dead_code, reason = "measured slower than the lift; kept for offline checks"))]
 pub(crate) fn on_blend(cx: &mut SiteCx<'_, '_>) -> i32 {
     whole::hook::<Blend>(cx)
 }
 
 /// `animation.blendQuat` (entry, can return), first in `f_814f7080`.
+#[cfg_attr(not(test), allow(dead_code, reason = "measured slower than the lift; kept for offline checks"))]
 pub(crate) fn on_blend_quat(cx: &mut SiteCx<'_, '_>) -> i32 {
     whole::hook::<BlendQuat>(cx)
 }

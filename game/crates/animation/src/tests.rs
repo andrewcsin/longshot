@@ -63,6 +63,16 @@ const OUTPUTS: u64 = TOP + 0x2000;
 
 /// The site's callback run on `c`, as the hook would.
 fn run(site: &str, c: &mut Ctx) -> i32 {
+    // Unwired kernels still run through the hook and check-mode tests. These callbacks
+    // read the guest context alone, so any placed site can supply their test context.
+    let unwired: Option<game_sites::SiteFn> = match site {
+        "animation.blend" => Some(rotations::on_blend),
+        "animation.blendQuat" => Some(rotations::on_blend_quat),
+        _ => None,
+    };
+    if let Some(f) = unwired {
+        return Handler::Fn(f).run_for_test(SiteId::by_name("animation.bones").expect("bones site"), c);
+    }
     let f = crate::callbacks().into_iter().find(|(s, _)| *s == site).unwrap_or_else(|| panic!("{site}: no callback")).1;
     Handler::Fn(f).run_for_test(SiteId::by_name(site).expect("a site of the table"), c)
 }
@@ -288,7 +298,7 @@ fn the_switch_decides_the_callbacks() {
     crate::MODE.store(Mode::On as u8, Relaxed);
     let on: Vec<&str> = crate::callbacks().iter().map(|(s, _)| *s).collect();
     assert!(!on.contains(&"animation.paletteEnd"), "the way out only in check mode");
-    assert_eq!(on.len(), 7);
+    assert_eq!(on.len(), 5);
     crate::MODE.store(Mode::Check as u8, Relaxed);
     let mut check: Vec<&str> = crate::callbacks().iter().map(|(s, _)| *s).collect();
     // every animation site of the table has its callback, and every callback names a site of the table
@@ -369,6 +379,23 @@ fn a_blend_declined_writes_nothing() {
     assert_eq!(stats::total(Piece::Blend, S::Lifted), 5);
     assert_eq!((why(Reason::Multiply), why(Reason::Gate), why(Reason::Overlap)), (1, 1, 1));
     assert_eq!((why(Reason::Kernel(0)), why(Reason::Range)), (1, 1));
+}
+
+#[test]
+fn unreadable_coefficient_pair_declines_before_returning_or_storing_rows() {
+    let _g = test_start(Mode::On);
+    fake::map(RESULT, ffi::BLEND_RESULT);
+    fake::map(ROWS, ffi::ROWS_BYTES);
+    fake::map(SIN_COEF_CELL, 8);
+    let mut c = Ctx::zeroed();
+    c.x[0] = ROWS;
+    c.x[1] = RESULT;
+    let before = fake::read(ROWS, ffi::ROWS_BYTES);
+    assert_eq!(run("animation.rotRows", &mut c), 0);
+    assert_eq!(stats::total_why(Piece::RotRows, Reason::Range), 1);
+    assert_eq!(c.x[0], ROWS);
+    assert_eq!(fake::read(ROWS, ffi::ROWS_BYTES), before);
+    assert!(fake::marks().is_empty());
 }
 
 #[test]
@@ -956,7 +983,7 @@ fn another_game_build_installs_no_hook() {
     fake::set_build("test", "0123456789abcdef0123456789abcdef01234567");
     assert!(crate::callbacks().is_empty(), "the addresses are e0f3ccfa's");
     fake::set_build("test", crate::layout::BUILD);
-    assert_eq!(crate::callbacks().len(), 7);
+    assert_eq!(crate::callbacks().len(), 5);
 }
 
 #[test]

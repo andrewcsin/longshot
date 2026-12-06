@@ -30,13 +30,13 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cxx", default="g++")
     a = p.parse_args()
-    source = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
+    source = (ROOT / "gpu" / "vk" / "vk_state_apply.cpp").read_text(encoding="utf-8")   # (the replay's state ops)
     handles = block(source, "bool handles_unchanged(")
     bufs = block(source, "bool buf_unchanged(")
-    before(source, "case NOP_BIND_TEX:", "case NOP_STENCIL:", "handles_unchanged(", "s.bind_gen++")
-    before(source, "case NOP_BIND_UBO:", "case NOP_BIND_TEX:", "buf_unchanged(", "s.bind_gen++")
-    before(source, "case NOP_BIND_BUFS:", "case NOP_BIND_UBO:", "buf_unchanged(", "s.bind_gen++")
-    before(source, "case NOP_BIND_PROGRAM:", "case NOP_BIND_STATE:", "std::memcmp(&s.prog", "s.bind_gen++")
+    before(source, "void op_apply_bind_handles(", "void op_apply_stencil(", "handles_unchanged(", "s.bind_gen++")
+    before(source, "void op_apply_bind_buf(", "void op_apply_bind_handles(", "buf_unchanged(", "s.bind_gen++")
+    before(source, "void op_apply_bind_bufs(", "void op_apply_bind_buf(", "buf_unchanged(", "s.bind_gen++")
+    before(source, "void op_apply_bind_program(", "void op_apply_bind_state(", "std::memcmp(&s.prog", "s.bind_gen++")
     fixture = f'''#include <cstdint>
 #include <cstdio>
 #include <cstdlib>

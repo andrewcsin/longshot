@@ -328,8 +328,28 @@ static int zs_raw_block(FILE *out, const uint8_t *data, size_t k, int last) {
     return fwrite(b3, 1, 3, out) == 3 && fwrite(data, 1, k, out) == k;
 }
 
-/* data as a zstd frame of raw blocks of 128 KB, written beside path and moved over it */
+/* 1 when path already holds data as hos_zs_write writes it: the same raw blocks, so the same bytes once decoded. The
+   prompts' font and size tables are made again at each start and come out the same: read back (1.8 MB, most often from
+   the system's cache), they need no write, no flush to the disk and no rename */
+static int zs_same(const char *path, const uint8_t *data, size_t n) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    /* (the header and each block's 3 bytes, as zs_raw_head and zs_raw_block write them) */
+    const size_t want = 10 + n + 3 * (n ? (n + 131071) / 131072 : 1);
+    uint8_t *z = (uint8_t *)malloc(want + 1);
+    const size_t got = z ? fread(z, 1, want + 1, f) : 0;
+    fclose(f);
+    size_t dn = 0;
+    uint8_t *d = got == want ? hos_zs_decode(z, got, &dn, n) : NULL;
+    const int same = d && dn == n && !memcmp(d, data, n);
+    free(d), free(z);
+    return same;
+}
+
+/* data as a zstd frame of raw blocks of 128 KB, written beside path and moved over it; nothing written when path holds
+   that already (zs_same) */
 int hos_zs_write(const char *path, const uint8_t *data, size_t n) {
+    if (zs_same(path, data, n)) return 1;
     char tmp[4096 + 8];   /* (HOS_PATH_CAP and ".new": a path that does not fit is refused, never cut) */
     if (snprintf(tmp, sizeof tmp, "%s.new", path) >= (int)sizeof tmp) return 0;
     FILE *f = fopen(tmp, "wb");

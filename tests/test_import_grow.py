@@ -11,7 +11,8 @@ Not grown, nor taken in when drained: over an import the GPU wrote past what is 
 grown over one the GPU writes in place in a submission not done yet (Pool::direct_write_value past mem_completed, noted by
 note_direct_write and by a storage texel buffer's gpu_buffer, carried by both merges and the mirrors' trim): the copy served
 meanwhile reads guest memory before that write. Not grown past 64 MB (the thread holds the import gate for the whole import),
-or with RX_VK_ASYNC_GROW=0, which also has the drain take in only the import at its own start, as before. To a range
+or with RX_VK_ASYNC_GROW=0, which also has the drain take in only the import at its own start, as before (and so does
+RX_VK_FOLLOW_STORES=1: a shader's store through the page table into a neighbour is noted nowhere). To a range
 ImportHolds holds: the copy is served and nothing sent (the synchronous path's plan is the same range and binds nothing while
 it is held). Both merges carry the pools' direct_write_epoch too (mirror_make's guard). The pool drained carries when the ones
 it took in were last bound (else it is idle at once and given back under pressure). A lookup waits for a grown import that
@@ -54,6 +55,9 @@ def source_checks(src):
     grow_on = block(memory, "bool async_grow_on() {")
     if 'env_on_or("RX_VK_ASYNC_GROW", 1)' not in grow_on:
         raise SystemExit("FAIL: async_grow_on does not read RX_VK_ASYNC_GROW, on by default")
+    # (a shader's store through the page table, RX_VK_FOLLOW_STORES=1, into a neighbour is noted nowhere)
+    if '&& !env_on_or("RX_VK_FOLLOW_STORES", 0)' not in grow_on:
+        raise SystemExit("FAIL: async_grow_on grows beside imports under RX_VK_FOLLOW_STORES=1, whose stores are not noted")
     send = block(memory, "bool import_in_background(uint64_t guest, uint64_t size) {")
     # (grown before the copy's refusal and before anything is sent; the imports it overlaps with what refuses them; the grown
     # range is what goes to the thread and what the queue keeps as under way)

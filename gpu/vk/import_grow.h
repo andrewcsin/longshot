@@ -24,7 +24,7 @@ struct Import {
     // (the GPU writes it in place in a submission not done yet (Pool::direct_write_value past mem_completed): the copy the
     // binding is served meanwhile reads guest memory when it is recorded, before that write lands, where the synchronous
     // path's binding reads the pool in queue order, after it. Noted by note_direct_write and a storage texel buffer's
-    // gpu_buffer; not by RX_VK_FOLLOW_STORES' page-table stores, a diagnostic)
+    // gpu_buffer. RX_VK_FOLLOW_STORES' stores through the page table are noted nowhere: growth is off under it, async_grow_on)
     bool writing = false;
 };
 
@@ -46,9 +46,9 @@ constexpr uint64_t kMost = 64ull << 20;
 /// now (the copy the binding is served meanwhile reads guest memory, which may not have those bytes yet, where the synchronous
 /// path's pool inherits that mirror or reads in queue order); over one with a mirror (the drain would take it in with none);
 /// or past most. Grown to a range the driver refused not long ago (held(lo, hi): ImportHolds): kHeld, and the caller serves
-/// the binding its copy and sends nothing (the background's import would be held at once, and the synchronous path's plan is
-/// the same range: no buffer until the hold ends). With no import there: [lo, hi) as it is, sent as before growth whatever
-/// its size or hold
+/// the binding its copy and sends nothing (the background's import would be held at once; the synchronous path's narrow plan
+/// is the same range, held, and its spanned plan holds it, most likely refused too). With no import there: [lo, hi) as it is,
+/// sent as before growth whatever its size or hold
 template <class Overlapping, class Held>
 Range grow(uint64_t lo, uint64_t hi, bool on, uint64_t most, Overlapping overlapping, Held held) {
     bool over = false;

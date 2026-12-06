@@ -4465,9 +4465,10 @@ int64_t st_bg_imports, st_bg_waits, st_prefetch_sent, st_prefetch_used, st_prefe
 int64_t st_bg_grow_sent, st_bg_grown;   // (import_grow.h: sent grown over an import, and drained taking one in)
 int64_t st_bg_grow_refused[import_grow::kWhys];   // (by import_grow.h's Why: bindings next to an import left to the replay)
 uint64_t bg_current = UINT64_MAX;   // (the start of the import the thread is making, under bg_mu; none: UINT64_MAX)
-/// (RX_VK_ASYNC_GROW, import_grow.h: read once)
+/// (RX_VK_ASYNC_GROW, import_grow.h: read once. Off under RX_VK_FOLLOW_STORES=1 too: a shader's store through the page table
+/// into a neighbour is noted nowhere (import_grow.h, Import::writing), so a copy served beside it could miss it)
 bool async_grow_on() {
-    static const bool on = env_on_or("RX_VK_ASYNC_GROW", 1);
+    static const bool on = env_on_or("RX_VK_ASYNC_GROW", 1) && !env_on_or("RX_VK_FOLLOW_STORES", 0);
     return on;
 }
 // (longshot, #859) pool_lookup's import attempts, counted apart by how they ended: made, refused by the driver (import_pool
@@ -4849,10 +4850,11 @@ bool mirror_on() {
 
 /// (longshot, smoothness) A read binding in a chunk not imported yet: its import goes to the background thread and the binding is
 /// served from a copy in the recording's stream, rather than the replay waiting for the import. Imports on the replay thread are
-/// a main hitch in play (5-380 ms each). True: an import of the range is under way (sent now or before) and nothing covers it
-/// yet; false: the synchronous path (covered, outside the game's pools, next to an import the range could not be grown over
-/// (import_grow.h), or a range the copy cannot take now: async_copy_late, asked before anything is sent, so such a binding imports
-/// its own chunk alone, as without the switch, rather than wait behind the background queue).
+/// a main hitch in play (5-380 ms each). True: serve the binding its copy (async_copy_binding): an import of the range is under
+/// way (sent now or before) and nothing covers it yet, or the range grown is one the driver refused not long ago (held: nothing
+/// sent; import_grow.h); false: the synchronous path (covered, outside the game's pools, next to an import the range could not be
+/// grown over (import_grow.h), or a range the copy cannot take now: async_copy_late, asked before anything is sent, so such a
+/// binding imports its own chunk alone, as without the switch, rather than wait behind the background queue).
 /// Next to an import, the range is grown over it and sent too (import_grow.h; RX_VK_ASYNC_GROW=0: not)
 /// RX_VK_ASYNC_IMPORT=1 (opt-in: background imports can slow AMD) (pools_mu held)
 int64_t st_async_sent, st_async_copies;
@@ -4914,7 +4916,9 @@ bool import_in_background(uint64_t guest, uint64_t size) {
         st_async_late++;
         return false;
     }
-    if (held_now) {   // (the copy, and nothing sent: the synchronous path's plan is the same range, held, and would bind none)
+    // (held: the copy, and nothing sent. The synchronous path's narrow plan is the same range, held; its spanned plan holds it,
+    // and a driver call on the replay thread for it would most likely be refused too)
+    if (held_now) {
         st_bg_grow_refused[(int)g.why]++;
         return true;
     }
@@ -4932,10 +4936,10 @@ bool import_in_background(uint64_t guest, uint64_t size) {
         const auto refused = [](W w) { return (long long)st_bg_grow_refused[(int)w]; };
         logf("vk: imports in the background: %lld sent, %lld bindings served from a copy meanwhile (%lld MB; %lld more took a "
              "copy made before in their recording), %lld left to the replay thread (%lld for a page the GPU had yet to write back "
-             "or a late capture copy, nothing sent; %lld unreadable, after it was sent); %lld sent over an import, %lld "
+             "or a late capture copy, nothing sent; %lld unreadable, after it was sent or held); %lld sent over an import, %lld "
              "drained taking one in; bindings next to one left to the replay thread: %lld the GPU wrote past its copy, %lld it "
              "wrote through its mirror, %lld it was writing in place, %lld with a mirror, %lld past %llu MB, %lld RX_VK_ASYNC_GROW=0; "
-             "%lld served a copy with nothing sent (the range held after a refused import)",
+             "%lld held after a refused import, nothing sent (served a copy where it could be read)",
              (long long)st_async_sent, (long long)st_async_copies, (long long)(st_async_bytes >> 20), (long long)st_async_reused,
              (long long)(st_async_late + st_async_unread), (long long)st_async_late, (long long)st_async_unread,
              (long long)st_bg_grow_sent, (long long)st_bg_grown, refused(W::kGpuOnly), refused(W::kGpuWritten),
@@ -4945,12 +4949,13 @@ bool import_in_background(uint64_t guest, uint64_t size) {
     return true;
 }
 /// (longshot, the map-change proposal 04's B1; pools_mu held) The binding a read takes while import_in_background imports its
-/// chunk: a copy in the recording's stream of the range as the submission had it (the captures' pages over guest memory, as
-/// memory_read_as_submitted reads), not as the game's threads have written it since: with the render thread on, the recording
-/// is a frame behind them. Read at the physical range the import will hold, so the bytes are the ones that binding would show.
-/// Only after import_in_background said yes, which it does not for a range the copy cannot take now (async_copy_late). None (the
-/// synchronous path, which waits for the import) when the range cannot be read. A second binding of the range in the recording,
-/// as of the same capture, takes the first's copy
+/// chunk (or while the range it grew to is held after a refused import: nothing sent): a copy in the recording's stream of the
+/// range as the submission had it (the captures' pages over guest memory, as memory_read_as_submitted reads), not as the game's
+/// threads have written it since: with the render thread on, the recording is a frame behind them. Read at the physical range
+/// the import will hold, so the bytes are the ones that binding would show. Only after import_in_background said yes, which it
+/// does not for a range the copy cannot take now (async_copy_late). None (the synchronous path, which waits for the import, or
+/// tries its own plans where none was sent) when the range cannot be read. A second binding of the range in the recording, as of
+/// the same capture, takes the first's copy
 BufferRef async_copy_binding(uint64_t guest, uint64_t size) {
     static async_copy::Memo<BufferRef> memo;
     const uint64_t rec = recording_number(), view = cap_view_gen.load(std::memory_order_acquire);

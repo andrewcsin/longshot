@@ -7,8 +7,9 @@ import: the same bytes were imported twice. tests/import_reach_test.cpp records 
 game) and checks that every scan finds the large import, and that import_reach.h's bound counts exactly the live imports.
 The source check: the table has no way in or out but imported_add and imported_take, which keep that count, and no scan
 keeps the 1 GiB stop. Where the tree has gpu/vk/import_grow.h, the same fixture runs import_in_background's range grown over
-an import and bg_drain's take-in: what each refuses (a mirror, a write in place not done, GPU-only bytes, past import_span, a
-held range), and RX_VK_ASYNC_GROW=0.
+an import and bg_drain's take-in: what each refuses (a mirror, a write in place not done, GPU-only bytes, past 64 MB), a held
+range served its copy with nothing sent, and RX_VK_ASYNC_GROW=0; and pool_lookup's merge keeping the writes in place of the
+pools it takes in (merge-epoch).
 
 python -I -B tests/test_import_reach.py --headers <Vulkan headers> [--cxx clang++] [--source <tree>]
 """
@@ -26,7 +27,7 @@ sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own fo
 from area_settings import SETTINGS_CXX  # noqa: E402
 # (tests/import_reach_test.cpp: one case each, each in a process of its own; "header" only where import_reach.h exists)
 CASES = ["span", "lookup", "query", "note", "drain", "takein", "takein-written", "takein-mirrored", "takein-off",
-         "takein-off-start", "grow", "grow-off", "background", "prefetch", "retire"]
+         "takein-off-start", "grow", "grow-off", "merge-epoch", "background", "prefetch", "retire"]
 ADD = "std::map<uint64_t, Pool>::iterator imported_add("
 TAKE = "std::map<uint64_t, Pool>::node_type imported_take("
 GROW_ON = "bool async_grow_on() {"

@@ -286,9 +286,10 @@ static void run(const char* only) {
         if (off) grow_env = 0;
         using W = import_grow::Why;
         const auto refused = [](W w) { return st_bg_grow_refused[(int)w]; };
-        const auto send = [](uint64_t top, auto&& before) {   // (an import [base, top), a read binding across its end)
+        // (an import [base, top), a read binding across its end. import_span stays reset()'s 0, RX_VK_IMPORT_SPAN_MB=0: the
+        // synchronous plan's span is no cap on growth)
+        const auto send = [](uint64_t top, auto&& before) {
             reset();
-            span_bytes = 64 * MiB;
             import_holds = {};
             put(base, top);
             before(imported.find(base)->second);
@@ -343,6 +344,22 @@ static void run(const char* only) {
         reach_counts_the_table();
     }
 #endif
+    if (want("merge-epoch")) {   // pool_lookup's merge of two imports a binding crosses keeps what is known of their writes in place
+        // (direct_write_epoch is mirror_make's guard: a pool written in place this part gets no mirror made from guest memory
+        // before that write lands; the merged pool keeps it, as the pool written kept it)
+        reset();
+        put(base, base + chunk_bytes);
+        put(base + chunk_bytes, base + 2 * chunk_bytes);
+        Pool& written = imported.find(base + chunk_bytes)->second;
+        written.direct_write_epoch = mirror_epoch;
+        set_direct_write(written, 4);
+        Pool* both = pool_lookup(base + chunk_bytes - 64, 128);
+        check(both && both->lo == base && both->hi == base + 2 * chunk_bytes && imported.size() == 1, "the binding's merge");
+        check(both && both->direct_write_epoch == mirror_epoch,
+              "pool_lookup's merge forgot a write in place this part: mirror_make would make the merged pool's mirror from guest "
+              "memory that write has yet to reach");
+        check(both && direct_write(*both) == 4, "pool_lookup's merge forgot the GPU's write in place in a pool it took in");
+    }
     if (want("background")) {   // A read binding inside A is covered: nothing goes to the background importer
         large_over_small();
         check(!import_in_background(base + 3 * GiB, 4096) && bg_queue.empty() && !bg_starts,

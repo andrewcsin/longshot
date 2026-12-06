@@ -25,9 +25,9 @@ in [switches.md](switches.md).
 
 Not covered here: frame interpolation's display thread (`gpu/vk/vk_framegen.cpp` `display_main`, which makes its own
 presents), the background workers that translate shaders and build pipelines (`vk_jobs.cpp`), the capture helpers,
-the texture threads, and the background imports' thread (`vk_memory.cpp` `bg_main`, for `RX_VK_ASYNC_IMPORT` and
-`RX_VK_PREFETCH_CHUNKS`, both off by default: it imports guest memory ahead of the replay, one driver import at a time
-with the replay's own, which go first: `gpu/vk/import_gate.h`).
+the texture threads, and the background imports' thread (`mkw_vk imports`, `vk_memory.cpp` `bg_main`, for
+`RX_VK_ASYNC_IMPORT`, `RX_VK_PREFETCH_CHUNKS` and `RX_VK_BG_IMPORT`, all off by default: it imports guest memory ahead of
+the replay, one driver import at a time with the replay's own, which go first: `gpu/vk/import_gate.h`).
 
 ## Who records
 

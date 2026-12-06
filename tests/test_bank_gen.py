@@ -37,10 +37,14 @@ def main():
     if "stage == 5" not in fill[: fill.index("static constexpr uint32_t kSsboTable")]:
         raise SystemExit("compute's c0 is no longer apart from the graphics stages'")
     # (every place the handles or storage buffers change moves their generation with bind_gen)
-    for marker, field in (("void op_apply_bind_handles(", "tex_gen"), ("void op_apply_set_pool(", "tex_gen")):
+    # (the bind records' bodies are shared with the engine API: apply_bind_handles, and bind_ranges for the buffer ranges)
+    for marker, field in (("void apply_bind_handles(", "tex_gen"), ("void op_apply_set_pool(", "tex_gen")):
         if field not in block(state, marker):
             raise SystemExit(f"{marker} does not set {field}")
-    if state.count("ssbo_gen[p.stage] = s.bind_gen") != 2:
+    if "apply_bind_handles(" not in block(state, "void op_apply_bind_handles("):
+        raise SystemExit("NOP_BIND_TEX/_SAMP/_IMG do not bind through apply_bind_handles")
+    if "ssbo_gen[stage] = s.bind_gen" not in block(state, "void bind_ranges(") or any(
+            "bind_ranges(" not in block(state, m) for m in ("void op_apply_bind_bufs(", "void op_apply_bind_buf(")):
         raise SystemExit("a storage buffer bind does not set ssbo_gen (NOP_BIND_BUFS and NOP_BIND_SSBO)")
     if "s->tex_gen[k] = gen_base, s->ssbo_gen[k] = gen_base" not in block(replay, "void use_queue_state("):
         raise SystemExit("another state's generations are not made afresh with bind_gen")

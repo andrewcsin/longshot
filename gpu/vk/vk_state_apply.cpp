@@ -19,6 +19,25 @@ bool buf_unchanged(int32_t stage, int32_t index, uint64_t addr, uint64_t size, i
     return stage == nstage && index == nindex && addr == naddr && size == nsize;
 }
 
+/// The ranges' body, NOP_BIND_UBO's, NOP_BIND_SSBO's, NOP_BIND_BUFS's and the engine's bind_buffers: R is a record's range or
+/// the engine API's, both {address, size}. ubo_gen null: ubo_gen_for(s), asked only when a uniform binding changes
+template <class R>
+void bind_ranges(NvnState& s, bool ssbo, int32_t stage, int32_t first, int32_t n, const R* r, uint64_t* ubo_gen) {
+    if (stage < 0 || stage >= kNvnStages) return;
+    // (the entries whose slot is below 0 bind nothing, nor any whose slot is 16 or more: the loop starts at slot 0, ends at 16)
+    for (int64_t i = std::max<int64_t>(0, -(int64_t)first); i < n; i++) {
+        const int64_t index = first + i;
+        if (index >= 16) break;
+        nvn_p_bind_buf& u = (ssbo ? s.ssbo : s.ubo)[stage][index];
+        if (!buf_unchanged(u.stage, u.index, u.addr, u.size, stage, (int32_t)index, r[i].address, r[i].size)) {
+            s.bind_gen++;
+            if (ssbo) s.ssbo_gen[stage] = s.bind_gen;
+            else (ubo_gen ? ubo_gen : ubo_gen_for(s))[stage] = s.bind_gen;
+        }
+        u.stage = stage, u.index = (int32_t)index, u.addr = r[i].address, u.size = r[i].size;
+    }
+}
+
 } // namespace
 
 void op_apply_set_rt(NvnState& s, const nvn_p_set_rt& p) { s.rt = p, s.rt_serial++; }
@@ -77,42 +96,38 @@ void op_apply_bind_bufs(NvnState& s, const nvn_p_bind_bufs& p) {
     // (nvn_native.c resolve_deferred). Read again at the replay, the array was often the next frame's already (MKW refills it
     // as soon as the submit returns): the terrain patches took other patches' placements (holes in the far terrain, the
     // minimap's triangles).)
-    for (int i = 0; i < p.n && i < 16; i++) {
-        const int index = p.first + i;
-        if (p.stage < 0 || p.stage >= kNvnStages || index < 0 || index >= 16) continue;
-        nvn_p_bind_buf& u = (p.ssbo ? s.ssbo : s.ubo)[p.stage][index];
-        if (!buf_unchanged(u.stage, u.index, u.addr, u.size, p.stage, index, p.r[i].address, p.r[i].size)) {
-            s.bind_gen++;
-            if (p.ssbo) s.ssbo_gen[p.stage] = s.bind_gen;
-            else ubo_gen_for(s)[p.stage] = s.bind_gen;
-        }
-        u.stage = p.stage, u.index = index, u.addr = p.r[i].address, u.size = p.r[i].size;
-    }
+    bind_ranges(s, p.ssbo != 0, p.stage, p.first, std::min(p.n, 16), p.r, nullptr);
 }
 
 void op_apply_bind_buf(NvnState& s, bool ssbo, const nvn_p_bind_buf& p) {
-    if (p.stage < 0 || p.stage >= kNvnStages || p.index < 0 || p.index >= 16) return;
-    nvn_p_bind_buf& u = (ssbo ? s.ssbo : s.ubo)[p.stage][p.index];
-    if (!buf_unchanged(u.stage, u.index, u.addr, u.size, p.stage, p.index, p.addr, p.size)) {
-        s.bind_gen++;
-        if (ssbo) s.ssbo_gen[p.stage] = s.bind_gen;
-        else ubo_gen_for(s)[p.stage] = s.bind_gen;
-    }
-    u = p;
+    const NVNbufferRange r{p.addr, p.size};
+    bind_ranges(s, ssbo, p.stage, p.index, 1, &r, nullptr);
+}
+
+void apply_bind_buffers(NvnState& s, uint32_t kind, int32_t stage, int32_t first, int32_t n, const MkwVkEngRange* r,
+                        uint64_t* ubo_gen) {
+    if (kind != MKWVK_ENG_UNIFORM && kind != MKWVK_ENG_STORAGE) return;
+    bind_ranges(s, kind == MKWVK_ENG_STORAGE, stage, first, n, r, ubo_gen);
 }
 
 void op_apply_bind_handles(NvnState& s, uint32_t op, const nvn_p_bind_handles& p) {
     // (deferred: the handles as of the submit, as the ranges above)
-    if (p.stage < 0 || p.stage >= kNvnStages || p.first < 0) return;
-    uint64_t* to = op == NOP_BIND_TEX ? s.tex[p.stage] : op == NOP_BIND_SAMP ? s.samp[p.stage] : s.img[p.stage];
-    const int lim = op == NOP_BIND_IMG ? 32 : 128;
-    int n = 0;
-    while (n < p.n && p.first + n < lim) n++;
-    if (!handles_unchanged(to + p.first, p.h, n)) {   // (the same handles: the draw keeps its descriptors)
+    apply_bind_handles(s, op == NOP_BIND_TEX ? MKWVK_ENG_TEXTURE : op == NOP_BIND_SAMP ? MKWVK_ENG_SAMPLER : MKWVK_ENG_IMAGE,
+                       p.stage, p.first, p.n, p.h);
+}
+
+void apply_bind_handles(NvnState& s, uint32_t kind, int32_t stage, int32_t first, int32_t n, const uint64_t* h) {
+    if (stage < 0 || stage >= kNvnStages || first < 0 || n <= 0) return;
+    if (kind != MKWVK_ENG_TEXTURE && kind != MKWVK_ENG_IMAGE && kind != MKWVK_ENG_SAMPLER) return;
+    uint64_t* to = kind == MKWVK_ENG_TEXTURE ? s.tex[stage] : kind == MKWVK_ENG_SAMPLER ? s.samp[stage] : s.img[stage];
+    const int32_t lim = kind == MKWVK_ENG_IMAGE ? 32 : 128;
+    if (first >= lim) return;
+    const int32_t m = std::min(n, lim - first);
+    if (!handles_unchanged(to + first, h, m)) {   // (the same handles: the draw keeps its descriptors)
         s.bind_gen++;
-        s.tex_gen[p.stage] = s.bind_gen;
+        s.tex_gen[stage] = s.bind_gen;
     }
-    for (int k = 0; k < n; k++) to[p.first + k] = p.h[k];
+    for (int32_t k = 0; k < m; k++) to[first + k] = h[k];
 }
 
 void op_apply_stencil(NvnState& s, const nvn_p_stencil& p) {

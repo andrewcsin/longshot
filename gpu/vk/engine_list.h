@@ -1,0 +1,80 @@
+// (longshot) The engine API's command lists, inside the renderer (engine_api.cpp; the C table is engine_api.h's MkwVkEngine): what
+// a list is (EngList), and the scope every entry of the table runs in (EngBind), shared by the renderer files the later steps of
+// the port add (dispatch and submit, draws and secondaries).
+//
+// A list is begun, recorded and ended or discarded on one thread, the one that began it: its command buffer comes from that
+// thread's pool for the list's frame value, and a pool is used by its thread alone (Vulkan's external synchronization of a pool
+// and its command buffers). Each thread that begins a list has its own engine context (a Direct one, vk_direct_ctx.h: ctx_new
+// once, ctx_free at the thread's end), so its TLS_OBJECTs are its own; each list has its own stream block, so its
+// STREAM_OBJECTs are the list's, and a thread may alternate between lists it has open.
+// Nothing an entry does is shared with another thread (spike R5: a shared counter per call cost 12-29 times the call at 6
+// threads); a thread's pools are taken from, and given back to, a shared spare list only at its first list and at its end.
+#pragma once
+
+#include <cstdint>
+
+#include "engine_api.h"
+#include "vk_direct_ctx.h"
+#include "vk_loader.h"
+#include "vk_state.h"
+
+namespace mkwvk::engine {
+
+/// The frames a thread's lists may be in flight for: one command pool for each, per thread
+inline constexpr uint32_t kFramesInFlight = 3;
+
+/// A command list (MkwVkEngList, opaque to the game)
+struct EngList {
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    StreamCtx stream;   // (the list's stream block: an entry's STREAM_OBJECTs)
+    /// What the list bound (the dispatch's and the draw's state: E1 points the stream's current state at it), applied by
+    /// vk_state_apply.h's bodies as the replay applies the same records, generations included
+    NvnState state;
+    /// The uniform buffers' generations beside state, as each of the replay's states has its own (vk_replay.cpp ubo_gen_for): the
+    /// list's own, so that no entry asks the replay's map, which a game thread would race the replay thread on
+    uint64_t ubo_gen[kNvnStages] = {};
+    uint64_t census_site = 0;   // (MkwVkEngListDesc's)
+    /// The timeline value whose completion retires the list's command buffer: its pool is reset once vk_timeline_completed()
+    /// reaches the highest of its ended lists'. Until a submission of the engine's own (E1) gives the value it signals, the
+    /// next value a submission signals when the list was begun (vk_timeline_sent() + 1)
+    uint64_t frame_value = 0;
+    uint8_t pool_slot = 0;   // (frame_value % kFramesInFlight: which of its thread's pools the command buffer came from)
+    bool secondary = false;  // (a secondary command buffer: MkwVkEngListDesc's)
+    DirectCtx* owner = nullptr;   // (the engine context of the thread that began it)
+};
+
+inline EngList* eng_list(MkwVkEngList* l) { return reinterpret_cast<EngList*>(l); }
+
+/// The calling thread's engine context, once it has one (null before its first list or entry)
+// doc: docs/dev/standards.md#rules-the-checks-enforce
+inline constinit thread_local DirectCtx* t_eng_ctx = nullptr;
+/// The calling thread's engine context, made on its first use (ctx_new), freed when the thread ends (ctx_free)
+DirectCtx& eng_ctx_make();
+inline DirectCtx& eng_ctx() {
+    DirectCtx* c = t_eng_ctx;
+    return c ? *c : eng_ctx_make();
+}
+
+/// The scope every entry starts with: the calling thread works in its engine context, whose stream is the list's, until the
+/// scope ends (then the context and stream it had before: entries nest)
+class EngBind {
+public:
+    explicit EngBind(EngList& l) : ctx_(eng_ctx()), stream_(ctx_.stream), bind_(ctx_) { ctx_.stream = &l.stream; }
+    ~EngBind() { ctx_.stream = stream_; }
+    EngBind(const EngBind&) = delete;
+    EngBind& operator=(const EngBind&) = delete;
+
+private:
+    DirectCtx& ctx_;
+    StreamCtx* stream_;   // (the context's stream before: its own, or an outer entry's list's)
+    CtxBind bind_;
+};
+
+/// The table MkwVkRenderer.engine holds when the renderer runs with RX_VK_ENGINE (vk_main.cpp): the same table every call,
+/// RX_VK_ENGINE_PARTS read and the table's line logged at the first
+const MkwVkEngine* engine_table();
+
+/// Whether a group of the port (its index in engine_api.cpp's kGroups) is on: RX_VK_ENGINE_PARTS names it, or is unset
+bool engine_group_on(uint32_t group);
+
+} // namespace mkwvk::engine

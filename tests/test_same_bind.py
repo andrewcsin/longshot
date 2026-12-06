@@ -33,9 +33,15 @@ def main():
     source = (ROOT / "gpu" / "vk" / "vk_state_apply.cpp").read_text(encoding="utf-8")   # (the replay's state ops)
     handles = block(source, "bool handles_unchanged(")
     bufs = block(source, "bool buf_unchanged(")
-    before(source, "void op_apply_bind_handles(", "void op_apply_stencil(", "handles_unchanged(", "s.bind_gen++")
-    before(source, "void op_apply_bind_buf(", "void op_apply_bind_handles(", "buf_unchanged(", "s.bind_gen++")
-    before(source, "void op_apply_bind_bufs(", "void op_apply_bind_buf(", "buf_unchanged(", "s.bind_gen++")
+    # (the handles' body, NOP_BIND_TEX/_SAMP/_IMG's and the engine's bind_handles; the ranges' body, NOP_BIND_UBO/_SSBO/_BUFS's
+    # and the engine's bind_buffers: vk_state_apply.h's shared bodies)
+    before(source, "void apply_bind_handles(", "void op_apply_stencil(", "handles_unchanged(", "s.bind_gen++")
+    before(source, "void bind_ranges(", "} // namespace", "buf_unchanged(", "s.bind_gen++")
+    for op in ("void op_apply_bind_bufs(", "void op_apply_bind_buf(", "void apply_bind_buffers("):
+        if "bind_ranges(" not in block(source, op):
+            raise SystemExit(f"{op} does not bind through the ranges' shared body")
+    if "apply_bind_handles(" not in block(source, "void op_apply_bind_handles("):
+        raise SystemExit("op_apply_bind_handles does not bind through the handles' shared body")
     before(source, "void op_apply_bind_program(", "void op_apply_bind_state(", "std::memcmp(&s.prog", "s.bind_gen++")
     fixture = f'''#include <cstdint>
 #include <cstdio>

@@ -21,7 +21,7 @@ code before the switch):
 - a timing loop over Market-center-like pushes (~8.8 writes): ns a push, reference and bulk (printed, not judged)
 and the wiring: the switch's row, test_hos_ab.py, draw_begin_recording, bind_descriptors_lean's full push.
 
-python -I -X utf8 -B tests/test_push_words_bulk.py [--cxx clang++] [--headers <Vulkan headers>]
+python -I -X utf8 -B tests/test_push_words_bulk.py [--cxx <compiler>, default $CXX, else clang++] [--headers <Vulkan headers>]
 """
 import argparse
 import os
@@ -476,7 +476,7 @@ def both_builds(cxx, headers, tmp, name, key, pieces, broken_too):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cxx", default="clang++")
+    p.add_argument("--cxx", default=os.environ.get("CXX") or "clang++")   # (run_all.py passes its own)
     p.add_argument("--headers", type=Path, required=True)
     a = p.parse_args()
     cxx = shutil.which(a.cxx) or a.cxx

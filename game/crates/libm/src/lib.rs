@@ -220,7 +220,11 @@ unsafe fn dispatch(c: *mut Ctx, entry: u64, id: usize, mode: Mode, count: bool) 
         // SAFETY: the lifted result is live. Native outputs stayed in local storage.
         let got = unsafe { output.read(c) };
         if got != values {
-            STATS.add(id, MISMATCH, 1);
+            // (in the thread's table with this call's comparison, so a flushed total never has more mismatches than
+            // comparisons)
+            if count {
+                LOCAL.with_borrow_mut(|local| local.0.count(id, MISMATCH, 1));
+            }
             if !REPORTED[id].swap(true, Relaxed) {
                 let (input, native, lifted) = match id {
                     ACOS => (format!("{a:016x}"), format!("{:016x}", values[0]), format!("{:016x}", got[0])),

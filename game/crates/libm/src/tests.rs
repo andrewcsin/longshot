@@ -11,6 +11,11 @@ fn cpu_can_answer() -> bool {
     reason == 0
 }
 
+/// This thread's counts flushed into the totals.
+fn flushed() {
+    LOCAL.with_borrow_mut(|local| local.0.flush(&STATS));
+}
+
 #[test]
 fn check_reads_the_declared_result_and_keeps_the_lifted_answer() {
     if !cpu_can_answer() {
@@ -22,8 +27,10 @@ fn check_reads_the_declared_result_and_keeps_the_lifted_answer() {
     let mut c = Ctx::zeroed();
     c.fpsr = 0x0800_0003;
     // exp(0) = 1. Plant zero in the lifted stand-in.
+    flushed();
     let old = STATS.get(1, MISMATCH);
     assert_eq!(unsafe { dispatch(&raw mut c, ENTRY, 1, Mode::Check, true) }, 1);
+    flushed();
     assert_eq!(STATS.get(1, MISMATCH), old + 1);
     assert_eq!(c.vreg[0][0], 0);
     let logs = host_sys::fake::log_lines();
@@ -60,8 +67,10 @@ fn sincos_checks_only_the_two_guest_words() {
         host_sys::fake::write_u32(args[1], 1.0f32.to_bits());
         host_sys::call::CallResult { x0: 42, s0: 9.0, s1: 3.0 }
     });
+    flushed();
     let old = STATS.get(SINCOS, MISMATCH);
     assert_eq!(unsafe { dispatch(&raw mut c, ENTRY, SINCOS, Mode::Check, true) }, 1);
+    flushed();
     assert_eq!(STATS.get(SINCOS, MISMATCH), old);
     assert_eq!(c.vreg[0][0], u64::from(9.0f32.to_bits()));
     assert_eq!(c.fpsr, 1 << 27);
@@ -79,6 +88,7 @@ fn sincos_checks_only_the_two_guest_words() {
     host_sys::fake::write(A + 1, &[0xa5; 4]);
     host_sys::fake::write(B, &[0x5a; 4]);
     assert_eq!(unsafe { dispatch(&raw mut c, ENTRY, SINCOS, Mode::Check, true) }, 1);
+    flushed();
     assert_eq!(STATS.get(SINCOS, MISMATCH), old + 1);
     assert_eq!(host_sys::fake::read(B, 4), [0; 4]);
     assert!(host_sys::fake::log_lines().iter().any(|(_, l)| {

@@ -41,6 +41,7 @@
 #include "import_hold.h"
 #include "import_reach.h"
 #include "async_copy.h"   // (RX_VK_ASYNC_IMPORT's copy: async_copy_binding)
+#include "import_gate.h"   // (one driver import at a time: import_pool)
 #include "mirror_budget.h"   // (mirror_budget's rule, by the card)
 #include "mirror_trim.h"
 #include "wb_learn.h"
@@ -257,6 +258,14 @@ ImportHolds import_holds;          // (a failed import is not tried again for Im
 std::mutex import_holds_mu;
 thread_local bool import_cooling = false;
 thread_local VkResult import_result = VK_SUCCESS;
+// (longshot, the map-change proposal 04's B2) one driver import at a time, the replay's own first: import_gate.h. Set on the
+// background imports' thread (bg_main). RX_VK_IMPORT_GATE=0: the two import side by side, as before
+import_gate::Gate imports_gate;
+thread_local bool import_bg_thread = false;
+bool import_gate_on() {
+    static const bool on = [] { const char* e = getenv("RX_VK_IMPORT_GATE"); return !e || atoi(e) != 0; }();
+    return on;
+}
 
 int64_t import_now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -504,6 +513,7 @@ bool import_pool(uint64_t lo, uint64_t hi, Pool& p) {
     }
     p.lo = lo;
     p.hi = hi;
+    const import_gate::Turn turn(imports_gate, import_bg_thread, import_gate_on());   // (to the end: commit to bind)
     uint8_t* ptr = host->guest_base() + lo;
     const uint64_t bytes = hi - lo;
     using clk = std::chrono::steady_clock;
@@ -4465,6 +4475,7 @@ void bg_start() {   // (bg_mu held)
 
 void bg_main() {
     SetThreadDescription(GetCurrentThread(), L"mkw_vk imports");
+    import_bg_thread = true;   // (its imports wait for the replay's: import_pool's turn)
     for (;;) {
         std::pair<uint64_t, uint64_t> r;
         {

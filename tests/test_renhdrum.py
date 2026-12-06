@@ -21,7 +21,7 @@ class Ships(unittest.TestCase):
                   "LICENSE-APACHE"):
             self.assertTrue((here / f).is_file(), f)
         note = read("third_party", "renhdrum", "PROVENANCE.md")
-        self.assertIn("upstream: https://github.com/trzz1214/RenHDrum/archive/refs/tags/v0.7.1.tar.gz", note)
+        self.assertIn("upstream: https://github.com/trzz1214/RenHDrum/archive/refs/tags/v0.7.2.tar.gz", note)
         self.assertRegex(note, r"\nupstream-sha256: [0-9a-f]{64}\n")
         self.assertRegex(read("third_party", "renhdrum", "Cargo.toml"), r"(?m)^\[dependencies\]\n\s*(^\[|\Z)",
                          "RenHDrum gained a dependency: add it to game/crates/renhdrum/Cargo.toml and review its licence")
@@ -45,7 +45,7 @@ class Ships(unittest.TestCase):
 
     def test_the_host_calls_what_the_header_declares(self):
         header = read("third_party", "renhdrum", "include", "renhdrum.h")
-        self.assertIn("#define RENHDRUM_VERSION 0x000701", header)
+        self.assertIn("#define RENHDRUM_VERSION 0x000702", header)
         module = read("host", "rumble_renhdrum.c")
         self.assertIn('#include "../third_party/renhdrum/include/renhdrum.h"', module)
         bound = re.findall(r"^\s*X\([^,]+, (\w+), \(", module, re.M)

@@ -90,6 +90,9 @@ const USAGE: &str =
                             (a release's builder installed into a version folder, its signature checked)
        longshot-builder info [--profile <id | dir>]
                             (this builder's version, protocol and capabilities, the profile and its game folder)
+       longshot-builder nvidia-cache [--raise] [--output json|text]
+                            (Windows: NVIDIA's shader cache room in the driver, which the builder raises to 10 GB before it
+                            starts the game or builds one; --raise does it now)
        longshot-builder mod [--profile <id | dir>] [--output ..] <command> [its arguments]
                             (the mod tools, the Mod API's modtool crate: `mod help` lists them)
        longshot-builder dev <command> ...   (developers: longshot-builder dev help)
@@ -1180,6 +1183,54 @@ fn version_line(pack: &[u8]) -> String {
     }
 }
 
+/// NVIDIA's driver reads the shader cache's room from its global profile, 1 GB unless changed, and the game's shaders
+/// overflow it. Before the builder starts the game (play, `game`) and before a build it raises it to 10 GB, with the
+/// administrator prompt if the profile needs one, on Windows with an NVIDIA driver; elsewhere nothing happens.
+/// `LONGSHOT_NVIDIA_CACHE=0` leaves it alone. A start never fails for it.
+fn raise_nvidia_cache() {
+    use build_core::nvidia_cache::{Outcome, TARGET_MB, auto, system};
+    match auto(&*system(), |k| std::env::var(k).ok()) {
+        Ok(Outcome::Raised) => {
+            eprintln!("NVIDIA's shader cache was raised to {} GB for the game's shaders.", TARGET_MB / 1024)
+        }
+        Ok(_) => {}
+        Err(why) => eprintln!("NVIDIA's shader cache was not raised: {why}"),
+    }
+}
+
+/// `longshot-builder nvidia-cache [--raise] [--output json|text]`: the room NVIDIA's driver gives the shader cache (an
+/// `nvidia_cache` event), and with `--raise` set to 10 GB if it is low, asking for the administrator prompt this once
+/// (the launcher's setting).
+fn nvidia_cache_cmd(args: &[String], json: bool) -> ExitCode {
+    use build_core::nvidia_cache::{Outcome, needs_room, raise, system};
+    let r = Reporter::stdout(if json { Format::Json } else { Format::Text });
+    if let Some(other) = args.iter().find(|a| !matches!(a.as_str(), "--raise" | "--output" | "json" | "text" | "user"))
+    {
+        return usage_error(format!("nvidia-cache: unknown argument {other}"), json);
+    }
+    let driver = system();
+    let done = if args.iter().any(|a| a == "--raise") {
+        raise(&*driver, true).map(|o| match o {
+            Outcome::Absent => "absent",
+            Outcome::Roomy(_) => "roomy",
+            Outcome::Raised => "raised",
+            Outcome::Declined => "declined",
+        })
+    } else {
+        Ok("read")
+    };
+    match done.and_then(|outcome| driver.capacity().map(|megabytes| (outcome, megabytes))) {
+        Ok((outcome, megabytes)) => {
+            r.send(Event::NvidiaCache { megabytes, limited: megabytes.is_some_and(needs_room), outcome });
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            say_error(&r, Error::player("nvidia_cache", why), None);
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// `game [--wait-for-debugger] <game process> [<its arguments>...]`: a built game process started as the builder starts
 /// it, for tools and tests that run a game folder's program with arguments of their own (dev.py, the checks): the game
 /// refuses any other start. Its channel is a play's, every op served ([`game_channel`]) for the profile
@@ -1377,6 +1428,14 @@ fn main() -> ExitCode {
             return usage_error(why, output::json_requested(&args));
         }
     };
+    // (the builder started again as administrator, to set NVIDIA's shader cache room and nothing else:
+    // build_core::nvidia_cache)
+    if args == [build_core::nvidia_cache::ELEVATED_ARG] {
+        return match build_core::nvidia_cache::raise_in_this_process() {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     let json = output::json_requested(&args);
     if json {
         on_panic(Format::Json, Vec::new());
@@ -1411,6 +1470,7 @@ fn main() -> ExitCode {
         return mod_cmd(&exe, &line, &build_driver::modhook::run);
     }
     if let Some(game_args) = play::wanted(&exe, &args) {
+        raise_nvidia_cache();
         let release = build_driver::sources::carried_release(carried).map(|(release, _)| release);
         let builder = builder_stamp(&exe, carried);
         // (the game's status as it is: on Windows a 32-bit one)
@@ -1423,7 +1483,11 @@ fn main() -> ExitCode {
             }
             return dev::run(&args[1..]);
         }
-        Some("game") => return game_cmd(&args[1..]),
+        Some("game") => {
+            raise_nvidia_cache();
+            return game_cmd(&args[1..]);
+        }
+        Some("nvidia-cache") => return nvidia_cache_cmd(&args[1..], json),
         Some("diagnostics") => return ExitCode::from(after::diagnostics(&exe, &args[1..]) as u8),
         Some("fetch") => return fetch_cmd::run(&args[1..]),
         Some("info") => {
@@ -1470,6 +1534,7 @@ fn main() -> ExitCode {
         Reporter::stdout(format(&a)).stage(Stage::Tools, "Unpacking the builder's tools (once for this release)");
     }
     if a.command == "build" || (a.command == "runtime" && a.game.is_some()) {
+        raise_nvidia_cache();
         let release = build_driver::sources::carried_release(carried).map(|(release, _)| release);
         let builder = builder_stamp(&exe, carried);
         return build_cmd(&a, &exe, release.as_deref(), &builder);

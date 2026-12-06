@@ -42,6 +42,7 @@ pub mod key;
 pub mod lock;
 pub mod memory;
 pub mod message_box;
+pub mod nvidia_cache;
 pub mod pads;
 pub mod portable;
 #[cfg(target_os = "linux")]

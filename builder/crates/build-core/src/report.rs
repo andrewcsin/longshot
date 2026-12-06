@@ -226,6 +226,15 @@ pub enum Event {
         /// The two.
         stamps: Stamps,
     },
+    /// NVIDIA's shader cache room (`longshot-builder nvidia-cache`, Windows): what the driver reports now.
+    NvidiaCache {
+        /// The capacity in MB while the driver's shader cache is on; none without an NVIDIA driver or with it off.
+        megabytes: Option<u32>,
+        /// Whether that is low for the game's shaders (under 4 GB, not unlimited): the launcher offers to raise it.
+        limited: bool,
+        /// What the command did: `read`, or with `--raise` `absent`, `roomy`, `raised`, `declined`.
+        outcome: &'static str,
+    },
     /// The pipeline list zipped to share (`longshot-builder share`).
     Shared {
         /// The zip's path.
@@ -729,6 +738,19 @@ fn text_line(event: &Event, shown_percent: &mut i64, shown_eta: &mut u64) -> Opt
             format!("{} (build {build}): {text}", if *ok { "supported" } else { "not supported" })
         }
         Event::Stamps { stamps } => format!("compiler {}\ntranslator {}", stamps.compiler, stamps.translator),
+        Event::NvidiaCache { megabytes, limited, outcome } => match (megabytes, outcome) {
+            (None, _) => {
+                "NVIDIA's shader cache: no limit to raise (no NVIDIA driver here, or its cache is off)".to_string()
+            }
+            (Some(mb), &"raised") => format!("NVIDIA's shader cache is now {mb} MB"),
+            (Some(mb), &"declined") => {
+                format!("NVIDIA's shader cache stays {mb} MB: the administrator prompt was declined")
+            }
+            (Some(mb), _) => format!(
+                "NVIDIA's shader cache is {mb} MB{}",
+                if *limited { ": low for Longshot's shaders" } else { "" }
+            ),
+        },
         Event::Shared { zip, pipelines, issue, template } => {
             format!("{zip}: {pipelines} pipelines\nAttach it to {issue} and paste:\n\n{template}")
         }

@@ -483,12 +483,25 @@ it reads none, in one `info` event; a few file reads, no hashing, no network:
 | `version` | `tag` (the release carried, `null` for a developer's build), `channel`, `source` (the sources' hash), `stamp` (the builder stamp play's fast check compares) |
 | `protocol` | `2` (`PROTOCOL`, `longshot-builder/src/info.rs`): the command line and events' version; a launcher refuses a builder of another protocol, in one place |
 | `program`, `platform` | this program, and `linux-x64` or `windows-x64` |
-| `capabilities` | `builder`: what this builder can do (`play`, `profiles`, `fetch`, `from_source`, `info`, `verify`, `doctor`, `mod` (the `mod` command is dispatched; whether the Mod API's tools are behind it, `mod` itself says), `channel` ([the game's channel to its builder](#the-games-channel-to-its-builder)), `storage` ([the cache's budget](#the-caches-budget)), `streamline` (`build --streamline on\|off` writes the profile's choice, and a build of a profile that takes it puts Streamline's runtime in its game folder, [the upscalers' runtimes](#the-upscalers-runtimes)), `dev_runtime` ([`dev runtime`](#a-runtime-for-development-dev-runtime))); `game`: what the game in the profile's game folder can do, from the sources it was built from (the build record's `features`, `game/features.txt`'s names: `profile`; for a folder built before the record kept them, `longshot_version.txt`'s `features=` line). A launcher asks for a name, never a version |
+| `capabilities` | `builder`: what this builder can do (`play`, `profiles`, `fetch`, `from_source`, `info`, `verify`, `doctor`, `mod` (the `mod` command is dispatched; whether the Mod API's tools are behind it, `mod` itself says), `channel` ([the game's channel to its builder](#the-games-channel-to-its-builder)), `storage` ([the cache's budget](#the-caches-budget)), `streamline` (`build --streamline on\|off` writes the profile's choice, and a build of a profile that takes it puts Streamline's runtime in its game folder, [the upscalers' runtimes](#the-upscalers-runtimes)), `dev_runtime` ([`dev runtime`](#a-runtime-for-development-dev-runtime)), `nvidia_cache` ([NVIDIA's shader cache room](#nvidias-shader-cache-room))); `game`: what the game in the profile's game folder can do, from the sources it was built from (the build record's `features`, `game/features.txt`'s names: `profile`; for a folder built before the record kept them, `longshot_version.txt`'s `features=` line). A launcher asks for a name, never a version |
 | `profile` | `dir`, `exists`, `readable`, the keys the builder knows (`name`, `color`, `version`, `game`, `last_played`, `copy_of`, `start_slot` as a number, `upscalers`) and `keys`, every key in the file |
 | `build` | the profile's game folder: `folder`, `present`, `up_to_date` (the fast check's answer, as play's: with the installed version's upscalers, and for a launcher's id its installation's cache), `stale` (why not, in its words), the record's `builder`, `stamp`, `game`, `upscalers` and `streamline` (`placed`, `kept`, `skipped`, or null: [the upscalers' runtimes](#the-upscalers-runtimes)) |
 | `features` | the game's capabilities again (`capabilities.game`), for a launcher that read `features=` |
 | `game` | the profile's copy, resolved (`path`), and whether it is there (`exists`) |
 | `upscalers` | the effective build choices from the installed version or standalone profile |
+
+### NVIDIA's shader cache room
+
+On Windows, NVIDIA's driver keeps every program's shaders in one capacity, read from its global profile: 1 GB unless the
+player changed it, and the game's shaders overflow it, so each start compiles some again. Before the builder starts the game (play, `game`) or builds one, it raises the capacity to 10 GB if it is on and under
+4 GB (`build_core::nvidia_cache`; nothing happens without an NVIDIA driver, and nothing is read or set on Linux, where the
+game chooses its own cache size per process). Writing the global profile needs administrator rights: unless the builder
+has them, it starts itself again with the `runas` verb for that one setting and Windows shows its prompt. Once raised, no
+more is asked; a player who says no is asked again at the next start. `LONGSHOT_NVIDIA_CACHE=0` leaves the driver alone.
+No other command touches it.
+
+`longshot-builder nvidia-cache [--raise] [--output json|text]` reads the room (an `nvidia_cache` event: `megabytes`,
+`limited`, `outcome`) and, with `--raise`, raises it as a start does, now: a launcher's setting (`capabilities.builder` has `nvidia_cache`, [info](#info)).
 
 ### Building again for the game
 
@@ -914,6 +927,7 @@ winning over its variable. Every other variable here is a developer's or a test'
 | `LONGSHOT_CACHE=<dir>` (`dev`: `--cache`) | The per-user cache: the work folders and, by default, the stores. Default: `%LOCALAPPDATA%\Longshot\cache\longshot-builder` on fresh Windows installations, `$XDG_CACHE_HOME/longshot/longshot-builder` (else `~/.cache/longshot/longshot-builder`) on fresh Linux installations |
 | `LONGSHOT_STORE=<dir>` | The stores' folder (`dev`'s `--store` wins) |
 | `LONGSHOT_ROOT=<dir>` | The tree to build from (`dev`'s `--root` wins) |
+| `LONGSHOT_NVIDIA_CACHE=0` | Windows: the builder does not raise NVIDIA's shader cache room ([below](#nvidias-shader-cache-room)) |
 | `LONGSHOT_JOBS=<n>` | Workers (`--jobs` wins); `0` or empty: one per CPU thread but one. Not a whole number: `bad_jobs` |
 | `LONGSHOT_MEM_GATE=0` | Compilers start by the job count alone ([below](#the-compiler-memory-gate)) |
 | `LONGSHOT_MEM_LIMIT_GB=<n>` | Memory the compilers and the shader preparation beside them may reserve together, whatever is free now |

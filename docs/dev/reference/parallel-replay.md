@@ -90,8 +90,9 @@ remove most of the replay, but changes every shader's bindings and is weeks of w
 `RX_VK_PART_PLAN=check` plans each command buffer as `replay()` begins it (not while a frame dump is armed: no parts
 then), and checks the plan as the replay goes; the recording is the same as without it but for timing: the walks delay
 the replay, so a condition the game did not snap can read memory written in the meantime, as with any slower replay.
-`=check-fault` leaves the texture binds out of the walk, so its check must find differences at the cuts after a texture
-bind that changes a slot: the control.
+`=check-fault` leaves the texture binds out of the walk, so its check must find differences at the cuts a walk reaches
+after passing a texture bind that changes a slot (a walk that starts again at a wait starts from the replay's state,
+the bind in it): the control.
 
 - **One body for the state.** The state ops (`apply_state`) are the replay's own and the walk's: there is no second copy
   of what a bind does to drift from the first. Their logs run on the replay only.
@@ -119,11 +120,11 @@ bind that changes a slot: the control.
 - **The check** (`plan_check`), at each planned cut the replay reaches: each member of `NvnState` but `grid` (which
   `dispatch()` writes before each dispatch reads it), the ubo generations, and the uniform updates since the walk began.
   Logged: the first 20 exact cuts that differ and the first 20 inexact ones, by the first member that does, and at
-  the 64th cut and every 5,000th a summary ("vk: part plan"): the walks begun and their time, the cuts planned and
-  reached, the same and the different (and how many of those were exact), the inexact ones, where the replay's pass
-  was open and the plan's was not, how many of the replay's own part ends were where the plan had one (`plan_at`, once
-  an op: a part end skip-tail made counts at its dispatch, the others at the op after them), and the skip-tail part ends
-  among them.
+  the 64th cut and every 5,000th a summary ("vk: part plan"): the walks and their time (one while a frame dump is armed
+  counts, and walks nothing), the cuts planned and reached, the same and the different (and how many of those were
+  exact), the inexact ones, where the replay's pass was open and the plan's was not, how many of the replay's own part
+  ends were where the plan had one (`plan_at`, once an op: a part end skip-tail made counts at its dispatch, the others
+  at the op after them), and the skip-tail part ends among them.
 
 What the walk does not model: the part ends `RX_VK_READBACK_EARLY` and `HOS_FRAME_SKIP_TAIL` ask for inside the command
 buffer (one still wanted from before it, `part_end_wanted`, the walk takes as the replay does; the summary counts

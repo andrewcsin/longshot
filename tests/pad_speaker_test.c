@@ -146,7 +146,17 @@ int main(int argc, char **argv) {
         float mono[600];
         for (int i = 0; i < 600; i++) mono[i] = 0.25f;
         hos_pad_speaker_write(mono, 600);
-        CHECK(bt_frames == 600 && fabsf(bt_peak - 0.125f) < 1e-6f);   /* 50%: half the mixer's */
+        /* 50%: 2x into RenHDrum 0.7.2's 0.5x SPEAKER_FULL_SCALE = 0.125 net (half the mixer's) */
+        CHECK(bt_frames == 600 && fabsf(bt_peak - 0.25f) < 1e-6f);
+        menu_volume = 100;
+        hos_pad_speaker_pad(&pad_a, 0);
+        InterlockedExchange(&test_left, 0);
+        bt_peak = 0;
+        hos_pad_speaker_write(mono, 600);
+        CHECK(fabsf(bt_peak - 0.5f) < 1e-6f);   /* 100%: 2x into RenHDrum 0.7.2's 0.5x = 0.25 net */
+        menu_volume = 50;
+        hos_pad_speaker_pad(&pad_a, 0);
+        InterlockedExchange(&test_left, 0);
         CHECK(hos_pad_speaker_test());
         bt_peak = 0;
         for (int i = 0; i < 600; i++) mono[i] = 0.0f;

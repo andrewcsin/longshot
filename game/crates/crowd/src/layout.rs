@@ -40,9 +40,12 @@ pub(crate) const ACC_STACK_ARG: u64 = 0;
 /// its return: kernels/crowd_kernels.h's `stack`).
 pub(crate) const CAPSULE_FRAME: u64 = 0x90;
 pub(crate) const AGENT_FRAME: u64 = 0x10;
-/// The candidate block's time pair (its first float zero: the capsule routine returns at once, writing nothing).
+/// The candidate block's time pair (its first float zero: the capsule routine returns at once, writing nothing). The
+/// kernels read it themselves (`CROWD_BLOCK_TIME`, which `ffi`'s test holds to this).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const BLOCK_TIME: u64 = 0x50;
-/// A character's weight (the neighbour's zero: the routine returns at once, writing nothing).
+/// A character's weight (the neighbour's zero: the routine returns at once, writing nothing; `CROWD_CHAR_WEIGHT`).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const CHAR_WEIGHT: u64 = 0xd8;
 /// The score table's bytes (32 groups of four floats), and one group's.
 pub(crate) const SCORES_BYTES: usize = 512;

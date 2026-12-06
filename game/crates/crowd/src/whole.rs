@@ -32,8 +32,8 @@ use native_hook::mem::mark;
 
 use crate::ffi::{self, AgentCall, CapsuleCall, Out};
 use crate::layout::{
-    ACC_BYTES, ACC_STACK_ARG, AGENT_FN, AGENT_FRAME, AGENT_X, BLOCK_TIME, CAPSULE_FN, CAPSULE_FRAME, CAPSULE_X,
-    CHAR_WEIGHT, GROUP_BYTES, PENALTIES_BYTES, PENALTIES_CELL_X, SCORES_BYTES, SCORES_CELL_X, SP,
+    ACC_BYTES, ACC_STACK_ARG, AGENT_FN, AGENT_FRAME, AGENT_X, CAPSULE_FN, CAPSULE_FRAME, CAPSULE_X, GROUP_BYTES,
+    PENALTIES_BYTES, PENALTIES_CELL_X, SCORES_BYTES, SCORES_CELL_X, SP,
 };
 use crate::stats::{self, Piece, Reason, S};
 use crate::{Mode, ab_off, gate_open};
@@ -214,39 +214,22 @@ fn store(a: &Answer, to: [*mut u8; 3], c: *mut Ctx) {
     unsafe { (*c).x[0] = u64::from(a.result) };
 }
 
-/// What the routine writes on the call's path, from its arguments at entry and the return value (which check mode
-/// compares with the lifted routine's before anything else), never from the kernel's flags: the score table on every
-/// way out that does arithmetic; the capsule's accumulator and the neighbour's when the routine returns 1 (inside the
-/// capsule, the characters overlapping); the neighbour's penalty table when it returns 0 (apart). The ways out that
-/// write nothing come first, told by the first value each routine reads: the capsule's first time zero, the
-/// neighbour's weight zero. A cell that cannot be read is left out (the routine would not get past it either). The
-/// ways out that return 0 having written nothing (behind the capsule, a zero share) are among these: the routine
-/// leaves the table as it was there, which is what is compared.
-fn destinations(k: Piece, entry: &Regs, result: u32) -> Vec<Region> {
+/// Every destination the routine may write, from its arguments at entry, whatever the call's path: the score table
+/// (through its cell), the neighbour's penalty table (through its cell), the accumulator (through the stack argument).
+/// Never from the kernel's flags or the return value, so check mode does not borrow the spec's model of which path
+/// writes what: a store the lifted routine makes where the kernel makes none shows. A cell that cannot be read is left
+/// out (the routine would not get past it either).
+fn destinations(k: Piece, entry: &Regs) -> Vec<Region> {
     // (every probe a copy that never faults: a cell the path does not read may be on a page with nothing behind it)
     let word = |a: u64| {
         let mut b = [0u8; 8];
         host_sys::mem::copy_out(a, &mut b).then(|| u64::from_le_bytes(b))
     };
-    let float_zero = |a: u64| {
-        let mut b = [0u8; 4];
-        host_sys::mem::copy_out(a, &mut b) && u32::from_le_bytes(b) & 0x7fff_ffff == 0
-    };
-    let nothing = match k {
-        Piece::Capsule => float_zero(entry.x[CAPSULE_X[5]].wrapping_add(BLOCK_TIME)),
-        _ => float_zero(entry.x[AGENT_X[1]].wrapping_add(CHAR_WEIGHT)),
-    };
-    if nothing {
-        return Vec::new();
-    }
-    let mut v = Vec::with_capacity(2);
-    if result == 1
-        && let Some(at) = word(entry.x[SP].wrapping_add(ACC_STACK_ARG))
-    {
+    let mut v = Vec::with_capacity(3);
+    if let Some(at) = word(entry.x[SP].wrapping_add(ACC_STACK_ARG)) {
         v.push(Region { at, n: ACC_BYTES, what: ACC });
     }
     if k == Piece::Agent
-        && result == 0
         && let Some(at) = word(entry.x[PENALTIES_CELL_X])
     {
         v.push(Region { at, n: PENALTIES_BYTES, what: PENALTIES });
@@ -274,13 +257,13 @@ struct Expected {
 }
 
 impl Expected {
-    /// The path's destinations (with every region the answer writes, should one fall outside them) copied now, before
-    /// the lifted routine runs, then the answer's bytes laid over them. A destination of the inputs that cannot be read
-    /// is left out (the routine cannot write it either); `None` (not compared) only when a region the answer writes
-    /// cannot be read.
+    /// The routine's destinations (with every region the answer writes, should one fall outside them) copied now,
+    /// before the lifted routine runs, then the answer's bytes laid over them. A destination of the inputs that cannot
+    /// be read is left out (the routine cannot write it either); `None` (not compared) only when a region the answer
+    /// writes cannot be read.
     fn new(k: Piece, entry: &Regs, a: &Answer) -> Option<Self> {
         let dead = frame(k, entry);
-        let mut all: Vec<(Region, bool)> = destinations(k, entry, a.result).into_iter().map(|d| (d, false)).collect();
+        let mut all: Vec<(Region, bool)> = destinations(k, entry).into_iter().map(|d| (d, false)).collect();
         for (r, _) in a.writes.iter().flatten() {
             match all.iter_mut().find(|(d, _)| d.at == r.at && d.n == r.n) {
                 Some(d) => d.1 = true,

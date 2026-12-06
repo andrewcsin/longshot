@@ -30,12 +30,14 @@ A hook writes those and what the rest of its own routine reads, and no other reg
   the neighbour routine's one caller (f_820def60) does the same right after the call. The kernel computes none of it. A
   region the kernel would write must be accepted by the hook's `store` resolver (in the guest window, no byte in the
   game's loaded image: any of its modules), or the call is declined before anything is written. Check mode compares
-  x0 first, then what the routine writes on the call's path, found from its arguments (the two tables' cells, the
-  stack argument) and the return value, not from the kernel's flags: the score table; the accumulator when it returns
-  1; the neighbour's penalty table when it returns 0; nothing on a way out that writes nothing (a zero first time, a
-  neighbour of zero weight). A destination it cannot read is left out, never the compare of x0 and the registers, and
-  so are the bytes of a destination the answer does not write that lie in the routine's own frame (dead at its
-  return; the kernel declines a region it writes there). A store the kernel leaves out shows.
+  x0 first, then every destination the routine may write, found from its arguments whatever the call's path (the
+  score table through its cell, the neighbour's penalty table through its cell, the accumulator through the stack
+  argument), not from the kernel's flags or the return value, so it does not borrow the spec's model of which way out
+  writes what: each must come out of the lifted routine as the kernel's answer leaves it, unchanged where the answer
+  writes nothing. A destination it cannot read is left out, never the compare of x0 and the registers, and so are the
+  bytes of a destination the answer does not write that lie in the routine's own frame (dead at its return; the kernel
+  declines a region it writes there). A store the kernel leaves out, or one the lifted routine makes where the kernel
+  makes none, shows.
 - **The loop** is entered from the end of its set-up, with nothing done. The hook binds the loop's inputs (vector
   registers, x24, x25, x27 and the frame words below x29: `game/crates/crowd/src/layout.rs`) to the kernel's call by
   meaning; the kernel returns the best score of each lane and its group's index word. After the loop, f_820e3140

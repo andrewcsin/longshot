@@ -406,13 +406,18 @@ fn broken_capsule(x: &[u64; 32], fz: c_int, o: *mut Out, why: &mut c_int) -> c_i
     done
 }
 
-/// The lifted capsule routine in the stand-in: as exact as the kernel (it stores the kernel's bytes, `want`, and
-/// returns its value).
+/// The lifted capsule routine in the stand-in: as exact as the kernel (it stores the kernel's bytes, `want`, where the
+/// kernel writes, and returns its value).
 fn lifted_capsule(want: &Out) {
     let (acc, table, result) = (want.acc, want.table, u64::from(want.result));
+    let (acc_written, table_written) = (want.acc_written != 0, want.table_written != 0);
     fake::add_function(CAPSULE_FN, move |_| {
-        fake::write(ACC, &acc);
-        fake::write(TABLE, &table);
+        if acc_written {
+            fake::write(ACC, &acc);
+        }
+        if table_written {
+            fake::write(TABLE, &table);
+        }
         host_sys::call::CallResult { x0: result, s0: 0.0, s1: 0.0 }
     });
 }
@@ -777,7 +782,7 @@ fn check_mode_compares_a_way_out_that_writes_nothing_whatever_its_unused_destina
 }
 
 #[test]
-fn check_mode_leaves_out_what_the_path_does_not_write_and_the_routines_dead_frame() {
+fn check_mode_leaves_out_the_routines_dead_frame_in_a_destination_the_answer_does_not_write() {
     let _g = test_start(Mode::Check);
     // outside the capsule (the score table alone, 0 returned), its unused accumulator pointing into the routine's own
     // frame, where the lifted routine spills a scratch value: compared, no mismatch
@@ -809,6 +814,47 @@ fn check_mode_leaves_out_what_the_path_does_not_write_and_the_routines_dead_fram
     assert_eq!(run("crowd.agent", &mut c), 1);
     let (cap, agent) = (|x| stats::total(Piece::Capsule, x), |x| stats::total(Piece::Agent, x));
     assert_eq!((cap(S::Checked), cap(S::Mismatch), agent(S::Checked), agent(S::Mismatch)), (1, 0, 1, 0));
+}
+
+#[test]
+fn check_mode_compares_every_destination_whatever_the_answer_writes() {
+    let _g = test_start(Mode::Check);
+    // outside the capsule (the score table alone, 0 returned): a lifted routine that also writes the accumulator
+    let mut c = capsule(3.0);
+    let want = kernel(whole::Kernels::REAL.capsule, &c).expect("done");
+    assert_eq!((want.acc_written, want.table_written, want.result), (0, 1, 0));
+    let table = want.table;
+    fake::add_function(CAPSULE_FN, move |_| {
+        fake::write(ACC, &f32s(&[9.0; 4]));
+        fake::write(TABLE, &table);
+        host_sys::call::CallResult::default()
+    });
+    assert_eq!(run("crowd.capsule", &mut c), 1);
+    // the neighbours overlapping (the accumulator and the score table, 1 returned): one that also writes the penalties
+    let mut c = agents(0.5);
+    let want = kernel(whole::Kernels::REAL.agent, &c).expect("done");
+    assert_eq!((want.acc_written, want.pen_written, want.table_written, want.result), (1, 0, 1, 1));
+    let (acc, table) = (want.acc, want.table);
+    fake::add_function(AGENT_FN, move |_| {
+        fake::write(ACC, &acc);
+        fake::write(PEN, &f32s(&[9.0; 128]));
+        fake::write(TABLE, &table);
+        host_sys::call::CallResult { x0: 1, s0: 0.0, s1: 0.0 }
+    });
+    assert_eq!(run("crowd.agent", &mut c), 1);
+    // a neighbour of weight 0 (nothing written, 0 returned): one that writes the score table
+    let mut c = agents(5.0);
+    fake::write(AGENTS + 0x100 + 0xd8, &f32s(&[0.0]));
+    fake::add_function(AGENT_FN, |_| {
+        fake::write(TABLE, &f32s(&[9.0; 128]));
+        host_sys::call::CallResult::default()
+    });
+    assert_eq!(run("crowd.agent", &mut c), 1);
+    let (cap, agent) = (|x| stats::total(Piece::Capsule, x), |x| stats::total(Piece::Agent, x));
+    assert_eq!((cap(S::Checked), cap(S::Mismatch), agent(S::Checked), agent(S::Mismatch)), (1, 1, 2, 2));
+    // (the first mismatch's detail: the accumulator; each agent call differs from its kernel in one region alone)
+    let lines = fake::log_lines();
+    assert!(lines.iter().any(|(_, l)| l.contains("in capsule f_820e2520: the accumulator byte")), "{lines:?}");
 }
 
 #[test]

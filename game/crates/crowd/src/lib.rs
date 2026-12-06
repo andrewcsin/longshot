@@ -25,9 +25,10 @@
 //! - unset or `1`: a call on the host when its kernel can give the game's bits, else lifted. `HOS_AB` may flip it to
 //!   lifted within a run ([`ab_off`]).
 //! - `check`: the kernel's answer kept aside, the lifted code run for real, and both compared: a whole function at its
-//!   return (every byte of every destination the routine may write, found from its arguments, against the kernel's
-//!   answer laid over the entry bytes; x0, the callee-saved registers, FPSR), the loop at its way out (v21, v28, the
-//!   registers that live through it, FPSR). The lifted result is the one kept. Slow: for a look in the game.
+//!   return (every byte of every destination the routine may write, found from its arguments whatever the call's
+//!   path, against the kernel's answer laid over the entry bytes, but the routine's own dead frame where the answer
+//!   writes nothing; x0, the callee-saved registers, FPSR), the loop at its way out (v21, v28, the registers that live
+//!   through it, FPSR). The lifted result is the one kept. Slow: for a look in the game.
 //!
 //! The float status, as the cloth's ([`gate_open`], [`FPSR_IN`]): the kernels run with flush to zero as the guest thread
 //! has it (FPCR.FZ), behind the float-mode gate (FPCR at its default but FZ). The lift raises none of FPSR's cumulative

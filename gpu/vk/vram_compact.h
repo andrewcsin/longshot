@@ -151,14 +151,16 @@ inline uint64_t update_dynamic_floor(uint64_t current_floor, uint64_t total_byte
     return std::clamp(floor, min_floor, max_floor);
 }
 
-/// The texture budget that holds the count at pct% of `allowed`, with damped contraction on constrained GPUs.
-inline uint64_t held_budget(uint64_t budget, uint64_t total, uint64_t used, uint64_t reclaim, uint64_t allowed, uint64_t pct, uint64_t floor_override = 0) {
+/// The texture budget that holds the count at pct% of `allowed`, with damped contraction on constrained GPUs (not with `damped`
+/// false: in a map load's window, vk_texture.cpp texture_frame)
+inline uint64_t held_budget(uint64_t budget, uint64_t total, uint64_t used, uint64_t reclaim, uint64_t allowed, uint64_t pct, uint64_t floor_override = 0,
+                            bool damped = true) {
     const uint64_t line = allowed / 100 * pct;
     const uint64_t pressure = used - std::min(used, reclaim);
     if (!allowed || pressure <= line) return budget;
     const uint64_t over = pressure - line;
     // Damped contraction (alpha = 0.25) on < 8 GB GPUs to smoothly absorb transient frame spikes without thrashing.
-    const uint64_t damped_over = (allowed < GLOBAL_MIN_GRAPHICS_REQ) ? (over / 4) : over;
+    const uint64_t damped_over = damped && allowed < GLOBAL_MIN_GRAPHICS_REQ ? (over / 4) : over;
     uint64_t target = total > damped_over ? total - damped_over : 0;
     const uint64_t floor = floor_within(floor_override ? floor_override : texture_min_floor(allowed), used, allowed);
     if (floor && target < floor) {

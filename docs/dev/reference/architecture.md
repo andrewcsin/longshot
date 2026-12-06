@@ -519,6 +519,19 @@ vk: memory pressure on Windows: <MB> MB of RAM available of <MB>, <MB> MB of com
 Linux's line keeps its words (`<MB> MB available, <MB> MB swap free`). Windows' commit rule still cuts every GPU's
 textures near the commit limit (`vk: commit limit near:`). `avail_reserve_mb` at 1 turns the RAM's part off.
 
+### A map load
+
+The game's loading flag reaches the renderer once a present (`game_load_state`; `gpu/vk/load_memory.h`). A load's arrival
+is its 10 s after the flag falls. Through both, the textures' eviction keeps up with the area turning over
+(`tests/test_load_evict.py`):
+
+- the eviction pass runs at every present while the game loads, and at every third in the arrival, besides its own every
+  10th (`load_pass_due`). The arbiter's look and SIEVE's decay stay on the 10th presents;
+- the 90% rule and the compaction hold's lines take the whole excess, not a quarter of it under 8 GB allowed. What goes is
+  still only what is unused for 60 presents: the old area's textures.
+
+`RX_VK_LOAD_EVICT=0` keeps the pass to the 10th presents, damped, as in play.
+
 ## The memory check
 
 `RX_VK_MEM_CHECK=1` counts breaks of the memory-sync rules. It never changes what the renderer does, and with it unset

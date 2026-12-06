@@ -57,6 +57,16 @@ struct Phase {
     bool active() const { return loading || window; }
 };
 
+/// (longshot, the map-change proposal 03's step 4) Whether the textures' eviction pass (vk_texture.cpp texture_frame) runs at
+/// this present for a load, besides its own every 10th (dead_targets::pass_due): at every present while the game loads, whose
+/// frames are light, and at every kArrivalPassEvery-th in the arrival's window. Every 10th only, an arrival at 1-2 fps had its
+/// passes 5-10 s apart while the new area's textures came in over the old one's: 857 + 588 textures evicted for the budget and
+/// a 2.1 s frame in a 780M's first 20 s in the Market. The 3 is a guess, to be measured: ordering ~2,000 textures costs ~0.3 ms
+inline constexpr uint64_t kArrivalPassEvery = 3;
+inline bool load_pass_due(const Phase& p, uint64_t present) {
+    return p.loading || (p.window && present % kArrivalPassEvery == 0);
+}
+
 /// What one look found. A figure whose `*_known` is false is printed as n/a (a figure the OS or the driver would not give).
 struct Figures {
     uint64_t ram_avail = 0, ram_total = 0;   // (physical RAM)

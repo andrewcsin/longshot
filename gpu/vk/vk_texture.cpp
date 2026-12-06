@@ -7970,6 +7970,7 @@ void memory_figures_line(const char* why) {
     if (host && host->mem_report) host->mem_report(why);
 }
 std::atomic<bool> load_active{false};   // (load_memory_active: a load or its arrival under way, for the import line)
+load_memory::Phase load_seen;   // (the last present's phase, for the eviction's passes in a load: texture_frame. This thread's)
 void load_frame(int64_t now_ms) {   // (the steady clock's milliseconds)
     static int (*const get)(char*, char*, size_t) = host ? host->game_load_state : nullptr;
     if (!get) return;
@@ -7990,6 +7991,7 @@ void load_frame(int64_t now_ms) {   // (the steady clock's milliseconds)
     last_ms = now_ms;
     const load_memory::Edge e = phase.step(get(nullptr, nullptr, 0) > 0, now_ms);
     load_active.store(phase.active(), std::memory_order_relaxed);
+    load_seen = phase;
     char from[64] = "", to[64] = "", line[1024];
     if (e == load_memory::Edge::start || e == load_memory::Edge::end) get(from, to, sizeof from);
     load_memory::Imports imports_now;
@@ -8385,7 +8387,13 @@ void texture_frame(uint64_t completed) {
     // may have (other programs use the GPU too). The least recently used go first, down to 7/8 of it; nothing the
     // last 8 presents used, nothing recorded work may still read.
     static uint64_t own = 0;
-    if (!dead_targets::pass_due(frame_no)) {
+    // (longshot, the map-change proposal 03's step 4) and while a map loads, at every present, and in its arrival's window at every
+    // third: load_memory.h load_pass_due. What counts its looks keeps to the 10th presents (the arbiter's look, SIEVE's decay).
+    // RX_VK_LOAD_EVICT=0: the 10th presents only, as before
+    static const bool load_evict = env_on_or("RX_VK_LOAD_EVICT", 1);
+    const bool load_pass = load_evict && !dead_targets::pass_due(frame_no) && load_memory::load_pass_due(load_seen, frame_no);
+    const bool load_window = load_evict && load_seen.active();   // (and the squeeze undamped in it: below)
+    if (!dead_targets::pass_due(frame_no) && !load_pass) {
         // (longshot) the dead transient targets on the presents between the passes (dead_targets.h)
         static const bool evicting = !env_on("RX_VK_NO_EVICT");
         if (dead_targets::sweep_due(frame_no, dead_every_presents(), evicting)) dead_targets_sweep(completed);
@@ -8493,8 +8501,10 @@ void texture_frame(uint64_t completed) {
     // of the allowance, level 1, the 90% rule's below and the target pool's "halve"; the count past 97% of it, level 2, the
     // pool's "flush". At level 0, a card with room, nothing more happens here than before)
     static mem_account::Arbiter arbiter;
-    const mem_account::Ask asked = arbiter.look(pressure, used, known ? allowed : 0);
-    pool_pressure = (uint8_t)asked.level;   // (target pool: halve at >90%, flush at >97%)
+    // (a load's passes between the 10th presents neither look nor ask: the arbiter counts its calm in looks of 10 presents, and
+    // the pools were asked at the last one. The pool keeps that look's level)
+    const mem_account::Ask asked = load_pass ? mem_account::Ask{} : arbiter.look(pressure, used, known ? allowed : 0);
+    if (!load_pass) pool_pressure = (uint8_t)asked.level;   // (target pool: halve at >90%, flush at >97%)
     compact.pressed = known && vram_compact::pressed(used, allowed);   // (longshot, RX_VK_COMPACT: by the driver's own count)
     // (and near the allowance the pools that keep memory only to use it again are asked for it, in their order, before the
     // textures: what they let go of comes off the excess the 90% rule takes from the cache, so a texture the game is using
@@ -8506,7 +8516,9 @@ void texture_frame(uint64_t completed) {
     if (known && pressure > allowed / 10 * 9) {
         const uint64_t over = pressure - allowed / 10 * 9;
         if (const uint64_t left = over - std::min(over, given_back)) {
-            const uint64_t damped_over = policy_rule::squeeze_damped(allowed) ? (left / 4) : left;   // (device_policy.h: under 8 GB allowed)
+            // (device_policy.h: under 8 GB allowed. Not in a load's window: the damping was for a spike in play, and there the
+            // old area's textures are what goes, unused for 60 presents, the new area's younger: the map-change proposal 03's step 4)
+            const uint64_t damped_over = policy_rule::squeeze_damped(allowed) && !load_window ? (left / 4) : left;
             uint64_t cut = total_bytes > damped_over ? total_bytes - damped_over : 0;
             if (active_floor && cut < active_floor) cut = active_floor;
             budget = std::min(budget, cut);
@@ -8522,7 +8534,7 @@ void texture_frame(uint64_t completed) {
     // 2560 x 1440 had 11-12 frames over 33 ms against 34-49 uncompacted, and a 1% low of 37 fps against 26-29
     if (compact_on() && known) {
         static const uint64_t pct = settings_start().compact_pct > 0 ? (uint64_t)std::clamp(settings_start().compact_pct, 50, 90) : 80;   // (0 Auto)
-        const uint64_t held = vram_compact::held_budget(budget, total_bytes, used, reclaim, allowed, pct, active_floor);
+        const uint64_t held = vram_compact::held_budget(budget, total_bytes, used, reclaim, allowed, pct, active_floor, !load_window);
         // (and what goes is the excess alone. Over its budget the cache is cut to 7/8 of it, below: right for a budget that
         // is a size, but this one is "what the textures hold less the excess", crossed again whenever anything else grows.
         // A recorder started beside the game took 0.8 GB of the allowance as play came back from 14 s in the menu: the line
@@ -8532,7 +8544,8 @@ void texture_frame(uint64_t completed) {
         hold_to = evict_to;
         // (and a reserve under that line, for the textures long unused: vram_compact.h. The pass below takes the others only
         // for the hold's own line)
-        const uint64_t reserve = vram_compact::held_budget(budget, total_bytes, used, reclaim, allowed, vram_compact::reserve_pct(pct), active_floor);
+        const uint64_t reserve = vram_compact::held_budget(budget, total_bytes, used, reclaim, allowed, vram_compact::reserve_pct(pct),
+                                                           active_floor, !load_window);
         if (reserve < budget) budget = evict_to = reserve;
     }
     // (longshot) not while VMA's blocks hold an eighth of the allowance free: new images take that space, the driver's count does
@@ -9068,7 +9081,7 @@ void texture_frame(uint64_t completed) {
         if (gone.erase(it->second.get())) it = textures.erase(it);
         else ++it;
     }
-    if (!sweep && !evict.empty()) {
+    if (!sweep && !evict.empty() && !load_pass) {   // (a load's passes between the 10th presents: not, or a load would clear them all)
         // (longshot) SIEVE second-chance decay: clear visited on surviving cold textures after a budget eviction pass
         // so textures from previous areas do not stay permanently pinned once no longer sampled.
         for (auto& kv : textures) {

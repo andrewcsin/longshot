@@ -75,6 +75,7 @@ int count_reads = 0;
 void memory_import_counts(load_memory::Imports* out) { count_reads++, *out = counts; }
 void imported(int who, int64_t n, int64_t us) { counts.n[who] += n, counts.us[who] += us; }
 std::atomic<bool> load_active{false};
+load_memory::Phase load_seen;   // (texture_frame's copy of the phase: the eviction's passes in a load)
 
 #include "load_frame.inc"
 
@@ -114,6 +115,7 @@ int main() {
     CHECK(looks == 0 && count_reads == 0);
     CHECK(state_calls > 150 && name_calls == 0);
     CHECK(!load_active);
+    CHECK(!load_seen.active());   // (texture_frame's copy: no pass of a load's in play)
 
     // (a load starts: its line, the maps asked once, the system heap asked at the edge, the pools' line after it, the host's)
     here = "HyruleField_Child", next = "Market_Child", flag_now = 1;
@@ -126,6 +128,7 @@ int main() {
     CHECK(lines[2] == "host: load 1 start");
     CHECK(name_calls == 1 && edge_looks == 1);
     CHECK(load_active && count_reads == 1);
+    CHECK(load_seen.loading && load_seen.n == 1);   // (texture_frame's copy, the same present)
 
     // (while it runs: a line every 5 s; the OS asked every 250 ms, not every present)
     const int looks_before = looks;
@@ -152,6 +155,7 @@ int main() {
     CHECK(lines.back() == "host: load 1 end");
     CHECK(name_calls == 2);
     CHECK(load_active);   // (its arrival's seconds)
+    CHECK(!load_seen.loading && load_seen.window);
 
     // (the arrival: the worst of the load and the 10 s after it; a slow present, the RAM at its lowest a moment)
     present(420);
@@ -171,7 +175,7 @@ int main() {
                                      "(0.0 ms)");
     CHECK(lines[lines.size() - 2] == "budget");   // (what the pools hold once it is over)
     CHECK(lines.back() == "host: load 1 arrival's end");
-    CHECK(!load_active);
+    CHECK(!load_active && !load_seen.active());
 
     // (in play again: nothing more, no look)
     const size_t settled_lines = lines.size();
@@ -228,6 +232,16 @@ int main() {
     CHECK(p.step(false, 20 + load_memory::kSettleMs - 1) == load_memory::Edge::none);
     CHECK(p.step(false, 20 + load_memory::kSettleMs) == load_memory::Edge::settled && !p.active());
     CHECK(p.step(false, 1000000) == load_memory::Edge::none);
+    // (the eviction's passes for a load, the map-change proposal 03's step 4: none in play, every present while loading, every
+    // third in the arrival's window; the pass's own every 10th is dead_targets.h's)
+    CHECK(!load_memory::load_pass_due(p, 7) && !load_memory::load_pass_due(p, 9));
+    CHECK(p.step(true, 1000010) == load_memory::Edge::start);
+    CHECK(load_memory::load_pass_due(p, 7) && load_memory::load_pass_due(p, 8) && load_memory::load_pass_due(p, 9));
+    CHECK(p.step(false, 1000020) == load_memory::Edge::end);
+    CHECK(load_memory::load_pass_due(p, 9) && !load_memory::load_pass_due(p, 10) && !load_memory::load_pass_due(p, 11));
+    CHECK(load_memory::load_pass_due(p, 12));
+    CHECK(p.step(false, 1000020 + load_memory::kSettleMs) == load_memory::Edge::settled);
+    CHECK(!load_memory::load_pass_due(p, 12));
     // (the imports' difference, and a line cut to its buffer)
     load_memory::Imports a, b2;
     b2.n[0] = 3, b2.us[0] = 1500, b2.n[2] = 7, b2.us[2] = 700, b2.wait_n = 1, b2.wait_us = 400;
@@ -235,6 +249,6 @@ int main() {
     const load_memory::Imports d = b2.since(a);
     CHECK(d.n[0] == 2 && d.us[0] == 1000 && d.n[1] == 0 && d.n[2] == 5 && d.us[2] == 500 && d.wait_n == 1 && d.wait_us == 400);
     CHECK(load_memory::format_imports(small, sizeof small, 1, false, 1.0, false, d) == sizeof small - 1 && std::strlen(small) == sizeof small - 1);
-    std::printf("ok: load_frame's lines at a load's edges, while it runs and at its arrival, its imports; the phases\n");
+    std::printf("ok: load_frame's lines at a load's edges, while it runs and at its arrival, its imports; the phases and the eviction's passes in a load\n");
     return 0;
 }

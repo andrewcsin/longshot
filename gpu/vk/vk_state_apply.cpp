@@ -153,7 +153,7 @@ void op_apply_push_const(NvnState& s, const nvn_p_push_const& p, const uint8_t* 
     if (!same) s.bind_gen++;
 }
 
-bool op_apply(NvnState& s, uint16_t op, const uint8_t* a, uint32_t avail) {
+bool op_apply(NvnState& s, uint32_t op, const uint8_t* a, uint32_t avail) {
     switch (op) {
     case NOP_SET_RT: op_apply_set_rt(s, payload<nvn_p_set_rt>(a, avail)); return true;
     case NOP_VIEWPORTS: op_apply_viewports(s, payload<nvn_p_viewports>(a, avail)); return true;

@@ -490,10 +490,9 @@ def main():
                            ("void gpu_write(VkCommandBuffer", True), ("bool gpu_fill(", False)):
         if always or marker in replay:
             code.append(block(replay, marker))
-    # (payload's out-of-line copy of a payload shorter than its type, where the source has one: gpu/vk/vk_state_apply.h's since
-    # the state ops left the replay, vk_replay.cpp's before)
-    shared = (vk / "vk_state_apply.h").read_text(encoding="utf-8") if (vk / "vk_state_apply.h").exists() else replay
-    payload_short = block(shared, "void payload_short(") + "\n" if "void payload_short(" in shared else ""
+    # (payload and its out-of-line copy of a payload shorter than its type: gpu/vk/vk_state_apply.h, shared with the replay)
+    shared = (vk / "vk_state_apply.h").read_text(encoding="utf-8")
+    payload_short = block(shared, "void payload_short(") + "\n"
     source = (PREFIX.replace("@@NVN@@", clear[0]).replace("@@BUFFERREF@@", block(internal, "struct BufferRef {")) +
               "\n".join(code) +
               SUFFIX.replace("@@PAYLOAD@@", payload_short + "template <class T>\n" + block(shared, "T payload(const uint8_t* a, uint32_t bytes)"))

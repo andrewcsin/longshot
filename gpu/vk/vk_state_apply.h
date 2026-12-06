@@ -62,7 +62,7 @@ void op_apply_copy_stride(NvnState& s, const nvn_p_copy_stride& p);        // NO
 void op_apply_push_const(NvnState& s, const nvn_p_push_const& p, const uint8_t* data, uint32_t avail);
 
 /// One record (its op, and the `avail` bytes after its op header at a) applied to s as the replay applies it, when it is one
-/// of the state ops above: true; false for every other op (s untouched)
-bool op_apply(NvnState& s, uint16_t op, const uint8_t* a, uint32_t avail);
+/// of the state ops above: true; false for every other op, a corrupt one with high bits set too (s untouched)
+bool op_apply(NvnState& s, uint32_t op, const uint8_t* a, uint32_t avail);
 
 } // namespace mkwvk

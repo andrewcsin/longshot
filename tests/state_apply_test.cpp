@@ -2,7 +2,7 @@
 // payload and NvnState), compiled with it alone. The replay's cases call them; the engine API and the differential harness
 // apply records with op_apply too, so all three must leave the state the replay's cases left.
 // - each_op_as_replay: each state op alone, then mixed streams, applied by op_apply and by the replay's cases as they were
-//   before the extraction (`old::before`, cut from main 7a014436's vk_replay.cpp by the test into state_apply_before.inc):
+//   before the extraction (`old::before`, tests/data/state_apply_before.inc, cut once from main 7a014436's vk_replay.cpp):
 //   the two NvnStates are byte-equal after every record, generations included (bind_gen, tex_gen, ssbo_gen, the uniform
 //   buffers' beside the state, rt_serial);
 // - generations_move_on_change: a rebind of the same values moves no generation, a change moves bind_gen and its stage's own;
@@ -170,7 +170,7 @@ bool stream_as_replay(std::mt19937& g, int kind, int count, const char* what) {
         const Rec r = random_rec(g, kind);
         const uint32_t avail = (uint32_t)r.bytes.size();
         old::before(*x.s, nvn_op_hdr{r.op, avail + 8}, r.bytes.data(), avail);
-        check(op_apply(*y.s, (uint16_t)r.op, r.bytes.data(), avail), "a state op is applied");
+        check(op_apply(*y.s, r.op, r.bytes.data(), avail), "a state op is applied");
         if (!same(*x.s, *y.s)) {
             std::printf("FAIL: %s: record %d (op %u, %u bytes): the states differ\n", what, i, r.op, avail);
             failures++;
@@ -224,7 +224,7 @@ void generations_move_on_change() {
 }
 
 void not_a_state_op() {
-    static const uint16_t state_ops[] = {NOP_SET_RT, NOP_VIEWPORTS, NOP_SCISSOR, NOP_DEPTH_RANGE, NOP_BIND_PROGRAM,
+    static const uint32_t state_ops[] = {NOP_SET_RT, NOP_VIEWPORTS, NOP_SCISSOR, NOP_DEPTH_RANGE, NOP_BIND_PROGRAM,
                                          NOP_BIND_STATE, NOP_BIND_VATTR, NOP_BIND_VSTREAM, NOP_BIND_VBUF, NOP_BIND_BUFS,
                                          NOP_BIND_UBO, NOP_BIND_SSBO, NOP_BIND_TEX, NOP_BIND_SAMP, NOP_BIND_IMG, NOP_STENCIL,
                                          NOP_POLY_OFFSET, NOP_BLEND_COLOR, NOP_PRIMITIVE_RESTART, NOP_DEPTH_CLAMP,
@@ -235,14 +235,21 @@ void not_a_state_op() {
     for (size_t i = 0; i < sizeof bytes; i++) bytes[i] = (uint8_t)(i * 37 + 1);
     for (uint32_t op = 0; op < NOP_COUNT_ + 8; op++) {
         if (std::find(std::begin(state_ops), std::end(state_ops), op) != std::end(state_ops)) continue;
-        if (op_apply(*y.s, (uint16_t)op, bytes, sizeof bytes)) {
+        if (op_apply(*y.s, op, bytes, sizeof bytes)) {
             std::printf("FAIL: op %u is not a state op, and op_apply took it\n", op);
             failures++;
         }
     }
+    // (a corrupt op: a state op's number with high bits set is refused, not cut down to that op)
+    for (const uint32_t op : state_ops)
+        for (const uint32_t high : {0x100u, 0x10000u, 0x80000000u})
+            if (op_apply(*y.s, high | op, bytes, sizeof bytes)) {
+                std::printf("FAIL: op %#x is not a state op, and op_apply took it\n", high | op);
+                failures++;
+            }
     check(same(*x.s, *y.s), "the ops refused leave the state as it was");
     const uint8_t zero[2048] = {};   // (a null program, no handles, no constants: every state op can read it)
-    for (const uint16_t op : state_ops) {
+    for (const uint32_t op : state_ops) {
         Fresh z;
         check(op_apply(*z.s, op, zero, sizeof zero), "a state op is taken");
     }

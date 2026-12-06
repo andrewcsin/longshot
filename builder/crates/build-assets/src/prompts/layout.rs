@@ -244,6 +244,82 @@ mod tests {
         assert_eq!(b.len(), 16 + 4 + 12);
     }
 
+    /// (the ring's records as the fix reads them: the label among a big button's children, its anchor byte, its
+    /// index in its kind's table, the header's text panes' table, a text entry's alignment)
+    const LABEL: usize = 4;
+    const ANCHOR: usize = 0x39;
+    const KIND_INDEX: usize = 0x42;
+    const TEXTS: usize = 0x180;
+    const TEXT_ALIGN: usize = 0x70;
+
+    /// How a label hangs in the made-up layout: (its anchor byte, its text's alignment words), as the game's: the
+    /// Switch's west button (Y) hangs its label to the left, right-aligned; the others to the right, left-aligned.
+    fn hangs(group: &str) -> (u8, [u32; 3]) {
+        if group == "y" { (0x59, [2, 1, 2]) } else { (0x49, [0, 1, 0]) }
+    }
+
+    /// The made-up layout's text panes' table, and each label's entry (its index in that table at its record's +0x42).
+    const TEXT_TABLE: usize = 0x2800;
+    const TEXT_ENTRIES: usize = 0x2900;
+    const TEXT_ENTRY: usize = 0x100;
+
+    /// A made-up `DoCommand_00` as `ring_entries` reads it: the four groups' bases 320 by 320, and each big button's
+    /// label (`T_Guide?_00`, its fourth child) hanging as the game's ([`hangs`]): its anchor byte in its record and its
+    /// alignment in its text entry.
+    fn do_command() -> Vec<u8> {
+        let pane = |k: usize| 0x968 + k * 0x44 - 0x28;
+        let mut b = b"BFFH\0DoCommand_00\0RootPane\0".to_vec();
+        b.resize(0x3000, 0);
+        b[TEXTS..TEXTS + 8].copy_from_slice(&(TEXT_TABLE as u64).to_le_bytes());
+        for (i, &(group, base, _, btn)) in RING_GROUPS.iter().enumerate() {
+            for at in [pane(base) + 0x2c, pane(base) + 0x30] {
+                b[at..at + 4].copy_from_slice(&320.0f32.to_le_bytes());
+            }
+            let (anchor, align) = hangs(group);
+            let label = pane(btn + LABEL);
+            b[label + ANCHOR] = anchor;
+            b[label + KIND_INDEX..label + KIND_INDEX + 2].copy_from_slice(&(i as u16).to_le_bytes());
+            let entry = TEXT_ENTRIES + i * TEXT_ENTRY;
+            b[TEXT_TABLE + 8 * i..TEXT_TABLE + 8 * i + 8].copy_from_slice(&(entry as u64).to_le_bytes());
+            for (w, v) in align.iter().enumerate() {
+                b[entry + TEXT_ALIGN + 4 * w..entry + TEXT_ALIGN + 4 * w + 4].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+        b
+    }
+
+    /// Every Switch button's label at every place on the ring (every Layout preset's, and any controls of a player's
+    /// own) hangs as that place's own label does: the side and the alignment the game draws there.
+    #[test]
+    fn a_label_moved_to_any_place_hangs_as_that_place_s() {
+        let pane = |k: usize| 0x968 + k * 0x44 - 0x28;
+        let base = do_command();
+        let entries = ring_entries(&base).expect("the layout known");
+        for (gi, &(group, _, _, btn)) in RING_GROUPS.iter().enumerate() {
+            for place in 0..4u8 {
+                let mut lay = base.clone();
+                for e in
+                    entries.iter().filter(|e| e.group == sw(group) as u8 && e.placed == e.group && e.place == place)
+                {
+                    for (o, v) in &e.runs {
+                        lay[*o..*o + v.len()].copy_from_slice(v);
+                    }
+                }
+                let entry = TEXT_ENTRIES + gi * TEXT_ENTRY;
+                let align: Vec<u32> = (0..3)
+                    .map(|w| u32::from_le_bytes(lay[entry + TEXT_ALIGN + 4 * w..][..4].try_into().unwrap()))
+                    .collect();
+                let (anchor, want) = hangs(RING_AT[place as usize]);
+                assert_eq!(
+                    (lay[pane(btn + LABEL) + ANCHOR], align.as_slice()),
+                    (anchor, want.as_slice()),
+                    "Switch {group}'s label at place {place} hangs as that place's (Ganon's \"Finish\" on Y at the top: \
+                     not over the icon, not away from its bar)"
+                );
+            }
+        }
+    }
+
     #[test]
     fn copies_by_name() {
         let mut a = b"BFFH....\0One\0RootPane\0".to_vec();

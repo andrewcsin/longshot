@@ -6963,10 +6963,33 @@ const char* checkpoint_kind(char c) {
          : c == 'R' ? "rt pass"
          : "?";
 }
-// (a marker as the report names it: its kind and key; an rt pass's key is its name, a string literal (rt_mark, vk_rt.h))
+// (the rt passes' names (kind R, rt_mark in vk_rt.h): string literals, each kept once, at the index its markers' key holds.
+// The report reads a name by that index, checked against the count: a ring entry read while a thread writes it (a
+// watchdog's report while the recording goes on) can give one marker's kind and another's key, and an index is safe
+// to read either way, where a pointer would not be)
+constexpr uint32_t kCheckpointNames = 256;
+std::atomic<const char*> checkpoint_names[kCheckpointNames];
+std::atomic<uint32_t> checkpoint_names_n{0};
+std::mutex checkpoint_names_mu;
+uint32_t checkpoint_name_index(const char* name) {
+    const uint32_t n = checkpoint_names_n.load(std::memory_order_acquire);
+    for (uint32_t i = 0; i < n; i++)
+        if (checkpoint_names[i].load(std::memory_order_relaxed) == name) return i;
+    std::lock_guard lk(checkpoint_names_mu);
+    const uint32_t m = checkpoint_names_n.load(std::memory_order_relaxed);
+    for (uint32_t i = n; i < m; i++)
+        if (checkpoint_names[i].load(std::memory_order_relaxed) == name) return i;
+    if (m == kCheckpointNames) return UINT32_MAX;   // (all taken: the report says "?")
+    checkpoint_names[m].store(name, std::memory_order_relaxed);
+    checkpoint_names_n.store(m + 1, std::memory_order_release);
+    return m;
+}
+// (a marker as the report names it: its kind and key; an rt pass's key is its name's index)
 std::string checkpoint_what(char kind, uint64_t key) {
     char s[192];
-    if (kind == 'R' && key) snprintf(s, sizeof s, "%s %s", checkpoint_kind(kind), reinterpret_cast<const char*>(static_cast<uintptr_t>(key)));
+    const char* name = kind == 'R' && key < checkpoint_names_n.load(std::memory_order_acquire)
+                           ? checkpoint_names[key].load(std::memory_order_relaxed) : nullptr;
+    if (name) snprintf(s, sizeof s, "%s %s", checkpoint_kind(kind), name);
     else snprintf(s, sizeof s, "%s %016llx", checkpoint_kind(kind), (unsigned long long)key);
     return s;
 }
@@ -7005,6 +7028,11 @@ void checkpoint_mark(VkCommandBuffer cmd, uint64_t key, char kind) {
     const uint32_t seq = ++checkpoint_n, i = (seq - 1) & 0xFFFF;
     checkpoints[i] = {key, texture_frame_no(), seq, kind};
     set_checkpoint(cmd, i, seq);
+}
+
+void checkpoint_name_mark(VkCommandBuffer cmd, const char* name) {
+    if (!checkpoints_on()) return;
+    checkpoint_mark(cmd, checkpoint_name_index(name), 'R');
 }
 
 void buffer_markers_init() {

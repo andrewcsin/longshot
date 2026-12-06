@@ -27,7 +27,9 @@
 #include "vk_work.h"
 
 namespace mkwvk {
-WorkMarks& work_marks() { static thread_local WorkMarks m; return m; }   // (vk_work.h's counts, each thread's own context's in vk_texture.cpp)
+// (vk_work.h's counts, each thread's own context's in vk_texture.cpp: no context is bound here, so work_marks() always asks this)
+const uint32_t work_marks_tls_slot = 0;
+WorkMarks& work_marks_slow() { static thread_local WorkMarks m; return m; }
 bool gprof_glue_on() { return false; }   // (vk_work.h's profiler glue, off as with RX_VK_PASS_TIMING under 3)
 GprofGlue::GprofGlue(VkCommandBuffer c, const char* l) : cmd(c), label(l) {}
 GprofGlue::~GprofGlue() {}

@@ -144,13 +144,15 @@ def check_sources():
                              r"(?:MKWVK_GLUE\(\"%s\", __VA_ARGS__\), )?::mkwvk::rec::rx_%s\(__VA_ARGS__\)\)" % (f, f), body.strip())
         if not shape or shape.group(1) != count:
             bad.append("vk_work.h: %s is not counted as %s, then the driver's call: %s" % (f, count or "nothing", body))
-    for want in ("struct WorkMarks {", "WorkMarks& work_marks();", "inline void note_work() { work_marks().epoch++; }",
+    for want in ("struct WorkMarks {", "extern const uint32_t work_marks_tls_slot;", "WorkMarks& work_marks_slow();",
+                 "inline WorkMarks& work_marks() {", "void* p = c ? c->slots[work_marks_tls_slot] : nullptr;",
+                 "inline void note_work() { work_marks().epoch++; }",
                  "inline void note_other_work(WorkMarks& w) { w.epoch++, w.other_since_barrier = true; }",
                  "inline void note_other_work() { note_other_work(work_marks()); }"):
         if want not in work:
             bad.append("vk_work.h: not found: " + want)
     texture = (VK / "vk_texture.cpp").read_text(encoding="utf-8")
-    for want in ("TLS_OBJECT(work_marks_tls, WorkMarks)", "WorkMarks& work_marks() { return work_marks_tls(); }",
+    for want in ("TLS_OBJECT(work_marks_tls, WorkMarks)", "WorkMarks& work_marks_slow() { return work_marks_tls(); }",
                  "TLS_OBJECT(tcx, TexCtx)"):
         if want not in texture:
             bad.append("vk_texture.cpp: the counts or the last full barrier are not each context's own: " + want)
@@ -361,7 +363,7 @@ def fixture_source():
     texture = (VK / "vk_texture.cpp").read_text(encoding="utf-8")
     work_ns = between(work, "namespace mkwvk {\n/// (vk_texture.cpp full_barrier", "} // namespace mkwvk")[len("namespace mkwvk {"):]
     macros = "\n".join(line for line in work.splitlines() if line.startswith(("#define MKWVK_", "#define vkCmd")))
-    # (the counts' context object and work_marks(), then the two barriers; the last full barrier's command buffer is TexCtx's,
+    # (the counts' context object and work_marks_slow(), then the two barriers; the last full barrier's command buffer is TexCtx's,
     # a stand-in above)
     barriers = between(texture, "// (vk_work.h's barrier bookkeeping, the context's own", "void texture_begin_recording(")
     for want in ("void full_barrier(VkCommandBuffer cmd, const char* why) {", "void pass_start_barrier(VkCommandBuffer cmd) {"):
@@ -379,8 +381,8 @@ BROKEN = [
     ("a dispatch counted as a draw pass's work", "#define vkCmdDispatch(...) (::mkwvk::note_other_work(),",
      "#define vkCmdDispatch(...) (::mkwvk::note_work(),"),
     ("the full barrier not clearing the other work", "    wm.other_since_barrier = false;\n", "\n"),
-    ("the counts shared between threads", "WorkMarks& work_marks() { return work_marks_tls(); }",
-     "WorkMarks& work_marks() { static WorkMarks shared; return shared; }"),
+    ("the counts shared between threads", "WorkMarks& work_marks_slow() { return work_marks_tls(); }",
+     "WorkMarks& work_marks_slow() { static WorkMarks shared; return shared; }"),
     ("the vertex stages held back", "b.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |",
      "b.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |"),
     ("the source narrowed", "    b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;\n",

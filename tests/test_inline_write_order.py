@@ -33,6 +33,7 @@ PREFIX = r'''
 #include <cstdio>
 #include <cstring>
 #include <vector>
+#include "vk_direct_ctx.h"   // (vk_work.h's inline work_marks() reads t_ctx)
 namespace mkwvk {
 const VkCommandBuffer cb = (VkCommandBuffer)(uintptr_t)7;
 const VkBuffer buffer = (VkBuffer)(uintptr_t)1;
@@ -56,7 +57,7 @@ uint64_t gpu_pool_piece(uint64_t gpu, uint64_t n, bool& in_pool) {   // (one poo
     in_pool = gpu >= base && gpu - base < memory.size();
     return in_pool ? std::min<uint64_t>(n, memory.size() - (gpu - base)) : gpu < base ? std::min<uint64_t>(n, base - gpu) : n;
 }
-const VkBuffer stream = (VkBuffer)(uintptr_t)2;
+const VkBuffer stream_buffer = (VkBuffer)(uintptr_t)2;   // (the recording's stream; not "stream": vk_direct_ctx.h's stream())
 std::vector<uint8_t> stream_bytes(65536);
 uint64_t stream_used;
 bool stream_full;
@@ -65,7 +66,7 @@ BufferRef stream_copy(const void* src, uint64_t n) {
     if (stream_full || !n || at + n > stream_bytes.size()) return {};
     std::memcpy(stream_bytes.data() + at, src, n);
     stream_used = at + n;
-    return {stream, at};
+    return {stream_buffer, at};
 }
 void guest_cpu_write(uint64_t, const void*, uint64_t) { ++fallbacks; }
 }
@@ -87,7 +88,7 @@ void rx_vkCmdUpdateBuffer(VkCommandBuffer cmd, VkBuffer target, VkDeviceSize off
     std::memcpy(memory.data() + offset, data, n);
 }
 void rx_vkCmdCopyBuffer(VkCommandBuffer cmd, VkBuffer src, VkBuffer target, uint32_t count, const VkBufferCopy* r) {
-    assert(cmd == cb && src == stream && target == buffer && count == 1);
+    assert(cmd == cb && src == stream_buffer && target == buffer && count == 1);
     assert(r->size && r->srcOffset + r->size <= stream_used && r->dstOffset + r->size <= memory.size());
     for (auto p : pending) if (r->dstOffset < p.hi && p.lo < r->dstOffset + r->size) ++hazards;
     pending.push_back({r->dstOffset, r->dstOffset + r->size}); ++copies;
@@ -154,16 +155,18 @@ def main():
     if len(declarations) != 1:
         raise SystemExit("vk_texture.h: full_barrier declaration not found once")
     work = (vk / "vk_work.h").read_text(encoding="utf-8")
-    # (vk_work.h's counts: the context's WorkMarks, declared in its first namespace mkwvk block with work_marks(), and
-    # note_work / note_other_work; work_marks() defined here as a thread's own, as vk_texture.cpp's context gives it. The
+    # (vk_work.h's counts: the context's WorkMarks, read inline by work_marks() in its first namespace mkwvk block, and
+    # note_work / note_other_work; work_marks_slow() defined here as a thread's own, as vk_texture.cpp's context gives it. The
     # profiler's glue declared there too, stubbed off as with RX_VK_PASS_TIMING under 3)
     if "namespace mkwvk {" not in work or "} // namespace mkwvk" not in work:
         raise SystemExit("vk_work.h: its namespace mkwvk block not found")
     note = work[work.index("namespace mkwvk {") + len("namespace mkwvk {"):work.index("} // namespace mkwvk")]
-    for want in ("struct WorkMarks {", "WorkMarks& work_marks();", "inline void note_work()", "inline void note_other_work()"):
+    for want in ("struct WorkMarks {", "inline WorkMarks& work_marks() {", "WorkMarks& work_marks_slow();",
+                 "inline void note_work()", "inline void note_other_work()"):
         if want not in note:
             raise SystemExit("vk_work.h: not found: " + want)
-    note += "WorkMarks& work_marks() { static thread_local WorkMarks m; return m; }\n"
+    note += ("const uint32_t work_marks_tls_slot = 0;\n"   # (no context bound here: work_marks() always asks the slow path)
+             "WorkMarks& work_marks_slow() { static thread_local WorkMarks m; return m; }\n")
     note += ("bool gprof_glue_on() { return false; }\nGprofGlue::GprofGlue(VkCommandBuffer c, const char* l) : cmd(c), label(l) {}\n"
              "GprofGlue::~GprofGlue() {}\n")
     wrappers = []
@@ -182,7 +185,8 @@ def main():
                 raise SystemExit("negative-control source moved: " + name)
             cpp, exe = Path(tmp) / (name + ".cpp"), Path(tmp) / (name + (".exe" if os.name == "nt" else ""))
             cpp.write_text(text, encoding="utf-8")
-            cmd = [args.cxx, "-std=c++20", "-O2", "-Wno-missing-field-initializers", "-I" + str(args.headers), str(cpp), "-o", str(exe)]
+            cmd = [args.cxx, "-std=c++20", "-O2", "-Wno-missing-field-initializers", "-I" + str(args.headers), "-I" + str(vk),
+                   str(cpp), "-o", str(exe)]
             if os.name == "nt": cmd.append("-static")
             subprocess.run(cmd, check=True, timeout=60)
             result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10)

@@ -4931,11 +4931,11 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
 
 // (vk_work.h's barrier bookkeeping, the context's own: another thread's work, or another context's, never makes its barrier
 // look needed or not)
+TLS_OBJECT(work_marks_tls, WorkMarks)   // (its slot is vk_work.h's extern work_marks_tls_slot, which work_marks() reads inline)
+WorkMarks& work_marks_slow() { return work_marks_tls(); }
 namespace {
-TLS_OBJECT(work_marks_tls, WorkMarks)
 std::atomic<int64_t> st_barriers_made{0}, st_barriers_left_out{0};
 } // namespace
-WorkMarks& work_marks() { return work_marks_tls(); }
 void barrier_stats(int64_t* made, int64_t* left_out) {
     *made = st_barriers_made.load(std::memory_order_relaxed), *left_out = st_barriers_left_out.load(std::memory_order_relaxed);
 }

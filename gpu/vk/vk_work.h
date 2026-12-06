@@ -13,6 +13,7 @@
 #include "vk_loader.h"
 #include "vk_recorder.h"   // (RX_VK_RECORDER: each vkCmd* macro below calls its packer, which calls the driver directly when the recorder is off)
 #include "gpu_wait_stats.h"
+#include "vk_direct_ctx.h"   // (t_ctx: work_marks() reads the context's slot inline)
 
 namespace mkwvk {
 /// (vk_texture.cpp full_barrier, pass_start_barrier) The barrier bookkeeping of a context
@@ -24,9 +25,16 @@ struct WorkMarks {
     bool other_since_barrier = true;
     uint64_t last_barrier_epoch = 0;   // (epoch at the context's last full barrier)
 };
-/// The calling thread's context's (vk_texture.cpp, a TLS_OBJECT's): one context access. A function that counts in a loop
-/// takes it once (note_other_work(WorkMarks&))
-WorkMarks& work_marks();
+/// The calling thread's context's (vk_texture.cpp's TLS_OBJECT work_marks_tls): inline, one context access, as each count was
+/// one thread_local's. With no context bound yet, or the object not made in it, work_marks_slow (vk_texture.cpp) makes it. A
+/// function that counts in a loop takes it once (note_other_work(WorkMarks&))
+extern const uint32_t work_marks_tls_slot;
+WorkMarks& work_marks_slow();
+inline WorkMarks& work_marks() {
+    DirectCtx* c = t_ctx;
+    void* p = c ? c->slots[work_marks_tls_slot] : nullptr;
+    return p ? *static_cast<WorkMarks*>(p) : work_marks_slow();
+}
 inline void note_work() { work_marks().epoch++; }
 inline void note_other_work(WorkMarks& w) { w.epoch++, w.other_since_barrier = true; }
 inline void note_other_work() { note_other_work(work_marks()); }

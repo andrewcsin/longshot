@@ -6133,7 +6133,9 @@ void build_descriptors(const NvnState& s, const Program& p) {
         auto tm_touch_cb = [&](tex_desc_memo::State& st_ref, tex_desc_memo::Entry& e_ref, uint32_t ep, bool def) {
             tex_desc_touch_slow(st_ref, e_ref, ep, def, &tm_dgen);
         };
-        bool& upload_defer_ok = texture_upload_defer_ok();   // (the texture context's: set around each lookup below, taken once)
+        // (the texture context's flag: set around each lookup below, taken once; a stage with no textures takes none)
+        bool no_defer = false;
+        bool& upload_defer_ok = info.texture_descriptors.empty() ? no_defer : texture_upload_defer_ok();
         for (const auto& d : info.texture_descriptors) {
             FINE_SCOPE(FT_TEX);
             VkWriteDescriptorSet w = write(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, d.count);

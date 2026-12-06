@@ -48,7 +48,7 @@ def build(cxx, headers, out, recorder_text, name):
     work = (VK / "vk_work.h").read_text(encoding="utf-8")
     (d / "vk_work.h").write_text(work, encoding="utf-8")
     (d / "vk_recorder.h").write_text(recorder_text, encoding="utf-8")
-    for h in ("gpu_wait_stats.h", "vk_new.h"):
+    for h in ("gpu_wait_stats.h", "vk_new.h", "vk_direct_ctx.h"):
         shutil.copyfile(VK / h, d / h)
     (d / "queue_mutex.inc").write_text(queue_mutex((VK / "vk_internal.h").read_text(encoding="utf-8")), encoding="utf-8")
     exe = d / "recorder_parts_test.exe"

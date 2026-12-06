@@ -47,6 +47,7 @@ PREFIX = r'''
 #include <iterator>
 #include <utility>
 #include <vector>
+#include "vk_direct_ctx.h"   // (vk_work.h's inline work_marks() reads t_ctx)
 namespace mkwvk {
 @@BUFFERREF@@;
 const VkCommandBuffer cb = (VkCommandBuffer)(uintptr_t)7;
@@ -262,13 +263,15 @@ def main():
     texture_h = (vk / "vk_texture.h").read_text(encoding="utf-8")
     declaration = between(texture_h, "void full_barrier(", "\n")
     work = (vk / "vk_work.h").read_text(encoding="utf-8")
-    # (vk_work.h's counts: the context's WorkMarks, declared there with work_marks(), and note_work / note_other_work;
-    # work_marks() defined here as a thread's own, as vk_texture.cpp's context gives it)
+    # (vk_work.h's counts: the context's WorkMarks, read there inline by work_marks(), and note_work / note_other_work;
+    # work_marks_slow() defined here as a thread's own, as vk_texture.cpp's context gives it: no context is bound here)
     note = between(work, "namespace mkwvk {\n/// (vk_texture.cpp full_barrier", "} // namespace mkwvk")[len("namespace mkwvk {"):]
-    for want in ("struct WorkMarks {", "WorkMarks& work_marks();", "inline void note_work()", "inline void note_other_work()"):
+    for want in ("struct WorkMarks {", "inline WorkMarks& work_marks() {", "WorkMarks& work_marks_slow();",
+                 "inline void note_work()", "inline void note_other_work()"):
         if want not in note:
             raise SystemExit("FAIL: vk_work.h: not found: " + want)
-    note += "WorkMarks& work_marks() { static thread_local WorkMarks m; return m; }\n"
+    note += ("const uint32_t work_marks_tls_slot = 0;\n"   # (no context bound here: work_marks() always asks the slow path)
+             "WorkMarks& work_marks_slow() { static thread_local WorkMarks m; return m; }\n")
     # (the wrappers' glue span of the GPU profile, vk_gprof.cpp: off, as when RX_VK_PASS_TIMING is under 3)
     note += ("bool gprof_glue_on() { return false; }\nGprofGlue::GprofGlue(VkCommandBuffer c, const char* l) : cmd(c), label(l) {}\n"
              "GprofGlue::~GprofGlue() {}\n")
@@ -298,7 +301,7 @@ def main():
             cpp, exe = Path(tmp) / (name + ".cpp"), Path(tmp) / (name + (".exe" if os.name == "nt" else ""))
             cpp.write_text(text, encoding="utf-8")
             cmd = [args.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
-                   "-Wno-unused-parameter", "-I" + str(args.headers), str(cpp), "-o", str(exe)]
+                   "-Wno-unused-parameter", "-I" + str(args.headers), "-I" + str(vk), str(cpp), "-o", str(exe)]
             if os.name == "nt":
                 cmd.append("-static")
             build = subprocess.run(cmd, capture_output=True, text=True, timeout=120)

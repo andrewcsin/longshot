@@ -94,10 +94,13 @@ The proof would cover modifiers that read or change that state, as well as fault
 
 `build.rs` builds the kernels with clang only: a compiler named for the target (`CC_<target>`, `TARGET_CC`, `CC`) is
 kept and refused unless it is clang; with none named, cc's default if it is clang, else `clang` from PATH (a Linux
-system whose `cc` is GCC), else an error naming the compiler. The kernels were written and proven with clang; five of
-them set the x86 float control (MXCSR: flush to zero for a stretch) and put it back, in an order kept by what clang
-honours. Each kernel is exact at x86-64 and at x86-64-v3 (its interface asks both). Longshot's toolchain is clang on
-both platforms (tools.lock's llvm-mingw on Windows, clang on Linux).
+system whose `cc` is GCC), else an error naming the compiler. The kernels were written and proven with clang. Four of
+them read the x86 float control (MXCSR) and put it back: the relative placement sets flush to zero for a stretch (on
+a flush-to-zero call), the EPA box sets its own working control, the vertex box clears flush to zero where the host
+had it set, and the body box changes nothing in between. The EPA box keeps its float operations inside that stretch
+with `#pragma STDC FENV_ACCESS ON`; the relative placement and the vertex box have no such pragma and rely on clang
+keeping their order. Each kernel is exact at x86-64 and at x86-64-v3 (its interface asks both). Longshot's toolchain
+is clang on both platforms (tools.lock's llvm-mingw on Windows, clang on Linux).
 
 ## The float status
 

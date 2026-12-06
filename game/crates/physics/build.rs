@@ -7,8 +7,8 @@
 //! from its sum), no strict aliasing (the kernels read guest bytes through casts). x86-64 at the level the rest of the
 //! game is built for ([`target_cpu`]: x86-64-v3 for a release, this CPU's for a build from source,
 //! builder/crates/build-compile/src/toolchain.rs); each kernel is exact at x86-64 and at x86-64-v3 (its interface
-//! asks both). Clang only ([`clang`]): five of the kernels set the x86 float control (MXCSR) for a stretch and put it
-//! back, in an order only the compiler they were written and proven with is known to keep.
+//! asks both). Clang only ([`clang`]): four of the kernels read the x86 float control (MXCSR) and put it back, three of
+//! them setting it for a stretch, in an order only the compiler they were written and proven with is known to keep.
 
 /// The kernels, one a kit: the convex vertex box, the world box, the body box update, the contact set-up, the EPA
 /// points box, the support point, the relative placement, the triangle set-up.
@@ -58,12 +58,14 @@ fn target_cpu() -> String {
     cpu.unwrap_or_else(|| "x86-64-v3".to_string())
 }
 
-/// Only clang: the kernels were written and proven with clang (their kits' checks build them with it), and five of
-/// them change MXCSR (the x86 float control: flush to zero for a stretch) and put it back, with the reads and writes
-/// kept in order by what clang honours (`-ffp-contract=off`, its intrinsics' and inline asm's ordering). Longshot's
-/// toolchain is clang on both platforms (tools.lock's llvm-mingw on Windows, clang on Linux). A compiler named for the
-/// target (`CC_<target>`, `TARGET_CC`, `CC`) is kept, and refused unless it is clang; with none named, cc's default if
-/// it is clang, else `clang` from PATH (a Linux system whose `cc` is GCC), else a clear error.
+/// Only clang: the kernels were written and proven with clang (their kits' checks build them with it), and four of
+/// them read MXCSR (the x86 float control) and put it back, the relative placement and the EPA box setting flush to
+/// zero or their own control for a stretch (the vertex box only where the host had flush to zero set). The EPA box
+/// keeps its float operations in that stretch with `#pragma STDC FENV_ACCESS ON`; the others rely on the order clang
+/// keeps around its MXCSR intrinsics. Longshot's toolchain is clang on both platforms (tools.lock's llvm-mingw on
+/// Windows, clang on Linux). A compiler named for the target (`CC_<target>`, `TARGET_CC`, `CC`) is kept, and refused
+/// unless it is clang; with none named, cc's default if it is clang, else `clang` from PATH (a Linux system whose `cc`
+/// is GCC), else a clear error.
 fn clang(b: &mut cc::Build) {
     let target = std::env::var("TARGET").unwrap_or_default();
     let named = [format!("CC_{target}"), format!("CC_{}", target.replace('-', "_")), "TARGET_CC".into(), "CC".into()];

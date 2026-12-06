@@ -2883,6 +2883,47 @@ void compute_variant_note(uint64_t key, uint64_t variant) {
     }
 }
 
+// ---- (longshot) RX_VK_PRECOMPILE_COMPUTE_VARIANTS: of a compute program, the preparation (prepare_run's warm_compute) and the warm
+// (precompile_warm) build the pipelines of its first kept variant (the seed's plain one, seed_compute's first: each texture as its
+// instruction declares it; in the warm, the first in the program cache's file) and of the variants this install's play dispatched
+// (longshot_compute_variants.bin), not of every kept variant (up to 64 a program). On one PC play dispatched the first variant in 98%
+// of 2,191 learned pairs; the slowest programs' other variants were the preparation's longest compiles (12-15 s each, up to 4 a
+// program, RTX 3080), and the programs' part of a preparation took 57 s (18%) less with them left out. Another variant is compiled
+// at its first dispatch, as a program no list names is, and noted, so the next preparation builds it. Only where programs load
+// at the game's create calls (programs_load_at_create): a start that loads them before the title keeps every kept variant ready and
+// would compile the ones left out there. The warm apart from the translation (Mesa's Intel driver, warm_computes_apart) builds
+// every one, as before. "all": every kept variant everywhere, as before ----
+bool compute_variants_first_only() {
+    static const bool first = [] {
+        const char* v = getenv("RX_VK_PRECOMPILE_COMPUTE_VARIANTS");
+        return !(v && !strcmp(v, "all"));
+    }();
+    return first && programs_load_at_create();
+}
+bool compute_variant_learned(uint64_t key, uint64_t variant) {
+    static const std::unordered_set<uint64_t> learned = [] {
+        std::unordered_set<uint64_t> s;
+        for (const auto& [k, v] : compute_variants_read()) s.insert(mix(k, v));
+        return s;
+    }();
+    return learned.count(mix(key, variant)) != 0;
+}
+std::atomic<int64_t> st_cv_first{0}, st_cv_learned{0}, st_cv_left{0};
+/// Whether the i-th kept variant (0: the first) of a compute program has its pipeline built here; counted for compute_variants_log
+bool compute_variant_wanted(const Program& p, unsigned i) {
+    if (!compute_variants_first_only()) return true;
+    if (i == 0) return st_cv_first++, true;
+    if (compute_variant_learned(p.key, p.variant)) return st_cv_learned++, true;
+    st_cv_left++;
+    return false;
+}
+void compute_variants_log(const char* where) {
+    if (!compute_variants_first_only() || !(st_cv_first.load() + st_cv_learned.load() + st_cv_left.load())) return;
+    logf("vk: compute variants (%s): %lld first variants built, %lld more that play dispatched here, %lld left to their first "
+         "dispatch (RX_VK_PRECOMPILE_COMPUTE_VARIANTS=all: every one)", where, (long long)st_cv_first.exchange(0),
+         (long long)st_cv_learned.exchange(0), (long long)st_cv_left.exchange(0));
+}
+
 // ---- (longshot) The pipeline state list: each pipeline the game asks for, by what it is made of and nothing of the game's code
 // (its stages' code keys, the vertex input and colour output types its program was translated for, the draw state baked into it), in
 // longshot_pipeline_states.bin beside the executable. Unlike longshot_pipelines.bin it is good for any build of the back end: when
@@ -13600,10 +13641,12 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
     std::atomic<uint64_t> work{0};
     static thread_local uint64_t warm_credited = 0;
     static thread_local bool warm_seen = false;
+    static thread_local unsigned seed_variant_i = 0;   // (the variant's place among those seed_compute hands this thread, 0 the first)
     bool warming_apart = false;   // (the pass after the translation runs: warm_compute compiles)
     const auto warm_compute = [&](Program& p) {
         if (!warm_cs || taau_key(p.key) || (apart && !warming_apart)) return;
         if (!apart && only && !only->count(p.key)) return;
+        if (!warming_apart && !compute_variant_wanted(p, seed_variant_i++)) return;   // (RX_VK_PRECOMPILE_COMPUTE_VARIANTS)
         ensure_layout(p);
         // (as a dispatch, a load and the precompile ask for it: the same pin, so the same pipeline in the caches)
         const VkComputePipelineCreateInfo ci = compute_pipeline_info(p, true);
@@ -13643,7 +13686,7 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
             const size_t k = order[i / 3];
             if (seed_is_compute(k)) {   // (longshot) a compute program with each of its texture variants, each warmed
                 if (i % 3 == 0) {
-                    warm_credited = 0, warm_seen = false;
+                    warm_credited = 0, warm_seen = false, seed_variant_i = 0;
                     const SeedVariants v = seed_compute(k, 64, warm_compute);
                     made += v.variants != 0, variants += v.variants, asking += v.variants > 1, capped += v.capped && v.variants;
                     if (!apart && warm_seen)   // (its compiles, all counted)
@@ -13702,6 +13745,7 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
     logf("vk: prepared %zu shader programs%s (%zu new, %lld failed, %zu compute pipelines; %zu compute variants, %zu programs with "
          "texture variants, %zu at the limit) in %.1f s", programs, background ? " in play" : "", made.load(), (long long)failed, libs.load(), variants.load(),
          asking.load(), capped.load(), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    compute_variants_log("the preparation's programs");
     shader_fail_lines();   // (the failed by their "not translated" lines, all of them: those lines stop at 30 programs each)
     if (warm_cs && apart) {
         warming_apart = true;
@@ -13932,8 +13976,10 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
     warm_bounded::run(done == total && !prepare_stopped() ? computes.size() : 0, threads, [&](size_t i) {
         static thread_local bool off = (ub_thread_off(), true);
         (void)off;
+        unsigned variant_i = 0;   // (the kept variants in the file's order, the preparation's first first: RX_VK_PRECOMPILE_COMPUTE_VARIANTS)
         program_cache_borrow(computes[i], [&](Program& p) {
             const BorrowTplGuard tpl_guard{p};
+            if (!compute_variant_wanted(p, variant_i++)) return;
             if (!p.compute || p.failed || p.stages.empty() || !p.stages[0].module || prepare_stopped() || taau_key(p.key)) return;
             ensure_layout(p);
             VkComputePipelineCreateInfo ci = compute_pipeline_info(p, true);   // (as a dispatch and a load ask for it)
@@ -13979,6 +14025,7 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
          !all || prepare_stopped() ? "; stopped before the end: the next start goes on"
          : prepare_only ? "; the preparation's own process: the first start of the game builds them again, from the driver's "
                           "cache, into the cache it then loads from" : "");
+    compute_variants_log("the warm");
 }
 
 /// (longshot, RX_VK_LOAD=create) The start with nothing kept ready by a list: each note is only found, by its place in the file,

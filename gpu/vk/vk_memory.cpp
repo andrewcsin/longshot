@@ -6763,7 +6763,10 @@ constexpr uint64_t kImportIdle = 600;
 void import_evict(std::map<uint64_t, Pool>::iterator it, bool wait) {
     Pool& p = it->second;
     guest_pages_set(p.lo, p.hi, 0);
-    p.retired_value = mem_rec_value;   // (this submission's recording is being made: freed once it is done)
+    // (this submission's recording is being made: freed once it is done. A held submission resumed records an older value than
+    // the newest, but no signal passes a held submission's value before it is recorded (finish_recording signals only as far
+    // as no older submission is unfinished), so the GPU at this value has run these uploads, the page table's 0s among them)
+    p.retired_value = mem_rec_value;
     if (wait) p.retired_value = ~0ull, p.retired_ms = import_now_ms();   // (AMD, Intel on Windows: after the wait, below)
     evicted_import_bytes += p.hi - p.lo;
     evicted_pools.push_back(imported_take(it));
@@ -6846,7 +6849,8 @@ void imports_give_back() {   // (pools_mu held)
     // the memory went back on AMD's and Intel's Windows drivers; those pools are given back after a wait there (retired_mode
     // GRACE) without them, so where RX_VK_IMPORT_HIGH turns this valve on there, the pools it takes wait the same way: held, the
     // table already off them, until RX_VK_RETIRE_SECS (30) have passed since, and only then queued for the GPU (retired_value).
-    // What waits is counted as given back, so the valve does not take more for the same bytes. RX_VK_IMPORT_HIGH=0: off
+    // What waits or is queued is counted as given back, so the valve does not take more for the same bytes. RX_VK_IMPORT_HIGH=0:
+    // off
 #ifdef _WIN32
     static const int high_default = dev.props.vendorID == 0x10DE ? 85 : 0;
 #else
@@ -6859,7 +6863,6 @@ void imports_give_back() {   // (pools_mu held)
     // asks for. Under pressure (imports_pressed: the system heap's or the RAM hold's) the wait is RX_VK_RETIRE_MIN_SECS (2 s), as
     // for retired imports: else an integrated GPU past its budget kept them pinned 30 s
     const bool grace = retired_mode() != retired_give_back::Mode::AT_ONCE;
-    uint64_t evicted_waiting = 0;
     if (grace) {
         static const uint64_t wait_ms = (uint64_t)(settings_start().retire_seconds > 0 ? settings_start().retire_seconds : 30) * 1000;
         static const uint64_t floor_ms =
@@ -6872,9 +6875,12 @@ void imports_give_back() {   // (pools_mu held)
                                                                    (uint64_t)std::max<int64_t>(0, now - p.retired_ms), wait_ms,
                                                                    floor_ms, pressed))
                 p.retired_value = mem_rec_value;   // (its wait is over)
-            if (p.retired_value == ~0ull) evicted_waiting += p.hi - p.lo;
         }
     }
+    // (what the driver still counts though it is on its way back, where they wait: every evicted pool not freed yet, its wait
+    // over or not. One whose wait has just ended stays in the driver's figure until the GPU is past it, and a probe in between
+    // took more live pools for the same bytes)
+    const uint64_t evicted_going = grace ? evicted_import_bytes : 0;
     static uint64_t calls = 0;
     if (high <= 0 || ++calls % 16) return;   // (the driver asked every 16 submissions)
     uint64_t used = 0, budget = 0;
@@ -6899,7 +6905,7 @@ void imports_give_back() {   // (pools_mu held)
     // floor lets what waits go while the heap is past its watermark, with RX_VK_KEEP_RETIRED=1 too)
     if (retired_mode() != retired_give_back::Mode::GRACE) import_heap_pressed = retired_give_back::want(used, cap, high, low) > 0;
     if (retired_mode() == retired_give_back::Mode::GRACE) used = retired_give_back::settled(used, dead_import_bytes);
-    if (grace) used = retired_give_back::settled(used, evicted_waiting);   // (held for their wait: given back already)
+    used = retired_give_back::settled(used, evicted_going);   // (on their way back: given back already)
     const uint64_t want = retired_give_back::want(used, cap, high, low);
     // (and under Linux memory pressure, once per /proc/meminfo sample (vk_texture.cpp texture_frame): the shortfall less what is
     // on its way back already, and over one episode of pressure no more in all than its deepest shortfall: linux_pressure.h
@@ -7176,7 +7182,7 @@ void memory_begin_submission() {
     update_bind_stamp_fast();
     mirror_synced.clear();
     writebacks.clear();
-    imports_dead_give_back();   // (before the valve: what it queues counts as given back there, evicted_waiting)
+    imports_dead_give_back();   // (before the valve: what it queues counts as given back there, evicted_going)
     imports_give_back();
     if (tex_capture_on()) publish_tex_spans(texture_frame_no());
     if (!mirror_on()) return;

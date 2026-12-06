@@ -15,7 +15,8 @@ one outside after its wait and not before; a mirrored one never, one whose mirro
 GPU is short of its last binding, nor before the replay reaches what the game had queued; one covered again starts its wait anew;
 the short wait under either kind of pressure; nothing with RX_VK_KEEP_RETIRED=1, with RX_VK_DEAD_IMPORTS=0 or with no pool table;
 at once where retired imports go at once, after the wait where they wait. The evicted pools' wait ends after 30 s, or 2 s under
-pressure, and with RX_VK_KEEP_RETIRED=1 they wait too (they went at once before). The source check holds the call's place in
+pressure, and with RX_VK_KEEP_RETIRED=1 they wait too (they went at once before); the idle valve counts every one
+not freed yet as on its way back, its wait over or not (the driver counts it until then). The source check holds the call's place in
 memory_begin_submission, the valve to the same way out, and the two probes to the pressure they set.
 
 python -I -B tests/test_import_dead.py [--cxx clang++]
@@ -99,10 +100,10 @@ void logf(const char* fmt, ...) {
 
 /*@DEAD@*/
 
-// (imports_give_back's head: the evicted pools' wait)
+// (imports_give_back's head: the evicted pools' wait, and what the valve counts as on its way back)
 static uint64_t evicted_wait() {
 /*@GRACE@*/
-    return evicted_waiting;
+    return evicted_going;
 }
 
 static const uint64_t MB = 1ull << 20, A = 0x1000000000ull, B = 0x2000000000ull;
@@ -261,7 +262,8 @@ static void run_on() {
         expect(last_line.find("under memory pressure") != std::string::npos, "the line does not say it was under pressure");
     }
 
-    // (the evicted pools' wait, imports_give_back's head: 30 s, 2 s under pressure; with KEEP too; none where they go at once)
+    // (the evicted pools' wait, imports_give_back's head: 30 s, 2 s under pressure; with KEEP too; none where they go at once.
+    // An evicted pool counts as on its way back until it is freed, its wait over or not: the driver counts it till then)
     for (int m = 0; m < 3; m++) {
         fresh();
         the_mode = m == 0 ? retired_give_back::Mode::GRACE : m == 1 ? retired_give_back::Mode::KEEP : retired_give_back::Mode::AT_ONCE;
@@ -273,7 +275,8 @@ static void run_on() {
         now_ms = 1000;
         const uint64_t waiting = evicted_wait();
         if (m == 2) {
-            expect(waiting == 0 && e.retired_value == ~0ull, "where retired imports go at once the evicted pools' wait ran");
+            expect(waiting == 0 && e.retired_value == ~0ull, "where retired imports go at once the evicted pools' wait ran, or "
+                   "the valve settled against them");
             continue;
         }
         expect(waiting == 8 * MB && e.retired_value == ~0ull, "an evicted pool's wait ended in 1 s");
@@ -281,10 +284,12 @@ static void run_on() {
         evicted_wait();
         expect(e.retired_value == ~0ull, "an evicted pool's wait ended in 2.5 s with no pressure");
         import_heap_pressed = true;
-        expect(evicted_wait() == 0 && e.retired_value == mem_rec_value,
+        const uint64_t going = evicted_wait();
+        expect(e.retired_value == mem_rec_value,
                m == 0 ? "under pressure an evicted pool waits past 2 s" : "with RX_VK_KEEP_RETIRED=1 the floor is not kept");
+        expect(going == 8 * MB, "a pool whose wait is over, not freed yet, no longer counts as on its way back");
         e.retired_value = ~0ull, import_heap_pressed = false, shortfall = 64 * MB;   // (the RAM hold short, the heap not)
-        expect(evicted_wait() == 0 && e.retired_value == mem_rec_value, "the RAM hold's pressure does not shorten the evicted wait");
+        expect(evicted_wait() == 8 * MB && e.retired_value == mem_rec_value, "the RAM hold's pressure does not shorten the evicted wait");
         e.retired_value = ~0ull, shortfall = 0, now_ms = 30000;
         evicted_wait();
         expect(e.retired_value == mem_rec_value, "an evicted pool waits past 30 s");
@@ -320,7 +325,8 @@ def check_source(memory, replay):
     valve = block(memory, "void imports_give_back() {")
     for needle in ("import_evict(it, grace);", "imports_table_changed();",
                    "if (retired_mode() != retired_give_back::Mode::GRACE) import_heap_pressed = retired_give_back::want(used, cap, high, low) > 0;",
-                   "floor_ms, pressed))", "const bool pressed = imports_pressed();"):
+                   "floor_ms, pressed))", "const bool pressed = imports_pressed();",
+                   "used = retired_give_back::settled(used, evicted_going);"):
         if needle not in valve:
             return "imports_give_back no longer has: " + needle
     if memory.count("evicted_pools.push_back(") != 1 or "evicted_pools.push_back(imported_take(it));" not in block(

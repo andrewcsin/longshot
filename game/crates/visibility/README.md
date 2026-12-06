@@ -1,11 +1,13 @@
 # Visibility
 
-The native box-against-view test was slower (50.00 ns against 19.58 ns), left unwired. The Windows release harness
-measured main, the branch with the site off (20.13 ns), and the branch with it on over 320 ordinary cases. It ran 51
-interleaved rounds in each of three quiet trials. The previous native callback measured 36.41 ns per call in the
-production-hook survey. The site was removed from the builder table so the lift runs without a site flag check. Those
-numbers are for the earlier hook, which copied the whole volume prefix and the box up front; the current hook runs the
-kernel up to twice for the volume's box and once per plane it reaches, and has not been measured.
+The native box-against-view test is slower than main's lift through the production hook (84.89 ns against 19.88 ns a
+call), left unwired. That timing (2026-12-06, at daf09823, the current hook) ran main's lift, the branch with the site
+off (20.13 ns) and the release callback through the real site, its site row restored in a scratch copy, over 320
+ordinary cases: each the median of three interleaved trial medians of 28 rounds on one pinned core, total CPU under
+10 %. The current hook runs the kernel up to twice for the volume's box and once per plane it reaches, reading each
+input where the routine reads it (6.73 host reads a call); the earlier hook, which copied the whole volume prefix and
+the box up front, measured 39.55 against 19.58 ns. The site was removed from the builder table so the lift runs without
+a site flag check.
 
 This crate is reference material: nothing in the tree calls `box_test_callback` or `end`, no site table has a row for
 the box test, and the game never runs this code. The offline check against the game's own routine runs on each

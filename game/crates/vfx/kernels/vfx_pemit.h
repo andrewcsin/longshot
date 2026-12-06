@@ -3,12 +3,11 @@
 
    The kernel answers one call of the update (everything the routine does before it calls the emitter's modules) or
    declines it whole. It reads guest memory only through the call's resolvers and never writes guest memory: it
-   returns what is to be stored, and the caller stores it. A declined call has returned nothing to store; the caller
-   then runs the game's own code. */
+   returns a validated publication plan. The caller applies it in order, reading copy payloads at that time.
+   A declined call returns nothing to store and the caller runs the game's own code. */
 #ifndef VFX_PEMIT_H
 #define VFX_PEMIT_H
 #include <stdint.h>
-/* The VFX_<name> guest addresses are defines that build.rs makes from src/layout.rs. */
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -20,12 +19,12 @@ typedef void *(*PemitRange)(uint64_t a, uint64_t n);
 
 /* Read-only data of the game the draw constants use (SPEC.md 3.1); the kernel reads them through `range`, never
    from a copy of its own (the check changes them) */
-#define PEMIT_SINE_CELL VFX_SINE_CELL     /* 8 bytes: the address of the sine coefficients (5 floats) */
-#define PEMIT_COSINE_CELL VFX_COSINE_CELL   /* 8 bytes: the address of the cosine coefficients (5 floats) */
-#define PEMIT_ROW_P VFX_ROTATION_P         /* 2 floats: P */
-#define PEMIT_ROW_Q VFX_ROTATION_Q         /* 2 floats: Q */
-#define PEMIT_ROW_C VFX_ROTATION_C         /* 4 floats: C */
-#define PEMIT_ROW_D VFX_ROTATION_D         /* 4 floats: D */
+#define PEMIT_SINE_CELL 0x84ca2be8ull     /* 8 bytes: the address of the sine coefficients (5 floats) */
+#define PEMIT_COSINE_CELL 0x84ca2bf0ull   /* 8 bytes: the address of the cosine coefficients (5 floats) */
+#define PEMIT_ROW_P 0x83ca33e0ull         /* 2 floats: P */
+#define PEMIT_ROW_Q 0x83ca3138ull         /* 2 floats: Q */
+#define PEMIT_ROW_C 0x83e3ff70ull         /* 4 floats: C */
+#define PEMIT_ROW_D 0x83e412b0ull         /* 4 floats: D */
 
 /* Sizes */
 #define PEMIT_BLOCK_SIZE 0x1d0   /* the draw-constant block */
@@ -36,9 +35,9 @@ enum {
     PEMIT_DONE = 0,   /* (not declined) */
     PEMIT_RANGE,      /* a range the call reads is not mapped */
     PEMIT_STORE,      /* a range the call writes is not mapped, or lies (in part) in the game image */
-    PEMIT_ALIAS,      /* two ranges overlap where SPEC.md 1.4 forbids it */
+    PEMIT_ALIAS,      /* an overlap outside the exceptions in SPEC.md 1.4 */
     PEMIT_SLOT,       /* the marks path with a slot outside 0..2 or a mark count above 3 */
-    /* FZ: a draw-row or set-matrix product or fused result of exact magnitude
+    /* FZ: a product or fused result of exact magnitude
        in [2^-126 - 2^-150, 2^-126) requires PEMIT_VALUE. */
     PEMIT_VALUE,      /* a value for which the kernel cannot give the routine's exact bits */
     PEMIT_NREASONS
@@ -57,12 +56,13 @@ typedef struct PemitCall {
     PemitRange store;   /* ranges the call writes */
 } PemitCall;
 
-/* One copy: n bytes from `from` to `to`; n == 0: no copy (nothing read or written) */
+/* One copy: n bytes from `from` to `to`, read when the copy is applied. If `from` covers bytes of the
+   published word, the copy reads those bytes after the word store. n == 0: nothing read or written. */
 typedef struct PemitCopy {
     uint64_t to, from, n;
 } PemitCopy;
 
-/* What a done call leaves to store, in the order the caller stores it */
+/* Publication order: word, copy[0], marks, copy[1], copy[2], block. Validate all grants before publishing. */
 typedef struct PemitOut {
     uint32_t word_written;              /* 1: store `word` (4 bytes) at `word_at` */
     uint64_t word_at;

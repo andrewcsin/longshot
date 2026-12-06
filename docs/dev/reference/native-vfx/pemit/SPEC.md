@@ -58,11 +58,19 @@ implements each operation exactly as stated here, for every input:
 - *`even(a)`:* a NaN gives the NaN (a signalling one quieted); infinities and zeros are themselves.
 - *`a > b`:* false when either operand is a NaN; `+0` and `-0` are equal.
 
-**0.3 The float status.** The kernel reports no float status. Longshot runs the game with a lift that raises none of
-the Arm's cumulative status flags, so a kernel is told every flag is already set, and its answer leaves the guest's
-status as it was. No decline in this routine depends on a flag. (For the record: the operations above raise
-Invalid, Overflow, Underflow, Inexact and Input Denormal as the Arm defines them; the check counts where the Arm's
-status differs from the answered run's on an information line.)
+**0.3 The float status.** The lift leaves the Arm's ordinary cumulative floating-point exception flags alone. The
+kernel treats them as already set and leaves the guest status as it was. Invalid, Overflow, Underflow, Inexact and
+Input Denormal can rise on the Arm. The check counts those differences separately. The saturation flag (FPSR.QC)
+is preserved by the lift and must agree. This update has no saturating arithmetic and leaves it unchanged.
+
+**0.4 Flush-to-zero at the normal boundary.** Under flush-to-zero the Arm flushes an exact finite result with
+magnitude in `[2^-126 - 2^-150, 2^-126)` to signed zero. The lift rounds this interval to the smallest normal
+before flushing, so a call with such an intermediate must decline with `PEMIT_VALUE`, even if subsequent
+arithmetic would make the outputs agree. This applies throughout the draw calculation, including fused angle or
+offset formation, products and fused steps in the draw rows and set transform. The sums of two binary32
+operands can only be multiples of `2^-149`, so a sum cannot land in that interval. Rounding to an integer and
+comparison cannot produce a tiny nonzero floating-point result. With gradual underflow, compute the usual
+binary32 result.
 
 ## 1. The data
 
@@ -133,14 +141,27 @@ the two coefficient cells and the two coefficient tables (20 bytes each), and th
 It writes: the published word (4 bytes), the copies' destination ranges, the marks (24 bytes of the record), the block
 (`0x1d0` bytes). A copy of zero bytes reads and writes nothing.
 
-The routine reads and writes them interleaved, and keeps a frame of its own on the stack (`frame`, `0x150` bytes)
-for temporaries. A call is exact as specified here only when these do not meet; otherwise it is declined (`ALIAS`):
-- a written range (the word, a copy's destination, the block) overlaps a range the call reads, or another written
-  range (a copy onto its own source included);
-- any range the call reads or writes overlaps the routine's frame.
+Use half-open byte ranges. The routine uses its own stack frame (`frame`, `0x150` bytes) for temporaries. Decline
+with `PEMIT_ALIAS` if any input or output touches this frame, if two outputs overlap, or if an output overlaps an
+input. This includes a copy onto its own source. There are two exceptions to the output-input rule.
 
-The marks are exempt: they are read and written as 2.2 says. A written range must also be accepted by `store` (mapped,
-and no byte in the game image), else `STORE`; a read range by `range`, else `RANGE`.
+- The marks result may overlap the emitter record from which the marks are computed (2.2). The marks result
+  must still be disjoint from every independent input, including active copy sources.
+- The published word may intersect the source of one active copy when the intersecting bytes are used only as
+  that copy's payload. No byte of the word may touch a second active copy source, a non-copy input or another
+  output. Any intersection with the one source is allowed, including when only part of the word is copied. A word
+  wholly outside a dirty interval has no overlap with that interval. A disabled or empty copy has no active source.
+
+In play the time word lives in the first channel's storage, inside the first copy's dirty interval. The publication
+changes the payload only. It leaves the copy's addresses, length and all inputs to the rest of the calculation
+independent. Compute the plan from the entry data, validate every active read and write, publish the word, and read
+the copy's payload when applying the plan. The same rule applies if the one reader is a later copy.
+
+Every written range, including the marks, must be accepted by `store` (mapped and outside the game image), else
+`PEMIT_STORE`. Every read range must be accepted by `range`, else `PEMIT_RANGE`. A decline leaves all guest
+memory untouched. If the marks overlap another input, the updates before the marked copy and the reset after it
+can be observed separately, so the combined final marks result is insufficient. If a copy overlaps its own source,
+the copy routine's internal access order may matter. Those cases stay on the lifted path.
 
 ### 1.5 Constants
 
@@ -191,9 +212,10 @@ When the third array's flag is 1 and its element count `k` (i32) is at least 1: 
 
 When the draw-constants flag is 1: the block at `block base + block bytes * slot` is filled as section 3 says.
 
-The caller stores the results in the order word, first copy, marks, second copy, third copy, block. Since the call
-is declined when written ranges overlap what it reads (1.4), each copy moves the source bytes as they were when the
-call began.
+The caller stores the results in the order word, first copy, final marks, second copy, third copy, block. The marks
+can be published as a single result because their intermediate values only determine the second copy's range.
+Each copy reads its payload at this point in that order. If it intersects the word, it copies the newly published
+bytes at the intersection and the entry bytes everywhere else.
 
 ## 3. The draw constants
 

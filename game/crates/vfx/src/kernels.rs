@@ -191,13 +191,29 @@ fn buffers<const CHECK: bool>(r: &Regs) -> Outcome {
     if out.word_written != 0 {
         writes[0] = Some(Publication::value::<CHECK, _>(out.word_at, &out.word)?);
     }
+    let mut payloads: [Vec<u8>; 3] = Default::default();
     for (i, copy) in out.copies.iter().enumerate() {
         if i == 1 && out.marks_written != 0 {
             writes[2] = Some(Publication::value::<CHECK, _>(plus(c.emitter, MARKS)?, &out.marks)?);
         }
         if copy.n != 0 {
-            writes[[1, 3, 4][i]] =
-                Some(Publication::new::<CHECK>(copy.to, read::<CHECK>(copy.from, copy.n).cast(), copy.n)?);
+            let mut from = read::<CHECK>(copy.from, copy.n).cast::<u8>();
+            // A source may cover the published word, which the routine stores before it copies. Check mode stores the
+            // word in its private copy, so the payload is built here: the source's bytes with the new word over them.
+            if CHECK && out.word_written != 0 && !from.is_null() {
+                let (lo, hi) =
+                    (copy.from.max(out.word_at), copy.from.saturating_add(copy.n).min(out.word_at.saturating_add(4)));
+                if lo < hi {
+                    // SAFETY: read resolved the source for its whole length.
+                    payloads[i] = unsafe { std::slice::from_raw_parts(from, copy.n as usize) }.to_vec();
+                    let word = out.word.to_le_bytes();
+                    for a in lo..hi {
+                        payloads[i][(a - copy.from) as usize] = word[(a - out.word_at) as usize];
+                    }
+                    from = payloads[i].as_ptr();
+                }
+            }
+            writes[[1, 3, 4][i]] = Some(Publication::new::<CHECK>(copy.to, from, copy.n)?);
         }
     }
     if out.block_written != 0 {

@@ -35,17 +35,18 @@ range `range` returned, host and guest addresses differ by the same amount. A ra
 mapped: decline `PEMIT_RANGE`. The read-only data of SPEC.md 1.5 is read through `range` too, at the addresses the
 header names (the two cells hold the coefficient tables' addresses), never from a copy kept by the kernel.
 
-**Writes.** A kernel never writes guest memory. It returns what is to be stored in `PemitOut`, and the caller stores
-it. Every region it returns must be accepted by `call->store` (the copies' sources by `call->range`), else decline
-`PEMIT_STORE` (`PEMIT_RANGE`).
+**Writes.** The kernel returns a publication plan in `PemitOut`. It leaves guest memory untouched. Validate every
+active destination with `call->store` and every active copy source with `call->range` before returning a plan.
+Decline with `PEMIT_STORE` or `PEMIT_RANGE` when the corresponding grant fails. A grant only validates and
+resolves an address. The kernel need not read any copy payload.
 
 **Float control.** `call->fz` is FPCR.FZ for this call. The caller calls the kernel only when the guest's float
 control is at its default (round to nearest, no default NaN, no alternate handling, no traps) apart from
 flush-to-zero.
 
-**Float status: none.** Longshot's lift raises none of the Arm's cumulative status flags, so a kernel is told every
-one of them is already set and reports none: there is no status result, and the guest's status stays as it was.
-No decline depends on a flag (SPEC.md 0.3).
+**Float status.** Treat the Arm's ordinary cumulative exception flags as already set. Saturation status (FPSR.QC)
+also stays unchanged because this update performs no saturating arithmetic. The interface has no status result
+(SPEC.md 0.3).
 
 **The host's float environment.** The kernel is entered with the x86 MXCSR at round to nearest, flush-to-zero and
 denormals-are-zero off, all exceptions masked (status flags: anything). If it changes MXCSR it puts it back before
@@ -67,8 +68,11 @@ Return **1** with `*why = PEMIT_DONE` and `*o` filled:
 | `marks_written`, `marks` | 1 and the six marks (2.2: the lowest three, then the highest three) when the marks path ran; else 0 |
 | `block_written`, `block_at`, `block` | 1, the block's address and its `PEMIT_BLOCK_SIZE` bytes (3.6) when the draw constants ran; else 0 |
 
-The caller stores, in this order: the word, `copy[0]`, the marks at `emitter + 0x110`, `copy[1]`, `copy[2]`, the
-block; then the game's routine goes on with its module calls. Fields of a part not written are ignored.
+The caller validates the whole plan before its first guest store. It publishes the word, `copy[0]`, the marks at
+`emitter + 0x110`, `copy[1]`, `copy[2]` and the block in that order. Fields of an inactive operation are ignored.
+Each copy reads its source at publication time. Resolving the source pointer early is safe. Saving the bytes
+early would lose any intersection with the newly published word. This dependency is a required answer when
+the grants, alias rules and numeric requirements are met (SPEC.md 1.4 and 2). The module calls follow publication.
 
 Return **0** with `*why` set to the reason; nothing is stored, and the caller runs the game's own code for the call:
 
@@ -80,10 +84,12 @@ Return **0** with `*why` set to the reason; nothing is stored, and the caller ru
 | `PEMIT_SLOT` | the marks path with a mark count above 3 or a slot outside 0..2 (2.2) |
 | `PEMIT_VALUE` | a value for which the kernel cannot give the routine's exact bits |
 
-Declines cost speed, not correctness, but a kernel that declines ordinary calls does not do its job: the check prints
-the declines of plain cases, which should stay empty (HARNESS.md gives the share the reference answers).
+The check requires answers for the time-word publication in the first copy's source and for other supported
+layouts it explicitly generates. It also requires declines for the excluded aliases and FZ round-up cases it
+generates. See HARNESS.md for the cases and counters.
 
-There is no register result: the update returns no value, and what the game's routine leaves in registers and flags
-afterwards is set by the rest of the routine.
+The update hands back only memory publications. The translated continuation prepares its own live state and
+handles the function return.
 
-Return PEMIT_VALUE under flush-to-zero when a draw-row product, fused step or set-matrix transform has exact magnitude in [2^-126 - 2^-150, 2^-126). A conservative numerical guard may decline a wider set where it cannot exclude that boundary. Independent applicability, memory and build checks still take precedence.
+Return `PEMIT_VALUE` under flush-to-zero for the exact-result interval in SPEC.md 0.4. A conservative numerical
+guard may decline where it cannot exclude the boundary. It must answer the required-answer fixtures.

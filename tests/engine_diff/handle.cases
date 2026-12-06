@@ -1,0 +1,13 @@
+# A texture handle made by DeviceGetTextureHandle, then bound: the handle the game made from the call's result is
+# id | sampler << 20, a negative sampler's sign carried into the high bits; an image handle is its id
+# (tests/test_engine_diff.py; the format: FORMAT.txt)
+C 20000
+R 0 20000000
+N DeviceGetTextureHandle deadbeef 123 5 0 0 0 0 0
+N BindTexture 20000000 1 0 500123 0 0 0 0
+N DeviceGetTextureHandle deadbeef 7 ffffffff 0 0 0 0 0
+N BindTexture 20000000 1 1 fffffffffff00007 0 0 0 0
+N DeviceGetImageHandle deadbeef 9 0 0 0 0 0 0
+N BindImage 20000000 5 0 9 0 0 0 0
+X fffffffffff00007
+E

@@ -1,0 +1,48 @@
+The engine port's differential harness: its case format, v1, and what each side writes for a case.
+
+A case is what one run of one game function did, as an emulator of the original saw it: the registers and guest memory
+it started with, each NVN call it made (the arguments at the call), each store it made outside its stack, and x0 at its
+return. Two sides reduce a case to its abstract GPU effect (gpu/vk/draw_tuple.h) and must write the same bytes:
+  - the NVN side, tests/engine_diff/nvn_effects.cpp: the case's NVN calls through host/nvn_native.c's own NV(...)
+    functions, their records through the replay's own state ops (gpu/vk/vk_state_apply.cpp op_apply);
+  - the port side (game-gfx's trace backend): the ported function run from the case's registers and memory.
+
+Cases (a file of them, one block a case; blank lines and lines starting with # between blocks are skipped). Numbers are
+hex with no 0x, any case; registers and arguments are the full 64 bits as the emulator read them.
+
+  C <fn hex>                          the game function the case ran (its entry address); starts the block
+  R <n> <hex>                         a register at the function's entry: x0..x30, n = 31 is sp; one not given is 0
+  V <n> <hex32>                       a q register at entry (n 0..31, 128 bits, 32 hex digits), when the case sets it
+  M <addr hex> <bytes hex>            guest memory the case maps, its bytes as hex pairs; a later M line over an
+                                      earlier one's bytes stands; a byte no M line gives is 0
+  N <proc> <a0 hex> ... <a7 hex>      one NVN call, in the order made: proc is its NVN name without "nvn" and without
+                                      "CommandBuffer" (BindUniformBuffer, DeviceGetTextureHandle), a0..a7 x0..x7 at
+                                      the call; then, for a call that takes floats, s0..s7 as words S<k>=<hex> (k 0-7,
+                                      the register's low 32 bits)
+  S <addr hex> <size> <value hex>     one store the function made outside its stack, in order: size bytes (decimal,
+                                      1 to 16), value little-endian
+  X <x0 hex>                          x0 at the function's return
+  E                                   ends the block
+
+R, V and M are what the port side runs from; the NVN side never runs the function, only its N lines, so it reads R and
+V for their form only. The N lines' arguments are the emulator's: a call the case does not reach does not appear.
+
+Output (nvn_effects --out; the port side writes the same), one block a case, in the cases' order:
+
+  C <fn hex>
+  B ...                               the state after the case's last call: tuple::state_lines (draw_tuple.h)
+  D ...                               each draw or dispatch, in order: tuple::op_line, its program the guest address of
+                                      the program object bound by the last BindProgram before it (0: none)
+  W <addr> <byte>                     the S stores applied over the M bytes, then each byte that differs from its M
+  X <x0>                              byte, by address; then x0 (tuple::store_lines)
+  E
+
+A case that makes a call the NVN side does not cover is skipped: its block is C, "unsupported <proc>" and E (the first
+such call). A call that stops the game (host/nvn_native.c's die: a count out of range, an array outside the guest
+window) ends the case: its block is C, "stop <the stop's line>" and E. Neither is an error of the run: nvn_effects exits
+0 and its summary counts them.
+
+Calls covered (E0; E1 adds its own): BindUniformBuffer, BindUniformBuffers, BindStorageBuffer, BindStorageBuffers,
+BindTexture, BindTextures, BindImage, BindImages, BindSeparateSampler, BindSeparateSamplers, DeviceGetTextureHandle,
+DeviceGetImageHandle, DispatchCompute, BindProgram. A handle call records nothing: the handle the game made reaches the
+state through the bind call that names it (its argument as the emulator saw it).

@@ -1,0 +1,20 @@
+# Cases the NVN side does not reduce, and a case after them (tests/test_engine_diff.py; the format: FORMAT.txt)
+
+# a call the harness does not cover: the case is skipped at it, its earlier binds dropped
+C 30000
+N BindUniformBuffer 20000000 0 0 1000 100 0 0 0
+N CopyBufferToBuffer 20000000 1000 2000 100 0 0 0 0
+X 0
+E
+
+# a call that stops the game (BindTextures of 33 handles): the case ends with the stop's line
+C 30004
+N BindTextures 20000000 0 0 21 20001000 0 0 0
+X 0
+E
+
+# the next case runs as any other
+C 30008
+N BindStorageBuffer 20000000 5 0 1000 40 0 0 0
+X 0
+E

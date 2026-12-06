@@ -1,0 +1,41 @@
+# Buffer and handle binds, game-free (tests/test_engine_diff.py; the format: FORMAT.txt).
+
+# UBO, SSBO and texture binds, by one call and by an array; one uniform slot bound twice (the last wins); compute's
+# stage (5). Stores over the case's memory: one equal to its byte (no W line), one changed back to its byte by a later
+# store (no W line), a word (four W lines), one where no M line gives a byte (it was 0)
+C 10000
+R 0 20000000
+R 1 20001000
+R 31 30000000
+M 20001000 0011223344556677
+M 20001100 0000000006000000000100000000000000700000060000000002000000000000
+M 20001200 34120000000000000500f00000000000
+N BindUniformBuffer 20000000 0 3 123400000 100 0 0 0
+N BindStorageBuffer 20000000 5 1 200000000 1000 0 0 0
+N BindTexture 20000000 1 7 abc 0 0 0 0
+N BindUniformBuffer 20000000 0 3 123500000 200 0 0 0
+N BindUniformBuffers 20000000 5 2 2 20001100 0 0 0
+N BindTextures 20000000 5 0 2 20001200 0 0 0
+S 20001000 1 0
+S 20001001 1 ff
+S 20001002 1 ff
+S 20001004 4 deadbeef
+S 20003000 1 1
+S 20001002 1 22
+X 1
+E
+
+# images and samplers, one call and arrays; slots no state holds bind nothing: a uniform slot of 16, a stage of 8, a
+# texture slot of -1 (the call's 0xffffffff)
+C 10004
+M 20001000 51000000000000005200000000000000
+M 20001010 00001000000000000000200000000000
+N BindImage 20000000 5 3 a0000000000004 0 0 0 0
+N BindImages 20000000 0 1e 2 20001000 0 0 0
+N BindSeparateSampler 20000000 1 2 500000 0 0 0 0
+N BindSeparateSamplers 20000000 1 7e 2 20001010 0 0 0
+N BindUniformBuffer 20000000 0 10 4000 10 0 0 0
+N BindStorageBuffer 20000000 8 0 4000 10 0 0 0
+N BindTexture 20000000 0 ffffffff 99 0 0 0 0
+X 0
+E

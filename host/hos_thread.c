@@ -252,7 +252,7 @@ int hos_thread_priority(HosThread *t, int set, int value) {
 #endif
 }
 
-#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#if !defined(__EMSCRIPTEN__)   /* (Linux: host/posix's SRW locks, condition variables and threads) */
 static SRWLOCK log_lock = SRWLOCK_INIT, log_write_lock = SRWLOCK_INIT;
 static CONDITION_VARIABLE log_cv = CONDITION_VARIABLE_INIT;
 static char *log_q[2048];
@@ -377,8 +377,10 @@ static LONG WINAPI log_crash_filter(EXCEPTION_POINTERS *e) {
 /* Lines are written by log_main, not by the thread that logs: a write that blocks (a console; the log file while the
    disk is busy: the render thread was seen held 140-310 ms in one line's write) holds no game thread. Nothing queued is
    lost when the game ends or crashes: hos_fatal, report_crash/report_fatal (mkw_glue.c), log_crash_filter,
-   svcExitProcess, the window's close and the process's exit (atexit) write the queue first. HOS_LOG_SYNC=1: each line
-   written by the thread that logs it, as files and pipes were before */
+   svcExitProcess, the window's close and the process's exit (atexit; on Linux ExitProcess, which ends with _exit) write
+   the queue first. Linux and the Steam Deck too: there each line was written and flushed by the thread that logged it,
+   the render thread's own lines included. HOS_LOG_SYNC=1: each line written by the thread that logs it, as files and
+   pipes were before */
 static int log_queue(const char *line) {
     if (log_async < 0) {
         AcquireSRWLockExclusive(&log_lock);

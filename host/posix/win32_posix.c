@@ -531,8 +531,11 @@ void ExitThread(DWORD code) {
     thread_finish(code);
     pthread_exit(NULL);
 }
+__attribute__((weak)) void hos_log_flush(void);   /* (host/hos_thread.c; absent from a check that links this file alone) */
 void ExitProcess(UINT code) {
-    /* (at once, as Windows ends the other threads first: exit() would run static destructors under running threads) */
+    /* (at once, as Windows ends the other threads first: exit() would run static destructors under running threads. The
+       log's queued lines first, as Windows' ExitProcess runs the atexit that writes them) */
+    if (hos_log_flush) hos_log_flush();
     fflush(NULL);
     _exit((int)code);
 }

@@ -235,14 +235,23 @@ fn reflex_under_streamline_says_it_is_kept_on_and_its_limit_while_frames_are_mad
 fn hdr_says_why_the_picture_stays_sdr() {
     let d = declared();
     let mut a = At::new();
+    assert_eq!(a.hint(&d, "hdr", 0), None, "HDR is ready and off");
     assert_eq!(a.hint(&d, "hdr", 1), None, "HDR runs");
     a.s.hdr_sdr_why = 2;
-    assert_eq!(a.hint(&d, "hdr", 0), None, "HDR is off");
+    assert_eq!(
+        a.hint(&d, "hdr", 0),
+        Some(t("HDR is off for this display in Windows' display settings. Turn Use HDR on, then press Recheck HDR.")),
+        "HDR is off: upfront readiness hint"
+    );
     assert_eq!(
         a.hint(&d, "hdr", 1),
         Some(t("The picture stays SDR: HDR is off for this display in Windows' display settings."))
     );
     a.s.hdr_sdr_why = 9;
+    assert!(
+        a.hint(&d, "hdr", 0).unwrap()["key"].as_str().unwrap().starts_with("This display offers no HDR output"),
+        "HDR is off: fallback readiness hint"
+    );
     assert!(
         a.hint(&d, "hdr", 2).unwrap()["key"].as_str().unwrap().starts_with("The picture stays SDR: the display offers")
     );

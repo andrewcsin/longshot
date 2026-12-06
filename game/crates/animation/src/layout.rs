@@ -72,6 +72,11 @@ pub(crate) const ROWS_OUT_X: usize = 0;
 pub(crate) const ROWS_RESULT_X: usize = 1;
 /// The routine's return value.
 pub(crate) const ROWS_RETURNS: u64 = 1;
+/// The result's byte that chooses the rotation's form, and its bits: either set, a quaternion at +0x20 (16 bytes);
+/// both clear, three angles there (12 bytes), turned through the coefficient tables (`anim_rotations.h`).
+pub(crate) const RESULT_KIND: usize = 2;
+pub(crate) const KIND_QUAT: u8 = 0x30;
+pub(crate) const RESULT_ROTATION: usize = 0x20;
 
 // ---- the curves' ----
 

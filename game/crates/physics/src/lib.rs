@@ -150,7 +150,7 @@ const ENGINE: &[(&str, SiteFn)] = &[
 /// The pieces whose hooks are kept for tests. Their site rows are absent so the lift adds no flag check.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const UNWIRED: &[(&str, SiteFn, &str)] = &[
-    ("physics.bodyBox", bodybox::on_bodybox, "slower than main's lift"),
+    ("physics.bodyBox", bodybox::on_bodybox, "speculative stream reads can fault"),
     ("physics.contact", contact::on_contact, "declines every call in play (contact modifiers or point count), off"),
     ("physics.support", support::on_support, "slower than main's lift"),
     ("physics.triangle", triangle::on_triangle, "slower than main's lift"),

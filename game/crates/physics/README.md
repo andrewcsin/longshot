@@ -31,8 +31,9 @@ See [Native physics](../../../docs/dev/reference/native-physics/README.md) for t
 
 ## Hook costs
 
-The plain path uses `native_hook::mem::hook_read` for guarded loads. It reads the live bytes and declines on an
-unreadable input before any guest store. The float-mode, frame, output protection and kernel gates still apply.
+The plain path uses `native_hook::mem::hook_read` for ordinary loads. It rejects invalid ranges and follows the
+lift's first-touch and fault behavior. Speculative reads require `copy_out`. The float-mode, frame, output
+protection and kernel gates still apply.
 Only check mode needs copies of the register file and the regions to compare. A plain callback updates the returned
 registers directly, marks the ranges it actually wrote and publishes only its own counters in one transaction.
 The offline contact callback passes a stack buffer to its kernel and copies the returned store payloads in order, as
@@ -42,14 +43,14 @@ The support point uses the speed pass of its fresh kernel. The isolated kernel b
 x86-64-v3 and 15.0 ns on plain x86-64, and the speed pass passed all 16 configurations in its exactness gate.
 
 The production-hook harness timed ordinary answered calls with FPCR.FZ set. It used main's lift, the branch's lift
-with its site disabled and the release callback through the branch's real trampoline. Each value is the median of
-three 51-round interleaved trials in ns per call. Total CPU load stayed below 10% in the timed trials.
-The support, body box and triangle rows use the readable-page bitmap. The other rows are from the preceding
-hook-cost round.
+with its site disabled and the release callback through the branch's real trampoline. Values are in ns per call,
+from three interleaved trials of 51 rounds (28 for body box). Total CPU load stayed below 10% in the timed trials.
+Body box uses direct guest reads. Support and triangle use the readable-page bitmap. The other rows are from
+the preceding hook-cost round.
 
 | Piece | Main | Branch off | Branch on | Verdict |
 |---|---:|---:|---:|---|
-| bodyBox | 302.56 | 315.24 | 342.54 | slower (342.54 against 302.56), left unwired |
+| bodyBox | 307.60 | 311.91 | 306.91 | off (speculative stream reads can fault) |
 | contact | 454.20 | 463.73 | 335.06 | declines every call in play (contact modifiers or point count), off |
 | epaBox | 130.11 | 129.28 | 66.19 | wired |
 | relXf | 65.92 | 64.49 | 53.91 | wired |
@@ -60,6 +61,14 @@ hook-cost round.
 
 The wired pieces have entry rows in `game/sites/sites.toml` and `builder/crates/sites/tests/site_owners.txt`.
 An unwired piece has neither row, so its lifted routine has no site flag to check.
+
+### Body box with direct reads
+
+The first direct-read survey measured 300.85 against 306.34 ns. The confirmation narrowed the advantage to
+0.69 ns. The hook stays off because it probes stream data before it knows which streams the lift will use.
+With the first block on a protected page, 42 of 320 fixtures completed in the lift and faulted in the hook.
+Protecting the page reached through the second stream's holder gave 264 such cases. A future entry hook needs
+non-faulting probes or a way to check each stream only on the path that reads it.
 
 ### Contact in play
 

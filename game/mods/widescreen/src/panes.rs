@@ -1008,4 +1008,62 @@ mod tests {
         ui.built(&mut mem, HUD);
         assert_eq!(mem.get(ROOT).w, 1000.0 * mwx, "built after: widened once, not twice");
     }
+
+    /// The item wheel's carousel, 1000 wide, alone in its layout.
+    fn carousel() -> FakeMem {
+        let mut mem = FakeMem::default();
+        mem.add(ROOT, HUD, ("PaShortCutSlideList_00", "N_SlideList_00"), [0.0, 0.0, 1000.0, 100.0]);
+        mem.panes.get_mut(&ROOT).unwrap().flags = TYPE_HOST << 22;
+        mem
+    }
+
+    /// A present at 21:9, with Ultrawide menus Extended or not: whether the shape changed.
+    fn wheel_tick(ui: &mut Ui, mem: &FakeMem, menus_extended: bool) -> bool {
+        let inp = TickIn {
+            ratio: 21.0 / 9.0,
+            hud_layout: 0,
+            menus_extended,
+            keep_mask: if menus_extended { 0x5 } else { 0x15 },
+            keep_forced: false,
+            placements: [DEFAULT_PLACEMENT; 3],
+        };
+        ui.tick(&inp, mem).changed
+    }
+
+    #[test]
+    fn a_carousel_set_up_with_the_menus_centred_counts_the_slots_of_extended_and_is_drawn_at_its_own_width() {
+        let mut ui = Ui::new();
+        let mut mem = carousel();
+        wheel_tick(&mut ui, &mem, false);
+        ui.list_setup(&mut mem, HUD, ROOT);
+        let wide = (21.0 / 9.0) / (16.0 / 9.0);
+        assert_eq!(mem.get(ROOT).w, 1000.0 * wide, "its engine counts the item slots of the widest shape");
+        ui.built(&mut mem, HUD);
+        assert_eq!(mem.get(ROOT).w, 1000.0, "built: drawn at its own width, the slots past it cut off");
+    }
+
+    #[test]
+    fn extended_chosen_with_the_item_wheel_closed_gives_its_carousel_the_wider_width_before_it_opens() {
+        let mut ui = Ui::new();
+        let mut mem = carousel();
+        wheel_tick(&mut ui, &mem, false);
+        ui.list_setup(&mut mem, HUD, ROOT);
+        ui.built(&mut mem, HUD);
+        assert!(wheel_tick(&mut ui, &mem, true), "Extended chosen");
+        ui.remake_all(&mut mem);
+        let mwx = ui.shape().mwx;
+        assert!(mwx > 1.0);
+        // (the wheel lays its items out around the selection from its width as it opens, before it is placed)
+        assert_eq!(mem.get(ROOT).w, 1000.0 * mwx, "at once, closed");
+        ui.placed(&mut mem, ROOT, 0, Scope::default());
+        assert_eq!(mem.get(ROOT).w, 1000.0 * mwx, "placed as it opens, before the plan reaches it: kept");
+        wheel_tick(&mut ui, &mem, true);
+        ui.placed(&mut mem, ROOT, 0, Scope::default());
+        assert_eq!(mem.get(ROOT).w, 1000.0 * mwx, "planned: still the menus' width, not widened twice");
+        assert!(wheel_tick(&mut ui, &mem, false), "Centred again");
+        ui.remake_all(&mut mem);
+        assert_eq!(mem.get(ROOT).w, 1000.0, "its own width again, closed");
+        ui.placed(&mut mem, ROOT, 0, Scope::default());
+        assert_eq!(mem.get(ROOT).w, 1000.0);
+    }
 }

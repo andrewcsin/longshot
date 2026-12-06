@@ -7959,6 +7959,16 @@ void load_budget_line(const load_memory::Figures& f) {
                         f.private_bytes);
     logf("%s", line);
 }
+// (longshot, the map-change proposal 03's step 1e) The figures at a refusal for want of memory, the first of its kind: what the
+// process, the system and the GPU held then, the pools' line, and the host's line after them (the presenting thread)
+void memory_figures_line(const char* why) {
+    const load_memory::Figures f = load_figures(true);
+    char line[1024];
+    load_memory::format_figures(line, sizeof line, f);
+    logf("vk: memory at %s: %s", why, line);
+    load_budget_line(f);
+    if (host && host->mem_report) host->mem_report(why);
+}
 std::atomic<bool> load_active{false};   // (load_memory_active: a load or its arrival under way, for the import line)
 void load_frame(int64_t now_ms) {   // (the steady clock's milliseconds)
     static int (*const get)(char*, char*, size_t) = host ? host->game_load_state : nullptr;
@@ -8203,6 +8213,7 @@ void texture_frame(uint64_t completed) {
         if (told++ < 16)
             logf("vk: a submit was refused for want of memory: the idle staging arenas freed, and %llu MB of the reaper's queue",
                  (unsigned long long)(freed >> 20));
+        if (told == 1) memory_figures_line("a submit refused for want of memory");   // (the first: 03 step 1e)
     }
     {   // (staging arenas the GPU is done with, beyond 256 MB of them, and any over 64 MB: freed. A scene change stages
         // hundreds of MB to over a GB (the course maps, the terrain's ASTC arrays), and that host memory was kept)
@@ -8558,6 +8569,7 @@ void texture_frame(uint64_t completed) {
             logf("vk: the driver refused %lld pipeline(s) for want of memory (%llu MB used of %llu allowed): the textures give up %llu MB",
                  (long long)(refusals - refusals_seen), (unsigned long long)(used >> 20), (unsigned long long)(allowed >> 20),
                  (unsigned long long)(over >> 20));
+        if (told == 1) memory_figures_line("a pipeline refused for want of memory");   // (the first: 03 step 1e)
     }
     refusals_seen = refusals;
     // (longshot) and Windows' commit limit (RAM plus the page file): every VRAM block is charged to the process's commit, as the

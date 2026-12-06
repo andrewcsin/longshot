@@ -273,6 +273,13 @@ struct ImportTimed {   // (import_pool's driver work, from the hold's check to i
         st_import_us[import_who].fetch_add(us, std::memory_order_relaxed);
     }
 };
+/// (longshot, the map-change proposal 03's step 1e) An import the driver refused for want of memory, the first: the host's memory
+/// line (the renderer's figures are the presenting thread's; this is any renderer thread, with pools_mu held)
+void import_refused_figures() {
+    if (import_result != VK_ERROR_OUT_OF_HOST_MEMORY && import_result != VK_ERROR_OUT_OF_DEVICE_MEMORY) return;
+    static std::atomic<bool> said{false};
+    if (!said.exchange(true, std::memory_order_relaxed) && host && host->mem_report) host->mem_report("an import refused for want of memory");
+}
 /// The import line's tail: the thread that imported, and whether a map load or its arrival was under way
 const char* import_where() {
     static const char* const who[] = {"the game's thread", "the renderer's thread", "the background importer"};
@@ -4774,6 +4781,7 @@ Pool* pool_lookup(uint64_t guest, uint64_t size) {
             total_ms += ms;
             if (!ok) {   // (refused: its VkResult, the first 16 refusals; held for ImportHolds::kGapMs from now)
                 const int64_t refused = ++st_imports_refused;
+                import_refused_figures();
                 if (failures++ < 16) {
                     if (import_result != VK_SUCCESS)
                         logf("vk: pool %#llx+%#llx not imported as %#llx..%#llx in %.1f ms (VkResult %d; %lld refused)",

@@ -32,7 +32,7 @@ struct GaveUp : std::bad_alloc {};
 
 namespace mkwvk {
 static int64_t now_ms = 1000000, slept_ms;
-static int sleeps, oom_calls, logs;
+static int sleeps, oom_calls, logs, mem_reports;
 static std::string oom_what, last_log;
 const MkwVkHost* host;
 int64_t steady_ms() { return now_ms; }
@@ -52,6 +52,9 @@ static void new_sleep_ms(int ms) { sleeps++, slept_ms += ms, now_ms += ms; }
 static void fake_out_of_memory(const char* what) {
     mkwvk::oom_calls++, mkwvk::oom_what = what;
     throw GaveUp();
+}
+static void fake_mem_report(const char* why) {   // (the host's memory line, at a refusal's first try: the map-change proposal 03, 1e)
+    if (!std::strcmp(why, "a C++ allocation refused")) mkwvk::mem_reports++;
 }
 static MkwVkHost host_v28, host_v27;
 static volatile size_t big = size_t(1) << 50;   // (1 PB: refused on any PC)
@@ -73,13 +76,13 @@ static int ends(F stmt) {
 static bool gave_up_after_5s() {
     using namespace mkwvk;
     return oom_calls == 1 && oom_what == "the renderer's C++ allocations" && sleeps == 100 && slept_ms == 5000 && logs == 1 &&
-           last_log.find("tried again for up to 5 s") != std::string::npos;
+           mem_reports == 1 && last_log.find("tried again for up to 5 s") != std::string::npos;
 }
 
 int main(int argc, char** argv) {
     using namespace mkwvk;
     scenario = argc > 1 ? argv[1] : "";
-    host_v28.version = 28, host_v28.out_of_memory = fake_out_of_memory;
+    host_v28.version = 28, host_v28.out_of_memory = fake_out_of_memory, host_v28.mem_report = fake_mem_report;
     host_v27.version = 28, host_v27.out_of_memory = nullptr;   // (a host with no out_of_memory)
     host = &host_v28;
     std::set_new_handler(new_refused);
@@ -101,7 +104,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 60; i++) CHECK(ends([] { new_refused(); }) == 0);
         now_ms += 1000;
         for (int i = 0; i < 100; i++) CHECK(ends([] { new_refused(); }) == 0);
-        CHECK(sleeps == 160 && oom_calls == 0 && logs == 2);
+        CHECK(sleeps == 160 && oom_calls == 0 && logs == 2 && mem_reports == 1);   // (the host's line: the first refusal only)
         CHECK(ends([] { new_refused(); }) == 1);
         CHECK(oom_calls == 1 && sleeps == 160);
     } else if (!std::strcmp(scenario, "nothrow")) {   // (in a NewNothrow scope: the null at once, no wait, no stop)

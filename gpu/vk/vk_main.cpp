@@ -246,8 +246,11 @@ void new_refused() {
     if (t_new_tries && steady_ms() - t_new_last_ms > kNewApartMs) t_new_tries = 0;
     if (!t_new_tries) {
         static std::atomic<int> said{0};
-        if (said.fetch_add(1, std::memory_order_relaxed) < 8)
+        const int n = said.fetch_add(1, std::memory_order_relaxed);
+        if (n < 8)
             logf("vk: a C++ allocation refused (at the commit limit?): tried again for up to %d s", kNewTries * kNewTryMs / 1000);
+        // (the first: the host's memory line, which reads counters only; the map-change proposal 03's step 1e)
+        if (!n && host && host->mem_report) host->mem_report("a C++ allocation refused");
     }
     if (t_new_tries < kNewTries) {
         t_new_tries++;

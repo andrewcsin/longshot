@@ -92,6 +92,19 @@ def check_source():
     need("host/mkw_glue.c: hos_memory_map_log_async()", block(glue, "void hos_memory_map_log_async(void) {"), [
         'env_on("HOS_MEM_MAP")', "InterlockedCompareExchange(&map_walking, 1, 0) != 0", "CreateThread(NULL, 0, map_walk, NULL, 0, NULL)"])
     need("host/mkw_glue.c: hos_out_of_memory()", block(glue, "void hos_out_of_memory(int wait) {"), ['hos_mem_report("running out of memory");'])
+    # (the figures at the first refusal for want of memory of each kind, 03 step 1e: the renderer's on the presenting thread,
+    # the host's anywhere)
+    need("vk_texture.cpp: memory_figures_line()", block(tex, "void memory_figures_line(const char* why) {"), [
+        "load_figures(true)", "load_memory::format_figures(line, sizeof line, f);", "load_budget_line(f);",
+        "host->mem_report(why);"])
+    need("vk_texture.cpp: texture_frame()", frame, ['if (told == 1) memory_figures_line("a submit refused for want of memory");'])
+    need("vk_texture.cpp", tex, ['if (told == 1) memory_figures_line("a pipeline refused for want of memory");'])
+    need("vk_memory.cpp: import_refused_figures()", block(mem, "void import_refused_figures() {"), [
+        "import_result != VK_ERROR_OUT_OF_HOST_MEMORY && import_result != VK_ERROR_OUT_OF_DEVICE_MEMORY",
+        'host->mem_report("an import refused for want of memory");'])
+    need("vk_memory.cpp: pool_lookup()", lookup, ["const int64_t refused = ++st_imports_refused;\n                import_refused_figures();"])
+    need("vk_main.cpp: new_refused()", block((ROOT / "gpu/vk/vk_main.cpp").read_text(encoding="utf-8"), "void new_refused() {"), [
+        'if (!n && host && host->mem_report) host->mem_report("a C++ allocation refused");'])
     # (HOS_MEM_MAP's walk: the heap, with its resident part on Windows, the address regions and the rest)
     need("host/mkw_glue.c: hos_memory_map_log()", block(glue, "void hos_memory_map_log(void) {"), [
         "int nr = hos_regions(listed, cap);", "heap_resident += guest_resident(hl, hh);", "in_regions += rh - rl;"])

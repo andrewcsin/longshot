@@ -6,11 +6,11 @@ An ExeFS patch that touches a signature, guard or site point can prevent placeme
 
 ## Guarded production hooks
 
-Each callback reads its guest inputs with `native_hook::mem::hook_read`. On Windows the helper holds its shared lock during the copy and probes unfamiliar pages. The copy can be used after the lock is released. The helper exposes no lease that would let the kernel dereference the guest pages afterward.
+Each callback copies its guest inputs into private buffers with `native_hook::mem::hook_read`, and the kernels read only those buffers. `hook_read` is a plain copy with no lock and no probe. It fails only for an address below `0x100000` or a range outside the guest window. On Windows a reserved page it touches is committed, just as the lifted load would commit it. So the hook copies only bytes the routine itself reads, or a range whose two ends the routine reads, so that every page in it is one the routine touches. Check mode's copies of bytes the routine may not read use `host_sys::mem::copy_out`, which commits nothing. Bytes it cannot copy are not compared.
 
-Model box gathers the selected shape, entry and mesh tables by level. When related tables share a page, a fresh snapshot supplies their links. Bounding sphere reads its descriptor, indices and contiguous sphere array. Both copy the selected matrices into a private palette. If a broad copy fails on padding, the hook retries the fields required by the call. Guest coordinates determine image, range and alias declines. The hook publishes its output and stack residue after the inputs and destinations pass their checks.
+Model box gathers the selected shape, entry and mesh tables by level. When related tables share a page, a fresh snapshot supplies their links. Bounding sphere reads its descriptor from the sphere pointer to the several-spheres flag, the index-array pointer only when that flag is set, then the indices and the contiguous sphere array. Both copy the selected matrices into a private palette. When a broad copy fails, the hook reads the fields the call needs one by one. On the game's hosts that happens only at the edge of the guest window. On the stand-in host it also happens where a test leaves padding unmapped. Guest coordinates determine image, range and alias declines. The hook publishes its output and stack residue after the inputs and destinations pass their checks.
 
-Rotation reads both matrices and the control word in a single snapshot, then reads the separate frame word and run-time threshold. The callback writes the full scalar registers, including cleared upper halves, the three spills, and the comparison flags. The two jump sites select the continuation. In check mode the two exit observers compare the full state and the frame.
+Rotation reads both matrices and the control word in a single snapshot, then reads the separate frame word and run-time threshold. The callback writes the full scalar registers, including cleared upper halves, the three spills, and the comparison flags. The two jump sites select the continuation. In check mode the two exit observers compare the full state and the three spills. The lifted continuation runs between the step and the exit in check mode, so the rest of the frame is not compared.
 
 Median nanoseconds per ordinary call on one core, with total CPU below 10% in every retained run. Each measurement interleaves pinned main, the disabled branch site and the native callback. Rotation includes its continuation through return.
 
@@ -21,7 +21,11 @@ Median nanoseconds per ordinary call on one core, with total CPU below 10% in ev
 | Rotation through return | 404.16 | 418.17 | 398.90 | Enabled |
 | Sphere merge | 19.61 | 19.85 | 67.92 | slower (67.92 against 19.61), left unwired |
 
-All three enabled hooks beat main in every run. The earlier direct-read timings were 403.62 ns for model box, 346.31 ns for bounding sphere, 395.64 ns for rotation and 48.52 ns for sphere merge. Guarded reads still cost time on each piece.
+All three enabled hooks beat main in every run. The table gives medians only. The runs' spreads are not recorded here. Rotation's margin is 5.26 ns (1.3%). The earlier direct-read timings were 403.62 ns for model box, 346.31 ns for bounding sphere, 395.64 ns for rotation and 48.52 ns for sphere merge. Guarded reads still cost time on each piece.
+
+The Off column is the branch with the callback disabled, as `HOS_NATIVE_BOUNDS=0` leaves it. Its sites still cost time: 87.26 ns per model box (2,824.74 against 2,737.48) and 14.01 ns per rotation (418.17 against 404.16). Bounding sphere's Off time was within 5 ns of main.
+
+In the game (2026-12-06), every native area merged and every switch at `check` ran 0 mismatches in child Market and child Kakariko, a few minutes each. The CPU A/B at a 60 fps cap, with process CPU split by side, measured bounds at +0.17%. That is within the A/A noise of about ±1%: the game shows no measurable gain or loss from bounds.
 
 ## Working stack and bounding-sphere padding
 

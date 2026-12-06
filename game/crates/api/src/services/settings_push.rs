@@ -24,6 +24,8 @@ use crate::settings::MenuRow;
 pub(crate) enum Fact {
     /// Test vibration's status (`LsRendererStatus.vibration`).
     Vibration,
+    /// Controller health bitmask (`LsRendererStatus.pad_health`).
+    PadHealth,
     /// Save my pipeline list's status.
     PipelineList,
     /// Frame generation's maker.
@@ -91,6 +93,7 @@ fn fact_of(name: &str) -> Option<Fact> {
     use Fact::*;
     Some(match name {
         "status.vibration" => Vibration,
+        "status.pad_health" => PadHealth,
         "status.pipelineList" => PipelineList,
         "status.fgMaker" => FgMaker,
         "status.fgUnavailable" => FgUnavailable,
@@ -323,6 +326,7 @@ const ALL: [Fact; FACTS] = {
     use Fact::*;
     [
         Vibration,
+        PadHealth,
         PipelineList,
         FgMaker,
         FgUnavailable,
@@ -358,6 +362,7 @@ pub(crate) fn status_facts(s: Option<&host_sys::settings_link::LsRendererStatus>
     let Some(s) = s else { return };
     let mut put = |fact: Fact, v: i64| f[fact as usize] = v;
     put(Vibration, i64::from(s.vibration));
+    put(PadHealth, i64::from(s.pad_health));
     put(PipelineList, i64::from(s.pipeline_list));
     put(FgMaker, i64::from(s.fg_maker));
     put(FgUnavailable, i64::from(s.fg_unavailable));
@@ -466,6 +471,7 @@ mod tests {
             let b = |x: Fact| u8::try_from(f(x)).unwrap_or(0);
             let st = host_sys::settings_link::LsRendererStatus {
                 vibration: b(Fact::Vibration),
+                pad_health: b(Fact::PadHealth),
                 fg_maker: b(Fact::FgMaker),
                 fg_bits: b(Fact::FgBits),
                 fg_skip: b(Fact::FgSkip),

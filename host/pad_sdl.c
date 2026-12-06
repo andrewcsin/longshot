@@ -33,6 +33,7 @@
 #include "pad_speaker.h"
 #include "hos_motion.h"
 #include "hid_imu.h"
+#include "pad_health.h"
 #include "steam_pads.h"
 #include "sandbox.h"
 #include "../game/game.h"   /* (game_builder_pads_remote: the pads are the builder's when it serves them, builder_link/pads.rs) */
@@ -85,6 +86,8 @@ static struct {
     int64_t trig_held_ns[2];  /* without a break (0: not now); what the log said of them, and how many of their */
     int64_t trig_rest_ns[2];  /* changes it gave at debug (trigger_pull) */
     uint8_t trig_said, trig_changes[2];
+    uint8_t battery_low, battery_logged;
+    int64_t battery_next_ns;
     uint32_t serial;
     float bias[3], bias_t;
     int has_bias;
@@ -128,6 +131,10 @@ static int64_t rumble_test_until;
    a poll says) */
 static int vibration_status_now;
 int hos_vibration_status(void) { return __atomic_load_n(&vibration_status_now, __ATOMIC_RELAXED); }
+/* Controller health bitmask (host/pad_health.h: 0 OK, 1 low battery, 2 repeated SDL poll stalls),
+   read by the game's device status service into LsRendererStatus.pad_health. */
+static int pad_health_now;
+int hos_pad_health_status(void) { return __atomic_load_n(&pad_health_now, __ATOMIC_RELAXED); }
 void hos_sdl_rumble_test(void) { __atomic_store_n(&rumble_test_until, hos_now_ns() + 400000000LL, __ATOMIC_RELAXED); }
 /* (longshot) A controller's own sensors, read by the builder from its HID device (game_builder_hid_imu): wanted while
    want (Motion controls on), of the families whose switch is on (HOS_DECK_IMU, HOS_STEAM_CONTROLLER_IMU,
@@ -784,9 +791,13 @@ static int trigger_pull(int i, int t, int a, int64_t now) {
 /* one poll: controllers plugged in or gone (each second), then every open one's buttons, sticks and rumble */
 static void pads_poll(void) {
     static int64_t next_scan = 0;
+    static PadPollStall poll_stall;
+    static int stall_logged;
     if (vib_force < 0) vib_force = vibration_force(getenv("HOS_RUMBLE_BACKEND"));
+    const int64_t poll_t0 = hos_now_ns();
     hos_sdl_pads_update();
         const int64_t now = hos_now_ns();
+        const int64_t poll_ns = now - poll_t0;
         if (now >= next_scan || game_builder_pads_remote()) {   /* new controllers (and ones that went away) */
             next_scan = now + 1000000000LL;
             for (int i = 0; i < MAX_PADS; i++)
@@ -839,6 +850,8 @@ static void pads_poll(void) {
                 pads[slot].trig_rest_ns[0] = pads[slot].trig_rest_ns[1] = 0;
                 pads[slot].trig_said = 0;
                 pads[slot].trig_changes[0] = pads[slot].trig_changes[1] = 0;
+                pads[slot].battery_low = pads[slot].battery_logged = 0;
+                pads[slot].battery_next_ns = 0;
                 pads[slot].serial = ++pads_opened;
                 pads[slot].has_bias = 0;
                 pads[slot].vendor = hos_sdl_pad_vendor(gc);
@@ -1076,6 +1089,41 @@ static void pads_poll(void) {
                                                        mode));
             }
             __atomic_store_n(&vibration_status_now, st, __ATOMIC_RELAXED);
+            /* (longshot) Controller health (host/pad_health.h), the Controls page's Controller health line: the pad used
+               last's low battery (each pad's said once in the log), and SDL's update repeatedly over 10 ms. The update
+               serves every pad at once, so a slow one is no one pad's, and its cause is not known here */
+            int any_pad = 0;
+            for (int i = 0; i < MAX_PADS; i++) {
+                if (!pads[i].gc) continue;
+                any_pad = 1;
+                if (!pads[i].virtual_pad && now >= pads[i].battery_next_ns) {
+                    pads[i].battery_next_ns = now + PAD_HEALTH_BATTERY_INTERVAL_NS;
+                    /* (the percent while it runs on its battery, -1 on a cable or not known: the builder's pads too) */
+                    const int pct = hos_sdl_pad_battery(pads[i].gc);
+                    pads[i].battery_low = (uint8_t)pad_health_battery_low(pct);
+                    if (pads[i].battery_low && !pads[i].battery_logged) {
+                        pads[i].battery_logged = 1;
+                        hos_log("hid: \"%s\": low battery (%d%%) — replace batteries or plug in a cable",
+                                hos_sdl_pad_name(pads[i].gc), pct);
+                    }
+                }
+            }
+            const int low_bat = status_pad >= 0 && pads[status_pad].battery_low;
+            if (!any_pad) {
+                pad_health_stall_reset(&poll_stall);
+                stall_logged = 0;
+            } else if (pad_health_record_poll(&poll_stall, now, poll_ns)) {
+                if (!stall_logged)
+                    hos_log("hid: SDL's controller update keeps taking over 10 ms (%d times in 5 s, the last %.1f ms): "
+                            "input can lag",
+                            PAD_HEALTH_STALL_COUNT, poll_ns / 1e6);
+                stall_logged = 1;
+            } else if (stall_logged) {
+                stall_logged = 0;   /* (no stall for a while: a later run is said again) */
+                hos_log("hid: SDL's controller update is quick again");
+            }
+            const int health = (low_bat ? PAD_HEALTH_LOW_BATTERY : 0) | (poll_stall.stalled ? PAD_HEALTH_STALL : 0);
+            __atomic_store_n(&pad_health_now, health, __ATOMIC_RELAXED);
         }
         motion_poll(now, count);
         /* A sensor exchange can lose the session after the buttons were read. */

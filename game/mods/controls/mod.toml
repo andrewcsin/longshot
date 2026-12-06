@@ -335,6 +335,28 @@ abi = ["host"]
 place = { tab = "controls", section = "controller", order = 90 }
 
 [[settings]]
+id = "controller_health"
+textWhen = [
+  { when = "status.pad_health == 0", text = "OK" },
+  { when = "status.pad_health == 1", text = "Low battery" },
+  { when = "status.pad_health == 2", text = "Slow updates" },
+  { when = "status.pad_health == 3", text = "Low battery + slow updates" },
+  { text = "OK" },
+]
+hintWhen = [
+  { when = "status.pad_health == 0", text = "Controller battery and updates look healthy." },
+  { when = "status.pad_health == 1", text = "The controller used last reports low battery. Try fresh batteries or a USB cable." },
+  { when = "status.pad_health == 2", text = "Reading the controllers keeps taking over 10 ms, so input can lag." },
+  { when = "status.pad_health == 3", text = "The controller used last reports low battery, and reading the controllers keeps taking over 10 ms, so input can lag." },
+  { text = "" },
+]
+type = "button"
+label = "Controller health"
+help = "Whether the controller used last reports low battery, and whether reading the controllers keeps taking over 10 ms."
+verb = "Status"
+place = { tab = "controls", section = "controller", order = 107 }
+
+[[settings]]
 id = "dualsense_hd_triggers"
 type = "toggle"
 default = true

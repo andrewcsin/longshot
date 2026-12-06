@@ -387,6 +387,8 @@ const char *hos_nfc_scan_name(void);
 void hos_sdl_rumble_test(void);
 /* What plays the controller used last: its VIB_PAD_* times 16 plus its VIB_SAY_* (host/vibration.h). */
 int hos_vibration_status(void);
+/* Controller health bitmask (host/pad_health.h: 0 OK, 1 low battery, 2 repeated SDL poll stalls). */
+int hos_pad_health_status(void);
 /* 1 while a window of the game's process is in front. */
 int hos_window_focused(void);
 /* The window closed as by the player and the game started again by the builder (Restart now). */

@@ -351,6 +351,20 @@ pub fn vibration_status() -> i32 {
     }
 }
 
+/// Controller health bitmask (host/pad_health.h: 0 OK, 1 low battery, 2 repeated SDL poll stalls).
+#[must_use]
+pub fn pad_health_status() -> i32 {
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: a value call.
+        unsafe { crate::ffi::hos_pad_health_status() }
+    }
+    #[cfg(feature = "fake")]
+    {
+        fake::with(|f| f.pad_health)
+    }
+}
+
 /// One press of the virtual key `vk` taken from the window's queue: 0 none, 1 the window's own, 2 the control bridge's.
 pub fn take_key_press(vk: u16) -> i32 {
     #[cfg(not(feature = "fake"))]
@@ -507,6 +521,8 @@ pub mod fake {
         pub nfc_scan_name: String,
         /// What plays the controller.
         pub vibration: i32,
+        /// Controller health bitmask (`host/pad_health.h`: 0 OK, 1 low battery, 2 poll stall).
+        pub pad_health: i32,
         /// Whether the window is in front.
         pub focused: bool,
         /// What was asked, in order.

@@ -314,6 +314,8 @@ unsafe extern "C" {
     pub fn hos_sdl_rumble_test();
     /// What plays the controller used last: its VIB_PAD_* times 16 plus its VIB_SAY_* (host/vibration.h).
     pub fn hos_vibration_status() -> c_int;
+    /// Controller health bitmask (host/pad_health.h: 0 OK, 1 low battery, 2 repeated SDL poll stalls).
+    pub fn hos_pad_health_status() -> c_int;
     /// 1 while a window of the game's process is in front.
     pub fn hos_window_focused() -> c_int;
     /// The window closed as by the player and the game started again by the builder (Restart now).

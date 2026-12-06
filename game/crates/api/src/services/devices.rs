@@ -467,6 +467,7 @@ fn status_part(s: &mut LsRendererStatus) {
     s.nfc_scan = u8::try_from(scan.clamp(0, 255)).unwrap_or(0);
     put(&mut s.nfc_scan_name, &if scan == 2 { host::nfc_scan_name() } else { String::new() });
     s.vibration = u8::try_from(host::vibration_status().clamp(0, 255)).unwrap_or(0);
+    s.pad_health = u8::try_from(host::pad_health_status().clamp(0, 255)).unwrap_or(0);
 }
 
 fn action_part(a: &Action<'_>) -> Option<i32> {

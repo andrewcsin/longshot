@@ -156,6 +156,7 @@ typedef struct LsRendererStatus {
     uint8_t render_thread;    /* Threaded rendering as this run resolved it: bit 0 the render thread, bit 1 the recorder's */
     uint8_t hdr_native;       /* the game presents in native HDR now: an HDR display, HDR set to Native (host/nn_vi.c) */
     uint8_t vibration;        /* what plays the controller used last (menu_vibration_status_option) */
+    uint8_t pad_health;       /* controller health bitmask: 0 OK, 1 low battery, 2 poll stall (host/pad_health.h) */
     uint8_t menu_open;
     uint8_t input_held;       /* the Insert menu or the mods' UI holds the game's input: the host's presses go nowhere */
     uint8_t dynres;           /* dynamic resolution runs now (an Auto resolution, not a full-scale upscaler) */

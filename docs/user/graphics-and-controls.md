@@ -200,6 +200,7 @@ preset.
 | | Xbox direct: detail on main motor | 0% to 100%, in steps of 5 (shown while Xbox direct rumble is On) | 50% |
 | | Xbox direct: hit accents | 0% to 100%, in steps of 5 (shown while Xbox direct rumble is On) | 50% |
 | | Xbox direct: trigger rumble | 0% to 100%, in steps of 5 (shown while Xbox direct rumble is On) | 20% |
+| | Controller health | a status, read-only: OK, Low battery (the controller used last runs on its battery at 15% or less), Slow updates (reading the controllers took over 10 ms six times in 5 seconds; clears after 15 seconds without), or both | OK |
 | | Controller menu button | None, Home, Back left (GL), Back right (GR), Touchpad | Home |
 | | Keyboard | Auto (ignores the keyboard while a controller is connected), On, Off (ignores it too, except in the menu with no controller connected); F1 and the enabled Insert shortcut always open the menu. A Steam Deck played in Desktop Mode outside Steam wants Auto: Steam Input's Desktop layout sends its stick and buttons to the game as the arrow keys, Enter, Esc and Tab | On |
 | | Mouse camera | As the stick, Native, Off | Native |

@@ -23,6 +23,7 @@ use super::{dlss5, ray_tracing, sim_turf};
 /// The renderer's status fields a row may read, by name.
 pub const STATUS: &[&str] = &[
     "vibration",
+    "pad_health",
     "pipelineList",
     "fgMaker",
     "fgUnavailable",
@@ -169,6 +170,7 @@ fn status_field(s: &LsRendererStatus, f: &str) -> Option<Val> {
     let i = |v: i64| Some(Val::Int(v));
     match f {
         "vibration" => i(s.vibration.into()),
+        "pad_health" => i(s.pad_health.into()),
         "pipelineList" => i(s.pipeline_list.into()),
         "fgMaker" => i(s.fg_maker.into()),
         "fgUnavailable" => i(s.fg_unavailable.into()),

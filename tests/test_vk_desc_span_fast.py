@@ -236,7 +236,7 @@ static bool wb_skips_log() { return false; }
 static void wb_skip_note(uint64_t, uint64_t) {}
 static bool mirror_on() { return g_mirrors; }
 static thread_local void* tl_span_out = nullptr;
-static void maybe_populate_read_span(Pool&, uint64_t, uint64_t, uint64_t, VkBuffer, const MemStream&, bool = false) {}
+static void maybe_populate_read_span(Pool&, uint64_t, uint64_t, uint64_t, VkBuffer, const MemStream&, bool = false, uint64_t = 0) {}
 static void note_in_place_read(bool = false) { g_note_in_place++; }
 static void early_in_place_write(uint64_t, uint64_t, uint64_t) {}
 static Pool* pool_of(MemCtx&, uint64_t guest, uint64_t size) {

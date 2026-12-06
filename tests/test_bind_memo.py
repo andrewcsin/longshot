@@ -27,9 +27,12 @@ def main():
         raise SystemExit("a read bind takes the pool lock before checking the remembered one")
     if "if (!written)" not in bind[: bind.index("bind_memo_hit(")]:
         raise SystemExit("a written bind can be served from the remembered read")
-    store = bind.index("bind_memo[bind_slot(guest, size)] =")
-    if "calc_bind_stamp(ms.mirror_upload)" not in bind[store : store + 160]:
+    if "auto remember = [&](BufferRef ref) { return remember_at(ref, calc_bind_stamp(ms.mirror_upload)); };" not in bind:
         raise SystemExit("a remembered bind keeps the stamp from before the lookup")
+    # (one served without the lock: the stamp of the generation it was checked at, not a newer one a retirement since gave)
+    fast = bind[bind.index("TlPool& tl = tl_pools["):lock]
+    if fast.count("remember_at(") != 2 or fast.count("calc_bind_stamp(ms.mirror_upload, seen)") != 3:
+        raise SystemExit("a bind served without the lock is remembered with a newer stamp than the generation it was checked at")
     if "if (!p) return {};" not in bind:
         raise SystemExit("a miss is remembered")
     # (gpu_bind_stamp's answer, and what update_bind_stamp_fast publishes for the read spans)

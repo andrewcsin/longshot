@@ -57,6 +57,8 @@ struct Pool {
     uint64_t lo = 0, hi = 0, last_value = 0, retired_value = 0;
     VkBuffer buffer{}; VkDeviceMemory memory{}; std::vector<VkDeviceMemory> pieces;
     VkDeviceAddress address = 0;
+    uint64_t free_epoch = 0;   // (vk_memory.cpp's: an evicted pool's grace epoch, evicted_pools_reap)
+    void bound_in(uint64_t value) { last_value = std::max(last_value, value); }
 };
 Pool first_pool{0x1000, 0x2000, 0, 0, handle<VkBuffer>(1), {}, {}, 0x100000};
 Pool second_pool{0x2000, 0x3000, 0, 0, handle<VkBuffer>(2), {}, {}, 0x200000};
@@ -99,6 +101,7 @@ uint64_t dead_import_bytes = 0;   // Retired allocations still count until their
 uint64_t evicted_import_bytes = 0;
 std::deque<std::map<uint64_t, Pool>::node_type> evicted_pools;
 void logf(const char*, ...) {}
+bool ctx_all_past(uint64_t) { return true; }   // (no Direct context: the grace epoch never holds, tests/test_import_buffer_binding.py)
 const char* getenv(const char*) { return nullptr; }   // (unrelated diagnostic toggle in reap_mirrors)
 bool env_on(const char* name) { const char* v = getenv(name); return v && !env_value_off(v); }   // (the switches through the stand-in)
 VkDeviceAddress vkGetBufferDeviceAddress(VkDevice, const VkBufferDeviceAddressInfo*) { return 0; }

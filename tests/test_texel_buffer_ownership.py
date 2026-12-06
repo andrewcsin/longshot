@@ -38,7 +38,9 @@ def main():
         block(memory, "void destroy_import_buffer("),
         block(memory, "BufferRef gpu_buffer("),
         block(texture, "VkBufferView texel_buffer_view("),
+        block(memory, "void dead_imports_reap("),
         block(memory, "void reap_mirrors("),
+        block(memory, "void evicted_pools_reap("),
         eviction,
     ])
     # Rollback, an import with no memory type for its pointer, prefetch drops, a trim's rollback (mirrors_trim) and both

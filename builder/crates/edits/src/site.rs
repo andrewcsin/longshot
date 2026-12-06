@@ -25,6 +25,8 @@ pub enum SiteCode {
     Branch(u64, Vec<Stmt>),
     /// The conditional branch at `.0` taken only when its own test holds and then this holds.
     Allow(u64, Cond),
+    /// The whole function, the host's: a `body` site's, its name ([`crate::Body`]).
+    Body(String),
 }
 
 /// The site's flag byte tested: whether its callback is on (`on`), or off.
@@ -59,6 +61,19 @@ fn tell(ident: &str) -> Vec<Stmt> {
 /// `if (on && fn(c)) <then>`
 fn when_yes(ident: &str, then: Stmt) -> Vec<Stmt> {
     vec![Stmt::If(on(ident).and(says_yes(ident)), vec![then], vec![])]
+}
+
+/// A `body` site's code at the entry while `LONGSHOT_BODY_SITES` is off: an entry site's that can return.
+pub(crate) fn body_off(ident: &str) -> Vec<Stmt> {
+    when_yes(ident, Stmt::Return)
+}
+
+/// A `body` site's function while it is on: `if (!on) hos_site_missing_<ident>(c); fn(c);`. Its flag, not its slot,
+/// says whether a callback is there: a slot is never null (a site with none holds `hos_site_none`, which answers 0
+/// and does nothing, so the function would silently do nothing), and `hos_site_missing_<ident>` stops naming it.
+pub(crate) fn body_on(ident: &str) -> Vec<Stmt> {
+    let missing = Stmt::Call(Callee::Named(format!("hos_site_missing_{ident}")), vec![Arg::Ctx], None);
+    vec![Stmt::If(flag(ident, false), vec![missing], vec![]), call(ident)]
 }
 
 /// The register a rule's argument of this name is in.
@@ -120,6 +135,7 @@ pub fn code(p: &Placed, call_at: impl Fn(u64) -> bool) -> SiteCode {
         Point::Return => SiteCode::Return(tell(i)),
         // (a wrap site has its wrapper: above)
         Point::Wrap => unreachable!("{}: a wrap site with no wrapper", p.name),
+        Point::Body => SiteCode::Body(p.name.clone()),
         Point::After { pc } => SiteCode::After(pc, tell(i)),
         Point::Before { pc } => SiteCode::Before(pc, tell(i)),
         Point::Jump { pc, to } => SiteCode::Before(pc, when_yes(i, Stmt::Goto(Target::Pc(to)))),

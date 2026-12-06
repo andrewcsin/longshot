@@ -172,10 +172,11 @@ pub enum Form {
     Allow,
     Jump,
     Wrap,
+    Body,
 }
 
 impl Form {
-    const ALL: [Form; 9] = [
+    const ALL: [Form; 10] = [
         Form::Entry,
         Form::Return,
         Form::After,
@@ -185,6 +186,7 @@ impl Form {
         Form::Allow,
         Form::Jump,
         Form::Wrap,
+        Form::Body,
     ];
 
     /// Its name in a table.
@@ -199,6 +201,7 @@ impl Form {
             Form::Allow => "allow",
             Form::Jump => "jump",
             Form::Wrap => "wrap",
+            Form::Body => "body",
         }
     }
 
@@ -207,14 +210,15 @@ impl Form {
     }
 
     /// Whether it is at an instruction inside the function (an offset or a point), not at its entry or return, nor
-    /// around the whole function (a wrap).
+    /// around the whole function (a wrap) nor the whole function itself (a body).
     pub fn at_offset(self) -> bool {
-        !matches!(self, Form::Entry | Form::Return | Form::Wrap)
+        !matches!(self, Form::Entry | Form::Return | Form::Wrap | Form::Body)
     }
 
-    /// Whether it changes the game's outcome (where control goes, or what an instruction does).
+    /// Whether it changes the game's outcome (where control goes, or what an instruction does; a body: the whole
+    /// function is the host's, or with `LONGSHOT_BODY_SITES` off an entry site that can return).
     pub fn changes_outcome(self) -> bool {
-        matches!(self, Form::Branch | Form::Allow | Form::Jump | Form::Replace)
+        matches!(self, Form::Branch | Form::Allow | Form::Jump | Form::Replace | Form::Body)
     }
 
     fn is_rule_form(self) -> bool {

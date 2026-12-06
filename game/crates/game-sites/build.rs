@@ -57,6 +57,7 @@ fn form_variant(at: &str) -> &'static str {
         "branch" => "Branch",
         "allow" => "Allow",
         "jump" => "Jump",
+        "body" => "Body",
         other => panic!("the site tables: a site at {other:?}, which build.rs does not know"),
     }
 }
@@ -123,6 +124,16 @@ fn main() {
              unsafe extern \"C\" fn plain_{ident}(c: *mut Ctx) -> c_int {{ crate::chain::plain({i}, c) }}\n"
         )
         .unwrap();
+        // (a body site's stop, which its lifted function calls with LONGSHOT_BODY_SITES on when no callback is there)
+        if forms.get(name).is_some_and(|f| f.at == "body") {
+            writeln!(
+                o,
+                "#[unsafe(no_mangle)]\n#[doc = \"The stop of the body site `{name}`: its function is the host's and \
+                 no callback is there.\"]\n#[allow(non_snake_case, reason = \"named after the site's identifier\")]\n\
+                 pub extern \"C\" fn hos_site_missing_{ident}(_c: *mut Ctx) {{ body_missing({name:?}) }}\n"
+            )
+            .unwrap();
+        }
         let form = match forms.get(name) {
             Some(f) => format!(
                 "Some(SiteForm {{ form: Form::{}, serial: {}, can_return: {}, args: {:?} }})",

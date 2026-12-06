@@ -137,3 +137,33 @@ fn an_entry_settles_a_signature_found_twice_and_a_branch_is_one_sites() {
     assert!(list.contains("found 2 times in this game's code, and no builds entry names this build's"), "{list}");
     assert!(list.contains("has a branch or allow site of the game's or another mod's"), "{list}");
 }
+
+#[test]
+fn no_mods_site_goes_on_a_body_function() {
+    // (the function is the host's with LONGSHOT_BODY_SITES on: a mod's hook there would never run, and beside a body
+    // site it would stop the lift (edits::plan_edits), so the mod is left out; a row naming the body site too)
+    let fx = fx();
+    let image = fx.image();
+    let (mut game, _) = game_site();
+    game.extend(sites(&[&one("game.body", F, "body", &[("signature", "\"aa0003f3\"")])]));
+    let placed = vec![Placed {
+        name: "game.body".into(),
+        ident: "game_body".into(),
+        entry: F,
+        point: Point::Body,
+        hook: Hook::Callback,
+        args: Vec::new(),
+        holders: Vec::new(),
+    }];
+    let wrapped = BTreeSet::new();
+    let around = Around { placed: Some(&placed), sites: &game, wrapped: &wrapped };
+    let mods = [
+        module("a/own", &own("step", "at = \"after\"\noffset = 4")),
+        module("b/listen", "[[site]]\nsite = \"game.body\"\nname = \"body\"\n"),
+    ];
+    let out = place_mods(&mods, &image, &fx.plan, &around);
+    assert!(out.sites.is_empty(), "{:#?}", out.log);
+    let list = out.list();
+    assert!(list.contains("f_80001000 is the host's (a body site): no mod's site goes in it"), "{list}");
+    assert!(list.contains("the game's site game.body is a body site"), "{list}");
+}

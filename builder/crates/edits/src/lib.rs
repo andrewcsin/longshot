@@ -5,15 +5,16 @@
 //!
 //! [`plan_edits`] gathers them per function ([`FunctionEdits`]): the code at the entry, before and after instructions,
 //! in place of one, at a conditional branch, the labels a `jump` site adds, and a [`Wrap`] when the function runs under
-//! a wrapper of its name (a `return` site's, or a `wrap` site's host function, as the gameplay HUD's). A site whose instruction is lifted in several
-//! functions (code they share) is in each.
+//! a wrapper of its name (a `return` site's, or a `wrap` site's host function, as the gameplay HUD's), and a [`Body`]
+//! when a `body` site makes the whole function the host's. A site whose instruction is lifted in several functions
+//! (code they share) is in each.
 
 pub mod code;
 pub mod entry_hooks;
 mod rules;
 pub mod site;
 
-pub use code::{Arg, Cond, Emit, Expr, Stmt, Target, Wrap, emit, emit_cond};
+pub use code::{Arg, Body, Cond, Emit, Expr, Stmt, Target, Wrap, emit, emit_cond};
 
 use cfg::plan::Plan;
 use image::Image;
@@ -58,6 +59,9 @@ pub struct FunctionEdits {
     pub wrap: Option<Wrap>,
     /// What changes it, a line each (site and entry hook names), for the lift's report.
     pub why: Vec<String>,
+    /// A `body` site's, if any: then nothing else of the tables or the entry hooks is in it ([`plan_edits`]), and while
+    /// it is off its code is in `entry`.
+    pub body: Option<Body>,
 }
 
 impl FunctionEdits {
@@ -158,6 +162,13 @@ pub fn plan_edits(inputs: &Inputs<'_>) -> Result<Planned, EditError> {
             let clash = |why: String| EditError::Clash { function: h, why: format!("{}: {why}", p.name) };
             match code.clone() {
                 SiteCode::Entry(c) => e.entry.extend(c),
+                SiteCode::Body(name) => {
+                    if let Some(b) = &e.body {
+                        return Err(clash(format!("a second body site of the function, {}'s", b.name)));
+                    }
+                    e.entry.extend(site::body_off(&p.ident));
+                    e.body = Some(Body { name, ident: p.ident.clone(), on: false });
+                }
                 SiteCode::Return(c) => match &mut e.wrap {
                     None => e.wrap = Some(Wrap::Return(c)),
                     Some(Wrap::Return(after)) => after.extend(c),
@@ -192,8 +203,29 @@ pub fn plan_edits(inputs: &Inputs<'_>) -> Result<Planned, EditError> {
     for (h, labels) in placement.map(|p| &p.labels).into_iter().flatten() {
         edits.entry(*h).or_default().labels.extend(labels);
     }
-    // (a replaced instruction has no code after it: the table's check says one or the other)
     for (&h, e) in &edits {
+        // (a body site's function is the host's, its guest body not lifted with the switch on: anything else in it would
+        // silently stop, so it is the function's only edit)
+        if let Some(b) = &e.body {
+            let alone = FunctionEdits {
+                entry: site::body_off(&b.ident),
+                why: vec![format!("site: {}", b.name)],
+                body: Some(b.clone()),
+                ..FunctionEdits::default()
+            };
+            if *e != alone {
+                let others: Vec<&str> = e.why.iter().filter(|w| **w != alone.why[0]).map(String::as_str).collect();
+                return Err(EditError::Clash {
+                    function: h,
+                    why: format!(
+                        "{}: a body site is the whole function, the host's, so no other edit goes in it: {}",
+                        b.name,
+                        if others.is_empty() { "a label".to_string() } else { others.join(", ") }
+                    ),
+                });
+            }
+        }
+        // (a replaced instruction has no code after it: the table's check says one or the other)
         if let Some(pc) = e.replace.keys().find(|pc| e.after.contains_key(pc)) {
             return Err(EditError::Clash { function: h, why: format!("{pc:#x} is replaced and has code after it") });
         }

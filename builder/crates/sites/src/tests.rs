@@ -677,6 +677,34 @@ fn a_wrap_site_goes_around_its_function_with_its_wrapper() {
 }
 
 #[test]
+fn body_only_in_core_file() {
+    // (a whole-function port's: the function is the host's, its callback the row's engine one; no instruction, no
+    // offset, no can_return: it always returns)
+    let fx = Fx::new().func(F, &straight(F, 8));
+    let body = site(&[("name", Some("\"t.body\"")), ("at", Some("\"body\"")), ("offset", None)]);
+    let found = found_at(&[("t.body", F)]);
+    let p = placed(&[body.as_str()], &fx, &found).unwrap();
+    assert_eq!(p.sites[0].point, Point::Body);
+    assert_eq!(p.sites[0].point.pc(), None);
+    assert_eq!(p.sites[0].hook, Hook::Callback);
+    assert_eq!(p.sites[0].functions(), [F], "its own function alone");
+    assert!(p.log.iter().any(|l| l.contains("t.body at f_") && l.contains("'s body")), "{:?}", p.log);
+    let s = sites(&[&body]);
+    assert!(s[0].code().unwrap().form.changes_outcome(), "the function is the host's: an outcome site");
+    for bad in [
+        site(&[("name", Some("\"t.body\"")), ("at", Some("\"body\"")), ("offset", Some("0x8"))]),
+        site(&[("name", Some("\"t.body\"")), ("at", Some("\"body\"")), ("offset", None), ("can_return", Some("true"))]),
+    ] {
+        assert!(read(&table(&[&bad]), None).is_err(), "{bad}");
+    }
+    // (a player mod's own row is refused: a body is the engine's, only the core's and the built-in mods' files hold one)
+    let own = "name = \"step\"\ndoc = \"a step\"\nat = \"body\"\nshape = \"event\"\nthread = \"serial\"\n\
+               signature = \"d503201f\"\n";
+    let e = crate::modsites::check_mod_site(&toml::Value::Table(own.parse().unwrap())).unwrap_err();
+    assert!(e.contains("at = \"body\" is the engine's"), "{e}");
+}
+
+#[test]
 fn what_does_not_fit_a_form() {
     let fx = Fx::new().func(F, &straight(F, 8));
     let found = found_at(&[("test.step", F)]);

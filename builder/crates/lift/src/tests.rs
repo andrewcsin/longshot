@@ -504,6 +504,47 @@ fn a_wrap_site_lifts_its_function_under_the_host_s_wrapper() {
 }
 
 #[test]
+fn body_off_lifts_as_entry_can_return() {
+    // (LONGSHOT_BODY_SITES off, the default: a body site's function is lifted, the site an entry one that can return,
+    // the IR the same to the last value, so a body row changes nothing while the switch is off)
+    let img = image(&[CBZ_X0_8, ADD_X0_1, RET]);
+    let p = plan(&[(BASE, 3)]);
+    let lift = |point| {
+        let e = edits_of(&img, &p, vec![site("t.port", BASE, point, Hook::Callback, vec![])], &[]);
+        lifted(&img, &p, &e, BASE)
+    };
+    let (body, entry) = (lift(Point::Body), lift(Point::Entry { can_return: true }));
+    assert_eq!(body, entry, "{}\n{}", body.body, entry.body);
+    assert_eq!(body.body.to_string(), entry.body.to_string());
+    assert_eq!(hooks(&body.body, "t_port"), (1, 1), "{}", body.body);
+    assert!(body.body.blocks().any(|(_, b)| b.guest_start), "the guest's body lifted: {}", body.body);
+}
+
+#[test]
+fn body_on_not_lifted() {
+    // (LONGSHOT_BODY_SITES on: f_<entry> is the host's, its slot called; no block of the guest's, and with no callback
+    // (its flag 0) it stops naming the site rather than run nothing)
+    let img = image(&[CBZ_X0_8, ADD_X0_1, RET]);
+    let p = plan(&[(BASE, 3)]);
+    let mut e = edits_of(&img, &p, vec![site("t.port", BASE, Point::Body, Hook::Callback, vec![])], &[]);
+    e.get_mut(&BASE).and_then(|f| f.body.as_mut()).expect("a body").on = true;
+    let l = lifted(&img, &p, &e, BASE);
+    assert!(l.wrapper.is_none() && l.unsupported.is_empty());
+    let f = &l.body;
+    assert_eq!(f.name(), format!("f_{BASE:08x}"));
+    assert!(f.wrapper, "no guest code of its own (a profile counts nothing): {f}");
+    let text = f.to_string();
+    assert!(!text.contains("get ") && !text.contains("set "), "no guest register read or written: {f}");
+    assert_eq!(hooks(f, "t_port"), (1, 1), "{f}");
+    let missing = text.find("host call hos_site_missing_t_port(ctx)").expect("the stop when nothing is there");
+    assert!(missing < text.find("host call [hos_site_fn_t_port](ctx)").unwrap(), "{f}");
+    assert_eq!(text.matches("  return").count(), 1, "{f}");
+    // (the switch's state is in the function's edits, so in its key: a lift of the other state is never taken for it)
+    let off = edits_of(&img, &p, vec![site("t.port", BASE, Point::Body, Hook::Callback, vec![])], &[]);
+    assert_ne!(e[&BASE].key(), off[&BASE].key());
+}
+
+#[test]
 fn an_entry_hook_asks_the_host_first_from_its_size_on() {
     let img = image(&[ADD_X0_1, RET]);
     let p = plan(&[(BASE, 2)]);

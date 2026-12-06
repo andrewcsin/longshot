@@ -26,6 +26,8 @@ pub enum Form {
     Allow,
     /// A jump: a non-zero answer jumps.
     Jump,
+    /// The whole function, the host's: with `LONGSHOT_BODY_SITES` off (the default) an entry site that can return.
+    Body,
 }
 
 /// What the site table says of a site.
@@ -42,16 +44,30 @@ pub struct SiteForm {
 }
 
 impl SiteForm {
-    /// Whether the hook reads the site's answer (an entry that can return, a branch, an allow or a jump; a replace
-    /// site's callback does the instruction's work, so its answer is the work's).
+    /// Whether the hook reads the site's answer (an entry that can return, a branch, an allow or a jump; a body, an
+    /// entry that can return while `LONGSHOT_BODY_SITES` is off; a replace site's callback does the instruction's work,
+    /// so its answer is the work's).
     #[must_use]
     pub fn reads_answer(&self) -> bool {
-        (self.form == Form::Entry && self.can_return) || matches!(self.form, Form::Branch | Form::Allow | Form::Jump)
+        (self.form == Form::Entry && self.can_return)
+            || matches!(self.form, Form::Branch | Form::Allow | Form::Jump | Form::Body)
     }
 }
 
 /// The C type of a hook's slot: what the lifted code calls.
 pub type CSiteFn = unsafe extern "C" fn(*mut Ctx) -> c_int;
+
+/// A `body` site's function reached with no callback there (`LONGSHOT_BODY_SITES` on, its generated
+/// `hos_site_missing_<ident>`, which the lifted `f_<entry>` calls when the site's flag is 0): the game stops, naming the
+/// site, rather than run nothing where the host's port of the function should be.
+#[cold]
+#[allow(dead_code, reason = "called by the body sites' generated stops alone, and the tables may have none")]
+fn body_missing(name: &str) -> ! {
+    panic!(
+        "the body site {name} has no callback: its function is the host's (LONGSHOT_BODY_SITES on), and no port of it \
+         was installed"
+    )
+}
 
 /// One site: its name, its two symbols, its two trampolines and what the table says of it.
 pub(crate) struct SiteDef {

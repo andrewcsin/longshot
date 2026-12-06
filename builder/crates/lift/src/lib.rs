@@ -20,7 +20,8 @@
 //! after its lowering, a replaced instruction's lowering inside the code that keeps it, a branch site's code before the
 //! branch's own test and an allow site's after it, the entry's code in a block of its own that only the call enters. A
 //! function with a wrapper ([`edits::Wrap`]) is lifted as its body, under the wrapper's symbol's body name, and the
-//! wrapper with it.
+//! wrapper with it. A function a `body` site makes the host's ([`edits::Body`], `LONGSHOT_BODY_SITES` on) is not built
+//! from its instructions at all: `f_<entry>` calls the site's slot.
 
 use a64::{Flow, Insn};
 use cfg::plan::Plan;
@@ -146,9 +147,18 @@ impl<'a> Program<'a> {
         self.plan.callee(t)
     }
 
-    /// The function at `entry` as mid IR, with its edits, or why it is not lifted.
+    /// The function at `entry` as mid IR, with its edits, or why it is not lifted. A `body` site's function while its
+    /// switch is on ([`edits::Body::on`]) is the host's: `f_<entry>` calls the site's slot, the guest's body not lifted
+    /// (each version of it the same).
     pub fn lift(&self, entry: u64) -> Result<Lifted, Skip> {
         let func = self.function(entry).ok_or(Skip::NoFunction)?;
+        if let Some(b) = self.edits.get(&entry).and_then(|e| e.body.as_ref()).filter(|b| b.on) {
+            let mut body = b.function(entry);
+            if let Some(v) = self.version {
+                body.set_symbol(mir::version_symbol(entry, v.state));
+            }
+            return Ok(Lifted { body, wrapper: None, unsupported: Vec::new() });
+        }
         if let Some(v) = self.version {
             let (mut body, unsupported) = Builder::new(self, entry, func, self.edits.get(&entry)).build()?;
             body.set_symbol(mir::version_symbol(entry, v.state));

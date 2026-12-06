@@ -162,3 +162,28 @@ fn a_wrap_site_runs_its_function_under_the_host_s_wrapper() {
         assert!(matches!(err, Some(EditError::Clash { function: BASE, .. })), "{err:?}");
     }
 }
+
+#[test]
+fn body_with_other_site_stops() {
+    let img = image(&[ADD_X0_1, RET], "");
+    let p = plan(&[(BASE, 2)]);
+    // (alone: the function's host's, off by default, so its code is an entry site's that can return)
+    let e = planned(&img, &p, vec![site("t.body", BASE, Point::Body)]).edits;
+    assert_eq!(e[&BASE].body, Some(Body { name: "t.body".into(), ident: "t_body".into(), on: false }));
+    let entry = planned(&img, &p, vec![site("t.body", BASE, Point::Entry { can_return: true })]).edits;
+    assert_eq!(e[&BASE].entry, entry[&BASE].entry, "off: the entry code of can_return");
+    assert_eq!(e[&BASE].why, ["site: t.body"]);
+    // (a body and any other site of its function, in either order, or two bodies: the lift stops, naming both)
+    let before = site("t.before", BASE, Point::Before { pc: BASE + 4 });
+    for (sites, other) in [
+        (vec![site("t.body", BASE, Point::Body), before.clone()], "t.before"),
+        (vec![before.clone(), site("t.body", BASE, Point::Body)], "t.before"),
+        (vec![site("t.body", BASE, Point::Body), site("t.again", BASE, Point::Body)], "t.again"),
+        (vec![site("t.body", BASE, Point::Body), site("t.ret", BASE, Point::Return)], "t.ret"),
+    ] {
+        let placement = Placement { sites, ..Placement::default() };
+        let err = plan_edits(&Inputs { image: &img, plan: &p, placement: Some(&placement), entry_hooks: &[] }).err();
+        let Some(EditError::Clash { function: BASE, why }) = &err else { panic!("{err:?}") };
+        assert!(why.contains("t.body") && why.contains(other), "{why}");
+    }
+}

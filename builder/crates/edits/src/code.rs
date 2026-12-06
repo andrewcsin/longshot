@@ -458,6 +458,35 @@ impl Wrap {
     }
 }
 
+/// A function a `body` site makes the host's (docs/dev/reference/hooks.md#forms): with `LONGSHOT_BODY_SITES` on
+/// ([`Body::on`]), `f_<entry>` calls the site's slot and the guest's body is not lifted; off (the default), the body
+/// is lifted with the site as an entry site that can return (its code in [`crate::FunctionEdits::entry`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Body {
+    /// The site's name.
+    pub name: String,
+    /// Its C identifier.
+    pub ident: String,
+    /// Whether the function is the host's (the lift's `LONGSHOT_BODY_SITES`): in the edits, so in the function's key.
+    pub on: bool,
+}
+
+impl Body {
+    /// `f_<entry>` while it is on, as mid IR: no guest code, the site's slot called with the context (and its stop
+    /// naming the site first when no callback is there).
+    pub fn function(&self, entry: u64) -> mir::Function {
+        let mut w = Wrapper { f: mir::Function::new(entry) };
+        // (no guest code of its own: a profile counts nothing)
+        w.f.wrapper = true;
+        let b = w.f.start;
+        let Ok(end) = emit(&mut w, b, &crate::site::body_on(&self.ident));
+        if let Some(end) = end {
+            w.f.terminate(end, mir::Term::Return);
+        }
+        w.f
+    }
+}
+
 /// A wrapper's builder: its code has no guest instruction and no goto.
 struct Wrapper {
     f: mir::Function,

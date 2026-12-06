@@ -77,6 +77,10 @@ void retire_pool(std::map<uint64_t,Pool>::iterator it) { imported_take(it);last_
 enum { VK_SUCCESS = 0 };
 thread_local bool import_cooling = false;
 thread_local int import_result = 0;
+struct ImportTimed { ImportTimed() {} };   // (the lines at each load: counts and times, the line's tail, the host's figures; none)
+std::atomic<int64_t> st_bg_wait_n{0},st_bg_wait_us{0};
+static const char* import_where() { return ""; }
+static void import_refused_figures() {}
 bool import_on_hold(uint64_t, uint64_t) { import_cooling = false; return false; }
 void import_remember_failure(uint64_t, uint64_t) {}
 bool mirror_on() { return true; } // (import_chunk's default: 4 MB with VRAM mirrors, 16 without)

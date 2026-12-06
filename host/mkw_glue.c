@@ -1071,6 +1071,7 @@ void hos_memory_map_log(void) {
         free(listed);
         cap = nr + 64;
         listed = (uint64_t (*)[2])malloc((size_t)cap * sizeof *listed);
+        if (!listed) cap = 0;   /* (or the next walk's hos_regions writes cap of them through NULL) */
         nr = listed ? hos_regions(listed, cap) : 0;
         if (nr > cap) nr = cap;
     }
@@ -1097,7 +1098,9 @@ void hos_memory_map_log(void) {
         a = end > a ? end : a + 0x1000;
     }
     char resident[32] = "n/a";
-#ifdef _WIN32
+#ifndef _WIN32
+    (void)heap_resident;   /* (Windows alone counts it) */
+#else
     snprintf(resident, sizeof resident, "%llu MB", (unsigned long long)(heap_resident >> 20));
 #endif
     const uint64_t known = heap + in_regions;
@@ -1152,7 +1155,8 @@ void hos_memory_map_log_async(void) {
 }
 /* (longshot, the map-change proposal 03's step 1f) The host's memory line at a load's edge (the renderer's load_frame, through
    MkwVkHost mem_report, right after its own vk: line) and on the way out of memory: what the game has mapped, and the
-   process's and the system's memory. No lock, no allocation */
+   process's and the system's memory. It takes none of hos_mem.c's locks (its figures are read without them), so a path that
+   holds one, or a fault, may call it; the line itself takes the log's lock, as any line does */
 void hos_mem_report(const char *why) {
     uint64_t mapped = 0, peak = 0, priv = 0, ws = 0;
     hos_mem_mapped_bytes(&mapped, &peak);

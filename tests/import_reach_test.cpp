@@ -99,6 +99,12 @@ static int failures;
 [[maybe_unused]] static std::atomic<int64_t> st_imports_made{0}, st_imports_refused{0}, st_imports_held{0};   // (pool_lookup's attempts, #859)
 static thread_local bool import_cooling;
 static thread_local VkResult import_result = VK_SUCCESS;
+// (the lines at each load: an import's count and time, the waits on a background one, the line's tail, the host's figures at
+// the first refusal. None here)
+struct ImportTimed { ImportTimed() {} };
+static std::atomic<int64_t> st_bg_wait_n{0}, st_bg_wait_us{0};
+static const char* import_where() { return ""; }
+static void import_refused_figures() {}
 static Pool* pool_lookup(uint64_t, uint64_t);
 static void retire_pool(std::map<uint64_t, Pool>::iterator);
 

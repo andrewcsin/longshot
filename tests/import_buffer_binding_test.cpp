@@ -30,6 +30,7 @@ Host* host = &host_value;
 uint64_t max_import_size = UINT64_MAX;
 bool import_cooling = false;
 VkResult import_result = VK_SUCCESS;
+struct ImportTimed { ImportTimed() {} };   // (the import's count and time for the lines at each load: none here)
 mkwvk::ImportHolds import_holds;
 std::mutex import_holds_mu;
 int64_t now_ms = 100;

@@ -47,6 +47,8 @@ static void hos_fatal(void *c, const char *fmt, ...) {
 static int env_on(const char *name) { return !strcmp(name, "HOS_HEADLESS"); }   /* (no notice window in a test) */
 static void *hos_guest_range(uint64_t a, uint64_t n) { (void)a, (void)n; return NULL; }
 void hos_alloc_gave_up(size_t n, const char *what);
+/* (mkw_glue.c's hos_mem_report, outside the cut: hos_out_of_memory's figures. A line, as the real one writes, on as much stack) */
+static void hos_mem_report(const char *why) { hos_log("mem: at %s: the figures (stand-in)", why); }
 
 #include "stack_commit.inc"
 

@@ -60,6 +60,7 @@ static uint64_t hos_program_size, hos_total_memory, mapped_bytes, output_boot_ad
 static int output_boot_enabled = 1;
 static unsigned output_page_changes;
 static uint64_t hos_heap_size = 0x100000000ULL, region_floor = ~0ULL, low_hole[2][2];
+static uint64_t region_bytes;   /* (the regions' bytes, for the host's memory line: counted, not read here) */
 static int hos_commit(uint64_t addr, uint64_t size) { (void)addr, (void)size; return 1; }
 static void hos_fatal(void *c, const char *what, ...) { (void)c; printf("FAIL: %s\n", what); exit(1); }
 

@@ -51,6 +51,15 @@ A hook writes those and what the rest of its own routine reads, and no other reg
   which the hook sets. The other registers the loops write are written again before they are read, or reach the
   routine's return unread (its callers, through the thunk f_8002a5a0 from three places, write them first).
 
+**Reads.** On a call it answers, the hook reads guest memory only on pages the game's routine also reads on that call
+(or in the game image, which is always committed). It may copy whole spans whose ends the routine reads, so it can
+read some bytes the routine skips, but it never touches a page the routine would not, so it cannot commit memory or
+fault where the routine would not. Writes match the routine's byte for byte. The bone matrices' hook copies its
+inputs in three spans in the usual call (the header's two words, the weights through the last, the output records'
+header words), and reads bytes between them that the routine skips; an audit against the routine in Unicorn found
+every page they touch read by the routine on that call. The rotation rows' hook reads only bytes the routine reads,
+audited the same way. The crate's README says how each hook reads.
+
 ## The hooks are hook sites
 
 [hooks.md](../hooks.md) defines the forms. The six `animation.*` rows of `game/sites/sites.toml` say what each is and
@@ -143,7 +152,9 @@ endings aside).
    answered calls); the hook leaves FPSR as the lift does, and check mode compares the two in the game. A declined case:
    nothing written, every register as given. (This proof predates the hooks' narrower writes and frame guard of the
    review's round, the palette resolver, accounting and bone weight changes, and the bone and rotation-row reads of
-   the fix round; it has not been run again on the current head.)
+   the fix round; it has not been run again on the current head, but for the bone matrices: their hook on its current
+   reads, 2026-12-06, the same seeds and placements, FZ on and off: 0 mismatches, 15,938 to 16,036 cases answered a
+   run.)
 3. **In the game**: the check run of 2026-12-06 on `native/all` (all nine native areas merged), every native switch
    at `check`, child Market and child Kakariko, a few minutes each: 0 mismatches. It predates the fix round's bone
    and rotation-row reads.

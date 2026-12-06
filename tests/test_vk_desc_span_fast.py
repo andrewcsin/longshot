@@ -60,8 +60,9 @@ def source_checks():
     begin_sub = block(mem, "void memory_begin_submission(")
     if "span_memo_flush(true);" not in begin_sub:
         fail("memory_begin_submission does not flush span_memo pending heat")
-    if begin_sub.index("span_memo_flush(true);") > begin_sub.index("mirror_epoch++;"):
-        fail("memory_begin_submission must flush span_memo pending heat before mirror_epoch++ / decay / mirrors_by_heat")
+    epoch_next = "std::atomic_ref<uint64_t>(mirror_epoch).store(mirror_epoch + 1, std::memory_order_relaxed);"
+    if epoch_next not in begin_sub or begin_sub.index("span_memo_flush(true);") > begin_sub.index(epoch_next):
+        fail("memory_begin_submission must flush span_memo pending heat before mirror_epoch moves on / decay / mirrors_by_heat")
     if "mirrors_by_heat();" not in begin_sub or begin_sub.index("span_memo_flush(true);") > begin_sub.index("mirrors_by_heat();"):
         fail("memory_begin_submission must flush span_memo pending heat before mirrors_by_heat()")
     end_sub = block(mem, "void memory_end_submission(")

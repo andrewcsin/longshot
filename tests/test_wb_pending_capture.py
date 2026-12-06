@@ -104,7 +104,7 @@ void full_barrier(VkCommandBuffer) { barrier(); }
 void transfer_barrier(VkCommandBuffer) { barrier(); }
 @HELPERS@
 // (the readback pages: the pool's one, read lately)
-std::mutex pools_mu;
+std::mutex pools_mu, rb_mu;   // (rb_mu: rb_pages' own lock, taken after pools_mu)
 std::unordered_map<uint32_t, uint64_t> rb_pages;
 std::atomic<int64_t> st_rb_refresh{0}, st_rb_held{0};
 uint64_t rb_joined = 0, mirror_epoch = 1;

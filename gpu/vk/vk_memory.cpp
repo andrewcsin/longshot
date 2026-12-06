@@ -5375,6 +5375,7 @@ void append_capture_copy(std::vector<VkBufferCopy>& runs, const VkBufferCopy& ne
 // the sync's own copies in the same uploads), and once the GPU is done with that recording it is compared with what the
 // sync copied and with what the last sync of the page copied. Only with the switch set: none of this exists otherwise.
 extern std::unordered_map<uint32_t, uint64_t> rb_pages;   // (below: the pages the game reads back)
+extern SrwMutex rb_mu;   // (below: rb_pages' lock)
 constexpr uint32_t kProbeSlots = 16384;   // (4 KB each, 64 MB: candidates waiting for the GPU; more at once are not judged)
 struct MemProbe {
     mem_check::Cand cand;
@@ -5398,13 +5399,17 @@ std::string mem_check_describe(const Pool& p, uint64_t page) {
         std::lock_guard lk(wb_pages_mu);
         wb = wb_pages.get(page), diff = wb_diff_pages.get(page), whole = wb_whole_pages.get(page), direct = wb_direct.get(page);
     }
+    bool read_back;
+    {
+        std::lock_guard lk(rb_mu);
+        read_back = rb_pages.count((uint32_t)page) != 0;
+    }
     char text[400];
     const int n = snprintf(text, sizeof text, "pool of %llu KB%s%s%s%s; %s; last written back by submission %llu (diff pass %llu, "
                            "whole copy %llu, in place %llu), the GPU now at %llu",
                            (unsigned long long)((p.hi - p.lo) >> 10), p.sparse ? ", sparse mirror" : "", p.shadow ? ", with a shadow" : "",
                            p.gpu_only ? ", the GPU writes it through pointers" : "", p.gpu_written ? ", a written binding" : "",
-                           rb_pages.count((uint32_t)page) ? "a page the game reads back (invalidate) and waits for"
-                                                          : "not a page the game reads back",
+                           read_back ? "a page the game reads back (invalidate) and waits for" : "not a page the game reads back",
                            (unsigned long long)wb, (unsigned long long)diff, (unsigned long long)whole, (unsigned long long)direct,
                            (unsigned long long)mem_completed);
     (void)n;
@@ -5726,14 +5731,26 @@ static void wb_skips_report() {
 // refreshes a page only with RX_VK_FOLLOW_STORES off (stores through the page table, bound nowhere, may have written it)
 namespace {
 std::unordered_map<uint32_t, uint64_t> rb_pages;   // (guest page -> mirror_epoch it was last read at)
+SrwMutex rb_mu;   // (rb_pages' own lock; after pools_mu where a thread takes both: memory_note_readback takes it alone)
 std::atomic<int64_t> st_rb_refresh{0}, st_rb_held{0};
 // (the open submission the recording this thread is making joined; 0: none: it opens one, or comes after one's end)
 thread_local uint64_t rb_joined = 0;
 }
 void memory_note_readback(uint64_t guest, uint64_t size) {
     if (!size || size > 0x4000) return;   // (small results only: meters and counters)
-    std::lock_guard lk(pools_mu);
-    for (uint64_t pg = guest >> kPageShift; pg <= (guest + size - 1) >> kPageShift; pg++) rb_pages[(uint32_t)pg] = mirror_epoch;
+    // (longshot) under the pages' own lock, not pools_mu: this runs on the game's threads (the main thread and the job
+    // workers) at each read of GPU results (invalidate), and the render thread holds pools_mu through its memory work, so
+    // they slept here (~0.05-0.15 ms a frame in Market, once 27 ms). The epoch is read under rb_mu, without pools_mu: no
+    // older than the one any refresh before the note saw (pools_mu, then rb_mu); a note made as a submission begins may
+    // take the one before, and its page is then let go one submission sooner, after 600. RX_VK_READBACK_OWN_LOCK=0 takes
+    // pools_mu around the note as before, ahead of rb_mu as the refresh does; asked at each note (HOS_AB may flip it:
+    // rb_mu guards the pages either way)
+    static const int env = env_on_or("RX_VK_READBACK_OWN_LOCK", 1) ? 1 : 0;
+    std::unique_lock<SrwMutex> pools(pools_mu, std::defer_lock);
+    if (!(host && host->ab_value ? host->ab_value("RX_VK_READBACK_OWN_LOCK", env) : env)) pools.lock();
+    std::lock_guard lk(rb_mu);
+    const uint64_t epoch = std::atomic_ref<uint64_t>(mirror_epoch).load(std::memory_order_relaxed);
+    for (uint64_t pg = guest >> kPageShift; pg <= (guest + size - 1) >> kPageShift; pg++) rb_pages[(uint32_t)pg] = epoch;
 }
 void memory_note_gpu_write(uint64_t gpu, uint64_t size) {
     if (!size) return;
@@ -5770,7 +5787,9 @@ bool memory_rb_refresh(VkCommandBuffer up) {
     std::lock_guard lk(pools_mu);
     static const bool follow_stores = env_on("RX_VK_FOLLOW_STORES");
     const bool joined = rb_joined && rb_joined == mirror_epoch;
-    if (rb_pages.empty() || !up) return false;
+    if (!up) return false;
+    std::unique_lock rb(rb_mu);   // (after pools_mu; a note may come in without pools_mu: memory_note_readback)
+    if (rb_pages.empty()) return false;
     // (no pool has a mirror, as on an integrated GPU: no page has one to be copied into, and each was still looked up among the
     // pools at every recording. The pages not read for a while still go, every 64th time)
     static uint32_t unmirrored = 0;
@@ -5792,6 +5811,7 @@ bool memory_rb_refresh(VkCommandBuffer up) {
         }
         by_pool[&p].push_back({a, a, b - a});
     }
+    rb.unlock();   // (the copies are recorded from by_pool: the pages may take new notes meanwhile)
     if (by_pool.empty()) return false;
     up = upload_command_buffer();
     full_barrier(up);   // (after the older submissions' write-backs into guest memory and this one's other uploads)
@@ -7015,7 +7035,9 @@ void memory_begin_submission() {
     reap_mirrors();
     sparse_reap();   // (longshot, RX_VK_MIRROR_SPARSE: released blocks and freed sparse mirrors the GPU is past)
     retired_imports_give_back();
-    mirror_epoch++;
+    // (atomic: memory_note_readback reads the epoch without pools_mu; so do the bindings' fast checks, calc_bind_stamp
+    // and the synced_epoch tests)
+    std::atomic_ref<uint64_t>(mirror_epoch).store(mirror_epoch + 1, std::memory_order_relaxed);
     mirror_upload = true;
     update_bind_stamp_fast();
     mirror_synced.clear();

@@ -27,8 +27,8 @@ around the palette loops and any call a wired kernel declines run lifted.
 The rule, from the review of #2036: memory, the return value and the callee-saved registers are what a caller can see.
 A hook writes those and what the rest of its own routine reads, and no other register and no flags.
 
-- **The six whole functions** store what the routine stores, in its order, and set x0 where the routine returns a
-  value (the rotation rows' 1; the others return nothing, and the blends and the world matrices never write x0). A
+- **The four wired whole functions** store what the routine stores, in its order, and set x0 where the routine
+  returns a value (the rotation rows' 1; the others return nothing, and the world matrices never write x0). A
   range the answer writes must be accepted by the hook's `store` resolver (in the guest window, no byte in the game's
   loaded image) or the call is declined before anything is written.
 - Everything else a routine leaves (its scratch registers, the flags) is dead at its return. How that was found: every
@@ -142,8 +142,13 @@ endings aside).
    unchanged. Unicorn's FPSR is not compared: the Arm raises cumulative flags the lift does not (on 5 to 35 % of the
    answered calls); the hook leaves FPSR as the lift does, and check mode compares the two in the game. A declined case:
    nothing written, every register as given. (This proof predates the hooks' narrower writes and frame guard of the
-   review's round; it is run again with the replaced curves and world kernels.)
-3. **In the game**: not run yet (`HOS_NATIVE_ANIMATION=check`, below).
+   review's round, the palette resolver, accounting and bone weight changes, and the bone and rotation-row reads of
+   the fix round; it has not been run again on the current head.)
+3. **In the game**: the check run of 2026-12-06 on `native/all` (all nine native areas merged), every native switch
+   at `check`, child Market and child Kakariko, a few minutes each: 0 mismatches. It predates the fix round's bone
+   and rotation-row reads.
+4. **CPU time**: an in-game A/B at a 60 fps cap, process CPU split by A/B side (A/A noise about ±1 %): animation
+   −0.95 %.
 
 The checks are not in this repository: they need a dump of the game.
 
@@ -162,8 +167,7 @@ The checks are not in this repository: they need a dump of the game.
 
 - A code mod that changes these routines away from the words the sites check is not seen at run time: the kernels
   would still answer for them.
-- On by default, as the cloth: the in-game check (`HOS_NATIVE_ANIMATION=check`: comparisons for every piece, 0
-  mismatches) and the CPU timing against main (main, `=0` and on, interleaved; the switch off at start apart from the
-  in-process A/B) are owed before the default stands (Phase 4).
-- Not yet run in the game; the Rust not yet built on a Linux system (its C compiled for Linux, the crate's build
-  checked with Linux's target on this PC).
+- On by default, as the cloth. The in-game check (0 mismatches) and the CPU A/B (−0.95 %) above were run before the
+  fix round's bone and rotation-row reads; both are owed again on the current head, with the hook-level proof.
+- The Rust not yet built on a Linux system (its C compiled for Linux, the crate's build checked with Linux's target on
+  this PC).

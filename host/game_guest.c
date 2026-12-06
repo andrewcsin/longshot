@@ -86,7 +86,8 @@ int hos_mem_copy_out(uint64_t a, void *dst, uint64_t n) {
 }
 
 /* Ordinary loads the replaced routine actually executes. Windows commit_on_touch checks the fault address
-   independently of the instruction's PC, so a reserved page commits here just as it does in the lift. */
+   independently of the instruction's PC, so a reserved page commits here just as it does in the lift. A memcpy: no
+   width is read in one load, so it is for data no other thread writes during the call. */
 int hos_hook_read(uint64_t a, void *dst, uint64_t n) {
     const void *src = hos_guest_range(a, n);
     if (a < 0x100000 || !src || (n && !dst)) return 0;

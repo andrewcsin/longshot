@@ -2,7 +2,7 @@
 //! frame's numbers and the input movie's game hooks. (The input channel's `!cheat <n>` is `game_live_cheat`,
 //! [`crate::cheats`].)
 
-use core::ffi::c_int;
+use core::ffi::{c_char, c_int};
 use game_core::debug::{self, movie, movie::Knob};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -96,6 +96,32 @@ pub extern "C" fn game_title_up() -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn game_loading() -> i32 {
     i32::from(game_core::session::loading() && !game_core::menus::title_up())
+}
+
+/// Whether a loading screen is up, as [`game_loading`], and when `from` or `to` is not null the map the game is in
+/// ([`game_core::state::map`], `Sequence_CurrentBanc`) and the one a map change reserved
+/// ([`game_core::state::reserved_map`], `Sequence_ReservedNextBanc`), each cut to `cap` bytes and NUL-ended, `""` when
+/// not read. The renderer's memory lines at each load (`gpu/vk/vk_texture.cpp`'s `load_frame`, `MkwVkHost` version 101)
+/// ask for the names at a load's edges only. Any thread: the names are a log's labels, and a copy racing the game's write
+/// of one can come out torn.
+///
+/// # Safety
+///
+/// `from` and `to` are null or writable for `cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_load_state(from: *mut c_char, to: *mut c_char, cap: usize) -> c_int {
+    let loading = game_loading();
+    if cap > 0 && (!from.is_null() || !to.is_null()) {
+        let mgr = game_core::flags::GameData::current();
+        let here = mgr.and_then(game_core::state::map).unwrap_or_default();
+        let next = mgr.and_then(game_core::state::reserved_map).unwrap_or_default();
+        // SAFETY: the caller's contract (put_text writes nothing through a null pointer).
+        unsafe {
+            crate::options::put_text(&here, from, cap);
+            crate::options::put_text(&next, to, cap);
+        }
+    }
+    loading
 }
 
 /// The fast-forward multiplier the host wants this frame, in percent: 100 when the Fast-forward trigger is off or not
@@ -209,6 +235,23 @@ pub extern "C" fn game_movie_setting(legacy_id: c_int, value: c_int) -> c_int {
 mod tests {
     use super::*;
     use game_core::debug;
+
+    /// With no game (no GameDataMgr to read) no map loads and both maps are `""`: the renderer's memory lines at each load
+    /// ask once a present, before the game has made its flags too. Null buffers, or a cap of 0, are written nothing.
+    #[test]
+    fn the_load_state_before_the_game_is_up() {
+        const X: c_char = 120;   // ('x': a byte the call would overwrite)
+        let (mut from, mut to) = ([X; 16], [X; 16]);
+        // SAFETY: test: two local buffers of 16 bytes.
+        assert_eq!(unsafe { game_load_state(from.as_mut_ptr(), to.as_mut_ptr(), 16) }, 0);
+        assert_eq!((from[0], to[0]), (0, 0), "the maps not read: \"\"");
+        let mut kept = [X; 4];
+        // SAFETY: test: a cap of 0 writes nothing.
+        assert_eq!(unsafe { game_load_state(kept.as_mut_ptr(), core::ptr::null_mut(), 0) }, 0);
+        assert_eq!(kept[0], X);
+        // SAFETY: test: no buffers, the flag alone (the renderer's call every present).
+        assert_eq!(unsafe { game_load_state(core::ptr::null_mut(), core::ptr::null_mut(), 0) }, 0);
+    }
 
     fn value(legacy_id: c_int) -> Option<c_int> {
         let mut v = 0;

@@ -53,6 +53,7 @@
 #include "vk_jobs.h"
 #include "texture_budget.h"
 #include "mem_account.h"
+#include "load_memory.h"   // (longshot: the memory lines at each map load, load_frame)
 #include "texture_ahead.h"
 #include "astc_kinds_file.h"
 #include "texture_tiles.h"
@@ -7919,6 +7920,84 @@ void retire_finish() {
     }
 }
 } // namespace
+bool system_heap_usage(uint64_t* used, uint64_t* budget);   // (vk_vma.cpp)
+namespace {
+// ---- (longshot) the memory lines at each map load (load_memory.h). A report of a PC killed going from the Field into the
+// Market had no figures from the change: the lines above come every 600 presents. The game's loading flag, once a present
+// (MkwVkHost game_load_state, version 101; a host without it: never loading), gives a load's edges; at each, every 5 s
+// while it runs and at its arrival's close, a line of what the process and the system hold, and the pools' budget line.
+// While a load and its arrival last, each present's look is kept for the arrival's line (the OS's figures every 250 ms) ----
+load_memory::Figures load_figures(bool edge) {
+    load_memory::Figures f;
+#if defined(_WIN32)
+    MEMORYSTATUSEX m{};
+    m.dwLength = sizeof m;
+    if (GlobalMemoryStatusEx(&m))
+        f.ram_avail = m.ullAvailPhys, f.ram_total = m.ullTotalPhys, f.commit_left = m.ullAvailPageFile, f.ram_known = f.commit_known = true;
+#else
+    uint64_t swap_free = 0;
+    f.ram_known = linux_pressure::read_meminfo(&f.ram_avail, &swap_free, nullptr, &f.ram_total);
+#endif
+    PROCESS_MEMORY_COUNTERS_EX pm{};
+    pm.cb = sizeof pm;
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pm, sizeof pm))
+        f.private_bytes = pm.PrivateUsage, f.working_set = pm.WorkingSetSize, f.process_known = true;
+    f.vram_known = vram_usage(&f.vram_used, &f.vram_allowed);
+    if (edge) f.sys_known = system_heap_usage(&f.sys_used, &f.sys_budget);   // (asks the driver again: at the edges only)
+    f.textures = total_bytes, f.textures_n = textures.size();
+    for (const Arena& a : arenas) f.staging += a.size;
+    f.staging_n = arenas.size();
+    return f;
+}
+// (the pools' line, as the pass's every 600 presents: mem_account.h)
+void load_budget_line(const load_memory::Figures& f) {
+    uint64_t used = 0, allowed = 0, block_free = 0;
+    vram_usage(&used, &allowed, &block_free);
+    account_sample(block_free);
+    char line[1024];
+    mem_account::format(line, sizeof line, mem_account::collect(mem_account::registry()), allowed, used, dev.memory_budget,
+                        f.private_bytes);
+    logf("%s", line);
+}
+void load_frame(int64_t now_ms) {   // (the steady clock's milliseconds)
+    static int (*const get)(char*, char*, size_t) = host ? host->game_load_state : nullptr;
+    if (!get) return;
+    static load_memory::Phase phase;
+    static load_memory::Window window;
+    static load_memory::Figures last;
+    static int64_t last_ms = -1, os_ms = INT64_MIN / 2;
+    static char arrived[64];   // (where the last load ended, for its arrival's line)
+    const int64_t present_ms = last_ms < 0 ? -1 : now_ms - last_ms;
+    last_ms = now_ms;
+    const load_memory::Edge e = phase.step(get(nullptr, nullptr, 0) > 0, now_ms);
+    char from[64] = "", to[64] = "", line[1024];
+    if (e == load_memory::Edge::start || e == load_memory::Edge::end) get(from, to, sizeof from);
+    if (phase.cut) {   // (the next load began before the last one's arrival closed: its line first)
+        load_memory::format_arrival(line, sizeof line, phase, phase.n - 1, now_ms, arrived, window, true);
+        logf("%s", line);
+    }
+    if (e == load_memory::Edge::start) window.reset();
+    if (e == load_memory::Edge::none) {
+        if (!phase.active()) return;
+        if (now_ms - os_ms >= 250) last = load_figures(false), os_ms = now_ms;   // (the OS's figures every 250 ms)
+        else vram_usage(&last.vram_used, &last.vram_allowed), last.textures = total_bytes;
+        window.add(last, present_ms);
+        return;
+    }
+    last = load_figures(e != load_memory::Edge::settled), os_ms = now_ms;
+    window.add(last, e == load_memory::Edge::start ? -1 : present_ms);   // (the present before a start is the old area's)
+    if (e == load_memory::Edge::settled) {
+        load_memory::format_arrival(line, sizeof line, phase, phase.n, now_ms, arrived, window, false);
+        logf("%s", line);
+        load_budget_line(last);   // (what the pools hold once the arrival is over)
+        return;
+    }
+    if (e == load_memory::Edge::end) std::snprintf(arrived, sizeof arrived, "%s", from);   // (the map the game is in now)
+    load_memory::format_edge(line, sizeof line, e, phase, now_ms, from, to, last);
+    logf("%s", line);
+    load_budget_line(last);
+}
+} // namespace
 namespace {
 // ---- (longshot, the map-change proposal 03's step 2) The RAM hold, on either OS (ram_pressure.h). It was Linux's alone,
 // sampled every 30 presents inside the eviction's pass (every 10th present), so at an area's arrival, at 1-2 fps, a look came
@@ -8085,6 +8164,7 @@ void texture_frame(uint64_t completed) {
     rewrites_frame();   // (RX_VK_LOG_REWRITES)
     reuse_retire_frame();
     pack_frame();   // (longshot: texture packs' decoded images, and the unused ones past the budget)
+    load_frame(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());   // (longshot: the memory lines at each map load)
     // (longshot: the RAM hold, either OS: a look every 30 presents or half a second, before the staging arenas' look and the
     // pass's gate, so the valves hear of it at an arrival's frame rates)
     ram_frame(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());

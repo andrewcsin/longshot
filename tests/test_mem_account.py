@@ -76,8 +76,13 @@ def check_source(mt):
             fail.append(name + " no longer includes mem_account.h")
     readers = [p.name for p in sorted(VK.glob("*.cpp")) + sorted(VK.glob("*.h"))
                if p.name != "mem_account.h" and re.search(r"mem_account::(collect|registry|format|ask)\b", p.read_text(encoding="utf-8"))]
-    if readers != ["vk_texture.cpp"] or tex.count("mem_account::collect(") != 1:
-        fail.append("the accountant's totals are read outside texture_frame's log line (%s): it only counts" % ", ".join(readers))
+    # (and the same line at each map load's edges, load_budget_line: logged, never read back)
+    at_load = block(tex, "void load_budget_line(const load_memory::Figures& f) {")
+    if readers != ["vk_texture.cpp"] or tex.count("mem_account::collect(") != 2 or at_load.count("mem_account::collect(") != 1:
+        fail.append("the accountant's totals are read outside texture_frame's and the loads' log lines (%s): it only counts" % ", ".join(readers))
+    elif not re.search(r"mem_account::format\(line, sizeof line, mem_account::collect\(mem_account::registry\(\)\).*\);\s*logf\(\"%s\", line\);\s*\}$",
+                       at_load, re.S):
+        fail.append("load_budget_line does more with the accountant's totals than log them: it only counts")
     # (nor unqualified, in a file that names the namespace: vk_memory.cpp registers its pools with `using namespace mem_account`)
     # (a free call: another object's member of the same name, vk_memory.cpp's mem_checker().collect(...), is not the accountant's)
     for p in sorted(VK.glob("*.cpp")) + sorted(VK.glob("*.h")):

@@ -1124,6 +1124,12 @@ int32_t game_title_up(void);
 // `present_period`). Any thread.
 int32_t game_loading(void);
 
+// Whether a loading screen is up, as game_loading, and when from or to is not NULL the map the game is in
+// (`Sequence_CurrentBanc`) and the one a map change reserved (`Sequence_ReservedNextBanc`), each cut to cap bytes and
+// NUL-ended, "" when not read. The renderer's memory lines at each load (MkwVkHost's game_load_state, version 101). Any
+// thread: the names are a log's labels, and a copy racing the game's write of one can come out torn.
+int game_load_state(char *from, char *to, size_t cap);
+
 // The fast-forward multiplier the host wants this frame, in percent: 100 when the Fast-forward trigger is off or not
 // held, else the Fast-forward speed setting (150 to 400). The host calls it once per present, just before
 // `game_presented`, so the real-time step that frame reads the new speed (`game_core::video::set_fast_forward_percent`).

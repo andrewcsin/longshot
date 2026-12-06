@@ -368,6 +368,30 @@ swapchain, the driver's pipelines and its own objects, memory the upscaler libra
 buffers made outside the allocator, plus a few tens of MB of timing noise. It reads `n/a` without
 `VK_EXT_memory_budget`.
 
+### The lines at each map load
+
+The figures above come every 600 presents, so a process killed seconds after a map change left none from the change.
+The game's loading flag reaches the renderer through `game_load_state` on `MkwVkHost` (version 101), and
+`vk_texture.cpp`'s `load_frame` reads it once a present ([`gpu/vk/load_memory.h`](../../../gpu/vk/load_memory.h);
+`tests/test_load_memory.py` checks it). A load logs a line at its start, every 5 s while it runs (12 at most), and at its
+end, each followed by the budget line:
+
+```
+vk: memory at load <n> start (<from> -> <to>): RAM <available> of <total> MB available, commit <MB> left; private <MB>, working set <MB>; VRAM <used> of <allowed> MB; system heap <used> of <budget> MB; textures <MB> (<count>); staging <MB> (<arenas>)
+vk: memory while load <n> runs (<s> s in): ...
+vk: memory at load <n> end (in <map> after <s> s): ...
+```
+
+Ten seconds after the end, the arrival's line gives the worst seen from the load's start: the least RAM available, the
+most private memory, VRAM and textures, and the slowest present. A load that starts sooner cuts it short and says so:
+
+```
+vk: load <n> arrival (<map>, the <s> s after its end): RAM available at least <MB>, private memory at most <MB>, VRAM at most <MB>, textures at most <MB>; the slowest present <ms> ms of <presents>
+```
+
+The maps are the game's own names (`Sequence_CurrentBanc` and `Sequence_ReservedNextBanc`). A figure the OS or the driver
+doesn't give reads `n/a`; Linux has no `commit`.
+
 ### The arbiter
 
 At every eviction pass (every 10 presents), the arbiter compares `pressure` (the driver's count less the free space the

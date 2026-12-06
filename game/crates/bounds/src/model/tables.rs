@@ -1,5 +1,6 @@
-//! Index, shape and entry tables can share a page. Only the current call owns this
-//! snapshot. A failed speculative read leaves the original field-level path available.
+//! Index, shape and entry tables can share a page. The snapshot copies from the lowest table to the end of its page,
+//! a page the routine reads on the call, so it can hold bytes the routine skips. Only the current call owns this
+//! snapshot. A failed copy leaves the original field-level path available.
 use super::{Error, Inputs, MESH_ENTRY_SIZE, Mesh, SHAPE_KEY, input};
 
 const PAGE: usize = 4096;

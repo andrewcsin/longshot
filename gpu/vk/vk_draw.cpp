@@ -8037,7 +8037,10 @@ struct ClearFailure { int tries = 0, waited = 0; };   // (a key whose pipeline c
 std::unordered_map<uint64_t, ClearFailure> clear_failures;
 constexpr int kClearTries = 3;          // (failed this often, a key backs off: no try a frame)
 constexpr int kClearRetryEvery = 600;   // (a key that backed off is tried once in this many of its clears)
-VkPipelineLayout clear_layout = VK_NULL_HANDLE;
+VkPipelineLayout clear_layout = VK_NULL_HANDLE;   // (made once, before any clear pipeline: a pipeline returned is read after it)
+/// (longshot) clear_pipes, clear_failures and clear_layout: the threads that draw record masked clears. Not held while the
+/// driver makes a pipeline: two threads may make one key's, and the second is destroyed, never used
+std::mutex clear_mu;
 
 /// The pipeline of a masked clear, made on its first use. A layout, module or pipeline the driver did not make is not
 /// used and not kept: the key is tried again on its next clears, kClearTries times, then once every kClearRetryEvery of its
@@ -8046,26 +8049,33 @@ VkPipeline clear_pipeline(const Targets& at, int index, uint32_t mask, int kind)
     uint64_t key = mix((uint64_t)index << 8 | mask << 4 | (uint64_t)kind, (uint64_t)at.samples);
     for (int i = 0; i < at.n; i++) key = mix(key, (uint64_t)at.color_format[i]);
     key = mix(key, (uint64_t)at.depth_format);
-    auto it = clear_pipes.find(key);
-    if (it != clear_pipes.end()) return it->second;
-    ClearFailure& failed = clear_failures[key];
-    if (failed.tries >= kClearTries && ++failed.waited < kClearRetryEvery) return VK_NULL_HANDLE;
-    failed.waited = 0;
-    auto fail = [&](const char* what, VkResult r) -> VkPipeline {
-        if (++failed.tries == kClearTries)
+    auto fail = [key](const char* what, VkResult r) -> VkPipeline {
+        std::lock_guard lk(clear_mu);
+        if (++clear_failures[key].tries == kClearTries)
             logf("vk: masked clear: no %s (VkResult %d); this clear is left out, tried again every %d clears", what, (int)r,
                  kClearRetryEvery);
         return VK_NULL_HANDLE;
     };
-    if (!clear_layout) {
-        const VkPushConstantRange r{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16};
-        VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        li.pushConstantRangeCount = 1;
-        li.pPushConstantRanges = &r;
-        VkPipelineLayout made = VK_NULL_HANDLE;
-        const VkResult lr = vkCreatePipelineLayout(dev.device, &li, nullptr, &made);
-        if (lr != VK_SUCCESS || !made) return fail("pipeline layout", lr);
-        clear_layout = made;
+    {
+        std::unique_lock lk(clear_mu);
+        auto it = clear_pipes.find(key);
+        if (it != clear_pipes.end()) return it->second;
+        ClearFailure& failed = clear_failures[key];
+        if (failed.tries >= kClearTries && ++failed.waited < kClearRetryEvery) return VK_NULL_HANDLE;
+        failed.waited = 0;
+        if (!clear_layout) {
+            const VkPushConstantRange r{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16};
+            VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+            li.pushConstantRangeCount = 1;
+            li.pPushConstantRanges = &r;
+            VkPipelineLayout made = VK_NULL_HANDLE;
+            const VkResult lr = vkCreatePipelineLayout(dev.device, &li, nullptr, &made);
+            if (lr != VK_SUCCESS || !made) {
+                lk.unlock();
+                return fail("pipeline layout", lr);
+            }
+            clear_layout = made;
+        }
     }
     const auto fs = kind == 1 ? BUILTIN_SPV(CLEAR_U_FRAG_SPV) : kind == 2 ? BUILTIN_SPV(CLEAR_I_FRAG_SPV) : BUILTIN_SPV(CLEAR_F_FRAG_SPV);
     const uint32_t* fw = fs.code;
@@ -8129,9 +8139,14 @@ VkPipeline clear_pipeline(const Targets& at, int index, uint32_t mask, int kind)
         if (pl) vkDestroyPipeline(dev.device, pl, nullptr);
         return fail("pipeline", pr);
     }
-    clear_failures.erase(key);
-    clear_pipes[key] = pl;
-    return pl;
+    VkPipeline kept;
+    {
+        std::lock_guard lk(clear_mu);
+        clear_failures.erase(key);
+        kept = clear_pipes.try_emplace(key, pl).first->second;
+    }
+    if (kept != pl) vkDestroyPipeline(dev.device, pl, nullptr);   // (another thread's was kept meanwhile: this one never used)
+    return kept;
 }
 
 int format_kind(VkFormat f) {   // 0 float, 1 unsigned integer, 2 signed integer
@@ -10918,12 +10933,18 @@ struct MaskOld {
     VkImageView view;
     uint64_t frame;
 };
-std::vector<MaskOld> mask_old;
+std::vector<MaskOld> mask_old;   // (mask_old_mu)
+/// (longshot) mask_old's own lock: history_blend takes it inside its hist_mu, and a retirer or reaper outside it is safe too
+std::mutex mask_old_mu;
 void mask_retire(VkImage& image, VmaAllocation& mem, VkImageView& view, uint64_t frame) {
-    if (image || view) mask_old.push_back({image, mem, view, frame});
+    if (image || view) {
+        std::lock_guard lk(mask_old_mu);
+        mask_old.push_back({image, mem, view, frame});
+    }
     image = VK_NULL_HANDLE, mem = nullptr, view = VK_NULL_HANDLE;
 }
 void mask_reap(uint64_t frame) {
+    std::lock_guard lk(mask_old_mu);
     for (size_t i = 0; i < mask_old.size();) {
         if (frame - mask_old[i].frame < 120) {
             i++;

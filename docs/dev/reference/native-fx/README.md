@@ -28,8 +28,9 @@ Each piece stands alone: its own kernel file (the two trigger routines share `fx
 The rule, from the review of #2036: memory, the return value and the callee-saved registers are what a caller can see.
 A hook writes those, and no other register and no flags.
 
-- **The reverb** writes, in place, what the routine writes (SPEC.md section 9): the buffers in use, and unless the
-  effect is muted the object's state fields and the delay lines of each stage that runs. It returns nothing. Its
+- **The reverb** (unwired: its hook as written, installed nowhere) writes, in place, what the routine writes (SPEC.md
+  section 9): the buffers in use, and unless the effect is muted the object's state fields and the delay lines of each
+  stage that runs. It returns nothing. Its
   callers reach it through the audio effect table (four call sites, in the audio engine's workers), and each reads
   memory and its own preserved registers after it; the two calls of the sample helper are inside the routine and go
   with it. A call that does nothing (an effect that is off, a channel count other than 2, 4 or 6, a count below 1) is
@@ -145,6 +146,7 @@ The checks are not in this repository: they need a dump of the game.
 
 - A code mod that changes these routines away from the words the sites check is not seen at run time: the kernels
   would still answer for them (the crate's README says what an ExeFS patch meets).
-- The reverb kernel needs AVX2 and FMA: on a CPU without them every reverb call runs lifted.
+- The reverb's hook is not installed (no row in `ENGINE`, no site row): every reverb call runs lifted. Wired again,
+  its kernel would need AVX2 and FMA, and on a CPU without them every reverb call would still run lifted.
 - The child Market and child Kakariko check runs reported zero mismatches. Reverb declined every call before comparison.
   The [crate README](../../../../game/crates/fx/README.md) gives the counts, interface limits and offline timings.

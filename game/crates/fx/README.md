@@ -28,7 +28,7 @@ entry cursor for its first access and decline before writing if any access canno
 - `src/lib.rs`: the switch, `HOS_AB`, and `callbacks()`, the engine callbacks `game_core::engine` installs at start
   (none with `HOS_NATIVE_FX=0`); `end()` at the close; the float-mode gate and the image check for outputs.
 - `src/reverb.rs` and `src/triggers.rs`: each piece's hook: its checks, the kernel, what it stores and hands back,
-  check mode's compare.
+  check mode's compare. The reverb's is installed nowhere (no row in `ENGINE`, no site row).
 - `src/stats.rs`: the counts (a call's published whole into its thread's table; a thread's table merged into the
   retired totals and freed when it ends; one coherent snapshot for every line), the `fx` lines and the `fx declines`
   lines, over `native-hook`'s clock, lines and tables.

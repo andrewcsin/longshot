@@ -80,6 +80,17 @@ const RING_GROUPS: [RingGroup; 4] = [
 ];
 /// The group whose big button is at each place gives the base's look and the button's banner.
 const RING_AT: [&str; 4] = ["a", "b", "x", "y"];
+/// The label among a big button's five children (`T_Guide?_00`, the fourth).
+const LABEL: usize = 4;
+/// In a pane's record: the byte of its anchor (where it hangs from its parent, and its own origin).
+const ANCHOR: usize = 0x39;
+/// In a pane's record: its index in its kind's table (u16).
+const KIND_INDEX: usize = 0x42;
+/// In the layout's header: its text panes' entries (a table of their offsets).
+const TEXTS: usize = 0x180;
+/// In a text pane's entry: its text's alignment (the horizontal first: 0 left, 2 right) and two more words.
+const TEXT_ALIGN: usize = 0x70;
+const TEXT_ALIGN_LEN: usize = 12;
 
 /// `ring.bin`'s entries (`DoCommand_00`, four copies): one group per Switch button an action can be on, each its base,
 /// its big button and the three others' letters, put where each pad input is. `None` when the layout is not the one
@@ -87,9 +98,16 @@ const RING_AT: [&str; 4] = ["a", "b", "x", "y"];
 pub fn ring_entries(blarc: &[u8]) -> Option<Vec<RingEntry>> {
     // (a pane's record: its transform (rotation, scale, translation) first, then parent, size, material)
     let pane = |k: usize| 0x968 + k * 0x44 - 0x28;
-    let copies: Vec<usize> = layout_copies(blarc, "DoCommand_00").into_iter().map(|c| c.0).collect();
-    let first = *copies.first()?;
-    let lay = blarc.get(first..first.checked_add(0x2000)?)?;
+    let found = layout_copies(blarc, "DoCommand_00");
+    let &(first, end) = found.first()?;
+    let copies: Vec<usize> = found.iter().map(|c| c.0).collect();
+    let lay = blarc.get(first..end)?;
+    // (a text pane's entry in the layout's table of its text panes: the pane's index in it is its record's +0x42)
+    let text_entry = |k: usize| -> Option<usize> {
+        let at = pane(k) + KIND_INDEX;
+        let i = usize::from(u16::from_le_bytes(lay.get(at..at + 2)?.try_into().ok()?));
+        u64_at(lay, u64_at(lay, TEXTS)?.checked_add(8 * i)?)
+    };
     for (_, base, _, _) in RING_GROUPS {
         if (f32_at(lay, pane(base) + 0x2c)?, f32_at(lay, pane(base) + 0x30)?) != (320.0, 320.0) {
             return None;
@@ -107,7 +125,14 @@ pub fn ring_entries(blarc: &[u8]) -> Option<Vec<RingEntry>> {
             ];
             for c in 1..6 {
                 parts.push((pane(btn + c), &lay[pane(tbtn + c)..pane(tbtn + c) + 0x24]));
+                // (and how it hangs, as the place's own: the Switch's west button hangs its label to the left of the
+                // button, its text right-aligned to end beside it; the others to the right, left-aligned. A label
+                // moved from or to the west keeping its own lands on the button's icon (Ganon's "Finish" on Y at
+                // the top), or away from its bar)
+                parts.push((pane(btn + c) + ANCHOR, &lay[pane(tbtn + c) + ANCHOR..=pane(tbtn + c) + ANCHOR]));
             }
+            let (label, its) = (text_entry(btn + LABEL)?, text_entry(tbtn + LABEL)?);
+            parts.push((label + TEXT_ALIGN, lay.get(its + TEXT_ALIGN..its + TEXT_ALIGN + TEXT_ALIGN_LEN)?));
             let runs = copies.iter().flat_map(|&c| parts.iter().map(move |(o, v)| (c + o, v.to_vec()))).collect();
             out.push(RingEntry { group: sw(group) as u8, placed: sw(group) as u8, place: place as u8, runs });
             for &(other, k) in &small {
@@ -243,14 +268,6 @@ mod tests {
         assert_eq!(f32::from_le_bytes(b[12..16].try_into().unwrap()), 18.0);
         assert_eq!(b.len(), 16 + 4 + 12);
     }
-
-    /// (the ring's records as the fix reads them: the label among a big button's children, its anchor byte, its
-    /// index in its kind's table, the header's text panes' table, a text entry's alignment)
-    const LABEL: usize = 4;
-    const ANCHOR: usize = 0x39;
-    const KIND_INDEX: usize = 0x42;
-    const TEXTS: usize = 0x180;
-    const TEXT_ALIGN: usize = 0x70;
 
     /// How a label hangs in the made-up layout: (its anchor byte, its text's alignment words), as the game's: the
     /// Switch's west button (Y) hangs its label to the left, right-aligned; the others to the right, left-aligned.

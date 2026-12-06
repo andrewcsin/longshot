@@ -27,17 +27,18 @@ aliasing and store order. Check mode retains its output scratch and overlap hand
 
 ## Hook timing
 
-The release callback harness used the builder's site code and 320 ordinary inputs per entry.
-Each trial ran 51 interleaved rounds with total CPU below 10%. The point and quaternion copy
-entries were present for their respective timings. The box and primary quaternion entries were
-measured again with both slower sites removed.
+The release callback harness used the builder's site code, the readable-page bitmap from
+`native/kit` at `56ea9062`, and 320 ordinary inputs per entry. Each trial ran 51 interleaved
+rounds with total CPU below 10%. The quaternion copy row is the median of three trial medians.
+The point and quaternion copy entries were present for their timings. The box and primary
+quaternion entries were measured again with both slower sites removed.
 
 | Entry | Main | Branch off | Branch on | Decision |
 | --- | ---: | ---: | ---: | --- |
-| `boxTransform` | 57.26 | 60.71 | 55.03 | Wired |
-| `matrixQuat` | 23.05 | 23.05 | 21.51 | Wired |
-| `matrixQuatCopy` | 21.80 | 22.45 | 22.09 | slower (22.09 against 21.80), left unwired |
-| `qsPoint` | 18.31 | 19.13 | 26.84 | slower (26.84 against 18.31), left unwired |
+| `boxTransform` | 57.10 | 60.12 | 56.48 | Wired |
+| `matrixQuat` | 22.95 | 23.45 | 21.88 | Wired |
+| `matrixQuatCopy` | 21.80 | 22.53 | 21.96 | slower (21.96 against 21.80), left unwired |
+| `qsPoint` | 18.19 | 19.06 | 27.13 | slower (27.13 against 18.19), left unwired |
 
 The unwired adapters and their kernels remain available for offline tests. Their site rows were
 removed, so the lifted routines incur no site flag check.

@@ -16,7 +16,10 @@
 //             to its default prepared every shader again
 //   names:    the RX_VK_MESH switches the translation reads, one by one. As a family, RX_VK_MESH also took the draw's
 //             RX_VK_MESH_ARGS, _CONV, _COUNT_WORD, _FIRST_WORD and _IND_COUNT_WORD and the mesh pipelines' _LANES and _OPT,
-//             none of which changes a program: setting one, at any value, threw every cache away
+//             none of which changes a program: setting one, at any value, threw every cache away. Not the RX_VK_MESH_
+//             names that set a setting (switches.def's SETTING rows: _GLOBAL_ATTRS, _PAGES, _SHADERS, _STRICT_FMUL): the
+//             renderer reads the setting, and translator_stamp holds what it resolves to (the mesh fallback's flags, the
+//             mesh path's), as for RX_VK_TASK_CAP; by its name too, setting one to its default prepared every shader again
 //
 // A name that is no longer a switch (switches.def's GONE rows: nothing reads it) is left out though it begins as a family does:
 // a run that still sets one keeps the cache of a run that does not. The entries are hashed in name order, not the
@@ -42,8 +45,7 @@ inline constexpr const char* held_elsewhere[] = {
     "RX_VK_GP_TABLE",
 };
 inline constexpr const char* names[] = {
-    "RX_VK_MESH_FB_LAYOUT", "RX_VK_MESH_FIRST", "RX_VK_MESH_GLOBAL_ATTRS", "RX_VK_MESH_NOCULL", "RX_VK_MESH_PAGES",
-    "RX_VK_MESH_SHADERS", "RX_VK_MESH_SHARED_WARP", "RX_VK_MESH_SHARED_WARP_CHECK", "RX_VK_MESH_STRICT_FMUL",
+    "RX_VK_MESH_FB_LAYOUT", "RX_VK_MESH_FIRST", "RX_VK_MESH_NOCULL", "RX_VK_MESH_SHARED_WARP", "RX_VK_MESH_SHARED_WARP_CHECK",
 };
 
 /// Whether the stamp holds the name (len characters, no '=')

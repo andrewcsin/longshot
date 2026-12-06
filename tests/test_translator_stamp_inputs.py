@@ -30,7 +30,7 @@ UNSTAMPED = {
     "flat_map.h": "a container: what is looked up in it, not what is emitted",
     "settings/sim_turf.h": "declarations; whether the turf pass runs is the setting's, carried by the program it is run for",
     "mesh_mode.h": "what translation takes of it goes into translator_stamp by value: dev's mesh facts, the record layout",
-    "switches.h": "which switch names are gone, read by the stamp itself",
+    "translator_env.h": "which set switches the stamp hashes, and which are gone (switches.h): read by the stamp itself",
     "vk_api.h": "the host's interface (a menu, input or audio change moves it): what translation reads of it is stamped by value",
     "vk_draw.h": "declarations of the draw side, which takes programs and makes none",
     "vk_internal.h": "declarations; the device's facts translation reads are in translator_stamp by value",

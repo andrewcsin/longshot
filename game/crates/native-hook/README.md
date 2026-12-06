@@ -22,23 +22,40 @@ pieces' names are the area's.
 
 ## Reading guest memory in a hook
 
-`mem::hook_read(addr, &mut bytes)` copies guest bytes for a load the replaced routine itself makes at that point, for
-that input. What it guarantees:
+**The rule every hook keeps.** On a call it answers, a hook reads guest memory only on pages (4 KiB) the game's routine
+also reads on that call, or inside the game image (committed when the game starts, never decommitted). It may copy
+whole spans whose ends the routine reads, so it can read some bytes the routine skips, but it never touches a page the
+routine would not, so it cannot commit memory, touch a guard page or fault where the routine would not. Reads leave
+nothing the game can observe. Writes match the routine's byte for byte: the bytes it writes, with its values. Where a
+hook cannot know in advance that the routine reads a page on that call, it uses a guarded read (`copy_out`, below) or
+declines the call.
+
+The ways to read, in those terms:
+
+- `mem::host`, `mem::span`: a host pointer to a resolved range, whose loads go straight to the pages; for ranges on
+  pages the routine reads on that call.
+- `mem::hook_read`: a plain copy of a span on pages the routine reads on that call; the span may include bytes the
+  routine skips between or beside the ones it loads.
+- `host_sys::mem::copy_out`: a guarded copy for a page the hook cannot know the routine reads on that call (a probe
+  ahead of the routine, check mode's snapshots; the mod API reads this way too): it fails instead of faulting and never
+  commits a page. On Windows it is a system call (`ReadProcessMemory`), so it costs more than a plain copy.
+- The game image (`host_sys::info::main_image`, `image_span`): always committed, so a hook may read in it on any call.
+
+`mem::hook_read(addr, &mut bytes)` copies guest bytes from pages the replaced routine reads on that call. What it
+guarantees:
 
 - It returns `false`, copying nothing, when the start is below guest `0x100000` or any byte is outside the guest window
   (an empty read checks its start the same). The hook declines then, and the lift makes the access.
 - Otherwise it copies and returns `true`. On Windows a reserved or decommitted page is committed on touch
   (`commit_on_touch` takes the faulting address whatever code made the load) and reads as zeros, as it does for the
-  lifted load; Linux maps the whole window readable. A concurrent decommit races the copy as it races the lifted load.
+  lifted load (on a page the routine reads, the routine's own load would commit it the same); Linux maps the whole
+  window readable. A concurrent decommit races the copy as it races the lifted load.
   A real protection fault, or a commit that fails, is raised as it would be for the lift. Write-watched pages read the
   same either way, renderer-imported pages keep their backing, and guest stacks are ordinary guest pages
   (`stack_on_touch` guards the host's native stacks, which are outside the window).
 - It is a byte copy (`memcpy`) and nothing more: no width is read in one load, and it orders nothing against other
   threads. A value another thread stores during the call can be torn, where the lifted routine's aligned load would
   not be. Use it for data no other thread writes while the routine runs.
-
-A read the routine would not make at that point (a speculative read) uses `host_sys::mem::copy_out`, as check mode's
-snapshots and the mod API do: it never faults, and on Windows it leaves reserved pages untouched.
 
 The cloth does not use `hook_read`: its hooks read through `Span`s (`span`, resolved once a call). Its callers are
 the areas after it.

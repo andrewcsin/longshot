@@ -1426,7 +1426,34 @@ private:
     ImageDescriptors& image_descriptors;
 };
 
-void PatchImageSampleImplicitLod(IR::Block& block, IR::Inst& inst) {
+/// (longshot, RX_VK_TEX_TABLE) A texture descriptor the renderer's texture table holds: one sampled texture whose handle is
+/// constant buffer words (not computed for each draw, not a handle table's array, not the address of a load), of a float
+/// view (the table's views are) that is not multisampled (nor are its classes), and no depth comparison: the draw gives
+/// that one the depth dummy, and a view of a format without depth comparison the dummy too (vk_draw.cpp
+/// guard_depth_comparison), which an entry a colour sample of the same slot reads cannot also hold; its clamped slot's
+/// entry is a colour dummy, which a compare sampler may not sample
+bool IsTableTexture(const TextureDescriptor& desc) {
+    return desc.count == 1 && desc.handle_program == ~0U && !desc.handle_is_pointer_word && !desc.is_integer &&
+           !desc.is_multisample && !desc.is_depth;
+}
+
+/// The handle a table descriptor names, read as the draw reads it (vk_draw.cpp handle_of): its word shifted and ORed with
+/// the secondary one shifted, or its word shifted alone (shift_single_word), or its word
+IR::U32 TableHandle(IR::IREmitter& ir, const TextureDescriptor& desc) {
+    const auto word{[&ir](u32 index, u32 offset, u32 shift) {
+        const IR::U32 value{ir.GetCbuf(ir.Imm32(index), ir.Imm32(offset))};
+        return shift != 0 ? IR::U32{ir.ShiftLeftLogical(value, ir.Imm32(shift))} : value;
+    }};
+    if (desc.has_secondary) {
+        const IR::U32 primary{word(desc.cbuf_index, desc.cbuf_offset, desc.shift_left)};
+        const IR::U32 secondary{word(desc.secondary_cbuf_index, desc.secondary_cbuf_offset, desc.secondary_shift_left)};
+        return ir.BitwiseOr(primary, secondary);
+    }
+    return word(desc.cbuf_index, desc.cbuf_offset, desc.shift_single_word ? desc.shift_left : 0);
+}
+
+/// (the size query it puts before the sample, which reads the same texture)
+IR::Inst* PatchImageSampleImplicitLod(IR::Block& block, IR::Inst& inst) {
     IR::IREmitter ir{block, IR::Block::InstructionList::s_iterator_to(inst)};
     const auto info{inst.Flags<IR::TextureInstInfo>()};
     const IR::Value coord(inst.Arg(1));
@@ -1440,6 +1467,7 @@ void PatchImageSampleImplicitLod(IR::Block& block, IR::Inst& inst) {
                         ir.FPRecip(ir.ConvertUToF(32, 32, ir.CompositeExtract(texture_size, 0)))),
                ir.FPMul(IR::F32(ir.CompositeExtract(coord, 1)),
                         ir.FPRecip(ir.ConvertUToF(32, 32, ir.CompositeExtract(texture_size, 1))))));
+    return texture_size.InstRecursive();
 }
 
 bool IsPixelFormatSNorm(TexturePixelFormat pixel_format) {
@@ -1596,6 +1624,15 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
             array_types.try_emplace(array_type_key(texture_inst.cbuf), type);
         }
     }
+    // (longshot, RX_VK_TEX_TABLE) each instruction of a texture descriptor of one element, which may be the table's, with the
+    // size query PatchImageSampleImplicitLod put before it
+    struct TableUser {
+        IR::Inst* inst;
+        IR::Block* block;
+        u32 index;
+        IR::Inst* query;
+    };
+    std::vector<TableUser> table_users;
     for (TextureInst& texture_inst : to_replace) {
         // TODO: Handle arrays
         IR::Inst* const inst{texture_inst.inst};
@@ -1605,6 +1642,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
         auto flags{inst->Flags<IR::TextureInstInfo>()};
         bool is_multisample{false};
         bool type_asked{false};   // (the descriptor's type is the bound texture's: TextureDescriptor::type_fixed)
+        IR::Inst* rect_query{};
         switch (inst->GetOpcode()) {
         case IR::Opcode::ImageQueryDimensions:
             if (const auto it{handle_program_types.find(cbuf.handle_program)};
@@ -1628,7 +1666,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
                 break;
             }
             if (ReadTextureTypeCached(env, cbuf) == TextureType::Color2DRect) {
-                PatchImageSampleImplicitLod(*texture_inst.block, *texture_inst.inst);
+                rect_query = PatchImageSampleImplicitLod(*texture_inst.block, *texture_inst.inst);
             }
             break;
         case IR::Opcode::ImageFetch:
@@ -1748,6 +1786,9 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
                     .handle_is_pointer_word = texture_inst.pointer_word,
                 });
                 flags.is_integer.Assign(is_integer ? 1 : 0);
+                if (host_info.support_texture_table && count == 1) {
+                    table_users.push_back({inst, texture_inst.block, index, rect_query});
+                }
             }
             break;
         }
@@ -1771,6 +1812,30 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
             const auto pixel_format = ReadTexturePixelFormatCached(env, cbuf);
             if (IsPixelFormatSNorm(pixel_format)) {
                 PatchTexelFetch(*texture_inst.block, *texture_inst.inst, pixel_format);
+            }
+        }
+    }
+    // (longshot, RX_VK_TEX_TABLE) The table's descriptors, once each has all its instructions (a multisampled or integer one
+    // makes it so), and their instructions given the handle, read just before them (the size query before the sample)
+    if (host_info.support_texture_table) {
+        TextureDescriptors& textures{program.info.texture_descriptors};
+        program.texture_table = host_info.texture_table;
+        for (TextureDescriptor& desc : textures) {
+            desc.from_table = IsTableTexture(desc);
+        }
+        for (const TableUser& user : table_users) {
+            if (!textures[user.index].from_table) {
+                continue;
+            }
+            IR::Inst& first{user.query ? *user.query : *user.inst};
+            IR::IREmitter ir{*user.block, IR::Block::InstructionList::s_iterator_to(first)};
+            const IR::U32 handle{TableHandle(ir, textures[user.index])};
+            user.inst->SetArg(0, handle);
+            if (user.query) {   // (it had the sample's flags before the sample had its descriptor)
+                auto query_flags{user.query->Flags<IR::TextureInstInfo>()};
+                query_flags.descriptor_index.Assign(user.index);
+                user.query->SetFlags(query_flags);
+                user.query->SetArg(0, handle);
             }
         }
     }

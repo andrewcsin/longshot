@@ -256,6 +256,12 @@ struct TextureDescriptor {
     /// (Lichii 282a585a) The constant buffer word above reaches the handle only as the address of a
     /// load: a pointer, never a texture handle, which binds no texture (vk_draw.cpp)
     bool handle_is_pointer_word{};
+    /// (longshot, RX_VK_TEX_TABLE) Read from the texture table (HostTranslateInfo::support_texture_table), with no descriptor
+    /// of its own: its image from the array of its type's view class at the handle's slot (the low 20 bits, clamped to the
+    /// last entry), its sampler from the plain samplers at the handle's sampler id (the high 12; no depth comparison is the table's).
+    /// The handle is the constant buffer words above as the draw reads them (vk_draw.cpp handle_of), which the texture
+    /// instructions read themselves
+    bool from_table{};
 
     auto operator<=>(const TextureDescriptor&) const = default;
 };

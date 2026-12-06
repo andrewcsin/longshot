@@ -138,6 +138,7 @@ int desc_reuse_level() { return 2; }   // (vk_draw.cpp: RX_VK_DESC_REUSE and the
 std::array<std::array<BankCache, kNvnStages>, 2>& bank_cache() { static thread_local std::array<std::array<BankCache, kNvnStages>, 2> b; return b; }
 void make_dummies() {}
 void make_depth_dummies() {}
+void tex_table_dummies() {}   // (RX_VK_TEX_TABLE: off here)
 void cmd_fast_begin_recording() {}
 void desc_span_fast_begin_recording() {}
 void pipe_fast_begin_recording() {}

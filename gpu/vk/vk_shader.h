@@ -52,6 +52,10 @@ uint32_t stage_handle(const NvnState& s, const Stage& st, uint32_t program, uint
 /// with the constant words and storage buffer addresses the program reads read once
 /// (key: the program's, for the log line that names which programs a table's count cuts)
 void stage_handles(const NvnState& s, const Stage& st, uint32_t program, uint32_t count, uint32_t* out, uint64_t key = 0);
+/// (longshot, RX_VK_TEX_TABLE) The texture table's view class a texture descriptor of type t reads (tex_table.h): the array
+/// of images its translation indexes (make_profile), and the one the draw writes its view into. A rectangle is a 2D view; a
+/// texture buffer is none (TexClass::Count)
+TexClass tex_class_of(Shader::TextureType t);
 
 /// A translated program variant: its stages, in descriptor order. The pipeline layout and pipelines made for it live
 /// in vk_pipeline.cpp (keyed by key).
@@ -81,6 +85,9 @@ struct Program {
     bool uses_render_area = false;
     bool uses_push = true;   // (a stage reads the push constants: render area or rescaling)
     bool mesh = false;              // task / mesh stages (VK_EXT_mesh_shader)
+    // (longshot, RX_VK_TEX_TABLE) a stage reads textures from the texture table, with the table on: its layout has the table's
+    // set, its draws scan their table descriptors into it and bind it (vk_draw.cpp ensure_layout, which sets it)
+    bool reads_table = false;
     std::shared_ptr<const program_hooks::Curve> curve;   // (longshot) a mod's CURVE hook it takes (vk_shader.cpp curve_for; in its key)
     // its fragment module has global illumination's term (vk_rt.h gi_patch_fragment): its layout has a set 1
     bool rt_gi = false;

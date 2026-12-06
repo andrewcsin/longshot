@@ -43,6 +43,7 @@
 #include "mirror_budget.h"
 #include "retired_give_back.h"
 #include "target_pool.h"
+#include "tex_table.h"
 #include "texture_budget.h"
 #include "threaded_rendering.h"
 #include "upscaler_rows.h"
@@ -79,6 +80,8 @@ struct DeviceFacts {
     bool storage_io16 = false;         // (storageInputOutput16: RADV lacks it on GCN 1-4)
     bool storage_buffer_array_dynamic_indexing = false, robust_image_access = false;
     uint32_t subgroup_size = 32, subgroup_max = 32;
+    // (the texture table's needs as the card has them: descriptor indexing and its update-after-bind limits, tex_table.h)
+    TexTableCaps tex_caps{};
     VkShaderStageFlags sg32_stages = 0;   // (stages that can be pinned to 32 lanes; 0 with RX_VK_NO_SUBGROUP_PIN, as dev.sg32_stages)
     // the run's start
     // (Frame generation as the run starts: the menu's row, RX_VK_FRAMEGEN_MULT over it, 0 with RX_VK_FRAMEGEN=0. 0 off, 1 Auto,
@@ -582,6 +585,11 @@ struct DevicePolicy {
     // player one translation of the fallback. RX_VK_MESH_SHARED_WARP, read at the site. Site (vk_coopmat.cpp
     // coopmat_init; translator_stamp folds what it gives)
     bool mesh_shared_warp = false;
+    // The card holds the texture table (tex_table.h tex_table_fits: dynamic indexing, descriptor indexing's runtime arrays,
+    // partially bound bindings and sampled images and samplers updated after bind, and update-after-bind limits that hold
+    // 3 copies of 7 x 40960 images and 2 x 4096 samplers beside the per-draw set: an RTX 4060 allows 1048576 sampled images
+    // a set). Its switch, RX_VK_TEX_TABLE, is an attempt: off unless set. Read (vk_draw.cpp tex_table_on, with the switch)
+    bool tex_table = false;
 
     // ---- measured on one card ----
     // RADV but on GCN 1-4 and on a discrete RDNA 4 card: the replay's submits held and sent as one (a Radeon 8060S: the
@@ -836,6 +844,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.mesh_shared_warp = f.driver_id == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA ||
                          (f.windows && f.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY && f.subgroup_max > 32 &&
                           !(f.sg32_stages & VK_SHADER_STAGE_COMPUTE_BIT));
+    p.tex_table = tex_table_fits(f.tex_caps);
 
     // measured on one card
     // (corrected: GCN by the one definition, radv_gcn. To go back: f.radv() && !(f.sg32_stages == 0 && f.subgroup_size > 32))
@@ -1100,6 +1109,7 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
                f.nvidia() ? nullptr : f.amd() ? "AMD 0x8001a0" : "Intel 101.8991 to 101.9175 by family");
         l.flag("warp64", p.warp64);
         l.flag("mesh_shared_warp_default", p.mesh_shared_warp);
+        l.flag("tex_table", p.tex_table);
         l.flag("batch_submits", p.batch_submits, p.set(Sw::batch_submits));
         l.flag("mma_unroll_try", p.mma_unroll_try);
         l.flag("mma_stage_b_try", p.mma_stage_b_try);

@@ -43,6 +43,14 @@ struct TextureDefinition {
     u32 count;
     bool is_multisample;
     bool is_integer;
+    /// (longshot, RX_VK_TEX_TABLE) A table descriptor (TextureDescriptor::from_table): id is its view class's array of
+    /// images, pointer_type a pointer to one; samplers is the samplers' array, sampler_pointer_type a pointer to one,
+    /// slots the images' length, one_level_samplers where a sampler id's one-level sampler is in it
+    bool from_table{};
+    Id samplers{};
+    Id sampler_pointer_type{};
+    u32 slots{};
+    u32 one_level_samplers{};
 };
 
 struct TextureBufferDefinition {
@@ -520,7 +528,7 @@ private:
     void DefineStorageBuffers(const Info& info, u32& binding);
     void DefineTextureBuffers(const Info& info, u32& binding);
     void DefineImageBuffers(const Info& info, u32& binding);
-    void DefineTextures(const Info& info, u32& binding, u32& scaling_index);
+    void DefineTextures(const Info& info, const TextureTableLayout& table, u32& binding, u32& scaling_index);
     void DefineImages(const Info& info, u32& binding, u32& scaling_index);
     void DefineAttributeMemAccess(const Info& info);
     void DefineWriteStorageCasLoopFunction(const Info& info);

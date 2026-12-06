@@ -8,6 +8,7 @@
 
 #include "shader_recompiler/frontend/ir/abstract_syntax_list.h"
 #include "shader_recompiler/frontend/ir/basic_block.h"
+#include "shader_recompiler/host_translate_info.h"
 #include "shader_recompiler/program_header.h"
 #include "shader_recompiler/shader_info.h"
 #include "shader_recompiler/stage.h"
@@ -28,6 +29,8 @@ struct Program {
     u32 shared_memory_size{};
     bool is_geometry_passthrough{};
     MeshInfo mesh{};
+    /// (longshot, RX_VK_TEX_TABLE) the texture table its table descriptors read (TexturePass, HostTranslateInfo's)
+    TextureTableLayout texture_table{};
 };
 
 [[nodiscard]] std::string DumpProgram(const Program& program);

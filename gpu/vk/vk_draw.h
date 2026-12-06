@@ -4,6 +4,7 @@
 #include <memory>
 #include <vector>
 
+#include "tex_table.h"
 #include "vk_internal.h"
 #include "vk_state.h"
 
@@ -13,6 +14,22 @@ void descriptors_disturbed();
 /// Something other than the draw path bound its own pipeline, layout and descriptors in the recording (a screen effect):
 /// what this thread remembers as bound is forgotten, so the next draw binds and pushes all of its own again
 void draw_state_disturbed();
+
+/// (longshot) The texture table (RX_VK_TEX_TABLE, tex_table.h): on where its switch is =1, the card holds it (device_policy.h
+/// tex_table) and its set's layout, pool and copies were made; decided once, logged ("vk: texture table: ...")
+bool tex_table_on();
+/// The table's set layout, bound at kTexTableSet after the per-draw set of a program that reads the table (null when off)
+VkDescriptorSetLayout tex_table_layout();
+/// Copy `copy` (< kTexTableCopies) of the table's set (on)
+VkDescriptorSet tex_table_set(uint32_t copy);
+/// Entry `slot` of class c's images in copy `copy` holds view v (the render thread's, while recording the part that binds
+/// that copy; a depth image sampled read-only is in VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL)
+void tex_table_write(uint32_t copy, uint32_t slot, TexClass c, VkImageView v, VkImageLayout layout = VK_IMAGE_LAYOUT_GENERAL);
+/// Sampler id `id` (a handle's high 12 bits) in copy `copy` is s as an image of several levels takes it, or of one level
+/// (one_level: sampler_make's): the samplers' entry tex_table_sampler_index(id, one_level)
+void tex_table_write_sampler(uint32_t copy, uint32_t id, bool one_level, VkSampler s);
+/// The draw path's counts so far (tex_table.h TexTableStat; zeros when off)
+void tex_table_stats(int64_t out[kTexStats]);
 
 /// A graphics pipeline as longshot_pipelines.bin keeps it (the precompile's notes): what built it
 struct PipeNote {

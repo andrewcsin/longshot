@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <array>
+
 #include "common/common_types.h"
 
 namespace Shader {
@@ -13,6 +15,19 @@ namespace Shader {
 // Try to keep entries here to a minimum
 // They can accidentally change the cached information in a shader
 
+/// (longshot, RX_VK_TEX_TABLE) Where the renderer's texture table is, for the textures read from it
+/// (TextureDescriptor::from_table): its descriptor set; the binding of each texture type's view class's images, by
+/// TextureType (Color1D .. Color2DRect; a type of no class unused); the binding of its samplers (a depth comparison is no
+/// table's); its arrays' lengths, images then samplers; and where in the samplers a sampler id's one-level sampler is
+/// (one_level_samplers + id: the one an image of one level takes, picked by the view's level count; id itself the other)
+struct TextureTableLayout {
+    u32 set{};
+    std::array<u32, 9> image_binding{};
+    u32 sampler_binding{};
+    u32 slots{};
+    u32 samplers{};
+    u32 one_level_samplers{};
+};
 /// Misc information about the host
 struct HostTranslateInfo {
     static constexpr u32 DEFAULT_DESCRIPTOR_LIMIT = 1024;
@@ -44,6 +59,11 @@ struct HostTranslateInfo {
     /// a descriptor array of the table's entries: the device indexes sampled image arrays
     /// nonuniformly and has the descriptors for it
     bool support_handle_table_arrays{};
+    /// (longshot, RX_VK_TEX_TABLE) True when a plain sampled texture (one handle in constant buffer words, a float view, not
+    /// multisampled) is read from the renderer's texture table instead of a descriptor of its own:
+    /// TextureDescriptor::from_table, its arrays where texture_table says
+    bool support_texture_table{};
+    TextureTableLayout texture_table{};   ///< (with support_texture_table: the layout its descriptors read)
 
     void ApplyDescriptorLimitPolicy() noexcept {
         if (min_ssbo_alignment == 0) {

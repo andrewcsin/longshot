@@ -11,6 +11,7 @@
 #include <iterator>
 #include <tuple>
 #include <atomic>
+#include <cassert>
 #include <chrono>
 #include <memory>
 #include <new>
@@ -183,14 +184,15 @@ T& tls_make(T*& slot) {
 // frame, the counts a draw. FT_*: the sections of the descriptor build (banks, c1, user uniform buffers, storage buffers, textures) and
 // of the commands (hazards and the pass, pipeline bind, descriptor push, push constants, dynamic state, vertex and index binds, the draw)
 enum FineT { FT_BANK, FT_C1, FT_UBO, FT_STORAGE, FT_TEX, FT_HAZARD, FT_BINDPL, FT_BINDDESC, FT_PUSHCALL, FT_PUSHC, FT_DYN, FT_VERTEX,
-             FT_DRAWCALL, FT_COUNT };
+             FT_DRAWCALL, FT_TABLE_SCAN, FT_TABLE_BIND, FT_COUNT };
 const char* const kFineT[] = {"banks", "c1", "user uniform buffers", "storage buffers", "textures", "hazards+pass", "bind pipeline",
                                       "bind descriptors", "of it the push call", "push constants", "dynamic state", "vertex+index binds",
-                                      "draw call"};
+                                      "draw call", "texture table scan", "texture table bind"};
 enum FineC { FC_DRAWS, FC_BUILDS, FC_DESCS, FC_WRITES, FC_BANK_CALLS, FC_BANK_GEN, FC_BANK_FILLS, FC_BANK_FILL_BYTES, FC_BANK_SAME,
              FC_BANK_NEW, FC_BANK_NEW_BYTES, FC_C1_CALLS, FC_UBO_CALLS, FC_UBO_OVERLAY, FC_UBO_STREAM, FC_PUSH_FULL, FC_PUSH_DELTA,
              FC_PUSH_NONE, FC_PUSH_WRITES, FC_PUSH_DESCS, FC_BIND_PIPE, FC_DYN_FAST, FC_DYN_FULL, FC_DYN_CALLS, FC_VBIND, FC_IBIND,
-             FC_PUSHC, FC_PIPE_FAST, FC_PIPE_MAP, FC_POOL_SETS, FC_POOL_DESCS, FC_SSBO_DESCS, FC_COUNT };
+             FC_PUSHC, FC_PIPE_FAST, FC_PIPE_MAP, FC_POOL_SETS, FC_POOL_DESCS, FC_SSBO_DESCS, FC_TABLE_SCANS, FC_TABLE_DESCS,
+             FC_TABLE_MEMO, FC_TABLE_CARRY, FC_TABLE_BINDS, FC_COUNT };
 const char* const kFineC[] = {"draws", "descriptor builds", "descriptors", "descriptor writes", "bank calls",
                                       "bank kept by its stage's generation", "bank fills", "bank bytes filled", "bank refills equal",
                                       "bank copies into the stream", "bank bytes copied", "c1 calls", "user uniform buffer calls",
@@ -199,7 +201,9 @@ const char* const kFineC[] = {"draws", "descriptor builds", "descriptors", "desc
                                       "writes pushed", "descriptors pushed", "pipeline binds", "dynamic state from the draw before",
                                       "dynamic state worked out", "dynamic state commands", "vertex stream binds", "index buffer binds",
                                       "push constants", "pipeline keys from the fast pair", "pipeline keys from the thread's map",
-                                      "sets allocated (over the push limit)", "descriptors in them", "storage buffer descriptors built"};
+                                      "sets allocated (over the push limit)", "descriptors in them", "storage buffer descriptors built",
+                                      "texture table scans", "texture table descriptors scanned", "of them from the memo",
+                                      "of them carried from the memo into the part", "texture table set binds"};
 static_assert(std::size(kFineT) == FT_COUNT && std::size(kFineC) == FC_COUNT, "every section and count is named");
 const bool g_fine = env_on("RX_VK_PROF_FINE");
 int64_t fine_ns[FT_COUNT], fine_n[FC_COUNT];
@@ -1018,6 +1022,16 @@ size_t build_desc_template_entries(const std::vector<VkDescriptorSetLayoutBindin
     return offset;
 }
 
+/// (longshot, RX_VK_TEX_TABLE) The program reads textures from the texture table: a stage's texture descriptor is a table
+/// descriptor (TextureDescriptor::from_table: the translation's, with the table on). Its pipeline layout then has the
+/// table's set after its own, and its draws bind it (tex_table_bind)
+bool program_reads_table(const Program& p) {
+    for (const Stage& st : p.stages)
+        for (const auto& d : st.info.texture_descriptors)
+            if (d.from_table) return true;
+    return false;
+}
+
 void ensure_layout(Program& p) {
     if (p.layout) return;
     static std::mutex layout_mu;
@@ -1027,9 +1041,13 @@ void ensure_layout(Program& p) {
     uint64_t total = 0;   // (64-bit: a sum of 32-bit counts)
     auto add = [&](VkDescriptorType type, VkShaderStageFlags stage, const auto& descriptors) {
         for (const auto& d : descriptors) {
-            bindings.push_back({(uint32_t)bindings.size(), type, d.count, stage, nullptr});
+            // (RX_VK_TEX_TABLE: a table descriptor's binding keeps its number, with no descriptor: the draw writes its texture
+            // into the table, tex_table_scan, and build_descriptors writes nothing for it)
+            uint32_t n = d.count;
+            if constexpr (requires { d.from_table; }) n = d.from_table ? 0u : n;
+            bindings.push_back({(uint32_t)bindings.size(), type, n, stage, nullptr});
             p.binding_types.push_back(type);
-            total += d.count;
+            total += n;
         }
     };
     for (const Stage& st : p.stages) {   // (Eden's order, as the SPIR-V back end numbered them)
@@ -1052,6 +1070,12 @@ void ensure_layout(Program& p) {
     VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pi.setLayoutCount = 1;
     pi.pSetLayouts = &p.set_layout;
+    // (a program that reads the texture table: its set after the program's own. A lit variant never reads it: the table's set
+    // is the ray tracing sets' set 1 as well, so vk_rt_lit.cpp makes none of a program that does)
+    const bool table = tex_table_on() && program_reads_table(p);
+    p.reads_table = table;   // (kept: its draws ask at every bind, tex_table_bind)
+    const VkDescriptorSetLayout table_sets[2] = {p.set_layout, table ? tex_table_layout() : VK_NULL_HANDLE};
+    if (table) pi.setLayoutCount = 2, pi.pSetLayouts = table_sets;
     // a lit program with global illumination's term samples one more texture, in a set 1 of its own (vk_rt.h)
     // (and one with the traced reflection lookup the set after: 2 with both, else 1; vk_rt.h)
     VkDescriptorSetLayout rt_sets[3] = {p.set_layout, p.rt_gi ? rt::gi_set_layout() : VK_NULL_HANDLE, VK_NULL_HANDLE};
@@ -4720,9 +4744,11 @@ uint32_t handle_of(const NvnState& s, const Stage& st, const D& d, uint32_t k) {
     return h;
 }
 
+} // namespace
 /// (Fritchii d603d98bb, HandleIsStoragePointer) The handle word of texture k is where a storage buffer of the same program
 /// keeps its 8-byte address (and the handle is not computed per draw). (Lichii 282a585a) Or the translation saw the word
 /// reach the handle only as a load's address (TextureDescriptor::handle_is_pointer_word), storage buffer or not
+/// (longshot, RX_VK_TEX_TABLE: vk_shader.cpp fit_tex_table asks it too, so a fragment stage's such word is no table's)
 bool handle_is_storage_pointer(const Shader::Info& info, const Shader::TextureDescriptor& d, uint32_t k) {
     if (d.handle_program != ~0U) return false;
     if (d.handle_is_pointer_word) return true;
@@ -4736,6 +4762,7 @@ bool handle_is_storage_pointer(const Shader::Info& info, const Shader::TextureDe
     }
     return false;
 }
+namespace {
 
 /// The view a texture handle samples (null: nothing resolves)
 /// The handles a recording resolved, with what they gave (draws bind the same textures again and again: the slot
@@ -5306,6 +5333,7 @@ struct DescWriter {
     struct DepthSample {
         Texture* tex;
         size_t img_index;
+        static constexpr size_t kTable = ~size_t(0);   // (RX_VK_TEX_TABLE: sampled through the table, no image info of the draw's)
     };
     struct UboEntry {
         uint32_t write_idx, buf_idx;
@@ -6128,6 +6156,8 @@ void build_descriptors(const NvnState& s, const Program& p) {
             tex_desc_touch_slow(st_ref, e_ref, ep, def, &tm_dgen);
         };
         for (const auto& d : info.texture_descriptors) {
+            // (RX_VK_TEX_TABLE: the table's, with no descriptor of its own (ensure_layout): written into the table by tex_table_scan)
+            if (d.from_table) { binding++; continue; }
             FINE_SCOPE(FT_TEX);
             VkWriteDescriptorSet w = write(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, d.count);
             const size_t first = out.imgs.size();
@@ -6438,6 +6468,422 @@ struct Pushed {
 };
 TLS_OBJECT(pushed, std::array<Pushed, 2>)   // [graphics, compute]
 
+// ---- the texture table (RX_VK_TEX_TABLE, tex_table.h) ----
+/// What a texture pool slot's view of one class resolved to (texture_view_of), kept across draws and parts: the key its entries
+/// are written with comes from it (tex_entry_key). Resolved again only when the slot was registered anew, a texture pack's
+/// override came or went, or texture_still_resolved says its texture went since seen_gen (the destroy generation it was last
+/// checked at); resolved_gen, the key's, is the one it was resolved at, which another texture's going does not move
+struct TexSlotRecord {
+    Texture* tex = nullptr;
+    VkImageView view = VK_NULL_HANDLE;
+    uint64_t resolved_gen = 0, seen_gen = 0, pack_gen = 0;
+    uint32_t version = 0, tex_id = 0, tex_epoch = 0;   // (tex_id: texture_still_resolved's; tex_epoch: the epoch it was touched in)
+    bool valid = false;
+};
+/// Its set's layout, the pool of its copies, and what each copy's entries hold (TexTable: the images by their 7 classes; the
+/// sampler ids, each id's two samplers one entry, of class Tex1D), made by tex_table_on as it
+/// turns the table on. The entries' records, ~26 MB, and the slots' records, ~16 MB, are the render thread's (tex_table.h)
+/// (tex_table_scan's memo, direct-mapped by handle and class) What a handle and class resolved to when scanned: the slot's
+/// version and the generations it was scanned at, its texture (null: the dummy), the view, key and samplers its entries were
+/// written with, the hold `serial` whose entries they were current in, and the epoch its texture was touched in. While no
+/// generation and not the version moved, a later scan writes the same entries: in the same hold and epoch it only makes the
+/// per-draw notes; in another (a later part, a later submission) it carries them into the part's copy, as the slow path would
+/// write them, with no resolve and no sampler lookup
+struct TableMemo {
+    uint64_t serial = 0, dgen = 0, pgen = 0, sgen = 0, sframe = 0, retired = 0;
+    TexEntryKey key{};
+    Texture* tex = nullptr;
+    VkImageView view = VK_NULL_HANDLE;
+    VkSampler plain = VK_NULL_HANDLE, one_level = VK_NULL_HANDLE;
+    uint32_t handle = 0, version = 0, epoch = 0;
+    uint8_t cls = 0;
+};
+constexpr uint32_t kTexTableMemoBits = 11, kTexTableMemo = 1u << kTexTableMemoBits;
+struct TexTableRing {
+    VkDescriptorSetLayout layout = VK_NULL_HANDLE;
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    VkDescriptorSet sets[kTexTableCopies]{};
+    std::unique_ptr<TexTable> images, samplers;
+    bool dummies = false;   // (each copy's last entry of each class holds the dummy view of its type: tex_table_dummies)
+    uint32_t copy = 0;      // (the copy the part being recorded fills and reads: its draws all bind that one)
+    bool held = false;      // (the part being recorded holds it: tex_table_hold, let go by tex_table_release)
+    bool moving = false;    // (a conflict ended a part: the next one moves to another copy, tex_table_hold)
+    uint64_t held_part = 0;          // (that part's number, Recording::part)
+    uint64_t held_retired = 0;       // (the samplers' retirement generation when it took the copy: its sampler entries' keys)
+    const void* held_res = nullptr;  // (that recording's resources (RecordingRes): its end lets the copy go)
+    uint64_t done = 0;               // (the newest part completed as last asked, recording_parts_done: older than it may be)
+    std::vector<TexSlotRecord> records;       // (kTexTableSlots x kTexClasses: tex_table_resolve)
+    bool conflict_sampler = false;            // (the last conflict tex_table_scan met was a sampler entry's: the part line's count)
+    uint64_t serial = 0;                      // (the hold's number, moved on as well by an entry of the part written over)
+    std::vector<TableMemo> memo;              // (kTexTableMemo: tex_table_scan's)
+};
+TexTableRing tex_ring;
+std::atomic<int64_t> tex_table_n[kTexStats];   // (tex_table.h TexTableStat: read by the part line, tex_table_stats)
+/// Each class's view type, in TexClass's order
+constexpr VkImageViewType kTexClassView[kTexClasses] = {VK_IMAGE_VIEW_TYPE_1D, VK_IMAGE_VIEW_TYPE_1D_ARRAY, VK_IMAGE_VIEW_TYPE_2D,
+                                                        VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_IMAGE_VIEW_TYPE_3D, VK_IMAGE_VIEW_TYPE_CUBE,
+                                                        VK_IMAGE_VIEW_TYPE_CUBE_ARRAY};
+
+/// The set's layout (an array of images per class, then the samplers, each sampler id's two: tex_table_sampler_index; every
+/// binding partially bound, updated after bind and unused while pending, seen by every stage), the pool, its copies and their
+/// entries' records: tex_table_on, once. Null when all were made; else what was not, and nothing is kept
+const char* tex_table_make() {
+    constexpr uint32_t n = kTexClasses + 1;
+    VkDescriptorSetLayoutBinding bindings[n]{};
+    VkDescriptorBindingFlags flags[n]{};
+    for (uint32_t i = 0; i < n; i++) {
+        const bool image = i < kTexClasses;   // (then kTexTableSamplerBinding)
+        bindings[i] = {i, image ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLER,
+                       image ? kTexTableSlots : kTexTableSamplerDescs, VK_SHADER_STAGE_ALL, nullptr};
+        flags[i] = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT |
+                   VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT;
+    }
+    VkDescriptorSetLayoutBindingFlagsCreateInfo fi{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
+    fi.bindingCount = n, fi.pBindingFlags = flags;
+    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, &fi};
+    li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
+    li.bindingCount = n, li.pBindings = bindings;
+    TexTableRing& r = tex_ring;
+    // (the limits tex_table_fits checked are each binding's alone: whether the whole set can be made is the driver's to say)
+    if (vkGetDescriptorSetLayoutSupport) {
+        VkDescriptorSetLayoutSupport support{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT};
+        vkGetDescriptorSetLayoutSupport(dev.device, &li, &support);
+        if (!support.supported) return "the driver does not support its set's layout";
+    }
+    if (vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &r.layout) != VK_SUCCESS) {
+        r.layout = VK_NULL_HANDLE;
+        return "its set's layout was not made";
+    }
+    const VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kTexTableCopies * kTexTableImages},
+                                           {VK_DESCRIPTOR_TYPE_SAMPLER, kTexTableCopies * kTexTableSamplerDescs}};
+    VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pi.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
+    pi.maxSets = kTexTableCopies;
+    pi.poolSizeCount = 2, pi.pPoolSizes = sizes;
+    const char* failed = nullptr;
+    if (vkCreateDescriptorPool(dev.device, &pi, nullptr, &r.pool) != VK_SUCCESS) {
+        r.pool = VK_NULL_HANDLE;
+        failed = "its pool was not made";
+    } else {
+        VkDescriptorSetLayout layouts[kTexTableCopies];
+        for (VkDescriptorSetLayout& l : layouts) l = r.layout;
+        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = r.pool, ai.descriptorSetCount = kTexTableCopies, ai.pSetLayouts = layouts;
+        if (vkAllocateDescriptorSets(dev.device, &ai, r.sets) != VK_SUCCESS) failed = "its copies were not allocated";
+    }
+    if (failed) {
+        if (r.pool) vkDestroyDescriptorPool(dev.device, r.pool, nullptr);
+        vkDestroyDescriptorSetLayout(dev.device, r.layout, nullptr);
+        r = TexTableRing{};
+        return failed;
+    }
+    r.images = std::make_unique<TexTable>(kTexTableSlots, kTexTableCopies);
+    r.samplers = std::make_unique<TexTable>(kTexTableSamplers, kTexTableCopies);
+    r.records.resize((size_t)kTexTableSlots * kTexClasses);
+    r.memo.resize(kTexTableMemo);
+    return nullptr;
+}
+
+/// Each copy's last entry of each class holds the dummy view of the class's type: a slot at or past it samples that (the
+/// shader clamps the slot to the last). Written at a recording's start, the first that has the dummies: null descriptors where
+/// the device has them, else make_dummies' views (a class without one, a cube array without imageCubeArray, left unwritten)
+void tex_table_dummies() {
+    TexTableRing& r = tex_ring;
+    if (r.dummies || !tex_table_on()) return;
+    if (!dev.null_descriptor && !dummies.view[VK_IMAGE_VIEW_TYPE_2D]) return;   // (not made yet: a later recording's)
+    VkDescriptorImageInfo img[kTexClasses];
+    for (uint32_t c = 0; c < kTexClasses; c++) img[c] = {VK_NULL_HANDLE, dummies.view[(int)kTexClassView[c]], VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet w[kTexTableCopies * kTexClasses];
+    uint32_t n = 0;
+    for (uint32_t copy = 0; copy < kTexTableCopies; copy++)
+        for (uint32_t c = 0; c < kTexClasses; c++) {
+            if (!img[c].imageView && !dev.null_descriptor) continue;
+            VkWriteDescriptorSet& x = w[n++];
+            x = VkWriteDescriptorSet{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            x.dstSet = r.sets[copy], x.dstBinding = c, x.dstArrayElement = kTexTableSlots - 1;
+            x.descriptorCount = 1, x.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, x.pImageInfo = &img[c];
+        }
+    vkUpdateDescriptorSets(dev.device, n, w, 0, nullptr);
+    r.dummies = true;
+}
+
+/// Waits until the GPU has completed `part`, counted (the part line's waits)
+void tex_table_wait(uint64_t part) {
+    const auto t0 = std::chrono::steady_clock::now();
+    recording_part_wait(part);
+    tex_table_n[kTexStatWaits]++;
+    tex_table_n[kTexStatWaitNs] += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    tex_ring.done = std::max(tex_ring.done, part);
+}
+/// The part being recorded holds a copy of the table (tex_ring.copy) from its first table draw: the copy the part before
+/// held, which the GPU may still read (tex_table.h: a part writes only entries no running part reads). After a conflict ended
+/// a part, the copy whose newest part is the oldest, the GPU waited for when that part still runs: none of its entries is
+/// read then. The images' and the samplers' TexTables move together: the same copy
+void tex_table_hold() {
+    TexTableRing& r = tex_ring;
+    if (r.held) return;
+    r.done = recording_parts_done();
+    if (r.moving) {
+        uint32_t best = ~0u;
+        uint64_t best_last = 0;
+        for (uint32_t c = 0; c < kTexTableCopies; c++) {
+            if (c == r.copy) continue;
+            const uint64_t last = std::max(r.images->last_part(c), r.samplers->last_part(c));
+            if (best == ~0u || last < best_last) best = c, best_last = last;
+        }
+        if (best_last > r.done) tex_table_wait(best_last);
+        r.copy = best, r.moving = false;
+    }
+    r.held = true, r.held_part = recording_part_now(), r.held_res = cur;
+    r.held_retired = sampler_book.retired_gen.load(std::memory_order_acquire);
+    r.serial++;   // (the memo's entries were filled in the hold before)
+}
+/// The recording whose resources are res ends (draw_flush_recording): its part lets the copy go; the next part holds it
+/// again, or moves on
+void tex_table_release(const void* res) {
+    TexTableRing& r = tex_ring;
+    if (!r.held || r.held_res != res) return;
+    r.held = false;
+}
+
+/// A table descriptor's view as the per-draw path would bind it (texture_view_of): the slot's record of its class, resolved
+/// again only as TexSlotRecord says, and its texture touched once a submission, as texture_view_of touches what it keeps
+/// (defer_ok: a draw's new ASTC texture may wait a frame, upload_defer_ok)
+TexSlotRecord& tex_table_resolve(uint32_t handle, TexClass c, bool defer_ok) {
+    TexSlotRecord& e = tex_ring.records[(size_t)(handle & 0xFFFFF) * kTexClasses + (size_t)c];
+    const uint32_t version = texture_slot_version((int)(handle & 0xFFFFF));
+    const uint64_t pgen = texture_pack_generation();
+    const auto stands = [&] {
+        if (!e.valid || e.version != version || e.pack_gen != pgen) return false;
+        const uint64_t dgen = texture_destroy_generation();
+        if (e.seen_gen == dgen) return true;
+        if (!texture_still_resolved(e.tex_id, e.seen_gen, dgen)) return false;
+        e.seen_gen = dgen;
+        return true;
+    };
+    if (stands()) {
+        if (!e.tex || e.tex_epoch == texture_epoch()) return e;
+        upload_defer_ok = defer_ok;
+        if (!texture_touch_quick(e.tex, true)) texture_touch(e.tex, true);
+        upload_defer_ok = false;
+        e.tex_epoch = texture_epoch();
+        if (stands()) return e;   // (the touch may have made its image again)
+    }
+    tex_table_n[kTexStatResolves]++;
+    Texture* tex = nullptr;
+    upload_defer_ok = defer_ok;
+    const VkImageView view = texture_view_of(handle, kTexClassView[(uint32_t)c], ViewUse::Sample, VK_FORMAT_UNDEFINED, &tex);
+    upload_defer_ok = false;
+    const uint64_t dgen = texture_destroy_generation();
+    e = {tex, view, dgen, dgen, pgen, version, tex && view ? tex->id : 0, texture_epoch(), true};
+    return e;
+}
+
+enum class TableScan { Written, Conflict, Refused };
+/// (RX_VK_TEX_TABLE) A draw's or a dispatch's table descriptors (TextureDescriptor::from_table, which have no descriptor of
+/// their own: build_descriptors) into the copy its part holds: each one's view at its handle's slot (the low 20 bits) of its
+/// class's images, its sampler at the handle's sampler id (the high 12). An entry that holds it already is not written (current,
+/// though an earlier part of the copy wrote it: it is the part's from then on too); one the part has not filled is written; one
+/// the part filled, or found current, with another key is a conflict, as the draws recorded before read it when the GPU runs
+/// them: the caller ends the part and scans again into the next copy. forced: written over (the draw's own
+/// descriptors disagree, or the part could not end), counted. What the per-draw path does for a texture is done here too:
+/// noted for descriptor reuse (desc_fp_note), touched once a submission, in draw_sampled when the GPU wrote it, in
+/// depth_samples when it is a depth image (read-only, or GENERAL when it is the depth target the draw writes, fb_depth), and
+/// the class's dummy where nothing resolves. Refused: a sampler not made, or no dummy where the device has no null
+/// descriptor (bind_descriptors refuses those)
+TableScan tex_table_scan(const NvnState& s, const Program& p, const Texture* fb_depth, bool forced) {
+    FINE_SCOPE(FT_TABLE_SCAN);
+    FINE_N(FC_TABLE_SCANS, 1);
+    TexTableRing& r = tex_ring;
+    tex_table_hold();
+    const uint32_t copy = r.copy;
+    const uint64_t part = r.held_part;
+    // (the memo's generations: an entry stands while none moved since it was stored; sframe as sampler_for's cache has it.
+    // Read again after a descriptor's resolve or touch, which may move them)
+    uint64_t dgen, pgen, sgen, sframe;
+    uint32_t epoch;
+    const auto now = [&] {
+        dgen = texture_destroy_generation(), pgen = texture_pack_generation(), sgen = sampler_registrations_generation();
+        sframe = sampler_book.watching.load(std::memory_order_relaxed) ? texture_frame_no() : 0;
+        epoch = texture_epoch();
+    };
+    now();
+    // (whether another key may be written into an entry of the part's copy: no part still running, nor this one, filled it
+    // with another, as last asked of the GPU and then asked again. One that is a conflict ends the part (false:
+    // r.conflict_sampler says whose, and the next part moves to another copy); forced, it is written over, counted, once no
+    // part still running reads it: the one that filled it last waited for, or, filled in this part (whose own draws, not
+    // submitted yet, read the new one), every part before, of which one may have filled it first)
+    const auto way = [&](TexTable& t, uint32_t slot, TexClass c, const TexEntryKey& key, bool sampler) {
+        if (!t.would_conflict(copy, slot, c, key, r.done)) return true;
+        r.done = recording_parts_done();
+        if (!t.would_conflict(copy, slot, c, key, r.done)) return true;
+        if (!forced) return r.conflict_sampler = sampler, r.moving = true, false;
+        tex_table_n[kTexStatForced]++;
+        const uint64_t in_way = t.entry_part(copy, slot, c), before = in_way != part ? in_way : part - 1;
+        if (before > r.done) tex_table_wait(before);
+        r.serial++;   // (an entry of this part written over: the memo's may be of its key before)
+        return true;
+    };
+    // (an image entry and its sampler id's entry of the part's copy: written unless current, then filled for the part. One
+    // that holds it already from an earlier part is the part's from now on too: fill, no write. Its draws read it, so another
+    // key for it later in the part is a conflict as well)
+    const auto put_image = [&](uint32_t slot, TexClass c, VkImageView view, VkImageLayout layout, const TexEntryKey& key) {
+        if (!r.images->current(copy, slot, c, key)) {
+            if (!way(*r.images, slot, c, key, false)) return false;
+            tex_table_write(copy, slot, c, view, layout);
+            tex_table_n[kTexStatImages]++;
+        }
+        r.images->fill(copy, slot, c, key, part);
+        return true;
+    };
+    const auto put_samplers = [&](uint32_t id, VkSampler plain, VkSampler one_level) {
+        const TexEntryKey skey = tex_sampler_key((uint64_t)plain, (uint64_t)one_level, r.held_retired);
+        if (!r.samplers->current(copy, id, TexClass::Tex1D, skey)) {
+            if (!way(*r.samplers, id, TexClass::Tex1D, skey, true)) return false;
+            tex_table_write_sampler(copy, id, false, plain);
+            tex_table_write_sampler(copy, id, true, one_level);
+            tex_table_n[kTexStatSamplers]++;
+        }
+        r.samplers->fill(copy, id, TexClass::Tex1D, skey, part);
+        return true;
+    };
+    for (const Stage& st : p.stages) {
+        const bool defer_ok = st.vk_stage != VK_SHADER_STAGE_COMPUTE_BIT;   // (a draw's: its new ASTC textures may wait a frame)
+        for (const auto& d : st.info.texture_descriptors) {
+            if (!d.from_table) continue;
+            FINE_N(FC_TABLE_DESCS, 1);
+            const int ns = st.nvn_stage;   // (as build_descriptors reads it: the stage's c2 words where it can, no bank)
+            const uint32_t handle = tex_desc_memo::c2_can_read(ns, d) ? tex_desc_memo::c2_handle_of(s, ns, d, 0)
+                                                                      : handle_of(s, st, d, 0);   // (element 0 of one)
+            const uint32_t slot = handle & 0xFFFFF;
+            const TexClass c = tex_class_of(d.type);
+            TableMemo& m = r.memo[((handle * 0x9E3779B1u) >> (32 - kTexTableMemoBits)) ^ (uint32_t)c];
+            const bool known = handle && slot < kTexTableSlots - 1 && m.handle == handle && m.cls == (uint8_t)c && m.dgen == dgen &&
+                               m.pgen == pgen && m.sgen == sgen && m.sframe == sframe &&
+                               texture_slot_version((int)slot) == m.version;
+            // (scanned in this hold and epoch: both entries hold it and are the part's. Only the per-draw notes are made again)
+            if (known && m.serial == r.serial && m.epoch == epoch) {
+                FINE_N(FC_TABLE_MEMO, 1);
+                desc_fp_note(handle);   // (Descriptor reuse: as below)
+                if (!m.tex) st_dummy_textures++;
+                else if (m.tex->gpu_written) draw_sampled().push_back(m.tex);
+                continue;
+            }
+            // (scanned in an earlier hold or submission: its texture touched once this submission, as tex_table_resolve
+            // touches it, and its entries written into this part's copy as the slow path would. The sampler entry's key
+            // has the hold's retirement generation: one of another needs the samplers looked up again)
+            if (known && m.retired == r.held_retired) {
+                bool stands = true;
+                if (m.tex && m.epoch != epoch) {
+                    upload_defer_ok = defer_ok;
+                    if (!texture_touch_quick(m.tex, true)) texture_touch(m.tex, true);
+                    upload_defer_ok = false;
+                    // (the touch may have made its image again)
+                    stands = texture_destroy_generation() == dgen && texture_slot_version((int)slot) == m.version;
+                }
+                if (stands) {
+                    FINE_N(FC_TABLE_CARRY, 1);
+                    desc_fp_note(handle);
+                    if (!m.tex) st_dummy_textures++;
+                    else if (m.tex->gpu_written) draw_sampled().push_back(m.tex);
+                    if (!put_image(slot, c, m.view, VK_IMAGE_LAYOUT_GENERAL, m.key)) return TableScan::Conflict;
+                    if (!put_samplers(handle >> 20, m.plain, m.one_level)) return TableScan::Conflict;
+                    m.serial = r.serial, m.epoch = epoch;
+                    continue;
+                }
+                now();
+            }
+            const uint32_t version = texture_slot_version((int)slot);
+            desc_fp_note(handle);   // (Descriptor reuse: a draw kept over a slot registered anew would read its old entry)
+            // (stored at the end: not a depth image, whose layout follows the draw's target, nor a slot past the table)
+            bool memo_ok = handle != 0 && slot < kTexTableSlots - 1;
+            Texture* tex = nullptr;
+            VkImageView view = VK_NULL_HANDLE;
+            TexEntryKey key = kTexDummyKey;
+            if (slot >= kTexTableSlots - 1) {   // (the shader clamps it to the last entry, which holds the class's dummy)
+                static bool told = false;
+                if (!told)
+                    told = true, logf("vk: texture table: slot %#x (handle %#x) of program %016llx is past the table's last, %#x: "
+                                      "sampled as the dummy (said once)", slot, handle, (unsigned long long)p.key,
+                                      kTexTableSlots - 1);
+            } else {
+                VkImageLayout layout = VK_IMAGE_LAYOUT_GENERAL;
+                if (handle) {
+                    const TexSlotRecord& e = tex_table_resolve(handle, c, defer_ok);
+                    tex = e.tex, view = e.view;
+                    if (view) {
+                        memo_ok = memo_ok && !is_depth_texture(tex);
+                        const bool depth_read = is_depth_texture(tex) && tex != fb_depth;
+                        if (tex->gpu_written) draw_sampled().push_back(tex);
+                        if (is_depth_texture(tex)) dw().depth_samples.push_back({tex, DescWriter::DepthSample::kTable});
+                        if (depth_read) layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+                        key = tex_entry_key(e.version, e.resolved_gen, e.pack_gen, depth_read ? kTexLayoutDepthRead : kTexLayoutGeneral);
+                    } else {
+                        st_dummy_textures++;
+                        tex = nullptr;   // (the memo's dummy)
+                    }
+                }
+                if (!view) view = dummies.view[(int)kTexClassView[(uint32_t)c]];
+                if (!view && !dev.null_descriptor) return TableScan::Refused;
+                if (!put_image(slot, c, view, layout, key)) return TableScan::Conflict;
+            }
+            // (both samplers the id names, as an image of several levels and of one level takes it (sampler_make's one_level: no
+            // anisotropy of the row's): the shader picks one by the view's level count. So the draw's images do not decide the
+            // entry, and a draw that samples both kinds through one id agrees with itself)
+            const uint32_t id = handle >> 20;
+            const VkSampler plain = sampler_for((int)id, false, false), one_level = sampler_for((int)id, false, true);
+            if (!plain || !one_level) return TableScan::Refused;
+            if (!put_samplers(id, plain, one_level)) return TableScan::Conflict;
+            // (stored only where nothing moved while it was resolved: a generation or the slot's version read before)
+            const uint64_t was_dgen = dgen, was_pgen = pgen, was_sgen = sgen, was_sframe = sframe;
+            const uint32_t was_epoch = epoch;
+            now();
+            if (memo_ok && dgen == was_dgen && pgen == was_pgen && epoch == was_epoch && sgen == was_sgen && sframe == was_sframe &&
+                texture_slot_version((int)slot) == version)
+                m = {r.serial, dgen, pgen, sgen, sframe, r.held_retired, key, tex, view, plain, one_level, handle, version, epoch,
+                     (uint8_t)c};
+        }
+    }
+    return TableScan::Written;
+}
+
+/// What this thread bound at kTexTableSet at each bind point: in which command buffer, with which layout, which copy. A
+/// pipeline layout is compatible for set 1 only with the same set 0 layout: a program binds the table's set with its own
+/// layout, after its per-draw set, and another program's per-draw set pushed or bound at set 0 disturbs it
+struct TableBound {
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+};
+TLS_OBJECT(table_bound, std::array<TableBound, 2>)   // [graphics, compute]
+
+/// After a draw's or a dispatch's per-draw set (or its reuse): the table's set at kTexTableSet for a program that reads it,
+/// bound again where the command buffer, the copy or the layout changed since. A draw of another program counts as a
+/// change (its per-draw set, at set 0 with its own layout, may have disturbed the table's). Off: nothing
+void tex_table_bind(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program& p) {
+    if (!tex_table_on()) return;
+    FINE_SCOPE(FT_TABLE_BIND);
+    TableBound& b = table_bound()[bp == VK_PIPELINE_BIND_POINT_COMPUTE];
+    if (!p.reads_table) {
+        b.cmd = VK_NULL_HANDLE;
+        return;
+    }
+    tex_table_hold();   // (held already: its descriptors were scanned in this part, or kept from a draw that was)
+    const VkDescriptorSet set = tex_ring.sets[tex_ring.copy];
+    if (b.cmd == cmd && b.layout == p.layout && b.set == set) return;
+    FINE_N(FC_TABLE_BINDS, 1);
+    vkCmdBindDescriptorSets(cmd, bp, p.layout, kTexTableSet, 1, &set, 0, nullptr);
+    b.cmd = cmd, b.layout = p.layout, b.set = set;
+}
+
+/// (RX_VK_TEX_TABLE) The part ends inside the draw or dispatch whose table descriptors conflicted (table_part_end: cmd is
+/// the next part's command buffer), counted by the table that conflicted; false: it could not end there
+bool tex_table_part_end(VkCommandBuffer& cmd, bool plain_draw) {
+    if (!table_part_end(cmd, plain_draw)) return false;
+    tex_table_n[tex_ring.conflict_sampler ? kTexStatSamplerEnds : kTexStatImageEnds]++;
+    return true;
+}
+
 void pack_template_data(const DescWriter& wr, uint8_t* dst) {
     for (const VkWriteDescriptorSet& w : wr.writes) {
         if (!w.descriptorCount) continue;
@@ -6450,6 +6896,58 @@ void pack_template_data(const DescWriter& wr, uint8_t* dst) {
     }
 }
 } // namespace
+/// (longshot) The texture table (RX_VK_TEX_TABLE, tex_table.h): a draw's plain sampled textures read from one update-after-bind
+/// set per recording part, kTexTableCopies copies in a ring, instead of descriptors written for each draw. An attempt, off
+/// unless its switch is set (=1): then on where the card holds it (device_policy.h tex_table, tex_table_fits) and its set's
+/// layout, pool and copies are made. Off, every draw's descriptors are as without it. Decided once, at the first recording or
+/// the first translation that asks; the log line says which, and off by the card, the first need it lacks with its value
+bool tex_table_on() {
+    static const bool on = [] {
+        if (!env_on("RX_VK_TEX_TABLE")) {
+            logf("vk: texture table: off (switch)");
+            return false;
+        }
+        if (!dev.policy.tex_table) {
+            char why[160];
+            tex_table_fits(dev.facts.tex_caps, why, sizeof why);
+            logf("vk: texture table: off (%s)", why);
+            return false;
+        }
+        if (const char* failed = tex_table_make()) {
+            logf("vk: texture table: off (%s)", failed);
+            return false;
+        }
+        logf("vk: texture table: on (%u view classes of %u slots, %u sampler ids of two samplers (images of several levels and of "
+             "one), %u copies, at set %u)", kTexClasses, kTexTableSlots, kTexTableSamplers, kTexTableCopies, kTexTableSet);
+        return true;
+    }();
+    return on;
+}
+VkDescriptorSetLayout tex_table_layout() { return tex_table_on() ? tex_ring.layout : VK_NULL_HANDLE; }
+VkDescriptorSet tex_table_set(uint32_t copy) {
+    assert(copy < kTexTableCopies);
+    return tex_ring.sets[copy];
+}
+void tex_table_write(uint32_t copy, uint32_t slot, TexClass c, VkImageView v, VkImageLayout layout) {
+    assert(copy < kTexTableCopies && (uint32_t)c < kTexClasses);
+    assert(slot < kTexTableSlots - 1);   // (the last entry is the class's dummy, written once: tex_table_dummies)
+    const VkDescriptorImageInfo img{VK_NULL_HANDLE, v, layout};
+    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w.dstSet = tex_ring.sets[copy], w.dstBinding = (uint32_t)c, w.dstArrayElement = slot;
+    w.descriptorCount = 1, w.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, w.pImageInfo = &img;
+    vkUpdateDescriptorSets(dev.device, 1, &w, 0, nullptr);
+}
+void tex_table_write_sampler(uint32_t copy, uint32_t id, bool one_level, VkSampler s) {
+    assert(copy < kTexTableCopies && id < kTexTableSamplers);
+    const VkDescriptorImageInfo img{s, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
+    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w.dstSet = tex_ring.sets[copy], w.dstBinding = kTexTableSamplerBinding, w.dstArrayElement = tex_table_sampler_index(id, one_level);
+    w.descriptorCount = 1, w.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER, w.pImageInfo = &img;
+    vkUpdateDescriptorSets(dev.device, 1, &w, 0, nullptr);
+}
+void tex_table_stats(int64_t out[kTexStats]) {
+    for (int i = 0; i < kTexStats; i++) out[i] = tex_table_n[i].load(std::memory_order_relaxed);
+}
 bool desc_span_fast_on() { return desc_span_fast_mode; }
 std::string state_list_flush() {   // (vk_draw.h: Save my pipeline list's)
     std::lock_guard lk(state_mu);
@@ -6623,6 +7121,10 @@ void pipe_fast_close() { pipe_fast_log("close"); }
 void push_constants_disturbed();
 void descriptors_disturbed() {
     pushed()[0].cmd = pushed()[1].cmd = VK_NULL_HANDLE;
+    if (tex_table_on()) {   // (the texture table's set: bound again too)
+        auto& t = table_bound();
+        t[0] = t[1] = TableBound{};
+    }
     push_constants_disturbed();
 }
 bool stream_holds(const uint8_t* base, uint64_t at, uint64_t n) {
@@ -8355,6 +8857,7 @@ void draw_flush_recording(int slot) {
         const RecordingRes::Stream& s = r.streams[i];
         if (s.alloc) flush_mapped(s.alloc, i < r.si ? s.size : r.used);
     }
+    tex_table_release(&r);   // (RX_VK_TEX_TABLE: its part lets the table's copy go)
 }
 
 namespace {
@@ -8508,6 +9011,7 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
         if (mapped) std::memset(mapped, 0, 65536);
         make_dummies();
     }
+    tex_table_dummies();   // (RX_VK_TEX_TABLE: each copy's last entries, once the dummies are there)
     make_depth_dummies();
 }
 
@@ -10663,6 +11167,7 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     fallback_draw_records = f->records;
     full_barrier(cmd);
     if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p)) return false;
+    tex_table_bind(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p);
     push_constants(cmd, p, nullptr, d.first_task);
     size_t stages[2] = {p.stages.size(), p.stages.size()};
     for (size_t i = 0; i < p.stages.size(); i++) {
@@ -11231,10 +11736,19 @@ static bool fallback_list_held(uint64_t list) {
 static bool scene_takers_no_engine() {
     return world_layer_any() || world_depth_wanted() || fx_depth_wanted() || sharpen_depth_wanted();
 }
+/// (RX_VK_TEX_TABLE) How deep in draw() this thread is: a task batch's draws are draw()s within one (fallback_task), whose
+/// loop keeps its command buffer, so only the outermost may end its part (tex_table_part_end)
+static thread_local int draw_nest = 0;
+struct DrawNest {
+    DrawNest() { ++draw_nest; }
+    ~DrawNest() { --draw_nest; }
+};
+
 void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("draw");
 #endif
+    const DrawNest nest;
     const int lean_mode = draw_overhead_lean_mode;
     // (PROF_HOT stays on whatever the switch: the regular "a frame's replay time" line, the slow-frame log, the frame trace
     // and the performance summary all read PROF_DRAW/DESC/PIPE/PROGRAM/CMDS, and the per-draw phases are sampled already)
@@ -11800,6 +12314,27 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         trace_tex_hit = nullptr, trace_tex_mask = 0;
         ub_prog_key = p.key;   // (the Grass distance row and the mods' constant hooks: uniform_range)
         build_descriptors(s, p);   // (textures first used here are uploaded by the recording's upload command buffer)
+        // (RX_VK_TEX_TABLE: its table descriptors into its part's copy. An entry the part filled with another ends the part
+        // here, before anything of the draw's own is recorded: the draw goes on in the next part, its descriptors built again
+        // there (their uniform copies in that recording's stream) and scanned into the next copy)
+        if (p.reads_table) {
+            const Texture* fb_depth = depth_w ? at.depth : nullptr;   // (sampled while written: GENERAL, as depth_fb below)
+            TableScan scan = tex_table_scan(s, p, fb_depth, false);
+            if (scan == TableScan::Conflict) {
+                if (draw_nest == 1 && tex_table_part_end(cmd, !d.mesh)) {
+                    // (what this draw keeps to record at its end, in the part it now goes on in)
+                    if (history_guard.cmd) history_guard.cmd = cmd;
+                    if (after_guard.cmd) after_guard.cmd = cmd;
+                    if (each_guard.cmd) each_guard.cmd = cmd;
+                    build_descriptors(s, p);
+                }
+                scan = tex_table_scan(s, p, fb_depth, true);
+            }
+            if (scan == TableScan::Refused) {
+                ub_prog_key = 0;
+                SKIP_HERE();
+            }
+        }
         ub_prog_key = 0;
         FINE_N(FC_WRITES, (int64_t)dw().writes.size());
         static std::string last_logged;
@@ -11866,7 +12401,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         depth_fb = at.depth_layout == VK_IMAGE_LAYOUT_GENERAL;
         if (depth_fb) {
             for (const auto& ds : dw().depth_samples)
-                if (ds.tex == at.depth) dw().imgs[ds.img_index].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+                if (ds.tex == at.depth && ds.img_index != DescWriter::DepthSample::kTable)
+                    dw().imgs[ds.img_index].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
         }
     }
     if (depth_fb || prev_depth_fb) descriptors_disturbed();
@@ -12015,6 +12551,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     if (p.rt_gi) rt::gi_bind_set(cmd, p, rt_guard.at, (s.color.blend_en & 1) != 0);   // (vk_rt.h: its set 1, once its own set is bound; blended: the water takes none of the surface behind it)
     if (p.rt_refl) rt::refl_bind_set(cmd, p, rt_guard.at);   // (and the traced reflection lookup's set)
+    tex_table_bind(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p);   // (RX_VK_TEX_TABLE: after the per-draw set, or its reuse)
     {
         FINE_SCOPE(FT_PUSHC);
         push_constants(cmd, p, &at);
@@ -12922,6 +13459,21 @@ static bool typed_upscale(VkCommandBuffer cmd, VkImageView input_view, VkImageVi
     if (temporal) probe_image(cmd, out, level, 0, key, 't');
     return true;
 }
+/// (a network's stand-in) The views build_descriptors gave a stage's first texture and first image: its image infos are the
+/// textures', then the images'. A texture the table holds has none of its own (RX_VK_TEX_TABLE: build_descriptors writes none
+/// for it): its view is the one its handle resolves to, which the scan wrote. false: either is missing (the network runs)
+bool stand_in_views(const NvnState& s, const Stage& st, VkImageView* in, VkImageView* out) {
+    size_t ntex = 0;
+    for (const auto& d : st.info.texture_descriptors) ntex += d.from_table ? 0 : d.count;
+    const auto& wr = dw();
+    if (wr.imgs.size() <= ntex || !wr.imgs[ntex].imageView) return false;
+    const auto& first = st.info.texture_descriptors[0];
+    *in = VK_NULL_HANDLE, *out = wr.imgs[ntex].imageView;
+    if (!first.from_table) *in = wr.imgs[0].imageView;
+    else if (const uint32_t h = handle_of(s, st, first, 0))
+        *in = texture_view_of(h, view_type(first.type), ViewUse::Sample, VK_FORMAT_UNDEFINED);
+    return *in != VK_NULL_HANDLE;
+}
 /// (longshot) AMD FSR 3.1 in place of the gameplay upscale network (vk_fsr3.cpp), and its frame interpolation's inputs from it
 /// (vk_fsr3_inputs.cpp): the same dispatches as temporal_stand_in below, found the same way. true: FSR 3.1 wrote the output
 /// (longshot) A gameplay upscale by its program, as fsr3_stand_in and temporal_stand_in find it before they look at its
@@ -12939,9 +13491,8 @@ bool fsr3_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p) {
                                       st.info.image_descriptors.size() == 1))
         return false;
     if (st.info.texture_descriptors.empty() || st.info.image_descriptors.empty()) return false;
-    size_t ntex = 0;   // (build_descriptors' image infos: the textures', then the images')
-    for (const auto& d : st.info.texture_descriptors) ntex += d.count;
-    if (dw().imgs.size() <= ntex || !dw().imgs[0].imageView || !dw().imgs[ntex].imageView) return false;
+    VkImageView input_view, output_view;
+    if (!stand_in_views(s, st, &input_view, &output_view)) return false;
     Texture* in = nullptr;
     const uint32_t in_handle = handle_of(s, st, st.info.texture_descriptors[0], 0);
     if (in_handle) texture_view_of(in_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, VK_FORMAT_UNDEFINED, &in);
@@ -12950,7 +13501,6 @@ bool fsr3_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p) {
     uint32_t level = 0;
     const uint32_t out_handle = handle_of(s, st, od, 0);
     if (out_handle) texture_view_of(out_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage, image_format(od.format), &out, &level);
-    VkImageView input_view = dw().imgs[0].imageView, output_view = dw().imgs[ntex].imageView;
     if (in && out && fsr3_inputs::colour_pair(in->format, out->format) && out->format == VK_FORMAT_R16G16B16A16_SFLOAT) {
         input_view = texture_view_of(in_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, VK_FORMAT_R16G16B16A16_SFLOAT);
         output_view = texture_view_of(out_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage, VK_FORMAT_R16G16B16A16_SFLOAT);
@@ -13022,9 +13572,8 @@ bool temporal_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p)
                                       st.info.image_descriptors.size() == 1))
         return false;
     if (st.info.texture_descriptors.empty() || st.info.image_descriptors.empty()) return false;
-    size_t ntex = 0;   // (build_descriptors' image infos: the textures', then the images')
-    for (const auto& d : st.info.texture_descriptors) ntex += d.count;
-    if (dw().imgs.size() <= ntex || !dw().imgs[0].imageView || !dw().imgs[ntex].imageView) return false;
+    VkImageView in_view, out_view;
+    if (!stand_in_views(s, st, &in_view, &out_view)) return false;
     Texture* in = nullptr;
     const uint32_t in_handle = handle_of(s, st, st.info.texture_descriptors[0], 0);
     if (in_handle) texture_view_of(in_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, VK_FORMAT_UNDEFINED, &in);
@@ -13033,7 +13582,6 @@ bool temporal_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p)
     uint32_t level = 0;
     const uint32_t out_handle = handle_of(s, st, od, 0);
     if (out_handle) texture_view_of(out_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage, image_format(od.format), &out, &level);
-    VkImageView in_view = dw().imgs[0].imageView, out_view = dw().imgs[ntex].imageView;
     if (in && out && temporal_colour_pair(in->format, out->format) && out->format == VK_FORMAT_R16G16B16A16_SFLOAT) {
         in_view = texture_view_of(in_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, VK_FORMAT_R16G16B16A16_SFLOAT);
         out_view = texture_view_of(out_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage, VK_FORMAT_R16G16B16A16_SFLOAT);
@@ -13176,9 +13724,8 @@ bool taau_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p) {
     if (!taau_key(p.key) || !dev.push_descriptor || !vkCmdPushDescriptorSetKHR || p.stages.empty()) return false;
     const Stage& st = p.stages[0];
     if (st.info.texture_descriptors.empty() || st.info.image_descriptors.empty()) return false;
-    size_t ntex = 0;   // (build_descriptors' image infos: the textures', then the images')
-    for (const auto& d : st.info.texture_descriptors) ntex += d.count;
-    if (dw().imgs.size() <= ntex || !dw().imgs[0].imageView || !dw().imgs[ntex].imageView) return false;
+    VkImageView input_view, output_view;
+    if (!stand_in_views(s, st, &input_view, &output_view)) return false;
     const auto& od = st.info.image_descriptors[0];
     Texture* out = nullptr;
     uint32_t level = 0;
@@ -13186,7 +13733,6 @@ bool taau_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p) {
     if (!handle) return false;
     texture_view_of(handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage, image_format(od.format), &out, &level);
     if (!out) return false;
-    VkImageView input_view = dw().imgs[0].imageView, output_view = dw().imgs[ntex].imageView;
     if (out->format == VK_FORMAT_R16G16B16A16_SFLOAT && scene_rgba16f()) {
         const uint32_t input_handle = handle_of(s, st, st.info.texture_descriptors[0], 0);
         Texture* input = nullptr;
@@ -15491,6 +16037,21 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     program_hooks_drawn(p.key);   // (longshot: a watched program's last dispatch, gfx.programs.seen)
     ub_prog_key = p.key;   // (the Grass distance row and the mods' constant hooks: uniform_range)
     build_descriptors(s, p);
+    if (p.reads_table) {   // (RX_VK_TEX_TABLE: as a draw's, draw(); a dispatch samples no depth target it writes)
+        TableScan scan = tex_table_scan(s, p, nullptr, false);
+        if (scan == TableScan::Conflict) {
+            if (tex_table_part_end(cmd, false)) {
+                grid_patch_want = indirect, grid_patch_at = UINT64_MAX;   // (the next part's stream: built again)
+                sim_turf_bound().clear();
+                build_descriptors(s, p);
+            }
+            scan = tex_table_scan(s, p, nullptr, true);
+        }
+        if (scan == TableScan::Refused) {
+            ub_prog_key = 0, grid_patch_want = false;
+            SKIP_HERE();
+        }
+    }
     ub_prog_key = 0;
     for (const auto& ds : dw().depth_samples)
         texture_transition_layout(cmd, ds.tex, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
@@ -15580,6 +16141,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, optimized ? optimized : pipe);
     push_constants_disturbed();
     if (!(draw_overhead_lean_mode ? bind_descriptors_lean : bind_descriptors)(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p)) SKIP_HERE();
+    tex_table_bind(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p);
     push_constants(cmd, p, nullptr);
     gprof_begin(cmd);
     if (stats_frame_now()) {   // (EvilOOT, RX_VK_DRAW_STATS) the pointers this dispatch's small buffers hold

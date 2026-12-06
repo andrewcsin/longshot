@@ -62,9 +62,13 @@ std::unique_ptr<Program> snapshot(const Program& plain) {
     return c;
 }
 
-/// The variant for `bits` of plain (a snapshot), or null: the program takes no patch, or a stage's SPIR-V is not to be had
+/// The variant for `bits` of plain (a snapshot), or null: the program takes no patch, or a stage's SPIR-V is not to be had,
+/// or it reads the texture table (RX_VK_TEX_TABLE: the table's set is set 1, which the patches take for their own)
 std::unique_ptr<Program> make(const Program& plain, int bits) {
     if (plain.failed || plain.compute || plain.stages.empty()) return nullptr;
+    for (const Stage& st : plain.stages)
+        for (const auto& d : st.info.texture_descriptors)
+            if (d.from_table) return nullptr;
     size_t fragment = plain.stages.size();
     for (size_t k = 0; k < plain.stages.size(); k++)
         if (plain.stages[k].vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) fragment = k;

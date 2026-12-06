@@ -1961,10 +1961,12 @@ std::atomic<uint64_t> skip_tail_presented{0};   // (the value of the newest pres
 // (longshot) A part's end that waits for the next plain draw (maybe_split, split_part): see part_ends_before_draw
 void split_part(VkCommandBuffer& cmd);
 bool part_end_wanted = false;
+bool table_cmd_moved = false;   // (table_part_end ended the part inside a draw or a dispatch: replay() takes the new command buffer)
 void early_split(VkCommandBuffer& cmd);   // (RX_VK_READBACK_EARLY: a part's end after a readback's writer)
 bool early_split_pending = false;   // (RX_VK_READBACK_EARLY: a writer of a waited-for range is in the part being recorded)
 extern int64_t part_work;
 extern uint64_t rec_cur_value;   // (the submission being recorded: the occlusion queries' value)
+extern Recording* rec_cur;       // (the recording being made: replay() takes its command buffer after table_part_end)
 
 /// The handles already stored, so a rebind of the same ones does not rebuild descriptors
 bool handles_unchanged(const uint64_t* have, const uint64_t* next, int n) {
@@ -2545,6 +2547,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
         }
         default: break;
         }
+        if (table_cmd_moved) table_cmd_moved = false, cmd = rec_cur->cmd;   // (RX_VK_TEX_TABLE: the op ended its part, table_part_end)
         if (op_is_work(h.op)) {
             if (rb_writers) memory_count_work();
             maybe_split(cmd);
@@ -2687,6 +2690,7 @@ void skip_tail_before_dispatch(VkCommandBuffer& cmd, const NvnState& s) {
     { std::lock_guard mk(rec_map_mu); }
     rec_map_cv.notify_all();
 }
+std::atomic<int64_t> st_table_ends{0};   // (RX_VK_TEX_TABLE: parts ended by table_part_end, the part line a frame)
 void split_part(VkCommandBuffer& cmd) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("split_part");
@@ -5264,6 +5268,26 @@ void log_frame_stats() {
              (draw_desc_reused() - l_reused) / 120.0, (draw_slotgen_saves() - l_saves) / 120.0);
         l_reused = draw_desc_reused(), l_saves = draw_slotgen_saves();
         programs_frames_note();   // (the load default's safety net: vk_programs.h)
+        if (tex_table_on()) {   // (RX_VK_TEX_TABLE: the parts ended, by why, and what the texture table wrote and waited for)
+            static int64_t l_begun, l_pass, l_ceiling, l_upscale, l_table, l_t[kTexStats];
+            int64_t t[kTexStats];
+            tex_table_stats(t);
+            const int64_t begun = (int64_t)rec_part_next, table = st_table_ends.load(), upscale = st_skip_tail_splits.load();
+            logf("vk: a frame: %.2f recordings begun (submissions' first parts, parts after a part's end, presents); parts ended "
+                 "%.2f where the game had ended its render pass, %.2f at the draw ceiling, %.2f before the gameplay upscale, %.2f "
+                 "for the texture table (%.2f an image entry, %.2f a sampler entry the part had filled with another); texture "
+                 "table: %.1f image and %.1f sampler entries written, %.1f views resolved, %.2f entries written over in a part "
+                 "that could not end, %.2f waits for a part the GPU still ran (%.2f ms)",
+                 (begun - l_begun) / 120.0, (part_st.at_pass_end - l_pass) / 120.0, (part_st.ceiling - l_ceiling) / 120.0,
+                 (upscale - l_upscale) / 120.0, (table - l_table) / 120.0,
+                 (t[kTexStatImageEnds] - l_t[kTexStatImageEnds]) / 120.0,
+                 (t[kTexStatSamplerEnds] - l_t[kTexStatSamplerEnds]) / 120.0,
+                 (t[kTexStatImages] - l_t[kTexStatImages]) / 120.0, (t[kTexStatSamplers] - l_t[kTexStatSamplers]) / 120.0,
+                 (t[kTexStatResolves] - l_t[kTexStatResolves]) / 120.0, (t[kTexStatForced] - l_t[kTexStatForced]) / 120.0,
+                 (t[kTexStatWaits] - l_t[kTexStatWaits]) / 120.0, (t[kTexStatWaitNs] - l_t[kTexStatWaitNs]) / 120.0 / 1e6);
+            l_begun = begun, l_pass = part_st.at_pass_end, l_ceiling = part_st.ceiling, l_upscale = upscale, l_table = table;
+            std::copy(t, t + kTexStats, l_t);
+        }
         logf("vk: a frame: %.1f draws left out (not ready), %.2f waits for shaders or pipelines (%.1f ms); "
              "translation %.0f ms in all, %d jobs queued%s",
              (pskip - l_pskip) / 120.0, (pwaits - l_pwaits) / 120.0, (pwait_ms - l_pwait_ms) / 120.0,
@@ -10246,6 +10270,39 @@ int vk_part_or_next_wait(uint64_t part, uint64_t timeout_ns) {
     }
     wait_rec_seq(seq, timeout_ns, &ok);
     return ok ? 1 : 0;
+}
+/// (RX_VK_TEX_TABLE, vk_draw.cpp tex_table_scan) The part being recorded ends inside the draw or dispatch that asked, which goes
+/// on in the next part (cmd: its command buffer; replay() takes it too once the op is done). false: not ended (split_part's
+/// refusals: no recording, a dump's single part, a submission at kMaxParts parts; or, where a part may end only right before a
+/// plain draw (part_ends_before_draw: Intel by default), a mesh draw or a dispatch: no part begins with one there)
+bool table_part_end(VkCommandBuffer& cmd, bool plain_draw) {
+    if (!rec_cur || cmd != rec_cur->cmd || (part_ends_before_draw() && !plain_draw)) return false;
+    const Recording* was = rec_cur;
+    split_part(cmd);
+    if (rec_cur == was) return false;
+    st_table_ends++;
+    table_cmd_moved = true;
+    return true;
+}
+/// (RX_VK_TEX_TABLE) The number of the recording being made (Recording::part: the latest begun, as the recordings are made one
+/// at a time under replay_mu)
+uint64_t recording_part_now() { return rec_part_next; }
+/// (RX_VK_TEX_TABLE) The newest part the GPU has finished, on the recordings' timeline (0: none known). The parts are submitted
+/// in order, each with its number on the timeline (part_rec), so every part up to it is done too
+uint64_t recording_parts_done() {
+    uint64_t reached = 0;
+    if (!rec_timeline || vkGetSemaphoreCounterValue(dev.device, rec_timeline, &reached) != VK_SUCCESS) return 0;
+    std::lock_guard mk(rec_map_mu);
+    for (auto it = part_rec.rbegin(); it != part_rec.rend(); ++it)
+        if (it->second <= reached) return it->first;
+    return 0;
+}
+/// (RX_VK_TEX_TABLE) Waits until the GPU has finished part (submitted: Recording::part): through its recording slot, as a slot
+/// about to be used again is waited for (recording_wait: its submit by the recorder first, a held batch sent). A slot that went
+/// on to a later part was waited for then
+void recording_part_wait(uint64_t part) {
+    for (Recording& r : recordings)
+        if (r.part == part && r.value) return recording_wait(r);
 }
 /// (MkwVkRenderer::nvn_skip_tail_wait) 1: the frame of fence f done up to its upscale; 0: not yet (a poll, timeout_ns 0); -1: not
 /// for this frame, or out of time (the old wait)

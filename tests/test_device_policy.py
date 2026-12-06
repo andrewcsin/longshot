@@ -48,7 +48,7 @@ amd_retry_no_optimizer amd_cloth_no_optimizer fault_gate_serial task_mesh_fallba
 pcache_fetch_lock split_before_draw astc_on_cpu inline_deku_web_loads networks_left_out dma_buf_imports nv_checkpoints
 maxwell_bc4_pass_split
 allowance_at_count_rule
-mirrors ub_snapshot split_ub_flush native_float_add warp64 mesh_shared_warp batch_submits mma_unroll_try mma_stage_b_try global_table_loop occ_copy
+mirrors ub_snapshot split_ub_flush native_float_add warp64 mesh_shared_warp tex_table batch_submits mma_unroll_try mma_stage_b_try global_table_loop occ_copy
 intel_side_by_side_auto fsr4_tune fsr4_arrays_to_buffer fsr4_postpass_wave64 fsr4_compact_builds gpu_clock_peak readback_late_newest acquire_ahead present_gate vsync_auto_fifo pcache_small_pc bc_small_runs small_vram_textures astc_bc_all
 room_in_blocks_rule squeeze_damped linux_hold_caps_budget dlss_cnn auto_render_third rtx rdna4 threaded_auto_render
 threaded_auto_recorder drop_modules_small_ram native_zstd_keep_core""".split()
@@ -90,6 +90,8 @@ AMD_OLD = "(AMD proprietary shader compiler)"
 #   Threaded rendering's Auto counts by them, the render thread and the recorder thread from 4),
 #   mesh shaders, buffer device addresses, float add, cooperative matrices, NV checkpoints, 16-bit stage inputs,
 #   dynamic indexing of storage buffer arrays, lanes, most lanes, the stages pinned to 32
+#   (the texture table's caps are no column: every PC here is without them, tex_table off; tests/test_tex_table.py has the
+#   rule, tex_table_fits, on made-up cards)
 # num: the numbers in NUM_NAMES' order:
 #   equal depth bias, mesh mode, phi limit, retired mode (1 at once, 2 after a wait), idle imports' high %, import chunk MB,
 #   textures MB, mirrors MB, target pool MB, compaction from MB, shadows MB, spare captures MB (-1 none), staging kept MB,

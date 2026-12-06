@@ -103,6 +103,7 @@ struct BankCache { uint64_t at=0; };
 std::array<std::array<BankCache,2>,2>& bank_cache() { static std::array<std::array<BankCache,2>,2> b;return b; }
 void make_dummies() {}
 void make_depth_dummies() {}
+void tex_table_dummies() {}   // (RX_VK_TEX_TABLE: off here)
 /* BEGIN */
 struct Use { BufferRef ref;std::vector<uint8_t> expected; };
 std::vector<Use> pending;

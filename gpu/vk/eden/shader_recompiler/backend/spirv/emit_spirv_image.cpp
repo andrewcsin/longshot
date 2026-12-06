@@ -240,8 +240,35 @@ private:
     spv::ImageOperandsMask mask{};
 };
 
+// (longshot, RX_VK_TEX_TABLE) A table descriptor's image: its class's array at the handle's slot, its low 20 bits, clamped to
+// the last entry (which holds the dummy view: every slot past the table's reads it). The handle is a constant buffer's
+// words, the same for every invocation of the draw: dynamically uniform
+Id TableImage(EmitContext& ctx, const TextureDefinition& def, Id handle) {
+    const Id low{ctx.OpBitwiseAnd(ctx.U32[1], handle, ctx.Const(0xFFFFFu))};
+    const Id slot{ctx.OpUMin(ctx.U32[1], low, ctx.Const(def.slots - 1))};
+    return ctx.OpLoad(def.image_type, ctx.OpAccessChain(def.pointer_type, def.id, slot));
+}
+
+// (longshot, RX_VK_TEX_TABLE) A table descriptor's image and sampler: the sampler the handle's high 12 bits name (at most
+// 4095), as an image of several levels takes it, or of one level when the view has one (the renderer's sampler_make one_level:
+// no anisotropy of the Anisotropic filtering row's), one_level_samplers further into the samplers' array. Picked by index:
+// an OpSelect of two samplers is not valid Vulkan SPIR-V. The level count and the choice are as uniform as the handle (no
+// depth comparison is the table's)
+Id TableTexture(EmitContext& ctx, const TextureDefinition& def, Id handle) {
+    const Id image{TableImage(ctx, def, handle)};
+    const Id sampler_id{ctx.OpShiftRightLogical(ctx.U32[1], handle, ctx.Const(20u))};
+    const Id one_level{ctx.OpULessThanEqual(ctx.U1, ctx.OpImageQueryLevels(ctx.U32[1], image), ctx.Const(1u))};
+    const Id index{ctx.OpSelect(ctx.U32[1], one_level, ctx.OpIAdd(ctx.U32[1], sampler_id, ctx.Const(def.one_level_samplers)),
+                                sampler_id)};
+    const Id sampler{ctx.OpLoad(ctx.TypeSampler(), ctx.OpAccessChain(def.sampler_pointer_type, def.samplers, index))};
+    return ctx.OpSampledImage(def.sampled_type, image, sampler);
+}
+
 Id Texture(EmitContext& ctx, IR::TextureInstInfo info, [[maybe_unused]] const IR::Value& index) {
     const TextureDefinition& def{ctx.textures.at(info.descriptor_index)};
+    if (def.from_table) {   // (index: the handle, TexturePass)
+        return TableTexture(ctx, def, ctx.Def(index));
+    }
     if (def.count > 1) {
         auto const idx = index.IsImmediate() ? ctx.Const(index.U32()) : ctx.Def(index);
         const bool non_uniform{MarkNonUniform(ctx, idx, index, NonUniformKind::SampledImage)};
@@ -275,6 +302,9 @@ Id TextureImage(EmitContext& ctx, IR::TextureInstInfo info, const IR::Value& ind
         return ctx.OpLoad(ctx.image_buffer_type, def.id);
     } else {
         const TextureDefinition& def{ctx.textures.at(info.descriptor_index)};
+        if (def.from_table) {
+            return TableImage(ctx, def, ctx.Def(index));
+        }
         if (def.count > 1) {
             auto const idx = index.IsImmediate() ? ctx.Const(index.U32()) : ctx.Def(index);
             const bool non_uniform{MarkNonUniform(ctx, idx, index, NonUniformKind::SampledImage)};

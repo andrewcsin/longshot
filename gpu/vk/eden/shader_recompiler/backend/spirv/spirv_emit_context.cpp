@@ -640,7 +640,7 @@ EmitContext::EmitContext(const Profile& profile_, const RuntimeInfo& runtime_inf
     DefineStorageBuffers(program.info, storage_binding);
     DefineTextureBuffers(program.info, texture_binding);
     DefineImageBuffers(program.info, image_binding);
-    DefineTextures(program.info, texture_binding, bindings.texture_scaling_index);
+    DefineTextures(program.info, program.texture_table, texture_binding, bindings.texture_scaling_index);
     DefineImages(program.info, image_binding, bindings.image_scaling_index);
     DefineAttributeMemAccess(program.info);
     DefineWriteStorageCasLoopFunction(program.info);
@@ -2236,9 +2236,54 @@ void EmitContext::DefineImageBuffers(const Info& info, u32& binding) {
     }
 }
 
-void EmitContext::DefineTextures(const Info& info, u32& binding, u32& scaling_index) {
+void EmitContext::DefineTextures(const Info& info, const TextureTableLayout& table, u32& binding, u32& scaling_index) {
     textures.reserve(info.texture_descriptors.size());
+    // (longshot, RX_VK_TEX_TABLE) the table's arrays the table descriptors read, each declared once: a class's images (by
+    // binding) and the samplers, each id's two (TableTexture). No depth comparison is the table's (TexturePass IsTableTexture)
+    std::map<u32, Id> table_images;
+    Id table_samplers{};
+    const auto table_array{[&](Id element, u32 length, u32 array_binding, std::string_view name) {
+        const Id array_pointer{TypePointer(spv::StorageClass::UniformConstant, TypeArray(element, Const(length)))};
+        const Id id{AddGlobalVariable(array_pointer, spv::StorageClass::UniformConstant)};
+        Decorate(id, spv::Decoration::Binding, array_binding);
+        Decorate(id, spv::Decoration::DescriptorSet, table.set);
+        Name(id, name);
+        if (profile.supported_spirv >= 0x00010400) {
+            interfaces.push_back(id);
+        }
+        return id;
+    }};
     for (const TextureDescriptor& desc : info.texture_descriptors) {
+        if (desc.from_table) {
+            // (no descriptor of its own: its binding is left as the renderer's set lays it out, ensure_layout)
+            const Id image_type{ImageType(*this, desc)};
+            const u32 image_binding{table.image_binding.at(static_cast<size_t>(desc.type))};
+            Id& images{table_images[image_binding]};
+            if (!Sirit::ValidId(images)) {
+                images = table_array(image_type, table.slots, image_binding, fmt::format("tex_table{}", image_binding));
+            }
+            const Id sampler_type{TypeSampler()};
+            if (!Sirit::ValidId(table_samplers)) {
+                table_samplers = table_array(sampler_type, table.samplers, table.sampler_binding, "tex_table_samplers");
+            }
+            textures.push_back({
+                .id = images,
+                .sampled_type = TypeSampledImage(image_type),
+                .pointer_type = TypePointer(spv::StorageClass::UniformConstant, image_type),
+                .image_type = image_type,
+                .count = 1,
+                .is_multisample = false,
+                .is_integer = false,
+                .from_table = true,
+                .samplers = table_samplers,
+                .sampler_pointer_type = TypePointer(spv::StorageClass::UniformConstant, sampler_type),
+                .slots = table.slots,
+                .one_level_samplers = table.one_level_samplers,
+            });
+            ++binding;
+            ++scaling_index;
+            continue;
+        }
         const Id image_type{ImageType(*this, desc)};
         const Id sampled_type{TypeSampledImage(image_type)};
         const Id pointer_type{TypePointer(spv::StorageClass::UniformConstant, sampled_type)};

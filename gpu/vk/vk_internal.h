@@ -528,6 +528,14 @@ int vk_part_or_next_wait(uint64_t part, uint64_t timeout_ns);
 /// rec_map_mu, which nothing that holds it waits on another lock but skip_tail_mu: it may be called with wb_pages_mu held
 uint64_t vk_parts_reached();
 uint64_t vk_part_seq(uint64_t part);
+/// (vk_replay.cpp, RX_VK_TEX_TABLE: vk_draw.cpp's texture table) The part being recorded ends inside the draw (plain_draw: one
+/// with a vertex stage) or dispatch that asks, which goes on in the next part's command buffer, cmd; false when it cannot end
+/// there. The number of the recording being made (Recording::part); the newest part the GPU has finished (0: none known); a
+/// wait until it has finished part
+bool table_part_end(VkCommandBuffer& cmd, bool plain_draw);
+uint64_t recording_part_now();
+uint64_t recording_parts_done();
+void recording_part_wait(uint64_t part);
 /// (longshot) HOS_FRAME_SKIP_TAIL=1 on a card with VRAM mirrors: the game's frame limiter waits for the frame before only up to its
 /// gameplay upscale (vk_replay.cpp skip_tail_wait), and a capture's late pages for their writer's part (vk_memory.cpp)
 bool skip_tail_on();

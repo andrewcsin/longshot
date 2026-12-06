@@ -78,6 +78,7 @@ bool fallback_pipelines_ready(Program&) { return true; }
 uint64_t fallback_buffer_address(VkBuffer b) { return b; }
 bool gprof_on() { return false; }
 bool bind_descriptors(VkCommandBuffer, int, Program&) { return true; }
+void tex_table_bind(VkCommandBuffer, int, Program&) {}   // (RX_VK_TEX_TABLE: no program reads the table here)
 void push_constants(VkCommandBuffer, Program&, void*, uint32_t) {}
 void fallback_warp_counters(VkCommandBuffer, const FallbackBuffers&) {}
 namespace rt {   // (vk_rt.h: ray tracing off here)

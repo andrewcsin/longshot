@@ -931,6 +931,24 @@ bool create_device() {
         pf.robust_image_access = f13.robustImageAccess;
         pf.subgroup_size = dev.subgroup_size, pf.subgroup_max = dev.subgroup_max;
         pf.sg32_stages = dev.sg32_stages;
+        {   // (the texture table's needs, RX_VK_TEX_TABLE (tex_table.h): its features as queried above, the chain the device is
+            // made with, so a card that has them has them on and one without is made as before; and the update-after-bind limits)
+            VkPhysicalDeviceDescriptorIndexingProperties di{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES};
+            VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &di};
+            vkGetPhysicalDeviceProperties2(dev.physical, &p2);
+            TexTableCaps& t = pf.tex_caps;
+            t.dynamic_indexing = f.features.shaderSampledImageArrayDynamicIndexing;
+            t.runtime_array = f12.runtimeDescriptorArray;
+            t.partially_bound = f12.descriptorBindingPartiallyBound;
+            t.sampled_image_update_after_bind = f12.descriptorBindingSampledImageUpdateAfterBind;
+            t.update_unused_while_pending = f12.descriptorBindingUpdateUnusedWhilePending;
+            t.stage_images = di.maxPerStageDescriptorUpdateAfterBindSampledImages;
+            t.set_images = di.maxDescriptorSetUpdateAfterBindSampledImages;
+            t.stage_samplers = di.maxPerStageDescriptorUpdateAfterBindSamplers;
+            t.set_samplers = di.maxDescriptorSetUpdateAfterBindSamplers;
+            t.stage_resources = di.maxPerStageUpdateAfterBindResources;
+            t.all_pools = di.maxUpdateAfterBindDescriptorsInAllPools;
+        }
         // (frame generation as the run starts: the menu's row, loaded by pick_device's settings_init with RX_VK_FRAMEGEN_MULT
         // over it; RX_VK_FRAMEGEN=0 keeps it off for the run, and so does a run with no window, HOS_HEADLESS as the host
         // reads it: vk_framegen.cpp framegen_on, never offscreen)

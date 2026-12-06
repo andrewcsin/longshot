@@ -772,6 +772,18 @@ Shader::Profile make_profile() {
 Shader::HostTranslateInfo host_info() {
     Shader::HostTranslateInfo h{};
     h.support_handle_table_arrays = handle_tables_on();
+    // (longshot, RX_VK_TEX_TABLE: vk_draw.cpp tex_table_on, decided once) and where the table's arrays are (tex_table.h,
+    // vk_draw.cpp tex_table_make); both in the cache's stamp with the table
+    h.support_texture_table = tex_table_on();
+    h.texture_table.set = kTexTableSet;
+    h.texture_table.slots = kTexTableSlots;
+    h.texture_table.samplers = kTexTableSamplerDescs;
+    h.texture_table.sampler_binding = kTexTableSamplerBinding;
+    h.texture_table.one_level_samplers = tex_table_sampler_index(0, true);
+    for (size_t t = 0; t < h.texture_table.image_binding.size(); t++) {
+        const TexClass c = tex_class_of(static_cast<Shader::TextureType>(t));
+        h.texture_table.image_binding[t] = c == TexClass::Count ? ~0u : static_cast<uint32_t>(c);
+    }
     h.support_float64 = true;
     // (RX_VK_NO_F16, a test: the game's f16 math lowered to f32, as a card without f16 shaders would need (GTX 10xx, issue 98). Eden's
     // lowering made a picture of noise of Kokiri on an RTX card, so it is not used by itself)
@@ -847,6 +859,21 @@ std::unique_ptr<Translation> translate(Env& env, bool graphics, bool one_exit = 
 }
 
 } // namespace
+
+TexClass tex_class_of(Shader::TextureType t) {
+    switch (t) {
+    case Shader::TextureType::Color1D: return TexClass::Tex1D;
+    case Shader::TextureType::ColorArray1D: return TexClass::Tex1DArray;
+    case Shader::TextureType::Color2D:
+    case Shader::TextureType::Color2DRect: return TexClass::Tex2D;
+    case Shader::TextureType::ColorArray2D: return TexClass::Tex2DArray;
+    case Shader::TextureType::Color3D: return TexClass::Tex3D;
+    case Shader::TextureType::ColorCube: return TexClass::Cube;
+    case Shader::TextureType::ColorArrayCube: return TexClass::CubeArray;
+    case Shader::TextureType::Buffer: break;
+    }
+    return TexClass::Count;
+}
 
 thread_local uint64_t module_program = 0;   // (translate_into's program, for make_module's callers that do not name it)
 VkShaderModule make_module(const std::vector<uint32_t>& spirv, uint64_t program, bool* busy) {
@@ -1585,6 +1612,16 @@ uint64_t translator_stamp() {
         const uint32_t no_tables = 0x6e687462u;   // ("nhtb")
         add(&no_tables, sizeof no_tables);
     }
+    // (and the texture table, host_info: only with it, so the runs and the GPUs without it keep one cache. With where its arrays
+    // are (host_info) and the room it leaves a program's own descriptors (fit_tex_table), which are tex_table.h's, no file of
+    // the stamp)
+    if (tex_table_on()) {
+        const Shader::TextureTableLayout t = host_info().texture_table;
+        const uint32_t table[] = {0x7474626cu,   // ("ttbl")
+                                  t.set, t.slots, t.samplers, t.sampler_binding, t.one_level_samplers, kTexTablePerDrawRoom};
+        add(table, sizeof table);
+        add(t.image_binding.data(), sizeof(uint32_t) * t.image_binding.size());
+    }
     {   // (the translation's per-GPU settings, set by coopmat_init at device creation: AMD/Intel's invariant positions, the colour
         // NaN guard, the matrix layout measured on this device. Without them a cache made on one GPU was used on another (a laptop's
         // integrated and dedicated GPUs), and position_invariant / RX_VK_NAN_GUARD did nothing for programs already cached)
@@ -1687,7 +1724,41 @@ static std::string left_out_path() {
     return cache_path(name);
 }
 
+bool handle_is_storage_pointer(const Shader::Info& info, const Shader::TextureDescriptor& d, uint32_t k);   // (vk_draw.cpp)
+
 namespace {
+
+/// (longshot, RX_VK_TEX_TABLE) What of its stages' table descriptors (TexturePass marks them with the table on) a program
+/// keeps, before its SPIR-V is made. Not a fragment stage's whose handle word is where a storage buffer keeps its address:
+/// the draw binds no texture for that one (vk_draw.cpp handle_is_storage_pointer), which a handle read from the table
+/// would name. And none while the program's own descriptors are more than the room the table leaves them in the card's
+/// update-after-bind limits (tex_table.h kTexTablePerDrawRoom: a pipeline layout's limits count the descriptors of its own
+/// set with the table's), its pipeline layout else invalid: its textures are then its own descriptors (logged once)
+void fit_tex_table(uint64_t key, std::initializer_list<Shader::Info*> stages, Shader::Info* fragment) {
+    if (fragment)
+        for (Shader::TextureDescriptor& d : fragment->texture_descriptors)
+            if (d.from_table && handle_is_storage_pointer(*fragment, d, 0)) d.from_table = false;
+    bool table = false;
+    uint64_t own = 0;   // (64-bit: a sum of 32-bit counts; as ensure_layout lays the set out, the table's descriptors too)
+    const auto count = [&own](const auto& descriptors) {
+        for (const auto& d : descriptors) own += d.count;
+    };
+    for (const Shader::Info* i : stages) {
+        if (!i) continue;
+        count(i->constant_buffer_descriptors), count(i->storage_buffers_descriptors), count(i->texture_buffer_descriptors);
+        count(i->image_buffer_descriptors), count(i->texture_descriptors), count(i->image_descriptors);
+        for (const Shader::TextureDescriptor& d : i->texture_descriptors) table |= d.from_table;
+    }
+    if (!table || own <= kTexTablePerDrawRoom) return;
+    for (Shader::Info* i : stages)
+        if (i)
+            for (Shader::TextureDescriptor& d : i->texture_descriptors) d.from_table = false;
+    static std::atomic<bool> told{false};
+    if (!told.exchange(true))
+        logf("vk: texture table: program %016llx has %llu descriptors of its own, over the %u the table leaves it: it reads none "
+             "of its textures from the table (the first such program; the others are not logged)", (unsigned long long)key,
+             (unsigned long long)own, kTexTablePerDrawRoom);
+}
 
 void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* fsc, const Code* csc,
                     const uint8_t color_types[8], bool actor_turf = false) {
@@ -1745,6 +1816,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
             auto t = translate(env, false);
             questions += env.texture_questions;
             sim_turf_pools(t->program, csc->key, actor_turf);
+            fit_tex_table(p.key, {&t->program.info}, nullptr);
             Shader::RuntimeInfo rt{};
             dump_ir(p, "compute", t->program);   // (before the SPIR-V: the programs it fails on are the ones to read)
             if (getenv("RX_VK_IR"))
@@ -1817,6 +1889,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
                          why ? ", its ring left as the game's: " : ", its ring with it", why ? why : "",
                          why ? "" : swirl ? ", its swirl left as the game's: " : ", its swirl too", why || !swirl ? "" : swirl);
             }
+            fit_tex_table(p.key, {&vs->program.info, fs ? &fs->program.info : nullptr}, fs ? &fs->program.info : nullptr);
             Shader::RuntimeInfo vrt{};
             Shader::RuntimeInfo frt{};
             if (!vs->program.info.stores[Shader::IR::Attribute::PointSize]) vrt.fixed_state_point_size = 1.0f;
@@ -1986,19 +2059,6 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
             task_t = translate(env, true, true);
             mesh_nocull(task_t->program, task->key);
             dump_ir(p, "task", task_t->program, task->key);
-            Shader::RuntimeInfo rt{};
-            rt.previous_stage_stores.mask.set();
-            rt.mesh_fallback = fallback;
-            rt.mesh_fallback_capacity = Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY;
-            const std::vector<uint32_t> spirv = Shader::Backend::SPIRV::EmitSPIRV(fallback ? profile_pinned() : profile_graphics(VK_SHADER_STAGE_TASK_BIT_EXT), rt, task_t->program, bindings);
-            kept.push_back(spirv);
-            Stage st;
-            st.nvn_stage = bank_stage(*task);
-            st.info = task_t->program.info;
-            st.module = make_module(spirv);
-            st.vk_stage = fallback ? VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_TASK_BIT_EXT;
-            st.c1 = task->c1;
-            p.stages.push_back(std::move(st));
         }
         Env menv{s, mesh, Shader::Stage::Mesh};
         menv.set_mesh(mesh_regs, prim ? prim->sph : nullptr);
@@ -2019,6 +2079,31 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
             }
         }
         int questions = menv.texture_questions;
+        // (longshot, RX_VK_TEX_TABLE) every stage translated before any is made SPIR-V: whether the program reads the texture
+        // table is the whole program's, fit_tex_table. In the same order as they are made after
+        std::unique_ptr<Translation> fs;
+        if (fsc) {
+            Env fenv{s, *fsc, Shader::Stage::Fragment};
+            fs = translate(fenv, true);
+            questions += fenv.texture_questions;
+        }
+        fit_tex_table(p.key, {task_t ? &task_t->program.info : nullptr, &mesh_t->program.info, fs ? &fs->program.info : nullptr},
+                      fs ? &fs->program.info : nullptr);
+        if (task_t) {
+            Shader::RuntimeInfo rt{};
+            rt.previous_stage_stores.mask.set();
+            rt.mesh_fallback = fallback;
+            rt.mesh_fallback_capacity = Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY;
+            const std::vector<uint32_t> spirv = Shader::Backend::SPIRV::EmitSPIRV(fallback ? profile_pinned() : profile_graphics(VK_SHADER_STAGE_TASK_BIT_EXT), rt, task_t->program, bindings);
+            kept.push_back(spirv);
+            Stage st;
+            st.nvn_stage = bank_stage(*task);
+            st.info = task_t->program.info;
+            st.module = make_module(spirv);
+            st.vk_stage = fallback ? VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_TASK_BIT_EXT;
+            st.c1 = task->c1;
+            p.stages.push_back(std::move(st));
+        }
         Shader::RuntimeInfo mrt{};
         if (task_t) mrt.previous_stage_stores = task_t->program.info.stores;
         else mrt.previous_stage_stores.mask.set();
@@ -2080,10 +2165,7 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
                                       static_cast<u32>(mi.primitive_lines.size());
             p.fallback_payload_words = mi.payload_words;
         }
-        if (fsc) {
-            Env fenv{s, *fsc, Shader::Stage::Fragment};
-            auto fs = translate(fenv, true);
-            questions += fenv.texture_questions;
+        if (fs) {
             Shader::RuntimeInfo frt{};
             // (what the mesh program stores, and its per-primitive generics: Eden's MakeRuntimeInfo)
             frt.previous_stage_stores = mesh_t->program.info.stores;

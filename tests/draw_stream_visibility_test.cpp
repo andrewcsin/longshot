@@ -81,6 +81,8 @@ struct BankCache { uint64_t at=0; };
 std::array<std::array<BankCache,2>,2>& bank_cache() { static std::array<std::array<BankCache,2>,2> b;return b; }
 void make_dummies() {}
 void make_depth_dummies() {}
+void tex_table_dummies() {}   // (RX_VK_TEX_TABLE: off here)
+void tex_table_release(const void*) {}   // (RX_VK_TEX_TABLE: no part holds a copy here)
 void tex_desc_memo_begin_recording() {}   // (vk_draw.cpp: the memos a recording begins afresh, none kept here)
 void pipe_fast_begin_recording() {}
 void cmd_fast_begin_recording() {}

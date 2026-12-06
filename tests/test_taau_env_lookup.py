@@ -22,6 +22,7 @@ def block(source, marker):
 
 def fixture(source):
     return (PREFIX + block(source, 'bool taau_key(uint64_t key) {') + '\n' +
+            block(source, 'bool stand_in_views(const NvnState& s, const Stage& st,') + '\n' +
             block(source, 'bool taau_stand_in(VkCommandBuffer cmd,') + '\n' + SUFFIX)
 
 
@@ -51,7 +52,9 @@ constexpr int VK_FORMAT_R16G16B16A16_SFLOAT=97, VK_FORMAT_UNDEFINED=0;
 static bool tone=false, resolve_input=true, rgba_views=true;
 static bool scene_rgba16f(){return tone;}
 enum class ViewUse { Sample, Storage };
-struct Desc { unsigned count=1; int format=23; };
+struct Desc { unsigned count=1; int format=23; bool from_table=false; int type=VK_IMAGE_VIEW_TYPE_2D; };   // (from_table: RX_VK_TEX_TABLE)
+#define VK_NULL_HANDLE 0
+static int view_type(int t){return t;}
 struct Info { std::vector<Desc> texture_descriptors, image_descriptors; };
 struct Stage { Info info; };
 struct NvnState {};

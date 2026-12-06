@@ -11,7 +11,8 @@ use std::path::Path;
 pub struct Host {
     /// The C names of the HLE functions it defines (`imp_<symbol>`).
     pub implemented: BTreeSet<String>,
-    /// The symbols it hooks at their entry, with the smallest size (X2) the hook is called for (0: any).
+    /// The symbols it hooks at their entry, each with its hook's line: the size floor (X2, 0: any), whether the resolved
+    /// entry is passed, and the enable byte checked first.
     pub entry_hooks: BTreeMap<String, edits::entry_hooks::EntryHook>,
 }
 

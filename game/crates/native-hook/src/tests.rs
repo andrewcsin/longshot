@@ -268,7 +268,18 @@ fn check_modes_copy_catches_a_changed_byte_and_says_where() {
     unsafe {
         assert!(Part::copy(buf, 0x80, HEAP, real, 0x40, 0x41, "the output").is_none());
         assert!(Part::copy(buf, 0x80, TOP - 0x10, real, 0x10, 0, "the output").is_none());
+        // a length that wraps past the scratch's end: refused before any slice is made
+        assert!(Part::copy(buf, 0x80, HEAP, real, u64::MAX - 0x1f, 0x20, "the output").is_none());
+        assert!(Part::copy(buf, 0x80, HEAP, real, u64::MAX, 1, "the output").is_none());
     }
+}
+
+#[test]
+#[should_panic(expected = "a scratch asked for another size than its first")]
+fn a_scratch_has_one_size() {
+    let scratch = Scratch::new();
+    let _ = scratch.get(0x80);
+    let _ = scratch.get(0x100);
 }
 
 #[test]

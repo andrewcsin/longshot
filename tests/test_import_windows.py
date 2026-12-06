@@ -29,6 +29,7 @@ def main():
     lookup=block(source,'Pool* pool_lookup(uint64_t guest, uint64_t size) {')
     chunking=source[source.index('uint64_t import_chunk() {'):source.index('Pool* pool_lookup(uint64_t guest, uint64_t size) {')]
     cache=block(source,'Pool* pool_of(uint64_t guest, uint64_t size) {')
+    guest_pool=block(source,'struct GuestPool {')   # (the pool table's entry and its lookups, which pool_lookup takes its pool by)
     prefetch=block(source,'void prefetch_chunks(uint64_t lo, uint64_t hi, uint64_t chunk) {')
     # (the table's only ways in and out, which keep the live imports' reach the scans stop at: gpu/vk/import_reach.h)
     reach_at=source.index('import_reach::Reach live_reach;')
@@ -57,7 +58,7 @@ static const auto& settings_start() {
 }
 #define CHECK(x) do { if(!(x)){std::fprintf(stderr,"FAIL:%d %s\\n",__LINE__,#x);std::exit(1);} }while(0)
 struct Pool { uint64_t lo=0,hi=0,range_lo=0,range_hi=0,address=0; bool prefetched=false,gpu_only=false,gpu_written=false; uint8_t trims=0; uint64_t trim_epoch=0; };
-struct GuestPool { uint64_t lo,hi; };
+'''+guest_pool+''';
 std::vector<GuestPool> guest_pools;
 std::map<uint64_t,Pool> imported;
 '''+reach+'\n'+table+'''

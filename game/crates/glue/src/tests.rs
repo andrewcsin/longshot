@@ -300,11 +300,12 @@ fn end_counts_live_and_finished_workers_once() {
     stop.send(()).unwrap();
     worker.join().unwrap();
     end();
+    // Each thread adds its counts to the totals every 256 calls and when it exits, with no lock: a worker still running
+    // at the first end has not added its one call yet, and the end after it exits counts that call once.
     let lines = fake::log_lines();
-    assert_eq!(
-        lines.iter().filter(|(_, line)| line.contains("matrix-quat: calls 1, answered 0, declined 1")).count(),
-        2
-    );
+    let with = |text: &str| lines.iter().filter(|(_, line)| line.contains(text)).count();
+    assert_eq!(with("matrix-quat: calls 0, answered 0, declined 0"), 1);
+    assert_eq!(with("matrix-quat: calls 1, answered 0, declined 1"), 1);
 }
 
 mod damping_tests {

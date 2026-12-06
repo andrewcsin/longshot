@@ -1415,6 +1415,27 @@ mod tests {
     const SPRINT_UNBOUND: [i32; 4] = [-1, 0, 7, 0x10];
 
     #[test]
+    fn a_new_profile_confirms_with_its_controllers_primary_face_button() {
+        let _one = lock(&FAKE_LINK);
+        use binds::{Set, control, pad};
+        use host_sys::fake::set_pad_device;
+        let face =
+            |d: &DocOptions| d.with_binds(|t| [t.binding(Set::Pad, control::A, 0), t.binding(Set::Pad, control::B, 0)]);
+        for controller in [1, 2, 3, 4] {
+            set_pad_device(controller);
+            assert_eq!(face(&doc("", &[])), [pad::SOUTH, pad::EAST], "PC-style controller {controller}");
+        }
+        let saved = doc("layout_preset=0\npad_a=1\npad_b=0\n", &[]);
+        assert_eq!(face(&saved), [pad::EAST, pad::SOUTH], "an explicit Nintendo layout stays");
+        let saved = doc("pad_a=3\n", &[]);
+        assert_eq!(face(&saved)[0], pad::NORTH, "an older file's manual binding stays");
+        set_pad_device(0);
+        assert_eq!(face(&doc("", &[])), [pad::EAST, pad::SOUTH], "Switch");
+        set_pad_device(5);
+        assert_eq!(face(&doc("", &[])), [pad::EAST, pad::SOUTH], "keyboard and mouse");
+    }
+
+    #[test]
     fn sprint_turned_on_is_saved_with_its_buttons() {
         let _one = lock(&FAKE_LINK);
         let d = doc("", &[]);

@@ -91,7 +91,7 @@ remove most of the replay, but changes every shader's bindings and is weeks of w
 then), and checks the plan as the replay goes; the recording is the same as without it but for timing: the walks delay
 the replay, so a condition the game did not snap can read memory written in the meantime, as with any slower replay.
 `=check-fault` leaves the texture binds out of the walk, so its check must find differences at the cuts after a texture
-bind: the control.
+bind that changes a slot: the control.
 
 - **One body for the state.** The state ops (`apply_state`) are the replay's own and the walk's: there is no second copy
   of what a bind does to drift from the first. Their logs run on the replay only.
@@ -100,11 +100,11 @@ bind: the control.
   (`occ_take` and `occ_counter_reset` with `plan`: nothing queued for the replay), and counts the uniform updates. It
   stops at an event wait: the replay checks a cut planned there, then walks again from after it as it comes to the
   wait (a wait changes nothing the walk reads; where it is not met and the replay may stop, it returns there and plans
-  again when it comes back; a synchronous replay logs it and goes on).
+  again when it comes back; a synchronous replay goes on).
 - **The render pass** is a model in the walk: a draw that is recorded, or a clear of some channel (its target taken as
-  bound), opens it; a barrier, a dispatch, a copy, a buffer or texture clear and an event signal end it. Where one of
-  those returns early (a draw with no target to draw to, say) the replay's pass stays as it was: the check counts the
-  cuts where the replay's pass was open and the plan's was not.
+  bound), opens it; a barrier, a dispatch, a copy, a buffer or texture clear and an event signal end it. Where the
+  replay's op returns early (a draw with no target to draw to, say) the two can differ: the check counts the cuts where
+  the replay's pass was open and the plan's was not.
 - **Conditions.** A render condition the game snapped at its submit carries its words: the cuts after it stay exact. One
   it did not snap reads live guest memory as the replay comes to it, and the stream, the GPU and the replay's own
   write-backs may write that memory before then: counter reports and the occlusion counts written over them
@@ -119,7 +119,7 @@ bind: the control.
 - **The check** (`plan_check`), at each planned cut the replay reaches: each member of `NvnState` but `grid` (which
   `dispatch()` writes before each dispatch reads it), the ubo generations, and the uniform updates since the walk began.
   Logged: the first 20 exact cuts that differ and the first 20 inexact ones, by the first member that does, and at
-  the 64th cut and every 5,000th a summary ("vk: part plan"): the walks and their time, the cuts planned and
+  the 64th cut and every 5,000th a summary ("vk: part plan"): the walks begun and their time, the cuts planned and
   reached, the same and the different (and how many of those were exact), the inexact ones, where the replay's pass
   was open and the plan's was not, how many of the replay's own part ends were where the plan had one (`plan_at`, once
   an op: a part end skip-tail made counts at its dispatch, the others at the op after them), and the skip-tail part ends
@@ -157,4 +157,4 @@ starts in has). A helper would take its cuts from the plan, not from `maybe_spli
   every state op in `apply_state` alone and `plan_at` once an op, with 2 controls (a member left out, a state op handled
   in `replay()` itself).
 - In the game: `RX_VK_PART_PLAN=check`, then the summary lines; `=check-fault` must report differences (where the game
-  binds textures, as every scene does).
+  binds a new texture to a slot, as every scene does).

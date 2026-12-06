@@ -477,6 +477,27 @@ fn the_palette_is_stored_and_x10_set() {
 }
 
 #[test]
+fn bone_weight_span_includes_the_last_record_and_clears_on_an_empty_call() {
+    let _g = test_start(Mode::On);
+    let mut c = bones_call();
+    const LAST: usize = 52; // The last weight is over a page beyond the first.
+    let active = fake::read(INPUTS, crate::layout::IN_RECORD);
+    fake::write(INPUTS, &[0; crate::layout::IN_RECORD]);
+    fake::write(INPUTS + (LAST * crate::layout::IN_RECORD) as u64, &active);
+    fake::write(HEADER + crate::layout::BONES_COUNT, &((LAST + 1) as u16).to_le_bytes());
+    let want = bones_kernel().expect("only the last record is active");
+    assert_eq!(run("animation.bones", &mut c), 1);
+    let last = OUTPUTS + (LAST * ffi::BONES_RECORD) as u64;
+    assert_eq!(fake::marks(), vec![(last, 4), (last + 0x10, 0x50)]);
+    assert_eq!(fake::read(OUTPUTS, want.len()), want);
+
+    fake::write(HEADER + crate::layout::BONES_COUNT, &0u16.to_le_bytes());
+    fake::write_u64(HEADER, u64::MAX);
+    assert_eq!(run("animation.bones", &mut c), 1);
+    assert_eq!(fake::marks().len(), 2);
+}
+
+#[test]
 fn the_world_matrices_and_the_bone_matrices_are_stored() {
     let _g = test_start(Mode::On);
     let mut c = world_call();

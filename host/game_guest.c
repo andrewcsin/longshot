@@ -85,6 +85,15 @@ int hos_mem_copy_out(uint64_t a, void *dst, uint64_t n) {
 #endif
 }
 
+/* Ordinary loads the replaced routine actually executes. Windows commit_on_touch checks the fault address
+   independently of the instruction's PC, so a reserved page commits here just as it does in the lift. */
+int hos_hook_read(uint64_t a, void *dst, uint64_t n) {
+    const void *src = hos_guest_range(a, n);
+    if (a < 0x100000 || !src || (n && !dst)) return 0;
+    if (n) memcpy(dst, src, (size_t)n);
+    return 1;
+}
+
 /* ---- what the host allocated for the game (hos_romfs_read's and hos_zs_read_romfs's buffers): freed by the C
    library that allocated it, which the Rust cannot be sure to share */
 void hos_free(void *p) { free(p); }

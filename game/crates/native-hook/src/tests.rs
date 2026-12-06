@@ -22,6 +22,28 @@ fn logged() -> Vec<String> {
 }
 
 #[test]
+fn hook_read_returns_the_current_bytes_or_declines() {
+    fake::reset();
+    fake::map(TOP - 16, 16);
+    let mut out = [0; 4];
+    for bytes in [[2, 3, 4, 5], [6, 7, 8, 9]] {
+        fake::write(TOP - 4, &bytes);
+        assert!(mem::hook_read(TOP - 4, &mut out));
+        assert_eq!(out, bytes);
+    }
+    assert!(!mem::hook_read(TOP - 3, &mut out));
+    assert!(!mem::hook_read(HEAP, &mut out));
+    assert!(!mem::hook_read(u64::MAX, &mut out));
+    assert!(!mem::hook_read(u64::MAX, &mut []));
+    assert!(!mem::hook_read(TOP, &mut []));
+    assert!(mem::hook_read(TOP - 1, &mut []));
+    fake::map(0x0f_fffc, 8);
+    assert!(!mem::hook_read(0x0f_ffff, &mut out));
+    assert!(!mem::hook_read(0x0f_ffff, &mut []));
+    assert!(mem::hook_read(0x10_0000, &mut out));
+}
+
+#[test]
 fn guest_ranges_at_64_gb_and_below_the_windows_top_resolve_whole_and_nothing_past_them() {
     fake::reset();
     fake::map(HEAP, 0x1000);

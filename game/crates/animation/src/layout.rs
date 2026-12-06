@@ -122,6 +122,8 @@ pub(crate) const BONES_POSE_X: usize = 0;
 pub(crate) const BONES_OUT_X: usize = 1;
 /// The header's record count (u16); its first word is the input records' address.
 pub(crate) const BONES_COUNT: u64 = 0x0a;
+/// The header's bytes the routine reads: through its mode byte at +0x0c (the kernel asks for these 13).
+pub(crate) const BONES_HEADER: u64 = 0x0d;
 /// An input record's bytes, and where its weight is (a float's bits).
 pub(crate) const IN_RECORD: usize = 80;
 pub(crate) const IN_WEIGHT: usize = 0x44;
@@ -130,3 +132,7 @@ pub(crate) const SKIP_BELOW: u32 = 0x3727_c5ac;
 /// An output record's header word (4 bytes), and the start of its scale, rows and translation (to its end).
 pub(crate) const OUT_HEADER: usize = 4;
 pub(crate) const OUT_BODY: usize = 0x10;
+/// An output record's three matrix rows, and its translation (to its end). A computed record's rows end in `+0`
+/// (each row's lane 3; bones SPEC.md 3.14 and 4); a record the two-row way stops at its zero tests keeps its old rows.
+pub(crate) const OUT_ROWS: usize = 0x20;
+pub(crate) const OUT_TRANSLATION: usize = 0x50;

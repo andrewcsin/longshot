@@ -10,10 +10,12 @@ use std::thread::LocalKey;
 use game_sites::SiteCx;
 use host_sys::ctx::Ctx;
 use native_hook::Regs;
+use native_hook::mem::overlaps;
 
 use crate::ffi::{self, BONES_MAX, BONES_RECORD, BonesCall, BonesResult};
 use crate::layout::{
-    BONES_COUNT, BONES_FN, BONES_OUT_X, BONES_POSE_X, IN_RECORD, IN_WEIGHT, OUT_BODY, OUT_HEADER, SKIP_BELOW,
+    BONES_COUNT, BONES_FN, BONES_HEADER, BONES_OUT_X, BONES_POSE_X, IN_RECORD, IN_WEIGHT, OUT_BODY, OUT_HEADER,
+    OUT_ROWS, OUT_TRANSLATION, SKIP_BELOW,
 };
 use crate::stats::{Piece, Reason};
 use crate::whole::{self, Region, Ret, Whole, peek};
@@ -44,10 +46,15 @@ fn kernel() -> Kernel {
     }
 }
 
-/// The staged answer and the input weights that select its writes, kept at their original record stride.
+/// The staged answer and the bytes the kernel read, kept at their original record strides: the input records and the
+/// output records' old bytes.
 pub(crate) struct Staged {
     res: BonesResult,
     scratch: Box<[u8]>,
+    /// The output records' old bytes as the kernel takes them: each header word of a record not skipped, read where the
+    /// routine reads it, and [`NOT_COMPUTED`] in its first row's last lane. The rest is never read from the guest and
+    /// never stored.
+    old: Box<[u8]>,
     inputs: Vec<[u8; IN_RECORD]>,
 }
 
@@ -58,17 +65,74 @@ fn skipped(record: &[u8; IN_RECORD]) -> bool {
     u32::from_le_bytes(record[IN_WEIGHT..IN_WEIGHT + 4].try_into().unwrap()) & 0x7fff_ffff < SKIP_BELOW
 }
 
-/// The bytes the routine stores in a record it does not skip: the header word, then the scale, the rows and the
-/// translation (offset, length); the 12 bytes between are never written.
-const STORED: [(usize, usize); 2] = [(0, OUT_HEADER), (OUT_BODY, BONES_RECORD - OUT_BODY)];
+/// Where a record's rows are told apart: the first row's last lane, which every computed record stores as `+0`.
+const ROW0_LANE3: usize = OUT_ROWS + 12;
+/// What the hook puts there before the kernel runs: still there after it, the record kept its old rows.
+const NOT_COMPUTED: [u8; 4] = [0xff; 4];
 
 thread_local! {
     static STAGED: RefCell<Staged> = RefCell::new(Staged {
         res: BonesResult::default(),
         scratch: vec![0; BONES_RECORD * BONES_MAX].into(),
+        old: vec![0; BONES_RECORD * BONES_MAX].into(),
         inputs: Vec::with_capacity(BONES_MAX),
     });
     static INSIDE: Cell<bool> = const { Cell::new(false) };
+    /// While the kernel runs: the pose header (read in place) and the two ranges it reads from the hook's copies
+    /// (guest address, bytes, host copy; none when the hook took none).
+    static SERVED: Cell<(u64, [(u64, u64, *const u8); 2])> = const { Cell::new((0, [(0, 0, core::ptr::null()); 2])) };
+}
+
+/// The bone kernel's read resolver: the hook's copies of the input records and of the output records' old bytes, the
+/// pose header in place ([`crate::range_const`]); null for anything else (the kernel declines).
+extern "C" fn served(a: u64, n: u64) -> *const core::ffi::c_void {
+    let (pose, copies) = SERVED.get();
+    if let Some(&(_, _, p)) = copies.iter().find(|&&(at, len, p)| at == a && len == n && !p.is_null()) {
+        return p.cast();
+    }
+    if a == pose && n <= BONES_HEADER { crate::range_const(a, n) } else { core::ptr::null() }
+}
+
+/// The bytes the kernel reads, read as the routine reads them, into `s.inputs` (the records) and `s.old`: the header's
+/// count and records' address; the weights, from the first through the last in one read (at an 80-byte stride every
+/// page of that span holds a weight the routine reads; the bytes between are the records' own); record 0's bytes
+/// before its weight when it is not skipped; and each header word of a record not skipped. The records' address, or
+/// `None` with nothing taken: the kernel then reads no records and declines by its own reason (no records it may
+/// read, too many, an output over the header or the records).
+fn take(pose: u64, out: u64, s: &mut Staged) -> Option<u64> {
+    let (mut count, mut addr) = ([0; 2], [0; 8]);
+    if !crate::read(pose, &mut addr) || !crate::read(pose.wrapping_add(BONES_COUNT), &mut count) {
+        return None;
+    }
+    let (n, records) = (usize::from(u16::from_le_bytes(count)), u64::from_le_bytes(addr));
+    if n == 0 {
+        return Some(records);
+    }
+    if n > BONES_MAX {
+        return None;
+    }
+    let (in_bytes, out_bytes) = ((IN_RECORD * n) as u64, (BONES_RECORD * n) as u64);
+    if overlaps(out, out_bytes, pose, BONES_HEADER) || overlaps(out, out_bytes, records, in_bytes) {
+        return None;
+    }
+    crate::guest(records, in_bytes)?;
+    crate::guest(out, out_bytes)?;
+    s.inputs.resize(n, [0; IN_RECORD]);
+    let end = (n - 1) * IN_RECORD + IN_WEIGHT + 4;
+    if !crate::read(records.wrapping_add(IN_WEIGHT as u64), &mut s.inputs.as_flattened_mut()[IN_WEIGHT..end]) {
+        return None;
+    }
+    if !skipped(&s.inputs[0]) && !crate::read(records, &mut s.inputs[0][..IN_WEIGHT]) {
+        return None;
+    }
+    for (i, _) in s.inputs.iter().enumerate().filter(|(_, record)| !skipped(record)) {
+        let rec = BONES_RECORD * i;
+        if !crate::read(out.wrapping_add(rec as u64), &mut s.old[rec..rec + OUT_HEADER]) {
+            return None;
+        }
+        s.old[rec + ROW0_LANE3..rec + ROW0_LANE3 + 4].copy_from_slice(&NOT_COMPUTED);
+    }
+    Some(records)
 }
 
 /// `f_814f9460`.
@@ -88,46 +152,55 @@ impl Whole for Bones {
         &INSIDE
     }
     fn answer(c: &Ctx, s: &mut Staged) -> Result<(), Reason> {
+        let (pose, out) = (c.x[BONES_POSE_X], c.x[BONES_OUT_X]);
+        s.inputs.clear();
+        let mut copies = [(0, 0, core::ptr::null()); 2];
+        match take(pose, out, s) {
+            Some(records) if !s.inputs.is_empty() => {
+                let n = s.inputs.len();
+                copies = [
+                    (records, (IN_RECORD * n) as u64, s.inputs.as_flattened().as_ptr()),
+                    (out, (BONES_RECORD * n) as u64, s.old.as_ptr()),
+                ];
+            }
+            Some(_) => {}
+            None => s.inputs.clear(),
+        }
         let call = BonesCall {
-            pose: c.x[BONES_POSE_X],
-            out: c.x[BONES_OUT_X],
+            pose,
+            out,
             fz: crate::fz(c.fpcr),
-            range: crate::range_const,
+            range: served,
             store: crate::store_ok,
             scratch: s.scratch.as_mut_ptr(),
             room: s.scratch.len(),
         };
         let mut why: c_int = 0;
         s.res = BonesResult::default();
-        if kernel()(&call, &mut s.res, &mut why) == 0 {
+        SERVED.set((pose, copies));
+        let done = kernel()(&call, &mut s.res, &mut why);
+        SERVED.set((0, [(0, 0, core::ptr::null()); 2]));
+        if done == 0 {
             return Err(Reason::Kernel(why));
         }
-        let n = usize::try_from(s.res.bytes).unwrap_or(usize::MAX).min(s.scratch.len()) / BONES_RECORD;
-        s.inputs.resize(n, [0; IN_RECORD]);
-        if n != 0 {
-            // (the input records the kernel read: in the window, apart from the output, unchanged since)
-            let mut addr = [0; 8];
-            if !crate::read(call.pose, &mut addr) {
-                return Err(Reason::Range);
-            }
-            let records = u64::from_le_bytes(addr);
-            crate::guest(records, (IN_RECORD * n) as u64).ok_or(Reason::Range)?;
-            // The full records passed the frame and window checks above. Weights are 80 bytes apart,
-            // so every page from the first weight through the last overlaps a weight we must read.
-            // Scan the local copy after hook_read releases its protection against guest decommit.
-            let end = (n - 1) * IN_RECORD + IN_WEIGHT + 4;
-            let weights = &mut s.inputs.as_flattened_mut()[IN_WEIGHT..end];
-            if !native_hook::mem::hook_read(records + IN_WEIGHT as u64, weights) {
-                return Err(Reason::Range);
-            }
+        // (the kernel read the hook's copies, of the count the hook read; a count changed under the call: lifted)
+        if s.res.bytes != (BONES_RECORD * s.inputs.len()) as u64 {
+            return Err(Reason::Range);
         }
         Ok(())
     }
+    /// For each record not skipped (by the weights the kernel read): its header word, its scale, its translation, and
+    /// its rows where the kernel computed them.
     fn writes(s: &Staged, f: &mut dyn FnMut(u64, &[u8])) {
         for (i, _) in s.inputs.iter().enumerate().filter(|(_, record)| !skipped(record)) {
-            let rec = BONES_RECORD * i;
-            for (off, len) in STORED {
-                f(s.res.at.wrapping_add((rec + off) as u64), &s.scratch[rec + off..rec + off + len]);
+            let rec = &s.scratch[BONES_RECORD * i..BONES_RECORD * (i + 1)];
+            let at = s.res.at.wrapping_add((BONES_RECORD * i) as u64);
+            f(at, &rec[..OUT_HEADER]);
+            if rec[ROW0_LANE3..ROW0_LANE3 + 4] == NOT_COMPUTED {
+                f(at.wrapping_add(OUT_BODY as u64), &rec[OUT_BODY..OUT_ROWS]);
+                f(at.wrapping_add(OUT_TRANSLATION as u64), &rec[OUT_TRANSLATION..]);
+            } else {
+                f(at.wrapping_add(OUT_BODY as u64), &rec[OUT_BODY..]);
             }
         }
     }

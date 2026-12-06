@@ -538,6 +538,23 @@ fn the_world_matrices_and_the_bone_matrices_are_stored() {
 }
 
 #[test]
+fn a_bone_record_stopped_at_its_zero_test_keeps_its_rows_unwritten() {
+    let _g = test_start(Mode::On);
+    let mut c = bones_call();
+    // record 0's second row all zeros: the two-row way stops after its moves (bones SPEC.md 3.3)
+    fake::write(INPUTS + 0x30, &[0; 16]);
+    let want = bones_kernel().expect("the kernel does this call");
+    assert_eq!(want[0x20..0x50], [0x33; 0x30], "the rows keep their old bytes");
+    assert_eq!(run("animation.bones", &mut c), 1);
+    assert_eq!(fake::read(OUTPUTS, 192), want);
+    assert_eq!(
+        fake::marks(),
+        vec![(OUTPUTS, 4), (OUTPUTS + 0x10, 0x10), (OUTPUTS + 0x50, 0x10)],
+        "the header word, the scale and the translation; not the rows the routine leaves"
+    );
+}
+
+#[test]
 fn an_output_inside_the_games_image_is_declined_before_any_store() {
     let _g = test_start(Mode::On);
     if !ffi::kernels_fma() {

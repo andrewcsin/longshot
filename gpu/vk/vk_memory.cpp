@@ -318,7 +318,8 @@ VkBufferUsageFlags pool_usage() { return kUsage | rt::scene_buffer_usage(); }
 // as before; dmabuf_piece_mb=<n>: pieces of at most n MB (to try the sparse path with the limit raised)
 struct UdmabufCreate { uint32_t memfd, flags; uint64_t offset, size; };
 constexpr unsigned long kUdmabufCreate = (1ul << 30) | (sizeof(UdmabufCreate) << 16) | ('u' << 8) | 0x42;   // (_IOW('u', 0x42, ...))
-int dmabuf_memfd = -2, dmabuf_dev = -1, dmabuf_failures = 0;
+int dmabuf_memfd = -2, dmabuf_dev = -1;   // (-2: not asked yet; asked once, import_dma_buf)
+std::atomic<int> dmabuf_failures{0};   // (the failures logged, the first 8: imports on several threads)
 uint64_t dmabuf_limit = 0;
 
 /// The memory of guest [lo, lo + size) as an imported dma-buf; VK_NULL_HANDLE when udmabuf or the import refused it
@@ -330,23 +331,25 @@ VkDeviceMemory dma_buf_memory(uint64_t lo, uint64_t size) {
             logf("vk: guest %#llx..%#llx: no udmabuf (errno %d)", (unsigned long long)lo, (unsigned long long)(lo + size), errno);
         return VK_NULL_HANDLE;
     }
-    static uint32_t type = UINT32_MAX;   // (the same for every dma-buf of the window: asked once)
-    if (type == UINT32_MAX) {
+    static std::atomic<uint32_t> type{UINT32_MAX};   // (the same for every dma-buf of the window: asked once, by whichever comes first)
+    uint32_t t = type.load(std::memory_order_relaxed);
+    if (t == UINT32_MAX) {
         VkMemoryFdPropertiesKHR fp{VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
         if (vkGetMemoryFdPropertiesKHR(dev.device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, fd, &fp) == VK_SUCCESS) {
-            for (uint32_t i = 0; i < dev.memory.memoryTypeCount && type == UINT32_MAX; i++)   // (host visible, coherent, first)
+            for (uint32_t i = 0; i < dev.memory.memoryTypeCount && t == UINT32_MAX; i++)   // (host visible, coherent, first)
                 if ((fp.memoryTypeBits >> i & 1) &&
                     (dev.memory.memoryTypes[i].propertyFlags & (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) ==
                         (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
-                    type = i;
-            for (uint32_t i = 0; i < dev.memory.memoryTypeCount && type == UINT32_MAX; i++)
-                if (fp.memoryTypeBits >> i & 1) type = i;
+                    t = i;
+            for (uint32_t i = 0; i < dev.memory.memoryTypeCount && t == UINT32_MAX; i++)
+                if (fp.memoryTypeBits >> i & 1) t = i;
         }
-        if (type == UINT32_MAX) {
+        if (t == UINT32_MAX) {
             close(fd);
             if (dmabuf_failures++ < 8) logf("vk: a dma-buf of guest memory has no memory type");
             return VK_NULL_HANDLE;
         }
+        type.store(t, std::memory_order_relaxed);   // (two threads asking at once find the same one)
     }
     VkImportMemoryFdInfoKHR im{VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR};
     im.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
@@ -357,7 +360,7 @@ VkDeviceMemory dma_buf_memory(uint64_t lo, uint64_t size) {
     VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     ai.pNext = &im;
     ai.allocationSize = size;
-    ai.memoryTypeIndex = type;
+    ai.memoryTypeIndex = t;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     const VkResult r = vkAllocateMemory(dev.device, &ai, nullptr, &memory);
     if (r != VK_SUCCESS) {   // (the fd is the caller's again when the import fails)
@@ -447,7 +450,9 @@ void radv_import_headroom(uint64_t bytes);
 
 bool import_dma_buf(uint64_t lo, uint64_t hi, Pool& p) {
     static uint64_t piece = 0;
-    if (dmabuf_memfd == -2) {
+    static std::once_flag asked;   // (the window, udmabuf and its limit: asked at the first import, on whichever thread it is)
+    std::call_once(asked, [] {
+        if (dmabuf_memfd != -2) return;   // (already settled: host pointers only)
         dmabuf_memfd = -1;
         typedef int (*MemfdFn)(void);
         const MemfdFn fn = env_on("RX_VK_NO_DMABUF") ? nullptr : (MemfdFn)dlsym(RTLD_DEFAULT, "hos_posix_guest_memfd");
@@ -478,7 +483,7 @@ bool import_dma_buf(uint64_t lo, uint64_t hi, Pool& p) {
             logf("vk: dma-bufs of at most %llu MB (udmabuf's limit %llu MB); larger pools %s", (unsigned long long)(piece >> 20),
                  (unsigned long long)(dmabuf_limit >> 20),
                  dev.sparse_buffers ? "are several, in a sparse buffer" : "are host-pointer imports (no sparse binding)");
-    }
+    });
     if (dmabuf_memfd < 0 || (lo & 4095) || (hi & 4095)) return false;
     if (hi - lo > piece && !dev.sparse_buffers) return false;
     radv_import_headroom(hi - lo);
@@ -509,8 +514,8 @@ bool import_dma_buf(uint64_t lo, uint64_t hi, Pool& p) {
     if (env_on("RX_VK_LOG_ADDR"))   // (as import_pool's: which buffer a device fault's address is in)
         logf("vk: addr dma-buf %#llx..%#llx at gpu %#llx..%#llx", (unsigned long long)lo, (unsigned long long)hi,
              (unsigned long long)p.address, (unsigned long long)(p.address + (hi - lo)));
-    static int64_t n = 0, bytes = 0, sparse = 0;
-    n++, bytes += (int64_t)(hi - lo), sparse += !p.pieces.empty();
+    static std::atomic<int64_t> made{0}, total{0}, in_pieces{0};   // (imports on several threads)
+    const int64_t n = ++made, bytes = total += (int64_t)(hi - lo), sparse = in_pieces += !p.pieces.empty();
     if (n <= 4 || n % 64 == 0 || (!p.pieces.empty() && sparse <= 4))
         logf("vk: pool %#llx..%#llx a dma-buf%s (%lld so, %lld in pieces, %lld MB)", (unsigned long long)lo, (unsigned long long)hi,
              p.pieces.empty() ? "" : "s in a sparse buffer", (long long)n, (long long)sparse, (long long)(bytes >> 20));
@@ -540,7 +545,7 @@ bool import_pool(uint64_t lo, uint64_t hi, Pool& p) {
         ~Report() {
             if (e.time_since_epoch().count() == 0) return;
             const double total = std::chrono::duration<double, std::milli>(e - a).count();
-            static int logged;
+            static std::atomic<int> logged;   // (imports on several threads: the background importer's too)
             if (total < 2.0 || logged++ >= 12) return;
             auto ms = [](clk::time_point x, clk::time_point y) { return std::chrono::duration<double, std::milli>(y - x).count(); };
             logf("vk: import %.1f ms: commit+properties %.1f, buffer %.1f, allocate %.1f, bind+address %.1f", total, ms(a, b),
@@ -972,8 +977,8 @@ void memory_sync() {
 namespace {
 constexpr uint64_t kPageShift = 12, kChunkPages = 1u << 16, kRegionPages = 512;
 constexpr uint64_t kPages = 1ull << 27;
-std::vector<std::unique_ptr<uint64_t[]>> gen_chunks(kPages / kChunkPages);
-std::vector<uint64_t> region_gen(kPages / kRegionPages);
+std::vector<std::atomic<uint64_t*>> gen_chunks(kPages / kChunkPages);   // (each made by its first stamp, on any thread: stamp_page)
+std::vector<uint64_t> region_gen(kPages / kRegionPages);   // (raised by stamps on several threads: region_gen_raise; read by load_gen)
 // (and the generation every page of a region was written at, at least: a large stamp (a storage buffer a dispatch may
 // write, hundreds of MB) marks whole regions, not 512 pages each; it took dispatches 8-150 ms)
 std::vector<uint64_t> region_full(kPages / kRegionPages);
@@ -983,8 +988,13 @@ inline uint64_t load_gen(uint64_t& x) {
 inline void store_gen(uint64_t& x, uint64_t v) {
     std::atomic_ref<uint64_t>(x).store(v, std::memory_order_release);
 }
+inline void region_gen_raise(uint64_t r, uint64_t g) {   // (never lowered: of two stamps at once the newer stays)
+    std::atomic_ref<uint64_t> v(region_gen[r]);
+    uint64_t was = v.load(std::memory_order_relaxed);
+    while (was < g && !v.compare_exchange_weak(was, g, std::memory_order_release, std::memory_order_relaxed)) {}
+}
 inline uint64_t page_gen(uint64_t p) {
-    const auto& c = gen_chunks[p / kChunkPages];
+    uint64_t* const c = gen_chunks[p / kChunkPages].load(std::memory_order_acquire);
     return std::max(c ? load_gen(c[p % kChunkPages]) : uint64_t{0}, load_gen(region_full[p / kRegionPages]));
 }
 std::atomic<uint64_t> gen_now{1};   // (stamped from the replay's threads, the captures' and the submit's)
@@ -1006,13 +1016,15 @@ std::mutex collect_mu;
 
 void stamp_page(uint64_t p, uint64_t g) {
     if (p >= kPages) return;
-    auto& c = gen_chunks[p / kChunkPages];
-    if (!c) {
-        c.reset(new uint64_t[kChunkPages]);
-        std::fill(c.get(), c.get() + kChunkPages, uint64_t{0});
+    std::atomic<uint64_t*>& chunk = gen_chunks[p / kChunkPages];
+    uint64_t* c = chunk.load(std::memory_order_acquire);
+    if (!c) {   // (the chunk's first stamp: two threads stamping it at once make one, the other's copy goes)
+        uint64_t* const made = new uint64_t[kChunkPages]();
+        if (chunk.compare_exchange_strong(c, made, std::memory_order_acq_rel)) c = made;
+        else delete[] made;
     }
     store_gen(c[p % kChunkPages], g);
-    region_gen[p / kRegionPages] = g;
+    region_gen_raise(p / kRegionPages, g);
 }
 } // namespace
 
@@ -1150,7 +1162,7 @@ bool memory_written_since(uint64_t guest, uint64_t size, uint64_t gen) {
     if (!size) return false;
     const uint64_t p0 = guest >> kPageShift, p1 = std::min((guest + size - 1) >> kPageShift, kPages - 1);
     for (uint64_t r = p0 / kRegionPages; r <= p1 / kRegionPages; r++) {
-        if (region_gen[r] <= gen) continue;
+        if (load_gen(region_gen[r]) <= gen) continue;
         if (load_gen(region_full[r]) > gen) return true;
         const uint64_t a = std::max(p0, r * kRegionPages), b = std::min(p1, r * kRegionPages + kRegionPages - 1);
         for (uint64_t p = a; p <= b; p++)
@@ -1162,7 +1174,7 @@ void memory_written_runs(uint64_t guest, uint64_t size, uint64_t gen, std::vecto
     if (!size) return;
     const uint64_t p0 = guest >> kPageShift, p1 = std::min((guest + size - 1) >> kPageShift, kPages - 1);
     for (uint64_t r = p0 / kRegionPages; r <= p1 / kRegionPages; r++) {
-        if (region_gen[r] <= gen) continue;
+        if (load_gen(region_gen[r]) <= gen) continue;
         const uint64_t a = std::max(p0, r * kRegionPages), b = std::min(p1, r * kRegionPages + kRegionPages - 1);
         for (uint64_t p = a; p <= b; p++) {
             if (page_gen(p) <= gen) continue;
@@ -1296,7 +1308,7 @@ void memory_stamp(uint64_t guest, uint64_t size) {
             if (const char* e = getenv("RX_VK_LOG_STAMP")) sscanf(e, "%llx:%llx", &a, &b);
             return std::pair<uint64_t, uint64_t>{a, b};
         }();
-        static int logged;
+        static std::atomic<int> logged;   // (stamps on several threads)
         if (range.second && guest < range.second && guest + size > range.first && logged++ < 300)
             logf("vk: stamp %#llx +%#llx (gen %llu) from %p", (unsigned long long)guest, (unsigned long long)size, (unsigned long long)(gen_now + 1),
                  __builtin_return_address(0));
@@ -1307,7 +1319,7 @@ void memory_stamp(uint64_t guest, uint64_t size) {
     for (uint64_t p = p0; p <= p1;) {
         if (p % kRegionPages == 0 && p + kRegionPages - 1 <= p1) {   // (a whole region)
             store_gen(region_full[p / kRegionPages], g);
-            region_gen[p / kRegionPages] = g;
+            region_gen_raise(p / kRegionPages, g);
             p += kRegionPages;
             continue;
         }
@@ -5600,7 +5612,7 @@ void mirror_sync(Pool& p) {
     const uint64_t end_page = (p.hi + 4095) >> kPageShift;
     const bool note_writes = memory_wb_followed(p.lo, p.hi);   // (wb_learn.h: once a pool, not a page)
     for (uint64_t page = p.lo >> kPageShift; page < end_page;) {
-        if (region_gen[page / kRegionPages] <= p.synced_gen) {   // (a clean 2 MB region, or its rest when the pool starts in it)
+        if (load_gen(region_gen[page / kRegionPages]) <= p.synced_gen) {   // (a clean 2 MB region, or its rest when the pool starts in it)
             page = std::min(end_page, (page / kRegionPages + 1) * kRegionPages);
             continue;
         }
@@ -7374,7 +7386,7 @@ bool mirror_make(Pool& pool) {
                     parts.push_back({a - r.lo, a - p->lo, b - a});
                 else
                     from_guest = mirror_inherit::runs(a, b, r.lo, p->lo, kPageShift, kRegionPages,
-                                                      [&](uint64_t region) { return region_gen[region] <= synced; },
+                                                      [&](uint64_t region) { return load_gen(region_gen[region]) <= synced; },
                                                       [&](uint64_t page) {
                                                           return page_gen(page) <= synced ||
                                                                  (protect_bare_on() && prot_page_since(page, synced));

@@ -2,6 +2,7 @@
 // it has left. Plain C++, no Vulkan: tests/test_startup_progress.py compiles it on its own.
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -272,6 +273,45 @@ struct PrepareWork {
         return (size_t)(work * programs / whole);
     }
 };
+
+/// (longshot) What a `--prepare-shaders` run tells the builder besides its `@@progress` (the weighted bar): the real counts, for
+/// the text RecompLauncher shows ("Preparing shaders · 5,000 of 65,000 programs"; build-driver shaders.rs reads them).
+///   @@counts programs|predicted|noted <done> <total>   shader programs done, the predicted pipelines, the noted pipelines
+///   @@phase <text>                                     a phase with no total yet (reading the notes, saving the cache)
+/// A bar that has not moved a thousandth still moves a count, so they are lines of their own, at most one every 0.25 s, and
+/// at once when a part changes or its count is complete.
+struct PrepareCountsLine {
+    static constexpr double kEvery = 0.25;   // (seconds between two lines of one part)
+    int part = -1;
+    size_t done = 0, total = 0;
+    double said_at = -1e9;
+    /// Whether `part`'s count (`d` of `t`) is to be said at `now` seconds; remembers it when it is
+    bool due(int p, size_t d, size_t t, double now) {
+        if (!t) return false;
+        d = std::min(d, t);
+        const bool changed = p != part || t != total, finished = d == t && (done != t || changed);
+        if (!changed && !finished && (d == done || now - said_at < kEvery)) return false;
+        part = p, done = d, total = t, said_at = now;
+        return true;
+    }
+};
+
+/// The `@@counts` line for part `part` (0 the shader programs, 1 the predicted pipelines, 2 the noted ones) into `buf`
+inline int prepare_counts_text(char* buf, size_t n, int part, size_t done, size_t total) {
+    static const char* const names[3] = {"programs", "predicted", "noted"};
+    return std::snprintf(buf, n, "@@counts %s %zu %zu", names[part < 0 ? 0 : part > 2 ? 2 : part], done, total);
+}
+
+/// prepare_run's actual count of the shader programs prepared, apart from the weighted bar (PrepareWork::done counts work, a
+/// compute program's driver compiles at the cost of fifteen graphics programs). Each program's three translations are three of
+/// prepare_run's steps, so a program is done when its third step is: steps / 3
+struct PrepareProgramsDone {
+    std::atomic<size_t> done{0}, total{0};
+};
+inline PrepareProgramsDone& prepare_programs_done() {
+    static PrepareProgramsDone d;
+    return d;
+}
 
 /// The screen for a state. The first second shows the wordmark alone: a start with next to nothing to prepare is over by then
 inline StartupView startup_view(const StartupState& s) {

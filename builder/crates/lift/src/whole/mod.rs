@@ -1098,6 +1098,7 @@ pub fn run_with(o: &LiftOptions, r: &Reporter) -> Result<(LiftOutcome, Option<Ar
                     let failed = done.is_err();
                     results.lock().expect("a worker panicked").push(done);
                     let n = finished.fetch_add(1, Ordering::Relaxed) + 1;
+                    r.units(n, todo.len());
                     r.progress(n as f64 / todo.len() as f64);
                     if failed {
                         next.store(todo.len(), Ordering::Relaxed); // (the others stop after their unit)

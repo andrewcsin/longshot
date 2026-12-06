@@ -10,7 +10,7 @@ use game_sites::{SiteCx, SiteFn, SiteId};
 use native_hook::{
     Mode, Regs, check,
     declines::{Key, Table, Why},
-    stats::{Lines, Totals},
+    stats::{Lines, Local, Totals},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -112,7 +112,8 @@ const ANSWER: usize = REASONS.len();
 const COMPARE: usize = ANSWER + 1;
 const MISMATCH: usize = COMPARE + 1;
 const OPEN: usize = MISMATCH + 1;
-// Increment directly so the final line includes even a worker's last call before shutdown.
+// Each thread counts its calls in its own table (LOCAL) and adds it to these every FLUSH_CALLS calls; check mode's
+// comparisons, mismatches and open answers go straight in.
 static STATS: Totals<7, { OPEN + 1 }> = Totals::new();
 static MODE: AtomicU8 = AtomicU8::new(u8::MAX);
 const UNLOGGED: u8 = 4;
@@ -153,14 +154,21 @@ impl Pending {
     }
 }
 thread_local! {
-    static CALLS_SINCE_CLOCK: Cell<u32> = const { Cell::new(0) };
+    static LOCAL: RefCell<Local<7, { OPEN + 1 }>> = const { RefCell::new(Local::new()) };
     static INSIDE: Cell<bool> = const { Cell::new(false) };
     static PENDING: RefCell<Vec<Pending>> = const { RefCell::new(Vec::new()) };
 }
 fn decline(site: Site, why: &str) -> i32 {
     let i = REASONS.iter().position(|&s| s == why).unwrap_or(REASONS.len() - 2);
-    STATS.add(site.piece(), i, 1);
+    tally(site.piece(), i);
     0
+}
+fn tally(piece: usize, what: usize) {
+    LOCAL.with_borrow_mut(|l| l.count(piece, what, 1));
+}
+/// This thread's counts into the totals.
+fn flush() {
+    LOCAL.with_borrow_mut(|l| l.flush(&STATS));
 }
 #[inline(always)]
 fn enter<const CHECK: bool>(site: Site, cx: &mut SiteCx<'_, '_>) -> i32 {
@@ -172,14 +180,15 @@ fn enter<const CHECK: bool>(site: Site, cx: &mut SiteCx<'_, '_>) -> i32 {
     if bypass {
         return 0;
     }
-    let calls = CALLS_SINCE_CLOCK.get() + 1;
-    if calls == native_hook::stats::FLUSH_CALLS {
-        CALLS_SINCE_CLOCK.set(0);
-        if STATS.log_due() {
-            log_totals();
+    let due = LOCAL.with_borrow_mut(|l| {
+        let due = l.call_done();
+        if due {
+            l.flush(&STATS);
         }
-    } else {
-        CALLS_SINCE_CLOCK.set(calls);
+        due
+    });
+    if due && STATS.log_due() {
+        log_totals();
     }
     if CHECK {
         return compare(site, cx);
@@ -188,7 +197,7 @@ fn enter<const CHECK: bool>(site: Site, cx: &mut SiteCx<'_, '_>) -> i32 {
     if let Err(w) = run_native(site, cx) {
         return decline(site, if memory::refused_image() { "image" } else { w });
     }
-    STATS.add(site.piece(), ANSWER, 1);
+    tally(site.piece(), ANSWER);
     memory::mark();
     1
 }
@@ -454,6 +463,8 @@ pub fn end() {
     if mode(false) == Mode::Off {
         return;
     }
+    // Other workers' last calls since their latest flush (fewer than FLUSH_CALLS each) are not in the closing line.
+    flush();
     log_totals();
 }
 fn log_totals() {

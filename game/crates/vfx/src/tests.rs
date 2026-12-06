@@ -10,6 +10,15 @@ thread_local! {
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const BASE: u64 = 1 << 36;
 const LIMIT: u64 = 1 << 39;
+// The counts with this thread's own table added in: a test's calls run on its thread.
+fn total(piece: usize, what: usize) -> i64 {
+    flush();
+    STATS.get(piece, what)
+}
+fn reset_stats() {
+    LOCAL.with_borrow_mut(Local::reset);
+    STATS.reset();
+}
 fn locked() -> std::sync::MutexGuard<'static, ()> {
     SERIAL.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -154,7 +163,7 @@ fn callbacks_and_comparison_on_high_guest_memory() {
             );
         }
     }
-    STATS.reset();
+    reset_stats();
     for (base, fpcr) in [(BASE, 0), (LIMIT - 0x8000, 1 << 24)] {
         for (piece_index, piece) in PIECES.iter().enumerate() {
             for &(name, _, _) in piece.heads {
@@ -171,7 +180,7 @@ fn callbacks_and_comparison_on_high_guest_memory() {
                 c.fpcr = fpcr;
                 MODE.store(Mode::Check as u8, Relaxed);
                 let before = fake::read(base, 0x8000);
-                let compared = STATS.get(piece_index, COMPARE);
+                let compared = total(piece_index, COMPARE);
                 if name == "vfx.gravity" {
                     fake::add_function(layout::GRAVITY, move |_| {
                         fake::write(base, &expected);
@@ -192,12 +201,12 @@ fn callbacks_and_comparison_on_high_guest_memory() {
                     run(&tail, &mut c);
                     run(&tail, &mut c); // no outstanding call on this path
                 }
-                assert_eq!(STATS.get(piece_index, COMPARE), compared + i64::from(answered), "{name}");
-                assert_eq!(STATS.get(piece_index, MISMATCH), 0, "{name}");
+                assert_eq!(total(piece_index, COMPARE), compared + i64::from(answered), "{name}");
+                assert_eq!(total(piece_index, MISMATCH), 0, "{name}");
             }
         }
     }
-    STATS.reset();
+    reset_stats();
     MODE.store(Mode::On as u8, Relaxed);
     let base = 1 << 36;
     let mut c = fixture(base);
@@ -207,7 +216,7 @@ fn callbacks_and_comparison_on_high_guest_memory() {
     assert_eq!(run("vfx.clocks", &mut c), 1);
     fake::set_image_span(base + PRIMARY, base + PRIMARY + 4);
     assert_eq!(run("vfx.clocks", &mut c), 0);
-    assert_eq!(STATS.get(2, REASONS.iter().position(|&s| s == "image").unwrap()), 1);
+    assert_eq!(total(2, REASONS.iter().position(|&s| s == "image").unwrap()), 1);
     fake::set_image_span(0, 0);
     fake::set_switch("HOS_NATIVE_VFX", "check");
     MODE.store(u8::MAX, Relaxed);
@@ -249,13 +258,13 @@ fn callbacks_and_comparison_on_high_guest_memory() {
     fake::write_u64(base + MASK, 0); // The translated pass clears this field.
     run("vfx.clocksEnd", &mut c);
     ECALC.set(None);
-    assert_eq!(STATS.get(2, MISMATCH), 1);
-    assert_eq!(STATS.get(2, COMPARE), 1);
+    assert_eq!(total(2, MISMATCH), 1);
+    assert_eq!(total(2, COMPARE), 1);
     run("vfx.clocks", &mut c);
     run("vfx.clocks", &mut c);
     run("vfx.clocksEnd", &mut c);
-    assert_eq!(STATS.get(2, OPEN), 1);
-    assert_eq!(STATS.get(2, MISMATCH), 1);
+    assert_eq!(total(2, OPEN), 1);
+    assert_eq!(total(2, MISMATCH), 1);
     end();
     assert!(fake::log_lines().iter().any(|(_, l)| l.contains("vfx declines ecalc") && l.contains("image")));
     for piece in &PIECES {
@@ -272,9 +281,9 @@ fn declined(name: &str, why: &str, prepare: impl FnOnce(&mut Ctx)) {
     let marks = fake::marks();
     let piece = PIECES.iter().position(|p| p.heads.iter().any(|(n, _, _)| *n == name)).unwrap();
     let reason = REASONS.iter().position(|s| *s == why).unwrap();
-    let before = STATS.get(piece, reason);
+    let before = total(piece, reason);
     assert_eq!(run(name, &mut c), 0, "{name} should decline {why}");
-    assert_eq!(STATS.get(piece, reason), before + 1, "{name} decline reason {why}");
+    assert_eq!(total(piece, reason), before + 1, "{name} decline reason {why}");
     assert_eq!(regs, (c.x, c.vreg, c.fpcr, c.fpsr, c.n, c.z, c.c, c.v));
     assert_eq!(old, fake::read(BASE, 0x8000));
     assert_eq!(marks, fake::marks());
@@ -502,9 +511,9 @@ fn check_detects_missing_rotation_creation_and_velocity_writes() {
         run(head, &mut c);
         fake::write(BASE, &published);
         fake::write(BASE + omitted, &old);
-        let before = STATS.get(site.piece(), MISMATCH);
+        let before = total(site.piece(), MISMATCH);
         run(tail, &mut c);
-        assert_eq!(STATS.get(site.piece(), MISMATCH), before + 1, "{head}");
+        assert_eq!(total(site.piece(), MISMATCH), before + 1, "{head}");
     }
 }
 
@@ -541,9 +550,9 @@ fn check_detects_live_register_status_and_publication_faults() {
         } else {
             fake::write_u32(c.x[22] + layout::INTERVAL, 0x40a12345);
         }
-        let before = STATS.get(5, MISMATCH);
+        let before = total(5, MISMATCH);
         run(tail, &mut c);
-        assert_eq!(STATS.get(5, MISMATCH), before + 1, "{head} {x:?} {v:?}");
+        assert_eq!(total(5, MISMATCH), before + 1, "{head} {x:?} {v:?}");
     }
     for (site, integers, first_vector) in [
         (Site::CreateIndex, &[28][..], 8),
@@ -568,7 +577,7 @@ fn check_detects_live_register_status_and_publication_faults() {
         [("vfx.pemit", "vfx.pemitEnd", BASE + 0x6000, 1), ("vfx.gravity", "", BASE + layout::FORCE, 0)]
     {
         let mut c = at_site(name, BASE);
-        let before = STATS.get(p, MISMATCH);
+        let before = total(p, MISMATCH);
         if tail.is_empty() {
             fake::add_function(layout::GRAVITY, move |_| {
                 fake::write(addr, &[0x55; 16]);
@@ -580,7 +589,7 @@ fn check_detects_live_register_status_and_publication_faults() {
             fake::write(addr, &[0x55; 4]);
             run(tail, &mut c);
         }
-        assert_eq!(STATS.get(p, MISMATCH), before + 1);
+        assert_eq!(total(p, MISMATCH), before + 1);
     }
 }
 
@@ -591,41 +600,41 @@ fn check_pairs_recursion_shared_exits_and_abandoned_frames() {
     PENDING.with_borrow_mut(Vec::clear);
     let mut c = at_site("vfx.clocks", BASE);
     let outer = c.x[31];
-    let before = STATS.get(2, COMPARE);
+    let before = total(2, COMPARE);
     run("vfx.clocks", &mut c);
     c.x[31] -= 0x200;
     run("vfx.clocks", &mut c);
     assert_eq!(PENDING.with_borrow(Vec::len), 2);
     c.x[31] -= 0x200;
     run("vfx.clocksEnd", &mut c);
-    assert_eq!(STATS.get(2, COMPARE), before);
+    assert_eq!(total(2, COMPARE), before);
     c.x[31] = outer;
     run("vfx.updateReturn", &mut c);
     assert_eq!(PENDING.with_borrow(Vec::len), 1);
     run("vfx.clocksEnd", &mut c);
-    assert_eq!(STATS.get(2, COMPARE), before + 1);
+    assert_eq!(total(2, COMPARE), before + 1);
     run("vfx.clocks", &mut c);
     c.x[31] += 0x100;
     run("vfx.updateReturn", &mut c);
     c.x[31] = outer;
     run("vfx.clocksEnd", &mut c);
-    assert_eq!(STATS.get(2, COMPARE), before + 1);
+    assert_eq!(total(2, COMPARE), before + 1);
 
     let mut c = at_site("vfx.rows1", BASE);
-    let before = STATS.get(3, COMPARE);
+    let before = total(3, COMPARE);
     run("vfx.rows1", &mut c);
     run("vfx.rows2", &mut c);
     assert_eq!(PENDING.with_borrow(Vec::len), 2);
     run("vfx.rowsEnd", &mut c);
-    assert_eq!(STATS.get(3, COMPARE), before + 2);
+    assert_eq!(total(3, COMPARE), before + 2);
     let mut c = at_site("vfx.reschedule", BASE);
     c.x[8] = c.x[22];
-    let before = STATS.get(5, COMPARE);
+    let before = total(5, COMPARE);
     run("vfx.reschedule", &mut c);
     run("vfx.advance", &mut c);
     assert_eq!(PENDING.with_borrow(Vec::len), 2);
     run("vfx.timeEnd", &mut c);
-    assert_eq!(STATS.get(5, COMPARE), before + 2);
+    assert_eq!(total(5, COMPARE), before + 2);
 }
 
 #[test]
@@ -668,7 +677,7 @@ fn diagnostic_grants_and_host_float_control() {
     let mut c = fixture(BASE);
     MODE.store(Mode::On as u8, Relaxed);
     let reason = REASONS.iter().position(|s| *s == "mxcsr").unwrap();
-    let before = STATS.get(2, reason);
+    let before = total(2, reason);
     unsafe {
         std::arch::asm!("ldmxcsr [{}]",in(reg) &different,options(nostack));
     }
@@ -677,7 +686,7 @@ fn diagnostic_grants_and_host_float_control() {
         std::arch::asm!("ldmxcsr [{}]",in(reg) &saved,options(nostack));
     }
     assert_eq!(result, 0);
-    assert_eq!(STATS.get(2, reason), before + 1);
+    assert_eq!(total(2, reason), before + 1);
 }
 
 #[test]
@@ -722,8 +731,8 @@ fn velocity_declines_and_patch_coverage() {
         fake::write_u32(BASE + 0x1100 + 0x38 * 4, f32::MIN_POSITIVE.to_bits());
         fake::write_u32(BASE + 0x5000 + 0x3a0, 1.0f32.to_bits() - 1);
         let ix = REASONS.iter().position(|&s| s == "value").unwrap();
-        let prior = STATS.get(6, ix);
+        let prior = total(6, ix);
         assert_eq!(run(name, &mut c), i32::from(!fz));
-        assert_eq!(STATS.get(6, ix) - prior, i64::from(fz));
+        assert_eq!(total(6, ix) - prior, i64::from(fz));
     }
 }

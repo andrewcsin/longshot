@@ -4,14 +4,18 @@
 //! A hook works on a copy: in check mode the kernel's answer goes into a copy the lifted code's is compared with, and on
 //! the plain path the copy is put back whole (the registers the answer did not write are put back as they were).
 //!
-//! The float status: a kernel runs with flush to zero as the guest thread has it (FPCR.FZ, [`Regs::fz`]), and the
-//! cumulative flags it raises are ORed into the guest's FPSR ([`Regs::raise`], then [`Regs::put_fpsr`]), as the Arm's
-//! float operations leave them: a flag once set stays set until the game clears it.
+//! The float status: a kernel runs with flush to zero as the guest thread has it (FPCR.FZ, [`Regs::fz`]), under the
+//! float-mode gate ([`Regs::fpcr_plain`]). FPSR is never written: the lift computes the game's floats by the host's
+//! model (builder/crates/sem/src/fp.rs), which raises none of FPSR's cumulative flags, so a hook raises none either. An
+//! area tells its kernels that every cumulative flag is set already ([`FPSR_FLAGS`], so they have none to follow) and
+//! puts nothing they report into FPSR: the cloth's rule (cloth/src/lib.rs, `gate_open`). Check mode still compares
+//! FPSR ([`crate::check::fpsr_diff`]), which holds the hook to that.
 
 use game_sites::SiteCx;
 use host_sys::ctx::Ctx;
 
-/// FPSR's cumulative float flags: IOC, DZC, OFC, UFC, IXC (bits 0 to 4) and IDC (bit 7).
+/// FPSR's cumulative float flags: IOC, DZC, OFC, UFC, IXC (bits 0 to 4) and IDC (bit 7). What an area tells a kernel
+/// is set already, so that it has none to raise (the module's float status).
 pub const FPSR_FLAGS: u32 = 0x9f;
 
 /// The bits of FPCR a kernel written for the Arm's default float mode with flush to zero does not follow: FIZ, AH and
@@ -53,8 +57,8 @@ impl Regs {
         }
     }
 
-    /// The X and V registers put back into `c` (the flags and the float registers are not written: FPSR is
-    /// [`Regs::store_fpsr`]'s).
+    /// The X and V registers put back into `c` (NZCV, FPCR and FPSR are not written: they stay as they were at the
+    /// site).
     ///
     /// # Safety
     ///
@@ -65,16 +69,6 @@ impl Regs {
             (*c).x = self.x;
             (*c).vreg = self.v;
         }
-    }
-
-    /// FPSR put back into `c`.
-    ///
-    /// # Safety
-    ///
-    /// As [`Regs::load`].
-    pub unsafe fn store_fpsr(&self, c: *mut Ctx) {
-        // SAFETY: the caller's.
-        unsafe { (*c).fpsr = self.fpsr };
     }
 
     /// The registers at the running hook's site.
@@ -88,12 +82,6 @@ impl Regs {
     pub fn put(&self, cx: &mut SiteCx<'_, '_>) {
         // SAFETY: as in `of`.
         unsafe { self.store(ctx(cx)) }
-    }
-
-    /// FPSR put back at the running hook's site, as [`Regs::store_fpsr`].
-    pub fn put_fpsr(&self, cx: &mut SiteCx<'_, '_>) {
-        // SAFETY: as in `of`.
-        unsafe { self.store_fpsr(ctx(cx)) }
     }
 
     /// The low 32 bits of X register `n`.
@@ -112,12 +100,6 @@ impl Regs {
     #[must_use]
     pub fn fpcr_plain(&self) -> bool {
         self.fpcr & FPCR_NOT_PLAIN == 0
-    }
-
-    /// The cumulative float flags among `flags` ([`FPSR_FLAGS`]) ORed into FPSR: what a kernel raised, added to what
-    /// was set (none cleared).
-    pub fn raise(&mut self, flags: u32) {
-        self.fpsr |= u64::from(flags & FPSR_FLAGS);
     }
 
     /// Q register `r` from four 32-bit lanes.

@@ -2531,8 +2531,20 @@ int dlss_fg_frames(VkCommandBuffer cmd, VkImage color, VkImageView color_view, V
 void dlss_fg_idle() {
     Fg& g = fgs();
     if (!g.held.load(std::memory_order_relaxed)) return;
-    std::lock_guard lk(g.mu);
-    if (g.feature) fg_release(g), logf("vk: DLSS Frame Gen (NGX): frame generation Off or Auto: its feature let go");
+    NVSDK_NGX_Handle* feature = nullptr;
+    {
+        std::lock_guard lk(g.mu);
+        if (!g.feature) return;
+        feature = g.feature;
+        g.feature = nullptr;
+        g.held = false;
+        g.fw = g.fh = 0;
+    }
+    // (freed once the GPU is done with every frame that used it, as dlss_fg_let_go does at the exit, rather than with the
+    // device idle here on the present's path: 39-69 ms at each Off or Auto's 0 (vk_framegen.h). Outside g.mu: the chain's
+    // lock, which temporal_later_unheld takes, is taken before g.mu where both are held (temporal_idle, dlss_fg_let_go))
+    temporal_later_unheld([feature] { NVSDK_NGX_VULKAN_ReleaseFeature(feature); });
+    logf("vk: DLSS Frame Gen (NGX): frame generation Off or Auto: its feature let go");
 }
 
 void dlss_fg_let_go() {

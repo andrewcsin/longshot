@@ -59,7 +59,8 @@ def main():
 
     later = block(temporal, "void later(std::function<void()> f) {")
     free_dead = block(temporal, "void free_dead(bool all) {")
-    tidle = between(temporal, "void temporal_idle() {", "    if (!s.holding.load(std::memory_order_relaxed)) return;") + "}\n"
+    # (through the frees at each present: DLSS-G's feature let go at Off or Auto is freed there once its frames are done)
+    tidle = between(temporal, "void temporal_idle() {", "    const uint64_t now = texture_frame_no();") + "}\n"
 
     # (DLSS 5's close marks the exit, which temporal_idle's closing branch reads: it comes first; both before Streamline's
     # shutdown, which returns early)
@@ -119,6 +120,11 @@ State& st() { static State s; return s; }
 """ + later + free_dead + tidle + r"""
 }  // namespace tp
 void temporal_later(std::function<void()> f) { tp::later(std::move(f)); }
+void temporal_later_unheld(std::function<void()> f) {   // (dlss_fg_idle's: the chain's lock taken there, as vk_temporal.cpp's)
+    std::lock_guard lk(tp::st().mu);
+    tp::later(std::move(f));
+    tp::st().holding = true;
+}
 
 // ---- vk_dlss.cpp's ----
 using VkImage = int;

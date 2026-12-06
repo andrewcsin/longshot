@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
 from area_settings import SETTINGS_CXX  # noqa: E402
 # (tests/import_reach_test.cpp: one case each, each in a process of its own; "header" only where import_reach.h exists)
-CASES = ["span", "lookup", "query", "note", "drain", "background", "prefetch", "retire"]
+CASES = ["span", "lookup", "query", "note", "drain", "takein", "takein-written", "background", "prefetch", "retire"]
 ADD = "std::map<uint64_t, Pool>::iterator imported_add("
 TAKE = "std::map<uint64_t, Pool>::node_type imported_take("
 

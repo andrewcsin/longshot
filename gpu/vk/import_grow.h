@@ -13,9 +13,13 @@ namespace import_grow {
 struct Import {
     uint64_t lo, hi;
     bool gpu_only;   // (Pool::gpu_only: the GPU wrote it past what is copied back, so those bytes are in its mirror alone)
+    // (Pool::gpu_written: the GPU wrote it through a binding of its mirror. Copied back at the submission's end, or not at all
+    // when the write-back was left out (wb_leave_out: large buffers the CPU never reads), so its mirror can be newer than guest
+    // memory as gpu_only's is)
+    bool gpu_written;
 };
 
-enum class Why { kGrown, kOff, kGpuOnly, kTooLarge };
+enum class Why { kGrown, kOff, kGpuOnly, kGpuWritten, kTooLarge };
 struct Range {
     uint64_t lo, hi;
     Why why;
@@ -26,8 +30,9 @@ constexpr uint64_t kMost = 1ull << 30;
 
 /// [lo, hi), the binding's chunks, grown over every import it overlaps until none reaches past it (overlapping(lo, hi): the imports
 /// that overlap [lo, hi), as a std::vector<Import>). Not grown, and the binding left to the synchronous path as before: with
-/// RX_VK_ASYNC_GROW=0 (on false), over an import the GPU wrote past what is copied back (the copy the binding is served meanwhile
-/// reads guest memory, which does not have those bytes), or past kMost. With no import there: [lo, hi) as it is
+/// RX_VK_ASYNC_GROW=0 (on false), over an import the GPU wrote past what is copied back or through its mirror (the copy the
+/// binding is served meanwhile reads guest memory, which may not have those bytes, where the synchronous path's pool inherits
+/// that mirror), or past kMost. With no import there: [lo, hi) as it is
 template <class Overlapping>
 Range grow(uint64_t lo, uint64_t hi, bool on, Overlapping overlapping) {
     for (bool grew = true; grew;) {
@@ -35,6 +40,7 @@ Range grow(uint64_t lo, uint64_t hi, bool on, Overlapping overlapping) {
         for (const Import& o : overlapping(lo, hi)) {
             if (!on) return {lo, hi, Why::kOff};
             if (o.gpu_only) return {lo, hi, Why::kGpuOnly};
+            if (o.gpu_written) return {lo, hi, Why::kGpuWritten};
             if (o.lo < lo) lo = o.lo, grew = true;
             if (o.hi > hi) hi = o.hi, grew = true;
         }
@@ -44,18 +50,22 @@ Range grow(uint64_t lo, uint64_t hi, bool on, Overlapping overlapping) {
 }
 
 /// An import the background made, [lo, hi), against the imports it overlaps when it is drained: true when it holds each whole
-/// (they are taken in), false when one reaches past it (it is dropped, and the imports stay disjoint: a chunk imported ahead that
-/// an import made since covers in part, or one grown over an import that a synchronous one has grown further meanwhile)
-inline bool holds_all(uint64_t lo, uint64_t hi, const std::vector<Import>& overlapping) {
+/// (they are taken in). False, and it is dropped, the imports left as they are: one reaches past it (a chunk imported ahead that
+/// an import made since covers in part, or one grown over an import that a synchronous one has grown further meanwhile), or the
+/// GPU has written one since the range was sent (grow refused it then: gpu_only or gpu_written). Taken in, its mirror's
+/// contents would wait for the new pool's first binding to be inherited (mirror_make), and a pool imported ahead may not be bound
+/// before that wait is over (kIdleEpochs); the synchronous path takes it in at a binding, whose mirror is made at once
+inline bool takes_in(uint64_t lo, uint64_t hi, const std::vector<Import>& overlapping) {
     for (const Import& o : overlapping)
-        if (o.lo < lo || o.hi > hi) return false;
+        if (o.lo < lo || o.hi > hi || o.gpu_only || o.gpu_written) return false;
     return true;
 }
 
 /// Whether an import under way, [x, end), is one a lookup of [lo, hi) (chunks [want_lo, want_hi)) waits for rather than import
-/// again: the range's own, a chunk of it imported ahead, or one grown that holds it
+/// again: the range's own, a chunk of it imported ahead, or one grown that holds it (chunked: only import_in_background grows,
+/// and only in chunks; by pool, the lookup finds its import by its own start after the wait, which a grown one is not)
 inline bool waited_for(uint64_t x, uint64_t end, uint64_t lo, uint64_t hi, uint64_t want_lo, uint64_t want_hi, bool chunked) {
-    return x == lo || (chunked && x >= want_lo && x < want_hi) || (x <= lo && end >= hi);
+    return x == lo || (chunked && x >= want_lo && x < want_hi) || (chunked && x <= lo && end >= hi);
 }
 
 }   // namespace import_grow

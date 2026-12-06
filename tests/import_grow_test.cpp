@@ -19,7 +19,9 @@ static std::vector<Import> overlapping(uint64_t lo, uint64_t hi) {
         if (o.lo < hi && o.hi > lo) out.push_back(o);
     return out;
 }
-static void add(uint64_t lo, uint64_t hi, bool gpu_only = false) { imported[lo] = {lo, hi, gpu_only}; }
+static void add(uint64_t lo, uint64_t hi, bool gpu_only = false, bool gpu_written = false) {
+    imported[lo] = {lo, hi, gpu_only, gpu_written};
+}
 static import_grow::Range grow(uint64_t lo, uint64_t hi, bool on = true) {
     return import_grow::grow(lo, hi, on, overlapping);
 }
@@ -52,6 +54,12 @@ int main() {
     CHECK(grow(A, A + 2 * C).why == Why::kGpuOnly);
     imported.clear(), add(A, A + C), add(A + C, A + 2 * C, true);
     CHECK(grow(A + C / 2, A + C + C / 2).why == Why::kGpuOnly);   // (the second one, reached by the binding itself)
+    // (written through its mirror: a write-back left out keeps those bytes there alone too)
+    imported.clear(), add(A, A + C, false, true);
+    CHECK(grow(A, A + 2 * C).why == Why::kGpuWritten);
+    imported.clear(), add(A, A + C), add(A + C, A + 2 * C, false, true);
+    CHECK(grow(A + C / 2, A + C + C / 2).why == Why::kGpuWritten);
+    CHECK(grow(A + 3 * C, A + 4 * C).why == Why::kGrown);   // (one apart from it: as it is)
     imported.clear(), add(A, A + C);
     CHECK(grow(A, A + 2 * C, false).why == Why::kOff);
     CHECK(grow(A + 4 * C, A + 5 * C, false).why == Why::kGrown);   // (the switch only matters next to an import)
@@ -59,13 +67,17 @@ int main() {
     CHECK(grow(A + import_grow::kMost - C, A + import_grow::kMost + C).why == Why::kTooLarge);
     CHECK(grow(A + import_grow::kMost - C, A + import_grow::kMost).why == Why::kGrown);   // (1 GB exactly: as the merge takes)
 
-    // drained: the imports it holds whole are taken in; one reaching past it drops it
-    using import_grow::holds_all;
-    CHECK(holds_all(A, A + 2 * C, {}));
-    CHECK(holds_all(A, A + 2 * C, {{A, A + C, false}}));
-    CHECK(holds_all(A, A + 4 * C, {{A, A + C, false}, {A + 2 * C, A + 4 * C, true}}));   // (gpu_only: its flag comes with it)
-    CHECK(!holds_all(A, A + 2 * C, {{A + C, A + 3 * C, false}}));   // (grown further by a synchronous import meanwhile)
-    CHECK(!holds_all(A + C, A + 2 * C, {{A, A + 2 * C, false}}));   // (a chunk imported ahead that an import since covers in part)
+    // drained: the imports it holds whole are taken in; one reaching past it, or one the GPU wrote past its copy since the range
+    // was sent (its bytes in its mirror alone: the synchronous path takes it in, at a binding), drops it
+    using import_grow::takes_in;
+    CHECK(takes_in(A, A + 2 * C, {}));
+    CHECK(takes_in(A, A + 2 * C, {{A, A + C, false, false}}));
+    CHECK(takes_in(A, A + 4 * C, {{A, A + C, false, false}, {A + 2 * C, A + 4 * C, false, false}}));
+    CHECK(!takes_in(A, A + 4 * C, {{A, A + C, false, false}, {A + 2 * C, A + 4 * C, true, false}}));   // (GPU-only since)
+    CHECK(!takes_in(A, A + 4 * C, {{A, A + C, false, false}, {A + 2 * C, A + 4 * C, false, true}}));   // (written since)
+    CHECK(!takes_in(A, A + 2 * C, {{A, A + C, true, false}}));   // (the import at its own start too)
+    CHECK(!takes_in(A, A + 2 * C, {{A + C, A + 3 * C, false, false}}));   // (grown further by a synchronous import meanwhile)
+    CHECK(!takes_in(A + C, A + 2 * C, {{A, A + 2 * C, false, false}}));   // (a chunk imported ahead that an import since covers in part)
 
     // a lookup waits for an import under way that will hold its range: its own, a chunk of it imported ahead, or one grown
     using import_grow::waited_for;
@@ -75,6 +87,9 @@ int main() {
     CHECK(waited_for(A, A + 2 * C, lo, hi, A + C, A + 2 * C, true));           // (grown from the chunk below over it)
     CHECK(!waited_for(A, A + C, lo, hi, A + C, A + 2 * C, true));              // (the chunk below alone: not for it)
     CHECK(!waited_for(A, A + C + 32, lo, hi, A + C, A + 2 * C, true));         // (one that reaches into it but not past it)
+    // (by pool: the lookup finds its import by its own start after the wait, so only that one is waited for)
+    CHECK(waited_for(lo, hi, lo, hi, lo, hi, false));
+    CHECK(!waited_for(A, A + 2 * C, lo, hi, lo, hi, false));
     std::printf("import_grow: ok\n");
     return 0;
 }

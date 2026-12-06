@@ -97,7 +97,7 @@ static void early_in_place_write(uint64_t, uint64_t, uint64_t) {}
 static std::vector<std::pair<uint64_t, Pool>> bg_ready;
 static int64_t st_bg_waits, st_prefetch_sent, st_prefetch_used, st_prefetch_dropped, st_async_sent, st_async_copies;
 static int64_t st_async_bytes, st_async_reused, st_async_late, st_async_unread;   // (async_copy_binding's, in the log line)
-static int64_t st_bg_grow_sent, st_bg_grown;   // (import_grow.h's, in the same line)
+static int64_t st_bg_grow_sent, st_bg_grown, st_bg_grow_refused[5];   // (import_grow.h's, in the same line)
 static int env_on_or(const char*, int def) { return def; }   // (RX_VK_ASYNC_GROW: its default)
 static bool async_copy_late(uint64_t, uint64_t) { return false; }   // (no write-back or late capture here: tests/test_async_copy.py)
 static std::vector<Pool*> mirror_wanted, sparse_wanted;
@@ -217,6 +217,37 @@ static void run(const char* only) {
         bg_drain();
         check(imported.size() == tables && live_allocations() == 2, "a background import inside a live import above 1 GiB was published");
         reach_counts_the_table();
+    }
+    if (want("takein") || want("takein-written")) {   // A grown import drained over two live ones it holds whole
+        // (import_in_background grew a binding's chunks over them): both taken in and retired, the table disjoint and its reach
+        // counted, the page table at the new import, and it is as recently bound as they were (not idle at once:
+        // imports_give_back). One the GPU wrote through its mirror since the range was sent: dropped, both left as they are
+        const bool written = want("takein-written");
+        reset();
+        put(base, base + chunk_bytes);
+        put(base + chunk_bytes, base + 2 * chunk_bytes);
+        imported.find(base)->second.last_value = 5;
+        imported.find(base + chunk_bytes)->second.last_value = 6;
+        imported.find(base + chunk_bytes)->second.gpu_written = written;
+        Pool b;
+        check(import_pool(base, base + 3 * chunk_bytes, b), "fixture background import");
+        b.prefetched = true;
+        bg_ready.push_back({b.lo, b});
+        const int64_t dropped = st_prefetch_dropped;
+        bg_drain();
+        reach_counts_the_table();
+        if (written) {
+            check(imported.size() == 2 && retired_pools.empty() && live_allocations() == 2 && st_prefetch_dropped == dropped + 1,
+                  "a grown import over one the GPU wrote through its mirror was taken in (the copy served meanwhile missed its "
+                  "bytes, and its mirror's wait to be inherited may end before the new pool is bound)");
+        } else {
+            check(imported.size() == 1 && retired_pools.size() == 2, "the grown import did not take in the two it holds");
+            const Pool& p = imported.begin()->second;
+            check(p.lo == base && p.hi == base + 3 * chunk_bytes, "the grown import's range");
+            check(p.last_value == 6, "the grown import is idle at once: the pools it took in were bound at 5 and 6");
+            check(!table_sets.empty() && table_sets.back()[0] == base && table_sets.back()[1] == base + 3 * chunk_bytes &&
+                      table_sets.back()[2] == p.address, "the page table does not point at the grown import");
+        }
     }
     if (want("background")) {   // A read binding inside A is covered: nothing goes to the background importer
         large_over_small();

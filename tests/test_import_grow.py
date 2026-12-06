@@ -6,8 +6,11 @@ chunk. One next to an import (its chunks overlap one that does not hold it) stil
 Hyrule Field <-> Market twice left 51 such imports there, 588 ms, the most of what the switch left. Now its range is grown over
 the imports it overlaps, as pool_lookup's plan grows a synchronous one, and sent too; when it is in, bg_drain takes in the imports
 it holds whole (retired, their mirrors' flags carried, as pool_lookup's merge does) and drops it when one reaches past it.
-Not grown: over an import the GPU wrote past what is copied back (gpu_only: the copy served meanwhile reads guest memory), past
-1 GB, or with RX_VK_ASYNC_GROW=0. A lookup waits for a grown import under way that holds its range rather than import again.
+Not grown, nor taken in when drained: over an import the GPU wrote past what is copied back (gpu_only) or through its mirror
+(gpu_written: a write-back can be left out): the copy served meanwhile reads guest memory, where the synchronous path's pool
+inherits that mirror. Not grown past 1 GB, or with RX_VK_ASYNC_GROW=0. The pool drained carries when the ones it took in were
+last bound (else it is idle at once and given back under pressure). A lookup waits for a grown import under way that holds its
+range rather than import again (in chunks only).
 
 tests/import_grow_test.cpp runs import_grow.h's rules; the rest checks the wiring in vk_memory.cpp (bg_drain, pool_lookup and
 import_in_background also run in tests/test_import_reach.py's fixture).
@@ -44,8 +47,9 @@ def source_checks(src):
     in_order("vk_memory.cpp: import_in_background()", send, [
         'static const bool grow_on = env_on_or("RX_VK_ASYNC_GROW", 1);',
         "const import_grow::Range g = import_grow::grow(lo, hi, grow_on,",
-        "over.push_back({o->second.lo, o->second.hi, o->second.gpu_only});",
-        "if (g.why != import_grow::Why::kGrown) return false;",
+        "over.push_back({o->second.lo, o->second.hi, o->second.gpu_only, o->second.gpu_written});",
+        "if (g.why != import_grow::Why::kGrown) {",
+        "st_bg_grow_refused[(int)g.why]++;",
         "if (async_copy_late(guest, size)) {",
         "std::lock_guard lk(bg_mu);",
         "bg_inflight.emplace(g.lo, g.hi);",
@@ -56,11 +60,14 @@ def source_checks(src):
     drain = block(memory, "void bg_drain() {")
     in_order("vk_memory.cpp: bg_drain()", drain, [
         "if (imp != imported.end() && imp->second.hi >= p.hi) {",
-        "over.push_back(o), spans.push_back({o->second.lo, o->second.hi, o->second.gpu_only});",
-        "if (!import_grow::holds_all(p.lo, p.hi, spans)) {",
+        "over.push_back(o), spans.push_back({o->second.lo, o->second.hi, o->second.gpu_only, o->second.gpu_written});",
+        "if (!import_grow::takes_in(p.lo, p.hi, spans)) {",
+        "const bool at_start = imp != imported.end();",
         "for (auto o : over)",
         "p.gpu_only |= o->second.gpu_only, p.gpu_written |= o->second.gpu_written, p.trims = std::max(p.trims, o->second.trims),",
-        "p.trim_epoch = std::max(p.trim_epoch, o->second.trim_epoch), retire_pool(o);",
+        "p.trim_epoch = std::max(p.trim_epoch, o->second.trim_epoch), p.last_value = std::max(p.last_value, o->second.last_value),",
+        "retire_pool(o);",
+        "if (over.size() > (at_start ? 1u : 0u)) st_bg_grown++;",
         "imported_add(p);",
         "guest_pages_set(p.lo, p.hi, p.address);",
     ])

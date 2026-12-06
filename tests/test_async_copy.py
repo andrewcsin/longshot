@@ -77,7 +77,7 @@ def source_checks(src):
     send = block(memory, "bool import_in_background(uint64_t guest, uint64_t size) {")
     in_order("vk_memory.cpp: import_in_background()", send, [
         "for (auto o = imported.lower_bound(b); o != imported.begin();) {",
-        "if (g.why != import_grow::Why::kGrown) return false;",
+        "if (g.why != import_grow::Why::kGrown) {",
         "if (async_copy_late(guest, size)) {",
         "st_async_late++;",
         "return false;",

@@ -4461,6 +4461,7 @@ std::map<uint64_t, uint64_t> bg_inflight;   // [lo, hi) queued or being imported
 std::vector<std::pair<uint64_t, Pool>> bg_ready;
 int64_t st_bg_imports, st_bg_waits, st_prefetch_sent, st_prefetch_used, st_prefetch_dropped;
 int64_t st_bg_grow_sent, st_bg_grown;   // (import_grow.h: sent grown over an import, and drained taking one in)
+int64_t st_bg_grow_refused[5];   // (import_grow.h's Why: bindings next to an import left to the synchronous path, by why)
 // (longshot, #859) pool_lookup's import attempts, counted apart by how they ended: made, refused by the driver (import_pool
 // failed after asking it), or held: the range failed within ImportHolds::kGapMs, so import_pool returned at once without
 // asking the driver. A held retry is no import: counted as one, a range the driver refused showed as a million imports in
@@ -4512,9 +4513,9 @@ void bg_drain() {
             for (VkDeviceMemory m : p.pieces) vkFreeMemory(dev.device, m, nullptr);
             continue;
         }
-        // (the imports it overlaps: taken in when it holds each whole, as pool_lookup's merge takes them in (one grown over them,
-        // import_in_background); else it is dropped and the pools stay disjoint (amd-fix: a chunk imported ahead that an import
-        // made since covers in part). import_grow.h)
+        // (the imports it overlaps: taken in when it holds each whole and none has bytes in its mirror alone, as pool_lookup's
+        // merge takes them in (one grown over them, import_in_background); else it is dropped and the pools stay as they are
+        // (amd-fix: a chunk imported ahead that an import made since covers in part). import_grow.h takes_in)
         std::vector<std::map<uint64_t, Pool>::iterator> over;
         std::vector<import_grow::Import> spans;
         for (auto o = imported.lower_bound(p.hi); o != imported.begin();) {
@@ -4523,19 +4524,24 @@ void bg_drain() {
                 if (import_reach::beyond(live_reach, o->second.lo, p.lo)) break;   // (none further down reaches p.lo)
                 continue;
             }
-            over.push_back(o), spans.push_back({o->second.lo, o->second.hi, o->second.gpu_only});
+            over.push_back(o), spans.push_back({o->second.lo, o->second.hi, o->second.gpu_only, o->second.gpu_written});
         }
-        if (!import_grow::holds_all(p.lo, p.hi, spans)) {
+        if (!import_grow::takes_in(p.lo, p.hi, spans)) {
             st_prefetch_dropped++;
             destroy_import_buffer(p.buffer);
             vkFreeMemory(dev.device, p.memory, nullptr);
             for (VkDeviceMemory m : p.pieces) vkFreeMemory(dev.device, m, nullptr);
             continue;
         }
-        for (auto o : over)   // (their mirrors' contents come with them, as with pool_lookup's merge)
+        const bool at_start = imp != imported.end();   // (before the loop: retire_pool takes imp out of the table)
+        // (their mirrors' contents come with them, as with pool_lookup's merge; and when they were last bound: a pool taken in
+        // is in use, where one imported ahead and never bound is idle at once (imports_give_back), its range then imported
+        // again at the next binding, on the replay thread. pool_lookup's caller stamps its pool at the binding)
+        for (auto o : over)
             p.gpu_only |= o->second.gpu_only, p.gpu_written |= o->second.gpu_written, p.trims = std::max(p.trims, o->second.trims),
-                p.trim_epoch = std::max(p.trim_epoch, o->second.trim_epoch), retire_pool(o);
-        if (over.size() > (imp != imported.end() ? 1u : 0u)) st_bg_grown++;
+                p.trim_epoch = std::max(p.trim_epoch, o->second.trim_epoch), p.last_value = std::max(p.last_value, o->second.last_value),
+                retire_pool(o);
+        if (over.size() > (at_start ? 1u : 0u)) st_bg_grown++;
         imported_add(p);
         guest_pages_set(p.lo, p.hi, p.address);
     }
@@ -4865,11 +4871,14 @@ bool import_in_background(uint64_t guest, uint64_t size) {
                 if (import_reach::beyond(live_reach, o->second.lo, a)) break;
                 continue;
             }
-            over.push_back({o->second.lo, o->second.hi, o->second.gpu_only});
+            over.push_back({o->second.lo, o->second.hi, o->second.gpu_only, o->second.gpu_written});
         }
         return over;
     });
-    if (g.why != import_grow::Why::kGrown) return false;
+    if (g.why != import_grow::Why::kGrown) {
+        st_bg_grow_refused[(int)g.why]++;
+        return false;
+    }
     if (async_copy_late(guest, size)) {   // (before "under way" too: true promises a copy)
         st_async_late++;
         return false;
@@ -4886,10 +4895,15 @@ bool import_in_background(uint64_t guest, uint64_t size) {
     if (st_async_sent++ % 32 == 0)
         logf("vk: imports in the background: %lld sent, %lld bindings served from a copy meanwhile (%lld MB; %lld more took a "
              "copy made before in their recording), %lld waited for the import (%lld for a page the GPU had yet to write back or a "
-             "late capture copy, %lld unreadable); %lld grown over an import, %lld drained taking one in (RX_VK_ASYNC_GROW)",
+             "late capture copy, %lld unreadable); %lld grown over an import, %lld drained taking one in; bindings next to one "
+             "left to the replay thread: %lld the GPU wrote past its copy, %lld it wrote through its mirror, %lld past 1 GB "
+             "(RX_VK_ASYNC_GROW)",
              (long long)st_async_sent, (long long)st_async_copies, (long long)(st_async_bytes >> 20), (long long)st_async_reused,
              (long long)(st_async_late + st_async_unread), (long long)st_async_late, (long long)st_async_unread,
-             (long long)st_bg_grow_sent, (long long)st_bg_grown);
+             (long long)st_bg_grow_sent, (long long)st_bg_grown,
+             (long long)st_bg_grow_refused[(int)import_grow::Why::kGpuOnly],
+             (long long)st_bg_grow_refused[(int)import_grow::Why::kGpuWritten],
+             (long long)st_bg_grow_refused[(int)import_grow::Why::kTooLarge]);
     return true;
 }
 /// (longshot, the map-change proposal 04's B1; pools_mu held) The binding a read takes while import_in_background imports its

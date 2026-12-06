@@ -124,6 +124,18 @@ RETIRED_ON = ("inline bool retired_on() { return mode() == THREAD && g_retired.l
               "!g_rec.broken.load(std::memory_order_relaxed); }")
 RETIRED_T = "t_retired = g_retired.load(std::memory_order_relaxed) && g && g->idle_at(mark);"   # (Retired's reading)
 RETIRED_DECL = "inline std::atomic<bool> g_retired{false};"   # (a thread reading the mode before mode_init's store waits)
+# (mode_init publishes the mode after the switches it stores, release; mode() reads it with acquire: do_present's retired_on,
+# seeing THREAD, sees RX_VK_RECORDER_RETIRED, not the initial false)
+MODE_CAS = "if (!g_mode.compare_exchange_strong(was, m, std::memory_order_release, std::memory_order_acquire)) return was;"
+MODE_LOAD = "inline int mode() { const int m = g_mode.load(std::memory_order_acquire);"
+
+
+def order_problems(recorder):
+    text = squash(code(recorder))
+    if text.count(squash(MODE_CAS)) == 1 and text.count(squash(MODE_LOAD)) == 1 and text.count("g_mode.compare_exchange") == 1:
+        return []
+    return ["vk_recorder.h: the mode published with release after the switches mode_init stores, and read with acquire: "
+            "%s ... %s" % (MODE_CAS, MODE_LOAD)]
 
 
 def present_problems(replay):
@@ -161,6 +173,19 @@ def test_retired_sources():
                          + RETIRED_ON)
     if recorder_code.count(squash(RETIRED_DECL)) != 1:
         raise SystemExit("sources: vk_recorder.h: RX_VK_RECORDER_RETIRED off until mode_init reads it: " + RETIRED_DECL)
+    recorder = (VK / "vk_recorder.h").read_text(encoding="utf-8")
+    if order_problems(recorder):
+        raise SystemExit("sources:\n  " + "\n  ".join(order_problems(recorder)))
+    for what, old, new in (("the mode published relaxed", "std::memory_order_release, std::memory_order_acquire)) return was;",
+                            "std::memory_order_relaxed)) return was;"),
+                           ("the mode read relaxed", "const int m = g_mode.load(std::memory_order_acquire);   // (mode_init's",
+                            "const int m = g_mode.load(std::memory_order_relaxed);   // (mode_init's"),
+                           ("the losing mode_init not acquiring", "std::memory_order_release, std::memory_order_acquire)) return was;",
+                            "std::memory_order_release, std::memory_order_relaxed)) return was;"),
+                           ("a second publish", "    int was = -1;\n", "    int was = -1;\n    { int x = -1; g_mode.compare_exchange_strong(x, m); }\n")):
+        broken = recorder.replace(old, new, 1)
+        if broken == recorder or not order_problems(broken):
+            raise SystemExit("sources: the control with %s passed" % what)
     texture = (VK / "vk_texture.cpp").read_text(encoding="utf-8")
     others = {f.name: f.read_text(encoding="utf-8", errors="replace") for f in sorted(VK.glob("*.cpp")) + sorted(VK.glob("*.h"))
               if f.name not in ("vk_texture.cpp", "vk_recorder.h")}
@@ -194,7 +219,8 @@ def test_retired_sources():
         if not retired_problems(t, o):
             raise SystemExit("sources: the control with %s passed" % what)
     print("PASS sources: rec::Retired only around pool_take_memory's destroys of the pooled image, with the ring's mark pool_put "
-          "kept, after its memory is rebound; the present's source kept past its value and the sweep's reading (controls)")
+          "kept, after its memory is rebound; the present's source kept past its value and the sweep's reading; the mode "
+          "published with release and read with acquire (controls)")
 
 
 def queue_mutex(internal):

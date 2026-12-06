@@ -181,8 +181,9 @@ inline bool g_stats_log = true;   // (RX_VK_RECORDER_STATS=0: no stats line ever
 /// slot's reuse, without the wait for the recorder (OwnSlot, below). Read when the mode is: tests change it
 inline bool g_own = false;
 /// (THREAD) RX_VK_RECORDER_RETIRED: a pooled render target's image and views destroyed, when its memory is taken by size, without
-/// the wait for the recorder (Retired, below); on unless =0. mode_init sets it from the switch, false until then: a thread that
-/// reads the mode before that store reaches it waits, as with =0 (two threads' mode_init may store it at once). Tests change it
+/// the wait for the recorder (Retired, below); on unless =0. mode_init stores it from the switch before it publishes the mode
+/// (release; mode() reads the mode with acquire), so a thread that sees THREAD through mode() sees the switch; false until then,
+/// as with =0 (two threads' mode_init may store it at once, the same value). Tests change it
 inline std::atomic<bool> g_retired{false};
 /// (THREAD) RX_VK_RECORDER_IDLE=wait: with nothing to run the recorder spins 20 us, then waits on W itself (WaitOnAddress; the
 /// futex under host/posix's on Linux), and a publish wakes it; unset or spin: the spin above and a condition variable, as before.
@@ -237,7 +238,9 @@ inline int mode_init() {
         g_fast.store(env_on_or("RX_VK_RECORDER_FAST", 1), std::memory_order_relaxed);
     }
     int was = -1;
-    if (!g_mode.compare_exchange_strong(was, m, std::memory_order_relaxed)) return was;   // (another thread read it first)
+    // (release: a thread that reads the mode through mode() sees the switches stored above; acquire when another thread read
+    // it first: its stores)
+    if (!g_mode.compare_exchange_strong(was, m, std::memory_order_release, std::memory_order_acquire)) return was;
     if (m == DEFER)
         ::mkwvk::logf("vk: RX_VK_RECORDER=defer: vkCmd* packed and held, drained in order at each command buffer begin, end and "
                       "reset, submit, wait, readback, destruction and replay lock release%s",
@@ -266,7 +269,7 @@ inline int mode_init() {
     return m;
 }
 inline int mode() {
-    const int m = g_mode.load(std::memory_order_relaxed);
+    const int m = g_mode.load(std::memory_order_acquire);   // (mode_init's release: the switches it stored)
     return m >= 0 ? m : mode_init();
 }
 inline bool on() { return mode() != OFF; }

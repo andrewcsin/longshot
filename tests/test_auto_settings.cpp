@@ -127,15 +127,17 @@ int main() {
 
     // (measured in play: facts for the game's tuning, longshot-game engine_rules auto_tune, whose tests hold the steps, the
     // ceiling and the no-seesaw rule)
-    const auto windows = [](Tuning& t, float gpu, float draws, float fps) {
+    // (two of the game's own steps down from 100%: 67%, 0.449 of the pixels)
+    static constexpr float kTwoDown = 0.67f * 0.67f;
+    const auto windows = [&](Tuning& t, float gpu, float draws, float fps, float cap = 60, float share = 0.67f * 0.67f) {
         Load l = LOAD_NONE;
-        for (int i = 0; i < kWindows; i++) l = measure(t, gpu, draws, fps, 60);
+        for (int i = 0; i < kWindows; i++) l = measure(t, gpu, draws, fps, cap, share);
         return l;
     };
     {
         Tuning t;
-        for (int i = 0; i < kWindows - 1; i++) expect(measure(t, 17.5f, 900, 52, 60) == LOAD_NONE, "gathering");
-        expect(measure(t, 17.5f, 900, 52, 60) == LOAD_OVER, "frames missed, the GPU over 90% of 16.7 ms: over");
+        for (int i = 0; i < kWindows - 1; i++) expect(measure(t, 17.5f, 900, 52, 60, kTwoDown) == LOAD_NONE, "gathering");
+        expect(measure(t, 17.5f, 900, 52, 60, kTwoDown) == LOAD_OVER, "frames missed, the GPU over 90% of 16.7 ms: over");
         expect(t.gpu_mid == 17.5f && t.fps_mid == 52 && t.n == 0, "the middle values said on, for the log; gathered again");
     }
     {
@@ -147,10 +149,22 @@ int main() {
         expect(windows(t, 17.0f, 900, 40) == LOAD_OVER,
                "40 fps, the GPU at 17 ms of 16.7: over, the GPU's limit though under 75% of the 25 ms frame shown");
         expect(windows(t, 14.0f, 900, 50) == LOAD_CPU, "50 fps, the GPU at 14 ms (under 0.9 of 16.7 and 0.75 of 20): the CPU");
+        // (a smaller picture only where it would reach the cap: the RTX 3060 laptop on a 165 Hz screen with no cap, 75 fps
+        // with the GPU at 9.4 ms at 75%, two steps down 50% (0.444): 3.9 + 4.2 ms, over 6.4: it had gone to 50% for 88 fps)
+        expect(windows(t, 9.4f, 900, 75, 165, (50.0f / 75) * (50.0f / 75)) == LOAD_CPU,
+               "165 Hz uncapped, the GPU at 9.4 ms of a 13.3 ms frame: no smaller picture reaches 165, not over");
+        expect(windows(t, 8.0f, 900, 54, 165, (50.0f / 75) * (50.0f / 75)) == LOAD_CPU, "54 fps of 165, the GPU at 8 ms: not over");
+        // (... and where it would: 60 capped, 52 fps with the GPU at 17.5 ms: 1.7 + 7.9 ms)
+        expect(windows(t, 17.5f, 900, 52) == LOAD_OVER, "the GPU the limit at 60: over");
+        // (at the smallest step already (share 1): no step reaches the cap)
+        expect(windows(t, 17.5f, 900, 52, 60, 1.0f) == LOAD_CPU, "the smallest picture already: not over");
+        // (the cap reached only at two steps down, not one: still over, the tuning makes both)
+        expect(windows(t, 32.0f, 900, 30, 60, 0.75f * 0.75f) == LOAD_CPU && windows(t, 32.0f, 900, 30, 60, kTwoDown) == LOAD_OVER,
+               "a cap two steps away is over; 30 fps with the GPU at 32 ms: 1.3 + 18.0 ms at 75% of the side, 1.3 + 14.4 at 67%");
     }
     {
         Tuning t;
-        for (int i = 0; i < kWindows; i++) expect(measure(t, 20, 100, 30, 60) == LOAD_NONE, "a menu: under 150 draws");
+        for (int i = 0; i < kWindows; i++) expect(measure(t, 20, 100, 30, 60, kTwoDown) == LOAD_NONE, "a menu: under 150 draws");
         expect(t.n == 0, "menus and loading screens do not count");
     }
 

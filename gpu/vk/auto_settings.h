@@ -127,7 +127,11 @@ inline uint64_t fingerprint(const Hardware& h, uint32_t vendor_id, uint32_t devi
 // window is the replay's 120 presents (vk_replay.cpp): the GPU's time a frame, the draws a frame and the frame rate. Only
 // windows of play count (150 draws a frame or more, as the control bridge's "play"; menus and loading screens draw fewer).
 // After kWindows of them, their middle values say (LsRendererStatus.auto_load, game/settings_caps.h LS_LOAD_*):
-// - frames missed (under 95% of the cap) and the GPU over 90% of the cap's frame time: OVER, a smaller picture would help
+// - frames missed (under 95% of the cap) and the GPU over 90% of the cap's frame time: OVER, a smaller picture would help,
+//   where it would reach the cap: the frame shown less the GPU's time, plus that time at the smallest picture two steps down
+//   (lightest_share: its pixels' share of now's, as engine_rules auto_tune steps), within the cap's frame time again. Else
+//   CPU: a 165 Hz screen with no cap (an RTX 3060 laptop at 75 fps, the GPU at 9.4 ms of 13.3) went 75% -> 67% -> 50% for
+//   88 fps, far from 165
 // - frames missed with the GPU under 90% of the cap's frame time and idle for a quarter of the frame shown or more: CPU, the
 //   game's threads or the replay hold it, and a smaller picture would not help
 // - the cap held and the GPU under 50% of its frame time: ROOM
@@ -146,14 +150,15 @@ inline float middle(float* v, int n) {   // (the median; sorts v)
 }
 // One window: LOAD_NONE while gathering, else what the windows say. cap_fps: the cap the game runs to (the display's refresh
 // when uncapped)
-inline Load measure(Tuning& t, float gpu_ms, float draws, float fps, float cap_fps) {
+inline Load measure(Tuning& t, float gpu_ms, float draws, float fps, float cap_fps, float lightest_share) {
     if (draws < 150 || !(gpu_ms > 0) || !(fps > 0) || !(cap_fps > 0)) return LOAD_NONE;
     t.gpu_ms[t.n] = gpu_ms, t.fps[t.n] = fps;
     if (++t.n < kWindows) return LOAD_NONE;
     const float g = middle(t.gpu_ms, t.n), f = middle(t.fps, t.n), budget = 1000.0f / cap_fps;
     t.n = 0, t.gpu_mid = g, t.fps_mid = f;
     const bool missed = f < cap_fps * 0.95f;
-    if (missed && g > 0.9f * budget) return LOAD_OVER;
+    const float frame = 1000.0f / f, rest = frame > g ? frame - g : 0.0f;
+    if (missed && g > 0.9f * budget) return rest + g * lightest_share <= budget / 0.95f ? LOAD_OVER : LOAD_CPU;
     if (missed && g < 0.9f * budget && g < 0.75f * (1000.0f / f)) return LOAD_CPU;
     if (!missed && g < 0.5f * budget) return LOAD_ROOM;
     return LOAD_HELD;

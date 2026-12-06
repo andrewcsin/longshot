@@ -186,12 +186,19 @@ fn angle_answer(kernel: AngleKernel, x: &[u64; 32], v: &[[u64; 2]; 32], fpcr: u6
     let (pos, mtx, sp) = (x[ANGLE_POSITION_X], x[ANGLE_MATRIX_X], x[SP]);
     let p = host(pos, POSITION_BYTES).ok_or(Reason::Memory)?;
     let m = host(mtx, LISTENER_BYTES).ok_or(Reason::Memory)?;
-    // (the routine reads the near limit only on the spread's path and the table only when the point is off the axis's
-    // origin (SPEC.md 2.3, 2.4): the kernel's call takes both on every call, so both image words are read with the
-    // non-faulting copy, never as a load the routine itself makes)
+    // (the table's cell: the routine reads it only for a point off the axis's origin (SPEC.md 2.3), which only the
+    // kernel's sums tell, and the kernel takes the table on every call: read from the image, which cannot fault
+    // (crate::image_read). The near limit: the routine reads it only on the spread's path, the spread below 1 and the
+    // two axis numbers different (2.4), the one path the kernel uses it on: read there, and +0 on the others, where
+    // the kernel does not use it)
     let mut cell = [0; 8];
+    if !crate::image_read(ATAN_TABLE_CELL, &mut cell) {
+        return Err(Reason::Memory);
+    }
+    let spread = v[ANGLE_SPREAD_V][0] as u32;
+    let (axis, side_axis) = (x[ANGLE_AXIS_X] as u32, x[ANGLE_SIDE_X] as u32);
     let mut near = [0; 4];
-    if !host_sys::mem::copy_out(ATAN_TABLE_CELL, &mut cell) || !host_sys::mem::copy_out(NEAR_LIMIT_AT, &mut near) {
+    if f32::from_bits(spread) < 1.0 && side_axis != axis && !crate::image_read(NEAR_LIMIT_AT, &mut near) {
         return Err(Reason::Memory);
     }
     let table_at = u64::from_le_bytes(cell);
@@ -216,11 +223,11 @@ fn angle_answer(kernel: AngleKernel, x: &[u64; 32], v: &[[u64; 2]; 32], fpcr: u6
         matrix: m,
         table,
         near_limit,
-        spread: v[ANGLE_SPREAD_V][0] as u32,
+        spread,
         lo: x[ANGLE_LO_X] as u32,
         hi: x[ANGLE_HI_X] as u32,
-        axis: x[ANGLE_AXIS_X] as u32,
-        side_axis: x[ANGLE_SIDE_X] as u32,
+        axis,
+        side_axis,
         fz: crate::fz(fpcr) as c_int,
     };
     if call.axis > 2 || call.side_axis > 2 {

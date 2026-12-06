@@ -5,6 +5,9 @@
 //! window's top (2^39), as the game's heap and stacks do. The kernels' exactness against the game's routines is held
 //! offline, in an Arm emulator: it needs the game.
 
+use core::sync::atomic::AtomicU32;
+use core::sync::atomic::Ordering::Relaxed;
+
 use game_sites::{Handler, SiteId};
 use host_sys::Ctx;
 use host_sys::call::CallResult;
@@ -282,6 +285,58 @@ fn an_angle_call_declined_writes_nothing() {
     fake::write_u64(ATAN_TABLE_CELL, 1 << 40);
     assert_eq!(run("fx.angle", &mut c), 0);
     assert_eq!(stats::total_why(Piece::Angle, Reason::Memory), 1);
+}
+
+#[test]
+fn the_angle_takes_the_near_limit_only_on_the_spreads_path() {
+    static GIVEN: AtomicU32 = AtomicU32::new(1);
+    let _g = test_start(Mode::On);
+    triggers::KERNELS.set(triggers::Kernels {
+        angle: |call| {
+            GIVEN.store(call.near_limit, Relaxed);
+            triggers::angle_kernel(call)
+        },
+        ..triggers::Kernels::REAL
+    });
+    // (a NaN near limit: the calls off the spread's path (a spread of 1 or more, or the two axis numbers equal) never
+    // see it, the kernel is given +0, and they are answered as with any other)
+    for (axis, side, spread) in [(2, 2, 1.0), (0, 1, 1.0), (0, 1, 2.0), (1, 1, 0.5)] {
+        let mut c = angle(axis, side, spread);
+        fake::write(NEAR_LIMIT_AT, &f32s(&[f32::NAN]));
+        let want = angle_want(&c).expect("the kernel answers");
+        assert_eq!(run("fx.angle", &mut c), 1, "axis {axis} side {side} spread {spread}");
+        assert_eq!(c.vreg[0], [u64::from(want), 0]);
+        assert_eq!(GIVEN.load(Relaxed), 0);
+    }
+    // (on the spread's path, a spread below 1 (-0 too) and the axis numbers different, it is the routine's input)
+    for spread in [0.5, -0.0, 0.0] {
+        let mut c = angle(0, 1, spread);
+        fake::write(NEAR_LIMIT_AT, &f32s(&[f32::NAN]));
+        run("fx.angle", &mut c);
+        assert_eq!(GIVEN.load(Relaxed), f32::NAN.to_bits(), "spread {spread}");
+    }
+    triggers::KERNELS.set(triggers::Kernels::REAL);
+}
+
+#[test]
+fn the_angles_image_words_are_read_in_the_image_span_as_outside_it() {
+    let _g = test_start(Mode::On);
+    let mut want = Vec::new();
+    for (axis, side, spread) in [(2, 2, 1.0), (0, 1, 0.5), (1, 2, 0.25)] {
+        let mut c = angle(axis, side, spread);
+        assert_eq!(run("fx.angle", &mut c), 1);
+        want.push(c.vreg[0]);
+    }
+    // (the span over both words: they are copied from the window, not through copy_out)
+    fake::set_image_span(NEAR_LIMIT_AT & !0xfff, (ATAN_TABLE_CELL | 0xfff) + 1);
+    for ((axis, side, spread), w) in [(2, 2, 1.0), (0, 1, 0.5), (1, 2, 0.25)].into_iter().zip(want) {
+        let mut c = angle(axis, side, spread);
+        assert_eq!(run("fx.angle", &mut c), 1);
+        assert_eq!(c.vreg[0], w);
+    }
+    assert!(crate::image_read(ATAN_TABLE_CELL, &mut [0; 8]));
+    // (a range past the span's end, or into a page nothing maps: copy_out decides, and declines it)
+    assert!(!crate::image_read(ATAN_TABLE_CELL | 0xffc, &mut [0; 8]));
 }
 
 // ---- the reverb ----

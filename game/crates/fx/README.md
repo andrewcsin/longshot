@@ -59,10 +59,17 @@ The emitter keeps the matrix and axes in fixed-size buffers. It validates both d
 then writes and marks the same two ranges in guest order. Both triggers publish only the counters for their outcome
 under the thread's existing sequence number.
 
-The reverb's hook (unwired) reads the enable flag, the buffer block, the object's reverb part and the image constants
-with the non-faulting `host_sys::mem::copy_out`: the routine does not read every one of those bytes on every call (a
-muted effect or a stage that is off leaves its lines' fields unread). Its table crosses a page boundary; a part that
-cannot be read declines the call before any guest write.
+The angle's hook reads the arctangent table's cell on every call, though the routine reads it only for a point off
+the axis's origin (which only the kernel's sums tell), and the near limit only on the spread's path, the one path the
+routine reads it on and the kernel uses it on (the kernel is given +0 on the others). Both are words of the game's
+image, which is committed whole when the game starts and never given back: `image_read` (`src/lib.rs`) copies them
+from the window, a read that cannot fault or commit a page, as `host_sys::mem::copy_out`'s cannot, without its system
+call.
+
+The reverb's hook (unwired) reads the enable flag, the buffer block and the object's reverb part with the non-faulting
+`host_sys::mem::copy_out`, and its image constants with `image_read`: the routine does not read every one of those
+bytes on every call (a muted effect or a stage that is off leaves its lines' fields unread). Its table crosses a page
+boundary; a part that cannot be read declines the call before any guest write.
 
 ## The compiler
 

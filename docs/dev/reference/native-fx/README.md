@@ -57,6 +57,15 @@ the copy's early word; the angle routine's inputs and its frame; the reverb's ob
 apart from each other and from its frame), and for the reverb each line's length and places in range and the lines at
 one bias from guest to host. A call that fails a check runs lifted.
 
+A hook reads guest memory three ways. A load the routine itself makes on the call goes through `hook_read` (the
+emitter's matrix) or the kernel's host pointers (the angle's point, frame and table row). A heap field the routine
+may not read on the call goes through `host_sys::mem::copy_out`, which cannot fault (the reverb's flag, buffer block
+and object). A word of the game's image the routine may not read on the call (the angle's table cell, which the
+routine reads only for a point off the axis's origin; the reverb's constants) is copied from the window by
+`image_read`: the image is committed whole when the game starts and never given back, so that read cannot fault or
+commit a page either, and costs no system call. The angle's near limit is read only on the spread's path, where the
+routine reads it; the kernel does not use it on the others.
+
 ## The hooks are hook sites
 
 [hooks.md](../hooks.md) defines the forms. The two `fx.*` rows in `game/sites/sites.toml` place return-capable entry

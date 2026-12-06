@@ -348,9 +348,9 @@ fn constants() -> Result<ReverbConstants, Reason> {
     let copy = |a: u64, to: &mut [f32]| {
         // SAFETY: to is uniquely borrowed. Every 32-bit pattern is a valid f32.
         let bytes = unsafe { core::slice::from_raw_parts_mut(to.as_mut_ptr().cast(), size_of_val(to)) };
-        // (the non-faulting copy, whole: the table crosses a page boundary, and a part that cannot be read declines
-        // the call before the kernel sees any of the constants)
-        if host_sys::mem::copy_out(a, bytes) { Ok(()) } else { Err(Reason::Memory) }
+        // (from the image, which cannot fault (crate::image_read), whole: the table crosses a page boundary, and a
+        // part that cannot be read declines the call before the kernel sees any of the constants)
+        if crate::image_read(a, bytes) { Ok(()) } else { Err(Reason::Memory) }
     };
     for (row, &a) in k.mix.iter_mut().zip(&MIX_AT) {
         copy(a, row)?;

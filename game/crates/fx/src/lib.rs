@@ -164,6 +164,28 @@ pub(crate) fn writable(a: u64, n: u64) -> bool {
         || (main.size != 0 && native_hook::mem::overlaps(a, n, main.base, main.size)))
 }
 
+/// The guest bytes at `a` copied into `out`, for words of the game's image a routine reads on some of its paths only
+/// (a read the routine may not make on this call): `false` when any is unreadable. The loaded image is committed
+/// whole when the game starts (host/hos_main.c: the image file, read into the window, is the span
+/// `host_sys::info::image_span` reports) and never given back, so a plain copy inside it cannot fault or commit a page,
+/// as `host_sys::mem::copy_out`'s cannot, without `copy_out`'s system call. A range not wholly inside the span goes
+/// through `copy_out`.
+pub(crate) fn image_read(a: u64, out: &mut [u8]) -> bool {
+    let (base, end) = host_sys::info::image_span();
+    let n = out.len() as u64;
+    if a >= base
+        && a < end
+        && n <= end - a
+        && let Some(p) = native_hook::mem::host(a, n)
+    {
+        // SAFETY: `p` is the host pointer of the n guest bytes at `a`, committed for the run (above); `out` is n
+        // writable host bytes, outside the guest window.
+        unsafe { core::ptr::copy_nonoverlapping(p.cast_const(), out.as_mut_ptr(), out.len()) };
+        return true;
+    }
+    host_sys::mem::copy_out(a, out)
+}
+
 /// The context of the running hook.
 fn ctx(cx: &mut SiteCx<'_, '_>) -> *mut Ctx {
     native_hook::regs::ctx(cx)

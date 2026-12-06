@@ -3,7 +3,9 @@
 The rule, case by case: Off plays nothing and Basic the motors, on every pad. Auto plays every pad RenHDrum knows
 through it, when it is ready: a DualSense on a cable through its sound card when that is there, over Bluetooth through
 its HID device, an Xbox pad's four motors, a Switch pad's HD rumble, a Steam Controller (2026)'s grips (by its USB ids,
-through its HID device). Without RenHDrum, or without what it needs, a pad plays as before and the page says why (no
+through its HID device; under Steam Input, with HOS_STEAM_CONTROLLER_HAPTICS=1 and its stand-in known for certain,
+the real controller's own beside Steam's stand-in pad, which then stays quiet, and a stand-in never tries grips on its
+own node). Without RenHDrum, or without what it needs, a pad plays as before and the page says why (no
 sound card yet, a Bluetooth DualSense's HID device): a Switch pad our HD rumble when it takes it, the others
 their motors. A DualShock 4 is not a DualSense (Sony's, but two channels and no voice coils). =motors plays the motors
 everywhere; =hd keeps RenHDrum out (pad_sdl.c never starts it then). SDL2's and SDL3's type numbers are told apart, and
@@ -47,6 +49,7 @@ int main(void) {
     /* a Steam Controller (2026) by its ids, whatever SDL calls it; Steam's stand-in pad and the 2015 one are others */
     CHECK(vibration_pad_kind(3, 1, "Steam Controller", 0x28de, 0x1302) == VIB_PAD_STEAM);
     CHECK(vibration_pad_kind(3, 3, "x", 0x28de, 0x1303) == VIB_PAD_STEAM && vibration_pad_kind(2, 0, "x", 0x28de, 0x1304) == VIB_PAD_STEAM);
+    CHECK(vibration_pad_kind(3, 0, "x", 0x28de, 0x1305) == VIB_PAD_STEAM && vibration_pad_kind(3, 0, "x", 0x28de, 0x1306) == VIB_PAD_OTHER);
     CHECK(vibration_pad_kind(3, 1, "Steam Virtual Gamepad", 0x28de, 0x11ff) == VIB_PAD_OTHER);
     CHECK(vibration_pad_kind(3, 1, "Steam Controller", 0x28de, 0x1102) == VIB_PAD_OTHER);
     CHECK(vibration_pad_kind(3, 1, "x", 0x045e, 0x1302) == VIB_PAD_OTHER);
@@ -84,6 +87,46 @@ int main(void) {
     CHECK(PICK(A, FA, VIB_PAD_STEAM, 1, 0, 1, 0, 0) == VIB_MOTORS);           /* (no HID device to write) */
     CHECK(PICK(A, FA, VIB_PAD_STEAM, 1, 0, 0, 0, 1) == VIB_MOTORS);           /* (RenHDrum not ready) */
     CHECK(PICK(A, FR, VIB_PAD_OTHER, 0, 0, 1, 1, 1) == VIB_MOTORS);
+    /* under Steam Input */
+    enum { GO = VIB_STEAM_GRIPS_ONLY, NH = VIB_STEAM_NOT_HERE, NG = VIB_STEAM_NO_GRIPS, Q = VIB_STEAM_QUIET, AA = VIB_STEAM_AS_ALWAYS };
+    /* (kind, stand_in, motion_only, haptics, paired, grips_play) */
+    CHECK(vibration_steam_input(VIB_PAD_STEAM, 0, 1, 1, 1, 0) == GO && vibration_steam_input(VIB_PAD_STEAM, 0, 1, 1, 1, 1) == GO);
+    CHECK(vibration_steam_input(VIB_PAD_STEAM, 0, 1, 0, 1, 0) == NH);   /* (the switch off, the default: Steam's, as before) */
+    CHECK(vibration_steam_input(VIB_PAD_STEAM, 0, 1, 1, 0, 0) == NH);   /* (no certain stand-in: Steam's) */
+    CHECK(vibration_steam_input(VIB_PAD_OTHER, 0, 1, 1, 1, 1) == NH);   /* (another real Valve pad: Steam's) */
+    CHECK(vibration_steam_input(VIB_PAD_STEAM, 1, 0, 1, 1, 0) == NG && vibration_steam_input(VIB_PAD_STEAM, 1, 0, 1, 1, 1) == Q);
+    CHECK(vibration_steam_input(VIB_PAD_STEAM, 1, 0, 0, 0, 0) == NG);   /* (its node is not the controller's, switch or not) */
+    CHECK(vibration_steam_input(VIB_PAD_STEAM, 1, 0, 1, 0, 1) == NG);   /* (another controller's grips play: Steam's motors) */
+    CHECK(vibration_steam_input(VIB_PAD_OTHER, 1, 0, 1, 1, 1) == Q);    /* (the pair's stand-in without the ids, 28de:11ff) */
+    CHECK(vibration_steam_input(VIB_PAD_OTHER, 1, 0, 1, 1, 0) == AA);   /* (it, no grips playing: Steam plays it) */
+    CHECK(vibration_steam_input(VIB_PAD_OTHER, 1, 0, 1, 0, 1) == AA);   /* (a stand-in for another pad: Steam plays it) */
+    CHECK(vibration_steam_input(VIB_PAD_DUALSENSE, 1, 0, 1, 0, 1) == AA && vibration_steam_input(VIB_PAD_STEAM, 0, 0, 1, 0, 1) == AA);
+    /* the pair (kinds, stand-ins, real Steam Controllers): one real one, and the stand-in with its ids or the only one */
+    {
+        int r;
+        const int k1[] = {VIB_PAD_STEAM, VIB_PAD_STEAM}, s1[] = {1, 0}, m1[] = {0, 1};
+        CHECK(vibration_steam_pair(2, k1, s1, m1, &r) == 0 && r == 1);
+        const int k2[] = {VIB_PAD_OTHER, VIB_PAD_STEAM}, s2[] = {1, 0}, m2[] = {0, 1};   /* (28de:11ff: the only stand-in) */
+        CHECK(vibration_steam_pair(2, k2, s2, m2, &r) == 0 && r == 1);
+        const int k3[] = {VIB_PAD_STEAM, VIB_PAD_OTHER, VIB_PAD_STEAM}, s3[] = {1, 1, 0}, m3[] = {0, 0, 1};
+        CHECK(vibration_steam_pair(3, k3, s3, m3, &r) == 0 && r == 2);   /* (beside a DualSense's stand-in, 11ff or not) */
+        const int k4[] = {VIB_PAD_OTHER, VIB_PAD_OTHER, VIB_PAD_STEAM}, s4[] = {1, 1, 0}, m4[] = {0, 0, 1};
+        CHECK(vibration_steam_pair(3, k4, s4, m4, &r) == -1 && r == -1);   /* (two stand-ins, neither with its ids) */
+        const int k5[] = {VIB_PAD_STEAM, VIB_PAD_STEAM, VIB_PAD_STEAM, VIB_PAD_STEAM}, s5[] = {1, 1, 0, 0},
+                  m5[] = {0, 0, 1, 1};
+        CHECK(vibration_steam_pair(4, k5, s5, m5, &r) == -1 && r == -1);   /* (two Steam Controllers: Steam plays both) */
+        const int k6[] = {VIB_PAD_STEAM, VIB_PAD_STEAM, VIB_PAD_STEAM}, s6[] = {1, 1, 0}, m6[] = {0, 0, 1};
+        CHECK(vibration_steam_pair(3, k6, s6, m6, &r) == -1);   /* (two stand-ins with the ids, one real controller) */
+        const int k7[] = {VIB_PAD_STEAM}, s7[] = {1}, m7[] = {0};
+        CHECK(vibration_steam_pair(1, k7, s7, m7, &r) == -1);   /* (no real controller: SDL can't open it) */
+        const int k8[] = {VIB_PAD_DUALSENSE, VIB_PAD_STEAM}, s8[] = {1, 0}, m8[] = {0, 0};
+        CHECK(vibration_steam_pair(2, k8, s8, m8, &r) == -1);   /* (no Steam Input: nothing to pair) */
+    }
+    CHECK(vibration_steam_pick(GO, VIB_RH_STEAM) == VIB_RH_STEAM);
+    CHECK(vibration_steam_pick(GO, VIB_MOTORS) == VIB_NONE && vibration_steam_pick(GO, VIB_NONE) == VIB_NONE);   /* (Basic, Off, no HID) */
+    CHECK(vibration_steam_pick(NH, VIB_MOTORS) == VIB_NONE && vibration_steam_pick(Q, VIB_MOTORS) == VIB_NONE);
+    CHECK(vibration_steam_pick(NG, VIB_RH_STEAM) == VIB_MOTORS && vibration_steam_pick(NG, VIB_NONE) == VIB_NONE);
+    for (int w = VIB_NONE; w <= VIB_RH_SWITCH2; w++) CHECK(vibration_steam_pick(AA, w) == w);
     /* what the page says */
     CHECK(vibration_say(VIB_NONE, VIB_PAD_XBOX, 0, 1, O) == VIB_SAY_OFF);
     CHECK(vibration_say(VIB_RH_DS_USB, VIB_PAD_DUALSENSE, 0, 1, A) == VIB_SAY_FINE_USB);

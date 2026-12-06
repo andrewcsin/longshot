@@ -104,7 +104,13 @@ def host():
                        "                strength * hos_pad_speaker_pad_rumble_percent(rh_usb_owner()) / 100,\n"
                        "                HOS_SETTING(dualsense_hd_haptics, 1) != 0);",
                        "RenHDrum's backends do not get the test, the strength and DualSense HD Haptics"),
-                      ("vib_choose(i, mode, now);", "the pads' backends are not chosen each poll"),
+                      ("vib_choose(i, mode, now,\n", "the pads' backends are not chosen each poll"),
+                      ("vib_choose(i, mode, now, VIB_STEAM_GRIPS_ONLY);",
+                       "a Steam Controller's grips are not chosen beside Steam Input"),
+                      ('env_on("HOS_STEAM_CONTROLLER_HAPTICS")',
+                       "a Steam Controller's grips beside Steam Input are not opt-in (they bypass Steam's rumble settings)"),
+                      ("pair_in = vibration_steam_pair(MAX_PADS, kinds, ins, reals, &pair_real);",
+                       "the grips beside Steam Input do not wait for their stand-in to be known for certain"),
                       ("if (pads[i].vib == VIB_NONE) continue;", "Off still plays"),
                       ("__atomic_store_n(&vibration_status_now, st, __ATOMIC_RELAXED);", "what plays the pad is not kept")):
         check(need in poll, why)

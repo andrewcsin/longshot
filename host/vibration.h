@@ -24,10 +24,12 @@ enum { VIB_MODE_AUTO = 0, VIB_MODE_BASIC = 1, VIB_MODE_OFF = 2 };   /* the Vibra
 enum { VIB_FORCE_AUTO = 0, VIB_FORCE_MOTORS, VIB_FORCE_HD, VIB_FORCE_RENHDRUM };   /* HOS_RUMBLE_BACKEND */
 enum { VIB_PAD_OTHER = 0, VIB_PAD_DUALSENSE, VIB_PAD_XBOX, VIB_PAD_SWITCH, VIB_PAD_STEAM };
 enum { VIB_NONE = 0, VIB_MOTORS, VIB_HD, VIB_RH_DS_USB, VIB_RH_DS_BT, VIB_RH_XBOX, VIB_RH_SWITCH, VIB_RH_STEAM, VIB_RH_SWITCH2 };
-/* A Steam Controller (2026) by its USB ids (Valve's 0x28de): 0x1302 on a cable, 0x1303 Bluetooth, 0x1304 its dongle */
-enum { VIB_STEAM_VENDOR = 0x28de, VIB_STEAM_CABLE = 0x1302, VIB_STEAM_BLUETOOTH = 0x1303, VIB_STEAM_DONGLE = 0x1304 };
+/* A Steam Controller (2026) by its USB ids (Valve's 0x28de): 0x1302 on a cable, 0x1303 Bluetooth, 0x1304 through its
+   Puck, 0x1305 through a Steam Machine's own receiver (Nereid: host/hid_imu.h reads its motion there too) */
+enum { VIB_STEAM_VENDOR = 0x28de, VIB_STEAM_CABLE = 0x1302, VIB_STEAM_BLUETOOTH = 0x1303, VIB_STEAM_DONGLE = 0x1304,
+       VIB_STEAM_PUCK = 0x1305 };
 static inline int vibration_steam_2026(unsigned vendor, unsigned product) {
-    return vendor == VIB_STEAM_VENDOR && product >= VIB_STEAM_CABLE && product <= VIB_STEAM_DONGLE;
+    return vendor == VIB_STEAM_VENDOR && product >= VIB_STEAM_CABLE && product <= VIB_STEAM_PUCK;
 }
 
 static inline int vibration_switch_pro(unsigned vendor, unsigned product, int virtual_pad, int steam) {
@@ -50,8 +52,9 @@ static inline int vibration_force(const char *env) {
 
 /* A pad, from SDL's type for it (sdl: 2 or 3, whose numbers differ), its name and its USB ids: a DualSense or DualSense
    Edge, an Xbox One or Series pad (an Xbox 360 pad has no trigger motors: it is any other pad here), a Switch Pro
-   Controller or Joy-Con, a Steam Controller (2026) (by its ids: Steam's stand-in pad for it has others). A DualShock 4 is
-   Sony's too, but its sound card is two channels and it has no voice coils: another pad. */
+   Controller or Joy-Con, a Steam Controller (2026) (by its ids: Steam's stand-in pad for it has them too, when Steam
+   gives SDL the controller's ids, and vibration_steam_input then decides). A DualShock 4 is Sony's too, but its sound
+   card is two channels and it has no voice coils: another pad. */
 static inline int vibration_pad_kind(int sdl, int type, const char *name, unsigned vendor, unsigned product) {
     if (vibration_steam_2026(vendor, product)) return VIB_PAD_STEAM;
     if (sdl == 3) {   /* SDL_GamepadType: 3 XBOXONE, 6 PS5, 7 to 10 Switch Pro and Joy-Cons */
@@ -87,6 +90,51 @@ static inline int vibration_pick(int mode, int force, int kind, int wireless, in
     case VIB_PAD_STEAM: return rh && hid ? VIB_RH_STEAM : VIB_MOTORS;
     default: return VIB_MOTORS;
     }
+}
+
+/* (longshot) A Steam Controller (2026) under Steam Input (host/steam_pads.h): SDL opens Steam's stand-in pad, which can
+   carry the controller's ids but whose HID device is not the controller's (its grip reports fail there), and the real
+   controller beside it, which gives its motion only. With HOS_STEAM_CONTROLLER_HAPTICS=1 (experimental, off: the grips
+   would bypass Steam's own Game rumble switch and intensity, which no file of Steam's holds) its grips are written to
+   the real controller's own HID device, and its stand-in gets no rumble while they play, so the controller does not get
+   the same vibration twice. Only when that stand-in is known for certain (vibration_steam_pair): one real Steam
+   Controller, and the one stand-in with its ids, or else the only stand-in. Otherwise, and without the switch, Steam
+   plays it through its stand-in, as before; a stand-in with a Steam Controller's ids never tries the grips itself.
+   Which pad is the real Steam Controller and which its stand-in (indexes into the pads, -1: none): kind from
+   vibration_pad_kind, stand_in from steam_pads_stand_in, real from steam_pads_motion_only. Two real Steam Controllers,
+   or two stand-ins with Steam Controller ids, or none with them among several: no pair. */
+static inline int vibration_steam_pair(int n, const int *kind, const int *stand_in, const int *real, int *real_out) {
+    int reals = 0, real_at = -1, steam_ins = 0, steam_at = -1, ins = 0, in_at = -1;
+    for (int i = 0; i < n; i++) {
+        if (real[i] && kind[i] == VIB_PAD_STEAM) reals++, real_at = i;
+        if (stand_in[i] && kind[i] == VIB_PAD_STEAM) steam_ins++, steam_at = i;
+        if (stand_in[i]) ins++, in_at = i;
+    }
+    const int match = steam_ins == 1 ? steam_at : steam_ins == 0 && ins == 1 ? in_at : -1;
+    if (reals != 1 || match < 0) return *real_out = -1, -1;
+    return *real_out = real_at, match;
+}
+/* What a pad does, from its kind, whether it is a stand-in or a motion-only pad, the switch, whether it is half of the
+   pair vibration_steam_pair found, and whether the real controller's grips play (the poll before's): */
+enum {
+    VIB_STEAM_AS_ALWAYS = 0,   /* any other pad: vibration_pick alone */
+    VIB_STEAM_GRIPS_ONLY,      /* the real Steam Controller of the pair: its grips, or nothing (Steam's motors) */
+    VIB_STEAM_NOT_HERE,        /* another motion-only pad: nothing here, Steam plays it */
+    VIB_STEAM_NO_GRIPS,        /* a stand-in with a Steam Controller's ids: its motors through Steam, never grips */
+    VIB_STEAM_QUIET,           /* the pair's stand-in while the real controller's grips play: nothing */
+};
+static inline int vibration_steam_input(int kind, int stand_in, int motion_only, int haptics, int paired, int grips_play) {
+    if (motion_only) return kind == VIB_PAD_STEAM && haptics && paired ? VIB_STEAM_GRIPS_ONLY : VIB_STEAM_NOT_HERE;
+    if (stand_in && paired && grips_play) return VIB_STEAM_QUIET;
+    if (stand_in && kind == VIB_PAD_STEAM) return VIB_STEAM_NO_GRIPS;
+    return VIB_STEAM_AS_ALWAYS;
+}
+/* vibration_pick's answer for such a pad */
+static inline int vibration_steam_pick(int steam, int want) {
+    if (steam == VIB_STEAM_NOT_HERE || steam == VIB_STEAM_QUIET) return VIB_NONE;
+    if (steam == VIB_STEAM_GRIPS_ONLY && want != VIB_RH_STEAM) return VIB_NONE;
+    if (steam == VIB_STEAM_NO_GRIPS && want == VIB_RH_STEAM) return VIB_MOTORS;
+    return want;
 }
 
 /* What the Controls page says, as one number (hos_vibration_status): the pad's kind times 16, plus one of these. */

@@ -911,7 +911,7 @@ static DWORD WINAPI sv_main(LPVOID unused) {
                                                                                       : RENHDRUM_VALVE_GRIP_PERIOD_NS_4K);
     uint8_t report[RENHDRUM_VALVE_GRIP_REPORT_SIZE], modes[RENHDRUM_VALVE_GRIP_MODE_REPORTS_SIZE];
     int64_t next = hos_now_ns(), loud_at = 0;
-    int fails = 0, stalled = 0;
+    int fails = 0, stalled = 0, mode_sent = 0;   /* (mode_sent: a mode report of ours went out) */
     while (sv_run) {
         next += period;
         int r = -1, m = 0;
@@ -929,6 +929,8 @@ static DWORD WINAPI sv_main(LPVOID unused) {
                 if (hos_sdl_hid_write(sv_hid, modes + k * RENHDRUM_VALVE_GRIP_MODE_REPORT_SIZE,
                                       RENHDRUM_VALVE_GRIP_MODE_REPORT_SIZE) < 0)
                     stalled = 1;
+                else
+                    mode_sent = 1;
         if (r == 1) loud_at = now;
         /* (2: RenHDrum skips one for its clock's drift; silent ones only just after the last that played) */
         if (r >= 0 && r != RENHDRUM_VALVE_GRIP_SKIP && loud_at && now - loud_at < RH_SV_TAIL_NS) {
@@ -948,8 +950,9 @@ static DWORD WINAPI sv_main(LPVOID unused) {
         rh_wait_until(timer, next);
     }
     if (timer) CloseHandle(timer);
-    /* (every way out: its mode off, so it is not left waiting for grip audio) */
-    if (rh.valve_grip_mode_off(sv_format, modes) == RENHDRUM_VALVE_GRIP_MODE_REPORT_COUNT)
+    /* (every way out: its mode off, so it is not left waiting for grip audio; only when we turned it on: beside Steam
+       Input, Steam's own setting is left as Steam made it) */
+    if (mode_sent && rh.valve_grip_mode_off(sv_format, modes) == RENHDRUM_VALVE_GRIP_MODE_REPORT_COUNT)
         for (int k = 0; k < RENHDRUM_VALVE_GRIP_MODE_REPORT_COUNT; k++)
             hos_sdl_hid_write(sv_hid, modes + k * RENHDRUM_VALVE_GRIP_MODE_REPORT_SIZE, RENHDRUM_VALVE_GRIP_MODE_REPORT_SIZE);
     return 0;

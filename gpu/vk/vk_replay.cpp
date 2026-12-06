@@ -7770,6 +7770,28 @@ static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     pi.pNext = reflex_present_id(nullptr);   // (NVIDIA Reflex: the frame's present id, and its present's markers)
     const bool hand_off = present_copy_done && present_thread_on();
+    // (longshot) HDR metadata for tone mapping (VK_EXT_hdr_metadata) - only when not handing off to presenter thread
+    // Render thread path: dev.swapchain is always current here, so no generation check needed
+    if (dev.hdr_metadata && dev.hdr && dev.swapchain && !hand_off) {
+        const LsSettings& s = settings_now();
+        VkHdrMetadataEXT hdr_meta{VK_STRUCTURE_TYPE_HDR_METADATA_EXT};
+        hdr_meta.maxLuminance = static_cast<float>(std::clamp(s.hdr_peak_brightness, 400, 10000));
+        hdr_meta.minLuminance = 0.05f;   // typical OLED black level
+        hdr_meta.maxContentLightLevel = hdr_meta.maxLuminance;   // conservative estimate
+        hdr_meta.maxFrameAverageLightLevel = static_cast<float>(std::clamp(s.hdr_paper_white, 80, 500));   // typical average
+        // Rec. 2020 color primaries (HDR10 standard)
+        hdr_meta.displayPrimaryRed.x = 0.708f, hdr_meta.displayPrimaryRed.y = 0.292f;
+        hdr_meta.displayPrimaryGreen.x = 0.170f, hdr_meta.displayPrimaryGreen.y = 0.797f;
+        hdr_meta.displayPrimaryBlue.x = 0.131f, hdr_meta.displayPrimaryBlue.y = 0.046f;
+        hdr_meta.whitePoint.x = 0.3127f, hdr_meta.whitePoint.y = 0.3290f;   // D65
+        static int told;
+        if (!told) {
+            told = true;
+            logf("vk: HDR metadata sent - maxLuminance=%.1f, minLuminance=%.2f",
+                 hdr_meta.maxLuminance, hdr_meta.minLuminance);
+        }
+        vkx::vkSetHdrMetadataEXT(dev.device, 1, &dev.swapchain, &hdr_meta);
+    }
     OutputTrialFrame frame;
     if (trial.generation) {
         const bool fifo_shown = preview_path && hand_off && !pi.pNext && dev.present_wait &&
@@ -8042,6 +8064,28 @@ void presenter_loop() {
                 antilag_present_frame = antilag_id;
                 antilag_present();
                 antilag_present_frame = kAntiLagThisFrame;
+            }
+            // (longshot) HDR metadata for tone mapping (VK_EXT_hdr_metadata) - presenter thread path
+            // Only set HDR metadata if this swapchain is still current (not retired during SDR→HDR transition)
+            if (dev.hdr_metadata && dev.hdr && sc && generation == dev.swapchain_generation) {
+                const LsSettings& s = settings_now();
+                VkHdrMetadataEXT hdr_meta{VK_STRUCTURE_TYPE_HDR_METADATA_EXT};
+                hdr_meta.maxLuminance = static_cast<float>(std::clamp(s.hdr_peak_brightness, 400, 10000));
+                hdr_meta.minLuminance = 0.05f;   // typical OLED black level
+                hdr_meta.maxContentLightLevel = hdr_meta.maxLuminance;   // conservative estimate
+                hdr_meta.maxFrameAverageLightLevel = static_cast<float>(std::clamp(s.hdr_paper_white, 80, 500));   // typical average
+                // Rec. 2020 color primaries (HDR10 standard)
+                hdr_meta.displayPrimaryRed.x = 0.708f, hdr_meta.displayPrimaryRed.y = 0.292f;
+                hdr_meta.displayPrimaryGreen.x = 0.170f, hdr_meta.displayPrimaryGreen.y = 0.797f;
+                hdr_meta.displayPrimaryBlue.x = 0.131f, hdr_meta.displayPrimaryBlue.y = 0.046f;
+                hdr_meta.whitePoint.x = 0.3127f, hdr_meta.whitePoint.y = 0.3290f;   // D65
+                static int told;
+                if (!told) {
+                    told = true;
+                    logf("vk: HDR metadata sent - maxLuminance=%.1f, minLuminance=%.2f",
+                         hdr_meta.maxLuminance, hdr_meta.minLuminance);
+                }
+                vkx::vkSetHdrMetadataEXT(dev.device, 1, &sc, &hdr_meta);
             }
             {   // (on the queue the presents use (the replay's, or the Present queue row's), its lock held for the call only:
                 // the copy is done by now, so the call does not wait for the GPU (NVIDIA's driver on Linux would, ~4.5 ms, with

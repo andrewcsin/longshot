@@ -579,6 +579,7 @@ bool create_device() {
     antilag_device_extensions(want, exts);   // (longshot: AMD Anti-Lag 2's, vk_antilag.cpp)
     headset::device_extensions(want, exts);   // (longshot: the headset's runtime's, vk_headset.cpp)
     rt::scene_device_extensions(want, exts);   // (acceleration structures and ray queries, unless RX_VK_RT=0; vk_rt_scene.cpp)
+    optional(VK_EXT_HDR_METADATA_EXTENSION_NAME, dev.hdr_metadata);   // (longshot) HDR metadata for tone mapping (VK_EXT_hdr_metadata)
 
     // the queue: one family for graphics, compute and transfer
     vkGetPhysicalDeviceQueueFamilyProperties(dev.physical, &n, nullptr);
@@ -1149,6 +1150,8 @@ bool create_device() {
         dev.present_wait = want_present_wait && (pid ? pid->presentId : present_id.presentId) && present_wait.presentWait;
         logf("vk: the presenter thread waits for its presents to be shown: %s", dev.present_wait ? "yes (VK_KHR_present_wait)" : "no");
     }
+    // (longshot) HDR metadata support for tone mapping
+    if (dev.hdr_metadata) logf("vk: HDR metadata supported (VK_EXT_hdr_metadata)");
     if (dev.buffer_marker) buffer_markers_init();
     coopmat_init();
     reflex_device_created();

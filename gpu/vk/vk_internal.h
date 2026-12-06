@@ -124,6 +124,7 @@ struct Device {
     bool eds3_polygon = false, eds3_clamp = false, eds3_blend = false, eds3_a2c = false;
     bool swapchain_colorspace = false;   // (longshot) VK_EXT_swapchain_colorspace: HDR10 surfaces are listed
     bool hdr = false;                    // (longshot) the swapchain is HDR10 (ST 2084, Rec. 2020): framegen_hdr writes it
+    bool hdr_metadata = false;           // (longshot) VK_EXT_hdr_metadata: HDR metadata sent to the driver
     // (longshot) why it is SDR with HDR on, for the log and the menu's hint: written by create_swapchain and read by the menu on
     // the presenting thread both (record_overlays), as hdr is
     HdrSdrWhy hdr_sdr_why = hdr_sdr_none;

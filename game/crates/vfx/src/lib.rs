@@ -302,7 +302,6 @@ tail!(packet_end, Packet);
 tail!(time_end, Reschedule, Advance);
 
 enum Install {
-    Translated,
     AllBuilds,
     V3,
 }
@@ -317,7 +316,6 @@ struct Piece {
 impl Piece {
     fn installed(&self) -> bool {
         match self.install {
-            Install::Translated => false,
             Install::AllBuilds => true,
             // SAFETY: reports the CPU features used to compile the game's C kernels.
             Install::V3 => unsafe { ffi::vfx_fast_build() != 0 },
@@ -352,7 +350,7 @@ const PIECES: [Piece; 7] = [
         heads: &[("vfx.createIndex", index), ("vfx.createEntries", entries)],
         ends: &[("vfx.createIndexEnd", index_end), ("vfx.createEntriesEnd", entries_end)],
         returns: &["vfx.indexReturn", "vfx.entriesReturn"],
-        install: Install::Translated,
+        install: Install::AllBuilds,
     },
     Piece {
         name: "emission",
@@ -371,7 +369,7 @@ const PIECES: [Piece; 7] = [
         heads: &[("vfx.velocity", velocity)],
         ends: &[("vfx.velocityEnd", velocity_end)],
         returns: &["vfx.velocityReturn"],
-        install: Install::Translated,
+        install: Install::V3,
     },
 ];
 /// Installed engine callbacks in the configured mode.

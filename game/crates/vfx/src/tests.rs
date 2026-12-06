@@ -23,7 +23,7 @@ unsafe extern "C" fn missing_stores(_: &ffi::Clocks, why: &mut i32) -> i32 {
     1
 }
 fn run(name: &str, c: &mut Ctx) -> i32 {
-    // Exercise even the candidate kernels withheld from production for stack residue.
+    // Exercise the numerical path even when installation is gated on this build.
     let f = PIECES
         .iter()
         .flat_map(|p| p.heads.iter().chain(p.ends))
@@ -142,7 +142,7 @@ fn callbacks_and_comparison_on_high_guest_memory() {
         for &(name, _) in piece.heads {
             assert_eq!(
                 installed.iter().any(|(s, _)| *s == name),
-                piece.name == "ecalc" || (matches!(piece.name, "gravity" | "pemit" | "erows" | "emission") && fast()),
+                matches!(piece.name, "ecalc" | "create") || fast(),
                 "{name}"
             );
         }
@@ -207,7 +207,7 @@ fn callbacks_and_comparison_on_high_guest_memory() {
     let returns: std::collections::BTreeSet<_> =
         PIECES.iter().filter(|p| p.installed()).flat_map(|p| p.returns).collect();
     let checking = callbacks();
-    for name in ["vfx.pemitEnd", "vfx.pemitReturn"] {
+    for name in ["vfx.pemitEnd", "vfx.pemitReturn", "vfx.velocityEnd", "vfx.velocityReturn"] {
         assert!(!installed.iter().any(|(s, _)| *s == name));
         assert_eq!(checking.iter().any(|(s, _)| *s == name), fast(), "{name}");
     }
@@ -217,7 +217,22 @@ fn callbacks_and_comparison_on_high_guest_memory() {
     );
     if !fast() {
         let names: Vec<_> = checking.into_iter().map(|(name, _)| name).collect();
-        assert_eq!(names, ["vfx.clocks", "vfx.liveList", "vfx.clocksEnd", "vfx.liveListEnd", "vfx.updateReturn"]);
+        assert_eq!(
+            names,
+            [
+                "vfx.clocks",
+                "vfx.liveList",
+                "vfx.clocksEnd",
+                "vfx.liveListEnd",
+                "vfx.updateReturn",
+                "vfx.createIndex",
+                "vfx.createEntries",
+                "vfx.createIndexEnd",
+                "vfx.createEntriesEnd",
+                "vfx.indexReturn",
+                "vfx.entriesReturn"
+            ]
+        );
     }
     fake::write_u64(base + MASK, u64::MAX);
     ECALC.set(Some(missing_stores));
@@ -440,25 +455,35 @@ fn emission_declines_and_flush_boundary() {
 }
 
 #[test]
-fn check_detects_a_missing_write_in_each_rotation_block() {
+fn check_detects_missing_rotation_creation_and_velocity_writes() {
     let _guard = locked();
-    for (head, omitted) in [("vfx.rows1", layout::ROWS), ("vfx.rows2", layout::MATRIX_COPY)] {
+    for (site, head, tail, omitted, size) in [
+        (Site::Rows1, "vfx.rows1", "vfx.rowsEnd", layout::ROWS, 64),
+        (Site::Rows2, "vfx.rows2", "vfx.rowsEnd", layout::MATRIX_COPY, 64),
+        (Site::CreateIndex, "vfx.createIndex", "vfx.createIndexEnd", 0x4000, 16),
+        (Site::CreateEntries, "vfx.createEntries", "vfx.createEntriesEnd", 0x4000, 16),
+        (Site::Velocity, "vfx.velocity", "vfx.velocityEnd", 0x6000 + layout::VELOCITY_STATE, 16),
+    ] {
+        if site == Site::Velocity && !fast() {
+            continue;
+        }
         let mut c = at_site(head, BASE);
-        fake::write(BASE + omitted, &[0x55; 64]);
+        let old = vec![0x55; size];
+        fake::write(BASE + omitted, &old);
         MODE.store(Mode::On as u8, Relaxed);
         assert_eq!(run(head, &mut c), 1);
         let published = fake::read(BASE, 0x8000);
-        assert_ne!(fake::read(BASE + omitted, 64), [0x55; 64]);
+        assert_ne!(fake::read(BASE + omitted, size), old, "{head} must write the chosen region");
 
         let mut c = at_site(head, BASE);
-        fake::write(BASE + omitted, &[0x55; 64]);
+        fake::write(BASE + omitted, &old);
         MODE.store(Mode::Check as u8, Relaxed);
         run(head, &mut c);
         fake::write(BASE, &published);
-        fake::write(BASE + omitted, &[0x55; 64]);
-        let before = STATS.get(Site::Rows1.piece(), MISMATCH);
-        run("vfx.rowsEnd", &mut c);
-        assert_eq!(STATS.get(Site::Rows1.piece(), MISMATCH), before + 1, "{head}");
+        fake::write(BASE + omitted, &old);
+        let before = STATS.get(site.piece(), MISMATCH);
+        run(tail, &mut c);
+        assert_eq!(STATS.get(site.piece(), MISMATCH), before + 1, "{head}");
     }
 }
 
@@ -644,19 +669,18 @@ fn velocity_declines_and_patch_coverage() {
     });
     declined(name, "image", |_| fake::set_image_span(BASE + 0x4000, BASE + 0x4001));
     declined(name, "alias", |c| fake::write_u64(c.x[2] + layout::VELOCITY_GENERATOR, c.x[31]));
-    for coverage in [None, Some(vec![(layout::VELOCITY_BASIS[0].0 + 7, layout::VELOCITY_BASIS[0].0 + 8)])] {
-        declined(name, "constant", |_| {
-            fake::write(BASE + 0x60, &[1]);
-            host_sys::info::set_exefs_writes(coverage);
-        });
-    }
-    declined(name, "constant", |_| {
-        fake::write_u32(BASE + 0x1100 + 0x58 * 4, 1.0f32.to_bits());
-        host_sys::info::set_exefs_writes(None);
-    });
-    for &(address, length) in &layout::VELOCITY_BASIS {
-        host_sys::info::set_exefs_writes(Some(vec![(address + length - 1, address + length)]));
-        assert_eq!(host_sys::info::exefs_overlaps(&layout::VELOCITY_BASIS), Some(true));
+    let patched = layout::VELOCITY_BASIS.iter().map(|&(a, n)| Some(vec![(a + n - 1, a + n)]));
+    for coverage in std::iter::once(None).chain(patched) {
+        for world in [true, false] {
+            declined(name, "constant", |_| {
+                if world {
+                    fake::write(BASE + 0x60, &[1]);
+                } else {
+                    fake::write_u32(BASE + 0x1100 + 0x58 * 4, 1.0f32.to_bits());
+                }
+                host_sys::info::set_exefs_writes(coverage.clone());
+            });
+        }
     }
     host_sys::info::set_exefs_writes(Some(vec![(BASE, BASE + 1)]));
     assert_eq!(host_sys::info::exefs_overlaps(&layout::VELOCITY_BASIS), Some(false));

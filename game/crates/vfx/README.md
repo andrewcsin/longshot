@@ -12,13 +12,15 @@ The engine installs the particle hooks from `callbacks()`. The `PIECES` table in
 | Velocity | `velocity` | Particle random state, velocity attribute and optional stream bounds |
 | Emission | `count`, `packet`, `reschedule`, `advance` | Particle count, submission packet, interval and elapsed time |
 
-The site names have the `vfx.` prefix. Emitter bookkeeping runs on both CPU targets. Gravity, particle buffers, rotation and emission install on x86-64-v3. The translated paths measured faster on plain x86-64. Velocity and both creation stretches stay translated while potential stack readers in velocity and the creation entries stretch are checked. The closing log gives the answered calls, decline reasons, comparisons, mismatches and outstanding comparisons for each piece.
+The site names have the `vfx.` prefix. Emitter bookkeeping and both creation stretches run on plain x86-64 and x86-64-v3. Both creation stretches measured faster than the lift on each target. Gravity, particle buffers, rotation, emission and velocity install on v3. Velocity requires AVX2 and FMA. The closing log gives the answered calls, decline reasons, comparisons, mismatches and outstanding comparisons for each piece.
 
 ## Stack residue
 
 Gravity left 280 bytes below its entry stack pointer in all 147 probe cases. The probe found no read before overwrite in 147 runs following the input data or in 588 randomized branch walks. Flipping the residual bytes produced no reproducible change to a later write. For particle buffers, none of the 94 cases wrote a frame byte below the stack pointer at the start of the stretch. The enclosing function's frame already exists there, and its continuation overwrites or discards the stretch's temporaries.
 
-The probe sampled up to 40 caller sites and zero-filled unknown memory. It followed each continuation for up to three returns above the caller or one million instructions, ending earlier on a fault or when all residual bytes had been overwritten. A rarer path or a reader beyond that horizon could escape detection.
+The corrected probe places the caller's frame pointer at its actual distance from the stack pointer at the call. Velocity left residue in all 150 cases. The apparent reader was velocity's caller accessing its own locals, and the corrected probe found no reader. The creation index stretch left residue in 118 of 126 cases and had no observed reader. The entries stretch left residue in 117 of 127 cases. Its two leads came from randomized walks that forced a hash down its long-input branch with a short buffer. Checking the caller showed that it initializes the buffer before hashing it.
+
+The probe sampled up to 40 caller sites and zero-filled unknown memory. It followed each continuation for up to three returns above the caller or one million instructions, ending earlier on a fault or when all residual bytes had been overwritten. A rarer path or a reader beyond that horizon could escape detection. The larger callback comparison exercised deeper creation sort frames. It checked live state at the continuation. The reader search covered the smaller sample above.
 
 ## Guest state
 
@@ -34,7 +36,7 @@ With `HOS_NATIVE_VFX=check`, the callback derives possible destinations from the
 
 ## Code mods
 
-The builder refuses an ExeFS patch that changes a matched signature, guard or site point. Other patches can apply. A native answer bypasses modified code inside the replaced stretch and any callee work the kernel absorbs. This includes the gravity getters and power helpers, the particle-buffer getters and copies, the live-list zero fill, creation's sort the emission interval getter, and the velocity getters, attribute writer and random methods. `HOS_NATIVE_VFX=0` runs the patched translated routines. Allocation, release, generator dispatch and particle submission still execute in the game.
+The builder refuses an ExeFS patch that changes a matched signature, guard or site point. Other patches can apply. A native answer bypasses modified code inside the replaced stretch and any callee work the kernel absorbs. This includes the gravity getters and power helpers, the particle-buffer getters and copies, the live-list zero fill, creation's sort, the emission interval getter, and the velocity getters, attribute writer and random methods. `HOS_NATIVE_VFX=0` runs the patched translated routines. Allocation, release, generator dispatch and particle submission still execute in the game.
 
 Velocity queries the host for ExeFS patch coverage of the 22 fixed basis ranges. Unknown coverage or any intersection declines the world and cone paths. The build records the offsets covered by applied patch files, including switchable files, in its patch list. Other velocity paths read their inputs live.
 

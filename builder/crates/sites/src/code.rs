@@ -83,6 +83,27 @@ impl<'a> Lift<'a> {
         self.plan.holders(pc)
     }
 
+    /// The other functions any instruction of the function at `entry` is lifted in too (their bodies run into its code,
+    /// or it runs into theirs), by entry: each of its instructions' [`Plan::holders`] but itself, in one pass over the
+    /// functions' runs.
+    pub fn sharing(&self, entry: u64) -> Vec<u64> {
+        let Some(f) = self.plan.functions.get(&entry) else { return Vec::new() };
+        let overlap = |a: &[std::ops::Range<u64>], b: &[std::ops::Range<u64>]| {
+            let (mut i, mut j) = (0, 0);
+            while i < a.len() && j < b.len() {
+                if a[i].end <= b[j].start {
+                    i += 1;
+                } else if b[j].end <= a[i].start {
+                    j += 1;
+                } else {
+                    return true;
+                }
+            }
+            false
+        };
+        self.plan.functions.iter().filter(|&(&e, g)| e != entry && overlap(&f.runs, &g.runs)).map(|(&e, _)| e).collect()
+    }
+
     /// A call's target followed through PLT stubs to what it calls ([`Plan::callee`]).
     pub fn callee(&self, t: u64) -> u64 {
         self.plan.callee(t)

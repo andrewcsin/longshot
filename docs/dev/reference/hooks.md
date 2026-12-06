@@ -92,7 +92,7 @@ mod's too, under [the mods' rules](#a-mods-own-sites-the-unsafe-tier)):
 | `name` | row | dot-separated words, each a lower-case letter then letters and digits; its C identifier is the name with `_` for `.` (`text_letterStep`) | required, unique | both |
 | `doc` | row | one line: what has happened, or is about to, when the site is reached | required | both |
 | `kind` | row | `code` (found in the code), or `vslot` (below) | `code` | core |
-| `at` | row | the form: `entry`, `return`, `after`, `before`, `replace`, `branch`, `allow`, `jump` or `wrap` ([below](#forms)) | `entry` | both (a mod's: not `replace`, `jump`, `wrap`) |
+| `at` | row | the form: `entry`, `return`, `after`, `before`, `replace`, `branch`, `allow`, `jump`, `wrap` or `body` ([below](#forms)) | `entry` | both (a mod's: not `replace`, `jump`, `wrap`, `body`) |
 | `can_return` | row | `entry` only: the callback's non-zero answer returns from the function at once | `false` | both (a mod's: serial sites) |
 | `rule` | row | an inline data rule's template ([below](#inline-data-rules)) in place of a callback; `shape = "data"` | | both (a mod's: `mul_f32`, `scale_f32`) |
 | `value` | row | a rule's host value or table, by name (a `[[value]]` or `[[table]]` of the core's file: [below](#the-values-and-tables-the-rules-read)) | | core |
@@ -267,6 +267,7 @@ name: use one only where nothing else finds the site, and never more than the na
 | `allow` | the conditional branch at `offset` taken only when its own test holds and the callback, asked only then, answers non-zero; while the site is off, the branch as the game has it: `if (<its test> && (!on \|\| fn(c))) <its goto>` | `Allow` |
 | `jump` | before the instruction at `offset` (as `before`), a non-zero answer jumps to the instruction at `to`, which starts a block of its own | `Before`, with a goto to `to` |
 | `wrap` | around the whole function: it is lifted as `f_1<address>` under a wrapper `f_<address>` that calls the host's `wrapper(c, f_1<address>)`, which calls the body itself, with code before and after it, every way out of the body included. No flag, no slot and no callback: the row names the host function (`wrapper`), and the lift names it | `Wrap`, the wrapper |
+| `body` | the whole function, the host's: with `LONGSHOT_BODY_SITES=1` at build time the function's own code is not lifted, and `f_<address>` is `if (!on) hos_site_missing_<ident>(c); fn(c);`, which stops the game naming the site when no callback is there. Off (the default), exactly an `entry` site with `can_return` (`if (on && fn(c)) return;`), the function lifted as it is. The row's `engine` names its callback as an `entry` site's does; no `offset`, no `can_return` (it always returns), no rule | `Body`; off, `Entry` |
 
 A `wrap` site is for code around a whole function that keeps its state on the host's stack, which an `entry` and a
 `return` site cannot share without a stack of their own per thread: the gameplay HUD's (`hud.screenUpdate`, around a
@@ -276,6 +277,16 @@ host function is a symbol the lifted code calls, as the host's ABI's are, not a 
 run time, so it is not an outcome site, and only the core's file may hold one. A function has one wrapper: a `wrap` and
 a `return` site on one function, or two `wrap` sites, stop the lift (`edits::plan_edits`), and a mod's `return` site
 cannot go on a wrapped function. Sites inside the function (its `entry` too) go in the body, inside the wrapper.
+
+A `body` site is for a function the host ports whole (the engine port's, until the lifted bodies are deleted at its end
+state): with the switch off it changes nothing a `can_return` entry site would not, so its row can land long before the
+switch is turned on. Its function holds nothing else: another site of any form on it, or a host entry hook, stops the
+lift (`edits::plan_edits`), as either would silently stop with the switch on. Nor may another function share its code
+(one whose body runs into it, or that it runs into): the lift writes shared code into each function that holds it, and
+only `f_<address>` becomes the host's, so the placement refuses the row naming those functions. A mod's own site never
+goes on a body site's function (the mod is left out), a mod's row cannot name a body site to listen to, and only the
+core's and the built-in mods' files may hold one. The switch's state is in each body function's edits, so in its key
+and the lift's.
 
 A `return` site's wrapper calls the body as a plain call, so the hook can run after it: a guest tail call into the
 function is a native call there, its frame kept until the body returns. A loop of tail calls through the function (a

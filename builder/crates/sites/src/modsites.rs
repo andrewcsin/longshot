@@ -189,8 +189,8 @@ fn mod_site(merged: Table) -> Result<Site, String> {
     if !MOD_FORMS.contains(&c.form) {
         let forms: Vec<&str> = MOD_FORMS.iter().map(|f| f.name()).collect();
         return Err(format!(
-            "at = \"{}\" is the engine's (replace does an instruction's work, a jump needs the lift's flags kept): a \
-             mod's site is at {}",
+            "at = \"{}\" is the engine's (replace does an instruction's work, a jump needs the lift's flags kept, a body \
+             is a function the host ports): a mod's site is at {}",
             c.form.name(),
             forms.join(", ")
         ));
@@ -428,6 +428,7 @@ fn point_key(p: &Placed) -> PointKey {
         Point::Entry { can_return } => ("entry", 0, can_return),
         Point::Return => ("return", 0, false),
         Point::Wrap => ("wrap", 0, false),
+        Point::Body => ("body", 0, false),
         Point::After { pc } => ("after", pc, false),
         Point::Before { pc } => ("before", pc, false),
         Point::Branch { pc } => ("branch", pc, false),
@@ -558,6 +559,11 @@ fn engine_target(target: &str, sites: &[Site], placed: Option<&[Placed]>) -> Res
         .filter(|_| placed.is_some_and(|p| p.iter().any(|p| p.name == target)))
         .ok_or_else(|| format!("the game's site {target} is not in this game build's table"))?;
     let c = s.code().ok_or_else(|| format!("the game's site {target} is not one in the code"))?;
+    if c.form == Form::Body {
+        return Err(format!(
+            "the game's site {target} is a body site: the whole function is the host's, which no mod listens to"
+        ));
+    }
     if c.rule.is_some() {
         return Err(format!(
             "the game's site {target} is a data rule (its C reads a value): it has no callback to chain"
@@ -666,6 +672,17 @@ fn place_one(
         }
         if let Some(why) = before.taken.clash(&p).or_else(|| taken_here.clash(&p)) {
             return Err(format!("{}: {why}", site.name));
+        }
+        if let Some(b) = around
+            .placed
+            .unwrap_or_default()
+            .iter()
+            .find(|b| b.point == Point::Body && p.functions().contains(&b.entry))
+        {
+            return Err(format!(
+                "{}: f_{:08x} is the host's (a body site): no mod's site goes in it",
+                site.name, b.entry
+            ));
         }
         if p.point == Point::Return && around.wrapped.contains(&p.entry) {
             return Err(format!(

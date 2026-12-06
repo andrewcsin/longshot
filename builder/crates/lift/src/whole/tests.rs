@@ -507,6 +507,35 @@ fn a_mods_own_sites_are_placed_keyed_and_listed() {
 }
 
 #[test]
+fn whole_edits_turns_body_sites_into_body_on() {
+    // (a body site in f1: LiftOptions::body_sites is each body's `on` in the edits, so in f1's key alone)
+    let dir = scratch("body-sites");
+    let mut o = options(&dir);
+    o.tables = Some(site_tables(&dir, "body"));
+    let image = image::Image::load(&o.image).unwrap();
+    let host = Host::read(o.host.as_ref().unwrap()).unwrap();
+    let plan = discover(&o, &image).unwrap();
+    for on in [false, true] {
+        o.body_sites = on;
+        let e = edits(&o, &image, &host, &plan).unwrap();
+        assert_eq!(e.functions[&F1].body.as_ref().map(|b| (b.name.as_str(), b.on)), Some(("t.one", on)));
+    }
+    // (and the lift: off, f1 lifted with the site at its entry; on, f_<f1> the host's, its bl of HOOK gone, f1's unit
+    // alone lifted again)
+    let unit = |o: &LiftOptions| std::fs::read_to_string(o.gen_dir.join(format!("lifted_{F1:08x}.ll"))).unwrap();
+    o.body_sites = false;
+    assert_eq!(run(&o, &quiet()).unwrap().how, How::Lifted);
+    let off = unit(&o);
+    let hook = format!("@f_{HOOK:08x}");
+    assert!(off.contains("@hos_site_fn_t_one") && off.contains(&hook) && !off.contains("hos_site_missing"), "{off}");
+    o.body_sites = true;
+    let lifted = run(&o, &quiet()).unwrap();
+    assert_eq!((lifted.how, lifted.units_lifted), (How::Lifted, 1), "the switch in f1's key alone");
+    let on = unit(&o);
+    assert!(on.contains("@hos_site_missing_t_one") && on.contains("@hos_site_fn_t_one") && !on.contains(&hook), "{on}");
+}
+
+#[test]
 fn a_function_a_switch_changes_is_lifted_for_each_state_and_tests_the_switch() {
     let dir = scratch("switches");
     let mut o = options(&dir);

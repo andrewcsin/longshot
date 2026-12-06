@@ -344,7 +344,16 @@ fn lift_options_from(ask: &LiftAsk, env: &dyn Fn(&str) -> Option<String>) -> Res
     // (a bad skip list stops the lift first: lift())
     o.hot_split =
         hot_split(env("LONGSHOT_HOT_SPLIT").as_deref(), env("LONGSHOT_HOT_SPLIT_SKIP").as_deref()).ok().flatten();
+    o.body_sites = body_sites_on(env("LONGSHOT_BODY_SITES").as_deref());
     Ok(o)
+}
+
+/// Whether `LONGSHOT_BODY_SITES`'s value `v` makes the body sites' functions the host's, their guest bodies not lifted
+/// (`lift::whole::LiftOptions::body_sites`): only an on word ([`build_core::switch`]: `1`, `on`, `yes`, `true`). Unset,
+/// an off word or any other value is off, the default: a body site lifts as an entry site that can return. The engine
+/// port's switch until its end state (docs/dev/reference/hooks.md#forms).
+pub fn body_sites_on(v: Option<&str>) -> bool {
+    v.is_some_and(|v| build_core::switch(v) == Some(true))
 }
 
 /// Whether `LONGSHOT_FP_NATIVE`'s value `v` leaves FPAdd, FPSub, FPMul, FPDiv, FPMulAdd and FPSqrt without their
@@ -579,6 +588,30 @@ mod tests {
         assert!(lift_options_from(&ask, &|_: &str| None).unwrap().fp_native, "a build with no switch set");
         let off = |name: &str| (name == "LONGSHOT_FP_NATIVE").then(|| "0".to_string());
         assert!(!lift_options_from(&ask, &off).unwrap().fp_native);
+    }
+
+    #[test]
+    fn body_sites_are_the_host_s_only_with_the_switch_on() {
+        // (LONGSHOT_BODY_SITES: off unless an on word, so that a body row lifts as an entry site that can return)
+        let ask = LiftAsk {
+            image: "image".into(),
+            gen_dir: "gen".into(),
+            root: "root".into(),
+            npdm: "main.npdm".into(),
+            profiling: lift::whole::Profiling::Off,
+            jobs: 1,
+            store: None,
+            mod_sites: Vec::new(),
+            switches: lift::whole::switches::Switches::default(),
+        };
+        let with = |v: &'static str| move |name: &str| (name == "LONGSHOT_BODY_SITES").then(|| v.to_string());
+        assert!(!lift_options_from(&ask, &|_: &str| None).unwrap().body_sites, "off by default");
+        for off in ["0", "", "off", "2"] {
+            assert!(!lift_options_from(&ask, &with(off)).unwrap().body_sites, "{off:?}");
+        }
+        for on in ["1", "on", "true"] {
+            assert!(lift_options_from(&ask, &with(on)).unwrap().body_sites, "{on:?}");
+        }
     }
 
     #[test]

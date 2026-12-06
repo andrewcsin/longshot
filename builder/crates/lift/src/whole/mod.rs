@@ -123,6 +123,10 @@ pub struct LiftOptions {
     /// except for the functions at these entries (and the edited ones), which get no new zero weights. None here; the
     /// build sets it from `LONGSHOT_HOT_SPLIT`, on unless `0` (build_driver::stages::lift_options), as `dev lift` does.
     pub hot_split: Option<BTreeSet<u64>>,
+    /// The `body` sites' functions the host's (`LONGSHOT_BODY_SITES` on, build-driver's `lift_options`): each
+    /// `f_<entry>` calls its site's slot and its guest body is not lifted ([`::edits::Body`]). Off (the default), a body
+    /// site lifts as an entry site that can return, its IR the same, and nothing is added to any key.
+    pub body_sites: bool,
 }
 
 impl LiftOptions {
@@ -151,6 +155,7 @@ impl LiftOptions {
             force: false,
             keep_text: true,
             hot_split: None,
+            body_sites: false,
         }
     }
 
@@ -261,6 +266,10 @@ fn whole_key(o: &LiftOptions, host: &Host, base: &str) -> Result<String> {
     // own key holds it too, so that a change of it lifts the hot units alone: Session::new)
     if let Some(skip) = &o.hot_split {
         k.text("hot_split", &format!("{skip:x?}"));
+    }
+    // (the body sites' functions the host's: in their own keys too, by their edits; off adds nothing)
+    if o.body_sites {
+        k.text("body_sites", "1");
     }
     match &o.profiling {
         Profiling::Off => k.text("profile", "off"),
@@ -456,6 +465,9 @@ pub fn edits(o: &LiftOptions, image: &image::Image, host: &Host, plan: &cfg::pla
     };
     let mods = mod_sites::place(&o.mod_sites, image, plan, &table, placement);
     let mut edits = Edits::new(image, plan, mods.placement, host)?;
+    for b in edits.functions.values_mut().filter_map(|f| f.body.as_mut()) {
+        b.on = o.body_sites;
+    }
     edits.notes.extend(mods.log);
     edits.mod_list = mods.list;
     Ok(edits)

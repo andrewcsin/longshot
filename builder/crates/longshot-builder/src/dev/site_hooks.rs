@@ -123,6 +123,14 @@ fn shape(form: sites::Form, can_return: bool, rule: bool, a: u64, call: bool, ca
             label: None,
             answer: Answer::Returned,
         },
+        // (lifted as the build lifts it with LONGSHOT_BODY_SITES off: an entry site that can return)
+        Body => Shape {
+            words: vec![SVC_1, RET],
+            functions: vec![(a, 2)],
+            point: Point::Body,
+            label: None,
+            answer: Answer::Returned,
+        },
         Entry => plain(Point::Entry { can_return: false }),
         Return => plain(Point::Return),
         After => plain(Point::After { pc: a }),

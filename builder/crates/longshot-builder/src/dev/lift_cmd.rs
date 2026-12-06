@@ -17,7 +17,8 @@
 //!   as the build makes them, by `LONGSHOT_HOT_SPLIT` (on unless `0`) and `LONGSHOT_HOT_SPLIT_SKIP`, or `--hot-split`
 //!   (on), `--no-hot-split` (off) and `--hot-split-skip <list>` over them; the float fast paths of an add, subtract,
 //!   multiply, divide, fused multiply-add and square root without their check as the build makes them, by
-//!   `LONGSHOT_FP_NATIVE` (on unless an off word), or `--fp-native` (on) and `--no-fp-native` (off) over it;
+//!   `LONGSHOT_FP_NATIVE` (on unless an off word), or `--fp-native` (on) and `--no-fp-native` (off) over it; the body
+//!   sites' functions the host's as the build makes them, by `LONGSHOT_BODY_SITES` (off unless an on word);
 //! - `--unit-cost N` (a unit's budget, `--hot-unit-cost N` a hot one's, `--cold-unit-cost N` a cold one's, 0: no cold
 //!   units), `--jobs N`, `--store <dir>`, `--force`;
 //! - `--output json|text`: the events as JSON Lines, or text (the default).
@@ -132,6 +133,8 @@ fn parse(args: &[String]) -> Result<Args, String> {
     }
     o.fp_native = native
         .unwrap_or_else(|| build_driver::stages::fp_native_on(build_driver::env("LONGSHOT_FP_NATIVE").as_deref()));
+    // (the body sites' functions the host's: the environment's, as the build reads it)
+    o.body_sites = build_driver::stages::body_sites_on(build_driver::env("LONGSHOT_BODY_SITES").as_deref());
     let on = hot_split.map(str::to_string).or_else(|| build_driver::env("LONGSHOT_HOT_SPLIT"));
     let skip = hot_split_skip.or_else(|| build_driver::env("LONGSHOT_HOT_SPLIT_SKIP"));
     o.hot_split = build_driver::stages::hot_split(on.as_deref(), skip.as_deref())

@@ -22,6 +22,9 @@ pub enum Point {
     /// Around the whole function: it runs under a wrapper that calls the host's function ([`Hook::Wrapper`]), which
     /// calls the body itself.
     Wrap,
+    /// The whole function: the host's ([`Hook::Callback`], its slot) with `LONGSHOT_BODY_SITES` on, the guest's body
+    /// not lifted; off (the default), an entry site that can return, the body lifted.
+    Body,
     /// After the plain instruction.
     After {
         /// The instruction.
@@ -63,7 +66,7 @@ impl Point {
     /// The site's instruction, for the forms inside the function.
     pub fn pc(&self) -> Option<u64> {
         match *self {
-            Point::Entry { .. } | Point::Return | Point::Wrap => None,
+            Point::Entry { .. } | Point::Return | Point::Wrap | Point::Body => None,
             Point::After { pc }
             | Point::Before { pc }
             | Point::Replace { pc, .. }
@@ -171,7 +174,7 @@ fn needs(form: Form) -> Option<Needs> {
             Some((|k| matches!(k, InsnKind::Op | InsnKind::Bl(_) | InsnKind::Blr(_)), "a plain instruction or a call"))
         }
         Form::Branch | Form::Allow => Some((InsnKind::is_conditional, "a conditional branch")),
-        Form::Before | Form::Jump | Form::Entry | Form::Return | Form::Wrap => None,
+        Form::Before | Form::Jump | Form::Entry | Form::Return | Form::Wrap | Form::Body => None,
     }
 }
 
@@ -251,9 +254,24 @@ pub fn place(sites: &[Site], lift: &Lift<'_>, found: &Found, host: &HostList) ->
             holders: Vec::new(),
         };
         if !c.form.at_offset() {
+            // (a body site's function is the host's with LONGSHOT_BODY_SITES on, f_<entry> alone replaced: code another
+            // function shares would still run as the game's there)
+            let shared = if c.form == Form::Body { lift.sharing(entry) } else { Vec::new() };
+            if !shared.is_empty() {
+                let names: Vec<String> = shared.iter().map(|h| format!("f_{h:08x}")).collect();
+                bad.push(format!(
+                    "  {}: f_{entry:08x}'s code {} other function(s) share ({}): a body site's function is the host's, \
+                     and their copies of its code would still run as the game's",
+                    s.name,
+                    shared.len(),
+                    names.join(", ")
+                ));
+                continue;
+            }
             placed.point = match c.form {
                 Form::Entry => Point::Entry { can_return: c.can_return },
                 Form::Wrap => Point::Wrap,
+                Form::Body => Point::Body,
                 _ => Point::Return,
             };
             out.log.push(format!("hooks: {} at f_{entry:08x}'s {}{rule_note} [by {how}]", s.name, c.form.name()));

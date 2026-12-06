@@ -5,8 +5,9 @@ even between two programs whose sets are laid out the same. The signature and th
 with stub Vulkan calls: the same create infos give the same handles, made once; a binding's number, type, count or stages, the
 push-descriptor flag, the binding count or the push constant range told apart; immutable samplers and pNext chains not shared;
 a create the driver failed not kept; and RX_VK_LAYOUT_EACH=1 makes each program its own, as before. The source is then read for
-the rules the layouts' users keep: ensure_layout takes its layouts from the cache and marks them, and every place that destroys a
-program's layouts leaves the shared ones (other programs, their pipelines and recordings use them).
+the rules the layouts' users keep: ensure_layout takes its layouts from the cache and marks them (a lit program with ray tracing's
+sets excepted: its pipeline layout has a set 1 or 2 of their own, made apart), and every place that destroys a program's layouts
+leaves the shared ones (other programs, their pipelines and recordings use them).
 
 python -I -B tests/test_shared_layouts.py [--cxx g++]
 """
@@ -172,11 +173,24 @@ def code(text):
 
 def check_sources(draw):
     ensure = code(block(draw, "void ensure_layout(Program& p) {"))
-    if "p.layout_shared = layouts_for(li, pi, &p.set_layout, &layout);" not in ensure:
+    shared_at = ensure.find("p.layout_shared = layouts_for(li, pi, &p.set_layout, &layout);")
+    if shared_at < 0:
         raise SystemExit("ensure_layout does not take its layouts from layouts_for and mark them")
-    if "vkCreateDescriptorSetLayout(" in ensure or "vkCreatePipelineLayout(" in ensure:
+    # (a lit program with ray tracing's sets makes its own: its pipeline layout is over set 0 and the ray tracing sets, which the
+    # signature does not cover. Only that branch makes layouts itself, and it never marks them shared)
+    guard = ensure[ensure.rfind("if (", 0, shared_at):shared_at]
+    if "!p.rt_gi && !p.rt_refl" not in guard:
+        raise SystemExit("ensure_layout shares a ray tracing program's layouts (layouts_for only when !p.rt_gi && !p.rt_refl)")
+    rest = ensure[shared_at:]
+    own = block(rest, "} else {")
+    if "layouts_for(" in own or "layout_shared" in own:
+        raise SystemExit("ensure_layout: the ray tracing branch takes or marks shared layouts")
+    if "vkCreateDescriptorSetLayout(" not in own or "vkCreatePipelineLayout(" not in own:
+        raise SystemExit("ensure_layout: the ray tracing branch was not found (the check reads nothing)")
+    past = ensure.replace(own, "")
+    if "vkCreateDescriptorSetLayout(" in past or "vkCreatePipelineLayout(" in past:
         raise SystemExit("ensure_layout makes layouts itself, past the cache")
-    if ensure.index("layouts_for(") > ensure.index("p.layout = layout;"):
+    if shared_at > ensure.index("p.layout = layout;"):
         raise SystemExit("ensure_layout publishes p.layout before its layouts are made")
     cache = code(block(draw, "bool layouts_for("))
     for needle, why in (('env_on("RX_VK_LAYOUT_EACH")', "the A/B switch is read"),

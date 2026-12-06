@@ -32,11 +32,17 @@ aliasing and store order. Check mode retains its output scratch and overlap hand
 
 ## Hook timing
 
-The release callback harness used the builder's site code, the readable-page bitmap from
-`native/kit` at `7a5e2b40`, and 320 ordinary inputs per entry. Each trial ran 51 interleaved
-rounds with total CPU below 10%. The quaternion copy row is the median of three trial medians.
-The point and quaternion copy entries were present for their timings. The box and primary
-quaternion entries were measured again with both slower sites removed.
+The release callback harness used the builder's site code and 320 ordinary inputs per entry, in ns
+per call. Each trial ran 51 interleaved rounds with total CPU below 10%. The quaternion copy row is
+the median of three trial medians. The point and quaternion copy entries were present for their
+timings. The box and primary quaternion entries were measured again with both slower sites removed.
+
+These timings ran with an earlier kit's `hook_read`, a readable-page bitmap (`56ea9062`, on
+`native/kit-pre-squash`). The kit this branch is built on (`7a5e2b40`) has a range check and a copy
+instead, and the rows were not measured again with it; the box hook has since changed too (it reads
+the vector table only for a box that is not empty). The harness kept no spreads. The box row's
+"Branch off" is 3.02 ns above main, more than its on-against-main difference (0.62 ns), so the box
+row alone is within the harness's noise. Both rows need measuring again on this kit, with spreads.
 
 | Entry | Main | Branch off | Branch on | Decision |
 | --- | ---: | ---: | ---: | --- |
@@ -47,3 +53,10 @@ quaternion entries were measured again with both slower sites removed.
 
 The unwired adapters and their kernels remain available for offline tests. Their site rows were
 removed, so the lifted routines incur no site flag check.
+
+## In the game
+
+- Check run (2026-12-06): all nine native areas merged, every native switch at `check`, child Market
+  and child Kakariko, a few minutes each: 0 mismatches.
+- CPU A/B at a 60 fps cap, the process's CPU split by A/B side (A/A noise about ±1 %): glue −0.61 %.
+  No fps or frame-time numbers have been taken yet.

@@ -102,10 +102,12 @@ pub fn ring_entries(blarc: &[u8]) -> Option<Vec<RingEntry>> {
     let &(first, end) = found.first()?;
     let copies: Vec<usize> = found.iter().map(|c| c.0).collect();
     let lay = blarc.get(first..end)?;
+    // (`len` bytes of the layout from `at`: `None` for a range past its end, so a short or damaged copy is no layout
+    // known rather than a panic)
+    let bytes = |at: usize, len: usize| lay.get(at..at.checked_add(len)?);
     // (a text pane's entry in the layout's table of its text panes: the pane's index in it is its record's +0x42)
     let text_entry = |k: usize| -> Option<usize> {
-        let at = pane(k) + KIND_INDEX;
-        let i = usize::from(u16::from_le_bytes(lay.get(at..at + 2)?.try_into().ok()?));
+        let i = usize::from(u16::from_le_bytes(bytes(pane(k) + KIND_INDEX, 2)?.try_into().ok()?));
         u64_at(lay, u64_at(lay, TEXTS)?.checked_add(8 * i)?)
     };
     for (_, base, _, _) in RING_GROUPS {
@@ -119,20 +121,22 @@ pub fn ring_entries(blarc: &[u8]) -> Option<Vec<RingEntry>> {
         for (place, xy) in RING_PLACES.iter().enumerate() {
             let &(_, tb, _, tbtn) = group_of(RING_AT[place]);
             let mut parts: Vec<(usize, &[u8])> = vec![
-                (pane(base) + 0x10, &lay[pane(tb) + 0x10..pane(tb) + 0x18]), // (the base's scale, its material)
-                (pane(base) + 0x3c, &lay[pane(tb) + 0x3c..pane(tb) + 0x40]),
-                (pane(btn) + 0x1c, &lay[pane(tbtn) + 0x1c..pane(tbtn) + 0x24]), // (the button, its banner and text)
+                (pane(base) + 0x10, bytes(pane(tb) + 0x10, 8)?), // (the base's scale, its material)
+                (pane(base) + 0x3c, bytes(pane(tb) + 0x3c, 4)?),
+                (pane(btn) + 0x1c, bytes(pane(tbtn) + 0x1c, 8)?), // (the button, its banner and text)
             ];
             for c in 1..6 {
-                parts.push((pane(btn + c), &lay[pane(tbtn + c)..pane(tbtn + c) + 0x24]));
+                parts.push((pane(btn + c), bytes(pane(tbtn + c), 0x24)?));
                 // (and how it hangs, as the place's own: the Switch's west button hangs its label to the left of the
                 // button, its text right-aligned to end beside it; the others to the right, left-aligned. A label
                 // moved from or to the west keeping its own lands on the button's icon (Ganon's "Finish" on Y at
                 // the top), or away from its bar)
-                parts.push((pane(btn + c) + ANCHOR, &lay[pane(tbtn + c) + ANCHOR..=pane(tbtn + c) + ANCHOR]));
+                parts.push((pane(btn + c) + ANCHOR, bytes(pane(tbtn + c) + ANCHOR, 1)?));
             }
             let (label, its) = (text_entry(btn + LABEL)?, text_entry(tbtn + LABEL)?);
-            parts.push((label + TEXT_ALIGN, lay.get(its + TEXT_ALIGN..its + TEXT_ALIGN + TEXT_ALIGN_LEN)?));
+            let label_align = label.checked_add(TEXT_ALIGN)?;
+            bytes(label_align, TEXT_ALIGN_LEN)?; // (the label's own entry within the layout too)
+            parts.push((label_align, bytes(its.checked_add(TEXT_ALIGN)?, TEXT_ALIGN_LEN)?));
             let runs = copies.iter().flat_map(|&c| parts.iter().map(move |(o, v)| (c + o, v.to_vec()))).collect();
             out.push(RingEntry { group: sw(group) as u8, placed: sw(group) as u8, place: place as u8, runs });
             for &(other, k) in &small {
@@ -335,6 +339,19 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_short_or_damaged_layout_is_no_layout_known() {
+        let pane = |k: usize| 0x968 + k * 0x44 - 0x28;
+        // (cut after the bases, before the last button's children: the bases' sizes read as the game's)
+        let mut short = do_command();
+        short.truncate(pane(42 + LABEL));
+        assert!(ring_entries(&short).is_none(), "a copy that ends inside the panes");
+        // (a label's text entry far past the layout, near the end of the address space)
+        let mut far = do_command();
+        far[TEXT_TABLE..TEXT_TABLE + 8].copy_from_slice(&(usize::MAX as u64 - 4).to_le_bytes());
+        assert!(ring_entries(&far).is_none(), "a text entry past the layout");
     }
 
     #[test]

@@ -925,6 +925,9 @@ int rx_frame_stats(LsFrameStats *out, int detail) {
 int rx_display_refresh_mhz(void) {
     return vk && vk->version >= 98 && vk->display_refresh_mhz ? vk->display_refresh_mhz() : 0;
 }
+/* (version 99) the engine API table (game_host.h): the started renderer's, read at each call (vk is set once it has
+   started), so a caller that asked before the start finds it after */
+const MkwVkEngine *hos_gfx_engine(void) { return vk ? vk->engine : NULL; }
 int rx_frame_samples(LsStatsColumn *out, int cap, int64_t since_ns) {
     return vk && vk->version >= 87 && vk->frame_samples ? vk->frame_samples(out, cap, since_ns) : 0;
 }

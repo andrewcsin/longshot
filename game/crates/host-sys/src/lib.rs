@@ -28,6 +28,7 @@ pub mod fake;
 #[rustfmt::skip]
 pub mod ffi;
 pub mod ffi_types;
+pub mod gfx_engine;
 pub mod movies;
 pub mod output_preview;
 pub mod settings_abi;

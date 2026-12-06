@@ -2536,6 +2536,7 @@ static const MkwVkRenderer* init_body(const MkwVkHost* h) {
     table.resize = resize;
     table.describe = describe;
     fill_replay_table(table);
+    table.engine = nullptr;   // (version 99: the engine API, none yet; RX_VK_ENGINE's table comes with the engine's entries)
     guard_renderer(table);   // (each function's exceptions said and stopped on, not left to the host's C: renderer_guard.h)
     return &table;
 }

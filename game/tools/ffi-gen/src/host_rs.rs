@@ -39,6 +39,7 @@ const NAMED: &[(&str, &str, bool)] = &[
     ("HosRomfsVisit", "HosRomfsVisit", false),
     ("HosPad", "HosPad", false),
     ("HosNetEvent", "HosNetEvent", false),
+    ("MkwVkEngine", "crate::gfx_engine::MkwVkEngine", false),
 ];
 
 /// Rust's keywords a C parameter may be named: such a name gets a `_` after it.

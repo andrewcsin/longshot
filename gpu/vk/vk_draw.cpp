@@ -6781,8 +6781,16 @@ bool bind_descriptors_lean(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Pr
             vkCmdPushDescriptorSetKHR(cmd, bp, p.layout, 0, (uint32_t)wr.writes.size(), wr.writes.data());
         }
         ps.cmd = cmd, ps.layout = p.layout, ps.n = wr.writes.size();
-        ps.words.clear(), ps.at.clear();
-        for (const VkWriteDescriptorSet& w : wr.writes) ps.at.push_back((uint32_t)ps.words.size()), words_append(w, ps.words);
+        words_build(wr.writes.data(), wr.writes.size(), ps.words, ps.at);
+        if (draw_overhead_lean_mode == 2) [[unlikely]] {   // (=check: words_append's words, which bind_descriptors keeps, win)
+            static thread_local std::vector<uint64_t> leg;
+            static thread_local std::vector<uint32_t> leg_at;
+            leg.clear(), leg_at.clear();
+            for (const VkWriteDescriptorSet& w : wr.writes) leg_at.push_back((uint32_t)leg.size()), words_append(w, leg);
+            const bool eq = leg == ps.words && leg_at == ps.at;
+            draw_lean_note_check("words_build", eq, false, ps.words.size(), leg.size());
+            if (!eq) [[unlikely]] ps.words.swap(leg), ps.at.swap(leg_at);
+        }
         return true;
     }
     static const bool ub_every = ub_snapshot_wanted() && ub_snap_dedup_mode() == 1;

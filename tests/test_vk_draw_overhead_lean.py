@@ -621,7 +621,9 @@ def check_source_wiring():
         fail("vk_draw.cpp gates PROF_HOT (PROF_HOT_LEAN): the periodic replay-time line would report phases not measured")
 
     bind_lean = block(vk_draw, "bool bind_descriptors_lean(")
-    for needle in ("wr.unbindable_image", "lean_words_same_store", "changed_stack[64]", "legacy_unbindable_image"):
+    for needle in ("wr.unbindable_image", "lean_words_same_store", "words_build(", "changed_stack[64]", "legacy_unbindable_image",
+                   'draw_lean_note_check("words_build", eq', "const bool eq = leg == ps.words && leg_at == ps.at;",
+                   "ps.words.swap(leg), ps.at.swap(leg_at)"):
         if needle not in bind_lean:
             fail("bind_descriptors_lean() is missing " + needle)
     # (the lean flag and the legacy scan refuse what bind_descriptors refuses: the same predicate, #3032's view rule too)

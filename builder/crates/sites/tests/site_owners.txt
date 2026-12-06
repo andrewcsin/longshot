@@ -313,13 +313,10 @@ save.fileSlot	system/save-slots
 save.fileSlotOther	system/save-slots
 save.fileSlotThird	system/save-slots
 vfx.gravity	core
-vfx.pemit	core
-vfx.pemitEnd	core
 vfx.createIndex	core
 vfx.createIndexEnd	core
 vfx.createEntries	core
 vfx.createEntriesEnd	core
-vfx.pemitReturn	core
 vfx.indexReturn	core
 vfx.entriesReturn	core
 vfx.velocity	core

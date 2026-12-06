@@ -5,11 +5,10 @@ The engine installs the declared particle sites from `callbacks()`. The `PIECES`
 | Piece | Sites | Work covered |
 |---|---|---|
 | Gravity | `gravity` | Whole gravity and air-resistance update, including its ordinary power calculation |
-| Particle buffers | `pemit` | Buffer updates, marks and draw constants before module dispatch |
 | Creation | `createIndex`, `createEntries` | Placement and entry tables after allocation and before release or completion |
 | Velocity | `velocity` | Particle random state, velocity attribute and optional stream bounds |
 
-The site names have the `vfx.` prefix. Both creation stretches run on plain x86-64 and x86-64-v3. Gravity, particle buffers and velocity install on v3. Velocity requires AVX2 and FMA. The closing log gives the answered calls, decline reasons, comparisons, mismatches and outstanding comparisons for each piece.
+The site names have the `vfx.` prefix. Both creation stretches run on plain x86-64 and x86-64-v3. Gravity and velocity install on v3. Velocity requires AVX2 and FMA. The closing log gives the answered calls, decline reasons, comparisons, mismatches and outstanding comparisons for each piece.
 
 ## Callback cost
 
@@ -35,7 +34,7 @@ comparison and return sites.
 | `createIndex` | 512.5 | 527.0 | 262.7 | wired |
 | `liveList` | 209.9 | 219.4 | 265.8 | slower (265.8 against 209.9), left unwired |
 | `gravity` | 220.6 | 218.4 | 177.1 | wired |
-| `pemit` | 329.3 | 329.4 | 263.6 | wired |
+| `pemit` | 329.3 | 329.4 | 263.6 | declines every call in play (alias), off |
 | `velocity` | 291.7 | 297.1 | 170.8 | wired |
 | `clocks` | 206.0 | 224.6 | 265.6 | slower (265.6 against 206.0), left unwired |
 | `rows1` | 191.5 | 207.0 | 218.3 | slower (218.3 against 191.5), left unwired |
@@ -47,6 +46,18 @@ comparison and return sites.
 
 The unwired kernels and callbacks remain for offline testing. Their outcome and comparison rows are absent from
 the site table.
+
+## Particle-buffer alias
+
+The Market and Kakariko check runs recorded zero `pemit` answers. The kernel reports an alias when an output overlaps
+an input or another output, or when an accessed range meets the guest frame. It exempts the marks' own read and write.
+If the grouped draw-input ranges hit this guard, the kernel retries with the individual draw-input spans.
+The stock time-channel binding points into the channel's backing storage and includes the word in the dirty range.
+The translated update publishes the time word before copying that range. The kit's ordinary cases put the word in
+separate storage. The play counters report the combined alias reason.
+
+An amended kit can allow the time word to overlap a later copy source when the overlap feeds just the copy. Validate
+the entire plan before publication, then publish the word and copy the updated bytes in the original order.
 
 ## Stack residue
 
@@ -60,7 +71,7 @@ The probe sampled up to 40 caller sites and zero-filled unknown memory. It follo
 
 The float callbacks check guest FPCR and host MXCSR at the site and pass the guest flush-to-zero bit to the kernel. The interfaces treat the cumulative status flags as already set. The callbacks preserve FPSR, including QC. The integer creation passes accept any FPCR. Gravity verifies the power tables against the licensed library data before ordinary power calls. The other effects read their coefficients from the current guest mapping.
 
-Each kernel checks its inputs and destinations before publication. Stores exclude the entire loaded game image and mark the guest ranges written. The hooked creation, buffer and velocity stretches hand back memory and run the original epilogues. Gravity's caller consumes its memory result.
+Each kernel checks its inputs and destinations before publication. Stores exclude the entire loaded game image and mark the guest ranges written. The hooked creation and velocity stretches hand back memory and run the original epilogues. Gravity's caller consumes its memory result.
 
 The create-index continuation consumes its owner, table and established frame. The entries continuation consumes its owner and frame. Both preserve the low halves of the eight callee-saved vectors. Index also passes through x28, and entries passes through x26–x28. Pemit reloads those vector halves from the caller's frame. Its remaining live inputs are its list traversal state and frame. The branches at the continuations test fresh conditions. The offline proof perturbs the omitted registers and condition flags at each continuation and compares the returned state and live memory.
 
@@ -70,7 +81,7 @@ With `HOS_NATIVE_VFX=check`, the callback derives possible destinations from the
 
 ## Code mods
 
-The builder refuses an ExeFS patch that changes a matched signature, guard or site point. Other patches can apply. A native answer bypasses modified code inside the replaced stretch and any callee work the kernel absorbs. This includes the gravity getters and power helpers, the particle-buffer getters and copies, creation's sort, and the velocity getters, attribute writer and random methods. `HOS_NATIVE_VFX=0` runs the patched translated routines. Allocation, release and generator dispatch still execute in the game.
+The builder refuses an ExeFS patch that changes a matched signature, guard or site point. Other patches can apply. A native answer bypasses modified code inside the replaced stretch and any callee work the kernel absorbs. This includes the gravity getters and power helpers, creation's sort, and the velocity getters, attribute writer and random methods. `HOS_NATIVE_VFX=0` runs the patched translated routines. Allocation, release and generator dispatch still execute in the game.
 
 Velocity queries the host for ExeFS patch coverage of the 22 fixed basis ranges. Unknown coverage or any intersection declines the world and cone paths. The build records the offsets covered by applied patch files, including switchable files, in its patch list. Other velocity paths read their inputs live.
 

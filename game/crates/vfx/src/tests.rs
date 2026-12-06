@@ -212,7 +212,11 @@ fn callbacks_and_comparison_on_high_guest_memory() {
     fake::set_switch("HOS_NATIVE_VFX", "check");
     MODE.store(u8::MAX, Relaxed);
     let checking = callbacks();
-    for name in ["vfx.pemitEnd", "vfx.pemitReturn", "vfx.velocityEnd", "vfx.velocityReturn"] {
+    for name in ["vfx.pemit", "vfx.pemitEnd", "vfx.pemitReturn"] {
+        assert!(SiteId::by_name(name).is_none(), "{name}");
+        assert!(!installed.iter().chain(&checking).any(|(s, _)| *s == name), "{name}");
+    }
+    for name in ["vfx.velocityEnd", "vfx.velocityReturn"] {
         assert!(!installed.iter().any(|(s, _)| *s == name));
         assert_eq!(checking.iter().any(|(s, _)| *s == name), fast(), "{name}");
     }
@@ -360,6 +364,19 @@ fn buffers_decline_before_publication() {
     let name = "vfx.pemit";
     declined(name, "fpcr", |c| c.fpcr = 1 << 22);
     declined(name, "alias", |_| fake::write_u64(BASE + layout::WORD_AT, BASE + 0x100));
+    for mode in [Mode::On, Mode::Check] {
+        declined(name, "alias", |c| {
+            MODE.store(mode as u8, Relaxed);
+            c.x[22] = 0;
+            // A time word inside the source bytes of a later copy.
+            let source = BASE + 0x6000;
+            fake::write_u64(BASE + 0x128, source);
+            fake::write_u64(BASE + layout::WORD_AT, source + 4);
+            fake::write_u32(source + 4, 17);
+            fake::write_u32(BASE + layout::DIRTY_END, 16);
+            fake::write_u64(BASE + layout::BUFFER[0], BASE + 0x6100);
+        });
+    }
     declined(name, "slot", |c| {
         fake::write_u32(BASE + layout::MODE, 1);
         fake::write(BASE + layout::FLAG[1], &[1]);

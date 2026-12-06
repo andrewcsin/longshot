@@ -70,6 +70,9 @@ const ROW0_LANE3: usize = OUT_ROWS + 12;
 /// What the hook puts there before the kernel runs: still there after it, the record kept its old rows.
 const NOT_COMPUTED: [u8; 4] = [0xff; 4];
 
+/// The pose header's address and the two ranges served from the hook's copies (guest address, bytes, host copy).
+type Served = (u64, [(u64, u64, *const u8); 2]);
+
 thread_local! {
     static STAGED: RefCell<Staged> = RefCell::new(Staged {
         res: BonesResult::default(),
@@ -80,7 +83,7 @@ thread_local! {
     static INSIDE: Cell<bool> = const { Cell::new(false) };
     /// While the kernel runs: the pose header (read in place) and the two ranges it reads from the hook's copies
     /// (guest address, bytes, host copy; none when the hook took none).
-    static SERVED: Cell<(u64, [(u64, u64, *const u8); 2])> = const { Cell::new((0, [(0, 0, core::ptr::null()); 2])) };
+    static SERVED: Cell<Served> = const { Cell::new((0, [(0, 0, core::ptr::null()); 2])) };
 }
 
 /// The bone kernel's read resolver: the hook's copies of the input records and of the output records' old bytes, the

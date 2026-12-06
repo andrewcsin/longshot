@@ -112,12 +112,18 @@ pub fn copy_out(addr: u64, out: &mut [u8]) -> bool {
     }
 }
 
-/// Copy exactly the bytes of an ordinary guest load at the point the routine would execute it.
-/// Returns `false` without copying if the start is below guest 0x100000 or outside the window,
-/// or any byte extends past the end. These address checks also apply to an empty read.
-/// Windows' guest fault handler commits a reserved chunk even when the hook performs the load.
-/// Linux maps the whole window readable. A concurrent decommit races the copy just as it races
-/// the lifted load. For check-mode snapshots and speculative probes, use [`copy_out`].
+/// The guest bytes at `addr` copied into `out`, for the loads the replaced routine itself makes at that point: `false`,
+/// nothing copied, when the start is below guest 0x100000, or any byte is outside the window (an empty read checks its
+/// start the same). Otherwise it copies and returns `true`: on Windows a reserved or decommitted page is committed on
+/// touch and reads as zeros, as it does for the lifted load; Linux maps the whole window readable. A concurrent
+/// decommit races the copy as it races the lifted load.
+///
+/// It is a byte copy (`memcpy`): no width is read in one load, so a value another thread stores meanwhile can be torn,
+/// where the lifted routine's aligned load would not be; and it orders nothing against other threads. Use it for data
+/// no other thread writes while the routine runs. For check-mode snapshots and speculative probes, use [`copy_out`].
+///
+/// The stand-in host declines a range with bytes that nothing maps, unless the test asks for the host's zeros
+/// (`fake::set_unmapped_reads_zero`).
 #[inline]
 #[must_use]
 pub fn hook_read(addr: u64, out: &mut [u8]) -> bool {
@@ -128,7 +134,23 @@ pub fn hook_read(addr: u64, out: &mut [u8]) -> bool {
     }
     #[cfg(feature = "fake")]
     {
-        addr >= 0x10_0000 && window_ptr(0, 1 << 39, addr, out.len() as u64).is_some() && copy_out(addr, out)
+        if addr < 0x10_0000 || window_ptr(0, 1 << 39, addr, out.len() as u64).is_none() {
+            return false;
+        }
+        if copy_out(addr, out) {
+            return true;
+        }
+        if !crate::fake::unmapped_reads_zero() {
+            return false;
+        }
+        // (the host's: a byte mapped as it is, the rest as a page committed on touch; inside the window, checked above)
+        for (i, b) in out.iter_mut().enumerate() {
+            *b = crate::fake::range(addr + i as u64, 1).map_or(0, |p| {
+                // SAFETY: the stand-in's range is one mapped byte of this thread's buffers.
+                unsafe { p.as_ptr().read() }
+            });
+        }
+        true
     }
 }
 

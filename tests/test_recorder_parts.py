@@ -63,8 +63,10 @@ TAKE = "bool pool_take_memory(ImageNeed& need, VkImage& image, VmaAllocation& al
 
 
 def code(text):
-    """the text without its comments: a scope commented out is not one"""
-    return re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", text, flags=re.S))
+    """the text without its comments: a scope commented out is not one (comments and literals in one pass: a /* in a //
+    comment or a string opens nothing)"""
+    return re.sub(r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'",
+                  lambda c: "" if c.group()[0] == "/" else c.group(), text, flags=re.S)
 
 
 def squash(text):
@@ -126,27 +128,79 @@ RETIRED_T = "t_retired = g_retired.load(std::memory_order_relaxed) && g && g->id
 RETIRED_DECL = "inline std::atomic<bool> g_retired{false};"   # (a thread reading the mode before mode_init's store waits)
 # (mode_init publishes the mode after the switches it stores, release; mode() reads it with acquire: do_present's retired_on,
 # seeing THREAD, sees RX_VK_RECORDER_RETIRED, not the initial false)
-MODE_CAS = "if (!g_mode.compare_exchange_strong(was, m, std::memory_order_release, std::memory_order_acquire)) return was;"
-MODE_FN = "inline int mode() { const int m = g_mode.load(std::memory_order_acquire); return m >= 0 ? m : mode_init(); }"
-RETIRED_STORE = 'g_retired.store(env_on_or("RX_VK_RECORDER_RETIRED", 1), std::memory_order_relaxed);'
-MODE_WRITE = re.compile(r"g_mode\.(?:store|exchange|compare_exchange_\w+|fetch_\w+)\(")
+def norm(text):
+    """code's tokens with white space only where two words meet: a line break, a brace on its own line or wrapped arguments
+    change nothing"""
+    return re.sub(r" (?=\W)|(?<=\W) ", "", re.sub(r"\s+", " ", text)).strip()
+
+
+def recorder_norm(recorder):
+    """the header normalized: each comment a space between tokens, as the compiler takes it, and each literal's text in
+    hex, so a brace, a return or a # in a log line is not code (comments and literals in one pass: a /* in a // comment
+    or a string opens nothing); ::std:: and std::memory_order::x spelled one way"""
+    text = re.sub(r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'",
+                  lambda c: " " if c.group()[0] == "/" else c.group()[0] + c.group()[1:-1].encode().hex() + c.group()[0],
+                  recorder, flags=re.S)
+    text = re.sub(r"(?<![\w:])::std::", "std::", text)
+    return re.sub(r"\bstd::memory_order::(\w+)", r"std::memory_order_\1", norm(text))
+
+
+MODE_DECL = norm("inline std::atomic<int> g_mode{-1};")
+MODE_CAS = norm("if (!g_mode.compare_exchange_strong(was, m, std::memory_order_release, std::memory_order_acquire)) return was;")
+MODE_FN = norm("inline int mode() { const int m = g_mode.load(std::memory_order_acquire); return m >= 0 ? m : mode_init(); }")
+RETIRED_SRC = 'g_retired.store(env_on_or("RX_VK_RECORDER_RETIRED", 1), std::memory_order_relaxed);'
+RETIRED_STORE = recorder_norm(RETIRED_SRC)
+SETTER_STORE = norm("g_mode.store(m, std::memory_order_relaxed);")
+SETTER = norm("inline void set_mode(int m)")
+CANDIDATE = norm("const int m = mode_from_env(&refused);")   # (the one value mode_init's branch and publish both read)
+# (every use of g_mode in vk_recorder.h, its only file: these and nothing else)
+MODE_USES = (MODE_DECL[MODE_DECL.index("g_mode"):], "g_mode.load(std::memory_order_relaxed)",
+             "g_mode.load(std::memory_order_acquire)", MODE_CAS[MODE_CAS.index("g_mode"):], SETTER_STORE)
 
 
 def order_problems(recorder):
-    """mode_init stores the switch, then publishes the mode once, with release (acquire when it loses); nothing else in it
-    touches the mode; mode() returns what it read with acquire or mode_init's result; the only other write is set_mode's
-    (the checks')"""
-    text = code(recorder)
-    init = squash(block(text, "inline int mode_init() {", where="vk_recorder.h"))
-    setter = squash(block(text, "inline void set_mode(int m) {", where="vk_recorder.h"))
-    store, cas = init.find(squash(RETIRED_STORE)), init.find(squash(MODE_CAS))
-    if (0 <= store < cas and init.count(squash(MODE_CAS)) == 1 and init.count("g_mode.") == 1
-            and squash(text).count(squash(MODE_FN)) == 1 and len(MODE_WRITE.findall(text)) == 2
-            and len(MODE_WRITE.findall(setter)) == 1):
-        return []
-    return ["vk_recorder.h: mode_init stores RX_VK_RECORDER_RETIRED, then publishes the mode once with release, and mode() "
-            "reads it with acquire (set_mode, the checks', the only other write): %s ... %s ... %s"
-            % (RETIRED_STORE, MODE_CAS, MODE_FN)]
+    return order_problems_norm(recorder_norm(recorder))
+
+
+def statement_at(s, at):
+    """whether a statement of s's outermost braces starts at `at`: not nested, not an if's or a loop's body"""
+    return at > 0 and s[at - 1] in ";{}" and s.count("{", 0, at) - s.count("}", 0, at) == 1
+
+
+def order_problems_norm(t):
+    """the mode and the switch are shared (each declaration a statement of its own: no static, no thread_local), the mode
+    unset and the switch off; mode_init's THREAD branch, a statement of it, stores the switch as a statement of its own;
+    then a statement of mode_init publishes the mode once, with release (acquire when it loses), the value the branch
+    tested (const); mode_init touches the mode nowhere else, has no preprocessor conditional and no goto, and returns
+    only the publish's loser's value or, last, what it published; mode(), defined once, returns what it read with
+    acquire or mode_init's result; every use of the mode is a load, that publish, or set_mode's store (the checks', named
+    nowhere in the header but its own declaration)"""
+    bad = []
+    init = block(t, "inline int mode_init()", where="vk_recorder.h")
+    branch = block(init, "if(m==THREAD){", where="mode_init")
+    setter = block(t, SETTER + "{", where="vk_recorder.h")
+    at, cas, start = branch.find(RETIRED_STORE), init.find(MODE_CAS), init.find(branch)
+    for decl in (MODE_DECL, norm(RETIRED_DECL)):
+        if t.count(decl) != 1 or not re.search(r"[;{}]" + re.escape(decl), t):
+            bad.append("not declared once as a statement of its own (shared, %s): %s" % (decl.split("{")[1], decl))
+    if sorted(set(re.findall(r"\bg_retired\b(.)", t))) != [".", "{"] or len(re.findall(r"\bg_retired\{", t)) != 1:
+        bad.append("g_retired declared again (a local or another copy the store could reach instead of the shared one)")
+    if not (statement_at(branch, at) and t.count("g_retired.store(") == 1):
+        bad.append("RX_VK_RECORDER_RETIRED not stored once, as a statement of mode_init's THREAD branch")
+    if not (statement_at(init, start) and statement_at(init, cas) and start + len(branch) <= cas
+            and init.count(CANDIDATE) == 1 and not re.search(r"#\s*(?:if|ifdef|ifndef|elif|else|endif)\b|\bgoto\b", init)
+            and init.count("g_mode") == 1 and len(re.findall(r"\breturn\b", init)) == 2 and init.endswith(";return m;}")):
+        bad.append("mode_init's THREAD branch and one publish of the same const value not its own statements in that "
+                   "order, a preprocessor conditional or a goto in it, another use of the mode, or another return")
+    if re.search(r"\bset_mode\b", t.replace(SETTER, "")):
+        bad.append("set_mode (the checks') named in the header")
+    if t.count(MODE_FN) != 1 or len(re.findall(r"\bmode\(\)[^;{}()]*\{", t)) != 1:   # (any definition, any return type)
+        bad.append("mode() not defined once, returning what it read with acquire, or mode_init's result")
+    uses = [t[u.start():u.start() + 120] for u in re.finditer(r"\bg_mode\b", t)]
+    if any(not u.startswith(MODE_USES) for u in uses) or sum(u.startswith(SETTER_STORE) for u in uses) != 1 \
+            or setter.count(SETTER_STORE) != 1:
+        bad.append("a use of the mode other than a load, mode_init's publish and set_mode's store")
+    return ["vk_recorder.h: " + b + " (%s ... %s ... %s)" % (RETIRED_SRC, MODE_CAS, MODE_FN) for b in bad]
 
 
 def present_problems(replay):
@@ -182,35 +236,93 @@ def test_retired_sources():
         raise SystemExit("sources: vk_recorder.h: retired_on as Retired reads it, the recorder thread with the switch on "
                          "and its ring not broken: "
                          + RETIRED_ON)
-    if recorder_code.count(squash(RETIRED_DECL)) != 1:
-        raise SystemExit("sources: vk_recorder.h: RX_VK_RECORDER_RETIRED off until mode_init reads it: " + RETIRED_DECL)
-    recorder = (VK / "vk_recorder.h").read_text(encoding="utf-8")
+    recorder =(VK / "vk_recorder.h").read_text(encoding="utf-8")
     if order_problems(recorder):
         raise SystemExit("sources:\n  " + "\n  ".join(order_problems(recorder)))
-    cas_line = "std::memory_order_release, std::memory_order_acquire)) return was;\n"
-    store_line = "        " + RETIRED_STORE + "\n"
-    for what, edits in (("the mode published relaxed", [(cas_line, "std::memory_order_relaxed)) return was;\n")]),
-                        ("the mode read relaxed", [("const int m = g_mode.load(std::memory_order_acquire);   // (mode_init's",
-                                                    "const int m = g_mode.load(std::memory_order_relaxed);   // (mode_init's")]),
-                        ("the losing mode_init not acquiring",
-                         [(cas_line, "std::memory_order_release, std::memory_order_relaxed)) return was;\n")]),
-                        ("the switch stored after the publish", [(store_line, ""), (cas_line, cas_line + store_line)]),
-                        ("a relaxed store over the publish",
-                         [(cas_line, cas_line + "    g_mode.store(m, std::memory_order_relaxed);\n")]),
-                        ("a second publish", [("    int was = -1;\n",
-                                               "    int was = -1;\n    { int x = -1; g_mode.compare_exchange_strong(x, m); }\n")]),
-                        ("mode() reading the mode again, relaxed",
-                         [("    return m >= 0 ? m : mode_init();\n",
-                           "    return m >= 0 ? g_mode.load(std::memory_order_relaxed) : mode_init();\n")]),
-                        ("a relaxed store of the mode elsewhere",
-                         [("inline bool on() { return mode() != OFF; }",
-                           "inline bool on() { g_mode.store(THREAD, std::memory_order_relaxed); return mode() != OFF; }")])):
-        broken = recorder
+    # (edits that change nothing the compiler sees, made all over the header: the check still passes)
+    cas_line = "    if (!g_mode.compare_exchange_strong(was, m, std::memory_order_release, std::memory_order_acquire)) return was;\n"
+    from_env = "inline int mode_from_env(bool* refused) {"
+    for what, edited in (("every opening brace moved to a fresh line", re.sub(r"\s*\{", "\n{", recorder)),
+                         ("argument lists wrapped (lines with no literal, comment or directive)",
+                          "\n".join(line if re.search(r"[\"'#]|//|/\*|\*/", line) else line.replace(", ", ",\n        ")
+                                    for line in recorder.split("\n"))),
+                         ("the mode declared with ::std::",
+                          recorder.replace("inline std::atomic<int> g_mode{-1};", "inline ::std::atomic<int> g_mode{-1};")),
+                         ("a log line after the publish naming {, return and #if",
+                          recorder.replace(cas_line, cas_line + '    if (m == OFF) ::mkwvk::logf("vk: { return #if");\n')),
+                         ("a // comment naming /* before the switch's declaration",
+                          recorder.replace(RETIRED_DECL, "// (a /* in a line comment)\n" + RETIRED_DECL + "   /* after */")),
+                         ("a comment between a return and its value", re.sub(r"\breturn (?=\w)", "return/*x*/", recorder)),
+                         ("a // comment naming /* before the publish, a block comment after it",
+                          recorder.replace(cas_line, "    // (a /* in a line comment)\n" + cas_line + "    /* after */\n")),
+                         ("mode() reading with ::std::memory_order::acquire",
+                          recorder.replace("const int m = g_mode.load(std::memory_order_acquire);",
+                                           "const int m = g_mode.load(::std::memory_order::acquire);")),
+                         ("another relaxed load, spelled memory_order::relaxed",
+                          recorder.replace("} // namespace mkwvk::rec",
+                                           "inline int peek_mode() { return g_mode.load(std::memory_order::relaxed); }\n"
+                                           "} // namespace mkwvk::rec")),
+                         ("a forward declaration of set_mode",
+                          recorder.replace(from_env, "inline void set_mode(int m);\n" + from_env))):
+        if edited == recorder or order_problems(edited):
+            raise SystemExit("sources: the order check refuses %s: %s" % (what, order_problems(edited)))
+    base = recorder_norm(recorder)   # (the controls edit the normalized code: a reformat of the header changes none of them)
+    init = block(base, "inline int mode_init()", where="vk_recorder.h")
+    branch = block(init, "if(m==THREAD){", where="mode_init")
+    orders = "std::memory_order_release,std::memory_order_acquire))return was;"
+    publish = norm("int was = -1;")
+    thread_env = recorder_norm('if (!strcmp(e, "thread")) return THREAD;')
+    declared = (norm(from_env), SETTER + ";" + norm(from_env))   # (set_mode declared before mode_from_env names it)
+    for what, edits in (
+            ("the mode published without release (acquire on both)",
+             [(orders, "std::memory_order_acquire,std::memory_order_acquire))return was;")]),
+            ("the mode read relaxed", [(norm("const int m = g_mode.load(std::memory_order_acquire);"),
+                                        norm("const int m = g_mode.load(std::memory_order_relaxed);"))]),
+            ("the losing mode_init not acquiring", [(orders, "std::memory_order_release,std::memory_order_relaxed))return was;")]),
+            ("the switch stored after the publish", [(RETIRED_STORE, ""), (MODE_CAS, MODE_CAS + RETIRED_STORE)]),
+            ("the THREAD branch moved after the publish", [(branch, ""), (MODE_CAS, MODE_CAS + branch)]),
+            ("the value made THREAD after the THREAD branch",
+             [(CANDIDATE, norm("int m = mode_from_env(&refused);")), (publish, "if(m==DEFER)m=THREAD;" + publish)]),
+            ("the switch's store under #ifdef",   # ((void)0; ahead: a statement of the branch, the directive alone wrong)
+             [(RETIRED_STORE, "#ifdef _WIN32 (void)0;" + RETIRED_STORE + "#endif ")]),
+            ("a goto past the THREAD branch to the publish",
+             [(branch, 'if(!getenv("RX_VK_RECORDER"))goto publish;' + branch), (publish, "publish:" + publish)]),
+            ("the switch thread-local", [(norm(RETIRED_DECL), "constinit thread_local " + norm(RETIRED_DECL))]),
+            ("the mode thread-local", [(MODE_DECL, "thread_local " + MODE_DECL)]),
+            ("a relaxed mode() under #ifdef NDEBUG",
+             [(MODE_FN, "#ifdef NDEBUG inline auto mode(){const int m=g_mode.load(std::memory_order_relaxed);"
+               "return m>=0?m:mode_init();}#else " + MODE_FN + "#endif ")]),
+            ("a local g_retired shadowing the shared one in the THREAD branch",
+             [(RETIRED_STORE, norm("static std::atomic<bool> g_retired{false};") + RETIRED_STORE)]),
+            ("the THREAD branch deferred to a lambda run after the publish",
+             [(branch, "auto late=[&]{" + branch + "};"), (MODE_CAS, MODE_CAS + "late();")]),
+            ("the THREAD branch under a condition", [(branch, 'if(getenv("RX_VK_RECORDER"))' + branch)]),
+            ("the switch stored under a condition", [(RETIRED_STORE, 'if(getenv("RX_VK_RECORDER_RETIRED"))' + RETIRED_STORE)]),
+            ("the publish nested", [(MODE_CAS, "if(m!=OFF){" + MODE_CAS + "}")]),
+            ("a relaxed store over the publish", [(MODE_CAS, MODE_CAS + norm("g_mode.store(m, std::memory_order_relaxed);"))]),
+            ("an extra publishing CAS", [(publish, publish + norm("{ int x = -1; g_mode.compare_exchange_strong(x, m); }"))]),
+            ("a return before the publish", [(publish, "if(m==THREAD)return m;" + publish)]),
+            ("a return after the publish", [(MODE_CAS, MODE_CAS + "if(m==OFF)return THREAD;")]),
+            ("mode_init returning other than what it published",
+             [(init, init[:-len("return m;}")] + "return m==OFF?THREAD:m;}")]),
+            ("the mode named by an alias", [(publish, "auto&alias=g_mode;" + publish)]),
+            ("mode() reading the mode again, relaxed",
+             [(norm("return m >= 0 ? m : mode_init(); }"), norm("return m >= 0 ? g_mode.load(std::memory_order_relaxed) : mode_init(); }"))]),
+            ("a relaxed store of the mode in another function",
+             [(MODE_FN, MODE_FN + norm("inline void elsewhere() { g_mode.store(THREAD, std::memory_order_relaxed); }"))]),
+            ("mode_from_env publishing THREAD",
+             [(thread_env, norm('if (!strcmp(e, "thread")) { g_mode.store(THREAD, std::memory_order_relaxed); return THREAD; }'))]),
+            ("mode_from_env publishing THREAD through set_mode",
+             [declared, (thread_env, norm('if (!strcmp(e, "thread")) { set_mode(THREAD); return THREAD; }'))]),
+            ("mode_from_env publishing THREAD through a pointer to set_mode",
+             [declared, (thread_env, norm('if (!strcmp(e, "thread")) { auto f = &set_mode; f(THREAD); return THREAD; }'))]),
+            ("the mode starting at THREAD", [(MODE_DECL, MODE_DECL.replace("{-1}", "{THREAD}"))])):
+        broken = base
         for old, new in edits:
             if broken.count(old) != 1:
                 raise SystemExit("sources: the control with %s: %r is not in vk_recorder.h once" % (what, old[:60]))
             broken = broken.replace(old, new, 1)
-        if not order_problems(broken):
+        if not order_problems_norm(broken):
             raise SystemExit("sources: the control with %s passed" % what)
     texture = (VK / "vk_texture.cpp").read_text(encoding="utf-8")
     others = {f.name: f.read_text(encoding="utf-8", errors="replace") for f in sorted(VK.glob("*.cpp")) + sorted(VK.glob("*.h"))

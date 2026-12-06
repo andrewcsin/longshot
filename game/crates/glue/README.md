@@ -22,8 +22,10 @@ its live side. The callbacks reuse one snapshot of the fixed guest window for th
 and still validate the live FPCR and destination. They mark every successful output and count native
 answers in the pending worker totals, which snapshots and thread exit already collect.
 
-The box and point adapters read the vector-table pointer with `hook_read` on each call and decline
-before writing if it is unavailable. The kernel receives live input and output pointers, preserving
+The box adapter tests the box for emptiness first, as the routine does, and reads the vector-table
+pointer with `hook_read` only for a box that is not empty, where the routine reads it too; an empty
+box is copied without it. The point adapter reads the pointer on each call, as its routine does.
+Both decline before writing if the pointer is unavailable. The kernel receives live input and output pointers, preserving
 aliasing and store order. Check mode retains its output scratch and overlap handling.
 
 ## Hook timing

@@ -182,6 +182,22 @@ fn constants() -> Result<u64, Decline> {
     Ok(u64::from_le_bytes(bytes))
 }
 
+/// Given to the box kernel for `half` and `bias` when the box is empty, where it reads neither. Should the box
+/// change before the kernel reads it, these NaNs are outside its class and it declines before writing.
+static NOT_READ: [u8; PAIR_BYTES as usize] = [0, 0, 0xc0, 0x7f, 0, 0, 0xc0, 0x7f];
+
+/// Whether the box is empty as the routine tests it (SPEC 3.1): a minimum above its maximum in lane 0, 1 or 2.
+/// The routine reads the vector table only after this test, for a box that is not empty. An ordered comparison
+/// is false for a NaN, as the routine's is. A subnormal compared by value can make a box empty that the
+/// routine, flushing it, does not find empty: the kernel declines every subnormal bound, and a box that is not
+/// empty here is not empty under flushing either, so the hook reads the table only where the routine does.
+fn is_empty(bounds: *const u8) -> bool {
+    // SAFETY: the box's 32 bytes were resolved, and the routine reads them first.
+    let bytes = unsafe { bounds.cast::<[u8; BOX_BYTES]>().read_unaligned() };
+    let lane = |i: usize| f32::from_le_bytes([bytes[4 * i], bytes[4 * i + 1], bytes[4 * i + 2], bytes[4 * i + 3]]);
+    (0..3).any(|i| lane(i) > lane(i + 4))
+}
+
 impl Call {
     #[inline(always)]
     fn read(raw: &Ctx, leaf: Leaf) -> Result<Self, Decline> {
@@ -203,15 +219,16 @@ impl Call {
         let constant = |table: u64, offset| read(table.checked_add(offset).ok_or(Decline::Range)?, PAIR_BYTES);
         let input = match leaf {
             Leaf::Box => {
-                let table = constants()?;
                 let bounds_addr = raw.x[ARG_1];
-                Input::Box {
-                    transform: read(raw.x[ARG_0], BOX_TRANSFORM_BYTES)?,
-                    bounds: read(bounds_addr, BOX_BYTES as u64)?,
-                    bounds_addr,
-                    half: constant(table, HALF)?,
-                    bias: constant(table, BIAS)?,
-                }
+                let bounds = read(bounds_addr, BOX_BYTES as u64)?;
+                let transform = read(raw.x[ARG_0], BOX_TRANSFORM_BYTES)?;
+                let (half, bias) = if is_empty(bounds) {
+                    (NOT_READ.as_ptr(), NOT_READ.as_ptr())
+                } else {
+                    let table = constants()?;
+                    (constant(table, HALF)?, constant(table, BIAS)?)
+                };
+                Input::Box { transform, bounds, bounds_addr, half, bias }
             }
             Leaf::Matrix => Input::Matrix(read(raw.x[ARG_1], MATRIX_BYTES)?),
             Leaf::Point => Input::Point {

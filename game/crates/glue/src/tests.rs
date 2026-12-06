@@ -126,11 +126,26 @@ fn unavailable_vector_table_pointer_declines_before_writing() {
     fake::map(HEAP, 0x1000);
     fake::map(TOP, 0x1000);
     fake::write(OUT, &[0xa5; BOX_BYTES]);
+    // (the box at INPUT is all zeros: not empty, so the routine reads the table)
     for (site, args) in [("glue.boxTransform", [TRANSFORM, INPUT, OUT]), ("glue.qsPoint", [OUT, TRANSFORM, INPUT])] {
         assert_eq!(run(site, &mut context(args, true)), 0, "{site}");
         assert_eq!(fake::read(OUT, BOX_BYTES), [0xa5; BOX_BYTES]);
         assert!(fake::marks().is_empty());
     }
+}
+
+#[test]
+fn empty_box_is_copied_without_the_vector_table() {
+    // The routine copies an empty box before it reads the table's slot (SPEC 3.2): the hook must not need it.
+    let _lock = setup("1");
+    fake::map(HEAP, 0x1000);
+    fake::map(TOP, 0x1000);
+    fake::write(INPUT, &bytes(EMPTY_BOX));
+    fake::write(OUT, &[0xa5; BOX_BYTES]);
+    let mut ctx = context([TRANSFORM, INPUT, OUT], true);
+    assert_eq!(run("glue.boxTransform", &mut ctx), 1);
+    assert_eq!(fake::read(OUT, BOX_BYTES), bytes(EMPTY_BOX));
+    assert_eq!(fake::marks().last(), Some(&(OUT, BOX_BYTES as u64)));
 }
 
 #[test]

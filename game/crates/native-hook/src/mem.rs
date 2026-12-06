@@ -6,6 +6,10 @@
 //! (`host_sys::mem::range`): guest addresses are 64-bit over the window (the heap starts at 64 GB, the thread stacks
 //! sit near its top), never truncated. Guest values are read unaligned, little-endian, as the game stores them. Every
 //! store a kernel makes is marked for the renderer's write watch ([`mark`]), as the lifted stores are.
+//! [`hook_read`] copies ordinary loads the routine actually executes, with the lift's first-touch
+//! behavior. Use [`host_sys::mem::copy_out`] for speculative reads and check-mode snapshots.
+
+pub use host_sys::mem::hook_read;
 
 /// The host pointer of the guest bytes `[a, a + n)`, `None` when any is outside the guest window or the range wraps.
 #[must_use]
@@ -22,8 +26,8 @@ pub fn span(a: u64, n: u64) -> Option<Span> {
     host(a, n).map(|p| Span { p, len })
 }
 
-/// A resolved guest range: its host pointer and its length. Its loads are safe: each is checked against the length,
-/// and the range stays readable for the process (the window is mapped once and never moved).
+/// A resolved guest range: its host pointer and its length. Its loads check against the length
+/// and access the pages directly, with the same first-touch behavior as other direct guest loads.
 #[derive(Clone, Copy)]
 pub struct Span {
     p: *mut u8,
@@ -54,7 +58,7 @@ impl Span {
     #[inline(always)]
     #[must_use]
     pub fn ld8(self, off: usize) -> u32 {
-        // SAFETY: `at` checked the byte inside the span, which `span` resolved readable.
+        // SAFETY: `at` checked the byte inside the guest window.
         u32::from(unsafe { self.at(off, 1).read() })
     }
 
@@ -89,7 +93,7 @@ impl Span {
     /// `off + 2 <= len`.
     #[inline(always)]
     unsafe fn ld16_unchecked(self, off: usize) -> u32 {
-        // SAFETY: the caller's: inside the span, which `span` resolved readable.
+        // SAFETY: the caller checked both bytes inside the span.
         u32::from(unsafe { self.p.add(off).cast::<u16>().read_unaligned() })
     }
 

@@ -61,18 +61,38 @@ def source_checks(src):
     copy = block(memory, "BufferRef async_copy_binding(uint64_t guest, uint64_t size) {")
     if "host->gpu_ptr" in copy:
         raise SystemExit("FAIL: async_copy_binding reads live guest memory")
-    # (the memo first; then the refusal, under the write-backs' lock; the read as submitted at the physical range; the copy; the memo)
+    # (the refusal before anything is sent, and before "under way" says yes: a binding refused imports its own chunk alone, as
+    # with the switch off, rather than wait behind the background queue's 16)
+    late = block(memory, "bool async_copy_late(uint64_t guest, uint64_t size) {")
+    in_order("vk_memory.cpp: async_copy_late()", late, [
+        "return async_copy::late(",
+        "guest, size, vk_timeline_completed(),",
+        "std::lock_guard wk(wb_pages_mu);",
+        "wb_pages.max_in(first, last, nullptr)",
+        "late_pages.count((uint32_t)page)",
+        "late_defer.count((uint32_t)page)",
+    ])
+    if late.count("wb_pages_mu") != 1 or late.index("std::lock_guard wk(wb_pages_mu);") > late.index("wb_pages.max_in("):
+        raise SystemExit("FAIL: async_copy_late holds the write-backs' lock beyond their own lookup")
+    send = block(memory, "bool import_in_background(uint64_t guest, uint64_t size) {")
+    in_order("vk_memory.cpp: import_in_background()", send, [
+        "for (auto o = imported.lower_bound(hi); o != imported.begin();) {",
+        "if (async_copy_late(guest, size)) {",
+        "st_async_late++;",
+        "return false;",
+        "std::lock_guard lk(bg_mu);",
+        "if (x >= lo && x < hi) return true;   // (under way)",
+        "bg_queue.push_back({lo, hi});",
+    ])
+    if memory.index("bool async_copy_late(") > memory.index("bool import_in_background("):
+        raise SystemExit("FAIL: vk_memory.cpp defines async_copy_late after import_in_background, which asks it")
+    if "async_copy::late(" in copy or "async_copy_late(" in copy:
+        raise SystemExit("FAIL: async_copy_binding asks the refusal again: import_in_background asks it before it sends")
+    # (the memo first; the read as submitted at the physical range; the copy; the memo)
     in_order("vk_memory.cpp: async_copy_binding()", copy, [
         "const uint64_t rec = recording_number(), view = cap_view_gen.load(std::memory_order_acquire);",
         "if (!rec || !size) return {};",
         "memo.find(guest, size, rec, view)",
-        "const uint64_t done = vk_timeline_completed();",
-        "std::lock_guard wk(wb_pages_mu);",
-        "late = async_copy::late(",
-        "wb_pages.max_in(first, last, nullptr)",
-        "late_pages.count((uint32_t)page)",
-        "late_defer.count((uint32_t)page)",
-        "if (late) {",
         "const int read = submitted_read_unlocked(guest, bytes.data(), size, at, live);",
         "const int64_t from = mapped_submitted_read_locked(guest, at, bytes.data(), size);",
         "if (!from && live) std::memcpy(bytes.data(), live, size);",

@@ -4803,10 +4803,26 @@ bool mirror_on() {
 /// (longshot, smoothness) A read binding in a chunk not imported yet: its import goes to the background thread and the binding is
 /// served from a copy in the recording's stream, rather than the replay waiting for the import. Imports on the replay thread are
 /// a main hitch in play (5-380 ms each). True: an import of the range is under way (sent now or before) and nothing covers it
-/// yet; false: the synchronous path (covered, outside the game's pools, or next to an import that would have to grow).
+/// yet; false: the synchronous path (covered, outside the game's pools, next to an import that would have to grow, or a range the
+/// copy cannot take now: async_copy_late, asked before anything is sent, so such a binding imports its own chunk alone, as
+/// without the switch, rather than wait behind the background queue).
 /// RX_VK_ASYNC_IMPORT=1 (opt-in: background imports can slow AMD) (pools_mu held)
 int64_t st_async_sent, st_async_copies;
 int64_t st_async_bytes, st_async_reused, st_async_late, st_async_unread;   // (async_copy_binding, below)
+/// (longshot, the map-change proposal 04's B1; pools_mu held) A page of the range async_copy_binding cannot copy now (async_copy.h
+/// late): a write-back the GPU has not finished, or a late capture copy. The write-backs' lock only for their own lookup (after
+/// pools_mu, as note_direct_write's wb_pages_note); late_pages and late_defer are pools_mu's
+bool async_copy_late(uint64_t guest, uint64_t size) {
+    return async_copy::late(
+        guest, size, vk_timeline_completed(),
+        [](uint64_t first, uint64_t last) -> uint64_t {
+            std::lock_guard wk(wb_pages_mu);
+            return wb_pages.empty() ? 0 : wb_pages.max_in(first, last, nullptr);
+        },
+        [](uint64_t page) {
+            return (!late_pages.empty() && late_pages.count((uint32_t)page)) || (!late_defer.empty() && late_defer.count((uint32_t)page));
+        });
+}
 bool import_in_background(uint64_t guest, uint64_t size) {
     if (guest_pools.empty() || !size || !dev.external_memory_host) return false;
     bg_drain();
@@ -4825,6 +4841,10 @@ bool import_in_background(uint64_t guest, uint64_t size) {
             if (import_reach::beyond(live_reach, o->second.lo, lo)) break;
             continue;
         }
+        return false;
+    }
+    if (async_copy_late(guest, size)) {   // (before "under way" too: true promises a copy)
+        st_async_late++;
         return false;
     }
     std::lock_guard lk(bg_mu);
@@ -4847,9 +4867,9 @@ bool import_in_background(uint64_t guest, uint64_t size) {
 /// chunk: a copy in the recording's stream of the range as the submission had it (the captures' pages over guest memory, as
 /// memory_read_as_submitted reads), not as the game's threads have written it since: with the render thread on, the recording
 /// is a frame behind them. Read at the physical range the import will hold, so the bytes are the ones that binding would show.
-/// None (the synchronous path, which waits for the import) when a page of the range has a write-back the GPU has not finished
-/// or a late capture copy (async_copy.h late). A second binding of the range in the recording, as of the same capture, takes
-/// the first's copy
+/// Only after import_in_background said yes, which it does not for a range the copy cannot take now (async_copy_late). None (the
+/// synchronous path, which waits for the import) when the range cannot be read. A second binding of the range in the recording,
+/// as of the same capture, takes the first's copy
 BufferRef async_copy_binding(uint64_t guest, uint64_t size) {
     static async_copy::Memo<BufferRef> memo;
     const uint64_t rec = recording_number(), view = cap_view_gen.load(std::memory_order_acquire);
@@ -4857,20 +4877,6 @@ BufferRef async_copy_binding(uint64_t guest, uint64_t size) {
     if (const BufferRef* r = memo.find(guest, size, rec, view)) {
         st_async_reused++;
         return *r;
-    }
-    bool late = false;
-    {
-        const uint64_t done = vk_timeline_completed();
-        std::lock_guard wk(wb_pages_mu);   // (after pools_mu, as note_direct_write's wb_pages_note)
-        late = async_copy::late(
-            guest, size, done, [](uint64_t first, uint64_t last) { return wb_pages.empty() ? 0 : wb_pages.max_in(first, last, nullptr); },
-            [](uint64_t page) {
-                return (!late_pages.empty() && late_pages.count((uint32_t)page)) || (!late_defer.empty() && late_defer.count((uint32_t)page));
-            });
-    }
-    if (late) {
-        st_async_late++;
-        return {};
     }
     static thread_local std::vector<uint8_t> bytes;   // (up to 4 MB: the binding's cap)
     bytes.resize(size);

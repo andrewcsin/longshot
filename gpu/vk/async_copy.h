@@ -18,10 +18,12 @@ namespace async_copy {
 inline constexpr uint64_t kPageShift = 12;
 
 /// Any page of [guest, guest + size) the copy cannot take now: wb_max(first, last), the newest write-back of pages first..last
-/// (0: none), past `done` (the GPU's progress); or held(page): its capture copy is late
+/// (0: none), past `done` (the GPU's progress); or held(page): its capture copy is late. A range past the address space's end is
+/// refused
 template <class WbMax, class Held>
 bool late(uint64_t guest, uint64_t size, uint64_t done, WbMax wb_max, Held held) {
-    if (!size || guest > UINT64_MAX - (size - 1)) return false;
+    if (!size) return false;
+    if (guest > UINT64_MAX - (size - 1)) return true;
     const uint64_t first = guest >> kPageShift, last = (guest + size - 1) >> kPageShift;
     if (wb_max(first, last) > done) return true;
     for (uint64_t p = first; p <= last; p++)

@@ -49,10 +49,10 @@ int main() {
     CHECK(async_copy::late(0x10000, 3 * 4096, 100, wb_max, is_held));
     CHECK(!async_copy::late(0x10000, 2 * 4096, 100, wb_max, is_held));
     held.clear();
-    // (nothing to read, or a range past the address space's end: no page, nothing asked)
+    // (nothing to read: not late; a range past the address space's end: refused, the safe side. No page asked of either)
     looked.clear(), asked_first = asked_last = 7;
     CHECK(!async_copy::late(0x10000, 0, 100, wb_max, is_held));
-    CHECK(!async_copy::late(UINT64_MAX - 10, 4096, 100, wb_max, is_held));
+    CHECK(async_copy::late(UINT64_MAX - 10, 4096, 100, wb_max, is_held));
     CHECK(looked.empty() && asked_first == 7 && asked_last == 7);
 
     // (the memo: the same range in the same recording, as of the same capture, takes the copy; anything else does not)

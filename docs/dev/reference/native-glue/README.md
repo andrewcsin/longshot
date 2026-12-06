@@ -13,10 +13,10 @@ of the pinned build.
 The December exactness gate covered the FZ boundary where the lift rounds a result to a normal value and the
 guest CPU flushes it to zero. The kernel declines that case.
 
-The [damping kit](damping/SPEC.md) was written by a separate Opus session. The Grok implementation session
-was `01a2472d-2358-70c0-b395-f33913f44397`. The current kernel is the gated FZ amendment from
-`01a247cb-830a-7233-b297-af0389c9701d`, which worked from that implementation and the amended kit. A fresh
-implementation from the kit is intended to replace it through the same [interface](damping/INTERFACE.md).
+A separate Opus session wrote the [damping kit](damping/SPEC.md). Grok session
+`01a248b6-793a-7160-8b49-d1a97b408327` wrote the current kernel from the amended kit and pass/fail feedback.
+The fresh clean-room kernel replaces the amendment-pass source through the same
+[interface](damping/INTERFACE.md). An independent exactness gate passed all 16 configurations.
 
 ## What the hooks preserve
 

@@ -12,10 +12,12 @@ own caller-saved vector values across the leaf, which preserves them. The hook w
 preserving those vectors as well as callee-saved state. The leaf calls no other routine.
 
 The hook requires the volume above the null page. It reads only what the routine reads for that input, with
-`hook_read`, once the routine is sure to read it: the plane count and the box word; the volume's corners and the
-model's box when the box word is set; the model's box when there are planes; and each plane's 20 bytes once every plane
-before it has kept the box. The kernel runs on local copies: first the volume's box with no plane (with a count below 1
-that is the whole call), then each plane as its only plane with the box word clear, stopping at the first that culls.
+`hook_read`, once the routine is sure to read it: the box word; when it is set, `Vmin` and `Bmax`, then `Vmax` and
+`Bmin` unless the first two cull (spec section 2); the plane count once the volume's box keeps the model's; the model's
+box when there are planes; and each plane's 20 bytes once every plane before it has kept the box. The kernel runs on
+local copies: with the box word set, first step 1 of the volume's box with no plane and `Vmax` and `Bmin` zeros (0 > 0
+keeps every lane in step 2), then the whole box; a count below 1 then answers 1; then each plane as its only plane
+with the box word clear, stopping at the first that culls.
 A plane read that fails, or a count past 64 planes when the call reaches the 65th, declines. The kernel receives
 flush-to-zero from guest FPCR and declines products that round up to the minimum normal while the Arm would flush them.
 The hook counts `VIS_BOX_BOUNDARY` separately and preserves guest FPSR. Underflow below the rounding boundary can be

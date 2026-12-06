@@ -169,14 +169,27 @@ fn reads_only_what_the_routine_reads() {
     assert_eq!(run(&mut raw), 1);
     unchanged_except_result(&before, &raw, 1);
 
-    // The volume's box culls the model's: its corners and the model's box, none of the twelve planes.
+    // The volume's minimum lies past the model's maximum: the box word, `Vmin` and `Bmax`, not the count.
     let volume = HEAP + 0x1000;
     let box_at = volume + 0x800;
     fake::map(volume, CORNER_BYTES);
-    fake::map(volume + words, words_bytes);
-    fake::map(box_at, BOX_BYTES as usize);
+    fake::map(volume + BOX_WORD as u64, 4);
+    fake::map(box_at + CORNER_BYTES as u64, CORNER_BYTES);
     fake::write_u32(volume, 1.0_f32.to_bits());
-    fake::write_u32(volume + PLANE_COUNT as u64, 12);
+    fake::write_u32(volume + BOX_WORD as u64, 1);
+    raw = input(volume, box_at);
+    let before = state(&raw);
+    assert_eq!(run(&mut raw), 1);
+    unchanged_except_result(&before, &raw, 0);
+
+    // The model's minimum lies past the volume's maximum: both boxes whole, none of the twelve planes nor the count.
+    let volume = HEAP + 0x1a00;
+    let box_at = volume + 0x200;
+    fake::map(volume, 2 * CORNER_BYTES);
+    fake::map(volume + BOX_WORD as u64, 4);
+    fake::map(box_at, BOX_BYTES as usize);
+    fake::write_u32(box_at, 1.0_f32.to_bits());
+    fake::write_u32(box_at + CORNER_BYTES as u64, 2.0_f32.to_bits());
     fake::write_u32(volume + BOX_WORD as u64, 1);
     raw = input(volume, box_at);
     let before = state(&raw);
@@ -292,6 +305,8 @@ fn check_keeps_the_lift_and_catches_a_planted_fault() {
     let _guard = start();
     fake::map(HEAP, 0x1000);
     let box_at = HEAP + 0x200;
+    // One plane the box lies on, so the kernel decides the answer.
+    fake::write_u32(HEAP + PLANE_COUNT as u64, 1);
     let mut raw = input(HEAP, box_at);
     assert_eq!(run_in_mode(Mode::Check, &mut raw), 0, "the fake has no lifted test yet");
     assert_eq!(raw.x[VISIBLE_RESULT], HEAP);

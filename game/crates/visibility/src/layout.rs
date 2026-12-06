@@ -9,8 +9,9 @@ pub(crate) const VISIBLE_RESULT: usize = 0;
 /// Callers keep values in v16 through v19 across this leaf. Check mode compares both halves.
 pub(crate) const CARRIED_VECTORS: u32 = 0b1111 << 16;
 
-/// The volume box's two corners, `Vmin` and `Vmax`, from the volume's start.
-pub(crate) const CORNER_BYTES: usize = 0x20;
+/// One corner of a box, four floats: the volume's `Vmin` at its start and `Vmax` after it; the model's `Bmin`, then
+/// `Bmax`.
+pub(crate) const CORNER_BYTES: usize = 0x10;
 pub(crate) const FIRST_PLANE: u64 = 0x20;
 pub(crate) const FIRST_PLANE_END: u64 = 0x34;
 pub(crate) const PLANE_STRIDE: u64 = 0x20;

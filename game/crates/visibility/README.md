@@ -5,7 +5,7 @@ measured main, the branch with the site off (20.13 ns), and the branch with it o
 interleaved rounds in each of three quiet trials. The previous native callback measured 36.41 ns per call in the
 production-hook survey. The site was removed from the builder table so the lift runs without a site flag check. Those
 numbers are for the earlier hook, which copied the whole volume prefix and the box up front; the current hook runs the
-kernel once per plane it reaches and has not been measured.
+kernel up to twice for the volume's box and once per plane it reaches, and has not been measured.
 
 This crate is reference material: nothing in the tree calls `box_test_callback` or `end`, no site table has a row for
 the box test, and the game never runs this code. The offline check against the game's own routine runs on each
@@ -13,10 +13,11 @@ developer's own dump and is not in this repository. In the repository the crate'
 the kernel and the callback on the stand-in host with made-up inputs.
 
 The callback passes the guest's flush-to-zero setting and checks the other FPCR controls and the host float mode. It
-reads only the guest bytes the routine reads for that input, at the point the routine is sure to read them: the plane
-count and the box word, then the volume's corners and the model's box when the box word is set, the model's box when
-there are planes, and each plane once every plane before it has kept the box. The kernel answers the volume's box
-first, then each plane as its only plane, in order. Declines leave the guest context and memory untouched. See the
+reads only the guest bytes the routine reads for that input, at the point the routine is sure to read them: the box
+word; when it is set, the volume's minimum corner and the model's maximum, then the other two corners unless those two
+cull; the plane count once the volume's box keeps the model's; the model's box when there are planes; and each plane
+once every plane before it has kept the box. The kernel answers each half of the volume's box test first, then each
+plane as its only plane, in order. Declines leave the guest context and memory untouched. See the
 [behavioural kit and provenance](../../../docs/dev/reference/native-visibility/README.md).
 
 A harness selects the native or check callback before it places the site. Check mode runs the kernel and the lift,

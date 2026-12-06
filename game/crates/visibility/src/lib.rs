@@ -101,39 +101,59 @@ fn answer(cx: &mut SiteCx<'_, '_>) -> Result<u32, Reason> {
     }
     let fz = ((fpcr >> 24) & 1) as c_int;
 
-    // Each guest read is one the routine itself makes for this input (the kit's SPEC.md, section 4), made once the
-    // routine is sure to make it: the count and the box word always; the volume's corners and the model's box when the
-    // box word is set; the model's box when there are planes; each plane once every plane before it has kept the box.
+    // Each guest read is one the routine itself makes for this input (the kit's SPEC.md, sections 2 and 3), made once
+    // the routine is sure to make it: the box word; when it is set, `Vmin` and `Bmax`, then `Vmax` and `Bmin` unless
+    // those two cull; the count once the volume's box keeps the model's; the model's box when there are planes; each
+    // plane once every plane before it has kept the box. Bytes not read yet stay zeros in the local copies.
     let mut volume = [0; VOLUME_BYTES as usize];
-    let words = volume_addr.checked_add(PLANE_COUNT as u64).ok_or(Reason::Volume)?;
-    if !mem::hook_read(words, &mut volume[PLANE_COUNT..]) {
+    let mut bounds = [0; BOX_BYTES as usize];
+    let word = volume_addr.checked_add(BOX_WORD as u64).ok_or(Reason::Volume)?;
+    if !mem::hook_read(word, &mut volume[BOX_WORD..BOX_WORD + 4]) {
+        return Err(Reason::Volume);
+    }
+    let tests_box = volume[BOX_WORD..BOX_WORD + 4] != [0; 4];
+    if tests_box {
+        // Step 1, `Vmin` against `Bmax`, with no plane: `Vmax` and `Bmin` are zeros, and 0 > 0 on every lane keeps the
+        // box in step 2, so the kernel's answer is step 1's.
+        let bmax = box_addr.checked_add(CORNER_BYTES as u64).ok_or(Reason::Box)?;
+        if !mem::hook_read(volume_addr, &mut volume[..CORNER_BYTES]) {
+            return Err(Reason::Volume);
+        }
+        if !mem::hook_read(bmax, &mut bounds[CORNER_BYTES..]) {
+            return Err(Reason::Box);
+        }
+        if run_box(&volume, &bounds, fz)? == 0 {
+            return Ok(0);
+        }
+        // Step 2, with all four corners.
+        let vmax = volume_addr.checked_add(CORNER_BYTES as u64).ok_or(Reason::Volume)?;
+        if !mem::hook_read(vmax, &mut volume[CORNER_BYTES..2 * CORNER_BYTES]) {
+            return Err(Reason::Volume);
+        }
+        if !mem::hook_read(box_addr, &mut bounds[..CORNER_BYTES]) {
+            return Err(Reason::Box);
+        }
+        if run_box(&volume, &bounds, fz)? == 0 {
+            return Ok(0);
+        }
+    }
+
+    // (no overflow: the box word's address is 4 bytes past the count's)
+    if !mem::hook_read(volume_addr + PLANE_COUNT as u64, &mut volume[PLANE_COUNT..PLANE_COUNT + 4]) {
         return Err(Reason::Volume);
     }
     let count = i32::from_le_bytes(volume[PLANE_COUNT..PLANE_COUNT + 4].try_into().unwrap());
-    let tests_box = volume[BOX_WORD..BOX_WORD + 4] != [0; 4];
-    if tests_box && !mem::hook_read(volume_addr, &mut volume[..CORNER_BYTES]) {
-        return Err(Reason::Volume);
+    if count < 1 {
+        return Ok(1);
     }
-    // A box the routine does not read stays zeros: the kernel's answer does not depend on it.
-    let mut bounds = [0; BOX_BYTES as usize];
-    if (tests_box || count >= 1) && !mem::hook_read(box_addr, &mut bounds) {
+    if !tests_box && !mem::hook_read(box_addr, &mut bounds) {
         return Err(Reason::Box);
-    }
-
-    // The volume's box with no plane, which with a count below 1 is the whole call.
-    if tests_box || count < 1 {
-        set_count(&mut volume, count.min(0));
-        let visible = run_box(&volume, &bounds, fz)?;
-        if visible == 0 || count < 1 {
-            return Ok(visible);
-        }
     }
 
     // Then the planes in order, each as the kernel's only plane with the box word clear. A plane keeps or culls the box
     // whatever the other planes hold, and the routine stops at the first plane that culls it.
     volume[BOX_WORD..BOX_WORD + 4].fill(0);
     set_count(&mut volume, 1);
-    // (count is at least 1 here)
     for plane in 0..u64::try_from(count).unwrap_or(0) {
         if plane == MAX_PLANES {
             return Err(Reason::Plane);

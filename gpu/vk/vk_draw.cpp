@@ -4395,10 +4395,12 @@ SamplerInfo sampler_info(const VkSamplerCreateInfo& ci) {
 /// past the room sampler_room keeps, the least recently resolved one is retired: out of every table at once, and destroyed once
 /// the GPU is past every recording made so far (vk_retirement_value), since a thread's own tables (sampler_for's, mine) may still
 /// hand it to the draws it is recording until it reads retired_gen again. Those tables hide a sampler's use from the book, so
-/// from half the retiring point on (watching) their entries last a present: each sampler in use resolves here once a present
+/// from half the retiring point on (watching) their entries last a present: each sampler in use resolves here once a present.
+/// The threads that draw share the book: sampler_mu guards it. A retired sampler also waits for every Direct context's op begun
+/// before its retirement (ctx_all_past): such an op may have found it a moment before and still record it
 struct SamplerBook {
     struct Made { VkSampler s; uint64_t used; };       // (used: tick when a key last resolved to it here; only the order to retire in)
-    struct Retired { VkSampler s; uint64_t after; };   // (destroyed once the timeline reaches after; 0: never)
+    struct Retired { VkSampler s; uint64_t after, epoch; };   // (destroyed once the timeline reaches after (0: never) and ctx_all_past(epoch))
     std::unordered_map<SamplerInfo, Made, SamplerInfoHash> made;   // (the owner)
     std::unordered_map<uint64_t, Made*> keys;   // (sampler_make's key -> its sampler in made; several keys may share one)
     std::vector<Retired> retired;
@@ -4407,16 +4409,20 @@ struct SamplerBook {
     std::atomic<bool> watching{false};      // (near the device's limit, for good: the threads' tables last a present)
 };
 SamplerBook sampler_book;
-/// (longshot) The retired samplers the GPU is done with (the timeline at completed), destroyed
+/// (longshot) The book's made, keys, retired, tick and retirements, sampler_room, sampler_retire, samplers_reap and sampler_make's
+/// failure set: held for a lookup in the book and for a sampler's creation, so each sampler is made once
+std::mutex sampler_mu;
+/// (longshot, sampler_mu held) The retired samplers the GPU is done with (the timeline at completed), and no context's op may
+/// still hold, destroyed
 void samplers_reap(uint64_t completed) {
     std::erase_if(sampler_book.retired, [completed](const SamplerBook::Retired& r) {
-        if (!r.after || r.after > completed) return false;
+        if (!r.after || r.after > completed || !ctx_all_past(r.epoch)) return false;
         vkDestroySampler(dev.device, r.s, nullptr);
         return true;
     });
 }
-/// (longshot) The least recently resolved sampler retired (sampler_book). false: none, or no room to note it (it stays made: one
-/// not noted would never be destroyed)
+/// (longshot, sampler_mu held) The least recently resolved sampler retired (sampler_book). false: none, or no room to note it (it
+/// stays made: one not noted would never be destroyed)
 bool sampler_retire() {
     SamplerBook& b = sampler_book;
     if (b.made.empty()) return false;
@@ -4424,7 +4430,7 @@ bool sampler_retire() {
     for (auto it = b.made.begin(); it != b.made.end(); ++it)
         if (it->second.used < lru->second.used) lru = it;
     try {
-        b.retired.push_back({lru->second.s, vk_retirement_value()});
+        b.retired.push_back({lru->second.s, vk_retirement_value(), 0});
     } catch (const std::exception&) {
         return false;
     }
@@ -4433,17 +4439,20 @@ bool sampler_retire() {
     b.made.erase(lru);
     b.retired_gen.fetch_add(1, std::memory_order_acq_rel);
     samplers_changed();   // (sampler_for's tables and the descriptors kept by reuse resolve theirs again)
+    // (the epoch after it is out of every table: an op begun from here on finds it nowhere, one begun before keeps it)
+    b.retired.back().epoch = ctx_epoch_advance();
     if (++b.retirements == 1 || b.retirements % 1000 == 0)
         logf("vk: samplers: %zu made, the device allows %u: the least recently used retired (%llu so far), each destroyed once "
              "the GPU is past the recordings that may use it", b.made.size() + 1, dev.props.limits.maxSamplerAllocationCount,
              (unsigned long long)b.retirements);   // (made + 1: as many as there were)
     return true;
 }
-/// (longshot) Whether sampler_make may make one more sampler. The room: maxSamplerAllocationCount (4000, Vulkan's least, when not
-/// known) less a reserve of 64 (a quarter of a smaller limit) for the renderer's other samplers (the blits', the upscalers', frame
-/// generation's) and an upscaler SDK's. From 3/4 of it the least recently resolved ones are retired, one for each made; the last
-/// 1/4 is for those made while retired ones are still the GPU's. Full only when the GPU may still use every one of those: then
-/// nothing is retired and the draw waits for a later present (the failed key's rule), as one whose creation failed does
+/// (longshot, sampler_mu held) Whether sampler_make may make one more sampler. The room: maxSamplerAllocationCount (4000,
+/// Vulkan's least, when not known) less a reserve of 64 (a quarter of a smaller limit) for the renderer's other samplers (the
+/// blits', the upscalers', frame generation's) and an upscaler SDK's. From 3/4 of it the least recently resolved ones are
+/// retired, one for each made; the last 1/4 is for those made while retired ones are still the GPU's. Full only when the GPU
+/// may still use every one of those: then nothing is retired and the draw waits for a later present (the failed key's rule),
+/// as one whose creation failed does
 bool sampler_room() {
     SamplerBook& b = sampler_book;
     const uint64_t limit = dev.props.limits.maxSamplerAllocationCount ? dev.props.limits.maxSamplerAllocationCount : 4000;
@@ -4557,26 +4566,34 @@ VkSampler sampler_make(int id, bool compare, bool one_level) {
     if (g != mine_gen || f != mine_frame) mine.clear(), mine_gen = g, mine_frame = f;
     if (auto m = mine.find(key); m != mine.end()) return m->second;
     SamplerBook& book = sampler_book;
-    if (auto it = book.keys.find(key); it != book.keys.end()) {
-        it->second->used = ++book.tick;
-        try { mine.emplace(key, it->second->s); } catch (const std::exception&) {}   // (the book still owns it)
-        return it->second->s;
-    }
     // Keep valid cache hits ahead of failure tracking. A bad key gets at most one failed attempt per present;
     // unrelated keys can still work, and a later present can retry without changing the registration.
-    static uint64_t failed_frame = UINT64_MAX;
+    static uint64_t failed_frame = UINT64_MAX;   // (these three: sampler_mu)
     static std::unordered_set<uint64_t> failed;
     static bool tracking_failed = false;
-    const uint64_t frame = texture_frame_no();
-    if (failed_frame != frame) {
-        failed.clear();
-        failed_frame = frame;
-        tracking_failed = false;
-    }
-    if (tracking_failed || failed.count(key)) return VK_NULL_HANDLE;
-    auto remember_failure = [&] {
+    auto remember_failure = [&] {   // (sampler_mu held)
         try { failed.insert(key); } catch (const std::exception&) { tracking_failed = true; }
     };
+    VkSampler known_s = VK_NULL_HANDLE;
+    {
+        std::lock_guard lk(sampler_mu);
+        if (auto it = book.keys.find(key); it != book.keys.end()) {
+            it->second->used = ++book.tick;
+            known_s = it->second->s;
+        } else {
+            const uint64_t frame = texture_frame_no();
+            if (failed_frame != frame) {
+                failed.clear();
+                failed_frame = frame;
+                tracking_failed = false;
+            }
+            if (tracking_failed || failed.count(key)) return VK_NULL_HANDLE;
+        }
+    }
+    if (known_s) {
+        try { mine.emplace(key, known_s); } catch (const std::exception&) {}   // (the book still owns it)
+        return known_s;
+    }
     VkSamplerCreateInfo ci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     ci.magFilter = p.magf == NVN_MAG_FILTER_NEAREST ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
     ci.minFilter = (p.minf == NVN_MIN_FILTER_NEAREST || p.minf == NVN_MIN_FILTER_NEAREST_MIPMAP_NEAREST ||
@@ -4667,6 +4684,8 @@ VkSampler sampler_make(int id, bool compare, bool one_level) {
         ci.pNext = &rm;
     }
     const SamplerInfo info = sampler_info(ci);
+    // (made under the lock: two threads after one key, or two keys that sample alike, find one sampler made, not two)
+    std::lock_guard lk(sampler_mu);
     if (auto it = book.made.find(info); it != book.made.end()) {   // (another key's sampler samples alike: shared, not made again)
         it->second.used = ++book.tick;
         try { book.keys.emplace(key, &it->second); } catch (const std::exception&) {}   // (only the keys' table: made owns it)

@@ -14,15 +14,11 @@ const FPCR_DN: u64 = 1 << 25;
 
 static LOCK: Mutex<()> = Mutex::new(());
 
-fn start(mode: Option<&str>) -> std::sync::MutexGuard<'static, ()> {
+fn start() -> std::sync::MutexGuard<'static, ()> {
     let guard = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     fake::reset();
-    MODE.store(UNREAD, Relaxed);
     TEST_KERNEL.set(vis_box_80029240);
     stats::reset();
-    if let Some(value) = mode {
-        fake::set_switch(SWITCH, value);
-    }
     guard
 }
 
@@ -43,10 +39,13 @@ fn input(volume: u64, bounds: u64) -> Ctx {
 }
 
 fn run(raw: &mut Ctx) -> i32 {
-    let callbacks = callbacks();
-    assert_eq!(callbacks.len(), 1);
-    let (site, f) = callbacks[0];
-    Handler::Fn(f).run_for_test(SiteId::by_name(site).unwrap(), raw)
+    run_in_mode(Mode::On, raw)
+}
+
+fn run_in_mode(mode: Mode, raw: &mut Ctx) -> i32 {
+    // The fake only needs a SiteCx; the callback does not use its site ID.
+    let site = SiteId::all().next().unwrap();
+    Handler::Fn(box_test_callback(mode).unwrap()).run_for_test(site, raw)
 }
 
 fn state(raw: &Ctx) -> Regs {
@@ -67,7 +66,7 @@ fn unchanged_except_result(before: &Regs, raw: &Ctx, result: u64) {
 
 #[test]
 fn answers_at_both_ends_of_the_guest_heap() {
-    let _guard = start(None);
+    let _guard = start();
     for base in [HEAP, WINDOW_END - 0x1000] {
         fake::map(base, 0x1000);
         let box_at = base + 0x1000 - BOX_BYTES;
@@ -90,7 +89,7 @@ fn answers_at_both_ends_of_the_guest_heap() {
 
 #[test]
 fn declines_unsupported_calls_without_writing() {
-    let _guard = start(None);
+    let _guard = start();
     fake::map(HEAP, VOLUME_BYTES as usize);
     let box_at = HEAP + 0x1000;
     fake::map(box_at, BOX_BYTES as usize);
@@ -122,7 +121,7 @@ fn declines_unsupported_calls_without_writing() {
     fake::write_u32(volume_at + FIRST_PLANE_END - 4, 1.0_f32.to_bits());
     assert_eq!(run(&mut raw), 1);
     unchanged_except_result(&before, &raw, 0);
-    end();
+    end(Mode::On);
     let log = fake::log_lines();
     for detail in ["guest FPCR", "volume range", "box range", "plane range"] {
         assert!(log.iter().any(|(_, line)| line.starts_with("visibility declines box test") && line.contains(detail)));
@@ -131,7 +130,7 @@ fn declines_unsupported_calls_without_writing() {
 
 #[test]
 fn declines_a_box_in_the_null_page_when_the_lift_would_skip_it() {
-    let _guard = start(None);
+    let _guard = start();
     fake::map(HEAP, VOLUME_BYTES as usize);
     let box_at = NULL_PAGE_END - BOX_BYTES;
     fake::map(box_at, BOX_BYTES as usize);
@@ -142,8 +141,31 @@ fn declines_a_box_in_the_null_page_when_the_lift_would_skip_it() {
 }
 
 #[test]
+fn declines_unreadable_inputs_and_can_answer_from_a_readable_extension() {
+    let _guard = start();
+    let box_at = HEAP + 0x1000;
+    let mut raw = input(HEAP, box_at);
+    let before = state(&raw);
+    assert_eq!(run(&mut raw), 0);
+    unchanged_except_result(&before, &raw, HEAP);
+
+    let seventh_plane_end = FIRST_PLANE_END + INLINE_PLANES as u64 * PLANE_STRIDE;
+    fake::map(HEAP, seventh_plane_end as usize);
+    fake::write_u32(HEAP + PLANE_COUNT as u64, 7);
+    assert_eq!(run(&mut raw), 0);
+    unchanged_except_result(&before, &raw, HEAP);
+
+    fake::map(box_at, BOX_BYTES as usize);
+    fake::write_u32(HEAP + seventh_plane_end - 4, 1.0_f32.to_bits());
+    let bytes = fake::read(HEAP, seventh_plane_end as usize);
+    assert_eq!(run(&mut raw), 1);
+    unchanged_except_result(&before, &raw, 0);
+    assert_eq!(fake::read(HEAP, seventh_plane_end as usize), bytes);
+}
+
+#[test]
 fn defers_a_product_that_rounds_up_to_the_minimum_normal_with_fz() {
-    let _guard = start(None);
+    let _guard = start();
     fake::map(HEAP, 0x1000);
     let box_at = HEAP + 0x200;
     fake::write_u32(HEAP + PLANE_COUNT as u64, 1);
@@ -158,13 +180,13 @@ fn defers_a_product_that_rounds_up_to_the_minimum_normal_with_fz() {
     let before = state(&raw);
     assert_eq!(run(&mut raw), 0);
     unchanged_except_result(&before, &raw, HEAP);
-    end();
+    end(Mode::On);
     assert!(fake::log_lines().iter().any(|(_, line)| line.contains("FZ rounding boundary (kernel): calls 1")));
 }
 
 #[test]
 fn answers_an_fz_underflow_below_the_rounding_boundary() {
-    let _guard = start(None);
+    let _guard = start();
     fake::map(HEAP, 0x1000);
     let box_at = HEAP + 0x200;
     fake::write_u32(HEAP + PLANE_COUNT as u64, 1);
@@ -194,20 +216,19 @@ unsafe extern "C" fn flipped_result(v: *const u8, n: u64, b: *const u8, fz: c_in
 
 #[test]
 fn check_keeps_the_lift_and_catches_a_planted_fault() {
-    let _guard = start(Some("check"));
+    let _guard = start();
     fake::map(HEAP, 0x1000);
     let box_at = HEAP + 0x200;
     let mut raw = input(HEAP, box_at);
-    assert_eq!(run(&mut raw), 0, "the fake has no lifted test yet");
+    assert_eq!(run_in_mode(Mode::Check, &mut raw), 0, "the fake has no lifted test yet");
     assert_eq!(raw.x[VISIBLE_RESULT], HEAP);
 
-    fake::set_ab(SWITCH, Some(0));
     fake::add_function(BOX_TEST, move |args| {
         assert_eq!((args[VOLUME_ARG], args[BOX_ARG]), (HEAP, box_at));
-        assert_eq!(run(&mut input(HEAP, box_at)), 0, "the nested entry must run lifted");
+        assert_eq!(run_in_mode(Mode::Check, &mut input(HEAP, box_at)), 0, "the nested entry must run lifted");
         CallResult { x0: 1, s0: 3.0, s1: 5.0 }
     });
-    assert_eq!(run(&mut raw), 1);
+    assert_eq!(run_in_mode(Mode::Check, &mut raw), 1);
     assert_eq!(raw.x[VISIBLE_RESULT], 1);
     assert!(!fake::log_lines().iter().any(|(_, line)| line.contains("MISMATCH")));
 
@@ -215,11 +236,11 @@ fn check_keeps_the_lift_and_catches_a_planted_fault() {
     for _ in 0..3 {
         raw.x[VOLUME_ARG] = HEAP;
         let before = state(&raw);
-        assert_eq!(run(&mut raw), 1);
+        assert_eq!(run_in_mode(Mode::Check, &mut raw), 1);
         assert_eq!(raw.x[VISIBLE_RESULT], 1);
         assert_eq!(raw.fpsr, before.fpsr);
     }
-    end();
+    end(Mode::Check);
     let log = fake::log_lines();
     assert_eq!(log.iter().filter(|(_, line)| line.contains("MISMATCH (return): host 0, lifted 1")).count(), 1);
     assert!(log.iter().any(|(_, line)| line.contains("compared 4, not compared 1, MISMATCHES 3")));
@@ -227,7 +248,7 @@ fn check_keeps_the_lift_and_catches_a_planted_fault() {
 
 #[test]
 fn check_detects_preserved_and_carried_state_changes() {
-    let _guard = start(Some("check"));
+    let _guard = start();
     let before = state(&input(HEAP, HEAP + 0x200));
     let mut lifted = before.clone();
     lifted.x[VISIBLE_RESULT] = 1;
@@ -251,25 +272,13 @@ fn check_detects_preserved_and_carried_state_changes() {
 }
 
 #[test]
-fn the_switch_and_ab_control_the_native_path() {
-    let guard = start(Some("0"));
-    assert!(callbacks().is_empty());
-    drop(guard);
-
-    let _guard = start(None);
-    fake::map(HEAP, 0x1000);
-    let mut raw = input(HEAP, HEAP + 0x200);
-    fake::set_ab(SWITCH, Some(0));
-    assert_eq!(run(&mut raw), 0);
-    assert_eq!(raw.x[VISIBLE_RESULT], HEAP);
-    fake::set_ab(SWITCH, Some(1));
-    assert_eq!(run(&mut raw), 1);
-    assert_eq!(raw.x[VISIBLE_RESULT], 1);
+fn off_requests_no_callback() {
+    assert!(box_test_callback(Mode::Off).is_none());
 }
 
 #[test]
 fn shutdown_counts_include_calls_from_live_and_joined_workers() {
-    let _guard = start(None);
+    let _guard = start();
     let (ready_tx, ready_rx) = mpsc::channel();
     let (stop_tx, stop_rx) = mpsc::channel();
     let worker = std::thread::spawn(move || {
@@ -283,11 +292,11 @@ fn shutdown_counts_include_calls_from_live_and_joined_workers() {
         let _ = stop_rx.recv();
     });
     ready_rx.recv().unwrap();
-    end();
+    end(Mode::On);
     let while_live = fake::log_lines().len();
     stop_tx.send(()).unwrap();
     worker.join().unwrap();
-    end();
+    end(Mode::On);
     let log = fake::log_lines();
     for report in [&log[..while_live], &log[while_live..]] {
         assert!(report.iter().any(|(_, line)| line.contains("box test: calls 2 (native 1, declined 1)")));

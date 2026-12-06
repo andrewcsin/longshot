@@ -8,8 +8,6 @@ use native_hook::Mode;
 use native_hook::declines::{Class, Key, Table, Why};
 use native_hook::stats::{FLUSH_CALLS, Lines, Totals};
 
-use crate::SWITCH;
-
 #[derive(Clone, Copy)]
 pub(crate) enum Outcome {
     Native,
@@ -88,6 +86,7 @@ pub(crate) fn first_report() -> bool {
     TOTALS.first_report()
 }
 
+#[inline]
 pub(crate) fn count(mode: Mode, outcome: Outcome) {
     let slot = match outcome {
         Outcome::Native => NATIVE,
@@ -100,6 +99,10 @@ pub(crate) fn count(mode: Mode, outcome: Outcome) {
         // Only this thread writes its slots. The shutdown thread can read them while the worker is still alive.
         let count = &thread.slots[slot];
         count.store(count.load(Relaxed) + 1, Relaxed);
+        // Native mode reports at shutdown. Only check mode needs periodic progress and mismatch totals.
+        if mode != Mode::Check {
+            return false;
+        }
         let remaining = thread.until_report.get() - 1;
         thread.until_report.set(if remaining == 0 { FLUSH_CALLS } else { remaining });
         remaining == 0
@@ -135,8 +138,8 @@ fn log_counts(mode: Mode) -> Table {
     let (native, mismatch, unchecked) = (total[NATIVE], total[MISMATCH], total[UNCHECKED]);
     let compared = total[COMPARED] + mismatch;
     let calls = native + compared + unchecked + declined;
-    let mode_name = if checked { "check" } else { "1" };
-    let mut line = Lines::new(format!("visibility ({SWITCH}={mode_name})"));
+    let mode_name = if checked { "check" } else { "native" };
+    let mut line = Lines::new(format!("visibility ({mode_name})"));
     line.push(&format!(" box test: calls {calls} (native {native}, declined {declined})"));
     line.end(&if checked {
         format!(", compared {compared}, not compared {}, MISMATCHES {mismatch}", declined + unchecked)

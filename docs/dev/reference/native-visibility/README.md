@@ -1,8 +1,8 @@
 # Native visibility
 
 The [box-against-view test](box-test/SPEC.md) checks whether a model's world box is visible through the view's culling
-volume. The engine installs `visibility.boxTest` at the entry. The hook can return the Boolean directly. See the
-[port notes](box-test/PORT.md) for what the callers read and how the hook compares with the lift.
+volume. The native hook is [unwired](../../../../game/crates/visibility/README.md). The [port notes](box-test/PORT.md)
+describe what the callers read and how the offline hook compares with the lift.
 
 ## Provenance
 

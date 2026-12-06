@@ -12,7 +12,6 @@ guest.workspace = true
 host-sys.workspace = true
 game-core.workspace = true
 cloth.workspace = true
-visibility.workspace = true
 occ-raster.workspace = true
 game-sites.workspace = true
 api.workspace = true

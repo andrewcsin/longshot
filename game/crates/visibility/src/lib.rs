@@ -1,4 +1,4 @@
-//! `HOS_NATIVE_VISIBILITY` runs the read-only box-against-view test on a host kernel.
+//! The read-only box-against-view kernel and its unwired hook for offline checks.
 #![allow(unsafe_code)]
 
 mod layout;
@@ -6,23 +6,18 @@ mod stats;
 
 use core::cell::Cell;
 use core::ffi::c_int;
-use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
 use game_sites::{SiteCx, SiteFn};
 use guest::NULL_PAGE_END;
-use native_hook::{Mode, Regs, check, mem, regs};
+use native_hook::{Regs, check, mem, regs};
+
+pub use native_hook::Mode;
 
 use crate::layout::{
     BOX_ARG, BOX_BYTES, BOX_TEST, CARRIED_VECTORS, FIRST_PLANE_END, INLINE_PLANES, PLANE_COUNT, PLANE_STRIDE,
     VISIBLE_RESULT, VOLUME_ARG, VOLUME_BYTES,
 };
 use crate::stats::{Outcome, Reason};
-
-const SWITCH: &str = "HOS_NATIVE_VISIBILITY";
-const SITE: &str = "visibility.boxTest";
-const UNREAD: u8 = 0xff;
-const UNLOGGED: u8 = 0x80;
-static MODE: AtomicU8 = AtomicU8::new(UNREAD);
 
 thread_local! {
     static INSIDE: Cell<bool> = const { Cell::new(false) };
@@ -47,69 +42,45 @@ thread_local! {
     static TEST_KERNEL: Cell<Kernel> = const { Cell::new(vis_box_80029240) };
 }
 
-fn mode_bits() -> u8 {
-    let bits = MODE.load(Relaxed);
-    if bits != UNREAD {
-        return bits;
-    }
-    let read = native_hook::read_mode(SWITCH) as u8 | UNLOGGED;
-    match MODE.compare_exchange(UNREAD, read, Relaxed, Relaxed) {
-        Ok(_) => read,
-        Err(current) => current,
-    }
-}
-
-fn mode_of(bits: u8) -> Mode {
-    match bits & !UNLOGGED {
-        0 => Mode::Off,
-        1 => Mode::On,
-        _ => Mode::Check,
-    }
-}
-
-/// The visibility entry callback, installed when the startup switch is on or in check mode.
+/// The visibility entry callback for a harness that places the box test site.
 #[must_use]
-pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
-    match mode_of(mode_bits()) {
-        Mode::Off => Vec::new(),
-        Mode::On | Mode::Check => vec![(SITE, on_box_test)],
+pub fn box_test_callback(mode: Mode) -> Option<SiteFn> {
+    match mode {
+        Mode::Off => None,
+        Mode::On => Some(on_box_test),
+        Mode::Check => Some(check_box_test),
     }
 }
 
 /// Report the last counts and decline reasons at shutdown.
-pub fn end() {
-    let mode = mode_of(mode_bits());
+pub fn end(mode: Mode) {
     if mode != Mode::Off {
         stats::end(mode);
     }
 }
 
 fn on_box_test(cx: &mut SiteCx<'_, '_>) -> i32 {
-    let bits = mode_bits();
-    let mode = mode_of(bits);
-    match mode {
-        Mode::Off => return 0,
-        Mode::On if host_sys::paths::ab_value(c"HOS_NATIVE_VISIBILITY", 1) == 0 => return 0,
-        Mode::Check if INSIDE.get() => return 0,
-        _ => {}
-    }
-    if bits & UNLOGGED != 0 && MODE.compare_exchange(bits, bits & !UNLOGGED, Relaxed, Relaxed).is_ok() {
-        host_sys::log::info(match mode {
-            Mode::Check => "visibility: HOS_NATIVE_VISIBILITY=check compares the box-against-view test with the lift",
-            _ => "visibility: box-against-view test on the host (HOS_NATIVE_VISIBILITY, on by default)",
-        });
-    }
-
     let outcome = match answer(cx) {
         Err(reason) => Outcome::Declined(reason),
-        Ok(visible) if mode == Mode::Check => compare(cx, visible),
         Ok(visible) => {
             cx.guest().set_w(VISIBLE_RESULT, visible);
             Outcome::Native
         }
     };
-    stats::count(mode, outcome);
-    i32::from(!matches!(outcome, Outcome::Declined(_) | Outcome::Unchecked))
+    stats::count(Mode::On, outcome);
+    i32::from(matches!(outcome, Outcome::Native))
+}
+
+fn check_box_test(cx: &mut SiteCx<'_, '_>) -> i32 {
+    if INSIDE.get() {
+        return 0;
+    }
+    let outcome = match answer(cx) {
+        Ok(visible) => compare(cx, visible),
+        Err(reason) => Outcome::Declined(reason),
+    };
+    stats::count(Mode::Check, outcome);
+    i32::from(matches!(outcome, Outcome::Compared { .. }))
 }
 
 fn answer(cx: &mut SiteCx<'_, '_>) -> Result<u32, Reason> {
@@ -132,29 +103,32 @@ fn answer(cx: &mut SiteCx<'_, '_>) -> Result<u32, Reason> {
     if box_addr < NULL_PAGE_END {
         return Err(Reason::Box);
     }
-    let mut volume = mem::span(volume_addr, VOLUME_BYTES).ok_or(Reason::Volume)?;
-    let bounds = mem::host(box_addr, BOX_BYTES).ok_or(Reason::Box)?;
-    let count = volume.ld32(PLANE_COUNT) as i32;
-    let mut volume_n = VOLUME_BYTES;
-    if count > INLINE_PLANES {
-        let extended = FIRST_PLANE_END + (count as u64 - 1) * PLANE_STRIDE;
-        // The kernel can still answer from the checked prefix if an early plane culls the box.
-        if let Some(span) = mem::span(volume_addr, extended) {
-            volume = span;
-            volume_n = extended;
-        }
+    let mut volume = [0; VOLUME_BYTES as usize];
+    let mut bounds = [0; BOX_BYTES as usize];
+    if !mem::hook_read(volume_addr, &mut volume) {
+        return Err(Reason::Volume);
+    }
+    if !mem::hook_read(box_addr, &mut bounds) {
+        return Err(Reason::Box);
     }
 
+    let fz = ((fpcr >> 24) & 1) as c_int;
+    match run_box(&volume, &bounds, fz) {
+        Err(Reason::KernelRange) => extend_volume(volume_addr, &volume, &bounds, fz),
+        result => result,
+    }
+}
+
+fn run_box(volume: &[u8], bounds: &[u8; BOX_BYTES as usize], fz: c_int) -> Result<u32, Reason> {
     let mut result = BoxResult::default();
     #[cfg(not(test))]
     let run: Kernel = vis_box_80029240;
     #[cfg(test)]
     let run = TEST_KERNEL.get();
-    let fz = ((fpcr >> 24) & 1) as c_int;
-    // SAFETY: both read ranges were resolved through the host, and result is a writable C-layout local.
+    // SAFETY: both inputs are readable local copies, and result is a writable C-layout local.
     // The C ABI takes no FPSR input. For the lift, treating every cumulative flag (0x9f) as already set means
     // discarding the reported status and leaving the guest's actual FPSR as it was.
-    let done = unsafe { run(volume.ptr(), volume_n, bounds, fz, &mut result) };
+    let done = unsafe { run(volume.as_ptr(), volume.len() as u64, bounds.as_ptr(), fz, &mut result) };
     if done == 0 {
         return Err(match result.why {
             1 => Reason::KernelRange,
@@ -165,6 +139,55 @@ fn answer(cx: &mut SiteCx<'_, '_>) -> Result<u32, Reason> {
         });
     }
     Ok(result.visible)
+}
+
+#[cold]
+fn extend_volume(
+    addr: u64,
+    prefix: &[u8; VOLUME_BYTES as usize],
+    bounds: &[u8; BOX_BYTES as usize],
+    fz: c_int,
+) -> Result<u32, Reason> {
+    let count = i32::from_le_bytes(prefix[PLANE_COUNT..PLANE_COUNT + 4].try_into().unwrap());
+    if count <= INLINE_PLANES {
+        return Err(Reason::KernelRange);
+    }
+    let limit = FIRST_PLANE_END + (count as u64 - 1) * PLANE_STRIDE;
+    // Keep the original window rule. The kernel has already had a chance to cull within the fixed prefix.
+    mem::host(addr, limit).ok_or(Reason::KernelRange)?;
+    let limit = usize::try_from(limit).map_err(|_| Reason::KernelRange)?;
+    let stride = PLANE_STRIDE as usize;
+    let mut volume = prefix.to_vec();
+    let mut next = (FIRST_PLANE_END + INLINE_PLANES as u64 * PLANE_STRIDE) as usize;
+    let mut planes = 1usize;
+    loop {
+        let end = next + (planes - 1).min((limit - next) / stride) * stride;
+        if extend_prefix(addr, &mut volume, end) {
+            planes = planes.saturating_mul(2);
+        } else if end > next && extend_prefix(addr, &mut volume, next) {
+            // A later page can be inaccessible even when the next required plane is readable.
+            planes = 1;
+        } else {
+            return Err(Reason::KernelRange);
+        }
+        match run_box(&volume, bounds, fz) {
+            Err(Reason::KernelRange) if volume.len() < limit => next = volume.len() + stride,
+            result => return result,
+        }
+    }
+}
+
+fn extend_prefix(addr: u64, volume: &mut Vec<u8>, end: usize) -> bool {
+    let start = volume.len();
+    if volume.try_reserve_exact(end - start).is_err() {
+        return false;
+    }
+    volume.resize(end, 0);
+    if mem::hook_read(addr + start as u64, &mut volume[start..]) {
+        return true;
+    }
+    volume.truncate(start);
+    false
 }
 
 fn host_float_mode() -> bool {

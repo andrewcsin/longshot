@@ -1,6 +1,6 @@
 [package]
 name = "visibility"
-description = "The box-against-view test on a host kernel (HOS_NATIVE_VISIBILITY)"
+description = "The box-against-view kernel and its offline hook"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -70,7 +70,6 @@ cloth.bones	core
 cloth.bonesEnd	core
 occ.raster	core
 occ.rasterEnd	core
-visibility.boxTest	core
 movie.frameCount	core
 render.sceneFormat	core
 rules.lifeHit	core

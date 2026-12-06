@@ -121,7 +121,6 @@ guest = { path = "game/crates/guest" }
 host-sys = { path = "game/crates/host-sys" }
 game-core = { path = "game/crates/game-core" }
 cloth = { path = "game/crates/cloth" }
-visibility = { path = "game/crates/visibility" }
 native-hook = { path = "game/crates/native-hook" }
 native-build = { path = "game/crates/native-build" }
 occ-raster = { path = "game/crates/occ-raster" }

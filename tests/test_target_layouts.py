@@ -350,6 +350,7 @@ def make_draw_fixture(begin_src: str, clear_src: str, helper_src: str) -> str:
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan_core.h>
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>

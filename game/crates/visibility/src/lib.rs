@@ -101,7 +101,8 @@ fn answer(cx: &mut SiteCx<'_, '_>) -> Result<u32, Reason> {
     }
     let fz = ((fpcr >> 24) & 1) as c_int;
 
-    // Each guest read is one the routine itself makes for this input (the kit's SPEC.md, sections 2 and 3), made once
+    // Each guest read is one the routine itself makes for this input (the kit's SPEC.md, sections 2 and 3; audited: 0
+    // bytes the routine does not read, beyond the page-level rule in native-hook's README), made once
     // the routine is sure to make it: the box word; when it is set, `Vmin` and `Bmax`, then `Vmax` and `Bmin` unless
     // those two cull; the count once the volume's box keeps the model's; the model's box when there are planes; each
     // plane once every plane before it has kept the box. Bytes not read yet stay zeros in the local copies.

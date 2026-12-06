@@ -13,11 +13,13 @@ developer's own dump and is not in this repository. In the repository the crate'
 the kernel and the callback on the stand-in host with made-up inputs.
 
 The callback passes the guest's flush-to-zero setting and checks the other FPCR controls and the host float mode. It
-reads only the guest bytes the routine reads for that input, at the point the routine is sure to read them: the box
-word; when it is set, the volume's minimum corner and the model's maximum, then the other two corners unless those two
-cull; the plane count once the volume's box keeps the model's; the model's box when there are planes; and each plane
-once every plane before it has kept the box. The kernel answers each half of the volume's box test first, then each
-plane as its only plane, in order. Declines leave the guest context and memory untouched. See the
+keeps the read rule every native hook keeps (`native-hook`'s README: guest memory only on pages the routine reads on
+that call), and more: it reads only the guest bytes the routine reads for that input, at the point the routine is sure
+to read them. The reproof's audit found 0 bytes read that the routine does not read. In the routine's order:
+the box word; when it is set, the volume's minimum corner and the model's maximum, then the other two corners unless
+those two cull; the plane count once the volume's box keeps the model's; the model's box when there are planes; and
+each plane once every plane before it has kept the box. The kernel answers each half of the volume's box test first,
+then each plane as its only plane, in order. Declines leave the guest context and memory untouched. See the
 [behavioural kit and provenance](../../../docs/dev/reference/native-visibility/README.md).
 
 A harness selects the native or check callback before it places the site. Check mode runs the kernel and the lift,

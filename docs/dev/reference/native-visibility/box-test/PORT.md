@@ -11,7 +11,8 @@ leaf's scratch values or condition flags after the call before redefining them. 
 own caller-saved vector values across the leaf, which preserves them. The hook writes only the return register,
 preserving those vectors as well as callee-saved state. The leaf calls no other routine.
 
-The hook requires the volume above the null page. It reads only what the routine reads for that input, with
+The hook requires the volume above the null page. It reads only what the routine reads for that input (byte for
+byte: the reproof's audit found 0 extra bytes, more than the page-level read rule every native hook keeps), with
 `hook_read`, once the routine is sure to read it: the box word; when it is set, `Vmin` and `Bmax`, then `Vmax` and
 `Bmin` unless the first two cull (spec section 2); the plane count once the volume's box keeps the model's; the model's
 box when there are planes; and each plane's 20 bytes once every plane before it has kept the box. The kernel runs on

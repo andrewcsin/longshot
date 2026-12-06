@@ -75,6 +75,9 @@ pub fn create_index<const CHECK: bool>(header: u64, list: u64, table: u64, exten
     if !CHECK && !index_count_matches(extended_count, count) {
         return Err("shape");
     }
+    if !header_on_a_read_page(header, list, count) {
+        return Err("page");
+    }
     let c = Index { header, list, table, count, read: range::<CHECK>, write: store::<CHECK> };
     let mut why = 0;
     // SAFETY: the input mirrors the kit header and the callbacks resolve the guest ranges.
@@ -84,8 +87,44 @@ pub fn create_index<const CHECK: bool>(header: u64, list: u64, table: u64, exten
 fn index_count_matches(extended: u64, count: i32) -> bool {
     extended == i64::from(count) as u64
 }
+/// The index kernel reads the header's word as soon as the item lines are in flight, before it knows whether a key
+/// will be kept. The routine reads that word only to store the index, so not when every key is zero. The kernel's read
+/// is on a page the routine reads on this call when the word shares a page with the list or its slots, or when a
+/// visited key is not zero; where the kernel stops before the word (a list it declines, a range it cannot resolve)
+/// there is nothing to check. Otherwise (every key zero, the word on a page of its own) the call is declined. The check
+/// reads only the list, the slots and the keys, as the routine does.
+fn header_on_a_read_page(header: u64, list: u64, count: i32) -> bool {
+    let covers = |a: u64, n: u64| {
+        a.checked_add(n).is_some() && a >> 12 <= header >> 12 && header.wrapping_add(7) >> 12 <= (a + n - 1) >> 12
+    };
+    if covers(list, 16) {
+        return true;
+    }
+    let Some(l) = native_hook::mem::span(list, 16) else { return true };
+    let (slots, n, stride) = (l.ld64(0), l.ld32(ITEMS as usize) as i32, l.ld32(STRIDE as usize) as i32);
+    if stride != 8 || n != count || !(1..=512).contains(&n) {
+        return true;
+    }
+    let bytes = 8 * n as u64;
+    if covers(slots, bytes) {
+        return true;
+    }
+    let Some(s) = native_hook::mem::span(slots, bytes) else { return true };
+    (0..n as usize).any(|i| native_hook::mem::span(s.ld64(8 * i), 8).is_none_or(|key| key.ld64(0) != 0))
+}
+/// The entry kernel takes the owner's table address and both counts (bytes 88 to 115) in one span when it can. The
+/// routine reads the address only when it keeps a key or already holds some, and always reads the counts. Where the
+/// address starts on a page the counts are not on, that span is refused and the kernel reads each field on its own, as
+/// the routine does. (An item span of the same length on such a boundary is refused too; the kernel then resolves the
+/// items one at a time.)
+extern "C" fn owner_range<const CHECK: bool>(a: u64, n: u64) -> *mut std::ffi::c_void {
+    if n == ENTRY_BUSY - ENTRY_TABLE && a >> 12 != a.wrapping_add(ENTRY_CAPACITY - ENTRY_TABLE) >> 12 {
+        return std::ptr::null_mut();
+    }
+    range::<CHECK>(a, n)
+}
 pub fn create_entries<const CHECK: bool>(owner: u64, list: u64) -> Outcome {
-    let c = Entries { owner, list, read: range::<CHECK>, write: store::<CHECK> };
+    let c = Entries { owner, list, read: owner_range::<CHECK>, write: store::<CHECK> };
     let mut why = 0;
     // SAFETY: the input mirrors the kit header and the callbacks resolve the guest ranges.
     let ok = unsafe { vfx_create_entries(&c, &mut why) };

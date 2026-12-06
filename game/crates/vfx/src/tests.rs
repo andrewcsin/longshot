@@ -461,6 +461,41 @@ fn creation_declines_preserve_the_tables() {
 }
 
 #[test]
+fn creation_reads_only_pages_the_routine_reads() {
+    let _guard = locked();
+    // The header's word alone on its page and every key zero: the routine never reads the word.
+    let apart = |c: &mut Ctx| {
+        c.x[20] = BASE + 0x5000;
+        fake::write_u64(BASE + 0x5000, BASE + 0x6000);
+    };
+    declined("vfx.createIndex", "page", |c| {
+        apart(c);
+        fake::write_u64(BASE + 0x800, 0);
+    });
+    // A key kept: the routine reads the word to store the index.
+    let mut c = at_site("vfx.createIndex", BASE);
+    apart(&mut c);
+    MODE.store(Mode::On as u8, Relaxed);
+    assert_eq!(run("vfx.createIndex", &mut c), 1);
+    assert_eq!(fake::read(BASE + 0x4000, 8), 37u64.to_le_bytes());
+    assert_eq!(fake::read(BASE + 0x6000, 2), [0, 0]);
+    // The owner's table address at the end of a page, its counts on the next: answered, field by field.
+    for key in [0, 37] {
+        let mut c = at_site("vfx.createEntries", BASE);
+        let owner = BASE + 0x2fa0;
+        c.x[19] = owner;
+        fake::write_u64(owner + layout::ENTRY_TABLE, BASE + 0x4000);
+        fake::write_u32(owner + layout::ENTRY_CAPACITY, 1);
+        fake::write_u64(BASE + 0x800, key);
+        MODE.store(Mode::On as u8, Relaxed);
+        assert_eq!(run("vfx.createEntries", &mut c), 1);
+        assert_eq!(fake::read(owner + layout::ENTRY_READY, 2), [1, 0]);
+        assert_eq!(fake::read(owner + layout::ENTRY_KEPT, 4), u32::from(key != 0).to_le_bytes());
+        assert_eq!(fake::read(BASE + 0x4000, 8), key.to_le_bytes());
+    }
+}
+
+#[test]
 fn emission_declines_and_flush_boundary() {
     let _guard = locked();
     let name = "vfx.count";
@@ -661,6 +696,14 @@ fn diagnostic_grants_and_host_float_control() {
     }
     ECALC.set(Some(stray));
     declined("vfx.clocks", "check store", |_| MODE.store(Mode::Check as u8, Relaxed));
+    // A destination asked for before its extent is known can miss the copies; a decline for another reason keeps it.
+    unsafe extern "C" fn wide_then_ring(c: &ffi::Clocks, why: &mut i32) -> i32 {
+        assert!((c.write)(c.emitter + 0x440, 4).is_null());
+        *why = 3;
+        0
+    }
+    ECALC.set(Some(wide_then_ring));
+    declined("vfx.clocks", "ring", |_| MODE.store(Mode::Check as u8, Relaxed));
     ECALC.set(None);
     // A read through the resolver after a candidate store sees the private bytes.
     let _c = fixture(BASE);

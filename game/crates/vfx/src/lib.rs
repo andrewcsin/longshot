@@ -83,7 +83,7 @@ impl Site {
     }
 }
 
-const REASONS: [&str; 23] = [
+const REASONS: [&str; 24] = [
     "fpcr",
     "isa",
     "range",
@@ -105,6 +105,7 @@ const REASONS: [&str; 23] = [
     "check range",
     "check store",
     "generator",
+    "page",
     "unknown",
     "lift",
 ];
@@ -198,7 +199,7 @@ fn enter<const CHECK: bool>(site: Site, cx: &mut SiteCx<'_, '_>) -> i32 {
     }
     memory::begin::<false>();
     if let Err(w) = run_native(site, cx) {
-        return decline(site, if memory::refused_image() { "image" } else { w });
+        return decline(site, if w == "store" && memory::refused_image() { "image" } else { w });
     }
     tally(site.piece(), ANSWER);
     memory::mark();
@@ -275,9 +276,14 @@ fn compare(site: Site, cx: &mut SiteCx<'_, '_>) -> i32 {
     let answer = kernels::run::<true>(site, &mut r);
     let copies = memory::take();
     if let Err(w) = answer {
+        // A kernel may ask for a destination wider than the routine's writes before it knows their extent (create's
+        // tables), and miss the copies or meet the image there, then decline for a reason of its own: only a store
+        // it was refused is labelled by where the refusal came from.
         return decline(
             site,
-            if memory::refused_image() {
+            if w != "store" {
+                w
+            } else if memory::refused_image() {
                 "image"
             } else if memory::missed_copy() {
                 "check store"

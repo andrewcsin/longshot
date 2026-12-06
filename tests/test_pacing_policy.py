@@ -120,7 +120,9 @@ struct VkSwapchainCreateInfoKHR {
     uint32_t minImageCount = 0;
 };
 enum { VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR };
-struct { int surface = 1; } dev;
+// (dev.policy.vsync_auto_fifo: V-Sync Auto as FIFO, on with NVIDIA's driver on Linux, device_policy.h; off here, the
+// cases' Auto is mailbox as before, test_vsync_row.py has it on)
+struct { int surface = 1; struct { bool vsync_auto_fifo = false; } policy; } dev;
 '''
 
 # (the renderer's read of the game's snapshot, settings_now: the cap the host's rx_option has, the row's one value)

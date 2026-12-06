@@ -3,10 +3,12 @@
 //!
 //! A console or an emulator lays a mod's `exefs` folder over the game's, so a `subsdk` file in it is one more module:
 //! loaded with the game's, relocated, its imports bound and its start routine called. Longshot translates code ahead
-//! of time, so a module is taken when the game is built: the image builder places it **after the game's last module**
-//! (no address of the game moves, and only the module's own code is new to compile), relocates and binds it as it
-//! does the game's, the lift translates it, and the game calls its start routine after the game's modules' (its init
-//! in `gen/image.c`). A module reaches the game through what the build already has: a pointer the mod's patch file
+//! of time, so a module is taken when the game is built: the image builder places it **where the console's loader
+//! does**, by its file name in the loader's order (rtld, main, subsdk0..9, sdk): after the game's modules up to that
+//! name, before `sdk` (`image::build::layout`). A mod made for the console links its module there and its patch in main
+//! branches to it by a fixed distance, so no other place works for it; the game's `sdk` moves up by the modules' room
+//! (and is translated again). The image builder relocates and binds it as it does the game's, the lift translates it,
+//! and the game calls its start routine in that order, as rtld does (its init in `gen/image.c`). A module reaches the game through what the build already has: a pointer the mod's patch file
 //! reads, the game's functions called by address, the system calls the host has.
 //!
 //! A module is taken from a mod that is on, and for a manifest mod only under the permission `exefs` with its code

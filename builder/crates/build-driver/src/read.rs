@@ -117,7 +117,7 @@ impl GameFiles for ReadStage {
                 code.len()
             ));
         }
-        // (the mods' code modules, placed after the game's last module)
+        // (the mods' code modules, placed where the console's loader puts them: image::build::layout)
         let modules = game_files::modules::collect(&mods, &mut |l| r.log(l));
         let mut result = Patches { files, modules, ..Patches::default() };
         result.update_lists(&main);

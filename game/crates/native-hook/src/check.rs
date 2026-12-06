@@ -138,7 +138,9 @@ fn vdiff(r: usize, want: &Regs, got: &Regs) -> String {
 
 /// A whole function's answer (`want`) against the lifted code's (`got`), as a caller sees them: x19-x29, the stack
 /// pointer, the low halves of v8-v15 (the callee-saved registers), every bit of the v registers in `keep` (a mask: the
-/// values the function hands back), FPSR. The scratch registers and the flags are dead at the routine's return.
+/// v registers the function hands back), FPSR. Nothing else: not x0-x18, so a routine that hands back an integer (in
+/// x0, or what it leaves in x8) has it compared by its area (as [`kept_diff`]'s `xs` does), and not NZCV, which a
+/// caller does not read after a call.
 #[must_use]
 pub fn seen_diff(want: &Regs, got: &Regs, keep: u32) -> Option<String> {
     for r in (19..32).filter(|&r| r != 30) {
@@ -157,7 +159,10 @@ pub fn seen_diff(want: &Regs, got: &Regs, keep: u32) -> Option<String> {
 }
 
 /// A stretch inside a routine (a loop): what the hook hands back (the x registers in `xs`, every bit of the v registers
-/// in `vs`) against the lifted code's, and FPSR. The rest of the registers and the flags are not read after it.
+/// in `vs`) against the lifted code's, and FPSR. Nothing else is compared, NZCV included, and [`Regs::store`] hands
+/// back no flags: at the jump's target they are the site's, not the loop's last compare's. The area must know that the
+/// code at the target sets the flags before it reads any (and pin it down with the site's `guards`), or compare and
+/// hand back NZCV itself.
 #[must_use]
 pub fn kept_diff(want: &Regs, got: &Regs, xs: u32, vs: u32) -> Option<String> {
     for r in (0..32).filter(|&r| xs >> r & 1 != 0) {

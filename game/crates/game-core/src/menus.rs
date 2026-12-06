@@ -455,13 +455,30 @@ const TAB_L: i32 = 4;
 /// ... its R sign.
 const TAB_R: i32 = 5;
 
+/// How far the tab bars (the pause menu's and the panel's) are spread across, the bits of an f32: 1 as the game draws
+/// them; the Widescreen mod's factor while it draws each tab and the L and R signs that many times their places across,
+/// about the middle (each present: [`set_tab_spread`]).
+static TAB_SPREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+
+/// Tells the tabs' clicks how the tab bars are drawn: each tab and the L and R signs at `k` times their places across
+/// (1 as the game draws them).
+pub fn set_tab_spread(k: f32) {
+    let k = if k.is_finite() && k > 0.0 { k } else { 1.0 };
+    TAB_SPREAD.store(k.to_bits(), Ordering::Relaxed);
+}
+
+fn tab_spread() -> f32 {
+    f32::from_bits(TAB_SPREAD.load(Ordering::Relaxed))
+}
+
 /// The tab bar across the top (no buttons of the screen's list: the pages' names and the L and R signs), measured from
 /// the menu as shown: the names centred at about -696, -228, 240, 708, L at -1002 and R at 1014; the boxes meet
-/// halfway between. -1: none.
+/// halfway between. A spread bar's places are taken back to these ([`set_tab_spread`]). -1: none.
 fn tab_at(x: f32, y: f32) -> i32 {
     if !(900.0..=1080.0).contains(&y) {
         return -1;
     }
+    let x = x / tab_spread();
     if (-1100.0..-926.0).contains(&x) {
         return TAB_L;
     }
@@ -480,6 +497,25 @@ fn tab_at(x: f32, y: f32) -> i32 {
         return TAB_R;
     }
     -1
+}
+
+/// The panel's tab bar (Key Items, Threads of Time, Map; L and R) across, measured from the panel as shown, a spread
+/// bar's places taken back as [`tab_at`]'s: the tab (0 to 2), [`TAB_L`], [`TAB_R`], or -1 (none).
+fn panel_tab_at(x: f32) -> i32 {
+    let x = x / tab_spread();
+    if (-1100.0..-850.0).contains(&x) {
+        TAB_L
+    } else if (850.0..1100.0).contains(&x) {
+        TAB_R
+    } else if (-850.0..-300.0).contains(&x) {
+        0
+    } else if (-300.0..345.0).contains(&x) {
+        1
+    } else if (345.0..850.0).contains(&x) {
+        2
+    } else {
+        -1
+    }
 }
 
 /// Whether a button is focused and shown (a screen with one takes the mouse).
@@ -1411,25 +1447,15 @@ impl Mouse {
                 }
             }
         } else if y > 900.0 && y < 1080.0 {
-            // (the tabs: Key Items, Threads of Time, Map; L and R)
-            if (-1100.0..-850.0).contains(&x) {
-                tap.push_str("0:L/75");
-            } else if (850.0..1100.0).contains(&x) {
-                tap.push_str("0:R/75");
-            } else {
-                // (L to the left, R to the right: stepped toward it, in the tick)
-                let to = if (-850.0..-300.0).contains(&x) {
-                    0
-                } else if (-300.0..345.0).contains(&x) {
-                    1
-                } else if (345.0..850.0).contains(&x) {
-                    2
-                } else {
-                    page
-                };
-                if to != page {
+            // (the tabs: Key Items, Threads of Time, Map; L and R. Another tab: L to the left, R to the right, stepped
+            // toward it in the tick)
+            match panel_tab_at(x) {
+                TAB_L => tap.push_str("0:L/75"),
+                TAB_R => tap.push_str("0:R/75"),
+                to if to >= 0 && to != page => {
                     (self.tab_goal, self.tab_pages, self.goal_ns, self.tab_from) = (to, 3, now, -9);
                 }
+                _ => {}
             }
         }
         if !tap.is_empty() {
@@ -1814,6 +1840,8 @@ mod tests {
 
     #[test]
     fn the_tabs_are_where_the_menu_shows_them() {
+        let _alone = lock(&MENU_STATE);
+        set_tab_spread(1.0);
         assert_eq!(tab_at(-1000.0, 1000.0), TAB_L);
         assert_eq!(tab_at(-700.0, 1000.0), 0);
         assert_eq!(tab_at(-228.0, 1000.0), 1);
@@ -1823,6 +1851,34 @@ mod tests {
         assert_eq!(tab_at(0.0, 0.0), -1);
         assert!(on_back_prompt(1700.0, -1000.0));
         assert!(!on_back_prompt(1700.0, -900.0));
+    }
+
+    #[test]
+    fn a_click_on_a_tab_bar_spread_wider_finds_the_tab_or_sign_drawn_there() {
+        // (the Widescreen mod's Extended on a 3440 x 1440 screen: each tab and the L and R signs drawn at 43/32 times
+        // their places across, as a run's panes showed them: the pause menu's tabs at -690, -230, 230 and 690, the
+        // panel's at -520, 0 and 520, the signs at -990 and 990)
+        let _alone = lock(&MENU_STATE);
+        let k = (3440.0 / 1440.0) / (16.0 / 9.0);
+        let pause = [(-990.0, TAB_L), (-690.0, 0), (-230.0, 1), (230.0, 2), (690.0, 3), (990.0, TAB_R)];
+        let panel = [(-990.0, TAB_L), (-520.0, 0), (0.0, 1), (520.0, 2), (990.0, TAB_R)];
+        set_tab_spread(1.0);
+        assert_eq!(tab_at(-690.0 * k, 1000.0), TAB_L, "spread, the clicks not told: Collection's click is L's");
+        assert_eq!(tab_at(990.0 * k, 1000.0), -1, "... and R's sign takes none");
+        set_tab_spread(k);
+        for (x, tab) in pause {
+            assert_eq!(tab_at(x * k, 1000.0), tab, "the pause menu's, drawn at {x} times {k}");
+        }
+        for (x, tab) in panel {
+            assert_eq!(panel_tab_at(x * k), tab, "the panel's, drawn at {x} times {k}");
+        }
+        assert_eq!(tab_at(-690.0 * k, 0.0), -1, "below the bar: none");
+        set_tab_spread(f32::NAN);
+        assert_eq!(tab_at(-690.0, 1000.0), 0, "a factor that is no number: the game's places");
+        set_tab_spread(1.0);
+        for (x, tab) in panel {
+            assert_eq!(panel_tab_at(x), tab, "the panel's as the game draws it");
+        }
     }
 
     #[test]

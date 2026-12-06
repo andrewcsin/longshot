@@ -615,7 +615,7 @@ struct Program {
     std::vector<Stage> stages{{0x2468}};
     unsigned workgroup[3]{32, 1, 1};
     uintptr_t layout = 0x1357;
-    VkPipeline compute_pipeline = 0xbeef;
+    std::atomic<VkPipeline> compute_pipeline{VK_NULL_HANDLE};
     std::atomic<bool> optimize_owed{false};
 };
 struct Pre {
@@ -667,7 +667,7 @@ int main() {
     run(true, false, true, false, 1, 1, 0, 0, 1, 0);          // and the driver refuses it: not kept, counted
     run(false, true, false, false, 0, 1, 0, 1, 0, 0xcafe);    // a driver that cannot say: one call, as before
     run(false, false, true, false, 0, 1, 0, 0, 1, 0);
-    run(true, true, false, true, 1, 0, 1, 0, 0, 0xbeef);      // the game went on meanwhile: let go, the program's own kept
+    run(true, true, false, true, 1, 0, 1, 0, 0, 0);           // the game went on meanwhile: let go, the game builds its own
     CHECK(quick_compiles == 0);
     // (Intel's one-at-a-time builds: compiled without the optimizer, its optimized build owed to its first dispatch. The optimized
     // one from the caches is taken as it is; the row off, or another GPU, builds the optimized one, as above)
@@ -681,7 +681,7 @@ int main() {
         actual_arm(program, &pre);
         CHECK(asks == 1 && compiles == (cached ? 0 : 1) && quick_compiles == want_quick);
         CHECK(program.optimize_owed.load() == owed);
-        CHECK(program.compute_pipeline == (abandoned ? 0xbeef : 0xcafe));
+        CHECK(program.compute_pipeline == (abandoned ? 0u : 0xcafeu));
     };
     intel(true, false, false, 1, true);     // not in the caches: quick, owed
     intel(true, true, false, 0, false);     // the optimized one in the caches: kept, nothing owed
@@ -698,6 +698,7 @@ def check_arm(draw, cxx):
     arm = block(block(draw, "void precompile_run("), "if (i < computes.size()) {")
     # (what the arm makes a compute pipeline from and how it asks the caches: the functions every maker of one goes through)
     helpers = (block(draw, "VkComputePipelineCreateInfo compute_pipeline_info(const Program& q, bool noopt) {") + "\n" +
+               block(draw, "bool compute_pipeline_publish(Program& p, VkPipeline made) {") + "\n" +
                block(draw, "VkPipeline compute_pipeline_cached(const Program& q, bool noopt) {") + "\n" +
                block(draw, "bool precompile_compute_quick(VkComputePipelineCreateInfo& ci) {") + "\n")
     fixture = (ARM_HEAD + helpers + "\nstatic void actual_arm(Program& program, Pre* pre) {\n    std::vector<Program*> computes{&program};\n"

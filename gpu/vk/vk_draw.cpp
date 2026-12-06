@@ -1826,10 +1826,48 @@ struct PipeEntry {
     std::atomic<uint8_t> how{0};   // (the census: how play made it, UseCounters::made_how; 0: before play, or not made)
     std::atomic<uint8_t> quick{0};   // (longshot: quick_pipeline's, before the full build: quick_pipe.h's kNone, kMaking, kTried)
 };
-std::unordered_map<uint64_t, std::unique_ptr<PipeEntry>> pipelines;   // (the replay thread's)
+/// (longshot) The pipelines by key, shared by every thread that draws: looked up under a shared lock, added to under the
+/// unique one (pipe_entry), each key's entry made once. An entry lives for the session: a PipeEntry* found stays good without
+/// the lock
+std::shared_mutex pipelines_mu;
+std::unordered_map<uint64_t, std::unique_ptr<PipeEntry>> pipelines;   // (pipelines_mu)
+/// The entry of key, or null when there is none
+PipeEntry* pipe_find(uint64_t key) {
+    std::shared_lock lk(pipelines_mu);
+    const auto it = pipelines.find(key);
+    return it != pipelines.end() ? it->second.get() : nullptr;
+}
+/// The entry of key, made when there is none. made_here: this call made it, so its caller builds it (graphics_pipeline); every
+/// other caller gets the same entry, not ready until that build is
+PipeEntry* pipe_entry(uint64_t key, bool& made_here) {
+    made_here = false;
+    if (PipeEntry* e = pipe_find(key)) return e;
+    auto made = std::make_unique<PipeEntry>();   // (before the lock: another thread's lookups wait for none of it)
+    std::unique_lock lk(pipelines_mu);
+    const auto [it, fresh] = pipelines.try_emplace(key, std::move(made));
+    made_here = fresh;
+    return it->second.get();
+}
+/// (the precompile's) key's entry made ready with made, unless key has one already. false: it had (made is not published, the
+/// caller's to destroy)
+bool pipe_entry_put(uint64_t key, VkPipeline made) {
+    auto e = std::make_unique<PipeEntry>();
+    e->pipeline.store(made, std::memory_order_relaxed);
+    e->ready.store(true, std::memory_order_relaxed);   // (published by the lock's release below)
+    std::unique_lock lk(pipelines_mu);
+    return pipelines.try_emplace(key, std::move(e)).second;
+}
+/// (longshot) A compute program's pipeline published: the first one made is the program's for the session (a recording may hold
+/// it); one made after it, by another thread that built it meanwhile, is destroyed here by its maker, never seen. true: made is
+/// the program's now (or both are null)
+bool compute_pipeline_publish(Program& p, VkPipeline made) {
+    VkPipeline none = VK_NULL_HANDLE;
+    if (p.compute_pipeline.compare_exchange_strong(none, made, std::memory_order_acq_rel, std::memory_order_acquire)) return true;
+    if (made) vkDestroyPipeline(dev.device, made, nullptr);
+    return false;
+}
 // (longshot) Pipelines made ahead of their first draw by the load at a program's create call (vk_programs.cpp), by their keys.
-// `pipelines` is the replay's own and has no lock, so a background job puts what it made here and
-// the draw's lookup takes it the first time it asks for that key (graphics_pipeline)
+// A background job puts what it made here, and the draw that makes the key's entry (pipe_entry) takes it (graphics_pipeline)
 std::mutex kept_ready_mu;
 std::unordered_map<uint64_t, VkPipeline> kept_ready;
 std::atomic<size_t> kept_ready_n{0};
@@ -3773,12 +3811,12 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
             PipeEntry* fast_pe = fast_l1_pe;
             if (!fast_pe) {
                 if (auto m = mine.find(key); m != mine.end()) fast_pe = m->second;
-                else if (auto it = pipelines.find(key); it != pipelines.end()) fast_pe = it->second.get();
+                else if (PipeEntry* found = pipe_find(key)) fast_pe = found;
             }
             PipeEntry* base_pe = base_l1_pe;
             if (!base_pe) {
                 if (auto m = mine.find(base_key); m != mine.end()) base_pe = m->second;
-                else if (auto it = pipelines.find(base_key); it != pipelines.end()) base_pe = (mine[base_key] = it->second.get());
+                else if (PipeEntry* found = pipe_find(base_key)) base_pe = (mine[base_key] = found);
             }
             pipe_fast_check_record(pf_st, p, at, eds_mask, key, base_key, fast_pe, base_pe, fast_l1_pe != nullptr);
             key = base_key;
@@ -3813,10 +3851,10 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
         return FINE_X(FC_PIPE_MAP, 1), remember(m->second);
     }
     PROF_EXACT();   // (new to this thread, or new: rare, and a pipeline made can take milliseconds)
-    auto it = pipelines.find(key);
-    if (it != pipelines.end()) return remember(mine[key] = it->second.get());
+    bool made_here = false;
+    PipeEntry* e = pipe_entry(key, made_here);
+    if (!made_here) return remember(mine[key] = e);   // (another thread's, built or being built: not built twice)
     pcache_init();
-    PipeEntry* e = pipelines.emplace(key, std::make_unique<PipeEntry>()).first->second.get();
     if (kept_ready_n.load(std::memory_order_acquire)) {   // (made at its program's create call: ready, as one the precompile built)
         VkPipeline kept = VK_NULL_HANDLE;
         bool deferred = false;
@@ -14374,8 +14412,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
                 }
                 std::lock_guard lk(pre->mu);
                 if (!pre->abandoned) {
-                    std::atomic_ref<VkPipeline>(p.compute_pipeline).store(made, std::memory_order_release);
-                    if (made && quick) p.optimize_owed.store(true, std::memory_order_release);
+                    if (compute_pipeline_publish(p, made) && made && quick) p.optimize_owed.store(true, std::memory_order_release);
                 } else if (made) vkDestroyPipeline(dev.device, made, nullptr);   // (the game went on: it builds its own)
             } else if (i < computes.size() + fallbacks.size()) {
                 // (a program a draw is already building is left to it: compute_state, as in fallback_pipelines_ready)
@@ -14400,14 +14437,8 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
                     const VkPipeline made = build_graphics(*p, n.s, note_targets(n), (VkPrimitiveTopology)n.topo);
                     pre->graphics_begun = true;
                     if (first.owns_lock()) first.unlock();
-                    std::lock_guard lk(note_mu);
-                    auto it = pipelines.find(n.key);
-                    if (it == pipelines.end()) {
-                        auto e = std::make_unique<PipeEntry>();
-                        e->pipeline = made;
-                        e->ready.store(true, std::memory_order_release);
-                        pipelines.emplace(n.key, std::move(e));
-                    } else if (made) vkDestroyPipeline(dev.device, made, nullptr);   // (unpublished: play or another note already owns the entry)
+                    if (!pipe_entry_put(n.key, made) && made)
+                        vkDestroyPipeline(dev.device, made, nullptr);   // (unpublished: play or another note already owns the entry)
                 }
             }
             pre->done++;
@@ -15233,8 +15264,9 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     // culling programs, every recording thread stopped behind it and the screen stayed black after the opening (6950 XT, RX 6600,
     // 2026-11-08). The dispatch waits up to 50 ms for it, which covers NVIDIA's compiles; one still compiling after that is left
     // out until it is ready, as graphics draws are)
-    // (compute_pipeline is written by the build worker and the precompile's threads while dispatches read it: always atomically)
-    const auto cpipe = [&p] { return std::atomic_ref<VkPipeline>(p.compute_pipeline).load(std::memory_order_acquire); };
+    // (compute_pipeline is published by the build worker, the precompile's threads and other dispatches while this one reads it:
+    // compute_pipeline_publish)
+    const auto cpipe = [&p] { return p.compute_pipeline.load(std::memory_order_acquire); };
     if (use.on) use.pipeline(cpipe() != VK_NULL_HANDLE, false);
     if (!cpipe() && !taau_key(p.key) && p.compute_state.load(std::memory_order_acquire) != 2) {
         int none = 0;
@@ -15269,7 +15301,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                         return;
                     }
                     if (const VkPipeline c = compute_pipeline_cached(q, true)) {
-                        std::atomic_ref<VkPipeline>(q.compute_pipeline).store(c, std::memory_order_release);
+                        compute_pipeline_publish(q, c);
                         st_pipelines++;
                         // (from a cache: the play caches say which, create_cached; before play, the start's, as below)
                         made_how->store(use_counters.made_how ? use_counters.made_how : 2, std::memory_order_relaxed);
@@ -15287,9 +15319,8 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                     static std::atomic<int> told{0};
                     if (told++ < 20) logf("vk: compute pipeline of %016llx not made (%d)", (unsigned long long)q.key, (int)r);
                     q.failed = true;
-                } else {
-                    std::atomic_ref<VkPipeline>(q.compute_pipeline).store(made, std::memory_order_release);
-                    if (quick) jobs_push_serial([job] { compute_optimize(const_cast<Program&>(*job)); });
+                } else if (compute_pipeline_publish(q, made) && quick) {
+                    jobs_push_serial([job] { compute_optimize(const_cast<Program&>(*job)); });
                 }
                 const int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
                 if (ms >= 200)
@@ -15305,13 +15336,12 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             if (use.on) use.pipeline(false, true);
             if (use.on && !on_worker) use.pipeline_made(cached ? 2 : 3);
             if (cached) {
-                std::atomic_ref<VkPipeline>(p.compute_pipeline).store(cached, std::memory_order_release);
+                compute_pipeline_publish(p, cached);
                 st_pipelines++;
                 p.compute_state.store(2, std::memory_order_release);
             } else {
-                auto failed = [job]() noexcept {
+                auto failed = [job]() noexcept {   // (one another thread published meanwhile stays the program's)
                     Program& q = const_cast<Program&>(*job);
-                    std::atomic_ref<VkPipeline>(q.compute_pipeline).store(VK_NULL_HANDLE, std::memory_order_release);
                     q.failed = true;
                     q.compute_state.store(2, std::memory_order_release);
                 };
@@ -15354,7 +15384,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             p.failed = true;
             SKIP_HERE();
         }
-        std::atomic_ref<VkPipeline>(p.compute_pipeline).store(built, std::memory_order_release);
+        compute_pipeline_publish(p, built);   // (or another dispatch's, made meanwhile: cpipe() below reads which)
         {
             const int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
             if (ms >= 200) logf("vk: compute pipeline of %016llx: SLOW compile, %lld ms", (unsigned long long)p.key, (long long)ms);

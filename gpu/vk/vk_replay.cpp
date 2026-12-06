@@ -166,6 +166,32 @@ void submit_give_back(int tried, VkResult res) {
 // 100 fps, real present intervals p99 18.1 -> 9.7 ms
 VkSemaphore present_gate = VK_NULL_HANDLE;
 std::atomic<uint64_t> present_gate_pending{0};   // (the value the next replay submit waits for, 0 none)
+std::atomic<uint64_t> present_gate_handed{0};    // (the newest value handed to the presenter: present_hand_off)
+uint64_t present_gate_upto = 0;                  // (the newest value signalled; dev.present_queue_mu held to read or write it)
+/// (dev.present_queue_mu held) Signals the gate's value v unless a later one already was: the presenter after its present, and
+/// an idle-wait for every value handed over (present_gate_release_locked). A timeline's values only go up
+void present_gate_signal_locked(uint64_t v, bool from_cpu) {
+    if (!present_gate || v <= present_gate_upto) return;
+    present_gate_upto = v;
+    VkResult r;
+    if (from_cpu) {
+        VkSemaphoreSignalInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO};
+        si.semaphore = present_gate, si.value = v;
+        r = vkSignalSemaphore(dev.device, &si);
+    } else {   // (on the presents' queue, after the present the presenter has just made)
+        VkSemaphoreSubmitInfo sig{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+        sig.semaphore = present_gate, sig.value = v, sig.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+        si.signalSemaphoreInfoCount = 1, si.pSignalSemaphoreInfos = &sig;
+        r = vkQueueSubmit2(dev.present_queue, 1, &si, VK_NULL_HANDLE);
+    }
+    if (r == VK_ERROR_DEVICE_LOST) device_lost();
+    else if (r != VK_SUCCESS) logf("vk: the present gate: its signal was refused (VkResult %d)", (int)r);
+}
+/// (dev.present_queue_mu held) Before an idle-wait of the whole device: every value handed over signalled now, from the CPU. A
+/// submit held for a present the presenter has not made yet would otherwise wait for the presenter, which waits for this lock
+/// to make it: the idle-wait would never end. For that frame the next frame's work may start before its present
+void present_gate_release_locked() { present_gate_signal_locked(present_gate_handed.load(), true); }
 /// Whether this present goes through the gate: the policy's, and the presents on a queue of the replay's own family, which
 /// vk_main.cpp makes for it (a compute family's queue, the Present queue row's, is not gated)
 bool present_gate_wanted() {
@@ -476,12 +502,14 @@ void queue_flush() {
 void device_wait_idle_locked() {   // (dev.present_mu held)
     queue_flush_locked();
     std::lock_guard pq(dev.present_queue_mu);
+    present_gate_release_locked();   // (the present gate's held submits let go: the presenter cannot signal while this lock is held)
     std::lock_guard pr(dev.presenter_queue_mu);   // (the presenter thread's queue too: every queue is idle-waited)
     vkDeviceWaitIdle(dev.device);
 }
 bool device_idle_for_probe_locked() {   // (same locks, but retirement needs to know the wait succeeded)
     queue_flush_locked();
     std::lock_guard pq(dev.present_queue_mu);
+    present_gate_release_locked();
     std::lock_guard pr(dev.presenter_queue_mu);
     return vkDeviceWaitIdle(dev.device) == VK_SUCCESS;
 }
@@ -4931,8 +4959,12 @@ uint64_t vk_retirement_value() {
                   why ? why
                       : "the GPU device was lost (VK_ERROR_DEVICE_LOST): the driver stopped or reset the GPU, and nothing sent "
                         "to it runs any more (on Linux, dmesg or journalctl -k around this time names the reset)",
-                  dev.present_queue_supported ? ". The presents were on a queue of their own: the Debug tab's Present queue "
-                                                "row Off turns that off; please report your GPU and driver" : "");
+                  !dev.present_queue_supported ? ""
+                  : dev.present_family == dev.queue_family
+                      ? ". The presents were on a queue of their own, the present gate's: RX_VK_PRESENT_GATE=0 turns it off; please "
+                        "report your GPU and driver"
+                      : ". The presents were on a queue of their own: the Debug tab's Present queue row Off turns that off; please "
+                        "report your GPU and driver");
     replay_fatal(lost);
 }
 
@@ -6830,8 +6862,8 @@ bool probe_ready(uint32_t family) {
         hz = q.QuadPart;
 #endif
         logf("vk: present probe: %s, presents on the %s queue (family %u), clock %lld Hz", path,
-             dev.present_queue_supported ? "presents' own" : "replay's", family, (long long)hz);
-        probe.stamp_copies = dev.host_query_reset || !dev.present_queue_supported;
+             family != dev.queue_family ? "presents' own" : "replay's", family, (long long)hz);
+        probe.stamp_copies = dev.host_query_reset || family == dev.queue_family;
         if (!probe.stamp_copies)
             logf("vk: present probe: no copy timestamps: the presents' own queue does not wait for the copies, and this device "
                  "cannot reset queries from the CPU (hostQueryReset): gpu_copy_ns -1");
@@ -7931,14 +7963,8 @@ void presenter_loop() {
         // present, before any wait for it to be shown, so under FIFO it is held for the present alone)
         const auto gate_signal = [&] {
             gate_signalled = true;
-            VkSemaphoreSubmitInfo sig{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
-            sig.semaphore = present_gate, sig.value = gate_value, sig.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-            VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
-            si.signalSemaphoreInfoCount = 1, si.pSignalSemaphoreInfos = &sig;
             std::lock_guard q(dev.present_queue_mu);
-            const VkResult r = vkQueueSubmit2(dev.present_queue, 1, &si, VK_NULL_HANDLE);
-            if (r == VK_ERROR_DEVICE_LOST) device_lost();
-            else if (r != VK_SUCCESS) logf("vk: the present gate: its signal was refused (VkResult %d)", (int)r);
+            present_gate_signal_locked(gate_value, false);   // (none when an idle-wait signalled it already)
         };
         lk.unlock();
         const auto t0 = std::chrono::steady_clock::now();
@@ -8101,7 +8127,6 @@ void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t
     presenter.trial = trial;
     presenter.copy_done_at = 0;
     {   // (the present gate: the next replay submit waits on the GPU for this present; presenter_loop signals it)
-        static uint64_t gate_next = 0;
         presenter.gate_value = 0;
         if (present_gate_wanted()) {
             if (!present_gate) {
@@ -8113,8 +8138,9 @@ void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t
                 else logf("vk: the present gate: on, each game frame presented on a queue of its own and the next frame's work held on the GPU until it is made (RX_VK_PRESENT_GATE=0: off)");
             }
             if (present_gate) {
-                presenter.gate_value = ++gate_next;
-                present_gate_pending.store(gate_next);
+                const uint64_t v = present_gate_handed.fetch_add(1) + 1;
+                presenter.gate_value = v;
+                present_gate_pending.store(v);
             }
         }
     }

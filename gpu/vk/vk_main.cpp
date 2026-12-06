@@ -1097,7 +1097,8 @@ bool create_device() {
     VkResult made = vkCreateDevice(dev.physical, &ci, nullptr, &dev.device);
     if (priority_ext) {   // (the queues' global priority, asked above)
         if (made == VK_SUCCESS) {
-            const std::string presents = compute_family == UINT32_MAX
+            const std::string presents = gate_queue ? std::string("the presents on the replay family's second queue, at its level (the present gate)")
+                                         : compute_family == UINT32_MAX
                                              ? std::string("the presents on the replay's queue (none of their own)")
                                              : std::string("the presents' own ") +
                                                    policy_rule::queue_priority_name((uint32_t)queue_priority[1].globalPriority);

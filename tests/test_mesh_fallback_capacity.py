@@ -19,7 +19,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from srccut import block, between   # noqa: E402
+from srccut import block   # noqa: E402
 from test_mesh_fallback_layout import flags   # noqa: E402  (the recompiler's include paths and C++23 mode)
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
@@ -29,12 +29,8 @@ CASES = ("grass_pair_measured", "grass_pair_cap", "buffers", "buffers_pool", "bu
 
 
 def cut(source):
-    """vk_draw.cpp's thread-owned objects, FallbackBuffers, its thread's list and fallback_buffers_of with what it calls"""
-    tls = between(source, "struct TlsOwned {", "\n\n")
-    tls_macro = between(source, "#define TLS_OBJECT(", "\n\n")
-    if tls_macro not in tls:
-        tls += "\n" + tls_macro
-    return "\n\n".join((tls, block(source, "struct FallbackBuffers {") + ";",
+    """FallbackBuffers, its TLS_OBJECT (a slot of the thread's context, vk_direct_ctx.h) and fallback_buffers_of with its callees"""
+    return "\n\n".join(('#include "vk_direct_ctx.h"', block(source, "struct FallbackBuffers {") + ";",
                         next(line for line in source.splitlines() if line.startswith("TLS_OBJECT(fallback_buffers,")),
                         block(source, "uint64_t fallback_buffer_address("), block(source, "bool fallback_buffers_of("))) + "\n"
 
@@ -57,7 +53,8 @@ def main():
         # (the recompiler's flags; no SPIR-V header is read, so its folder is one already on the list)
         f = flags(argparse.Namespace(cxx=cxx, headers=ROOT / "gpu" / "vk"))
         made = subprocess.run([cxx, *f, "-I" + str(tmp), str(ROOT / "tests" / "mesh_fallback_capacity_test.cpp"),
-                               "-o", str(exe)], capture_output=True, text=True, env=env, creationflags=creation)
+                               str(ROOT / "gpu" / "vk" / "vk_direct_ctx.cpp"), "-o", str(exe)],
+                              capture_output=True, text=True, env=env, creationflags=creation)
         if made.returncode:
             print(made.stdout, made.stderr, end="")
             sys.exit("FAIL: the check does not compile")

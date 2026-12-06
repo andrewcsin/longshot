@@ -47,6 +47,7 @@
 #include "vk_progress.h"   // (PrepareWork: prepare_run's count of the programs, each at its cost)
 #include "pipeline_cache_file.h"
 #include "vk_draw.h"
+#include "vk_direct_ctx.h"   // (TLS_OBJECT: this file's per-thread objects, in the context the thread works in)
 #ifdef TRACY_ENABLE
 #include "../../host/hos_tracy.h"   // (LONGSHOT_TRACY: the profiler's zones; nothing in any other build)
 #endif
@@ -141,41 +142,9 @@ const PointerEntry* pointer_table(const NvnState& s, int stage);
 uint32_t stage_cbuf_word(const NvnState& s, const Stage& st, uint32_t index, uint32_t offset);   // (vk_shader.cpp)
 uint64_t sampler_registrations_generation();   // (vk_bank.cpp: sampler_for's cache)
 namespace {
-// ---- (longshot) this file's per-thread objects that need a constructor or a destructor ----
-// With llvm-mingw every use of such a thread_local calls the file's TLS init function, which saves registers, finds the
-// thread's TLS block and checks a guard byte however long ago the thread set them up: ~2.4% of the replay thread on a
-// Ryzen 9 3900X in Kokiri Forest (HOS_SAMPLE). Each one is reached through a plain thread_local pointer instead, which needs
-// no init function: TLS_OBJECT(name, type) makes name(), the calling thread's object, made on its first use and deleted when
-// the thread ends. Only the list that owns them has a destructor, and only a thread's first use of each object touches it.
-// A new per-thread object of a type with a constructor or destructor belongs here too (tests/test_tls_objects.py checks).
-// (They go when the thread ends, with the list: no other thread_local's destructor may use them.)
-struct TlsOwned {
-    void* object;
-    void** slot;
-    void (*del)(void*);
-};
-std::vector<TlsOwned>& tls_owned() {
-    struct List {
-        std::vector<TlsOwned> v;
-        ~List() {
-            for (auto it = v.rbegin(); it != v.rend(); ++it) it->del(it->object), *it->slot = nullptr;
-        }
-    };
-    static thread_local List list;
-    return list.v;
-}
-template <class T>
-T& tls_make(T*& slot) {
-    slot = new T();   // (value-initialized: zeroed as a thread_local's static storage was)
-    tls_owned().push_back({slot, reinterpret_cast<void**>(&slot), [](void* p) { delete static_cast<T*>(p); }});
-    return *slot;
-}
-#define TLS_OBJECT(name, ...)                                                         \
-    thread_local __VA_ARGS__* name##_tls = nullptr;                                   \
-    inline __VA_ARGS__& name() {                                                      \
-        __VA_ARGS__* p = name##_tls;                                                  \
-        return p ? *p : tls_make(name##_tls);                                         \
-    }
+// ---- (longshot) this file's per-thread objects that need a constructor or a destructor are TLS_OBJECTs: slots of the context
+// the calling thread works in (vk_direct_ctx.h), its own unless it bound another. A new per-thread object of such a type
+// belongs there too (tests/test_tls_objects.py checks).
 
 // ---- (longshot) RX_VK_PROF_FINE=1: where a draw's time goes, finer than the frame line's phases, and what each draw does ----
 // Off, each site is a test of one constant. On, a timed site reads the clock twice (~15 ns; the frame line's phases grow by the same, so
@@ -3538,8 +3507,8 @@ int parse_pipe_fast_env() {
 }
 
 void pipe_fast_flush_stats() {
-    if (!pipe_fast_tls_tls) return;
-    const pipe_fast::Stats& cur = pipe_fast_tls_tls->stats;
+    if (!ctx().slots[pipe_fast_tls_slot]) return;   // (this thread's context never made it: nothing counted)
+    const pipe_fast::Stats& cur = pipe_fast_tls().stats;
     pipe_fast::Stats& prev = pipe_fast_flushed;
     auto flush = [](std::atomic<uint64_t>& dst, uint64_t now, uint64_t& was) {
         const uint64_t d = now - was;

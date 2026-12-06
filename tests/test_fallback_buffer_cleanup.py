@@ -44,10 +44,8 @@ def main():
     if not cxx:
         raise SystemExit("C++ compiler not found: " + args.cxx)
     source = args.source.read_text(encoding="utf-8")
-    tls_start = source.index("struct TlsOwned {")
-    tls_macro = source.index("#define TLS_OBJECT(", tls_start)
-    tls_end = source.index("\n\n", tls_macro)
-    actual = "\n\n".join((source[tls_start:tls_end], block(source, "struct FallbackBuffers {", True),
+    # (fallback_buffers is a TLS_OBJECT: a slot of the calling thread's context, vk_direct_ctx.h with its .cpp)
+    actual = "\n\n".join(('#include "vk_direct_ctx.h"', block(source, "struct FallbackBuffers {", True),
         next(line for line in source.splitlines() if line.startswith("TLS_OBJECT(fallback_buffers,")),
         block(source, "uint64_t fallback_buffer_address("), block(source, "bool fallback_buffers_of(")))
     flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0
@@ -57,8 +55,8 @@ def main():
         tmp = Path(folder)
         (tmp / "fallback_actual.inc").write_text(actual + "\n", encoding="utf-8")
         exe = tmp / ("fallback.exe" if os.name == "nt" else "fallback")
-        command = [cxx, "-std=c++20", "-O0", "-Wall", "-Wextra", "-Werror", "-I" + str(tmp),
-                   str(ROOT / "tests/fallback_buffer_cleanup_test.cpp"), "-o", str(exe)]
+        command = [cxx, "-std=c++20", "-O0", "-Wall", "-Wextra", "-Werror", "-I" + str(tmp), "-I" + str(ROOT / "gpu/vk"),
+                   str(ROOT / "tests/fallback_buffer_cleanup_test.cpp"), str(ROOT / "gpu/vk/vk_direct_ctx.cpp"), "-o", str(exe)]
         result = subprocess.run(command, cwd=tmp, env=env, capture_output=True, text=True, timeout=60,
                                 creationflags=flags)
         if result.returncode:

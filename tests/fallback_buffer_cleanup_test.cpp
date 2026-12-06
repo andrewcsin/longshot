@@ -49,6 +49,9 @@ static unsigned create_calls, destroy_calls, address_calls;
 static unsigned fail_create, zero_address, crooked_address;
 static VkBufferUsageFlags records_usage;   // (the first buffer made: the records)
 [[maybe_unused]] static void logf(const char*, ...) {}   // (the rejected-base note; the fixture reads outcome through the returns)
+namespace mkwvk {
+void logf(const char*, ...) {}   // (vk_direct_ctx.cpp's, which fallback_buffers' context slot is taken from)
+}
 static void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }

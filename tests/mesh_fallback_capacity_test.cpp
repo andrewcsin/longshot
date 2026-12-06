@@ -62,6 +62,9 @@ static bool create_buffer(uint64_t size, VkBufferUsageFlags usage, bool, VkBuffe
     return true;
 }
 [[maybe_unused]] static void logf(const char*, ...) {}   // (the rejected-base note; the fixture reads outcome through the returns)
+namespace mkwvk {
+void logf(const char*, ...) {}   // (vk_direct_ctx.cpp's, which fallback_buffers' context slot is taken from)
+}
 [[maybe_unused]] static void destroy_buffer(VkBuffer, VmaAllocation) {}
 static uint64_t vkGetBufferDeviceAddress(int, const VkBufferDeviceAddressInfo* info) { return info->buffer << 32; }
 

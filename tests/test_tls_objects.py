@@ -1,10 +1,12 @@
 """vk_draw.cpp's namespace-scope thread_locals need no constructor or destructor: those are TLS_OBJECTs.
 
-With llvm-mingw every use of a thread_local whose type has a constructor or destructor calls the file's TLS init function
-(~2.4% of the replay thread before the file's per-thread objects went behind TLS_OBJECT pointers). This fails when a
-namespace-scope thread_local's type is a standard container or holds one (directly or through a struct of this file), so a
-new one goes through TLS_OBJECT instead. Function-local static thread_locals are guarded at their own use, not by the file's
-init function, and are not checked.
+A TLS_OBJECT is a slot of the context the calling thread works in (gpu/vk/vk_direct_ctx.h): its own, made on first use and
+deleted when the thread ends, or the one it bound; tests/test_direct_ctx.py checks those. With llvm-mingw every use of a
+thread_local whose type has a constructor or destructor calls the file's TLS init function (~2.4% of the replay thread before
+the file's per-thread objects went behind TLS_OBJECT pointers, now context slots). This fails when a namespace-scope
+thread_local's type is a standard container or holds one (directly or through a struct of this file), so a new one goes
+through TLS_OBJECT instead. Function-local static thread_locals are guarded at their own use, not by the file's init
+function, and are not checked.
 
 python -I -B tests/test_tls_objects.py [--source gpu/vk/vk_draw.cpp]
 """

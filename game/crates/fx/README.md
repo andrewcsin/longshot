@@ -33,9 +33,11 @@ entry cursor for its first access and decline before writing if any access canno
   (none with `HOS_NATIVE_FX=0`); `end()` at the close; the float-mode gate and the image check for outputs.
 - `src/reverb.rs` and `src/triggers.rs`: each piece's hook: its checks, the kernel, what it stores and hands back,
   check mode's compare. The reverb's is installed nowhere (no row in `ENGINE`, no site row).
-- `src/stats.rs`: the counts (a call's published whole into its thread's table; a thread's table merged into the
-  retired totals and freed when it ends; one coherent snapshot for every line), the `fx` lines and the `fx declines`
-  lines, over `native-hook`'s clock, lines and tables.
+- `src/stats.rs`: the counts, the `fx` lines and the `fx declines` lines, over `native-hook`'s per-thread tables,
+  totals, clock and lines. Each thread counts its calls in its own table and adds it to the run's totals every 256
+  calls and when it ends, with no lock; a check-mode mismatch goes into the totals at once. The close has every
+  mismatch and every call of the threads that ended, and leaves out at most 255 other calls of each worker still
+  running.
 - `src/ffi.rs` (the kernels' interfaces), `src/layout.rs` (the supported build's addresses, and the argument
   registers and guest fields the hooks read).
 
@@ -56,8 +58,8 @@ used logical core 6. The historical reverb timing used core 14 and reports the m
 
 The trigger hooks borrow the argument registers on ordinary calls and take a full register snapshot in check mode.
 The emitter keeps the matrix and axes in fixed-size buffers. It validates both destinations before the kernel runs,
-then writes and marks the same two ranges in guest order. Both triggers publish only the counters for their outcome
-under the thread's existing sequence number.
+then writes and marks the same two ranges in guest order. Both triggers count only their outcome, in the thread's own
+table.
 
 The angle's hook reads the arctangent table's cell on every call, though the routine reads it only for a point off
 the axis's origin (which only the kernel's sums tell), and the near limit only on the spread's path, the one path the

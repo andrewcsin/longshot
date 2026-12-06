@@ -984,9 +984,8 @@ fn the_close_logs_the_counts_and_a_declines_line_a_piece() {
 }
 
 #[test]
-fn short_lived_workers_leave_exact_totals_and_no_table() {
+fn short_lived_workers_leave_exact_totals() {
     let _g = test_start(Mode::On);
-    let tables = stats::live_tables();
     let threads: Vec<_> = (0..8)
         .map(|_| {
             std::thread::spawn(|| {
@@ -1000,10 +999,74 @@ fn short_lived_workers_leave_exact_totals_and_no_table() {
     for t in threads {
         t.join().unwrap();
     }
+    // (each worker's six calls went into the totals when it ended)
     assert_eq!(stats::total(Piece::Angle, S::Calls), 48);
     assert_eq!(stats::total(Piece::Angle, S::Native), 24);
     assert_eq!(stats::total(Piece::Angle, S::Fz), 24);
     assert_eq!(stats::total(Piece::Angle, S::Lifted), 24);
     assert_eq!(stats::total_why(Piece::Angle, Reason::Gate), 24);
-    assert_eq!(stats::live_tables(), tables);
+}
+
+#[test]
+fn a_worker_adds_its_calls_at_its_256th_call() {
+    let _g = test_start(Mode::On);
+    let (ready, wait_for_calls) = std::sync::mpsc::channel();
+    let (stop, wait_for_stop) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        for n in 1..=300 {
+            stats::trigger_done(Piece::Emitter, Ok(()), 0);
+            if n == 255 || n == 256 || n == 300 {
+                ready.send(()).unwrap();
+                wait_for_stop.recv().unwrap();
+            }
+        }
+    });
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        wait_for_calls.recv().unwrap();
+        seen.push(stats::total(Piece::Emitter, S::Calls));
+        stop.send(()).unwrap();
+    }
+    worker.join().unwrap();
+    seen.push(stats::total(Piece::Emitter, S::Calls));
+    assert_eq!(seen, [0, 256, 256, 300]);
+}
+
+#[test]
+fn end_counts_live_and_finished_workers_once() {
+    let _g = test_start(Mode::Check);
+    // A worker that has ended: its call went into the totals when it did.
+    std::thread::spawn(|| stats::trigger_done(Piece::Angle, Ok(()), 1)).join().unwrap();
+    let (ready, wait_for_call) = std::sync::mpsc::channel();
+    let (stop, wait_for_stop) = std::sync::mpsc::channel();
+    // A worker still running at the first close: a compared call that mismatched.
+    let worker = std::thread::spawn(move || {
+        stats::count(Piece::Angle, S::Calls, 1);
+        stats::count(Piece::Angle, S::Native, 1);
+        stats::count(Piece::Angle, S::Checked, 1);
+        stats::mismatch(Piece::Angle, "a planted difference");
+        stats::call_done();
+        ready.send(()).unwrap();
+        wait_for_stop.recv().unwrap();
+    });
+    wait_for_call.recv().unwrap();
+    crate::end();
+    stop.send(()).unwrap();
+    worker.join().unwrap();
+    crate::end();
+    // Each thread adds its counts to the totals every 256 calls and when it ends, with no lock, and a mismatch at once:
+    // the first close has the ended worker's call and the running one's mismatch, the second the running one's call too,
+    // each once.
+    let lines = fake::log_lines();
+    let with = |text: &str| lines.iter().filter(|(_, line)| line.contains(text)).count();
+    let angle = "angle fraction f_806fe5f0: calls";
+    assert_eq!(
+        with(&format!("{angle} 1, native 1, under FZ 1, lifted 0, compared 0, not compared 0, MISMATCHES 1;")),
+        1
+    );
+    assert_eq!(
+        with(&format!("{angle} 2, native 2, under FZ 1, lifted 0, compared 1, not compared 0, MISMATCHES 1;")),
+        1
+    );
+    assert_eq!(with("MISMATCHES in all 1"), 2);
 }

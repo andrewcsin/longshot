@@ -2,24 +2,22 @@
 //! calls under flush-to-zero), those left to the lifted code and why, and in check mode the calls compared, not
 //! compared and the mismatches.
 //!
-//! A call's counts are gathered as it runs and published together when it ends, into a table its thread alone writes,
-//! under that table's sequence number (odd while it is written): a reader that sees the same even number before and
-//! after its copy has a coherent table, every call in it whole (calls = native + lifted; native = compared + not
-//! compared in check mode). A thread's table is registered at its first call; when the thread ends its counts are
-//! added to the shared retired totals and the table is freed, so short-lived workers leave nothing behind. A snapshot
-//! (under the registry's lock, which retirements take too) is the retired totals plus every live table, each coherent;
-//! the lines are written from one snapshot. The totals go to the log at most every 10 s (asked every 256 calls of a
-//! thread), as an `fx (HOS_NATIVE_FX=...) <piece>: calls ...; ...` line, and again at the close, with an
-//! `fx declines <piece>: ...` line a piece that puts every call left to the lifted code down to its reason
-//! (`native_hook::stats` and `native_hook::declines`: the log's clock, the first-mismatch flag, the lines' packing and
-//! form).
+//! Each thread counts its calls in its own table (`native_hook::stats::Local`) and adds it to the run's totals every 256
+//! calls and when the thread ends, with no lock: the game's threads never wait on one another to count. A table goes
+//! into the totals between two calls, so it carries whole calls (calls = native + lifted; native = compared + not
+//! compared in check mode); a reader may meet one half added. A mismatch goes into the totals at once. A snapshot is the
+//! totals, the calling thread's own table added first; the lines are written from one snapshot, so the close has every
+//! mismatch and every call of the threads that ended, and leaves out at most 255 other calls of each worker still
+//! running. The totals go to the log at most every 10 s (asked when a thread adds its table), as an
+//! `fx (HOS_NATIVE_FX=...) <piece>: calls ...; ...` line, and again at the close, with an `fx declines <piece>: ...`
+//! line a piece that puts every call left to the lifted code down to its reason (`native_hook::stats` and
+//! `native_hook::declines`: the thread's table, the totals, the log's clock, the first-mismatch flag, the lines'
+//! packing and form).
 
-use core::cell::{Cell, RefCell};
-use core::sync::atomic::{AtomicI64, AtomicU64, Ordering, fence};
-use std::sync::Mutex;
+use core::cell::RefCell;
 
 use native_hook::declines::{Class, Key, Table, Why};
-use native_hook::stats::{FLUSH_CALLS, Lines, Totals};
+use native_hook::stats::{Lines, Local, Totals};
 
 use crate::ffi::REVERB_WHY;
 
@@ -141,113 +139,61 @@ impl Reason {
     }
 }
 
-/// The log's clock and the first-mismatch flag.
+/// The run's totals, the log's clock and the first-mismatch flag.
 static TOTALS: Totals<PIECES, COUNTS> = Totals::new();
 
 /// Every count of every piece.
 type Counts = [[i64; COUNTS]; PIECES];
 
-/// A thread's published counts: written by that thread alone, under `seq`, read by any.
-struct Cells {
-    seq: AtomicU64,
-    c: [[AtomicI64; COUNTS]; PIECES],
-}
-
-impl Cells {
-    /// A coherent copy (the writer's sequence number even and unchanged across it), added into `into`.
-    fn read(&self, into: &mut Counts) {
-        loop {
-            let s1 = self.seq.load(Ordering::Acquire);
-            if s1 & 1 == 0 {
-                let mut t = [[0i64; COUNTS]; PIECES];
-                for (row, cells) in t.iter_mut().zip(&self.c) {
-                    for (v, c) in row.iter_mut().zip(cells) {
-                        *v = c.load(Ordering::Relaxed);
-                    }
-                }
-                fence(Ordering::Acquire);
-                if self.seq.load(Ordering::Relaxed) == s1 {
-                    for (row, t) in into.iter_mut().zip(&t) {
-                        for (v, t) in row.iter_mut().zip(t) {
-                            *v += t;
-                        }
-                    }
-                    return;
-                }
-            }
-            core::hint::spin_loop();
-        }
-    }
-}
-
-/// A live table's address in the registry.
-struct Live(*const Cells);
-// SAFETY: the table is read through atomics only, and freed only by its owner after it left the registry (under the
-// registry's lock).
-unsafe impl Send for Live {}
-
-/// The live threads' tables, and the counts of the threads that ended.
-struct Registry {
-    live: Vec<Live>,
-    retired: Counts,
-}
-
-static REGISTRY: Mutex<Registry> = Mutex::new(Registry { live: Vec::new(), retired: [[0; COUNTS]; PIECES] });
-
-fn registry() -> std::sync::MutexGuard<'static, Registry> {
-    REGISTRY.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// A thread's table, registered while the thread lives; at its end its counts go to the retired totals and it is
-/// freed.
-struct Mine(Box<Cells>, #[cfg(test)] u64);
-
-/// (the tests': a table made before the last reset brings nothing into the retired totals when its thread ends late)
+/// (the tests': counts a thread made before the last reset go nowhere when the thread ends late, after the test that
+/// made them let go of its lock)
 #[cfg(test)]
-static EPOCH: AtomicU64 = AtomicU64::new(0);
+static EPOCH: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// A thread's own table: its counts since it last went into the totals, which it adds there every 256 calls and when
+/// the thread ends, without a lock.
+struct Mine {
+    t: RefCell<Local<PIECES, COUNTS>>,
+    #[cfg(test)]
+    epoch: core::cell::Cell<u64>,
+}
 
 impl Mine {
-    fn new() -> Self {
-        let t =
-            Box::new(Cells { seq: AtomicU64::new(0), c: [const { [const { AtomicI64::new(0) }; COUNTS] }; PIECES] });
-        registry().live.push(Live(&raw const *t));
-        Self(
-            t,
-            #[cfg(test)]
-            EPOCH.load(Ordering::Relaxed),
-        )
+    /// `f` on the table (in the tests, the table marked with the current reset's number).
+    fn with<R>(&self, f: impl FnOnce(&mut Local<PIECES, COUNTS>) -> R) -> R {
+        #[cfg(test)]
+        self.epoch.set(EPOCH.load(core::sync::atomic::Ordering::Relaxed));
+        f(&mut self.t.borrow_mut())
     }
 }
 
 impl Drop for Mine {
     fn drop(&mut self) {
-        let mut r = registry();
-        let me: *const Cells = &raw const *self.0;
-        r.live.retain(|l| l.0 != me);
         #[cfg(test)]
-        if self.1 != EPOCH.load(Ordering::Relaxed) {
+        if self.epoch.get() != EPOCH.load(core::sync::atomic::Ordering::Relaxed) {
             return;
         }
-        for (row, cells) in r.retired.iter_mut().zip(&self.0.c) {
-            for (v, c) in row.iter_mut().zip(cells) {
-                *v += c.load(Ordering::Relaxed);
-            }
-        }
+        self.t.get_mut().flush(&TOTALS);
     }
 }
 
 thread_local! {
-    static MINE: Mine = Mine::new();
-    /// The running call's counts, published at its end ([`call_done`], [`commit`]).
-    static PENDING_COUNTS: RefCell<Counts> = const { RefCell::new([[0; COUNTS]; PIECES]) };
-    static CALLS: Cell<u32> = const { Cell::new(0) };
+    static MINE: Mine = const {
+        Mine {
+            t: RefCell::new(Local::new()),
+            #[cfg(test)]
+            epoch: core::cell::Cell::new(0),
+        }
+    };
 }
 
+/// `v` more of count `slot` of piece `k`, in this thread's table (a call during the thread's teardown, after its table
+/// went, is not counted).
 fn add(k: Piece, slot: usize, v: i64) {
-    PENDING_COUNTS.with_borrow_mut(|t| t[k as usize][slot] += v);
+    let _ = MINE.try_with(|m| m.with(|t| t.count(k as usize, slot, v as u64)));
 }
 
-/// `v` more of `s` for piece `k`, in the running call's counts.
+/// `v` more of `s` for piece `k`.
 pub(crate) fn count(k: Piece, s: S, v: i64) {
     add(k, s as usize, v);
 }
@@ -258,80 +204,53 @@ pub(crate) fn lifted(k: Piece, r: Reason) {
     add(k, r.slot(), 1);
 }
 
-/// Publish one call atomically to readers. Only the owner writes these cells.
-fn publish(update: impl FnOnce(&[[AtomicI64; COUNTS]; PIECES])) {
-    // A call during thread teardown can arrive after its table has gone.
-    let _ = MINE.try_with(|m| {
-        let t = &m.0;
-        let s = t.seq.load(Ordering::Relaxed);
-        t.seq.store(s + 1, Ordering::Relaxed);
-        fence(Ordering::Release);
-        update(&t.c);
-        t.seq.store(s + 2, Ordering::Release);
-    });
-}
-
-fn increment(c: &AtomicI64, v: i64) {
-    c.store(c.load(Ordering::Relaxed) + v, Ordering::Relaxed);
-}
-
-/// Publish the ordinary trigger's known counters without scanning check-mode and unrelated counters.
+/// An ordinary trigger call's counts, in one go, then the call ended ([`call_done`]).
 pub(crate) fn trigger_done(k: Piece, result: Result<(), Reason>, fz: u32) {
-    publish(|cells| {
-        let row = &cells[k as usize];
-        increment(&row[S::Calls as usize], 1);
-        match result {
-            Ok(()) => {
-                increment(&row[S::Native as usize], 1);
-                increment(&row[S::Fz as usize], i64::from(fz));
-            }
-            Err(r) => {
-                increment(&row[S::Lifted as usize], 1);
-                increment(&row[r.slot()], 1);
-            }
-        }
-    });
-    maybe_log();
-}
-
-/// The running call's counts published to this thread's table, all at once.
-pub(crate) fn commit() {
-    let pending = PENDING_COUNTS.with_borrow_mut(core::mem::take);
-    publish(|cells| {
-        for (row, cells) in pending.iter().zip(cells) {
-            for (&v, c) in row.iter().zip(cells) {
-                if v != 0 {
-                    // (this thread alone writes the cell: a plain load and store, no locked add)
-                    increment(c, v);
+    let due = MINE
+        .try_with(|m| {
+            m.with(|t| {
+                let k = k as usize;
+                t.count(k, S::Calls as usize, 1);
+                match result {
+                    Ok(()) => {
+                        t.count(k, S::Native as usize, 1);
+                        t.count(k, S::Fz as usize, u64::from(fz));
+                    }
+                    Err(r) => {
+                        t.count(k, S::Lifted as usize, 1);
+                        t.count(k, r.slot(), 1);
+                    }
                 }
-            }
-        }
-    });
+                t.call_done()
+            })
+        })
+        .unwrap_or(false);
+    if due {
+        flush();
+    }
 }
 
-/// A call ended: its counts published, and every 256 calls of the thread, the log's line when 10 s have passed.
+/// A call ended: every 256 calls of the thread, its table into the totals, and the log's line when 10 s have passed.
 pub(crate) fn call_done() {
-    commit();
-    maybe_log();
+    if MINE.try_with(|m| m.with(Local::call_done)).unwrap_or(false) {
+        flush();
+    }
 }
 
-fn maybe_log() {
-    let n = CALLS.get() + 1;
-    CALLS.set(if n >= FLUSH_CALLS { 0 } else { n });
-    if n >= FLUSH_CALLS && TOTALS.log_due() {
+/// This thread's table into the totals, and the log's line if it is due.
+#[cold]
+fn flush() {
+    let _ = MINE.try_with(|m| m.with(|t| t.flush(&TOTALS)));
+    if TOTALS.log_due() {
         log_line(&snapshot());
     }
 }
 
-/// Every count as it stands: the retired totals and each live table, each table coherent.
+/// Every count as it stands: the totals, the calling thread's own table added to them first. Another thread's calls
+/// since its table last went in (at most 255) are not in it yet.
 fn snapshot() -> Counts {
-    let r = registry();
-    let mut t = r.retired;
-    for l in &r.live {
-        // SAFETY: a live table, not freed while it is in the registry (its owner removes it under this lock first).
-        unsafe { &*l.0 }.read(&mut t);
-    }
-    t
+    let _ = MINE.try_with(|m| m.with(|t| t.flush(&TOTALS)));
+    core::array::from_fn(|k| core::array::from_fn(|s| TOTALS.get(k, s)))
 }
 
 /// The totals of piece `k`.
@@ -344,12 +263,6 @@ pub(crate) fn total(k: Piece, s: S) -> i64 {
 #[cfg(test)]
 pub(crate) fn total_why(k: Piece, r: Reason) -> i64 {
     snapshot()[k as usize][r.slot()]
-}
-
-/// The live tables (a test's: short-lived threads leave none).
-#[cfg(test)]
-pub(crate) fn live_tables() -> usize {
-    registry().live.len()
 }
 
 /// The log's line (or lines: each holds whole pieces and stays under the logger's 1023 characters), from `t`.
@@ -388,7 +301,6 @@ fn table(t: &Counts, k: Piece) -> Table {
 
 /// At the close: the count line and a declines line a piece, all from one snapshot.
 pub(crate) fn end() {
-    commit();
     let t = snapshot();
     log_line(&t);
     for k in Piece::WIRED {
@@ -396,10 +308,10 @@ pub(crate) fn end() {
     }
 }
 
-/// Check mode: a call of piece `k` whose results differed: counted with the call, and the first of the run said in the
-/// log (`what`: where).
+/// Check mode: a call of piece `k` whose results differed: counted in the totals at once (so the close has every one,
+/// a worker's still running too), and the first of the run said in the log (`what`: where).
 pub(crate) fn mismatch(k: Piece, what: &str) {
-    add(k, S::Mismatch as usize, 1);
+    TOTALS.add(k as usize, S::Mismatch as usize, 1);
     if TOTALS.first_report() {
         host_sys::log::info(&format!("fx: MISMATCH (the first) in {}: {what}", k.name()));
     }
@@ -408,19 +320,7 @@ pub(crate) fn mismatch(k: Piece, what: &str) {
 /// Every count, the clock and the first-mismatch report back at zero (a test's: no other thread counting).
 #[cfg(test)]
 pub(crate) fn reset() {
-    let mut r = registry();
-    EPOCH.fetch_add(1, Ordering::Relaxed);
-    r.retired = [[0; COUNTS]; PIECES];
-    for l in &r.live {
-        // SAFETY: as in snapshot; no thread counts meanwhile (the tests hold their lock).
-        for row in &unsafe { &*l.0 }.c {
-            for c in row {
-                c.store(0, Ordering::Relaxed);
-            }
-        }
-    }
-    drop(r);
-    PENDING_COUNTS.with_borrow_mut(|t| *t = [[0; COUNTS]; PIECES]);
-    CALLS.set(0);
+    EPOCH.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    let _ = MINE.try_with(|m| m.with(Local::reset));
     TOTALS.reset();
 }

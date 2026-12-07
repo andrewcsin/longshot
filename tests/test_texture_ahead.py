@@ -92,7 +92,7 @@ def check_source():
     rows = {name: next((l for l in (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8").splitlines()
                         if l.startswith(("SW(%s," % name, "SETTING(%s," % name))), "")
             for name in ("RX_VK_TEX_AHEAD", "RX_VK_TEX_AHEAD_MS")}
-    for name, needle in (("RX_VK_TEX_AHEAD", "=1 makes and uploads"), ("RX_VK_TEX_AHEAD", "longshot_textures_drawn.bin"),
+    for name, needle in (("RX_VK_TEX_AHEAD", "=0 makes each block-compressed texture at the first draw"), ("RX_VK_TEX_AHEAD", "longshot_textures_drawn.bin"),
                          ("RX_VK_TEX_AHEAD_MS", "system/memory-settings:texture_ahead_us")):
         if needle not in rows[name]:
             fail.append("gpu/vk/switches.def: %s's row does not document: %s" % (name, needle))

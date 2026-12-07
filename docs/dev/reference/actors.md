@@ -107,9 +107,12 @@ no site makes that table's entry without the new field; it is armed again in the
 that update's, and the later setter gets an entry and ticket of its own. A joining setter starts the 3 frames again
 for the whole entry, the fields already in it too, so a setter never expires before a hit of its frame. Hits and Link's
 air peak reset are never joined. In each table an actor's setter comes before its hits; a site that cannot take a
-setter writing the life (taken back, handed on, or made already) leaves the actor's hits of that table for the update
-that takes it, so a hit never lands before the life it was queued after. A missed setter of other fields holds back
-no hit, and an air peak reset is made at the update it reaches (`take_writes`).
+setter writing the life (taken back, handed on, or made already) leaves the actor's hits of that table, so a hit is
+made at or after the update that takes the life it was queued after, never before it. It can come at a later update:
+when the main thread hands the hit's ticket on to the next table after a site took the setter but before it reached
+the hit, the hit goes on in that table. Each hit keeps its own age, so it is made within its three frames or dropped.
+A missed setter of other fields holds back no hit, and an air peak reset is made at the update it reaches
+(`take_writes`).
 
 ## Bombs
 

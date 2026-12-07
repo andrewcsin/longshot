@@ -764,10 +764,11 @@ pub fn site_writes(g: &mut GuestCtx<'_>, table: &WriteTable, actor: u64) {
 /// The writes of the table for `actor` that `wanted` names, each taken by its ticket and handed to `make` (`false`:
 /// dropped). The actor's setter comes first (the table's order): one that sets its life and this update cannot take
 /// (taken back by the main thread for a later write to join it, handed on to a newer table, or made already) leaves
-/// the actor's hits of this table for the update that takes it, so a hit never lands before the life it was queued to
-/// lower. A setter of other fields holds back no hit: they do not change what a hit does. Each hit still has its own
-/// ticket: a hit is taken back alone. An air peak reset follows no setter: it is made at the update it reaches, as it
-/// was asked for that one.
+/// the actor's hits of this table, so a hit is made at or after the update that takes the life it was queued to lower,
+/// never before (later when its ticket is handed on to the next table after the setter was taken here, within its own
+/// three frames). A setter of other fields holds back no hit: they do not change what a hit does. Each hit still has
+/// its own ticket: a hit is taken back alone. An air peak reset follows no setter: it is made at the update it
+/// reaches, as it was asked for that one.
 fn take_writes(
     table: &WriteTable,
     actor: u64,

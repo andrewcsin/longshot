@@ -754,6 +754,8 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         }
         "paused" => Ok(json!(game_core::pause::held())),
         "hudHidden" => Ok(json!(!g.world.hud_shown())),
+        "actionPrompt" => Ok(game_core::action_prompt::shown()
+            .map_or(J::Null, |(button, command)| json!({ "button": button, "command": command }))),
         // (the Insert menu: the renderer's declarations and the Mods tab a test gives, testing_game::menu)
         "menuDeclare" => super::menu::declare(services.ok_or("menu.declare: no game")?, &g.root, a),
         "menuSystemSettings" => super::menu::system_settings(&g.root, false),

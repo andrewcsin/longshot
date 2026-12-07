@@ -797,6 +797,9 @@ declare module "longshot/testing" {
     /** The mod holds the game still (game.pause), or hides its HUD (hideGameHud). */
     readonly paused: boolean;
     readonly hudHidden: boolean;
+    /** The command the action ring shows for a mod (longshot/ui showActionPrompt): its Switch button and its command,
+     *  null while none is held (the newest prompt held, of all mods, is the one shown). */
+    readonly actionPrompt: { readonly button: "A" | "B" | "X" | "Y"; readonly command: string } | null;
     /** game.pause and hideGameHud there (the default) or not (false: a game build without them). */
     allowPause(on?: boolean): this;
     allowHideHud(on?: boolean): this;

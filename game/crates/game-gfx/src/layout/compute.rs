@@ -89,8 +89,16 @@ pub const DL_CHUNK_IDX: Field<u8> = Field::new(0x186);
 pub const DL_STATE: Field<u8> = Field::new(0x187);
 /// Offset inside `DL` of its embedded `0xC0`-byte `NVNcommandBuffer` blob (`ev_df830df9...` `+0x188`).
 pub const DL_CB_EMBEDDED_OFFSET: u64 = 0x188;
+/// Size in bytes of the embedded `NVNcommandBuffer` blob inside `DL`.
+pub const DL_CB_EMBEDDED_SIZE: u64 = 0xC0;
+/// `nvn_cmd::slot` inside an embedded `NVNcommandBuffer` (`gpu/render/rx_nvn.h:125`; non-zero means native NVN touched it).
+pub const CB_SLOT: Field<u32> = Field::new(0x08);
 /// `NVNcommandBuffer + 0x10` guest flag set to 1 (`ev_df830df9...` `*(puVar31 + 2) = 1`).
 pub const CB_GUEST_FLAG: Field<u8> = Field::new(0x10);
+/// `nvn_cmd::inline_cur` (`gpu/render/rx_nvn.h:130`; set to `!0` so NVN55 fast paths defer to API).
+pub const CB_INLINE_CUR: Field<u64> = Field::new(0x20);
+/// `nvn_cmd::inline_end` (`gpu/render/rx_nvn.h:130`; set to `0` so NVN55 fast paths defer to API).
+pub const CB_INLINE_END: Field<u64> = Field::new(0x28);
 
 // ---- DL entry (`0x98` bytes) fields ----
 

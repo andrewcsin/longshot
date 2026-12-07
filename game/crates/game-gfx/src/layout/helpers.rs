@@ -256,6 +256,14 @@ pub const SIGNATURES: &[(&str, SiteSignature)] = &[
         },
     ),
     (
+        "compute.ssboBindFast",
+        SiteSignature {
+            fn_addr: 0x834b_c160,
+            offset: 0x0,
+            pattern: "90000008/9f00001f aa0103e0 2a0203e1 2a0303e2 aa0403e3 aa0503e4 f945a108",
+        },
+    ),
+    (
         "compute.bindBlock",
         SiteSignature {
             fn_addr: 0x8029_6c30,

@@ -24,11 +24,13 @@ pub const DEFERRED_HANDLE_TAG: u64 = 0xEE51_0000_0000_0000;
 /// Mask isolating [`DEFERRED_HANDLE_TAG`] in a 64-bit recording handle.
 pub const DEFERRED_HANDLE_MASK: u64 = 0xFFFF_0000_0000_0000;
 
+/// Byte offset of the 16-byte engine header inside a `0xC0`-byte `NVNcommandBuffer` (`> sizeof(nvn_cmd)` at `0x90`).
+pub const HEADER_OFFSET: u64 = 0xA0;
 const HEADER_BYTES: u64 = 16;
-const MAGIC_OFF: u64 = 0x00;
-const SLOT_OFF: u64 = 0x04;
-const GEN_OFF: u64 = 0x08;
-const FLAGS_OFF: u64 = 0x0c;
+const MAGIC_OFF: u64 = HEADER_OFFSET;
+const SLOT_OFF: u64 = HEADER_OFFSET + 0x04;
+const GEN_OFF: u64 = HEADER_OFFSET + 0x08;
+const FLAGS_OFF: u64 = HEADER_OFFSET + 0x0c;
 
 const MAX_SLOTS: usize = 0x1_0000;
 
@@ -137,7 +139,7 @@ pub fn list_of(_g: &GuestCtx<'_>, cb: u64) -> Option<ListId> {
 
 /// Marks guest command buffer `cb` with a fresh slot pointing to `l`.
 pub fn mark_list(_g: &mut GuestCtx<'_>, cb: u64, l: ListId) {
-    if mem::at(cb, 0, HEADER_BYTES).is_none() {
+    if mem::at(cb, HEADER_OFFSET, HEADER_BYTES).is_none() {
         return;
     }
     let owner = std::thread::current().id();
@@ -291,21 +293,21 @@ mod tests {
         mark_list(&mut g, DATA, ListId(11));
         assert_eq!(list_of(&g, DATA), Some(ListId(11)));
         let saved_hdr: [u32; 4] = [
-            mem::read(DATA, 0).unwrap(),
-            mem::read(DATA, 4).unwrap(),
-            mem::read(DATA, 8).unwrap(),
-            mem::read(DATA, 12).unwrap(),
+            mem::read(DATA, MAGIC_OFF).unwrap(),
+            mem::read(DATA, SLOT_OFF).unwrap(),
+            mem::read(DATA, GEN_OFF).unwrap(),
+            mem::read(DATA, FLAGS_OFF).unwrap(),
         ];
 
         clear_list(&mut g, DATA);
         assert_eq!(list_of(&g, DATA), None);
-        assert_eq!(mem::read::<u32>(DATA, 0), Some(0));
+        assert_eq!(mem::read::<u32>(DATA, MAGIC_OFF), Some(0));
 
         // Reallocate the same slot at a new generation and restore old header bytes -> must be rejected!
         mark_list(&mut g, DATA + 0x100, ListId(22));
         assert_eq!(list_of(&g, DATA + 0x100), Some(ListId(22)));
         for (i, w) in saved_hdr.iter().enumerate() {
-            assert!(mem::write(DATA, (i as u64) * 4, *w));
+            assert!(mem::write(DATA, MAGIC_OFF + (i as u64) * 4, *w));
         }
         assert_eq!(list_of(&g, DATA), None, "stale generation must be rejected");
     }
@@ -350,12 +352,12 @@ mod tests {
 
         mark_list(&mut g, DATA, l1);
         mark_list(&mut g, DATA + 0x100, l2);
-        // Simulate guest overwriting the second CB with NVN magic.
-        assert!(mem::write(DATA + 0x100, 0, 0x4244_4d43u32));
+        // Simulate guest overwriting the second CB header with NVN magic.
+        assert!(mem::write(DATA + 0x100, MAGIC_OFF, 0x4244_4d43u32));
 
         assert_eq!(discard_unsubmitted(&t), 2);
-        assert_eq!(mem::read::<u32>(DATA, 0), Some(0));
-        assert_eq!(mem::read::<u32>(DATA + 0x100, 0), Some(0x4244_4d43));
+        assert_eq!(mem::read::<u32>(DATA, MAGIC_OFF), Some(0));
+        assert_eq!(mem::read::<u32>(DATA + 0x100, MAGIC_OFF), Some(0x4244_4d43));
         assert!(t.calls().contains(&Call::ListDiscard(l1)));
         assert!(t.calls().contains(&Call::ListDiscard(l2)));
     }

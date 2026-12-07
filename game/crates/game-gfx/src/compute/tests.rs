@@ -212,7 +212,7 @@ fn begin_marks_and_stores_as_f96() {
     let mut raw = guest::Ctx::zeroed();
     let gctx = GuestCtx::new(&mut raw);
     let list = objects::list_of(&gctx, cb).expect("CB marked with live engine list");
-    assert_eq!(mem::read::<u32>(cb, 0), Some(LIST_MAGIC));
+    assert_eq!(mem::read::<u32>(cb, objects::HEADER_OFFSET), Some(LIST_MAGIC));
 
     assert!(matches!(
         t.calls().as_slice(),
@@ -349,7 +349,7 @@ fn begun_not_submitted_is_discarded() {
 
     life::frame_end_discard(&t);
     assert_eq!(objects::list_of(&GuestCtx::new(&mut guest::Ctx::zeroed()), cb), None);
-    assert_eq!(mem::read::<u32>(cb, 0), Some(0));
+    assert_eq!(mem::read::<u32>(cb, objects::HEADER_OFFSET), Some(0));
     assert!(t.calls().contains(&Call::ListDiscard(list)));
 
     let warns: Vec<_> =
@@ -412,4 +412,30 @@ fn non_engine_cb_left_lifted() {
     assert_eq!(call_begin(&t, DST_DL, SRC_DL, 1, 0, -1), 0);
 
     assert!(t.calls().is_empty(), "non-engine/fallback paths must not touch Backend: {:?}", t.calls());
+}
+
+#[test]
+fn begin_initializes_cb_header_and_detects_nvn_leak() {
+    let (_guard, t) = setup_world();
+    let cb = DST_DL + layout::DL_CB_EMBEDDED_OFFSET;
+    for off in (0..layout::DL_CB_EMBEDDED_SIZE).step_by(8) {
+        assert!(mem::write(cb, off, 0xAAAA_AAAA_AAAA_AAAAu64));
+    }
+
+    assert_eq!(call_begin(&t, DST_DL, SRC_DL, 1, 0, -1), 1);
+    for off in (0..objects::HEADER_OFFSET).step_by(8) {
+        let got = mem::read::<u64>(cb, off).unwrap();
+        match off {
+            0x10 => assert_eq!(got, 1, "cb+0x10 must only have guest_flag=1"),
+            0x20 => assert_eq!(got, u64::MAX, "cb+0x20 inline_cur must be !0"),
+            _ => assert_eq!(got, 0, "cb+{off:#x} must be zeroed"),
+        }
+    }
+    assert_eq!(mem::read::<u32>(cb, objects::HEADER_OFFSET), Some(LIST_MAGIC));
+
+    // Simulate a native NVN leak overwriting nvn_cmd::slot at cb+0x08.
+    let fallbacks_before = life::stats().1;
+    assert!(layout::CB_SLOT.write(cb, 7));
+    assert_eq!(call_end(&t, DST_DL), 1);
+    assert!(life::stats().1 > fallbacks_before, "non-zero nvn_cmd::slot at finish must record fallback");
 }

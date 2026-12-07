@@ -7,7 +7,7 @@
 
 use game_sites::SiteCx;
 use guest::GuestCtx;
-use host_sys::gfx_engine::{MKWVK_ENG_UNIFORM, MkwVkEngRange};
+use host_sys::gfx_engine::{MKWVK_ENG_STORAGE, MKWVK_ENG_UNIFORM, MkwVkEngRange};
 
 use crate::Locations;
 use crate::binds::{self, Outcome};
@@ -22,6 +22,7 @@ static EVENT_SIGNAL_PORT: Port = Port::new("compute.eventSignal");
 static EVENT_WAIT_PORT: Port = Port::new("compute.eventWait");
 static BARRIER_HELPER_PORT: Port = Port::new("compute.barrierHelper");
 static UBO_BIND_FAST_PORT: Port = Port::new("compute.uboBindFast");
+static SSBO_BIND_FAST_PORT: Port = Port::new("compute.ssboBindFast");
 static BIND_BLOCK_PORT: Port = Port::new("compute.bindBlock");
 static BIND_BLOCK_LISTED_PORT: Port = Port::new("compute.bindBlockListed");
 static BIND_BLOCK_SHADER_PORT: Port = Port::new("compute.bindBlockShader");
@@ -68,6 +69,19 @@ pub fn ubo_bind_fast(g: &mut GuestCtx<'_>, b: &dyn Backend, l: ListId) -> Outcom
     let range = [MkwVkEngRange { address: g.x(layout::UBO_FAST_ADDR_REG), size: g.x(layout::UBO_FAST_SIZE_REG) }];
     let _ = binds_layout::CMD_GUEST_FLAG.write(cmd, 1);
     b.bind_buffers(l, MKWVK_ENG_UNIFORM, stage, slot, &range);
+    Outcome::Done { x0: None }
+}
+
+/// Port of `0x834bc160` (`compute.ssboBindFast`: `x0` block, `x1` cmd, `w2` stage, `w3` slot, `x4` addr, `x5` size).
+pub fn ssbo_bind_fast(g: &mut GuestCtx<'_>, b: &dyn Backend, l: ListId) -> Outcome {
+    let cmd = g.x(layout::UBO_FAST_CMD_REG);
+    if mem::at(cmd, 0, 1).is_none() {
+        return Outcome::Lifted;
+    }
+    let stage = g.w(layout::UBO_FAST_STAGE_REG);
+    let slot = g.w(layout::UBO_FAST_SLOT_REG);
+    let range = [MkwVkEngRange { address: g.x(layout::UBO_FAST_ADDR_REG), size: g.x(layout::UBO_FAST_SIZE_REG) }];
+    b.bind_buffers(l, MKWVK_ENG_STORAGE, stage, slot, &range);
     Outcome::Done { x0: None }
 }
 
@@ -120,6 +134,12 @@ pub fn gate_barrier_helper(g: &mut GuestCtx<'_>, b: &dyn Backend, locs: &dyn Loc
 pub fn gate_ubo_bind_fast(g: &mut GuestCtx<'_>, b: &dyn Backend) -> i32 {
     let Some(l) = objects::list_of(g, g.x(layout::UBO_FAST_CMD_REG)) else { return 0 };
     outcome_to_ret(ubo_bind_fast(g, b, l))
+}
+
+/// Inner implementation of `compute.ssboBindFast` (`0x834bc160`).
+pub fn gate_ssbo_bind_fast(g: &mut GuestCtx<'_>, b: &dyn Backend) -> i32 {
+    let Some(l) = objects::list_of(g, g.x(layout::UBO_FAST_CMD_REG)) else { return 0 };
+    outcome_to_ret(ssbo_bind_fast(g, b, l))
 }
 
 /// Inner implementation of `compute.bindBlock` (`0x80296c30`).
@@ -182,6 +202,12 @@ pub fn on_barrier_helper(cx: &mut SiteCx<'_, '_>) -> i32 {
 pub fn on_ubo_bind_fast(cx: &mut SiteCx<'_, '_>) -> i32 {
     let Some(b) = UBO_BIND_FAST_PORT.backend() else { return 0 };
     gate_ubo_bind_fast(cx.guest(), b)
+}
+
+/// `compute.ssboBindFast` (`0x834bc160`, `at = "entry"`, `can_return = true`).
+pub fn on_ssbo_bind_fast(cx: &mut SiteCx<'_, '_>) -> i32 {
+    let Some(b) = SSBO_BIND_FAST_PORT.backend() else { return 0 };
+    gate_ssbo_bind_fast(cx.guest(), b)
 }
 
 /// `compute.bindBlock` (`0x80296c30`, `at = "entry"`, `can_return = true`).
@@ -760,6 +786,7 @@ mod tests {
         raw.x[4] = 0x1000;
         raw.x[5] = 0x40;
         assert_eq!(gate_ubo_bind_fast(&mut GuestCtx::new(&mut raw), &t), 0);
+        assert_eq!(gate_ssbo_bind_fast(&mut GuestCtx::new(&mut raw), &t), 0);
 
         raw.x[0] = BLOCK;
         raw.x[1] = CONTEXT;
@@ -827,6 +854,15 @@ mod tests {
         raw.x[4] = 0x9000;
         raw.x[5] = 0x80;
         assert_eq!(gate_ubo_bind_fast(&mut GuestCtx::new(&mut raw), &t), 1);
+        raw.x[3] = 7;
+        assert_eq!(gate_ssbo_bind_fast(&mut GuestCtx::new(&mut raw), &t), 1);
+        assert!(t.calls().contains(&Call::BindBuffers {
+            list: l,
+            kind: MKWVK_ENG_STORAGE,
+            stage: 5,
+            first: 7,
+            ranges: vec![MkwVkEngRange { address: 0x9000, size: 0x80 }],
+        }));
 
         raw.x[0] = BLOCK;
         raw.x[1] = CONTEXT;

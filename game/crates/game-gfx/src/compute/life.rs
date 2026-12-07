@@ -188,7 +188,7 @@ pub fn begin(g: &mut GuestCtx<'_>, b: &dyn Backend, locs: &dyn Locations) -> i32
     let Some(g_overlap_default) = layout::G_OVERLAP_DEFAULT.read(g_ptr) else { return 0 };
 
     let cb = dst_dl.wrapping_add(layout::DL_CB_EMBEDDED_OFFSET);
-    if mem::at(dst_dl, 0, layout::DL_CB_EMBEDDED_OFFSET + 0x20).is_none()
+    if mem::at(dst_dl, 0, layout::DL_CB_EMBEDDED_OFFSET + layout::DL_CB_EMBEDDED_SIZE).is_none()
         || mem::at(src_dl, 0, layout::DL_STATE.offset() + 1).is_none()
         || mem::at(g_ptr, layout::G_LIVE_CB_COUNT.offset(), 4).is_none()
         || mem::at(g_ptr.wrapping_add(q_byte * layout::QUEUE_STRIDE), layout::QUEUE_SEQ_OFF, 4).is_none()
@@ -312,6 +312,14 @@ pub fn begin(g: &mut GuestCtx<'_>, b: &dyn Backend, locs: &dyn Locations) -> i32
         b58 = b58.wrapping_add(1);
     }
     let _ = layout::ENTRY_FLAGS.write(dl_entry, b58);
+
+    // Initialize the embedded `nvn_cmd` bytes `0x00..0xA0` cleanly (preventing stale stack `ctl`/slot state)
+    // and mark the disjoint engine header at `objects::HEADER_OFFSET` (`0xA0..0xB0`).
+    for off in (0..objects::HEADER_OFFSET).step_by(8) {
+        let _ = mem::write(cb, off, 0u64);
+    }
+    let _ = layout::CB_INLINE_CUR.write(cb, u64::MAX);
+    let _ = layout::CB_INLINE_END.write(cb, 0);
 
     let _ = layout::DL_CB.write(dst_dl, cb);
     let _ = fetch_add_u32(g_ptr.wrapping_add(layout::G_LIVE_CB_COUNT.offset()), 1);
@@ -447,6 +455,9 @@ fn finish_list(g: &mut GuestCtx<'_>, b: &dyn Backend, locs: &dyn Locations, args
     let _ = layout::DL_CB.write(dl, primary_cb);
     let _ = layout::DL_SLOT.write(dl, 0xffff);
 
+    if layout::CB_SLOT.read(end_cb).unwrap_or(0) != 0 {
+        record_fallback("compute.nvn_leak");
+    }
     objects::clear_list(g, end_cb);
 
     if !valid {

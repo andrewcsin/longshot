@@ -195,13 +195,18 @@ fn run_jump_site(
     handler: fn(&mut GuestCtx<'_>, &dyn Backend) -> i32,
 ) -> Outcome {
     let cmd = g.x(0);
-    let saved = (0..16).map(|i| mem::read::<u8>(cmd, i)).collect::<Option<Vec<u8>>>();
+    if mem::at(cmd, objects::HEADER_OFFSET, 16).is_none() {
+        fake::map(cmd + objects::HEADER_OFFSET, 16);
+    }
+    let saved = (0..16)
+        .map(|i| mem::read::<u8>(cmd, objects::HEADER_OFFSET + i))
+        .collect::<Option<Vec<u8>>>();
     objects::mark_list(g, cmd, list);
     let ret = handler(g, trace);
     objects::clear_list(g, cmd);
     if let Some(bytes) = saved {
         for (i, b) in bytes.into_iter().enumerate() {
-            let _ = mem::write(cmd, i as u64, b);
+            let _ = mem::write(cmd, objects::HEADER_OFFSET + (i as u64), b);
         }
     }
     if ret == 1 { Outcome::Done { x0: None } } else { Outcome::Lifted }

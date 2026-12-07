@@ -960,6 +960,509 @@ signature = "f9401808 b40001e8 b9400448 5280050a 5280042b f9406c20"
 builds.e0f3ccfa = { fn = "f_834bc040" }
 
 [[site]]
+name = "compute.ssboBindFast"
+engine = "game_compute_ssboBindFast"
+doc = "List-gated fast storage buffer bind helper (f_834bc160) on a direct NVNcommandBuffer*"
+at = "entry"
+shape = "data"
+can_return = true
+thread = "worker"
+args = ["x0:ptr:block", "x1:ptr:cmd", "w2:u32:stage", "w3:u32:slot", "x4:u64:addr", "x5:u64:size"]
+signature_offset = 0x0
+signature = "90000008/9f00001f aa0103e0 2a0203e1 2a0303e2 aa0403e3 aa0503e4 f945a108"
+builds.e0f3ccfa = { fn = "f_834bc160" }
+
+[[site]]
+name = "compute.bindTexture.j0"
+engine = "game_compute_bindTexture_j0"
+doc = "List-gated slow-path nvnCommandBufferBindTexture blr inside f_802a67c0 (+0xec)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+signature_offset = 0xdc
+signature = "aa1303e0 aa1403e3 f945a908 f9400108 d63f0100 7103ff1f 54001141 52800020"
+builds.e0f3ccfa = { fn = "f_802a67c0", offset = 0xec, to = 0xf0 }
+
+[[site]]
+name = "compute.bindTexture.j1"
+engine = "game_compute_bindTexture_j1"
+doc = "List-gated slow-path nvnCommandBufferBindTexture blr inside f_802a67c0 (+0x14c)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_802a67c0", within = "compute.bindTexture.j0", offset = 0x14c, to = 0x150 }
+
+[[site]]
+name = "compute.bindTexture.j2"
+engine = "game_compute_bindTexture_j2"
+doc = "List-gated slow-path nvnCommandBufferBindTexture blr inside f_802a67c0 (+0x210)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_802a67c0", within = "compute.bindTexture.j0", offset = 0x210, to = 0x214 }
+
+[[site]]
+name = "compute.bindTexture.j3"
+engine = "game_compute_bindTexture_j3"
+doc = "List-gated slow-path nvnCommandBufferBindTexture blr inside f_802a67c0 (+0x254)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_802a67c0", within = "compute.bindTexture.j0", offset = 0x254, to = 0x258 }
+
+[[site]]
+name = "compute.bindTexture.j4"
+engine = "game_compute_bindTexture_j4"
+doc = "List-gated slow-path nvnCommandBufferBindTexture blr inside f_802a67c0 (+0x2d4)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_802a67c0", within = "compute.bindTexture.j0", offset = 0x2d4, to = 0x2d8 }
+
+[[site]]
+name = "compute.bindTexture.j5"
+engine = "game_compute_bindTexture_j5"
+doc = "List-gated slow-path nvnCommandBufferBindTexture blr inside f_802a67c0 (+0x358)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_802a67c0", within = "compute.bindTexture.j0", offset = 0x358, to = 0x35c }
+
+[[site]]
+name = "compute.bindTexture.j6"
+engine = "game_compute_bindTexture_j6"
+doc = "List-gated slow-path nvnCommandBufferBindTexture blr inside f_802a67c0 (+0x370)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_802a67c0", within = "compute.bindTexture.j0", offset = 0x370, to = 0x374 }
+
+[[site]]
+name = "compute.bindTexture.j7"
+engine = "game_compute_bindTexture_j7"
+doc = "List-gated slow-path nvnCommandBufferBindTexture blr inside f_802a67c0 (+0x388)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_802a67c0", within = "compute.bindTexture.j0", offset = 0x388, to = 0x38c }
+
+[[site]]
+name = "compute.bindTexture.j8"
+engine = "game_compute_bindTexture_j8"
+doc = "List-gated slow-path nvnCommandBufferBindTexture blr inside f_802a67c0 (+0x3a0)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_802a67c0", within = "compute.bindTexture.j0", offset = 0x3a0, to = 0x3a4 }
+
+[[site]]
+name = "compute.bindTexture.j9"
+engine = "game_compute_bindTexture_j9"
+doc = "List-gated slow-path nvnCommandBufferBindTexture blr inside f_802a67c0 (+0x3b8)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_802a67c0", within = "compute.bindTexture.j0", offset = 0x3b8, to = 0x3bc }
+
+[[site]]
+name = "compute.bindImg0662e0.j0"
+engine = "game_compute_bindImg0662e0_j0"
+doc = "List-gated slow-path nvnCommandBufferBindImage blr inside f_800662e0 (+0x62c)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+signature_offset = 0x61c
+signature = "2a1f03e1 aa1603e3 f945b508 f9400108 d63f0100 52801fe8 6a74411f 54000140"
+builds.e0f3ccfa = { fn = "f_800662e0", offset = 0x62c, to = 0x630 }
+
+[[site]]
+name = "compute.bindImg0662e0.j1"
+engine = "game_compute_bindImg0662e0_j1"
+doc = "List-gated slow-path nvnCommandBufferBindImage blr inside f_800662e0 (+0x65c)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800662e0", within = "compute.bindImg0662e0.j0", offset = 0x65c, to = 0x660 }
+
+[[site]]
+name = "compute.bindImg0662e0.j2"
+engine = "game_compute_bindImg0662e0_j2"
+doc = "List-gated slow-path nvnCommandBufferBindImage blr inside f_800662e0 (+0x6a0)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800662e0", within = "compute.bindImg0662e0.j0", offset = 0x6a0, to = 0x6a4 }
+
+[[site]]
+name = "compute.bindImg0662e0.j3"
+engine = "game_compute_bindImg0662e0_j3"
+doc = "List-gated slow-path nvnCommandBufferBindImage blr inside f_800662e0 (+0x968)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800662e0", within = "compute.bindImg0662e0.j0", offset = 0x968, to = 0x96c }
+
+[[site]]
+name = "compute.bindImg0662e0.j4"
+engine = "game_compute_bindImg0662e0_j4"
+doc = "List-gated slow-path nvnCommandBufferBindImage blr inside f_800662e0 (+0x980)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800662e0", within = "compute.bindImg0662e0.j0", offset = 0x980, to = 0x984 }
+
+[[site]]
+name = "compute.bindImg0662e0.j5"
+engine = "game_compute_bindImg0662e0_j5"
+doc = "List-gated slow-path nvnCommandBufferBindImage blr inside f_800662e0 (+0x998)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800662e0", within = "compute.bindImg0662e0.j0", offset = 0x998, to = 0x99c }
+
+[[site]]
+name = "compute.bindImg0662e0.j6"
+engine = "game_compute_bindImg0662e0_j6"
+doc = "List-gated slow-path nvnCommandBufferBindImage blr inside f_800662e0 (+0x9b0)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800662e0", within = "compute.bindImg0662e0.j0", offset = 0x9b0, to = 0x9b4 }
+
+[[site]]
+name = "compute.bindImg0662e0.j7"
+engine = "game_compute_bindImg0662e0_j7"
+doc = "List-gated slow-path nvnCommandBufferBindImage blr inside f_800662e0 (+0x9c8)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800662e0", within = "compute.bindImg0662e0.j0", offset = 0x9c8, to = 0x9cc }
+
+[[site]]
+name = "compute.bindImg0662e0.j8"
+engine = "game_compute_bindImg0662e0_j8"
+doc = "List-gated slow-path nvnCommandBufferBindImage blr inside f_800662e0 (+0x9e0)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800662e0", within = "compute.bindImg0662e0.j0", offset = 0x9e0, to = 0x9e4 }
+
+[[site]]
+name = "compute.bindImg0662e0.j9"
+engine = "game_compute_bindImg0662e0_j9"
+doc = "List-gated slow-path nvnCommandBufferBindImage blr inside f_800662e0 (+0xb70)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800662e0", within = "compute.bindImg0662e0.j0", offset = 0xb70, to = 0xb74 }
+
+[[site]]
+name = "compute.bindImg0662e0.j10"
+engine = "game_compute_bindImg0662e0_j10"
+doc = "List-gated slow-path nvnCommandBufferBindImage blr inside f_800662e0 (+0xbe4)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800662e0", within = "compute.bindImg0662e0.j0", offset = 0xbe4, to = 0xbe8 }
+
+[[site]]
+name = "compute.bindImg0662e0.j11"
+engine = "game_compute_bindImg0662e0_j11"
+doc = "List-gated slow-path nvnCommandBufferBindImage blr inside f_800662e0 (+0xc2c)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800662e0", within = "compute.bindImg0662e0.j0", offset = 0xc2c, to = 0xc30 }
+
+[[site]]
+name = "compute.programBind.j0"
+engine = "game_compute_programBind_j0"
+doc = "List-gated slow-path nvnCommandBufferBindProgram blr inside f_802a1760 (+0x64)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:ptr:program", "w2:u32:stages"]
+signature_offset = 0x54
+signature = "1a880122 90000008/9f00001f f944e508 f9400108 d63f0100 b9401a68 35000108 a9454ff4"
+builds.e0f3ccfa = { fn = "f_802a1760", offset = 0x64, to = 0x68 }
+
+[[site]]
+name = "compute.programBind.j1"
+engine = "game_compute_programBind_j1"
+doc = "List-gated slow-path nvnCommandBufferBindUniformBuffer inside f_802a1760 (+0x214)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_802a1760", within = "compute.programBind.j0", offset = 0x214, to = 0x218 }
+
+[[site]]
+name = "compute.programBind.j2"
+engine = "game_compute_programBind_j2"
+doc = "List-gated slow-path nvnCommandBufferBindUniformBuffer inside f_802a1760 (+0x290)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_802a1760", within = "compute.programBind.j0", offset = 0x290, to = 0x88 }
+
+[[site]]
+name = "compute.binds19.j0"
+engine = "game_compute_binds19_j0"
+doc = "List-gated slow-path nvnCommandBufferBindUniformBuffer inside f_8067e350 (+0x148)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+signature_offset = 0x138
+signature = "f9459d08 f9400108 aa1803e3 aa1903e4 d63f0100 91005268 5285641a b8bfc109"
+builds.e0f3ccfa = { fn = "f_8067e350", offset = 0x148, to = 0x14c }
+
+[[site]]
+name = "compute.binds19.j1"
+engine = "game_compute_binds19_j1"
+doc = "List-gated slow-path nvnCommandBufferBindStorageBuffer inside f_8067e350 (+0x284)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_8067e350", within = "compute.binds19.j0", offset = 0x284, to = 0x288 }
+
+[[site]]
+name = "compute.binds19.j2"
+engine = "game_compute_binds19_j2"
+doc = "List-gated slow-path nvnCommandBufferBindUniformBuffer inside f_8067e350 (+0x334)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_8067e350", within = "compute.binds19.j0", offset = 0x334, to = 0x338 }
+
+[[site]]
+name = "compute.binds19.j3"
+engine = "game_compute_binds19_j3"
+doc = "List-gated slow-path nvnCommandBufferBindStorageBuffer inside f_8067e350 (+0x488)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_8067e350", within = "compute.binds19.j0", offset = 0x488, to = 0x48c }
+
+[[site]]
+name = "compute.binds19.j4"
+engine = "game_compute_binds19_j4"
+doc = "List-gated slow-path nvnCommandBufferBindUniformBuffer inside f_8067e350 (+0x544)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_8067e350", within = "compute.binds19.j0", offset = 0x544, to = 0x548 }
+
+[[site]]
+name = "compute.binds19.j5"
+engine = "game_compute_binds19_j5"
+doc = "List-gated slow-path nvnCommandBufferBindUniformBuffer inside f_8067e350 (+0x5e8)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_8067e350", within = "compute.binds19.j0", offset = 0x5e8, to = 0x5ec }
+
+[[site]]
+name = "compute.binds19.j6"
+engine = "game_compute_binds19_j6"
+doc = "List-gated slow-path nvnCommandBufferBindUniformBuffer inside f_8067e350 (+0x644)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_8067e350", within = "compute.binds19.j0", offset = 0x644, to = 0x648 }
+
+[[site]]
+name = "compute.binds19.j7"
+engine = "game_compute_binds19_j7"
+doc = "List-gated slow-path nvnCommandBufferBindUniformBuffer inside f_8067e350 (+0x658)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_8067e350", within = "compute.binds19.j0", offset = 0x658, to = 0x65c }
+
+[[site]]
+name = "compute.binds19.j8"
+engine = "game_compute_binds19_j8"
+doc = "List-gated slow-path nvnCommandBufferBindUniformBuffer inside f_8067e350 (+0x70c)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_8067e350", within = "compute.binds19.j0", offset = 0x70c, to = 0x710 }
+
+[[site]]
+name = "compute.binds19.j9"
+engine = "game_compute_binds19_j9"
+doc = "List-gated slow-path nvnCommandBufferBindUniformBuffer inside f_8067e350 (+0x860)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_8067e350", within = "compute.binds19.j0", offset = 0x860, to = 0x864 }
+
+[[site]]
+name = "compute.binds19.j10"
+engine = "game_compute_binds19_j10"
+doc = "List-gated slow-path nvnCommandBufferBindUniformBuffer inside f_8067e350 (+0x928)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_8067e350", within = "compute.binds19.j0", offset = 0x928, to = 0x92c }
+
+[[site]]
+name = "compute.binds19.j11"
+engine = "game_compute_binds19_j11"
+doc = "List-gated slow-path nvnCommandBufferBindUniformBuffer inside f_8067e350 (+0x9c0)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_8067e350", within = "compute.binds19.j0", offset = 0x9c0, to = 0x9c4 }
+
+[[site]]
+name = "compute.binds19.j12"
+engine = "game_compute_binds19_j12"
+doc = "List-gated slow-path nvnCommandBufferBindUniformBuffer inside f_8067e350 (+0xa2c)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_8067e350", within = "compute.binds19.j0", offset = 0xa2c, to = 0xa30 }
+
+[[site]]
+name = "compute.binds19.j13"
+engine = "game_compute_binds19_j13"
+doc = "List-gated slow-path nvnCommandBufferBindUniformBuffer inside f_8067e350 (+0xb1c)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_8067e350", within = "compute.binds19.j0", offset = 0xb1c, to = 0xb20 }
+
+[[site]]
+name = "compute.binds19.j14"
+engine = "game_compute_binds19_j14"
+doc = "List-gated slow-path nvnCommandBufferBindUniformBuffer inside f_8067e350 (+0xb78)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_8067e350", within = "compute.binds19.j0", offset = 0xb78, to = 0xb7c }
+
+[[site]]
+name = "compute.binds19.j15"
+engine = "game_compute_binds19_j15"
+doc = "List-gated slow-path nvnCommandBufferBindUniformBuffer inside f_8067e350 (+0xbd4)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_8067e350", within = "compute.binds19.j0", offset = 0xbd4, to = 0xbd8 }
+
+[[site]]
+name = "compute.binds19.j16"
+engine = "game_compute_binds19_j16"
+doc = "List-gated slow-path nvnCommandBufferBindUniformBuffer inside f_8067e350 (+0xc10)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_8067e350", within = "compute.binds19.j0", offset = 0xc10, to = 0xc14 }
+
+[[site]]
+name = "compute.binds19.j17"
+engine = "game_compute_binds19_j17"
+doc = "List-gated slow-path nvnCommandBufferBindUniformBuffer inside f_8067e350 (+0xc6c)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_8067e350", within = "compute.binds19.j0", offset = 0xc6c, to = 0xc70 }
+
+[[site]]
+name = "compute.binds19.j18"
+engine = "game_compute_binds19_j18"
+doc = "List-gated slow-path nvnCommandBufferBindUniformBuffer inside f_8067e350 (+0xd2c)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_8067e350", within = "compute.binds19.j0", offset = 0xd2c, to = 0xd30 }
+
+[[site]]
+name = "compute.binds19.j19"
+engine = "game_compute_binds19_j19"
+doc = "List-gated slow-path nvnCommandBufferBindUniformBuffer inside f_8067e350 (+0xd68)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_8067e350", within = "compute.binds19.j0", offset = 0xd68, to = 0xd6c }
+
+[[site]]
+name = "compute.binds19.j20"
+engine = "game_compute_binds19_j20"
+doc = "List-gated slow-path nvnCommandBufferBindUniformBuffer inside f_8067e350 (+0xd88)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_8067e350", within = "compute.binds19.j0", offset = 0xd88, to = 0xd8c }
+
+[[site]]
+name = "compute.binds19.j21"
+engine = "game_compute_binds19_j21"
+doc = "List-gated slow-path nvnCommandBufferBindUniformBuffer inside f_8067e350 (+0xd98)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_8067e350", within = "compute.binds19.j0", offset = 0xd98, to = 0xd9c }
+
+[[site]]
+name = "compute.bindUbo583170.j0"
+engine = "game_compute_bindUbo583170_j0"
+doc = "List-gated slow-path nvnCommandBufferBindUniformBuffer tail call inside f_80583170 (+0x148)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+signature_offset = 0x138
+signature = "a94567fa a9447bfd 910243ff d50323ff d61f00a0 52b00009 aa0103f3 2a0303f4"
+builds.e0f3ccfa = { fn = "f_80583170", offset = 0x148, to = 0x224 }
+
+[[site]]
 name = "compute.nngfxDispatch"
 engine = "game_compute_nngfxDispatch"
 doc = "List-gated nn::gfx::CommandBuffer::Dispatch wrapper calling nvnCommandBufferDispatchCompute"

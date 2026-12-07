@@ -6160,8 +6160,9 @@ BufferRef gpu_buffer(uint64_t gpu, uint64_t size, bool written) {
     if (!p) return {};
     if (p->last_value < mem_rec_value) p->last_value = mem_rec_value;   // (in use: not given back under it, imports_give_back)
     // (longshot, import_grow.h) a store through it (a storage texel buffer) writes the pool in place: no growth beside it
-    // until the GPU is past this submission
-    if (written) p->direct_write_value = std::max(p->direct_write_value, mem_rec_value);
+    // until the GPU is past this submission, and no mirror made of it in this part (mirror_make's guard, as note_direct_write
+    // notes it): one made now would copy guest memory before the store lands, and a merge carries the part to the pool it makes)
+    if (written) p->direct_write_value = std::max(p->direct_write_value, mem_rec_value), p->direct_write_epoch = mirror_epoch;
     note_in_place_read();   // (the pool itself, read by the GPU where the caller's work runs)
     return {p->buffer, guest - p->lo, size, p->address + (guest - p->lo)};
 }

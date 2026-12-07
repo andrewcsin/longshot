@@ -39,7 +39,7 @@ struct BufferRef {
     explicit operator bool() const { return buffer != VK_NULL_HANDLE; }
 };
 struct { VkDevice device{}; VkPhysicalDeviceProperties props{}; bool null_descriptor = false; } dev;
-uint64_t frame_no = 1, mem_rec_value = 1, mem_completed = 0, mapping = 0x1000;
+uint64_t frame_no = 1, mem_rec_value = 1, mem_completed = 0, mapping = 0x1000, mirror_epoch = 7;
 bool mapped = true;
 std::atomic<unsigned> lookups{0};
 unsigned creates = 0, destroyed_views = 0, destroyed_buffers = 0, writes = 0;
@@ -54,6 +54,7 @@ struct Pool {
     VkBuffer buffer{}; VkDeviceMemory memory{}; std::vector<VkDeviceMemory> pieces;
     VkDeviceAddress address = 0;
     uint64_t direct_write_value = 0;
+    uint64_t direct_write_epoch = 0;
 };
 Pool first_pool{0x1000, 0x2000, 0, 0, handle<VkBuffer>(1), {}, {}, 0x100000};
 Pool second_pool{0x2000, 0x3000, 0, 0, handle<VkBuffer>(2), {}, {}, 0x200000};
@@ -235,9 +236,11 @@ void run(const std::string& test) {
             assert(get(tex, nullptr, true) == first); assert(creates == 1 && writes == 1);
             assert(written_gpu == tex.gpu && written_size == 64 && lookups == 2);
             assert(first_pool.direct_write_value == mem_rec_value);   // (a store in place: no growth beside it, import_grow.h)
+            // (and its part noted: no mirror made of the pool, nor of one that takes it in, in this part: BeanBot's L2 on #3412)
+            assert(first_pool.direct_write_epoch == mirror_epoch);
         } else {
             assert(test == "healthy" && get(tex) == first && creates == 1 && lookups == 2);
-            assert(first_pool.direct_write_value == 0);   // (a read writes nothing)
+            assert(first_pool.direct_write_value == 0 && first_pool.direct_write_epoch == 0);   // (a read writes nothing)
         }
     }
     release_all();

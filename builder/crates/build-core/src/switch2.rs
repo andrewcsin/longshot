@@ -353,7 +353,10 @@ pub fn report(c: &Calibration, d: &[u8]) -> Option<State> {
         trigger(d[5] & 0x80 != 0),
     ];
     if d.len() >= 0x3d {
-        // (the sensor's axes to SDL's gamepad axes, and its units: m/s² at 8 g full scale, rad/s at 2000 deg/s)
+        // (the sensor's axes to SDL's gamepad axes, and its units: m/s² at 8 g full scale, rad/s at 2000 deg/s.
+        // Measured over USB with this start-up: a turn of 360° on a table counts 358°, where 40 rad/s, the full scale
+        // JoyShockLibrary takes and SDL picks when the clock at 0x2b is not in microseconds, would count 411°. Its clock
+        // is in microseconds, a report every 2 ms: SDL's test, which counts 4 ms a report, would take 40 here)
         let s16 = |o: usize| f32::from(i16::from_le_bytes([d[o], d[o + 1]]));
         let a = 9.806_65 * 8.0 / 32767.0;
         let g = 34.8 / 32767.0;

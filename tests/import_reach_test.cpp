@@ -426,6 +426,14 @@ static void run(const char* only) {
                       bg_queue.empty() && bg_inflight.empty() && refused(W::kHeld) == 1,
                   "a binding grown to a range the driver refused not long ago was sent (the background's import is held at "
                   "once), or not served its copy (the synchronous path's plan is the same range, held: it binds nothing)");
+            // (the same over a mirror whose new one would not fit: held first, its copy served, nothing sent; the cold review of
+            // 30764c4be on #3412)
+            check(send(one, [](Pool& p) {
+                      p.mstate = Pool::MIRROR_ON, mirror_room = false;
+                      import_holds.deny_for(base, base + 2 * chunk_bytes, import_now_ms());
+                  }) && bg_queue.empty() && bg_inflight.empty() && refused(W::kHeld) == 2,
+                  "a held range over a mirror with no room was left to the synchronous path, which holds the same range: the "
+                  "binding got nothing, where its copy could be served");
             check(!send(base + 4 * chunk_bytes, nothing) && bg_queue.empty() && refused(W::kTooLarge) == 1,
                   "a binding across a 64 MB import's end was sent grown to 80 MB: the background holds the import gate for it");
             reset();   // (next to no import, span 0: the binding's chunk, as before growth)

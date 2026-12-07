@@ -112,9 +112,11 @@ int main() {
     CHECK(grow(A, A + 2 * C).why == Why::kGrown && fits_asked == 0);   // (no mirror there: no mirror to make)
     imported.clear(), room = 0;
     CHECK(grow(A, A + C).why == Why::kGrown && fits_asked == 0);   // (no import there: as before growth)
+    // (held as well: kHeld, the copy served and nothing sent. Left to the synchronous path, the same range is held there and
+    // the binding would get nothing; the drain never sees a held range, so there is no drop to loop on)
     holds = {{A, A + 2 * C}};
-    imported.clear(), add(A, A + C, false, false, true);
-    CHECK(grow(A, A + 2 * C).why == Why::kNoRoom);   // (no room before held: left to the synchronous path, as the drain would drop it)
+    imported.clear(), add(A, A + C, false, false, true), fits_asked = 0;
+    CHECK(grow(A, A + 2 * C).why == Why::kHeld && fits_asked == 0);
     holds.clear(), room = UINT64_MAX;
     // the switch off
     imported.clear(), add(A, A + C);

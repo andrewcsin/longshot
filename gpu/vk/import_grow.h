@@ -55,13 +55,13 @@ constexpr uint64_t kMost = 64ull << 20;
 /// now (the copy the binding is served meanwhile reads guest memory, which may not have those bytes yet, where the synchronous
 /// path's pool inherits that mirror or reads in queue order); or past most. Over one with a mirror it grows: the copy served
 /// is the range as submitted, as that mirror has it, and the drain takes it in only where the new pool's mirror is made at
-/// once (takes_in). Not where that mirror would not fit (fits(lo, hi, heat): mirror_fits, with the heat of the imports it
-/// grows over): kNoRoom, left to the synchronous path as before growth. The drain would drop it, and the next binding there
-/// send it again, an import of up to 64 MB in the driver each time (the cold review of BeanBot's L1 fix on #3412). Grown to a
-/// range the driver refused not long ago (held(lo, hi): ImportHolds): kHeld, and the caller serves the binding its copy and
-/// sends nothing (the background's import would be held at once; the synchronous path's narrow plan is the same range, held,
-/// and its spanned plan holds it, most likely refused too). With no import there: [lo, hi) as it is, sent as before growth
-/// whatever its size or hold
+/// once (takes_in). Grown to a range the driver refused not long ago (held(lo, hi): ImportHolds): kHeld, and the caller serves
+/// the binding its copy and sends nothing (the background's import would be held at once; the synchronous path's narrow plan
+/// is the same range, held, and its spanned plan holds it, most likely refused too). Else, not where the new pool's mirror
+/// would not fit (fits(lo, hi, heat): mirror_fits, with the heat of the imports it grows over): kNoRoom, left to the
+/// synchronous path as before growth. The drain would drop it, and the next binding there send it again, an import of up to
+/// 64 MB in the driver each time (the cold review of BeanBot's L1 fix on #3412). With no import there: [lo, hi) as it is, sent
+/// as before growth whatever its size or hold
 template <class Overlapping, class Held, class Fits>
 Range grow(uint64_t lo, uint64_t hi, bool on, uint64_t most, Overlapping overlapping, Held held, Fits fits) {
     bool over = false, mirrored = false;
@@ -80,8 +80,10 @@ Range grow(uint64_t lo, uint64_t hi, bool on, uint64_t most, Overlapping overlap
         }
         if (over && hi - lo > most) return {lo, hi, Why::kTooLarge, over};
     }
-    if (mirrored && !fits(lo, hi, heat)) return {lo, hi, Why::kNoRoom, over};
+    // (held first: a held range is served its copy and nothing is sent, so the drain never sees it; left to the synchronous
+    // path, the same range is held there too and the binding gets nothing)
     if (over && held(lo, hi)) return {lo, hi, Why::kHeld, over};
+    if (mirrored && !fits(lo, hi, heat)) return {lo, hi, Why::kNoRoom, over};
     return {lo, hi, Why::kGrown, over};
 }
 /// (no mirror budget asked: every mirror fits)

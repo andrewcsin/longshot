@@ -203,3 +203,49 @@ pub const VELOCITY_DISPLACEMENT: u64 = 0x78;
 pub const VELOCITY_BOUNDS: u64 = 0x20;
 /// Offsets for the three direct particle attributes in binding order.
 pub const VELOCITY_DIRECT: [u64; 3] = [0, 0xc, 0x28];
+
+// The code each wired piece stands in for (native-hook's README, "Patched code runs translated"): its routine and every
+// routine its kernel absorbs rather than calls through the game, (start, bytes) each. Which routines: the piece's kit
+// (its port notes). Each length is the routine's instruction count in the lift's function table (`functions.txt`: start,
+// instructions), times 4. The build's patches write only main (`exefs_ranges.txt` holds offsets in main), so the spans in
+// the SDK never meet one today; they are listed all the same, so each list is the whole code its kernel replaces.
+/// Gravity: the routine (342 instructions), its scale and angle getters (4, 13), the SDK power import's veneer (4), the
+/// power routine (228) and the helpers it reaches (2, 2, 2, 5, 2, 3), and the rounding import's veneer (4).
+pub const GRAVITY_CODE: [(u64, u64); 12] = [
+    (GRAVITY, 0x558),
+    (0x8003_d210, 0x10),
+    (0x8003_d240, 0x34),
+    (0x83c6_1d10, 0x10),
+    (0x8575_1000, 0x390),
+    (0x8575_4d40, 0x8),
+    (0x8571_f880, 0x8),
+    (0x8575_0a60, 0x8),
+    (0x8575_0a70, 0x14),
+    (0x8575_0a90, 0x8),
+    (0x8575_0ac0, 0xc),
+    (0x8581_d6f0, 0x10),
+];
+/// The library sort both creation stretches call and their kernels replace whole (1261 instructions).
+const CREATE_SORT: (u64, u64) = (0x812f_2f40, 0x13b4);
+/// Creation's index: f_812eed00 (256 instructions) and the sort. The zero-fill before the stretch and the release
+/// after it run translated.
+pub const INDEX_CODE: [(u64, u64); 2] = [(0x812e_ed00, 0x400), CREATE_SORT];
+/// Creation's entries: f_812ef8c0 (167 instructions) and the sort.
+pub const ENTRIES_CODE: [(u64, u64); 2] = [(0x812e_f8c0, 0x29c), CREATE_SORT];
+/// Velocity: f_8127a980 (681 instructions), the two set getters (2, 2), the scale and angle getters (4, 13), the
+/// attribute store (35), the stream writer (23), the two random methods (9, 11), the SDK generator import's veneer (4),
+/// its binding cell (one 8-byte word) and the SDK generator (28).
+pub const VELOCITY_CODE: [(u64, u64); 12] = [
+    (0x8127_a980, 0xaa4),
+    (0x8127_1010, 0x8),
+    (0x8127_1020, 0x8),
+    (0x8003_d210, 0x10),
+    (0x8003_d240, 0x34),
+    (0x8003_d280, 0x8c),
+    (0x812f_0f60, 0x5c),
+    (VELOCITY_UNIT_METHOD, 0x24),
+    (VELOCITY_SIGNED_METHOD, 0x2c),
+    (0x83c6_26e0, 0x10),
+    (0x84cd_f538, 0x8),
+    (0x8504_38b0, 0x70),
+];

@@ -52,6 +52,9 @@ fn fixture(base: u64) -> Ctx {
     fake::reset();
     // The build whose site table places the particle sites (check mode's gravity comparison needs it).
     fake::set_build("test", "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348");
+    // A build that patches nothing, asked afresh.
+    host_sys::info::set_exefs_writes(Some(vec![]));
+    forget_stock();
     fake::map(base, 0x8000);
     let mut c = Ctx::zeroed();
     c.x[0] = base;
@@ -645,6 +648,60 @@ fn check_detects_live_register_status_and_publication_faults() {
     }
 }
 
+/// Every head's site.
+const HEADS: [(&str, Site); 13] = [
+    ("vfx.gravity", Site::Gravity),
+    ("vfx.velocity", Site::Velocity),
+    ("vfx.pemit", Site::Pemit),
+    ("vfx.clocks", Site::Clocks),
+    ("vfx.liveList", Site::LiveList),
+    ("vfx.rows1", Site::Rows1),
+    ("vfx.rows2", Site::Rows2),
+    ("vfx.createIndex", Site::CreateIndex),
+    ("vfx.createEntries", Site::CreateEntries),
+    ("vfx.count", Site::Count),
+    ("vfx.packet", Site::Packet),
+    ("vfx.reschedule", Site::Reschedule),
+    ("vfx.advance", Site::Advance),
+];
+
+#[test]
+fn patched_code_runs_translated() {
+    let _guard = locked();
+    // Every head the site table declares (so a build installs it) names the code its kernel stands in for.
+    for piece in &PIECES {
+        for &(name, _, _) in piece.heads {
+            let site = HEADS.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("{name}")).1;
+            assert!(SiteId::by_name(name).is_none() || site.code().is_some(), "{name} is wired without its code");
+        }
+    }
+    let mut wired = 0;
+    for (name, site) in HEADS {
+        let Some(code) = site.code() else { continue };
+        wired += 1;
+        // A one-byte patch at the end of the last span, or a build that does not say: translated, nothing written, in
+        // either mode (the fixture forgets the last answer).
+        let &(a, n) = code.spans().last().unwrap();
+        for mode in [Mode::On, Mode::Check] {
+            for writes in [Some(vec![(a + n - 1, a + n)]), None] {
+                declined(name, PATCHED, |_| {
+                    MODE.store(mode as u8, Relaxed);
+                    host_sys::info::set_exefs_writes(writes);
+                });
+            }
+        }
+        // No patch at all: answered (velocity where its kernel was built for v3).
+        let mut c = at_site(name, BASE);
+        MODE.store(Mode::On as u8, Relaxed);
+        host_sys::info::set_exefs_writes(Some(vec![]));
+        assert_eq!(run(name, &mut c), i32::from(site != Site::Velocity || fast()), "{name}");
+        // The answer is kept: a list published later is not asked.
+        host_sys::info::set_exefs_writes(None);
+        assert!(code.is_stock(), "{name}");
+    }
+    assert_eq!(wired, 4);
+}
+
 #[test]
 fn gravity_check_stands_aside_off_its_build() {
     let _guard = locked();
@@ -780,8 +837,8 @@ fn velocity_declines_and_patch_coverage() {
     });
     declined(name, "image", |_| fake::set_image_span(BASE + 0x4000, BASE + 0x4001));
     declined(name, "alias", |c| fake::write_u64(c.x[2] + layout::VELOCITY_GENERATOR, c.x[31]));
-    let patched = layout::VELOCITY_BASIS.iter().map(|&(a, n)| Some(vec![(a + n - 1, a + n)]));
-    for coverage in std::iter::once(None).chain(patched) {
+    // A patch of the basis data (not of the code) leaves only the world and cone paths to the translation.
+    for coverage in layout::VELOCITY_BASIS.iter().map(|&(a, n)| Some(vec![(a + n - 1, a + n)])) {
         for world in [true, false] {
             declined(name, "constant", |_| {
                 if world {

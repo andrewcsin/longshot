@@ -8,7 +8,7 @@ mod regions;
 
 use game_sites::{SiteCx, SiteFn, SiteId};
 use native_hook::{
-    Mode, Regs, check,
+    Mode, Regs, Stock, check,
     declines::{Key, Table, Why},
     stats::{Lines, Local, Totals},
 };
@@ -43,6 +43,17 @@ impl Site {
             Self::CreateIndex | Self::CreateEntries => 4,
             Self::Velocity => 6,
             _ => 5,
+        }
+    }
+    /// The code a wired site's kernel stands in for (layout's `*_CODE`); none for the unwired sites, which no build
+    /// installs (a test holds every site the table declares to one).
+    fn code(self) -> Option<&'static Stock> {
+        match self {
+            Self::Gravity => Some(&GRAVITY_CODE),
+            Self::CreateIndex => Some(&INDEX_CODE),
+            Self::CreateEntries => Some(&ENTRIES_CODE),
+            Self::Velocity => Some(&VELOCITY_CODE),
+            _ => None,
         }
     }
     fn diff(self, w: &Regs, g: &Regs) -> Option<String> {
@@ -83,7 +94,21 @@ impl Site {
     }
 }
 
-const REASONS: [&str; 24] = [
+// Whether no ExeFS patch of the build writes the code a wired piece stands in for, asked on its first call.
+static GRAVITY_CODE: Stock = Stock::new(&layout::GRAVITY_CODE);
+static INDEX_CODE: Stock = Stock::new(&layout::INDEX_CODE);
+static ENTRIES_CODE: Stock = Stock::new(&layout::ENTRIES_CODE);
+static VELOCITY_CODE: Stock = Stock::new(&layout::VELOCITY_CODE);
+/// Forget what the pieces were told about patches (installation, and tests that publish other ranges).
+fn forget_stock() {
+    for code in [&GRAVITY_CODE, &INDEX_CODE, &ENTRIES_CODE, &VELOCITY_CODE, &kernels::STOCK_BASIS] {
+        code.forget();
+    }
+}
+
+/// A call whose code a patch of the build writes, or a build that does not say (no `exefs_ranges.txt`): translated.
+const PATCHED: &str = "patched or unknown code";
+const REASONS: [&str; 25] = [
     "fpcr",
     "isa",
     "range",
@@ -106,6 +131,7 @@ const REASONS: [&str; 24] = [
     "check store",
     "generator",
     "page",
+    PATCHED,
     "unknown",
     "lift",
 ];
@@ -193,6 +219,10 @@ fn enter<const CHECK: bool>(site: Site, cx: &mut SiteCx<'_, '_>) -> i32 {
     });
     if due && STATS.log_due() {
         log_totals();
+    }
+    // Before any guest read: a patched routine runs translated, in check mode too.
+    if site.code().is_some_and(|code| !code.is_stock()) {
+        return decline(site, PATCHED);
     }
     if CHECK {
         return compare(site, cx);
@@ -452,7 +482,7 @@ const PIECES: [Piece; 7] = [
 #[must_use]
 pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
     let selected = mode(false);
-    kernels::forget_basis();
+    forget_stock();
     let mut result = Vec::new();
     if selected != Mode::Off {
         mode(true);

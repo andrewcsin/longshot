@@ -103,8 +103,18 @@ With `HOS_NATIVE_VFX=check`, the callback derives possible destinations from the
 
 ## Code mods
 
-The builder refuses an ExeFS patch that changes a matched signature, guard or site point. Other patches can apply. A native answer bypasses modified code inside the replaced stretch and any callee work the kernel absorbs. This includes the gravity getters and power helpers, creation's sort, and the velocity getters, attribute writer and random methods. `HOS_NATIVE_VFX=0` runs the patched translated routines. Allocation, release and generator dispatch still execute in the game.
+The builder refuses an ExeFS patch that changes a matched signature, guard or site point. Other patches can apply,
+anywhere in a routine, so a wired piece answers only where no patch of the build writes the code its kernel stands in
+for (`game/crates/native-hook/README.md`, "Patched code runs translated"): the routine and every routine the kernel
+absorbs, `*_CODE` in `src/layout.rs`. Those are the gravity getters, the power routine with its helpers and import
+veneers; creation's sort; and the velocity getters, attribute store, stream writer, random methods, the generator's
+import veneer and binding cell and the SDK generator. Each piece asks once, on its first call
+(`native_hook::Stock`), before it reads guest memory. A patched piece, or a build that does not say (no
+`exefs_ranges.txt`), runs translated, in check mode too, and counts the calls as declined ("patched or unknown code").
+Allocation, release and generator dispatch still execute in the game.
 
-Velocity queries the host for ExeFS patch coverage of the 22 fixed basis ranges once, on its first call after installation. Unknown coverage or any intersection declines the world and cone paths. The build records the offsets covered by applied patch files, including switchable files, in its patch list. Other velocity paths read their inputs live.
+Velocity asks the same of the 22 fixed basis ranges, which are data: a patch there declines only the world and cone
+paths. Other velocity paths read their inputs live. The build records the offsets covered by applied patch files,
+including switchable files.
 
 The numerical kernels and their independently written specifications are documented in the [particle kits](../../../docs/dev/reference/native-vfx/README.md). The crate tests use synthetic input on the stand-in host. Offline comparisons use the developer's local image.

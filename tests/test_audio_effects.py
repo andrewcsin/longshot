@@ -82,8 +82,12 @@ def main():
         source[source.index("/* ---- parameter updates"):source.index("/* The mixer's next deadline.")],
         function(source, "static void ret_float("),
     ]
-    if "static void renderer_update(" not in source:   # (an older source, main's: the update as its commit was)
-        chunks.append("static void renderer_update(int64_t now) { (void)now; au_lock(); commit(); au_unlock(); }")
+    if "static void renderer_update(void)" in source:
+        chunks.append(function(source, "static void renderer_update(void)"))
+    elif "static void renderer_update(int64_t now)" in source:
+        chunks.append("#define renderer_update() renderer_update(hos_now_ns())")
+    else:   # (main's update)
+        chunks.append("static void renderer_update(void) { au_lock(); commit(); last_update_ns = hos_now_ns(); au_unlock(); }")
     if HLE_SECTION in source:
         chunks.append(source[source.index(HLE_SECTION):])
     implemented = set(re.findall(r"^HLE\((\w+)\)", "\n".join(chunks), re.M))

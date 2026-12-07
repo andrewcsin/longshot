@@ -18,6 +18,13 @@ static void InitializeCriticalSection(int *lock) { *lock = 0; }
 static int locked;   /* (the mixer's lock held: what the mixer would wait on) */
 static void EnterCriticalSection(int *lock) { CHECK(!*lock); *lock = 1; locked++; }
 static void LeaveCriticalSection(int *lock) { CHECK(*lock); *lock = 0; locked--; }
+typedef int SRWLOCK;
+#define SRWLOCK_INIT 0
+static void AcquireSRWLockExclusive(SRWLOCK *lock) { CHECK(!*lock); *lock = 1; }
+static void ReleaseSRWLockExclusive(SRWLOCK *lock) { CHECK(*lock); *lock = 0; }
+static int64_t now_ns;
+static int clock_locked;
+static int64_t hos_now_ns(void) { clock_locked = locked; return now_ns; }
 static int logged;   /* (lines the code logged: a refusal or a failure it reports) */
 static void hos_log(const char *format, ...) { (void)format; logged++; }
 #define HLE(name) void imp_##name(Ctx *c)
@@ -31,10 +38,17 @@ static void hos_log(const char *format, ...) { (void)format; logged++; }
 static void *hos_guest_range(uint64_t a, uint64_t n) { return a >= 0x10000 && a + n >= a ? GP(a) : NULL; }
 static void hos_guest_copy(uint64_t a, const void *src, uint64_t n) { memcpy(GP(a), src, (size_t)n); }
 /* an allocation that fails while fail_alloc is set (the effects' lines: out of memory) */
-static int fail_alloc, made_locked;   /* (made_locked: effect lines made with the mixer's lock held) */
+static int fail_alloc, attempted_locked;
+static void (*during_alloc)(void);
 static void *test_calloc(size_t n, size_t size) {
+    attempted_locked += locked > 0;
+    if (during_alloc) {
+        void (*fn)(void) = during_alloc;
+        during_alloc = NULL;
+        CHECK(!locked);
+        fn();
+    }
     if (fail_alloc) return NULL;
-    made_locked += locked > 0;
     return calloc(n, size);
 }
 #define calloc test_calloc
@@ -104,7 +118,7 @@ static void reset(int buffers) {
 }
 static void update(void) {   /* RequestUpdateAudioRenderer's part: the new lines made, the queued changes applied */
     CHECK(!locked);
-    renderer_update(0);
+    renderer_update();
     CHECK(!locked);
 }
 static void fallback(void) {   /* the mixer's own commit, when no update came for 50 ms and a change is queued */
@@ -273,6 +287,25 @@ static void delay_two_updates(void) {
     CHECK(call(DELAY_GET_TIME, EFFECT, 0, 0, 0, 0, 0, 0) == 0);
 }
 
+static void change_delay_during_staging(void) {
+    now_ns += 60000000;   /* (staging takes longer than the mixer's fallback timeout) */
+    call(DELAY_TIME, EFFECT, 300000000ull, 0, 0, 0, 0, 0);
+}
+
+/* A setter changes the snapshot while its line is made. Keep the old echo until the next update. */
+static void delay_stale_staging(void) {
+    add_mono_delay(500000000ull, 100000000ull, 0.0f);
+    call(DELAY_TIME, EFFECT, 200000000ull, 0, 0, 0, 0, 0);
+    const int before = logged;
+    during_alloc = change_delay_during_staging;
+    update();
+    CHECK(!during_alloc && logged == before);
+    CHECK(clock_locked && last_update_ns == now_ns);
+    CHECK(echo_frame(0.5f, 60) == 20);
+    update();
+    CHECK(echo_frame(0.5f, 60) == 60);
+}
+
 /* Out of memory for a delay's new line: the old one goes on (echo 100 ms on) and the next update makes it. */
 static void delay_no_memory(void) {
     add_mono_delay(500000000ull, 100000000ull, 0.0f);
@@ -281,6 +314,7 @@ static void delay_no_memory(void) {
     const int before = logged;
     update();
     fail_alloc = 0;
+    CHECK(attempted_locked == 0);
     CHECK(logged == before + 1);   /* (said once) */
     CHECK(echo_frame(0.5f, 60) == 20);
     update();
@@ -527,6 +561,7 @@ int main(int argc, char **argv) {
     biquad(0);
     delay_two_updates();
     delay_no_memory();
+    delay_stale_staging();
     delay_wraps();
     delay_six_channels();
     delay_removable();
@@ -535,7 +570,7 @@ int main(int argc, char **argv) {
     biquad_bad_coefficients();
     biquad_removed_and_released();
     biquad_one_input();
-    CHECK(made_locked == 0);   /* (every line made before the update took the mixer's lock) */
+    CHECK(attempted_locked == 0);   /* (even failed allocation attempts are outside the mixer's lock) */
     puts("ok: reverb, delay and biquad filter on a sub mix");
     return 0;
 }

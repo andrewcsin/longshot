@@ -890,8 +890,8 @@ static void bq_apply(int32_t *out, const int32_t *in, const int16_t b16[3], cons
    A new map or channel count goes live with its new lines only: out of memory, the effect goes on as it was (its old
    values, map and lines) and keeps its initialisation for the next update. The new lines are made before the update
    takes the mixer's lock (fx_stage), for the parameter the update will send, and the lines they replace are freed
-   after it (fx_unstage): under the lock the update only swaps them in. Should that parameter change in between (a
-   setter on another thread), they are made under the lock as before.
+   after it (fx_unstage): under the lock the update only swaps them in. If the parameter changes during staging,
+   the effect keeps its old values and lines until the next update can stage the new ones.
    Remove* takes effect at the update too, as Aux's do; only at RequestUpdateAudioRenderer, never at the mixer's own
    commit (no update for 50 ms): the game's changes reach the console's renderer only in its updates. A released mix
    takes its effects off when the release is applied (at the update, or as it comes: HOS_AUDIO_IMMEDIATE=1, or a queue
@@ -954,86 +954,71 @@ static int fx_fix_channels(FxParam *p, int kind) {   /* a reverb's or delay's ch
     *ch = kind == FXK_REVERB ? p->rv.channels_max : p->dl.channels_max;
     return 0;
 }
-static int fx_same(const FxParam *a, const FxParam *b, int kind) {   /* the same reverb or delay parameter, its state aside */
-    FxParam x = *a, y = *b;
-    *fx_state(&x, kind) = *fx_state(&y, kind) = 0;
-    return kind == FXK_REVERB ? !memcmp(&x.rv, &y.rv, sizeof x.rv) : !memcmp(&x.dl, &y.dl, sizeof x.dl);
+static int fx_same(const FxParam *a, const FxParam *b, int kind) {   /* compare the fields before the state and trailing padding */
+    if (kind == FXK_REVERB) return !memcmp(&a->rv, &b->rv, offsetof(RvParam, state));
+    return !memcmp(&a->dl, &b->dl, offsetof(DlParam, state));
 }
 typedef struct {   /* an effect's lines made before the update's lock, for the parameter p; then the lines replaced */
-    int ready;
+    uint64_t order;
+    int kind, ready;
     FxParam p;
     RvState rvs;
     DlState dls;
 } FxStaged;
-static FxStaged fx_staged[MAX_MIX_EFFECTS];   /* (RequestUpdateAudioRenderer's alone: the game's one audio thread) */
+static FxStaged fx_staged[MAX_MIX_EFFECTS];   /* (only the update, serialised separately from the mixer) */
 static void fx_stage(void) {   /* the lock not held: the new lines this update will make, made now */
-    int want[MAX_MIX_EFFECTS];
     au_lock();
     for (int i = 0; i < MAX_MIX_EFFECTS; i++) {
         const MixEffect *e = &mix_effects[i];
+        if (!e->used || e->released || e->kind == FXK_BIQUAD || !e->enabled || e->mix < 0 || fx_no_effects() ||
+            (e->kind == FXK_REVERB && fx_no_reverb())) continue;
         FxParam sent = e->sdk, held = e->ren;
-        want[i] = e->used && !e->released && e->kind != FXK_BIQUAD && e->enabled && e->mix >= 0 && !fx_no_effects() &&
-                  !(e->kind == FXK_REVERB && fx_no_reverb()) &&
-                  (e->is_new || *fx_state(&sent, e->kind) == FX_INITIALIZED || *fx_state(&held, e->kind) == FX_INITIALIZED);
-        if (want[i]) {
-            fx_staged[i].p = sent;
-            fx_fix_channels(&fx_staged[i].p, e->kind);
-        }
+        const uint8_t state = *fx_state(&sent, e->kind);
+        const int valid = fx_fix_channels(&sent, e->kind);
+        if (!e->is_new && *fx_state(&held, e->kind) != FX_INITIALIZED && !(valid && state == FX_INITIALIZED)) continue;
+        FxStaged *st = &fx_staged[i];
+        st->order = e->order;
+        st->kind = e->kind;
+        st->p = sent;
     }
-    int kind[MAX_MIX_EFFECTS];
-    for (int i = 0; i < MAX_MIX_EFFECTS; i++) kind[i] = mix_effects[i].kind;
     au_unlock();
     for (int i = 0; i < MAX_MIX_EFFECTS; i++) {
         FxStaged *st = &fx_staged[i];
-        if (want[i]) st->ready = kind[i] == FXK_REVERB ? rv_initialize(&st->p.rv, &st->rvs, 1) : dl_initialize(&st->p.dl, &st->dls);
+        if (st->order) st->ready = st->kind == FXK_REVERB ? rv_initialize(&st->p.rv, &st->rvs, 1) : dl_initialize(&st->p.dl, &st->dls);
     }
 }
 static void fx_unstage(void) {   /* the lock not held: the lines the update replaced, or made and not taken, freed */
     for (int i = 0; i < MAX_MIX_EFFECTS; i++) {
         rv_free(&fx_staged[i].rvs);
         dl_free(&fx_staged[i].dls);
+        fx_staged[i].order = 0;
         fx_staged[i].ready = 0;
     }
 }
-static int fx_prepare(MixEffect *e) {   /* the renderer acts on its copy's state (the lock held): 0 out of memory */
+static int fx_prepare(MixEffect *e) {   /* the renderer acts on its copy's state (the lock held): 0 to retry */
     uint8_t *const rs = fx_state(&e->ren, e->kind);
     if (!e->r_enabled || e->mix < 0 || fx_no_effects() || (e->kind == FXK_REVERB && fx_no_reverb())) {
         *rs = FX_UPDATED;   /* (switched off, on no mix or left out: nothing to make) */
         return 1;
     }
     if (*rs == FX_INITIALIZED && e->kind != FXK_BIQUAD) {
-        int ok;
         FxStaged *const st = &fx_staged[e - mix_effects];
-        if (st->ready && fx_same(&st->p, &e->ren, e->kind)) {   /* (made before the lock: swapped, the old freed after) */
-            st->ready = 0;
-            ok = 1;
-            if (e->kind == FXK_REVERB) {
-                const RvState old = e->rvs;
-                e->rvs = st->rvs;
-                st->rvs = old;
-            } else {
-                const DlState old = e->dls;
-                e->dls = st->dls;
-                st->dls = old;
-            }
-        } else if (e->kind == FXK_REVERB) {
-            RvState made = {0};
-            if ((ok = rv_initialize(&e->ren.rv, &made, 1))) {   /* (the long pre-delay: revision 3 on) */
-                rv_free(&e->rvs);
-                e->rvs = made;
-            }
-        } else {
-            DlState made = {0};
-            if ((ok = dl_initialize(&e->ren.dl, &made))) {
-                dl_free(&e->dls);
-                e->dls = made;
-            }
-        }
-        if (!ok) {   /* (out of memory: fx_commit keeps it as it was, and the next update tries again) */
+        if (st->order != e->order || st->kind != e->kind || !fx_same(&st->p, &e->ren, e->kind)) return 0;
+        if (!st->ready) {
             if (!e->alloc_failed) hos_log("audio: %s %d: no memory for its lines, tried again at the next update",
                                           e->kind == FXK_REVERB ? "reverb" : "delay", (int)(e - mix_effects));
             e->alloc_failed = 1;
             return 0;
+        }
+        /* Made before the lock: swap them in and free the old ones after it. */
+        if (e->kind == FXK_REVERB) {
+            const RvState old = e->rvs;
+            e->rvs = st->rvs;
+            st->rvs = old;
+        } else {
+            const DlState old = e->dls;
+            e->dls = st->dls;
+            st->dls = old;
         }
         e->alloc_failed = 0;
     } else if (*rs == FX_INITIALIZED) memset(e->bqs, 0, sizeof e->bqs);
@@ -1057,14 +1042,13 @@ static void fx_commit(void) {   /* RequestUpdateAudioRenderer: each effect's par
         const uint8_t pending = e->is_new ? FX_INITIALIZED : *rs;   /* (what the renderer has not acted on yet) */
         const uint8_t sent = *fx_state(&e->sdk, e->kind);
         e->ren = e->sdk;
-        if (e->is_new) *rs = FX_INITIALIZED;
-        else if (e->kind == FXK_BIQUAD) *rs = fx_pending(pending, sent);
+        if (e->kind == FXK_BIQUAD) *rs = fx_pending(pending, sent);
         else   /* (channels it cannot take: as the SDK, its most, the state kept) */
             *rs = fx_fix_channels(&e->ren, e->kind) ? fx_pending(pending, sent) : pending;
         e->is_new = 0;
         e->r_enabled = e->enabled;
         *fx_state(&e->sdk, e->kind) = FX_UPDATED;
-        if (!fx_prepare(e)) {   /* out of memory: as it was, its initialisation still to do */
+        if (!fx_prepare(e)) {   /* no matching lines ready: as it was, its initialisation still to do */
             e->ren = was;
             e->r_enabled = was_on;
             *fx_state(&e->ren, e->kind) = FX_INITIALIZED;
@@ -2142,15 +2126,6 @@ static void commit(void) {   /* (with the lock held) */
     ncmds = 0;
     for (int i = 0; i < MAX_VOICES; i++) voices[i].nrel_seen = voices[i].nrel;   /* (the finished buffers, to the game) */
 }
-static void renderer_update(int64_t now) {   /* RequestUpdateAudioRenderer (the lock not held) */
-    fx_stage();   /* (the new effect lines made before the lock) */
-    au_lock();
-    commit();
-    fx_commit();   /* (the reverb, delay and biquad filter parameters to the renderer: here only) */
-    last_update_ns = now;
-    au_unlock();
-    fx_unstage();   /* (the lines replaced, freed after it) */
-}
 
 /* The mixer's next deadline. `next` was the one just woken for; one frame is `period` later, on that same grid.
    A wake more than 100 ms late used to move the grid to now. The frames in between were never mixed, so each stall
@@ -2303,8 +2278,20 @@ HLE(_ZN2nn5audio17OpenAudioRendererEPNS0_19AudioRendererHandleEPNS_2os11SystemEv
 HLE(_ZN2nn5audio18StartAudioRendererENS0_19AudioRendererHandleE) { renderer_running = 1; RET(0); }
 HLE(_ZN2nn5audio17StopAudioRendererENS0_19AudioRendererHandleE) { renderer_running = 0; }
 HLE(_ZN2nn5audio18CloseAudioRendererENS0_19AudioRendererHandleE) { renderer_running = 0; renderer_event = 0; dump_finish(); }
+static void renderer_update(void) {   /* RequestUpdateAudioRenderer (the mixer's lock not held) */
+    static SRWLOCK update_lock = SRWLOCK_INIT;
+    AcquireSRWLockExclusive(&update_lock);
+    fx_stage();   /* (the new effect lines made before the mixer's lock) */
+    au_lock();
+    commit();
+    fx_commit();   /* (the reverb, delay and biquad filter parameters to the renderer: here only) */
+    last_update_ns = hos_now_ns();
+    au_unlock();
+    fx_unstage();   /* (the lines replaced, freed after it) */
+    ReleaseSRWLockExclusive(&update_lock);
+}
 HLE(_ZN2nn5audio26RequestUpdateAudioRendererENS0_19AudioRendererHandleEPKNS0_19AudioRendererConfigE) {
-    renderer_update(hos_now_ns());
+    renderer_update();
     RET(0);
 }
 HLE(_ZN2nn5audio33GetAudioRendererElapsedFrameCountEPKNS0_19AudioRendererConfigE) { RET(elapsed_frames); }

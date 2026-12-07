@@ -255,8 +255,8 @@ pcie_link::Negotiated os_link(const VkPhysicalDevicePCIBusInfoPropertiesEXT& pci
         n.why = "no display device at the GPU's PCI address";
         return n;
     }
-    // (the GPU's end of its link only: Windows gives these to endpoints, not to the root port or a switch's ports above, so
-    // the other end, and a narrower link further up, are not known: pcie_link.h's os_text says one end was read)
+    // (the GPU's end of its link only: on the PCs checked Windows gave these to endpoints, not to the root port or a switch's
+    // ports, so the other end, and a narrower link further up, are not known: pcie_link.h's os_text says one end was read)
     const auto get = [&](const DEVPROPKEY& key) {
         uint32_t v = 0;
         return u32(gpu, key, v) ? v : 0u;

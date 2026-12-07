@@ -1,13 +1,13 @@
 // (longshot) The PCIe link between the CPU and a discrete GPU, as the start sees it (vk_pcie_link.cpp pcie_link_probe): the
 // GB/s a short probe measures each way once the device is made, the link the OS says was negotiated (Linux: sysfs, from the
 // GPU up to its root port; Windows: the PCI bus driver's link properties of the GPU alone, as the root port and a switch's
-// ports have none, so the link's ceiling and a narrower one further up are not known there). One "vk: pcie link:" line says
-// all of it, for a player's report: the mirrors (vk_memory.cpp mirror_sync) bring the pages the CPU wrote to VRAM every
-// submission, and the write-backs bring the GPU's back, and on a card behind a narrow link (a laptop's x8, a x4 slot, an
-// eGPU) that traffic costs a lot more than on a x16 one. Nothing changes with the link: the line only says what it is.
-// RX_VK_PCIE_PROBE=0 leaves the probe out (a driver that mishandles it). The idea of a measured probe is HeyListen's
-// (Sacrappy, GPL-3) and ProjectReLink's; no code was taken, it is Longshot's own.
-// Plain code with no Vulkan calls: tests/test_pcie_link.py runs it.
+// ports had none on the PCs checked, so the link's ceiling and a narrower one further up are not known there). One
+// "vk: pcie link:" line says all of it, for a player's report: the mirrors (vk_memory.cpp mirror_sync) bring the pages the
+// CPU wrote to VRAM every submission, and the write-backs bring the GPU's back, and on a card behind a narrow link (a
+// laptop's x8, a x4 slot, an eGPU) that traffic costs a lot more than on a x16 one. Nothing changes with the link: the
+// line only says what it is. RX_VK_PCIE_PROBE=0 leaves the probe out (a driver that mishandles it). The idea of a measured
+// probe is HeyListen's (Sacrappy, GPL-3) and ProjectReLink's; no code was taken, it is Longshot's own. Plain code with no
+// Vulkan calls: tests/test_pcie_link.py runs it.
 #pragma once
 
 #include <cstdint>
@@ -55,7 +55,7 @@ inline bool pci_address(const char* s) {
     return true;
 }
 
-/// One end of a link: its speed and width, and where it is (a PCI address, or "the GPU", "1 up"... where the OS gives none)
+/// One end of a link: its speed and width, and where it is (a PCI address, or "the GPU" where the OS gives none)
 struct Hop {
     double gts = 0;
     unsigned width = 0;

@@ -1,4 +1,4 @@
-/* (longshot) Three small leaf routines of OoT's physics glue (the game's side of Havok) on host code, giving the game's
+/* (longshot) Three small leaf routines of the game's physics glue (its side of Havok) on host code, giving the game's
    results bit for bit: the bytes each routine stores and the modeled float status. The Rust glue hooks call them
    at the head of each routine and return from the routine on success.
 

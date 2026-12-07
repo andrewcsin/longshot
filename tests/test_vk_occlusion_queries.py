@@ -82,6 +82,7 @@ COMMON = r'''
 #include <cstring>
 #include <deque>
 #include <map>
+#include <mutex>
 #include <set>
 #include <unordered_map>
 #include <vector>

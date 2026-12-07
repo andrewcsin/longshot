@@ -9341,7 +9341,7 @@ void log_dump_draw(const NvnState& s, const Program& p, const DrawArgs& d) {
     }
     logf("%s", line);
 }
-extern int64_t presents_now;   // (vk_replay.cpp)
+extern std::atomic<int64_t> presents_now;   // (vk_replay.cpp)
 uint32_t stage_cbuf_word(const NvnState& s, const Stage& st, uint32_t index, uint32_t offset);   // (vk_shader.cpp)
 // (longshot) RX_VK_EXPOSURE_LOG=1: the final pass's exposure (c3+0x38 of its fragment stage, the game's 73320e720a317817) at each
 // frame, kept for exposure_log_dump when the frame log sees a white picture
@@ -9366,13 +9366,14 @@ void exposure_note(const NvnState& s, const Program& p) {
     for (const Stage& st : p.stages)
         if (st.nvn_stage == 1) {
             const uint32_t w = stage_cbuf_word(s, st, 3, 0x38);
+            const int64_t pnow = presents_now.load(std::memory_order_relaxed);
             std::lock_guard lk(exposure_mu);
-            exposure_ring[exposure_at++ % 32] = {presents_now, w};
+            exposure_ring[exposure_at++ % 32] = {pnow, w};
             static const bool every = getenv("RX_VK_EXPOSURE_LOG") && atoi(getenv("RX_VK_EXPOSURE_LOG")) == 2;
             if (every) {
                 float f;
                 std::memcpy(&f, &w, 4);
-                logf("vk: exposure %llu %g", (unsigned long long)presents_now, f);
+                logf("vk: exposure %llu %g", (unsigned long long)pnow, f);
             }
         }
 }

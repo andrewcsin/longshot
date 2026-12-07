@@ -126,6 +126,8 @@ int64_t now_ns = 0;   // (the model's clock: only the waits move it, and the fra
 int64_t fps_clock() { return now_ns; }
 thread_local int64_t present_shown_at = 0, present_shown_wait = 0;   // (do_present's: the game's present, for the pacer)
 int64_t pace_cap_period() { return 0; }   // (the pacer's period at the hand-over: none in this model)
+// (present_shown.h's rule and Hold at the hand-over: in this model every present is waited for until shown, as before)
+void shown_hand_off(int64_t, bool, bool& wait_shown, bool& ask_timing, int& wait_back) { wait_shown = true, ask_timing = false, wait_back = 0; }
 std::vector<std::string> logs;
 template<class... T> void logf(const char* f, T... a) {
     char b[1024];

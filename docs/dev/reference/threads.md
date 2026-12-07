@@ -212,9 +212,35 @@ Elsewhere the call returns at once and the thread costs a hand-off.
   ([architecture.md, Frame generation's presents](architecture.md#frame-generations-presents)); held still, the replay
   leaves the GPU to the present. Frame generation's presents stay on the replay's queue (or the Present queue row's
   compute queue). The log: `vk: the present gate: on, ...` at the first present, and `present_gate` in the policy block.
-- One present out at most: the next frame's acquire waits until it is made, so the swapchain is one thread's at a time;
-  under V-Sync On (FIFO) with `VK_KHR_present_wait`, until it is shown. `VK_KHR_present_id` and `VK_KHR_present_wait`
-  are enabled wherever the driver has them.
+- One present out at most: the next frame's acquire waits until it is made, so the swapchain is one thread's at a time.
+  Under V-Sync On (FIFO) with `VK_KHR_present_wait`, until it is shown where the rule asks it (`gpu/vk/present_shown.h`,
+  decided at the hand-over): at a frame rate cap the display's refresh holds (or with the refresh not known), with frame
+  generation and for an output-resolution trial's frame. There the wait keeps FIFO's queue from creeping up a frame at a
+  time. Uncapped, or at a cap below the refresh (the refresh at least 1.05 times the cap, as the present pacer's line),
+  the present is not waited for: there the wait cost frames and their evenness (the walking route at 180 Hz with Skip
+  Upscaler Wait: 90.7 against 95.7 fps, a third of the frames over 1.1 times the median against 7 %, on the screen 36 %
+  of the frames three refreshes long against 9 %), and with a late "shown" signal (Linux) it held the frame rate to the
+  refresh over that delay.
+- **Hold**: uncapped, FIFO's queue fills where the game reaches the refresh (a menu, a light scene, a 60 Hz screen), and
+  each frame waits behind the queued ones (21 ms more at 180 Hz). The render thread times its image's request
+  (`vkAcquireNextImageKHR` and the image's free wait): blocked 0.5 ms or more on 3 of the last 5 frames, the presents
+  are waited for again; the game's own frames (between two hand-overs, less the waits for the presenter and the image)
+  longer than a refresh on 80 % of a second's frames, after a second at least, they are not. A gap of 250 ms between two
+  frames (a load) starts the counting again. Going in, the presenter waits first for the present two back, then one
+  back, then its own, so the queue drains a frame at a time. The log: `vk: FIFO's hold: ...` at each change.
+- **Present timing** (`VK_EXT_present_timing`, with `VK_KHR_present_id2` and `VK_KHR_calibrated_timestamps`, which it
+  needs; `RX_VK_PRESENT_TIMING=0` none): the presents the rule does not wait for ask for their time on the screen (the
+  stage first pixel out, else first pixel visible, in a time domain on the host's own clock, QueryPerformanceCounter on
+  Windows, `CLOCK_MONOTONIC` elsewhere, or else the swapchain's own, calibrated to it once a second), with their present
+  id as `VkPresentId2KHR`. The records are read after each later present and its wait, without waiting and out of order,
+  each taken by its id, so the frame trace's `shown_ms` and `shown_at_ns`, the perf summary and the log line below keep
+  their shown times; a row's shown time is then that of a present a row or two before (its `shown_at_ns` says when). An
+  ask with no record after 0.5 s is let go (a present the screen never showed). Where present timing does not work on the
+  swapchain (no extension, a surface without those stages or present id 2, no such domain, no record back for its first
+  60 asks, a read error) its presents are waited for as before. `RX_VK_PRESENT_SHOWN_WAIT=1` waits as before everywhere;
+  `=0` is the rule without the present timing condition (where it does not work, the presents not waited for have no
+  shown time). It is enabled wherever the driver has it, but not while Streamline's loader is the renderer's (its layer
+  asks for its own, `vk_dlssg_layer.cpp`).
 - With NVIDIA Reflex its present id goes with the present, and the presenter marks the present's end.
 - Frame interpolation's presents are made by its display thread, as before.
 - **Acquire ahead** (on by default, `LONGSHOT_SET=system/renderer-settings:acquire_ahead=Off` or `RX_VK_ACQUIRE_AHEAD=0` turns it off): after a game frame's present that came back `VK_SUCCESS`, the presenter asks for the next present's image at once (a timeout of 0), while the swapchain is still its own. With AMD's Windows driver `vkAcquireNextImageKHR` returns at once and the wait is in the acquire's fence, which the system signals at its next composition: in a window the render thread waited 2.3 to 2.7 ms a frame for it at its present (RX 9070 XT, a 1280x720 window on a 144 Hz desktop). Asked for a present ahead, the image is nearly always free when the next present comes. Drivers that wait in the acquire itself (NVIDIA's, Mesa's) answer the zero-timeout acquire at once, with an image or with none, so the presenter never waits there. The present still waits up to 250 ms for an image that is not, then holds it (#1376); a swapchain made again lets it go. An image held for 1 s is taken as never coming back and the present makes the swapchain again itself (then after 2 s, then every 4 s, while none comes back; `vk: the window's image was not given back in ... s: the swapchain made again`): the system lets an image go when another is shown, and while one is held nothing else is presented, so with frame generation on AMD's Windows driver one held after Alt+Tab, or after a hitch in full screen, froze the picture until F11 (#1482). Not under frame generation or FIFO, and not for the start-up screen. The log's first present says which way it went (`vk: acquire ahead: ...`).
@@ -250,9 +276,15 @@ The log lines, in the order they come:
   logical processors)`, `Auto: the recorder thread only (8 cores of 16 logical processors; the render thread off: the
   buffer pools have no mirrors)`, `Auto: the recorder thread only (2 cores of 4 logical processors; the render thread from 4
   cores)`, `Auto: off (not safe on this run: ...)`).
-- `vk: presenter thread: each present made on a thread of its own once its copy is done`, and `vk: the presenter thread
-  waits for its presents to be shown: yes (VK_KHR_present_wait)` or `no`. Every 600 presents: `vk: presenter thread: the
-  copy's fence X ms, the present Y ms`, with how long after it the frame was shown under FIFO.
+- `vk: presenter thread: each present made on a thread of its own once its copy is done`, `vk: the presenter thread
+  waits for its presents to be shown: yes (VK_KHR_present_wait), under FIFO where the rule asks it ...` or `no`, and
+  `vk: present timing (VK_EXT_present_timing): yes ...` or `no: <why>`. For each swapchain whose present timing differs
+  from the one before: `vk: present timing on this swapchain: yes (stage first pixel out, the QueryPerformanceCounter
+  domain)` or `no (<why>)`; when it stops working there, `vk: present timing on this swapchain: <why>: its presents under
+  FIFO are waited for until shown`. At the first present and when it changes: `vk: presents under FIFO waited for until
+  shown: yes|no (<why>; RX_VK_PRESENT_SHOWN_WAIT ...); present timing on this swapchain: works|none`. Every 600
+  presents: `vk: presenter thread: the copy's fence X ms, the present Y ms`, with how long after it the frame was shown
+  under FIFO and for how many of the 600 (by the wait or by present timing's records).
 - `vk: a submission's parts ended: X where the game had ended its render pass, Y at 512 draws` every 20,000 parts: a
   part ends at the first place the game has ended its render pass once it is `RX_VK_PART_MIN` (120) draws and dispatches
   long (a submission's first part `RX_VK_PART_FIRST`, 32, so the GPU starts sooner), and inside a pass only at

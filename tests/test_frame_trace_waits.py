@@ -55,7 +55,7 @@ def main():
         raise SystemExit("vk_replay.cpp: a frame trace line has %d values for %d columns" % (len(fmt.split(",")), len(names)))
     for needle in ("memory_late_wait_ns()", "texture_readback_wait_ns()", "texture_frame_ns()", "(late - l_late) / 1e6", "(rb - l_rb) / 1e6",
                    "(tf - l_tf) / 1e6", "l_gone = gone, l_late = late, l_rb = rb, l_tf = tf;",
-                   "shown_wait_us.store(", "shown_wait_us.exchange(-1)", "shown_at_ns.store(", "shown_at_ns.exchange(0)",
+                   "shown_queue.put(wait_us,", "shown_queue.take(shown_us, shown_at)",
                    "perf_measure.load(std::memory_order_relaxed) || frame_trace_on"):
         if needle not in replay:
             raise SystemExit("vk_replay.cpp: the frame trace no longer has: " + needle)

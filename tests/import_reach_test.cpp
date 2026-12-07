@@ -113,7 +113,7 @@ static uint64_t mem_rec_value = 7, mem_completed = 6, mirror_epoch = 10;
 [[maybe_unused]] static bool mirror_upload, drain_may_mirror, mirror_room = true, driver_room = true;
 [[maybe_unused]] static int mirrors_made, cap_publishes, fits_asked;
 [[maybe_unused]] static bool mirror_on() { return true; }
-[[maybe_unused]] static bool mirror_fits(const Pool&, uint64_t) { return ++fits_asked, mirror_room; }
+[[maybe_unused]] static bool mirror_fits(uint64_t, uint64_t, uint64_t) { return ++fits_asked, mirror_room; }
 [[maybe_unused]] static bool mirror_make(Pool& p) {
     ++mirrors_made;
     const bool made = mirror_room && driver_room;
@@ -349,7 +349,7 @@ static void run(const char* only) {
                 check(bg_ready.empty() && live_allocations() == 2 && st_prefetch_dropped == dropped + 1 && st_bg_mirror_refused == 1,
                       "a grown import over a mirror whose new one would not fit was not dropped (and counted)");
             else
-                check(bg_ready.size() == 1 && live_allocations() == 3 && st_bg_later == later + 4,
+                check(bg_ready.size() == 1 && live_allocations() == 3 && st_bg_later == later + 4 && fits_asked == 0,
                       "a grown import over a mirror this part wrote in place was not kept for a later part");
         } else {
             check(imported.size() == 1 && retired_pools.size() == 2 && bg_ready.empty() && live_allocations() == 3,
@@ -406,6 +406,14 @@ static void run(const char* only) {
                   "a binding next to an import with a mirror was not sent grown over it");
             check(send(one, [](Pool& p) { p.mstate = Pool::MIRROR_WANTED; }) && bg_queue.size() == 1,
                   "a binding next to an import whose mirror is wanted was not sent grown over it");
+            // (with a mirror whose new one would not fit: not sent, left to the synchronous path. Sent, the drain would drop it
+            // and the next binding there send it again, an import in the driver each time (the cold review of the L1 fix on
+            // #3412). Twice: neither sends)
+            for (int k = 0; k < 2; k++)
+                check(!send(one, [](Pool& p) { p.mstate = Pool::MIRROR_ON, mirror_room = false; }) && bg_queue.empty() &&
+                          bg_inflight.empty() && refused(W::kNoRoom) == k + 1,
+                      "a binding next to an import with a mirror whose new one would not fit was sent: the drain drops it, and "
+                      "the next binding sends it again");
             check(!send(one, [](Pool& p) { set_direct_write(p, mem_rec_value); }) && bg_queue.empty() &&
                       refused(W::kWriting) == 1,
                   "a binding next to an import the GPU writes in place, in a submission not done, was sent: its copy reads guest "

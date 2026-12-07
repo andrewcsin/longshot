@@ -28,11 +28,18 @@ static bool held(uint64_t lo, uint64_t hi) {
     return false;
 }
 static void add(uint64_t lo, uint64_t hi, bool gpu_only = false, bool gpu_written = false, bool mirrored = false,
-                bool writing = false) {
-    imported[lo] = {lo, hi, gpu_only, gpu_written, mirrored, writing};
+                bool writing = false, uint64_t heat = 0) {
+    imported[lo] = {lo, hi, gpu_only, gpu_written, mirrored, writing, false, heat};
+}
+// (mirror_fits: room for a mirror of so many bytes, or for a hot one; what it was asked)
+static uint64_t room = UINT64_MAX, hot_from = 0, fits_lo, fits_hi, fits_heat;
+static int fits_asked;
+static bool fits(uint64_t lo, uint64_t hi, uint64_t heat) {
+    fits_asked++, fits_lo = lo, fits_hi = hi, fits_heat = heat;
+    return hi - lo <= room || (hot_from && heat >= hot_from);
 }
 static import_grow::Range grow(uint64_t lo, uint64_t hi, bool on = true, uint64_t most = import_grow::kMost) {
-    return import_grow::grow(lo, hi, on, most, overlapping, held);
+    return import_grow::grow(lo, hi, on, most, overlapping, held, fits);
 }
 
 int main() {
@@ -90,6 +97,25 @@ int main() {
         r = grow(A + 3 * C + C / 2, A + 4 * C + C / 2);
         CHECK(r.why == (k == 0 ? Why::kGrown : Why::kWriting) && asked == 2);   // (a mirror: grown, k == 0)
     }
+    // (over a mirror whose new one would not fit: not sent, left to the synchronous path. Sent, the drain would drop it and the
+    // next binding there send it again (the cold review of the L1 fix on #3412). Asked for the range grown, with the heat of
+    // every import it holds; not asked where none has a mirror)
+    imported.clear(), add(A, A + C, false, false, true, false, 5), add(A + C, A + 2 * C, false, false, false, false, 7);
+    room = C, fits_asked = 0;
+    r = grow(A + C / 2, A + C + C / 2);
+    CHECK(r.why == Why::kNoRoom && r.over && fits_asked == 1 && fits_lo == A && fits_hi == A + 2 * C && fits_heat == 12);
+    hot_from = 12;   // (hot enough for the last of the budget: sent)
+    CHECK(grow(A + C / 2, A + C + C / 2).why == Why::kGrown);
+    hot_from = 0, room = 2 * C;
+    CHECK(grow(A + C / 2, A + C + C / 2).why == Why::kGrown);
+    imported.clear(), add(A, A + C), room = 0, fits_asked = 0;
+    CHECK(grow(A, A + 2 * C).why == Why::kGrown && fits_asked == 0);   // (no mirror there: no mirror to make)
+    imported.clear(), room = 0;
+    CHECK(grow(A, A + C).why == Why::kGrown && fits_asked == 0);   // (no import there: as before growth)
+    holds = {{A, A + 2 * C}};
+    imported.clear(), add(A, A + C, false, false, true);
+    CHECK(grow(A, A + 2 * C).why == Why::kNoRoom);   // (no room before held: left to the synchronous path, as the drain would drop it)
+    holds.clear(), room = UINT64_MAX;
     // the switch off
     imported.clear(), add(A, A + C);
     CHECK(grow(A, A + 2 * C, false).why == Why::kOff);

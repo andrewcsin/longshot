@@ -32,9 +32,12 @@ struct Import {
     // (the GPU writes it in place in this part (Pool::direct_write_epoch is mirror_epoch): no mirror is made of it, nor of a pool
     // that takes it in, until the next part (mirror_make's guard): one made now copies guest memory before that write lands)
     bool written_this_part = false;
+    // (Pool::heat: the bytes bound from it lately, decayed. mirror_make keeps the last of the mirrors' budget for hot pools
+    // (mirror_small_cap), so a pool grown over it is asked about with the heat of what it takes in)
+    uint64_t heat = 0;
 };
 
-enum class Why { kGrown, kOff, kGpuOnly, kGpuWritten, kTooLarge, kWriting, kHeld };
+enum class Why { kGrown, kOff, kGpuOnly, kGpuWritten, kTooLarge, kWriting, kNoRoom, kHeld };
 constexpr int kWhys = (int)Why::kHeld + 1;   // (the last: vk_memory.cpp counts each, st_bg_grow_refused)
 struct Range {
     uint64_t lo, hi;
@@ -52,15 +55,19 @@ constexpr uint64_t kMost = 64ull << 20;
 /// now (the copy the binding is served meanwhile reads guest memory, which may not have those bytes yet, where the synchronous
 /// path's pool inherits that mirror or reads in queue order); or past most. Over one with a mirror it grows: the copy served
 /// is the range as submitted, as that mirror has it, and the drain takes it in only where the new pool's mirror is made at
-/// once (takes_in). Grown to a range the driver refused not long ago (held(lo, hi): ImportHolds): kHeld, and the caller serves
-/// the binding its copy and sends nothing (the background's import would be held at once; the synchronous path's narrow plan
-/// is the same range, held, and its spanned plan holds it, most likely refused too). With no import there: [lo, hi) as it is,
-/// sent as before growth whatever its size or hold
-template <class Overlapping, class Held>
-Range grow(uint64_t lo, uint64_t hi, bool on, uint64_t most, Overlapping overlapping, Held held) {
-    bool over = false;
+/// once (takes_in). Not where that mirror would not fit (fits(lo, hi, heat): mirror_fits, with the heat of the imports it
+/// grows over): kNoRoom, left to the synchronous path as before growth. The drain would drop it, and the next binding there
+/// send it again, an import of up to 64 MB in the driver each time (the cold review of BeanBot's L1 fix on #3412). Grown to a
+/// range the driver refused not long ago (held(lo, hi): ImportHolds): kHeld, and the caller serves the binding its copy and
+/// sends nothing (the background's import would be held at once; the synchronous path's narrow plan is the same range, held,
+/// and its spanned plan holds it, most likely refused too). With no import there: [lo, hi) as it is, sent as before growth
+/// whatever its size or hold
+template <class Overlapping, class Held, class Fits>
+Range grow(uint64_t lo, uint64_t hi, bool on, uint64_t most, Overlapping overlapping, Held held, Fits fits) {
+    bool over = false, mirrored = false;
+    uint64_t heat = 0;   // (the last pass's: it overlaps every import the range holds)
     for (bool grew = true; grew;) {
-        grew = false;
+        grew = false, mirrored = false, heat = 0;
         for (const Import& o : overlapping(lo, hi)) {
             over = true;
             if (!on) return {lo, hi, Why::kOff, over};
@@ -69,11 +76,18 @@ Range grow(uint64_t lo, uint64_t hi, bool on, uint64_t most, Overlapping overlap
             if (o.writing) return {lo, hi, Why::kWriting, over};
             if (o.lo < lo) lo = o.lo, grew = true;
             if (o.hi > hi) hi = o.hi, grew = true;
+            mirrored |= o.mirrored, heat += o.heat;
         }
         if (over && hi - lo > most) return {lo, hi, Why::kTooLarge, over};
     }
+    if (mirrored && !fits(lo, hi, heat)) return {lo, hi, Why::kNoRoom, over};
     if (over && held(lo, hi)) return {lo, hi, Why::kHeld, over};
     return {lo, hi, Why::kGrown, over};
+}
+/// (no mirror budget asked: every mirror fits)
+template <class Overlapping, class Held>
+Range grow(uint64_t lo, uint64_t hi, bool on, uint64_t most, Overlapping overlapping, Held held) {
+    return grow(lo, hi, on, most, overlapping, held, [](uint64_t, uint64_t, uint64_t) { return true; });
 }
 
 enum class Take { kIn, kDrop, kLater };

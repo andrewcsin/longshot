@@ -4431,7 +4431,7 @@ bool memory_capture_now(uint64_t value, uint64_t completed) {
 }
 
 bool mirror_make(Pool& pool);   // (below: bg_drain makes one over a mirror it takes in)
-bool mirror_fits(const Pool& p, uint64_t take);   // (below: and asks first whether it can)
+bool mirror_fits(uint64_t size, uint64_t heat, uint64_t take);   // (below: and asks first whether it can)
 void publish_cap_ranges();   // (below)
 namespace {
 
@@ -4547,6 +4547,7 @@ void bg_drain() {
         std::vector<std::map<uint64_t, Pool>::iterator> over;
         std::vector<import_grow::Import> spans;
         bool mirrored = false, wanted = false;   // (taken in: one with its mirror made; one whose mirror was wanted)
+        uint64_t heat = 0;                         // (theirs, the new pool's: mirror_fits and mirror_make ask by it)
         for (auto o = imported.lower_bound(p.hi); o != imported.begin();) {
             --o;
             if (o->second.hi <= p.lo) {
@@ -4554,17 +4555,24 @@ void bg_drain() {
                 continue;
             }
             const Pool& q = o->second;
+            const uint64_t q_heat = __atomic_load_n(&q.heat, __ATOMIC_RELAXED);
             over.push_back(o), spans.push_back({q.lo, q.hi, q.gpu_only, q.gpu_written, q.mstate == Pool::MIRROR_ON,
-                                                q.direct_write_value > mem_completed, q.direct_write_epoch == mirror_epoch});
-            mirrored |= q.mstate == Pool::MIRROR_ON, wanted |= q.mstate == Pool::MIRROR_WANTED;
+                                                q.direct_write_value > mem_completed, q.direct_write_epoch == mirror_epoch, q_heat});
+            mirrored |= q.mstate == Pool::MIRROR_ON, wanted |= q.mstate == Pool::MIRROR_WANTED, heat += q_heat;
         }
         // (over a mirror, the new pool's must be made before the old ones are retired: retired, the page table points at the
-        // import, guest memory the game's threads write for their next frames. mirror_fits asks what mirror_make would refuse
-        // before it allocates (the budget, the hot pools' share, RX_VK_MIRROR_TIGHT, over 1 GB) for the whole range; the old
-        // mirrors are kept to inherit, so retiring them gives no room back. Only a driver that refuses the VRAM is left, as
-        // at a binding's merge (pool_lookup): BeanBot's L1 on #3412)
-        const bool fits = !mirrored || !may_mirror || mirror_fits(p, p.hi - p.lo);
-        const import_grow::Take take = import_grow::takes_in(p.lo, p.hi, spans, async_grow_on(), may_mirror, fits);
+        // import, guest memory the game's threads write for their next frames. Where it would otherwise be taken in,
+        // mirror_fits asks what mirror_make would refuse before it allocates (the budget, the hot pools' share with the heat
+        // of what it takes in, RX_VK_MIRROR_TIGHT, over 1 GB) for the whole range; the old mirrors are kept to inherit, so
+        // retiring them gives no room back. Only a driver that refuses the VRAM is left, as at a binding's merge (pool_lookup):
+        // BeanBot's L1 on #3412. import_in_background asks the same before it sends, so a drop here is rare, not a loop)
+        import_grow::Take take = import_grow::takes_in(p.lo, p.hi, spans, async_grow_on(), may_mirror);
+        p.heat = heat;   // (not published yet: no other thread reads it)
+        bool fits = true;
+        if (take == import_grow::Take::kIn && mirrored) {   // (may_mirror: else kept for later)
+            fits = mirror_fits(p.hi - p.lo, heat, p.hi - p.lo);
+            if (!fits) take = import_grow::takes_in(p.lo, p.hi, spans, async_grow_on(), may_mirror, false);
+        }
         if (take == import_grow::Take::kLater) {
             st_bg_later++;
             later.emplace_back(lo, std::move(p));
@@ -4947,15 +4955,19 @@ bool import_in_background(uint64_t guest, uint64_t size) {
                 continue;
             }
             over.push_back({q.lo, q.hi, q.gpu_only, q.gpu_written, q.mstate == Pool::MIRROR_ON,
-                            q.direct_write_value > mem_completed});
+                            q.direct_write_value > mem_completed, q.direct_write_epoch == mirror_epoch,
+                            __atomic_load_n(&q.heat, __ATOMIC_RELAXED)});
         }
         return over;
     };
+    // (over a mirror: sent only where the new pool's mirror would fit, as the drain asks before it takes it in. Else the drain
+    // drops it and the next binding there sends it again; left to the synchronous path instead, as before growth)
+    const auto fits = [](uint64_t a, uint64_t b, uint64_t heat) { return mirror_fits(b - a, heat, b - a); };
     const auto held = [](uint64_t a, uint64_t b) {   // (ImportHolds, as import_on_hold reads it, without its thread's note)
         std::lock_guard lk(import_holds_mu);
         return !import_holds.allow(a, b, import_now_ms());
     };
-    const import_grow::Range g = import_grow::grow(lo, hi, async_grow_on(), import_grow::kMost, overlapping, held);
+    const import_grow::Range g = import_grow::grow(lo, hi, async_grow_on(), import_grow::kMost, overlapping, held, fits);
     const bool held_now = g.why == import_grow::Why::kHeld;
     if (g.why != import_grow::Why::kGrown && !held_now) {
         st_bg_grow_refused[(int)g.why]++;
@@ -4990,7 +5002,7 @@ bool import_in_background(uint64_t guest, uint64_t size) {
              "(wanted), %lld drains kept one for a "
              "binding (%lld after a lookup had waited for it); bindings next to "
              "one left to the replay thread: %lld the GPU wrote past its copy, %lld it wrote through its mirror, %lld it was "
-             "writing in place, %lld past %llu MB, %lld RX_VK_ASYNC_GROW=0; "
+             "writing in place, %lld past %llu MB, %lld its mirror would not fit, %lld RX_VK_ASYNC_GROW=0; "
              "%lld held after a refused import, nothing sent (served a copy where it could be read)",
              (long long)st_async_sent, (long long)st_async_copies, (long long)(st_async_bytes >> 20), (long long)st_async_reused,
              (long long)(st_async_late + st_async_unread), (long long)st_async_late, (long long)st_async_unread,
@@ -4998,7 +5010,7 @@ bool import_in_background(uint64_t guest, uint64_t size) {
              (long long)st_bg_mirror_failed,
              (long long)st_bg_later, (long long)st_bg_wait_later,
              refused(W::kGpuOnly), refused(W::kGpuWritten), refused(W::kWriting), refused(W::kTooLarge),
-             (unsigned long long)(import_grow::kMost >> 20), refused(W::kOff), refused(W::kHeld));
+             (unsigned long long)(import_grow::kMost >> 20), refused(W::kNoRoom), refused(W::kOff), refused(W::kHeld));
     }
     return true;
 }
@@ -7524,10 +7536,11 @@ void memory_begin_submission() {
     }
 }
 
-/// Whether a mirror of `take` bytes for the pool fits now: mirror_make's refusals before it allocates (bg_drain asks it before
-/// it retires a mirrored import, for the whole range: a sparse mirror takes no more, so one that fits there fits in
-/// mirror_make). (pools_mu held)
-bool mirror_fits(const Pool& p, uint64_t take) {
+/// Whether a mirror of `take` bytes, for a pool of `size` bytes and that heat, fits now: mirror_make's refusals before it
+/// allocates. bg_drain asks it before it retires a mirrored import, and import_in_background before it sends one grown over
+/// a mirror, for the whole range: a sparse mirror takes no more, so one that fits there fits in mirror_make (stricter than
+/// mirror_make where the sparse mirror would be smaller: such a range is left to the synchronous path). (pools_mu held)
+bool mirror_fits(uint64_t size, uint64_t heat, uint64_t take) {
     // (longshot: RX_VK_MIRROR_TIGHT=1, none while VRAM is 90% full. Off: 8 GB cards sit there all the time, and without their mirrors
     // the GPU read game memory over PCIe)
     static const bool tight_rule = env_on("RX_VK_MIRROR_TIGHT") || dev.policy.mirror_small;   // (device_policy.h)
@@ -7536,9 +7549,8 @@ bool mirror_fits(const Pool& p, uint64_t take) {
     // (longshot) the last mirror_small_pct (70) % of the budget only for a pool the GPU binds much (its heat, at least
     // mirror_hot_mb (64) MB of bound bytes, decayed: mirror_hot_bytes). Holding only the pools under 32 MB to 70 %, pools of
     // 44 to 68 MB took the rest before the 132 MB one
-    const bool small_full = mirror_heat_on() && __atomic_load_n(&p.heat, __ATOMIC_RELAXED) < mirror_hot_bytes() &&
-                            mirror_bytes + take > mirror_small_cap();
-    return !(mirror_bytes + take > mirror_budget() || p.hi - p.lo > (1ull << 30) || tight || small_full);
+    const bool small_full = mirror_heat_on() && heat < mirror_hot_bytes() && mirror_bytes + take > mirror_small_cap();
+    return !(mirror_bytes + take > mirror_budget() || size > (1ull << 30) || tight || small_full);
 }
 
 /// A pool's mirror made, filled in the recording's upload command buffer: all of it, then the pages a capture holds
@@ -7572,7 +7584,7 @@ bool mirror_make(Pool& pool) {
                 take = (uint64_t)std::count(live.begin(), live.end(), (uint8_t)1) * sparse_req.alignment;
             }
         }
-        if (!mirror_fits(*p, take)) {
+        if (!mirror_fits(n, __atomic_load_n(&p->heat, __ATOMIC_RELAXED), take)) {
             if (sparse_buf) sparse_buffer_unused(sparse_buf, n, sparse_req, spare_after);
             p->mstate = n > (1ull << 30) ? Pool::MIRROR_REFUSED : Pool::MIRROR_NONE;
             static int logged;

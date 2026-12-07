@@ -66,10 +66,10 @@ def source_checks(src):
     # (held: the copy served, nothing sent, after the copy's own refusal)
     in_order("vk_memory.cpp: import_in_background()", send, [
         "over.push_back({q.lo, q.hi, q.gpu_only, q.gpu_written, " + MIRRORED + ",",
-        "q.direct_write_value > mem_completed});",
+        "q.direct_write_value > mem_completed, q.direct_write_epoch == mirror_epoch,",
         "std::lock_guard lk(import_holds_mu);",
         "return !import_holds.allow(a, b, import_now_ms());",
-        "const import_grow::Range g = import_grow::grow(lo, hi, async_grow_on(), import_grow::kMost, overlapping, held);",
+        "const import_grow::Range g = import_grow::grow(lo, hi, async_grow_on(), import_grow::kMost, overlapping, held, fits);",
         "const bool held_now = g.why == import_grow::Why::kHeld;",
         "if (g.why != import_grow::Why::kGrown && !held_now) {",
         "st_bg_grow_refused[(int)g.why]++;",
@@ -113,10 +113,15 @@ def source_checks(src):
         "if (imp != imported.end() && imp->second.hi >= p.hi) {",
         "over.push_back(o), spans.push_back({q.lo, q.hi, q.gpu_only, q.gpu_written,",
         MIRRORED + ",",
-        "q.direct_write_value > mem_completed, q.direct_write_epoch == mirror_epoch});",
-        # (BeanBot's L1 on #3412: whether the new mirror fits is asked before anything is retired, and takes_in decides by it)
-        "const bool fits = !mirrored || !may_mirror || mirror_fits(p, p.hi - p.lo);",
-        "const import_grow::Take take = import_grow::takes_in(p.lo, p.hi, spans, async_grow_on(), may_mirror, fits);",
+        "q.direct_write_value > mem_completed, q.direct_write_epoch == mirror_epoch, q_heat});",
+        "heat += q_heat;",
+        # (BeanBot's L1 on #3412: whether the new mirror fits is asked before anything is retired, where it would be taken in,
+        # with the heat of what it takes in, and takes_in decides by it)
+        "import_grow::Take take = import_grow::takes_in(p.lo, p.hi, spans, async_grow_on(), may_mirror);",
+        "p.heat = heat;",
+        "if (take == import_grow::Take::kIn && mirrored) {",
+        "fits = mirror_fits(p.hi - p.lo, heat, p.hi - p.lo);",
+        "if (!fits) take = import_grow::takes_in(p.lo, p.hi, spans, async_grow_on(), may_mirror, false);",
         "if (take == import_grow::Take::kLater) {",
         "later.emplace_back(lo, std::move(p));",
         "if (take == import_grow::Take::kDrop) {",
@@ -139,12 +144,23 @@ def source_checks(src):
     ])
     # (mirror_make refuses by mirror_fits alone before it allocates: what the drain asked is what it is refused by)
     make = block(memory, "bool mirror_make(Pool& pool) {")
-    if "if (!mirror_fits(*p, take)) {" not in make or "mirror_budget()" in make.split("if (!mirror_fits(*p, take)) {")[0]:
+    asked = "if (!mirror_fits(n, __atomic_load_n(&p->heat, __ATOMIC_RELAXED), take)) {"
+    if asked not in make or "mirror_budget()" in make.split(asked)[0]:
         raise SystemExit("FAIL: mirror_make does not refuse by mirror_fits before it allocates")
-    fits = block(memory, "bool mirror_fits(const Pool& p, uint64_t take) {")
-    for rule in ("mirror_bytes + take > mirror_budget()", "p.hi - p.lo > (1ull << 30)", "tight", "small_full"):
+    fits = block(memory, "bool mirror_fits(uint64_t size, uint64_t heat, uint64_t take) {")
+    for rule in ("mirror_bytes + take > mirror_budget()", "size > (1ull << 30)", "tight", "heat < mirror_hot_bytes()",
+                 "small_full"):
         if rule not in fits:
             raise SystemExit("FAIL: mirror_fits does not ask " + rule)
+    # (the cold review of the L1 fix: a range grown over a mirror is sent only where its mirror would fit, as the drain asks;
+    # else the drain dropped it and the next binding sent it again)
+    background = block(memory, "bool import_in_background(uint64_t guest, uint64_t size) {")
+    in_order("vk_memory.cpp: import_in_background()", background, [
+        "q.direct_write_value > mem_completed, q.direct_write_epoch == mirror_epoch,",
+        "__atomic_load_n(&q.heat, __ATOMIC_RELAXED)});",
+        "const auto fits = [](uint64_t a, uint64_t b, uint64_t heat) { return mirror_fits(b - a, heat, b - a); };",
+        "import_grow::grow(lo, hi, async_grow_on(), import_grow::kMost, overlapping, held, fits);",
+    ])
     # (BeanBot's L2 on #3412: a store through a storage texel buffer notes its part, mirror_make's guard, as note_direct_write)
     texel_pool = block(memory, "BufferRef gpu_buffer(uint64_t gpu, uint64_t size, bool written) {")
     if ("if (written) p->direct_write_value = std::max(p->direct_write_value, mem_rec_value), p->direct_write_epoch = mirror_epoch;"

@@ -30,17 +30,19 @@ struct GuestProgram { uint64_t serial; uint32_t nstage; nvn_stage_data sd[6]; };
 struct NvnState { GuestProgram prog; };
 struct Program { bool failed = false; std::atomic<bool> ready{false}; };
 struct { bool native_mma = false; } dev;
+int guest_read(uint64_t p, void* out, uint64_t n);
 struct Guest {
     std::vector<uint8_t> ctl = std::vector<uint8_t>(kControlSize);
     std::vector<uint8_t> data = std::vector<uint8_t>(128);
     bool readable = true;
-    bool gpu_read(uint64_t p, void* out, size_t n) const {
-        const auto& bytes = (p & 1) ? ctl : data;
-        if (!readable || !p || n > bytes.size()) return false;
-        std::memcpy(out, bytes.data(), n);
-        return true;
-    }
+    int (*gpu_read)(uint64_t p, void* out, uint64_t n) = guest_read;   // (MkwVkHost's, which read_stage_bytes takes)
 } guest;
+int guest_read(uint64_t p, void* out, uint64_t n) {
+    const auto& bytes = (p & 1) ? guest.ctl : guest.data;
+    if (!guest.readable || !p || n > bytes.size()) return 0;
+    std::memcpy(out, bytes.data(), n);
+    return 1;
+}
 auto* host = &guest;
 bool control_end(const uint8_t* ctl, uint32_t* end) {
     *end = uint32_t(guest.data.size());

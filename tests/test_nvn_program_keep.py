@@ -5,13 +5,15 @@ release).
 Pieces of the real source, linked into one program: host/nvn_native.c's recording (BeginRecording, nvnCommandBufferBindProgram,
 the deferred texture binds, inline_recording, EndRecording's recording_copy), the programs' serials a recording binds (rec_prog,
 flatten's, nvn_program_bound), nvnProgramSetShaders (set_shaders: the old serial's release, then a new one), the submit (with
-submit_handle's copies) and the dead copies' list, compiled as C (--cc); gpu/vk/vk_shader.cpp's code by serial (read_stage_bytes,
-lower_stage, read_live_code, codes_of, the kept code, program_released, program_keep, program_kept_drop) and gpu/vk/vk_replay.cpp's
+submit_handle's copies), the dead copies' list, the virtual pools' maps and nvn_gpu_snapshot, compiled as C (--cc);
+gpu/vk/vk_shader.cpp's code by serial (read_stage_bytes, dump_stage_bytes, lower_stage, read_live_code, codes_of, the kept code,
+program_released, program_keep, kept_control, program_kept_drop), gpu/vk/vk_bank.cpp's cs_layout and gpu/vk/vk_replay.cpp's
 NOP_BIND_PROGRAM case, the programs bound after their release (release_rebound, which a present calls), do_program_released and
 program_released_locked (the renderer's nvn_program_released), compiled as C++ (--cxx). The fixture's own: the lowering (a stage's
 code is two tags, one from its code and one from its control section), the queue the replay takes in order (submits and program
-releases, replayed when a case says: the render thread behind the game), a copy's death (AddControlMemory over its block). Cases,
-one child process each:
+releases, replayed when a case says: the render thread behind the game), a copy's death (AddControlMemory over its block),
+hos_mem_copy_out (a copy of guest memory, failing over pages a case gave back, and trying a remap while it copies). Cases, one
+child process each:
 
   - reuse: a recording binds the program; its command buffer records again; the game sets the program's shaders again (the old
     serial released) and writes other code and another control section where the old ones were; then it submits the recording.
@@ -30,9 +32,23 @@ one child process each:
     the copy's block), its draw uses the old code, and the code goes once the replay passed the copy's submission.
   - race: the replay reads the program's code for its first draw (no release yet, nothing kept), and the game's thread releases
     the program and writes its memory during that read: the draw uses the bytes read at the release.
-  - torn: during the first draw's read of the program, the game writes its control section (it no longer reads as one) and
-    releases it: the read at the release fails and keeps nothing, the draw keeps what its own read found, and a draw after the
-    release (the recording again) uses the code the first draw made.
+  - torn: the recording is drawn once; the game writes the program's control section (it no longer reads as one) and releases
+    it: the read at the release fails, and the draw after the release (the recording again) uses the code the first draw made.
+  - partial: a program of two stages; a recording binds it (no draw); the game writes one stage's control section (it no longer
+    reads as one), releases the program and writes both stages' memory again: the draw uses the other stage's code read at the
+    release and has no code for the one that did not read (no read of its memory at the replay).
+  - gone: the game gives the program's code pages back, then releases it (a recording binds it), then uses that memory again:
+    the read at the release neither commits the pages nor reads zeros as code, and the draw has no code for the stage.
+  - vmap: the program's code in a virtual pool, across two pages apart in guest memory: the read at the release copies it with
+    the pool's mapping held (a remap tried during each copy cannot run), and a remap after the release changes nothing drawn.
+  - collide: a queue's state binds the program; then a recording binds a program 65536 serials later and one 65536 serials
+    earlier (the same count slot), all let go; then the program is released: kept, and the queue's draw uses the old code.
+  - compute: a compute program, released after a recording bound it, its control section then written with another layout: the
+    first dispatch after the release has the code and the buffer layout of the control section read at the release.
+  - evicted: the replay forgot the release (4096 releases since: PR 3346's rebound skips the bind); the draw after the release
+    makes the code by serial from the kept bytes, and the present that lets the kept bytes go lets that code go too.
+  - dump: with RX_VK_DUMP_STAGES (a directory in the check's own temporary one), the read at the release writes no file; the
+    draw's lowering writes the stage's.
   - queue: a recording binds the program (no draw); the replay passes it, the queue's state has the program bound, and the
     recording is let go; then the game releases the program and writes its memory. A draw on the queue's state with no new bind
     after a present uses the old code: a program a recording bound once is kept at its release, and the kept code stays while a
@@ -43,14 +59,17 @@ one child process each:
   - abandoned (negative control): a recording binds the program and its command buffer begins again before the recording's end:
     nothing binds the program at its release, nothing kept past the next present.
 
-Broken builds, one per change, each must fail its case on the program's own code or memory, as the build says: the bind's serial
-not counted, EndRecording's copy not taking the recording's serials, a recording begun again not letting its serials go, an
-inlined recording's serials not the caller's, a let-go copy's serials not let go, a submit's copy without the recording's
-serials, the code kept whether a recording binds the program or not, program_released not keeping the code the draws made, the
-kept code never let go, let go while a queue's state binds it, kept while a recording that bound it once is let go, the
-program a recording bound once not noted, the renderer's release not keeping the code, the present not letting it go, the kept
-code never taken, a live read raced by the release taken, a submit's copy counted after the copy, a release whose read failed
-kept, the draws' code not kept when the release's read failed.
+Broken builds, one per change, each must fail its case on the program's own code, memory, count or files, as the build says: the
+bind's serial not counted, EndRecording's copy not taking the recording's serials, a recording begun again not letting its
+serials go, an inlined recording's serials not the caller's, a let-go copy's serials not let go, a submit's copy without the
+recording's serials, the code kept whether a recording binds the program or not, program_released not keeping the code the draws
+made, the kept code never let go, let go while a queue's state binds it, kept while a recording that bound it once is let go,
+the program a recording bound once not noted, the renderer's release not keeping the code, the present not letting it go, the
+kept code never taken, a live read raced by the release taken, a submit's copy counted after the copy, a stage that did not read
+at the release losing the others (nothing kept), the bound-once note matching one serial only, that note the last serial bound
+and not the highest, the kept control section not taken for a compute layout, the release read by gpu_read (faults in, commits
+and reads given-back pages; no virtual pool), the release's copy without the pool's mapping held, the code by serial left when
+the kept code goes, the release's read writing a dump.
 
 python -I -B tests/test_nvn_program_keep.py [--cc clang] [--cxx clang++]   (links with --cxx)
 """
@@ -85,6 +104,7 @@ HOST = r'''#include <stdarg.h>
 typedef struct { uint64_t x[32]; } Ctx;
 #define RET(v) (c->x[0] = (uint64_t)(v))
 #define WINDOW 0x100000ull
+#define HOS_SYSTEM_BASE 0x1000ull   /* (the fixture's guest window: nvn_gpu_snapshot's floor) */
 uint8_t *fx_mem;
 #define A64_MEM fx_mem
 static void *hos_guest_range(uint64_t a, uint64_t n) { return a < WINDOW && n <= WINDOW - a ? fx_mem + a : NULL; }
@@ -118,6 +138,7 @@ int nvn_gpu_read(uint64_t gpu, void *dst, uint64_t n) {   /* (the fixture's GPU 
     memcpy(dst, fx_mem + gpu, n);
     return 1;
 }
+int hos_mem_copy_out(uint64_t a, void *dst, uint64_t n);   /* (game_guest.c's: below) */
 
 /* ---- the back end: the replay's queue (replay.cpp), submits and program releases in order ---- */
 void fx_push(const uint64_t *h, int n);
@@ -129,7 +150,8 @@ uint64_t rx_nvn_replayed(void) { return fx_replayed; }
 void program_released_locked_c(const nvn_prog *p);   /* (the renderer's nvn_program_released: replay.cpp) */
 void rx_nvn_program_released(const nvn_prog *p) { program_released_locked_c(p); }
 void rx_nvn_program_created(const nvn_prog *p) { (void)p; }
-static uint64_t new_serial(void) { static uint64_t n = 0x10; return ++n; }
+uint64_t fx_serial = 0x10;   /* (a case may skip serials) */
+static uint64_t new_serial(void) { return ++fx_serial; }
 static void dump_stage(uint64_t code, uint64_t ctl) { (void)code, (void)ctl; }
 void (*fx_away)(void);   /* (a case's, once: another thread, between a submission's resolve and its push) */
 static int hos_vcore_away(void) { void (*f)(void) = fx_away; fx_away = NULL; if (f) f(); return 0; }
@@ -159,6 +181,30 @@ static void pool_put(void *b, unsigned cls) { (void)cls; free(b); }
 static cmd_rec host_rec;
 static cmd_rec *cmd_host(nvn_cmd *o) { (void)o; return &host_rec; }
 @NVN@
+#undef vmap_lock   /* (a broken build's) */
+int fx_remap_check, fx_remapped;   /* (a case's: another thread tries a remap during each copy) */
+uint64_t fx_gone_at, fx_gone_n;   /* (a case's: guest bytes the game gave back, which a copy that commits nothing fails on) */
+int hos_mem_copy_out(uint64_t a, void *dst, uint64_t n) {
+    if (fx_remap_check && TryAcquireSRWLockExclusive(&vmap_lock)) fx_remapped = 1, ReleaseSRWLockExclusive(&vmap_lock);
+    if (fx_gone_n && a < fx_gone_at + fx_gone_n && fx_gone_at < a + n) return 0;
+    const void *src = hos_guest_range(a, n);
+    if (!src) return 0;
+    memcpy(dst, src, n);
+    return 1;
+}
+static uint64_t fx_vpage[2];
+static uint32_t fx_vrun[2];
+static struct nvn_vmap fx_vm;
+void fx_vmap(uint64_t g0, uint64_t g1) {   /* (a virtual pool of two pages at VBASE, each a run of its own) */
+    fx_vpage[0] = g0, fx_vpage[1] = g1, fx_vrun[0] = fx_vrun[1] = 1;
+    fx_vm.gpu = VBASE, fx_vm.size = 2 * VPAGE, fx_vm.page = fx_vpage, fx_vm.run = fx_vrun, fx_vm.next = NULL;
+    vmaps = &fx_vm;
+}
+void fx_vmap_page(int i, uint64_t g) {   /* (a remap, under the lock as nvnMemoryPoolMapVirtual's) */
+    AcquireSRWLockExclusive(&vmap_lock);
+    fx_vpage[i] = g;
+    ReleaseSRWLockExclusive(&vmap_lock);
+}
 static uint64_t fx_watch;
 static int32_t fx_refs_at;
 static void fx_note_refs(void) { fx_refs_at = prog_refs[fx_watch % PROG_SLOTS]; }
@@ -173,12 +219,14 @@ static void check_handle(uint64_t h) {
 #define LIST_G 0x3000ull   /* (the submit's handle array) */
 #define TEX_G 0x4000ull    /* (the deferred binds' array) */
 #define PROG_G 0x6000ull   /* (the program object) */
+#define PROG2_G 0x6200ull  /* (two more: REPLAY's PROG2_G, PROG3_G) */
+#define PROG3_G 0x6400ull
 #define SD_G 0x6800ull     /* (nvnProgramSetShaders' stage array) */
 void fx_open(void) {
     fx_mem = (uint8_t *)calloc(1, WINDOW);
     if (!fx_mem) exit(4);
-    nvn_prog *p = (nvn_prog *)(fx_mem + PROG_G);
-    p->magic = 0x474f5250;   /* (nvnProgramInitialize's) */
+    const uint64_t objs[] = {PROG_G, PROG2_G, PROG3_G};
+    for (int i = 0; i < 3; i++) ((nvn_prog *)(fx_mem + objs[i]))->magic = 0x474f5250;   /* (nvnProgramInitialize's) */
 }
 nvn_prog *fx_prog(void) { return (nvn_prog *)(fx_mem + PROG_G); }
 void fx_stage(uint64_t code, uint64_t ctl, uint32_t code_tag, uint32_t ctl_tag) {   /* (a vertex stage: control section, code) */
@@ -192,14 +240,18 @@ void fx_stage(uint64_t code, uint64_t ctl, uint32_t code_tag, uint32_t ctl_tag) 
     memset(fx_mem + code, 0, end);
     memcpy(fx_mem + code, &code_tag, 4);
 }
-uint64_t fx_set_shaders(uint64_t code, uint64_t ctl) {   /* (the game's nvnProgramSetShaders, one stage): the new serial */
+uint64_t fx_set_shaders_obj(uint64_t obj, int n, const uint64_t *sd) {   /* (the game's nvnProgramSetShaders: n code, control
+                                                                              pairs): the new serial */
     Ctx c;
     memset(&c, 0, sizeof c);
-    memcpy(fx_mem + SD_G, &code, 8);
-    memcpy(fx_mem + SD_G + 8, &ctl, 8);
-    c.x[0] = PROG_G, c.x[1] = 1, c.x[2] = SD_G;
+    memcpy(fx_mem + SD_G, sd, 16 * (size_t)n);
+    c.x[0] = obj, c.x[1] = (uint64_t)n, c.x[2] = SD_G;
     n_nvnProgramSetShaders(&c, NULL);
-    return fx_prog()->serial;
+    return ((nvn_prog *)(fx_mem + obj))->serial;
+}
+uint64_t fx_set_shaders(uint64_t code, uint64_t ctl) {   /* (the program object's, one stage) */
+    const uint64_t sd[2] = {code, ctl};
+    return fx_set_shaders_obj(PROG_G, 1, sd);
 }
 void fx_arrays(uint64_t k) {   /* (the game fills its deferred binds' array: two handles of the value k) */
     uint64_t *t = (uint64_t *)(fx_mem + TEX_G);
@@ -210,10 +262,11 @@ static void fx_begin(Ctx *c) {
     c->x[0] = CMD_G;
     n_nvnCommandBufferBeginRecording(c, NULL);
 }
-static void fx_bind(Ctx *c) {
-    c->x[0] = CMD_G, c->x[1] = PROG_G, c->x[2] = 0x1f;
+static void fx_bind_obj(Ctx *c, uint64_t obj) {
+    c->x[0] = CMD_G, c->x[1] = obj, c->x[2] = 0x1f;
     n_nvnCommandBufferBindProgram(c, NULL);
 }
+static void fx_bind(Ctx *c) { fx_bind_obj(c, PROG_G); }
 static uint64_t fx_end(void) {   /* (EndRecording's END and copy; the live set and control memory are not the case's) */
     nvn_cmd *o = (nvn_cmd *)(fx_mem + CMD_G);
     put_hdr(cmd_alloc(o, 8), NOP_END, 8);
@@ -232,6 +285,7 @@ uint64_t fx_record(int deferred) {   /* (a program bind, and with deferred: defe
     return fx_end();
 }
 uint64_t fx_record_none(void) { Ctx c; fx_begin(&c); return fx_end(); }
+uint64_t fx_record_prog(uint64_t obj) { Ctx c; fx_begin(&c); fx_bind_obj(&c, obj); return fx_end(); }   /* (another program's bind) */
 uint64_t fx_record_calling(uint64_t called) {   /* (CallCommands of a recording) */
     Ctx c;
     fx_begin(&c);
@@ -263,6 +317,7 @@ void fx_free_dead(void) {
 REPLAY = r'''#include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdint>
@@ -270,6 +325,7 @@ REPLAY = r'''#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -284,6 +340,13 @@ void fx_open(void);
 nvn_prog *fx_prog(void);
 void fx_stage(uint64_t code, uint64_t ctl, uint32_t code_tag, uint32_t ctl_tag);
 uint64_t fx_set_shaders(uint64_t code, uint64_t ctl);
+uint64_t fx_set_shaders_obj(uint64_t obj, int n, const uint64_t *sd);
+uint64_t fx_record_prog(uint64_t obj);
+extern uint64_t fx_serial;
+extern int fx_remap_check, fx_remapped;
+extern uint64_t fx_gone_at, fx_gone_n;
+void fx_vmap(uint64_t g0, uint64_t g1);
+void fx_vmap_page(int i, uint64_t g);
 void fx_arrays(uint64_t k);
 uint64_t fx_record(int deferred);
 uint64_t fx_record_none(void);
@@ -301,14 +364,17 @@ int32_t fx_refs_at_copy(void);
 extern uint64_t fx_pushed, fx_replayed;
 int nvn_gpu_read(uint64_t gpu, void *dst, uint64_t n);
 int nvn_program_bound(uint64_t serial);
+int nvn_gpu_snapshot(uint64_t gpu, void *dst, uint64_t n);
 }
+constexpr uint64_t PROG_G = 0x6000, PROG2_G = 0x6200, PROG3_G = 0x6400;   // (HOST's program objects)
 
-// ---- what the cut code reads of the renderer: the host's two calls, the device, the log ----
+// ---- what the cut code reads of the renderer: the host's three calls, the device, the log ----
 struct FxHost {
     int (*gpu_read)(uint64_t gpu, void *dst, uint64_t n);
     int (*nvn_program_bound)(uint64_t serial);
+    int (*nvn_gpu_snapshot)(uint64_t gpu, void *dst, uint64_t n);
 };
-static const FxHost fx_host{nvn_gpu_read, nvn_program_bound};
+static const FxHost fx_host{nvn_gpu_read, nvn_program_bound, nvn_gpu_snapshot};
 static const FxHost *host = &fx_host;
 static struct { bool native_mma = false; } dev;
 constexpr int kNvnStages = 8;
@@ -343,12 +409,15 @@ struct State {
     nvn_prog prog{};
     bool has_prog = false;
     uint64_t bind_gen = 0;
+    uint32_t cs_push_n = 0;
 };
 using NvnState = State;
 static State state;   // (the replay's: the default queue's state and the others')
 static std::unordered_map<uint64_t, State> qstates;
 @CODES@
 @RELEASED@
+static const uint8_t *seed_cs_control = nullptr;   // (vk_bank.cpp's: none here)
+@BANK@
 static std::mutex replay_mu;
 @PAYLOAD@
 @DO_RELEASED@
@@ -417,19 +486,31 @@ static size_t kept_n() {
 }
 static int fails;
 #define CHECK(x, ...) do { if (!(x)) { std::printf(__VA_ARGS__); std::printf("\n"); fails++; } } while (0)
-static void draws(uint32_t code_tag, uint32_t ctl_tag, const char *which) {   // (a draw now: the bound program's vertex stage)
+static const Code *stage_code(int st) {   // (a draw now: the bound program's code of that stage; shader_mu held)
+    const Code *found = nullptr;
+    for (const auto &c : codes_of(state))
+        if (c->stage == st) found = c.get();
+    return found;
+}
+static void draws(uint32_t code_tag, uint32_t ctl_tag, const char *which, int st = 0) {   // (the vertex stage, or st's)
     std::lock_guard lk(shader_mu);
-    const auto &cs = codes_of(state);
-    const Code *vs = nullptr;
-    for (const auto &c : cs)
-        if (c->stage == 0) vs = c.get();
+    const Code *vs = stage_code(st);
     CHECK(state.has_prog && vs && vs->code_tag == code_tag && vs->ctl_tag == ctl_tag,
           "FAIL: own code: %s uses program %#llx's code %#x and control section %#x, the bind's were %#x and %#x", which,
           (unsigned long long)state.prog.serial, vs ? vs->code_tag : 0, vs ? vs->ctl_tag : 0, code_tag, ctl_tag);
 }
+static void draws_none(int st, const char *which) {   // (no code of that stage: none read at the release, none from memory now)
+    std::lock_guard lk(shader_mu);
+    const Code *c = stage_code(st);
+    CHECK(state.has_prog && !c, "FAIL: own code: %s uses program %#llx's stage %d code %#x and control section %#x, read from memory "
+          "the game wrote or gave back", which, (unsigned long long)state.prog.serial, st, c ? c->code_tag : 0, c ? c->ctl_tag : 0);
+}
 
-constexpr uint64_t A_CODE = 0x10000, A_CTL = 0x11000, B_CODE = 0x12000, B_CTL = 0x13000;
-constexpr uint32_t A_TAG = 0xa0a0, A_CTL_TAG = 0xac0c, JUNK = 0xdead, JUNK_CTL = 0xdec0, B_TAG = 0xb0b0, B_CTL_TAG = 0xbc0c;
+constexpr uint64_t A_CODE = 0x10000, A_CTL = 0x11000, B_CODE = 0x12000, B_CTL = 0x13000, C_CODE = 0x14000, C_CTL = 0x15000,
+                   D_CODE = 0x16000, D_CTL = 0x17000;
+constexpr uint32_t A_TAG = 0xa0a0, A_CTL_TAG = 0xac0c, JUNK = 0xdead, JUNK_CTL = 0xdec0, B_TAG = 0xb0b0, B_CTL_TAG = 0xbc0c,
+                   C_TAG = 0xc0c0, C_CTL_TAG = 0xcc0c, D_TAG = 0xd0d0, D_CTL_TAG = 0xdc0c;
+static void stage_type(uint64_t ctl, uint16_t st) { std::memcpy(fx_mem + ctl + 0x56, &st, 2); }   // (4 fragment, 5 compute)
 
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
@@ -485,14 +566,16 @@ int main(int argc, char **argv) {
         fx_away = [] { fx_kill(r); };   // (another thread adds its control memory again, after this submit's copy, before its push)
         fx_watch_copy(a);   // (the program's count when flatten takes the copy's block)
         fx_submit(r);   // (a copy: the first waits, the arrays changed)
-        CHECK(keep_off() || fx_refs_at_copy() == 2, "FAIL: own code: the program's count was %d when the copy was made, 2 wanted (the recording's and "
-              "the copy's): a let-go of the recording before the copy's count would let the kept code go", (int)fx_refs_at_copy());
         CHECK(fx_pushed == 3 && jobs.back().kind == JOB_SUBMIT && jobs.back().h.size() == 1 && jobs.back().h[0] != r,
               "FAIL: the third submission does not replay a copy (%llu pushed, %zu jobs, the last %d with %zu handles, %#llx)",
               (unsigned long long)fx_pushed, jobs.size(), jobs.empty() ? -1 : (int)jobs.back().kind,
               jobs.empty() ? (size_t)0 : jobs.back().h.size(),
               jobs.empty() || jobs.back().h.empty() ? 0ull : (unsigned long long)jobs.back().h[0]);
         if (fails) return 1;
+        // (the count when flatten took the copy's block; the copy's draw below is checked either way)
+        CHECK(keep_off() || fx_refs_at_copy() == 2, "FAIL: own count: the program's count was %d when the copy was made, 2 wanted (the "
+              "recording's and the copy's): a let-go of the recording before the copy's count would let the kept code go",
+              (int)fx_refs_at_copy());
         replay_until(1);
         draws(A_TAG, A_CTL_TAG, "the first submission's draw");
         replay_until(2);   // (the release, then the other recording: the queue's state binds the new program)
@@ -544,14 +627,9 @@ int main(int argc, char **argv) {
         const uint64_t r = fx_record(0);
         fx_submit(r);
         replay_until(1);
-        fx_read_at = A_CODE;   // (the game's thread, while the replay reads the program's code for the first draw:)
-        fx_on_read = [] {
-            std::memset(fx_mem + A_CTL, 0, 4);   // (its control section written: no longer one)
-            fx_set_shaders(B_CODE, B_CTL);   // (then the program released: its read at the release fails)
-        };
-        draws(A_TAG, A_CTL_TAG, "the first draw, the program's control section written and the program released during its read");
-        CHECK(!fx_on_read, "FAIL: the first draw did not read the program's code");
-        CHECK(kept_n() == 0, "FAIL: own memory: %zu programs' code kept from a read at the release that failed", kept_n());
+        draws(A_TAG, A_CTL_TAG, "the first draw");
+        std::memset(fx_mem + A_CTL, 0, 4);   // (its control section written: no longer one)
+        fx_set_shaders(B_CODE, B_CTL);   // (then the program released: its read at the release fails)
         fx_submit(r);
         replay_until(2);   // (the release, then the recording again)
         draws(A_TAG, A_CTL_TAG, "the draw after the release whose read failed");
@@ -577,6 +655,148 @@ int main(int argc, char **argv) {
         if (!fails) std::printf("PASS: %s: the kept code stays while the queue's state binds the program\n", k);
         return fails ? 1 : 0;
     }
+    if (!std::strcmp(k, "partial")) {
+        fx_stage(C_CODE, C_CTL, C_TAG, C_CTL_TAG);
+        stage_type(C_CTL, 4);
+        const uint64_t sd[4] = {A_CODE, A_CTL, C_CODE, C_CTL};
+        fx_set_shaders_obj(PROG_G, 2, sd);   // (vertex A, fragment C)
+        const uint64_t r = fx_record(0);   // (a bind, no draw)
+        std::memset(fx_mem + C_CTL, 0, 4);   // (C's control section written before the release: it does not read then)
+        fx_set_shaders(B_CODE, B_CTL);
+        fx_stage(A_CODE, A_CTL, JUNK, JUNK_CTL);   // (both stages' memory written again, each a stage again)
+        fx_stage(C_CODE, C_CTL, JUNK, JUNK_CTL);
+        stage_type(C_CTL, 4);
+        fx_submit(r);
+        replay_until(1);
+        draws(A_TAG, A_CTL_TAG, "the draw after the release, its vertex stage read at the release");
+        draws_none(4, "the draw after the release, its fragment stage not read at the release");
+        if (!fails) std::printf("PASS: %s: a stage that did not read at the release has no code, the others theirs\n", k);
+        return fails ? 1 : 0;
+    }
+    if (!std::strcmp(k, "gone")) {
+        const uint64_t r = fx_record(0);   // (a bind, no draw)
+        std::memset(fx_mem + A_CODE, 0, 0x100);   // (the game gives the code's pages back: a touch commits zeros, and a copy that
+        fx_gone_at = A_CODE, fx_gone_n = 0x100;   //  neither faults nor commits fails)
+        fx_set_shaders(B_CODE, B_CTL);
+        fx_gone_n = 0;
+        fx_stage(A_CODE, A_CTL, JUNK, JUNK_CTL);   // (then the memory used again)
+        fx_submit(r);
+        replay_until(1);
+        draws_none(0, "the draw after the release of a program whose code the game gave back before it");
+        if (!fails) std::printf("PASS: %s: code given back before the release is neither read as zeros nor read again\n", k);
+        return fails ? 1 : 0;
+    }
+    if (!std::strcmp(k, "vmap")) {
+        constexpr uint64_t G0 = 0x20000, G1 = 0x40000, VCODE = 0x10000000000ull + 0x10000 - 0x80;   // (VBASE + a page - 0x80)
+        fx_vmap(G0, G1);
+        fx_stage(G0 + 0x10000 - 0x80, A_CTL, A_TAG, A_CTL_TAG);   // (the code's first half at page 0's end, its tag first)
+        const uint64_t sd[2] = {VCODE, A_CTL};
+        fx_set_shaders_obj(PROG_G, 1, sd);
+        const uint64_t r = fx_record(0);
+        fx_remap_check = 1;   // (another thread tries a remap during each copy of the release's read)
+        fx_set_shaders(B_CODE, B_CTL);
+        fx_remap_check = 0;
+        CHECK(!fx_remapped, "FAIL: own code: a remap of the virtual pool ran during the release's copy of the program's code");
+        fx_stage(0x60000 + 0x10000 - 0x80, A_CTL, JUNK, JUNK_CTL);   // (then the pool remapped over other code)
+        fx_vmap_page(0, 0x60000);
+        fx_submit(r);
+        replay_until(1);
+        draws(A_TAG, A_CTL_TAG, "the draw after the release and a remap of the program's virtual pool");
+        if (!fails) std::printf("PASS: %s: a virtual pool's code is read at the release with its mapping held\n", k);
+        return fails ? 1 : 0;
+    }
+    if (!std::strcmp(k, "collide")) {
+        const uint64_t sd[2] = {B_CODE, B_CTL};
+        const uint64_t older = fx_set_shaders_obj(PROG2_G, 1, sd);
+        fx_serial = older + 65536 - 1;   // (the next serial shares its count slot)
+        const uint64_t p = fx_set_shaders(A_CODE, A_CTL);
+        const uint64_t r = fx_record(0);
+        fx_submit(r);
+        replay_until(1);   // (the queue's state binds p, no draw)
+        fx_kill(r);
+        fx_free_dead();
+        fx_serial = p + 65536 - 1;
+        const uint64_t newer = fx_set_shaders_obj(PROG3_G, 1, sd);
+        uint64_t h = fx_record_prog(PROG3_G);   // (a recording binds the newer one, then the older: let go unsubmitted)
+        fx_kill(h);
+        h = fx_record_prog(PROG2_G);
+        fx_kill(h);
+        fx_free_dead();
+        CHECK(newer % 65536 == p % 65536 && older % 65536 == p % 65536, "FAIL: the serials %#llx, %#llx and %#llx do not share a slot",
+              (unsigned long long)older, (unsigned long long)p, (unsigned long long)newer);
+        fx_set_shaders(B_CODE, B_CTL);   // (p released: bound once, the queue's state has it)
+        fx_stage(A_CODE, A_CTL, JUNK, JUNK_CTL);
+        replay_until(2);
+        present();
+        draws(A_TAG, A_CTL_TAG, "a draw on the queue's state, other serials of the program's count slot bound since");
+        if (!fails) std::printf("PASS: %s: serials that share a count slot do not hide a program a queue's state binds\n", k);
+        return fails ? 1 : 0;
+    }
+    if (!std::strcmp(k, "compute")) {
+        const auto cs = [](uint32_t code_tag, uint32_t ctl_tag, uint8_t ssbo) {   // (a compute stage: its storage buffer count)
+            fx_stage(D_CODE, D_CTL, code_tag, ctl_tag);
+            stage_type(D_CTL, 5);
+            fx_mem[D_CTL + 0xb2] = ssbo;
+        };
+        cs(D_TAG, D_CTL_TAG, 3);
+        const uint64_t p = fx_set_shaders(D_CODE, D_CTL);
+        const uint64_t r = fx_record(0);
+        fx_set_shaders(B_CODE, B_CTL);
+        cs(JUNK, JUNK_CTL, 7);   // (its memory used again: another compute program, 7 storage buffers)
+        fx_submit(r);
+        replay_until(1);
+        draws(D_TAG, D_CTL_TAG, "the first dispatch after the release", 5);
+        const CsLayout l = cs_layout(state);
+        CHECK(l.ssbo == 3, "FAIL: own code: the first dispatch after the release lays program %#llx's buffers out for %u storage "
+              "buffers, its control section at the release had 3", (unsigned long long)p, l.ssbo);
+        if (!fails) std::printf("PASS: %s: a kept compute program's layout is its kept control section's\n", k);
+        return fails ? 1 : 0;
+    }
+    if (!std::strcmp(k, "evicted")) {
+        const uint64_t r = fx_record(0);
+        fx_set_shaders(B_CODE, B_CTL);
+        fx_stage(A_CODE, A_CTL, JUNK, JUNK_CTL);
+        replay_until(1);   // (the release, in order)
+        {
+            std::lock_guard lk(replay_mu);   // (4096 releases since: PR 3346's rebound no longer knows it, its bind is not noted)
+            released_serials.clear(), released_order.clear();
+        }
+        fx_submit(r);
+        replay_until(1);
+        draws(A_TAG, A_CTL_TAG, "the draw after the release");
+        fx_kill(r);
+        fx_free_dead();
+        fx_submit(fx_record(0));   // (the queue's state binds the new program)
+        replay_until(2);
+        present();
+        bool left;
+        {
+            std::lock_guard lk(shader_mu);
+            left = codes.count(a) != 0;
+        }
+        CHECK(kept_n() == 0 && !left, "FAIL: own memory: program %#llx at a present once nothing binds it: %zu programs kept, its code "
+              "by serial %s", (unsigned long long)a, kept_n(), left ? "left" : "gone");
+        if (!fails) std::printf("PASS: %s: the code by serial goes with the kept code\n", k);
+        return fails ? 1 : 0;
+    }
+    if (!std::strcmp(k, "dump")) {
+        const char *dir = std::getenv("RX_VK_DUMP_STAGES");   // (the runner's, in its temporary directory)
+        if (!dir) return 2;
+        const auto files = [dir] {
+            size_t n = 0;
+            for (const auto &e : std::filesystem::directory_iterator(dir)) (void)e, n++;
+            return n;
+        };
+        const uint64_t r = fx_record(0);
+        fx_set_shaders(B_CODE, B_CTL);   // (released: kept, its bytes read)
+        CHECK(files() == 0, "FAIL: own files: the read at the release wrote %zu stage dumps", files());
+        fx_submit(r);
+        replay_until(1);
+        draws(A_TAG, A_CTL_TAG, "the draw after the release");
+        CHECK(files() == 1, "FAIL: own files: %zu stage dumps once the draw lowered the program's one stage, 1 wanted", files());
+        if (!fails) std::printf("PASS: %s: the release writes no dump, the lowering does\n", k);
+        return fails ? 1 : 0;
+    }
     if (!std::strcmp(k, "unbound")) {
         fx_set_shaders(B_CODE, B_CTL);   // (a released: no recording bound it)
         CHECK(kept_n() == 0, "FAIL: own memory: program %#llx's code kept at its release, no recording bound it", (unsigned long long)a);
@@ -600,6 +820,7 @@ int main(int argc, char **argv) {
 
 # (case, environment, None: it passes, or the failure it must show: "FAIL: own code" or "FAIL: own memory")
 KEEP_OFF = {"HOS_NVN_PROG_KEEP": "0"}
+DUMP = {"RX_VK_DUMP_STAGES": "@DUMP@"}   # (a directory of its own in the check's temporary one, made for the run)
 CASES = [
     ("reuse", {}, None), ("reuse", KEEP_OFF, "code"),
     ("drawn", {}, None), ("drawn", KEEP_OFF, "code"),
@@ -608,10 +829,19 @@ CASES = [
     ("race", {}, None), ("race", KEEP_OFF, "code"),
     ("queue", {}, None), ("queue", KEEP_OFF, "code"),
     ("torn", {}, None), ("torn", KEEP_OFF, "code"),
+    ("partial", {}, None), ("partial", KEEP_OFF, "code"),
+    ("gone", {}, None), ("gone", KEEP_OFF, "code"),
+    ("vmap", {}, None), ("vmap", KEEP_OFF, "code"),
+    ("collide", {}, None), ("collide", KEEP_OFF, "code"),
+    ("compute", {}, None), ("compute", KEEP_OFF, "code"),
+    ("evicted", {}, None), ("evicted", KEEP_OFF, "code"),
+    ("dump", DUMP, None),
     ("unbound", {}, None), ("unbound", KEEP_OFF, None),
     ("abandoned", {}, None), ("abandoned", KEEP_OFF, None),
 ]
-SWITCHES = ("HOS_NVN_PROG_KEEP", "HOS_NVN_PROG_COPY", "HOS_NVN_DEFER_COPY", "HOS_NVN_HOLD", "RX_VK_PROG_CHECK")
+# (left out of every run's environment: the switches, and the dumps, which would write outside the temporary directory)
+SWITCHES = ("HOS_NVN_PROG_KEEP", "HOS_NVN_PROG_COPY", "HOS_NVN_DEFER_COPY", "HOS_NVN_HOLD", "RX_VK_PROG_CHECK", "RX_VK_DUMP_STAGES",
+            "RX_VK_DUMP_NATIVE", "RX_VK_LOG_CS")
 # (the broken builds, one per change: an anchor of the cut sources, the host's or the renderer's, what replaces it, the case that
 # must fail on that build and the failure it must show)
 BROKEN = [
@@ -622,30 +852,46 @@ BROKEN = [
     ("for (uint32_t i = 0; i < pre->nprogs; i++) rec_prog(r, copy_progs(pre)[i]);", "(void)0;", "inline", "code"),
     ("progs_count(copy_progs(dead[i].p), dead[i].p->nprogs, -1);", "(void)0;", "reuse", "memory"),
     ("    progs_count(copy_progs(pre), pre->nprogs, 1);", "    (void)0;", "copy", "code"),
-    ("if (!p || !host->nvn_program_bound(p->serial)) return;", "if (!p) return;", "unbound", "memory"),
-    ("            if (k->second.lowered.empty()) k->second.lowered = it->second;", "            (void)0;", "drawn", "code"),
-    ("it = host->nvn_program_bound(it->first) == 2 || bound(it->first) ? std::next(it) : kept.erase(it);", "it = std::next(it);",
-     "reuse", "memory"),
-    ("host->nvn_program_bound(it->first) == 2 || bound(it->first) ?", "host->nvn_program_bound(it->first) == 2 ?", "queue", "code"),
-    ("host->nvn_program_bound(it->first) == 2 ||", "host->nvn_program_bound(it->first) ||", "queue", "memory"),
-    ("__atomic_store_n(&prog_seen[serial % PROG_SLOTS], serial, __ATOMIC_RELEASE);", "(void)0;", "queue", "code"),
-    ("    program_keep(p);   // (its code", "    (void)0;   // (its code", "reuse", "code"),
-    ("    program_kept_drop(bound_now);   // (and the released", "    (void)0;   // (and the released", "reuse", "memory"),
+    ("if (!p || !host->nvn_program_bound(p->serial)) return r;", "if (!p) return r;", "unbound", "memory"),
+    ("k != kept.end() && k->second.lowered.empty()) k->second.lowered = it->second;", "false) (void)0;", "drawn", "code"),
+    ("return host->nvn_program_bound(s) == 2 || bound(s); };", "return true; };", "reuse", "memory"),
+    ("return host->nvn_program_bound(s) == 2 || bound(s); };", "return host->nvn_program_bound(s) == 2; };", "queue", "code"),
+    ("return host->nvn_program_bound(s) == 2 || bound(s); };", "return host->nvn_program_bound(s) || bound(s); };", "queue",
+     "memory"),
+    ("    while (had < serial && !__atomic_compare_exchange_n(seen, &had, serial, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {}",
+     "    (void)had;", "queue", "code"),
+    ("const ProgramKept k = program_keep(p);", "const ProgramKept k{};", "reuse", "code"),
+    ("const KeptDropped d = program_kept_drop(bound_now);", "const KeptDropped d{};", "reuse", "memory"),
     ("bool kept_codes(uint64_t serial, std::vector<SharedCode>& v) {   // (shader_mu held)",
      "bool kept_codes(uint64_t serial, std::vector<SharedCode>& v) { return false;   // (shader_mu held)", "reuse", "code"),
     ("if (std::vector<SharedCode> k; kept_codes(s.prog.serial, k)) v = std::move(k);", "(void)0;", "race", "code"),
-    ("        } else if (host->nvn_program_bound(p->serial)) {", "        } else if (false) {", "torn", "code"),
     ("    progs_count(copy_progs(pre), pre->nprogs, 1);\n    uint8_t *copy = flatten(p, (size_t)pre->bytes - sizeof *pre, "
      "copy_progs(pre), pre->nprogs);\n",
      "    uint8_t *copy = flatten(p, (size_t)pre->bytes - sizeof *pre, copy_progs(pre), pre->nprogs);\n"
-     "    progs_count(copy_progs(pre), pre->nprogs, 1);\n", "copy", "code"),
-    ("        if (!read_stage_bytes(p->sd[i], b)) return;", "        if (!read_stage_bytes(p->sd[i], b)) continue;", "torn", "code"),
+     "    progs_count(copy_progs(pre), pre->nprogs, 1);\n", "copy", "count"),
+    ("            r.unread++;\n            continue;", "            return r;", "partial", "code"),
+    ("__ATOMIC_ACQUIRE) >= serial;", "__ATOMIC_ACQUIRE) == serial;", "collide", "code"),
+    ("    while (had < serial && !__atomic_compare_exchange_n(seen, &had, serial, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {}",
+     "    __atomic_store_n(seen, serial, __ATOMIC_RELEASE);", "collide", "code"),
+    ("int kept_control(uint64_t serial, uint16_t stage, uint8_t* ctl) {\n    std::lock_guard lk(kept_mu);",
+     "int kept_control(uint64_t serial, uint16_t stage, uint8_t* ctl) {\n    return -1;\n    std::lock_guard lk(kept_mu);", "compute",
+     "code"),
+    ("read_stage_bytes(p->sd[i], b, host->nvn_gpu_snapshot)", "read_stage_bytes(p->sd[i], b, host->gpu_read)", "gone", "code"),
+    ("    AcquireSRWLockShared(&vmap_lock);\n    while (ok && n) {",   # (the copy's pieces under a lock of their own: none)
+     "    SRWLOCK fx_own = SRWLOCK_INIT;\n#define vmap_lock fx_own\n    AcquireSRWLockShared(&vmap_lock);\n    while (ok && n) {", "vmap",
+     "code"),
+    ("        codes.erase(it->first);\n", "", "evicted", "memory"),
+    ("    bytes.key = code_key(bytes.control.data(), bytes.area.data(), end);\n    return true;",
+     "    bytes.key = code_key(bytes.control.data(), bytes.area.data(), end);\n    void dump_stage_bytes(const StageBytes&);\n"
+     "    dump_stage_bytes(bytes);\n    return true;", "dump", "files"),
 ]
 
 
 def sources():
     nvn = (ROOT / "host" / "nvn_native.c").read_text(encoding="utf-8")
     sh = (ROOT / "gpu" / "vk" / "vk_shader.cpp").read_text(encoding="utf-8")
+    shh = (ROOT / "gpu" / "vk" / "vk_shader.h").read_text(encoding="utf-8")
+    bank = (ROOT / "gpu" / "vk" / "vk_bank.cpp").read_text(encoding="utf-8")
     vk = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
     types = "\n".join((between(nvn, "#define OP_RESERVE", "\n"), between(nvn, "typedef struct { uint64_t owner;", "\n")))
     parts = [
@@ -679,6 +925,8 @@ def sources():
         block(nvn, "static const uint64_t *bind_array(Ctx *c) {"),
         between(nvn, "NV(nvnCommandBufferBindSeparateTexturesDeferred)", "\n"),
         between(nvn, "/* ---- submit ---- */", "/* ---- window ---- */"),   # (resolve_deferred to nvnQueueSubmitCommands)
+        between(nvn, "#define VPAGE", "static uint64_t next_vbase"),   # (VBASE, the virtual pools' maps and their lock)
+        block(nvn, "int nvn_gpu_snapshot("),   # (last: a broken build renames its lock to the end)
     ]
     posix = (ROOT / "host" / "posix" / "win32_posix.c").read_text(encoding="utf-8")
     host = (HOST.replace("@TYPES@", types).replace("@NVN@", "\n".join(parts))
@@ -689,15 +937,18 @@ def sources():
         block(sh, "uint64_t code_key("),
         block(sh, "struct StageBytes {") + ";",
         block(sh, "bool read_stage_bytes("),
+        block(sh, "void dump_stage_bytes("),
         between(sh, "using SharedCode =", "\n"),
+        between(shh, "struct ProgramKept {", "/// a kept program's control section"),
     ))
     lower = "\n".join((block(sh, "SharedCode lower_stage("), block(sh, "SharedCode read_live_code(")))
     codes = "\n".join((between(sh, "std::unordered_map<uint64_t, std::vector<SharedCode>> codes;", "const Shader::Profile& profile()"),
                        block(sh, "const std::vector<SharedCode>& codes_of(")))
-    released = "\n".join(block(sh, m) for m in ("void program_released(const nvn_prog* p) {", "void program_keep(",
-                                                "void program_kept_drop("))
+    released = "\n".join(block(sh, m) for m in ("void program_released(const nvn_prog* p) {", "ProgramKept program_keep(",
+                                                "int kept_control(", "KeptDropped program_kept_drop("))
     replay = (REPLAY.replace("@SHADER_HEAD@", head).replace("@LOWER@", lower).replace("@CODES@", codes)
               .replace("@RELEASED@", released)
+              .replace("@BANK@", between(bank, "struct CsLayout {", "} // namespace"))
               .replace("@PAYLOAD@", between(vk, "[[gnu::noinline, gnu::cold]] void payload_short(", "int64_t st_barriers"))
               .replace("@DO_RELEASED@", block(vk, "void do_program_released(const nvn_prog* p) {"))
               .replace("@LOCKED@", block(vk, "void program_released_locked(const nvn_prog* p) {"))
@@ -735,6 +986,10 @@ def main():
         host_o, replay_o = cc("host.c", host), cc("replay.cpp", replay)
         exes = {"host": link("host", [host_o, replay_o])}
         runs = [(c, e, x, "host") for c, e, x in CASES]
+        passing_env = {}
+        for c, e, x in CASES:
+            if x is None:
+                passing_env.setdefault(c, e)
         for i, (old, new, case, kind) in enumerate(BROKEN):
             if host.count(old) + replay.count(old) != 1:
                 raise SystemExit("test_nvn_program_keep: a broken build's anchor is not in the cut sources once: %r" % old)
@@ -742,10 +997,14 @@ def main():
             objs = ([cc("broken%d.c" % i, host.replace(old, new)), replay_o] if old in host
                     else [host_o, cc("broken%d.cpp" % i, replay.replace(old, new))])
             exes[name] = link("broken%d" % i, objs)
-            runs.append((case, {}, kind, name))
-        for case, env_set, expect, build in runs:
+            runs.append((case, passing_env[case], kind, name))
+        for i, (case, env_set, expect, build) in enumerate(runs):
             env = {k: v for k, v in os.environ.items() if k not in SWITCHES}
-            env.update(env_set)
+            for k, v in env_set.items():
+                if v == "@DUMP@":
+                    v = str(t / ("dump%d" % i))
+                    os.mkdir(v)
+                env[k] = v
             r = subprocess.run([str(exes[build]), case], env=env, capture_output=True, text=True, timeout=60)
             out = (r.stdout + r.stderr).strip()
             tag = case + "".join(" %s=%s" % kv for kv in env_set.items()) + ("" if build == "host" else " " + build)

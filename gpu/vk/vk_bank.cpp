@@ -75,6 +75,7 @@ CsLayout cs_layout_of(const uint8_t* c) {   // (c: the control section from +0x5
     l.push = ((uint32_t)c[0xa9 - 0x58] * 4 + 15) & ~15u;
     return l;
 }
+int kept_control(uint64_t serial, uint16_t stage, uint8_t* ctl);   // (vk_shader.cpp: a released program's kept control section)
 CsLayout cs_layout(const NvnState& s) {
     if (seed_cs_control) return cs_layout_of(seed_cs_control + 0x58);
     static std::mutex mu;
@@ -82,7 +83,9 @@ CsLayout cs_layout(const NvnState& s) {
     std::lock_guard lk(mu);
     if (auto it = by_serial.find(s.prog.serial); it != by_serial.end()) return it->second;
     CsLayout l;
-    for (uint32_t i = 0; i < s.prog.nstage && i < 6; i++) {
+    uint8_t kc[0xd8];   // (released after a recording bound it: the control section read at the release, as its code)
+    int kept = kept_control(s.prog.serial, 5, kc);
+    for (uint32_t i = 0; kept < 0 && i < s.prog.nstage && i < 6; i++) {
         uint8_t c[0x60];
         uint32_t magic = 0;
         uint16_t st = 0;
@@ -103,6 +106,8 @@ CsLayout cs_layout(const NvnState& s) {
         }
         break;
     }
+    if (kept < 0) kept = kept_control(s.prog.serial, 5, kc);   // (released during that read: the release's bytes)
+    if (kept >= 0) l = kept ? cs_layout_of(kc + 0x58) : CsLayout{};
     if (by_serial.size() > 4096) by_serial.clear();
     by_serial[s.prog.serial] = l;
     return l;
